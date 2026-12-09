@@ -20,6 +20,12 @@ Do NOT modify the theorem signature; replace `sorry` with a complete proof using
 theorem difficulty_clamp_bounds (actual : Nat) :
     targetTimespan / 4 ≤ clampTimespan actual ∧
     clampTimespan actual ≤ targetTimespan * 4 := by
-  sorry
+  unfold clampTimespan targetTimespan
+  by_cases h1 : actual < 1209600 / 4
+  · rw [if_pos h1]; omega
+  · rw [if_neg h1]
+    by_cases h2 : actual > 1209600 * 4
+    · rw [if_pos h2]; omega
+    · rw [if_neg h2]; omega
 
 end OpenChallenges
