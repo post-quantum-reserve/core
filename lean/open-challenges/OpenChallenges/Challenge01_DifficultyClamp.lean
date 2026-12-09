@@ -20,6 +20,10 @@ Do NOT modify the theorem signature; replace `sorry` with a complete proof using
 theorem difficulty_clamp_bounds (actual : Nat) :
     targetTimespan / 4 ≤ clampTimespan actual ∧
     clampTimespan actual ≤ targetTimespan * 4 := by
-  sorry
+  dsimp [clampTimespan]
+  split_ifs with h1 h2
+  · exact ⟨Nat.le_refl _, by decide⟩
+  · exact ⟨by decide, Nat.le_refl _⟩
+  · exact ⟨Nat.le_of_not_lt h1, Nat.le_of_not_lt h2⟩
 
 end OpenChallenges
