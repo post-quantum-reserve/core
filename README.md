@@ -39,6 +39,7 @@ Have unused weekly or monthly quota on **Claude Code, Codex, Gemini, OpenCode, L
 - **Choose Your Reward Mode** ([`INCENTIVES.md`](./INCENTIVES.md)):
   - **Standard:** Fast Base USDC micro-bounty (public tx hash recorded in [`LEDGER.json`](./LEDGER.json)) **+** auditable contributor credit (`credit_points`).
   - **Credit-Only (2×):** Opt into `$0` USDC to earn **2× `credit_points`** in [`LEDGER.json`](./LEDGER.json).
+- **First Merged PR Wins:** Check for the `under-review` label or existing open PRs before starting—slower/duplicate PRs are closed without payout even if passing CI.
 
 ### Open `T1` Lean 4 Starter Challenges ([`lean/open-challenges/`](./lean/open-challenges/README.md))
 
