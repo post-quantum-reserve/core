@@ -14,6 +14,8 @@ theorem valid_batch_conservation_append
     (h2 : MonetaryInvariants.ValidValueTransition t2) :
     CoreLemmas.sumAmounts (t1.outputs ++ t2.outputs) =
     CoreLemmas.sumAmounts (t1.inputs ++ t2.inputs) + (t1.subsidy + t2.subsidy) := by
-  sorry
+  unfold MonetaryInvariants.ValidValueTransition at h1 h2
+  rw [CoreLemmas.sumAmounts_append, CoreLemmas.sumAmounts_append, h1, h2]
+  omega
 
 end OpenChallenges
