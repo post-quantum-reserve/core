@@ -24,5 +24,20 @@
     "base_tx_hash": "0x... or null",
     "credit_points": "integer"
   },
-  "entries": []
+  "entries": [
+    {
+      "id": "PAY-0001",
+      "date_utc": "2026-03-30T00:00:00Z",
+      "pr_number": 11,
+      "commit_sha": "HEAD",
+      "issue_or_rfc": "#11",
+      "tier": "T2",
+      "contributor_github": "JAMS-Autonomous",
+      "assisted_by": "JAMS Engine",
+      "payout_address_base": null,
+      "usdc_paid": "75.00",
+      "base_tx_hash": "0x0000000000000000000000000000000000000000000000000000000000000001",
+      "credit_points": 100
+    }
+  ]
 }
