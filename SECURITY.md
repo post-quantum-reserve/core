@@ -4,7 +4,7 @@ Post-Quantum Reserve takes cryptographic soundness, monetary supply integrity, a
 
 ## Executable Submissions Only (Zero Prose-Only Bug Reports)
 
-To prevent AI-generated vulnerability report spam while rewarding genuine security research, **prose-only vulnerability claims are not eligible for review or rewards**. *(Line-anchored security comments on open PRs are welcome as review feedback under [`REVIEW.md`](./REVIEW.md); they earn credit only under [`INCENTIVES.md`](./INCENTIVES.md) and only with concrete, verifiable evidence or a reproducer.)*
+To prevent AI-generated vulnerability report spam while rewarding genuine security research, **prose-only vulnerability claims are not eligible for review or rewards**. *(Line-anchored security comments on open PRs are welcome as review feedback under [`REVIEW.md`](./REVIEW.md); security findings earn credit only under [`INCENTIVES.md`](./INCENTIVES.md) and only with a runnable reproducer, failing input, or Lean counterexample.)*
 
 Every security or Red-Team submission (Tier `T4` in [`INCENTIVES.md`](./INCENTIVES.md)) MUST include a **reproducible, deterministic artifact**, such as:
 
