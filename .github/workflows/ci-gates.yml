@@ -54,7 +54,9 @@ jobs:
           jq empty agent-manifest.json
           jq empty .well-known/agent-card.json
           python3 scripts/generate_leaderboard.py --check
-          echo "All core Markdown, RFC, Ledger, Leaderboard, and JSON discovery manifests validated."
+          python3 scripts/verify_spec_lock.py --check-anti-cheat
+          python3 -m unittest discover -s scripts -p 'test_*.py' -v
+          echo "All core Markdown, RFC, Ledger, Leaderboard, Spec-Lock anti-cheat, and JSON discovery manifests validated."
 
   g0-license-audit:
     name: "G0: License Audit (cargo-deny)"
@@ -108,6 +110,7 @@ jobs:
         if: hashFiles('lean/**/lakefile.toml', 'lean/**/lakefile.lean') != ''
         run: |
           set -euo pipefail
+          python3 scripts/verify_spec_lock.py --check-anti-cheat
           # Auto-discover all Lake packages at lean/<pkg>/ (build CoreLemmas first if present).
           # NOTE: only direct children of lean/ are discovered (-maxdepth 2); nested packages are not.
           #
@@ -170,31 +173,15 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Enforce read-only lock on CONSTITUTION.md, deny.toml, LEDGER.json, INCENTIVES.md, workflows & *Spec.lean
+      - name: Enforce Gate G1 Spec-Lock on Constitution, Incentives, Workflows, *Spec.lean, Checkers & Vectors
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
         run: |
           set -euo pipefail
-          if echo ",$PR_LABELS," | grep -q ",spec-lock-approved,"; then
-            echo "Maintainer override label 'spec-lock-approved' present; skipping G1 lock."
-            exit 0
-          fi
-
-          changed=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
-          violations=()
-          while IFS= read -r file; do
-            case "$file" in
-              CONSTITUTION.md|deny.toml|LEDGER.json|INCENTIVES.md|.github/workflows/*|lean/monetary-invariants/MonetaryInvariants/*Spec.lean|lean/mersenne31/Mersenne31/*Spec.lean)
-                violations+=("$file")
-                ;;
-            esac
-          done <<< "$changed"
-
-          if [ "${#violations[@]}" -gt 0 ]; then
-            echo "::error::Gate G1 Spec-Lock violation! Locked files modified without 'spec-lock-approved' label:"
-            printf '  - %s\n' "${violations[@]}"
-            exit 1
-          fi
-          echo "Gate G1 Spec-Lock check passed (zero unauthorized edits to locked files)."
+          python3 scripts/verify_spec_lock.py \
+            --check-g1 \
+            --base-sha "$BASE_SHA" \
+            --head-sha "$HEAD_SHA" \
+            --labels "$PR_LABELS"
