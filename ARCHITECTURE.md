@@ -82,6 +82,15 @@ This is the central economic trade-off of a hash-signature store of value and mu
 ### 4.4 Serialization, spend templates, and limits
 Canonical transaction/header encoding, the exact spend template(s), `B_max`, and sighash layout are all permanent. Each must have a Lean round-trip / canonicity proof before Mainnet (§8).
 
+### 4.5 Off-Chain Non-Coercive Evolution & Anti-Gatekeeper Boundary (`RFC-005` / `#71` / `#72`)
+Permanent L1 ossification ([`CONSTITUTION.md`](./CONSTITUTION.md) §1.3) keeps monetary rules governance-free on-chain, while off-chain release verification and emergency-fork mechanics avoid defaulting to a human maintainer priesthood:
+
+- **Canonical 3-tuple protocol identity & scope limits:** `(genesis_hash, elaborated_spec_term_hash, canonical_vectors_hash)` commits to locked `*Spec.lean` root theorems **plus their full transitive consensus-relevant definition closure** under a versioned identity format (`pqr-spec-id-v1`, keeping immutable identity vectors separate from the growing maintenance regression corpus), rather than any GitHub repository or maintainer key (`#71`). Matching `protocol_id` alone does not establish same-chain equivalence for unverified Rust changes; consensus-path changes remain gated by §8 equivalence evidence.
+- **Zero genesis `fork_id` slot & block-level separation:** Freeze a single canonical genesis `version_u32` (zero activation/signaling semantics, `RFC-001` / `#71`) alongside the 32-byte `genesis_hash` chain-domain constant. Non-coercive hard forks MUST enforce **both** two-way transaction replay rejection (§8 canonical-sighash soundness conditioned on `SLH-DSA` `EUF-CMA` and hash collision extraction) **and** deterministic two-way **block-level separation at activation** under unchanged genesis rules (blocking holdout following of coinbase-only blocks and greater-work fork branches).
+- **CI-enforced isolation & verifier/LLM separation:** `crates/core-types` and `crates/node` MUST retain zero transitive dependencies on any `MCP`, `A2A`, LLM, mirror, or upgrade-evaluator crate (`#71`). Mirrors and evaluators run **operator-pinned harnesses** and verified toolchains inside bounded, credential-free, networkless workers returning typed results; LLM tooling receives strictly **read-only node RPC**, stages verified binaries without auto-activating, and ingests zero market or price feeds.
+- **Alert-only donor-funded NUMS canaries:** Strictly off-chain early-warning alarm (`16 B` truncation for `n = 16`, fixed pre-Testnet ASCII tag, KATs) reporting four distinct locally validated states (`unknown/stale`, `unfunded`, `funded/unspent`, `spend observed` with reorg retraction handling). Detects only key-only forgery for that specified canary spend condition—blind to signature-dependent flaws (`#72` Decision 3), never a safety certificate or automatic trigger (primary defense remains §4.1 cross-family splitting).
+- **Pre-Mainnet acceptance gates:** Executable read-only RPC mempool-censorship detection (`#71`), permissionless mirror saturation load testing without trusted-submitter lists, and the 5-part "Dead & Hostile Repo" Testnet fire drill (covering default-secondary-offline discovery, same-ID consensus-divergence rejection, and coinbase-only/reorg fork separation) across `≥ 3` pairwise-independent operators before Mainnet freeze.
+
 ---
 
 ## 5. Open Questions for Reviewers
@@ -110,6 +119,7 @@ Canonical transaction/header encoding, the exact spend template(s), `B_max`, and
 | **Custom STARK VM at genesis** | Large soundness surface. Neptune Cash: a July 2025 inflation bug led to a chain restart from a UTXO snapshot at block 21,310 ([source](https://neptune.cash/articles/inflation-bug-discovered)); a Triton VM vulnerability reported by OtterSec in January 2026 was addressed by a hard fork at block 55,000, and a later soundness report found no inflation. |
 | **Lattice signatures (`ML-DSA`, Falcon) on L1** | No practical break is known, and some PQ chains (e.g. Quantus, mainnet Sept 2026, `ML-DSA`) chose them for size. Rejected here only to keep the assumption set to hash functions, given permanent ossification. |
 | **BlockDAG topologies** | More complex ordering rules and proofs for throughput this design does not target. |
+| **In-consensus verifier VM, on-chain upgrade bonds / auditor slashing, and stake/coin-age governance votes (`#68` `1A` / `Layer B`)** | Consensus TCB bloat, `51%`-orphanable slashing games, subjective arbitration recreating a human gatekeeper, and `delta = 0` derivative-hedged voting; replaced by strictly off-chain non-coercive evolution under `RFC-005` / `#71`. |
 
 ---
 

@@ -121,6 +121,7 @@
     "rfcs/001-consensus-and-propagation.md",
     "rfcs/002-proof-of-work.md",
     "rfcs/003-pq-cryptography-and-privacy.md",
-    "rfcs/004-contributor-incentives-and-launch.md"
+    "rfcs/004-contributor-incentives-and-launch.md",
+    "rfcs/005-ai-evolution-and-evaluators.md"
   ]
 }

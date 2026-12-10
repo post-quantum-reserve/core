@@ -14,6 +14,7 @@ All proposals MUST comply with [`CONSTITUTION.md`](../CONSTITUTION.md) and [`INC
 | [`RFC-002`](./002-proof-of-work.md) | Proof of Work & "AI-Safe" Hardware Security | Open for Proposals | T2 / T3 / T4 |
 | [`RFC-003`](./003-pq-cryptography-and-privacy.md) | Post-Quantum Signatures, Supply Auditability & Privacy | Open for Proposals | T2 / T3 / T4 |
 | [`RFC-004`](./004-contributor-incentives-and-launch.md) | Pre-Mainnet Contributor Upside & Fair-Launch Mechanism | Open for Proposals | T2 / T3 / T4 |
+| [`RFC-005`](./005-ai-evolution-and-evaluators.md) | Non-Coercive AI-Driven Maintenance, Adversarial Immune System & Emergency Evolution | Draft / Open for Review | T2 / T3 / T4 |
 
 ---
 
