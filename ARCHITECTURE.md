@@ -82,6 +82,15 @@ This is the central economic trade-off of a hash-signature store of value and mu
 ### 4.4 Serialization, spend templates, and limits
 Canonical transaction/header encoding, the exact spend template(s), `B_max`, and sighash layout are all permanent. Each must have a Lean round-trip / canonicity proof before Mainnet (§8).
 
+### 4.5 Off-Chain Non-Coercive Evolution & Anti-Gatekeeper Boundary (`RFC-005` / `#71` / `#72`)
+Permanent L1 ossification ([`CONSTITUTION.md`](./CONSTITUTION.md) §1.3) keeps monetary rules governance-free on-chain, while off-chain release verification and emergency-fork mechanics avoid defaulting to a human maintainer priesthood:
+
+- **Canonical 3-tuple protocol identity:** `(genesis_hash, elaborated_spec_term_hash, canonical_vectors_hash)` anchors normative rules to locked `*Spec.lean` theorem terms under the pinned `lean-toolchain` plus differential vectors, rather than any single GitHub repository or maintainer key (`#71`).
+- **Zero genesis `fork_id` slot:** Hard forks replace the 32-byte `genesis_hash` chain-domain constant under their own rules; two-way transaction rejection follows from §8 canonical-sighash soundness conditioned on `SLH-DSA` `EUF-CMA` and hash collision extraction (`#71`).
+- **CI-enforced isolation boundary:** `crates/core-types` and `crates/node` MUST retain zero transitive dependencies on any `MCP`, `A2A`, LLM, or upgrade-evaluator crate, communicating strictly over explicit RPC (`#71`).
+- **Alert-only donor-funded NUMS canaries:** Strictly off-chain early-warning alarm (`16 B` truncation for `n = 16`, fixed pre-Testnet ASCII tag, published KATs) detecting **only key-only forgery**—blind to signature-dependent flaws (`#72` Decision 3; primary protection remains §4.1 cross-family splitting).
+- **Pre-Mainnet acceptance gates:** Executable out-of-process mempool-censorship detection (`#71`) and the 5-part "Dead & Hostile Repo" Testnet fire drill across `≥ 3` pairwise-independent operators before Mainnet freeze.
+
 ---
 
 ## 5. Open Questions for Reviewers
@@ -110,6 +119,7 @@ Canonical transaction/header encoding, the exact spend template(s), `B_max`, and
 | **Custom STARK VM at genesis** | Large soundness surface. Neptune Cash: a July 2025 inflation bug led to a chain restart from a UTXO snapshot at block 21,310 ([source](https://neptune.cash/articles/inflation-bug-discovered)); a Triton VM vulnerability reported by OtterSec in January 2026 was addressed by a hard fork at block 55,000, and a later soundness report found no inflation. |
 | **Lattice signatures (`ML-DSA`, Falcon) on L1** | No practical break is known, and some PQ chains (e.g. Quantus, mainnet Sept 2026, `ML-DSA`) chose them for size. Rejected here only to keep the assumption set to hash functions, given permanent ossification. |
 | **BlockDAG topologies** | More complex ordering rules and proofs for throughput this design does not target. |
+| **In-consensus verifier VM, on-chain upgrade bonds / auditor slashing, and stake/coin-age governance votes (`#68` `1A` / `Layer B`)** | Consensus TCB bloat, `51%`-orphanable slashing games, subjective arbitration recreating a human gatekeeper, and `delta = 0` derivative-hedged voting; replaced by strictly off-chain non-coercive evolution under `RFC-005` / `#71`. |
 
 ---
 

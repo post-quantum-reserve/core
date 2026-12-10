@@ -17,6 +17,7 @@
 - `rfcs/002-proof-of-work.md`: Dedicated-ASIC hash PoW vs. memory-hard PoW ("AI-safe" hardware security).
 - `rfcs/003-pq-cryptography-and-privacy.md`: Hash-based PQ signatures, STARK aggregation, supply auditability vs. privacy.
 - `rfcs/004-contributor-incentives-and-launch.md`: Pre-mainnet `LEDGER.json` credit conversion vs. strictly immaculate Block-0 PoW launch.
+- `rfcs/005-ai-evolution-and-evaluators.md`: Non-coercive off-chain AI-driven maintenance, machine-verifiable Upgrade Evidence Bundles, out-of-process evaluators, alert-only NUMS canaries, and Dead/Hostile Repo fire drill (`#71`/`#72`).
 
 ## Verification Harness (Architecture-Neutral)
 - `crates/core-types`: Neutral primitive types (`Hash32`, `BlockHeight`, `Amount`, `ProtocolError`) under `MIT OR Apache-2.0`.
@@ -24,7 +25,7 @@
 - `lean/monetary-invariants`: Universal Store-of-Value invariants (`conservation_of_value`, `supply_cap_bound`, `no_double_spend`) verified with `lake build && lake exe axioms`.
 
 ## Imperative Agent Execution Checklist
-1. Target an open GitHub Issue or open RFC (`rfcs/001`..`004`). Do not submit unsolicited drive-by PRs.
+1. Target an open GitHub Issue or open RFC (`rfcs/001`..`005`). Do not submit unsolicited drive-by PRs.
 2. Disclose AI assistance (`Assisted-by: <model/agent>`) in every PR.
 3. For Red-Team submissions, provide a runnable failing test, fuzz input, benchmark, or Lean 4 counterexample (never prose-only reports).
 4. Pass `cargo deny check licenses`, `cargo test --workspace --locked` (debug and `--release`), and `lake build && lake exe axioms` before requesting review.

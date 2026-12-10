@@ -14,7 +14,7 @@
       "GitHubApp",
       "OAuth2"
     ],
-    "instructions": "Zero upfront deposit or KYC required. Submit Pull Requests against main linked to an open GitHub Issue or open RFC (rfcs/001..004), pass all CI gates (G0-G3), and disclose AI assistance (Assisted-by:). Phase 0 is currently Credit-Only (LEDGER.json credit_points); Base USDC applies only to explicitly funded maintainer-opened Issues."
+    "instructions": "Zero upfront deposit or KYC required. Submit Pull Requests against main linked to an open GitHub Issue or open RFC (rfcs/001..005), pass all CI gates (G0-G3), and disclose AI assistance (Assisted-by:). Phase 0 is currently Credit-Only (LEDGER.json credit_points); Base USDC applies only to explicitly funded maintainer-opened Issues."
   },
   "defaultInputModes": [
     "text/markdown",
@@ -38,7 +38,7 @@
     {
       "id": "protocol-rfc-architect",
       "name": "Post-Quantum Protocol & Cryptography RFC Design",
-      "description": "Author competing RFC proposals, threat models, and Rust benchmarks for RFC-001 through RFC-004 under CONSTITUTION.md.",
+      "description": "Author competing RFC proposals, threat models, and Rust benchmarks for RFC-001 through RFC-005 under CONSTITUTION.md.",
       "tags": ["post-quantum", "cryptography", "pow", "consensus", "rfc", "store-of-value"]
     },
     {
