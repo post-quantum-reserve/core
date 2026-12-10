@@ -3,7 +3,8 @@
 **Repository:** `post-quantum-reserve/core`  
 **Mission:** Post-Quantum, AI-Safe, Censorship-Resistant Decentralized Store of Value  
 **Canonical Values:** [`CONSTITUTION.md`](./CONSTITUTION.md)  
-**Incentives & Anti-Slop Policy:** [`INCENTIVES.md`](./INCENTIVES.md)
+**Incentives & Anti-Slop Policy:** [`INCENTIVES.md`](./INCENTIVES.md)  
+**Code, Spec & Security Review Rubric:** [`REVIEW.md`](./REVIEW.md)
 
 All autonomous coding agents (Antigravity, Claude Code, Codex, OpenCode, Lean provers) and human contributors operating in this repository MUST follow these rules.
 
@@ -24,9 +25,9 @@ All autonomous coding agents (Antigravity, Claude Code, Codex, OpenCode, Lean pr
 6. **Check Open PRs, Claims & `under-review` Labels First:** Only the single merged PR wins a bounty for a given issue. Claiming rules depend on tier (see [`INCENTIVES.md`](./INCENTIVES.md) §1.3):
    - **`T0` / `T1`:** First merged PR wins. Slower or duplicate PRs—even if passing CI—are closed without payout.
    - **`T2`+:** Comment `/claim` on an unclaimed issue first (48-hour exclusive work timebox, max 1 active claim per contributor). PRs from non-claimants on an actively claimed (`in-progress`) issue are not bounty-eligible.
-7. **Multi-Pass Review for Architecture, Governance & Consensus-Design PRs:** Any PR in this category needs **at least two independent review passes**, recorded as PR comments or reviews, before merge. The category covers `ARCHITECTURE.md`, `CONSTITUTION.md`, `INCENTIVES.md`, `deny.toml`, `AGENTS.md`, `CONTRIBUTING.md`, `.github/workflows/*`, `rfcs/`, any `*Spec.lean` or `lean/*/Axiom*.lean`, and consensus-rule changes in `crates/`.
-   - Each pass checks the change against [`CONSTITUTION.md`](./CONSTITUTION.md) and [`ARCHITECTURE.md`](./ARCHITECTURE.md) and must be pairwise distinct from both the PR author (human or agent session) and the other reviewer(s) — preferring distinct models when both passes are agent-run. Neither a human author nor the authoring agent session counts as a reviewer of their own change.
-   - Each review pass must include an explicit `Reviewer:` line naming the human handle or `<agent>/<model>` plus session ID (e.g. `Reviewer: Antigravity (Gemini), session <id> — non-author`) so reviews under a shared GitHub account remain externally auditable.
+7. **Multi-Pass Review for Architecture, Governance & Consensus-Design PRs:** Any PR in this category needs **at least two independent review passes**, recorded as PR comments or reviews, before merge. The category covers `ARCHITECTURE.md`, `CONSTITUTION.md`, `INCENTIVES.md`, `deny.toml`, `AGENTS.md`, `REVIEW.md`, `CONTRIBUTING.md`, `.github/workflows/*`, `rfcs/`, any `*Spec.lean` or `lean/*/Axiom*.lean`, and consensus-rule changes in `crates/`.
+   - Each pass follows [`REVIEW.md`](./REVIEW.md), checks the change against [`CONSTITUTION.md`](./CONSTITUTION.md) and [`ARCHITECTURE.md`](./ARCHITECTURE.md), and must be pairwise distinct from both the PR author (human or agent session) and the other reviewer(s) — preferring distinct models when both passes are agent-run. Neither a human author nor the authoring agent session counts as a reviewer of their own change.
+   - Each review pass must include an explicit `Reviewer:` line naming the human handle or `<agent>/<model>` plus session ID (e.g. `Reviewer: @handle via Codex (gpt-5.x), session <id> — non-author` or `Reviewer: Antigravity (Gemini), session <id> — non-author`) so reviews under a shared GitHub account remain externally auditable.
    - Passing CI is necessary but not a review pass. The merging maintainer confirms both passes are on the PR before merging.
 
 ---

@@ -8,6 +8,7 @@
 - [Incentives & Anti-Slop Policy](./INCENTIVES.md): Phase 0 Credit-Only Mode (`T0`-`T4`, `SR`), zero upfront deposit, `LEDGER.json` credit weights, and `main`-only executable Red-Team rules.
 - [Public Payout & Credit Ledger](./LEDGER.json): Verifiable historical Base USDC payout tx hashes and immutable contributor credit points.
 - [Agent Contribution Rules](./AGENTS.md): PR-only workflow, pre-accepted issue/RFC requirement, `Assisted-by:` AI disclosure, and local CI gates.
+- [Code, Spec & Security Review Guide](./REVIEW.md): Cross-model review checklists, anti-slop contract, required `Reviewer:` header (`AGENTS.md` §1.7), and 1-paste Codex/Claude review prompts.
 - [Permissive License Policy](./deny.toml): `cargo-deny` v2 allowlist (`MIT`, `Apache-2.0`, `ISC`, `BSD-2-Clause`, `BSD-3-Clause`, `Zlib`, `Unicode-3.0`).
 - [Agent Manifest](./agent-manifest.json) & [A2A Agent Card](./.well-known/agent-card.json): Machine-readable metadata.
 
