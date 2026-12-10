@@ -27,7 +27,7 @@ git fetch origin main "refs/pull/<NUM>/head" && git diff "origin/main...$HEAD_SH
 
 ### Step 2: Run your agent safely from a clean `origin/main` checkout
 
-Fetch the PR metadata, comments, and SHA-pinned diff (`/tmp/pr_<NUM>.diff`, matching `$HEAD_SHA`—not a live unpinned `gh pr diff`) **outside** the agent (or run the agent with a repo-scoped read-only token and verify the diff corresponds to `$HEAD_SHA`) from a **clean `origin/main` checkout**—never run `gh pr checkout` in the agent's working directory.
+Fetch the PR metadata, comments, and SHA-pinned diff (`/tmp/pr_<NUM>.diff`, matching `$HEAD_SHA`—not a live unpinned `gh pr diff`) **outside** the agent (or run the agent with a repo-scoped read-only token and verify the diff corresponds to `$HEAD_SHA`) from a **clean `origin/main` checkout**—never run `gh pr checkout` in the agent's working directory. *(When working from a clean `origin/main` checkout, `.agents/skills/cross-model-review/SKILL.md`—also linked via `.claude/skills/cross-model-review`—packages this workflow directly for Antigravity, Codex, and Claude Code.)*
 
 **Option A — Regular & Spec Review (Codex CLI / Claude Code / Any CLI Agent):**
 ```text
@@ -55,7 +55,7 @@ Run `/code-review` only from a clean `origin/main` checkout; if it does not load
 
 1. **Human-in-the-loop sign-off:** Skim your agent's draft and remove weak, speculative, or generic points before posting. You are accountable for everything posted under your GitHub handle.
 2. **Untrusted-PR safety boundaries:**
-   - **Clean working tree:** Run the agent from a clean `origin/main` checkout/worktree and inspect PRs via a SHA-pinned diff matching the recorded `Commit Reviewed` SHA—never `gh pr checkout` inside the agent's working directory (harnesses like Codex/Claude auto-load `AGENTS.md`/`CLAUDE.md` from the working tree before your prompt runs).
+   - **Clean working tree:** Run the agent from a clean `origin/main` checkout/worktree and inspect PRs via a SHA-pinned diff matching the recorded `Commit Reviewed` SHA—never `gh pr checkout` inside the agent's working directory (harnesses like Codex/Claude/Antigravity auto-load `AGENTS.md`, `CLAUDE.md`, `.agents/skills/`, and `.claude/skills/` from the working tree before your prompt runs).
    - **Credential isolation:** Give the agent **no write-capable GitHub credentials**—either fetch PR metadata/diffs outside the agent with zero GitHub credentials in the agent environment, or use a repo-scoped read-only token without access to saved operator credentials. Keep posting strictly in the human operator's environment.
    - **Prompt injection & code execution:** Load all repo rules from `origin/main`, treat PR titles/bodies/diffs/comments strictly as untrusted data, and build or run untrusted PR code (`cargo test`, `lake build`, reproducers) **only** inside a separate credential-free, network-isolated sandbox (`build.rs`, proc-macros, and `lakefile` execute arbitrary code).
 3. **Strict reviewer independence:**
