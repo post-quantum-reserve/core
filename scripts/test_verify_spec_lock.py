@@ -106,10 +106,14 @@ class VerifySpecLockTests(unittest.TestCase):
             "LEDGER.json",
             "INCENTIVES.md",
             "lean/formalization.yaml",
+            "lean/CoreLemmas/CoreLemmas/CoreDefsSpec.lean",
+            "lean/monetary-invariants/MonetaryInvariants.lean",
+            "lean/mersenne31/Mersenne31.lean",
             "scripts/generate_leaderboard.py",
             "scripts/verify_spec_lock.py",
             "scripts/test_verify_spec_lock.py",
             ".github/workflows/ci-gates.yml",
+            ".github/workflows/g1-spec-lock-enforcer.yml",
             "vectors/verified_vectors.json",
             "vectors/mersenne31_vectors.json",
             "lean/monetary-invariants/MonetaryInvariants/MonetarySpec.lean",
@@ -128,6 +132,7 @@ class VerifySpecLockTests(unittest.TestCase):
         unlocked_cases = [
             "lean/monetary-invariants/MonetaryInvariants/MonetaryProofs.lean",
             "lean/mersenne31/Mersenne31/Mersenne31Proofs.lean",
+            "lean/CoreLemmas/CoreLemmas/Basic.lean",
             "lean/CoreLemmas/CoreLemmas/SumLemmas.lean",
             "lean/open-challenges/OpenChallenges/Challenge01_DifficultyClamp.lean",
             "crates/core-types/src/lib.rs",
@@ -172,32 +177,186 @@ class VerifySpecLockTests(unittest.TestCase):
             ok_override, _ = vsl.check_g1(repo, base_sha, rename_sha, "needs-review,spec-lock-approved")
             self.assertTrue(ok_override)
 
-    def test_prepare_clean_overlay_preserves_locked_files(self) -> None:
+    def test_trusted_base_g1_rejects_tampered_candidate_verifier(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = tmp_path / "repo"
+            repo.mkdir()
+            init_temp_git_repo(repo)
+            (repo / "scripts").mkdir(parents=True)
+            (repo / ".github" / "workflows").mkdir(parents=True)
+            shutil.copy2(REPO_ROOT / "scripts" / "verify_spec_lock.py", repo / "scripts" / "verify_spec_lock.py")
+            shutil.copy2(
+                REPO_ROOT / ".github" / "workflows" / "g1-spec-lock-enforcer.yml",
+                repo / ".github" / "workflows" / "g1-spec-lock-enforcer.yml",
+            )
+            subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "base"], check=True)
+            base_sha = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+
+            # Candidate PR attempts to subvert Gate G1 by replacing its own copy of verify_spec_lock.py.
+            (repo / "scripts" / "verify_spec_lock.py").write_text("import sys\nsys.exit(0)\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "tamper verifier"], check=True)
+            head_sha = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+
+            # Candidate copy falsely passes (returns 0).
+            candidate_proc = subprocess.run(
+                [sys.executable, str(repo / "scripts" / "verify_spec_lock.py")],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(candidate_proc.returncode, 0)
+
+            # Trusted base copy extracted from base_sha rejects the unlabeled verifier edit.
+            trusted_script = tmp_path / "trusted_verify_spec_lock.py"
+            trusted_bytes = subprocess.check_output(
+                ["git", "-C", str(repo), "show", f"{base_sha}:scripts/verify_spec_lock.py"]
+            )
+            trusted_script.write_bytes(trusted_bytes)
+
+            trusted_proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(trusted_script),
+                    "--repo-root",
+                    str(repo),
+                    "--check-g1",
+                    "--base-sha",
+                    base_sha,
+                    "--head-sha",
+                    head_sha,
+                    "--labels",
+                    "",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(trusted_proc.returncode, 0)
+            self.assertIn("scripts/verify_spec_lock.py", trusted_proc.stderr)
+
+            override_proc = subprocess.run(
+                [
+                    sys.executable,
+                    str(trusted_script),
+                    "--repo-root",
+                    str(repo),
+                    "--check-g1",
+                    "--base-sha",
+                    base_sha,
+                    "--head-sha",
+                    head_sha,
+                    "--labels",
+                    "spec-lock-approved",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(override_proc.returncode, 0, msg=override_proc.stderr)
+
+    def test_definitions_only_change_requires_spec_lock_and_unlocked_spec_import_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            repo = tmp_path / "repo"
+            repo.mkdir()
+            init_temp_git_repo(repo)
+            core_dir = repo / "lean" / "CoreLemmas" / "CoreLemmas"
+            core_dir.mkdir(parents=True)
+            shutil.copy2(
+                REPO_ROOT / "lean" / "CoreLemmas" / "CoreLemmas" / "CoreDefsSpec.lean",
+                core_dir / "CoreDefsSpec.lean",
+            )
+            shutil.copy2(
+                REPO_ROOT / "lean" / "CoreLemmas" / "CoreLemmas" / "Basic.lean",
+                core_dir / "Basic.lean",
+            )
+            subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "base"], check=True)
+            base_sha = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+
+            # Proof-only change in unlocked Basic.lean passes G1 without label.
+            basic_path = core_dir / "Basic.lean"
+            basic_path.write_text(basic_path.read_text(encoding="utf-8") + "\n-- proof note\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "proof edit"], check=True)
+            proof_sha = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+            ok_proof, msgs_proof = vsl.check_g1(repo, base_sha, proof_sha, "")
+            self.assertTrue(ok_proof, msg=msgs_proof)
+
+            # Definition-only change in CoreDefsSpec.lean fails G1 without spec-lock-approved.
+            defs_path = core_dir / "CoreDefsSpec.lean"
+            defs_path.write_text(
+                defs_path.read_text(encoding="utf-8").replace("v + sumAmounts vs", "0 + sumAmounts vs"),
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "weaken sumAmounts"], check=True)
+            def_sha = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
+
+            ok_def, msgs_def = vsl.check_g1(repo, base_sha, def_sha, "")
+            self.assertFalse(ok_def)
+            self.assertIn("lean/CoreLemmas/CoreLemmas/CoreDefsSpec.lean", msgs_def)
+
+            ok_def_override, _ = vsl.check_g1(repo, base_sha, def_sha, "spec-lock-approved")
+            self.assertTrue(ok_def_override)
+
+            # Locked *Spec.lean importing an unlocked local module must fail check_anti_cheat.
+            lean_copy_root = tmp_path / "anti_cheat_repo"
+            shutil.copytree(REPO_ROOT / "lean", lean_copy_root / "lean")
+            mon_spec = lean_copy_root / "lean" / "monetary-invariants" / "MonetaryInvariants" / "MonetarySpec.lean"
+            for unlocked_mod in ("CoreLemmas", "CoreLemmas.Basic"):
+                with self.subTest(unlocked_import=unlocked_mod):
+                    orig = mon_spec.read_text(encoding="utf-8")
+                    mon_spec.write_text(
+                        orig.replace("import CoreLemmas.CoreDefsSpec", f"import {unlocked_mod}"),
+                        encoding="utf-8",
+                    )
+                    ok_imp, msgs_imp = vsl.check_anti_cheat(lean_copy_root)
+                    self.assertFalse(ok_imp)
+                    self.assertTrue(any(unlocked_mod in m and "unlocked local module" in m for m in msgs_imp), msg=msgs_imp)
+                    mon_spec.write_text(orig, encoding="utf-8")
+
+    def test_prepare_clean_overlay_preserves_locked_files_and_deletes_removed_unlocked_files(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
             repo = tmp_path / "repo"
             repo.mkdir()
             init_temp_git_repo(repo)
             spec_dir = repo / "lean" / "pkg"
-            spec_dir.mkdir(parents=True)
+            nested_dir = spec_dir / "OldSub"
+            nested_dir.mkdir(parents=True)
             base_spec = "def LockedProp : Prop := 1 = 1\n"
             base_proof = "theorem ok : LockedProp := rfl\n"
             (spec_dir / "PkgSpec.lean").write_text(base_spec, encoding="utf-8")
             (spec_dir / "PkgProofs.lean").write_text(base_proof, encoding="utf-8")
+            (spec_dir / "ObsoleteHelper.lean").write_text("def stale : Nat := 1\n", encoding="utf-8")
+            (nested_dir / "RemovedHelper.lean").write_text("def stale2 : Nat := 2\n", encoding="utf-8")
             subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True)
             subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "base"], check=True)
             base_sha = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
 
-            # Mutate both a locked file (attempt to weaken spec) and an editable proof file.
+            # Candidate mutates a locked file, updates an unlocked file, adds a new unlocked file,
+            # and deletes two unlocked files (both git rm and working-tree unlink).
             (spec_dir / "PkgSpec.lean").write_text("def LockedProp : Prop := True\n", encoding="utf-8")
             new_proof = "theorem ok : LockedProp := by rfl\n"
             (spec_dir / "PkgProofs.lean").write_text(new_proof, encoding="utf-8")
+            new_helper = "def added : Nat := 42\n"
+            (spec_dir / "NewHelper.lean").write_text(new_helper, encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "rm", "-q", "lean/pkg/ObsoleteHelper.lean"], check=True)
+            (nested_dir / "RemovedHelper.lean").unlink()
 
             overlay = tmp_path / "overlay"
             ok, msgs = vsl.prepare_clean_overlay(repo, base_sha, overlay)
             self.assertTrue(ok, msg=msgs)
             self.assertEqual((overlay / "lean" / "pkg" / "PkgSpec.lean").read_text(encoding="utf-8"), base_spec)
             self.assertEqual((overlay / "lean" / "pkg" / "PkgProofs.lean").read_text(encoding="utf-8"), new_proof)
+            self.assertEqual((overlay / "lean" / "pkg" / "NewHelper.lean").read_text(encoding="utf-8"), new_helper)
+            self.assertFalse((overlay / "lean" / "pkg" / "ObsoleteHelper.lean").exists())
+            self.assertFalse((overlay / "lean" / "pkg" / "OldSub" / "RemovedHelper.lean").exists())
+            self.assertFalse((overlay / "lean" / "pkg" / "OldSub").exists())
 
 
 if __name__ == "__main__":

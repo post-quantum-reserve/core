@@ -23,6 +23,8 @@ EXACT_LOCKED_FILES = frozenset(
         "LEDGER.json",
         "INCENTIVES.md",
         "lean/formalization.yaml",
+        "lean/monetary-invariants/MonetaryInvariants.lean",
+        "lean/mersenne31/Mersenne31.lean",
         "scripts/generate_leaderboard.py",
         "scripts/verify_spec_lock.py",
         "scripts/test_verify_spec_lock.py",
@@ -58,6 +60,7 @@ PROOF_INSTANCE_DECL_RE = re.compile(
     r"(?m)^\s*(?:@\[[^\]]*\]\s*)*(?:(?:private|protected|local|scoped|noncomputable|unsafe)\s+)*instance\b"
 )
 PROOF_INSTANCE_ATTR_RE = re.compile(r"@\[[^\]]*\binstance\b[^\]]*\]")
+LEAN_IMPORT_RE = re.compile(r"(?m)^\s*(?:(?:private|public|meta)\s+)*import\s+([A-Za-z0-9_.]+)")
 
 
 def normalize_relpath(relpath: str) -> str:
@@ -118,7 +121,21 @@ def check_g1(repo_root: Path, base_sha: str, head_sha: str, labels_csv: str) -> 
         return True, ["Maintainer override label 'spec-lock-approved' present; skipping G1 lock."]
 
     proc = subprocess.run(
-        ["git", "-C", str(repo_root), "diff", "-z", "--name-status", base_sha, head_sha],
+        [
+            "git",
+            "-c",
+            "core.hooksPath=/dev/null",
+            "-c",
+            "diff.external=",
+            "-C",
+            str(repo_root),
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "-z",
+            "--name-status",
+            f"{base_sha}...{head_sha}",
+        ],
         capture_output=True,
         check=False,
     )
@@ -376,23 +393,66 @@ def check_formalization_parity(repo_root: Path) -> list[str]:
     return errors
 
 
+def check_spec_import_closure(repo_root: Path) -> list[str]:
+    """Ensure no G1-locked *Spec.lean file imports an unlocked local Lean module."""
+    lean_root = repo_root / "lean"
+    if not lean_root.is_dir():
+        return [f"Missing lean directory at {lean_root}"]
+
+    module_map: dict[str, set[str]] = {}
+    spec_files: list[Path] = []
+    for lean_file in sorted(lean_root.rglob("*.lean")):
+        rel_parts = lean_file.relative_to(lean_root).parts
+        if ".lake" in rel_parts or "build" in rel_parts:
+            continue
+        if not rel_parts or rel_parts[0] == "open-challenges":
+            continue
+        if len(rel_parts) < 2:
+            continue
+
+        pkg_dir = lean_root / rel_parts[0]
+        mod_parts = lean_file.relative_to(pkg_dir).with_suffix("").parts
+        mod_name = ".".join(mod_parts)
+        rel_path = normalize_relpath(lean_file.relative_to(repo_root).as_posix())
+        module_map.setdefault(mod_name, set()).add(rel_path)
+
+        if lean_file.name.endswith("Spec.lean"):
+            spec_files.append(lean_file)
+
+    errors: list[str] = []
+    for spec_file in spec_files:
+        rel_spec = normalize_relpath(spec_file.relative_to(repo_root).as_posix())
+        cleaned = strip_lean_comments_and_strings(spec_file.read_text(encoding="utf-8"))
+        for match in LEAN_IMPORT_RE.finditer(cleaned):
+            mod = match.group(1)
+            line_no = cleaned[: match.start()].count("\n") + 1
+            for target_rel in sorted(module_map.get(mod, set())):
+                if not is_locked_path(target_rel):
+                    errors.append(
+                        f"{rel_spec}:{line_no}: locked spec imports unlocked local module '{mod}' ({target_rel})"
+                    )
+
+    return errors
+
+
 def check_anti_cheat(repo_root: Path) -> tuple[bool, list[str]]:
     """Run all Vero-style anti-cheating and Spec-Lock parity checks."""
     errors = scan_lean_files(repo_root)
+    errors.extend(check_spec_import_closure(repo_root))
     errors.extend(check_formalization_parity(repo_root))
     if errors:
         return False, errors
-    return True, ["Anti-cheat scan and lean/formalization.yaml <-> AxiomCheck.lean parity check passed."]
+    return True, ["Anti-cheat scan, spec import-closure check, and lean/formalization.yaml <-> AxiomCheck.lean parity check passed."]
 
 
 def prepare_clean_overlay(repo_root: Path, base_ref: str, out_dir: Path) -> tuple[bool, list[str]]:
-    """Build a Vero-style clean grading tree: base locked files from `base_ref` + non-locked files from `repo_root`."""
+    """Build a Vero-style clean grading tree: base locked files from `base_ref` + non-locked candidate files."""
     if out_dir.exists() and any(out_dir.iterdir()):
         return False, [f"Output directory already exists and is non-empty: {out_dir}"]
     out_dir.mkdir(parents=True, exist_ok=True)
 
     arch = subprocess.run(
-        ["git", "-C", str(repo_root), "archive", "--format=tar", base_ref],
+        ["git", "-c", "core.hooksPath=/dev/null", "-C", str(repo_root), "archive", "--format=tar", base_ref],
         capture_output=True,
         check=False,
     )
@@ -404,7 +464,7 @@ def prepare_clean_overlay(repo_root: Path, base_ref: str, out_dir: Path) -> tupl
         tf.extractall(out_dir, filter="data")
 
     ls_proc = subprocess.run(
-        ["git", "-C", str(repo_root), "ls-files", "-co", "--exclude-standard", "-z"],
+        ["git", "-c", "core.hooksPath=/dev/null", "-C", str(repo_root), "ls-files", "-co", "--exclude-standard", "-z"],
         capture_output=True,
         check=False,
     )
@@ -420,21 +480,25 @@ def prepare_clean_overlay(repo_root: Path, base_ref: str, out_dir: Path) -> tupl
 
     copied = 0
     skipped_locked = 0
+    present_candidates: set[str] = set()
     for rel in candidate_files:
+        src = repo_root / rel
         if is_locked_path(rel):
             skipped_locked += 1
+            if src.is_file():
+                present_candidates.add(rel)
             continue
-        src = repo_root / rel
         if not src.is_file():
             continue
+        present_candidates.add(rel)
         dst = out_dir / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src, dst)
         copied += 1
 
-    # Verify every locked file in out_dir remains byte-identical to base_ref.
+    # Remove unlocked base files deleted in the candidate tree and verify every locked base file matches base_ref.
     base_tree = subprocess.run(
-        ["git", "-C", str(repo_root), "ls-tree", "-r", "--name-only", "-z", base_ref],
+        ["git", "-c", "core.hooksPath=/dev/null", "-C", str(repo_root), "ls-tree", "-r", "--name-only", "-z", base_ref],
         capture_output=True,
         check=False,
     )
@@ -442,15 +506,28 @@ def prepare_clean_overlay(repo_root: Path, base_ref: str, out_dir: Path) -> tupl
         err = base_tree.stderr.decode("utf-8", errors="replace").strip()
         return False, [f"git ls-tree failed: {err}"]
 
+    removed_deleted = 0
     verified_locked = 0
     for raw_path in base_tree.stdout.split(b"\0"):
         if not raw_path:
             continue
         rel = normalize_relpath(raw_path.decode("utf-8", errors="surrogateescape"))
         if not is_locked_path(rel):
+            if rel not in present_candidates:
+                stale = out_dir / rel
+                if stale.is_file() or stale.is_symlink():
+                    stale.unlink()
+                    removed_deleted += 1
+                    parent = stale.parent
+                    while parent != out_dir and parent.is_dir():
+                        try:
+                            parent.rmdir()
+                        except OSError:
+                            break
+                        parent = parent.parent
             continue
         expected = subprocess.run(
-            ["git", "-C", str(repo_root), "show", f"{base_ref}:{rel}"],
+            ["git", "-c", "core.hooksPath=/dev/null", "-C", str(repo_root), "show", f"{base_ref}:{rel}"],
             capture_output=True,
             check=False,
         )
@@ -463,8 +540,8 @@ def prepare_clean_overlay(repo_root: Path, base_ref: str, out_dir: Path) -> tupl
 
     return True, [
         f"Prepared clean overlay at {out_dir} from '{base_ref}': "
-        f"copied {copied} non-locked files, skipped {skipped_locked} locked candidate paths, "
-        f"verified {verified_locked} locked base files byte-identical."
+        f"copied {copied} non-locked files, removed {removed_deleted} deleted unlocked files, "
+        f"skipped {skipped_locked} locked candidate paths, verified {verified_locked} locked base files byte-identical."
     ]
 
 
