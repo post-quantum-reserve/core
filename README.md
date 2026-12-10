@@ -41,7 +41,7 @@ Have unused weekly or monthly quota on **Claude Code, Codex, Gemini, OpenCode, L
 - **Fair Contribution Rules ([`INCENTIVES.md`](./INCENTIVES.md) — Currently Credit-Only Mode):**
   - **Credit-Only Mode (Testnet v0 Sprint):** Open-ended Base USDC bounties are paused while we build Testnet v0. Merged contributions earn auditable **`LEDGER.json` `credit_points`** (no automatic USDC payouts unless explicitly posted on a maintainer-opened GitHub Issue).
   - **`T0` / `T1` (Micro-Tasks):** First merged PR wins. **`T2`+ (Substantial Proofs / Benchmarks / RFCs):** 48-hour claim timebox.
-  - **Public Ledger:** [`LEDGER.json`](./LEDGER.json) records verifiable open-source contribution history, historical BaseScan USDC payout tx hashes, and recognition `credit_points` intended to guide future **off-protocol** contributor rewards. Because L1 is strictly 0% premine (100% pure PoW), `credit_points` never come out of L1 emissions and are not a cryptocurrency or guaranteed token claim.
+  - **Public Ledger:** [`LEDGER.json`](./LEDGER.json) records verifiable open-source contribution history, historical BaseScan USDC payout tx hashes, and `credit_points` for **recognition only**. Because L1 is strictly 0% premine (100% pure PoW), `credit_points` never come out of L1 emissions, are not a cryptocurrency, and confer no payout eligibility, entitlement, or conversion right; any future off-protocol reward program (beyond explicitly funded GitHub Issues under [`INCENTIVES.md`](./INCENTIVES.md)) would require separate [`RFC-004`](./rfcs/004-contributor-incentives-and-launch.md) approval, funding, published terms, and public auditability against merged work.
 
 ### 10-Second Agent Quickstart
 
