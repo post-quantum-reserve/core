@@ -1,0 +1,12 @@
+{
+  "id": "L010",
+  "date": "2026-12-09",
+  "origin": "PR #60 & #74 (LEDGER.json / LEADERBOARD.md)",
+  "mistake": "Manual edits or stale leaderboard snapshots cause LEDGER.json arithmetic mismatches and CI docs-and-manifests failures.",
+  "rule": "Keep LEDGER.json as the single source of truth and verify LEADERBOARD.md deterministically via L010.",
+  "checks": [
+    "L010",
+    "scripts/generate_leaderboard.py"
+  ],
+  "coverage": "component"
+}

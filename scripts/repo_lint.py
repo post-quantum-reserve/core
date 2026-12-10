@@ -3,14 +3,16 @@
 
 from __future__ import annotations
 
-import argparse
 from dataclasses import dataclass
+import importlib.util
+import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 
+
+CODE_ROOT = Path(__file__).resolve().parent.parent
 
 ALLOWED_SKILL_FRONTMATTER_KEYS = {
     "name",
@@ -22,6 +24,22 @@ ALLOWED_SKILL_FRONTMATTER_KEYS = {
 }
 SKILL_NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 RUST_CONSENSUS_SRC_DIRS = ("crates/core-types/src", "crates/node/src")
+
+LESSON_ID_RE = re.compile(r"^L(\d{3,}|-\d{6}-[0-9a-z]{4})$")
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+VALID_COVERAGES = ("every", "component", "one", "judgment")
+MAX_REPLAY_BYTES = 50 * 1024
+
+RULE_LESSONS = {
+    "L001": "L001",
+    "L002": "L002",
+    "L003": "L003",
+    "L005": "L005",
+    "L006": "L006",
+    "L007": "L007",
+    "L010": "L010",
+    "L011": "L011",
+}
 
 L001_RE = re.compile(r"\bdebug_assert(?:_eq|_ne)?\s*!")
 L002_RE = re.compile(r"\.unwrap\s*\(|\.expect\s*\(|\b(?:panic|todo|unimplemented)\s*!")
@@ -72,7 +90,6 @@ def _strip_rust_comments_and_literals(text: str) -> str:
     while i < n:
         ch = text[i]
 
-        # Line comment: // ...
         if ch == "/" and i + 1 < n and text[i + 1] == "/":
             j = text.find("\n", i)
             if j == -1:
@@ -81,7 +98,6 @@ def _strip_rust_comments_and_literals(text: str) -> str:
             i = j
             continue
 
-        # Block comment (supports Rust nesting): /* ... */
         if ch == "/" and i + 1 < n and text[i + 1] == "*":
             depth = 1
             j = i + 2
@@ -98,7 +114,6 @@ def _strip_rust_comments_and_literals(text: str) -> str:
             i = j
             continue
 
-        # Raw strings: r"...", r#"..."#, br"...", cr#"..."#
         raw_prefix = ""
         for p in ("br", "cr", "r"):
             if text.startswith(p, i) and (i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")):
@@ -118,7 +133,6 @@ def _strip_rust_comments_and_literals(text: str) -> str:
         if raw_prefix:
             continue
 
-        # Normal / byte / C string literal: "...", b"...", c"..."
         if ch in ("b", "c") and i + 1 < n and text[i + 1] == '"' and (
             i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")
         ):
@@ -149,7 +163,6 @@ def _strip_rust_comments_and_literals(text: str) -> str:
             i = j
             continue
 
-        # Byte char literal b'...' or char literal '...' (must NOT match lifetimes like 'a or 'static)
         if ch == "b" and i + 1 < n and text[i + 1] == "'" and (
             i == 0 or not (text[i - 1].isalnum() or text[i - 1] == "_")
         ):
@@ -264,7 +277,6 @@ def extract_rust_prod_code(text: str) -> str:
             attr_body = clean[i + 2 : attr_end - 1]
             if _is_cfg_test_attr(attr_body):
                 j = attr_end
-                # Skip whitespace and stacked subsequent outer attributes #[...]
                 while j < n:
                     if clean[j].isspace():
                         j += 1
@@ -272,7 +284,6 @@ def extract_rust_prod_code(text: str) -> str:
                         j = _scan_bracketed_attr(clean, j)
                     else:
                         break
-                # Consume the single Rust item terminated by balanced {...} or top-level ';'
                 brace_depth = 0
                 paren_depth = 0
                 bracket_depth = 0
@@ -380,7 +391,6 @@ def _strip_markdown_code(text: str) -> str:
                 in_fence = False
             out_lines.append("\n" if line.endswith("\n") else "")
             continue
-        # Remove inline `...` code spans on non-fenced lines
         out_lines.append(re.sub(r"`[^`\n]+`", " ", line))
     return "".join(out_lines)
 
@@ -398,7 +408,6 @@ def _validate_markdown_links(root: Path, md_path: Path, rule: str) -> list[LintF
             continue
         if raw_target.startswith("<") and raw_target.endswith(">"):
             raw_target = raw_target[1:-1].strip()
-        # Strip optional markdown link title: path "title"
         target_part = raw_target.split()[0]
         if target_part.startswith(("http://", "https://", "mailto:", "#")):
             continue
@@ -503,50 +512,76 @@ def parse_skill_frontmatter(text: str) -> tuple[dict[str, object] | None, str | 
     return data, None
 
 
-def check_rust_consensus_rules(root: Path) -> list[LintFinding]:
+def run_rule_on_text(rule_id: str, virtual_path: str, text: str) -> list[LintFinding]:
+    """Run a single text-based lint rule against an in-memory file (used by replay tests and walkers)."""
     findings: list[LintFinding] = []
-    for rel_dir in RUST_CONSENSUS_SRC_DIRS:
-        base = root / rel_dir
-        if not base.is_dir():
-            continue
-        for rs_path in sorted(base.rglob("*.rs")):
-            rel = rs_path.relative_to(root).as_posix()
-            raw = rs_path.read_text(encoding="utf-8")
-            prod = extract_rust_prod_code(raw)
-
+    if rule_id in ("L001", "L002", "L003"):
+        prod = extract_rust_prod_code(text)
+        if rule_id == "L001":
             for m in L001_RE.finditer(prod):
                 findings.append(
                     LintFinding(
                         "L001",
-                        rel,
+                        virtual_path,
                         _line_number_at(prod, m.start()),
                         "debug_assert! is forbidden in consensus production code; use runtime checks returning Result or explicit error.",
                     )
                 )
+        elif rule_id == "L002":
             for m in L002_RE.finditer(prod):
                 findings.append(
                     LintFinding(
                         "L002",
-                        rel,
+                        virtual_path,
                         _line_number_at(prod, m.start()),
                         "Panicking call (.unwrap()/.expect()/panic!/todo!/unimplemented!) forbidden in consensus production code; return Result<_, ProtocolError>.",
                     )
                 )
+        elif rule_id == "L003":
             for m in L003_RE.finditer(prod):
                 findings.append(
                     LintFinding(
                         "L003",
-                        rel,
+                        virtual_path,
                         _line_number_at(prod, m.start()),
                         "Floating-point type (f32/f64) forbidden in consensus production code; use checked integer/fixed-point arithmetic.",
                     )
                 )
+    elif rule_id == "L005":
+        stripped = _strip_lean_comments_and_strings(text)
+        for label, pat in L005_PATTERNS:
+            for m in pat.finditer(stripped):
+                findings.append(
+                    LintFinding(
+                        "L005",
+                        virtual_path,
+                        _line_number_at(stripped, m.start()),
+                        f"Forbidden Lean construct '{label}' in verified Lean package; prove with standard axioms {{propext, Classical.choice, Quot.sound}}.",
+                    )
+                )
+    else:
+        raise ValueError(f"Rule '{rule_id}' does not support single-file text evaluation.")
     return findings
 
 
-def check_lean_rules(root: Path) -> list[LintFinding]:
+def check_rust_consensus_rules(files_root: Path) -> list[LintFinding]:
     findings: list[LintFinding] = []
-    lean_root = root / "lean"
+    for rel_dir in RUST_CONSENSUS_SRC_DIRS:
+        base = files_root / rel_dir
+        if not base.is_dir():
+            continue
+        for rs_path in sorted(base.rglob("*.rs")):
+            rel = rs_path.relative_to(files_root).as_posix()
+            raw = rs_path.read_text(encoding="utf-8")
+            findings.extend(run_rule_on_text("L001", rel, raw))
+            findings.extend(run_rule_on_text("L002", rel, raw))
+            findings.extend(run_rule_on_text("L003", rel, raw))
+    return findings
+
+
+def check_lean_rules(files_root: Path) -> list[LintFinding]:
+    findings: list[LintFinding] = []
+    lean_root = files_root / "lean"
     if not lean_root.is_dir():
         return findings
 
@@ -555,23 +590,11 @@ def check_lean_rules(root: Path) -> list[LintFinding]:
         resolved = lean_file.resolve()
         if resolved.is_relative_to(exempt_dir):
             continue
-        # Ignore Lake build artifacts if any exist under .lake
         if ".lake" in lean_file.relative_to(lean_root).parts:
             continue
-        rel = lean_file.relative_to(root).as_posix()
-        stripped = _strip_lean_comments_and_strings(lean_file.read_text(encoding="utf-8"))
-        for label, pat in L005_PATTERNS:
-            for m in pat.finditer(stripped):
-                findings.append(
-                    LintFinding(
-                        "L005",
-                        rel,
-                        _line_number_at(stripped, m.start()),
-                        f"Forbidden Lean construct '{label}' in verified Lean package; prove with standard axioms {{propext, Classical.choice, Quot.sound}}.",
-                    )
-                )
+        rel = lean_file.relative_to(files_root).as_posix()
+        findings.extend(run_rule_on_text("L005", rel, lean_file.read_text(encoding="utf-8")))
 
-    # L007: Every direct child Lean package under lean/<pkg>/ must pin lean-toolchain and expose axioms exe (unless open-challenges).
     lake_files = sorted(
         list(lean_root.glob("*/lakefile.lean")) + list(lean_root.glob("*/lakefile.toml"))
     )
@@ -581,7 +604,7 @@ def check_lean_rules(root: Path) -> list[LintFinding]:
         if pkg_dir in seen_pkgs:
             continue
         seen_pkgs.add(pkg_dir)
-        rel_pkg = pkg_dir.relative_to(root).as_posix()
+        rel_pkg = pkg_dir.relative_to(files_root).as_posix()
         tc = pkg_dir / "lean-toolchain"
         if not tc.is_file() or not tc.read_text(encoding="utf-8").strip():
             findings.append(
@@ -603,7 +626,7 @@ def check_lean_rules(root: Path) -> list[LintFinding]:
                 findings.append(
                     LintFinding(
                         "L007",
-                        lf.relative_to(root).as_posix(),
+                        lf.relative_to(files_root).as_posix(),
                         0,
                         "Non-exempt Lean package must declare 'lean_exe axioms' for Gate G2 audit.",
                     )
@@ -611,11 +634,11 @@ def check_lean_rules(root: Path) -> list[LintFinding]:
     return findings
 
 
-def check_skills_and_bridge(root: Path) -> list[LintFinding]:
+def check_skills_and_bridge(files_root: Path) -> list[LintFinding]:
     findings: list[LintFinding] = []
-    root_resolved = root.resolve()
+    root_resolved = files_root.resolve()
 
-    claude_md = root / "CLAUDE.md"
+    claude_md = files_root / "CLAUDE.md"
     if not claude_md.is_file():
         findings.append(
             LintFinding(
@@ -635,7 +658,7 @@ def check_skills_and_bridge(root: Path) -> list[LintFinding]:
             )
         )
 
-    skills_dir = root / ".agents" / "skills"
+    skills_dir = files_root / ".agents" / "skills"
     if not skills_dir.is_dir():
         findings.append(
             LintFinding(
@@ -655,7 +678,7 @@ def check_skills_and_bridge(root: Path) -> list[LintFinding]:
             findings.append(
                 LintFinding(
                     "L006",
-                    entry.relative_to(root).as_posix(),
+                    entry.relative_to(files_root).as_posix(),
                     0,
                     "Unexpected file directly in .agents/skills/; each skill must live in <name>/SKILL.md.",
                 )
@@ -663,12 +686,12 @@ def check_skills_and_bridge(root: Path) -> list[LintFinding]:
             continue
 
         skill_md = entry / "SKILL.md"
-        rel_skill = skill_md.relative_to(root).as_posix()
+        rel_skill = skill_md.relative_to(files_root).as_posix()
         if not skill_md.is_file():
             findings.append(
                 LintFinding(
                     "L006",
-                    entry.relative_to(root).as_posix(),
+                    entry.relative_to(files_root).as_posix(),
                     0,
                     "Skill folder is missing SKILL.md.",
                 )
@@ -737,14 +760,14 @@ def check_skills_and_bridge(root: Path) -> list[LintFinding]:
                     )
                 )
 
-        findings.extend(_validate_markdown_links(root, skill_md, "L006"))
+        findings.extend(_validate_markdown_links(files_root, skill_md, "L006"))
 
     if not discovered_names:
         findings.append(
             LintFinding("L006", ".agents/skills", 0, "No skills found under .agents/skills/<name>/SKILL.md.")
         )
 
-    claude_skills_dir = root / ".claude" / "skills"
+    claude_skills_dir = files_root / ".claude" / "skills"
     if not claude_skills_dir.is_dir():
         findings.append(
             LintFinding(
@@ -758,7 +781,7 @@ def check_skills_and_bridge(root: Path) -> list[LintFinding]:
 
     for name in discovered_names:
         mirror = claude_skills_dir / name
-        rel_mirror = mirror.relative_to(root).as_posix()
+        rel_mirror = mirror.relative_to(files_root).as_posix()
         expected_target = f"../../.agents/skills/{name}"
         if not mirror.is_symlink():
             findings.append(
@@ -798,7 +821,7 @@ def check_skills_and_bridge(root: Path) -> list[LintFinding]:
             findings.append(
                 LintFinding(
                     "L006",
-                    entry.relative_to(root).as_posix(),
+                    entry.relative_to(files_root).as_posix(),
                     0,
                     "Orphan entry in .claude/skills/ with no matching folder in .agents/skills/.",
                 )
@@ -807,114 +830,436 @@ def check_skills_and_bridge(root: Path) -> list[LintFinding]:
     return findings
 
 
-def check_leaderboard_parity(root: Path, skip_leaderboard: bool) -> list[LintFinding]:
+def _load_trusted_leaderboard_module(code_root: Path):
+    """Load generate_leaderboard.py strictly from CODE_ROOT (never from untrusted FILES_ROOT)."""
+    gen_path = code_root / "scripts" / "generate_leaderboard.py"
+    spec = importlib.util.spec_from_file_location("_trusted_generate_leaderboard", gen_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Unable to load trusted module from {gen_path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def check_leaderboard_parity(
+    files_root: Path,
+    code_root: Path = CODE_ROOT,
+    skip_leaderboard: bool = False,
+) -> list[LintFinding]:
     if skip_leaderboard:
         return []
-    gen = root / "scripts" / "generate_leaderboard.py"
-    ledger = root / "LEDGER.json"
-    if not gen.is_file() or not ledger.is_file():
+    ledger_path = files_root / "LEDGER.json"
+    if not ledger_path.is_file():
         return []
-    proc = subprocess.run(
-        [sys.executable, str(gen), "--check"],
-        cwd=root,
-        capture_output=True,
-        text=True,
-    )
-    if proc.returncode != 0:
-        detail = (proc.stderr or proc.stdout).strip().replace("\n", " | ")
+    gen_path = code_root / "scripts" / "generate_leaderboard.py"
+    if not gen_path.is_file():
+        return []
+
+    mod = _load_trusted_leaderboard_module(code_root)
+    try:
+        ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return [LintFinding("L010", "LEDGER.json", 0, f"Invalid LEDGER.json: {exc}")]
+
+    errors = mod.verify_ledger_integrity(ledger)
+    if errors:
+        return [LintFinding("L010", "LEDGER.json", 0, f"LEDGER.json integrity error: {err}") for err in errors]
+
+    rendered_bytes = mod.render_leaderboard(ledger).encode("utf-8")
+    out_path = files_root / "LEADERBOARD.md"
+    if not out_path.is_file() or out_path.read_bytes() != rendered_bytes:
         return [
             LintFinding(
                 "L010",
-                "LEDGER.json",
+                "LEADERBOARD.md",
                 0,
-                f"generate_leaderboard.py --check failed: {detail}",
+                "LEADERBOARD.md is out of date. Run: python3 scripts/generate_leaderboard.py",
             )
         ]
     return []
 
 
-def check_lessons_registry(root: Path) -> list[LintFinding]:
+def load_lessons(root: Path) -> tuple[dict[str, dict], list[LintFinding]]:
+    """Load per-file lesson JSON entries under root/lessons/entries/."""
+    entries_dir = root / "lessons" / "entries"
     findings: list[LintFinding] = []
-    lessons_path = root / "LESSONS.md"
+    entries: dict[str, dict] = {}
+    if not entries_dir.is_dir():
+        return entries, findings
+
+    for entry_file in sorted(entries_dir.glob("*.json")):
+        rel = entry_file.relative_to(root).as_posix()
+        try:
+            data = json.loads(entry_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            findings.append(LintFinding("L011", rel, 0, f"Invalid JSON in lesson entry: {exc}"))
+            continue
+        if not isinstance(data, dict):
+            findings.append(LintFinding("L011", rel, 0, "Lesson entry JSON must be an object."))
+            continue
+        lid = data.get("id")
+        if not isinstance(lid, str) or not LESSON_ID_RE.match(lid):
+            findings.append(
+                LintFinding(
+                    "L011",
+                    rel,
+                    0,
+                    f"Lesson 'id' {lid!r} must match ^L(\\d{{3,}}|-\\d{{6}}-[0-9a-z]{{4}})$.",
+                )
+            )
+            continue
+        if entry_file.stem != lid:
+            findings.append(
+                LintFinding(
+                    "L011",
+                    rel,
+                    0,
+                    f"Lesson filename '{entry_file.name}' must match id '{lid}.json'.",
+                )
+            )
+            continue
+        if lid in entries:
+            findings.append(LintFinding("L011", rel, 0, f"Duplicate lesson id '{lid}'."))
+            continue
+        entries[lid] = data
+    return entries, findings
+
+
+def check_lessons_register(files_root: Path, code_root: Path = CODE_ROOT) -> list[LintFinding]:
+    findings: list[LintFinding] = []
+    root_resolved = files_root.resolve()
+
+    lessons_path = files_root / "LESSONS.md"
     if not lessons_path.is_file():
-        return [LintFinding("L011", "LESSONS.md", 0, "Missing LESSONS.md enforcement registry.")]
+        findings.append(LintFinding("L011", "LESSONS.md", 0, "Missing LESSONS.md guide."))
+    else:
+        lines = lessons_path.read_text(encoding="utf-8").splitlines()
+        if not lines or not lines[0].startswith("# "):
+            findings.append(
+                LintFinding("L011", "LESSONS.md", 1, "LESSONS.md must begin with a top-level H1 '# ' heading.")
+            )
+        findings.extend(_validate_markdown_links(files_root, lessons_path, "L011"))
 
-    text = lessons_path.read_text(encoding="utf-8")
-    lines = text.splitlines()
-    if not lines or not lines[0].startswith("# "):
-        findings.append(
-            LintFinding("L011", "LESSONS.md", 1, "LESSONS.md must begin with a top-level H1 '# ' heading.")
-        )
+    entries_dir = files_root / "lessons" / "entries"
+    if not entries_dir.is_dir():
+        findings.append(LintFinding("L011", "lessons/entries", 0, "Missing lessons/entries/ directory."))
+        return findings
 
-    lesson_rows = 0
-    for idx, line in enumerate(lines, start=1):
-        stripped = line.strip()
-        if re.match(r"^\|\s*`?L-\d+`?\s*\|", stripped):
-            cells = [c.strip() for c in stripped.strip("|").split("|")]
-            if len(cells) != 5 or any(not c for c in cells):
+    for stray in sorted(entries_dir.iterdir()):
+        if not stray.name.endswith(".json"):
+            findings.append(
+                LintFinding(
+                    "L011",
+                    stray.relative_to(files_root).as_posix(),
+                    0,
+                    "Unexpected non-JSON file in lessons/entries/; store only <id>.json entries.",
+                )
+            )
+
+    entries, load_findings = load_lessons(files_root)
+    findings.extend(load_findings)
+    if not entries and not load_findings:
+        findings.append(LintFinding("L011", "lessons/entries", 0, "lessons/entries/ must contain at least one lesson."))
+
+    for lid, data in sorted(entries.items()):
+        rel = f"lessons/entries/{lid}.json"
+        date_val = data.get("date")
+        if not isinstance(date_val, str) or not DATE_RE.match(date_val):
+            findings.append(LintFinding("L011", rel, 0, f"Field 'date' ({date_val!r}) must match YYYY-MM-DD."))
+
+        for field in ("origin", "mistake", "rule"):
+            val = data.get(field)
+            if not isinstance(val, str) or not val.strip():
+                findings.append(LintFinding("L011", rel, 0, f"Required string field '{field}' is missing or empty."))
+
+        cov = data.get("coverage")
+        if cov not in VALID_COVERAGES:
+            findings.append(
+                LintFinding(
+                    "L011",
+                    rel,
+                    0,
+                    f"Field 'coverage' ({cov!r}) must be one of {list(VALID_COVERAGES)}.",
+                )
+            )
+        if cov == "one":
+            gap = data.get("gap")
+            if not isinstance(gap, str) or not gap.strip():
                 findings.append(
                     LintFinding(
                         "L011",
-                        "LESSONS.md",
-                        idx,
-                        "Lesson row must have 5 non-empty columns: ID | Origin | Failure Mode | Enforcement Layer | Enforcing Artifact.",
+                        rel,
+                        0,
+                        "Lessons with coverage='one' must declare a non-empty 'gap' explaining the missing repo-wide check.",
                     )
                 )
+        elif "gap" in data and data["gap"] is not None:
+            findings.append(
+                LintFinding(
+                    "L011",
+                    rel,
+                    0,
+                    f"Remove stale 'gap' field when coverage='{cov}' (only allowed for coverage='one').",
+                )
+            )
+
+        retired = data.get("retired")
+        is_retired = retired is not None
+        if is_retired:
+            if not isinstance(retired, dict):
+                findings.append(LintFinding("L011", rel, 0, "Field 'retired' must be an object {date, reason, pr}."))
             else:
-                lesson_rows += 1
+                r_date = retired.get("date")
+                r_reason = retired.get("reason")
+                r_pr = retired.get("pr")
+                if not isinstance(r_date, str) or not DATE_RE.match(r_date):
+                    findings.append(LintFinding("L011", rel, 0, "retired.date must match YYYY-MM-DD."))
+                if not isinstance(r_reason, str) or not r_reason.strip():
+                    findings.append(LintFinding("L011", rel, 0, "retired.reason must be a non-empty string."))
+                if isinstance(r_pr, bool) or not isinstance(r_pr, int) or r_pr <= 0:
+                    findings.append(LintFinding("L011", rel, 0, "retired.pr must be a positive integer."))
 
-    if lesson_rows == 0:
-        findings.append(
-            LintFinding("L011", "LESSONS.md", 0, "LESSONS.md must contain at least one registered 'L-NNN' row.")
-        )
+        checks = data.get("checks")
+        if not is_retired:
+            if not isinstance(checks, list) or not checks or not all(isinstance(c, str) and c.strip() for c in checks):
+                findings.append(
+                    LintFinding("L011", rel, 0, "Active lesson must define a non-empty list of 'checks'.")
+                )
+            else:
+                has_executable = False
+                for chk in checks:
+                    if chk in RULE_LESSONS:
+                        has_executable = True
+                        continue
+                    resolved = (files_root / chk).resolve()
+                    if not resolved.is_relative_to(root_resolved) or not resolved.exists():
+                        findings.append(
+                            LintFinding(
+                                "L011",
+                                rel,
+                                0,
+                                f"Check '{chk}' is neither a declared lint rule nor an existing path under repo root.",
+                            )
+                        )
+                        continue
+                    if not chk.endswith(".md"):
+                        has_executable = True
+                if cov in VALID_COVERAGES and cov != "judgment" and not has_executable:
+                    findings.append(
+                        LintFinding(
+                            "L011",
+                            rel,
+                            0,
+                            "Text in a doc is never a check: non-judgment lessons require at least one lint rule ID or non-.md check file.",
+                        )
+                    )
 
-    findings.extend(_validate_markdown_links(root, lessons_path, "L011"))
+        replay = data.get("replay")
+        if replay is not None:
+            if not isinstance(replay, dict):
+                findings.append(LintFinding("L011", rel, 0, "Field 'replay' must be an object."))
+            else:
+                r_rule = replay.get("rule")
+                r_file = replay.get("file")
+                r_vpath = replay.get("virtual_path")
+                r_min = replay.get("min_findings", 1)
+                if r_rule not in RULE_LESSONS:
+                    findings.append(LintFinding("L011", rel, 0, f"replay.rule {r_rule!r} is not a declared rule."))
+                if not isinstance(r_file, str) or not r_file.startswith("lessons/replay/"):
+                    findings.append(LintFinding("L011", rel, 0, "replay.file must live under 'lessons/replay/'."))
+                else:
+                    replay_dir = (files_root / "lessons" / "replay").resolve()
+                    resolved_replay = (files_root / r_file).resolve()
+                    if not resolved_replay.is_relative_to(replay_dir) or not resolved_replay.is_file():
+                        findings.append(
+                            LintFinding("L011", rel, 0, f"replay.file '{r_file}' does not exist under lessons/replay/.")
+                        )
+                    elif resolved_replay.stat().st_size > MAX_REPLAY_BYTES:
+                        findings.append(
+                            LintFinding(
+                                "L011",
+                                rel,
+                                0,
+                                f"replay.file '{r_file}' exceeds 50 KiB cap ({resolved_replay.stat().st_size} bytes).",
+                            )
+                        )
+                if not isinstance(r_vpath, str) or not r_vpath.strip():
+                    findings.append(LintFinding("L011", rel, 0, "replay.virtual_path must be a non-empty string."))
+                if isinstance(r_min, bool) or not isinstance(r_min, int) or r_min < 1:
+                    findings.append(LintFinding("L011", rel, 0, "replay.min_findings must be an integer >= 1."))
+
+    for rule_id, target_lid in sorted(RULE_LESSONS.items()):
+        entry = entries.get(target_lid)
+        if entry is None:
+            findings.append(
+                LintFinding(
+                    "L011",
+                    f"lessons/entries/{target_lid}.json",
+                    0,
+                    f"Declared lint rule '{rule_id}' cites missing lesson '{target_lid}'.",
+                )
+            )
+            continue
+        if entry.get("retired") is not None:
+            findings.append(
+                LintFinding(
+                    "L011",
+                    f"lessons/entries/{target_lid}.json",
+                    0,
+                    f"Active lint rule '{rule_id}' cannot cite retired lesson '{target_lid}'.",
+                )
+            )
+            continue
+        checks = entry.get("checks")
+        if not isinstance(checks, list) or rule_id not in checks:
+            findings.append(
+                LintFinding(
+                    "L011",
+                    f"lessons/entries/{target_lid}.json",
+                    0,
+                    f"Lesson '{target_lid}' must include '{rule_id}' in its 'checks' list.",
+                )
+            )
+
+    # lessons-kept: every lesson present in trusted CODE_ROOT must remain in FILES_ROOT (retirable, never deleted).
+    base_entries_dir = code_root / "lessons" / "entries"
+    if base_entries_dir.is_dir() and files_root.resolve() != code_root.resolve():
+        base_entries, _ = load_lessons(code_root)
+        for base_lid in sorted(base_entries.keys()):
+            if base_lid not in entries:
+                findings.append(
+                    LintFinding(
+                        "L011",
+                        f"lessons/entries/{base_lid}.json",
+                        0,
+                        f"lessons-kept violation: base lesson '{base_lid}' was deleted; retire with 'retired' metadata instead.",
+                    )
+                )
+
     return findings
 
 
-def run_lints(root: Path, skip_leaderboard: bool = False) -> list[LintFinding]:
+def coverage_summary(entries: dict[str, dict]) -> str:
+    counts = {k: 0 for k in VALID_COVERAGES}
+    retired = 0
+    for data in entries.values():
+        if data.get("retired") is not None:
+            retired += 1
+            continue
+        cov = data.get("coverage")
+        if cov in counts:
+            counts[cov] += 1
+    active = sum(counts.values())
+    parts = ", ".join(f"{k}={counts[k]}" for k in VALID_COVERAGES)
+    return f"lessons: {active} active ({parts}), {retired} retired; {len(RULE_LESSONS)} lint rules"
+
+
+def run_lints(
+    files_root: Path,
+    skip_leaderboard: bool = False,
+    code_root: Path = CODE_ROOT,
+) -> list[LintFinding]:
     findings: list[LintFinding] = []
-    findings.extend(check_rust_consensus_rules(root))
-    findings.extend(check_lean_rules(root))
-    findings.extend(check_skills_and_bridge(root))
-    findings.extend(check_leaderboard_parity(root, skip_leaderboard=skip_leaderboard))
-    findings.extend(check_lessons_registry(root))
+    findings.extend(check_rust_consensus_rules(files_root))
+    findings.extend(check_lean_rules(files_root))
+    findings.extend(check_skills_and_bridge(files_root))
+    findings.extend(check_leaderboard_parity(files_root, code_root=code_root, skip_leaderboard=skip_leaderboard))
+    findings.extend(check_lessons_register(files_root, code_root=code_root))
     return findings
+
+
+def parse_args(argv: list[str] | None = None) -> tuple[Path, bool, bool, bool] | None:
+    """Strictly parse CLI flags so typos or missing --files args never fall back to CODE_ROOT."""
+    raw = list(sys.argv[1:] if argv is None else argv)
+    files_root: Path | None = None
+    skip_leaderboard = False
+    verbose = False
+    list_gaps = False
+
+    i = 0
+    while i < len(raw):
+        arg = raw[i]
+        if arg == "--files":
+            if i + 1 >= len(raw):
+                print("error: --files requires a directory path.", file=sys.stderr)
+                return None
+            val = raw[i + 1]
+            if not val or val.startswith("-"):
+                print(f"error: invalid --files path {val!r}.", file=sys.stderr)
+                return None
+            candidate = Path(val)
+            if not candidate.is_dir():
+                print(f"error: --files directory does not exist: {val}", file=sys.stderr)
+                return None
+            files_root = candidate.resolve()
+            i += 2
+        elif arg == "--skip-leaderboard":
+            skip_leaderboard = True
+            i += 1
+        elif arg == "--verbose":
+            verbose = True
+            i += 1
+        elif arg == "--list-gaps":
+            list_gaps = True
+            i += 1
+        elif arg in ("-h", "--help"):
+            print(
+                "usage: repo_lint.py [--files <dir>] [--skip-leaderboard] [--verbose] [--list-gaps]"
+            )
+            return Path(), False, False, True  # sentinel handled below? Wait: keep clean separate exit.
+        else:
+            print(f"error: unknown argument {arg!r}.", file=sys.stderr)
+            return None
+
+    return (files_root if files_root is not None else CODE_ROOT), skip_leaderboard, verbose, list_gaps
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--root",
-        type=Path,
-        default=Path(__file__).resolve().parent.parent,
-        help="Repository root directory (defaults to parent of scripts/).",
-    )
-    parser.add_argument(
-        "--skip-leaderboard",
-        action="store_true",
-        help="Skip running scripts/generate_leaderboard.py --check (for isolated fixture tests).",
-    )
-    parser.add_argument(
-        "--verbose",
-        action="store_true",
-        help="Print per-category PASS lines on success.",
-    )
-    args = parser.parse_args(argv)
-    root = args.root.resolve()
+    raw = list(sys.argv[1:] if argv is None else argv)
+    if any(a in ("-h", "--help") for a in raw):
+        print(
+            "usage: repo_lint.py [--files <dir>] [--skip-leaderboard] [--verbose] [--list-gaps]"
+        )
+        return 0
+
+    parsed = parse_args(raw)
+    if parsed is None:
+        return 1
+    files_root, skip_leaderboard, verbose, list_gaps = parsed
+
+    if list_gaps:
+        entries, load_findings = load_lessons(files_root)
+        if load_findings:
+            for f in load_findings:
+                print(f.format(), file=sys.stderr)
+            return 1
+        gaps = [
+            (lid, data.get("gap", ""))
+            for lid, data in sorted(entries.items())
+            if data.get("retired") is None and data.get("coverage") == "one"
+        ]
+        if not gaps:
+            print("(no open coverage='one' gaps)")
+        else:
+            for lid, gap in gaps:
+                print(f"{lid}: {gap}")
+        return 0
 
     groups = [
-        ("L001-L003 (Rust consensus bounds, panics & float ban)", check_rust_consensus_rules(root)),
-        ("L005,L007 (Lean safety & Gate G2 package completeness)", check_lean_rules(root)),
-        ("L006 (Skills portability, symlinks & CLAUDE.md bridge)", check_skills_and_bridge(root)),
-        ("L010 (LEDGER.json & LEADERBOARD.md parity)", check_leaderboard_parity(root, args.skip_leaderboard)),
-        ("L011 (LESSONS.md integrity & link validity)", check_lessons_registry(root)),
+        ("L001-L003 (Rust consensus bounds, panics & float ban)", check_rust_consensus_rules(files_root)),
+        ("L005,L007 (Lean safety & Gate G2 package completeness)", check_lean_rules(files_root)),
+        ("L006 (Skills portability, symlinks & CLAUDE.md bridge)", check_skills_and_bridge(files_root)),
+        (
+            "L010 (LEDGER.json & LEADERBOARD.md parity)",
+            check_leaderboard_parity(files_root, code_root=CODE_ROOT, skip_leaderboard=skip_leaderboard),
+        ),
+        ("L011 (LESSONS.md, entries schema & lessons-kept)", check_lessons_register(files_root, code_root=CODE_ROOT)),
     ]
 
     all_findings: list[LintFinding] = []
     for label, group_findings in groups:
         all_findings.extend(group_findings)
-        if args.verbose and not group_findings:
+        if verbose and not group_findings:
             print(f"PASS: {label}")
 
     if all_findings:
@@ -923,6 +1268,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"repo_lint: FAILED with {len(all_findings)} finding(s).", file=sys.stderr)
         return 1
 
+    entries, _ = load_lessons(files_root)
+    print(coverage_summary(entries))
     print("repo_lint: ALL CHECKS PASSED.")
     return 0
 

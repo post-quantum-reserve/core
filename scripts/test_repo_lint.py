@@ -1,32 +1,38 @@
 #!/usr/bin/env python3
-"""Unit tests proving scripts/repo_lint.py catches past failure classes and passes clean fixtures."""
+"""Unit tests proving scripts/repo_lint.py catches past failure classes and enforces lesson integrity."""
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
 import os
 from pathlib import Path
+import re
+import shutil
 import sys
 import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import lesson_id
 import repo_lint
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
 
+def _write_lesson(root: Path, lid: str, payload: dict) -> None:
+    entries = root / "lessons" / "entries"
+    entries.mkdir(parents=True, exist_ok=True)
+    (entries / f"{lid}.json").write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+
+
 def _scaffold_valid_repo(root: Path) -> None:
     """Create a minimal clean repository layout passing all repo_lint rules."""
     (root / "AGENTS.md").write_text("# AGENTS.md\n", encoding="utf-8")
     (root / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
-    (root / "LESSONS.md").write_text(
-        "# LESSONS.md\n\n"
-        "| ID | Origin | Failure Mode | Enforcement Layer | Enforcing Artifact |\n"
-        "| --- | --- | --- | --- | --- |\n"
-        "| `L-001` | PR #53 | `debug_assert!` in release | Lint | [`AGENTS.md`](./AGENTS.md) |\n",
-        encoding="utf-8",
-    )
+    (root / "LESSONS.md").write_text("# LESSONS.md\n\nSee [`AGENTS.md`](./AGENTS.md).\n", encoding="utf-8")
 
     skill_dir = root / ".agents" / "skills" / "demo-skill"
     skill_dir.mkdir(parents=True)
@@ -71,11 +77,47 @@ def _scaffold_valid_repo(root: Path) -> None:
     )
     (lean_pkg / "Spec.lean").write_text("theorem ok : True := trivial\n", encoding="utf-8")
 
+    # Seed matching lessons for every declared rule in RULE_LESSONS.
+    for rule_id, lid in repo_lint.RULE_LESSONS.items():
+        _write_lesson(
+            root,
+            lid,
+            {
+                "id": lid,
+                "date": "2026-12-10",
+                "origin": "fixture",
+                "mistake": f"Seed mistake for {rule_id}",
+                "rule": f"Seed rule for {rule_id}",
+                "checks": [rule_id],
+                "coverage": "every",
+            },
+        )
+
 
 class RepoLintTests(unittest.TestCase):
     def test_real_repo_passes_all_lints(self) -> None:
-        findings = repo_lint.run_lints(REPO_ROOT, skip_leaderboard=False)
+        findings = repo_lint.run_lints(REPO_ROOT, skip_leaderboard=False, code_root=REPO_ROOT)
         self.assertEqual(findings, [], "\n".join(f.format() for f in findings))
+
+    def test_all_real_lesson_replays_fail_their_declared_rules(self) -> None:
+        entries, load_findings = repo_lint.load_lessons(REPO_ROOT)
+        self.assertEqual(load_findings, [])
+        replays_checked = 0
+        for lid, data in sorted(entries.items()):
+            replay = data.get("replay")
+            if not replay:
+                continue
+            replays_checked += 1
+            replay_path = REPO_ROOT / replay["file"]
+            text = replay_path.read_text(encoding="utf-8")
+            findings = repo_lint.run_rule_on_text(replay["rule"], replay["virtual_path"], text)
+            min_hits = replay.get("min_findings", 1)
+            self.assertGreaterEqual(
+                len(findings),
+                min_hits,
+                f"Replay {lid} ({replay['file']}) expected >= {min_hits} findings for {replay['rule']}, got {len(findings)}",
+            )
+        self.assertGreaterEqual(replays_checked, 3)
 
     def test_l001_catches_debug_assert_and_allows_tests_and_comments(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -95,7 +137,7 @@ class RepoLintTests(unittest.TestCase):
                 "}\n",
                 encoding="utf-8",
             )
-            findings = repo_lint.run_lints(root, skip_leaderboard=True)
+            findings = repo_lint.run_lints(root, skip_leaderboard=True, code_root=root)
             l001 = [f for f in findings if f.rule == "L001"]
             self.assertEqual(len(l001), 1)
             self.assertEqual(l001[0].line, 4)
@@ -119,11 +161,11 @@ class RepoLintTests(unittest.TestCase):
                 "    None::<u8>.unwrap()\n"
                 "}\n\n"
                 "pub fn bad_expect_with_array_sig() -> [u8; 2] {\n"
-                "    Some([1, 2]).expect(\"boom\")\n"
+                '    Some([1, 2]).expect("boom")\n'
                 "}\n",
                 encoding="utf-8",
             )
-            findings = repo_lint.run_lints(root, skip_leaderboard=True)
+            findings = repo_lint.run_lints(root, skip_leaderboard=True, code_root=root)
             l002 = [f for f in findings if f.rule == "L002"]
             self.assertEqual([f.line for f in l002], [13, 17])
 
@@ -138,7 +180,7 @@ class RepoLintTests(unittest.TestCase):
                 "}\n",
                 encoding="utf-8",
             )
-            findings = repo_lint.run_lints(root, skip_leaderboard=True)
+            findings = repo_lint.run_lints(root, skip_leaderboard=True, code_root=root)
             l003 = [f for f in findings if f.rule == "L003"]
             self.assertEqual(len(l003), 3)
 
@@ -147,29 +189,26 @@ class RepoLintTests(unittest.TestCase):
             root = Path(tmp)
             _scaffold_valid_repo(root)
 
-            # Strings and comments inside verified pkg must NOT trigger
             (root / "lean" / "verified-pkg" / "Axioms.lean").write_text(
                 '-- sorry admit axiom unsafe in line comment\n'
                 '/- nested /- sorry -/ block comment -/\n'
                 'def msg : String := "sorryAx"\n',
                 encoding="utf-8",
             )
-            # Open-challenges statements with sorry must be exempt
             oc = root / "lean" / "open-challenges"
             oc.mkdir(parents=True)
             (oc / "lean-toolchain").write_text("leanprover/lean4:v4.14.0\n", encoding="utf-8")
             (oc / "lakefile.lean").write_text("import Lake\nopen Lake DSL\npackage «open»\n", encoding="utf-8")
             (oc / "Open.lean").write_text("theorem challenge : False := by sorry\n", encoding="utf-8")
-            self.assertEqual(repo_lint.run_lints(root, skip_leaderboard=True), [])
+            self.assertEqual(repo_lint.run_lints(root, skip_leaderboard=True, code_root=root), [])
 
-            # Now inject real forbidden constructs into verified-pkg
             (root / "lean" / "verified-pkg" / "Bad.lean").write_text(
                 "axiom custom_ax : False\n"
                 "unsafe def badImpl : Nat := 0\n"
                 "theorem hole : True := by sorry\n",
                 encoding="utf-8",
             )
-            findings = repo_lint.run_lints(root, skip_leaderboard=True)
+            findings = repo_lint.run_lints(root, skip_leaderboard=True, code_root=root)
             l005 = [f for f in findings if f.rule == "L005"]
             self.assertEqual(len(l005), 3)
 
@@ -185,29 +224,48 @@ class RepoLintTests(unittest.TestCase):
                     "---\nname: demo-skill\ndescription: Valid.\ncontext: fork\n---\n# Hi\n",
                     encoding="utf-8",
                 )
-                self.assertTrue(any(f.rule == "L006" and "context" in f.message for f in repo_lint.run_lints(root, True)))
+                self.assertTrue(
+                    any(f.rule == "L006" and "context" in f.message for f in repo_lint.run_lints(root, True, root))
+                )
 
             with self.subTest("mismatched_name"):
                 skill_md.write_text(
                     "---\nname: other-name\ndescription: Valid.\n---\n# Hi\n",
                     encoding="utf-8",
                 )
-                self.assertTrue(any(f.rule == "L006" and "does not match folder name" in f.message for f in repo_lint.run_lints(root, True)))
+                self.assertTrue(
+                    any(
+                        f.rule == "L006" and "does not match folder name" in f.message
+                        for f in repo_lint.run_lints(root, True, root)
+                    )
+                )
 
             with self.subTest("description_over_500_chars"):
                 skill_md.write_text(
                     f"---\nname: demo-skill\ndescription: {'a' * 501}\n---\n# Hi\n",
                     encoding="utf-8",
                 )
-                self.assertTrue(any(f.rule == "L006" and "exceeds 500 chars" in f.message for f in repo_lint.run_lints(root, True)))
+                self.assertTrue(
+                    any(
+                        f.rule == "L006" and "exceeds 500 chars" in f.message
+                        for f in repo_lint.run_lints(root, True, root)
+                    )
+                )
 
             with self.subTest("body_over_200_lines"):
                 skill_md.write_text(good_skill + ("\nline" * 200), encoding="utf-8")
-                self.assertTrue(any(f.rule == "L006" and "limit 200" in f.message for f in repo_lint.run_lints(root, True)))
+                self.assertTrue(
+                    any(f.rule == "L006" and "limit 200" in f.message for f in repo_lint.run_lints(root, True, root))
+                )
 
             with self.subTest("broken_relative_link"):
                 skill_md.write_text(good_skill + "\nSee [missing](../../../NO_SUCH_FILE.md).\n", encoding="utf-8")
-                self.assertTrue(any(f.rule == "L006" and "Broken relative link" in f.message for f in repo_lint.run_lints(root, True)))
+                self.assertTrue(
+                    any(
+                        f.rule == "L006" and "Broken relative link" in f.message
+                        for f in repo_lint.run_lints(root, True, root)
+                    )
+                )
 
             skill_md.write_text(good_skill, encoding="utf-8")
 
@@ -215,22 +273,39 @@ class RepoLintTests(unittest.TestCase):
                 mirror = root / ".claude" / "skills" / "demo-skill"
                 mirror.unlink()
                 os.symlink(".agents/skills/demo-skill", mirror)
-                self.assertTrue(any(f.rule == "L006" and "Symlink target" in f.message for f in repo_lint.run_lints(root, True)))
+                self.assertTrue(
+                    any(
+                        f.rule == "L006" and "Symlink target" in f.message
+                        for f in repo_lint.run_lints(root, True, root)
+                    )
+                )
                 mirror.unlink()
 
             with self.subTest("missing_symlink"):
-                self.assertTrue(any(f.rule == "L006" and "Missing symlink" in f.message for f in repo_lint.run_lints(root, True)))
+                self.assertTrue(
+                    any(
+                        f.rule == "L006" and "Missing symlink" in f.message
+                        for f in repo_lint.run_lints(root, True, root)
+                    )
+                )
                 os.symlink("../../.agents/skills/demo-skill", root / ".claude" / "skills" / "demo-skill")
 
             with self.subTest("orphan_claude_skill"):
                 orphan = root / ".claude" / "skills" / "ghost"
                 orphan.mkdir()
-                self.assertTrue(any(f.rule == "L006" and "Orphan entry" in f.message for f in repo_lint.run_lints(root, True)))
+                self.assertTrue(
+                    any(
+                        f.rule == "L006" and "Orphan entry" in f.message
+                        for f in repo_lint.run_lints(root, True, root)
+                    )
+                )
                 orphan.rmdir()
 
             with self.subTest("diverged_claude_md"):
                 (root / "CLAUDE.md").write_text("# Custom divergent file\n", encoding="utf-8")
-                self.assertTrue(any(f.rule == "L006" and "@AGENTS.md" in f.message for f in repo_lint.run_lints(root, True)))
+                self.assertTrue(
+                    any(f.rule == "L006" and "@AGENTS.md" in f.message for f in repo_lint.run_lints(root, True, root))
+                )
 
     def test_l007_catches_missing_axioms_exe_and_toolchain(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -239,7 +314,7 @@ class RepoLintTests(unittest.TestCase):
             pkg = root / "lean" / "new-pkg"
             pkg.mkdir(parents=True)
             (pkg / "lakefile.lean").write_text("import Lake\nopen Lake DSL\npackage «new»\n", encoding="utf-8")
-            findings = repo_lint.run_lints(root, skip_leaderboard=True)
+            findings = repo_lint.run_lints(root, skip_leaderboard=True, code_root=root)
             l007 = [f for f in findings if f.rule == "L007"]
             self.assertEqual(len(l007), 2)
 
@@ -248,16 +323,223 @@ class RepoLintTests(unittest.TestCase):
             root = Path(tmp)
             _scaffold_valid_repo(root)
             (root / "LESSONS.md").write_text(
-                "# LESSONS.md\n\n"
-                "| ID | Origin | Failure Mode | Enforcement Layer | Enforcing Artifact |\n"
-                "| --- | --- | --- | --- | --- |\n"
-                "| `L-001` | PR #53 | bad | Lint | [`missing.rs`](./missing.rs) |\n",
+                "# LESSONS.md\n\nSee [`missing.rs`](./missing.rs).\n",
                 encoding="utf-8",
             )
-            findings = repo_lint.run_lints(root, skip_leaderboard=True)
+            findings = repo_lint.run_lints(root, skip_leaderboard=True, code_root=root)
             l011 = [f for f in findings if f.rule == "L011"]
             self.assertEqual(len(l011), 1)
             self.assertIn("Broken relative link", l011[0].message)
+
+    def test_l011_register_schema_coverage_gap_prose_refusal_and_lessons_kept(self) -> None:
+        with tempfile.TemporaryDirectory() as base_tmp, tempfile.TemporaryDirectory() as pr_tmp:
+            base_root = Path(base_tmp)
+            pr_root = Path(pr_tmp)
+            _scaffold_valid_repo(base_root)
+            _write_lesson(
+                base_root,
+                "L-261210-abcd",
+                {
+                    "id": "L-261210-abcd",
+                    "date": "2026-12-10",
+                    "origin": "PR #99",
+                    "mistake": "Historical mistake.",
+                    "rule": "Historical rule.",
+                    "checks": ["crates/core-types/src/lib.rs"],
+                    "coverage": "component",
+                },
+            )
+            _scaffold_valid_repo(pr_root)
+            _write_lesson(
+                pr_root,
+                "L-261210-abcd",
+                {
+                    "id": "L-261210-abcd",
+                    "date": "2026-12-10",
+                    "origin": "PR #99",
+                    "mistake": "Historical mistake.",
+                    "rule": "Historical rule.",
+                    "checks": ["crates/core-types/src/lib.rs"],
+                    "coverage": "component",
+                },
+            )
+
+            with self.subTest("filename_id_mismatch"):
+                bad = pr_root / "lessons" / "entries" / "L-261210-zzzz.json"
+                bad.write_text(
+                    json.dumps(
+                        {
+                            "id": "L-261210-yyyy",
+                            "date": "2026-12-10",
+                            "origin": "x",
+                            "mistake": "m",
+                            "rule": "r",
+                            "checks": ["AGENTS.md"],
+                            "coverage": "judgment",
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                self.assertTrue(
+                    any(f.rule == "L011" and "must match id" in f.message for f in repo_lint.run_lints(pr_root, True, base_root))
+                )
+                bad.unlink()
+
+            with self.subTest("unknown_coverage"):
+                _write_lesson(
+                    pr_root,
+                    "L-261210-cov1",
+                    {
+                        "id": "L-261210-cov1",
+                        "date": "2026-12-10",
+                        "origin": "x",
+                        "mistake": "m",
+                        "rule": "r",
+                        "checks": ["crates/core-types/src/lib.rs"],
+                        "coverage": "global",
+                    },
+                )
+                self.assertTrue(
+                    any(f.rule == "L011" and "coverage" in f.message for f in repo_lint.run_lints(pr_root, True, base_root))
+                )
+                (pr_root / "lessons" / "entries" / "L-261210-cov1.json").unlink()
+
+            with self.subTest("one_missing_gap"):
+                _write_lesson(
+                    pr_root,
+                    "L-261210-one1",
+                    {
+                        "id": "L-261210-one1",
+                        "date": "2026-12-10",
+                        "origin": "x",
+                        "mistake": "m",
+                        "rule": "r",
+                        "checks": ["crates/core-types/src/lib.rs"],
+                        "coverage": "one",
+                    },
+                )
+                self.assertTrue(
+                    any(f.rule == "L011" and "gap" in f.message for f in repo_lint.run_lints(pr_root, True, base_root))
+                )
+                (pr_root / "lessons" / "entries" / "L-261210-one1.json").unlink()
+
+            with self.subTest("non_judgment_prose_only_refused"):
+                _write_lesson(
+                    pr_root,
+                    "L-261210-doc1",
+                    {
+                        "id": "L-261210-doc1",
+                        "date": "2026-12-10",
+                        "origin": "x",
+                        "mistake": "m",
+                        "rule": "r",
+                        "checks": ["AGENTS.md"],
+                        "coverage": "component",
+                    },
+                )
+                self.assertTrue(
+                    any(
+                        f.rule == "L011" and "Text in a doc is never a check" in f.message
+                        for f in repo_lint.run_lints(pr_root, True, base_root)
+                    )
+                )
+                (pr_root / "lessons" / "entries" / "L-261210-doc1.json").unlink()
+
+            with self.subTest("missing_check_path"):
+                _write_lesson(
+                    pr_root,
+                    "L-261210-chk1",
+                    {
+                        "id": "L-261210-chk1",
+                        "date": "2026-12-10",
+                        "origin": "x",
+                        "mistake": "m",
+                        "rule": "r",
+                        "checks": ["scripts/does_not_exist.py"],
+                        "coverage": "component",
+                    },
+                )
+                self.assertTrue(
+                    any(f.rule == "L011" and "existing path" in f.message for f in repo_lint.run_lints(pr_root, True, base_root))
+                )
+                (pr_root / "lessons" / "entries" / "L-261210-chk1.json").unlink()
+
+            with self.subTest("deleting_base_lesson_fails_lessons_kept"):
+                (pr_root / "lessons" / "entries" / "L-261210-abcd.json").unlink()
+                self.assertTrue(
+                    any(f.rule == "L011" and "lessons-kept" in f.message for f in repo_lint.run_lints(pr_root, True, base_root))
+                )
+
+            with self.subTest("retiring_base_lesson_succeeds_even_if_check_removed"):
+                _write_lesson(
+                    pr_root,
+                    "L-261210-abcd",
+                    {
+                        "id": "L-261210-abcd",
+                        "date": "2026-12-10",
+                        "origin": "PR #99",
+                        "mistake": "Historical mistake.",
+                        "rule": "Historical rule.",
+                        "checks": ["scripts/removed_old_script.py"],
+                        "coverage": "component",
+                        "retired": {
+                            "date": "2026-12-10",
+                            "reason": "Superseded by crate refactor.",
+                            "pr": 105,
+                        },
+                    },
+                )
+                self.assertEqual(repo_lint.run_lints(pr_root, True, base_root), [])
+
+    def test_l010_never_executes_untrusted_files_root_script(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            files_root = Path(tmp)
+            _scaffold_valid_repo(files_root)
+            for extra_lid in ("L004", "L008", "L009"):
+                _write_lesson(
+                    files_root,
+                    extra_lid,
+                    {
+                        "id": extra_lid,
+                        "date": "2026-12-10",
+                        "origin": "fixture",
+                        "mistake": "Seed extra lesson.",
+                        "rule": "Seed extra rule.",
+                        "checks": ["AGENTS.md"],
+                        "coverage": "judgment",
+                    },
+                )
+            (files_root / "scripts").mkdir(parents=True)
+            (files_root / "scripts" / "generate_leaderboard.py").write_text(
+                'raise RuntimeError("POISON: untrusted FILES_ROOT script must never run!")\n',
+                encoding="utf-8",
+            )
+            shutil.copy2(REPO_ROOT / "LEDGER.json", files_root / "LEDGER.json")
+            shutil.copy2(REPO_ROOT / "LEADERBOARD.md", files_root / "LEADERBOARD.md")
+
+            self.assertEqual(
+                repo_lint.check_leaderboard_parity(files_root, code_root=REPO_ROOT, skip_leaderboard=False),
+                [],
+            )
+            findings = repo_lint.run_lints(files_root, skip_leaderboard=False, code_root=REPO_ROOT)
+            self.assertEqual(findings, [], "\n".join(f.format() for f in findings))
+
+    def test_cli_files_flag_strict_validation_and_list_gaps(self) -> None:
+        for bad_args in (["--files"], ["--files", "--verbose"], ["--files", ""], ["--files", "/no/such/dir"], ["--bogus"]):
+            with contextlib.redirect_stderr(io.StringIO()):
+                rc = repo_lint.main(bad_args)
+            self.assertNotEqual(rc, 0, f"Expected non-zero exit for args {bad_args}")
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = repo_lint.main(["--list-gaps"])
+        self.assertEqual(rc, 0)
+        self.assertIn("L004:", buf.getvalue())
+
+    def test_lesson_id_generator_format(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            generated = lesson_id.new_lesson_id(Path(tmp))
+            self.assertRegex(generated, r"^L-\d{6}-[0-9a-z]{4}$")
 
 
 if __name__ == "__main__":
