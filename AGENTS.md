@@ -29,7 +29,7 @@ All autonomous coding agents (Antigravity, Claude Code, Codex, OpenCode, Lean pr
    - Each pass follows [`REVIEW.md`](./REVIEW.md) (loaded from `origin/main`), checks the change against [`CONSTITUTION.md`](./CONSTITUTION.md) and [`ARCHITECTURE.md`](./ARCHITECTURE.md), and must be pairwise distinct from both the PR author (human or agent session) and the other reviewer(s) — preferring distinct models when both passes are agent-run. Neither an author, co-author, nor assisting operator (including via an alternate GitHub account) counts as a reviewer of their own change.
    - For PRs touching `G1`-locked paths (`CONSTITUTION.md`, `deny.toml`, `LEDGER.json`, `INCENTIVES.md`, `.github/workflows/*`, or locked `*Spec.lean`), at least one pass must come from a maintainer or a reviewer already accepted by maintainers.
    - Each review pass must include the canonical `Reviewer:` line defined in [`REVIEW.md`](./REVIEW.md) §5 (`Reviewer: @<github-handle> via <Harness> (<Model>), session <session-id> — non-author`, or `Reviewer: @<github-handle> (human) — non-author` for human-only reviews, using a real session ID) and record the exact reviewed head commit SHA (`Commit Reviewed: <head-sha>`).
-   - Passing CI is necessary but not a review pass. Before merging, the merging maintainer confirms both passes reviewed the **current head SHA** (or that each reviewer explicitly reaffirmed their pass after inspecting the intervening diff).
+   - Passing CI is necessary but not a review pass. Before merging, the merging maintainer confirms both passes reviewed the **current head SHA** (or that each reviewer explicitly reaffirmed their pass for that exact new head SHA after inspecting the intervening diff).
 
 ---
 

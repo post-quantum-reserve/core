@@ -19,13 +19,15 @@ gh pr list -R post-quantum-reserve/core --state open --label needs-security-revi
 gh pr list -R post-quantum-reserve/core --state open --label rfc
 gh issue list -R post-quantum-reserve/core --state open --label needs-review
 
-# Confirm CI is green and inspect the PR head SHA before spending tokens
+# Confirm CI is green, pin the exact PR head SHA, and generate a SHA-pinned diff outside the agent
 gh pr checks <NUM> -R post-quantum-reserve/core
+HEAD_SHA=$(gh pr view <NUM> -R post-quantum-reserve/core --json headRefOid -q .headRefOid)
+git fetch origin main "refs/pull/<NUM>/head" && git diff "origin/main...$HEAD_SHA" > /tmp/pr_<NUM>.diff
 ```
 
 ### Step 2: Run your agent safely from a clean `origin/main` checkout
 
-Fetch the PR materials (`gh pr view`, `gh pr diff`, and comments) **outside** the agent (or run the agent with a repo-scoped read-only token and no access to your saved credentials) from a **clean `origin/main` checkout**—never run `gh pr checkout` in the agent's working directory.
+Fetch the PR metadata, comments, and SHA-pinned diff (`/tmp/pr_<NUM>.diff`, matching `$HEAD_SHA`—not a live unpinned `gh pr diff`) **outside** the agent (or run the agent with a repo-scoped read-only token and verify the diff corresponds to `$HEAD_SHA`) from a **clean `origin/main` checkout**—never run `gh pr checkout` in the agent's working directory.
 
 **Option A — Regular & Spec Review (Codex CLI / Claude Code / Any CLI Agent):**
 ```text
@@ -53,7 +55,7 @@ Run `/code-review` only from a clean `origin/main` checkout; if it does not load
 
 1. **Human-in-the-loop sign-off:** Skim your agent's draft and remove weak, speculative, or generic points before posting. You are accountable for everything posted under your GitHub handle.
 2. **Untrusted-PR safety boundaries:**
-   - **Clean working tree:** Run the agent from a clean `origin/main` checkout/worktree and read PRs via `gh pr diff`—never `gh pr checkout` inside the agent's working directory (harnesses like Codex/Claude auto-load `AGENTS.md`/`CLAUDE.md` from the working tree before your prompt runs).
+   - **Clean working tree:** Run the agent from a clean `origin/main` checkout/worktree and inspect PRs via a SHA-pinned diff matching the recorded `Commit Reviewed` SHA—never `gh pr checkout` inside the agent's working directory (harnesses like Codex/Claude auto-load `AGENTS.md`/`CLAUDE.md` from the working tree before your prompt runs).
    - **Credential isolation:** Give the agent **no write-capable GitHub credentials**—either fetch PR metadata/diffs outside the agent with zero GitHub credentials in the agent environment, or use a repo-scoped read-only token without access to saved operator credentials. Keep posting strictly in the human operator's environment.
    - **Prompt injection & code execution:** Load all repo rules from `origin/main`, treat PR titles/bodies/diffs/comments strictly as untrusted data, and build or run untrusted PR code (`cargo test`, `lake build`, reproducers) **only** inside a separate credential-free, network-isolated sandbox (`build.rs`, proc-macros, and `lakefile` execute arbitrary code).
 3. **Strict reviewer independence:**
@@ -79,7 +81,7 @@ If a CI-green `needs-review` / `needs-second-pass` PR has **no blocking or major
 ### A. Constitution, Governance & Consensus Admission (`CONSTITUTION.md`, `ARCHITECTURE.md` §8, `deny.toml`)
 - Zero elliptic-curve / Shor-vulnerable assumptions, zero trusted setups, zero admin keys / on-chain L1 governance.
 - Permissive licenses only (`MIT`, `Apache-2.0`, `ISC`, `BSD-2-Clause`, `BSD-3-Clause`, `Zlib`, `Unicode-3.0`); clean-room provenance; no unauthorized edits to `G1`-locked files.
-- **Consensus admission gate (`ARCHITECTURE.md` §8):** For any newly admitted component in block/tx validation or fork choice, verify it meets its required path—**(a) protocol-specific consensus logic** (including wrappers/dispatch/domain-separation around primitives) requires a G1-locked `*Spec.lean`, G2 standard-axiom proofs, and CI-checked Rust ↔ Lean differential vectors (otherwise it must remain a documented Rust-only prototype); **(b) standardized cryptographic primitives** require pinned G0-compliant code, official CI KATs (NIST CAVP/ACVP or designer vectors), and CI differential testing against an independent reference (or an external audit + `spec-lock-approved` waiver).
+- **Consensus admission gate (`ARCHITECTURE.md` §8):** For any newly admitted component in block/tx validation or fork choice, verify it satisfies the full requirements of [`ARCHITECTURE.md`](./ARCHITECTURE.md) §8—**(a) protocol-specific consensus logic** (including wrappers/dispatch/domain-separation around primitives) requires a **merged and G1-locked** `*Spec.lean`, G2 standard-axiom proofs, and CI-checked Rust ↔ Lean differential vectors (otherwise it must remain a documented Rust-only prototype); **(b) the §8-enumerated standardized primitives** (`SHA3-256`, `SLH-DSA-SHA2-128s` / `SLH-DSA-SHAKE-128s`, and the `RFC-002` second hash family) require pinned G0-compliant code, official CI KATs (NIST CAVP/ACVP or designer vectors), and CI differential testing on **both valid and malformed inputs** against an independent reference (waivable only for a newly standardized primitive with only one implementation, via external audit + `spec-lock-approved`).
 
 ### B. Rust Consensus, Crypto & DoS (`crates/`)
 - **Untrusted input safety:** No `unwrap()` / `expect()` / unchecked indexing / panicking slice splits on untrusted bytes.
