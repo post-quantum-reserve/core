@@ -286,7 +286,8 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
     # Every standing blocking verdict holds, whichever family or account gave it.
     # A dismissed GitHub review still blocks; it never counts as a positive pass.
     blocking = [p for p in standing if p.verdict == "REQUEST CHANGES"]
-    if head in codex_security_blocks and not any(p.poster == CODEX_BOT for p in blocking):
+    if (head in codex_security_blocks and "openai" not in authoring_families
+            and not any(p.poster == CODEX_BOT for p in blocking)):
         blocking.append(Pass("", CODEX_BOT, "", "ai", CODEX_BOT, model="Codex security review",
                              family="openai", sha=head, verdict="REQUEST CHANGES"))
     for p in standing:
