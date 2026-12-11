@@ -157,7 +157,9 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
     pr = gh.request("GET", f"/repos/{repo}/pulls/{number}")
     head = pr["head"]["sha"]
     labels = {lab["name"] for lab in pr.get("labels", [])}
-    files = [f["filename"] for f in gh.pages(f"/repos/{repo}/pulls/{number}/files")]
+    # A rename counts as touching both its old and its new path.
+    files = [path for f in gh.pages(f"/repos/{repo}/pulls/{number}/files")
+             for path in (f["filename"], f.get("previous_filename")) if path]
     commits = gh.pages(f"/repos/{repo}/pulls/{number}/commits")
 
     in_category = CATEGORY_LABEL in labels or any(matches(f, CATEGORY_GLOBS) for f in files)
