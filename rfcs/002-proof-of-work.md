@@ -22,7 +22,7 @@ For a decentralized Store of Value in an era of massive AI datacenters, Proof of
 
 ## Open Problem: Elastic HBM GPU Participation Without Existential Integrity Risk
 
-> **Scope note:** This section states an open design problem only and **intentionally proposes no solutions**. Two zero-consensus-change baselines ("Easy Wins" A & B) and one consensus candidate construction, all for discussion only, are in separate sections below.
+> **Scope note:** This section states an open design problem only and **intentionally proposes no solutions**. Four zero-consensus-change baselines ("Easy Wins" A–D), empirical lessons from 2024–2026 GPU/HBM launches, and one consensus candidate construction — all for discussion only — follow in separate sections below.
 
 ### Motivation & Opportunity
 
@@ -75,21 +75,47 @@ To be checkable under Constitution §2.2, a positive construction or an impossib
 
 ---
 
-## Zero-Consensus-Change Baselines ("Easy Wins" A & B)
+## Zero-Consensus-Change Baselines ("Easy Wins" A–D)
 
-Before adding any permanent L1 consensus rules, second DAAs, or subsidy splits, two **100% off-consensus** paths already put modern GPUs to work with zero added consensus soundness or reorg risk. Competing proposals should treat **Easy Win A + Easy Win B** as the baseline to beat:
+Before adding any permanent L1 consensus rules, second DAAs, or subsidy splits, four **100% off-consensus** paths put modern GPUs — and specifically high-capacity, multi-`TB/s` HBM GPUs in **C** and **D** — to high-value work with zero added consensus soundness or reorg risk. Competing proposals should treat **Easy Wins A–D** as the baseline to beat:
 
-1. **Easy Win A — Off-Consensus STARK Witness Compression for Sync & Constrained Relay ([Draft PR #103](https://github.com/post-quantum-reserve/core/pull/103) Stage 1, `RFC-003`):**
+1. **Easy Win A — Off-Consensus Per-Block STARK Witness Compression for Sync & Constrained Relay ([Draft PR #103](https://github.com/post-quantum-reserve/core/pull/103) Stage 1, `RFC-003`):**
    - **How it works:** Consensus signatures remain raw `SLH-DSA` (`ARCHITECTURE.md` §3–§4.1), while GPUs generate `Mersenne31` Circle-STARK proofs **off-consensus** aggregating `7,856 B` signatures for fast initial block download (IBD), light clients, and constrained-link (`A3` / LEO satellite) block relay (~4–7× smaller payloads).
    - **Why it is an easy win:** Zero consensus soundness risk, zero PoW security-budget dilution, zero new `*Spec.lean` blockers for Testnet v0, and zero Mainnet ossification lock-in — while directly leveraging [`lean/mersenne31`](../lean/mersenne31) and producing real benchmarks to decide later whether consensus-level aggregation (PR #103 Stage 2) is worth its `ARCHITECTURE.md` §8 Lean proof bar.
-   - **Scope limit:** Absorbs useful proving work for tens to low hundreds of GPUs (currently compute-bound rather than HBM-specific), not gigawatt-scale idle hyperscaler HBM fleets.
+   - **Hardware profile & scope limit:** Small batches fit in `16–24 GB` GDDR VRAM (currently compute-bound: `B200` HBM3e measured ~1.3× `RTX 5090` GDDR7 in RISC Zero), absorbing tens to low hundreds of GPUs rather than gigawatt-scale hyperscaler fleets.
 
 2. **Easy Win B — Official Day-0 Open-Source GPU Kernel for the Cold-Start Window ([Issue #95](https://github.com/post-quantum-reserve/core/issues/95)):**
    - **How it works:** Under a fresh two-family hash PoW (`SHA3-256(BLAKE3(header))`), zero dedicated ASICs exist at launch. Shipping a fast, permissively licensed (`MIT OR Apache-2.0`) CUDA/ROCm reference miner in `#95` lets idle datacenter/HBM GPUs mine the chain directly during the 6–18 month cold-start window — collapsing any private stealth-kernel discount — and naturally hands off to sunk-cost ASICs as value-at-stake grows.
    - **Why it is an easy win:** Zero extra consensus rules, zero second DAA, zero subsidy split, and zero permanent L1 complexity.
-   - **Scope limit:** GPU mining participation is temporary (ending once dedicated ASICs dominate), and `A1` cold-start rental exposure applies to the baseline PoW during that window.
+   - **Hardware profile & scope limit:** Temporary cold-start participation (ending once dedicated ASICs dominate); `A1` cold-start rental exposure still applies to the baseline PoW during that window.
 
-> **Decision bar for consensus-level GPU mechanisms:** Any proposal that adds permanent L1 consensus rules for GPUs (such as the *Reward-Only HBM Shares* candidate below, or PR #103 Stage 2) should show clear net value **above** shipping **Easy Win A + Easy Win B** alone, after pricing in fixed-budget `A1` security dilution and `ARCHITECTURE.md` §8 formal-verification surface.
+3. **Easy Win C — HBM-Resident Recursive "Genesis-to-Tip" Chain Proofs Replacing Trusted `AssumeUTXO` ([Issue #96](https://github.com/post-quantum-reserve/core/issues/96) & [`RFC-003`](./003-pq-cryptography-and-privacy.md)):**
+   - **How it works:** Instead of Bitcoin-style developer-hardcoded `AssumeUTXO` snapshot hashes (which introduce human trust), off-peak HBM nodes incrementally fold a **whole-chain recursive Circle-STARK** (`Block 0 → Tip H`: header chain, 256-bit ASERT cumulative work, UTXO commitment transitions, value conservation, and historical `SLH-DSA` witnesses) so any fresh node, mobile cold vault, Starlink terminal, or ephemeral AI agent (`#96`) can verify mathematical Block-0 finality + the live UTXO root in ~15 ms (`< 500 KB` proof).
+   - **Why HBM specifically dominates:** Unlike small mempool batches (Easy Win A), whole-epoch / whole-chain recursive folding + large UTXO Merkle commitment sweeps require **`40–150+ GB` active trace working sets** and multi-`TB/s` memory bandwidth. Consumer `16–24 GB` GPUs spill over `~64 GB/s` PCIe and stall, whereas `80–192 GB` HBM3e/HBM4 GPUs (`3.35–7.7 TB/s`) keep the entire recursive trace resident in HBM.
+   - **Why it is an easy win:** 100% off-consensus; archival nodes still validate raw blocks from genesis, zero new L1 attack surface, funded naturally by wallet/exchange/agent-RPC operators during off-peak GPU windows.
+
+4. **Easy Win D — HBM-Bandwidth Private Information Retrieval (PIR) for Zero-Leakage Wallet & Agent UTXO Queries ([`RFC-003`](./003-pq-cryptography-and-privacy.md)):**
+   - **How it works:** Transparent UTXOs preserve trivial supply auditability (`sum(UTXOs) ≤ 21M`, zero ZK-inflation risk), but light wallets and AI agents normally leak their IP-to-address net worth when querying RPC/Electrum servers. Post-quantum **PIR** servers pin the entire multi-gigabyte authenticated UTXO + domain-Merkle-proof table inside HBM and stream a full-database linear scan per query batch so clients retrieve balances and spendable UTXOs with **zero metadata leakage**.
+   - **Why HBM specifically dominates:** Answering PIR queries is almost purely **memory-capacity + linear memory-bandwidth (`TB/s`) bound**: an `80–192 GB` HBM GPU (`4.8–7.7 TB/s` on H200/B200) scans a `50 GB` authenticated UTXO table in `~7–10 ms` (~30–50× faster than DDR5 CPUs, and impossible in-VRAM on `16–24 GB` consumer cards).
+   - **Why it is an easy win:** 100% off-consensus and **trustless** — every PIR response carries a domain-separated Merkle proof against the header commitment, so an untrusted HBM operator cannot spoof balances or censor invisibly, while earning off-chain query fees/micropayments.
+
+*(Off-chain development corollary — [`#94` `pqr-formal-bench`](https://github.com/post-quantum-reserve/core/issues/94): packaging a 1-command container for idle HBM clusters running open-weight formal-prover LLMs also converts off-peak HBM inference directly into Lean-kernel-verified `*Proofs.lean` and executable `T4` counterexamples, with zero runtime consensus coupling.)*
+
+> **Decision bar for consensus-level GPU mechanisms:** Any proposal that adds permanent L1 consensus rules for GPUs (such as the *Reward-Only HBM Shares* candidate below, or PR #103 Stage 2) should show clear net value **above** shipping **Easy Wins A–D** alone, after pricing in fixed-budget `A1` security dilution and `ARCHITECTURE.md` §8 formal-verification surface.
+
+---
+
+## Empirical Lessons from Recent GPU & HBM Blockchain Launches (2024–2026)
+
+Recent launches targeting GPUs, ZK provers, and AI accelerators provide concrete empirical bounds on what survives contact with hardware markets:
+
+| Launch / Benchmark | Mechanism Tried | Observed Outcome (2024–2026) | Lesson / Reusable Idea for PQR |
+| --- | --- | --- | --- |
+| **Aleo** (Mainnet Sept 2024 → 2026) | PoS validators + GPU zkSNARK "Coinbase Puzzle" (`PoSW`); >100k GPUs at launch | Dedicated zkSNARK ASICs (`Goldshell AE Box`/`AE Max`, `IceRiver AE0`/`AE3`) arrived by early 2025 (~6 months), 5×'ing hashrate and pricing GPUs below electricity. `ARC-46` (Aug 2025) then required escalating staked `ALEO` per solution, centralizing mining into capital-gated pools; a March 2026 puzzle update idled ASICs awaiting vendor firmware. | **Warning:** Fixed algebraic puzzles (`MSM`/`NTT`) get ASIC'd rapidly; bolting staking onto PoW (`ARC-46`) or tweaking puzzles post-launch breaks permissionlessness and ossification. |
+| **Pearl Research** (2026) & **Nockchain** (May 2025 `ZK-PoW` + Aug 2026 `30% AI-PoW`) | **Pearl** (`ePrint 2025/685` variant) uses `FP8 (E4M3)` matrix multiplication; **Nockchain** mines STARK proofs + a 30% matmul `AI-PoW` lane | Cryptographic review (Oct 2026) noted `FP8` tensor rounding is bit-exact only on whitelisted NVIDIA silicon (breaking vendor neutrality). Nockchain's `AI-PoW` hit the **"usefulness gap"** (verifies *a* matrix was multiplied, not paid customer demand, so miners grind arbitrary matrices like nonces) alongside Year-1 emission/consensus churn. | **Validates `ARCHITECTURE.md` §6:** Floating-point / matmul PoW fails cross-vendor determinism, `O(1)` verification, and permanent L1 ossification. |
+| **Quantus (`QTC`)** (Mainnet Sept 2026) | PQ PoW L1 (`ML-DSA` lattice sigs, 21M cap) mined on GPUs via `Poseidon2-Goldilocks` | Strong initial GPU participation, **but** 27% insider genesis premine, reliance on a young algebraic hash (`Poseidon2`), and >50% single-address block share observed in Oct 2026. | **Reusable idea:** Smooth per-block emission decay `(cap − supply) / K` without halving cliffs (aligned with `#92`), and evaluating strictly minimal time-delayed cold-vault spend rules under `RFC-003`. |
+| **Quai Network** (Mainnet Feb 2025; Dec 2025 `SOAP` + `Workshares`) | Multi-algo `KawPoW` (GPU) + `SHA-256`/`Scrypt` sub-block workshares | Required repeated hard forks (`SOAP`, `Singularity`, `Polaris` through Oct 2026) to retune monetary policy and workshare caps — incompatible as a whole with Day-1 ossification. | **Two high-value primitives to study:** (1) **PoEM** (*Proof-of-Entropy-Minima*: fixed-point `−log₂(hash)` intrinsic block weight eliminating fork ties and cutting selfish-mining edges, relevant to `RFC-001`); (2) **Proportional Reward Splitting (PRS, AFT 2026)** for withholding-resistant sub-block workshare payouts. |
+| **Monero `RandomX` & Memory-Hard Survey** (Logos July 2026) | CPU/memory-latency PoW (`RandomX`, 2019) vs. DRAM-bandwidth PoW (`Ethash` / `Cuckatoo`) | Commercial `RandomX` ASICs (`Antminer X5`/`X9`, `Pinecone R1X`) shipped in 2024–2026 (~5× J/H, ~35× throughput/box), ending a ~5-year moat. | **Hardware law:** Compute-clever "ASIC resistance" is temporary; the only physical axis where custom silicon cannot beat GPUs by 10–100× is **large off-chip HBM capacity + `TB/s` bandwidth**, where an ASIC pays the same HBM stack BOM as an AI GPU. |
 
 ---
 
@@ -137,14 +163,14 @@ So the construction aims for the integrity and liveness targets above **by givin
 2. **Consensus complexity.** New rules: share format, share validity, canonical share identity and deduplication (branch-local state + reorg rollback if `w > 1`, or stateless intra-block uniqueness if `w = 1`), a second difficulty target with empty-window rules, the subsidy split, and the non-minting ceiling rule. Each is a new place for an A5 implementation bug.
 3. **Lean proof surface.** At minimum: (a) fork-choice weight is independent of the included share set; (b) exactly-once share payout (plus reorg rollback if `w > 1`) and the per-block coinbase bound with the split and non-minting rule; (c) actual minted supply is bounded by `EmissionSpec.cumulativeBlockSupply` under the split, consecutive empty windows, and sunset; (d) the share difficulty adjuster is bounded and monotone across non-empty and empty windows; (e) share encoding round-trip and canonicity. All would need statements in `lean/` before this could be considered for Testnet.
 4. **Ossification of the parameters.** `s`, `N_target`, `N_max`, `w`, the sunset schedule and the HBM puzzle itself all freeze at Mainnet. A memory-hard puzzle chosen for today's HBM GPUs may be dominated by custom silicon with integrated HBM within a decade (as happened to Equihash and Cuckatoo). That does not harm integrity here, but it erodes the distribution goal, and `s` cannot be retuned. A short sunset limits this risk.
-5. **Producer incentives over shares.** A block producer controls which shares are included and could exclude others' shares to steer the share difficulty or favor its own. Possible mitigations (a small per-share inclusion bonus to the producer, a fixed per-share reward rather than a pro-rata pool) need analysis.
+5. **Producer incentives over shares.** A block producer controls which shares are included and could exclude others' shares to steer the share difficulty or favor its own. Possible mitigations (a small per-share inclusion bonus to the producer, a fixed per-share reward rather than a pro-rata pool, or Proportional Reward Splitting as analyzed in Quai's AFT 2026 workshare model) need analysis.
 6. **Capture of the share reward.** A hyperscaler with large idle fleets could win most of the `s` fraction. That is not an integrity failure, but it can undercut the fair-distribution goal that motivates the design. The distribution claim therefore needs its own model.
 7. **Header and bandwidth cost.** `N_max` shares per block add a few KB at most for compact cycle proofs. This needs measuring against A3.
 
 ### Evidence needed before this goes further
 
 - A `crates/adversary-sim` scenario verifying: (a) fork-choice invariance as `α_H` varies from `0` to `1` at fixed `α_A`, **and** (b) an equal-dollar `A1` attack-cost comparison holding external attack budget and duration `t` fixed while honest baseline-PoW capacity responds to the `(1 − s)` split (including cold-start overlap where HBM GPUs can run the baseline puzzle), plus block cadence and share issuance at `δ = 1` across consecutive empty windows.
-- An attack-cost and participation table comparing this consensus candidate against the **Zero-Consensus-Change Baselines (Easy Wins A & B)** with sourced rental and ASIC `$/hash` figures.
+- An attack-cost and participation table comparing this consensus candidate against the **Zero-Consensus-Change Baselines (Easy Wins A–D)** with sourced rental and ASIC `$/hash` figures.
 - A verification benchmark for the chosen share puzzle on a commodity CPU, compared with the §3 `≈ 4.7 µs` header check.
 
 ---
