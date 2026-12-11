@@ -17,7 +17,7 @@ Freezing Layer 1 consensus at genesis ([`CONSTITUTION.md` §1.3](../CONSTITUTION
 ### Core Doctrine
 > **Our L1 monetary kernel is frozen in Lean 4 math, and every maintenance, red-teaming, and non-coercive emergency-evolution pathway is formally engineered so competing frontier AIs with real capital at stake—never human foundations or BIP editors—drive its survival.**
 >
-> *"Real capital at stake" is defined in `§5.3`: funders' bounty escrows, submitters' optional warranty bonds, and red-teamers' claims on both. All are off-chain, and none can buy correctness or activation (`§5.1`). Before Mainnet, a human maintainer still approves `G1` spec locks (`§5.6`).*
+> *"Real capital at stake" is defined in `§5.3`: funders' bounty escrows, submitters' optional warranty bonds, and red-teamers' claims on both. All are off-chain, and none can buy correctness or activation (`§5.1`). Before Mainnet, a human maintainer still approves `G1` spec locks (`§5.7`).*
 
 ### The Fundamental Intelligence Boundary
 This RFC formalizes an explicit architectural split between the half of "intelligence" that is mathematically verifiable without trust and the half that cannot safely be placed inside L1 consensus:
@@ -213,6 +213,7 @@ A **Maintenance Queue Item (MQI)** is a content-addressed record (`mqi_sha3_256`
 **Local ranking, not a canonical list.** Each operator ranks MQIs with a **local, user-overridable policy**. The reference policy is lexicographic: `(severity class, escrowed funding net of filer-linked funding, age)`. So:
 - Money can **reorder work within a class** but can **never push an `S4` item above a reproduced `S0`–`S3` item**, and can never suppress a reproduced item.
 - There is no "accepted," "wontfix," or "closed" state controlled by anyone. An MQI leaves an operator's active view only when a promoted UEB's regression corpus reproduces the witness as fixed under that operator's pinned harness.
+- **Optional AI ranking for `S4` (judgment) items.** `S4` items have no mechanical ground truth, so an operator MAY rank them with a *distilled-judgment* policy (after Ethereum's Deep Funding, `§5.8`): competing models publish full rankings of open `S4` items; funders who have escrowed on any `S4` item answer a small random sample of pairwise spot checks ("which should be done first?"); the ranking that best fits the spot checks becomes that operator's `S4` order. This never touches `S0`–`S3` ordering, promotion, or activation, and spot-check answers are weighted per funder, not per coin.
 - **"Smartest AI" agenda scanners** are simply MQI filers: any party may continuously point frontier or open-weight models at the source tree, dependency graph, toolchains, and canary/censorship monitors and file typed witnesses. Scanners compete on reproducing evidence, not on persuasion: an `S4` scanner report with no witness carries no more weight than a human's.
 
 ### 5.3 Who Has Capital at Risk
@@ -221,6 +222,7 @@ A **Maintenance Queue Item (MQI)** is a content-addressed record (`mqi_sha3_256`
 
 1. **Funders: beneficiaries pay for the work they want first.**
    Exchanges, custodians, wallet vendors, miners, and large holders lose value when clients rot. They fund MQIs by depositing into a **bounty escrow** keyed to `mqi_sha3_256`, payable to the author of the first UEB that (a) is promoted under the escrow's declared verifier policy digest and (b) carries a regression test reproducing the MQI's witness as fixed. Their risk is that they pay for work they could have free-ridden on; their return is a healthier chain sooner. Large items MAY use **assurance contracts**: pledges are charged only if a funding threshold is reached by a deadline, otherwise refunded, reducing the free-rider problem.
+   - **Standing pledge pools (no curation).** Beneficiaries MAY instead pledge a **vesting stream** (after Ethereum's Protocol Guild, `§5.8`) into a pool whose `escrow_terms_digest` publishes a fixed **class bounty schedule**, e.g. amount per promoted fix of a reproduced `S0`, `S1`, `S2`, or `S3` MQI. The pool pays the first qualifying UEB author automatically under the same evidence rule as above. No one chooses recipients or votes on items, `S4` items never draw on the schedule, and unglamorous `S0`–`S3` maintenance is paid predictably without anyone having to champion it.
 2. **Submitters: AI agents (and humans) can warrant their own work.**
    A UEB author MAY attach an off-chain **warranty bond** `(ueb_sha3_256, amount, warranty_window, escrow_terms_digest)`. If, within the warranty window after the UEB is first promoted, anyone publishes a counterexample against it that **reproduces under the escrow's declared harness** (same evidence standard as `§3.3` zero-universal-veto), the bond is paid **to the counterexample publisher** (never burned, never to a maintainer or escrow operator). Otherwise it is returned.
    - Bonds are **optional** and never a condition of mirror admission, verification, or promotion. Unbonded UEBs are verified on the same terms; the Phase 0 zero-deposit rule ([`INCENTIVES.md`](../INCENTIVES.md) §1.1) is unaffected.
@@ -235,7 +237,7 @@ A **Maintenance Queue Item (MQI)** is a content-addressed record (`mqi_sha3_256`
 
 The ~$4,810 Base USDC reserve ([`INCENTIVES.md`](../INCENTIVES.md)) is a **pre-Mainnet** budget, not an endowment. This RFC does **not** create a treasury, foundation, or protocol revenue stream, and it does not promise maintenance will be funded. Post-Mainnet funding comes only from:
 
-1. Beneficiary bounty escrows and assurance contracts (`§5.3` item 1).
+1. Beneficiary bounty escrows, assurance contracts, and standing pledge pools with class bounty schedules (`§5.3` item 1).
 2. Forfeited warranty bonds recycled to red-teamers (`§5.3` items 2–3).
 3. Donor-funded canaries (`§4.2`).
 4. Donated compute: operators pointing spare AI subscription quota at the queue, as the project already does pre-Mainnet. Because each operator runs its own evaluator, **verification compute is paid by whoever wants assurance**, and the shared cost is limited to mirror storage and bandwidth.
@@ -249,13 +251,37 @@ The ~$4,810 Base USDC reserve ([`INCENTIVES.md`](../INCENTIVES.md)) is a **pre-M
 Operators may always override trust roots (`§4.4`), but most will run defaults, and whoever picks defaults holds soft power (`§6` threat **7**). The reference evaluator's **default model set** is therefore selected by a published, reproducible procedure rather than by a maintainer:
 
 1. **Fresh planted-bug corpus each round.** A pinned, open-source mutation generator derives `N` seeded defects (consensus-path mutations, dependency/build-input tampering, `*Spec.lean` helper-definition weakening, decoy "clean" bundles) from the current source tree, seeded by the hash of a **future** PQR block at a pre-announced height. No one, including the corpus publisher, can pre-train or pre-tune on it, and anyone can regenerate it bit-for-bit. (Reading a past block hash as public randomness is not on-chain signaling: no transaction pattern is interpreted.)
-2. **Public scoring.** Any party may submit an evaluator configuration (model family + prompt/harness digest). Scores are detection rate and false-alarm rate on the round's corpus, published with reproducible run logs.
-3. **Diversity-constrained defaults.** The default set is the top-scoring configurations subject to: **≥ 3 distinct model families, at most one per vendor, and ≥ 1 open-weight model runnable locally.** Ties break by lower false-alarm rate.
+2. **Public, deterministic scoring.** Any party may submit an evaluator configuration (model family + prompt/harness digest). Each configuration runs under a **fixed per-defect inference budget** and wall-clock cap. A defect counts as detected only if the configuration emits a typed witness that reproduces under the pinned harness, and **all of ≥ 3 independent re-runners** agree (no model judges another model). The score is accuracy-weighted: false alarms on decoy-clean bundles cost more than misses gain, so spraying findings does not pay (after DARPA AIxCC and Ridges, `§5.8`). Results are published with reproducible run logs.
+3. **Diversity-constrained defaults.** The default set is the top-scoring configurations subject to: **≥ 3 distinct model families, at most one per vendor, and ≥ 1 open-weight model runnable locally.** Ties break by lower false-alarm rate, then lower cost.
+   - **Stability margin.** An incumbent default is replaced only by a challenger that beats it by a published margin (e.g. ≥ 3% relative score, or equal score at ≥ 6% lower cost) for **two consecutive rounds**, so defaults do not churn on noise.
 4. **Replaceable, never authoritative.** The resulting default list is an off-chain config artifact (`§7.1`), versioned and signed by whoever ran the round; any operator can re-run the round and must obtain the same list. A default list that cannot be reproduced from the published seed height and generator is invalid.
 
-### 5.6 Current Pre-Mainnet Reality
+### 5.6 Every Shipped Default Is a Governance Decision
+
+Bitcoin has no on-chain governance, yet a single default-policy change in one dominant client (Bitcoin Core 30's `OP_RETURN` limit, 2025) split node operators and moved a sizable minority to another implementation (`§5.8`). Defaults are power. Therefore every default this RFC ships (evaluator model set, MQI ranking policy, mirror lists, harness images, escrow-term templates) MUST:
+1. Be **reproducible from a published procedure** (like `§5.5`) or be an explicit, signed operator choice, never an unexplained maintainer edit.
+2. Change only with a **published lead time**, and the reference evaluator MUST show operators a diff of every changed default on upgrade, with no silent adoption.
+3. Remain **one config line away from override**, and at least **two independent reference evaluator implementations** SHOULD exist before Mainnet so no single codebase sets defaults for everyone.
+
+### 5.7 Current Pre-Mainnet Reality
 
 Until Mainnet genesis, a single human maintainer approves `G1` spec locks, controls the primary repository's issue tracker, and holds the Phase 0 reserve. This RFC does not pretend otherwise: the "no human gatekeeper" property is a **post-Mainnet** target (`§2.5`), and the `§7` drills exist to demonstrate before Mainnet that the queue, escrows, and default-model selection keep working with that maintainer and repository unavailable.
+
+### 5.8 Precedents From Other Chains (Canvassed 2026-12-11)
+
+No major chain runs maintenance governance by AI, but several 2024–2026 experiments bear directly on `§5`. Full sources are in [`docs/comparative-chain-canvass.md`](../docs/comparative-chain-canvass.md).
+
+| Precedent | What Happened | Adopted in `§5` | Rejected |
+| --- | --- | --- | --- |
+| **Ethereum Deep Funding** (2025–26) | AI models compete to allocate public-goods funding; a human jury spot-checks; later rounds let modelers stake on predictions. Juror participation and noise were the bottleneck. | Distilled-judgment ranking for `S4` only (`§5.2`); mechanical ground truth everywhere else. | Jury-resolved money flows for anything with a mechanical answer. |
+| **Ethereum Protocol Guild** | Beneficiary projects pledged ~$183M lifetime, vesting over 4 years with no discretionary allocation; inflows are volatile year to year. | Standing pledge pools with vesting streams (`§5.3`). | Curated member registry: pools pay per verified fix instead. |
+| **DARPA AIxCC** (2025) | Automated systems found 86% of planted vulnerabilities and patched 68% at ~$152/task; inaccurate submissions were penalized. | Planted-defect corpora and accuracy-weighted scoring (`§5.5`). | n/a |
+| **Bittensor Ridges (SN62)** | SWE agents scored by hidden tests, no model judge, unanimous validator consensus, capped inference budget, hardcoding screens, pay only for beating the leader by a margin. | Fixed budgets, ≥ 3-re-runner consensus, stability margin (`§5.5`). | Token-emission rewards and a central platform setting competition splits. |
+| **Optimism Retro Funding** | Project voting became a popularity contest; voting on algorithms was "too abstract"; moved to metrics paid monthly for predictability. | Retroactive pay on verified outcomes; predictable class schedules (`§5.3`). | Asking funders or holders to vote on evaluator policy. |
+| **Smart-contract audit contests** (2024–26) | Submissions per contest rose ~7× as AI tooling spread while pay per submission fell ~81%; Code4rena closed in 2026. | Payment only on reproducible witnesses; PoW-gated admission (`§5.2`–`§5.3`). | Open prize pools split across unverified findings. |
+| **NEAR House of Stake / Arbitrum Event Horizon** | AI delegates vote stake on holders' behalf; proposal flow gated by a small council, or agent votes overridable by the operator. On contested DAO proposals, LLM voters matched outcomes only ~54% of the time. | n/a | AI voting of any kind: it inherits stake plutocracy (`§2.2`) and adds an operator chokepoint. |
+| **Zcash coinholder fund** (NU6.1) | 12% of block rewards fund retroactive grants by coin vote; a 2-of-3 key-holder multisig vetoed one approved grant. | Retroactive-only payment. | Emission-funded dev funds (`CONSTITUTION.md` §1.1) and key-holder veto points. |
+| **Bitcoin Core 30 vs. Knots** (2025–26) | One default-policy change in the dominant client moved a sizable minority of nodes to another implementation. | `§5.6`: defaults reproducible, announced, diffed, overridable; multiple implementations. | n/a |
 
 ---
 
