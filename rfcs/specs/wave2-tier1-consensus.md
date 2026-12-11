@@ -183,7 +183,9 @@ Genesis randomness mixes two independent future sources. The genesis is unpredic
    - the drand round `R_launch`;
    - the `miner_tag` template below.
 
-   `H_btc` must be above the Bitcoin tip at `T_freeze`, and chosen so that `H_btc + K_BTC` is expected at least 1 h before `GENESIS_TIMESTAMP`.
+   `H_btc` is the Bitcoin tip height at `T_freeze` plus `⌊(GENESIS_TIMESTAMP − 12 h − T_freeze) / 600 s⌋`, so its expected mining time is 12 h before launch.
+   - **Disclosure window:** the header timestamp of block `H_btc` must fall in `[GENESIS_TIMESTAMP − MAX_BTC_LEAD_SECS, GENESIS_TIMESTAMP + MAX_BEACON_WAIT_SECS]`, with `MAX_BTC_LEAD_SECS = 86,400` (24 h). Outside this window the launch aborts (step 5).
+   - **Abort odds `[estimate]`:** with a 7-day lead (≈ 1,008 Bitcoin blocks, σ ≈ 5.3 h at constant hashrate), the window aborts ≈ 2.3 % of launches. Bitcoin hashrate drift adds to this.
 2. **`Coinbase.miner_tag` (exactly `79 B`):** `b"PQR-MAINNET-V1:"` `[0..15]` ‖ `btc_hash_be(H_btc)` `[15..47]` ‖ `drand_randomness_32B` `[47..79]`.
 3. **Bitcoin input `[15..47]`:**
    - **Value:** the hash of the block at height `H_btc` on the Bitcoin most-work chain, once that block has `≥ K_BTC` confirmations (the tip is at `≥ H_btc + K_BTC − 1`).
@@ -195,12 +197,13 @@ Genesis randomness mixes two independent future sources. The genesis is unpredic
    - `crates/node` contains no elliptic-curve or Bitcoin code. It only checks `expected_genesis_id`.
 5. **Outage rule:** the launch window aborts, with no discretionary substitution, if within `MAX_BEACON_WAIT_SECS = 3,600` after `GENESIS_TIMESTAMP` either:
    - round `R_launch` is not public, or
-   - block `H_btc` does not have `≥ K_BTC` confirmations.
+   - block `H_btc` does not have `≥ K_BTC` confirmations; or
+   - block `H_btc`'s header timestamp is earlier than `GENESIS_TIMESTAMP − MAX_BTC_LEAD_SECS` (Bitcoin beacon disclosed too early).
 
    A new manifest (`≥ 48 h` notice) then pins a new `(H_btc′, R_launch′, GENESIS_TIMESTAMP′)`.
 6. Because height 0 fixes `nonce = [0u8; 32]` and `outputs = []`, every participant computes the same genesis block and `expected_genesis_id = block_id(genesis)`, which is pinned into `NetworkConfig::MAINNET`. There is no height-0 nonce race.
 7. **Head-start bound:** before `GENESIS_TIMESTAMP`, nobody can know the genesis unless they can predict **both** inputs.
-   - An attacker who breaks or controls drand learns the genesis only once `H_btc` is public, roughly `K_BTC` Bitcoin blocks (about 1 h) before launch, instead of 7 days.
+   - An attacker who breaks or controls drand learns the genesis only once `H_btc` is public. The disclosure window bounds that to `MAX_BTC_LEAD_SECS` plus Bitcoin's header-timestamp slack (≈ 2 h), so at most ≈ 26 h before launch, instead of 7 days.
    - The miner of `H_btc` sees its hash about one Bitcoin block earlier than everyone else, and still cannot predict the drand round.
 
 ### 6.2 `GENESIS_NBITS` calibration (hard side, no consensus slow-start)
