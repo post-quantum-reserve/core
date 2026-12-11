@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 
 
@@ -24,6 +25,14 @@ ALLOWED_SKILL_FRONTMATTER_KEYS = {
 }
 SKILL_NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 RUST_CONSENSUS_SRC_DIRS = ("crates/core-types/src", "crates/node/src")
+
+LEAN_TOOLCHAIN_PIN_RE = re.compile(r"^leanprover/lean4:v\d+\.\d+\.\d+$")
+G2_AXIOMS_EXE_GREP_ERE = (
+    r'^[[:space:]]*lean_exe[[:space:]]+axioms([[:space:]]|$)|^[[:space:]]*name[[:space:]]*=[[:space:]]*"axioms"'
+)
+G2_AXIOMS_EXE_LINE_RE = re.compile(
+    r'^[ \t\r\f\v]*lean_exe[ \t\r\f\v]+axioms(?:[ \t\r\f\v]|$)|^[ \t\r\f\v]*name[ \t\r\f\v]*=[ \t\r\f\v]*"axioms"'
+)
 
 LESSON_ID_RE = re.compile(r"^L(\d{3,}|-\d{6}-[0-9a-z]{4})$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -395,12 +404,202 @@ def _strip_markdown_code(text: str) -> str:
     return "".join(out_lines)
 
 
-def _validate_markdown_links(root: Path, md_path: Path, rule: str) -> list[LintFinding]:
-    findings: list[LintFinding] = []
-    rel_md = md_path.relative_to(root).as_posix()
-    text = md_path.read_text(encoding="utf-8")
-    stripped = _strip_markdown_code(text)
+def _has_symlink_component(files_root: Path, candidate: Path) -> Path | None:
+    """Return the first symlink component from resolved files_root down to candidate, or None."""
+    cur = files_root
+    for part in candidate.relative_to(files_root).parts:
+        cur = cur / part
+        if cur.is_symlink():
+            return cur
+    return None
+
+
+def _validate_contained_dir(files_root: Path, candidate_dir: Path, rule: str) -> tuple[bool, list[LintFinding]]:
+    """Verify candidate_dir is a real, non-symlinked directory contained inside resolved files_root."""
+    sym = _has_symlink_component(files_root, candidate_dir)
+    if sym is not None:
+        sym_rel = sym.relative_to(files_root).as_posix()
+        return False, [
+            LintFinding(
+                rule,
+                sym_rel,
+                0,
+                f"Unexpected symlink '{sym_rel}' in candidate tree; expected a contained directory.",
+            )
+        ]
+    if not os.path.lexists(candidate_dir):
+        return False, []
+    rel = candidate_dir.relative_to(files_root).as_posix()
+    try:
+        st = os.lstat(candidate_dir)
+    except OSError as exc:
+        return False, [LintFinding(rule, rel, 0, f"Unable to stat candidate directory '{rel}': {exc}")]
+    if not stat.S_ISDIR(st.st_mode):
+        return False, [LintFinding(rule, rel, 0, f"Expected directory at '{rel}'.")]
+    if not candidate_dir.resolve().is_relative_to(files_root):
+        return False, [LintFinding(rule, rel, 0, f"Directory '{rel}' resolves outside repository root.")]
+    return True, []
+
+
+def _read_contained_regular_bytes(
+    files_root: Path, candidate: Path, rule: str
+) -> tuple[bytes | None, LintFinding | None]:
+    """Read candidate file bytes only after verifying containment and regular-file status (no symlinks)."""
+    rel = candidate.relative_to(files_root).as_posix()
+    sym = _has_symlink_component(files_root, candidate)
+    if sym is not None:
+        sym_rel = sym.relative_to(files_root).as_posix()
+        return None, LintFinding(
+            rule,
+            rel,
+            0,
+            f"Symlink '{sym_rel}' is not allowed for candidate input '{rel}' (expected contained regular file).",
+        )
+    if not os.path.lexists(candidate):
+        return None, None
+    try:
+        st = os.lstat(candidate)
+    except OSError as exc:
+        return None, LintFinding(rule, rel, 0, f"Unable to stat candidate file '{rel}': {exc}")
+    if not stat.S_ISREG(st.st_mode):
+        return None, LintFinding(rule, rel, 0, f"Candidate input '{rel}' must be a regular file.")
+    if not candidate.resolve().is_relative_to(files_root):
+        return None, LintFinding(rule, rel, 0, f"Candidate input '{rel}' resolves outside repository root.")
+
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(candidate, flags)
+    except OSError as exc:
+        return None, LintFinding(rule, rel, 0, f"Unable to open regular file '{rel}': {exc}")
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
+            return None, LintFinding(rule, rel, 0, f"Candidate input '{rel}' must be a regular file.")
+        chunks: list[bytes] = []
+        while True:
+            buf = os.read(fd, 65536)
+            if not buf:
+                break
+            chunks.append(buf)
+        return b"".join(chunks), None
+    except OSError as exc:
+        return None, LintFinding(rule, rel, 0, f"Unable to read regular file '{rel}': {exc}")
+    finally:
+        os.close(fd)
+
+
+def _read_contained_regular_text(
+    files_root: Path, candidate: Path, rule: str
+) -> tuple[str | None, LintFinding | None]:
+    """Read UTF-8 text from candidate only after containment and regular-file checks succeed."""
+    raw_bytes, finding = _read_contained_regular_bytes(files_root, candidate, rule)
+    if finding is not None or raw_bytes is None:
+        return None, finding
+    rel = candidate.relative_to(files_root).as_posix()
+    try:
+        return raw_bytes.decode("utf-8"), None
+    except UnicodeDecodeError as exc:
+        return None, LintFinding(rule, rel, 0, f"Candidate file '{rel}' is not valid UTF-8: {exc}")
+
+
+def _walk_contained_files(
+    files_root: Path,
+    base_dir: Path,
+    rule: str,
+    *,
+    suffix: str | None = None,
+    prune_dirs: set[str] | None = None,
+) -> tuple[list[Path], list[LintFinding]]:
+    """Walk base_dir without following symlinks, flagging unexpected symlinked dirs or files."""
+    ok, findings = _validate_contained_dir(files_root, base_dir, rule)
+    if not ok:
+        return [], findings
+
+    discovered: list[Path] = []
+    pruned = prune_dirs or set()
+    for dirpath, dirnames, filenames in os.walk(base_dir, topdown=True, followlinks=False):
+        dirnames.sort()
+        kept_dirs: list[str] = []
+        cur_dir = Path(dirpath)
+        for d in dirnames:
+            if d in pruned:
+                continue
+            d_path = cur_dir / d
+            if d_path.is_symlink():
+                rel_d = d_path.relative_to(files_root).as_posix()
+                findings.append(
+                    LintFinding(
+                        rule,
+                        rel_d,
+                        0,
+                        f"Unexpected symlinked directory '{rel_d}' in candidate source tree.",
+                    )
+                )
+                continue
+            kept_dirs.append(d)
+        dirnames[:] = kept_dirs
+
+        for fname in sorted(filenames):
+            f_path = cur_dir / fname
+            if f_path.is_symlink():
+                rel_f = f_path.relative_to(files_root).as_posix()
+                findings.append(
+                    LintFinding(
+                        rule,
+                        rel_f,
+                        0,
+                        f"Unexpected symlink '{rel_f}' in candidate source tree (expected regular file).",
+                    )
+                )
+                continue
+            if suffix is None or fname.endswith(suffix):
+                discovered.append(f_path)
+
+    return sorted(discovered), findings
+
+
+def _is_contained_regular_file(files_root: Path, rel_path_str: str) -> tuple[bool, Path | None]:
+    """Return (True, resolved_path) iff rel_path_str is a contained, non-symlinked regular file under files_root."""
+    rel_obj = Path(rel_path_str)
+    if rel_obj.is_absolute() or ".." in rel_obj.parts:
+        return False, None
+    candidate = files_root / rel_obj
+    if _has_symlink_component(files_root, candidate) is not None:
+        return False, None
+    if not os.path.lexists(candidate):
+        return False, None
+    try:
+        st = os.lstat(candidate)
+    except OSError:
+        return False, None
+    if not stat.S_ISREG(st.st_mode):
+        return False, None
+    resolved = candidate.resolve()
+    if not resolved.is_relative_to(files_root):
+        return False, None
+    return True, resolved
+
+
+def has_g2_axioms_exe(lake_text: str) -> bool:
+    """Match Gate G2's exact line-oriented grep -qE check in .github/workflows/ci-gates.yml."""
+    return any(G2_AXIOMS_EXE_LINE_RE.search(line) is not None for line in lake_text.splitlines())
+
+
+def _validate_markdown_links(
+    root: Path, md_path: Path, rule: str, *, preloaded_text: str | None = None
+) -> list[LintFinding]:
     root_resolved = root.resolve()
+    findings: list[LintFinding] = []
+    rel_md = md_path.relative_to(root_resolved).as_posix()
+    if preloaded_text is None:
+        text, read_finding = _read_contained_regular_text(root_resolved, md_path, rule)
+        if read_finding is not None:
+            return [read_finding]
+        if text is None:
+            return []
+    else:
+        text = preloaded_text
+    stripped = _strip_markdown_code(text)
 
     for m in MD_LINK_RE.finditer(stripped):
         raw_target = m.group(1).strip()
@@ -565,14 +764,20 @@ def run_rule_on_text(rule_id: str, virtual_path: str, text: str) -> list[LintFin
 
 
 def check_rust_consensus_rules(files_root: Path) -> list[LintFinding]:
+    root_resolved = files_root.resolve()
     findings: list[LintFinding] = []
     for rel_dir in RUST_CONSENSUS_SRC_DIRS:
-        base = files_root / rel_dir
-        if not base.is_dir():
-            continue
-        for rs_path in sorted(base.rglob("*.rs")):
-            rel = rs_path.relative_to(files_root).as_posix()
-            raw = rs_path.read_text(encoding="utf-8")
+        base = root_resolved / rel_dir
+        rs_files, walk_findings = _walk_contained_files(root_resolved, base, "L001", suffix=".rs")
+        findings.extend(walk_findings)
+        for rs_path in rs_files:
+            rel = rs_path.relative_to(root_resolved).as_posix()
+            raw, read_finding = _read_contained_regular_text(root_resolved, rs_path, "L001")
+            if read_finding is not None:
+                findings.append(read_finding)
+                continue
+            if raw is None:
+                continue
             findings.extend(run_rule_on_text("L001", rel, raw))
             findings.extend(run_rule_on_text("L002", rel, raw))
             findings.extend(run_rule_on_text("L003", rel, raw))
@@ -580,66 +785,112 @@ def check_rust_consensus_rules(files_root: Path) -> list[LintFinding]:
 
 
 def check_lean_rules(files_root: Path) -> list[LintFinding]:
+    root_resolved = files_root.resolve()
     findings: list[LintFinding] = []
-    lean_root = files_root / "lean"
-    if not lean_root.is_dir():
+    lean_root = root_resolved / "lean"
+    ok, dir_findings = _validate_contained_dir(root_resolved, lean_root, "L005")
+    findings.extend(dir_findings)
+    if not ok:
         return findings
 
-    exempt_dir = (lean_root / "open-challenges").resolve()
-    for lean_file in sorted(lean_root.rglob("*.lean")):
-        resolved = lean_file.resolve()
-        if resolved.is_relative_to(exempt_dir):
-            continue
-        if ".lake" in lean_file.relative_to(lean_root).parts:
-            continue
-        rel = lean_file.relative_to(files_root).as_posix()
-        findings.extend(run_rule_on_text("L005", rel, lean_file.read_text(encoding="utf-8")))
-
-    lake_files = sorted(
-        list(lean_root.glob("*/lakefile.lean")) + list(lean_root.glob("*/lakefile.toml"))
+    lean_files, walk_findings = _walk_contained_files(
+        root_resolved, lean_root, "L005", suffix=".lean", prune_dirs={".lake"}
     )
-    seen_pkgs: set[Path] = set()
-    for lf in lake_files:
-        pkg_dir = lf.parent
-        if pkg_dir in seen_pkgs:
+    findings.extend(walk_findings)
+    for lean_file in lean_files:
+        rel_parts = lean_file.relative_to(lean_root).parts
+        if rel_parts and rel_parts[0] == "open-challenges":
             continue
-        seen_pkgs.add(pkg_dir)
-        rel_pkg = pkg_dir.relative_to(files_root).as_posix()
-        tc = pkg_dir / "lean-toolchain"
-        if not tc.is_file() or not tc.read_text(encoding="utf-8").strip():
+        rel = lean_file.relative_to(root_resolved).as_posix()
+        raw, read_finding = _read_contained_regular_text(root_resolved, lean_file, "L005")
+        if read_finding is not None:
+            findings.append(read_finding)
+            continue
+        if raw is not None:
+            findings.extend(run_rule_on_text("L005", rel, raw))
+
+    pinned_toolchains: list[tuple[str, str]] = []
+    for child in sorted(lean_root.iterdir()):
+        if child.name.startswith(".") or child.is_symlink() or not child.is_dir():
+            continue
+        lakefiles = [child / name for name in ("lakefile.lean", "lakefile.toml") if os.path.lexists(child / name)]
+        if not lakefiles:
+            continue
+
+        rel_pkg = child.relative_to(root_resolved).as_posix()
+        tc = child / "lean-toolchain"
+        if not os.path.lexists(tc):
             findings.append(
                 LintFinding(
                     "L007",
                     f"{rel_pkg}/lean-toolchain",
                     0,
-                    "Every Lean package under lean/ must pin a non-empty lean-toolchain file.",
+                    "Every Lean package under lean/ must pin an exact 'leanprover/lean4:vX.Y.Z' lean-toolchain file.",
                 )
             )
-        if pkg_dir.name != "open-challenges":
-            lake_text = lf.read_text(encoding="utf-8")
-            has_axioms = re.search(
-                r'^\s*lean_exe\s+(?:«axioms»|axioms)(?:\s|$)|^\s*name\s*=\s*"axioms"',
-                lake_text,
-                re.MULTILINE,
-            )
-            if not has_axioms:
+        else:
+            tc_text, tc_finding = _read_contained_regular_text(root_resolved, tc, "L007")
+            if tc_finding is not None:
+                findings.append(tc_finding)
+            elif tc_text is not None:
+                tc_lines = [ln.strip() for ln in tc_text.splitlines() if ln.strip()]
+                if len(tc_lines) != 1 or not LEAN_TOOLCHAIN_PIN_RE.match(tc_lines[0]):
+                    findings.append(
+                        LintFinding(
+                            "L007",
+                            f"{rel_pkg}/lean-toolchain",
+                            1,
+                            "lean-toolchain must pin an exact release version matching 'leanprover/lean4:v<MAJOR>.<MINOR>.<PATCH>'.",
+                        )
+                    )
+                else:
+                    pinned_toolchains.append((rel_pkg, tc_lines[0]))
+
+        if child.name != "open-challenges":
+            valid_lake_texts: list[str] = []
+            had_lake_read_error = False
+            for lf in lakefiles:
+                lake_text, lf_finding = _read_contained_regular_text(root_resolved, lf, "L007")
+                if lf_finding is not None:
+                    findings.append(lf_finding)
+                    had_lake_read_error = True
+                elif lake_text is not None:
+                    valid_lake_texts.append(lake_text)
+            if not had_lake_read_error and not any(has_g2_axioms_exe(txt) for txt in valid_lake_texts):
                 findings.append(
                     LintFinding(
                         "L007",
-                        lf.relative_to(files_root).as_posix(),
+                        lakefiles[0].relative_to(root_resolved).as_posix(),
                         0,
-                        "Non-exempt Lean package must declare 'lean_exe axioms' for Gate G2 audit.",
+                        "Non-exempt Lean package must declare G2-compatible 'lean_exe axioms' (unquoted) or TOML 'name = \"axioms\"'.",
+                    )
+                )
+
+    distinct_toolchains = {ver for _, ver in pinned_toolchains}
+    if len(distinct_toolchains) > 1:
+        canonical = next(
+            (ver for pkg, ver in pinned_toolchains if pkg == "lean/CoreLemmas"),
+            pinned_toolchains[0][1],
+        )
+        for rel_pkg, ver in pinned_toolchains:
+            if ver != canonical:
+                findings.append(
+                    LintFinding(
+                        "L007",
+                        f"{rel_pkg}/lean-toolchain",
+                        1,
+                        f"Lean toolchain '{ver}' diverges from workspace pin '{canonical}'.",
                     )
                 )
     return findings
 
 
 def check_skills_and_bridge(files_root: Path) -> list[LintFinding]:
-    findings: list[LintFinding] = []
     root_resolved = files_root.resolve()
+    findings: list[LintFinding] = []
 
-    claude_md = files_root / "CLAUDE.md"
-    if not claude_md.is_file():
+    claude_md = root_resolved / "CLAUDE.md"
+    if not os.path.lexists(claude_md):
         findings.append(
             LintFinding(
                 "L006",
@@ -648,18 +899,26 @@ def check_skills_and_bridge(files_root: Path) -> list[LintFinding]:
                 "Missing CLAUDE.md bridge; create CLAUDE.md containing strictly '@AGENTS.md'.",
             )
         )
-    elif claude_md.read_text(encoding="utf-8").strip() != "@AGENTS.md":
-        findings.append(
-            LintFinding(
-                "L006",
-                "CLAUDE.md",
-                1,
-                "CLAUDE.md must contain strictly '@AGENTS.md' to preserve a single source of truth.",
+    else:
+        claude_text, claude_finding = _read_contained_regular_text(root_resolved, claude_md, "L006")
+        if claude_finding is not None:
+            findings.append(claude_finding)
+        elif claude_text is not None and claude_text.strip() != "@AGENTS.md":
+            findings.append(
+                LintFinding(
+                    "L006",
+                    "CLAUDE.md",
+                    1,
+                    "CLAUDE.md must contain strictly '@AGENTS.md' to preserve a single source of truth.",
+                )
             )
-        )
 
-    skills_dir = files_root / ".agents" / "skills"
-    if not skills_dir.is_dir():
+    skills_dir = root_resolved / ".agents" / "skills"
+    ok_skills, skills_dir_findings = _validate_contained_dir(root_resolved, skills_dir, "L006")
+    if skills_dir_findings:
+        findings.extend(skills_dir_findings)
+        return findings
+    if not ok_skills:
         findings.append(
             LintFinding(
                 "L006",
@@ -671,14 +930,26 @@ def check_skills_and_bridge(files_root: Path) -> list[LintFinding]:
         return findings
 
     discovered_names: list[str] = []
+    valid_skill_names: set[str] = set()
     for entry in sorted(skills_dir.iterdir()):
         if entry.name.startswith("."):
+            continue
+        rel_entry = entry.relative_to(root_resolved).as_posix()
+        if entry.is_symlink():
+            findings.append(
+                LintFinding(
+                    "L006",
+                    rel_entry,
+                    0,
+                    f"Unexpected symlink '{rel_entry}' in .agents/skills/; canonical skills must be real directories.",
+                )
+            )
             continue
         if not entry.is_dir():
             findings.append(
                 LintFinding(
                     "L006",
-                    entry.relative_to(files_root).as_posix(),
+                    rel_entry,
                     0,
                     "Unexpected file directly in .agents/skills/; each skill must live in <name>/SKILL.md.",
                 )
@@ -686,12 +957,12 @@ def check_skills_and_bridge(files_root: Path) -> list[LintFinding]:
             continue
 
         skill_md = entry / "SKILL.md"
-        rel_skill = skill_md.relative_to(files_root).as_posix()
-        if not skill_md.is_file():
+        rel_skill = skill_md.relative_to(root_resolved).as_posix()
+        if not os.path.lexists(skill_md):
             findings.append(
                 LintFinding(
                     "L006",
-                    entry.relative_to(files_root).as_posix(),
+                    rel_entry,
                     0,
                     "Skill folder is missing SKILL.md.",
                 )
@@ -699,7 +970,12 @@ def check_skills_and_bridge(files_root: Path) -> list[LintFinding]:
             continue
 
         discovered_names.append(entry.name)
-        text = skill_md.read_text(encoding="utf-8")
+        text, skill_finding = _read_contained_regular_text(root_resolved, skill_md, "L006")
+        if skill_finding is not None or text is None:
+            if skill_finding is not None:
+                findings.append(skill_finding)
+            continue
+        valid_skill_names.add(entry.name)
         lines = text.splitlines()
         if len(lines) > 200:
             findings.append(
@@ -760,15 +1036,19 @@ def check_skills_and_bridge(files_root: Path) -> list[LintFinding]:
                     )
                 )
 
-        findings.extend(_validate_markdown_links(files_root, skill_md, "L006"))
+        findings.extend(_validate_markdown_links(root_resolved, skill_md, "L006", preloaded_text=text))
 
     if not discovered_names:
         findings.append(
             LintFinding("L006", ".agents/skills", 0, "No skills found under .agents/skills/<name>/SKILL.md.")
         )
 
-    claude_skills_dir = files_root / ".claude" / "skills"
-    if not claude_skills_dir.is_dir():
+    claude_skills_dir = root_resolved / ".claude" / "skills"
+    ok_claude_dir, claude_dir_findings = _validate_contained_dir(root_resolved, claude_skills_dir, "L006")
+    if claude_dir_findings:
+        findings.extend(claude_dir_findings)
+        return findings
+    if not ok_claude_dir:
         findings.append(
             LintFinding(
                 "L006",
@@ -781,7 +1061,7 @@ def check_skills_and_bridge(files_root: Path) -> list[LintFinding]:
 
     for name in discovered_names:
         mirror = claude_skills_dir / name
-        rel_mirror = mirror.relative_to(files_root).as_posix()
+        rel_mirror = mirror.relative_to(root_resolved).as_posix()
         expected_target = f"../../.agents/skills/{name}"
         if not mirror.is_symlink():
             findings.append(
@@ -804,7 +1084,12 @@ def check_skills_and_bridge(files_root: Path) -> list[LintFinding]:
                 )
             )
         resolved = mirror.resolve()
-        if not resolved.is_relative_to(root_resolved) or not (mirror / "SKILL.md").is_file():
+        expected_resolved = (root_resolved / ".agents" / "skills" / name).resolve()
+        if (
+            not resolved.is_relative_to(root_resolved)
+            or resolved != expected_resolved
+            or name not in valid_skill_names
+        ):
             findings.append(
                 LintFinding(
                     "L006",
@@ -821,7 +1106,7 @@ def check_skills_and_bridge(files_root: Path) -> list[LintFinding]:
             findings.append(
                 LintFinding(
                     "L006",
-                    entry.relative_to(files_root).as_posix(),
+                    entry.relative_to(root_resolved).as_posix(),
                     0,
                     "Orphan entry in .claude/skills/ with no matching folder in .agents/skills/.",
                 )
@@ -848,17 +1133,24 @@ def check_leaderboard_parity(
 ) -> list[LintFinding]:
     if skip_leaderboard:
         return []
-    ledger_path = files_root / "LEDGER.json"
-    if not ledger_path.is_file():
+    root_resolved = files_root.resolve()
+    ledger_path = root_resolved / "LEDGER.json"
+    if not os.path.lexists(ledger_path):
         return []
     gen_path = code_root / "scripts" / "generate_leaderboard.py"
     if not gen_path.is_file():
         return []
 
+    ledger_text, ledger_finding = _read_contained_regular_text(root_resolved, ledger_path, "L010")
+    if ledger_finding is not None:
+        return [ledger_finding]
+    if ledger_text is None:
+        return []
+
     mod = _load_trusted_leaderboard_module(code_root)
     try:
-        ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        ledger = json.loads(ledger_text)
+    except json.JSONDecodeError as exc:
         return [LintFinding("L010", "LEDGER.json", 0, f"Invalid LEDGER.json: {exc}")]
 
     errors = mod.verify_ledger_integrity(ledger)
@@ -866,8 +1158,20 @@ def check_leaderboard_parity(
         return [LintFinding("L010", "LEDGER.json", 0, f"LEDGER.json integrity error: {err}") for err in errors]
 
     rendered_bytes = mod.render_leaderboard(ledger).encode("utf-8")
-    out_path = files_root / "LEADERBOARD.md"
-    if not out_path.is_file() or out_path.read_bytes() != rendered_bytes:
+    out_path = root_resolved / "LEADERBOARD.md"
+    if not os.path.lexists(out_path):
+        return [
+            LintFinding(
+                "L010",
+                "LEADERBOARD.md",
+                0,
+                "LEADERBOARD.md is out of date. Run: python3 scripts/generate_leaderboard.py",
+            )
+        ]
+    out_bytes, out_finding = _read_contained_regular_bytes(root_resolved, out_path, "L010")
+    if out_finding is not None:
+        return [out_finding]
+    if out_bytes != rendered_bytes:
         return [
             LintFinding(
                 "L010",
@@ -881,17 +1185,27 @@ def check_leaderboard_parity(
 
 def load_lessons(root: Path) -> tuple[dict[str, dict], list[LintFinding]]:
     """Load per-file lesson JSON entries under root/lessons/entries/."""
-    entries_dir = root / "lessons" / "entries"
+    root_resolved = root.resolve()
+    entries_dir = root_resolved / "lessons" / "entries"
     findings: list[LintFinding] = []
     entries: dict[str, dict] = {}
-    if not entries_dir.is_dir():
+    ok_dir, dir_findings = _validate_contained_dir(root_resolved, entries_dir, "L011")
+    findings.extend(dir_findings)
+    if not ok_dir:
         return entries, findings
 
-    for entry_file in sorted(entries_dir.glob("*.json")):
-        rel = entry_file.relative_to(root).as_posix()
+    for entry_file in sorted(entries_dir.iterdir()):
+        if not entry_file.name.endswith(".json"):
+            continue
+        rel = entry_file.relative_to(root_resolved).as_posix()
+        raw_text, read_finding = _read_contained_regular_text(root_resolved, entry_file, "L011")
+        if read_finding is not None or raw_text is None:
+            if read_finding is not None:
+                findings.append(read_finding)
+            continue
         try:
-            data = json.loads(entry_file.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+            data = json.loads(raw_text)
+        except json.JSONDecodeError as exc:
             findings.append(LintFinding("L011", rel, 0, f"Invalid JSON in lesson entry: {exc}"))
             continue
         if not isinstance(data, dict):
@@ -929,19 +1243,29 @@ def check_lessons_register(files_root: Path, code_root: Path = CODE_ROOT) -> lis
     findings: list[LintFinding] = []
     root_resolved = files_root.resolve()
 
-    lessons_path = files_root / "LESSONS.md"
-    if not lessons_path.is_file():
+    lessons_path = root_resolved / "LESSONS.md"
+    if not os.path.lexists(lessons_path):
         findings.append(LintFinding("L011", "LESSONS.md", 0, "Missing LESSONS.md guide."))
     else:
-        lines = lessons_path.read_text(encoding="utf-8").splitlines()
-        if not lines or not lines[0].startswith("# "):
-            findings.append(
-                LintFinding("L011", "LESSONS.md", 1, "LESSONS.md must begin with a top-level H1 '# ' heading.")
+        lessons_text, lessons_finding = _read_contained_regular_text(root_resolved, lessons_path, "L011")
+        if lessons_finding is not None:
+            findings.append(lessons_finding)
+        elif lessons_text is not None:
+            lines = lessons_text.splitlines()
+            if not lines or not lines[0].startswith("# "):
+                findings.append(
+                    LintFinding("L011", "LESSONS.md", 1, "LESSONS.md must begin with a top-level H1 '# ' heading.")
+                )
+            findings.extend(
+                _validate_markdown_links(root_resolved, lessons_path, "L011", preloaded_text=lessons_text)
             )
-        findings.extend(_validate_markdown_links(files_root, lessons_path, "L011"))
 
-    entries_dir = files_root / "lessons" / "entries"
-    if not entries_dir.is_dir():
+    entries_dir = root_resolved / "lessons" / "entries"
+    ok_entries, entries_dir_findings = _validate_contained_dir(root_resolved, entries_dir, "L011")
+    if entries_dir_findings:
+        findings.extend(entries_dir_findings)
+        return findings
+    if not ok_entries:
         findings.append(LintFinding("L011", "lessons/entries", 0, "Missing lessons/entries/ directory."))
         return findings
 
@@ -950,13 +1274,13 @@ def check_lessons_register(files_root: Path, code_root: Path = CODE_ROOT) -> lis
             findings.append(
                 LintFinding(
                     "L011",
-                    stray.relative_to(files_root).as_posix(),
+                    stray.relative_to(root_resolved).as_posix(),
                     0,
                     "Unexpected non-JSON file in lessons/entries/; store only <id>.json entries.",
                 )
             )
 
-    entries, load_findings = load_lessons(files_root)
+    entries, load_findings = load_lessons(root_resolved)
     findings.extend(load_findings)
     if not entries and not load_findings:
         findings.append(LintFinding("L011", "lessons/entries", 0, "lessons/entries/ must contain at least one lesson."))
@@ -1031,18 +1355,18 @@ def check_lessons_register(files_root: Path, code_root: Path = CODE_ROOT) -> lis
                     if chk in RULE_LESSONS:
                         has_executable = True
                         continue
-                    resolved = (files_root / chk).resolve()
-                    if not resolved.is_relative_to(root_resolved) or not resolved.exists():
+                    is_reg, resolved_chk = _is_contained_regular_file(root_resolved, chk)
+                    if not is_reg or resolved_chk is None:
                         findings.append(
                             LintFinding(
                                 "L011",
                                 rel,
                                 0,
-                                f"Check '{chk}' is neither a declared lint rule nor an existing path under repo root.",
+                                f"Check '{chk}' is neither a declared lint rule nor an existing path to a regular file under repo root.",
                             )
                         )
                         continue
-                    if not chk.endswith(".md"):
+                    if not chk.lower().endswith(".md") and not resolved_chk.name.lower().endswith(".md"):
                         has_executable = True
                 if cov in VALID_COVERAGES and cov != "judgment" and not has_executable:
                     findings.append(
@@ -1068,11 +1392,20 @@ def check_lessons_register(files_root: Path, code_root: Path = CODE_ROOT) -> lis
                 if not isinstance(r_file, str) or not r_file.startswith("lessons/replay/"):
                     findings.append(LintFinding("L011", rel, 0, "replay.file must live under 'lessons/replay/'."))
                 else:
-                    replay_dir = (files_root / "lessons" / "replay").resolve()
-                    resolved_replay = (files_root / r_file).resolve()
-                    if not resolved_replay.is_relative_to(replay_dir) or not resolved_replay.is_file():
+                    ok_replay_dir, replay_dir_findings = _validate_contained_dir(
+                        root_resolved, root_resolved / "lessons" / "replay", "L011"
+                    )
+                    findings.extend(replay_dir_findings)
+                    is_reg_replay, resolved_replay = _is_contained_regular_file(root_resolved, r_file)
+                    replay_dir = (root_resolved / "lessons" / "replay").resolve()
+                    if (
+                        not ok_replay_dir
+                        or not is_reg_replay
+                        or resolved_replay is None
+                        or not resolved_replay.is_relative_to(replay_dir)
+                    ):
                         findings.append(
-                            LintFinding("L011", rel, 0, f"replay.file '{r_file}' does not exist under lessons/replay/.")
+                            LintFinding("L011", rel, 0, f"replay.file '{r_file}' does not exist as a regular file under lessons/replay/.")
                         )
                     elif resolved_replay.stat().st_size > MAX_REPLAY_BYTES:
                         findings.append(
@@ -1123,7 +1456,7 @@ def check_lessons_register(files_root: Path, code_root: Path = CODE_ROOT) -> lis
 
     # lessons-kept: every lesson present in trusted CODE_ROOT must remain in FILES_ROOT (retirable, never deleted).
     base_entries_dir = code_root / "lessons" / "entries"
-    if base_entries_dir.is_dir() and files_root.resolve() != code_root.resolve():
+    if base_entries_dir.is_dir() and root_resolved != code_root.resolve():
         base_entries, _ = load_lessons(code_root)
         for base_lid in sorted(base_entries.keys()):
             if base_lid not in entries:

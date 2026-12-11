@@ -495,7 +495,8 @@ class RepoLintTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             files_root = Path(tmp)
             _scaffold_valid_repo(files_root)
-            for extra_lid in ("L004", "L008", "L009"):
+            base_lessons, _ = repo_lint.load_lessons(REPO_ROOT)
+            for extra_lid in sorted(set(base_lessons.keys()) - set(repo_lint.RULE_LESSONS.values())):
                 _write_lesson(
                     files_root,
                     extra_lid,
@@ -535,6 +536,172 @@ class RepoLintTests(unittest.TestCase):
             rc = repo_lint.main(["--list-gaps"])
         self.assertEqual(rc, 0)
         self.assertIn("L004:", buf.getvalue())
+
+    def test_l007_aligns_with_ci_gates_g2_matcher_and_exact_toolchain_pins(self) -> None:
+        ci_gates = (REPO_ROOT / ".github" / "workflows" / "ci-gates.yml").read_text(encoding="utf-8")
+        m = re.search(r"grep -qE '([^']+)' lakefile\.\*", ci_gates)
+        self.assertIsNotNone(m, "Could not extract Gate G2 grep -qE matcher from .github/workflows/ci-gates.yml")
+        g2_grep_pattern = m.group(1)
+        grep_bin = shutil.which("grep")
+        self.assertIsNotNone(grep_bin, "POSIX grep binary required to verify G2 parity")
+
+        import subprocess
+
+        lakefile_fixtures = [
+            (
+                "plain_axioms_lean",
+                "lakefile.lean",
+                "import Lake\nopen Lake DSL\npackage «p»\nlean_exe axioms where\n  root := `Axioms\n",
+                True,
+            ),
+            (
+                "guillemet_axioms_lean_rejected_by_g2",
+                "lakefile.lean",
+                "import Lake\nopen Lake DSL\npackage «p»\nlean_exe «axioms» where\n  root := `Axioms\n",
+                False,
+            ),
+            (
+                "multiline_lean_exe_rejected_by_g2",
+                "lakefile.lean",
+                "import Lake\nopen Lake DSL\npackage «p»\nlean_exe\n  axioms where\n  root := `Axioms\n",
+                False,
+            ),
+            (
+                "commented_axioms_lean",
+                "lakefile.lean",
+                "import Lake\nopen Lake DSL\npackage «p»\n-- lean_exe axioms where\n",
+                False,
+            ),
+            (
+                "prefix_only_axioms_helper",
+                "lakefile.lean",
+                "import Lake\nopen Lake DSL\npackage «p»\nlean_exe axioms_helper where\n  root := `Axioms\n",
+                False,
+            ),
+            (
+                "toml_axioms_exe",
+                "lakefile.toml",
+                'name = "verified"\n\n[[lean_exe]]\nname = "axioms"\nroot = "Axioms"\n',
+                True,
+            ),
+            (
+                "toml_without_axioms",
+                "lakefile.toml",
+                'name = "verified"\n\n[[lean_exe]]\nname = "export-vectors"\nroot = "Export"\n',
+                False,
+            ),
+        ]
+
+        for label, filename, content, expected_ready in lakefile_fixtures:
+            with self.subTest(fixture=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _scaffold_valid_repo(root)
+                pkg = root / "lean" / "candidate-pkg"
+                pkg.mkdir(parents=True)
+                (pkg / "lean-toolchain").write_text("leanprover/lean4:v4.14.0\n", encoding="utf-8")
+                lf = pkg / filename
+                lf.write_text(content, encoding="utf-8")
+
+                grep_proc = subprocess.run([grep_bin, "-qE", g2_grep_pattern, str(lf)], check=False)
+                g2_accepts = grep_proc.returncode == 0
+                self.assertEqual(g2_accepts, expected_ready, f"G2 grep result mismatch on {label}")
+
+                l007 = [f for f in repo_lint.run_lints(root, True, root) if f.rule == "L007"]
+                lint_accepts = len(l007) == 0
+                self.assertEqual(
+                    lint_accepts,
+                    g2_accepts,
+                    f"L007 ({lint_accepts}) disagreed with Gate G2 ({g2_accepts}) on fixture '{label}': {l007}",
+                )
+
+        bad_toolchains = [
+            "latest\n",
+            "leanprover/lean4:stable\n",
+            "leanprover/lean4:nightly-2026-12-01\n",
+            "v4.14.0\n",
+            "leanprover/lean4:v4.14\n",
+            "leanprover/lean4:v4.14.0\nextra-line\n",
+        ]
+        for bad_tc in bad_toolchains:
+            with self.subTest(bad_toolchain=bad_tc.strip()), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _scaffold_valid_repo(root)
+                (root / "lean" / "verified-pkg" / "lean-toolchain").write_text(bad_tc, encoding="utf-8")
+                l007 = [f for f in repo_lint.run_lints(root, True, root) if f.rule == "L007"]
+                self.assertTrue(l007, f"Expected L007 to reject unpinned toolchain {bad_tc!r}")
+
+        with self.subTest("mismatched_package_toolchain_versions"), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _scaffold_valid_repo(root)
+            pkg2 = root / "lean" / "second-pkg"
+            pkg2.mkdir(parents=True)
+            (pkg2 / "lean-toolchain").write_text("leanprover/lean4:v4.15.0\n", encoding="utf-8")
+            (pkg2 / "lakefile.lean").write_text(
+                "import Lake\nopen Lake DSL\npackage «p2»\nlean_exe axioms where\n  root := `Axioms\n",
+                encoding="utf-8",
+            )
+            l007 = [f for f in repo_lint.run_lints(root, True, root) if f.rule == "L007"]
+            self.assertTrue(l007, "Expected L007 to reject divergent Lean toolchain versions across lean/ packages")
+
+    def test_l011_rejects_directory_as_executable_lesson_check(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _scaffold_valid_repo(root)
+            _write_lesson(
+                root,
+                "L-261211-dir1",
+                {
+                    "id": "L-261211-dir1",
+                    "date": "2026-12-11",
+                    "origin": "PR #89 review",
+                    "mistake": "Directory passed as check path.",
+                    "rule": "Require a regular file for path-based lesson checks.",
+                    "checks": ["crates/core-types"],
+                    "coverage": "every",
+                },
+            )
+            l011 = [f for f in repo_lint.run_lints(root, True, root) if f.rule == "L011"]
+            self.assertTrue(l011, "Expected L011 to reject directory 'crates/core-types' as a lesson check")
+
+    def test_trusted_files_containment_rejects_symlinks_before_opening_while_preserving_claude_mirrors(self) -> None:
+        with tempfile.TemporaryDirectory() as outside_tmp, tempfile.TemporaryDirectory() as base_tmp:
+            outside_dir = Path(outside_tmp)
+            base_root = Path(base_tmp)
+            _scaffold_valid_repo(base_root)
+
+            # Unreadable canary file (mode 000): if repo_lint ever tries to open/read it
+            # before checking containment & regular-file status, open() raises PermissionError
+            # (or reads outside data when running unconstrained).
+            outside_secret = outside_dir / "outside_secret.txt"
+            outside_secret.write_text("unwrap() sorry", encoding="utf-8")
+            outside_secret.chmod(0)
+            outside_sub = outside_dir / "outside_pkg"
+            outside_sub.mkdir()
+            (outside_sub / "leak.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
+
+            try:
+                cases = [
+                    ("rust_file_symlink", lambda r: os.symlink(outside_secret, r / "crates/core-types/src/evil.rs")),
+                    ("rust_dir_symlink", lambda r: (r / "crates/node").mkdir(parents=True) or os.symlink(outside_sub, r / "crates/node/src")),
+                    ("lean_file_symlink", lambda r: os.symlink(outside_secret, r / "lean/verified-pkg/Evil.lean")),
+                    ("lean_toolchain_symlink", lambda r: ((r / "lean/verified-pkg/lean-toolchain").unlink(), os.symlink(outside_secret, r / "lean/verified-pkg/lean-toolchain"))),
+                    ("lean_open_challenges_dir_symlink", lambda r: os.symlink(r / "lean/verified-pkg", r / "lean/open-challenges")),
+                    ("claude_md_symlink", lambda r: ((r / "CLAUDE.md").unlink(), os.symlink(outside_secret, r / "CLAUDE.md"))),
+                    ("skill_md_symlink", lambda r: ((r / ".agents/skills/demo-skill/SKILL.md").unlink(), os.symlink(outside_secret, r / ".agents/skills/demo-skill/SKILL.md"))),
+                    ("lessons_md_symlink", lambda r: ((r / "LESSONS.md").unlink(), os.symlink(outside_secret, r / "LESSONS.md"))),
+                    ("lesson_entry_symlink", lambda r: os.symlink(outside_secret, r / "lessons/entries/L-261211-evil.json")),
+                ]
+                for label, mutate in cases:
+                    with self.subTest(case=label), tempfile.TemporaryDirectory() as cand_tmp:
+                        cand = Path(cand_tmp)
+                        _scaffold_valid_repo(cand)
+                        # Baseline with valid in-tree .claude/skills/* symlink mirror passes.
+                        self.assertEqual(repo_lint.run_lints(cand, True, base_root), [])
+                        mutate(cand)
+                        findings = repo_lint.run_lints(cand, True, base_root)
+                        self.assertTrue(findings, f"Expected containment finding for '{label}', got none")
+            finally:
+                outside_secret.chmod(0o600)
 
     def test_lesson_id_generator_format(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

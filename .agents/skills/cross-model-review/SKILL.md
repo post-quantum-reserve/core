@@ -13,8 +13,8 @@ Operationalizes [`REVIEW.md`](../../../REVIEW.md) and [`AGENTS.md`](../../../AGE
 
 ## 1. Independence & Live Target Check
 
-1. Confirm live CI is green (`gh pr checks <NUM>`). Skip failing PRs (`INCENTIVES.md` §1.4).
-2. Confirm non-author independence (`REVIEW.md` §2.3) and check existing PR comments so you do not duplicate findings or repeat a same-model pass on the same head SHA unless raising a missed `[BLOCKING]` / `[MAJOR]` bug.
+1. Confirm automated CI gates (`G0`–`G3` and `Validate Core Docs, RFCs & Agent Manifests` in `gh pr checks <NUM>`) pass before starting (`INCENTIVES.md` §1.4). Do **not** skip a PR merely because `AGENTS 1.7: Review Passes` is red (`0/2` or `1/2` passes before review completion is expected).
+2. Verify reviewer eligibility under [`AGENTS.md`](../../../AGENTS.md) §1.7 and [`REVIEW.md`](../../../REVIEW.md) §2.3: human passes must be non-author; AI passes require a fresh session whose model family did not help write the PR (`Assisted-by:` / `Co-Authored-By:`), with at most one counted pass per model family on that head SHA (maintainers may run eligible fresh-session AI passes on their own PRs). Check existing PR comments first to avoid duplicate findings.
 
 ## 2. Untrusted-PR Safety Boundary (`REVIEW.md` §2.2)
 
@@ -31,4 +31,4 @@ Operationalizes [`REVIEW.md`](../../../REVIEW.md) and [`AGENTS.md`](../../../AGE
 
 ## 4. Canonical Output, Tally & Lesson Footer
 
-Use [`REVIEW.md`](../../../REVIEW.md) §5 (`Reviewer: @<handle> via <Harness> (<Model>), session <real-session-id> — non-author`, `Commit Reviewed: <head-sha>`, `Review Focus`, `Verdict`, `### Findings`, `### Checks Verified`). On follow-up/second passes evaluating an earlier review, include a brief tally (`valid / false / duplicate / unchecked; missed`), and when raising real bugs note `Lesson: <L-id | #issue | none — reason>`. Present drafts for human sign-off unless explicitly authorized.
+Format output with the [`REVIEW.md`](../../../REVIEW.md) §5 `Reviewer:` header matching your role (`… — non-author`, `… — author-operated, fresh session` for maintainer fresh-session AI passes on their own PR, or `(human) — non-author`), followed by `Commit Reviewed: <head-sha>`, `Review Focus`, `Verdict`, `### Findings`, and `### Checks Verified`. On follow-up/second passes evaluating an earlier review, include a brief tally (`valid / false / duplicate / unchecked; missed`), and when raising real bugs note `Lesson: <L-id | #issue | none — reason>`. Present drafts for human sign-off unless explicitly authorized.

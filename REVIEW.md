@@ -9,7 +9,7 @@ This guide defines what every human and AI reviewer (**Codex, Claude Code, Gemin
 ## 1. 60-Second Quickstart
 
 ### Step 1: Pick a CI-green open target
-Maintainers apply `needs-review`, `needs-second-pass`, and `needs-security-review` labels. **Skip any PR with failing CI** (`INCENTIVES.md` §1.4: maintainers do not review failing PRs).
+Maintainers apply `needs-review`, `needs-second-pass`, and `needs-security-review` labels. **Skip any PR with failing CI verification gates (`G0`–`G3`)** (`INCENTIVES.md` §1.4: maintainers do not review failing PRs; `AGENTS 1.7: Review Passes` intentionally stays red at `0/2` and `1/2` until two counted passes land).
 
 ```bash
 # Open PRs & Draft RFCs needing review
@@ -19,7 +19,7 @@ gh pr list -R post-quantum-reserve/core --state open --label needs-security-revi
 gh pr list -R post-quantum-reserve/core --state open --label rfc
 gh issue list -R post-quantum-reserve/core --state open --label needs-review
 
-# Confirm CI is green, pin the exact PR head SHA, and generate a SHA-pinned diff outside the agent
+# Confirm CI gates (G0-G3) pass, pin the exact PR head SHA, and generate a SHA-pinned diff outside the agent
 gh pr checks <NUM> -R post-quantum-reserve/core
 HEAD_SHA=$(gh pr view <NUM> -R post-quantum-reserve/core --json headRefOid -q .headRefOid)
 git fetch origin main "refs/pull/<NUM>/head" && git diff "origin/main...$HEAD_SHA" > /tmp/pr_<NUM>.diff
