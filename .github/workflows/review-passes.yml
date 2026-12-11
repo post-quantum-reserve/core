@@ -8,7 +8,7 @@ name: "AGENTS 1.7 Review Passes"
 on:
   pull_request_target:
     branches: [main]
-    types: [opened, synchronize, reopened, edited, labeled, unlabeled, ready_for_review]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled, ready_for_review, closed]
   workflow_run:
     workflows: ["AGENTS 1.7 Review Event"]
     types: [completed]
@@ -64,3 +64,13 @@ jobs:
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ needs.resolve.outputs.pr }}
         run: python3 scripts/check_review_passes.py --repo "$REPO" --pr "$PR_NUMBER" --post-status
+
+      # A PR that closed or moved off a commit may have shared it with another open
+      # PR, whose status then failed closed. Recount whichever PR is left on it.
+      - name: Recount a PR left on the previous head
+        if: github.event_name == 'pull_request_target' && (github.event.action == 'closed' || github.event.action == 'synchronize')
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          OLD_HEAD: ${{ github.event.action == 'closed' && github.event.pull_request.head.sha || github.event.before }}
+        run: python3 scripts/check_review_passes.py --repo "$REPO" --head-sha "$OLD_HEAD" --post-status
