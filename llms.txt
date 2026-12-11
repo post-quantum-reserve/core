@@ -16,7 +16,7 @@
 - `rfcs/001-consensus-and-propagation.md`: Linear Nakamoto PoW vs. BlockDAG; DAA; censorship-resistant gossip.
 - `rfcs/002-proof-of-work.md`: Dedicated-ASIC hash PoW vs. memory-hard PoW ("AI-safe" hardware security).
 - `rfcs/003-pq-cryptography-and-privacy.md`: Hash-based PQ signatures, STARK aggregation, supply auditability vs. privacy.
-- `rfcs/004-contributor-incentives-and-launch.md`: Strictly 0%-premine (100% pure PoW) fair launch, full-cap emission schedule, and off-protocol `LEDGER.json` contributor recognition (never minted from L1 emissions).
+- `rfcs/004-contributor-incentives-and-launch.md`: Strictly 0%-premine (100% pure PoW) fair launch, pure-PoW emission schedule under a genesis-fixed cap, and off-protocol `LEDGER.json` contributor recognition (never minted from L1 emissions).
 
 ## Verification Harness (Architecture-Neutral)
 - `crates/core-types`: Neutral primitive types (`Hash32`, `BlockHeight`, `Amount`, `ProtocolError`) under `MIT OR Apache-2.0`.
