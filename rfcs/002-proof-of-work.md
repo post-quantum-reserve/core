@@ -22,7 +22,7 @@ For a decentralized Store of Value in an era of massive AI datacenters, Proof of
 
 ## Open Problem: Elastic HBM GPU Participation Without Existential Integrity Risk
 
-> **Scope note:** This section states an open design problem only and **intentionally proposes no solutions**. One candidate construction, for discussion only, is in a separate section below.
+> **Scope note:** This section states an open design problem only and **intentionally proposes no solutions**. Two zero-consensus-change baselines ("Easy Wins" A & B) and one consensus candidate construction, all for discussion only, are in separate sections below.
 
 ### Motivation & Opportunity
 
@@ -75,9 +75,27 @@ To be checkable under Constitution §2.2, a positive construction or an impossib
 
 ---
 
+## Zero-Consensus-Change Baselines ("Easy Wins" A & B)
+
+Before adding any permanent L1 consensus rules, second DAAs, or subsidy splits, two **100% off-consensus** paths already put modern GPUs to work with zero added consensus soundness or reorg risk. Competing proposals should treat **Easy Win A + Easy Win B** as the baseline to beat:
+
+1. **Easy Win A — Off-Consensus STARK Witness Compression for Sync & Constrained Relay ([Draft PR #103](https://github.com/post-quantum-reserve/core/pull/103) Stage 1, `RFC-003`):**
+   - **How it works:** Consensus signatures remain raw `SLH-DSA` (`ARCHITECTURE.md` §3–§4.1), while GPUs generate `Mersenne31` Circle-STARK proofs **off-consensus** aggregating `7,856 B` signatures for fast initial block download (IBD), light clients, and constrained-link (`A3` / LEO satellite) block relay (~4–7× smaller payloads).
+   - **Why it is an easy win:** Zero consensus soundness risk, zero PoW security-budget dilution, zero new `*Spec.lean` blockers for Testnet v0, and zero Mainnet ossification lock-in — while directly leveraging [`lean/mersenne31`](../lean/mersenne31) and producing real benchmarks to decide later whether consensus-level aggregation (PR #103 Stage 2) is worth its `ARCHITECTURE.md` §8 Lean proof bar.
+   - **Scope limit:** Absorbs useful proving work for tens to low hundreds of GPUs (currently compute-bound rather than HBM-specific), not gigawatt-scale idle hyperscaler HBM fleets.
+
+2. **Easy Win B — Official Day-0 Open-Source GPU Kernel for the Cold-Start Window ([Issue #95](https://github.com/post-quantum-reserve/core/issues/95)):**
+   - **How it works:** Under a fresh two-family hash PoW (`SHA3-256(BLAKE3(header))`), zero dedicated ASICs exist at launch. Shipping a fast, permissively licensed (`MIT OR Apache-2.0`) CUDA/ROCm reference miner in `#95` lets idle datacenter/HBM GPUs mine the chain directly during the 6–18 month cold-start window — collapsing any private stealth-kernel discount — and naturally hands off to sunk-cost ASICs as value-at-stake grows.
+   - **Why it is an easy win:** Zero extra consensus rules, zero second DAA, zero subsidy split, and zero permanent L1 complexity.
+   - **Scope limit:** GPU mining participation is temporary (ending once dedicated ASICs dominate), and `A1` cold-start rental exposure applies to the baseline PoW during that window.
+
+> **Decision bar for consensus-level GPU mechanisms:** Any proposal that adds permanent L1 consensus rules for GPUs (such as the *Reward-Only HBM Shares* candidate below, or PR #103 Stage 2) should show clear net value **above** shipping **Easy Win A + Easy Win B** alone, after pricing in fixed-budget `A1` security dilution and `ARCHITECTURE.md` §8 formal-verification surface.
+
+---
+
 ## Candidate Construction for Discussion: Reward-Only HBM Shares
 
-> **Status:** A proposal for discussion. It is not a decision, it changes no consensus code, and it does not ratify anything. It exists so the Open Problem above has one concrete construction to attack.
+> **Status:** A proposal for discussion. It is not a decision, it changes no consensus code, and it does not ratify anything. It exists so the Open Problem above has one concrete consensus construction to attack alongside the zero-consensus baselines above.
 
 ### Relation to ARCHITECTURE.md §6
 
@@ -94,17 +112,17 @@ It does **not** address §5 Q1 (cold-start of the SHA3 side): Keccak still runs 
 ### Mechanism
 
 1. **Chain weight stays ASIC-only.** Blocks are found with the baseline hash PoW (§3 of ARCHITECTURE: `SHA3-256` or `SHA3-256(BLAKE3(·))`). Fork choice is heaviest cumulative *block* work, exactly as today.
-2. **HBM shares.** A separate memory-hard puzzle with cheap asymmetric verification (for example a Cuckatoo-style cycle proof; the choice is open) yields *shares*. Each share commits to a recent block hash (within the last `w` blocks, so it cannot be precomputed and A3 participants are not penalized for latency) and to a payout script.
+2. **HBM shares.** A separate memory-hard puzzle with cheap asymmetric verification (for example a Cuckatoo-style cycle proof; the choice is open) yields *shares*. Each share commits to a recent block hash (within the last `w` blocks, so it cannot be precomputed and A3 participants are not penalized for latency) and to a payout script. *(Stateless simplification to evaluate: fixing `w = 1` — committing strictly to `header.prev_hash` with canonical intra-block ordering and no duplicates — eliminates all cross-block accepted-share state and reorg rollback accounting at the cost of higher stale-share rate.)*
 3. **Inclusion.** A block may include up to `N_max` shares. Shares add nothing to the block's work or the chain's weight.
 4. **Issuance split.** A fixed fraction `s` of each block's subsidy is paid to included shares, the rest `(1 − s)` plus all fees go to the block producer. Starting range for discussion: `s = 0.20–0.30`.
-5. **Share difficulty.** A second difficulty target adjusts so that roughly `N_target` shares are produced per block. Subsidy reserved for shares that are not included is **not minted**, so `coinbase ≤ subsidy + fees` holds per block and the cap is never exceeded.
-6. **Optional sunset.** `s` may decay to `0` on a fixed schedule committed at genesis (for example after the first two halvings). This makes the HBM side a distribution mechanism for the early decades, and removes it from the long-run, fee-only security budget (ARCHITECTURE §4.3).
+5. **Share difficulty & empty-window rule.** A second difficulty target adjusts so that roughly `N_target` shares are produced per block, with an explicit bounded, deterministic decay rule across consecutive zero-share windows (`δ = 1`). Subsidy reserved for shares that are not included is **not minted** (treating `EmissionSpec.cumulativeBlockSupply` as a hard deterministic ceiling rather than exact minted supply, unless an explicit unclaimed-reward disposition is specified under `RFC-004`), so `coinbase ≤ subsidy + fees` holds per block and the cap is never exceeded.
+6. **Optional sunset.** `s` may decay to `0` on a fixed schedule committed at genesis (for example after the first one or two halvings). This makes the HBM side a distribution mechanism for the early era, and removes it from the long-run, fee-only security budget (ARCHITECTURE §4.3).
 
 ### Why this targets the HBM threat
 
-- **Rental attacks (A1, zero capex loss).** With HBM at zero weight, the success probability of a `k`-deep reorg depends only on `α_A`: `P_reorg(k; α_A, α_H) = P_reorg(k; α_A, 0)`. An adversary holding `α_H = 1.0` for any `t` can capture at most the share fraction `s` of subsidy for that period (that is honest mining, not an attack), and cannot reorg or censor blocks.
+- **Rental attacks (A1, zero capex loss).** With HBM at zero weight, the success probability of a `k`-deep reorg at fixed `α_A` depends only on `α_A`: `P_reorg(k; α_A, α_H) = P_reorg(k; α_A, 0)`. An adversary holding `α_H = 1.0` for any `t` can capture at most the share fraction `s` of subsidy for that period (that is honest mining, not an attack), and cannot reorg or censor blocks.
 - **Vendor concentration.** HBM supply comes from three vendors. If that supply chain fails or is captured, only the share reward is affected. Chain security does not depend on HBM at all.
-- **Volatility and liveness (`δ = 1`).** If every GPU leaves during an AI demand spike, blocks keep coming at the ASIC rate. The share difficulty falls and the unclaimed share subsidy is simply not minted.
+- **Volatility and liveness (`δ = 1`).** If every GPU leaves during an AI demand spike, blocks keep coming at the ASIC rate. The share difficulty decays deterministically and the unclaimed share subsidy is simply not minted.
 
 So the construction aims for the integrity and liveness targets above **by giving up** on HBM contributing to security. HBM participation buys distribution and an elastic participation floor, not hashrate security.
 
@@ -115,9 +133,9 @@ So the construction aims for the integrity and liveness targets above **by givin
 
 ### Costs and open risks
 
-1. **Security-budget dilution.** During the subsidy era the ASIC side earns `(1 − s)` of subsidy. If ASIC hashrate scales with revenue, ASIC-side attack cost falls by up to a factor of `(1 − s)` in that era (≈ 20–30 %). Fees are unaffected. Constraint 4 requires this to be priced, not assumed away.
-2. **Consensus complexity.** New rules: share format, share validity, a second difficulty target, the subsidy split, and the non-minting rule. Each is a new place for an A5 implementation bug.
-3. **Lean proof surface.** At minimum: (a) fork-choice weight is independent of the included share set; (b) the per-block coinbase bound with the split and non-minting rule; (c) the cap holds under the split (and sunset, if adopted); (d) the share difficulty adjuster is bounded and monotone like ASERT; (e) share encoding round-trip and canonicity. All would need statements in `lean/` before this could be considered for Testnet.
+1. **Security-budget dilution (at fixed real-world attack budget).** During the subsidy era the ASIC side earns `(1 − s)` of subsidy. Even though `P_reorg` is unchanged at fixed `α_A`, if honest baseline-PoW expenditure scales with `(1 − s)` revenue, the **same external rental/attack budget `$B` for duration `t` buys a larger share `α_A`** than in an `s = 0` baseline (including during cold start when HBM-capable GPUs can also run the baseline hash PoW). Constraint 4 requires comparing at equal real-world budget, not only fixed `α_A`.
+2. **Consensus complexity.** New rules: share format, share validity, canonical share identity and deduplication (branch-local state + reorg rollback if `w > 1`, or stateless intra-block uniqueness if `w = 1`), a second difficulty target with empty-window rules, the subsidy split, and the non-minting ceiling rule. Each is a new place for an A5 implementation bug.
+3. **Lean proof surface.** At minimum: (a) fork-choice weight is independent of the included share set; (b) exactly-once share payout (plus reorg rollback if `w > 1`) and the per-block coinbase bound with the split and non-minting rule; (c) actual minted supply is bounded by `EmissionSpec.cumulativeBlockSupply` under the split, consecutive empty windows, and sunset; (d) the share difficulty adjuster is bounded and monotone across non-empty and empty windows; (e) share encoding round-trip and canonicity. All would need statements in `lean/` before this could be considered for Testnet.
 4. **Ossification of the parameters.** `s`, `N_target`, `N_max`, `w`, the sunset schedule and the HBM puzzle itself all freeze at Mainnet. A memory-hard puzzle chosen for today's HBM GPUs may be dominated by custom silicon with integrated HBM within a decade (as happened to Equihash and Cuckatoo). That does not harm integrity here, but it erodes the distribution goal, and `s` cannot be retuned. A short sunset limits this risk.
 5. **Producer incentives over shares.** A block producer controls which shares are included and could exclude others' shares to steer the share difficulty or favor its own. Possible mitigations (a small per-share inclusion bonus to the producer, a fixed per-share reward rather than a pro-rata pool) need analysis.
 6. **Capture of the share reward.** A hyperscaler with large idle fleets could win most of the `s` fraction. That is not an integrity failure, but it can undercut the fair-distribution goal that motivates the design. The distribution claim therefore needs its own model.
@@ -125,8 +143,8 @@ So the construction aims for the integrity and liveness targets above **by givin
 
 ### Evidence needed before this goes further
 
-- A `crates/adversary-sim` scenario showing reorg probability as `α_H` varies from `0` to `1` at fixed `α_A` (expected: flat), and block cadence and share issuance at `δ = 1`.
-- An attack-cost table under A1 for the ASIC side with and without the `(1 − s)` dilution, with sourced rental and ASIC `$/hash` figures.
+- A `crates/adversary-sim` scenario verifying: (a) fork-choice invariance as `α_H` varies from `0` to `1` at fixed `α_A`, **and** (b) an equal-dollar `A1` attack-cost comparison holding external attack budget and duration `t` fixed while honest baseline-PoW capacity responds to the `(1 − s)` split (including cold-start overlap where HBM GPUs can run the baseline puzzle), plus block cadence and share issuance at `δ = 1` across consecutive empty windows.
+- An attack-cost and participation table comparing this consensus candidate against the **Zero-Consensus-Change Baselines (Easy Wins A & B)** with sourced rental and ASIC `$/hash` figures.
 - A verification benchmark for the chosen share puzzle on a commodity CPU, compared with the §3 `≈ 4.7 µs` header check.
 
 ---
