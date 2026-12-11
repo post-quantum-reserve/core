@@ -164,7 +164,9 @@ If the proof system breaks, only outputs under `0x11` / `0x12` are at risk, and 
 - At an *illustrative* $1 per GPU-hour, scenario B is about $2.6 M per year of prover revenue at cost, or ≈ $0.0009 per signature. That is far below every per-transaction fee in ARCHITECTURE §4.3.
 - A dedicated AIR may cut these GPU counts by an order of magnitude (§5.1).
 
-The honest conclusion is that this is **real, paid, useful work for hundreds of GPUs, not an elastic sink for hyperscaler fleets.** It complements PR #100's distribution goal. It does not replace it.
+The honest conclusion is that this is **real, paid, useful work for hundreds of GPUs, not an elastic sink for hyperscaler fleets.** It complements PR #100's distribution goal. It does not replace it. That count may also shrink sharply if CPU-side Boolean provers mature (§4.5).
+
+**A precedent for proving markets.** RISC Zero's Boundless paid provers partly from token issuance (proof-of-verifiable-work rewards). It stopped accepting new proof requests and reward claims on **5 Nov 2026**, pausing indefinitely ([Boundless Foundation](https://boundlessfdn.org/blog/zkc-introducing-tokenized-ai-inference/), [TokenPost](https://www.tokenpost.com/news/technology/48701)). The stated reason was a shift of its token to AI inference. *Our inference, not a reported finding:* the episode shows that a proving market propped up by issuance can be wound down by whoever controls that issuance. That supports P1's choice to pay provers only from fees and space saved, which no party can switch off.
 
 ## 4. Adversarial Threat Model & Trade-Offs
 
@@ -207,7 +209,18 @@ Under the ARCHITECTURE §8 consensus admission rule, Stage 2 adds protocol logic
 
 `[estimate]`: items 3–5 are larger than everything in `lean/` today. Stage 1 needs none of this in consensus, although wallets and light clients that trust Stage 1 proofs inherit item 6.
 
-### 4.5 What this design gives up
+### 4.5 Risk that CPUs make GPU proving unnecessary
+
+Flock (Bünz, Rothblum and Wang, [arXiv 2607.27491](https://arxiv.org/abs/2607.27491), July 2026; updated version at [ePrint 2026/1329](https://eprint.iacr.org/2026/1329)) is a hash-based SNARK for batched Boolean computations. It works over binary fields, not M31. On **one M4 Max core** it reports ~42k SHA-256 compressions per second, ~30k Keccak permutations per second, and ~82k BLAKE3 compressions per second. It reports more than 9× faster SHA-256 proving than Binius64. It handles hash chains and Merkle openings, but only says full hash-based signature verification is possible *"in principle"*. No SLH-DSA end-to-end figure is published.
+
+If those rates carried over to SLH-DSA verification (an SLH-DSA verification needs on the order of 10³ SHA-256 compressions `[estimate]`), a few CPU cores could keep up with scenario A, and a modest server with scenario B. That cuts both ways:
+
+- **Against this proposal's motivation:** GPU or HBM proving would stop being needed, and §3.7's "paid GPU work" would shrink towards zero.
+- **For decentralization:** if any producer can self-prove on commodity CPUs, the centralization pressure in §4.3 largely disappears, and the censorship premium in §4.2 falls with it.
+
+Flock's ideas also bear on the §3.4 choice of proof system. A binary-field verifier is a different object to freeze and formalize than the M31 Circle-STARK proposed here. The Stage 1-first recommendation lets both be benchmarked on Testnet v0 before any Stage 2 verifier is fixed (§7, item 1).
+
+### 4.6 What this design gives up
 
 - A second, permanent cryptographic dependency (the proof system) for opted-in outputs.
 - A larger consensus verifier and Lean surface (§4.4).
@@ -241,7 +254,7 @@ None are included in this PR. This is a design proposal, and it touches no code,
 
 ## 7. Evidence Needed Before This Goes Further
 
-1. **A dedicated benchmark**: an M31 Circle-STARK AIR for `SLH-DSA-SHA2-128s` verification with SHA3-256 commitments and provable-regime FRI parameters. Report seconds per signature on a consumer GPU (GDDR) *and* an HBM GPU, proof size at N ∈ {262, 2,048, 11,300}, and CPU verify time. This settles both the market size (§3.7) and whether HBM has any edge.
+1. **A dedicated benchmark**: an M31 Circle-STARK AIR for `SLH-DSA-SHA2-128s` verification with SHA3-256 commitments and provable-regime FRI parameters. Report seconds per signature on a consumer GPU (GDDR) *and* an HBM GPU, proof size at N ∈ {262, 2,048, 11,300}, and CPU verify time. Benchmark a **Flock-style binary-field prover on commodity CPUs** head-to-head on the same SLH-DSA workload (§4.5). This settles the market size (§3.7), whether HBM has any edge, and whether GPUs are needed at all.
 2. **A `crates/adversary-sim` scenario** for §4.3: producer revenue with and without proof access, under each weight rule, and with the prover market concentrated in k operators.
 3. **An RFC-004 fee-security analysis** of scenario A vs. B vs. a weight discount, alongside ARCHITECTURE §4.3.
 4. **A scoped Lean plan** for §4.4 items 1–4, with an honest size estimate for item 5.
