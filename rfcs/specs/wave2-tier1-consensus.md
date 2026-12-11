@@ -1,6 +1,6 @@
 # Wave 2 Tier-1 Consensus Specification (Testnet v0 Baseline)
 
-- **Version:** `v5` (consolidates the #92 `v4` blueprint and its `v5` addendum into one file)
+- **Version:** `v5.1` (consolidates the #92 `v4` blueprint and its `v5` addendum into one file; `v5.1` replaces the frozen Bitcoin literal in §6.1 with a future Bitcoin block hash so the launch beacon does not rest on BLS alone)
 - **Status:** Draft for spec-lock. Not yet ratified. This file is the single text that `#87` (`lean/wire-codec`), `#86` (`crates/node`), `#65` (weight), `#95` (calibration) and the `AsertSpec` / `SpendSpec` / `EmissionSpec` Lean packages lock against.
 - **Source:** Issue #92: [`v4`](https://github.com/post-quantum-reserve/core/issues/92#issuecomment-7626013785) and [`v5` addendum](https://github.com/post-quantum-reserve/core/issues/92#issuecomment-7626858486). Neither changes the other's wire codec, tag registry, ASERT equations, weight formula, spend predicates or emission schedule.
 - **Governance:** [`CONSTITUTION.md`](../../CONSTITUTION.md) wins on any conflict. Implementing any rule below in consensus code still requires [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §8(a) admission (G1-locked `*Spec.lean`, G2 proofs, Rust ↔ Lean vectors).
@@ -175,14 +175,33 @@ For every `Spend` input `i` spending `prevout_i` (`Spendable`) with witness `wit
 
 ### 6.1 Deterministic genesis from a public beacon
 
-1. **At `T_freeze` (≥ 7 days before `GENESIS_TIMESTAMP`)**, publish a release manifest freezing: source code, `GENESIS_TIMESTAMP`, `GENESIS_NBITS` (§6.2), the literal Bitcoin anchor, the drand round and the `miner_tag` template below.
-2. **`Coinbase.miner_tag` (exactly `79 B`):** `b"PQR-MAINNET-V1:"` `[0..15]` ‖ `frozen_btc_hash_be` `[15..47]` ‖ `drand_randomness_32B` `[47..79]`.
-3. **Bitcoin anchor `[15..47]`:** an already-settled Bitcoin mainnet block (`≥ 144` confirmations at `T_freeze`). Its literal 64-hex RPC display hash (`getblockhash`) is decoded big-endian, so the leading `00` bytes sit at `miner_tag[15..]`, not internal header byte order. The 32 bytes are committed verbatim in the manifest. No Bitcoin query happens at launch.
+Genesis randomness mixes two independent future sources. The genesis is unpredictable as long as **either** source is: a future Bitcoin block hash (hash-only PoW, at best Grover-bound to predict) and a drand round (threshold BLS, which a colluding drand quorum or a Shor-capable A4 attacker could compute in advance).
+
+1. **At `T_freeze` (≥ 7 days before `GENESIS_TIMESTAMP`)**, publish a release manifest freezing:
+   - source code, `GENESIS_TIMESTAMP` and `GENESIS_NBITS` (§6.2);
+   - the future Bitcoin height `H_btc` and confirmation depth `K_BTC = 6`;
+   - the drand round `R_launch`;
+   - the `miner_tag` template below.
+
+   `H_btc` must be above the Bitcoin tip at `T_freeze`, and chosen so that `H_btc + K_BTC` is expected at least 1 h before `GENESIS_TIMESTAMP`.
+2. **`Coinbase.miner_tag` (exactly `79 B`):** `b"PQR-MAINNET-V1:"` `[0..15]` ‖ `btc_hash_be(H_btc)` `[15..47]` ‖ `drand_randomness_32B` `[47..79]`.
+3. **Bitcoin input `[15..47]`:**
+   - **Value:** the hash of the block at height `H_btc` on the Bitcoin most-work chain, once that block has `≥ K_BTC` confirmations (the tip is at `≥ H_btc + K_BTC − 1`).
+   - **Byte order:** the 64-hex RPC display hash (`getblockhash`) decoded big-endian, so the leading `00` bytes sit at `miner_tag[15..]`, not internal header byte order.
+   - **Verification:** off-node launch tooling checks it against several independent Bitcoin nodes.
+   - **Residual assumption, stated explicitly:** no Bitcoin reorg deeper than `K_BTC − 1` at `H_btc` during the launch window. Operators publish and cross-check the resulting `expected_genesis_id` before it is pinned in a node release.
 4. **drand input `[47..79]`:** League of Entropy `quicknet` (`chain_hash = 52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971`, genesis `1692803367`, period `3 s`, scheme `bls-unchained-g1-rfc9380`). Round `R_launch` is fixed at `T_freeze` so that `GENESIS_TIMESTAMP = 1692803367 + 3 × (R_launch − 1)`.
    - Off-node launch tooling verifies the `48 B` G1 signature over `SHA-256(R_launch.to_be_bytes())` against the pinned `96 B` G2 group key (also in the manifest), and sets `drand_randomness_32B = SHA-256(signature_48B)`, matching drand's `randomness` field decoded big-endian.
-   - `crates/node` contains no elliptic-curve code. It only checks `expected_genesis_id`.
-5. **Outage rule:** if round `R_launch` is not public within `MAX_BEACON_WAIT_SECS = 3,600` after `GENESIS_TIMESTAMP`, the launch window aborts with no discretionary substitution. A new manifest (`≥ 48 h` notice) pins a fresh Bitcoin literal and a new `(R_launch′, GENESIS_TIMESTAMP′)`.
-6. Because height 0 fixes `nonce = [0u8; 32]` and `outputs = []`, every participant computes the same genesis block and `expected_genesis_id = block_id(genesis)`, which is pinned into `NetworkConfig::MAINNET`. There is no height-0 nonce race and no genesis-withholding head start.
+   - `crates/node` contains no elliptic-curve or Bitcoin code. It only checks `expected_genesis_id`.
+5. **Outage rule:** the launch window aborts, with no discretionary substitution, if within `MAX_BEACON_WAIT_SECS = 3,600` after `GENESIS_TIMESTAMP` either:
+   - round `R_launch` is not public, or
+   - block `H_btc` does not have `≥ K_BTC` confirmations.
+
+   A new manifest (`≥ 48 h` notice) then pins a new `(H_btc′, R_launch′, GENESIS_TIMESTAMP′)`.
+6. Because height 0 fixes `nonce = [0u8; 32]` and `outputs = []`, every participant computes the same genesis block and `expected_genesis_id = block_id(genesis)`, which is pinned into `NetworkConfig::MAINNET`. There is no height-0 nonce race.
+7. **Head-start bound:** before `GENESIS_TIMESTAMP`, nobody can know the genesis unless they can predict **both** inputs.
+   - An attacker who breaks or controls drand learns the genesis only once `H_btc` is public, roughly `K_BTC` Bitcoin blocks (about 1 h) before launch, instead of 7 days.
+   - The miner of `H_btc` sees its hash about one Bitcoin block earlier than everyone else, and still cannot predict the drand round.
 
 ### 6.2 `GENESIS_NBITS` calibration (hard side, no consensus slow-start)
 
@@ -218,7 +237,7 @@ All use `timestamp = 0`, `n_bits = 0x2010_0000`, `version = 1`, `nonce = prev_ha
 - Under a fixed `NetworkConfig` pinning `G-0`, `G-1` MUST be rejected.
 - `G-0` coinbase (`11` zero bytes): `txid = 04c201f85150b3b9c157fb4cc47738bee9c8703cbe1446bb4640344ab0c84d9c`, `witness_hash = fc7db002e53e3950727d62e261d9b6ad0eb6c39071b82f43c94b699f29b91b81`, `wtxid = 4528fd00b40545848e92ca7a9e9ae482239cce618b6d5f878f2865643c7ce0db`.
 - `G-2`: `txid = 886d01e6051c83db1d26a95d126a72d7b315b862aaefb725991aa5bcf83a91c4`, `wtxid = e1a09d5adc9f3b8623b137550a583e19edc6b28a0fc949abd4549d12e74c0dd6`, `tx_merkle_root = 0eafd6a945c3ca107586df861ffd3423d6963e27a39af26cd70f00c3409e7449`, `witness_commitment_root = 1ecbd7b226f61316060f9cf2748f441ee76fc325970fba3c763743e366b9bf64`.
-- **Byte-order sensitivity:** with drand bytes `[0x00; 32]`, Bitcoin field `[0x00..=0x1f]` gives a `block_id` starting `7c3c2c6b`; the reversed field gives `45689bad`.
+- **Byte-order sensitivity:** with drand bytes `[0x00; 32]`, Bitcoin field (`btc_hash_be`) `[0x00..=0x1f]` gives a `block_id` starting `7c3c2c6b`; the reversed field gives `45689bad`.
 - `0x1f` / `0xbf` above are inclusive upper bounds.
 
 ---
