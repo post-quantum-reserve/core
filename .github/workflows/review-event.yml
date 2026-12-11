@@ -1,0 +1,17 @@
+name: "AGENTS 1.7 Review Event"
+
+# Fork PRs get a read-only token on pull_request_review, so this workflow only
+# records that a review happened. "AGENTS 1.7 Review Passes" picks it up through
+# workflow_run, with a write token and code from the default branch.
+on:
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+permissions: {}
+
+jobs:
+  note-review:
+    name: "AGENTS 1.7: Note Review Event"
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "Review event on ${{ github.event.pull_request.head.sha }}; recount runs in AGENTS 1.7 Review Passes."

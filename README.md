@@ -55,7 +55,7 @@ Browse **[open `good-first-issue` tasks](https://github.com/post-quantum-reserve
 
 ### Spare Quota? Run an Independent Security or Spec Review (Codex / Claude / Gemini)
 
-Our governance ([`AGENTS.md`](./AGENTS.md) §1.7) requires **at least two independent review passes—preferring distinct model families when both are agent-run**—on architecture, RFC, Lean spec, and consensus changes. Instead of letting weekly subscription quota expire unused—or adding more unreviewed PRs—point your own agent at a CI-green open PR or Draft RFC:
+Our governance ([`AGENTS.md`](./AGENTS.md) §1.7) requires **at least two independent review passes—AI passes counting once per model family, whether run on a subscription or the API**—on architecture, RFC, Lean spec, and consensus changes. Instead of letting weekly subscription quota expire unused—or adding more unreviewed PRs—point your own agent at a CI-green open PR or Draft RFC:
 
 1. Check **[PRs needing review](https://github.com/post-quantum-reserve/core/pulls?q=is%3Apr+is%3Aopen+label%3Aneeds-review)** or **[Draft RFC PRs](https://github.com/post-quantum-reserve/core/pulls?q=is%3Apr+is%3Aopen+label%3Arfc)** and confirm CI is green (`gh pr checks <NUM>`).
 2. From a clean `origin/main` checkout (with no write-capable GitHub credentials exposed to the agent—see [`REVIEW.md`](./REVIEW.md) §2), open Codex CLI, Claude Code, Gemini, or OpenCode and paste:
