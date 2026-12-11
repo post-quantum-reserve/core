@@ -10,10 +10,10 @@ All proposals MUST comply with [`CONSTITUTION.md`](../CONSTITUTION.md) and [`INC
 
 | RFC | Topic | Status | Reward Tier |
 | --- | --- | --- | --- |
-| [`RFC-001`](./001-consensus-and-propagation.md) | Consensus Topology & Block Propagation | Open for Proposals | T2 / T3 / T4 |
-| [`RFC-002`](./002-proof-of-work.md) | Proof of Work & "AI-Safe" Hardware Security | Open for Proposals | T2 / T3 / T4 |
-| [`RFC-003`](./003-pq-cryptography-and-privacy.md) | Post-Quantum Signatures, Supply Auditability & Privacy | Open for Proposals | T2 / T3 / T4 |
-| [`RFC-004`](./004-contributor-incentives-and-launch.md) | Strictly 0%-Premine Fair Launch, Emission Curve & Off-Protocol Contributor Recognition | Open for Proposals | T2 / T3 / T4 |
+| [`RFC-001`](./001-consensus-and-propagation.md) | Consensus Topology & Block Propagation | Tier-1 Consensus Baseline Ratified (#92); P2P/MMR Extensions Open | T2 / T3 / T4 |
+| [`RFC-002`](./002-proof-of-work.md) | Proof of Work & "AI-Safe" Hardware Security | Tier-1 PoW Baseline Ratified (#92); Open Hardware (#95) & Off-Consensus HBM Open | T2 / T3 / T4 |
+| [`RFC-003`](./003-pq-cryptography-and-privacy.md) | Post-Quantum Signatures, Supply Auditability & Privacy | Tier-1 Wire & `SingleSig` Baseline Ratified (#92); Pre-Mainnet Templates & Off-Consensus Sync Proofs Open | T2 / T3 / T4 |
+| [`RFC-004`](./004-contributor-incentives-and-launch.md) | Strictly 0%-Premine Fair Launch, Emission Curve & Off-Protocol Contributor Recognition | Model A + Smooth Emission & Launch Beacon Ratified (#77, #92); Ledger/Off-Protocol Governance Open | T2 / T3 / T4 |
 
 ---
 
