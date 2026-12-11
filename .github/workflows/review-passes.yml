@@ -2,13 +2,16 @@ name: "AGENTS 1.7 Review Passes"
 
 # Counts AGENTS.md §1.7 review passes on the PR head and posts the result as the
 # "AGENTS 1.7: Review Passes" commit status. The script always comes from the
-# default branch: PR code is never checked out or executed here.
+# default branch: PR code is never checked out or executed here. Every trigger
+# (pull_request_target, issue_comment, workflow_run) runs with the base repo's
+# token, so fork PRs get their status updated too.
 on:
   pull_request_target:
     branches: [main]
     types: [opened, synchronize, reopened, edited, labeled, unlabeled, ready_for_review]
-  pull_request_review:
-    types: [submitted, edited, dismissed]
+  workflow_run:
+    workflows: ["AGENTS 1.7 Review Event"]
+    types: [completed]
   issue_comment:
     types: [created, edited, deleted]
 
@@ -18,7 +21,7 @@ permissions:
   statuses: write
 
 concurrency:
-  group: review-passes-${{ github.event.pull_request.number || github.event.issue.number }}
+  group: review-passes-${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.head_sha }}
   cancel-in-progress: true
 
 jobs:
@@ -38,4 +41,10 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
-        run: python3 scripts/check_review_passes.py --repo "$REPO" --pr "$PR_NUMBER" --post-status
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [ -n "$PR_NUMBER" ]; then
+            python3 scripts/check_review_passes.py --repo "$REPO" --pr "$PR_NUMBER" --post-status
+          else
+            python3 scripts/check_review_passes.py --repo "$REPO" --head-sha "$HEAD_SHA" --post-status
+          fi

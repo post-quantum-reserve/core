@@ -67,6 +67,8 @@ HUMAN_LINE = re.compile(
 SHA_LINE = re.compile(r"(?im)^Commit Reviewed:\s*`?([0-9a-f]{40})`?\s*$")
 VERDICT_LINE = re.compile(r"(?im)^Verdict:\s*\**\s*(APPROVE|COMMENT|REQUEST CHANGES)")
 DISCLOSURE = re.compile(r"(?im)(?:assisted-by|co-authored-by)[^:\n]*:\**\s*(.+)$")
+CO_AUTHOR = re.compile(r"(?im)^\s*co-authored-by:\s*(.+)$")
+NOREPLY_LOGIN = re.compile(r"(?i)<(?:\d+\+)?([A-Za-z0-9][A-Za-z0-9-]*)@users\.noreply\.github\.com>")
 NON_AUTHOR_ACCOUNTS = {"web-flow", "github-actions[bot]"}
 
 
@@ -167,6 +169,13 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
             if c.get(role) and c[role].get("login"):
                 authors.add(c[role]["login"].lower())
         authoring_text += "\n" + c["commit"]["message"]
+    # Human co-authors: GitHub noreply addresses name the login; otherwise the
+    # whole trailer is kept so a handle appearing in it is excluded too.
+    co_author_lines = [m.group(1).lower() for m in CO_AUTHOR.finditer(authoring_text)]
+    for line in co_author_lines:
+        login = NOREPLY_LOGIN.search(line)
+        if login:
+            authors.add(login.group(1).lower())
     authors -= NON_AUTHOR_ACCOUNTS
     authoring_families: set[str] = set()
     for m in DISCLOSURE.finditer(authoring_text):
@@ -186,7 +195,8 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
             p.problems.append("Commit Reviewed is not the current head" if p.sha else "no Commit Reviewed SHA")
         if not p.verdict:
             p.problems.append("no Verdict line")
-        if p.kind == "human" and p.handle.lower() in authors:
+        if p.kind == "human" and (p.handle.lower() in authors or any(
+                re.search(rf"(?<![\w-]){re.escape(p.handle.lower())}(?![\w-])", ln) for ln in co_author_lines)):
             p.problems.append("a PR author cannot give a human pass on their own change")
         if p.kind == "ai":
             if p.family and p.family in authoring_families:
@@ -198,6 +208,14 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
     latest: dict[str, Pass] = {}
     for p in sorted((p for p in passes if not p.problems), key=lambda p: p.at):
         latest[f"ai:{p.family}" if p.kind == "ai" else f"human:{p.handle.lower()}"] = p
+    # One review session can never supply two passes, whatever models it ran.
+    seen_sessions: set[str] = set()
+    for key in sorted((k for k in latest if k.startswith("ai:")), key=lambda k: latest[k].at):
+        if latest[key].session in seen_sessions:
+            latest[key].problems.append("same session as another counted pass")
+            del latest[key]
+        else:
+            seen_sessions.add(latest[key].session)
     ai_handles = {p.handle.lower() for k, p in latest.items() if k.startswith("ai:")}
     counted = [p for k, p in latest.items() if k.startswith("ai:") or p.handle.lower() not in ai_handles]
 
@@ -235,13 +253,22 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--repo", required=True)
-    ap.add_argument("--pr", required=True, type=int)
+    target = ap.add_mutually_exclusive_group(required=True)
+    target.add_argument("--pr", type=int)
+    target.add_argument("--head-sha", help="find the open PR whose head is this commit")
     ap.add_argument("--post-status", action="store_true")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args()
 
     gh = GitHub(os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"))
-    result = evaluate(gh, args.repo, args.pr)
+    number = args.pr
+    if number is None:
+        number = next((p["number"] for p in gh.pages(f"/repos/{args.repo}/pulls?state=open")
+                       if p["head"]["sha"] == args.head_sha), None)
+        if number is None:
+            print(f"No open PR has head {args.head_sha}; nothing to do.")
+            return 0
+    result = evaluate(gh, args.repo, number)
 
     if args.json:
         print(json.dumps(result, indent=2))
