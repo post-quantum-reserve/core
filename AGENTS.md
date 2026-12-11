@@ -67,6 +67,6 @@ Maintainers do not review PRs with failing CI. Before opening a PR or marking it
 ## 3. Immutable Governance & Spec-Lock Constraints
 
 1. **Frozen `CONSTITUTION.md` and `deny.toml`:** Never weaken [`CONSTITUTION.md`](./CONSTITUTION.md) or [`deny.toml`](./deny.toml) without explicit human maintainer approval.
-2. **Spec-Lock (`*Spec.lean`):** Never weaken or delete theorem statements in `*Spec.lean` files to make a proof pass. Supply proof terms in `*Proofs.lean` or helper lemmas in `lean/CoreLemmas/`.
+2. **Spec-Lock (`*Spec.lean`):** Never weaken or delete theorem statements in `*Spec.lean` files to make a proof pass. Supply proof terms in `*Proofs.lean` or helper lemmas in `lean/CoreLemmas/`. Gate `G1` reads the PR's labels when a commit is pushed, so a `spec-lock-approved` label added afterwards takes effect on the next push (re-running the old job does not pick it up).
 3. **Executable Red-Team Only:** Red-Team submissions must include a runnable failing test, fuzz input, benchmark, or Lean counterexample—never prose-only vulnerability claims.
 4. **Zero Secrets:** Never commit API keys, private keys, seed phrases, RPC tokens, or credentials.
