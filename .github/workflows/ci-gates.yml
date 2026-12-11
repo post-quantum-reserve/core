@@ -2,6 +2,9 @@ name: CI Verification Gates (G0-G3)
 
 on:
   pull_request:
+    # labeled/unlabeled so adding or removing `spec-lock-approved` re-evaluates G1:
+    # a plain re-run replays the original event payload and never sees a later label.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
     branches:
       - main
 
