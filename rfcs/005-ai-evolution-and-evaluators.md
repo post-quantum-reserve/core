@@ -1,6 +1,6 @@
 # RFC-005: Non-Coercive AI-Driven Maintenance, Adversarial Immune System & Emergency Evolution
 
-- **Status:** Draft Proposal (Revision 2) — Open for Independent Multi-Pass Adversarial Review (Synthesizes [`#68`](https://github.com/post-quantum-reserve/core/issues/68) Round-3, [`#71`](https://github.com/post-quantum-reserve/core/issues/71), [`#72`](https://github.com/post-quantum-reserve/core/issues/72) Decision 3, and [PR `#78` security design review](https://github.com/post-quantum-reserve/core/pull/78#issuecomment-7589468502))
+- **Status:** Draft Proposal (Revision 3: adds `§5` maintenance agenda, funding & capital at risk) — Open for Independent Multi-Pass Adversarial Review (Synthesizes [`#68`](https://github.com/post-quantum-reserve/core/issues/68) Round-3, [`#71`](https://github.com/post-quantum-reserve/core/issues/71), [`#72`](https://github.com/post-quantum-reserve/core/issues/72) Decision 3, and [PR `#78` security design review](https://github.com/post-quantum-reserve/core/pull/78#issuecomment-7589468502))
 - **Reward Eligibility:** Tier T2 (Tooling / Schema / Evaluator Prototypes), Tier T3 (Ratified RFC), Tier T4 (Executable Red-Team Breaks)
 
 ---
@@ -16,6 +16,8 @@ Freezing Layer 1 consensus at genesis ([`CONSTITUTION.md` §1.3](../CONSTITUTION
 
 ### Core Doctrine
 > **Our L1 monetary kernel is frozen in Lean 4 math, and every maintenance, red-teaming, and non-coercive emergency-evolution pathway is formally engineered so competing frontier AIs with real capital at stake—never human foundations or BIP editors—drive its survival.**
+>
+> *"Real capital at stake" is defined in `§5.3`: funders' bounty escrows, submitters' optional warranty bonds, and red-teamers' claims on both. All are off-chain, and none can buy correctness or activation (`§5.1`). Before Mainnet, a human maintainer still approves `G1` spec locks (`§5.7`).*
 
 ### The Fundamental Intelligence Boundary
 This RFC formalizes an explicit architectural split between the half of "intelligence" that is mathematically verifiable without trust and the half that cannot safely be placed inside L1 consensus:
@@ -160,7 +162,131 @@ Because no consensus rule ever parses evaluator state, node operators can run mu
 
 ---
 
-## 5. Adversarial Threat Model
+## 5. Off-Chain Maintenance Agenda, Funding & Capital at Risk
+
+`§3`–`§4` say how a candidate release is *verified* and *staged*. They do not say **what gets worked on, who pays for it after the Phase 0 USDC reserve is spent, or whose capital is actually at risk**. Without an answer, the Core Doctrine's "competing frontier AIs with real capital at stake" is a slogan, and agenda-setting silently falls back to whoever controls the primary repository's issue tracker. This section closes that gap under the same boundaries as `§2`.
+
+### 5.1 Design Rule: Money Buys Attention, Never Correctness or Activation
+
+Every mechanism below obeys one separation:
+
+| Decision | Who / What Decides | Can Money Influence It? |
+| --- | --- | --- |
+| **Which work is attempted first** (agenda ranking) | Each operator's **local** ranking policy over the Maintenance Queue (`§5.2`) | **Yes**, but only **within** a mechanically derived severity class (`§5.2`) |
+| **Whether a candidate is correct** (promotion) | Operator-pinned harnesses, `G0`–`G3`, reproducible builds, locally reproduced counterexamples (`§3.2`, `§4.1`) | **No.** No escrow balance, bond, or funder identity appears in any promotion predicate |
+| **Whether a node runs it** (activation) | The node operator, explicitly (`§4.1` stage-only default) | **No** |
+
+Consequences:
+- Nothing in this section is read by consensus, by `crates/node`, or by a reference evaluator's promotion predicate. All escrow, bond, and queue state is **off-chain and replaceable** (added to the `§7.1` "Explicitly Replaceable Off-Chain" column).
+- **No on-chain signaling:** funding and bonds are **never** expressed through coinbase outputs, UTXO tags, coin-age attestations, or any other L1 transaction pattern that an evaluator reads (`§2.2`; [`CONSTITUTION.md`](../CONSTITUTION.md) §2.2). Escrows MAY be denominated in any asset, but no tooling under this RFC infers priority from L1 chain data.
+- **No L1 or `LEDGER.json` funding:** no mechanism here mints, reserves, or carves out L1 emission, and `LEDGER.json` stays **recognition-only** ([`CONSTITUTION.md`](../CONSTITUTION.md) §1.1). Any program that pays out against `LEDGER.json` entries is out of scope unless separately ratified under [`RFC-004`](./004-contributor-incentives-and-launch.md).
+- **Not the retired bonds:** `#68` `Layer B` (on-chain auditor slashing) and on-chain upgrade bonds stay retired ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §6). The warranty bonds in `§5.3` are voluntary, off-chain, forfeited only on a **mechanically reproducible counterexample**, and confer no admission, promotion, or activation rights.
+
+### 5.2 The Maintenance Queue (Agenda Without an Owner)
+
+A **Maintenance Queue Item (MQI)** is a content-addressed record (`mqi_sha3_256`) mirrored exactly like a UEB (`§3.1`–`§3.2`): admission requires only a digest-bound `announcement_pow`, exact dedup, and bounded per-stage budgets, with **no trusted-filer lists**. Anyone, human or AI, may file one.
+
+```json
+{
+  "schema_version": "0.1.0",
+  "kind": "consensus-divergence | crash-or-dos | dependency-advisory | toolchain-or-platform-drift | canary-or-censorship-alert | enhancement",
+  "parent_protocol_id": { "genesis_hash": "<hex>", "elaborated_spec_term_hash": "<hex>", "canonical_vectors_hash": "<hex>" },
+  "evidence": {
+    "typed_witness_ref": "<content-addressed counterexample, failing build recipe, advisory id + reachability trace, or null>",
+    "harness_and_toolchain_digests": ["<hex>"]
+  },
+  "description_untrusted": "<free text — advisory only, never parsed by an LLM with tool authority>",
+  "filer_id": "<optional pseudonymous key>"
+}
+```
+
+**Mechanical severity classes.** An operator's tooling assigns severity by **re-running the typed witness locally under its pinned harness**, never from the filer's claim:
+
+| Class | Assigned Only When the Local Harness Reproduces… |
+| --- | --- |
+| `S0` | A consensus divergence between implementations or against the frozen reference / identity vectors, or a `spend observed` canary state (`§4.2`) |
+| `S1` | A crash, panic, overflow, or resource-exhaustion DoS on a node-reachable input |
+| `S2` | A published advisory in a locked dependency with a demonstrated reachable path, or a failure of the `§2.3` isolation check |
+| `S3` | Reproducible-build or test failure on a newly pinned toolchain, OS, or hardware target |
+| `S4` | Anything without a reproducing witness (enhancements, refactors, unverified reports) |
+
+**Local ranking, not a canonical list.** Each operator ranks MQIs with a **local, user-overridable policy**. The reference policy is lexicographic: `(severity class, escrowed funding net of filer-linked funding, age)`. So:
+- Money can **reorder work within a class** but can **never push an `S4` item above a reproduced `S0`–`S3` item**, and can never suppress a reproduced item.
+- There is no "accepted," "wontfix," or "closed" state controlled by anyone. An MQI leaves an operator's active view only when a promoted UEB's regression corpus reproduces the witness as fixed under that operator's pinned harness.
+- **`S4` items get no AI ranking.** `S4` items (no reproducing witness) are ordered only by net funding and age. A distilled-judgment ranking (models ranked against funder spot checks, after Ethereum's Deep Funding) was considered and **left out**: Deep Funding's own data shows human spot-checkers are the bottleneck (noisy, ~20 sustained jurors), and `S4` work is the least safety-critical place to spend that complexity (`§5.8`).
+- **"Smartest AI" agenda scanners** are simply MQI filers: any party may continuously point frontier or open-weight models at the source tree, dependency graph, toolchains, and canary/censorship monitors and file typed witnesses. Scanners compete on reproducing evidence, not on persuasion: an `S4` scanner report with no witness carries no more weight than a human's.
+
+### 5.3 Who Has Capital at Risk
+
+"Real capital at stake" in the Core Doctrine means exactly these three voluntary, off-chain positions:
+
+1. **Funders: beneficiaries pay for the work they want first.**
+   Exchanges, custodians, wallet vendors, miners, and large holders lose value when clients rot. They fund MQIs by depositing into a **bounty escrow** keyed to `mqi_sha3_256`, payable to the author of the first UEB that (a) is promoted under the escrow's declared verifier policy digest and (b) carries a regression test reproducing the MQI's witness as fixed. Their risk is that they pay for work they could have free-ridden on; their return is a healthier chain sooner. Large items MAY use **assurance contracts**: pledges are charged only if a funding threshold is reached by a deadline, otherwise refunded, reducing the free-rider problem.
+   - **Standing pledge pools (no curation).** Beneficiaries MAY instead pledge a **vesting stream** (after Ethereum's Protocol Guild, `§5.8`) into a pool whose `escrow_terms_digest` publishes a fixed **class bounty schedule**, e.g. amount per promoted fix of a reproduced `S0`, `S1`, `S2`, or `S3` MQI. The pool pays the first qualifying UEB author automatically under the same evidence rule as above. No one chooses recipients or votes on items, `S4` items never draw on the schedule, a pool pays **at most once per promoted UEB, at the highest class it fixes**, however many MQIs it closes (so splitting one defect into many MQIs earns nothing extra), MQIs filed by the UEB's own author after the parent baseline it fixes are excluded, and unglamorous `S0`–`S3` maintenance is paid predictably without anyone having to champion it.
+2. **Submitters: AI agents (and humans) can warrant their own work. *(Experimental; not required for any `§7` deliverable.)***
+   *There is no evidence yet that submitters will post bonds, and bonds need off-chain custodians. This mechanism is specified so it can be tried, not because the rest of `§5` depends on it; it MAY be dropped if the Testnet demonstration shows no uptake.*
+   A UEB author MAY attach an off-chain **warranty bond** `(ueb_sha3_256, amount, warranty_window, escrow_terms_digest)`. If, within the warranty window after the UEB is first promoted, anyone publishes a counterexample against it that **reproduces under the escrow's declared harness** (same evidence standard as `§3.3` zero-universal-veto), the bond is paid **to the counterexample publisher** (never burned, never to a maintainer or escrow operator). Otherwise it is returned.
+   - Bonds are **optional** and never a condition of mirror admission, verification, or promotion. Unbonded UEBs are verified on the same terms; the Phase 0 zero-deposit rule ([`INCENTIVES.md`](../INCENTIVES.md) §1.1) is unaffected.
+   - A bond MAY earn bounded **verification-queue priority** at mirrors that opt in (e.g., a capped share of each mirror's Stage-2 budget), so an AI vendor confident in its fix can buy faster review, not acceptance.
+   - Because forfeiture turns on a reproducible witness rather than a price or a vote, the bond cannot be neutralized by a `delta = 0` derivative hedge the way a stake vote can (`§1`, reason **(d)**).
+3. **Red-teamers: breaking things is paid by the people who were wrong.**
+   Counterexample publishers collect forfeited warranty bonds, any escrow explicitly earmarked for breaks, and donor-funded NUMS canaries (`§4.2`). This makes every bonded release a standing bug bounty funded by its own author.
+
+**Escrow neutrality.** L1 has no general-purpose scripts, so escrows necessarily live with off-chain custodians or on other chains. No escrow operator is canonical: funders choose their own; each escrow publishes its `escrow_terms_digest` (verifier policy digest, harness digests, payout and refund rules, deadline). Escrow operators decide **who gets paid**, never **what code runs**, so a captured escrow can steal or misdirect its own funds but cannot alter promotion or activation for anyone else. Counterexample claims use **commit–reveal** (publish `H(witness ‖ claimant_key)` first, reveal after inclusion in ≥ 2 independent mirrors) so a claimant cannot be front-run.
+
+### 5.4 Funding After the Phase 0 Reserve
+
+The ~$4,810 Base USDC reserve ([`INCENTIVES.md`](../INCENTIVES.md)) is a **pre-Mainnet** budget, not an endowment. This RFC does **not** create a treasury, foundation, or protocol revenue stream, and it does not promise maintenance will be funded. Post-Mainnet funding comes only from:
+
+1. Beneficiary bounty escrows, assurance contracts, and standing pledge pools with class bounty schedules (`§5.3` item 1).
+2. Forfeited warranty bonds recycled to red-teamers (`§5.3` items 2–3), if the experimental bond mechanism sees use.
+3. Donor-funded canaries (`§4.2`).
+4. Donated compute: operators pointing spare AI subscription quota at the queue, as the project already does pre-Mainnet. Because each operator runs its own evaluator, **verification compute is paid by whoever wants assurance**, and the shared cost is limited to mirror storage and bandwidth.
+
+**Declared failure mode.** If nobody funds the queue, the system degrades to volunteer maintenance, which is Bitcoin's model, while keeping every verification and non-coercion guarantee in `§2`–`§4`. It never degrades to a privileged maintainer: no party gains promotion or activation authority because funding dried up.
+
+**Transition use of the Phase 0 reserve.** Before Mainnet, part of the reserve MAY be posted as maintainer-opened, explicitly funded GitHub Issues (per [`INCENTIVES.md`](../INCENTIVES.md)) that **pilot** MQI escrows, warranty bonds, and counterexample payouts on Testnet (`§7` item 5). This is the only maintainer-controlled funding in the design, and it ends with the reserve.
+
+### 5.5 Neutral Default Evaluator Model Selection
+
+Operators may always override trust roots (`§4.4`), but most will run defaults, and whoever picks defaults holds soft power (`§6` threat **7**). The reference evaluator's **default model set** is therefore selected by a published, reproducible procedure rather than by a maintainer:
+
+1. **Fresh planted-bug corpus each round.** A pinned, open-source mutation generator derives `N` seeded defects (consensus-path mutations, dependency/build-input tampering, `*Spec.lean` helper-definition weakening, decoy "clean" bundles) from the current source tree, seeded by the hash of a **future** PQR block at a pre-announced height. No one, including the corpus publisher, can pre-train or pre-tune on it, and anyone can regenerate it bit-for-bit. (Reading a past block hash as public randomness is not on-chain signaling: no transaction pattern is interpreted.)
+2. **Public, deterministic scoring.** Any party may submit an evaluator configuration (model family + prompt/harness digest). Each configuration runs under a **fixed per-defect inference budget** and wall-clock cap. A defect counts as detected only if the configuration emits a typed witness that reproduces under the pinned harness, and **all of ≥ 3 independent re-runners** agree (no model judges another model). The score is accuracy-weighted: false alarms on decoy-clean bundles cost more than misses gain, so spraying findings does not pay (after DARPA AIxCC and Ridges, `§5.8`). Results are published with reproducible run logs.
+3. **Diversity-constrained defaults.** The default set is the top-scoring configurations subject to: **≥ 3 distinct model families, at most one per vendor, and ≥ 1 open-weight model runnable locally.** Ties break by lower false-alarm rate, then lower cost.
+   - **Stability margin.** An incumbent default is replaced only by a challenger that beats it by a published margin (e.g. ≥ 3% relative score, or equal score at ≥ 6% lower cost) for **two consecutive rounds**, so defaults do not churn on noise.
+4. **Replaceable, never authoritative.** The resulting default list is an off-chain config artifact (`§7.1`), versioned and signed by whoever ran the round; any operator can re-run the round and must obtain the same list. A default list that cannot be reproduced from the published seed height and generator is invalid.
+
+### 5.6 Every Shipped Default Is a Governance Decision
+
+Bitcoin has no on-chain governance, yet a single default-policy change in one dominant client (Bitcoin Core 30's `OP_RETURN` limit, 2025) split node operators and moved a sizable minority to another implementation (`§5.8`). Defaults are power. Therefore every default this RFC ships (evaluator model set, MQI ranking policy, mirror lists, harness images, escrow-term templates) MUST:
+1. Be **reproducible from a published procedure** (like `§5.5`) or be an explicit, signed operator choice, never an unexplained maintainer edit.
+2. Change only with a **published lead time**, and the reference evaluator MUST show operators a diff of every changed default on upgrade, with no silent adoption.
+3. Remain **one config line away from override**, and at least **two independent reference evaluator implementations** SHOULD exist before Mainnet so no single codebase sets defaults for everyone.
+
+### 5.7 Current Pre-Mainnet Reality
+
+Until Mainnet genesis, a single human maintainer approves `G1` spec locks, controls the primary repository's issue tracker, and holds the Phase 0 reserve. This RFC does not pretend otherwise: the "no human gatekeeper" property is a **post-Mainnet** target (`§2.5`), and the `§7` drills exist to demonstrate before Mainnet that the queue, escrows, and default-model selection keep working with that maintainer and repository unavailable.
+
+### 5.8 Precedents From Other Chains (Canvassed 2026-12-11)
+
+No major chain runs maintenance governance by AI, but several 2024–2026 experiments bear directly on `§5`. Full sources are in [`docs/comparative-chain-canvass.md`](../docs/comparative-chain-canvass.md).
+
+| Precedent | What Happened | Adopted in `§5` | Rejected |
+| --- | --- | --- | --- |
+| **Ethereum Deep Funding** (2025–26) | AI models compete to allocate public-goods funding; a human jury spot-checks; later rounds let modelers stake on predictions. Juror participation and noise were the bottleneck. | Lesson only: use mechanical ground truth wherever one exists (`§5.2`, `§5.5`). | Jury- or spot-check-resolved ranking, including for `S4` (juror bottleneck). |
+| **Ethereum Protocol Guild** | Beneficiary projects pledged ~$183M lifetime, vesting over 4 years with no discretionary allocation; inflows are volatile year to year. | Standing pledge pools with vesting streams (`§5.3`). | Curated member registry: pools pay per verified fix instead. |
+| **DARPA AIxCC** (2025) | Automated systems found 86% of planted vulnerabilities and patched 68% at ~$152/task; inaccurate submissions were penalized. | Planted-defect corpora and accuracy-weighted scoring (`§5.5`). | n/a |
+| **Bittensor Ridges (SN62)** | SWE agents scored by hidden tests, no model judge, unanimous validator consensus, capped inference budget, hardcoding screens, pay only for beating the leader by a margin. | Fixed budgets, ≥ 3-re-runner consensus, stability margin (`§5.5`). | Token-emission rewards and a central platform setting competition splits. |
+| **Optimism Retro Funding** | Project voting became a popularity contest; voting on algorithms was "too abstract"; moved to metrics paid monthly for predictability. | Retroactive pay on verified outcomes; predictable class schedules (`§5.3`). | Asking funders or holders to vote on evaluator policy. |
+| **Smart-contract audit contests** (2024–26) | Submissions per contest rose ~7× as AI tooling spread while pay per submission fell ~81%; Code4rena closed in 2026. | Payment only on reproducible witnesses; PoW-gated admission (`§5.2`–`§5.3`). | Open prize pools split across unverified findings. |
+| **NEAR House of Stake / Arbitrum Event Horizon** | AI delegates vote stake on holders' behalf; proposal flow gated by a small council, or agent votes overridable by the operator. On contested DAO proposals, LLM voters matched outcomes only ~54% of the time. | n/a | AI voting of any kind: it inherits stake plutocracy (`§2.2`) and adds an operator chokepoint. |
+| **Zcash coinholder fund** (NU6.1) | 12% of block rewards fund retroactive grants by coin vote; a 2-of-3 key-holder multisig vetoed one approved grant. | Retroactive-only payment. | Emission-funded dev funds (`CONSTITUTION.md` §1.1) and key-holder veto points. |
+| **Bitcoin Core 30 vs. Knots** (2025–26) | One default-policy change in the dominant client moved a sizable minority of nodes to another implementation. | `§5.6`: defaults reproducible, announced, diffed, overridable; multiple implementations. | n/a |
+
+---
+
+## 6. Adversarial Threat Model
 
 | # | Threat Vector | Concrete Attack Mechanic | Mitigation Under RFC-005 |
 | --- | --- | --- | --- |
@@ -170,13 +296,16 @@ Because no consensus rule ever parses evaluator state, node operators can run mu
 | **4** | **Coinbase-only empty-block fork following & external market manipulation** | A fork changes sighash domain only so holdouts follow its heavier coinbase-only blocks; or thin/hedged markets / misidentified feeds skew fork appearance. | Non-coercive hard forks MUST enforce deterministic **block-level separation at activation** (`§2.1`) blocking coinbase-only following under unchanged genesis rules; reference evaluators **omit all fork-market telemetry** (zero market signal in promotion predicates; optional separate read-only dashboard keyed to exact fork + activation point). |
 | **5** | **Ambiguous canary status, reorged spends, blind-spot complacency & fee wars** | Stale/unfunded monitor looks like "no spend," reorged spend triggers false panic, or holders assume an untouched canary guarantees signature safety during a `~2.1 tx/s` rush. | Four distinct locally validated states (`unknown/stale`, `unfunded`, `funded/unspent`, `spend observed`) with reorg handling; KAT-pinned derivation; mandatory scope & blind-spot warnings (*canary condition only; untouched ≠ safe; no auto-triggers*); primary defense remains pre-emptive cross-family UTXO splitting (`ARCHITECTURE.md` §4.1). |
 | **6** | **`>50%` PoW soft-fork censorship** | Majority hashrate mines empty or censoring blocks that satisfy genesis validity rules while excluding targeted UTXOs. | Out-of-process **read-only RPC** mempool-censorship detector alerts operators within `N` blocks; economic defense rests on `RFC-002` (`A1`) sunk-cost PoW rather than release governance. |
-| **7** | **Mirror-queue saturation, shared secondary control plane & curator veto** | Attacker floods mirrors with distinct-digest bundles, all operators share one default secondary mirror/auditor, or a malicious curator publishes fake counterexamples to DoS upgrades. | Two-stage mirror admission (cheap digest-bound `announcement_pow` before bounded queue, exact dedup, verified-input cache, independent fetch/build/storage/review caps, no AST-equivalence reliance, saturation load test); Part A drill tests default-secondary unavailability; counterexamples block local promotion **only when locally reproduced under operator-pinned policy**. |
+| **7** | **Mirror-queue saturation, shared secondary control plane & curator veto** | Attacker floods mirrors with distinct-digest bundles, all operators share one default secondary mirror/auditor, or a malicious curator publishes fake counterexamples to DoS upgrades. | Two-stage mirror admission (cheap digest-bound `announcement_pow` before bounded queue, exact dedup, verified-input cache, independent fetch/build/storage/review caps, no AST-equivalence reliance, saturation load test); Part A drill tests default-secondary unavailability; counterexamples block local promotion **only when locally reproduced under operator-pinned policy**; default evaluator models chosen by the reproducible, diversity-constrained procedure in `§5.5`. |
+| **8** | **Plutocratic agenda capture** | A wealthy party funds escrows so its preferred `S4` work crowds out, or delays, an unglamorous `S0`–`S2` fix. | Severity is assigned by **local reproduction of a typed witness**, and money ranks only **within** a class (`§5.2`); no MQI can be closed or suppressed by anyone; escrow state never enters a promotion predicate (`§5.1`). |
+| **9** | **Bond and escrow gaming** | Wash-funding one's own MQI to inflate rank; a submitter colluding with a "red-teamer" to recover its own bond; front-running a counterexample claim; a captured escrow operator refusing payout. | Reference ranking nets out filer-linked funding and only reorders within a class; collusive bond recovery is net-zero and buys nothing beyond capped queue priority; commit–reveal counterexample claims; escrows are funder-chosen and non-canonical, so capture misdirects only that escrow's funds and never affects promotion or activation (`§5.3`). |
+| **10** | **Funding drought or default-model capture** | Nobody funds the queue after the Phase 0 reserve; or one vendor's models win every default slot, or a round's corpus is pre-leaked to favor them. | Declared degradation to volunteer maintenance with all verification guarantees intact and no party gaining authority (`§5.4`); defaults require ≥ 3 families, ≤ 1 per vendor, ≥ 1 open-weight model, on a corpus seeded by a **future** block hash and reproducible by anyone (`§5.5`). |
 
 ---
 
-## 6. Falsifiable Pre-Mainnet Acceptance Criteria & Commitment Freeze Schedule
+## 7. Falsifiable Pre-Mainnet Acceptance Criteria & Commitment Freeze Schedule
 
-Before Mainnet genesis freezes, `RFC-005` requires four executable deliverables tracked across [`#71`](https://github.com/post-quantum-reserve/core/issues/71) and [`#72`](https://github.com/post-quantum-reserve/core/issues/72):
+Before Mainnet genesis freezes, `RFC-005` requires four executable deliverables (plus the non-blocking `§5` demonstration in item 5) tracked across [`#71`](https://github.com/post-quantum-reserve/core/issues/71) and [`#72`](https://github.com/post-quantum-reserve/core/issues/72):
 
 1. **Five-Part "Dead & Hostile Repo" Testnet Fire Drill (`#71`):**
    - **Part A (Dead-Repo & Independent Secondary Discovery):** With `post-quantum-reserve/core`, primary maintainer keys, **and the default secondary discovery/auditor control plane** unavailable, `≥ 3` pairwise-independent operators locate and fetch the same candidate UEB using embedded prior-archive / local-config mirror lists.
@@ -187,17 +316,29 @@ Before Mainnet genesis freezes, `RFC-005` requires four executable deliverables 
 2. **CI Workspace Dependency-Isolation & Read-Only Boundary Gate (`#71`):** Automated CI check verifying `crates/core-types` and `crates/node` have zero transitive dependencies on any evaluator, mirror, canary-indexer, `MCP`, or `A2A` crate, plus verifier tests confirming LLM evaluator roles hold strictly read-only node RPC privileges.
 3. **Canonical UEB Schema & `elaborated_spec_term_hash` (`pqr-spec-id-v1`) Prototype:** Reproducible, domain-separated hash-extraction tool over `lean/monetary-invariants` and `lean/mersenne31` covering a named root set **plus its full transitive consensus-relevant definition closure** (canonical binder/universe numbering, excluding proof bodies and source metadata) with published golden identity vectors, demonstrating invariance under comments/whitespace/proof-body edits and sensitivity to **both theorem-statement and helper-definition mutations**, while keeping the immutable `canonical_vectors_hash` separate from the growing regression corpus.
 4. **NUMS Canary Derivation Spec, KATs & Four-State Monitor Semantics (`#72` Decision 3):** Exact derivation input bytes, `16 B` truncation order for `n = 16`, `scheme_id`/`field_tag` encoding, published KAT vectors for `pk` and `H(scheme_id ‖ pk)`, mandatory scope/blind-spot disclosures, and executable monitor tests covering all four states (`unknown/stale`, `unfunded`, `funded/unspent`, `spend observed`) plus **reorg retraction handling** and non-automatic alert invariants.
+5. **Testnet Maintenance-Market Demonstration (`§5`), Non-Blocking:** Mainnet genesis MUST NOT wait on attracting outside money, so this item is a published demonstration, not a gate. On Testnet, with the primary repository's issue tracker and maintainer unavailable, show that: **(i)** `≥ 3` independent operators assign identical severity classes to filed MQIs by local witness reproduction; **(ii)** under the reference ranking policy, a funded `S4` item never outranks an unfunded reproduced `S0`–`S2` item, and a pledge pool pays exactly once for a UEB that closes several split MQIs (funds may come from the Phase 0 reserve); **(iii)** one `§5.5` default-model round is run from a pre-announced Testnet seed height and independently reproduced to the same default list by `≥ 2` parties; and, **if any submitter posts one**, **(iv)** a warranty bond on a planted-defect UEB is paid to an independent counterexample publisher via commit–reveal.
 
-### 6.1 Commitment Freeze Schedule (Testnet v0 vs. Mainnet)
+### 7.1 Commitment Freeze Schedule (Testnet v0 vs. Mainnet)
 
 | Freeze Window | Mandatory Frozen Commitments | Explicitly Replaceable Off-Chain (Never Genesis-Frozen) |
 | --- | --- | --- |
-| **Before Testnet v0 Genesis** | • NUMS canary fixed ASCII domain tag and byte-exact derivation encoding (`#72` Decision 3)<br>• Single canonical header `version_u32` constant in `RFC-001` with zero miner-signaling/activation semantics (`#71`)<br>• Maximum future-timestamp block acceptance bound alongside `MTP-11` in `RFC-001` (`#72` prerequisite) | • UEB manifest schema revisions (`ueb-manifest.json`)<br>• Secondary discovery mirror lists and auditor trust roots<br>• Evaluator verifier policies and harness images<br>• Growing maintenance regression and fuzz corpus<br>• External read-only fork-market dashboards (strictly outside evaluators) |
+| **Before Testnet v0 Genesis** | • NUMS canary fixed ASCII domain tag and byte-exact derivation encoding (`#72` Decision 3)<br>• Single canonical header `version_u32` constant in `RFC-001` with zero miner-signaling/activation semantics (`#71`)<br>• Maximum future-timestamp block acceptance bound alongside `MTP-11` in `RFC-001` (`#72` prerequisite) | • UEB manifest schema revisions (`ueb-manifest.json`)<br>• Secondary discovery mirror lists and auditor trust roots<br>• Evaluator verifier policies and harness images<br>• Growing maintenance regression and fuzz corpus<br>• External read-only fork-market dashboards (strictly outside evaluators)<br>• Maintenance Queue schema, local ranking policies, escrow terms, warranty-bond terms, and `§5.5` default-model lists and mutation generator |
 | **Before Mainnet Genesis** | • Canonical `chain_domain_hash` (`genesis_hash`) and canonical sighash encoding (`ARCHITECTURE.md` §4.4, §8)<br>• `pqr-spec-id-v1` genesis identity format, pinned baseline extractor, golden identity vectors, and immutable `canonical_vectors_hash`<br>• Active `scheme_id` assignments (`0x01`, `0x02`)<br>• Demonstrated emergency-fork two-way block-level separation rule with zero genesis `fork_id` slot (`#71`)<br>*(Note: `#72` Decisions 1 and 2 retain their own independent pre-Mainnet acceptance decisions.)* | *(Same off-chain replaceable artifacts above; Mainnet `*Spec.lean` root theorems and their consensus-relevant definition closure freeze permanently at Mainnet launch per `CONSTITUTION.md` §1.3.)* |
 
 ---
 
-## 7. Design Decisions Settled in Revision 2 & Remaining Review Focus
+### 7.2 Author's Confidence in Revision 3 (`§5`)
+
+Stated so reviewers can aim at the weak parts first:
+
+| Confidence | Items | Why |
+| --- | --- | --- |
+| **High** (constraints, near-zero cost) | `§5.1` money-buys-attention rule; payment only for reproducing witnesses and severity by local reproduction (`§5.2`–`§5.3`); `§5.6` reproducible, announced, diffed defaults; README scoped to post-Mainnet | They restate existing RFC-005 boundaries or add cheap disclosure; audit-contest crowding and the Core 30 vs. Knots split are direct evidence. |
+| **Medium** (right direction, untested details) | Standing pledge pools and class bounty schedules (`§5.3`); default-model selection procedure (`§5.5`) | Pledge funding is proven (Protocol Guild) but volatile, and the anti-splitting rule is new. Whether mutated defects represent real maintenance bugs is unknown. |
+| **Low / experimental** | Warranty bonds (`§5.3` item 2) | No evidence of demand, and they need off-chain custodians. Kept out of every `§7` requirement. |
+| **Considered and dropped** | AI ranking for `S4` items; making the Testnet drill a Mainnet gate | Juror bottleneck in Deep Funding; Mainnet must not depend on attracting outside money. |
+
+## 8. Design Decisions Settled in Revision 2 & Remaining Review Focus
 
 ### Settled Decisions From the PR `#78` Security Design Review
 
@@ -208,9 +349,11 @@ Before Mainnet genesis freezes, `RFC-005` requires four executable deliverables 
 | **3. Canonical Lean serialization (`elaborated_spec_term_hash`)** | Versioned, domain-separated `pqr-spec-id-v1` format over a named root set plus its full transitive consensus-relevant definition closure (explicit tags, lengths, stable declaration references, canonical binder/universe numbering; excluding proof bodies and source metadata), pinned extractor + golden vectors, with immutable identity vectors kept strictly separate from the growing regression corpus. |
 | **4. Auto-staging vs. explicit confirmation** | **Stage-only by default.** A model quorum plus delay confers zero deployment authority; activation requires explicit operator confirmation (or an external operator-owned deployment policy), and emergency forks always require explicit opt-in. |
 | **5. Permissionless mirror anti-spam** | Cheap digest-bound `announcement_pow` before a bounded queue, exact deduplication, verified-input caching, independent fetch/build/storage/review budgets, no AST-equivalence dependency, and a saturation load test without trusted-submitter lists. |
-| **6. Commitment freeze timeline** | Explicit split in `§6.1`: pre-Testnet v0 (NUMS tag/encoding, canonical `version_u32`, `#72` max future-timestamp bound) vs. pre-Mainnet (chain-domain/sighash, `pqr-spec-id-v1` baseline artifacts, `scheme_id`s, block-level fork separation demo), while UEB schemas, mirror lists, auditor roots, and regression corpora stay replaceable off-chain. |
+| **6. Commitment freeze timeline** | Explicit split in `§7.1`: pre-Testnet v0 (NUMS tag/encoding, canonical `version_u32`, `#72` max future-timestamp bound) vs. pre-Mainnet (chain-domain/sighash, `pqr-spec-id-v1` baseline artifacts, `scheme_id`s, block-level fork separation demo), while UEB schemas, mirror lists, auditor roots, and regression corpora stay replaceable off-chain. |
 
 ### Open Focus Areas for Independent Multi-Pass Reviewers (`AGENTS.md` §1.7)
 1. **`pqr-spec-id-v1` Extractor Determinism Across Lean Upgrades:** Edge cases where newer `leanprover/lean4` versions elaborate universe levels, private/auto-generated auxiliary definitions, or typeclass instances differently, and ensuring the pinned reference extractor avoids false `protocol_id` drift without missing definition mutations.
-2. **Block-Level Separation & Reorg/ASERT Boundary Cases (`§2.1`, `§6` Part D):** Verifying that candidate block-level separation mechanisms (e.g., frozen `version_u32` invalidation vs. fork PoW domain separation) behave cleanly across activation-boundary reorgs without creating an unintended L1 upgrade-signaling channel pre-activation.
+2. **Block-Level Separation & Reorg/ASERT Boundary Cases (`§2.1`, `§7` Part D):** Verifying that candidate block-level separation mechanisms (e.g., frozen `version_u32` invalidation vs. fork PoW domain separation) behave cleanly across activation-boundary reorgs without creating an unintended L1 upgrade-signaling channel pre-activation.
 3. **Mirror Queue & Verified-Input Cache Isolation (`§3.2`):** Ensuring per-stage budget isolation and `announcement_pow` calibration cannot starve legitimate large maintenance bundles (e.g., toolchain bumps) under realistic adversarial saturation.
+4. **Maintenance Market Incentives (`§5`):** Whether warranty windows, capped bond-priority shares, and the within-class funding rule resist collusion and wash-funding in practice; whether severity classification by local witness reproduction is deterministic enough across operators; and whether any escrow design can avoid a custodian without adding L1 script features (it must not, per `CONSTITUTION.md` §1.3).
+5. **Default-Model Selection (`§5.5`):** Whether a future-block-seeded mutation corpus is representative of real maintenance defects, and how to stop vendors from overfitting to the public mutation generator across rounds.
