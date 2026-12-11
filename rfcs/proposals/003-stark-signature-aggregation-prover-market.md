@@ -35,34 +35,64 @@ The proposal is built around three properties:
 
 ## 3. Technical Specification
 
-### 3.1 What is proven
+### 3.1 What is proven (Stage 2 authorization statement)
 
-For a block `B` with aggregated inputs `i = 1..N`, the public input is
+This section uses the wire layout proposed in [#92](https://github.com/post-quantum-reserve/core/issues/92) Decision 1 (`txid ≠ wtxid`, `O(1)` sighash from [#65](https://github.com/post-quantum-reserve/core/issues/65)). It adds one field to each output (§3.6): a clear `scheme_id` byte, authenticated by `txid`, beside `locking_digest = H(scheme_id ‖ pk)`.
+
+For a block, the node derives the **covered list** `L` itself, without input from the prover. `L` is every input whose witness is the `aggregated` marker (§3.2), in canonical order: transaction index, then input index. The coinbase is excluded. Each entry is
 
 ```
-PI = SHA3-256( "PQR/agg/v1" ‖ genesis_hash ‖ N ‖ [ (scheme_id_i, c_i, m_i) for i in 1..N ] )
+e_j = ( scheme_id_j , locking_digest_j , sighash_j )
 ```
 
-where `c_i = H(scheme_id_i ‖ pk_i)` is the commitment stored in the spent output (ARCHITECTURE §4.1), and `m_i` is the input's sighash. A full node recomputes `PI` from the block's transactions, as it would anyway to check signatures, and so learns which statements the proof covers without trusting the prover.
+where `scheme_id_j` and `locking_digest_j` come from the **spent UTXO**, and `sighash_j` is computed by the node as for a raw spend. The public input is
 
-The relation proven is: *there exist `pk_i, σ_i` such that, for every `i`, `H(scheme_id_i ‖ pk_i) = c_i` and `SLH-DSA.Verify(pk_i, m_i, σ_i) = 1`.*
+```
+PI = SHA3-256( 0x30 ‖ genesis_hash ‖ u32(|L|) ‖ e_1 ‖ … ‖ e_|L| )
+```
 
-The public key becomes private witness too. That saves a further 32 B per input.
+Each `e_j` has a fixed width (1 + 32 + 32 B), so this encoding is injective. The relation proven is: *for every `j`, there exist `pk_j, σ_j` such that `H(scheme_id_j ‖ pk_j) = locking_digest_j` and `SLH-DSA.Verify(pk_j, sighash_j, σ_j) = 1`.*
 
-Value conservation, coinbase bounds, UTXO existence, locktimes and sighash construction stay **outside** the proof and are checked as today. The proof replaces exactly one check: signature validity.
+The public key is private witness too, which saves a further 32 B per input. This is safe because eligibility no longer depends on `pk` (§3.6).
 
-### 3.2 Witness modes (Stage 2)
+- `PI` deliberately leaves out the header, nonce, `wtxid` root and the proof itself. A proof can therefore be produced before the block is mined (§3.3), and no root that contains the proof bytes feeds back into that proof's own public input.
+- Value conservation, coinbase bounds, UTXO existence, locktimes and sighash construction stay **outside** the proof and are checked as today. The proof replaces exactly one check: signature validity for the inputs in `L`.
 
-Each input of a transaction in a block is in one of two modes:
+### 3.2 Witness modes and canonical block encoding (Stage 2)
 
-| Mode | Witness on chain | Allowed for |
-| --- | --- | --- |
-| `raw` | `pk ‖ σ` (7,888 B) | every `scheme_id` |
-| `aggregated` | nothing per input. Covered by the block's single aggregate proof | only the opt-in `scheme_id`s (§3.6) |
+**Per-input witness** (inside `TxWitness`, so it is committed by `witness_hash` and `wtxid`):
 
-A block may mix the two modes. A block whose aggregated set is empty carries no proof and is byte-identical to a Stage 1 block. Validity is `(all raw witnesses verify) ∧ (aggregate proof verifies against PI)`.
+| Tag byte | Mode | Witness bytes | Allowed when the spent output's clear `scheme_id` is |
+| --- | --- | --- | --- |
+| `0x00` | `raw` | `0x00 ‖ scheme_id ‖ pk ‖ σ` | any defined id. `scheme_id` must equal the output's tag, and `H(scheme_id ‖ pk) = locking_digest` |
+| `0x01` | `aggregated` | `0x01` (1 B, nothing else) | `0x11` or `0x12` **only**. This is checked from the UTXO before any proof is verified |
 
-The proof is committed under `witness_commitment_root` (header bytes `[96..128]`), so the header binds to it. A different valid proof for the same transactions gives a different block hash, and that is harmless.
+Any other tag, or trailing bytes after the `0x01` marker, is a non-canonical encoding and is rejected.
+
+**Block-level proof and header commitment:**
+
+- `wtxid_root` is the #46/#53 domain-separated Merkle root of the block's `wtxid`s, as in #92. The `wtxid` of an aggregated input commits to its 1-byte marker, not to the proof.
+- **Empty-aggregate rule:** if `L` is empty, the block carries **no** `agg_proof` field, and `witness_commitment_root = wtxid_root`. Such a block is byte-identical to the #92 baseline. A block that has an `agg_proof` field but an empty `L` is invalid.
+- **Non-empty `L`:** the block carries exactly one `agg_proof`, and
+  `witness_commitment_root = SHA3-256( 0x31 ‖ wtxid_root ‖ SHA3-256( 0x32 ‖ agg_proof ) )`.
+  The header then binds to the proof, and the proof's `PI` (tag `0x30`) never includes either root. Tags `0x30–0x32` are chosen not to collide with #92's `0x10–0x12` and `0x20`.
+- **Validity:** every `raw` input verifies its own signature. If `L` is non-empty, `agg_proof` verifies against the node-derived `PI`. Coverage is exact *by construction*, because `L` comes from the witness markers rather than from the prover. "Missing" means a marker whose input is not in the proven list. "Duplicate" means an input listed twice. Both are impossible unless `PI` mismatches, and a mismatch is rejected.
+- **Required common vectors (Rust ↔ Lean):** raw-only block (header identical to baseline); mixed block; `agg_proof` present with empty `L` (reject); `0x01` marker on a `0x01`/`0x02` output (reject even if the verifier is stubbed to accept); proof for `L` with one entry dropped or duplicated (reject); non-canonical witness tags (reject).
+
+### 3.2a Stage 1 statement (off-consensus sync proofs)
+
+Stage 1 has two uses, and only the second needs a new statement:
+
+1. **Relay or compression hint.** Full nodes keep validating raw signatures from the archive. The proof is only an optimisation and needs no binding.
+2. **Proof-assisted sync** (a client skips raw signature checks for a historical block). Here a proof that "these `(scheme_id, locking_digest, sighash)` triples have valid signatures" is **not enough**. Under #92, changing only witness bytes changes the `wtxid`s and so the header's `witness_commitment_root`, while those triples stay the same. One receipt would then fit two different headers.
+
+   The Stage 1 statement therefore takes the **raw witness bytes** as private input. Inside the proof it (a) verifies each signature, (b) recomputes each `witness_hash` and `wtxid = SHA3-256(0x12 ‖ txid ‖ witness_hash)` from **those same bytes**, with `txid`s as public input and the coinbase's canonical empty witness included, and (c) recomputes the canonical ordered `wtxid_root`. It outputs that root as a public value. The client compares the output root with the root in the header it selected. Passing a caller-supplied root into the transcript is not enough.
+
+   **Acceptance test:** a receipt that outputs root A must fail against a header with root B and identical base transactions.
+
+   *Cost note:* step (b) hashes ~7.9 KB of witness per input through SHA3-256 inside the proof. That adds roughly 58 Keccak-f permutations per input on top of SLH-DSA verification `[estimate]`, and it must be included in the §7 benchmark.
+
+Raw witness archives must stay retrievable in Stage 1. Proof-assisted sync and raw-archive sync are measured separately.
 
 ### 3.3 Proving pipeline (why proving latency need not sit on the mining path)
 
@@ -96,7 +126,7 @@ Inputs, all from the repo: `B_max = 2 MiB = 2,097,152 B`, raw 1-in/2-out tx ≈ 
 | **A: same throughput, smaller blocks** | 262 | 262 × 144 B + proof (measured 247 KiB at N = 64, 454 KiB at N = 512) ≈ **0.29–0.50 MB** | **≈ 4–7× fewer bytes**, same 2.2 tx/s `[estimate]` |
 | **B: fill `B_max`** | (2,097,152 − 464,896) / 144 ≈ **11,300** | ≈ 2.10 MB | **≈ 43× throughput (≈ 94 tx/s)** `[estimate; proof size at N ≈ 11k is unmeasured, recursion should keep it in the hundreds of KiB]` |
 
-Scenario B depends on a new **weight rule**: `B_max` counts aggregated inputs at their non-signature bytes plus the proof. That rule is a monetary-security decision, because it raises fee capacity (ARCHITECTURE §4.3: a fee-only security budget is "the central economic trade-off"). It is also a decentralization decision (§4.3 below).
+Scenario B counts **bytes only**. #92 Decision 3 proposes separate verification-weight and input-count ceilings (#65), and those may bind well before 11,300 inputs (§7, item 5). Scenario B also depends on a new **weight rule**: `B_max` counts aggregated inputs at their non-signature bytes plus the proof. That rule is a monetary-security decision, because it raises fee capacity (ARCHITECTURE §4.3: a fee-only security budget is "the central economic trade-off"). It is also a decentralization decision (§4.3 below).
 
 **Where the bandwidth saving does and does not land.** Mempool relay still carries raw signatures, because provers need them. So the savings are in **block storage, initial block download, and block relay to nodes that did not see the transactions**. A constrained (A3) node in blocks-only mode gets the full saving. A node relaying the mempool does not.
 
@@ -109,6 +139,13 @@ ARCHITECTURE §4.1 splits savings across two hash families, so that one break do
 | `0x01` / `0x02` | `raw` only (unchanged, recommended for long-term savings) |
 | `0x11` | `SLH-DSA-SHA2-128s`, `raw` **or** `aggregated` |
 | `0x12` (optional) | `SLH-DSA-SHAKE-128s`, `raw` **or** `aggregated` |
+
+**Eligibility must not depend on the proof system.** If the node held only `locking_digest = H(scheme_id ‖ pk)` and `pk` stayed hidden, then "this output is `0x11`" would be shown *inside the very proof whose failure this section guards against*. A broken verifier could then let `0x01` savings be spent through aggregation. So eligibility is checked from data authenticated independently of the STARK. Two options:
+
+- **(a) Clear output tag (recommended).** Each output carries `scheme_id` in clear in `BaseTx`, committed by `txid`. That adds 1 B per output to #92's output encoding. The node checks the UTXO's tag ∈ `{0x11, 0x12}` before it considers an `aggregated` marker. `pk` can stay private, so the 32 B saving in §3.1 holds.
+- **(b) Revealed `pk`.** The aggregated witness carries `pk`, and the node recomputes `H(0x11 ‖ pk)` itself. This needs no output-format change, but it costs 32 B per aggregated input, which drops the §3.1 saving.
+
+**Acceptance criterion:** a `0x01`/`0x02` output cannot enter aggregated mode even if the proof verifier returns success for every input (vector in §3.2).
 
 If the proof system breaks, only outputs under `0x11` / `0x12` are at risk, and an owner can still move them with a `raw` spend, racing the attacker. Cold storage under `0x01` / `0x02` is never exposed.
 
@@ -161,8 +198,8 @@ The choice between these is the central trade-off of this proposal. It belongs i
 
 Under the ARCHITECTURE §8 consensus admission rule, Stage 2 adds protocol logic under path (a). It is not a "standardized primitive" under path (b), because no FIPS standard exists for it. The new statements needed, before Mainnet, are:
 
-1. **Witness-mode dispatch:** an input is accepted only if (`raw` ∧ signature verifies) ∨ (`aggregated` ∧ `scheme_id ∈ {0x11, 0x12}` ∧ the block proof verifies against a `PI` that includes this input).
-2. **`PI` binding:** the `PI` a node computes includes every aggregated input exactly once, and distinct blocks or networks give distinct `PI`s.
+1. **Witness-mode dispatch and eligibility:** an input is accepted only if (`raw` ∧ signature verifies) ∨ (`aggregated` ∧ the spent UTXO's clear tag ∈ `{0x11, 0x12}` ∧ the block proof verifies against `PI`). The eligibility conjunct must hold even when the verifier is modelled as an arbitrary function (§3.6).
+2. **Covered-list agreement:** the node-derived list `L` contains every `aggregated` input of the block exactly once, in canonical order, with the spend statement `(scheme_id, locking_digest, sighash)` each would have under raw validation, and the `PI` encoding of `(genesis_hash, L)` is injective. `PI` is deliberately independent of the header, so two candidate blocks differing only in nonce share it (§3.1). It also covers block encoding: canonical round-trip of the §3.2 witness tags and `agg_proof` placement, and an all-raw block's header byte-identical to the #92 baseline.
 3. **Field tower:** `QM31` field laws, `inv` correctness for M31 and QM31, and circle-group laws, all extending `lean/mersenne31`.
 4. **Verifier correctness:** the Rust verifier implements the specified Circle-FRI verifier, including canonical decoding of the proof format.
 5. **AIR ↔ FIPS 205:** constraints are satisfiable *iff* `SLH-DSA.Verify = 1` for the committed `(pk, m, σ)`, for each admitted hash family. Every round of SHA-256 (and of Keccak-f if `0x12` is admitted) would be formalized here. This is the largest item.
@@ -208,6 +245,8 @@ None are included in this PR. This is a design proposal, and it touches no code,
 2. **A `crates/adversary-sim` scenario** for §4.3: producer revenue with and without proof access, under each weight rule, and with the prover market concentrated in k operators.
 3. **An RFC-004 fee-security analysis** of scenario A vs. B vs. a weight discount, alongside ARCHITECTURE §4.3.
 4. **A scoped Lean plan** for §4.4 items 1–4, with an honest size estimate for item 5.
+5. **End-to-end commodity-node validation** for scenario B: prevout reads, sighash construction, commitment and eligibility checks, and UTXO updates per block, not just the ~12–15 ms receipt check. Test it against #65's verification-weight and `MAX_BLOCK_INPUTS` ceilings (#92 Decision 3). The ~11,300-transaction figure in §3.5 uses only the byte budget, and those ceilings may bind first.
+6. **A Stage 1 sync-proof prototype** meeting the §3.2a acceptance test, with the cost of in-proof `wtxid` recomputation.
 
 ## 8. Relation to PR #100 (RFC-002 elastic HBM open problem)
 
