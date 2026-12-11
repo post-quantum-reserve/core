@@ -158,33 +158,35 @@ def parse_pass(body: str, url: str, poster: str, at: str) -> Pass | None:
     return p
 
 
-def parse_codex_state(body: str, url: str, at: str) -> Pass | None:
+def parse_codex_state(body: str, url: str, at: str) -> tuple[Pass | None, str | None]:
     """Turn the Codex App's review-summary comment into a pass on the commit it covers.
 
     The summary carries a machine-readable state block that Codex edits in place:
     code_review / security_review, each with commit_sha, status and
     has_unresolved_findings. A completed code review is an OpenAI-family pass on
     that commit; unresolved findings from either review on that commit make it
-    REQUEST CHANGES until they are resolved.
+    REQUEST CHANGES until they are resolved. Also returns the commit of a completed
+    security review with unresolved findings, which blocks that commit on its own,
+    with or without a matching code review.
     """
     m = CODEX_STATE.search(body or "")
     if not m:
-        return None
+        return None, None
     try:
         state = json.loads(html.unescape(m.group(1)))
     except ValueError:
-        return None
+        return None, None
+    sec = state.get("security_review") or {}
+    sec_block = sec.get("commit_sha") if (sec.get("status") == "completed"
+                                          and sec.get("has_unresolved_findings")) else None
     code = state.get("code_review") or {}
     if code.get("status") != "completed" or not code.get("commit_sha"):
-        return None
+        return None, sec_block
     sha = code["commit_sha"]
-    unresolved = bool(code.get("has_unresolved_findings"))
-    sec = state.get("security_review") or {}
-    if sec.get("commit_sha") == sha and sec.get("status") == "completed":
-        unresolved = unresolved or bool(sec.get("has_unresolved_findings"))
+    unresolved = bool(code.get("has_unresolved_findings")) or sec_block == sha
     return Pass(url, CODEX_BOT, at, "ai", CODEX_BOT, model="Codex GitHub App", family="openai",
                 session=f"codex-app:{sha}", sha=sha,
-                verdict="REQUEST CHANGES" if unresolved else "APPROVE")
+                verdict="REQUEST CHANGES" if unresolved else "APPROVE"), sec_block
 
 
 def evaluate(gh: GitHub, repo: str, number: int) -> dict:
@@ -224,11 +226,15 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
             raw.append((r.get("body") or "", r["html_url"], r["user"]["login"], r.get("submitted_at") or "",
                         r.get("state") == "DISMISSED"))
     bot_passes = []
+    codex_security_blocks: set[str] = set()
     for c in gh.pages(f"/repos/{repo}/issues/{number}/comments"):
         if not c.get("user"):
             continue
         if c["user"]["login"] == CODEX_BOT and c["user"].get("type") == "Bot":
-            bp = parse_codex_state(c.get("body") or "", c["html_url"], c.get("updated_at") or c.get("created_at") or "")
+            bp, sec_block = parse_codex_state(c.get("body") or "", c["html_url"],
+                                              c.get("updated_at") or c.get("created_at") or "")
+            if sec_block:
+                codex_security_blocks.add(sec_block)
             if bp:
                 bot_passes.append(bp)
             continue
@@ -280,6 +286,9 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
     # Every standing blocking verdict holds, whichever family or account gave it.
     # A dismissed GitHub review still blocks; it never counts as a positive pass.
     blocking = [p for p in standing if p.verdict == "REQUEST CHANGES"]
+    if head in codex_security_blocks and not any(p.poster == CODEX_BOT for p in blocking):
+        blocking.append(Pass("", CODEX_BOT, "", "ai", CODEX_BOT, model="Codex security review",
+                             family="openai", sha=head, verdict="REQUEST CHANGES"))
     for p in standing:
         if p.dismissed and p.verdict != "REQUEST CHANGES":
             p.problems.append("GitHub review was dismissed")
