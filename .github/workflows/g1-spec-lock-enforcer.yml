@@ -8,6 +8,11 @@
 #   `G1: Spec-Lock Enforcer (Trusted Base Ref)`
 # as a required status check in branch protection for `main` so candidate PRs altering
 # `.github/workflows/*` or `scripts/verify_spec_lock.py` cannot weaken or bypass Gate G1.
+#
+# Approval binding: `spec-lock-approved` counts only for the head it was applied to. On any event
+# that moves the head (`opened`, `synchronize`, `reopened`) this workflow removes the label and the
+# verifier ignores it, so G1 fails on a locked diff until a maintainer reviews the new head and
+# re-applies the label (the `labeled` run then passes for that head).
 name: G1 Spec-Lock Enforcer (Trusted Base Ref)
 
 on:
@@ -23,6 +28,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: write # only to remove a stale spec-lock-approved label; no candidate code runs here
 
 jobs:
   g1-spec-lock-trusted:
@@ -46,11 +52,26 @@ jobs:
           git cat-file -e "${BASE_SHA}^{commit}"
           git cat-file -e "${HEAD_SHA}^{commit}"
 
+      - name: Remove stale spec-lock-approved label after a head change
+        if: >-
+          contains(fromJSON('["opened","synchronize","reopened"]'), github.event.action) &&
+          contains(github.event.pull_request.labels.*.name, 'spec-lock-approved')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          gh api -X DELETE "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/labels/spec-lock-approved" >/dev/null || \
+            echo "::warning::Could not remove the stale label; the verifier still ignores it on this event."
+          echo "::notice::spec-lock-approved removed: it was applied before head ${HEAD_SHA}. Re-apply after reviewing this head."
+
       - name: Run trusted main verify_spec_lock.py against candidate diff
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          EVENT_ACTION: ${{ github.event.action }}
         run: |
           set -euo pipefail
           python3 scripts/verify_spec_lock.py \
@@ -58,4 +79,5 @@ jobs:
             --check-g1 \
             --base-sha "$BASE_SHA" \
             --head-sha "$HEAD_SHA" \
-            --labels "$PR_LABELS"
+            --labels "$PR_LABELS" \
+            --event-action "$EVENT_ACTION"

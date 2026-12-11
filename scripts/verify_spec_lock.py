@@ -114,11 +114,31 @@ def parse_git_diff_name_status_z(raw: bytes) -> list[str]:
     return paths
 
 
-def check_g1(repo_root: Path, base_sha: str, head_sha: str, labels_csv: str) -> tuple[bool, list[str]]:
-    """Verify no G1-locked files were added, modified, deleted, or renamed unless override label is set."""
+# Event actions that change the PR head. A `spec-lock-approved` label seen on one of these events
+# was applied to an earlier head, so it is stale and must not satisfy G1 (AGENTS.md §1.7 binds
+# approval to the reviewed head SHA). The trusted workflow removes the label on these events; the
+# maintainer re-applies it after reviewing the new head, and the `labeled` run then binds it.
+HEAD_CHANGING_ACTIONS = frozenset({"synchronize", "opened", "reopened"})
+
+
+def check_g1(
+    repo_root: Path, base_sha: str, head_sha: str, labels_csv: str, event_action: str = ""
+) -> tuple[bool, list[str]]:
+    """Verify no G1-locked files were added, modified, deleted, or renamed unless override label is set.
+
+    The override only counts when the label was applied to the current head, i.e. when the event is
+    not one that moved the head (see HEAD_CHANGING_ACTIONS).
+    """
     labels = {item.strip() for item in labels_csv.split(",") if item.strip()}
+    notes: list[str] = []
     if "spec-lock-approved" in labels:
-        return True, ["Maintainer override label 'spec-lock-approved' present; skipping G1 lock."]
+        if event_action.strip() in HEAD_CHANGING_ACTIONS:
+            notes.append(
+                f"Ignoring stale 'spec-lock-approved' on '{event_action.strip()}' event: it predates head "
+                f"{head_sha[:12]}. Re-apply it after reviewing this head."
+            )
+        else:
+            return True, ["Maintainer override label 'spec-lock-approved' present; skipping G1 lock."]
 
     proc = subprocess.run(
         [
@@ -153,8 +173,8 @@ def check_g1(repo_root: Path, base_sha: str, head_sha: str, labels_csv: str) -> 
             violations.append(norm)
 
     if violations:
-        return False, violations
-    return True, ["Gate G1 Spec-Lock check passed (zero unauthorized edits or renames to locked files)."]
+        return False, notes + violations
+    return True, notes + ["Gate G1 Spec-Lock check passed (zero unauthorized edits or renames to locked files)."]
 
 
 def strip_lean_comments_and_strings(src: str) -> str:
@@ -568,6 +588,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--base-sha", default="", help="Base commit SHA for --check-g1")
     parser.add_argument("--head-sha", default="", help="Head commit SHA for --check-g1")
     parser.add_argument("--labels", default="", help="Comma-separated PR labels for --check-g1")
+    parser.add_argument(
+        "--event-action",
+        default="",
+        help="pull_request(_target) event action for --check-g1; head-changing actions void the override label",
+    )
     parser.add_argument("--base-ref", default="origin/main", help="Base git ref for --prepare-clean-overlay")
     parser.add_argument("--out-dir", type=Path, default=None, help="Target directory for --prepare-clean-overlay")
     return parser
@@ -581,7 +606,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.check_g1:
         if not args.base_sha or not args.head_sha:
             parser.error("--check-g1 requires --base-sha and --head-sha")
-        ok, msgs = check_g1(repo_root, args.base_sha, args.head_sha, args.labels)
+        ok, msgs = check_g1(repo_root, args.base_sha, args.head_sha, args.labels, args.event_action)
         if not ok:
             print("::error::Gate G1 Spec-Lock violation! Locked files modified without 'spec-lock-approved' label:", file=sys.stderr)
             for m in msgs:

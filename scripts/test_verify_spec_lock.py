@@ -177,6 +177,27 @@ class VerifySpecLockTests(unittest.TestCase):
             ok_override, _ = vsl.check_g1(repo, base_sha, rename_sha, "needs-review,spec-lock-approved")
             self.assertTrue(ok_override)
 
+            # An approval bound to the current head (labeled event) still overrides.
+            ok_labeled, _ = vsl.check_g1(
+                repo, base_sha, rename_sha, "needs-review,spec-lock-approved", event_action="labeled"
+            )
+            self.assertTrue(ok_labeled)
+
+            # A label carried over a push (synchronize) or reopen is stale and must not override.
+            for action in ("synchronize", "reopened", "opened"):
+                ok_stale, stale_msgs = vsl.check_g1(
+                    repo, base_sha, rename_sha, "spec-lock-approved", event_action=action
+                )
+                self.assertFalse(ok_stale, action)
+                self.assertIn("lean/pkg/FooSpec.lean", stale_msgs)
+                self.assertTrue(any("stale" in m for m in stale_msgs), action)
+
+            # A stale label on a push that touches no locked file still passes.
+            ok_stale_clean, _ = vsl.check_g1(
+                repo, base_sha, proof_sha, "spec-lock-approved", event_action="synchronize"
+            )
+            self.assertTrue(ok_stale_clean)
+
     def test_trusted_base_g1_rejects_tampered_candidate_verifier(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
