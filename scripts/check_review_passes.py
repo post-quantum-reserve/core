@@ -72,6 +72,10 @@ VERDICT_LINE = re.compile(r"(?im)^Verdict:\s*\**\s*(APPROVE|COMMENT|REQUEST CHAN
 # safe direction; anchoring kept missing valid forms.
 DISCLOSURE = re.compile(r"(?im)(assisted-by|co-authored-by)[^:\n]*:\**\s*(.+)$")
 NO_DISCLOSURE = re.compile(r"(?i)^[`*\s]*(none|n/a|null)\b")
+# A harness-only line blocks AI passes only where it is the line's own field (after
+# list, quote, heading, table or emphasis markup), so prose that quotes one, such
+# as "`Assisted-by: Antigravity` hides the family", does not block a PR.
+DISCLOSURE_FIELD = re.compile(r"(?i)^[\s>*#+\-|_`\[\]xX\d.)]*(assisted-by|co-authored-by)")
 CO_AUTHOR = re.compile(r"(?im)^\s*co-authored-by:\s*(.+)$")
 NOREPLY_LOGIN = re.compile(r"(?i)<(?:\d+\+)?([A-Za-z0-9][A-Za-z0-9-]*)@users\.noreply\.github\.com>")
 # GitHub App reviewers whose identity GitHub itself vouches for ("[bot]" logins
@@ -227,7 +231,9 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
         authoring_families |= fams
         # An Assisted-by line that names only a harness (Antigravity, Cursor, ...)
         # hides which family wrote the change: no AI pass can be checked against it.
-        if m.group(1).lower() == "assisted-by" and not fams and not NO_DISCLOSURE.match(m.group(2)):
+        line = authoring_text[authoring_text.rfind("\n", 0, m.start()) + 1:m.end()]
+        if (m.group(1).lower() == "assisted-by" and not fams
+                and DISCLOSURE_FIELD.match(line) and not NO_DISCLOSURE.match(m.group(2))):
             ambiguous_disclosures.append(m.group(2).strip())
 
     raw = []
@@ -371,16 +377,28 @@ def main() -> int:
         if number is None:
             print(f"No open PR has head {args.head_sha}; nothing to do.")
             return 0
-    result = evaluate(gh, args.repo, number)
-
-    # The status lives on the commit, not the PR. If another open PR has the same
-    # head, one PR's result would overwrite the other's: fail closed instead.
-    sharing = sorted(p["number"] for p in gh.pages(f"/repos/{args.repo}/pulls?state=open")
-                     if p["head"]["sha"] == result["head"])
-    if len(sharing) > 1:
+    # The status lives on the commit, not the PR, so post only a result for the one
+    # open PR on that commit, checked after the count: a PR can close or move while
+    # it runs. If another open PR has the same head, one PR's result would
+    # overwrite the other's: fail closed instead.
+    for _ in range(3):
+        result = evaluate(gh, args.repo, number)
+        sharing = sorted(p["number"] for p in gh.pages(f"/repos/{args.repo}/pulls?state=open")
+                         if p["head"]["sha"] == result["head"])
+        if sharing == [number]:
+            break
+        if len(sharing) > 1:
+            result["state"] = "failure"
+            result["description"] = (f"Head shared by PRs {', '.join(f'#{n}' for n in sharing)}; "
+                                     "close the duplicate to get a status")
+            break
+        if not sharing:
+            print(f"No open PR has head {result['head']} any more; nothing to post.")
+            return 0
+        number = sharing[0]  # the counted PR left this commit; count the one still on it
+    else:
         result["state"] = "failure"
-        result["description"] = (f"Head shared by PRs {', '.join(f'#{n}' for n in sharing)}; "
-                                 "close the duplicate to get a status")
+        result["description"] = "PRs on this head kept changing during the count; push or re-run to recount"
 
     if args.json:
         print(json.dumps(result, indent=2))
