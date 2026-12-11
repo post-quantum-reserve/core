@@ -106,6 +106,8 @@ Start every review comment with one of these exact canonical `Reviewer:` lines:
 - **AI-assisted review on your own PR (maintainers only):** `Reviewer: @<github-handle> via <Harness> (<Model>), session <session-id> — author-operated, fresh session`
 - **Human-only review:** `Reviewer: @<github-handle> (human) — non-author`
 
+**Codex GitHub App:** reviews by `chatgpt-codex-connector[bot]` need no header. The `AGENTS 1.7: Review Passes` status reads the commit and finding state from Codex's review-summary comment and counts it as an OpenAI-family pass ([`AGENTS.md`](./AGENTS.md) §1.7); comment `@codex review` to get one on the current head.
+
 *(Both `@<github-handle>` and a real `<session-id>`—CLI or IDE session ID, API request/message ID, GitHub App run URL, or UUID, never a bare date—are mandatory for AI-assisted passes. Post from the account the handle names. `<Model>` must name the model precisely enough to identify its family (e.g. `Claude Opus 5.5`, `GPT-5.5`, `Gemini 3 Pro`), whatever harness ran it. Every PR review pass MUST record the exact reviewed head commit SHA and a `Verdict:` line; use `Issue #<num>` only on issue discussions. The `AGENTS 1.7: Review Passes` status parses exactly these lines.)*
 
 ```markdown

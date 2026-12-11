@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass, field
 import fnmatch
+import html
 import json
 import os
 import re
@@ -69,6 +70,10 @@ VERDICT_LINE = re.compile(r"(?im)^Verdict:\s*\**\s*(APPROVE|COMMENT|REQUEST CHAN
 DISCLOSURE = re.compile(r"(?im)(?:assisted-by|co-authored-by)[^:\n]*:\**\s*(.+)$")
 CO_AUTHOR = re.compile(r"(?im)^\s*co-authored-by:\s*(.+)$")
 NOREPLY_LOGIN = re.compile(r"(?i)<(?:\d+\+)?([A-Za-z0-9][A-Za-z0-9-]*)@users\.noreply\.github\.com>")
+# GitHub App reviewers whose identity GitHub itself vouches for ("[bot]" logins
+# cannot be taken by user accounts). Their passes need no Reviewer: header.
+CODEX_BOT = "chatgpt-codex-connector[bot]"
+CODEX_STATE = re.compile(r"<!--\s*codex-review-state:v1\s+(.+?)\s*-->", re.S)
 NON_AUTHOR_ACCOUNTS = {"web-flow", "github-actions[bot]"}
 
 
@@ -153,6 +158,35 @@ def parse_pass(body: str, url: str, poster: str, at: str) -> Pass | None:
     return p
 
 
+def parse_codex_state(body: str, url: str, at: str) -> Pass | None:
+    """Turn the Codex App's review-summary comment into a pass on the commit it covers.
+
+    The summary carries a machine-readable state block that Codex edits in place:
+    code_review / security_review, each with commit_sha, status and
+    has_unresolved_findings. A completed code review is an OpenAI-family pass on
+    that commit; unresolved findings from either review on that commit make it
+    REQUEST CHANGES until they are resolved.
+    """
+    m = CODEX_STATE.search(body or "")
+    if not m:
+        return None
+    try:
+        state = json.loads(html.unescape(m.group(1)))
+    except ValueError:
+        return None
+    code = state.get("code_review") or {}
+    if code.get("status") != "completed" or not code.get("commit_sha"):
+        return None
+    sha = code["commit_sha"]
+    unresolved = bool(code.get("has_unresolved_findings"))
+    sec = state.get("security_review") or {}
+    if sec.get("commit_sha") == sha and sec.get("status") == "completed":
+        unresolved = unresolved or bool(sec.get("has_unresolved_findings"))
+    return Pass(url, CODEX_BOT, at, "ai", CODEX_BOT, model="Codex GitHub App", family="openai",
+                session=f"codex-app:{sha}", sha=sha,
+                verdict="REQUEST CHANGES" if unresolved else "APPROVE")
+
+
 def evaluate(gh: GitHub, repo: str, number: int) -> dict:
     pr = gh.request("GET", f"/repos/{repo}/pulls/{number}")
     head = pr["head"]["sha"]
@@ -189,9 +223,16 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
         if r.get("user"):
             raw.append((r.get("body") or "", r["html_url"], r["user"]["login"], r.get("submitted_at") or "",
                         r.get("state") == "DISMISSED"))
+    bot_passes = []
     for c in gh.pages(f"/repos/{repo}/issues/{number}/comments"):
-        if c.get("user"):
-            raw.append((c.get("body") or "", c["html_url"], c["user"]["login"], c.get("created_at") or "", False))
+        if not c.get("user"):
+            continue
+        if c["user"]["login"] == CODEX_BOT and c["user"].get("type") == "Bot":
+            bp = parse_codex_state(c.get("body") or "", c["html_url"], c.get("updated_at") or c.get("created_at") or "")
+            if bp:
+                bot_passes.append(bp)
+            continue
+        raw.append((c.get("body") or "", c["html_url"], c["user"]["login"], c.get("created_at") or "", False))
 
     passes = []
     for body, url, poster, at, dismissed in raw:
@@ -199,6 +240,7 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
         if p:
             p.dismissed = dismissed
             passes.append(p)
+    passes += bot_passes
 
     perm_cache: dict[str, bool] = {}
 
