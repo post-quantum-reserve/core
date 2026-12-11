@@ -94,6 +94,7 @@ class Pass:
     session: str = ""
     sha: str = ""
     verdict: str = ""
+    dismissed: bool = False
     problems: list[str] = field(default_factory=list)
 
 
@@ -183,13 +184,19 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
 
     raw = []
     for r in gh.pages(f"/repos/{repo}/pulls/{number}/reviews"):
-        if r.get("state") != "DISMISSED" and r.get("user"):
-            raw.append((r.get("body") or "", r["html_url"], r["user"]["login"], r.get("submitted_at") or ""))
+        if r.get("user"):
+            raw.append((r.get("body") or "", r["html_url"], r["user"]["login"], r.get("submitted_at") or "",
+                        r.get("state") == "DISMISSED"))
     for c in gh.pages(f"/repos/{repo}/issues/{number}/comments"):
         if c.get("user"):
-            raw.append((c.get("body") or "", c["html_url"], c["user"]["login"], c.get("created_at") or ""))
+            raw.append((c.get("body") or "", c["html_url"], c["user"]["login"], c.get("created_at") or "", False))
 
-    passes = [p for p in (parse_pass(*x) for x in raw) if p]
+    passes = []
+    for body, url, poster, at, dismissed in raw:
+        p = parse_pass(body, url, poster, at)
+        if p:
+            p.dismissed = dismissed
+            passes.append(p)
 
     perm_cache: dict[str, bool] = {}
 
@@ -227,7 +234,16 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
     standing = sorted(latest.values(), key=lambda p: p.at)
 
     # Every standing blocking verdict holds, whichever family or account gave it.
+    # A dismissed GitHub review still blocks; it never counts as a positive pass.
     blocking = [p for p in standing if p.verdict == "REQUEST CHANGES"]
+    for p in standing:
+        if p.dismissed and p.verdict != "REQUEST CHANGES":
+            p.problems.append("GitHub review was dismissed")
+    standing = [p for p in standing if not p.dismissed]
+    if touches_g1:
+        # Prefer a maintainer's pass as the family's representative, so the G1
+        # maintainer requirement is met whenever some valid selection meets it.
+        standing.sort(key=lambda p: (not is_maintainer(p.poster), p.at))
 
     # Counting: one pass per model family and one per review session (AI), one per
     # account (human); a human pass does not add to an AI pass from the same account.
