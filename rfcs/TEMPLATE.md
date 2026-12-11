@@ -14,7 +14,7 @@ Concise statement of the proposed design and why it best serves a **post-quantum
 
 ## 2. Constitutional Compliance Check
 
-- [ ] Zero founder/VC premine
+- [ ] Strictly 0% premine (100% pure PoW L1 emission; zero genesis or streamed L1 contributor allocation)
 - [ ] Hard, commodity-verifiable supply cap
 - [ ] Zero elliptic-curve / Shor-vulnerable assumptions
 - [ ] Zero trusted setup

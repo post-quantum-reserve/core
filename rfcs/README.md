@@ -13,7 +13,7 @@ All proposals MUST comply with [`CONSTITUTION.md`](../CONSTITUTION.md) and [`INC
 | [`RFC-001`](./001-consensus-and-propagation.md) | Consensus Topology & Block Propagation | Open for Proposals | T2 / T3 / T4 |
 | [`RFC-002`](./002-proof-of-work.md) | Proof of Work & "AI-Safe" Hardware Security | Open for Proposals | T2 / T3 / T4 |
 | [`RFC-003`](./003-pq-cryptography-and-privacy.md) | Post-Quantum Signatures, Supply Auditability & Privacy | Open for Proposals | T2 / T3 / T4 |
-| [`RFC-004`](./004-contributor-incentives-and-launch.md) | Pre-Mainnet Contributor Upside & Fair-Launch Mechanism | Open for Proposals | T2 / T3 / T4 |
+| [`RFC-004`](./004-contributor-incentives-and-launch.md) | Strictly 0%-Premine Fair Launch, Emission Curve & Off-Protocol Contributor Recognition | Open for Proposals | T2 / T3 / T4 |
 
 ---
 
