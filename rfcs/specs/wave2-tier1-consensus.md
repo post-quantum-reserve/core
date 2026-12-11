@@ -1,6 +1,6 @@
 # Wave 2 Tier-1 Consensus Specification (Testnet v0 Baseline)
 
-- **Version:** `v5.1` (consolidates the #92 `v4` blueprint and its `v5` addendum into one file; `v5.1` replaces the frozen Bitcoin literal in §6.1 with a future Bitcoin block hash so the launch beacon does not rest on BLS alone)
+- **Version:** `v5.2` (consolidates the #92 `v4` blueprint and its `v5` addendum into one file; `v5.1` replaces the frozen Bitcoin literal in §6.1 with a future Bitcoin block hash so the launch beacon does not rest on BLS alone; `v5.2` settles the two open items from #114: `canonicalNBits` caps the target at `2²⁵²` (§3.3), and the `0x21..0x25` sighash sub-digest element encodings are fixed (§4.4.1))
 - **Status:** Draft for spec-lock. Not yet ratified. This file is the single text that `#87` (`lean/wire-codec`), `#86` (`crates/node`), `#65` (weight), `#95` (calibration) and the `AsertSpec` / `SpendSpec` / `EmissionSpec` Lean packages lock against.
 - **Source:** Issue #92: [`v4`](https://github.com/post-quantum-reserve/core/issues/92#issuecomment-7626013785) and [`v5` addendum](https://github.com/post-quantum-reserve/core/issues/92#issuecomment-7626858486). Neither changes the other's wire codec, tag registry, ASERT equations, weight formula, spend predicates or emission schedule.
 - **Governance:** [`CONSTITUTION.md`](../../CONSTITUTION.md) wins on any conflict. Implementing any rule below in consensus code still requires [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §8(a) admission (G1-locked `*Spec.lean`, G2 proofs, Rust ↔ Lean vectors).
@@ -56,7 +56,7 @@ Every protocol `SHA3-256` input is non-empty and starts with a unique tag byte. 
 | `0x11` | `witness_hash` | `0x11 ‖ encode(TxWitness)` |
 | `0x12` | `wtxid` | `0x12 ‖ txid ‖ witness_hash` |
 | `0x20` | `SighashPreimage` | `227 B` (§4.4) |
-| `0x21..0x25` | Sighash sub-digests | `u32le` count-prefixed sequences |
+| `0x21..0x25` | Sighash sub-digests | `tag ‖ u32le count ‖ elements` (§4.4.1) |
 | `0x30` | `locking_digest` | `0x30 ‖ template_tag ‖ params` |
 | `0x40..0x4F` | *Reserved* for off-consensus proof transcripts (`#103` Stage 1, `#104` vouchers) | — |
 
@@ -82,7 +82,8 @@ Every protocol `SHA3-256` input is non-empty and starts with a unique tag byte. 
 - For `h ≥ 1`, with parent `P` at `h − 1` and genesis `G`:
   `expected_target_256 = asert_next_target_u256(expand(G.n_bits), height_delta = h − 1, time_delta = P.timestamp − G.timestamp, MIN_TARGET = 1, MAX_TARGET = 2²⁵²)`.
   This is independent of the candidate's own timestamp. Then require `header.n_bits == compress(expected_target_256)` and `pow_hash(header) ≤ expand(header.n_bits)`.
-- `compress` / `expand` form the canonical positive 23-bit-mantissa bijection: `1 ≤ exp = n_bits >> 24 ≤ 32`, `mant = n_bits & 0x00ff_ffff ≠ 0`, `(mant & 0x0080_0000) == 0`, and `compress(expand(n_bits)) == n_bits`. `MIN_NBITS = 0x0101_0000 ↔ 1`, `MAX_NBITS = 0x2010_0000 ↔ MAX_TARGET = 2²⁵²`.
+- `compress` / `expand` form the canonical positive 23-bit-mantissa bijection. **`canonicalNBits(n_bits)`** holds iff `1 ≤ exp = n_bits >> 24 ≤ 32`, `mant = n_bits & 0x00ff_ffff ≠ 0`, `(mant & 0x0080_0000) == 0`, `compress(expand(n_bits)) == n_bits` **and** `expand(n_bits) ≤ MAX_TARGET = 2²⁵²`. `MIN_NBITS = 0x0101_0000 ↔ 1`, `MAX_NBITS = 0x2010_0000 ↔ MAX_TARGET = 2²⁵²`.
+- The `2²⁵²` cap is part of `canonicalNBits`, so it is checked at wire decode (`CodecSpec.lean`) for every header, including height 0. Without it a genesis header could carry a target up to `≈ 2²⁵⁵`, outside the range ASERT can ever produce. For `h ≥ 1` the cap changes nothing, because `expected_target_256` is already clamped to `[1, 2²⁵²]`. Rejected examples: `0x2010_0001`, `0x207f_ffff`, and `0x0101_2345` (round-trip failure).
 
 ### 3.4 Validation cache and failure isolation (`#86`)
 
@@ -124,8 +125,37 @@ For every `Spend` input `i` spending `prevout_i` (`Spendable`) with witness `wit
 
    `0x20 ‖ network.expected_genesis_id(32) ‖ tx_version(4) ‖ min_spend_height(8) ‖ prevouts_digest(32) ‖ amounts_digest(32) ‖ locking_digests_digest(32) ‖ input_ages_digest(32) ‖ outputs_digest(32) ‖ total_input_atoms(8) ‖ fee_atoms(8) ‖ input_index_u32le(4) ‖ wit_i.scheme_id(1) ‖ spend_branch_tag(1)`
 
-   with `spend_branch_tag == 0x00` in v0. Sub-digests `0x21..0x25` hash `u32le` count-prefixed sequences, and `0x25` covers every encoded `TxOut`, including `BurnData`. Then require pure FIPS 205 `SLH-DSA.Verify(wit_i.pubkey, M = SHA3-256(SighashPreimage_227B), wit_i.signature, ctx = b"") == true` under the parameter set selected by `wit_i.scheme_id`.
+   with `spend_branch_tag == 0x00` in v0. The sub-digests `0x21..0x25` are defined in §4.4.1. `0x25` covers every encoded `TxOut`, including `BurnData`. Then require pure FIPS 205 `SLH-DSA.Verify(wit_i.pubkey, M = SHA3-256(SighashPreimage_227B), wit_i.signature, ctx = b"") == true` under the parameter set selected by `wit_i.scheme_id`.
 3. **Mandatory negative vectors (`SpendSpec.lean` / `core-types`):** a valid signature over the exact preimage by a different key `pk_B ≠ pk_A` MUST reject. So MUST a signature under `scheme_id = 0x02` when the prevout committed `0x01` over the same `32 B` key.
+
+#### 4.4.1 Sighash sub-digests (`CodecSpec.lean`)
+
+Each sub-digest is computed once per `Spend` and shared by all of its inputs; `input_index` and `scheme_id` are what differ per input. Each is `SHA3-256(tag ‖ u32le(count) ‖ e_0 ‖ … ‖ e_{count−1})`, with elements in the order of `spend.inputs` (`0x21..0x24`, `count = inputs.len()`) or `spend.outputs` (`0x25`, `count = outputs.len()`). Every element has a fixed width or is a self-delimiting canonical codec encoding, so the concatenation is unambiguous.
+
+| Tag | Field | Element `e_j` | Width |
+| --- | --- | --- | --- |
+| `0x21` | `prevouts_digest` | `inputs[j].prev_txid ‖ u32le(inputs[j].prev_vout)` | `36 B` |
+| `0x22` | `amounts_digest` | `u64le(prevout_j.amount)`, the amount of the `Spendable` being spent (from `UtxoIndex`, not from the spending tx) | `8 B` |
+| `0x23` | `locking_digests_digest` | `prevout_j.locking_digest` | `32 B` |
+| `0x24` | `input_ages_digest` | `u32le(inputs[j].min_input_age_blocks)` | `4 B` |
+| `0x25` | `outputs_digest` | `encode(outputs[j])`: the §4.1 `TxOut` codec bytes, tag included | `41 B` or `10..=90 B` |
+
+- `0x22` and `0x23` commit to UTXO data the signer cannot read from the spending transaction, so an offline signer can check `total_input_atoms` and `fee_atoms` without trusting the host.
+- `count` is always `≥ 1` (`Spend` has non-empty inputs and outputs) and `≤ 1,024`.
+- **Vector `S-1` `[computed]`:** a `Spend` with `tx_version = 1`, `min_spend_height = 0` and two inputs:
+
+  | `j` | `prev_txid` | `prev_vout` | `min_input_age_blocks` | prevout `amount` | prevout `locking_digest` |
+  | --- | --- | --- | --- | --- | --- |
+  | `0` | `[0x11; 32]` | `0` | `0` | `5,000` | `[0xaa; 32]` |
+  | `1` | `[0x22; 32]` | `3` | `720` | `7,000` | `[0xbb; 32]` |
+
+  and outputs `Spendable { amount: 9,000, locking_digest: [0xcc; 32] }` and `BurnData { burn_amount: 1,000, payload: b"pqr" }` (`13 B`: `01 ‖ e803000000000000 ‖ 03 ‖ 707172`). So `total_input_atoms = 12,000` and `fee_atoms = 2,000`.
+  - `prevouts_digest = bf696494ea2da8b66705380c73e684aecb2ba744a2868e7addc614f16367d53c`
+  - `amounts_digest = 1732e98c027c1ab3bbc4065a319cd7c309c33916aa9f48eefae1d1503c9f2b9c`
+  - `locking_digests_digest = 8faa6342bb8b5962bcac62bf1b8d89df95a7fa14be5037551355ed4e6c6ebc6a`
+  - `input_ages_digest = 0701f2173be5948b201798c3f2c0cb3ed7ea2f0a5027b92607f561d6c191eec8`
+  - `outputs_digest = aad76dd42281c5f9352a12b0e4d0bc0d1db93caea70dd527d468078a00b62ce8`
+  - Signature message for `input_index = 1`, `scheme_id = 0x01`, `spend_branch_tag = 0x00` and `network.expected_genesis_id = block_id(G-0)` (§8): `M = SHA3-256(SighashPreimage_227B) = 381e9c52663f7459979e2ebf52f0690cdc267375a5b364bd2e8a61e67015e02f`.
 
 ### 4.5 Block weight (`WeightSpec.lean`, `#65`)
 
