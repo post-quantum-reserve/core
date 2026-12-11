@@ -190,6 +190,18 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
             raw.append((c.get("body") or "", c["html_url"], c["user"]["login"], c.get("created_at") or ""))
 
     passes = [p for p in (parse_pass(*x) for x in raw) if p]
+
+    perm_cache: dict[str, bool] = {}
+
+    def is_maintainer(login: str) -> bool:
+        if login not in perm_cache:
+            try:
+                perm = gh.request("GET", f"/repos/{repo}/collaborators/{login}/permission")
+                perm_cache[login] = perm.get("role_name") in ("admin", "maintain")
+            except urllib.error.HTTPError:
+                perm_cache[login] = False
+        return perm_cache[login]
+
     for p in passes:
         if p.sha != head:
             p.problems.append("Commit Reviewed is not the current head" if p.sha else "no Commit Reviewed SHA")
@@ -203,37 +215,45 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
                 p.problems.append(f"{p.family} models helped write this change (Assisted-by / Co-Authored-By)")
             if p.session and p.session in authoring_text:
                 p.problems.append("session id appears in the PR body or commits, so it is an authoring session")
+            if p.poster.lower() in authors and not is_maintainer(p.poster):
+                p.problems.append("only maintainers may post AI passes on their own PRs")
 
-    # One pass per model family (AI) and per handle (human); the latest one stands.
+    # A poster's later pass supersedes only that poster's earlier pass for the same
+    # family (or their own human pass); nobody can overwrite someone else's verdict.
     latest: dict[str, Pass] = {}
     for p in sorted((p for p in passes if not p.problems), key=lambda p: p.at):
-        latest[f"ai:{p.family}" if p.kind == "ai" else f"human:{p.handle.lower()}"] = p
-    # One review session can never supply two passes, whatever models it ran.
-    seen_sessions: set[str] = set()
-    for key in sorted((k for k in latest if k.startswith("ai:")), key=lambda k: latest[k].at):
-        if latest[key].session in seen_sessions:
-            latest[key].problems.append("same session as another counted pass")
-            del latest[key]
-        else:
-            seen_sessions.add(latest[key].session)
-    ai_handles = {p.handle.lower() for k, p in latest.items() if k.startswith("ai:")}
-    counted = [p for k, p in latest.items() if k.startswith("ai:") or p.handle.lower() not in ai_handles]
+        key = f"ai:{p.family}:{p.poster.lower()}" if p.kind == "ai" else f"human:{p.handle.lower()}"
+        latest[key] = p
+    standing = sorted(latest.values(), key=lambda p: p.at)
 
-    maintainers = set()
-    if touches_g1:
-        for login in {p.poster for p in counted}:
-            try:
-                perm = gh.request("GET", f"/repos/{repo}/collaborators/{login}/permission")
-                if perm.get("role_name") in ("admin", "maintain"):
-                    maintainers.add(login)
-            except urllib.error.HTTPError:
-                pass
+    # Every standing blocking verdict holds, whichever family or account gave it.
+    blocking = [p for p in standing if p.verdict == "REQUEST CHANGES"]
 
-    blocking = [p for p in counted if p.verdict == "REQUEST CHANGES"]
+    # Counting: one pass per model family and one per review session (AI), one per
+    # account (human); a human pass does not add to an AI pass from the same account.
+    counted: list[Pass] = []
+    families: set[str] = set()
+    sessions: set[str] = set()
+    for p in standing:
+        if p.kind != "ai":
+            continue
+        if p.family in families:
+            continue
+        if p.session in sessions:
+            p.problems.append("same session as another counted pass")
+            continue
+        families.add(p.family)
+        sessions.add(p.session)
+        counted.append(p)
+    ai_handles = {p.handle.lower() for p in counted}
+    counted += [p for p in standing if p.kind == "human" and p.handle.lower() not in ai_handles]
+
+    maintainers = {p.poster for p in counted if touches_g1 and is_maintainer(p.poster)}
+
     if not in_category:
         state, desc = "success", "Not a §1.7 multi-pass PR"
     elif blocking:
-        state, desc = "failure", f"{len(blocking)} counted pass(es) on head request changes"
+        state, desc = "failure", f"{len(blocking)} pass(es) on head request changes"
     elif len(counted) < 2:
         state, desc = "failure", f"{len(counted)}/2 independent passes on head {head[:7]}"
     elif touches_g1 and not maintainers:
