@@ -67,10 +67,11 @@ HUMAN_LINE = re.compile(
 )
 SHA_LINE = re.compile(r"(?im)^Commit Reviewed:\s*`?([0-9a-f]{40})`?\s*$")
 VERDICT_LINE = re.compile(r"(?im)^Verdict:\s*\**\s*(APPROVE|COMMENT|REQUEST CHANGES)")
-# Disclosure lines only at line / list-item start, so prose that mentions
+# Disclosure lines only at line / list-item start (bullet, numbered or task
+# list, quote), so prose that mentions
 # "Assisted-by:" mid-sentence does not add families.
 DISCLOSURE = re.compile(
-    r"(?im)^\s*(?:[-*>]\s*)?\**(assisted-by|co-authored-by)[^:\n]*:\**\s*(.+)$")
+    r"(?im)^\s*(?:(?:[-*+>]|\d+[.)])\s*)?(?:\[[ xX]\]\s*)?\**(assisted-by|co-authored-by)[^:\n]*:\**\s*(.+)$")
 NO_DISCLOSURE = re.compile(r"(?i)^[`*\s]*(none|n/a|null)\b")
 CO_AUTHOR = re.compile(r"(?im)^\s*co-authored-by:\s*(.+)$")
 NOREPLY_LOGIN = re.compile(r"(?i)<(?:\d+\+)?([A-Za-z0-9][A-Za-z0-9-]*)@users\.noreply\.github\.com>")

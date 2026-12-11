@@ -58,7 +58,10 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
+      # On close, the closed PR's own result must not land on a commit another
+      # open PR may still share; only the recount below posts.
       - name: Count passes and post commit status
+        if: github.event.action != 'closed'
         env:
           GITHUB_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
