@@ -32,6 +32,9 @@
     "claim_timebox_t2_plus_hours": 48,
     "spare_subscription_tokens_welcome": true,
     "credit_only_multiplier": 1.0,
+    "strict_zero_premine": true,
+    "l1_emission_allocation_for_ledger": false,
+    "ledger_rewards_scope": "off-protocol-only",
     "phase_0_seed_budget_usd": 5000,
     "reward_tiers": [
       {

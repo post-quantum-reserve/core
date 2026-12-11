@@ -1,0 +1,388 @@
+#!/usr/bin/env python3
+"""Count AGENTS.md §1.7 review passes on a pull request (stdlib only).
+
+Reads the PR, its files, commits, reviews and issue comments from the GitHub REST
+API, applies the counting rules in AGENTS.md §1.7, prints a report, and can post
+the result as a commit status on the PR head.
+
+  GITHUB_TOKEN=... python3 scripts/check_review_passes.py --repo OWNER/NAME --pr 123
+  ... --post-status   # also set the "AGENTS 1.7 Review Passes" commit status
+
+All PR content (bodies, comments, reviews) is untrusted: it is only parsed with
+regular expressions here, never executed.
+"""
+
+from __future__ import annotations
+
+import argparse
+from dataclasses import dataclass, field
+import fnmatch
+import html
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.request
+
+STATUS_CONTEXT = "AGENTS 1.7: Review Passes"
+API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+
+# Paths that put a PR in the §1.7 multi-pass category. Consensus-rule changes in
+# crates/ cannot be detected from paths; maintainers add the `multi-pass-review` label.
+CATEGORY_GLOBS = [
+    "ARCHITECTURE.md", "CONSTITUTION.md", "INCENTIVES.md", "deny.toml", "AGENTS.md",
+    "REVIEW.md", "CONTRIBUTING.md", ".github/workflows/*", "rfcs/*", "*Spec.lean",
+    "lean/*/Axiom*.lean",
+]
+CATEGORY_LABEL = "multi-pass-review"
+
+# G1-locked paths (must match the G1 job in .github/workflows/ci-gates.yml).
+G1_GLOBS = [
+    "CONSTITUTION.md", "deny.toml", "LEDGER.json", "INCENTIVES.md", ".github/workflows/*",
+    "lean/monetary-invariants/MonetaryInvariants/*Spec.lean",
+    "lean/mersenne31/Mersenne31/*Spec.lean",
+]
+
+# Model family is decided by the model, never by the harness: Antigravity, OpenCode
+# and Cursor can all run models from several vendors.
+FAMILY_PATTERNS = [
+    ("anthropic", r"\b(claude|opus|sonnet|haiku|fable)\b"),
+    ("openai", r"\b(gpt[-\w.]*|chatgpt|codex|o[1-9](-mini|-pro)?)\b"),
+    ("google", r"\b(gemini|gemma)\b"),
+    ("xai", r"\bgrok\b"),
+    ("deepseek", r"\bdeepseek\b"),
+    ("moonshot", r"\bkimi\b"),
+    ("alibaba", r"\bqwen\b"),
+    ("meta", r"\bllama\b"),
+    ("mistral", r"\b(mistral|devstral|codestral)\b"),
+]
+
+AI_LINE = re.compile(
+    r"^Reviewer:\s*@(?P<handle>[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?)\s+via\s+(?P<harness>.+?)\s+"
+    r"\((?P<model>[^()]+)\),\s*session\s+(?P<session>\S+?)\s+[—–-]+\s+(?P<tail>.+)$"
+)
+HUMAN_LINE = re.compile(
+    r"^Reviewer:\s*@(?P<handle>[A-Za-z0-9][A-Za-z0-9-]*)\s+\(human\)\s+[—–-]+\s+(?P<tail>.+)$"
+)
+SHA_LINE = re.compile(r"(?im)^Commit Reviewed:\s*`?([0-9a-f]{40})`?\s*$")
+VERDICT_LINE = re.compile(r"(?im)^Verdict:\s*\**\s*(APPROVE|COMMENT|REQUEST CHANGES)")
+DISCLOSURE = re.compile(r"(?im)(?:assisted-by|co-authored-by)[^:\n]*:\**\s*(.+)$")
+CO_AUTHOR = re.compile(r"(?im)^\s*co-authored-by:\s*(.+)$")
+NOREPLY_LOGIN = re.compile(r"(?i)<(?:\d+\+)?([A-Za-z0-9][A-Za-z0-9-]*)@users\.noreply\.github\.com>")
+# GitHub App reviewers whose identity GitHub itself vouches for ("[bot]" logins
+# cannot be taken by user accounts). Their passes need no Reviewer: header.
+CODEX_BOT = "chatgpt-codex-connector[bot]"
+CODEX_STATE = re.compile(r"<!--\s*codex-review-state:v1\s+(.+?)\s*-->", re.S)
+NON_AUTHOR_ACCOUNTS = {"web-flow", "github-actions[bot]"}
+
+
+def families_in(text: str) -> set[str]:
+    lower = text.lower()
+    return {fam for fam, pat in FAMILY_PATTERNS if re.search(pat, lower)}
+
+
+def matches(path: str, globs: list[str]) -> bool:
+    # fnmatch's "*" also matches "/", so "rfcs/*" and "*Spec.lean" cover nested paths.
+    return any(fnmatch.fnmatch(path, g) for g in globs)
+
+
+@dataclass
+class Pass:
+    url: str
+    poster: str
+    at: str
+    kind: str  # "ai" | "human"
+    handle: str
+    model: str = ""
+    family: str = ""
+    session: str = ""
+    sha: str = ""
+    verdict: str = ""
+    dismissed: bool = False
+    problems: list[str] = field(default_factory=list)
+
+
+class GitHub:
+    def __init__(self, token: str | None):
+        self.token = token
+
+    def request(self, method: str, path: str, body: dict | None = None):
+        req = urllib.request.Request(API + path, method=method, data=json.dumps(body).encode() if body else None)
+        req.add_header("Accept", "application/vnd.github+json")
+        req.add_header("X-GitHub-Api-Version", "2022-11-28")
+        if self.token:
+            req.add_header("Authorization", f"Bearer {self.token}")
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return json.load(resp)
+
+    def pages(self, path: str) -> list:
+        out, page = [], 1
+        sep = "&" if "?" in path else "?"
+        while True:
+            batch = self.request("GET", f"{path}{sep}per_page=100&page={page}")
+            out.extend(batch)
+            if len(batch) < 100:
+                return out
+            page += 1
+
+
+def parse_pass(body: str, url: str, poster: str, at: str) -> Pass | None:
+    lines = [ln.strip() for ln in (body or "").splitlines() if ln.strip()]
+    if not lines or not lines[0].startswith("Reviewer:"):
+        return None
+    first = lines[0]
+    m = AI_LINE.match(first)
+    if m:
+        p = Pass(url, poster, at, "ai", m["handle"], model=m["model"].strip(), session=m["session"])
+        fams = families_in(p.model)
+        if len(fams) == 1:
+            p.family = fams.pop()
+        else:
+            p.problems.append(f"model '{p.model}' does not name exactly one known model family")
+        if len(p.session) < 8 or re.fullmatch(r"[\d-]+", p.session):
+            p.problems.append("session id is missing or looks like a date")
+    else:
+        m = HUMAN_LINE.match(first)
+        if not m:
+            p = Pass(url, poster, at, "?", "")
+            p.problems.append("Reviewer: line is not in a canonical REVIEW.md §5 form")
+            return p
+        p = Pass(url, poster, at, "human", m["handle"])
+    sha = SHA_LINE.search(body)
+    p.sha = sha.group(1) if sha else ""
+    verdict = VERDICT_LINE.search(body)
+    p.verdict = verdict.group(1).upper() if verdict else ""
+    if p.handle.lower() != poster.lower():
+        p.problems.append(f"handle @{p.handle} is not the posting account @{poster}")
+    return p
+
+
+def parse_codex_state(body: str, url: str, at: str) -> tuple[Pass | None, str | None]:
+    """Turn the Codex App's review-summary comment into a pass on the commit it covers.
+
+    The summary carries a machine-readable state block that Codex edits in place:
+    code_review / security_review, each with commit_sha, status and
+    has_unresolved_findings. A completed code review is an OpenAI-family pass on
+    that commit; unresolved findings from either review on that commit make it
+    REQUEST CHANGES until they are resolved. Also returns the commit of a completed
+    security review with unresolved findings, which blocks that commit on its own,
+    with or without a matching code review.
+    """
+    m = CODEX_STATE.search(body or "")
+    if not m:
+        return None, None
+    try:
+        state = json.loads(html.unescape(m.group(1)))
+    except ValueError:
+        return None, None
+    sec = state.get("security_review") or {}
+    sec_block = sec.get("commit_sha") if (sec.get("status") == "completed"
+                                          and sec.get("has_unresolved_findings")) else None
+    code = state.get("code_review") or {}
+    if code.get("status") != "completed" or not code.get("commit_sha"):
+        return None, sec_block
+    sha = code["commit_sha"]
+    unresolved = bool(code.get("has_unresolved_findings")) or sec_block == sha
+    return Pass(url, CODEX_BOT, at, "ai", CODEX_BOT, model="Codex GitHub App", family="openai",
+                session=f"codex-app:{sha}", sha=sha,
+                verdict="REQUEST CHANGES" if unresolved else "APPROVE"), sec_block
+
+
+def evaluate(gh: GitHub, repo: str, number: int) -> dict:
+    pr = gh.request("GET", f"/repos/{repo}/pulls/{number}")
+    head = pr["head"]["sha"]
+    labels = {lab["name"] for lab in pr.get("labels", [])}
+    # A rename counts as touching both its old and its new path.
+    files = [path for f in gh.pages(f"/repos/{repo}/pulls/{number}/files")
+             for path in (f["filename"], f.get("previous_filename")) if path]
+    commits = gh.pages(f"/repos/{repo}/pulls/{number}/commits")
+
+    in_category = CATEGORY_LABEL in labels or any(matches(f, CATEGORY_GLOBS) for f in files)
+    touches_g1 = any(matches(f, G1_GLOBS) for f in files)
+
+    authors = {pr["user"]["login"].lower()}
+    authoring_text = pr.get("body") or ""
+    for c in commits:
+        for role in ("author", "committer"):
+            if c.get(role) and c[role].get("login"):
+                authors.add(c[role]["login"].lower())
+        authoring_text += "\n" + c["commit"]["message"]
+    # Human co-authors: GitHub noreply addresses name the login; otherwise the
+    # whole trailer is kept so a handle appearing in it is excluded too.
+    co_author_lines = [m.group(1).lower() for m in CO_AUTHOR.finditer(authoring_text)]
+    for line in co_author_lines:
+        login = NOREPLY_LOGIN.search(line)
+        if login:
+            authors.add(login.group(1).lower())
+    authors -= NON_AUTHOR_ACCOUNTS
+    authoring_families: set[str] = set()
+    for m in DISCLOSURE.finditer(authoring_text):
+        authoring_families |= families_in(m.group(1))
+
+    raw = []
+    for r in gh.pages(f"/repos/{repo}/pulls/{number}/reviews"):
+        if r.get("user"):
+            raw.append((r.get("body") or "", r["html_url"], r["user"]["login"], r.get("submitted_at") or "",
+                        r.get("state") == "DISMISSED"))
+    bot_passes = []
+    codex_security_blocks: set[str] = set()
+    for c in gh.pages(f"/repos/{repo}/issues/{number}/comments"):
+        if not c.get("user"):
+            continue
+        if c["user"]["login"] == CODEX_BOT and c["user"].get("type") == "Bot":
+            bp, sec_block = parse_codex_state(c.get("body") or "", c["html_url"],
+                                              c.get("updated_at") or c.get("created_at") or "")
+            if sec_block:
+                codex_security_blocks.add(sec_block)
+            if bp:
+                bot_passes.append(bp)
+            continue
+        raw.append((c.get("body") or "", c["html_url"], c["user"]["login"], c.get("created_at") or "", False))
+
+    passes = []
+    for body, url, poster, at, dismissed in raw:
+        p = parse_pass(body, url, poster, at)
+        if p:
+            p.dismissed = dismissed
+            passes.append(p)
+    passes += bot_passes
+
+    perm_cache: dict[str, bool] = {}
+
+    def is_maintainer(login: str) -> bool:
+        if login not in perm_cache:
+            try:
+                perm = gh.request("GET", f"/repos/{repo}/collaborators/{login}/permission")
+                perm_cache[login] = perm.get("role_name") in ("admin", "maintain")
+            except urllib.error.HTTPError:
+                perm_cache[login] = False
+        return perm_cache[login]
+
+    for p in passes:
+        if p.sha != head:
+            p.problems.append("Commit Reviewed is not the current head" if p.sha else "no Commit Reviewed SHA")
+        if not p.verdict:
+            p.problems.append("no Verdict line")
+        if p.kind == "human" and (p.handle.lower() in authors or any(
+                re.search(rf"(?<![\w-]){re.escape(p.handle.lower())}(?![\w-])", ln) for ln in co_author_lines)):
+            p.problems.append("a PR author cannot give a human pass on their own change")
+        if p.kind == "ai":
+            if p.family and p.family in authoring_families:
+                p.problems.append(f"{p.family} models helped write this change (Assisted-by / Co-Authored-By)")
+            if p.session and p.session in authoring_text:
+                p.problems.append("session id appears in the PR body or commits, so it is an authoring session")
+            if p.poster.lower() in authors and not is_maintainer(p.poster):
+                p.problems.append("only maintainers may post AI passes on their own PRs")
+
+    # A poster's later pass supersedes only that poster's earlier pass for the same
+    # family (or their own human pass); nobody can overwrite someone else's verdict.
+    latest: dict[str, Pass] = {}
+    for p in sorted((p for p in passes if not p.problems), key=lambda p: p.at):
+        key = f"ai:{p.family}:{p.poster.lower()}" if p.kind == "ai" else f"human:{p.handle.lower()}"
+        latest[key] = p
+    standing = sorted(latest.values(), key=lambda p: p.at)
+
+    # Every standing blocking verdict holds, whichever family or account gave it.
+    # A dismissed GitHub review still blocks; it never counts as a positive pass.
+    blocking = [p for p in standing if p.verdict == "REQUEST CHANGES"]
+    if (head in codex_security_blocks and "openai" not in authoring_families
+            and not any(p.poster == CODEX_BOT for p in blocking)):
+        blocking.append(Pass("", CODEX_BOT, "", "ai", CODEX_BOT, model="Codex security review",
+                             family="openai", sha=head, verdict="REQUEST CHANGES"))
+    for p in standing:
+        if p.dismissed and p.verdict != "REQUEST CHANGES":
+            p.problems.append("GitHub review was dismissed")
+    standing = [p for p in standing if not p.dismissed]
+    if touches_g1:
+        # Prefer a maintainer's pass as the family's representative, so the G1
+        # maintainer requirement is met whenever some valid selection meets it.
+        standing.sort(key=lambda p: (not is_maintainer(p.poster), p.at))
+
+    # Counting: one pass per model family and one per review session (AI), one per
+    # account (human); a human pass does not add to an AI pass from the same account.
+    counted: list[Pass] = []
+    families: set[str] = set()
+    sessions: set[str] = set()
+    for p in standing:
+        if p.kind != "ai":
+            continue
+        if p.family in families:
+            continue
+        if p.session in sessions:
+            p.problems.append("same session as another counted pass")
+            continue
+        families.add(p.family)
+        sessions.add(p.session)
+        counted.append(p)
+    ai_handles = {p.handle.lower() for p in counted}
+    counted += [p for p in standing if p.kind == "human" and p.handle.lower() not in ai_handles]
+
+    maintainers = {p.poster for p in counted if touches_g1 and is_maintainer(p.poster)}
+
+    if not in_category:
+        state, desc = "success", "Not a §1.7 multi-pass PR"
+    elif blocking:
+        state, desc = "failure", f"{len(blocking)} pass(es) on head request changes"
+    elif len(counted) < 2:
+        state, desc = "failure", f"{len(counted)}/2 independent passes on head {head[:7]}"
+    elif touches_g1 and not maintainers:
+        state, desc = "failure", "G1-locked paths: no counted pass from a maintainer"
+    else:
+        state, desc = "success", f"{len(counted)} independent passes on head {head[:7]}"
+
+    return {
+        "pr": number, "head": head, "in_category": in_category, "touches_g1": touches_g1,
+        "authors": sorted(authors), "authoring_families": sorted(authoring_families),
+        "counted": [p.__dict__ for p in counted],
+        "not_counted": [p.__dict__ for p in passes if p.problems],
+        "state": state, "description": desc,
+    }
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--repo", required=True)
+    target = ap.add_mutually_exclusive_group(required=True)
+    target.add_argument("--pr", type=int)
+    target.add_argument("--head-sha", help="find the open PR whose head is this commit")
+    ap.add_argument("--post-status", action="store_true")
+    ap.add_argument("--json", action="store_true")
+    args = ap.parse_args()
+
+    gh = GitHub(os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"))
+    number = args.pr
+    if number is None:
+        number = next((p["number"] for p in gh.pages(f"/repos/{args.repo}/pulls?state=open")
+                       if p["head"]["sha"] == args.head_sha), None)
+        if number is None:
+            print(f"No open PR has head {args.head_sha}; nothing to do.")
+            return 0
+    result = evaluate(gh, args.repo, number)
+
+    if args.json:
+        print(json.dumps(result, indent=2))
+    else:
+        print(f"PR #{result['pr']} head {result['head']}: {result['state'].upper()}: {result['description']}")
+        print(f"  authors: {', '.join(result['authors'])}; authoring families: "
+              f"{', '.join(result['authoring_families']) or 'none disclosed'}")
+        for p in result["counted"]:
+            who = f"{p['family']} ({p['model']})" if p["kind"] == "ai" else "human"
+            print(f"  counted: @{p['handle']} {who} {p['verdict']} {p['url']}")
+        for p in result["not_counted"]:
+            print(f"  not counted: @{p['poster']} {p['url']}: {'; '.join(p['problems'])}")
+
+    if args.post_status:
+        try:
+            gh.request("POST", f"/repos/{args.repo}/statuses/{result['head']}", {
+                "state": result["state"], "context": STATUS_CONTEXT,
+                "description": result["description"][:140],
+            })
+            return 0
+        except urllib.error.HTTPError as e:  # e.g. read-only token on a fork PR review event
+            print(f"::warning::could not post commit status ({e.code}); using the job result instead")
+    return 0 if result["state"] == "success" else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

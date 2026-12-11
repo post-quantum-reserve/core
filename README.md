@@ -13,7 +13,7 @@
 
 1. **Quantum-Native From Block 0:** Legacy Store-of-Value chains rely on elliptic-curve signatures vulnerable to Shor's algorithm, facing a multi-decade governance stalemate over exposed keys and 50× larger post-quantum signatures.
 2. **Formally Verified in Lean 4 From Day 1:** In an era where AI-generated code outruns human review, monetary invariants cannot rely on audits alone. Every core monetary and field-arithmetic theorem here is machine-checked in Lean 4 (`0 sorry`, strictly standard axioms `{propext, Classical.choice, Quot.sound}`) and locked byte-for-byte against our Rust implementation in CI.
-3. **Immaculate Ethics & Empirical Architecture:** **0% founder/VC premine**, hard supply cap, permissive licenses only ([`deny.toml`](./deny.toml)), and permanent post-mainnet L1 ossification. Rather than prematurely locking in protocol design, we freeze only our values ([`CONSTITUTION.md`](./CONSTITUTION.md)) and discover the best architecture through formal proofs, runnable benchmarks, and open RFCs ([`rfcs/`](./rfcs/README.md)).
+3. **Immaculate Ethics & Empirical Architecture:** **Strictly 0% premine** (100% pure PoW L1 emission — zero founder, VC, foundation, or contributor genesis/streamed allocation), hard supply cap, permissive licenses only ([`deny.toml`](./deny.toml)), and permanent post-mainnet L1 ossification. Rather than prematurely locking in protocol design, we freeze only our values ([`CONSTITUTION.md`](./CONSTITUTION.md)) and discover the best architecture through formal proofs, runnable benchmarks, and open RFCs ([`rfcs/`](./rfcs/README.md)).
 
 ---
 
@@ -41,7 +41,7 @@ Have unused weekly or monthly quota on **Claude Code, Codex, Gemini, OpenCode, L
 - **Fair Contribution Rules ([`INCENTIVES.md`](./INCENTIVES.md) — Currently Credit-Only Mode):**
   - **Credit-Only Mode (Testnet v0 Sprint):** Open-ended Base USDC bounties are paused while we build Testnet v0. Merged contributions earn auditable **`LEDGER.json` `credit_points`** (no automatic USDC payouts unless explicitly posted on a maintainer-opened GitHub Issue).
   - **`T0` / `T1` (Micro-Tasks):** First merged PR wins. **`T2`+ (Substantial Proofs / Benchmarks / RFCs):** 48-hour claim timebox.
-  - **Public Ledger:** [`LEDGER.json`](./LEDGER.json) records verifiable open-source contribution history, historical BaseScan USDC payout tx hashes, and recognition credit points (with no guaranteed token conversion prior to `RFC-004`).
+  - **Public Ledger:** [`LEDGER.json`](./LEDGER.json) records verifiable open-source contribution history, historical BaseScan USDC payout tx hashes, and `credit_points` for **recognition only**. Because L1 is strictly 0% premine (100% pure PoW), `credit_points` never come out of L1 emissions, are not a cryptocurrency, and confer no payout eligibility, entitlement, or conversion right; any future off-protocol reward program (beyond explicitly funded GitHub Issues under [`INCENTIVES.md`](./INCENTIVES.md)) would require separate [`RFC-004`](./rfcs/004-contributor-incentives-and-launch.md) approval, funding, published terms, and public auditability against merged work.
 
 ### 10-Second Agent Quickstart
 
@@ -55,7 +55,7 @@ Browse **[open `good-first-issue` tasks](https://github.com/post-quantum-reserve
 
 ### Spare Quota? Run an Independent Security or Spec Review (Codex / Claude / Gemini)
 
-Our governance ([`AGENTS.md`](./AGENTS.md) §1.7) requires **at least two independent review passes—preferring distinct model families when both are agent-run**—on architecture, RFC, Lean spec, and consensus changes. Instead of letting weekly subscription quota expire unused—or adding more unreviewed PRs—point your own agent at a CI-green open PR or Draft RFC:
+Our governance ([`AGENTS.md`](./AGENTS.md) §1.7) requires **at least two independent review passes—AI passes counting once per model family, whether run on a subscription or the API**—on architecture, RFC, Lean spec, and consensus changes. Instead of letting weekly subscription quota expire unused—or adding more unreviewed PRs—point your own agent at a CI-green open PR or Draft RFC:
 
 1. Check **[PRs needing review](https://github.com/post-quantum-reserve/core/pulls?q=is%3Apr+is%3Aopen+label%3Aneeds-review)** or **[Draft RFC PRs](https://github.com/post-quantum-reserve/core/pulls?q=is%3Apr+is%3Aopen+label%3Arfc)** and confirm CI is green (`gh pr checks <NUM>`).
 2. From a clean `origin/main` checkout (with no write-capable GitHub credentials exposed to the agent—see [`REVIEW.md`](./REVIEW.md) §2), open Codex CLI, Claude Code, Gemini, or OpenCode and paste:
@@ -71,7 +71,7 @@ Protocol design decisions are intentionally open to cryptographers and Red-Teame
 - [`RFC-001`](./rfcs/001-consensus-and-propagation.md) — Consensus Topology, Difficulty Adjustment & Block Propagation
 - [`RFC-002`](./rfcs/002-proof-of-work.md) — Proof of Work & "AI-Safe" Hardware Security
 - [`RFC-003`](./rfcs/003-pq-cryptography-and-privacy.md) — Post-Quantum Signatures, Supply Auditability & Privacy
-- [`RFC-004`](./rfcs/004-contributor-incentives-and-launch.md) — Fair-Launch & Contributor Recognition Mechanism
+- [`RFC-004`](./rfcs/004-contributor-incentives-and-launch.md) — Strictly 0%-Premine Fair Launch, Emission Curve & Off-Protocol Contributor Recognition
 
 ---
 

@@ -1,0 +1,248 @@
+# Wave 2 Tier-1 Consensus Specification (Testnet v0 Baseline)
+
+- **Version:** `v5.1` (consolidates the #92 `v4` blueprint and its `v5` addendum into one file; `v5.1` replaces the frozen Bitcoin literal in §6.1 with a future Bitcoin block hash so the launch beacon does not rest on BLS alone)
+- **Status:** Draft for spec-lock. Not yet ratified. This file is the single text that `#87` (`lean/wire-codec`), `#86` (`crates/node`), `#65` (weight), `#95` (calibration) and the `AsertSpec` / `SpendSpec` / `EmissionSpec` Lean packages lock against.
+- **Source:** Issue #92: [`v4`](https://github.com/post-quantum-reserve/core/issues/92#issuecomment-7626013785) and [`v5` addendum](https://github.com/post-quantum-reserve/core/issues/92#issuecomment-7626858486). Neither changes the other's wire codec, tag registry, ASERT equations, weight formula, spend predicates or emission schedule.
+- **Governance:** [`CONSTITUTION.md`](../../CONSTITUTION.md) wins on any conflict. Implementing any rule below in consensus code still requires [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §8(a) admission (G1-locked `*Spec.lean`, G2 proofs, Rust ↔ Lean vectors).
+- **Scope:** Testnet v0 consensus bytes and rules. Items deferred to the pre-Mainnet gate are listed in §7.
+
+Tags: `[computed]` reproduced by script by at least one reviewer · `[estimate]` model output, not a measurement.
+
+---
+
+## 1. Gate Closures
+
+| Gate | Decision |
+| --- | --- |
+| **W2-A** `BlockHeader` | Lock the `144 B` nonce-first header (§2.1) for Testnet v0. Permanently reject a consensus UTXO root (option iii). Option ii (`+32 B` `#72` `chain_mmr_root`, tag `0x05`) stays eligible pre-Mainnet only if `ChainHistoryMmrSpec.lean` discharges §8(a), including variable-difficulty sampling proofs. |
+| **W2-B(1)** Fork choice | Flat cumulative target work `W(T) = ⌊2²⁵⁶ / (T + 1)⌋` over `T = expand(header.n_bits)`, summed in a `≥ 320-bit` accumulator (`U384` / `U512` / Lean `Nat`). `chain_work(0) = 0`; `chain_work(h) = chain_work(h − 1) + W(expand(header_h.n_bits))` for `h ≥ 1`. PoEM permanently rejected. Equal-work tie-breaking is off-consensus node policy. |
+| **W2-B(2)** Hash | `SHA3-256` for all Merkle trees, tx/witness IDs, sighashes, locking digests and `block_id`. `BLAKE3` appears only inside `pow_hash`. |
+| **W2-C(1)** HBM boundary | 100 % off-consensus HBM coprocessor plane (`#104` Easy Wins A–E). `s = 0` L1 subsidy split (`#100`). `#103` Stage 2 (L1 STARK verifier) permanently rejected. |
+| **W2-C(2)** Spend templates | Testnet v0 admits only `template_tag = 0x00 SingleSig` and `spend_branch_tag = 0x00`. `locking_digest`, the `template_tag`-prefixed `InputWitness` and the `227 B` `SighashPreimage` are frozen now. See §7 for pre-Mainnet template admission. |
+
+---
+
+## 2. Block Header, Identity, PoW and Domain Separation
+
+### 2.1 Header (`144 B`)
+
+`nonce[0..32] ‖ prev_hash[32..64] ‖ tx_merkle_root[64..96] ‖ witness_commitment_root[96..128] ‖ timestamp_u64le[128..136] ‖ n_bits_u32le[136..140] ‖ version_u32le[140..144]`, with `version == 1`.
+
+- `tx_merkle_root = SHA3-256(0x03 ‖ tx_count_u64le ‖ domain_merkle_root(txids))`
+- `witness_commitment_root = SHA3-256(0x04 ‖ tx_count_u64le ‖ domain_merkle_root(wtxids))`
+- `domain_merkle_root` is the `crates/core-types/src/merkle.rs` tree (leaf tag `0x00` applied to each 32-byte `txid` / `wtxid`, node tag `0x01`, padding sentinel `[0x02]`). `tx_count ≥ 1`. Both header counts must equal `txs.len()`.
+
+### 2.2 Identity and PoW
+
+- `block_id(header) = SHA3-256(0x06 ‖ header_144B)`. Used for `prev_hash`, `network.expected_genesis_id`, `SighashPreimage.genesis_hash`, P2P inventory and SPV linkage.
+- `pow_hash(header) = SHA3-256(0x07 ‖ BLAKE3(header_144B))`. The input is `33 B`, one Keccak-f[1600] permutation. `BLAKE3` over `144 B` is 3 compressions. `pow_hash` is compared only against `expand(header.n_bits)`, as an unsigned big-endian `U256`, for every `h ≥ 1`.
+- `BLAKE3` carries no collision-resistance weight: a `BLAKE3` collision cannot give two blocks one identity.
+
+### 2.3 Global `SHA3-256` domain-tag registry (`CodecSpec.lean`)
+
+Every protocol `SHA3-256` input is non-empty and starts with a unique tag byte. Distinct first bytes give pairwise set- and prefix-disjointness across all L1 `SHA3-256` calls.
+
+| Tag | Use | Preimage |
+| --- | --- | --- |
+| `0x00` | Merkle leaf | `0x00 ‖ leaf_32B` |
+| `0x01` | Merkle internal node | `0x01 ‖ L_32B ‖ R_32B` |
+| `0x02` | Merkle padding sentinel | `[0x02]` |
+| `0x03` | `tx_merkle_root` | `0x03 ‖ tx_count_u64le ‖ root` |
+| `0x04` | `witness_commitment_root` | `0x04 ‖ tx_count_u64le ‖ root` |
+| `0x05` | *Reserved* (`#72` MMR root, if admitted) | — |
+| `0x06` | `block_id` | `0x06 ‖ header_144B` |
+| `0x07` | `pow_hash` outer stage | `0x07 ‖ BLAKE3(header_144B)` |
+| `0x10` | `txid` | `0x10 ‖ encode(BaseTx)` |
+| `0x11` | `witness_hash` | `0x11 ‖ encode(TxWitness)` |
+| `0x12` | `wtxid` | `0x12 ‖ txid ‖ witness_hash` |
+| `0x20` | `SighashPreimage` | `227 B` (§4.4) |
+| `0x21..0x25` | Sighash sub-digests | `u32le` count-prefixed sequences |
+| `0x30` | `locking_digest` | `0x30 ‖ template_tag ‖ params` |
+| `0x40..0x4F` | *Reserved* for off-consensus proof transcripts (`#103` Stage 1, `#104` vouchers) | — |
+
+---
+
+## 3. Genesis, Timestamps, ASERT and Validation Caching
+
+### 3.1 Per-network genesis (`h = 0`)
+
+- Every `NetworkConfig` (`Mainnet`, `TestnetV0`, `Regtest`) carries an immutable `expected_genesis_id: Bytes32`.
+- **Height-0 header validity**, enforced identically by full nodes and light clients: canonical `144 B` header with `version == 1`, `timestamp ≤ 2⁴⁰`, `canonicalNBits(n_bits)`, `nonce == [0u8; 32]`, `prev_hash == [0u8; 32]` and `block_id(header) == network.expected_genesis_id`. There is no height-0 PoW: `chain_work(0) = 0`.
+- **Height-0 block validity:** the header is valid, `txs` is a single 0-output `Coinbase` (`block_height == 0`, `outputs == []`, `TxWitness == []`), and both header roots match `txs`. So `supply(0) = 0`.
+- Every chain of height `h ≥ 1` must descend from `chain[0]` with `block_id(chain[0]) == network.expected_genesis_id`.
+
+### 3.2 Stateless timestamp validity (`h ≥ 1`, `AsertSpec.lean`)
+
+1. **Non-decreasing:** `block.timestamp ≥ parent.timestamp`. By induction `ancestor.timestamp ≤ tip.timestamp`, so `mtp11` is the O(1) lookup `ts[h − k + ⌊k/2⌋]` with `k = min(h, 11)`. At `h = 1`, `mtp11 = genesis.timestamp`.
+2. **Strict median progress:** `block.timestamp > mtp11(chain[0..=h−1])`. Up to 6 consecutive blocks may share one second. The miner template uses `max(local_clock, parent.timestamp, mtp11 + 1)`.
+3. **Ceiling:** `block.timestamp ≤ MAX_CONSENSUS_TIMESTAMP = 2⁴⁰`.
+
+### 3.3 Parent-anchored ASERT-2d and canonical `n_bits`
+
+- For `h ≥ 1`, with parent `P` at `h − 1` and genesis `G`:
+  `expected_target_256 = asert_next_target_u256(expand(G.n_bits), height_delta = h − 1, time_delta = P.timestamp − G.timestamp, MIN_TARGET = 1, MAX_TARGET = 2²⁵²)`.
+  This is independent of the candidate's own timestamp. Then require `header.n_bits == compress(expected_target_256)` and `pow_hash(header) ≤ expand(header.n_bits)`.
+- `compress` / `expand` form the canonical positive 23-bit-mantissa bijection: `1 ≤ exp = n_bits >> 24 ≤ 32`, `mant = n_bits & 0x00ff_ffff ≠ 0`, `(mant & 0x0080_0000) == 0`, and `compress(expand(n_bits)) == n_bits`. `MIN_NBITS = 0x0101_0000 ↔ 1`, `MAX_NBITS = 0x2010_0000 ↔ MAX_TARGET = 2²⁵²`.
+
+### 3.4 Validation cache and failure isolation (`#86`)
+
+1. **Uncommitted or mismatching body:** wire decode failure, a framing limit exceeded before commitment checks, or a mismatch with `tx_merkle_root` or `witness_commitment_root` rejects only that `(peer, payload)` delivery. The peer may be scored. `block_id(header)` is **never** cached as invalid, and a later delivery of the genuine body under the same header MUST be accepted. Bounded queues may evict payloads but must keep the ID retryable.
+2. **Not yet valid:** a block `B` (and all its descendants) with `B.timestamp > local_clock + 900` (`MAX_FUTURE_DRIFT_SECS = 900`), or one hit by a local storage or worker failure, is deferred and retried. It is held until `local_clock ≥ B.timestamp − 900` and MUST NEVER enter the permanent invalid-ID cache.
+3. **Permanently invalid:** `block_id(header)` and its descendants may be cached as invalid **only** if the header violates intrinsic or contextual rules (`version`, `timestamp`, ASERT `n_bits`, `pow_hash`, or a permanently invalid `prev_hash`), **or** if a body that already matched both header roots deterministically fails consensus (weight, transaction structure, missing or double-spent UTXO, height locks, value conservation, key-commitment match, `SLH-DSA.Verify`).
+
+---
+
+## 4. Transactions, Outputs, Weight and Spend Authorization
+
+### 4.1 Outputs (one tagged codec for coinbase and spends)
+
+- `0x00 => Spendable { amount: u64le (1..=MAX_SUPPLY_ATOMS), locking_digest: Bytes32 }`: exactly `41 B`. Zero-value UTXOs are forbidden. There is no storage rent and no confiscation, ever.
+- `0x01 => BurnData { burn_amount: u64le (0..=MAX_SUPPLY_ATOMS), payload: VecBounded<80, u8> }`: `10..=90 B`. Validated in `BaseTx`, never inserted into `UtxoIndex`.
+
+### 4.2 `BaseTx`, witnesses and block framing
+
+- `0x00 => Coinbase { block_height: u64le, miner_tag: VecBounded<100, u8>, outputs: VecBounded<1024, TxOut> }`. Wire `refine`: every output is `Spendable`, **and** `(block_height == 0) → outputs.isEmpty`. A coinbase at `h ≥ 1` with 0 outputs is a valid underclaim.
+- `0x01 => Spend { tx_version: u32le (== 1), min_spend_height: u64le, inputs: VecBoundedNonEmpty<1024, TxIn>, outputs: VecBoundedNonEmpty<1024, TxOut> }`, where `TxIn = { prev_txid: Bytes32, prev_vout: u32le, min_input_age_blocks: u32le }` (`40 B`).
+- `InputWitness` starts with `template_tag: u8`. Testnet v0 admits only `0x00 => SingleSig { scheme_id: SchemeId (0x01 | 0x02), pubkey: BytesFixed<32>, signature: BytesFixed<7856> }` (`7,890 B`).
+- `TxWitness = VecBounded<1024, InputWitness>`. In `Transaction = (BaseTx, TxWitness)`, a dependent `refine` enforces `Coinbase ⇒ witness.len() == 0` (encoded `[0x00]`) and `Spend ⇒ witness.len() == inputs.len()`. There is no special-case coinbase `wtxid`.
+- `Block = header_144B ‖ compactSize(tx_count) ‖ Transaction_0 ‖ … ‖ Transaction_{tx_count−1}` with `1 ≤ tx_count ≤ 4,096`. `txs[0]` is the `Coinbase`, with contextual check `coinbase.block_height == candidate_height`. `txs[1..]` are `Spend`s executed left to right, with intra-tx and intra-block `OutPoint` uniqueness.
+
+### 4.3 Value conservation and height locks (candidate height `h_spend ≥ 1`)
+
+- `total_input_atoms = Σ prevout.amount ≤ MAX_SUPPLY_ATOMS`
+- `total_output_atoms = Σ_Spendable amount + Σ_BurnData burn_amount ≤ MAX_SUPPLY_ATOMS`
+- `fee_atoms = total_input_atoms − total_output_atoms ≥ 0`
+- `Σ_Coinbase amount ≤ subsidyAtHeight(h_spend) + Σ_Spend fee_atoms`
+- `h_spend ≥ spend.min_spend_height`; checked `h_spend ≥ h_create + u64::from(in.min_input_age_blocks)`; for coinbase prevouts, checked `h_spend ≥ h_create + 720` (`COINBASE_MATURITY = 720`).
+
+### 4.4 Spend authorization (both checks are required)
+
+For every `Spend` input `i` spending `prevout_i` (`Spendable`) with witness `wit_i`:
+
+1. **Key and template commitment:** `SHA3-256(0x30 ‖ wit_i.template_tag ‖ template_commitment_bytes(wit_i)) == prevout_i.locking_digest`. In Testnet v0 this is `SHA3-256(0x30 ‖ 0x00 ‖ wit_i.scheme_id ‖ wit_i.pubkey) == prevout_i.locking_digest` (`35 B` preimage).
+2. **Signature under the same `(scheme_id, pubkey)`:** build the `227 B` preimage
+
+   `0x20 ‖ network.expected_genesis_id(32) ‖ tx_version(4) ‖ min_spend_height(8) ‖ prevouts_digest(32) ‖ amounts_digest(32) ‖ locking_digests_digest(32) ‖ input_ages_digest(32) ‖ outputs_digest(32) ‖ total_input_atoms(8) ‖ fee_atoms(8) ‖ input_index_u32le(4) ‖ wit_i.scheme_id(1) ‖ spend_branch_tag(1)`
+
+   with `spend_branch_tag == 0x00` in v0. Sub-digests `0x21..0x25` hash `u32le` count-prefixed sequences, and `0x25` covers every encoded `TxOut`, including `BurnData`. Then require pure FIPS 205 `SLH-DSA.Verify(wit_i.pubkey, M = SHA3-256(SighashPreimage_227B), wit_i.signature, ctx = b"") == true` under the parameter set selected by `wit_i.scheme_id`.
+3. **Mandatory negative vectors (`SpendSpec.lean` / `core-types`):** a valid signature over the exact preimage by a different key `pk_B ≠ pk_A` MUST reject. So MUST a signature under `scheme_id = 0x02` when the prevout committed `0x01` over the same `32 B` key.
+
+### 4.5 Block weight (`WeightSpec.lean`, `#65`)
+
+- `W_MAX = B_MAX = 2,097,152`. `S_OUT_WEIGHT = 471`, so each `41 B` `Spendable` costs `512` weight units.
+- `tx_weight(tx) = wire_bytes(tx) + Σ_{in ∈ tx} extra_sig_weight(in.scheme_id) + 471 × count_spendable(tx)`
+- `block_weight(block) = wire_bytes(header_144B) + wire_bytes(compactSize(tx_count)) + Σ_i tx_weight(txs[i]) ≤ 2,097,152`, **including `txs[0]`**.
+- **Testnet v0 profile:** `extra_sig_weight(0x01) = 0`, `extra_sig_weight(0x02) = 0`. The function stays an explicit `Nat` (`≥ 0`). Mainnet freeze is gated on the `#65` / `#85` commodity-CPU benchmark (`< 500 ms` for a worst-case 264-input block).
+- **Invariants:** `wire_bytes(block) ≤ block_weight(block) ≤ 2,097,152`. At most `264` `SingleSig` inputs per block (`2,093,707 B`), i.e. `≤ 264 × 3,893 = 1,027,752` SHA-256 compressions or `≤ 264 × 3,854 = 1,017,456` Keccak-f[1600] permutations.
+- **New `Spendable` outputs per block:** `≤ 4,095` is the loose, `tx_count`-independent theorem bound (`⌊(2,097,152 − 157) / 512⌋`). **`4,049`** is the exact attainable maximum under `VecBounded<1024, TxOut>`.
+- **Boundary vectors `[computed]`:**
+
+  | Vector | Contents | Wire bytes | Weight | Result |
+  | --- | --- | --- | --- | --- |
+  | `W-1` | 1-output empty-tag coinbase + 247 one-in/one-out `SingleSig` spends (`tx_count = 248`) | `1,972,987` | `2,089,795` | valid |
+  | `W-2` | same with 248 spends (`tx_count = 249`) | `1,980,974` | `2,098,253` | **invalid** |
+  | `W-3` | coinbase with 1,024 outputs + 3 one-input spends with 1,024 / 1,024 / 977 outputs (4,049 total) | `190,012` | `2,097,091` (61 spare) | valid; 4,050 outputs needs `≥ 2,097,603` |
+
+---
+
+## 5. Emission (`EmissionSpec.lean`, RFC-004)
+
+- `scheduleRate(k) = if e ≥ 40 { 0 } else { (1_326_445_082 × (128 − s)) >> (e + 7) }`, with `SUB_EPOCH_BLOCKS = 16_406`, `e = k / 1_049_984` and `s = (k / 16_406) % 64`.
+- `subsidyAtHeight(0) = 0`, `subsidyAtHeight(h + 1) = scheduleRate(h)`.
+- `scheduledSupplyAfter(0) = 0`, `scheduledSupplyAfter(h + 1) = scheduledSupplyAfter(h) + subsidyAtHeight(h + 1)`. Rust computes this in bounded O(1) with a 31-entry epoch-prefix table plus a ≤ 64-step sub-epoch loop.
+- Terminal scheduled issuance is `2,099,999,981,036,100 ≤ MAX_SUPPLY_CAP = 2,100,000,000,000,000`.
+- **Mandatory `vectors/verified_vectors.json` anchors** (`h`: subsidy, cumulative) `[computed]`:
+
+  | `h` | Subsidy (atoms) | `scheduledSupplyAfter(h)` |
+  | --- | --- | --- |
+  | `0` | `0` | `0` |
+  | `1` | `1_326_445_082` | `1_326_445_082` |
+  | `16_406` | `1_326_445_082` | `21_761_658_015_292` |
+  | `16_407` | `1_316_082_229` | `21_762_974_097_521` |
+  | `1_049_984` | `673_585_393` | `1_049_999_998_721_050` |
+  | `1_049_985` | `663_222_541` | `1_050_000_661_943_591` |
+  | `17_882_540` | `10_040` | `2_099_984_298_360_234` |
+  | `17_882_541` | `9_961` | `2_099_984_298_370_195` |
+  | `31_909_670` | `1` (last subsidy) | `2_099_999_981_036_100` |
+  | `31_909_671` | `0` | `2_099_999_981_036_100` |
+  | `41_999_361` | `0` (shift guard, `e = 40`) | `2_099_999_981_036_100` |
+
+  Plus every halving boundary `h = 1_049_984 · k` and `1_049_984 · k + 1` for `k = 1..=30`.
+
+---
+
+## 6. Launch Procedure (RFC-004 Q2, `#95`)
+
+### 6.1 Deterministic genesis from a public beacon
+
+Genesis randomness mixes two independent future sources. The genesis is unpredictable as long as **either** source is: a future Bitcoin block hash (hash-only PoW, at best Grover-bound to predict) and a drand round (threshold BLS, which a colluding drand quorum or a Shor-capable A4 attacker could compute in advance).
+
+1. **At `T_freeze` (≥ 7 days before `GENESIS_TIMESTAMP`)**, publish a release manifest freezing:
+   - source code, `GENESIS_TIMESTAMP` and `GENESIS_NBITS` (§6.2);
+   - the future Bitcoin height `H_btc` and confirmation depth `K_BTC = 6`;
+   - the drand round `R_launch`;
+   - the `miner_tag` template below.
+
+   `H_btc` is the Bitcoin tip height at `T_freeze` plus `⌊(GENESIS_TIMESTAMP − 12 h − T_freeze) / 600 s⌋`, so its expected mining time is 12 h before launch.
+   - **Disclosure window:** the header timestamp of block `H_btc` must fall in `[GENESIS_TIMESTAMP − MAX_BTC_LEAD_SECS, GENESIS_TIMESTAMP + MAX_BEACON_WAIT_SECS]`, with `MAX_BTC_LEAD_SECS = 86,400` (24 h). Outside this window the launch aborts (step 5).
+   - **Abort odds `[estimate]`:** with a 7-day lead (≈ 1,008 Bitcoin blocks, σ ≈ 5.3 h at constant hashrate), the window aborts ≈ 2.3 % of launches. Bitcoin hashrate drift adds to this.
+2. **`Coinbase.miner_tag` (exactly `79 B`):** `b"PQR-MAINNET-V1:"` `[0..15]` ‖ `btc_hash_be(H_btc)` `[15..47]` ‖ `drand_randomness_32B` `[47..79]`.
+3. **Bitcoin input `[15..47]`:**
+   - **Value:** the hash of the block at height `H_btc` on the Bitcoin most-work chain, once that block has `≥ K_BTC` confirmations (the tip is at `≥ H_btc + K_BTC − 1`).
+   - **Byte order:** the 64-hex RPC display hash (`getblockhash`) decoded big-endian, so the leading `00` bytes sit at `miner_tag[15..]`, not internal header byte order.
+   - **Verification:** off-node launch tooling checks it against several independent Bitcoin nodes.
+   - **Residual assumption, stated explicitly:** no Bitcoin reorg deeper than `K_BTC − 1` at `H_btc` during the launch window. Operators publish and cross-check the resulting `expected_genesis_id` before it is pinned in a node release.
+4. **drand input `[47..79]`:** League of Entropy `quicknet` (`chain_hash = 52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971`, genesis `1692803367`, period `3 s`, scheme `bls-unchained-g1-rfc9380`). Round `R_launch` is fixed at `T_freeze` so that `GENESIS_TIMESTAMP = 1692803367 + 3 × (R_launch − 1)`.
+   - Off-node launch tooling verifies the `48 B` G1 signature over `SHA-256(R_launch.to_be_bytes())` against the pinned `96 B` G2 group key (also in the manifest), and sets `drand_randomness_32B = SHA-256(signature_48B)`, matching drand's `randomness` field decoded big-endian.
+   - `crates/node` contains no elliptic-curve or Bitcoin code. It only checks `expected_genesis_id`.
+5. **Outage rule:** the launch window aborts, with no discretionary substitution, if within `MAX_BEACON_WAIT_SECS = 3,600` after `GENESIS_TIMESTAMP` either:
+   - round `R_launch` is not public, or
+   - block `H_btc` does not have `≥ K_BTC` confirmations; or
+   - block `H_btc`'s header timestamp is earlier than `GENESIS_TIMESTAMP − MAX_BTC_LEAD_SECS` (Bitcoin beacon disclosed too early).
+
+   A new manifest (`≥ 48 h` notice) then pins a new `(H_btc′, R_launch′, GENESIS_TIMESTAMP′)`.
+6. Because height 0 fixes `nonce = [0u8; 32]` and `outputs = []`, every participant computes the same genesis block and `expected_genesis_id = block_id(genesis)`, which is pinned into `NetworkConfig::MAINNET`. There is no height-0 nonce race.
+7. **Head-start bound:** before `GENESIS_TIMESTAMP`, nobody can know the genesis unless they can predict **both** inputs.
+   - An attacker who breaks or controls drand learns the genesis only once `H_btc` is public. The disclosure window bounds that to `MAX_BTC_LEAD_SECS` plus Bitcoin's header-timestamp slack (≈ 2 h), so at most ≈ 26 h before launch, instead of 7 days.
+   - The miner of `H_btc` sees its hash about one Bitcoin block earlier than everyone else, and still cannot predict the drand round.
+
+### 6.2 `GENESIS_NBITS` calibration (hard side, no consensus slow-start)
+
+- **Rule:** `GENESIS_NBITS = compress(clamp(⌊2²⁵⁶ / (H_expected · F_safety · 120)⌋ − 1, 1, 2²⁵²))`. `H_expected` is `#95`'s published open-hardware reference throughput times the estimated launch fleet, and `F_safety ≥ 10`.
+- **Why hard-side:** underestimating launch hashrate by `F` costs ≈ `1,440 · log₂(F)` fast blocks at full subsidy, which cannot be undone: ≈ 63.5 k coins (0.30 %) at `10×`, ≈ 190.4 k (0.91 %) at `1,000×`, in under 3 days `[estimate]`. Overestimating by `F` costs time and emits zero excess coins.
+- **What `#95` must report** `[estimate]` model curves beside `[measured]` hardware throughput. `H · log₂(F) ≈ 6.64 d` at `10×` is the *schedule lag* needed to relax the target, not the wall time to 120 s blocks:
+  1. Expected wait for the first block: `120 s × F_over` (20.0 min at `10×` hard-side).
+  2. Wall time and height until expected spacing is `≤ 132 s` (+10 %): ≈ 12.98 d / height 4,762 at `10×` hard-side (constant-hashrate model, anchor `2²⁰⁰`).
+  3. Issuance versus the nominal 120 s schedule at fixed horizons, e.g. at `t = 14 d`: −4,642 blocks, 0 excess coins at `10×` hard-side, versus +4,784 blocks (≈ +63.5 k coins) at `10×` too-easy.
+
+---
+
+## 7. Deferred to the Pre-Mainnet Gate
+
+These do not block Testnet v0. Each needs its own §8(a) admission before Mainnet freeze, or is permanently omitted.
+
+- **Templates:** `0x01 ThresholdMultisig` (`1 ≤ k ≤ n ≤ MAX_MULTISIG_KEYS`, strictly increasing `key_digest[0] < … < key_digest[n−1]` and strictly increasing signer indices, so `2-of-2(K, K)` is impossible), `0x03 HashTimeLock` (preimage exactly `32 B`) and `0x02 DelayedVault`. Each is admitted only with independent G1/G2 proofs and vectors.
+- **`#72`** `chain_mmr_root` (tag `0x05`, header option ii).
+- **`#65` / `#85`** commodity-CPU verification benchmark, before `extra_sig_weight` is frozen for Mainnet.
+
+---
+
+## 8. Test Vectors `[computed]`
+
+All use `timestamp = 0`, `n_bits = 0x2010_0000`, `version = 1`, `nonce = prev_hash = [0u8; 32]`, a single 0-output height-0 coinbase and witness `[0x00]`.
+
+| Fixture | `miner_tag` | `block_id` |
+| --- | --- | --- |
+| `G-0` | `b""` | `1ce1c3569331b2e18dc02c15bc65163edba6048f3d095e7894cf938d50560ad3` |
+| `G-1` | `b"alt"` | `e897aaa604754099809389f76229a130cdbd810e49a79e90b172481b39abf3b0` |
+| `G-2` | `b"PQR-MAINNET-V1:" ‖ [0x00..=0x1f] ‖ [0xa0..=0xbf]` (79 B) | `93db1391ff63342dc7c33da01df3e90c1eef2e74300713542fa6b9cd075f0200` |
+
+- Under a fixed `NetworkConfig` pinning `G-0`, `G-1` MUST be rejected.
+- `G-0` coinbase (`11` zero bytes): `txid = 04c201f85150b3b9c157fb4cc47738bee9c8703cbe1446bb4640344ab0c84d9c`, `witness_hash = fc7db002e53e3950727d62e261d9b6ad0eb6c39071b82f43c94b699f29b91b81`, `wtxid = 4528fd00b40545848e92ca7a9e9ae482239cce618b6d5f878f2865643c7ce0db`.
+- `G-2`: `txid = 886d01e6051c83db1d26a95d126a72d7b315b862aaefb725991aa5bcf83a91c4`, `wtxid = e1a09d5adc9f3b8623b137550a583e19edc6b28a0fc949abd4549d12e74c0dd6`, `tx_merkle_root = 0eafd6a945c3ca107586df861ffd3423d6963e27a39af26cd70f00c3409e7449`, `witness_commitment_root = 1ecbd7b226f61316060f9cf2748f441ee76fc325970fba3c763743e366b9bf64`.
+- **Byte-order sensitivity:** with drand bytes `[0x00; 32]`, Bitcoin field (`btc_hash_be`) `[0x00..=0x1f]` gives a `block_id` starting `7c3c2c6b`; the reversed field gives `45689bad`.
+- `0x1f` / `0xbf` above are inclusive upper bounds.
+
+---
+
+*Assisted-by: Antigravity (Gemini) for the #92 `v4` / `v5` source text; Claude Code (Anthropic) for consolidation into this file.*
