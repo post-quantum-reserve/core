@@ -4,7 +4,7 @@
 
 ## Mandatory Reading Before Contributing
 - [README](./README.md): Mission overview, Phase 0 workflow, and local verification commands.
-- [Constitution](./CONSTITUTION.md): Non-negotiable values (0% founder/VC premine, hard supply cap, permanent L1 ossification, quantum-safe cryptography, permissive licenses, Lean 4 formal verification).
+- [Constitution](./CONSTITUTION.md): Non-negotiable values (strictly 0% premine / 100% pure PoW L1 emission, hard supply cap, permanent L1 ossification, quantum-safe cryptography, permissive licenses, Lean 4 formal verification).
 - [Incentives & Anti-Slop Policy](./INCENTIVES.md): Phase 0 Credit-Only Mode (`T0`-`T4`, `SR`), zero upfront deposit, `LEDGER.json` credit weights, and `main`-only executable Red-Team rules.
 - [Public Payout & Credit Ledger](./LEDGER.json): Verifiable historical Base USDC payout tx hashes and immutable contributor credit points.
 - [Agent Contribution Rules](./AGENTS.md): PR-only workflow, pre-accepted issue/RFC requirement, `Assisted-by:` AI disclosure, and local CI gates.
@@ -16,7 +16,7 @@
 - `rfcs/001-consensus-and-propagation.md`: Linear Nakamoto PoW vs. BlockDAG; DAA; censorship-resistant gossip.
 - `rfcs/002-proof-of-work.md`: Dedicated-ASIC hash PoW vs. memory-hard PoW ("AI-safe" hardware security).
 - `rfcs/003-pq-cryptography-and-privacy.md`: Hash-based PQ signatures, STARK aggregation, supply auditability vs. privacy.
-- `rfcs/004-contributor-incentives-and-launch.md`: Pre-mainnet `LEDGER.json` credit conversion vs. strictly immaculate Block-0 PoW launch.
+- `rfcs/004-contributor-incentives-and-launch.md`: Strictly 0%-premine (100% pure PoW) fair launch, pure-PoW emission schedule under a genesis-fixed cap, and off-protocol `LEDGER.json` contributor recognition (never minted from L1 emissions).
 
 ## Verification Harness (Architecture-Neutral)
 - `crates/core-types`: Neutral primitive types (`Hash32`, `BlockHeight`, `Amount`, `ProtocolError`) under `MIT OR Apache-2.0`.
