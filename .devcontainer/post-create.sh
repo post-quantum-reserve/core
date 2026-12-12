@@ -1,21 +1,14 @@
 #!/usr/bin/env bash
+# Devcontainer setup for issue #80: pinned Charon/Aeneas/Lean extraction
+# toolchain. All pins live in scripts/install-charon-aeneas.sh (single
+# source of truth); the repo's own Rust toolchain (G0/G3) is untouched —
+# Charon's nightly is installed side by side and only used through
+# `charon cargo` with RUSTUP_TOOLCHAIN=nightly-2026-11-25.
 set -euo pipefail
+cd "$(dirname "$0")/.."
 
-echo "=== Installing cargo-deny (Gate G0) ==="
-if ! command -v cargo-deny >/dev/null 2>&1; then
-  cargo install --locked cargo-deny
-fi
+bash scripts/install-charon-aeneas.sh
 
-echo "=== Installing elan & Lean 4 v4.14.0 (Gate G2) ==="
-if ! command -v elan >/dev/null 2>&1; then
-  curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain leanprover/lean4:v4.14.0
-fi
-export PATH="$HOME/.elan/bin:$PATH"
-
-echo "=== Warming Rust workspace & Lean 4 packages ==="
-cargo test --workspace --locked
-(cd lean/CoreLemmas && lake build)
-(cd lean/monetary-invariants && lake build)
-(cd lean/open-challenges && lake build)
-
-echo "Dev container ready! Run 'cargo test --workspace --locked' or prove an open challenge in lean/open-challenges/."
+echo "Devcontainer ready. Extraction: sh scripts/extract-emission.sh"
+echo "Drift check: sh scripts/check-emission-drift.sh"
+echo "Proofs: cd lean/emission-aeneas && lake build && lake exe axioms"

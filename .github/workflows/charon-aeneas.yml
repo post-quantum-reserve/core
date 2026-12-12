@@ -1,0 +1,78 @@
+name: charon-aeneas
+
+# Issue #80: mechanical Charon+Aeneas extraction of emission.rs.
+# Additive workflow (no locked file modified, ci-gates untouched);
+# spec-lock approval requested in the PR body.
+# Pins are a matched pair — bump together or not at all (Aeneas rejects
+# LLBC from any Charon other than its pinned counterpart).
+
+on:
+  pull_request:
+    paths:
+      - "crates/core-types/src/emission.rs"
+      - "lean/emission-aeneas/**"
+      - "scripts/install-charon-aeneas.sh"
+      - "scripts/extract-emission.sh"
+      - "scripts/check-emission-drift.sh"
+      - ".github/workflows/charon-aeneas.yml"
+  push:
+    branches: [main]
+    paths:
+      - "crates/core-types/src/emission.rs"
+      - "lean/emission-aeneas/**"
+      - "scripts/install-charon-aeneas.sh"
+      - "scripts/extract-emission.sh"
+      - "scripts/check-emission-drift.sh"
+      - ".github/workflows/charon-aeneas.yml"
+
+permissions:
+  contents: read
+
+env:
+  CHARON_TAG: nightly-2026.12.05
+  CHARON_COMMIT: 1f8245f92152cbb2a2f61f45258d1e7a61624907
+  CHARON_VERSION: 0.1.336
+  AENEAS_TAG: nightly-2026.12.07-7d2dc39
+  AENEAS_COMMIT: 7d2dc3990a5947c7769da8ef5e16c028fc49b592
+  RUST_TOOLCHAIN: nightly-2026-11-25
+  LEAN_TOOLCHAIN: leanprover/lean4:v4.36.0
+
+jobs:
+  extract-and-drift:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Charon+Aeneas
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash scripts/install-charon-aeneas.sh
+          echo "$HOME/.local/charon-aeneas/bin" >> "$GITHUB_PATH"
+      - name: Assert pinned versions
+        run: |
+          set -euo pipefail
+          charon version | grep -F "$CHARON_VERSION"
+          aeneas -version | grep -F "$AENEAS_TAG"
+      - name: Drift check (regenerate and compare)
+        run: |
+          set -euo pipefail
+          sh scripts/check-emission-drift.sh
+
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Lean (Aeneas backend pin, isolated to this package)
+        run: |
+          set -euo pipefail
+          curl -sSf https://elan.lean-lang.org -o /tmp/elan-init.sh
+          sh /tmp/elan-init.sh -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          elan toolchain install "$LEAN_TOOLCHAIN"
+      - name: lake build + axioms
+        working-directory: lean/emission-aeneas
+        run: |
+          set -euo pipefail
+          lake build
+          lake exe axioms
