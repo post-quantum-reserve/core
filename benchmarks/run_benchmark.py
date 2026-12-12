@@ -94,6 +94,7 @@ def strip_lean_comments_and_strings(source: str) -> str:
 
         if ch == "/" and nxt == "-":
             block_depth = 1
+            out.append(" ")
             i += 2
             continue
 

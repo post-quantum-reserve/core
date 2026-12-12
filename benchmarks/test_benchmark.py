@@ -54,6 +54,23 @@ class TestPqrFormalBench(unittest.TestCase):
             self.assertEqual(res["findings"][0]["token"], "sorry")
             self.assertEqual(res["findings"][0]["line"], 2)
 
+    def test_anti_cheat_preserves_token_boundaries_across_block_comments(self) -> None:
+        cases = [
+            ("theorem unfinished : True := by/- pending proof -/sorry\n", "sorry", 1),
+            ("theorem reverse_order : True := sorry/- ok -/trivial\n", "sorry", 1),
+            ("theorem nested : True := by/- outer /- inner -/ comment -/sorry\n", "sorry", 1),
+            ("theorem multiline : True := by/-\n  line1\n-/sorry\n", "sorry", 3),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for idx, (source, expected_token, expected_line) in enumerate(cases):
+                path = root / f"Boundary{idx}.lean"
+                path.write_text(source, encoding="utf-8")
+                res = rb.scan_lean_anti_cheat([path], repo_root=root)
+                self.assertEqual(res["status"], "fail", source)
+                self.assertEqual(res["findings"][0]["token"], expected_token, source)
+                self.assertEqual(res["findings"][0]["line"], expected_line, source)
+
     def test_all_repo_proof_files_pass_anti_cheat(self) -> None:
         manifest = rb.load_manifest()
         proof_files = sorted(
