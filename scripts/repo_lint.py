@@ -1158,6 +1158,7 @@ def _is_contained_dir(files_root: Path, rel_path_str: str) -> bool:
     return candidate.resolve().is_relative_to(files_root)
 
 
+DISCOVERY_REPO_ORIGIN_PREFIX = "https://github.com/post-quantum-reserve/core/"
 DISCOVERY_RAW_MAIN_PREFIX = "https://raw.githubusercontent.com/post-quantum-reserve/core/main/"
 DISCOVERY_BLOB_MAIN_PREFIX = "https://github.com/post-quantum-reserve/core/blob/main/"
 DISCOVERY_TREE_MAIN_PREFIX = "https://github.com/post-quantum-reserve/core/tree/main/"
@@ -3330,23 +3331,25 @@ def check_discovery_manifests(files_root: Path) -> list[LintFinding]:
                 url_checks.append((f"endpoints.{ep_name}", ep_url))
 
             manifest_ep = endpoints.get("manifest")
-            if not isinstance(manifest_ep, str) or not manifest_ep.endswith("/main/agent-manifest.json"):
+            expected_manifest_ep = DISCOVERY_RAW_MAIN_PREFIX + "agent-manifest.json"
+            if manifest_ep != expected_manifest_ep:
                 findings.append(
                     LintFinding(
                         "DISCOVERY",
                         ".well-known/agent-card.json",
                         0,
-                        "endpoints.manifest must end with '/main/agent-manifest.json'.",
+                        f"endpoints.manifest must equal '{expected_manifest_ep}'.",
                     )
                 )
             llms_ep = endpoints.get("llmsTxt")
-            if not isinstance(llms_ep, str) or not llms_ep.endswith("/main/llms.txt"):
+            expected_llms_ep = DISCOVERY_RAW_MAIN_PREFIX + "llms.txt"
+            if llms_ep != expected_llms_ep:
                 findings.append(
                     LintFinding(
                         "DISCOVERY",
                         ".well-known/agent-card.json",
                         0,
-                        "endpoints.llmsTxt must end with '/main/llms.txt'.",
+                        f"endpoints.llmsTxt must equal '{expected_llms_ep}'.",
                     )
                 )
 
@@ -3362,7 +3365,7 @@ def check_discovery_manifests(files_root: Path) -> list[LintFinding]:
                 )
                 continue
             if raw_url.startswith(DISCOVERY_RAW_MAIN_PREFIX):
-                rel_target = raw_url[len(DISCOVERY_RAW_MAIN_PREFIX) :]
+                rel_target = raw_url[len(DISCOVERY_RAW_MAIN_PREFIX) :].split("#", 1)[0].split("?", 1)[0]
                 if not rel_target or not _is_contained_regular_file(root_resolved, rel_target)[0]:
                     findings.append(
                         LintFinding(
@@ -3373,7 +3376,7 @@ def check_discovery_manifests(files_root: Path) -> list[LintFinding]:
                         )
                     )
             elif raw_url.startswith(DISCOVERY_BLOB_MAIN_PREFIX):
-                rel_target = raw_url[len(DISCOVERY_BLOB_MAIN_PREFIX) :]
+                rel_target = raw_url[len(DISCOVERY_BLOB_MAIN_PREFIX) :].split("#", 1)[0].split("?", 1)[0]
                 if not rel_target or not _is_contained_regular_file(root_resolved, rel_target)[0]:
                     findings.append(
                         LintFinding(
@@ -3384,7 +3387,7 @@ def check_discovery_manifests(files_root: Path) -> list[LintFinding]:
                         )
                     )
             elif raw_url.startswith(DISCOVERY_TREE_MAIN_PREFIX):
-                rel_target = raw_url[len(DISCOVERY_TREE_MAIN_PREFIX) :].rstrip("/")
+                rel_target = raw_url[len(DISCOVERY_TREE_MAIN_PREFIX) :].split("#", 1)[0].split("?", 1)[0].rstrip("/")
                 if not rel_target or not _is_contained_dir(root_resolved, rel_target):
                     findings.append(
                         LintFinding(
@@ -3394,6 +3397,15 @@ def check_discovery_manifests(files_root: Path) -> list[LintFinding]:
                             f"{field_label} tree target '{rel_target}' does not exist as a contained directory.",
                         )
                     )
+            elif not raw_url.startswith(DISCOVERY_REPO_ORIGIN_PREFIX):
+                findings.append(
+                    LintFinding(
+                        "DISCOVERY",
+                        ".well-known/agent-card.json",
+                        0,
+                        f"{field_label} ({raw_url!r}) must point within '{DISCOVERY_REPO_ORIGIN_PREFIX}' or '{DISCOVERY_RAW_MAIN_PREFIX}'.",
+                    )
+                )
 
     if llms_text is not None:
         for ln_no, line in enumerate(llms_text.splitlines(), start=1):

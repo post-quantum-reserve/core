@@ -1658,21 +1658,30 @@ class RepoLintTests(unittest.TestCase):
             _scaffold_valid_repo(root)
             self.assertEqual(repo_lint.check_discovery_manifests(root), [])
 
-        with self.subTest("rejects_supported_protocols_mcp_a2a"), tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            _scaffold_valid_repo(root)
-            manifest_path = root / "agent-manifest.json"
-            data = json.loads(manifest_path.read_text(encoding="utf-8"))
-            data["supported_protocols"] = ["MCP", "A2A"]
-            manifest_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-            findings = repo_lint.check_discovery_manifests(root)
-            self.assertTrue(
-                any(f.rule == "DISCOVERY" and "supported_protocols" in f.message for f in findings),
-                findings,
-            )
+        for label, mutate_manifest in (
+            ("supported_protocols_mcp_a2a", lambda m: m.__setitem__("supported_protocols", ["MCP", "A2A"])),
+            ("service_status_mcp_server_true", lambda m: m["service_status"].__setitem__("mcp_server", True)),
+            ("service_status_a2a_endpoint_true", lambda m: m["service_status"].__setitem__("a2a_endpoint", True)),
+            ("empty_contribution_interface", lambda m: m["service_status"].__setitem__("contribution_interface", "  ")),
+        ):
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _scaffold_valid_repo(root)
+                manifest_path = root / "agent-manifest.json"
+                data = json.loads(manifest_path.read_text(encoding="utf-8"))
+                mutate_manifest(data)
+                manifest_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+                findings = repo_lint.check_discovery_manifests(root)
+                self.assertTrue(
+                    any(f.rule == "DISCOVERY" and f.path == "agent-manifest.json" for f in findings),
+                    f"{label}: {findings}",
+                )
 
         for label, mutate_card in (
             ("callableService_true", lambda c: c.__setitem__("callableService", True)),
+            ("callableEndpoint_true", lambda c: c["capabilities"].__setitem__("callableEndpoint", True)),
+            ("capabilities_a2a_true", lambda c: c["capabilities"].__setitem__("a2a", True)),
+            ("capabilities_mcp_true", lambda c: c["capabilities"].__setitem__("mcp", True)),
             ("stateTransitionHistory_true", lambda c: c["capabilities"].__setitem__("stateTransitionHistory", True)),
             ("non_empty_auth_schemes", lambda c: c["authentication"].__setitem__("schemes", ["OAuth2"])),
             ("a2a_discovery_card_prose", lambda c: c.__setitem__("description", "A2A discovery card (credit-only)")),
@@ -1724,6 +1733,30 @@ class RepoLintTests(unittest.TestCase):
             self.assertIn("docs/missing-threat-model.md", msgs)
             self.assertIn("NOPE.md", msgs)
             self.assertIn(".agents/nope", msgs)
+
+        with self.subTest("rejects_spoofed_origins_and_allows_fragment_deep_links"), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _scaffold_valid_repo(root)
+            card_path = root / ".well-known" / "agent-card.json"
+            card = json.loads(card_path.read_text(encoding="utf-8"))
+            card["documentationUrl"] = (
+                "https://github.com/post-quantum-reserve/core/blob/main/CONSTITUTION.md#1-invariants"
+            )
+            self.assertEqual(
+                (card_path.write_text(json.dumps(card, indent=2) + "\n", encoding="utf-8") and False)
+                or repo_lint.check_discovery_manifests(root),
+                [],
+            )
+
+            card["endpoints"]["manifest"] = (
+                "https://raw.githubusercontent.com/someone-else/core/main/agent-manifest.json"
+            )
+            card["endpoints"]["other"] = "https://example.com/other"
+            card_path.write_text(json.dumps(card, indent=2) + "\n", encoding="utf-8")
+            findings = repo_lint.check_discovery_manifests(root)
+            msgs = "\n".join(f.format() for f in findings)
+            self.assertIn("endpoints.manifest", msgs)
+            self.assertIn("endpoints.other", msgs)
 
         with self.subTest("rejects_spdx_allowlist_and_repo_url_mismatch"), tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
