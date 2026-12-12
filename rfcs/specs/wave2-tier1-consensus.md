@@ -212,7 +212,7 @@ Each sub-digest is computed once per `Spend` and shared by all of its inputs; `i
   | `165_677_400` | `194_957` | `2_067_187_500_000_000` | Year 630, `n = 6` (`98.4375%`) |
   | `43_084_013_400` | `3` | `2_099_871_826_171_875` | `n = 14`, last exact dyadic milestone |
   | `74_311_696_404` | `1` | `2_099_925_686_199_659` | Last block before first `0`-atom block |
-  | `74_311_696_405` | `0` | `2_099_925_686_199_659` | First `0`-atom block (Year `282,575.47`; `0/1` intermittency) |
+  | `74_311_696_405` | `0` | `2_099_925_686_199_659` | First `0`-atom block after genesis (Year `282,575.47`; `0/1` intermittency) |
   | `74_311_696_406` | `1` | `2_099_925_686_199_660` | `1`-atom block immediately after first `0`-atom block |
   | `18_408_599_999_997_370_199` | `0` | `2_099_999_999_999_699` | Block before the final positive `u64` subsidy (`H − 1`) |
   | `18_408_599_999_997_370_200` | `1` | `2_099_999_999_999_700` | Final positive subsidy within `u64` (`H`) |
