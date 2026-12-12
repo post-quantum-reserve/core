@@ -29,3 +29,4 @@ For a decentralized Store of Value in an era of massive AI datacenters, Proof of
    - Using `#95` classical calibration, publish cost-per-accepted-block comparisons for `SHA3-256(0x07 ‖ BLAKE3(header_144B))` across classical ASICs vs. quantum error-corrected fleets (`60 / 120 / 180 / 300 s` interval comparison and sequential/parallel Grover depth bounds) prior to Mainnet freeze.
 3. **Strictly Off-Consensus HBM Coprocessor Acceleration (`#100`, `#104`):**
    - Evaluate optional, zero-L1-TCB HBM acceleration (stateless sync receipts, PIR light-wallet queries, batch screening) that never alters consensus validity or block rewards.
+   - The consensus-level alternative (a reward-only HBM share of issuance) and the open problem behind it are recorded, not adopted, in [`proposals/002-elastic-hbm-participation.md`](./proposals/002-elastic-hbm-participation.md).
