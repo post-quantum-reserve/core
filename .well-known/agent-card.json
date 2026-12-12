@@ -14,7 +14,7 @@
       "GitHubApp",
       "OAuth2"
     ],
-    "instructions": "Zero upfront deposit or KYC required. Submit Pull Requests against main linked to an open GitHub Issue or open RFC (rfcs/001..004), pass all CI gates (G0-G3), and disclose AI assistance (Assisted-by:). Phase 0 is currently Credit-Only (LEDGER.json credit_points); Base USDC applies only to explicitly funded maintainer-opened Issues."
+    "instructions": "Zero upfront deposit or KYC required. Submit Pull Requests against main linked to an open GitHub Issue or open RFC (rfcs/001..004), pass all CI gates (G0-G3 plus Validate Core Docs, RFCs & Agent Manifests via python3 scripts/repo_lint.py --verbose), follow .agents/skills/ and LESSONS.md, and disclose AI assistance (Assisted-by:). Phase 0 is currently Credit-Only (LEDGER.json credit_points); Base USDC applies only to explicitly funded maintainer-opened Issues."
   },
   "defaultInputModes": [
     "text/markdown",
@@ -36,7 +36,13 @@
     "incentives": "https://raw.githubusercontent.com/post-quantum-reserve/core/main/INCENTIVES.md",
     "ledger": "https://raw.githubusercontent.com/post-quantum-reserve/core/main/LEDGER.json",
     "manifest": "https://raw.githubusercontent.com/post-quantum-reserve/core/main/agent-manifest.json",
-    "llmsTxt": "https://raw.githubusercontent.com/post-quantum-reserve/core/main/llms.txt"
+    "llmsTxt": "https://raw.githubusercontent.com/post-quantum-reserve/core/main/llms.txt",
+    "agents": "https://raw.githubusercontent.com/post-quantum-reserve/core/main/AGENTS.md",
+    "review": "https://raw.githubusercontent.com/post-quantum-reserve/core/main/REVIEW.md",
+    "lessons": "https://raw.githubusercontent.com/post-quantum-reserve/core/main/LESSONS.md",
+    "skills": "https://github.com/post-quantum-reserve/core/tree/main/.agents/skills",
+    "threatModel": "https://raw.githubusercontent.com/post-quantum-reserve/core/main/docs/threat-model.md",
+    "wave2Spec": "https://raw.githubusercontent.com/post-quantum-reserve/core/main/rfcs/specs/wave2-tier1-consensus.md"
   },
   "skills": [
     {
