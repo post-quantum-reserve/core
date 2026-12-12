@@ -385,42 +385,34 @@ fn ctx_boundaries(scheme_id: u8) {
         0x01 => sha2_128s::keygen(&seed, &seed, &seed),
         _ => shake_128s::keygen(&seed, &seed, &seed),
     };
-    // ctx length 255 (maximum) signs and cross-verifies; ctx length 1
-    // is covered on the SHAKE scheme, ctx length 0 by cross-signing and
-    // the empty-context ACVP sigGen cases.
+    // Empty contexts are covered by cross-signing and ACVP. Exercise
+    // both profiles here, keeping pk, message and signature fixed
+    // when varying the context given to each verifier.
     let ctx255 = [0xC7u8; 255];
-    let sig = match scheme_id {
-        0x01 => sha2_128s::sign_fips(&sk, b"ctx255", &ctx255, false),
-        _ => shake_128s::sign_fips(&sk, b"ctx255", &ctx255, false),
-    };
-    let ok = match scheme_id {
-        0x01 => sha2_128s::verify_slh(&pk, b"ctx255", &ctx255, &sig),
-        _ => shake_128s::verify_slh(&pk, b"ctx255", &ctx255, &sig),
-    };
-    assert!(ok, "ctx 255 cross-verify failed");
-    if scheme_id == 0x02 {
-        let sig1 = shake_128s::sign_slh(&sk, b"ctx1", b"x", None);
-        assert!(shake_128s::verify_fips(&pk, b"ctx1", b"x", &sig1));
-    }
-    // ctx length 256 is rejected by both signers, and a 255-byte
-    // signature does not verify under a different context.
     let ctx256 = [0xC7u8; 256];
-    match scheme_id {
-        0x01 => sha2_128s::sign_ctx_too_long_rejected(&sk, &ctx256),
-        _ => shake_128s::sign_ctx_too_long_rejected(&sk, &ctx256),
-    }
     let wrong_ctx = [0xC8u8; 255];
-    let (a, b) = match scheme_id {
-        0x01 => (
-            sha2_128s::verify_slh(&pk, b"ctx255", &wrong_ctx, &sig),
-            sha2_128s::verify_fips(&pk, b"ctx255", &wrong_ctx, &sig),
-        ),
-        _ => (
-            shake_128s::verify_slh(&pk, b"ctx255", &wrong_ctx, &sig),
-            shake_128s::verify_fips(&pk, b"ctx255", &wrong_ctx, &sig),
-        ),
-    };
-    assert!(!a && !b, "wrong-context verification accepted");
+    macro_rules! check_profile {
+        ($profile:ident) => {{
+            let sig1 = $profile::sign_slh(&sk, b"ctx1", b"x", None);
+            assert!($profile::verify_fips(&pk, b"ctx1", b"x", &sig1));
+            assert!($profile::verify_slh(&pk, b"ctx1", b"x", &sig1));
+
+            let msg = b"ctx255";
+            let sig = $profile::sign_fips(&sk, msg, &ctx255, false);
+            assert!($profile::verify_slh(&pk, msg, &ctx255, &sig));
+            assert!($profile::verify_fips(&pk, msg, &ctx255, &sig));
+            $profile::sign_ctx_too_long_rejected(&sk, &ctx256);
+            for ctx in [&ctx256[..], &wrong_ctx[..]] {
+                assert!(!$profile::verify_slh(&pk, msg, ctx, &sig));
+                assert!(!$profile::verify_fips(&pk, msg, ctx, &sig));
+            }
+        }};
+    }
+    match scheme_id {
+        0x01 => check_profile!(sha2_128s),
+        0x02 => check_profile!(shake_128s),
+        _ => unreachable!(),
+    }
 }
 per_scheme!(
     ctx_boundaries_sha2_128s,
