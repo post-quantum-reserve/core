@@ -59,6 +59,20 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
                 result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
                 self.assertEqual(result["touches_g1"], locked)
 
+    def test_wire_codec_spec_requires_g1_maintainer_review(self) -> None:
+        for name, locked in (("CodecSpec.lean", True), ("CodecProofs.lean", False)):
+            with self.subTest(name=name):
+                path = f"lean/wire-codec/WireCodec/{name}"
+                result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
+                self.assertEqual(result["touches_g1"], locked)
+
+    def test_workflow_and_review_checker_lock_the_same_paths(self) -> None:
+        workflow = (REPO_ROOT / ".github/workflows/ci-gates.yml").read_text(encoding="utf-8")
+        g1 = workflow.split("  g1-spec-lock:", 1)[1]
+        patterns = re.search(r'case "\$file" in\s+([^)]+)\)', g1)
+        self.assertIsNotNone(patterns, "Could not locate the G1 shell case patterns")
+        self.assertCountEqual(patterns[1].split("|"), check_review_passes.G1_GLOBS)
+
     def test_newly_covered_skill_lesson_and_lint_paths_require_two_passes_without_label(self) -> None:
         newly_covered_cases = {
             "claude_bridge": "CLAUDE.md",
