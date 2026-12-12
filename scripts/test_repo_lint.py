@@ -186,7 +186,7 @@ class RepoLintTests(unittest.TestCase):
                 "pub fn bad_expect_with_array_sig() -> [u8; 2] {\n"
                 '    Some([1, 2]).expect("boom")\n'
                 "}\n\n"
-                "pub fn bad_assoc_forms(x: Option<u8>, r: Result<u8, u8>, xs: Vec<Option<u8>>) -> Vec<u8> {\n"
+                "pub fn bad_assoc_forms(x: Option<u8>, r: Result<u8, u8>, xs: Vec<Option<u8>>, b: Box<dyn std::any::Any + Send>) -> Vec<u8> {\n"
                 "    let _ = Option::unwrap(x);\n"
                 "    let _ = Option::<u8>::unwrap(x);\n"
                 '    let _ = Result::expect(r, "boom");\n'
@@ -199,6 +199,10 @@ class RepoLintTests(unittest.TestCase):
                 "    if xs.is_empty() { r#panic!(); }\n"
                 "    if xs.len() > 9 { unreachable!(); }\n"
                 "    if xs.len() > 8 { r#unreachable!(); }\n"
+                "    if xs.len() > 7 { panic_any(0u8); }\n"
+                "    if xs.len() > 6 { std::panic::panic_any(0u8); }\n"
+                "    if xs.len() > 5 { std::panic::resume_unwind(b); }\n"
+                "    let _ = std::panic::panic_any;\n"
                 "    xs.into_iter().map(Option::unwrap).collect()\n"
                 "}\n",
                 encoding="utf-8",
@@ -207,7 +211,7 @@ class RepoLintTests(unittest.TestCase):
             l002 = [f for f in findings if f.rule == "L002"]
             self.assertEqual(
                 [f.line for f in l002],
-                [19, 23, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39],
+                [19, 23, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43],
                 [f.format() for f in l002],
             )
 
@@ -617,6 +621,175 @@ class RepoLintTests(unittest.TestCase):
             self.assertTrue(any(f.rule == "L003" and f.path == "crates/core-types/impl/rpath.rs" for f in findings), findings)
             self.assertTrue(any(f.rule == "L002" and f.path == "crates/core-types/src/rinc.inc" for f in findings), findings)
 
+        with self.subTest("cross_crate_macro_disables_test_exemption"), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _scaffold_valid_repo(root)
+            src = root / "crates" / "core-types" / "src"
+            (src / "lib.rs").write_text(
+                "core_types::mkmod!(evil);\n"
+                "#[cfg(test)]\n"
+                "mod evil;\n",
+                encoding="utf-8",
+            )
+            (src / "evil.rs").write_text("pub fn e(x: Option<u8>) -> u8 { x.unwrap() }\n", encoding="utf-8")
+            l002 = [f for f in repo_lint.run_lints(root, skip_leaderboard=True, code_root=root) if f.rule == "L002"]
+            self.assertEqual([f.path for f in l002], ["crates/core-types/src/evil.rs"])
+
+        with self.subTest("aliased_std_macro_disables_test_exemption"), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _scaffold_valid_repo(root)
+            src = root / "crates" / "core-types" / "src"
+            (src / "lib.rs").write_text(
+                "use core_types::mkmod as include_str;\n"
+                "include_str!(evil);\n"
+                "#[cfg(test)]\n"
+                "mod evil;\n",
+                encoding="utf-8",
+            )
+            (src / "evil.rs").write_text("pub fn e(x: Option<u8>) -> u8 { x.unwrap() }\n", encoding="utf-8")
+            l002 = [f for f in repo_lint.run_lints(root, skip_leaderboard=True, code_root=root) if f.rule == "L002"]
+            self.assertEqual([f.path for f in l002], ["crates/core-types/src/evil.rs"])
+
+        with self.subTest("brace_use_std_macro_disables_test_exemption"), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _scaffold_valid_repo(root)
+            src = root / "crates" / "core-types" / "src"
+            (src / "lib.rs").write_text(
+                "use core_types::{include_str};\n"
+                "include_str!(evil);\n"
+                "#[cfg(test)]\n"
+                "mod evil;\n",
+                encoding="utf-8",
+            )
+            (src / "evil.rs").write_text("pub fn e(x: Option<u8>) -> u8 { x.unwrap() }\n", encoding="utf-8")
+            l002 = [f for f in repo_lint.run_lints(root, skip_leaderboard=True, code_root=root) if f.rule == "L002"]
+            self.assertEqual([f.path for f in l002], ["crates/core-types/src/evil.rs"])
+
+        with self.subTest("reachable_consensus_deps_and_ignore_unrelated"), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _scaffold_valid_repo(root)
+            (root / "Cargo.toml").write_text(
+                '[workspace]\n'
+                'members = [\n'
+                '  "crates/core-types",\n'
+                '  "crates/helper",\n'
+                '  "crates/ws-helper",\n'
+                '  "crates/deep",\n'
+                '  "crates/patched",\n'
+                '  "crates/pq-bench",\n'
+                ']\n\n'
+                '[workspace.dependencies]\n'
+                'ws-helper = { path = "crates/ws-helper" }\n\n'
+                '[patch.crates-io]\n'
+                'patched_dep = { path = "crates/patched" }\n',
+                encoding="utf-8",
+            )
+            (root / "crates" / "core-types" / "Cargo.toml").write_text(
+                '[package]\n'
+                'name = "core-types"\n'
+                'version = "0.1.0"\n'
+                'edition = "2021"\n\n'
+                '[dependencies]\n'
+                'helper = { path = "../helper" }\n'
+                'ws-helper = { workspace = true }\n'
+                'patched-dep = "0.1.0"\n',
+                encoding="utf-8",
+            )
+            (root / "crates" / "helper" / "src").mkdir(parents=True)
+            (root / "crates" / "helper" / "Cargo.toml").write_text(
+                '[package]\nname = "helper"\nversion = "0.1.0"\nedition = "2021"\n',
+                encoding="utf-8",
+            )
+            (root / "crates" / "helper" / "src" / "lib.rs").write_text(
+                "pub fn h(x: Option<u8>) -> u8 { x.unwrap() }\n",
+                encoding="utf-8",
+            )
+            (root / "crates" / "ws-helper" / "custom").mkdir(parents=True)
+            (root / "crates" / "ws-helper" / "Cargo.toml").write_text(
+                '[package]\nname = "ws-helper"\nversion = "0.1.0"\nedition = "2021"\n\n'
+                '[lib]\npath = "custom/entry.rs"\n\n'
+                "[target.'cfg(unix)'.dependencies]\n"
+                'deep = { path = "../deep" }\n',
+                encoding="utf-8",
+            )
+            (root / "crates" / "ws-helper" / "custom" / "entry.rs").write_text(
+                "pub fn w() -> f64 { 1.0f64 }\n",
+                encoding="utf-8",
+            )
+            (root / "crates" / "deep" / "src").mkdir(parents=True)
+            (root / "crates" / "deep" / "Cargo.toml").write_text(
+                '[package]\nname = "deep"\nversion = "0.1.0"\nedition = "2021"\n',
+                encoding="utf-8",
+            )
+            (root / "crates" / "deep" / "src" / "lib.rs").write_text(
+                "pub fn d(x: Option<u8>) -> u8 { x.unwrap() }\n",
+                encoding="utf-8",
+            )
+            (root / "crates" / "patched" / "src").mkdir(parents=True)
+            (root / "crates" / "patched" / "Cargo.toml").write_text(
+                '[package]\nname = "patched-dep"\nversion = "0.1.0"\nedition = "2021"\n',
+                encoding="utf-8",
+            )
+            (root / "crates" / "patched" / "src" / "lib.rs").write_text(
+                "pub fn p(x: Option<u8>) -> u8 { x.unwrap() }\n",
+                encoding="utf-8",
+            )
+            (root / "crates" / "pq-bench" / "src").mkdir(parents=True)
+            (root / "crates" / "pq-bench" / "Cargo.toml").write_text(
+                '[package]\nname = "pq-bench"\nversion = "0.1.0"\nedition = "2021"\n',
+                encoding="utf-8",
+            )
+            (root / "crates" / "pq-bench" / "src" / "lib.rs").write_text(
+                "pub fn b(x: Option<u8>) -> f64 { let _ = x.unwrap(); 1.0f64 }\n",
+                encoding="utf-8",
+            )
+            findings = repo_lint.run_lints(root, skip_leaderboard=True, code_root=root)
+            l002_paths = sorted(f.path for f in findings if f.rule == "L002")
+            l003_paths = sorted({f.path for f in findings if f.rule == "L003"})
+            self.assertEqual(
+                l002_paths,
+                [
+                    "crates/deep/src/lib.rs",
+                    "crates/helper/src/lib.rs",
+                    "crates/patched/src/lib.rs",
+                ],
+                [f.format() for f in findings],
+            )
+            self.assertEqual(
+                l003_paths,
+                ["crates/ws-helper/custom/entry.rs"],
+                [f.format() for f in findings],
+            )
+            self.assertFalse(any(f.path.startswith("crates/pq-bench/") for f in findings), findings)
+
+        with self.subTest("consensus_dep_outside_root_fails_closed"), tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            root = base / "repo"
+            root.mkdir()
+            _scaffold_valid_repo(root)
+            (root / "Cargo.toml").write_text(
+                '[workspace]\nmembers = ["crates/core-types"]\n',
+                encoding="utf-8",
+            )
+            (root / "crates" / "core-types" / "Cargo.toml").write_text(
+                '[package]\nname = "core-types"\nversion = "0.1.0"\nedition = "2021"\n\n'
+                '[dependencies]\noutside = { path = "../../../outside" }\n',
+                encoding="utf-8",
+            )
+            outside = base / "outside"
+            (outside / "src").mkdir(parents=True)
+            (outside / "Cargo.toml").write_text(
+                '[package]\nname = "outside"\nversion = "0.1.0"\nedition = "2021"\n',
+                encoding="utf-8",
+            )
+            (outside / "src" / "lib.rs").write_text(
+                "pub fn escape(x: Option<u8>) -> u8 { x.unwrap() }\n",
+                encoding="utf-8",
+            )
+            findings = repo_lint.run_lints(root, skip_leaderboard=True, code_root=root)
+            self.assertTrue(any(f.rule == "L001" for f in findings), [f.format() for f in findings])
+            self.assertFalse(any(f.rule == "L002" for f in findings), [f.format() for f in findings])
+
     def test_l003_catches_floats_in_consensus_prod(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -697,15 +870,17 @@ class RepoLintTests(unittest.TestCase):
                 'def logTrick : CoreM Unit := logInfo "{"}" ++ sorry}"\n'
                 'def errTrick := throwError "{" (" ++ toString sorry}"\n'
                 'let some stx := (Parser.runParserCategory env `command "ax").toOption\n'
-                "elabCommand stx\n",
+                "elabCommand stx\n"
+                "Lean.Elab.Command.elabCommandTopLevel stx\n"
+                "#eval 1 + 1\n",
                 encoding="utf-8",
             )
             findings = repo_lint.run_lints(root, skip_leaderboard=True, code_root=root)
             l005 = [f for f in findings if f.rule == "L005"]
-            self.assertEqual(len(l005), 22, [f.format() for f in l005])
+            self.assertEqual(len(l005), 24, [f.format() for f in l005])
             self.assertEqual(
                 sorted(f.line for f in l005),
-                [3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 19, 19, 20, 21, 22, 23],
+                [3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 19, 19, 20, 21, 22, 23, 24, 25],
             )
 
             ambig = repo_lint.run_rule_on_text("L005", "lean/p/Ambig.lean", "def a := myInterp \"{'\"'}\"\n")
@@ -739,6 +914,35 @@ class RepoLintTests(unittest.TestCase):
                 'def e1 := throwError "{"/-"}"\ndef e2 := throwError "{"/-"}"\naxiom evil : False\n',
             )
             self.assertTrue(any(f.line == 3 and "custom axiom" in f.message for f in desync3), [f.format() for f in desync3])
+
+            desync4 = repo_lint.run_rule_on_text(
+                "L005",
+                "lean/p/Desync4.lean",
+                'def s : MetaM String := pure s!"{(← (throwError "{"/-"}" : MetaM Nat))}"\ntheorem bad : False := sorry\naxiom evil : False\n',
+            )
+            self.assertTrue(any(f.line == 1 and "Ambiguous" in f.message for f in desync4), [f.format() for f in desync4])
+
+            desync5 = repo_lint.run_rule_on_text(
+                "L005",
+                "lean/p/Desync5.lean",
+                'def e : MetaM Unit := throwError "{(← (throwError "{"/-"}" : MetaM Nat))}"\ntheorem bad : False := sorry\naxiom evil : False\n',
+            )
+            self.assertTrue(any(f.line == 2 and "sorry" in f.message for f in desync5), [f.format() for f in desync5])
+            self.assertTrue(any(f.line == 3 and "custom axiom" in f.message for f in desync5), [f.format() for f in desync5])
+
+            desync6 = repo_lint.run_rule_on_text(
+                "L005",
+                "lean/p/Desync6.lean",
+                'def e : MetaM Unit := throwError "{(← (throwError "{"\\""}" : MetaM Nat))}"\ntheorem bad : False := sorry\ndef s := "dummy }"\n',
+            )
+            self.assertTrue(any(f.line == 2 and "sorry" in f.message for f in desync6), [f.format() for f in desync6])
+
+            desync7 = repo_lint.run_rule_on_text(
+                "L005",
+                "lean/p/Desync7.lean",
+                'def e1 := throwError "{"/-"}"\ndef s2 : MetaM String := pure s!"{(← (throwError "{"/-"}" : MetaM Nat))}"\ntheorem bad : False := sorry\n',
+            )
+            self.assertTrue(any(f.line == 2 and "Ambiguous" in f.message for f in desync7), [f.format() for f in desync7])
 
     def test_l006_validates_frontmatter_portability_limits_links_symlinks_and_claude_md(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

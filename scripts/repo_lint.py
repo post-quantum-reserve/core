@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import stat
 import sys
+import tomllib
 
 
 CODE_ROOT = Path(__file__).resolve().parent.parent
@@ -24,6 +25,7 @@ ALLOWED_SKILL_FRONTMATTER_KEYS = {
     "allowed-tools",
 }
 SKILL_NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+RUST_CONSENSUS_CRATE_DIRS = ("crates/core-types", "crates/node")
 RUST_CONSENSUS_SRC_DIRS = ("crates/core-types/src", "crates/node/src")
 
 LEAN_TOOLCHAIN_PIN_RE = re.compile(r"^leanprover/lean4:v\d+\.\d+\.\d+$")
@@ -55,7 +57,8 @@ RULE_LESSONS = {
 L001_RE = re.compile(r"\bdebug_assert(?:_eq|_ne)?\s*!")
 L002_RE = re.compile(
     r"\.\s*(?:unwrap|expect|unwrap_err|expect_err)\s*\("
-    r"|::\s*(?:unwrap|expect|unwrap_err|expect_err)\b"
+    r"|::\s*(?:unwrap|expect|unwrap_err|expect_err|panic_any|resume_unwind)\b"
+    r"|\b(?:panic_any|resume_unwind)\s*\("
     r"|\b(?:panic|todo|unimplemented|unreachable)\s*!"
 )
 L003_RE = re.compile(
@@ -102,6 +105,19 @@ RUST_NON_MACRO_KEYWORDS = frozenset(
     }
 )
 
+SAFE_STD_PROD_MACROS = frozenset(
+    {
+        "assert", "assert_eq", "assert_ne",
+        "vec", "format", "format_args", "write", "writeln",
+        "print", "println", "eprint", "eprintln", "dbg",
+        "concat", "stringify", "line", "column", "file", "module_path",
+        "env", "option_env", "include_str", "include_bytes",
+        "cfg", "compile_error", "matches",
+        "panic", "todo", "unimplemented", "unreachable",
+        "debug_assert", "debug_assert_eq", "debug_assert_ne",
+    }
+)
+
 L005_PATTERNS = [
     ("sorry", re.compile(r"\bsorry\b")),
     ("sorryAx", re.compile(r"\bsorryAx\b")),
@@ -116,7 +132,8 @@ L005_PATTERNS = [
         "metaprogrammed declaration",
         re.compile(
             r"\b(?:axiomDecl|addDecl(?:Core|WithoutCancel)?|addAndCompile"
-            r"|run_cmd|run_elab|run_meta|elabCommand|runParserCategory)\b"
+            r"|run_cmd|run_elab|run_meta|elabCommand\w*|runParserCategory)\b"
+            r"|#\s*eval\b"
         ),
     ),
 ]
@@ -642,6 +659,7 @@ def _lex_lean_interp_string(
     ambiguous_lines: list[int] | None,
     alt_interp_spans: list[tuple[str, int]] | None,
     alt_depth: int,
+    saw_divergent_inner: list[bool] | None = None,
 ) -> tuple[int, bool]:
     """Lex `text[quote_idx]` as an interpolated Lean string (`{...}` code preserved in `out`).
 
@@ -666,6 +684,7 @@ def _lex_lean_interp_string(
                 alt_interp_spans,
                 alt_depth,
                 stop_at_rbrace=True,
+                saw_divergent_inner=saw_divergent_inner,
             )
             if not closed_brace:
                 return j, False
@@ -690,6 +709,7 @@ def _lex_lean_segment(
     stop_at_rbrace: bool = False,
     visited_top_positions: set[int] | None = None,
     pending_rem_starts: list[int] | None = None,
+    saw_divergent_inner: list[bool] | None = None,
 ) -> tuple[int, bool]:
     """Lex Lean code, stripping comments/char/strings while preserving interpolated `{...}` code and dual-lex spans."""
     i = start
@@ -751,7 +771,9 @@ def _lex_lean_segment(
                 continue
         if ch == '"':
             if _is_lean_interp_quote(text, i):
-                i, _ = _lex_lean_interp_string(
+                quote_start = i
+                local_div = saw_divergent_inner if saw_divergent_inner is not None else [False]
+                i, closed_ok = _lex_lean_interp_string(
                     text,
                     i,
                     n,
@@ -759,7 +781,12 @@ def _lex_lean_segment(
                     ambiguous_lines,
                     alt_interp_spans,
                     alt_depth,
+                    saw_divergent_inner=local_div,
                 )
+                if not closed_ok and saw_divergent_inner is not None:
+                    saw_divergent_inner[0] = True
+                if (not closed_ok or local_div[0]) and ambiguous_lines is not None:
+                    ambiguous_lines.append(_line_number_at(text, quote_start))
                 continue
 
             j = i + 1
@@ -812,25 +839,44 @@ def _lex_lean_segment(
                     break
                 else:
                     j += 1
-            if saw_ambiguous and ambiguous_lines is not None:
-                ambiguous_lines.append(_line_number_at(text, i))
-            if saw_open_brace and alt_interp_spans is not None and alt_depth < 4:
-                alt_out: list[str] = []
-                alt_end, closed_ok = _lex_lean_interp_string(
-                    text,
-                    i,
-                    n,
-                    alt_out,
-                    None,
-                    alt_interp_spans,
-                    alt_depth + 1,
-                )
-                if closed_ok:
-                    alt_code = "".join(alt_out)
-                    if alt_code.strip():
-                        alt_interp_spans.append((alt_code, _line_number_at(text, i)))
-                    if not stop_at_rbrace and pending_rem_starts is not None and alt_end != j and alt_end < n:
-                        pending_rem_starts.append(alt_end)
+            if saw_ambiguous:
+                if ambiguous_lines is not None:
+                    ambiguous_lines.append(_line_number_at(text, i))
+                elif saw_divergent_inner is not None:
+                    saw_divergent_inner[0] = True
+            if saw_open_brace and alt_interp_spans is not None:
+                if alt_depth >= 4:
+                    if saw_divergent_inner is not None:
+                        saw_divergent_inner[0] = True
+                    elif ambiguous_lines is not None:
+                        ambiguous_lines.append(_line_number_at(text, i))
+                else:
+                    local_div = saw_divergent_inner if saw_divergent_inner is not None else [False]
+                    alt_out: list[str] = []
+                    alt_end, closed_ok = _lex_lean_interp_string(
+                        text,
+                        i,
+                        n,
+                        alt_out,
+                        None,
+                        alt_interp_spans,
+                        alt_depth + 1,
+                        saw_divergent_inner=local_div,
+                    )
+                    if closed_ok:
+                        alt_code = "".join(alt_out)
+                        if alt_code.strip():
+                            alt_interp_spans.append((alt_code, _line_number_at(text, i)))
+                        if alt_end != j:
+                            if stop_at_rbrace:
+                                if saw_divergent_inner is not None:
+                                    saw_divergent_inner[0] = True
+                                elif ambiguous_lines is not None:
+                                    ambiguous_lines.append(_line_number_at(text, i))
+                            elif pending_rem_starts is not None and alt_end < n:
+                                pending_rem_starts.append(alt_end)
+                    if local_div[0] and saw_divergent_inner is None and ambiguous_lines is not None:
+                        ambiguous_lines.append(_line_number_at(text, i))
             _append_blank_preserving_newlines(out, text[i:j])
             i = j
             continue
@@ -870,7 +916,7 @@ def _strip_lean_comments_and_strings_checked(text: str) -> tuple[str, list[int],
             rem_start,
             n,
             rem_out,
-            None,
+            ambiguous_lines,
             alt_interp_spans,
             alt_depth=0,
             stop_at_rbrace=False,
@@ -1470,9 +1516,11 @@ def _extract_prod_includes(raw: str) -> tuple[list[tuple[str, int]], list[int]]:
 
 
 def _has_prod_macro_with_mod_or_include(raw: str) -> bool:
-    """Return True if any macro invocation or macro_rules! body in prod code contains `mod` or `include`."""
+    """Return True if prod code defines mod/include macro_rules! or invokes non-std/external macros."""
     prod = extract_rust_prod_code(raw)
     n = len(prod)
+    has_glob_use = bool(re.search(r"\buse\b[^;]*::\s*\*", prod))
+    has_macro_use = bool(re.search(r"#\s*!?\s*\[\s*(?:r#)?macro_use\b", prod))
     for m in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*!(?!=)", prod):
         name = m.group(1)
         if name in RUST_NON_MACRO_KEYWORDS:
@@ -1492,13 +1540,44 @@ def _has_prod_macro_with_mod_or_include(raw: str) -> bool:
                 k += 1
             if k >= n or prod[k] not in "([{":
                 return True
-        elif k >= n or prod[k] not in "([{":
+            end_idx = _scan_delimited_span(prod, k)
+            if end_idx == -1:
+                return True
+            body = prod[k + 1 : end_idx - 1]
+            if re.search(r"\b(?:mod|include)\b", body):
+                return True
             continue
-        end_idx = _scan_delimited_span(prod, k)
-        if end_idx == -1:
+
+        if k >= n or prod[k] not in "([{":
+            continue
+        if name not in SAFE_STD_PROD_MACROS:
             return True
-        body = prod[k + 1 : end_idx - 1]
-        if re.search(r"\b(?:mod|include)\b", body):
+        if has_glob_use or has_macro_use:
+            return True
+        if re.search(rf"\bas\s+{re.escape(name)}\b", prod) or re.search(
+            rf"\bmacro_rules\s*!\s*(?:r#)?{re.escape(name)}\b", prod
+        ):
+            return True
+        for use_m in re.finditer(r"\buse\b[^;]*;", prod):
+            stmt = use_m.group(0).strip()
+            if re.search(rf"\b{re.escape(name)}\b", stmt) and not re.fullmatch(
+                rf"use\s+(?:::\s*)?(?:std|core|alloc)\s*::\s*{re.escape(name)}\s*;",
+                stmt,
+            ):
+                return True
+        allowed_qnames = {
+            f"std::{name}",
+            f"::std::{name}",
+            f"core::{name}",
+            f"::core::{name}",
+            f"alloc::{name}",
+            f"::alloc::{name}",
+        }
+        qpat = rf"(?<![A-Za-z0-9_])((?:(?:::\s*)?[A-Za-z_][A-Za-z0-9_]*\s*::\s*)+|::\s*){re.escape(name)}\b"
+        for um in re.finditer(qpat, prod):
+            if re.sub(r"\s+", "", um.group(0)) not in allowed_qnames:
+                return True
+        if _scan_delimited_span(prod, k) == -1:
             return True
     return False
 
@@ -1708,6 +1787,7 @@ def _extract_rust_mod_refs(
 def _analyze_rust_modules(
     base: Path,
     file_texts: dict[Path, str],
+    extra_roots: set[Path] | None = None,
 ) -> tuple[set[Path], list[tuple[Path, Path, str, int]]]:
     """Return (proven_test_only_files, extra_prod_path_targets) fail-closed."""
     base_resolved = base.resolve()
@@ -1716,6 +1796,8 @@ def _analyze_rust_modules(
         for p in file_texts
         if p == (base_resolved / "lib.rs").resolve() or p == (base_resolved / "main.rs").resolve()
     }
+    if extra_roots:
+        roots |= extra_roots
     edges: list[tuple[Path, Path, bool, bool]] = []
     all_adj: dict[Path, list[Path]] = {p: [] for p in file_texts}
     prod_adj: dict[Path, list[Path]] = {p: [] for p in file_texts}
@@ -1728,7 +1810,7 @@ def _analyze_rust_modules(
             disable_test_exemption = True
 
     mod_queue: list[tuple[Path, bool]] = [
-        (p, p.name in ("lib.rs", "main.rs", "mod.rs")) for p in file_texts
+        (p, (p in roots) or (p.name in ("lib.rs", "main.rs", "mod.rs"))) for p in file_texts
     ]
     seen_ctx: set[tuple[Path, bool]] = set()
     mq_idx = 0
@@ -1840,11 +1922,231 @@ def _load_contained_target(
     return resolved, raw, None
 
 
+def _resolve_contained_dir(
+    root_resolved: Path,
+    src_rel: str,
+    base_dir: Path,
+    rel_path: str,
+) -> tuple[Path | None, LintFinding | None]:
+    """Resolve and verify a contained non-symlink directory relative to base_dir."""
+    if not rel_path.strip():
+        return None, LintFinding("L001", src_rel, 1, "Empty directory path in Cargo.toml cannot be verified.")
+    target_obj = Path(rel_path)
+    if target_obj.is_absolute():
+        return (
+            None,
+            LintFinding("L001", src_rel, 1, f"Absolute dependency path '{rel_path}' is outside repository root."),
+        )
+    cand_unres = base_dir / target_obj
+    try:
+        rel_parts = cand_unres.relative_to(root_resolved).parts
+    except ValueError:
+        return (
+            None,
+            LintFinding("L001", src_rel, 1, f"Dependency path '{rel_path}' escapes repository root."),
+        )
+    cur = root_resolved
+    depth = 0
+    for part in rel_parts:
+        if part in ("", "."):
+            continue
+        if part == "..":
+            depth -= 1
+            if depth < 0:
+                return (
+                    None,
+                    LintFinding("L001", src_rel, 1, f"Dependency path '{rel_path}' escapes repository root."),
+                )
+            cur = cur.parent
+            continue
+        depth += 1
+        cur = cur / part
+        if cur.is_symlink():
+            sym_rel = cur.relative_to(root_resolved).as_posix()
+            return (
+                None,
+                LintFinding(
+                    "L001",
+                    src_rel,
+                    1,
+                    f"Unexpected symlink '{sym_rel}' referenced by dependency path '{rel_path}'.",
+                ),
+            )
+    if not os.path.lexists(cur):
+        return (
+            None,
+            LintFinding("L001", src_rel, 1, f"Dependency path '{rel_path}' does not exist under repository root."),
+        )
+    try:
+        st = os.lstat(cur)
+    except OSError as exc:
+        return (
+            None,
+            LintFinding("L001", src_rel, 1, f"Unable to stat dependency path '{rel_path}': {exc}"),
+        )
+    if not stat.S_ISDIR(st.st_mode):
+        return (
+            None,
+            LintFinding("L001", src_rel, 1, f"Expected directory for dependency path '{rel_path}'."),
+        )
+    resolved = cur.resolve()
+    if not resolved.is_relative_to(root_resolved) or resolved != cur:
+        return (
+            None,
+            LintFinding("L001", src_rel, 1, f"Dependency path '{rel_path}' resolves outside repository root."),
+        )
+    return resolved, None
+
+
+def _load_contained_toml(root_resolved: Path, toml_path: Path) -> tuple[dict | None, list[LintFinding]]:
+    """Read and parse a contained Cargo.toml if it exists; return (None, []) when absent."""
+    raw, read_finding = _read_contained_regular_text(root_resolved, toml_path, "L001")
+    if read_finding is not None:
+        return None, [read_finding]
+    if raw is None:
+        return None, []
+    rel = toml_path.relative_to(root_resolved).as_posix()
+    try:
+        parsed = tomllib.loads(raw)
+    except tomllib.TOMLDecodeError as exc:
+        return None, [LintFinding("L001", rel, 1, f"Malformed Cargo.toml in consensus graph: {exc}")]
+    if not isinstance(parsed, dict):
+        return None, [LintFinding("L001", rel, 1, "Malformed Cargo.toml root table in consensus graph.")]
+    return parsed, []
+
+
+def _collect_cargo_patches(base_dir: Path, toml_data: dict) -> dict[str, list[tuple[Path, str]]]:
+    """Collect `{crate_name: [(base_dir, rel_path), ...]}` from `[patch.*]` and `[replace]` tables."""
+    patches: dict[str, list[tuple[Path, str]]] = {}
+    patch_tbl = toml_data.get("patch")
+    if isinstance(patch_tbl, dict):
+        for reg_val in patch_tbl.values():
+            if isinstance(reg_val, dict):
+                for dep_name, spec in reg_val.items():
+                    if isinstance(spec, dict) and isinstance(spec.get("path"), str):
+                        dep_norm = dep_name.replace("-", "_")
+                        patches.setdefault(dep_norm, []).append((base_dir, spec["path"]))
+                        pkg_name = spec.get("package")
+                        if isinstance(pkg_name, str) and pkg_name.replace("-", "_") != dep_norm:
+                            patches.setdefault(pkg_name.replace("-", "_"), []).append((base_dir, spec["path"]))
+    replace_tbl = toml_data.get("replace")
+    if isinstance(replace_tbl, dict):
+        for spec_key, spec in replace_tbl.items():
+            if isinstance(spec, dict) and isinstance(spec.get("path"), str):
+                pkg_name = spec_key.split(":", 1)[0].replace("-", "_")
+                patches.setdefault(pkg_name, []).append((base_dir, spec["path"]))
+    return patches
+
+
+def _discover_consensus_crates(
+    root_resolved: Path,
+) -> tuple[list[tuple[Path, list[tuple[Path, str]]]], list[LintFinding]]:
+    """Discover reachable in-repo consensus crates and custom entry targets via Cargo.toml BFS."""
+    findings: list[LintFinding] = []
+    root_toml, root_toml_findings = _load_contained_toml(root_resolved, root_resolved / "Cargo.toml")
+    findings.extend(root_toml_findings)
+
+    workspace_deps: dict = {}
+    workspace_patches: dict[str, list[tuple[Path, str]]] = {}
+    if isinstance(root_toml, dict):
+        ws_tbl = root_toml.get("workspace")
+        if isinstance(ws_tbl, dict) and isinstance(ws_tbl.get("dependencies"), dict):
+            workspace_deps = ws_tbl["dependencies"]
+        workspace_patches = _collect_cargo_patches(root_resolved, root_toml)
+
+    crate_queue: list[Path] = []
+    for rel_dir in RUST_CONSENSUS_CRATE_DIRS:
+        cand = root_resolved / rel_dir
+        ok, dir_findings = _validate_contained_dir(root_resolved, cand, "L001")
+        findings.extend(dir_findings)
+        if ok:
+            crate_queue.append(cand.resolve())
+
+    seen_crates: set[Path] = set()
+    discovered: list[tuple[Path, list[tuple[Path, str]]]] = []
+    c_idx = 0
+    while c_idx < len(crate_queue):
+        crate_dir = crate_queue[c_idx].resolve()
+        c_idx += 1
+        if crate_dir in seen_crates:
+            continue
+        seen_crates.add(crate_dir)
+
+        toml_path = crate_dir / "Cargo.toml"
+        toml_rel = toml_path.relative_to(root_resolved).as_posix()
+        toml_data, toml_findings = _load_contained_toml(root_resolved, toml_path)
+        findings.extend(toml_findings)
+
+        extra_root_files: list[tuple[Path, str]] = []
+        if isinstance(toml_data, dict):
+            target_specs: list[str] = []
+            lib_tbl = toml_data.get("lib")
+            if isinstance(lib_tbl, dict) and isinstance(lib_tbl.get("path"), str):
+                target_specs.append(lib_tbl["path"])
+            bin_list = toml_data.get("bin")
+            if isinstance(bin_list, list):
+                for b_entry in bin_list:
+                    if isinstance(b_entry, dict) and isinstance(b_entry.get("path"), str):
+                        target_specs.append(b_entry["path"])
+            for target_rel in target_specs:
+                t_path, t_raw, t_finding = _load_contained_target(
+                    root_resolved, toml_rel, 1, crate_dir, target_rel
+                )
+                if t_finding is not None:
+                    findings.append(t_finding)
+                elif t_path is not None and t_raw is not None:
+                    extra_root_files.append((t_path, t_raw))
+
+            local_patches = _collect_cargo_patches(crate_dir, toml_data)
+            dep_tables: list[dict] = []
+            if isinstance(toml_data.get("dependencies"), dict):
+                dep_tables.append(toml_data["dependencies"])
+            target_tbl = toml_data.get("target")
+            if isinstance(target_tbl, dict):
+                for target_val in target_tbl.values():
+                    if isinstance(target_val, dict) and isinstance(target_val.get("dependencies"), dict):
+                        dep_tables.append(target_val["dependencies"])
+
+            for dep_tbl in dep_tables:
+                for dep_key, spec in dep_tbl.items():
+                    dep_paths: list[tuple[Path, str]] = []
+                    pkg_names: set[str] = {dep_key}
+                    if isinstance(spec, dict):
+                        if isinstance(spec.get("package"), str):
+                            pkg_names.add(spec["package"])
+                        if isinstance(spec.get("path"), str):
+                            dep_paths.append((crate_dir, spec["path"]))
+                        if spec.get("workspace") is True:
+                            ws_spec = workspace_deps.get(dep_key)
+                            if isinstance(ws_spec, dict):
+                                if isinstance(ws_spec.get("package"), str):
+                                    pkg_names.add(ws_spec["package"])
+                                if isinstance(ws_spec.get("path"), str):
+                                    dep_paths.append((root_resolved, ws_spec["path"]))
+                    for pname in sorted({p.replace("-", "_") for p in pkg_names}):
+                        for patch_base, patch_rel in workspace_patches.get(pname, ()):
+                            dep_paths.append((patch_base, patch_rel))
+                        for patch_base, patch_rel in local_patches.get(pname, ()):
+                            dep_paths.append((patch_base, patch_rel))
+                    for p_base, p_rel in dep_paths:
+                        dep_dir, dep_finding = _resolve_contained_dir(root_resolved, toml_rel, p_base, p_rel)
+                        if dep_finding is not None:
+                            findings.append(dep_finding)
+                        elif dep_dir is not None and dep_dir not in seen_crates:
+                            crate_queue.append(dep_dir)
+
+        discovered.append((crate_dir, extra_root_files))
+
+    return discovered, findings
+
+
 def check_rust_consensus_rules(files_root: Path) -> list[LintFinding]:
     root_resolved = files_root.resolve()
     findings: list[LintFinding] = []
-    for rel_dir in RUST_CONSENSUS_SRC_DIRS:
-        base = root_resolved / rel_dir
+    discovered_crates, disc_findings = _discover_consensus_crates(root_resolved)
+    findings.extend(disc_findings)
+    for crate_dir, extra_root_files in discovered_crates:
+        base = crate_dir / "src"
         rs_files, walk_findings = _walk_contained_files(root_resolved, base, "L001", suffix=".rs")
         findings.extend(walk_findings)
         file_texts: dict[Path, str] = {}
@@ -1855,10 +2157,14 @@ def check_rust_consensus_rules(files_root: Path) -> list[LintFinding]:
                 continue
             if raw is not None:
                 file_texts[rs_path] = raw
+        extra_root_paths: set[Path] = set()
+        for r_path, r_raw in extra_root_files:
+            file_texts[r_path] = r_raw
+            extra_root_paths.add(r_path)
 
-        proven_test_files, _ = _analyze_rust_modules(base, file_texts)
+        proven_test_files, _ = _analyze_rust_modules(base, file_texts, extra_roots=extra_root_paths)
         pending_queue: list[tuple[Path, str, bool]] = [
-            (rs_path, raw, rs_path.name in ("lib.rs", "main.rs", "mod.rs"))
+            (rs_path, raw, (rs_path in extra_root_paths) or (rs_path.name in ("lib.rs", "main.rs", "mod.rs")))
             for rs_path, raw in file_texts.items()
             if rs_path not in proven_test_files
         ]

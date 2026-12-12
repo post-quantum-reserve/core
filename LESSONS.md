@@ -47,4 +47,6 @@ python3 _base/scripts/repo_lint.py --files .
 python3 scripts/lesson_id.py
 ```
 
+*(Note: `.github/workflows/ci-gates.yml` is `G1`-locked; until a separate `spec-lock-approved` workflow PR wires `repo_lint.py` into GitHub Actions, `repo_lint.py` rules are enforced locally pre-PR and via trusted-base review.)*
+
 Follow [`.agents/skills/lessons-to-lints/SKILL.md`](./.agents/skills/lessons-to-lints/SKILL.md) when turning a bug or review finding into a new lesson.
