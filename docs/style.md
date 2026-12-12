@@ -16,7 +16,7 @@ A short word list for README, RFC and docs prose. Spec text and code keep their 
 **Drop**
 - "Immaculate", "clean-slate" (once is enough), and "Legacy Store-of-Value chains". Show the difference rather than grading it.
 - Implementation details in names ("Direct `u128` …").
-- "Ratified" for anything Mainnet can still change.
+- Bare "Ratified" for anything Mainnet can still change: say "Ratified for Testnet v0".
 - "Expanding Frontier" as a name for the schedule. Say "the emission schedule" and give the one-sentence rule. Issue titles and history can keep the old name.
 
 **Avoid in front-page text**

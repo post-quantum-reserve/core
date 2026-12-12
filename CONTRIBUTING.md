@@ -17,6 +17,7 @@ We welcome **human cryptographers, systems engineers, Lean 4 provers, and AI-ass
 - **CI-First Review:** Maintainers only review PRs that pass all automated CI gates (`G0` license audit, `G1` Spec-Lock, `G2` Lean 4 + vector diff, `G3` Rust tests).
 - **Shared Agent Playbooks & Lints:** Cross-harness `SKILL.md` playbooks (`.agents/skills/`, mirrored in `.claude/skills/`) enforce repro-first bug fixes and [`LESSONS.md`](./LESSONS.md) invariants; run `python3 scripts/repo_lint.py --verbose` before opening a PR.
 - **Multi-Pass Review for Design & Governance PRs:** Architecture, governance, CI/verification-gate, RFC, `*Spec.lean`, and consensus-rule PRs need at least two independent review passes (human passes never from the author; AI passes from fresh sessions, at most one per model family, never from a family that helped write the change; each declaring a `Reviewer:` identity line) before merge. See [`AGENTS.md`](./AGENTS.md) §1.7.
+- **Docs Wording:** Prose in README, RFCs and `docs/` follows [`docs/style.md`](./docs/style.md).
 - **Mandatory AI Disclosure:** Disclose any AI tool/model assistance with an `Assisted-by:` line in your PR description or commit trailer.
 - **Permissive Licensing:** All contributions are dual-licensed under `MIT OR Apache-2.0` and must comply with [`deny.toml`](./deny.toml).
 
