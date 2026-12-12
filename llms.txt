@@ -1,13 +1,14 @@
-# Post-Quantum Reserve — Censorship-Resistant Store of Value (Agent Discovery Index)
+# Post-Quantum Reserve (PQR) — Agent Discovery Index
 
-> Phase 0 (Open Architecture via RFCs — Currently Credit-Only Mode): Clean-slate post-quantum, AI-safe, censorship-resistant decentralized Store of Value. Zero upfront deposit/bond, auditable `LEDGER.json` credit recognition (Base USDC paused unless explicitly posted on a maintainer-opened Issue), and CI-first automated verification (`G0`-`G3`).
+> Pre-launch proof-of-work coin: 21 million PQR maximum, all issued to miners (no premine, no sale, no token exists yet), hash-based post-quantum signatures, core rules machine-checked in Lean 4, and a base layer frozen after launch. Design is open via RFCs. Contributions are credit-only (USDC only on explicitly funded issues) and must pass CI gates G0–G3.
 
 ## Mandatory Reading Before Contributing
 - [Constitution](./CONSTITUTION.md): Non-negotiable values (strictly 0% premine / 100% pure PoW L1 emission, hard supply cap, permanent L1 ossification, quantum-safe cryptography, permissive licenses, Lean 4 formal verification).
 - [Architecture Baseline](./ARCHITECTURE.md): Current non-binding Testnet v0 baseline (`SLH-DSA-128s`, linear Nakamoto PoW, `T = 120 s`, `B_max = 2 MiB`, ≈2.1 tx/s `[estimate]`), adversary model (`A1`-`A5`), **rejected alternatives** (including no custom STARK VM at genesis), and Lean proof bar.
 - [Incentives & Anti-Slop Policy](./INCENTIVES.md): Phase 0 Credit-Only Mode (`T0`-`T4`, `SR`), zero upfront deposit, `LEDGER.json` credit weights, and `main`-only executable Red-Team rules.
 - [Agent Contribution Rules](./AGENTS.md): PR-only workflow, pre-accepted issue/RFC requirement, `Assisted-by:` AI disclosure, multi-pass review (`§1.7`), and local CI gates.
-- [README](./README.md): Mission overview, Phase 0 workflow, and local verification commands.
+- [README](./README.md): What PQR is (and is not), pre-launch status, at-a-glance design, and local verification commands.
+- [Monetary Policy](./docs/monetary-policy.md): The emission schedule in plain language.
 - [Public Payout & Credit Ledger](./LEDGER.json): Verifiable historical Base USDC payout tx hashes and immutable contributor credit points.
 - [Code, Spec & Security Review Guide](./REVIEW.md): Cross-model review checklists, anti-slop contract, required `Reviewer:` header (`AGENTS.md` §1.7), and 1-paste Codex/Claude review prompts.
 - [Permissive License Policy](./deny.toml): `cargo-deny` v2 allowlist (`MIT`, `Apache-2.0`, `ISC`, `BSD-2-Clause`, `BSD-3-Clause`, `Zlib`, `Unicode-3.0`).
@@ -17,12 +18,12 @@
 - `rfcs/001-consensus-and-propagation.md`: Linear Nakamoto PoW vs. BlockDAG; DAA; censorship-resistant gossip (working baseline in `ARCHITECTURE.md`).
 - `rfcs/002-proof-of-work.md`: Dedicated-ASIC hash PoW vs. memory-hard PoW ("AI-safe" hardware security).
 - `rfcs/003-pq-cryptography-and-privacy.md`: Hash-based PQ signatures (`SLH-DSA-128s` working baseline; custom STARK VM rejected at genesis in `ARCHITECTURE.md` §6), supply auditability vs. privacy, and minimal spend templates.
-- `rfcs/004-contributor-incentives-and-launch.md`: Strictly 0%-premine (100% pure PoW) fair launch, pure-PoW emission schedule under a genesis-fixed cap, and off-protocol `LEDGER.json` contributor recognition (never minted from L1 emissions).
+- `rfcs/004-contributor-incentives-and-launch.md`: Fair launch and emission schedule (half in the first decade, half of what remains in twice the time; plain-language explainer in `docs/monetary-policy.md`), plus off-protocol `LEDGER.json` contributor recognition (never minted from L1 emissions).
 
 ## Verification Harness (Architecture-Neutral)
 - `crates/core-types`: Neutral primitive types (`Hash32`, `BlockHeight`, `Amount`, `ProtocolError`) under `MIT OR Apache-2.0`.
 - `lean/CoreLemmas`: Reusable pure-Lean arithmetic and list lemmas.
-- `lean/monetary-invariants`: Universal Store-of-Value invariants (`conservation_of_value`, `supply_cap_bound`, `no_double_spend`) verified with `lake build && lake exe axioms`.
+- `lean/monetary-invariants`: Universal Store-of-Value invariants (`conservation_of_value`, `supply_cap_bound`, `no_double_spend`) verified with `lake build && lake exe axioms` (emission theorems currently cover the legacy halving prototype; re-lock to the Testnet v0 schedule pending).
 
 ## Imperative Agent Execution Checklist
 1. Target an open GitHub Issue or open RFC (`rfcs/001`..`004`). Do not submit unsolicited drive-by PRs.

@@ -2,7 +2,8 @@
   "schema_version": "3.1.0",
   "project": {
     "name": "Post-Quantum Reserve",
-    "purpose": "Post-quantum, AI-safe, censorship-resistant decentralized Store of Value",
+    "purpose": "Pre-launch proof-of-work coin for long-term saving: 21 million PQR maximum, all issued to miners, hash-based post-quantum signatures, core rules machine-checked in Lean 4, base layer frozen after launch",
+    "launch_status": "pre-launch; no token exists, and there is no sale or airdrop",
     "phase": "phase-0-open-architecture",
     "repository": "https://github.com/post-quantum-reserve/core",
     "constitution": "CONSTITUTION.md",
