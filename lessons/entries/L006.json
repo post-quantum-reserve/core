@@ -1,0 +1,12 @@
+{
+  "id": "L006",
+  "date": "2026-12-10",
+  "origin": "Cross-harness agent drift (Antigravity / Codex / Claude Code)",
+  "mistake": "Separate instruction files, vendor-only skill frontmatter, broken relative links, or bloated prompts cause agent harnesses to diverge.",
+  "rule": "Keep portable skills in .agents/skills/ mirrored via .claude/skills/ symlinks and bridge CLAUDE.md directly to AGENTS.md.",
+  "checks": [
+    "L006",
+    "scripts/test_repo_lint.py"
+  ],
+  "coverage": "every"
+}

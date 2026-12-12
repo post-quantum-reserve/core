@@ -1,0 +1,18 @@
+{
+  "id": "L002",
+  "date": "2026-12-09",
+  "origin": "REVIEW.md §4B & ARCHITECTURE.md A5",
+  "mistake": "Calling .unwrap(), .expect(), or panic!/todo!/unimplemented! in consensus production code turns malformed peer input into a node crash DoS.",
+  "rule": "Consensus production code must return Result or Option errors rather than panicking.",
+  "checks": [
+    "L002",
+    "scripts/test_repo_lint.py"
+  ],
+  "coverage": "every",
+  "replay": {
+    "rule": "L002",
+    "file": "lessons/replay/L002.panic_after_cfg_test.rs",
+    "virtual_path": "crates/core-types/src/lib.rs",
+    "min_findings": 2
+  }
+}

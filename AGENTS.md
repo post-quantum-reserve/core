@@ -5,7 +5,9 @@
 **Canonical Values:** [`CONSTITUTION.md`](./CONSTITUTION.md)  
 **Working Architecture Baseline:** [`ARCHITECTURE.md`](./ARCHITECTURE.md)  
 **Incentives & Anti-Slop Policy:** [`INCENTIVES.md`](./INCENTIVES.md)  
-**Code, Spec & Security Review Rubric:** [`REVIEW.md`](./REVIEW.md)
+**Code, Spec & Security Review Rubric:** [`REVIEW.md`](./REVIEW.md)  
+**Lessons & Mechanical Enforcement:** [`LESSONS.md`](./LESSONS.md)  
+**Shared Agent Skills:** [`.agents/skills/`](./.agents/skills/repro-first-bugfix/SKILL.md) *(mirrored to `.claude/skills/` for Claude Code)*
 
 **Mandatory First Reads:** Before answering architecture questions, reviewing PRs, or writing code in this repository, read [`CONSTITUTION.md`](./CONSTITUTION.md), [`ARCHITECTURE.md`](./ARCHITECTURE.md), and [`INCENTIVES.md`](./INCENTIVES.md).
 
@@ -28,7 +30,7 @@ All autonomous coding agents (Antigravity, Claude Code, Codex, OpenCode, Gemini 
 6. **Check Open PRs, Claims & `under-review` Labels First:** Only the single merged PR wins a bounty for a given issue. Claiming rules depend on tier (see [`INCENTIVES.md`](./INCENTIVES.md) §1.3):
    - **`T0` / `T1`:** First merged PR wins. Slower or duplicate PRs—even if passing CI—are closed without payout.
    - **`T2`+:** Comment `/claim` on an unclaimed issue first (48-hour exclusive work timebox, max 1 active claim per contributor). PRs from non-claimants on an actively claimed (`in-progress`) issue are not bounty-eligible.
-7. **Multi-Pass Review for Architecture, Governance & Consensus-Design PRs:** Any PR in this category needs **at least two independent review passes**, recorded as PR comments or reviews, before merge. The category covers `ARCHITECTURE.md`, `CONSTITUTION.md`, `INCENTIVES.md`, `deny.toml`, `AGENTS.md`, `REVIEW.md`, `CONTRIBUTING.md`, `.github/workflows/*`, `rfcs/`, any `*Spec.lean` or `lean/*/Axiom*.lean`, and consensus-rule changes in `crates/` (maintainers mark these with the `multi-pass-review` label).
+7. **Multi-Pass Review for Architecture, Governance & Consensus-Design PRs:** Any PR in this category needs **at least two independent review passes**, recorded as PR comments or reviews, before merge. The category covers `ARCHITECTURE.md`, `CONSTITUTION.md`, `INCENTIVES.md`, `deny.toml`, `AGENTS.md`, `CLAUDE.md`, `REVIEW.md`, `LESSONS.md`, `CONTRIBUTING.md`, `.github/workflows/*`, `.agents/skills/*`, `.claude/skills/*`, `lessons/*`, `scripts/repo_lint.py`, `scripts/lesson_id.py`, `scripts/check_review_passes.py`, `rfcs/`, any `*Spec.lean` or `lean/*/Axiom*.lean`, and consensus-rule changes in `crates/` (maintainers mark these with the `multi-pass-review` label).
    - Each pass follows [`REVIEW.md`](./REVIEW.md) (loaded from `origin/main`) and checks the change against [`CONSTITUTION.md`](./CONSTITUTION.md) and [`ARCHITECTURE.md`](./ARCHITECTURE.md). The GitHub review state (Approve, Comment, Request changes) does not matter: the pass's `Verdict:` line does.
    - **Human passes** must come from a GitHub account that did not author, co-author, or commit to the change (including via an alternate account). Each account gives at most one human pass, and a human pass does not add to an AI pass posted from the same account.
    - **AI passes** are independent by *session and model family*, not by GitHub account, so any reviewer may run them on others' PRs, and a **maintainer** may also run them on their own PRs (other authors' AI passes on their own PRs do not count). An AI pass counts only if:
@@ -64,6 +66,11 @@ Maintainers do not review PRs with failing CI. Before opening a PR or marking it
    lake build && lake exe axioms
    ```
    Zero `sorry` / `sorryAx`, zero custom `axiom` declarations, and transitive axioms strictly within `{propext, Classical.choice, Quot.sound}`.
+4. **Repo Policy, Lessons & Skill Lint:**
+   ```bash
+   python3 scripts/repo_lint.py --verbose
+   ```
+   Run `python3 -m unittest discover -s scripts -p 'test_*.py' -v` when modifying `scripts/` or `lessons/`.
 
 ---
 
@@ -73,3 +80,25 @@ Maintainers do not review PRs with failing CI. Before opening a PR or marking it
 2. **Spec-Lock (`*Spec.lean`):** Never weaken or delete theorem statements in `*Spec.lean` files to make a proof pass. Supply proof terms in `*Proofs.lean` or helper lemmas in `lean/CoreLemmas/`.
 3. **Executable Red-Team Only:** Red-Team submissions must include a runnable failing test, fuzz input, benchmark, or Lean counterexample—never prose-only vulnerability claims.
 4. **Zero Secrets:** Never commit API keys, private keys, seed phrases, RPC tokens, or credentials.
+
+## 3.5 Engineering & Live-State Discipline
+
+- **Think first:** State assumptions and open spec tradeoffs before editing; stop and ask if an invariant is ambiguous.
+- **Simplest code & surgical diffs:** Touch only linked issue/RFC scope; reuse existing crates/lemmas; no drive-by refactors.
+- **Live state is checked, not assumed:** Verify current PRs, CI status, and `/claim` labels live via tools rather than relying on stale docs.
+- **Independent expected values:** Test expectations must come from Lean specs, NIST KATs, or hand-worked math—never from the code's own formula or blindly regenerated vectors.
+
+---
+
+## 4. Shared Repo Skills & Engineering Playbooks
+
+Portable `SKILL.md` workflows live in `.agents/skills/` (symlinked into `.claude/skills/` and bridged via [`CLAUDE.md`](./CLAUDE.md)) and pair with [`LESSONS.md`](./LESSONS.md) and `lessons/entries/*.json`:
+
+| Skill | Use When | Location |
+| --- | --- | --- |
+| `repro-first-bugfix` | Fixing any bug, edge case, or Red-Team finding (capture failing reproducer first) | [`.agents/skills/repro-first-bugfix/SKILL.md`](./.agents/skills/repro-first-bugfix/SKILL.md) |
+| `lessons-to-lints` | Promoting recurring review/CI mistakes into types, [`scripts/repo_lint.py`](./scripts/repo_lint.py), tests, and `lessons/entries/` | [`.agents/skills/lessons-to-lints/SKILL.md`](./.agents/skills/lessons-to-lints/SKILL.md) |
+| `verify-before-pr` | Final pre-commit / pre-PR gate checks, provenance honesty, and PR hygiene | [`.agents/skills/verify-before-pr/SKILL.md`](./.agents/skills/verify-before-pr/SKILL.md) |
+| `cross-model-review` | Running independent Antigravity / Codex / Claude reviews under §1.7 & [`REVIEW.md`](./REVIEW.md) | [`.agents/skills/cross-model-review/SKILL.md`](./.agents/skills/cross-model-review/SKILL.md) |
+| `address-review-feedback` | Verifying, fixing, or rebutting PR review findings before requesting reaffirmation | [`.agents/skills/address-review-feedback/SKILL.md`](./.agents/skills/address-review-feedback/SKILL.md) |
+| `lean-rust-formal-parity` | Authoring or auditing Lean 4 specs/proofs and Rust differential vectors | [`.agents/skills/lean-rust-formal-parity/SKILL.md`](./.agents/skills/lean-rust-formal-parity/SKILL.md) |

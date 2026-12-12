@@ -1,0 +1,12 @@
+{
+  "id": "L003",
+  "date": "2026-12-09",
+  "origin": "ARCHITECTURE.md §3 & PR #38 / #41",
+  "mistake": "Using floating-point arithmetic in consensus or DAA rules risks cross-platform nondeterminism and rounding divergence.",
+  "rule": "Use checked integer or fixed-point arithmetic instead of f32/f64 in consensus code.",
+  "checks": [
+    "L003",
+    "scripts/test_repo_lint.py"
+  ],
+  "coverage": "every"
+}
