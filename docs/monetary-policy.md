@@ -17,7 +17,7 @@ Each era is twice as long as the one before (10, 20, 40, 80 years…) and issues
 
 The reward falls a little with every block instead of dropping by half every few years, so there is no "halving day". The first block pays about 7.99 PQR, block rewards are about 2.00 PQR at year 10, 0.50 PQR at year 30 and 0.03 PQR at year 150. Formally, total issuance after block `h` is `floor(21,000,000 × 10⁸ × h / (h + 2,629,800))` atoms, and each block may claim the increase from the previous block. The exact consensus text is in [Wave 2 spec §5](../rfcs/specs/wave2-tier1-consensus.md).
 
-Supply stays below 21 million forever, as with Bitcoin. Because rewards are whole atoms (10⁻⁸ PQR), issuance eventually stops: after an astronomically distant block (about 7 × 10¹³ years away) every reward is zero and supply rests 300 atoms short of 21 million. Miners who claim less than allowed simply leave those coins unissued forever.
+Supply stays below 21 million forever, as with Bitcoin. Because rewards are whole atoms (10⁻⁸ PQR), issuance eventually stops: after an astronomically distant block (about 7 × 10¹³ years away) every reward is zero and the schedule has allowed 300 atoms less than 21 million. Actual supply can only be lower: miners who claim less than allowed simply leave those coins unissued forever.
 
 ## Who it is fair to
 
