@@ -1,0 +1,14 @@
+{
+  "id": "L-261211-p4y5",
+  "date": "2026-12-11",
+  "origin": "PR #89 review (L007/G2 & §1.7/checker drift + --files symlink containment)",
+  "mistake": "Local and CI policy matchers drifted (L007 vs Gate G2, AGENTS.md §1.7 vs check_review_passes.py) and --files walkers opened candidate paths before checking containment and regular-file status.",
+  "rule": "Lock local lints to CI/governance checkers with shared parity tests, require regular files for path-based lesson checks, and verify regular-file containment before opening any --files candidate input.",
+  "checks": [
+    "L007",
+    "L011",
+    "scripts/test_repo_lint.py",
+    "scripts/test_check_review_passes.py"
+  ],
+  "coverage": "component"
+}

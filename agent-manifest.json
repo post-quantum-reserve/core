@@ -1,18 +1,33 @@
 {
-  "schema_version": "3.1.0",
+  "schema_version": "3.2.0",
   "project": {
     "name": "Post-Quantum Reserve",
-    "purpose": "Post-quantum, AI-safe, censorship-resistant decentralized Store of Value",
+    "purpose": "Pre-launch proof-of-work coin for long-term saving: 21 million PQR maximum, all issued to miners, hash-based post-quantum signatures, selected prototype properties checked in Lean 4, base layer frozen after launch",
+    "launch_status": "pre-launch; no token exists, and there is no sale or airdrop",
     "phase": "phase-0-open-architecture",
     "repository": "https://github.com/post-quantum-reserve/core",
     "constitution": "CONSTITUTION.md",
+    "architecture": "ARCHITECTURE.md",
+    "lessons": "LESSONS.md",
+    "skills_dir": ".agents/skills",
+    "threat_model": "docs/threat-model.md",
+    "wave2_spec": "rfcs/specs/wave2-tier1-consensus.md",
+    "mandatory_first_reads": [
+      "CONSTITUTION.md",
+      "ARCHITECTURE.md",
+      "INCENTIVES.md",
+      "AGENTS.md"
+    ],
     "core_language": "Rust",
     "formal_verification": "Lean 4"
   },
-  "supported_protocols": [
-    "MCP",
-    "A2A"
-  ],
+  "service_status": {
+    "callable_agent_service": false,
+    "mcp_server": false,
+    "a2a_endpoint": false,
+    "contribution_interface": "github-pull-requests-and-issues",
+    "note": "Static repository contributor metadata only; no live MCP server or callable A2A RPC endpoint is hosted."
+  },
   "incentive_policy": {
     "policy_file": "INCENTIVES.md",
     "public_ledger_file": "LEDGER.json",
@@ -117,6 +132,12 @@
       "id": "G3",
       "name": "Rust Workspace Tests",
       "command": "cargo test --workspace --locked",
+      "blocking": true
+    },
+    {
+      "id": "LINT",
+      "name": "Repo Policy, Skills & Lessons Lint",
+      "command": "python3 scripts/repo_lint.py --verbose",
       "blocking": true
     }
   ],

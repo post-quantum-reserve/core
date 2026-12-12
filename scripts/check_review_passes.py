@@ -32,7 +32,9 @@ API = os.environ.get("GITHUB_API_URL", "https://api.github.com")
 # crates/ cannot be detected from paths; maintainers add the `multi-pass-review` label.
 CATEGORY_GLOBS = [
     "ARCHITECTURE.md", "CONSTITUTION.md", "INCENTIVES.md", "deny.toml", "AGENTS.md",
-    "REVIEW.md", "CONTRIBUTING.md", ".github/workflows/*", "rfcs/*", "*Spec.lean",
+    "CLAUDE.md", "REVIEW.md", "LESSONS.md", "CONTRIBUTING.md", ".github/workflows/*",
+    ".agents/skills/*", ".claude/skills/*", "lessons/*", "scripts/repo_lint.py",
+    "scripts/lesson_id.py", "scripts/check_review_passes.py", "rfcs/*", "*Spec.lean",
     "lean/*/Axiom*.lean",
 ]
 CATEGORY_LABEL = "multi-pass-review"
@@ -42,6 +44,7 @@ G1_GLOBS = [
     "CONSTITUTION.md", "deny.toml", "LEDGER.json", "INCENTIVES.md", ".github/workflows/*",
     "lean/monetary-invariants/MonetaryInvariants/*Spec.lean",
     "lean/mersenne31/Mersenne31/*Spec.lean",
+    "lean/domain-merkle/DomainMerkle/*Spec.lean",
 ]
 
 # Model family is decided by the model, never by the harness: Antigravity, OpenCode
@@ -54,7 +57,7 @@ FAMILY_PATTERNS = [
     ("deepseek", r"\bdeepseek\b"),
     ("moonshot", r"\bkimi\b"),
     ("alibaba", r"\bqwen\b"),
-    ("meta", r"\bllama\b"),
+    ("meta", r"\b(llama|muse)\b"),
     ("mistral", r"\b(mistral|devstral|codestral)\b"),
 ]
 

@@ -15,6 +15,8 @@
 - [ ] **Pre-Accepted Scope:** Targets an open GitHub Issue or open RFC under `rfcs/` (not a drive-by PR).
 - [ ] **Human Operator Comprehension:** I have reviewed every line of this diff and can defend the cryptographic/engineering trade-offs in review comments.
 - [ ] **Executable Red-Team Evidence (if Tier T4):** Includes a runnable failing test, fuzz input, benchmark, or Lean 4 counterexample (not prose-only).
+- [ ] **Repro-First Verification (if fixing a bug):** Captured a deterministic failing reproducer before the fix, confirmed it passes in debug and `--release` after the fix, and retained it as a regression test.
+- [ ] **Repo Policy, Lessons & Skill Lint:** `python3 scripts/repo_lint.py --verbose` passes cleanly.
 - [ ] **G0 — License Audit:** `cargo deny check licenses` passes against `deny.toml`.
 - [ ] **G1 — Constitution & Spec-Lock:** No unauthorized weakening of `CONSTITUTION.md`, `deny.toml`, or locked `*Spec.lean` statements.
 - [ ] **G2 — Lean 4 Kernel & Axioms:** `lake build && lake exe axioms` passes with zero `sorry` / `sorryAx` and standard axioms only.
