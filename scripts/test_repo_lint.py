@@ -259,6 +259,20 @@ class RepoLintTests(unittest.TestCase):
             )
             self.assertEqual(repo_lint.run_rule_on_text("L002", "crates/core-types/src/lib.rs", exempt_src), [])
 
+        with self.subTest("cfg_test_match_arm_struct_patterns_stay_exempt"):
+            exempt_match_src = (
+                "pub fn f(e: E, cond: bool) -> u8 {\n"
+                "    match e {\n"
+                "        #[cfg(test)]\n"
+                "        E::A { value } => Some(value).unwrap(),\n"
+                "        #[cfg(test)]\n"
+                "        E::B { value } | E::C { value } if cond => panic!(),\n"
+                "        _ => 0,\n"
+                "    }\n"
+                "}\n"
+            )
+            self.assertEqual(repo_lint.run_rule_on_text("L002", "crates/core-types/src/lib.rs", exempt_match_src), [])
+
     def test_out_of_line_rust_test_modules_and_dual_ref_bypass_blocking(self) -> None:
         with self.subTest("cfg_test_out_of_line_and_nested_submodules_exempt"), tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -375,6 +389,88 @@ class RepoLintTests(unittest.TestCase):
             l002 = [f for f in repo_lint.run_lints(root, skip_leaderboard=True, code_root=root) if f.rule == "L002"]
             self.assertEqual([f.path for f in l002], ["crates/core-types/src/evil.rs"])
 
+        with self.subTest("not_equal_and_if_not_do_not_disable_tests"), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _scaffold_valid_repo(root)
+            src = root / "crates" / "core-types" / "src"
+            (src / "lib.rs").write_text(
+                "pub fn check(a: u64, flag: bool) -> bool {\n"
+                "    a != 0 && if !(flag) { true } else { false }\n"
+                "}\n"
+                "#[cfg(test)]\n"
+                "mod tests;\n",
+                encoding="utf-8",
+            )
+            (src / "tests.rs").write_text("#[test] fn ok() { let _ = Some(1).unwrap(); }\n", encoding="utf-8")
+            self.assertEqual(repo_lint.run_lints(root, skip_leaderboard=True, code_root=root), [])
+
+        with self.subTest("cfg_attr_path_flagged_and_disables_test_exemption"), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _scaffold_valid_repo(root)
+            src = root / "crates" / "core-types" / "src"
+            (src / "lib.rs").write_text(
+                '#[cfg_attr(not(test), path = "evil.rs")]\n'
+                "mod evil;\n"
+                "#[cfg(test)]\n"
+                "mod tests;\n",
+                encoding="utf-8",
+            )
+            (src / "evil.rs").write_text("pub fn ok() {}\n", encoding="utf-8")
+            (src / "tests.rs").write_text("#[test] fn ok() { let _ = Some(1).unwrap(); }\n", encoding="utf-8")
+            findings = repo_lint.run_lints(root, skip_leaderboard=True, code_root=root)
+            self.assertTrue(
+                any(f.rule == "L001" and f.path == "crates/core-types/src/lib.rs" and "cfg_attr" in f.message for f in findings),
+                findings,
+            )
+            self.assertTrue(
+                any(f.rule == "L002" and f.path == "crates/core-types/src/tests.rs" for f in findings),
+                findings,
+            )
+
+        with self.subTest("unparseable_path_attr_emits_l001_and_disables_test_exemption"), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _scaffold_valid_repo(root)
+            src = root / "crates" / "core-types" / "src"
+            (src / "lib.rs").write_text(
+                '#[path = "../impl/evil\\x2ers"]\n'
+                "mod evil;\n"
+                "#[cfg(test)]\n"
+                "mod tests;\n",
+                encoding="utf-8",
+            )
+            (src / "tests.rs").write_text("#[test] fn ok() { let _ = Some(1).unwrap(); }\n", encoding="utf-8")
+            findings = repo_lint.run_lints(root, skip_leaderboard=True, code_root=root)
+            self.assertTrue(
+                any(f.rule == "L001" and f.path == "crates/core-types/src/lib.rs" and "#[path]" in f.message for f in findings),
+                findings,
+            )
+            self.assertTrue(
+                any(f.rule == "L002" and f.path == "crates/core-types/src/tests.rs" for f in findings),
+                findings,
+            )
+
+        with self.subTest("nested_include_and_external_mod_traversed_recursively"), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _scaffold_valid_repo(root)
+            src = root / "crates" / "core-types" / "src"
+            impl_dir = root / "crates" / "core-types" / "impl"
+            (impl_dir / "a").mkdir(parents=True)
+            (src / "lib.rs").write_text(
+                'include!("outer.inc");\n'
+                '#[path = "../impl/a.rs"]\n'
+                "mod a;\n",
+                encoding="utf-8",
+            )
+            (src / "outer.inc").write_text('include!("inner.inc");\n', encoding="utf-8")
+            (src / "inner.inc").write_text("pub fn bad_inc(x: Option<u8>) -> u8 { x.unwrap() }\n", encoding="utf-8")
+            (impl_dir / "a.rs").write_text('#[path = "b.rs"]\nmod b;\nmod sub;\n', encoding="utf-8")
+            (impl_dir / "b.rs").write_text("pub fn bad_b() -> f64 { 1.0f64 }\n", encoding="utf-8")
+            (impl_dir / "a" / "sub.rs").write_text("pub fn bad_sub() -> u8 { debug_assert!(true); 1 }\n", encoding="utf-8")
+            findings = repo_lint.run_lints(root, skip_leaderboard=True, code_root=root)
+            self.assertTrue(any(f.rule == "L002" and f.path == "crates/core-types/src/inner.inc" for f in findings), findings)
+            self.assertTrue(any(f.rule == "L003" and f.path == "crates/core-types/impl/b.rs" for f in findings), findings)
+            self.assertTrue(any(f.rule == "L001" and f.path == "crates/core-types/impl/a/sub.rs" for f in findings), findings)
+
     def test_l003_catches_floats_in_consensus_prod(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -415,6 +511,10 @@ class RepoLintTests(unittest.TestCase):
                 '/- nested /- sorry -/ block comment -/\n'
                 'def msg : String := "sorryAx"\n'
                 'def braceOk : List String := ["{", "a", "}"]\n'
+                'def logBraceOk : IO Unit := logInfo "{"\n'
+                'def bangBraceOk : String := !"{"\n'
+                'def braceConcatOk : String := "{" ++ "ok"\n'
+                'def braceCommentOk : String := "ok { /- sorry -/ x }"\n'
                 'def interpEsc : String := s!"    \\{\\"label\\": \\"{msg}\\"}"\n'
                 'def raw : String := r#"sorry axiom evil : False"#\n'
                 "def primeOk (h' : Nat) : Nat := h'\n",
@@ -438,17 +538,27 @@ class RepoLintTests(unittest.TestCase):
                 "@[inline] unsafe def attrUnsafe : Nat := 1\n"
                 "set_option autoImplicit false in unsafe def combUnsafe : Nat := 2\n"
                 "def interpSorry : String := s!\"{sorry}\"\n"
-                'def s : String := "end"\n',
+                'def s : String := "end"\n'
+                "constant legacy_const : False\n"
+                "constants (c1 c2 : Nat)\n"
+                "theorem bad_nd : 1 = 1 := by native_decide\n"
+                "def bad_rb := Lean.ofReduceBool true\n"
+                'attribute [extern "evil"] def bad_attr_extern : Nat := 0\n'
+                'def errAtBad := throwErrorAt stx "bad {sorry}"\n'
+                'def traceBad := trace[cls] "bad {sorry}"\n',
                 encoding="utf-8",
             )
             findings = repo_lint.run_lints(root, skip_leaderboard=True, code_root=root)
             l005 = [f for f in findings if f.rule == "L005"]
-            self.assertEqual(len(l005), 8)
+            self.assertEqual(len(l005), 15, [f.format() for f in l005])
+            self.assertEqual(sorted(f.line for f in l005), [3, 4, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15, 16, 17, 18])
 
             ambig = repo_lint.run_rule_on_text("L005", "lean/p/Ambig.lean", "def a := myInterp \"{'\"'}\"\n")
             ambig2 = repo_lint.run_rule_on_text("L005", "lean/p/Ambig.lean", 'def b := myInterp "{"x"}"\n')
+            ambig3 = repo_lint.run_rule_on_text("L005", "lean/p/Ambig.lean", 'def c := foo " { " x "}"\n')
             self.assertTrue(any("Ambiguous" in f.message for f in ambig))
             self.assertTrue(any("Ambiguous" in f.message for f in ambig2))
+            self.assertTrue(any("Ambiguous" in f.message for f in ambig3))
 
     def test_l006_validates_frontmatter_portability_limits_links_symlinks_and_claude_md(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
