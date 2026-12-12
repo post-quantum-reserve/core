@@ -53,7 +53,11 @@ RULE_LESSONS = {
 }
 
 L001_RE = re.compile(r"\bdebug_assert(?:_eq|_ne)?\s*!")
-L002_RE = re.compile(r"\.unwrap\s*\(|\.expect\s*\(|\b(?:panic|todo|unimplemented)\s*!")
+L002_RE = re.compile(
+    r"\.(?:unwrap|expect|unwrap_err|expect_err)\s*\("
+    r"|::\s*(?:unwrap|expect|unwrap_err|expect_err)\b"
+    r"|\b(?:panic|todo|unimplemented)\s*!"
+)
 L003_RE = re.compile(
     r"\b(?:f32|f64)\b"
     r"|(?<![\w.])\d[\d_]*(?:"
@@ -95,6 +99,7 @@ L005_PATTERNS = [
     ("native_decide", re.compile(r"\bnative_decide\b")),
     ("ofReduceBool/ofReduceNat", re.compile(r"\bofReduce(?:Bool|Nat)\b")),
     ("extern attribute", re.compile(r"(?:@|\battribute\s*)\[[^\]]*\bextern\b")),
+    ("metaprogrammed declaration", re.compile(r"\b(?:axiomDecl|addDecl(?:Core|WithoutCancel)?|addAndCompile)\b")),
 ]
 
 MD_LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+)\)")
@@ -414,6 +419,43 @@ def _inside_angle_generics(clean: str, attr_start: int) -> bool:
     return False
 
 
+def _has_top_level_fat_arrow_before_sep(clean: str, start: int) -> bool:
+    """Return True iff a depth-0 `=>` appears from `start` before depth-0 `;`, `,`, or an unmatched closer."""
+    n = len(clean)
+    paren = bracket = brace = 0
+    q = start
+    while q < n:
+        ch = clean[q]
+        if ch == "(":
+            paren += 1
+        elif ch == ")":
+            if paren > 0:
+                paren -= 1
+            else:
+                return False
+        elif ch == "[":
+            bracket += 1
+        elif ch == "]":
+            if bracket > 0:
+                bracket -= 1
+            else:
+                return False
+        elif ch == "{":
+            brace += 1
+        elif ch == "}":
+            if brace > 0:
+                brace -= 1
+            else:
+                return False
+        elif paren == 0 and bracket == 0 and brace == 0:
+            if clean[q : q + 2] == "=>":
+                return True
+            if ch in (";", ","):
+                return False
+        q += 1
+    return False
+
+
 def extract_rust_prod_code(text: str) -> str:
     """Return Rust source with comments, literals, and #[cfg(test)]-gated items blanked (newlines kept)."""
     clean = _strip_rust_comments_and_literals(text)
@@ -464,17 +506,20 @@ def extract_rust_prod_code(text: str) -> str:
                         if brace_depth > 0:
                             brace_depth -= 1
                             if saw_brace and brace_depth == 0:
-                                if not is_item:
+                                if not is_item and not in_expr:
                                     p = j + 1
                                     while p < n and clean[p].isspace():
                                         p += 1
                                     if (
-                                        clean[p : p + 2] == "=>"
-                                        or (p < n and clean[p] == "|")
-                                        or (
-                                            clean[p : p + 2] == "if"
-                                            and (p + 2 >= n or not (clean[p + 2].isalnum() or clean[p + 2] == "_"))
+                                        (
+                                            clean[p : p + 2] == "=>"
+                                            or (p < n and clean[p] == "|")
+                                            or (
+                                                clean[p : p + 2] == "if"
+                                                and (p + 2 >= n or not (clean[p + 2].isalnum() or clean[p + 2] == "_"))
+                                            )
                                         )
+                                        and _has_top_level_fat_arrow_before_sep(clean, p)
                                     ):
                                         saw_brace = False
                                         j += 1
@@ -562,38 +607,48 @@ def _is_lean_interp_quote(text: str, quote_idx: int) -> bool:
     )
 
 
-def _strip_lean_comments(text: str) -> str:
-    """Strip Lean line (`--`) and nested block (`/- ... -/`) comments while preserving newlines."""
-    out: list[str] = []
-    i = 0
-    n = len(text)
-    while i < n:
-        ch = text[i]
-        if ch == "-" and i + 1 < n and text[i + 1] == "-":
-            j = text.find("\n", i)
-            if j == -1:
-                j = n
-            _append_blank_preserving_newlines(out, text[i:j])
-            i = j
-            continue
-        if ch == "/" and i + 1 < n and text[i + 1] == "-":
-            depth = 1
-            j = i + 2
-            while j < n and depth > 0:
-                if text[j] == "/" and j + 1 < n and text[j + 1] == "-":
-                    depth += 1
-                    j += 2
-                elif text[j] == "-" and j + 1 < n and text[j + 1] == "/":
-                    depth -= 1
-                    j += 2
-                else:
-                    j += 1
-            _append_blank_preserving_newlines(out, text[i:j])
-            i = j
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
+def _lex_lean_interp_string(
+    text: str,
+    quote_idx: int,
+    n: int,
+    out: list[str],
+    ambiguous_lines: list[int] | None,
+    alt_interp_spans: list[tuple[str, int]] | None,
+    alt_depth: int,
+) -> tuple[int, bool]:
+    """Lex `text[quote_idx]` as an interpolated Lean string (`{...}` code preserved in `out`).
+
+    Returns `(next_index, closed_cleanly)`. Fails closed (`closed_cleanly=False`) if any `{...}`
+    interpolation or the string literal reaches EOF unclosed.
+    """
+    _append_blank_preserving_newlines(out, text[quote_idx : quote_idx + 1])
+    j = quote_idx + 1
+    while j < n:
+        if text[j] == "\\":
+            end_esc = min(n, j + 2)
+            _append_blank_preserving_newlines(out, text[j:end_esc])
+            j = end_esc
+        elif text[j] == "{":
+            out.append(" ")
+            j, closed_brace = _lex_lean_segment(
+                text,
+                j + 1,
+                n,
+                out,
+                ambiguous_lines,
+                alt_interp_spans,
+                alt_depth,
+                stop_at_rbrace=True,
+            )
+            if not closed_brace:
+                return j, False
+        elif text[j] == '"':
+            out.append(" ")
+            return j + 1, True
+        else:
+            out.append("\n" if text[j] == "\n" else " ")
+            j += 1
+    return j, False
 
 
 def _lex_lean_segment(
@@ -601,12 +656,13 @@ def _lex_lean_segment(
     start: int,
     n: int,
     out: list[str],
-    ambiguous_lines: list[int],
-    braced_spans: list[tuple[str, int]] | None = None,
+    ambiguous_lines: list[int] | None,
+    alt_interp_spans: list[tuple[str, int]] | None = None,
+    alt_depth: int = 0,
     *,
     stop_at_rbrace: bool = False,
-) -> int:
-    """Lex Lean code, stripping comments/char/strings while preserving interpolated `{...}` code and braced spans."""
+) -> tuple[int, bool]:
+    """Lex Lean code, stripping comments/char/strings while preserving interpolated `{...}` code and dual-lex spans."""
     i = start
     brace_depth = 1 if stop_at_rbrace else 0
     while i < n:
@@ -618,7 +674,7 @@ def _lex_lean_segment(
                 brace_depth -= 1
                 if brace_depth == 0:
                     out.append(" ")
-                    return i + 1
+                    return i + 1, True
         if ch == "-" and i + 1 < n and text[i + 1] == "-":
             j = text.find("\n", i)
             if j == -1:
@@ -662,90 +718,99 @@ def _lex_lean_segment(
                 continue
         if ch == '"':
             if _is_lean_interp_quote(text, i):
-                out.append(" ")
-                j = i + 1
-                while j < n:
-                    if text[j] == "\\":
-                        end_esc = min(n, j + 2)
-                        _append_blank_preserving_newlines(out, text[j:end_esc])
-                        j = end_esc
-                    elif text[j] == "{":
-                        out.append(" ")
-                        j = _lex_lean_segment(
-                            text,
-                            j + 1,
-                            n,
-                            out,
-                            ambiguous_lines,
-                            braced_spans,
-                            stop_at_rbrace=True,
-                        )
-                    elif text[j] == '"':
-                        out.append(" ")
-                        j += 1
-                        break
-                    else:
-                        out.append("\n" if text[j] == "\n" else " ")
-                        j += 1
-                i = j
+                i, _ = _lex_lean_interp_string(
+                    text,
+                    i,
+                    n,
+                    out,
+                    ambiguous_lines,
+                    alt_interp_spans,
+                    alt_depth,
+                )
                 continue
 
             j = i + 1
             str_brace_depth = 0
-            span_start = -1
-            string_spans: list[tuple[str, int]] = []
+            saw_open_brace = False
+            saw_ambiguous_in_brace = False
             saw_ambiguous = False
             while j < n:
                 if text[j] == "\\":
                     j = min(n, j + 2)
                 elif text[j] == "{":
-                    if str_brace_depth == 0:
-                        span_start = j + 1
+                    saw_open_brace = True
                     str_brace_depth += 1
                     j += 1
                 elif text[j] == "}":
                     if str_brace_depth > 0:
                         str_brace_depth -= 1
-                        if str_brace_depth == 0 and span_start != -1:
-                            string_spans.append((text[span_start:j], _line_number_at(text, span_start)))
-                            span_start = -1
                     j += 1
-                elif text[j] == "'" and str_brace_depth > 0:
-                    saw_ambiguous = True
+                elif str_brace_depth > 0 and text[j] == "'":
+                    saw_ambiguous_in_brace = True
+                    j += 1
+                elif str_brace_depth > 0 and (
+                    (text[j] == "-" and j + 1 < n and text[j + 1] == "-")
+                    or (text[j] == "/" and j + 1 < n and text[j + 1] == "-")
+                ):
+                    saw_ambiguous_in_brace = True
+                    j += 2
+                elif (
+                    str_brace_depth > 0
+                    and text[j] == "r"
+                    and (j == i + 1 or not (text[j - 1].isalnum() or text[j - 1] in "_'!?"))
+                ):
+                    rk = j + 1
+                    while rk < n and text[rk] == "#":
+                        rk += 1
+                    if rk < n and text[rk] == '"':
+                        saw_ambiguous_in_brace = True
                     j += 1
                 elif text[j] == '"':
-                    k = j + 1
-                    while k < n and text[k] in (" ", "\t"):
-                        k += 1
-                    if (
-                        str_brace_depth > 0
-                        and k < n
-                        and (text[k].isalnum() or text[k] in "_'\"")
-                    ):
-                        saw_ambiguous = True
+                    if str_brace_depth > 0:
+                        if saw_ambiguous_in_brace:
+                            saw_ambiguous = True
+                        else:
+                            k = j + 1
+                            while k < n and text[k] in (" ", "\t"):
+                                k += 1
+                            if k < n and (text[k].isalnum() or text[k] in "_'\""):
+                                saw_ambiguous = True
                     j += 1
                     break
                 else:
                     j += 1
-            if saw_ambiguous:
+            if saw_ambiguous and ambiguous_lines is not None:
                 ambiguous_lines.append(_line_number_at(text, i))
-            if braced_spans is not None and string_spans:
-                braced_spans.extend(string_spans)
+            if saw_open_brace and alt_interp_spans is not None and alt_depth < 4:
+                alt_out: list[str] = []
+                _, closed_ok = _lex_lean_interp_string(
+                    text,
+                    i,
+                    n,
+                    alt_out,
+                    None,
+                    alt_interp_spans,
+                    alt_depth + 1,
+                )
+                if closed_ok:
+                    alt_code = "".join(alt_out)
+                    if alt_code.strip():
+                        alt_interp_spans.append((alt_code, _line_number_at(text, i)))
             _append_blank_preserving_newlines(out, text[i:j])
             i = j
             continue
         out.append(ch)
         i += 1
-    return i
+    return i, not stop_at_rbrace
 
 
 def _strip_lean_comments_and_strings_checked(text: str) -> tuple[str, list[int], list[tuple[str, int]]]:
-    """Strip Lean comments/literals while returning ambiguous quote lines and `{...}` braced spans."""
+    """Strip Lean comments/literals while returning ambiguous quote lines and alternate `{...}` spans."""
     out: list[str] = []
     ambiguous_lines: list[int] = []
-    braced_spans: list[tuple[str, int]] = []
-    _lex_lean_segment(text, 0, len(text), out, ambiguous_lines, braced_spans, stop_at_rbrace=False)
-    return "".join(out), ambiguous_lines, braced_spans
+    alt_interp_spans: list[tuple[str, int]] = []
+    _lex_lean_segment(text, 0, len(text), out, ambiguous_lines, alt_interp_spans, stop_at_rbrace=False)
+    return "".join(out), ambiguous_lines, alt_interp_spans
 
 
 def _strip_lean_comments_and_strings(text: str) -> str:
@@ -1087,6 +1152,18 @@ def parse_skill_frontmatter(text: str) -> tuple[dict[str, object] | None, str | 
     return data, None
 
 
+def _find_prod_debug_assertions_lines(prod: str) -> list[int]:
+    """Return line numbers of cfg/cfg_attr/cfg! constructs referencing debug_assertions in prod code."""
+    lines: list[int] = []
+    for m in re.finditer(r"\b(?:cfg_attr|cfg)\s*(?:!\s*)?\(", prod):
+        open_idx = m.end() - 1
+        end_idx = _scan_delimited_span(prod, open_idx)
+        inner = prod[open_idx + 1 : (end_idx - 1 if end_idx != -1 else len(prod))]
+        if re.search(r"\bdebug_assertions\b", inner):
+            lines.append(_line_number_at(prod, m.start()))
+    return lines
+
+
 def run_rule_on_text(rule_id: str, virtual_path: str, text: str) -> list[LintFinding]:
     """Run a single text-based lint rule against an in-memory file (used by replay tests and walkers)."""
     findings: list[LintFinding] = []
@@ -1100,6 +1177,15 @@ def run_rule_on_text(rule_id: str, virtual_path: str, text: str) -> list[LintFin
                         virtual_path,
                         _line_number_at(prod, m.start()),
                         "debug_assert! is forbidden in consensus production code; use runtime checks returning Result or explicit error.",
+                    )
+                )
+            for ln in _find_prod_debug_assertions_lines(prod):
+                findings.append(
+                    LintFinding(
+                        "L001",
+                        virtual_path,
+                        ln,
+                        "cfg(debug_assertions) / cfg_attr(..., debug_assertions) / cfg!(debug_assertions) is forbidden in consensus production code; debug and release builds must enforce identical consensus rules.",
                     )
                 )
         elif rule_id == "L002":
@@ -1123,7 +1209,7 @@ def run_rule_on_text(rule_id: str, virtual_path: str, text: str) -> list[LintFin
                     )
                 )
     elif rule_id == "L005":
-        stripped, ambiguous_lines, braced_spans = _strip_lean_comments_and_strings_checked(text)
+        stripped, ambiguous_lines, alt_interp_spans = _strip_lean_comments_and_strings_checked(text)
         for amb_line in ambiguous_lines:
             findings.append(
                 LintFinding(
@@ -1133,25 +1219,31 @@ def run_rule_on_text(rule_id: str, virtual_path: str, text: str) -> list[LintFin
                     "Ambiguous interpolated-like string literal containing quotes inside {...}; use explicit s!/m!/f! or escape braces.",
                 )
             )
+        seen_l005: set[tuple[str, int]] = set()
         for label, pat in L005_PATTERNS:
             for m in pat.finditer(stripped):
+                ln = _line_number_at(stripped, m.start())
+                seen_l005.add((label, ln))
                 findings.append(
                     LintFinding(
                         "L005",
                         virtual_path,
-                        _line_number_at(stripped, m.start()),
+                        ln,
                         f"Forbidden Lean construct '{label}' in verified Lean package; prove with standard axioms {{propext, Classical.choice, Quot.sound}}.",
                     )
                 )
-        for span_text, span_line in braced_spans:
-            cleaned_span = _strip_lean_comments(span_text)
+        for alt_code, alt_line in alt_interp_spans:
             for label, pat in L005_PATTERNS:
-                for m in pat.finditer(cleaned_span):
+                for m in pat.finditer(alt_code):
+                    ln = alt_line + _line_number_at(alt_code, m.start()) - 1
+                    if (label, ln) in seen_l005:
+                        continue
+                    seen_l005.add((label, ln))
                     findings.append(
                         LintFinding(
                             "L005",
                             virtual_path,
-                            span_line + _line_number_at(cleaned_span, m.start()) - 1,
+                            ln,
                             f"Forbidden Lean construct '{label}' in verified Lean package; prove with standard axioms {{propext, Classical.choice, Quot.sound}}.",
                         )
                     )
@@ -1319,11 +1411,18 @@ def _has_prod_macro_with_mod_or_include(raw: str) -> bool:
         while k < n and prod[k].isspace():
             k += 1
         if name == "macro_rules":
+            if prod[k : k + 2] == "r#":
+                k += 2
+            name_start = k
             while k < n and (prod[k].isalnum() or prod[k] == "_"):
                 k += 1
+            if k == name_start:
+                return True
             while k < n and prod[k].isspace():
                 k += 1
-        if k >= n or prod[k] not in "([{":
+            if k >= n or prod[k] not in "([{":
+                return True
+        elif k >= n or prod[k] not in "([{":
             continue
         end_idx = _scan_delimited_span(prod, k)
         if end_idx == -1:
@@ -1338,6 +1437,8 @@ def _extract_rust_mod_refs(
     src_file: Path,
     raw: str,
     file_texts: dict[Path, str],
+    *,
+    use_parent_as_default_dir: bool | None = None,
 ) -> tuple[
     list[tuple[Path, bool, bool]],
     list[tuple[Path, Path, str, int]],
@@ -1347,17 +1448,17 @@ def _extract_rust_mod_refs(
     """Extract module edges, extra #[path] targets, default mod targets, and bad path attrs.
 
     Follows Rust Reference `#[path]` rules:
-    - Top-level `#[path]` in a non-`mod.rs` file resolves relative to `src_file.parent`.
-    - Top-level `mod foo;` (without `#[path]`) in a non-`mod.rs` file resolves in `src_file.parent / src_file.stem`.
+    - Top-level `#[path]` in a file resolves relative to `src_file.parent`.
+    - Top-level `mod foo;` in `lib.rs`, `main.rs`, `mod.rs`, or a `#[path]`/`include!`-loaded module
+      (`use_parent_as_default_dir=True`) resolves in `src_file.parent`; otherwise in `src_file.parent / src_file.stem`.
     - Inside an inline `mod bar { ... }`, both resolve relative to `bar`'s directory.
     """
     clean = _strip_rust_comments_and_literals(raw)
     prod = extract_rust_prod_code(raw)
     n = len(clean)
-    if src_file.name in ("lib.rs", "main.rs", "mod.rs"):
-        top_default_dir = src_file.parent
-    else:
-        top_default_dir = src_file.parent / src_file.stem
+    if use_parent_as_default_dir is None:
+        use_parent_as_default_dir = src_file.name in ("lib.rs", "main.rs", "mod.rs")
+    top_default_dir = src_file.parent if use_parent_as_default_dir else (src_file.parent / src_file.stem)
     top_path_dir = src_file.parent
 
     # Each entry: (default_dir_inside, path_attr_dir_inside, is_test_scope)
@@ -1555,7 +1656,22 @@ def _analyze_rust_modules(
         lit_includes, dyn_includes = _extract_prod_includes(raw)
         if lit_includes or dyn_includes or _has_prod_macro_with_mod_or_include(raw):
             disable_test_exemption = True
-        file_edges, file_extra_paths, _, bad_path_attrs = _extract_rust_mod_refs(src_file, raw, file_texts)
+
+    mod_queue: list[tuple[Path, bool]] = [
+        (p, p.name in ("lib.rs", "main.rs", "mod.rs")) for p in file_texts
+    ]
+    seen_ctx: set[tuple[Path, bool]] = set()
+    mq_idx = 0
+    while mq_idx < len(mod_queue):
+        src_file, use_parent_dir = mod_queue[mq_idx]
+        mq_idx += 1
+        if (src_file, use_parent_dir) in seen_ctx:
+            continue
+        seen_ctx.add((src_file, use_parent_dir))
+        raw = file_texts[src_file]
+        file_edges, file_extra_paths, _, bad_path_attrs = _extract_rust_mod_refs(
+            src_file, raw, file_texts, use_parent_as_default_dir=use_parent_dir
+        )
         if bad_path_attrs:
             disable_test_exemption = True
         extra_prod_targets.extend(file_extra_paths)
@@ -1564,6 +1680,8 @@ def _analyze_rust_modules(
             all_adj[src_file].append(dst)
             if not is_test:
                 prod_adj[src_file].append(dst)
+            if via_path and not is_test and dst in file_texts and (dst, True) not in seen_ctx:
+                mod_queue.append((dst, True))
 
     if disable_test_exemption:
         return set(), extra_prod_targets
@@ -1669,65 +1787,82 @@ def check_rust_consensus_rules(files_root: Path) -> list[LintFinding]:
                 file_texts[rs_path] = raw
 
         proven_test_files, _ = _analyze_rust_modules(base, file_texts)
-        pending_queue: list[tuple[Path, str]] = [
-            (rs_path, raw) for rs_path, raw in file_texts.items() if rs_path not in proven_test_files
+        pending_queue: list[tuple[Path, str, bool]] = [
+            (rs_path, raw, rs_path.name in ("lib.rs", "main.rs", "mod.rs"))
+            for rs_path, raw in file_texts.items()
+            if rs_path not in proven_test_files
         ]
 
-        scanned_paths: set[Path] = set()
+        linted_paths: set[Path] = set()
+        traversed_contexts: set[tuple[Path, bool]] = set()
+        seen_target_loads: set[tuple[Path, Path, str]] = set()
         q_idx = 0
         while q_idx < len(pending_queue):
-            cur_path, cur_raw = pending_queue[q_idx]
+            cur_path, cur_raw, use_parent_dir = pending_queue[q_idx]
             q_idx += 1
-            if cur_path in scanned_paths:
+            if (cur_path, use_parent_dir) in traversed_contexts:
                 continue
-            scanned_paths.add(cur_path)
+            traversed_contexts.add((cur_path, use_parent_dir))
             rel = cur_path.relative_to(root_resolved).as_posix()
-            findings.extend(run_rule_on_text("L001", rel, cur_raw))
-            findings.extend(run_rule_on_text("L002", rel, cur_raw))
-            findings.extend(run_rule_on_text("L003", rel, cur_raw))
+            first_visit = cur_path not in linted_paths
+            if first_visit:
+                linted_paths.add(cur_path)
+                findings.extend(run_rule_on_text("L001", rel, cur_raw))
+                findings.extend(run_rule_on_text("L002", rel, cur_raw))
+                findings.extend(run_rule_on_text("L003", rel, cur_raw))
 
-            lit_includes, dyn_lines = _extract_prod_includes(cur_raw)
-            for dyn_ln in dyn_lines:
-                findings.append(
-                    LintFinding(
-                        "L001",
-                        rel,
-                        dyn_ln,
-                        "Dynamic or non-literal include!(...) in consensus production code cannot be verified by L001-L003.",
+                lit_includes, dyn_lines = _extract_prod_includes(cur_raw)
+                for dyn_ln in dyn_lines:
+                    findings.append(
+                        LintFinding(
+                            "L001",
+                            rel,
+                            dyn_ln,
+                            "Dynamic or non-literal include!(...) in consensus production code cannot be verified by L001-L003.",
+                        )
                     )
-                )
-            for inc_rel, inc_ln in lit_includes:
-                inc_path, inc_raw, inc_finding = _load_contained_target(
-                    root_resolved, rel, inc_ln, cur_path.parent, inc_rel
-                )
-                if inc_finding is not None:
-                    findings.append(inc_finding)
-                elif inc_path is not None and inc_raw is not None and inc_path not in scanned_paths:
-                    pending_queue.append((inc_path, inc_raw))
+                for inc_rel, inc_ln in lit_includes:
+                    inc_path, inc_raw, inc_finding = _load_contained_target(
+                        root_resolved, rel, inc_ln, cur_path.parent, inc_rel
+                    )
+                    if inc_finding is not None:
+                        findings.append(inc_finding)
+                    elif inc_path is not None and inc_raw is not None and (inc_path, True) not in traversed_contexts:
+                        pending_queue.append((inc_path, inc_raw, True))
 
             file_edges, file_extra_paths, default_mod_targets, bad_path_attrs = _extract_rust_mod_refs(
-                cur_path, cur_raw, file_texts
+                cur_path, cur_raw, file_texts, use_parent_as_default_dir=use_parent_dir
             )
-            for attr_ln, attr_desc in bad_path_attrs:
-                findings.append(
-                    LintFinding(
-                        "L001",
-                        rel,
-                        attr_ln,
-                        f"Conditional or unparseable #[path] attribute '#[{attr_desc}]' in consensus production code cannot be verified by L001-L003.",
+            if first_visit:
+                for attr_ln, attr_desc in bad_path_attrs:
+                    findings.append(
+                        LintFinding(
+                            "L001",
+                            rel,
+                            attr_ln,
+                            f"Conditional or unparseable #[path] attribute '#[{attr_desc}]' in consensus production code cannot be verified by L001-L003.",
+                        )
                     )
-                )
-            for dst, is_test, _via_path in file_edges:
-                if not is_test and dst in file_texts and dst not in scanned_paths:
-                    pending_queue.append((dst, file_texts[dst]))
+            for dst, is_test, via_path in file_edges:
+                if not is_test and dst in file_texts:
+                    nxt_parent = True if via_path else dst.name in ("lib.rs", "main.rs", "mod.rs")
+                    if (dst, nxt_parent) not in traversed_contexts:
+                        pending_queue.append((dst, file_texts[dst], nxt_parent))
             for _, p_dir, rel_target, mod_ln in file_extra_paths:
+                key = (cur_path, p_dir, rel_target)
+                if key in seen_target_loads:
+                    continue
+                seen_target_loads.add(key)
                 t_path, t_raw, t_finding = _load_contained_target(root_resolved, rel, mod_ln, p_dir, rel_target)
                 if t_finding is not None:
                     findings.append(t_finding)
-                elif t_path is not None and t_raw is not None and t_path not in scanned_paths:
-                    pending_queue.append((t_path, t_raw))
+                elif t_path is not None and t_raw is not None and (t_path, True) not in traversed_contexts:
+                    pending_queue.append((t_path, t_raw, True))
             for _, d_dir, mod_name, mod_ln in default_mod_targets:
                 for cand_rel in (f"{mod_name}.rs", f"{mod_name}/mod.rs"):
+                    key = (cur_path, d_dir, cand_rel)
+                    if key in seen_target_loads:
+                        continue
                     cand_unres = d_dir / cand_rel
                     try:
                         cand_unres.relative_to(root_resolved)
@@ -1741,13 +1876,16 @@ def check_rust_consensus_rules(files_root: Path) -> list[LintFinding]:
                         or cand_unres.is_symlink()
                         or cand_unres.exists()
                     ):
+                        seen_target_loads.add(key)
                         t_path, t_raw, t_finding = _load_contained_target(
                             root_resolved, rel, mod_ln, d_dir, cand_rel
                         )
                         if t_finding is not None:
                             findings.append(t_finding)
-                        elif t_path is not None and t_raw is not None and t_path not in scanned_paths:
-                            pending_queue.append((t_path, t_raw))
+                        elif t_path is not None and t_raw is not None:
+                            nxt_parent = t_path.name in ("lib.rs", "main.rs", "mod.rs")
+                            if (t_path, nxt_parent) not in traversed_contexts:
+                                pending_queue.append((t_path, t_raw, nxt_parent))
     return findings
 
 
