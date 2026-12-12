@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/core-types",
     "crates/pq-bench",
+    "crates/crypto-diff",
     "crates/adversary-sim",
 ]
 

@@ -4,6 +4,8 @@ All technical architecture decisions for our post-quantum Store of Value L1 are 
 
 All proposals MUST comply with [`CONSTITUTION.md`](../CONSTITUTION.md) and [`INCENTIVES.md`](../INCENTIVES.md).
 
+See [`ARCHITECTURE.md`](../ARCHITECTURE.md) for the current non-binding Testnet v0 working baseline, adversary model, and rejected alternatives; every row there remains open to be ratified or replaced by the RFCs below.
+
 ---
 
 ## Active Open RFCs

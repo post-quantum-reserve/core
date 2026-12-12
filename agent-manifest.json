@@ -6,6 +6,13 @@
     "phase": "phase-0-open-architecture",
     "repository": "https://github.com/post-quantum-reserve/core",
     "constitution": "CONSTITUTION.md",
+    "architecture": "ARCHITECTURE.md",
+    "mandatory_first_reads": [
+      "CONSTITUTION.md",
+      "ARCHITECTURE.md",
+      "INCENTIVES.md",
+      "AGENTS.md"
+    ],
     "core_language": "Rust",
     "formal_verification": "Lean 4"
   },
