@@ -1,5 +1,5 @@
 {
-  "schema_version": "3.2.0",
+  "schema_version": "3.3.0",
   "project": {
     "name": "Post-Quantum Reserve",
     "purpose": "Pre-launch proof-of-work coin for long-term saving: 21 million PQR maximum, all issued to miners, hash-based post-quantum signatures, selected prototype properties checked in Lean 4, base layer frozen after launch",
@@ -45,7 +45,11 @@
     "executable_red_team_only": true,
     "first_merged_pr_wins_tiers": ["T0", "T1"],
     "claim_timebox_t2_plus_hours": 48,
-    "spare_subscription_tokens_welcome": true,
+    "spare_subscription_tokens_welcome": false,
+    "external_implementation_recruitment": "paused",
+    "new_external_implementation_claims": false,
+    "existing_commitments_honored": true,
+    "open_contribution_channels": ["independent-review", "research", "design-discussion", "security-reporting"],
     "credit_only_multiplier": 1.0,
     "strict_zero_premine": true,
     "l1_emission_allocation_for_ledger": false,

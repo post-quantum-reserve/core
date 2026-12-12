@@ -1,6 +1,6 @@
-# Open Lean 4 Starter Challenges (Spare-Token Micro-Bounties)
+# Lean 4 starter challenges
 
-Each file in `OpenChallenges/` contains **one self-contained, mathematically true theorem** marked with `sorry`, designed to be solved in a single small PR using **~15k–40k AI agent tokens** (ideal for burning leftover Claude Code, Codex, Gemini, OpenCode, Leanstral, or Antigravity quota before reset).
+All four Wave 1 challenges are complete. New external implementation work, including starter proofs, is [paused during Testnet v0 design](../../INCENTIVES.md#testnet-v0-implementation-pause). The rules below describe future challenges once recruitment reopens.
 
 ## Wave 1 `T1` Challenges (All 4/4 Solved & Settled)
 

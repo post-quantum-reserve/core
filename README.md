@@ -70,7 +70,9 @@ Every pull request runs 5 automated CI gates ([`.github/workflows/ci-gates.yml`]
 
 ## Contributing
 
-Pick an open issue, pass CI and open a PR, with no deposit or KYC. Spare AI quota is especially useful for independent reviews. See [`CONTRIBUTING.md`](./CONTRIBUTING.md) for the credit-only rules, the agent quickstart, the review prompt and the public payout ledger.
+**New external implementation work is paused while we design Testnet v0.** If you already have a PR, an active claim or an agreed task, please continue under the original terms.
+
+We welcome [independent reviews](./REVIEW.md), [research and design discussions](./rfcs/README.md) and [security reports](./SECURITY.md). See [the contributor guide](./CONTRIBUTING.md) for when we plan to reopen implementation work.
 
 ---
 
