@@ -126,7 +126,7 @@ def render_leaderboard(ledger: dict) -> str:
         "# Contributor & AI Disclosure Summary",
         "",
         "> Auto-generated deterministically from [`LEDGER.json`](./LEDGER.json) via `python3 scripts/generate_leaderboard.py` (enforced in CI).",
-        "> **Important:** `credit_points` are an auditable open-source recognition record—not a cryptocurrency. **Rank does not imply any `RFC-004` allocation; `RFC-004` caps and clamps apply only if ratified.**",
+        "> **Important:** L1 emission is **strictly 0% premine (100% pure PoW)**—`credit_points` will **never** be minted from L1 genesis or block emissions. `credit_points` record open-source recognition only (not a cryptocurrency) and confer **no payout eligibility, entitlement, or conversion right**; any future off-protocol reward program would require separate [`RFC-004`](./rfcs/004-contributor-incentives-and-launch.md) approval, funding, published terms, and public auditability against merged work.",
         "",
         "## Summary",
         "",

@@ -1,0 +1,66 @@
+name: "AGENTS 1.7 Review Passes"
+
+# Counts AGENTS.md §1.7 review passes on the PR head and posts the result as the
+# "AGENTS 1.7: Review Passes" commit status. The script always comes from the
+# default branch: PR code is never checked out or executed here. Every trigger
+# (pull_request_target, issue_comment, workflow_run) runs with the base repo's
+# token, so fork PRs get their status updated too.
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled, ready_for_review]
+  workflow_run:
+    workflows: ["AGENTS 1.7 Review Event"]
+    types: [completed]
+  issue_comment:
+    types: [created, edited, deleted]
+
+permissions:
+  contents: read
+  pull-requests: read
+  statuses: write
+
+jobs:
+  # Every trigger is resolved to its PR number first, so all recounts for one PR
+  # share one concurrency group and a stale recount is cancelled, never posted.
+  resolve:
+    name: "AGENTS 1.7: Resolve PR"
+    if: github.event_name != 'issue_comment' || github.event.issue.pull_request
+    runs-on: ubuntu-latest
+    outputs:
+      pr: ${{ steps.pr.outputs.pr }}
+    steps:
+      - id: pr
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          if [ -z "$PR_NUMBER" ]; then
+            PR_NUMBER=$(gh api --paginate "repos/$REPO/pulls?state=open&per_page=100" \
+              --jq ".[] | select(.head.sha == \"$HEAD_SHA\") | .number" | head -n 1)
+          fi
+          echo "pr=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+
+  count-passes:
+    name: "AGENTS 1.7: Count Review Passes"
+    needs: resolve
+    if: needs.resolve.outputs.pr != ''
+    runs-on: ubuntu-latest
+    concurrency:
+      group: review-passes-${{ needs.resolve.outputs.pr }}
+      cancel-in-progress: true
+    steps:
+      - name: Checkout default branch (never the PR head)
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Count passes and post commit status
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ needs.resolve.outputs.pr }}
+        run: python3 scripts/check_review_passes.py --repo "$REPO" --pr "$PR_NUMBER" --post-status
