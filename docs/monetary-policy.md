@@ -46,7 +46,7 @@ The ten-year founding period is a design choice under test ([#126](https://githu
 
 - **Is there a tail emission?** No. Issuance keeps shrinking toward zero, and total supply always stays below 21 million.
 - **Why not copy Bitcoin's halvings?** A sudden 50% (or 75%) drop in miner income is a predictable shock. A smooth curve avoids it, and it keeps more coins for later generations.
-- **Does anyone control the schedule?** No. It is a fixed function of block height, checked by every node and proved in Lean 4.
+- **Does anyone control the schedule?** No. It is a fixed function of block height, checked by every node. Its Lean 4 spec and proofs are pending: `lean/monetary-invariants` currently proves the legacy halving prototype, and the re-lock to this schedule must land before any node enforces it ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §4.2).
 
 ---
 
