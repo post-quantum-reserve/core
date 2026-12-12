@@ -54,9 +54,9 @@ RULE_LESSONS = {
 
 L001_RE = re.compile(r"\bdebug_assert(?:_eq|_ne)?\s*!")
 L002_RE = re.compile(
-    r"\.(?:unwrap|expect|unwrap_err|expect_err)\s*\("
+    r"\.\s*(?:unwrap|expect|unwrap_err|expect_err)\s*\("
     r"|::\s*(?:unwrap|expect|unwrap_err|expect_err)\b"
-    r"|\b(?:panic|todo|unimplemented)\s*!"
+    r"|\b(?:panic|todo|unimplemented|unreachable)\s*!"
 )
 L003_RE = re.compile(
     r"\b(?:f32|f64)\b"
@@ -67,6 +67,19 @@ L003_RE = re.compile(
     r"|_?f(?:32|64)\b"
     r")"
 )
+
+RUST_KEYWORDS = frozenset(
+    {
+        "as", "async", "await", "break", "const", "continue", "crate", "dyn",
+        "else", "enum", "extern", "false", "fn", "for", "gen", "if", "impl",
+        "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref",
+        "return", "self", "Self", "static", "struct", "super", "trait", "true",
+        "type", "unsafe", "use", "where", "while",
+        "abstract", "become", "box", "do", "final", "macro", "override",
+        "priv", "try", "typeof", "unsized", "virtual", "yield",
+    }
+)
+RUST_RAW_IDENT_RE = re.compile(r"(?<![A-Za-z0-9_])r#([A-Za-z_][A-Za-z0-9_]*)")
 
 RUST_NON_MACRO_KEYWORDS = frozenset(
     {
@@ -99,7 +112,13 @@ L005_PATTERNS = [
     ("native_decide", re.compile(r"\bnative_decide\b")),
     ("ofReduceBool/ofReduceNat", re.compile(r"\bofReduce(?:Bool|Nat)\b")),
     ("extern attribute", re.compile(r"(?:@|\battribute\s*)\[[^\]]*\bextern\b")),
-    ("metaprogrammed declaration", re.compile(r"\b(?:axiomDecl|addDecl(?:Core|WithoutCancel)?|addAndCompile)\b")),
+    (
+        "metaprogrammed declaration",
+        re.compile(
+            r"\b(?:axiomDecl|addDecl(?:Core|WithoutCancel)?|addAndCompile"
+            r"|run_cmd|run_elab|run_meta|elabCommand|runParserCategory)\b"
+        ),
+    ),
 ]
 
 MD_LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+)\)")
@@ -225,7 +244,15 @@ def _strip_rust_comments_and_literals(text: str) -> str:
 
         out.append(ch)
         i += 1
-    return "".join(out)
+    return _normalize_rust_non_keyword_raw_idents("".join(out))
+
+
+def _normalize_rust_non_keyword_raw_idents(clean: str) -> str:
+    """Replace non-keyword `r#<ident>` with `  <ident>` (preserving offsets and line numbers)."""
+    return RUST_RAW_IDENT_RE.sub(
+        lambda m: m.group(0) if m.group(1) in RUST_KEYWORDS else ("  " + m.group(1)),
+        clean,
+    )
 
 
 def _match_rust_char_literal(text: str, quote_idx: int) -> int:
@@ -661,11 +688,17 @@ def _lex_lean_segment(
     alt_depth: int = 0,
     *,
     stop_at_rbrace: bool = False,
+    visited_top_positions: set[int] | None = None,
+    pending_rem_starts: list[int] | None = None,
 ) -> tuple[int, bool]:
     """Lex Lean code, stripping comments/char/strings while preserving interpolated `{...}` code and dual-lex spans."""
     i = start
     brace_depth = 1 if stop_at_rbrace else 0
     while i < n:
+        if not stop_at_rbrace and visited_top_positions is not None:
+            if i in visited_top_positions:
+                break
+            visited_top_positions.add(i)
         ch = text[i]
         if stop_at_rbrace:
             if ch == "{":
@@ -783,7 +816,7 @@ def _lex_lean_segment(
                 ambiguous_lines.append(_line_number_at(text, i))
             if saw_open_brace and alt_interp_spans is not None and alt_depth < 4:
                 alt_out: list[str] = []
-                _, closed_ok = _lex_lean_interp_string(
+                alt_end, closed_ok = _lex_lean_interp_string(
                     text,
                     i,
                     n,
@@ -796,6 +829,8 @@ def _lex_lean_segment(
                     alt_code = "".join(alt_out)
                     if alt_code.strip():
                         alt_interp_spans.append((alt_code, _line_number_at(text, i)))
+                    if not stop_at_rbrace and pending_rem_starts is not None and alt_end != j and alt_end < n:
+                        pending_rem_starts.append(alt_end)
             _append_blank_preserving_newlines(out, text[i:j])
             i = j
             continue
@@ -806,10 +841,45 @@ def _lex_lean_segment(
 
 def _strip_lean_comments_and_strings_checked(text: str) -> tuple[str, list[int], list[tuple[str, int]]]:
     """Strip Lean comments/literals while returning ambiguous quote lines and alternate `{...}` spans."""
+    n = len(text)
     out: list[str] = []
     ambiguous_lines: list[int] = []
     alt_interp_spans: list[tuple[str, int]] = []
-    _lex_lean_segment(text, 0, len(text), out, ambiguous_lines, alt_interp_spans, stop_at_rbrace=False)
+    visited_top_positions: set[int] = set()
+    pending_rem_starts: list[int] = []
+    _lex_lean_segment(
+        text,
+        0,
+        n,
+        out,
+        ambiguous_lines,
+        alt_interp_spans,
+        stop_at_rbrace=False,
+        visited_top_positions=visited_top_positions,
+        pending_rem_starts=pending_rem_starts,
+    )
+    r_idx = 0
+    while r_idx < len(pending_rem_starts):
+        rem_start = pending_rem_starts[r_idx]
+        r_idx += 1
+        if rem_start >= n or rem_start in visited_top_positions:
+            continue
+        rem_out: list[str] = []
+        _lex_lean_segment(
+            text,
+            rem_start,
+            n,
+            rem_out,
+            None,
+            alt_interp_spans,
+            alt_depth=0,
+            stop_at_rbrace=False,
+            visited_top_positions=visited_top_positions,
+            pending_rem_starts=pending_rem_starts,
+        )
+        rem_code = "".join(rem_out)
+        if rem_code.strip():
+            alt_interp_spans.append((rem_code, _line_number_at(text, rem_start)))
     return "".join(out), ambiguous_lines, alt_interp_spans
 
 
@@ -1490,8 +1560,8 @@ def _extract_rust_mod_refs(
             in_prod = (not scope_is_test()) and len(prod) == n and prod[i : i + 2] == "#["
             if re.search(r"\bpath\b", attr_clean):
                 if re.match(r"^\s*path(?:\s|=|\(|$)", attr_clean):
-                    m_eq = re.match(r"^\s*path\s*=\s*(.+)$", attr_raw, re.DOTALL)
-                    parsed = _extract_single_rust_string_literal(m_eq.group(1)) if m_eq else None
+                    m_eq = re.match(r"^\s*path\s*=", attr_clean)
+                    parsed = _extract_single_rust_string_literal(attr_raw[m_eq.end() :]) if m_eq else None
                     if parsed is None or not parsed.strip():
                         if in_prod:
                             bad_path_attrs.append((_line_number_at(raw, i), attr_clean.strip()))
@@ -1683,7 +1753,7 @@ def _analyze_rust_modules(
             if via_path and not is_test and dst in file_texts and (dst, True) not in seen_ctx:
                 mod_queue.append((dst, True))
 
-    if disable_test_exemption:
+    if disable_test_exemption or extra_prod_targets:
         return set(), extra_prod_targets
 
     # Never grant test-only exemption via a `#[path]` edge.
