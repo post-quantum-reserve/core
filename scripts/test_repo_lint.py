@@ -33,6 +33,93 @@ def _scaffold_valid_repo(root: Path) -> None:
     (root / "AGENTS.md").write_text("# AGENTS.md\n", encoding="utf-8")
     (root / "CLAUDE.md").write_text("@AGENTS.md\n", encoding="utf-8")
     (root / "LESSONS.md").write_text("# LESSONS.md\n\nSee [`AGENTS.md`](./AGENTS.md).\n", encoding="utf-8")
+    (root / "CONSTITUTION.md").write_text("# CONSTITUTION.md\n", encoding="utf-8")
+    (root / "ARCHITECTURE.md").write_text("# ARCHITECTURE.md\n", encoding="utf-8")
+    (root / "INCENTIVES.md").write_text("# INCENTIVES.md\n", encoding="utf-8")
+    (root / "LEDGER.json").write_text('{"entries": []}\n', encoding="utf-8")
+    (root / "deny.toml").write_text('[licenses]\nversion = 2\nallow = ["MIT", "Apache-2.0"]\n', encoding="utf-8")
+    rfcs_dir = root / "rfcs"
+    rfcs_dir.mkdir(parents=True, exist_ok=True)
+    (rfcs_dir / "001-consensus-and-propagation.md").write_text("# RFC-001\n", encoding="utf-8")
+
+    (root / "llms.txt").write_text(
+        "# Post-Quantum Reserve (PQR)\n\n"
+        "- Credit-only mode active.\n"
+        "- [Agent Manifest](./agent-manifest.json) & [Contributor Metadata Card](./.well-known/agent-card.json)\n",
+        encoding="utf-8",
+    )
+    (root / "agent-manifest.json").write_text(
+        json.dumps(
+            {
+                "schema_version": "3.2.0",
+                "project": {
+                    "name": "Post-Quantum Reserve",
+                    "repository": "https://github.com/post-quantum-reserve/core",
+                    "constitution": "CONSTITUTION.md",
+                    "architecture": "ARCHITECTURE.md",
+                    "lessons": "LESSONS.md",
+                    "skills_dir": ".agents/skills",
+                    "mandatory_first_reads": ["CONSTITUTION.md", "ARCHITECTURE.md", "INCENTIVES.md", "AGENTS.md"],
+                },
+                "service_status": {
+                    "callable_agent_service": False,
+                    "mcp_server": False,
+                    "a2a_endpoint": False,
+                    "contribution_interface": "github-pull-requests-and-issues",
+                },
+                "incentive_policy": {
+                    "policy_file": "INCENTIVES.md",
+                    "public_ledger_file": "LEDGER.json",
+                    "reward_mode": "credit-only",
+                    "usdc_bounties_active": False,
+                },
+                "license_policy": {
+                    "config_file": "deny.toml",
+                    "allowed_spdx": ["MIT", "Apache-2.0"],
+                },
+                "open_rfcs": ["rfcs/001-consensus-and-propagation.md"],
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    wk_dir = root / ".well-known"
+    wk_dir.mkdir(parents=True, exist_ok=True)
+    (wk_dir / "agent-card.json").write_text(
+        json.dumps(
+            {
+                "name": "Post-Quantum Reserve",
+                "kind": "static-repository-metadata",
+                "callableService": False,
+                "description": "Static contributor metadata (credit-only mode, no callable A2A or MCP service).",
+                "url": "https://github.com/post-quantum-reserve/core",
+                "documentationUrl": "https://github.com/post-quantum-reserve/core/blob/main/CONSTITUTION.md",
+                "capabilities": {
+                    "callableEndpoint": False,
+                    "a2a": False,
+                    "mcp": False,
+                    "streaming": False,
+                    "pushNotifications": False,
+                    "stateTransitionHistory": False,
+                },
+                "contributionInterface": "github-pull-requests-and-issues",
+                "authentication": {
+                    "schemes": [],
+                    "instructions": "Credit-only static repository metadata only.",
+                },
+                "endpoints": {
+                    "constitution": "https://raw.githubusercontent.com/post-quantum-reserve/core/main/CONSTITUTION.md",
+                    "manifest": "https://raw.githubusercontent.com/post-quantum-reserve/core/main/agent-manifest.json",
+                    "llmsTxt": "https://raw.githubusercontent.com/post-quantum-reserve/core/main/llms.txt",
+                    "skills": "https://github.com/post-quantum-reserve/core/tree/main/.agents/skills",
+                },
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
 
     skill_dir = root / ".agents" / "skills" / "demo-skill"
     skill_dir.mkdir(parents=True)
@@ -1548,6 +1635,10 @@ class RepoLintTests(unittest.TestCase):
                     ("skill_md_symlink", lambda r: ((r / ".agents/skills/demo-skill/SKILL.md").unlink(), os.symlink(outside_secret, r / ".agents/skills/demo-skill/SKILL.md"))),
                     ("lessons_md_symlink", lambda r: ((r / "LESSONS.md").unlink(), os.symlink(outside_secret, r / "LESSONS.md"))),
                     ("lesson_entry_symlink", lambda r: os.symlink(outside_secret, r / "lessons/entries/L-261211-evil.json")),
+                    ("well_known_dir_symlink", lambda r: (shutil.rmtree(r / ".well-known"), os.symlink(outside_sub, r / ".well-known"))),
+                    ("agent_manifest_symlink", lambda r: ((r / "agent-manifest.json").unlink(), os.symlink(outside_secret, r / "agent-manifest.json"))),
+                    ("agent_card_symlink", lambda r: ((r / ".well-known/agent-card.json").unlink(), os.symlink(outside_secret, r / ".well-known/agent-card.json"))),
+                    ("llms_txt_symlink", lambda r: ((r / "llms.txt").unlink(), os.symlink(outside_secret, r / "llms.txt"))),
                 ]
                 for label, mutate in cases:
                     with self.subTest(case=label), tempfile.TemporaryDirectory() as cand_tmp:
@@ -1560,6 +1651,126 @@ class RepoLintTests(unittest.TestCase):
                         self.assertTrue(findings, f"Expected containment finding for '{label}', got none")
             finally:
                 outside_secret.chmod(0o600)
+
+    def test_discovery_manifests_enforce_honest_static_metadata_and_cross_file_parity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _scaffold_valid_repo(root)
+            self.assertEqual(repo_lint.check_discovery_manifests(root), [])
+
+        for label, mutate_manifest in (
+            ("supported_protocols_mcp_a2a", lambda m: m.__setitem__("supported_protocols", ["MCP", "A2A"])),
+            ("service_status_mcp_server_true", lambda m: m["service_status"].__setitem__("mcp_server", True)),
+            ("service_status_a2a_endpoint_true", lambda m: m["service_status"].__setitem__("a2a_endpoint", True)),
+            ("empty_contribution_interface", lambda m: m["service_status"].__setitem__("contribution_interface", "  ")),
+        ):
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _scaffold_valid_repo(root)
+                manifest_path = root / "agent-manifest.json"
+                data = json.loads(manifest_path.read_text(encoding="utf-8"))
+                mutate_manifest(data)
+                manifest_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+                findings = repo_lint.check_discovery_manifests(root)
+                self.assertTrue(
+                    any(f.rule == "DISCOVERY" and f.path == "agent-manifest.json" for f in findings),
+                    f"{label}: {findings}",
+                )
+
+        for label, mutate_card in (
+            ("callableService_true", lambda c: c.__setitem__("callableService", True)),
+            ("callableEndpoint_true", lambda c: c["capabilities"].__setitem__("callableEndpoint", True)),
+            ("capabilities_a2a_true", lambda c: c["capabilities"].__setitem__("a2a", True)),
+            ("capabilities_mcp_true", lambda c: c["capabilities"].__setitem__("mcp", True)),
+            ("stateTransitionHistory_true", lambda c: c["capabilities"].__setitem__("stateTransitionHistory", True)),
+            ("non_empty_auth_schemes", lambda c: c["authentication"].__setitem__("schemes", ["OAuth2"])),
+            ("a2a_discovery_card_prose", lambda c: c.__setitem__("description", "A2A discovery card (credit-only)")),
+        ):
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _scaffold_valid_repo(root)
+                card_path = root / ".well-known" / "agent-card.json"
+                card = json.loads(card_path.read_text(encoding="utf-8"))
+                mutate_card(card)
+                card_path.write_text(json.dumps(card, indent=2) + "\n", encoding="utf-8")
+                findings = repo_lint.check_discovery_manifests(root)
+                self.assertTrue(
+                    any(f.rule == "DISCOVERY" and f.path == ".well-known/agent-card.json" for f in findings),
+                    f"{label}: {findings}",
+                )
+
+        with self.subTest("rejects_llms_a2a_agent_card_label_and_broken_link"), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _scaffold_valid_repo(root)
+            (root / "llms.txt").write_text(
+                "# Index\n"
+                "- Credit-only mode.\n"
+                "- [Agent Manifest](./agent-manifest.json) & [A2A Agent Card](./.well-known/agent-card.json)\n"
+                "- [Missing](./NO_SUCH_DOC.md)\n",
+                encoding="utf-8",
+            )
+            findings = repo_lint.check_discovery_manifests(root)
+            msgs = "\n".join(f.format() for f in findings)
+            self.assertIn("A2A Agent Card", msgs)
+            self.assertIn("NO_SUCH_DOC.md", msgs)
+
+        with self.subTest("rejects_missing_manifest_path_and_card_endpoint_targets"), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _scaffold_valid_repo(root)
+            manifest_path = root / "agent-manifest.json"
+            data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            data["project"]["threat_model"] = "docs/missing-threat-model.md"
+            manifest_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+            card_path = root / ".well-known" / "agent-card.json"
+            card = json.loads(card_path.read_text(encoding="utf-8"))
+            card["endpoints"]["missingBlob"] = "https://github.com/post-quantum-reserve/core/blob/main/NOPE.md"
+            card["endpoints"]["missingTree"] = "https://github.com/post-quantum-reserve/core/tree/main/.agents/nope"
+            card_path.write_text(json.dumps(card, indent=2) + "\n", encoding="utf-8")
+
+            findings = repo_lint.check_discovery_manifests(root)
+            msgs = "\n".join(f.format() for f in findings)
+            self.assertIn("docs/missing-threat-model.md", msgs)
+            self.assertIn("NOPE.md", msgs)
+            self.assertIn(".agents/nope", msgs)
+
+        with self.subTest("rejects_spoofed_origins_and_allows_fragment_deep_links"), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _scaffold_valid_repo(root)
+            card_path = root / ".well-known" / "agent-card.json"
+            card = json.loads(card_path.read_text(encoding="utf-8"))
+            card["documentationUrl"] = (
+                "https://github.com/post-quantum-reserve/core/blob/main/CONSTITUTION.md#1-invariants"
+            )
+            self.assertEqual(
+                (card_path.write_text(json.dumps(card, indent=2) + "\n", encoding="utf-8") and False)
+                or repo_lint.check_discovery_manifests(root),
+                [],
+            )
+
+            card["endpoints"]["manifest"] = (
+                "https://raw.githubusercontent.com/someone-else/core/main/agent-manifest.json"
+            )
+            card["endpoints"]["other"] = "https://example.com/other"
+            card_path.write_text(json.dumps(card, indent=2) + "\n", encoding="utf-8")
+            findings = repo_lint.check_discovery_manifests(root)
+            msgs = "\n".join(f.format() for f in findings)
+            self.assertIn("endpoints.manifest", msgs)
+            self.assertIn("endpoints.other", msgs)
+
+        with self.subTest("rejects_spdx_allowlist_and_repo_url_mismatch"), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _scaffold_valid_repo(root)
+            (root / "deny.toml").write_text('[licenses]\nversion = 2\nallow = ["MIT"]\n', encoding="utf-8")
+            card_path = root / ".well-known" / "agent-card.json"
+            card = json.loads(card_path.read_text(encoding="utf-8"))
+            card["url"] = "https://github.com/example/other"
+            card_path.write_text(json.dumps(card, indent=2) + "\n", encoding="utf-8")
+
+            findings = repo_lint.check_discovery_manifests(root)
+            msgs = "\n".join(f.format() for f in findings)
+            self.assertIn("licenses.allow", msgs)
+            self.assertIn("project.repository", msgs)
 
     def test_lesson_id_generator_format(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

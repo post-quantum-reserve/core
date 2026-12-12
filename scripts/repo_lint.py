@@ -1137,6 +1137,33 @@ def _is_contained_regular_file(files_root: Path, rel_path_str: str) -> tuple[boo
     return True, resolved
 
 
+def _is_contained_dir(files_root: Path, rel_path_str: str) -> bool:
+    """Return True iff rel_path_str is a contained, non-symlinked directory under resolved files_root."""
+    if not rel_path_str:
+        return False
+    rel_obj = Path(rel_path_str)
+    if rel_obj.is_absolute() or ".." in rel_obj.parts:
+        return False
+    candidate = files_root / rel_obj
+    if _has_symlink_component(files_root, candidate) is not None:
+        return False
+    if not os.path.lexists(candidate):
+        return False
+    try:
+        st = os.lstat(candidate)
+    except OSError:
+        return False
+    if not stat.S_ISDIR(st.st_mode):
+        return False
+    return candidate.resolve().is_relative_to(files_root)
+
+
+DISCOVERY_REPO_ORIGIN_PREFIX = "https://github.com/post-quantum-reserve/core/"
+DISCOVERY_RAW_MAIN_PREFIX = "https://raw.githubusercontent.com/post-quantum-reserve/core/main/"
+DISCOVERY_BLOB_MAIN_PREFIX = "https://github.com/post-quantum-reserve/core/blob/main/"
+DISCOVERY_TREE_MAIN_PREFIX = "https://github.com/post-quantum-reserve/core/tree/main/"
+
+
 def has_g2_axioms_exe(lake_text: str) -> bool:
     """Match Gate G2's exact line-oriented grep -qE check in .github/workflows/ci-gates.yml."""
     return any(G2_AXIOMS_EXE_LINE_RE.search(line) is not None for line in lake_text.split("\n"))
@@ -2981,6 +3008,501 @@ def coverage_summary(entries: dict[str, dict]) -> str:
     return f"lessons: {active} active ({parts}), {retired} retired; {len(RULE_LESSONS)} lint rules"
 
 
+def _extract_markdown_link_targets(text: str) -> list[str]:
+    targets: list[str] = []
+    stripped = _strip_markdown_code(text)
+    for m in MD_LINK_RE.finditer(stripped):
+        raw_target = m.group(1).strip()
+        if not raw_target:
+            continue
+        if raw_target.startswith("<") and raw_target.endswith(">"):
+            raw_target = raw_target[1:-1].strip()
+        target_part = raw_target.split()[0]
+        if target_part.startswith(("http://", "https://", "mailto:", "#")):
+            continue
+        path_only = target_part.split("#", 1)[0].split("?", 1)[0]
+        if path_only.startswith("./"):
+            path_only = path_only[2:]
+        if path_only:
+            targets.append(path_only)
+    return targets
+
+
+def check_discovery_manifests(files_root: Path) -> list[LintFinding]:
+    """Validate honest static-metadata capability claims and cross-manifest parity."""
+    root_resolved = files_root.resolve()
+    findings: list[LintFinding] = []
+
+    manifest_path = root_resolved / "agent-manifest.json"
+    manifest_text, manifest_finding = _read_contained_regular_text(root_resolved, manifest_path, "DISCOVERY")
+    if manifest_finding is not None:
+        findings.append(manifest_finding)
+    elif manifest_text is None:
+        findings.append(LintFinding("DISCOVERY", "agent-manifest.json", 0, "Missing required agent-manifest.json."))
+
+    well_known_dir = root_resolved / ".well-known"
+    ok_wk, wk_findings = _validate_contained_dir(root_resolved, well_known_dir, "DISCOVERY")
+    findings.extend(wk_findings)
+    card_text: str | None = None
+    if not wk_findings and not ok_wk:
+        findings.append(LintFinding("DISCOVERY", ".well-known", 0, "Missing required .well-known/ directory."))
+    elif ok_wk:
+        card_path = well_known_dir / "agent-card.json"
+        card_text, card_finding = _read_contained_regular_text(root_resolved, card_path, "DISCOVERY")
+        if card_finding is not None:
+            findings.append(card_finding)
+        elif card_text is None:
+            findings.append(
+                LintFinding("DISCOVERY", ".well-known/agent-card.json", 0, "Missing required .well-known/agent-card.json.")
+            )
+
+    llms_path = root_resolved / "llms.txt"
+    llms_text, llms_finding = _read_contained_regular_text(root_resolved, llms_path, "DISCOVERY")
+    if llms_finding is not None:
+        findings.append(llms_finding)
+    elif llms_text is None:
+        findings.append(LintFinding("DISCOVERY", "llms.txt", 0, "Missing required llms.txt."))
+
+    manifest_data: dict | None = None
+    if manifest_text is not None:
+        try:
+            parsed = json.loads(manifest_text)
+        except json.JSONDecodeError as exc:
+            findings.append(LintFinding("DISCOVERY", "agent-manifest.json", 0, f"Invalid JSON: {exc}"))
+        else:
+            if not isinstance(parsed, dict):
+                findings.append(LintFinding("DISCOVERY", "agent-manifest.json", 0, "Top-level JSON value must be an object."))
+            else:
+                manifest_data = parsed
+
+    card_data: dict | None = None
+    if card_text is not None:
+        try:
+            parsed = json.loads(card_text)
+        except json.JSONDecodeError as exc:
+            findings.append(LintFinding("DISCOVERY", ".well-known/agent-card.json", 0, f"Invalid JSON: {exc}"))
+        else:
+            if not isinstance(parsed, dict):
+                findings.append(
+                    LintFinding("DISCOVERY", ".well-known/agent-card.json", 0, "Top-level JSON value must be an object.")
+                )
+            else:
+                card_data = parsed
+
+    project: dict | None = None
+    incentive_policy: dict | None = None
+    license_policy: dict | None = None
+
+    if manifest_data is not None:
+        service_status = manifest_data.get("service_status")
+        if not isinstance(service_status, dict):
+            findings.append(
+                LintFinding(
+                    "DISCOVERY",
+                    "agent-manifest.json",
+                    0,
+                    "Missing required 'service_status' object declaring callable_agent_service=false for static repo metadata.",
+                )
+            )
+            callable_service = False
+        else:
+            callable_service = service_status.get("callable_agent_service")
+            if callable_service is not False:
+                findings.append(
+                    LintFinding(
+                        "DISCOVERY",
+                        "agent-manifest.json",
+                        0,
+                        "service_status.callable_agent_service must be boolean false for static contributor metadata.",
+                    )
+                )
+            for flag_key in ("mcp_server", "a2a_endpoint"):
+                if service_status.get(flag_key) is not False:
+                    findings.append(
+                        LintFinding(
+                            "DISCOVERY",
+                            "agent-manifest.json",
+                            0,
+                            f"service_status.{flag_key} must be boolean false.",
+                        )
+                    )
+            iface = service_status.get("contribution_interface")
+            if not isinstance(iface, str) or not iface.strip():
+                findings.append(
+                    LintFinding(
+                        "DISCOVERY",
+                        "agent-manifest.json",
+                        0,
+                        "service_status.contribution_interface must be a non-empty string.",
+                    )
+                )
+
+        if "supported_protocols" in manifest_data and manifest_data["supported_protocols"] is not None:
+            sp = manifest_data["supported_protocols"]
+            if callable_service is False:
+                if not isinstance(sp, list) or len(sp) > 0:
+                    findings.append(
+                        LintFinding(
+                            "DISCOVERY",
+                            "agent-manifest.json",
+                            0,
+                            f"Must not claim supported_protocols={sp!r} (such as MCP/A2A) while service_status.callable_agent_service is false.",
+                        )
+                    )
+
+        proj_val = manifest_data.get("project")
+        if not isinstance(proj_val, dict):
+            findings.append(LintFinding("DISCOVERY", "agent-manifest.json", 0, "Missing required 'project' object."))
+        else:
+            project = proj_val
+            for key in ("constitution", "architecture"):
+                val = project.get(key)
+                if not isinstance(val, str) or not val.strip() or not _is_contained_regular_file(root_resolved, val)[0]:
+                    findings.append(
+                        LintFinding(
+                            "DISCOVERY",
+                            "agent-manifest.json",
+                            0,
+                            f"project.{key} ({val!r}) must name an existing regular file inside the repo.",
+                        )
+                    )
+            for key in ("lessons", "threat_model", "wave2_spec"):
+                if key in project and project[key] is not None:
+                    val = project[key]
+                    if not isinstance(val, str) or not val.strip() or not _is_contained_regular_file(root_resolved, val)[0]:
+                        findings.append(
+                            LintFinding(
+                                "DISCOVERY",
+                                "agent-manifest.json",
+                                0,
+                                f"project.{key} ({val!r}) must name an existing regular file inside the repo.",
+                            )
+                        )
+            if "skills_dir" in project and project["skills_dir"] is not None:
+                val = project["skills_dir"]
+                if not isinstance(val, str) or not val.strip() or not _is_contained_dir(root_resolved, val):
+                    findings.append(
+                        LintFinding(
+                            "DISCOVERY",
+                            "agent-manifest.json",
+                            0,
+                            f"project.skills_dir ({val!r}) must name an existing directory inside the repo.",
+                        )
+                    )
+            first_reads = project.get("mandatory_first_reads")
+            if not isinstance(first_reads, list) or not first_reads:
+                findings.append(
+                    LintFinding("DISCOVERY", "agent-manifest.json", 0, "project.mandatory_first_reads must be a non-empty list.")
+                )
+            else:
+                for item in first_reads:
+                    if not isinstance(item, str) or not item.strip() or not _is_contained_regular_file(root_resolved, item)[0]:
+                        findings.append(
+                            LintFinding(
+                                "DISCOVERY",
+                                "agent-manifest.json",
+                                0,
+                                f"project.mandatory_first_reads entry {item!r} must name an existing regular file inside the repo.",
+                            )
+                        )
+
+        inc_val = manifest_data.get("incentive_policy")
+        if not isinstance(inc_val, dict):
+            findings.append(LintFinding("DISCOVERY", "agent-manifest.json", 0, "Missing required 'incentive_policy' object."))
+        else:
+            incentive_policy = inc_val
+            for key in ("policy_file", "public_ledger_file"):
+                val = incentive_policy.get(key)
+                if not isinstance(val, str) or not val.strip() or not _is_contained_regular_file(root_resolved, val)[0]:
+                    findings.append(
+                        LintFinding(
+                            "DISCOVERY",
+                            "agent-manifest.json",
+                            0,
+                            f"incentive_policy.{key} ({val!r}) must name an existing regular file inside the repo.",
+                        )
+                    )
+
+        lic_val = manifest_data.get("license_policy")
+        if not isinstance(lic_val, dict):
+            findings.append(LintFinding("DISCOVERY", "agent-manifest.json", 0, "Missing required 'license_policy' object."))
+        else:
+            license_policy = lic_val
+            cfg = license_policy.get("config_file")
+            if not isinstance(cfg, str) or not cfg.strip() or not _is_contained_regular_file(root_resolved, cfg)[0]:
+                findings.append(
+                    LintFinding(
+                        "DISCOVERY",
+                        "agent-manifest.json",
+                        0,
+                        f"license_policy.config_file ({cfg!r}) must name an existing regular file inside the repo.",
+                    )
+                )
+
+        open_rfcs = manifest_data.get("open_rfcs")
+        if not isinstance(open_rfcs, list):
+            findings.append(LintFinding("DISCOVERY", "agent-manifest.json", 0, "open_rfcs must be a list of repo paths."))
+        else:
+            for rfc in open_rfcs:
+                if not isinstance(rfc, str) or not rfc.strip() or not _is_contained_regular_file(root_resolved, rfc)[0]:
+                    findings.append(
+                        LintFinding(
+                            "DISCOVERY",
+                            "agent-manifest.json",
+                            0,
+                            f"open_rfcs entry {rfc!r} must name an existing regular file inside the repo.",
+                        )
+                    )
+
+    card_desc: str | None = None
+    card_auth_instr: str | None = None
+    if card_data is not None:
+        if card_data.get("callableService") is not False:
+            findings.append(
+                LintFinding(
+                    "DISCOVERY",
+                    ".well-known/agent-card.json",
+                    0,
+                    "callableService must be boolean false for static repository metadata.",
+                )
+            )
+        caps = card_data.get("capabilities")
+        if not isinstance(caps, dict):
+            findings.append(
+                LintFinding("DISCOVERY", ".well-known/agent-card.json", 0, "capabilities must be a JSON object.")
+            )
+        else:
+            for cap_key in ("callableEndpoint", "a2a", "mcp", "stateTransitionHistory"):
+                if caps.get(cap_key) is not False:
+                    findings.append(
+                        LintFinding(
+                            "DISCOVERY",
+                            ".well-known/agent-card.json",
+                            0,
+                            f"capabilities.{cap_key} must be boolean false (no live agent endpoint exists).",
+                        )
+                    )
+
+        auth = card_data.get("authentication")
+        if not isinstance(auth, dict):
+            findings.append(
+                LintFinding("DISCOVERY", ".well-known/agent-card.json", 0, "authentication must be a JSON object.")
+            )
+        else:
+            schemes = auth.get("schemes")
+            if not isinstance(schemes, list) or len(schemes) > 0:
+                findings.append(
+                    LintFinding(
+                        "DISCOVERY",
+                        ".well-known/agent-card.json",
+                        0,
+                        f"authentication.schemes must be empty [] for static metadata (got {schemes!r}).",
+                    )
+                )
+            if isinstance(auth.get("instructions"), str):
+                card_auth_instr = auth["instructions"]
+
+        desc_val = card_data.get("description")
+        if not isinstance(desc_val, str) or not desc_val.strip():
+            findings.append(
+                LintFinding("DISCOVERY", ".well-known/agent-card.json", 0, "description must be a non-empty string.")
+            )
+        else:
+            card_desc = desc_val
+            if "a2a discovery card" in desc_val.lower():
+                findings.append(
+                    LintFinding(
+                        "DISCOVERY",
+                        ".well-known/agent-card.json",
+                        0,
+                        "description must not claim this file is an 'A2A discovery card'; describe it as static contributor metadata.",
+                    )
+                )
+
+        doc_url = card_data.get("documentationUrl")
+        endpoints = card_data.get("endpoints")
+        url_checks: list[tuple[str, object]] = [("documentationUrl", doc_url)]
+        if not isinstance(endpoints, dict) or not endpoints:
+            findings.append(
+                LintFinding("DISCOVERY", ".well-known/agent-card.json", 0, "endpoints must be a non-empty JSON object.")
+            )
+        else:
+            for ep_name, ep_url in sorted(endpoints.items()):
+                url_checks.append((f"endpoints.{ep_name}", ep_url))
+
+            manifest_ep = endpoints.get("manifest")
+            expected_manifest_ep = DISCOVERY_RAW_MAIN_PREFIX + "agent-manifest.json"
+            if manifest_ep != expected_manifest_ep:
+                findings.append(
+                    LintFinding(
+                        "DISCOVERY",
+                        ".well-known/agent-card.json",
+                        0,
+                        f"endpoints.manifest must equal '{expected_manifest_ep}'.",
+                    )
+                )
+            llms_ep = endpoints.get("llmsTxt")
+            expected_llms_ep = DISCOVERY_RAW_MAIN_PREFIX + "llms.txt"
+            if llms_ep != expected_llms_ep:
+                findings.append(
+                    LintFinding(
+                        "DISCOVERY",
+                        ".well-known/agent-card.json",
+                        0,
+                        f"endpoints.llmsTxt must equal '{expected_llms_ep}'.",
+                    )
+                )
+
+        for field_label, raw_url in url_checks:
+            if not isinstance(raw_url, str) or not raw_url.strip():
+                findings.append(
+                    LintFinding(
+                        "DISCOVERY",
+                        ".well-known/agent-card.json",
+                        0,
+                        f"{field_label} must be a non-empty URL string.",
+                    )
+                )
+                continue
+            if raw_url.startswith(DISCOVERY_RAW_MAIN_PREFIX):
+                rel_target = raw_url[len(DISCOVERY_RAW_MAIN_PREFIX) :].split("#", 1)[0].split("?", 1)[0]
+                if not rel_target or not _is_contained_regular_file(root_resolved, rel_target)[0]:
+                    findings.append(
+                        LintFinding(
+                            "DISCOVERY",
+                            ".well-known/agent-card.json",
+                            0,
+                            f"{field_label} target '{rel_target}' does not exist as a contained regular file.",
+                        )
+                    )
+            elif raw_url.startswith(DISCOVERY_BLOB_MAIN_PREFIX):
+                rel_target = raw_url[len(DISCOVERY_BLOB_MAIN_PREFIX) :].split("#", 1)[0].split("?", 1)[0]
+                if not rel_target or not _is_contained_regular_file(root_resolved, rel_target)[0]:
+                    findings.append(
+                        LintFinding(
+                            "DISCOVERY",
+                            ".well-known/agent-card.json",
+                            0,
+                            f"{field_label} blob target '{rel_target}' does not exist as a contained regular file.",
+                        )
+                    )
+            elif raw_url.startswith(DISCOVERY_TREE_MAIN_PREFIX):
+                rel_target = raw_url[len(DISCOVERY_TREE_MAIN_PREFIX) :].split("#", 1)[0].split("?", 1)[0].rstrip("/")
+                if not rel_target or not _is_contained_dir(root_resolved, rel_target):
+                    findings.append(
+                        LintFinding(
+                            "DISCOVERY",
+                            ".well-known/agent-card.json",
+                            0,
+                            f"{field_label} tree target '{rel_target}' does not exist as a contained directory.",
+                        )
+                    )
+            elif not raw_url.startswith(DISCOVERY_REPO_ORIGIN_PREFIX):
+                findings.append(
+                    LintFinding(
+                        "DISCOVERY",
+                        ".well-known/agent-card.json",
+                        0,
+                        f"{field_label} ({raw_url!r}) must point within '{DISCOVERY_REPO_ORIGIN_PREFIX}' or '{DISCOVERY_RAW_MAIN_PREFIX}'.",
+                    )
+                )
+
+    if llms_text is not None:
+        for ln_no, line in enumerate(llms_text.splitlines(), start=1):
+            lowered = line.lower()
+            if "a2a agent card" in lowered or "a2a discovery card" in lowered:
+                findings.append(
+                    LintFinding(
+                        "DISCOVERY",
+                        "llms.txt",
+                        ln_no,
+                        "llms.txt must not label .well-known/agent-card.json an 'A2A Agent Card' or 'A2A discovery card'.",
+                    )
+                )
+        targets = set(_extract_markdown_link_targets(llms_text))
+        for required_target in ("agent-manifest.json", ".well-known/agent-card.json"):
+            if required_target not in targets:
+                findings.append(
+                    LintFinding(
+                        "DISCOVERY",
+                        "llms.txt",
+                        0,
+                        f"llms.txt must link to './{required_target}'.",
+                    )
+                )
+        findings.extend(_validate_markdown_links(root_resolved, llms_path, "DISCOVERY", preloaded_text=llms_text))
+
+    if manifest_data is not None and card_data is not None and project is not None:
+        repo_url = project.get("repository")
+        if not isinstance(repo_url, str) or not repo_url.strip() or card_data.get("url") != repo_url:
+            findings.append(
+                LintFinding(
+                    "DISCOVERY",
+                    ".well-known/agent-card.json",
+                    0,
+                    f"url ({card_data.get('url')!r}) must match agent-manifest.json project.repository ({repo_url!r}).",
+                )
+            )
+
+    deny_path = root_resolved / "deny.toml"
+    if manifest_data is not None and license_policy is not None and os.path.lexists(deny_path):
+        deny_text, deny_finding = _read_contained_regular_text(root_resolved, deny_path, "DISCOVERY")
+        if deny_finding is not None:
+            findings.append(deny_finding)
+        elif deny_text is not None:
+            try:
+                deny_parsed = tomllib.loads(deny_text)
+            except tomllib.TOMLDecodeError as exc:
+                findings.append(LintFinding("DISCOVERY", "deny.toml", 0, f"Invalid TOML in deny.toml: {exc}"))
+            else:
+                lic_tbl = deny_parsed.get("licenses")
+                deny_allow = lic_tbl.get("allow") if isinstance(lic_tbl, dict) else None
+                manifest_allow = license_policy.get("allowed_spdx")
+                if (
+                    not isinstance(deny_allow, list)
+                    or not all(isinstance(x, str) for x in deny_allow)
+                    or not isinstance(manifest_allow, list)
+                    or not all(isinstance(x, str) for x in manifest_allow)
+                    or set(deny_allow) != set(manifest_allow)
+                ):
+                    findings.append(
+                        LintFinding(
+                            "DISCOVERY",
+                            "agent-manifest.json",
+                            0,
+                            f"license_policy.allowed_spdx ({manifest_allow!r}) does not match deny.toml licenses.allow ({deny_allow!r}).",
+                        )
+                    )
+
+    if (
+        isinstance(incentive_policy, dict)
+        and incentive_policy.get("reward_mode") == "credit-only"
+        and incentive_policy.get("usdc_bounties_active") is False
+    ):
+        if card_data is not None:
+            combined_card_text = f"{card_desc or ''}\n{card_auth_instr or ''}".lower()
+            if "credit-only" not in combined_card_text:
+                findings.append(
+                    LintFinding(
+                        "DISCOVERY",
+                        ".well-known/agent-card.json",
+                        0,
+                        "Card description/instructions must disclose 'credit-only' mode while incentive_policy.reward_mode is 'credit-only'.",
+                    )
+                )
+        if llms_text is not None and "credit-only" not in llms_text.lower():
+            findings.append(
+                LintFinding(
+                    "DISCOVERY",
+                    "llms.txt",
+                    0,
+                    "llms.txt must disclose 'credit-only' mode while incentive_policy.reward_mode is 'credit-only'.",
+                )
+            )
+
+    return findings
+
+
 def run_lints(
     files_root: Path,
     skip_leaderboard: bool = False,
@@ -2992,6 +3514,7 @@ def run_lints(
     findings.extend(check_skills_and_bridge(files_root))
     findings.extend(check_leaderboard_parity(files_root, code_root=code_root, skip_leaderboard=skip_leaderboard))
     findings.extend(check_lessons_register(files_root, code_root=code_root))
+    findings.extend(check_discovery_manifests(files_root))
     return findings
 
 
@@ -3081,6 +3604,7 @@ def main(argv: list[str] | None = None) -> int:
             check_leaderboard_parity(files_root, code_root=CODE_ROOT, skip_leaderboard=skip_leaderboard),
         ),
         ("L011 (LESSONS.md, entries schema & lessons-kept)", check_lessons_register(files_root, code_root=CODE_ROOT)),
+        ("DISCOVERY (Honest discovery manifests & cross-file parity)", check_discovery_manifests(files_root)),
     ]
 
     all_findings: list[LintFinding] = []

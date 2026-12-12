@@ -1,0 +1,493 @@
+{
+  "schema_version": "1.0.0",
+  "benchmark_name": "pqr-formal-bench",
+  "repository": "https://github.com/post-quantum-reserve/core",
+  "license": "MIT OR Apache-2.0",
+  "ml_training_and_eval_permissive": true,
+  "lean_toolchain": "leanprover/lean4:v4.14.0",
+  "axiom_policy": {
+    "forbid_sorry": true,
+    "forbid_custom_axioms": true,
+    "forbid_unsafe": true,
+    "forbid_native_decide": true,
+    "allowed_standard_axioms": [
+      "propext",
+      "Classical.choice",
+      "Quot.sound"
+    ]
+  },
+  "suites": [
+    {
+      "id": "starter-challenges",
+      "description": "Self-contained Wave 1 T1 Lean 4 starter lemmas (~15k-30k tokens each)."
+    },
+    {
+      "id": "monetary-invariants",
+      "description": "Core Store-of-Value UTXO conservation, 21M cap, halving emission, and Merkle soundness proofs paired with Rust differential vectors."
+    },
+    {
+      "id": "mersenne31",
+      "description": "Mersenne-31 finite-field ring laws and exact 62-bit / 64-bit fastReduce proofs paired with Rust differential vectors."
+    }
+  ],
+  "tasks": [
+    {
+      "id": "starter.difficulty_clamp_bounds",
+      "suite": "starter-challenges",
+      "tier": "T1",
+      "est_tokens": 15000,
+      "lean_package": "lean/open-challenges",
+      "axioms_exe": null,
+      "vector_export_exe": null,
+      "verified_vectors_file": null,
+      "rust_crate": null,
+      "locked_spec_files": [],
+      "editable_proof_files": [
+        "lean/open-challenges/OpenChallenges/Challenge01_DifficultyClamp.lean"
+      ],
+      "symbol": "OpenChallenges.difficulty_clamp_bounds",
+      "statement_def": null,
+      "description": "Prove that clampTimespan always bounds the difficulty retarget timespan within [targetTimespan / 4, targetTimespan * 4]."
+    },
+    {
+      "id": "starter.cumulative_block_supply_mono",
+      "suite": "starter-challenges",
+      "tier": "T1",
+      "est_tokens": 20000,
+      "lean_package": "lean/open-challenges",
+      "axioms_exe": null,
+      "vector_export_exe": null,
+      "verified_vectors_file": null,
+      "rust_crate": null,
+      "locked_spec_files": [
+        "lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean"
+      ],
+      "editable_proof_files": [
+        "lean/open-challenges/OpenChallenges/Challenge02_SupplyMonotonicity.lean"
+      ],
+      "symbol": "OpenChallenges.cumulative_block_supply_mono",
+      "statement_def": null,
+      "description": "Prove that cumulativeBlockSupply is monotonically non-decreasing in block height."
+    },
+    {
+      "id": "starter.valid_batch_conservation_append",
+      "suite": "starter-challenges",
+      "tier": "T1",
+      "est_tokens": 20000,
+      "lean_package": "lean/open-challenges",
+      "axioms_exe": null,
+      "vector_export_exe": null,
+      "verified_vectors_file": null,
+      "rust_crate": null,
+      "locked_spec_files": [
+        "lean/monetary-invariants/MonetaryInvariants/MonetarySpec.lean"
+      ],
+      "editable_proof_files": [
+        "lean/open-challenges/OpenChallenges/Challenge03_BatchConservation.lean"
+      ],
+      "symbol": "OpenChallenges.valid_batch_conservation_append",
+      "statement_def": null,
+      "description": "Prove that concatenating two valid value transitions preserves exact value conservation."
+    },
+    {
+      "id": "starter.extract_proof_length_eq_path",
+      "suite": "starter-challenges",
+      "tier": "T1",
+      "est_tokens": 30000,
+      "lean_package": "lean/open-challenges",
+      "axioms_exe": null,
+      "vector_export_exe": null,
+      "verified_vectors_file": null,
+      "rust_crate": null,
+      "locked_spec_files": [
+        "lean/monetary-invariants/MonetaryInvariants/MerkleSpec.lean"
+      ],
+      "editable_proof_files": [
+        "lean/open-challenges/OpenChallenges/Challenge04_MerklePathLength.lean"
+      ],
+      "symbol": "OpenChallenges.extract_proof_length_eq_path",
+      "statement_def": null,
+      "description": "Prove that extracted Merkle inclusion proofs have length equal to the root-to-leaf path length."
+    },
+    {
+      "id": "monetary.conservation_of_value",
+      "suite": "monetary-invariants",
+      "tier": "T2",
+      "est_tokens": 40000,
+      "lean_package": "lean/monetary-invariants",
+      "axioms_exe": "axioms",
+      "vector_export_exe": "export-vectors",
+      "verified_vectors_file": "vectors/verified_vectors.json",
+      "rust_crate": "crates/core-types",
+      "locked_spec_files": [
+        "lean/monetary-invariants/MonetaryInvariants/MonetarySpec.lean"
+      ],
+      "editable_proof_files": [
+        "lean/monetary-invariants/MonetaryInvariants/MonetaryProofs.lean"
+      ],
+      "symbol": "MonetaryInvariants.conservation_of_value",
+      "statement_def": "MonetaryInvariants.ConservationOfValueStmt",
+      "description": "Prove exact value conservation across valid UTXO state transitions."
+    },
+    {
+      "id": "monetary.supply_cap_bound",
+      "suite": "monetary-invariants",
+      "tier": "T2",
+      "est_tokens": 40000,
+      "lean_package": "lean/monetary-invariants",
+      "axioms_exe": "axioms",
+      "vector_export_exe": "export-vectors",
+      "verified_vectors_file": "vectors/verified_vectors.json",
+      "rust_crate": "crates/core-types",
+      "locked_spec_files": [
+        "lean/monetary-invariants/MonetaryInvariants/MonetarySpec.lean"
+      ],
+      "editable_proof_files": [
+        "lean/monetary-invariants/MonetaryInvariants/MonetaryProofs.lean"
+      ],
+      "symbol": "MonetaryInvariants.supply_cap_bound",
+      "statement_def": "MonetaryInvariants.SupplyCapBoundStmt",
+      "description": "Prove cumulative minted supply never exceeds the hard monetary cap."
+    },
+    {
+      "id": "monetary.no_double_spend",
+      "suite": "monetary-invariants",
+      "tier": "T2",
+      "est_tokens": 40000,
+      "lean_package": "lean/monetary-invariants",
+      "axioms_exe": "axioms",
+      "vector_export_exe": "export-vectors",
+      "verified_vectors_file": "vectors/verified_vectors.json",
+      "rust_crate": "crates/core-types",
+      "locked_spec_files": [
+        "lean/monetary-invariants/MonetaryInvariants/MonetarySpec.lean"
+      ],
+      "editable_proof_files": [
+        "lean/monetary-invariants/MonetaryInvariants/MonetaryProofs.lean"
+      ],
+      "symbol": "MonetaryInvariants.no_double_spend",
+      "statement_def": "MonetaryInvariants.NoDoubleSpendStmt",
+      "description": "Prove duplicate UTXO inputs cannot be spent within a valid transaction."
+    },
+    {
+      "id": "monetary.epoch_subsidy_zero_after_33",
+      "suite": "monetary-invariants",
+      "tier": "T2",
+      "est_tokens": 40000,
+      "lean_package": "lean/monetary-invariants",
+      "axioms_exe": "axioms",
+      "vector_export_exe": "export-vectors",
+      "verified_vectors_file": "vectors/verified_vectors.json",
+      "rust_crate": "crates/core-types",
+      "locked_spec_files": [
+        "lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean"
+      ],
+      "editable_proof_files": [
+        "lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean"
+      ],
+      "symbol": "MonetaryInvariants.epoch_subsidy_zero_after_33",
+      "statement_def": "MonetaryInvariants.EpochSubsidyZeroAfter33Stmt",
+      "description": "Prove block subsidy becomes identically zero after 33 halving epochs."
+    },
+    {
+      "id": "monetary.cumulative_epoch_supply_le_cap",
+      "suite": "monetary-invariants",
+      "tier": "T2",
+      "est_tokens": 50000,
+      "lean_package": "lean/monetary-invariants",
+      "axioms_exe": "axioms",
+      "vector_export_exe": "export-vectors",
+      "verified_vectors_file": "vectors/verified_vectors.json",
+      "rust_crate": "crates/core-types",
+      "locked_spec_files": [
+        "lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean"
+      ],
+      "editable_proof_files": [
+        "lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean"
+      ],
+      "symbol": "MonetaryInvariants.cumulative_epoch_supply_le_cap",
+      "statement_def": "MonetaryInvariants.CumulativeEpochSupplyLeCapStmt",
+      "description": "Prove cumulative epoch supply is bounded by the hard cap across all epochs."
+    },
+    {
+      "id": "monetary.cumulative_block_supply_eq_partial",
+      "suite": "monetary-invariants",
+      "tier": "T2",
+      "est_tokens": 60000,
+      "lean_package": "lean/monetary-invariants",
+      "axioms_exe": "axioms",
+      "vector_export_exe": "export-vectors",
+      "verified_vectors_file": "vectors/verified_vectors.json",
+      "rust_crate": "crates/core-types",
+      "locked_spec_files": [
+        "lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean"
+      ],
+      "editable_proof_files": [
+        "lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean"
+      ],
+      "symbol": "MonetaryInvariants.cumulative_block_supply_eq_partial",
+      "statement_def": null,
+      "description": "Prove block-by-block cumulative supply equals the closed-form epoch plus partial-epoch formula."
+    },
+    {
+      "id": "monetary.cumulative_block_supply_le_cap",
+      "suite": "monetary-invariants",
+      "tier": "T2",
+      "est_tokens": 50000,
+      "lean_package": "lean/monetary-invariants",
+      "axioms_exe": "axioms",
+      "vector_export_exe": "export-vectors",
+      "verified_vectors_file": "vectors/verified_vectors.json",
+      "rust_crate": "crates/core-types",
+      "locked_spec_files": [
+        "lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean"
+      ],
+      "editable_proof_files": [
+        "lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean"
+      ],
+      "symbol": "MonetaryInvariants.cumulative_block_supply_le_cap",
+      "statement_def": "MonetaryInvariants.CumulativeBlockSupplyLeCapStmt",
+      "description": "Prove cumulative block supply at any height never exceeds the hard cap."
+    },
+    {
+      "id": "monetary.merkle_completeness",
+      "suite": "monetary-invariants",
+      "tier": "T2",
+      "est_tokens": 60000,
+      "lean_package": "lean/monetary-invariants",
+      "axioms_exe": "axioms",
+      "vector_export_exe": "export-vectors",
+      "verified_vectors_file": "vectors/verified_vectors.json",
+      "rust_crate": "crates/core-types",
+      "locked_spec_files": [
+        "lean/monetary-invariants/MonetaryInvariants/MerkleSpec.lean"
+      ],
+      "editable_proof_files": [
+        "lean/monetary-invariants/MonetaryInvariants/MerkleProofs.lean"
+      ],
+      "symbol": "MonetaryInvariants.merkle_completeness",
+      "statement_def": "MonetaryInvariants.MerkleCompletenessStmt",
+      "description": "Prove every valid leaf extraction verifies against the tree root."
+    },
+    {
+      "id": "monetary.merkle_binding_soundness",
+      "suite": "monetary-invariants",
+      "tier": "T2",
+      "est_tokens": 80000,
+      "lean_package": "lean/monetary-invariants",
+      "axioms_exe": "axioms",
+      "vector_export_exe": "export-vectors",
+      "verified_vectors_file": "vectors/verified_vectors.json",
+      "rust_crate": "crates/core-types",
+      "locked_spec_files": [
+        "lean/monetary-invariants/MonetaryInvariants/MerkleSpec.lean"
+      ],
+      "editable_proof_files": [
+        "lean/monetary-invariants/MonetaryInvariants/MerkleProofs.lean"
+      ],
+      "symbol": "MonetaryInvariants.merkle_binding_soundness",
+      "statement_def": "MonetaryInvariants.MerkleBindingSoundnessStmt",
+      "description": "Prove Merkle binding soundness via explicit hash collision extraction."
+    },
+    {
+      "id": "mersenne31.reduce_step_mod",
+      "suite": "mersenne31",
+      "tier": "T2",
+      "est_tokens": 40000,
+      "lean_package": "lean/mersenne31",
+      "axioms_exe": "axioms",
+      "vector_export_exe": "export-vectors",
+      "verified_vectors_file": "vectors/mersenne31_vectors.json",
+      "rust_crate": "crates/core-types",
+      "locked_spec_files": [
+        "lean/mersenne31/Mersenne31/Mersenne31Spec.lean"
+      ],
+      "editable_proof_files": [
+        "lean/mersenne31/Mersenne31/Mersenne31Proofs.lean"
+      ],
+      "symbol": "Mersenne31.reduceStep_mod",
+      "statement_def": "Mersenne31.ReduceStepModStmt",
+      "description": "Prove a single Mersenne-31 fold preserves residue modulo P = 2^31 - 1."
+    },
+    {
+      "id": "mersenne31.fast_reduce_eq_mod",
+      "suite": "mersenne31",
+      "tier": "T2",
+      "est_tokens": 60000,
+      "lean_package": "lean/mersenne31",
+      "axioms_exe": "axioms",
+      "vector_export_exe": "export-vectors",
+      "verified_vectors_file": "vectors/mersenne31_vectors.json",
+      "rust_crate": "crates/core-types",
+      "locked_spec_files": [
+        "lean/mersenne31/Mersenne31/Mersenne31Spec.lean"
+      ],
+      "editable_proof_files": [
+        "lean/mersenne31/Mersenne31/Mersenne31Proofs.lean"
+      ],
+      "symbol": "Mersenne31.fastReduce_eq_mod",
+      "statement_def": "Mersenne31.FastReduceEqModStmt",
+      "description": "Prove two-fold fastReduce x = x % P for all x < 2^62."
+    },
+    {
+      "id": "mersenne31.fast_reduce_closure",
+      "suite": "mersenne31",
+      "tier": "T2",
+      "est_tokens": 40000,
+      "lean_package": "lean/mersenne31",
+      "axioms_exe": "axioms",
+      "vector_export_exe": "export-vectors",
+      "verified_vectors_file": "vectors/mersenne31_vectors.json",
+      "rust_crate": "crates/core-types",
+      "locked_spec_files": [
+        "lean/mersenne31/Mersenne31/Mersenne31Spec.lean"
+      ],
+      "editable_proof_files": [
+        "lean/mersenne31/Mersenne31/Mersenne31Proofs.lean"
+      ],
+      "symbol": "Mersenne31.fastReduce_closure",
+      "statement_def": "Mersenne31.FastReduceClosureStmt",
+      "description": "Prove fastReduce output is strictly canonical (< P)."
+    },
+    {
+      "id": "mersenne31.field_closure",
+      "suite": "mersenne31",
+      "tier": "T2",
+      "est_tokens": 30000,
+      "lean_package": "lean/mersenne31",
+      "axioms_exe": "axioms",
+      "vector_export_exe": "export-vectors",
+      "verified_vectors_file": "vectors/mersenne31_vectors.json",
+      "rust_crate": "crates/core-types",
+      "locked_spec_files": [
+        "lean/mersenne31/Mersenne31/Mersenne31Spec.lean"
+      ],
+      "editable_proof_files": [
+        "lean/mersenne31/Mersenne31/Mersenne31Proofs.lean"
+      ],
+      "symbol": "Mersenne31.field_closure",
+      "statement_def": "Mersenne31.FieldClosureStmt",
+      "description": "Prove Mersenne-31 addition, subtraction, and multiplication preserve canonical range."
+    },
+    {
+      "id": "mersenne31.field_comm",
+      "suite": "mersenne31",
+      "tier": "T2",
+      "est_tokens": 30000,
+      "lean_package": "lean/mersenne31",
+      "axioms_exe": "axioms",
+      "vector_export_exe": "export-vectors",
+      "verified_vectors_file": "vectors/mersenne31_vectors.json",
+      "rust_crate": "crates/core-types",
+      "locked_spec_files": [
+        "lean/mersenne31/Mersenne31/Mersenne31Spec.lean"
+      ],
+      "editable_proof_files": [
+        "lean/mersenne31/Mersenne31/Mersenne31Proofs.lean"
+      ],
+      "symbol": "Mersenne31.field_comm",
+      "statement_def": "Mersenne31.FieldCommStmt",
+      "description": "Prove commutativity of Mersenne-31 addition and multiplication."
+    },
+    {
+      "id": "mersenne31.field_assoc",
+      "suite": "mersenne31",
+      "tier": "T2",
+      "est_tokens": 40000,
+      "lean_package": "lean/mersenne31",
+      "axioms_exe": "axioms",
+      "vector_export_exe": "export-vectors",
+      "verified_vectors_file": "vectors/mersenne31_vectors.json",
+      "rust_crate": "crates/core-types",
+      "locked_spec_files": [
+        "lean/mersenne31/Mersenne31/Mersenne31Spec.lean"
+      ],
+      "editable_proof_files": [
+        "lean/mersenne31/Mersenne31/Mersenne31Proofs.lean"
+      ],
+      "symbol": "Mersenne31.field_assoc",
+      "statement_def": "Mersenne31.FieldAssocStmt",
+      "description": "Prove associativity of Mersenne-31 addition and multiplication."
+    },
+    {
+      "id": "mersenne31.field_distrib",
+      "suite": "mersenne31",
+      "tier": "T2",
+      "est_tokens": 40000,
+      "lean_package": "lean/mersenne31",
+      "axioms_exe": "axioms",
+      "vector_export_exe": "export-vectors",
+      "verified_vectors_file": "vectors/mersenne31_vectors.json",
+      "rust_crate": "crates/core-types",
+      "locked_spec_files": [
+        "lean/mersenne31/Mersenne31/Mersenne31Spec.lean"
+      ],
+      "editable_proof_files": [
+        "lean/mersenne31/Mersenne31/Mersenne31Proofs.lean"
+      ],
+      "symbol": "Mersenne31.field_distrib",
+      "statement_def": "Mersenne31.FieldDistribStmt",
+      "description": "Prove distributivity of Mersenne-31 multiplication over addition."
+    },
+    {
+      "id": "mersenne31.field_identity_inverse",
+      "suite": "mersenne31",
+      "tier": "T2",
+      "est_tokens": 40000,
+      "lean_package": "lean/mersenne31",
+      "axioms_exe": "axioms",
+      "vector_export_exe": "export-vectors",
+      "verified_vectors_file": "vectors/mersenne31_vectors.json",
+      "rust_crate": "crates/core-types",
+      "locked_spec_files": [
+        "lean/mersenne31/Mersenne31/Mersenne31Spec.lean"
+      ],
+      "editable_proof_files": [
+        "lean/mersenne31/Mersenne31/Mersenne31Proofs.lean"
+      ],
+      "symbol": "Mersenne31.field_identity_inverse",
+      "statement_def": "Mersenne31.FieldIdentityInverseStmt",
+      "description": "Prove additive/multiplicative identities and additive inverses in Mersenne-31."
+    },
+    {
+      "id": "mersenne31.fast_reduce3_eq_mod",
+      "suite": "mersenne31",
+      "tier": "T2",
+      "est_tokens": 60000,
+      "lean_package": "lean/mersenne31",
+      "axioms_exe": "axioms",
+      "vector_export_exe": "export-vectors",
+      "verified_vectors_file": "vectors/mersenne31_vectors.json",
+      "rust_crate": "crates/core-types",
+      "locked_spec_files": [
+        "lean/mersenne31/Mersenne31/Mersenne31Spec.lean"
+      ],
+      "editable_proof_files": [
+        "lean/mersenne31/Mersenne31/FastReduce64.lean"
+      ],
+      "symbol": "Mersenne31.fastReduce3_eq_mod",
+      "statement_def": null,
+      "description": "Prove three-fold fastReduce3 x = x % P for every u64 input (x < 2^64)."
+    },
+    {
+      "id": "mersenne31.fast_reduce3_eq_fast_reduce",
+      "suite": "mersenne31",
+      "tier": "T1",
+      "est_tokens": 25000,
+      "lean_package": "lean/mersenne31",
+      "axioms_exe": "axioms",
+      "vector_export_exe": "export-vectors",
+      "verified_vectors_file": "vectors/mersenne31_vectors.json",
+      "rust_crate": "crates/core-types",
+      "locked_spec_files": [
+        "lean/mersenne31/Mersenne31/Mersenne31Spec.lean"
+      ],
+      "editable_proof_files": [
+        "lean/mersenne31/Mersenne31/FastReduce64.lean"
+      ],
+      "symbol": "Mersenne31.fastReduce3_eq_fastReduce",
+      "statement_def": null,
+      "description": "Prove three-fold fastReduce3 agrees with two-fold fastReduce on x < 2^62."
+    }
+  ]
+}
