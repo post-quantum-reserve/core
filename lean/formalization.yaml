@@ -17,6 +17,8 @@ shared_libraries:
     path: lean/CoreLemmas
     sparse_checkout_paths:
       - lean/CoreLemmas
+    locked_spec_files:
+      - lean/CoreLemmas/CoreLemmas/CoreDefsSpec.lean
     description: "Reusable pure-Lean arithmetic, list sum, and duplicate-freeness lemmas."
 
 packages:

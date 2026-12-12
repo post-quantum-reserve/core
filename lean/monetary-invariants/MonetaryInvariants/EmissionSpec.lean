@@ -1,5 +1,3 @@
-import CoreLemmas
-
 namespace MonetaryInvariants
 
 /-- Bitcoin-style halving interval (210,000 blocks per halving epoch). -/

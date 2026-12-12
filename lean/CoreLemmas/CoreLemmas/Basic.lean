@@ -1,14 +1,6 @@
+import CoreLemmas.CoreDefsSpec
+
 namespace CoreLemmas
-
-/-- Recursive sum of natural-number monetary amounts. -/
-def sumAmounts : List Nat → Nat
-  | [] => 0
-  | v :: vs => v + sumAmounts vs
-
-/-- Pure list duplicate-freeness predicate without external library imports. -/
-def noDuplicates : List Nat → Prop
-  | [] => True
-  | x :: xs => x ∉ xs ∧ noDuplicates xs
 
 theorem sumAmounts_nil : sumAmounts [] = 0 := rfl
 

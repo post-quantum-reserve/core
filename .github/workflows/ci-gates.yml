@@ -54,7 +54,9 @@ jobs:
           jq empty agent-manifest.json
           jq empty .well-known/agent-card.json
           python3 scripts/generate_leaderboard.py --check
-          echo "All core Markdown, RFC, Ledger, Leaderboard, and JSON discovery manifests validated."
+          python3 scripts/verify_spec_lock.py --check-anti-cheat
+          python3 -m unittest discover -s scripts -p 'test_*.py' -v
+          echo "All core Markdown, RFC, Ledger, Leaderboard, Spec-Lock anti-cheat, and JSON discovery manifests validated."
 
   g0-license-audit:
     name: "G0: License Audit (cargo-deny)"
@@ -95,8 +97,10 @@ jobs:
     name: "G2: Lean 4 Build & Standard Axioms"
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout repository with base history
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install elan & Lean 4 toolchain
         if: hashFiles('lean/**/lakefile.toml', 'lean/**/lakefile.lean') != ''
@@ -104,10 +108,42 @@ jobs:
           curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
-      - name: Build Lake packages and verify standard axioms
+      - name: Prepare clean overlay (when unlocked), build Lake packages & verify axioms/vectors
         if: hashFiles('lean/**/lakefile.toml', 'lean/**/lakefile.lean') != ''
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
         run: |
           set -euo pipefail
+          override=false
+          if echo ",$PR_LABELS," | grep -q ",spec-lock-approved,"; then
+            override=true
+          fi
+
+          if [ "$override" = false ] && git -c core.hooksPath=/dev/null cat-file -e "${BASE_SHA}:scripts/verify_spec_lock.py" 2>/dev/null; then
+            git -c core.hooksPath=/dev/null show "${BASE_SHA}:scripts/verify_spec_lock.py" > /tmp/trusted_verify_spec_lock.py
+            VERIFIER=/tmp/trusted_verify_spec_lock.py
+            rm -rf /tmp/vero-clean-overlay
+            python3 "$VERIFIER" \
+              --repo-root "$PWD" \
+              --prepare-clean-overlay \
+              --base-ref "$BASE_SHA" \
+              --out-dir /tmp/vero-clean-overlay
+            GRADE_DIR=/tmp/vero-clean-overlay
+            echo "::notice::Grading G2 in Vero clean overlay from trusted BASE_SHA ($GRADE_DIR)."
+          else
+            VERIFIER="$PWD/scripts/verify_spec_lock.py"
+            GRADE_DIR="$PWD"
+            if [ "$override" = true ]; then
+              echo "::notice::spec-lock-approved override active; grading candidate checkout directly ($GRADE_DIR)."
+            else
+              echo "::warning::BASE_SHA predates scripts/verify_spec_lock.py (initial bootstrap); grading candidate checkout directly ($GRADE_DIR)."
+            fi
+          fi
+
+          python3 "$VERIFIER" --repo-root "$GRADE_DIR" --check-anti-cheat
+          cd "$GRADE_DIR"
+
           # Auto-discover all Lake packages at lean/<pkg>/ (build CoreLemmas first if present).
           # NOTE: only direct children of lean/ are discovered (-maxdepth 2); nested packages are not.
           #
@@ -170,31 +206,25 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Enforce read-only lock on CONSTITUTION.md, deny.toml, LEDGER.json, INCENTIVES.md, workflows & *Spec.lean
+      - name: Enforce Gate G1 Spec-Lock from trusted base ref when available
+        # Note: Authoritative non-bypassable enforcement lives in .github/workflows/g1-spec-lock-enforcer.yml
+        # (pull_request_target on main). Here we also execute BASE_SHA:scripts/verify_spec_lock.py whenever present.
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
         run: |
           set -euo pipefail
-          if echo ",$PR_LABELS," | grep -q ",spec-lock-approved,"; then
-            echo "Maintainer override label 'spec-lock-approved' present; skipping G1 lock."
-            exit 0
+          if git -c core.hooksPath=/dev/null cat-file -e "${BASE_SHA}:scripts/verify_spec_lock.py" 2>/dev/null; then
+            git -c core.hooksPath=/dev/null show "${BASE_SHA}:scripts/verify_spec_lock.py" > /tmp/trusted_verify_spec_lock.py
+            VERIFIER=/tmp/trusted_verify_spec_lock.py
+          else
+            echo "::warning::BASE_SHA predates scripts/verify_spec_lock.py (initial bootstrap); running workspace copy."
+            VERIFIER="$PWD/scripts/verify_spec_lock.py"
           fi
-
-          changed=$(git diff --name-only --no-renames "$BASE_SHA" "$HEAD_SHA")
-          violations=()
-          while IFS= read -r file; do
-            case "$file" in
-              CONSTITUTION.md|deny.toml|LEDGER.json|INCENTIVES.md|.github/workflows/*|lean/monetary-invariants/MonetaryInvariants/*Spec.lean|lean/mersenne31/Mersenne31/*Spec.lean)
-                violations+=("$file")
-                ;;
-            esac
-          done <<< "$changed"
-
-          if [ "${#violations[@]}" -gt 0 ]; then
-            echo "::error::Gate G1 Spec-Lock violation! Locked files modified without 'spec-lock-approved' label:"
-            printf '  - %s\n' "${violations[@]}"
-            exit 1
-          fi
-          echo "Gate G1 Spec-Lock check passed (zero unauthorized edits to locked files)."
+          python3 "$VERIFIER" \
+            --repo-root "$PWD" \
+            --check-g1 \
+            --base-sha "$BASE_SHA" \
+            --head-sha "$HEAD_SHA" \
+            --labels "$PR_LABELS"

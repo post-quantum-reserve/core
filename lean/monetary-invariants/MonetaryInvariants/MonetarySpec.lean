@@ -1,4 +1,4 @@
-import CoreLemmas
+import CoreLemmas.CoreDefsSpec
 
 namespace MonetaryInvariants
 
