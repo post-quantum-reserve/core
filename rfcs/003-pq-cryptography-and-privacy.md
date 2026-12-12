@@ -30,7 +30,7 @@ Elliptic-curve signatures (ECDSA, Schnorr) are vulnerable to Shor's algorithm. H
 ## Remaining Open Pre-Mainnet & Off-Consensus Questions
 
 1. **Two-Implementation `SLH-DSA` Differential Harness, CPU Weight Gate & Pre-Mainnet `scheme_id` Slots (`#65`, `#85`, `#63`, `#72`):**
-   - Cross-check `slh-dsa` vs. `fips205` on NIST ACVP and malformed inputs (`ARCHITECTURE.md` §8(b)) and benchmark `264`-input worst-case blocks across commodity CPUs (`extra_sig_weight` freeze); evaluate a Category-5 cold-vault `scheme_id` (`#72`) and compact stateless hash-based signatures (`#63` `shrincspl.us` / SHRINCS / finalized SP 800-230) before Mainnet freeze.
+   - Cross-check `slh-dsa` vs. `fips205` on NIST ACVP and malformed inputs (`ARCHITECTURE.md` §8(b)) and benchmark `264`-input worst-case blocks across commodity CPUs (`extra_sig_weight` freeze); evaluate a Category-5 cold-vault `scheme_id` (tracked alongside header MMR in `#72`) and compact stateless hash-based signatures (`#63` `shrincspl.us` / SHRINCS / finalized SP 800-230) before Mainnet freeze.
 2. **Pre-Mainnet `§8(a)` Spend-Template Candidates (`0x01..0x03`, `#105` F1/F5/F15):**
    - Explicitly decide admit-or-omit before Mainnet freeze for `0x01 ThresholdMultisig` (`1 ≤ k ≤ n ≤ MAX_MULTISIG_KEYS`, strictly increasing `key_digest`s and signer indices), `0x02 DelayedVault`, `0x03 HashTimeLock` (exact `32 B` preimage), and two-branch channel composition; omit permanently at Mainnet any template lacking `§8(a)` `G1`/`G2` proofs and CI vectors.
 3. **Off-Consensus Sync Receipts & Light-Wallet Privacy (`#103` Stage 1, `#104`):**
