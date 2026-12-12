@@ -4,7 +4,7 @@ All technical architecture decisions for our post-quantum Store of Value L1 are 
 
 All proposals MUST comply with [`CONSTITUTION.md`](../CONSTITUTION.md) and [`INCENTIVES.md`](../INCENTIVES.md).
 
-See [`ARCHITECTURE.md`](../ARCHITECTURE.md) for the current non-binding Testnet v0 working baseline, adversary model, and rejected alternatives; every row there remains open to be ratified or replaced by the RFCs below.
+See [`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`rfcs/specs/wave2-tier1-consensus.md`](./specs/wave2-tier1-consensus.md) (`v5.3`) for the ratified Testnet v0 Tier-1 baseline, adversary model, and rejected alternatives; pre-Mainnet gates (`#126`, `#65`/`#85`, `#72`, spend templates `0x01..0x03`, and `#95`/`#132`) remain open below.
 
 ---
 
@@ -12,10 +12,10 @@ See [`ARCHITECTURE.md`](../ARCHITECTURE.md) for the current non-binding Testnet 
 
 | RFC | Topic | Status | Reward Tier |
 | --- | --- | --- | --- |
-| [`RFC-001`](./001-consensus-and-propagation.md) | Consensus Topology & Block Propagation | Open for Proposals | T2 / T3 / T4 |
-| [`RFC-002`](./002-proof-of-work.md) | Proof of Work & "AI-Safe" Hardware Security | Open for Proposals | T2 / T3 / T4 |
-| [`RFC-003`](./003-pq-cryptography-and-privacy.md) | Post-Quantum Signatures, Supply Auditability & Privacy | Open for Proposals | T2 / T3 / T4 |
-| [`RFC-004`](./004-contributor-incentives-and-launch.md) | Strictly 0%-Premine Fair Launch, Emission Curve & Off-Protocol Contributor Recognition | Open for Proposals | T2 / T3 / T4 |
+| [`RFC-001`](./001-consensus-and-propagation.md) | Consensus Topology & Block Propagation | Testnet v0 Tier-1 Baseline Ratified (`wave2` `v5.3`, `#92`); P2P/MMR Extensions Open | T2 / T3 / T4 |
+| [`RFC-002`](./002-proof-of-work.md) | Proof of Work & "AI-Safe" Hardware Security | Testnet v0 Tier-1 Baseline Ratified (`wave2` `v5.3`, `#92`); Open Hardware (`#95`), Quantum Cost (`#132`) & Off-Consensus HBM Open | T2 / T3 / T4 |
+| [`RFC-003`](./003-pq-cryptography-and-privacy.md) | Post-Quantum Signatures, Supply Auditability & Privacy | Testnet v0 Tier-1 Baseline Ratified (`wave2` `v5.3`, `#92`); Pre-Mainnet Templates, `#63`/`#72` & Sync Proofs Open | T2 / T3 / T4 |
+| [`RFC-004`](./004-contributor-incentives-and-launch.md) | Strictly 0%-Premine Fair Launch, Emission Curve & Off-Protocol Contributor Recognition | Model A + Testnet v0 Expanding Frontier & Dual-Beacon Launch (`#77`, `#92`, `#126`, `wave2` `v5.3`); Mainnet Emission & Ledger Governance Open | T2 / T3 / T4 |
 
 ---
 

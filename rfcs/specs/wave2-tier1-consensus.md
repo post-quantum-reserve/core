@@ -1,8 +1,8 @@
 # Wave 2 Tier-1 Consensus Specification (Testnet v0 Baseline)
 
-- **Version:** `v5.2` (consolidates the #92 `v4` blueprint and its `v5` addendum into one file; `v5.1` replaces the frozen Bitcoin literal in §6.1 with a future Bitcoin block hash so the launch beacon does not rest on BLS alone; `v5.2` settles the two open items from #114: `canonicalNBits` caps the target at `2²⁵²` (§3.3), and the `0x21..0x25` sighash sub-digest element encodings are fixed (§4.4.1))
-- **Status:** Draft for spec-lock. Not yet ratified. This file is the single text that `#87` (`lean/wire-codec`), `#86` (`crates/node`), `#65` (weight), `#95` (calibration) and the `AsertSpec` / `SpendSpec` / `EmissionSpec` Lean packages lock against.
-- **Source:** Issue #92: [`v4`](https://github.com/post-quantum-reserve/core/issues/92#issuecomment-7626013785) and [`v5` addendum](https://github.com/post-quantum-reserve/core/issues/92#issuecomment-7626858486). Neither changes the other's wire codec, tag registry, ASERT equations, weight formula, spend predicates or emission schedule.
+- **Version:** `v5.3` (consolidates the #92 `v4` blueprint and its `v5` addendum into one file; `v5.1` replaces the frozen Bitcoin literal in §6.1 with a future Bitcoin block hash so the launch beacon does not rest on BLS alone; `v5.2` settles the two open items from #114: `canonicalNBits` caps the target at `2²⁵²` (§3.3), and the `0x21..0x25` sighash sub-digest element encodings are fixed (§4.4.1); `v5.3` replaces the 64-sub-epoch smooth halving schedule in §5 with Direct `u128` Expanding Frontier (`K = 2,629,800` blocks = 10 nominal years) for Testnet v0 and Mainnet candidate under #126, updates §6.2 cold-start excess-coin figures to match, and records the Mainnet emission ratification gate in §7)
+- **Status:** Ratified as the Testnet v0 Tier-1 target specification (`#92`, `#126`; synchronized with [`ARCHITECTURE.md`](../../ARCHITECTURE.md) and `RFC-001`–`RFC-004`). Admission into live consensus code still requires [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §8(a), and pre-Mainnet items in §7 remain deferred until Mainnet freeze. This file is the single text that `#87` (`lean/wire-codec`), `#86` (`crates/node`), `#65` (weight), `#95` (calibration) and the `AsertSpec` / `SpendSpec` / `EmissionSpec` Lean packages lock against.
+- **Source:** Issue #92: [`v4`](https://github.com/post-quantum-reserve/core/issues/92#issuecomment-7626013785) and [`v5` addendum](https://github.com/post-quantum-reserve/core/issues/92#issuecomment-7626858486), plus Issue [#126](https://github.com/post-quantum-reserve/core/issues/126) (Expanding Frontier, `scripts/compare_emission.py`) for §5. Neither #92 addendum changes the other's wire codec, tag registry, ASERT equations, weight formula, spend predicates or emission schedule.
 - **Governance:** [`CONSTITUTION.md`](../../CONSTITUTION.md) wins on any conflict. Implementing any rule below in consensus code still requires [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §8(a) admission (G1-locked `*Spec.lean`, G2 proofs, Rust ↔ Lean vectors).
 - **Scope:** Testnet v0 consensus bytes and rules. Items deferred to the pre-Mainnet gate are listed in §7.
 
@@ -175,29 +175,42 @@ Each sub-digest is computed once per `Spend` and shared by all of its inputs; `i
 
 ---
 
-## 5. Emission (`EmissionSpec.lean`, RFC-004)
+## 5. Emission (`EmissionSpec.lean`, RFC-004, `#126`)
 
-- `scheduleRate(k) = if e ≥ 40 { 0 } else { (1_326_445_082 × (128 − s)) >> (e + 7) }`, with `SUB_EPOCH_BLOCKS = 16_406`, `e = k / 1_049_984` and `s = (k / 16_406) % 64`.
-- `subsidyAtHeight(0) = 0`, `subsidyAtHeight(h + 1) = scheduleRate(h)`.
-- `scheduledSupplyAfter(0) = 0`, `scheduledSupplyAfter(h + 1) = scheduledSupplyAfter(h) + subsidyAtHeight(h + 1)`. Rust computes this in bounded O(1) with a 31-entry epoch-prefix table plus a ≤ 64-step sub-epoch loop.
-- Terminal scheduled issuance is `2,099,999,981,036,100 ≤ MAX_SUPPLY_CAP = 2,100,000,000,000,000`.
-- **Mandatory `vectors/verified_vectors.json` anchors** (`h`: subsidy, cumulative) `[computed]`:
+- **Constants:** `MAX_SUPPLY_CAP = C = 2_100_000_000_000_000` atoms (`21,000,000 × 10⁸`); `FRONTIER_PERIOD_BLOCKS = K = 2_629_800` (`10 × 262,980` nominal Julian years at `T = 120 s` — half the supply in decade 1, half of what remains in 20 years, then 40, then 80).
+- **Consensus formula (exact integer arithmetic, `O(1)` closed form for both supply and subsidy; zero loops, lookup tables, or terminal clamps):**
+  - `scheduledSupplyAfter(h) = ⌊(C · h) / (h + K)⌋` (giving `scheduledSupplyAfter(0) = 0` directly).
+  - `subsidyAtHeight(0) = 0`; for `h ≥ 1`, `subsidyAtHeight(h) = scheduledSupplyAfter(h) − scheduledSupplyAfter(h − 1)`.
+  - **Rust implementation rule (`crates/core-types/src/emission.rs`):** widen `C`, `h`, and `K` to `u128` **before** multiplying or adding: `((C as u128 * h as u128) / (h as u128 + K as u128)) as u64`. For all `h : u64`, `C · h < 2¹¹⁵ < 2¹²⁸` and `h + K ≤ 2⁶⁴ + K < 2⁶⁵` (`h + K` overflows `u64` near `u64::MAX`, so casting before addition is mandatory).
+- **Formal invariants for `EmissionSpec.lean` (G1-locked) & verification boundary (`#84`, `#113`):**
+  - **Genesis & strict cap:** `scheduledSupplyAfter 0 = 0`, `subsidyAtHeight 0 = 0`, and `scheduledSupplyAfter h < MAX_SUPPLY_CAP` for all `h : Nat` (within `u64`, `scheduledSupplyAfter u64::MAX = 2_099_999_999_999_700`, leaving `300` atoms permanently unmined below `C`).
+  - **Cumulative monotonicity & telescoping:** `h₁ ≤ h₂ → scheduledSupplyAfter h₁ ≤ scheduledSupplyAfter h₂` (discharges `u64` non-underflow on `S(h) − S(h − 1)` in Rust/Aeneas) and `∑_{i=1}^h subsidyAtHeight i = scheduledSupplyAfter h`.
+  - **1-atom almost-monotonicity (do NOT assert strict `Antitone subsidy`):** `1 ≤ h₁ → h₁ ≤ h₂ → subsidyAtHeight h₂ ≤ subsidyAtHeight h₁ + 1`. Integer flooring produces `+1`-atom (`10⁻⁸ PQR`) bumps starting at `h = 19_736_007` (Year `75.05`, `11_040_097 → 11_040_098`); downstream explorers and tests must treat `+1`-atom increases as valid.
+  - **Exact dyadic milestones (`n = 1..=14`, since `C = 21 · 2¹⁴ · 5¹⁴`):** `scheduledSupplyAfter (K * (2^n − 1)) = C − C / 2^n` (`n = 15` differs by `0.5` atom due to flooring).
+  - **Asymptotic tail (no finite zero-subsidy cutoff within `u64`):** the first `0`-atom block occurs at `h = 74_311_696_405` (Year `282,575.47`), followed by `0/1` intermittency past `u64::MAX`.
+  - **Vector encoding & verification division of labor:** `vectors/verified_vectors.json` MUST encode all `h`, `subsidyAtHeight`, and `scheduledSupplyAfter` emission fields as decimal strings (e.g., `"18446744073709551615"`) so Lean exporters and Rust parsers share one unambiguous schema and IEEE-754 float parsers cannot truncate values exceeding `2⁵³`. Lean 4 + Charon/Aeneas (`#113`, `Aeneas.Std.U128`) owns the unbounded / full-`u64` algebraic proof of `emission.rs`; AWS Kani (`#84`) covers bounded-domain and boundary-window harnesses if CBMC times out on symbolic `u128 / u128` division.
+- **Mandatory `vectors/verified_vectors.json` anchors `[computed]`:**
 
-  | `h` | Subsidy (atoms) | `scheduledSupplyAfter(h)` |
-  | --- | --- | --- |
-  | `0` | `0` | `0` |
-  | `1` | `1_326_445_082` | `1_326_445_082` |
-  | `16_406` | `1_326_445_082` | `21_761_658_015_292` |
-  | `16_407` | `1_316_082_229` | `21_762_974_097_521` |
-  | `1_049_984` | `673_585_393` | `1_049_999_998_721_050` |
-  | `1_049_985` | `663_222_541` | `1_050_000_661_943_591` |
-  | `17_882_540` | `10_040` | `2_099_984_298_360_234` |
-  | `17_882_541` | `9_961` | `2_099_984_298_370_195` |
-  | `31_909_670` | `1` (last subsidy) | `2_099_999_981_036_100` |
-  | `31_909_671` | `0` | `2_099_999_981_036_100` |
-  | `41_999_361` | `0` (shift guard, `e = 40`) | `2_099_999_981_036_100` |
-
-  Plus every halving boundary `h = 1_049_984 · k` and `1_049_984 · k + 1` for `k = 1..=30`.
+  | `h` | `subsidyAtHeight(h)` (atoms) | `scheduledSupplyAfter(h)` (atoms) | Milestone / Boundary |
+  | --- | --- | --- | --- |
+  | `0` | `0` | `0` | Genesis (`0%` premine) |
+  | `1` | `798_539_509` | `798_539_509` | First subsidy block (`~7.9854 PQR`) |
+  | `2` | `798_538_902` | `1_597_078_411` | Second subsidy block |
+  | `1_314_900` | `354_906_674` | `700_000_000_000_000` | Year 5 (`1/3` of cap) |
+  | `2_629_800` | `199_634_992` | `1_050_000_000_000_000` | Year 10, `n = 1` (`50%`) |
+  | `2_629_801` | `199_634_915` | `1_050_000_199_634_915` | First block after Year 10 |
+  | `7_889_400` | `49_908_744` | `1_575_000_000_000_000` | Year 30, `n = 2` (`75%`) |
+  | `18_408_600` | `12_477_186` | `1_837_500_000_000_000` | Year 70, `n = 3` (`87.5%`) |
+  | `19_736_006` | `11_040_097` | `1_853_079_321_174_474` | Block before first `+1`-atom wobble |
+  | `19_736_007` | `11_040_098` | `1_853_079_332_214_572` | First `+1`-atom rounding bump (Year `75.05`) |
+  | `39_447_000` | `3_119_297` | `1_968_750_000_000_000` | Year 150, `n = 4` (`93.75%`) |
+  | `81_523_800` | `779_825` | `2_034_375_000_000_000` | Year 310, `n = 5` (`96.875%`) |
+  | `165_677_400` | `194_957` | `2_067_187_500_000_000` | Year 630, `n = 6` (`98.4375%`) |
+  | `43_084_013_400` | `3` | `2_099_871_826_171_875` | `n = 14`, last exact dyadic milestone |
+  | `74_311_696_404` | `1` | `2_099_925_686_199_659` | Last block before first `0`-atom block |
+  | `74_311_696_405` | `0` | `2_099_925_686_199_659` | First `0`-atom block (Year `282,575.47`; `0/1` intermittency) |
+  | `74_311_696_406` | `1` | `2_099_925_686_199_660` | `1`-atom block immediately after first `0`-atom block |
+  | `18_446_744_073_709_551_615` | `0` | `2_099_999_999_999_700` | `u64::MAX` (`300` atoms below cap; no `u128` overflow) |
 
 ---
 
@@ -239,18 +252,19 @@ Genesis randomness mixes two independent future sources. The genesis is unpredic
 ### 6.2 `GENESIS_NBITS` calibration (hard side, no consensus slow-start)
 
 - **Rule:** `GENESIS_NBITS = compress(clamp(⌊2²⁵⁶ / (H_expected · F_safety · 120)⌋ − 1, 1, 2²⁵²))`. `H_expected` is `#95`'s published open-hardware reference throughput times the estimated launch fleet, and `F_safety ≥ 10`.
-- **Why hard-side:** underestimating launch hashrate by `F` costs ≈ `1,440 · log₂(F)` fast blocks at full subsidy, which cannot be undone: ≈ 63.5 k coins (0.30 %) at `10×`, ≈ 190.4 k (0.91 %) at `1,000×`, in under 3 days `[estimate]`. Overestimating by `F` costs time and emits zero excess coins.
+- **Why hard-side:** underestimating launch hashrate by `F` costs ≈ `1,440 · log₂(F)` fast blocks — cumulative excess issuance `≈ scheduledSupplyAfter(⌈1,440 · log₂(F)⌉)` under §5 — which cannot be undone: `≈ 38.1 k` coins (`0.18 %`, `S(4,784)`) at `10×`, `≈ 114.0 k` (`0.54 %`, `S(14,351)`) at `1,000×`, in under 3 days `[estimate]`. Overestimating by `F` costs time and emits zero excess coins.
 - **What `#95` must report** `[estimate]` model curves beside `[measured]` hardware throughput. `H · log₂(F) ≈ 6.64 d` at `10×` is the *schedule lag* needed to relax the target, not the wall time to 120 s blocks:
   1. Expected wait for the first block: `120 s × F_over` (20.0 min at `10×` hard-side).
   2. Wall time and height until expected spacing is `≤ 132 s` (+10 %): ≈ 12.98 d / height 4,762 at `10×` hard-side (constant-hashrate model, anchor `2²⁰⁰`).
-  3. Issuance versus the nominal 120 s schedule at fixed horizons, e.g. at `t = 14 d`: −4,642 blocks, 0 excess coins at `10×` hard-side, versus +4,784 blocks (≈ +63.5 k coins) at `10×` too-easy.
+  3. Issuance versus the nominal 120 s schedule at fixed horizons, e.g. at `t = 14 d`: −4,642 blocks, 0 excess coins at `10×` hard-side, versus +4,784 blocks (`≈ +37.8 k` coins) at `10×` too-easy.
 
 ---
 
 ## 7. Deferred to the Pre-Mainnet Gate
 
-These do not block Testnet v0. Each needs its own §8(a) admission before Mainnet freeze, or is permanently omitted.
+Except where a bullet explicitly states a Testnet v0 §8(a) admission prerequisite, these do not block Testnet v0. Each Mainnet-deferred item needs its own §8(a) admission before Mainnet freeze, or is permanently omitted.
 
+- **Mainnet emission ratification (`#126`, `#113`, `#84`):** Testnet v0 adopts Direct `u128` Expanding Frontier (`K = 10 y`) in §5 as its target specification and working Mainnet candidate. Per `ARCHITECTURE.md` §8(a) and the Governance line above, **before Testnet v0 consensus admission of `emission.rs`**, the §5 invariants (genesis, strict cap, cumulative monotonicity, telescoping, 1-atom almost-monotonicity, and dyadic milestones `n = 1..=14`) MUST be G1-locked in `EmissionSpec.lean`, G2-proved under standard axioms, and checked against all 18 anchor vectors in CI (`emission.rs` remains prototype-only until then). **Deferred to Mainnet freeze:** full-`u64` mechanical Charon/Aeneas `U128` extraction (`#113`), scoped AWS Kani harnesses (`#84`), and final `#126` Mainnet economic sign-off (explicitly accepting Years 10–30 dilution vs. Years 50–150 PoW runway under the strict `21 M` hard cap with zero tail emission).
 - **Templates:** `0x01 ThresholdMultisig` (`1 ≤ k ≤ n ≤ MAX_MULTISIG_KEYS`, strictly increasing `key_digest[0] < … < key_digest[n−1]` and strictly increasing signer indices, so `2-of-2(K, K)` is impossible), `0x03 HashTimeLock` (preimage exactly `32 B`) and `0x02 DelayedVault`. Each is admitted only with independent G1/G2 proofs and vectors.
 - **`#72`** `chain_mmr_root` (tag `0x05`, header option ii).
 - **`#65` / `#85`** commodity-CPU verification benchmark, before `extra_sig_weight` is frozen for Mainnet.
@@ -275,4 +289,4 @@ All use `timestamp = 0`, `n_bits = 0x2010_0000`, `version = 1`, `nonce = prev_ha
 
 ---
 
-*Assisted-by: Antigravity (Gemini) for the #92 `v4` / `v5` source text; Claude Code (Anthropic) for consolidation into this file.*
+*Assisted-by: Antigravity (Gemini) for the #92 `v4` / `v5` source text; Claude Code (Anthropic) for consolidation into this file; Antigravity (Gemini) for v5.3 Direct u128 Expanding Frontier update.*
