@@ -29,7 +29,7 @@ class EmissionTests(unittest.TestCase):
                     1326445082 * (128 - rem // 16406) // 2**(epoch + 7))
                 self.assertEqual(m.baseline(h) - m.baseline(h - 1), expected)
 
-    def test_proposal(self):
+    def test_uniform(self):
         def supply(h):
             return m.hybrid(h, 10, 1000)
         end = 262980000
@@ -53,9 +53,53 @@ class EmissionTests(unittest.TestCase):
         self.assertEqual(m.stretch(1, 2, m.TERMINAL), 663222541)
         self.assertEqual(dict(m.schedules(5 * m.YEAR))["hyperbolic-5"], m.CAP // 2)
 
+    def test_frontier_eras(self):
+        for years in (4, 5, 10, 15, 20, 25):
+            start = 0
+            for n in range(1, 10):
+                end = (2**n - 1) * years * m.YEAR
+                expected = m.CAP * (2**n - 1) // 2**n
+                for stepped in (False, True):
+                    values = [m.frontier(end + d, years, stepped=stepped)
+                              for d in (-1, 0, 1)]
+                    self.assertEqual(values[1], expected)
+                    self.assertEqual(values, sorted(values))
+                mid = (start + end) // 2
+                self.assertGreater(m.frontier(mid, years),
+                                   m.frontier(mid, years, stepped=True))
+                start = end
+
+    def test_frontier_launch_and_boundaries(self):
+        self.assertEqual(m.frontier(1), 798539509)
+        self.assertEqual(m.frontier(30 * 720), 17107942973523)
+        self.assertEqual(m.frontier(150 * m.YEAR), 1968750000000000)
+        for h in (0, 1, 720, 5040, 21600, m.YEAR, 2**64 - 1):
+            # Independent complement form using ceiling division.
+            remaining = -(-(m.CAP * 2629800) // (h + 2629800))
+            self.assertEqual(m.frontier(h), m.CAP - remaining)
+        self.assertEqual(m.CAP - m.frontier(2**64 - 1), 300)
+        for h, years in ((-1, 10), (1, 0)):
+            with self.assertRaises(ValueError):
+                m.frontier(h, years)
+
+    def test_frontier_rounding(self):
+        def reward(h):
+            return m.frontier(h) - m.frontier(h - 1)
+        self.assertEqual([reward(39446999), reward(39447000)], [3119296, 3119297])
+        # At a distant height the ideal rate is below one atom per block.
+        h = 100_000_000_000
+        self.assertEqual({reward(h + i) for i in range(10)}, {0, 1})
+
+    def test_frontier_step_rates(self):
+        for y, annual in [(1, 1050000), (10, 1050000), (11, 262500),
+                          (30, 262500), (31, 65625)]:
+            delta = (m.frontier(y * m.YEAR, stepped=True)
+                     - m.frontier((y - 1) * m.YEAR, stepped=True))
+            self.assertEqual(delta, annual * 10**8)
+
     def test_sweep(self):
         previous = dict(m.schedules(0, True))
-        self.assertEqual(len(previous), 61)
+        self.assertEqual(len(previous), 67)
         self.assertEqual(set(previous.values()), {0})
         for h in [1, m.LAST, m.LAST + 1] + [
             y * m.YEAR + d for y in (250, 500, 1000, 2000, 10000)

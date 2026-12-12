@@ -62,6 +62,21 @@ def proportional_tail(elapsed):
     return supply + (supply // 10_000) * remainder // YEAR
 
 
+def frontier(h, years=10, *, stepped=False):
+    """Floor cumulative scheduled atoms once, including for partial eras."""
+    if h < 0 or years <= 0:
+        raise ValueError("expected nonnegative height and positive era length")
+    k = years * YEAR
+    if not stepped:
+        return CAP * h // (h + k)
+
+    # Era n starts at k*(2**n - 1), lasts k*2**n blocks and issues C/2**(n+1).
+    scale = 1 << ((1 + h // k).bit_length() - 1)
+    duration = k * scale
+    elapsed = h - k * (scale - 1)
+    return CAP * (2 * duration * (scale - 1) + elapsed) // (2 * duration * scale)
+
+
 def schedules(h, sweep=False):
     b = baseline(h)
     yield "wave2", b
@@ -70,7 +85,9 @@ def schedules(h, sweep=False):
     for share in (10, 20):
         slow = CAP * share // 100
         yield f"blend-{share}", stretch(h, 1, CAP - slow) + stretch(h, 8, slow)
-    yield "hyperbolic-5", CAP * h // (h + 5 * YEAR)
+    yield "hyperbolic-5", frontier(h, 5)  # preserve the existing CSV label
+    yield "frontier-10", frontier(h)
+    yield "frontier-step-10", frontier(h, stepped=True)
     yield "uniform-10-1000", hybrid(h, 10, 1000)
     yield "matched-terminal", hybrid(h, 10, 1000, TERMINAL)
     yield "75-15-10", (stretch(h, 1, CAP * 75 // 100)
@@ -81,6 +98,8 @@ def schedules(h, sweep=False):
     yield "uncapped-fixed", b + TAIL * elapsed // YEAR
     yield "uncapped-proportional", proportional_tail(elapsed) if elapsed else b
     if sweep:
+        for years in (4, 15, 20, 25):
+            yield f"frontier-{years}", frontier(h, years)
         for share in (5, 10, 15, 20, 25):
             for years in (100, 250, 500, 1000, 2000):
                 if (share, years) != (10, 1000):
@@ -93,7 +112,7 @@ def main():
     parser.add_argument("--years", nargs="+", type=int,
                         default=[1, 4, 12, 20, 50, 100, 200, 500, 1000, 1001])
     parser.add_argument("--sweep", action="store_true",
-                        help="also vary extended share, duration and taper")
+                        help="also vary founding period, extended share, duration and taper")
     args = parser.parse_args()
     out = csv.writer(sys.stdout, lineterminator="\n")
     if any(y < 1 or y > 10_000 for y in args.years):
