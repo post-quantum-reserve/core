@@ -3,10 +3,13 @@
 **Repository:** `post-quantum-reserve/core`  
 **Mission:** Post-Quantum, AI-Safe, Censorship-Resistant Decentralized Store of Value  
 **Canonical Values:** [`CONSTITUTION.md`](./CONSTITUTION.md)  
+**Working Architecture Baseline:** [`ARCHITECTURE.md`](./ARCHITECTURE.md)  
 **Incentives & Anti-Slop Policy:** [`INCENTIVES.md`](./INCENTIVES.md)  
 **Code, Spec & Security Review Rubric:** [`REVIEW.md`](./REVIEW.md)
 
-All autonomous coding agents (Antigravity, Claude Code, Codex, OpenCode, Lean provers) and human contributors operating in this repository MUST follow these rules.
+**Mandatory First Reads:** Before answering architecture questions, reviewing PRs, or writing code in this repository, read [`CONSTITUTION.md`](./CONSTITUTION.md), [`ARCHITECTURE.md`](./ARCHITECTURE.md), and [`INCENTIVES.md`](./INCENTIVES.md).
+
+All autonomous coding agents (Antigravity, Claude Code, Codex, OpenCode, Gemini CLI, GitHub Copilot, Lean provers) and human contributors operating in this repository MUST follow these rules.
 
 ---
 
