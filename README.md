@@ -5,14 +5,14 @@
 [![License](https://img.shields.io/badge/License-MIT_OR_Apache--2.0-0E8A16.svg)](./deny.toml)
 [![Open in GitHub Codespaces](https://img.shields.io/badge/Codespaces-Rust_%2B_Lean_4_Ready-1D76DB?logo=github)](https://codespaces.new/post-quantum-reserve/core)
 
-> **A proof-of-work coin built to stay sound through quantum computing and the AI era: 21 million maximum, no premine, hash-based signatures, and core rules machine-checked in Lean 4.**
+> **A pre-launch proof-of-work project with a 21 million PQR cap, no premine, hash-based signatures and Lean 4 proofs for selected prototype properties.**
 
 > [!NOTE]
 > **Pre-launch. No coin exists yet.** There is no token, sale, airdrop or presale, and there never will be one. PQR will only come into existence by mining after Mainnet launches. The design is still open and changes through public [RFCs](./rfcs/README.md). Anyone offering PQR today is not us.
 
 ## What It Is
 
-Post-Quantum Reserve (PQR) is a deliberately simple digital money for long-term saving. It works like early Bitcoin, with a few changes: signatures use only hash functions (NIST FIPS 205 SLH-DSA), so a quantum computer that breaks elliptic curves can't steal coins; core rules are machine-checked in Lean 4 and tested byte-for-byte against the Rust code; and after launch the base layer is frozen, with no admin keys, no on-chain governance and no smart contracts.
+Post-Quantum Reserve (PQR) is designed for long-term saving. The design uses hash-based signatures (NIST FIPS 205 SLH-DSA) and freezes the base layer after launch, with no admin keys, on-chain governance or smart contracts.
 
 | | |
 | --- | --- |
@@ -22,7 +22,7 @@ Post-Quantum Reserve (PQR) is a deliberately simple digital money for long-term 
 | **Signatures** | Hash-based `SLH-DSA-128s` across two hash families (SHA-2 and Keccak). No elliptic curves anywhere in consensus. |
 | **Blocks** | One block every 2 minutes, 2 MiB weight limit, ≈2 transactions/s `[estimate]`. The base layer is for settlement, not payments at scale. |
 | **Mining** | `SHA3-256` over `BLAKE3` of the block header ([`RFC-002`](./rfcs/002-proof-of-work.md)). |
-| **Verification** | Supply cap, value conservation and no-double-spend proved in Lean 4 (`0 sorry`, standard axioms only) and checked against the Rust code in CI. Proofs for the Testnet v0 emission schedule are pending ([#126](https://github.com/post-quantum-reserve/core/issues/126)). |
+| **Verification** | Lean checks a legacy halving model. The [Testnet v0 schedule](./rfcs/specs/wave2-tier1-consensus.md) starts with zero subsidy at genesis and still needs its own proofs. See the [proof inventory](./lean/formalization.yaml). |
 | **After launch** | Frozen base layer: no admin keys, no governance, no upgrades by vote. |
 
 ## What It Is Not
@@ -47,21 +47,22 @@ Only the [Constitution](./CONSTITUTION.md) is fixed. Everything else is proposed
 | Document | What It Covers |
 | --- | --- |
 | [`CONSTITUTION.md`](./CONSTITUTION.md) | Non-negotiable invariants: strictly 0% premine (100% pure PoW L1 emission), hard supply cap, permanent L1 ossification, hash-only post-quantum foundations, permissive licenses (`G0`), Lean 4 formal verification (`G2`). |
-| [`ARCHITECTURE.md`](./ARCHITECTURE.md) | Non-binding Testnet v0 working baseline, adversary model (`A1`–`A5`), **rejected alternatives** (e.g., no custom STARK VM at genesis, no lattices/BlockDAG), permanent Mainnet decisions, and Lean proof bar. |
+| [`ARCHITECTURE.md`](./ARCHITECTURE.md) | Ratified Testnet v0 Tier-1 target and implementation status, adversary model (`A1`–`A5`), **rejected alternatives** (e.g., no custom STARK VM at genesis, no lattices/BlockDAG), permanent Mainnet decisions, and Lean proof bar. |
 | [`docs/monetary-policy.md`](./docs/monetary-policy.md) | The emission schedule in plain language: milestones, fairness, dilution versus Bitcoin, and what is still open. |
 | [`INCENTIVES.md`](./INCENTIVES.md) | Phase 0 Credit-Only Mode (`LEDGER.json` recognition-only `credit_points`), contribution tiers (`T0`–`T4`, `SR`), claim rules, and executable-only Red-Team policy. |
 | [`AGENTS.md`](./AGENTS.md) | PR workflow, CI gates (`G0`–`G3`), `Assisted-by:` disclosure, and multi-pass review rules ([`REVIEW.md`](./REVIEW.md)). |
 
 ---
 
-## Already Verified on `main` (Live Lean 4 ↔ Rust Core)
+## What CI verifies
 
-Every pull request runs 5 automated CI gates ([`.github/workflows/ci-gates.yml`](./.github/workflows/ci-gates.yml)): `G0` (`cargo-deny` license audit), `G1` (Spec-Lock integrity), `G2` (Lean 4 build, standard-axiom audit & byte-for-byte Lean → Rust vector diffs), and `G3` (`cargo test --workspace --locked`).
+[CI](./.github/workflows/ci-gates.yml) checks repository metadata, licenses (G0), locked files (G1), Lean builds and axiom reports (G2), and Rust tests (G3). G2 compares exported samples with committed files. G3 checks Rust results on those samples. Agreement on selected inputs leaves full implementation equivalence open.
 
-| Verified Package / Crate | What Is Verified on `main` (`0 sorry`, Standard Axioms Only) | Rust / Benchmark Correspondence |
+| Package | Evidence and limits | Rust or benchmark checks |
 | --- | --- | --- |
-| [`lean/monetary-invariants`](./lean/monetary-invariants) | **9 theorems:** supply-cap convergence for the **legacy** Bitcoin-style halving prototype (`≤ 21,000,000 × 10^8` for all `h : Nat`; Testnet v0 now specifies the [emission schedule](./docs/monetary-policy.md) in [Wave 2 v5.3 §5](./rfcs/specs/wave2-tier1-consensus.md), re-lock pending, #126), Merkle completeness & binding (under an injective-hash idealization), value conservation, supply-cap bound, no-double-spend | [`crates/core-types`](./crates/core-types/src/lib.rs) verified against [`vectors/verified_vectors.json`](./vectors/verified_vectors.json) (CI `diff -u` enforced; legacy emission vectors) |
-| [`lean/mersenne31`](./lean/mersenne31) | **8 theorem suites:** Mersenne31 (`p = 2^31 - 1`) 62-bit division-free bit-shift reduction (`fastReduce x = x % P` for all `x < 2^62`), closure, commutativity, associativity, distributivity, identities & additive inverse | [`crates/core-types/src/mersenne31.rs`](./crates/core-types/src/mersenne31.rs) verified against [`vectors/mersenne31_vectors.json`](./vectors/mersenne31_vectors.json) (CI `diff -u` enforced) |
+| [Monetary invariants](./lean/monetary-invariants) | The legacy model halves every 210,000 blocks and pays 50 PQR at height zero. The [abstract transition lemmas](./lean/monetary-invariants/MonetaryInvariants/MonetarySpec.lean) assume valid transitions or spend batches. They do not prove node enforcement. Merkle binding assumes an injective compression function. | [Rust](./crates/core-types/src/lib.rs) checks [legacy emission and toy Merkle samples](./vectors/verified_vectors.json). The three abstract transition lemmas have no corresponding differential vectors. |
+| [Mersenne31](./lean/mersenne31) | Eight results with locked statements cover reduction below 2⁶² and field operations. [Two further results](./lean/mersenne31/Mersenne31/FastReduce64.lean) cover three-fold reduction below 2⁶⁴ and agreement below 2⁶². Those two statements are outside the G1 lock. | [Rust](./crates/core-types/src/mersenne31.rs) checks [field operations and reduction samples](./vectors/mersenne31_vectors.json). The exported reduction inputs are below 2⁶². |
+| [Hash differential tests](./crates/crypto-diff) | SHA-256, SHA3-256 and SHAKE256 | Rust checks independent implementations against each other and published test vectors. |
 | [`crates/pq-bench`](./crates/pq-bench/README.md) | Zero-dependency clean-room FIPS 180-4 SHA-256 (NIST CAVP KATs) + RFC 8391-inspired WOTS+-style (`w=16`, `w=256`), XMSS-style (`h=10`), and a reduced-height non-standard toy hypertree (none KAT-conformant to RFC 8391 or NIST FIPS 205 yet) | `cargo run --release -p pq-bench` outputs reproducible latency, size & `PeakAlloc` heap metrics |
 | [`lean/open-challenges`](./lean/open-challenges/README.md) | **Wave 1 Complete (4/4 solved):** `difficulty_clamp_bounds`, `cumulative_block_supply_mono`, `valid_batch_conservation_append`, `extract_proof_length_eq_path` | Verified under `leanprover/lean4:v4.14.0` |
 
@@ -91,7 +92,7 @@ Protocol design decisions are intentionally open to cryptographers and Red-Teame
 # Gate G0 — Permissive license audit
 cargo deny check licenses
 
-# Gate G3 — Rust workspace tests (including Lean 4 vector verification & NIST CAVP SHA-256 KATs)
+# Gate G3 — Rust workspace tests (including comparisons against Lean samples & NIST CAVP SHA-256 KATs)
 cargo test --workspace --locked
 
 # Run reproducible post-quantum signature benchmarks
