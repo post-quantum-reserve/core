@@ -20,6 +20,7 @@ import fnmatch
 import html
 import json
 import os
+from pathlib import Path
 import re
 import sys
 import urllib.error
@@ -191,12 +192,49 @@ def parse_codex_state(body: str, url: str, at: str) -> tuple[Pass | None, str | 
                 verdict="REQUEST CHANGES" if unresolved else "APPROVE"), sec_block
 
 
+LESSON_ID = re.compile(r"L(?:[0-9]{3,}|-[0-9]{6}-[a-z0-9]{4})")
+
+
+def learning_error(body: str, changes: list[dict]) -> str:
+    """Validate the PR's decision against file metadata and the trusted checkout."""
+    lines = [line.strip() for line in body.splitlines() if line.strip().startswith("Learning:")]
+    if len(lines) != 1:
+        return "Include exactly one Learning: line in PR body (LESSONS.md)"
+    field, sep, reason = lines[0].partition(" | ")
+    parts = field.split()
+    if len(parts) < 2 or parts[0] != "Learning:" or not sep or not re.search(r"\w", reason):
+        return "Use Learning: <decision> | <reason> (LESSONS.md)"
+    kind, *refs = parts[1:]
+    added = {f["filename"] for f in changes if f.get("status") == "added"
+             and re.fullmatch(r"lessons/entries/[^/]+\.json", f["filename"])}
+    if kind == "new" or added:
+        if (kind != "new" or not refs or not all(LESSON_ID.fullmatch(r) for r in refs)
+                or added != {f"lessons/entries/{r}.json" for r in refs}):
+            return "Use Learning: new with all and only the added lesson IDs"
+    elif kind == "existing":
+        root = Path(__file__).resolve().parents[1] / "lessons" / "entries"
+        if not refs or not all(len(r) <= 240 and LESSON_ID.fullmatch(r) and (root / f"{r}.json").is_file()
+                               for r in refs):
+            return "Cite existing lesson IDs from main"
+    elif kind == "prevented":
+        if len(refs) != 1 or not any(f["filename"] == refs[0] and f.get("status") != "removed"
+                                     for f in changes):
+            return "Cite one changed, retained file for structural prevention"
+    elif kind == "deferred":
+        if len(refs) != 1 or not re.fullmatch(r"#[1-9][0-9]*", refs[0]):
+            return "Cite a tracking issue number for deferred learning"
+    elif kind != "none" or refs:
+        return "Unknown learning decision or unexpected references (LESSONS.md)"
+    return ""
+
+
 def evaluate(gh: GitHub, repo: str, number: int) -> dict:
     pr = gh.request("GET", f"/repos/{repo}/pulls/{number}")
     head = pr["head"]["sha"]
     labels = {lab["name"] for lab in pr.get("labels", [])}
     # A rename counts as touching both its old and its new path.
-    files = [path for f in gh.pages(f"/repos/{repo}/pulls/{number}/files")
+    changes = list(gh.pages(f"/repos/{repo}/pulls/{number}/files"))
+    files = [path for f in changes
              for path in (f["filename"], f.get("previous_filename")) if path]
     commits = gh.pages(f"/repos/{repo}/pulls/{number}/commits")
 
@@ -333,7 +371,12 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
     else:
         state, desc = "success", f"{len(counted)} independent passes on head {head[:7]}"
 
+    problem = learning_error(pr.get("body") or "", changes)
+    if problem:
+        state, desc = "failure", problem
+
     return {
+        "learning_error": problem,
         "pr": number, "head": head, "in_category": in_category, "touches_g1": touches_g1,
         "authors": sorted(authors), "authoring_families": sorted(authoring_families),
         "counted": [p.__dict__ for p in counted],
