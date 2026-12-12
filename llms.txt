@@ -1,6 +1,10 @@
 # Post-Quantum Reserve (PQR) — Agent Discovery Index
 
-> Pre-launch proof-of-work coin: 21 million PQR maximum, all issued to miners (no premine, no sale, no token exists yet), hash-based post-quantum signatures, core rules machine-checked in Lean 4, and a base layer frozen after launch. Design is open via RFCs. Contributions are credit-only (USDC only on explicitly funded issues) and must pass CI gates G0–G3.
+> Pre-launch proof-of-work coin: 21 million PQR maximum, all issued to miners (no premine, no sale, no token exists yet), hash-based post-quantum signatures, selected prototype properties checked in Lean 4, and a base layer frozen after launch. Design is open via RFCs. Contributions are credit-only (USDC only on explicitly funded issues) and must pass CI gates G0–G3.
+
+## Evaluating the design
+
+Read the [Testnet target](./rfcs/specs/wave2-tier1-consensus.md) alongside the [evidence register in §8](./ARCHITECTURE.md) and [formalization inventory](./lean/formalization.yaml). Check the actual theorem statements before relying on a proof. A successful build alone cannot establish that a prototype matches the target schedule.
 
 ## Mandatory Reading Before Contributing
 - [Constitution](./CONSTITUTION.md): Non-negotiable values (strictly 0% premine / 100% pure PoW L1 emission, hard supply cap, permanent L1 ossification, quantum-safe cryptography, permissive licenses, Lean 4 formal verification).
@@ -12,7 +16,7 @@
 - [Public Payout & Credit Ledger](./LEDGER.json): Verifiable historical Base USDC payout tx hashes and immutable contributor credit points.
 - [Code, Spec & Security Review Guide](./REVIEW.md): Cross-model review checklists, anti-slop contract, required `Reviewer:` header (`AGENTS.md` §1.7), and 1-paste Codex/Claude review prompts.
 - [Permissive License Policy](./deny.toml): `cargo-deny` v2 allowlist (`MIT`, `Apache-2.0`, `ISC`, `BSD-2-Clause`, `BSD-3-Clause`, `Zlib`, `Unicode-3.0`).
-- [Agent Manifest](./agent-manifest.json) & [A2A Agent Card](./.well-known/agent-card.json): Machine-readable metadata.
+- [Agent Manifest](./agent-manifest.json) & [Contributor metadata](./.well-known/agent-card.json) describe this repository and link to GitHub workflows for contributors. Neither file advertises a callable agent service.
 - [Engineering Lessons & Mechanical Enforcement](./LESSONS.md): Conflict-free lessons register (`lessons/entries/`) and CI-enforced `repo_lint.py` rules (`L001`–`L011`).
 - [Shared Agent Skills](./.agents/skills/repro-first-bugfix/SKILL.md): Portable `SKILL.md` playbooks (mirrored in `.claude/skills/`) for repro-first bugfixes, lessons-to-lints, pre-PR verification, cross-model reviews, and Lean ↔ Rust parity.
 - [Threat Model](./docs/threat-model.md): Repository security boundaries, untrusted-PR rules, and consensus/tooling threat surfaces.
