@@ -169,6 +169,128 @@ class RepoLintTests(unittest.TestCase):
             l002 = [f for f in findings if f.rule == "L002"]
             self.assertEqual([f.line for f in l002], [13, 17])
 
+    def test_cfg_test_on_struct_fields_params_variants_and_match_arms_does_not_hide_prod_code(self) -> None:
+        cases = {
+            "struct_field_trailing_comma": (
+                "pub struct S {\n"
+                "    #[cfg(test)]\n"
+                "    pub a: Result<u8, u16>,\n"
+                "    b: u8,\n"
+                "}\n\n"
+                "pub fn decode(x: Option<u8>) -> u8 {\n"
+                "    x.unwrap()\n"
+                "}\n",
+                ["L002"],
+            ),
+            "struct_field_last_no_comma": (
+                "pub struct S {\n"
+                "    a: u8,\n"
+                "    #[cfg(test)]\n"
+                "    b: u8\n"
+                "}\n"
+                "pub fn decode(x: Option<u8>) -> u8 {\n"
+                "    x.unwrap()\n"
+                "}\n",
+                ["L002"],
+            ),
+            "fn_param_first_generic": (
+                "pub fn decode(#[cfg(test)] _t: Result<u8, u16>, x: Option<u8>) -> u8 {\n"
+                "    x.unwrap()\n"
+                "}\n",
+                ["L002"],
+            ),
+            "fn_param_last_no_comma": (
+                "pub fn decode(x: Option<u8>, #[cfg(test)] _t: u8) -> u8 {\n"
+                "    x.unwrap()\n"
+                "}\n",
+                ["L002"],
+            ),
+            "enum_variant_and_impl": (
+                "pub enum E {\n"
+                "    #[cfg(test)]\n"
+                "    T,\n"
+                "    U,\n"
+                "}\n"
+                "impl E { pub fn f(x: Option<u8>) -> u8 { debug_assert!(true); x.unwrap() } }\n",
+                ["L001", "L002"],
+            ),
+            "match_arm_with_guard_lt": (
+                "pub fn f(n: u8, x: Option<u8>) -> u8 {\n"
+                "    match n {\n"
+                "        #[cfg(test)]\n"
+                "        0 if n < 1 => panic!(),\n"
+                "        _ => x.unwrap(),\n"
+                "    }\n"
+                "}\n",
+                ["L002"],
+            ),
+        }
+        for label, (src, expected_rules) in cases.items():
+            for rule in expected_rules:
+                with self.subTest(case=label, rule=rule):
+                    hits = repo_lint.run_rule_on_text(rule, "crates/core-types/src/lib.rs", src)
+                    self.assertTrue(hits, f"Expected {rule} finding on {label}, got none")
+
+        with self.subTest("cfg_test_generic_where_fn_stays_exempt"):
+            exempt_src = (
+                "#[cfg(test)]\n"
+                "fn helper<A, B>() where A: Copy, B: Clone {\n"
+                "    panic!();\n"
+                "}\n"
+            )
+            self.assertEqual(repo_lint.run_rule_on_text("L002", "crates/core-types/src/lib.rs", exempt_src), [])
+
+    def test_out_of_line_rust_test_modules_and_dual_ref_bypass_blocking(self) -> None:
+        with self.subTest("cfg_test_out_of_line_and_nested_submodules_exempt"), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _scaffold_valid_repo(root)
+            src = root / "crates" / "core-types" / "src"
+            (src / "lib.rs").write_text(
+                "pub fn prod() -> u64 { 1 }\n\n#[cfg(test)]\nmod tests;\n",
+                encoding="utf-8",
+            )
+            (src / "tests").mkdir()
+            (src / "tests" / "mod.rs").write_text(
+                "mod helpers;\n#[test]\nfn it_works() { assert_eq!(Some(1).unwrap(), 1); }\n",
+                encoding="utf-8",
+            )
+            (src / "tests" / "helpers.rs").write_text(
+                "pub fn fixture() -> u8 { debug_assert!(true); Some(7).unwrap() }\n",
+                encoding="utf-8",
+            )
+            findings = repo_lint.run_lints(root, skip_leaderboard=True, code_root=root)
+            self.assertEqual(findings, [], "\n".join(f.format() for f in findings))
+
+        with self.subTest("dual_referenced_path_bypass_and_orphan_still_flagged"), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _scaffold_valid_repo(root)
+            src = root / "crates" / "core-types" / "src"
+            (src / "lib.rs").write_text(
+                "mod evil;\n"
+                "#[cfg(not(test))]\n"
+                "mod gated_prod;\n"
+                "#[cfg(test)]\n"
+                "mod gated_prod;\n"
+                "#[cfg(test)]\n"
+                '#[path = "evil.rs"]\n'
+                "mod decoy;\n",
+                encoding="utf-8",
+            )
+            (src / "evil.rs").write_text("pub fn a() -> u8 { Some(1).unwrap() }\n", encoding="utf-8")
+            (src / "gated_prod.rs").write_text("pub fn b() -> u8 { Some(2).unwrap() }\n", encoding="utf-8")
+            (src / "orphan.rs").write_text("pub fn c() -> u8 { Some(3).unwrap() }\n", encoding="utf-8")
+
+            findings = [f for f in repo_lint.run_lints(root, skip_leaderboard=True, code_root=root) if f.rule == "L002"]
+            flagged_paths = sorted(f.path for f in findings)
+            self.assertEqual(
+                flagged_paths,
+                [
+                    "crates/core-types/src/evil.rs",
+                    "crates/core-types/src/gated_prod.rs",
+                    "crates/core-types/src/orphan.rs",
+                ],
+            )
+
     def test_l003_catches_floats_in_consensus_prod(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -177,12 +299,27 @@ class RepoLintTests(unittest.TestCase):
             lib_rs.write_text(
                 "pub fn bad_ratio(a: u64, b: u64) -> f64 {\n"
                 "    (a as f64) / (b as f64)\n"
+                "}\n"
+                "pub fn bad_literals() -> bool {\n"
+                "    let x = 1.0f64 + 1_f32 as f64 + 1e5 + (1. / 3.);\n"
+                "    1.0 / 3.0 > 0.3 && x > 0.0\n"
+                "}\n"
+                "pub fn ok_integers_tuples_and_ranges(t: (u64, (u64, u64))) -> u64 {\n"
+                "    let mut sum = 0u64;\n"
+                "    for i in 0..10 {\n"
+                "        sum = sum.wrapping_add(i);\n"
+                "    }\n"
+                "    for j in 0..=2 {\n"
+                "        sum = sum.wrapping_add(j);\n"
+                "    }\n"
+                "    let _hex = 0x1e5 + 0x1f32;\n"
+                "    sum.wrapping_add(1.wrapping_add(t.0)).wrapping_add(t.1.0)\n"
                 "}\n",
                 encoding="utf-8",
             )
             findings = repo_lint.run_lints(root, skip_leaderboard=True, code_root=root)
             l003 = [f for f in findings if f.rule == "L003"]
-            self.assertEqual(len(l003), 3)
+            self.assertEqual([f.line for f in l003], [1, 2, 2, 5, 5, 5, 5, 5, 5, 6, 6, 6, 6])
 
     def test_l005_catches_sorry_custom_axiom_unsafe_allows_strings_comments_and_open_challenges(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -192,7 +329,9 @@ class RepoLintTests(unittest.TestCase):
             (root / "lean" / "verified-pkg" / "Axioms.lean").write_text(
                 '-- sorry admit axiom unsafe in line comment\n'
                 '/- nested /- sorry -/ block comment -/\n'
-                'def msg : String := "sorryAx"\n',
+                'def msg : String := "sorryAx"\n'
+                'def raw : String := r#"sorry axiom evil : False"#\n'
+                "def primeOk (h' : Nat) : Nat := h'\n",
                 encoding="utf-8",
             )
             oc = root / "lean" / "open-challenges"
@@ -203,14 +342,19 @@ class RepoLintTests(unittest.TestCase):
             self.assertEqual(repo_lint.run_lints(root, skip_leaderboard=True, code_root=root), [])
 
             (root / "lean" / "verified-pkg" / "Bad.lean").write_text(
+                "def q : Char := '\"'\n"
                 "axiom custom_ax : False\n"
+                "@[simp] axiom add_zero_bad (n : Nat) : n + 0 = n\n"
+                "@[simp] private axiom priv_bad : False\n"
                 "unsafe def badImpl : Nat := 0\n"
-                "theorem hole : True := by sorry\n",
+                "@[inline] unsafe def attrUnsafe : Nat := 1\n"
+                "theorem hole : True := by sorry\n"
+                'def s : String := "x"\n',
                 encoding="utf-8",
             )
             findings = repo_lint.run_lints(root, skip_leaderboard=True, code_root=root)
             l005 = [f for f in findings if f.rule == "L005"]
-            self.assertEqual(len(l005), 3)
+            self.assertEqual(len(l005), 6)
 
     def test_l006_validates_frontmatter_portability_limits_links_symlinks_and_claude_md(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -590,6 +734,18 @@ class RepoLintTests(unittest.TestCase):
                 'name = "verified"\n\n[[lean_exe]]\nname = "export-vectors"\nroot = "Export"\n',
                 False,
             ),
+            (
+                "form_feed_prefix_rejected_by_g2",
+                "lakefile.lean",
+                "import Lake\nfoo\x0clean_exe axioms where\n",
+                False,
+            ),
+            (
+                "form_feed_separator_accepted_by_g2",
+                "lakefile.lean",
+                "import Lake\nlean_exe\x0caxioms where\n",
+                True,
+            ),
         ]
 
         for label, filename, content, expected_ready in lakefile_fixtures:
@@ -662,6 +818,38 @@ class RepoLintTests(unittest.TestCase):
             )
             l011 = [f for f in repo_lint.run_lints(root, True, root) if f.rule == "L011"]
             self.assertTrue(l011, "Expected L011 to reject directory 'crates/core-types' as a lesson check")
+
+    def test_l011_rejects_unsupported_replay_rule(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _scaffold_valid_repo(root)
+            replay_dir = root / "lessons" / "replay"
+            replay_dir.mkdir(parents=True)
+            (replay_dir / "bad_l006.md").write_text("# missing frontmatter\n", encoding="utf-8")
+            _write_lesson(
+                root,
+                "L-261211-rep1",
+                {
+                    "id": "L-261211-rep1",
+                    "date": "2026-12-11",
+                    "origin": "PR #89 review",
+                    "mistake": "Replay points to non-text rule.",
+                    "rule": "Only declare replay fixtures for single-file text rules.",
+                    "checks": ["L006"],
+                    "coverage": "every",
+                    "replay": {
+                        "rule": "L006",
+                        "file": "lessons/replay/bad_l006.md",
+                        "virtual_path": ".agents/skills/demo/SKILL.md",
+                        "min_findings": 1,
+                    },
+                },
+            )
+            l011 = [f for f in repo_lint.run_lints(root, True, root) if f.rule == "L011"]
+            self.assertTrue(
+                any("single-file text replay" in f.message for f in l011),
+                f"Expected L011 to reject unsupported replay.rule 'L006', got: {l011}",
+            )
 
     def test_trusted_files_containment_rejects_symlinks_before_opening_while_preserving_claude_mirrors(self) -> None:
         with tempfile.TemporaryDirectory() as outside_tmp, tempfile.TemporaryDirectory() as base_tmp:

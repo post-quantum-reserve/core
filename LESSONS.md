@@ -25,7 +25,7 @@ Each `lessons/entries/<id>.json` contains:
   - `component`: Scoped to one specific crate, script, or tool.
   - `one`: Covers only the initial instance; MUST set a non-empty `gap` describing the repo-wide check needed to reach `every`.
   - `judgment`: Design or review judgment call that no deterministic check can decide automatically.
-- `replay` *(optional, strongly recommended for lint rules)*: `{"rule": "<RULE_ID>", "file": "lessons/replay/<name>", "virtual_path": "<target-path>", "min_findings": <int>}` pointing to a frozen failure fixture (`<= 50 KiB`) verified by [`scripts/test_repo_lint.py`](./scripts/test_repo_lint.py).
+- `replay` *(optional, strongly recommended for single-file text rules `L001`, `L002`, `L003`, `L005`)*: `{"rule": "<RULE_ID>", "file": "lessons/replay/<name>", "virtual_path": "<target-path>", "min_findings": <int>}` pointing to a frozen failure fixture (`<= 50 KiB`) verified by [`scripts/test_repo_lint.py`](./scripts/test_repo_lint.py). Repo-structure rules (`L006`, `L007`, `L010`, `L011`) are tested directly in [`scripts/test_repo_lint.py`](./scripts/test_repo_lint.py).
 
 ### Append-Only History (`lessons-kept`)
 
