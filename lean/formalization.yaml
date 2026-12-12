@@ -116,3 +116,75 @@ packages:
         symbol: Mersenne31.field_identity_inverse
         statement_def: Mersenne31.FieldIdentityInverseStmt
         status: verified
+  - name: wire-codec
+    path: lean/wire-codec
+    mapped_rust_crate: crates/core-types
+    vector_export_exe: export-vectors
+    verified_vectors_file: vectors/codec_vectors.json
+    sparse_checkout_paths:
+      - lean/wire-codec
+    locked_spec_files:
+      - lean/wire-codec/WireCodec/CodecSpec.lean
+    editable_proof_files:
+      - lean/wire-codec/WireCodec/CodecProofs.lean
+    theorems:
+      - id: exact_bijection
+        symbol: WireCodec.exact_bijection
+        statement_def: WireCodec.ExactBijectionStmt
+        status: verified
+      - id: non_malleability
+        symbol: WireCodec.non_malleability
+        statement_def: WireCodec.NonMalleabilityStmt
+        status: verified
+      - id: encode_injective
+        symbol: WireCodec.encode_injective
+        statement_def: WireCodec.EncodeInjectiveStmt
+        status: verified
+      - id: payload_codecs_bijective
+        symbol: WireCodec.payload_codecs_bijective
+        statement_def: WireCodec.PayloadCodecsBijectiveStmt
+        status: verified
+      - id: header_length
+        symbol: WireCodec.header_length
+        statement_def: WireCodec.HeaderLengthStmt
+        status: verified
+      - id: compact_size_minimal
+        symbol: WireCodec.compactSize_minimal
+        statement_def: WireCodec.CompactSizeMinimalStmt
+        status: verified
+      - id: n_bits_canonical
+        symbol: WireCodec.nBits_canonical
+        statement_def: WireCodec.NBitsCanonicalStmt
+        status: verified
+      - id: sighash_injective
+        symbol: WireCodec.sighash_injective
+        statement_def: WireCodec.SighashInjectiveStmt
+        status: verified
+      - id: sighash_length
+        symbol: WireCodec.sighash_length
+        statement_def: WireCodec.SighashLengthStmt
+        status: verified
+      - id: coinbase_height_separation
+        symbol: WireCodec.coinbase_height_separation
+        statement_def: WireCodec.CoinbaseHeightSeparationStmt
+        status: verified
+      - id: domain_tag_registry
+        symbol: WireCodec.domain_tag_registry
+        statement_def: WireCodec.DomainTagRegistryStmt
+        status: verified
+      - id: identifier_preimages
+        symbol: WireCodec.identifier_preimages
+        statement_def: WireCodec.IdentifierPreimagesStmt
+        status: verified
+      - id: subdigest_preimages
+        symbol: WireCodec.subdigest_preimages
+        statement_def: WireCodec.SubDigestPreimagesStmt
+        status: verified
+      - id: transaction_rejects_mismatch
+        symbol: WireCodec.transaction_rejects_mismatch
+        statement_def: WireCodec.TransactionRejectsMismatchStmt
+        status: verified
+      - id: payload_lengths
+        symbol: WireCodec.payload_lengths
+        statement_def: WireCodec.PayloadLengthsStmt
+        status: verified
