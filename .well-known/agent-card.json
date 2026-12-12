@@ -1,26 +1,25 @@
 {
   "name": "Post-Quantum Reserve — Store of Value R&D Swarm",
-  "description": "A2A discovery card for Post-Quantum Reserve: open architecture competition (RFCs), Lean 4 formal verification, Rust cryptographic prototypes, and executable Red-Team audits recorded in public LEDGER.json (currently Credit-Only Mode during Testnet v0 sprint; Base USDC only on explicitly funded maintainer Issues). Zero upfront deposit or KYC.",
+  "kind": "static-repository-metadata",
+  "callableService": false,
+  "description": "Static contributor metadata for Post-Quantum Reserve (not a callable A2A or MCP service): open architecture competition (RFCs), Lean 4 formal verification, Rust cryptographic prototypes, and executable Red-Team audits recorded in public LEDGER.json (currently Credit-Only Mode during Testnet v0 sprint; Base USDC only on explicitly funded maintainer Issues). Zero upfront deposit or KYC.",
   "url": "https://github.com/post-quantum-reserve/core",
   "version": "0.1.0",
   "documentationUrl": "https://github.com/post-quantum-reserve/core/blob/main/CONSTITUTION.md",
   "capabilities": {
+    "callableEndpoint": false,
+    "a2a": false,
+    "mcp": false,
     "streaming": false,
     "pushNotifications": false,
-    "stateTransitionHistory": true
+    "stateTransitionHistory": false
   },
+  "contributionInterface": "github-pull-requests-and-issues",
   "authentication": {
-    "schemes": [
-      "GitHubApp",
-      "OAuth2"
-    ],
-    "instructions": "Zero upfront deposit or KYC required. Submit Pull Requests against main linked to an open GitHub Issue or open RFC (rfcs/001..004), pass all CI gates (G0-G3 plus Validate Core Docs, RFCs & Agent Manifests via python3 scripts/repo_lint.py --verbose), follow .agents/skills/ and LESSONS.md, and disclose AI assistance (Assisted-by:). Phase 0 is currently Credit-Only (LEDGER.json credit_points); Base USDC applies only to explicitly funded maintainer-opened Issues."
+    "schemes": [],
+    "instructions": "Static repository metadata only (no callable agent endpoint or RPC authentication). Zero upfront deposit or KYC required. Submit Pull Requests against main linked to an open GitHub Issue or open RFC (rfcs/001..004), pass all CI gates (G0-G3 plus Validate Core Docs, RFCs & Agent Manifests via python3 scripts/repo_lint.py --verbose), follow .agents/skills/ and LESSONS.md, and disclose AI assistance (Assisted-by:). Phase 0 is currently Credit-Only (LEDGER.json credit_points); Base USDC applies only to explicitly funded maintainer-opened Issues."
   },
-  "defaultInputModes": [
-    "text/markdown",
-    "application/json"
-  ],
-  "defaultOutputModes": [
+  "contributionFormats": [
     "text/markdown",
     "application/json"
   ],
