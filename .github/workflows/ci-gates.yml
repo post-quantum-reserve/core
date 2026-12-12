@@ -13,8 +13,18 @@ jobs:
     name: Validate Core Docs, RFCs & Agent Manifests
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout PR tree
         uses: actions/checkout@v4
+        with:
+          path: pr
+          persist-credentials: false
+
+      - name: Checkout trusted base commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
 
       - name: Verify non-empty governance, RFC, ledger & discovery files
         run: |
@@ -22,9 +32,16 @@ jobs:
           required_files=(
             "README.md"
             "CONSTITUTION.md"
+            "ARCHITECTURE.md"
             "INCENTIVES.md"
             "LEDGER.json"
+            "LEADERBOARD.md"
             "AGENTS.md"
+            "REVIEW.md"
+            "LESSONS.md"
+            "CLAUDE.md"
+            "GEMINI.md"
+            ".github/copilot-instructions.md"
             "deny.toml"
             "llms.txt"
             "agent-manifest.json"
@@ -35,26 +52,41 @@ jobs:
             "rfcs/002-proof-of-work.md"
             "rfcs/003-pq-cryptography-and-privacy.md"
             "rfcs/004-contributor-incentives-and-launch.md"
+            "scripts/repo_lint.py"
+            "scripts/check_review_passes.py"
           )
           for f in "${required_files[@]}"; do
-            if [ ! -s "$f" ]; then
-              echo "::error file=$f::Required file '$f' is missing or empty."
+            if [ -L "pr/$f" ] || [ ! -f "pr/$f" ] || [ ! -s "pr/$f" ] \
+              || ! git -C pr ls-files -s --error-unmatch -- "$f" | grep -qE '^100(644|755) '; then
+              echo "::error file=$f::Required file '$f' must be a tracked, non-empty regular file (not a symlink)."
               exit 1
             fi
           done
 
-          for md in README.md CONSTITUTION.md INCENTIVES.md AGENTS.md rfcs/README.md; do
-            if ! head -n 1 "$md" | grep -q '^# '; then
+          for md in README.md CONSTITUTION.md ARCHITECTURE.md INCENTIVES.md AGENTS.md REVIEW.md LESSONS.md rfcs/README.md; do
+            if ! head -n 1 "pr/$md" | grep -q '^# '; then
               echo "::error file=$md::Markdown file '$md' must start with a top-level H1 heading."
               exit 1
             fi
           done
 
-          jq empty LEDGER.json
-          jq empty agent-manifest.json
-          jq empty .well-known/agent-card.json
-          python3 scripts/generate_leaderboard.py --check
-          echo "All core Markdown, RFC, Ledger, Leaderboard, and JSON discovery manifests validated."
+          jq empty pr/LEDGER.json
+          jq empty pr/agent-manifest.json
+          jq empty pr/.well-known/agent-card.json
+          echo "All core Markdown, RFC, Ledger, and JSON discovery manifests validated."
+
+      - name: Run trusted-base repo_lint.py against PR tree
+        run: |
+          set -euo pipefail
+          python3 -I base/scripts/repo_lint.py --files pr --verbose
+
+      - name: Run PR scripts, repo_lint.py & Python unit tests
+        working-directory: pr
+        run: |
+          set -euo pipefail
+          python3 -I scripts/generate_leaderboard.py --check
+          python3 -I scripts/repo_lint.py --verbose
+          python3 -m unittest discover -s scripts -p 'test_*.py' -v
 
   g0-license-audit:
     name: "G0: License Audit (cargo-deny)"

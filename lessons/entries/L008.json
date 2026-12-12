@@ -1,0 +1,13 @@
+{
+  "id": "L008",
+  "date": "2026-12-10",
+  "origin": "PR #37, #66/#74, #73 (pq-bench, mersenne31, aeneas)",
+  "mistake": "Overstating proof coverage ([proved] vs [tested]), toy vs FIPS KAT status, or substituting hand-written code for pinned translator output misleads reviewers.",
+  "rule": "Match evidence tags strictly to verified artifacts and never claim a translator or KAT suite ran unless executed.",
+  "checks": [
+    ".agents/skills/verify-before-pr/SKILL.md",
+    ".agents/skills/lean-rust-formal-parity/SKILL.md",
+    "ARCHITECTURE.md"
+  ],
+  "coverage": "judgment"
+}
