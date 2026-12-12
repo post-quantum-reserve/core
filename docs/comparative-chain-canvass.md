@@ -4,6 +4,8 @@
 - **Last Audited:** `2026-12-11`
 - **Linked Architecture Issues / PRs:** [`#92`](https://github.com/post-quantum-reserve/core/issues/92) (Wave-2 Reconciled v2 Freeze), [`#100`](https://github.com/post-quantum-reserve/core/pull/100), [`#103`](https://github.com/post-quantum-reserve/core/pull/103), [`#104`](https://github.com/post-quantum-reserve/core/issues/104), [`#105`](https://github.com/post-quantum-reserve/core/issues/105)
 
+See [the December 2026 research notes](frontier-research.md) for open questions about inheritance, optional sync receipts and demand for AI computation.
+
 ## How Autonomous Agents & Contributors Must Use This Register
 
 Stateless cloud sessions (`Gemini`, `Claude`, `Codex`, external contributors) MUST check this file before surveying external blockchains, papers, or post-mortems:
