@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import subprocess
 import sys
@@ -120,6 +122,58 @@ class TestPqrFormalBench(unittest.TestCase):
         self.assertEqual(parsed["task_id"], "starter.difficulty_clamp_bounds")
         self.assertIn(parsed["reward"], (0, 1))
         self.assertEqual(parsed["checks"]["anti_cheat"]["status"], "pass")
+
+    def test_skip_rust_on_rust_backed_task_is_incomplete_and_non_scoring(self) -> None:
+        manifest = rb.load_manifest()
+        task = next(t for t in manifest["tasks"] if t["id"] == "monetary.supply_cap_bound")
+        vectors_text = (REPO_ROOT / task["verified_vectors_file"]).read_text(encoding="utf-8")
+        ok_proc = subprocess.CompletedProcess(
+            args=["lake"], returncode=0, stdout=vectors_text, stderr=""
+        )
+
+        with (
+            mock.patch("shutil.which", return_value="/usr/bin/fake"),
+            mock.patch.object(rb, "_run_cmd", return_value=ok_proc),
+        ):
+            for strict in (False, True):
+                res = rb.evaluate_task(
+                    task,
+                    repo_root=REPO_ROOT,
+                    require_all_tools=strict,
+                    skip_rust=True,
+                )
+                self.assertEqual(res["status"], "incomplete")
+                self.assertEqual(res["reward"], 0)
+                self.assertFalse(res["scoring_complete"])
+                self.assertTrue(res["partial_run"])
+                self.assertEqual(res["checks"]["anti_cheat"]["status"], "pass")
+                self.assertEqual(res["checks"]["lean_build"]["status"], "pass")
+                self.assertEqual(res["checks"]["lean_axioms"]["status"], "pass")
+                self.assertEqual(res["checks"]["vector_diff"]["status"], "pass")
+                self.assertEqual(res["checks"]["rust_tests"]["status"], "skipped_by_flag")
+
+            jsonl_buf = io.StringIO()
+            with contextlib.redirect_stdout(jsonl_buf):
+                rc_strict = rb.main(
+                    ["--task", "monetary.supply_cap_bound", "--skip-rust", "--require-all-tools", "--jsonl"]
+                )
+            self.assertEqual(rc_strict, 1)
+            strict_row = json.loads(jsonl_buf.getvalue().strip())
+            self.assertEqual(strict_row["status"], "incomplete")
+            self.assertEqual(strict_row["reward"], 0)
+            self.assertTrue(strict_row["partial_run"])
+            self.assertFalse(strict_row["scoring_complete"])
+
+            json_buf = io.StringIO()
+            with contextlib.redirect_stdout(json_buf):
+                rc_soft = rb.main(["--task", "monetary.supply_cap_bound", "--skip-rust", "--json"])
+            self.assertEqual(rc_soft, 0)
+            summary = json.loads(json_buf.getvalue())
+            self.assertEqual(summary["passed_tasks"], 0)
+            self.assertEqual(summary["incomplete_tasks"], 1)
+            self.assertEqual(summary["failed_tasks"], 0)
+            self.assertTrue(summary["partial_run"])
+            self.assertFalse(summary["scoring_complete"])
 
 
 if __name__ == "__main__":

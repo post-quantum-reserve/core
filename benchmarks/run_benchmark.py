@@ -336,27 +336,33 @@ def evaluate_task(
                             "diff_preview": diff_preview,
                         }
 
-    if task.get("rust_crate") and not skip_rust:
-        cargo_bin = shutil.which("cargo")
-        if cargo_bin is None:
-            missing_status = "fail" if require_all_tools else "skipped_missing_tool"
+    if task.get("rust_crate"):
+        if skip_rust:
             checks["rust_tests"] = {
-                "status": missing_status,
-                "detail": "cargo executable not found on PATH",
+                "status": "skipped_by_flag",
+                "detail": "Rust workspace tests skipped via --skip-rust (partial, non-scoring run)",
             }
         else:
-            dbg = _run_cmd([cargo_bin, "test", "--workspace", "--locked"], cwd=repo_root)
-            rel = (
-                _run_cmd([cargo_bin, "test", "--workspace", "--locked", "--release"], cwd=repo_root)
-                if dbg.returncode == 0
-                else None
-            )
-            passed = dbg.returncode == 0 and rel is not None and rel.returncode == 0
-            checks["rust_tests"] = {
-                "status": "pass" if passed else "fail",
-                "debug_returncode": dbg.returncode,
-                "release_returncode": rel.returncode if rel is not None else None,
-            }
+            cargo_bin = shutil.which("cargo")
+            if cargo_bin is None:
+                missing_status = "fail" if require_all_tools else "skipped_missing_tool"
+                checks["rust_tests"] = {
+                    "status": missing_status,
+                    "detail": "cargo executable not found on PATH",
+                }
+            else:
+                dbg = _run_cmd([cargo_bin, "test", "--workspace", "--locked"], cwd=repo_root)
+                rel = (
+                    _run_cmd([cargo_bin, "test", "--workspace", "--locked", "--release"], cwd=repo_root)
+                    if dbg.returncode == 0
+                    else None
+                )
+                passed = dbg.returncode == 0 and rel is not None and rel.returncode == 0
+                checks["rust_tests"] = {
+                    "status": "pass" if passed else "fail",
+                    "debug_returncode": dbg.returncode,
+                    "release_returncode": rel.returncode if rel is not None else None,
+                }
 
     statuses = [c["status"] for c in checks.values()]
     if all(s == "pass" for s in statuses):
@@ -369,6 +375,9 @@ def evaluate_task(
         overall = "incomplete"
         reward = 0
 
+    partial_run = any(s.startswith("skipped") for s in statuses)
+    scoring_complete = overall == "pass"
+
     duration_ms = int((time.monotonic() - started) * 1000)
     return {
         "schema_version": "1.0.0",
@@ -377,6 +386,8 @@ def evaluate_task(
         "symbol": task["symbol"],
         "status": overall,
         "reward": reward,
+        "partial_run": partial_run,
+        "scoring_complete": scoring_complete,
         "duration_ms": duration_ms,
         "checks": checks,
     }
@@ -475,6 +486,10 @@ def main(argv: list[str] | None = None) -> int:
             "license": manifest["license"],
             "total_tasks": len(results),
             "passed_tasks": sum(1 for r in results if r["status"] == "pass"),
+            "incomplete_tasks": sum(1 for r in results if r["status"] == "incomplete"),
+            "failed_tasks": sum(1 for r in results if r["status"] == "fail"),
+            "partial_run": any(r["partial_run"] for r in results),
+            "scoring_complete": bool(results) and all(r["scoring_complete"] for r in results),
             "total_reward": sum(r["reward"] for r in results),
             "results": results,
         }
