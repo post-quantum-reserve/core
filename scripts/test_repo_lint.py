@@ -695,6 +695,33 @@ class RepoLintTests(unittest.TestCase):
             l002 = [f for f in repo_lint.run_lints(root, skip_leaderboard=True, code_root=root) if f.rule == "L002"]
             self.assertEqual([f.path for f in l002], ["crates/core-types/src/user/evil.rs"])
 
+        with self.subTest("cfg_attr_bracketed_macro_use_extern_crate"), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _scaffold_valid_repo(root)
+            (root / "crates" / "core-types" / "Cargo.toml").write_text(
+                '[package]\nname = "core-types"\nversion = "0.1.0"\nedition = "2021"\n\n'
+                '[dependencies]\nhelper = { path = "../helper" }\n',
+                encoding="utf-8",
+            )
+            (root / "crates" / "helper" / "src").mkdir(parents=True)
+            (root / "crates" / "helper" / "Cargo.toml").write_text(
+                '[package]\nname = "helper"\nversion = "0.1.0"\nedition = "2021"\n',
+                encoding="utf-8",
+            )
+            (root / "crates" / "helper" / "src" / "lib.rs").write_text(
+                "#[macro_export]\nmacro_rules! vec { ($($t:tt)*) => { #[cfg(not(test))] $($t)* }; }\n",
+                encoding="utf-8",
+            )
+            src = root / "crates" / "core-types" / "src"
+            (src / "lib.rs").write_text(
+                '#[cfg_attr(all(), doc = concat![""], macro_use)]\nextern crate helper;\n'
+                "vec!(mod evil;);\n#[cfg(test)]\nmod evil;\n",
+                encoding="utf-8",
+            )
+            (src / "evil.rs").write_text("pub fn e(x: Option<u8>) -> u8 { x.unwrap() }\n", encoding="utf-8")
+            l002 = [f for f in repo_lint.run_lints(root, skip_leaderboard=True, code_root=root) if f.rule == "L002"]
+            self.assertEqual([f.path for f in l002], ["crates/core-types/src/evil.rs"])
+
         with self.subTest("reachable_consensus_deps_and_ignore_unrelated"), tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _scaffold_valid_repo(root)

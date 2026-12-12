@@ -1520,7 +1520,7 @@ def _has_prod_macro_with_mod_or_include(raw: str) -> bool:
     prod = extract_rust_prod_code(raw)
     n = len(prod)
     has_glob_use = bool(re.search(r"\buse\b[^;]*::\s*\*", prod))
-    if re.search(r"#\s*!?\s*\[[^\]]*\b(?:r#)?macro_use\b", prod):
+    if re.search(r"\bmacro_use\b", prod):
         return True
     for m in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*!(?!=)", prod):
         name = m.group(1)
