@@ -17,7 +17,7 @@ Specifically, this RFC specifies four concrete, non-conflicting invariants and i
 
 1. **L1 `256-bit` Commitment Floor Invariant (`0` extra L1 bytes):** Document and preserve the rule that every consensus hash commitment stays full `32 B` (`256-bit`) `SHA3-256`, never truncated to `160` or `128` bits.
 2. **Decoupled `SessionKeySource` Boundary Inside `#86` `PeerTransport` (Zone-2 Only):** Separate session-key acquisition from symmetric AEAD stream framing so static operator PSKs, future PQ KEMs, and future **QKD (`ETSI GS QKD 014`)** keys drop in without rewriting node P2P or touching L1.
-3. **Monotonic `EntropySource` Mixing, `PQR-AE-SLH` Anti-Exfiltration & Stateless-Sighash `PQR-PSBT` Contract (Zone-3 Only, `#96` Deliverable 4):** Mix optional hardware TRNG/QRNG entropy monotonically on top of the OS CSPRNG, defend air-gapped `SLH-DSA` signers against single-signature `SK.seed` exfiltration (`"PQ Dark Skippy"`, `#105` Finding 11) using two `SHA3-256` checks with zero L1 verifier changes, and standardize stateless input-amount sighash verification for tiny-SRAM microcontrollers.
+3. **Monotonic `EntropySource` Mixing, `PQR-AE-SLH` Anti-Exfiltration & Stateless-Sighash `PQR-PSBT` Contract (Zone-3 Only, `#96` Deliverable 4):** Mix optional hardware TRNG/QRNG entropy monotonically on top of the OS CSPRNG, defend air-gapped `SLH-DSA` signers against single-signature `SK.seed` exfiltration (`"PQ Dark Skippy"`, `#105` Finding 11) via two `SHA3-256` commitment/coin-flip checks plus mandatory host-side `SLH-DSA.Verify` before broadcast (zero L1 verifier changes), and standardize stateless input-amount sighash verification for tiny-SRAM microcontrollers.
 4. **Off-Consensus `BlockArchive` Framing (`u64` Offsets & Prunable `BaseTx`/`TxWitness`) + UTXO-First Validation Order (`#86` Zone-2 Hygiene):** Prevent `4 GiB` archive-offset overflow (`Project Loupe`), align cold disk layout with `BaseTx`/`TxWitness` pruning, and stop CPU DoS via cheap RAM UTXO lookup before `SLH-DSA.Verify`.
 
 None of these additions change L1 wire bytes, weaken formal-verification guarantees, pull in new crate dependencies, or close off any open Pre-Mainnet design question.
@@ -43,8 +43,8 @@ In [`wave2-tier1-consensus.md`](../specs/wave2-tier1-consensus.md) §2.3 and §4
 
 This RFC formalizes the invariant across all future Pre-Mainnet specifications and Lean specs:
 
-- **Invariant:** Every L1 consensus hash commitment—including `locking_digest` (`0x30`), Merkle roots/leaves/nodes, transaction and block identifiers, sighash preimage digests, and **any** future Pre-Mainnet template commitment (`0x01`–`0x03`, if admitted)—MUST preserve a full **`32 B` (`256-bit`)** output width (`≥ 128-bit` generic quantum collision resistance).
-- **Prohibition:** Truncating L1 addresses, script commitments, or hashlocks to `20 B` (`160-bit`, Bitcoin legacy P2PKH/P2SH style) or `16 B` (`128-bit`) is permanently rejected.
+- **Invariant:** Every L1 consensus hash commitment—including `locking_digest` (`0x30`), Merkle roots/leaves/nodes, transaction and block identifiers, sighash preimage digests, and **any** future Pre-Mainnet template commitment (`0x01`–`0x03`, if admitted)—MUST preserve a full **`32 B` (`256-bit`)** output width. That provides `128-bit` generic Grover preimage and second-preimage resistance, an `~85.3-bit` (`O(2^{256/3})`) generic BHT quantum collision query bound, and `~128-bit` practical non-QRAM physical-cost collision resistance (Bernstein; Jaques–Schanck).
+- **Prohibition:** Truncating L1 addresses, script commitments, or hashlocks to `20 B` (`160-bit`, Bitcoin legacy P2PKH/P2SH style—only `80-bit` classical / `~53.3-bit` BHT query collision resistance) or `16 B` (`128-bit`) is permanently rejected.
 - **Cost:** `0` additional bytes vs. the current [`wave2-tier1-consensus.md`](../specs/wave2-tier1-consensus.md) baseline.
 
 ---
@@ -79,7 +79,7 @@ pub trait SessionKeySource: Send + Sync {
 - **Immediate & Future Backends Enabled (With Zero Framing Rewrites):**
   1. **Today (Zero Extra Deps / Zero Lattices / Zero Curves):** Operator-configured pairwise symmetric pre-shared keys (PSKs) for private pool/sentry/bridge links.
   2. **Post-`#105` F3 Public Peers:** Pluggable drop-in for whichever public-peer PQ KEM (`HQC-128`, `Classic McEliece`, or scoped Zone-2 `ML-KEM-768`) `#86` selects separately.
-  3. **Quantum Era:** Direct adapter for fiber/satellite **QKD (`ETSI GS QKD 014` key-delivery API)** symmetric keys—delivering information-theoretically secure P2P link confidentiality with zero mathematical assumptions.
+  3. **Quantum Era:** Direct adapter for fiber/satellite **QKD (`ETSI GS QKD 014` key-delivery API)** symmetric keys—delivering **QKD-sourced computational link confidentiality** (physics-backed eavesdropping detection on key establishment, eliminating public-key KEM assumptions, while stream encryption relies on the computational security of the `SHA3-256` KDF and `256-bit` symmetric AEAD; unconditional information-theoretic link confidentiality would require a separate one-time-pad framing mode with 1:1 key consumption).
 
 ---
 
@@ -117,11 +117,16 @@ As shown in [`#105`](https://github.com/post-quantum-reserve/core/issues/105) Fi
    - Host draws fresh `r_host` (`32 B`) via §3.3.1 and sends `r_host` to Device.
 3. **Coin-Flipped `R` & Explicit-`R` Signing (Device):**
    - Device derives `R = SHA3-256(b"PQR_AE_R_V1\0" ‖ c_dev ‖ r_host)[0..16]` (`16 B`).
-   - Device runs FIPS 205 `FORS` + `HT` signing over `H_msg(R, PK.seed, PK.root, M')` using that exact `R` and returns `(SIG_7856B, c_dev)`.
+   - Under pure FIPS 205 (`ctx = b""`), the padded domain-separated message is `M' = 0x00 ‖ 0x00 ‖ M_32B` (`34 B`). Device runs FIPS 205 `FORS` + `HT` signing over `H_msg(R, PK.seed, PK.root, M')` using that exact `R` and returns `(SIG_7856B, c_dev)`.
    - *(Implementation requirement for Zone-3 signer crates: standard FIPS 205 `slh_sign_internal(M', SK, addrnd)` derives `R ← PRF_msg(SK.prf, addrnd, M')` rather than taking raw `R` directly; therefore the Zone-3 wallet signing crate MUST expose an explicit-`R` internal helper `sign_with_explicit_r(sk, m, r_16b)` while L1 `SLH-DSA.Verify` calls standard, unmodified FIPS 205 `Verify(pk, M, sig, ctx = b"")`.)*
-4. **Host Verification & Local Discard (Host):**
-   - Host checks `SHA3-256(b"PQR_AE_COMMIT_V1\0" ‖ c_dev) == h_dev` and `SIG[0..16] == SHA3-256(b"PQR_AE_R_V1\0" ‖ c_dev ‖ r_host)[0..16]`.
-   - Host **discards `c_dev` locally** (never serialized on chain) and broadcasts only standard `SIG` (`7,856 B`).
+4. **Mandatory Host Verification Before Release (Host):**
+   - Before releasing, logging, or broadcasting any signature bytes onto the network, Host MUST verify **all four conditions locally**:
+     1. `SIG.len() == 7_856`;
+     2. `SHA3-256(b"PQR_AE_COMMIT_V1\0" ‖ c_dev) == h_dev`;
+     3. `SIG[0..16] == SHA3-256(b"PQR_AE_R_V1\0" ‖ c_dev ‖ r_host)[0..16]`; and
+     4. **Full standard FIPS 205 `SLH-DSA.Verify(PK, M, SIG, ctx = b"") == true`** against the expected public key `PK` (matching the input's committed `locking_digest` and `scheme_id`) and the exact host-approved `M = SHA3-256(SighashPreimage_227B)`.
+   - *(Why condition 4 is mandatory: checking only `h_dev` and `SIG[0..16]` leaves the remaining `7,840 B` (`SIG[16..7856]`) unconstrained; malicious firmware could return an invalid signature containing raw `SK.seed` in trailing bytes and leak it before receiving nodes reject the transaction. Because a valid `SLH-DSA` signature uniquely binds `SIG[16..7856]` to `(R, PK.seed, PK.root, M')` up to hash collision/second-preimage resistance, full local verification closes trailing-byte smuggling.)*
+   - If any check fails, Host MUST abort immediately and discard `SIG` and `c_dev` without broadcasting; if all four pass, Host **discards `c_dev` locally** (never serialized on chain) and broadcasts only standard `SIG` (`7,856 B`).
 
 #### 3.3.3 Stateless-Sighash `PQR-PSBT` Signer Input Contract
 
@@ -175,9 +180,9 @@ To keep Phase 0 / Testnet v0 free of premature trade-off lock-ins, this RFC **ex
 
 ## 4. Adversarial Threat Model & Trade-Offs
 
-- **Adversary A4 (Quantum / Cryptanalytic) & RNG Backdoors:** Addition 1 preserves full `256-bit` quantum collision margins; Addition 3 (`PQR-AE-SLH` + monotonic CSPRNG/TRNG/QRNG mixing) defeats both covert single-signature `SK.seed` exfiltration (`16 B` `R` channel) and `CVE-2026-3503`-style deterministic fault recovery without weakening determinism if an external QRNG fails.
+- **Adversary A4 (Quantum / Cryptanalytic) & RNG Backdoors:** Addition 1 preserves full `256-bit` digest widths (`128-bit` generic Grover preimage/second-preimage resistance, `~85.3-bit` BHT quantum collision query bound, and `~128-bit` practical non-QRAM collision resistance); Addition 3 (`PQR-AE-SLH` + monotonic CSPRNG/TRNG/QRNG mixing + mandatory host-side `SLH-DSA.Verify` before broadcast) closes both covert `16 B` `R`-channel exfiltration and invalid trailing-byte smuggling as well as `CVE-2026-3503`-style deterministic fault recovery without weakening determinism if an external QRNG fails.
 - **P2P / Witness DoS (`Project Loupe` / `A3`):** Addition 4 cuts unauthenticated `SLH-DSA.Verify` CPU work on invalid/unbacked inputs from `~3,893` hash compressions down to a single DRAM lookup + `1` `SHA3-256` call, eliminates `4 GiB` archive overflow risks, and keeps witness pruning cheap.
-- **What is sacrificed:** **Nothing in consensus.** Zone-2/Zone-3 components incur only minimal engineering discipline (`~2` extra `SHA3-256` calls during interactive hardware signing in `PQR-AE-SLH`, which is negligible compared to `SLH-DSA` signing itself, plus an explicit-`R` internal hook on the Zone-3 signer crate).
+- **What is sacrificed:** **Nothing in consensus.** Zone-2/Zone-3 components incur only minimal client overhead (two `SHA3-256` anti-exfil checks plus one host-side `SLH-DSA.Verify` call—`~3,854–3,893` compressions, `< 1 ms` on commodity host CPUs—before signature broadcast, and an explicit-`R` internal hook on the Zone-3 signer crate).
 
 ---
 
