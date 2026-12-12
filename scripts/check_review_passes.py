@@ -54,7 +54,7 @@ FAMILY_PATTERNS = [
     ("deepseek", r"\bdeepseek\b"),
     ("moonshot", r"\bkimi\b"),
     ("alibaba", r"\bqwen\b"),
-    ("meta", r"\bllama\b"),
+    ("meta", r"\b(llama|muse)\b"),
     ("mistral", r"\b(mistral|devstral|codestral)\b"),
 ]
 
