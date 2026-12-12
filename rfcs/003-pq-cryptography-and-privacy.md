@@ -1,7 +1,8 @@
 # RFC-003: Post-Quantum Cryptography, Supply Auditability & Privacy
 
-- **Status:** Tier-1 Wire, `O(1)` Sighash & `SingleSig` Baseline Ratified ([#92](https://github.com/post-quantum-reserve/core/issues/92)); Pre-Mainnet Spend Templates & Off-Consensus Sync Proofs Open
+- **Status:** Testnet v0 Tier-1 Wire, `O(1)` Sighash & `SingleSig` Baseline Ratified ([`wave2-tier1-consensus.md`](./specs/wave2-tier1-consensus.md) `v5.3`, [`#92`](https://github.com/post-quantum-reserve/core/issues/92)); Pre-Mainnet Templates, `#63`/`#72` Slots & Off-Consensus Sync Proofs Open
 - **Reward Eligibility:** Tier T2 (Benchmarks/Differential Harnesses), Tier T3 (Ratified Extensions), Tier T4 (Executable Red-Team Breaks)
+- **Baseline Anchor:** See [`ARCHITECTURE.md`](../ARCHITECTURE.md) (§3, §4.1, §4.3–§4.4, §5–§6) and [`wave2-tier1-consensus.md`](./specs/wave2-tier1-consensus.md) (`v5.3`, §§2, 4, 7) — Testnet v0 ships pure FIPS 205 `SLH-DSA-128s` (`7,856 B` sig) with transparent UTXOs and **permanently rejects a custom STARK VM / recursive prover on L1**.
 
 ---
 
@@ -9,7 +10,7 @@
 
 Elliptic-curve signatures (ECDSA, Schnorr) are vulnerable to Shor's algorithm. However, post-quantum signatures are significantly larger than ECDSA, and adding default shielded privacy introduces a direct tension with trivial, trustless auditability of the hard supply cap.
 
-## Ratified Tier-1 Cryptographic & Transaction Wire Baseline (Locked via `#92` — Admission Subject to [`ARCHITECTURE.md` §8](../ARCHITECTURE.md))
+## Ratified Testnet v0 Tier-1 Cryptographic & Transaction Wire Baseline (`wave2` `v5.3` / `#92` — Admission Subject to [`ARCHITECTURE.md` §8](../ARCHITECTURE.md))
 
 1. **Transparent UTXO Supply & Dual-Family Pure FIPS 205 `SLH-DSA-128s` Agility (`ARCHITECTURE.md` §4.1):**
    - L1 uses **transparent UTXOs** (`sum(UTXOs) ≤ scheduledSupplyAfter(h) ≤ MAX_SUPPLY_CAP`) with **zero L1 STARK verifiers** (permanently rejecting default shielded L1 pools and L1 consensus STARK signature-aggregation circuits).
@@ -22,15 +23,15 @@ Elliptic-curve signatures (ECDSA, Schnorr) are vulnerable to Shor's algorithm. H
    - Every `locking_digest` is `SHA3-256(0x30 ‖ template_tag ‖ params)` (`0x30 ‖ 0x00 ‖ scheme_id ‖ pubkey_32B` for `SingleSig`).
    - Contextual validation of `Spend` input `i` (at height `h_spend ≥ 1`, enforcing inclusive `h_spend ≥ min_spend_height`, checked `h_spend ≥ h_create + min_input_age_blocks`, checked `h_spend ≥ h_create + 720` for coinbase prevouts, and checked value conservation `fee_atoms = total_input_atoms - total_output_atoms ≥ 0`) MUST check **both**:
      1. **Key/template commitment match:** `SHA3-256(0x30 ‖ 0x00 ‖ wit_i.scheme_id ‖ wit_i.pubkey) == prevout_i.locking_digest`, **and**
-     2. **Pure FIPS 205 verification under that exact `(wit_i.scheme_id, wit_i.pubkey)`:** `SLH-DSA.Verify(wit_i.pubkey, SHA3-256(SighashPreimage_227B), wit_i.signature, ctx = b"") == true` over `0x20 ‖ network.expected_genesis_id(32) ‖ tx_version(4) ‖ min_spend_height(8) ‖ prevouts_digest(32) ‖ amounts_digest(32) ‖ locking_digests_digest(32) ‖ input_ages_digest(32) ‖ outputs_digest(32) ‖ total_input_atoms(8) ‖ fee_atoms(8) ‖ input_index_u32le(4) ‖ wit_i.scheme_id(1) ‖ spend_branch_tag(1)` (`spend_branch_tag == 0x00` in v0; `0x21..0x25` hash `u32le`-count-prefixed sequences, with `0x25` covering all encoded `TxOut`s including `BurnData`).
+     2. **Pure FIPS 205 verification under that exact `(wit_i.scheme_id, wit_i.pubkey)`:** `SLH-DSA.Verify(wit_i.pubkey, SHA3-256(SighashPreimage_227B), wit_i.signature, ctx = b"") == true` over `0x20 ‖ network.expected_genesis_id(32) ‖ tx_version(4) ‖ min_spend_height(8) ‖ prevouts_digest(32) ‖ amounts_digest(32) ‖ locking_digests_digest(32) ‖ input_ages_digest(32) ‖ outputs_digest(32) ‖ total_input_atoms(8) ‖ fee_atoms(8) ‖ input_index_u32le(4) ‖ wit_i.scheme_id(1) ‖ spend_branch_tag(1)` (`spend_branch_tag == 0x00` in v0; exact `u32le`-count-prefixed element encodings for `0x21..0x25` and computed Vector `S-1` are specified in [`wave2-tier1-consensus.md` §4.4.1](./specs/wave2-tier1-consensus.md), computed once per `Spend` with `0x25` covering all encoded `TxOut`s including `BurnData`).
 4. **Global 1-Byte `SHA3-256` Domain-Tag Registry (`CodecSpec.lean`):**
    - `0x00` Merkle leaf · `0x01` Merkle node · `0x02` Merkle padding (`[0x02]`) · `0x03` `tx_merkle_root` · `0x04` `witness_commitment_root` · `0x05` reserved (#72) · `0x06` `block_id` · `0x07` `pow_hash` outer stage · `0x10` `txid` · `0x11` `witness_hash` · `0x12` `wtxid` · `0x20` `SighashPreimage` · `0x21..0x25` sighash sub-digests · `0x30` `locking_digest` · `0x40..0x4F` reserved for off-consensus proof transcripts (#103/#104).
 
 ## Remaining Open Pre-Mainnet & Off-Consensus Questions
 
-1. **Two-Implementation `SLH-DSA` Differential Harness & CPU Verification Gate (`#65`, `#85`):**
-   - Cross-check `slh-dsa` vs. `fips205` on NIST ACVP and malformed inputs (`ARCHITECTURE.md` §8(b)) and benchmark `264`-input worst-case blocks across commodity CPUs; evaluate NIST SP 800-230 reduced-signature sets only if finalized before Mainnet.
-2. **Pre-Mainnet `§8(a)` Spend-Template Candidates (`0x01..0x03`):**
-   - Specify and prove `0x01 ThresholdMultisig` (`1 ≤ k ≤ n ≤ MAX_MULTISIG_KEYS`, strictly increasing `key_digest`s and signer indices), `0x02 DelayedVault`, or `0x03 HashTimeLock` (exact `32 B` preimage); omit permanently at Mainnet any template lacking `§8(a)` `G1`/`G2` proofs and CI vectors.
+1. **Two-Implementation `SLH-DSA` Differential Harness, CPU Weight Gate & Pre-Mainnet `scheme_id` Slots (`#65`, `#85`, `#63`, `#72`):**
+   - Cross-check `slh-dsa` vs. `fips205` on NIST ACVP and malformed inputs (`ARCHITECTURE.md` §8(b)) and benchmark `264`-input worst-case blocks across commodity CPUs (`extra_sig_weight` freeze); evaluate a Category-5 cold-vault `scheme_id` (`#72`) and compact stateless hash-based signatures (`#63` `shrincspl.us` / SHRINCS / finalized SP 800-230) before Mainnet freeze.
+2. **Pre-Mainnet `§8(a)` Spend-Template Candidates (`0x01..0x03`, `#105` F1/F5/F15):**
+   - Explicitly decide admit-or-omit before Mainnet freeze for `0x01 ThresholdMultisig` (`1 ≤ k ≤ n ≤ MAX_MULTISIG_KEYS`, strictly increasing `key_digest`s and signer indices), `0x02 DelayedVault`, `0x03 HashTimeLock` (exact `32 B` preimage), and two-branch channel composition; omit permanently at Mainnet any template lacking `§8(a)` `G1`/`G2` proofs and CI vectors.
 3. **Off-Consensus Sync Receipts & Light-Wallet Privacy (`#103` Stage 1, `#104`):**
    - Optional off-consensus `0x40..0x4F`-tagged proof transcripts for fast historical witness-verification catch-up and PIR light-client queries without touching L1 consensus validity.

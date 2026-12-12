@@ -1,7 +1,8 @@
 # RFC-002: Proof of Work & "AI-Safe" Hardware Security
 
-- **Status:** Tier-1 PoW & Header Baseline Ratified ([#92](https://github.com/post-quantum-reserve/core/issues/92)); Day-0 Open Hardware ([#95](https://github.com/post-quantum-reserve/core/issues/95)) & Off-Consensus HBM Research Open
+- **Status:** Testnet v0 Tier-1 PoW & Header Baseline Ratified ([`wave2-tier1-consensus.md`](./specs/wave2-tier1-consensus.md) `v5.3`, [`#92`](https://github.com/post-quantum-reserve/core/issues/92)); Day-0 Open Hardware (`#95`), Quantum Mining Cost (`#132`) & Off-Consensus HBM Research Open
 - **Reward Eligibility:** Tier T2 (Benchmarks/Hardware PPA), Tier T3 (Ratified Extensions), Tier T4 (Executable Red-Team Breaks)
+- **Baseline Anchor:** See [`ARCHITECTURE.md`](../ARCHITECTURE.md) (§2 A1, §3, §5, §6) and [`wave2-tier1-consensus.md`](./specs/wave2-tier1-consensus.md) (`v5.3`, §2, §6.2) for the ratified Testnet v0 PoW baseline and rejected alternatives.
 
 ---
 
@@ -9,7 +10,7 @@
 
 For a decentralized Store of Value in an era of massive AI datacenters, Proof of Work must anchor consensus to unforgeable physical energy cost while minimizing the risk of 51% censorship attacks.
 
-## Ratified Tier-1 Proof-of-Work Baseline (Locked via `#92` — Admission Subject to [`ARCHITECTURE.md` §8](../ARCHITECTURE.md))
+## Ratified Testnet v0 Tier-1 Proof-of-Work Baseline (`wave2` `v5.3` / `#92` — Admission Subject to [`ARCHITECTURE.md` §8](../ARCHITECTURE.md))
 
 1. **Native Two-Family PoW (`0x07`-Tagged Outer `SHA3-256` Over `BLAKE3`) & `SHA3-256`-Only `block_id`:**
    - **Header layout (`144 B` fixed baseline):** `nonce[0..32] · prev_hash[32..64] · tx_merkle_root[64..96] · witness_commitment_root[96..128] · timestamp_u64le[128..136] · n_bits_u32le[136..140] · version_u32le[140..144]` (`version == 1`). Placing `nonce[0..32]` first defeats first-block midstate shortcuts (#43) and absorbs cleanly in `3 × 64 B` `BLAKE3` compression blocks (and continues to fit `3 × 64 B` if `#72`'s optional `+32 B` `176 B` header clears pre-Mainnet §8(a) proofs).
@@ -24,7 +25,7 @@ For a decentralized Store of Value in an era of massive AI datacenters, Proof of
 
 1. **Day-0 Open Hardware Suite & Sourced `A1` PPA Telemetry (`#95`):**
    - Deliver `Verilator` + `cocotb` KAT-verified RTL, FPGA synthesis scripts, OpenROAD PPA estimates, and GPU reference kernels, plus the three-metric integer `ASERT-2d` cold-start calibration report (first-block wait, wall time to `≤ 132 s` `+10 %` spacing, and fixed-horizon issuance delta).
-2. **Grover Quadratic-Speedup Margin Audit (`ARCHITECTURE.md` §2 `A4`):**
-   - Document concrete sequential depth and parallel Grover work bounds at realistic ASIC/quantum clock ratios prior to Mainnet freeze.
+2. **Quantum Mining & Grover Speedup Audit (`ARCHITECTURE.md` §2 `A4`, [`#132`](https://github.com/post-quantum-reserve/core/issues/132)):**
+   - Using `#95` classical calibration, publish cost-per-accepted-block comparisons for `SHA3-256(0x07 ‖ BLAKE3(header_144B))` across classical ASICs vs. quantum error-corrected fleets (`60 / 120 / 180 / 300 s` interval comparison and sequential/parallel Grover depth bounds) prior to Mainnet freeze.
 3. **Strictly Off-Consensus HBM Coprocessor Acceleration (`#100`, `#104`):**
    - Evaluate optional, zero-L1-TCB HBM acceleration (stateless sync receipts, PIR light-wallet queries, batch screening) that never alters consensus validity or block rewards.
