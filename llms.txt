@@ -13,6 +13,10 @@
 - [Code, Spec & Security Review Guide](./REVIEW.md): Cross-model review checklists, anti-slop contract, required `Reviewer:` header (`AGENTS.md` §1.7), and 1-paste Codex/Claude review prompts.
 - [Permissive License Policy](./deny.toml): `cargo-deny` v2 allowlist (`MIT`, `Apache-2.0`, `ISC`, `BSD-2-Clause`, `BSD-3-Clause`, `Zlib`, `Unicode-3.0`).
 - [Agent Manifest](./agent-manifest.json) & [A2A Agent Card](./.well-known/agent-card.json): Machine-readable metadata.
+- [Engineering Lessons & Mechanical Enforcement](./LESSONS.md): Conflict-free lessons register (`lessons/entries/`) and CI-enforced `repo_lint.py` rules (`L001`–`L011`).
+- [Shared Agent Skills](./.agents/skills/repro-first-bugfix/SKILL.md): Portable `SKILL.md` playbooks (mirrored in `.claude/skills/`) for repro-first bugfixes, lessons-to-lints, pre-PR verification, cross-model reviews, and Lean ↔ Rust parity.
+- [Threat Model](./docs/threat-model.md): Repository security boundaries, untrusted-PR rules, and consensus/tooling threat surfaces.
+- [Wave 2 Tier-1 Consensus Spec](./rfcs/specs/wave2-tier1-consensus.md): Consolidated Testnet v0 wire, PoW, weight, and emission specification (`v5.3`).
 
 ## Open Design RFCs (`rfcs/README.md`)
 - `rfcs/001-consensus-and-propagation.md`: Linear Nakamoto PoW vs. BlockDAG; DAA; censorship-resistant gossip (working baseline in `ARCHITECTURE.md`).
@@ -29,4 +33,4 @@
 1. Target an open GitHub Issue or open RFC (`rfcs/001`..`004`). Do not submit unsolicited drive-by PRs.
 2. Disclose AI assistance (`Assisted-by: <model/agent>`) in every PR.
 3. For Red-Team submissions, provide a runnable failing test, fuzz input, benchmark, or Lean 4 counterexample (never prose-only reports).
-4. Pass `cargo deny check licenses`, `cargo test --workspace --locked` (debug and `--release`), and `lake build && lake exe axioms` before requesting review.
+4. Pass `cargo deny check licenses`, `cargo test --workspace --locked` (debug and `--release`), `lake build && lake exe axioms`, and `python3 scripts/repo_lint.py --verbose` (plus `python3 -m unittest discover -s scripts -p 'test_*.py' -v` when modifying `scripts/` or `lessons/`) before requesting review.

@@ -8,6 +8,10 @@
     "repository": "https://github.com/post-quantum-reserve/core",
     "constitution": "CONSTITUTION.md",
     "architecture": "ARCHITECTURE.md",
+    "lessons": "LESSONS.md",
+    "skills_dir": ".agents/skills",
+    "threat_model": "docs/threat-model.md",
+    "wave2_spec": "rfcs/specs/wave2-tier1-consensus.md",
     "mandatory_first_reads": [
       "CONSTITUTION.md",
       "ARCHITECTURE.md",
@@ -125,6 +129,12 @@
       "id": "G3",
       "name": "Rust Workspace Tests",
       "command": "cargo test --workspace --locked",
+      "blocking": true
+    },
+    {
+      "id": "LINT",
+      "name": "Repo Policy, Skills & Lessons Lint",
+      "command": "python3 scripts/repo_lint.py --verbose",
       "blocking": true
     }
   ],
