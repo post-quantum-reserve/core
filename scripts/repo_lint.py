@@ -64,24 +64,27 @@ L003_RE = re.compile(
     r")"
 )
 
+LEAN_INTERP_PREFIX_KEYWORDS = frozenset(
+    {
+        "throwError",
+        "throwErrorAt",
+        "logInfo",
+        "logInfoAt",
+        "logWarning",
+        "logWarningAt",
+        "logError",
+        "logErrorAt",
+        "dbg_trace",
+        "trace",
+    }
+)
+
 L005_PATTERNS = [
     ("sorry", re.compile(r"\bsorry\b")),
     ("sorryAx", re.compile(r"\bsorryAx\b")),
     ("admit", re.compile(r"\badmit\b")),
-    (
-        "custom axiom",
-        re.compile(
-            r"^\s*(?:@\[[^\]]*\]\s*|(?:private|protected|noncomputable)\s+)*axiom\b",
-            re.MULTILINE,
-        ),
-    ),
-    (
-        "unsafe declaration",
-        re.compile(
-            r"^\s*(?:@\[[^\]]*\]\s*|(?:private|protected|partial|noncomputable)\s+)*unsafe\b",
-            re.MULTILINE,
-        ),
-    ),
+    ("custom axiom", re.compile(r"(?<![\w.'«`])\baxiom\b")),
+    ("unsafe declaration", re.compile(r"(?<![\w.'«`])\bunsafe\b")),
     ("implemented_by", re.compile(r"\bimplemented_by\b")),
     ("@[extern]", re.compile(r"@\[[^\]]*\bextern\b")),
 ]
@@ -356,6 +359,53 @@ def _starts_rust_item(clean: str, idx: int) -> bool:
     return tok in RUST_ITEM_KEYWORDS
 
 
+def _inside_angle_generics(clean: str, attr_start: int) -> bool:
+    """Return True if an attribute at attr_start sits inside an open `<...>` generic param list."""
+    paren = 0
+    bracket = 0
+    brace = 0
+    angle = 0
+    k = attr_start - 1
+    while k >= 0:
+        ch = clean[k]
+        if ch.isspace():
+            k -= 1
+            continue
+        if ch == ")":
+            paren += 1
+        elif ch == "(":
+            if paren > 0:
+                paren -= 1
+            else:
+                return False
+        elif ch == "]":
+            bracket += 1
+        elif ch == "[":
+            if bracket > 0:
+                bracket -= 1
+            else:
+                return False
+        elif ch == "}":
+            brace += 1
+        elif ch == "{":
+            if brace > 0:
+                brace -= 1
+            else:
+                return False
+        elif paren == 0 and bracket == 0 and brace == 0:
+            if ch == ";":
+                return False
+            if ch == ">" and not (k > 0 and clean[k - 1] in "-="):
+                angle += 1
+            elif ch == "<":
+                if angle > 0:
+                    angle -= 1
+                else:
+                    return True
+        k -= 1
+    return False
+
+
 def extract_rust_prod_code(text: str) -> str:
     """Return Rust source with comments, literals, and #[cfg(test)]-gated items blanked (newlines kept)."""
     clean = _strip_rust_comments_and_literals(text)
@@ -367,6 +417,7 @@ def extract_rust_prod_code(text: str) -> str:
             attr_end = _scan_bracketed_attr(clean, i)
             attr_body = clean[i + 2 : attr_end - 1]
             if _is_cfg_test_attr(attr_body):
+                in_angle_list = _inside_angle_generics(clean, i)
                 j = attr_end
                 while j < n:
                     if clean[j].isspace():
@@ -375,7 +426,7 @@ def extract_rust_prod_code(text: str) -> str:
                         j = _scan_bracketed_attr(clean, j)
                     else:
                         break
-                is_item = _starts_rust_item(clean, j)
+                is_item = False if in_angle_list else _starts_rust_item(clean, j)
                 brace_depth = 0
                 paren_depth = 0
                 bracket_depth = 0
@@ -427,11 +478,15 @@ def extract_rust_prod_code(text: str) -> str:
                             and not (j + 1 < n and clean[j + 1] in "=>")
                         ):
                             angle_depth = 0
-                            in_expr = True
+                            if not in_angle_list:
+                                in_expr = True
                         elif ch == "<" and (not in_expr or (j >= 2 and clean[j - 2 : j] == "::")):
                             angle_depth += 1
-                        elif ch == ">" and angle_depth > 0:
-                            angle_depth -= 1
+                        elif ch == ">":
+                            if angle_depth > 0:
+                                angle_depth -= 1
+                            elif in_angle_list:
+                                break
                         elif ch == "," and angle_depth == 0:
                             j += 1
                             break
@@ -475,13 +530,44 @@ def _match_lean_char_literal(text: str, quote_idx: int) -> int:
     return -1
 
 
-def _strip_lean_comments_and_strings(text: str) -> str:
-    """Strip Lean line comments (--), nested block comments (/- ... -/), char literals, and strings."""
-    n = len(text)
-    out: list[str] = []
-    i = 0
+def _is_lean_interp_quote(text: str, quote_idx: int) -> bool:
+    """Return True if `"` at quote_idx opens an interpolated string (`s!"`, `m!"`, `f!"`, `throwError "`, ...)."""
+    if quote_idx > 0 and text[quote_idx - 1] == "!":
+        return True
+    k = quote_idx - 1
+    while k >= 0 and text[k] in (" ", "\t"):
+        k -= 1
+    if k >= 0 and (text[k].isalnum() or text[k] == "_"):
+        end = k + 1
+        while k >= 0 and (text[k].isalnum() or text[k] == "_"):
+            k -= 1
+        tok = text[k + 1 : end]
+        return tok in LEAN_INTERP_PREFIX_KEYWORDS
+    return False
+
+
+def _lex_lean_segment(
+    text: str,
+    start: int,
+    n: int,
+    out: list[str],
+    ambiguous_lines: list[int],
+    *,
+    stop_at_rbrace: bool = False,
+) -> int:
+    """Lex Lean code, stripping comments/char/strings while preserving interpolated `{...}` code."""
+    i = start
+    brace_depth = 1 if stop_at_rbrace else 0
     while i < n:
         ch = text[i]
+        if stop_at_rbrace:
+            if ch == "{":
+                brace_depth += 1
+            elif ch == "}":
+                brace_depth -= 1
+                if brace_depth == 0:
+                    out.append(" ")
+                    return i + 1
         if ch == "-" and i + 1 < n and text[i + 1] == "-":
             j = text.find("\n", i)
             if j == -1:
@@ -524,21 +610,75 @@ def _strip_lean_comments_and_strings(text: str) -> str:
                 i = char_end
                 continue
         if ch == '"':
+            if _is_lean_interp_quote(text, i):
+                out.append(" ")
+                j = i + 1
+                while j < n:
+                    if text[j] == "\\":
+                        end_esc = min(n, j + 2)
+                        _append_blank_preserving_newlines(out, text[j:end_esc])
+                        j = end_esc
+                    elif text[j] == "{":
+                        out.append(" ")
+                        j = _lex_lean_segment(text, j + 1, n, out, ambiguous_lines, stop_at_rbrace=True)
+                    elif text[j] == '"':
+                        out.append(" ")
+                        j += 1
+                        break
+                    else:
+                        out.append("\n" if text[j] == "\n" else " ")
+                        j += 1
+                i = j
+                continue
+
             j = i + 1
+            str_brace_depth = 0
+            saw_ambiguous = False
             while j < n:
                 if text[j] == "\\":
                     j += 2
+                elif text[j] == "{":
+                    str_brace_depth += 1
+                    j += 1
+                elif text[j] == "}":
+                    str_brace_depth = max(0, str_brace_depth - 1)
+                    j += 1
+                elif text[j] == "'" and str_brace_depth > 0:
+                    saw_ambiguous = True
+                    j += 1
                 elif text[j] == '"':
+                    if (
+                        str_brace_depth > 0
+                        and j + 1 < n
+                        and (text[j + 1].isalnum() or text[j + 1] in "_'\"")
+                    ):
+                        saw_ambiguous = True
                     j += 1
                     break
                 else:
                     j += 1
+            if saw_ambiguous:
+                ambiguous_lines.append(_line_number_at(text, i))
             _append_blank_preserving_newlines(out, text[i:j])
             i = j
             continue
         out.append(ch)
         i += 1
-    return "".join(out)
+    return i
+
+
+def _strip_lean_comments_and_strings_checked(text: str) -> tuple[str, list[int]]:
+    """Strip Lean comments/literals while preserving interpolated `{...}` code and reporting ambiguous strings."""
+    out: list[str] = []
+    ambiguous_lines: list[int] = []
+    _lex_lean_segment(text, 0, len(text), out, ambiguous_lines, stop_at_rbrace=False)
+    return "".join(out), ambiguous_lines
+
+
+def _strip_lean_comments_and_strings(text: str) -> str:
+    """Strip Lean line comments (--), nested block comments (/- ... -/), char literals, and strings."""
+    stripped, _ = _strip_lean_comments_and_strings_checked(text)
+    return stripped
 
 
 def _strip_markdown_code(text: str) -> str:
@@ -910,7 +1050,16 @@ def run_rule_on_text(rule_id: str, virtual_path: str, text: str) -> list[LintFin
                     )
                 )
     elif rule_id == "L005":
-        stripped = _strip_lean_comments_and_strings(text)
+        stripped, ambiguous_lines = _strip_lean_comments_and_strings_checked(text)
+        for amb_line in ambiguous_lines:
+            findings.append(
+                LintFinding(
+                    "L005",
+                    virtual_path,
+                    amb_line,
+                    "Ambiguous interpolated-like string literal containing quotes inside {...}; use explicit s!/m!/f! or escape braces.",
+                )
+            )
         for label, pat in L005_PATTERNS:
             for m in pat.finditer(stripped):
                 findings.append(
@@ -926,34 +1075,213 @@ def run_rule_on_text(rule_id: str, virtual_path: str, text: str) -> list[LintFin
     return findings
 
 
+def _scan_delimited_span(clean: str, open_idx: int) -> int:
+    """Assuming clean[open_idx] is '(', '[' or '{', return index past matching closer or -1."""
+    n = len(clean)
+    if open_idx >= n or clean[open_idx] not in "([{":
+        return -1
+    pairs = {"(": ")", "[": "]", "{": "}"}
+    stack = [pairs[clean[open_idx]]]
+    j = open_idx + 1
+    while j < n:
+        ch = clean[j]
+        if ch in pairs:
+            stack.append(pairs[ch])
+        elif ch in (")", "]", "}"):
+            if not stack or ch != stack[-1]:
+                return -1
+            stack.pop()
+            if not stack:
+                return j + 1
+        j += 1
+    return -1
+
+
+def _skip_rust_ws_and_comments(text: str, idx: int) -> int:
+    """Advance idx past whitespace and Rust line/block comments."""
+    n = len(text)
+    i = idx
+    while i < n:
+        if text[i].isspace():
+            i += 1
+            continue
+        if text[i] == "/" and i + 1 < n and text[i + 1] == "/":
+            nl = text.find("\n", i)
+            i = n if nl == -1 else nl + 1
+            continue
+        if text[i] == "/" and i + 1 < n and text[i + 1] == "*":
+            depth = 1
+            j = i + 2
+            while j < n and depth > 0:
+                if text[j] == "/" and j + 1 < n and text[j + 1] == "*":
+                    depth += 1
+                    j += 2
+                elif text[j] == "*" and j + 1 < n and text[j + 1] == "/":
+                    depth -= 1
+                    j += 2
+                else:
+                    j += 1
+            i = j
+            continue
+        break
+    return i
+
+
+def _extract_single_rust_string_literal(raw_slice: str) -> str | None:
+    """Parse a single plain or raw Rust string literal (with optional surrounding comments/ws), else None."""
+    n = len(raw_slice)
+    i = _skip_rust_ws_and_comments(raw_slice, 0)
+    if i >= n:
+        return None
+    val: str | None = None
+    end_idx = -1
+    if raw_slice[i] == "r":
+        k = i + 1
+        hashes = 0
+        while k < n and raw_slice[k] == "#":
+            hashes += 1
+            k += 1
+        if k < n and raw_slice[k] == '"':
+            close_seq = '"' + ("#" * hashes)
+            end = raw_slice.find(close_seq, k + 1)
+            if end != -1:
+                val = raw_slice[k + 1 : end]
+                end_idx = end + len(close_seq)
+    elif raw_slice[i] == '"':
+        chars: list[str] = []
+        j = i + 1
+        ok = False
+        while j < n:
+            c = raw_slice[j]
+            if c == "\\":
+                if j + 1 >= n:
+                    break
+                esc = raw_slice[j + 1]
+                if esc == "\\":
+                    chars.append("\\")
+                elif esc == '"':
+                    chars.append('"')
+                elif esc == "'":
+                    chars.append("'")
+                elif esc == "n":
+                    chars.append("\n")
+                elif esc == "r":
+                    chars.append("\r")
+                elif esc == "t":
+                    chars.append("\t")
+                elif esc == "0":
+                    chars.append("\0")
+                else:
+                    chars = []
+                    break
+                j += 2
+            elif c == '"':
+                ok = True
+                end_idx = j + 1
+                break
+            else:
+                chars.append(c)
+                j += 1
+        if ok:
+            val = "".join(chars)
+    if val is None or end_idx == -1:
+        return None
+    tail = _skip_rust_ws_and_comments(raw_slice, end_idx)
+    if tail != n:
+        return None
+    return val
+
+
+def _extract_prod_includes(raw: str) -> tuple[list[tuple[str, int]], list[int]]:
+    """Return (literal_includes: [(path, line)], dynamic_include_lines: [line]) in production Rust code."""
+    prod = extract_rust_prod_code(raw)
+    n = len(prod)
+    literal_includes: list[tuple[str, int]] = []
+    dynamic_lines: list[int] = []
+    for m in re.finditer(r"(?<!\.)\binclude\s*!", prod):
+        ln = _line_number_at(raw, m.start())
+        k = m.end()
+        while k < n and prod[k].isspace():
+            k += 1
+        if k >= n or prod[k] not in "([{":
+            dynamic_lines.append(ln)
+            continue
+        end_idx = _scan_delimited_span(prod, k)
+        if end_idx == -1:
+            dynamic_lines.append(ln)
+            continue
+        inner_prod = prod[k + 1 : end_idx - 1]
+        if inner_prod.strip():
+            dynamic_lines.append(ln)
+            continue
+        lit = _extract_single_rust_string_literal(raw[k + 1 : end_idx - 1])
+        if lit is None or not lit.strip():
+            dynamic_lines.append(ln)
+        else:
+            literal_includes.append((lit, ln))
+    return literal_includes, dynamic_lines
+
+
+def _has_prod_macro_with_mod_or_include(raw: str) -> bool:
+    """Return True if any macro invocation or macro_rules! body in prod code contains `mod` or `include`."""
+    prod = extract_rust_prod_code(raw)
+    n = len(prod)
+    for m in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*!", prod):
+        name = m.group(1)
+        k = m.end()
+        while k < n and prod[k].isspace():
+            k += 1
+        if name == "macro_rules":
+            while k < n and (prod[k].isalnum() or prod[k] == "_"):
+                k += 1
+            while k < n and prod[k].isspace():
+                k += 1
+        if k >= n or prod[k] not in "([{":
+            return True
+        end_idx = _scan_delimited_span(prod, k)
+        if end_idx == -1:
+            return True
+        body = prod[k + 1 : end_idx - 1]
+        if re.search(r"\b(?:mod|include)\b", body):
+            return True
+    return False
+
+
 def _extract_rust_mod_refs(
     src_file: Path,
     raw: str,
-    base_resolved: Path,
     file_texts: dict[Path, str],
-) -> list[tuple[Path, bool]]:
-    """Extract (target_file, is_cfg_test) edges for out-of-line `mod name;` declarations."""
+) -> tuple[list[tuple[Path, bool, bool]], list[tuple[Path, Path, str, int]], bool]:
+    """Extract module edges, extra #[path] prod targets, and unparseable #[path] flag.
+
+    Follows Rust Reference `#[path]` rules:
+    - Top-level `#[path]` in a non-`mod.rs` file resolves relative to `src_file.parent`.
+    - Top-level `mod foo;` (without `#[path]`) in a non-`mod.rs` file resolves in `src_file.parent / src_file.stem`.
+    - Inside an inline `mod bar { ... }`, both resolve relative to `bar`'s directory.
+    """
     clean = _strip_rust_comments_and_literals(raw)
     n = len(clean)
     if src_file.name in ("lib.rs", "main.rs", "mod.rs"):
-        file_mod_dir = src_file.parent
+        top_default_dir = src_file.parent
     else:
-        file_mod_dir = src_file.parent / src_file.stem
+        top_default_dir = src_file.parent / src_file.stem
+    top_path_dir = src_file.parent
 
-    scope_stack: list[tuple[str | None, bool]] = []
+    # Each entry: (default_dir_inside, path_attr_dir_inside, is_test_scope)
+    scope_stack: list[tuple[Path, Path, bool]] = []
     pending_attr_bodies: list[str] = []
     pending_path: str | None = None
-    edges: list[tuple[Path, bool]] = []
+    has_unparseable_path = False
+    edges: list[tuple[Path, bool, bool]] = []
+    extra_prod_targets: list[tuple[Path, Path, str, int]] = []
 
-    def cur_dir() -> Path:
-        d = file_mod_dir
-        for mod_seg, _ in scope_stack:
-            if mod_seg is not None:
-                d = d / mod_seg
-        return d
+    def cur_dirs() -> tuple[Path, Path]:
+        if scope_stack:
+            return scope_stack[-1][0], scope_stack[-1][1]
+        return top_default_dir, top_path_dir
 
     def scope_is_test() -> bool:
-        return any(is_t for _, is_t in scope_stack)
+        return bool(scope_stack and scope_stack[-1][2])
 
     paren_depth = 0
     bracket_depth = 0
@@ -961,10 +1289,16 @@ def _extract_rust_mod_refs(
     while i < n:
         if paren_depth == 0 and bracket_depth == 0 and clean[i] == "#" and i + 1 < n and clean[i + 1] == "[":
             attr_end = _scan_bracketed_attr(clean, i)
-            pending_attr_bodies.append(clean[i + 2 : attr_end - 1])
-            m_path = re.match(r'^\s*path\s*=\s*"([^"\n\\]+)"\s*$', raw[i + 2 : attr_end - 1])
-            if m_path:
-                pending_path = m_path.group(1)
+            attr_clean = clean[i + 2 : attr_end - 1]
+            attr_raw = raw[i + 2 : attr_end - 1]
+            pending_attr_bodies.append(attr_clean)
+            if re.match(r"^\s*path(?:\s|=|\(|$)", attr_clean):
+                m_eq = re.match(r"^\s*path\s*=\s*(.+)$", attr_raw, re.DOTALL)
+                parsed = _extract_single_rust_string_literal(m_eq.group(1)) if m_eq else None
+                if parsed is None or not parsed.strip():
+                    has_unparseable_path = True
+                else:
+                    pending_path = parsed
             i = attr_end
             continue
 
@@ -986,7 +1320,8 @@ def _extract_rust_mod_refs(
             continue
 
         if ch == "{":
-            scope_stack.append((None, False))
+            d_dir, p_dir = cur_dirs()
+            scope_stack.append((d_dir, p_dir, scope_is_test()))
             pending_attr_bodies.clear()
             pending_path = None
             i += 1
@@ -1039,6 +1374,7 @@ def _extract_rust_mod_refs(
                 i = j
                 continue
             if tok == "mod":
+                mod_line = _line_number_at(raw, i)
                 j = end
                 while j < n and clean[j].isspace():
                     j += 1
@@ -1053,24 +1389,34 @@ def _extract_rust_mod_refs(
                     while k < n and clean[k].isspace():
                         k += 1
                     is_test_attr = scope_is_test() or any(_is_cfg_test_attr(b) for b in pending_attr_bodies)
+                    d_dir, p_dir = cur_dirs()
                     if k < n and clean[k] == ";":
-                        base_dir = cur_dir()
                         if pending_path is not None:
-                            candidates = [(base_dir / pending_path).resolve()]
+                            if Path(pending_path).is_absolute():
+                                extra_prod_targets.append((src_file, p_dir, pending_path, mod_line))
+                            else:
+                                cand = (p_dir / pending_path).resolve()
+                                if cand in file_texts:
+                                    edges.append((cand, is_test_attr, True))
+                                elif not is_test_attr:
+                                    extra_prod_targets.append((src_file, p_dir, pending_path, mod_line))
                         else:
-                            candidates = [
-                                (base_dir / f"{mod_name}.rs").resolve(),
-                                (base_dir / mod_name / "mod.rs").resolve(),
-                            ]
-                        for cand in candidates:
-                            if cand.is_relative_to(base_resolved) and cand in file_texts:
-                                edges.append((cand, is_test_attr))
+                            for cand in (
+                                (d_dir / f"{mod_name}.rs").resolve(),
+                                (d_dir / mod_name / "mod.rs").resolve(),
+                            ):
+                                if cand in file_texts:
+                                    edges.append((cand, is_test_attr, False))
                         pending_attr_bodies.clear()
                         pending_path = None
                         i = k + 1
                         continue
                     if k < n and clean[k] == "{":
-                        scope_stack.append((pending_path if pending_path is not None else mod_name, is_test_attr))
+                        if pending_path is not None:
+                            next_dir = p_dir / pending_path
+                        else:
+                            next_dir = d_dir / mod_name
+                        scope_stack.append((next_dir, next_dir, is_test_attr))
                         pending_attr_bodies.clear()
                         pending_path = None
                         i = k + 1
@@ -1082,29 +1428,46 @@ def _extract_rust_mod_refs(
 
         i += 1
 
-    return edges
+    return edges, extra_prod_targets, has_unparseable_path
 
 
-def _find_proven_test_only_rust_files(base: Path, file_texts: dict[Path, str]) -> set[Path]:
-    """Return Rust source files proven strictly reachable only via #[cfg(test)] mod declarations."""
+def _analyze_rust_modules(
+    base: Path,
+    file_texts: dict[Path, str],
+) -> tuple[set[Path], list[tuple[Path, Path, str, int]]]:
+    """Return (proven_test_only_files, extra_prod_path_targets) fail-closed."""
     base_resolved = base.resolve()
     roots = {
         p
         for p in file_texts
         if p == (base_resolved / "lib.rs").resolve() or p == (base_resolved / "main.rs").resolve()
     }
-    edges: list[tuple[Path, Path, bool]] = []
+    edges: list[tuple[Path, Path, bool, bool]] = []
     all_adj: dict[Path, list[Path]] = {p: [] for p in file_texts}
     prod_adj: dict[Path, list[Path]] = {p: [] for p in file_texts}
+    extra_prod_targets: list[tuple[Path, Path, str, int]] = []
+    disable_test_exemption = False
+
     for src_file, raw in file_texts.items():
-        for dst, is_test in _extract_rust_mod_refs(src_file, raw, base_resolved, file_texts):
-            edges.append((src_file, dst, is_test))
+        lit_includes, dyn_includes = _extract_prod_includes(raw)
+        if lit_includes or dyn_includes or _has_prod_macro_with_mod_or_include(raw):
+            disable_test_exemption = True
+        file_edges, file_extra_paths, unparseable_path = _extract_rust_mod_refs(src_file, raw, file_texts)
+        if unparseable_path:
+            disable_test_exemption = True
+        extra_prod_targets.extend(file_extra_paths)
+        for dst, is_test, via_path in file_edges:
+            edges.append((src_file, dst, is_test, via_path))
             all_adj[src_file].append(dst)
             if not is_test:
                 prod_adj[src_file].append(dst)
 
+    if disable_test_exemption:
+        return set(), extra_prod_targets
+
+    # Never grant test-only exemption via a `#[path]` edge.
     test_reachable: set[Path] = set()
-    q = [dst for _, dst, is_test in edges if is_test and dst not in roots]
+    q = [dst for _, dst, is_test, via_path in edges if is_test and not via_path and dst not in roots]
     idx = 0
     while idx < len(q):
         node = q[idx]
@@ -1127,7 +1490,63 @@ def _find_proven_test_only_rust_files(base: Path, file_texts: dict[Path, str]) -
                 non_test_reachable.add(nxt)
                 nq.append(nxt)
 
-    return test_reachable - non_test_reachable
+    return test_reachable - non_test_reachable, extra_prod_targets
+
+
+def _load_contained_target(
+    root_resolved: Path,
+    src_rel: str,
+    src_line: int,
+    base_dir: Path,
+    rel_target: str,
+) -> tuple[Path | None, str | None, LintFinding | None]:
+    """Resolve and read a contained include!/#[path] target relative to base_dir, failing closed."""
+    target_obj = Path(rel_target)
+    if target_obj.is_absolute():
+        return (
+            None,
+            None,
+            LintFinding("L001", src_rel, src_line, f"Absolute target '{rel_target}' is outside repository root."),
+        )
+    cand_unres = base_dir / target_obj
+    resolved = cand_unres.resolve()
+    if not resolved.is_relative_to(root_resolved):
+        return (
+            None,
+            None,
+            LintFinding("L001", src_rel, src_line, f"Target '{rel_target}' resolves outside repository root."),
+        )
+    try:
+        cand_unres.relative_to(root_resolved)
+    except ValueError:
+        return (
+            None,
+            None,
+            LintFinding("L001", src_rel, src_line, f"Target '{rel_target}' escapes repository root."),
+        )
+    sym = _has_symlink_component(root_resolved, cand_unres)
+    if sym is not None:
+        sym_rel = sym.relative_to(root_resolved).as_posix()
+        return (
+            None,
+            None,
+            LintFinding("L001", src_rel, src_line, f"Unexpected symlink '{sym_rel}' referenced by '{rel_target}'."),
+        )
+    raw, read_finding = _read_contained_regular_text(root_resolved, resolved, "L001")
+    if read_finding is not None:
+        return None, None, read_finding
+    if raw is None:
+        return (
+            None,
+            None,
+            LintFinding(
+                "L001",
+                src_rel,
+                src_line,
+                f"Referenced file '{rel_target}' does not exist as a regular file under repository root.",
+            ),
+        )
+    return resolved, raw, None
 
 
 def check_rust_consensus_rules(files_root: Path) -> list[LintFinding]:
@@ -1145,14 +1564,50 @@ def check_rust_consensus_rules(files_root: Path) -> list[LintFinding]:
                 continue
             if raw is not None:
                 file_texts[rs_path] = raw
-        proven_test_files = _find_proven_test_only_rust_files(base, file_texts)
-        for rs_path, raw in file_texts.items():
-            if rs_path in proven_test_files:
+
+        proven_test_files, extra_prod_targets = _analyze_rust_modules(base, file_texts)
+        pending_queue: list[tuple[Path, str]] = [
+            (rs_path, raw) for rs_path, raw in file_texts.items() if rs_path not in proven_test_files
+        ]
+        for src_file, p_dir, rel_target, mod_line in extra_prod_targets:
+            src_rel = src_file.relative_to(root_resolved).as_posix()
+            t_path, t_raw, t_finding = _load_contained_target(root_resolved, src_rel, mod_line, p_dir, rel_target)
+            if t_finding is not None:
+                findings.append(t_finding)
+            elif t_path is not None and t_raw is not None:
+                pending_queue.append((t_path, t_raw))
+
+        scanned_paths: set[Path] = set()
+        q_idx = 0
+        while q_idx < len(pending_queue):
+            cur_path, cur_raw = pending_queue[q_idx]
+            q_idx += 1
+            if cur_path in scanned_paths:
                 continue
-            rel = rs_path.relative_to(root_resolved).as_posix()
-            findings.extend(run_rule_on_text("L001", rel, raw))
-            findings.extend(run_rule_on_text("L002", rel, raw))
-            findings.extend(run_rule_on_text("L003", rel, raw))
+            scanned_paths.add(cur_path)
+            rel = cur_path.relative_to(root_resolved).as_posix()
+            findings.extend(run_rule_on_text("L001", rel, cur_raw))
+            findings.extend(run_rule_on_text("L002", rel, cur_raw))
+            findings.extend(run_rule_on_text("L003", rel, cur_raw))
+
+            lit_includes, dyn_lines = _extract_prod_includes(cur_raw)
+            for dyn_ln in dyn_lines:
+                findings.append(
+                    LintFinding(
+                        "L001",
+                        rel,
+                        dyn_ln,
+                        "Dynamic or non-literal include!(...) in consensus production code cannot be verified by L001-L003.",
+                    )
+                )
+            for inc_rel, inc_ln in lit_includes:
+                inc_path, inc_raw, inc_finding = _load_contained_target(
+                    root_resolved, rel, inc_ln, cur_path.parent, inc_rel
+                )
+                if inc_finding is not None:
+                    findings.append(inc_finding)
+                elif inc_path is not None and inc_raw is not None and inc_path not in scanned_paths:
+                    pending_queue.append((inc_path, inc_raw))
     return findings
 
 
@@ -1759,7 +2214,7 @@ def check_lessons_register(files_root: Path, code_root: Path = CODE_ROOT) -> lis
                 r_file = replay.get("file")
                 r_vpath = replay.get("virtual_path")
                 r_min = replay.get("min_findings", 1)
-                if r_rule not in RULE_LESSONS:
+                if not isinstance(r_rule, str) or r_rule not in RULE_LESSONS:
                     findings.append(LintFinding("L011", rel, 0, f"replay.rule {r_rule!r} is not a declared rule."))
                 elif r_rule not in TEXT_REPLAY_RULES:
                     supported = ", ".join(sorted(TEXT_REPLAY_RULES))
