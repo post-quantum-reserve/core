@@ -56,8 +56,9 @@ jobs:
             "scripts/check_review_passes.py"
           )
           for f in "${required_files[@]}"; do
-            if [ -L "pr/$f" ] || [ ! -f "pr/$f" ] || [ ! -s "pr/$f" ]; then
-              echo "::error file=$f::Required file '$f' must be a non-empty regular file (not a symlink)."
+            if [ -L "pr/$f" ] || [ ! -f "pr/$f" ] || [ ! -s "pr/$f" ] \
+              || ! git -C pr ls-files -s --error-unmatch -- "$f" | grep -qE '^100(644|755) '; then
+              echo "::error file=$f::Required file '$f' must be a tracked, non-empty regular file (not a symlink)."
               exit 1
             fi
           done
