@@ -1,0 +1,18 @@
+import EmissionAeneas
+
+#print axioms EmissionAeneas.epochSubsidyRust_eq
+#print axioms EmissionAeneas.blockSubsidyRust_eq
+#print axioms EmissionAeneas.cumulativeEpochSupplyRust_eq
+#print axioms EmissionAeneas.cumulativeBlockSupplyRust_eq
+#print axioms EmissionAeneas.cumulativeBlockSupplyRust_lt_u64
+#print axioms EmissionAeneas.epochSubsidy_zero_after_33
+#print axioms EmissionAeneas.cumulativeEpochSupply_le_cap
+#print axioms EmissionAeneas.cumulativeBlockSupply_le_cap
+#print axioms EmissionAeneas.epoch_subsidy_eq_spec
+#print axioms EmissionAeneas.block_subsidy_eq_spec
+#print axioms EmissionAeneas.cumulative_epoch_supply_eq_spec
+#print axioms EmissionAeneas.cumulative_block_supply_eq_spec
+#print axioms EmissionAeneas.no_panic
+#print axioms EmissionAeneas.cumulative_epoch_supply_le_cap_spec
+#print axioms EmissionAeneas.cumulative_block_supply_le_cap_spec
+#print axioms EmissionAeneas.epoch_subsidy_zero_after_33_spec
