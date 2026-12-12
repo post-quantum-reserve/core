@@ -1,0 +1,12 @@
+{
+  "id": "L011",
+  "date": "2026-12-10",
+  "origin": "Conflict-free lesson register & anti-deletion integrity",
+  "mistake": "Shared markdown lesson tables conflict across parallel PRs, and deleting past lessons weakens regression coverage.",
+  "rule": "Store lessons as per-file entries in lessons/entries/<id>.json, keep history append-only (retire instead of deleting), and enforce executable checks on non-judgment lessons.",
+  "checks": [
+    "L011",
+    "scripts/test_repo_lint.py"
+  ],
+  "coverage": "every"
+}
