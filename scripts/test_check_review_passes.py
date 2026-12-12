@@ -29,7 +29,7 @@ class _FakeGitHub:
                 "head": {"sha": HEAD_SHA},
                 "labels": [{"name": name} for name in self._labels],
                 "user": {"login": "alice"},
-                "body": "Assisted-by: Antigravity (Gemini 3 Pro)",
+                "body": "Learning: none | Classification fixture.\nAssisted-by: Antigravity (Gemini 3 Pro)",
             }
         if method == "GET" and "/collaborators/" in path:
             return {"role_name": "read"}
@@ -97,6 +97,51 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
             sorted(check_review_passes.CATEGORY_GLOBS),
             "AGENTS.md §1.7 path list and check_review_passes.CATEGORY_GLOBS must stay synchronized",
         )
+
+
+class LearningTests(unittest.TestCase):
+    def test_decisions(self):
+        files = [{"filename": "src/lib.rs", "status": "modified"}]
+        for decision in ("none", "deferred #149", "existing L001 L002", "prevented src/lib.rs"):
+            with self.subTest(decision=decision):
+                self.assertEqual(check_review_passes.learning_error(
+                    f"Attribution\r\nLearning: {decision} | Specific rationale.\r\n\r\nSummary", files), "")
+
+    def test_invalid(self):
+        for body in ("", "Learning: <decision and references> | <specific reason>", "Learning:   | reason",
+                     "Learning: none | ...", "Learning: none | reason\nLearning: none | reason",
+                     "Learning: deferred #0 | reason", "Learning: existing L999 | reason",
+                     "Learning: new L001 | reason", "Learning: later | reason",
+                     "Learning: prevented absent | reason", "Learning: prevented old | reason"):
+            with self.subTest(body=body):
+                self.assertTrue(check_review_passes.learning_error(
+                    body, [{"filename": "old", "status": "removed"}]))
+
+    def test_added_set(self):
+        files = [{"filename": f"lessons/entries/{name}.json", "status": "added"}
+                 for name in ("L-261212-fsk9", "L-261211-p4y5")]
+        for decision in ("none", "existing L001", "new L-261212-fsk9", "new L001 L002"):
+            self.assertTrue(check_review_passes.learning_error(f"Learning: {decision} | reason", files))
+        self.assertFalse(check_review_passes.learning_error(
+            "Learning: new L-261211-p4y5 L-261212-fsk9 | Two classes.", files))
+
+    def test_body_edit_rechecks_non_category_pr(self):
+        class Edited(_FakeGitHub):
+            body = ""
+
+            def request(self, *args, **kwargs):
+                data = super().request(*args, **kwargs)
+                if "head" in data:
+                    data["body"] = self.body
+                return data
+
+        gh = Edited(["README.md"])
+        for body, expected in [("", "failure"), ("Learning: none | Spelling only.", "success"),
+                               ("Learning: deferred | Missing issue.", "failure")]:
+            gh.body = body
+            result = check_review_passes.evaluate(gh, "post-quantum-reserve/core", 1)
+            self.assertEqual(result["state"], expected)
+            self.assertEqual(bool(result["learning_error"]), expected == "failure")
 
 
 if __name__ == "__main__":

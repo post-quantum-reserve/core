@@ -1,3 +1,7 @@
+Learning: <decision and references> | <specific reason>
+
+<!-- Replace the line above. See LESSONS.md for prevented PATH, new IDs, existing IDs, deferred #N or none. -->
+
 ## Summary of Changes
 
 - **Linked Issue or Open RFC (Required):** Closes / Addresses `#...` or `RFC-00X`

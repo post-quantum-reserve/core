@@ -98,6 +98,10 @@ If a CI-green `needs-review` / `needs-second-pass` PR has **no blocking or major
 
 ---
 
+### E. Learning assessment (all reviews)
+
+Check the author's assessment against the diff, CI failures and review corrections. Identify any recurring class, existing lesson and best feasible prevention. Verify cited tests or flag the gap. Require a concrete tracking issue for deferred work. If nothing recurs, say why briefly. Keep the canonical header, verdict and severity rules unchanged. For issue-only reviews record the assessment in the comment.
+
 ## 5. Canonical Review Comment Format (`AGENTS.md` §1.7)
 
 Start every review comment with one of these exact canonical `Reviewer:` lines:
@@ -121,6 +125,9 @@ Verdict: <APPROVE (non-blocking) | COMMENT (minor) | REQUEST CHANGES (blocking)>
   - **Issue:** <concrete bug or invariant violation>
   - **Evidence / Reproducer:** <input, counterexample, or command>
   - **Suggested Fix:** <minimal fix>
+
+### Learning assessment
+- <Agree or propose a correction, citing evidence and any remaining gap>
 
 ### Checks Verified
 - <1–3 bullets on invariants/specs/edge cases explicitly checked>
