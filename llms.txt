@@ -4,7 +4,7 @@
 
 ## Evaluating the design
 
-Read the [Testnet target](./rfcs/specs/wave2-tier1-consensus.md) alongside the [evidence register in §8](./ARCHITECTURE.md) and [formalization inventory](./lean/formalization.yaml). Check the actual theorem statements before relying on a proof. A successful build alone cannot establish that a prototype matches the target schedule.
+The [Testnet v0 target](./rfcs/specs/wave2-tier1-consensus.md) pays zero at genesis. The current Lean proofs and Rust emission samples cover a legacy 210,000-block halving model that pays 50 PQR at height zero. The target still needs its own proofs. See the [evidence register in §8](./ARCHITECTURE.md) and [formalization inventory](./lean/formalization.yaml).
 
 ## Mandatory Reading Before Contributing
 - [Constitution](./CONSTITUTION.md): Non-negotiable values (strictly 0% premine / 100% pure PoW L1 emission, hard supply cap, permanent L1 ossification, quantum-safe cryptography, permissive licenses, Lean 4 formal verification).
@@ -31,7 +31,9 @@ Read the [Testnet target](./rfcs/specs/wave2-tier1-consensus.md) alongside the [
 ## Verification Harness (Architecture-Neutral)
 - `crates/core-types`: Neutral primitive types (`Hash32`, `BlockHeight`, `Amount`, `ProtocolError`) under `MIT OR Apache-2.0`.
 - `lean/CoreLemmas`: Reusable pure-Lean arithmetic and list lemmas.
-- `lean/monetary-invariants`: Universal Store-of-Value invariants (`conservation_of_value`, `supply_cap_bound`, `no_double_spend`) verified with `lake build && lake exe axioms` (emission theorems currently cover the legacy halving prototype; re-lock to the Testnet v0 schedule pending).
+- `lean/monetary-invariants`: The abstract lemmas assume valid transitions and spend batches. Rust checks legacy emission and toy Merkle samples. No differential vectors cover those abstract lemmas.
+- `lean/mersenne31`: Field operations and reduction, including two additional 64-bit reduction results outside the G1 lock.
+- `crates/crypto-diff`: Rust differential tests for SHA-256, SHA3-256 and SHAKE256.
 
 ## Imperative Agent Execution Checklist
 1. Target an open GitHub Issue or open RFC (`rfcs/001`..`004`). Do not submit unsolicited drive-by PRs.

@@ -1,4 +1,9 @@
-schema_version: "2.0"
+schema_version: "2.1"
+# verified refers to the Lean theorem under its hypotheses.
+# vector_samples names related JSON arrays, never a proof of the Rust implementation.
+emission_target_alignment: legacy_prototype_pending_relock
+emission_target: rfcs/specs/wave2-tier1-consensus.md
+rust_lean_equivalence: sample_vector_parity_only
 project: "post-quantum-reserve"
 phase: "phase-0-open-architecture"
 lean_toolchain: "leanprover/lean4:v4.14.0"
@@ -36,41 +41,63 @@ packages:
       - lean/monetary-invariants/MonetaryInvariants/MonetaryProofs.lean
       - lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
       - lean/monetary-invariants/MonetaryInvariants/MerkleProofs.lean
+    scopes:
+      abstract_transition: "Assumes valid transitions or spend batches over Nat. No node enforcement claim."
+      legacy_halving: "210000-block halvings, 50 PQR at height zero. Testnet v0 requires zero at genesis."
+      abstract_merkle: "Binding assumes an injective compression function. Samples use testMixHash."
     theorems:
       - id: conservation_of_value
         symbol: MonetaryInvariants.conservation_of_value
         statement_def: MonetaryInvariants.ConservationOfValueStmt
+        scope: abstract_transition
+        vector_samples: []
         status: verified
       - id: supply_cap_bound
         symbol: MonetaryInvariants.supply_cap_bound
         statement_def: MonetaryInvariants.SupplyCapBoundStmt
+        scope: abstract_transition
+        vector_samples: []
         status: verified
       - id: no_double_spend
         symbol: MonetaryInvariants.no_double_spend
         statement_def: MonetaryInvariants.NoDoubleSpendStmt
+        scope: abstract_transition
+        vector_samples: []
         status: verified
       - id: epoch_subsidy_zero_after_33
         symbol: MonetaryInvariants.epoch_subsidy_zero_after_33
         statement_def: MonetaryInvariants.EpochSubsidyZeroAfter33Stmt
+        scope: legacy_halving
+        vector_samples: [emission_vectors]
         status: verified
       - id: cumulative_epoch_supply_le_cap
         symbol: MonetaryInvariants.cumulative_epoch_supply_le_cap
         statement_def: MonetaryInvariants.CumulativeEpochSupplyLeCapStmt
+        scope: legacy_halving
+        vector_samples: [emission_vectors]
         status: verified
       - id: cumulative_block_supply_eq_partial
         symbol: MonetaryInvariants.cumulative_block_supply_eq_partial
+        scope: legacy_halving
+        vector_samples: [emission_vectors]
         status: verified
       - id: cumulative_block_supply_le_cap
         symbol: MonetaryInvariants.cumulative_block_supply_le_cap
         statement_def: MonetaryInvariants.CumulativeBlockSupplyLeCapStmt
+        scope: legacy_halving
+        vector_samples: [emission_vectors]
         status: verified
       - id: merkle_completeness
         symbol: MonetaryInvariants.merkle_completeness
         statement_def: MonetaryInvariants.MerkleCompletenessStmt
+        scope: abstract_merkle
+        vector_samples: [merkle_vectors]
         status: verified
       - id: merkle_binding_soundness
         symbol: MonetaryInvariants.merkle_binding_soundness
         statement_def: MonetaryInvariants.MerkleBindingSoundnessStmt
+        scope: abstract_merkle
+        vector_samples: [merkle_vectors]
         status: verified
   - name: mersenne31
     path: lean/mersenne31
@@ -83,36 +110,70 @@ packages:
       - lean/mersenne31/Mersenne31/Mersenne31Spec.lean
     editable_proof_files:
       - lean/mersenne31/Mersenne31/Mersenne31Proofs.lean
+    scopes:
+      locked_reduction: "Two-fold reduction. fastReduce correctness is bounded to inputs below 2^62."
+      extended_reduction: "Three-fold reduction below 2^64 and agreement below 2^62. No full-width export."
+      field: "Field operations. No Lean theorem for multiplicative inverse."
     theorems:
       - id: reduce_step_mod
         symbol: Mersenne31.reduceStep_mod
         statement_def: Mersenne31.ReduceStepModStmt
+        scope: locked_reduction
+        vector_samples: [reduction_vectors]
         status: verified
       - id: fast_reduce_eq_mod
         symbol: Mersenne31.fastReduce_eq_mod
         statement_def: Mersenne31.FastReduceEqModStmt
+        scope: locked_reduction
+        vector_samples: [reduction_vectors]
         status: verified
       - id: fast_reduce_closure
         symbol: Mersenne31.fastReduce_closure
         statement_def: Mersenne31.FastReduceClosureStmt
+        scope: locked_reduction
+        vector_samples: [reduction_vectors]
+        status: verified
+      - id: fast_reduce3_eq_mod
+        symbol: Mersenne31.fastReduce3_eq_mod
+        source: lean/mersenne31/Mersenne31/FastReduce64.lean
+        spec_locked: false
+        scope: extended_reduction
+        vector_samples: []
+        status: verified
+      - id: fast_reduce3_eq_fast_reduce
+        symbol: Mersenne31.fastReduce3_eq_fastReduce
+        source: lean/mersenne31/Mersenne31/FastReduce64.lean
+        spec_locked: false
+        scope: extended_reduction
+        vector_samples: []
         status: verified
       - id: field_closure
         symbol: Mersenne31.field_closure
         statement_def: Mersenne31.FieldClosureStmt
+        scope: field
+        vector_samples: [field_op_vectors]
         status: verified
       - id: field_comm
         symbol: Mersenne31.field_comm
         statement_def: Mersenne31.FieldCommStmt
+        scope: field
+        vector_samples: [field_op_vectors]
         status: verified
       - id: field_assoc
         symbol: Mersenne31.field_assoc
         statement_def: Mersenne31.FieldAssocStmt
+        scope: field
+        vector_samples: [field_op_vectors]
         status: verified
       - id: field_distrib
         symbol: Mersenne31.field_distrib
         statement_def: Mersenne31.FieldDistribStmt
+        scope: field
+        vector_samples: [field_op_vectors]
         status: verified
       - id: field_identity_inverse
         symbol: Mersenne31.field_identity_inverse
         statement_def: Mersenne31.FieldIdentityInverseStmt
+        scope: field
+        vector_samples: [field_op_vectors]
         status: verified
