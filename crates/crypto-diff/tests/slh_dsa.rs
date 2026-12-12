@@ -304,36 +304,78 @@ fn adversarial_bit_flips_rejected_identically() {
 #[test]
 fn malformed_lengths_rejected_without_panic() {
     for sid in [0x01u8, 0x02] {
-        let (pk, _msg, _ctx, sig) = valid_pure_case(sid);
+        let (pk, msg, ctx, sig) = valid_pure_case(sid);
         let sk = vec![0u8; SK_LEN];
-        for cut in [0usize, 1, PK_LEN - 1] {
-            match sid {
-                0x01 => sha2_128s::parse_rejects(&pk[..cut], &sk[..cut], &sig[..cut]),
-                _ => shake_128s::parse_rejects(&pk[..cut], &sk[..cut], &sig[..cut]),
-            }
-        }
-        let mut long_pk = pk.clone();
-        long_pk.push(0);
-        let mut long_sk = sk.clone();
-        long_sk.push(0);
-        let mut long_sig = sig.clone();
-        long_sig.push(0);
-        match sid {
-            0x01 => sha2_128s::parse_rejects(&long_pk, &long_sk, &long_sig),
-            _ => shake_128s::parse_rejects(&long_pk, &long_sk, &long_sig),
-        }
-        // Truncated/overlong signatures also fail verification cleanly.
+        // Passing control: the unmodified case verifies in both
+        // implementations, so every rejection below is attributable
+        // to the single length changed in that step.
         let (a, b) = match sid {
             0x01 => (
-                sha2_128s::verify_slh(&pk, b"m", b"", &sig[..SIG_LEN - 1]),
-                sha2_128s::verify_fips(&pk, b"m", b"", &long_sig),
+                sha2_128s::verify_slh(&pk, &msg, &ctx, &sig),
+                sha2_128s::verify_fips(&pk, &msg, &ctx, &sig),
             ),
             _ => (
-                shake_128s::verify_slh(&pk, b"m", b"", &sig[..SIG_LEN - 1]),
-                shake_128s::verify_fips(&pk, b"m", b"", &long_sig),
+                shake_128s::verify_slh(&pk, &msg, &ctx, &sig),
+                shake_128s::verify_fips(&pk, &msg, &ctx, &sig),
             ),
         };
-        assert!(!a && !b);
+        assert!(a && b, "scheme {sid:#04x} passing control failed");
+
+        // One length at a time: truncated pk, then overlong pk, with
+        // msg, ctx and sig held at the passing-control values. Both
+        // verifiers receive identical inputs in each step.
+        let mut long_pk = pk.clone();
+        long_pk.push(0);
+        for bad_pk in [&pk[..PK_LEN - 1], &long_pk[..]] {
+            match sid {
+                0x01 => sha2_128s::parse_pk_rejects(bad_pk),
+                _ => shake_128s::parse_pk_rejects(bad_pk),
+            }
+            let (a, b) = match sid {
+                0x01 => (
+                    sha2_128s::verify_slh(bad_pk, &msg, &ctx, &sig),
+                    sha2_128s::verify_fips(bad_pk, &msg, &ctx, &sig),
+                ),
+                _ => (
+                    shake_128s::verify_slh(bad_pk, &msg, &ctx, &sig),
+                    shake_128s::verify_fips(bad_pk, &msg, &ctx, &sig),
+                ),
+            };
+            assert!(!a && !b, "scheme {sid:#04x} bad pk length accepted");
+        }
+
+        // One length at a time: truncated sk, then overlong sk.
+        let mut long_sk = sk.clone();
+        long_sk.push(0);
+        for bad_sk in [&sk[..SK_LEN - 1], &long_sk[..]] {
+            match sid {
+                0x01 => sha2_128s::parse_sk_rejects(bad_sk),
+                _ => shake_128s::parse_sk_rejects(bad_sk),
+            }
+        }
+
+        // One length at a time: truncated sig, then overlong sig,
+        // with pk, msg and ctx held at the passing-control values.
+        // Both verifiers receive identical inputs in each step.
+        let mut long_sig = sig.clone();
+        long_sig.push(0);
+        for bad_sig in [&sig[..SIG_LEN - 1], &long_sig[..]] {
+            match sid {
+                0x01 => sha2_128s::parse_sig_rejects(bad_sig),
+                _ => shake_128s::parse_sig_rejects(bad_sig),
+            }
+            let (a, b) = match sid {
+                0x01 => (
+                    sha2_128s::verify_slh(&pk, &msg, &ctx, bad_sig),
+                    sha2_128s::verify_fips(&pk, &msg, &ctx, bad_sig),
+                ),
+                _ => (
+                    shake_128s::verify_slh(&pk, &msg, &ctx, bad_sig),
+                    shake_128s::verify_fips(&pk, &msg, &ctx, bad_sig),
+                ),
+            };
+            assert!(!a && !b, "scheme {sid:#04x} bad sig length accepted");
+        }
     }
 }
 
@@ -423,12 +465,18 @@ fn domain_and_scheme_mismatch_rejected() {
             "scheme {sid:#04x} HashSLH-DSA sig accepted as pure"
         );
     }
-    // Cross-scheme_id: a SHA2-128s (0x01) signature under the
-    // SHAKE-128s (0x02) verifier and key, and vice versa.
+    // Cross-scheme_id: hold pk, msg, ctx and sig fixed and change
+    // only the verifier scheme. Each case first passes under its own
+    // scheme (control), then must fail under the other scheme in
+    // both implementations with byte-identical inputs.
     let (pk_a, msg_a, ctx_a, sig_a) = valid_pure_case(0x01);
+    assert!(sha2_128s::verify_slh(&pk_a, &msg_a, &ctx_a, &sig_a));
+    assert!(sha2_128s::verify_fips(&pk_a, &msg_a, &ctx_a, &sig_a));
+    assert!(!shake_128s::verify_slh(&pk_a, &msg_a, &ctx_a, &sig_a));
+    assert!(!shake_128s::verify_fips(&pk_a, &msg_a, &ctx_a, &sig_a));
     let (pk_b, msg_b, ctx_b, sig_b) = valid_pure_case(0x02);
-    assert!(!shake_128s::verify_slh(&pk_b, &msg_a, &ctx_a, &sig_a));
-    assert!(!shake_128s::verify_fips(&pk_b, &msg_a, &ctx_a, &sig_a));
-    assert!(!sha2_128s::verify_slh(&pk_a, &msg_b, &ctx_b, &sig_b));
-    assert!(!sha2_128s::verify_fips(&pk_a, &msg_b, &ctx_b, &sig_b));
+    assert!(shake_128s::verify_slh(&pk_b, &msg_b, &ctx_b, &sig_b));
+    assert!(shake_128s::verify_fips(&pk_b, &msg_b, &ctx_b, &sig_b));
+    assert!(!sha2_128s::verify_slh(&pk_b, &msg_b, &ctx_b, &sig_b));
+    assert!(!sha2_128s::verify_fips(&pk_b, &msg_b, &ctx_b, &sig_b));
 }

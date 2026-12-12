@@ -150,17 +150,25 @@ macro_rules! scheme_ops {
                 fips_ok
             }
 
-            pub fn parse_rejects(pk: &[u8], sk: &[u8], sig: &[u8]) {
-                assert!(slh_dsa::VerifyingKey::<$slh>::try_from(pk).is_err());
-                assert!(slh_dsa::SigningKey::<$slh>::try_from(sk).is_err());
-                assert!(slh_dsa::Signature::<$slh>::try_from(sig).is_err());
-                // fips205 SerDes takes fixed-size arrays, so the length
-                // boundary is enforced by the caller; the harness
-                // wrappers above reject non-canonical lengths before
-                // any fips205 call. Assert that boundary here.
+            // fips205 SerDes takes fixed-size arrays, so the length
+            // boundary is enforced by the caller; the harness wrappers
+            // above reject non-canonical lengths before any fips205
+            // call. Each helper below varies exactly one length while
+            // the other inputs stay canonical, so a rejection is
+            // attributable to that one length.
+            pub fn parse_pk_rejects(pk: &[u8]) {
                 assert_ne!(pk.len(), PK_LEN);
+                assert!(slh_dsa::VerifyingKey::<$slh>::try_from(pk).is_err());
+            }
+
+            pub fn parse_sk_rejects(sk: &[u8]) {
                 assert_ne!(sk.len(), SK_LEN);
+                assert!(slh_dsa::SigningKey::<$slh>::try_from(sk).is_err());
+            }
+
+            pub fn parse_sig_rejects(sig: &[u8]) {
                 assert_ne!(sig.len(), SIG_LEN);
+                assert!(slh_dsa::Signature::<$slh>::try_from(sig).is_err());
             }
 
             pub fn sign_ctx_too_long_rejected(sk: &[u8], ctx: &[u8]) {

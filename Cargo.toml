@@ -21,35 +21,21 @@ repository = "https://github.com/post-quantum-reserve/core"
 # default dev profile.
 [profile.dev.package.crypto-diff]
 opt-level = 3
-debug-assertions = false
-overflow-checks = false
 
 [profile.dev.package.slh-dsa]
 opt-level = 3
-debug-assertions = false
-overflow-checks = false
 
 [profile.dev.package.fips205]
 opt-level = 3
-debug-assertions = false
-overflow-checks = false
 
 [profile.dev.package.sha2]
 opt-level = 3
-debug-assertions = false
-overflow-checks = false
 
 [profile.dev.package.sha3]
 opt-level = 3
-debug-assertions = false
-overflow-checks = false
 
 [profile.dev.package.shake]
 opt-level = 3
-debug-assertions = false
-overflow-checks = false
 
 [profile.dev.package.keccak]
 opt-level = 3
-debug-assertions = false
-overflow-checks = false
