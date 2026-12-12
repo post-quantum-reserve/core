@@ -16,6 +16,7 @@ See [`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`rfcs/specs/wave2-tier1-consens
 | [`RFC-002`](./002-proof-of-work.md) | Proof of Work & "AI-Safe" Hardware Security | Testnet v0 Tier-1 Baseline Ratified (`wave2` `v5.3`, `#92`); Open Hardware (`#95`), Quantum Cost (`#132`) & Off-Consensus HBM Open | T2 / T3 / T4 |
 | [`RFC-003`](./003-pq-cryptography-and-privacy.md) | Post-Quantum Signatures, Supply Auditability & Privacy | Testnet v0 Tier-1 Baseline Ratified (`wave2` `v5.3`, `#92`); Pre-Mainnet Templates, `#63`/`#72` & Sync Proofs Open | T2 / T3 / T4 |
 | [`RFC-004`](./004-contributor-incentives-and-launch.md) | Fair Launch, Emission Schedule & Contributor Recognition | Model A + Testnet v0 Emission Schedule & Dual-Beacon Launch (`#77`, `#92`, `#126`, `wave2` `v5.3`); Mainnet Emission & Ledger Governance Open | T2 / T3 / T4 |
+| [`RFC-006`](./006-verified-tooling-and-borrowed-stack.md) | Verified Rust/Lean Tooling Upgrades & Borrowed Pure-Rust Node Stack | Draft | T2 / T3 / T4 |
 
 ---
 

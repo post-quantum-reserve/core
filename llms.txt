@@ -27,6 +27,7 @@ Read the [Testnet target](./rfcs/specs/wave2-tier1-consensus.md) alongside the [
 - `rfcs/002-proof-of-work.md`: Dedicated-ASIC hash PoW vs. memory-hard PoW ("AI-safe" hardware security).
 - `rfcs/003-pq-cryptography-and-privacy.md`: Hash-based PQ signatures (`SLH-DSA-128s` working baseline; custom STARK VM rejected at genesis in `ARCHITECTURE.md` §6), supply auditability vs. privacy, and minimal spend templates.
 - `rfcs/004-contributor-incentives-and-launch.md`: Fair launch and emission schedule (half in the first decade, half of what remains in twice the time; plain-language explainer in `docs/monetary-policy.md`), plus off-protocol `LEDGER.json` contributor recognition (never minted from L1 emissions).
+- `rfcs/006-verified-tooling-and-borrowed-stack.md`: Lean multi-kernel checking, Kani, cargo-mutants, two-implementation SLH-DSA harness, bijective wire codecs, and the replaceable pure-Rust node stack.
 
 ## Verification Harness (Architecture-Neutral)
 - `crates/core-types`: Neutral primitive types (`Hash32`, `BlockHeight`, `Amount`, `ProtocolError`) under `MIT OR Apache-2.0`.

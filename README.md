@@ -82,6 +82,7 @@ Protocol design decisions are intentionally open to cryptographers and Red-Teame
 - [`RFC-002`](./rfcs/002-proof-of-work.md) — Proof of Work & "AI-Safe" Hardware Security
 - [`RFC-003`](./rfcs/003-pq-cryptography-and-privacy.md) — Post-Quantum Signatures, Supply Auditability & Privacy
 - [`RFC-004`](./rfcs/004-contributor-incentives-and-launch.md) — Fair Launch, Emission Schedule & Contributor Recognition
+- [`RFC-006`](./rfcs/006-verified-tooling-and-borrowed-stack.md) — Verified Rust/Lean Tooling Upgrades & Borrowed Pure-Rust Node Stack
 
 ---
 
