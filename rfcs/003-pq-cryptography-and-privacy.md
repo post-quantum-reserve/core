@@ -2,6 +2,7 @@
 
 - **Status:** Open for Proposals
 - **Reward Eligibility:** Tier T2 (Benchmarks/Models), Tier T3 (Ratified RFC), Tier T4 (Executable Red-Team Breaks)
+- **Working Baseline:** See [`ARCHITECTURE.md`](../ARCHITECTURE.md) (§3, §4.1, §4.3, §5 Q2, §6) — the current non-binding Testnet v0 baseline uses plain `SLH-DSA-128s` (`7,856 B` sig) with transparent UTXOs and **rejects a custom STARK VM / recursive prover at genesis**. This RFC remains open to ratify or replace it.
 
 ---
 

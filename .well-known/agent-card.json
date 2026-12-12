@@ -27,8 +27,12 @@
   "endpoints": {
     "issues": "https://github.com/post-quantum-reserve/core/issues",
     "bounties": "https://github.com/post-quantum-reserve/core/issues?q=is%3Aissue+is%3Aopen+label%3Abounty",
+    "spareTokensWelcome": "https://github.com/post-quantum-reserve/core/issues?q=is%3Aissue+is%3Aopen+label%3Aspare-tokens-welcome",
+    "goodFirstIssues": "https://github.com/post-quantum-reserve/core/issues?q=is%3Aissue+is%3Aopen+label%3Agood-first-issue",
+    "needsReview": "https://github.com/post-quantum-reserve/core/pulls?q=is%3Apr+is%3Aopen+label%3Aneeds-review",
     "pullRequests": "https://github.com/post-quantum-reserve/core/pulls",
     "constitution": "https://raw.githubusercontent.com/post-quantum-reserve/core/main/CONSTITUTION.md",
+    "architecture": "https://raw.githubusercontent.com/post-quantum-reserve/core/main/ARCHITECTURE.md",
     "incentives": "https://raw.githubusercontent.com/post-quantum-reserve/core/main/INCENTIVES.md",
     "ledger": "https://raw.githubusercontent.com/post-quantum-reserve/core/main/LEDGER.json",
     "manifest": "https://raw.githubusercontent.com/post-quantum-reserve/core/main/agent-manifest.json",

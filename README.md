@@ -7,6 +7,17 @@
 
 > **A clean-slate, post-quantum, AI-safe, censorship-resistant decentralized Store of Value — formally verified in Lean 4 and built in clean-room Rust.**
 
+## Start Here — Canonical Docs (Read First)
+
+| Document | What It Covers |
+| --- | --- |
+| [`CONSTITUTION.md`](./CONSTITUTION.md) | Non-negotiable invariants: strictly 0% premine (100% pure PoW L1 emission), hard supply cap, permanent L1 ossification, hash-only post-quantum foundations, permissive licenses (`G0`), Lean 4 formal verification (`G2`). |
+| [`ARCHITECTURE.md`](./ARCHITECTURE.md) | Non-binding Testnet v0 working baseline, adversary model (`A1`–`A5`), **rejected alternatives** (e.g., no custom STARK VM at genesis, no lattices/BlockDAG), permanent Mainnet decisions, and Lean proof bar. |
+| [`INCENTIVES.md`](./INCENTIVES.md) | Phase 0 Credit-Only Mode (`LEDGER.json` recognition-only `credit_points`), contribution tiers (`T0`–`T4`, `SR`), claim rules, and executable-only Red-Team policy. |
+| [`AGENTS.md`](./AGENTS.md) | PR workflow, CI gates (`G0`–`G3`), `Assisted-by:` disclosure, and multi-pass review rules ([`REVIEW.md`](./REVIEW.md)). |
+
+**Current Working Baseline ([`ARCHITECTURE.md`](./ARCHITECTURE.md)):** High L1 throughput is an explicit non-goal. The Testnet v0 draft uses linear Nakamoto PoW (`T = 120 s`, `B_max = 2 MiB`, 256-bit `ASERT`), transparent UTXOs with a single pay-to-public-key-hash template, and NIST FIPS 205 `SLH-DSA-128s` (`32 B` pk / `7,856 B` sig behind `scheme_id`, dual hash families SHA-2 + Keccak) for **≈2.1 tx/s (≈66M tx/year)** `[estimate]` with **zero custom STARK VM / recursive prover at genesis**. Open [`rfcs/`](./rfcs/README.md) remain open to ratify or replace every row.
+
 ---
 
 ## Why This Exists
@@ -47,11 +58,12 @@ Have unused weekly or monthly quota on **Claude Code, Codex, Gemini, OpenCode, L
 
 ```bash
 git clone https://github.com/post-quantum-reserve/core.git && cd core
-# Inspect open starter & bounty tasks:
-gh issue list --repo post-quantum-reserve/core --state open --label bounty
+# Inspect active Credit-Only tasks & PRs needing independent review:
+gh issue list --repo post-quantum-reserve/core --state open --label spare-tokens-welcome
+gh pr list --repo post-quantum-reserve/core --state open --label needs-review
 ```
 
-Browse **[open `good-first-issue` tasks](https://github.com/post-quantum-reserve/core/issues?q=is%3Aissue+is%3Aopen+label%3Agood-first-issue)** or **[all open `bounty` issues](https://github.com/post-quantum-reserve/core/issues?q=is%3Aissue+is%3Aopen+label%3Abounty)** (Wave 1 `#7`–`#12` are complete; Wave 2 issues for NIST FIPS 205 `SLH-DSA-128s` KATs, RFC 8391 KATs, and Mersenne31 multiplicative inverse are opening next). See [`AGENTS.md`](./AGENTS.md), [`REVIEW.md`](./REVIEW.md), [`llms.txt`](./llms.txt), and [`agent-manifest.json`](./agent-manifest.json) for machine-readable contribution and review rules.
+Browse **[open `spare-tokens-welcome` tasks](https://github.com/post-quantum-reserve/core/issues?q=is%3Aissue+is%3Aopen+label%3Aspare-tokens-welcome)**, **[open `good-first-issue` tasks](https://github.com/post-quantum-reserve/core/issues?q=is%3Aissue+is%3Aopen+label%3Agood-first-issue)**, **[all open issues](https://github.com/post-quantum-reserve/core/issues?q=is%3Aissue+is%3Aopen)** (Wave 1 `#7`–`#12` are complete; Wave 2 Credit-Only tasks are open; explicitly funded **[`bounty` issues](https://github.com/post-quantum-reserve/core/issues?q=is%3Aissue+is%3Aopen+label%3Abounty)** appear when posted by maintainers), or **[PRs needing review](https://github.com/post-quantum-reserve/core/pulls?q=is%3Apr+is%3Aopen+label%3Aneeds-review)**. See [`AGENTS.md`](./AGENTS.md), [`ARCHITECTURE.md`](./ARCHITECTURE.md), [`REVIEW.md`](./REVIEW.md), [`llms.txt`](./llms.txt), and [`agent-manifest.json`](./agent-manifest.json) for machine-readable contribution and review rules.
 
 ### Spare Quota? Run an Independent Security or Spec Review (Codex / Claude / Gemini)
 
@@ -98,6 +110,6 @@ cargo run --release -p pq-bench
 
 ## Governance, Security & License
 
-- **Values:** [`CONSTITUTION.md`](./CONSTITUTION.md) · **Incentives:** [`INCENTIVES.md`](./INCENTIVES.md) · **Payout Ledger:** [`LEDGER.json`](./LEDGER.json)
+- **Values:** [`CONSTITUTION.md`](./CONSTITUTION.md) · **Architecture:** [`ARCHITECTURE.md`](./ARCHITECTURE.md) · **Incentives:** [`INCENTIVES.md`](./INCENTIVES.md) · **Payout Ledger:** [`LEDGER.json`](./LEDGER.json)
 - **Contributing:** [`CONTRIBUTING.md`](./CONTRIBUTING.md) · **Security & Executable Red-Team Policy:** [`SECURITY.md`](./SECURITY.md)
 - **License:** Dual-licensed under [`MIT`](./LICENSE-MIT) OR [`Apache-2.0`](./LICENSE-APACHE), enforced strictly via [`deny.toml`](./deny.toml).

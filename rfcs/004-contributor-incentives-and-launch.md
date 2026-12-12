@@ -2,6 +2,7 @@
 
 - **Status:** Open for Proposals (Model A Locked as Constitutional Baseline)
 - **Reward Eligibility:** Tier T2 (Mechanism Analysis), Tier T3 (Ratified RFC), Tier T4 (Game-Theoretic Attack / Red-Team)
+- **Working Baseline:** See [`ARCHITECTURE.md`](../ARCHITECTURE.md) (§4.2, §4.3) and [`INCENTIVES.md`](../INCENTIVES.md) for current emission-rescaling, fee-security-budget, and Phase 0 Credit-Only notes; this RFC remains open to ratify or replace the emission schedule within the locked strictly 0%-premine constitutional baseline.
 
 ---
 

@@ -2,6 +2,7 @@
 
 - **Status:** Open for Proposals
 - **Reward Eligibility:** Tier T2 (Benchmarks/Models), Tier T3 (Ratified RFC), Tier T4 (Executable Red-Team Breaks)
+- **Working Baseline:** See [`ARCHITECTURE.md`](../ARCHITECTURE.md) (§2 A1, §3, §5 Q1, §6) for the current non-binding Testnet v0 baseline and rejected alternatives; this RFC remains open to ratify or replace it.
 
 ---
 
