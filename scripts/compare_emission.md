@@ -32,9 +32,11 @@ scheduled issuance, independent of claims or subsequent ownership.
 
 Both forms floor the cumulative total once. Block h pays S(h) − S(h−1)
 for h ≥ 1, with zero at genesis. Cumulative supply never decreases. Individual
-rewards can rise by one atom due to rounding, and eventually alternate
-irregularly between zero and one. For smooth ten-year issuance at maximum
-u64 height, 300 atoms remain below C. The numerator fits 115 bits and
+rewards can rise by one atom due to rounding. From h = 74,311,696,405 they
+alternate irregularly between zero and one, and the last positive reward
+within u64 is at h = 18,408,599,999,997,370,200. Every later u64 height pays
+zero, so for smooth ten-year issuance 300 atoms remain below C at maximum
+u64 height. No explicit clamp is involved. The numerator fits 115 bits and
 h + K needs up to 65 bits. Widen before both operations. The stepped
 comparator uses arbitrary precision and has different intermediate bounds.
 
