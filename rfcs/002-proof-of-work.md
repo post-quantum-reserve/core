@@ -1,7 +1,8 @@
 # RFC-002: Proof of Work & "AI-Safe" Hardware Security
 
-- **Status:** Open for Proposals
-- **Reward Eligibility:** Tier T2 (Benchmarks/Models), Tier T3 (Ratified RFC), Tier T4 (Executable Red-Team Breaks)
+- **Status:** Testnet v0 Tier-1 PoW & Header Baseline Ratified ([`wave2-tier1-consensus.md`](./specs/wave2-tier1-consensus.md) `v5.3`, [`#92`](https://github.com/post-quantum-reserve/core/issues/92)); Day-0 Open Hardware (`#95`), Quantum Mining Cost (`#132`) & Off-Consensus HBM Research Open
+- **Reward Eligibility:** Tier T2 (Benchmarks/Hardware PPA), Tier T3 (Ratified Extensions), Tier T4 (Executable Red-Team Breaks)
+- **Baseline Anchor:** See [`ARCHITECTURE.md`](../ARCHITECTURE.md) (§2 A1, §3, §5, §6) and [`wave2-tier1-consensus.md`](./specs/wave2-tier1-consensus.md) (`v5.3`, §2, §6.2) for the ratified Testnet v0 PoW baseline and rejected alternatives.
 
 ---
 
@@ -9,19 +10,22 @@
 
 For a decentralized Store of Value in an era of massive AI datacenters, Proof of Work must anchor consensus to unforgeable physical energy cost while minimizing the risk of 51% censorship attacks.
 
-## Core Design Questions to Resolve
+## Ratified Testnet v0 Tier-1 Proof-of-Work Baseline (`wave2` `v5.3` / `#92` — Admission Subject to [`ARCHITECTURE.md` §8](../ARCHITECTURE.md))
 
-1. **Dedicated-ASIC Hash PoW vs. Memory-Hard / GPU PoW:**
-   - **The Hyperscaler Attack Problem:** If PoW targets general-purpose HBM GPUs, AI hyperscalers own vast fleets of idle GPU capacity that could 51%-attack the chain with zero capital loss (they simply return to serving inference afterward).
-   - **The Dedicated-ASIC Trade-Off:** Pure hash PoW (e.g., SHA-3 / BLAKE3 / double-hash) encourages single-purpose ASICs where attackers have massive capital skin-in-the-game, and provides O(1) microsecond header verification on commodity devices—at the cost of initial ASIC manufacturing centralization.
-   - Which direction (or hybrid/asymmetric construction) is strictly safer for a 50-year Store of Value?
-2. **Quantum Resistance of PoW:**
-   - Account for Grover's algorithm quadratic speedup on hash preimages and confirm appropriate target bit-strength / difficulty scaling.
-3. **Light-Client & Commodity Node Verification:**
-   - Every header PoW check must be fast and low-memory for verifying full nodes and light clients (if any memory-hard PoW is proposed, it MUST specify an asymmetric light-verification proof).
+1. **Native Two-Family PoW (`0x07`-Tagged Outer `SHA3-256` Over `BLAKE3`) & `SHA3-256`-Only `block_id`:**
+   - **Header layout (`144 B` fixed baseline):** `nonce[0..32] · prev_hash[32..64] · tx_merkle_root[64..96] · witness_commitment_root[96..128] · timestamp_u64le[128..136] · n_bits_u32le[136..140] · version_u32le[140..144]` (`version == 1`). Placing `nonce[0..32]` first defeats first-block midstate shortcuts (#43) and absorbs cleanly in `3 × 64 B` `BLAKE3` compression blocks (and continues to fit `3 × 64 B` if `#72`'s optional `+32 B` `176 B` header clears pre-Mainnet §8(a) proofs).
+   - **PoW evaluation (`h ≥ 1`):** `pow_hash(header) = SHA3-256(0x07 ‖ BLAKE3(header_144B))` (`33 B < 136 B` `Keccak-f[1600]` rate → `1` Keccak permutation), compared as an unsigned big-endian `U256` via `pow_hash(header) ≤ expand(header.n_bits)`. Height `0` is unmined (`nonce == [0u8; 32]`, `chain_work(0) = 0`, accepted iff `block_id(header) == network.expected_genesis_id`).
+   - **Canonical block identity:** `block_id(header) = SHA3-256(0x06 ‖ header_144B)` is used for `expected_genesis_id`, `prev_hash`, `SighashPreimage.genesis_hash`, P2P inventory, and SPV chain linkage so `BLAKE3` carries **zero** collision-resistance safety weight.
+   - **Rejected PoW designs:** Bitcoin `AuxPoW` / shared `SHA-256d` (zero-stranded-CAPEX pool overhang and legacy Bitcoin coinbase parser coupling), pure memory-hard / HBM GPU PoW without finality (rentable hyperscaler fleets), "useful work" AI PoW (non-deterministic, subsidizes competing-chain forgery), and L1 HBM subsidy splits (`s = 0`).
+2. **100 % Off-Consensus Cold-Start (`A1`) Defense:**
+   - Publish permissive (`MIT OR Apache-2.0`) open-source GPU kernels, FPGA synthesis flows, and ASIC RTL for `SHA3-256(0x07 ‖ BLAKE3(header_144B))` prior to Mainnet Block 0 ([#95](https://github.com/post-quantum-reserve/core/issues/95)), collapsing private-bitstream efficiency asymmetries in [`crates/adversary-sim/src/a1_rental.rs`](../crates/adversary-sim/src/a1_rental.rs).
+   - Calibrate `GENESIS_NBITS` conservatively on the hard side (`F_safety ≥ 10×` over `#95` reference throughput × estimated launch fleet; see [`RFC-004`](./004-contributor-incentives-and-launch.md)) and expose work-cost confirmation thresholds in `crates/node` RPC ([#86](https://github.com/post-quantum-reserve/core/issues/86)).
 
-## Acceptance Criteria for Competing Proposals
+## Remaining Open Design & Measurement Questions
 
-- Exact hash/PoW construction, header format, and verification cost on commodity CPUs.
-- Quantitative analysis of 51% attack cost under both hyperscaler-GPU and ASIC-farm threat models.
-- Bonus (T2/T3): Clean-room Rust verification benchmark passing `cargo deny` and `cargo test`.
+1. **Day-0 Open Hardware Suite & Sourced `A1` PPA Telemetry (`#95`):**
+   - Deliver `Verilator` + `cocotb` KAT-verified RTL, FPGA synthesis scripts, OpenROAD PPA estimates, and GPU reference kernels, plus the three-metric integer `ASERT-2d` cold-start calibration report (first-block wait, wall time to `≤ 132 s` `+10 %` spacing, and fixed-horizon issuance delta).
+2. **Quantum Mining & Grover Speedup Audit (`ARCHITECTURE.md` §2 `A4`, [`#132`](https://github.com/post-quantum-reserve/core/issues/132)):**
+   - Using `#95` classical calibration, publish cost-per-accepted-block comparisons for `SHA3-256(0x07 ‖ BLAKE3(header_144B))` across classical ASICs vs. quantum error-corrected fleets (`60 / 120 / 180 / 300 s` interval comparison and sequential/parallel Grover depth bounds) prior to Mainnet freeze.
+3. **Strictly Off-Consensus HBM Coprocessor Acceleration (`#100`, `#104`):**
+   - Evaluate optional, zero-L1-TCB HBM acceleration (stateless sync receipts, PIR light-wallet queries, batch screening) that never alters consensus validity or block rewards.

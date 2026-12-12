@@ -1,0 +1,13 @@
+{
+  "id": "L007",
+  "date": "2026-12-09",
+  "origin": "PR #53 (fail-closed Gate G2)",
+  "mistake": "New Lean packages added without a pinned lean-toolchain or axioms executable could skip Gate G2 axiom verification.",
+  "rule": "Every non-exempt Lake package under lean/ must pin an exact leanprover/lean4:vX.Y.Z lean-toolchain and expose a G2-compatible lean_exe axioms target.",
+  "checks": [
+    "L007",
+    ".github/workflows/ci-gates.yml",
+    "scripts/test_repo_lint.py"
+  ],
+  "coverage": "every"
+}
