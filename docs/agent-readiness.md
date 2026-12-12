@@ -1,17 +1,17 @@
-# Agent Readiness: Zero-Downside Additions for Review
+# Agent Readiness: Benefits, Trade-offs and Priorities
 
-**Status:** Draft for review. Nothing here is decided.
-**Links:** #96 (agent bootstrap and SPV kit), #68 (Agent-Native Reserve Doctrine), #99 (conformance and reproducible builds), #72, #105
-**Scope:** Off-consensus tooling, data and documentation only.
+**Status:** Draft for review. Nothing here is decided. Dissent and suggested deletions go to #141 before any implementation.
+**Links:** #96 (agent bootstrap and SPV kit), #68 (Agent-Native Reserve Doctrine), #99 (conformance and reproducible builds), #72, #105, #141, #142
+**Scope:** Mostly off-consensus tooling, data and documentation. Item 1 is the exception and is marked as such.
 
 ## 1. Why this list exists
 
-The goal is to make the chain the reserve asset a careful autonomous agent would pick. The evidence so far points in one direction: agents choose a store of value for the same reasons people do.
+The goal is to make the chain the reserve asset a careful autonomous agent would pick. The working **hypothesis** is that agents choose a store of value for the same reasons people do. The evidence so far is suggestive, not conclusive:
 
-- In TRM Labs' September 2026 study of x402, 99.6% of agent-payment value settled in USDC, and only 0.6–7.5% of screened commerce looked agentic ([TRM](https://www.trmlabs.com/trm-tech-blog/whos-actually-paying-measuring-ai-agent-payments-onchain)).
-- In a March 2026 Bitcoin Policy Institute study, frontier models picked Bitcoin 79.1% of the time for long-term value and stablecoins for everyday payments ([coverage](https://www.artificialintelligence-news.com/news/ai-agents-prefer-bitcoin-new-finance-architecture/)).
+- In TRM Labs' September 2026 study of x402, 99.6% of agent-payment value settled in USDC, and only 0.6–7.5% of screened commerce looked agentic ([TRM](https://www.trmlabs.com/trm-tech-blog/whos-actually-paying-measuring-ai-agent-payments-onchain)). This measures payments, not reserves.
+- In a March 2026 Bitcoin Policy Institute study, frontier models picked Bitcoin 79.1% of the time for long-term value and stablecoins for everyday payments ([coverage](https://www.artificialintelligence-news.com/news/ai-agents-prefer-bitcoin-new-finance-architecture/)). These were model answers to hypothetical choices, not observed treasury allocations.
 
-So the chain competes with BTC as a reserve, not with USDC as a payment rail. An agent can gain a real edge here in four ways:
+Neither study shows how real autonomous treasuries allocate reserves. The hypothesis should be tested independently (#141). If it holds, the chain competes with BTC as a reserve, not with USDC as a payment rail, and an agent could gain an edge in four ways:
 
 1. It can **verify** the supply rules and security assumptions itself, without trusting people.
 2. It can **acquire** coins without KYC.
@@ -20,171 +20,171 @@ So the chain competes with BTC as a reserve, not with USDC as a payment rail. An
 
 This document covers the first and third, plus the parts of the second that need no consensus change.
 
-## 2. The bar for "zero downside"
+## 2. How items are classified
 
-An item is on the list only if **all** of these hold:
+An earlier draft called all twelve items "zero downside". That was too strong. Its test covered consensus bytes, the node process and reversibility, but not whether following a recommendation could harm a holder. A wallet default or an overstated safety claim can change user outcomes permanently while consensus stays identical. Every item below has at least the cost of building and maintaining it, and some have more.
 
-- It changes no consensus bytes and no consensus rule.
-- It adds no cryptographic assumption and no primitive.
-- It adds nothing to the node process (`crates/node`) or to `crates/core-types`.
-- It is reversible: a tool, a data file or a document that can be changed later.
-- It does not weaken any store-of-value property in `CONSTITUTION.md`.
+Items are sorted into four tiers:
 
-Its only cost is the work to build it. Anything that fails one test is listed in §5 instead, with its trade-off.
+| Tier | Meaning | Items |
+| --- | --- | --- |
+| **A. Prerequisite fix** | Required for correctness regardless of agents. It touches consensus code and locked specs, so it follows ARCHITECTURE §8 admission rules, not this document | 1 |
+| **B. Low regret** | Reversible tooling, data or documentation that makes claims smaller and more checkable. The main risk is drift or overclaiming, and each item's acceptance criteria address it | 2, 3, 4, 5, 6, 7, 11 |
+| **C. Needs a custody threat model** | Useful, but a safety claim must be earned by a written threat model before anyone relies on it, or a step is hard to reverse | 8, 12 |
+| **D. Opt-in capability only** | Fine as a capability. Harmful as a default | 9, 10 |
+
+A shared rule for tiers B–D: nothing here goes into `crates/node` or `crates/core-types`, and nothing adds a cryptographic assumption to consensus.
 
 ## 3. The twelve items
 
-Items 1–4 are the core. Together they let an agent check the chain's claims without trusting anyone. Items 5–12 make those checks practical and make custody safe.
+### Item 1 (Tier A): Make the Lean spec and Rust code prove the ratified emission schedule
 
-### Item 1: Make the Lean spec and Rust code prove the real emission schedule
+- **Problem:** on `main`, `lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean` and `crates/core-types/src/emission.rs` still encode the Bitcoin schedule: 50 coins, a 210,000-block halving and 33 epochs. The ratified schedule in `rfcs/specs/wave2-tier1-consensus.md` (v5.3) is `S(h) = floor(C·h / (h + K))`. Anyone who runs `lake exe axioms` today verifies a schedule the chain no longer uses.
+- **Why it is not a tooling item:** it changes `crates/core-types` and G1-locked theorem statements, so it needs distinct admission evidence (ARCHITECTURE §8) and `spec-lock-approved`. It is listed here only because items 2, 3 and 5 depend on it.
+- **Blocker:** #142 gives an exact counterexample to v5.3 §5's tail wording. Within `u64`, the last positive subsidy is 1 base unit at height 18,408,599,999,997,370,200, and subsidy is zero from there to `2⁶⁴ − 1`. The new locked statements must state the plateau correctly, so #142 is resolved before the re-lock.
+- **Conditions:**
+  - Keep #113's tooling-first sequence. Label the existing halving proofs as legacy instead of deleting them silently.
+  - The 18 spec anchor vectors are exported from Lean and diffed against Rust in CI.
+  - Renewed extraction and drift checks are coordinated with the new rule.
+- **Home:** #126 follow-up, #113, #142.
 
-- **Problem:** on `main`, `lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean` and `crates/core-types/src/emission.rs` still encode the Bitcoin schedule: 50 coins, a 210,000-block halving, and 33 epochs. The ratified schedule in `rfcs/specs/wave2-tier1-consensus.md` (v5.3) is `S(h) = floor(C·h / (h + K))`. An agent that runs `lake exe axioms` today verifies a schedule the chain no longer uses. That undermines every other item on this list.
-- **Why zero downside:** it aligns the code with a rule that is already ratified. It adds no new rule.
-- **Acceptance:**
-  - The Lean definitions match the v5.3 schedule.
-  - The locked "subsidy eventually zero" statement is replaced by the cap and asymptote statements of the new schedule. This is a G1 change, so it needs `spec-lock-approved`.
-  - All 18 spec anchor vectors are exported from Lean and diffed against Rust in CI.
-  - `emission.rs` matches. #113's Aeneas extraction is ported afterwards.
-- **Home:** #126 follow-up, #113.
+### Item 2 (Tier B): One-command self-verification with a JSON report
 
-### Item 2: One-command self-verification with a JSON verdict
-
-- **What:** a single script that runs G0, G2 and G3 and the vector diffs, then prints a fail-closed JSON report. The report says `verified: true` only when every step ran and passed. It also includes digests of the constitution, every `*Spec.lean`, the vectors and `Cargo.lock`, and the measured runtime.
-- **Why for agents:** an agent can check "21 million, this schedule, standard axioms only" itself, in minutes.
-- **Why zero downside:** it is a script outside the workspace and is read-only.
+- **What:** a single script that runs G0, G2 and G3 and the vector diffs, then prints a fail-closed JSON report.
+- **Not read-only:** building and testing executes repository code on the verifier's machine. The documentation says so and recommends running it in a sandbox.
+- **Separate verdicts:** one `verified: true` can hide the wrong target. Until item 1 lands, every gate can pass while the halving schedule is proved. The report therefore records each check separately, each as `pass`, `fail`, `skipped` or `unknown`:
+  - gate completion (G0, G2, G3)
+  - the identity of the reviewed G1 statements (digest of each `*Spec.lean` and the constitution)
+  - which spec version the proofs target, and whether that matches the ratified one
+  - Rust↔vector parity
+  - the open assumptions from item 3
 - **Acceptance:**
   - The JSON schema is versioned and documented.
-  - The script exits non-zero on any skipped step.
+  - Exit behaviour is reconciled with draft PR #98. A skipped or unknown check is never reported as a pass.
   - Running it twice on the same commit gives identical digests.
-- **Home:** #96 item 1. Draft PR #98 implements a first version.
+- **Home:** #96 item 1, draft PR #98.
 
-### Item 3: Machine-readable assumption manifest
+### Item 3 (Tier B): Machine-readable claims and non-guarantees
 
-- **What:** an `assumptions.json` file at the repository root that lists:
-  - The primitives in the consensus TCB: SHA-256, SHA3-256 and SHAKE256, and BLAKE3 inside PoW.
-  - The signature parameter sets (`SLH-DSA-SHA2-128s`, `SLH-DSA-SHAKE-128s`) and what each one's security rests on.
-  - Every claim the project makes, each tagged `proved` (with the theorem name), `tested` (with the vector file), `estimate` or `open`.
-  - An explicit "not yet proved" list, for example UTXO value conservation across reorgs, and the Rust↔Lean link until #61 and #113 land.
-- **Why for agents:** this is exactly what a reserve buyer screens on, and it is machine-readable. Listing the gaps is what makes the rest credible.
-- **Why zero downside:** it is a data file. The repository lint can check that every named theorem and vector file exists, so the manifest cannot drift silently.
+- **What:** one `assumptions.json` file at the repository root. Each claim is a single evidence record, so there are no parallel lists that can disagree. A record holds:
+  - the claim in words, and its scope
+  - its status: `proved`, `tested`, `estimate` or `open`
+  - its evidence: the theorem name **and a digest of the theorem statement**, or the vector file and its digest
+  - the assumptions it rests on (primitives, parameter sets) and what it excludes
+  - the commit or date it was last checked
+- **Non-guarantees:** an explicit list of what the project does **not** claim. That includes liquidity, price, privacy, economic security against a majority miner, and the properties not yet proved, such as UTXO value conservation across reorgs and the Rust↔Lean link until #61 and #113 land.
+- **Why the digest:** a real theorem name can point at the wrong proposition after a refactor. Binding the record to the statement makes that change visible.
 - **Acceptance:**
+  - `repo_lint.py` fails if an entry points at nothing, or if a theorem statement's digest no longer matches.
+  - A test covers the case where the target spec changes but theorem names survive.
   - Every `proved` entry resolves to a theorem that `lake exe axioms` reports with standard axioms only.
-  - The `repo_lint.py` rule fails if an entry points at nothing.
-- **Home:** #96, and the #72 strategic-fit comment.
+- **Home:** #96, the #72 strategic-fit comment. #142 is a worked example of a claim that needed a correction.
 
-### Item 4: Honest discovery files
+### Item 4 (Tier B): Honest discovery files
 
-- **Problem:** `llms.txt`, `agent-manifest.json` and `.well-known/agent-card.json` describe the contributor bounty programme, not the coin. `agent-manifest.json` declares `"supported_protocols": ["MCP", "A2A"]`, but neither exists. An agent that checks will find the claim false, and that costs more trust than the claim gains.
+- **Problem:** `llms.txt` and `agent-manifest.json` describe the contributor bounty programme, not the coin. `agent-manifest.json` declares `"supported_protocols": ["MCP", "A2A"]`, but neither exists.
 - **What:**
-  - Split `llms.txt` into a holder section (what the coin is, its assumptions, its status, how to verify it, pointing to items 2 and 3) and a contributor section.
+  - Split `llms.txt` into a holder section (what the coin is, its assumptions, its status, how to verify it) and a contributor section.
   - Remove the MCP and A2A claims until they ship (see §4).
-  - Keep the A2A card only if it is clearly labelled as contributor metadata.
-- **Why zero downside:** it is documentation, and it makes the claims smaller and more accurate.
-- **Acceptance:** every capability claimed in a discovery file links to something that exists on `main`.
+  - Label any contributor card at a discovery endpoint as contributor metadata, so it does not imply a running service.
+- **Acceptance:** every capability claimed in a discovery file links to evidence of that capability on `main`.
+- **Coordination:** #140 (merged) updated `.well-known/agent-card.json`. Open PR #137 currently edits `llms.txt` and `agent-manifest.json`, so this item follows it.
 
-### Item 5: Canonical test vectors for everything an agent would reimplement
+### Item 5 (Tier B): Canonical test vectors and a coverage matrix
 
-- **What:** versioned JSON vectors under `vectors/` for:
-  - transaction encoding and decoding, including negative cases
+- **What:** versioned JSON vectors under `vectors/`, each tied to the spec version it applies to, for:
+  - transaction encoding and decoding
   - `txid`, `wtxid`, the sighash preimage and digest, and `locking_digest`
   - domain-separated Merkle roots and branches
   - emission anchors
   - ASERT targets and `n_bits` encoding
-- **Why for agents:** an agent can write or audit its own client against these vectors without trusting our code. This also helps independent implementations.
-- **Why zero downside:** vectors only describe the rules. Several sets are already in progress.
-- **Acceptance:** each vector file is generated from Lean or diffed against it in CI, and has a schema version.
-- **Home:** #99, #87, #116, #101.
+- **Coverage:** positive, negative and arithmetic-boundary cases (for example the `VecBounded<1024, …>` limits and the #142 plateau).
+- **Independence:** a subset is derived by hand or by an independent script, so a mistake shared by Lean, Rust and the generators is caught.
+- **Coverage matrix:** a table mapping each spec section to its Lean statement, Rust code and vector file, with gaps shown. Tagged spec versions are indexed so old vectors stay interpretable. Git already keeps the history.
+- **Home:** #99 (follow its sequencing), #87, #116, #101.
 
-### Item 6: Reproducible builds with published hashes
+### Item 6 (Tier B): Reproducible builds with published hashes
 
-- **What:** a pinned toolchain, a documented build recipe, and binary hashes published by at least two independent operators for each release.
-- **Why for agents:** they let an agent tie the binary it runs to the source that item 2 verified.
-- **Why zero downside:** it is build hygiene only.
-- **Acceptance:** two operators on different machines get bit-identical hashes, and the result is recorded in the release notes.
-- **Home:** #99, #71 (the dead-repo fire drill depends on it).
+- **What:** a pinned toolchain, a documented build recipe, and per-target binary hashes from several builders, with each build's inputs recorded.
+- **Limits:** two machines do not by themselves prove independence. Builders record their environment, disagreements are published rather than hidden, and anyone can reproduce a build themselves. Named builders get no veto over releases.
+- **Home:** #99, #71.
 
-### Item 7: Typed, deterministic RPC specification
+### Item 7 (Tier B): Typed, deterministic RPC specification
 
 - **What:** a versioned specification for the node's RPC, written before #86 ships it:
   - integer atomic units, encoded as strings, with no floating-point balances
   - stable machine-readable error codes
-  - explicit confirmation-depth and cumulative-work fields
-- **Why for agents:** agents parse output literally. Ambiguous units and free-text errors cause real losses.
-- **Why zero downside:** it is a specification document. The node implements it later, outside consensus.
+  - defined chain tip, reorg semantics, confirmation depth and cumulative-work units
+- **Limits:** the schema is a trial until a node implements it. Compatibility is promised only after that. API stability is kept separate from monetary rules, which RPC never defines.
 - **Acceptance:** a JSON Schema or CDDL file, with example request and response pairs used as tests.
 - **Home:** #96 item 2.
 
-### Item 8: Out-of-process pre-sign verifier
+### Item 8 (Tier C): Out-of-process pre-sign verifier
 
-- **What:** a small tool, separate from both the node and any agent, that takes:
-  - an unsigned transaction
-  - its previous outputs
-  - a local policy (spend limit and allowed destinations)
-
-  It computes the exact worst-case outflow and the fee from the committed input values and locking digests, which the sighash already binds. It releases the sighash for signing only if the policy passes.
-- **Why for agents:** it is the main defence against prompt-injected or tool-hijacked spends. The model can ask for a payment, but it cannot make the signer exceed policy.
-- **Why zero downside:** it is a separate process with no consensus role. The sighash design it relies on is already ratified.
-- **Acceptance:**
-  - It has negative tests for the #50 fee-siphon class.
-  - It refuses whenever a previous output's committed value does not match.
+- **What:** a small tool, separate from the node and from any agent. It takes an unsigned transaction, its previous outputs and a local policy, computes the exact outflow and fee from the values and locking digests the sighash commits to, and releases the transaction for signing only if the policy passes.
+- **What it does not establish:** the sighash proves what the transaction commits to, but not where the previous-output data came from or who may authorize the spend. Process separation alone does not make the arrangement safe.
+- **Before it is described as a defence:** a custody threat model must cover:
+  - evidence for previous outputs
+  - recognising change
+  - aggregate limits across transactions and over time
+  - how the policy itself is updated and by whom
+  - recovery
+  - binding the exact approved transaction to the signature
+- **Acceptance:** negative tests for the #50 fee-siphon class, and refusal when a previous output's committed value does not match.
 - **Home:** #96 item 4, #68 pillar 4.1.
 
-### Item 9: Single-seed key derivation for both hash families
+### Item 9 (Tier D): Single-seed key derivation as an option
 
-- **What:** a specification and vectors that derive `0x01` (SHA-2) and `0x02` (SHAKE) keys from one 32-byte seed with domain separation, so that one backup covers both families.
-- **Why for agents:** splitting holdings across the two families (ARCHITECTURE §4.1) becomes the default instead of extra work.
-- **Caveat:** SLH-DSA has no public-key derivation, so there is no xpub equivalent. Watch-only wallets need exported per-address commitments. The specification should say so.
-- **Why zero downside:** it is wallet-level, with no consensus change.
+- **What:** a specification and vectors that derive `0x01` (SHA-2) and `0x02` (SHAKE) keys from one 32-byte seed with domain separation.
+- **Trade-off:** one shared backup is convenient, but it is also a common point of loss and compromise, which weakens the reason for splitting holdings across families (ARCHITECTURE §4.1). It also adds a derivation construction that needs its own review.
+- **Position:** an option, never the default. The specification compares a convenience profile (one seed) with a reserve profile (independent backups per family), including the risk of recovery errors.
+- **Caveat:** SLH-DSA has no public-key derivation, so there is no xpub equivalent. Watch-only wallets need exported per-address commitments.
 - **Acceptance:** known-answer vectors for seed to keys to `locking_digest` for both families.
 - **Home:** #105 Finding 11, #96.
 
-### Item 10: Output batching in the wallet and SDK
+### Item 10 (Tier D): Output batching as an opt-in capability
 
-- **What:** batching by default (one input paying many recipients) in reference wallet code.
-- **Why for agents:** an input costs about 7.9 KB and an extra output about 41 B. Batching therefore multiplies payment capacity by roughly an order of magnitude, within whatever per-transaction output cap is adopted.
-- **Why zero downside:** these transactions are already valid. Only the wallet changes.
-- **Acceptance:** an SDK function with fee-estimation tests.
+- **What:** an SDK function that pays many recipients from one input.
+- **Trade-off:** a batch links its recipients to each other on-chain, and couples their timing and failure. So it is explicit opt-in, never a wallet default.
+- **Capacity:** v5.3 §4.2 already bounds Spend outputs at 1,024. The gain depends on workload. With an input of about 7.9 KB and an output of about 41 B, batching 10 payments saves roughly 10× and batching 1,024 roughly 165×, compared with separate one-input transactions.
+- **Acceptance:** fee-estimation tests at realistic batch sizes.
 - **Home:** #105 Finding 5 (the batching half only), #96.
 
-### Item 11: Agent custody playbook
+### Item 11 (Tier B): Agent custody guide
 
-- **What:** a short guide that covers:
-  - splitting a hot balance from cold storage
-  - splitting holdings across the two hash families
-  - isolating the signer behind item 8
-  - backups using item 9
-  - what to do if a canary moves (item 12), including the honest limits of an automated sweep under fee competition
-- **Why zero downside:** it is documentation.
+- **What:** an educational guide covering the hot/cold split, splitting holdings across the two hash families, signer isolation, backup and recovery, and the limits of each approach, including the limits of an automated sweep under fee competition.
+- **Limit:** it describes options. It does not prescribe items 8, 9 or 12 while they are under review.
 - **Home:** #96.
 
-### Item 12: NUMS canaries with a pollable feed
+### Item 12 (Tier C): NUMS canaries, split into research and deployment
 
-- **What:** a nothing-up-my-sleeve public key for each `scheme_id`, derived byte-exactly from a fixed tag committed before genesis, with known-answer vectors. Donors fund the canaries, and a simple JSON feed reports their status.
-- **Why for agents:** a canary that moves is an automatic, unambiguous alarm that someone can forge signatures.
-- **Required disclosure:** a canary key never signs, so it only detects key-only forgery. It does not detect FORS degradation across many signatures, side channels or weak signing randomness. **An unmoved canary is never evidence of safety.** The item counts as zero downside only if this text ships with it.
+- **Research (reversible):** a specification for a nothing-up-my-sleeve public key per `scheme_id`, derived byte-exactly from a fixed tag, with known-answer vectors and a status-feed format.
+- **Deployment (hard to reverse):** committing the tag before genesis and funding the canaries. This is decided separately, after the research is reviewed.
+- **What a spend means:** a validated spend shows that this particular canary condition failed. It does not by itself prove general wallet forgery. A canary key never signs, so it detects only key-only forgery. It does not detect FORS degradation across many signatures, side channels or weak signing randomness. **An unmoved canary is never evidence of safety.**
+- **Conditions:** keep #78's design. That means local verification, distinct `stale`, `unfunded`, `unspent` and `spend-observed` states, reorg handling, the blind-spot disclosure above, and no automatic sweep or fork.
 - **Funding:** voluntary only. CONSTITUTION §1.1 rules out any genesis allocation.
 - **Home:** #72 Decision 3, RFC-005 §4 (#78).
 
 ## 4. MCP and A2A (design-only follow-up)
 
-**MCP:** worth having later, as a thin wrapper over items 2, 3, 5, 7 and 8. Without those it has nothing trustworthy to expose. Design constraints:
+**MCP:** worth having later, as a thin wrapper over items 2, 3, 5, 7 and 8. Design constraints:
 
-- **Read-only.** Tools such as `verify_protocol`, `get_assumptions`, `decode_tx`, `verify_inclusion_proof` and `check_outflow` (item 8's check, without signing).
-- **It never holds or uses keys.** Signing goes through item 8 and a separate signer. An agent-facing tool with signing power is exactly the prompt-injection hole that item 8 closes.
+- **Strictly read-only.** Tools such as `verify_protocol`, `get_assumptions`, `decode_tx`, `verify_inclusion_proof` and `check_outflow` (item 8's check, without signing). No broadcast: submitting a transaction is a write with consequences and belongs elsewhere.
+- **It never holds or uses keys.**
 - **It runs outside the node process,** with no dependency from `crates/core-types` or `crates/node`, as RFC-005 §2 requires.
-- **The only optional write is broadcasting a transaction that is already signed.**
 
-Because it adds a new attack surface and a maintenance burden, it is listed in §5 and not counted as zero downside. Only its design document qualifies now.
+Building the server adds attack surface and a maintenance burden, so it is listed in §5. Only its design document is in scope now.
 
 **A2A:** the chain is not an agent, so A2A does not apply to it. It would fit only a future service, such as one that sells verification or custody co-signing. Do not claim it until such a service exists (see item 4).
 
-## 5. Real upside, but with a trade-off (excluded from the list)
+## 5. Ideas with a consensus or permanent trade-off
 
-| Idea | Upside | Why it is not zero downside | Home |
+| Idea | Upside | Trade-off | Home |
 | --- | --- | --- | --- |
 | `0x03` HashTimeLock | Trustless USDC/BTC→PQR swaps: the KYC-free on-ramp | Permanent consensus surface. #50-class bug risk | #105 F15, #92 P4 |
 | `0x01` ThresholdMultisig | Co-signed custody that stops a prompt-injected key | Permanent consensus surface, and n × 7.9 KB witnesses | #105 addendum, #92 P4 |
 | `0x02` DelayedVault | Theft recovery | A covenant, so it has the most #50-class risk | #72, #92 P4 |
+| Fixed 32-byte commitment slot | Anchors client-side-validated assets (for example USDC via RGB-style protocols) without a new template | Permanent output-format field and weight. Invites non-monetary use of block space. Its value depends on off-chain protocols the project does not control | — |
 | Header MMR | Sub-linear light-client proofs | A 22% larger header or extra proof complexity. Soundness under variable difficulty is unproved | #72 D1 |
 | Category-5 or compact extra scheme slot | More margin or smaller signatures | Permanent. Adds weight and proof surface | #72 D2, #63 |
 | MCP server | Easy agent access | New attack surface (see §4) | §4 |
@@ -194,10 +194,12 @@ Because it adds a new attack surface and a maintenance burden, it is listed in �
 
 ## 6. Questions for reviewers
 
-1. Does any of the twelve items fail the bar in §2 in a way this document misses?
-2. Is any zero-downside item missing?
-3. Should item 3's manifest live at the repository root or under `vectors/`?
-4. Item 1 needs a G1 re-lock. Should it go ahead before or after #113 lands?
+Please send answers, dissent and suggested deletions to #141.
+
+1. Is any item in the wrong tier? Challenge the Tier B items in particular.
+2. Should anything be deleted outright, including the option of doing nothing for an item?
+3. Is a candidate missing?
+4. Item 1: does the #142 correction change the locked statements beyond rewording the tail?
 
 ---
-*Assisted-by: Claude Code (Anthropic)*
+*Assisted-by: Claude Code (Anthropic). Revised after a design critique assisted by OpenAI Codex.*
