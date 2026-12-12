@@ -33,6 +33,16 @@ Proposed principles for discussion under [RFC-004](../004-contributor-incentives
 3. **Continuity.** A successor claimant should publish its genesis reference, divergence point, rule differences, reconciliation of supply and balances, and all uncertain or disputed claims. Preserve the original rules for independent verification. Neither a ticker, maintainer endorsement nor an AI evaluation confers authority. No automatic migration, privileged conversion or discretionary reassignment.
 4. **Intergenerational responsibility.** Publish at least 1,000 nominal years of scheduled issuance and the first post-subsidy year where applicable. Separate the question of who receives coins from who funds validation, mining and software maintenance. Compare [#126](https://github.com/post-quantum-reserve/core/issues/126) alternatives without selecting a Mainnet curve here.
 
+### Proposed §1.5 — Monetary Continuity
+
+The monetary identity of PQR derives from its independently verifiable genesis, historical issuance, ownership history, monetary constraints and voluntary acceptance.
+
+No organization, developer, artificial intelligence, mining coalition, custodian or government possesses unilateral authority to redefine that identity.
+
+Any proposed successor claiming monetary continuity must preserve the original supply constraints, historical issuance, and legitimate ownership to the extent independently verifiable, without discretionary redistribution or privileged allocation. Adoption must remain voluntary.
+
+No successor acquires canonical status by declaration.
+
 ## 4. Scenarios and trade-offs
 
 If two communities claim continuity, a holder should be able to reproduce both accounts and identify disagreement. If reliable ownership evidence no longer exists, record that uncertainty. No rule here selects a winner. If industrial production concentrates, legal access may coexist with expensive practical participation. Measure both.
