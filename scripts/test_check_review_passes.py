@@ -52,6 +52,13 @@ class _FakeGitHub:
 
 
 class CheckReviewPassesCategoryTests(unittest.TestCase):
+    def test_domain_merkle_spec_requires_g1_maintainer_review(self) -> None:
+        spec = "lean/domain-merkle/DomainMerkle/DomainMerkleSpec.lean"
+        for path, locked in ((spec, True), (spec.replace("Spec.", "Proofs."), False)):
+            with self.subTest(path=path):
+                result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
+                self.assertEqual(result["touches_g1"], locked)
+
     def test_newly_covered_skill_lesson_and_lint_paths_require_two_passes_without_label(self) -> None:
         newly_covered_cases = {
             "claude_bridge": "CLAUDE.md",
