@@ -203,6 +203,7 @@ class RepoLintTests(unittest.TestCase):
                 "    if xs.len() > 6 { std::panic::panic_any(0u8); }\n"
                 "    if xs.len() > 5 { std::panic::resume_unwind(b); }\n"
                 "    let _ = std::panic::panic_any;\n"
+                "    use std::panic::{panic_any as boom};\n"
                 "    xs.into_iter().map(Option::unwrap).collect()\n"
                 "}\n",
                 encoding="utf-8",
@@ -211,7 +212,7 @@ class RepoLintTests(unittest.TestCase):
             l002 = [f for f in findings if f.rule == "L002"]
             self.assertEqual(
                 [f.line for f in l002],
-                [19, 23, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43],
+                [19, 23, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44],
                 [f.format() for f in l002],
             )
 
@@ -664,6 +665,35 @@ class RepoLintTests(unittest.TestCase):
             (src / "evil.rs").write_text("pub fn e(x: Option<u8>) -> u8 { x.unwrap() }\n", encoding="utf-8")
             l002 = [f for f in repo_lint.run_lints(root, skip_leaderboard=True, code_root=root) if f.rule == "L002"]
             self.assertEqual([f.path for f in l002], ["crates/core-types/src/evil.rs"])
+
+        with self.subTest("cross_file_macro_use_shadowing_std_macro"), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _scaffold_valid_repo(root)
+            src = root / "crates" / "core-types" / "src"
+            (src / "lib.rs").write_text("#[macro_use]\nmod defs;\nmod user;\n", encoding="utf-8")
+            (src / "defs.rs").write_text(
+                "macro_rules! vec { ($($t:tt)*) => { #[cfg(not(test))] $($t)* }; }\n",
+                encoding="utf-8",
+            )
+            (src / "user.rs").write_text("vec!(mod evil;);\n#[cfg(test)]\nmod evil;\n", encoding="utf-8")
+            (src / "user").mkdir()
+            (src / "user" / "evil.rs").write_text("pub fn e(x: Option<u8>) -> u8 { x.unwrap() }\n", encoding="utf-8")
+            l002 = [f for f in repo_lint.run_lints(root, skip_leaderboard=True, code_root=root) if f.rule == "L002"]
+            self.assertEqual([f.path for f in l002], ["crates/core-types/src/user/evil.rs"])
+
+        with self.subTest("parent_textual_macro_shadowing_std_macro"), tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _scaffold_valid_repo(root)
+            src = root / "crates" / "core-types" / "src"
+            (src / "lib.rs").write_text(
+                "macro_rules! vec { ($($t:tt)*) => { #[cfg(not(test))] $($t)* }; }\nmod user;\n",
+                encoding="utf-8",
+            )
+            (src / "user.rs").write_text("vec!(mod evil;);\n#[cfg(test)]\nmod evil;\n", encoding="utf-8")
+            (src / "user").mkdir()
+            (src / "user" / "evil.rs").write_text("pub fn e(x: Option<u8>) -> u8 { x.unwrap() }\n", encoding="utf-8")
+            l002 = [f for f in repo_lint.run_lints(root, skip_leaderboard=True, code_root=root) if f.rule == "L002"]
+            self.assertEqual([f.path for f in l002], ["crates/core-types/src/user/evil.rs"])
 
         with self.subTest("reachable_consensus_deps_and_ignore_unrelated"), tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

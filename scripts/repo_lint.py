@@ -57,8 +57,8 @@ RULE_LESSONS = {
 L001_RE = re.compile(r"\bdebug_assert(?:_eq|_ne)?\s*!")
 L002_RE = re.compile(
     r"\.\s*(?:unwrap|expect|unwrap_err|expect_err)\s*\("
-    r"|::\s*(?:unwrap|expect|unwrap_err|expect_err|panic_any|resume_unwind)\b"
-    r"|\b(?:panic_any|resume_unwind)\s*\("
+    r"|::\s*(?:unwrap|expect|unwrap_err|expect_err)\b"
+    r"|\b(?:panic_any|resume_unwind)\b"
     r"|\b(?:panic|todo|unimplemented|unreachable)\s*!"
 )
 L003_RE = re.compile(
@@ -1520,7 +1520,8 @@ def _has_prod_macro_with_mod_or_include(raw: str) -> bool:
     prod = extract_rust_prod_code(raw)
     n = len(prod)
     has_glob_use = bool(re.search(r"\buse\b[^;]*::\s*\*", prod))
-    has_macro_use = bool(re.search(r"#\s*!?\s*\[\s*(?:r#)?macro_use\b", prod))
+    if re.search(r"#\s*!?\s*\[[^\]]*\b(?:r#)?macro_use\b", prod):
+        return True
     for m in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*!(?!=)", prod):
         name = m.group(1)
         if name in RUST_NON_MACRO_KEYWORDS:
@@ -1535,6 +1536,8 @@ def _has_prod_macro_with_mod_or_include(raw: str) -> bool:
             while k < n and (prod[k].isalnum() or prod[k] == "_"):
                 k += 1
             if k == name_start:
+                return True
+            if prod[name_start:k] in SAFE_STD_PROD_MACROS:
                 return True
             while k < n and prod[k].isspace():
                 k += 1
@@ -1552,7 +1555,7 @@ def _has_prod_macro_with_mod_or_include(raw: str) -> bool:
             continue
         if name not in SAFE_STD_PROD_MACROS:
             return True
-        if has_glob_use or has_macro_use:
+        if has_glob_use:
             return True
         if re.search(rf"\bas\s+{re.escape(name)}\b", prod) or re.search(
             rf"\bmacro_rules\s*!\s*(?:r#)?{re.escape(name)}\b", prod
