@@ -1,0 +1,12 @@
+{
+  "id": "L-261212-fsk9",
+  "date": "2026-12-12",
+  "origin": "PR #138 / Issue #141 Workstream 2 (false MCP/A2A claims across discovery manifests)",
+  "mistake": "Static repository discovery files (agent-manifest.json, .well-known/agent-card.json, llms.txt) advertised unsupported MCP/A2A endpoints and drifted from deny.toml and repo file paths.",
+  "rule": "Forbid callable MCP/A2A capability claims in static discovery manifests while callable_agent_service is false, and validate cross-manifest paths, license allowlists, and credit-only parity mechanically in scripts/repo_lint.py.",
+  "checks": [
+    "scripts/repo_lint.py",
+    "scripts/test_repo_lint.py"
+  ],
+  "coverage": "every"
+}

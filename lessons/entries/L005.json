@@ -1,0 +1,18 @@
+{
+  "id": "L005",
+  "date": "2026-12-09",
+  "origin": "CONSTITUTION.md §3.2",
+  "mistake": "Allowing sorry, admit, custom axioms, unsafe, implemented_by, or @[extern] in Lean packages compromises soundness.",
+  "rule": "Verified Lean packages must compile with zero sorry/unsafe and transitive axioms strictly within {propext, Classical.choice, Quot.sound}.",
+  "checks": [
+    "L005",
+    "lean/formalization.yaml"
+  ],
+  "coverage": "every",
+  "replay": {
+    "rule": "L005",
+    "file": "lessons/replay/L005.lean_custom_axiom.lean",
+    "virtual_path": "lean/monetary-invariants/MonetaryInvariants/BadReplay.lean",
+    "min_findings": 3
+  }
+}

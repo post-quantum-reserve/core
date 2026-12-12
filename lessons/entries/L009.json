@@ -1,0 +1,14 @@
+{
+  "id": "L009",
+  "date": "2026-12-10",
+  "origin": "PR #75 & #81 (REVIEW.md & Spec-Lock trusted verifier)",
+  "mistake": "Unpinned diffs, stale commit SHAs, checking out untrusted PR code in the agent tree, or running a PR's own verifier undermines review and CI integrity.",
+  "rule": "Review SHA-pinned diffs from a clean origin/main checkout and evaluate untrusted trees using origin/main's verifier (--files).",
+  "checks": [
+    "REVIEW.md",
+    "AGENTS.md",
+    ".agents/skills/cross-model-review/SKILL.md",
+    "scripts/repo_lint.py"
+  ],
+  "coverage": "judgment"
+}
