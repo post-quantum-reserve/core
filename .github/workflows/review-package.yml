@@ -1,0 +1,86 @@
+name: AI review package
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Open PR number targeting main
+        required: true
+        type: string
+
+permissions: {}
+concurrency:
+  group: package-${{ github.event.pull_request.number || inputs.pr }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    if: github.event_name == 'pull_request_target' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+      url: ${{ steps.upload.outputs.artifact-url }}
+    env:
+      PR: ${{ github.event.pull_request.number || inputs.pr }}
+    steps:
+      - id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$PR" =~ ^[1-9][0-9]*$ ]]
+          info=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")
+          jq -e '.base.ref == "main" and .state == "open"' <<< "$info"
+          sha=$(jq -r .head.sha <<< "$info")
+          base=$(jq -r .base.sha <<< "$info")
+          [[ "$sha" =~ ^[a-f0-9]{40}$ && "$base" =~ ^[a-f0-9]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          echo "file=review-PR-$PR-$sha.md" >> "$GITHUB_OUTPUT"
+      # Only main is checked out. Fetch the PR as objects, never run PR code.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ steps.source.outputs.base }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Generate from pinned commits
+        env:
+          SHA: ${{ steps.source.outputs.sha }}
+          BASE: ${{ steps.source.outputs.base }}
+          FILE: ${{ steps.source.outputs.file }}
+        run: |
+          git fetch --no-tags --no-recurse-submodules origin "refs/pull/$PR/head"
+          test "$(git rev-parse FETCH_HEAD)" = "$SHA"
+          python3 -I scripts/review_package.py "$PR" "$BASE" "$SHA" "$RUNNER_TEMP/$FILE"
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          path: ${{ runner.temp }}/${{ steps.source.outputs.file }}
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+      - env:
+          URL: ${{ steps.upload.outputs.artifact-url }}
+        run: echo "[Download AI review package for PR $PR]($URL)" >> "$GITHUB_STEP_SUMMARY"
+
+  link:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      - name: Link the download from the PR checks
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ needs.package.outputs.sha }}
+          URL: ${{ needs.package.outputs.url }}
+        run: |
+          gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" \
+            -f state=success -f context='Download AI review package' \
+            -f description='Markdown available for 14 days. No review performed.' \
+            -f target_url="$URL" --silent
