@@ -389,6 +389,14 @@ def count_on_commit(gh, repo: str, pr: int | None, head_sha: str | None) -> dict
     return result
 
 
+def status_matches(gh, repo: str, result: dict) -> bool:
+    """Avoid exhausting GitHub's per-commit status limit on periodic recounts."""
+    path = f"/repos/{repo}/commits/{result['head']}/status?per_page=100"
+    return any(s["context"] == STATUS_CONTEXT and s["state"] == result["state"]
+               and s.get("description") == result["description"][:140]
+               for s in gh.request("GET", path)["statuses"])
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--repo", required=True)
@@ -417,6 +425,10 @@ def main() -> int:
             print(f"  not counted: @{p['poster']} {p['url']}: {'; '.join(p['problems'])}")
 
     if args.post_status:
+        # Always evaluate live metadata first, even if the head hasn't changed.
+        if os.environ.get("GITHUB_EVENT_NAME") == "schedule" and status_matches(gh, args.repo, result):
+            print("Current review status is unchanged.")
+            return 0
         try:
             gh.request("POST", f"/repos/{args.repo}/statuses/{result['head']}", {
                 "state": result["state"], "context": STATUS_CONTEXT,
@@ -424,6 +436,8 @@ def main() -> int:
             })
             return 0
         except urllib.error.HTTPError as e:  # e.g. read-only token on a fork PR review event
+            if os.environ.get("GITHUB_EVENT_NAME") == "schedule":
+                raise
             print(f"::warning::could not post commit status ({e.code}); using the job result instead")
     return 0 if result["state"] == "success" else 1
 

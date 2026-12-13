@@ -3,6 +3,10 @@ name: "AGENTS 1.7 Review Passes"
 # Only default-branch code counts reviews. The unprivileged relay supplies
 # no code, artifacts, or verdicts. Comments can also trigger a direct recount.
 on:
+  # A relay is a latency optimization. Default-branch reconciliation must
+  # also run without any PR-side event, including for unchanged commits.
+  schedule:
+    - cron: '7,37 * * * *'
   workflow_run:
     workflows: ["AGENTS 1.7 Review Event"]
     types: [completed]
@@ -32,7 +36,8 @@ jobs:
       (github.event_name == 'workflow_run' &&
        github.event.workflow_run.path == '.github/workflows/review-event.yml' &&
        (github.event.workflow_run.event == 'pull_request' || github.event.workflow_run.event == 'pull_request_review')) ||
-      ((github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main')
+      ((github.event_name == 'schedule' || github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+       github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     permissions:
       pull-requests: read
@@ -59,7 +64,7 @@ jobs:
             jq -cs --arg event "$GITHUB_EVENT_NAME" --arg pr "$PR_NUMBER" \
               --arg head "$HEAD_SHA" --arg previous "$previous" '
               [ .[][] |
-                select($event == "push" or
+                select($event == "push" or $event == "schedule" or
                   ($event == "workflow_run" and (.head.sha == $head or .head.sha == $previous)) or
                   (($event == "issue_comment" or $event == "workflow_dispatch") and (.number | tostring) == $pr)) |
                 .head.sha ] | unique')

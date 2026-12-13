@@ -7,6 +7,9 @@ import subprocess
 import tempfile
 import textwrap
 import unittest
+from unittest.mock import Mock, patch
+
+import check_review_passes as counter
 
 
 OLD, NEW = "1" * 40, "2" * 40
@@ -88,6 +91,45 @@ class ReviewWorkflowTests(unittest.TestCase):
         self.assertEqual(self.resolve("workflow_run", "3" * 40, f"Review PR #8 previous={OLD}"), [OLD])
         self.assertEqual(self.resolve("workflow_run", NEW, f"Review PR #9 previous={OLD}"), [OLD, NEW])
         self.assertEqual(self.resolve("workflow_run", NEW, f"previous={OLD}\nheads=x"), [NEW])
+
+    def test_trusted_reconciliation_without_a_relay(self):
+        # A scheduled run has no PR, previous head, or relay metadata.
+        self.assertIn("  schedule:", WRITER)
+        self.assertIn("github.event_name == 'schedule'", WRITER)
+        self.assertIn("github.ref == 'refs/heads/main'", WRITER)
+        self.assertEqual(self.resolve("schedule"), [OLD, NEW])
+        self.assertIn("statuses: write", WRITER)
+
+    def test_reconciliation_compares_the_live_verdict_before_posting(self):
+        gh = Mock()
+        previous = {"state": "success", "context": counter.STATUS_CONTEXT,
+                    "description": "2 independent passes"}
+        gh.request.return_value = {"statuses": [dict(previous, context="other"), previous]}
+        result = dict(previous, head=NEW)
+        self.assertTrue(counter.status_matches(gh, "org/repo", result))
+        gh.request.assert_called_once_with("GET", f"/repos/org/repo/commits/{NEW}/status?per_page=100")
+        self.assertFalse(counter.status_matches(gh, "org/repo", dict(result, state="failure")))
+        self.assertFalse(counter.status_matches(gh, "org/repo", dict(result, description="changed")))
+        gh.request.return_value = {"statuses": []}
+        self.assertFalse(counter.status_matches(gh, "org/repo", result))
+
+    def test_schedule_recomputes_and_only_posts_changes(self):
+        gh = Mock()
+        gh.request.return_value = {"statuses": [
+            {"context": counter.STATUS_CONTEXT, "state": "success", "description": "approved"}]}
+        result = {"pr": 7, "head": OLD, "state": "success", "description": "approved",
+                  "authors": [], "authoring_families": [], "counted": [], "not_counted": []}
+        args = ["check", "--repo", "org/repo", "--head-sha", OLD, "--post-status"]
+        with patch.dict(os.environ, GITHUB_EVENT_NAME="schedule"), patch("sys.argv", args), \
+                patch.object(counter, "GitHub", return_value=gh), patch("builtins.print"), \
+                patch.object(counter, "count_on_commit", return_value=result) as recount:
+            self.assertEqual(counter.main(), 0)
+            self.assertEqual(gh.request.call_count, 1)
+            result.update(state="failure", description="1/2 independent passes")
+            self.assertEqual(counter.main(), 0)
+            self.assertEqual(recount.call_count, 2)
+            gh.request.assert_called_with("POST", f"/repos/org/repo/statuses/{OLD}", {
+                "state": "failure", "context": counter.STATUS_CONTEXT, "description": result["description"]})
 
     def test_recount_and_backfill(self):
         self.assertEqual(self.resolve("issue_comment", pr="7"), [OLD])
