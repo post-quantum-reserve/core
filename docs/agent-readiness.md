@@ -11,9 +11,9 @@ An earlier draft listed twelve "agent-readiness" items as a roadmap of their own
 
 | Topic | Where it lives | Notes |
 | --- | --- | --- |
-| **Proved emission schedule** (old item 1) | #142 and #145, then #126 | This docs change makes no monetary correction. The locked Lean statements in `EmissionSpec.lean` still prove the legacy 210,000-block halving, and the Rust prototype in `crates/core-types/src/emission.rs` implements the same schedule. Proving the Rust code equivalent to Lean is separate work under #113. Resolve #142 (wording and anchors in #145) before the G1 re-lock, and keep #113's tooling-first order. When the three boundary cases (H − 1, H, H + 1) are added, there are 21 anchors. |
-| **Self-verification report** (old item 2) | #98, scope in #96 | A verifier shipped in the same checkout cannot establish its own trustworthiness: a modified fork can modify the verifier too. A fingerprint alone proves neither that the gates ran nor that the proofs target the intended spec. The report has to show each check as passed, failed, skipped or unknown, and say which spec version the proofs target. Running it executes repository code, so it is not read-only. |
-| **Discovery files** (old item 4) | #146 | Rule: a discovery file (`agent-manifest.json`, `.well-known/agent-card.json`, `llms.txt`) advertises a protocol or service only when implementation evidence on `main` backs it. Contributor metadata is labelled so it is not mistaken for a callable service, and the three files are validated together. |
+| **Proved emission schedule** (old item 1) | #126 (re-lock), ARCHITECTURE §4.2 and §8(a) | This docs change makes no monetary correction. `wave2-tier1-consensus.md` v5.3 §5 already carries the #142 tail correction and all 21 anchors, including H − 1, H and H + 1 (#145). What remains before Testnet v0 `crates/node` admission is the dedicated `spec-lock-approved` re-lock. The locked Lean statements in `EmissionSpec.lean` and the vectors in `vectors/verified_vectors.json` still prove the legacy 210,000-block halving, and the Rust prototype in `crates/core-types/src/emission.rs` implements the same schedule. Full Rust↔Lean extraction (#113) is deferred to Mainnet freeze. |
+| **Self-verification report** (old item 2) | `tools/self-verify/` on `main` (#98), scope in #96 | The tool already reports `verified: false` by default, per-gate statuses (`pass`, `fail`, `skipped_by_flag`, `skipped_missing_tool`) and `emission_target_alignment: "legacy_prototype_pending_relock"`. Keep those limits visible: a verifier shipped in the same checkout cannot establish its own trustworthiness, because a modified fork can modify the verifier too. A fingerprint alone proves neither that the gates ran nor that the proofs target the intended spec. Running it executes repository code, so it is not read-only. |
+| **Discovery files** (old item 4) | `agent-manifest.json`, `.well-known/agent-card.json` and `llms.txt` on `main` (#146) | Rule: a discovery file advertises a protocol or service only when implementation evidence on `main` backs it. The files now declare no callable service, MCP server or A2A endpoint. Contributor metadata stays labelled so it is not mistaken for a callable service, and the three files are validated together. |
 | **Claims and evidence** (old item 3) | `ARCHITECTURE.md` §8 Evidence Register and `lean/formalization.yaml` | Audit existing claims against these two sources first. There is no separate hand-maintained `assumptions.json`. A generated view is fine if a consumer needs one. Each material claim should link its applicable versions, scope, evidence, limitations, a possible falsifier and any correction. Add checks only where drift has actually happened, including a test for a theorem name that survives a change of target. A statement digest detects drift. It does not show that a sentence follows from a theorem. |
 | **Test vectors** (old item 5) | #99, #87, #116 | Version the vectors against the spec they apply to. Include negative and boundary cases, plus a subset derived independently so that a mistake shared by Lean, Rust and the generators is caught. |
 
@@ -22,14 +22,15 @@ An earlier draft listed twelve "agent-readiness" items as a roadmap of their own
 | Topic | Where it lives | Why deferred |
 | --- | --- | --- |
 | Release reproducibility (old item 6) | #99, #71 | There is no release binary yet. Pinning the toolchain can happen under #99. |
-| RPC and endpoint commitments (old item 7) | #86 | Any schema written before a node exists would be redesigned. Integer units and typed errors are notes for #86. |
-| Custody guidance (old item 11) | #96 | Guidance about software nobody has built goes stale or misleads. |
+| RPC and endpoint commitments (old item 7) | #86 owns the node RPC schema. #96 deliverable 2 aligns with it | Any schema written before a node exists would be redesigned. Integer units and typed errors are notes for #86. |
+| Custody guidance (old item 11) | None yet. Needs a reference wallet or signer first | Guidance about software nobody has built goes stale or misleads. #96 has no custody-guidance deliverable. |
 
 ## Research only, with no project defaults
 
 | Topic | Where it lives |
 | --- | --- |
-| Pre-sign verifier, key derivation, output batching (old items 8, 9, 10) | Wallet research in #96 and #144 |
+| Pre-sign verifier (old item 8) | #96 deliverable 4 |
+| Key derivation and output batching (old items 9, 10) | Research in #144 |
 | NUMS canaries (old item 12) | Canary research in #72 and RFC-005 §4 (#78) |
 
 The project makes no wallet defaults or operational promises here. Two facts from review, so they are not lost:
@@ -43,7 +44,9 @@ v5.3 §4.1 already has `TxOut::BurnData { burn_amount, payload ≤ 80 B }`. A `B
 
 ## MCP and A2A
 
-The design constraints still hold for any future MCP adapter. It is read-only, holds no keys, has no broadcast, and runs outside `crates/node` and `crates/core-types`. It is not proposed now. A2A does not apply to the chain itself.
+The design constraints still hold for any future MCP adapter. It is read-only, holds no keys, has no broadcast, and runs outside `crates/node` and `crates/core-types`. #96 deliverable 4 scopes such an adapter, but it stays unscheduled until a node and RPC exist. A2A does not apply to the chain itself.
 
 ---
-*Assisted-by: Claude Code (Anthropic). Revised after reviews assisted by OpenAI Codex and Google Gemini.*
+*Assisted-by: Claude Code (Anthropic)*
+
+Revised after review feedback from OpenAI Codex and Google Gemini sessions.
