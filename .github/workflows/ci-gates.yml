@@ -2,6 +2,9 @@ name: CI Verification Gates (G0-G3)
 
 on:
   pull_request:
+    # labeled/unlabeled so adding or removing `spec-lock-approved` re-evaluates G1:
+    # a plain re-run replays the original event payload and never sees a later label.
+    types: [opened, synchronize, reopened, labeled, unlabeled]
     branches:
       - main
 
@@ -193,6 +196,23 @@ jobs:
           diff -u vectors/mersenne31_vectors.json /tmp/lean_mersenne31_vectors.json
           echo "Lean 4 -> Rust mersenne31_vectors.json matches byte-for-byte."
 
+          # Domain-separated Merkle tree (#56). Fail-closed once either the Lean package or the
+          # committed vectors exist: both must then be present and the export must match exactly.
+          if [ -d lean/domain-merkle ] || [ -e vectors/domain_merkle_vectors.json ]; then
+            if [ ! -d lean/domain-merkle ] || [ ! -e vectors/domain_merkle_vectors.json ]; then
+              echo "::error::lean/domain-merkle and vectors/domain_merkle_vectors.json must be added together."
+              exit 1
+            fi
+            (
+              cd lean/domain-merkle
+              lake exe export-vectors > /tmp/lean_domain_merkle_vectors.json
+            )
+            diff -u vectors/domain_merkle_vectors.json /tmp/lean_domain_merkle_vectors.json
+            echo "Lean 4 -> Rust domain_merkle_vectors.json matches byte-for-byte."
+          else
+            echo "::notice::lean/domain-merkle not present yet; domain-Merkle vector diff skipped."
+          fi
+
   g1-spec-lock:
     name: "G1: Spec-Lock Integrity Check"
     runs-on: ubuntu-latest
@@ -218,7 +238,7 @@ jobs:
           violations=()
           while IFS= read -r file; do
             case "$file" in
-              CONSTITUTION.md|deny.toml|LEDGER.json|INCENTIVES.md|.github/workflows/*|lean/monetary-invariants/MonetaryInvariants/*Spec.lean|lean/mersenne31/Mersenne31/*Spec.lean)
+              CONSTITUTION.md|deny.toml|LEDGER.json|INCENTIVES.md|.github/workflows/*|lean/monetary-invariants/MonetaryInvariants/*Spec.lean|lean/mersenne31/Mersenne31/*Spec.lean|lean/domain-merkle/DomainMerkle/*Spec.lean)
                 violations+=("$file")
                 ;;
             esac

@@ -44,6 +44,7 @@ G1_GLOBS = [
     "CONSTITUTION.md", "deny.toml", "LEDGER.json", "INCENTIVES.md", ".github/workflows/*",
     "lean/monetary-invariants/MonetaryInvariants/*Spec.lean",
     "lean/mersenne31/Mersenne31/*Spec.lean",
+    "lean/domain-merkle/DomainMerkle/*Spec.lean",
 ]
 
 # Model family is decided by the model, never by the harness: Antigravity, OpenCode
