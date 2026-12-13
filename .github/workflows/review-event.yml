@@ -1,7 +1,7 @@
 name: "AGENTS 1.7 Review Event"
 # On a push, the old commit may still belong to another open PR (#106).
 # This suffix is only a hint. The writer resolves open PRs from GitHub.
-run-name: "Review PR #${{ github.event.number }} previous=${{ (github.event.action == 'closed' && github.event.pull_request.head.sha) || github.event.before || 'none' }}"
+run-name: "Review PR #${{ github.event.pull_request.number }} previous=${{ (github.event.action == 'closed' && github.event.pull_request.head.sha) || github.event.before || 'none' }}"
 
 on:
   pull_request:

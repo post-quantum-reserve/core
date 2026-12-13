@@ -8,12 +8,13 @@ on:
     types: [completed]
   issue_comment:
     types: [created, edited, deleted]
-  # Backfill existing PRs when the relay or writer lands on main.
+  # A new counting rule can invalidate a status even if the PR head hasn't moved.
   push:
     branches: [main]
     paths:
       - .github/workflows/review-event.yml
       - .github/workflows/review-passes.yml
+      - scripts/check_review_passes.py
   workflow_dispatch:
     inputs:
       pr:

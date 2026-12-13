@@ -35,6 +35,19 @@ class ReviewWorkflowTests(unittest.TestCase):
         self.assertIn("persist-credentials: false", WRITER)
         self.assertNotIn("download-artifact", WRITER)
 
+    def test_recount_when_only_the_checker_changes_on_main(self):
+        # A script-only update can change the verdict without moving any PR.
+        push = WRITER.split("\n  push:\n", 1)[1].split("\n  workflow_dispatch:", 1)[0]
+        self.assertIn("    branches: [main]", push)
+        paths = push.split("    paths:\n", 1)[1].splitlines()
+        for path in (".github/workflows/review-event.yml", ".github/workflows/review-passes.yml",
+                     "scripts/check_review_passes.py"):
+            self.assertIn(f"      - {path}", paths)
+
+    def test_review_title_uses_number_available_on_both_events(self):
+        # pull_request_review only exposes the number on the nested PR.
+        self.assertIn('run-name: "Review PR #${{ github.event.pull_request.number }} previous=', RELAY)
+
     def test_relay_resolution(self):
         self.assertIn("github.event.workflow_run.head_sha", WRITER)
         self.assertIn("github.event.before", RELAY)
