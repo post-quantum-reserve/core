@@ -47,6 +47,6 @@ python3 _base/scripts/repo_lint.py --files .
 python3 scripts/lesson_id.py
 ```
 
-*(Note: `.github/workflows/ci-gates.yml` is `G1`-locked; until a separate `spec-lock-approved` workflow PR wires `repo_lint.py` into GitHub Actions, `repo_lint.py` rules are enforced locally pre-PR and via trusted-base review.)*
+*(CI enforcement: `.github/workflows/ci-gates.yml` runs both the trusted base commit's `scripts/repo_lint.py --files` against the PR tree and the PR's own `scripts/repo_lint.py` + `scripts/test_*.py` inside the required `Validate Core Docs, RFCs & Agent Manifests` gate. When adding a brand-new lint rule ID alongside its first lesson in a single PR, cite `"scripts/repo_lint.py"` / `"scripts/test_repo_lint.py"` in `checks` or land the lint rule first so trusted-base `L011` validation passes.)*
 
 Follow [`.agents/skills/lessons-to-lints/SKILL.md`](./.agents/skills/lessons-to-lints/SKILL.md) when turning a bug or review finding into a new lesson.
