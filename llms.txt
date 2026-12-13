@@ -31,8 +31,8 @@ The [Testnet v0 target](./rfcs/specs/wave2-tier1-consensus.md) pays zero at gene
 ## Verification Harness (Architecture-Neutral)
 - `crates/core-types`: Neutral primitive types (`Hash32`, `BlockHeight`, `Amount`, `ProtocolError`) under `MIT OR Apache-2.0`.
 - `lean/CoreLemmas`: Reusable pure-Lean arithmetic and list lemmas.
-- `lean/monetary-invariants`: The abstract lemmas assume valid transitions and spend batches. Rust checks legacy emission and toy Merkle samples. No differential vectors cover those abstract lemmas.
-- `lean/mersenne31`: Field operations and reduction, including two additional 64-bit reduction results outside the G1 lock.
+- `lean/monetary-invariants`: The abstract lemmas assume valid transitions and spend batches. The cumulative partial-supply equality is outside the G1 lock. Rust checks legacy emission and toy Merkle samples. No differential vectors cover those abstract lemmas.
+- `lean/mersenne31`: Ring laws (no multiplicative inverse theorem) and reduction, including two additional 64-bit reduction results outside the G1 lock.
 - `crates/crypto-diff`: Rust differential tests for SHA-256, SHA3-256 and SHAKE256.
 
 ## Imperative Agent Execution Checklist

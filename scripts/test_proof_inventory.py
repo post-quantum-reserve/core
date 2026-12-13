@@ -31,7 +31,12 @@ class ProofInventoryTests(unittest.TestCase):
         # Check the inventory's one-symbol-per-line convention, without parsing arbitrary YAML.
         inventory = read("lean/formalization.yaml")
         expected = []
-        for package in ("monetary-invariants", "mersenne31"):
+        packages = {p.parent.name for p in ROOT.glob("lean/*/AxiomCheck.lean")}
+        # CoreLemmas is a dependency, not a package with exported Rust vectors.
+        packages.remove("CoreLemmas")
+        declared = re.findall(r"^  - name: (\S+)$", inventory.split("\npackages:\n")[1], re.M)
+        self.assertCountEqual(packages, declared)
+        for package in packages:
             checks = read(f"lean/{package}/AxiomCheck.lean")
             expected.extend(re.findall(r"^#print axioms (\S+)$", checks, re.M))
         listed = re.findall(r"^ +symbol: (\S+)$", inventory, re.M)
@@ -43,7 +48,7 @@ class ProofInventoryTests(unittest.TestCase):
         inventory = read("lean/formalization.yaml")
         for theorem in ("conservation_of_value", "supply_cap_bound", "no_double_spend"):
             with self.subTest(theorem=theorem):
-                entry = inventory.split(f"- id: {theorem}\n", 1)[1].split("- id:", 1)[0]
+                entry = inventory.split(f"- id: {theorem}\n", 1)[1].split("\n      - id:", 1)[0].split("\n  - name:", 1)[0]
                 self.assertIn("scope: abstract_transition", entry)
                 self.assertIn("vector_samples: []", entry)
 
@@ -64,3 +69,37 @@ class ProofInventoryTests(unittest.TestCase):
                 self.assertIn("legacy", intro.lower())
                 self.assertIn("Testnet v0", intro)
                 self.assertNotIn("core rules machine-checked", intro)
+
+    def test_sources_and_samples(self):
+        inventory = read("lean/formalization.yaml").split("\npackages:\n")[1]
+        for package in inventory.split("  - name: ")[1:]:
+            header, *entries = package.split("\n      - id: ")
+            self.assertTrue(entries)
+            scopes = re.findall(r'^      (\w+): "', header.split("    scopes:\n")[1], re.M)
+            vectors = json.loads(read(re.search(r"verified_vectors_file: (\S+)", header)[1]))
+            locked = header.split("    locked_spec_files:\n")[1].split("    editable_proof_files:")[0]
+            sources = [read(path) for path in re.findall(r"- (\S+Spec\.lean)", locked)]
+            for entry in entries:
+                with self.subTest(entry=entry.splitlines()[0]):
+                    fields = dict(line.strip().split(": ", 1) for line in entry.splitlines()[1:]
+                                  if line.startswith("        "))
+                    self.assertIn(fields["scope"], scopes)
+                    samples = fields["vector_samples"]
+                    self.assertRegex(samples, r"^\[.*\]$")
+                    for key in filter(None, samples[1:-1].split(", ")):
+                        self.assertIsInstance(vectors[key], list)
+                        self.assertTrue(vectors[key])
+                    if fields.get("spec_locked") == "false":
+                        name = fields["symbol"].split(".")[-1]
+                        self.assertRegex(read(fields["source"]), rf"(?m)^theorem {re.escape(name)}\b")
+                    else:
+                        name = fields["statement_def"].split(".")[-1]
+                        self.assertRegex("\n".join(sources), rf"(?m)^def {re.escape(name)}\b")
+
+    def test_full_discovery_text(self):
+        for path in ("README.md", "llms.txt", "agent-manifest.json", ".well-known/agent-card.json"):
+            with self.subTest(path=path):
+                text = " ".join(read(path).lower().split())
+                for phrase in ("core rules machine-checked", "fully verified rust",
+                               "all consensus rules are proved", "rust implementation is formally verified"):
+                    self.assertNotIn(phrase, text)

@@ -44,7 +44,7 @@ packages:
     scopes:
       abstract_transition: "Assumes valid transitions or spend batches over Nat. No node enforcement claim."
       legacy_halving: "210000-block halvings, 50 PQR at height zero. Testnet v0 requires zero at genesis."
-      abstract_merkle: "Binding assumes an injective compression function. Samples use testMixHash."
+      abstract_merkle: "Binding assumes an injective compression function. Samples use testMixHash and do not establish Rust domain-separated leaf, node or padding behavior."
     theorems:
       - id: conservation_of_value
         symbol: MonetaryInvariants.conservation_of_value
@@ -78,6 +78,8 @@ packages:
         status: verified
       - id: cumulative_block_supply_eq_partial
         symbol: MonetaryInvariants.cumulative_block_supply_eq_partial
+        source: lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
+        spec_locked: false
         scope: legacy_halving
         vector_samples: [emission_vectors]
         status: verified
@@ -113,7 +115,7 @@ packages:
     scopes:
       locked_reduction: "Two-fold reduction. fastReduce correctness is bounded to inputs below 2^62."
       extended_reduction: "Three-fold reduction below 2^64 and agreement below 2^62. No full-width export."
-      field: "Field operations. No Lean theorem for multiplicative inverse."
+      field: "Ring laws including additive inverse. No Lean theorem for multiplicative inverse."
     theorems:
       - id: reduce_step_mod
         symbol: Mersenne31.reduceStep_mod
