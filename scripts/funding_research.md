@@ -56,7 +56,9 @@ demand and fee elasticity. Do not interpret choice shares as valuation discounts
 
 Each of three synthetic streams receives 10,000 units across 10,000 periods.
 Pay equal installments starting at receipt over 1, 10, 100 or 2,016 periods.
-Start with zero balance. Report population standard deviations and zero payouts
+Start with zero balance. Each period credits receipts and deducts installments
+in units of 1/window. Record the outstanding balance after the final in-period
+payment and compare it with the subsequent payouts. Report population standard deviations and zero payouts
 within the original interval only. Report remaining payments separately so
 delayed income cannot disappear from the accounting. No response by users or
 miners is modeled. Smoothing changes timing without creating additional income.

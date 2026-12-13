@@ -97,15 +97,24 @@ def sensitivity():
                        income - (c + fee), income / value, equal)
 
 
-def payouts(fees, window):
-    """Equal installments beginning at receipt, including the full run-off."""
-    total = 0
+def payout_ledger(fees, window):
+    """Yield each payout and outstanding balance through the final installment."""
+    # Keep integer receipts in units of 1/window until reporting.
+    total = balance = 0
     for j in range(len(fees) + window - 1):
         if j < len(fees):
             total += fees[j]
+            balance += fees[j] * window
         if j >= window:
             total -= fees[j-window]
-        yield total / window
+        balance -= total
+        yield total / window, balance / window
+
+
+def payouts(fees, window):
+    """Equal installments beginning at receipt, including the full run-off."""
+    for paid, _ in payout_ledger(fees, window):
+        yield paid
 
 
 def timing():
@@ -118,9 +127,9 @@ def timing():
     }
     for name, fees in profiles.items():
         for window in (1, 10, 100, 2016):
-            paid = list(payouts(fees, window))
+            paid, balances = zip(*payout_ledger(fees, window))
             inside = paid[:len(fees)]
-            yield (name, window, sum(fees), fsum(inside), sum(fees)-fsum(inside),
+            yield (name, window, sum(fees), fsum(inside), balances[len(fees)-1],
                    fsum(paid[len(fees):]), pstdev(fees), pstdev(inside), inside.count(0))
 
 
