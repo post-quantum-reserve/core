@@ -1,8 +1,8 @@
 name: AI review package
 on:
-  pull_request_target:
-    branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_run:
+    workflows: ["AI package event"]
+    types: [completed]
   workflow_dispatch:
     inputs:
       pr:
@@ -12,34 +12,70 @@ on:
 
 permissions: {}
 concurrency:
-  group: package-${{ github.event.pull_request.number || inputs.pr }}
+  group: package-${{ github.event.workflow_run.head_sha || inputs.pr }}
   cancel-in-progress: true
 
 jobs:
-  package:
-    if: github.event_name == 'pull_request_target' || github.ref == 'refs/heads/main'
+  resolve:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.path == '.github/workflows/package-event.yml' &&
+        github.event.workflow_run.event == 'pull_request'))
     runs-on: ubuntu-latest
-    timeout-minutes: 5
     permissions:
-      contents: read
       pull-requests: read
     outputs:
+      pr: ${{ steps.source.outputs.pr }}
       sha: ${{ steps.source.outputs.sha }}
-      url: ${{ steps.upload.outputs.artifact-url }}
-    env:
-      PR: ${{ github.event.pull_request.number || inputs.pr }}
     steps:
       - id: source
         env:
           GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pr }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        shell: bash
         run: |
-          [[ "$PR" =~ ^[1-9][0-9]*$ ]]
-          info=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")
-          jq -e '.base.ref == "main" and .state == "open"' <<< "$info"
-          sha=$(jq -r .head.sha <<< "$info")
-          [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
+          set -euo pipefail
+          # Fork runs may omit pull_requests. Only use live PR numbers and heads.
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ "$PR" =~ ^[1-9][0-9]*$ ]]
+          else
+            [[ "$HEAD_SHA" =~ ^[a-f0-9]{40}$ ]]
+          fi
+          matches=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&base=main&per_page=100" |
+            jq -cs --arg event "$GITHUB_EVENT_NAME" --arg pr "$PR" --arg head "$HEAD_SHA" '
+              [.[][] | select(if $event == "workflow_dispatch" then (.number|tostring) == $pr
+                              else .head.sha == $head end) | {number, sha: .head.sha}]')
+          if [[ "$(jq length <<< "$matches")" != 1 ]]; then
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+              echo "::error::Select an open PR targeting main"
+              exit 1
+            fi
+            echo "::notice::No unique open PR at this commit. Skipping automatic packaging."
+            exit 0
+          fi
+          number=$(jq -r '.[0].number' <<< "$matches")
+          sha=$(jq -r '.[0].sha' <<< "$matches")
+          [[ "$number" =~ ^[1-9][0-9]*$ && "$sha" =~ ^[a-f0-9]{40}$ ]]
+          echo "pr=$number" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
-          echo "file=review-PR-$PR-$sha.md" >> "$GITHUB_OUTPUT"
+
+  package:
+    needs: resolve
+    if: needs.resolve.outputs.pr != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ needs.resolve.outputs.sha }}
+      url: ${{ steps.upload.outputs.artifact-url }}
+    env:
+      PR: ${{ needs.resolve.outputs.pr }}
+      SHA: ${{ needs.resolve.outputs.sha }}
+      FILE: review-PR-${{ needs.resolve.outputs.pr }}-${{ needs.resolve.outputs.sha }}.md
+    steps:
       # A PR's recorded base can predate the generator. Use the live branch
       # for both the generator and its rules, then fetch the PR as objects.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -48,9 +84,6 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: Generate from pinned commits
-        env:
-          SHA: ${{ steps.source.outputs.sha }}
-          FILE: ${{ steps.source.outputs.file }}
         run: |
           BASE=$(git rev-parse HEAD)
           git fetch --no-tags --no-recurse-submodules origin "refs/pull/$PR/head"
@@ -59,7 +92,7 @@ jobs:
       - id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          path: ${{ runner.temp }}/${{ steps.source.outputs.file }}
+          path: ${{ runner.temp }}/${{ env.FILE }}
           archive: false
           if-no-files-found: error
           retention-days: 14

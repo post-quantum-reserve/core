@@ -9,7 +9,7 @@
 
 ## Regeneration and limits
 
-Opening, reopening, marking ready or pushing to a PR targeting main generates a snapshot. For older PRs, expired downloads or changes to main, maintainers can select **Actions → AI review package → Run workflow**, choose main and enter the PR number. Downloads expire after 14 days. If generation fails, check the run and avoid relying on an older download.
+Opening, reopening, marking ready or pushing to a PR targeting main starts **AI package event**. This job only sends a notification. The workflow on main finds the open PR by commit, including for forks. A closed, outdated or shared head has no unique match and automatic packaging skips it. If the notification is waiting for fork approval or a conflict prevents it from running, use manual generation. For older PRs, expired downloads or changes to main, maintainers can select **Actions → AI review package → Run workflow**, choose main and enter the PR number. Downloads expire after 14 days. If generation fails, check the run and avoid relying on an older download.
 
 The generator reads Git objects for the merge-base-to-head patch. Renames appear as deletion and addition. Deleted paths contain their prior text. Symlinks contain only their link text. Base context includes governance, Wave 2, Lean specs, license policy and Cargo manifests. Check other dependencies, prior discussions, test logs and author disclosures separately. The package omits PR conversation to avoid anchoring a fresh review.
 
