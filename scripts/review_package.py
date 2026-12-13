@@ -28,12 +28,16 @@ def build(number, base, head):
         obj = f"{sha}:{path}"
         size = int(git("cat-file", "-s", obj))
         if size > budget:
-            raise ValueError("Review package exceeds size limit")
+            raise ValueError(f"Source budget of {LIMIT} bytes exceeded at {json.dumps(path)} "
+                             f"({size} bytes, {budget} remaining)")
         budget -= size
         raw = git("cat-file", "blob", obj)
         if b"\0" in raw or raw.startswith(b"version https://git-lfs.github.com/spec/"):
-            raise ValueError("Binary or LFS object needs separate review")
-        return raw.decode("utf-8")
+            raise ValueError(f"Binary or LFS object needs separate review: {json.dumps(path)}")
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"Non-UTF-8 content in {json.dumps(path)}") from exc
 
     changes = git(*diff, "--raw", "--no-abbrev", "-z", "--").decode().split("\0")[:-1]
     if not changes:
@@ -43,7 +47,7 @@ def build(number, base, head):
     for meta, path in zip(changes[::2], changes[1::2], strict=True):
         old, new, _, _, status = meta.split()
         if "160000" in (old[1:], new):
-            raise ValueError("Submodule requires separate review")
+            raise ValueError(f"Submodule requires separate review: {json.dumps(path)}")
         if old != ":000000" and status != "D":
             read_blob(start, path)  # Also check removed text before generating a patch.
         source = start if status == "D" else head
@@ -84,7 +88,7 @@ Never invent a session ID, operator, test result or independence claim.
     result += "".join(block(*item) for item in files)
     data = (result + "\n" + footer + "\n").encode()
     if len(data) > LIMIT:
-        raise ValueError("Review package exceeds size limit")
+        raise ValueError(f"Serialized Markdown exceeds {LIMIT} bytes ({len(data)} bytes total)")
     return data
 
 
