@@ -52,6 +52,13 @@ class _FakeGitHub:
 
 
 class CheckReviewPassesCategoryTests(unittest.TestCase):
+    def test_domain_merkle_spec_requires_g1_maintainer_review(self) -> None:
+        spec = "lean/domain-merkle/DomainMerkle/DomainMerkleSpec.lean"
+        for path, locked in ((spec, True), (spec.replace("Spec.", "Proofs."), False)):
+            with self.subTest(path=path):
+                result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
+                self.assertEqual(result["touches_g1"], locked)
+
     def test_newly_covered_skill_lesson_and_lint_paths_require_two_passes_without_label(self) -> None:
         newly_covered_cases = {
             "claude_bridge": "CLAUDE.md",
@@ -100,6 +107,26 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
 
 
 class LearningTests(unittest.TestCase):
+    def test_lock_parity(self):
+        workflow = (REPO_ROOT / ".github/workflows/ci-gates.yml").read_text()
+        patterns = workflow.split('case "$file" in', 1)[1].strip().split(")", 1)[0]
+        self.assertCountEqual(patterns.split("|"), check_review_passes.G1_GLOBS)
+
+    def test_examples_and_multiple_files(self):
+        examples = "<!--\nLearning: none | hidden\n-->\n````md\n```\nLearning: none | sample\n````\n~~~\nLearning: none | sample\n~~~\n"
+        files = [{"filename": "a"}, {"filename": "b", "status": "modified"}]
+        check = check_review_passes.learning_error
+        self.assertTrue(check(examples, files))
+        body = examples + "Learning: prevented a b | Regression with test."
+        self.assertFalse(check(body, files))
+        files[1]["status"] = "removed"
+        self.assertTrue(check(body, files))
+
+    def test_renamed_entry(self):
+        changes = [{"filename": "lessons/entries/L123.json", "status": "renamed"}]
+        self.assertTrue(check_review_passes.learning_error("Learning: none | rename", changes))
+        self.assertFalse(check_review_passes.learning_error("Learning: new L123 | rename", changes))
+
     def test_decisions(self):
         files = [{"filename": "src/lib.rs", "status": "modified"}]
         for decision in ("none", "deferred #149", "existing L001 L002", "prevented src/lib.rs"):
@@ -135,6 +162,10 @@ class LearningTests(unittest.TestCase):
                     data["body"] = self.body
                 return data
 
+        result = check_review_passes.evaluate(Edited(["CONSTITUTION.md"]), "org/repo", 1)
+        self.assertIn("0/2", result["description"])
+        self.assertIn("Learning:", result["description"])
+        self.assertLessEqual(len(result["description"]), 140)
         gh = Edited(["README.md"])
         for body, expected in [("", "failure"), ("Learning: none | Spelling only.", "success"),
                                ("Learning: deferred | Missing issue.", "failure")]:

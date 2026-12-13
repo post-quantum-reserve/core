@@ -45,6 +45,7 @@ G1_GLOBS = [
     "CONSTITUTION.md", "deny.toml", "LEDGER.json", "INCENTIVES.md", ".github/workflows/*",
     "lean/monetary-invariants/MonetaryInvariants/*Spec.lean",
     "lean/mersenne31/Mersenne31/*Spec.lean",
+    "lean/domain-merkle/DomainMerkle/*Spec.lean",
 ]
 
 # Model family is decided by the model, never by the harness: Antigravity, OpenCode
@@ -195,9 +196,37 @@ def parse_codex_state(body: str, url: str, at: str) -> tuple[Pass | None, str | 
 LESSON_ID = re.compile(r"L(?:[0-9]{3,}|-[0-9]{6}-[a-z0-9]{4})")
 
 
+def decision_lines(body: str):
+    """Ignore template comments and fenced examples in the PR description."""
+    fence = ""
+    comment = False
+    for line in body.splitlines():
+        if fence:
+            close = line.strip()
+            if close.startswith(fence) and not close.strip(fence[0]):
+                fence = ""
+            continue
+        if not comment:
+            opening = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+            if opening:
+                fence = opening[1]
+                continue
+        visible = []
+        while line:
+            before, marker, line = line.partition("-->" if comment else "<!--")
+            if not comment:
+                visible.append(before)
+            if not marker:
+                break
+            comment = not comment
+        text = "".join(visible).strip()
+        if text.startswith("Learning:"):
+            yield text
+
+
 def learning_error(body: str, changes: list[dict]) -> str:
     """Validate the PR's decision against file metadata and the trusted checkout."""
-    lines = [line.strip() for line in body.splitlines() if line.strip().startswith("Learning:")]
+    lines = list(decision_lines(body))
     if len(lines) != 1:
         return "Include exactly one Learning: line in PR body (LESSONS.md)"
     field, sep, reason = lines[0].partition(" | ")
@@ -205,7 +234,7 @@ def learning_error(body: str, changes: list[dict]) -> str:
     if len(parts) < 2 or parts[0] != "Learning:" or not sep or not re.search(r"\w", reason):
         return "Use Learning: <decision> | <reason> (LESSONS.md)"
     kind, *refs = parts[1:]
-    added = {f["filename"] for f in changes if f.get("status") == "added"
+    added = {f["filename"] for f in changes if f.get("status") in ("added", "renamed")
              and re.fullmatch(r"lessons/entries/[^/]+\.json", f["filename"])}
     if kind == "new" or added:
         if (kind != "new" or not refs or not all(LESSON_ID.fullmatch(r) for r in refs)
@@ -217,9 +246,9 @@ def learning_error(body: str, changes: list[dict]) -> str:
                                for r in refs):
             return "Cite existing lesson IDs from main"
     elif kind == "prevented":
-        if len(refs) != 1 or not any(f["filename"] == refs[0] and f.get("status") != "removed"
-                                     for f in changes):
-            return "Cite one changed, retained file for structural prevention"
+        retained = {f["filename"] for f in changes if f.get("status") != "removed"}
+        if not refs or not set(refs) <= retained:
+            return "Cite changed, retained files for structural prevention"
     elif kind == "deferred":
         if len(refs) != 1 or not re.fullmatch(r"#[1-9][0-9]*", refs[0]):
             return "Cite a tracking issue number for deferred learning"
@@ -373,7 +402,8 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
 
     problem = learning_error(pr.get("body") or "", changes)
     if problem:
-        state, desc = "failure", problem
+        state = "failure"
+        desc = f"{desc}; {problem}"[:140] if in_category else problem
 
     return {
         "learning_error": problem,
