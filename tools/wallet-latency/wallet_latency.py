@@ -104,9 +104,11 @@ def make_key(path, scheme):
 def send(payment, keys, pool):
     def sign(i):
         path, scheme, public = keys[i]
-        msg = path.with_suffix(".msg")
-        msg.write_bytes(payment.message(i, scheme))
-        signature = openssl("pkeyutl", "-sign", "-rawin", "-inkey", path, "-in", msg)
+        # Parallel inputs and simultaneous payments can share a signing key.
+        with TemporaryDirectory(dir=path.parent) as work:
+            msg = Path(work) / "input.msg"
+            msg.write_bytes(payment.message(i, scheme))
+            signature = openssl("pkeyutl", "-sign", "-rawin", "-inkey", path, "-in", msg)
         if len(signature) != SIG_BYTES:
             raise ValueError("unexpected signature size")
         return bytes([0, scheme]) + public + signature

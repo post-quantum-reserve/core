@@ -12,18 +12,20 @@ The proposed clock starts at final authorization and ends at the first correctly
 
 Each digit represents one input. 1 selects SHA2-128s, 2 selects SHAKE-128s. The compute column gives the measured median of paired sender and recipient time. Remaining columns replay the same 16 samples per row with fixed hypothetical delays. All times are in ms. The count is strictly below 1,000 ms on the warm route. With this small sample the nearest-rank p95 equals the maximum.
 
-| Inputs | Workers | Compute | Node only | Warm | Near | Warm under 1 s |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 1 | 308.1 | 694.5 | 450.9 | 370.9 | 16/16 |
-| 2 | 1 | 864.5 | 1250.9 | 1007.4 | 927.4 | 6/16 |
-| 11 | 1 | 619.0 | 1011.7 | 774.5 | 694.5 | 16/16 |
-| 11 | 2 | 324.1 | 716.9 | 479.7 | 399.7 | 16/16 |
-| 12 | 1 | 1175.4 | 1568.1 | 1330.9 | 1250.9 | 0/16 |
-| 12 | 2 | 892.1 | 1284.9 | 1047.7 | 967.7 | 1/16 |
-| 22 | 1 | 1718.1 | 2110.8 | 1873.6 | 1793.6 | 0/16 |
-| 22 | 2 | 871.8 | 1264.6 | 1027.3 | 947.3 | 2/16 |
-| 1111 | 1 | 1269.6 | 1675.0 | 1450.5 | 1370.5 | 0/16 |
-| 1111 | 4 | 358.6 | 764.1 | 539.5 | 459.5 | 16/16 |
+| Inputs | Workers | Compute | Node only | Warm | Warm p95 | Near | Unavailable | Lookup | Slow link | Warm under 1 s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 308.1 | 694.5 | 450.9 | 474.2 | 370.9 | 700.9 | 700.9 | 566.5 | 16/16 |
+| 2 | 1 | 864.5 | 1250.9 | 1007.4 | 1056.5 | 927.4 | 1257.4 | 1257.4 | 1123.0 | 6/16 |
+| 11 | 1 | 619.0 | 1011.7 | 774.5 | 787.7 | 694.5 | 1024.5 | 1024.5 | 1004.3 | 16/16 |
+| 11 | 2 | 324.1 | 716.9 | 479.7 | 509.9 | 399.7 | 729.7 | 729.7 | 709.5 | 16/16 |
+| 12 | 1 | 1175.4 | 1568.1 | 1330.9 | 1427.3 | 1250.9 | 1580.9 | 1580.9 | 1560.7 | 0/16 |
+| 12 | 2 | 892.1 | 1284.9 | 1047.7 | 1122.8 | 967.7 | 1297.7 | 1297.7 | 1277.5 | 1/16 |
+| 22 | 1 | 1718.1 | 2110.8 | 1873.6 | 1945.8 | 1793.6 | 2123.6 | 2123.6 | 2103.4 | 0/16 |
+| 22 | 2 | 871.8 | 1264.6 | 1027.3 | 1092.1 | 947.3 | 1277.3 | 1277.3 | 1257.1 | 2/16 |
+| 1111 | 1 | 1269.6 | 1675.0 | 1450.5 | 1489.0 | 1370.5 | 1700.5 | 1700.5 | 1908.6 | 0/16 |
+| 1111 | 4 | 358.6 | 764.1 | 539.5 | 574.3 | 459.5 | 789.5 | 789.5 | 997.7 | 16/16 |
+
+All timings except warm p95 are medians. Two uploads of 31,818 bytes at 1 Mbps cost 509.1 ms before delivery or verification. The four-input comparison isolates worker count with SHA2 fixed. The dataset has no four-input SHAKE or mixed trials. Measure `1122` and `2222` separately before extrapolating.
 
 **Separate message benchmark.** In 12 measurements per variant, median SHA2 signing took 299.9 ms for 128s and 18.8 ms for 128f. SHAKE took 830.2 and 42.5 ms respectively. These CLI timings include process and file overhead. The fast signatures used 17,088 bytes instead of 7,856. There is no v0 payment result for 128f.
 
@@ -67,7 +69,7 @@ All delays are illustrative. The unavailable case pays for an attempted extra up
 
 ## What the screen can say
 
-[Receipt experiment](receipt.py) takes a reconciled snapshot of one invoice. It keeps a single pending label for both delivery paths. A node observer can learn the transaction from the sender or the receiving wallet. Counting those reports cannot establish independent finality. Missing checks, stale history, eviction, conflicts and chain changes have separate display cases. The example has no balance, automatic fulfillment or settlement logic. It assumes an upstream observer reconciles events and does not implement that observer.
+[Receipt experiment](receipt.py) takes a reconciled snapshot of one invoice. It keeps a single pending label for both delivery paths. A node observer can learn the transaction from the sender or the receiving wallet. Counting those reports cannot establish independent finality. Missing checks, stale history, eviction, conflicts and chain changes have separate display cases. An evicted payment with positive confirmations needs rechecking. “included (k)” describes the local tip only. Settlement still depends on the recipient’s confirmation and work policy. The example has no balance, automatic fulfillment or settlement logic. It assumes an upstream observer reconciles events and does not implement that observer.
 
 ## What would change the recommendation?
 

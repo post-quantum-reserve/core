@@ -13,6 +13,17 @@ from concurrent.futures import ThreadPoolExecutor
 
 
 class TestPayment(unittest.TestCase):
+    def test_parallel_inputs_share_key(self):
+        with TemporaryDirectory() as tmp, ThreadPoolExecutor(2) as pool:
+            root = Path(tmp)
+            key = root / "shared.pem"
+            public = make_key(key, 1)
+            coins = tuple(Coin(b"x"*32 + u32(i), 5000, owner(1, public)) for i in range(2))
+            tx = Payment(coins, (output(9900, b"r"*32),))
+            wire = send(tx, [(key, 1, public)] * 2, pool)
+            self.assertEqual(receive(tx, wire, root), "pending")
+            self.assertFalse(list(root.glob("*.msg")))
+
     def test_s1(self):
         # Wave 2 v5.3 §4.4.1 published S-1, including the burn output.
         tx = Payment((Coin(b"\x11"*32 + u32(0), 5000, b"\xaa"*32),
@@ -77,6 +88,10 @@ class TestDelivery(unittest.TestCase):
 
 
 class TestDisplay(unittest.TestCase):
+    def test_inconsistent_snapshot(self):
+        self.assertEqual(Observation(checked=True, confirmations=1, evicted=True).display(),
+                         "rechecking")
+
     def test_direct_first_or_node_first(self):
         direct = Observation(checked=True)
         node = Observation(node_seen=True)

@@ -18,7 +18,7 @@ class Observation:
             raise ValueError("negative confirmation count")
         if self.conflict:
             return "conflict"
-        if self.reorg or not self.fresh:
+        if self.reorg or not self.fresh or (self.confirmations and self.evicted):
             return "rechecking"
         if not self.checked:
             return "checking"
