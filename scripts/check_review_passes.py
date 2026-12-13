@@ -207,18 +207,33 @@ def decision_lines(body: str):
                 fence = ""
             continue
         if not comment:
-            opening = re.match(r"^ {0,3}(`{3,}|~{3,})", line)
+            opening = re.match(r"^ {0,3}(?:(`{3,})[^`]*$|(~{3,}))", line)
             if opening:
-                fence = opening[1]
+                fence = opening[1] or opening[2]
                 continue
+        # Only paired, equal-width backtick runs form a same-line code span.
+        # A literal <!-- inside one must not hide the rest of the description.
+        tokens = list(re.finditer(r"`+|<!--|-->", line))
+        last = {m[0]: m.start() for m in tokens if m[0].startswith("`")}
         visible = []
-        while line:
-            before, marker, line = line.partition("-->" if comment else "<!--")
-            if not comment:
-                visible.append(before)
-            if not marker:
-                break
-            comment = not comment
+        start = 0
+        span = ""
+        for match in tokens:
+            token = match[0]
+            if comment:
+                if token == "-->":
+                    comment = False
+                    start = match.end()
+            elif span:
+                if token == span:
+                    span = ""
+            elif token == "<!--":
+                visible.append(line[start:match.start()])
+                comment = True
+            elif last.get(token, -1) > match.start():
+                span = token
+        if not comment:
+            visible.append(line[start:])
         text = "".join(visible).strip()
         if text.startswith("Learning:"):
             yield text

@@ -51,61 +51,6 @@ class _FakeGitHub:
         raise AssertionError(f"Unexpected paginated request: {path}")
 
 
-class CheckReviewPassesCategoryTests(unittest.TestCase):
-    def test_domain_merkle_spec_requires_g1_maintainer_review(self) -> None:
-        spec = "lean/domain-merkle/DomainMerkle/DomainMerkleSpec.lean"
-        for path, locked in ((spec, True), (spec.replace("Spec.", "Proofs."), False)):
-            with self.subTest(path=path):
-                result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
-                self.assertEqual(result["touches_g1"], locked)
-
-    def test_newly_covered_skill_lesson_and_lint_paths_require_two_passes_without_label(self) -> None:
-        newly_covered_cases = {
-            "claude_bridge": "CLAUDE.md",
-            "lessons_doc": "LESSONS.md",
-            "agents_skill": ".agents/skills/cross-model-review/SKILL.md",
-            "claude_skill_mirror": ".claude/skills/cross-model-review",
-            "lesson_entry": "lessons/entries/L001.json",
-            "lesson_replay": "lessons/replay/L001.mersenne31.rs",
-            "repo_lint_script": "scripts/repo_lint.py",
-            "lesson_id_script": "scripts/lesson_id.py",
-            "review_passes_script": "scripts/check_review_passes.py",
-        }
-        for label, changed_path in newly_covered_cases.items():
-            with self.subTest(family=label, path=changed_path):
-                gh = _FakeGitHub([changed_path])
-                result = check_review_passes.evaluate(gh, "post-quantum-reserve/core", 1)
-                self.assertTrue(
-                    result["in_category"],
-                    f"Expected unlabeled PR touching '{changed_path}' to be classified in §1.7 category",
-                )
-                self.assertEqual(result["state"], "failure")
-                self.assertIn("0/2", result["description"])
-
-    def test_non_category_paths_remain_outside_without_label(self) -> None:
-        for non_cat_path in ("LEDGER.json", "crates/pq-bench/README.md"):
-            with self.subTest(path=non_cat_path):
-                gh = _FakeGitHub([non_cat_path])
-                result = check_review_passes.evaluate(gh, "post-quantum-reserve/core", 1)
-                self.assertFalse(result["in_category"])
-                self.assertEqual(result["state"], "success")
-
-    def test_agents_md_section_1_7_category_paths_match_checker_globs(self) -> None:
-        agents_text = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
-        m = re.search(
-            r"7\.\s+\*\*Multi-Pass Review[^*]*\*\*[^\n]*?The category covers ([^\n]+?) and consensus-rule changes in `crates/`",
-            agents_text,
-        )
-        self.assertIsNotNone(m, "Could not locate §1.7 'The category covers ...' sentence in AGENTS.md")
-        listed_tokens = re.findall(r"`([^`]+)`", m.group(1))
-        normalized_from_doc = [tok + "*" if tok.endswith("/") else tok for tok in listed_tokens]
-        self.assertEqual(
-            sorted(normalized_from_doc),
-            sorted(check_review_passes.CATEGORY_GLOBS),
-            "AGENTS.md §1.7 path list and check_review_passes.CATEGORY_GLOBS must stay synchronized",
-        )
-
-
 class LearningTests(unittest.TestCase):
     def test_lock_parity(self):
         workflow = (REPO_ROOT / ".github/workflows/ci-gates.yml").read_text()
@@ -173,6 +118,95 @@ class LearningTests(unittest.TestCase):
             result = check_review_passes.evaluate(gh, "post-quantum-reserve/core", 1)
             self.assertEqual(result["state"], expected)
             self.assertEqual(bool(result["learning_error"]), expected == "failure")
+
+    def test_inline_code_does_not_hide_a_decision(self):
+        valid = "Learning: none | Corrected a typo."
+        for example in ("```Learning: none | example```", "Write `<!--` here.",
+                        "Use ``a`<!--`` here. <!-- hidden\nLearning: none | example\n-->",
+                        "<!-- `-->`", "~~~md\nLearning: none | example\n~~~"):
+            with self.subTest(example=example):
+                self.assertEqual(list(check_review_passes.decision_lines(example + "\n" + valid)), [valid])
+        for prefix in ("```md", "Unclosed ` then <!--", "Use `<!--` then <!--"):
+            self.assertEqual(list(check_review_passes.decision_lines(prefix + "\n" + valid)), [])
+
+    def test_learning_failure_preserves_review_outcome(self):
+        class Reviewed(_FakeGitHub):
+            def request(self, method, path, body=None):
+                pr = super().request(method, path, body)
+                pr["body"] = ""
+                return pr
+
+            def pages(self, path):
+                if path.endswith("/issues/1/comments"):
+                    return [{"user": {"login": login}, "html_url": "https://example.org/" + login,
+                             "created_at": "2026-12-13T00:00:00Z",
+                             "body": (f"Reviewer: @{login} (human) — non-author\n"
+                                      f"Commit Reviewed: {HEAD_SHA}\nVerdict: {verdict}")}
+                            for login, verdict in (("bob", first), ("carol", "APPROVE"))]
+                return super().pages(path)
+
+        for first, summary in (("APPROVE", "2 independent passes on head"),
+                               ("REQUEST CHANGES", "1 pass(es) on head request changes")):
+            with self.subTest(verdict=first):
+                result = check_review_passes.evaluate(Reviewed(["AGENTS.md"]), "org/repo", 1)
+                self.assertEqual(result["state"], "failure")
+                self.assertIn(summary, result["description"])
+                self.assertIn("Learning:", result["description"])
+
+
+class CheckReviewPassesCategoryTests(unittest.TestCase):
+    def test_domain_merkle_spec_requires_g1_maintainer_review(self) -> None:
+        spec = "lean/domain-merkle/DomainMerkle/DomainMerkleSpec.lean"
+        for path, locked in ((spec, True), (spec.replace("Spec.", "Proofs."), False)):
+            with self.subTest(path=path):
+                result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
+                self.assertEqual(result["touches_g1"], locked)
+
+    def test_newly_covered_skill_lesson_and_lint_paths_require_two_passes_without_label(self) -> None:
+        newly_covered_cases = {
+            "claude_bridge": "CLAUDE.md",
+            "lessons_doc": "LESSONS.md",
+            "agents_skill": ".agents/skills/cross-model-review/SKILL.md",
+            "claude_skill_mirror": ".claude/skills/cross-model-review",
+            "lesson_entry": "lessons/entries/L001.json",
+            "lesson_replay": "lessons/replay/L001.mersenne31.rs",
+            "repo_lint_script": "scripts/repo_lint.py",
+            "lesson_id_script": "scripts/lesson_id.py",
+            "review_passes_script": "scripts/check_review_passes.py",
+        }
+        for label, changed_path in newly_covered_cases.items():
+            with self.subTest(family=label, path=changed_path):
+                gh = _FakeGitHub([changed_path])
+                result = check_review_passes.evaluate(gh, "post-quantum-reserve/core", 1)
+                self.assertTrue(
+                    result["in_category"],
+                    f"Expected unlabeled PR touching '{changed_path}' to be classified in §1.7 category",
+                )
+                self.assertEqual(result["state"], "failure")
+                self.assertIn("0/2", result["description"])
+
+    def test_non_category_paths_remain_outside_without_label(self) -> None:
+        for non_cat_path in ("LEDGER.json", "crates/pq-bench/README.md"):
+            with self.subTest(path=non_cat_path):
+                gh = _FakeGitHub([non_cat_path])
+                result = check_review_passes.evaluate(gh, "post-quantum-reserve/core", 1)
+                self.assertFalse(result["in_category"])
+                self.assertEqual(result["state"], "success")
+
+    def test_agents_md_section_1_7_category_paths_match_checker_globs(self) -> None:
+        agents_text = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        m = re.search(
+            r"7\.\s+\*\*Multi-Pass Review[^*]*\*\*[^\n]*?The category covers ([^\n]+?) and consensus-rule changes in `crates/`",
+            agents_text,
+        )
+        self.assertIsNotNone(m, "Could not locate §1.7 'The category covers ...' sentence in AGENTS.md")
+        listed_tokens = re.findall(r"`([^`]+)`", m.group(1))
+        normalized_from_doc = [tok + "*" if tok.endswith("/") else tok for tok in listed_tokens]
+        self.assertEqual(
+            sorted(normalized_from_doc),
+            sorted(check_review_passes.CATEGORY_GLOBS),
+            "AGENTS.md §1.7 path list and check_review_passes.CATEGORY_GLOBS must stay synchronized",
+        )
 
 
 if __name__ == "__main__":
