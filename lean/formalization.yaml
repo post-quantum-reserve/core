@@ -6,7 +6,7 @@ emission_target: rfcs/specs/wave2-tier1-consensus.md
 rust_lean_equivalence: sample_vector_parity_only
 project: "post-quantum-reserve"
 phase: "phase-0-open-architecture"
-lean_toolchain: "leanprover/lean4:v4.14.0"
+lean_toolchain: "leanprover/lean4:v4.36.0"
 
 axiom_policy:
   forbid_sorry: true

@@ -4,7 +4,7 @@
   "repository": "https://github.com/post-quantum-reserve/core",
   "license": "MIT OR Apache-2.0",
   "ml_training_and_eval_permissive": true,
-  "lean_toolchain": "leanprover/lean4:v4.14.0",
+  "lean_toolchain": "leanprover/lean4:v4.36.0",
   "axiom_policy": {
     "forbid_sorry": true,
     "forbid_custom_axioms": true,

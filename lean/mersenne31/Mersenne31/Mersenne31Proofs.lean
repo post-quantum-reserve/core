@@ -10,7 +10,7 @@ private theorem two_pow_31_eq : 2 ^ 31 = P + 1 := by decide
 theorem and_two_pow_sub_one_eq_mod (x n : Nat) : x &&& (2 ^ n - 1) = x % (2 ^ n) := by
   apply Nat.eq_of_testBit_eq
   intro i
-  simp [Nat.testBit_and, Bool.and_comm]
+  simp
 
 theorem reduceStep_eq_mod_add_div (x : Nat) :
     reduceStep x = x % (2 ^ 31) + x / (2 ^ 31) := by
@@ -53,12 +53,12 @@ theorem fastReduce_eq_mod : FastReduceEqModStmt := by
   unfold fastReduce
   dsimp only
   by_cases hGe : P ≤ reduceStep (reduceStep x)
-  · rw [if_pos hGe, ← hMod]
+  · rw [ite_eq_left hGe, ← hMod]
     have hSubLt : reduceStep (reduceStep x) - P < P := by omega
     have hEq : reduceStep (reduceStep x) = (reduceStep (reduceStep x) - P) + P := by omega
     conv => rhs; rw [hEq]
     rw [Nat.add_mod_right, Nat.mod_eq_of_lt hSubLt]
-  · rw [if_neg hGe, ← hMod]
+  · rw [ite_eq_right hGe, ← hMod]
     have hLt : reduceStep (reduceStep x) < P := by omega
     exact (Nat.mod_eq_of_lt hLt).symm
 
@@ -73,12 +73,12 @@ theorem add_eq_mod {a b : Nat} (ha : a < P) (hb : b < P) :
   unfold add
   dsimp only
   by_cases hGe : P ≤ a + b
-  · rw [if_pos hGe]
+  · rw [ite_eq_left hGe]
     have hSubLt : a + b - P < P := by omega
     have hEq : a + b = (a + b - P) + P := by omega
     conv => rhs; rw [hEq]
     rw [Nat.add_mod_right, Nat.mod_eq_of_lt hSubLt]
-  · rw [if_neg hGe]
+  · rw [ite_eq_right hGe]
     have hLt : a + b < P := by omega
     exact (Nat.mod_eq_of_lt hLt).symm
 
@@ -97,15 +97,15 @@ theorem sub_closure {a b : Nat} (ha : a < P) (hb : b < P) :
     sub a b < P := by
   unfold sub
   by_cases hLe : b ≤ a
-  · rw [if_pos hLe]; omega
-  · rw [if_neg hLe]; omega
+  · rw [ite_eq_left hLe]; omega
+  · rw [ite_eq_right hLe]; omega
 
 theorem neg_closure {a : Nat} (ha : a < P) :
     neg a < P := by
   unfold neg
   by_cases hZ : a = 0
-  · rw [if_pos hZ]; exact p_pos
-  · rw [if_neg hZ]; omega
+  · rw [ite_eq_left hZ]; exact p_pos
+  · rw [ite_eq_right hZ]; omega
 
 private theorem add_mod_left_of_lt {x y : Nat} (hy : y < P) :
     (x % P + y) % P = (x + y) % P := by
@@ -181,29 +181,29 @@ theorem field_identity_inverse : FieldIdentityInverseStmt := by
   intro a b ha hb
   have h1 : 1 < P := by decide
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
-  · unfold add; dsimp only; rw [Nat.add_zero, if_neg (by omega)]
-  · unfold add; dsimp only; rw [Nat.zero_add, if_neg (by omega)]
+  · unfold add; dsimp only; rw [Nat.add_zero, ite_eq_right (by omega)]
+  · unfold add; dsimp only; rw [Nat.zero_add, ite_eq_right (by omega)]
   · rw [mul_eq_mod ha h1, Nat.mul_one, Nat.mod_eq_of_lt ha]
   · rw [mul_eq_mod h1 ha, Nat.one_mul, Nat.mod_eq_of_lt ha]
   · unfold add neg
     by_cases hZ : a = 0
     · subst hZ; rfl
-    · rw [if_neg hZ]; dsimp only
+    · rw [ite_eq_right hZ]; dsimp only
       have hSum : a + (P - a) = P := by omega
-      rw [hSum, if_pos (Nat.le_refl P), Nat.sub_self]
+      rw [hSum, ite_eq_left (Nat.le_refl P), Nat.sub_self]
   · unfold sub add neg
     by_cases hZ : b = 0
-    · subst hZ; simp; rw [if_neg (by omega)]
-    · rw [if_neg hZ]; dsimp only
+    · subst hZ; simp [Nat.not_le.mpr ha]
+    · rw [ite_eq_right hZ]; dsimp only
       by_cases hLe : b ≤ a
-      · rw [if_pos hLe, if_pos (by omega)]; omega
-      · rw [if_neg hLe, if_neg (by omega)]; omega
+      · rw [ite_eq_left hLe, ite_eq_left (by omega)]; omega
+      · rw [ite_eq_right hLe, ite_eq_right (by omega)]; omega
   · unfold sub add
     by_cases hLe : b ≤ a
-    · rw [if_pos hLe]; dsimp only
+    · rw [ite_eq_left hLe]; dsimp only
       have hEq : a - b + b = a := by omega
-      rw [hEq, if_neg (by omega)]
-    · rw [if_neg hLe]; dsimp only
-      rw [if_pos (by omega)]; omega
+      rw [hEq, ite_eq_right (by omega)]
+    · rw [ite_eq_right hLe]; dsimp only
+      rw [ite_eq_left (by omega)]; omega
 
 end Mersenne31

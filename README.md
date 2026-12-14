@@ -1,7 +1,7 @@
 # Post-Quantum Reserve (PQR)
 
 [![CI Verification Gates](https://github.com/post-quantum-reserve/core/actions/workflows/ci-gates.yml/badge.svg)](https://github.com/post-quantum-reserve/core/actions/workflows/ci-gates.yml)
-[![Lean 4](https://img.shields.io/badge/Lean_4-v4.14.0_(0_sorry)-5319E7.svg)](./lean/formalization.yaml)
+[![Lean 4](https://img.shields.io/badge/Lean_4-v4.36.0_(0_sorry)-5319E7.svg)](./lean/formalization.yaml)
 [![License](https://img.shields.io/badge/License-MIT_OR_Apache--2.0-0E8A16.svg)](./deny.toml)
 [![Open in GitHub Codespaces](https://img.shields.io/badge/Codespaces-Rust_%2B_Lean_4_Ready-1D76DB?logo=github)](https://codespaces.new/post-quantum-reserve/core)
 
@@ -64,7 +64,7 @@ Only the [Constitution](./CONSTITUTION.md) is fixed. Everything else is proposed
 | [Mersenne31](./lean/mersenne31) | Eight results with locked statements cover reduction below 2⁶² and ring laws including additive inverse. Multiplicative inversion is unproved. [Two further results](./lean/mersenne31/Mersenne31/FastReduce64.lean) cover three-fold reduction below 2⁶⁴ and agreement below 2⁶². Those two statements are outside the G1 lock. | [Rust](./crates/core-types/src/mersenne31.rs) checks [field operations and reduction samples](./vectors/mersenne31_vectors.json). The exported reduction inputs are below 2⁶². |
 | [Hash differential tests](./crates/crypto-diff) | SHA-256, SHA3-256 and SHAKE256 | Rust checks independent implementations against each other and published test vectors. |
 | [`crates/pq-bench`](./crates/pq-bench/README.md) | Zero-dependency clean-room FIPS 180-4 SHA-256 (NIST CAVP KATs) + RFC 8391-inspired WOTS+-style (`w=16`, `w=256`), XMSS-style (`h=10`), and a reduced-height non-standard toy hypertree (none KAT-conformant to RFC 8391 or NIST FIPS 205 yet) | `cargo run --release -p pq-bench` outputs reproducible latency, size & `PeakAlloc` heap metrics |
-| [`lean/open-challenges`](./lean/open-challenges/README.md) | **Wave 1 Complete (4/4 solved):** `difficulty_clamp_bounds`, `cumulative_block_supply_mono`, `valid_batch_conservation_append`, `extract_proof_length_eq_path` | Verified under `leanprover/lean4:v4.14.0` |
+| [`lean/open-challenges`](./lean/open-challenges/README.md) | **Wave 1 Complete (4/4 solved):** `difficulty_clamp_bounds`, `cumulative_block_supply_mono`, `valid_batch_conservation_append`, `extract_proof_length_eq_path` | Verified under `leanprover/lean4:v4.36.0` |
 
 
 ---

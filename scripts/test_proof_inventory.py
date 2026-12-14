@@ -12,6 +12,15 @@ def read(path):
 
 
 class ProofInventoryTests(unittest.TestCase):
+    def test_toolchain_metadata_matches_workspace(self):
+        # L007 already checks that every Lake package shares the CoreLemmas pin.
+        pin = read("lean/CoreLemmas/lean-toolchain").strip()
+        inventory = read("lean/formalization.yaml")
+        self.assertEqual(re.findall(r"^lean_toolchain: (.+)$", inventory, re.M),
+                         [json.dumps(pin)])
+        benchmark = json.loads(read("benchmarks/pqr-formal-bench.json"))
+        self.assertEqual(benchmark["lean_toolchain"], pin)
+
     def test_discovery_paths_and_rust_profiles(self):
         manifest = json.loads(read("agent-manifest.json"))
         for key, path in (("formalization", "lean/formalization.yaml"),
