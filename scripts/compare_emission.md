@@ -32,9 +32,12 @@ scheduled issuance, independent of claims or subsequent ownership.
 
 Both forms floor the cumulative total once. Block h pays S(h) − S(h−1)
 for h ≥ 1, with zero at genesis. Cumulative supply never decreases. Individual
-rewards can rise by one atom due to rounding, and eventually alternate
-irregularly between zero and one. For smooth ten-year issuance at maximum
-u64 height, 300 atoms remain below C. The numerator fits 115 bits and
+rewards can rise by one atom due to rounding. For smooth ten-year issuance
+only, the first zero subsidy after genesis occurs at h = 74,311,696,405.
+Rewards then alternate irregularly between zero and one, the last positive
+reward within u64 is at h = 18,408,599,999,997,370,200, and every later u64
+height pays zero, leaving 300 atoms below C at maximum u64 height. No
+explicit clamp is involved. The stepped form has different boundaries. The numerator fits 115 bits and
 h + K needs up to 65 bits. Widen before both operations. The stepped
 comparator uses arbitrary precision and has different intermediate bounds.
 
