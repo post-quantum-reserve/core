@@ -106,6 +106,49 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
         )
 
 
+class DisclosureTests(unittest.TestCase):
+    def ambiguous(self, text: str) -> list[str]:
+        return check_review_passes.scan_disclosures(text)[1]
+
+    def test_harness_only_disclosure_lines_block_in_any_markdown_form(self) -> None:
+        for line in (
+            "Assisted-by: Antigravity",
+            "- Assisted-by: Cursor",
+            "## Assisted-by: Antigravity",
+            "1. **Assisted-by:** Antigravity",
+            "- [x] Assisted-by: Antigravity",
+            "> Assisted-by: Antigravity",
+        ):
+            with self.subTest(line=line):
+                self.assertTrue(self.ambiguous(line))
+
+    def test_quoted_prose_none_and_named_models_do_not_block(self) -> None:
+        for line in (
+            "`Assisted-by: Antigravity` hides the family",
+            "- `Assisted-by: Antigravity` hides the family",
+            "- **Harness-only** (Gemini): `Assisted-by: Antigravity` hid the family",
+            "matching Assisted-by / Co-Authored-By anywhere on a line",
+            "Assisted-by: None",
+            "- **Assisted-by (Required AI Disclosure):** `None` or `<Model / Agent Name>`",
+            "- **Assisted-by (Required AI Disclosure):** Claude Code (Claude Opus 5.5)",
+            "Assisted-by: Antigravity (Gemini 3 Pro)",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(self.ambiguous(line), [])
+
+    def test_families_are_read_from_disclosures(self) -> None:
+        families, _ = check_review_passes.scan_disclosures(
+            "Assisted-by: Claude Code (Claude Opus 5.5)\nCo-Authored-By: Codex <noreply@openai.com>")
+        self.assertEqual(families, {"anthropic", "openai"})
+
+    def test_commit_reviewed_sha_is_compared_lowercase(self) -> None:
+        body = ("Reviewer: @bob (human) — non-author\n"
+                f"Commit Reviewed: {HEAD_SHA.upper()}\nVerdict: APPROVE")
+        p = check_review_passes.parse_pass(body, "u", "bob", "t")
+        self.assertIsNotNone(p)
+        self.assertEqual(p.sha, HEAD_SHA)
+
+
 class _OpenPRs:
     """Open PR heads that change as evaluate() runs, for count_on_commit()."""
 
