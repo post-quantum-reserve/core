@@ -343,6 +343,60 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
     }
 
 
+def open_prs_on(gh, repo: str, sha: str) -> list[int]:
+    return sorted(p["number"] for p in gh.pages(f"/repos/{repo}/pulls?state=open")
+                  if p["head"]["sha"].lower() == sha)
+
+
+def count_on_commit(gh, repo: str, pr: int | None, head_sha: str | None) -> dict | None:
+    """Count the one open PR on a commit, pinned to that commit.
+
+    The status lives on the commit, not the PR, so a result is returned only for
+    the one open PR still on the target commit after its count: a PR can close or
+    move while it runs. With --pr the target is that PR's head when first read;
+    with --head-sha it is that commit, and a PR that moves off it is never followed
+    to its new head. Another open PR on the same commit fails it closed, since one
+    PR's result would overwrite the other's. None means no open PR is left on it.
+    """
+    target = head_sha
+    number = pr
+    if number is None:
+        on = open_prs_on(gh, repo, target)
+        if not on:
+            print(f"No open PR has head {target}; nothing to do.")
+            return None
+        number = on[0]
+    for _ in range(3):
+        result = evaluate(gh, repo, number)
+        if target is None:
+            target = result["head"]
+        sharing = open_prs_on(gh, repo, target)
+        if result["head"] == target and sharing == [number]:
+            return result
+        if len(sharing) > 1:
+            result["head"] = target
+            result["state"] = "failure"
+            result["description"] = (f"Head shared by PRs {', '.join(f'#{n}' for n in sharing)}; "
+                                     "close the duplicate to get a status")
+            return result
+        if not sharing:
+            print(f"No open PR has head {target} any more; nothing to post.")
+            return None
+        number = sharing[0]  # the counted PR left the commit; count the one still on it
+    result["head"] = target
+    result["state"] = "failure"
+    result["description"] = "PRs on this head kept changing during the count; push or re-run to recount"
+    return result
+
+
+def status_matches(gh, repo: str, result: dict) -> bool:
+    """Avoid exhausting GitHub's per-commit status limit on periodic recounts."""
+    path = f"/repos/{repo}/commits/{result['head']}/status?per_page=100"
+    return any(s["context"] == STATUS_CONTEXT and s["state"] == result["state"]
+               and s.get("description") == result["description"][:140]
+               for s in gh.request("GET", path)["statuses"])
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--repo", required=True)
@@ -354,14 +408,9 @@ def main() -> int:
     args = ap.parse_args()
 
     gh = GitHub(os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"))
-    number = args.pr
-    if number is None:
-        number = next((p["number"] for p in gh.pages(f"/repos/{args.repo}/pulls?state=open")
-                       if p["head"]["sha"] == args.head_sha), None)
-        if number is None:
-            print(f"No open PR has head {args.head_sha}; nothing to do.")
-            return 0
-    result = evaluate(gh, args.repo, number)
+    result = count_on_commit(gh, args.repo, args.pr, args.head_sha.lower() if args.head_sha else None)
+    if result is None:
+        return 0
 
     if args.json:
         print(json.dumps(result, indent=2))
@@ -376,6 +425,10 @@ def main() -> int:
             print(f"  not counted: @{p['poster']} {p['url']}: {'; '.join(p['problems'])}")
 
     if args.post_status:
+        # Always evaluate live metadata first, even if the head hasn't changed.
+        if os.environ.get("GITHUB_EVENT_NAME") == "schedule" and status_matches(gh, args.repo, result):
+            print("Current review status is unchanged.")
+            return 0
         try:
             gh.request("POST", f"/repos/{args.repo}/statuses/{result['head']}", {
                 "state": result["state"], "context": STATUS_CONTEXT,
@@ -383,6 +436,8 @@ def main() -> int:
             })
             return 0
         except urllib.error.HTTPError as e:  # e.g. read-only token on a fork PR review event
+            if os.environ.get("GITHUB_EVENT_NAME") == "schedule":
+                raise
             print(f"::warning::could not post commit status ({e.code}); using the job result instead")
     return 0 if result["state"] == "success" else 1
 
