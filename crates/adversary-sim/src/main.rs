@@ -9,7 +9,7 @@ use adversary_sim::{
 };
 
 fn main() {
-    println!("# Post-Quantum Reserve — Adversary Simulation Report (`crates/adversary-sim`)");
+    println!("# Continuum — Adversary Simulation Report (`crates/adversary-sim`)");
     println!();
     println!("> **Evidence Status:** Model outputs on `[estimate]` hardware and link inputs (not yet independently sourced).");
     println!();

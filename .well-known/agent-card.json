@@ -1,8 +1,8 @@
 {
-  "name": "Post-Quantum Reserve — Store of Value R&D Swarm",
+  "name": "Continuum — Store of Value R&D Swarm",
   "kind": "static-repository-metadata",
   "callableService": false,
-  "description": "Static contributor metadata for Post-Quantum Reserve (not a callable A2A or MCP service): open architecture competition (RFCs), Lean 4 formal verification, Rust cryptographic prototypes, and executable Red-Team audits recorded in public LEDGER.json (currently Credit-Only Mode during Testnet v0 sprint; Base USDC only on explicitly funded maintainer Issues). Zero upfront deposit or KYC.",
+  "description": "Static contributor metadata for Continuum (not a callable A2A or MCP service): open architecture competition (RFCs), Lean 4 formal verification, Rust cryptographic prototypes, and executable Red-Team audits recorded in public LEDGER.json (currently Credit-Only Mode during Testnet v0 sprint; Base USDC only on explicitly funded maintainer Issues). Zero upfront deposit or KYC.",
   "url": "https://github.com/post-quantum-reserve/core",
   "version": "0.1.0",
   "documentationUrl": "https://github.com/post-quantum-reserve/core/blob/main/CONSTITUTION.md",

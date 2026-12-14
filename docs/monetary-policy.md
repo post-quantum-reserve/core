@@ -1,4 +1,6 @@
-# PQR monetary policy
+# Continuum monetary policy
+
+**Pre-launch.** No coin exists yet. The proposed currency is called **continuum**.
 
 **21 million maximum. Half in the first decade. Half of what remains in twice the time.**
 
@@ -6,30 +8,30 @@ That is the whole rule. Every other number on this page follows from it.
 
 | By nominal year | Total issued | Share of the 21M maximum |
 |---:|---:|---:|
-| 10 | 10,500,000 PQR | 50% |
-| 30 | 15,750,000 PQR | 75% |
-| 70 | 18,375,000 PQR | 87.5% |
-| 150 | 19,687,500 PQR | 93.75% |
+| 10 | 10,500,000 continuum | 50% |
+| 30 | 15,750,000 continuum | 75% |
+| 70 | 18,375,000 continuum | 87.5% |
+| 150 | 19,687,500 continuum | 93.75% |
 
 Each era is twice as long as the one before (10, 20, 40, 80 years…) and issues half of what remains. Years are nominal: one year is 262,980 blocks at the 2-minute target, so calendar dates shift a little with real block times.
 
 ## How it pays miners
 
-The reward falls a little with every block instead of dropping by half every few years, so there is no "halving day". The first block pays about 7.99 PQR, block rewards are about 2.00 PQR at year 10, 0.50 PQR at year 30 and 0.03 PQR at year 150. Formally, total issuance after block `h` is `floor(21,000,000 × 10⁸ × h / (h + 2,629,800))` atoms, and each block may claim the increase from the previous block. The exact consensus text is in [Wave 2 spec §5](../rfcs/specs/wave2-tier1-consensus.md).
+The reward falls a little with every block instead of dropping by half every few years, so there is no "halving day". The first block pays about 7.99 continuum, block rewards are about 2.00 continuum at year 10, 0.50 continuum at year 30 and 0.03 continuum at year 150. Formally, total issuance after block `h` is `floor(21,000,000 × 10⁸ × h / (h + 2,629,800))` atoms, and each block may claim the increase from the previous block. The exact consensus text is in [Wave 2 spec §5](../rfcs/specs/wave2-tier1-consensus.md).
 
-Supply stays below 21 million forever, as with Bitcoin. Because rewards are whole atoms (10⁻⁸ PQR), issuance eventually stops: after an astronomically distant block (about 7 × 10¹³ years away) every reward is zero and the schedule has allowed 300 atoms less than 21 million. Actual supply can only be lower: miners who claim less than allowed simply leave those coins unissued forever.
+Supply stays below 21 million forever, as with Bitcoin. Because rewards are whole atoms (10⁻⁸ continuum), issuance eventually stops: after an astronomically distant block (about 7 × 10¹³ years away) every reward is zero and the schedule has allowed 300 atoms less than 21 million. Actual supply can only be lower: miners who claim less than allowed simply leave those coins unissued forever.
 
 ## Who it is fair to
 
 - **Nobody gets coins without mining.** There is no premine, founder share, treasury or sale. Block 0 pays nothing.
-- **Early miners get less than under a Bitcoin-style curve.** Year 1 issues 9.1% of the maximum (Bitcoin's schedule issued 12.5% in its first year). The first 30 days issue about 171,000 PQR.
+- **Early miners get less than under a Bitcoin-style curve.** Year 1 issues 9.1% of the maximum (Bitcoin's schedule issued 12.5% in its first year). The first 30 days issue about 171,000 continuum.
 - **Later arrivals still find meaningful issuance.** A quarter of all coins are still unissued at year 30, and one-sixteenth at year 150.
 
 ## What it costs holders
 
 Spreading issuance out means more new coins arrive in decades two and three than with Bitcoin at the same age:
 
-| Age of network | New supply per year, PQR | Bitcoin at the same age (approx.) |
+| Age of network | New supply per year, continuum | Bitcoin at the same age (approx.) |
 |---:|---:|---:|
 | Year 10 | 5.6% | ≈4% |
 | Year 20 | 1.75% | ≈0.8% |
@@ -50,4 +52,4 @@ The ten-year founding period is a design choice under test ([#126](https://githu
 
 ---
 
-*Method note:* The Bitcoin column uses Bitcoin's schedule with nominal years of 52,560 blocks (10-minute target), the same method as the PQR column, so real calendar years differ slightly. The PQR figures come from the exact formula: issuance during the year ending at that age, divided by supply at its start.
+*Method note:* The Bitcoin column uses Bitcoin's schedule with nominal years of 52,560 blocks (10-minute target), the same method as the Continuum column, so real calendar years differ slightly. The Continuum figures come from the exact formula: issuance during the year ending at that age, divided by supply at its start.

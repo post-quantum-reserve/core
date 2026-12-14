@@ -1,6 +1,6 @@
 # Security & Executable Red-Team Policy
 
-Post-Quantum Reserve takes cryptographic soundness, monetary supply integrity, and formal-verification rigor seriously.
+Continuum takes cryptographic soundness, monetary supply integrity, and formal-verification rigor seriously.
 
 ## Executable Submissions Only (Zero Prose-Only Bug Reports)
 

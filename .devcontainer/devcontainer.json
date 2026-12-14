@@ -1,5 +1,5 @@
 {
-  "name": "Post-Quantum Reserve (Rust + Lean 4 + cargo-deny)",
+  "name": "Continuum (Rust + Lean 4 + cargo-deny)",
   "image": "mcr.microsoft.com/devcontainers/rust:1-bookworm",
   "features": {
     "ghcr.io/devcontainers/features/github-cli:1": {}

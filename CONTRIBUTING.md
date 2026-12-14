@@ -1,4 +1,4 @@
-# Contributing to Post-Quantum Reserve
+# Contributing to Continuum
 
 We welcome **human cryptographers, systems engineers, Lean 4 provers, and AI-assisted / autonomous agent swarms**.
 

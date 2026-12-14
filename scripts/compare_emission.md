@@ -10,7 +10,7 @@ python3 scripts/compare_emission.py --sweep --years 20 50 100 500 999 1000 1001 
 
 Each CSV row gives cumulative scheduled atoms at year end and the change
 since the preceding year, even when requested years skip dates. Divide by
-100,000,000 for PQR. A year is 262,980 blocks. No calendar dates are guaranteed.
+100,000,000 for continuum. A year is 262,980 blocks. No calendar dates are guaranteed.
 
 ## Expanding Frontier
 
@@ -22,8 +22,8 @@ scheduled issuance, independent of claims or subsequent ownership.
 * **frontier-10** uses floor(C h / (h + K)), K = 2,629,800 blocks.
   At h = K(2^n − 1) the ideal remaining fraction is 1/2^n. Annual CSV
   amounts are actual differences of scheduled totals. For example year 150
-  pays 8,254.71698114 PQR. The instantaneous rate at its end is 8,203.125
-  PQR/year, obtained by differentiating the continuous curve.
+  pays 8,254.71698114 continuum. The instantaneous rate at its end is 8,203.125
+  continuum/year, obtained by differentiating the continuous curve.
 * **frontier-step-10** interpolates linearly between the same exact era
   endpoints before flooring. The ideal reward rate falls 75% at each
   transition. Year 5 reaches 25% here versus about 33.33% for the smooth curve.
@@ -56,13 +56,13 @@ comparator uses arbitrary precision and has different intermediate bounds.
   the normalized baseline and 15% and 10% uniformly over 100 and 1,000 years.
 * **hyperbolic-5** floors C h / (h + 5 years in blocks), approaching C−1
   atoms in integer arithmetic. Both **uncapped** counterfactuals begin after
-  the last nonzero baseline subsidy. One pays 2,100 PQR per year, the other
+  the last nonzero baseline subsidy. One pays 2,100 continuum per year, the other
   spreads one basis point of scheduled supply at each anniversary over the
   following year. Both conflict with the current Constitution.
 * The sweep varies p over 5, 10, 15, 20, 25 and y over 100, 250, 500,
   1,000, 2,000. It reports 67 distinct model labels including the base run.
 
-Uniform 10/1000 gives 2,100 PQR in year 1,000 and zero in 1,001.
+Uniform 10/1000 gives 2,100 continuum in year 1,000 and zero in 1,001.
 Equal payments maximize the minimum annual extended allocation for a fixed
 budget and window. That argument cannot select the budget or window.
 Compare annual results with a fee-demand model before drawing conclusions.

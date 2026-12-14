@@ -1,4 +1,4 @@
-# Post-Quantum Reserve (PQR)
+# Continuum
 
 [![CI Verification Gates](https://github.com/post-quantum-reserve/core/actions/workflows/ci-gates.yml/badge.svg)](https://github.com/post-quantum-reserve/core/actions/workflows/ci-gates.yml)
 [![Lean 4](https://img.shields.io/badge/Lean_4-v4.14.0_(0_sorry)-5319E7.svg)](./lean/formalization.yaml)
@@ -8,15 +8,15 @@
 > **A proof-of-work coin built to stay sound through quantum computing and the AI era: 21 million maximum, no premine, hash-based signatures, and core rules machine-checked in Lean 4.**
 
 > [!NOTE]
-> **Pre-launch. No coin exists yet.** There is no token, sale, airdrop or presale, and there never will be one. PQR will only come into existence by mining after Mainnet launches. The design is still open and changes through public [RFCs](./rfcs/README.md). Anyone offering PQR today is not us.
+> **Pre-launch. No coin exists yet.** There is no token, sale, airdrop or presale, and there never will be one. The first units of continuum will be mined after Mainnet launches. The design is still open and changes through public [RFCs](./rfcs/README.md). Anyone offering continuum today is not us.
 
 ## What It Is
 
-Post-Quantum Reserve (PQR) is a deliberately simple digital money for long-term saving. It works like early Bitcoin, with a few changes: signatures use only hash functions (NIST FIPS 205 SLH-DSA), so a quantum computer that breaks elliptic curves can't steal coins; core rules are machine-checked in Lean 4 and tested byte-for-byte against the Rust code; and after launch the base layer is frozen, with no admin keys, no on-chain governance and no smart contracts.
+Continuum is an open-source project building digital money for long-term saving. Its proposed currency, **continuum**, works like early Bitcoin, with a few changes: signatures use only hash functions (NIST FIPS 205 SLH-DSA), so a quantum computer that breaks elliptic curves can't steal coins; core rules are machine-checked in Lean 4 and tested byte-for-byte against the Rust code; and after launch the base layer is frozen, with no admin keys, no on-chain governance and no smart contracts.
 
 | | |
 | --- | --- |
-| **Supply** | 21,000,000 PQR maximum, never exceeded. 1 PQR = 10⁸ atoms. |
+| **Supply** | 21,000,000 continuum maximum, never exceeded. 1 continuum = 10⁸ atoms. |
 | **Issuance** | 100% to proof-of-work miners. No premine, founder, foundation or treasury allocation. Block 0 pays nothing. |
 | **Schedule** | Half in the first decade, half of what remains in twice the time (75% by year 30, 87.5% by year 70, 93.75% by year 150). [Details](./docs/monetary-policy.md). |
 | **Signatures** | Hash-based `SLH-DSA-128s` across two hash families (SHA-2 and Keccak). No elliptic curves anywhere in consensus. |
@@ -34,9 +34,11 @@ Post-Quantum Reserve (PQR) is a deliberately simple digital money for long-term 
 
 ## Why It Exists
 
-1. **Quantum computers threaten today's savings coins.** Bitcoin and most other coins secure ownership with elliptic-curve signatures, which a large quantum computer could break. Moving existing coins to safe signatures needs coordinated upgrades that may take years. PQR uses hash-based signatures from block 1, so there is nothing to migrate.
-2. **AI changes who can attack and who can review.** AI speeds up both finding weaknesses and writing code faster than people can check it. PQR answers by keeping the base layer small, proving its rules mechanically, and freezing it after launch so that nobody, human or AI, can capture governance.
+1. **Quantum computers threaten today's savings coins.** Bitcoin and most other coins secure ownership with elliptic-curve signatures, which a large quantum computer could break. Moving existing coins to safe signatures needs coordinated upgrades that may take years. Continuum uses hash-based signatures from block 1, so there is nothing to migrate.
+2. **AI changes who can attack and who can review.** AI speeds up both finding weaknesses and writing code faster than people can check it. Continuum answers by keeping the base layer small, proving its rules mechanically, and freezing it after launch so that nobody, human or AI, can capture governance.
 3. **Fair from the first block.** Nobody gets coins without mining them. The schedule pays early miners less than Bitcoin did at the same age (9.1% of the 21 million maximum in year 1, versus 12.5% for Bitcoin) and leaves real issuance for people who arrive decades later.
+
+Older documents call the project Post-Quantum Reserve (PQR). The repository address and existing protocol identifiers retain the original name for compatibility.
 
 ## How Decisions Are Made
 

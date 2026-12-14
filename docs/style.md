@@ -1,9 +1,10 @@
-# Writing style for PQR docs
+# Writing style for Continuum docs
 
 A short word list for README, RFC and docs prose. Spec text and code keep their exact terms.
 
 **Use**
-- "PQR" for the coin, and "atoms" (10⁻⁸ PQR) only in technical text.
+- "Continuum" for the project and network. Use lowercase "continuum" for the currency and for amounts, including "1 continuum" and "25 continuum". Use "atoms" (10⁻⁸ continuum) in technical text.
+- Keep existing identifiers such as `PQR-MAINNET-V1:` and `pqr-self-verify` verbatim. They do not specify a ticker.
 - "21 million maximum" (not "21M hard cap that will be reached").
 - "Pre-launch: no coin exists yet" anywhere money is mentioned before Mainnet.
 - "Hash-based signatures" before "SLH-DSA-128s" for general readers.

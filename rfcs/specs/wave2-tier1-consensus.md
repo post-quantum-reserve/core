@@ -185,7 +185,7 @@ Each sub-digest is computed once per `Spend` and shared by all of its inputs; `i
 - **Formal invariants for `EmissionSpec.lean` (G1-locked) & verification boundary (`#84`, `#113`):**
   - **Genesis & strict cap:** `scheduledSupplyAfter 0 = 0`, `subsidyAtHeight 0 = 0`, and `scheduledSupplyAfter h < MAX_SUPPLY_CAP` for all `h : Nat` (within `u64`, `scheduledSupplyAfter u64::MAX = 2_099_999_999_999_700`, leaving `300` atoms permanently unmined below `C`).
   - **Cumulative monotonicity & telescoping:** `h₁ ≤ h₂ → scheduledSupplyAfter h₁ ≤ scheduledSupplyAfter h₂` (discharges `u64` non-underflow on `S(h) − S(h − 1)` in Rust/Aeneas) and `∑_{i=1}^h subsidyAtHeight i = scheduledSupplyAfter h`.
-  - **1-atom almost-monotonicity (do NOT assert strict `Antitone subsidy`):** `1 ≤ h₁ → h₁ ≤ h₂ → subsidyAtHeight h₂ ≤ subsidyAtHeight h₁ + 1`. Integer flooring produces `+1`-atom (`10⁻⁸ PQR`) bumps starting at `h = 19_736_007` (Year `75.05`, `11_040_097 → 11_040_098`); downstream explorers and tests must treat `+1`-atom increases as valid.
+  - **1-atom almost-monotonicity (do NOT assert strict `Antitone subsidy`):** `1 ≤ h₁ → h₁ ≤ h₂ → subsidyAtHeight h₂ ≤ subsidyAtHeight h₁ + 1`. Integer flooring produces `+1`-atom (`10⁻⁸ continuum`) bumps starting at `h = 19_736_007` (Year `75.05`, `11_040_097 → 11_040_098`); downstream explorers and tests must treat `+1`-atom increases as valid.
   - **Exact dyadic milestones (`n = 1..=14`, since `C = 21 · 2¹⁴ · 5¹⁴`):** `scheduledSupplyAfter (K * (2^n − 1)) = C − C / 2^n` (`n = 15` differs by `0.5` atom due to flooring).
   - **Tail and finite plateaus (no explicit terminal clamp):** the unrounded curve `C · h / (h + K)` approaches `C` and never reaches it. Integer flooring and bounded height still end positive subsidies at finite heights. Rewrite the floor exactly as `scheduledSupplyAfter(h) = C − ⌈C · K / (h + K)⌉`:
     - **First `0`-atom block after genesis:** `h = 74_311_696_405` (Year `282,575.47`). From there, per-block subsidies alternate irregularly between `0` and `1` atom.
@@ -198,7 +198,7 @@ Each sub-digest is computed once per `Spend` and shared by all of its inputs; `i
   | `h` | `subsidyAtHeight(h)` (atoms) | `scheduledSupplyAfter(h)` (atoms) | Milestone / Boundary |
   | --- | --- | --- | --- |
   | `0` | `0` | `0` | Genesis (`0%` premine) |
-  | `1` | `798_539_509` | `798_539_509` | First subsidy block (`~7.9854 PQR`) |
+  | `1` | `798_539_509` | `798_539_509` | First subsidy block (`~7.9854 continuum`) |
   | `2` | `798_538_902` | `1_597_078_411` | Second subsidy block |
   | `1_314_900` | `354_906_674` | `700_000_000_000_000` | Year 5 (`1/3` of cap) |
   | `2_629_800` | `199_634_992` | `1_050_000_000_000_000` | Year 10, `n = 1` (`50%`) |

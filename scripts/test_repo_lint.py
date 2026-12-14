@@ -43,7 +43,7 @@ def _scaffold_valid_repo(root: Path) -> None:
     (rfcs_dir / "001-consensus-and-propagation.md").write_text("# RFC-001\n", encoding="utf-8")
 
     (root / "llms.txt").write_text(
-        "# Post-Quantum Reserve (PQR)\n\n"
+        "# Continuum\n\n"
         "- Credit-only mode active.\n"
         "- [Agent Manifest](./agent-manifest.json) & [Contributor Metadata Card](./.well-known/agent-card.json)\n",
         encoding="utf-8",
@@ -53,7 +53,7 @@ def _scaffold_valid_repo(root: Path) -> None:
             {
                 "schema_version": "3.2.0",
                 "project": {
-                    "name": "Post-Quantum Reserve",
+                    "name": "Continuum",
                     "repository": "https://github.com/post-quantum-reserve/core",
                     "constitution": "CONSTITUTION.md",
                     "architecture": "ARCHITECTURE.md",
@@ -89,7 +89,7 @@ def _scaffold_valid_repo(root: Path) -> None:
     (wk_dir / "agent-card.json").write_text(
         json.dumps(
             {
-                "name": "Post-Quantum Reserve",
+                "name": "Continuum",
                 "kind": "static-repository-metadata",
                 "callableService": False,
                 "description": "Static contributor metadata (credit-only mode, no callable A2A or MCP service).",

@@ -396,7 +396,7 @@ def evaluate_task(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Run or validate the permissive PQR Lean 4 + Rust verification benchmark."
+        description="Run or validate the permissive Continuum Lean 4 + Rust verification benchmark."
     )
     parser.add_argument(
         "--manifest",
