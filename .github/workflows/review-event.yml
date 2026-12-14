@@ -1,9 +1,12 @@
 name: "AGENTS 1.7 Review Event"
+# On a push, the old commit may still belong to another open PR (#106).
+# This suffix is only a hint. The writer resolves open PRs from GitHub.
+run-name: "Review PR #${{ github.event.pull_request.number }} previous=${{ (github.event.action == 'closed' && github.event.pull_request.head.sha) || github.event.before || 'none' }}"
 
-# Fork PRs get a read-only token on pull_request_review, so this workflow only
-# records that a review happened. "AGENTS 1.7 Review Passes" picks it up through
-# workflow_run, with a write token and code from the default branch.
 on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled, ready_for_review, closed]
   pull_request_review:
     types: [submitted, edited, dismissed]
 
@@ -14,4 +17,4 @@ jobs:
     name: "AGENTS 1.7: Note Review Event"
     runs-on: ubuntu-latest
     steps:
-      - run: echo "Review event on ${{ github.event.pull_request.head.sha }}; recount runs in AGENTS 1.7 Review Passes."
+      - run: echo "The default branch will recount reviews on workflow completion."
