@@ -106,5 +106,72 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
         )
 
 
+class _OpenPRs:
+    """Open PR heads that change as evaluate() runs, for count_on_commit()."""
+
+    def __init__(self, heads: dict[int, str]) -> None:
+        self.heads = heads
+
+    def pages(self, path: str) -> list:
+        assert "pulls?state=open" in path
+        return [{"number": n, "head": {"sha": s}} for n, s in self.heads.items()]
+
+
+class CountOnCommitTests(unittest.TestCase):
+    OLD, NEW = "1" * 40, "2" * 40
+
+    def run_count(self, heads: dict[int, str], on_evaluate=None, **kw):
+        gh = _OpenPRs(heads)
+        evaluated: list[int] = []
+
+        def fake_evaluate(_gh, _repo, number):
+            evaluated.append(number)
+            if on_evaluate:
+                on_evaluate(gh.heads, number)
+            return {"pr": number, "head": gh.heads.get(number, self.OLD),
+                    "state": "success", "description": f"counted #{number}"}
+
+        original = check_review_passes.evaluate
+        check_review_passes.evaluate = fake_evaluate
+        try:
+            return check_review_passes.count_on_commit(gh, "o/r", kw.get("pr"), kw.get("head_sha")), evaluated
+        finally:
+            check_review_passes.evaluate = original
+
+    def test_single_pr_posts_its_own_result(self) -> None:
+        result, _ = self.run_count({1: self.OLD}, pr=1)
+        self.assertEqual((result["state"], result["head"]), ("success", self.OLD))
+
+    def test_shared_head_fails_closed(self) -> None:
+        result, _ = self.run_count({1: self.OLD, 2: self.OLD}, pr=1)
+        self.assertEqual(result["state"], "failure")
+        self.assertIn("#1, #2", result["description"])
+
+    def test_head_sha_recount_never_follows_a_pr_to_its_new_head(self) -> None:
+        # #1 and #2 are left on OLD; #1 pushes NEW while it is being counted.
+        def move(heads, number):
+            if number == 1:
+                heads[1] = self.NEW
+        result, evaluated = self.run_count({1: self.OLD, 2: self.OLD}, move, head_sha=self.OLD)
+        self.assertEqual(evaluated, [1, 2])
+        self.assertEqual((result["pr"], result["head"], result["state"]), (2, self.OLD, "success"))
+
+    def test_closed_during_count_switches_to_the_pr_still_on_the_commit(self) -> None:
+        def close(heads, number):
+            if number == 1:
+                del heads[1]
+        result, evaluated = self.run_count({1: self.OLD, 2: self.OLD}, close, head_sha=self.OLD)
+        self.assertEqual(evaluated, [1, 2])
+        self.assertEqual((result["pr"], result["head"]), (2, self.OLD))
+
+    def test_nothing_posted_when_no_open_pr_is_left(self) -> None:
+        def close(heads, number):
+            heads.clear()
+        result, _ = self.run_count({1: self.OLD}, close, head_sha=self.OLD)
+        self.assertIsNone(result)
+        result, _ = self.run_count({}, head_sha=self.OLD)
+        self.assertIsNone(result)
+
+
 if __name__ == "__main__":
     unittest.main()
