@@ -1,0 +1,9 @@
+{
+  "id": "L-261213-sfjl",
+  "date": "2026-12-13",
+  "origin": "PR #150, Actions run 49115634417 (ready_for_review), also #138, #148, #153, #159 and #164",
+  "mistake": "GitHub blocked the review counter's pull_request_target event before its first job, leaving some heads without a status until a comment triggered another count.",
+  "rule": "Relay PR events without privileges, count live reviews from the default branch and independently recount all open main heads on a default-branch schedule and on workflow or checker changes.",
+  "checks": ["scripts/test_review_workflows.py", "scripts/test_check_review_passes.py"],
+  "coverage": "component"
+}

@@ -128,6 +128,12 @@ Verdict: <APPROVE (non-blocking) | COMMENT (minor) | REQUEST CHANGES (blocking)>
 
 ---
 
+### Review status freshness
+
+The default branch recounts all open PRs targeting main twice an hour, even if no PR event arrived. GitHub can delay scheduled runs. After a late change to the PR description, labels or reviews, check that the last count used the latest information. If in doubt, run **Actions → AGENTS 1.7 Review Passes → Run workflow** on main with the PR number and inspect that run before merging. An unchanged scheduled result does not post another status.
+
+---
+
 ## 6. Recognition & Governing Policy
 
 **[`INCENTIVES.md`](./INCENTIVES.md) governs all contributor recognition and rewards exclusively.** This guide creates no new `LEDGER.json` recording procedure (any review-only ledger procedure requires a `spec-lock-approved` update to [`INCENTIVES.md`](./INCENTIVES.md)) and states only the quality criteria maintainers apply within their [`INCENTIVES.md`](./INCENTIVES.md) discretion—it may narrow, never expand, eligibility:
