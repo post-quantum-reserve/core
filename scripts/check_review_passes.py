@@ -45,6 +45,7 @@ G1_GLOBS = [
     "lean/monetary-invariants/MonetaryInvariants/*Spec.lean",
     "lean/mersenne31/Mersenne31/*Spec.lean",
     "lean/domain-merkle/DomainMerkle/*Spec.lean",
+    "lean/wire-codec/WireCodec/*Spec.lean",
 ]
 
 # Model family is decided by the model, never by the harness: Antigravity, OpenCode
@@ -70,7 +71,16 @@ HUMAN_LINE = re.compile(
 )
 SHA_LINE = re.compile(r"(?im)^Commit Reviewed:\s*`?([0-9a-f]{40})`?\s*$")
 VERDICT_LINE = re.compile(r"(?im)^Verdict:\s*\**\s*(APPROVE|COMMENT|REQUEST CHANGES)")
-DISCLOSURE = re.compile(r"(?im)(?:assisted-by|co-authored-by)[^:\n]*:\**\s*(.+)$")
+# Disclosure lines match anywhere on a line, in any Markdown form (list, heading,
+# quote, table). Over-matching prose only excludes more families, which is the
+# safe direction; anchoring kept missing valid forms.
+DISCLOSURE = re.compile(r"(?im)(assisted-by|co-authored-by)[^:\n]*:\**\s*(.+)$")
+NO_DISCLOSURE = re.compile(r"(?i)^[`*\s]*(none|n/a|null)\b")
+# A harness-only line blocks AI passes only where it is the line's own field (after
+# list, quote, heading, table or emphasis markup; never inside backticks), so prose
+# that quotes one, such as "`Assisted-by: Antigravity` hides the family", does not
+# block a PR.
+DISCLOSURE_FIELD = re.compile(r"(?i)^[\s>*#+\-|_\[\]xX\d.)]*(assisted-by|co-authored-by)")
 CO_AUTHOR = re.compile(r"(?im)^\s*co-authored-by:\s*(.+)$")
 NOREPLY_LOGIN = re.compile(r"(?i)<(?:\d+\+)?([A-Za-z0-9][A-Za-z0-9-]*)@users\.noreply\.github\.com>")
 # GitHub App reviewers whose identity GitHub itself vouches for ("[bot]" logins
@@ -130,6 +140,22 @@ class GitHub:
             page += 1
 
 
+def scan_disclosures(text: str) -> tuple[set[str], list[str]]:
+    """Return the model families disclosed in text, and its harness-only Assisted-by lines."""
+    families: set[str] = set()
+    ambiguous: list[str] = []
+    for m in DISCLOSURE.finditer(text):
+        fams = families_in(m.group(2))
+        families |= fams
+        # An Assisted-by line that names only a harness (Antigravity, Cursor, ...)
+        # hides which family wrote the change: no AI pass can be checked against it.
+        line = text[text.rfind("\n", 0, m.start()) + 1:m.end()]
+        if (m.group(1).lower() == "assisted-by" and not fams
+                and DISCLOSURE_FIELD.match(line) and not NO_DISCLOSURE.match(m.group(2))):
+            ambiguous.append(m.group(2).strip())
+    return families, ambiguous
+
+
 def parse_pass(body: str, url: str, poster: str, at: str) -> Pass | None:
     lines = [ln.strip() for ln in (body or "").splitlines() if ln.strip()]
     if not lines or not lines[0].startswith("Reviewer:"):
@@ -153,7 +179,7 @@ def parse_pass(body: str, url: str, poster: str, at: str) -> Pass | None:
             return p
         p = Pass(url, poster, at, "human", m["handle"])
     sha = SHA_LINE.search(body)
-    p.sha = sha.group(1) if sha else ""
+    p.sha = sha.group(1).lower() if sha else ""
     verdict = VERDICT_LINE.search(body)
     p.verdict = verdict.group(1).upper() if verdict else ""
     if p.handle.lower() != poster.lower():
@@ -219,9 +245,7 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
         if login:
             authors.add(login.group(1).lower())
     authors -= NON_AUTHOR_ACCOUNTS
-    authoring_families: set[str] = set()
-    for m in DISCLOSURE.finditer(authoring_text):
-        authoring_families |= families_in(m.group(1))
+    authoring_families, ambiguous_disclosures = scan_disclosures(authoring_text)
 
     raw = []
     for r in gh.pages(f"/repos/{repo}/pulls/{number}/reviews"):
@@ -271,6 +295,9 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
                 re.search(rf"(?<![\w-]){re.escape(p.handle.lower())}(?![\w-])", ln) for ln in co_author_lines)):
             p.problems.append("a PR author cannot give a human pass on their own change")
         if p.kind == "ai":
+            if ambiguous_disclosures:
+                p.problems.append(f"Assisted-by names no model family ({ambiguous_disclosures[0][:60]!r}); "
+                                  "name the model so AI passes can be checked")
             if p.family and p.family in authoring_families:
                 p.problems.append(f"{p.family} models helped write this change (Assisted-by / Co-Authored-By)")
             if p.session and p.session in authoring_text:
@@ -343,6 +370,60 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
     }
 
 
+def open_prs_on(gh, repo: str, sha: str) -> list[int]:
+    return sorted(p["number"] for p in gh.pages(f"/repos/{repo}/pulls?state=open")
+                  if p["head"]["sha"].lower() == sha)
+
+
+def count_on_commit(gh, repo: str, pr: int | None, head_sha: str | None) -> dict | None:
+    """Count the one open PR on a commit, pinned to that commit.
+
+    The status lives on the commit, not the PR, so a result is returned only for
+    the one open PR still on the target commit after its count: a PR can close or
+    move while it runs. With --pr the target is that PR's head when first read;
+    with --head-sha it is that commit, and a PR that moves off it is never followed
+    to its new head. Another open PR on the same commit fails it closed, since one
+    PR's result would overwrite the other's. None means no open PR is left on it.
+    """
+    target = head_sha
+    number = pr
+    if number is None:
+        on = open_prs_on(gh, repo, target)
+        if not on:
+            print(f"No open PR has head {target}; nothing to do.")
+            return None
+        number = on[0]
+    for _ in range(3):
+        result = evaluate(gh, repo, number)
+        if target is None:
+            target = result["head"]
+        sharing = open_prs_on(gh, repo, target)
+        if result["head"] == target and sharing == [number]:
+            return result
+        if len(sharing) > 1:
+            result["head"] = target
+            result["state"] = "failure"
+            result["description"] = (f"Head shared by PRs {', '.join(f'#{n}' for n in sharing)}; "
+                                     "close the duplicate to get a status")
+            return result
+        if not sharing:
+            print(f"No open PR has head {target} any more; nothing to post.")
+            return None
+        number = sharing[0]  # the counted PR left the commit; count the one still on it
+    result["head"] = target
+    result["state"] = "failure"
+    result["description"] = "PRs on this head kept changing during the count; push or re-run to recount"
+    return result
+
+
+def status_matches(gh, repo: str, result: dict) -> bool:
+    """Avoid exhausting GitHub's per-commit status limit on periodic recounts."""
+    path = f"/repos/{repo}/commits/{result['head']}/status?per_page=100"
+    return any(s["context"] == STATUS_CONTEXT and s["state"] == result["state"]
+               and s.get("description") == result["description"][:140]
+               for s in gh.request("GET", path)["statuses"])
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--repo", required=True)
@@ -354,14 +435,9 @@ def main() -> int:
     args = ap.parse_args()
 
     gh = GitHub(os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"))
-    number = args.pr
-    if number is None:
-        number = next((p["number"] for p in gh.pages(f"/repos/{args.repo}/pulls?state=open")
-                       if p["head"]["sha"] == args.head_sha), None)
-        if number is None:
-            print(f"No open PR has head {args.head_sha}; nothing to do.")
-            return 0
-    result = evaluate(gh, args.repo, number)
+    result = count_on_commit(gh, args.repo, args.pr, args.head_sha.lower() if args.head_sha else None)
+    if result is None:
+        return 0
 
     if args.json:
         print(json.dumps(result, indent=2))
@@ -376,6 +452,10 @@ def main() -> int:
             print(f"  not counted: @{p['poster']} {p['url']}: {'; '.join(p['problems'])}")
 
     if args.post_status:
+        # Always evaluate live metadata first, even if the head hasn't changed.
+        if os.environ.get("GITHUB_EVENT_NAME") == "schedule" and status_matches(gh, args.repo, result):
+            print("Current review status is unchanged.")
+            return 0
         try:
             gh.request("POST", f"/repos/{args.repo}/statuses/{result['head']}", {
                 "state": result["state"], "context": STATUS_CONTEXT,
@@ -383,6 +463,8 @@ def main() -> int:
             })
             return 0
         except urllib.error.HTTPError as e:  # e.g. read-only token on a fork PR review event
+            if os.environ.get("GITHUB_EVENT_NAME") == "schedule":
+                raise
             print(f"::warning::could not post commit status ({e.code}); using the job result instead")
     return 0 if result["state"] == "success" else 1
 

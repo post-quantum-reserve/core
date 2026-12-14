@@ -17,6 +17,8 @@
 //! and streaming/reset edge cases. See `README.md` for pinned versions and
 //! feature-flag policy.
 
+pub mod slh_dsa;
+
 /// SHA3-256 via libcrux (one-shot).
 pub fn sha3_256_libcrux(data: &[u8]) -> [u8; 32] {
     libcrux_sha3::sha256(data)

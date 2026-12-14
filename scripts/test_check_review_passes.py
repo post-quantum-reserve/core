@@ -59,6 +59,20 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
                 result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
                 self.assertEqual(result["touches_g1"], locked)
 
+    def test_wire_codec_spec_requires_g1_maintainer_review(self) -> None:
+        for name, locked in (("CodecSpec.lean", True), ("CodecProofs.lean", False)):
+            with self.subTest(name=name):
+                path = f"lean/wire-codec/WireCodec/{name}"
+                result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
+                self.assertEqual(result["touches_g1"], locked)
+
+    def test_workflow_and_review_checker_lock_the_same_paths(self) -> None:
+        workflow = (REPO_ROOT / ".github/workflows/ci-gates.yml").read_text(encoding="utf-8")
+        g1 = workflow.split("  g1-spec-lock:", 1)[1]
+        patterns = re.search(r'case "\$file" in\s+([^)]+)\)', g1)
+        self.assertIsNotNone(patterns, "Could not locate the G1 shell case patterns")
+        self.assertCountEqual(patterns[1].split("|"), check_review_passes.G1_GLOBS)
+
     def test_newly_covered_skill_lesson_and_lint_paths_require_two_passes_without_label(self) -> None:
         newly_covered_cases = {
             "claude_bridge": "CLAUDE.md",
@@ -104,6 +118,116 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
             sorted(check_review_passes.CATEGORY_GLOBS),
             "AGENTS.md §1.7 path list and check_review_passes.CATEGORY_GLOBS must stay synchronized",
         )
+
+
+class DisclosureTests(unittest.TestCase):
+    def ambiguous(self, text: str) -> list[str]:
+        return check_review_passes.scan_disclosures(text)[1]
+
+    def test_harness_only_disclosure_lines_block_in_any_markdown_form(self) -> None:
+        for line in (
+            "Assisted-by: Antigravity",
+            "- Assisted-by: Cursor",
+            "## Assisted-by: Antigravity",
+            "1. **Assisted-by:** Antigravity",
+            "- [x] Assisted-by: Antigravity",
+            "> Assisted-by: Antigravity",
+        ):
+            with self.subTest(line=line):
+                self.assertTrue(self.ambiguous(line))
+
+    def test_quoted_prose_none_and_named_models_do_not_block(self) -> None:
+        for line in (
+            "`Assisted-by: Antigravity` hides the family",
+            "- `Assisted-by: Antigravity` hides the family",
+            "- **Harness-only** (Gemini): `Assisted-by: Antigravity` hid the family",
+            "matching Assisted-by / Co-Authored-By anywhere on a line",
+            "Assisted-by: None",
+            "- **Assisted-by (Required AI Disclosure):** `None` or `<Model / Agent Name>`",
+            "- **Assisted-by (Required AI Disclosure):** Claude Code (Claude Opus 5.5)",
+            "Assisted-by: Antigravity (Gemini 3 Pro)",
+        ):
+            with self.subTest(line=line):
+                self.assertEqual(self.ambiguous(line), [])
+
+    def test_families_are_read_from_disclosures(self) -> None:
+        families, _ = check_review_passes.scan_disclosures(
+            "Assisted-by: Claude Code (Claude Opus 5.5)\nCo-Authored-By: Codex <noreply@openai.com>")
+        self.assertEqual(families, {"anthropic", "openai"})
+
+    def test_commit_reviewed_sha_is_compared_lowercase(self) -> None:
+        body = ("Reviewer: @bob (human) — non-author\n"
+                f"Commit Reviewed: {HEAD_SHA.upper()}\nVerdict: APPROVE")
+        p = check_review_passes.parse_pass(body, "u", "bob", "t")
+        self.assertIsNotNone(p)
+        self.assertEqual(p.sha, HEAD_SHA)
+
+
+class _OpenPRs:
+    """Open PR heads that change as evaluate() runs, for count_on_commit()."""
+
+    def __init__(self, heads: dict[int, str]) -> None:
+        self.heads = heads
+
+    def pages(self, path: str) -> list:
+        assert "pulls?state=open" in path
+        return [{"number": n, "head": {"sha": s}} for n, s in self.heads.items()]
+
+
+class CountOnCommitTests(unittest.TestCase):
+    OLD, NEW = "1" * 40, "2" * 40
+
+    def run_count(self, heads: dict[int, str], on_evaluate=None, **kw):
+        gh = _OpenPRs(heads)
+        evaluated: list[int] = []
+
+        def fake_evaluate(_gh, _repo, number):
+            evaluated.append(number)
+            if on_evaluate:
+                on_evaluate(gh.heads, number)
+            return {"pr": number, "head": gh.heads.get(number, self.OLD),
+                    "state": "success", "description": f"counted #{number}"}
+
+        original = check_review_passes.evaluate
+        check_review_passes.evaluate = fake_evaluate
+        try:
+            return check_review_passes.count_on_commit(gh, "o/r", kw.get("pr"), kw.get("head_sha")), evaluated
+        finally:
+            check_review_passes.evaluate = original
+
+    def test_single_pr_posts_its_own_result(self) -> None:
+        result, _ = self.run_count({1: self.OLD}, pr=1)
+        self.assertEqual((result["state"], result["head"]), ("success", self.OLD))
+
+    def test_shared_head_fails_closed(self) -> None:
+        result, _ = self.run_count({1: self.OLD, 2: self.OLD}, pr=1)
+        self.assertEqual(result["state"], "failure")
+        self.assertIn("#1, #2", result["description"])
+
+    def test_head_sha_recount_never_follows_a_pr_to_its_new_head(self) -> None:
+        # #1 and #2 are left on OLD; #1 pushes NEW while it is being counted.
+        def move(heads, number):
+            if number == 1:
+                heads[1] = self.NEW
+        result, evaluated = self.run_count({1: self.OLD, 2: self.OLD}, move, head_sha=self.OLD)
+        self.assertEqual(evaluated, [1, 2])
+        self.assertEqual((result["pr"], result["head"], result["state"]), (2, self.OLD, "success"))
+
+    def test_closed_during_count_switches_to_the_pr_still_on_the_commit(self) -> None:
+        def close(heads, number):
+            if number == 1:
+                del heads[1]
+        result, evaluated = self.run_count({1: self.OLD, 2: self.OLD}, close, head_sha=self.OLD)
+        self.assertEqual(evaluated, [1, 2])
+        self.assertEqual((result["pr"], result["head"]), (2, self.OLD))
+
+    def test_nothing_posted_when_no_open_pr_is_left(self) -> None:
+        def close(heads, number):
+            heads.clear()
+        result, _ = self.run_count({1: self.OLD}, close, head_sha=self.OLD)
+        self.assertIsNone(result)
+        result, _ = self.run_count({}, head_sha=self.OLD)
+        self.assertIsNone(result)
 
 
 if __name__ == "__main__":
