@@ -143,3 +143,22 @@ mkdir control
     fi
   done
 )
+
+# Reuse the checked guard modules in this fresh build directory.
+cp "$src/intent/"*.lean .
+check_intent() {
+  local module=$1 allowed=$2 name
+  shift 2
+  lean -DwarningAsError=true -o "$module.olean" "$module.lean" | tee "$module.log"
+  for name in "$@"; do
+    grep -Fx "'$name' depends on axioms: $allowed" "$module.log"
+  done
+  leanexport "$module" -- "$@" > "$module.ndjson"
+  leanchecker --from-export "$module.ndjson"
+  con-ron --verified --jobs=2 "$module.ndjson"
+}
+standard='[propext, Classical.choice, Quot.sound]'
+check_intent Intent "$standard" Aegis.Intent.match_iff Aegis.Intent.substitution \
+  Aegis.Intent.provenance Aegis.Intent.partial_info Aegis.Intent.intent_required
+check_intent Bridge "$standard" Aegis.Intent.bridge Aegis.Intent.separation Aegis.Intent.no_change
+check_intent Cases '[propext]' Aegis.Intent.controls
