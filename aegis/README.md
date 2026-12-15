@@ -10,6 +10,18 @@ Consider a payment of 30,000 satoshis with a 1,000 satoshi fee. The owner has se
 
 > **Research only.** This folder defines an experiment with synthetic data. No Aegis software, custody service, hardware support or checked proof ships here. PQR is pre-launch. No coin exists yet. Aegis requires no new asset, account, hosted service, protocol change or Testnet dependency.
 
+## 2027 target
+
+A successor should be able to replace the wallet, agent and provider, determine how much of a Bitcoin reserve remains protected even when some old orders are missing, independently replay a proof about the decision program and demonstrate recovery on a private chain. Where the evidence cannot support a bound, the reader must explain why.
+
+| Review document | Decision |
+| --- | --- |
+| [Threat model](threat-model.md) | Can we bound possible loss without knowing every outstanding order? |
+| [Verification plan](verification.md) | Which properties can a second team check against the exact executable? |
+| [Implementation plan](implementation-plan.md) | Can a successor reproduce the decision and recover after 180 simulated days offline? |
+
+The v0.1 reader below is the first experiment. The broader demonstration has separate acceptance criteria. A ceiling on possible loss never substitutes for an unknown exact debit.
+
 ## Product boundary
 
 | Capability | User question | Decision in this draft |
