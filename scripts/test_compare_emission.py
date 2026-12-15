@@ -90,8 +90,10 @@ class EmissionTests(unittest.TestCase):
         # and at seeded u64 heights, with C and K fixed here, not taken from the module.
         cap, k = 2_100_000_000_000_000, 2_629_800
         rng = random.Random(142)
+        # C*K mod (h+K) == 1 at 94,333,737,591,958,793, so any offset d >= 1 changes
+        # the floor there (found in the Codex review of #193).
         heights = [*range(m.YEAR + 1), *(rng.randrange(2**64) for _ in range(20_000)),
-                   2**64 - 1]
+                   94_333_737_591_958_793, 2**64 - 1]
         for h in heights:
             q = m.frontier(h)
             self.assertLessEqual(q * (h + k), cap * h, h)
