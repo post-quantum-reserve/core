@@ -21,15 +21,26 @@ instance : MonadEnv EnvM where
   getEnv := get
   modifyEnv := modify
 
-/-- Names listed on `#print axioms <name>` lines of `AxiomCheck.lean`. -/
-def listedTheorems (text : String) : List Name :=
-  (text.splitOn "\n").filterMap fun line =>
-    match ((line.replace "\r" "").splitOn " ").filter (· ≠ "") with
-    | ["#print", "axioms", n] => some n.toName
-    | _ => none
+/-- Names listed on `#print axioms <name>` lines of `AxiomCheck.lean`. The file is
+not elaborated, so parse it strictly: after dropping `--` comments and normalizing
+tabs, every non-blank line must be `import <module>` or `#print axioms <name>`. -/
+def listedTheorems (text : String) : Except String (List Name) := do
+  let mut names := []
+  for raw in text.splitOn "\n" do
+    let line := ((raw.replace "\r" "").replace "\t" " ").splitOn "--" |>.headD ""
+    match (line.splitOn " ").filter (· ≠ "") with
+    | [] => pure ()
+    | ["import", _] => pure ()
+    | ["#print", "axioms", n] => names := names ++ [n.toName]
+    | _ => throw s!"unexpected line in AxiomCheck.lean: {raw}"
+  return names
 
 def main : IO UInt32 := do
-  let targets := listedTheorems (← IO.FS.readFile "AxiomCheck.lean")
+  let parsed := listedTheorems (← IO.FS.readFile "AxiomCheck.lean")
+  if let .error e := parsed then
+    IO.eprintln e
+    return 1
+  let targets := parsed.toOption.getD []
   if targets.isEmpty then
     IO.eprintln "No `#print axioms` targets found in AxiomCheck.lean."
     return 1
@@ -37,7 +48,15 @@ def main : IO UInt32 := do
   let env ← importModules #[{ module := `MonetaryInvariants }] {} 0
   let mut failed := false
   for n in targets do
-    if !env.contains n then
+    -- Require a kernel-checked theorem: `thmInfo` is safe, Prop-typed and
+    -- non-recursive. A `def` or an `unsafe` declaration can have no axioms.
+    match env.find? n with
+    | some (.thmInfo _) => pure ()
+    | some _ =>
+      IO.eprintln s!"{n}: not a theorem"
+      failed := true
+      continue
+    | none =>
       IO.eprintln s!"{n}: not found in the `MonetaryInvariants` environment"
       failed := true
       continue
