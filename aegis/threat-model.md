@@ -51,6 +51,13 @@ If the reserve boundary holds through every allowed transition, the coalition ca
 
 The ceiling is a separate report field. It must never upgrade a v0.1 UNKNOWN to MATCH. A later policy could explicitly ask only for a reserve guarantee. Such a policy needs its own version and independent review.
 
+### Reserve recovery pair
+
+Anchor the 940,000 reserve at height 100,000. Its recovery delay of 12,960 blocks allows inclusion from 112,960. At the outage endpoint (tip 125,920) the delay has elapsed. Evaluate all paths over the whole horizon, including those still immature at handover.
+
+- **Isolated** requires independently observed owner-only control of both normal and cold recovery keys, separate from both agents and the vanished provider, with no outstanding reserve authorization available to their coalition. Maturity alone leaves the conditional 60,000 ceiling intact.
+- **Unresolved** keeps the same scripts and timing but withholds evidence of exclusive recovery-key control. Report UNKNOWN for isolation over the horizon even before maturity. Withheld operating orders keep the exact debit unknown in both runs.
+
 ## Changes that invalidate a result
 
 | Event | Required response |

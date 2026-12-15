@@ -43,7 +43,7 @@ The coordinator can supply a misleading summary, omit history or present an old 
 | Owner instruction | Policy revision, network, exact recipient script and amount, expected change script, maximum fee, budget, reserve floor, permitted funding and recovery conditions. Obtain separately from the proposal. |
 | Proposal | Original bytes of one unsigned partially signed Bitcoin transaction (PSBT). Retain the exact bytes reviewed. |
 | Funding snapshot | Regtest block hash and height, unspent outpoints, values, scripts and confirmation heights. Reconcile against a separately validated local chain snapshot for the Bitcoin trial. |
-| Authority inventory | Prior and current orders, their input sets, debits including fees, parties, relevant time horizon, and evidence that the inventory covers all routes in scope. |
+| Authority inventory | Prior and current orders, original PSBT bytes and per-order instructions, verified prevouts, independent change and control evidence, anchored settlement history, parties, relevant time horizon, and evidence that the inventory covers all routes in scope. |
 | Recovery record | Approved wallet descriptors or equivalent public script information, derivation positions, path conditions, and which parties are assumed available. |
 
 For the paper trial, a fixed scenario supplies these facts. The trial operator stipulates completeness only for the named finite model. A wallet export, a signature on that export, or an empty on-chain history alone cannot establish that no off-chain orders exist. With no independent basis for completeness, report **UNKNOWN** for combined exposure. Never infer zero from an empty list.
@@ -69,29 +69,40 @@ Require exactly these PSBT fields in their respective maps, once each. Names omi
 | Input | `PREVIOUS_TXID`, `OUTPUT_INDEX`, `SEQUENCE`, `WITNESS_UTXO`, `WITNESS_SCRIPT`, `SIGHASH_TYPE` |
 | Each output | `AMOUNT`, `SCRIPT` |
 
+Require minimal CompactSize encodings for key types, lengths (including nested script lengths) and counts. Nonminimal framing is **REJECT**. Read `PREVIOUS_TXID` in wire order, reversing displayed RPC hex once when importing it. Fixture writers must explicitly serialize even zero `FALLBACK_LOCKTIME`, zero `TX_MODIFIABLE` and final `SEQUENCE`. Omission of a default puts the proposal outside this profile (**UNKNOWN** absent another violation). Never rewrite submitted bytes.
+
+Missing independent prevout evidence leaves the affected check **UNKNOWN**. With the outpoint established, **REJECT** a contradictory `WITNESS_UTXO` amount or scriptPubKey, or a `WITNESS_SCRIPT` whose `0x0020 || SHA256(WITNESS_SCRIPT)` differs from the verified P2WSH scriptPubKey.
+
 Before generating fixtures, freeze the witness script and independent expected bytes in the trial manifest. A valid Bitcoin proposal outside this profile receives **UNKNOWN** unless a definite policy violation can still be established. Support for Taproot, MuSig2, other networks and real signing devices remains open. The choice of P2WSH gives the trial one script to compare. It carries no post-quantum guarantee.
 
 ## Decision rules
 
 ### 1. Check the proposed payment
 
-Compute the fee as the verified input amount less all output amounts. The candidate debit equals the external payment plus the fee. Only independently matched change can be counted as retained. If the change condition differs from the instruction, report the difference even when the amount is correct.
+Compute the fee as the verified input amount less all output amounts. For the candidate and every prior order, debit equals verified input value minus independently matched owner-only change. This counts fees and every other output once. An off-policy script or known former-agent control earns no change credit. Missing evidence for claimed owner-only control leaves the exact debit unknown. Reconstruct prior orders from their original bytes against their own instructions and funding records. A supplied debit alone is insufficient. If the change condition differs from the instruction, report the difference even when the amount is correct.
 
 ### 2. Bound what can leave
 
-Use at most 16 distinct orders including the proposal, all drawing directly from the same snapshot. Each order consumes a nonempty set of known outpoints once. In this model any subset with pairwise disjoint inputs can settle in any order. The empty subset is allowed. Exclude unsupported dependencies from the model by returning **UNKNOWN** for the bound.
+Reconcile unique orders against validated history at the snapshot anchor for the entire policy period, including across operator changes. Count each confirmed transaction once, even if several records refer to it.
 
-For each feasible subset, sum external payments and fees once per order. Require a unique identifier per order and discard only byte-identical copies of that order. Conflicting records for one identifier make the bound unknown. Compute the largest total for each of three scenarios.
+- **Settled** orders match a confirmed transaction. Reconstruct their debit from historical evidence and add it to `paid`.
+- **Invalidated** orders conflict with a different confirmed spend. They contribute zero pending debit. Account separately for the winning spend.
+- **Live** orders draw entirely from verified unspent snapshot outputs. Only these enter the search with the fresh candidate.
+- **Unresolved** history, missing inputs without proven disposition or unconfirmed dependencies leave the affected totals **UNKNOWN**. Absence from a UTXO export proves no settlement.
+
+Use at most 16 distinct live orders including the proposal, all drawing directly from the same snapshot. Each order consumes a nonempty set of known outpoints once. In this model any subset with pairwise disjoint inputs can settle in any order. The empty subset is allowed. Exclude unsupported dependencies from the model by returning **UNKNOWN** for the bound.
+
+For each feasible subset, sum the debits once per order. Require a unique identifier per order and discard only byte-identical copies of that order. Conflicting records for one identifier make the bound unknown. Compute the largest total for each of three scenarios.
 
 | Scenario | Orders included in the search | What the result means |
 | --- | --- | --- |
-| Before | Existing orders only | Exposure already outstanding |
-| If authorized | Existing orders plus the candidate, which may never settle | Maximum joint debit the decision would permit |
-| If confirmed | Require the candidate in the subset | Subtract the candidate debit from this maximum to obtain further possible debit |
+| Before | Existing orders only | Paid plus maximum outstanding debit |
+| If authorized | Existing orders plus the candidate, which may never settle | Paid plus maximum joint pending debit |
+| If confirmed | Require the candidate in the subset | Subtract paid and candidate debit from this conditional total to obtain further possible debit |
 
-Report a maximizing subset for each result. Compare **if authorized** with the budget. Subtract that same maximum from the starting balance to obtain the minimum retained in the model. Compare it with the reserve floor. Also check any separately protected outpoints for unauthorized use. A retained balance alone cannot establish who controls it or whether obligations are funded.
+Add `paid` to each subset maximum and report a maximizing subset. Compare **if authorized** with the full period budget. Flag an existing breach separately from any increase over **before**. Subtract only the maximum pending debit (including the candidate as an option) from the current snapshot balance to obtain the minimum retained in the model. Compare it with the reserve floor. Also check any separately protected outpoints for unauthorized use. A retained balance alone cannot establish who controls it or whether obligations are funded.
 
-Here the budget covers outstanding orders over one fixed scenario. There is no daily reset. Read-only evaluations reserve nothing and cannot be composed as independent approvals. Reconcile concurrent proposals together or return **UNKNOWN**.
+The budget covers settled and outstanding orders over one fixed scenario. There is no daily reset. Read-only evaluations reserve nothing and cannot be composed as independent approvals. Reconcile concurrent proposals together or return **UNKNOWN**.
 
 ### 3. Check who can spend and when
 
@@ -113,13 +124,13 @@ A definite violation takes precedence over missing evidence. Preserve all unreso
 
 Show the decision, scope and reason first. Then show the payment, fee, change, three exposure results, minimum retained, recovery paths, assumptions and missing facts. Mark amounts that depend on hypothetical confirmation. Keep the arithmetic visible. An omitted result must have a reason.
 
-Bind the report to the exact proposal bytes, reconstructed transaction, expected signing digest, network, block anchor, policy revision and content, inventory, recovery record, profile and reader build. For the trial, retain the input files and a manifest of their lengths and SHA-256 hashes. A hash identifies bytes. It supplies no independent evidence of origin or freshness. Invalidate the report whenever a bound input or reference tip changes. Recheck the exact proposal and evidence at the point of any later human decision. This leaves verification of a later signed transaction outside the trial.
+Bind the report to the exact proposal bytes, reconstructed transaction, expected signing digest, network, block anchor, policy revision and content, inventory, recovery record, profile and reader build. For the trial, retain the input files and a manifest of their lengths and SHA-256 hashes. A hash identifies bytes. It supplies no independent evidence of origin or freshness. Invalidate the report immediately on signing, release or any authority change, even at an unchanged tip, and whenever a bound input or reference tip changes. Recheck the exact proposal and evidence at the point of any later human decision. This leaves verification of a later signed transaction outside the trial.
 
 The replacement reader receives the minimum public records needed for its role through a private offline handover. It must recompute from the original inputs without the Aegis application, an account, an AI model or the first report. Keep public keys, descriptors, balances and transaction histories private even when no secret keys are present. Publish synthetic cases only. Start with ordinary wallet exports and plain instructions. Propose a new format only if the trial identifies a specific missing fact.
 
 ## Verification plan
 
-The first target covers the finite model. For every in-profile input on which the accounting function returns MATCH, every feasible subset drawn from the union of old orders and the candidate has total debit within the budget and preserves the reserve floor. This includes subsets that omit the candidate. The [trial](trial.md) includes both a reachable match and a case an implementation must distinguish.
+The first target covers the finite model. For every in-profile input on which the accounting function returns MATCH, every feasible subset drawn from the union of live orders and the candidate avoids every protected outpoint, has debit plus settled spending within the budget and preserves the reserve floor from the current balance. This includes subsets that omit the candidate. The [trial](trial.md) includes both a reachable match and a case an implementation must distinguish.
 
 1. Freeze the reference definitions, assumptions, test cases and expected outcomes with human reviewers. Define feasibility independently of the implementation's search algorithm. Require a concrete maximizing subset and a separate upper-bound argument.
 2. Prove the finite accounting result in Lean 4. Separately check that the parser and report refer to the same transaction, policy and evidence. A theorem about decoded amounts leaves that boundary open.
