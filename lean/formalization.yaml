@@ -36,14 +36,17 @@ packages:
     locked_spec_files:
       - lean/monetary-invariants/MonetaryInvariants/MonetarySpec.lean
       - lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean
+      - lean/monetary-invariants/MonetaryInvariants/JointSpendSpec.lean
       - lean/monetary-invariants/MonetaryInvariants/MerkleSpec.lean
     editable_proof_files:
       - lean/monetary-invariants/MonetaryInvariants/MonetaryProofs.lean
       - lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
+      - lean/monetary-invariants/MonetaryInvariants/JointSpendProofs.lean
       - lean/monetary-invariants/MonetaryInvariants/MerkleProofs.lean
     scopes:
       abstract_transition: "Assumes valid transitions or spend batches over Nat. No node enforcement claim."
       legacy_halving: "210000-block halvings, 50 PQR at height zero. Testnet v0 requires zero at genesis."
+      joint_spending: "Off-chain research only. Exact maximum debit for supplied fixed offers and spent IDs. No proof of authority, record completeness, wallet behavior or Rust equivalence."
       abstract_merkle: "Binding assumes an injective compression function. Samples use testMixHash and do not establish Rust domain-separated leaf, node or padding behavior."
     theorems:
       - id: conservation_of_value
@@ -88,6 +91,38 @@ packages:
         statement_def: MonetaryInvariants.CumulativeBlockSupplyLeCapStmt
         scope: legacy_halving
         vector_samples: [emission_vectors]
+        status: verified
+      - id: joint_maximum_exact
+        symbol: JointSpend.maximum_exact
+        statement_def: JointSpend.MaximumStmt
+        scope: joint_spending
+        vector_samples: []
+        status: verified
+      - id: joint_budget_iff
+        symbol: JointSpend.budget_iff
+        statement_def: JointSpend.BudgetStmt
+        scope: joint_spending
+        vector_samples: []
+        status: verified
+      - id: joint_retained_floor
+        symbol: JointSpend.retained_floor
+        statement_def: JointSpend.RetainedStmt
+        scope: joint_spending
+        vector_samples: []
+        status: verified
+      - id: joint_handover_cases
+        symbol: JointSpend.handover_cases
+        source: lean/monetary-invariants/MonetaryInvariants/JointSpendProofs.lean
+        spec_locked: false
+        scope: joint_spending
+        vector_samples: []
+        status: verified
+      - id: joint_overlapping_inputs
+        symbol: JointSpend.overlapping_inputs
+        source: lean/monetary-invariants/MonetaryInvariants/JointSpendProofs.lean
+        spec_locked: false
+        scope: joint_spending
+        vector_samples: []
         status: verified
       - id: merkle_completeness
         symbol: MonetaryInvariants.merkle_completeness
