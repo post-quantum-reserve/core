@@ -162,3 +162,32 @@ check_intent Intent "$standard" Aegis.Intent.match_iff Aegis.Intent.substitution
   Aegis.Intent.provenance Aegis.Intent.partial_info Aegis.Intent.intent_required
 check_intent Bridge "$standard" Aegis.Intent.bridge Aegis.Intent.separation Aegis.Intent.no_change
 check_intent Cases '[propext]' Aegis.Intent.controls
+
+cp "$src/wire/"*.lean .
+check_wire() {
+  local module=$1 name allowed spec
+  local -a names=()
+  shift
+  lean -DwarningAsError=true -o "$module.olean" "$module.lean" | tee "$module.log"
+  for spec in "$@"; do
+    name="Aegis.Wire.${spec#*:}"
+    names+=("$name")
+    case ${spec%%:*} in
+      std) allowed="depends on axioms: $standard" ;;
+      quot) allowed='depends on axioms: [propext, Quot.sound]' ;;
+      prop) allowed='depends on axioms: [propext]' ;;
+      none) allowed='does not depend on any axioms' ;;
+      *) return 1 ;;
+    esac
+    grep -Fx "'$name' $allowed" "$module.log"
+  done
+  leanexport "$module" -- "${names[@]}" > "$module.ndjson"
+  leanchecker --from-export "$module.ndjson"
+  con-ron --verified --jobs=2 "$module.ndjson"
+}
+check_wire Wire quot:exact_bytes quot:canonical quot:layout std:no_suffix std:no_truncation \
+  quot:positions std:second_positions quot:script_bytes
+check_wire Receipt quot:report_iff std:match_bytes quot:reject_script
+check_wire Handoff std:plan_iff std:binding std:verified_change std:recipient_answer
+check_wire Vectors prop:Vectors.examples prop:Vectors.gaps none:Vectors.malformed
+check_wire Agreement std:agreement
