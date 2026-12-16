@@ -31,7 +31,12 @@ LESSON = re.compile(r"^\W*Lesson:\s*(.+)$", re.I)
 # that ends the clause counts, so ": fixed-length check" or "Security: Resolved
 # symlink escapes" stay findings.
 RESOLVED = re.compile(r"(?:—|--|:)\s*\**\s*(?:mostly\s+)?(?:resolved|fixed)\**"
-                      r"(?=\s*(?:$|[.;,)]|\s(?:in|by|at|on|via)\b))", re.I)
+                      r"(?=\s*(?:$|[.;,)]|\s(?:in|by|at|on|via)\s+(?:`|#\d|[0-9a-f]{7,40}\b|(?:PR|commit)\b)))",
+                      re.I)
+# A table row that reports a status restates a finding; other rows may be findings.
+STATUS_ROW = re.compile(r"\|\s*[*`]*\s*(?:mostly\s+)?(?:resolved|fixed|addressed|intentionally\s+retained)\b", re.I)
+# ANSI escape sequences first, then any remaining C0/C1 control character.
+CONTROL = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 # Markdown structure before the text: blockquote, list marker or heading.
 PREFIX = re.compile(r"^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?")
 # Only real HTML tags; generics like Vec<u8> and comparisons like c < i survive.
@@ -44,14 +49,15 @@ FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
 
 def _clean(text: str) -> str:
-    text = HTML.sub("", re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text))
+    text = HTML.sub("", re.sub(r"!\[[^\]]*\]\([^)]*\)", "", CONTROL.sub("", text)))
     text = PREFIX.sub("", text).replace("**", "")
     return " ".join(text.split())[:240]
 
 
 def _lines(body: str):
     """Yield (line, next nonblank line) outside CommonMark fenced code blocks."""
-    lines = (body or "").splitlines()
+    # Review text is untrusted: drop terminal control sequences before anything else.
+    lines = CONTROL.sub("", body or "").splitlines()
     fence = ""
     for i, line in enumerate(lines):
         if fence:
@@ -71,7 +77,7 @@ def findings(body: str):
     """Yield (severity, finding text) for each tagged finding in one comment."""
     for line, following in _lines(body):
         # Resolution tables and "X: Resolved." lines restate a finding; keep the original.
-        if line.lstrip().startswith("|") or RESOLVED.search(line):
+        if (line.lstrip().startswith("|") and STATUS_ROW.search(line)) or RESOLVED.search(line):
             continue
         badge = BADGE.search(line)
         if badge:
@@ -79,7 +85,7 @@ def findings(body: str):
             continue
         tag = TAG.search(line)
         if tag:
-            before = PREFIX.sub("", line[:tag.start()]).replace("*", "").replace("`", "")
+            before = PREFIX.sub("", line[:tag.start()].lstrip().lstrip("|")).replace("*", "").replace("`", "")
             # A tag in prose ("No [BLOCKING] findings", "0 [MAJOR]") is not a finding.
             if LABEL.match(before) and not NEGATED.search(before):
                 text = _clean(line[tag.start():])

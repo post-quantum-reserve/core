@@ -64,6 +64,19 @@ class FindingTests(unittest.TestCase):
         self.assertEqual(f("**[MAJOR]**\n\nWindow excludes the empty chain."),
                          [("MAJOR", "[MAJOR] Window excludes the empty chain.")])
 
+    def test_deepseek_reproducers(self):
+        f = lambda body: list(harvest.findings(body))  # noqa: E731
+        # "fixed in" starts a finding unless a commit, PR or issue reference follows.
+        self.assertEqual(f("- **[BLOCKING] `x.rs:1` — fixed in release builds only**")[0][0], "BLOCKING")
+        self.assertEqual(f("Lesson: #149 — fixed in release builds"), [("LESSON", "#149 — fixed in release builds")])
+        self.assertEqual(f("- [MAJOR] FAQ proof claim: fixed in `e8fe858`."), [])
+        self.assertEqual(f("- [MAJOR] Drift: fixed in 1a2b3c4d."), [])
+        # Terminal control sequences from review text never reach the output.
+        self.assertEqual(f("- \x1b[2J[BLOCKING] x"), [("BLOCKING", "[BLOCKING] x")])
+        # Findings reported in a table count; status rows of a resolution table do not.
+        self.assertEqual(f("| [BLOCKING] | `x.rs:1` | bug |")[0][0], "BLOCKING")
+        self.assertEqual(f("| `[MAJOR]` drift | Resolved | abc |"), [])
+
     def test_merged_since_dates(self):
         self.assertEqual(harvest.utc("2026-12-09"), "2026-12-09T00:00:00Z")
         self.assertEqual(harvest.utc("2026-12-16T08:00:00+08:00"), "2026-12-16T00:00:00Z")
