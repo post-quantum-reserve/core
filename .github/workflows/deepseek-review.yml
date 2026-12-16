@@ -1,0 +1,153 @@
+name: "DeepSeek review (OpenRouter)"
+run-name: "DeepSeek review of PR #${{ inputs.pr || github.event.issue.number }}"
+
+# One DeepSeek-family AI pass (AGENTS.md §1.7) on a PR's current head, posted as a
+# PR review by github-actions[bot]. Trigger it either way:
+#   - Actions → "DeepSeek review (OpenRouter)" → Run workflow, with the PR number;
+#   - a PR comment starting with /deepseek-review (optionally followed by an
+#     OpenRouter DeepSeek model id) from an owner, org member or collaborator.
+# Defaults: deepseek/deepseek-v4.1-flash-1214 at reasoning effort high.
+# Needs the repository secret OPENROUTER_API_KEY.
+#
+# The PR's code is never checked out into the working tree or run: the scripts
+# come from main, and the PR is read as Git objects. The model step gets only the
+# OpenRouter key, never a GitHub token.
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Open PR number targeting main
+        required: true
+        type: string
+      model:
+        description: OpenRouter model id (deepseek/...), or auto for the newest DeepSeek model
+        required: false
+        default: deepseek/deepseek-v4.1-flash-1214
+        type: string
+      effort:
+        description: Reasoning effort sent to OpenRouter
+        required: false
+        default: high
+        type: choice
+        options: [high, xhigh, "off"]
+      post:
+        description: Post the review on the PR (off = job summary only)
+        required: false
+        default: true
+        type: boolean
+  issue_comment:
+    types: [created]
+
+permissions: {}
+
+concurrency:
+  group: deepseek-review-${{ inputs.pr || github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  review:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.issue.pull_request &&
+       startsWith(github.event.comment.body, '/deepseek-review') &&
+       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: write
+    steps:
+      - name: Resolve PR and model
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_INPUT: ${{ inputs.pr || github.event.issue.number }}
+          MODEL_INPUT: ${{ inputs.model }}
+          EFFORT_INPUT: ${{ inputs.effort }}
+          COMMENT: ${{ github.event.comment.body }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$PR_INPUT" =~ ^[1-9][0-9]*$ ]] || { echo "::error::PR must be a number"; exit 1; }
+          model="${MODEL_INPUT:-deepseek/deepseek-v4.1-flash-1214}"
+          effort="${EFFORT_INPUT:-high}"
+          [[ "$effort" =~ ^(xhigh|high|off)$ ]] || { echo "::error::Effort must be xhigh, high or off"; exit 1; }
+          if [[ "$GITHUB_EVENT_NAME" == issue_comment ]]; then
+            first=$(head -n1 <<< "$COMMENT" | tr -d '\r')
+            [[ "$first" =~ ^/deepseek-review([[:space:]]+([^[:space:]]+))?[[:space:]]*$ ]] ||
+              { echo "::error::Use '/deepseek-review' or '/deepseek-review <model>'"; exit 1; }
+            model="${BASH_REMATCH[2]:-deepseek/deepseek-v4.1-flash-1214}"
+          fi
+          [[ "$model" == auto || "$model" =~ ^deepseek/[a-z0-9][a-z0-9._-]*$ ]] ||
+            { echo "::error::Model must be auto or deepseek/<name>"; exit 1; }
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_INPUT")
+          [[ "$(jq -r .state <<< "$pr")" == open && "$(jq -r .base.ref <<< "$pr")" == main ]] ||
+            { echo "::error::PR #$PR_INPUT is not an open PR targeting main"; exit 1; }
+          sha=$(jq -r .head.sha <<< "$pr")
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          jq -r '.body // ""' <<< "$pr" > "$RUNNER_TEMP/pr-body.txt"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_INPUT/commits?per_page=100" \
+            --jq '.[].commit.message' > "$RUNNER_TEMP/pr-commits.txt"
+          echo "pr=$PR_INPUT" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "model=$model" >> "$GITHUB_OUTPUT"
+          echo "effort=$effort" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout main (never the PR head)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the PR's AI disclosures
+        run: python3 -I scripts/deepseek_review.py disclosures "$RUNNER_TEMP/pr-body.txt" "$RUNNER_TEMP/pr-commits.txt"
+
+      - name: Build the review input from pinned Git objects
+        env:
+          PR: ${{ steps.resolve.outputs.pr }}
+          SHA: ${{ steps.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --no-recurse-submodules origin "refs/pull/$PR/head"
+          test "$(git rev-parse FETCH_HEAD)" = "$SHA"
+          python3 -I scripts/deepseek_review.py prepare "$PR" "$(git rev-parse HEAD)" "$SHA" "$RUNNER_TEMP/deepseek"
+
+      - name: Ask DeepSeek through OpenRouter
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          MODEL: ${{ steps.resolve.outputs.model }}
+          EFFORT: ${{ steps.resolve.outputs.effort }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 -I scripts/deepseek_review.py review "$RUNNER_TEMP/deepseek" "$MODEL" "$EFFORT" "github-actions[bot]" "$RUN_URL"
+
+      - name: Show the review in the job summary
+        if: always()
+        run: |
+          for f in review.md raw.md; do
+            if [[ -f "$RUNNER_TEMP/deepseek/$f" ]]; then
+              { echo "## $f"; echo; cat "$RUNNER_TEMP/deepseek/$f"; echo; } >> "$GITHUB_STEP_SUMMARY"
+              break
+            fi
+          done
+
+      - name: Post the review on the PR head it covers
+        if: github.event_name == 'issue_comment' || inputs.post
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ steps.resolve.outputs.pr }}
+          SHA: ${{ steps.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          live=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)
+          if [[ "$live" != "$SHA" ]]; then
+            echo "::error::PR head moved from $SHA to $live during the review. Not posting; the review is in the job summary. Run again for the new head."
+            exit 1
+          fi
+          jq -n --rawfile body "$RUNNER_TEMP/deepseek/review.md" --arg sha "$SHA" \
+            '{body: $body, commit_id: $sha, event: "COMMENT"}' |
+            gh api --method POST "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --input - --jq .html_url
+          # Reviews posted with GITHUB_TOKEN start no workflows, so ask for a recount.
+          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/review-passes.yml/dispatches" \
+            -f ref=main -f "inputs[pr]=$PR" --silent || echo "::warning::Recount not started; the scheduled recount will pick it up."
