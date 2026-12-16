@@ -3,6 +3,8 @@
 namespace Aegis.Payment
 
 abbrev Bytes := List UInt8
+-- The 32-byte previous txid in wire (internal) byte order, as serialized in an
+-- outpoint: the reverse of RPC display hex. Facts, Instruction and Evidence share it.
 abbrev Point := Bytes × Nat
 
 structure Output where
@@ -98,7 +100,11 @@ def Authority (i : Instruction) (e : Evidence) (t : Facts) (r : Report) : Prop :
 
 -- P4. Independent reading of the emitted summary must recover every displayed
 -- fact, including ordered outpoints and outputs and the distinction between
--- absent and zero. No approval bytes shown.
+-- absent and zero. `View` has no approval field. On a match the approved bytes
+-- are determined by `refs` and `outputs` under the P3 profile, so P4 does not
+-- hide them; it rules out a separate approval token. The reference `readView`
+-- must be canonical: it accepts only the exact encoding of one View and rejects
+-- extra fields and trailing bytes.
 structure View where
   network : Option Bytes
   status : Status
@@ -117,7 +123,9 @@ def Presentation (network : Option Bytes) (refs : List Point) (outputs : List Ou
 
 -- P5. Events refer to one attempt. Check the exact signed bytes that would
 -- be submitted. The Bitcoin oracle checks every witness against the bound coin
--- (both funding script and amount).
+-- (both funding script and amount). The last two clauses require progress, so a
+-- host that never requests signing on a match, or drops a valid signed return,
+-- does not satisfy P5. An attempt the holder cancels is outside this contract.
 structure Execution where
   requested : Option Bytes
   returned : Option Bytes
@@ -128,18 +136,47 @@ def ExecutionIntegrity (t : Facts) (e : Evidence) (r : Report) (x : Execution)
   (∀ u, x.requested = some u → r.status = .matched ∧ r.approved = some u ∧ u = t.raw) ∧
   (∀ s, x.returned = some s → x.requested = some t.raw) ∧
   (∀ s, x.submitted = some s → x.requested = some t.raw ∧ x.returned = some s ∧
-    strip s = some t.raw ∧ allSignatures e s)
+    strip s = some t.raw ∧ allSignatures e s) ∧
+  (r.status = .matched → x.requested = some t.raw) ∧
+  (∀ s, x.returned = some s → strip s = some t.raw → allSignatures e s →
+    x.submitted = some s)
 
 -- A candidate that always refuses cannot implement this specification.
 def Valid (i : Instruction) (e : Evidence) (t : Facts) (r : Report) : Prop :=
   PaymentIntegrity i e t r ∧ Conservation t e r ∧ Authority i e t r
 
+-- Value paid to script `s`, summed over every output that pays it.
+def keptBy (s : Bytes) (t : Facts) : Nat :=
+  ((t.outputs.filter (fun o => decide (o.script = s))).map Output.sats).sum
+
+-- Authenticated, fresh evidence on the instruction's network that verifies
+-- every distinct funding coin. `total` is then fixed by the evidence.
+def VerifiedFunding (i : Instruction) (e : Evidence) (t : Facts) (total : Nat) : Prop :=
+  e.authenticated = true ∧ e.fresh = true ∧ e.network = some i.network ∧
+  1 ≤ t.refs.length ∧ t.refs.Nodup ∧
+  ∃ coins : List Output, coins.length = t.refs.length ∧
+    (∀ pair ∈ t.refs.zip coins,
+      e.coin pair.1 = some pair.2 ∧ isP2wpkh pair.2.script ∧
+        0 < pair.2.sats ∧ pair.2.sats ≤ Limit) ∧
+    (coins.map Output.sats).sum = total ∧ total ≤ Limit
+
 -- On refusal, no approval bytes may be emitted and missing evidence must never
--- be reported as zero or fabricated amounts.
+-- be reported as zero or fabricated amounts. Each reported amount is the unique
+-- value the transaction and authenticated evidence determine: a payee or change
+-- output is shown only when it is the sole output to its script, and debit
+-- subtracts everything paid to the established change script. When no output
+-- pays that script (for example a substituted change output), debit is the
+-- whole verified input total.
 def RefusalFieldsValid (i : Instruction) (e : Evidence) (t : Facts) (r : Report) : Prop :=
   r.approved = none ∧
-  (∀ pay, r.payment = some pay → pay = i.recipient ∧ pay ∈ t.outputs) ∧
-  ((r.change.isSome ∨ r.fee.isSome ∨ r.debit.isSome) → Conservation t e r)
+  (∀ pay, r.payment = some pay → pay = i.recipient ∧
+    t.outputs.filter (fun o => decide (o.script = i.recipient.script)) = [pay]) ∧
+  (∀ c, r.change = some c → e.authenticated = true ∧ e.fresh = true ∧
+    ∃ s, e.changeScript = some s ∧ t.outputs.filter (fun o => decide (o.script = s)) = [c]) ∧
+  (∀ fee, r.fee = some fee → ∃ total, VerifiedFunding i e t total ∧
+    total = (t.outputs.map Output.sats).sum + fee) ∧
+  (∀ debit, r.debit = some debit → ∃ total s, VerifiedFunding i e t total ∧
+    e.changeScript = some s ∧ total = keptBy s t + debit)
 
 def DecisionContract (i : Instruction) (e : Evidence) (t : Facts) (r : Report) : Prop :=
   (r.status = .matched → Valid i e t r ∧ r.approved = some t.raw) ∧

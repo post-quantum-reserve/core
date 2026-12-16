@@ -4,7 +4,7 @@ from pathlib import Path
 from embit.hashes import double_sha256
 from embit.networks import NETWORKS
 from verify import BASE, NETWORK, parse, pre_sign, post_sign, require
-from wire import build_tx_table, decode, receive
+from wire import build_tx_table, decode, packets, receive
 
 
 def table(unsigned, funding, intent):
@@ -36,6 +36,7 @@ class Exchange:
         require(set(msg) == {1,2,3},'request fields')
         result = decode(msg[3])
         require(set(result) in ({3},{1,2,3}) and isinstance(result[3],bytes),'result fields')
+        require(1 not in result or isinstance(result[2],bytes),'result fields')
         self.chunks.extend(result[3])
         if 1 in result:
             i = result[1]
@@ -56,6 +57,9 @@ def sign(call, instruction, descriptor, previous, candidate):
     decision = pre_sign(instruction, descriptor, previous, candidate)
     approved = decision.before_sign(candidate)
     tx = parse(approved)
+    # The recorded profile covers one funding transaction. pre_sign accepts
+    # inputs from several parents, so refuse those before contacting the device.
+    require(len({v.txid for v in tx.vin}) == 1, 'one funding transaction')
     funding = previous[tx.vin[0].txid[::-1]]
     x = Exchange(approved,funding,instruction)
     recording = []
@@ -81,11 +85,18 @@ def check(record):
     chunks = iter(record['packets'])
 
     def read(sender):
+        raw = []
         def packet():
             pair = next(chunks,None)
             require(pair is not None and pair[0] == sender, 'truncated or reversed packet')
-            return bytes.fromhex(pair[1])
-        return receive(packet)
+            raw.append(bytes.fromhex(pair[1]))
+            return raw[-1]
+        message = receive(packet)
+        # receive() drops bytes after the declared size. Host packets must match
+        # the framing exactly, padding included. Device packets may carry stale
+        # bytes after the payload, so only their payload is compared.
+        require(sender != 'host' or raw == packets(*message), 'host packet bytes')
+        return message
 
     require(read('host') == (15,x.header),'header')
     while not x.done:

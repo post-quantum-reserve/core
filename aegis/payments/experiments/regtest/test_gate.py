@@ -206,6 +206,50 @@ class Gate(unittest.TestCase):
             with self.assertRaises(ValueError):
                 receive(lambda: raw)
 
+    def test_definite_violation_before_missing_evidence(self):
+        self.deny('account descriptor', descriptor=[])
+        self.deny('malformed transaction', instruction=None, unsigned=b'corrupt')
+        no_cap = {k: v for k, v in self.intent.items() if k != 'fee_cap'}
+        tx = self.mutable()
+        tx.vin[0].sequence = 0
+        self.deny('sequence', instruction=no_cap, unsigned=tx.serialize())
+        tx = self.mutable()
+        tx.vin[0].script_sig = Script(bytes([1]))
+        self.deny('scriptSig', instruction=None, unsigned=tx.serialize())
+        script = self.intent['recipient_script']
+        for text in (script.upper(), script[:4] + ' ' + script[4:]):
+            self.deny('recipient script', instruction={**self.intent, 'recipient_script': text})
+
+    def test_host_packets_must_match_framing(self):
+        for i, pair in enumerate(self.r['packets']):
+            if pair[0] == 'host':
+                pair[1] = flip(bytes.fromhex(pair[1]), -1).hex()
+                with self.assertRaisesRegex(ValueError, 'host packet bytes'):
+                    check(self.r)
+                return
+        self.fail('fixture has no host packet')
+
+    def test_sign_refuses_several_funding_transactions(self):
+        from adapter import sign
+        from verify import parse
+        tx = self.mutable()
+        other = parse(bytes.fromhex(load('one.json')['funding']))
+        tx.vin[1].txid = other.hash()[::-1]
+        tx.vin[1].vout = 0
+        raw = tx.serialize()
+
+        def forbidden_call(*_args):
+            raise AssertionError('device must not be contacted')
+
+        # pre_sign can match inputs from several parents; stand in for such a
+        # match so that only the adapter's own guard is exercised.
+        from unittest import mock
+        from policy import Decision
+        matched = Decision('match', 'stand-in', raw, 1000, 51000)
+        with mock.patch('adapter.pre_sign', return_value=matched), \
+                self.assertRaisesRegex(ValueError, 'one funding transaction'):
+            sign(forbidden_call, self.intent, self.desc, self.prev, raw)
+
     def test_incomplete(self):
         self.r['packets'].pop()
         with self.assertRaises(ValueError):
