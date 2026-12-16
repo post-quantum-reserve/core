@@ -1,0 +1,27 @@
+# Aegis Bitcoin payment experiments · candidate protocol 1
+
+16 December 2026 · #217 · ordinary Bitcoin payments with an existing Trezor. The decision is whether Aegis adds protection over both Trezor Suite and Sparrow when given equal information. Stop expanding the proof stack pending evidence. No production wallet, hardware access, real money, consensus work or new asset.
+
+This is an author preregistration. A separate evaluator must approve the specification and prepare a disjoint challenge before any held-out run. The first public trials can expose a failed assumption. They cannot establish a comparative advantage.
+
+## P0.1 · Paired payment decisions (#218)
+
+Compare Suite Web and Sparrow Desktop on the same Trezor model and firmware. Use ordinary practice, then each wallet with the same independently verified full recipient, exact satoshis, allowed outpoint, absolute fee cap and total debit cap, then Aegis with that record. Credit information and procedure separately. Record whether each workflow actually exposes enough information. A manual reader with complete evidence is an ideal control. It is not an observation of either wallet.
+
+For this trial the record is fixed before composition, applies to one payment, and comes from outside the composing host. Hold device confirmation and human attention budget constant. Model an honest device and either an honest composer or an erroneous proposal. Evaluate a compromised composer separately, requiring an independent observation path. No claim that a program on that host enforces anything against it.
+
+Start with the public 200000 input, 50000 recipient, 149000 return, fee cap 1000 and debit cap 51000. Include both output orders, a recipient mismatch, equality and one-satoshi changes, unknown ownership, contradictory facts, a nonzero previous index and missing provenance. Preserve order. A different payment script or amount, disallowed outpoint, invalid totals or exceeded cap requires rejection. A known violation overrides a gap. Without established evidence hold the payment. No change output means zero retention. A visibly present output with unknown ownership leaves debit unknown. Unsupported input must never authorize. Avoid counting blanket refusal as safety.
+
+An independent evaluator should randomize at least 24 matched unseen decision sets per operator across two operators, balance order and rotate equivalent variants to avoid recall. Record supported denominators, wrong approvals, unwarranted holds, omissions, time, interventions and disclosures by workflow. Never pool software outcomes with operator or device outcomes. Require zero Aegis false matches, correct decisions and known amounts, reachable valid payments and at least one repeatable advantage over each matched baseline with no new observed unsafe approval. Report time and privacy costs separately. A sample cannot prove universal superiority. If an identical checklist ties, retain the checklist and narrow the software claim.
+
+## P0.2 · Firmware compatibility (#227)
+
+Use the official T2T1 Core 2.10.0 Linux emulator, SHA-256 abe661791ad467b534c645e2d0508ee0b83c22012ce286cfdfb3005b8113e27a. Only a fresh disposable local emulator with synthetic unspendable funding, no device, live wallet, broadcast or network service. Record the actual negotiated network and host codec. Start with a native witness payment, then change first, a fresh change index and nonzero funding output index. Record message types, order, indexes, presence and size of result fields and terminal state. Do not suppress fields before testing compatibility. A single unsupported required message falsifies #229 as a complete session checker. Separately compare returned unsigned fields and signature scope if an emulator result is obtained. Never publish secret or device initialization data. Physical signing is outside scope.
+
+## P0.3 · ProofLib scalability (#219)
+
+Pin the DeepMind revision from #221 and Rust 1.90.0. Test one compiled AArch64 routine that reads a bounded Bitcoin byte buffer in a loop, compares the complete recipient script with independent bytes, and returns a deterministic decision. Record the binary, loop, loads, generated proof size, build and replay cost, outstanding assumptions and first obstruction. Score separately compilation, ProofLib V2 translation checked in Lean, functional correctness against a separately reviewed specification, and linked executable coverage. No credit for import-only checks or a handwritten instruction trace. A missing compiler certificate is inconclusive. Compare one different byte and a malformed length against a separate reference. If full automation stalls, preserve the source-level implementation and shrink the binary proof target.
+
+## P0.4 · Independent evidence (#217)
+
+Record this exact commit before results. A non-author should review the assumptions against pinned sources, create original proposals and emulator observations outside the solution branch, and retain expected decisions privately. Before disclosure publish SHA-256 of the exact challenge archive including a fresh random 32-byte salt. Retain salt and archive together privately. Lock the candidate binary hash and answer file hash before revealing the archive. Verify both commitments, reproduce from a clean checkout, publish misses and report exclusions. A changed rule needs a new protocol version and fresh cases. Public controls, author-generated fixtures and same-operator replays never count as independent.

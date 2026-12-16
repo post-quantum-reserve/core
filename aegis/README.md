@@ -1,5 +1,17 @@
 # Continuon Aegis
 
+**Current mission · 16 December 2026**
+Can someone using a Trezor send an ordinary Bitcoin payment more safely with Aegis than with Trezor Suite Web or Sparrow Desktop?
+
+[Read the experiments and reproduce the results](payments/experiments/README.md) · [Sprint #217](https://github.com/post-quantum-reserve/core/issues/217) · [Independent evaluation #231](https://github.com/post-quantum-reserve/core/issues/231)
+
+Start with one native SegWit input, an exact recipient and optional change. Compare the instruction saved before composition with the transaction that reaches the signer. Measure mistakes prevented before signing, valid payments completed, time and extra disclosure. Both wallets get an equal-information comparison. No advantage established yet.
+
+Research only. Synthetic local emulation, no physical hardware, live funds or broadcast. The [arithmetic pilot](payments/pilot/README.md) is one narrow result. The end-to-end handoff remains open.
+
+<details>
+<summary>Archived v0.1 design and prior research, outside the active sprint</summary>
+
 **Draft product specification · v0.1 · 15 December 2026**
 
 Before an owner approves a Bitcoin payment, can an independent reader explain **what would leave, what would remain and who could still spend it**?
@@ -146,3 +158,5 @@ Guard needs its own reviewed specification. Before any signing experiment, docum
 Any future post-quantum signature on a policy or handover could authenticate that record under its own assumptions. It would give Bitcoin no new spending rule. In particular, a hidden recovery leaf leaves the [Taproot key path](https://bips.dev/341/) available. No quantum-safe Bitcoin custody claim follows from this work.
 
 The next decision is whether the [independent comparison](trial.md) justifies a read-only prototype. Guard, a new credential format and any change to [Core](../CONSTITUTION.md) require separate decisions.
+
+</details>

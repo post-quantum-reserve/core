@@ -1,0 +1,5 @@
+trezor==0.20.2
+python-bitcoinlib==0.12.2
+bech32==1.2.0
+cryptography==51.0.1
+unicorn==2.1.4
