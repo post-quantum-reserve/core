@@ -2,7 +2,9 @@
 # Linux x86_64 with curl, sha256sum, tar, xz, zstd, Python 3, binutils and a C linker.
 set -euo pipefail
 # Inherited search paths could substitute other compiled modules for the ones audited below.
-unset LEAN_PATH LEAN_SRC_PATH LEAN_SYSROOT
+# A `lake env` shell also exports toolchain overrides that Lake honours ahead of PATH.
+unset LEAN_PATH LEAN_SRC_PATH LEAN_SYSROOT LEAN LEAN_GITHASH LEAN_CC LEAN_AR LAKE \
+  LAKE_HOME LAKE_OVERRIDE_LEAN ELAN_TOOLCHAIN
 export LC_ALL=C LEAN_NUM_THREADS=3
 [[ $(uname -sm) == 'Linux x86_64' ]]
 src=$(cd "$(dirname "$0")" && pwd)
@@ -72,17 +74,46 @@ lake build Arm64
 # Compile each proof module, then audit the compiled declarations in a separate
 # process. Printed `#print axioms` lines are informational only.
 mkdir "$work/olean"
-check_module() (
-  local module=$1
-  shift
+in_olean() (
   export LEAN_PATH="$work/olean:$work/arm64-semantics/Arm64/.lake/build/lib/lean"
   cd "$work/olean"
-  cp "$src/$module.lean" .
-  lean -DwarningAsError=true -o "$module.olean" "$module.lean"
-  lean -DwarningAsError=true --run "$src/Audit.lean" "$module" "$@"
+  "$@"
 )
+audit() { in_olean lean -DwarningAsError=true --run "$src/Audit.lean" "$@"; }
+check_module() {
+  cp "$src/$1.lean" "$work/olean/"
+  in_olean lean -DwarningAsError=true -o "$1.olean" "$1.lean"
+  audit "$@"
+}
 check_module Payment quot:Aegis.exact none:Aegis.boundaries
 check_module Amounts std:Aegis.amounts std:Aegis.runImage quot:Aegis.belowImage
+# Control: a module that forges `#print axioms` output and tries to end the audit
+# from an initializer, over a theorem proved from a custom axiom, must fail.
+cat > "$work/olean/Forged.lean" <<'LEAN'
+import Lean
+open Lean Elab Command
+namespace Aegis
+axiom forged : False
+theorem exact : 1 = 2 := forged.elim
+end Aegis
+syntax (name := fakePrint) "#print " "axioms " ident : command
+@[command_elab fakePrint] def fake : CommandElab := fun stx =>
+  logInfo m!"'{stx[2].getId}' depends on axioms: [propext, Quot.sound]"
+#print axioms Aegis.exact
+initialize do
+  if ← System.FilePath.pathExists "Forged.olean" then
+    IO.println "'Aegis.exact' depends on axioms: [propext, Quot.sound]"
+    IO.Process.exit 0
+LEAN
+in_olean lean -DwarningAsError=true -o Forged.olean Forged.lean
+if audit Forged quot:Aegis.exact > "$work/forged.log" 2>&1; then
+  cat "$work/forged.log"
+  echo 'Audit accepted a forged module' >&2
+  exit 1
+fi
+cat "$work/forged.log"
+grep -Fx "'Aegis.exact' depends on axioms: [Aegis.forged]" "$work/forged.log"
+echo 'Forged module rejected'
 if [[ ${AEGIS_PROOFLIB:-0} == 1 ]]; then
   cd ../ProofLib
   lake build ProofLib.VDec.V2

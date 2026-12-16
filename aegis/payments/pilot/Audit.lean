@@ -58,7 +58,10 @@ def main (args : List String) : IO UInt32 := do
         return 1
       targets := targets.push t
   initSearchPath (← findSysroot)
-  let env ← importModules #[{ module := mod.toName }] {}
+  -- No initializers or environment-extension hooks from the audited module may run:
+  -- an initializer could print passing lines and exit before the checks below.
+  -- `loadExts := false` is the default in Lean 4.35; keep it explicit.
+  let env ← importModules #[{ module := mod.toName }] {} (loadExts := false)
   let mut failed := false
   for (n, expected) in targets do
     -- `thmInfo` is safe, Prop-typed and non-recursive. A `def` or an `unsafe`
