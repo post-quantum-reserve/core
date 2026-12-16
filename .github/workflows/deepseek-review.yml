@@ -6,6 +6,7 @@ run-name: "DeepSeek review of PR #${{ inputs.pr || github.event.issue.number }}"
 #   - Actions → "DeepSeek review (OpenRouter)" → Run workflow, with the PR number;
 #   - a PR comment starting with /deepseek-review (optionally followed by an
 #     OpenRouter DeepSeek model id) from an owner, org member or collaborator.
+# Defaults: deepseek/deepseek-v4-pro at reasoning effort xhigh.
 # Needs the repository secret OPENROUTER_API_KEY.
 #
 # The PR's code is never checked out into the working tree or run: the scripts
@@ -21,8 +22,14 @@ on:
       model:
         description: OpenRouter model id (deepseek/...), or auto for the newest DeepSeek model
         required: false
-        default: auto
+        default: deepseek/deepseek-v4-pro
         type: string
+      effort:
+        description: Reasoning effort sent to OpenRouter
+        required: false
+        default: xhigh
+        type: choice
+        options: [xhigh, high, "off"]
       post:
         description: Post the review on the PR (off = job summary only)
         required: false
@@ -57,17 +64,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_INPUT: ${{ inputs.pr || github.event.issue.number }}
           MODEL_INPUT: ${{ inputs.model }}
+          EFFORT_INPUT: ${{ inputs.effort }}
           COMMENT: ${{ github.event.comment.body }}
         shell: bash
         run: |
           set -euo pipefail
           [[ "$PR_INPUT" =~ ^[1-9][0-9]*$ ]] || { echo "::error::PR must be a number"; exit 1; }
-          model="${MODEL_INPUT:-auto}"
+          model="${MODEL_INPUT:-deepseek/deepseek-v4-pro}"
+          effort="${EFFORT_INPUT:-xhigh}"
+          [[ "$effort" =~ ^(xhigh|high|off)$ ]] || { echo "::error::Effort must be xhigh, high or off"; exit 1; }
           if [[ "$GITHUB_EVENT_NAME" == issue_comment ]]; then
             first=$(head -n1 <<< "$COMMENT" | tr -d '\r')
             [[ "$first" =~ ^/deepseek-review([[:space:]]+([^[:space:]]+))?[[:space:]]*$ ]] ||
               { echo "::error::Use '/deepseek-review' or '/deepseek-review <model>'"; exit 1; }
-            model="${BASH_REMATCH[2]:-auto}"
+            model="${BASH_REMATCH[2]:-deepseek/deepseek-v4-pro}"
           fi
           [[ "$model" == auto || "$model" =~ ^deepseek/[a-z0-9][a-z0-9._-]*$ ]] ||
             { echo "::error::Model must be auto or deepseek/<name>"; exit 1; }
@@ -82,6 +92,7 @@ jobs:
           echo "pr=$PR_INPUT" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "model=$model" >> "$GITHUB_OUTPUT"
+          echo "effort=$effort" >> "$GITHUB_OUTPUT"
 
       - name: Checkout main (never the PR head)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -107,8 +118,9 @@ jobs:
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           MODEL: ${{ steps.resolve.outputs.model }}
+          EFFORT: ${{ steps.resolve.outputs.effort }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: python3 -I scripts/deepseek_review.py review "$RUNNER_TEMP/deepseek" "$MODEL" "github-actions[bot]" "$RUN_URL"
+        run: python3 -I scripts/deepseek_review.py review "$RUNNER_TEMP/deepseek" "$MODEL" "$EFFORT" "github-actions[bot]" "$RUN_URL"
 
       - name: Show the review in the job summary
         if: always()

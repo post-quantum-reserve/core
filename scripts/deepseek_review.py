@@ -6,7 +6,7 @@ the credentials it needs:
 
   disclosures PR_BODY_FILE COMMITS_FILE    # no credentials; fails if DeepSeek helped write the PR
   prepare PR BASE HEAD OUT_DIR             # no credentials; builds the model input from Git objects
-  review OUT_DIR MODEL HANDLE RUN_URL      # OPENROUTER_API_KEY only; writes OUT_DIR/review.md
+  review OUT_DIR MODEL EFFORT HANDLE RUN_URL   # OPENROUTER_API_KEY only; writes OUT_DIR/review.md
 
 The PR's code is never run: its diff and files are read as Git objects (via
 review_package.py) and sent to the model as untrusted data. The review header
@@ -31,11 +31,14 @@ import review_package  # noqa: E402
 OPENROUTER = os.environ.get("OPENROUTER_API_URL", "https://openrouter.ai/api/v1")
 # Roughly 100k-130k tokens of code: inside DeepSeek's context with room to answer.
 MAX_INPUT_CHARS = int(os.environ.get("DEEPSEEK_MAX_INPUT_CHARS", "400000"))
-MAX_OUTPUT_TOKENS = int(os.environ.get("DEEPSEEK_MAX_OUTPUT_TOKENS", "16000"))
+# Reasoning tokens count against max_tokens on OpenRouter, so leave room for thinking.
+MAX_OUTPUT_TOKENS = int(os.environ.get("DEEPSEEK_MAX_OUTPUT_TOKENS", "64000"))
+DEFAULT_MODEL = "deepseek/deepseek-v4-pro"
+EFFORTS = ("high", "xhigh", "off")
 GITHUB_BODY_LIMIT = 65000
 MODEL_ID = re.compile(r"deepseek/[a-z0-9][a-z0-9._-]*")
 # Ids that are not general code reviewers (provers, OCR, vision).
-SKIP_AUTO = re.compile(r"prover|ocr|janus|-vl\b|vl2")
+SKIP_AUTO = re.compile(r"prover|ocr|janus|vision|-vl\b|vl2|-base\b|-exp\b")
 
 SYSTEM_PROMPT = """You are an independent reviewer for the open-source repository \
 post-quantum-reserve/core. You are given a review package for one pull request: \
@@ -163,7 +166,7 @@ def pick_auto_model(models: list[dict]) -> str:
 
 
 def resolve_model(requested: str) -> str:
-    requested = (requested or "auto").strip()
+    requested = (requested or DEFAULT_MODEL).strip()
     if requested == "auto":
         model = pick_auto_model(api("GET", "/models")["data"])
         print(f"Auto-selected model: {model}")
@@ -190,11 +193,12 @@ def clean_review(text: str) -> str:
 
 
 def assemble(review: str, handle: str, model: str, session: str, head: str,
-             run_url: str, mode: str) -> str:
+             run_url: str, mode: str, effort: str = "") -> str:
     header = (f"Reviewer: @{handle} via GitHub Actions + OpenRouter ({model}), session {session} — non-author\n"
               f"Commit Reviewed: {head}\n")
     scope = "rules, diff and full changed files" if mode == "full" else "rules and diff only (PR too large for full files)"
-    footer = (f"\n\n---\n_Automated DeepSeek pass through OpenRouter. Model input: {scope}. "
+    thinking = f" Reasoning effort: {effort}." if effort else ""
+    footer = (f"\n\n---\n_Automated DeepSeek pass through OpenRouter.{thinking} Model input: {scope}. "
               f"The model could not run code. [Workflow run]({run_url})._\n")
     body = header + clean_review(review) + footer
     if len(body) > GITHUB_BODY_LIMIT:
@@ -202,19 +206,27 @@ def assemble(review: str, handle: str, model: str, session: str, head: str,
     return body
 
 
-def review(out_dir: str, requested_model: str, handle: str, run_url: str) -> None:
+def reasoning_param(effort: str) -> dict:
+    effort = (effort or "xhigh").strip()
+    if effort not in EFFORTS:
+        die(f"Effort must be one of {', '.join(EFFORTS)}, got {effort!r}.")
+    return {"enabled": False} if effort == "off" else {"effort": effort}
+
+
+def review(out_dir: str, requested_model: str, effort: str, handle: str, run_url: str) -> None:
     out = Path(out_dir)
     meta = json.loads((out / "meta.json").read_text())
     if not os.environ.get("OPENROUTER_API_KEY"):
         die("OPENROUTER_API_KEY is not set. Add it under Settings → Secrets and variables → Actions.")
     model = resolve_model(requested_model)
+    print(f"Model {model}, reasoning {reasoning_param(effort)}")
     resp = api("POST", "/chat/completions", {
         "model": model,
         "messages": [{"role": "system", "content": SYSTEM_PROMPT},
                      {"role": "user", "content": (out / "input.md").read_text(encoding="utf-8")}],
         "max_tokens": MAX_OUTPUT_TOKENS,
         "temperature": 0.2,
-        "reasoning": {"enabled": True},
+        "reasoning": reasoning_param(effort),
     }, timeout=900)
     if resp.get("error"):
         die(f"OpenRouter error: {resp['error']}")
@@ -224,10 +236,13 @@ def review(out_dir: str, requested_model: str, handle: str, run_url: str) -> Non
     session = resp.get("id") or ""
     if len(session) < 8:
         die("OpenRouter returned no generation id to record as the session.")
-    content = resp["choices"][0]["message"].get("content") or ""
+    choice = resp["choices"][0]
+    content = choice["message"].get("content") or ""
+    if choice.get("finish_reason") == "length":
+        die("The model ran out of output tokens before finishing; raise DEEPSEEK_MAX_OUTPUT_TOKENS or lower the effort.")
     (out / "raw.md").write_text(content, encoding="utf-8")
     try:
-        body = assemble(content, handle, served, session, meta["head"], run_url, meta["mode"])
+        body = assemble(content, handle, served, session, meta["head"], run_url, meta["mode"], effort)
     except ValueError as exc:
         die(f"Unusable model output ({exc}); raw output is in the job summary.")
     (out / "review.md").write_text(body, encoding="utf-8")
@@ -242,7 +257,7 @@ if __name__ == "__main__":
             die(why)
     elif cmd == "prepare" and len(args) == 4:
         prepare(*args)
-    elif cmd == "review" and len(args) == 4:
+    elif cmd == "review" and len(args) == 5:
         review(*args)
     else:
         die(__doc__ or "usage")

@@ -65,11 +65,26 @@ class ModelTests(unittest.TestCase):
             {"id": "deepseek/deepseek-v3.2", "created": 5, "context_length": 163840},
             {"id": "deepseek/deepseek-v3.2:free", "created": 9, "context_length": 163840},
             {"id": "deepseek/deepseek-prover-v3", "created": 8, "context_length": 163840},
+            {"id": "deepseek/deepseek-v4-flash-vision-exp", "created": 8, "context_length": 1048576},
             {"id": "deepseek/deepseek-r1-distill-qwen-32b", "created": 7, "context_length": 131072},
             {"id": "deepseek/deepseek-tiny", "created": 6, "context_length": 32768},
             {"id": "qwen/qwen3", "created": 10, "context_length": 262144},
         ]
         self.assertEqual(ds.pick_auto_model(models), "deepseek/deepseek-v3.2")
+
+
+class ReasoningTests(unittest.TestCase):
+    def test_effort_maps_to_openrouter_reasoning(self):
+        self.assertEqual(ds.reasoning_param("xhigh"), {"effort": "xhigh"})
+        self.assertEqual(ds.reasoning_param(""), {"effort": "xhigh"})
+        self.assertEqual(ds.reasoning_param("off"), {"enabled": False})
+        with self.assertRaises(SystemExit):
+            ds.reasoning_param("max")
+
+    def test_default_model_is_a_single_family_deepseek_id(self):
+        self.assertEqual(ds.resolve_model(""), "deepseek/deepseek-v4-pro")
+        self.assertIn("default: deepseek/deepseek-v4-pro", WORKFLOW)
+        self.assertIn("default: xhigh", WORKFLOW)
 
 
 class DisclosureTests(unittest.TestCase):
