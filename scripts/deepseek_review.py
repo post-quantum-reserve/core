@@ -32,8 +32,10 @@ OPENROUTER = os.environ.get("OPENROUTER_API_URL", "https://openrouter.ai/api/v1"
 # Roughly 100k-130k tokens of code: inside DeepSeek's context with room to answer.
 MAX_INPUT_CHARS = int(os.environ.get("DEEPSEEK_MAX_INPUT_CHARS", "400000"))
 # Reasoning tokens count against max_tokens on OpenRouter, so leave room for thinking.
-# V4.1 Flash allows 393,216 output tokens; 64k ran out on 3 of the first 6 runs.
-MAX_OUTPUT_TOKENS = int(os.environ.get("DEEPSEEK_MAX_OUTPUT_TOKENS", "200000"))
+# Finished reviews used 33k-58k tokens of reasoning; runaway ones never stop and
+# hit any cap (200k on 4 runs, Dec 16). Cap at 120k and retry a runaway instead.
+MAX_OUTPUT_TOKENS = int(os.environ.get("DEEPSEEK_MAX_OUTPUT_TOKENS", "120000"))
+ATTEMPTS = int(os.environ.get("DEEPSEEK_ATTEMPTS", "3"))
 REQUEST_TIMEOUT = int(os.environ.get("DEEPSEEK_REQUEST_TIMEOUT", "3000"))
 # review_package.build() messages that mean "too large", the only reason to reduce.
 SIZE_REFUSALS = ("Source budget", "Serialized Markdown exceeds")
@@ -248,33 +250,39 @@ def review(out_dir: str, requested_model: str, effort: str, handle: str, run_url
     if not os.environ.get("OPENROUTER_API_KEY"):
         die("OPENROUTER_API_KEY is not set. Add it under Settings → Secrets and variables → Actions.")
     model = resolve_model(requested_model)
-    print(f"Model {model}, reasoning {reasoning_param(effort)}")
-    resp = api("POST", "/chat/completions", {
+    print(f"Model {model}, reasoning {reasoning_param(effort)}", flush=True)
+    request = {
         "model": model,
         "messages": [{"role": "system", "content": SYSTEM_PROMPT},
                      {"role": "user", "content": (out / "input.md").read_text(encoding="utf-8")}],
         "max_tokens": MAX_OUTPUT_TOKENS,
-        "temperature": 0.2,
+        # No temperature: a low one (0.2 before) makes DeepSeek reasoning loop.
         "reasoning": reasoning_param(effort),
-    }, timeout=REQUEST_TIMEOUT)
-    if resp.get("error"):
-        die(f"OpenRouter error: {resp['error']}")
-    served = resp.get("model") or model
-    if not only_deepseek(served):
-        die(f"OpenRouter served {served!r}, which is not only a DeepSeek model.")
-    session = resp.get("id") or ""
-    if len(session) < 8:
-        die("OpenRouter returned no generation id to record as the session.")
-    usage = resp.get("usage") or {}
-    reasoning_tokens = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
-    print(f"Usage: prompt {usage.get('prompt_tokens')}, completion {usage.get('completion_tokens')} "
-          f"(reasoning {reasoning_tokens}), cost {usage.get('cost')}")
-    choice = resp["choices"][0]
-    content = choice["message"].get("content") or ""
-    (out / "raw.md").write_text(content or "(no answer text: the output budget went to reasoning)", encoding="utf-8")
-    if choice.get("finish_reason") == "length":
-        die(f"The model used all {MAX_OUTPUT_TOKENS} output tokens before finishing "
-            f"(reasoning {reasoning_tokens}). Try effort low, or raise DEEPSEEK_MAX_OUTPUT_TOKENS.")
+    }
+    for attempt in range(1, ATTEMPTS + 1):
+        resp = api("POST", "/chat/completions", request, timeout=REQUEST_TIMEOUT)
+        if resp.get("error"):
+            die(f"OpenRouter error: {resp['error']}")
+        served = resp.get("model") or model
+        if not only_deepseek(served):
+            die(f"OpenRouter served {served!r}, which is not only a DeepSeek model.")
+        session = resp.get("id") or ""
+        if len(session) < 8:
+            die("OpenRouter returned no generation id to record as the session.")
+        usage = resp.get("usage") or {}
+        reasoning_tokens = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+        print(f"Attempt {attempt}: prompt {usage.get('prompt_tokens')}, completion {usage.get('completion_tokens')} "
+              f"(reasoning {reasoning_tokens}), cost {usage.get('cost')}", flush=True)
+        choice = resp["choices"][0]
+        content = choice["message"].get("content") or ""
+        (out / "raw.md").write_text(content or "(no answer text: the output budget went to reasoning)",
+                                    encoding="utf-8")
+        if choice.get("finish_reason") != "length":
+            break
+        print(f"::warning::Attempt {attempt} used all {MAX_OUTPUT_TOKENS} output tokens without finishing.", flush=True)
+    else:
+        die(f"All {ATTEMPTS} attempts used every output token without finishing (runaway reasoning). "
+            "Try effort low.")
     try:
         body = assemble(content, handle, served, session, meta["head"], run_url, meta["mode"], effort,
                         meta.get("stacked", False))
