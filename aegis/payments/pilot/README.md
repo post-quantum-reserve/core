@@ -8,12 +8,19 @@ For an input of 200,000 satoshis, a payment of 50,000 and retained change of 149
 
 | Result | What Lean checks | What remains outside |
 | --- | --- | --- |
-| [Payment.lean](Payment.lean) · Aegis.exact | For all five UInt64 inputs, the guarded Lean calculation agrees with a natural-number reference. Invalid totals produce no result. Both inclusive limits and both amounts agree on valid totals. | Rust implementation of the caller, evidence, framing and missing facts |
+| [Payment.lean](Payment.lean) · Aegis.exact and Aegis.boundaries | For all five UInt64 inputs, the guarded Lean calculation agrees with a natural-number reference. Invalid totals produce no result. Both inclusive limits and both amounts agree on valid totals. | Rust implementation of the caller, evidence, framing and missing facts |
 | [Amounts.lean](Amounts.lean) · Aegis.amounts and Aegis.runImage | Under DeepMind's trusted AArch64 model, two SUB instructions and RET reach the link-register address, leave memory unchanged and return exact debit and fee for every valid input triple. The second theorem instantiates an executable image at 4096 and a return address of 8192. | Caller validation and limits, stack or operating-system integration, linking, loader, physical execution and whole-executable behavior |
 
 The machine proof assumes input, payment and retained change in X0, X1 and X2. Payment plus change must fit inside the input in natural numbers. X0 and X1 return debit and fee. The internal Rust leaf uses wrapping subtraction and must never be used as a validator. The proof builds an execution trace under these conditions. It does not prove a complete program correct.
 
 The [replay script](replay.sh) checks the Rust object symbol, length, executable section, absence of section relocations and exact little-endian bytes against the image declaration. This byte comparison is an external build check. The Lean kernel checks instruction decoding and transitions on the declared image. Review the specification, machine model, script, compiler output and test assumptions separately. The two proofs do not compose into a proof of the Rust caller.
+
+## Review checks
+
+- `Aegis.boundaries` fixes literal outcomes independently of the reference/implementation equivalence proof. It covers the example above, each limit failing alone, both failing, a zero-fee spend with payment plus change equal to the largest input, and a total of 2^64 against it. Changing both definitions to strict limits must fail this theorem.
+- `Aegis.belowImage` checks, for any byte image the loader places at 4096, that every address below 4096 has a zero model byte and no permission. The loader checks the lower bound before natural-number subtraction, which would otherwise map those addresses onto the first image byte. The statement covers every image because the pilot image starts with byte 0, which would hide that mistake.
+- The replay also audits a deliberately forged module that fakes `#print axioms` output and tries to end the audit from an initializer. The audit must reject it.
+- The replay clears inherited Lean search paths. For each named proof, [Audit.lean](Audit.lean) loads the compiled module in a separate Lean process, requires a theorem, and compares the exact set returned by `Lean.collectAxioms` against the expected set, as the G2 check in `lean/` does. Printed axiom lines are informational. Review the declaration list, toolchain and script as part of the trusted build. Axiom checks alone cannot establish that a statement captures the owner's intent.
 
 ## Rebuild in isolation
 
