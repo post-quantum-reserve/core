@@ -1,0 +1,9 @@
+{
+  "id": "L-261212-ob8w",
+  "date": "2026-12-12",
+  "origin": "PR #146 discovery review and #141 workstream 3",
+  "mistake": "The published inventory omitted two audited reduction theorems and described the legacy emission proof without identifying its mismatch with the Testnet target.",
+  "rule": "Keep theorem symbols aligned with the Lean axiom reports. Revisit the published scope and sample coverage when the emission model changes.",
+  "checks": ["scripts/test_proof_inventory.py"],
+  "coverage": "component"
+}

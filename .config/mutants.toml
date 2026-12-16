@@ -1,0 +1,5 @@
+# Kani proof harnesses are #[cfg(kani)] only: they are verified by Gate G3b
+# (cargo kani), not by the test suite cargo-mutants runs, so mutants inside
+# kani_proofs modules can never be killed by tests. Exclude them here rather
+# than with #[mutants::skip] attributes in core-types (forbidden by #84).
+exclude_re = ["kani_proofs"]

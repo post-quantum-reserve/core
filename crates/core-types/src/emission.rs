@@ -47,3 +47,85 @@ pub fn cumulative_block_supply(height: BlockHeight) -> Amount {
     let rem_blocks = height % HALVING_INTERVAL;
     cumulative_epoch_supply(full_epochs) + rem_blocks * epoch_subsidy(full_epochs)
 }
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn epoch_and_block_subsidy_bounded() {
+        let epoch: u64 = kani::any();
+        let height: u64 = kani::any();
+        assert!(epoch_subsidy(epoch) <= INITIAL_SUBSIDY);
+        assert!(block_subsidy(height) <= INITIAL_SUBSIDY);
+        if epoch >= TERMINAL_HALVING_EPOCH {
+            assert_eq!(epoch_subsidy(epoch), 0);
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(40)]
+    fn cumulative_epoch_supply_capped() {
+        let epochs: u64 = kani::any();
+        assert!(cumulative_epoch_supply(epochs) <= MAX_SUPPLY_CAP);
+    }
+
+    // Block-level monotonicity and the single-step recurrence
+    // `cumulative_block_supply(h + 1) == cumulative_block_supply(h) + block_subsidy(h)`
+    // are proven in decomposed form. Stated directly over a symbolic `u64`
+    // height, each needs two symbolic divisions by `HALVING_INTERVAL` plus
+    // two unwound epoch loops in one SAT instance, which did not finish
+    // within the 30-minute CI job budget. The epoch-level step and
+    // monotonicity harnesses below, together with the definition of
+    // `cumulative_block_supply`, imply both block-level properties: inside
+    // an epoch only the remainder term grows, by exactly `block_subsidy(h)`,
+    // and at an epoch boundary the step harness gives the same increment.
+    #[kani::proof]
+    #[kani::unwind(40)]
+    fn cumulative_epoch_supply_step() {
+        let e: u64 = kani::any();
+        if e < TERMINAL_HALVING_EPOCH {
+            assert_eq!(
+                cumulative_epoch_supply(e + 1),
+                cumulative_epoch_supply(e) + HALVING_INTERVAL * epoch_subsidy(e)
+            );
+        } else {
+            assert_eq!(
+                cumulative_epoch_supply(e),
+                cumulative_epoch_supply(TERMINAL_HALVING_EPOCH)
+            );
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(40)]
+    fn cumulative_epoch_supply_monotone() {
+        let e1: u64 = kani::any();
+        let e2: u64 = kani::any();
+        if e1 <= e2 {
+            assert!(cumulative_epoch_supply(e1) <= cumulative_epoch_supply(e2));
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(40)]
+    fn cumulative_block_supply_capped() {
+        let h: u64 = kani::any();
+        assert!(cumulative_block_supply(h) <= MAX_SUPPLY_CAP);
+    }
+
+    // Halving-boundary recurrence: heights are pinned to the last block of
+    // each epoch, so the `/` and `%` glue in `cumulative_block_supply` is
+    // checked across every epoch transition without symbolic division.
+    #[kani::proof]
+    #[kani::unwind(40)]
+    fn cumulative_block_supply_halving_boundary_recurrence() {
+        let e: u64 = kani::any();
+        kani::assume(e <= TERMINAL_HALVING_EPOCH + 1);
+        let h = e * HALVING_INTERVAL + (HALVING_INTERVAL - 1);
+        assert_eq!(
+            cumulative_block_supply(h + 1),
+            cumulative_block_supply(h) + block_subsidy(h)
+        );
+    }
+}

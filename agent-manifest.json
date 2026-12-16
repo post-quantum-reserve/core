@@ -1,5 +1,5 @@
 {
-  "schema_version": "3.2.0",
+  "schema_version": "3.3.0",
   "project": {
     "name": "Post-Quantum Reserve",
     "purpose": "Pre-launch proof-of-work coin for long-term saving: 21 million PQR maximum, all issued to miners, hash-based post-quantum signatures, selected prototype properties checked in Lean 4, base layer frozen after launch",
@@ -19,7 +19,9 @@
       "AGENTS.md"
     ],
     "core_language": "Rust",
-    "formal_verification": "Lean 4"
+    "formal_verification": "Lean 4",
+    "formalization": "lean/formalization.yaml",
+    "monetary_policy": "docs/monetary-policy.md"
   },
   "service_status": {
     "callable_agent_service": false,
@@ -131,7 +133,7 @@
     {
       "id": "G3",
       "name": "Rust Workspace Tests",
-      "command": "cargo test --workspace --locked",
+      "command": "cargo test --workspace --locked && cargo test --workspace --locked --release",
       "blocking": true
     },
     {

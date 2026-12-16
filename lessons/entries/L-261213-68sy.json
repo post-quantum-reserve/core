@@ -1,0 +1,12 @@
+{
+  "id": "L-261213-68sy",
+  "date": "2026-12-13",
+  "origin": "PR #170, Gemini review of 616fa2f, older PR regeneration",
+  "mistake": "The package workflow checked out the PR's recorded base, which could predate the generator or the latest review rules.",
+  "rule": "Relay PR events without privileges and resolve the live PR on main. Run the generator and read the rules from one checkout of current main. Use the merge base only to determine the proposed changes.",
+  "checks": [
+    "scripts/test_review_package.py",
+    "scripts/test_package_events.py"
+  ],
+  "coverage": "component"
+}

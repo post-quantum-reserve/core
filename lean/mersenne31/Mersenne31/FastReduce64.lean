@@ -49,13 +49,13 @@ theorem fastReduce3_eq_mod (x : Nat) (hx : x < 2 ^ 64) :
   unfold fastReduce3
   dsimp only
   by_cases hGe : P ≤ reduceStep (reduceStep (reduceStep x))
-  · rw [if_pos hGe]
+  · rw [ite_eq_left hGe]
     have hEqP : reduceStep (reduceStep (reduceStep x)) = P := by omega
     rw [hEqP, Nat.sub_self]
     rw [hEqP] at hMod
     rw [Nat.mod_self] at hMod
     exact hMod
-  · rw [if_neg hGe]
+  · rw [ite_eq_right hGe]
     have hLt : reduceStep (reduceStep (reduceStep x)) < P := by omega
     rw [Nat.mod_eq_of_lt hLt] at hMod
     exact hMod

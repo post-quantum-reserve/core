@@ -245,3 +245,101 @@ mod tests {
         }
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    fn canonicalize_is_canonical_and_congruent() {
+        let a: u32 = kani::any();
+        let r = canonicalize(a);
+        assert!(r < P);
+        assert_eq!(r as u64, (a as u64) % P_U64);
+    }
+
+    #[kani::proof]
+    fn from_canonical_accepts_iff_canonical() {
+        let a: u32 = kani::any();
+        assert_eq!(from_canonical(a).is_some(), a < P);
+        if let Some(v) = from_canonical(a) {
+            assert_eq!(v, a);
+        }
+    }
+
+    #[kani::proof]
+    fn reduce_step_preserves_residue() {
+        let x: u64 = kani::any();
+        assert_eq!(reduce_step(x) % P_U64, x % P_U64);
+    }
+
+    #[kani::proof]
+    fn fast_reduce_full_u64_equals_mod() {
+        let x: u64 = kani::any();
+        let r = fast_reduce(x);
+        assert!(r < P);
+        assert_eq!(r as u64, x % P_U64);
+    }
+
+    #[kani::proof]
+    fn add_canonical_and_exact() {
+        let a: u32 = kani::any();
+        let b: u32 = kani::any();
+        let (x, y) = (canonicalize(a) as u64, canonicalize(b) as u64);
+        assert!(add(a, b) < P);
+        assert_eq!(add(a, b) as u64, (x + y) % P_U64);
+    }
+
+    #[kani::proof]
+    fn sub_canonical_and_exact() {
+        let a: u32 = kani::any();
+        let b: u32 = kani::any();
+        let (x, y) = (canonicalize(a) as u64, canonicalize(b) as u64);
+        assert!(sub(a, b) < P);
+        assert_eq!(sub(a, b) as u64, (x + P_U64 - y) % P_U64);
+    }
+
+    #[kani::proof]
+    fn neg_canonical_and_exact() {
+        let a: u32 = kani::any();
+        let x = canonicalize(a) as u64;
+        assert!(neg(a) < P);
+        assert_eq!(neg(a) as u64, (P_U64 - x) % P_U64);
+    }
+
+    // Full-width exactness of `mul` against `(x * y) % P` did not finish
+    // within the CI job budget: it needs a symbolic 62-bit multiplier
+    // equivalence in one SAT instance. This harness proves exactness for a
+    // full-width left operand and a bounded right operand. The remaining
+    // pieces are covered separately: `canonicalize` is proven exact for
+    // every `u32`, and `fast_reduce` is proven equal to `% P` for every
+    // `u64`, which is the reduction `mul` applies to the product.
+    #[kani::proof]
+    fn mul_canonical_and_exact_small_operand() {
+        let a: u32 = kani::any();
+        let b: u32 = kani::any();
+        kani::assume(b < 256);
+        let (x, y) = (canonicalize(a) as u64, canonicalize(b) as u64);
+        assert!(mul(a, b) < P);
+        assert_eq!(mul(a, b) as u64, (x * y) % P_U64);
+    }
+
+    // Companion to the small-operand harness above: the second operand is
+    // drawn from 9-bit windows at the canonical boundary and at the top of
+    // the `u32` range, so `canonicalize(b)` on non-canonical `b >= P` and
+    // 62-bit products are exercised while `b` keeps only 9 free bits.
+    #[kani::proof]
+    fn mul_canonical_and_exact_boundary_operand() {
+        let a: u32 = kani::any();
+        let offset: u8 = kani::any();
+        let high: bool = kani::any();
+        let b = if high {
+            u32::MAX - 255 + offset as u32
+        } else {
+            P - 128 + offset as u32
+        };
+        let (x, y) = (canonicalize(a) as u64, canonicalize(b) as u64);
+        assert!(mul(a, b) < P);
+        assert_eq!(mul(a, b) as u64, (x * y) % P_U64);
+    }
+}

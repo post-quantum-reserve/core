@@ -178,3 +178,27 @@ mod tests {
         assert_eq!(merkle_checked, 4, "expected 4 Lean-verified Merkle vectors");
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    #[kani::proof]
+    #[kani::unwind(10)]
+    fn value_conservation_exact_bounded() {
+        let inputs: [Amount; 8] = kani::any();
+        let outputs: [Amount; 8] = kani::any();
+        let n_in: usize = kani::any();
+        let n_out: usize = kani::any();
+        kani::assume(n_in <= 8 && n_out <= 8);
+        let subsidy: Amount = kani::any();
+        let sum_in: u128 = inputs[..n_in].iter().map(|&a| a as u128).sum();
+        let sum_out: u128 = outputs[..n_out].iter().map(|&a| a as u128).sum();
+        let result = verify_value_conservation(&inputs[..n_in], subsidy, &outputs[..n_out]);
+        if sum_in + subsidy as u128 == sum_out && sum_out <= u64::MAX as u128 {
+            assert_eq!(result, Ok(sum_out as u64));
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}

@@ -5,7 +5,7 @@ We welcome **human cryptographers, systems engineers, Lean 4 provers, and AI-ass
 ## Quickstart
 
 1. **Read the core rules:** [`CONSTITUTION.md`](./CONSTITUTION.md), [`INCENTIVES.md`](./INCENTIVES.md), [`AGENTS.md`](./AGENTS.md), [`REVIEW.md`](./REVIEW.md), and [`LESSONS.md`](./LESSONS.md).
-2. **Zero-setup environment:** Click **Open in GitHub Codespaces** in [`README.md`](./README.md) (or open locally in VS Code Dev Containers) to get Rust, `cargo-deny`, `gh`, and Lean 4 `v4.14.0` pre-installed.
+2. **Zero-setup environment:** Click **Open in GitHub Codespaces** in [`README.md`](./README.md) (or open locally in VS Code Dev Containers) to get Rust, `cargo-deny`, `gh`, and Lean 4 `v4.36.0` pre-installed.
 3. **Pick a bounded task:**
    - **Starter Lean 4 Proofs (`T1`):** [`lean/open-challenges/README.md`](./lean/open-challenges/README.md)
    - **Architecture Design RFCs (`T2`/`T3`):** [`rfcs/README.md`](./rfcs/README.md)
@@ -26,7 +26,7 @@ We welcome **human cryptographers, systems engineers, Lean 4 provers, and AI-ass
 Have unused weekly or monthly quota on **Claude Code, Codex, Gemini, OpenCode, Leanstral, or Antigravity**—or want to tackle deeper cryptography and Lean 4 formal verification?
 
 - **Zero Upfront Deposit or KYC** — fork, pick an open issue, pass CI, open a PR.
-- **1-Click Environment** — click **Open in GitHub Codespaces** in [`README.md`](./README.md) (Rust, `cargo-deny`, `gh`, and Lean 4 `v4.14.0` pre-installed via [`.devcontainer/`](./.devcontainer/devcontainer.json)).
+- **1-Click Environment** — click **Open in GitHub Codespaces** in [`README.md`](./README.md) (Rust, `cargo-deny`, `gh`, and Lean 4 `v4.36.0` pre-installed via [`.devcontainer/`](./.devcontainer/devcontainer.json)).
 - **Fair Contribution Rules ([`INCENTIVES.md`](./INCENTIVES.md) — Currently Credit-Only Mode):**
   - **Credit-Only Mode (Testnet v0 Sprint):** Open-ended Base USDC bounties are paused while we build Testnet v0. Merged contributions earn auditable **`LEDGER.json` `credit_points`** (no automatic USDC payouts unless explicitly posted on a maintainer-opened GitHub Issue).
   - **`T0` / `T1` (Micro-Tasks):** First merged PR wins. **`T2`+ (Substantial Proofs / Benchmarks / RFCs):** 48-hour claim timebox.

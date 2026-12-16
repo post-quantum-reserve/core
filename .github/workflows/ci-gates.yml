@@ -126,6 +126,44 @@ jobs:
           cargo test --workspace --locked
           cargo test --workspace --locked --release
 
+  g3b-kani:
+    name: "G3b: Kani Bounded Model Checking (core-types)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Run Kani proof harnesses
+        uses: model-checking/kani-github-action@v1.1
+        with:
+          args: "-p core-types -Z unstable-options --harness-timeout 5m"
+
+  g3c-mutants:
+    name: "G3c: Incremental Mutation Testing (core-types)"
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository with base history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@v2.91.1
+        with:
+          tool: cargo-mutants
+      - name: Run cargo mutants on PR diff
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git diff "$BASE_SHA"...HEAD -- 'crates/core-types/**/*.rs' > /tmp/pr.diff
+          if [ -s /tmp/pr.diff ]; then
+            cargo mutants --config .config/mutants.toml --in-diff /tmp/pr.diff -p core-types
+          else
+            echo "No core-types changes in PR diff; skipping."
+          fi
+
   g2-lean4-axioms:
     name: "G2: Lean 4 Build & Standard Axioms"
     runs-on: ubuntu-latest
@@ -213,6 +251,22 @@ jobs:
             echo "::notice::lean/domain-merkle not present yet; domain-Merkle vector diff skipped."
           fi
 
+          # Wire codec (#87). Allow staging this gate ahead of the package.
+          if [ -e lean/wire-codec ] || [ -e vectors/codec_vectors.json ]; then
+            if [ ! -d lean/wire-codec ] || [ ! -f vectors/codec_vectors.json ]; then
+              echo "::error::lean/wire-codec and vectors/codec_vectors.json must be added together."
+              exit 1
+            fi
+            (
+              cd lean/wire-codec
+              lake exe export-vectors > "$RUNNER_TEMP/lean_codec_vectors.json"
+            )
+            diff -u vectors/codec_vectors.json "$RUNNER_TEMP/lean_codec_vectors.json"
+            echo "Lean 4 -> Rust codec_vectors.json matches byte-for-byte."
+          else
+            echo "::notice::Wire codec package and vectors absent. Skipping codec vector comparison."
+          fi
+
   g1-spec-lock:
     name: "G1: Spec-Lock Integrity Check"
     runs-on: ubuntu-latest
@@ -238,7 +292,7 @@ jobs:
           violations=()
           while IFS= read -r file; do
             case "$file" in
-              CONSTITUTION.md|deny.toml|LEDGER.json|INCENTIVES.md|.github/workflows/*|lean/monetary-invariants/MonetaryInvariants/*Spec.lean|lean/mersenne31/Mersenne31/*Spec.lean|lean/domain-merkle/DomainMerkle/*Spec.lean)
+              CONSTITUTION.md|deny.toml|LEDGER.json|INCENTIVES.md|.github/workflows/*|lean/monetary-invariants/MonetaryInvariants/*Spec.lean|lean/mersenne31/Mersenne31/*Spec.lean|lean/domain-merkle/DomainMerkle/*Spec.lean|lean/wire-codec/WireCodec/*Spec.lean)
                 violations+=("$file")
                 ;;
             esac

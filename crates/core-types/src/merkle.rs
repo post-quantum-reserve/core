@@ -453,3 +453,62 @@ mod domain_tests {
         }
     }
 }
+
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    fn stub_hash(tag: u8, data: &[u8]) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        out[0] = tag;
+        out[1] = data.len() as u8;
+        if !data.is_empty() {
+            out[2] = data[0] ^ data[data.len() - 1];
+        }
+        out
+    }
+
+    #[kani::proof]
+    fn expected_depth_is_ceiling_log2() {
+        let n: u64 = kani::any();
+        match expected_merkle_depth(n) {
+            None => assert_eq!(n, 0),
+            Some(0) => assert_eq!(n, 1),
+            Some(d) => {
+                assert!(d <= 64);
+                assert!((n as u128) > (1u128 << (d - 1)));
+                assert!((n as u128) <= (1u128 << d));
+            }
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(36)]
+    fn verify_domain_bounded_depth_rejections() {
+        let leaf_index: u64 = kani::any();
+        let leaf_count: u64 = kani::any();
+        kani::assume(leaf_count <= 16);
+        let proof = [[7u8; 32]; 4];
+        let proof_len: usize = kani::any();
+        kani::assume(proof_len <= 4);
+        // Symbolic root: a fixed root unreachable from stub_hash would make
+        // ok always false and the rejection assertions vacuous.
+        let root: [u8; 32] = kani::any();
+        let ok = verify_domain_merkle_proof(
+            stub_hash,
+            b"leaf",
+            leaf_index,
+            leaf_count,
+            &proof[..proof_len],
+            &root,
+        );
+        if leaf_count == 0 || leaf_index >= leaf_count {
+            assert!(!ok);
+        }
+        if let Some(depth) = expected_merkle_depth(leaf_count) {
+            if proof_len != depth {
+                assert!(!ok);
+            }
+        }
+    }
+}
