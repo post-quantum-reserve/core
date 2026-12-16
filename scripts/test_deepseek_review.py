@@ -9,6 +9,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 import check_review_passes as counter
 import deepseek_review as ds
@@ -173,6 +174,38 @@ class PrepareTests(unittest.TestCase):
         base, head, out = self.repo(lambda: Path("a.py").write_text("x = 1\n"))
         ds.prepare("1", base, head, str(out))
         self.assertIn('"mode": "reduced"', (out / "meta.json").read_text())
+
+
+class RunawayTests(unittest.TestCase):
+    """Dec 16: 4 of 9 runs reasoned until the 200k cap with no answer; others finished."""
+
+    def run_review(self, finishes):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        out = self.out = Path(tmp.name)
+        (out / "meta.json").write_text('{"pr": "1", "head": "%s", "mode": "full"}' % HEAD)
+        (out / "input.md").write_text("package")
+        replies = [{"id": f"gen-1765890000-{i:06d}", "model": "deepseek/deepseek-v4.1-flash-1214",
+                    "usage": {}, "choices": [{"finish_reason": f,
+                                              "message": {"content": "" if f == "length" else MODEL_OUT}}]}
+                   for i, f in enumerate(finishes)]
+        with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k"}), \
+                mock.patch.object(ds, "api", side_effect=replies) as api:
+            self.api = api
+            ds.review(str(out), "", "high", "github-actions[bot]", "https://x/1")
+        return api, (out / "review.md").read_text()
+
+    def test_runaway_is_retried_and_the_finished_attempt_is_posted(self):
+        api, body = self.run_review(["length", "stop"])
+        self.assertEqual(api.call_count, 2)
+        self.assertIn("gen-1765890000-000001", body.splitlines()[0])
+        self.assertNotIn("temperature", api.call_args.args[2])
+
+    def test_gives_up_after_every_attempt_runs_away(self):
+        with self.assertRaises(SystemExit):
+            self.run_review(["length"] * ds.ATTEMPTS)
+        self.assertEqual(self.api.call_count, ds.ATTEMPTS)
+        self.assertFalse((self.out / "review.md").exists())
 
 
 class DisclosureTests(unittest.TestCase):
