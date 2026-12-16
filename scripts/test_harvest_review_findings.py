@@ -121,6 +121,11 @@ class FindingTests(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         self.assertTrue(all(len(r["finding"]) == 240 for r in rows))
 
+    def test_deepseek_reproducers_33600c8(self):
+        f = lambda body: list(harvest.findings(body))  # noqa: E731
+        self.assertEqual(f("- **[MAJOR] `x.py:1` — fixed in `e8fe858`**"), [])
+        self.assertEqual(f("Lesson: #149 — fixed by #239"), [("LESSON", "#149 — fixed by #239")])
+
     def test_merged_since_dates(self):
         self.assertEqual(harvest.utc("2026-12-09"), "2026-12-09T00:00:00Z")
         self.assertEqual(harvest.utc("2026-12-16T08:00:00+08:00"), "2026-12-16T00:00:00Z")

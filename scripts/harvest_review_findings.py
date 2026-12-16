@@ -35,7 +35,7 @@ LESSON = re.compile(r"^\W*Lesson:\s*(.+)$", re.I)
 REF = (r"\s+(?:in|by|at|on|via)\s+(?:`[^`|]+`|#\d+|[0-9a-f]{7,40}|PR\s*#?\d+"
        r"|commit\s+`?[0-9a-f]{7,40}`?)")
 RESOLVED = re.compile(r"(?:—|--|:)\s*\**\s*(?:mostly\s+)?(?:resolved|fixed)\**"
-                      rf"(?:{REF})?(?=\s*(?:$|[.;,)]))", re.I)
+                      rf"(?:{REF})?\**(?=\s*(?:$|[.;,)]))", re.I)
 # A table row that reports a status restates a finding; other rows may be findings.
 # Only a cell that holds the status alone, or the status plus a parenthetical or a
 # commit, PR or issue reference, marks a resolution row.
@@ -84,6 +84,12 @@ def _lines(body: str):
 def findings(body: str):
     """Yield (severity, finding text) for each tagged finding in one comment."""
     for line, following in _lines(body):
+        # A Lesson: footer is harvested whatever status words it carries.
+        lesson = LESSON.match(line)
+        if lesson:
+            if not re.match(r"none\b", lesson[1].strip("`* "), re.I):
+                yield "LESSON", _clean(lesson[1])
+            continue
         # Resolution tables and "X: Resolved." lines restate a finding; keep the original.
         if (line.lstrip().startswith("|") and STATUS_ROW.search(line)) or RESOLVED.search(line):
             continue
@@ -102,9 +108,6 @@ def findings(body: str):
                     text = f"{text} {_clean(following)}"
                 yield tag[1].upper(), text
             continue
-        lesson = LESSON.match(line)
-        if lesson and not re.match(r"none\b", lesson[1].strip("`* "), re.I):
-            yield "LESSON", _clean(lesson[1])
 
 
 def harvest(gh, repo, numbers):
