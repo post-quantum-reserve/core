@@ -51,3 +51,42 @@ class PythonDependencies(unittest.TestCase):
                 dep.check_metadata(meta+b'Requires-Dist: another\n',b'test')
             with self.assertRaises(ValueError):
                 dep.check_metadata(meta,b'changed')
+
+
+WIRE_MODULES = {'wire','adapter','emulator'}
+
+
+def outside_uses(root):
+    """Python files outside the harness that import or name its Trezor wire code."""
+    found = []
+    for file in root.rglob('*.py'):
+        rel = file.relative_to(root)
+        if '.git' in rel.parts or file.is_relative_to(HERE) or \
+           (rel.parts[0] == 'scripts' and rel.name.startswith('test_aegis_')):
+            continue
+        src = file.read_text(errors='replace')
+        if imports(src) & WIRE_MODULES or 'experiments/regtest' in src:
+            found.append(str(rel))
+    return found
+
+
+class TrezorWireProvenance(unittest.TestCase):
+    """PROVENANCE.md: the §3.1 determination is signed and the code stays in the harness."""
+
+    def test_determination_signed(self):
+        record = (HERE/'PROVENANCE.md').read_text()
+        self.assertIn('Signed: @richardmentormatch', record)
+        self.assertFalse('Signed: _pending_' in record, 'unsigned determination in PROVENANCE.md')
+
+    def test_wire_code_not_used_outside_harness(self):
+        self.assertEqual(outside_uses(ROOT), [])
+
+    def test_outside_use_detected(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp)/'aegis/product/codec.py'
+            fake.parent.mkdir(parents=True)
+            fake.write_text('from wire import build_tx_table\n')
+            (Path(tmp)/'other.py').write_text('p = "aegis/payments/experiments/regtest/wire.py"\n')
+            (Path(tmp)/'clean.py').write_text('import json\n')
+            self.assertEqual(sorted(outside_uses(Path(tmp))), ['aegis/product/codec.py','other.py'])
