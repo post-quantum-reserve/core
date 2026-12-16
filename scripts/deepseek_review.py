@@ -250,7 +250,7 @@ def review(out_dir: str, requested_model: str, effort: str, handle: str, run_url
     if not os.environ.get("OPENROUTER_API_KEY"):
         die("OPENROUTER_API_KEY is not set. Add it under Settings → Secrets and variables → Actions.")
     model = resolve_model(requested_model)
-    print(f"Model {model}, reasoning {reasoning_param(effort)}")
+    print(f"Model {model}, reasoning {reasoning_param(effort)}", flush=True)
     request = {
         "model": model,
         "messages": [{"role": "system", "content": SYSTEM_PROMPT},
@@ -272,14 +272,14 @@ def review(out_dir: str, requested_model: str, effort: str, handle: str, run_url
         usage = resp.get("usage") or {}
         reasoning_tokens = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
         print(f"Attempt {attempt}: prompt {usage.get('prompt_tokens')}, completion {usage.get('completion_tokens')} "
-              f"(reasoning {reasoning_tokens}), cost {usage.get('cost')}")
+              f"(reasoning {reasoning_tokens}), cost {usage.get('cost')}", flush=True)
         choice = resp["choices"][0]
         content = choice["message"].get("content") or ""
         (out / "raw.md").write_text(content or "(no answer text: the output budget went to reasoning)",
                                     encoding="utf-8")
         if choice.get("finish_reason") != "length":
             break
-        print(f"::warning::Attempt {attempt} used all {MAX_OUTPUT_TOKENS} output tokens without finishing.")
+        print(f"::warning::Attempt {attempt} used all {MAX_OUTPUT_TOKENS} output tokens without finishing.", flush=True)
     else:
         die(f"All {ATTEMPTS} attempts used every output token without finishing (runaway reasoning). "
             "Try effort low.")
