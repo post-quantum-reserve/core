@@ -87,7 +87,7 @@ jobs:
           sha=$(jq -r .head.sha <<< "$pr")
           [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
           jq -r '.body // ""' <<< "$pr" > "$RUNNER_TEMP/pr-body.txt"
-          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_INPUT/commits?per_page=100" \
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_INPUT/commits?per_page=100" \
             --jq '.[].commit.message' > "$RUNNER_TEMP/pr-commits.txt"
           echo "pr=$PR_INPUT" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"

@@ -5,6 +5,9 @@ deepseek_review.py itself: a posted review must count as exactly one DeepSeek pa
 """
 
 from pathlib import Path
+import os
+import subprocess
+import tempfile
 import unittest
 
 import check_review_passes as counter
@@ -85,6 +88,62 @@ class ReasoningTests(unittest.TestCase):
         self.assertEqual(ds.resolve_model(""), "deepseek/deepseek-v4.1-flash-1214")
         self.assertIn("default: deepseek/deepseek-v4.1-flash-1214", WORKFLOW)
         self.assertIn("default: high", WORKFLOW)
+
+
+class PrepareTests(unittest.TestCase):
+    """review_package.py refuses some PRs for safety, not size; those must not fall back."""
+
+    def repo(self, change):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        old = os.getcwd()
+        os.chdir(tmp.name)
+        self.addCleanup(os.chdir, old)
+        run = lambda *a: subprocess.run(["git", *a], check=True, capture_output=True)  # noqa: E731
+        run("init", "-q")
+        run("config", "user.email", "t@example.com")
+        run("config", "user.name", "t")
+        for name in ("REVIEW.md", "AGENTS.md", "CONSTITUTION.md", "ARCHITECTURE.md"):
+            Path(name).write_text("rules\n")
+        run("add", "-A")
+        run("commit", "-qm", "base")
+        base = subprocess.check_output(["git", "rev-parse", "HEAD"]).decode().strip()
+        change()
+        run("add", "-A")
+        run("commit", "-qm", "head", "--allow-empty")
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"]).decode().strip()
+        return base, head, Path(tmp.name) / "out"
+
+    def test_binary_file_is_refused_not_reduced(self):
+        base, head, out = self.repo(lambda: Path("blob.bin").write_bytes(b"\0\1\2"))
+        with self.assertRaises(SystemExit):
+            ds.prepare("1", base, head, str(out))
+        self.assertFalse((out / "input.md").exists())
+
+    def test_empty_comparison_is_refused(self):
+        base, head, out = self.repo(lambda: None)
+        with self.assertRaises(SystemExit):
+            ds.prepare("1", base, head, str(out))
+
+    def test_binary_file_is_refused_after_a_size_refusal_too(self):
+        old = ds.review_package.LIMIT
+        ds.review_package.LIMIT = 10
+        self.addCleanup(setattr, ds.review_package, "LIMIT", old)
+
+        def change():
+            Path("a.py").write_text("x = 1\n" * 10)
+            Path("blob.bin").write_bytes(b"\0\1\2")
+        base, head, out = self.repo(change)
+        with self.assertRaises(SystemExit):
+            ds.prepare("1", base, head, str(out))
+
+    def test_size_refusal_falls_back_to_rules_and_diff(self):
+        old = ds.review_package.LIMIT
+        ds.review_package.LIMIT = 10
+        self.addCleanup(setattr, ds.review_package, "LIMIT", old)
+        base, head, out = self.repo(lambda: Path("a.py").write_text("x = 1\n"))
+        ds.prepare("1", base, head, str(out))
+        self.assertIn('"mode": "reduced"', (out / "meta.json").read_text())
 
 
 class DisclosureTests(unittest.TestCase):

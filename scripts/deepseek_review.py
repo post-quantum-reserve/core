@@ -33,6 +33,8 @@ OPENROUTER = os.environ.get("OPENROUTER_API_URL", "https://openrouter.ai/api/v1"
 MAX_INPUT_CHARS = int(os.environ.get("DEEPSEEK_MAX_INPUT_CHARS", "400000"))
 # Reasoning tokens count against max_tokens on OpenRouter, so leave room for thinking.
 MAX_OUTPUT_TOKENS = int(os.environ.get("DEEPSEEK_MAX_OUTPUT_TOKENS", "64000"))
+# review_package.build() messages that mean "too large", the only reason to reduce.
+SIZE_REFUSALS = ("Source budget", "Serialized Markdown exceeds")
 DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash-1214"
 EFFORTS = ("high", "xhigh", "off")
 GITHUB_BODY_LIMIT = 65000
@@ -113,6 +115,13 @@ def block(label: str, body: str) -> str:
 def slim_package(number: str, base: str, head: str) -> str:
     """Rules from main plus the diff only, for PRs whose full package is too large."""
     start = git("merge-base", base, head).strip()
+    # The size refusal can come before review_package reaches a binary file or
+    # submodule, so repeat its refusals here.
+    for line in git("diff", "--no-renames", "--numstat", start, head, "--").splitlines():
+        if line.startswith("-\t-\t"):
+            die(f"Binary file needs separate review: {line[4:]}")
+    if " 160000 " in git("diff", "--no-renames", "--raw", "--no-abbrev", start, head, "--").replace(":160000", " 160000"):
+        die("Submodule change needs separate review.")
     patch = git("diff", "--no-renames", "--no-ext-diff", "--no-textconv", start, head, "--")
     out = [f"# Reduced review package for post-quantum-reserve/core PR #{number}\n\n"
            f"Head {head}\nBase main {base}\nComparison starts at merge base {start}\n\n"
@@ -131,7 +140,11 @@ def prepare(number: str, base: str, head: str, out_dir: str) -> None:
     try:
         text = review_package.build(number, base, head).decode()
     except ValueError as exc:
-        print(f"::notice::Full package unavailable ({exc}); using rules + diff.")
+        # Only a size refusal may fall back. Binary, LFS, submodule, non-UTF-8 and
+        # empty-comparison refusals are safety checks: stop, as review_package does.
+        if not str(exc).startswith(SIZE_REFUSALS):
+            die(f"Review package refused PR #{number}: {exc}")
+        print(f"::notice::Full package too large ({exc}); using rules + diff.")
         text = ""
     if not text or len(text) > MAX_INPUT_CHARS:
         mode = "reduced"
