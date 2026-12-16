@@ -88,9 +88,9 @@ jobs:
           base_sha=$(jq -r .base.sha <<< "$pr")
           [[ "$sha" =~ ^[0-9a-f]{40}$ && "$base_sha" =~ ^[0-9a-f]{40}$ ]]
           # A stacked PR (base is another branch) is diffed against its own base.
-          # Its pass counts once the PR targets main with the same head.
+          # It posts a preview without a Reviewer: line, so it never counts.
           if [[ "$(jq -r .base.ref <<< "$pr")" == main ]]; then base_sha=""; else
-            echo "::notice::PR #$PR_INPUT is stacked on $(jq -r .base.ref <<< "$pr"); the AGENTS 1.7 check counts this pass only once it targets main with the same head."
+            echo "::notice::PR #$PR_INPUT is stacked on $(jq -r .base.ref <<< "$pr"); this posts a preview that does not count toward AGENTS 1.7."
           fi
           jq -r '.body // ""' <<< "$pr" > "$RUNNER_TEMP/pr-body.txt"
           gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_INPUT/commits?per_page=100" \
@@ -152,16 +152,27 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ steps.resolve.outputs.pr }}
           SHA: ${{ steps.resolve.outputs.sha }}
+          BASE_SHA: ${{ steps.resolve.outputs.base_sha }}
         run: |
           set -euo pipefail
-          live=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")
+          live=$(jq -r .head.sha <<< "$pr")
           if [[ "$live" != "$SHA" ]]; then
             echo "::error::PR head moved from $SHA to $live during the review. Not posting; the review is in the job summary. Run again for the new head."
+            exit 1
+          fi
+          # The review's header depends on the base it was diffed against.
+          if [[ -z "$BASE_SHA" && "$(jq -r .base.ref <<< "$pr")" != main ]] ||
+             [[ -n "$BASE_SHA" && "$(jq -r .base.sha <<< "$pr")" != "$BASE_SHA" ]]; then
+            echo "::error::PR base changed during the review. Not posting; run again."
             exit 1
           fi
           jq -n --rawfile body "$RUNNER_TEMP/deepseek/review.md" --arg sha "$SHA" \
             '{body: $body, commit_id: $sha, event: "COMMENT"}' |
             gh api --method POST "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --input - --jq .html_url
           # Reviews posted with GITHUB_TOKEN start no workflows, so ask for a recount.
-          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/review-passes.yml/dispatches" \
-            -f ref=main -f "inputs[pr]=$PR" --silent || echo "::warning::Recount not started; the scheduled recount will pick it up."
+          # The recount only accepts PRs into main; a stacked preview never counts.
+          if [[ -z "$BASE_SHA" ]]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/review-passes.yml/dispatches" \
+              -f ref=main -f "inputs[pr]=$PR" --silent || echo "::warning::Recount not started; the scheduled recount will pick it up."
+          fi

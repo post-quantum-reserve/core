@@ -214,8 +214,15 @@ def clean_review(text: str) -> str:
 
 def assemble(review: str, handle: str, model: str, session: str, head: str,
              run_url: str, mode: str, effort: str = "", stacked: bool = False) -> str:
-    header = (f"Reviewer: @{handle} via GitHub Actions + OpenRouter ({model}), session {session} — non-author\n"
-              f"Commit Reviewed: {head}\n")
+    if stacked:
+        # The diff leaves out main..base, so this must never count as a §1.7 pass, even
+        # if the PR is later retargeted to main with the same head: no Reviewer: line.
+        header = (f"Stacked-PR preview review: does not count toward AGENTS.md §1.7. Re-run once this PR "
+                  f"targets main.\nDeepSeek via GitHub Actions + OpenRouter ({model}), session {session}, "
+                  f"head {head}\n")
+    else:
+        header = (f"Reviewer: @{handle} via GitHub Actions + OpenRouter ({model}), session {session} — non-author\n"
+                  f"Commit Reviewed: {head}\n")
     scope = "rules, diff and full changed files" if mode == "full" else "rules and diff only (PR too large for full files)"
     thinking = f" Reasoning effort: {effort}." if effort else ""
     if stacked:

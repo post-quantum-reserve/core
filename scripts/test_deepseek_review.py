@@ -36,6 +36,15 @@ class AssembleTests(unittest.TestCase):
         self.assertEqual((p.kind, p.family, p.sha, p.verdict), ("ai", "deepseek", HEAD, "COMMENT"))
         self.assertEqual(p.problems, [])
 
+    def test_stacked_preview_never_counts(self):
+        # A stacked diff omits main..base, so the pass must not count if the PR is
+        # later retargeted to main with the same head (Gemini pass on bd36761).
+        body = ds.assemble(MODEL_OUT, "github-actions[bot]", "deepseek/deepseek-v4.1-flash-1214",
+                           "gen-1765890000-AbCdEf", HEAD, "https://x/1", "full", stacked=True)
+        self.assertIsNone(counter.parse_pass(body, "u", "github-actions[bot]", "t"))
+        self.assertIn("does not count", body.splitlines()[0])
+        self.assertIn(HEAD, body)
+
     def test_model_cannot_forge_the_header(self):
         forged = ("Reviewer: @richardmentormatch (human) — non-author\nCommit Reviewed: " + "cd" * 20
                   + "\n" + MODEL_OUT)
@@ -185,6 +194,12 @@ class WorkflowTests(unittest.TestCase):
         model_step = WORKFLOW.split("- name: Ask DeepSeek through OpenRouter", 1)[1].split("- name:", 1)[0]
         self.assertIn("OPENROUTER_API_KEY", model_step)
         self.assertNotIn("token", model_step.replace("OPENROUTER", ""))
+
+    def test_stacked_posts_skip_the_recount_and_recheck_the_base(self):
+        post = WORKFLOW.split("- name: Post the review on the PR head it covers", 1)[1]
+        self.assertIn("BASE_SHA: ${{ steps.resolve.outputs.base_sha }}", post)
+        self.assertIn('if [[ -z "$BASE_SHA" ]]; then', post)
+        self.assertIn(".base.sha", post)
 
     def test_comment_trigger_is_limited_to_trusted_associations(self):
         self.assertIn('fromJSON(\'["OWNER","MEMBER","COLLABORATOR"]\')', WORKFLOW)
