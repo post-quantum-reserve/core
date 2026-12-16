@@ -267,6 +267,66 @@ jobs:
             echo "::notice::Wire codec package and vectors absent. Skipping codec vector comparison."
           fi
 
+  g2-lake-packages:
+    name: "G2 replay: list Lake packages"
+    runs-on: ubuntu-latest
+    outputs:
+      pkgs: ${{ steps.find.outputs.pkgs }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - id: find
+        run: |
+          set -euo pipefail
+          pkgs=$(find lean -mindepth 2 -maxdepth 2 \( -name 'lakefile.lean' -o -name 'lakefile.toml' \) -exec dirname {} \; | sort -u | jq -R . | jq -cs .)
+          echo "pkgs=$pkgs" >> "$GITHUB_OUTPUT"
+
+  g2-lake-check:
+    # Non-blocking (#83): replay each package through the kernel and the five bundled external
+    # checkers, and record time and memory before anyone makes this required.
+    name: "G2 replay (non-blocking): lake check --paranoid ${{ matrix.pkg }}"
+    needs: g2-lake-packages
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        pkg: ${{ fromJSON(needs.g2-lake-packages.outputs.pkgs) }}
+    env:
+      PKG: ${{ matrix.pkg }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install elan & Bubblewrap
+        run: |
+          set -euo pipefail
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          command -v bwrap || { sudo apt-get update -q && sudo apt-get install -y -q bubblewrap; }
+          # Ubuntu 24.04 AppArmor can block the unprivileged user namespaces bwrap needs.
+          if ! bwrap --unshare-all --ro-bind / / true; then
+            echo "::notice::bwrap failed; allowing unprivileged user namespaces for this runner"
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            bwrap --unshare-all --ro-bind / / true
+          fi
+
+      - name: Build, check default-target coverage, run lake check --paranoid
+        run: |
+          set -euo pipefail
+          (cd "$PKG" && lake build)
+          {
+            echo "| package | default-target coverage | lake check --paranoid | wall | peak RSS |"
+            echo "|---|---|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          python3 -I scripts/lean_check.py "$PKG" --paranoid | tee -a "$GITHUB_STEP_SUMMARY"
+
   g1-spec-lock:
     name: "G1: Spec-Lock Integrity Check"
     runs-on: ubuntu-latest
