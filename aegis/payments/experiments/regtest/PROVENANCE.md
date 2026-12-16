@@ -42,12 +42,12 @@ package was installed in the environment that made the recordings.
   was shown.
 * **`build_tx_table` follows the earlier `adapter.table` closely.** Compare
   `git show f06816b:aegis/payments/experiments/regtest/adapter.py` with
-  `wire.py:194-286`. Both use the same row keys and the same field order in
+  `wire.py` `build_tx_table`. Both use the same row keys and the same field order in
   every submessage, including the same optional default-zero fields
   (`(11,0),(12,0),(13,1)` in the header, `(9,0)` in the previous-transaction
   metadata, `(6,0),(20,0)` on previous inputs, `(20,0)` on spending inputs).
   Both raise the same internal error text, `fixture funding` (`f06816b`
-  `adapter.py:30`, `wire.py:256`). A specification of public interface facts
+  `adapter.py:30`, and `build_tx_table` in `wire.py`). A specification of public interface facts
   and recorded bytes would not contain that string. So either the brief
   included the earlier code, or the implementer saw it.
 * **The framing and varint functions were rewritten.** They add stricter
@@ -82,16 +82,16 @@ or a byte in the committed recordings:
   and 5; `TxInput` 1–3, 5, 6, 8, 20; `TxOutput` 1–4; `PrevTx` 1, 4, 6, 7, 9;
   `PrevInput` 2–5; `PrevOutput` 1–2; `InputScriptType.SPENDWITNESS=3`;
   `OutputScriptType.PAYTOADDRESS=0` and `PAYTOWITNESS=4`. All are in
-  `messages-bitcoin.proto` at `core/v2.10.0`.
+  `messages-bitcoin.proto` at `core/v2.10.0`. Fields 6 and 20 on previous
+  inputs (`build_tx_table`) are not part of `PrevInput`; they are there
+  because the recordings contain them, and replay requires byte equality.
 * **Fields used by `emulator.py`:** `GetPublicKey` 1, 4, 5, 6, `PublicKey` 2,
   `GetAddress` 1, 2, 5 and `Address` 1 (`messages-bitcoin.proto`);
   `Features` 2, 3, 4, 12, with 30 skipped, and `LoadDevice` 1, 6
   (`messages-management.proto`); `DebugLinkDecision` 1 with
   `DebugButton.YES=1` (`messages-debug.proto`). The launch flags,
   `TREZOR_*` environment variables and UDP ports 23941/23942 are documented
-  emulator interface facts. Fields 6 and 20 on previous
-  inputs are not part of `PrevInput`; they are there because the recordings
-  contain them, and replay requires byte equality.
+  emulator interface facts.
 * **Recorded bytes:** `adapter.check` requires the `SignTx` header and every
   `TxAck` the table produces to equal, byte for byte, the host packets in
   `one.json` (14 requests), `fixture.json` (25) and `three.json` (38). So the
