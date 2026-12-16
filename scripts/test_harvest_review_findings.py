@@ -124,6 +124,10 @@ class FindingTests(unittest.TestCase):
     def test_deepseek_reproducers_33600c8(self):
         f = lambda body: list(harvest.findings(body))  # noqa: E731
         self.assertEqual(f("- **[MAJOR] `x.py:1` — fixed in `e8fe858`**"), [])
+        # A status that ends only a clause leaves the rest of the line a finding.
+        line = "- **[BLOCKING] `x.rs:1` — fixed in `e8fe858`; still accepts trailing bytes**"
+        self.assertEqual(f(line)[0][0], "BLOCKING")
+        self.assertEqual(f("- [MAJOR] Drift: resolved (see `abc1234`)."), [])
         self.assertEqual(f("Lesson: #149 — fixed by #239"), [("LESSON", "#149 — fixed by #239")])
 
     def test_merged_since_dates(self):

@@ -35,7 +35,7 @@ LESSON = re.compile(r"^\W*Lesson:\s*(.+)$", re.I)
 REF = (r"\s+(?:in|by|at|on|via)\s+(?:`[^`|]+`|#\d+|[0-9a-f]{7,40}|PR\s*#?\d+"
        r"|commit\s+`?[0-9a-f]{7,40}`?)")
 RESOLVED = re.compile(r"(?:—|--|:)\s*\**\s*(?:mostly\s+)?(?:resolved|fixed)\**"
-                      rf"(?:{REF})?\**(?=\s*(?:$|[.;,)]))", re.I)
+                      rf"(?:{REF})?\**(?=[\s.*|]*(?:\([^)]*\)[\s.*|]*)?$)", re.I)
 # A table row that reports a status restates a finding; other rows may be findings.
 # Only a cell that holds the status alone, or the status plus a parenthetical or a
 # commit, PR or issue reference, marks a resolution row.
