@@ -93,6 +93,34 @@ class FindingTests(unittest.TestCase):
             with self.subTest(row=row):
                 self.assertEqual(f(row), [])
 
+    def test_deepseek_reproducers_b90ae56(self):
+        f = lambda body: list(harvest.findings(body))  # noqa: E731
+        # "PR" or "commit" without a number does not close a status.
+        for line in ("- **[MAJOR] `x.py:1` — fixed in PR validation is missing**",
+                     "- [MAJOR] `x.py:1` — fixed in commit ordering",
+                     "| [MAJOR] | `x.py:1` | fixed in PR validation is missing |"):
+            with self.subTest(line=line):
+                self.assertEqual(len(f(line)), 1)
+        for line in ("- [MAJOR] Drift: fixed in PR 241.", "- [MAJOR] Drift: fixed in commit 1a2b3c4.",
+                     "- [MAJOR] Drift: fixed by #239", "| [MAJOR] drift | fixed in PR #241 |"):
+            with self.subTest(line=line):
+                self.assertEqual(f(line), [])
+
+    def test_long_findings_with_a_shared_prefix_stay_distinct(self):
+        head = "- [MAJOR] `x.py:1` — " + "a" * 230
+        body = f"{head} one\n{head} two"
+
+        class Fixture:
+            def request(self, method, path):
+                return {"title": "t", "merged_at": None}
+
+            def pages(self, path):
+                return [{"body": body, "html_url": "u", "user": {"login": "r"}}] if path.endswith("/reviews") else []
+
+        rows = list(harvest.harvest(Fixture(), "o/r", [5]))
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(len(r["finding"]) == 240 for r in rows))
+
     def test_merged_since_dates(self):
         self.assertEqual(harvest.utc("2026-12-09"), "2026-12-09T00:00:00Z")
         self.assertEqual(harvest.utc("2026-12-16T08:00:00+08:00"), "2026-12-16T00:00:00Z")

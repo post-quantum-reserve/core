@@ -30,15 +30,17 @@ LESSON = re.compile(r"^\W*Lesson:\s*(.+)$", re.I)
 # "Label: Resolved." / ": fixed in `abc`" restate an earlier finding. Only a status
 # that ends the clause counts, so ": fixed-length check" or "Security: Resolved
 # symlink escapes" stay findings.
+# A commit, PR or issue reference that closes a status, such as "in `e8fe858`",
+# "by #239" or "in PR 241". A bare "PR" or "commit" is ordinary text.
+REF = (r"\s+(?:in|by|at|on|via)\s+(?:`[^`|]+`|#\d+|[0-9a-f]{7,40}|PR\s*#?\d+"
+       r"|commit\s+`?[0-9a-f]{7,40}`?)")
 RESOLVED = re.compile(r"(?:—|--|:)\s*\**\s*(?:mostly\s+)?(?:resolved|fixed)\**"
-                      r"(?=\s*(?:$|[.;,)]|\s(?:in|by|at|on|via)\s+(?:`|#\d|[0-9a-f]{7,40}\b|(?:PR|commit)\b)))",
-                      re.I)
+                      rf"(?:{REF})?(?=\s*(?:$|[.;,)]))", re.I)
 # A table row that reports a status restates a finding; other rows may be findings.
 # Only a cell that holds the status alone, or the status plus a parenthetical or a
 # commit, PR or issue reference, marks a resolution row.
 STATUS_ROW = re.compile(r"\|\s*[*`]*\s*(?:mostly\s+)?(?:resolved|fixed|addressed|intentionally\s+retained)[*`]*"
-                        r"(?:\s*\([^|)]*\))?"
-                        r"(?:\s+(?:in|by|at|on|via)\s+(?:`|#\d|[0-9a-f]{7,40}\b|(?:PR|commit)\b)[^|]*)?"
+                        rf"(?:\s*\([^|)]*\))?(?:{REF})?"
                         r"[*`.\s]*(?:\||$)", re.I)
 # ANSI escape sequences first, then any remaining C0/C1 control character.
 CONTROL = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\r\n]*(?:\x07|\x1b\\)?|[\x00-\x08\x0b-\x1f\x7f-\x9f]")
@@ -56,7 +58,7 @@ FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 def _clean(text: str) -> str:
     text = HTML.sub("", re.sub(r"!\[[^\]]*\]\([^)]*\)", "", CONTROL.sub("", text)))
     text = PREFIX.sub("", text).replace("**", "")
-    return " ".join(text.split())[:240]
+    return " ".join(text.split())
 
 
 def _lines(body: str):
@@ -116,13 +118,13 @@ def harvest(gh, repo, numbers):
         seen = set()
         for item, url in sources:
             for severity, text in findings(item.get("body")):
-                key = (severity, text)
+                key = (severity, text)  # Full text: long findings can share a prefix.
                 if key in seen:  # The same finding is often re-posted on each head.
                     continue
                 seen.add(key)
                 yield {"pr": number, "title": pr["title"], "merged": bool(pr.get("merged_at")),
                        "severity": severity, "reviewer": (item.get("user") or {}).get("login", ""),
-                       "finding": text, "url": url}
+                       "finding": text[:240], "url": url}
 
 
 def utc(value: str) -> str:
