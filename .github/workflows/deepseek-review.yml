@@ -29,7 +29,7 @@ on:
         required: false
         default: high
         type: choice
-        options: [high, xhigh, "off"]
+        options: [high, max, low, xhigh, "off"]
       post:
         description: Post the review on the PR (off = job summary only)
         required: false
@@ -52,7 +52,7 @@ jobs:
        startsWith(github.event.comment.body, '/deepseek-review') &&
        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: read
       pull-requests: write
@@ -72,7 +72,7 @@ jobs:
           [[ "$PR_INPUT" =~ ^[1-9][0-9]*$ ]] || { echo "::error::PR must be a number"; exit 1; }
           model="${MODEL_INPUT:-deepseek/deepseek-v4.1-flash-1214}"
           effort="${EFFORT_INPUT:-high}"
-          [[ "$effort" =~ ^(xhigh|high|off)$ ]] || { echo "::error::Effort must be xhigh, high or off"; exit 1; }
+          [[ "$effort" =~ ^(high|max|low|xhigh|off)$ ]] || { echo "::error::Effort must be high, max, low, xhigh or off"; exit 1; }
           if [[ "$GITHUB_EVENT_NAME" == issue_comment ]]; then
             first=$(head -n1 <<< "$COMMENT" | tr -d '\r')
             [[ "$first" =~ ^/deepseek-review([[:space:]]+([^[:space:]]+))?[[:space:]]*$ ]] ||
@@ -82,15 +82,22 @@ jobs:
           [[ "$model" == auto || "$model" =~ ^deepseek/[a-z0-9][a-z0-9._-]*$ ]] ||
             { echo "::error::Model must be auto or deepseek/<name>"; exit 1; }
           pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_INPUT")
-          [[ "$(jq -r .state <<< "$pr")" == open && "$(jq -r .base.ref <<< "$pr")" == main ]] ||
-            { echo "::error::PR #$PR_INPUT is not an open PR targeting main"; exit 1; }
+          [[ "$(jq -r .state <<< "$pr")" == open ]] ||
+            { echo "::error::PR #$PR_INPUT is not open"; exit 1; }
           sha=$(jq -r .head.sha <<< "$pr")
-          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          base_sha=$(jq -r .base.sha <<< "$pr")
+          [[ "$sha" =~ ^[0-9a-f]{40}$ && "$base_sha" =~ ^[0-9a-f]{40}$ ]]
+          # A stacked PR (base is another branch) is diffed against its own base.
+          # It posts a preview without a Reviewer: line, so it never counts.
+          if [[ "$(jq -r .base.ref <<< "$pr")" == main ]]; then base_sha=""; else
+            echo "::notice::PR #$PR_INPUT is stacked on $(jq -r .base.ref <<< "$pr"); this posts a preview that does not count toward AGENTS 1.7."
+          fi
           jq -r '.body // ""' <<< "$pr" > "$RUNNER_TEMP/pr-body.txt"
           gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_INPUT/commits?per_page=100" \
             --jq '.[].commit.message' > "$RUNNER_TEMP/pr-commits.txt"
           echo "pr=$PR_INPUT" >> "$GITHUB_OUTPUT"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
           echo "model=$model" >> "$GITHUB_OUTPUT"
           echo "effort=$effort" >> "$GITHUB_OUTPUT"
 
@@ -108,11 +115,18 @@ jobs:
         env:
           PR: ${{ steps.resolve.outputs.pr }}
           SHA: ${{ steps.resolve.outputs.sha }}
+          BASE_SHA: ${{ steps.resolve.outputs.base_sha }}
         run: |
           set -euo pipefail
           git fetch --no-tags --no-recurse-submodules origin "refs/pull/$PR/head"
           test "$(git rev-parse FETCH_HEAD)" = "$SHA"
-          python3 -I scripts/deepseek_review.py prepare "$PR" "$(git rev-parse HEAD)" "$SHA" "$RUNNER_TEMP/deepseek"
+          main=$(git rev-parse HEAD)
+          if [[ -n "$BASE_SHA" ]]; then
+            git fetch --no-tags --no-recurse-submodules origin "$BASE_SHA"
+            python3 -I scripts/deepseek_review.py prepare "$PR" "$main" "$SHA" "$RUNNER_TEMP/deepseek" "$BASE_SHA"
+          else
+            python3 -I scripts/deepseek_review.py prepare "$PR" "$main" "$SHA" "$RUNNER_TEMP/deepseek"
+          fi
 
       - name: Ask DeepSeek through OpenRouter
         env:
@@ -138,16 +152,27 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ steps.resolve.outputs.pr }}
           SHA: ${{ steps.resolve.outputs.sha }}
+          BASE_SHA: ${{ steps.resolve.outputs.base_sha }}
         run: |
           set -euo pipefail
-          live=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .head.sha)
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")
+          live=$(jq -r .head.sha <<< "$pr")
           if [[ "$live" != "$SHA" ]]; then
             echo "::error::PR head moved from $SHA to $live during the review. Not posting; the review is in the job summary. Run again for the new head."
+            exit 1
+          fi
+          # The review's header depends on the base it was diffed against.
+          if [[ -z "$BASE_SHA" && "$(jq -r .base.ref <<< "$pr")" != main ]] ||
+             [[ -n "$BASE_SHA" && "$(jq -r .base.sha <<< "$pr")" != "$BASE_SHA" ]]; then
+            echo "::error::PR base changed during the review. Not posting; run again."
             exit 1
           fi
           jq -n --rawfile body "$RUNNER_TEMP/deepseek/review.md" --arg sha "$SHA" \
             '{body: $body, commit_id: $sha, event: "COMMENT"}' |
             gh api --method POST "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --input - --jq .html_url
           # Reviews posted with GITHUB_TOKEN start no workflows, so ask for a recount.
-          gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/review-passes.yml/dispatches" \
-            -f ref=main -f "inputs[pr]=$PR" --silent || echo "::warning::Recount not started; the scheduled recount will pick it up."
+          # The recount only accepts PRs into main; a stacked preview never counts.
+          if [[ -z "$BASE_SHA" ]]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/review-passes.yml/dispatches" \
+              -f ref=main -f "inputs[pr]=$PR" --silent || echo "::warning::Recount not started; the scheduled recount will pick it up."
+          fi
