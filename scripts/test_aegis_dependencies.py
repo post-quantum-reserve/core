@@ -1,5 +1,6 @@
 """G0 companion for the Aegis regtest harness. Runs without third-party imports."""
 import ast
+import re
 from hashlib import sha256
 import importlib.util
 from pathlib import Path
@@ -54,18 +55,43 @@ class PythonDependencies(unittest.TestCase):
 
 
 WIRE_MODULES = {'wire','adapter','emulator'}
+HARNESS = HERE.relative_to(ROOT)
+PRUNE = {'.git','.venv','venv','target','.lake','node_modules','__pycache__'}
+
+
+def import_targets(src, package):
+    """Full dotted names a file imports, with relative imports resolved against its package."""
+    names = set()
+    for node in ast.walk(ast.parse(src)):
+        if isinstance(node,ast.Import):
+            names.update(alias.name for alias in node.names)
+        elif isinstance(node,ast.ImportFrom):
+            base = list(package[:len(package)-node.level+1]) if node.level else []
+            if node.module:
+                base += node.module.split('.')
+            names.update('.'.join(base+[alias.name]) for alias in node.names)
+            names.add('.'.join(base))
+    return names
 
 
 def outside_uses(root):
     """Python files outside the harness that import or name its Trezor wire code."""
     found = []
+    harness = root/HARNESS
     for file in root.rglob('*.py'):
         rel = file.relative_to(root)
-        if '.git' in rel.parts or file.is_relative_to(HERE) or \
+        if PRUNE & set(rel.parts) or file.is_relative_to(harness) or \
            (rel.parts[0] == 'scripts' and rel.name.startswith('test_aegis_')):
             continue
         src = file.read_text(errors='replace')
-        if imports(src) & WIRE_MODULES or 'experiments/regtest' in src:
+        try:
+            targets = import_targets(src, rel.parent.parts)
+        except SyntaxError:
+            targets = set()
+        parts = {p for t in targets for p in t.split('.')}
+        named = any(k in src for k in ('experiments/regtest','experiments.regtest')) or \
+            ('experiments' in src and 'regtest' in src)
+        if parts & WIRE_MODULES or any('experiments.regtest' in t for t in targets) or named:
             found.append(str(rel))
     return found
 
@@ -75,18 +101,35 @@ class TrezorWireProvenance(unittest.TestCase):
 
     def test_determination_signed(self):
         record = (HERE/'PROVENANCE.md').read_text()
-        self.assertIn('Signed: @richardmentormatch', record)
-        self.assertFalse('Signed: _pending_' in record, 'unsigned determination in PROVENANCE.md')
+        det = record.split('\n## Maintainer determination\n',1)[1]
+        self.assertNotIn('draft', det.lower())
+        sections = det.split('\n### ')[1:]
+        self.assertGreaterEqual(len(sections), 1)
+        signed = re.compile(r'(?m)^>\s*Signed:\s*@richardmentormatch,\s*\d{4}-\d{2}-\d{2}\s*$')
+        for section in sections:
+            self.assertRegex(section, signed, section.splitlines()[0])
 
     def test_wire_code_not_used_outside_harness(self):
         self.assertEqual(outside_uses(ROOT), [])
 
     def test_outside_use_detected(self):
         import tempfile
+        cases = {
+            'aegis/product/a.py': 'from wire import build_tx_table\n',
+            'aegis/product/b.py': 'from aegis.payments.experiments.regtest.wire import build_tx_table\n',
+            'aegis/product/c.py': 'import aegis.payments.experiments.regtest.wire as w\n',
+            'aegis/product/d.py': 'from aegis.payments.experiments.regtest import wire\n',
+            'aegis/payments/e.py': 'from .experiments.regtest import wire\n',
+            'aegis/payments/experiments/f.py': 'from .regtest import table\n',
+            'g.py': 'p = "aegis/payments/experiments/regtest/wire.py"\n',
+            'h.py': "p = Path('aegis')/'payments'/'experiments'/'regtest'/'wire.py'\n",
+        }
         with tempfile.TemporaryDirectory() as tmp:
-            fake = Path(tmp)/'aegis/product/codec.py'
-            fake.parent.mkdir(parents=True)
-            fake.write_text('from wire import build_tx_table\n')
-            (Path(tmp)/'other.py').write_text('p = "aegis/payments/experiments/regtest/wire.py"\n')
-            (Path(tmp)/'clean.py').write_text('import json\n')
-            self.assertEqual(sorted(outside_uses(Path(tmp))), ['aegis/product/codec.py','other.py'])
+            root = Path(tmp)
+            for name, src in cases.items() | {
+                    'clean.py': 'import json\n',
+                    '.venv/lib/adapter.py': 'import wire\n',
+                    str(HARNESS/'adapter.py'): 'from wire import fields\n'}.items():
+                (root/name).parent.mkdir(parents=True, exist_ok=True)
+                (root/name).write_text(src)
+            self.assertEqual(sorted(outside_uses(root)), sorted(cases))

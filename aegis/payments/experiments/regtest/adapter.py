@@ -1,4 +1,9 @@
-"""Regtest fixture profile. Build an immutable request/response dictionary from facts."""
+"""Regtest fixture profile. Build an immutable request/response dictionary from facts.
+
+Regtest harness tooling only: see PROVENANCE.md for where this code came from
+and the maintainer's Constitution §3.1 determination. Product code must not
+import or copy it.
+"""
 import json
 from pathlib import Path
 from embit.hashes import double_sha256
