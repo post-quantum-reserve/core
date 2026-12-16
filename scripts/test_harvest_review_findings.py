@@ -37,6 +37,40 @@ class FindingTests(unittest.TestCase):
         self.assertEqual(rows[2][1], "L-261216-abcd")
         self.assertEqual(list(harvest.findings(CODEX)), [("P1", "Verify the signature first")])
 
+    def test_reviewer_reproducers(self):
+        f = lambda body: list(harvest.findings(body))  # noqa: E731
+        # A status word that does not end the clause is part of the finding.
+        self.assertEqual(f("- **[BLOCKING] `merkle.rs:42`: fixed-length sibling check skipped**")[0][0], "BLOCKING")
+        badge = "**<sub><sub>![P1 Badge](https://img.shields.io/badge/P1-orange)</sub></sub>  "
+        self.assertEqual(f(badge + "Security: Resolved symlink path escapes repository root**"),
+                         [("P1", "Security: Resolved symlink path escapes repository root")])
+        self.assertEqual(f(badge + "256-byte context narrowing wraps to 0**"),
+                         [("P1", "256-byte context narrowing wraps to 0")])
+        # Issue numbers in Lesson footers and comparisons or generics in text survive.
+        self.assertEqual(f("Lesson: #149"), [("LESSON", "#149")])
+        self.assertEqual(f("Lesson: #149 — bounds in wrong direction"), [("LESSON", "#149 — bounds in wrong direction")])
+        self.assertIn("`c < i` and `p > debit` co-drift",
+                      f("1. **[MAJOR] `Payment.lean:9` — `c < i` and `p > debit` co-drift**")[0][1])
+        self.assertIn("Vec<Option<u8>>", f("- [MINOR] `Vec<Option<u8>>` is unbounded")[0][1])
+        # Fences: a longer outer fence hides an inner example, and the real finding after it counts.
+        body = "````md\n```text\n- [BLOCKING] sample\n```\n````\n- **[BLOCKING] `a.rs:1` — real blocker**"
+        self.assertEqual(f(body), [("BLOCKING", "[BLOCKING] `a.rs:1` — real blocker")])
+        self.assertEqual(f("~~~\n```\n- [MAJOR] sample\n~~~\n- [MAJOR] real"), [("MAJOR", "[MAJOR] real")])
+        self.assertEqual(f("```x``` span\n- [MAJOR] real"), [("MAJOR", "[MAJOR] real")])
+        # Negated prose is not a finding; headed findings are.
+        self.assertEqual(f("None ([BLOCKING] or [MAJOR]) remain.\n0 [BLOCKING] findings."), [])
+        self.assertEqual(f("### Finding 1 — [BLOCKING] inverted bound")[0][0], "BLOCKING")
+        # A tag alone on its line takes the next line as its text, so two such comments stay distinct.
+        self.assertEqual(f("**[MAJOR]**\n\nWindow excludes the empty chain."),
+                         [("MAJOR", "[MAJOR] Window excludes the empty chain.")])
+
+    def test_merged_since_dates(self):
+        self.assertEqual(harvest.utc("2026-12-09"), "2026-12-09T00:00:00Z")
+        self.assertEqual(harvest.utc("2026-12-16T08:00:00+08:00"), "2026-12-16T00:00:00Z")
+        for bad in ("2026/12/09", "2026-12-09T08:00:00", "yesterday"):
+            with self.assertRaises(ValueError):
+                harvest.utc(bad)
+
     def test_empty_body(self):
         self.assertEqual(list(harvest.findings(None)), [])
 
@@ -46,13 +80,17 @@ class HarvestTests(unittest.TestCase):
         class Fixture:
             def request(self, method, path):
                 assert method == "GET"
+                if path.startswith("/repos/o/r/pulls?state=closed"):
+                    # Sorted by updated_at, newest first; paging stops at the first older PR.
+                    assert path.endswith("&page=1"), path
+                    return [{"number": 1, "merged_at": "2026-12-10T00:00:00Z", "updated_at": "2026-12-11T00:00:00Z"},
+                            {"number": 2, "merged_at": None, "updated_at": "2026-12-10T00:00:00Z"},
+                            {"number": 3, "merged_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-09T05:00:00Z"},
+                            {"number": 4, "merged_at": "2026-12-01T00:00:00Z", "updated_at": "2026-12-01T00:00:00Z"}
+                            ] + [{"number": 9, "merged_at": "2026-12-12T00:00:00Z", "updated_at": "2026-11-01T00:00:00Z"}] * 96
                 return {"title": "t", "merged_at": "2026-12-10T00:00:00Z"}
 
             def pages(self, path):
-                if path.startswith("/repos/o/r/pulls?state=closed"):
-                    return [{"number": 1, "merged_at": "2026-12-10T00:00:00Z"},
-                            {"number": 2, "merged_at": None},
-                            {"number": 3, "merged_at": "2026-12-01T00:00:00Z"}]
                 if path == "/repos/o/r/pulls/1/reviews":
                     # The same finding re-posted on a later head is listed once.
                     return [{"body": REVIEW, "html_url": "u1", "user": {"login": "a"}},
@@ -62,7 +100,7 @@ class HarvestTests(unittest.TestCase):
                 raise AssertionError(path)
 
         gh = Fixture()
-        self.assertEqual(list(harvest.merged_since(gh, "o/r", "2026-12-09")), [1])
+        self.assertEqual(list(harvest.merged_since(gh, "o/r", harvest.utc("2026-12-09"))), [1])
         rows = list(harvest.harvest(gh, "o/r", [1]))
         self.assertEqual(len(rows), 3)
         self.assertTrue(all(r["url"] == "u1" and r["merged"] for r in rows))

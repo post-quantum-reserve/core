@@ -9,5 +9,5 @@
     ".config/mutants.toml"
   ],
   "coverage": "one",
-  "gap": "Only core-types runs boundary mutants (G3c cargo-mutants on the PR diff). Python and Lean checkers (aegis/, scripts/) have no mutation or boundary-vector gate, which is where #239, #240 and #241 found this class."
+  "gap": "Only crates/core-types runs boundary mutants (G3c filters cargo-mutants --in-diff to crates/core-types/**/*.rs). Other Rust code (crates/crypto-diff, where #135's ctx.len() as u8 bug was, aegis/payments/pilot, a future crates/node) and the Python and Lean checkers (aegis/, scripts/) have no mutation or boundary-vector gate, which is where #135, #239, #240 and #241 found this class."
 }

@@ -3,9 +3,10 @@
   "date": "2026-12-16",
   "origin": "Review findings on #91 (CollisionWitness statement vacuous by pigeonhole), #233 (ExecutionIntegrity satisfied by <none, none>; RefusalFieldsValid needs only an existential output), #241 (MatchAmountsStmt omits three caps)",
   "mistake": "Locked Lean statements were true for trivial or unintended reasons (vacuous witnesses, unconstrained existentials, omitted conditions), so a proof passed G2 without constraining the behaviour the spec was meant to pin down.",
-  "rule": "Every new *Spec.lean statement ships with a non-vacuity example in its proofs: a concrete bad input it rejects, and a concrete good input it accepts, each named after the rule it exercises.",
+  "rule": "Every new locked *Spec.lean statement ships, in its *Proofs.lean, with a witness that its hypotheses and non-trivial branch are satisfiable and a refutation (¬ Stmt broken) of a deliberately broken candidate, such as one that accepts everything or drops an enforced condition; accept and reject examples of the executable checker alone do not count.",
   "checks": [
-    "lean/formalization.yaml"
+    "REVIEW.md",
+    ".agents/skills/lean-rust-formal-parity/SKILL.md"
   ],
   "coverage": "judgment"
 }

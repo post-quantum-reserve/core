@@ -23,6 +23,7 @@ Before admitting code into consensus or fork-choice paths (`crates/core-types`, 
 - Never weaken, edit, or delete theorem statements in locked `*Spec.lean` files without explicit `spec-lock-approved` maintainer review.
 - Place proofs in `*Proofs.lean` and reusable pure-Lean lemmas in `lean/CoreLemmas/`.
 - Check new specs for non-vacuity, exact bit-width/overflow alignment with Rust types (`u64` vs unbounded `Nat` — `L008`), and register theorems in [`lean/formalization.yaml`](../../../lean/formalization.yaml).
+- Prove non-vacuity of each locked `Prop` statement, not only of the executable checker (`L-261216-qzii`). In `*Proofs.lean`, add (a) a witness that the statement's hypotheses and its non-trivial branch are satisfiable, and (b) a refutation `¬ Stmt broken` for a deliberately broken candidate, such as one that accepts everything or drops one enforced condition. Accept and reject examples of `verify` alone did not catch #91, #233 or #241.
 
 ## 3. Zero-Sorry & Standard Axioms (Gate G2)
 

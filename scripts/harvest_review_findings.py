@@ -11,6 +11,7 @@ turning a class into a lesson, stays with a person or agent following
     python3 scripts/harvest_review_findings.py --repo OWNER/NAME --prs 221 233 --json
 """
 import argparse
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -26,36 +27,66 @@ TAG = re.compile(r"\[(BLOCKING|MAJOR|MINOR|NIT)\]", re.I)
 BADGE = re.compile(r"!\[(P[0-3]) Badge\]")
 # REVIEW.md "Lesson:" footers that name a class or a tracking issue.
 LESSON = re.compile(r"^\W*Lesson:\s*(.+)$", re.I)
-RESOLVED = re.compile(r":\s*(?:mostly\s+)?(?:resolved|fixed)\b", re.I)
+# "Label: Resolved." / ": fixed in `abc`" restate an earlier finding. Only a status
+# that ends the clause counts, so ": fixed-length check" or "Security: Resolved
+# symlink escapes" stay findings.
+RESOLVED = re.compile(r"(?:—|--|:)\s*\**\s*(?:mostly\s+)?(?:resolved|fixed)\**"
+                      r"(?=\s*(?:$|[.;,)]|\s(?:in|by|at|on|via)\b))", re.I)
+# Markdown structure before the text: blockquote, list marker or heading.
+PREFIX = re.compile(r"^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?")
+# Only real HTML tags; generics like Vec<u8> and comparisons like c < i survive.
+HTML = re.compile(r"</?(?:sub|sup|br|b|i|em|strong|code|p|span|div|details|summary|a|img|relative-time)"
+                  r"(?:\s[^<>]*)?/?>", re.I)
+# Text a reviewer puts before a tag in a heading, such as "Finding 1 —".
+LABEL = re.compile(r"^(?:finding|issue|item)?\s*\d*\s*[—–:.-]?\s*$", re.I)
+NEGATED = re.compile(r"\b(?:no|none|zero|neither|without)\b|(?:^|\s)0\s*$", re.I)
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
 
-def _clean(line: str) -> str:
-    line = re.sub(r"<[^>]+>|!\[[^\]]*\]\([^)]*\)", "", line)
-    line = re.sub(r"^[\s>*\-0-9.)#]+", "", line).replace("**", "")
-    return " ".join(line.split())[:240]
+def _clean(text: str) -> str:
+    text = HTML.sub("", re.sub(r"!\[[^\]]*\]\([^)]*\)", "", text))
+    text = PREFIX.sub("", text).replace("**", "")
+    return " ".join(text.split())[:240]
+
+
+def _lines(body: str):
+    """Yield (line, next nonblank line) outside CommonMark fenced code blocks."""
+    lines = (body or "").splitlines()
+    fence = ""
+    for i, line in enumerate(lines):
+        if fence:
+            if re.fullmatch(rf" {{0,3}}{re.escape(fence[0])}{{{len(fence)},}}[ \t]*", line):
+                fence = ""
+            continue
+        opening = FENCE.match(line)
+        # A backtick fence's info string cannot hold backticks (```x``` is a span).
+        if opening and not (opening[1][0] == "`" and "`" in opening[2]):
+            fence = opening[1]
+            continue
+        following = next((n for n in lines[i + 1:] if n.strip()), "")
+        yield line, following
 
 
 def findings(body: str):
-    """Yield (severity, first line) for each tagged finding in one comment."""
-    in_fence = False
-    for line in (body or "").splitlines():
-        if line.lstrip().startswith(("```", "~~~")):
-            in_fence = not in_fence
-            continue
-        if in_fence:
-            continue
+    """Yield (severity, finding text) for each tagged finding in one comment."""
+    for line, following in _lines(body):
         # Resolution tables and "X: Resolved." lines restate a finding; keep the original.
         if line.lstrip().startswith("|") or RESOLVED.search(line):
             continue
         badge = BADGE.search(line)
         if badge:
-            yield badge[1].upper(), _clean(line)
+            yield badge[1].upper(), _clean(line) or _clean(following)
             continue
         tag = TAG.search(line)
-        # A tag in prose ("no [BLOCKING] findings") is not a finding: require it
-        # near the start of a list item, heading or bold label.
-        if tag and tag.start() <= 12 and not re.search(r"\bno\b|\bzero\b", line[:tag.start()], re.I):
-            yield tag[1].upper(), _clean(line[tag.start():])
+        if tag:
+            before = PREFIX.sub("", line[:tag.start()]).replace("*", "").replace("`", "")
+            # A tag in prose ("No [BLOCKING] findings", "0 [MAJOR]") is not a finding.
+            if LABEL.match(before) and not NEGATED.search(before):
+                text = _clean(line[tag.start():])
+                if not _clean(TAG.sub("", text).strip("`* ")):
+                    # "**[MAJOR]**" alone on its line: the finding is on the next one.
+                    text = f"{text} {_clean(following)}"
+                yield tag[1].upper(), text
             continue
         lesson = LESSON.match(line)
         if lesson and not re.match(r"none\b", lesson[1].strip("`* "), re.I):
@@ -82,10 +113,31 @@ def harvest(gh, repo, numbers):
                        "finding": text, "url": url}
 
 
+def utc(value: str) -> str:
+    """Normalise an ISO-8601 date or timestamp to GitHub's UTC form."""
+    stamp = datetime.fromisoformat(value.strip())
+    if stamp.tzinfo is None:
+        if "T" in value or " " in value.strip():
+            raise ValueError("timestamp needs a time zone, such as Z or +08:00")
+        stamp = stamp.replace(tzinfo=timezone.utc)  # A bare date means UTC midnight.
+    return stamp.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def merged_since(gh, repo, since):
-    for pr in gh.pages(f"/repos/{repo}/pulls?state=closed&base=main&sort=updated&direction=desc"):
-        if pr.get("merged_at") and pr["merged_at"] >= since:
-            yield pr["number"]
+    """PRs merged into main at or after since (UTC, as from utc())."""
+    page = 1
+    while True:
+        batch = gh.request("GET", f"/repos/{repo}/pulls?state=closed&base=main&sort=updated"
+                                  f"&direction=desc&per_page=100&page={page}")
+        for pr in batch:
+            # updated_at >= merged_at, so nothing older can have merged after since.
+            if (pr.get("updated_at") or "") < since:
+                return
+            if pr.get("merged_at") and pr["merged_at"] >= since:
+                yield pr["number"]
+        if len(batch) < 100:
+            return
+        page += 1
 
 
 def main():
@@ -97,6 +149,11 @@ def main():
     args = parser.parse_args()
     if not args.merged_since and not args.prs:
         parser.error("give --merged-since, --prs or both")
+    if args.merged_since:
+        try:
+            args.merged_since = utc(args.merged_since)
+        except ValueError as err:
+            parser.error(f"--merged-since: {err}")
     gh = GitHub(os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN"))
     numbers = sorted(set(args.prs) | set(merged_since(gh, args.repo, args.merged_since)
                                          if args.merged_since else set()))
