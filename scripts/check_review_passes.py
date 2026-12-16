@@ -35,7 +35,8 @@ CATEGORY_GLOBS = [
     "ARCHITECTURE.md", "CONSTITUTION.md", "INCENTIVES.md", "deny.toml", "AGENTS.md",
     "CLAUDE.md", "REVIEW.md", "LESSONS.md", "CONTRIBUTING.md", ".github/workflows/*",
     ".agents/skills/*", ".claude/skills/*", "lessons/*", "scripts/repo_lint.py",
-    "scripts/lesson_id.py", "scripts/check_review_passes.py", "rfcs/*", "*Spec.lean",
+    "scripts/lesson_id.py", "scripts/check_review_passes.py", "scripts/check_learning_rollout.py",
+    "scripts/review_package.py", "scripts/deepseek_review.py", "rfcs/*", "*Spec.lean",
     "lean/*/Axiom*.lean",
 ]
 CATEGORY_LABEL = "multi-pass-review"
@@ -238,6 +239,10 @@ def decision_lines(body: str):
             if opening:
                 fence = opening[1] or opening[2]
                 continue
+        # Four spaces or a tab make an indented code block or nested example.
+        # Skip it before scanning, so an example <!-- cannot hide later lines.
+        if not comment and line.startswith(("    ", "\t")):
+            continue
         # Only paired, equal-width backtick runs form a same-line code span.
         # A literal <!-- inside one must not hide the rest of the description.
         tokens = list(re.finditer(r"`+|<!--|-->", line))
@@ -262,7 +267,7 @@ def decision_lines(body: str):
         if not comment:
             visible.append(line[start:])
         text = "".join(visible)
-        # Four spaces or a tab make an indented code block or nested example.
+        # Text left after a comment closes on this line follows the same rule.
         if text.startswith(("    ", "\t")):
             continue
         text = text.strip()
@@ -280,7 +285,7 @@ def learning_error(body: str, changes: list[dict]) -> str:
     if len(parts) < 2 or parts[0] != "Learning:" or not sep or not re.search(r"\w", reason):
         return "Use Learning: <decision> | <reason> (LESSONS.md)"
     kind, *refs = parts[1:]
-    added = {f["filename"] for f in changes if f.get("status") in ("added", "renamed")
+    added = {f["filename"] for f in changes if f.get("status") in ("added", "renamed", "copied")
              and re.fullmatch(r"lessons/entries/[^/]+\.json", f["filename"])}
     if kind == "new" or added:
         if (kind != "new" or not refs or not all(LESSON_ID.fullmatch(r) for r in refs)

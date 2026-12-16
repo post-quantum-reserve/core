@@ -74,10 +74,25 @@ class LearningTests(unittest.TestCase):
         self.assertEqual(list(decisions("   Learning: none | Three spaces.")),
                          ["Learning: none | Three spaces."])
 
+    def test_indented_comment_opener(self):
+        decisions = check_review_passes.decision_lines
+        # An indented example <!-- must not hide the real decision line...
+        body = "    <!-- example\nLearning: none | Real."
+        self.assertEqual(list(decisions(body)), ["Learning: none | Real."])
+        # ...nor hide a duplicate from the exactly-one check.
+        body = "Learning: none | One.\n\t<!--\nLearning: none | Two."
+        self.assertEqual(len(list(decisions(body))), 2)
+        self.assertTrue(check_review_passes.learning_error(body, []))
+        # An indented --> still closes a real comment.
+        body = "<!--\n    -->\nLearning: none | After."
+        self.assertEqual(list(decisions(body)), ["Learning: none | After."])
+
     def test_renamed_entry(self):
-        changes = [{"filename": "lessons/entries/L123.json", "status": "renamed"}]
-        self.assertTrue(check_review_passes.learning_error("Learning: none | rename", changes))
-        self.assertFalse(check_review_passes.learning_error("Learning: new L123 | rename", changes))
+        for status in ("renamed", "copied"):
+            changes = [{"filename": "lessons/entries/L123.json", "status": status}]
+            with self.subTest(status=status):
+                self.assertTrue(check_review_passes.learning_error("Learning: none | rename", changes))
+                self.assertFalse(check_review_passes.learning_error("Learning: new L123 | rename", changes))
 
     def test_decisions(self):
         files = [{"filename": "src/lib.rs", "status": "modified"}]

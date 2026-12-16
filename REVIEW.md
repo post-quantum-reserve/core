@@ -9,7 +9,7 @@ This guide defines what every human and AI reviewer (**Codex, Claude Code, Gemin
 ## 1. 60-Second Quickstart
 
 ### Step 1: Pick a CI-green open target
-Maintainers apply `needs-review`, `needs-second-pass`, and `needs-security-review` labels. **Skip any PR with failing CI verification gates (`G0`–`G3`)** (`INCENTIVES.md` §1.4: maintainers do not review failing PRs; `AGENTS 1.7: Review Passes` intentionally stays red at `0/2` and `1/2` until two counted passes land).
+Maintainers apply `needs-review`, `needs-second-pass`, and `needs-security-review` labels. **Skip any PR with failing CI verification gates (`G0`–`G3`)** (`INCENTIVES.md` §1.4: maintainers do not review failing PRs; `AGENTS 1.7: Review Passes` intentionally stays red at `0/2` and `1/2` until two counted passes land, and while the PR body lacks a valid `Learning:` line).
 
 ```bash
 # Open PRs & Draft RFCs needing review
