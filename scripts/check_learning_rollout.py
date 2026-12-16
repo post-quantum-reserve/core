@@ -1,8 +1,11 @@
 """Report open PRs targeting main that would fail the learning decision check."""
 import argparse
 import os
+from pathlib import Path
+import sys
 
-import check_review_passes as checker
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_review_passes as checker  # noqa: E402
 
 
 def report(gh, repo):

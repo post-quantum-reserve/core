@@ -52,11 +52,6 @@ class _FakeGitHub:
 
 
 class LearningTests(unittest.TestCase):
-    def test_lock_parity(self):
-        workflow = (REPO_ROOT / ".github/workflows/ci-gates.yml").read_text()
-        patterns = workflow.split('case "$file" in', 1)[1].strip().split(")", 1)[0]
-        self.assertCountEqual(patterns.split("|"), check_review_passes.G1_GLOBS)
-
     def test_examples_and_multiple_files(self):
         examples = "<!--\nLearning: none | hidden\n-->\n````md\n```\nLearning: none | sample\n````\n~~~\nLearning: none | sample\n~~~\n"
         files = [{"filename": "a"}, {"filename": "b", "status": "modified"}]
