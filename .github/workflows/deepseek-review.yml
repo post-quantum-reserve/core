@@ -6,7 +6,7 @@ run-name: "DeepSeek review of PR #${{ inputs.pr || github.event.issue.number }}"
 #   - Actions → "DeepSeek review (OpenRouter)" → Run workflow, with the PR number;
 #   - a PR comment starting with /deepseek-review (optionally followed by an
 #     OpenRouter DeepSeek model id) from an owner, org member or collaborator.
-# Defaults: deepseek/deepseek-v4-pro at reasoning effort xhigh.
+# Defaults: deepseek/deepseek-v4.1-flash-1214 at reasoning effort high.
 # Needs the repository secret OPENROUTER_API_KEY.
 #
 # The PR's code is never checked out into the working tree or run: the scripts
@@ -22,14 +22,14 @@ on:
       model:
         description: OpenRouter model id (deepseek/...), or auto for the newest DeepSeek model
         required: false
-        default: deepseek/deepseek-v4-pro
+        default: deepseek/deepseek-v4.1-flash-1214
         type: string
       effort:
         description: Reasoning effort sent to OpenRouter
         required: false
-        default: xhigh
+        default: high
         type: choice
-        options: [xhigh, high, "off"]
+        options: [high, xhigh, "off"]
       post:
         description: Post the review on the PR (off = job summary only)
         required: false
@@ -70,14 +70,14 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$PR_INPUT" =~ ^[1-9][0-9]*$ ]] || { echo "::error::PR must be a number"; exit 1; }
-          model="${MODEL_INPUT:-deepseek/deepseek-v4-pro}"
-          effort="${EFFORT_INPUT:-xhigh}"
+          model="${MODEL_INPUT:-deepseek/deepseek-v4.1-flash-1214}"
+          effort="${EFFORT_INPUT:-high}"
           [[ "$effort" =~ ^(xhigh|high|off)$ ]] || { echo "::error::Effort must be xhigh, high or off"; exit 1; }
           if [[ "$GITHUB_EVENT_NAME" == issue_comment ]]; then
             first=$(head -n1 <<< "$COMMENT" | tr -d '\r')
             [[ "$first" =~ ^/deepseek-review([[:space:]]+([^[:space:]]+))?[[:space:]]*$ ]] ||
               { echo "::error::Use '/deepseek-review' or '/deepseek-review <model>'"; exit 1; }
-            model="${BASH_REMATCH[2]:-deepseek/deepseek-v4-pro}"
+            model="${BASH_REMATCH[2]:-deepseek/deepseek-v4.1-flash-1214}"
           fi
           [[ "$model" == auto || "$model" =~ ^deepseek/[a-z0-9][a-z0-9._-]*$ ]] ||
             { echo "::error::Model must be auto or deepseek/<name>"; exit 1; }

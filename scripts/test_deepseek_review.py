@@ -76,15 +76,15 @@ class ModelTests(unittest.TestCase):
 class ReasoningTests(unittest.TestCase):
     def test_effort_maps_to_openrouter_reasoning(self):
         self.assertEqual(ds.reasoning_param("xhigh"), {"effort": "xhigh"})
-        self.assertEqual(ds.reasoning_param(""), {"effort": "xhigh"})
+        self.assertEqual(ds.reasoning_param(""), {"effort": "high"})
         self.assertEqual(ds.reasoning_param("off"), {"enabled": False})
         with self.assertRaises(SystemExit):
             ds.reasoning_param("max")
 
     def test_default_model_is_a_single_family_deepseek_id(self):
-        self.assertEqual(ds.resolve_model(""), "deepseek/deepseek-v4-pro")
-        self.assertIn("default: deepseek/deepseek-v4-pro", WORKFLOW)
-        self.assertIn("default: xhigh", WORKFLOW)
+        self.assertEqual(ds.resolve_model(""), "deepseek/deepseek-v4.1-flash-1214")
+        self.assertIn("default: deepseek/deepseek-v4.1-flash-1214", WORKFLOW)
+        self.assertIn("default: high", WORKFLOW)
 
 
 class DisclosureTests(unittest.TestCase):

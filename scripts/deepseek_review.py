@@ -33,7 +33,7 @@ OPENROUTER = os.environ.get("OPENROUTER_API_URL", "https://openrouter.ai/api/v1"
 MAX_INPUT_CHARS = int(os.environ.get("DEEPSEEK_MAX_INPUT_CHARS", "400000"))
 # Reasoning tokens count against max_tokens on OpenRouter, so leave room for thinking.
 MAX_OUTPUT_TOKENS = int(os.environ.get("DEEPSEEK_MAX_OUTPUT_TOKENS", "64000"))
-DEFAULT_MODEL = "deepseek/deepseek-v4-pro"
+DEFAULT_MODEL = "deepseek/deepseek-v4.1-flash-1214"
 EFFORTS = ("high", "xhigh", "off")
 GITHUB_BODY_LIMIT = 65000
 MODEL_ID = re.compile(r"deepseek/[a-z0-9][a-z0-9._-]*")
@@ -207,7 +207,7 @@ def assemble(review: str, handle: str, model: str, session: str, head: str,
 
 
 def reasoning_param(effort: str) -> dict:
-    effort = (effort or "xhigh").strip()
+    effort = (effort or "high").strip()
     if effort not in EFFORTS:
         die(f"Effort must be one of {', '.join(EFFORTS)}, got {effort!r}.")
     return {"enabled": False} if effort == "off" else {"effort": effort}
