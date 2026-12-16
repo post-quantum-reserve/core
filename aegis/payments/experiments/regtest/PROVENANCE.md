@@ -119,7 +119,9 @@ follows the `f06816b` code described above.
 **Status:** Original determination made by @richardmentormatch on
 2026-12-16 in
 [#233](https://github.com/post-quantum-reserve/core/pull/233#issuecomment-7763933848)
-(text below, unchanged). Amendment 1 is a **DRAFT** and not yet made.
+(text below, unchanged). Amendment 1 made by @richardmentormatch on
+2026-12-16 in
+[#237](https://github.com/post-quantum-reserve/core/pull/237#issuecomment-7772974715).
 
 ### Original (signed)
 
@@ -154,27 +156,19 @@ follows the `f06816b` code described above.
 >
 > Signed: @richardmentormatch, 2026-12-16
 
-### Amendment 1 (DRAFT, awaiting @richardmentormatch)
+### Amendment 1 (signed)
 
-> 1. **Scope.** The determination above also covers `adapter.table`,
->    `adapter.sign`, `adapter.check` and the rest of `adapter.py`'s wire
->    handling, not only `Exchange`.
-> 2. **Why §3.1's second sentence does not require a clean-room rebuild.**
->    §3.1 asks for clean-room re-implementation of "any pattern inspired by
->    copyleft work". This code talks to an external device over that
->    device's published wire interface: its message IDs, field numbers, enum
->    values, framing and launch flags. Speaking a published interface so
->    that an external peer accepts the bytes is interoperability, not a
->    pattern taken from a copyleft implementation's internals. The bytes
->    themselves are fixed by the committed recordings. What would count as a
->    copyleft pattern, such as `trezorlib`'s client state machine, its
->    protobuf reflection layer or its message classes, is not reproduced:
->    the code is a fixed reply table, a bounded request loop and a UDP
->    client.
+Posted by @richardmentormatch on 2026-12-16 in
+[#237](https://github.com/post-quantum-reserve/core/pull/237#issuecomment-7772974715),
+copied word for word:
+
+> As maintainer, I make Amendment 1 to the Constitution §3.1 determination for aegis/payments/experiments/regtest/, as written in PROVENANCE.md at b3e9f39:
 >
-> Signed: _pending_ (@richardmentormatch, date)
+> 1. Scope. The determination also covers adapter.table, adapter.sign, adapter.check and the rest of adapter.py's wire handling, not only Exchange.
+> 2. This code talks to an external device over that device's published wire interface: its message IDs, field numbers, enum values, framing and launch flags. Speaking a published interface so that an external peer accepts the bytes is interoperability, not a pattern taken from a copyleft implementation's internals. The bytes themselves are fixed by the committed recordings. trezorlib's client state machine, protobuf reflection layer and message classes are not reproduced.
+>
+> Signed: @richardmentormatch, 2026-12-16
 
-To make Amendment 1, replace `_pending_` with the date and change the status
-line, or post the amendment as a comment from that account and link it here.
-`scripts/test_aegis_dependencies.py` fails while any signature line still
-reads pending, so #233 cannot pass CI into `main` with an unsigned amendment.
+Any further amendment goes below with its own signature line.
+`scripts/test_aegis_dependencies.py` fails while any signature line is still
+pending.
