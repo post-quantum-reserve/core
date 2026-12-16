@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 RULES = ("REVIEW.md", "AGENTS.md", "CONSTITUTION.md", "ARCHITECTURE.md",
-         "INCENTIVES.md", "SECURITY.md")
+         "INCENTIVES.md", "SECURITY.md", "LESSONS.md")
 LIMIT = 4_000_000
 
 
@@ -61,9 +61,11 @@ def build(number, base, head):
         return f"\n## {label}\n\n{fence}\n{body}{'' if body.endswith(chr(10)) else chr(10)}{fence}\n"
 
     context = ["rfcs/specs/wave2-tier1-consensus.md", "Cargo.toml", "deny.toml"]
-    paths = git("ls-tree", "-r", "--name-only", base, "--", "lean", "crates")
+    paths = git("ls-tree", "-r", "--name-only", base, "--", "lean", "crates", "lessons/entries")
+    # Lesson records let a delegated reviewer check a PR's AGENTS.md §1.8 decision.
     context.extend(p for p in paths.decode().splitlines()
-                   if p.endswith(("Spec.lean", "/Cargo.toml")))
+                   if p.endswith(("Spec.lean", "/Cargo.toml"))
+                   or re.fullmatch(r"lessons/entries/[^/]+\.json", p))
     patch = git(*diff, "--full-index", "--text", "--").decode()
     footer = f"END PR {number} {head} ({len(files)} paths)"
     result = f"""# Review package for post-quantum-reserve/core PR #{number}

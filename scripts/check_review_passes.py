@@ -228,8 +228,9 @@ def decision_lines(body: str):
     comment = False
     for line in body.splitlines():
         if fence:
-            close = line.strip()
-            if close.startswith(fence) and not close.strip(fence[0]):
+            # CommonMark closing fence: at most three spaces of indent, at least
+            # as long as the opener, and nothing after it but blanks.
+            if re.fullmatch(rf" {{0,3}}{re.escape(fence[0])}{{{len(fence)},}}[ \t]*", line):
                 fence = ""
             continue
         if not comment:
@@ -260,7 +261,11 @@ def decision_lines(body: str):
                 span = token
         if not comment:
             visible.append(line[start:])
-        text = "".join(visible).strip()
+        text = "".join(visible)
+        # Four spaces or a tab make an indented code block or nested example.
+        if text.startswith(("    ", "\t")):
+            continue
+        text = text.strip()
         if text.startswith("Learning:"):
             yield text
 

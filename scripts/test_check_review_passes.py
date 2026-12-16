@@ -62,6 +62,18 @@ class LearningTests(unittest.TestCase):
         files[1]["status"] = "removed"
         self.assertTrue(check(body, files))
 
+    def test_indented_fences_and_examples(self):
+        decisions = check_review_passes.decision_lines
+        # An indented delimiter inside a fence neither closes it nor reopens one later.
+        body = "```md\n    ```\nLearning: none | still inside fence\n```\nLearning: none | Real."
+        self.assertEqual(list(decisions(body)), ["Learning: none | Real."])
+        # Indented code blocks and list-nested examples are not decisions.
+        body = ("Learning: none | Real.\n\n    Learning: none | example\n"
+                "- item:\n    ```\n    Learning: none | nested\n    ```\n\tLearning: none | tab")
+        self.assertEqual(list(decisions(body)), ["Learning: none | Real."])
+        self.assertEqual(list(decisions("   Learning: none | Three spaces.")),
+                         ["Learning: none | Three spaces."])
+
     def test_renamed_entry(self):
         changes = [{"filename": "lessons/entries/L123.json", "status": "renamed"}]
         self.assertTrue(check_review_passes.learning_error("Learning: none | rename", changes))
