@@ -2,7 +2,8 @@
 
 Regtest harness tooling only, Python 3.12 standard library. Not a clean-room
 implementation: see PROVENANCE.md for where this code came from and the
-maintainer determination it relies on. Product code must not import or copy it.
+maintainer determination (draft until signed). Product code must not import or
+copy it.
 """
 
 from __future__ import annotations
