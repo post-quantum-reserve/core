@@ -33,6 +33,7 @@ All Trezor wire handling in this directory:
 | `f06816b` | Removed both LGPL packages. Added the first `wire.py`, rewrote `adapter.py` (`table`, `Exchange`, `sign`, `check`) without `trezorlib`, and added `emulator.py` | OpenAI Codex (GPT-6) |
 | `5a23600` | Rewrote `wire.py` and moved `adapter.table` into `wire.build_tx_table`, described as a clean-room rebuild in session `5aec8ddcf9d8e4b48d2addf2858c2267` | Antigravity (Gemini 3.1 Pro) |
 | `b37b83c` | Added the field-number upper bound in `decode`, the `pre_sign` gate inside `adapter.sign`, and an interface-facts docstring on `emulator.py` (code otherwise unchanged) | Antigravity (Gemini 3.1 Pro) |
+| `e27cca1` | `adapter.py` review fixes: `check` compares host packets byte for byte with `wire.packets`, `sign` refuses inputs from more than one funding transaction, `Exchange.answer` requires a bytes signature. Written without consulting `trezorlib` or firmware source | Claude Code (Claude Opus 5.5) |
 
 `f06816b` replaced this repository's own `trezorlib` call sites from
 `bccd673` and `298c815` (`btc.sign_tx`, `btc.from_json`,
@@ -66,9 +67,11 @@ the environment that made the recordings.
   names and argument order (`fields(*pairs)`, `path(tag, indices)`,
   `decode(body, skip)`, `packets(kind, body)`, `receive(next_packet)`), so the
   implementer was given at least the earlier interface.
-* **The rest of `adapter.py` was not rebuilt.** `Exchange` and `check` are
-  unchanged since `f06816b`. `sign` changed only to run `pre_sign` and
-  `Decision.before_sign` before signing.
+* **The rest of `adapter.py` was not rebuilt.** `Exchange`, `check` and
+  `sign` keep their `f06816b` structure. Later changes only added checks:
+  `b37b83c` made `sign` run `pre_sign` and `Decision.before_sign`, and
+  `e27cca1` added the host-packet, single-funding-transaction and
+  signature-type checks listed above.
 * **`emulator.py` was not rebuilt either.** Its code is unchanged since
   `f06816b`; `b37b83c` added only a docstring.
 
