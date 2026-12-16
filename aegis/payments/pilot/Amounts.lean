@@ -72,7 +72,7 @@ def entry (i p c : BitVec 64) : CpuState :=
     pc := 4096
     regs := ⟨fun n => if n = 0 then i else if n = 1 then p else if n = 2 then c
                       else if n = 30 then 8192 else 0⟩
-    mem := Mem.ofFn (fun a => image[a.toNat - 4096]?.getD 0)
+    mem := Mem.ofFn (fun a => if 4096 ≤ a.toNat then image[a.toNat - 4096]?.getD 0 else 0)
       (fun a => if 4096 ≤ a.toNat ∧ a.toNat < 4108 then some Perm.rx else none) }
 
 -- Exhibit an actual loaded starting state for every valid triple.
@@ -88,4 +88,12 @@ theorem runImage (prog : CpuProgram) (i p c : BitVec 64)
 
 #print axioms amounts
 #print axioms runImage
+
+-- Natural subtraction truncates, so without the lower-bound check above, addresses
+-- below 4096 would read the first image byte. They must read zero with no permission.
+theorem belowImage (i p c a : BitVec 64) (low : a.toNat < 4096) :
+    (entry i p c).mem.read8 a = 0 ∧ (entry i p c).mem.perm a = none := by
+  simp [entry, Mem.read8, Mem.perm, Mem.ofFn, Nat.not_le.mpr low]
+
+#print axioms belowImage
 end Aegis

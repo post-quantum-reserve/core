@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Linux x86_64 with curl, sha256sum, tar, xz, zstd, Python 3, binutils and a C linker.
 set -euo pipefail
+# Inherited search paths could substitute other compiled modules for the ones audited below.
+unset LEAN_PATH LEAN_SRC_PATH LEAN_SYSROOT
 export LC_ALL=C LEAN_NUM_THREADS=3
 [[ $(uname -sm) == 'Linux x86_64' ]]
 src=$(cd "$(dirname "$0")" && pwd)
@@ -65,13 +67,22 @@ if code != expected:
     sys.exit("Rust output differs from Lean image")
 print("Matched amounts:", code.hex())
 PYTHON
-lean -DwarningAsError=true "$src/Payment.lean" | tee model.log
-grep -Fx "'Aegis.exact' depends on axioms: [propext, Quot.sound]" model.log
 cd "$work/arm64-semantics/Arm64"
 lake build Arm64
-lake env lean -DwarningAsError=true "$src/Amounts.lean" | tee machine.log
-grep -Fx "'Aegis.amounts' depends on axioms: [propext, Classical.choice, Quot.sound]" machine.log
-grep -Fx "'Aegis.runImage' depends on axioms: [propext, Classical.choice, Quot.sound]" machine.log
+# Compile each proof module, then audit the compiled declarations in a separate
+# process. Printed `#print axioms` lines are informational only.
+mkdir "$work/olean"
+check_module() (
+  local module=$1
+  shift
+  export LEAN_PATH="$work/olean:$work/arm64-semantics/Arm64/.lake/build/lib/lean"
+  cd "$work/olean"
+  cp "$src/$module.lean" .
+  lean -DwarningAsError=true -o "$module.olean" "$module.lean"
+  lean -DwarningAsError=true --run "$src/Audit.lean" "$module" "$@"
+)
+check_module Payment quot:Aegis.exact none:Aegis.boundaries
+check_module Amounts std:Aegis.amounts std:Aegis.runImage quot:Aegis.belowImage
 if [[ ${AEGIS_PROOFLIB:-0} == 1 ]]; then
   cd ../ProofLib
   lake build ProofLib.VDec.V2
