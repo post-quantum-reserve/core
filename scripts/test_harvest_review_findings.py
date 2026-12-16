@@ -77,10 +77,26 @@ class FindingTests(unittest.TestCase):
         self.assertEqual(f("| [BLOCKING] | `x.rs:1` | bug |")[0][0], "BLOCKING")
         self.assertEqual(f("| `[MAJOR]` drift | Resolved | abc |"), [])
 
+    def test_gemini_reproducers(self):
+        f = lambda body: list(harvest.findings(body))  # noqa: E731
+        # An unterminated OSC sequence does not swallow later lines.
+        self.assertEqual(f("- \x1b]0;pwned\n- **[BLOCKING] `a.rs:1` — real blocker**"),
+                         [("BLOCKING", "[BLOCKING] `a.rs:1` — real blocker")])
+        # Table cells that merely start with a status word are findings.
+        for row in ("| [BLOCKING] | `merkle.rs:42` | fixed-length sibling check skipped |",
+                    "| [BLOCKING] | `x.rs:1` | fixed in release builds only |",
+                    "| [MAJOR] | `a.py:9` | resolved symlink path escapes root |"):
+            with self.subTest(row=row):
+                self.assertEqual(len(f(row)), 1)
+        for row in ("| `[MAJOR]` drift | Resolved | abc |", "| [MAJOR] drift | Fixed (TEST-FIRST) | x |",
+                    "| [MAJOR] drift | fixed in `e8fe858` |", "| [MAJOR] drift | **Resolved**"):
+            with self.subTest(row=row):
+                self.assertEqual(f(row), [])
+
     def test_merged_since_dates(self):
         self.assertEqual(harvest.utc("2026-12-09"), "2026-12-09T00:00:00Z")
         self.assertEqual(harvest.utc("2026-12-16T08:00:00+08:00"), "2026-12-16T00:00:00Z")
-        for bad in ("2026/12/09", "2026-12-09T08:00:00", "yesterday"):
+        for bad in ("2026/12/09", "2026-12-09T08:00:00", "2026-12-09t08:00:00", "yesterday"):
             with self.assertRaises(ValueError):
                 harvest.utc(bad)
 

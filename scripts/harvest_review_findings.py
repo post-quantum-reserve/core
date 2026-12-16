@@ -34,9 +34,14 @@ RESOLVED = re.compile(r"(?:—|--|:)\s*\**\s*(?:mostly\s+)?(?:resolved|fixed)\**
                       r"(?=\s*(?:$|[.;,)]|\s(?:in|by|at|on|via)\s+(?:`|#\d|[0-9a-f]{7,40}\b|(?:PR|commit)\b)))",
                       re.I)
 # A table row that reports a status restates a finding; other rows may be findings.
-STATUS_ROW = re.compile(r"\|\s*[*`]*\s*(?:mostly\s+)?(?:resolved|fixed|addressed|intentionally\s+retained)\b", re.I)
+# Only a cell that holds the status alone, or the status plus a parenthetical or a
+# commit, PR or issue reference, marks a resolution row.
+STATUS_ROW = re.compile(r"\|\s*[*`]*\s*(?:mostly\s+)?(?:resolved|fixed|addressed|intentionally\s+retained)[*`]*"
+                        r"(?:\s*\([^|)]*\))?"
+                        r"(?:\s+(?:in|by|at|on|via)\s+(?:`|#\d|[0-9a-f]{7,40}\b|(?:PR|commit)\b)[^|]*)?"
+                        r"[*`.\s]*(?:\||$)", re.I)
 # ANSI escape sequences first, then any remaining C0/C1 control character.
-CONTROL = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+CONTROL = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\r\n]*(?:\x07|\x1b\\)?|[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 # Markdown structure before the text: blockquote, list marker or heading.
 PREFIX = re.compile(r"^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?")
 # Only real HTML tags; generics like Vec<u8> and comparisons like c < i survive.
@@ -56,8 +61,9 @@ def _clean(text: str) -> str:
 
 def _lines(body: str):
     """Yield (line, next nonblank line) outside CommonMark fenced code blocks."""
-    # Review text is untrusted: drop terminal control sequences before anything else.
-    lines = CONTROL.sub("", body or "").splitlines()
+    # Review text is untrusted: drop terminal control sequences line by line, so an
+    # unterminated sequence cannot swallow the lines after it.
+    lines = [CONTROL.sub("", line) for line in (body or "").splitlines()]
     fence = ""
     for i, line in enumerate(lines):
         if fence:
@@ -123,7 +129,7 @@ def utc(value: str) -> str:
     """Normalise an ISO-8601 date or timestamp to GitHub's UTC form."""
     stamp = datetime.fromisoformat(value.strip())
     if stamp.tzinfo is None:
-        if "T" in value or " " in value.strip():
+        if "T" in value.upper() or " " in value.strip():
             raise ValueError("timestamp needs a time zone, such as Z or +08:00")
         stamp = stamp.replace(tzinfo=timezone.utc)  # A bare date means UTC midnight.
     return stamp.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
