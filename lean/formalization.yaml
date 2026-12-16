@@ -214,3 +214,219 @@ packages:
         scope: field
         vector_samples: [field_op_vectors]
         status: verified
+
+  - name: verification-study
+    path: lean/verification-study
+    mapped_rust_crate: null
+    vector_export_exe: export-vectors
+    verified_vectors_file: vectors/verification_study.json
+    sparse_checkout_paths:
+      - lean/verification-study
+    locked_spec_files:
+      - lean/verification-study/Study/AccountingSpec.lean
+      - lean/verification-study/Study/AnchorSpec.lean
+      - lean/verification-study/Study/ChoiceSpec.lean
+      - lean/verification-study/Study/QuotientSpec.lean
+      - lean/verification-study/Study/ReceiptSpec.lean
+    editable_proof_files:
+      - lean/verification-study/Study/AccountingProofs.lean
+      - lean/verification-study/Study/AnchorProofs.lean
+      - lean/verification-study/Study/ChoiceProofs.lean
+      - lean/verification-study/Study/ExampleProofs.lean
+      - lean/verification-study/Study/QuotientProofs.lean
+      - lean/verification-study/Study/ReceiptProofs.lean
+    scopes:
+      accounting: "Research only. Amount multisets and the proposed Testnet formula. No node, storage or fork choice proof."
+      quotient: "Research only. Exact integer model and width bounds. Independent Rust probe tested on samples."
+      handover: "Research only. Complete alternatives with fixed original inputs and canonical job IDs on one history."
+      receipt: "Research only. Two possible worlds and an observable receipt for a fixed order."
+    theorems:
+      - id: study_scheduled_lt
+        symbol: Accounting.scheduled_lt
+        source: lean/verification-study/Study/AccountingProofs.lean
+        spec_locked: false
+        scope: accounting
+        vector_samples: []
+        status: verified
+      - id: study_scheduled_step
+        symbol: Accounting.scheduled_step
+        source: lean/verification-study/Study/AccountingProofs.lean
+        spec_locked: false
+        scope: accounting
+        vector_samples: []
+        status: verified
+      - id: study_adjacent
+        symbol: Accounting.adjacent
+        source: lean/verification-study/Study/AccountingProofs.lean
+        spec_locked: false
+        scope: accounting
+        vector_samples: []
+        status: verified
+      - id: study_total_append
+        symbol: Accounting.total_append
+        source: lean/verification-study/Study/AccountingProofs.lean
+        spec_locked: false
+        scope: accounting
+        vector_samples: []
+        status: verified
+      - id: study_total_perm
+        symbol: Accounting.total_perm
+        source: lean/verification-study/Study/AccountingProofs.lean
+        spec_locked: false
+        scope: accounting
+        vector_samples: []
+        status: verified
+      - id: study_moves_balance
+        symbol: Accounting.moves_balance
+        source: lean/verification-study/Study/AccountingProofs.lean
+        spec_locked: false
+        scope: accounting
+        vector_samples: []
+        status: verified
+      - id: study_accounting
+        symbol: Accounting.accounting
+        statement_def: Accounting.ExactAccounting
+        scope: accounting
+        vector_samples: []
+        status: verified
+      - id: study_live_cap
+        symbol: Accounting.live_cap
+        statement_def: Accounting.LiveCap
+        scope: accounting
+        vector_samples: []
+        status: verified
+      - id: study_branch_totals
+        symbol: Accounting.branch_totals
+        source: lean/verification-study/Study/AccountingProofs.lean
+        spec_locked: false
+        scope: accounting
+        vector_samples: []
+        status: verified
+      - id: study_check_anchors
+        symbol: Accounting.check_anchors
+        source: lean/verification-study/Study/AnchorProofs.lean
+        spec_locked: false
+        scope: quotient
+        vector_samples: [anchors]
+        status: verified
+      - id: study_pair_iff
+        symbol: Choice.pair_iff
+        source: lean/verification-study/Study/ChoiceProofs.lean
+        spec_locked: false
+        scope: handover
+        vector_samples: []
+        status: verified
+      - id: study_check_iff
+        symbol: Choice.check_iff
+        statement_def: Choice.CheckStmt
+        scope: handover
+        vector_samples: []
+        status: verified
+      - id: study_ten_safe
+        symbol: Choice.ten_safe
+        source: lean/verification-study/Study/ChoiceProofs.lean
+        spec_locked: false
+        scope: handover
+        vector_samples: []
+        status: verified
+      - id: study_other_funding_fails
+        symbol: Choice.other_funding_fails
+        source: lean/verification-study/Study/ChoiceProofs.lean
+        spec_locked: false
+        scope: handover
+        vector_samples: []
+        status: verified
+      - id: study_merge_requires_recheck
+        symbol: Choice.merge_requires_recheck
+        source: lean/verification-study/Study/ChoiceProofs.lean
+        spec_locked: false
+        scope: handover
+        vector_samples: []
+        status: verified
+      - id: study_disjoint_swap
+        symbol: Choice.disjoint_swap
+        source: lean/verification-study/Study/ChoiceProofs.lean
+        spec_locked: false
+        scope: handover
+        vector_samples: []
+        status: verified
+      - id: study_handover
+        symbol: Choice.handover
+        statement_def: Choice.HandoverStmt
+        scope: handover
+        vector_samples: []
+        status: verified
+      - id: study_wait_blocks
+        symbol: Accounting.wait_blocks
+        source: lean/verification-study/Study/ExampleProofs.lean
+        spec_locked: false
+        scope: accounting
+        vector_samples: []
+        status: verified
+      - id: study_two_histories
+        symbol: Accounting.two_histories
+        source: lean/verification-study/Study/ExampleProofs.lean
+        spec_locked: false
+        scope: accounting
+        vector_samples: []
+        status: verified
+      - id: study_live_only_false
+        symbol: Accounting.live_only_false
+        source: lean/verification-study/Study/ExampleProofs.lean
+        spec_locked: false
+        scope: accounting
+        vector_samples: []
+        status: verified
+      - id: study_offset_differs
+        symbol: Accounting.offset_differs
+        source: lean/verification-study/Study/ExampleProofs.lean
+        spec_locked: false
+        scope: quotient
+        vector_samples: []
+        status: verified
+      - id: study_triangle
+        symbol: Choice.triangle
+        source: lean/verification-study/Study/ExampleProofs.lean
+        spec_locked: false
+        scope: handover
+        vector_samples: []
+        status: verified
+      - id: study_independent_funding
+        symbol: Choice.independent_funding
+        source: lean/verification-study/Study/ExampleProofs.lean
+        spec_locked: false
+        scope: handover
+        vector_samples: []
+        status: verified
+      - id: study_exact_checker
+        symbol: Accounting.exact_checker
+        statement_def: Accounting.ExactChecker
+        scope: quotient
+        vector_samples: [anchors]
+        status: verified
+      - id: study_fits
+        symbol: Accounting.fits
+        statement_def: Accounting.Fits
+        scope: quotient
+        vector_samples: []
+        status: verified
+      - id: study_certified_subsidy
+        symbol: Accounting.certified_subsidy
+        source: lean/verification-study/Study/QuotientProofs.lean
+        spec_locked: false
+        scope: quotient
+        vector_samples: [anchors]
+        status: verified
+      - id: study_same_receipt
+        symbol: Receipt.same_receipt
+        source: lean/verification-study/Study/ReceiptProofs.lean
+        spec_locked: false
+        scope: receipt
+        vector_samples: []
+        status: verified
+      - id: study_must_abstain
+        symbol: Receipt.must_abstain
+        statement_def: Receipt.MustAbstainStmt
+        scope: receipt
+        vector_samples: []
+        status: verified

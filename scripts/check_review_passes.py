@@ -45,6 +45,7 @@ G1_GLOBS = [
     "lean/monetary-invariants/MonetaryInvariants/*Spec.lean",
     "lean/mersenne31/Mersenne31/*Spec.lean",
     "lean/domain-merkle/DomainMerkle/*Spec.lean",
+    "lean/verification-study/Study/*Spec.lean",
     "lean/wire-codec/WireCodec/*Spec.lean",
 ]
 
