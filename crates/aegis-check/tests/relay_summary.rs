@@ -478,7 +478,7 @@ fn p2wpkh_rebuild_needs_the_previous_transaction() {
 /// transaction); anything else is refused.
 #[test]
 fn lean_vectors_rebuild_only_on_match() {
-    let (mut rebuilt, mut refused) = (0, 0);
+    let (mut rebuilt, mut refused, mut missing, mut undecodable) = (0, 0, 0, 0);
     for v in lean_vectors() {
         let m = materialize(&v);
         match rebuild_bytes(&m.ctx, &m.bytes, &[]) {
@@ -502,15 +502,27 @@ fn lean_vectors_rebuild_only_on_match() {
                     .find(|i| i.prevout == o)
                     .unwrap();
                 assert!(i.non_witness_utxo.is_none(), "{}", v.name);
+                assert_eq!(v.expect, Decision::Matched, "{}", v.name);
+                missing += 1;
             }
             // r_psbt_v1 and r_taproot_internal_key_compressed do not decode.
-            Err(RebuildError::Undecodable) => assert_ne!(v.expect, Decision::Matched, "{}", v.name),
+            Err(RebuildError::Undecodable) => {
+                // The reader's own verdict on the bytes must be the vector's.
+                let d = match decode(&m.bytes) {
+                    DecodeResult::Unsupported(_) => Decision::Hold,
+                    DecodeResult::Malformed(_) => Decision::Reject,
+                    DecodeResult::Ok(_) => panic!("{}: decodes", v.name),
+                };
+                assert_eq!(d, v.expect, "{}", v.name);
+                undecodable += 1;
+            }
             Err(e) => panic!("{}: {e:?}", v.name),
         }
     }
-    eprintln!("rebuilt {rebuilt}, refused {refused}");
-    assert!(rebuilt >= 10, "rebuilt {rebuilt}");
-    assert!(refused >= 90, "refused {refused}");
+    // The counts the crate README states: 29 of the 30 MATCH vectors rebuild,
+    // one has chain-source-only P2WPKH funding, and the 104 others are refused
+    // (2 of them because their bytes do not decode).
+    assert_eq!((rebuilt, missing, refused, undecodable), (29, 1, 102, 2));
 }
 
 // ------------------------------------------------------------ Summary
@@ -579,6 +591,28 @@ fn summary_of_a_waiting_payment() {
         s.outputs[1].address,
         address(Network::Signet, &vector_key(ScriptKind::P2tr, 1, 0).1)
     );
+}
+
+/// A cap-only WAIT releases a day after Confirm; with a payee still cooling
+/// off as well, the later of the two; with nothing held, none.
+#[test]
+fn release_time_takes_the_later_end() {
+    let mut ctx = fixture(ScriptKind::P2wpkh).ctx;
+    let cap = Finding::PaymentCapExceeded(1);
+    let cooling = Finding::PayeeCoolingOff("Alice".into());
+    assert_eq!(
+        release_time(&ctx, std::slice::from_ref(&cap)),
+        Some(NOW + 86400)
+    );
+    ctx.payees[0].enrolled_at = NOW + 3600;
+    assert_eq!(
+        release_time(&ctx, &[cooling.clone(), cap.clone()]),
+        Some(NOW + 3600 + 86400)
+    );
+    ctx.payees[0].enrolled_at = NOW - 3600;
+    assert_eq!(release_time(&ctx, &[cap, cooling]), Some(NOW + 86400));
+    assert_eq!(release_time(&ctx, &[Finding::SplitChange]), None);
+    assert_eq!(release_time(&ctx, &[]), None);
 }
 
 #[test]

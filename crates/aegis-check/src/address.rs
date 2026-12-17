@@ -1,6 +1,7 @@
 //! Addresses: Bech32 (BIP 173), Bech32m (BIP 350) and Base58Check, as the
-//! summary screen shows them (§6) and as a payee address typed or scanned on
-//! the phone is read (§4.2).
+//! summary screen shows them (§6). Segwit addresses can also be decoded, as a
+//! payee address typed or scanned on the phone is read (§4.2); Base58Check
+//! decoding is not built yet.
 //!
 //! Output scripts carry no network, so every function here takes the
 //! [`Network`] the account is bound to (§4.1).
@@ -85,8 +86,12 @@ fn hrp_expand(hrp: &[u8]) -> impl Iterator<Item = u8> + '_ {
         .chain(hrp.iter().map(|c| c & 31))
 }
 
-/// Encode 5-bit `data` under a lowercase `hrp`. The caller supplies a valid HRP.
-pub fn bech32_encode(hrp: &str, data: &[u8], variant: Variant) -> String {
+/// Encode 5-bit `data` under a lowercase `hrp`. The caller supplies a valid
+/// HRP. `None` if any value is above 31.
+pub fn bech32_encode(hrp: &str, data: &[u8], variant: Variant) -> Option<String> {
+    if data.iter().any(|&d| d > 31) {
+        return None;
+    }
     let h = hrp.as_bytes();
     let pm =
         polymod(hrp_expand(h).chain(data.iter().copied()).chain([0u8; 6])) ^ variant.constant();
@@ -99,7 +104,7 @@ pub fn bech32_encode(hrp: &str, data: &[u8], variant: Variant) -> String {
     for i in 0..6 {
         s.push(CHARSET[((pm >> (5 * (5 - i))) & 31) as usize] as char);
     }
-    s
+    Some(s)
 }
 
 /// Decode a Bech32 or Bech32m string into its lowercase HRP, 5-bit data and
@@ -186,7 +191,7 @@ fn segwit_address(hrp: &str, version: u8, program: &[u8]) -> Option<String> {
     } else {
         Variant::Bech32m
     };
-    Some(bech32_encode(hrp, &data, variant))
+    bech32_encode(hrp, &data, variant)
 }
 
 /// Decode a segwit address for `hrp` into its output script (BIP 173, BIP 350).
