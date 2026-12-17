@@ -5,6 +5,7 @@ members = [
     "crates/pq-bench",
     "crates/crypto-diff",
     "crates/adversary-sim",
+    "crates/aegis-check",
 ]
 
 [workspace.package]

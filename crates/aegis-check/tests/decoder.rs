@@ -1,0 +1,184 @@
+//! Structural defects the reader must refuse, and a robustness sweep: no byte
+//! string makes it panic, and no damaged PSBT decodes to a different
+//! transaction without the txid changing with it.
+
+mod support;
+
+use aegis_check::psbt::{decode, DecodeResult, Malformed, Map};
+use aegis_check::tx::{self, ParseError};
+use support::hex;
+
+/// One input, one output, PSBT v0, no other fields.
+fn minimal() -> Vec<u8> {
+    let mut utx = Vec::new();
+    utx.extend(2u32.to_le_bytes());
+    utx.push(1);
+    utx.extend([0x11; 32]);
+    utx.extend(0u32.to_le_bytes());
+    utx.push(0);
+    utx.extend(0xffff_ffffu32.to_le_bytes());
+    utx.push(1);
+    utx.extend(50_000u64.to_le_bytes());
+    utx.extend(hex("160014").iter());
+    utx.extend([0x55; 20]);
+    utx.extend(0u32.to_le_bytes());
+    let mut p = b"psbt\xff".to_vec();
+    tx::write_var_bytes(&mut p, &[0x00]);
+    tx::write_var_bytes(&mut p, &utx);
+    p.extend([0x00, 0x00, 0x00]);
+    p
+}
+
+#[test]
+fn minimal_decodes() {
+    let DecodeResult::Ok(p) = decode(&minimal()) else {
+        panic!()
+    };
+    assert_eq!((p.inputs.len(), p.outputs.len(), p.tx_version), (1, 1, 2));
+}
+
+#[test]
+fn structural_defects() {
+    let m = minimal();
+    let malformed = |b: &[u8]| match decode(b) {
+        DecodeResult::Malformed(e) => e,
+        other => panic!("expected malformed, got {other:?}"),
+    };
+    assert_eq!(malformed(&m[..4]), Malformed::BadMagic);
+    assert_eq!(malformed(b"psbu\xff\x00"), Malformed::BadMagic);
+    // Truncation anywhere.
+    for n in 5..m.len() {
+        assert!(
+            matches!(decode(&m[..n]), DecodeResult::Malformed(_)),
+            "prefix {n}"
+        );
+    }
+    // Trailing data after the last map.
+    let mut t = m.clone();
+    t.push(0);
+    assert_eq!(malformed(&t), Malformed::Parse(ParseError::TrailingBytes));
+    // Key length written as a non-minimal CompactSize (0xfd 0x01 0x00).
+    let mut nm = b"psbt\xff\xfd\x01\x00".to_vec();
+    nm.extend_from_slice(&m[6..]);
+    assert_eq!(
+        malformed(&nm),
+        Malformed::Parse(ParseError::NonMinimalCompactSize)
+    );
+    // The same global key twice.
+    let mut dup = m[..m.len() - 3].to_vec();
+    dup.extend_from_slice(&m[5..m.len() - 3]);
+    dup.extend([0x00, 0x00, 0x00]);
+    assert_eq!(malformed(&dup), Malformed::DuplicateKey);
+    // Unsigned transaction key with key data.
+    let mut kd = b"psbt\xff\x02\x00\x00".to_vec();
+    kd.extend_from_slice(&m[7..]);
+    assert_eq!(malformed(&kd), Malformed::BadField(Map::Global, 0));
+    // No unsigned transaction in a v0 PSBT.
+    assert_eq!(malformed(b"psbt\xff\x00"), Malformed::MissingUnsignedTx);
+    // A SIGHASH_TYPE value of three bytes.
+    let mut sh = m[..m.len() - 2].to_vec();
+    sh.extend([0x01, 0x03, 0x03, 0x01, 0x00, 0x00, 0x00, 0x00]);
+    assert_eq!(malformed(&sh), Malformed::BadField(Map::Input, 3));
+    // A WITNESS_UTXO whose script length overruns its value.
+    let mut wu = m[..m.len() - 2].to_vec();
+    wu.extend([0x01, 0x01, 0x0a]);
+    wu.extend(1000u64.to_le_bytes());
+    wu.extend([0x16, 0x00]);
+    wu.extend([0x00, 0x00]);
+    assert_eq!(malformed(&wu), Malformed::BadField(Map::Input, 1));
+}
+
+#[test]
+fn unsigned_tx_must_be_empty_of_scripts() {
+    let mut m = minimal();
+    // scriptSig length byte of the only input: magic 5, key 2, value length 1,
+    // version 4, input count 1, outpoint 36.
+    let at = 5 + 2 + 1 + 4 + 1 + 36;
+    assert_eq!(m[at], 0);
+    m[at] = 1;
+    m.insert(at + 1, 0x51);
+    m[7] += 1; // value length
+    assert_eq!(
+        decode(&m),
+        DecodeResult::Malformed(Malformed::UnsignedTxNotEmpty)
+    );
+}
+
+#[test]
+fn unknown_version_is_unsupported() {
+    let mut m = minimal();
+    let end = m.len() - 3;
+    m.splice(end..end, [0x01, 0xfb, 0x04, 0x03, 0x00, 0x00, 0x00]);
+    assert_eq!(decode(&m), DecodeResult::Unsupported(3));
+}
+
+/// Deterministic sweep over single-byte changes, insertions and deletions of a
+/// real PSBT (the two-input regtest recording): the reader never panics, and
+/// whenever damaged bytes still decode, the result is self-consistent: the
+/// txid is the hash of the decoded transaction, so no damage can alter what is
+/// signed while the txid the rules compare stays the same.
+#[test]
+fn damaged_psbts_never_panic() {
+    let base = {
+        let d: serde_json::Value = serde_json::from_str(&support::repo_file(
+            "aegis/payments/experiments/regtest/fixture.json",
+        ))
+        .unwrap();
+        let utx = hex(d["approved"].as_str().unwrap());
+        let funding = hex(d["funding"].as_str().unwrap());
+        let mut p = b"psbt\xff".to_vec();
+        tx::write_var_bytes(&mut p, &[0x00]);
+        tx::write_var_bytes(&mut p, &utx);
+        p.push(0);
+        for _ in 0..2 {
+            tx::write_var_bytes(&mut p, &[0x00]);
+            tx::write_var_bytes(&mut p, &funding);
+            p.push(0);
+        }
+        p.extend([0, 0]);
+        p
+    };
+    assert!(matches!(decode(&base), DecodeResult::Ok(_)));
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let mut decoded = 0;
+    for _ in 0..20_000 {
+        let mut b = base.clone();
+        let at = (next() % b.len() as u64) as usize;
+        match next() % 3 {
+            0 => b[at] ^= 1 << (next() % 8),
+            1 => b.insert(at, next() as u8),
+            _ => {
+                b.remove(at);
+            }
+        }
+        if let DecodeResult::Ok(p) = decode(&b) {
+            decoded += 1;
+            let rebuilt = tx::Tx {
+                version: p.tx_version,
+                inputs: p
+                    .inputs
+                    .iter()
+                    .map(|i| tx::TxIn {
+                        prevout: i.prevout,
+                        script_sig: vec![],
+                        sequence: i.sequence,
+                        witness: vec![],
+                    })
+                    .collect(),
+                outputs: p.outputs.iter().map(|o| o.txout.clone()).collect(),
+                locktime: p.locktime,
+            };
+            assert_eq!(rebuilt.txid(), p.txid);
+        }
+    }
+    assert!(
+        decoded > 0,
+        "some damage (e.g. inside a value) still decodes"
+    );
+}

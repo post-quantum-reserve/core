@@ -1,0 +1,1094 @@
+//! The checker rules: a port of `lean/aegis-checker/AegisChecker/RulesSpec.lean`.
+//!
+//! Every function here mirrors the Lean definition of the same name (in
+//! `snake_case`), in the same order, so a reviewer can read the two side by side.
+//! The Lean file is the specification; where the two differ, this file is wrong.
+//!
+//! Differences forced by machine integers, all chosen so the result equals the
+//! Lean result on every input this crate can represent:
+//!
+//! * Amounts are `u64` on the wire. Every sum is taken in `u128`, which cannot
+//!   overflow for any list that fits in memory, so a total above `MAX_MONEY` is
+//!   seen as such (the Lean rules use unbounded `Nat`).
+//! * Subtraction saturates at zero where Lean's `Nat` subtraction does:
+//!   `est - out_sum` and `est - owner_return` in [`partial_amount_findings`] and
+//!   `tip - 100` in [`locktime_allowed`].
+//! * Times, heights and window bounds are `u64`; the sums `enrolled_at +
+//!   cooling_off`, `synced_at + day` and `time + len` saturate, which can only
+//!   matter beyond the year 584 billion.
+
+use alloc::vec::Vec;
+
+pub type Bytes = Vec<u8>;
+pub type Txid = [u8; 32];
+/// Computed totals: wide enough that no sum of `u64` amounts overflows.
+pub type Amount = u128;
+
+// ---------------------------------------------------------------- Scripts
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScriptKind {
+    P2wpkh,
+    P2wsh,
+    P2tr,
+    P2pkh,
+    P2sh,
+    OpReturn,
+    Other,
+}
+
+/// Output script templates (`scriptKind`).
+pub fn script_kind(s: &[u8]) -> ScriptKind {
+    if s.len() == 22 && s[..2] == [0x00, 0x14] {
+        ScriptKind::P2wpkh
+    } else if s.len() == 34 && s[..2] == [0x00, 0x20] {
+        ScriptKind::P2wsh
+    } else if s.len() == 34 && s[..2] == [0x51, 0x20] {
+        ScriptKind::P2tr
+    } else if s.len() == 25 && s[..3] == [0x76, 0xa9, 0x14] && s[23..] == [0x88, 0xac] {
+        ScriptKind::P2pkh
+    } else if s.len() == 23 && s[..2] == [0xa9, 0x14] && s[22..] == [0x87] {
+        ScriptKind::P2sh
+    } else if s.first() == Some(&0x6a) {
+        ScriptKind::OpReturn
+    } else {
+        ScriptKind::Other
+    }
+}
+
+impl ScriptKind {
+    pub fn standard(self) -> bool {
+        !matches!(self, ScriptKind::OpReturn | ScriptKind::Other)
+    }
+}
+
+/// 21 million BTC in satoshis (Bitcoin Core `MAX_MONEY`).
+pub const MAX_MONEY: Amount = 2_100_000_000_000_000;
+
+// ---------------------------------------------------------------- Decoded PSBT
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TxOut {
+    pub value: u64,
+    pub script: Bytes,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutPoint {
+    pub txid: Txid,
+    pub vout: u32,
+}
+
+/// A `NON_WITNESS_UTXO`: the decoder's hash of the supplied transaction and its outputs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrevTx {
+    pub txid: Txid,
+    pub outputs: Vec<TxOut>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chain {
+    External,
+    Internal,
+}
+
+/// Key, master fingerprint and full path, as in a PSBT derivation entry. For
+/// P2TR the key is the 32-byte x-only internal key.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyOrigin {
+    pub key: Bytes,
+    pub fingerprint: [u8; 4],
+    pub path: Vec<u32>,
+}
+
+/// One `BIP32_DERIVATION` (`tap = false`) or `TAP_BIP32_DERIVATION` (`tap = true`) entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Derivation {
+    pub origin: KeyOrigin,
+    pub tap: bool,
+    pub leaf_hashes: Vec<[u8; 32]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GlobalKey {
+    UnsignedTx,
+    Xpub,
+    TxVersion,
+    FallbackLocktime,
+    InputCount,
+    OutputCount,
+    TxModifiable(u8),
+    Version,
+    Proprietary,
+    Other(u64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputKey {
+    NonWitnessUtxo,
+    WitnessUtxo,
+    PartialSig,
+    SighashType,
+    RedeemScript,
+    WitnessScript,
+    Bip32Derivation,
+    FinalScriptSig,
+    FinalScriptWitness,
+    PreviousTxid,
+    OutputIndex,
+    Sequence,
+    RequiredTimeLocktime,
+    RequiredHeightLocktime,
+    TapKeySig,
+    TapScriptSig,
+    TapLeafScript,
+    TapBip32Derivation,
+    TapInternalKey,
+    TapMerkleRoot,
+    Proprietary,
+    Other(u64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputKey {
+    RedeemScript,
+    WitnessScript,
+    Bip32Derivation,
+    Amount,
+    Script,
+    TapInternalKey,
+    TapTree,
+    TapBip32Derivation,
+    Proprietary,
+    Other(u64),
+}
+
+/// One PSBT input. `keys` lists every key type the decoder found in the input
+/// map; the other fields are the decoded values of the allowlisted keys.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Input {
+    pub prevout: OutPoint,
+    pub sequence: u32,
+    pub keys: Vec<InputKey>,
+    pub non_witness_utxo: Option<PrevTx>,
+    pub witness_utxo: Option<TxOut>,
+    pub sighash: Option<u32>,
+    pub derivations: Vec<Derivation>,
+    pub tap_internal_key: Option<Bytes>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Output {
+    pub txout: TxOut,
+    pub keys: Vec<OutputKey>,
+    pub derivations: Vec<Derivation>,
+    pub tap_internal_key: Option<Bytes>,
+}
+
+/// A decoded PSBT (version 0 or 2). `txid` is the decoder's hash of the unsigned transaction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Psbt {
+    pub psbt_version: u32,
+    pub global_keys: Vec<GlobalKey>,
+    pub txid: Txid,
+    pub tx_version: u32,
+    pub locktime: u32,
+    pub inputs: Vec<Input>,
+    pub outputs: Vec<Output>,
+}
+
+// ---------------------------------------------------------------- Owner context
+
+/// One address the phone derived itself from the enrolled account (§4.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DerivedKey {
+    pub chain: Chain,
+    pub index: u32,
+    pub script: Bytes,
+    pub origin: KeyOrigin,
+}
+
+/// A value for each chain; Lean's `Chain → α`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PerChain<T> {
+    pub external: T,
+    pub internal: T,
+}
+
+impl<T: Copy> PerChain<T> {
+    pub fn get(&self, c: Chain) -> T {
+        match c {
+            Chain::External => self.external,
+            Chain::Internal => self.internal,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Account {
+    pub kind: ScriptKind,
+    pub fingerprint: [u8; 4],
+    pub keys: Vec<DerivedKey>,
+    /// Highest index seen used on each chain (`None` stands for −1).
+    pub highest_used: PerChain<Option<u32>>,
+    /// Receive gap limit (external) and change window (internal), §5.3.
+    pub window: PerChain<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Payee {
+    pub name: alloc::string::String,
+    pub scripts: Vec<Bytes>,
+    /// Unix time the cooling-off period started (§4.2).
+    pub enrolled_at: u64,
+    /// Cooling-off length in seconds; zero when waived.
+    pub cooling_off: u64,
+    pub cap: Option<u64>,
+    pub day_cap: Option<u64>,
+    pub month_cap: Option<u64>,
+}
+
+/// An earlier approval, counted in the rolling caps (§5.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Approval {
+    pub txid: Txid,
+    pub time: u64,
+    pub debit: u64,
+    /// One of its inputs is confirmed spent by a different transaction.
+    pub voided: bool,
+    /// Amounts paid to each payee, by payee name. Entries for the same name add up.
+    pub paid: Vec<(alloc::string::String, u64)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rules {
+    pub fee_rate_cap: u64,
+    pub fee_cap: u64,
+    pub payment_cap: u64,
+    pub day_cap: u64,
+    pub month_cap: u64,
+    pub allow_rbf: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChainState {
+    pub tip: u64,
+    pub synced_at: u64,
+    /// Funding outputs from the phone's own chain source (§5.5).
+    pub utxos: Vec<(OutPoint, TxOut)>,
+    /// Scripts in chain history.
+    pub used: Vec<Bytes>,
+    /// Change and self scripts reserved when the owner confirmed an approval,
+    /// with that approval's unsigned txid (§5.3).
+    pub reserved: Vec<(Bytes, Txid)>,
+    /// Verified confirmations of funding outputs, where the chain source knows them.
+    pub confirmations: Vec<(OutPoint, u64)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Context {
+    pub now: u64,
+    pub account: Account,
+    pub payees: Vec<Payee>,
+    pub rules: Rules,
+    pub history: Vec<Approval>,
+    pub chain: ChainState,
+    /// An amount the owner entered on the phone for the named payee (§5.2).
+    pub intended: Option<(alloc::string::String, u64)>,
+}
+
+// ---------------------------------------------------------------- Findings and decision
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Decision {
+    Matched,
+    Hold,
+    Reject,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Finding {
+    // Unsupported input or configuration (HOLD)
+    UnsupportedAccount,
+    UnsupportedPsbtVersion,
+    WindowTooLarge,
+    StaleChainData,
+    StaleTip,
+    // Structure (REJECT)
+    NoInputs,
+    NoOutputs,
+    DuplicateInput(OutPoint),
+    // PSBT key allowlist (HOLD)
+    GlobalKeyNotAllowed(GlobalKey),
+    InputKeyNotAllowed(OutPoint, InputKey),
+    OutputKeyNotAllowed(Bytes, OutputKey),
+    // Funding evidence
+    PrevTxMismatch(OutPoint),
+    PrevIndexMissing(OutPoint),
+    FundingConflict(OutPoint),
+    FundingMissing(OutPoint),
+    InputNotOwned(OutPoint),
+    // Signer metadata (REJECT)
+    SighashNotAllowed(OutPoint),
+    InputDerivationMismatch(OutPoint),
+    OutputDerivationMismatch(Bytes),
+    OutputClaimsOwner(Bytes),
+    // Outputs
+    NonStandardOutput(Bytes),
+    UnknownOutput(Bytes),
+    SelfInPayment(Bytes),
+    SplitChange,
+    PayeeCoolingOff(alloc::string::String),
+    // Amounts (REJECT)
+    AmountOutOfRange,
+    OutputsExceedInputs,
+    FeeOverCap { fee: Amount, cap: Amount },
+    PayeeCapExceeded(alloc::string::String),
+    PaymentCapExceeded(Amount),
+    DayCapExceeded(Amount),
+    MonthCapExceeded(Amount),
+    // Timelocks and replacement
+    VersionNotTwo,
+    LocktimeNotAllowed,
+    RelativeTimelock(OutPoint),
+    RelativeLockAge(OutPoint),
+    RbfNotAllowed,
+    // Added with spec v0.2 revisions (REJECT)
+    DustOutput(Bytes),
+    IntendedAmountMismatch(alloc::string::String),
+    UnintendedPayee(Bytes),
+    PayeeDayCapExceeded(alloc::string::String),
+    PayeeMonthCapExceeded(alloc::string::String),
+}
+
+impl Finding {
+    pub fn severity(&self) -> Decision {
+        use Finding::*;
+        match self {
+            UnsupportedAccount
+            | UnsupportedPsbtVersion
+            | WindowTooLarge
+            | StaleChainData
+            | StaleTip
+            | GlobalKeyNotAllowed(_)
+            | InputKeyNotAllowed(..)
+            | OutputKeyNotAllowed(..)
+            | FundingMissing(_)
+            | InputNotOwned(_)
+            | SplitChange
+            | PayeeCoolingOff(_)
+            | VersionNotTwo
+            | LocktimeNotAllowed
+            | RelativeLockAge(_)
+            | RbfNotAllowed => Decision::Hold,
+            _ => Decision::Reject,
+        }
+    }
+}
+
+/// §5.6: a definite violation takes precedence over missing evidence, and MATCH
+/// needs every check to pass.
+pub fn verdict(fs: &[Finding]) -> Decision {
+    if fs.iter().any(|f| f.severity() == Decision::Reject) {
+        Decision::Reject
+    } else if fs.is_empty() {
+        Decision::Matched
+    } else {
+        Decision::Hold
+    }
+}
+
+fn need(ok: bool, f: Finding) -> Vec<Finding> {
+    if ok {
+        Vec::new()
+    } else {
+        alloc::vec![f]
+    }
+}
+
+// ---------------------------------------------------------------- Address windows (§5.3)
+
+fn sum_values<'a>(l: impl IntoIterator<Item = &'a TxOut>) -> Amount {
+    l.into_iter().map(|t| t.value as Amount).sum()
+}
+
+/// Indices `0 .. H + window` on a chain.
+pub fn bound(a: &Account, c: Chain) -> u64 {
+    let used = match a.highest_used.get(c) {
+        None => 0,
+        Some(h) => h as u64 + 1,
+    };
+    used + a.window.get(c) as u64
+}
+
+/// The phone's own derivation of `s` within the derivation bounds, if any.
+pub fn locate<'a>(a: &'a Account, s: &[u8]) -> Option<&'a DerivedKey> {
+    a.keys
+        .iter()
+        .find(|k| k.script == s && (k.index as u64) < bound(a, k.chain))
+}
+
+// ---------------------------------------------------------------- Funding evidence (§5.1#2)
+
+fn nwu_out(i: &Input) -> Option<&TxOut> {
+    match &i.non_witness_utxo {
+        Some(p) if p.txid == i.prevout.txid => p.outputs.get(i.prevout.vout as usize),
+        _ => None,
+    }
+}
+
+fn chain_out<'a>(ctx: &'a Context, i: &Input) -> Option<&'a TxOut> {
+    ctx.chain
+        .utxos
+        .iter()
+        .find(|u| u.0 == i.prevout)
+        .map(|u| &u.1)
+}
+
+/// Funding the computer cannot forge: a hash-checked `NON_WITNESS_UTXO` output,
+/// or the phone's own chain source.
+fn trusted<'a>(ctx: &'a Context, i: &'a Input) -> Option<&'a TxOut> {
+    nwu_out(i).or_else(|| chain_out(ctx, i))
+}
+
+/// Funding as any evidence claims it, including an unchecked `WITNESS_UTXO`.
+fn claimed<'a>(ctx: &'a Context, i: &'a Input) -> Option<&'a TxOut> {
+    trusted(ctx, i).or(i.witness_utxo.as_ref())
+}
+
+fn all_taproot(ctx: &Context, p: &Psbt) -> bool {
+    p.inputs.iter().all(|i| match claimed(ctx, i) {
+        Some(t) => script_kind(&t.script) == ScriptKind::P2tr,
+        None => false,
+    })
+}
+
+/// §5.1#2: `WITNESS_UTXO` alone is enough only when every input is Taproot.
+/// `taproot` is `all_taproot(ctx, p)`, computed once per PSBT.
+fn funding<'a>(ctx: &'a Context, taproot: bool, i: &'a Input) -> Option<&'a TxOut> {
+    if taproot {
+        claimed(ctx, i)
+    } else {
+        trusted(ctx, i)
+    }
+}
+
+fn funding_findings(ctx: &Context, i: &Input) -> Vec<Finding> {
+    let mut fs = Vec::new();
+    if let Some(prev) = &i.non_witness_utxo {
+        if prev.txid == i.prevout.txid {
+            fs.extend(need(
+                (i.prevout.vout as usize) < prev.outputs.len(),
+                Finding::PrevIndexMissing(i.prevout),
+            ));
+        } else {
+            fs.push(Finding::PrevTxMismatch(i.prevout));
+        }
+    }
+    if let (Some(w), Some(t)) = (&i.witness_utxo, trusted(ctx, i)) {
+        fs.extend(need(w == t, Finding::FundingConflict(i.prevout)));
+    }
+    if let (Some(a), Some(b)) = (nwu_out(i), chain_out(ctx, i)) {
+        fs.extend(need(a == b, Finding::FundingConflict(i.prevout)));
+    }
+    fs
+}
+
+/// The facts about one PSBT that several rules share, computed once.
+struct View<'a> {
+    ctx: &'a Context,
+    p: &'a Psbt,
+    taproot: bool,
+    /// Scripts this transaction spends, from established funding only (`spentScripts`).
+    spent: Vec<&'a [u8]>,
+}
+
+impl<'a> View<'a> {
+    fn new(ctx: &'a Context, p: &'a Psbt) -> Self {
+        let taproot = all_taproot(ctx, p);
+        let spent = p
+            .inputs
+            .iter()
+            .filter_map(|i| funding(ctx, taproot, i).map(|t| t.script.as_slice()))
+            .collect();
+        View {
+            ctx,
+            p,
+            taproot,
+            spent,
+        }
+    }
+
+    fn funding(&self, i: &'a Input) -> Option<&'a TxOut> {
+        funding(self.ctx, self.taproot, i)
+    }
+
+    /// Every input's funding, once all of them are established (`fundingAll`).
+    fn funding_all(&self) -> Option<Vec<&'a TxOut>> {
+        self.p.inputs.iter().map(|i| self.funding(i)).collect()
+    }
+
+    /// `p.inputs.filterMap (funding ctx p)`.
+    fn established(&self) -> Vec<&'a TxOut> {
+        self.p
+            .inputs
+            .iter()
+            .filter_map(|i| self.funding(i))
+            .collect()
+    }
+}
+
+// ---------------------------------------------------------------- Inputs
+
+fn derivation_matches(a: &Account, k: &DerivedKey, d: &Derivation) -> bool {
+    d.origin == k.origin && d.tap == (a.kind == ScriptKind::P2tr) && d.leaf_hashes.is_empty()
+}
+
+fn internal_key_matches(k: &DerivedKey, x: &Option<Bytes>) -> bool {
+    match x {
+        None => true,
+        Some(x) => *x == k.origin.key,
+    }
+}
+
+pub fn input_key_allowed(a: &Account, v: u32, k: InputKey) -> bool {
+    use InputKey::*;
+    match k {
+        NonWitnessUtxo | WitnessUtxo | SighashType => true,
+        Bip32Derivation => a.kind == ScriptKind::P2wpkh,
+        TapBip32Derivation | TapInternalKey => a.kind == ScriptKind::P2tr,
+        PreviousTxid | OutputIndex | Sequence => v == 2,
+        _ => false,
+    }
+}
+
+/// §5.1#5: an absent type is `SIGHASH_ALL` (or `SIGHASH_DEFAULT` for P2TR).
+fn sighash_allowed(a: &Account, s: Option<u32>) -> bool {
+    match s {
+        None | Some(1) => true,
+        Some(0) => a.kind == ScriptKind::P2tr,
+        Some(_) => false,
+    }
+}
+
+/// BIP 68: disable flag (bit 31) clear and a non-zero lock value.
+fn relative_lock(seq: u32) -> bool {
+    seq < 0x8000_0000 && !seq.is_multiple_of(0x10000)
+}
+
+/// BIP 68 type flag (bit 22): the lock counts time, not blocks.
+fn time_based(seq: u32) -> bool {
+    (seq / 0x40_0000) % 2 == 1
+}
+
+fn confirmations(ctx: &Context, o: &OutPoint) -> Option<u64> {
+    ctx.chain
+        .confirmations
+        .iter()
+        .find(|c| c.0 == *o)
+        .map(|c| c.1)
+}
+
+/// REJECT for a time-based or unmatured lock, HOLD when the input's
+/// confirmations are unknown.
+fn relative_lock_findings(ctx: &Context, i: &Input) -> Vec<Finding> {
+    if !relative_lock(i.sequence) {
+        return Vec::new();
+    }
+    if time_based(i.sequence) {
+        return alloc::vec![Finding::RelativeTimelock(i.prevout)];
+    }
+    match confirmations(ctx, &i.prevout) {
+        Some(c) => need(
+            (i.sequence % 0x10000) as u64 <= c,
+            Finding::RelativeTimelock(i.prevout),
+        ),
+        None => alloc::vec![Finding::RelativeLockAge(i.prevout)],
+    }
+}
+
+fn input_findings(v: &View, i: &Input) -> Vec<Finding> {
+    let a = &v.ctx.account;
+    let mut fs = funding_findings(v.ctx, i);
+    let fund = v.funding(i);
+    fs.extend(need(fund.is_some(), Finding::FundingMissing(i.prevout)));
+    if let Some(t) = fund {
+        match locate(a, &t.script) {
+            None => fs.push(Finding::InputNotOwned(i.prevout)),
+            Some(k) => fs.extend(need(
+                i.derivations.iter().all(|d| derivation_matches(a, k, d))
+                    && internal_key_matches(k, &i.tap_internal_key),
+                Finding::InputDerivationMismatch(i.prevout),
+            )),
+        }
+    }
+    fs.extend(
+        i.keys
+            .iter()
+            .filter(|k| !input_key_allowed(a, v.p.psbt_version, **k))
+            .map(|k| Finding::InputKeyNotAllowed(i.prevout, *k)),
+    );
+    fs.extend(need(
+        sighash_allowed(a, i.sighash),
+        Finding::SighashNotAllowed(i.prevout),
+    ));
+    fs.extend(relative_lock_findings(v.ctx, i));
+    fs
+}
+
+// ---------------------------------------------------------------- Outputs (§5.1#4, §5.1#6)
+
+/// Bitcoin Core's dust threshold at the default 3 sat/vB dust relay fee (§5.1#1).
+pub fn dust_limit(k: ScriptKind) -> u64 {
+    match k {
+        ScriptKind::P2pkh => 546,
+        ScriptKind::P2sh => 540,
+        ScriptKind::P2wpkh => 294,
+        ScriptKind::P2wsh | ScriptKind::P2tr => 330,
+        ScriptKind::OpReturn | ScriptKind::Other => 0,
+    }
+}
+
+enum OutputClass<'a> {
+    Payee(&'a Payee),
+    Change(&'a DerivedKey),
+    SelfOut(&'a DerivedKey),
+    Unknown,
+}
+
+fn payee_of<'a>(ctx: &'a Context, s: &[u8]) -> Option<&'a Payee> {
+    ctx.payees.iter().find(|e| e.scripts.iter().any(|x| x == s))
+}
+
+fn reserved_elsewhere(ctx: &Context, p: &Psbt, s: &[u8]) -> bool {
+    ctx.chain.reserved.iter().any(|r| r.0 == s && r.1 != p.txid)
+}
+
+/// Unused: absent from chain history, other approvals' reservations and the
+/// scripts this transaction spends. A reservation made for this same unsigned
+/// txid still counts as unused (§5.3).
+fn fresh(v: &View, s: &[u8]) -> bool {
+    !v.ctx.chain.used.iter().any(|u| u == s)
+        && !reserved_elsewhere(v.ctx, v.p, s)
+        && !v.spent.contains(&s)
+}
+
+fn classify<'a>(v: &View<'a>, o: &Output) -> OutputClass<'a> {
+    let s = &o.txout.script;
+    if let Some(e) = payee_of(v.ctx, s) {
+        return OutputClass::Payee(e);
+    }
+    match locate(&v.ctx.account, s) {
+        Some(k) if fresh(v, s) => match k.chain {
+            Chain::Internal => OutputClass::Change(k),
+            Chain::External => OutputClass::SelfOut(k),
+        },
+        _ => OutputClass::Unknown,
+    }
+}
+
+fn is_payee(v: &View, o: &Output) -> bool {
+    matches!(classify(v, o), OutputClass::Payee(_))
+}
+
+fn is_change(v: &View, o: &Output) -> bool {
+    matches!(classify(v, o), OutputClass::Change(_))
+}
+
+fn is_self(v: &View, o: &Output) -> bool {
+    matches!(classify(v, o), OutputClass::SelfOut(_))
+}
+
+fn has_payee(v: &View) -> bool {
+    v.p.outputs.iter().any(|o| is_payee(v, o))
+}
+
+pub fn output_key_allowed(a: &Account, v: u32, owner_output: bool, k: OutputKey) -> bool {
+    use OutputKey::*;
+    match k {
+        Bip32Derivation => owner_output && a.kind == ScriptKind::P2wpkh,
+        TapBip32Derivation | TapInternalKey => owner_output && a.kind == ScriptKind::P2tr,
+        Amount | Script => v == 2,
+        _ => false,
+    }
+}
+
+fn owner_metadata(ctx: &Context, o: &Output, k: &DerivedKey) -> Vec<Finding> {
+    need(
+        o.derivations
+            .iter()
+            .all(|d| derivation_matches(&ctx.account, k, d))
+            && internal_key_matches(k, &o.tap_internal_key),
+        Finding::OutputDerivationMismatch(o.txout.script.clone()),
+    )
+}
+
+fn claims_owner(ctx: &Context, o: &Output) -> bool {
+    o.derivations
+        .iter()
+        .any(|d| d.origin.fingerprint == ctx.account.fingerprint)
+}
+
+fn output_findings(v: &View, o: &Output) -> Vec<Finding> {
+    let s = &o.txout.script;
+    let ctx = v.ctx;
+    let a = &ctx.account;
+    let owner = is_change(v, o) || is_self(v, o);
+    let mut fs = need(
+        script_kind(s).standard(),
+        Finding::NonStandardOutput(s.clone()),
+    );
+    fs.extend(need(
+        dust_limit(script_kind(s)) <= o.txout.value,
+        Finding::DustOutput(s.clone()),
+    ));
+    match classify(v, o) {
+        OutputClass::Payee(e) => {
+            fs.extend(need(
+                ctx.now >= e.enrolled_at.saturating_add(e.cooling_off),
+                Finding::PayeeCoolingOff(e.name.clone()),
+            ));
+            fs.extend(need(
+                !claims_owner(ctx, o),
+                Finding::OutputClaimsOwner(s.clone()),
+            ));
+        }
+        OutputClass::Change(k) => fs.extend(owner_metadata(ctx, o, k)),
+        OutputClass::SelfOut(k) => {
+            fs.extend(need(!has_payee(v), Finding::SelfInPayment(s.clone())));
+            fs.extend(owner_metadata(ctx, o, k));
+        }
+        OutputClass::Unknown => {
+            fs.push(Finding::UnknownOutput(s.clone()));
+            fs.extend(need(
+                !claims_owner(ctx, o),
+                Finding::OutputClaimsOwner(s.clone()),
+            ));
+        }
+    }
+    fs.extend(
+        o.keys
+            .iter()
+            .filter(|k| !output_key_allowed(a, v.p.psbt_version, owner, **k))
+            .map(|k| Finding::OutputKeyNotAllowed(s.clone(), *k)),
+    );
+    fs
+}
+
+// ---------------------------------------------------------------- Fee and caps (§5.2)
+
+fn compact_size(n: usize) -> u64 {
+    if n < 253 {
+        1
+    } else if n <= 0xffff {
+        3
+    } else if n as u64 <= 0xffff_ffff {
+        5
+    } else {
+        9
+    }
+}
+
+/// Nominal key-path witness bytes per input.
+fn nominal_witness(k: ScriptKind) -> u64 {
+    if k == ScriptKind::P2tr {
+        1 + 1 + 64
+    } else {
+        1 + 1 + 71 + 1 + 33
+    }
+}
+
+/// Size of the unsigned transaction without witness: every scriptSig is empty.
+fn base_size(p: &Psbt) -> u64 {
+    4 + compact_size(p.inputs.len())
+        + 41 * p.inputs.len() as u64
+        + compact_size(p.outputs.len())
+        + p.outputs
+            .iter()
+            .map(|o| 8 + compact_size(o.txout.script.len()) + o.txout.script.len() as u64)
+            .sum::<u64>()
+        + 4
+}
+
+/// `ceil(weight / 4)` under BIP 141, with the marker and flag bytes.
+pub fn nominal_vsize(k: ScriptKind, p: &Psbt) -> u64 {
+    (4 * base_size(p) + 2 + p.inputs.len() as u64 * nominal_witness(k)).div_ceil(4)
+}
+
+fn fee_limit(ctx: &Context, p: &Psbt) -> Amount {
+    core::cmp::min(
+        ctx.rules.fee_rate_cap as Amount * nominal_vsize(ctx.account.kind, p) as Amount,
+        ctx.rules.fee_cap as Amount,
+    )
+}
+
+const DAY: u64 = 86400;
+
+/// Approvals still counted in a window of `len` seconds.
+fn counted<'a>(ctx: &'a Context, p: &'a Psbt, len: u64) -> impl Iterator<Item = &'a Approval> {
+    ctx.history
+        .iter()
+        .filter(move |h| !h.voided && h.txid != p.txid && ctx.now < h.time.saturating_add(len))
+}
+
+fn window_total(ctx: &Context, p: &Psbt, len: u64) -> Amount {
+    counted(ctx, p, len).map(|h| h.debit as Amount).sum()
+}
+
+fn payee_window_total(ctx: &Context, p: &Psbt, e: &Payee, len: u64) -> Amount {
+    counted(ctx, p, len)
+        .map(|h| {
+            h.paid
+                .iter()
+                .filter(|q| q.0 == e.name)
+                .map(|q| q.1 as Amount)
+                .sum::<Amount>()
+        })
+        .sum()
+}
+
+fn paid_to(p: &Psbt, e: &Payee) -> Amount {
+    sum_values(
+        p.outputs
+            .iter()
+            .filter(|o| e.scripts.contains(&o.txout.script))
+            .map(|o| &o.txout),
+    )
+}
+
+fn owner_return(v: &View) -> Amount {
+    sum_values(
+        v.p.outputs
+            .iter()
+            .filter(|o| is_change(v, o) || is_self(v, o))
+            .map(|o| &o.txout),
+    )
+}
+
+fn out_sum(p: &Psbt) -> Amount {
+    sum_values(p.outputs.iter().map(|o| &o.txout))
+}
+
+fn cap_findings(v: &View, fee: Amount, fee_cap: Amount, debit: Amount) -> Vec<Finding> {
+    let (ctx, p) = (v.ctx, v.p);
+    let day24 = window_total(ctx, p, DAY) + debit;
+    let day30 = window_total(ctx, p, 30 * DAY) + debit;
+    let mut fs = need(fee <= fee_cap, Finding::FeeOverCap { fee, cap: fee_cap });
+    fs.extend(need(
+        debit <= ctx.rules.payment_cap as Amount,
+        Finding::PaymentCapExceeded(debit),
+    ));
+    fs.extend(need(
+        day24 <= ctx.rules.day_cap as Amount,
+        Finding::DayCapExceeded(day24),
+    ));
+    fs.extend(need(
+        day30 <= ctx.rules.month_cap as Amount,
+        Finding::MonthCapExceeded(day30),
+    ));
+    fs
+}
+
+fn amount_findings(v: &View, fs: &[&TxOut]) -> Vec<Finding> {
+    let in_sum = sum_values(fs.iter().copied());
+    let out = out_sum(v.p);
+    let in_range = fs.iter().all(|t| t.value as Amount <= MAX_MONEY)
+        && v.p
+            .outputs
+            .iter()
+            .all(|o| o.txout.value as Amount <= MAX_MONEY)
+        && in_sum <= MAX_MONEY
+        && out <= MAX_MONEY;
+    if !in_range {
+        return alloc::vec![Finding::AmountOutOfRange];
+    }
+    if out > in_sum {
+        return alloc::vec![Finding::OutputsExceedInputs];
+    }
+    let fee = in_sum - out;
+    // `inSum - ownerReturn`: owner outputs are among the outputs, so this never saturates here.
+    let debit = in_sum.saturating_sub(owner_return(v));
+    cap_findings(v, fee, fee_limit(v.ctx, v.p), debit)
+}
+
+/// Range checks that need no complete funding.
+fn range_findings(v: &View) -> Vec<Finding> {
+    need(
+        v.p.outputs
+            .iter()
+            .all(|o| o.txout.value as Amount <= MAX_MONEY)
+            && out_sum(v.p) <= MAX_MONEY
+            && v.established()
+                .iter()
+                .all(|t| t.value as Amount <= MAX_MONEY),
+        Finding::AmountOutOfRange,
+    )
+}
+
+/// Amount checks while some input's funding is missing: the established inputs
+/// are a lower bound on the input total. Subtractions saturate as in Lean.
+fn partial_amount_findings(v: &View) -> Vec<Finding> {
+    let est = sum_values(v.established());
+    let out = out_sum(v.p);
+    if !(est <= MAX_MONEY && out <= MAX_MONEY) {
+        return alloc::vec![Finding::AmountOutOfRange];
+    }
+    let fee = est.saturating_sub(out);
+    let debit = est.saturating_sub(owner_return(v));
+    cap_findings(v, fee, v.ctx.rules.fee_cap as Amount, debit)
+}
+
+/// §5.2 per-payee caps, from outputs and history only.
+fn payee_cap_findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
+    let mut fs: Vec<Finding> = ctx
+        .payees
+        .iter()
+        .filter(|e| matches!(e.cap, Some(c) if (c as Amount) < paid_to(p, e)))
+        .map(|e| Finding::PayeeCapExceeded(e.name.clone()))
+        .collect();
+    fs.extend(
+        ctx.payees
+            .iter()
+            .filter(|e| {
+                matches!(e.day_cap, Some(c)
+                    if (c as Amount) < payee_window_total(ctx, p, e, DAY) + paid_to(p, e))
+            })
+            .map(|e| Finding::PayeeDayCapExceeded(e.name.clone())),
+    );
+    fs.extend(
+        ctx.payees
+            .iter()
+            .filter(|e| {
+                matches!(e.month_cap, Some(c)
+                    if (c as Amount) < payee_window_total(ctx, p, e, 30 * DAY) + paid_to(p, e))
+            })
+            .map(|e| Finding::PayeeMonthCapExceeded(e.name.clone())),
+    );
+    fs
+}
+
+// ---------------------------------------------------------------- Transaction-level rules
+
+fn locktime_allowed(ctx: &Context, lt: u32) -> bool {
+    let lt = lt as u64;
+    lt == 0 || (lt < 500_000_000 && ctx.chain.tip.saturating_sub(100) <= lt && lt <= ctx.chain.tip)
+}
+
+fn signals_rbf(p: &Psbt) -> bool {
+    p.inputs.iter().any(|i| i.sequence < 0xffff_fffe)
+}
+
+pub fn global_key_allowed(v: u32, k: GlobalKey) -> bool {
+    use GlobalKey::*;
+    match k {
+        UnsignedTx => v == 0,
+        Version => true,
+        TxVersion | FallbackLocktime | InputCount | OutputCount => v == 2,
+        TxModifiable(f) => v == 2 && f == 0,
+        _ => false,
+    }
+}
+
+fn tx_findings(v: &View) -> Vec<Finding> {
+    let (ctx, p) = (v.ctx, v.p);
+    let a = &ctx.account;
+    let mut fs = need(
+        a.kind == ScriptKind::P2wpkh || a.kind == ScriptKind::P2tr,
+        Finding::UnsupportedAccount,
+    );
+    fs.extend(need(
+        p.psbt_version == 0 || p.psbt_version == 2,
+        Finding::UnsupportedPsbtVersion,
+    ));
+    fs.extend(need(
+        a.window.external <= 1000 && a.window.internal <= 1000,
+        Finding::WindowTooLarge,
+    ));
+    fs.extend(need(
+        ctx.now <= ctx.chain.synced_at.saturating_add(DAY),
+        Finding::StaleChainData,
+    ));
+    fs.extend(need(
+        p.locktime == 0 || ctx.now <= ctx.chain.synced_at.saturating_add(3600),
+        Finding::StaleTip,
+    ));
+    fs.extend(need(!p.inputs.is_empty(), Finding::NoInputs));
+    fs.extend(need(!p.outputs.is_empty(), Finding::NoOutputs));
+    fs.extend(
+        p.global_keys
+            .iter()
+            .filter(|k| !global_key_allowed(p.psbt_version, **k))
+            .map(|k| Finding::GlobalKeyNotAllowed(*k)),
+    );
+    fs.extend(need(p.tx_version == 2, Finding::VersionNotTwo));
+    fs.extend(need(
+        locktime_allowed(ctx, p.locktime),
+        Finding::LocktimeNotAllowed,
+    ));
+    fs.extend(need(
+        ctx.rules.allow_rbf || !signals_rbf(p),
+        Finding::RbfNotAllowed,
+    ));
+    fs.extend(need(
+        p.outputs.iter().filter(|o| is_change(v, o)).count() <= 1,
+        Finding::SplitChange,
+    ));
+    fs
+}
+
+/// One finding for each input whose outpoint appears more than once.
+fn duplicate_findings(p: &Psbt) -> Vec<Finding> {
+    p.inputs
+        .iter()
+        .map(|i| i.prevout)
+        .filter(|o| p.inputs.iter().filter(|i| i.prevout == *o).count() > 1)
+        .map(Finding::DuplicateInput)
+        .collect()
+}
+
+/// §5.2 intended amount.
+fn intended_findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
+    let Some((n, a)) = &ctx.intended else {
+        return Vec::new();
+    };
+    let mut fs = match ctx.payees.iter().find(|e| e.name == *n) {
+        Some(e) => need(
+            paid_to(p, e) == *a as Amount,
+            Finding::IntendedAmountMismatch(n.clone()),
+        ),
+        None => alloc::vec![Finding::IntendedAmountMismatch(n.clone())],
+    };
+    fs.extend(
+        p.outputs
+            .iter()
+            .filter(|o| matches!(payee_of(ctx, &o.txout.script), Some(e) if e.name != *n))
+            .map(|o| Finding::UnintendedPayee(o.txout.script.clone())),
+    );
+    fs
+}
+
+/// Every finding, in the order of the Lean `findings`.
+pub fn findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
+    let v = View::new(ctx, p);
+    let mut fs = tx_findings(&v);
+    fs.extend(intended_findings(ctx, p));
+    fs.extend(duplicate_findings(p));
+    fs.extend(range_findings(&v));
+    fs.extend(payee_cap_findings(ctx, p));
+    for i in &p.inputs {
+        fs.extend(input_findings(&v, i));
+    }
+    for o in &p.outputs {
+        fs.extend(output_findings(&v, o));
+    }
+    match v.funding_all() {
+        Some(all) => fs.extend(amount_findings(&v, &all)),
+        None => fs.extend(partial_amount_findings(&v)),
+    }
+    fs
+}
+
+/// **The checker rules.**
+pub fn check(ctx: &Context, p: &Psbt) -> Decision {
+    verdict(&findings(ctx, p))
+}

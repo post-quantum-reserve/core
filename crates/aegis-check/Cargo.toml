@@ -1,0 +1,16 @@
+[package]
+name = "aegis-check"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Aegis phone verifier reference checker: PSBT v0/v2 reader, BIP32 account derivation and the checker rules of lean/aegis-checker"
+
+[dependencies]
+sha2 = { version = "0.10", default-features = false }
+hmac = { version = "0.12", default-features = false }
+ripemd = { version = "0.1", default-features = false }
+k256 = { version = "0.13", default-features = false, features = ["arithmetic"] }
+
+[dev-dependencies]
+serde_json = "1"
