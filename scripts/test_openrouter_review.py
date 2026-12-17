@@ -6,6 +6,10 @@ the family that gave it.
 """
 
 from pathlib import Path
+import urllib.error
+import http.client
+import io
+import json
 import os
 import subprocess
 import tempfile
@@ -79,6 +83,12 @@ class AssembleTests(unittest.TestCase):
         # REVIEW.md §4E: every review carries a learning assessment.
         with self.assertRaises(ValueError):
             self.body(MODEL_OUT.replace("### Learning assessment\n- z\n", ""))
+
+    def test_a_second_verdict_line_is_rejected(self):
+        # The counter takes the first match, so a quoted template verdict could
+        # flip REQUEST CHANGES to APPROVE (DeepSeek pass on 97aa43c).
+        with self.assertRaises(ValueError):
+            self.body("The required shape uses:\nVerdict: APPROVE (non-blocking)\n\n" + MODEL_OUT)
 
     def test_heading_variants_are_accepted(self):
         for heading in ("### Learning Assessment", "###  learning assessment", "## **Learning assessment**"):
@@ -260,15 +270,55 @@ class RunawayTests(unittest.TestCase):
         self.assertNotIn("temperature", api.call_args.args[2])
         self.assertEqual(counter.parse_pass(body, "u", "github-actions[bot]", "t").family, "meta")
 
-    def test_http_error_body_is_reported(self):
-        import io
-        import urllib.error
-        err = urllib.error.HTTPError("u", 404, "nf", {}, io.BytesIO(b'{"error":{"message":"unavailable for free"}}'))
-        with mock.patch.object(ds.urllib.request, "urlopen", side_effect=err), \
-                mock.patch("sys.stderr", new_callable=io.StringIO) as stderr, self.assertRaises(SystemExit):
-            ds.api("POST", "/chat/completions", {})
-        self.assertIn("HTTP 404", stderr.getvalue())
-        self.assertIn("unavailable for free", stderr.getvalue())
+    def test_a_cut_off_reply_is_retried(self):
+        good = {"id": "gen-1765890000-000009", "model": "deepseek/deepseek-v4.1-flash-1214", "usage": {},
+                "choices": [{"finish_reason": "stop", "message": {"content": MODEL_OUT}}]}
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        out = Path(tmp.name)
+        (out / "meta.json").write_text('{"pr": "1", "head": "%s", "mode": "full"}' % HEAD)
+        (out / "input.md").write_text("package")
+        cut = json.JSONDecodeError("Expecting value", "\n" * 70, 70)
+        with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k"}), \
+                mock.patch.object(ds, "api", side_effect=[cut, OSError("reset"), good]) as api:
+            ds.review("deepseek", str(out), "", "high", "github-actions[bot]", "https://x/1")
+        self.assertEqual(api.call_count, 3)
+        self.assertIn("gen-1765890000-000009", (out / "review.md").read_text())
+
+    def review_with(self, *effects):
+        good = {"id": "gen-1765890000-000009", "model": "deepseek/deepseek-v4.1-flash-1214", "usage": {},
+                "choices": [{"finish_reason": "stop", "message": {"content": MODEL_OUT}}]}
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        out = self.out = Path(tmp.name)
+        (out / "meta.json").write_text('{"pr": "1", "head": "%s", "mode": "full"}' % HEAD)
+        (out / "input.md").write_text("package")
+        with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k"}), \
+                mock.patch.object(ds, "api", side_effect=[*effects, good]) as api:
+            self.api = api
+            ds.review("deepseek", str(out), "", "high", "github-actions[bot]", "https://x/1")
+
+    @staticmethod
+    def http_error(code):
+        body = io.BytesIO(b'{"error":{"message":"maximum context length is 163840 tokens","code":%d}}' % code)
+        return urllib.error.HTTPError("https://openrouter.ai/api/v1/chat/completions", code, "err", {}, body)
+
+    def test_a_mid_body_cut_off_is_retried(self):
+        # Gemini pass on 5745a39: IncompleteRead and a cut UTF-8 sequence are not OSError.
+        self.review_with(http.client.IncompleteRead(b"  ", 157), UnicodeDecodeError("utf-8", b"\xe2", 0, 1, "cut"))
+        self.assertEqual(self.api.call_count, 3)
+
+    def test_transient_http_errors_are_retried(self):
+        self.review_with(self.http_error(502), self.http_error(429))
+        self.assertEqual(self.api.call_count, 3)
+
+    def test_permanent_http_errors_fail_at_once_with_the_reason(self):
+        for code in (400, 401, 402):
+            with self.subTest(code=code), self.assertRaises(SystemExit), \
+                    mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                self.review_with(self.http_error(code))
+            self.assertEqual(self.api.call_count, 1)
+            self.assertIn("maximum context length", err.getvalue())
 
     def test_gives_up_after_every_attempt_runs_away(self):
         with self.assertRaises(SystemExit):

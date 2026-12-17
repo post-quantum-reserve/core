@@ -50,9 +50,12 @@ PREFIX = re.compile(r"^\s*(?:>\s*)*(?:[-*+]\s+|\d+[.)]\s+|#{1,6}\s+)?")
 HTML = re.compile(r"</?(?:sub|sup|br|b|i|em|strong|code|p|span|div|details|summary|a|img|relative-time)"
                   r"(?:\s[^<>]*)?/?>", re.I)
 # Text a reviewer puts before a tag in a heading, such as "Finding 1 —".
-LABEL = re.compile(r"^(?:finding|issue|item)?\s*\d*\s*[—–:.-]?\s*$", re.I)
+# A numbered table column ("| 1 | [MAJOR] |") or "Finding #1 —" is a label too.
+LABEL = re.compile(r"^(?:finding|issue|item)?\s*#?\d*\s*[—–:.|-]?\s*$", re.I)
 NEGATED = re.compile(r"\b(?:no|none|zero|neither|without)\b|(?:^|\s)0\s*$", re.I)
 FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+QUOTE = re.compile(r"^ {0,3}(?:> ?)+")
+LIST_ITEM = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s")
 
 
 def _clean(text: str) -> str:
@@ -62,21 +65,40 @@ def _clean(text: str) -> str:
 
 
 def _lines(body: str):
-    """Yield (line, next nonblank line) outside CommonMark fenced code blocks."""
+    """Yield (line, next nonblank line) outside CommonMark code blocks."""
     # Review text is untrusted: drop terminal control sequences line by line, so an
     # unterminated sequence cannot swallow the lines after it.
     lines = [CONTROL.sub("", line) for line in (body or "").splitlines()]
     fence = ""
+    code = False  # Inside an indented code block.
+    in_list = False  # The last nonblank text belongs to a list item.
+    blank = True
     for i, line in enumerate(lines):
+        # Fences inside a blockquote open and close after the "> " markers.
+        bare = QUOTE.sub("", line)
         if fence:
-            if re.fullmatch(rf" {{0,3}}{re.escape(fence[0])}{{{len(fence)},}}[ \t]*", line):
+            if re.fullmatch(rf" {{0,3}}{re.escape(fence[0])}{{{len(fence)},}}[ \t]*", bare):
                 fence = ""
             continue
-        opening = FENCE.match(line)
+        opening = FENCE.match(bare)
         # A backtick fence's info string cannot hold backticks (```x``` is a span).
         if opening and not (opening[1][0] == "`" and "`" in opening[2]):
             fence = opening[1]
             continue
+        if not line.strip():
+            blank = True
+            continue
+        indented = line.startswith(("    ", "\t"))
+        # Four spaces or a tab after a blank line start an indented code block,
+        # unless they continue a list item; a paragraph line cannot start one.
+        code = indented and (code or (blank and not in_list))
+        blank = False
+        if code:
+            continue
+        if LIST_ITEM.match(line):
+            in_list = True
+        elif not indented:
+            in_list = False
         following = next((n for n in lines[i + 1:] if n.strip()), "")
         yield line, following
 
@@ -94,7 +116,8 @@ def findings(body: str):
         if (line.lstrip().startswith("|") and STATUS_ROW.search(line)) or RESOLVED.search(line):
             continue
         badge = BADGE.search(line)
-        if badge:
+        # A Codex badge leads its comment; one quoted in prose or code is not a finding.
+        if badge and not PREFIX.sub("", HTML.sub("", line[:badge.start()])).strip("* "):
             yield badge[1].upper(), _clean(line) or _clean(following)
             continue
         tag = TAG.search(line)

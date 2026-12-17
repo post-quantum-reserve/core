@@ -130,6 +130,25 @@ class FindingTests(unittest.TestCase):
         self.assertEqual(f("- [MAJOR] Drift: resolved (see `abc1234`)."), [])
         self.assertEqual(f("Lesson: #149 — fixed by #239"), [("LESSON", "#149 — fixed by #239")])
 
+    def test_deepseek_reproducers_3f6d366(self):
+        f = lambda body: list(harvest.findings(body))
+        # A tag in a numbered table column or after "Finding #1 —" is a finding.
+        self.assertEqual(f("| 1 | [BLOCKING] | `x.rs:1` | bug |")[0][0], "BLOCKING")
+        self.assertEqual(f("Finding #1 — [BLOCKING] x")[0][0], "BLOCKING")
+        # A badge quoted in prose or code is not a Codex finding.
+        self.assertEqual(f("- The marker is ![P1 Badge](https://x/y) in prose."), [])
+        self.assertEqual(f("- `![P1 Badge]` is the regex"), [])
+        self.assertEqual(f(CODEX)[0][0], "P1")
+        # Indented code and fences inside blockquotes are examples, not findings.
+        self.assertEqual(f("    [BLOCKING] example"), [])
+        self.assertEqual(f("Intro.\n\n    [BLOCKING] example\n\n- [MAJOR] real"), [("MAJOR", "[MAJOR] real")])
+        self.assertEqual(f("> ```\n> - [BLOCKING] sample\n> ```\n- [MINOR] real"), [("MINOR", "[MINOR] real")])
+        # Four-space list continuations, even after a blank line, are still read.
+        body = "- [MAJOR] parent\n    - [MINOR] nested\n\n    - [NIT] after blank"
+        self.assertEqual([s for s, _ in f(body)], ["MAJOR", "MINOR", "NIT"])
+        # A paragraph's indented continuation line is not code.
+        self.assertEqual(f("Some text\n    [MINOR] wrapped")[0][0], "MINOR")
+
     def test_merged_since_dates(self):
         self.assertEqual(harvest.utc("2026-12-09"), "2026-12-09T00:00:00Z")
         self.assertEqual(harvest.utc("2026-12-16T08:00:00+08:00"), "2026-12-16T00:00:00Z")
