@@ -12,6 +12,7 @@ open Lean Aegis.Checker Aegis.Checker.Vectors
 
 def decisionName : Decision → String
   | .matched => "MATCH"
+  | .wait => "WAIT"
   | .hold => "HOLD"
   | .reject => "REJECT"
 

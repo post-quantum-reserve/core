@@ -215,6 +215,29 @@ structure ChainState where
   /-- Verified confirmations of funding outputs, where the chain source knows
   them (§5.2, relative timelocks). -/
   confirmations : List (OutPoint × Nat)
+  /-- Median time past of the synced tip, read only when releasing a timed hold
+  (§5.6). -/
+  mtp : Nat := 0
+
+/-- The caps a timed hold can cover (§5.2). -/
+inductive CapKind where
+  | payee (name : String)
+  | payeeDay (name : String)
+  | payeeMonth (name : String)
+  | payment
+  | day
+  | month
+  deriving DecidableEq, Repr
+
+/-- §5.6: what the phone wrote durably when the owner confirmed a WAIT. -/
+structure HoldRecord where
+  /-- The exact unsigned transaction the owner confirmed. -/
+  txid : Bytes
+  confirmedAt : Nat
+  /-- The tip at Confirm, which sets the locktime lower bound at release. -/
+  tipAtConfirm : Nat
+  /-- The caps that were exceeded at Confirm. -/
+  caps : List CapKind
 
 structure Context where
   now : Nat
@@ -226,11 +249,14 @@ structure Context where
   /-- An amount the owner entered on the phone, or scanned from a BIP 21
   request, for the named payee (§5.2). -/
   intended : Option (String × Nat)
+  /-- The timed-hold record, when the owner confirmed a WAIT (§5.6). -/
+  hold : Option HoldRecord := none
 
 /-! ## Findings and decision -/
 
+/-- §5.6, in rising precedence: MATCH, WAIT, HOLD, REJECT. -/
 inductive Decision where
-  | matched | hold | reject
+  | matched | wait | hold | reject
   deriving DecidableEq, Repr
 
 inductive Finding where
@@ -292,19 +318,54 @@ def Finding.severity : Finding → Decision
   | .staleChainData | .staleTip
   | .globalKeyNotAllowed _ | .inputKeyNotAllowed _ _ | .outputKeyNotAllowed _ _
   | .fundingMissing _ | .inputNotOwned _
-  | .splitChange | .payeeCoolingOff _
+  | .splitChange
   | .versionNotTwo | .locktimeNotAllowed | .relativeLockAge _ | .rbfNotAllowed => .hold
+  | .payeeCoolingOff _ | .payeeCapExceeded _ | .payeeDayCapExceeded _ | .payeeMonthCapExceeded _
+  | .paymentCapExceeded _ | .dayCapExceeded _ | .monthCapExceeded _ => .wait
   | _ => .reject
 
-/-- §5.6: a definite violation takes precedence over missing evidence, and
-MATCH needs every check to pass. -/
+/-- §5.6: a definite violation takes precedence over missing evidence, either
+takes precedence over a timed hold, and MATCH needs every check to pass. -/
 def verdict (fs : List Finding) : Decision :=
   if fs.any (fun f => f.severity == .reject) then .reject
+  else if fs.any (fun f => f.severity == .hold) then .hold
   else if fs.isEmpty then .matched
-  else .hold
+  else .wait
 
 /-- `[]` when `ok`, otherwise the one finding. -/
 def need (ok : Bool) (f : Finding) : List Finding := if ok then [] else [f]
+
+def day : Nat := 86400
+
+/-! ## Timed hold (§5.6) -/
+
+/-- The hold record, only when it is for this exact unsigned transaction. -/
+def holdFor (ctx : Context) (p : Psbt) : Option HoldRecord :=
+  match ctx.hold with
+  | some h => if h.txid = p.txid then some h else none
+  | none => none
+
+/-- The time the cooling-off rule reads. With a hold record for this
+transaction, a time has passed only once both the phone clock and the median
+time past of the synced tip have passed it. -/
+def clock (ctx : Context) (p : Psbt) : Nat :=
+  match holdFor ctx p with
+  | some _ => min ctx.now ctx.chain.mtp
+  | none => ctx.now
+
+/-- Cooling-off lasts at least 24 hours whatever the entry says (§4.2). -/
+def coolingEnd (e : Payee) : Nat := e.enrolledAt + max e.coolingOff day
+
+/-- A cap counts as met for this transaction when the hold record for its exact
+txid lists that cap, 24 hours have passed since Confirm on both clocks, and the
+tip was synced within the last hour. A cap the record does not list, such as one
+tightened during the hold, is not covered. -/
+def waived (ctx : Context) (p : Psbt) (c : CapKind) : Bool :=
+  match holdFor ctx p with
+  | some h =>
+      h.caps.contains c && decide (ctx.now ≤ ctx.chain.syncedAt + 3600) &&
+      decide (h.confirmedAt + day ≤ ctx.now) && decide (h.confirmedAt + day ≤ ctx.chain.mtp)
+  | none => false
 
 /-! ## Address windows (§5.3) -/
 
@@ -516,7 +577,7 @@ def outputFindings (ctx : Context) (p : Psbt) (o : Output) : List Finding :=
   need (decide (dustLimit (scriptKind s) ≤ o.txout.value)) (.dustOutput s) ++
   (match classify ctx p o with
    | .payee e =>
-       need (decide (ctx.now ≥ e.enrolledAt + e.coolingOff)) (.payeeCoolingOff e.name) ++
+       need (decide (clock ctx p ≥ coolingEnd e)) (.payeeCoolingOff e.name) ++
        need (!o.derivations.any (fun d => d.origin.fingerprint == a.fingerprint))
          (.outputClaimsOwner s)
    | .change k => ownerMetadata ctx o k
@@ -566,8 +627,6 @@ def payeeWindowTotal (ctx : Context) (p : Psbt) (e : Payee) (len : Nat) : Nat :=
   ((counted ctx p len).map (fun h =>
     ((h.paid.filter (fun q => q.1 == e.name)).map Prod.snd).sum)).sum
 
-def day : Nat := 86400
-
 def paidTo (p : Psbt) (e : Payee) : Nat :=
   sumValues ((p.outputs.filter (fun o => e.scripts.contains o.txout.script)).map Output.txout)
 
@@ -586,9 +645,9 @@ def amountFindings (ctx : Context) (p : Psbt) (fs : List TxOut) : List Finding :
       let day24 := windowTotal ctx p day + debit
       let day30 := windowTotal ctx p (30 * day) + debit
       need (decide (fee ≤ feeLimit ctx p)) (.feeOverCap fee (feeLimit ctx p)) ++
-      need (decide (debit ≤ ctx.rules.paymentCap)) (.paymentCapExceeded debit) ++
-      need (decide (day24 ≤ ctx.rules.dayCap)) (.dayCapExceeded day24) ++
-      need (decide (day30 ≤ ctx.rules.monthCap)) (.monthCapExceeded day30)
+      need (decide (debit ≤ ctx.rules.paymentCap) || waived ctx p .payment) (.paymentCapExceeded debit) ++
+      need (decide (day24 ≤ ctx.rules.dayCap) || waived ctx p .day) (.dayCapExceeded day24) ++
+      need (decide (day30 ≤ ctx.rules.monthCap) || waived ctx p .month) (.monthCapExceeded day30)
     else [.outputsExceedInputs]
   else [.amountOutOfRange]
 
@@ -615,29 +674,39 @@ def partialAmountFindings (ctx : Context) (p : Psbt) : List Finding :=
     let day24 := windowTotal ctx p day + debit
     let day30 := windowTotal ctx p (30 * day) + debit
     need (decide (fee ≤ ctx.rules.feeCap)) (.feeOverCap fee ctx.rules.feeCap) ++
-    need (decide (debit ≤ ctx.rules.paymentCap)) (.paymentCapExceeded debit) ++
-    need (decide (day24 ≤ ctx.rules.dayCap)) (.dayCapExceeded day24) ++
-    need (decide (day30 ≤ ctx.rules.monthCap)) (.monthCapExceeded day30)
+    need (decide (debit ≤ ctx.rules.paymentCap) || waived ctx p .payment) (.paymentCapExceeded debit) ++
+    need (decide (day24 ≤ ctx.rules.dayCap) || waived ctx p .day) (.dayCapExceeded day24) ++
+    need (decide (day30 ≤ ctx.rules.monthCap) || waived ctx p .month) (.monthCapExceeded day30)
   else [.amountOutOfRange]
 
 /-- §5.2 per-payee caps. They depend only on outputs and history, so they also
 run when funding is missing. -/
 def payeeCapFindings (ctx : Context) (p : Psbt) : List Finding :=
   (ctx.payees.filter (fun e => match e.cap with
-      | some c => decide (c < paidTo p e)
+      | some c => decide (c < paidTo p e) && !waived ctx p (.payee e.name)
       | none => false)).map (fun e => .payeeCapExceeded e.name) ++
   (ctx.payees.filter (fun e => match e.dayCap with
-      | some c => decide (c < payeeWindowTotal ctx p e day + paidTo p e)
+      | some c => decide (c < payeeWindowTotal ctx p e day + paidTo p e) &&
+          !waived ctx p (.payeeDay e.name)
       | none => false)).map (fun e => .payeeDayCapExceeded e.name) ++
   (ctx.payees.filter (fun e => match e.monthCap with
-      | some c => decide (c < payeeWindowTotal ctx p e (30 * day) + paidTo p e)
+      | some c => decide (c < payeeWindowTotal ctx p e (30 * day) + paidTo p e) &&
+          !waived ctx p (.payeeMonth e.name)
       | none => false)).map (fun e => .payeeMonthCapExceeded e.name)
 
 /-! ## Transaction-level rules -/
 
-def locktimeAllowed (ctx : Context) (lt : Nat) : Bool :=
+/-- The tip that sets the locktime lower bound: the tip at Confirm when
+releasing a timed hold, since a day is about 144 blocks (§5.6). -/
+def lockFloorTip (ctx : Context) (p : Psbt) : Nat :=
+  match holdFor ctx p with
+  | some h => h.tipAtConfirm
+  | none => ctx.chain.tip
+
+def locktimeAllowed (ctx : Context) (p : Psbt) : Bool :=
+  let lt := p.locktime
   lt == 0 ||
-  (decide (lt < 500000000) && decide (ctx.chain.tip - 100 ≤ lt) && decide (lt ≤ ctx.chain.tip))
+  (decide (lt < 500000000) && decide (lockFloorTip ctx p - 100 ≤ lt) && decide (lt ≤ ctx.chain.tip))
 
 def signalsRbf (p : Psbt) : Bool := p.inputs.any (fun i => decide (i.sequence < 0xfffffffe))
 
@@ -659,7 +728,7 @@ def txFindings (ctx : Context) (p : Psbt) : List Finding :=
   need (!p.outputs.isEmpty) .noOutputs ++
   (p.globalKeys.filter (fun k => !globalKeyAllowed p.psbtVersion k)).map .globalKeyNotAllowed ++
   need (p.txVersion == 2) .versionNotTwo ++
-  need (locktimeAllowed ctx p.locktime) .locktimeNotAllowed ++
+  need (locktimeAllowed ctx p) .locktimeNotAllowed ++
   need (ctx.rules.allowRbf || !signalsRbf p) .rbfNotAllowed ++
   need (decide ((p.outputs.filter (isChange ctx p)).length ≤ 1)) .splitChange
 
@@ -721,13 +790,29 @@ def MatchIffNoFindingsStmt : Prop :=
 def RejectDominatesStmt : Prop :=
   ∀ ctx p f, f ∈ findings ctx p → f.severity = .reject → check ctx p = .reject
 
-/-- On MATCH every output is an enrolled payee, the one fresh change output on
+/-- WAIT means there are findings and every one of them is a cooling-off or cap
+finding: nothing else is wrong and no evidence is missing. -/
+def WaitOnlyStmt : Prop :=
+  ∀ ctx p, check ctx p = .wait ↔
+    findings ctx p ≠ [] ∧ ∀ f ∈ findings ctx p, f.severity = .wait
+
+/-- A cap counts as met only through a hold record for this exact unsigned
+transaction that lists it, once 24 hours have passed since Confirm on the phone
+clock and on the median time past of a tip synced within the hour. -/
+def WaiverStmt : Prop :=
+  ∀ ctx p c, waived ctx p c = true →
+    ∃ h, ctx.hold = some h ∧ h.txid = p.txid ∧ c ∈ h.caps ∧
+      ctx.now ≤ ctx.chain.syncedAt + 3600 ∧
+      h.confirmedAt + day ≤ ctx.now ∧ h.confirmedAt + day ≤ ctx.chain.mtp
+
+/-- On MATCH every output is an enrolled payee past its cooling-off (on both
+clocks when releasing a hold), the one fresh change output on
 the internal chain inside the window, or a fresh self output in a transaction
 with no payee. Fresh: not in chain history, not reserved by another approval,
 and not spent by this transaction. -/
 def MatchOutputsStmt : Prop :=
   ∀ ctx p, check ctx p = .matched → ∀ o ∈ p.outputs,
-    (∃ e ∈ ctx.payees, o.txout.script ∈ e.scripts ∧ e.enrolledAt + e.coolingOff ≤ ctx.now) ∨
+    (∃ e ∈ ctx.payees, o.txout.script ∈ e.scripts ∧ coolingEnd e ≤ clock ctx p) ∨
     (∃ k ∈ ctx.account.keys, k.script = o.txout.script ∧ k.index < bound ctx.account k.chain ∧
       o.txout.script ∉ ctx.chain.used ∧ reservedElsewhere ctx p o.txout.script = false ∧
       o.txout.script ∉ spentScripts ctx p ∧
@@ -735,8 +820,8 @@ def MatchOutputsStmt : Prop :=
 
 /-- On MATCH every input is funded by established evidence that pays one of the
 owner's derived scripts, the fee is within both fee caps, and the debit is
-within the per-payment and rolling caps and every payee within its own cap.
-Inputs spend distinct outpoints, so no funding output is counted twice, and
+within the per-payment and rolling caps and every payee within its own cap,
+except a cap a released timed hold covers (`WaiverStmt`). Inputs spend distinct outpoints, so no funding output is counted twice, and
 there is at least one input and one output. -/
 def MatchAmountsStmt : Prop :=
   ∀ ctx p, check ctx p = .matched →
@@ -747,21 +832,24 @@ def MatchAmountsStmt : Prop :=
       sumValues fs - sumValues (p.outputs.map Output.txout) ≤ ctx.rules.feeCap ∧
       sumValues fs - sumValues (p.outputs.map Output.txout) ≤
         ctx.rules.feeRateCap * nominalVsize ctx.account.kind p ∧
-      sumValues fs - ownerReturn ctx p ≤ ctx.rules.paymentCap ∧
-      windowTotal ctx p day + (sumValues fs - ownerReturn ctx p) ≤ ctx.rules.dayCap ∧
-      windowTotal ctx p (30 * day) + (sumValues fs - ownerReturn ctx p) ≤ ctx.rules.monthCap ∧
+      (sumValues fs - ownerReturn ctx p ≤ ctx.rules.paymentCap ∨ waived ctx p .payment) ∧
+      (windowTotal ctx p day + (sumValues fs - ownerReturn ctx p) ≤ ctx.rules.dayCap ∨
+        waived ctx p .day) ∧
+      (windowTotal ctx p (30 * day) + (sumValues fs - ownerReturn ctx p) ≤ ctx.rules.monthCap ∨
+        waived ctx p .month) ∧
       (p.inputs.map Input.prevout).Nodup ∧ p.inputs ≠ [] ∧ p.outputs ≠ [] ∧
-      (∀ e ∈ ctx.payees, ∀ c, e.cap = some c → paidTo p e ≤ c) ∧
-      (∀ e ∈ ctx.payees, ∀ c, e.dayCap = some c → payeeWindowTotal ctx p e day + paidTo p e ≤ c) ∧
+      (∀ e ∈ ctx.payees, ∀ c, e.cap = some c → paidTo p e ≤ c ∨ waived ctx p (.payee e.name)) ∧
+      (∀ e ∈ ctx.payees, ∀ c, e.dayCap = some c →
+        payeeWindowTotal ctx p e day + paidTo p e ≤ c ∨ waived ctx p (.payeeDay e.name)) ∧
       (∀ e ∈ ctx.payees, ∀ c, e.monthCap = some c →
-        payeeWindowTotal ctx p e (30 * day) + paidTo p e ≤ c)
+        payeeWindowTotal ctx p e (30 * day) + paidTo p e ≤ c ∨ waived ctx p (.payeeMonth e.name))
 
 /-- On MATCH the device-silent fields follow the rules: version 2, an allowed
 absolute locktime, any BIP 68 lock block-based and matured, at most one change output, and
 only `SIGHASH_ALL` (or `SIGHASH_DEFAULT` on P2TR). -/
 def MatchSilentFieldsStmt : Prop :=
   ∀ ctx p, check ctx p = .matched →
-    p.txVersion = 2 ∧ locktimeAllowed ctx p.locktime = true ∧
+    p.txVersion = 2 ∧ locktimeAllowed ctx p = true ∧
     (∀ i ∈ p.inputs, relativeLockSatisfied ctx i = true ∧ sighashAllowed ctx.account i.sighash = true) ∧
     (p.outputs.filter (isChange ctx p)).length ≤ 1 ∧
     (ctx.rules.allowRbf = false → signalsRbf p = false)

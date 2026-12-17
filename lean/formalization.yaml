@@ -243,6 +243,18 @@ packages:
         scope: decoded_psbt
         vector_samples: []
         status: verified
+      - id: aegis_wait_only
+        symbol: Aegis.Checker.wait_only
+        statement_def: Aegis.Checker.WaitOnlyStmt
+        scope: decoded_psbt
+        vector_samples: []
+        status: verified
+      - id: aegis_waiver
+        symbol: Aegis.Checker.waiver
+        statement_def: Aegis.Checker.WaiverStmt
+        scope: decoded_psbt
+        vector_samples: []
+        status: verified
       - id: aegis_match_outputs
         symbol: Aegis.Checker.match_outputs
         statement_def: Aegis.Checker.MatchOutputsStmt
