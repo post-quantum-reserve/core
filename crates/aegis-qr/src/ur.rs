@@ -56,8 +56,10 @@ pub enum UrError {
     /// A frame's type or sequence differs from earlier frames, or from the
     /// fields inside its own part.
     Mismatch,
-    /// More than [`MAX_MESSAGE_LEN`] bytes of CBOR: given to the encoder,
-    /// or carried by a frame (or a frame longer than any such message needs).
+    /// More than [`MAX_MESSAGE_LEN`] bytes of CBOR, or a type longer than
+    /// [`MAX_UR_TYPE_LEN`], given to the encoder; or more than
+    /// [`MAX_MESSAGE_LEN`] bytes carried by a frame (or a frame longer than
+    /// any such message needs).
     TooLarge,
 }
 
@@ -204,6 +206,10 @@ impl UrDecoder {
     }
 }
 
+/// Longest UR type the encoder accepts, so that its frames stay within the
+/// decoder's frame bound. Registered types are far shorter.
+pub const MAX_UR_TYPE_LEN: usize = 64;
+
 /// Decode a single-frame UR.
 pub fn decode_single(text: &str) -> Result<Ur, UrError> {
     match parse_frame(text)? {
@@ -254,8 +260,9 @@ impl UrEncoder {
     /// Refuses CBOR longer than [`MAX_MESSAGE_LEN`] (so a PSBT may be at
     /// most `MAX_MESSAGE_LEN` minus its 5-byte CBOR head). Fragments grow
     /// past `max_fragment_len` when needed to stay within
-    /// [`MAX_SEQ_LEN`], so every series this encoder emits is one the
-    /// decoder accepts.
+    /// [`MAX_SEQ_LEN`], and a type longer than [`MAX_UR_TYPE_LEN`] is
+    /// refused, so every frame this encoder emits is one the decoder accepts
+    /// (a single frame is at most `2 * MAX_MESSAGE_LEN + 76` characters).
     ///
     /// # Panics
     /// If `ur_type` is not a valid UR type, `cbor` is empty, or
@@ -267,7 +274,7 @@ impl UrEncoder {
         first_seq_num: u32,
     ) -> Result<Self, UrError> {
         assert!(valid_type(ur_type) && !cbor.is_empty() && max_fragment_len >= 10);
-        if cbor.len() > MAX_MESSAGE_LEN {
+        if cbor.len() > MAX_MESSAGE_LEN || ur_type.len() > MAX_UR_TYPE_LEN {
             return Err(UrError::TooLarge);
         }
         let max_fragment_len = max_fragment_len.max(cbor.len().div_ceil(MAX_SEQ_LEN));

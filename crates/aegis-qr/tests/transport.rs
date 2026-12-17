@@ -1005,3 +1005,23 @@ fn oversized_bbqr_frame_is_refused_before_decoding() {
     let frame = format!("B$HP0100{}", "z".repeat(2 * aegis_qr::MAX_MESSAGE_LEN + 2));
     assert_eq!(BbqrDecoder::new().receive(&frame), Err(BbqrError::Inflate));
 }
+
+#[test]
+fn encoder_refuses_types_whose_frames_the_decoder_would_refuse() {
+    // DeepSeek review of 9a96728: a 117-character type made a maximum-size
+    // single frame one character too long for the decoder.
+    let max = aegis_qr::MAX_MESSAGE_LEN;
+    let long = "a".repeat(ur::MAX_UR_TYPE_LEN + 1);
+    assert_eq!(
+        UrEncoder::new(&long, &[0], 100).err(),
+        Some(UrError::TooLarge)
+    );
+    let longest = "a".repeat(ur::MAX_UR_TYPE_LEN);
+    let mut e = UrEncoder::new(&longest, &vec![0u8; max], max).unwrap();
+    assert!(e.is_single_part());
+    let frame = e.next_part();
+    assert_eq!(frame.len(), 2 * max + 76);
+    let mut d = UrDecoder::new();
+    d.receive(&frame).unwrap();
+    assert_eq!(d.result().unwrap().cbor.len(), max);
+}

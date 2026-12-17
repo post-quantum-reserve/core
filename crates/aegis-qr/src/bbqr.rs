@@ -148,8 +148,10 @@ fn parse_header(t: &[u8]) -> Result<Header, BbqrError> {
 }
 
 /// Most bytes the frames of a series may carry: [`MAX_MESSAGE_LEN`], or for
-/// `Z` the worst-case deflate stream of such a file (stored blocks of at most
-/// 65,535 bytes with 5 bytes of header each, plus a little slack).
+/// `Z` the stored-block deflate stream of such a file (blocks of at most
+/// 65,535 bytes with 5 bytes of header each, plus a little slack). That is
+/// the most a zlib encoder emits; a longer, deliberately suboptimal stream
+/// is refused even if it would inflate within the limit.
 fn max_stream_bytes(encoding: Encoding) -> usize {
     const DEFLATE_SLACK: usize = 16;
     match encoding {
