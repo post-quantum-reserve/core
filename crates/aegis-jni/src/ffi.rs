@@ -97,10 +97,10 @@ pub extern "system" fn Java_org_continuon_aegis_Native_scannerReceive<'l>(
             Err(e) => json!({"state": "error", "error": format!("{e:?}")}),
         })
     });
-    match r {
-        Some(v) => out(&mut env, &v),
-        None => panic_out(&mut env),
-    }
+    // A panic still answers in the scanner's own shape, so the camera loop
+    // shows "Frame refused" instead of failing on a missing "state".
+    let v = r.unwrap_or_else(|| json!({"state": "error", "error": "internal error"}));
+    out(&mut env, &v)
 }
 
 // ---------------------------------------------------------------- QR display

@@ -202,7 +202,7 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------ Enrollment (§4.1)
 
-    private fun enroll(): Unit = page {
+    private fun enroll(initial: String = ""): Unit = page {
         val v = Aegis.view()
         title("Account")
         v.optJSONObject("enroll")?.let {
@@ -211,10 +211,10 @@ class MainActivity : Activity() {
             text("Re-enrolling needs an empty payee book and no approvals.")
         }
         text("Paste or scan the account descriptor from your signer, with its key origin, for example wpkh([fingerprint/84h/0h/0h]xpub…).")
-        val desc = edit("wpkh([…/84h/0h/0h]xpub…)", lines = 3)
+        val desc = edit("wpkh([…/84h/0h/0h]xpub…)", initial, lines = 3)
         val net = edit("Network: mainnet, testnet, signet or regtest", "regtest")
         button("Scan descriptor QR") {
-            go { scan(Purpose.Text { s -> stack.removeLast(); show { enroll() }; desc.setText(s) }) }
+            go { scan(Purpose.Text { s -> stack.removeLast(); show { enroll(s) } }) }
         }
         button("Save (needs unlock)") {
             val d = desc.text.toString()
@@ -552,7 +552,7 @@ class MainActivity : Activity() {
                 text(if (p.getBoolean("voided")) "Released, then replaced on chain" else "Released to the signer", size = 13f)
                 button("Show signing QR again") {
                     val r = Aegis.relayPsbt(txid)
-                    if (r == null) toast("No signing QR stored.") else go { relay(txid, r) }
+                    if (r != null) go { relay(txid, r) } else reshow(txid)
                 }
                 button("Scan the signer's result", p.getBoolean("signable")) { go { scan(Purpose.Signed(txid)) } }
             }
@@ -569,6 +569,20 @@ class MainActivity : Activity() {
                 "refused" -> toast("${r.optString("decision")}: " + r.optJSONArray("findings")?.join(" "))
                 else -> toast(r.optString("error", r.toString()))
             }
+        }
+    }
+
+    /**
+     * A released approval whose signing QR was never saved (the save failed
+     * after release): check it again and rebuild. No unlock, as for any MATCH.
+     */
+    private fun reshow(txid: String) {
+        val chain = Aegis.chainJson() ?: return toast("Import fresh chain state first.")
+        val r = Aegis.ledger { h, s -> Native.appRelease(h, s, txid, chain, Aegis.now()) }
+        when (r.optString("result")) {
+            "show" -> go { relay(txid, unhex(r.getString("relay_psbt"))) }
+            "refused" -> toast("${r.optString("decision")}: " + r.optJSONArray("findings")?.join(" "))
+            else -> toast(r.optString("error", r.toString()))
         }
     }
 

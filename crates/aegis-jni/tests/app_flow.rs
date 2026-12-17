@@ -11,7 +11,7 @@ use aegis_check::rules::{OutPoint, TxOut};
 use aegis_check::state::Method;
 use aegis_check::tx::{self, Tx, TxIn};
 use aegis_jni::app::{address_script, parse_descriptor, parse_setting, App, Sink};
-use aegis_jni::codec::{config_decode, hex, ledger_decode, unhex};
+use aegis_jni::codec::{config_decode, hex, ledger_decode, txid_display, unhex};
 use aegis_check::address::Network;
 use serde_json::Value;
 
@@ -85,6 +85,13 @@ fn bip32(k: &str, c: u32, i: u32) -> (Vec<u8>, Vec<u8>) {
 /// Two owner coins (60,000 and 40,000 at receive 0/0 and 0/1) pay `pay` to
 /// `payee`, with change to 1/0 and a fee of 2,081. `locktime` varies the txid.
 fn wallet_psbt(payee: &str, pay: u64, locktime: u32) -> (Vec<u8>, Tx) {
+    let (p, t, _) = wallet_psbt_with(payee, pay, locktime, true);
+    (p, t)
+}
+
+/// `full_prev`: put the funding transaction in each input (NON_WITNESS_UTXO).
+/// Without it the Relay rebuild needs the funding transaction from the chain.
+fn wallet_psbt_with(payee: &str, pay: u64, locktime: u32, full_prev: bool) -> (Vec<u8>, Tx, Tx) {
     let funding = Tx {
         version: 2,
         inputs: vec![TxIn {
@@ -125,7 +132,9 @@ fn wallet_psbt(payee: &str, pay: u64, locktime: u32) -> (Vec<u8>, Tx) {
     for (n, key) in [R0.0, R1.0].iter().enumerate() {
         let mut wu = Vec::new();
         tx::write_txout(&mut wu, &funding.outputs[n]);
-        rec(&mut out, &[0x00], &funding.serialize_no_witness());
+        if full_prev {
+            rec(&mut out, &[0x00], &funding.serialize_no_witness());
+        }
         rec(&mut out, &[0x01], &wu);
         let (k, v) = bip32(key, 0, n as u32);
         rec(&mut out, &k, &v);
@@ -135,14 +144,20 @@ fn wallet_psbt(payee: &str, pay: u64, locktime: u32) -> (Vec<u8>, Tx) {
     let (k, v) = bip32(C0.0, 1, 0);
     rec(&mut out, &[&[0x02u8][..], &k[1..]].concat(), &v);
     out.push(0);
-    (out, unsigned)
+    (out, unsigned, funding)
 }
 
 fn chain(now: u64) -> aegis_jni::codec::ChainInput {
+    chain_with(now, "[]", "[]", "[]")
+}
+
+/// `utxos`, `txs` and `spends` are JSON arrays as the chain file carries them.
+fn chain_with(now: u64, utxos: &str, txs: &str, spends: &str) -> aegis_jni::codec::ChainInput {
     aegis_jni::codec::chain_parse(&format!(
         r#"{{"tip": 200, "mtp": {mtp}, "synced_at": {now},
             "highest_used": {{"external": 1, "internal": null}},
-            "used": ["{r0}", "{r1}"], "utxos": [], "confirmations": [], "txs": []}}"#,
+            "used": ["{r0}", "{r1}"], "utxos": {utxos}, "confirmations": [], "txs": {txs},
+            "spends": {spends}}}"#,
         mtp = now - 3600,
         r0 = R0.1,
         r1 = R1.1,
@@ -418,4 +433,70 @@ fn addresses() {
         hex(&address_script(Network::Testnet, "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx").unwrap()),
         ALICE_SCRIPT
     );
+}
+
+#[test]
+fn a_hold_is_not_released_when_no_signing_qr_can_be_built() {
+    let (mut app, mut m) = enrolled();
+    assert_eq!(app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW)["result"], "ok");
+    let (psbt, _, funding) = wallet_psbt_with(BOB_SCRIPT, 50_000, 151, false);
+    // The chain source knows the coins' amounts (so the check can verify
+    // them) but holds no full funding transaction.
+    let utxos = format!(
+        "[{}]",
+        (0..2)
+            .map(|n| format!(
+                r#"{{"txid": "{}", "vout": {n}, "value": {}, "script": "{}"}}"#,
+                txid_display(&funding.txid()),
+                funding.outputs[n].value,
+                hex(&funding.outputs[n].script),
+            ))
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    let at = |t: u64, txs: &str| chain_with(t, &utxos, txs, "[]");
+    let mut m = Mem::default();
+    let r = app.confirm(&mut m, &psbt, &at(NOW, "[]"), NOW, None);
+    assert_eq!(r["result"], "held", "{r}");
+    let txid = r["txid"].as_str().unwrap().to_string();
+
+    // Due, but the chain source lacks the funding transaction the Relay
+    // rebuild needs: the hold stays, so it can still be cancelled.
+    let later = NOW + DAY + 3600;
+    let r = app.release(&mut m, &txid, &at(later, "[]"), later);
+    assert_eq!(r["result"], "error", "{r}");
+    assert_eq!(app.view(later)["approvals"][0]["status"], "held");
+    assert!(app.relay_psbt(&txid).is_none());
+
+    // With the funding transaction it is released and shown.
+    let txs = format!(r#"["{}"]"#, hex(&funding.serialize_no_witness()));
+    let r = app.release(&mut m, &txid, &at(later, &txs), later);
+    assert_eq!(r["result"], "show", "{r}");
+    assert!(app.relay_psbt(&txid).is_some());
+}
+
+#[test]
+fn a_payment_replaced_on_chain_cannot_be_shown_again() {
+    let (mut app, mut m) = enrolled();
+    let (psbt, unsigned) = wallet_psbt(ALICE_SCRIPT, 50_000, 151);
+    let r = app.confirm(&mut m, &psbt, &chain(NOW), NOW, None);
+    assert_eq!(r["result"], "show", "{r}");
+    let txid = r["txid"].as_str().unwrap().to_string();
+
+    // Another transaction spent an approved input, with six confirmations.
+    let prev = &unsigned.inputs[0].prevout;
+    let spends = format!(
+        r#"[{{"txid": "{}", "vout": {}, "by": "{}", "n": 6}}]"#,
+        txid_display(&prev.txid),
+        prev.vout,
+        txid_display(&[9; 32]),
+    );
+    let c = chain_with(NOW + 600, "[]", "[]", &spends);
+    let r = app.release(&mut m, &txid, &c, NOW + 600);
+    assert_ne!(r["result"], "show", "{r}");
+    assert_eq!(app.view(NOW + 600)["approvals"][0]["voided"], true);
+    // Remembered after a restart.
+    let mut app = reopen(&m);
+    let r = app.confirm(&mut m, &psbt, &chain(NOW + 700), NOW + 700, None);
+    assert_ne!(r["result"], "show", "{r}");
 }

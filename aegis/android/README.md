@@ -55,11 +55,14 @@ The checker needs the tip height, the median time past, the time of the sync, th
   "used": ["0014…", "0014…"],
   "utxos": [{"txid": "…", "vout": 0, "value": 60000, "script": "0014…"}],
   "confirmations": [{"txid": "…", "vout": 0, "n": 12}],
-  "txs": ["02000000…"]
+  "txs": ["02000000…"],
+  "spends": [{"txid": "…", "vout": 0, "by": "…", "n": 6}]
 }
 ```
 
 `txs` are full previous transactions, used only where they hash to an input's previous txid. A P2WPKH payment needs each input's previous transaction, from the wallet's PSBT or from `txs`, or the app shows no signing QR. The file is trusted as given, which is why this is a debug build: the checker holds a payment when `synced_at` is more than 24 hours old (one hour for locktime checks), but cannot tell whether the file is true.
+
+`spends` (optional) lists spends of the owner's coins: the coin, the spending txid and its confirmations. Before Confirm and Release the app passes them to the checker (§5.2, §5.3): a spend by another transaction with six confirmations voids the approval, so it cannot be shown again and its reservations end; a spend by the approved transaction marks it mined. Until then an approval keeps its debit reserved against the caps, even if it was replaced by fee bumping (RBF) and its change is spent by the replacement.
 
 ## Build
 
@@ -75,7 +78,7 @@ adb install aegis/android/app/build/outputs/apk/debug/app-debug.apk
 
 | Test | What it checks |
 | --- | --- |
-| `cargo test -p aegis-jni` ([app_flow.rs](../../crates/aegis-jni/tests/app_flow.rs)) | The bridge's Rust layer with an in-memory store on a BIP 84 "abandon … about" wallet: enrollment and payee writes refused without authentication; a MATCH confirmed without authentication shows the rebuilt PSBT and is read back from the written file; a failed write shows nothing and changes nothing; a new payee waits a day, can be cancelled without unlock, and is released only once the phone clock and the chain's median time past both pass; a cap WAIT likewise; a loosening waits a day and settling it is not an owner write; removing a payee cancels its holds; unknown outputs, stale chain data and malformed bytes; strict document decoding; descriptors; addresses (BIP 173 and Bitcoin wiki examples). |
+| `cargo test -p aegis-jni` ([app_flow.rs](../../crates/aegis-jni/tests/app_flow.rs)) | The bridge's Rust layer with an in-memory store on a BIP 84 "abandon … about" wallet: enrollment and payee writes refused without authentication; a MATCH confirmed without authentication shows the rebuilt PSBT and is read back from the written file; a failed write shows nothing and changes nothing; a new payee waits a day, can be cancelled without unlock, and is released only once the phone clock and the chain's median time past both pass; a cap WAIT likewise; a loosening waits a day and settling it is not an owner write; removing a payee cancels its holds; a due hold whose signing QR cannot be built is not released; a payment replaced on chain cannot be shown again, also after a restart; unknown outputs, stale chain data and malformed bytes; strict document decoding; descriptors; addresses (BIP 173 and Bitcoin wiki examples). |
 | [jni-smoke/run.sh](jni-smoke/run.sh) | The app's own `Native.kt` against the host build of `libaegis_jni.so` on a desktop JVM: every export's name and signature, an animated UR and a BBQr round trip through the Rust encoder and scanner, the store callback refusing, throwing and succeeding, and reopening from the written bytes. |
 
 The Kotlin app has no automated UI tests yet. The phase 2 exit criteria (Sparrow plus two QR signers end to end, every P01 case, the hold surviving reboot, clock change and app kill) need a device run.
@@ -86,4 +89,5 @@ The Kotlin app has no automated UI tests yet. The phase 2 exit criteria (Sparrow
 2. **Debug signing key.** Each CI run signs with a fresh debug key, so installing a newer build over an older one needs an uninstall, which deletes the state.
 3. **Chain trust.** The imported chain file is trusted. Release-blocking for anything beyond testing.
 4. **No dependency verification yet** for the Gradle build (AGP, Kotlin, ZXing). Generating `gradle/verification-metadata.xml` needs network access to Google's Maven repository.
-5. **Main-thread work.** Checks, Keystore signing and the sealed write run on the main thread. They are fast on the fixtures; a large PSBT may stutter the UI.
+5. **Spends are imported, not watched.** Without a `spends` entry the app does not learn that an approved payment was replaced or mined, so caps stay reserved until the file reports it. The chain source work closes this.
+6. **Main-thread work.** Checks, Keystore signing and the sealed write run on the main thread. They are fast on the fixtures; a large PSBT may stutter the UI.

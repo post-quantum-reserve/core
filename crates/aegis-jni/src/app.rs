@@ -425,6 +425,18 @@ impl App {
         self.with_store(sink, now, extras, |st, c| c.commit(st))
     }
 
+    /// Record the chain's spends of approved inputs (§5.5) before acting on
+    /// approvals, so a payment replaced or mined on chain cannot be shown again.
+    fn observe<S: Sink>(&mut self, sink: &mut S, chain: &ChainInput, now: u64) -> Result<(), Value> {
+        if chain.spends.is_empty() {
+            return Ok(());
+        }
+        let n = self.network();
+        let extras = self.extras.clone();
+        self.with_store(sink, now, extras, |st, c| st.observe_spends(c, &chain.spends, now))
+            .map_err(|e| state_err(e, n))
+    }
+
     fn external(&self, chain: &ChainInput, now: u64, intended: Option<(String, u64)>) -> R<External> {
         let e = self
             .enrollment
@@ -516,6 +528,9 @@ impl App {
             Ok(p) => p,
             Err(v) => return json!({"result": "refused", "decision": v["decision"], "findings": v["findings"]}),
         };
+        if let Err(v) = self.observe(sink, chain, now) {
+            return v;
+        }
         let ext = match self.external(chain, now, intended) {
             Ok(e) => e,
             Err(e) => return json!({"result": "error", "error": e}),
@@ -602,9 +617,21 @@ impl App {
             Ok(e) => e,
             Err(e) => return json!({"result": "error", "error": e}),
         };
+        if let Err(v) = self.observe(sink, chain, now) {
+            return v;
+        }
         let held = self.state.approval(&txid).map(|a| a.status) == Some(Status::Held);
         if !held {
             return self.confirm(sink, &extra.psbt, chain, now, None);
+        }
+        // Released is final (a released approval cannot be cancelled), so make
+        // sure the signing QR can be built before releasing. State::release
+        // itself refuses anything but MATCH, which Approved::new also needs.
+        let ctx = self.state.context(ext.clone(), &p);
+        if verdict(&findings(&ctx, &p)) == Decision::Matched {
+            if let Err(e) = rebuild_bytes(&ctx, &extra.psbt, &chain.txs) {
+                return json!({"result": "error", "error": format!("No signing QR can be made, so the hold stays: {e:?}")});
+            }
         }
         let extras = self.extras.clone();
         let r = self.with_store(sink, now, extras, |st, c| st.release(c, ext.clone(), &p));
