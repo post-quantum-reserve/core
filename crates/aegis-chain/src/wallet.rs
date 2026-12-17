@@ -450,14 +450,18 @@ impl ChainSource {
                     if seen.insert(item.txid, ()).is_some() {
                         continue;
                     }
+                    // Only downloads count against the budget, not cached transactions.
                     let raw = match self.cache.get(&item.txid) {
                         Some(r) => r.clone(),
-                        None => src.transaction(&item.txid)?,
+                        None => {
+                            let r = src.transaction(&item.txid)?;
+                            if r.len() > MAX_TX_BYTES {
+                                return Err(Error::TooMuchData);
+                            }
+                            budget = budget.checked_sub(r.len()).ok_or(Error::TooMuchData)?;
+                            r
+                        }
                     };
-                    if raw.len() > MAX_TX_BYTES {
-                        return Err(Error::TooMuchData);
-                    }
-                    budget = budget.checked_sub(raw.len()).ok_or(Error::TooMuchData)?;
                     let tx = verified_tx(&item.txid, &raw)?;
                     fresh.push((item, raw, tx));
                 }

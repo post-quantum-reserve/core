@@ -912,3 +912,97 @@ fn stored_base_overflow_is_an_error() {
         Err(Error::Store(_))
     ));
 }
+
+// ------------------------------------------------------------ review of 29d7d5d
+
+#[test]
+fn cached_transactions_do_not_use_the_download_budget() {
+    let f = fixture();
+    let mut cs = start(&f);
+    cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
+    let total: usize = cs.snapshot().txs.iter().map(|t| t.raw.len()).sum();
+    // A budget exactly as large as the history: the next sync downloads
+    // only the new payment, so it must still fit.
+    let mut cfg = config(&f);
+    cfg.max_sync_bytes = total;
+    let b = cs.encode();
+    let cp = Checkpoint::default_for(Network::Regtest);
+    let mut cs = ChainSource::decode(&b, Network::Regtest, cp, enrollment(&f), cfg).unwrap();
+    let script = enrollment(&f).derive(Chain::External, 0).unwrap().script;
+    let mut tx = hex("02000000");
+    tx.push(1);
+    tx.extend([9u8; 32]);
+    tx.extend([0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 1]);
+    tx.extend(777u64.to_le_bytes());
+    tx.push(script.len() as u8);
+    tx.extend(&script);
+    tx.extend([0, 0, 0, 0]);
+    let txid = hash_to_display_hex(&aegis_check::tx::parse_tx(&tx, false).unwrap().txid());
+    let mut fs = FakeServer::new(&f["servers"]["A"]);
+    fs.state["history"][script_hash(&script)]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"height": 0, "tx_hash": txid}));
+    fs.state["txs"][&txid] = json!(aegis_chain::to_hex(&tx));
+    let s = cs
+        .sync(&mut Electrum::connect(fs).unwrap(), now(&f, "A") + 60)
+        .unwrap();
+    assert_eq!(s.txs.len(), 8);
+}
+
+#[test]
+fn reorg_limit_counts_only_headers_above_the_true_fork() {
+    // A holds 0..=12; B forks after 10 and has 11', 12', 13': three new headers.
+    // A step-down probe alone would land on 9 and count four.
+    let f = fixture();
+    let headers = |n: &str| -> Vec<Header> {
+        f["servers"][n]["headers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| Header::parse(&hex(h.as_str().unwrap())).unwrap())
+            .collect()
+    };
+    struct Mem(Vec<Header>);
+    impl aegis_chain::Source for Mem {
+        fn tip(&mut self) -> Result<(u64, Header), Error> {
+            Ok((self.0.len() as u64 - 1, *self.0.last().unwrap()))
+        }
+        fn headers(&mut self, s: u64, c: u32) -> Result<Vec<Header>, Error> {
+            Ok(self
+                .0
+                .iter()
+                .skip(s as usize)
+                .take(c as usize)
+                .copied()
+                .collect())
+        }
+        fn history(&mut self, _: &[u8]) -> Result<Vec<aegis_chain::source::HistoryItem>, Error> {
+            Ok(vec![])
+        }
+        fn transaction(&mut self, _: &aegis_chain::Hash) -> Result<Vec<u8>, Error> {
+            Err(Error::Server("none".into()))
+        }
+        fn merkle(
+            &mut self,
+            _: &aegis_chain::Hash,
+            _: u64,
+        ) -> Result<aegis_chain::source::MerkleProof, Error> {
+            Err(Error::Server("none".into()))
+        }
+    }
+    let cp = Checkpoint::default_for(Network::Regtest);
+    let mut a =
+        aegis_chain::HeaderChain::init(&mut Mem(headers("A")), Network::Regtest, cp).unwrap();
+    a.sync(&mut Mem(headers("A")), now(&f, "A")).unwrap();
+    let held = a.clone();
+    assert_eq!(
+        a.sync_at_most(&mut Mem(headers("B")), now(&f, "B"), 2)
+            .unwrap_err(),
+        Error::TooManyHeaders
+    );
+    assert_eq!(a, held);
+    a.sync_at_most(&mut Mem(headers("B")), now(&f, "B"), 3)
+        .unwrap();
+    assert_eq!(a.tip_height(), 13);
+}

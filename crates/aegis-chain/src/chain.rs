@@ -282,34 +282,65 @@ impl HeaderChain {
     /// against the rules, and adopts the server's branch only if it is a pure
     /// extension or has more work than the headers it replaces.
     pub fn sync<S: Source>(&mut self, src: &mut S, now: u64) -> Result<(), Error> {
+        self.sync_at_most(src, now, MAX_NEW_HEADERS)
+    }
+
+    /// `sync` adding at most `max` headers above the last common one.
+    pub fn sync_at_most<S: Source>(
+        &mut self,
+        src: &mut S,
+        now: u64,
+        max: u64,
+    ) -> Result<(), Error> {
         let (srv_height, srv_tip) = src.tip()?;
         let cp = self.checkpoint.height;
         if srv_height < cp {
             return Err(Invalid::NotMoreWork.into());
         }
-        if srv_height - self.tip_height().min(srv_height) > MAX_NEW_HEADERS {
+        if srv_height - self.tip_height().min(srv_height) > max {
             return Err(Error::TooManyHeaders);
         }
-        // Last height where the server's header equals ours.
-        let mut probe = core::cmp::min(self.tip_height(), srv_height);
-        let mut step = 1u64;
-        let fork = loop {
-            if probe <= cp {
-                break cp;
+        // The highest height where the server's header equals ours: step
+        // down exponentially to a match, then binary-search the gap above it
+        // so already-common headers are not counted as new.
+        let mut same = |chain: &HeaderChain, h: u64| -> Result<bool, Error> {
+            if h <= cp {
+                return Ok(true);
             }
-            let got = src.headers(probe, 1)?;
+            let got = src.headers(h, 1)?;
             if got.len() != 1 {
                 return Err(Error::Protocol("header count".to_string()));
             }
-            if Some(got[0].hash()) == self.hash_at(probe) {
-                break probe;
-            }
-            probe = probe.saturating_sub(step).max(cp);
-            step = step.saturating_mul(2);
+            Ok(Some(got[0].hash()) == chain.hash_at(h))
         };
+        let start = core::cmp::min(self.tip_height(), srv_height);
+        let mut fork = start;
+        if !same(self, start)? {
+            let mut differs = start;
+            let mut step = 1u64;
+            let mut probe = start;
+            loop {
+                probe = probe.saturating_sub(step).max(cp);
+                step = step.saturating_mul(2);
+                if same(self, probe)? {
+                    break;
+                }
+                differs = probe;
+            }
+            let mut lo = probe;
+            while differs - lo > 1 {
+                let mid = lo + (differs - lo) / 2;
+                if same(self, mid)? {
+                    lo = mid;
+                } else {
+                    differs = mid;
+                }
+            }
+            fork = lo;
+        }
         let end = srv_height
             .checked_add(1)
-            .filter(|e| e - (fork + 1) <= MAX_NEW_HEADERS)
+            .filter(|e| e - (fork + 1) <= max)
             .ok_or(Error::TooManyHeaders)?;
         // Fetch and check chunk by chunk, so junk stops at its first chunk.
         let p = self.network.params();
@@ -377,8 +408,9 @@ impl HeaderChain {
         b
     }
 
-    /// Read stored headers back and re-check them as if newly synced: links
-    /// and the pin below the checkpoint, every header rule above it.
+    /// Read stored headers back and re-check them: links and the pin below
+    /// the checkpoint, and above it every header rule except the two-hour
+    /// future limit, which needs the clock at sync time and was checked then.
     /// `network` and `checkpoint` are the app's own pins; a store anchored
     /// anywhere else is refused.
     pub fn decode(
