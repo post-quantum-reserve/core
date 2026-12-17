@@ -482,12 +482,14 @@ fn cap_limit(ctx: &Context, c: &CapKind) -> Option<u64> {
 
 /// The record covers `c` when it lists `c` with a limit no higher than the
 /// limit now: a cap tightened during the hold, or one not listed, is not covered.
+/// A cap with no limit now is never covered; with no limit its rule raises no
+/// finding to cover.
 fn covers(ctx: &Context, h: &HoldRecord, c: &CapKind) -> bool {
     h.caps.iter().any(|(k, v)| {
         k == c
             && match cap_limit(ctx, c) {
                 Some(l) => l >= *v,
-                None => true,
+                None => false,
             }
     })
 }
