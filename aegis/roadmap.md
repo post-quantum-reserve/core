@@ -2,7 +2,7 @@
 
 Status as of 2026-12-17 (`main` at `ffc3d37`), from the open issues and pull requests. This page records state and order; the product is specified in [phone-verifier.md](phone-verifier.md). Aegis is separate from the L1, which has its own [roadmap](../docs/roadmap.md). PR heads move with each review round, so the tables give exit gates rather than commit hashes or test counts.
 
-Aegis v1 is the phone verifier in Relay mode with QR signers, delivered as a Rust library and an Android debug app ([phone-verifier.md §11](phone-verifier.md#11-work-plan), phases 1 and 2). Twelve of its fifteen build pieces have code in open pull requests. None has merged: the stack waits on #241. Still unbuilt are the command-line P01 acceptance run, the Bitcoin Core differential tests, account-enrollment QR decoding, and the chain source wired into the app. One spec point needs settling before v1: when P2TR is proved (§3).
+Aegis v1 is the phone verifier in Relay mode with QR signers, delivered as a Rust library and an Android debug app ([phone-verifier.md §11](phone-verifier.md#11-work-plan), phases 1 and 2). Twelve of its fifteen build pieces have code in open pull requests. None has merged: the stack waits on #241. Still unbuilt are the command-line P01 acceptance run, the Bitcoin Core differential tests, account-enrollment QR decoding, and the chain source wired into the app. v1 ships P2WPKH and P2TR key path with the same proof boundary: rules proved in the Lean model, shipped code tested, binary kernel proof in phase 5 (#268).
 
 ```mermaid
 flowchart LR
@@ -47,7 +47,7 @@ Six PRs are stacked on #250's branch, which is stacked on #241, so they get CI a
 | 14 | Mismatch response and evidence export | #263, partial | "Not what I intended" exists; evidence export not built | Build the export |
 | 15 | Android CI building a debug APK | #264 | Workflow change (G1); green-skips while `aegis/android` is absent; open finding: no Gradle dependency licence gate | Land with or after #263, or follow it with a second G1 PR that makes a missing app fail closed |
 | 8 | Command-line checker and the P01 acceptance run | — | Not started; the P01 scripts and byte fixtures are not in the repo yet (phone-verifier.md §1) | Commit the fixtures; CLI gives the answer-key decision on every case |
-| 9 | Differential tests against Bitcoin Core `decodepsbt` / `analyzepsbt` | — | Not started | Core binary in CI (a G1 workflow change) or committed fixtures |
+| 9 | Differential tests against Bitcoin Core `decodepsbt` / `analyzepsbt` | — | Not started | Core binary in CI (a G1 workflow change) or committed fixtures; cases for both P2WPKH and P2TR key path |
 
 **Filed follow-ups:** #262 (G1-lock `RulesSpec.lean` and diff its vectors in CI; it should also diff `vectors/aegis_checker_inputs.json` from `lake exe export-inputs`, and add the glob to both `ci-gates.yml` and `scripts/check_review_passes.py`) and #252 (concrete Lean definitions for HASH160, BIP 143 sighash, ECDSA and BIP 32).
 
@@ -62,15 +62,16 @@ Six PRs are stacked on #250's branch, which is stacked on #241, so they get CI a
 
 | Step | Exit criterion | State |
 | --- | --- | --- |
-| Phase 1 exit | CLI gives the answer-key decision on all P01 cases and the regtest recordings; Core differential agrees on every field the checker reads | Pieces 8 and 9 not started |
+| Phase 1 exit | CLI gives the answer-key decision on all P01 cases and the regtest recordings, including at least one P2TR key-path regtest recording; Core differential agrees on every field the checker reads, for P2WPKH and P2TR | Pieces 8 and 9 not started |
 | Chain source in the app | An Android `SSLSocket` transport for `aegis-chain`, the `INTERNET` permission, a screen for the owner's Electrum server and checkpoint, and snapshot spends fed to `State::observe_spends` | Not started |
 | Broadcast path | Decide whether v1 adds `blockchain.transaction.broadcast` or keeps the QR or hex return to the desktop wallet as the only path (§3.1 step 4) | Open |
 | Device run | Full Relay flow on a real phone on regtest and testnet | Not started |
 | Robustness | Timed hold survives reboot, clock change and app kill | Not started |
-| Real signers | Sparrow and two QR signers end to end | Not started |
+| Real signers | Sparrow and two QR signers end to end, for P2WPKH and P2TR key path; check that each signer accepts the rebuilt P2TR PSBT, which carries `WITNESS_UTXO` and no `NON_WITNESS_UTXO` (§3.1) | Not started |
 | User trial | At least five people; record whether they read the summary and whether reminders lead to cancels in staged scams | Not started |
 | Backup posture | Settle [open question 5](phone-verifier.md#13-open-questions), even if v1 documents "no cross-phone restore: re-enroll from the signer QR and re-add payees with the 24 h cooling-off" | Open |
 | Release build | Gradle dependency checksum and licence verification; remove #264's bootstrap skip; reproducible release APK | Not started |
+| Proof disclosure | About or help text in the app states, for both script types, that the rules are proved in the Lean model and the shipped code is tested, not proved; the §6 summary screen carries no verification badge | Not started |
 | Store release | Developer account, release signing key, privacy policy, store review | Not started |
 
 ## 3. After v1
@@ -79,11 +80,11 @@ Six PRs are stacked on #250's branch, which is stacked on #241, so they get CI a
 | --- | --- | --- |
 | 3 | Compare (PSBT-exporting desktop wallets) and Gate (Trezor Suite, a Ledger route), labelled advisory | Answer [open questions](phone-verifier.md#13-open-questions) 1 and 2 on current Suite and Live releases |
 | 4 | iOS app, same acceptance set as phase 2 | After phase 2 passes |
-| 5 | Kernel proof extended to P2TR and the §5.2 policy table | Builds on the proof track (#219, #223, #225; [verification.md](verification.md) §3) and #252 |
+| 5 | `PaymentGuaranteesSpec.lean` and the AArch64 kernel proof for P2WPKH and P2TR over the §5.2 policy table (#268) | Builds on the proof track (#219, #223, #225; [verification.md](verification.md) §3) and #252 |
 | 6 | Phone-hosted signers: Trezor over USB OTG, Bluetooth Ledger | Transport and licence review per device family |
 | Later | Opt-in vault or policy co-signer; chain watcher with alerts ([§12](phone-verifier.md#12-later-options-out-of-scope-here)) | Needs its own specification |
 
-**Spec alignment before v1.** [phone-verifier.md §9](phone-verifier.md#9-verification) says the kernel profile is extended to P2TR before the app supports P2TR in Relay mode, while §4.1 says the first release supports P2WPKH and P2TR, and the v1 PRs ship P2TR. Either §9 is updated so v1 P2TR rests on `RulesSpec.lean` (#241) and the Core differential tests while the binary kernel proof follows in phase 5, or P2TR stays behind an experimental flag in v1 until phase 5 closes.
+**Proof boundary.** v1 keeps P2TR key path. [phone-verifier.md §8.4 and §9](phone-verifier.md#84-what-the-proofs-add-and-what-they-do-not) state one boundary for both script types: decision rules proved in the abstract Lean model (#241), the shipped Rust checker tested against its vectors, official BIP vectors and Bitcoin Core, and the binary kernel proof deferred to phase 5 (#268).
 
 ## 4. Maintainer actions pending
 
@@ -94,9 +95,8 @@ Six PRs are stacked on #250's branch, which is stacked on #241, so they get CI a
 | 3 | #250, then #258, #260, #257; #261 in parallel | Review and merge as each retargets with green CI | #263 |
 | 4 | #263 Android app | Review after it retargets; install on a phone | Device testing |
 | 5 | #264 APK workflow | Maintainer pass, `spec-lock-approved`; choose its landing order relative to #263 and where the Gradle licence gate belongs | Debug APK from CI |
-| 6 | P2TR proof timing | Choose between the two options in §3 | v1 scope |
-| 7 | Backup posture and broadcast path | Decide the two open rows in §2 | v1 release |
-| 8 | Hardware and trial | Device, signer and five-person tests in §2 | v1 release |
+| 6 | Backup posture and broadcast path | Decide the two open rows in §2 | v1 release |
+| 7 | Hardware and trial | Device, signer and five-person tests in §2 | v1 release |
 
 ## 5. Earlier Aegis issues and PRs
 
