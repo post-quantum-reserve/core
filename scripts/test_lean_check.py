@@ -206,6 +206,30 @@ class CoverageTests(unittest.TestCase):
                 subprocess.run(["lake", "build"], cwd=pkg, check=True, capture_output=True)
                 self.assertEqual(m.main([d, "--paranoid"]), expected)
 
+    @needs_sandbox
+    def test_module_named_like_the_flag_is_replayed(self):
+        # Richard's Gemini review on 69157eb: a library module «--theorems-only» must not be
+        # read as lean_export's flag and dropped from the export.
+        with tempfile.TemporaryDirectory() as d:
+            pkg = Path(d)
+            lakefile(pkg, "@[default_target]\nlean_lib Pkg\n\n"
+                     "@[default_target]\nlean_lib «--theorems-only»\n")
+            (pkg / "Pkg.lean").write_text("theorem ok : True := trivial\n")
+            (pkg / "--theorems-only.lean").write_text(
+                "axiom hiddenAx : False\ntheorem bad : 1 = 2 := hiddenAx.elim\n")
+            subprocess.run(["lake", "build"], cwd=pkg, check=True, capture_output=True)
+            self.assertEqual(m.uncovered(pkg), [])
+            self.assertEqual(m.main([d, "--paranoid"]), 1)
+
+    def test_symlinked_lake_dir_fails_closed(self):
+        # Richard's Gemini review on 69157eb: .lake -> a committed directory of .olean files.
+        with tempfile.TemporaryDirectory() as d:
+            pkg = Path(d)
+            touch(pkg, "Pkg.lean", "z_cache/build/lib/lean/Pkg.olean")
+            (pkg / ".lake").symlink_to("z_cache")
+            (pkg / "lakefile.toml").write_text('[[lean_lib]]\nname = "Pkg"\n')
+            self.assertEqual(m.main([d]), 1)
+
     def test_stale_or_preseeded_olean_is_not_coverage(self):
         # Gemini review on 53b0714: an .olean older than its source (left behind after the
         # module stopped being imported, or committed by a PR) must not count as built.

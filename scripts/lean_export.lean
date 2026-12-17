@@ -1,7 +1,7 @@
 /-
 Export the constants declared in the given modules, with everything they depend on, for
 `lake check --from-export` (#83). Used by scripts/lean_check.py:
-lake env lean --run ../../scripts/lean_export.lean [--theorems-only] Mod1 Mod2 ... > export.ndjson
+lake env lean --run ../../scripts/lean_export.lean [--theorems-only] -- Mod1 Mod2 ... > export.ndjson
 Unlike `lake check`, this leaves out the unused rest of the imported prelude and `Std`.
 `--theorems-only` (for lean_exe roots) exports only the modules' theorems and axioms with
 their dependencies, and prints nothing when there are none.
@@ -10,9 +10,11 @@ import LeanExport.Basic
 open Lean
 
 def main (args : List String) : IO Unit := do
-  let (thmsOnly, mods) := match args with
-    | "--theorems-only" :: mods => (true, mods)
-    | mods => (false, mods)
+  -- `--` always ends the options, so a module named «--theorems-only» stays a module
+  let (thmsOnly, mods) ← match args with
+    | "--theorems-only" :: "--" :: mods => pure (true, mods)
+    | "--" :: mods => pure (false, mods)
+    | _ => throw <| IO.userError "usage: lean_export.lean [--theorems-only] -- Mod1 Mod2 ..."
   initSearchPath (← findSysroot)
   -- split by hand: `String.toName` reads `Pkg.01` as a numeric component
   let mods := mods.toArray.map fun s => (s.splitOn ".").foldl Name.str .anonymous

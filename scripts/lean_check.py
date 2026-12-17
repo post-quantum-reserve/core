@@ -101,7 +101,7 @@ def module_name(rel: Path) -> str:
 
 
 def uncovered(pkg: Path, mods: list[Path] | None = None) -> list[str]:
-    """Return modules under pkg (exe roots included) with no .olean, or one older than the source."""
+    """Return modules under pkg, exe roots included, with no .olean or a stale one."""
     out = pkg / ".lake" / "build" / "lib" / "lean"
     missing = []
     for rel in sum(split_modules(pkg), []) if mods is None else mods:
@@ -131,7 +131,7 @@ def replay(pkg: Path, libs: list[Path], exes: list[Path], paranoid: bool) -> int
 def replay_group(pkg: Path, names: list[str], thms_only: bool, paranoid: bool) -> int:
     flag = ["--theorems-only"] if thms_only else []
     with tempfile.NamedTemporaryFile(suffix=".ndjson") as export:
-        code = subprocess.run(["lake", "env", "lean", "--run", str(EXPORTER), *flag, *names],
+        code = subprocess.run(["lake", "env", "lean", "--run", str(EXPORTER), *flag, "--", *names],
                               cwd=pkg, stdout=export).returncode
         if code:  # `lean --run` reports errors on stdout
             print(Path(export.name).read_text()[:4000], file=sys.stderr)
@@ -148,6 +148,10 @@ def main(argv=None) -> int:
     ap.add_argument("--paranoid", action="store_true")
     args = ap.parse_args(argv)
 
+    if (args.pkg / ".lake").is_symlink():
+        # a committed .lake link could point at pre-built .olean files elsewhere in the tree
+        print(f"::error::{args.pkg}: .lake is a symlink", file=sys.stderr)
+        return 1
     try:  # the lakefile is evaluated once; OSError includes a missing `lake`
         libs, exes = split_modules(args.pkg) if args.pkg.is_dir() else ([], [])
         missing = uncovered(args.pkg, libs + exes)

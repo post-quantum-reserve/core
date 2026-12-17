@@ -320,9 +320,9 @@ jobs:
       - name: Build, check default-target coverage, run lake check --paranoid
         run: |
           set -euo pipefail
-          # Build from source only: a checked-out .lake/ could hold .olean files that
-          # `lean_check.py` would count as built and `lake check` would replay.
-          find lean -name .lake -type d -prune -exec rm -rf {} +
+          # Build from source only: a checked-out .lake (directory or symlink) or any other
+          # .olean could be counted as built by `lean_check.py` and replayed by `lake check`.
+          find lean \( -name .lake -o -name '*.olean' \) -prune -exec rm -rf {} +
           (cd "$PKG" && lake build)
           {
             echo "| package | default-target coverage | lake check --paranoid | wall | peak RSS |"
