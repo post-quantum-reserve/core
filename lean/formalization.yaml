@@ -318,7 +318,7 @@ packages:
     sparse_checkout_paths:
       - lean/aegis-checker
     locked_spec_files:
-      # Not yet in the G1 lock list in ci-gates.yml; adding it there is a G1 workflow change.
+      # Not yet in the G1 lock list in ci-gates.yml; adding it there is a G1 workflow change (#262).
       - lean/aegis-checker/AegisChecker/RulesSpec.lean
     editable_proof_files:
       - lean/aegis-checker/AegisChecker/RulesProofs.lean

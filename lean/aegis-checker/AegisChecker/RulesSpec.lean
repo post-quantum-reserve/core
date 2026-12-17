@@ -420,8 +420,10 @@ def trusted (ctx : Context) (i : Input) : Option TxOut :=
   (nwuOut i).orElse (fun _ => chainOut ctx i)
 
 /-- Funding as any evidence claims it, including an unchecked `WITNESS_UTXO`.
-Used only to decide whether every input is Taproot; every other rule reads
-`funding`. -/
+It decides whether every input is Taproot, and `funding` uses it only then
+(§5.1#2): a BIP 341 signature commits to every input's amount and script, so a
+false `WITNESS_UTXO` in an all-Taproot transaction yields only an invalid
+signature. Otherwise every rule reads trusted funding. -/
 def claimed (ctx : Context) (i : Input) : Option TxOut :=
   (trusted ctx i).orElse (fun _ => i.witnessUtxo)
 
@@ -649,8 +651,12 @@ def payeeWindowTotal (ctx : Context) (p : Psbt) (e : Payee) (len : Nat) : Nat :=
   ((counted ctx p len).map (fun h =>
     ((h.paid.filter (fun q => q.1 == e.name)).map Prod.snd).sum)).sum
 
-def paidTo (p : Psbt) (e : Payee) : Nat :=
-  sumValues ((p.outputs.filter (fun o => e.scripts.contains o.txout.script)).map Output.txout)
+/-- Paid in this transaction to the payee's name: every output whose script is on
+any entry with that name, so a name repeated across entries cannot split a
+payment under its caps or its intended amount. -/
+def paidTo (ctx : Context) (p : Psbt) (e : Payee) : Nat :=
+  sumValues ((p.outputs.filter (fun o =>
+    ctx.payees.any (fun f => f.name == e.name && f.scripts.contains o.txout.script))).map Output.txout)
 
 def ownerReturn (ctx : Context) (p : Psbt) : Nat :=
   sumValues ((p.outputs.filter (fun o => isChange ctx p o || isSelf ctx p o)).map Output.txout)
@@ -705,14 +711,14 @@ def partialAmountFindings (ctx : Context) (p : Psbt) : List Finding :=
 run when funding is missing. -/
 def payeeCapFindings (ctx : Context) (p : Psbt) : List Finding :=
   (ctx.payees.filter (fun e => match e.cap with
-      | some c => decide (c < paidTo p e) && !waived ctx p (.payee e.name)
+      | some c => decide (c < paidTo ctx p e) && !waived ctx p (.payee e.name)
       | none => false)).map (fun e => .payeeCapExceeded e.name) ++
   (ctx.payees.filter (fun e => match e.dayCap with
-      | some c => decide (c < payeeWindowTotal ctx p e day + paidTo p e) &&
+      | some c => decide (c < payeeWindowTotal ctx p e day + paidTo ctx p e) &&
           !waived ctx p (.payeeDay e.name)
       | none => false)).map (fun e => .payeeDayCapExceeded e.name) ++
   (ctx.payees.filter (fun e => match e.monthCap with
-      | some c => decide (c < payeeWindowTotal ctx p e (30 * day) + paidTo p e) &&
+      | some c => decide (c < payeeWindowTotal ctx p e (30 * day) + paidTo ctx p e) &&
           !waived ctx p (.payeeMonth e.name)
       | none => false)).map (fun e => .payeeMonthCapExceeded e.name)
 
@@ -769,7 +775,7 @@ def intendedFindings (ctx : Context) (p : Psbt) : List Finding :=
   | none => []
   | some (n, a) =>
     (match ctx.payees.find? (fun e => e.name == n) with
-     | some e => need (paidTo p e == a) (.intendedAmountMismatch n)
+     | some e => need (paidTo ctx p e == a) (.intendedAmountMismatch n)
      | none => [.intendedAmountMismatch n]) ++
     (p.outputs.filter (fun o => match payeeOf ctx o.txout.script with
         | some e => e.name != n
@@ -878,11 +884,11 @@ def MatchAmountsFor (chk : Context → Psbt → Decision) : Prop :=
       (windowTotal ctx p (30 * day) + (sumValues fs - ownerReturn ctx p) ≤ ctx.rules.monthCap ∨
         waived ctx p .month) ∧
       (p.inputs.map Input.prevout).Nodup ∧ p.inputs ≠ [] ∧ p.outputs ≠ [] ∧
-      (∀ e ∈ ctx.payees, ∀ c, e.cap = some c → paidTo p e ≤ c ∨ waived ctx p (.payee e.name)) ∧
+      (∀ e ∈ ctx.payees, ∀ c, e.cap = some c → paidTo ctx p e ≤ c ∨ waived ctx p (.payee e.name)) ∧
       (∀ e ∈ ctx.payees, ∀ c, e.dayCap = some c →
-        payeeWindowTotal ctx p e day + paidTo p e ≤ c ∨ waived ctx p (.payeeDay e.name)) ∧
+        payeeWindowTotal ctx p e day + paidTo ctx p e ≤ c ∨ waived ctx p (.payeeDay e.name)) ∧
       (∀ e ∈ ctx.payees, ∀ c, e.monthCap = some c →
-        payeeWindowTotal ctx p e (30 * day) + paidTo p e ≤ c ∨ waived ctx p (.payeeMonth e.name))
+        payeeWindowTotal ctx p e (30 * day) + paidTo ctx p e ≤ c ∨ waived ctx p (.payeeMonth e.name))
 
 def MatchAmountsStmt : Prop := MatchAmountsFor check
 
@@ -905,7 +911,7 @@ def MatchPayeeAmountsFor (chk : Context → Psbt → Decision) : Prop :=
   ∀ ctx p, chk ctx p = .matched →
     (∀ o ∈ p.outputs, dustLimit (scriptKind o.txout.script) ≤ o.txout.value) ∧
     (∀ n a, ctx.intended = some (n, a) →
-      (∃ e ∈ ctx.payees, e.name = n ∧ paidTo p e = a) ∧
+      (∃ e ∈ ctx.payees, e.name = n ∧ paidTo ctx p e = a) ∧
       ∀ o ∈ p.outputs, ∀ e, payeeOf ctx o.txout.script = some e → e.name = n)
 
 def MatchPayeeAmountsStmt : Prop := MatchPayeeAmountsFor check

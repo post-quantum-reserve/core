@@ -14,7 +14,7 @@ lake exe export-vectors   # prints vectors/aegis_checker_vectors.json
 | --- | --- |
 | [RulesSpec.lean](AegisChecker/RulesSpec.lean) | Decoded PSBT, owner context, findings, `check`, and the statements below |
 | [RulesProofs.lean](AegisChecker/RulesProofs.lean) | Proofs of those statements |
-| [Vectors.lean](AegisChecker/Vectors.lean) | 32 P01 vectors (baseline plus 31 cases), 105 one-rule vectors and two nominal-size checks |
+| [Vectors.lean](AegisChecker/Vectors.lean) | 32 P01 vectors (baseline plus 31 cases), 107 one-rule vectors and two nominal-size checks |
 | [ExportVectors.lean](ExportVectors.lean) | Writes each vector's name, expected decision and expected reasons as JSON |
 
 ## What `check` covers
@@ -57,7 +57,7 @@ Proved in `RulesProofs.lean`, under the standard axioms only:
 
 Amounts are `Nat` here. The rules add amounts before comparing the totals with `maxMoney`, so a `u64` implementation must use checked addition and treat an overflow as a total above `maxMoney` (REJECT). Subtraction must saturate at zero as `Nat` does: `partialAmountFindings` (`est - outSum`, `est - ownerReturn`) and `locktimeAllowed` (`tip - 100`) rely on it, and a wrapping `u64` subtraction would turn the HOLD of `r_taproot_mixed` into a REJECT.
 
-The vectors use toy scripts and keys with the P01 amounts, paths, sequences, locktimes and versions. Byte-level PSBTs of the same cases belong to the phase-1 reference checker. `vectors/aegis_checker_vectors.json` is an expectation-only manifest: it records each vector's name, decision and required reasons (as Lean `repr` text), not its inputs. The reasons are a required subset: `check` may report further findings, so a differential test compares the decision exactly and the reasons as a subset. The inputs live only in `Vectors.lean`, so a Rust checker cannot run these vectors from the JSON alone. Its differential suite should be byte-level PSBTs of the same cases, with expectations taken from this manifest. The JSON is also not yet diffed in CI: that needs a step in `ci-gates.yml`, which is a G1 change.
+The vectors use toy scripts and keys with the P01 amounts, paths, sequences, locktimes and versions. Byte-level PSBTs of the same cases belong to the phase-1 reference checker. `vectors/aegis_checker_vectors.json` is an expectation-only manifest: it records each vector's name, decision and required reasons (as Lean `repr` text), not its inputs. The reasons are a required subset: `check` may report further findings, so a differential test compares the decision exactly and the reasons as a subset. The inputs live only in `Vectors.lean`, so a Rust checker cannot run these vectors from the JSON alone. Its differential suite should be byte-level PSBTs of the same cases, with expectations taken from this manifest. The JSON is also not yet diffed in CI: that needs a step in `ci-gates.yml`, which is a G1 change, tracked with the G1 lock for `RulesSpec.lean` in #262. The committed file is exactly what `lake exe export-vectors` prints (Lean's `Json` object rendering decides the key order).
 
 ## Choices the spec leaves open
 
@@ -66,7 +66,7 @@ These are marked so a reviewer can overrule them.
 **P01 answer key (§10).** Under the default settings every P01 case except two ends in REJECT, HOLD or, where its only fault is a cap, WAIT (case 05). Case 04 (50,000 raised to 58,000 inside every cap) and case 21 (RBF signalled) MATCH by design: the owner catches 04 on the phone summary, and fee bumping cannot redirect funds. `r_intended_amount` shows 04 becoming REJECT once the owner enters an intended amount, and `r_rbf_disallowed` shows 21 becoming HOLD once the owner turns RBF off.
 
 1. **Intended amount** binds the total paid to the named payee in this transaction, and no other enrolled payee may be paid alongside it. An intended amount for a name not in the payee book is REJECT.
-2. **Per-payee rolling caps** use each approval's recorded per-payee totals (`Approval.paid`), counted like the debit caps.
+2. **Per-payee caps are keyed by payee name.** This transaction's amount to a payee (`paidTo`) counts every output to any entry with that name, rolling totals use each approval's recorded per-name totals (`Approval.paid`), and a hold's limit is the lowest on any entry with that name. A name repeated across entries therefore cannot split a payment under a cap or an intended amount (`r_dup_name_split_cap`, `r_dup_name_intended`).
 3. **`NON_WITNESS_UTXO` disagreeing with the chain source** is REJECT. §5.1#2 only names disagreements involving `WITNESS_UTXO`.
 4. **BIP 68 locks** are REJECT whatever the transaction version. With version 1 they have no effect, but version 1 is HOLD anyway.
 5. **Sequence 0** is not a relative lock (lock value zero) but does signal RBF.

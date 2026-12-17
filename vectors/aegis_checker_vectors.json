@@ -305,6 +305,12 @@
    "decision": "REJECT",
    "because":
    ["Aegis.Checker.Finding.unintendedPayee [0, 20, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68]"]},
+  {"name": "r_dup_name_split_cap",
+   "decision": "WAIT",
+   "because": ["Aegis.Checker.Finding.payeeCapExceeded \"payee\""]},
+  {"name": "r_dup_name_intended",
+   "decision": "REJECT",
+   "because": ["Aegis.Checker.Finding.intendedAmountMismatch \"payee\""]},
   {"name": "r_two_payees_no_intent", "decision": "MATCH", "because": []}],
  "p01_vectors":
  [{"name": "p01_00", "decision": "MATCH", "because": []},
