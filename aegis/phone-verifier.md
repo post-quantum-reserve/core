@@ -6,7 +6,7 @@
 
 This document replaces the earlier plan in which an Aegis desktop app replaced Trezor Suite as the host for a Trezor. That desktop work now serves as the reference builder and test bed (§10). The [treasury continuity draft](README.md#archived-treasury-continuity-draft-v01) (v0.1, issue #199) stays on hold.
 
-> **Status.** Specification only. No phone app, library release or checked proof exists. The checks in [verify.py](payments/experiments/regtest/verify.py) cover one regtest P2WPKH profile on one emulator build. Every claim below is a target, stated together with the conditions it depends on.
+> **Status.** Specification only. No phone app, library release or checked proof for this phone-verifier specification exists. The earlier AArch64 amounts proof (#219/#221) is separate work. The checks in [verify.py](payments/experiments/regtest/verify.py) cover one regtest P2WPKH profile on one emulator build. Every claim below is a target, stated together with the conditions it depends on.
 
 ## 1. The problem
 
@@ -157,9 +157,9 @@ All amounts are integer satoshis with checked arithmetic. The input is the exact
 | --- | --- | --- |
 | Every output is payee, change or self, as classified in §5.1 | On, cannot be turned off | REJECT, showing the unknown address |
 | Payee in cooling-off period | 24 h | HOLD until it ends |
-| Per-payee caps: per payment and per rolling 24 h and 30 days, on the total paid to that payee. Per-payment and rolling 24 h and 30-day caps: total debit, meaning verified inputs minus change and self outputs (payee outputs plus fee). | Owner sets; app proposes caps from history | REJECT above cap |
+| Two separate kinds of cap, both checked. Per-payee caps (per payment and rolling 24 h and 30 days) bound only the amount paid to that payee, and only that amount is reserved against the payee. Wallet-wide caps (per payment and rolling 24 h and 30 days) bound the total debit, meaning verified inputs minus change and self outputs (all payee outputs plus fee), reserved once per transaction. | Owner sets; app proposes caps from history | REJECT above cap |
 | Intended payment, when the owner entered an amount on the phone or scanned a BIP 21 request with the phone camera | Off unless entered | The transaction must have exactly one payee output, with exactly the intended amount. For a BIP 21 request its script must also equal the request's address, which must be enrolled. REJECT otherwise. Without an intended payment, an amount within caps is checked only by the owner reading the summary. |
-| Fee | At most min(owner cap in sat/vB × nominal vsize, absolute cap). The vsize is the nominal key-path size for the enrolled descriptor, computed as ceil(weight / 4) under BIP 141 from the full serialization the signed transaction will have: the unsigned transaction, the segwit marker and flag, and for each input its witness with item count and length prefixes, holding a 64-byte Schnorr signature for BIP86, or a 71-byte low-R ECDSA signature (sighash byte included) and a 33-byte key for BIP84. It must never be computed from the largest possible witness, which would loosen the cap. An honest ECDSA signature is occasionally a byte or two shorter, so the true rate can exceed the cap by under 1%. §5.4 rechecks the fee against the same nominal size once it has verified that every witness is a canonical single-key witness. | REJECT above cap |
+| Fee | At most min(owner cap in sat/vB × nominal vsize, absolute cap). The vsize is the nominal key-path size for the enrolled descriptor, computed as ceil(weight / 4) under BIP 141 from the full serialization the signed transaction will have: the unsigned transaction, the segwit marker and flag, and for each input its witness with item count and length prefixes, holding a 64-byte Schnorr signature for BIP86, or a 71-byte low-R ECDSA signature (sighash byte included) and a 33-byte key for BIP84. It must never be computed from the largest possible witness, which would loosen the cap. An honest ECDSA signature is occasionally a byte or two shorter, so the true rate can exceed the cap by under 1%. §5.4 rechecks the fee against the same nominal size once it has verified that every witness is a canonical single-key witness. The owner's fee-rate cap is therefore a cap on this nominal rate, which every claim in this document about fee caps means. | REJECT above cap |
 | Change goes to an unused internal address within the change window (§5.3) | Window = 20 | REJECT outside the window, including far indices such as 1/999999 |
 | At most one change output | On | HOLD if more (split change) |
 | Transaction version | 2 | HOLD otherwise |
@@ -247,7 +247,7 @@ These REJECT findings point to a compromised or broken computer: an unknown outp
 | Claim | Relay | Compare + Gate | Compare alone | Gate alone |
 | --- | --- | --- | --- | --- |
 | No signature exists for a payment to a non-enrolled external address the device displays | Yes | Yes, if the owner compares as prompted | Yes, if the owner compares as prompted | No |
-| No signature exists for a displayed payee amount or fee above the caps | Yes | Yes, if the owner compares | Yes, if the owner compares | No |
+| No signature exists for a displayed payee amount or fee above the caps (fee rate on the nominal size, §5.2) | Yes | Yes, if the owner compares | Yes, if the owner compares | No |
 | No signature exists whose total debit exceeds the caps, including value sent to device-silent outputs such as far change | Yes | No | No | No |
 | Device-silent fields (change index, timelocks, version, RBF) match the rules in the signed transaction | Yes | Only if the signed transaction reaches the phone before broadcast | No | Only if the signed transaction reaches the phone before broadcast |
 | A bad signed transaction is never broadcast | Yes, if the phone or a trusted path broadcasts | No | No | No |
@@ -264,7 +264,7 @@ A fully compromised online computer can ignore the wallet's broadcast switch and
 
 ### 8.4 What the proofs add, and what they do not
 
-The kernel proof (§9) says: on every input, the pinned AArch64 kernel returns MATCH only for bytes that satisfy the frozen rules. It rules out a parser or arithmetic bug turning an attacker's transaction into MATCH. It says nothing about the screen, the camera, the QR decoder, the person's comparison, the hardware wallet or the phone OS. Those are covered by testing and by the threat model above.
+The kernel proof (§9) says: on every input, the pinned AArch64 kernel returns MATCH only for bytes that satisfy the frozen rules relative to the `Instruction` and `Evidence` it is given. It rules out a bug in the kernel's own transaction decoding or arithmetic turning an attacker's transaction into MATCH. It does not rule out a bug in the code outside the kernel that parses the PSBT, derives addresses or binds funding evidence: a wrong amount or script passed in would be judged correctly against the wrong facts. That code is checked at source level and by differential tests (§9), and the theorem states the decoded-input assumption ([verification.md §3 step 4](verification.md#3-active-payment-verification-plan)). It says nothing about the screen, the camera, the QR decoder, the person's comparison, the hardware wallet or the phone OS. Those are covered by testing and by the threat model above.
 
 ## 9. Verification
 

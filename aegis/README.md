@@ -2,7 +2,7 @@
 
 ## Current direction · 16 December 2026
 
-Aegis is a **phone verifier** for people who keep their bitcoin on existing single-key addresses with a hardware wallet. Their own wallet (Sparrow, Electrum, Nunchuk, Bitcoin Core, Trezor Suite or Ledger Live) builds the transaction. The Aegis phone app checks it against a payee book and rules the computer cannot change, and the owner signs on their Trezor, Ledger or QR signer only when both screens agree. No coins move. The full specification is in [phone-verifier.md](phone-verifier.md).
+Aegis is a **phone verifier** for people who keep their bitcoin on existing single-key addresses with a hardware wallet. Their own wallet (Sparrow, Electrum, Nunchuk, Bitcoin Core, Trezor Suite or Ledger Live) builds the transaction. The Aegis phone app checks it against a payee book and rules the computer cannot change. With wallets that export an unsigned PSBT, the owner signs on their Trezor, Ledger or QR signer only when both screens agree. With Trezor Suite and Ledger Live, which don't, the phone checks the signed transaction before it is broadcast, which is weaker. No coins move to a new vault, multisig or script. The full specification is in [phone-verifier.md](phone-verifier.md).
 
 This replaces the earlier plan in which an Aegis desktop app replaced Trezor Suite as the host. The desktop harness under [payments/experiments/regtest](payments/experiments/regtest/README.md) is now the optional reference builder and test bed. The proof obligations in [verification.md](verification.md) still apply, placed as in [phone-verifier.md §9](phone-verifier.md#9-verification).
 
