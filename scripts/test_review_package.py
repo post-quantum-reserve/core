@@ -48,6 +48,26 @@ class PackageTests(unittest.TestCase):
         self.assertIn(b'End of file\n`````', data)
         self.assertTrue(data.endswith(f"END PR 88 {head} (3 paths)\n".encode()))
 
+    def test_registry_inputs_are_base_context_when_present(self):
+        inputs = ("lean/consensus-registry.yaml", "lean/formalization.yaml",
+                  ".github/workflows/ci-gates.yml")
+        Path("AGENTS.md").write_text("Proposed rule")
+        head = self.commit()
+        data = rp.build("88", self.base, head)
+        for path in inputs:
+            self.assertNotIn(f"Base main / {path}".encode(), data)
+        rp.git("checkout", "-q", self.base)
+        for path in inputs:
+            Path(path).parent.mkdir(parents=True, exist_ok=True)
+            Path(path).write_text("Trusted " + path + "\n")
+        base = self.commit()
+        Path("AGENTS.md").write_text("Proposed rule")
+        head = self.commit()
+        data = rp.build("88", base, head)
+        for path in inputs:
+            self.assertIn(f"Base main / {path}".encode(), data)
+            self.assertIn(f"Trusted {path}".encode(), data)
+
     def test_workflow_uses_checked_out_main(self):
         # A PR's recorded base can predate the generator itself.
         workflow = WORKFLOW.read_text()
