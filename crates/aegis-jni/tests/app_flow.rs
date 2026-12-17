@@ -500,6 +500,7 @@ fn a_payment_replaced_on_chain_cannot_be_shown_again() {
     let r = app.release(&mut m, &txid, &c, NOW + 600);
     assert_ne!(r["result"], "show", "{r}");
     assert_eq!(app.view(NOW + 600)["approvals"][0]["voided"], true);
+    assert!(app.relay_psbt(&txid).is_none(), "no stored QR for a voided approval");
     // Remembered after a restart.
     let mut app = reopen(&m);
     let r = app.confirm(&mut m, &psbt, &chain(NOW + 700), NOW + 700, None);

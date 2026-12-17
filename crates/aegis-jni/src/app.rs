@@ -788,7 +788,11 @@ impl App {
     /// without re-confirming (the owner returns to the signing screen).
     pub fn relay_psbt(&self, txid: &str) -> Option<Vec<u8>> {
         let t = txid_parse(txid).ok()?;
-        let released = self.state.approval(&t).map(|a| a.status) == Some(Status::Released);
+        // Not for an approval voided by a conflicting spend or already mined.
+        let released = self
+            .state
+            .approval(&t)
+            .is_some_and(|a| a.status == Status::Released && !a.voided && !a.mined);
         released
             .then(|| self.extras.iter().find(|e| e.txid == t)?.relay.clone())
             .flatten()

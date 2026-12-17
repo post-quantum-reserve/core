@@ -24,8 +24,9 @@ sourceSets {
 }
 
 dependencies {
-    // org.json, which Android provides; test-only, never shipped.
-    implementation("org.json:json:20240303")
+    // org.json as Android itself ships it (AOSP, Apache-2.0), from the
+    // Robolectric build of the Android 15 framework; test-only, never shipped.
+    implementation("org.robolectric:android-all:15-robolectric-12650502")
 }
 
 application {
