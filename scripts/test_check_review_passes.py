@@ -191,6 +191,13 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
                 result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
                 self.assertEqual(result["touches_g1"], locked)
 
+    def test_consensus_rules_spec_requires_g1_maintainer_review(self) -> None:
+        for name, locked in (("AsertSpec.lean", True), ("AsertProofs.lean", False)):
+            with self.subTest(name=name):
+                path = f"lean/consensus-rules/ConsensusRules/{name}"
+                result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
+                self.assertEqual(result["touches_g1"], locked)
+
     def test_workflow_and_review_checker_lock_the_same_paths(self) -> None:
         workflow = (REPO_ROOT / ".github/workflows/ci-gates.yml").read_text(encoding="utf-8")
         g1 = workflow.split("  g1-spec-lock:", 1)[1]
