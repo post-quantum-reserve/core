@@ -58,8 +58,15 @@ def origin (t : UInt8) (c : Chain) (i : Nat) : KeyOrigin :=
 def wkey (c : Chain) (i : Nat) : DerivedKey :=
   { chain := c, index := i, script := wpkh (tag c) i, origin := origin (tag c) c i }
 
+/-- BIP86: an x-only 32-byte key on `m/86'/1'/0'/c/i`, the same key that the
+P2TR script commits to. -/
+def tOrigin (t : UInt8) (c : Chain) (i : Nat) : KeyOrigin :=
+  { key := [t] ++ idxBytes i ++ List.replicate 28 0
+    fingerprint := masterFpr
+    path := [86 + hardened, 1 + hardened, 0 + hardened, chainNum c, i] }
+
 def tkey (c : Chain) (i : Nat) : DerivedKey :=
-  { chain := c, index := i, script := tr (tag c) i, origin := origin (tag c) c i }
+  { chain := c, index := i, script := tr (tag c) i, origin := tOrigin (tag c) c i }
 
 /-- The phone derives indices 0..25 on both chains: a few past each bound, so
 the window rule, not the table, decides at the edges. -/
@@ -407,6 +414,11 @@ def r_taproot_leaf_hash : Vector := ⟨tctx,
 def r_taproot_internal_key : Vector := ⟨tctx,
   psbt [{ tIn 0 1 with tapInternalKey := some (txid 9) }] [pay 50000, tChange 149000], .reject,
   [.inputDerivationMismatch ⟨txid 1, 0⟩]⟩
+/-- `TAP_INTERNAL_KEY` must be the 32-byte x-only key: the same key with a
+compressed-key prefix (33 bytes) does not match. -/
+def r_taproot_internal_key_compressed : Vector := ⟨tctx,
+  psbt [{ tIn 0 1 with tapInternalKey := some ([0x02] ++ (tkey .external 0).origin.key) }]
+    [pay 50000, tChange 149000], .reject, [.inputDerivationMismatch ⟨txid 1, 0⟩]⟩
 /-- A foreign SegWit v0 input next to a `WITNESS_UTXO`-only Taproot input. -/
 def foreignV0 : Input :=
   { in0 with
@@ -609,7 +621,7 @@ def heldCtx (h : HoldRecord) (mtp : Nat := now) (tip : Nat := 200) : Context :=
     chain := { chainState with mtp := mtp, tip := tip }
     hold := some h }
 def heldDay (confirmed : Nat := now - 25 * 3600) (id : Bytes := txid 0xAA)
-    (caps : List CapKind := [.day]) : HoldRecord :=
+    (caps : List (CapKind × Nat) := [(.day, 300000)]) : HoldRecord :=
   { txid := id, confirmedAt := confirmed, tipAtConfirm := 200, caps := caps }
 /-- 25 hours after Confirm on both clocks: the day cap counts as met. -/
 def r_hold_released : Vector := ⟨heldCtx heldDay, baseline, .matched, []⟩
@@ -628,6 +640,16 @@ the hold is a new reason, so the payment waits again. -/
 def r_hold_new_cap : Vector :=
   ⟨{ heldCtx heldDay with payees := [{ payee with cap := some 40000 }] }, baseline, .wait,
    [.payeeCapExceeded "payee"]⟩
+/-- The day cap was 300,000 at Confirm and is lowered to 250,000 during the
+hold. The record's limit is higher than the limit now, so
+the payment waits again (§4.3: tightening applies to waiting payments). -/
+def r_hold_cap_tightened : Vector :=
+  ⟨{ heldCtx heldDay with rules := { rules with dayCap := 250000 } }, baseline, .wait,
+   [.dayCapExceeded 311000]⟩
+/-- Loosened to 400,000 during the hold (in force after its own cooling-off):
+the 311,000 total is now within the cap, so nothing waits. -/
+def r_hold_cap_loosened : Vector :=
+  ⟨{ heldCtx heldDay with rules := { rules with dayCap := 400000 } }, baseline, .matched, []⟩
 /-- Chain data two hours old: the cap is not waived without a tip synced within
 the hour. -/
 def r_hold_stale_tip : Vector :=
@@ -697,6 +719,7 @@ theorem r_no_funding_at_all_ok : r_no_funding_at_all.passes = true := by decide 
 theorem r_taproot_wu_only_ok : r_taproot_wu_only.passes = true := by decide +kernel
 theorem r_taproot_sighash_default_ok : r_taproot_sighash_default.passes = true := by decide +kernel
 theorem r_taproot_leaf_hash_ok : r_taproot_leaf_hash.passes = true := by decide +kernel
+theorem r_taproot_internal_key_compressed_ok : r_taproot_internal_key_compressed.passes = true := by decide +kernel
 theorem r_taproot_internal_key_ok : r_taproot_internal_key.passes = true := by decide +kernel
 theorem r_taproot_mixed_ok : r_taproot_mixed.passes = true := by decide +kernel
 theorem r_cooling_off_ok : r_cooling_off.passes = true := by decide +kernel
@@ -765,6 +788,8 @@ theorem r_hold_released_ok : r_hold_released.passes = true := by decide +kernel
 theorem r_hold_early_ok : r_hold_early.passes = true := by decide +kernel
 theorem r_hold_mtp_behind_ok : r_hold_mtp_behind.passes = true := by decide +kernel
 theorem r_hold_other_txid_ok : r_hold_other_txid.passes = true := by decide +kernel
+theorem r_hold_cap_tightened_ok : r_hold_cap_tightened.passes = true := by decide +kernel
+theorem r_hold_cap_loosened_ok : r_hold_cap_loosened.passes = true := by decide +kernel
 theorem r_hold_new_cap_ok : r_hold_new_cap.passes = true := by decide +kernel
 theorem r_hold_stale_tip_ok : r_hold_stale_tip.passes = true := by decide +kernel
 theorem r_hold_unknown_output_ok : r_hold_unknown_output.passes = true := by decide +kernel
@@ -837,6 +862,7 @@ def ruleVectors : List (String × Vector) := [
   ("r_taproot_sighash_default", r_taproot_sighash_default),
   ("r_taproot_leaf_hash", r_taproot_leaf_hash),
   ("r_taproot_internal_key", r_taproot_internal_key),
+  ("r_taproot_internal_key_compressed", r_taproot_internal_key_compressed),
   ("r_taproot_mixed", r_taproot_mixed),
   ("r_cooling_off", r_cooling_off),
   ("r_cooling_off_minimum", r_cooling_off_minimum),
@@ -905,6 +931,8 @@ def ruleVectors : List (String × Vector) := [
   ("r_hold_mtp_behind", r_hold_mtp_behind),
   ("r_hold_other_txid", r_hold_other_txid),
   ("r_hold_new_cap", r_hold_new_cap),
+  ("r_hold_cap_tightened", r_hold_cap_tightened),
+  ("r_hold_cap_loosened", r_hold_cap_loosened),
   ("r_hold_stale_tip", r_hold_stale_tip),
   ("r_hold_unknown_output", r_hold_unknown_output),
   ("r_hold_locktime_floor", r_hold_locktime_floor),

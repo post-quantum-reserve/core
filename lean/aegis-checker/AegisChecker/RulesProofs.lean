@@ -1,4 +1,5 @@
 import AegisChecker.RulesSpec
+import AegisChecker.Vectors
 
 /-!
 Proofs of the statements at the end of `RulesSpec.lean`. They say what a MATCH
@@ -64,9 +65,16 @@ theorem waiver : WaiverStmt := by
   | none => simp [hh] at hw
   | some h =>
     by_cases ht : h.txid = p.txid
-    · simp only [hh, ht, ite_true, Bool.and_eq_true, List.contains_iff_mem,
-        decide_eq_true_eq] at hw
-      exact ⟨h, rfl, ht, hw.1.1.1, hw.1.1.2, hw.1.2, hw.2⟩
+    · simp only [hh, ht, ite_true, Bool.and_eq_true, decide_eq_true_eq] at hw
+      obtain ⟨⟨⟨hc, hs⟩, hn⟩, hm⟩ := hw
+      refine ⟨h, rfl, ht, ?_, hs, hn, hm⟩
+      unfold covers at hc
+      obtain ⟨⟨k, v⟩, hmem, hkv⟩ := List.any_eq_true.mp hc
+      simp only [Bool.and_eq_true, beq_iff_eq] at hkv
+      obtain ⟨rfl, hl⟩ := hkv
+      refine ⟨v, hmem, fun l hlim => ?_⟩
+      rw [hlim] at hl
+      simpa using hl
     · simp [hh, ht] at hw
 
 /-- The pieces of `findings` that a MATCH forces empty. -/
@@ -303,5 +311,105 @@ theorem match_payee_amounts : MatchPayeeAmountsStmt := by
       have := hother o ho
       simp only [he, bne_iff_ne, ne_eq, Decidable.not_not] at this
       exact this
+
+/-! ## Non-vacuity (lesson L-261216-qzii)
+
+Each statement's hypothesis is reachable, and a permissive candidate fails it:
+the accept-all checker for the checker-parameterised statements, and the
+always-true waiver for `WaiverFor`. The counterexamples are vector fixtures. -/
+
+section NonVacuity
+
+open Vectors
+
+/-- The permissive candidate: MATCH for everything. -/
+def acceptAll : Context → Psbt → Decision := fun _ _ => .matched
+
+theorem match_reachable : check ctx baseline = .matched := by decide +kernel
+
+theorem wait_reachable : check r_day_cap.ctx r_day_cap.psbt = .wait := by decide +kernel
+
+theorem reject_reachable :
+    Finding.feeOverCap 9000 3525 ∈ findings ctx p01_06.psbt ∧ check ctx p01_06.psbt = .reject := by
+  decide +kernel
+
+theorem waiver_reachable : waived (heldCtx heldDay) baseline .day = true := by decide +kernel
+
+theorem acceptAll_fails_match_iff : ¬ MatchIffNoFindingsFor acceptAll := by
+  intro h
+  have := (h ctx p01_06.psbt).mp rfl
+  revert this
+  decide +kernel
+
+theorem acceptAll_fails_reject_dominates : ¬ RejectDominatesFor acceptAll := by
+  intro h
+  have := h ctx p01_06.psbt (.feeOverCap 9000 3525) reject_reachable.1 rfl
+  cases this
+
+theorem acceptAll_fails_wait_only : ¬ WaitOnlyFor acceptAll := by
+  intro h
+  have := (h r_day_cap.ctx r_day_cap.psbt).mpr (by decide +kernel)
+  cases this
+
+theorem anyWaiver_fails_waiver : ¬ WaiverFor (fun _ _ _ => true) := by
+  intro h
+  obtain ⟨r, hr, -⟩ := h ctx baseline .payment rfl
+  have hn : ctx.hold = none := rfl
+  rw [hn] at hr
+  cases hr
+
+/-- An output to an address that is neither enrolled nor the owner's. -/
+theorem acceptAll_fails_match_outputs : ¬ MatchOutputsFor acceptAll := by
+  intro h
+  have hm : pay 50000 attacker ∈ p01_01.psbt.outputs := List.mem_cons_self
+  rcases h ctx p01_01.psbt rfl _ hm with ⟨e, he, hs, -⟩ | ⟨k, hk, hks, -⟩
+  · have hp : e = payee := by simpa [Vectors.ctx] using he
+    subst hp
+    revert hs
+    decide +kernel
+  · have hall : ∀ k ∈ ctx.account.keys, k.script ≠ (pay 50000 attacker).txout.script := by
+      decide +kernel
+    exact hall k hk hks
+
+/-- A fee of 9,000 over the 3,525 rate cap. -/
+theorem acceptAll_fails_match_amounts : ¬ MatchAmountsFor acceptAll := by
+  intro h
+  obtain ⟨fs, hf, -, -, -, -, hrate, -⟩ := h ctx p01_06.psbt rfl
+  have hc : fundingAll ctx p01_06.psbt = some fund1.outputs := by decide +kernel
+  rw [hc] at hf
+  cases hf
+  revert hrate
+  decide +kernel
+
+/-- Transaction version 1. -/
+theorem acceptAll_fails_match_silent_fields : ¬ MatchSilentFieldsFor acceptAll := by
+  intro h
+  have := (h ctx p01_29.psbt rfl).1
+  revert this
+  decide +kernel
+
+/-- A 100-sat output, below the 294-sat P2WPKH dust threshold. -/
+theorem acceptAll_fails_match_payee_amounts : ¬ MatchPayeeAmountsFor acceptAll := by
+  intro h
+  have hm : pay 100 ∈ (psbt [in0] [pay 100, change0 198900]).outputs := List.mem_cons_self
+  have := (h ctx (psbt [in0] [pay 100, change0 198900]) rfl).1 _ hm
+  revert this
+  decide +kernel
+
+/-- Every statement's hypothesis is reachable and a permissive candidate fails
+it (one theorem, so the axiom audit covers all of them). -/
+theorem statements_nonvacuous :
+    check ctx baseline = .matched ∧ check r_day_cap.ctx r_day_cap.psbt = .wait ∧
+    check ctx p01_06.psbt = .reject ∧ waived (heldCtx heldDay) baseline .day = true ∧
+    ¬ MatchIffNoFindingsFor acceptAll ∧ ¬ RejectDominatesFor acceptAll ∧
+    ¬ WaitOnlyFor acceptAll ∧ ¬ WaiverFor (fun _ _ _ => true) ∧
+    ¬ MatchOutputsFor acceptAll ∧ ¬ MatchAmountsFor acceptAll ∧
+    ¬ MatchSilentFieldsFor acceptAll ∧ ¬ MatchPayeeAmountsFor acceptAll :=
+  ⟨match_reachable, wait_reachable, reject_reachable.2, waiver_reachable,
+   acceptAll_fails_match_iff, acceptAll_fails_reject_dominates, acceptAll_fails_wait_only,
+   anyWaiver_fails_waiver, acceptAll_fails_match_outputs, acceptAll_fails_match_amounts,
+   acceptAll_fails_match_silent_fields, acceptAll_fails_match_payee_amounts⟩
+
+end NonVacuity
 
 end Aegis.Checker

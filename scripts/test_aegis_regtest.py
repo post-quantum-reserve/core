@@ -8,6 +8,10 @@ SPEC = importlib.util.spec_from_file_location(
     'aegis_policy', ROOT / 'aegis/payments/experiments/regtest/policy.py')
 policy = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(policy)
+WIRE_SPEC = importlib.util.spec_from_file_location(
+    'aegis_wire', ROOT / 'aegis/payments/experiments/regtest/wire.py')
+wire = importlib.util.module_from_spec(WIRE_SPEC)
+WIRE_SPEC.loader.exec_module(wire)
 
 
 class PaymentPolicy(unittest.TestCase):
@@ -53,6 +57,21 @@ class PaymentPolicy(unittest.TestCase):
         with self.assertRaises(ValueError):
             policy.check_totals(intent, 89, 53)
 
+    def test_amounts_and_caps_are_exact_money_ints(self):
+        outputs = [(b'pay', 1), (b'own', 53)]
+        for amount in (True, 0, 1.0, policy.MAX_MONEY + 1):
+            with self.assertRaises(ValueError):
+                policy.check_outputs(dict(amount=amount), outputs, b'pay', b'own')
+        with self.assertRaises(ValueError):
+            policy.check_outputs(dict(amount=1), [(b'pay', 1), (b'own', True)], b'pay', b'own')
+        intent = dict(amount=37, fee_cap=10, debit_cap=47)
+        for change in [dict(fee_cap=policy.MAX_MONEY + 1), dict(debit_cap=policy.MAX_MONEY + 1),
+                       dict(fee_cap=True), dict(amount=0, debit_cap=0)]:
+            with self.assertRaises(ValueError):
+                policy.check_totals({**intent, **change}, 100, 53)
+        with self.assertRaises(ValueError):
+            policy.check_totals(intent, policy.MAX_MONEY + 1, 53)
+
     def test_aegis_lean_files_have_no_forbidden_constructs(self):
         import sys
         lint_spec = importlib.util.spec_from_file_location(
@@ -72,3 +91,35 @@ class PaymentPolicy(unittest.TestCase):
         self.assertTrue(
             repo_lint.run_rule_on_text('L005', 'aegis/bad.lean', 'theorem t : True := by sorry')
         )
+
+class WireCodec(unittest.TestCase):
+    """Expected bytes are worked by hand from the protobuf and HIDv1 framing rules."""
+
+    def test_fields_and_decode(self):
+        # Protobuf documentation examples: field 1 = 150, field 2 = "testing".
+        raw = bytes.fromhex('089601') + bytes.fromhex('120774657374696e67')
+        self.assertEqual(wire.fields((1, 150), (2, b'testing')), raw)
+        self.assertEqual(wire.decode(raw), {1: 150, 2: b'testing'})
+        self.assertEqual(wire.path(1, [0x80000054, 0]), bytes.fromhex('08d4808080080800'))
+        for bad in ['088000', '0801' + '0802', '0b00', '1205ab']:
+            with self.assertRaises(ValueError):
+                wire.decode(bytes.fromhex(bad))
+
+    def test_packets_and_receive(self):
+        empty = wire.packets(27)
+        self.assertEqual(empty, [b'?##\x00\x1b' + bytes(4) + bytes(55)])
+        payload = bytes(range(60))
+        framed = wire.packets(22, payload)
+        self.assertEqual(len(framed), 2)
+        self.assertEqual(framed[0], b'?##\x00\x16\x00\x00\x00\x3c' + payload[:55])
+        self.assertEqual(framed[1], b'?' + payload[55:] + bytes(58))
+        self.assertEqual(wire.receive(iter(framed).__next__), (22, payload))
+        # receive() ignores bytes after the declared size, so callers that
+        # check host bytes must compare whole packets against packets().
+        stale = framed[:1] + [framed[1][:-1] + b'\x01']
+        self.assertEqual(wire.receive(iter(stale).__next__), (22, payload))
+        self.assertNotEqual(stale, framed)
+        for bad in ([b'?#' + bytes(62)], framed[:1], [framed[0], b'#' + framed[1][1:]]):
+            with self.assertRaises(ValueError):
+                wire.receive(iter(bad).__next__)
+

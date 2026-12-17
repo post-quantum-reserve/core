@@ -7,6 +7,29 @@ Every recurring defect, review blocker, or CI failure is pushed up the **Inverse
 3. **Regression & Property Tests** — Lock behavior in debug and `--release` Rust tests, Lean 4 theorems, or Python tests.
 4. **Skills & Docs (Last Resort)** — Concise playbooks under [`.agents/skills/`](./.agents/skills/repro-first-bugfix/SKILL.md) only for judgment calls automation cannot decide.
 
+## Completion decision (AGENTS.md §1.8)
+
+Put exactly one standalone line beginning with `Learning: ` in the PR description. Use one of these examples with your own references and rationale. Keep the spaces around ` | `. Explain additional findings below the line.
+
+```text
+Learning: prevented scripts/check_review_passes.py | The checker now rejects an omitted decision.
+Learning: new L-261212-fsk9 | The manifest lint detects unsupported service claims.
+Learning: existing L001 | The current release-mode regression covers this case unchanged.
+Learning: deferred #149 | Cross-harness evidence still needs fresh sessions.
+Learning: none | Only spelling changed in the README.
+```
+
+- Prefer structural prevention. Cite one or more changed, retained files separated by spaces and point reviewers to the enforcing type, invariant or test. For a recurring defect without an entry, add one even when a structural fix lands.
+- If adding entries, use `new` with all added or renamed destination IDs separated by spaces. Record enforcement paths in each entry’s `checks`. Otherwise use `existing` for applicable lessons on main and state whether coverage improved. Use `deferred` with one repository issue number, owner and remaining work in the explanation. Use `none` only with a specific reason.
+- The trusted review checker reads raw PR text on each recount, including body edits. It validates the decision, nonempty rationale, added IDs, existing record paths, changed file or issue-number syntax as applicable. The repository lint separately checks lesson records. Reviewers verify the explanation, issue relevance, actual coverage and replay evidence. HTML comments, fenced code examples and lines indented by four spaces or a tab are ignored, so start the decision line at the left margin.
+- The rule includes automation and ledger updates. Supply a decision in the generating template. On rollout, update open descriptions before their next recount. Previously posted statuses remain until refreshed. For work without a PR, use a short prose assessment. Never create a speculative rule to fill a field.
+
+### Rollout check
+
+Before enabling the rule, run `python3 scripts/check_learning_rollout.py --repo post-quantum-reserve/core` from a reviewed copy of the candidate in a clean environment. Public reads need no token. The report uses the local lesson register, so refresh it against main first. It checks open PRs targeting main, including drafts, and exits 1 if any decisions need attention. It never edits descriptions or posts statuses.
+
+Have each PR owner supply the rationale and verify any cited files. Rerun the report before rollout, then recount open PRs from trusted main after merge. A clean report only confirms decision syntax and references. Reviewers still assess the reasoning.
+
 ## Conflict-Free Lesson Register (`lessons/entries/`)
 
 Lessons live one JSON file per lesson under `lessons/entries/<id>.json` (never one shared markdown table), so parallel agent PRs never merge-conflict or collide on IDs. Mint new dated IDs (`L-<yymmdd>-<4chars>`) with [`scripts/lesson_id.py`](./scripts/lesson_id.py).

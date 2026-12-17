@@ -3,7 +3,7 @@
 
 This file states, as one executable Lean definition, what the phone verifier in
 `aegis/phone-verifier.md` (v0.2, §5.1–§5.3, §5.5, §5.6) means by a safe payment.
-`check ctx psbt` returns `matched`, `hold` or `reject` for one decoded PSBT under
+`check ctx psbt` returns `matched`, `wait`, `hold` or `reject` for one decoded PSBT under
 the owner's enrolled account, payee book, rules, approval history and chain state.
 
 What is in scope here: payee, change and self classification, address windows,
@@ -236,8 +236,8 @@ structure HoldRecord where
   confirmedAt : Nat
   /-- The tip at Confirm, which sets the locktime lower bound at release. -/
   tipAtConfirm : Nat
-  /-- The caps that were exceeded at Confirm. -/
-  caps : List CapKind
+  /-- The caps that were exceeded at Confirm, each with its limit at that time. -/
+  caps : List (CapKind × Nat)
 
 structure Context where
   now : Nat
@@ -356,14 +356,30 @@ def clock (ctx : Context) (p : Psbt) : Nat :=
 /-- Cooling-off lasts at least 24 hours whatever the entry says (§4.2). -/
 def coolingEnd (e : Payee) : Nat := e.enrolledAt + max e.coolingOff day
 
+/-- The limit a cap has now, if it is set. -/
+def capLimit (ctx : Context) : CapKind → Option Nat
+  | .payee n => (ctx.payees.find? (fun e => e.name == n)).bind Payee.cap
+  | .payeeDay n => (ctx.payees.find? (fun e => e.name == n)).bind Payee.dayCap
+  | .payeeMonth n => (ctx.payees.find? (fun e => e.name == n)).bind Payee.monthCap
+  | .payment => some ctx.rules.paymentCap
+  | .day => some ctx.rules.dayCap
+  | .month => some ctx.rules.monthCap
+
+/-- The record covers cap `c` when it lists `c` with a limit no higher than the
+limit now: a cap tightened during the hold, or one the record does not list,
+is not covered (§4.3). -/
+def covers (ctx : Context) (h : HoldRecord) (c : CapKind) : Bool :=
+  h.caps.any (fun r => r.1 == c && match capLimit ctx c with
+    | some l => decide (l ≥ r.2)
+    | none => true)
+
 /-- A cap counts as met for this transaction when the hold record for its exact
-txid lists that cap, 24 hours have passed since Confirm on both clocks, and the
-tip was synced within the last hour. A cap the record does not list, such as one
-tightened during the hold, is not covered. -/
+txid covers it, 24 hours have passed since Confirm on both clocks, and the tip
+was synced within the last hour. -/
 def waived (ctx : Context) (p : Psbt) (c : CapKind) : Bool :=
   match holdFor ctx p with
   | some h =>
-      h.caps.contains c && decide (ctx.now ≤ ctx.chain.syncedAt + 3600) &&
+      covers ctx h c && decide (ctx.now ≤ ctx.chain.syncedAt + 3600) &&
       decide (h.confirmedAt + day ≤ ctx.now) && decide (h.confirmedAt + day ≤ ctx.chain.mtp)
   | none => false
 
@@ -780,51 +796,67 @@ def checkDecoded (ctx : Context) : DecodeResult → Decision
   | .malformed => .reject
   | .unsupported => .hold
 
-/-! ## Statements proved in `RulesProofs.lean` -/
+/-! ## Statements proved in `RulesProofs.lean`
+
+Each statement is stated for any checker `chk` (or waiver `w`) and then applied
+to `check` (or `waived`), so `RulesProofs.lean` can show both that it holds for
+the rules and that a permissive candidate, such as accept-all, fails it. -/
 
 /-- MATCH means no finding at all. -/
-def MatchIffNoFindingsStmt : Prop :=
-  ∀ ctx p, check ctx p = .matched ↔ findings ctx p = []
+def MatchIffNoFindingsFor (chk : Context → Psbt → Decision) : Prop :=
+  ∀ ctx p, chk ctx p = .matched ↔ findings ctx p = []
+
+def MatchIffNoFindingsStmt : Prop := MatchIffNoFindingsFor check
 
 /-- Any REJECT finding makes the decision REJECT, whatever else is missing. -/
-def RejectDominatesStmt : Prop :=
-  ∀ ctx p f, f ∈ findings ctx p → f.severity = .reject → check ctx p = .reject
+def RejectDominatesFor (chk : Context → Psbt → Decision) : Prop :=
+  ∀ ctx p f, f ∈ findings ctx p → f.severity = .reject → chk ctx p = .reject
+
+def RejectDominatesStmt : Prop := RejectDominatesFor check
 
 /-- WAIT means there are findings and every one of them is a cooling-off or cap
 finding: nothing else is wrong and no evidence is missing. -/
-def WaitOnlyStmt : Prop :=
-  ∀ ctx p, check ctx p = .wait ↔
+def WaitOnlyFor (chk : Context → Psbt → Decision) : Prop :=
+  ∀ ctx p, chk ctx p = .wait ↔
     findings ctx p ≠ [] ∧ ∀ f ∈ findings ctx p, f.severity = .wait
 
+def WaitOnlyStmt : Prop := WaitOnlyFor check
+
 /-- A cap counts as met only through a hold record for this exact unsigned
-transaction that lists it, once 24 hours have passed since Confirm on the phone
-clock and on the median time past of a tip synced within the hour. -/
-def WaiverStmt : Prop :=
-  ∀ ctx p c, waived ctx p c = true →
-    ∃ h, ctx.hold = some h ∧ h.txid = p.txid ∧ c ∈ h.caps ∧
+transaction that lists it with a limit no higher than its limit now, once 24
+hours have passed since Confirm on the phone clock and on the median time past
+of a tip synced within the hour. -/
+def WaiverFor (w : Context → Psbt → CapKind → Bool) : Prop :=
+  ∀ ctx p c, w ctx p c = true →
+    ∃ h, ctx.hold = some h ∧ h.txid = p.txid ∧
+      (∃ v, (c, v) ∈ h.caps ∧ ∀ l, capLimit ctx c = some l → v ≤ l) ∧
       ctx.now ≤ ctx.chain.syncedAt + 3600 ∧
       h.confirmedAt + day ≤ ctx.now ∧ h.confirmedAt + day ≤ ctx.chain.mtp
+
+def WaiverStmt : Prop := WaiverFor waived
 
 /-- On MATCH every output is an enrolled payee past its cooling-off (on both
 clocks when releasing a hold), the one fresh change output on
 the internal chain inside the window, or a fresh self output in a transaction
 with no payee. Fresh: not in chain history, not reserved by another approval,
 and not spent by this transaction. -/
-def MatchOutputsStmt : Prop :=
-  ∀ ctx p, check ctx p = .matched → ∀ o ∈ p.outputs,
+def MatchOutputsFor (chk : Context → Psbt → Decision) : Prop :=
+  ∀ ctx p, chk ctx p = .matched → ∀ o ∈ p.outputs,
     (∃ e ∈ ctx.payees, o.txout.script ∈ e.scripts ∧ coolingEnd e ≤ clock ctx p) ∨
     (∃ k ∈ ctx.account.keys, k.script = o.txout.script ∧ k.index < bound ctx.account k.chain ∧
       o.txout.script ∉ ctx.chain.used ∧ reservedElsewhere ctx p o.txout.script = false ∧
       o.txout.script ∉ spentScripts ctx p ∧
       (k.chain = .internal ∨ ∀ o' ∈ p.outputs, payeeOf ctx o'.txout.script = none))
 
+def MatchOutputsStmt : Prop := MatchOutputsFor check
+
 /-- On MATCH every input is funded by established evidence that pays one of the
 owner's derived scripts, the fee is within both fee caps, and the debit is
 within the per-payment and rolling caps and every payee within its own cap,
 except a cap a released timed hold covers (`WaiverStmt`). Inputs spend distinct outpoints, so no funding output is counted twice, and
 there is at least one input and one output. -/
-def MatchAmountsStmt : Prop :=
-  ∀ ctx p, check ctx p = .matched →
+def MatchAmountsFor (chk : Context → Psbt → Decision) : Prop :=
+  ∀ ctx p, chk ctx p = .matched →
     ∃ fs, fundingAll ctx p = some fs ∧
       (∀ t ∈ fs, (locate ctx.account t.script).isSome) ∧
       sumValues (p.outputs.map Output.txout) ≤ sumValues fs ∧
@@ -844,24 +876,30 @@ def MatchAmountsStmt : Prop :=
       (∀ e ∈ ctx.payees, ∀ c, e.monthCap = some c →
         payeeWindowTotal ctx p e (30 * day) + paidTo p e ≤ c ∨ waived ctx p (.payeeMonth e.name))
 
+def MatchAmountsStmt : Prop := MatchAmountsFor check
+
 /-- On MATCH the device-silent fields follow the rules: version 2, an allowed
 absolute locktime, any BIP 68 lock block-based and matured, at most one change output, and
 only `SIGHASH_ALL` (or `SIGHASH_DEFAULT` on P2TR). -/
-def MatchSilentFieldsStmt : Prop :=
-  ∀ ctx p, check ctx p = .matched →
+def MatchSilentFieldsFor (chk : Context → Psbt → Decision) : Prop :=
+  ∀ ctx p, chk ctx p = .matched →
     p.txVersion = 2 ∧ locktimeAllowed ctx p = true ∧
     (∀ i ∈ p.inputs, relativeLockSatisfied ctx i = true ∧ sighashAllowed ctx.account i.sighash = true) ∧
     (p.outputs.filter (isChange ctx p)).length ≤ 1 ∧
     (ctx.rules.allowRbf = false → signalsRbf p = false)
 
+def MatchSilentFieldsStmt : Prop := MatchSilentFieldsFor check
+
 /-- On MATCH every output is at or above its dust threshold, and an intended
 amount the owner entered is exactly what the named enrolled payee receives,
 with no other enrolled payee paid. -/
-def MatchPayeeAmountsStmt : Prop :=
-  ∀ ctx p, check ctx p = .matched →
+def MatchPayeeAmountsFor (chk : Context → Psbt → Decision) : Prop :=
+  ∀ ctx p, chk ctx p = .matched →
     (∀ o ∈ p.outputs, dustLimit (scriptKind o.txout.script) ≤ o.txout.value) ∧
     (∀ n a, ctx.intended = some (n, a) →
       (∃ e ∈ ctx.payees, e.name = n ∧ paidTo p e = a) ∧
       ∀ o ∈ p.outputs, ∀ e, payeeOf ctx o.txout.script = some e → e.name = n)
+
+def MatchPayeeAmountsStmt : Prop := MatchPayeeAmountsFor check
 
 end Aegis.Checker
