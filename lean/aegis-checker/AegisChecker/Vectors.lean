@@ -650,6 +650,14 @@ def r_hold_cap_tightened : Vector :=
 the 311,000 total is now within the cap, so nothing waits. -/
 def r_hold_cap_loosened : Vector :=
   ⟨{ heldCtx heldDay with rules := { rules with dayCap := 400000 } }, baseline, .matched, []⟩
+/-- Two payee entries share a name: the first has no cap and the second a cap of
+40,000. The record lists `(.payee "payee", 100000)`, but the first entry's
+missing cap does not count as covering the second's: WAIT. -/
+def r_hold_duplicate_payee_name : Vector :=
+  ⟨{ heldCtx (heldDay (caps := [(.day, 300000), (.payee "payee", 100000)])) with
+      payees := [{ payee with cap := none, scripts := [attacker] },
+                 { payee with cap := some 40000 }] },
+   baseline, .wait, [.payeeCapExceeded "payee"]⟩
 /-- Chain data two hours old: the cap is not waived without a tip synced within
 the hour. -/
 def r_hold_stale_tip : Vector :=
@@ -790,6 +798,7 @@ theorem r_hold_mtp_behind_ok : r_hold_mtp_behind.passes = true := by decide +ker
 theorem r_hold_other_txid_ok : r_hold_other_txid.passes = true := by decide +kernel
 theorem r_hold_cap_tightened_ok : r_hold_cap_tightened.passes = true := by decide +kernel
 theorem r_hold_cap_loosened_ok : r_hold_cap_loosened.passes = true := by decide +kernel
+theorem r_hold_duplicate_payee_name_ok : r_hold_duplicate_payee_name.passes = true := by decide +kernel
 theorem r_hold_new_cap_ok : r_hold_new_cap.passes = true := by decide +kernel
 theorem r_hold_stale_tip_ok : r_hold_stale_tip.passes = true := by decide +kernel
 theorem r_hold_unknown_output_ok : r_hold_unknown_output.passes = true := by decide +kernel
@@ -931,6 +940,7 @@ def ruleVectors : List (String × Vector) := [
   ("r_hold_mtp_behind", r_hold_mtp_behind),
   ("r_hold_other_txid", r_hold_other_txid),
   ("r_hold_new_cap", r_hold_new_cap),
+  ("r_hold_duplicate_payee_name", r_hold_duplicate_payee_name),
   ("r_hold_cap_tightened", r_hold_cap_tightened),
   ("r_hold_cap_loosened", r_hold_cap_loosened),
   ("r_hold_stale_tip", r_hold_stale_tip),

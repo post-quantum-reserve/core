@@ -46,6 +46,8 @@ REQUEST_TIMEOUT = int(os.environ.get("REVIEW_REQUEST_TIMEOUT", "3000"))
 # review_package.build() messages that mean "too large", the only reason to reduce.
 SIZE_REFUSALS = ("Source budget", "Serialized Markdown exceeds")
 GITHUB_BODY_LIMIT = 65000
+# Exit status of `disclosures` when a pass from the family could not count.
+CANNOT_COUNT_EXIT = 3
 # Ids that are not general code reviewers (provers, OCR, vision).
 SKIP_AUTO = re.compile(r"prover|ocr|janus|vision|-vl\b|vl2|-base\b|-exp\b")
 
@@ -363,7 +365,10 @@ if __name__ == "__main__":
     if cmd == "disclosures" and len(args) == 3:
         why = check_disclosures(Path(args[1]).read_text() + "\n" + Path(args[2]).read_text(), args[0])
         if why:
-            die(why)
+            # A distinct status, so the workflow can tell "this pass cannot count"
+            # (skip an automatic run) from a crash or usage error (always fail).
+            print(f"::error::{why}", file=sys.stderr)
+            sys.exit(CANNOT_COUNT_EXIT)
     elif cmd == "prepare" and len(args) in (4, 5):
         prepare(*args)
     elif cmd == "review" and len(args) == 6:

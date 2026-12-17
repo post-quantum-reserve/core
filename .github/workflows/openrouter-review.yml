@@ -170,14 +170,33 @@ jobs:
             echo "skip=true" >> "$GITHUB_OUTPUT"
           fi
 
+      # A pass that could not count (the family helped write the PR, or an
+      # Assisted-by line names no model) fails a requested run, but only skips an
+      # automatic one, with a notice.
       - name: Check the PR's AI disclosures
+        id: disclosures
         if: steps.skew.outputs.skip != 'true'
         env:
           FAMILY: ${{ steps.resolve.outputs.family }}
-        run: python3 -I scripts/openrouter_review.py disclosures "$FAMILY" "$RUNNER_TEMP/pr-body.txt" "$RUNNER_TEMP/pr-commits.txt"
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Actions runs bash with -e, so catch the status instead of letting it abort.
+          status=0
+          why=$(python3 -I scripts/openrouter_review.py disclosures "$FAMILY" "$RUNNER_TEMP/pr-body.txt" "$RUNNER_TEMP/pr-commits.txt" 2>&1) || status=$?
+          [[ $status -eq 0 ]] && exit 0
+          why="${why//::error::/}"
+          # Only exit 3 means "cannot count"; a crash or usage error always fails.
+          if [[ $status -eq 3 && "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            echo "::notice::Automatic review skipped: $why"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::$why"
+            exit 1
+          fi
 
       - name: Build the review input from pinned Git objects
-        if: steps.skew.outputs.skip != 'true'
+        if: steps.skew.outputs.skip != 'true' && steps.disclosures.outputs.skip != 'true'
         env:
           PR: ${{ steps.resolve.outputs.pr }}
           SHA: ${{ steps.resolve.outputs.sha }}
@@ -195,7 +214,7 @@ jobs:
           fi
 
       - name: Ask the model through OpenRouter
-        if: steps.skew.outputs.skip != 'true'
+        if: steps.skew.outputs.skip != 'true' && steps.disclosures.outputs.skip != 'true'
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           FAMILY: ${{ steps.resolve.outputs.family }}
@@ -205,7 +224,7 @@ jobs:
         run: python3 -I scripts/openrouter_review.py review "$FAMILY" "$RUNNER_TEMP/review" "$MODEL" "$EFFORT" "github-actions[bot]" "$RUN_URL"
 
       - name: Show the review in the job summary
-        if: always() && steps.skew.outputs.skip != 'true'
+        if: always() && steps.skew.outputs.skip != 'true' && steps.disclosures.outputs.skip != 'true'
         run: |
           for f in review.md raw.md; do
             if [[ -f "$RUNNER_TEMP/review/$f" ]]; then
@@ -215,7 +234,7 @@ jobs:
           done
 
       - name: Post the review on the PR head it covers
-        if: steps.skew.outputs.skip != 'true' && (github.event_name != 'workflow_dispatch' || inputs.post)
+        if: steps.skew.outputs.skip != 'true' && steps.disclosures.outputs.skip != 'true' && (github.event_name != 'workflow_dispatch' || inputs.post)
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ steps.resolve.outputs.pr }}

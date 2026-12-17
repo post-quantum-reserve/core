@@ -367,11 +367,12 @@ def capLimit (ctx : Context) : CapKind → Option Nat
 
 /-- The record covers cap `c` when it lists `c` with a limit no higher than the
 limit now: a cap tightened during the hold, or one the record does not list,
-is not covered (§4.3). -/
+is not covered (§4.3). A cap with no limit now is never covered; with no limit
+its rule raises no finding to cover. -/
 def covers (ctx : Context) (h : HoldRecord) (c : CapKind) : Bool :=
   h.caps.any (fun r => r.1 == c && match capLimit ctx c with
     | some l => decide (l ≥ r.2)
-    | none => true)
+    | none => false)
 
 /-- A cap counts as met for this transaction when the hold record for its exact
 txid covers it, 24 hours have passed since Confirm on both clocks, and the tip
