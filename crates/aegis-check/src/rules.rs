@@ -469,11 +469,19 @@ fn cooling_end(e: &Payee) -> u64 {
 
 /// The limit a cap has now, if it is set (`capLimit`).
 pub fn cap_limit(ctx: &Context, c: &CapKind) -> Option<u64> {
-    let payee = |n: &str| ctx.payees.iter().find(|e| e.name == n);
+    // `nameLimit`: the lowest limit on any entry with this name, so a repeated
+    // name cannot let a looser entry stand in for a tighter one.
+    let lowest = |n: &str, f: fn(&Payee) -> Option<u64>| {
+        ctx.payees
+            .iter()
+            .filter(|e| e.name == n)
+            .filter_map(f)
+            .min()
+    };
     match c {
-        CapKind::Payee(n) => payee(n).and_then(|e| e.cap),
-        CapKind::PayeeDay(n) => payee(n).and_then(|e| e.day_cap),
-        CapKind::PayeeMonth(n) => payee(n).and_then(|e| e.month_cap),
+        CapKind::Payee(n) => lowest(n, |e| e.cap),
+        CapKind::PayeeDay(n) => lowest(n, |e| e.day_cap),
+        CapKind::PayeeMonth(n) => lowest(n, |e| e.month_cap),
         CapKind::Payment => Some(ctx.rules.payment_cap),
         CapKind::Day => Some(ctx.rules.day_cap),
         CapKind::Month => Some(ctx.rules.month_cap),
@@ -996,11 +1004,18 @@ fn payee_window_total(ctx: &Context, p: &Psbt, e: &Payee, len: u64) -> Amount {
         .sum()
 }
 
-fn paid_to(p: &Psbt, e: &Payee) -> Amount {
+/// Paid in this transaction to the payee's name: every output whose script is
+/// on any entry with that name, so a name repeated across entries cannot split
+/// a payment under its caps or its intended amount.
+fn paid_to(ctx: &Context, p: &Psbt, e: &Payee) -> Amount {
     sum_values(
         p.outputs
             .iter()
-            .filter(|o| e.scripts.contains(&o.txout.script))
+            .filter(|o| {
+                ctx.payees
+                    .iter()
+                    .any(|f| f.name == e.name && f.scripts.contains(&o.txout.script))
+            })
             .map(|o| &o.txout),
     )
 }
@@ -1093,7 +1108,7 @@ fn payee_cap_findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
         .payees
         .iter()
         .filter(|e| {
-            matches!(e.cap, Some(c) if (c as Amount) < paid_to(p, e))
+            matches!(e.cap, Some(c) if (c as Amount) < paid_to(ctx, p, e))
                 && !waived(ctx, p, &CapKind::Payee(e.name.clone()))
         })
         .map(|e| Finding::PayeeCapExceeded(e.name.clone()))
@@ -1103,7 +1118,7 @@ fn payee_cap_findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
             .iter()
             .filter(|e| {
                 matches!(e.day_cap, Some(c)
-                    if (c as Amount) < payee_window_total(ctx, p, e, DAY) + paid_to(p, e))
+                    if (c as Amount) < payee_window_total(ctx, p, e, DAY) + paid_to(ctx, p, e))
                     && !waived(ctx, p, &CapKind::PayeeDay(e.name.clone()))
             })
             .map(|e| Finding::PayeeDayCapExceeded(e.name.clone())),
@@ -1113,7 +1128,7 @@ fn payee_cap_findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
             .iter()
             .filter(|e| {
                 matches!(e.month_cap, Some(c)
-                    if (c as Amount) < payee_window_total(ctx, p, e, 30 * DAY) + paid_to(p, e))
+                    if (c as Amount) < payee_window_total(ctx, p, e, 30 * DAY) + paid_to(ctx, p, e))
                     && !waived(ctx, p, &CapKind::PayeeMonth(e.name.clone()))
             })
             .map(|e| Finding::PayeeMonthCapExceeded(e.name.clone())),
@@ -1175,7 +1190,10 @@ fn tx_findings(v: &View) -> Vec<Finding> {
         Finding::StaleChainData,
     ));
     fs.extend(need(
-        p.locktime == 0 || ctx.now <= ctx.chain.synced_at.saturating_add(3600),
+        // §5.5: a nonzero locktime or a BIP 68 relative lock needs a tip
+        // synced within the hour.
+        (p.locktime == 0 && !p.inputs.iter().any(|i| relative_lock(i.sequence)))
+            || ctx.now <= ctx.chain.synced_at.saturating_add(3600),
         Finding::StaleTip,
     ));
     fs.extend(need(!p.inputs.is_empty(), Finding::NoInputs));
@@ -1216,7 +1234,7 @@ fn intended_findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
     };
     let mut fs = match ctx.payees.iter().find(|e| e.name == *n) {
         Some(e) => need(
-            paid_to(p, e) == *a as Amount,
+            paid_to(ctx, p, e) == *a as Amount,
             Finding::IntendedAmountMismatch(n.clone()),
         ),
         None => alloc::vec![Finding::IntendedAmountMismatch(n.clone())],
