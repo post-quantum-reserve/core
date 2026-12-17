@@ -16,6 +16,9 @@ on:
       - 'crates/aegis-check/**'
       - 'crates/aegis-qr/**'
       - 'Cargo.lock'
+      - 'Cargo.toml'
+      - '.cargo/**'
+      - 'rust-toolchain.toml'
       - '.github/workflows/aegis-android.yml'
   workflow_dispatch:
 
@@ -35,10 +38,14 @@ jobs:
       - name: Check for the app
         id: present
         run: |
-          if [ ! -e aegis/android ]; then
+          if [ ! -e aegis/android ] && [ ! -L aegis/android ]; then
             echo "No aegis/android on this branch: nothing to build."
             echo "app=false" >> "$GITHUB_OUTPUT"
             exit 0
+          fi
+          if [ ! -d aegis/android ]; then
+            echo "::error file=aegis/android::aegis/android exists but is not a directory."
+            exit 1
           fi
           for script in aegis/android/build.sh aegis/android/jni-smoke/run.sh; do
             if [ ! -f "$script" ] || [ ! -x "$script" ]; then
