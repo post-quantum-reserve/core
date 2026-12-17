@@ -14,7 +14,7 @@ lake exe export-vectors   # prints vectors/aegis_checker_vectors.json
 | --- | --- |
 | [RulesSpec.lean](AegisChecker/RulesSpec.lean) | Decoded PSBT, owner context, findings, `check`, and the statements below |
 | [RulesProofs.lean](AegisChecker/RulesProofs.lean) | Proofs of those statements |
-| [Vectors.lean](AegisChecker/Vectors.lean) | 32 P01 vectors (baseline plus 31 cases), 98 one-rule vectors and two nominal-size checks |
+| [Vectors.lean](AegisChecker/Vectors.lean) | 32 P01 vectors (baseline plus 31 cases), 101 one-rule vectors and two nominal-size checks |
 | [ExportVectors.lean](ExportVectors.lean) | Writes each vector's name, expected decision and expected reasons as JSON |
 
 ## What `check` covers
@@ -36,7 +36,7 @@ lake exe export-vectors   # prints vectors/aegis_checker_vectors.json
 | §5.2 relative timelock | `relativeLockFindings`: only a block-based lock no greater than the input's verified confirmations | REJECT; HOLD when confirmations are unknown |
 | §5.2 OP_RETURN and non-standard outputs | `scriptKind` | REJECT |
 | §5.3 windows | `bound`, `fresh` (a reservation by the same unsigned txid still counts as unused) | (as outputs and inputs) |
-| §5.6 timed hold | `holdFor` takes the hold record only for this exact unsigned txid. `waived` treats a cap as met when the record lists it, 24 h have passed since Confirm on the phone clock and on the tip's median time past, and the tip was synced within the hour. `clock` is the earlier of the two clocks when a record exists | (as caps and cooling-off) |
+| §5.6 timed hold | `holdFor` takes the hold record only for this exact unsigned txid. `waived` treats a cap as met when the record covers it (lists it with a limit no higher than now, `covers`), 24 h have passed since Confirm on the phone clock and on the tip's median time past, and the tip was synced within the hour. `clock` is the earlier of the two clocks when a record exists | (as caps and cooling-off) |
 | §5.5 chain age | 24 h for everything, 1 h for a non-zero locktime | HOLD |
 | §5.6 decision | `verdict`: any REJECT finding wins, then any HOLD, then any WAIT, else MATCH. Range checks on outputs and established inputs (`rangeFindings`) and per-payee caps (`payeeCapFindings`) run even when some funding is missing, and `partialAmountFindings` checks MAX_MONEY, fee (against `feeCap`) and spending caps on the established inputs as a lower bound, so missing evidence never hides a definite violation | |
 
@@ -44,7 +44,7 @@ Proved in `RulesProofs.lean`, under the standard axioms only:
 
 - `match_iff_no_findings`, `reject_dominates`: §5.6 precedence.
 - `wait_only`: WAIT exactly when there are findings and every one is a cooling-off or cap finding, so nothing else is wrong and no evidence is missing.
-- `waiver`: a cap counts as met only through a hold record for this exact unsigned txid that lists it, 24 hours after Confirm on both the phone clock and the median time past of a tip synced within the hour.
+- `waiver`: a cap counts as met only through a hold record for this exact unsigned txid that lists it with a limit no higher than the limit now, 24 hours after Confirm on both the phone clock and the median time past of a tip synced within the hour.
 - `match_outputs`: on MATCH every output is an enrolled payee past its cooling-off (on both clocks when releasing a hold), or an owner script inside the window that is unused and not spent by the transaction, on the change chain or in a transaction with no payee.
 - `match_amounts`: on MATCH every input's funding is established and pays an owner script; outputs do not exceed inputs; the fee is within both fee caps; the debit is within the per-payment, 24-hour and 30-day caps, and each payee's total within its per-payment, 24-hour and 30-day caps, except where `waived` covers a cap; inputs spend distinct outpoints; and there is at least one input and one output.
 - `match_payee_amounts`: on MATCH every output is at or above its dust threshold, and an intended amount the owner entered is exactly what the named payee receives, with no other enrolled payee paid.
@@ -74,6 +74,6 @@ These are marked so a reviewer can overrule them.
 7. **A derivation entry on a payee output** is REJECT when it carries the owner's master fingerprint and HOLD (allowlist) otherwise.
 8. **A transaction with change but no payee** (a consolidation) is allowed.
 9. **Unsupported PSBT versions and an owner window above 1,000** are HOLD.
-10. **A hold covers caps by kind.** The record lists the kinds of cap exceeded at Confirm (`CapKind`), and only those count as met at release. A cap newly exceeded at release, for example after the owner tightened it during the hold, gives WAIT again (§4.3: tightening applies to waiting payments). A rolling total that changed during the hold does not matter while the same kind of cap is listed.
+10. **A hold covers caps by kind and limit.** The record lists each cap exceeded at Confirm with its limit then (`CapKind × Nat`). At release a cap counts as met only if it is listed and its limit now is no lower (`covers`). A cap the record does not list, or one tightened during the hold, gives WAIT again (§4.3: tightening applies to waiting payments; `r_hold_new_cap`, `r_hold_cap_tightened`). A rolling total that changed during the hold does not matter while the cap is covered.
 11. **Release time.** §5.6 sets it to the later of Confirm + 24 h (over a cap) and the end of the payee's cooling-off. Here the cap part is `waived` and the cooling-off part is the ordinary cooling-off rule read against the earlier of the two clocks, so each is met only once its own time has passed, which is the same as passing the later of the two.
 12. **The hold record is used without a check of its own.** `check` trusts the phone-written `confirmedAt`, `tipAtConfirm` and cap list; it does not recompute that the record was written for a WAIT.

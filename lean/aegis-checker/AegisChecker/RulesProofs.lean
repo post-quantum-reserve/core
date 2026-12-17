@@ -65,9 +65,16 @@ theorem waiver : WaiverStmt := by
   | none => simp [hh] at hw
   | some h =>
     by_cases ht : h.txid = p.txid
-    · simp only [hh, ht, ite_true, Bool.and_eq_true, List.contains_iff_mem,
-        decide_eq_true_eq] at hw
-      exact ⟨h, rfl, ht, hw.1.1.1, hw.1.1.2, hw.1.2, hw.2⟩
+    · simp only [hh, ht, ite_true, Bool.and_eq_true, decide_eq_true_eq] at hw
+      obtain ⟨⟨⟨hc, hs⟩, hn⟩, hm⟩ := hw
+      refine ⟨h, rfl, ht, ?_, hs, hn, hm⟩
+      unfold covers at hc
+      obtain ⟨⟨k, v⟩, hmem, hkv⟩ := List.any_eq_true.mp hc
+      simp only [Bool.and_eq_true, beq_iff_eq] at hkv
+      obtain ⟨rfl, hl⟩ := hkv
+      refine ⟨v, hmem, fun l hlim => ?_⟩
+      rw [hlim] at hl
+      simpa using hl
     · simp [hh, ht] at hw
 
 /-- The pieces of `findings` that a MATCH forces empty. -/

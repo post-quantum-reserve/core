@@ -236,8 +236,8 @@ structure HoldRecord where
   confirmedAt : Nat
   /-- The tip at Confirm, which sets the locktime lower bound at release. -/
   tipAtConfirm : Nat
-  /-- The caps that were exceeded at Confirm. -/
-  caps : List CapKind
+  /-- The caps that were exceeded at Confirm, each with its limit at that time. -/
+  caps : List (CapKind × Nat)
 
 structure Context where
   now : Nat
@@ -356,14 +356,30 @@ def clock (ctx : Context) (p : Psbt) : Nat :=
 /-- Cooling-off lasts at least 24 hours whatever the entry says (§4.2). -/
 def coolingEnd (e : Payee) : Nat := e.enrolledAt + max e.coolingOff day
 
+/-- The limit a cap has now, if it is set. -/
+def capLimit (ctx : Context) : CapKind → Option Nat
+  | .payee n => (ctx.payees.find? (fun e => e.name == n)).bind Payee.cap
+  | .payeeDay n => (ctx.payees.find? (fun e => e.name == n)).bind Payee.dayCap
+  | .payeeMonth n => (ctx.payees.find? (fun e => e.name == n)).bind Payee.monthCap
+  | .payment => some ctx.rules.paymentCap
+  | .day => some ctx.rules.dayCap
+  | .month => some ctx.rules.monthCap
+
+/-- The record covers cap `c` when it lists `c` with a limit no higher than the
+limit now: a cap tightened during the hold, or one the record does not list,
+is not covered (§4.3). -/
+def covers (ctx : Context) (h : HoldRecord) (c : CapKind) : Bool :=
+  h.caps.any (fun r => r.1 == c && match capLimit ctx c with
+    | some l => decide (l ≥ r.2)
+    | none => true)
+
 /-- A cap counts as met for this transaction when the hold record for its exact
-txid lists that cap, 24 hours have passed since Confirm on both clocks, and the
-tip was synced within the last hour. A cap the record does not list, such as one
-tightened during the hold, is not covered. -/
+txid covers it, 24 hours have passed since Confirm on both clocks, and the tip
+was synced within the last hour. -/
 def waived (ctx : Context) (p : Psbt) (c : CapKind) : Bool :=
   match holdFor ctx p with
   | some h =>
-      h.caps.contains c && decide (ctx.now ≤ ctx.chain.syncedAt + 3600) &&
+      covers ctx h c && decide (ctx.now ≤ ctx.chain.syncedAt + 3600) &&
       decide (h.confirmedAt + day ≤ ctx.now) && decide (h.confirmedAt + day ≤ ctx.chain.mtp)
   | none => false
 
@@ -807,11 +823,13 @@ def WaitOnlyFor (chk : Context → Psbt → Decision) : Prop :=
 def WaitOnlyStmt : Prop := WaitOnlyFor check
 
 /-- A cap counts as met only through a hold record for this exact unsigned
-transaction that lists it, once 24 hours have passed since Confirm on the phone
-clock and on the median time past of a tip synced within the hour. -/
+transaction that lists it with a limit no higher than its limit now, once 24
+hours have passed since Confirm on the phone clock and on the median time past
+of a tip synced within the hour. -/
 def WaiverFor (w : Context → Psbt → CapKind → Bool) : Prop :=
   ∀ ctx p c, w ctx p c = true →
-    ∃ h, ctx.hold = some h ∧ h.txid = p.txid ∧ c ∈ h.caps ∧
+    ∃ h, ctx.hold = some h ∧ h.txid = p.txid ∧
+      (∃ v, (c, v) ∈ h.caps ∧ ∀ l, capLimit ctx c = some l → v ≤ l) ∧
       ctx.now ≤ ctx.chain.syncedAt + 3600 ∧
       h.confirmedAt + day ≤ ctx.now ∧ h.confirmedAt + day ≤ ctx.chain.mtp
 
