@@ -43,3 +43,5 @@ Run every check applicable to touched files after your last edit:
 ## 4. PR Hygiene
 
 Fill [`PULL_REQUEST_TEMPLATE.md`](../../../.github/PULL_REQUEST_TEMPLATE.md) with fresh verification outputs, reproducer confirmation for bug fixes (`../repro-first-bugfix/SKILL.md`), and [`AGENTS.md`](../../../AGENTS.md) §1.7 multi-pass review eligibility.
+
+Before opening or updating a PR, check the [learning decision](../../../LESSONS.md) against the final diff and review findings. Include the completed line in the actual PR body.

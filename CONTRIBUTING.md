@@ -13,7 +13,7 @@ We will reassess recruitment when we have a working local network, stable consen
 
 ## Working on an existing task
 
-Read [CONSTITUTION.md](./CONSTITUTION.md), [INCENTIVES.md](./INCENTIVES.md), [AGENTS.md](./AGENTS.md), [REVIEW.md](./REVIEW.md) and [LESSONS.md](./LESSONS.md). The [Codespaces environment](./README.md) includes Rust, `cargo-deny`, `gh` and Lean 4.
+Read [CONSTITUTION.md](./CONSTITUTION.md), [INCENTIVES.md](./INCENTIVES.md), [AGENTS.md](./AGENTS.md), [REVIEW.md](./REVIEW.md) and [LESSONS.md](./LESSONS.md). The [Codespaces environment](./README.md) includes Rust, `cargo-deny`, `gh` and Lean 4 `v4.36.0`.
 
 ## Contribution Standards
 

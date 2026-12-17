@@ -1,33 +1,73 @@
-import MonetaryInvariants
+import Lean
 
-def isAllowedAxiom (ax : String) : Bool :=
-  ax == "propext" || ax == "Classical.choice" || ax == "Quot.sound"
+/-!
+Gate G2 axiom audit for `monetary-invariants`.
 
-def disallowedInLine (line : String) : List String :=
-  match line.splitOn "depends on axioms: [" with
-  | _ :: rest :: _ =>
-    match rest.splitOn "]" with
-    | inner :: _ =>
-      (inner.splitOn ", ").filter (fun ax => ax != "" && !isAllowedAxiom ax)
-    | [] => []
-  | _ => []
+The theorem list is read from `AxiomCheck.lean` as text. Their axioms are collected
+from the environment loaded by `importModules`, never from the printed output of an
+elaborated file. Proof files can define new commands, so output printed while
+elaborating them cannot be trusted. The audited modules are not imported into this
+executable, so their initializers never run here. `lake build` must run first.
+-/
 
-def main : IO Unit := do
-  let out ← IO.Process.output {
-    cmd := "lake"
-    args := #["env", "lean", "AxiomCheck.lean"]
-  }
-  if out.exitCode != 0 then
-    IO.eprintln s!"Axiom check failed to elaborate:\n{out.stderr}\n{out.stdout}"
-    IO.Process.exit 1
-  let combined := out.stdout ++ "\n" ++ out.stderr
-  if (combined.splitOn "sorryAx").length > 1 then
-    IO.eprintln s!"Forbidden sorryAx detected:\n{combined}"
-    IO.Process.exit 1
-  let mut bad : List String := []
-  for line in combined.splitOn "\n" do
-    bad := bad ++ disallowedInLine line
-  if !bad.isEmpty then
-    IO.eprintln s!"Non-standard axioms detected: {bad}\nFull output:\n{combined}"
-    IO.Process.exit 1
-  IO.println s!"Gate G2 axiom check passed for monetary-invariants:\n{out.stdout}"
+open Lean
+
+def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
+
+/-- A pure environment-only monad, so `collectAxioms` runs without elaborating anything. -/
+abbrev EnvM := StateM Environment
+
+instance : MonadEnv EnvM where
+  getEnv := get
+  modifyEnv := modify
+
+/-- Names listed on `#print axioms <name>` lines of `AxiomCheck.lean`. The file is
+not elaborated, so parse it strictly: after dropping `--` comments and normalizing
+tabs, every non-blank line must be `import <module>` or `#print axioms <name>`. -/
+def listedTheorems (text : String) : Except String (List Name) := do
+  let mut names := []
+  for raw in text.splitOn "\n" do
+    let line := ((raw.replace "\r" "").replace "\t" " ").splitOn "--" |>.headD ""
+    match (line.splitOn " ").filter (· ≠ "") with
+    | [] => pure ()
+    | ["import", _] => pure ()
+    | ["#print", "axioms", n] => names := names ++ [n.toName]
+    | _ => throw s!"unexpected line in AxiomCheck.lean: {raw}"
+  return names
+
+def main : IO UInt32 := do
+  let parsed := listedTheorems (← IO.FS.readFile "AxiomCheck.lean")
+  if let .error e := parsed then
+    IO.eprintln e
+    return 1
+  let targets := parsed.toOption.getD []
+  if targets.isEmpty then
+    IO.eprintln "No `#print axioms` targets found in AxiomCheck.lean."
+    return 1
+  initSearchPath (← findSysroot)
+  let env ← importModules #[{ module := `MonetaryInvariants }] {} 0
+  let mut failed := false
+  for n in targets do
+    -- Require a kernel-checked theorem: `thmInfo` is safe, Prop-typed and
+    -- non-recursive. A `def` or an `unsafe` declaration can have no axioms.
+    match env.find? n with
+    | some (.thmInfo _) => pure ()
+    | some _ =>
+      IO.eprintln s!"{n}: not a theorem"
+      failed := true
+      continue
+    | none =>
+      IO.eprintln s!"{n}: not found in the `MonetaryInvariants` environment"
+      failed := true
+      continue
+    let used := ((collectAxioms n : EnvM (Array Name)).run' env).toList
+    let bad := used.filter (fun a => !allowedAxioms.contains a)
+    IO.println s!"'{n}' depends on axioms: {used}"
+    if !bad.isEmpty then
+      IO.eprintln s!"{n}: non-standard axioms {bad}"
+      failed := true
+  if failed then
+    IO.eprintln "Gate G2 axiom check FAILED for monetary-invariants."
+    return 1
+  IO.println s!"Gate G2 axiom check passed for monetary-invariants ({targets.length} theorems)."
+  return 0

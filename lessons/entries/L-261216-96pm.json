@@ -1,0 +1,14 @@
+{
+  "id": "L-261216-96pm",
+  "date": "2026-12-16",
+  "origin": "Review findings on #150 (G1_GLOBS dropped a path the workflow locks), #89 (L007 vs G2, policy vs checker file sets), #106 (G1 note obsolete on main), #233 (verify.py and PaymentGuaranteesSpec disagree on completeness), #241 (MatchAmountsStmt omits caps the rules enforce; exported vectors omit inputs), #240 (verification.md vs phone-verifier.md Relay contract), #137 and #138 (docs claim proofs or status main does not have), #164 (README table omits measured columns). Generalizes L-261211-p4y5 (checker matcher drift) and L-261212-ob8w (proof inventory), whose component checks it reuses, to Aegis specs, exported vectors and doc claims.",
+  "mistake": "A spec, its implementation, its tests and the docs describing them were edited separately and drifted, so a locked statement, a checker or a status claim described something other than what runs.",
+  "rule": "Each pair that must agree (workflow and checker, Lean spec and Rust or Python checker, doc claim and main) is tied by an executable parity test or by exported vectors with full inputs that the other side replays; prose claims about proofs cite the theorem that exists on main.",
+  "checks": [
+    "scripts/test_check_review_passes.py",
+    "scripts/test_proof_inventory.py",
+    "scripts/test_repo_lint.py"
+  ],
+  "coverage": "one",
+  "gap": "Parity tests exist for G1 paths, the proof inventory and L007. Aegis Lean specs and their Python or Rust checkers (#233, #241) have no vector replay gate yet, and doc status claims are checked only by review."
+}

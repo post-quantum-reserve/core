@@ -9,3 +9,8 @@ import MonetaryInvariants
 #print axioms MonetaryInvariants.cumulative_block_supply_le_cap
 #print axioms MonetaryInvariants.merkle_completeness
 #print axioms MonetaryInvariants.merkle_binding_soundness
+#print axioms JointSpend.maximum_exact
+#print axioms JointSpend.budget_iff
+#print axioms JointSpend.retained_floor
+#print axioms JointSpend.handover_cases
+#print axioms JointSpend.overlapping_inputs

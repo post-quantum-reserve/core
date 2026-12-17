@@ -1,0 +1,26 @@
+name: Aegis payment arithmetic
+on:
+  pull_request:
+    paths:
+      - 'aegis/payments/pilot/**'
+      - '.github/workflows/aegis-payment-proof.yml'
+  workflow_dispatch:
+    inputs:
+      prooflib:
+        type: boolean
+        description: Also build and import the optional ProofLib V2 library
+        default: false
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Rebuild Rust, check instruction bytes and replay both Lean proofs
+        env:
+          AEGIS_PROOFLIB: ${{ inputs.prooflib && '1' || '0' }}
+        run: bash aegis/payments/pilot/replay.sh
