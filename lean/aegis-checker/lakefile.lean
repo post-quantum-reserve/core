@@ -14,3 +14,7 @@ lean_exe axioms where
 @[default_target]
 lean_exe «export-vectors» where
   root := `ExportVectors
+
+@[default_target]
+lean_exe «export-inputs» where
+  root := `ExportInputs
