@@ -6,6 +6,16 @@ from embit.bip32 import HDKey, HDError
 from embit.networks import NETWORKS
 from embit.descriptor.checksum import add_checksum
 
+# secp256k1 group order; BIP 146 LOW_S requires s <= ORDER // 2.
+ORDER = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
+
+
+def low_s(der):
+    """True when a strict-DER ECDSA signature has s <= ORDER // 2."""
+    rlen = der[3]
+    slen = der[5 + rlen]
+    return int.from_bytes(der[6 + rlen:6 + rlen + slen], 'big') <= ORDER // 2
+
 BASE = [0x80000054, 0x80000001, 0x80000000]
 NETWORK = 'regtest'
 
@@ -72,6 +82,7 @@ def _profile(unsigned):
         require(vin.sequence == 0xffffffff, 'sequence')
         require(not vin.script_sig.data, 'scriptSig')
     require(all(0 < o.value <= MAX_MONEY for o in tx.vout), 'output amount')
+    require(sum(o.value for o in tx.vout) <= MAX_MONEY, 'output amount')
     return tx
 
 
@@ -136,7 +147,8 @@ def post_sign(approved, previous, signed):
         digest = tx.sighash_segwit(j,script.p2pkh(pub),coin.value,SIGHASH.ALL)
         try:
             signature = ec.Signature.parse(sig[:-1])
-            valid = signature.serialize() == sig[:-1] and pub.verify(signature,digest)
+            valid = signature.serialize() == sig[:-1] and low_s(sig[:-1]) and \
+                pub.verify(signature,digest)
         except Exception as exc:
             raise ValueError(f'invalid signature {j}') from exc
         require(valid, f'invalid signature {j}')

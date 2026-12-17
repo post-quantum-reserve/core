@@ -7,7 +7,7 @@ from embit.transaction import Transaction
 from embit.script import Script
 from adapter import check
 from wire import decode, receive
-from verify import BASE, descriptors, pre_sign, post_sign
+from verify import BASE, ORDER, descriptors, low_s, pre_sign, post_sign
 
 
 def load(name):
@@ -178,6 +178,34 @@ class Gate(unittest.TestCase):
                     post_sign(self.approved,self.prev,self.signed.replace(data,flip(data,idx)))
         with self.assertRaisesRegex(ValueError, 'witness count'):
             post_sign(self.approved,self.prev,self.approved)
+
+    def test_high_s_rejected(self):
+        # BIP 146: (r, ORDER - s) is strict DER and ECDSA-valid but not low S.
+        self.select('three.json')
+        tx = Transaction.parse(self.signed)
+        for i, w in enumerate(tx.vin):
+            sig, key = w.witness.items
+            der = sig[:-1]
+            self.assertTrue(low_s(der))
+            rlen = der[3]
+            r = der[4:4 + rlen]
+            s = int.from_bytes(der[6 + rlen:], 'big')
+            hs = (ORDER - s).to_bytes(33, 'big').lstrip(b'\0')
+            if hs[0] & 0x80:
+                hs = b'\0' + hs
+            body = b'\x02' + bytes([len(r)]) + r + b'\x02' + bytes([len(hs)]) + hs
+            high = b'\x30' + bytes([len(body)]) + body + sig[-1:]
+            self.assertFalse(low_s(high[:-1]))
+            w.witness.items[0] = high
+            with self.subTest(i=i), self.assertRaisesRegex(ValueError, f'invalid signature {i}'):
+                post_sign(self.approved, self.prev, tx.serialize())
+            w.witness.items[0] = sig
+
+    def test_output_sum_cap(self):
+        tx = self.mutable()
+        tx.vout[0].value = tx.vout[1].value = 2 * 10**15
+        self.assertEqual(pre_sign(self.intent, self.desc, self.prev, tx.serialize()).reason,
+                         'output amount')
 
     def test_previous(self):
         (h,raw), = self.prev.items()

@@ -208,15 +208,6 @@ def DecisionContract (owned : Bytes → Prop) (change : Option Bytes)
   (r.status ≠ .matched → RefusalFieldsValid change i e t r) ∧
   ((Ownership owned change e t ∧ ∃ witness, Valid i e t witness) → r.status = .matched)
 
--- V5 kernel boundary: raw unsigned transaction bytes + P1-P3 decision (P4 and P5 excluded).
-def KernelContract (decode : Bytes → Option Facts)
-    (owned : Bytes → Prop) (change : Option Bytes)
-    (i : Instruction) (e : Evidence) (raw : Bytes) (r : Report) : Prop :=
-  match decode raw with
-  | none => r.status ≠ .matched ∧ r.payment = none ∧ r.change = none ∧
-            r.fee = none ∧ r.debit = none ∧ r.approved = none
-  | some t => t.raw = raw ∧ DecisionContract owned change i e t r
-
 -- Outpoints and outputs of the supported unsigned profile (P1 and P3 shape).
 def InProfile (refs : List Point) (outs : List Output) : Prop :=
   refs.Nodup ∧ 1 ≤ refs.length ∧ refs.length ≤ 3 ∧
@@ -229,9 +220,10 @@ def InProfile (refs : List Point) (outs : List Output) : Prop :=
 -- make the contract hold for a candidate that never pays. `serialize` is the
 -- canonical non-witness encoding of the profile (version 2, final sequences,
 -- empty scriptSigs, locktime 0), and `witnessed u w` is the BIP 144 encoding of
--- `u` with witness stack `w[j]` on input `j`. `owns a s` holds when `s` is a
--- P2WPKH script derived from account `a`, and `changeAt a n` is its change
--- script at index `n`. `checkSig o u j w` is the BIP 143 check of stack `w` on
+-- `u` with witness stack `w[j]` on input `j` (BIP 144 uses it only when some
+-- stack is non-empty). `owns a s` holds when `s` is a P2WPKH script derived
+-- from account `a`, and `changeAt a n` is its change script at index `n`, or
+-- `none` when `a` is not a valid account or `n` is hardened. `checkSig o u j w` is the BIP 143 check of stack `w` on
 -- input `j` of unsigned `u`: `w = [sig, key]`, `o.script` is the P2WPKH of
 -- `key`, and `sig` is a strict-DER, low-S, SIGHASH_ALL signature over the
 -- digest that commits to `o.sats`. The laws below rule out degenerate choices
@@ -250,7 +242,7 @@ structure Reference where
   strip : Bytes → Option Bytes
   checkSig : Output → Bytes → Nat → List Bytes → Prop
   owns : Bytes → Bytes → Prop
-  changeAt : Bytes → Nat → Bytes
+  changeAt : Bytes → Nat → Option Bytes
   -- HASH160, the BIP 143 SIGHASH_ALL digest of input `j` spending coin `o`, and
   -- strict-DER low-S ECDSA verification over secp256k1.
   hash160 : Bytes → Bytes
@@ -269,12 +261,16 @@ structure Reference where
   -- The summary reader is canonical: one encoding per View, nothing extra.
   readView_render : ∀ v, readView (render v) = some v
   readView_canonical : ∀ b v, readView b = some v → b = render v
-  -- Stripping removes witnesses and nothing else; a witness encoding always
-  -- differs from the unsigned bytes, so `strip` is not the identity.
+  -- Stripping removes witnesses and nothing else. A witness encoding with a
+  -- non-empty stack differs from the unsigned bytes (so `strip` is not the
+  -- identity) and keeps every stack (so witnesses cannot be dropped).
   strip_witnessed : ∀ u t w, decode u = some t → w.length = t.refs.length →
-    strip (witnessed u w) = some u
-  strip_sound : ∀ s u, strip s = some u → ∃ w, s = witnessed u w
-  witnessed_ne : ∀ u w, witnessed u w ≠ u
+    (∃ stack ∈ w, stack ≠ []) → strip (witnessed u w) = some u
+  strip_sound : ∀ s u, strip s = some u →
+    ∃ w, (∃ stack ∈ w, stack ≠ []) ∧ s = witnessed u w
+  witnessed_ne : ∀ u w, (∃ stack ∈ w, stack ≠ []) → witnessed u w ≠ u
+  witnessed_inj : ∀ u w₁ w₂, (∃ stack ∈ w₁, stack ≠ []) → (∃ stack ∈ w₂, stack ≠ []) →
+    witnessed u w₁ = witnessed u w₂ → w₁ = w₂
   -- A verifying stack is exactly `[sig ++ [0x01], key]`: a 33-byte compressed
   -- key whose HASH160 is the coin's P2WPKH program, and a SIGHASH_ALL signature
   -- that verifies over the digest committing to the coin's script and amount.
@@ -284,10 +280,14 @@ structure Reference where
   checkSig_empty : ∀ o u j, ¬ checkSig o u j []
   -- Owned scripts are P2WPKH.
   owns_p2wpkh : ∀ a s, owns a s → isP2wpkh s
-  owns_change : ∀ a n, n < 2147483648 → owns a (changeAt a n)
+  owns_change : ∀ a n s, changeAt a n = some s → owns a s
+  changeAt_hardened : ∀ a n, 2147483648 ≤ n → changeAt a n = none
+  -- Some account owns a script other than one of its change scripts, so
+  -- `Valid ∧ Ownership` is satisfiable and `signable` has force.
+  account_supply : ∃ a n s₀ s₁, owns a s₀ ∧ changeAt a n = some s₁ ∧ s₀ ≠ s₁
   -- An honest signer can sign every input of any owned payment that satisfies P1-P3.
-  signable : ∀ i e t r, Valid i e t r →
-    Ownership (owns i.account) (some (changeAt i.account i.changeIndex)) e t →
+  signable : ∀ i e t r, decode t.raw = some t → Valid i e t r →
+    Ownership (owns i.account) (changeAt i.account i.changeIndex) e t →
     ∃ w : List (List Bytes), w.length = t.refs.length ∧
       ∀ j, ∀ pt ∈ t.refs[j]?, ∀ stack ∈ w[j]?, ∃ o, e.coin pt = some o ∧
         checkSig o t.raw j stack
@@ -299,12 +299,23 @@ def AllSignatures (ref : Reference) (e : Evidence) (t : Facts) (s : Bytes) : Pro
     ∀ j, ∀ pt ∈ t.refs[j]?, ∀ stack ∈ w[j]?, ∃ o, e.coin pt = some o ∧
       ref.checkSig o t.raw j stack
 
+-- V5 kernel boundary: raw unsigned transaction bytes + P1-P3 decision (P4 and
+-- P5 excluded). Decoding uses the reference decoder and its laws. The kernel
+-- receives `owned` and `change` as inputs derived by step 2 code, so V5 must
+-- prove this for every `owned` and `change`, never for a chosen instance.
+def KernelContract (ref : Reference)
+    (owned : Bytes → Prop) (change : Option Bytes)
+    (i : Instruction) (e : Evidence) (raw : Bytes) (r : Report) : Prop :=
+  match ref.decode raw with
+  | none => r.status ≠ .matched ∧ r.payment = none ∧ r.change = none ∧
+            r.fee = none ∧ r.debit = none ∧ r.approved = none
+  | some t => t.raw = raw ∧ DecisionContract owned change i e t r
+
 -- A malformed or unsupported input must never reach the signer.
 def PaymentContract (ref : Reference)
     (i : Instruction) (e : Evidence) (raw rendered : Bytes)
     (r : Report) (x : Execution) : Prop :=
-  KernelContract ref.decode (ref.owns i.account)
-    (some (ref.changeAt i.account i.changeIndex)) i e raw r ∧
+  KernelContract ref (ref.owns i.account) (ref.changeAt i.account i.changeIndex) i e raw r ∧
   match ref.decode raw with
   | none => Presentation e.network [] [] r rendered ref.readView ∧
             x.requested = none ∧ x.returned = none ∧ x.submitted = none

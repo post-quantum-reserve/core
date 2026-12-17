@@ -59,7 +59,28 @@ HARNESS = HERE.relative_to(ROOT)
 PRUNE = {'.git','.venv','venv','target','.lake','node_modules','__pycache__'}
 # The only files outside the harness allowed to load it: its own tests.
 EXEMPT = {Path('scripts/test_aegis_dependencies.py'), Path('scripts/test_aegis_regtest.py')}
-DYNAMIC = ('importlib', '__import__', 'runpy', 'spec_from_file_location', 'sys.path')
+# Dynamic code loading, checked by AST in every file outside the harness.
+LOADER_MODULES = {'importlib', 'runpy', 'imp', 'zipimport'}
+LOADER_CALLS = {'exec', 'eval', 'compile', '__import__'}
+# repo_lint.py loads the trusted leaderboard generator by a fixed path.
+LOADER_EXEMPT = {Path('scripts/repo_lint.py')}
+
+
+def loads_code(tree):
+    """True when a module imports a loader module or calls a code-executing builtin."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import) and \
+                any(a.name.split('.')[0] in LOADER_MODULES for a in node.names):
+            return True
+        if isinstance(node, ast.ImportFrom) and not node.level and \
+                (node.module or '').split('.')[0] in LOADER_MODULES:
+            return True
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and \
+                node.func.id in LOADER_CALLS:
+            return True
+        if isinstance(node, ast.Name) and node.id in LOADER_CALLS - {'compile'}:
+            return True
+    return False
 
 
 def import_targets(src, package):
@@ -80,8 +101,9 @@ def import_targets(src, package):
 def outside_uses(root):
     """Python files outside the harness that import or name its Trezor wire code.
 
-    Fails closed: an unparseable file, or Aegis code outside the harness that loads
-    modules dynamically, is reported. Copied code is out of scope for this check."""
+    Fails closed: an unparseable file, or any file outside the harness that imports
+    a module loader or calls exec/eval/compile/__import__, is reported. Copied code
+    and deliberate obfuscation are out of scope for this check."""
     found = []
     harness = root/HARNESS
     for file in root.rglob('*.py'):
@@ -94,7 +116,7 @@ def outside_uses(root):
         except SyntaxError:
             found.append(str(rel))
             continue
-        if rel.parts[0] == 'aegis' and any(k in src for k in DYNAMIC):
+        if rel not in LOADER_EXEMPT and loads_code(ast.parse(src)):
             found.append(str(rel))
             continue
         parts = {p for t in targets for p in t.split('.')}
@@ -136,6 +158,10 @@ class TrezorWireProvenance(unittest.TestCase):
             'aegis/product/i.py': "import importlib\nimportlib.import_module('wire')\n",
             'aegis/product/j.py': "__import__('wire')\n",
             'k.py': 'def broken(:\n',
+            'aegis/product/l.py': "exec(open('exper'+'iments/reg'+'test/wire.py').read())\n",
+            'scripts/m.py': "import importlib\nimportlib.import_module('wire')\n",
+            'n.py': "from runpy import run_path\n",
+            'o.py': "f = eval\n",
         }
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
