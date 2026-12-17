@@ -265,7 +265,7 @@ impl BitWriter {
 fn ur_psbt_round_trip_with_losses() {
     let psbt = psbt_bytes();
     for max in [60, 200, 2000] {
-        let mut e = UrEncoder::psbt(&psbt, max);
+        let mut e = UrEncoder::psbt(&psbt, max).unwrap();
         let mut s = Scanner::new();
         let mut rng = Xoshiro256::from_seed(&[max as u8]);
         let mut sent = 0;
@@ -344,7 +344,7 @@ fn ur_refusals() {
 #[test]
 fn ur_multipart_refusals() {
     let psbt = psbt_bytes();
-    let mut e = UrEncoder::psbt(&psbt, 100);
+    let mut e = UrEncoder::psbt(&psbt, 100).unwrap();
     let p1 = e.next_part();
     let p2 = e.next_part();
     // Sequence in the path disagrees with the part inside.
@@ -359,7 +359,7 @@ fn ur_multipart_refusals() {
         Err(UrError::Mismatch)
     );
     // A part from another message.
-    let mut other = UrEncoder::psbt(&psbt[..psbt.len() - 1], 100);
+    let mut other = UrEncoder::psbt(&psbt[..psbt.len() - 1], 100).unwrap();
     other.next_part();
     assert_eq!(
         d.receive(&other.next_part()),
@@ -448,7 +448,7 @@ fn scanner_bare_text_and_format_switches() {
     assert_eq!(Scanner::new().receive("  "), Err(ScanError::Size));
     // A BBQr frame in the middle of a UR scan, and the reverse.
     let (_, series) = bbqr_series();
-    let mut e = UrEncoder::psbt(&psbt, 100);
+    let mut e = UrEncoder::psbt(&psbt, 100).unwrap();
     let mut s = Scanner::new();
     s.receive(&e.next_part()).unwrap();
     assert_eq!(s.receive(&series[0][0]), Err(ScanError::FormatChanged));
@@ -491,12 +491,13 @@ fn random_round_trips() {
     // Many sizes, both formats, frames shuffled.
     let mut rng = Xoshiro256::from_seed(b"aegis-qr round trips");
     for _ in 0..200 {
-        let len = 1 + rng.next_int(0, 3000) as usize;
+        // At least the 5-byte magic, so the payload really is a PSBT.
+        let len = 5 + rng.next_int(0, 3000) as usize;
         let mut data = rng.next_data(len);
-        data[..5.min(len)].copy_from_slice(&b"psbt\xff"[..5.min(len)]);
+        data[..5].copy_from_slice(b"psbt\xff");
         let max = 10 + rng.next_int(0, 400) as usize;
         // UR: feed seq_len * 3 parts in shuffled order.
-        let mut e = UrEncoder::psbt(&data, max);
+        let mut e = UrEncoder::psbt(&data, max).unwrap();
         let mut frames: Vec<String> = (0..e.seq_len() * 3).map(|_| e.next_part()).collect();
         for i in (1..frames.len()).rev() {
             frames.swap(i, rng.next_int(0, i as u64 + 1) as usize);
@@ -529,7 +530,7 @@ fn hostile_frames_never_panic() {
     // Random frames with each format's prefix, and mutated valid frames: the
     // scanner may refuse them but must not panic or hang.
     let psbt = psbt_bytes();
-    let mut e = UrEncoder::psbt(&psbt, 80);
+    let mut e = UrEncoder::psbt(&psbt, 80).unwrap();
     let good: Vec<String> = (0..40).map(|_| e.next_part()).collect();
     let (_, series) = bbqr_series();
     let mut rng = Xoshiro256::from_seed(b"hostile");
@@ -856,7 +857,7 @@ fn sequence_number_wrap_never_emits_part_zero() {
     // part still decodes.
     let msg = b"psbt\xff wrapping sequence numbers".repeat(4);
     let cbor = cbor::encode_bytes(&msg);
-    let mut e = UrEncoder::with_first_seq_num("crypto-psbt", &cbor, 20, u32::MAX - 1);
+    let mut e = UrEncoder::with_first_seq_num("crypto-psbt", &cbor, 20, u32::MAX - 1).unwrap();
     assert!(!e.is_single_part());
     let mut d = UrDecoder::new();
     let mut seen = Vec::new();
@@ -878,4 +879,52 @@ fn sequence_number_wrap_never_emits_part_zero() {
         aegis_qr::fountain::shuffled(&[1, 2, 3], &mut rng, 9).len(),
         3
     );
+}
+
+#[test]
+fn encoder_only_emits_series_the_decoder_accepts() {
+    // DeepSeek review of 67be8f9: a 410,000-byte PSBT at 200-byte fragments
+    // needed 2,051 fragments, past MAX_SEQ_LEN; and a PSBT of exactly
+    // MAX_MESSAGE_LEN is 5 bytes too long once wrapped in CBOR.
+    let max = aegis_qr::MAX_MESSAGE_LEN;
+    let mut psbt = vec![0u8; 410_000];
+    psbt[..5].copy_from_slice(b"psbt\xff");
+    let e = UrEncoder::psbt(&psbt, 200).unwrap();
+    assert!(e.seq_len() <= MAX_SEQ_LEN, "{}", e.seq_len());
+
+    for (len, ok) in [
+        (max - 6, true),
+        (max - 5, true),
+        (max - 4, false),
+        (max, false),
+    ] {
+        let mut psbt = vec![0u8; len];
+        psbt[..5].copy_from_slice(b"psbt\xff");
+        match UrEncoder::psbt(&psbt, 200) {
+            Ok(mut e) => {
+                assert!(ok, "len {len} should be refused");
+                assert_eq!(e.seq_len(), MAX_SEQ_LEN);
+                let mut s = Scanner::new();
+                let mut done = None;
+                for _ in 0..e.seq_len() {
+                    if let Progress::Complete(p) = s.receive(&e.next_part()).unwrap() {
+                        done = Some(p);
+                    }
+                }
+                assert_eq!(done.expect("completes").bytes().len(), len);
+            }
+            Err(err) => {
+                assert!(!ok, "len {len} should be accepted");
+                assert_eq!(err, UrError::TooLarge);
+            }
+        }
+    }
+}
+
+#[test]
+fn ur_frame_with_many_slashes_is_refused() {
+    let frame = format!("ur:{}", "/".repeat(100_000));
+    assert_eq!(UrDecoder::new().receive(&frame), Err(UrError::Syntax));
+    let mut s = Scanner::new();
+    assert_eq!(s.receive(&frame), Err(ScanError::Ur(UrError::Syntax)));
 }
