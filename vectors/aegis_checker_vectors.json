@@ -225,6 +225,10 @@
    "decision": "REJECT",
    "because":
    ["Aegis.Checker.Finding.relativeTimelock { txid := [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], vout := 0 }"]},
+  {"name": "r_relative_lock_stale_tip",
+   "decision": "HOLD",
+   "because": ["Aegis.Checker.Finding.staleTip"]},
+  {"name": "r_no_lock_stale_tip", "decision": "MATCH", "because": []},
   {"name": "r_relative_lock_unknown_age",
    "decision": "HOLD",
    "because":
@@ -272,6 +276,9 @@
   {"name": "r_hold_new_cap",
    "decision": "WAIT",
    "because": ["Aegis.Checker.Finding.payeeCapExceeded \"payee\""]},
+  {"name": "r_hold_duplicate_payee_loose_first",
+   "decision": "WAIT",
+   "because": ["Aegis.Checker.Finding.payeeCapExceeded \"payee\""]},
   {"name": "r_hold_duplicate_payee_name",
    "decision": "WAIT",
    "because": ["Aegis.Checker.Finding.payeeCapExceeded \"payee\""]},
@@ -298,6 +305,12 @@
    "decision": "REJECT",
    "because":
    ["Aegis.Checker.Finding.unintendedPayee [0, 20, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68, 68]"]},
+  {"name": "r_dup_name_split_cap",
+   "decision": "WAIT",
+   "because": ["Aegis.Checker.Finding.payeeCapExceeded \"payee\""]},
+  {"name": "r_dup_name_intended",
+   "decision": "REJECT",
+   "because": ["Aegis.Checker.Finding.intendedAmountMismatch \"payee\""]},
   {"name": "r_two_payees_no_intent", "decision": "MATCH", "because": []}],
  "p01_vectors":
  [{"name": "p01_00", "decision": "MATCH", "because": []},
