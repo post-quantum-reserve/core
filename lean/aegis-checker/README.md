@@ -14,7 +14,7 @@ lake exe export-vectors   # prints vectors/aegis_checker_vectors.json
 | --- | --- |
 | [RulesSpec.lean](AegisChecker/RulesSpec.lean) | Decoded PSBT, owner context, findings, `check`, and the statements below |
 | [RulesProofs.lean](AegisChecker/RulesProofs.lean) | Proofs of those statements |
-| [Vectors.lean](AegisChecker/Vectors.lean) | 32 P01 vectors (baseline plus 31 cases), 103 one-rule vectors and two nominal-size checks |
+| [Vectors.lean](AegisChecker/Vectors.lean) | 32 P01 vectors (baseline plus 31 cases), 105 one-rule vectors and two nominal-size checks |
 | [ExportVectors.lean](ExportVectors.lean) | Writes each vector's name, expected decision and expected reasons as JSON |
 
 ## What `check` covers
@@ -37,7 +37,7 @@ lake exe export-vectors   # prints vectors/aegis_checker_vectors.json
 | §5.2 OP_RETURN and non-standard outputs | `scriptKind` | REJECT |
 | §5.3 windows | `bound`, `fresh` (a reservation by the same unsigned txid still counts as unused) | (as outputs and inputs) |
 | §5.6 timed hold | `holdFor` takes the hold record only for this exact unsigned txid. `waived` treats a cap as met when the record covers it (lists it with a limit no higher than now, `covers`), 24 h have passed since Confirm on the phone clock and on the tip's median time past, and the tip was synced within the hour. `clock` is the earlier of the two clocks when a record exists | (as caps and cooling-off) |
-| §5.5 chain age | 24 h for everything, 1 h for a non-zero locktime | HOLD |
+| §5.5 chain age | 24 h for everything, 1 h for a non-zero locktime or a BIP 68 relative lock | HOLD |
 | §5.6 decision | `verdict`: any REJECT finding wins, then any HOLD, then any WAIT, else MATCH. Range checks on outputs and established inputs (`rangeFindings`) and per-payee caps (`payeeCapFindings`) run even when some funding is missing, and `partialAmountFindings` checks MAX_MONEY, fee (against `feeCap`) and spending caps on the established inputs as a lower bound, so missing evidence never hides a definite violation | |
 
 Proved in `RulesProofs.lean`, under the standard axioms only:

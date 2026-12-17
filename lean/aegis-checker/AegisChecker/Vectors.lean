@@ -578,6 +578,13 @@ confirmations is allowed; 11 is unmatured; unknown confirmations HOLD. -/
 def r_relative_lock_matured : Vector := ⟨ctx, psbt [in0 10] [pay 50000, change0], .matched, []⟩
 def r_relative_lock_unmatured : Vector := ⟨ctx, psbt [in0 11] [pay 50000, change0], .reject,
   [.relativeTimelock ⟨txid 1, 0⟩]⟩
+/-- §5.5: a relative lock is checked against a tip synced within the hour. With
+chain data two hours old the matured lock is HOLD; the same transaction with no
+lock passes on the same data (24-hour rule). -/
+def ctxSynced2h : Context := { ctx with chain := { chainState with syncedAt := now - 7200 } }
+def r_relative_lock_stale_tip : Vector := ⟨ctxSynced2h, psbt [in0 10] [pay 50000, change0], .hold,
+  [.staleTip]⟩
+def r_no_lock_stale_tip : Vector := ⟨ctxSynced2h, baseline, .matched, []⟩
 def r_relative_lock_unknown_age : Vector :=
   ⟨{ ctx with chain := { chainState with confirmations := [] } }, psbt [in0 10] [pay 50000, change0],
    .hold, [.relativeLockAge ⟨txid 1, 0⟩]⟩
@@ -793,6 +800,8 @@ theorem r_change_reserved_elsewhere_ok : r_change_reserved_elsewhere.passes = tr
 theorem r_change_reserved_same_tx_ok : r_change_reserved_same_tx.passes = true := by decide +kernel
 theorem r_relative_lock_matured_ok : r_relative_lock_matured.passes = true := by decide +kernel
 theorem r_relative_lock_unmatured_ok : r_relative_lock_unmatured.passes = true := by decide +kernel
+theorem r_relative_lock_stale_tip_ok : r_relative_lock_stale_tip.passes = true := by decide +kernel
+theorem r_no_lock_stale_tip_ok : r_no_lock_stale_tip.passes = true := by decide +kernel
 theorem r_relative_lock_unknown_age_ok : r_relative_lock_unknown_age.passes = true := by decide +kernel
 theorem r_missing_funding_over_max_money_ok : r_missing_funding_over_max_money.passes = true := by decide +kernel
 theorem r_partial_funding_fee_and_debit_ok : r_partial_funding_fee_and_debit.passes = true := by decide +kernel
@@ -937,6 +946,8 @@ def ruleVectors : List (String × Vector) := [
   ("r_change_reserved_same_tx", r_change_reserved_same_tx),
   ("r_relative_lock_matured", r_relative_lock_matured),
   ("r_relative_lock_unmatured", r_relative_lock_unmatured),
+  ("r_relative_lock_stale_tip", r_relative_lock_stale_tip),
+  ("r_no_lock_stale_tip", r_no_lock_stale_tip),
   ("r_relative_lock_unknown_age", r_relative_lock_unknown_age),
   ("r_missing_funding_over_max_money", r_missing_funding_over_max_money),
   ("r_partial_funding_fee_and_debit", r_partial_funding_fee_and_debit),

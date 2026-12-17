@@ -225,6 +225,10 @@
    "decision": "REJECT",
    "because":
    ["Aegis.Checker.Finding.relativeTimelock { txid := [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], vout := 0 }"]},
+  {"name": "r_relative_lock_stale_tip",
+   "decision": "HOLD",
+   "because": ["Aegis.Checker.Finding.staleTip"]},
+  {"name": "r_no_lock_stale_tip", "decision": "MATCH", "because": []},
   {"name": "r_relative_lock_unknown_age",
    "decision": "HOLD",
    "because":

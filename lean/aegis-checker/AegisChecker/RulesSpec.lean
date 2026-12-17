@@ -745,7 +745,9 @@ def txFindings (ctx : Context) (p : Psbt) : List Finding :=
   need (p.psbtVersion == 0 || p.psbtVersion == 2) .unsupportedPsbtVersion ++
   need (decide (a.window .external ≤ 1000) && decide (a.window .internal ≤ 1000)) .windowTooLarge ++
   need (decide (ctx.now ≤ ctx.chain.syncedAt + day)) .staleChainData ++
-  need (p.locktime == 0 || decide (ctx.now ≤ ctx.chain.syncedAt + 3600)) .staleTip ++
+  -- §5.5: a nonzero locktime or a BIP 68 relative lock needs a tip synced within the hour.
+  need ((p.locktime == 0 && !p.inputs.any (fun i => relativeLock i.sequence)) ||
+        decide (ctx.now ≤ ctx.chain.syncedAt + 3600)) .staleTip ++
   need (!p.inputs.isEmpty) .noInputs ++
   need (!p.outputs.isEmpty) .noOutputs ++
   (p.globalKeys.filter (fun k => !globalKeyAllowed p.psbtVersion k)).map .globalKeyNotAllowed ++
