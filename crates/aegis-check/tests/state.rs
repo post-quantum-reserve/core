@@ -716,3 +716,15 @@ fn a_forgotten_spent_txid_is_still_refused() {
         Err(Error::Spent)
     );
 }
+
+#[test]
+fn a_voided_approval_gives_no_hold_evidence() {
+    let (mut b, mut store, q) = held_on_month_cap();
+    let release = NOW + 600 + 86_400;
+    b.state.release(&mut store, b.ext(release), &q).unwrap();
+    assert!(b.state.context(b.ext(release), &q).hold.is_some());
+    b.state
+        .observe_spends(&mut store, &[(q.inputs[0].prevout, [0xee; 32], 6)], release)
+        .unwrap();
+    assert_eq!(b.state.context(b.ext(release), &q).hold, None);
+}

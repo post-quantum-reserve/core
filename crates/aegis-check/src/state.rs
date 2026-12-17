@@ -14,7 +14,8 @@
 //! (§5.2). The module does no I/O: encryption and the device-unlock check are
 //! the app's job (§4.2).
 //!
-//! Nothing here decides a payment. Each transition re-runs [`rules::findings`]
+//! Nothing here decides a payment. Every path that records an approval or
+//! returns a [`ShowQr`] re-runs [`rules::findings`]
 //! on the exact PSBT and acts only on its decision.
 //!
 //! [`rules::findings`]: crate::rules::findings
@@ -516,7 +517,10 @@ impl State {
                 .collect(),
             chain,
             intended: ext.intended,
-            hold: st.approval(&p.txid).and_then(|a| a.hold.clone()),
+            hold: st
+                .approval(&p.txid)
+                .filter(|a| !a.voided && !a.mined)
+                .and_then(|a| a.hold.clone()),
         }
     }
 
