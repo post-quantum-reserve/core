@@ -1,0 +1,380 @@
+//! The phone's header chain: anchored at a pinned checkpoint, extended only by
+//! headers that pass every header rule, and replaced on a reorg only by a
+//! chain with more work.
+
+use alloc::string::ToString;
+use alloc::vec::Vec;
+
+use crate::header::{
+    check_header, header_work, median_time_past, Ancestors, Header, Network, HEADER_LEN, MTP_SPAN,
+};
+use crate::source::{Error, Invalid, Source};
+use crate::u256::U256;
+use crate::{hash_from_display_hex, Hash};
+
+/// Headers asked for in one request: one retarget period, the minimum
+/// Electrum servers are recommended to serve.
+pub const CHUNK: u32 = 2016;
+
+/// A block the owner trusts: its height and hash. Headers below it are
+/// accepted by hash link alone; headers above it must pass every rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Checkpoint {
+    pub height: u64,
+    pub hash: Hash,
+}
+
+impl Checkpoint {
+    /// From a hash in the usual display (reversed) hex.
+    pub fn new(height: u64, display_hex: &str) -> Option<Checkpoint> {
+        Some(Checkpoint {
+            height,
+            hash: hash_from_display_hex(display_hex)?,
+        })
+    }
+
+    /// The newest assumeutxo block in Bitcoin Core's `kernel/chainparams.cpp`
+    /// (master, December 2026) for each public network, and the regtest
+    /// genesis block. An app may pin a newer block the owner checked.
+    pub fn default_for(n: Network) -> Checkpoint {
+        let (h, s) = match n {
+            Network::Mainnet => (
+                965_000,
+                "00000000000000000001595977e6000ce56129f5c9b4073e31ccc30b90b97da9",
+            ),
+            Network::Testnet4 => (
+                150_000,
+                "0000000000d9877342754dea8ec1eb24631517d38e3443c370465ee53a8b7434",
+            ),
+            Network::Signet => (
+                320_000,
+                "0000000740ae66b284da84387dcfa14d7b1385b0bad482005ba4e770ea6c4b95",
+            ),
+            Network::Regtest => (
+                0,
+                "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206",
+            ),
+        };
+        Checkpoint::new(h, s).unwrap()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeaderChain {
+    network: Network,
+    checkpoint: Checkpoint,
+    /// Height of `headers[0]`.
+    base: u64,
+    headers: Vec<Header>,
+    hashes: Vec<Hash>,
+}
+
+impl Ancestors for HeaderChain {
+    fn get(&self, height: u64) -> Option<&Header> {
+        self.header_at(height)
+    }
+}
+
+/// The held chain up to `fork`, then candidate headers.
+struct Candidate<'a> {
+    chain: &'a HeaderChain,
+    fork: u64,
+    new: &'a [Header],
+}
+
+impl Ancestors for Candidate<'_> {
+    fn get(&self, h: u64) -> Option<&Header> {
+        if h <= self.fork {
+            self.chain.header_at(h)
+        } else {
+            self.new.get((h - self.fork - 1) as usize)
+        }
+    }
+}
+
+/// Headers `start .. end` (end exclusive), in requests of at most `CHUNK`.
+fn fetch_range<S: Source>(src: &mut S, start: u64, end: u64) -> Result<Vec<Header>, Error> {
+    let mut out = Vec::new();
+    let mut h = start;
+    while h < end {
+        let want = core::cmp::min(CHUNK as u64, end - h) as u32;
+        let got = src.headers(h, want)?;
+        if got.is_empty() || got.len() > want as usize {
+            return Err(Error::Protocol("header count".to_string()));
+        }
+        h += got.len() as u64;
+        out.extend(got);
+    }
+    Ok(out)
+}
+
+fn sum_work<'a>(hs: impl Iterator<Item = &'a Header>) -> U256 {
+    hs.fold(U256::ZERO, |acc, h| {
+        acc.checked_add(&header_work(h)).unwrap_or(U256::MAX)
+    })
+}
+
+impl HeaderChain {
+    /// Fetch the checkpoint header and enough headers below it for the median
+    /// time past and the first retarget, and check that they hash to the pin.
+    pub fn init<S: Source>(src: &mut S, network: Network, cp: Checkpoint) -> Result<Self, Error> {
+        let interval = network.params().interval();
+        let base = core::cmp::min(
+            cp.height - cp.height % interval,
+            cp.height.saturating_sub(MTP_SPAN - 1),
+        );
+        let headers = fetch_range(src, base, cp.height + 1)?;
+        if headers.len() as u64 != cp.height + 1 - base {
+            return Err(Error::Protocol("header count".to_string()));
+        }
+        let hashes: Vec<Hash> = headers.iter().map(Header::hash).collect();
+        if *hashes.last().unwrap() != cp.hash
+            || headers
+                .iter()
+                .skip(1)
+                .zip(hashes.iter())
+                .any(|(h, prev)| h.prev != *prev)
+        {
+            return Err(Invalid::CheckpointMismatch.into());
+        }
+        Ok(HeaderChain {
+            network,
+            checkpoint: cp,
+            base,
+            headers,
+            hashes,
+        })
+    }
+
+    pub fn network(&self) -> Network {
+        self.network
+    }
+
+    pub fn checkpoint(&self) -> Checkpoint {
+        self.checkpoint
+    }
+
+    /// Lowest height held.
+    pub fn base(&self) -> u64 {
+        self.base
+    }
+
+    pub fn tip_height(&self) -> u64 {
+        self.base + self.headers.len() as u64 - 1
+    }
+
+    pub fn tip(&self) -> &Header {
+        self.headers.last().unwrap()
+    }
+
+    pub fn tip_hash(&self) -> Hash {
+        *self.hashes.last().unwrap()
+    }
+
+    pub fn header_at(&self, h: u64) -> Option<&Header> {
+        h.checked_sub(self.base)
+            .and_then(|i| self.headers.get(i as usize))
+    }
+
+    pub fn hash_at(&self, h: u64) -> Option<Hash> {
+        h.checked_sub(self.base)
+            .and_then(|i| self.hashes.get(i as usize))
+            .copied()
+    }
+
+    /// Median time past of the tip.
+    pub fn tip_mtp(&self) -> u32 {
+        // The store always holds MTP_SPAN headers ending at the checkpoint or above.
+        median_time_past(self, self.tip_height()).expect("ancestors held")
+    }
+
+    /// Extend the store down to `height`, accepting headers by hash link to
+    /// the lowest one held (needed for proofs of transactions older than the store).
+    pub fn backfill<S: Source>(&mut self, src: &mut S, height: u64) -> Result<(), Error> {
+        if height >= self.base {
+            return Ok(());
+        }
+        let below = fetch_range(src, height, self.base)?;
+        if below.len() as u64 != self.base - height {
+            return Err(Error::Protocol("header count".to_string()));
+        }
+        let hashes: Vec<Hash> = below.iter().map(Header::hash).collect();
+        let linked = below
+            .iter()
+            .skip(1)
+            .zip(hashes.iter())
+            .all(|(h, prev)| h.prev == *prev)
+            && self.headers[0].prev == *hashes.last().unwrap();
+        if !linked {
+            return Err(Invalid::CheckpointMismatch.into());
+        }
+        let mut headers = below;
+        headers.extend_from_slice(&self.headers);
+        let mut hs = hashes;
+        hs.extend_from_slice(&self.hashes);
+        self.headers = headers;
+        self.hashes = hs;
+        self.base = height;
+        Ok(())
+    }
+
+    /// Bring the store to the server's tip. Finds the last header the server
+    /// agrees with (never below the checkpoint), checks every new header
+    /// against the rules, and adopts the server's branch only if it is a pure
+    /// extension or has more work than the headers it replaces.
+    pub fn sync<S: Source>(&mut self, src: &mut S, now: u64) -> Result<(), Error> {
+        let (srv_height, srv_tip) = src.tip()?;
+        let cp = self.checkpoint.height;
+        if srv_height < cp {
+            return Err(Invalid::NotMoreWork.into());
+        }
+        // Last height where the server's header equals ours.
+        let mut probe = core::cmp::min(self.tip_height(), srv_height);
+        let mut step = 1u64;
+        let fork = loop {
+            if probe <= cp {
+                break cp;
+            }
+            let got = src.headers(probe, 1)?;
+            if got.len() != 1 {
+                return Err(Error::Protocol("header count".to_string()));
+            }
+            if Some(got[0].hash()) == self.hash_at(probe) {
+                break probe;
+            }
+            probe = probe.saturating_sub(step).max(cp);
+            step = step.saturating_mul(2);
+        };
+        let new = fetch_range(src, fork + 1, srv_height + 1)?;
+        if new.len() as u64 != srv_height - fork {
+            return Err(Error::Protocol("header count".to_string()));
+        }
+        let p = self.network.params();
+        {
+            let cand = Candidate {
+                chain: self,
+                fork,
+                new: &new,
+            };
+            for (i, h) in new.iter().enumerate() {
+                let height = fork + 1 + i as u64;
+                match check_header(&cand, height, h, now, &p) {
+                    Ok(()) => {}
+                    Err(crate::header::HeaderError::BadLink) if height == cp + 1 => {
+                        return Err(Invalid::ReorgBelowCheckpoint.into())
+                    }
+                    Err(e) => return Err(Invalid::Header(height, e).into()),
+                }
+            }
+        }
+        let announced = srv_tip.hash();
+        match new.last() {
+            Some(last) if last.hash() != announced => return Err(Invalid::TipMismatch.into()),
+            None if self.hash_at(srv_height) != Some(announced) => {
+                return Err(Invalid::TipMismatch.into())
+            }
+            _ => {}
+        }
+        if fork < self.tip_height() {
+            let old = &self.headers[(fork + 1 - self.base) as usize..];
+            if sum_work(new.iter()) <= sum_work(old.iter()) {
+                return Err(Invalid::NotMoreWork.into());
+            }
+        }
+        let keep = (fork + 1 - self.base) as usize;
+        self.headers.truncate(keep);
+        self.hashes.truncate(keep);
+        for h in new {
+            self.hashes.push(h.hash());
+            self.headers.push(h);
+        }
+        Ok(())
+    }
+
+    /// Serialize for the phone's storage.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut b = Vec::with_capacity(64 + self.headers.len() * HEADER_LEN);
+        b.extend_from_slice(b"AEGISHC1");
+        b.push(network_byte(self.network));
+        b.extend_from_slice(&self.checkpoint.height.to_le_bytes());
+        b.extend_from_slice(&self.checkpoint.hash);
+        b.extend_from_slice(&self.base.to_le_bytes());
+        b.extend_from_slice(&(self.headers.len() as u64).to_le_bytes());
+        for h in &self.headers {
+            b.extend_from_slice(&h.serialize());
+        }
+        b
+    }
+
+    /// Read stored headers back and re-check them as if newly synced: links
+    /// and the pin below the checkpoint, every header rule above it.
+    pub fn decode(b: &[u8]) -> Result<HeaderChain, Error> {
+        let bad = |m: &str| Error::Store(m.to_string());
+        if b.len() < 65 || &b[..8] != b"AEGISHC1" {
+            return Err(bad("header"));
+        }
+        let network = byte_network(b[8]).ok_or_else(|| bad("network"))?;
+        let u = |i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+        let cp = Checkpoint {
+            height: u(9),
+            hash: b[17..49].try_into().unwrap(),
+        };
+        let base = u(49);
+        let n = u(57);
+        let body = &b[65..];
+        if n == 0 || body.len() as u64 != n.saturating_mul(HEADER_LEN as u64) {
+            return Err(bad("length"));
+        }
+        let headers: Vec<Header> = body
+            .chunks(HEADER_LEN)
+            .map(|c| Header::parse(c).unwrap())
+            .collect();
+        let hashes: Vec<Hash> = headers.iter().map(Header::hash).collect();
+        let chain = HeaderChain {
+            network,
+            checkpoint: cp,
+            base,
+            headers,
+            hashes,
+        };
+        let tip = chain.tip_height();
+        let interval = network.params().interval();
+        let need = core::cmp::min(
+            cp.height - cp.height % interval,
+            cp.height.saturating_sub(MTP_SPAN - 1),
+        );
+        if base > need || cp.height > tip || chain.hash_at(cp.height) != Some(cp.hash) {
+            return Err(bad("checkpoint"));
+        }
+        for h in base + 1..=cp.height {
+            if chain.header_at(h).unwrap().prev != chain.hash_at(h - 1).unwrap() {
+                return Err(bad("link"));
+            }
+        }
+        let p = network.params();
+        for h in cp.height + 1..=tip {
+            check_header(&chain, h, chain.header_at(h).unwrap(), u64::MAX, &p)
+                .map_err(|_| bad("header rule"))?;
+        }
+        Ok(chain)
+    }
+}
+
+fn network_byte(n: Network) -> u8 {
+    match n {
+        Network::Mainnet => 0,
+        Network::Testnet4 => 1,
+        Network::Signet => 2,
+        Network::Regtest => 3,
+    }
+}
+
+fn byte_network(b: u8) -> Option<Network> {
+    Some(match b {
+        0 => Network::Mainnet,
+        1 => Network::Testnet4,
+        2 => Network::Signet,
+        3 => Network::Regtest,
+        _ => return None,
+    })
+}
