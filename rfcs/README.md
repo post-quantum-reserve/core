@@ -8,7 +8,7 @@ See [`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`rfcs/specs/wave2-tier1-consens
 
 ---
 
-Research and design discussions remain open. New external implementation work is [closed until launch](../INCENTIVES.md#no-new-external-implementation-work-before-launch), even when an RFC lists a reward tier.
+Research and design discussions remain open, but the reward tiers listed below are historical and no longer active offers (except `T4` security breaks on `main`, see [SECURITY.md](../SECURITY.md)). New external implementation work is [closed until launch](../INCENTIVES.md#no-new-external-implementation-work-before-launch).
 
 ## Active Open RFCs
 
