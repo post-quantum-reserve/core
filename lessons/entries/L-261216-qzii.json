@@ -1,0 +1,12 @@
+{
+  "id": "L-261216-qzii",
+  "date": "2026-12-16",
+  "origin": "Review findings on #91 (CollisionWitness statement vacuous by pigeonhole), #233 (ExecutionIntegrity satisfied by <none, none>; RefusalFieldsValid needs only an existential output), #241 (MatchAmountsStmt omits three caps)",
+  "mistake": "Locked Lean statements were true for trivial or unintended reasons (vacuous witnesses, unconstrained existentials, omitted conditions), so a proof passed G2 without constraining the behaviour the spec was meant to pin down.",
+  "rule": "Every new locked *Spec.lean statement ships, in its *Proofs.lean, with a witness that its hypotheses and non-trivial branch are satisfiable and a refutation that fits its shape: ¬ BrokenStmt for a deliberately false candidate proposition, or, for a statement parameterised by a checker, a proof that a permissive candidate (such as accept-all) fails it; accept and reject examples of the executable checker alone do not count.",
+  "checks": [
+    "REVIEW.md",
+    ".agents/skills/lean-rust-formal-parity/SKILL.md"
+  ],
+  "coverage": "judgment"
+}

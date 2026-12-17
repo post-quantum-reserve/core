@@ -67,13 +67,19 @@ theorem amounts (prog : CpuProgram) (s : CpuState)
 -- The replay script compares this image directly to the Rust symbol.
 def image : List (BitVec 8) := [0, 0, 2, 203, 1, 0, 1, 203, 192, 3, 95, 214]
 
+-- Load any byte image at 4096 as read-execute memory. The lower-bound check must
+-- precede natural subtraction, which truncates and would otherwise alias every
+-- address below 4096 onto the first image byte.
+def load (img : List (BitVec 8)) : Mem :=
+  Mem.ofFn (fun a => if 4096 ≤ a.toNat then img[a.toNat - 4096]?.getD 0 else 0)
+    (fun a => if 4096 ≤ a.toNat ∧ a.toNat < 4096 + img.length then some Perm.rx else none)
+
 def entry (i p c : BitVec 64) : CpuState :=
   { os := ()
     pc := 4096
     regs := ⟨fun n => if n = 0 then i else if n = 1 then p else if n = 2 then c
                       else if n = 30 then 8192 else 0⟩
-    mem := Mem.ofFn (fun a => image[a.toNat - 4096]?.getD 0)
-      (fun a => if 4096 ≤ a.toNat ∧ a.toNat < 4108 then some Perm.rx else none) }
+    mem := load image }
 
 -- Exhibit an actual loaded starting state for every valid triple.
 set_option maxRecDepth 4096 in
@@ -88,4 +94,13 @@ theorem runImage (prog : CpuProgram) (i p c : BitVec 64)
 
 #print axioms amounts
 #print axioms runImage
+
+-- Stated for every image, so dropping the lower-bound check falsifies the statement
+-- itself (for example an image starting with byte 8, at address 0), not only the proof.
+-- The pilot image starts with byte 0, so a statement about it alone could not tell.
+theorem belowImage (img : List (BitVec 8)) (a : BitVec 64) (low : a.toNat < 4096) :
+    (load img).read8 a = 0 ∧ (load img).perm a = none := by
+  simp [load, Mem.read8, Mem.perm, Mem.ofFn, Nat.not_le.mpr low]
+
+#print axioms belowImage
 end Aegis

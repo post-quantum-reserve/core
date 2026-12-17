@@ -21,7 +21,8 @@ class PackageTests(unittest.TestCase):
         rp.git("config", "user.email", "test@example.org")
         rp.git("config", "user.name", "Fixture")
         for path in (*rp.RULES, "rfcs/specs/wave2-tier1-consensus.md", "Cargo.toml",
-                     "deny.toml", "old.txt", "lean/A/AExampleSpec.lean"):
+                     "deny.toml", "old.txt", "lean/A/AExampleSpec.lean",
+                     "lessons/entries/L001.json"):
             Path(path).parent.mkdir(parents=True, exist_ok=True)
             Path(path).write_text("Trusted " + path + "\n")
         self.base = self.commit()
@@ -40,6 +41,8 @@ class PackageTests(unittest.TestCase):
         self.assertEqual(data, rp.build("88", self.base, head))
         self.assertLess(data.index(b"Trusted AGENTS.md"), data.index(b"Proposed rule"))
         self.assertIn(b'Trusted lean/A/AExampleSpec.lean', data)
+        self.assertIn(b'Trusted LESSONS.md', data)
+        self.assertIn(b'Base main / lessons/entries/L001.json', data)
         self.assertIn(b'D "old.txt" (removed)', data)
         self.assertIn(b'A "a\\nb" (head)', data)
         self.assertIn(b'End of file\n`````', data)

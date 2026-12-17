@@ -1,0 +1,246 @@
+name: "AI review (OpenRouter)"
+run-name: "${{ (inputs.family || ((github.event_name == 'pull_request' || startsWith(github.event.comment.body, '/muse-review')) && 'meta') || 'deepseek') == 'meta' && 'Muse' || 'DeepSeek' }} review of PR #${{ inputs.pr || github.event.pull_request.number || github.event.issue.number }}"
+
+# One AI pass (AGENTS.md §1.7) from one model family on a PR's current head,
+# posted as a PR review by github-actions[bot]. Families (scripts/openrouter_review.py):
+#   deepseek  DeepSeek, default deepseek/deepseek-v4.1-flash-1214
+#   meta      Meta's Muse, default meta/muse-ember-1.1 (repository variable
+#             MUSE_REVIEW_MODEL overrides it; the :free listing had no endpoints
+#             on Dec 16, 2026)
+# Trigger it:
+#   - automatically (Muse only) when a same-repository PR into main is opened,
+#     reopened or marked ready for review, unless it is a draft. Not on every push:
+#     a pass counts only on the head it reviewed, so re-run once the head settles;
+#   - Actions → "AI review (OpenRouter)" → Run workflow, with the PR number;
+#   - a PR comment starting with /deepseek-review or /muse-review (optionally
+#     followed by an OpenRouter model id of that family) from an owner, org member
+#     or collaborator. Fork PRs get their reviews this way.
+# Reasoning effort defaults to high. Needs the repository secret OPENROUTER_API_KEY.
+#
+# The PR's code is never checked out into the working tree or run: the scripts
+# come from main, and the PR is read as Git objects. The model step gets only the
+# OpenRouter key, never a GitHub token.
+#
+# Workflow source: comment and dispatch runs use this file as it is on main. The
+# automatic pull_request run uses the file as it is on the PR branch, so a PR can
+# change what that run does. It is limited to branches in this repository: anyone
+# who can push one can already add a workflow that reads repository secrets, so
+# this trigger exposes nothing new. Fork PRs never take this path, and GitHub
+# gives fork pull_request runs no secrets.
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: Open PR number targeting main
+        required: true
+        type: string
+      family:
+        description: Model family giving the pass
+        required: false
+        default: deepseek
+        type: choice
+        options: [deepseek, meta]
+      model:
+        description: OpenRouter model id of that family (blank = the family's default, auto = its newest model)
+        required: false
+        default: ""
+        type: string
+      effort:
+        description: Reasoning effort sent to OpenRouter (deepseek also has xhigh and off; meta also has medium and minimal)
+        required: false
+        default: high
+        type: choice
+        options: [high, max, low, medium, minimal, xhigh, "off"]
+      post:
+        description: Post the review on the PR (off = job summary only)
+        required: false
+        default: true
+        type: boolean
+  issue_comment:
+    types: [created]
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, ready_for_review]
+
+permissions: {}
+
+concurrency:
+  group: openrouter-review-${{ inputs.family || ((github.event_name == 'pull_request' || startsWith(github.event.comment.body, '/muse-review')) && 'meta') || 'deepseek' }}-${{ inputs.pr || github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  review:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' && !github.event.pull_request.draft &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.pull_request.user.login != 'dependabot[bot]') ||
+      (github.event.issue.pull_request &&
+       (startsWith(github.event.comment.body, '/deepseek-review') ||
+        startsWith(github.event.comment.body, '/muse-review')) &&
+       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      pull-requests: write
+      actions: write
+    steps:
+      - name: Resolve PR, family and model
+        id: resolve
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_INPUT: ${{ inputs.pr || github.event.pull_request.number || github.event.issue.number }}
+          FAMILY_INPUT: ${{ inputs.family }}
+          MODEL_INPUT: ${{ inputs.model }}
+          EFFORT_INPUT: ${{ inputs.effort }}
+          MUSE_MODEL: ${{ vars.MUSE_REVIEW_MODEL || 'meta/muse-ember-1.1' }}
+          COMMENT: ${{ github.event.comment.body }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$PR_INPUT" =~ ^[1-9][0-9]*$ ]] || { echo "::error::PR must be a number"; exit 1; }
+          family="${FAMILY_INPUT:-deepseek}"
+          model="${MODEL_INPUT:-}"
+          effort="${EFFORT_INPUT:-high}"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            family=meta
+          elif [[ "$GITHUB_EVENT_NAME" == issue_comment ]]; then
+            first=$(head -n1 <<< "$COMMENT" | tr -d '\r')
+            [[ "$first" =~ ^/(deepseek|muse)-review([[:space:]]+([^[:space:]]+))?[[:space:]]*$ ]] ||
+              { echo "::error::Use '/deepseek-review [model]' or '/muse-review [model]'"; exit 1; }
+            family="${BASH_REMATCH[1]/muse/meta}"
+            model="${BASH_REMATCH[3]:-}"
+          fi
+          case "$family" in
+            deepseek) model="${model:-deepseek/deepseek-v4.1-flash-1214}"; efforts='high|max|low|xhigh|off'
+                      id='^deepseek/[a-z0-9][a-z0-9._-]*$' ;;
+            meta)     model="${model:-$MUSE_MODEL}"; efforts='high|max|low|medium|minimal'
+                      id='^meta/muse-[a-z0-9][a-z0-9._-]*(:free)?$' ;;
+            *) echo "::error::Family must be deepseek or meta"; exit 1 ;;
+          esac
+          [[ "$effort" =~ ^($efforts)$ ]] || { echo "::error::Effort for $family must be one of ${efforts//|/, }"; exit 1; }
+          [[ "$model" == auto || "$model" =~ $id ]] ||
+            { echo "::error::Model must be auto or a $family id matching $id"; exit 1; }
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_INPUT")
+          [[ "$(jq -r .state <<< "$pr")" == open ]] ||
+            { echo "::error::PR #$PR_INPUT is not open"; exit 1; }
+          sha=$(jq -r .head.sha <<< "$pr")
+          base_sha=$(jq -r .base.sha <<< "$pr")
+          [[ "$sha" =~ ^[0-9a-f]{40}$ && "$base_sha" =~ ^[0-9a-f]{40}$ ]]
+          # A stacked PR (base is another branch) is diffed against its own base.
+          # It posts a preview without a Reviewer: line, so it never counts.
+          if [[ "$(jq -r .base.ref <<< "$pr")" == main ]]; then base_sha=""; else
+            echo "::notice::PR #$PR_INPUT is stacked on $(jq -r .base.ref <<< "$pr"); this posts a preview that does not count toward AGENTS 1.7."
+          fi
+          jq -r '.body // ""' <<< "$pr" > "$RUNNER_TEMP/pr-body.txt"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_INPUT/commits?per_page=100" \
+            --jq '.[].commit.message' > "$RUNNER_TEMP/pr-commits.txt"
+          echo "pr=$PR_INPUT" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
+          echo "family=$family" >> "$GITHUB_OUTPUT"
+          echo "model=$model" >> "$GITHUB_OUTPUT"
+          echo "effort=$effort" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout main (never the PR head)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/heads/main
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The automatic run uses the PR branch's copy of this file but main's script.
+      # If the PR changes either, they may not fit together (as on the PR that added
+      # this trigger), so skip; a /muse-review comment after merge, or before it via
+      # main's copies, reviews it consistently.
+      - name: Skip an automatic run whose PR changes the review workflow or script
+        id: skew
+        if: github.event_name == 'pull_request'
+        env:
+          PR: ${{ steps.resolve.outputs.pr }}
+          SHA: ${{ steps.resolve.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --no-recurse-submodules origin "refs/pull/$PR/head"
+          test "$(git rev-parse FETCH_HEAD)" = "$SHA"
+          if ! git diff --quiet "$(git merge-base HEAD "$SHA")" "$SHA" -- \
+              .github/workflows/openrouter-review.yml scripts/openrouter_review.py; then
+            echo "::notice::This PR changes the review workflow or script, so the automatic run is skipped. Comment /muse-review to review it with main's copies."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check the PR's AI disclosures
+        if: steps.skew.outputs.skip != 'true'
+        env:
+          FAMILY: ${{ steps.resolve.outputs.family }}
+        run: python3 -I scripts/openrouter_review.py disclosures "$FAMILY" "$RUNNER_TEMP/pr-body.txt" "$RUNNER_TEMP/pr-commits.txt"
+
+      - name: Build the review input from pinned Git objects
+        if: steps.skew.outputs.skip != 'true'
+        env:
+          PR: ${{ steps.resolve.outputs.pr }}
+          SHA: ${{ steps.resolve.outputs.sha }}
+          BASE_SHA: ${{ steps.resolve.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --no-recurse-submodules origin "refs/pull/$PR/head"
+          test "$(git rev-parse FETCH_HEAD)" = "$SHA"
+          main=$(git rev-parse HEAD)
+          if [[ -n "$BASE_SHA" ]]; then
+            git fetch --no-tags --no-recurse-submodules origin "$BASE_SHA"
+            python3 -I scripts/openrouter_review.py prepare "$PR" "$main" "$SHA" "$RUNNER_TEMP/review" "$BASE_SHA"
+          else
+            python3 -I scripts/openrouter_review.py prepare "$PR" "$main" "$SHA" "$RUNNER_TEMP/review"
+          fi
+
+      - name: Ask the model through OpenRouter
+        if: steps.skew.outputs.skip != 'true'
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          FAMILY: ${{ steps.resolve.outputs.family }}
+          MODEL: ${{ steps.resolve.outputs.model }}
+          EFFORT: ${{ steps.resolve.outputs.effort }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 -I scripts/openrouter_review.py review "$FAMILY" "$RUNNER_TEMP/review" "$MODEL" "$EFFORT" "github-actions[bot]" "$RUN_URL"
+
+      - name: Show the review in the job summary
+        if: always() && steps.skew.outputs.skip != 'true'
+        run: |
+          for f in review.md raw.md; do
+            if [[ -f "$RUNNER_TEMP/review/$f" ]]; then
+              { echo "## $f"; echo; cat "$RUNNER_TEMP/review/$f"; echo; } >> "$GITHUB_STEP_SUMMARY"
+              break
+            fi
+          done
+
+      - name: Post the review on the PR head it covers
+        if: steps.skew.outputs.skip != 'true' && (github.event_name != 'workflow_dispatch' || inputs.post)
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ steps.resolve.outputs.pr }}
+          SHA: ${{ steps.resolve.outputs.sha }}
+          BASE_SHA: ${{ steps.resolve.outputs.base_sha }}
+        run: |
+          set -euo pipefail
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")
+          live=$(jq -r .head.sha <<< "$pr")
+          if [[ "$live" != "$SHA" ]]; then
+            echo "::error::PR head moved from $SHA to $live during the review. Not posting; the review is in the job summary. Run again for the new head."
+            exit 1
+          fi
+          # The review's header depends on the base it was diffed against.
+          if [[ -z "$BASE_SHA" && "$(jq -r .base.ref <<< "$pr")" != main ]] ||
+             [[ -n "$BASE_SHA" && "$(jq -r .base.sha <<< "$pr")" != "$BASE_SHA" ]]; then
+            echo "::error::PR base changed during the review. Not posting; run again."
+            exit 1
+          fi
+          jq -n --rawfile body "$RUNNER_TEMP/review/review.md" --arg sha "$SHA" \
+            '{body: $body, commit_id: $sha, event: "COMMENT"}' |
+            gh api --method POST "repos/$GITHUB_REPOSITORY/pulls/$PR/reviews" --input - --jq .html_url
+          # Reviews posted with GITHUB_TOKEN start no workflows, so ask for a recount.
+          # The recount only accepts PRs into main; a stacked preview never counts.
+          if [[ -z "$BASE_SHA" ]]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/actions/workflows/review-passes.yml/dispatches" \
+              -f ref=main -f "inputs[pr]=$PR" --silent || echo "::warning::Recount not started; the scheduled recount will pick it up."
+          fi

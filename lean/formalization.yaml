@@ -214,3 +214,99 @@ packages:
         scope: field
         vector_samples: [field_op_vectors]
         status: verified
+  - name: domain-merkle
+    path: lean/domain-merkle
+    mapped_rust_crate: crates/core-types
+    vector_export_exe: export-vectors
+    verified_vectors_file: vectors/domain_merkle_vectors.json
+    sparse_checkout_paths:
+      - lean/domain-merkle
+    locked_spec_files:
+      - lean/domain-merkle/DomainMerkle/DomainMerkleSpec.lean
+    editable_proof_files:
+      - lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
+    scopes:
+      membership: "Honest path completeness and index bounds. Sample vectors use a toy hash."
+      extraction: "Opening-local collision witnesses under a 32-byte hash contract. Padding assumes equal depth. No claim of hash hardness."
+      arithmetic: "Tree depth bound."
+    theorems:
+      - id: domain_merkle_completeness
+        symbol: DomainMerkle.completeness
+        source: lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
+        spec_locked: false
+        scope: membership
+        vector_samples: [cases]
+        status: verified
+      - id: domain_merkle_completeness_stmt
+        symbol: DomainMerkle.completeness_stmt
+        statement_def: DomainMerkle.CompletenessStmt
+        scope: membership
+        vector_samples: [cases]
+        status: verified
+      - id: domain_merkle_binding
+        symbol: DomainMerkle.binding
+        source: lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
+        spec_locked: false
+        scope: extraction
+        vector_samples: []
+        status: verified
+      - id: domain_merkle_binding_stmt
+        symbol: DomainMerkle.binding_stmt
+        statement_def: DomainMerkle.BindingStmt
+        scope: extraction
+        vector_samples: []
+        status: verified
+      - id: domain_merkle_soundness
+        symbol: DomainMerkle.soundness
+        source: lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
+        spec_locked: false
+        scope: extraction
+        vector_samples: []
+        status: verified
+      - id: domain_merkle_soundness_stmt
+        symbol: DomainMerkle.soundness_stmt
+        statement_def: DomainMerkle.SoundnessStmt
+        scope: extraction
+        vector_samples: []
+        status: verified
+      - id: domain_merkle_verify_reject_of_ge
+        symbol: DomainMerkle.verify_reject_of_ge
+        source: lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
+        spec_locked: false
+        scope: membership
+        vector_samples: [cases]
+        status: verified
+      - id: domain_merkle_padding_soundness
+        symbol: DomainMerkle.padding_soundness
+        source: lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
+        spec_locked: false
+        scope: extraction
+        vector_samples: []
+        status: verified
+      - id: domain_merkle_padding_soundness_full
+        symbol: DomainMerkle.padding_soundness_full
+        source: lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
+        spec_locked: false
+        scope: extraction
+        vector_samples: []
+        status: verified
+      - id: domain_merkle_padding_stmt
+        symbol: DomainMerkle.padding_stmt
+        statement_def: DomainMerkle.PaddingStmt
+        scope: extraction
+        vector_samples: []
+        status: verified
+      - id: domain_merkle_pow2_depth_pred_lt
+        symbol: DomainMerkle.pow2_depth_pred_lt
+        source: lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
+        spec_locked: false
+        scope: arithmetic
+        vector_samples: []
+        status: verified
+      - id: domain_merkle_singleton_locality
+        symbol: DomainMerkle.singleton_locality
+        source: lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
+        spec_locked: false
+        scope: extraction
+        vector_samples: []
+        status: verified

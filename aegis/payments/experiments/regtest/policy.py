@@ -35,9 +35,11 @@ class Decision:
 
 def check_outputs(intent, outputs, pay, change):
     """The caller must supply the independently derived change script."""
+    amount = intent['amount']
+    require(type(amount) is int and 0 < amount <= MAX_MONEY, 'amount')
     require(len(outputs) == 2, 'shape')
     require(pay != change, 'recipient script')
-    require(all(0 < n <= MAX_MONEY for _, n in outputs), 'output amount')
+    require(all(type(n) is int and 0 < n <= MAX_MONEY for _, n in outputs), 'output amount')
     paid = [n for script,n in outputs if script == pay]
     back = [n for script,n in outputs if script == change]
     require(paid == [intent['amount']], 'recipient or amount')
@@ -46,9 +48,13 @@ def check_outputs(intent, outputs, pay, change):
 
 
 def check_totals(intent, total, retained):
-    require(total <= MAX_MONEY, 'input total')
+    for field in ('amount', 'fee_cap', 'debit_cap'):
+        value = intent[field]
+        require(type(value) is int and 0 <= value <= MAX_MONEY, field)
+    require(type(total) is int and 0 < total <= MAX_MONEY, 'input total')
+    require(type(retained) is int, 'change amount')
     debit = total - retained
     fee = debit - intent['amount']
     require(0 <= fee <= intent['fee_cap'], 'fee cap')
-    require(0 <= debit <= intent['debit_cap'], 'debit cap')
+    require(0 < debit <= intent['debit_cap'], 'debit cap')
     return fee, debit

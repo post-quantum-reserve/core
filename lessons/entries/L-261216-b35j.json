@@ -1,0 +1,13 @@
+{
+  "id": "L-261216-b35j",
+  "date": "2026-12-16",
+  "origin": "Review findings on #240 (WITNESS_UTXO not checked against NON_WITNESS_UTXO, network not bound across account, payee and summary), #233 (debit and change free to disagree with outputs in RefusalFieldsValid, Evidence.coin drops scriptPubKey), #199 (debit = payment + fee vs retained change), #153 (closing balance derived by subtraction), #164 (confirmations >= 1 with evicted = true), #173 (PR body and commit trailers disclose different model families), #138 (assumptions.json duplicates formalization.yaml)",
+  "mistake": "The same fact was stored or sent in two places (a total beside its parts, two copies of a UTXO, a network in several screens, a disclosure in body and commits) and nothing checked that the copies agree, so a forged or stale copy was trusted.",
+  "rule": "Keep one source for each fact and derive the rest; where a second copy must cross a trust boundary, check equality there and add a negative test whose copies disagree.",
+  "checks": [
+    "L010",
+    "scripts/test_check_review_passes.py"
+  ],
+  "coverage": "one",
+  "gap": "L010 enforces single-source LEDGER.json -> LEADERBOARD.md and the review checker unions body and commit disclosures. No generic check covers redundant fields in specs, PSBT handling or research tools; each new duplicate needs its own disagreeing-copies test."
+}
