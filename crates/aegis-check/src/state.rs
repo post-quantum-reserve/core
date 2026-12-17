@@ -697,17 +697,17 @@ impl State {
     ) -> Result<(), Error<S::Error>> {
         let mut next = self.settled(now);
         for a in next.approvals.iter_mut() {
-            for (o, by, n) in spends {
-                if *n >= RELEASE_CONFIRMATIONS && a.inputs.contains(o) {
-                    if *by == a.txid {
-                        // Mined, even if it was still held: it stays counted
-                        // and can no longer be cancelled.
-                        a.mined = true;
-                        a.status = Status::Released;
-                    } else {
-                        a.voided = true;
-                    }
-                }
+            let deep = |o: &OutPoint, n: u64| n >= RELEASE_CONFIRMATIONS && a.inputs.contains(o);
+            let own = spends.iter().any(|(o, by, n)| deep(o, *n) && *by == a.txid);
+            let other = spends.iter().any(|(o, by, n)| deep(o, *n) && *by != a.txid);
+            if own || a.mined {
+                // Its own confirmation wins over any conflicting report, in
+                // any order: it stays counted and can no longer be cancelled.
+                a.mined = true;
+                a.voided = false;
+                a.status = Status::Released;
+            } else if other {
+                a.voided = true;
             }
         }
         let forget = |a: &ApprovalRecord| {

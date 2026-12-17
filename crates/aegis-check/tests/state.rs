@@ -747,11 +747,13 @@ fn every_transition_writes_before_it_changes_or_releases() {
         &mut Broken,
         &account,
         "bob".into(),
-        bob,
+        bob.clone(),
         Method::Scanned,
         86_400,
         t,
     );
+    assert!(disk(r.err()));
+    let r = st.add_address(&mut Broken, &account, "payee", bob, Method::Scanned, t);
     assert!(disk(r.err()));
     assert!(disk(st.remove_payee(&mut Broken, "payee", t).err()));
     let spend = [(q.inputs[0].prevout, [0xee; 32], 6)];
@@ -792,4 +794,25 @@ fn an_approval_is_reused_only_for_the_same_funded_amounts() {
         Err(Error::Changed)
     );
     shown(b.state.confirm(&mut store, b.ext(release), &q));
+}
+
+#[test]
+fn its_own_confirmation_wins_over_a_conflicting_report() {
+    for order in [false, true] {
+        let mut b = base();
+        let mut store = Mem::default();
+        let p = b.psbt.clone();
+        shown(b.state.confirm(&mut store, b.ext(NOW), &p));
+        let coin = p.inputs[0].prevout;
+        let (mine, other) = ((coin, p.txid, 6), (coin, [0xee; 32], 6));
+        let steps = if order { [mine, other] } else { [other, mine] };
+        for s in steps {
+            b.state.observe_spends(&mut store, &[s], NOW + 60).unwrap();
+        }
+        let a = b.state.approval(&p.txid).unwrap();
+        assert!(a.mined && !a.voided, "order {order}");
+        let ctx = b.state.context(b.ext(NOW + 60), &p);
+        assert!(!ctx.history[0].voided);
+        assert_eq!(ctx.chain.reserved.len(), 1);
+    }
 }
