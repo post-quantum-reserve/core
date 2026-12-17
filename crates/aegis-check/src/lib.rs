@@ -9,19 +9,26 @@
 //! * [`bip32`] derives the owner's BIP84 (P2WPKH) and BIP86 (P2TR key-path)
 //!   scripts from the enrolled account xpub, the table the rules call
 //!   `Account.keys`.
+//! * [`relay`] writes the canonical PSBT v0 the phone shows the signer in
+//!   Relay mode (§3.1).
+//! * [`summary`] is the summary screen (§6) as data.
+//! * [`address`] encodes and decodes Bech32, Bech32m and Base58Check addresses.
 //!
 //! The crate is `no_std` with `alloc`, so the same code can run in a phone app,
 //! a command-line tool or a small dedicated device. It forbids `unsafe`.
-//! Signed-transaction checks (§5.4), the summary screen (§6) and state updates
-//! after an approval are not here yet.
+//! Signed-transaction checks (§5.4) and state updates after an approval are
+//! not here yet.
 #![no_std]
 #![forbid(unsafe_code)]
 
 extern crate alloc;
 
+pub mod address;
 pub mod bip32;
 pub mod psbt;
+pub mod relay;
 pub mod rules;
+pub mod summary;
 pub mod tx;
 
 pub use psbt::{check_bytes, decode, DecodeResult};
