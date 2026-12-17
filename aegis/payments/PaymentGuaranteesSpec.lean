@@ -91,11 +91,12 @@ def Conservation (t : Facts) (e : Evidence) (r : Report) : Prop :=
     (coins.map Output.sats).sum = (t.outputs.map Output.sats).sum + fee ∧
     (coins.map Output.sats).sum = c.sats + debit
 
--- P3. Authenticated fresh context, network, distinct ordered outpoints,
--- unsigned profile and inclusive fee and debit caps within the money range.
+-- P3. Authenticated fresh context, network, distinct ordered outpoints, a
+-- non-hardened BIP 32 change index, unsigned profile and inclusive fee and
+-- debit caps within the money range.
 def Authority (i : Instruction) (e : Evidence) (t : Facts) (r : Report) : Prop :=
   e.authenticated = true ∧ e.fresh = true ∧ e.network = some i.network ∧
-  i.feeCap ≤ Limit ∧ i.debitCap ≤ Limit ∧
+  i.feeCap ≤ Limit ∧ i.debitCap ≤ Limit ∧ i.changeIndex < 2147483648 ∧
   t.refs = i.allowed ∧ t.refs.Nodup ∧ 1 ≤ t.refs.length ∧ t.refs.length ≤ 3 ∧
   (∀ pt ∈ t.refs, pt.1.length = 32 ∧ pt.2 < 4294967296) ∧
   t.version = 2 ∧ t.locktime = 0 ∧ t.emptyScripts = true ∧ t.noWitness = true ∧
@@ -269,7 +270,7 @@ structure Reference where
   witnessed_ne : ∀ u w, witnessed u w ≠ u
   -- An empty witness stack never verifies, and change is an owned script.
   checkSig_empty : ∀ o u j, ¬ checkSig o u j []
-  owns_change : ∀ a n, owns a (changeAt a n)
+  owns_change : ∀ a n, n < 2147483648 → owns a (changeAt a n)
   -- An honest signer can sign every input of any owned payment that satisfies P1-P3.
   signable : ∀ i e t r, Valid i e t r →
     Ownership (owns i.account) (some (changeAt i.account i.changeIndex)) e t →
