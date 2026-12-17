@@ -29,7 +29,7 @@ class _FakeGitHub:
                 "head": {"sha": HEAD_SHA},
                 "labels": [{"name": name} for name in self._labels],
                 "user": {"login": "alice"},
-                "body": "Assisted-by: Antigravity (Gemini 3 Pro)",
+                "body": "Learning: none | Classification fixture.\nAssisted-by: Antigravity (Gemini 3 Pro)",
             }
         if method == "GET" and "/collaborators/" in path:
             return {"role_name": "read"}
@@ -49,6 +49,131 @@ class _FakeGitHub:
         if path.endswith("/pulls/1/reviews") or path.endswith("/issues/1/comments"):
             return []
         raise AssertionError(f"Unexpected paginated request: {path}")
+
+
+class LearningTests(unittest.TestCase):
+    def test_examples_and_multiple_files(self):
+        examples = "<!--\nLearning: none | hidden\n-->\n````md\n```\nLearning: none | sample\n````\n~~~\nLearning: none | sample\n~~~\n"
+        files = [{"filename": "a"}, {"filename": "b", "status": "modified"}]
+        check = check_review_passes.learning_error
+        self.assertTrue(check(examples, files))
+        body = examples + "Learning: prevented a b | Regression with test."
+        self.assertFalse(check(body, files))
+        files[1]["status"] = "removed"
+        self.assertTrue(check(body, files))
+
+    def test_indented_fences_and_examples(self):
+        decisions = check_review_passes.decision_lines
+        # An indented delimiter inside a fence neither closes it nor reopens one later.
+        body = "```md\n    ```\nLearning: none | still inside fence\n```\nLearning: none | Real."
+        self.assertEqual(list(decisions(body)), ["Learning: none | Real."])
+        # Indented code blocks and list-nested examples are not decisions.
+        body = ("Learning: none | Real.\n\n    Learning: none | example\n"
+                "- item:\n    ```\n    Learning: none | nested\n    ```\n\tLearning: none | tab")
+        self.assertEqual(list(decisions(body)), ["Learning: none | Real."])
+        self.assertEqual(list(decisions("   Learning: none | Three spaces.")),
+                         ["Learning: none | Three spaces."])
+
+    def test_indented_comment_opener(self):
+        decisions = check_review_passes.decision_lines
+        # An indented example <!-- must not hide the real decision line...
+        body = "    <!-- example\nLearning: none | Real."
+        self.assertEqual(list(decisions(body)), ["Learning: none | Real."])
+        # ...nor hide a duplicate from the exactly-one check.
+        body = "Learning: none | One.\n\t<!--\nLearning: none | Two."
+        self.assertEqual(len(list(decisions(body))), 2)
+        self.assertTrue(check_review_passes.learning_error(body, []))
+        # An indented --> still closes a real comment.
+        body = "<!--\n    -->\nLearning: none | After."
+        self.assertEqual(list(decisions(body)), ["Learning: none | After."])
+
+    def test_renamed_entry(self):
+        for status in ("renamed", "copied"):
+            changes = [{"filename": "lessons/entries/L123.json", "status": status}]
+            with self.subTest(status=status):
+                self.assertTrue(check_review_passes.learning_error("Learning: none | rename", changes))
+                self.assertFalse(check_review_passes.learning_error("Learning: new L123 | rename", changes))
+
+    def test_decisions(self):
+        files = [{"filename": "src/lib.rs", "status": "modified"}]
+        for decision in ("none", "deferred #149", "existing L001 L002", "prevented src/lib.rs"):
+            with self.subTest(decision=decision):
+                self.assertEqual(check_review_passes.learning_error(
+                    f"Attribution\r\nLearning: {decision} | Specific rationale.\r\n\r\nSummary", files), "")
+
+    def test_invalid(self):
+        for body in ("", "Learning: <decision and references> | <specific reason>", "Learning:   | reason",
+                     "Learning: none | ...", "Learning: none | reason\nLearning: none | reason",
+                     "Learning: deferred #0 | reason", "Learning: existing L999 | reason",
+                     "Learning: new L001 | reason", "Learning: later | reason",
+                     "Learning: prevented absent | reason", "Learning: prevented old | reason"):
+            with self.subTest(body=body):
+                self.assertTrue(check_review_passes.learning_error(
+                    body, [{"filename": "old", "status": "removed"}]))
+
+    def test_added_set(self):
+        files = [{"filename": f"lessons/entries/{name}.json", "status": "added"}
+                 for name in ("L-261212-fsk9", "L-261211-p4y5")]
+        for decision in ("none", "existing L001", "new L-261212-fsk9", "new L001 L002"):
+            self.assertTrue(check_review_passes.learning_error(f"Learning: {decision} | reason", files))
+        self.assertFalse(check_review_passes.learning_error(
+            "Learning: new L-261211-p4y5 L-261212-fsk9 | Two classes.", files))
+
+    def test_body_edit_rechecks_non_category_pr(self):
+        class Edited(_FakeGitHub):
+            body = ""
+
+            def request(self, *args, **kwargs):
+                data = super().request(*args, **kwargs)
+                if "head" in data:
+                    data["body"] = self.body
+                return data
+
+        result = check_review_passes.evaluate(Edited(["CONSTITUTION.md"]), "org/repo", 1)
+        self.assertIn("0/2", result["description"])
+        self.assertIn("Learning:", result["description"])
+        self.assertLessEqual(len(result["description"]), 140)
+        gh = Edited(["README.md"])
+        for body, expected in [("", "failure"), ("Learning: none | Spelling only.", "success"),
+                               ("Learning: deferred | Missing issue.", "failure")]:
+            gh.body = body
+            result = check_review_passes.evaluate(gh, "post-quantum-reserve/core", 1)
+            self.assertEqual(result["state"], expected)
+            self.assertEqual(bool(result["learning_error"]), expected == "failure")
+
+    def test_inline_code_does_not_hide_a_decision(self):
+        valid = "Learning: none | Corrected a typo."
+        for example in ("```Learning: none | example```", "Write `<!--` here.",
+                        "Use ``a`<!--`` here. <!-- hidden\nLearning: none | example\n-->",
+                        "<!-- `-->`", "~~~md\nLearning: none | example\n~~~"):
+            with self.subTest(example=example):
+                self.assertEqual(list(check_review_passes.decision_lines(example + "\n" + valid)), [valid])
+        for prefix in ("```md", "Unclosed ` then <!--", "Use `<!--` then <!--"):
+            self.assertEqual(list(check_review_passes.decision_lines(prefix + "\n" + valid)), [])
+
+    def test_learning_failure_preserves_review_outcome(self):
+        class Reviewed(_FakeGitHub):
+            def request(self, method, path, body=None):
+                pr = super().request(method, path, body)
+                pr["body"] = ""
+                return pr
+
+            def pages(self, path):
+                if path.endswith("/issues/1/comments"):
+                    return [{"user": {"login": login}, "html_url": "https://example.org/" + login,
+                             "created_at": "2026-12-13T00:00:00Z",
+                             "body": (f"Reviewer: @{login} (human) — non-author\n"
+                                      f"Commit Reviewed: {HEAD_SHA}\nVerdict: {verdict}")}
+                            for login, verdict in (("bob", first), ("carol", "APPROVE"))]
+                return super().pages(path)
+
+        for first, summary in (("APPROVE", "2 independent passes on head"),
+                               ("REQUEST CHANGES", "1 pass(es) on head request changes")):
+            with self.subTest(verdict=first):
+                result = check_review_passes.evaluate(Reviewed(["AGENTS.md"]), "org/repo", 1)
+                self.assertEqual(result["state"], "failure")
+                self.assertIn(summary, result["description"])
+                self.assertIn("Learning:", result["description"])
 
 
 class CheckReviewPassesCategoryTests(unittest.TestCase):
@@ -118,6 +243,13 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
             sorted(check_review_passes.CATEGORY_GLOBS),
             "AGENTS.md §1.7 path list and check_review_passes.CATEGORY_GLOBS must stay synchronized",
         )
+
+    def test_explicit_category_paths_exist(self) -> None:
+        # A renamed file silently left §1.7 when only the list was compared (Gemini pass on #245).
+        for path in check_review_passes.CATEGORY_GLOBS:
+            if not any(ch in path for ch in "*?["):
+                with self.subTest(path=path):
+                    self.assertTrue((REPO_ROOT / path).exists(), f"{path} is in CATEGORY_GLOBS but missing")
 
 
 class DisclosureTests(unittest.TestCase):

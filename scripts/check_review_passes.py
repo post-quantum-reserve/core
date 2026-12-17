@@ -20,6 +20,7 @@ import fnmatch
 import html
 import json
 import os
+from pathlib import Path
 import re
 import sys
 import urllib.error
@@ -34,7 +35,8 @@ CATEGORY_GLOBS = [
     "ARCHITECTURE.md", "CONSTITUTION.md", "INCENTIVES.md", "deny.toml", "AGENTS.md",
     "CLAUDE.md", "REVIEW.md", "LESSONS.md", "CONTRIBUTING.md", ".github/workflows/*",
     ".agents/skills/*", ".claude/skills/*", "lessons/*", "scripts/repo_lint.py",
-    "scripts/lesson_id.py", "scripts/check_review_passes.py", "rfcs/*", "*Spec.lean",
+    "scripts/lesson_id.py", "scripts/check_review_passes.py", "scripts/check_learning_rollout.py",
+    "scripts/review_package.py", "scripts/openrouter_review.py", "rfcs/*", "*Spec.lean",
     "lean/*/Axiom*.lean", "lean/consensus-registry.yaml",
 ]
 CATEGORY_LABEL = "multi-pass-review"
@@ -219,12 +221,101 @@ def parse_codex_state(body: str, url: str, at: str) -> tuple[Pass | None, str | 
                 verdict="REQUEST CHANGES" if unresolved else "APPROVE"), sec_block
 
 
+LESSON_ID = re.compile(r"L(?:[0-9]{3,}|-[0-9]{6}-[a-z0-9]{4})")
+
+
+def decision_lines(body: str):
+    """Ignore template comments and fenced examples in the PR description."""
+    fence = ""
+    comment = False
+    for line in body.splitlines():
+        if fence:
+            # CommonMark closing fence: at most three spaces of indent, at least
+            # as long as the opener, and nothing after it but blanks.
+            if re.fullmatch(rf" {{0,3}}{re.escape(fence[0])}{{{len(fence)},}}[ \t]*", line):
+                fence = ""
+            continue
+        if not comment:
+            opening = re.match(r"^ {0,3}(?:(`{3,})[^`]*$|(~{3,}))", line)
+            if opening:
+                fence = opening[1] or opening[2]
+                continue
+        # Four spaces or a tab make an indented code block or nested example.
+        # Skip it before scanning, so an example <!-- cannot hide later lines.
+        if not comment and line.startswith(("    ", "\t")):
+            continue
+        # Only paired, equal-width backtick runs form a same-line code span.
+        # A literal <!-- inside one must not hide the rest of the description.
+        tokens = list(re.finditer(r"`+|<!--|-->", line))
+        last = {m[0]: m.start() for m in tokens if m[0].startswith("`")}
+        visible = []
+        start = 0
+        span = ""
+        for match in tokens:
+            token = match[0]
+            if comment:
+                if token == "-->":
+                    comment = False
+                    start = match.end()
+            elif span:
+                if token == span:
+                    span = ""
+            elif token == "<!--":
+                visible.append(line[start:match.start()])
+                comment = True
+            elif last.get(token, -1) > match.start():
+                span = token
+        if not comment:
+            visible.append(line[start:])
+        text = "".join(visible)
+        # Text left after a comment closes on this line follows the same rule.
+        if text.startswith(("    ", "\t")):
+            continue
+        text = text.strip()
+        if text.startswith("Learning:"):
+            yield text
+
+
+def learning_error(body: str, changes: list[dict]) -> str:
+    """Validate the PR's decision against file metadata and the trusted checkout."""
+    lines = list(decision_lines(body))
+    if len(lines) != 1:
+        return "Include exactly one Learning: line in PR body (LESSONS.md)"
+    field, sep, reason = lines[0].partition(" | ")
+    parts = field.split()
+    if len(parts) < 2 or parts[0] != "Learning:" or not sep or not re.search(r"\w", reason):
+        return "Use Learning: <decision> | <reason> (LESSONS.md)"
+    kind, *refs = parts[1:]
+    added = {f["filename"] for f in changes if f.get("status") in ("added", "renamed", "copied")
+             and re.fullmatch(r"lessons/entries/[^/]+\.json", f["filename"])}
+    if kind == "new" or added:
+        if (kind != "new" or not refs or not all(LESSON_ID.fullmatch(r) for r in refs)
+                or added != {f"lessons/entries/{r}.json" for r in refs}):
+            return "Use Learning: new with all and only the added lesson IDs"
+    elif kind == "existing":
+        root = Path(__file__).resolve().parents[1] / "lessons" / "entries"
+        if not refs or not all(len(r) <= 240 and LESSON_ID.fullmatch(r) and (root / f"{r}.json").is_file()
+                               for r in refs):
+            return "Cite existing lesson IDs from main"
+    elif kind == "prevented":
+        retained = {f["filename"] for f in changes if f.get("status") != "removed"}
+        if not refs or not set(refs) <= retained:
+            return "Cite changed, retained files for structural prevention"
+    elif kind == "deferred":
+        if len(refs) != 1 or not re.fullmatch(r"#[1-9][0-9]*", refs[0]):
+            return "Cite a tracking issue number for deferred learning"
+    elif kind != "none" or refs:
+        return "Unknown learning decision or unexpected references (LESSONS.md)"
+    return ""
+
+
 def evaluate(gh: GitHub, repo: str, number: int) -> dict:
     pr = gh.request("GET", f"/repos/{repo}/pulls/{number}")
     head = pr["head"]["sha"]
     labels = {lab["name"] for lab in pr.get("labels", [])}
     # A rename counts as touching both its old and its new path.
-    files = [path for f in gh.pages(f"/repos/{repo}/pulls/{number}/files")
+    changes = list(gh.pages(f"/repos/{repo}/pulls/{number}/files"))
+    files = [path for f in changes
              for path in (f["filename"], f.get("previous_filename")) if path]
     commits = gh.pages(f"/repos/{repo}/pulls/{number}/commits")
 
@@ -362,7 +453,13 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
     else:
         state, desc = "success", f"{len(counted)} independent passes on head {head[:7]}"
 
+    problem = learning_error(pr.get("body") or "", changes)
+    if problem:
+        state = "failure"
+        desc = f"{desc}; {problem}"[:140] if in_category else problem
+
     return {
+        "learning_error": problem,
         "pr": number, "head": head, "in_category": in_category, "touches_g1": touches_g1,
         "authors": sorted(authors), "authoring_families": sorted(authoring_families),
         "counted": [p.__dict__ for p in counted],

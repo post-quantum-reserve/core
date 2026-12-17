@@ -1,0 +1,16 @@
+{
+  "id": "L-261216-7tvl",
+  "date": "2026-12-16",
+  "origin": "Review findings on #89 (about 15 repo_lint lexer bypasses for cfg(test), Lean interpolation and #[path]), #193 (#print axioms text scrape, then def and unsafe constants accepted), #221 and #239 (aegis/payments/pilot/replay.sh greps #print axioms output with grep -Fx), #150 (Learning: parser and fences), #237 (outside_uses misses package and relative imports), #233 (adapter.check decoded recorded HID frames via wire.receive without comparing the raw 64-byte frames, so trailing padding went unchecked), #106 (DISCLOSURE_FIELD regex)",
+  "mistake": "Security and policy checkers matched source or output text with regexes or partial parsers, so syntax the pattern did not anticipate passed silently instead of failing.",
+  "rule": "A gate parses with the language's own front end or API (Lean environment, Python ast, cargo metadata, a strict decoder that rejects trailing bytes) and fails closed on anything it cannot classify; each bypass found in review becomes a regression test.",
+  "checks": [
+    "lean/CoreLemmas/Axioms.lean",
+    "lean/mersenne31/Axioms.lean",
+    "lean/monetary-invariants/Axioms.lean",
+    "scripts/test_repo_lint.py",
+    "aegis/payments/pilot/replay.sh"
+  ],
+  "coverage": "one",
+  "gap": "The G2 axioms executables (after #193) and the Aegis pilot audit (aegis/payments/pilot/Audit.lean via replay.sh, after #239) read axioms from the Lean environment. scripts/repo_lint.py, check_review_passes.py, test_proof_inventory.py and harvest_review_findings.py still match Markdown, YAML, Rust or Lean text with regexes or hand-written lexers."
+}

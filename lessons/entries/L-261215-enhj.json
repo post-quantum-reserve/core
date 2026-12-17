@@ -1,0 +1,12 @@
+{
+  "id": "L-261215-enhj",
+  "date": "2026-12-15",
+  "origin": "#233 review discussion_r4933241201 on 298c815, Python dependencies missed by the Cargo audit",
+  "mistake": "A passing Rust license audit was treated as evidence for an unexamined Python replay environment.",
+  "rule": "Check each runtime's imported libraries against the project allowlist, including test dependencies and their transitive requirements.",
+  "checks": [
+    "scripts/test_aegis_dependencies.py",
+    "aegis/payments/experiments/regtest/dependency.py"
+  ],
+  "coverage": "component"
+}

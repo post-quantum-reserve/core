@@ -30,4 +30,6 @@ Never change production code for a reviewer claim until verified against the PR 
 
 ## 4. Verify & Request Reaffirmation
 
+Revisit the PR’s `Learning:` decision after material findings and before merge. Check AGENTS.md §1.8 and LESSONS.md on trusted main, update the rationale and cite the prevention or follow-up.
+
 Run [`verify-before-pr`](../verify-before-pr/SKILL.md) fresh after the final commit, push, and post a resolution table (`Finding | Status | Fix Commit / Evidence`) with `Lesson: <L-id | none — reason>` and the exact new **Head SHA** so reviewers can diff `<old-sha>..<new-sha>` and reaffirm under [`AGENTS.md`](../../../AGENTS.md) §1.7.

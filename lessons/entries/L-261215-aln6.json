@@ -1,0 +1,12 @@
+{
+  "id": "L-261215-aln6",
+  "date": "2026-12-15",
+  "origin": "#233 bccd673, review of pre-sign policy and early release in request 24 of 25",
+  "mistake": "The harness called the composer's serialization approved and checked equality only after signatures were available.",
+  "rule": "Before invoking the signer require a matching policy decision bound to the exact proposal, with independent inclusive fee and debit caps and no approval bytes on hold or reject.",
+  "checks": [
+    "scripts/test_aegis_regtest.py",
+    "aegis/payments/experiments/regtest/test_gate.py"
+  ],
+  "coverage": "component"
+}
