@@ -4,10 +4,8 @@ use crate::bbqr::{self, BbqrDecoder, BbqrError, FileType};
 use crate::fountain::FountainError;
 use crate::text::{self, TextError};
 use crate::ur::{UrDecoder, UrError};
-use crate::MAX_MESSAGE_LEN;
+use crate::{MAX_FRAME_LEN, MAX_MESSAGE_LEN};
 
-/// Room for a transport header on top of a hex-encoded maximum message.
-const FRAME_OVERHEAD: usize = 64;
 use alloc::vec::Vec;
 
 const PSBT_MAGIC: &[u8; 5] = b"psbt\xff";
@@ -105,8 +103,7 @@ impl Scanner {
             return Ok(Progress::Complete(p.clone()));
         }
         let frame = frame.trim();
-        // Hex doubles the message; allow room for a BBQr or UR header.
-        if frame.is_empty() || frame.len() > 2 * MAX_MESSAGE_LEN + FRAME_OVERHEAD {
+        if frame.is_empty() || frame.len() > MAX_FRAME_LEN {
             return Err(ScanError::Size);
         }
         let is_ur = frame

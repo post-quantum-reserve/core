@@ -45,3 +45,9 @@ pub use scanner::{Payload, Progress, ScanError, Scanner};
 /// standard-size PSBT (a 100,000 vbyte transaction with full previous
 /// transactions stays well under it) and bounds memory against a hostile QR.
 pub const MAX_MESSAGE_LEN: usize = 4 * 1024 * 1024;
+
+/// Longest frame text accepted: a hex- or bytewords-encoded maximum message
+/// plus room for framing. The largest framing is a one-fragment multipart
+/// UR: `ur:crypto-psbt/4294967295-1/` (28 characters) plus 26 bytes of part
+/// CBOR and bytewords CRC, doubled, which is 80; 128 leaves slack.
+pub(crate) const MAX_FRAME_LEN: usize = 2 * MAX_MESSAGE_LEN + 128;
