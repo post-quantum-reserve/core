@@ -443,7 +443,7 @@ fn need(ok: bool, f: Finding) -> Vec<Finding> {
     }
 }
 
-const DAY: u64 = 86400;
+pub const DAY: u64 = 86400;
 
 // ---------------------------------------------------------------- Timed hold (§5.6)
 
@@ -468,7 +468,7 @@ fn cooling_end(e: &Payee) -> u64 {
 }
 
 /// The limit a cap has now, if it is set (`capLimit`).
-fn cap_limit(ctx: &Context, c: &CapKind) -> Option<u64> {
+pub fn cap_limit(ctx: &Context, c: &CapKind) -> Option<u64> {
     let payee = |n: &str| ctx.payees.iter().find(|e| e.name == n);
     match c {
         CapKind::Payee(n) => payee(n).and_then(|e| e.cap),
@@ -1207,4 +1207,50 @@ pub fn findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
 /// **The checker rules.**
 pub fn check(ctx: &Context, p: &Psbt) -> Decision {
     verdict(&findings(ctx, p))
+}
+
+// ---------------------------------------------------------------- Approval tally (not in Lean)
+
+/// What an approval records (§5.2, §5.3): the wallet-wide debit, the amount
+/// paid to each payee, and the change and self scripts to reserve. This is not
+/// part of the Lean `check`; it reads the same classification and sums the
+/// rules use, so the state layer ([`crate::state`]) never classifies outputs
+/// itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tally {
+    /// Verified inputs minus change and self outputs: payee outputs plus fee.
+    pub debit: u64,
+    /// Amount paid to each payee in this transaction, by name, nonzero only.
+    pub paid: Vec<(alloc::string::String, u64)>,
+    /// Scripts of the change and self outputs.
+    pub owner_scripts: Vec<Bytes>,
+}
+
+/// The tally, or `None` while some input's funding is not established or an
+/// amount is out of range. It is meaningful only for a MATCH or WAIT.
+pub fn tally(ctx: &Context, p: &Psbt) -> Option<Tally> {
+    let v = View::new(ctx, p);
+    let in_sum = sum_values(v.funding_all()?);
+    if in_sum > MAX_MONEY || out_sum(p) > in_sum {
+        return None;
+    }
+    let debit = u64::try_from(in_sum - owner_return(&v)).ok()?;
+    let mut paid = Vec::new();
+    for e in &ctx.payees {
+        let a = u64::try_from(paid_to(p, e)).ok()?;
+        if a > 0 {
+            paid.push((e.name.clone(), a));
+        }
+    }
+    let owner_scripts = p
+        .outputs
+        .iter()
+        .filter(|o| is_change(&v, o) || is_self(&v, o))
+        .map(|o| o.txout.script.clone())
+        .collect();
+    Some(Tally {
+        debit,
+        paid,
+        owner_scripts,
+    })
 }

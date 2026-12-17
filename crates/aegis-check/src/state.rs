@@ -1,0 +1,668 @@
+//! The phone's approval state and timed hold (`aegis/phone-verifier.md` §4.2,
+//! §4.3, §5.2 last paragraph, §5.3 and §5.6).
+//!
+//! [`State`] is everything the phone keeps between checks: the payee book, the
+//! rules with their pending loosenings, and the approvals it has counted. It
+//! supplies the parts of [`Context`] that come from the phone's own history;
+//! the caller supplies the clock, the account keys and the synced chain state
+//! ([`External`]).
+//!
+//! Every change goes through a [`Store`], and the in-memory state changes only
+//! after the store confirms the write. The values that let the app show a
+//! signing QR ([`ShowQr`]) or start a timed hold ([`Confirmed::Held`]) are only
+//! ever returned after that confirmation, so a crash cannot lose a reservation
+//! (§5.2). The module does no I/O: encryption and the device-unlock check are
+//! the app's job (§4.2).
+//!
+//! Nothing here decides a payment. Each transition re-runs [`rules::findings`]
+//! on the exact PSBT and acts only on its decision.
+//!
+//! [`rules::findings`]: crate::rules::findings
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::rules::{
+    cap_limit, findings, locate, tally, verdict, Account, Approval, Bytes, CapKind, Chain,
+    ChainState, Context, Decision, Finding, HoldRecord, OutPoint, Payee, PerChain, Psbt, Rules,
+    Txid, DAY,
+};
+
+/// A loosened rule waits this long before it takes effect (§4.3).
+pub const LOOSEN_DELAY: u64 = DAY;
+/// An approval counts in the rolling caps for this long (§5.2).
+pub const MONTH: u64 = 30 * DAY;
+/// Confirmations of a conflicting spend that release an approval (§5.2, §5.3).
+pub const RELEASE_CONFIRMATIONS: u64 = 6;
+/// The largest receive gap limit or change window the owner may set (§5.3).
+pub const MAX_WINDOW: u32 = 1000;
+
+/// How a payee address reached the phone (§4.2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Method {
+    /// Scanned with the phone camera.
+    Scanned,
+    /// Typed on the phone and confirmed out of band with the payee.
+    TypedAndConfirmed,
+}
+
+/// One address of a payee entry, with when and how it was added. Each address
+/// starts its own cooling-off period (§4.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PayeeAddress {
+    pub script: Bytes,
+    pub added_at: u64,
+    pub method: Method,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PayeeEntry {
+    pub name: String,
+    pub addresses: Vec<PayeeAddress>,
+    /// Cooling-off length in seconds, at least [`DAY`].
+    pub cooling_off: u64,
+    pub cap: Option<u64>,
+    pub day_cap: Option<u64>,
+    pub month_cap: Option<u64>,
+}
+
+impl PayeeEntry {
+    /// The entry as the rules read it for `p`: its cooling-off starts when the
+    /// newest address this transaction pays was added, so adding an address
+    /// never shortens a wait and never delays payments to the older ones.
+    fn for_tx(&self, p: &Psbt) -> Payee {
+        let paid = self
+            .addresses
+            .iter()
+            .filter(|a| p.outputs.iter().any(|o| o.txout.script == a.script))
+            .map(|a| a.added_at)
+            .max();
+        let first = self.addresses.iter().map(|a| a.added_at).min();
+        Payee {
+            name: self.name.clone(),
+            scripts: self.addresses.iter().map(|a| a.script.clone()).collect(),
+            enrolled_at: paid.or(first).unwrap_or(0),
+            cooling_off: self.cooling_off,
+            cap: self.cap,
+            day_cap: self.day_cap,
+            month_cap: self.month_cap,
+        }
+    }
+}
+
+/// One rule the owner can change (§4.3). Per-payee caps of `None` mean no cap.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Setting {
+    FeeRateCap(u64),
+    FeeCap(u64),
+    PaymentCap(u64),
+    DayCap(u64),
+    MonthCap(u64),
+    AllowRbf(bool),
+    Window(Chain, u32),
+    PayeeCap(String, Option<u64>),
+    PayeeDayCap(String, Option<u64>),
+    PayeeMonthCap(String, Option<u64>),
+    CoolingOff(String, u64),
+}
+
+impl Setting {
+    fn same_target(&self, o: &Setting) -> bool {
+        use Setting::*;
+        match (self, o) {
+            (Window(a, _), Window(b, _)) => a == b,
+            (PayeeCap(a, _), PayeeCap(b, _))
+            | (PayeeDayCap(a, _), PayeeDayCap(b, _))
+            | (PayeeMonthCap(a, _), PayeeMonthCap(b, _))
+            | (CoolingOff(a, _), CoolingOff(b, _)) => a == b,
+            _ => core::mem::discriminant(self) == core::mem::discriminant(o),
+        }
+    }
+
+    fn payee(&self) -> Option<&str> {
+        use Setting::*;
+        match self {
+            PayeeCap(n, _) | PayeeDayCap(n, _) | PayeeMonthCap(n, _) | CoolingOff(n, _) => Some(n),
+            _ => None,
+        }
+    }
+}
+
+/// `new` is looser than `old` for a per-payee cap, where `None` is no cap.
+fn opt_looser(old: Option<u64>, new: Option<u64>) -> bool {
+    match (old, new) {
+        (Some(_), None) => true,
+        (Some(o), Some(n)) => n > o,
+        (None, _) => false,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// In its timed hold: nothing has been shown to the signer.
+    Held,
+    /// The signing QR has been shown, so the signer's result may be broadcast.
+    Released,
+}
+
+/// An approval the owner confirmed, keyed by its unsigned txid (§5.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovalRecord {
+    pub txid: Txid,
+    pub confirmed_at: u64,
+    pub debit: u64,
+    pub paid: Vec<(String, u64)>,
+    /// Change and self scripts reserved against this txid (§5.3).
+    pub reserved: Vec<Bytes>,
+    pub inputs: Vec<OutPoint>,
+    pub status: Status,
+    /// The record the rules read at release (§5.6), present when it was a WAIT.
+    pub hold: Option<HoldRecord>,
+    /// Earliest release: 24 h after Confirm when a cap was exceeded, and the end
+    /// of every involved payee's cooling-off period.
+    pub release_at: u64,
+    /// An input was spent by a different transaction with at least
+    /// [`RELEASE_CONFIRMATIONS`]: no longer counted, reservations released.
+    pub voided: bool,
+    /// This transaction itself has at least [`RELEASE_CONFIRMATIONS`].
+    pub mined: bool,
+}
+
+/// The phone's persistent state. Fields are public so the app can encode it;
+/// change it only through the methods, which keep the write ordering.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct State {
+    pub payees: Vec<PayeeEntry>,
+    pub rules: Rules,
+    pub window: PerChain<u32>,
+    /// Loosened settings with the time they take effect.
+    pub pending: Vec<(u64, Setting)>,
+    pub approvals: Vec<ApprovalRecord>,
+}
+
+/// Durable storage for [`State`]. `commit` must return `Ok` only once the
+/// whole state is durably written (fsync or the platform's equivalent).
+pub trait Store {
+    type Error;
+    fn commit(&mut self, state: &State) -> Result<(), Self::Error>;
+}
+
+/// What the caller supplies for a check: the clock, the account keys with the
+/// used indices it last synced, the chain state, and an amount the owner
+/// entered on the phone. The account's windows and the chain's reservations
+/// are overwritten from [`State`].
+#[derive(Clone, Debug)]
+pub struct External {
+    pub now: u64,
+    pub account: Account,
+    pub chain: ChainState,
+    pub intended: Option<(String, u64)>,
+}
+
+/// Permission to show the signing QR. Only [`State::confirm`] and
+/// [`State::release`] make one, after the store confirmed the write.
+#[derive(Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ShowQr {
+    pub txid: Txid,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Confirmed {
+    Show(ShowQr),
+    /// The timed hold has started (or was already running for this txid).
+    Held {
+        txid: Txid,
+        release_at: u64,
+    },
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error<E> {
+    Store(E),
+    /// The rules' decision now; only MATCH and WAIT can be confirmed or released.
+    NotApprovable(Decision, Vec<Finding>),
+    NotHeld,
+    TooEarly {
+        release_at: u64,
+    },
+    UnknownPayee,
+    DuplicateName,
+    /// The script is already in the payee book.
+    ScriptInUse,
+    /// The script is derived from the owner's own account (§4.2).
+    OwnScript,
+    CoolingOffTooShort,
+    WindowTooLarge,
+}
+
+/// The cap a WAIT finding reports, if it is one.
+fn cap_kind(f: &Finding) -> Option<CapKind> {
+    Some(match f {
+        Finding::PayeeCapExceeded(n) => CapKind::Payee(n.clone()),
+        Finding::PayeeDayCapExceeded(n) => CapKind::PayeeDay(n.clone()),
+        Finding::PayeeMonthCapExceeded(n) => CapKind::PayeeMonth(n.clone()),
+        Finding::PaymentCapExceeded(_) => CapKind::Payment,
+        Finding::DayCapExceeded(_) => CapKind::Day,
+        Finding::MonthCapExceeded(_) => CapKind::Month,
+        _ => return None,
+    })
+}
+
+impl State {
+    pub fn new(rules: Rules) -> State {
+        State {
+            payees: Vec::new(),
+            rules,
+            window: PerChain {
+                external: 20,
+                internal: 20,
+            },
+            pending: Vec::new(),
+            approvals: Vec::new(),
+        }
+    }
+
+    fn commit<S: Store>(&mut self, store: &mut S, next: State) -> Result<(), Error<S::Error>> {
+        store.commit(&next).map_err(Error::Store)?;
+        *self = next;
+        Ok(())
+    }
+
+    pub fn approval(&self, txid: &Txid) -> Option<&ApprovalRecord> {
+        self.approvals.iter().find(|a| a.txid == *txid)
+    }
+
+    fn entry_mut(&mut self, name: &str) -> Option<&mut PayeeEntry> {
+        self.payees.iter_mut().find(|e| e.name == name)
+    }
+
+    // ------------------------------------------------------------ Rules (§4.3)
+
+    fn looser(&self, s: &Setting) -> bool {
+        let r = &self.rules;
+        let e = s
+            .payee()
+            .and_then(|n| self.payees.iter().find(|e| e.name == n));
+        match s {
+            Setting::FeeRateCap(v) => *v > r.fee_rate_cap,
+            Setting::FeeCap(v) => *v > r.fee_cap,
+            Setting::PaymentCap(v) => *v > r.payment_cap,
+            Setting::DayCap(v) => *v > r.day_cap,
+            Setting::MonthCap(v) => *v > r.month_cap,
+            Setting::AllowRbf(v) => *v && !r.allow_rbf,
+            Setting::Window(c, v) => *v > self.window.get(*c),
+            Setting::PayeeCap(_, v) => e.is_some_and(|e| opt_looser(e.cap, *v)),
+            Setting::PayeeDayCap(_, v) => e.is_some_and(|e| opt_looser(e.day_cap, *v)),
+            Setting::PayeeMonthCap(_, v) => e.is_some_and(|e| opt_looser(e.month_cap, *v)),
+            Setting::CoolingOff(_, v) => e.is_some_and(|e| *v < e.cooling_off),
+        }
+    }
+
+    fn apply(&mut self, s: &Setting) {
+        match s {
+            Setting::FeeRateCap(v) => self.rules.fee_rate_cap = *v,
+            Setting::FeeCap(v) => self.rules.fee_cap = *v,
+            Setting::PaymentCap(v) => self.rules.payment_cap = *v,
+            Setting::DayCap(v) => self.rules.day_cap = *v,
+            Setting::MonthCap(v) => self.rules.month_cap = *v,
+            Setting::AllowRbf(v) => self.rules.allow_rbf = *v,
+            Setting::Window(Chain::External, v) => self.window.external = *v,
+            Setting::Window(Chain::Internal, v) => self.window.internal = *v,
+            Setting::PayeeCap(n, v) => self.entry_mut(n).into_iter().for_each(|e| e.cap = *v),
+            Setting::PayeeDayCap(n, v) => {
+                self.entry_mut(n).into_iter().for_each(|e| e.day_cap = *v)
+            }
+            Setting::PayeeMonthCap(n, v) => {
+                self.entry_mut(n).into_iter().for_each(|e| e.month_cap = *v)
+            }
+            Setting::CoolingOff(n, v) => self
+                .entry_mut(n)
+                .into_iter()
+                .for_each(|e| e.cooling_off = *v),
+        }
+    }
+
+    /// The state with every loosening due by `now` applied.
+    pub fn settled(&self, now: u64) -> State {
+        let mut st = self.clone();
+        let (due, later): (Vec<_>, Vec<_>) = st.pending.drain(..).partition(|(t, _)| *t <= now);
+        st.pending = later;
+        for (_, s) in &due {
+            st.apply(s);
+        }
+        st
+    }
+
+    /// Change a rule. A tightening applies at once, including to payments
+    /// already waiting; a loosening takes effect [`LOOSEN_DELAY`] later, with
+    /// no waiver. Either replaces a pending change to the same rule. Returns
+    /// when the change takes effect.
+    pub fn set<S: Store>(
+        &mut self,
+        store: &mut S,
+        s: Setting,
+        now: u64,
+    ) -> Result<u64, Error<S::Error>> {
+        if let Some(n) = s.payee() {
+            if !self.payees.iter().any(|e| e.name == n) {
+                return Err(Error::UnknownPayee);
+            }
+        }
+        match s {
+            Setting::Window(_, v) if v > MAX_WINDOW => return Err(Error::WindowTooLarge),
+            Setting::CoolingOff(_, v) if v < DAY => return Err(Error::CoolingOffTooShort),
+            _ => {}
+        }
+        let mut next = self.settled(now);
+        next.pending.retain(|(_, p)| !p.same_target(&s));
+        let at = if next.looser(&s) {
+            let at = now.saturating_add(LOOSEN_DELAY);
+            next.pending.push((at, s));
+            at
+        } else {
+            next.apply(&s);
+            now
+        };
+        self.commit(store, next)?;
+        Ok(at)
+    }
+
+    // ------------------------------------------------------------ Payee book (§4.2)
+
+    fn check_new_script<E>(&self, account: &Account, script: &[u8]) -> Result<(), Error<E>> {
+        if locate(account, script).is_some() {
+            return Err(Error::OwnScript);
+        }
+        if self
+            .payees
+            .iter()
+            .any(|e| e.addresses.iter().any(|a| a.script == script))
+        {
+            return Err(Error::ScriptInUse);
+        }
+        Ok(())
+    }
+
+    /// Enroll a payee with one address. The app must have checked the device
+    /// unlock and shown the **new payee** warning. Caps start unset; setting
+    /// them later is a tightening and applies at once.
+    pub fn add_payee<S: Store>(
+        &mut self,
+        store: &mut S,
+        account: &Account,
+        name: String,
+        address: PayeeAddress,
+        cooling_off: u64,
+    ) -> Result<(), Error<S::Error>> {
+        if cooling_off < DAY {
+            return Err(Error::CoolingOffTooShort);
+        }
+        if self.payees.iter().any(|e| e.name == name) {
+            return Err(Error::DuplicateName);
+        }
+        self.check_new_script(account, &address.script)?;
+        let mut next = self.settled(address.added_at);
+        next.payees.push(PayeeEntry {
+            name,
+            addresses: alloc::vec![address],
+            cooling_off,
+            cap: None,
+            day_cap: None,
+            month_cap: None,
+        });
+        self.commit(store, next)
+    }
+
+    /// Add an address to an existing payee; it starts its own cooling-off.
+    pub fn add_address<S: Store>(
+        &mut self,
+        store: &mut S,
+        account: &Account,
+        name: &str,
+        address: PayeeAddress,
+    ) -> Result<(), Error<S::Error>> {
+        self.check_new_script(account, &address.script)?;
+        let mut next = self.settled(address.added_at);
+        next.entry_mut(name)
+            .ok_or(Error::UnknownPayee)?
+            .addresses
+            .push(address);
+        self.commit(store, next)
+    }
+
+    /// Remove a payee at once, with its pending rule changes, and cancel every
+    /// held payment to it. Returns the cancelled txids.
+    pub fn remove_payee<S: Store>(
+        &mut self,
+        store: &mut S,
+        name: &str,
+        now: u64,
+    ) -> Result<Vec<Txid>, Error<S::Error>> {
+        let mut next = self.settled(now);
+        let before = next.payees.len();
+        next.payees.retain(|e| e.name != name);
+        if next.payees.len() == before {
+            return Err(Error::UnknownPayee);
+        }
+        next.pending.retain(|(_, s)| s.payee() != Some(name));
+        let cancelled: Vec<Txid> = next
+            .approvals
+            .iter()
+            .filter(|a| a.status == Status::Held && a.paid.iter().any(|(n, _)| n == name))
+            .map(|a| a.txid)
+            .collect();
+        next.approvals.retain(|a| !cancelled.contains(&a.txid));
+        self.commit(store, next)?;
+        Ok(cancelled)
+    }
+
+    // ------------------------------------------------------------ Checks
+
+    /// The checker context for `p`: the caller's clock, account and chain, with
+    /// this state's payees, rules in force, windows, approvals, reservations
+    /// and the hold record for `p`'s txid.
+    pub fn context(&self, ext: External, p: &Psbt) -> Context {
+        let st = self.settled(ext.now);
+        let mut account = ext.account;
+        account.window = st.window;
+        let mut chain = ext.chain;
+        for a in st.approvals.iter().filter(|a| !a.voided) {
+            chain
+                .reserved
+                .extend(a.reserved.iter().map(|s| (s.clone(), a.txid)));
+        }
+        Context {
+            now: ext.now,
+            account,
+            payees: st.payees.iter().map(|e| e.for_tx(p)).collect(),
+            rules: st.rules.clone(),
+            history: st
+                .approvals
+                .iter()
+                .map(|a| Approval {
+                    txid: a.txid,
+                    time: a.confirmed_at,
+                    debit: a.debit,
+                    voided: a.voided,
+                    paid: a.paid.clone(),
+                })
+                .collect(),
+            chain,
+            intended: ext.intended,
+            hold: st.approval(&p.txid).and_then(|a| a.hold.clone()),
+        }
+    }
+
+    /// The owner confirmed the summary of `p`. On MATCH the approval is
+    /// recorded and the QR may be shown; on WAIT the timed hold starts. Either
+    /// way the reservations are written first. Confirming a txid again counts
+    /// it once: a held one reports its hold, a released one may be shown again
+    /// if it still MATCHes.
+    pub fn confirm<S: Store>(
+        &mut self,
+        store: &mut S,
+        ext: External,
+        p: &Psbt,
+    ) -> Result<Confirmed, Error<S::Error>> {
+        let (now, tip) = (ext.now, ext.chain.tip);
+        let existing = self.approval(&p.txid).map(|a| (a.status, a.release_at));
+        if let Some((Status::Held, release_at)) = existing {
+            return Ok(Confirmed::Held {
+                txid: p.txid,
+                release_at,
+            });
+        }
+        let ctx = self.context(ext, p);
+        let fs = findings(&ctx, p);
+        let d = verdict(&fs);
+        if existing.is_some() {
+            return match d {
+                Decision::Matched => Ok(Confirmed::Show(ShowQr { txid: p.txid })),
+                _ => Err(Error::NotApprovable(d, fs)),
+            };
+        }
+        if !matches!(d, Decision::Matched | Decision::Wait) {
+            return Err(Error::NotApprovable(d, fs));
+        }
+        let t = tally(&ctx, p).ok_or(Error::NotApprovable(Decision::Hold, Vec::new()))?;
+        let caps: Vec<(CapKind, u64)> = fs
+            .iter()
+            .filter_map(cap_kind)
+            .filter_map(|k| cap_limit(&ctx, &k).map(|l| (k, l)))
+            .collect();
+        let cap_release = if caps.is_empty() {
+            0
+        } else {
+            now.saturating_add(DAY)
+        };
+        let cooling_release = fs
+            .iter()
+            .filter_map(|f| match f {
+                Finding::PayeeCoolingOff(n) => ctx.payees.iter().find(|e| e.name == *n),
+                _ => None,
+            })
+            .map(|e| {
+                e.enrolled_at
+                    .saturating_add(core::cmp::max(e.cooling_off, DAY))
+            })
+            .max()
+            .unwrap_or(0);
+        let held = d == Decision::Wait;
+        let release_at = core::cmp::max(cap_release, cooling_release);
+        let mut next = self.settled(now);
+        next.approvals.push(ApprovalRecord {
+            txid: p.txid,
+            confirmed_at: now,
+            debit: t.debit,
+            paid: t.paid,
+            reserved: t.owner_scripts,
+            inputs: p.inputs.iter().map(|i| i.prevout).collect(),
+            status: if held { Status::Held } else { Status::Released },
+            hold: held.then_some(HoldRecord {
+                txid: p.txid,
+                confirmed_at: now,
+                tip_at_confirm: tip,
+                caps,
+            }),
+            release_at,
+            voided: false,
+            mined: false,
+        });
+        self.commit(store, next)?;
+        Ok(if held {
+            Confirmed::Held {
+                txid: p.txid,
+                release_at,
+            }
+        } else {
+            Confirmed::Show(ShowQr { txid: p.txid })
+        })
+    }
+
+    /// Release a timed hold: the owner opened the payment after its release
+    /// time, unlocked the phone and synced the chain. Every check runs again on
+    /// the same bytes with the hold record as evidence; anything but MATCH is
+    /// returned as the new decision and the hold stays.
+    pub fn release<S: Store>(
+        &mut self,
+        store: &mut S,
+        ext: External,
+        p: &Psbt,
+    ) -> Result<ShowQr, Error<S::Error>> {
+        let now = ext.now;
+        let a = self.approval(&p.txid).ok_or(Error::NotHeld)?;
+        if a.status != Status::Held {
+            return Err(Error::NotHeld);
+        }
+        if now < a.release_at {
+            return Err(Error::TooEarly {
+                release_at: a.release_at,
+            });
+        }
+        let ctx = self.context(ext, p);
+        let fs = findings(&ctx, p);
+        let d = verdict(&fs);
+        if d != Decision::Matched {
+            return Err(Error::NotApprovable(d, fs));
+        }
+        let mut next = self.settled(now);
+        for r in next.approvals.iter_mut().filter(|r| r.txid == p.txid) {
+            r.status = Status::Released;
+        }
+        self.commit(store, next)?;
+        Ok(ShowQr { txid: p.txid })
+    }
+
+    /// Cancel a held payment and release its reservations. It needs no
+    /// authentication, since it only makes things safer (§5.6).
+    pub fn cancel<S: Store>(
+        &mut self,
+        store: &mut S,
+        txid: &Txid,
+        now: u64,
+    ) -> Result<(), Error<S::Error>> {
+        if self.approval(txid).map(|a| a.status) != Some(Status::Held) {
+            return Err(Error::NotHeld);
+        }
+        let mut next = self.settled(now);
+        next.approvals.retain(|a| a.txid != *txid);
+        self.commit(store, next)
+    }
+
+    /// Record spends of approved inputs from the chain source: `(outpoint,
+    /// spending txid, confirmations)`. A spend by a different transaction with
+    /// at least [`RELEASE_CONFIRMATIONS`] voids the approval and releases its
+    /// reservations; a held one is dropped. Seeing inputs unspent proves
+    /// nothing and changes nothing. Approvals past the 30-day window that are
+    /// voided or mined are forgotten.
+    pub fn observe_spends<S: Store>(
+        &mut self,
+        store: &mut S,
+        spends: &[(OutPoint, Txid, u64)],
+        now: u64,
+    ) -> Result<(), Error<S::Error>> {
+        let mut next = self.settled(now);
+        for a in next.approvals.iter_mut() {
+            for (o, by, n) in spends {
+                if *n >= RELEASE_CONFIRMATIONS && a.inputs.contains(o) {
+                    if *by == a.txid {
+                        a.mined = true;
+                    } else {
+                        a.voided = true;
+                    }
+                }
+            }
+        }
+        next.approvals.retain(|a| {
+            !(a.voided && a.status == Status::Held)
+                && !(a.status == Status::Released
+                    && (a.voided || a.mined)
+                    && a.confirmed_at.saturating_add(MONTH) <= now)
+        });
+        if next == *self {
+            return Ok(());
+        }
+        self.commit(store, next)
+    }
+}
