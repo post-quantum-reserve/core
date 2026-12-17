@@ -412,7 +412,8 @@ class WorkflowTests(unittest.TestCase):
             Path(d, "pr-commits.txt").write_text("")
             env = dict(os.environ, RUNNER_TEMP=d, GITHUB_OUTPUT=str(Path(d, "out")), FAMILY="meta",
                        GITHUB_EVENT_NAME=event)
-            r = subprocess.run(["bash", "-c", script], cwd=root, env=env, capture_output=True, text=True)
+            # GitHub Actions runs `shell: bash` as below; plain `bash -c` hid errexit (Gemini pass on 7110a49).
+            r = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", script], cwd=root, env=env, capture_output=True, text=True)
             out = Path(d, "out").read_text() if Path(d, "out").exists() else ""
         return r.returncode, r.stdout, out
 
