@@ -1093,3 +1093,122 @@ fn oversized_or_endless_notifications_are_refused() {
     }
     assert!(Electrum::connect(fs).is_ok());
 }
+
+// ------------------------------------------------------------ review of c07c35b
+
+#[test]
+fn kept_transactions_have_a_total_byte_cap() {
+    let f = fixture();
+    let mut cs = start(&f);
+    cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
+    let total: usize = cs.snapshot().txs.iter().map(|t| t.raw.len()).sum();
+    let init = |cap: usize| {
+        let mut cfg = config(&f);
+        cfg.max_kept_bytes = cap;
+        ChainSource::init(
+            &mut server(&f, "A"),
+            enrollment(&f),
+            Network::Regtest,
+            Checkpoint::default_for(Network::Regtest),
+            cfg,
+        )
+        .unwrap()
+    };
+    // A byte under the wallet's real total fails.
+    let mut tight = init(total - 1);
+    assert_eq!(
+        tight.sync(&mut server(&f, "A"), now(&f, "A")).unwrap_err(),
+        Error::TooMuchData
+    );
+    // At exactly the total it syncs, and again from the cache.
+    let mut exact = init(total);
+    exact.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
+    exact.sync(&mut server(&f, "A"), now(&f, "A") + 1).unwrap();
+    let held = exact.snapshot().clone();
+    // One more unconfirmed payment to a used address: cached bytes count,
+    // so the sync fails and the snapshot stays as it was.
+    let s0 = enrollment(&f).derive(Chain::External, 0).unwrap().script;
+    let mut tx = hex("02000000");
+    tx.push(1);
+    tx.extend([7u8; 32]);
+    tx.extend([0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 1]);
+    tx.extend(5000u64.to_le_bytes());
+    tx.push(s0.len() as u8);
+    tx.extend(&s0);
+    tx.extend([0, 0, 0, 0]);
+    let txid = hash_to_display_hex(&aegis_check::tx::parse_tx(&tx, false).unwrap().txid());
+    let mut fs = FakeServer::new(&f["servers"]["A"]);
+    fs.state["history"][&script_hash(&s0)]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"height": 0, "tx_hash": txid}));
+    fs.state["txs"][&txid] = json!(aegis_chain::to_hex(&tx));
+    assert_eq!(
+        exact
+            .sync(&mut Electrum::connect(fs).unwrap(), now(&f, "A") + 2)
+            .unwrap_err(),
+        Error::TooMuchData
+    );
+    assert_eq!(exact.snapshot(), &held);
+    // The stored state is held to the same cap.
+    let cp = Checkpoint::default_for(Network::Regtest);
+    let mut cfg = config(&f);
+    cfg.max_kept_bytes = total - 1;
+    assert_eq!(
+        ChainSource::decode(&cs.encode(), Network::Regtest, cp, enrollment(&f), cfg).unwrap_err(),
+        Error::Store("kept bytes".to_string())
+    );
+}
+
+#[test]
+fn decode_refuses_duplicate_and_oversized_transactions() {
+    let f = fixture();
+    let mut cs = start(&f);
+    cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
+    let b = cs.encode();
+    let chain_len = u64::from_le_bytes(b[8..16].try_into().unwrap()) as usize;
+    let count_at = 16 + chain_len + 16;
+    let n = u64::from_le_bytes(b[count_at..count_at + 8].try_into().unwrap());
+    assert_eq!(n as usize, cs.snapshot().txs.len());
+    // The first record, appended again.
+    let t = &cs.snapshot().txs[0];
+    let mut rec = (t.raw.len() as u64).to_le_bytes().to_vec();
+    rec.extend_from_slice(&t.raw);
+    match (&t.height, &t.proof) {
+        (Some(h), Some(p)) => {
+            rec.push(1);
+            rec.extend_from_slice(&h.to_le_bytes());
+            rec.extend_from_slice(&p.pos.to_le_bytes());
+            rec.push(p.branch.len() as u8);
+            for s in &p.branch {
+                rec.extend_from_slice(s);
+            }
+        }
+        _ => rec.push(0),
+    }
+    let start_at = count_at + 8;
+    assert_eq!(&b[start_at..start_at + rec.len()], rec.as_slice());
+    let mut dup = b.clone();
+    dup[count_at..count_at + 8].copy_from_slice(&(n + 1).to_le_bytes());
+    dup.extend_from_slice(&rec);
+    let dec = |x: &[u8]| {
+        ChainSource::decode(
+            x,
+            Network::Regtest,
+            Checkpoint::default_for(Network::Regtest),
+            enrollment(&f),
+            config(&f),
+        )
+    };
+    assert!(dec(&b).is_ok());
+    assert_eq!(
+        dec(&dup).unwrap_err(),
+        Error::Store("duplicate tx".to_string())
+    );
+    // A record claiming more than MAX_TX_BYTES is refused before parsing.
+    let mut big = b.clone();
+    big[start_at..start_at + 8]
+        .copy_from_slice(&((aegis_chain::wallet::MAX_TX_BYTES + 1) as u64).to_le_bytes());
+    big.extend(std::iter::repeat_n(0u8, aegis_chain::wallet::MAX_TX_BYTES));
+    assert_eq!(dec(&big).unwrap_err(), Error::Store("tx size".to_string()));
+}

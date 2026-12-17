@@ -38,6 +38,11 @@ pub struct Config {
     pub max_tip_age: Option<u64>,
     /// Most transaction bytes one sync downloads. More is `Error::TooMuchData`.
     pub max_sync_bytes: usize,
+    /// Most raw transaction bytes the snapshot keeps (and `encode` stores),
+    /// cached or new. More is `Error::TooMuchData`, so a server padding a
+    /// used address's history across syncs makes the sync fail instead of
+    /// growing the store.
+    pub max_kept_bytes: usize,
 }
 
 /// Largest transaction accepted from a server: a standard transaction's
@@ -67,6 +72,7 @@ impl Config {
                 _ => Some(3 * HOUR),
             },
             max_sync_bytes: 16 * 1024 * 1024,
+            max_kept_bytes: 32 * 1024 * 1024,
         }
     }
 }
@@ -325,8 +331,8 @@ pub struct ChainSource {
     enrollment: Enrollment,
     cfg: Config,
     chain: HeaderChain,
-    /// Raw transactions by txid. A txid fixes the bytes, so entries never go stale.
-    cache: BTreeMap<Txid, Vec<u8>>,
+    /// The snapshot's transactions double as the download cache (a txid
+    /// fixes the bytes, so they never go stale); no second copy is kept.
     snapshot: Snapshot,
 }
 
@@ -347,7 +353,6 @@ impl ChainSource {
             enrollment,
             cfg,
             chain,
-            cache: BTreeMap::new(),
             snapshot,
         })
     }
@@ -373,7 +378,7 @@ impl ChainSource {
 
     /// Raw transactions kept between syncs: exactly the snapshot's.
     pub fn cached_transactions(&self) -> usize {
-        self.cache.len()
+        self.snapshot.txs.len()
     }
 
     /// Sync headers, then scan both chains. All or nothing: on any error the
@@ -401,9 +406,6 @@ impl ChainSource {
         }
         let txs = relevant(txs, &scanned);
         let (highest_used, used) = usage(&self.enrollment, self.cfg.window, &txs);
-        // Keep only what the snapshot holds, so the cache cannot grow from
-        // padded history across syncs.
-        let cache = txs.iter().map(|t| (t.txid, t.raw.clone())).collect();
         self.snapshot = Snapshot {
             network: chain.network(),
             tip_height: chain.tip_height(),
@@ -415,7 +417,6 @@ impl ChainSource {
             txs,
         };
         self.chain = chain;
-        self.cache = cache;
         Ok(&self.snapshot)
     }
 
@@ -431,6 +432,13 @@ impl ChainSource {
     ) -> Result<(), Error> {
         let mut seen: BTreeMap<Txid, ()> = BTreeMap::new();
         let mut budget = self.cfg.max_sync_bytes;
+        let mut kept_bytes: usize = 0;
+        let cache: BTreeMap<Txid, &[u8]> = self
+            .snapshot
+            .txs
+            .iter()
+            .map(|t| (t.txid, t.raw.as_slice()))
+            .collect();
         for c in [Chain::External, Chain::Internal] {
             let mut h: Option<u32> = None;
             let mut i: u64 = 0;
@@ -453,8 +461,8 @@ impl ChainSource {
                         continue;
                     }
                     // Only downloads count against the budget, not cached transactions.
-                    let raw = match self.cache.get(&item.txid) {
-                        Some(r) => r.clone(),
+                    let raw = match cache.get(&item.txid) {
+                        Some(r) => r.to_vec(),
                         None => {
                             let r = src.transaction(&item.txid)?;
                             if r.len() > MAX_TX_BYTES {
@@ -517,6 +525,10 @@ impl ChainSource {
                     } else {
                         (None, None)
                     };
+                    kept_bytes = kept_bytes
+                        .checked_add(raw.len())
+                        .filter(|k| *k <= self.cfg.max_kept_bytes)
+                        .ok_or(Error::TooMuchData)?;
                     txs.push(WalletTx {
                         txid: item.txid,
                         raw,
@@ -587,10 +599,18 @@ impl ChainSource {
             return Err(bad("tip"));
         }
         let n = r.u64()?;
-        let mut txs = Vec::new();
-        let mut cache = BTreeMap::new();
+        let mut txs: Vec<WalletTx> = Vec::new();
+        let mut ids: BTreeMap<Txid, ()> = BTreeMap::new();
+        let mut kept_bytes: usize = 0;
         for _ in 0..n {
             let raw = r.bytes()?.to_vec();
+            if raw.len() > MAX_TX_BYTES {
+                return Err(bad("tx size"));
+            }
+            kept_bytes = kept_bytes
+                .checked_add(raw.len())
+                .filter(|k| *k <= cfg.max_kept_bytes)
+                .ok_or_else(|| bad("kept bytes"))?;
             let tx = parse_tx(&raw, true).map_err(|_| bad("tx"))?;
             let txid = tx.txid();
             let (height, proof) = match r.take(1)?[0] {
@@ -611,7 +631,9 @@ impl ChainSource {
                 _ => return Err(bad("tag")),
             };
             verified_tx(&txid, &raw).map_err(|_| bad("tx"))?;
-            cache.insert(txid, raw.clone());
+            if ids.insert(txid, ()).is_some() {
+                return Err(bad("duplicate tx"));
+            }
             txs.push(WalletTx {
                 txid,
                 raw,
@@ -638,7 +660,6 @@ impl ChainSource {
             enrollment,
             cfg,
             chain,
-            cache,
             snapshot,
         })
     }
