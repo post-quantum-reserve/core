@@ -67,6 +67,7 @@ def outputKeyName : OutputKey → String
 
 def decisionName : Decision → String
   | .matched => "MATCH"
+  | .wait => "WAIT"
   | .hold => "HOLD"
   | .reject => "REJECT"
 
@@ -124,21 +125,35 @@ def approval (h : Approval) : Json :=
     ("voided", Json.bool h.voided),
     ("paid", arr (fun (q : String × Nat) => Json.arr #[Json.str q.1, num q.2]) h.paid)]
 
+def tagged (t : String) (args : List Json) : Json :=
+  Json.mkObj [("tag", Json.str t), ("args", Json.arr args.toArray)]
+
 def chainState (c : ChainState) : Json :=
   Json.mkObj [("tip", num c.tip), ("synced_at", num c.syncedAt),
     ("utxos", arr (fun (u : OutPoint × TxOut) => Json.mkObj [("outpoint", outPoint u.1), ("txout", txOut u.2)]) c.utxos),
     ("used", arr hex c.used),
     ("reserved", arr (fun (r : Bytes × Bytes) => Json.mkObj [("script", hex r.1), ("txid", hex r.2)]) c.reserved),
-    ("confirmations", arr (fun (u : OutPoint × Nat) => Json.mkObj [("outpoint", outPoint u.1), ("count", num u.2)]) c.confirmations)]
+    ("confirmations", arr (fun (u : OutPoint × Nat) => Json.mkObj [("outpoint", outPoint u.1), ("count", num u.2)]) c.confirmations),
+    ("mtp", num c.mtp)]
+
+def capKind : CapKind → Json
+  | .payee n => tagged "payee" [Json.str n]
+  | .payeeDay n => tagged "payee_day" [Json.str n]
+  | .payeeMonth n => tagged "payee_month" [Json.str n]
+  | .payment => tagged "payment" []
+  | .day => tagged "day" []
+  | .month => tagged "month" []
+
+def holdRecord (h : HoldRecord) : Json :=
+  Json.mkObj [("txid", hex h.txid), ("confirmed_at", num h.confirmedAt),
+    ("tip_at_confirm", num h.tipAtConfirm), ("caps", arr capKind h.caps)]
 
 /-- `acct` is the index of the context's account in the top-level `accounts` list. -/
 def context (c : Context) (acct : Nat) : Json :=
   Json.mkObj [("now", num c.now), ("account", num acct), ("payees", arr payee c.payees),
     ("rules", rules c.rules), ("history", arr approval c.history), ("chain", chainState c.chain),
-    ("intended", opt (fun (q : String × Nat) => Json.mkObj [("name", Json.str q.1), ("amount", num q.2)]) c.intended)]
-
-def tagged (t : String) (args : List Json) : Json :=
-  Json.mkObj [("tag", Json.str t), ("args", Json.arr args.toArray)]
+    ("intended", opt (fun (q : String × Nat) => Json.mkObj [("name", Json.str q.1), ("amount", num q.2)]) c.intended),
+    ("hold", opt holdRecord c.hold)]
 
 def finding : Finding → Json
   | .unsupportedAccount => tagged "unsupported_account" []

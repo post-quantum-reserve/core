@@ -2,7 +2,7 @@
 //!
 //! * [`rules`] is a line-by-line port of `Aegis.Checker.check` from
 //!   `lean/aegis-checker/AegisChecker/RulesSpec.lean`. It reads a decoded PSBT and
-//!   the owner's context and returns MATCH, HOLD or REJECT with its findings.
+//!   the owner's context and returns MATCH, WAIT, HOLD or REJECT with its findings.
 //! * [`psbt`] is the byte-level reader: PSBT v0 (BIP 174) and v2 (BIP 370) into
 //!   the decoded form [`rules`] reads, with the txids it hashed itself.
 //! * [`tx`] parses and serializes transactions and computes txids.

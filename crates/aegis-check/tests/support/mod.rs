@@ -275,8 +275,28 @@ pub fn context(v: &Value, accounts: &[Account]) -> Context {
             confirmations: list(&c["confirmations"], |x| {
                 (outpoint(&x["outpoint"]), u(&x["count"]))
             }),
+            mtp: u(&c["mtp"]),
         },
         intended: opt(&v["intended"], |q| (s(&q["name"]), u(&q["amount"]))),
+        hold: opt(&v["hold"], |h| HoldRecord {
+            txid: arr32(&h["txid"]),
+            confirmed_at: u(&h["confirmed_at"]),
+            tip_at_confirm: u(&h["tip_at_confirm"]),
+            caps: list(&h["caps"], cap_kind),
+        }),
+    }
+}
+
+fn cap_kind(v: &Value) -> CapKind {
+    let a = &v["args"];
+    match v["tag"].as_str().expect("tag") {
+        "payee" => CapKind::Payee(s(&a[0])),
+        "payee_day" => CapKind::PayeeDay(s(&a[0])),
+        "payee_month" => CapKind::PayeeMonth(s(&a[0])),
+        "payment" => CapKind::Payment,
+        "day" => CapKind::Day,
+        "month" => CapKind::Month,
+        t => panic!("cap kind {t}"),
     }
 }
 
@@ -337,6 +357,7 @@ pub fn finding(v: &Value) -> Finding {
 pub fn decision(v: &Value) -> Decision {
     match v.as_str() {
         Some("MATCH") => Decision::Matched,
+        Some("WAIT") => Decision::Wait,
         Some("HOLD") => Decision::Hold,
         Some("REJECT") => Decision::Reject,
         _ => panic!("decision {v}"),
@@ -795,6 +816,9 @@ pub fn materialize(v: &Vector) -> Materialized {
         c.0 = m.op(&c.0);
     }
     for h in ctx.history.iter_mut() {
+        h.txid = m.get(&h.txid);
+    }
+    if let Some(h) = ctx.hold.as_mut() {
         h.txid = m.get(&h.txid);
     }
     let because = v.because.iter().map(|f| map_finding(f, &m)).collect();

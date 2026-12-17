@@ -12,7 +12,7 @@
 //!   seen as such (the Lean rules use unbounded `Nat`).
 //! * Subtraction saturates at zero where Lean's `Nat` subtraction does:
 //!   `est - out_sum` and `est - owner_return` in [`partial_amount_findings`] and
-//!   `tip - 100` in [`locktime_allowed`].
+//!   `tip - 100` in [`locktime_allowed`] (Lean `tipAtConfirm - 100` too).
 //! * Times, heights and window bounds are `u64`; the sums `enrolled_at +
 //!   cooling_off`, `synced_at + day` and `time + len` saturate, which can only
 //!   matter beyond the year 584 billion.
@@ -283,6 +283,31 @@ pub struct ChainState {
     pub reserved: Vec<(Bytes, Txid)>,
     /// Verified confirmations of funding outputs, where the chain source knows them.
     pub confirmations: Vec<(OutPoint, u64)>,
+    /// Median time past of the synced tip, read only when releasing a timed hold (§5.6).
+    pub mtp: u64,
+}
+
+/// The caps a timed hold can cover (§5.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CapKind {
+    Payee(alloc::string::String),
+    PayeeDay(alloc::string::String),
+    PayeeMonth(alloc::string::String),
+    Payment,
+    Day,
+    Month,
+}
+
+/// §5.6: what the phone wrote durably when the owner confirmed a WAIT.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HoldRecord {
+    /// The exact unsigned transaction the owner confirmed.
+    pub txid: Txid,
+    pub confirmed_at: u64,
+    /// The tip at Confirm, which sets the locktime lower bound at release.
+    pub tip_at_confirm: u64,
+    /// The caps that were exceeded at Confirm.
+    pub caps: Vec<CapKind>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -295,13 +320,17 @@ pub struct Context {
     pub chain: ChainState,
     /// An amount the owner entered on the phone for the named payee (§5.2).
     pub intended: Option<(alloc::string::String, u64)>,
+    /// The timed-hold record, when the owner confirmed a WAIT (§5.6).
+    pub hold: Option<HoldRecord>,
 }
 
 // ---------------------------------------------------------------- Findings and decision
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// §5.6, in rising precedence: MATCH, WAIT, HOLD, REJECT.
 pub enum Decision {
     Matched,
+    Wait,
     Hold,
     Reject,
 }
@@ -376,25 +405,33 @@ impl Finding {
             | FundingMissing(_)
             | InputNotOwned(_)
             | SplitChange
-            | PayeeCoolingOff(_)
             | VersionNotTwo
             | LocktimeNotAllowed
             | RelativeLockAge(_)
             | RbfNotAllowed => Decision::Hold,
+            PayeeCoolingOff(_)
+            | PayeeCapExceeded(_)
+            | PayeeDayCapExceeded(_)
+            | PayeeMonthCapExceeded(_)
+            | PaymentCapExceeded(_)
+            | DayCapExceeded(_)
+            | MonthCapExceeded(_) => Decision::Wait,
             _ => Decision::Reject,
         }
     }
 }
 
-/// §5.6: a definite violation takes precedence over missing evidence, and MATCH
-/// needs every check to pass.
+/// §5.6: a definite violation takes precedence over missing evidence, either
+/// takes precedence over a timed hold, and MATCH needs every check to pass.
 pub fn verdict(fs: &[Finding]) -> Decision {
     if fs.iter().any(|f| f.severity() == Decision::Reject) {
         Decision::Reject
+    } else if fs.iter().any(|f| f.severity() == Decision::Hold) {
+        Decision::Hold
     } else if fs.is_empty() {
         Decision::Matched
     } else {
-        Decision::Hold
+        Decision::Wait
     }
 }
 
@@ -403,6 +440,46 @@ fn need(ok: bool, f: Finding) -> Vec<Finding> {
         Vec::new()
     } else {
         alloc::vec![f]
+    }
+}
+
+const DAY: u64 = 86400;
+
+// ---------------------------------------------------------------- Timed hold (§5.6)
+
+/// The hold record, only when it is for this exact unsigned transaction.
+fn hold_for<'a>(ctx: &'a Context, p: &Psbt) -> Option<&'a HoldRecord> {
+    ctx.hold.as_ref().filter(|h| h.txid == p.txid)
+}
+
+/// The time the cooling-off rule reads: with a hold record for this
+/// transaction, the earlier of the phone clock and the tip's median time past.
+fn clock(ctx: &Context, p: &Psbt) -> u64 {
+    match hold_for(ctx, p) {
+        Some(_) => core::cmp::min(ctx.now, ctx.chain.mtp),
+        None => ctx.now,
+    }
+}
+
+/// Cooling-off lasts at least 24 hours whatever the entry says (§4.2).
+fn cooling_end(e: &Payee) -> u64 {
+    e.enrolled_at
+        .saturating_add(core::cmp::max(e.cooling_off, DAY))
+}
+
+/// A cap counts as met when the hold record for this exact txid lists it, 24
+/// hours have passed since Confirm on both clocks, and the tip was synced
+/// within the last hour.
+pub fn waived(ctx: &Context, p: &Psbt, c: &CapKind) -> bool {
+    match hold_for(ctx, p) {
+        Some(h) => {
+            let release = h.confirmed_at.saturating_add(DAY);
+            h.caps.contains(c)
+                && ctx.now <= ctx.chain.synced_at.saturating_add(3600)
+                && release <= ctx.now
+                && release <= ctx.chain.mtp
+        }
+        None => false,
     }
 }
 
@@ -745,7 +822,7 @@ fn output_findings(v: &View, o: &Output) -> Vec<Finding> {
     match classify(v, o) {
         OutputClass::Payee(e) => {
             fs.extend(need(
-                ctx.now >= e.enrolled_at.saturating_add(e.cooling_off),
+                clock(ctx, v.p) >= cooling_end(e),
                 Finding::PayeeCoolingOff(e.name.clone()),
             ));
             fs.extend(need(
@@ -822,8 +899,6 @@ fn fee_limit(ctx: &Context, p: &Psbt) -> Amount {
     )
 }
 
-const DAY: u64 = 86400;
-
 /// Approvals still counted in a window of `len` seconds.
 fn counted<'a>(ctx: &'a Context, p: &'a Psbt, len: u64) -> impl Iterator<Item = &'a Approval> {
     ctx.history
@@ -875,15 +950,15 @@ fn cap_findings(v: &View, fee: Amount, fee_cap: Amount, debit: Amount) -> Vec<Fi
     let day30 = window_total(ctx, p, 30 * DAY) + debit;
     let mut fs = need(fee <= fee_cap, Finding::FeeOverCap { fee, cap: fee_cap });
     fs.extend(need(
-        debit <= ctx.rules.payment_cap as Amount,
+        debit <= ctx.rules.payment_cap as Amount || waived(ctx, p, &CapKind::Payment),
         Finding::PaymentCapExceeded(debit),
     ));
     fs.extend(need(
-        day24 <= ctx.rules.day_cap as Amount,
+        day24 <= ctx.rules.day_cap as Amount || waived(ctx, p, &CapKind::Day),
         Finding::DayCapExceeded(day24),
     ));
     fs.extend(need(
-        day30 <= ctx.rules.month_cap as Amount,
+        day30 <= ctx.rules.month_cap as Amount || waived(ctx, p, &CapKind::Month),
         Finding::MonthCapExceeded(day30),
     ));
     fs
@@ -943,7 +1018,10 @@ fn payee_cap_findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
     let mut fs: Vec<Finding> = ctx
         .payees
         .iter()
-        .filter(|e| matches!(e.cap, Some(c) if (c as Amount) < paid_to(p, e)))
+        .filter(|e| {
+            matches!(e.cap, Some(c) if (c as Amount) < paid_to(p, e))
+                && !waived(ctx, p, &CapKind::Payee(e.name.clone()))
+        })
         .map(|e| Finding::PayeeCapExceeded(e.name.clone()))
         .collect();
     fs.extend(
@@ -952,6 +1030,7 @@ fn payee_cap_findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
             .filter(|e| {
                 matches!(e.day_cap, Some(c)
                     if (c as Amount) < payee_window_total(ctx, p, e, DAY) + paid_to(p, e))
+                    && !waived(ctx, p, &CapKind::PayeeDay(e.name.clone()))
             })
             .map(|e| Finding::PayeeDayCapExceeded(e.name.clone())),
     );
@@ -961,6 +1040,7 @@ fn payee_cap_findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
             .filter(|e| {
                 matches!(e.month_cap, Some(c)
                     if (c as Amount) < payee_window_total(ctx, p, e, 30 * DAY) + paid_to(p, e))
+                    && !waived(ctx, p, &CapKind::PayeeMonth(e.name.clone()))
             })
             .map(|e| Finding::PayeeMonthCapExceeded(e.name.clone())),
     );
@@ -969,9 +1049,21 @@ fn payee_cap_findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
 
 // ---------------------------------------------------------------- Transaction-level rules
 
-fn locktime_allowed(ctx: &Context, lt: u32) -> bool {
-    let lt = lt as u64;
-    lt == 0 || (lt < 500_000_000 && ctx.chain.tip.saturating_sub(100) <= lt && lt <= ctx.chain.tip)
+/// The tip that sets the locktime lower bound: the tip at Confirm when
+/// releasing a timed hold (§5.6).
+fn lock_floor_tip(ctx: &Context, p: &Psbt) -> u64 {
+    match hold_for(ctx, p) {
+        Some(h) => h.tip_at_confirm,
+        None => ctx.chain.tip,
+    }
+}
+
+fn locktime_allowed(ctx: &Context, p: &Psbt) -> bool {
+    let lt = p.locktime as u64;
+    lt == 0
+        || (lt < 500_000_000
+            && lock_floor_tip(ctx, p).saturating_sub(100) <= lt
+            && lt <= ctx.chain.tip)
 }
 
 fn signals_rbf(p: &Psbt) -> bool {
@@ -1021,10 +1113,7 @@ fn tx_findings(v: &View) -> Vec<Finding> {
             .map(|k| Finding::GlobalKeyNotAllowed(*k)),
     );
     fs.extend(need(p.tx_version == 2, Finding::VersionNotTwo));
-    fs.extend(need(
-        locktime_allowed(ctx, p.locktime),
-        Finding::LocktimeNotAllowed,
-    ));
+    fs.extend(need(locktime_allowed(ctx, p), Finding::LocktimeNotAllowed));
     fs.extend(need(
         ctx.rules.allow_rbf || !signals_rbf(p),
         Finding::RbfNotAllowed,

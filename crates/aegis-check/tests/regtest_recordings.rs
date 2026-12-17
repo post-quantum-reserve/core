@@ -163,8 +163,10 @@ fn context(r: &Recording) -> Context {
                     )
                 })
                 .collect(),
+            mtp: NOW - 3600,
         },
         intended: Some(("recipient".into(), r.amount)),
+        hold: None,
     }
 }
 
@@ -395,14 +397,48 @@ fn chain_state_changes_the_decision() {
         |f| matches!(f, Finding::UnknownOutput(_)),
     );
 
-    // A tighter debit cap than the payment: REJECT.
+    // A tighter debit cap than the payment: WAIT (§5.6), then released by a
+    // hold record for this exact txid once a day has passed on both clocks.
     let mut tight = context(&r);
     tight.rules.payment_cap = r.amount;
     expect(
         "fixture",
         "debit cap",
         check_bytes(&tight, &bytes),
-        Decision::Reject,
+        Decision::Wait,
         |f| matches!(f, Finding::PaymentCapExceeded(_)),
+    );
+    let record = |txid, confirmed_at, caps| HoldRecord {
+        txid,
+        confirmed_at,
+        tip_at_confirm: 200,
+        caps,
+    };
+    let txid = r.unsigned.txid();
+    let mut released = tight.clone();
+    released.hold = Some(record(txid, NOW - 86400 - 7200, vec![CapKind::Payment]));
+    assert_eq!(
+        check_bytes(&released, &bytes).0,
+        Decision::Matched,
+        "released hold"
+    );
+    // Same record before the median time past has caught up: still WAIT.
+    let mut early = released.clone();
+    early.chain.mtp = NOW - 86400 - 7200 + 86400 - 1;
+    assert_eq!(
+        check_bytes(&early, &bytes).0,
+        Decision::Wait,
+        "MTP not yet past"
+    );
+    // A record for another transaction, or one listing another cap, releases nothing.
+    let mut other = tight.clone();
+    other.hold = Some(record([7; 32], NOW - 2 * 86400, vec![CapKind::Payment]));
+    assert_eq!(check_bytes(&other, &bytes).0, Decision::Wait, "other txid");
+    let mut wrong_cap = tight.clone();
+    wrong_cap.hold = Some(record(txid, NOW - 2 * 86400, vec![CapKind::Day]));
+    assert_eq!(
+        check_bytes(&wrong_cap, &bytes).0,
+        Decision::Wait,
+        "other cap"
     );
 }

@@ -71,6 +71,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -82,6 +83,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -162,6 +164,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -173,6 +176,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -258,6 +262,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -269,6 +274,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -355,6 +361,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -366,6 +373,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -453,6 +461,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -464,6 +473,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -550,6 +560,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -561,6 +572,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -641,6 +653,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -652,6 +665,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -746,6 +760,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -757,6 +772,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -849,6 +865,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -860,6 +877,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -940,6 +958,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -951,6 +970,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -1031,6 +1051,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -1042,6 +1063,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -1117,6 +1139,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -1128,6 +1151,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -1208,6 +1232,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -1219,6 +1244,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -1299,6 +1325,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos":
@@ -1317,6 +1344,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -1392,6 +1420,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos":
@@ -1410,6 +1439,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -1495,6 +1525,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos":
@@ -1513,6 +1544,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -1598,6 +1630,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -1609,6 +1642,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -1687,6 +1721,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -1698,6 +1733,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -1782,6 +1818,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -1793,6 +1830,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -1872,6 +1910,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -1883,6 +1922,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -1963,6 +2003,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -1974,6 +2015,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -2058,6 +2100,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -2069,6 +2112,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -2177,6 +2221,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -2188,6 +2233,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -2254,7 +2300,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_cooling_off",
-   "decision": "HOLD",
+   "decision": "WAIT",
    "context":
    {"rules":
     {"payment_cap": 150000,
@@ -2273,6 +2319,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -2284,6 +2331,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -2344,8 +2392,8 @@
          "fingerprint": "f00dcafe"},
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
-   "name": "r_cooling_off_waived",
-   "decision": "MATCH",
+   "name": "r_cooling_off_minimum",
+   "decision": "WAIT",
    "context":
    {"rules":
     {"payment_cap": 150000,
@@ -2364,6 +2412,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -2375,6 +2424,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -2382,7 +2432,7 @@
         "0100000000000000000000000000000000000000000000000000000000000000"},
        "count": 10}]},
     "account": 0},
-   "because": []},
+   "because": [{"tag": "payee_cooling_off", "args": ["payee"]}]},
   {"psbt":
    {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
     "tx_version": 2,
@@ -2436,7 +2486,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_payee_cap_tight",
-   "decision": "REJECT",
+   "decision": "WAIT",
    "context":
    {"rules":
     {"payment_cap": 150000,
@@ -2455,6 +2505,7 @@
       "cap": 55000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -2466,6 +2517,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -2540,6 +2592,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -2551,6 +2604,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -2631,6 +2685,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -2642,6 +2697,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -2722,6 +2778,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -2733,6 +2790,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -2809,6 +2867,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -2820,6 +2879,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -2894,6 +2954,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -2905,6 +2966,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -2987,6 +3049,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -2999,6 +3062,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -3075,6 +3139,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -3082,6 +3147,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -3171,6 +3237,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -3182,6 +3249,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -3264,6 +3332,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -3275,6 +3344,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -3357,6 +3427,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -3368,6 +3439,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -3478,6 +3550,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -3489,6 +3562,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -3574,6 +3648,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -3585,6 +3660,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -3665,6 +3741,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -3676,6 +3753,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -3737,6 +3815,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -3748,6 +3827,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -3828,6 +3908,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -3839,6 +3920,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -3919,6 +4001,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -3930,6 +4013,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -4010,6 +4094,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -4021,6 +4106,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -4082,7 +4168,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_day_cap",
-   "decision": "REJECT",
+   "decision": "WAIT",
    "context":
    {"rules":
     {"payment_cap": 150000,
@@ -4101,6 +4187,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history":
     [{"voided": false,
       "txid":
@@ -4118,6 +4205,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -4198,6 +4286,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history":
     [{"voided": false,
       "txid":
@@ -4215,6 +4304,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -4295,6 +4385,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history":
     [{"voided": true,
       "txid":
@@ -4312,6 +4403,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -4392,6 +4484,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history":
     [{"voided": false,
       "txid":
@@ -4409,6 +4502,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -4470,7 +4564,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_month_cap",
-   "decision": "REJECT",
+   "decision": "WAIT",
    "context":
    {"rules":
     {"payment_cap": 150000,
@@ -4489,6 +4583,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history":
     [{"voided": false,
       "txid":
@@ -4506,6 +4601,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -4586,6 +4682,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -4597,6 +4694,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -4677,6 +4775,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -4688,6 +4787,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -4768,6 +4868,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -4779,6 +4880,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -4859,6 +4961,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -4870,6 +4973,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -4950,6 +5054,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -4961,6 +5066,7 @@
      "tip": 200,
      "synced_at": 1799992800,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -5041,6 +5147,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -5052,6 +5159,7 @@
      "tip": 200,
      "synced_at": 1799992800,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -5132,6 +5240,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -5143,6 +5252,7 @@
      "tip": 200,
      "synced_at": 1799913599,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -5223,6 +5333,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -5234,6 +5345,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -5314,6 +5426,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -5325,6 +5438,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -5405,6 +5519,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -5416,6 +5531,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -5501,6 +5617,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -5512,6 +5629,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -5587,6 +5705,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -5598,6 +5717,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -5660,6 +5780,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -5671,6 +5792,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -5751,6 +5873,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -5762,6 +5885,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -5829,7 +5953,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_payee_cap_split_outputs",
-   "decision": "REJECT",
+   "decision": "WAIT",
    "context":
    {"rules":
     {"payment_cap": 150000,
@@ -5848,6 +5972,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -5859,6 +5984,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -5945,6 +6071,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -5956,6 +6083,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -6036,6 +6164,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": {"name": "payee", "amount": 50000},
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -6047,6 +6176,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -6127,6 +6257,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": {"name": "payee", "amount": 50000},
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -6138,6 +6269,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -6218,6 +6350,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": {"name": "stranger", "amount": 50000},
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -6229,6 +6362,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -6308,6 +6442,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -6319,6 +6454,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -6400,6 +6536,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -6411,6 +6548,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -6490,6 +6628,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -6501,6 +6640,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -6565,7 +6705,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_payee_day_cap",
-   "decision": "REJECT",
+   "decision": "WAIT",
    "context":
    {"rules":
     {"payment_cap": 150000,
@@ -6584,6 +6724,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history":
     [{"voided": false,
       "txid":
@@ -6601,6 +6742,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -6662,7 +6804,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_payee_paid_repeated",
-   "decision": "REJECT",
+   "decision": "WAIT",
    "context":
    {"rules":
     {"payment_cap": 150000,
@@ -6681,6 +6823,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history":
     [{"voided": false,
       "txid":
@@ -6698,6 +6841,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -6778,6 +6922,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history":
     [{"voided": false,
       "txid":
@@ -6795,6 +6940,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -6856,7 +7002,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_payee_month_cap",
-   "decision": "REJECT",
+   "decision": "WAIT",
    "context":
    {"rules":
     {"payment_cap": 150000,
@@ -6875,6 +7021,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history":
     [{"voided": false,
       "txid":
@@ -6892,6 +7039,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -6972,6 +7120,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -6986,6 +7135,7 @@
      [{"txid":
        "bb00000000000000000000000000000000000000000000000000000000000000",
        "script": "0014c100000000000000000000000000000000000000"}],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -7068,6 +7218,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -7082,6 +7233,7 @@
      [{"txid":
        "aa00000000000000000000000000000000000000000000000000000000000000",
        "script": "0014c100000000000000000000000000000000000000"}],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -7162,6 +7314,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -7173,6 +7326,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -7253,6 +7407,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -7264,6 +7419,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -7349,6 +7505,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -7360,6 +7517,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations": []},
     "account": 0},
    "because":
@@ -7422,6 +7580,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -7433,6 +7592,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -7524,6 +7684,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -7535,6 +7696,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -7665,6 +7827,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -7676,6 +7839,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -7780,6 +7944,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -7791,6 +7956,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -7839,7 +8005,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_missing_funding_payee_cap",
-   "decision": "REJECT",
+   "decision": "HOLD",
    "context":
    {"rules":
     {"payment_cap": 150000,
@@ -7858,6 +8024,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -7869,6 +8036,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -7931,7 +8099,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_missing_funding_payee_day_cap",
-   "decision": "REJECT",
+   "decision": "HOLD",
    "context":
    {"rules":
     {"payment_cap": 150000,
@@ -7950,6 +8118,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history":
     [{"voided": false,
       "txid":
@@ -7967,6 +8136,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -7981,6 +8151,1125 @@
      [{"vout": 0,
        "txid":
        "0100000000000000000000000000000000000000000000000000000000000000"}]}]},
+  {"psbt":
+   {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
+    "tx_version": 2,
+    "psbt_version": 0,
+    "outputs":
+    [{"txout":
+      {"value": 50000,
+       "script": "00145555555555555555555555555555555555555555"},
+      "tap_internal_key": null,
+      "keys": [],
+      "derivations": []},
+     {"txout":
+      {"value": 149000,
+       "script": "0014c100000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "keys": ["bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 1, 0],
+         "key":
+         "02c100000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "locktime": 0,
+    "inputs":
+    [{"witness_utxo":
+      {"value": 200000,
+       "script": "0014e000000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "sighash": null,
+      "sequence": 4294967295,
+      "prevout":
+      {"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"},
+      "non_witness_utxo":
+      {"txid":
+       "0100000000000000000000000000000000000000000000000000000000000000",
+       "outputs":
+       [{"value": 200000,
+         "script": "0014e000000000000000000000000000000000000000"}]},
+      "keys": ["non_witness_utxo", "witness_utxo", "bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 0, 0],
+         "key":
+         "02e000000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "global_keys": ["unsigned_tx"]},
+   "name": "r_hold_released",
+   "decision": "MATCH",
+   "context":
+   {"rules":
+    {"payment_cap": 150000,
+     "month_cap": 1000000,
+     "fee_rate_cap": 25,
+     "fee_cap": 20000,
+     "day_cap": 300000,
+     "allow_rbf": true},
+    "payees":
+    [{"scripts": ["00145555555555555555555555555555555555555555"],
+      "name": "payee",
+      "month_cap": null,
+      "enrolled_at": 1797408000,
+      "day_cap": null,
+      "cooling_off": 86400,
+      "cap": 100000}],
+    "now": 1800000000,
+    "intended": null,
+    "hold":
+    {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
+     "tip_at_confirm": 200,
+     "confirmed_at": 1799910000,
+     "caps": [{"tag": "day", "args": []}]},
+    "history":
+    [{"voided": false,
+      "txid":
+      "bb00000000000000000000000000000000000000000000000000000000000000",
+      "time": 1799992800,
+      "paid": [],
+      "debit": 260000}],
+    "chain":
+    {"utxos": [],
+     "used":
+     ["0014e000000000000000000000000000000000000000",
+      "0014e000000100000000000000000000000000000000",
+      "0014e000000200000000000000000000000000000000",
+      "0014e000000300000000000000000000000000000000"],
+     "tip": 200,
+     "synced_at": 1799999400,
+     "reserved": [],
+     "mtp": 1800000000,
+     "confirmations":
+     [{"outpoint":
+       {"vout": 0,
+        "txid":
+        "0100000000000000000000000000000000000000000000000000000000000000"},
+       "count": 10}]},
+    "account": 0},
+   "because": []},
+  {"psbt":
+   {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
+    "tx_version": 2,
+    "psbt_version": 0,
+    "outputs":
+    [{"txout":
+      {"value": 50000,
+       "script": "00145555555555555555555555555555555555555555"},
+      "tap_internal_key": null,
+      "keys": [],
+      "derivations": []},
+     {"txout":
+      {"value": 149000,
+       "script": "0014c100000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "keys": ["bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 1, 0],
+         "key":
+         "02c100000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "locktime": 0,
+    "inputs":
+    [{"witness_utxo":
+      {"value": 200000,
+       "script": "0014e000000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "sighash": null,
+      "sequence": 4294967295,
+      "prevout":
+      {"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"},
+      "non_witness_utxo":
+      {"txid":
+       "0100000000000000000000000000000000000000000000000000000000000000",
+       "outputs":
+       [{"value": 200000,
+         "script": "0014e000000000000000000000000000000000000000"}]},
+      "keys": ["non_witness_utxo", "witness_utxo", "bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 0, 0],
+         "key":
+         "02e000000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "global_keys": ["unsigned_tx"]},
+   "name": "r_hold_early",
+   "decision": "WAIT",
+   "context":
+   {"rules":
+    {"payment_cap": 150000,
+     "month_cap": 1000000,
+     "fee_rate_cap": 25,
+     "fee_cap": 20000,
+     "day_cap": 300000,
+     "allow_rbf": true},
+    "payees":
+    [{"scripts": ["00145555555555555555555555555555555555555555"],
+      "name": "payee",
+      "month_cap": null,
+      "enrolled_at": 1797408000,
+      "day_cap": null,
+      "cooling_off": 86400,
+      "cap": 100000}],
+    "now": 1800000000,
+    "intended": null,
+    "hold":
+    {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
+     "tip_at_confirm": 200,
+     "confirmed_at": 1799917200,
+     "caps": [{"tag": "day", "args": []}]},
+    "history":
+    [{"voided": false,
+      "txid":
+      "bb00000000000000000000000000000000000000000000000000000000000000",
+      "time": 1799992800,
+      "paid": [],
+      "debit": 260000}],
+    "chain":
+    {"utxos": [],
+     "used":
+     ["0014e000000000000000000000000000000000000000",
+      "0014e000000100000000000000000000000000000000",
+      "0014e000000200000000000000000000000000000000",
+      "0014e000000300000000000000000000000000000000"],
+     "tip": 200,
+     "synced_at": 1799999400,
+     "reserved": [],
+     "mtp": 1800000000,
+     "confirmations":
+     [{"outpoint":
+       {"vout": 0,
+        "txid":
+        "0100000000000000000000000000000000000000000000000000000000000000"},
+       "count": 10}]},
+    "account": 0},
+   "because": [{"tag": "day_cap_exceeded", "args": [311000]}]},
+  {"psbt":
+   {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
+    "tx_version": 2,
+    "psbt_version": 0,
+    "outputs":
+    [{"txout":
+      {"value": 50000,
+       "script": "00145555555555555555555555555555555555555555"},
+      "tap_internal_key": null,
+      "keys": [],
+      "derivations": []},
+     {"txout":
+      {"value": 149000,
+       "script": "0014c100000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "keys": ["bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 1, 0],
+         "key":
+         "02c100000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "locktime": 0,
+    "inputs":
+    [{"witness_utxo":
+      {"value": 200000,
+       "script": "0014e000000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "sighash": null,
+      "sequence": 4294967295,
+      "prevout":
+      {"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"},
+      "non_witness_utxo":
+      {"txid":
+       "0100000000000000000000000000000000000000000000000000000000000000",
+       "outputs":
+       [{"value": 200000,
+         "script": "0014e000000000000000000000000000000000000000"}]},
+      "keys": ["non_witness_utxo", "witness_utxo", "bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 0, 0],
+         "key":
+         "02e000000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "global_keys": ["unsigned_tx"]},
+   "name": "r_hold_mtp_behind",
+   "decision": "WAIT",
+   "context":
+   {"rules":
+    {"payment_cap": 150000,
+     "month_cap": 1000000,
+     "fee_rate_cap": 25,
+     "fee_cap": 20000,
+     "day_cap": 300000,
+     "allow_rbf": true},
+    "payees":
+    [{"scripts": ["00145555555555555555555555555555555555555555"],
+      "name": "payee",
+      "month_cap": null,
+      "enrolled_at": 1797408000,
+      "day_cap": null,
+      "cooling_off": 86400,
+      "cap": 100000}],
+    "now": 1800000000,
+    "intended": null,
+    "hold":
+    {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
+     "tip_at_confirm": 200,
+     "confirmed_at": 1799910000,
+     "caps": [{"tag": "day", "args": []}]},
+    "history":
+    [{"voided": false,
+      "txid":
+      "bb00000000000000000000000000000000000000000000000000000000000000",
+      "time": 1799992800,
+      "paid": [],
+      "debit": 260000}],
+    "chain":
+    {"utxos": [],
+     "used":
+     ["0014e000000000000000000000000000000000000000",
+      "0014e000000100000000000000000000000000000000",
+      "0014e000000200000000000000000000000000000000",
+      "0014e000000300000000000000000000000000000000"],
+     "tip": 200,
+     "synced_at": 1799999400,
+     "reserved": [],
+     "mtp": 1799992800,
+     "confirmations":
+     [{"outpoint":
+       {"vout": 0,
+        "txid":
+        "0100000000000000000000000000000000000000000000000000000000000000"},
+       "count": 10}]},
+    "account": 0},
+   "because": [{"tag": "day_cap_exceeded", "args": [311000]}]},
+  {"psbt":
+   {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
+    "tx_version": 2,
+    "psbt_version": 0,
+    "outputs":
+    [{"txout":
+      {"value": 50000,
+       "script": "00145555555555555555555555555555555555555555"},
+      "tap_internal_key": null,
+      "keys": [],
+      "derivations": []},
+     {"txout":
+      {"value": 149000,
+       "script": "0014c100000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "keys": ["bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 1, 0],
+         "key":
+         "02c100000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "locktime": 0,
+    "inputs":
+    [{"witness_utxo":
+      {"value": 200000,
+       "script": "0014e000000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "sighash": null,
+      "sequence": 4294967295,
+      "prevout":
+      {"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"},
+      "non_witness_utxo":
+      {"txid":
+       "0100000000000000000000000000000000000000000000000000000000000000",
+       "outputs":
+       [{"value": 200000,
+         "script": "0014e000000000000000000000000000000000000000"}]},
+      "keys": ["non_witness_utxo", "witness_utxo", "bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 0, 0],
+         "key":
+         "02e000000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "global_keys": ["unsigned_tx"]},
+   "name": "r_hold_other_txid",
+   "decision": "WAIT",
+   "context":
+   {"rules":
+    {"payment_cap": 150000,
+     "month_cap": 1000000,
+     "fee_rate_cap": 25,
+     "fee_cap": 20000,
+     "day_cap": 300000,
+     "allow_rbf": true},
+    "payees":
+    [{"scripts": ["00145555555555555555555555555555555555555555"],
+      "name": "payee",
+      "month_cap": null,
+      "enrolled_at": 1797408000,
+      "day_cap": null,
+      "cooling_off": 86400,
+      "cap": 100000}],
+    "now": 1800000000,
+    "intended": null,
+    "hold":
+    {"txid": "ab00000000000000000000000000000000000000000000000000000000000000",
+     "tip_at_confirm": 200,
+     "confirmed_at": 1799910000,
+     "caps": [{"tag": "day", "args": []}]},
+    "history":
+    [{"voided": false,
+      "txid":
+      "bb00000000000000000000000000000000000000000000000000000000000000",
+      "time": 1799992800,
+      "paid": [],
+      "debit": 260000}],
+    "chain":
+    {"utxos": [],
+     "used":
+     ["0014e000000000000000000000000000000000000000",
+      "0014e000000100000000000000000000000000000000",
+      "0014e000000200000000000000000000000000000000",
+      "0014e000000300000000000000000000000000000000"],
+     "tip": 200,
+     "synced_at": 1799999400,
+     "reserved": [],
+     "mtp": 1800000000,
+     "confirmations":
+     [{"outpoint":
+       {"vout": 0,
+        "txid":
+        "0100000000000000000000000000000000000000000000000000000000000000"},
+       "count": 10}]},
+    "account": 0},
+   "because": [{"tag": "day_cap_exceeded", "args": [311000]}]},
+  {"psbt":
+   {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
+    "tx_version": 2,
+    "psbt_version": 0,
+    "outputs":
+    [{"txout":
+      {"value": 50000,
+       "script": "00145555555555555555555555555555555555555555"},
+      "tap_internal_key": null,
+      "keys": [],
+      "derivations": []},
+     {"txout":
+      {"value": 149000,
+       "script": "0014c100000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "keys": ["bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 1, 0],
+         "key":
+         "02c100000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "locktime": 0,
+    "inputs":
+    [{"witness_utxo":
+      {"value": 200000,
+       "script": "0014e000000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "sighash": null,
+      "sequence": 4294967295,
+      "prevout":
+      {"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"},
+      "non_witness_utxo":
+      {"txid":
+       "0100000000000000000000000000000000000000000000000000000000000000",
+       "outputs":
+       [{"value": 200000,
+         "script": "0014e000000000000000000000000000000000000000"}]},
+      "keys": ["non_witness_utxo", "witness_utxo", "bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 0, 0],
+         "key":
+         "02e000000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "global_keys": ["unsigned_tx"]},
+   "name": "r_hold_new_cap",
+   "decision": "WAIT",
+   "context":
+   {"rules":
+    {"payment_cap": 150000,
+     "month_cap": 1000000,
+     "fee_rate_cap": 25,
+     "fee_cap": 20000,
+     "day_cap": 300000,
+     "allow_rbf": true},
+    "payees":
+    [{"scripts": ["00145555555555555555555555555555555555555555"],
+      "name": "payee",
+      "month_cap": null,
+      "enrolled_at": 1797408000,
+      "day_cap": null,
+      "cooling_off": 86400,
+      "cap": 40000}],
+    "now": 1800000000,
+    "intended": null,
+    "hold":
+    {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
+     "tip_at_confirm": 200,
+     "confirmed_at": 1799910000,
+     "caps": [{"tag": "day", "args": []}]},
+    "history":
+    [{"voided": false,
+      "txid":
+      "bb00000000000000000000000000000000000000000000000000000000000000",
+      "time": 1799992800,
+      "paid": [],
+      "debit": 260000}],
+    "chain":
+    {"utxos": [],
+     "used":
+     ["0014e000000000000000000000000000000000000000",
+      "0014e000000100000000000000000000000000000000",
+      "0014e000000200000000000000000000000000000000",
+      "0014e000000300000000000000000000000000000000"],
+     "tip": 200,
+     "synced_at": 1799999400,
+     "reserved": [],
+     "mtp": 1800000000,
+     "confirmations":
+     [{"outpoint":
+       {"vout": 0,
+        "txid":
+        "0100000000000000000000000000000000000000000000000000000000000000"},
+       "count": 10}]},
+    "account": 0},
+   "because": [{"tag": "payee_cap_exceeded", "args": ["payee"]}]},
+  {"psbt":
+   {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
+    "tx_version": 2,
+    "psbt_version": 0,
+    "outputs":
+    [{"txout":
+      {"value": 50000,
+       "script": "00145555555555555555555555555555555555555555"},
+      "tap_internal_key": null,
+      "keys": [],
+      "derivations": []},
+     {"txout":
+      {"value": 149000,
+       "script": "0014c100000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "keys": ["bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 1, 0],
+         "key":
+         "02c100000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "locktime": 0,
+    "inputs":
+    [{"witness_utxo":
+      {"value": 200000,
+       "script": "0014e000000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "sighash": null,
+      "sequence": 4294967295,
+      "prevout":
+      {"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"},
+      "non_witness_utxo":
+      {"txid":
+       "0100000000000000000000000000000000000000000000000000000000000000",
+       "outputs":
+       [{"value": 200000,
+         "script": "0014e000000000000000000000000000000000000000"}]},
+      "keys": ["non_witness_utxo", "witness_utxo", "bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 0, 0],
+         "key":
+         "02e000000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "global_keys": ["unsigned_tx"]},
+   "name": "r_hold_stale_tip",
+   "decision": "WAIT",
+   "context":
+   {"rules":
+    {"payment_cap": 150000,
+     "month_cap": 1000000,
+     "fee_rate_cap": 25,
+     "fee_cap": 20000,
+     "day_cap": 300000,
+     "allow_rbf": true},
+    "payees":
+    [{"scripts": ["00145555555555555555555555555555555555555555"],
+      "name": "payee",
+      "month_cap": null,
+      "enrolled_at": 1797408000,
+      "day_cap": null,
+      "cooling_off": 86400,
+      "cap": 100000}],
+    "now": 1800000000,
+    "intended": null,
+    "hold":
+    {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
+     "tip_at_confirm": 200,
+     "confirmed_at": 1799910000,
+     "caps": [{"tag": "day", "args": []}]},
+    "history":
+    [{"voided": false,
+      "txid":
+      "bb00000000000000000000000000000000000000000000000000000000000000",
+      "time": 1799992800,
+      "paid": [],
+      "debit": 260000}],
+    "chain":
+    {"utxos": [],
+     "used":
+     ["0014e000000000000000000000000000000000000000",
+      "0014e000000100000000000000000000000000000000",
+      "0014e000000200000000000000000000000000000000",
+      "0014e000000300000000000000000000000000000000"],
+     "tip": 200,
+     "synced_at": 1799992800,
+     "reserved": [],
+     "mtp": 1800000000,
+     "confirmations":
+     [{"outpoint":
+       {"vout": 0,
+        "txid":
+        "0100000000000000000000000000000000000000000000000000000000000000"},
+       "count": 10}]},
+    "account": 0},
+   "because": [{"tag": "day_cap_exceeded", "args": [311000]}]},
+  {"psbt":
+   {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
+    "tx_version": 2,
+    "psbt_version": 0,
+    "outputs":
+    [{"txout":
+      {"value": 50000,
+       "script": "00145555555555555555555555555555555555555555"},
+      "tap_internal_key": null,
+      "keys": [],
+      "derivations": []},
+     {"txout":
+      {"value": 139000,
+       "script": "0014c100000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "keys": ["bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 1, 0],
+         "key":
+         "02c100000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]},
+     {"txout":
+      {"value": 10000,
+       "script": "00146666666666666666666666666666666666666666"},
+      "tap_internal_key": null,
+      "keys": [],
+      "derivations": []}],
+    "locktime": 0,
+    "inputs":
+    [{"witness_utxo":
+      {"value": 200000,
+       "script": "0014e000000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "sighash": null,
+      "sequence": 4294967295,
+      "prevout":
+      {"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"},
+      "non_witness_utxo":
+      {"txid":
+       "0100000000000000000000000000000000000000000000000000000000000000",
+       "outputs":
+       [{"value": 200000,
+         "script": "0014e000000000000000000000000000000000000000"}]},
+      "keys": ["non_witness_utxo", "witness_utxo", "bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 0, 0],
+         "key":
+         "02e000000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "global_keys": ["unsigned_tx"]},
+   "name": "r_hold_unknown_output",
+   "decision": "REJECT",
+   "context":
+   {"rules":
+    {"payment_cap": 150000,
+     "month_cap": 1000000,
+     "fee_rate_cap": 25,
+     "fee_cap": 20000,
+     "day_cap": 300000,
+     "allow_rbf": true},
+    "payees":
+    [{"scripts": ["00145555555555555555555555555555555555555555"],
+      "name": "payee",
+      "month_cap": null,
+      "enrolled_at": 1797408000,
+      "day_cap": null,
+      "cooling_off": 86400,
+      "cap": 100000}],
+    "now": 1800000000,
+    "intended": null,
+    "hold":
+    {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
+     "tip_at_confirm": 200,
+     "confirmed_at": 1799910000,
+     "caps": [{"tag": "day", "args": []}]},
+    "history":
+    [{"voided": false,
+      "txid":
+      "bb00000000000000000000000000000000000000000000000000000000000000",
+      "time": 1799992800,
+      "paid": [],
+      "debit": 260000}],
+    "chain":
+    {"utxos": [],
+     "used":
+     ["0014e000000000000000000000000000000000000000",
+      "0014e000000100000000000000000000000000000000",
+      "0014e000000200000000000000000000000000000000",
+      "0014e000000300000000000000000000000000000000"],
+     "tip": 200,
+     "synced_at": 1799999400,
+     "reserved": [],
+     "mtp": 1800000000,
+     "confirmations":
+     [{"outpoint":
+       {"vout": 0,
+        "txid":
+        "0100000000000000000000000000000000000000000000000000000000000000"},
+       "count": 10}]},
+    "account": 0},
+   "because":
+   [{"tag": "unknown_output",
+     "args": ["00146666666666666666666666666666666666666666"]}]},
+  {"psbt":
+   {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
+    "tx_version": 2,
+    "psbt_version": 0,
+    "outputs":
+    [{"txout":
+      {"value": 50000,
+       "script": "00145555555555555555555555555555555555555555"},
+      "tap_internal_key": null,
+      "keys": [],
+      "derivations": []},
+     {"txout":
+      {"value": 149000,
+       "script": "0014c100000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "keys": ["bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 1, 0],
+         "key":
+         "02c100000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "locktime": 200,
+    "inputs":
+    [{"witness_utxo":
+      {"value": 200000,
+       "script": "0014e000000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "sighash": null,
+      "sequence": 4294967294,
+      "prevout":
+      {"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"},
+      "non_witness_utxo":
+      {"txid":
+       "0100000000000000000000000000000000000000000000000000000000000000",
+       "outputs":
+       [{"value": 200000,
+         "script": "0014e000000000000000000000000000000000000000"}]},
+      "keys": ["non_witness_utxo", "witness_utxo", "bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 0, 0],
+         "key":
+         "02e000000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "global_keys": ["unsigned_tx"]},
+   "name": "r_hold_locktime_floor",
+   "decision": "MATCH",
+   "context":
+   {"rules":
+    {"payment_cap": 150000,
+     "month_cap": 1000000,
+     "fee_rate_cap": 25,
+     "fee_cap": 20000,
+     "day_cap": 300000,
+     "allow_rbf": true},
+    "payees":
+    [{"scripts": ["00145555555555555555555555555555555555555555"],
+      "name": "payee",
+      "month_cap": null,
+      "enrolled_at": 1797408000,
+      "day_cap": null,
+      "cooling_off": 86400,
+      "cap": 100000}],
+    "now": 1800000000,
+    "intended": null,
+    "hold":
+    {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
+     "tip_at_confirm": 200,
+     "confirmed_at": 1799910000,
+     "caps": [{"tag": "day", "args": []}]},
+    "history":
+    [{"voided": false,
+      "txid":
+      "bb00000000000000000000000000000000000000000000000000000000000000",
+      "time": 1799992800,
+      "paid": [],
+      "debit": 260000}],
+    "chain":
+    {"utxos": [],
+     "used":
+     ["0014e000000000000000000000000000000000000000",
+      "0014e000000100000000000000000000000000000000",
+      "0014e000000200000000000000000000000000000000",
+      "0014e000000300000000000000000000000000000000"],
+     "tip": 344,
+     "synced_at": 1799999400,
+     "reserved": [],
+     "mtp": 1800000000,
+     "confirmations":
+     [{"outpoint":
+       {"vout": 0,
+        "txid":
+        "0100000000000000000000000000000000000000000000000000000000000000"},
+       "count": 10}]},
+    "account": 0},
+   "because": []},
+  {"psbt":
+   {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
+    "tx_version": 2,
+    "psbt_version": 0,
+    "outputs":
+    [{"txout":
+      {"value": 50000,
+       "script": "00145555555555555555555555555555555555555555"},
+      "tap_internal_key": null,
+      "keys": [],
+      "derivations": []},
+     {"txout":
+      {"value": 149000,
+       "script": "0014c100000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "keys": ["bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 1, 0],
+         "key":
+         "02c100000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "locktime": 200,
+    "inputs":
+    [{"witness_utxo":
+      {"value": 200000,
+       "script": "0014e000000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "sighash": null,
+      "sequence": 4294967294,
+      "prevout":
+      {"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"},
+      "non_witness_utxo":
+      {"txid":
+       "0100000000000000000000000000000000000000000000000000000000000000",
+       "outputs":
+       [{"value": 200000,
+         "script": "0014e000000000000000000000000000000000000000"}]},
+      "keys": ["non_witness_utxo", "witness_utxo", "bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 0, 0],
+         "key":
+         "02e000000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "global_keys": ["unsigned_tx"]},
+   "name": "r_locktime_floor_no_hold",
+   "decision": "HOLD",
+   "context":
+   {"rules":
+    {"payment_cap": 150000,
+     "month_cap": 1000000,
+     "fee_rate_cap": 25,
+     "fee_cap": 20000,
+     "day_cap": 300000,
+     "allow_rbf": true},
+    "payees":
+    [{"scripts": ["00145555555555555555555555555555555555555555"],
+      "name": "payee",
+      "month_cap": null,
+      "enrolled_at": 1797408000,
+      "day_cap": null,
+      "cooling_off": 86400,
+      "cap": 100000}],
+    "now": 1800000000,
+    "intended": null,
+    "hold": null,
+    "history": [],
+    "chain":
+    {"utxos": [],
+     "used":
+     ["0014e000000000000000000000000000000000000000",
+      "0014e000000100000000000000000000000000000000",
+      "0014e000000200000000000000000000000000000000",
+      "0014e000000300000000000000000000000000000000"],
+     "tip": 344,
+     "synced_at": 1799999400,
+     "reserved": [],
+     "mtp": 0,
+     "confirmations":
+     [{"outpoint":
+       {"vout": 0,
+        "txid":
+        "0100000000000000000000000000000000000000000000000000000000000000"},
+       "count": 10}]},
+    "account": 0},
+   "because": [{"tag": "locktime_not_allowed", "args": []}]},
+  {"psbt":
+   {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
+    "tx_version": 2,
+    "psbt_version": 0,
+    "outputs":
+    [{"txout":
+      {"value": 50000,
+       "script": "00145555555555555555555555555555555555555555"},
+      "tap_internal_key": null,
+      "keys": [],
+      "derivations": []},
+     {"txout":
+      {"value": 149000,
+       "script": "0014c100000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "keys": ["bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 1, 0],
+         "key":
+         "02c100000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "locktime": 0,
+    "inputs":
+    [{"witness_utxo":
+      {"value": 200000,
+       "script": "0014e000000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "sighash": null,
+      "sequence": 4294967295,
+      "prevout":
+      {"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"},
+      "non_witness_utxo":
+      {"txid":
+       "0100000000000000000000000000000000000000000000000000000000000000",
+       "outputs":
+       [{"value": 200000,
+         "script": "0014e000000000000000000000000000000000000000"}]},
+      "keys": ["non_witness_utxo", "witness_utxo", "bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 0, 0],
+         "key":
+         "02e000000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "global_keys": ["unsigned_tx"]},
+   "name": "r_hold_cooling_off_mtp",
+   "decision": "WAIT",
+   "context":
+   {"rules":
+    {"payment_cap": 150000,
+     "month_cap": 1000000,
+     "fee_rate_cap": 25,
+     "fee_cap": 20000,
+     "day_cap": 300000,
+     "allow_rbf": true},
+    "payees":
+    [{"scripts": ["00145555555555555555555555555555555555555555"],
+      "name": "payee",
+      "month_cap": null,
+      "enrolled_at": 1799911800,
+      "day_cap": null,
+      "cooling_off": 86400,
+      "cap": 100000}],
+    "now": 1800000000,
+    "intended": null,
+    "hold":
+    {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
+     "tip_at_confirm": 200,
+     "confirmed_at": 1799996400,
+     "caps": []},
+    "history": [],
+    "chain":
+    {"utxos": [],
+     "used":
+     ["0014e000000000000000000000000000000000000000",
+      "0014e000000100000000000000000000000000000000",
+      "0014e000000200000000000000000000000000000000",
+      "0014e000000300000000000000000000000000000000"],
+     "tip": 200,
+     "synced_at": 1799999400,
+     "reserved": [],
+     "mtp": 1799996400,
+     "confirmations":
+     [{"outpoint":
+       {"vout": 0,
+        "txid":
+        "0100000000000000000000000000000000000000000000000000000000000000"},
+       "count": 10}]},
+    "account": 0},
+   "because": [{"tag": "payee_cooling_off", "args": ["payee"]}]},
+  {"psbt":
+   {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
+    "tx_version": 2,
+    "psbt_version": 0,
+    "outputs":
+    [{"txout":
+      {"value": 50000,
+       "script": "00145555555555555555555555555555555555555555"},
+      "tap_internal_key": null,
+      "keys": [],
+      "derivations": []},
+     {"txout":
+      {"value": 149000,
+       "script": "0014c100000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "keys": ["bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 1, 0],
+         "key":
+         "02c100000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "locktime": 0,
+    "inputs":
+    [{"witness_utxo":
+      {"value": 200000,
+       "script": "0014e000000000000000000000000000000000000000"},
+      "tap_internal_key": null,
+      "sighash": null,
+      "sequence": 4294967295,
+      "prevout":
+      {"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"},
+      "non_witness_utxo":
+      {"txid":
+       "0100000000000000000000000000000000000000000000000000000000000000",
+       "outputs":
+       [{"value": 200000,
+         "script": "0014e000000000000000000000000000000000000000"}]},
+      "keys": ["non_witness_utxo", "witness_utxo", "bip32_derivation"],
+      "derivations":
+      [{"tap": false,
+        "origin":
+        {"path": [2147483732, 2147483649, 2147483648, 0, 0],
+         "key":
+         "02e000000011111111111111111111111111111111111111111111111111111111",
+         "fingerprint": "f00dcafe"},
+        "leaf_hashes": []}]}],
+    "global_keys": ["unsigned_tx"]},
+   "name": "r_hold_cooling_off_released",
+   "decision": "MATCH",
+   "context":
+   {"rules":
+    {"payment_cap": 150000,
+     "month_cap": 1000000,
+     "fee_rate_cap": 25,
+     "fee_cap": 20000,
+     "day_cap": 300000,
+     "allow_rbf": true},
+    "payees":
+    [{"scripts": ["00145555555555555555555555555555555555555555"],
+      "name": "payee",
+      "month_cap": null,
+      "enrolled_at": 1799911800,
+      "day_cap": null,
+      "cooling_off": 86400,
+      "cap": 100000}],
+    "now": 1800000000,
+    "intended": null,
+    "hold":
+    {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
+     "tip_at_confirm": 200,
+     "confirmed_at": 1799996400,
+     "caps": []},
+    "history": [],
+    "chain":
+    {"utxos": [],
+     "used":
+     ["0014e000000000000000000000000000000000000000",
+      "0014e000000100000000000000000000000000000000",
+      "0014e000000200000000000000000000000000000000",
+      "0014e000000300000000000000000000000000000000"],
+     "tip": 200,
+     "synced_at": 1799999400,
+     "reserved": [],
+     "mtp": 1800000000,
+     "confirmations":
+     [{"outpoint":
+       {"vout": 0,
+        "txid":
+        "0100000000000000000000000000000000000000000000000000000000000000"},
+       "count": 10}]},
+    "account": 0},
+   "because": []},
   {"psbt":
    {"txid": "aa00000000000000000000000000000000000000000000000000000000000000",
     "tx_version": 2,
@@ -8066,6 +9355,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": {"name": "payee", "amount": 50000},
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -8077,6 +9367,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -8172,6 +9463,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -8183,6 +9475,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -8264,6 +9557,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -8275,6 +9569,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -8355,6 +9650,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -8366,6 +9662,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -8448,6 +9745,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -8459,6 +9757,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -8541,6 +9840,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -8552,6 +9852,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -8634,6 +9935,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -8645,6 +9947,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -8693,7 +9996,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_05",
-   "decision": "REJECT",
+   "decision": "WAIT",
    "context":
    {"rules":
     {"payment_cap": 150000,
@@ -8712,6 +10015,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -8723,6 +10027,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -8805,6 +10110,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -8816,6 +10122,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -8896,6 +10203,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -8907,6 +10215,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -8980,6 +10289,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -8991,6 +10301,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -9073,6 +10384,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -9084,6 +10396,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -9166,6 +10479,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -9177,6 +10491,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -9261,6 +10576,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -9272,6 +10588,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -9354,6 +10671,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -9365,6 +10683,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -9447,6 +10766,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -9458,6 +10778,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -9533,6 +10854,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -9544,6 +10866,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -9639,6 +10962,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -9650,6 +10974,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -9736,6 +11061,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -9747,6 +11073,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -9834,6 +11161,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -9845,6 +11173,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -9927,6 +11256,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -9938,6 +11268,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -10018,6 +11349,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -10029,6 +11361,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -10109,6 +11442,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -10120,6 +11454,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -10200,6 +11535,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -10211,6 +11547,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -10291,6 +11628,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -10302,6 +11640,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -10387,6 +11726,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -10398,6 +11738,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -10483,6 +11824,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -10494,6 +11836,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -10586,6 +11929,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -10597,6 +11941,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -10705,6 +12050,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -10716,6 +12062,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -10823,6 +12170,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -10834,6 +12182,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -10920,6 +12269,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -10931,6 +12281,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -11014,6 +12365,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -11025,6 +12377,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -11105,6 +12458,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -11116,6 +12470,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
@@ -11183,6 +12538,7 @@
       "cap": 100000}],
     "now": 1800000000,
     "intended": null,
+    "hold": null,
     "history": [],
     "chain":
     {"utxos": [],
@@ -11194,6 +12550,7 @@
      "tip": 200,
      "synced_at": 1799999400,
      "reserved": [],
+     "mtp": 0,
      "confirmations":
      [{"outpoint":
        {"vout": 0,
