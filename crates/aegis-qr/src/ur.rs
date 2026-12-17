@@ -28,10 +28,16 @@ pub struct Ur {
     pub cbor: Vec<u8>,
 }
 
+/// True for the UR types that carry a PSBT (`crypto-psbt`, or `psbt`),
+/// case-insensitively, as a frame's type field may be upper case.
+pub fn is_payload_type(ur_type: &str) -> bool {
+    ur_type.eq_ignore_ascii_case(PSBT_TYPE) || ur_type.eq_ignore_ascii_case("psbt")
+}
+
 impl Ur {
     /// The PSBT bytes, when this UR is one of the PSBT types.
     pub fn psbt(&self) -> Result<Vec<u8>, UrError> {
-        if self.ur_type != "crypto-psbt" && self.ur_type != "psbt" {
+        if !is_payload_type(&self.ur_type) {
             return Err(UrError::UnsupportedType);
         }
         Ok(cbor::decode_bytes(&self.cbor)

@@ -119,7 +119,9 @@ struct Header {
 }
 
 fn parse_header(t: &[u8]) -> Result<Header, BbqrError> {
-    if t.len() < 8 || &t[..2] != b"B$" {
+    // A header with no data is never emitted by an encoder; refusing it
+    // keeps an empty frame from starting (or ending) a series.
+    if t.len() <= 8 || &t[..2] != b"B$" {
         return Err(BbqrError::Header);
     }
     let encoding = match t[2] {

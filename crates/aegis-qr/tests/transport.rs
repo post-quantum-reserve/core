@@ -923,7 +923,7 @@ fn encoder_only_emits_series_the_decoder_accepts() {
 
 #[test]
 fn ur_frame_with_many_slashes_is_refused() {
-    let frame = format!("ur:{}", "/".repeat(100_000));
+    let frame = format!("ur:crypto-psbt{}", "/".repeat(100_000));
     assert_eq!(UrDecoder::new().receive(&frame), Err(UrError::Syntax));
     let mut s = Scanner::new();
     assert_eq!(s.receive(&frame), Err(ScanError::Ur(UrError::Syntax)));
@@ -1024,4 +1024,55 @@ fn encoder_refuses_types_whose_frames_the_decoder_would_refuse() {
     let mut d = UrDecoder::new();
     d.receive(&frame).unwrap();
     assert_eq!(d.result().unwrap().cbor.len(), max);
+}
+
+#[test]
+fn gemini_review_strictness_points() {
+    // Gemini review of d297765 (four minors).
+
+    // A stray multipart frame of an unsupported type is refused on frame 1
+    // and does not start a series.
+    let mut acct = UrEncoder::new("crypto-account", &cbor::encode_bytes(&[1u8; 100]), 20).unwrap();
+    assert!(!acct.is_single_part());
+    let mut s = Scanner::new();
+    assert_eq!(
+        s.receive(&acct.next_part()),
+        Err(ScanError::Ur(UrError::UnsupportedType))
+    );
+    let psbt = psbt_bytes();
+    assert_eq!(
+        s.receive(&ur::encode_single(
+            "crypto-psbt",
+            &cbor::encode_bytes(&psbt)
+        )),
+        Ok(Progress::Complete(Payload::Psbt(psbt.clone())))
+    );
+
+    // A seq_len 1 part may not carry data past the message.
+    let p = Part {
+        seq_num: 1,
+        seq_len: 1,
+        message_len: 5,
+        checksum: aegis_qr::crc32::crc32(b"psbt\xff"),
+        data: [b"psbt\xff".as_slice(), &[0xaa; 1024]].concat(),
+    };
+    assert_eq!(
+        FountainDecoder::new().receive(&p),
+        Err(FountainError::InvalidPart)
+    );
+
+    // A header-only BBQr frame is refused and does not start a series.
+    let mut s = Scanner::new();
+    assert!(s.receive("B$HP0200").is_err());
+    let mut d = BbqrDecoder::new();
+    assert_eq!(d.receive("B$HP0201"), Err(BbqrError::Header));
+    assert_eq!(d.progress(), None);
+    assert_eq!(
+        s.receive("B$HT0100AB").unwrap(),
+        Progress::Complete(Payload::Transaction(vec![0xab]))
+    );
+
+    // Base64 that starts like the PSBT magic but is not a PSBT is refused.
+    let mut s = Scanner::new();
+    assert_eq!(s.receive("cHNidPA="), Err(ScanError::KindMismatch));
 }

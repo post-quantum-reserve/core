@@ -3,7 +3,7 @@
 use crate::bbqr::{self, BbqrDecoder, BbqrError, FileType};
 use crate::fountain::FountainError;
 use crate::text::{self, TextError};
-use crate::ur::{UrDecoder, UrError};
+use crate::ur::{self, UrDecoder, UrError};
 use crate::{MAX_FRAME_LEN, MAX_MESSAGE_LEN};
 
 use alloc::vec::Vec;
@@ -114,6 +114,14 @@ impl Scanner {
             if matches!(self.mode, Some(Mode::Bbqr(_))) {
                 return Err(ScanError::FormatChanged);
             }
+            // Refuse a type that can never become a payload on its first
+            // frame, so a stray multipart frame (an account export, say)
+            // cannot start a series. The first three bytes are ASCII, so
+            // index 3 is a character boundary.
+            let ur_type = frame[3..].split('/').next().unwrap_or("");
+            if !ur::is_payload_type(ur_type) {
+                return Err(ScanError::Ur(UrError::UnsupportedType));
+            }
             if self.mode.is_none() {
                 self.mode = Some(Mode::Ur(UrDecoder::new()));
             }
@@ -179,7 +187,9 @@ impl Scanner {
         // A single frame of bare text: Base64 PSBT, or hex of a PSBT or a
         // transaction.
         let bytes = if frame.starts_with("cHNidP") {
-            text::base64_decode(frame).map_err(ScanError::Text)?
+            // Base64 of the PSBT magic: it must be a PSBT.
+            let bytes = text::base64_decode(frame).map_err(ScanError::Text)?;
+            return self.complete(bytes, Some(true));
         } else {
             text::hex_decode(frame).map_err(ScanError::Text)?
         };

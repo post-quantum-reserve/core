@@ -386,7 +386,10 @@ impl FountainDecoder {
             && p.data
                 .len()
                 .checked_mul(p.seq_len - 1)
-                .is_some_and(|t| t < p.message_len);
+                .is_some_and(|t| t < p.message_len)
+            // A fragment is never longer than the message; for seq_len 1 this
+            // is the only check that bounds the data.
+            && p.data.len() <= p.message_len;
         if !ok {
             return Err(FountainError::InvalidPart);
         }
