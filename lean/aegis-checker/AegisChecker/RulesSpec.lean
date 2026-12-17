@@ -356,11 +356,16 @@ def clock (ctx : Context) (p : Psbt) : Nat :=
 /-- Cooling-off lasts at least 24 hours whatever the entry says (§4.2). -/
 def coolingEnd (e : Payee) : Nat := e.enrolledAt + max e.coolingOff day
 
+/-- The lowest limit set on any payee entry with this name, so a repeated name
+cannot let a looser entry stand in for a tighter one. -/
+def nameLimit (ctx : Context) (n : String) (f : Payee → Option Nat) : Option Nat :=
+  ((ctx.payees.filter (fun e => e.name == n)).filterMap f).min?
+
 /-- The limit a cap has now, if it is set. -/
 def capLimit (ctx : Context) : CapKind → Option Nat
-  | .payee n => (ctx.payees.find? (fun e => e.name == n)).bind Payee.cap
-  | .payeeDay n => (ctx.payees.find? (fun e => e.name == n)).bind Payee.dayCap
-  | .payeeMonth n => (ctx.payees.find? (fun e => e.name == n)).bind Payee.monthCap
+  | .payee n => nameLimit ctx n Payee.cap
+  | .payeeDay n => nameLimit ctx n Payee.dayCap
+  | .payeeMonth n => nameLimit ctx n Payee.monthCap
   | .payment => some ctx.rules.paymentCap
   | .day => some ctx.rules.dayCap
   | .month => some ctx.rules.monthCap

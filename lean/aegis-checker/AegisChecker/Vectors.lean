@@ -658,6 +658,14 @@ def r_hold_duplicate_payee_name : Vector :=
       payees := [{ payee with cap := none, scripts := [attacker] },
                  { payee with cap := some 40000 }] },
    baseline, .wait, [.payeeCapExceeded "payee"]⟩
+/-- Two payee entries share a name with caps 100,000 and 40,000, and the record
+lists `(.payee "payee", 60000)`. The looser first entry does not stand in for
+the tighter second one (the lowest limit, 40,000, is below 60,000): WAIT. -/
+def r_hold_duplicate_payee_loose_first : Vector :=
+  ⟨{ heldCtx (heldDay (caps := [(.day, 300000), (.payee "payee", 60000)])) with
+      payees := [{ payee with cap := some 100000, scripts := [attacker] },
+                 { payee with cap := some 40000 }] },
+   baseline, .wait, [.payeeCapExceeded "payee"]⟩
 /-- Chain data two hours old: the cap is not waived without a tip synced within
 the hour. -/
 def r_hold_stale_tip : Vector :=
@@ -799,6 +807,7 @@ theorem r_hold_other_txid_ok : r_hold_other_txid.passes = true := by decide +ker
 theorem r_hold_cap_tightened_ok : r_hold_cap_tightened.passes = true := by decide +kernel
 theorem r_hold_cap_loosened_ok : r_hold_cap_loosened.passes = true := by decide +kernel
 theorem r_hold_duplicate_payee_name_ok : r_hold_duplicate_payee_name.passes = true := by decide +kernel
+theorem r_hold_duplicate_payee_loose_first_ok : r_hold_duplicate_payee_loose_first.passes = true := by decide +kernel
 theorem r_hold_new_cap_ok : r_hold_new_cap.passes = true := by decide +kernel
 theorem r_hold_stale_tip_ok : r_hold_stale_tip.passes = true := by decide +kernel
 theorem r_hold_unknown_output_ok : r_hold_unknown_output.passes = true := by decide +kernel
@@ -940,6 +949,7 @@ def ruleVectors : List (String × Vector) := [
   ("r_hold_mtp_behind", r_hold_mtp_behind),
   ("r_hold_other_txid", r_hold_other_txid),
   ("r_hold_new_cap", r_hold_new_cap),
+  ("r_hold_duplicate_payee_loose_first", r_hold_duplicate_payee_loose_first),
   ("r_hold_duplicate_payee_name", r_hold_duplicate_payee_name),
   ("r_hold_cap_tightened", r_hold_cap_tightened),
   ("r_hold_cap_loosened", r_hold_cap_loosened),
