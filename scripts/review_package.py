@@ -63,11 +63,13 @@ def build(number, base, head, diff_base=None):
         return f"\n## {label}\n\n{fence}\n{body}{'' if body.endswith(chr(10)) else chr(10)}{fence}\n"
 
     context = ["rfcs/specs/wave2-tier1-consensus.md", "Cargo.toml", "deny.toml"]
-    paths = git("ls-tree", "-r", "--name-only", base, "--", "lean", "crates", "lessons/entries")
+    paths = git("ls-tree", "-r", "--name-only", base, "--", "lean", "crates", "lessons/entries",
+                ".github/workflows/ci-gates.yml")
     # Lesson records let a delegated reviewer check a PR's AGENTS.md §1.8 decision.
     context.extend(p for p in paths.decode().splitlines()
                    if p.endswith(("Spec.lean", "/Cargo.toml"))
-                   or p == "lean/consensus-registry.yaml"
+                   or p in ("lean/consensus-registry.yaml", "lean/formalization.yaml",
+                            ".github/workflows/ci-gates.yml")
                    or re.fullmatch(r"lessons/entries/[^/]+\.json", p))
     patch = git(*diff, "--full-index", "--text", "--").decode()
     footer = f"END PR {number} {head} ({len(files)} paths)"
