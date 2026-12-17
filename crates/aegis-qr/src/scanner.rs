@@ -5,6 +5,9 @@ use crate::fountain::FountainError;
 use crate::text::{self, TextError};
 use crate::ur::{UrDecoder, UrError};
 use crate::MAX_MESSAGE_LEN;
+
+/// Room for a transport header on top of a hex-encoded maximum message.
+const FRAME_OVERHEAD: usize = 64;
 use alloc::vec::Vec;
 
 const PSBT_MAGIC: &[u8; 5] = b"psbt\xff";
@@ -102,7 +105,8 @@ impl Scanner {
             return Ok(Progress::Complete(p.clone()));
         }
         let frame = frame.trim();
-        if frame.is_empty() || frame.len() > 2 * MAX_MESSAGE_LEN {
+        // Hex doubles the message; allow room for a BBQr or UR header.
+        if frame.is_empty() || frame.len() > 2 * MAX_MESSAGE_LEN + FRAME_OVERHEAD {
             return Err(ScanError::Size);
         }
         let is_ur = frame
@@ -120,9 +124,10 @@ impl Scanner {
                 return Err(ScanError::FormatChanged);
             };
             if let Err(e) = d.receive(frame) {
-                if e == UrError::Fountain(FountainError::Checksum) {
-                    // Every fragment arrived but the message is corrupt:
-                    // start a fresh scan with the next frame.
+                if e == UrError::Fountain(FountainError::Checksum) || d.progress().is_none() {
+                    // Every fragment arrived but the message is corrupt, or
+                    // nothing was accepted yet: start a fresh scan with the
+                    // next frame.
                     self.mode = None;
                 }
                 return Err(ScanError::Ur(e));
@@ -153,7 +158,15 @@ impl Scanner {
             let Some(Mode::Bbqr(d)) = &mut self.mode else {
                 return Err(ScanError::FormatChanged);
             };
-            d.receive(frame).map_err(ScanError::Bbqr)?;
+            if let Err(e) = d.receive(frame) {
+                if d.progress().is_none() {
+                    // Nothing held: either this was the first frame, or a
+                    // complete series failed to decode and the decoder reset.
+                    // Either way the next frame starts a fresh scan.
+                    self.mode = None;
+                }
+                return Err(ScanError::Bbqr(e));
+            }
             if let Some((ft, bytes)) = d.result().cloned() {
                 return self.complete(bytes, Some(ft == FileType::Psbt));
             }

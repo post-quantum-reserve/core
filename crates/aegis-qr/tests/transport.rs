@@ -179,6 +179,29 @@ fn bbqr_zlib_bomb_is_bounded() {
         }
     }
     assert_eq!(err, Some(BbqrError::Inflate));
+
+    // Through the Scanner, the failed series is dropped (Muse review of
+    // 6cedcbc): a UR frame and a BBQr series both start fresh afterwards.
+    let mut s = Scanner::new();
+    let mut err = None;
+    for f in &frames {
+        if let Err(e) = s.receive(f) {
+            err = Some(e);
+        }
+    }
+    assert_eq!(err, Some(ScanError::Bbqr(BbqrError::Inflate)));
+    let psbt = psbt_bytes();
+    let good = ur::encode_single("crypto-psbt", &cbor::encode_bytes(&psbt));
+    assert_eq!(
+        s.receive(&good).unwrap(),
+        Progress::Complete(Payload::Psbt(psbt.clone()))
+    );
+    let mut s = Scanner::new();
+    for f in &frames {
+        let _ = s.receive(f);
+    }
+    let (_, series) = bbqr_series();
+    assert_eq!(scan_after(&mut s, &series[0]), Payload::Psbt(psbt));
 }
 
 /// Raw deflate of `data` with stored blocks is too big; build a minimal
@@ -722,4 +745,39 @@ fn mixed_parts_are_bounded_in_count_and_bytes() {
         );
     }
     assert!(d.mixed_held().0 > 0);
+}
+
+#[test]
+fn refused_first_frame_does_not_pick_the_format() {
+    // A UR frame that is refused before anything is held must not lock the
+    // scanner into UR mode.
+    let mut s = Scanner::new();
+    assert!(s.receive("ur:").is_err());
+    assert_eq!(
+        s.receive("B$HT0100AB").unwrap(),
+        Progress::Complete(Payload::Transaction(vec![0xab]))
+    );
+
+    // And the other way round: a refused first BBQr frame leaves UR open.
+    let mut s = Scanner::new();
+    assert!(s.receive("B$ZP0100AA").is_err());
+    let psbt = b"psbt\xff\x01\x02".to_vec();
+    let frame = ur::encode_single("crypto-psbt", &cbor::encode_bytes(&psbt));
+    assert_eq!(
+        s.receive(&frame).unwrap(),
+        Progress::Complete(Payload::Psbt(psbt))
+    );
+}
+
+#[test]
+fn near_maximum_single_frame_is_accepted() {
+    let len = aegis_qr::MAX_MESSAGE_LEN - 3;
+    let mut frame = String::with_capacity(2 * len + 8);
+    frame.push_str("B$HT0100");
+    frame.extend(core::iter::repeat_n('0', 2 * len));
+    let mut s = Scanner::new();
+    match s.receive(&frame).unwrap() {
+        Progress::Complete(Payload::Transaction(b)) => assert_eq!(b.len(), len),
+        other => panic!("unexpected {other:?}"),
+    }
 }
