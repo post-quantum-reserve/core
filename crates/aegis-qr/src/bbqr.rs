@@ -82,7 +82,8 @@ pub enum BbqrError {
     Mismatch,
     /// A frame's data is not valid in its encoding.
     Text(TextError),
-    /// The inflated data is invalid or larger than [`MAX_MESSAGE_LEN`].
+    /// The series holds more than [`MAX_MESSAGE_LEN`] bytes of data, or the
+    /// inflated data is invalid or larger than that.
     Inflate,
 }
 
@@ -146,6 +147,15 @@ fn parse_header(t: &[u8]) -> Result<Header, BbqrError> {
     })
 }
 
+/// Most encoded characters a series may hold: what [`MAX_MESSAGE_LEN`] bytes
+/// take in the frame encoding.
+fn max_encoded_chars(encoding: Encoding) -> usize {
+    match encoding {
+        Encoding::Hex => 2 * MAX_MESSAGE_LEN,
+        Encoding::Base32 | Encoding::Zlib => (8 * MAX_MESSAGE_LEN).div_ceil(5),
+    }
+}
+
 fn decode_part(encoding: Encoding, data: &str) -> Result<Vec<u8>, BbqrError> {
     match encoding {
         Encoding::Hex => text::hex_decode_upper(data),
@@ -162,6 +172,7 @@ pub struct BbqrDecoder {
     file_type: Option<FileType>,
     total: usize,
     parts: BTreeMap<usize, String>,
+    stored_chars: usize,
     result: Option<(FileType, Vec<u8>)>,
 }
 
@@ -194,6 +205,17 @@ impl BbqrDecoder {
             return Ok(());
         }
         self.check_lengths(h.encoding, h.total, h.index, data.len())?;
+        // Bound what is held before the series completes: no more encoded
+        // text than a MAX_MESSAGE_LEN file needs (for Z, the compressed
+        // stream is itself bounded the same way before inflating).
+        let stored = self
+            .stored_chars
+            .checked_add(data.len())
+            .ok_or(BbqrError::Inflate)?;
+        if stored > max_encoded_chars(h.encoding) {
+            return Err(BbqrError::Inflate);
+        }
+        self.stored_chars = stored;
         if self.prefix.is_none() {
             self.prefix = Some(prefix);
             self.encoding = Some(h.encoding);

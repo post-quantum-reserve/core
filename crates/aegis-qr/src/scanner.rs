@@ -104,7 +104,10 @@ impl Scanner {
         if frame.is_empty() || frame.len() > 2 * MAX_MESSAGE_LEN {
             return Err(ScanError::Size);
         }
-        let is_ur = frame.len() >= 3 && frame[..3].eq_ignore_ascii_case("ur:");
+        let is_ur = frame
+            .as_bytes()
+            .get(..3)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"ur:"));
         if is_ur {
             if matches!(self.mode, Some(Mode::Bbqr(_))) {
                 return Err(ScanError::FormatChanged);

@@ -508,10 +508,11 @@ fn hostile_frames_never_panic() {
     let (_, series) = bbqr_series();
     let mut rng = Xoshiro256::from_seed(b"hostile");
     let alphabet = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789$-/:=+";
+    let multibyte = ["\u{e9}", "\u{20ac}", "\u{1f512}", "\u{0}"];
     for i in 0..3000 {
         let mut s = Scanner::new();
         for _ in 0..8 {
-            let frame = match rng.next_int(0, 4) {
+            let frame = match rng.next_int(0, 5) {
                 0 => {
                     let n = rng.next_int(0, 120) as usize;
                     let body: String = (0..n)
@@ -537,9 +538,48 @@ fn hostile_frames_never_panic() {
                     f[k] = alphabet[rng.next_int(0, alphabet.len() as u64) as usize];
                     String::from_utf8(f).unwrap()
                 }
+                3 => {
+                    // Multibyte UTF-8 at every short offset (Muse finding on 4fa2def).
+                    let prefix = ["ur", "u", "B", "B$H", "", "cHN"][i % 6];
+                    let m = multibyte[rng.next_int(0, multibyte.len() as u64) as usize];
+                    format!("{prefix}{m}{m}abc")
+                }
                 _ => good[rng.next_int(0, good.len() as u64) as usize].clone(),
             };
             let _ = s.receive(&frame);
         }
     }
+}
+
+#[test]
+fn multibyte_text_at_the_ur_prefix_is_refused_not_a_panic() {
+    // Muse review of 4fa2def: "éé" made Scanner::receive slice inside a char.
+    for f in [
+        "\u{e9}\u{e9}",
+        "u\u{e9}",
+        "ur\u{e9}x",
+        "\u{1f512}",
+        "B$\u{e9}P0100",
+    ] {
+        assert!(Scanner::new().receive(f).is_err(), "{f:?}");
+    }
+}
+
+#[test]
+fn bbqr_series_storage_is_bounded_before_completion() {
+    // Muse review of 4fa2def: distinct large frames must be refused once the
+    // stored text exceeds what a 4 MiB file needs, before the series is whole.
+    let chunk = "AB".repeat(1024 * 1024); // 1 MiB of data per frame, as hex
+    let mut d = BbqrDecoder::new();
+    let mut refused_at = None;
+    for i in 0..10 {
+        let idx = format!("{:02}", i);
+        if let Err(e) = d.receive(&format!("B$HP0A{idx}{chunk}")) {
+            refused_at = Some((i, e));
+            break;
+        }
+    }
+    assert_eq!(refused_at, Some((4, BbqrError::Inflate)));
+    // Four frames (exactly 4 MiB) are still accepted.
+    assert_eq!(d.progress(), Some((4, 10)));
 }
