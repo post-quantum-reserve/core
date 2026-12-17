@@ -957,11 +957,18 @@ fn payee_window_total(ctx: &Context, p: &Psbt, e: &Payee, len: u64) -> Amount {
         .sum()
 }
 
-fn paid_to(p: &Psbt, e: &Payee) -> Amount {
+/// Paid in this transaction to the payee's name: every output whose script is
+/// on any entry with that name, so a name repeated across entries cannot split
+/// a payment under its caps or its intended amount.
+fn paid_to(ctx: &Context, p: &Psbt, e: &Payee) -> Amount {
     sum_values(
         p.outputs
             .iter()
-            .filter(|o| e.scripts.contains(&o.txout.script))
+            .filter(|o| {
+                ctx.payees
+                    .iter()
+                    .any(|f| f.name == e.name && f.scripts.contains(&o.txout.script))
+            })
             .map(|o| &o.txout),
     )
 }
@@ -1054,7 +1061,7 @@ fn payee_cap_findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
         .payees
         .iter()
         .filter(|e| {
-            matches!(e.cap, Some(c) if (c as Amount) < paid_to(p, e))
+            matches!(e.cap, Some(c) if (c as Amount) < paid_to(ctx, p, e))
                 && !waived(ctx, p, &CapKind::Payee(e.name.clone()))
         })
         .map(|e| Finding::PayeeCapExceeded(e.name.clone()))
@@ -1064,7 +1071,7 @@ fn payee_cap_findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
             .iter()
             .filter(|e| {
                 matches!(e.day_cap, Some(c)
-                    if (c as Amount) < payee_window_total(ctx, p, e, DAY) + paid_to(p, e))
+                    if (c as Amount) < payee_window_total(ctx, p, e, DAY) + paid_to(ctx, p, e))
                     && !waived(ctx, p, &CapKind::PayeeDay(e.name.clone()))
             })
             .map(|e| Finding::PayeeDayCapExceeded(e.name.clone())),
@@ -1074,7 +1081,7 @@ fn payee_cap_findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
             .iter()
             .filter(|e| {
                 matches!(e.month_cap, Some(c)
-                    if (c as Amount) < payee_window_total(ctx, p, e, 30 * DAY) + paid_to(p, e))
+                    if (c as Amount) < payee_window_total(ctx, p, e, 30 * DAY) + paid_to(ctx, p, e))
                     && !waived(ctx, p, &CapKind::PayeeMonth(e.name.clone()))
             })
             .map(|e| Finding::PayeeMonthCapExceeded(e.name.clone())),
@@ -1180,7 +1187,7 @@ fn intended_findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
     };
     let mut fs = match ctx.payees.iter().find(|e| e.name == *n) {
         Some(e) => need(
-            paid_to(p, e) == *a as Amount,
+            paid_to(ctx, p, e) == *a as Amount,
             Finding::IntendedAmountMismatch(n.clone()),
         ),
         None => alloc::vec![Finding::IntendedAmountMismatch(n.clone())],
