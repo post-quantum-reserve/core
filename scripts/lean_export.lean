@@ -9,10 +9,15 @@ open Lean
 
 def main (mods : List String) : IO Unit := do
   initSearchPath (← findSysroot)
-  let mods := mods.toArray.map String.toName
+  -- split by hand: `String.toName` reads `Pkg.01` as a numeric component
+  let mods := mods.toArray.map fun s => (s.splitOn ".").foldl Name.str .anonymous
+  if mods.isEmpty then throw <| IO.userError "lean_export: no modules given"
   let env ← importModules (mods.map ({ module := · })) {}
-  let own := env.constants.toList.filterMap fun (n, _) => do
+  -- keep private and `_`-named theorems/axioms; skip compiler-generated definitions
+  let own := env.constants.toList.filterMap fun (n, ci) => do
     let idx ← env.getModuleIdxFor? n
-    guard (mods.contains env.header.moduleNames[idx.toNat]! && !n.isInternal)
+    let keep := !(privateToUserName n).isInternal || (ci matches .thmInfo _ | .axiomInfo _)
+    guard (mods.contains env.header.moduleNames[idx.toNat]! && keep)
     return n
+  if own.isEmpty then throw <| IO.userError "lean_export: the modules declare no constants"
   LeanExport.dumpEnv env own

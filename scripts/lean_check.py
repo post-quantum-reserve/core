@@ -24,18 +24,56 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from pathlib import Path
 
 TEXT_ONLY = {"AxiomCheck.lean", "lakefile.lean"}
 EXPORTER = Path(__file__).resolve().with_name("lean_export.lean")
-ROOT_RE = re.compile(r"^\s*root\s*:?=\s*[`\"]([\w.]+)\"?", re.M)
+NAME = r'«[^»]*»|"[^"]*"|[\w.]+'
+EXE_RE = re.compile(rf"^lean_exe\s+({NAME})(.*?)(?=^\S|\Z)", re.M | re.S)
+ROOT_RE = re.compile(rf"(?:^|\s)root\s*:=\s*`?({NAME})")
+STRING_RE = re.compile(r'"(?:\\.|[^"\\])*"')
+
+
+def strip_lean(src: str) -> str:
+    """Blank out `--` and nested /- -/ comments; string literals are kept as they are."""
+    out, i, depth = [], 0, 0
+    while i < len(src):
+        if not depth and src[i] == '"':
+            end = STRING_RE.match(src, i)
+            j = end.end() if end else len(src)
+            out.append(src[i:j])
+            i = j
+        elif src.startswith("/-", i):
+            depth, i = depth + 1, i + 2
+        elif depth and src.startswith("-/", i):
+            depth, i = depth - 1, i + 2
+        elif depth:
+            out.append("\n" if src[i] == "\n" else " ")
+            i += 1
+        elif src.startswith("--", i):
+            j = src.find("\n", i)
+            i = j if j >= 0 else len(src)
+        else:
+            out.append(src[i])
+            i += 1
+    return "".join(out)
+
+
+def lean_name(token: str) -> str:
+    return token.strip('"').replace("«", "").replace("»", "")
 
 
 def exe_roots(pkg: Path) -> set[str]:
+    """Root modules of the package's lean_exe targets (Lake defaults root to the name)."""
     roots = set()
-    for cfg in ("lakefile.lean", "lakefile.toml"):
-        if (pkg / cfg).is_file():
-            roots |= set(ROOT_RE.findall((pkg / cfg).read_text()))
+    if (pkg / "lakefile.toml").is_file():
+        data = tomllib.loads((pkg / "lakefile.toml").read_text())
+        roots |= {e.get("root", e["name"]) for e in data.get("lean_exe", [])}
+    if (pkg / "lakefile.lean").is_file():
+        for name, body in EXE_RE.findall(strip_lean((pkg / "lakefile.lean").read_text())):
+            root = ROOT_RE.search(body)
+            roots.add(lean_name(root.group(1) if root else name))
     return roots
 
 
@@ -76,6 +114,9 @@ def main(argv=None) -> int:
     ap.add_argument("--paranoid", action="store_true")
     args = ap.parse_args(argv)
 
+    if not args.pkg.is_dir() or not modules(args.pkg):
+        print(f"::error::{args.pkg}: no Lean modules to check", file=sys.stderr)
+        return 1
     missing = uncovered(args.pkg)
     coverage = "all modules built" if not missing else "missing " + ", ".join(missing)
     if missing:

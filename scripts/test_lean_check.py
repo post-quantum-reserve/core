@@ -47,6 +47,38 @@ class CoverageTests(unittest.TestCase):
             (pkg / "lakefile.toml").write_text('[[lean_exe]]\nname = "axioms"\nroot = "Axioms"\n')
             self.assertEqual(m.exe_roots(pkg), {"Axioms"})
 
+    def test_exe_roots_follow_lake_syntax(self):
+        cases = {
+            "lakefile.lean": [
+                ("/-\n  root := `Pkg.Orphan\n-/\n-- root := `Pkg.Other\n", set()),
+                ("lean_exe Axioms\n", {"Axioms"}),
+                ("lean_exe «export-vectors» where root := `«ExportVectors»\n", {"ExportVectors"}),
+                ('lean_exe tool where\n  moreLeanArgs := #["--x"]\n  root := `Tool\n', {"Tool"}),
+            ],
+            "lakefile.toml": [
+                ("[[lean_exe]]\nname = 'axioms'\nroot = 'Axioms'\n", {"Axioms"}),
+                ('[[lean_exe]]\nname = "Axioms"\n', {"Axioms"}),
+                ('[[lean_lib]]\nname = "Pkg"\nroot = "Pkg.Orphan"\n', set()),
+            ],
+        }
+        for cfg, pairs in cases.items():
+            for text, roots in pairs:
+                with self.subTest(cfg=cfg, text=text), tempfile.TemporaryDirectory() as d:
+                    (Path(d) / cfg).write_text(text)
+                    self.assertEqual(m.exe_roots(Path(d)), roots)
+
+    def test_commented_root_does_not_hide_a_module(self):
+        with tempfile.TemporaryDirectory() as d:
+            pkg = Path(d)
+            touch(pkg, "Pkg.lean", "Pkg/Orphan.lean", ".lake/build/lib/lean/Pkg.olean")
+            (pkg / "lakefile.lean").write_text("/-\n  root := `Pkg.Orphan\n-/\n")
+            self.assertEqual(m.uncovered(pkg), ["Pkg/Orphan.lean"])
+
+    def test_fails_closed_without_modules(self):
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(m.main([d]), 1)
+            self.assertEqual(m.main([str(Path(d) / "missing")]), 1)
+
     def test_module_outside_default_targets(self):
         with tempfile.TemporaryDirectory() as d:
             pkg = Path(d)
