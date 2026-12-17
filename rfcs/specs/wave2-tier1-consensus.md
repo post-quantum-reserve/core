@@ -233,11 +233,12 @@ Genesis randomness mixes two independent future sources. The genesis is unpredic
    - the drand round `R_launch`;
    - the `miner_tag` template below;
    - the specification manifest that [`CONSTITUTION.md`](../../CONSTITUTION.md) §1.7 makes the definition of Mainnet consensus rules, committed as `SPEC-MANIFEST.sha256` in the tree of the launch commit. The **launch commit** is the commit this release manifest names. Changing any listed file after `T_freeze` needs a new release manifest with the step 5 notice. Membership follows path classes, not judgment:
-     (a) this file and every other `rfcs/specs/*.md` file whose Status line says Ratified;
-     (b) every `rfcs/NNN-*.md` RFC whose Status line says Ratified (at `v5.3`, RFC-001 to RFC-004);
-     (c) every G1-locked `lean/**/*Spec.lean` file, the transitive closure of in-repository Lean modules it imports, and each such package's `lean-toolchain`, `lakefile` and `lake-manifest.json`;
-     (d) every file under `vectors/`.
-     `CONSTITUTION.md`, `ARCHITECTURE.md`, explainers under `docs/` and draft RFCs are excluded. Each line is the lowercase hex `SHA-256` of the file's Git blob at the launch commit (`git cat-file blob <commit>:<path> | sha256sum`), two spaces, then the path. Lines are sorted bytewise (`LC_ALL=C`) and end in LF. Generation and verification read Git objects, never a working tree, so line-ending conversion cannot change the result. The release manifest records the specification manifest's own `SHA-256`. The launch does not proceed without it.
+     (a) `CONSTITUTION.md`, which this file says wins on any conflict;
+     (b) every file under `rfcs/specs/`;
+     (c) the ratified RFCs `rfcs/001-consensus-and-propagation.md`, `rfcs/002-proof-of-work.md`, `rfcs/003-pq-cryptography-and-privacy.md` and `rfcs/004-contributor-incentives-and-launch.md` (changing this list needs a new version of this file);
+     (d) every `lean/**/*Spec.lean` file (all are G1-locked), the transitive closure of in-repository Lean modules each imports, and each such package's `lean-toolchain`, its one Lake configuration file (`lakefile.lean` or `lakefile.toml`) and its `lake-manifest.json` where present;
+     (e) every file under `vectors/`.
+     `ARCHITECTURE.md`, explainers under `docs/` and RFCs not named in (c) are excluded. The generator fails if a package has no Lake configuration file or more than one, or if any class above resolves to no file. Each line is the lowercase hex `SHA-256` of the file's Git blob at the launch commit (`git cat-file blob <commit>:<path> | sha256sum`), two spaces, then the path. Lines are sorted bytewise (`LC_ALL=C`) and end in LF. Generation and verification read Git objects, never a working tree, so line-ending conversion cannot change the result. The release manifest records the specification manifest's own `SHA-256`. The launch does not proceed without it.
 
    `H_btc` is the Bitcoin tip height at `T_freeze` plus `⌊(GENESIS_TIMESTAMP − 12 h − T_freeze) / 600 s⌋`, so its expected mining time is 12 h before launch.
    - **Disclosure window:** the header timestamp of block `H_btc` must fall in `[GENESIS_TIMESTAMP − MAX_BTC_LEAD_SECS, GENESIS_TIMESTAMP + MAX_BEACON_WAIT_SECS]`, with `MAX_BTC_LEAD_SECS = 86,400` (24 h). Outside this window the launch aborts (step 5).
