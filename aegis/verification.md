@@ -4,7 +4,7 @@
 
 ## Bitcoin payment guarantees
 
-Start with one independently approved regtest P2WPKH payment. [PaymentGuaranteesSpec.lean](payments/PaymentGuaranteesSpec.lean) contains proposed statements only. Type-check with `lean aegis/payments/PaymentGuaranteesSpec.lean` from the repository root using Lean 4.36.0. All five proofs remain open.
+Start with one independently approved regtest P2WPKH payment. [PaymentGuaranteesSpec.lean](payments/PaymentGuaranteesSpec.lean) contains proposed statements only. Type-check it by hand with `lean aegis/payments/PaymentGuaranteesSpec.lean` from the repository root using Lean 4.36.0. CI does not compile it yet: wiring that is step 1 below, and only the `L005` text lint runs today. All five proofs remain open.
 
 | Contract | Required result | Distinguishing case |
 | --- | --- | --- |

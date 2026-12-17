@@ -57,6 +57,9 @@ class PythonDependencies(unittest.TestCase):
 WIRE_MODULES = {'wire','adapter','emulator'}
 HARNESS = HERE.relative_to(ROOT)
 PRUNE = {'.git','.venv','venv','target','.lake','node_modules','__pycache__'}
+# The only files outside the harness allowed to load it: its own tests.
+EXEMPT = {Path('scripts/test_aegis_dependencies.py'), Path('scripts/test_aegis_regtest.py')}
+DYNAMIC = ('importlib', '__import__', 'runpy', 'spec_from_file_location', 'sys.path')
 
 
 def import_targets(src, package):
@@ -75,19 +78,25 @@ def import_targets(src, package):
 
 
 def outside_uses(root):
-    """Python files outside the harness that import or name its Trezor wire code."""
+    """Python files outside the harness that import or name its Trezor wire code.
+
+    Fails closed: an unparseable file, or Aegis code outside the harness that loads
+    modules dynamically, is reported. Copied code is out of scope for this check."""
     found = []
     harness = root/HARNESS
     for file in root.rglob('*.py'):
         rel = file.relative_to(root)
-        if PRUNE & set(rel.parts) or file.is_relative_to(harness) or \
-           (rel.parts[0] == 'scripts' and rel.name.startswith('test_aegis_')):
+        if PRUNE & set(rel.parts) or file.is_relative_to(harness) or rel in EXEMPT:
             continue
         src = file.read_text(errors='replace')
         try:
             targets = import_targets(src, rel.parent.parts)
         except SyntaxError:
-            targets = set()
+            found.append(str(rel))
+            continue
+        if rel.parts[0] == 'aegis' and any(k in src for k in DYNAMIC):
+            found.append(str(rel))
+            continue
         parts = {p for t in targets for p in t.split('.')}
         named = any(k in src for k in ('experiments/regtest','experiments.regtest')) or \
             ('experiments' in src and 'regtest' in src)
@@ -123,6 +132,10 @@ class TrezorWireProvenance(unittest.TestCase):
             'aegis/payments/experiments/f.py': 'from .regtest import table\n',
             'g.py': 'p = "aegis/payments/experiments/regtest/wire.py"\n',
             'h.py': "p = Path('aegis')/'payments'/'experiments'/'regtest'/'wire.py'\n",
+            'scripts/test_aegis_evil.py': 'from wire import build_tx_table\n',
+            'aegis/product/i.py': "import importlib\nimportlib.import_module('wire')\n",
+            'aegis/product/j.py': "__import__('wire')\n",
+            'k.py': 'def broken(:\n',
         }
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
