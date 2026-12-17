@@ -255,6 +255,13 @@ packages:
         scope: decoded_psbt
         vector_samples: []
         status: verified
+      - id: aegis_statements_nonvacuous
+        symbol: Aegis.Checker.statements_nonvacuous
+        source: lean/aegis-checker/AegisChecker/RulesProofs.lean
+        spec_locked: false
+        scope: decoded_psbt
+        vector_samples: []
+        status: verified
       - id: aegis_match_outputs
         symbol: Aegis.Checker.match_outputs
         statement_def: Aegis.Checker.MatchOutputsStmt

@@ -49,6 +49,7 @@ Proved in `RulesProofs.lean`, under the standard axioms only:
 - `match_amounts`: on MATCH every input's funding is established and pays an owner script; outputs do not exceed inputs; the fee is within both fee caps; the debit is within the per-payment, 24-hour and 30-day caps, and each payee's total within its per-payment, 24-hour and 30-day caps, except where `waived` covers a cap; inputs spend distinct outpoints; and there is at least one input and one output.
 - `match_payee_amounts`: on MATCH every output is at or above its dust threshold, and an intended amount the owner entered is exactly what the named payee receives, with no other enrolled payee paid.
 - `match_silent_fields`: on MATCH version 2, an allowed locktime, any BIP 68 lock block-based and matured, allowed sighash types, at most one change output, and no RBF signal when the owner disallowed it.
+- `statements_nonvacuous` (lesson L-261216-qzii): each statement is stated for any checker (`MatchAmountsFor chk`, …) and applied to `check`. MATCH, WAIT, REJECT and a waiver are each reached on a fixture, and the accept-all checker (or always-true waiver) fails every statement, with the counterexample named in each `acceptAll_fails_*` theorem (an unknown output, a fee over the rate cap, version 1, a dust output).
 
 ## Trust boundary
 
