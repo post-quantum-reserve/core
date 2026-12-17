@@ -235,10 +235,12 @@ def InProfile (refs : List Point) (outs : List Output) : Prop :=
 -- input `j` of unsigned `u`: `w = [sig, key]`, `o.script` is the P2WPKH of
 -- `key`, and `sig` is a strict-DER, low-S, SIGHASH_ALL signature over the
 -- digest that commits to `o.sats`. The laws below rule out degenerate choices
--- (an identity `strip`, a check that passes an empty stack); that `checkSig`
--- and `owns` are the real BIP 143 and BIP 32 semantics is an assumption, frozen
--- by naming the reference implementation before any refinement proof, not
--- proved here.
+-- (an identity `strip`, a check that passes an empty or malformed stack or a key
+-- that does not match the coin, a non-P2WPKH owned script). That `hash160`,
+-- `sighash`, `ecdsaVerify`, `owns` and `changeAt` are the real HASH160, BIP 143,
+-- secp256k1 and BIP 32 semantics is still an assumption: laws over free
+-- functions admit permissive models. Concrete Lean definitions are tracked in
+-- #252 and must land before any refinement proof (verification.md step 1).
 structure Reference where
   decode : Bytes → Option Facts
   serialize : List Point → List Output → Bytes
@@ -249,6 +251,11 @@ structure Reference where
   checkSig : Output → Bytes → Nat → List Bytes → Prop
   owns : Bytes → Bytes → Prop
   changeAt : Bytes → Nat → Bytes
+  -- HASH160, the BIP 143 SIGHASH_ALL digest of input `j` spending coin `o`, and
+  -- strict-DER low-S ECDSA verification over secp256k1.
+  hash160 : Bytes → Bytes
+  sighash : Bytes → Nat → Output → Bytes
+  ecdsaVerify : Bytes → Bytes → Bytes → Prop
   -- Decoding never invents bytes, and every profile transaction decodes to its fields.
   decode_raw : ∀ raw t, decode raw = some t → t.raw = raw
   decode_profile : ∀ refs outs, InProfile refs outs →
@@ -268,8 +275,15 @@ structure Reference where
     strip (witnessed u w) = some u
   strip_sound : ∀ s u, strip s = some u → ∃ w, s = witnessed u w
   witnessed_ne : ∀ u w, witnessed u w ≠ u
-  -- An empty witness stack never verifies, and change is an owned script.
+  -- A verifying stack is exactly `[sig ++ [0x01], key]`: a 33-byte compressed
+  -- key whose HASH160 is the coin's P2WPKH program, and a SIGHASH_ALL signature
+  -- that verifies over the digest committing to the coin's script and amount.
+  checkSig_shape : ∀ o u j w, checkSig o u j w → ∃ sig key,
+    w = [sig ++ [0x01], key] ∧ key.length = 33 ∧ (hash160 key).length = 20 ∧
+    o.script = [0x00, 0x14] ++ hash160 key ∧ ecdsaVerify key (sighash u j o) sig
   checkSig_empty : ∀ o u j, ¬ checkSig o u j []
+  -- Owned scripts are P2WPKH.
+  owns_p2wpkh : ∀ a s, owns a s → isP2wpkh s
   owns_change : ∀ a n, n < 2147483648 → owns a (changeAt a n)
   -- An honest signer can sign every input of any owned payment that satisfies P1-P3.
   signable : ∀ i e t r, Valid i e t r →
