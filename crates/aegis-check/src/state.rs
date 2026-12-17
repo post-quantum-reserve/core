@@ -178,6 +178,9 @@ pub struct State {
     /// Loosened settings with the time they take effect.
     pub pending: Vec<(u64, Setting)>,
     pub approvals: Vec<ApprovalRecord>,
+    /// Txids of forgotten approvals that were voided or mined, kept for good
+    /// (32 bytes each) so they can never be confirmed again.
+    pub spent: Vec<Txid>,
 }
 
 /// Durable storage for [`State`]. `commit` must return `Ok` only once the
@@ -263,6 +266,7 @@ impl State {
             },
             pending: Vec::new(),
             approvals: Vec::new(),
+            spent: Vec::new(),
         }
     }
 
@@ -529,7 +533,9 @@ impl State {
     ) -> Result<Confirmed, Error<S::Error>> {
         let (now, tip) = (ext.now, ext.chain.tip);
         let existing = self.approval(&p.txid).map(|a| (a.status, a.release_at));
-        if self.approval(&p.txid).is_some_and(|a| a.voided || a.mined) {
+        if self.spent.contains(&p.txid)
+            || self.approval(&p.txid).is_some_and(|a| a.voided || a.mined)
+        {
             return Err(Error::Spent);
         }
         if let Some((Status::Held, release_at)) = existing {
@@ -660,7 +666,7 @@ impl State {
     /// at least [`RELEASE_CONFIRMATIONS`] voids the approval and releases its
     /// reservations; a held one is dropped. Seeing inputs unspent proves
     /// nothing and changes nothing. Approvals past the 30-day window that are
-    /// voided or mined are forgotten.
+    /// voided or mined are forgotten, leaving their txid in [`State::spent`].
     pub fn observe_spends<S: Store>(
         &mut self,
         store: &mut S,
@@ -682,12 +688,20 @@ impl State {
                 }
             }
         }
-        next.approvals.retain(|a| {
-            !(a.voided && a.status == Status::Held)
-                && !(a.status == Status::Released
+        let forget = |a: &ApprovalRecord| {
+            (a.voided && a.status == Status::Held)
+                || (a.status == Status::Released
                     && (a.voided || a.mined)
                     && a.confirmed_at.saturating_add(MONTH) <= now)
-        });
+        };
+        let gone: Vec<Txid> = next
+            .approvals
+            .iter()
+            .filter(|a| forget(a) && !next.spent.contains(&a.txid))
+            .map(|a| a.txid)
+            .collect();
+        next.spent.extend(gone);
+        next.approvals.retain(|a| !forget(a));
         if next == *self {
             return Ok(());
         }

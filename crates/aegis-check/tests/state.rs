@@ -685,3 +685,34 @@ fn a_held_payment_that_is_mined_stays_counted() {
         Err(Error::NotHeld)
     );
 }
+
+#[test]
+fn a_forgotten_spent_txid_is_still_refused() {
+    // Held and voided: dropped at once, refused on a new Confirm.
+    let (mut b, mut store, q) = held_on_month_cap();
+    b.state
+        .observe_spends(
+            &mut store,
+            &[(q.inputs[0].prevout, [0xee; 32], 6)],
+            NOW + 700,
+        )
+        .unwrap();
+    assert_eq!(b.state.approval(&q.txid), None);
+    assert_eq!(
+        b.state.confirm(&mut store, b.ext(NOW + 800), &q),
+        Err(Error::Spent)
+    );
+    // Released and mined: forgotten after 30 days, still refused.
+    let p = b.psbt.clone();
+    b.state
+        .observe_spends(&mut store, &[(p.inputs[0].prevout, p.txid, 6)], NOW + 900)
+        .unwrap();
+    let later = NOW + 30 * 86_400;
+    b.state.observe_spends(&mut store, &[], later).unwrap();
+    assert!(b.state.approvals.is_empty());
+    assert_eq!(b.state.spent.len(), 2);
+    assert_eq!(
+        b.state.confirm(&mut store, b.ext(later), &p),
+        Err(Error::Spent)
+    );
+}
