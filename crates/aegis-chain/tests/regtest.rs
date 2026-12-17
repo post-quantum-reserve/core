@@ -855,3 +855,47 @@ fn decode_requires_the_pinned_checkpoint() {
     let main_cp = Checkpoint::default_for(Network::Mainnet);
     assert!(aegis_chain::HeaderChain::decode(&hc, Network::Mainnet, main_cp).is_err());
 }
+
+// ------------------------------------------------------------ byte limits (review of 0483cb7)
+
+#[test]
+fn transaction_bytes_are_bounded() {
+    let f = fixture();
+    // Total budget: the fixture's transactions are about 230 bytes each.
+    let mut cfg = config(&f);
+    cfg.max_sync_bytes = 1000;
+    let mut e = server(&f, "A");
+    let mut cs = ChainSource::init(
+        &mut e,
+        enrollment(&f),
+        Network::Regtest,
+        Checkpoint::default_for(Network::Regtest),
+        cfg,
+    )
+    .unwrap();
+    assert_eq!(
+        cs.sync(&mut e, now(&f, "A")).unwrap_err(),
+        Error::TooMuchData
+    );
+    assert_eq!(cs.snapshot().synced_at, 0);
+    // One transaction above MAX_TX_BYTES is refused before it is parsed.
+    let big = "00".repeat(aegis_chain::wallet::MAX_TX_BYTES + 1);
+    let r = sync_with(&f, move |m, _, r| {
+        if m == "blockchain.transaction.get" {
+            *r = json!(big);
+        }
+    });
+    assert_eq!(r.unwrap_err(), Error::TooMuchData);
+}
+
+#[test]
+fn decode_enforces_the_window_limit() {
+    let f = fixture();
+    let mut cs = start(&f);
+    cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
+    let b = cs.encode();
+    let mut cfg = config(&f);
+    cfg.window.external = 1001;
+    let cp = Checkpoint::default_for(Network::Regtest);
+    assert!(ChainSource::decode(&b, Network::Regtest, cp, enrollment(&f), cfg).is_err());
+}

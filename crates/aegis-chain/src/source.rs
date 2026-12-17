@@ -76,10 +76,14 @@ pub enum Error {
     Invalid(Invalid),
     /// A script has more history entries than the configured limit.
     HistoryTooLong,
-    /// The server's tip, or a backfill target, is more than
-    /// `chain::MAX_NEW_HEADERS` headers from the held chain. A newer pinned
-    /// checkpoint fixes an honest gap that large.
+    /// The server's tip is more than `chain::MAX_NEW_HEADERS` headers ahead
+    /// of the held chain (a newer pinned checkpoint fixes an honest gap that
+    /// large), or a backfill target is further below the store than that. A
+    /// backfill keeps the headers it linked, so retrying goes deeper each time.
     TooManyHeaders,
+    /// A transaction above `wallet::MAX_TX_BYTES`, or more than
+    /// `Config::max_sync_bytes` of transactions in one sync.
+    TooMuchData,
     /// The server's tip is older than the configured limit: it may be behind
     /// or withholding blocks.
     TipTooOld { tip_time: u64 },

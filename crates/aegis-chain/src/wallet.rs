@@ -13,7 +13,7 @@ use aegis_check::tx::{parse_tx, Tx};
 use crate::chain::{Checkpoint, HeaderChain};
 use crate::header::{Header, Network};
 use crate::merkle::merkle_root;
-use crate::source::{Error, Invalid, MerkleProof, Source};
+use crate::source::{Error, HistoryItem, Invalid, MerkleProof, Source};
 use crate::Hash;
 
 /// §5.5: a nonzero locktime or a block-based relative lock needs a sync
@@ -36,6 +36,22 @@ pub struct Config {
     /// server may be behind or withholding blocks. `None` turns the check off
     /// (regtest, where blocks are mined on demand).
     pub max_tip_age: Option<u64>,
+    /// Most transaction bytes one sync downloads. More is `Error::TooMuchData`.
+    pub max_sync_bytes: usize,
+}
+
+/// Largest transaction accepted from a server: a standard transaction's
+/// weight limit (400,000 weight units) cannot exceed this many bytes.
+pub const MAX_TX_BYTES: usize = 400_000;
+
+impl Config {
+    /// The limits `init` and `decode` both enforce.
+    pub fn validate(&self) -> Result<(), Error> {
+        if self.window.external > MAX_WINDOW || self.window.internal > MAX_WINDOW {
+            return Err(Error::Store("window above 1000".to_string()));
+        }
+        Ok(())
+    }
 }
 
 impl Config {
@@ -50,6 +66,7 @@ impl Config {
                 Network::Regtest => None,
                 _ => Some(3 * HOUR),
             },
+            max_sync_bytes: 16 * 1024 * 1024,
         }
     }
 }
@@ -323,9 +340,7 @@ impl ChainSource {
         checkpoint: Checkpoint,
         cfg: Config,
     ) -> Result<ChainSource, Error> {
-        if cfg.window.external > MAX_WINDOW || cfg.window.internal > MAX_WINDOW {
-            return Err(Error::Store("window above 1000".to_string()));
-        }
+        cfg.validate()?;
         let chain = HeaderChain::init(src, network, checkpoint)?;
         let snapshot = Snapshot::empty(&chain);
         Ok(ChainSource {
@@ -349,6 +364,13 @@ impl ChainSource {
         &self.cfg
     }
 
+    /// Backfill headers down to `height` (the wallet's birth height, say)
+    /// outside a sync. Adds at most `chain::MAX_NEW_HEADERS` per call and keeps
+    /// what it linked, so repeat it until it returns `Ok`.
+    pub fn backfill<S: Source>(&mut self, src: &mut S, height: u64) -> Result<(), Error> {
+        self.chain.backfill(src, height)
+    }
+
     /// Raw transactions kept between syncs: exactly the snapshot's.
     pub fn cached_transactions(&self) -> usize {
         self.cache.len()
@@ -367,6 +389,46 @@ impl ChainSource {
         }
         let mut txs: Vec<WalletTx> = Vec::new();
         let mut scanned: Vec<Bytes> = Vec::new();
+        let r = self.scan(src, &mut chain, &mut txs, &mut scanned);
+        if let Err(e) = r {
+            // Headers linked below the store are authenticated by the hash
+            // chain alone: keep them, so a deep backfill progresses across
+            // retries. Nothing else from this sync is kept.
+            self.chain.adopt_prefix(&chain);
+            return Err(e);
+        }
+        let txs = relevant(txs, &scanned);
+        let (highest_used, used) = usage(&self.enrollment, self.cfg.window, &txs);
+        // Keep only what the snapshot holds, so the cache cannot grow from
+        // padded history across syncs.
+        let cache = txs.iter().map(|t| (t.txid, t.raw.clone())).collect();
+        self.snapshot = Snapshot {
+            network: chain.network(),
+            tip_height: chain.tip_height(),
+            tip_hash: chain.tip_hash(),
+            mtp: chain.tip_mtp() as u64,
+            synced_at: now,
+            highest_used,
+            used,
+            txs,
+        };
+        self.chain = chain;
+        self.cache = cache;
+        Ok(&self.snapshot)
+    }
+
+    /// The gap-limit scan. A history entry is kept only if it pays the
+    /// queried script or spends an owner output of a kept transaction; only
+    /// kept confirmed entries get a Merkle proof (and a backfill).
+    fn scan<S: Source>(
+        &self,
+        src: &mut S,
+        chain: &mut HeaderChain,
+        txs: &mut Vec<WalletTx>,
+        scanned: &mut Vec<Bytes>,
+    ) -> Result<(), Error> {
+        let mut seen: BTreeMap<Txid, ()> = BTreeMap::new();
+        let mut budget = self.cfg.max_sync_bytes;
         for c in [Chain::External, Chain::Internal] {
             let mut h: Option<u32> = None;
             let mut i: u64 = 0;
@@ -383,15 +445,60 @@ impl ChainSource {
                 if hist.len() > self.cfg.max_history {
                     return Err(Error::HistoryTooLong);
                 }
+                let mut fresh: Vec<(HistoryItem, Vec<u8>, Tx)> = Vec::new();
                 for item in hist {
-                    if txs.iter().any(|t| t.txid == item.txid) {
+                    if seen.insert(item.txid, ()).is_some() {
                         continue;
                     }
                     let raw = match self.cache.get(&item.txid) {
                         Some(r) => r.clone(),
                         None => src.transaction(&item.txid)?,
                     };
+                    if raw.len() > MAX_TX_BYTES {
+                        return Err(Error::TooMuchData);
+                    }
+                    budget = budget.checked_sub(raw.len()).ok_or(Error::TooMuchData)?;
                     let tx = verified_tx(&item.txid, &raw)?;
+                    fresh.push((item, raw, tx));
+                }
+                // Payers of this script first, then spenders of owner outputs.
+                let mut keep: Vec<bool> = fresh
+                    .iter()
+                    .map(|(_, _, t)| t.outputs.iter().any(|o| o.script == script))
+                    .collect();
+                loop {
+                    let mut changed = false;
+                    for k in 0..fresh.len() {
+                        if keep[k] {
+                            continue;
+                        }
+                        let spends = fresh[k].2.inputs.iter().any(|inp| {
+                            let owner_out = |txid: &Txid, t: &Tx| {
+                                *txid == inp.prevout.txid
+                                    && t.outputs
+                                        .get(inp.prevout.vout as usize)
+                                        .is_some_and(|o| scanned.contains(&o.script))
+                            };
+                            txs.iter().any(|w| owner_out(&w.txid, &w.tx))
+                                || fresh
+                                    .iter()
+                                    .zip(keep.iter())
+                                    .any(|((it, _, t), kk)| *kk && owner_out(&it.txid, t))
+                        });
+                        if spends {
+                            keep[k] = true;
+                            changed = true;
+                        }
+                    }
+                    if !changed {
+                        break;
+                    }
+                }
+                for ((item, raw, tx), k) in fresh.into_iter().zip(keep) {
+                    if !k {
+                        seen.remove(&item.txid);
+                        continue;
+                    }
                     let (height, proof) = if item.height > 0 {
                         let ht = item.height as u64;
                         if ht > chain.tip_height() {
@@ -412,7 +519,7 @@ impl ChainSource {
                         proof,
                     });
                 }
-                if let Some(u) = paid(c, i as u32, &script, &txs) {
+                if let Some(u) = paid(c, i as u32, &script, txs) {
                     if u.confirmed {
                         h = Some(i as u32);
                     }
@@ -420,24 +527,7 @@ impl ChainSource {
                 i += 1;
             }
         }
-        let txs = relevant(txs, &scanned);
-        let (highest_used, used) = usage(&self.enrollment, self.cfg.window, &txs);
-        // Keep only what the snapshot holds, so the cache cannot grow from
-        // padded history across syncs.
-        let cache = txs.iter().map(|t| (t.txid, t.raw.clone())).collect();
-        self.snapshot = Snapshot {
-            network: chain.network(),
-            tip_height: chain.tip_height(),
-            tip_hash: chain.tip_hash(),
-            mtp: chain.tip_mtp() as u64,
-            synced_at: now,
-            highest_used,
-            used,
-            txs,
-        };
-        self.chain = chain;
-        self.cache = cache;
-        Ok(&self.snapshot)
+        Ok(())
     }
 
     /// Serialize the header store and the last snapshot for the phone's
@@ -478,6 +568,7 @@ impl ChainSource {
         enrollment: Enrollment,
         cfg: Config,
     ) -> Result<ChainSource, Error> {
+        cfg.validate()?;
         let bad = |m: &str| Error::Store(m.to_string());
         let mut r = Rd { b, i: 0 };
         if r.take(8)? != b"AEGISCS1" {

@@ -104,3 +104,65 @@ fn backfill_links_top_down() {
     assert_eq!(src.calls, 1);
     assert_eq!(c, before);
 }
+
+#[test]
+fn deep_backfill_progresses_across_calls() {
+    let hs = mined(4401);
+    let cp = Checkpoint {
+        height: 4400,
+        hash: hs[4400].hash(),
+    };
+    let mut src = Mem {
+        hs: hs.clone(),
+        calls: 0,
+    };
+    let mut c = HeaderChain::init(&mut src, Network::Regtest, cp).unwrap();
+    // 1,500 at a time: 4320 → 2820 → 1320 → 1.
+    for want in [2820, 1320] {
+        assert_eq!(
+            c.backfill_at_most(&mut src, 1, 1500).unwrap_err(),
+            Error::TooManyHeaders
+        );
+        assert_eq!(c.base(), want);
+    }
+    c.backfill_at_most(&mut src, 1, 1500).unwrap();
+    assert_eq!(c.base(), 1);
+    assert_eq!(c.hash_at(1), Some(hs[1].hash()));
+    // adopt_prefix takes a deeper copy's headers, and nothing that does not link.
+    let mut fresh = HeaderChain::init(
+        &mut Mem {
+            hs: hs.clone(),
+            calls: 0,
+        },
+        Network::Regtest,
+        cp,
+    )
+    .unwrap();
+    let mut other = fresh.clone();
+    other
+        .backfill(
+            &mut Mem {
+                hs: hs.clone(),
+                calls: 0,
+            },
+            100,
+        )
+        .unwrap();
+    fresh.adopt_prefix(&other);
+    assert_eq!(fresh.base(), 100);
+    let mut unrelated = HeaderChain::init(
+        &mut Mem {
+            hs: mined(10),
+            calls: 0,
+        },
+        Network::Regtest,
+        Checkpoint {
+            height: 0,
+            hash: hs[0].hash(),
+        },
+    )
+    .unwrap();
+    let before = unrelated.clone();
+    unrelated.adopt_prefix(&other);
+    assert_eq!(unrelated, before);
+}

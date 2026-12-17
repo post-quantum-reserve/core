@@ -200,15 +200,27 @@ impl HeaderChain {
         if height >= self.base {
             return Ok(());
         }
-        if self.base - height > MAX_NEW_HEADERS {
-            return Err(Error::TooManyHeaders);
+        self.backfill_at_most(src, height, MAX_NEW_HEADERS)
+    }
+
+    /// `backfill` adding at most `max` headers. When `height` is further down
+    /// it keeps what it linked and returns `TooManyHeaders`, so a retry continues.
+    pub fn backfill_at_most<S: Source>(
+        &mut self,
+        src: &mut S,
+        height: u64,
+        max: u64,
+    ) -> Result<(), Error> {
+        if height >= self.base {
+            return Ok(());
         }
+        let target = core::cmp::max(height, self.base.saturating_sub(max));
         // Chunks from the top, each linked to the one above it.
         let mut chunks: Vec<(Vec<Header>, Vec<Hash>)> = Vec::new();
         let mut lowest_prev = self.headers[0].prev;
         let mut top = self.base;
-        while top > height {
-            let start = core::cmp::max(height, top.saturating_sub(CHUNK as u64));
+        while top > target {
+            let start = core::cmp::max(target, top.saturating_sub(CHUNK as u64));
             let got = fetch_range(src, start, top)?;
             if got.len() as u64 != top - start {
                 return Err(Error::Protocol("header count".to_string()));
@@ -237,8 +249,31 @@ impl HeaderChain {
         hs.extend_from_slice(&self.hashes);
         self.headers = headers;
         self.hashes = hs;
-        self.base = height;
+        self.base = target;
+        if target > height {
+            return Err(Error::TooManyHeaders);
+        }
         Ok(())
+    }
+
+    /// Take the headers `other` holds below this store, if they link to it.
+    /// Used to keep a backfill's progress when the rest of a sync fails.
+    pub fn adopt_prefix(&mut self, other: &HeaderChain) {
+        if other.network != self.network
+            || other.checkpoint != self.checkpoint
+            || other.base >= self.base
+            || other.hash_at(self.base) != Some(self.hashes[0])
+        {
+            return;
+        }
+        let n = (self.base - other.base) as usize;
+        let mut headers = other.headers[..n].to_vec();
+        let mut hashes = other.hashes[..n].to_vec();
+        headers.extend_from_slice(&self.headers);
+        hashes.extend_from_slice(&self.hashes);
+        self.headers = headers;
+        self.hashes = hashes;
+        self.base = other.base;
     }
 
     /// Bring the store to the server's tip. Finds the last header the server
