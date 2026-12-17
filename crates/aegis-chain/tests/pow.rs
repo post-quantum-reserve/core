@@ -296,3 +296,43 @@ fn mainnet_block_413567_merkle_proofs() {
         assert_eq!(merkle_root(&txid, pos | (1 << branch.len()), &branch), None);
     }
 }
+
+#[test]
+fn default_checkpoints() {
+    // Copied from the assumeutxo entries of Bitcoin Core's
+    // src/kernel/chainparams.cpp (master, fetched 2026-12-17). Each hash must
+    // also meet its network's proof-of-work limit, which a typo almost never does.
+    for (n, height, hash) in [
+        (
+            Network::Mainnet,
+            965_000,
+            "00000000000000000001595977e6000ce56129f5c9b4073e31ccc30b90b97da9",
+        ),
+        (
+            Network::Testnet4,
+            150_000,
+            "0000000000d9877342754dea8ec1eb24631517d38e3443c370465ee53a8b7434",
+        ),
+        (
+            Network::Signet,
+            320_000,
+            "0000000740ae66b284da84387dcfa14d7b1385b0bad482005ba4e770ea6c4b95",
+        ),
+        (
+            Network::Regtest,
+            0,
+            "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206",
+        ),
+    ] {
+        let cp = Checkpoint::default_for(n);
+        assert_eq!(cp.height, height, "{n:?}");
+        assert_eq!(hash_to_display_hex(&cp.hash), hash, "{n:?}");
+        assert!(
+            U256::from_le_bytes(&cp.hash) <= n.params().pow_limit,
+            "{n:?}"
+        );
+    }
+    // Mainnet's hash is far below even the genesis target (difficulty > 10^14).
+    let main = Checkpoint::default_for(Network::Mainnet);
+    assert!(U256::from_le_bytes(&main.hash) < U256::from_compact(0x1d00ffff).unwrap().shr(46));
+}

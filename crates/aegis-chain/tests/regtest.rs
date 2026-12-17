@@ -899,3 +899,16 @@ fn decode_enforces_the_window_limit() {
     let cp = Checkpoint::default_for(Network::Regtest);
     assert!(ChainSource::decode(&b, Network::Regtest, cp, enrollment(&f), cfg).is_err());
 }
+
+#[test]
+fn stored_base_overflow_is_an_error() {
+    let f = fixture();
+    let cs = start(&f);
+    let mut b = cs.chain().encode();
+    b[49..57].copy_from_slice(&[0xff; 8]);
+    let cp = Checkpoint::default_for(Network::Regtest);
+    assert!(matches!(
+        aegis_chain::HeaderChain::decode(&b, Network::Regtest, cp),
+        Err(Error::Store(_))
+    ));
+}

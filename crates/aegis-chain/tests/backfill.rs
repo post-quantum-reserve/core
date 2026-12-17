@@ -166,3 +166,21 @@ fn deep_backfill_progresses_across_calls() {
     unrelated.adopt_prefix(&other);
     assert_eq!(unrelated, before);
 }
+
+#[test]
+fn capped_backfill_reserves_only_what_it_adds() {
+    let hs = mined(4401);
+    let cp = Checkpoint {
+        height: 4400,
+        hash: hs[4400].hash(),
+    };
+    let mut src = Mem { hs, calls: 0 };
+    let mut c = HeaderChain::init(&mut src, Network::Regtest, cp).unwrap();
+    assert_eq!(
+        c.backfill_at_most(&mut src, 1, 100).unwrap_err(),
+        Error::TooManyHeaders
+    );
+    assert_eq!(c.base(), 4220);
+    // Held: 4220 ..= 4400 (capacity itself is not observable; this pins what is stored).
+    assert_eq!(c.encode().len(), 65 + 181 * 80);
+}

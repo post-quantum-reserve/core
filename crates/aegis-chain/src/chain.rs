@@ -164,7 +164,7 @@ impl HeaderChain {
     }
 
     pub fn tip_height(&self) -> u64 {
-        self.base + self.headers.len() as u64 - 1
+        self.base + (self.headers.len() as u64 - 1)
     }
 
     pub fn tip(&self) -> &Header {
@@ -239,7 +239,8 @@ impl HeaderChain {
             chunks.push((got, hashes));
             top = start;
         }
-        let mut headers = Vec::with_capacity((self.base - height) as usize + self.headers.len());
+        // Sized by the capped target, never by the requested height.
+        let mut headers = Vec::with_capacity((self.base - target) as usize + self.headers.len());
         let mut hs = Vec::with_capacity(headers.capacity());
         for (h, x) in chunks.into_iter().rev() {
             headers.extend(h);
@@ -405,6 +406,9 @@ impl HeaderChain {
         let body = &b[65..];
         if n == 0 || body.len() as u64 != n.saturating_mul(HEADER_LEN as u64) {
             return Err(bad("length"));
+        }
+        if base.checked_add(n - 1).is_none() {
+            return Err(bad("height"));
         }
         let headers: Vec<Header> = body
             .chunks(HEADER_LEN)
