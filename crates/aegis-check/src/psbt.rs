@@ -85,14 +85,14 @@ pub fn check_bytes(ctx: &Context, bytes: &[u8]) -> (Decision, Vec<Finding>) {
     (check_decoded(ctx, &d), fs)
 }
 
-struct Record<'a> {
-    key_type: u64,
-    key_data: &'a [u8],
-    value: &'a [u8],
+pub(crate) struct Record<'a> {
+    pub(crate) key_type: u64,
+    pub(crate) key_data: &'a [u8],
+    pub(crate) value: &'a [u8],
 }
 
 /// One key-value map, up to and including its 0x00 separator.
-fn read_map<'a>(r: &mut Reader<'a>) -> Result<Vec<Record<'a>>, Malformed> {
+pub(crate) fn read_map<'a>(r: &mut Reader<'a>) -> Result<Vec<Record<'a>>, Malformed> {
     let mut out: Vec<Record<'a>> = Vec::new();
     let mut seen: Vec<&'a [u8]> = Vec::new();
     loop {
