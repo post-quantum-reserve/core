@@ -721,6 +721,21 @@ def r_intended_second_payee : Vector :=
    [.unintendedPayee bobScript]⟩
 def r_two_payees_no_intent : Vector := ⟨{ ctx with payees := [payee, bob] }, twoPayees, .matched, []⟩
 
+/-- Two entries share the name "payee", each with a 100,000 cap. 60,000 to each
+script is 120,000 to the name, over its cap: WAIT, as for one entry
+(`r_payee_cap_split_outputs`). -/
+def ctxDupName : Context :=
+  { ctx with payees := [payee, { payee with scripts := [bobScript] }] }
+def r_dup_name_split_cap : Vector :=
+  ⟨ctxDupName, psbt [in0] [pay 60000, pay 60000 bobScript, change0 79000], .wait,
+   [.payeeCapExceeded "payee"]⟩
+/-- An intended 50,000 to "payee" while 30,000 more goes to the second entry of
+the same name: 80,000 to the name, so REJECT. -/
+def r_dup_name_intended : Vector :=
+  ⟨{ ctxDupName with intended := some ("payee", 50000) },
+   psbt [in0] [pay 50000, pay 30000 bobScript, change0 119000], .reject,
+   [.intendedAmountMismatch "payee"]⟩
+
 theorem r_sighash_all_ok : r_sighash_all.passes = true := by decide +kernel
 theorem r_sighash_default_on_wpkh_ok : r_sighash_default_on_wpkh.passes = true := by decide +kernel
 theorem r_sighash_anyonecanpay_ok : r_sighash_anyonecanpay.passes = true := by decide +kernel
@@ -824,6 +839,8 @@ theorem r_hold_locktime_floor_ok : r_hold_locktime_floor.passes = true := by dec
 theorem r_locktime_floor_no_hold_ok : r_locktime_floor_no_hold.passes = true := by decide +kernel
 theorem r_hold_cooling_off_mtp_ok : r_hold_cooling_off_mtp.passes = true := by decide +kernel
 theorem r_hold_cooling_off_released_ok : r_hold_cooling_off_released.passes = true := by decide +kernel
+theorem r_dup_name_split_cap_ok : r_dup_name_split_cap.passes = true := by decide +kernel
+theorem r_dup_name_intended_ok : r_dup_name_intended.passes = true := by decide +kernel
 theorem r_intended_second_payee_ok : r_intended_second_payee.passes = true := by decide +kernel
 theorem r_two_payees_no_intent_ok : r_two_payees_no_intent.passes = true := by decide +kernel
 
@@ -971,6 +988,8 @@ def ruleVectors : List (String × Vector) := [
   ("r_hold_cooling_off_mtp", r_hold_cooling_off_mtp),
   ("r_hold_cooling_off_released", r_hold_cooling_off_released),
   ("r_intended_second_payee", r_intended_second_payee),
+  ("r_dup_name_split_cap", r_dup_name_split_cap),
+  ("r_dup_name_intended", r_dup_name_intended),
   ("r_two_payees_no_intent", r_two_payees_no_intent)]
 
 theorem all_vectors_pass : (p01Vectors ++ ruleVectors).all (fun v => v.2.passes) = true := by
