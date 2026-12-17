@@ -469,11 +469,19 @@ fn cooling_end(e: &Payee) -> u64 {
 
 /// The limit a cap has now, if it is set (`capLimit`).
 fn cap_limit(ctx: &Context, c: &CapKind) -> Option<u64> {
-    let payee = |n: &str| ctx.payees.iter().find(|e| e.name == n);
+    // `nameLimit`: the lowest limit on any entry with this name, so a repeated
+    // name cannot let a looser entry stand in for a tighter one.
+    let lowest = |n: &str, f: fn(&Payee) -> Option<u64>| {
+        ctx.payees
+            .iter()
+            .filter(|e| e.name == n)
+            .filter_map(f)
+            .min()
+    };
     match c {
-        CapKind::Payee(n) => payee(n).and_then(|e| e.cap),
-        CapKind::PayeeDay(n) => payee(n).and_then(|e| e.day_cap),
-        CapKind::PayeeMonth(n) => payee(n).and_then(|e| e.month_cap),
+        CapKind::Payee(n) => lowest(n, |e| e.cap),
+        CapKind::PayeeDay(n) => lowest(n, |e| e.day_cap),
+        CapKind::PayeeMonth(n) => lowest(n, |e| e.month_cap),
         CapKind::Payment => Some(ctx.rules.payment_cap),
         CapKind::Day => Some(ctx.rules.day_cap),
         CapKind::Month => Some(ctx.rules.month_cap),
@@ -1128,7 +1136,10 @@ fn tx_findings(v: &View) -> Vec<Finding> {
         Finding::StaleChainData,
     ));
     fs.extend(need(
-        p.locktime == 0 || ctx.now <= ctx.chain.synced_at.saturating_add(3600),
+        // §5.5: a nonzero locktime or a BIP 68 relative lock needs a tip
+        // synced within the hour.
+        (p.locktime == 0 && !p.inputs.iter().any(|i| relative_lock(i.sequence)))
+            || ctx.now <= ctx.chain.synced_at.saturating_add(3600),
         Finding::StaleTip,
     ));
     fs.extend(need(!p.inputs.is_empty(), Finding::NoInputs));

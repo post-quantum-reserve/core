@@ -61,7 +61,7 @@ fn inputs_match_the_expectation_manifest() {
 #[test]
 fn rules_agree_with_every_lean_vector() {
     let vectors = lean_vectors();
-    assert!(vectors.len() >= 134, "only {} vectors", vectors.len());
+    assert!(vectors.len() >= 137, "only {} vectors", vectors.len());
     for v in &vectors {
         let fs = findings(&v.ctx, &v.psbt);
         assert_outcome(
