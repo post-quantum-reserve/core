@@ -223,6 +223,9 @@ pub enum Error<E> {
     /// The rules' decision now; only MATCH and WAIT can be confirmed or released.
     NotApprovable(Decision, Vec<Finding>),
     NotHeld,
+    /// An input of this approval was spent with at least
+    /// [`RELEASE_CONFIRMATIONS`], by another transaction or by this one.
+    Spent,
     TooEarly {
         release_at: u64,
     },
@@ -370,8 +373,11 @@ impl State {
 
     // ------------------------------------------------------------ Payee book (§4.2)
 
+    /// Checked against `self`'s windows in force, as [`State::context`] uses.
     fn check_new_script<E>(&self, account: &Account, script: &[u8]) -> Result<(), Error<E>> {
-        if locate(account, script).is_some() {
+        let mut account = account.clone();
+        account.window = self.window;
+        if locate(&account, script).is_some() {
             return Err(Error::OwnScript);
         }
         if self
@@ -386,14 +392,18 @@ impl State {
 
     /// Enroll a payee with one address. The app must have checked the device
     /// unlock and shown the **new payee** warning. Caps start unset; setting
-    /// them later is a tightening and applies at once.
+    /// them later is a tightening and applies at once. The address is dated
+    /// `now`, the phone clock, so its cooling-off starts now.
+    #[allow(clippy::too_many_arguments)]
     pub fn add_payee<S: Store>(
         &mut self,
         store: &mut S,
         account: &Account,
         name: String,
-        address: PayeeAddress,
+        script: Bytes,
+        method: Method,
         cooling_off: u64,
+        now: u64,
     ) -> Result<(), Error<S::Error>> {
         if cooling_off < DAY {
             return Err(Error::CoolingOffTooShort);
@@ -401,11 +411,15 @@ impl State {
         if self.payees.iter().any(|e| e.name == name) {
             return Err(Error::DuplicateName);
         }
-        self.check_new_script(account, &address.script)?;
-        let mut next = self.settled(address.added_at);
+        let mut next = self.settled(now);
+        next.check_new_script(account, &script)?;
         next.payees.push(PayeeEntry {
             name,
-            addresses: alloc::vec![address],
+            addresses: alloc::vec![PayeeAddress {
+                script,
+                added_at: now,
+                method,
+            }],
             cooling_off,
             cap: None,
             day_cap: None,
@@ -414,20 +428,27 @@ impl State {
         self.commit(store, next)
     }
 
-    /// Add an address to an existing payee; it starts its own cooling-off.
+    /// Add an address to an existing payee, dated `now`; it starts its own
+    /// cooling-off.
     pub fn add_address<S: Store>(
         &mut self,
         store: &mut S,
         account: &Account,
         name: &str,
-        address: PayeeAddress,
+        script: Bytes,
+        method: Method,
+        now: u64,
     ) -> Result<(), Error<S::Error>> {
-        self.check_new_script(account, &address.script)?;
-        let mut next = self.settled(address.added_at);
+        let mut next = self.settled(now);
+        next.check_new_script(account, &script)?;
         next.entry_mut(name)
             .ok_or(Error::UnknownPayee)?
             .addresses
-            .push(address);
+            .push(PayeeAddress {
+                script,
+                added_at: now,
+                method,
+            });
         self.commit(store, next)
     }
 
@@ -467,6 +488,7 @@ impl State {
         let mut account = ext.account;
         account.window = st.window;
         let mut chain = ext.chain;
+        chain.reserved.clear();
         for a in st.approvals.iter().filter(|a| !a.voided) {
             chain
                 .reserved
@@ -507,6 +529,9 @@ impl State {
     ) -> Result<Confirmed, Error<S::Error>> {
         let (now, tip) = (ext.now, ext.chain.tip);
         let existing = self.approval(&p.txid).map(|a| (a.status, a.release_at));
+        if self.approval(&p.txid).is_some_and(|a| a.voided || a.mined) {
+            return Err(Error::Spent);
+        }
         if let Some((Status::Held, release_at)) = existing {
             return Ok(Confirmed::Held {
                 txid: p.txid,
@@ -647,7 +672,10 @@ impl State {
             for (o, by, n) in spends {
                 if *n >= RELEASE_CONFIRMATIONS && a.inputs.contains(o) {
                     if *by == a.txid {
+                        // Mined, even if it was still held: it stays counted
+                        // and can no longer be cancelled.
                         a.mined = true;
+                        a.status = Status::Released;
                     } else {
                         a.voided = true;
                     }
