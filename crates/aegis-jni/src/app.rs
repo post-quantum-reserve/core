@@ -15,6 +15,8 @@ use aegis_check::address::{address, decode_segwit, grouped, Network};
 use aegis_check::bip32::{Enrollment, Xpub};
 use aegis_check::psbt::{decode, DecodeResult};
 use aegis_check::relay::rebuild_bytes;
+use aegis_qr::ur::UrEncoder;
+use aegis_qr::MAX_MESSAGE_LEN;
 use aegis_check::rules::{
     findings, script_kind, verdict, Account, Bytes, Decision, Psbt, Rules, ScriptKind, Txid,
 };
@@ -508,9 +510,8 @@ impl App {
         let ctx = self.state.context(ext, &p);
         let s = summarize(&ctx, &p, self.network());
         let relay_error = (s.decision == Decision::Matched)
-            .then(|| rebuild_bytes(&ctx, psbt, &chain.txs).err())
-            .flatten()
-            .map(|e| format!("No signing QR can be made: {e:?}"));
+            .then(|| signing_qr(&ctx, psbt, &chain.txs).err())
+            .flatten();
         summary_json(&s, relay_error)
     }
 
@@ -540,8 +541,8 @@ impl App {
         // A MATCH the phone cannot turn into a signing QR is not confirmed, so
         // nothing is reserved for a payment that cannot proceed.
         if verdict(&findings(&ctx, &p)) == Decision::Matched {
-            if let Err(e) = rebuild_bytes(&ctx, psbt, &chain.txs) {
-                return json!({"result": "error", "error": format!("No signing QR can be made: {e:?}")});
+            if let Err(e) = signing_qr(&ctx, psbt, &chain.txs) {
+                return json!({"result": "error", "error": e});
             }
         }
         let mut extras = self.extras.clone();
@@ -580,9 +581,9 @@ impl App {
         now: u64,
     ) -> Value {
         let ctx = self.state.context(ext, p);
-        let relay = match rebuild_bytes(&ctx, psbt, &chain.txs) {
+        let relay = match signing_qr(&ctx, psbt, &chain.txs) {
             Ok(r) => r,
-            Err(e) => return json!({"result": "error", "error": format!("No signing QR can be made: {e:?}")}),
+            Err(e) => return json!({"result": "error", "error": e}),
         };
         let approved = match Approved::new(&ctx, p) {
             Ok(a) => a,
@@ -629,8 +630,8 @@ impl App {
         // itself refuses anything but MATCH, which Approved::new also needs.
         let ctx = self.state.context(ext.clone(), &p);
         if verdict(&findings(&ctx, &p)) == Decision::Matched {
-            if let Err(e) = rebuild_bytes(&ctx, &extra.psbt, &chain.txs) {
-                return json!({"result": "error", "error": format!("No signing QR can be made, so the hold stays: {e:?}")});
+            if let Err(e) = signing_qr(&ctx, &extra.psbt, &chain.txs) {
+                return json!({"result": "error", "error": format!("{e} The hold stays.")});
             }
         }
         let extras = self.extras.clone();
@@ -825,4 +826,20 @@ pub fn parse_intended(s: &str) -> R<Option<(String, u64)>> {
         codec::str_of(o, "payee")?.to_string(),
         codec::u64_of(o, "sats")?,
     )))
+}
+
+/// The Relay PSBT for the signer, or why none can be shown: the rebuild must
+/// succeed and the result must fit one BC-UR message (§3.1). Checked before an
+/// approval is recorded, so nothing is confirmed or released that the phone
+/// cannot then display.
+fn signing_qr(ctx: &aegis_check::rules::Context, psbt: &[u8], txs: &[aegis_check::tx::Tx]) -> Result<Vec<u8>, String> {
+    let relay = rebuild_bytes(ctx, psbt, txs).map_err(|e| format!("No signing QR can be made: {e:?}"))?;
+    UrEncoder::psbt(&relay, 250).map_err(|_| {
+        format!(
+            "No signing QR can be made: the signing PSBT is {} bytes, over the {} byte QR transport limit.",
+            relay.len(),
+            MAX_MESSAGE_LEN - 5
+        )
+    })?;
+    Ok(relay)
 }

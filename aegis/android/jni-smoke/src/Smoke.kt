@@ -36,6 +36,8 @@ fun main() {
     val sc3 = Native.scannerNew()
     check(JSONObject(Native.scannerReceive(sc3, "not a qr payload")).getString("state") == "error", "bad frame is an error")
     Native.scannerFree(sc3)
+    check(JSONObject(Native.scannerReceive(0L, "UR:CRYPTO-PSBT/X")).getString("state") == "error", "closed scanner is an error")
+    check(Native.urEncoderNew(ByteArray(4 * 1024 * 1024), 250) == 0L, "PSBT over the transport limit gives no encoder")
 
     val h = Native.appOpen(null, null)
     check(h != 0L, "appOpen fresh")

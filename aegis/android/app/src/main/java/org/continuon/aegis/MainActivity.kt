@@ -267,6 +267,8 @@ class MainActivity : Activity() {
                 purpose.got(frame)
                 return@CameraScanner
             }
+            // A frame queued before the screen closed the scanner is dropped.
+            if (scanner == 0L) return@CameraScanner
             val r = JSONObject(Native.scannerReceive(scanner, frame))
             when (r.getString("state")) {
                 "incomplete" -> status.text = "Received ${r.getInt("received")}" +
@@ -491,10 +493,11 @@ class MainActivity : Activity() {
         ui.text("Only this PSBT goes to the signer. Check the signer's screen shows the same payee address and amount.")
         val img = ImageView(this)
         ui.add(img, ui.dp(360))
-        val d = QrDisplay(img).also { it.showUr(psbt) }
+        val d = QrDisplay(img)
         qr = d
-        ui.button("Show as BBQr (Coldcard Q)") { d.showBbqr(psbt, true) }
-        ui.button("Show as BC-UR") { d.showUr(psbt) }
+        if (!d.showUr(psbt)) toast("Too large for a BC-UR QR. Try BBQr.")
+        ui.button("Show as BBQr (Coldcard Q)") { if (!d.showBbqr(psbt, true)) toast("Too large for BBQr.") }
+        ui.button("Show as BC-UR") { if (!d.showUr(psbt)) toast("Too large for a BC-UR QR.") }
         ui.button("Scan the signer's result") { go { scan(Purpose.Signed(txid)) } }
         ui.button("Home") { reset { home() } }
         setContentView(ui.scroll())

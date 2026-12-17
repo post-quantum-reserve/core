@@ -85,14 +85,14 @@ fn bip32(k: &str, c: u32, i: u32) -> (Vec<u8>, Vec<u8>) {
 /// Two owner coins (60,000 and 40,000 at receive 0/0 and 0/1) pay `pay` to
 /// `payee`, with change to 1/0 and a fee of 2,081. `locktime` varies the txid.
 fn wallet_psbt(payee: &str, pay: u64, locktime: u32) -> (Vec<u8>, Tx) {
-    let (p, t, _) = wallet_psbt_with(payee, pay, locktime, true);
+    let (p, t, _) = wallet_psbt_with(payee, pay, locktime, true, 0);
     (p, t)
 }
 
 /// `full_prev`: put the funding transaction in each input (NON_WITNESS_UTXO).
 /// Without it the Relay rebuild needs the funding transaction from the chain.
-fn wallet_psbt_with(payee: &str, pay: u64, locktime: u32, full_prev: bool) -> (Vec<u8>, Tx, Tx) {
-    let funding = Tx {
+fn wallet_psbt_with(payee: &str, pay: u64, locktime: u32, full_prev: bool, pad: usize) -> (Vec<u8>, Tx, Tx) {
+    let mut funding = Tx {
         version: 2,
         inputs: vec![TxIn {
             prevout: OutPoint { txid: [7; 32], vout: 3 },
@@ -106,6 +106,11 @@ fn wallet_psbt_with(payee: &str, pay: u64, locktime: u32, full_prev: bool) -> (V
         ],
         locktime: 0,
     };
+    if pad > 0 {
+        // Someone else's output in the funding transaction: it makes the
+        // previous transaction, and so the Relay PSBT, `pad` bytes larger.
+        funding.outputs.push(TxOut { value: 0, script: vec![0x6a; pad] });
+    }
     let unsigned = Tx {
         version: 2,
         inputs: (0..2)
@@ -439,7 +444,7 @@ fn addresses() {
 fn a_hold_is_not_released_when_no_signing_qr_can_be_built() {
     let (mut app, mut m) = enrolled();
     assert_eq!(app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW)["result"], "ok");
-    let (psbt, _, funding) = wallet_psbt_with(BOB_SCRIPT, 50_000, 151, false);
+    let (psbt, _, funding) = wallet_psbt_with(BOB_SCRIPT, 50_000, 151, false, 0);
     // The chain source knows the coins' amounts (so the check can verify
     // them) but holds no full funding transaction.
     let utxos = format!(
@@ -499,4 +504,19 @@ fn a_payment_replaced_on_chain_cannot_be_shown_again() {
     let mut app = reopen(&m);
     let r = app.confirm(&mut m, &psbt, &chain(NOW + 700), NOW + 700, None);
     assert_ne!(r["result"], "show", "{r}");
+}
+
+#[test]
+fn a_match_too_large_for_the_qr_transport_is_not_confirmed() {
+    let (mut app, mut m) = enrolled();
+    // Two inputs each carry the 2.2 MB funding transaction: over 4 MiB.
+    let (psbt, _, _) = wallet_psbt_with(ALICE_SCRIPT, 50_000, 151, true, 2_200_000);
+    let s = app.check(&psbt, &chain(NOW), NOW, None);
+    assert_eq!(s["decision"], "MATCH", "{s}");
+    assert!(s["relay_error"].as_str().unwrap().contains("transport limit"), "{s}");
+    let before = m.writes.len();
+    let r = app.confirm(&mut m, &psbt, &chain(NOW), NOW, None);
+    assert_eq!(r["result"], "error", "{r}");
+    assert_eq!(m.writes.len(), before, "nothing recorded");
+    assert!(app.view(NOW)["approvals"].as_array().unwrap().is_empty());
 }

@@ -82,6 +82,9 @@ pub extern "system" fn Java_org_continuon_aegis_Native_scannerReceive<'l>(
     frame: JString<'l>,
 ) -> jstring {
     let frame = jstr(&mut env, &frame);
+    if h == 0 {
+        return out(&mut env, &json!({"state": "error", "error": "scanner closed"}));
+    }
     let r = guard(None, || {
         // SAFETY: `h` is a live handle from `scannerNew`; the wrapper serializes calls.
         let s = unsafe { &mut *(h as *mut Scanner) };
@@ -117,7 +120,11 @@ pub extern "system" fn Java_org_continuon_aegis_Native_urEncoderNew<'l>(
         if b.is_empty() || max_fragment_len < 10 {
             return 0;
         }
-        Box::into_raw(Box::new(UrEncoder::psbt(&b, max_fragment_len as usize))) as jlong
+        // 0 (no encoder) when the PSBT is over the transport limit.
+        match UrEncoder::psbt(&b, max_fragment_len as usize) {
+            Ok(e) => Box::into_raw(Box::new(e)) as jlong,
+            Err(_) => 0,
+        }
     })
 }
 
@@ -136,6 +143,9 @@ pub extern "system" fn Java_org_continuon_aegis_Native_urEncoderNext<'l>(
     _: JClass<'l>,
     h: jlong,
 ) -> jstring {
+    if h == 0 {
+        return panic_out(&mut env);
+    }
     // SAFETY: `h` is a live handle from `urEncoderNew`.
     let r = guard(None, || Some(unsafe { &mut *(h as *mut UrEncoder) }.next_part_qr()));
     match r {

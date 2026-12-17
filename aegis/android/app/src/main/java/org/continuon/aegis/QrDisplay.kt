@@ -31,18 +31,30 @@ class QrDisplay(private val view: ImageView) {
         }
     }
 
-    fun showUr(psbt: ByteArray) {
+    /** False when the PSBT is over the BC-UR transport limit: nothing is shown. */
+    fun showUr(psbt: ByteArray): Boolean {
         stop()
         encoder = Native.urEncoderNew(psbt, UR_FRAGMENT)
+        if (encoder == 0L) {
+            view.setImageDrawable(null)
+            return false
+        }
         main.post(tick)
+        return true
     }
 
-    fun showBbqr(data: ByteArray, isPsbt: Boolean) {
+    /** False when the data cannot be split into BBQr frames: nothing is shown. */
+    fun showBbqr(data: ByteArray, isPsbt: Boolean): Boolean {
         stop()
         val a = JSONArray(Native.bbqrFrames(data, isPsbt, BBQR_CHARS))
         frames = (0 until a.length()).map { a.getString(it) }
         index = 0
+        if (frames.isEmpty()) {
+            view.setImageDrawable(null)
+            return false
+        }
         main.post(tick)
+        return true
     }
 
     fun stop() {

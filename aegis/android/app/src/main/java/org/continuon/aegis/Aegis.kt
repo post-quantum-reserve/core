@@ -1,6 +1,7 @@
 package org.continuon.aegis
 
 import android.content.Context
+import android.util.AtomicFile
 import org.json.JSONObject
 import java.io.File
 import java.security.Signature
@@ -90,7 +91,7 @@ object Aegis {
 class ChainStore(context: Context) {
     private val file = File(context.filesDir, "chain.json")
 
-    fun get(): String? = if (file.exists()) file.readText() else null
+    fun get(): String? = if (file.exists()) String(AtomicFile(file).readFully()) else null
 
     /** Validate the shape, then store. Returns an error message or null. */
     fun put(json: String): String? = try {
@@ -98,7 +99,16 @@ class ChainStore(context: Context) {
         for (k in listOf("tip", "mtp", "synced_at", "highest_used", "used", "utxos", "confirmations", "txs")) {
             require(o.has(k)) { "missing $k" }
         }
-        file.writeText(o.toString())
+        // Atomic, like the sealed file: a kill mid-write keeps the old copy.
+        val a = AtomicFile(file)
+        val out = a.startWrite()
+        try {
+            out.write(o.toString().toByteArray())
+            a.finishWrite(out)
+        } catch (e: Exception) {
+            a.failWrite(out)
+            throw e
+        }
         null
     } catch (e: Exception) {
         e.message ?: "not JSON"
@@ -106,9 +116,13 @@ class ChainStore(context: Context) {
 
     fun summary(now: Long): String {
         val j = get() ?: return "No chain state imported."
-        val o = JSONObject(j)
-        val age = now - o.getLong("synced_at")
-        return "Tip ${o.getLong("tip")}, synced ${age / 60} min ago"
+        return try {
+            val o = JSONObject(j)
+            val age = now - o.getLong("synced_at")
+            "Tip ${o.getLong("tip")}, synced ${age / 60} min ago"
+        } catch (e: Exception) {
+            "Chain state unreadable. Import it again."
+        }
     }
 }
 
