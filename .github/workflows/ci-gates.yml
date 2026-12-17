@@ -320,12 +320,21 @@ jobs:
       - name: Build, check default-target coverage, run lake check --paranoid
         run: |
           set -euo pipefail
+          # Build from source only: a checked-out .lake/ could hold .olean files that
+          # `lean_check.py` would count as built and `lake check` would replay.
+          find lean -name .lake -type d -prune -exec rm -rf {} +
           (cd "$PKG" && lake build)
           {
             echo "| package | default-target coverage | lake check --paranoid | wall | peak RSS |"
             echo "|---|---|---|---|---|"
           } >> "$GITHUB_STEP_SUMMARY"
           python3 -I scripts/lean_check.py "$PKG" --paranoid | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Test lean_check.py against Lake
+        if: matrix.pkg == 'lean/CoreLemmas'
+        env:
+          LEAN_CHECK_REQUIRE_LAKE: "1"
+        run: python3 -m unittest discover -s scripts -p test_lean_check.py -v
 
   g1-spec-lock:
     name: "G1: Spec-Lock Integrity Check"

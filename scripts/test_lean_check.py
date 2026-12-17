@@ -1,9 +1,22 @@
-"""Run python3 -m unittest discover -s scripts -p test_lean_check.py."""
+"""Run python3 -m unittest discover -s scripts -p test_lean_check.py.
+
+Tests that read a lakefile.lean need `lake` on PATH (the replay job runs them with
+LEAN_CHECK_REQUIRE_LAKE=1). Without `lake` they are skipped, unless that variable is set.
+"""
+import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
 
 import lean_check as m
+
+TOOLCHAIN = (Path(__file__).resolve().parents[1] / "lean/CoreLemmas/lean-toolchain").read_text()
+HEADER = "import Lake\nopen Lake DSL\n\npackage pkg\n\n"
+HAVE_LAKE = shutil.which("lake") is not None
+if not HAVE_LAKE and os.environ.get("LEAN_CHECK_REQUIRE_LAKE") == "1":
+    raise RuntimeError("LEAN_CHECK_REQUIRE_LAKE=1 but `lake` is not on PATH")
+needs_lake = unittest.skipUnless(HAVE_LAKE, "lake not on PATH")
 
 
 def touch(root: Path, *paths: str) -> None:
@@ -11,6 +24,26 @@ def touch(root: Path, *paths: str) -> None:
         (root / p).parent.mkdir(parents=True, exist_ok=True)
         (root / p).write_text("")
 
+
+def lakefile(pkg: Path, body: str) -> None:
+    (pkg / "lean-toolchain").write_text(TOOLCHAIN)  # elan picks the pinned toolchain
+    (pkg / "lakefile.lean").write_text(HEADER + body)
+
+
+LAKEFILE_TOML = """
+defaultTargets = ["Pkg", "axioms"]
+
+[[lean_lib]]
+name = "Pkg"
+
+[[lean_exe]]
+name = "axioms"
+root = "Axioms"
+
+[[lean_exe]]
+name = "«export-vectors»"
+root = "ExportVectors"
+"""
 
 LAKEFILE = """
 @[default_target]
@@ -34,45 +67,84 @@ class CoverageTests(unittest.TestCase):
             touch(pkg, "AxiomCheck.lean", "Axioms.lean", "ExportVectors.lean", "Pkg.lean",
                   "Pkg/Spec.lean", ".lake/packages/Dep/Dep.lean",
                   ".lake/build/lib/lean/Pkg.olean", ".lake/build/lib/lean/Pkg/Spec.olean")
-            (pkg / "lakefile.lean").write_text(LAKEFILE)
+            (pkg / "lakefile.toml").write_text(LAKEFILE_TOML)
             self.assertEqual(m.uncovered(pkg), [])
             self.assertEqual(set(m.modules(pkg)), {Path("Pkg.lean"), Path("Pkg/Spec.lean")})
 
-    def test_exe_roots_lean_and_toml(self):
+    def test_exe_roots_toml(self):
+        cases = [
+            (LAKEFILE_TOML, {"Axioms", "ExportVectors"}),
+            ("[[lean_exe]]\nname = 'axioms'\nroot = 'Axioms'\n", {"Axioms"}),
+            ('[[lean_exe]]\nname = "Axioms"\n', {"Axioms"}),
+            ('[[lean_exe]]\nname = "tool"\nroot = "Pkg.«my-tool»"\n', {"Pkg.my-tool"}),
+            ('[[lean_lib]]\nname = "Pkg"\nroot = "Pkg.Orphan"\n', set()),
+        ]
+        for text, roots in cases:
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as d:
+                (Path(d) / "lakefile.toml").write_text(text)
+                self.assertEqual(m.exe_roots(Path(d)), roots)
+
+    def test_lean_name(self):
+        self.assertEqual(m.lean_name("Pkg.«my-tool».X"), "Pkg.my-tool.X")
+        self.assertEqual(m.lean_name("«export-vectors»"), "export-vectors")
+        for bad in ["", "Pkg.", ".Pkg", "Pkg..X", "«open", "Pkg.«a»b"]:
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                m.lean_name(bad)
+
+    @needs_lake
+    def test_exe_roots_follow_lake_syntax(self):
+        # Cases 6-9 are the Gemini review cases on 53b0714: a string holding `root :=`, a
+        # string holding a whole `lean_exe` block, a same-line attribute and a hierarchical
+        # «» name. Lake reads each one as `lake build` does.
+        cases = [
+            (LAKEFILE, {"Axioms", "ExportVectors"}),
+            ("/-\n  root := `Pkg.Orphan\n-/\n-- root := `Pkg.Other\n", set()),
+            ("lean_exe Axioms\n", {"Axioms"}),
+            ("lean_exe «export-vectors» where root := `«ExportVectors»\n", {"ExportVectors"}),
+            ('lean_exe tool where\n  moreLeanArgs := #["--x"]\n  root := `Tool\n', {"Tool"}),
+            ('lean_exe axioms where\n  moreLinkArgs := #["note: root := Pkg.Orphan"]\n'
+             "  root := `Axioms\n", {"Axioms"}),
+            ('def doc := "\nlean_exe fake where\n  root := `Pkg.Orphan\n"\n', set()),
+            ("@[default_target] lean_exe axioms where\n  root := `Axioms\n", {"Axioms"}),
+            ("lean_exe tool where\n  root := `Pkg.«my-tool»\n", {"Pkg.my-tool"}),
+            ('def raw := r#"/-"#\nlean_exe tool where\n  root := `Tool\n', {"Tool"}),
+        ]
+        for text, roots in cases:
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as d:
+                lakefile(Path(d), text)
+                self.assertEqual(m.exe_roots(Path(d)), roots)
+
+    @needs_lake
+    def test_unloadable_lakefile_fails_closed(self):
         with tempfile.TemporaryDirectory() as d:
             pkg = Path(d)
-            (pkg / "lakefile.lean").write_text(LAKEFILE)
-            self.assertEqual(m.exe_roots(pkg), {"Axioms", "ExportVectors"})
-            (pkg / "lakefile.lean").unlink()
-            (pkg / "lakefile.toml").write_text('[[lean_exe]]\nname = "axioms"\nroot = "Axioms"\n')
-            self.assertEqual(m.exe_roots(pkg), {"Axioms"})
+            touch(pkg, "Pkg.lean", ".lake/build/lib/lean/Pkg.olean")
+            (pkg / "lean-toolchain").write_text(TOOLCHAIN)
+            (pkg / "lakefile.lean").write_text("lean_exe axioms where\n  root := `Axioms\n")
+            self.assertEqual(m.main([d]), 1)
 
-    def test_exe_roots_follow_lake_syntax(self):
-        cases = {
-            "lakefile.lean": [
-                ("/-\n  root := `Pkg.Orphan\n-/\n-- root := `Pkg.Other\n", set()),
-                ("lean_exe Axioms\n", {"Axioms"}),
-                ("lean_exe «export-vectors» where root := `«ExportVectors»\n", {"ExportVectors"}),
-                ('lean_exe tool where\n  moreLeanArgs := #["--x"]\n  root := `Tool\n', {"Tool"}),
-            ],
-            "lakefile.toml": [
-                ("[[lean_exe]]\nname = 'axioms'\nroot = 'Axioms'\n", {"Axioms"}),
-                ('[[lean_exe]]\nname = "Axioms"\n', {"Axioms"}),
-                ('[[lean_lib]]\nname = "Pkg"\nroot = "Pkg.Orphan"\n', set()),
-            ],
-        }
-        for cfg, pairs in cases.items():
-            for text, roots in pairs:
-                with self.subTest(cfg=cfg, text=text), tempfile.TemporaryDirectory() as d:
-                    (Path(d) / cfg).write_text(text)
-                    self.assertEqual(m.exe_roots(Path(d)), roots)
-
+    @needs_lake
     def test_commented_root_does_not_hide_a_module(self):
         with tempfile.TemporaryDirectory() as d:
             pkg = Path(d)
             touch(pkg, "Pkg.lean", "Pkg/Orphan.lean", ".lake/build/lib/lean/Pkg.olean")
-            (pkg / "lakefile.lean").write_text("/-\n  root := `Pkg.Orphan\n-/\n")
+            lakefile(pkg, "/-\n  root := `Pkg.Orphan\n-/\n")
             self.assertEqual(m.uncovered(pkg), ["Pkg/Orphan.lean"])
+
+    def test_stale_or_preseeded_olean_is_not_coverage(self):
+        # Gemini review on 53b0714: an .olean older than its source (left behind after the
+        # module stopped being imported, or committed by a PR) must not count as built.
+        with tempfile.TemporaryDirectory() as d:
+            pkg = Path(d)
+            touch(pkg, ".lake/build/lib/lean/Pkg.olean", ".lake/build/lib/lean/Pkg/Orphan.olean",
+                  "Pkg.lean", "Pkg/Orphan.lean")
+            olean = pkg / ".lake/build/lib/lean/Pkg/Orphan.olean"
+            for path in (pkg / "Pkg.lean", pkg / ".lake/build/lib/lean/Pkg.olean", olean):
+                os.utime(path, (1_000_000, 1_000_000))
+            os.utime(pkg / "Pkg/Orphan.lean", (1_000_010, 1_000_010))
+            self.assertEqual(m.uncovered(pkg), ["Pkg/Orphan.lean"])
+            os.utime(olean, (1_000_020, 1_000_020))
+            self.assertEqual(m.uncovered(pkg), [])
 
     def test_fails_closed_without_modules(self):
         with tempfile.TemporaryDirectory() as d:

@@ -4,8 +4,10 @@ Run from the repository root after `lake build` in the package:
 python3 -I scripts/lean_check.py lean/CoreLemmas [--paranoid]
 python3 -m unittest discover -s scripts -p test_lean_check.py
 
-1. Coverage: every module under lean/<pkg>/ must have a built .olean, so a
-   module outside the default targets cannot escape the replay.
+1. Coverage: every module under lean/<pkg>/ must have a built .olean that is
+   newer than its source, so a module outside the default targets cannot
+   escape the replay, and neither can a stale or pre-seeded .olean (CI also
+   deletes every .lake directory before `lake build`).
 2. scripts/lean_export.lean exports the constants those modules declare,
    with all their dependencies, and `lake check --from-export` replays the
    export in a bwrap sandbox, accepting only propext, Classical.choice and
@@ -14,6 +16,10 @@ python3 -m unittest discover -s scripts -p test_lean_check.py
    collide on `main`, and its whole-environment export of `import Std` made
    nanoda exceed 30 GB on monetary-invariants.
 Executable roots (tooling) and AxiomCheck.lean (a text manifest) are skipped.
+The executable roots come from Lake itself: a lakefile.lean is translated with
+`lake translate-config toml`, so strings, comments, attributes and «» names are
+read exactly as `lake build` reads them, and a lakefile that Lake cannot load
+fails the check.
 Prints one Markdown table row: package, coverage, result, wall time and peak
 RSS of the largest child process.
 """
@@ -29,52 +35,41 @@ from pathlib import Path
 
 TEXT_ONLY = {"AxiomCheck.lean", "lakefile.lean"}
 EXPORTER = Path(__file__).resolve().with_name("lean_export.lean")
-NAME = r'«[^»]*»|"[^"]*"|[\w.]+'
-EXE_RE = re.compile(rf"^lean_exe\s+({NAME})(.*?)(?=^\S|\Z)", re.M | re.S)
-ROOT_RE = re.compile(rf"(?:^|\s)root\s*:=\s*`?({NAME})")
-STRING_RE = re.compile(r'"(?:\\.|[^"\\])*"')
+NAME_PART = re.compile(r"«([^»]*)»|([^.«»]+)")
 
 
-def strip_lean(src: str) -> str:
-    """Blank out `--` and nested /- -/ comments; string literals are kept as they are."""
-    out, i, depth = [], 0, 0
-    while i < len(src):
-        if not depth and src[i] == '"':
-            end = STRING_RE.match(src, i)
-            j = end.end() if end else len(src)
-            out.append(src[i:j])
-            i = j
-        elif src.startswith("/-", i):
-            depth, i = depth + 1, i + 2
-        elif depth and src.startswith("-/", i):
-            depth, i = depth - 1, i + 2
-        elif depth:
-            out.append("\n" if src[i] == "\n" else " ")
-            i += 1
-        elif src.startswith("--", i):
-            j = src.find("\n", i)
-            i = j if j >= 0 else len(src)
-        else:
-            out.append(src[i])
-            i += 1
-    return "".join(out)
+def lean_name(name: str) -> str:
+    """Module name `A.«b-c».D` -> `A.b-c.D`, as its file path A/b-c/D.lean spells it."""
+    parts, i = [], 0
+    while True:
+        part = NAME_PART.match(name, i)
+        if not part:
+            raise ValueError(f"not a Lean module name: {name!r}")
+        parts.append(part.group(1) if part.group(1) is not None else part.group(2))
+        i = part.end()
+        if i == len(name):
+            return ".".join(parts)
+        if name[i] != ".":
+            raise ValueError(f"not a Lean module name: {name!r}")
+        i += 1
 
 
-def lean_name(token: str) -> str:
-    return token.strip('"').replace("«", "").replace("»", "")
+def lake_config(pkg: Path) -> dict:
+    """The package configuration as Lake loads it, in Lake's TOML form."""
+    if (pkg / "lakefile.toml").is_file():
+        return tomllib.loads((pkg / "lakefile.toml").read_text())
+    if not (pkg / "lakefile.lean").is_file():
+        return {}
+    with tempfile.TemporaryDirectory() as d:
+        out = Path(d) / "lakefile.toml"
+        subprocess.run(["lake", "translate-config", "toml", str(out)], cwd=pkg, check=True,
+                       stdout=subprocess.DEVNULL)
+        return tomllib.loads(out.read_text())
 
 
 def exe_roots(pkg: Path) -> set[str]:
     """Root modules of the package's lean_exe targets (Lake defaults root to the name)."""
-    roots = set()
-    if (pkg / "lakefile.toml").is_file():
-        data = tomllib.loads((pkg / "lakefile.toml").read_text())
-        roots |= {e.get("root", e["name"]) for e in data.get("lean_exe", [])}
-    if (pkg / "lakefile.lean").is_file():
-        for name, body in EXE_RE.findall(strip_lean((pkg / "lakefile.lean").read_text())):
-            root = ROOT_RE.search(body)
-            roots.add(lean_name(root.group(1) if root else name))
-    return roots
+    return {lean_name(e.get("root", e["name"])) for e in lake_config(pkg).get("lean_exe", [])}
 
 
 def modules(pkg: Path) -> list[Path]:
@@ -91,9 +86,14 @@ def modules(pkg: Path) -> list[Path]:
 
 
 def uncovered(pkg: Path) -> list[str]:
-    """Return modules under pkg that `lake build` did not compile."""
+    """Return modules under pkg with no .olean, or one older than the source."""
     out = pkg / ".lake" / "build" / "lib" / "lean"
-    return [str(rel) for rel in modules(pkg) if not (out / rel.with_suffix(".olean")).is_file()]
+    missing = []
+    for rel in modules(pkg):
+        olean = out / rel.with_suffix(".olean")
+        if not olean.is_file() or olean.stat().st_mtime < (pkg / rel).stat().st_mtime:
+            missing.append(str(rel))
+    return missing
 
 
 def replay(pkg: Path, paranoid: bool) -> int:
@@ -114,13 +114,20 @@ def main(argv=None) -> int:
     ap.add_argument("--paranoid", action="store_true")
     args = ap.parse_args(argv)
 
-    if not args.pkg.is_dir() or not modules(args.pkg):
+    try:
+        empty = not args.pkg.is_dir() or not modules(args.pkg)
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError,
+            tomllib.TOMLDecodeError) as err:
+        print(f"::error::{args.pkg}: cannot read the Lake configuration: {err}", file=sys.stderr)
+        return 1
+    if empty:
         print(f"::error::{args.pkg}: no Lean modules to check", file=sys.stderr)
         return 1
     missing = uncovered(args.pkg)
     coverage = "all modules built" if not missing else "missing " + ", ".join(missing)
     if missing:
-        print(f"::error::{args.pkg}: not built by the default targets: {', '.join(missing)}",
+        print(f"::error::{args.pkg}: no fresh .olean from the default targets: "
+              f"{', '.join(missing)}",
               file=sys.stderr)
 
     start = time.monotonic()
