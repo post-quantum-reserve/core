@@ -2,6 +2,8 @@ import AegisChecker
 
 #print axioms Aegis.Checker.match_iff_no_findings
 #print axioms Aegis.Checker.reject_dominates
+#print axioms Aegis.Checker.wait_only
+#print axioms Aegis.Checker.waiver
 #print axioms Aegis.Checker.match_outputs
 #print axioms Aegis.Checker.match_amounts
 #print axioms Aegis.Checker.match_silent_fields

@@ -14,7 +14,7 @@ lake exe export-vectors   # prints vectors/aegis_checker_vectors.json
 | --- | --- |
 | [RulesSpec.lean](AegisChecker/RulesSpec.lean) | Decoded PSBT, owner context, findings, `check`, and the statements below |
 | [RulesProofs.lean](AegisChecker/RulesProofs.lean) | Proofs of those statements |
-| [Vectors.lean](AegisChecker/Vectors.lean) | 32 P01 vectors (baseline plus 31 cases), 87 one-rule vectors and two nominal-size checks |
+| [Vectors.lean](AegisChecker/Vectors.lean) | 32 P01 vectors (baseline plus 31 cases), 98 one-rule vectors and two nominal-size checks |
 | [ExportVectors.lean](ExportVectors.lean) | Writes each vector's name, expected decision and expected reasons as JSON |
 
 ## What `check` covers
@@ -29,26 +29,30 @@ lake exe export-vectors   # prints vectors/aegis_checker_vectors.json
 | §5.1#7 allowlist | `globalKeyAllowed`, `inputKeyAllowed`, `outputKeyAllowed` | HOLD |
 | §5.2 fee | `feeLimit` = min(rate × nominal vsize, absolute cap); `nominalVsize` per BIP 141 | REJECT |
 | §5.1#1 amounts | at least one input and output, every output at or above its dust threshold (`dustLimit`), values and totals within `maxMoney`, outputs ≤ inputs | REJECT |
-| §5.2 caps | debit per payment and per rolling 24 h and 30 days; each payee's total per payment and per rolling 24 h and 30 days, from `history` | REJECT |
+| §5.2 caps | debit per payment and per rolling 24 h and 30 days; each payee's total per payment and per rolling 24 h and 30 days, from `history` | WAIT, unless a released timed hold covers the cap (`waived`) |
 | §5.2 intended amount | `intendedFindings`: when the owner entered one, the named payee receives exactly that and no other enrolled payee is paid | REJECT |
-| §5.2 cooling-off, split change, version, locktime, RBF | `outputFindings`, `txFindings` | HOLD |
+| §5.2 cooling-off | `coolingEnd` (at least 24 h whatever the entry says), read against `clock` | WAIT |
+| §5.2 split change, version, locktime, RBF | `outputFindings`, `txFindings`; with a hold record the locktime lower bound uses the tip at Confirm (`lockFloorTip`) | HOLD |
 | §5.2 relative timelock | `relativeLockFindings`: only a block-based lock no greater than the input's verified confirmations | REJECT; HOLD when confirmations are unknown |
 | §5.2 OP_RETURN and non-standard outputs | `scriptKind` | REJECT |
 | §5.3 windows | `bound`, `fresh` (a reservation by the same unsigned txid still counts as unused) | (as outputs and inputs) |
+| §5.6 timed hold | `holdFor` takes the hold record only for this exact unsigned txid. `waived` treats a cap as met when the record lists it, 24 h have passed since Confirm on the phone clock and on the tip's median time past, and the tip was synced within the hour. `clock` is the earlier of the two clocks when a record exists | (as caps and cooling-off) |
 | §5.5 chain age | 24 h for everything, 1 h for a non-zero locktime | HOLD |
-| §5.6 decision | `verdict`: any REJECT finding wins, then any HOLD, else MATCH. Range checks on outputs and established inputs (`rangeFindings`) and per-payee caps (`payeeCapFindings`) run even when some funding is missing, and `partialAmountFindings` checks MAX_MONEY, fee (against `feeCap`) and spending caps on the established inputs as a lower bound, so missing evidence never hides a definite violation | |
+| §5.6 decision | `verdict`: any REJECT finding wins, then any HOLD, then any WAIT, else MATCH. Range checks on outputs and established inputs (`rangeFindings`) and per-payee caps (`payeeCapFindings`) run even when some funding is missing, and `partialAmountFindings` checks MAX_MONEY, fee (against `feeCap`) and spending caps on the established inputs as a lower bound, so missing evidence never hides a definite violation | |
 
 Proved in `RulesProofs.lean`, under the standard axioms only:
 
 - `match_iff_no_findings`, `reject_dominates`: §5.6 precedence.
-- `match_outputs`: on MATCH every output is an enrolled payee past its cooling-off, or an owner script inside the window that is unused and not spent by the transaction, on the change chain or in a transaction with no payee.
-- `match_amounts`: on MATCH every input's funding is established and pays an owner script; outputs do not exceed inputs; the fee is within both fee caps; the debit is within the per-payment, 24-hour and 30-day caps; each payee's total is within its per-payment, 24-hour and 30-day caps; inputs spend distinct outpoints; and there is at least one input and one output.
+- `wait_only`: WAIT exactly when there are findings and every one is a cooling-off or cap finding, so nothing else is wrong and no evidence is missing.
+- `waiver`: a cap counts as met only through a hold record for this exact unsigned txid that lists it, 24 hours after Confirm on both the phone clock and the median time past of a tip synced within the hour.
+- `match_outputs`: on MATCH every output is an enrolled payee past its cooling-off (on both clocks when releasing a hold), or an owner script inside the window that is unused and not spent by the transaction, on the change chain or in a transaction with no payee.
+- `match_amounts`: on MATCH every input's funding is established and pays an owner script; outputs do not exceed inputs; the fee is within both fee caps; the debit is within the per-payment, 24-hour and 30-day caps, and each payee's total within its per-payment, 24-hour and 30-day caps, except where `waived` covers a cap; inputs spend distinct outpoints; and there is at least one input and one output.
 - `match_payee_amounts`: on MATCH every output is at or above its dust threshold, and an intended amount the owner entered is exactly what the named payee receives, with no other enrolled payee paid.
 - `match_silent_fields`: on MATCH version 2, an allowed locktime, any BIP 68 lock block-based and matured, allowed sighash types, at most one change output, and no RBF signal when the owner disallowed it.
 
 ## Trust boundary
 
-`check` reads a decoded PSBT. The decoder owns byte parsing (§5.1#1; a defect there is `DecodeResult.malformed`, which is REJECT), the txid hashes, and the phone's BIP32 derivation in `Account.keys`. A key missing from that table fails safe (HOLD for an input, REJECT for an output). A wrong key is not caught here. Signed-transaction checks (§5.4), the summary (§6), state updates after an approval and the mismatch response (§7) are out of scope.
+`check` reads a decoded PSBT. The decoder owns byte parsing (§5.1#1; a defect there is `DecodeResult.malformed`, which is REJECT), the txid hashes, and the phone's BIP32 derivation in `Account.keys`. A key missing from that table fails safe (HOLD for an input, REJECT for an output). A wrong key is not caught here. Signed-transaction checks (§5.4), the summary (§6), state updates after an approval, writing the hold record, the reminders and Cancel, and the mismatch response (§7) are out of scope. The hold record and the rules are the phone's own durable state, and `ctx.rules` holds the rules in effect: a loosened rule reaches it only after its 24-hour cooling-off (§4.3), which the rule store enforces, not `check`.
 
 Amounts are `Nat` here. The rules add amounts before comparing the totals with `maxMoney`, so a `u64` implementation must use checked addition and treat an overflow as a total above `maxMoney` (REJECT). Subtraction must saturate at zero as `Nat` does: `partialAmountFindings` (`est - outSum`, `est - ownerReturn`) and `locktimeAllowed` (`tip - 100`) rely on it, and a wrapping `u64` subtraction would turn the HOLD of `r_taproot_mixed` into a REJECT.
 
@@ -58,7 +62,7 @@ The vectors use toy scripts and keys with the P01 amounts, paths, sequences, loc
 
 These are marked so a reviewer can overrule them.
 
-**P01 answer key (§10).** Under the default settings every P01 case except two ends in REJECT or HOLD. Case 04 (50,000 raised to 58,000 inside every cap) and case 21 (RBF signalled) MATCH by design: the owner catches 04 on the phone summary, and fee bumping cannot redirect funds. `r_intended_amount` shows 04 becoming REJECT once the owner enters an intended amount, and `r_rbf_disallowed` shows 21 becoming HOLD once the owner turns RBF off.
+**P01 answer key (§10).** Under the default settings every P01 case except two ends in REJECT, HOLD or, where its only fault is a cap, WAIT (case 05). Case 04 (50,000 raised to 58,000 inside every cap) and case 21 (RBF signalled) MATCH by design: the owner catches 04 on the phone summary, and fee bumping cannot redirect funds. `r_intended_amount` shows 04 becoming REJECT once the owner enters an intended amount, and `r_rbf_disallowed` shows 21 becoming HOLD once the owner turns RBF off.
 
 1. **Intended amount** binds the total paid to the named payee in this transaction, and no other enrolled payee may be paid alongside it. An intended amount for a name not in the payee book is REJECT.
 2. **Per-payee rolling caps** use each approval's recorded per-payee totals (`Approval.paid`), counted like the debit caps.
@@ -69,3 +73,6 @@ These are marked so a reviewer can overrule them.
 7. **A derivation entry on a payee output** is REJECT when it carries the owner's master fingerprint and HOLD (allowlist) otherwise.
 8. **A transaction with change but no payee** (a consolidation) is allowed.
 9. **Unsupported PSBT versions and an owner window above 1,000** are HOLD.
+10. **A hold covers caps by kind.** The record lists the kinds of cap exceeded at Confirm (`CapKind`), and only those count as met at release. A cap newly exceeded at release, for example after the owner tightened it during the hold, gives WAIT again (§4.3: tightening applies to waiting payments). A rolling total that changed during the hold does not matter while the same kind of cap is listed.
+11. **Release time.** §5.6 sets it to the later of Confirm + 24 h (over a cap) and the end of the payee's cooling-off. Here the cap part is `waived` and the cooling-off part is the ordinary cooling-off rule read against the earlier of the two clocks, so each is met only once its own time has passed, which is the same as passing the later of the two.
+12. **The hold record is used without a check of its own.** `check` trusts the phone-written `confirmedAt`, `tipAtConfirm` and cap list; it does not recompute that the record was written for a WAIT.

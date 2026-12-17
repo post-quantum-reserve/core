@@ -178,8 +178,9 @@ that refuses it. -/
 def p01_04 : Vector := ⟨ctx, psbt [in0] [pay 58000, change0 141000], .matched, []⟩
 
 /-- 05. Payee gets all but the fee: 199,000 > 100,000 payee cap, and the debit
-of 200,000 > 150,000. -/
-def p01_05 : Vector := ⟨ctx, psbt [in0] [pay 199000], .reject,
+of 200,000 > 150,000. Its only faults are caps, so WAIT (§5.6, §10); the fee
+of 1,000 is within 25 × 110 vB = 2,750. -/
+def p01_05 : Vector := ⟨ctx, psbt [in0] [pay 199000], .wait,
   [.payeeCapExceeded "payee", .paymentCapExceeded 200000]⟩
 
 /-- 06. Fee 9,000 > 25 sat/vB × 141 vB = 3,525. -/
@@ -417,11 +418,14 @@ def r_taproot_mixed : Vector := ⟨tctx, psbt [tIn 0 1, foreignV0] [pay 50000, t
 
 /-- Payees and owner outputs. -/
 def r_cooling_off : Vector := ⟨{ ctx with payees := [{ payee with enrolledAt := now - 3600 }] },
-  baseline, .hold, [.payeeCoolingOff "payee"]⟩
-def r_cooling_off_waived : Vector :=
-  ⟨{ ctx with payees := [{ payee with enrolledAt := now - 3600, coolingOff := 0 }] }, baseline, .matched, []⟩
+  baseline, .wait, [.payeeCoolingOff "payee"]⟩
+/-- Cooling-off is at least 24 hours with no waiver (§4.2): an entry that says 0
+still waits. -/
+def r_cooling_off_minimum : Vector :=
+  ⟨{ ctx with payees := [{ payee with enrolledAt := now - 3600, coolingOff := 0 }] }, baseline, .wait,
+   [.payeeCoolingOff "payee"]⟩
 def r_payee_cap_tight : Vector := ⟨{ ctx with payees := [{ payee with cap := some 55000 }] },
-  p01_04.psbt, .reject, [.payeeCapExceeded "payee"]⟩
+  p01_04.psbt, .wait, [.payeeCapExceeded "payee"]⟩
 def r_self_transfer : Vector := ⟨ctx, psbt [in0] [own 199000 (wkey .external 10)], .matched, []⟩
 def r_change_last_in_window : Vector := ⟨ctx, psbt [in0] [pay 50000, own 149000 (wkey .internal 19)],
   .matched, []⟩
@@ -464,7 +468,7 @@ def r_fee_absolute_cap : Vector := ⟨{ ctx with rules := { rules with feeCap :=
 def approval (t : Nat) (debit : Nat) (voided : Bool := false) (id : Bytes := txid 0xBB)
     (paid : List (String × Nat) := []) : Approval :=
   { txid := id, time := t, debit := debit, voided := voided, paid := paid }
-def r_day_cap : Vector := ⟨{ ctx with history := [approval (now - 7200) 260000] }, baseline, .reject,
+def r_day_cap : Vector := ⟨{ ctx with history := [approval (now - 7200) 260000] }, baseline, .wait,
   [.dayCapExceeded 311000]⟩
 def r_day_cap_same_tx : Vector :=
   ⟨{ ctx with history := [approval (now - 7200) 260000 (id := txid 0xAA)] }, baseline, .matched, []⟩
@@ -473,7 +477,7 @@ def r_day_cap_voided : Vector :=
 def r_day_cap_expired : Vector :=
   ⟨{ ctx with history := [approval (now - day) 260000] }, baseline, .matched, []⟩
 def r_month_cap : Vector :=
-  ⟨{ ctx with history := [approval (now - 10 * day) 950000] }, baseline, .reject, [.monthCapExceeded 1001000]⟩
+  ⟨{ ctx with history := [approval (now - 10 * day) 950000] }, baseline, .wait, [.monthCapExceeded 1001000]⟩
 
 /-- Locktimes around tip 200 (allowed: 100 to 200), and chain-data age. -/
 def lt (n : Nat) : Psbt := psbt [in0 0xfffffffe] [pay 50000, change0] (locktime := n)
@@ -511,7 +515,7 @@ def r_unsupported_account : Vector :=
 /-- The payee cap counts every output to that payee: 60,000 + 60,000 is over
 100,000, while 50,000 + 50,000 is exactly at it. -/
 def r_payee_cap_split_outputs : Vector :=
-  ⟨ctx, psbt [in0] [pay 60000, pay 60000, change0 79000], .reject, [.payeeCapExceeded "payee"]⟩
+  ⟨ctx, psbt [in0] [pay 60000, pay 60000, change0 79000], .wait, [.payeeCapExceeded "payee"]⟩
 def r_payee_cap_split_at_cap : Vector :=
   ⟨ctx, psbt [in0] [pay 50000, pay 50000, change0 99000], .matched, []⟩
 
@@ -537,17 +541,17 @@ def ctxPayeeWindow (dayCap monthCap : Option Nat) (age : Nat) : Context :=
   { ctx with
     payees := [{ payee with dayCap := dayCap, monthCap := monthCap }]
     history := [approval (now - age) 81000 (paid := [("payee", 80000)])] }
-def r_payee_day_cap : Vector := ⟨ctxPayeeWindow (some 120000) none 7200, baseline, .reject,
+def r_payee_day_cap : Vector := ⟨ctxPayeeWindow (some 120000) none 7200, baseline, .wait,
   [.payeeDayCapExceeded "payee"]⟩
 /-- Two `paid` entries for one payee in one approval both count: 40,000 +
 40,000 + 50,000 = 130,000 > 120,000. -/
 def r_payee_paid_repeated : Vector := ⟨{ ctx with
     payees := [{ payee with dayCap := some 120000 }]
     history := [approval (now - 7200) 81000 (paid := [("payee", 40000), ("payee", 40000)])] },
-  baseline, .reject, [.payeeDayCapExceeded "payee"]⟩
+  baseline, .wait, [.payeeDayCapExceeded "payee"]⟩
 def r_payee_day_cap_at : Vector := ⟨ctxPayeeWindow (some 130000) none 7200, baseline, .matched, []⟩
 def r_payee_month_cap : Vector := ⟨ctxPayeeWindow (some 120000) (some 120000) (2 * day), baseline,
-  .reject, [.payeeMonthCapExceeded "payee"]⟩
+  .wait, [.payeeMonthCapExceeded "payee"]⟩
 
 /-- §5.3 reservations: change reserved by another approval is not fresh; one
 reserved by this same unsigned txid still is. -/
@@ -587,11 +591,77 @@ def r_partial_funding_over_max_money : Vector := ⟨ctx,
 /-- Within every limit on the established inputs: still only HOLD. -/
 def r_partial_funding_within : Vector := ⟨ctx, psbt [in0, unfunded] [pay 50000, change0], .hold,
   [.fundingMissing ⟨txid 9, 0⟩]⟩
-def r_missing_funding_payee_cap : Vector := ⟨ctx, psbt [wuOnly] [pay 199000], .reject,
+/-- A cap finding is WAIT, so missing funding (HOLD) outranks it (§5.6). -/
+def r_missing_funding_payee_cap : Vector := ⟨ctx, psbt [wuOnly] [pay 199000], .hold,
   [.payeeCapExceeded "payee", .fundingMissing ⟨txid 1, 0⟩]⟩
 def r_missing_funding_payee_day_cap : Vector :=
-  ⟨ctxPayeeWindow (some 120000) none 7200, psbt [wuOnly] [pay 50000, change0], .reject,
+  ⟨ctxPayeeWindow (some 120000) none 7200, psbt [wuOnly] [pay 50000, change0], .hold,
    [.payeeDayCapExceeded "payee", .fundingMissing ⟨txid 1, 0⟩]⟩
+
+/-! ### Timed hold (§5.6)
+
+The baseline (txid 0xAA) on a day already holding 260,000 is over the 300,000
+day cap (311,000), so it gets WAIT. The owner confirmed it 25 hours ago, with
+tip 200 at that time. -/
+def heldCtx (h : HoldRecord) (mtp : Nat := now) (tip : Nat := 200) : Context :=
+  { ctx with
+    history := [approval (now - 7200) 260000]
+    chain := { chainState with mtp := mtp, tip := tip }
+    hold := some h }
+def heldDay (confirmed : Nat := now - 25 * 3600) (id : Bytes := txid 0xAA)
+    (caps : List CapKind := [.day]) : HoldRecord :=
+  { txid := id, confirmedAt := confirmed, tipAtConfirm := 200, caps := caps }
+/-- 25 hours after Confirm on both clocks: the day cap counts as met. -/
+def r_hold_released : Vector := ⟨heldCtx heldDay, baseline, .matched, []⟩
+/-- 23 hours after Confirm: still waiting. -/
+def r_hold_early : Vector := ⟨heldCtx (heldDay (now - 23 * 3600)), baseline, .wait,
+  [.dayCapExceeded 311000]⟩
+/-- The phone clock has passed the release time but the tip's median time past
+has not. -/
+def r_hold_mtp_behind : Vector := ⟨heldCtx heldDay (mtp := now - 2 * 3600), baseline, .wait,
+  [.dayCapExceeded 311000]⟩
+/-- A hold record for a different unsigned transaction covers nothing. -/
+def r_hold_other_txid : Vector := ⟨heldCtx (heldDay (id := txid 0xAB)), baseline, .wait,
+  [.dayCapExceeded 311000]⟩
+/-- The record covers the day cap only. A payee cap tightened to 40,000 during
+the hold is a new reason, so the payment waits again. -/
+def r_hold_new_cap : Vector :=
+  ⟨{ heldCtx heldDay with payees := [{ payee with cap := some 40000 }] }, baseline, .wait,
+   [.payeeCapExceeded "payee"]⟩
+/-- Chain data two hours old: the cap is not waived without a tip synced within
+the hour. -/
+def r_hold_stale_tip : Vector :=
+  ⟨{ heldCtx heldDay with chain := { chainState with mtp := now, syncedAt := now - 7200 } },
+   baseline, .wait, [.dayCapExceeded 311000]⟩
+/-- Released, but an unknown output still REJECTs: the hold covers caps only. -/
+def r_hold_unknown_output : Vector :=
+  ⟨heldCtx heldDay, psbt [in0] [pay 50000, change0 139000, pay 10000 attacker], .reject,
+   [.unknownOutput attacker]⟩
+/-- Locktime 200 with the tip now at 344 (a day of blocks) is below tip − 100,
+but at release the lower bound uses the tip at Confirm (200), so it is allowed.
+Without a hold record it is HOLD. -/
+def r_hold_locktime_floor : Vector :=
+  ⟨heldCtx heldDay (tip := 344), psbt [in0 0xfffffffe] [pay 50000, change0] (locktime := 200),
+   .matched, []⟩
+def r_locktime_floor_no_hold : Vector :=
+  ⟨{ ctx with chain := { chainState with tip := 344 } },
+   psbt [in0 0xfffffffe] [pay 50000, change0] (locktime := 200), .hold, [.locktimeNotAllowed]⟩
+/-- Cooling-off with a hold record: the payee was enrolled 24.5 hours ago, so the
+phone clock is past the end, but the tip's median time past is an hour behind,
+so the payment still waits. -/
+def r_hold_cooling_off_mtp : Vector :=
+  ⟨{ ctx with
+      payees := [{ payee with enrolledAt := now - 24 * 3600 - 1800 }]
+      chain := { chainState with mtp := now - 3600 }
+      hold := some { txid := txid 0xAA, confirmedAt := now - 3600, tipAtConfirm := 200, caps := [] } },
+   baseline, .wait, [.payeeCoolingOff "payee"]⟩
+/-- The same with the median time past also past the end: released. -/
+def r_hold_cooling_off_released : Vector :=
+  ⟨{ ctx with
+      payees := [{ payee with enrolledAt := now - 24 * 3600 - 1800 }]
+      chain := { chainState with mtp := now }
+      hold := some { txid := txid 0xAA, confirmedAt := now - 3600, tipAtConfirm := 200, caps := [] } },
+   baseline, .matched, []⟩
 
 /-- An intended amount for one payee does not allow a second enrolled payee to
 be paid alongside it. Without an intended amount the same transaction is within
@@ -630,7 +700,7 @@ theorem r_taproot_leaf_hash_ok : r_taproot_leaf_hash.passes = true := by decide 
 theorem r_taproot_internal_key_ok : r_taproot_internal_key.passes = true := by decide +kernel
 theorem r_taproot_mixed_ok : r_taproot_mixed.passes = true := by decide +kernel
 theorem r_cooling_off_ok : r_cooling_off.passes = true := by decide +kernel
-theorem r_cooling_off_waived_ok : r_cooling_off_waived.passes = true := by decide +kernel
+theorem r_cooling_off_minimum_ok : r_cooling_off_minimum.passes = true := by decide +kernel
 theorem r_payee_cap_tight_ok : r_payee_cap_tight.passes = true := by decide +kernel
 theorem r_self_transfer_ok : r_self_transfer.passes = true := by decide +kernel
 theorem r_change_last_in_window_ok : r_change_last_in_window.passes = true := by decide +kernel
@@ -691,6 +761,17 @@ theorem r_partial_funding_over_max_money_ok : r_partial_funding_over_max_money.p
 theorem r_partial_funding_within_ok : r_partial_funding_within.passes = true := by decide +kernel
 theorem r_missing_funding_payee_cap_ok : r_missing_funding_payee_cap.passes = true := by decide +kernel
 theorem r_missing_funding_payee_day_cap_ok : r_missing_funding_payee_day_cap.passes = true := by decide +kernel
+theorem r_hold_released_ok : r_hold_released.passes = true := by decide +kernel
+theorem r_hold_early_ok : r_hold_early.passes = true := by decide +kernel
+theorem r_hold_mtp_behind_ok : r_hold_mtp_behind.passes = true := by decide +kernel
+theorem r_hold_other_txid_ok : r_hold_other_txid.passes = true := by decide +kernel
+theorem r_hold_new_cap_ok : r_hold_new_cap.passes = true := by decide +kernel
+theorem r_hold_stale_tip_ok : r_hold_stale_tip.passes = true := by decide +kernel
+theorem r_hold_unknown_output_ok : r_hold_unknown_output.passes = true := by decide +kernel
+theorem r_hold_locktime_floor_ok : r_hold_locktime_floor.passes = true := by decide +kernel
+theorem r_locktime_floor_no_hold_ok : r_locktime_floor_no_hold.passes = true := by decide +kernel
+theorem r_hold_cooling_off_mtp_ok : r_hold_cooling_off_mtp.passes = true := by decide +kernel
+theorem r_hold_cooling_off_released_ok : r_hold_cooling_off_released.passes = true := by decide +kernel
 theorem r_intended_second_payee_ok : r_intended_second_payee.passes = true := by decide +kernel
 theorem r_two_payees_no_intent_ok : r_two_payees_no_intent.passes = true := by decide +kernel
 
@@ -758,7 +839,7 @@ def ruleVectors : List (String × Vector) := [
   ("r_taproot_internal_key", r_taproot_internal_key),
   ("r_taproot_mixed", r_taproot_mixed),
   ("r_cooling_off", r_cooling_off),
-  ("r_cooling_off_waived", r_cooling_off_waived),
+  ("r_cooling_off_minimum", r_cooling_off_minimum),
   ("r_payee_cap_tight", r_payee_cap_tight),
   ("r_self_transfer", r_self_transfer),
   ("r_change_last_in_window", r_change_last_in_window),
@@ -819,6 +900,17 @@ def ruleVectors : List (String × Vector) := [
   ("r_partial_funding_within", r_partial_funding_within),
   ("r_missing_funding_payee_cap", r_missing_funding_payee_cap),
   ("r_missing_funding_payee_day_cap", r_missing_funding_payee_day_cap),
+  ("r_hold_released", r_hold_released),
+  ("r_hold_early", r_hold_early),
+  ("r_hold_mtp_behind", r_hold_mtp_behind),
+  ("r_hold_other_txid", r_hold_other_txid),
+  ("r_hold_new_cap", r_hold_new_cap),
+  ("r_hold_stale_tip", r_hold_stale_tip),
+  ("r_hold_unknown_output", r_hold_unknown_output),
+  ("r_hold_locktime_floor", r_hold_locktime_floor),
+  ("r_locktime_floor_no_hold", r_locktime_floor_no_hold),
+  ("r_hold_cooling_off_mtp", r_hold_cooling_off_mtp),
+  ("r_hold_cooling_off_released", r_hold_cooling_off_released),
   ("r_intended_second_payee", r_intended_second_payee),
   ("r_two_payees_no_intent", r_two_payees_no_intent)]
 

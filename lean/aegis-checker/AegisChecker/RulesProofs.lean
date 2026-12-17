@@ -14,7 +14,36 @@ theorem verdict_matched {fs : List Finding} : verdict fs = .matched ↔ fs = [] 
   unfold verdict
   cases fs with
   | nil => simp
-  | cons f fs => split <;> simp
+  | cons f fs => split <;> (try split) <;> simp
+
+theorem severity_cases (f : Finding) :
+    f.severity = .reject ∨ f.severity = .hold ∨ f.severity = .wait := by
+  cases f <;> simp [Finding.severity]
+
+theorem verdict_wait {fs : List Finding} :
+    verdict fs = .wait ↔ fs ≠ [] ∧ ∀ f ∈ fs, f.severity = .wait := by
+  unfold verdict
+  by_cases hr : fs.any (fun f => f.severity == .reject) = true
+  · obtain ⟨f, hf, hs⟩ := List.any_eq_true.mp hr
+    simp only [beq_iff_eq] at hs
+    simp only [hr, ite_true, reduceCtorEq, false_iff, not_and]
+    exact fun _ hall => by have := hall f hf; rw [hs] at this; cases this
+  · by_cases hh : fs.any (fun f => f.severity == .hold) = true
+    · obtain ⟨f, hf, hs⟩ := List.any_eq_true.mp hh
+      simp only [beq_iff_eq] at hs
+      simp only [hr, hh, ite_true, Bool.false_eq_true, ite_false, reduceCtorEq, false_iff,
+        not_and]
+      exact fun _ hall => by have := hall f hf; rw [hs] at this; cases this
+    · simp only [hr, hh, Bool.false_eq_true, ite_false]
+      simp only [List.any_eq_true, beq_iff_eq, not_exists, not_and] at hr hh
+      have hw : ∀ f ∈ fs, f.severity = .wait := fun f hf => by
+        rcases severity_cases f with h | h | h
+        · exact absurd h (hr f hf)
+        · exact absurd h (hh f hf)
+        · exact h
+      cases fs with
+      | nil => simp
+      | cons g gs => simpa using hw
 
 theorem verdict_reject {fs : List Finding} {f : Finding} (h : f ∈ fs)
     (hs : f.severity = .reject) : verdict fs = .reject := by
@@ -25,6 +54,20 @@ theorem verdict_reject {fs : List Finding} {f : Finding} (h : f ∈ fs)
 theorem match_iff_no_findings : MatchIffNoFindingsStmt := fun _ _ => verdict_matched
 
 theorem reject_dominates : RejectDominatesStmt := fun _ _ _ h hs => verdict_reject h hs
+
+theorem wait_only : WaitOnlyStmt := fun _ _ => verdict_wait
+
+theorem waiver : WaiverStmt := by
+  intro ctx p c hw
+  unfold waived holdFor at hw
+  cases hh : ctx.hold with
+  | none => simp [hh] at hw
+  | some h =>
+    by_cases ht : h.txid = p.txid
+    · simp only [hh, ht, ite_true, Bool.and_eq_true, List.contains_iff_mem,
+        decide_eq_true_eq] at hw
+      exact ⟨h, rfl, ht, hw.1.1.1, hw.1.1.2, hw.1.2, hw.2⟩
+    · simp [hh, ht] at hw
 
 /-- The pieces of `findings` that a MATCH forces empty. -/
 theorem nil_parts {ctx : Context} {p : Psbt} (h : check ctx p = .matched) :
@@ -164,7 +207,7 @@ theorem match_amounts : MatchAmountsStmt := by
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hg
       split at hamt
       · rename_i hle
-        simp only [List.append_eq_nil_iff, need_nil, decide_eq_true_eq] at hamt
+        simp only [List.append_eq_nil_iff, need_nil, Bool.or_eq_true, decide_eq_true_eq] at hamt
         obtain ⟨⟨⟨hfee, hpay⟩, hday⟩, hmonth⟩ := hamt
         unfold feeLimit at hfee
         unfold payeeCapFindings at hpc
@@ -178,16 +221,22 @@ theorem match_amounts : MatchAmountsStmt := by
           by simpa using hni, by simpa using hno, ?_, ?_, ?_⟩
         · intro e he c hc
           have := hpayee e he
-          simp only [hc, decide_eq_true_eq] at this
-          exact Nat.le_of_not_lt this
+          cases hw : waived ctx p (.payee e.name)
+          · simp only [hc, hw] at this
+            exact Or.inl (by simpa using this)
+          · exact Or.inr rfl
         · intro e he c hc
           have := hpd e he
-          simp only [hc, decide_eq_true_eq] at this
-          exact Nat.le_of_not_lt this
+          cases hw : waived ctx p (.payeeDay e.name)
+          · simp only [hc, hw] at this
+            exact Or.inl (by simpa using this)
+          · exact Or.inr rfl
         · intro e he c hc
           have := hpm e he
-          simp only [hc, decide_eq_true_eq] at this
-          exact Nat.le_of_not_lt this
+          cases hw : waived ctx p (.payeeMonth e.name)
+          · simp only [hc, hw] at this
+            exact Or.inl (by simpa using this)
+          · exact Or.inr rfl
       · simp at hamt
     · simp at hamt
 
