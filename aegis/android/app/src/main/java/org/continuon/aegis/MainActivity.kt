@@ -198,6 +198,28 @@ class MainActivity : Activity() {
         button("Rules") { go { rules() } }
         button("Chain state (debug import)") { go { chain() } }
         button("Account details") { go { enroll() } }
+        button("About these checks") { go { about() } }
+    }
+
+    // ------------------------------------------------------------ About (§8.4)
+
+    /**
+     * What is proved and what is tested, for both script types. This lives
+     * here, not on the summary screen, which carries no verification badge
+     * (§6, §8.4).
+     */
+    private fun about(): Unit = page {
+        title("About these checks")
+        text("This app supports P2WPKH (BIP 84) and P2TR key-path (BIP 86) accounts. What follows is the same for both.")
+        gap()
+        text("Proved in a model", bold = true)
+        text("The decision rules (what makes a payment MATCH, WAIT, HOLD or REJECT) are proved in an abstract Lean model of the checker.")
+        gap()
+        text("Tested, not proved", bold = true)
+        text("The checker this app runs is Rust code tested against that model's vectors and the official BIP test vectors; tests against Bitcoin Core come before the first release. It is not proved equal to the model, in source or as compiled for this phone. A proof of the compiled decision kernel is planned for after version 1.")
+        gap()
+        text("Not covered", bold = true)
+        text("Neither the proofs nor the tests cover the camera, the QR decoder, this screen, your comparison of addresses, the signer or the phone's operating system. Always compare the address and amount on your signer's screen.")
     }
 
     // ------------------------------------------------------------ Enrollment (§4.1)
