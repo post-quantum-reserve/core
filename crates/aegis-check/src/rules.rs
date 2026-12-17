@@ -807,6 +807,52 @@ fn has_payee(v: &View) -> bool {
     v.p.outputs.iter().any(|o| is_payee(v, o))
 }
 
+/// What an output is to the owner (§5.1#4), for the summary (§6) and the
+/// Relay rebuild (§3.1). Not part of the Lean rules: it exposes `classify`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OutputRole {
+    Payee(alloc::string::String),
+    Change(DerivedKey),
+    SelfOut(DerivedKey),
+    Unknown,
+}
+
+/// Every output's role, in transaction order.
+pub fn output_roles(ctx: &Context, p: &Psbt) -> Vec<OutputRole> {
+    let v = View::new(ctx, p);
+    p.outputs
+        .iter()
+        .map(|o| match classify(&v, o) {
+            OutputClass::Payee(e) => OutputRole::Payee(e.name.clone()),
+            OutputClass::Change(k) => OutputRole::Change(k.clone()),
+            OutputClass::SelfOut(k) => OutputRole::SelfOut(k.clone()),
+            OutputClass::Unknown => OutputRole::Unknown,
+        })
+        .collect()
+}
+
+/// Every input's funding output as the rules established it (§5.1#2), in
+/// input order; `None` where no acceptable evidence exists.
+pub fn input_funding(ctx: &Context, p: &Psbt) -> Vec<Option<TxOut>> {
+    let v = View::new(ctx, p);
+    p.inputs.iter().map(|i| v.funding(i).cloned()).collect()
+}
+
+/// The release time a WAIT would get if the owner confirmed it at `ctx.now`
+/// (§5.6): the end of every involved payee's cooling-off period and, when a
+/// cap is exceeded, a day after Confirm. `None` when nothing is held.
+pub fn release_time(ctx: &Context, fs: &[Finding]) -> Option<u64> {
+    fs.iter()
+        .filter_map(|f| match f {
+            Finding::PayeeCoolingOff(n) => {
+                ctx.payees.iter().find(|e| e.name == *n).map(cooling_end)
+            }
+            f if f.severity() == Decision::Wait => Some(ctx.now.saturating_add(DAY)),
+            _ => None,
+        })
+        .max()
+}
+
 pub fn output_key_allowed(a: &Account, v: u32, owner_output: bool, k: OutputKey) -> bool {
     use OutputKey::*;
     match k {

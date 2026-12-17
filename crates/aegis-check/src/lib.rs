@@ -15,21 +15,27 @@
 //!   the approvals counted in the rolling caps, the change and self
 //!   reservations and the timed hold, behind a storage trait that is written
 //!   before anything is released (§4.2, §4.3, §5.2, §5.3, §5.6).
+//! * [`relay`] writes the canonical PSBT v0 the phone shows the signer in
+//!   Relay mode (§3.1).
+//! * [`summary`] is the summary screen (§6) as data.
+//! * [`address`] encodes and decodes Bech32, Bech32m and Base58Check addresses.
 //!
 //! The crate is `no_std` with `alloc`, so the same code can run in a phone app,
 //! a command-line tool or a small dedicated device. It forbids `unsafe`.
-//! The summary screen (§6) is not here yet.
 #![no_std]
 #![forbid(unsafe_code)]
 
 extern crate alloc;
 
+pub mod address;
 pub mod bip32;
 pub mod psbt;
+pub mod relay;
 pub mod rules;
 pub mod state;
 pub mod sighash;
 pub mod signed;
+pub mod summary;
 pub mod tx;
 
 pub use psbt::{check_bytes, decode, DecodeResult};
