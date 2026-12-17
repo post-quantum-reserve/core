@@ -26,7 +26,7 @@ pub struct FakeServer {
     pub notify: bool,
     pub hook: Option<Hook>,
     pub calls: Vec<(String, Value)>,
-    out: VecDeque<String>,
+    pub out: VecDeque<String>,
 }
 
 impl FakeServer {

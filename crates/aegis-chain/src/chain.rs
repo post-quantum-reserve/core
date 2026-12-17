@@ -195,7 +195,9 @@ impl HeaderChain {
     /// Extend the store down to `height`, accepting headers by hash link to
     /// the lowest one held (needed for proofs of transactions older than the
     /// store). Chunks are fetched top down and each must link before the next
-    /// is asked for; on any error the store is unchanged.
+    /// is asked for. Adds at most `MAX_NEW_HEADERS`: further down, it keeps
+    /// what it linked and returns `TooManyHeaders`; on any other error the
+    /// store is unchanged.
     pub fn backfill<S: Source>(&mut self, src: &mut S, height: u64) -> Result<(), Error> {
         if height >= self.base {
             return Ok(());
@@ -281,7 +283,9 @@ impl HeaderChain {
     /// agrees with (never below the checkpoint), checks every new header
     /// against the rules, and adopts the server's branch only if it is a pure
     /// extension or has more work than the headers it replaces.
-    pub fn sync<S: Source>(&mut self, src: &mut S, now: u64) -> Result<(), Error> {
+    /// Returns the server's announced tip header, which may be below the
+    /// held tip when the server lags on the same chain.
+    pub fn sync<S: Source>(&mut self, src: &mut S, now: u64) -> Result<Header, Error> {
         self.sync_at_most(src, now, MAX_NEW_HEADERS)
     }
 
@@ -291,7 +295,7 @@ impl HeaderChain {
         src: &mut S,
         now: u64,
         max: u64,
-    ) -> Result<(), Error> {
+    ) -> Result<Header, Error> {
         let (srv_height, srv_tip) = src.tip()?;
         let cp = self.checkpoint.height;
         if srv_height < cp {
@@ -377,6 +381,11 @@ impl HeaderChain {
             }
             _ => {}
         }
+        // A server on the held chain but behind it (new is empty) is
+        // truthful: nothing changes here, and the caller judges its tip's age.
+        if new.is_empty() {
+            return Ok(srv_tip);
+        }
         if fork < self.tip_height() {
             let old = &self.headers[(fork + 1 - self.base) as usize..];
             if sum_work(new.iter()) <= sum_work(old.iter()) {
@@ -390,7 +399,7 @@ impl HeaderChain {
             self.hashes.push(h.hash());
             self.headers.push(h);
         }
-        Ok(())
+        Ok(srv_tip)
     }
 
     /// Serialize for the phone's storage.

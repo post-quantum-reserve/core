@@ -1006,3 +1006,90 @@ fn reorg_limit_counts_only_headers_above_the_true_fork() {
         .unwrap();
     assert_eq!(a.tip_height(), 13);
 }
+
+// ------------------------------------------------------------ review of ea514b7
+
+#[test]
+fn lagging_server_on_the_same_chain_is_accepted() {
+    // A holds tip 12; this server has 0..=11 of the same chain.
+    let f = fixture();
+    let mut cs = start(&f);
+    cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
+    let mut fs = FakeServer::new(&f["servers"]["A"]);
+    let hs = fs.state["headers"].as_array().unwrap()[..12].to_vec();
+    fs.state["headers"] = json!(hs);
+    let t = now(&f, "A") + 60;
+    let s = cs.sync(&mut Electrum::connect(fs).unwrap(), t).unwrap();
+    assert_eq!(s.tip_height, 12);
+    assert_eq!(s.synced_at, t);
+    // Its tip age counts: with a 3 h limit, an 11th-block tip 3 h + 1 s old fails.
+    let mut cfg = config(&f);
+    cfg.max_tip_age = Some(3 * HOUR);
+    let b = cs.encode();
+    let cp = Checkpoint::default_for(Network::Regtest);
+    let mut cs = ChainSource::decode(&b, Network::Regtest, cp, enrollment(&f), cfg).unwrap();
+    let t11 = Header::parse(&hex(hs[11].as_str().unwrap())).unwrap().time as u64;
+    let mut fs = FakeServer::new(&f["servers"]["A"]);
+    fs.state["headers"] = json!(hs);
+    assert_eq!(
+        cs.sync(&mut Electrum::connect(fs).unwrap(), t11 + 3 * HOUR + 1)
+            .unwrap_err(),
+        Error::TipTooOld { tip_time: t11 }
+    );
+}
+
+#[test]
+fn oversized_replies_are_refused_before_parsing() {
+    let f = fixture();
+    // A history reply padded past the limit.
+    let pad = "x".repeat(aegis_chain::electrum::HISTORY_REPLY);
+    let r = sync_with(&f, move |m, _, r| {
+        if m == "blockchain.scripthash.get_history" {
+            let a = match r {
+                Value::Object(o) => o.get_mut("history").and_then(Value::as_array_mut),
+                v => v.as_array_mut(),
+            };
+            if let Some(e) = a.and_then(|a| a.first_mut()) {
+                e["pad"] = json!(pad.clone());
+            }
+        }
+    });
+    assert_eq!(r.unwrap_err(), Error::TooMuchData);
+    // A Merkle reply past its small limit.
+    let big = "y".repeat(aegis_chain::electrum::SMALL_REPLY);
+    let r = sync_with(&f, move |m, _, r| {
+        if m == "blockchain.transaction.get_merkle" {
+            r["pad"] = json!(big.clone());
+        }
+    });
+    assert_eq!(r.unwrap_err(), Error::TooMuchData);
+}
+
+#[test]
+fn oversized_or_endless_notifications_are_refused() {
+    let f = fixture();
+    let note = |n: usize| {
+        json!({"jsonrpc": "2.0", "method": "blockchain.headers.subscribe",
+               "params": [{"height": 1, "hex": "y".repeat(n)}]})
+        .to_string()
+    };
+    // One notification past 4 KiB before the version reply.
+    let mut fs = FakeServer::new(&f["servers"]["A"]);
+    fs.out.push_back(note(5000));
+    assert_eq!(Electrum::connect(fs).err().unwrap(), Error::TooMuchData);
+    // Small ones, but more than 100 of them before the reply.
+    let mut fs = FakeServer::new(&f["servers"]["A"]);
+    for _ in 0..100 {
+        fs.out.push_back(note(10));
+    }
+    assert!(matches!(
+        Electrum::connect(fs).err().unwrap(),
+        Error::Protocol(_)
+    ));
+    // 99 small ones are skipped.
+    let mut fs = FakeServer::new(&f["servers"]["A"]);
+    for _ in 0..99 {
+        fs.out.push_back(note(10));
+    }
+    assert!(Electrum::connect(fs).is_ok());
+}

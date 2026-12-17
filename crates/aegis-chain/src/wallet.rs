@@ -380,8 +380,10 @@ impl ChainSource {
     /// previous snapshot, with its older `synced_at`, stays in place.
     pub fn sync<S: Source>(&mut self, src: &mut S, now: u64) -> Result<&Snapshot, Error> {
         let mut chain = self.chain.clone();
-        chain.sync(src, now)?;
-        let tip_time = chain.tip().time as u64;
+        let srv_tip = chain.sync(src, now)?;
+        // The older of the two tips: a lagging server's history is only as
+        // fresh as its own tip.
+        let tip_time = core::cmp::min(chain.tip().time, srv_tip.time) as u64;
         if let Some(max) = self.cfg.max_tip_age {
             if tip_time.saturating_add(max) < now {
                 return Err(Error::TipTooOld { tip_time });
