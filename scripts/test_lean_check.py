@@ -123,6 +123,31 @@ class CoverageTests(unittest.TestCase):
             (pkg / "lakefile.lean").write_text("lean_exe axioms where\n  root := `Axioms\n")
             self.assertEqual(m.main([d]), 1)
 
+    def test_both_lakefiles_fail_closed(self):
+        # Muse and DeepSeek reviews on 3d37620: Lake loads lakefile.lean when both exist
+        # (`lake translate-config` logs "both present; using lakefile.lean"), so a
+        # lakefile.toml beside it could name a proof module as an exe root and hide it.
+        with tempfile.TemporaryDirectory() as d:
+            pkg = Path(d)
+            touch(pkg, "Pkg.lean", "Pkg/Proof.lean", ".lake/build/lib/lean/Pkg.olean")
+            lakefile(pkg, "lean_lib Pkg\n")
+            (pkg / "lakefile.toml").write_text('[[lean_exe]]\nname = "hide"\nroot = "Pkg.Proof"\n')
+            with self.assertRaises(ValueError):
+                m.exe_roots(pkg)
+            self.assertEqual(m.main([d]), 1)
+
+    def test_missing_lake_fails_closed(self):
+        with tempfile.TemporaryDirectory() as d:
+            pkg = Path(d)
+            touch(pkg, "Pkg.lean", ".lake/build/lib/lean/Pkg.olean")
+            lakefile(pkg, "lean_lib Pkg\n")
+            path = os.environ.get("PATH", "")
+            os.environ["PATH"] = ""
+            try:
+                self.assertEqual(m.main([d]), 1)
+            finally:
+                os.environ["PATH"] = path
+
     @needs_lake
     def test_commented_root_does_not_hide_a_module(self):
         with tempfile.TemporaryDirectory() as d:

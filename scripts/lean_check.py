@@ -56,6 +56,9 @@ def lean_name(name: str) -> str:
 
 def lake_config(pkg: Path) -> dict:
     """The package configuration as Lake loads it, in Lake's TOML form."""
+    if (pkg / "lakefile.toml").is_file() and (pkg / "lakefile.lean").is_file():
+        # Lake would load lakefile.lean; refuse rather than guess which one a reader means.
+        raise ValueError("both lakefile.lean and lakefile.toml are present")
     if (pkg / "lakefile.toml").is_file():
         return tomllib.loads((pkg / "lakefile.toml").read_text())
     if not (pkg / "lakefile.lean").is_file():
@@ -85,19 +88,19 @@ def modules(pkg: Path) -> list[Path]:
     return found
 
 
-def uncovered(pkg: Path) -> list[str]:
+def uncovered(pkg: Path, mods: list[Path] | None = None) -> list[str]:
     """Return modules under pkg with no .olean, or one older than the source."""
     out = pkg / ".lake" / "build" / "lib" / "lean"
     missing = []
-    for rel in modules(pkg):
+    for rel in modules(pkg) if mods is None else mods:
         olean = out / rel.with_suffix(".olean")
         if not olean.is_file() or olean.stat().st_mtime < (pkg / rel).stat().st_mtime:
             missing.append(str(rel))
     return missing
 
 
-def replay(pkg: Path, paranoid: bool) -> int:
-    names = [".".join(rel.with_suffix("").parts) for rel in modules(pkg)]
+def replay(pkg: Path, mods: list[Path], paranoid: bool) -> int:
+    names = [".".join(rel.with_suffix("").parts) for rel in mods]
     with tempfile.NamedTemporaryFile(suffix=".ndjson") as export:
         code = subprocess.run(["lake", "env", "lean", "--run", str(EXPORTER), *names],
                               cwd=pkg, stdout=export).returncode
@@ -114,16 +117,16 @@ def main(argv=None) -> int:
     ap.add_argument("--paranoid", action="store_true")
     args = ap.parse_args(argv)
 
-    try:
-        empty = not args.pkg.is_dir() or not modules(args.pkg)
+    try:  # the lakefile is evaluated once; OSError includes a missing `lake`
+        mods = modules(args.pkg) if args.pkg.is_dir() else []
+        missing = uncovered(args.pkg, mods)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError,
             tomllib.TOMLDecodeError) as err:
         print(f"::error::{args.pkg}: cannot read the Lake configuration: {err}", file=sys.stderr)
         return 1
-    if empty:
+    if not mods:
         print(f"::error::{args.pkg}: no Lean modules to check", file=sys.stderr)
         return 1
-    missing = uncovered(args.pkg)
     coverage = "all modules built" if not missing else "missing " + ", ".join(missing)
     if missing:
         print(f"::error::{args.pkg}: no fresh .olean from the default targets: "
@@ -134,7 +137,7 @@ def main(argv=None) -> int:
     if missing:
         code, result = 1, "not run"
     else:
-        code = replay(args.pkg, args.paranoid)
+        code = replay(args.pkg, mods, args.paranoid)
         result = "accepted" if code == 0 else f"failed (exit {code})"
     wall = time.monotonic() - start
 
