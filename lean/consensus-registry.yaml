@@ -1,0 +1,8 @@
+# Registry of admitted ARCHITECTURE.md §8(a) consensus components.
+# It defines the Lean and vector classes of the Constitution §1.7 specification
+# manifest (rfcs/specs/wave2-tier1-consensus.md §6.1). Each §8(a) admission PR
+# adds its *Spec.lean path and canonical vector file here (condition 4).
+# Both lists stay empty until the first admission; the manifest generator
+# (#253) fails while either is empty.
+consensus_spec_files: []
+consensus_vector_files: []
