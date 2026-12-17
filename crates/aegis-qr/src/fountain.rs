@@ -184,8 +184,10 @@ impl RandomSampler {
     }
 }
 
-/// Partial Fisher–Yates shuffle of `items`, stopping after `count` picks.
+/// Partial Fisher–Yates shuffle of `items`, stopping after `count` picks (or
+/// once every item is picked).
 pub fn shuffled(items: &[usize], rng: &mut Xoshiro256, count: usize) -> Vec<usize> {
+    let count = count.min(items.len());
     let mut remaining = items.to_vec();
     let mut result = Vec::with_capacity(count);
     while result.len() != count {
@@ -213,8 +215,12 @@ impl FragmentChooser {
         }
     }
 
-    /// Sorted fragment indexes carried by part `seq_num` (1-based).
+    /// Sorted fragment indexes carried by part `seq_num` (1-based). Part 0
+    /// does not exist and carries nothing.
     pub fn choose(&self, seq_num: u32) -> Vec<usize> {
+        if seq_num == 0 {
+            return Vec::new();
+        }
         if (seq_num as usize) <= self.seq_len {
             return alloc::vec![seq_num as usize - 1];
         }
@@ -244,6 +250,7 @@ pub struct FountainEncoder {
     fragments: Vec<Vec<u8>>,
     chooser: FragmentChooser,
     seq_num: u32,
+    wrapped: bool,
 }
 
 impl FountainEncoder {
@@ -267,6 +274,7 @@ impl FountainEncoder {
             chooser: FragmentChooser::new(fragments.len(), checksum),
             fragments,
             seq_num: first_seq_num,
+            wrapped: false,
         }
     }
 
@@ -277,12 +285,19 @@ impl FountainEncoder {
 
     /// True once every fixed-rate part has been produced at least once.
     pub fn is_complete(&self) -> bool {
-        self.seq_num as usize >= self.seq_len()
+        self.wrapped || self.seq_num as usize >= self.seq_len()
     }
 
-    /// The next part.
+    /// The next part. After part `u32::MAX` the sequence starts again at 1
+    /// (part 0 does not exist), which a decoder takes as repeats.
     pub fn next_part(&mut self) -> Part {
-        self.seq_num = self.seq_num.wrapping_add(1);
+        self.seq_num = match self.seq_num.checked_add(1) {
+            Some(n) => n,
+            None => {
+                self.wrapped = true;
+                1
+            }
+        };
         let indexes = self.chooser.choose(self.seq_num);
         let mut data = alloc::vec![0u8; self.fragment_len];
         for i in indexes {

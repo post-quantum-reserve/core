@@ -848,3 +848,34 @@ fn incompressible_z_series_at_the_size_limit() {
         }
     }
 }
+
+#[test]
+fn sequence_number_wrap_never_emits_part_zero() {
+    // DeepSeek review of 956973b: part u32::MAX + 1 used to index
+    // fragment usize::MAX. The sequence restarts at 1 instead, and every
+    // part still decodes.
+    let msg = b"psbt\xff wrapping sequence numbers".repeat(4);
+    let cbor = cbor::encode_bytes(&msg);
+    let mut e = UrEncoder::with_first_seq_num("crypto-psbt", &cbor, 20, u32::MAX - 1);
+    assert!(!e.is_single_part());
+    let mut d = UrDecoder::new();
+    let mut seen = Vec::new();
+    for _ in 0..e.seq_len() + 2 {
+        let f = e.next_part();
+        seen.push(f.clone());
+        if d.receive(&f).is_ok() && d.result().is_some() {
+            break;
+        }
+    }
+    assert!(seen[0].contains(&format!("/{}-", u32::MAX)), "{}", seen[0]);
+    assert!(seen[1].contains("/1-"), "{}", seen[1]);
+    assert_eq!(d.result().unwrap().psbt().unwrap(), msg);
+
+    let chooser = FragmentChooser::new(11, 0);
+    assert!(chooser.choose(0).is_empty());
+    let mut rng = Xoshiro256::from_seed(b"shuffle");
+    assert_eq!(
+        aegis_qr::fountain::shuffled(&[1, 2, 3], &mut rng, 9).len(),
+        3
+    );
+}
