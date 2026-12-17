@@ -816,3 +816,33 @@ fn its_own_confirmation_wins_over_a_conflicting_report() {
         assert_eq!(ctx.chain.reserved.len(), 1);
     }
 }
+
+#[test]
+fn a_phone_clock_behind_the_chain_does_not_shorten_the_hold() {
+    let mut b = base();
+    let mut store = Mem::default();
+    let p = b.psbt.clone();
+    shown(b.state.confirm(&mut store, b.ext(NOW), &p));
+    b.state
+        .set(&mut store, Setting::MonthCap(100_000), NOW)
+        .unwrap();
+    let q = b.tx(0xc1, 1, &b.payee_script());
+    // At Confirm the phone says a day earlier than the chain's MTP.
+    let chain_time = NOW + 600;
+    let mut ext = b.ext(chain_time);
+    ext.now = chain_time - 86_400;
+    assert_eq!(
+        b.state.confirm(&mut store, ext, &q),
+        Ok(Confirmed::Held {
+            txid: q.txid,
+            release_at: chain_time + 86_400
+        })
+    );
+    assert_eq!(b.state.approval(&q.txid).unwrap().confirmed_at, chain_time);
+    assert_eq!(
+        b.state.release(&mut store, b.ext(chain_time), &q),
+        Err(Error::TooEarly {
+            release_at: chain_time + 86_400
+        })
+    );
+}

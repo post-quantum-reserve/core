@@ -552,6 +552,10 @@ impl State {
         p: &Psbt,
     ) -> Result<Confirmed, Error<S::Error>> {
         let (now, tip) = (ext.now, ext.chain.tip);
+        // The hold and the rolling windows start at the later of the phone
+        // clock and the synced tip's median time past, so a phone clock that
+        // runs behind the chain cannot shorten the 24 h on either clock.
+        let start = core::cmp::max(now, ext.chain.mtp);
         let existing = self.approval(&p.txid).map(|a| (a.status, a.release_at));
         if self.spent.contains(&p.txid)
             || self.approval(&p.txid).is_some_and(|a| a.voided || a.mined)
@@ -586,7 +590,7 @@ impl State {
         let cap_release = if caps.is_empty() {
             0
         } else {
-            now.saturating_add(DAY)
+            start.saturating_add(DAY)
         };
         let cooling_release = fs
             .iter()
@@ -605,7 +609,7 @@ impl State {
         let mut next = self.settled(now);
         next.approvals.push(ApprovalRecord {
             txid: p.txid,
-            confirmed_at: now,
+            confirmed_at: start,
             debit: t.debit,
             paid: t.paid,
             reserved: t.owner_scripts,
@@ -613,7 +617,7 @@ impl State {
             status: if held { Status::Held } else { Status::Released },
             hold: held.then_some(HoldRecord {
                 txid: p.txid,
-                confirmed_at: now,
+                confirmed_at: start,
                 tip_at_confirm: tip,
                 caps,
             }),
