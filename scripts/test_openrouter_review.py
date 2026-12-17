@@ -12,7 +12,9 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
+import textwrap
 import unittest
 from unittest import mock
 
@@ -337,6 +339,14 @@ class DisclosureTests(unittest.TestCase):
     def test_other_families_are_fine(self):
         self.assertIsNone(ds.check_disclosures("Assisted-by: Claude Opus 5.5\nCo-Authored-By: GPT-6 <x@y>"))
 
+    def test_refusal_exits_with_the_cannot_count_status(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "b").write_text("Assisted-by: Llama 4")
+            Path(d, "c").write_text("")
+            r = subprocess.run([sys.executable, "-I", str(Path(ds.__file__)), "disclosures", "meta",
+                                str(Path(d, "b")), str(Path(d, "c"))], capture_output=True, text=True)
+        self.assertEqual(r.returncode, ds.CANNOT_COUNT_EXIT)
+
     def test_meta_authored_pr_is_refused_for_muse_only(self):
         text = "Assisted-by: Muse Ember 1.1"
         self.assertIn("Muse (Meta) models helped write", ds.check_disclosures(text, "meta"))
@@ -379,6 +389,52 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn(".github/workflows/openrouter-review.yml scripts/openrouter_review.py", skew)
         for step in skew.split("      - name: ")[1:]:
             self.assertIn("steps.skew.outputs.skip != 'true'", step.split("\n        run:", 1)[0], step[:60])
+
+    def test_disclosure_refusal_skips_only_automatic_runs(self):
+        # A Meta-assisted PR made the automatic Muse run fail (DeepSeek pass on c6faac2).
+        step = WORKFLOW.split("- name: Check the PR's AI disclosures", 1)[1].split("      - name:", 1)[0]
+        self.assertIn('if [[ $status -eq 3 && "$GITHUB_EVENT_NAME" == pull_request ]]; then', step)
+        self.assertIn('echo "skip=true" >> "$GITHUB_OUTPUT"', step)
+        self.assertIn("exit 1", step.split("else", 1)[1])
+        later = WORKFLOW.split("- name: Build the review input from pinned Git objects", 1)[1]
+        for chunk in ["Build the review input from pinned Git objects" + later.split("      - name: ")[0],
+                      *later.split("      - name: ")[1:]]:
+            self.assertIn("steps.disclosures.outputs.skip != 'true'", chunk.split("\n        run:", 1)[0], chunk[:60])
+
+    def run_disclosures(self, event, body, script_path=None):
+        step = WORKFLOW.split("- name: Check the PR's AI disclosures", 1)[1].split("        run: |\n", 1)[1]
+        script = textwrap.dedent(step.split("\n      - name:", 1)[0])
+        root = Path(__file__).resolve().parents[1]
+        if script_path:
+            script = script.replace("scripts/openrouter_review.py", script_path)
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "pr-body.txt").write_text(body)
+            Path(d, "pr-commits.txt").write_text("")
+            env = dict(os.environ, RUNNER_TEMP=d, GITHUB_OUTPUT=str(Path(d, "out")), FAMILY="meta",
+                       GITHUB_EVENT_NAME=event)
+            # GitHub Actions runs `shell: bash` as below; plain `bash -c` hid errexit (Gemini pass on 7110a49).
+            r = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", script], cwd=root, env=env, capture_output=True, text=True)
+            out = Path(d, "out").read_text() if Path(d, "out").exists() else ""
+        return r.returncode, r.stdout, out
+
+    def test_disclosure_step_behaviour(self):
+        self.assertEqual(self.run_disclosures("pull_request", "Assisted-by: Claude Opus 5.5")[0::2], (0, ""))
+        code, stdout, out = self.run_disclosures("pull_request", "Assisted-by: Muse Ember 1.1")
+        self.assertEqual((code, out), (0, "skip=true\n"))
+        self.assertIn("::notice::Automatic review skipped", stdout)
+        code, stdout, out = self.run_disclosures("issue_comment", "Assisted-by: Muse Ember 1.1")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("::error::", stdout)
+
+    def test_a_crashing_checker_still_fails_automatic_runs(self):
+        # Only "cannot count" (exit 3) may skip (DeepSeek pass on b5f7fae).
+        with tempfile.TemporaryDirectory() as d:
+            broken = Path(d, "broken.py")
+            broken.write_text("raise RuntimeError('boom')\n")
+            code, stdout, out = self.run_disclosures("pull_request", "Assisted-by: Claude Opus 5.5", str(broken))
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("::error::", stdout)
+        self.assertNotIn("skipped", stdout)
 
     def test_comment_trigger_is_limited_to_trusted_associations(self):
         self.assertIn('fromJSON(\'["OWNER","MEMBER","COLLABORATOR"]\')', WORKFLOW)
