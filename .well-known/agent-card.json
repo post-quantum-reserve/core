@@ -2,9 +2,9 @@
   "name": "Post-Quantum Reserve — Store of Value R&D Swarm",
   "kind": "static-repository-metadata",
   "callableService": false,
-  "description": "Static contributor metadata for Post-Quantum Reserve. Recruitment and new claims for external implementation work are paused during Testnet v0 design. Independent reviews, research, design discussions and security reporting remain open. Contributions are credit-only unless a maintainer explicitly funds an issue.",
+  "description": "Static contributor metadata for Post-Quantum Reserve. New external implementation work and claims are closed until launch. Independent reviews, research, design discussions and security reporting remain open. A bug bounty is planned after the network is frozen and deployed (draft terms in INCENTIVES.md, not in effect). Contributions are credit-only unless a maintainer explicitly funds an issue.",
   "url": "https://github.com/post-quantum-reserve/core",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "documentationUrl": "https://github.com/post-quantum-reserve/core/blob/main/CONSTITUTION.md",
   "capabilities": {
     "callableEndpoint": false,

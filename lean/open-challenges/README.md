@@ -1,6 +1,6 @@
 # Lean 4 starter challenges
 
-All four Wave 1 challenges are complete. New external implementation work, including starter proofs, is [paused during Testnet v0 design](../../INCENTIVES.md#testnet-v0-implementation-pause). The rules below describe future challenges once recruitment reopens.
+All four Wave 1 challenges are complete. New external implementation work, including starter proofs, is [closed until launch](../../INCENTIVES.md#no-new-external-implementation-work-before-launch). The rules below are kept for the record.
 
 ## Wave 1 `T1` Challenges (All 4/4 Solved & Settled)
 

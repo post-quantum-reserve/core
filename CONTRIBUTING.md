@@ -1,15 +1,15 @@
 # Contributing to Post-Quantum Reserve
 
-## What is open during Testnet v0 design?
+## What is open before launch?
 
-**Please hold off on new external implementation work.** The specifications are changing, and we want to avoid asking people to redo work. This includes new `/claim` requests and small tasks that normally need no claim. You may still see old claim instructions or credit amounts on open issues.
+**We are not taking new outside implementation work.** Maintainers will build the protocol until the consensus rules are frozen and the network is deployed. That covers new `/claim` requests, credit-only tasks and small tasks that normally need no claim. Old claim instructions, credit amounts and RFC reward tiers are no longer offers.
 
 - **Already working with us?** Continue your PR, draft, active claim or agreed task under its original terms. The usual deadlines, review checks and [credit rules](./INCENTIVES.md) apply.
 - **Review a change.** Choose an [open PR](https://github.com/post-quantum-reserve/core/pulls) and follow [REVIEW.md](./REVIEW.md).
 - **Discuss the design.** Compare proposals in the [open RFCs](./rfcs/README.md) or share research in [Discussions](https://github.com/post-quantum-reserve/core/discussions).
 - **Report a security issue.** Follow [SECURITY.md](./SECURITY.md). Security reporting remains open.
 
-We will reassess recruitment when we have a working local network, stable consensus specifications and tasks with clear boundaries and acceptance tests. We will announce reopening here. See the [implementation pause](./INCENTIVES.md#testnet-v0-implementation-pause) for the full policy.
+After launch we plan to open a bug bounty and a public red-team window instead of task credit. The [draft terms](./INCENTIVES.md#draft-post-launch-bug-bounty) are not in effect yet. We will announce the program here and in [SECURITY.md](./SECURITY.md). See the [pre-launch policy](./INCENTIVES.md#no-new-external-implementation-work-before-launch) for details.
 
 ## Working on an existing task
 

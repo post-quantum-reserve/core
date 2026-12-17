@@ -4,13 +4,13 @@
 >
 > **Transition Policy for Prior Unsolicited PRs:** Unsolicited Draft RFCs and Red-Team PRs opened before this update (`#35`, `#38`–`#50`) were not linked to pre-funded GitHub Issues and are evaluated per finding under **Credit-Only (`LEDGER.json`)** recognition (with Red-Team findings against unmerged Draft PRs treated as review comments / `T0` credit, and verified findings against code already on `main` eligible for `T4` `LEDGER.json` credit).
 
-## Testnet v0 implementation pause
+## No new external implementation work before launch
 
-We have paused recruitment and new claims for external implementation work while the design changes. This includes small tasks that normally need no claim. Older issue descriptions, point values and open RFCs do not invite new implementation work during the pause.
+We are not recruiting outside contributors to build the protocol before launch. Maintainers build it with AI assistance until the consensus rules are frozen and the network is deployed. We will not open new claims, credit-only tasks or point offers, including small tasks that normally need no claim. Older issue descriptions, point values, RFC reward tiers and the tier table below describe past rounds and do not invite new work.
 
-We will continue to review existing PRs, including drafts, and honor active claims, agreed work and posted credit or funding terms. The existing deadlines, acceptance criteria and review gates still apply. An expired claim does not reopen a task during the pause.
+We will finish reviewing existing PRs, including drafts, and honor active claims, agreed work and posted credit or funding terms. Their deadlines, acceptance criteria and review gates still apply. An expired claim does not reopen a task.
 
-Independent reviews, public research, design discussions and [security reports](./SECURITY.md) remain open. Maintainers will reassess recruitment once a local network works, consensus specifications have stabilized and tasks have clear boundaries and acceptance tests. We will announce reopening in [CONTRIBUTING.md](./CONTRIBUTING.md).
+[Security reports](./SECURITY.md) stay open, and so do independent reviews, public research and design discussions. Once the network is frozen and deployed, we plan to replace task credit with a [bug bounty and a public red-team window](#draft-post-launch-bug-bounty). We will announce it in [SECURITY.md](./SECURITY.md) and [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ---
 
@@ -20,7 +20,7 @@ Independent reviews, public research, design discussions and [security reports](
 2. **Auditable Open-Source Recognition (`LEDGER.json`) + Explicitly Funded Milestones Only:**
    - **Public Contribution Ledger (`LEDGER.json`):** Every merged contribution records weighted `credit_points` tied to the contributor's GitHub handle, PR commit SHA, and optional payout address as an auditable open-source contribution and recognition record. **Important:** Under [`CONSTITUTION.md`](./CONSTITUTION.md) §1.1, L1 emission is **strictly 0% premine (100% pure PoW)**—`credit_points` will **never** be minted from L1 genesis or carved out of L1 block emissions. `credit_points` record recognition only, are *not* a cryptocurrency, and confer **no payout eligibility, entitlement, or conversion right**. No off-protocol distribution program for `credit_points` exists; any future off-protocol reward program (beyond explicitly funded GitHub Issues below) would require separate ratification/approval via [`RFC-004`](./rfcs/004-contributor-incentives-and-launch.md), independent funding, published terms, and public auditability against merged work.
    - **Base USDC Reserve (~$4,810 Remaining):** Held strictly for future explicitly funded Testnet v0 / security milestones posted on maintainer-opened GitHub Issues. Do **not** assume USDC payout on any PR unless the linked maintainer-opened Issue explicitly states a locked USDC bounty.
-3. **Claim rules for eligible work.** The [implementation pause](#testnet-v0-implementation-pause) takes precedence over the usual rules below.
+3. **Claim rules for eligible work.** The [pre-launch policy](#no-new-external-implementation-work-before-launch) takes precedence over the usual rules below.
    - **`T0` & `T1` (Small Micro-Tasks):** **First Merged PR Wins.** Check for the `under-review` label or existing open PRs before starting; duplicate or slower PRs are closed even if passing CI.
    - **`T2`, `T3`, & `T4` (Substantial Proofs, Benchmarks, Bake-Offs & RFCs):** **48-Hour Claim Timebox.** Comment `/claim` on an unclaimed `T2+` issue to reserve a 48-hour exclusive work window (max 1 active claim per contributor at a time). Maintainers apply `in-progress` to signal active work; if no draft PR is opened within 48h, maintainers remove `in-progress` and the issue reopens only if eligible for new claims. PRs from non-claimants on an actively claimed issue are not reward-eligible.
 4. **CI-First Mechanical Gating (Zero Maintainer Time on Failing PRs):** Maintainers do **not** review PRs that fail automated CI (`G0` license audit, `G1` Spec-Lock, `G2` Lean 4 + vector diffs, `G3` Rust tests).
@@ -58,3 +58,17 @@ Independent reviews, public research, design discussions and [security reports](
 1. Contributor/agent opens a PR against `main` linking an open Issue/RFC and passing all CI gates. Do **not** edit `LEDGER.json` in your PR.
 2. Maintainers review and merge the single winning PR.
 3. Upon merge, maintainers append the PR number, commit SHA, contributor handle, and `credit_points` (plus any BaseScan tx hash if the linked Issue carried an explicitly funded USDC bounty) to [`LEDGER.json`](./LEDGER.json).
+
+---
+
+## Draft: post-launch bug bounty
+
+> **Draft, not in effect.** These terms are a plan. Nothing in this section offers a reward today. Maintainers will publish final terms, amounts and funding before the program opens.
+
+1. **When it opens.** After the consensus specifications are spec-locked, a release is tagged with reproducible builds and the network it describes is deployed. A time-boxed public red-team window (see `#214`) runs first, before the Mainnet freeze. A standing bounty then covers released code.
+2. **Scope.** Code and specifications in a tagged release: consensus and validation rules, monetary supply and emission, signature and hash verification, serialization, node relay and sync, and `*Spec.lean` statements that admit behavior the specification forbids. Out of scope: unmerged PRs (send review comments instead), research documents and RFC drafts, third-party dependencies unless the flaw is exploitable through our build, attacks on GitHub or other hosting, social engineering and volumetric denial of service.
+3. **What counts.** An executable reproducer against the tagged release, as [SECURITY.md](./SECURITY.md) already requires: a failing test, fuzz input, crafted block or transaction, or Lean counterexample. Prose-only reports are not eligible. AI assistance is allowed with an `Assisted-by:` disclosure.
+4. **Severity.** Critical: unauthorized spending, supply inflation or a consensus split. High: low-cost remote crash or stall of nodes, or a specification gap that admits an invalid chain. Medium: limited denial of service or a privacy leak. Low: hardening issues with no direct exploit. Amounts for each level will be fixed before the program opens.
+5. **Funding.** Rewards come from a separately funded budget published with the final terms. The remaining Base USDC reserve is one candidate source. Nothing comes from L1 emission or a premine ([`CONSTITUTION.md`](./CONSTITUTION.md) §1.1).
+6. **Process.** Report privately through GitHub Private Vulnerability Reporting. The first valid report of a flaw wins, and later duplicates are acknowledged without a reward. Maintainers acknowledge reports within 7 days and coordinate disclosure within 90 days or once a fix ships, whichever comes first. Test only against your own nodes or the public test network. Maintainers will not pursue legal action over good-faith research that follows these rules.
+7. **Until then.** Executable findings against code on `main` continue to earn `T4` `LEDGER.json` credit under §2.5 and [SECURITY.md](./SECURITY.md).

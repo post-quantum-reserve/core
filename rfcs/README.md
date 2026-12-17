@@ -8,7 +8,7 @@ See [`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`rfcs/specs/wave2-tier1-consens
 
 ---
 
-Research and design discussions remain open. Please observe the [pause on new external implementation work](../INCENTIVES.md#testnet-v0-implementation-pause) even when an RFC lists a reward tier.
+Research and design discussions remain open. New external implementation work is [closed until launch](../INCENTIVES.md#no-new-external-implementation-work-before-launch), even when an RFC lists a reward tier.
 
 ## Active Open RFCs
 

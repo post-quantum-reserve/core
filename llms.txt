@@ -2,7 +2,7 @@
 
 > Pre-launch proof-of-work coin: 21 million PQR maximum, all issued to miners (no premine, no sale, no token exists yet), hash-based post-quantum signatures, selected prototype properties checked in Lean 4, and a base layer frozen after launch. Design is open via RFCs. Contributions are credit-only (USDC only on explicitly funded issues) and must pass CI gates G0–G3.
 
-[Testnet v0 contribution policy](./CONTRIBUTING.md). Recruitment and new claims for external implementation work are paused. Existing PRs, active claims and agreed tasks keep their terms. Independent reviews, research, design discussions and security reports remain open.
+[Pre-launch contribution policy](./CONTRIBUTING.md). New external implementation work and claims are closed until launch. Existing PRs, active claims and agreed tasks keep their terms. Independent reviews, research, design discussions and security reports remain open. A post-launch bug bounty is planned; its [draft terms](./INCENTIVES.md#draft-post-launch-bug-bounty) are not in effect.
 
 ## Evaluating the design
 
@@ -38,7 +38,7 @@ The [Testnet v0 target](./rfcs/specs/wave2-tier1-consensus.md) pays zero at gene
 - `crates/crypto-diff`: Rust differential tests for SHA-256, SHA3-256 and SHAKE256.
 
 ## Imperative Agent Execution Checklist
-1. Check the [implementation pause](./INCENTIVES.md#testnet-v0-implementation-pause) first. An open issue or RFC alone does not authorize new external implementation work. Link eligible PRs to the relevant issue or RFC.
+1. Check the [pre-launch policy](./INCENTIVES.md#no-new-external-implementation-work-before-launch) first. An open issue or RFC alone does not authorize new external implementation work. Link eligible PRs to the relevant issue or RFC.
 2. Disclose AI assistance (`Assisted-by: <model/agent>`) in every PR.
 3. For Red-Team submissions, provide a runnable failing test, fuzz input, benchmark, or Lean 4 counterexample (never prose-only reports).
 4. Pass `cargo deny check licenses`, `cargo test --workspace --locked` (debug and `--release`), `lake build && lake exe axioms`, and `python3 scripts/repo_lint.py --verbose` (plus `python3 -m unittest discover -s scripts -p 'test_*.py' -v` when modifying `scripts/` or `lessons/`) before requesting review.
