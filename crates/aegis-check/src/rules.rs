@@ -1310,6 +1310,8 @@ pub fn tally(ctx: &Context, p: &Psbt) -> Option<Tally> {
     }
     let debit = u64::try_from(in_sum - owner_return(&v)).ok()?;
     let mut paid = Vec::new();
+    // Amounts are keyed by name: an entry whose name is already counted adds
+    // nothing, since `paid_to` sums every entry with that name.
     for e in &ctx.payees {
         if paid.iter().any(|(n, _): &(alloc::string::String, u64)| *n == e.name) {
             continue;
