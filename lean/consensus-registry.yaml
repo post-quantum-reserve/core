@@ -3,6 +3,7 @@
 # manifest (rfcs/specs/wave2-tier1-consensus.md §6.1). Each §8(a) admission PR
 # adds its *Spec.lean path and canonical vector file here (condition 4).
 # Both lists stay empty until the first admission; the manifest generator
-# (#253) fails while either is empty.
+# (#253) fails while either is empty. This file is G1-locked: any edit needs
+# spec-lock-approved and a maintainer pass (AGENTS.md §1.7).
 consensus_spec_files: []
 consensus_vector_files: []
