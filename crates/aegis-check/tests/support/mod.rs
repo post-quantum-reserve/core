@@ -282,7 +282,7 @@ pub fn context(v: &Value, accounts: &[Account]) -> Context {
             txid: arr32(&h["txid"]),
             confirmed_at: u(&h["confirmed_at"]),
             tip_at_confirm: u(&h["tip_at_confirm"]),
-            caps: list(&h["caps"], cap_kind),
+            caps: list(&h["caps"], |r| (cap_kind(&r["cap"]), u(&r["limit"]))),
         }),
     }
 }
@@ -395,14 +395,13 @@ pub fn lean_vectors() -> Vec<Vector> {
 // ------------------------------------------------------------ Vector → PSBT bytes
 
 /// The toy-to-real substitution for one vector. The Lean vectors use toy txids
-/// (`txid n` = `n` then 31 zero bytes) that no real transaction hashes to, and
-/// 33-byte toy keys in Taproot fields that carry 32-byte x-only keys. To write a
-/// vector as real PSBT bytes, every toy txid is replaced by a real 32-byte value
-/// (the hash of the funding transaction written for it, the hash of the unsigned
-/// transaction for the PSBT's own txid, or an unrelated SHA-256 otherwise), and
-/// every 33-byte Taproot key by its last 32 bytes. Both maps are injective on
-/// each vector, so every equality the rules test is preserved and the decision
-/// must not change.
+/// (`txid n` = `n` then 31 zero bytes) that no real transaction hashes to. To
+/// write a vector as real PSBT bytes, every toy txid is replaced by a real
+/// 32-byte value (the hash of the funding transaction written for it, the hash
+/// of the unsigned transaction for the PSBT's own txid, or an unrelated SHA-256
+/// otherwise). The map is injective on each vector, so every equality the rules
+/// test is preserved and the decision must not change. Keys are written as the
+/// vector gives them (Taproot fixtures already carry 32-byte x-only keys).
 pub struct Materialized {
     pub bytes: Vec<u8>,
     /// The decoded PSBT the bytes must give back.
@@ -441,26 +440,6 @@ impl TxidMap {
             vout: o.vout,
         }
     }
-}
-
-fn tap_key(k: &[u8]) -> Vec<u8> {
-    if k.len() == 33 {
-        k[1..].to_vec()
-    } else {
-        k.to_vec()
-    }
-}
-
-fn map_derivations(ds: &[Derivation]) -> Vec<Derivation> {
-    ds.iter()
-        .map(|d| {
-            let mut d = d.clone();
-            if d.tap {
-                d.origin.key = tap_key(&d.origin.key);
-            }
-            d
-        })
-        .collect()
 }
 
 /// The key types listed, each once, plus the key of every field the vector
@@ -762,7 +741,6 @@ pub fn materialize(v: &Vector) -> Materialized {
     };
     m.insert(p.txid, unsigned.txid());
 
-    let tap_account = v.ctx.account.kind == ScriptKind::P2tr;
     let expect_psbt = Psbt {
         psbt_version: p.psbt_version,
         global_keys: dedup(&p.global_keys),
@@ -783,8 +761,8 @@ pub fn materialize(v: &Vector) -> Materialized {
                 }),
                 witness_utxo: i.witness_utxo.clone(),
                 sighash: i.sighash,
-                derivations: map_derivations(&i.derivations),
-                tap_internal_key: i.tap_internal_key.as_deref().map(tap_key),
+                derivations: i.derivations.clone(),
+                tap_internal_key: i.tap_internal_key.clone(),
             })
             .collect(),
         outputs: p
@@ -793,19 +771,14 @@ pub fn materialize(v: &Vector) -> Materialized {
             .map(|o| Output {
                 txout: o.txout.clone(),
                 keys: output_keys(o),
-                derivations: map_derivations(&o.derivations),
-                tap_internal_key: o.tap_internal_key.as_deref().map(tap_key),
+                derivations: o.derivations.clone(),
+                tap_internal_key: o.tap_internal_key.clone(),
             })
             .collect(),
     };
     let bytes = encode(&expect_psbt, &unsigned, &prevs);
 
     let mut ctx = v.ctx.clone();
-    if tap_account {
-        for k in ctx.account.keys.iter_mut() {
-            k.origin.key = tap_key(&k.origin.key);
-        }
-    }
     for u in ctx.chain.utxos.iter_mut() {
         u.0 = m.op(&u.0);
     }

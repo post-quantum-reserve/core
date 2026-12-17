@@ -21,7 +21,7 @@ The crate is `no_std` with `alloc` and forbids `unsafe`. Its dependencies are Ru
 
 | Test | What it checks | Where the expected values come from |
 | --- | --- | --- |
-| [lean_vectors.rs](tests/lean_vectors.rs) | All 130 Lean vectors (32 P01 and 98 one-rule vectors, including the timed-hold `r_hold_*` cases). First the rules run on each decoded PSBT. Then each vector is written as real PSBT bytes, decoded back to exactly that PSBT, and checked again. | The hand-written vectors in [Vectors.lean](../../lean/aegis-checker/AegisChecker/Vectors.lean), exported with their inputs by `lake exe export-inputs` to [aegis_checker_inputs.json](../../vectors/aegis_checker_inputs.json) and cross-checked against `aegis_checker_vectors.json`. |
+| [lean_vectors.rs](tests/lean_vectors.rs) | All 133 Lean vectors (32 P01 and 101 one-rule vectors, including the timed-hold `r_hold_*` cases). First the rules run on each decoded PSBT. Then each vector is written as real PSBT bytes, decoded back to exactly that PSBT, and checked again. | The hand-written vectors in [Vectors.lean](../../lean/aegis-checker/AegisChecker/Vectors.lean), exported with their inputs by `lake exe export-inputs` to [aegis_checker_inputs.json](../../vectors/aegis_checker_inputs.json) and cross-checked against `aegis_checker_vectors.json`. |
 | [regtest_recordings.rs](tests/regtest_recordings.rs) | The three #233 regtest recordings as PSBT v0. The honest one MATCHes. A redirected payee, a raised amount, a forged funding transaction, a far change origin, a trailing byte, a duplicate key, stale chain data and a reused change script all fail to MATCH. A tight debit cap gives WAIT, and a hold record for that exact txid releases it only once a day has passed on both the phone clock and the median time past. | Bitcoin Core 29.0: the derived scripts must equal the scripts Core funded, and the hashed txid must equal the txid Core reported. |
 | [bip_psbt_vectors.rs](tests/bip_psbt_vectors.rs) | 93 PSBT test vectors from BIP 174, 370 and 371, including BIP 370's locktime cases. | The BIPs' valid/invalid labels and expected locktimes ([data file](tests/data/bip_psbt_vectors.txt)). |
 | [derivation.rs](tests/derivation.rs) | BIP32 public derivation, plus BIP84 and BIP86 account 0 addresses. | BIP 32, 84 and 86 test vectors. |
@@ -29,19 +29,19 @@ The crate is `no_std` with `alloc` and forbids `unsafe`. Its dependencies are Ru
 
 ### How a Lean vector becomes PSBT bytes
 
-The Lean vectors use toy txids (`n` followed by 31 zero bytes) that no transaction hashes to. Their Taproot fields hold 33-byte toy keys where a PSBT carries 32-byte x-only keys. [tests/support/mod.rs](tests/support/mod.rs) substitutes real values per vector:
+The Lean vectors use toy txids (`n` followed by 31 zero bytes) that no transaction hashes to. [tests/support/mod.rs](tests/support/mod.rs) substitutes real values per vector:
 
 - each `NON_WITNESS_UTXO` becomes a real funding transaction, and its toy txid becomes that transaction's hash;
 - the PSBT's own toy txid becomes the hash of the unsigned transaction;
-- any other toy txid becomes an unrelated SHA-256;
-- each 33-byte Taproot key loses its first byte.
+- any other toy txid becomes an unrelated SHA-256.
 
-Both maps are injective within a vector, so every equality the rules test is preserved. The test requires the reader to return exactly the substituted PSBT, and requires the vector's own decision and findings.
+Keys are written as given: the Taproot fixtures already use BIP 86 paths and 32-byte x-only keys. The map is injective within a vector, so every equality the rules test is preserved. The test requires the reader to return exactly the substituted PSBT, and requires the vector's own decision and findings.
 
-Two adjustments:
+Three adjustments:
 
 - Some vectors set a field without listing its key, for example `sighash := some 1` without `.sighashType`. Bytes cannot carry a value without its key, so the decoded key list includes it. Every such key is allowlisted, so no decision changes.
 - `r_psbt_v1` is a PSBT version the reader cannot parse. At byte level it is `Unsupported`, which is HOLD, the vector's decision. The Lean finding `unsupportedPsbtVersion` has no byte-level counterpart.
+- `r_taproot_internal_key_compressed` puts a 33-byte key in `TAP_INTERNAL_KEY`, which BIP 371 forbids. At byte level it is `Malformed`, which is REJECT, the vector's decision. Lean reports it as `inputDerivationMismatch`.
 
 ## Open points
 

@@ -146,7 +146,7 @@ def capKind : CapKind → Json
 
 def holdRecord (h : HoldRecord) : Json :=
   Json.mkObj [("txid", hex h.txid), ("confirmed_at", num h.confirmedAt),
-    ("tip_at_confirm", num h.tipAtConfirm), ("caps", arr capKind h.caps)]
+    ("tip_at_confirm", num h.tipAtConfirm), ("caps", arr (fun (r : CapKind × Nat) => Json.mkObj [("cap", capKind r.1), ("limit", num r.2)]) h.caps)]
 
 /-- `acct` is the index of the context's account in the top-level `accounts` list. -/
 def context (c : Context) (acct : Nat) : Json :=

@@ -306,8 +306,8 @@ pub struct HoldRecord {
     pub confirmed_at: u64,
     /// The tip at Confirm, which sets the locktime lower bound at release.
     pub tip_at_confirm: u64,
-    /// The caps that were exceeded at Confirm.
-    pub caps: Vec<CapKind>,
+    /// The caps that were exceeded at Confirm, each with its limit at that time.
+    pub caps: Vec<(CapKind, u64)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -467,14 +467,39 @@ fn cooling_end(e: &Payee) -> u64 {
         .saturating_add(core::cmp::max(e.cooling_off, DAY))
 }
 
-/// A cap counts as met when the hold record for this exact txid lists it, 24
+/// The limit a cap has now, if it is set (`capLimit`).
+fn cap_limit(ctx: &Context, c: &CapKind) -> Option<u64> {
+    let payee = |n: &str| ctx.payees.iter().find(|e| e.name == n);
+    match c {
+        CapKind::Payee(n) => payee(n).and_then(|e| e.cap),
+        CapKind::PayeeDay(n) => payee(n).and_then(|e| e.day_cap),
+        CapKind::PayeeMonth(n) => payee(n).and_then(|e| e.month_cap),
+        CapKind::Payment => Some(ctx.rules.payment_cap),
+        CapKind::Day => Some(ctx.rules.day_cap),
+        CapKind::Month => Some(ctx.rules.month_cap),
+    }
+}
+
+/// The record covers `c` when it lists `c` with a limit no higher than the
+/// limit now: a cap tightened during the hold, or one not listed, is not covered.
+fn covers(ctx: &Context, h: &HoldRecord, c: &CapKind) -> bool {
+    h.caps.iter().any(|(k, v)| {
+        k == c
+            && match cap_limit(ctx, c) {
+                Some(l) => l >= *v,
+                None => true,
+            }
+    })
+}
+
+/// A cap counts as met when the hold record for this exact txid covers it, 24
 /// hours have passed since Confirm on both clocks, and the tip was synced
 /// within the last hour.
 pub fn waived(ctx: &Context, p: &Psbt, c: &CapKind) -> bool {
     match hold_for(ctx, p) {
         Some(h) => {
             let release = h.confirmed_at.saturating_add(DAY);
-            h.caps.contains(c)
+            covers(ctx, h, c)
                 && ctx.now <= ctx.chain.synced_at.saturating_add(3600)
                 && release <= ctx.now
                 && release <= ctx.chain.mtp

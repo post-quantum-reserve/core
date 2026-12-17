@@ -416,11 +416,23 @@ fn chain_state_changes_the_decision() {
     };
     let txid = r.unsigned.txid();
     let mut released = tight.clone();
-    released.hold = Some(record(txid, NOW - 86400 - 7200, vec![CapKind::Payment]));
+    released.hold = Some(record(
+        txid,
+        NOW - 86400 - 7200,
+        vec![(CapKind::Payment, r.amount)],
+    ));
     assert_eq!(
         check_bytes(&released, &bytes).0,
         Decision::Matched,
         "released hold"
+    );
+    // The cap tightened below the limit recorded at Confirm: not covered.
+    let mut tightened = released.clone();
+    tightened.rules.payment_cap = r.amount - 1;
+    assert_eq!(
+        check_bytes(&tightened, &bytes).0,
+        Decision::Wait,
+        "cap tightened"
     );
     // Same record before the median time past has caught up: still WAIT.
     let mut early = released.clone();
@@ -432,10 +444,18 @@ fn chain_state_changes_the_decision() {
     );
     // A record for another transaction, or one listing another cap, releases nothing.
     let mut other = tight.clone();
-    other.hold = Some(record([7; 32], NOW - 2 * 86400, vec![CapKind::Payment]));
+    other.hold = Some(record(
+        [7; 32],
+        NOW - 2 * 86400,
+        vec![(CapKind::Payment, r.amount)],
+    ));
     assert_eq!(check_bytes(&other, &bytes).0, Decision::Wait, "other txid");
     let mut wrong_cap = tight.clone();
-    wrong_cap.hold = Some(record(txid, NOW - 2 * 86400, vec![CapKind::Day]));
+    wrong_cap.hold = Some(record(
+        txid,
+        NOW - 2 * 86400,
+        vec![(CapKind::Day, 10 * r.debit_cap)],
+    ));
     assert_eq!(
         check_bytes(&wrong_cap, &bytes).0,
         Decision::Wait,

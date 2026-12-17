@@ -8,7 +8,7 @@
 
 mod support;
 
-use aegis_check::psbt::{decode, DecodeResult};
+use aegis_check::psbt::{check_bytes, decode, DecodeResult};
 use aegis_check::rules::{check, findings, Decision, Finding};
 use serde_json::Value;
 use support::*;
@@ -61,7 +61,7 @@ fn inputs_match_the_expectation_manifest() {
 #[test]
 fn rules_agree_with_every_lean_vector() {
     let vectors = lean_vectors();
-    assert!(vectors.len() >= 130, "only {} vectors", vectors.len());
+    assert!(vectors.len() >= 133, "only {} vectors", vectors.len());
     for v in &vectors {
         let fs = findings(&v.ctx, &v.psbt);
         assert_outcome(
@@ -81,6 +81,7 @@ fn rules_agree_with_every_lean_vector() {
 #[test]
 fn every_lean_vector_as_psbt_bytes() {
     let mut unsupported = 0;
+    let mut malformed = Vec::new();
     for v in &lean_vectors() {
         let mat = materialize(v);
         match decode(&mat.bytes) {
@@ -110,8 +111,21 @@ fn every_lean_vector_as_psbt_bytes() {
                 );
                 unsupported += 1;
             }
-            DecodeResult::Malformed(e) => panic!("{}: materialized bytes malformed: {e:?}", v.name),
+            DecodeResult::Malformed(e) => {
+                // Bytes BIP 174/371 forbid (a 33-byte `TAP_INTERNAL_KEY`) are
+                // REJECT at decoding (`checkDecoded`), before any rule runs, so
+                // only a vector the rules also REJECT may land here.
+                assert_eq!(v.expect, Decision::Reject, "{}: malformed {e:?}", v.name);
+                assert_eq!(
+                    check_bytes(&mat.ctx, &mat.bytes).0,
+                    Decision::Reject,
+                    "{}",
+                    v.name
+                );
+                malformed.push(v.name.clone());
+            }
         }
     }
     assert_eq!(unsupported, 1, "only r_psbt_v1 uses an unreadable version");
+    assert_eq!(malformed, ["r_taproot_internal_key_compressed"]);
 }
