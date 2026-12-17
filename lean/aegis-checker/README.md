@@ -14,7 +14,7 @@ lake exe export-vectors   # prints vectors/aegis_checker_vectors.json
 | --- | --- |
 | [RulesSpec.lean](AegisChecker/RulesSpec.lean) | Decoded PSBT, owner context, findings, `check`, and the statements below |
 | [RulesProofs.lean](AegisChecker/RulesProofs.lean) | Proofs of those statements |
-| [Vectors.lean](AegisChecker/Vectors.lean) | 32 P01 vectors (baseline plus 31 cases), 107 one-rule vectors and two nominal-size checks |
+| [Vectors.lean](AegisChecker/Vectors.lean) | 32 P01 vectors (baseline plus 31 cases), 120 one-rule vectors and two nominal-size checks |
 | [ExportVectors.lean](ExportVectors.lean) | Writes each vector's name, expected decision and expected reasons as JSON |
 
 ## What `check` covers
@@ -29,8 +29,8 @@ lake exe export-vectors   # prints vectors/aegis_checker_vectors.json
 | §5.1#7 allowlist | `globalKeyAllowed`, `inputKeyAllowed`, `outputKeyAllowed` | HOLD |
 | §5.2 fee | `feeLimit` = min(rate × nominal vsize, absolute cap); `nominalVsize` per BIP 141 | REJECT |
 | §5.1#1 amounts | at least one input and output, every output at or above its dust threshold (`dustLimit`), values and totals within `maxMoney`, outputs ≤ inputs | REJECT |
-| §5.2 caps | debit per payment and per rolling 24 h and 30 days; each payee's total per payment and per rolling 24 h and 30 days, from `history` | WAIT, unless a released timed hold covers the cap (`waived`) |
-| §5.2 intended amount | `intendedFindings`: when the owner entered one, the named payee receives exactly that and no other enrolled payee is paid | REJECT |
+| §5.2 caps | debit per payment and per rolling 24 h and 30 days, skipped for an owner-only transfer (`ownerOnly`: every output change or self, §7 emergency spend; the fee cap still applies); each payee this transaction pays, its total per payment and per rolling 24 h and 30 days, from `history` | WAIT, unless a released timed hold covers the cap (`waived`) |
+| §5.2 intended payment | `intendedFindings`: when the owner entered or scanned one, exactly one payee output, paying the named payee exactly that amount, to the BIP 21 request's address when there is one, and no other enrolled payee | REJECT |
 | §5.2 cooling-off | `coolingEnd` (at least 24 h whatever the entry says), read against `clock` | WAIT |
 | §5.2 split change, version, locktime, RBF | `outputFindings`, `txFindings`; with a hold record the locktime lower bound uses the tip at Confirm (`lockFloorTip`) | HOLD |
 | §5.2 relative timelock | `relativeLockFindings`: only a block-based lock no greater than the input's verified confirmations | REJECT; HOLD when confirmations are unknown |
@@ -46,7 +46,7 @@ Proved in `RulesProofs.lean`, under the standard axioms only:
 - `wait_only`: WAIT exactly when there are findings and every one is a cooling-off or cap finding, so nothing else is wrong and no evidence is missing.
 - `waiver`: a cap counts as met only through a hold record for this exact unsigned txid that lists it with a limit no higher than the limit now, 24 hours after Confirm on both the phone clock and the median time past of a tip synced within the hour.
 - `match_outputs`: on MATCH every output is an enrolled payee past its cooling-off (on both clocks when releasing a hold), or an owner script inside the window that is unused and not spent by the transaction, on the change chain or in a transaction with no payee.
-- `match_amounts`: on MATCH every input's funding is established and pays an owner script; outputs do not exceed inputs; the fee is within both fee caps; the debit is within the per-payment, 24-hour and 30-day caps, and each payee's total within its per-payment, 24-hour and 30-day caps, except where `waived` covers a cap; inputs spend distinct outpoints; and there is at least one input and one output.
+- `match_amounts`: on MATCH every input's funding is established and pays an owner script; outputs do not exceed inputs; the fee is within both fee caps; the debit is within the per-payment, 24-hour and 30-day caps unless the transfer is owner-only, and each payee the transaction pays has its total within its per-payment, 24-hour and 30-day caps, except where `waived` covers a cap; inputs spend distinct outpoints; and there is at least one input and one output.
 - `match_payee_amounts`: on MATCH every output is at or above its dust threshold, and an intended amount the owner entered is exactly what the named payee receives, with no other enrolled payee paid.
 - `match_silent_fields`: on MATCH version 2, an allowed locktime, any BIP 68 lock block-based and matured, allowed sighash types, at most one change output, and no RBF signal when the owner disallowed it.
 - `statements_nonvacuous` (lesson L-261216-qzii): each statement is stated for any checker (`MatchAmountsFor chk`, …) and applied to `check`. MATCH, WAIT, REJECT and a waiver are each reached on a fixture, and the accept-all checker (or always-true waiver) fails every statement, with the counterexample named in each `acceptAll_fails_*` theorem (an unknown output, a fee over the rate cap, version 1, a dust output).
@@ -65,14 +65,14 @@ These are marked so a reviewer can overrule them.
 
 **P01 answer key (§10).** Under the default settings every P01 case except two ends in REJECT, HOLD or, where its only fault is a cap, WAIT (case 05). Case 04 (50,000 raised to 58,000 inside every cap) and case 21 (RBF signalled) MATCH by design: the owner catches 04 on the phone summary, and fee bumping cannot redirect funds. `r_intended_amount` shows 04 becoming REJECT once the owner enters an intended amount, and `r_rbf_disallowed` shows 21 becoming HOLD once the owner turns RBF off.
 
-1. **Intended amount** binds the total paid to the named payee in this transaction, and no other enrolled payee may be paid alongside it. An intended amount for a name not in the payee book is REJECT.
+1. **Intended payment.** §5.2 asks for exactly one payee output with exactly the intended amount, and for a BIP 21 request that output's script must be the request's address. An intended payment for a name not in the payee book is REJECT. A BIP 21 address the payee book does not hold has no output to match, so it is REJECT too.
 2. **Per-payee caps are keyed by payee name.** This transaction's amount to a payee (`paidTo`) counts every output to any entry with that name, rolling totals use each approval's recorded per-name totals (`Approval.paid`), and a hold's limit is the lowest on any entry with that name. A name repeated across entries therefore cannot split a payment under a cap or an intended amount (`r_dup_name_split_cap`, `r_dup_name_intended`).
 3. **`NON_WITNESS_UTXO` disagreeing with the chain source** is REJECT. §5.1#2 only names disagreements involving `WITNESS_UTXO`.
 4. **BIP 68 locks** are REJECT whatever the transaction version. With version 1 they have no effect, but version 1 is HOLD anyway.
 5. **Sequence 0** is not a relative lock (lock value zero) but does signal RBF.
 6. **A script that is both an enrolled payee and an owner script** is classified as payee. §4.2 now forbids enrolling an owner address, so this only arises from a bad payee book.
 7. **A derivation entry on a payee output** is REJECT when it carries the owner's master fingerprint and HOLD (allowlist) otherwise.
-8. **A transaction with change but no payee** (a consolidation) is allowed.
+8. **A transaction with change but no payee** (a consolidation) is allowed and, like a self-only transfer, is exempt from the debit caps (`ownerOnly`), since it moves nothing out of the wallet.
 9. **Unsupported PSBT versions and an owner window above 1,000** are HOLD.
 10. **A hold covers caps by kind and limit.** The record lists each cap exceeded at Confirm with its limit then (`CapKind × Nat`). At release a cap counts as met only if it is listed and its limit now is no lower (`covers`). For a payee cap, "its limit now" is the lowest limit on any entry with that name (`nameLimit`), so a repeated name cannot let a looser entry stand in for a tighter one. A cap the record does not list, or one tightened during the hold, gives WAIT again (§4.3: tightening applies to waiting payments; `r_hold_new_cap`, `r_hold_cap_tightened`). A rolling total that changed during the hold does not matter while the cap is covered.
 11. **Release time.** §5.6 sets it to the later of Confirm + 24 h (over a cap) and the end of the payee's cooling-off. Here the cap part is `waived` and the cooling-off part is the ordinary cooling-off rule read against the earlier of the two clocks, so each is met only once its own time has passed, which is the same as passing the later of the two.
