@@ -124,7 +124,11 @@ fn bech32_valid_strings_round_trip() {
     for (s, variant) in VALID {
         let (hrp, data, v) = bech32_decode(s).unwrap_or_else(|| panic!("{s} should decode"));
         assert_eq!(v, *variant, "{s}");
-        assert_eq!(bech32_encode(&hrp, &data, v), s.to_ascii_lowercase(), "{s}");
+        assert_eq!(
+            bech32_encode(&hrp, &data, v).unwrap(),
+            s.to_ascii_lowercase(),
+            "{s}"
+        );
         // Flipping a data character breaks the checksum.
         let mut b = s.as_bytes().to_vec();
         let last = b.len() - 1;
@@ -141,6 +145,13 @@ fn bech32_valid_strings_round_trip() {
         };
         assert!(bech32_decode(&flipped).is_none(), "{flipped}");
     }
+}
+
+#[test]
+fn bech32_encode_refuses_values_above_31() {
+    assert!(bech32_encode("bc", &[31], Variant::Bech32).is_some());
+    assert_eq!(bech32_encode("bc", &[32], Variant::Bech32), None);
+    assert_eq!(bech32_encode("bc", &[0, 255], Variant::Bech32m), None);
 }
 
 #[test]
