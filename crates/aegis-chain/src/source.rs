@@ -76,6 +76,10 @@ pub enum Error {
     Invalid(Invalid),
     /// A script has more history entries than the configured limit.
     HistoryTooLong,
+    /// The server's tip, or a backfill target, is more than
+    /// `chain::MAX_NEW_HEADERS` headers from the held chain. A newer pinned
+    /// checkpoint fixes an honest gap that large.
+    TooManyHeaders,
     /// The server's tip is older than the configured limit: it may be behind
     /// or withholding blocks.
     TipTooOld { tip_time: u64 },

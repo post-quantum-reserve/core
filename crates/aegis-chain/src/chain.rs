@@ -15,6 +15,10 @@ use crate::{hash_from_display_hex, Hash};
 /// Headers asked for in one request: one retarget period, the minimum
 /// Electrum servers are recommended to serve.
 pub const CHUNK: u32 = 2016;
+/// Most headers one sync or backfill adds (about two years of blocks, 8.4 MB).
+/// A server cannot make the phone buffer more than this, and headers are
+/// checked chunk by chunk as they arrive, so junk is refused at its first chunk.
+pub const MAX_NEW_HEADERS: u64 = 105_120;
 
 /// A block the owner trusts: its height and hash. Headers below it are
 /// accepted by hash link alone; headers above it must pass every rule.
@@ -189,28 +193,47 @@ impl HeaderChain {
     }
 
     /// Extend the store down to `height`, accepting headers by hash link to
-    /// the lowest one held (needed for proofs of transactions older than the store).
+    /// the lowest one held (needed for proofs of transactions older than the
+    /// store). Chunks are fetched top down and each must link before the next
+    /// is asked for; on any error the store is unchanged.
     pub fn backfill<S: Source>(&mut self, src: &mut S, height: u64) -> Result<(), Error> {
         if height >= self.base {
             return Ok(());
         }
-        let below = fetch_range(src, height, self.base)?;
-        if below.len() as u64 != self.base - height {
-            return Err(Error::Protocol("header count".to_string()));
+        if self.base - height > MAX_NEW_HEADERS {
+            return Err(Error::TooManyHeaders);
         }
-        let hashes: Vec<Hash> = below.iter().map(Header::hash).collect();
-        let linked = below
-            .iter()
-            .skip(1)
-            .zip(hashes.iter())
-            .all(|(h, prev)| h.prev == *prev)
-            && self.headers[0].prev == *hashes.last().unwrap();
-        if !linked {
-            return Err(Invalid::CheckpointMismatch.into());
+        // Chunks from the top, each linked to the one above it.
+        let mut chunks: Vec<(Vec<Header>, Vec<Hash>)> = Vec::new();
+        let mut lowest_prev = self.headers[0].prev;
+        let mut top = self.base;
+        while top > height {
+            let start = core::cmp::max(height, top.saturating_sub(CHUNK as u64));
+            let got = fetch_range(src, start, top)?;
+            if got.len() as u64 != top - start {
+                return Err(Error::Protocol("header count".to_string()));
+            }
+            let hashes: Vec<Hash> = got.iter().map(Header::hash).collect();
+            let linked = got
+                .iter()
+                .skip(1)
+                .zip(hashes.iter())
+                .all(|(h, prev)| h.prev == *prev)
+                && *hashes.last().unwrap() == lowest_prev;
+            if !linked {
+                return Err(Invalid::CheckpointMismatch.into());
+            }
+            lowest_prev = got[0].prev;
+            chunks.push((got, hashes));
+            top = start;
         }
-        let mut headers = below;
+        let mut headers = Vec::with_capacity((self.base - height) as usize + self.headers.len());
+        let mut hs = Vec::with_capacity(headers.capacity());
+        for (h, x) in chunks.into_iter().rev() {
+            headers.extend(h);
+            hs.extend(x);
+        }
         headers.extend_from_slice(&self.headers);
-        let mut hs = hashes;
         hs.extend_from_slice(&self.hashes);
         self.headers = headers;
         self.hashes = hs;
@@ -227,6 +250,9 @@ impl HeaderChain {
         let cp = self.checkpoint.height;
         if srv_height < cp {
             return Err(Invalid::NotMoreWork.into());
+        }
+        if srv_height - self.tip_height().min(srv_height) > MAX_NEW_HEADERS {
+            return Err(Error::TooManyHeaders);
         }
         // Last height where the server's header equals ours.
         let mut probe = core::cmp::min(self.tip_height(), srv_height);
@@ -245,26 +271,35 @@ impl HeaderChain {
             probe = probe.saturating_sub(step).max(cp);
             step = step.saturating_mul(2);
         };
-        let new = fetch_range(src, fork + 1, srv_height + 1)?;
-        if new.len() as u64 != srv_height - fork {
-            return Err(Error::Protocol("header count".to_string()));
-        }
+        let end = srv_height
+            .checked_add(1)
+            .filter(|e| e - (fork + 1) <= MAX_NEW_HEADERS)
+            .ok_or(Error::TooManyHeaders)?;
+        // Fetch and check chunk by chunk, so junk stops at its first chunk.
         let p = self.network.params();
-        {
-            let cand = Candidate {
-                chain: self,
-                fork,
-                new: &new,
-            };
-            for (i, h) in new.iter().enumerate() {
-                let height = fork + 1 + i as u64;
-                match check_header(&cand, height, h, now, &p) {
+        let mut new: Vec<Header> = Vec::new();
+        let mut h = fork + 1;
+        while h < end {
+            let want = core::cmp::min(CHUNK as u64, end - h) as u32;
+            let got = src.headers(h, want)?;
+            if got.is_empty() || got.len() > want as usize {
+                return Err(Error::Protocol("header count".to_string()));
+            }
+            for hdr in got {
+                let cand = Candidate {
+                    chain: self,
+                    fork,
+                    new: &new,
+                };
+                match check_header(&cand, h, &hdr, now, &p) {
                     Ok(()) => {}
-                    Err(crate::header::HeaderError::BadLink) if height == cp + 1 => {
+                    Err(crate::header::HeaderError::BadLink) if h == cp + 1 => {
                         return Err(Invalid::ReorgBelowCheckpoint.into())
                     }
-                    Err(e) => return Err(Invalid::Header(height, e).into()),
+                    Err(e) => return Err(Invalid::Header(h, e).into()),
                 }
+                new.push(hdr);
+                h += 1;
             }
         }
         let announced = srv_tip.hash();
@@ -308,17 +343,28 @@ impl HeaderChain {
 
     /// Read stored headers back and re-check them as if newly synced: links
     /// and the pin below the checkpoint, every header rule above it.
-    pub fn decode(b: &[u8]) -> Result<HeaderChain, Error> {
+    /// `network` and `checkpoint` are the app's own pins; a store anchored
+    /// anywhere else is refused.
+    pub fn decode(
+        b: &[u8],
+        network: Network,
+        checkpoint: Checkpoint,
+    ) -> Result<HeaderChain, Error> {
         let bad = |m: &str| Error::Store(m.to_string());
         if b.len() < 65 || &b[..8] != b"AEGISHC1" {
             return Err(bad("header"));
         }
-        let network = byte_network(b[8]).ok_or_else(|| bad("network"))?;
+        if byte_network(b[8]) != Some(network) {
+            return Err(bad("network"));
+        }
         let u = |i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
         let cp = Checkpoint {
             height: u(9),
             hash: b[17..49].try_into().unwrap(),
         };
+        if cp != checkpoint {
+            return Err(bad("checkpoint"));
+        }
         let base = u(49);
         let n = u(57);
         let body = &b[65..];

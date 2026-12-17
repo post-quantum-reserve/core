@@ -204,7 +204,14 @@ fn store_round_trip_and_tamper() {
     let mut cs = start(&f);
     cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
     let b = cs.encode();
-    let back = ChainSource::decode(&b, enrollment(&f), config(&f)).unwrap();
+    let back = ChainSource::decode(
+        &b,
+        Network::Regtest,
+        Checkpoint::default_for(Network::Regtest),
+        enrollment(&f),
+        config(&f),
+    )
+    .unwrap();
     assert_eq!(back.snapshot(), cs.snapshot());
     assert_eq!(back.chain(), cs.chain());
     // decode re-checks what the chain anchors. It is not an integrity check
@@ -221,7 +228,14 @@ fn store_round_trip_and_tamper() {
     let mut t = b.clone();
     t[at] ^= 1;
     assert!(
-        ChainSource::decode(&t, enrollment(&f), config(&f)).is_err(),
+        ChainSource::decode(
+            &t,
+            Network::Regtest,
+            Checkpoint::default_for(Network::Regtest),
+            enrollment(&f),
+            config(&f)
+        )
+        .is_err(),
         "confirmed tx"
     );
     let p = conf.proof.as_ref().unwrap();
@@ -229,7 +243,14 @@ fn store_round_trip_and_tamper() {
     let mut t = b.clone();
     t[at] ^= 1;
     assert!(
-        ChainSource::decode(&t, enrollment(&f), config(&f)).is_err(),
+        ChainSource::decode(
+            &t,
+            Network::Regtest,
+            Checkpoint::default_for(Network::Regtest),
+            enrollment(&f),
+            config(&f)
+        )
+        .is_err(),
         "proof"
     );
     let h5 = cs.chain().header_at(5).unwrap().serialize();
@@ -237,17 +258,38 @@ fn store_round_trip_and_tamper() {
     let mut t = b.clone();
     t[at] ^= 1;
     assert!(
-        ChainSource::decode(&t, enrollment(&f), config(&f)).is_err(),
+        ChainSource::decode(
+            &t,
+            Network::Regtest,
+            Checkpoint::default_for(Network::Regtest),
+            enrollment(&f),
+            config(&f)
+        )
+        .is_err(),
         "header link"
     );
     let mut t = b.clone();
     t[0] ^= 1;
     assert!(
-        ChainSource::decode(&t, enrollment(&f), config(&f)).is_err(),
+        ChainSource::decode(
+            &t,
+            Network::Regtest,
+            Checkpoint::default_for(Network::Regtest),
+            enrollment(&f),
+            config(&f)
+        )
+        .is_err(),
         "magic"
     );
     // Truncation.
-    assert!(ChainSource::decode(&b[..b.len() - 1], enrollment(&f), config(&f)).is_err());
+    assert!(ChainSource::decode(
+        &b[..b.len() - 1],
+        Network::Regtest,
+        Checkpoint::default_for(Network::Regtest),
+        enrollment(&f),
+        config(&f)
+    )
+    .is_err());
 }
 
 // ------------------------------------------------------------ lying servers
@@ -705,4 +747,111 @@ fn time_limits_at_their_boundaries() {
             .unwrap_err(),
         Error::TipTooOld { tip_time: t }
     );
+}
+
+// ------------------------------------------------------------ hostile sizes (review of a5f3225)
+
+#[test]
+fn absurd_tip_height_is_refused_without_overflow() {
+    let f = fixture();
+    let r = sync_with(&f, |m, _, r| {
+        if m == "blockchain.headers.subscribe" {
+            r["height"] = json!(u64::MAX);
+        }
+    });
+    assert_eq!(r.unwrap_err(), Error::TooManyHeaders);
+}
+
+#[test]
+fn garbage_headers_are_refused_chunk_by_chunk() {
+    // The server claims a tip 100,000 blocks ahead and serves junk: the
+    // client must stop at the first bad chunk, not download all of it.
+    let f = fixture();
+    let junk = "00".repeat(80);
+    let mut fs = FakeServer::new(&f["servers"]["A"]);
+    let mut hs: Vec<String> = fs.state["headers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h.as_str().unwrap().to_string())
+        .collect();
+    hs.resize(100_000, junk);
+    fs.state["headers"] = json!(hs);
+    let mut cs = start(&f);
+    let mut e = Electrum::connect(fs).unwrap();
+    let r = cs.sync(&mut e, now(&f, "A"));
+    assert!(
+        matches!(r, Err(Error::Invalid(Invalid::Header(13, _)))),
+        "{r:?}"
+    );
+    let calls = e.into_inner().calls;
+    let header_calls = calls
+        .iter()
+        .filter(|(m, _)| m == "blockchain.block.headers")
+        .count();
+    assert!(header_calls <= 3, "{header_calls} header requests");
+}
+
+#[test]
+fn unrelated_history_is_dropped_and_cache_stays_bounded() {
+    // The server pads one script's history with a fresh unrelated
+    // unconfirmed transaction on every sync.
+    let f = fixture();
+    let e0 = script_hash(&enrollment(&f).derive(Chain::External, 0).unwrap().script);
+    let mut cs = start(&f);
+    let mut sizes = vec![];
+    for round in 0..4u8 {
+        let mut tx = hex("02000000");
+        tx.push(1);
+        tx.extend([round; 32]);
+        tx.extend([0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 1]);
+        tx.extend(5000u64.to_le_bytes());
+        tx.extend([22, 0, 20]);
+        tx.extend([0x55; 20]);
+        tx.extend([0, 0, 0, 0]);
+        let txid = hash_to_display_hex(&aegis_check::tx::parse_tx(&tx, false).unwrap().txid());
+        let mut fs = FakeServer::new(&f["servers"]["A"]);
+        fs.state["history"][&e0]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"height": 0, "tx_hash": txid}));
+        fs.state["txs"][&txid] = json!(aegis_chain::to_hex(&tx));
+        let mut e = Electrum::connect(fs).unwrap();
+        let s = cs.sync(&mut e, now(&f, "A") + round as u64).unwrap();
+        assert!(s
+            .txs
+            .iter()
+            .all(|t| aegis_chain::hash_to_display_hex(&t.txid) != txid));
+        assert_matches(s, &f["expected"]["A"]);
+        sizes.push(cs.encode().len());
+    }
+    assert!(sizes.windows(2).all(|w| w[0] == w[1]), "{sizes:?}");
+    assert_eq!(cs.cached_transactions(), cs.snapshot().txs.len());
+}
+
+#[test]
+fn decode_requires_the_pinned_checkpoint() {
+    let f = fixture();
+    let mut cs = start(&f);
+    cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
+    let b = cs.encode();
+    let cp = Checkpoint::default_for(Network::Regtest);
+    assert!(ChainSource::decode(&b, Network::Regtest, cp, enrollment(&f), config(&f)).is_ok());
+    let other = Checkpoint {
+        height: 4,
+        hash: cs.chain().hash_at(4).unwrap(),
+    };
+    assert!(ChainSource::decode(&b, Network::Regtest, other, enrollment(&f), config(&f)).is_err());
+    assert!(ChainSource::decode(&b, Network::Mainnet, cp, enrollment(&f), config(&f)).is_err());
+    // The reviewer's blob: one arbitrary header, pinned to itself.
+    let h = Header::parse(&[7u8; 80]).unwrap();
+    let mut hc = b"AEGISHC1".to_vec();
+    hc.push(0);
+    hc.extend(0u64.to_le_bytes());
+    hc.extend(h.hash());
+    hc.extend(0u64.to_le_bytes());
+    hc.extend(1u64.to_le_bytes());
+    hc.extend(h.serialize());
+    let main_cp = Checkpoint::default_for(Network::Mainnet);
+    assert!(aegis_chain::HeaderChain::decode(&hc, Network::Mainnet, main_cp).is_err());
 }

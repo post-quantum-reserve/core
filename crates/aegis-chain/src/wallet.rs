@@ -243,6 +243,44 @@ fn paid(c: Chain, i: u32, script: &[u8], txs: &[WalletTx]) -> Option<UsedScript>
     })
 }
 
+/// The transactions that pay a scanned owner script, and those that spend an
+/// owner output of one of them. A server can list anything in a script's
+/// history; the rest is dropped.
+fn relevant(txs: Vec<WalletTx>, scanned: &[Bytes]) -> Vec<WalletTx> {
+    let pays = |t: &WalletTx| t.tx.outputs.iter().any(|o| scanned.contains(&o.script));
+    let mut keep: Vec<bool> = txs.iter().map(pays).collect();
+    loop {
+        let mut changed = false;
+        for i in 0..txs.len() {
+            if keep[i] {
+                continue;
+            }
+            let spends_owner = txs[i].tx.inputs.iter().any(|inp| {
+                txs.iter().enumerate().any(|(j, p)| {
+                    keep[j]
+                        && pays(p)
+                        && p.txid == inp.prevout.txid
+                        && p.tx
+                            .outputs
+                            .get(inp.prevout.vout as usize)
+                            .is_some_and(|o| scanned.contains(&o.script))
+                })
+            });
+            if spends_owner {
+                keep[i] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    txs.into_iter()
+        .zip(keep)
+        .filter_map(|(t, k)| k.then_some(t))
+        .collect()
+}
+
 /// Check a transaction against its txid; reject a 64-byte stripped
 /// serialization, which could stand in for an inner Merkle node.
 fn verified_tx(txid: &Txid, raw: &[u8]) -> Result<Tx, Error> {
@@ -311,6 +349,11 @@ impl ChainSource {
         &self.cfg
     }
 
+    /// Raw transactions kept between syncs: exactly the snapshot's.
+    pub fn cached_transactions(&self) -> usize {
+        self.cache.len()
+    }
+
     /// Sync headers, then scan both chains. All or nothing: on any error the
     /// previous snapshot, with its older `synced_at`, stays in place.
     pub fn sync<S: Source>(&mut self, src: &mut S, now: u64) -> Result<&Snapshot, Error> {
@@ -322,8 +365,8 @@ impl ChainSource {
                 return Err(Error::TipTooOld { tip_time });
             }
         }
-        let mut cache = self.cache.clone();
         let mut txs: Vec<WalletTx> = Vec::new();
+        let mut scanned: Vec<Bytes> = Vec::new();
         for c in [Chain::External, Chain::Internal] {
             let mut h: Option<u32> = None;
             let mut i: u64 = 0;
@@ -335,6 +378,7 @@ impl ChainSource {
                         continue;
                     }
                 };
+                scanned.push(script.clone());
                 let hist = src.history(&script)?;
                 if hist.len() > self.cfg.max_history {
                     return Err(Error::HistoryTooLong);
@@ -343,7 +387,7 @@ impl ChainSource {
                     if txs.iter().any(|t| t.txid == item.txid) {
                         continue;
                     }
-                    let raw = match cache.get(&item.txid) {
+                    let raw = match self.cache.get(&item.txid) {
                         Some(r) => r.clone(),
                         None => src.transaction(&item.txid)?,
                     };
@@ -360,7 +404,6 @@ impl ChainSource {
                     } else {
                         (None, None)
                     };
-                    cache.insert(item.txid, raw.clone());
                     txs.push(WalletTx {
                         txid: item.txid,
                         raw,
@@ -377,7 +420,11 @@ impl ChainSource {
                 i += 1;
             }
         }
+        let txs = relevant(txs, &scanned);
         let (highest_used, used) = usage(&self.enrollment, self.cfg.window, &txs);
+        // Keep only what the snapshot holds, so the cache cannot grow from
+        // padded history across syncs.
+        let cache = txs.iter().map(|t| (t.txid, t.raw.clone())).collect();
         self.snapshot = Snapshot {
             network: chain.network(),
             tip_height: chain.tip_height(),
@@ -424,13 +471,19 @@ impl ChainSource {
     /// Read a stored state back, re-checking the headers, every txid and every
     /// proof, and recomputing the address usage. The snapshot keeps its
     /// stored `synced_at`, so its age is still honest offline.
-    pub fn decode(b: &[u8], enrollment: Enrollment, cfg: Config) -> Result<ChainSource, Error> {
+    pub fn decode(
+        b: &[u8],
+        network: Network,
+        checkpoint: Checkpoint,
+        enrollment: Enrollment,
+        cfg: Config,
+    ) -> Result<ChainSource, Error> {
         let bad = |m: &str| Error::Store(m.to_string());
         let mut r = Rd { b, i: 0 };
         if r.take(8)? != b"AEGISCS1" {
             return Err(bad("magic"));
         }
-        let chain = HeaderChain::decode(r.bytes()?)?;
+        let chain = HeaderChain::decode(r.bytes()?, network, checkpoint)?;
         let synced_at = r.u64()?;
         let tip_height = r.u64()?;
         if tip_height != chain.tip_height() {
