@@ -17,6 +17,9 @@ abbrev isP2wpkh (s : Bytes) : Prop :=
 
 structure Instruction where
   network : Bytes
+  -- The holder's watch-only account (descriptor) and the change index it names.
+  account : Bytes
+  changeIndex : Nat
   recipient : Output
   allowed : List Point
   feeCap : Nat
@@ -36,8 +39,10 @@ structure Facts where
   noWitness : Bool
 
 -- Verified network context, previous transaction hash, selected output
--- (script and amount), owner and spendability are required before supplying
--- `some`. Unverified facts map to `none`.
+-- (script and amount) and spendability are required before supplying `some`.
+-- Unverified facts map to `none`. Ownership is not taken on trust from here:
+-- `Ownership` below checks every funding script and the change script against
+-- scripts derived from `Instruction.account`.
 structure Evidence where
   network : Option Bytes
   coin : Point → Option Output
@@ -123,27 +128,41 @@ def Presentation (network : Option Bytes) (refs : List Point) (outputs : List Ou
 
 -- P5. Events refer to one attempt. Check the exact signed bytes that would
 -- be submitted. The Bitcoin oracle checks every witness against the bound coin
--- (both funding script and amount). The last two clauses require progress, so a
--- host that never requests signing on a match, or drops a valid signed return,
--- does not satisfy P5. An attempt the holder cancels is outside this contract.
+-- (both funding script and amount). `returned` is what the signer handed back,
+-- not what the host chose to record. The last two clauses require host progress:
+-- a host that never requests signing on a match, or that receives a valid signed
+-- return and does not submit it, does not satisfy P5. P5 cannot require the
+-- signer to answer: a match whose signer never returns (the holder cancels on the
+-- device, or it disconnects) is the allowed incomplete trace
+-- `⟨some t.raw, none, none⟩`, and nothing is broadcast.
 structure Execution where
   requested : Option Bytes
   returned : Option Bytes
   submitted : Option Bytes
 
-def ExecutionIntegrity (t : Facts) (e : Evidence) (r : Report) (x : Execution)
-    (strip : Bytes → Option Bytes) (allSignatures : Evidence → Bytes → Prop) : Prop :=
+def ExecutionIntegrity (t : Facts) (r : Report) (x : Execution)
+    (strip : Bytes → Option Bytes) (allSignatures : Bytes → Prop) : Prop :=
   (∀ u, x.requested = some u → r.status = .matched ∧ r.approved = some u ∧ u = t.raw) ∧
   (∀ s, x.returned = some s → x.requested = some t.raw) ∧
   (∀ s, x.submitted = some s → x.requested = some t.raw ∧ x.returned = some s ∧
-    strip s = some t.raw ∧ allSignatures e s) ∧
+    strip s = some t.raw ∧ allSignatures s) ∧
   (r.status = .matched → x.requested = some t.raw) ∧
-  (∀ s, x.returned = some s → strip s = some t.raw → allSignatures e s →
+  (∀ s, x.returned = some s → strip s = some t.raw → allSignatures s →
     x.submitted = some s)
 
 -- A candidate that always refuses cannot implement this specification.
 def Valid (i : Instruction) (e : Evidence) (t : Facts) (r : Report) : Prop :=
   PaymentIntegrity i e t r ∧ Conservation t e r ∧ Authority i e t r
+
+-- Funding and change belong to the instruction's account. `owned` holds for the
+-- scripts derived from `Instruction.account` (receive and change branches) and
+-- `change` is the script derived at `Instruction.changeIndex`. `PaymentContract`
+-- fixes both from the reference derivation. At the V5 kernel boundary, which
+-- makes no hashing or curve calls, they are inputs that step 2 code derives, an
+-- assumption stated with the theorem (verification.md step 4).
+def Ownership (owned : Bytes → Prop) (change : Option Bytes)
+    (e : Evidence) (t : Facts) : Prop :=
+  e.changeScript = change ∧ ∀ pt ∈ t.refs, ∀ o, e.coin pt = some o → owned o.script
 
 -- Value paid to script `s`, summed over every output that pays it.
 def keptBy (s : Bytes) (t : Facts) : Nat :=
@@ -167,29 +186,35 @@ def VerifiedFunding (i : Instruction) (e : Evidence) (t : Facts) (total : Nat) :
 -- subtracts everything paid to the established change script. When no output
 -- pays that script (for example a substituted change output), debit is the
 -- whole verified input total.
-def RefusalFieldsValid (i : Instruction) (e : Evidence) (t : Facts) (r : Report) : Prop :=
+def RefusalFieldsValid (change : Option Bytes)
+    (i : Instruction) (e : Evidence) (t : Facts) (r : Report) : Prop :=
   r.approved = none ∧
   (∀ pay, r.payment = some pay → pay = i.recipient ∧
     t.outputs.filter (fun o => decide (o.script = i.recipient.script)) = [pay]) ∧
   (∀ c, r.change = some c → e.authenticated = true ∧ e.fresh = true ∧
-    ∃ s, e.changeScript = some s ∧ t.outputs.filter (fun o => decide (o.script = s)) = [c]) ∧
+    ∃ s, change = some s ∧ e.changeScript = some s ∧ t.outputs.filter (fun o => decide (o.script = s)) = [c]) ∧
   (∀ fee, r.fee = some fee → ∃ total, VerifiedFunding i e t total ∧
     total = (t.outputs.map Output.sats).sum + fee) ∧
   (∀ debit, r.debit = some debit → ∃ total s, VerifiedFunding i e t total ∧
-    e.changeScript = some s ∧ total = keptBy s t + debit)
+    change = some s ∧ e.changeScript = some s ∧ total = keptBy s t + debit)
 
-def DecisionContract (i : Instruction) (e : Evidence) (t : Facts) (r : Report) : Prop :=
-  (r.status = .matched → Valid i e t r ∧ r.approved = some t.raw) ∧
-  (r.status ≠ .matched → RefusalFieldsValid i e t r) ∧
-  ((∃ witness, Valid i e t witness) → r.status = .matched)
+-- Foreign funding or change evidence is never matched, and completeness
+-- applies only to owned funding and the instruction's change script.
+def DecisionContract (owned : Bytes → Prop) (change : Option Bytes)
+    (i : Instruction) (e : Evidence) (t : Facts) (r : Report) : Prop :=
+  (r.status = .matched → Valid i e t r ∧ Ownership owned change e t ∧
+    r.approved = some t.raw) ∧
+  (r.status ≠ .matched → RefusalFieldsValid change i e t r) ∧
+  ((Ownership owned change e t ∧ ∃ witness, Valid i e t witness) → r.status = .matched)
 
 -- V5 kernel boundary: raw unsigned transaction bytes + P1-P3 decision (P4 and P5 excluded).
 def KernelContract (decode : Bytes → Option Facts)
+    (owned : Bytes → Prop) (change : Option Bytes)
     (i : Instruction) (e : Evidence) (raw : Bytes) (r : Report) : Prop :=
   match decode raw with
   | none => r.status ≠ .matched ∧ r.payment = none ∧ r.change = none ∧
             r.fee = none ∧ r.debit = none ∧ r.approved = none
-  | some t => t.raw = raw ∧ DecisionContract i e t r
+  | some t => t.raw = raw ∧ DecisionContract owned change i e t r
 
 -- Outpoints and outputs of the supported unsigned profile (P1 and P3 shape).
 def InProfile (refs : List Point) (outs : List Output) : Prop :=
@@ -202,16 +227,27 @@ def InProfile (refs : List Point) (outs : List Output) : Prop :=
 -- returns `none` everywhere, or a signature oracle that accepts nothing, would
 -- make the contract hold for a candidate that never pays. `serialize` is the
 -- canonical non-witness encoding of the profile (version 2, final sequences,
--- empty scriptSigs, locktime 0). Soundness of `allSignatures` (it accepts only
--- valid BIP 143 witnesses over the bound coins) is a cryptographic assumption
--- stated here, not proved.
+-- empty scriptSigs, locktime 0), and `witnessed u w` is the BIP 144 encoding of
+-- `u` with witness stack `w[j]` on input `j`. `owns a s` holds when `s` is a
+-- P2WPKH script derived from account `a`, and `changeAt a n` is its change
+-- script at index `n`. `checkSig o u j w` is the BIP 143 check of stack `w` on
+-- input `j` of unsigned `u`: `w = [sig, key]`, `o.script` is the P2WPKH of
+-- `key`, and `sig` is a strict-DER, low-S, SIGHASH_ALL signature over the
+-- digest that commits to `o.sats`. The laws below rule out degenerate choices
+-- (an identity `strip`, a check that passes an empty stack); that `checkSig`
+-- and `owns` are the real BIP 143 and BIP 32 semantics is an assumption, frozen
+-- by naming the reference implementation before any refinement proof, not
+-- proved here.
 structure Reference where
   decode : Bytes → Option Facts
   serialize : List Point → List Output → Bytes
   readView : Bytes → Option View
   render : View → Bytes
+  witnessed : Bytes → List (List Bytes) → Bytes
   strip : Bytes → Option Bytes
-  allSignatures : Evidence → Bytes → Prop
+  checkSig : Output → Bytes → Nat → List Bytes → Prop
+  owns : Bytes → Bytes → Prop
+  changeAt : Bytes → Nat → Bytes
   -- Decoding never invents bytes, and every profile transaction decodes to its fields.
   decode_raw : ∀ raw t, decode raw = some t → t.raw = raw
   decode_profile : ∀ refs outs, InProfile refs outs →
@@ -225,18 +261,39 @@ structure Reference where
   -- The summary reader is canonical: one encoding per View, nothing extra.
   readView_render : ∀ v, readView (render v) = some v
   readView_canonical : ∀ b v, readView b = some v → b = render v
-  -- An honest signer can complete any payment that satisfies P1-P3.
-  signable : ∀ i e t r, Valid i e t r → ∃ s, strip s = some t.raw ∧ allSignatures e s
+  -- Stripping removes witnesses and nothing else; a witness encoding always
+  -- differs from the unsigned bytes, so `strip` is not the identity.
+  strip_witnessed : ∀ u t w, decode u = some t → w.length = t.refs.length →
+    strip (witnessed u w) = some u
+  strip_sound : ∀ s u, strip s = some u → ∃ w, s = witnessed u w
+  witnessed_ne : ∀ u w, witnessed u w ≠ u
+  -- An empty witness stack never verifies, and change is an owned script.
+  checkSig_empty : ∀ o u j, ¬ checkSig o u j []
+  owns_change : ∀ a n, owns a (changeAt a n)
+  -- An honest signer can sign every input of any owned payment that satisfies P1-P3.
+  signable : ∀ i e t r, Valid i e t r →
+    Ownership (owns i.account) (some (changeAt i.account i.changeIndex)) e t →
+    ∃ w : List (List Bytes), w.length = t.refs.length ∧
+      ∀ j, ∀ pt ∈ t.refs[j]?, ∀ stack ∈ w[j]?, ∃ o, e.coin pt = some o ∧
+        checkSig o t.raw j stack
+
+-- Every input of the signed bytes carries a witness that verifies against its
+-- bound coin, and the bytes are exactly `t.raw` plus those witnesses.
+def AllSignatures (ref : Reference) (e : Evidence) (t : Facts) (s : Bytes) : Prop :=
+  ∃ w : List (List Bytes), s = ref.witnessed t.raw w ∧ w.length = t.refs.length ∧
+    ∀ j, ∀ pt ∈ t.refs[j]?, ∀ stack ∈ w[j]?, ∃ o, e.coin pt = some o ∧
+      ref.checkSig o t.raw j stack
 
 -- A malformed or unsupported input must never reach the signer.
 def PaymentContract (ref : Reference)
     (i : Instruction) (e : Evidence) (raw rendered : Bytes)
     (r : Report) (x : Execution) : Prop :=
-  KernelContract ref.decode i e raw r ∧
+  KernelContract ref.decode (ref.owns i.account)
+    (some (ref.changeAt i.account i.changeIndex)) i e raw r ∧
   match ref.decode raw with
   | none => Presentation e.network [] [] r rendered ref.readView ∧
             x.requested = none ∧ x.returned = none ∧ x.submitted = none
   | some t => Presentation e.network t.refs t.outputs r rendered ref.readView ∧
-              ExecutionIntegrity t e r x ref.strip ref.allSignatures
+              ExecutionIntegrity t r x ref.strip (AllSignatures ref e t)
 
 end Aegis.Payment
