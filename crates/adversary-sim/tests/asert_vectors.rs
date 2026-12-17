@@ -46,6 +46,7 @@ fn asert_matches_lean_vectors() {
         assert_eq!(got, expected, "mismatch on {line}");
         rows += 1;
     }
-    // Guards against a silently empty or truncated replay.
-    assert!(rows >= 500, "only {rows} asert rows replayed");
+    // Exact count, so the boundary rows at the end of the file (2^32, 2^40,
+    // 6 * 2^40 and 2^62) cannot be dropped silently.
+    assert_eq!(rows, 560, "unexpected number of asert rows");
 }

@@ -3,6 +3,7 @@ import ConsensusRules
 #print axioms ConsensusRules.expand_canonical_range
 #print axioms ConsensusRules.canonical_injective
 #print axioms ConsensusRules.compress_canonical
+#print axioms ConsensusRules.compress_monotone
 #print axioms ConsensusRules.expected_nbits_canonical
 #print axioms ConsensusRules.asert_range
 #print axioms ConsensusRules.asert_schedule_fixed_point
@@ -18,6 +19,8 @@ import ConsensusRules
 #print axioms ConsensusRules.compress_needs_range_low
 #print axioms ConsensusRules.compress_needs_range_high
 #print axioms ConsensusRules.compress_not_exact
+#print axioms ConsensusRules.floor_opt_needs_bound
+#print axioms ConsensusRules.compress_monotone_needs_order
 #print axioms ConsensusRules.asert_raw_exceeds_max
 #print axioms ConsensusRules.asert_raw_below_min
 #print axioms ConsensusRules.fixed_point_needs_range

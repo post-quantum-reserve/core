@@ -89,7 +89,7 @@ Every protocol `SHA3-256` input is non-empty and starts with a unique tag byte. 
 
 Constants: target spacing `T = 120 s`, half-life `H = 172,800 s` (2 days), radix `2¹⁶`. Inputs are `anchor = expand(G.n_bits) ∈ [1, 2²⁵²]`, `height_delta = h − 1 ≥ 0` and the signed `time_delta = P.timestamp − G.timestamp`. All steps are exact integer arithmetic with no floating point:
 
-1. `drift = time_delta − T × height_delta` (signed, at least 64-bit; `|drift| < 2⁴¹` for valid chains).
+1. `drift = time_delta − T × height_delta`, computed in signed arithmetic of **at least 128 bits** (widen `height_delta` before multiplying, as §5 does for `u64` heights). On a valid chain `0 ≤ time_delta ≤ 2⁴⁰` and, with at most six blocks per timestamp second (§3.2), `height_delta < 6 × (2⁴⁰ + 1)`, so `−720 × (2⁴⁰ + 1) < drift ≤ 2⁴⁰` and `|drift| < 2⁵⁰`. `T × height_delta` overflows `i64` once `height_delta > ⌊i64::MAX / 120⌋`, so a 64-bit product is not conforming even though valid chains stay far below that.
 2. `q = ⌊drift / H⌋` and `r = drift − q × H`, Euclidean, so `0 ≤ r < H` also for negative `drift`.
 3. `frac = ⌊r × 2¹⁶ / H⌋`, so `0 ≤ frac ≤ 65,535`.
 4. `poly = 2¹⁶ + ⌊(195,766,423,245,049 × frac + 971,821,376 × frac² + 5,127 × frac³ + 2⁴⁷) / 2⁴⁸⌋`, the `aserti3-2d` cubic approximation of `2¹⁶ × 2^(frac / 2¹⁶)`. `poly(0) = 65,536` and `poly(65,535) = 131,071`.
@@ -99,7 +99,7 @@ Constants: target spacing `T = 120 s`, half-life `H = 172,800 s` (2 days), radix
 
 `scaled` is floored **before** the shift (step 5, then step 6). Bitcoin Cash's reference shifts the full product by `q − 16` in one step, which differs from this order in the last bits for `q > 0`. `vectors/asert_vectors.json` includes rows that tell the two orders apart.
 
-Properties proved in `AsertSpec.lean` / `AsertProofs.lean`: the result is in `[1, 2²⁵²]`; on schedule (`drift = 0`) it equals `anchor`; each whole half-life of drift doubles or halves it exactly, up to the clamp; it is non-decreasing in `time_delta` and non-increasing in `height_delta`; and `compress(expected_target_256)` is always canonical. Hand-check anchors: `(2²⁰⁰, height_delta = 5, time_delta = 600 ± 3H) → 2²⁰³ / 2¹⁹⁷`, and `(2²⁵², 0, H) → 2²⁵²` (clamped).
+Properties proved in `AsertSpec.lean` / `AsertProofs.lean`: `compress(t)` encodes the greatest canonical target `≤ t` and `expand ∘ compress` is monotone; the result is in `[1, 2²⁵²]`; on schedule (`drift = 0`) it equals `anchor`; each whole half-life of drift doubles or halves it exactly, up to the clamp; it is non-decreasing in `time_delta` and non-increasing in `height_delta`; and `compress(expected_target_256)` is always canonical. Hand-check anchors: `(2²⁰⁰, height_delta = 5, time_delta = 600 ± 3H) → 2²⁰³ / 2¹⁹⁷`, and `(2²⁵², 0, H) → 2²⁵²` (clamped).
 
 ### 3.4 Validation cache and failure isolation (`#86`)
 

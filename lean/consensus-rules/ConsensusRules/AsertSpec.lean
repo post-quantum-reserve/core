@@ -128,9 +128,11 @@ def asertPoly (frac : Nat) : Nat :=
   ASERT_RADIX +
     (195766423245049 * frac + 971821376 * frac ^ 2 + 5127 * frac ^ 3 + 2 ^ 47) / 2 ^ 48
 
-/-- Multiply by `2^q` for `q ≥ 0`, floor-divide by `2^(−q)` for `q < 0`. -/
+/-- Multiply by `2^q` for `q ≥ 0`, floor-divide by `2^(−q)` for `q < 0`
+(`x <<< n = x × 2ⁿ`, `x >>> n = ⌊x / 2ⁿ⌋`). Written with shifts so that the
+exporter can evaluate it for the `2⁶²`-block boundary vectors. -/
 def shiftBy (x : Nat) (q : Int) : Nat :=
-  if 0 ≤ q then x * 2 ^ q.toNat else x / 2 ^ (-q).toNat
+  if 0 ≤ q then x <<< q.toNat else x >>> (-q).toNat
 
 /-- Clamp into `[MIN_TARGET, MAX_TARGET]`. -/
 def clampTarget (x : Nat) : Nat := max MIN_TARGET (min MAX_TARGET x)
@@ -172,10 +174,19 @@ def CanonicalInjectiveStmt : Prop :=
     expand n₁ = expand n₂ → n₁ = n₂
 
 /-- Every target in `[1, 2²⁵²]` compresses to a canonical `n_bits` whose
-expansion does not exceed it (truncation only rounds down). -/
+expansion is the greatest canonical target not above it: truncation only
+rounds down, and to the nearest canonical value. With `CanonicalInjectiveStmt`
+this pins `compress` uniquely on `[1, 2²⁵²]`. -/
 def CompressCanonicalStmt : Prop :=
   ∀ t, MIN_TARGET ≤ t → t ≤ MAX_TARGET →
-    canonicalNBits (compress t) = true ∧ expand (compress t) ≤ t
+    canonicalNBits (compress t) = true ∧ expand (compress t) ≤ t ∧
+      ∀ n, canonicalNBits n = true → expand n ≤ t → expand n ≤ expand (compress t)
+
+/-- `expand ∘ compress` is monotone on `[1, 2²⁵²]`, so the ASERT monotonicity
+statements carry over to `expand(header.n_bits)`. -/
+def CompressMonotoneStmt : Prop :=
+  ∀ t₁ t₂, MIN_TARGET ≤ t₁ → t₁ ≤ t₂ → t₂ ≤ MAX_TARGET →
+    expand (compress t₁) ≤ expand (compress t₂)
 
 /-- The required `n_bits` of every candidate at `h ≥ 1` is canonical, so an
 honest header can always pass wire decode. -/

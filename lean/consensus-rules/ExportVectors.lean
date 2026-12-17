@@ -45,7 +45,11 @@ def asertInputs : List (Nat × Nat × Int) :=
   (anchors.flatMap fun a => heights.flatMap fun hd =>
     drifts.map fun d => ((a, hd, d + (hd : Int) * (TARGET_SPACING_SECS : Int)) : Nat × Nat × Int)) ++
   [(MAX_TARGET, 0, (MAX_CONSENSUS_TIMESTAMP : Int)), (MAX_TARGET, 2 ^ 32, 0),
-   (1, 0, (MAX_CONSENSUS_TIMESTAMP : Int)), (2 ^ 200, 2 ^ 32, (MAX_CONSENSUS_TIMESTAMP : Int))]
+   (1, 0, (MAX_CONSENSUS_TIMESTAMP : Int)), (2 ^ 200, 2 ^ 32, (MAX_CONSENSUS_TIMESTAMP : Int)),
+   -- valid-chain drift extreme (six blocks per second up to `2⁴⁰`, §3.3.1 step 1)
+   (MAX_TARGET, 6 * 2 ^ 40, 0), (MAX_TARGET, 6 * 2 ^ 40, (MAX_CONSENSUS_TIMESTAMP : Int)),
+   -- `120 × height_delta` above `i64::MAX`: a 64-bit product overflows here
+   (MAX_TARGET, 2 ^ 62, 0), (MAX_TARGET, 2 ^ 62, (MAX_CONSENSUS_TIMESTAMP : Int))]
 
 def asertJson : (Nat × Nat × Int) → String
   | (a, hd, td) =>

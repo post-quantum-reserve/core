@@ -345,6 +345,12 @@ packages:
         scope: compact
         vector_samples: [compress]
         status: verified
+      - id: asert_compress_monotone
+        symbol: ConsensusRules.compress_monotone
+        statement_def: ConsensusRules.CompressMonotoneStmt
+        scope: compact
+        vector_samples: [compress]
+        status: verified
       - id: asert_expected_nbits_canonical
         symbol: ConsensusRules.expected_nbits_canonical
         statement_def: ConsensusRules.ExpectedNBitsCanonicalStmt
@@ -499,6 +505,20 @@ packages:
         status: verified
       - id: template_needs_ceiling
         symbol: ConsensusRules.template_needs_ceiling
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: floor_opt_needs_bound
+        symbol: ConsensusRules.floor_opt_needs_bound
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: compress_monotone_needs_order
+        symbol: ConsensusRules.compress_monotone_needs_order
         source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
         spec_locked: false
         scope: nonvacuity
