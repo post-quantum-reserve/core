@@ -1,0 +1,17 @@
+//! JNI bridge from the Aegis Android debug app (`aegis/android/`) to the
+//! checker (`aegis-check`) and the QR transport (`aegis-qr`).
+//!
+//! * [`app`] is the Rust layer the app drives: enrollment, check, confirm,
+//!   timed hold, release, cancel, the signer's return, the payee book and the
+//!   rules. It has no JNI types, so the host tests exercise it directly.
+//! * [`codec`] encodes the persisted config and ledger and the chain input.
+//! * [`describe`] turns findings into the text the screens show.
+//! * [`ffi`] is the hand-written JNI surface of `org.continuon.aegis.Native`.
+//!
+//! The checker decides; this crate only moves bytes and state between the app
+//! and the checker, and never shows a QR the checker's state did not allow.
+
+pub mod app;
+pub mod codec;
+pub mod describe;
+pub mod ffi;

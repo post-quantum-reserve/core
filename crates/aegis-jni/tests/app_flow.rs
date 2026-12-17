@@ -1,0 +1,421 @@
+//! The bridge's Rust layer, driven the way the Android app drives it, with an
+//! in-memory sink in place of the sealed file.
+//!
+//! The wallet is the BIP 39 "abandon … about" seed (master fingerprint
+//! 73c5da0a), BIP 84 account 0. Expected scripts and addresses come from the
+//! BIP 84 and BIP 173 test vectors; amounts and times are worked by hand from
+//! the fixture below and the spec's 24 h constants.
+
+use aegis_check::psbt::{decode, DecodeResult};
+use aegis_check::rules::{OutPoint, TxOut};
+use aegis_check::state::Method;
+use aegis_check::tx::{self, Tx, TxIn};
+use aegis_jni::app::{address_script, parse_descriptor, parse_setting, App, Sink};
+use aegis_jni::codec::{config_decode, hex, ledger_decode, unhex};
+use aegis_check::address::Network;
+use serde_json::Value;
+
+const NOW: u64 = 1_800_000_000;
+const DAY: u64 = 86_400;
+const DESCRIPTOR: &str = "wpkh([73c5da0a/84h/0h/0h]zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs/<0;1>/*)";
+/// BIP 173: P2WPKH example.
+const ALICE: &str = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+const ALICE_SCRIPT: &str = "0014751e76e8199196d454941c45d1b3a323f1433bd6";
+/// BIP 173: P2WSH example.
+const BOB: &str = "bc1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3qccfmv3";
+const BOB_SCRIPT: &str = "00201863143c14c5166804bd19203356da136c985678cd4d27a1b8c6329604903262";
+/// BIP 84 account 0: receive 0/0, 0/1 and change 1/0.
+const R0: (&str, &str) = (
+    "0330d54fd0dd420a6e5f8d3624f5f3482cae350f79d5f0753bf5beef9c2d91af3c",
+    "0014c0cebcd6c3d3ca8c75dc5ec62ebe55330ef910e2",
+);
+const R1: (&str, &str) = (
+    "03e775fd51f0dfb8cd865d9ff1cca2a158cf651fe997fdc9fee9c1d3b5e995ea77",
+    "00149c90f934ea51fa0f6504177043e0908da6929983",
+);
+const C0: (&str, &str) = (
+    "03025324888e429ab8e3dbaf1f7802648b9cd01e9b418485c5fa4c1b9b5700e1a6",
+    "00143e34985dca6fddc9fb369940e4c7d8e2873f529c",
+);
+/// BIP 84 receive address 0/0.
+const RECEIVE0: &str = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
+
+#[derive(Default)]
+struct Mem {
+    /// Whether the owner has just authenticated (config writes allowed).
+    auth: bool,
+    fail: bool,
+    writes: Vec<(Vec<u8>, bool, Vec<u8>)>,
+}
+
+impl Sink for Mem {
+    fn write(&mut self, c: &[u8], changed: bool, l: &[u8]) -> Result<(), String> {
+        if self.fail {
+            return Err("disk full".into());
+        }
+        if changed && !self.auth {
+            return Err("needs authentication".into());
+        }
+        self.writes.push((c.to_vec(), changed, l.to_vec()));
+        Ok(())
+    }
+}
+
+impl Mem {
+    fn authed() -> Mem {
+        Mem { auth: true, ..Mem::default() }
+    }
+    fn last(&self) -> &(Vec<u8>, bool, Vec<u8>) {
+        self.writes.last().unwrap()
+    }
+}
+
+fn origin(c: u32, i: u32) -> Vec<u8> {
+    let mut v = vec![0x73, 0xc5, 0xda, 0x0a];
+    for s in [84 + 0x8000_0000u32, 0x8000_0000, 0x8000_0000, c, i] {
+        v.extend_from_slice(&s.to_le_bytes());
+    }
+    v
+}
+
+fn bip32(k: &str, c: u32, i: u32) -> (Vec<u8>, Vec<u8>) {
+    ([&[0x06u8][..], &unhex(k).unwrap()].concat(), origin(c, i))
+}
+
+/// Two owner coins (60,000 and 40,000 at receive 0/0 and 0/1) pay `pay` to
+/// `payee`, with change to 1/0 and a fee of 2,081. `locktime` varies the txid.
+fn wallet_psbt(payee: &str, pay: u64, locktime: u32) -> (Vec<u8>, Tx) {
+    let funding = Tx {
+        version: 2,
+        inputs: vec![TxIn {
+            prevout: OutPoint { txid: [7; 32], vout: 3 },
+            script_sig: vec![],
+            sequence: 0xffff_fffd,
+            witness: vec![],
+        }],
+        outputs: vec![
+            TxOut { value: 60_000, script: unhex(R0.1).unwrap() },
+            TxOut { value: 40_000, script: unhex(R1.1).unwrap() },
+        ],
+        locktime: 0,
+    };
+    let unsigned = Tx {
+        version: 2,
+        inputs: (0..2)
+            .map(|vout| TxIn {
+                prevout: OutPoint { txid: funding.txid(), vout },
+                script_sig: vec![],
+                sequence: 0xffff_fffd,
+                witness: vec![],
+            })
+            .collect(),
+        outputs: vec![
+            TxOut { value: pay, script: unhex(payee).unwrap() },
+            TxOut { value: 100_000 - pay - 2_081, script: unhex(C0.1).unwrap() },
+        ],
+        locktime,
+    };
+    let mut out = b"psbt\xff".to_vec();
+    let rec = |out: &mut Vec<u8>, k: &[u8], v: &[u8]| {
+        tx::write_var_bytes(out, k);
+        tx::write_var_bytes(out, v);
+    };
+    rec(&mut out, &[0x00], &unsigned.serialize_no_witness());
+    out.push(0);
+    for (n, key) in [R0.0, R1.0].iter().enumerate() {
+        let mut wu = Vec::new();
+        tx::write_txout(&mut wu, &funding.outputs[n]);
+        rec(&mut out, &[0x00], &funding.serialize_no_witness());
+        rec(&mut out, &[0x01], &wu);
+        let (k, v) = bip32(key, 0, n as u32);
+        rec(&mut out, &k, &v);
+        out.push(0);
+    }
+    out.push(0);
+    let (k, v) = bip32(C0.0, 1, 0);
+    rec(&mut out, &[&[0x02u8][..], &k[1..]].concat(), &v);
+    out.push(0);
+    (out, unsigned)
+}
+
+fn chain(now: u64) -> aegis_jni::codec::ChainInput {
+    aegis_jni::codec::chain_parse(&format!(
+        r#"{{"tip": 200, "mtp": {mtp}, "synced_at": {now},
+            "highest_used": {{"external": 1, "internal": null}},
+            "used": ["{r0}", "{r1}"], "utxos": [], "confirmations": [], "txs": []}}"#,
+        mtp = now - 3600,
+        r0 = R0.1,
+        r1 = R1.1,
+    ))
+    .unwrap()
+}
+
+fn enrolled() -> (App, Mem) {
+    let mut app = App::open(None, None).unwrap();
+    let mut m = Mem::authed();
+    assert_eq!(app.enroll(&mut m, DESCRIPTOR, Network::Mainnet, NOW - 40 * DAY)["result"], "ok");
+    assert_eq!(
+        app.add_payee(&mut m, "Alice", ALICE, Method::Scanned, DAY, NOW - 30 * DAY)["result"],
+        "ok"
+    );
+    (app, m)
+}
+
+fn reopen(m: &Mem) -> App {
+    let (c, _, l) = m.last();
+    App::open(Some(c), Some(l)).unwrap()
+}
+
+#[test]
+fn enrollment_and_payee_writes_need_authentication() {
+    let mut app = App::open(None, None).unwrap();
+    let mut m = Mem::default();
+    let r = app.enroll(&mut m, DESCRIPTOR, Network::Mainnet, NOW);
+    assert_eq!(r["result"], "error", "{r}");
+    assert!(app.enroll.is_none(), "a refused write changes nothing");
+    m.auth = true;
+    assert_eq!(app.enroll(&mut m, DESCRIPTOR, Network::Mainnet, NOW)["result"], "ok");
+    assert!(m.last().1);
+    m.auth = false;
+    let r = app.add_payee(&mut m, "Alice", ALICE, Method::Scanned, DAY, NOW);
+    assert_eq!(r["result"], "error", "{r}");
+    assert!(app.state.payees.is_empty());
+    m.auth = true;
+    assert_eq!(app.add_payee(&mut m, "Alice", ALICE, Method::Scanned, DAY, NOW)["result"], "ok");
+    // The owner's own receive address cannot be a payee (§4.2).
+    let r = app.add_payee(&mut m, "Me", RECEIVE0, Method::TypedAndConfirmed, DAY, NOW);
+    assert_eq!(r["error"], "OwnScript", "{r}");
+    // Cooling-off below 24 h is refused.
+    let r = app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY - 1, NOW);
+    assert_eq!(r["error"], "CoolingOffTooShort", "{r}");
+    // The config written is the one read back.
+    let cfg = config_decode(&m.last().0).unwrap();
+    assert_eq!(cfg.payees.len(), 1);
+    assert_eq!(hex(&cfg.payees[0].addresses[0].script), ALICE_SCRIPT);
+}
+
+#[test]
+fn a_match_is_confirmed_without_authentication_and_shows_the_relay_psbt() {
+    let (mut app, _) = enrolled();
+    let (psbt, unsigned) = wallet_psbt(ALICE_SCRIPT, 50_000, 150);
+    let s = app.check(&psbt, &chain(NOW), NOW, None);
+    assert_eq!(s["decision"], "MATCH", "{s}");
+    assert_eq!(s["outputs"][0]["name"], "Alice");
+    assert_eq!(s["outputs"][0]["address"], ALICE);
+    assert_eq!(s["outputs"][1]["role"], "change");
+    assert_eq!(s["fee"], 2_081);
+    assert_eq!(s["debit"], 52_081);
+    assert!(s["relay_error"].is_null());
+
+    let mut m = Mem::default(); // not authenticated
+    let r = app.confirm(&mut m, &psbt, &chain(NOW), NOW, None);
+    assert_eq!(r["result"], "show", "{r}");
+    assert!(m.writes.iter().all(|w| !w.1), "confirm never writes the config");
+    let relay = unhex(r["relay_psbt"].as_str().unwrap()).unwrap();
+    let DecodeResult::Ok(q) = decode(&relay) else { panic!() };
+    assert_eq!(q.txid, unsigned.txid());
+    let txid = r["txid"].as_str().unwrap();
+    assert_eq!(app.relay_psbt(txid), Some(relay.clone()));
+
+    // Read back from what was written: the approval, its Relay PSBT and the
+    // signed check are all there.
+    let app2 = reopen(&m);
+    let v = app2.view(NOW);
+    assert_eq!(v["approvals"][0]["status"], "released");
+    assert_eq!(v["approvals"][0]["debit"], 52_081);
+    assert_eq!(v["approvals"][0]["signable"], true);
+    let txid = v["approvals"][0]["txid"].as_str().unwrap().to_string();
+    assert_eq!(app2.relay_psbt(&txid), Some(relay.clone()));
+    // An unsigned PSBT back from the signer is not a signed transaction.
+    let c = app2.check_signed(&txid, &relay);
+    assert_ne!(c["decision"], "MATCH", "{c}");
+    assert!(c["tx"].is_null());
+}
+
+#[test]
+fn a_failed_write_shows_nothing_and_changes_nothing() {
+    let (mut app, _) = enrolled();
+    let (psbt, _) = wallet_psbt(ALICE_SCRIPT, 50_000, 150);
+    let mut m = Mem { fail: true, ..Mem::default() };
+    let r = app.confirm(&mut m, &psbt, &chain(NOW), NOW, None);
+    assert_eq!(r["result"], "error", "{r}");
+    assert!(r.get("relay_psbt").is_none());
+    assert!(app.state.approvals.is_empty());
+    assert!(app.extras.is_empty());
+}
+
+#[test]
+fn a_new_payee_waits_a_day_can_be_cancelled_without_unlock_and_is_released_on_both_clocks() {
+    let (mut app, mut m) = enrolled();
+    assert_eq!(app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW)["result"], "ok");
+    let (psbt, _) = wallet_psbt(BOB_SCRIPT, 50_000, 151);
+    let s = app.check(&psbt, &chain(NOW), NOW, None);
+    assert_eq!(s["decision"], "WAIT", "{s}");
+    assert_eq!(s["release_time"], NOW + DAY);
+
+    let mut m = Mem::default();
+    let r = app.confirm(&mut m, &psbt, &chain(NOW), NOW, None);
+    assert_eq!(r["result"], "held", "{r}");
+    assert_eq!(r["release_at"], NOW + DAY);
+    let txid = r["txid"].as_str().unwrap().to_string();
+    let v = app.view(NOW);
+    assert_eq!(v["approvals"][0]["brief"][0]["name"], "Bob");
+    assert_eq!(v["approvals"][0]["brief"][0]["sats"], 50_000);
+    assert_eq!(v["approvals"][0]["signable"], false);
+    assert!(app.relay_psbt(&txid).is_none(), "nothing for the signer during a hold");
+
+    // Too early.
+    let r = app.release(&mut m, &txid, &chain(NOW + DAY - 1), NOW + DAY - 1);
+    assert_eq!(r["result"], "too_early", "{r}");
+
+    // Cancel needs no authentication and releases everything.
+    assert_eq!(app.cancel(&mut m, &txid, NOW + 60)["result"], "ok");
+    assert!(app.view(NOW + 60)["approvals"].as_array().unwrap().is_empty());
+    assert!(m.writes.iter().all(|w| !w.1));
+
+    // Confirmed again later, it waits from the payee's enrollment, not longer.
+    let r = app.confirm(&mut m, &psbt, &chain(NOW + 3600), NOW + 3600, None);
+    assert_eq!(r["release_at"], NOW + DAY);
+    // After a restart, at the release time on the phone clock, the chain's
+    // median time past (an hour behind in this fixture) still holds it.
+    let mut app = reopen(&m);
+    let r = app.release(&mut m, &txid, &chain(NOW + DAY), NOW + DAY);
+    assert_eq!(r["result"], "refused", "{r}");
+    // Once both clocks are past the release time, it is shown.
+    let r = app.release(&mut m, &txid, &chain(NOW + DAY + 3600), NOW + DAY + 3600);
+    assert_eq!(r["result"], "show", "{r}");
+    assert!(app.relay_psbt(&txid).is_some());
+}
+
+#[test]
+fn a_cap_wait_needs_the_chain_median_time_past_too() {
+    let (mut app, mut m) = enrolled();
+    // Tightening applies at once (and is an authenticated config write).
+    let r = app.set_rule(&mut m, parse_setting(r#"{"kind": "payment_cap", "value": 40000}"#).unwrap(), NOW);
+    assert_eq!(r["effective_at"], NOW, "{r}");
+    let (psbt, _) = wallet_psbt(ALICE_SCRIPT, 50_000, 152);
+    let mut m = Mem::default();
+    let r = app.confirm(&mut m, &psbt, &chain(NOW), NOW, None);
+    assert_eq!(r["result"], "held", "{r}");
+    let txid = r["txid"].as_str().unwrap().to_string();
+    // The phone clock says a day passed but the chain's MTP lags an hour.
+    let mut stale_mtp = chain(NOW + DAY);
+    stale_mtp.chain.mtp = NOW + DAY - 1;
+    let r = app.release(&mut m, &txid, &stale_mtp, NOW + DAY);
+    assert_eq!(r["result"], "refused", "{r}");
+    let r = app.release(&mut m, &txid, &chain(NOW + DAY + 3600), NOW + DAY + 3600);
+    assert_eq!(r["result"], "show", "{r}");
+}
+
+#[test]
+fn a_loosening_waits_a_day_and_settling_it_is_not_an_owner_write() {
+    let (mut app, mut m) = enrolled();
+    let r = app.set_rule(&mut m, parse_setting(r#"{"kind": "fee_rate_cap", "value": 80}"#).unwrap(), NOW);
+    assert_eq!(r["effective_at"], NOW + DAY, "{r}");
+    assert_eq!(app.view(NOW)["rules"]["fee_rate_cap"], 50);
+    assert_eq!(app.view(NOW + DAY)["rules"]["fee_rate_cap"], 80);
+    // Two days on, a confirm (no authentication) must still be able to write:
+    // the settled loosening is not a config change.
+    let (psbt, _) = wallet_psbt(ALICE_SCRIPT, 50_000, 153);
+    let mut m = Mem::default();
+    let t = NOW + 2 * DAY;
+    let r = app.confirm(&mut m, &psbt, &chain(t), t, None);
+    assert_eq!(r["result"], "show", "{r}");
+    let cfg = config_decode(&m.last().0).unwrap();
+    assert_eq!(cfg.pending.len(), 1, "the stored config keeps its unsettled form");
+    assert_eq!(reopen(&m).view(t)["rules"]["fee_rate_cap"], 80);
+}
+
+#[test]
+fn removing_a_payee_cancels_its_holds() {
+    let (mut app, mut m) = enrolled();
+    assert_eq!(app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW)["result"], "ok");
+    let (psbt, _) = wallet_psbt(BOB_SCRIPT, 50_000, 154);
+    let r = app.confirm(&mut m, &psbt, &chain(NOW), NOW, None);
+    let txid = r["txid"].as_str().unwrap().to_string();
+    let mut noauth = Mem::default();
+    assert_eq!(app.remove_payee(&mut noauth, "Bob", NOW + 1)["result"], "error");
+    let r = app.remove_payee(&mut m, "Bob", NOW + 1);
+    assert_eq!(r["cancelled"][0], txid.as_str(), "{r}");
+    let (_, l) = ledger_decode(&m.last().2).unwrap();
+    assert!(l.is_empty(), "extras of cancelled payments are dropped");
+}
+
+#[test]
+fn an_unknown_output_is_rejected_and_cannot_be_confirmed() {
+    let (mut app, _) = enrolled();
+    let (psbt, _) = wallet_psbt(BOB_SCRIPT, 50_000, 155);
+    let s = app.check(&psbt, &chain(NOW), NOW, None);
+    assert_eq!(s["decision"], "REJECT", "{s}");
+    assert_eq!(s["outputs"][0]["role"], "unknown");
+    let f = s["findings"][0].as_str().unwrap();
+    assert!(f.contains("bc1q rp33"), "{f}");
+    let mut m = Mem::default();
+    let r = app.confirm(&mut m, &psbt, &chain(NOW), NOW, None);
+    assert_eq!(r["result"], "refused", "{r}");
+    assert!(m.writes.is_empty());
+}
+
+#[test]
+fn stale_chain_data_holds() {
+    let (app, _) = enrolled();
+    let (psbt, _) = wallet_psbt(ALICE_SCRIPT, 50_000, 150);
+    let mut c = chain(NOW);
+    c.chain.synced_at = NOW - DAY - 1;
+    assert_eq!(app.check(&psbt, &c, NOW, None)["decision"], "HOLD");
+}
+
+#[test]
+fn malformed_bytes_are_rejected() {
+    let (app, _) = enrolled();
+    let (mut psbt, _) = wallet_psbt(ALICE_SCRIPT, 50_000, 150);
+    psbt.push(0);
+    assert_eq!(app.check(&psbt, &chain(NOW), NOW, None)["decision"], "REJECT");
+}
+
+#[test]
+fn documents_are_strict() {
+    assert!(App::open(Some(br#"{"v": 2}"#), None).is_err());
+    assert!(App::open(None, Some(br#"{"v": 1, "approvals": []}"#)).is_err());
+    let (_, m) = enrolled();
+    let (c, _, l) = m.last();
+    let mut v: Value = serde_json::from_slice(c).unwrap();
+    v["rules"]["fee_cap"] = Value::from(-1);
+    assert!(App::open(Some(v.to_string().as_bytes()), Some(l)).is_err());
+}
+
+#[test]
+fn descriptors() {
+    assert!(parse_descriptor(DESCRIPTOR, Network::Mainnet).is_ok());
+    assert!(parse_descriptor(&format!("{DESCRIPTOR}#abcdefgh"), Network::Mainnet).is_ok());
+    // A mainnet key on testnet, a wrong purpose, a missing origin.
+    assert!(parse_descriptor(DESCRIPTOR, Network::Testnet).is_err());
+    assert!(parse_descriptor(&DESCRIPTOR.replace("wpkh(", "tr("), Network::Mainnet).is_err());
+    assert!(parse_descriptor(&DESCRIPTOR.replace("[73c5da0a/84h/0h/0h]", ""), Network::Mainnet).is_err());
+    assert!(parse_descriptor(&DESCRIPTOR.replace("/0h]", "/1h]"), Network::Mainnet).is_err());
+}
+
+#[test]
+fn addresses() {
+    let n = Network::Mainnet;
+    assert_eq!(hex(&address_script(n, ALICE).unwrap()), ALICE_SCRIPT);
+    assert_eq!(hex(&address_script(n, &ALICE.to_uppercase()).unwrap()), ALICE_SCRIPT);
+    assert_eq!(hex(&address_script(n, &format!("bitcoin:{ALICE}?amount=1")).unwrap()), ALICE_SCRIPT);
+    // Bitcoin wiki examples.
+    assert_eq!(
+        hex(&address_script(n, "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2").unwrap()),
+        "76a91477bff20c60e522dfaa3350c39b030a5d004e839a88ac"
+    );
+    assert_eq!(
+        hex(&address_script(n, "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy").unwrap()),
+        "a914b472a266d0bd89c13706a4132ccfb16f7c3b9fcb87"
+    );
+    // A testnet address on mainnet, a bad checksum, mixed case.
+    assert!(address_script(n, "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx").is_err());
+    assert!(address_script(n, "1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN3").is_err());
+    assert!(address_script(n, "bc1qW508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4").is_err());
+    assert_eq!(
+        hex(&address_script(Network::Testnet, "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx").unwrap()),
+        ALICE_SCRIPT
+    );
+}

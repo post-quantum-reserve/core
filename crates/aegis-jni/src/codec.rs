@@ -1,0 +1,642 @@
+//! JSON encodings that cross the bridge or reach the app's sealed file.
+//!
+//! Two documents are stored (§4.2, §5.2):
+//!
+//! * the **config**: the enrolled account, the payee book, the rules, the
+//!   windows and the pending loosenings. The app writes it only with a
+//!   signature from a Keystore key that needs the owner's authentication for
+//!   every use.
+//! * the **ledger**: the approvals with their reservations and timed holds,
+//!   plus the bytes the app needs to release, re-show or check a payment
+//!   later. It is sealed but needs no authentication, so a held payment can be
+//!   cancelled without unlocking (§5.6).
+//!
+//! Decoding is strict: an unknown version, a missing field or a value of the
+//! wrong type is an error, never a default.
+
+use aegis_check::address::Network;
+use aegis_check::rules::{
+    Amount, CapKind, Chain, ChainState, HoldRecord, OutPoint, PerChain, Rules, TxOut, Txid,
+};
+use aegis_check::signed::Approved;
+use aegis_check::state::{
+    ApprovalRecord, Method, PayeeAddress, PayeeEntry, Setting, State, Status,
+};
+use aegis_check::tx::{parse_tx, Tx};
+use serde_json::{json, Map, Value};
+
+pub type R<T> = Result<T, String>;
+
+// ---------------------------------------------------------------- Primitives
+
+pub fn hex(b: &[u8]) -> String {
+    let mut s = String::with_capacity(b.len() * 2);
+    for x in b {
+        s.push_str(&format!("{x:02x}"));
+    }
+    s
+}
+
+pub fn unhex(s: &str) -> R<Vec<u8>> {
+    if s.len() % 2 != 0 {
+        return Err("odd hex length".into());
+    }
+    (0..s.len())
+        .step_by(2)
+        .map(|i| {
+            s.get(i..i + 2)
+                .and_then(|d| u8::from_str_radix(d, 16).ok())
+                .ok_or_else(|| "bad hex".to_string())
+        })
+        .collect()
+}
+
+/// A txid as explorers show it: byte-reversed hex.
+pub fn txid_display(t: &Txid) -> String {
+    let mut r = *t;
+    r.reverse();
+    hex(&r)
+}
+
+pub fn txid_parse(s: &str) -> R<Txid> {
+    let mut b: Txid = unhex(s)?
+        .try_into()
+        .map_err(|_| "txid must be 32 bytes".to_string())?;
+    b.reverse();
+    Ok(b)
+}
+
+pub fn network_name(n: Network) -> &'static str {
+    match n {
+        Network::Mainnet => "mainnet",
+        Network::Testnet => "testnet",
+        Network::Signet => "signet",
+        Network::Regtest => "regtest",
+    }
+}
+
+pub fn network_parse(s: &str) -> R<Network> {
+    Ok(match s {
+        "mainnet" => Network::Mainnet,
+        "testnet" => Network::Testnet,
+        "signet" => Network::Signet,
+        "regtest" => Network::Regtest,
+        _ => return Err(format!("unknown network {s}")),
+    })
+}
+
+fn obj<'a>(v: &'a Value, what: &str) -> R<&'a Map<String, Value>> {
+    v.as_object().ok_or_else(|| format!("{what}: not an object"))
+}
+
+fn field<'a>(o: &'a Map<String, Value>, k: &str) -> R<&'a Value> {
+    o.get(k).ok_or_else(|| format!("missing field {k}"))
+}
+
+pub fn u64_of(o: &Map<String, Value>, k: &str) -> R<u64> {
+    field(o, k)?
+        .as_u64()
+        .ok_or_else(|| format!("{k}: not an unsigned integer"))
+}
+
+fn u32_of(o: &Map<String, Value>, k: &str) -> R<u32> {
+    u32::try_from(u64_of(o, k)?).map_err(|_| format!("{k}: too large"))
+}
+
+pub fn str_of<'a>(o: &'a Map<String, Value>, k: &str) -> R<&'a str> {
+    field(o, k)?
+        .as_str()
+        .ok_or_else(|| format!("{k}: not a string"))
+}
+
+fn bool_of(o: &Map<String, Value>, k: &str) -> R<bool> {
+    field(o, k)?
+        .as_bool()
+        .ok_or_else(|| format!("{k}: not a boolean"))
+}
+
+fn arr_of<'a>(o: &'a Map<String, Value>, k: &str) -> R<&'a Vec<Value>> {
+    field(o, k)?
+        .as_array()
+        .ok_or_else(|| format!("{k}: not an array"))
+}
+
+fn opt_u64_of(o: &Map<String, Value>, k: &str) -> R<Option<u64>> {
+    match field(o, k)? {
+        Value::Null => Ok(None),
+        v => v
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| format!("{k}: not an unsigned integer or null")),
+    }
+}
+
+fn opt_u32_of(o: &Map<String, Value>, k: &str) -> R<Option<u32>> {
+    opt_u64_of(o, k)?
+        .map(|v| u32::try_from(v).map_err(|_| format!("{k}: too large")))
+        .transpose()
+}
+
+fn hex_of(o: &Map<String, Value>, k: &str) -> R<Vec<u8>> {
+    unhex(str_of(o, k)?)
+}
+
+fn version(o: &Map<String, Value>) -> R<()> {
+    if u64_of(o, "v")? != 1 {
+        return Err("unsupported document version".into());
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- Config
+
+/// The enrolled account as the owner gave it: an output descriptor and the
+/// network the account, payees and chain source are bound to (§4.1).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnrollRecord {
+    pub descriptor: String,
+    pub network: Network,
+}
+
+/// The config part of the persisted state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Config {
+    pub enroll: Option<EnrollRecord>,
+    pub payees: Vec<PayeeEntry>,
+    pub rules: Rules,
+    pub window: PerChain<u32>,
+    pub pending: Vec<(u64, Setting)>,
+}
+
+impl Config {
+    pub fn of(enroll: &Option<EnrollRecord>, s: &State) -> Config {
+        Config {
+            enroll: enroll.clone(),
+            payees: s.payees.clone(),
+            rules: s.rules.clone(),
+            window: s.window,
+            pending: s.pending.clone(),
+        }
+    }
+}
+
+fn method_name(m: Method) -> &'static str {
+    match m {
+        Method::Scanned => "scanned",
+        Method::TypedAndConfirmed => "typed",
+    }
+}
+
+pub fn method_parse(s: &str) -> R<Method> {
+    match s {
+        "scanned" => Ok(Method::Scanned),
+        "typed" => Ok(Method::TypedAndConfirmed),
+        _ => Err(format!("unknown method {s}")),
+    }
+}
+
+fn chain_name(c: Chain) -> &'static str {
+    match c {
+        Chain::External => "external",
+        Chain::Internal => "internal",
+    }
+}
+
+fn chain_name_parse(s: &str) -> R<Chain> {
+    match s {
+        "external" => Ok(Chain::External),
+        "internal" => Ok(Chain::Internal),
+        _ => Err(format!("unknown chain {s}")),
+    }
+}
+
+pub fn rules_json(r: &Rules) -> Value {
+    json!({
+        "fee_rate_cap": r.fee_rate_cap,
+        "fee_cap": r.fee_cap,
+        "payment_cap": r.payment_cap,
+        "day_cap": r.day_cap,
+        "month_cap": r.month_cap,
+        "allow_rbf": r.allow_rbf,
+    })
+}
+
+fn rules_parse(v: &Value) -> R<Rules> {
+    let o = obj(v, "rules")?;
+    Ok(Rules {
+        fee_rate_cap: u64_of(o, "fee_rate_cap")?,
+        fee_cap: u64_of(o, "fee_cap")?,
+        payment_cap: u64_of(o, "payment_cap")?,
+        day_cap: u64_of(o, "day_cap")?,
+        month_cap: u64_of(o, "month_cap")?,
+        allow_rbf: bool_of(o, "allow_rbf")?,
+    })
+}
+
+/// A rule change, as the app sends it and as pending loosenings are stored:
+/// `{"kind": "...", "value": ..., "payee": "...", "chain": "..."}`.
+pub fn setting_json(s: &Setting) -> Value {
+    match s {
+        Setting::FeeRateCap(v) => json!({"kind": "fee_rate_cap", "value": v}),
+        Setting::FeeCap(v) => json!({"kind": "fee_cap", "value": v}),
+        Setting::PaymentCap(v) => json!({"kind": "payment_cap", "value": v}),
+        Setting::DayCap(v) => json!({"kind": "day_cap", "value": v}),
+        Setting::MonthCap(v) => json!({"kind": "month_cap", "value": v}),
+        Setting::AllowRbf(v) => json!({"kind": "allow_rbf", "value": v}),
+        Setting::Window(c, v) => json!({"kind": "window", "chain": chain_name(*c), "value": v}),
+        Setting::PayeeCap(n, v) => json!({"kind": "payee_cap", "payee": n, "value": v}),
+        Setting::PayeeDayCap(n, v) => json!({"kind": "payee_day_cap", "payee": n, "value": v}),
+        Setting::PayeeMonthCap(n, v) => {
+            json!({"kind": "payee_month_cap", "payee": n, "value": v})
+        }
+        Setting::CoolingOff(n, v) => json!({"kind": "cooling_off", "payee": n, "value": v}),
+    }
+}
+
+pub fn setting_parse(v: &Value) -> R<Setting> {
+    let o = obj(v, "setting")?;
+    let payee = || str_of(o, "payee").map(str::to_string);
+    Ok(match str_of(o, "kind")? {
+        "fee_rate_cap" => Setting::FeeRateCap(u64_of(o, "value")?),
+        "fee_cap" => Setting::FeeCap(u64_of(o, "value")?),
+        "payment_cap" => Setting::PaymentCap(u64_of(o, "value")?),
+        "day_cap" => Setting::DayCap(u64_of(o, "value")?),
+        "month_cap" => Setting::MonthCap(u64_of(o, "value")?),
+        "allow_rbf" => Setting::AllowRbf(bool_of(o, "value")?),
+        "window" => Setting::Window(chain_name_parse(str_of(o, "chain")?)?, u32_of(o, "value")?),
+        "payee_cap" => Setting::PayeeCap(payee()?, opt_u64_of(o, "value")?),
+        "payee_day_cap" => Setting::PayeeDayCap(payee()?, opt_u64_of(o, "value")?),
+        "payee_month_cap" => Setting::PayeeMonthCap(payee()?, opt_u64_of(o, "value")?),
+        "cooling_off" => Setting::CoolingOff(payee()?, u64_of(o, "value")?),
+        k => return Err(format!("unknown setting {k}")),
+    })
+}
+
+fn payee_json(e: &PayeeEntry) -> Value {
+    json!({
+        "name": e.name,
+        "cooling_off": e.cooling_off,
+        "cap": e.cap,
+        "day_cap": e.day_cap,
+        "month_cap": e.month_cap,
+        "addresses": e.addresses.iter().map(|a| json!({
+            "script": hex(&a.script),
+            "added_at": a.added_at,
+            "method": method_name(a.method),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+fn payee_parse(v: &Value) -> R<PayeeEntry> {
+    let o = obj(v, "payee")?;
+    Ok(PayeeEntry {
+        name: str_of(o, "name")?.to_string(),
+        cooling_off: u64_of(o, "cooling_off")?,
+        cap: opt_u64_of(o, "cap")?,
+        day_cap: opt_u64_of(o, "day_cap")?,
+        month_cap: opt_u64_of(o, "month_cap")?,
+        addresses: arr_of(o, "addresses")?
+            .iter()
+            .map(|a| {
+                let a = obj(a, "address")?;
+                Ok(PayeeAddress {
+                    script: hex_of(a, "script")?,
+                    added_at: u64_of(a, "added_at")?,
+                    method: method_parse(str_of(a, "method")?)?,
+                })
+            })
+            .collect::<R<_>>()?,
+    })
+}
+
+pub fn config_encode(c: &Config) -> Vec<u8> {
+    json!({
+        "v": 1,
+        "enroll": c.enroll.as_ref().map(|e| json!({
+            "descriptor": e.descriptor,
+            "network": network_name(e.network),
+        })),
+        "payees": c.payees.iter().map(payee_json).collect::<Vec<_>>(),
+        "rules": rules_json(&c.rules),
+        "window": {"external": c.window.external, "internal": c.window.internal},
+        "pending": c.pending.iter().map(|(at, s)| json!({"at": at, "setting": setting_json(s)})).collect::<Vec<_>>(),
+    })
+    .to_string()
+    .into_bytes()
+}
+
+pub fn config_decode(b: &[u8]) -> R<Config> {
+    let v: Value = serde_json::from_slice(b).map_err(|e| format!("config: {e}"))?;
+    let o = obj(&v, "config")?;
+    version(o)?;
+    let enroll = match field(o, "enroll")? {
+        Value::Null => None,
+        e => {
+            let e = obj(e, "enroll")?;
+            Some(EnrollRecord {
+                descriptor: str_of(e, "descriptor")?.to_string(),
+                network: network_parse(str_of(e, "network")?)?,
+            })
+        }
+    };
+    let w = obj(field(o, "window")?, "window")?;
+    Ok(Config {
+        enroll,
+        payees: arr_of(o, "payees")?
+            .iter()
+            .map(payee_parse)
+            .collect::<R<_>>()?,
+        rules: rules_parse(field(o, "rules")?)?,
+        window: PerChain {
+            external: u32_of(w, "external")?,
+            internal: u32_of(w, "internal")?,
+        },
+        pending: arr_of(o, "pending")?
+            .iter()
+            .map(|p| {
+                let p = obj(p, "pending")?;
+                Ok((u64_of(p, "at")?, setting_parse(field(p, "setting")?)?))
+            })
+            .collect::<R<_>>()?,
+    })
+}
+
+// ---------------------------------------------------------------- Ledger
+
+/// What the app keeps per approval beyond [`ApprovalRecord`]: the wallet's
+/// PSBT (re-checked byte for byte at release, §5.6), the Relay PSBT once
+/// shown, the approval the signer's return is checked against (§5.4), and the
+/// short text the hold reminders repeat.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Extra {
+    pub txid: Txid,
+    pub psbt: Vec<u8>,
+    pub relay: Option<Vec<u8>>,
+    pub approved: Option<Approved>,
+    pub brief: Vec<BriefLine>,
+}
+
+/// One payee output, for reminders: name, amount and grouped address.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BriefLine {
+    pub name: String,
+    pub sats: u64,
+    pub address: String,
+}
+
+fn outpoint_json(o: &OutPoint) -> Value {
+    json!({"txid": txid_display(&o.txid), "vout": o.vout})
+}
+
+fn outpoint_parse(v: &Value) -> R<OutPoint> {
+    let o = obj(v, "outpoint")?;
+    Ok(OutPoint {
+        txid: txid_parse(str_of(o, "txid")?)?,
+        vout: u32_of(o, "vout")?,
+    })
+}
+
+fn cap_json(c: &CapKind, limit: u64) -> Value {
+    let (kind, payee) = match c {
+        CapKind::Payee(n) => ("payee", Some(n)),
+        CapKind::PayeeDay(n) => ("payee_day", Some(n)),
+        CapKind::PayeeMonth(n) => ("payee_month", Some(n)),
+        CapKind::Payment => ("payment", None),
+        CapKind::Day => ("day", None),
+        CapKind::Month => ("month", None),
+    };
+    json!({"kind": kind, "payee": payee, "limit": limit})
+}
+
+fn cap_parse(v: &Value) -> R<(CapKind, u64)> {
+    let o = obj(v, "cap")?;
+    let payee = || str_of(o, "payee").map(str::to_string);
+    let k = match str_of(o, "kind")? {
+        "payee" => CapKind::Payee(payee()?),
+        "payee_day" => CapKind::PayeeDay(payee()?),
+        "payee_month" => CapKind::PayeeMonth(payee()?),
+        "payment" => CapKind::Payment,
+        "day" => CapKind::Day,
+        "month" => CapKind::Month,
+        k => return Err(format!("unknown cap {k}")),
+    };
+    Ok((k, u64_of(o, "limit")?))
+}
+
+fn approval_json(a: &ApprovalRecord) -> Value {
+    json!({
+        "txid": txid_display(&a.txid),
+        "confirmed_at": a.confirmed_at,
+        "debit": a.debit,
+        "paid": a.paid.iter().map(|(n, s)| json!([n, s])).collect::<Vec<_>>(),
+        "reserved": a.reserved.iter().map(|s| hex(s)).collect::<Vec<_>>(),
+        "inputs": a.inputs.iter().map(outpoint_json).collect::<Vec<_>>(),
+        "status": match a.status { Status::Held => "held", Status::Released => "released" },
+        "hold": a.hold.as_ref().map(|h| json!({
+            "txid": txid_display(&h.txid),
+            "confirmed_at": h.confirmed_at,
+            "tip_at_confirm": h.tip_at_confirm,
+            "caps": h.caps.iter().map(|(c, l)| cap_json(c, *l)).collect::<Vec<_>>(),
+        })),
+        "release_at": a.release_at,
+        "voided": a.voided,
+        "mined": a.mined,
+    })
+}
+
+fn approval_parse(v: &Value) -> R<ApprovalRecord> {
+    let o = obj(v, "approval")?;
+    Ok(ApprovalRecord {
+        txid: txid_parse(str_of(o, "txid")?)?,
+        confirmed_at: u64_of(o, "confirmed_at")?,
+        debit: u64_of(o, "debit")?,
+        paid: arr_of(o, "paid")?
+            .iter()
+            .map(|p| match p.as_array().map(Vec::as_slice) {
+                Some([Value::String(n), s]) => s
+                    .as_u64()
+                    .map(|s| (n.clone(), s))
+                    .ok_or_else(|| "paid: bad amount".to_string()),
+                _ => Err("paid: expected [name, sats]".into()),
+            })
+            .collect::<R<_>>()?,
+        reserved: arr_of(o, "reserved")?
+            .iter()
+            .map(|s| s.as_str().ok_or("reserved: not a string".to_string()).and_then(unhex))
+            .collect::<R<_>>()?,
+        inputs: arr_of(o, "inputs")?
+            .iter()
+            .map(outpoint_parse)
+            .collect::<R<_>>()?,
+        status: match str_of(o, "status")? {
+            "held" => Status::Held,
+            "released" => Status::Released,
+            s => return Err(format!("unknown status {s}")),
+        },
+        hold: match field(o, "hold")? {
+            Value::Null => None,
+            h => {
+                let h = obj(h, "hold")?;
+                Some(HoldRecord {
+                    txid: txid_parse(str_of(h, "txid")?)?,
+                    confirmed_at: u64_of(h, "confirmed_at")?,
+                    tip_at_confirm: u64_of(h, "tip_at_confirm")?,
+                    caps: arr_of(h, "caps")?.iter().map(cap_parse).collect::<R<_>>()?,
+                })
+            }
+        },
+        release_at: u64_of(o, "release_at")?,
+        voided: bool_of(o, "voided")?,
+        mined: bool_of(o, "mined")?,
+    })
+}
+
+fn txout_json(t: &TxOut) -> Value {
+    json!({"value": t.value, "script": hex(&t.script)})
+}
+
+fn txout_parse(v: &Value) -> R<TxOut> {
+    let o = obj(v, "txout")?;
+    Ok(TxOut {
+        value: u64_of(o, "value")?,
+        script: hex_of(o, "script")?,
+    })
+}
+
+fn extra_json(e: &Extra) -> Value {
+    json!({
+        "txid": txid_display(&e.txid),
+        "psbt": hex(&e.psbt),
+        "relay": e.relay.as_ref().map(|r| hex(r)),
+        "approved": e.approved.as_ref().map(|a| json!({
+            "tx": hex(&a.tx.serialize_no_witness()),
+            "funding": a.funding.iter().map(txout_json).collect::<Vec<_>>(),
+            "fee_cap": a.fee_cap.to_string(),
+        })),
+        "brief": e.brief.iter().map(|b| json!({"name": b.name, "sats": b.sats, "address": b.address})).collect::<Vec<_>>(),
+    })
+}
+
+fn extra_parse(v: &Value) -> R<Extra> {
+    let o = obj(v, "extra")?;
+    Ok(Extra {
+        txid: txid_parse(str_of(o, "txid")?)?,
+        psbt: hex_of(o, "psbt")?,
+        relay: match field(o, "relay")? {
+            Value::Null => None,
+            r => Some(unhex(r.as_str().ok_or("relay: not a string")?)?),
+        },
+        approved: match field(o, "approved")? {
+            Value::Null => None,
+            a => {
+                let a = obj(a, "approved")?;
+                let tx: Tx = parse_tx(&hex_of(a, "tx")?, false)
+                    .map_err(|e| format!("approved tx: {e:?}"))?;
+                Some(Approved {
+                    tx,
+                    funding: arr_of(a, "funding")?
+                        .iter()
+                        .map(txout_parse)
+                        .collect::<R<_>>()?,
+                    fee_cap: str_of(a, "fee_cap")?
+                        .parse::<Amount>()
+                        .map_err(|_| "fee_cap: not a number".to_string())?,
+                })
+            }
+        },
+        brief: arr_of(o, "brief")?
+            .iter()
+            .map(|b| {
+                let b = obj(b, "brief")?;
+                Ok(BriefLine {
+                    name: str_of(b, "name")?.to_string(),
+                    sats: u64_of(b, "sats")?,
+                    address: str_of(b, "address")?.to_string(),
+                })
+            })
+            .collect::<R<_>>()?,
+    })
+}
+
+pub fn ledger_encode(approvals: &[ApprovalRecord], extras: &[Extra]) -> Vec<u8> {
+    json!({
+        "v": 1,
+        "approvals": approvals.iter().map(approval_json).collect::<Vec<_>>(),
+        "extras": extras.iter().map(extra_json).collect::<Vec<_>>(),
+    })
+    .to_string()
+    .into_bytes()
+}
+
+pub fn ledger_decode(b: &[u8]) -> R<(Vec<ApprovalRecord>, Vec<Extra>)> {
+    let v: Value = serde_json::from_slice(b).map_err(|e| format!("ledger: {e}"))?;
+    let o = obj(&v, "ledger")?;
+    version(o)?;
+    Ok((
+        arr_of(o, "approvals")?
+            .iter()
+            .map(approval_parse)
+            .collect::<R<_>>()?,
+        arr_of(o, "extras")?
+            .iter()
+            .map(extra_parse)
+            .collect::<R<_>>()?,
+    ))
+}
+
+// ---------------------------------------------------------------- Chain input
+
+/// Chain state from the app's chain source, plus full transactions it holds.
+///
+/// ```json
+/// {"tip": 200, "mtp": 1800000000, "synced_at": 1800000000,
+///  "highest_used": {"external": 1, "internal": null},
+///  "used": ["0014…"], "utxos": [{"txid": "…", "vout": 0, "value": 1, "script": "…"}],
+///  "confirmations": [{"txid": "…", "vout": 0, "n": 3}], "txs": ["0200…"]}
+/// ```
+///
+/// Txids are in display order. `txs` are full transactions; each is used only
+/// where it hashes to an input's previous txid (§5.5).
+#[derive(Clone, Debug)]
+pub struct ChainInput {
+    pub chain: ChainState,
+    pub highest_used: PerChain<Option<u32>>,
+    pub txs: Vec<Tx>,
+}
+
+pub fn chain_parse(b: &str) -> R<ChainInput> {
+    let v: Value = serde_json::from_str(b).map_err(|e| format!("chain: {e}"))?;
+    let o = obj(&v, "chain")?;
+    let hu = obj(field(o, "highest_used")?, "highest_used")?;
+    Ok(ChainInput {
+        chain: ChainState {
+            tip: u64_of(o, "tip")?,
+            synced_at: u64_of(o, "synced_at")?,
+            mtp: u64_of(o, "mtp")?,
+            utxos: arr_of(o, "utxos")?
+                .iter()
+                .map(|u| Ok((outpoint_parse(u)?, txout_parse(u)?)))
+                .collect::<R<_>>()?,
+            used: arr_of(o, "used")?
+                .iter()
+                .map(|s| s.as_str().ok_or("used: not a string".to_string()).and_then(unhex))
+                .collect::<R<_>>()?,
+            reserved: Vec::new(),
+            confirmations: arr_of(o, "confirmations")?
+                .iter()
+                .map(|c| Ok((outpoint_parse(c)?, u64_of(obj(c, "confirmation")?, "n")?)))
+                .collect::<R<_>>()?,
+        },
+        highest_used: PerChain {
+            external: opt_u32_of(hu, "external")?,
+            internal: opt_u32_of(hu, "internal")?,
+        },
+        txs: arr_of(o, "txs")?
+            .iter()
+            .map(|t| {
+                let b = unhex(t.as_str().ok_or("txs: not a string")?)?;
+                parse_tx(&b, true).map_err(|e| format!("txs: {e:?}"))
+            })
+            .collect::<R<_>>()?,
+    })
+}
