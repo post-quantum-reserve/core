@@ -1311,7 +1311,10 @@ pub fn tally(ctx: &Context, p: &Psbt) -> Option<Tally> {
     let debit = u64::try_from(in_sum - owner_return(&v)).ok()?;
     let mut paid = Vec::new();
     for e in &ctx.payees {
-        let a = u64::try_from(paid_to(p, e)).ok()?;
+        if paid.iter().any(|(n, _): &(alloc::string::String, u64)| *n == e.name) {
+            continue;
+        }
+        let a = u64::try_from(paid_to(ctx, p, e)).ok()?;
         if a > 0 {
             paid.push((e.name.clone(), a));
         }

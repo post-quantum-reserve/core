@@ -509,9 +509,9 @@ fn extra_json(e: &Extra) -> Value {
         "psbt": hex(&e.psbt),
         "relay": e.relay.as_ref().map(|r| hex(r)),
         "approved": e.approved.as_ref().map(|a| json!({
-            "tx": hex(&a.tx.serialize_no_witness()),
-            "funding": a.funding.iter().map(txout_json).collect::<Vec<_>>(),
-            "fee_cap": a.fee_cap.to_string(),
+            "tx": hex(&a.tx().serialize_no_witness()),
+            "funding": a.funding().iter().map(txout_json).collect::<Vec<_>>(),
+            "fee_cap": a.fee_cap().to_string(),
         })),
         "brief": e.brief.iter().map(|b| json!({"name": b.name, "sats": b.sats, "address": b.address})).collect::<Vec<_>>(),
     })
@@ -532,16 +532,17 @@ fn extra_parse(v: &Value) -> R<Extra> {
                 let a = obj(a, "approved")?;
                 let tx: Tx = parse_tx(&hex_of(a, "tx")?, false)
                     .map_err(|e| format!("approved tx: {e:?}"))?;
-                Some(Approved {
-                    tx,
-                    funding: arr_of(a, "funding")?
-                        .iter()
-                        .map(txout_parse)
-                        .collect::<R<_>>()?,
-                    fee_cap: str_of(a, "fee_cap")?
-                        .parse::<Amount>()
-                        .map_err(|_| "fee_cap: not a number".to_string())?,
-                })
+                let funding = arr_of(a, "funding")?
+                    .iter()
+                    .map(txout_parse)
+                    .collect::<R<_>>()?;
+                let fee_cap = str_of(a, "fee_cap")?
+                    .parse::<Amount>()
+                    .map_err(|_| "fee_cap: not a number".to_string())?;
+                Some(
+                    Approved::from_parts(tx, funding, fee_cap)
+                        .map_err(|e| format!("approved: {e:?}"))?,
+                )
             }
         },
         brief: arr_of(o, "brief")?
@@ -558,17 +559,21 @@ fn extra_parse(v: &Value) -> R<Extra> {
     })
 }
 
-pub fn ledger_encode(approvals: &[ApprovalRecord], extras: &[Extra]) -> Vec<u8> {
+pub fn ledger_encode(approvals: &[ApprovalRecord], spent: &[Txid], extras: &[Extra]) -> Vec<u8> {
     json!({
         "v": 1,
         "approvals": approvals.iter().map(approval_json).collect::<Vec<_>>(),
+        "spent": spent.iter().map(txid_display).collect::<Vec<_>>(),
         "extras": extras.iter().map(extra_json).collect::<Vec<_>>(),
     })
     .to_string()
     .into_bytes()
 }
 
-pub fn ledger_decode(b: &[u8]) -> R<(Vec<ApprovalRecord>, Vec<Extra>)> {
+/// Approvals, txids of forgotten voided or mined approvals, and extras.
+pub type Ledger = (Vec<ApprovalRecord>, Vec<Txid>, Vec<Extra>);
+
+pub fn ledger_decode(b: &[u8]) -> R<Ledger> {
     let v: Value = serde_json::from_slice(b).map_err(|e| format!("ledger: {e}"))?;
     let o = obj(&v, "ledger")?;
     version(o)?;
@@ -576,6 +581,10 @@ pub fn ledger_decode(b: &[u8]) -> R<(Vec<ApprovalRecord>, Vec<Extra>)> {
         arr_of(o, "approvals")?
             .iter()
             .map(approval_parse)
+            .collect::<R<_>>()?,
+        arr_of(o, "spent")?
+            .iter()
+            .map(|t| txid_parse(t.as_str().ok_or("spent: not a string")?))
             .collect::<R<_>>()?,
         arr_of(o, "extras")?
             .iter()
@@ -592,14 +601,18 @@ pub fn ledger_decode(b: &[u8]) -> R<(Vec<ApprovalRecord>, Vec<Extra>)> {
 /// {"tip": 200, "mtp": 1800000000, "synced_at": 1800000000,
 ///  "highest_used": {"external": 1, "internal": null},
 ///  "used": ["0014…"], "utxos": [{"txid": "…", "vout": 0, "value": 1, "script": "…"}],
-///  "confirmations": [{"txid": "…", "vout": 0, "n": 3}], "txs": ["0200…"]}
+///  "confirmations": [{"txid": "…", "vout": 0, "n": 3}], "txs": ["0200…"],
+///  "spends": [{"txid": "…", "vout": 0, "by": "…", "n": 6}]}
 /// ```
 ///
-/// Txids are in display order. `txs` are full transactions; each is used only
+/// Txids are in display order. `spends` may be omitted (no spends seen). `txs` are full transactions; each is used only
 /// where it hashes to an input's previous txid (§5.5).
 #[derive(Clone, Debug)]
 pub struct ChainInput {
     pub chain: ChainState,
+    /// Spends of the owner's coins the chain source saw: (outpoint, spending
+    /// txid, confirmations). They void or settle approvals (§5.2, §5.3).
+    pub spends: Vec<(OutPoint, Txid, u64)>,
     pub highest_used: PerChain<Option<u32>>,
     pub txs: Vec<Tx>,
 }
@@ -625,6 +638,18 @@ pub fn chain_parse(b: &str) -> R<ChainInput> {
             confirmations: arr_of(o, "confirmations")?
                 .iter()
                 .map(|c| Ok((outpoint_parse(c)?, u64_of(obj(c, "confirmation")?, "n")?)))
+                .collect::<R<_>>()?,
+        },
+        spends: match o.get("spends") {
+            None => Vec::new(),
+            Some(v) => v
+                .as_array()
+                .ok_or("spends: not an array")?
+                .iter()
+                .map(|x| {
+                    let xo = obj(x, "spend")?;
+                    Ok((outpoint_parse(x)?, txid_parse(str_of(xo, "by")?)?, u64_of(xo, "n")?))
+                })
                 .collect::<R<_>>()?,
         },
         highest_used: PerChain {

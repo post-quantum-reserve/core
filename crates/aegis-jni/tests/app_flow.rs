@@ -337,7 +337,7 @@ fn removing_a_payee_cancels_its_holds() {
     assert_eq!(app.remove_payee(&mut noauth, "Bob", NOW + 1)["result"], "error");
     let r = app.remove_payee(&mut m, "Bob", NOW + 1);
     assert_eq!(r["cancelled"][0], txid.as_str(), "{r}");
-    let (_, l) = ledger_decode(&m.last().2).unwrap();
+    let (_, _, l) = ledger_decode(&m.last().2).unwrap();
     assert!(l.is_empty(), "extras of cancelled payments are dropped");
 }
 

@@ -20,7 +20,7 @@ use aegis_check::rules::{
 };
 use aegis_check::signed::{check_signed, Approved};
 use aegis_check::state::{
-    Confirmed, Error as StateError, External, Method, PayeeAddress, Setting, State, Status, Store,
+    Confirmed, Error as StateError, External, Method, Setting, State, Status, Store,
 };
 use aegis_check::summary::{summarize, Role, Summary};
 use aegis_check::tx::sha256d;
@@ -103,7 +103,7 @@ impl<S: Sink> Store for Commit<'_, S> {
             .filter(|e| s.approval(&e.txid).is_some())
             .cloned()
             .collect();
-        let ledger = ledger_encode(&s.approvals, &extras);
+        let ledger = ledger_encode(&s.approvals, &s.spent, &extras);
         if unchanged {
             self.sink.write(self.saved_bytes, false, &ledger)?;
         } else {
@@ -350,9 +350,9 @@ impl App {
             },
         };
         let saved_bytes = config.map(<[u8]>::to_vec).unwrap_or_else(|| config_encode(&saved));
-        let (approvals, extras) = match ledger {
+        let (approvals, spent, extras) = match ledger {
             Some(b) => ledger_decode(b)?,
-            None => (Vec::new(), Vec::new()),
+            None => (Vec::new(), Vec::new(), Vec::new()),
         };
         let enrollment = saved
             .enroll
@@ -364,6 +364,7 @@ impl App {
         state.window = saved.window;
         state.pending = saved.pending.clone();
         state.approvals = approvals;
+        state.spent = spent;
         Ok(App {
             enroll: saved.enroll.clone(),
             enrollment,
@@ -669,18 +670,13 @@ impl App {
         if name.is_empty() {
             return json!({"result": "error", "error": "Give the payee a name."});
         }
-        let address = PayeeAddress {
-            script,
-            added_at: now,
-            method,
-        };
         let extras = self.extras.clone();
         let existing = self.state.payees.iter().any(|e| e.name == name);
         let r = self.with_store(sink, now, extras, |st, c| {
             if existing {
-                st.add_address(c, &account, &name, address)
+                st.add_address(c, &account, &name, script.clone(), method, now)
             } else {
-                st.add_payee(c, &account, name.clone(), address, cooling_off)
+                st.add_payee(c, &account, name.clone(), script.clone(), method, cooling_off, now)
             }
         });
         match r {
