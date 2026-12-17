@@ -82,7 +82,8 @@ pub enum BbqrError {
     Mismatch,
     /// A frame's data is not valid in its encoding.
     Text(TextError),
-    /// The inflated data is invalid or larger than [`MAX_MESSAGE_LEN`].
+    /// The series holds more than [`MAX_MESSAGE_LEN`] bytes of data, or the
+    /// inflated data is invalid or larger than that.
     Inflate,
 }
 
@@ -146,6 +147,27 @@ fn parse_header(t: &[u8]) -> Result<Header, BbqrError> {
     })
 }
 
+/// Most bytes the frames of a series may carry: [`MAX_MESSAGE_LEN`], or for
+/// `Z` the worst-case deflate stream of such a file (stored blocks of at most
+/// 65,535 bytes with 5 bytes of header each, plus a little slack).
+fn max_stream_bytes(encoding: Encoding) -> usize {
+    const DEFLATE_SLACK: usize = 16;
+    match encoding {
+        Encoding::Hex | Encoding::Base32 => MAX_MESSAGE_LEN,
+        Encoding::Zlib => MAX_MESSAGE_LEN + 5 * MAX_MESSAGE_LEN.div_ceil(65_535) + DEFLATE_SLACK,
+    }
+}
+
+/// Most encoded characters a series may hold: [`max_stream_bytes`] in the
+/// frame encoding.
+fn max_encoded_chars(encoding: Encoding) -> usize {
+    let bytes = max_stream_bytes(encoding);
+    match encoding {
+        Encoding::Hex => 2 * bytes,
+        Encoding::Base32 | Encoding::Zlib => (8 * bytes).div_ceil(5),
+    }
+}
+
 fn decode_part(encoding: Encoding, data: &str) -> Result<Vec<u8>, BbqrError> {
     match encoding {
         Encoding::Hex => text::hex_decode_upper(data),
@@ -162,6 +184,7 @@ pub struct BbqrDecoder {
     file_type: Option<FileType>,
     total: usize,
     parts: BTreeMap<usize, String>,
+    stored_chars: usize,
     result: Option<(FileType, Vec<u8>)>,
 }
 
@@ -194,6 +217,17 @@ impl BbqrDecoder {
             return Ok(());
         }
         self.check_lengths(h.encoding, h.total, h.index, data.len())?;
+        // Bound what is held before the series completes: no more encoded
+        // text than a MAX_MESSAGE_LEN file needs (for Z, its worst-case
+        // deflate stream; inflating is bounded separately).
+        let stored = self
+            .stored_chars
+            .checked_add(data.len())
+            .ok_or(BbqrError::Inflate)?;
+        if stored > max_encoded_chars(h.encoding) {
+            return Err(BbqrError::Inflate);
+        }
+        self.stored_chars = stored;
         if self.prefix.is_none() {
             self.prefix = Some(prefix);
             self.encoding = Some(h.encoding);
@@ -242,7 +276,7 @@ impl BbqrDecoder {
         let mut raw = Vec::new();
         for p in self.parts.values() {
             raw.extend(decode_part(encoding, p)?);
-            if raw.len() > MAX_MESSAGE_LEN {
+            if raw.len() > max_stream_bytes(encoding) {
                 return Err(BbqrError::Inflate);
             }
         }

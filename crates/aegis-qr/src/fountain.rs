@@ -20,10 +20,23 @@ use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
 
 /// Most fragments a message may be cut into.
-pub const MAX_SEQ_LEN: usize = 10_000;
+///
+/// 2,048 fragments of 200 bytes is about 400 KB, several minutes of animated
+/// QR at normal frame rates: far beyond any PSBT a person signs this way. The
+/// bound keeps per-frame work and the mixed-part keys small.
+pub const MAX_SEQ_LEN: usize = 2_048;
 
-/// Most bytes the decoder keeps in mixed parts it has not yet reduced.
+/// Most bytes the decoder keeps in mixed parts it has not yet reduced,
+/// counting each part's data and its fragment-index key (8 bytes per index).
 pub const MAX_MIXED_BYTES: usize = 16 * 1024 * 1024;
+
+/// Most mixed parts the decoder keeps at once. Each new part is compared with
+/// every kept part, so this bounds the work per frame.
+pub const MAX_MIXED_ENTRIES: usize = 2_048;
+
+fn mixed_cost(idx: &[usize], data: &[u8]) -> usize {
+    data.len() + 8 * idx.len()
+}
 
 /// One encoded part: `[seqNum, seqLen, messageLen, checksum, data]`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,8 +168,14 @@ impl RandomSampler {
     pub fn next(&self, rng: &mut Xoshiro256) -> usize {
         let r1 = rng.next_double();
         let r2 = rng.next_double();
+        self.sample(r1, r2)
+    }
+
+    /// The index for draws `r1` (column) and `r2` (coin), each in [0, 1].
+    pub fn sample(&self, r1: f64, r2: f64) -> usize {
         let n = self.probs.len();
-        let i = (n as f64 * r1) as usize;
+        // Clamped like `int_from_double`: r1 can be exactly 1.0.
+        let i = crate::xoshiro::int_from_double(r1, 0, n as u64) as usize;
         if r2 < self.probs[i] {
             i
         } else {
@@ -165,8 +184,10 @@ impl RandomSampler {
     }
 }
 
-/// Partial Fisher–Yates shuffle of `items`, stopping after `count` picks.
+/// Partial Fisher–Yates shuffle of `items`, stopping after `count` picks (or
+/// once every item is picked).
 pub fn shuffled(items: &[usize], rng: &mut Xoshiro256, count: usize) -> Vec<usize> {
+    let count = count.min(items.len());
     let mut remaining = items.to_vec();
     let mut result = Vec::with_capacity(count);
     while result.len() != count {
@@ -194,8 +215,12 @@ impl FragmentChooser {
         }
     }
 
-    /// Sorted fragment indexes carried by part `seq_num` (1-based).
+    /// Sorted fragment indexes carried by part `seq_num` (1-based). Part 0
+    /// does not exist and carries nothing.
     pub fn choose(&self, seq_num: u32) -> Vec<usize> {
+        if seq_num == 0 {
+            return Vec::new();
+        }
         if (seq_num as usize) <= self.seq_len {
             return alloc::vec![seq_num as usize - 1];
         }
@@ -225,6 +250,7 @@ pub struct FountainEncoder {
     fragments: Vec<Vec<u8>>,
     chooser: FragmentChooser,
     seq_num: u32,
+    wrapped: bool,
 }
 
 impl FountainEncoder {
@@ -248,6 +274,7 @@ impl FountainEncoder {
             chooser: FragmentChooser::new(fragments.len(), checksum),
             fragments,
             seq_num: first_seq_num,
+            wrapped: false,
         }
     }
 
@@ -258,12 +285,19 @@ impl FountainEncoder {
 
     /// True once every fixed-rate part has been produced at least once.
     pub fn is_complete(&self) -> bool {
-        self.seq_num as usize >= self.seq_len()
+        self.wrapped || self.seq_num as usize >= self.seq_len()
     }
 
-    /// The next part.
+    /// The next part. After part `u32::MAX` the sequence starts again at 1
+    /// (part 0 does not exist), which a decoder takes as repeats.
     pub fn next_part(&mut self) -> Part {
-        self.seq_num = self.seq_num.wrapping_add(1);
+        self.seq_num = match self.seq_num.checked_add(1) {
+            Some(n) => n,
+            None => {
+                self.wrapped = true;
+                1
+            }
+        };
         let indexes = self.chooser.choose(self.seq_num);
         let mut data = alloc::vec![0u8; self.fragment_len];
         for i in indexes {
@@ -327,6 +361,15 @@ impl FountainDecoder {
     pub fn progress(&self) -> Option<(usize, usize)> {
         self.expected
             .map(|(seq_len, ..)| (self.simple.len(), seq_len))
+    }
+
+    /// (mixed parts held, their cost in bytes as counted against
+    /// [`MAX_MIXED_BYTES`]).
+    pub fn mixed_held(&self) -> (usize, usize) {
+        (
+            self.mixed.len(),
+            self.mixed.iter().map(|(k, v)| mixed_cost(k, v)).sum(),
+        )
     }
 
     fn validate(&mut self, p: &Part) -> Result<(), FountainError> {
@@ -453,8 +496,11 @@ impl FountainDecoder {
             return;
         }
         self.reduce_mixed_by(&idx, &data);
-        let frag_len = data.len().max(1);
-        if (self.mixed.len() + 1) * frag_len <= MAX_MIXED_BYTES {
+        // Keep the part only within both bounds; otherwise drop it (a real
+        // sender keeps producing parts, so dropping one only costs time).
+        let held: usize = self.mixed.iter().map(|(k, v)| mixed_cost(k, v)).sum();
+        if self.mixed.len() < MAX_MIXED_ENTRIES && held + mixed_cost(&idx, &data) <= MAX_MIXED_BYTES
+        {
             self.mixed.insert(idx, data);
         }
     }

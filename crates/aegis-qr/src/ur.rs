@@ -10,7 +10,8 @@
 
 use crate::bytewords::{self, BytewordsError};
 use crate::cbor::{self, CborError};
-use crate::fountain::{FountainDecoder, FountainEncoder, FountainError, Part};
+use crate::fountain::{FountainDecoder, FountainEncoder, FountainError, Part, MAX_SEQ_LEN};
+use crate::MAX_MESSAGE_LEN;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -55,6 +56,9 @@ pub enum UrError {
     /// A frame's type or sequence differs from earlier frames, or from the
     /// fields inside its own part.
     Mismatch,
+    /// The encoder was given more than [`MAX_MESSAGE_LEN`] bytes of CBOR,
+    /// which no decoder in this crate accepts.
+    TooLarge,
 }
 
 fn valid_type(t: &str) -> bool {
@@ -91,9 +95,14 @@ enum Frame {
 fn parse_frame(text: &str) -> Result<Frame, UrError> {
     let lower = text.trim().to_ascii_lowercase();
     let rest = lower.strip_prefix("ur:").ok_or(UrError::Syntax)?;
-    let comps: Vec<&str> = rest.split('/').collect();
-    match comps.as_slice() {
-        [t, body] => {
+    // At most three components; never collect an unbounded list.
+    let mut it = rest.split('/');
+    let comps = (it.next(), it.next(), it.next());
+    if it.next().is_some() {
+        return Err(UrError::Syntax);
+    }
+    match comps {
+        (Some(t), Some(body), None) => {
             if !valid_type(t) {
                 return Err(UrError::Syntax);
             }
@@ -103,7 +112,7 @@ fn parse_frame(text: &str) -> Result<Frame, UrError> {
                 cbor,
             }))
         }
-        [t, seq, body] => {
+        (Some(t), Some(seq), Some(body)) => {
             if !valid_type(t) {
                 return Err(UrError::Syntax);
             }
@@ -218,29 +227,44 @@ pub struct UrEncoder {
 impl UrEncoder {
     /// Encoder for `cbor` under `ur_type` (fragments 10..=`max_fragment_len`
     /// bytes, as the reference encoder chooses them).
-    pub fn new(ur_type: &str, cbor: &[u8], max_fragment_len: usize) -> Self {
+    pub fn new(ur_type: &str, cbor: &[u8], max_fragment_len: usize) -> Result<Self, UrError> {
         Self::with_first_seq_num(ur_type, cbor, max_fragment_len, 0)
     }
 
     /// As [`UrEncoder::new`], starting the sequence after `first_seq_num`.
+    ///
+    /// Refuses CBOR longer than [`MAX_MESSAGE_LEN`] (so a PSBT may be at
+    /// most `MAX_MESSAGE_LEN` minus its 5-byte CBOR head). Fragments grow
+    /// past `max_fragment_len` when needed to stay within
+    /// [`MAX_SEQ_LEN`], so every series this encoder emits is one the
+    /// decoder accepts.
+    ///
+    /// # Panics
+    /// If `ur_type` is not a valid UR type, `cbor` is empty, or
+    /// `max_fragment_len` is below 10.
     pub fn with_first_seq_num(
         ur_type: &str,
         cbor: &[u8],
         max_fragment_len: usize,
         first_seq_num: u32,
-    ) -> Self {
+    ) -> Result<Self, UrError> {
         assert!(valid_type(ur_type) && !cbor.is_empty() && max_fragment_len >= 10);
+        if cbor.len() > MAX_MESSAGE_LEN {
+            return Err(UrError::TooLarge);
+        }
+        let max_fragment_len = max_fragment_len.max(cbor.len().div_ceil(MAX_SEQ_LEN));
         let fountain = FountainEncoder::new(cbor, max_fragment_len, 10, first_seq_num);
+        debug_assert!(fountain.seq_len() <= MAX_SEQ_LEN);
         let multi = fountain.seq_len() > 1;
-        UrEncoder {
+        Ok(UrEncoder {
             ur_type: ur_type.to_string(),
             cbor: cbor.to_vec(),
             fountain: if multi { Some(fountain) } else { None },
-        }
+        })
     }
 
     /// Encoder for a PSBT, as `crypto-psbt`.
-    pub fn psbt(psbt: &[u8], max_fragment_len: usize) -> Self {
+    pub fn psbt(psbt: &[u8], max_fragment_len: usize) -> Result<Self, UrError> {
         Self::new(PSBT_TYPE, &cbor::encode_bytes(psbt), max_fragment_len)
     }
 

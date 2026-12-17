@@ -44,7 +44,9 @@ impl Xoshiro256 {
         result
     }
 
-    /// Uniform `f64` in [0, 1): `next / (u64::MAX + 1)`.
+    /// `next / (u64::MAX + 1)`, nominally in [0, 1). The reference arithmetic
+    /// returns exactly 1.0 for outputs of at least 2^64 - 2048, so every caller
+    /// that turns it into an index clamps (see [`int_from_double`]).
     pub fn next_double(&mut self) -> f64 {
         // u64::MAX as f64 rounds to 2^64, and 2^64 + 1 is 2^64 again, exactly
         // as the reference's Double(UInt64.max) + 1.
@@ -53,11 +55,23 @@ impl Xoshiro256 {
 
     /// Integer in `low..low + count`, by truncating `next_double() * count`.
     pub fn next_int(&mut self, low: u64, count: u64) -> u64 {
-        ((self.next_double() * count as f64) as u64) + low
+        int_from_double(self.next_double(), low, count)
     }
 
     /// `count` pseudo-random bytes (each `next_int(0, 256)`).
     pub fn next_data(&mut self, count: usize) -> Vec<u8> {
         (0..count).map(|_| self.next_int(0, 256) as u8).collect()
     }
+}
+
+/// `low + trunc(d * count)`, clamped to `low + count - 1` for `count > 0`.
+///
+/// `next_double` can return exactly 1.0 (any output of at least
+/// 2^64 - 2048 rounds to 2^64 in `f64`), and `d * count` for `d` just below
+/// 1.0 can round up to `count`. Unclamped, either gives an index
+/// one past the end. The clamp changes nothing else, so the published vectors
+/// still hold.
+pub fn int_from_double(d: f64, low: u64, count: u64) -> u64 {
+    let i = (d * count as f64) as u64;
+    low + i.min(count.saturating_sub(1))
 }

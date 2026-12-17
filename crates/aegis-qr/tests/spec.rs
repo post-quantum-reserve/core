@@ -205,7 +205,7 @@ fn ur_single_part_vector() {
 #[test]
 fn ur_encoder_vector() {
     let m = cbor::encode_bytes(&make_message(256));
-    let mut e = UrEncoder::new("bytes", &m, 30);
+    let mut e = UrEncoder::new("bytes", &m, 30).unwrap();
     for want in UR_ENCODER_256 {
         assert_eq!(&e.next_part(), want);
     }

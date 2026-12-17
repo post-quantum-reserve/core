@@ -3,10 +3,13 @@
 
 use aegis_qr::bbqr::{self, BbqrDecoder, BbqrError, Encoding, FileType};
 use aegis_qr::cbor;
-use aegis_qr::fountain::{FountainDecoder, FountainEncoder, FountainError, Part, MAX_SEQ_LEN};
+use aegis_qr::fountain::{
+    FountainDecoder, FountainEncoder, FountainError, FragmentChooser, Part, RandomSampler,
+    MAX_MIXED_BYTES, MAX_MIXED_ENTRIES, MAX_SEQ_LEN,
+};
 use aegis_qr::text::{self, hex_decode, TextError};
 use aegis_qr::ur::{self, UrDecoder, UrEncoder, UrError};
-use aegis_qr::xoshiro::Xoshiro256;
+use aegis_qr::xoshiro::{int_from_double, Xoshiro256};
 use aegis_qr::{Payload, Progress, ScanError, Scanner};
 
 const BBQR_VECTORS: &str = include_str!("data/bbqr_vectors.txt");
@@ -176,6 +179,29 @@ fn bbqr_zlib_bomb_is_bounded() {
         }
     }
     assert_eq!(err, Some(BbqrError::Inflate));
+
+    // Through the Scanner, the failed series is dropped (Muse review of
+    // 6cedcbc): a UR frame and a BBQr series both start fresh afterwards.
+    let mut s = Scanner::new();
+    let mut err = None;
+    for f in &frames {
+        if let Err(e) = s.receive(f) {
+            err = Some(e);
+        }
+    }
+    assert_eq!(err, Some(ScanError::Bbqr(BbqrError::Inflate)));
+    let psbt = psbt_bytes();
+    let good = ur::encode_single("crypto-psbt", &cbor::encode_bytes(&psbt));
+    assert_eq!(
+        s.receive(&good).unwrap(),
+        Progress::Complete(Payload::Psbt(psbt.clone()))
+    );
+    let mut s = Scanner::new();
+    for f in &frames {
+        let _ = s.receive(f);
+    }
+    let (_, series) = bbqr_series();
+    assert_eq!(scan_after(&mut s, &series[0]), Payload::Psbt(psbt));
 }
 
 /// Raw deflate of `data` with stored blocks is too big; build a minimal
@@ -239,7 +265,7 @@ impl BitWriter {
 fn ur_psbt_round_trip_with_losses() {
     let psbt = psbt_bytes();
     for max in [60, 200, 2000] {
-        let mut e = UrEncoder::psbt(&psbt, max);
+        let mut e = UrEncoder::psbt(&psbt, max).unwrap();
         let mut s = Scanner::new();
         let mut rng = Xoshiro256::from_seed(&[max as u8]);
         let mut sent = 0;
@@ -318,7 +344,7 @@ fn ur_refusals() {
 #[test]
 fn ur_multipart_refusals() {
     let psbt = psbt_bytes();
-    let mut e = UrEncoder::psbt(&psbt, 100);
+    let mut e = UrEncoder::psbt(&psbt, 100).unwrap();
     let p1 = e.next_part();
     let p2 = e.next_part();
     // Sequence in the path disagrees with the part inside.
@@ -333,7 +359,7 @@ fn ur_multipart_refusals() {
         Err(UrError::Mismatch)
     );
     // A part from another message.
-    let mut other = UrEncoder::psbt(&psbt[..psbt.len() - 1], 100);
+    let mut other = UrEncoder::psbt(&psbt[..psbt.len() - 1], 100).unwrap();
     other.next_part();
     assert_eq!(
         d.receive(&other.next_part()),
@@ -422,7 +448,7 @@ fn scanner_bare_text_and_format_switches() {
     assert_eq!(Scanner::new().receive("  "), Err(ScanError::Size));
     // A BBQr frame in the middle of a UR scan, and the reverse.
     let (_, series) = bbqr_series();
-    let mut e = UrEncoder::psbt(&psbt, 100);
+    let mut e = UrEncoder::psbt(&psbt, 100).unwrap();
     let mut s = Scanner::new();
     s.receive(&e.next_part()).unwrap();
     assert_eq!(s.receive(&series[0][0]), Err(ScanError::FormatChanged));
@@ -465,12 +491,13 @@ fn random_round_trips() {
     // Many sizes, both formats, frames shuffled.
     let mut rng = Xoshiro256::from_seed(b"aegis-qr round trips");
     for _ in 0..200 {
-        let len = 1 + rng.next_int(0, 3000) as usize;
+        // At least the 5-byte magic, so the payload really is a PSBT.
+        let len = 5 + rng.next_int(0, 3000) as usize;
         let mut data = rng.next_data(len);
-        data[..5.min(len)].copy_from_slice(&b"psbt\xff"[..5.min(len)]);
+        data[..5].copy_from_slice(b"psbt\xff");
         let max = 10 + rng.next_int(0, 400) as usize;
         // UR: feed seq_len * 3 parts in shuffled order.
-        let mut e = UrEncoder::psbt(&data, max);
+        let mut e = UrEncoder::psbt(&data, max).unwrap();
         let mut frames: Vec<String> = (0..e.seq_len() * 3).map(|_| e.next_part()).collect();
         for i in (1..frames.len()).rev() {
             frames.swap(i, rng.next_int(0, i as u64 + 1) as usize);
@@ -503,15 +530,16 @@ fn hostile_frames_never_panic() {
     // Random frames with each format's prefix, and mutated valid frames: the
     // scanner may refuse them but must not panic or hang.
     let psbt = psbt_bytes();
-    let mut e = UrEncoder::psbt(&psbt, 80);
+    let mut e = UrEncoder::psbt(&psbt, 80).unwrap();
     let good: Vec<String> = (0..40).map(|_| e.next_part()).collect();
     let (_, series) = bbqr_series();
     let mut rng = Xoshiro256::from_seed(b"hostile");
     let alphabet = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789$-/:=+";
+    let multibyte = ["\u{e9}", "\u{20ac}", "\u{1f512}", "\u{0}"];
     for i in 0..3000 {
         let mut s = Scanner::new();
         for _ in 0..8 {
-            let frame = match rng.next_int(0, 4) {
+            let frame = match rng.next_int(0, 5) {
                 0 => {
                     let n = rng.next_int(0, 120) as usize;
                     let body: String = (0..n)
@@ -537,9 +565,366 @@ fn hostile_frames_never_panic() {
                     f[k] = alphabet[rng.next_int(0, alphabet.len() as u64) as usize];
                     String::from_utf8(f).unwrap()
                 }
+                3 => {
+                    // Multibyte UTF-8 at every short offset (Muse finding on 4fa2def).
+                    let prefix = ["ur", "u", "B", "B$H", "", "cHN"][i % 6];
+                    let m = multibyte[rng.next_int(0, multibyte.len() as u64) as usize];
+                    format!("{prefix}{m}{m}abc")
+                }
                 _ => good[rng.next_int(0, good.len() as u64) as usize].clone(),
             };
             let _ = s.receive(&frame);
         }
     }
+}
+
+#[test]
+fn multibyte_text_at_the_ur_prefix_is_refused_not_a_panic() {
+    // Muse review of 4fa2def: "éé" made Scanner::receive slice inside a char.
+    for f in [
+        "\u{e9}\u{e9}",
+        "u\u{e9}",
+        "ur\u{e9}x",
+        "\u{1f512}",
+        "B$\u{e9}P0100",
+    ] {
+        assert!(Scanner::new().receive(f).is_err(), "{f:?}");
+    }
+}
+
+#[test]
+fn bbqr_series_storage_is_bounded_before_completion() {
+    // Muse review of 4fa2def: distinct large frames must be refused once the
+    // stored text exceeds what a 4 MiB file needs, before the series is whole.
+    let chunk = "AB".repeat(1024 * 1024); // 1 MiB of data per frame, as hex
+    let mut d = BbqrDecoder::new();
+    let mut refused_at = None;
+    for i in 0..10 {
+        let idx = format!("{:02}", i);
+        if let Err(e) = d.receive(&format!("B$HP0A{idx}{chunk}")) {
+            refused_at = Some((i, e));
+            break;
+        }
+    }
+    assert_eq!(refused_at, Some((4, BbqrError::Inflate)));
+    // Four frames (exactly 4 MiB) are still accepted.
+    assert_eq!(d.progress(), Some((4, 10)));
+}
+
+#[test]
+fn draws_of_one_never_index_past_the_end() {
+    // DeepSeek and Muse reviews of 7c2c53d: next_double() can be exactly 1.0,
+    // and d * count can round up to count for d just below 1.0.
+    let below_one = 1.0 - f64::EPSILON / 2.0; // 1 - 2^-53, the largest double < 1
+    for count in [
+        1u64,
+        2,
+        3,
+        7,
+        10,
+        255,
+        256,
+        1000,
+        2048,
+        1 << 40,
+        (1 << 53) + 1,
+        u64::MAX,
+    ] {
+        assert_eq!(int_from_double(1.0, 0, count), count - 1, "count {count}");
+        assert!(
+            int_from_double(below_one, 0, count) < count,
+            "count {count}"
+        );
+        assert_eq!(
+            int_from_double(1.0, 5, count.min(1 << 60)),
+            5 + count.min(1 << 60) - 1
+        );
+        assert_eq!(int_from_double(0.0, 5, count), 5);
+    }
+    for n in [1usize, 2, 11, 2048] {
+        let weights: Vec<f64> = (1..=n).map(|d| 1.0 / d as f64).collect();
+        let s = RandomSampler::new(&weights);
+        for (r1, r2) in [(1.0, 1.0), (1.0, 0.0), (below_one, below_one), (0.0, 1.0)] {
+            assert!(s.sample(r1, r2) < n);
+        }
+    }
+}
+
+#[test]
+fn completed_but_refused_series_does_not_wedge_the_scanner() {
+    // DeepSeek review of 7c2c53d: a refused completed payload used to latch.
+    let psbt = psbt_bytes();
+    let good = ur::encode_single("crypto-psbt", &cbor::encode_bytes(&psbt));
+    let mut s = Scanner::new();
+    let account = ur::encode_single("crypto-account", &cbor::encode_bytes(b"x"));
+    assert_eq!(
+        s.receive(&account),
+        Err(ScanError::Ur(UrError::UnsupportedType))
+    );
+    assert_eq!(
+        s.receive(&good).unwrap(),
+        Progress::Complete(Payload::Psbt(psbt.clone()))
+    );
+
+    let mut s = Scanner::new();
+    let empty = ur::encode_single("crypto-psbt", &cbor::encode_bytes(b""));
+    assert_eq!(s.receive(&empty), Err(ScanError::Size));
+    assert_eq!(
+        s.receive(&good).unwrap(),
+        Progress::Complete(Payload::Psbt(psbt.clone()))
+    );
+
+    let mut s = Scanner::new();
+    let frames = bbqr::split(&psbt, FileType::Transaction, Encoding::Hex, 4000).unwrap();
+    assert_eq!(s.receive(&frames[0]), Err(ScanError::KindMismatch));
+    let (_, series) = bbqr_series();
+    assert_eq!(scan_after(&mut s, &series[3]), Payload::Psbt(psbt.clone()));
+    // And a UR series whose checksum is wrong starts over too.
+    let mut s = Scanner::new();
+    let mut e = FountainEncoder::new(&cbor::encode_bytes(&psbt), 400, 10, 0);
+    let mut err = None;
+    for _ in 0..e.seq_len() {
+        let mut p = e.next_part();
+        p.checksum ^= 1;
+        let f = format!(
+            "ur:crypto-psbt/{}-{}/{}",
+            p.seq_num,
+            p.seq_len,
+            aegis_qr::bytewords::encode_minimal(&p.to_cbor())
+        );
+        if let Err(x) = s.receive(&f) {
+            err = Some(x);
+        }
+    }
+    assert_eq!(
+        err,
+        Some(ScanError::Ur(UrError::Fountain(FountainError::Checksum)))
+    );
+    assert_eq!(
+        s.receive(&good).unwrap(),
+        Progress::Complete(Payload::Psbt(psbt))
+    );
+}
+
+fn scan_after(s: &mut Scanner, frames: &[String]) -> Payload {
+    for f in frames {
+        if let Progress::Complete(p) = s.receive(f).unwrap() {
+            return p;
+        }
+    }
+    panic!("scan did not complete");
+}
+
+#[test]
+fn mixed_parts_are_bounded_in_count_and_bytes() {
+    // DeepSeek and Muse reviews of 7c2c53d: keys were not charged and the
+    // entry count was unbounded. Feed many distinct mixed parts of the largest
+    // allowed shape: seq_len = MAX_SEQ_LEN, one-byte fragments.
+    let seq_len = MAX_SEQ_LEN;
+    let checksum = 0xdead_beef;
+    let chooser = FragmentChooser::new(seq_len, checksum);
+    let mut d = FountainDecoder::new();
+    let mut seq_num = seq_len as u32 + 1;
+    let mut fed = 0;
+    while fed < MAX_MIXED_ENTRIES + 256 {
+        if chooser.choose(seq_num).len() > 1 {
+            let p = Part {
+                seq_num,
+                seq_len,
+                message_len: seq_len,
+                checksum,
+                data: vec![fed as u8],
+            };
+            d.receive(&p).unwrap();
+            fed += 1;
+        }
+        seq_num += 1;
+        let (n, bytes) = d.mixed_held();
+        assert!(
+            n <= MAX_MIXED_ENTRIES && bytes <= MAX_MIXED_BYTES,
+            "{n} entries, {bytes} bytes"
+        );
+    }
+    assert!(d.mixed_held().0 > 0);
+}
+
+#[test]
+fn refused_first_frame_does_not_pick_the_format() {
+    // A UR frame that is refused before anything is held must not lock the
+    // scanner into UR mode.
+    let mut s = Scanner::new();
+    assert!(s.receive("ur:").is_err());
+    assert_eq!(
+        s.receive("B$HT0100AB").unwrap(),
+        Progress::Complete(Payload::Transaction(vec![0xab]))
+    );
+
+    // And the other way round: a refused first BBQr frame leaves UR open.
+    let mut s = Scanner::new();
+    assert!(s.receive("B$ZP0100AA").is_err());
+    let psbt = b"psbt\xff\x01\x02".to_vec();
+    let frame = ur::encode_single("crypto-psbt", &cbor::encode_bytes(&psbt));
+    assert_eq!(
+        s.receive(&frame).unwrap(),
+        Progress::Complete(Payload::Psbt(psbt))
+    );
+}
+
+#[test]
+fn near_maximum_single_frame_is_accepted() {
+    let len = aegis_qr::MAX_MESSAGE_LEN - 3;
+    let mut frame = String::with_capacity(2 * len + 8);
+    frame.push_str("B$HT0100");
+    frame.extend(core::iter::repeat_n('0', 2 * len));
+    let mut s = Scanner::new();
+    match s.receive(&frame).unwrap() {
+        Progress::Complete(Payload::Transaction(b)) => assert_eq!(b.len(), len),
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+/// Raw deflate of `data` in stored blocks only: the largest stream an
+/// encoder can produce for it (RFC 1951 §3.2.4, written by hand here).
+fn deflate_stored(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() + data.len() / 65_535 * 5 + 5);
+    let chunks: Vec<&[u8]> = data.chunks(65_535).collect();
+    for (i, c) in chunks.iter().enumerate() {
+        out.push(u8::from(i + 1 == chunks.len())); // BFINAL, BTYPE = 00
+        let len = c.len() as u16;
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(c);
+    }
+    out
+}
+
+fn z_frames(packed: &[u8]) -> Vec<String> {
+    let b32 = text::base32_encode(packed);
+    let per = 8_000;
+    let n = b32.len().div_ceil(per);
+    assert!(n < 36 * 36);
+    let b36 = |x: usize| {
+        let d = |v: usize| {
+            std::char::from_digit(v as u32, 36)
+                .unwrap()
+                .to_ascii_uppercase()
+        };
+        format!("{}{}", d(x / 36), d(x % 36))
+    };
+    b32.as_bytes()
+        .chunks(per)
+        .enumerate()
+        .map(|(i, c)| {
+            format!(
+                "B$ZT{}{}{}",
+                b36(n),
+                b36(i),
+                std::str::from_utf8(c).unwrap()
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn incompressible_z_series_at_the_size_limit() {
+    // Muse review of cc770f1: a stored-block Z stream of a MAX_MESSAGE_LEN
+    // file is longer than the file, and must still be held and inflated.
+    let mut rng = Xoshiro256::from_seed(b"aegis-qr incompressible z");
+    let max = aegis_qr::MAX_MESSAGE_LEN;
+    for (len, ok) in [(max - 1, true), (max, true), (max + 1, false)] {
+        let data: Vec<u8> = (0..len).map(|_| rng.next_u64() as u8).collect();
+        let mut d = BbqrDecoder::new();
+        let mut last = Ok(());
+        for f in z_frames(&deflate_stored(&data)) {
+            last = d.receive(&f);
+            if last.is_err() {
+                break;
+            }
+        }
+        if ok {
+            assert_eq!(last, Ok(()), "len {len}");
+            assert_eq!(d.result(), Some(&(FileType::Transaction, data)));
+        } else {
+            assert_eq!(last, Err(BbqrError::Inflate), "len {len}");
+        }
+    }
+}
+
+#[test]
+fn sequence_number_wrap_never_emits_part_zero() {
+    // DeepSeek review of 956973b: part u32::MAX + 1 used to index
+    // fragment usize::MAX. The sequence restarts at 1 instead, and every
+    // part still decodes.
+    let msg = b"psbt\xff wrapping sequence numbers".repeat(4);
+    let cbor = cbor::encode_bytes(&msg);
+    let mut e = UrEncoder::with_first_seq_num("crypto-psbt", &cbor, 20, u32::MAX - 1).unwrap();
+    assert!(!e.is_single_part());
+    let mut d = UrDecoder::new();
+    let mut seen = Vec::new();
+    for _ in 0..e.seq_len() + 2 {
+        let f = e.next_part();
+        seen.push(f.clone());
+        if d.receive(&f).is_ok() && d.result().is_some() {
+            break;
+        }
+    }
+    assert!(seen[0].contains(&format!("/{}-", u32::MAX)), "{}", seen[0]);
+    assert!(seen[1].contains("/1-"), "{}", seen[1]);
+    assert_eq!(d.result().unwrap().psbt().unwrap(), msg);
+
+    let chooser = FragmentChooser::new(11, 0);
+    assert!(chooser.choose(0).is_empty());
+    let mut rng = Xoshiro256::from_seed(b"shuffle");
+    assert_eq!(
+        aegis_qr::fountain::shuffled(&[1, 2, 3], &mut rng, 9).len(),
+        3
+    );
+}
+
+#[test]
+fn encoder_only_emits_series_the_decoder_accepts() {
+    // DeepSeek review of 67be8f9: a 410,000-byte PSBT at 200-byte fragments
+    // needed 2,051 fragments, past MAX_SEQ_LEN; and a PSBT of exactly
+    // MAX_MESSAGE_LEN is 5 bytes too long once wrapped in CBOR.
+    let max = aegis_qr::MAX_MESSAGE_LEN;
+    let mut psbt = vec![0u8; 410_000];
+    psbt[..5].copy_from_slice(b"psbt\xff");
+    let e = UrEncoder::psbt(&psbt, 200).unwrap();
+    assert!(e.seq_len() <= MAX_SEQ_LEN, "{}", e.seq_len());
+
+    for (len, ok) in [
+        (max - 6, true),
+        (max - 5, true),
+        (max - 4, false),
+        (max, false),
+    ] {
+        let mut psbt = vec![0u8; len];
+        psbt[..5].copy_from_slice(b"psbt\xff");
+        match UrEncoder::psbt(&psbt, 200) {
+            Ok(mut e) => {
+                assert!(ok, "len {len} should be refused");
+                assert_eq!(e.seq_len(), MAX_SEQ_LEN);
+                let mut s = Scanner::new();
+                let mut done = None;
+                for _ in 0..e.seq_len() {
+                    if let Progress::Complete(p) = s.receive(&e.next_part()).unwrap() {
+                        done = Some(p);
+                    }
+                }
+                assert_eq!(done.expect("completes").bytes().len(), len);
+            }
+            Err(err) => {
+                assert!(!ok, "len {len} should be accepted");
+                assert_eq!(err, UrError::TooLarge);
+            }
+        }
+    }
+}
+
+#[test]
+fn ur_frame_with_many_slashes_is_refused() {
+    let frame = format!("ur:{}", "/".repeat(100_000));
+    assert_eq!(UrDecoder::new().receive(&frame), Err(UrError::Syntax));
+    let mut s = Scanner::new();
+    assert_eq!(s.receive(&frame), Err(ScanError::Ur(UrError::Syntax)));
 }
