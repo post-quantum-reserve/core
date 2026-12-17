@@ -37,14 +37,24 @@ use crate::sighash;
 use crate::tx::{self, ParseError, Reader, Tx, TxIn};
 
 /// What the phone recorded when the owner approved a transaction (§5.2).
+/// The fields are private so every value passes [`Approved::new`] or the
+/// checks of [`Approved::from_parts`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Approved {
-    /// The approved unsigned transaction (every scriptSig empty, no witness).
-    pub tx: Tx,
-    /// Each input's established funding output, in input order (§5.1#2).
-    pub funding: Vec<TxOut>,
-    /// The §5.2 fee cap on the nominal vsize.
-    pub fee_cap: Amount,
+    tx: Tx,
+    funding: Vec<TxOut>,
+    fee_cap: Amount,
+}
+
+/// Why [`Approved::from_parts`] refused a record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BadRecord {
+    /// A scriptSig or witness in the unsigned transaction.
+    NotUnsigned,
+    /// Not one funding output per input.
+    FundingCount,
+    /// Outputs worth more than the funding.
+    OutputsExceedFunding,
 }
 
 impl Approved {
@@ -57,11 +67,49 @@ impl Approved {
         }
         // MATCH implies every input's funding is established.
         let funding = rules::funding_outputs(ctx, p).ok_or(Decision::Hold)?;
+        Approved::from_parts(unsigned_tx(p), funding, rules::fee_limit(ctx, p))
+            .map_err(|_| Decision::Reject)
+    }
+
+    /// Rebuild an approval record, for example one read back from the phone's
+    /// durable store. It checks the record's own consistency, not the rules:
+    /// only store what [`Approved::new`] returned.
+    pub fn from_parts(tx: Tx, funding: Vec<TxOut>, fee_cap: Amount) -> Result<Approved, BadRecord> {
+        if tx
+            .inputs
+            .iter()
+            .any(|i| !i.script_sig.is_empty() || !i.witness.is_empty())
+        {
+            return Err(BadRecord::NotUnsigned);
+        }
+        if funding.len() != tx.inputs.len() {
+            return Err(BadRecord::FundingCount);
+        }
+        let funded: Amount = funding.iter().map(|o| o.value as Amount).sum();
+        let paid: Amount = tx.outputs.iter().map(|o| o.value as Amount).sum();
+        if paid > funded {
+            return Err(BadRecord::OutputsExceedFunding);
+        }
         Ok(Approved {
-            tx: unsigned_tx(p),
+            tx,
             funding,
-            fee_cap: rules::fee_limit(ctx, p),
+            fee_cap,
         })
+    }
+
+    /// The approved unsigned transaction (every scriptSig empty, no witness).
+    pub fn tx(&self) -> &Tx {
+        &self.tx
+    }
+
+    /// Each input's established funding output, in input order (§5.1#2).
+    pub fn funding(&self) -> &[TxOut] {
+        &self.funding
+    }
+
+    /// The §5.2 fee cap on the nominal vsize.
+    pub fn fee_cap(&self) -> Amount {
+        self.fee_cap
     }
 }
 
@@ -310,8 +358,10 @@ fn check_final(a: &Approved, t: &Tx) -> SignedCheck {
     }
     let funded: Amount = a.funding.iter().map(|o| o.value as Amount).sum();
     let paid: Amount = t.outputs.iter().map(|o| o.value as Amount).sum();
-    // The approval guarantees funded ≥ paid; saturate rather than trust it.
-    let fee = funded.saturating_sub(paid);
+    // `from_parts` guarantees funded ≥ paid; check again rather than rely on it.
+    let Some(fee) = funded.checked_sub(paid) else {
+        return fail(SignedFinding::NotApproved);
+    };
     if fee > a.fee_cap {
         fs.push(SignedFinding::FeeOverCap {
             fee,

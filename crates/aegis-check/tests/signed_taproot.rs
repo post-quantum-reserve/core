@@ -74,17 +74,13 @@ fn fixture() -> Fixture {
     };
     Fixture {
         key,
-        approved: Approved {
-            tx,
-            funding,
-            fee_cap: 10_000,
-        },
+        approved: Approved::from_parts(tx, funding, 10_000).unwrap(),
     }
 }
 
 /// Sign input `n` with `hash_type`, appending the type byte unless it is DEFAULT.
 fn sign(f: &Fixture, t: &Tx, n: usize, hash_type: u8) -> Vec<u8> {
-    let digest = bip341(t, n, &f.approved.funding, hash_type, None).unwrap();
+    let digest = bip341(t, n, f.approved.funding(), hash_type, None).unwrap();
     let mut sig = f
         .key
         .sign_raw(&digest, &[0u8; 32])
@@ -98,9 +94,9 @@ fn sign(f: &Fixture, t: &Tx, n: usize, hash_type: u8) -> Vec<u8> {
 }
 
 fn signed(f: &Fixture, types: [u8; 2]) -> Tx {
-    let mut t = f.approved.tx.clone();
+    let mut t = f.approved.tx().clone();
     for (n, ht) in types.into_iter().enumerate() {
-        t.inputs[n].witness = vec![sign(f, &f.approved.tx, n, ht)];
+        t.inputs[n].witness = vec![sign(f, f.approved.tx(), n, ht)];
     }
     t
 }
@@ -111,7 +107,7 @@ fn psbt(f: &Fixture, t: &Tx, key_type: u8) -> Vec<u8> {
         tx::write_var_bytes(out, v);
     };
     let mut out = b"psbt\xff".to_vec();
-    rec(&mut out, &[0x00], &f.approved.tx.serialize_no_witness());
+    rec(&mut out, &[0x00], &f.approved.tx().serialize_no_witness());
     out.push(0);
     for i in &t.inputs {
         let mut k = vec![key_type];
@@ -157,6 +153,30 @@ fn key_path_spend_matches_with_default_or_all() {
 }
 
 #[test]
+fn inconsistent_records_are_refused() {
+    use aegis_check::signed::BadRecord;
+    let f = fixture();
+    let (tx, funding) = (f.approved.tx().clone(), f.approved.funding().to_vec());
+    let mut short = funding.clone();
+    short[1].value = 0;
+    // Outputs worth more than the funding: the fee would be negative.
+    assert_eq!(
+        Approved::from_parts(tx.clone(), short, 10_000),
+        Err(BadRecord::OutputsExceedFunding)
+    );
+    assert_eq!(
+        Approved::from_parts(tx.clone(), funding[..1].to_vec(), 10_000),
+        Err(BadRecord::FundingCount)
+    );
+    let mut witnessed = tx;
+    witnessed.inputs[0].witness = vec![vec![1]];
+    assert_eq!(
+        Approved::from_parts(witnessed, funding, 10_000),
+        Err(BadRecord::NotUnsigned)
+    );
+}
+
+#[test]
 fn tampered_key_path_spends_do_not_match() {
     let f = fixture();
     let good = signed(&f, [0, 0]);
@@ -168,7 +188,7 @@ fn tampered_key_path_spends_do_not_match() {
     for ht in [0x02, 0x03, 0x81, 0x82, 0x83] {
         let t = {
             let mut t = good.clone();
-            t.inputs[0].witness = vec![sign(&f, &f.approved.tx, 0, ht)];
+            t.inputs[0].witness = vec![sign(&f, f.approved.tx(), 0, ht)];
             t
         };
         expect(
@@ -224,9 +244,9 @@ fn tampered_key_path_spends_do_not_match() {
     );
     // BIP 341 commits to every input's amount: a signature made over a
     // claimed amount that is not the approved one does not verify.
-    let mut lied = f.approved.funding.clone();
+    let mut lied = f.approved.funding().to_vec();
     lied[1].value += 1;
-    let digest = bip341(&f.approved.tx, 0, &lied, 0, None).unwrap();
+    let digest = bip341(f.approved.tx(), 0, &lied, 0, None).unwrap();
     let sig = f
         .key
         .sign_raw(&digest, &[0u8; 32])

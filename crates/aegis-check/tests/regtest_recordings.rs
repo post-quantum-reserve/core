@@ -778,8 +778,7 @@ fn tampered_signed_returns_do_not_match() {
         );
 
         // A tighter fee cap at approval: the recheck refuses.
-        let mut tight = a.clone();
-        tight.fee_cap = 0;
+        let tight = Approved::from_parts(a.tx().clone(), a.funding().to_vec(), 0).unwrap();
         let c = check_signed(&tight, &signed.serialize());
         assert_eq!(c.decision, Decision::Reject, "{name}: fee");
         assert!(

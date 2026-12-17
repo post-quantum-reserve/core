@@ -23,10 +23,32 @@ use aegis_check::sighash::{bip143, bip341, bip341_message};
 use aegis_check::signed::{ecdsa_verify, schnorr_verify, strict_der};
 use aegis_check::tx::parse_tx;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use support::{hex, repo_file};
 
+/// SHA-256 of the BIP 143 data file this crate generated (its header names the source).
+const BIP143_FILE: &str = "f23aaf19489fc7a16fe810ea1cc0d094a4e120f139fe00c9622600fdb9cd3e2e";
+
+/// A vector file, required to have the SHA-256 recorded when it was copied.
 fn data(name: &str) -> String {
-    repo_file(&format!("crates/aegis-check/tests/data/{name}"))
+    let text = repo_file(&format!("crates/aegis-check/tests/data/{name}"));
+    let want = match name {
+        // Generated from bip-0143.mediawiki (SHA-256 62bc7135…beec) by script.
+        "bip143_vectors.txt" => BIP143_FILE,
+        "bip341_wallet_test_vectors.json" => {
+            "403e19fb81dd1f31e745699216308f61fb403774b2aafa87b631b8f7c042d37f"
+        }
+        "bip340_test_vectors.csv" => {
+            "34c9d1d9c3a88d524bc80778540dc43f8306ec249a7485293063c376db851c2d"
+        }
+        _ => panic!("unknown vector file {name}"),
+    };
+    let got: String = Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    assert_eq!(got, want, "{name}: file changed since it was copied");
+    text
 }
 
 #[test]
