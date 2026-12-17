@@ -2,14 +2,14 @@
 
 ## What is open before launch?
 
-**We are not taking new outside implementation work.** Maintainers will build the protocol until the consensus rules are frozen and the network is deployed. That covers new `/claim` requests, credit-only tasks and small tasks that normally need no claim. Old claim instructions, credit amounts and RFC reward tiers are no longer offers.
+**We are not taking new outside implementation work.** Maintainers will build the protocol until the consensus rules are frozen and the network is deployed. That covers new `/claim` requests, credit-only tasks and small tasks that normally need no claim. Old claim instructions, credit amounts and RFC reward tiers are no longer offers. The one exception is `T4` credit for accepted executable security breaks on `main` (see [SECURITY.md](./SECURITY.md)).
 
 - **Already working with us?** Continue your PR, draft, active claim or agreed task under its original terms. The usual deadlines, review checks and [credit rules](./INCENTIVES.md) apply.
 - **Review a change.** Choose an [open PR](https://github.com/post-quantum-reserve/core/pulls) and follow [REVIEW.md](./REVIEW.md).
 - **Discuss the design.** Compare proposals in the [open RFCs](./rfcs/README.md) or share research in [Discussions](https://github.com/post-quantum-reserve/core/discussions).
 - **Report a security issue.** Follow [SECURITY.md](./SECURITY.md). Security reporting remains open.
 
-After launch we plan to open a bug bounty and a public red-team window instead of task credit. The [draft terms](./INCENTIVES.md#draft-post-launch-bug-bounty) are not in effect yet. We will announce the program here and in [SECURITY.md](./SECURITY.md). See the [pre-launch policy](./INCENTIVES.md#no-new-external-implementation-work-before-launch) for details.
+Instead of task credit, we plan a time-boxed public red-team window on a spec-locked, reproducibly tagged release running on a test network before the Mainnet freeze, then a standing bug bounty once Mainnet is frozen and deployed. The [draft terms](./INCENTIVES.md#draft-post-launch-bug-bounty) are not in effect yet. We will announce the program here and in [SECURITY.md](./SECURITY.md). See the [pre-launch policy](./INCENTIVES.md#no-new-external-implementation-work-before-launch) for details.
 
 ## Working on an existing task
 

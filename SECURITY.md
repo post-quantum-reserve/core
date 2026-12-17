@@ -23,4 +23,4 @@ During Phase 0 (Pre-Mainnet, No Live Funds at Risk), accepted executable Red-Tea
 
 ## Planned post-launch bug bounty
 
-Once the consensus rules are frozen and the network is deployed, we plan to open a bug bounty and a public red-team window. The [draft terms](./INCENTIVES.md#draft-post-launch-bug-bounty) are not in effect, and nothing in them offers a reward today. We will announce the program here.
+We plan a time-boxed public red-team window on a spec-locked, reproducibly tagged release running on a test network before the Mainnet freeze, then a standing bug bounty once Mainnet is frozen and deployed. The [draft terms](./INCENTIVES.md#draft-post-launch-bug-bounty) are not in effect, and nothing in them offers a reward today. We will announce the program here.
