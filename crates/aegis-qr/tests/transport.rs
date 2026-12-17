@@ -3,10 +3,13 @@
 
 use aegis_qr::bbqr::{self, BbqrDecoder, BbqrError, Encoding, FileType};
 use aegis_qr::cbor;
-use aegis_qr::fountain::{FountainDecoder, FountainEncoder, FountainError, Part, MAX_SEQ_LEN};
+use aegis_qr::fountain::{
+    FountainDecoder, FountainEncoder, FountainError, FragmentChooser, Part, RandomSampler,
+    MAX_MIXED_BYTES, MAX_MIXED_ENTRIES, MAX_SEQ_LEN,
+};
 use aegis_qr::text::{self, hex_decode, TextError};
 use aegis_qr::ur::{self, UrDecoder, UrEncoder, UrError};
-use aegis_qr::xoshiro::Xoshiro256;
+use aegis_qr::xoshiro::{int_from_double, Xoshiro256};
 use aegis_qr::{Payload, Progress, ScanError, Scanner};
 
 const BBQR_VECTORS: &str = include_str!("data/bbqr_vectors.txt");
@@ -582,4 +585,141 @@ fn bbqr_series_storage_is_bounded_before_completion() {
     assert_eq!(refused_at, Some((4, BbqrError::Inflate)));
     // Four frames (exactly 4 MiB) are still accepted.
     assert_eq!(d.progress(), Some((4, 10)));
+}
+
+#[test]
+fn draws_of_one_never_index_past_the_end() {
+    // DeepSeek and Muse reviews of 7c2c53d: next_double() can be exactly 1.0,
+    // and d * count can round up to count for d just below 1.0.
+    let below_one = 1.0 - f64::EPSILON / 2.0; // 1 - 2^-53, the largest double < 1
+    for count in [
+        1u64,
+        2,
+        3,
+        7,
+        10,
+        255,
+        256,
+        1000,
+        2048,
+        1 << 40,
+        (1 << 53) + 1,
+        u64::MAX,
+    ] {
+        assert_eq!(int_from_double(1.0, 0, count), count - 1, "count {count}");
+        assert!(
+            int_from_double(below_one, 0, count) < count,
+            "count {count}"
+        );
+        assert_eq!(
+            int_from_double(1.0, 5, count.min(1 << 60)),
+            5 + count.min(1 << 60) - 1
+        );
+        assert_eq!(int_from_double(0.0, 5, count), 5);
+    }
+    for n in [1usize, 2, 11, 2048] {
+        let weights: Vec<f64> = (1..=n).map(|d| 1.0 / d as f64).collect();
+        let s = RandomSampler::new(&weights);
+        for (r1, r2) in [(1.0, 1.0), (1.0, 0.0), (below_one, below_one), (0.0, 1.0)] {
+            assert!(s.sample(r1, r2) < n);
+        }
+    }
+}
+
+#[test]
+fn completed_but_refused_series_does_not_wedge_the_scanner() {
+    // DeepSeek review of 7c2c53d: a refused completed payload used to latch.
+    let psbt = psbt_bytes();
+    let good = ur::encode_single("crypto-psbt", &cbor::encode_bytes(&psbt));
+    let mut s = Scanner::new();
+    let account = ur::encode_single("crypto-account", &cbor::encode_bytes(b"x"));
+    assert_eq!(
+        s.receive(&account),
+        Err(ScanError::Ur(UrError::UnsupportedType))
+    );
+    assert_eq!(
+        s.receive(&good).unwrap(),
+        Progress::Complete(Payload::Psbt(psbt.clone()))
+    );
+
+    let mut s = Scanner::new();
+    let empty = ur::encode_single("crypto-psbt", &cbor::encode_bytes(b""));
+    assert_eq!(s.receive(&empty), Err(ScanError::Size));
+    assert_eq!(
+        s.receive(&good).unwrap(),
+        Progress::Complete(Payload::Psbt(psbt.clone()))
+    );
+
+    let mut s = Scanner::new();
+    let frames = bbqr::split(&psbt, FileType::Transaction, Encoding::Hex, 4000).unwrap();
+    assert_eq!(s.receive(&frames[0]), Err(ScanError::KindMismatch));
+    let (_, series) = bbqr_series();
+    assert_eq!(scan_after(&mut s, &series[3]), Payload::Psbt(psbt.clone()));
+    // And a UR series whose checksum is wrong starts over too.
+    let mut s = Scanner::new();
+    let mut e = FountainEncoder::new(&cbor::encode_bytes(&psbt), 400, 10, 0);
+    let mut err = None;
+    for _ in 0..e.seq_len() {
+        let mut p = e.next_part();
+        p.checksum ^= 1;
+        let f = format!(
+            "ur:crypto-psbt/{}-{}/{}",
+            p.seq_num,
+            p.seq_len,
+            aegis_qr::bytewords::encode_minimal(&p.to_cbor())
+        );
+        if let Err(x) = s.receive(&f) {
+            err = Some(x);
+        }
+    }
+    assert_eq!(
+        err,
+        Some(ScanError::Ur(UrError::Fountain(FountainError::Checksum)))
+    );
+    assert_eq!(
+        s.receive(&good).unwrap(),
+        Progress::Complete(Payload::Psbt(psbt))
+    );
+}
+
+fn scan_after(s: &mut Scanner, frames: &[String]) -> Payload {
+    for f in frames {
+        if let Progress::Complete(p) = s.receive(f).unwrap() {
+            return p;
+        }
+    }
+    panic!("scan did not complete");
+}
+
+#[test]
+fn mixed_parts_are_bounded_in_count_and_bytes() {
+    // DeepSeek and Muse reviews of 7c2c53d: keys were not charged and the
+    // entry count was unbounded. Feed many distinct mixed parts of the largest
+    // allowed shape: seq_len = MAX_SEQ_LEN, one-byte fragments.
+    let seq_len = MAX_SEQ_LEN;
+    let checksum = 0xdead_beef;
+    let chooser = FragmentChooser::new(seq_len, checksum);
+    let mut d = FountainDecoder::new();
+    let mut seq_num = seq_len as u32 + 1;
+    let mut fed = 0;
+    while fed < MAX_MIXED_ENTRIES + 256 {
+        if chooser.choose(seq_num).len() > 1 {
+            let p = Part {
+                seq_num,
+                seq_len,
+                message_len: seq_len,
+                checksum,
+                data: vec![fed as u8],
+            };
+            d.receive(&p).unwrap();
+            fed += 1;
+        }
+        seq_num += 1;
+        let (n, bytes) = d.mixed_held();
+        assert!(
+            n <= MAX_MIXED_ENTRIES && bytes <= MAX_MIXED_BYTES,
+            "{n} entries, {bytes} bytes"
+        );
+    }
+    assert!(d.mixed_held().0 > 0);
 }

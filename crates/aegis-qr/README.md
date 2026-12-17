@@ -32,13 +32,15 @@ let mut out = aegis_qr::ur::UrEncoder::psbt(&rebuilt_psbt, 200);
 loop { show_qr(&out.next_part_qr()); }
 ```
 
-A refused frame returns an error and keeps the progress made so far, so the app can keep scanning. A frame in a different format from the scan in progress is refused (`FormatChanged`).
+A refused frame returns an error; see Strictness for when progress is kept. A frame in a different format from the scan in progress is refused (`FormatChanged`).
 
 ## Strictness and bounds
 
 - UR: the scheme, type (`[a-z0-9-]`) and `seqNum-seqLen` field are checked; the sequence in the path must equal the one inside the part; bytewords checksums are verified; CBOR must be deterministic (shortest heads, definite lengths, no trailing bytes). Every part must agree with the first on fragment count, message length, checksum and fragment size, and those must be consistent with each other.
 - BBQr: the header is parsed exactly; every frame shares the first six header characters; every frame but the last has the same length; each frame decodes to whole bytes on its own; hex must be upper case; Base32 must be canonical (zero padding bits); a duplicate frame must be identical.
-- Bounds: decoded messages at most 4 MiB (`MAX_MESSAGE_LEN`); a BBQr series is refused as soon as its stored text exceeds what 4 MiB needs, before it completes; at most 10,000 fountain fragments, at most 16 MiB held in unsolved mixed fragments. `Z` data is inflated with the same 4 MiB limit, so a compressed bomb is refused.
+- Bounds: decoded messages at most 4 MiB (`MAX_MESSAGE_LEN`); a BBQr series is refused as soon as its stored text exceeds what 4 MiB needs, before it completes; at most 2,048 fountain fragments; at most 2,048 unsolved mixed parts holding at most 16 MiB, counting both data and fragment-index keys (further mixed parts are dropped, which only slows an honest scan). `Z` data is inflated with the same 4 MiB limit, so a compressed bomb is refused.
+- A frame refused before its series completes keeps the progress made so far. A series that completes but is refused (bad checksum, unsupported UR type, wrong kind, size) is dropped, so the next frame starts a fresh scan.
+- `next_double` follows the reference and can return exactly 1.0; every index derived from it is clamped to the last valid index, which leaves the published vectors unchanged.
 - `no_std` with `alloc`, `#![forbid(unsafe_code)]`. Builds for `thumbv7em-none-eabihf`.
 
 The fountain code uses `f64`, because BCR-2024-001 defines its degree sampler in IEEE-754 doubles and encoder and decoder must agree bit for bit. This is transport code, outside consensus and outside the checker, so the repository's float ban for consensus code (L003) does not apply. The spec vectors pin the arithmetic.

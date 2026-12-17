@@ -1,6 +1,7 @@
 //! One entry point for QR frames of any supported format.
 
 use crate::bbqr::{self, BbqrDecoder, BbqrError, FileType};
+use crate::fountain::FountainError;
 use crate::text::{self, TextError};
 use crate::ur::{UrDecoder, UrError};
 use crate::MAX_MESSAGE_LEN;
@@ -51,10 +52,10 @@ pub enum Progress {
     Complete(Payload),
 }
 
-/// Why a frame was refused. The scan keeps its progress; the app shows the
-/// error and keeps scanning. After a UR checksum failure
-/// (`Ur(Fountain(Checksum))`) every later frame gives the same error, so the
-/// app should call [`Scanner::reset`] and scan again.
+/// Why a frame was refused. A frame refused before its series completes
+/// leaves the progress made so far, so the app can keep scanning. A series
+/// that completes but is then refused (bad checksum, unsupported UR type,
+/// wrong kind, size) is dropped, and the next frame starts a fresh scan.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScanError {
     /// A UR frame was refused.
@@ -118,9 +119,22 @@ impl Scanner {
             let Some(Mode::Ur(d)) = &mut self.mode else {
                 return Err(ScanError::FormatChanged);
             };
-            d.receive(frame).map_err(ScanError::Ur)?;
+            if let Err(e) = d.receive(frame) {
+                if e == UrError::Fountain(FountainError::Checksum) {
+                    // Every fragment arrived but the message is corrupt:
+                    // start a fresh scan with the next frame.
+                    self.mode = None;
+                }
+                return Err(ScanError::Ur(e));
+            }
             if let Some(ur) = d.result() {
-                let psbt = ur.psbt().map_err(ScanError::Ur)?;
+                let psbt = match ur.psbt() {
+                    Ok(p) => p,
+                    Err(e) => {
+                        self.mode = None;
+                        return Err(ScanError::Ur(e));
+                    }
+                };
                 return self.complete(psbt, Some(true));
             }
             let (received, expected) = d.progress().unwrap_or((0, 0));
@@ -167,12 +181,16 @@ impl Scanner {
         bytes: Vec<u8>,
         declared_psbt: Option<bool>,
     ) -> Result<Progress, ScanError> {
+        // A completed series that is refused here must not wedge the
+        // scanner: drop it so the next frame starts a fresh scan.
         if bytes.is_empty() || bytes.len() > MAX_MESSAGE_LEN {
+            self.mode = None;
             return Err(ScanError::Size);
         }
         let payload = Payload::classify(bytes);
         if let Some(psbt) = declared_psbt {
             if psbt != matches!(payload, Payload::Psbt(_)) {
+                self.mode = None;
                 return Err(ScanError::KindMismatch);
             }
         }
