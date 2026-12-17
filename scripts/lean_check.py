@@ -4,10 +4,11 @@ Run from the repository root after `lake build` in the package:
 python3 -I scripts/lean_check.py lean/CoreLemmas [--paranoid]
 python3 -m unittest discover -s scripts -p test_lean_check.py
 
-1. Coverage: every module under lean/<pkg>/ must have a built .olean that is
-   newer than its source, so a module outside the default targets cannot
-   escape the replay, and neither can a stale or pre-seeded .olean (CI also
-   deletes every .lake directory before `lake build`).
+1. Coverage: every module under lean/<pkg>/, executable roots included, must
+   have a built .olean that is newer than its source, so a module outside the
+   default targets cannot escape the replay, and neither can a stale or
+   pre-seeded .olean (CI also deletes every .lake directory before
+   `lake build`).
 2. scripts/lean_export.lean exports the constants those modules declare,
    with all their dependencies, and `lake check --from-export` replays the
    export in a bwrap sandbox, accepting only propext, Classical.choice and
@@ -15,11 +16,14 @@ python3 -m unittest discover -s scripts -p test_lean_check.py
    read `require ... from "../CoreLemmas"`, two default-target executables
    collide on `main`, and its whole-environment export of `import Std` made
    nanoda exceed 30 GB on monetary-invariants.
-Executable roots (tooling) and AxiomCheck.lean (a text manifest) are skipped.
-The executable roots come from Lake itself: a lakefile.lean is translated with
-`lake translate-config toml`, so strings, comments, attributes and «» names are
-read exactly as `lake build` reads them, and a lakefile that Lake cannot load
-fails the check.
+Library modules are replayed in one export. Each lean_exe root is replayed in
+an export of its own, restricted to its theorems and axioms (and skipped if it
+has none), because every root defines `main`. So declaring a module as an
+executable root does not keep a proof out of coverage or replay.
+AxiomCheck.lean (a text manifest) is skipped. The executable roots come from
+Lake itself: a lakefile.lean is translated with `lake translate-config toml`,
+so strings, comments, attributes and «» names are read exactly as
+`lake build` reads them, and a lakefile that Lake cannot load fails the check.
 Prints one Markdown table row: package, coverage, result, wall time and peak
 RSS of the largest child process.
 """
@@ -75,38 +79,65 @@ def exe_roots(pkg: Path) -> set[str]:
     return {lean_name(e.get("root", e["name"])) for e in lake_config(pkg).get("lean_exe", [])}
 
 
-def modules(pkg: Path) -> list[Path]:
-    """Relative paths of the package's proof and library modules."""
-    skip = exe_roots(pkg)
-    found = []
+def split_modules(pkg: Path) -> tuple[list[Path], list[Path]]:
+    """Relative paths of the package's library modules and of its lean_exe root modules."""
+    roots = exe_roots(pkg)
+    libs, exes = [], []
     for src in sorted(pkg.rglob("*.lean")):
         rel = src.relative_to(pkg)
         if rel.parts[0] == ".lake" or str(rel) in TEXT_ONLY:
             continue
-        if ".".join(rel.with_suffix("").parts) not in skip:
-            found.append(rel)
-    return found
+        (exes if module_name(rel) in roots else libs).append(rel)
+    return libs, exes
+
+
+def modules(pkg: Path) -> list[Path]:
+    """Relative paths of the package's proof and library modules."""
+    return split_modules(pkg)[0]
+
+
+def module_name(rel: Path) -> str:
+    return ".".join(rel.with_suffix("").parts)
 
 
 def uncovered(pkg: Path, mods: list[Path] | None = None) -> list[str]:
-    """Return modules under pkg with no .olean, or one older than the source."""
+    """Return modules under pkg (exe roots included) with no .olean, or one older than the source."""
     out = pkg / ".lake" / "build" / "lib" / "lean"
     missing = []
-    for rel in modules(pkg) if mods is None else mods:
+    for rel in sum(split_modules(pkg), []) if mods is None else mods:
         olean = out / rel.with_suffix(".olean")
         if not olean.is_file() or olean.stat().st_mtime < (pkg / rel).stat().st_mtime:
             missing.append(str(rel))
     return missing
 
 
-def replay(pkg: Path, mods: list[Path], paranoid: bool) -> int:
-    names = [".".join(rel.with_suffix("").parts) for rel in mods]
+def replay(pkg: Path, libs: list[Path], exes: list[Path], paranoid: bool) -> int:
+    """Replay the library modules together, then the theorems of each executable root.
+
+    Executable roots each define `main`, so they cannot share one environment. Each root's
+    own theorems and axioms are replayed on their own, so a lean_exe root cannot keep a
+    proof out of replay; tooling roots that declare none (Axioms, ExportVectors) are skipped
+    rather than exporting the `Lean` meta-level code they import.
+    """
+    groups = ([([module_name(rel) for rel in libs], False)] if libs else []) + \
+        [([module_name(rel)], True) for rel in exes]
+    for names, thms_only in groups:
+        code = replay_group(pkg, names, thms_only, paranoid)
+        if code:
+            return code
+    return 0
+
+
+def replay_group(pkg: Path, names: list[str], thms_only: bool, paranoid: bool) -> int:
+    flag = ["--theorems-only"] if thms_only else []
     with tempfile.NamedTemporaryFile(suffix=".ndjson") as export:
-        code = subprocess.run(["lake", "env", "lean", "--run", str(EXPORTER), *names],
+        code = subprocess.run(["lake", "env", "lean", "--run", str(EXPORTER), *flag, *names],
                               cwd=pkg, stdout=export).returncode
         if code:  # `lean --run` reports errors on stdout
             print(Path(export.name).read_text()[:4000], file=sys.stderr)
             return code
+        if thms_only and Path(export.name).stat().st_size == 0:
+            return 0  # an executable root with no theorems or axioms
         cmd = ["lake", "check", f"--from-export={export.name}"]
         return subprocess.run(cmd + (["--paranoid"] if paranoid else []), cwd=pkg).returncode
 
@@ -118,16 +149,17 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     try:  # the lakefile is evaluated once; OSError includes a missing `lake`
-        mods = modules(args.pkg) if args.pkg.is_dir() else []
-        missing = uncovered(args.pkg, mods)
+        libs, exes = split_modules(args.pkg) if args.pkg.is_dir() else ([], [])
+        missing = uncovered(args.pkg, libs + exes)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError,
             tomllib.TOMLDecodeError) as err:
         print(f"::error::{args.pkg}: cannot read the Lake configuration: {err}", file=sys.stderr)
         return 1
-    if not mods:
+    if not libs + exes:
         print(f"::error::{args.pkg}: no Lean modules to check", file=sys.stderr)
         return 1
-    coverage = "all modules built" if not missing else "missing " + ", ".join(missing)
+    coverage = (f"all {len(libs)} modules and {len(exes)} exe roots built" if not missing
+                else "missing " + ", ".join(missing))
     if missing:
         print(f"::error::{args.pkg}: no fresh .olean from the default targets: "
               f"{', '.join(missing)}",
@@ -137,7 +169,7 @@ def main(argv=None) -> int:
     if missing:
         code, result = 1, "not run"
     else:
-        code = replay(args.pkg, mods, args.paranoid)
+        code = replay(args.pkg, libs, exes, args.paranoid)
         result = "accepted" if code == 0 else f"failed (exit {code})"
     wall = time.monotonic() - start
 

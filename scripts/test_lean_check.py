@@ -1,10 +1,12 @@
 """Run python3 -m unittest discover -s scripts -p test_lean_check.py.
 
-Tests that read a lakefile.lean need `lake` on PATH (the replay job runs them with
-LEAN_CHECK_REQUIRE_LAKE=1). Without `lake` they are skipped, unless that variable is set.
+Tests that read a lakefile.lean need `lake` on PATH, and the end-to-end replay test also
+needs a working bwrap sandbox. The replay job runs them with LEAN_CHECK_REQUIRE_LAKE=1,
+which turns a missing `lake` or sandbox into an error instead of a skip.
 """
 import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,6 +19,20 @@ HAVE_LAKE = shutil.which("lake") is not None
 if not HAVE_LAKE and os.environ.get("LEAN_CHECK_REQUIRE_LAKE") == "1":
     raise RuntimeError("LEAN_CHECK_REQUIRE_LAKE=1 but `lake` is not on PATH")
 needs_lake = unittest.skipUnless(HAVE_LAKE, "lake not on PATH")
+
+
+def sandbox_works() -> bool:
+    try:
+        return subprocess.run(["bwrap", "--unshare-all", "--ro-bind", "/", "/", "true"],
+                              capture_output=True).returncode == 0
+    except OSError:
+        return False
+
+
+HAVE_SANDBOX = HAVE_LAKE and sandbox_works()
+if not HAVE_SANDBOX and os.environ.get("LEAN_CHECK_REQUIRE_LAKE") == "1":
+    raise RuntimeError("LEAN_CHECK_REQUIRE_LAKE=1 but bwrap cannot start a sandbox")
+needs_sandbox = unittest.skipUnless(HAVE_SANDBOX, "lake or a working bwrap sandbox missing")
 
 
 def touch(root: Path, *paths: str) -> None:
@@ -66,10 +82,22 @@ class CoverageTests(unittest.TestCase):
             pkg = Path(d)
             touch(pkg, "AxiomCheck.lean", "Axioms.lean", "ExportVectors.lean", "Pkg.lean",
                   "Pkg/Spec.lean", ".lake/packages/Dep/Dep.lean",
-                  ".lake/build/lib/lean/Pkg.olean", ".lake/build/lib/lean/Pkg/Spec.olean")
+                  ".lake/build/lib/lean/Pkg.olean", ".lake/build/lib/lean/Pkg/Spec.olean",
+                  ".lake/build/lib/lean/Axioms.olean", ".lake/build/lib/lean/ExportVectors.olean")
             (pkg / "lakefile.toml").write_text(LAKEFILE_TOML)
             self.assertEqual(m.uncovered(pkg), [])
-            self.assertEqual(set(m.modules(pkg)), {Path("Pkg.lean"), Path("Pkg/Spec.lean")})
+            libs, exes = m.split_modules(pkg)
+            self.assertEqual(set(libs), {Path("Pkg.lean"), Path("Pkg/Spec.lean")})
+            self.assertEqual(set(exes), {Path("Axioms.lean"), Path("ExportVectors.lean")})
+
+    def test_exe_root_is_still_covered(self):
+        # DeepSeek and Muse reviews on e6a729d: naming a module as a lean_exe root must not
+        # take it out of coverage (or replay, see replay()).
+        with tempfile.TemporaryDirectory() as d:
+            pkg = Path(d)
+            touch(pkg, "Pkg.lean", "Pkg/Proof.lean", ".lake/build/lib/lean/Pkg.olean")
+            (pkg / "lakefile.toml").write_text('[[lean_exe]]\nname = "x"\nroot = "Pkg.Proof"\n')
+            self.assertEqual(m.uncovered(pkg), ["Pkg/Proof.lean"])
 
     def test_exe_roots_toml(self):
         cases = [
@@ -155,6 +183,28 @@ class CoverageTests(unittest.TestCase):
             touch(pkg, "Pkg.lean", "Pkg/Orphan.lean", ".lake/build/lib/lean/Pkg.olean")
             lakefile(pkg, "/-\n  root := `Pkg.Orphan\n-/\n")
             self.assertEqual(m.uncovered(pkg), ["Pkg/Orphan.lean"])
+
+    @needs_sandbox
+    def test_replay_accepts_standard_axioms_and_rejects_others(self):
+        # End to end: lake build, export and `lake check --paranoid` on a scratch package.
+        # Muse and DeepSeek reviews on e6a729d asked for both branches, and for an exe root.
+        clean = "theorem t (p : Prop) (h : p) : p ∨ False := Or.inl h\n"
+        bad = "axiom myAx : False\ntheorem u : 1 = 2 := myAx.elim\n"
+        exe = 'def main : IO Unit := IO.println "x"\n'
+        cases = [
+            ({"Pkg.lean": clean, "Tool.lean": exe}, 0),
+            ({"Pkg.lean": bad, "Tool.lean": exe}, 1),
+            ({"Pkg.lean": clean, "Tool.lean": bad + exe}, 1),
+        ]
+        for files, expected in cases:
+            with self.subTest(files=files), tempfile.TemporaryDirectory() as d:
+                pkg = Path(d)
+                lakefile(pkg, "@[default_target]\nlean_lib Pkg\n\n"
+                         "@[default_target]\nlean_exe tool where\n  root := `Tool\n")
+                for name, text in files.items():
+                    (pkg / name).write_text(text)
+                subprocess.run(["lake", "build"], cwd=pkg, check=True, capture_output=True)
+                self.assertEqual(m.main([d, "--paranoid"]), expected)
 
     def test_stale_or_preseeded_olean_is_not_coverage(self):
         # Gemini review on 53b0714: an .olean older than its source (left behind after the
