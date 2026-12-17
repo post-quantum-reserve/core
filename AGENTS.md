@@ -17,6 +17,8 @@ All autonomous coding agents (Antigravity, Claude Code, Codex, OpenCode, Gemini 
 
 ## 1. Branching, Issues & Pull Request Workflow
 
+**Testnet v0.** Follow the [implementation pause](./INCENTIVES.md#testnet-v0-implementation-pause) before applying the claim rules below. Do not recruit, advertise or claim new external implementation tasks, including unclaimed micro-tasks. Preserve existing PRs, active claims and agreed work. Maintainer development, independent reviews, research, design discussion and security reporting continue.
+
 1. **Never push directly to `main`.** All changes must go through a Pull Request and pass CI gates (`G0`–`G3`) plus maintainer review.
 2. **Pre-Accepted Issues & RFCs Only:** Every external PR must link to an open GitHub Issue or an open RFC under [`rfcs/`](./rfcs/README.md). Unsolicited drive-by PRs are closed without review. *(Maintainer governance and policy PRs are exempt from the linked-issue requirement.)*
 3. **Branch Naming Convention:**

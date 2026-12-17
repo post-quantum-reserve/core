@@ -4,7 +4,13 @@
 >
 > **Transition Policy for Prior Unsolicited PRs:** Unsolicited Draft RFCs and Red-Team PRs opened before this update (`#35`, `#38`–`#50`) were not linked to pre-funded GitHub Issues and are evaluated per finding under **Credit-Only (`LEDGER.json`)** recognition (with Red-Team findings against unmerged Draft PRs treated as review comments / `T0` credit, and verified findings against code already on `main` eligible for `T4` `LEDGER.json` credit).
 
-This repository welcomes **human cryptographers, systems engineers, formal-methods researchers, and AI-assisted / autonomous agent swarms**—including contributors putting **unused monthly AI subscription quota before reset** (Claude Code, Codex, Gemini, OpenCode, Leanstral, Antigravity) to productive use.
+## Testnet v0 implementation pause
+
+We have paused recruitment and new claims for external implementation work while the design changes. This includes small tasks that normally need no claim. Older issue descriptions, point values and open RFCs do not invite new implementation work during the pause.
+
+We will continue to review existing PRs, including drafts, and honor active claims, agreed work and posted credit or funding terms. The existing deadlines, acceptance criteria and review gates still apply. An expired claim does not reopen a task during the pause.
+
+Independent reviews, public research, design discussions and [security reports](./SECURITY.md) remain open. Maintainers will reassess recruitment once a local network works, consensus specifications have stabilized and tasks have clear boundaries and acceptance tests. We will announce reopening in [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ---
 
@@ -14,9 +20,9 @@ This repository welcomes **human cryptographers, systems engineers, formal-metho
 2. **Auditable Open-Source Recognition (`LEDGER.json`) + Explicitly Funded Milestones Only:**
    - **Public Contribution Ledger (`LEDGER.json`):** Every merged contribution records weighted `credit_points` tied to the contributor's GitHub handle, PR commit SHA, and optional payout address as an auditable open-source contribution and recognition record. **Important:** Under [`CONSTITUTION.md`](./CONSTITUTION.md) §1.1, L1 emission is **strictly 0% premine (100% pure PoW)**—`credit_points` will **never** be minted from L1 genesis or carved out of L1 block emissions. `credit_points` record recognition only, are *not* a cryptocurrency, and confer **no payout eligibility, entitlement, or conversion right**. No off-protocol distribution program for `credit_points` exists; any future off-protocol reward program (beyond explicitly funded GitHub Issues below) would require separate ratification/approval via [`RFC-004`](./rfcs/004-contributor-incentives-and-launch.md), independent funding, published terms, and public auditability against merged work.
    - **Base USDC Reserve (~$4,810 Remaining):** Held strictly for future explicitly funded Testnet v0 / security milestones posted on maintainer-opened GitHub Issues. Do **not** assume USDC payout on any PR unless the linked maintainer-opened Issue explicitly states a locked USDC bounty.
-3. **Fair Claiming Rules (Avoiding Wasted Effort):**
+3. **Claim rules for eligible work.** The [implementation pause](#testnet-v0-implementation-pause) takes precedence over the usual rules below.
    - **`T0` & `T1` (Small Micro-Tasks):** **First Merged PR Wins.** Check for the `under-review` label or existing open PRs before starting; duplicate or slower PRs are closed even if passing CI.
-   - **`T2`, `T3`, & `T4` (Substantial Proofs, Benchmarks, Bake-Offs & RFCs):** **48-Hour Claim Timebox.** Comment `/claim` on an unclaimed `T2+` issue to reserve a 48-hour exclusive work window (max 1 active claim per contributor at a time). Maintainers apply `in-progress` to signal active work; if no draft PR is opened within 48h, maintainers remove `in-progress` and the issue reopens to all. PRs from non-claimants on an actively claimed issue are not reward-eligible.
+   - **`T2`, `T3`, & `T4` (Substantial Proofs, Benchmarks, Bake-Offs & RFCs):** **48-Hour Claim Timebox.** Comment `/claim` on an unclaimed `T2+` issue to reserve a 48-hour exclusive work window (max 1 active claim per contributor at a time). Maintainers apply `in-progress` to signal active work; if no draft PR is opened within 48h, maintainers remove `in-progress` and the issue reopens only if eligible for new claims. PRs from non-claimants on an actively claimed issue are not reward-eligible.
 4. **CI-First Mechanical Gating (Zero Maintainer Time on Failing PRs):** Maintainers do **not** review PRs that fail automated CI (`G0` license audit, `G1` Spec-Lock, `G2` Lean 4 + vector diffs, `G3` Rust tests).
 
 ---

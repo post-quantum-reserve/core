@@ -1,0 +1,545 @@
+//! Behaviour the phone relies on: lossy and out-of-order scans, BBQr series
+//! from an independent encoder, bare-text frames, and refusals.
+
+use aegis_qr::bbqr::{self, BbqrDecoder, BbqrError, Encoding, FileType};
+use aegis_qr::cbor;
+use aegis_qr::fountain::{FountainDecoder, FountainEncoder, FountainError, Part, MAX_SEQ_LEN};
+use aegis_qr::text::{self, hex_decode, TextError};
+use aegis_qr::ur::{self, UrDecoder, UrEncoder, UrError};
+use aegis_qr::xoshiro::Xoshiro256;
+use aegis_qr::{Payload, Progress, ScanError, Scanner};
+
+const BBQR_VECTORS: &str = include_str!("data/bbqr_vectors.txt");
+
+/// (expected bytes, series of frames) from data/bbqr_vectors.txt.
+fn bbqr_series() -> (Vec<u8>, Vec<Vec<String>>) {
+    let mut expected = Vec::new();
+    let mut series: Vec<Vec<String>> = Vec::new();
+    for line in BBQR_VECTORS.lines() {
+        if let Some(h) = line.strip_prefix("# expected ") {
+            expected = hex_decode(h).unwrap();
+        } else if line.starts_with("# series") {
+            series.push(Vec::new());
+        } else if !line.is_empty() {
+            series.last_mut().unwrap().push(line.to_string());
+        }
+    }
+    (expected, series)
+}
+
+fn psbt_bytes() -> Vec<u8> {
+    bbqr_series().0
+}
+
+fn scan_all<'a>(frames: impl IntoIterator<Item = &'a String>) -> Result<Payload, ScanError> {
+    let mut s = Scanner::new();
+    for f in frames {
+        if let Progress::Complete(p) = s.receive(f)? {
+            return Ok(p);
+        }
+    }
+    panic!("scan did not complete");
+}
+
+#[test]
+fn bbqr_independent_vectors_decode_in_any_order() {
+    let (expected, series) = bbqr_series();
+    assert_eq!(series.len(), 4);
+    assert!(expected.starts_with(b"psbt\xff"));
+    for frames in &series {
+        assert_eq!(scan_all(frames).unwrap(), Payload::Psbt(expected.clone()));
+        assert_eq!(
+            scan_all(frames.iter().rev()).unwrap(),
+            Payload::Psbt(expected.clone())
+        );
+    }
+    // The Z series really is compressed, and the last series is one frame.
+    assert!(
+        series[2].iter().map(|f| f.len()).sum::<usize>()
+            < series[1].iter().map(|f| f.len()).sum::<usize>()
+    );
+    assert_eq!(series[3].len(), 1);
+}
+
+#[test]
+fn bbqr_split_round_trips_and_matches_reference_layout() {
+    let (expected, series) = bbqr_series();
+    // Same parameters as the Python reference: identical frames.
+    assert_eq!(
+        bbqr::split(&expected, FileType::Psbt, Encoding::Hex, 400).unwrap(),
+        series[0]
+    );
+    assert_eq!(
+        bbqr::split(&expected, FileType::Psbt, Encoding::Base32, 400).unwrap(),
+        series[1]
+    );
+    let frames = bbqr::split(&expected, FileType::Transaction, Encoding::Base32, 77).unwrap();
+    let mut d = BbqrDecoder::new();
+    for f in frames.iter().rev() {
+        d.receive(f).unwrap();
+    }
+    assert_eq!(d.result().unwrap(), &(FileType::Transaction, expected));
+    assert!(bbqr::split(b"x", FileType::Psbt, Encoding::Zlib, 100).is_none());
+    assert!(
+        bbqr::split(&[0u8; 5000], FileType::Psbt, Encoding::Hex, 2).is_none(),
+        "over 1295 frames"
+    );
+}
+
+#[test]
+fn bbqr_refusals() {
+    let (_, series) = bbqr_series();
+    let hex = &series[0];
+    let refuse = |frames: &[&str]| -> BbqrError {
+        let mut d = BbqrDecoder::new();
+        for f in frames {
+            if let Err(e) = d.receive(f) {
+                return e;
+            }
+        }
+        panic!("accepted: {frames:?}");
+    };
+    // Header problems.
+    assert_eq!(refuse(&["B$HP01"]), BbqrError::Header);
+    assert_eq!(refuse(&["B$XP0100AB"]), BbqrError::UnsupportedEncoding);
+    assert_eq!(refuse(&["B$HU0100AB"]), BbqrError::UnsupportedFileType);
+    assert_eq!(
+        refuse(&["B$HP0101AB"]),
+        BbqrError::Header,
+        "index past total"
+    );
+    assert_eq!(refuse(&["B$HP0000AB"]), BbqrError::Header, "zero parts");
+    // Data problems.
+    assert_eq!(
+        refuse(&["B$HP0100ab"]),
+        BbqrError::Text(TextError::Character),
+        "lower-case hex"
+    );
+    assert_eq!(refuse(&["B$HP0100ABC"]), BbqrError::Text(TextError::Length));
+    assert_eq!(refuse(&["B$2P0100A"]), BbqrError::Text(TextError::Length));
+    assert_eq!(
+        refuse(&["B$2P0100AB"]),
+        BbqrError::Text(TextError::NonCanonical)
+    );
+    // Series problems: another encoding, a conflicting duplicate, unequal
+    // non-final lengths.
+    let other = hex[1].replacen("B$HP", "B$2P", 1);
+    assert_eq!(refuse(&[&hex[0], &other]), BbqrError::Mismatch);
+    let mut dup = hex[0].clone();
+    dup.replace_range(10..12, if &dup[10..12] == "00" { "11" } else { "00" });
+    assert_eq!(refuse(&[&hex[0], &dup]), BbqrError::Mismatch);
+    let short = &hex[1][..hex[1].len() - 2];
+    assert_eq!(refuse(&[&hex[0], short]), BbqrError::Mismatch);
+    // An exact duplicate is fine.
+    let mut d = BbqrDecoder::new();
+    d.receive(&hex[0]).unwrap();
+    d.receive(&hex[0]).unwrap();
+    assert_eq!(d.progress(), Some((1, hex.len())));
+}
+
+#[test]
+fn bbqr_zlib_bomb_is_bounded() {
+    // 8 MiB of zeros deflates to a few KiB; the decoder must stop at 4 MiB.
+    let zeros = vec![0u8; 8 * 1024 * 1024];
+    let packed = miniz_oxide_compress(&zeros);
+    let b32 = text::base32_encode(&packed);
+    let frames: Vec<String> = {
+        let per = 4000;
+        let n = b32.len().div_ceil(per);
+        let b36 = |x: usize| {
+            format!(
+                "{}",
+                std::char::from_digit(x as u32, 36)
+                    .unwrap()
+                    .to_ascii_uppercase()
+            )
+        };
+        assert!(n < 36);
+        b32.as_bytes()
+            .chunks(per)
+            .enumerate()
+            .map(|(i, c)| {
+                format!(
+                    "B$ZP0{}0{}{}",
+                    b36(n),
+                    b36(i),
+                    std::str::from_utf8(c).unwrap()
+                )
+            })
+            .collect()
+    };
+    let mut d = BbqrDecoder::new();
+    let mut err = None;
+    for f in &frames {
+        if let Err(e) = d.receive(f) {
+            err = Some(e);
+        }
+    }
+    assert_eq!(err, Some(BbqrError::Inflate));
+}
+
+/// Raw deflate of `data` with stored blocks is too big; build a minimal
+/// fixed-Huffman stream by hand: literal 0, then repeated (length 258,
+/// distance 1) matches.
+fn miniz_oxide_compress(data: &[u8]) -> Vec<u8> {
+    assert!(data.iter().all(|&b| b == 0));
+    let mut w = BitWriter::default();
+    w.bits(1, 1); // BFINAL
+    w.bits(1, 2); // BTYPE = fixed Huffman
+    w.huff(0b00110000, 8); // literal 0
+    let mut left = data.len() - 1;
+    while left >= 258 {
+        w.huff(0b11000101, 8); // length code 285 = 258
+        w.huff(0, 5); // distance code 0 = 1
+        left -= 258;
+    }
+    for _ in 0..left {
+        w.huff(0b00110000, 8);
+    }
+    w.huff(0, 7); // end of block (256)
+    w.finish()
+}
+
+#[derive(Default)]
+struct BitWriter {
+    out: Vec<u8>,
+    acc: u32,
+    n: u32,
+}
+
+impl BitWriter {
+    fn bits(&mut self, v: u32, n: u32) {
+        for i in 0..n {
+            self.push((v >> i) & 1);
+        }
+    }
+    fn huff(&mut self, code: u32, n: u32) {
+        for i in (0..n).rev() {
+            self.push((code >> i) & 1);
+        }
+    }
+    fn push(&mut self, bit: u32) {
+        self.acc |= bit << self.n;
+        self.n += 1;
+        if self.n == 8 {
+            self.out.push(self.acc as u8);
+            self.acc = 0;
+            self.n = 0;
+        }
+    }
+    fn finish(mut self) -> Vec<u8> {
+        if self.n > 0 {
+            self.out.push(self.acc as u8);
+        }
+        self.out
+    }
+}
+
+#[test]
+fn ur_psbt_round_trip_with_losses() {
+    let psbt = psbt_bytes();
+    for max in [60, 200, 2000] {
+        let mut e = UrEncoder::psbt(&psbt, max);
+        let mut s = Scanner::new();
+        let mut rng = Xoshiro256::from_seed(&[max as u8]);
+        let mut sent = 0;
+        let payload = loop {
+            let f = e.next_part_qr();
+            sent += 1;
+            assert!(sent < 2000, "no convergence at max {max}");
+            // Drop about a third of the frames, as a moving camera does.
+            if e.seq_len() > 1 && rng.next_int(0, 3) == 0 {
+                continue;
+            }
+            if let Progress::Complete(p) = s.receive(&f).unwrap() {
+                break p;
+            }
+        };
+        assert_eq!(payload, Payload::Psbt(psbt.clone()));
+    }
+}
+
+#[test]
+fn ur_accepts_psbt_type_name_and_refuses_others() {
+    let psbt = psbt_bytes();
+    let c = cbor::encode_bytes(&psbt);
+    let mut s = Scanner::new();
+    let f = ur::encode_single("psbt", &c);
+    assert_eq!(
+        s.receive(&f).unwrap(),
+        Progress::Complete(Payload::Psbt(psbt.clone()))
+    );
+    let mut s = Scanner::new();
+    assert_eq!(
+        s.receive(&ur::encode_single("bytes", &c)),
+        Err(ScanError::Ur(UrError::UnsupportedType))
+    );
+    // A crypto-psbt whose bytes are not a PSBT.
+    let mut s = Scanner::new();
+    assert_eq!(
+        s.receive(&ur::encode_single(
+            "crypto-psbt",
+            &cbor::encode_bytes(b"\x02\x00\x00\x00")
+        )),
+        Err(ScanError::KindMismatch)
+    );
+}
+
+#[test]
+fn ur_refusals() {
+    let good = ur::encode_single("crypto-psbt", &cbor::encode_bytes(b"psbt\xff\x00"));
+    let e = |s: &str| ur::decode_single(s).unwrap_err();
+    assert_eq!(e("crypto-psbt/abcd"), UrError::Syntax);
+    assert_eq!(e("ur:crypto_psbt/abcd"), UrError::Syntax);
+    assert_eq!(e("ur:crypto-psbt"), UrError::Syntax);
+    assert_eq!(e("ur:a/b/c/d"), UrError::Syntax);
+    // Flip one letter of the body: unknown word or bad checksum.
+    let mut bad = good.clone();
+    let last = bad.pop().unwrap();
+    bad.push(if last == 'a' { 'e' } else { 'a' });
+    assert!(matches!(e(&bad), UrError::Bytewords(_)));
+    // Non-canonical CBOR inside: bytes length 5 written with a one-byte head.
+    let noncanon = [0x58, 0x05, b'p', b's', b'b', b't', 0xff];
+    let f = ur::encode_single("crypto-psbt", &noncanon);
+    assert_eq!(
+        ur::decode_single(&f).unwrap().psbt(),
+        Err(UrError::Cbor(cbor::CborError::NonCanonical))
+    );
+    // Trailing bytes after the byte string.
+    let mut trailing = cbor::encode_bytes(b"psbt\xff");
+    trailing.push(0);
+    let f = ur::encode_single("crypto-psbt", &trailing);
+    assert_eq!(
+        ur::decode_single(&f).unwrap().psbt(),
+        Err(UrError::Cbor(cbor::CborError::TrailingData))
+    );
+}
+
+#[test]
+fn ur_multipart_refusals() {
+    let psbt = psbt_bytes();
+    let mut e = UrEncoder::psbt(&psbt, 100);
+    let p1 = e.next_part();
+    let p2 = e.next_part();
+    // Sequence in the path disagrees with the part inside.
+    let lying = p2.replacen("/2-", "/3-", 1);
+    let mut d = UrDecoder::new();
+    assert_eq!(d.receive(&lying), Err(UrError::Mismatch));
+    // Type changes mid-scan.
+    let mut d = UrDecoder::new();
+    d.receive(&p1).unwrap();
+    assert_eq!(
+        d.receive(&p2.replacen("crypto-psbt", "psbt", 1)),
+        Err(UrError::Mismatch)
+    );
+    // A part from another message.
+    let mut other = UrEncoder::psbt(&psbt[..psbt.len() - 1], 100);
+    other.next_part();
+    assert_eq!(
+        d.receive(&other.next_part()),
+        Err(UrError::Fountain(FountainError::Mismatch))
+    );
+    // Leading zero in the sequence field.
+    assert_eq!(
+        ur::decode_single(&p1.replacen("/1-", "/01-", 1)).unwrap_err(),
+        UrError::Syntax
+    );
+    // Progress survives the refusals.
+    assert_eq!(d.progress().map(|p| p.0), Some(1));
+}
+
+#[test]
+fn fountain_refuses_inconsistent_headers() {
+    let base = Part {
+        seq_num: 1,
+        seq_len: 3,
+        message_len: 10,
+        checksum: 0,
+        data: vec![0; 4],
+    };
+    let bad = |f: &dyn Fn(&mut Part)| {
+        let mut p = base.clone();
+        f(&mut p);
+        FountainDecoder::new().receive(&p).unwrap_err()
+    };
+    assert_eq!(bad(&|p| p.seq_num = 0), FountainError::InvalidPart);
+    assert_eq!(bad(&|p| p.seq_len = 0), FountainError::InvalidPart);
+    assert_eq!(
+        bad(&|p| p.seq_len = MAX_SEQ_LEN + 1),
+        FountainError::InvalidPart
+    );
+    assert_eq!(
+        bad(&|p| p.message_len = 13),
+        FountainError::InvalidPart,
+        "3 x 4 < 13"
+    );
+    assert_eq!(
+        bad(&|p| p.message_len = 8),
+        FountainError::InvalidPart,
+        "last fragment empty"
+    );
+    assert_eq!(
+        bad(&|p| p.message_len = 5 * 1024 * 1024),
+        FountainError::InvalidPart
+    );
+    assert_eq!(bad(&|p| p.data.clear()), FountainError::InvalidPart);
+    // A wrong checksum is caught once every fragment is in.
+    let msg = b"0123456789";
+    let mut enc = FountainEncoder::new(msg, 4, 1, 0);
+    let mut d = FountainDecoder::new();
+    for _ in 0..3 {
+        let mut p = enc.next_part();
+        p.checksum ^= 1;
+        d.receive(&p).unwrap();
+    }
+    assert_eq!(d.result(), Some(&Err(FountainError::Checksum)));
+}
+
+#[test]
+fn scanner_bare_text_and_format_switches() {
+    let psbt = psbt_bytes();
+    let hex: String = psbt.iter().map(|b| format!("{b:02X}")).collect();
+    assert_eq!(scan_all([&hex]).unwrap(), Payload::Psbt(psbt.clone()));
+    let tx = "0200000000010000000000";
+    assert_eq!(
+        scan_all([&tx.to_string()]).unwrap(),
+        Payload::Transaction(hex_decode(tx).unwrap())
+    );
+    // Base64 PSBT text (BIP 174 "cHNidP8" prefix).
+    let b64 = "cHNidP8BAAoCAAAAAAAAAAAAAAA=";
+    assert_eq!(
+        scan_all([&b64.to_string()]).unwrap(),
+        Payload::Psbt(text::base64_decode(b64).unwrap())
+    );
+    assert_eq!(
+        Scanner::new().receive("cHNidP8 garbage"),
+        Err(ScanError::Text(TextError::Length))
+    );
+    assert_eq!(
+        Scanner::new().receive("hello"),
+        Err(ScanError::Text(TextError::Length))
+    );
+    assert_eq!(Scanner::new().receive("  "), Err(ScanError::Size));
+    // A BBQr frame in the middle of a UR scan, and the reverse.
+    let (_, series) = bbqr_series();
+    let mut e = UrEncoder::psbt(&psbt, 100);
+    let mut s = Scanner::new();
+    s.receive(&e.next_part()).unwrap();
+    assert_eq!(s.receive(&series[0][0]), Err(ScanError::FormatChanged));
+    assert_eq!(s.receive(&hex), Err(ScanError::FormatChanged));
+    let mut s = Scanner::new();
+    s.receive(&series[0][0]).unwrap();
+    assert_eq!(s.receive(&e.next_part()), Err(ScanError::FormatChanged));
+    // A BBQr series declared as a transaction but holding a PSBT.
+    let frames = bbqr::split(&psbt, FileType::Transaction, Encoding::Hex, 4000).unwrap();
+    let mut s = Scanner::new();
+    // split() wrote T; that is a kind mismatch for PSBT bytes.
+    assert_eq!(s.receive(&frames[0]), Err(ScanError::KindMismatch));
+    // After completion the scanner keeps returning the payload; reset clears.
+    let mut s = Scanner::new();
+    s.receive(&hex).unwrap();
+    assert!(matches!(s.receive("anything"), Ok(Progress::Complete(_))));
+    s.reset();
+    assert!(s.receive("anything").is_err());
+}
+
+#[test]
+fn text_codecs_are_canonical() {
+    assert_eq!(
+        text::base32_decode(&text::base32_encode(b"foobar")).unwrap(),
+        b"foobar"
+    );
+    assert_eq!(text::base32_encode(b"foobar"), "MZXW6YTBOI");
+    assert_eq!(text::base32_encode(b"f"), "MY");
+    assert_eq!(text::base32_decode("MZ"), Err(TextError::NonCanonical));
+    assert_eq!(text::base64_decode("Zm9vYmFy").unwrap(), b"foobar");
+    assert_eq!(text::base64_decode("Zg==").unwrap(), b"f");
+    assert_eq!(text::base64_decode("Zh=="), Err(TextError::NonCanonical));
+    assert_eq!(text::base64_decode("Zg="), Err(TextError::Length));
+    assert_eq!(text::base64_decode("Z==="), Err(TextError::Length));
+    assert_eq!(text::hex_decode("0g"), Err(TextError::Character));
+}
+
+#[test]
+fn random_round_trips() {
+    // Many sizes, both formats, frames shuffled.
+    let mut rng = Xoshiro256::from_seed(b"aegis-qr round trips");
+    for _ in 0..200 {
+        let len = 1 + rng.next_int(0, 3000) as usize;
+        let mut data = rng.next_data(len);
+        data[..5.min(len)].copy_from_slice(&b"psbt\xff"[..5.min(len)]);
+        let max = 10 + rng.next_int(0, 400) as usize;
+        // UR: feed seq_len * 3 parts in shuffled order.
+        let mut e = UrEncoder::psbt(&data, max);
+        let mut frames: Vec<String> = (0..e.seq_len() * 3).map(|_| e.next_part()).collect();
+        for i in (1..frames.len()).rev() {
+            frames.swap(i, rng.next_int(0, i as u64 + 1) as usize);
+        }
+        let mut s = Scanner::new();
+        let mut done = None;
+        for f in &frames {
+            if let Progress::Complete(p) = s.receive(f).unwrap() {
+                done = Some(p);
+                break;
+            }
+        }
+        assert_eq!(done.expect("UR completes").bytes(), &data[..]);
+        // BBQr.
+        let enc = if rng.next_int(0, 2) == 0 {
+            Encoding::Hex
+        } else {
+            Encoding::Base32
+        };
+        let mut frames = bbqr::split(&data, FileType::Psbt, enc, 16 + max).unwrap();
+        frames.reverse();
+        if len >= 5 {
+            assert_eq!(scan_all(&frames).unwrap().bytes(), &data[..]);
+        }
+    }
+}
+
+#[test]
+fn hostile_frames_never_panic() {
+    // Random frames with each format's prefix, and mutated valid frames: the
+    // scanner may refuse them but must not panic or hang.
+    let psbt = psbt_bytes();
+    let mut e = UrEncoder::psbt(&psbt, 80);
+    let good: Vec<String> = (0..40).map(|_| e.next_part()).collect();
+    let (_, series) = bbqr_series();
+    let mut rng = Xoshiro256::from_seed(b"hostile");
+    let alphabet = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789$-/:=+";
+    for i in 0..3000 {
+        let mut s = Scanner::new();
+        for _ in 0..8 {
+            let frame = match rng.next_int(0, 4) {
+                0 => {
+                    let n = rng.next_int(0, 120) as usize;
+                    let body: String = (0..n)
+                        .map(|_| alphabet[rng.next_int(0, alphabet.len() as u64) as usize] as char)
+                        .collect();
+                    [&"ur:", &"UR:crypto-psbt/", &"B$", &"B$HP", &"", &"cHNidP"][i % 6].to_string()
+                        + &body
+                }
+                1 => {
+                    let mut f = good[rng.next_int(0, good.len() as u64) as usize]
+                        .clone()
+                        .into_bytes();
+                    let k = rng.next_int(0, f.len() as u64) as usize;
+                    f[k] = alphabet[rng.next_int(0, alphabet.len() as u64) as usize];
+                    String::from_utf8(f).unwrap()
+                }
+                2 => {
+                    let s = &series[rng.next_int(0, 3) as usize];
+                    let mut f = s[rng.next_int(0, s.len() as u64) as usize]
+                        .clone()
+                        .into_bytes();
+                    let k = rng.next_int(0, f.len() as u64) as usize;
+                    f[k] = alphabet[rng.next_int(0, alphabet.len() as u64) as usize];
+                    String::from_utf8(f).unwrap()
+                }
+                _ => good[rng.next_int(0, good.len() as u64) as usize].clone(),
+            };
+            let _ = s.receive(&frame);
+        }
+    }
+}

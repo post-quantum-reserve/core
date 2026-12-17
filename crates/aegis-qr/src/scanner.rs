@@ -1,0 +1,179 @@
+//! One entry point for QR frames of any supported format.
+
+use crate::bbqr::{self, BbqrDecoder, BbqrError, FileType};
+use crate::text::{self, TextError};
+use crate::ur::{UrDecoder, UrError};
+use crate::MAX_MESSAGE_LEN;
+use alloc::vec::Vec;
+
+const PSBT_MAGIC: &[u8; 5] = b"psbt\xff";
+
+/// What a completed scan carries. The kind is a transport label only: a
+/// `Transaction` is a byte string that does not start with the PSBT magic, and
+/// the checker parses and judges it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Payload {
+    /// Bytes that start with the PSBT magic `psbt\xff`.
+    Psbt(Vec<u8>),
+    /// Any other byte string, such as a raw signed transaction.
+    Transaction(Vec<u8>),
+}
+
+impl Payload {
+    fn classify(bytes: Vec<u8>) -> Payload {
+        if bytes.starts_with(PSBT_MAGIC) {
+            Payload::Psbt(bytes)
+        } else {
+            Payload::Transaction(bytes)
+        }
+    }
+
+    /// The bytes, whatever the kind.
+    pub fn bytes(&self) -> &[u8] {
+        match self {
+            Payload::Psbt(b) | Payload::Transaction(b) => b,
+        }
+    }
+}
+
+/// Scan state after a frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Progress {
+    /// More frames are needed. `expected` is known once the first frame of a
+    /// multi-frame series has been read.
+    Incomplete {
+        /// Fragments or frames received so far.
+        received: usize,
+        /// Fragments or frames needed, when known.
+        expected: Option<usize>,
+    },
+    /// The scan is complete.
+    Complete(Payload),
+}
+
+/// Why a frame was refused. The scan keeps its progress; the app shows the
+/// error and keeps scanning. After a UR checksum failure
+/// (`Ur(Fountain(Checksum))`) every later frame gives the same error, so the
+/// app should call [`Scanner::reset`] and scan again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScanError {
+    /// A UR frame was refused.
+    Ur(UrError),
+    /// A BBQr frame was refused.
+    Bbqr(BbqrError),
+    /// Bare text that is neither PSBT Base64 nor hex.
+    Text(TextError),
+    /// A frame in a different format from the scan in progress.
+    FormatChanged,
+    /// The UR or BBQr payload is a PSBT where a transaction was declared, or
+    /// the reverse.
+    KindMismatch,
+    /// Empty, or longer than [`MAX_MESSAGE_LEN`].
+    Size,
+}
+
+enum Mode {
+    Ur(UrDecoder),
+    Bbqr(BbqrDecoder),
+}
+
+/// Accumulates frames from the camera until one payload is complete.
+#[derive(Default)]
+pub struct Scanner {
+    mode: Option<Mode>,
+    done: Option<Payload>,
+}
+
+impl Scanner {
+    /// Empty scanner.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Forget all frames.
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Feed the text of one decoded QR frame.
+    pub fn receive(&mut self, frame: &str) -> Result<Progress, ScanError> {
+        if let Some(p) = &self.done {
+            return Ok(Progress::Complete(p.clone()));
+        }
+        let frame = frame.trim();
+        if frame.is_empty() || frame.len() > 2 * MAX_MESSAGE_LEN {
+            return Err(ScanError::Size);
+        }
+        let is_ur = frame.len() >= 3 && frame[..3].eq_ignore_ascii_case("ur:");
+        if is_ur {
+            if matches!(self.mode, Some(Mode::Bbqr(_))) {
+                return Err(ScanError::FormatChanged);
+            }
+            if self.mode.is_none() {
+                self.mode = Some(Mode::Ur(UrDecoder::new()));
+            }
+            let Some(Mode::Ur(d)) = &mut self.mode else {
+                return Err(ScanError::FormatChanged);
+            };
+            d.receive(frame).map_err(ScanError::Ur)?;
+            if let Some(ur) = d.result() {
+                let psbt = ur.psbt().map_err(ScanError::Ur)?;
+                return self.complete(psbt, Some(true));
+            }
+            let (received, expected) = d.progress().unwrap_or((0, 0));
+            return Ok(Progress::Incomplete {
+                received,
+                expected: Some(expected),
+            });
+        }
+        if bbqr::is_bbqr(frame) {
+            if matches!(self.mode, Some(Mode::Ur(_))) {
+                return Err(ScanError::FormatChanged);
+            }
+            if self.mode.is_none() {
+                self.mode = Some(Mode::Bbqr(BbqrDecoder::new()));
+            }
+            let Some(Mode::Bbqr(d)) = &mut self.mode else {
+                return Err(ScanError::FormatChanged);
+            };
+            d.receive(frame).map_err(ScanError::Bbqr)?;
+            if let Some((ft, bytes)) = d.result().cloned() {
+                return self.complete(bytes, Some(ft == FileType::Psbt));
+            }
+            let (received, expected) = d.progress().unwrap_or((0, 0));
+            return Ok(Progress::Incomplete {
+                received,
+                expected: Some(expected),
+            });
+        }
+        if self.mode.is_some() {
+            return Err(ScanError::FormatChanged);
+        }
+        // A single frame of bare text: Base64 PSBT, or hex of a PSBT or a
+        // transaction.
+        let bytes = if frame.starts_with("cHNidP") {
+            text::base64_decode(frame).map_err(ScanError::Text)?
+        } else {
+            text::hex_decode(frame).map_err(ScanError::Text)?
+        };
+        self.complete(bytes, None)
+    }
+
+    fn complete(
+        &mut self,
+        bytes: Vec<u8>,
+        declared_psbt: Option<bool>,
+    ) -> Result<Progress, ScanError> {
+        if bytes.is_empty() || bytes.len() > MAX_MESSAGE_LEN {
+            return Err(ScanError::Size);
+        }
+        let payload = Payload::classify(bytes);
+        if let Some(psbt) = declared_psbt {
+            if psbt != matches!(payload, Payload::Psbt(_)) {
+                return Err(ScanError::KindMismatch);
+            }
+        }
+        self.done = Some(payload.clone());
+        Ok(Progress::Complete(payload))
+    }
+}
