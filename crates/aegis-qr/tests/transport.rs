@@ -928,3 +928,71 @@ fn ur_frame_with_many_slashes_is_refused() {
     let mut s = Scanner::new();
     assert_eq!(s.receive(&frame), Err(ScanError::Ur(UrError::Syntax)));
 }
+
+#[test]
+fn maximal_multipart_ur_frame_is_accepted() {
+    // Muse review of 8b136b9: a one-fragment multipart UR carrying a
+    // MAX_MESSAGE_LEN CBOR message at seq_num u32::MAX is 2 * MAX + 80
+    // characters, past the old 64-character allowance.
+    let max = aegis_qr::MAX_MESSAGE_LEN;
+    let mut psbt = vec![0u8; max - 5];
+    psbt[..5].copy_from_slice(b"psbt\xff");
+    let message = cbor::encode_bytes(&psbt);
+    assert_eq!(message.len(), max);
+    let part = Part {
+        seq_num: u32::MAX,
+        seq_len: 1,
+        message_len: max,
+        checksum: aegis_qr::crc32::crc32(&message),
+        data: message,
+    };
+    let frame = format!(
+        "ur:crypto-psbt/{}-1/{}",
+        u32::MAX,
+        aegis_qr::bytewords::encode_minimal(&part.to_cbor())
+    );
+    assert_eq!(frame.len(), 2 * max + 80);
+    let mut s = Scanner::new();
+    assert_eq!(
+        s.receive(&frame),
+        Ok(Progress::Complete(Payload::Psbt(psbt)))
+    );
+}
+
+#[test]
+fn ur_decoder_bounds_single_frames_and_recovers_from_checksum_failure() {
+    // DeepSeek review of 8b136b9: the public UR decoder enforces the same
+    // size bound as Scanner, and starts over after a bad checksum.
+    let max = aegis_qr::MAX_MESSAGE_LEN;
+    let too_big = format!("ur:bytes/{}", "a".repeat(2 * max + 128));
+    assert_eq!(ur::decode_single(&too_big), Err(UrError::TooLarge));
+    assert_eq!(UrDecoder::new().receive(&too_big), Err(UrError::TooLarge));
+    let over = ur::encode_single("bytes", &vec![0u8; max + 1]);
+    assert_eq!(ur::decode_single(&over), Err(UrError::TooLarge));
+    let at = ur::encode_single("bytes", &vec![0u8; max]);
+    assert_eq!(ur::decode_single(&at).unwrap().cbor.len(), max);
+
+    let psbt = psbt_bytes();
+    let message = cbor::encode_bytes(&psbt);
+    let mut e = FountainEncoder::new(&message, 400, 10, 0);
+    let mut d = UrDecoder::new();
+    let mut err = None;
+    for _ in 0..e.seq_len() {
+        let mut p = e.next_part();
+        p.checksum ^= 1;
+        let f = format!(
+            "ur:crypto-psbt/{}-{}/{}",
+            p.seq_num,
+            p.seq_len,
+            aegis_qr::bytewords::encode_minimal(&p.to_cbor())
+        );
+        if let Err(x) = d.receive(&f) {
+            err = Some(x);
+        }
+    }
+    assert_eq!(err, Some(UrError::Fountain(FountainError::Checksum)));
+    assert_eq!(d.progress(), None);
+    let good = ur::encode_single("crypto-psbt", &message);
+    d.receive(&good).unwrap();
+    assert_eq!(d.result().unwrap().psbt().unwrap(), psbt);
+}

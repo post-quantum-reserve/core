@@ -214,20 +214,16 @@ fn ur_encoder_vector() {
 #[test]
 fn ur_decoder_from_vector_frames_any_order() {
     let m = cbor::encode_bytes(&make_message(256));
-    // Parts 10..20 only: no fixed-rate part at all. Feed upper case, as a QR
-    // scanner returns it.
+    // Parts 10..20 are all mixed, and none carries fragment 4 (their
+    // fragment sets have GF(2) rank 8 of 9), so they cannot finish alone.
+    // Feed them upper case, as a QR scanner returns them, then part 5
+    // alone: completing then needs the mixed parts to be reduced.
     let mut d = UrDecoder::new();
     for f in UR_ENCODER_256[9..].iter().rev() {
         d.receive(&f.to_ascii_uppercase()).unwrap();
-        if d.result().is_some() {
-            break;
-        }
     }
-    if d.result().is_none() {
-        for f in &UR_ENCODER_256[..9] {
-            d.receive(f).unwrap();
-        }
-    }
+    assert!(d.result().is_none());
+    d.receive(UR_ENCODER_256[4]).unwrap();
     let u = d.result().expect("complete");
     assert_eq!(u.ur_type, "bytes");
     assert_eq!(u.cbor, m);

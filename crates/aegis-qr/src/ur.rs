@@ -11,7 +11,7 @@
 use crate::bytewords::{self, BytewordsError};
 use crate::cbor::{self, CborError};
 use crate::fountain::{FountainDecoder, FountainEncoder, FountainError, Part, MAX_SEQ_LEN};
-use crate::MAX_MESSAGE_LEN;
+use crate::{MAX_FRAME_LEN, MAX_MESSAGE_LEN};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -56,8 +56,8 @@ pub enum UrError {
     /// A frame's type or sequence differs from earlier frames, or from the
     /// fields inside its own part.
     Mismatch,
-    /// The encoder was given more than [`MAX_MESSAGE_LEN`] bytes of CBOR,
-    /// which no decoder in this crate accepts.
+    /// More than [`MAX_MESSAGE_LEN`] bytes of CBOR: given to the encoder,
+    /// or carried by a frame (or a frame longer than any such message needs).
     TooLarge,
 }
 
@@ -93,6 +93,11 @@ enum Frame {
 }
 
 fn parse_frame(text: &str) -> Result<Frame, UrError> {
+    // Refuse before copying or decoding anything larger than a maximum
+    // message can need.
+    if text.len() > MAX_FRAME_LEN {
+        return Err(UrError::TooLarge);
+    }
     let lower = text.trim().to_ascii_lowercase();
     let rest = lower.strip_prefix("ur:").ok_or(UrError::Syntax)?;
     // At most three components; never collect an unbounded list.
@@ -107,6 +112,9 @@ fn parse_frame(text: &str) -> Result<Frame, UrError> {
                 return Err(UrError::Syntax);
             }
             let cbor = bytewords::decode_minimal(body).map_err(UrError::Bytewords)?;
+            if cbor.len() > MAX_MESSAGE_LEN {
+                return Err(UrError::TooLarge);
+            }
             Ok(Frame::Single(Ur {
                 ur_type: t.to_string(),
                 cbor,
@@ -147,7 +155,9 @@ impl UrDecoder {
         Self::default()
     }
 
-    /// Feed one frame. A refused frame leaves earlier progress intact.
+    /// Feed one frame. A refused frame leaves earlier progress intact,
+    /// except a series that completes but fails its checksum: the decoder
+    /// then starts over, so the next frame begins a fresh scan.
     pub fn receive(&mut self, text: &str) -> Result<(), UrError> {
         if self.result.is_some() {
             return Ok(());
@@ -166,9 +176,17 @@ impl UrDecoder {
                 }
                 self.fountain.receive(&part).map_err(UrError::Fountain)?;
                 self.ur_type = Some(ur_type.clone());
-                if let Some(r) = self.fountain.result() {
-                    let cbor = r.clone().map_err(UrError::Fountain)?;
-                    self.result = Some(Ur { ur_type, cbor });
+                match self.fountain.result() {
+                    Some(Ok(cbor)) => {
+                        let cbor = cbor.clone();
+                        self.result = Some(Ur { ur_type, cbor });
+                    }
+                    Some(Err(e)) => {
+                        let e = *e;
+                        *self = Self::default();
+                        return Err(UrError::Fountain(e));
+                    }
+                    None => {}
                 }
             }
         }
