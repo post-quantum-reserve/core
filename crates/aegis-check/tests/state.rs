@@ -759,3 +759,37 @@ fn every_transition_writes_before_it_changes_or_releases() {
     assert_eq!(b.state, before);
     assert_eq!(b.state.approval(&q.txid).unwrap().status, Status::Held);
 }
+
+/// The unsigned txid does not commit to the funding a PSBT claims. The same
+/// txid with its funding raised from 200,000 to 202,000 has debit 53,000
+/// (fee 3,000, under the nominal-rate cap), not the 51,000 recorded.
+fn refunded(q: &Psbt) -> Psbt {
+    let mut r = q.clone();
+    let i = &mut r.inputs[0];
+    i.non_witness_utxo.as_mut().unwrap().outputs[0].value = 202_000;
+    i.witness_utxo.as_mut().unwrap().value = 202_000;
+    r
+}
+
+#[test]
+fn an_approval_is_reused_only_for_the_same_funded_amounts() {
+    let (mut b, mut store, q) = held_on_month_cap();
+    let release = NOW + 600 + 86_400;
+    let r = refunded(&q);
+    assert_eq!(
+        b.check(release, &r).0,
+        Decision::Matched,
+        "the hold waives the cap"
+    );
+    assert_eq!(
+        b.state.release(&mut store, b.ext(release), &r),
+        Err(Error::Changed)
+    );
+    assert_eq!(b.state.approval(&q.txid).unwrap().status, Status::Held);
+    b.state.release(&mut store, b.ext(release), &q).unwrap();
+    assert_eq!(
+        b.state.confirm(&mut store, b.ext(release), &r),
+        Err(Error::Changed)
+    );
+    shown(b.state.confirm(&mut store, b.ext(release), &q));
+}

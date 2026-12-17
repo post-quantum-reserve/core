@@ -230,6 +230,9 @@ pub enum Error<E> {
     /// An input of this approval was spent with at least
     /// [`RELEASE_CONFIRMATIONS`], by another transaction or by this one.
     Spent,
+    /// Same unsigned txid, but the PSBT's funded amounts, payee amounts or
+    /// owner scripts differ from those recorded at Confirm.
+    Changed,
     TooEarly {
         release_at: u64,
     },
@@ -524,6 +527,19 @@ impl State {
         }
     }
 
+    /// The unsigned txid does not commit to the funding amounts a PSBT claims,
+    /// so an approval is reused only for a PSBT whose debit, payee amounts and
+    /// owner scripts equal what was recorded at Confirm.
+    fn same_tally<E>(&self, ctx: &Context, p: &Psbt) -> Result<(), Error<E>> {
+        let a = self.approval(&p.txid).ok_or(Error::NotHeld)?;
+        match tally(ctx, p) {
+            Some(t) if t.debit == a.debit && t.paid == a.paid && t.owner_scripts == a.reserved => {
+                Ok(())
+            }
+            _ => Err(Error::Changed),
+        }
+    }
+
     /// The owner confirmed the summary of `p`. On MATCH the approval is
     /// recorded and the QR may be shown; on WAIT the timed hold starts. Either
     /// way the reservations are written first. Confirming a txid again counts
@@ -552,10 +568,11 @@ impl State {
         let fs = findings(&ctx, p);
         let d = verdict(&fs);
         if existing.is_some() {
-            return match d {
-                Decision::Matched => Ok(Confirmed::Show(ShowQr { txid: p.txid })),
-                _ => Err(Error::NotApprovable(d, fs)),
-            };
+            if d != Decision::Matched {
+                return Err(Error::NotApprovable(d, fs));
+            }
+            self.same_tally(&ctx, p)?;
+            return Ok(Confirmed::Show(ShowQr { txid: p.txid }));
         }
         if !matches!(d, Decision::Matched | Decision::Wait) {
             return Err(Error::NotApprovable(d, fs));
@@ -641,6 +658,7 @@ impl State {
         if d != Decision::Matched {
             return Err(Error::NotApprovable(d, fs));
         }
+        self.same_tally(&ctx, p)?;
         let mut next = self.settled(now);
         for r in next.approvals.iter_mut().filter(|r| r.txid == p.txid) {
             r.status = Status::Released;
