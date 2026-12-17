@@ -7,7 +7,7 @@ from embit.transaction import Transaction
 from embit.script import Script
 from adapter import check
 from wire import decode, receive
-from verify import BASE, descriptors, pre_sign, post_sign
+from verify import BASE, ORDER, descriptors, low_s, pre_sign, post_sign
 
 
 def load(name):
@@ -179,6 +179,34 @@ class Gate(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'witness count'):
             post_sign(self.approved,self.prev,self.approved)
 
+    def test_high_s_rejected(self):
+        # BIP 146: (r, ORDER - s) is strict DER and ECDSA-valid but not low S.
+        self.select('three.json')
+        tx = Transaction.parse(self.signed)
+        for i, w in enumerate(tx.vin):
+            sig, key = w.witness.items
+            der = sig[:-1]
+            self.assertTrue(low_s(der))
+            rlen = der[3]
+            r = der[4:4 + rlen]
+            s = int.from_bytes(der[6 + rlen:], 'big')
+            hs = (ORDER - s).to_bytes(33, 'big').lstrip(b'\0')
+            if hs[0] & 0x80:
+                hs = b'\0' + hs
+            body = b'\x02' + bytes([len(r)]) + r + b'\x02' + bytes([len(hs)]) + hs
+            high = b'\x30' + bytes([len(body)]) + body + sig[-1:]
+            self.assertFalse(low_s(high[:-1]))
+            w.witness.items[0] = high
+            with self.subTest(i=i), self.assertRaisesRegex(ValueError, f'invalid signature {i}'):
+                post_sign(self.approved, self.prev, tx.serialize())
+            w.witness.items[0] = sig
+
+    def test_output_sum_cap(self):
+        tx = self.mutable()
+        tx.vout[0].value = tx.vout[1].value = 2 * 10**15
+        self.assertEqual(pre_sign(self.intent, self.desc, self.prev, tx.serialize()).reason,
+                         'output amount')
+
     def test_previous(self):
         (h,raw), = self.prev.items()
         changed = {h:flip(raw,-1)}
@@ -205,6 +233,50 @@ class Gate(unittest.TestCase):
         for raw in (bytes(64), b'?##'+bytes(2)+(4097).to_bytes(4,'big')+bytes(55)):
             with self.assertRaises(ValueError):
                 receive(lambda: raw)
+
+    def test_definite_violation_before_missing_evidence(self):
+        self.deny('account descriptor', descriptor=[])
+        self.deny('malformed transaction', instruction=None, unsigned=b'corrupt')
+        no_cap = {k: v for k, v in self.intent.items() if k != 'fee_cap'}
+        tx = self.mutable()
+        tx.vin[0].sequence = 0
+        self.deny('sequence', instruction=no_cap, unsigned=tx.serialize())
+        tx = self.mutable()
+        tx.vin[0].script_sig = Script(bytes([1]))
+        self.deny('scriptSig', instruction=None, unsigned=tx.serialize())
+        script = self.intent['recipient_script']
+        for text in (script.upper(), script[:4] + ' ' + script[4:]):
+            self.deny('recipient script', instruction={**self.intent, 'recipient_script': text})
+
+    def test_host_packets_must_match_framing(self):
+        for i, pair in enumerate(self.r['packets']):
+            if pair[0] == 'host':
+                pair[1] = flip(bytes.fromhex(pair[1]), -1).hex()
+                with self.assertRaisesRegex(ValueError, 'host packet bytes'):
+                    check(self.r)
+                return
+        self.fail('fixture has no host packet')
+
+    def test_sign_refuses_several_funding_transactions(self):
+        from adapter import sign
+        from verify import parse
+        tx = self.mutable()
+        other = parse(bytes.fromhex(load('one.json')['funding']))
+        tx.vin[1].txid = other.hash()[::-1]
+        tx.vin[1].vout = 0
+        raw = tx.serialize()
+
+        def forbidden_call(*_args):
+            raise AssertionError('device must not be contacted')
+
+        # pre_sign can match inputs from several parents; stand in for such a
+        # match so that only the adapter's own guard is exercised.
+        from unittest import mock
+        from policy import Decision
+        matched = Decision('match', 'stand-in', raw, 1000, 51000)
+        with mock.patch('adapter.pre_sign', return_value=matched), \
+                self.assertRaisesRegex(ValueError, 'one funding transaction'):
+            sign(forbidden_call, self.intent, self.desc, self.prev, raw)
 
     def test_incomplete(self):
         self.r['packets'].pop()

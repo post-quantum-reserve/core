@@ -1,8 +1,9 @@
-"""Clean-room Trezor v1 HID packet framing and narrow canonical protobuf codec.
+"""Trezor v1 HID packet framing and narrow canonical protobuf codec.
 
-Implemented strictly from behavioral specification (`CONSTITUTION.md` §3.1)
-in isolated clean-room session `5aec8ddcf9d8e4b48d2addf2858c2267` using only
-the Python 3.12 standard library.
+Regtest harness tooling only, Python 3.12 standard library. Not a clean-room
+implementation: see PROVENANCE.md for where this code came from and the
+maintainer's Constitution §3.1 determination. Product code must not import or
+copy it.
 """
 
 from __future__ import annotations

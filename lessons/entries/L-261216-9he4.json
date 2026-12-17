@@ -1,0 +1,13 @@
+{
+  "id": "L-261216-9he4",
+  "date": "2026-12-16",
+  "origin": "Review findings on #240 (fee-rate bound used maximum vsize, 71 B low-R treated as the minimum, locktime tip + 1 vs IsFinalTx, empty-chain address window), #239 (> vs >= co-drift survives every vector), #111 (almost-monotonicity false at h = 0), #77 (first subsidy height, halving-boundary vectors), #221 (Nat truncating subtraction), #135 (ctx.len() as u8 past 255)",
+  "mistake": "Bounds, windows and limits were applied in the wrong direction or at the wrong edge (max where min was needed, < where <= was meant, no zero or empty base case), and no test sat exactly on the boundary to notice.",
+  "rule": "Every comparison, window or cast in consensus or payment rules gets vectors at n-1, n and n+1 plus the zero or empty case, with expected values worked by hand or from the spec, so that flipping < and <= or max and min fails a test.",
+  "checks": [
+    ".github/workflows/ci-gates.yml",
+    ".config/mutants.toml"
+  ],
+  "coverage": "one",
+  "gap": "Only crates/core-types runs boundary mutants (G3c filters cargo-mutants --in-diff to crates/core-types/**/*.rs). Other Rust code (crates/crypto-diff, where #135's ctx.len() as u8 bug was, aegis/payments/pilot, a future crates/node) and the Python and Lean checkers (aegis/, scripts/) have no mutation or boundary-vector gate, which is where #135, #239, #240 and #241 found this class."
+}

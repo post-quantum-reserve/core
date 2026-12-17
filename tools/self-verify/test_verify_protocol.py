@@ -144,6 +144,29 @@ class TestSelfVerifyProtocol(unittest.TestCase):
         self.assertEqual(pkgs[0], "lean/CoreLemmas")
         self.assertIn("lean/monetary-invariants", pkgs)
         self.assertIn("lean/mersenne31", pkgs)
+        self.assertIn("lean/domain-merkle", pkgs)
+
+    def test_domain_merkle_export_mismatch_fails_g2(self) -> None:
+        target = "vectors/domain_merkle_vectors.json"
+
+        def run(cmd, cwd):
+            output = ""
+            if cmd[1:] == ["exe", "export-vectors"]:
+                path = dict(vp.VECTOR_EXPORTS)[cwd.relative_to(REPO_ROOT).as_posix()]
+                output = (REPO_ROOT / path).read_text(encoding="utf-8")
+                if path == target:
+                    output += " "
+            return subprocess.CompletedProcess(cmd, 0, output, "")
+
+        with mock.patch("shutil.which", return_value="lake"), mock.patch.object(
+            vp, "_run_cmd", side_effect=run
+        ):
+            result = vp.verify_g2_lean(REPO_ROOT)
+        self.assertEqual(result["status"], "fail")
+        self.assertIn("differs", result["vectors"][target]["detail"])
+        for path, entry in result["vectors"].items():
+            if path != target:
+                self.assertEqual(entry["status"], "pass")
 
     def test_cli_fingerprint_only_json_is_fail_closed_and_separates_provenance_and_timings(self) -> None:
         proc1 = subprocess.run(

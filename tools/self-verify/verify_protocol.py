@@ -40,6 +40,7 @@ AXIOMS_EXEMPT_PACKAGES = {"lean/open-challenges"}
 VECTOR_EXPORTS: list[tuple[str, str]] = [
     ("lean/monetary-invariants", "vectors/verified_vectors.json"),
     ("lean/mersenne31", "vectors/mersenne31_vectors.json"),
+    ("lean/domain-merkle", "vectors/domain_merkle_vectors.json"),
 ]
 
 REQUIRED_GATES = ("g0_licenses", "g2_lean4_axioms", "g3_rust_tests")
