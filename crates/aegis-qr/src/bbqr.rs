@@ -208,6 +208,11 @@ impl BbqrDecoder {
         if self.prefix.is_some_and(|p| p != prefix) {
             return Err(BbqrError::Mismatch);
         }
+        // A frame longer than a whole maximum-size series is refused before
+        // anything is decoded or allocated.
+        if data.len() > max_encoded_chars(h.encoding) {
+            return Err(BbqrError::Inflate);
+        }
         // Each frame must decode to whole bytes on its own.
         decode_part(h.encoding, data)?;
         if let Some(existing) = self.parts.get(&h.index) {

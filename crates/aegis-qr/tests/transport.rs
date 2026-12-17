@@ -996,3 +996,12 @@ fn ur_decoder_bounds_single_frames_and_recovers_from_checksum_failure() {
     d.receive(&good).unwrap();
     assert_eq!(d.result().unwrap().psbt().unwrap(), psbt);
 }
+
+#[test]
+fn oversized_bbqr_frame_is_refused_before_decoding() {
+    // DeepSeek review of f9dcd63: an oversized frame used to be decoded (and
+    // allocated) before the size bound refused it. Its content here is not
+    // even valid hex, so a decode first would report a text error instead.
+    let frame = format!("B$HP0100{}", "z".repeat(2 * aegis_qr::MAX_MESSAGE_LEN + 2));
+    assert_eq!(BbqrDecoder::new().receive(&frame), Err(BbqrError::Inflate));
+}
