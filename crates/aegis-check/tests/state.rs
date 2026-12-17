@@ -728,3 +728,34 @@ fn a_voided_approval_gives_no_hold_evidence() {
         .unwrap();
     assert_eq!(b.state.context(b.ext(release), &q).hold, None);
 }
+
+#[test]
+fn every_transition_writes_before_it_changes_or_releases() {
+    let (mut b, _, q) = held_on_month_cap();
+    let before = b.state.clone();
+    let release = NOW + 600 + 86_400;
+    let account = b.ctx.account.clone();
+    let disk = |e: Option<Error<&'static str>>| matches!(e, Some(Error::Store("disk full")));
+    let t = NOW + 700;
+    let ext = b.ext(release);
+    let st = &mut b.state;
+    assert!(disk(st.release(&mut Broken, ext, &q).err()));
+    assert!(disk(st.cancel(&mut Broken, &q.txid, t).err()));
+    assert!(disk(st.set(&mut Broken, Setting::DayCap(1), t).err()));
+    let bob = support::hex(BOB);
+    let r = st.add_payee(
+        &mut Broken,
+        &account,
+        "bob".into(),
+        bob,
+        Method::Scanned,
+        86_400,
+        t,
+    );
+    assert!(disk(r.err()));
+    assert!(disk(st.remove_payee(&mut Broken, "payee", t).err()));
+    let spend = [(q.inputs[0].prevout, [0xee; 32], 6)];
+    assert!(disk(st.observe_spends(&mut Broken, &spend, t).err()));
+    assert_eq!(b.state, before);
+    assert_eq!(b.state.approval(&q.txid).unwrap().status, Status::Held);
+}
