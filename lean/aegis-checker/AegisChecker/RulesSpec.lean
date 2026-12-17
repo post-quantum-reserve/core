@@ -356,11 +356,16 @@ def clock (ctx : Context) (p : Psbt) : Nat :=
 /-- Cooling-off lasts at least 24 hours whatever the entry says (§4.2). -/
 def coolingEnd (e : Payee) : Nat := e.enrolledAt + max e.coolingOff day
 
+/-- The lowest limit set on any payee entry with this name, so a repeated name
+cannot let a looser entry stand in for a tighter one. -/
+def nameLimit (ctx : Context) (n : String) (f : Payee → Option Nat) : Option Nat :=
+  ((ctx.payees.filter (fun e => e.name == n)).filterMap f).min?
+
 /-- The limit a cap has now, if it is set. -/
 def capLimit (ctx : Context) : CapKind → Option Nat
-  | .payee n => (ctx.payees.find? (fun e => e.name == n)).bind Payee.cap
-  | .payeeDay n => (ctx.payees.find? (fun e => e.name == n)).bind Payee.dayCap
-  | .payeeMonth n => (ctx.payees.find? (fun e => e.name == n)).bind Payee.monthCap
+  | .payee n => nameLimit ctx n Payee.cap
+  | .payeeDay n => nameLimit ctx n Payee.dayCap
+  | .payeeMonth n => nameLimit ctx n Payee.monthCap
   | .payment => some ctx.rules.paymentCap
   | .day => some ctx.rules.dayCap
   | .month => some ctx.rules.monthCap
@@ -740,7 +745,9 @@ def txFindings (ctx : Context) (p : Psbt) : List Finding :=
   need (p.psbtVersion == 0 || p.psbtVersion == 2) .unsupportedPsbtVersion ++
   need (decide (a.window .external ≤ 1000) && decide (a.window .internal ≤ 1000)) .windowTooLarge ++
   need (decide (ctx.now ≤ ctx.chain.syncedAt + day)) .staleChainData ++
-  need (p.locktime == 0 || decide (ctx.now ≤ ctx.chain.syncedAt + 3600)) .staleTip ++
+  -- §5.5: a nonzero locktime or a BIP 68 relative lock needs a tip synced within the hour.
+  need ((p.locktime == 0 && !p.inputs.any (fun i => relativeLock i.sequence)) ||
+        decide (ctx.now ≤ ctx.chain.syncedAt + 3600)) .staleTip ++
   need (!p.inputs.isEmpty) .noInputs ++
   need (!p.outputs.isEmpty) .noOutputs ++
   (p.globalKeys.filter (fun k => !globalKeyAllowed p.psbtVersion k)).map .globalKeyNotAllowed ++

@@ -15,7 +15,7 @@ lake exe export-inputs    # prints vectors/aegis_checker_inputs.json
 | --- | --- |
 | [RulesSpec.lean](AegisChecker/RulesSpec.lean) | Decoded PSBT, owner context, findings, `check`, and the statements below |
 | [RulesProofs.lean](AegisChecker/RulesProofs.lean) | Proofs of those statements |
-| [Vectors.lean](AegisChecker/Vectors.lean) | 32 P01 vectors (baseline plus 31 cases), 102 one-rule vectors and two nominal-size checks |
+| [Vectors.lean](AegisChecker/Vectors.lean) | 32 P01 vectors (baseline plus 31 cases), 105 one-rule vectors and two nominal-size checks |
 | [ExportVectors.lean](ExportVectors.lean) | Writes each vector's name, expected decision and expected reasons as JSON |
 | [ExportInputs.lean](ExportInputs.lean) | Writes every vector in full (owner context, decoded PSBT, expected decision and findings as structured values) for the Rust checker in [crates/aegis-check](../../crates/aegis-check/README.md) |
 
@@ -39,7 +39,7 @@ lake exe export-inputs    # prints vectors/aegis_checker_inputs.json
 | §5.2 OP_RETURN and non-standard outputs | `scriptKind` | REJECT |
 | §5.3 windows | `bound`, `fresh` (a reservation by the same unsigned txid still counts as unused) | (as outputs and inputs) |
 | §5.6 timed hold | `holdFor` takes the hold record only for this exact unsigned txid. `waived` treats a cap as met when the record covers it (lists it with a limit no higher than now, `covers`), 24 h have passed since Confirm on the phone clock and on the tip's median time past, and the tip was synced within the hour. `clock` is the earlier of the two clocks when a record exists | (as caps and cooling-off) |
-| §5.5 chain age | 24 h for everything, 1 h for a non-zero locktime | HOLD |
+| §5.5 chain age | 24 h for everything, 1 h for a non-zero locktime or a BIP 68 relative lock | HOLD |
 | §5.6 decision | `verdict`: any REJECT finding wins, then any HOLD, then any WAIT, else MATCH. Range checks on outputs and established inputs (`rangeFindings`) and per-payee caps (`payeeCapFindings`) run even when some funding is missing, and `partialAmountFindings` checks MAX_MONEY, fee (against `feeCap`) and spending caps on the established inputs as a lower bound, so missing evidence never hides a definite violation | |
 
 Proved in `RulesProofs.lean`, under the standard axioms only:
@@ -76,6 +76,6 @@ These are marked so a reviewer can overrule them.
 7. **A derivation entry on a payee output** is REJECT when it carries the owner's master fingerprint and HOLD (allowlist) otherwise.
 8. **A transaction with change but no payee** (a consolidation) is allowed.
 9. **Unsupported PSBT versions and an owner window above 1,000** are HOLD.
-10. **A hold covers caps by kind and limit.** The record lists each cap exceeded at Confirm with its limit then (`CapKind × Nat`). At release a cap counts as met only if it is listed and its limit now is no lower (`covers`). A cap the record does not list, or one tightened during the hold, gives WAIT again (§4.3: tightening applies to waiting payments; `r_hold_new_cap`, `r_hold_cap_tightened`). A rolling total that changed during the hold does not matter while the cap is covered.
+10. **A hold covers caps by kind and limit.** The record lists each cap exceeded at Confirm with its limit then (`CapKind × Nat`). At release a cap counts as met only if it is listed and its limit now is no lower (`covers`). For a payee cap, "its limit now" is the lowest limit on any entry with that name (`nameLimit`), so a repeated name cannot let a looser entry stand in for a tighter one. A cap the record does not list, or one tightened during the hold, gives WAIT again (§4.3: tightening applies to waiting payments; `r_hold_new_cap`, `r_hold_cap_tightened`). A rolling total that changed during the hold does not matter while the cap is covered.
 11. **Release time.** §5.6 sets it to the later of Confirm + 24 h (over a cap) and the end of the payee's cooling-off. Here the cap part is `waived` and the cooling-off part is the ordinary cooling-off rule read against the earlier of the two clocks, so each is met only once its own time has passed, which is the same as passing the later of the two.
 12. **The hold record is used without a check of its own.** `check` trusts the phone-written `confirmedAt`, `tipAtConfirm` and cap list; it does not recompute that the record was written for a WAIT.

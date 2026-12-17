@@ -578,6 +578,13 @@ confirmations is allowed; 11 is unmatured; unknown confirmations HOLD. -/
 def r_relative_lock_matured : Vector := ⟨ctx, psbt [in0 10] [pay 50000, change0], .matched, []⟩
 def r_relative_lock_unmatured : Vector := ⟨ctx, psbt [in0 11] [pay 50000, change0], .reject,
   [.relativeTimelock ⟨txid 1, 0⟩]⟩
+/-- §5.5: a relative lock is checked against a tip synced within the hour. With
+chain data two hours old the matured lock is HOLD; the same transaction with no
+lock passes on the same data (24-hour rule). -/
+def ctxSynced2h : Context := { ctx with chain := { chainState with syncedAt := now - 7200 } }
+def r_relative_lock_stale_tip : Vector := ⟨ctxSynced2h, psbt [in0 10] [pay 50000, change0], .hold,
+  [.staleTip]⟩
+def r_no_lock_stale_tip : Vector := ⟨ctxSynced2h, baseline, .matched, []⟩
 def r_relative_lock_unknown_age : Vector :=
   ⟨{ ctx with chain := { chainState with confirmations := [] } }, psbt [in0 10] [pay 50000, change0],
    .hold, [.relativeLockAge ⟨txid 1, 0⟩]⟩
@@ -656,6 +663,14 @@ missing cap does not count as covering the second's: WAIT. -/
 def r_hold_duplicate_payee_name : Vector :=
   ⟨{ heldCtx (heldDay (caps := [(.day, 300000), (.payee "payee", 100000)])) with
       payees := [{ payee with cap := none, scripts := [attacker] },
+                 { payee with cap := some 40000 }] },
+   baseline, .wait, [.payeeCapExceeded "payee"]⟩
+/-- Two payee entries share a name with caps 100,000 and 40,000, and the record
+lists `(.payee "payee", 60000)`. The looser first entry does not stand in for
+the tighter second one (the lowest limit, 40,000, is below 60,000): WAIT. -/
+def r_hold_duplicate_payee_loose_first : Vector :=
+  ⟨{ heldCtx (heldDay (caps := [(.day, 300000), (.payee "payee", 60000)])) with
+      payees := [{ payee with cap := some 100000, scripts := [attacker] },
                  { payee with cap := some 40000 }] },
    baseline, .wait, [.payeeCapExceeded "payee"]⟩
 /-- Chain data two hours old: the cap is not waived without a tip synced within
@@ -785,6 +800,8 @@ theorem r_change_reserved_elsewhere_ok : r_change_reserved_elsewhere.passes = tr
 theorem r_change_reserved_same_tx_ok : r_change_reserved_same_tx.passes = true := by decide +kernel
 theorem r_relative_lock_matured_ok : r_relative_lock_matured.passes = true := by decide +kernel
 theorem r_relative_lock_unmatured_ok : r_relative_lock_unmatured.passes = true := by decide +kernel
+theorem r_relative_lock_stale_tip_ok : r_relative_lock_stale_tip.passes = true := by decide +kernel
+theorem r_no_lock_stale_tip_ok : r_no_lock_stale_tip.passes = true := by decide +kernel
 theorem r_relative_lock_unknown_age_ok : r_relative_lock_unknown_age.passes = true := by decide +kernel
 theorem r_missing_funding_over_max_money_ok : r_missing_funding_over_max_money.passes = true := by decide +kernel
 theorem r_partial_funding_fee_and_debit_ok : r_partial_funding_fee_and_debit.passes = true := by decide +kernel
@@ -799,6 +816,7 @@ theorem r_hold_other_txid_ok : r_hold_other_txid.passes = true := by decide +ker
 theorem r_hold_cap_tightened_ok : r_hold_cap_tightened.passes = true := by decide +kernel
 theorem r_hold_cap_loosened_ok : r_hold_cap_loosened.passes = true := by decide +kernel
 theorem r_hold_duplicate_payee_name_ok : r_hold_duplicate_payee_name.passes = true := by decide +kernel
+theorem r_hold_duplicate_payee_loose_first_ok : r_hold_duplicate_payee_loose_first.passes = true := by decide +kernel
 theorem r_hold_new_cap_ok : r_hold_new_cap.passes = true := by decide +kernel
 theorem r_hold_stale_tip_ok : r_hold_stale_tip.passes = true := by decide +kernel
 theorem r_hold_unknown_output_ok : r_hold_unknown_output.passes = true := by decide +kernel
@@ -928,6 +946,8 @@ def ruleVectors : List (String × Vector) := [
   ("r_change_reserved_same_tx", r_change_reserved_same_tx),
   ("r_relative_lock_matured", r_relative_lock_matured),
   ("r_relative_lock_unmatured", r_relative_lock_unmatured),
+  ("r_relative_lock_stale_tip", r_relative_lock_stale_tip),
+  ("r_no_lock_stale_tip", r_no_lock_stale_tip),
   ("r_relative_lock_unknown_age", r_relative_lock_unknown_age),
   ("r_missing_funding_over_max_money", r_missing_funding_over_max_money),
   ("r_partial_funding_fee_and_debit", r_partial_funding_fee_and_debit),
@@ -940,6 +960,7 @@ def ruleVectors : List (String × Vector) := [
   ("r_hold_mtp_behind", r_hold_mtp_behind),
   ("r_hold_other_txid", r_hold_other_txid),
   ("r_hold_new_cap", r_hold_new_cap),
+  ("r_hold_duplicate_payee_loose_first", r_hold_duplicate_payee_loose_first),
   ("r_hold_duplicate_payee_name", r_hold_duplicate_payee_name),
   ("r_hold_cap_tightened", r_hold_cap_tightened),
   ("r_hold_cap_loosened", r_hold_cap_loosened),

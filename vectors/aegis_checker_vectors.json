@@ -225,6 +225,10 @@
    "decision": "REJECT",
    "because":
    ["Aegis.Checker.Finding.relativeTimelock { txid := [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], vout := 0 }"]},
+  {"name": "r_relative_lock_stale_tip",
+   "decision": "HOLD",
+   "because": ["Aegis.Checker.Finding.staleTip"]},
+  {"name": "r_no_lock_stale_tip", "decision": "MATCH", "because": []},
   {"name": "r_relative_lock_unknown_age",
    "decision": "HOLD",
    "because":
@@ -270,6 +274,9 @@
    "decision": "WAIT",
    "because": ["Aegis.Checker.Finding.dayCapExceeded 311000"]},
   {"name": "r_hold_new_cap",
+   "decision": "WAIT",
+   "because": ["Aegis.Checker.Finding.payeeCapExceeded \"payee\""]},
+  {"name": "r_hold_duplicate_payee_loose_first",
    "decision": "WAIT",
    "because": ["Aegis.Checker.Finding.payeeCapExceeded \"payee\""]},
   {"name": "r_hold_duplicate_payee_name",
