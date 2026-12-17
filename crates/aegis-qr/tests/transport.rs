@@ -781,3 +781,70 @@ fn near_maximum_single_frame_is_accepted() {
         other => panic!("unexpected {other:?}"),
     }
 }
+
+/// Raw deflate of `data` in stored blocks only: the largest stream an
+/// encoder can produce for it (RFC 1951 §3.2.4, written by hand here).
+fn deflate_stored(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() + data.len() / 65_535 * 5 + 5);
+    let chunks: Vec<&[u8]> = data.chunks(65_535).collect();
+    for (i, c) in chunks.iter().enumerate() {
+        out.push(u8::from(i + 1 == chunks.len())); // BFINAL, BTYPE = 00
+        let len = c.len() as u16;
+        out.extend_from_slice(&len.to_le_bytes());
+        out.extend_from_slice(&(!len).to_le_bytes());
+        out.extend_from_slice(c);
+    }
+    out
+}
+
+fn z_frames(packed: &[u8]) -> Vec<String> {
+    let b32 = text::base32_encode(packed);
+    let per = 8_000;
+    let n = b32.len().div_ceil(per);
+    assert!(n < 36 * 36);
+    let b36 = |x: usize| {
+        let d = |v: usize| {
+            std::char::from_digit(v as u32, 36)
+                .unwrap()
+                .to_ascii_uppercase()
+        };
+        format!("{}{}", d(x / 36), d(x % 36))
+    };
+    b32.as_bytes()
+        .chunks(per)
+        .enumerate()
+        .map(|(i, c)| {
+            format!(
+                "B$ZT{}{}{}",
+                b36(n),
+                b36(i),
+                std::str::from_utf8(c).unwrap()
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn incompressible_z_series_at_the_size_limit() {
+    // Muse review of cc770f1: a stored-block Z stream of a MAX_MESSAGE_LEN
+    // file is longer than the file, and must still be held and inflated.
+    let mut rng = Xoshiro256::from_seed(b"aegis-qr incompressible z");
+    let max = aegis_qr::MAX_MESSAGE_LEN;
+    for (len, ok) in [(max - 1, true), (max, true), (max + 1, false)] {
+        let data: Vec<u8> = (0..len).map(|_| rng.next_u64() as u8).collect();
+        let mut d = BbqrDecoder::new();
+        let mut last = Ok(());
+        for f in z_frames(&deflate_stored(&data)) {
+            last = d.receive(&f);
+            if last.is_err() {
+                break;
+            }
+        }
+        if ok {
+            assert_eq!(last, Ok(()), "len {len}");
+            assert_eq!(d.result(), Some(&(FileType::Transaction, data)));
+        } else {
+            assert_eq!(last, Err(BbqrError::Inflate), "len {len}");
+        }
+    }
+}

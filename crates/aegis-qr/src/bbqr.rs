@@ -147,12 +147,24 @@ fn parse_header(t: &[u8]) -> Result<Header, BbqrError> {
     })
 }
 
-/// Most encoded characters a series may hold: what [`MAX_MESSAGE_LEN`] bytes
-/// take in the frame encoding.
-fn max_encoded_chars(encoding: Encoding) -> usize {
+/// Most bytes the frames of a series may carry: [`MAX_MESSAGE_LEN`], or for
+/// `Z` the worst-case deflate stream of such a file (stored blocks of at most
+/// 65,535 bytes with 5 bytes of header each, plus a little slack).
+fn max_stream_bytes(encoding: Encoding) -> usize {
+    const DEFLATE_SLACK: usize = 16;
     match encoding {
-        Encoding::Hex => 2 * MAX_MESSAGE_LEN,
-        Encoding::Base32 | Encoding::Zlib => (8 * MAX_MESSAGE_LEN).div_ceil(5),
+        Encoding::Hex | Encoding::Base32 => MAX_MESSAGE_LEN,
+        Encoding::Zlib => MAX_MESSAGE_LEN + 5 * MAX_MESSAGE_LEN.div_ceil(65_535) + DEFLATE_SLACK,
+    }
+}
+
+/// Most encoded characters a series may hold: [`max_stream_bytes`] in the
+/// frame encoding.
+fn max_encoded_chars(encoding: Encoding) -> usize {
+    let bytes = max_stream_bytes(encoding);
+    match encoding {
+        Encoding::Hex => 2 * bytes,
+        Encoding::Base32 | Encoding::Zlib => (8 * bytes).div_ceil(5),
     }
 }
 
@@ -206,8 +218,8 @@ impl BbqrDecoder {
         }
         self.check_lengths(h.encoding, h.total, h.index, data.len())?;
         // Bound what is held before the series completes: no more encoded
-        // text than a MAX_MESSAGE_LEN file needs (for Z, the compressed
-        // stream is itself bounded the same way before inflating).
+        // text than a MAX_MESSAGE_LEN file needs (for Z, its worst-case
+        // deflate stream; inflating is bounded separately).
         let stored = self
             .stored_chars
             .checked_add(data.len())
@@ -264,7 +276,7 @@ impl BbqrDecoder {
         let mut raw = Vec::new();
         for p in self.parts.values() {
             raw.extend(decode_part(encoding, p)?);
-            if raw.len() > MAX_MESSAGE_LEN {
+            if raw.len() > max_stream_bytes(encoding) {
                 return Err(BbqrError::Inflate);
             }
         }
