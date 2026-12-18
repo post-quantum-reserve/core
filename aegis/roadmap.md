@@ -2,7 +2,7 @@
 
 Status as of 2026-12-17 (`main` at `ffc3d37`), from the open issues and pull requests. This page records state and order; the product is specified in [phone-verifier.md](phone-verifier.md). Aegis is separate from the L1, which has its own [roadmap](../docs/roadmap.md). PR heads move with each review round, so the tables give exit gates rather than commit hashes or test counts.
 
-Aegis v1 is the phone verifier in Relay mode with QR signers, delivered as a Rust library and an Android debug app ([phone-verifier.md §11](phone-verifier.md#11-work-plan), phases 1 and 2). Twelve of its fifteen build pieces have code in open pull requests. None has merged: the stack waits on #241. Still unbuilt are the command-line P01 acceptance run, the Bitcoin Core differential tests, account-enrollment QR decoding, and the chain source wired into the app. v1 ships P2WPKH and P2TR key path with the same proof boundary: rules proved in the Lean model, shipped code tested, binary kernel proof in phase 5 (#268).
+Aegis v1 is the phone verifier in Relay mode with QR signers, delivered as a Rust library and an Android debug app ([phone-verifier.md §11](phone-verifier.md#11-work-plan), phases 1 and 2). Twelve of its fifteen build pieces have code in open pull requests, and a thirteenth (piece 14) is partly built in #263. None has merged: the stack waits on #241. Still unbuilt are the command-line P01 acceptance run, the Bitcoin Core differential tests, account-enrollment QR decoding, and the chain source wired into the app. v1 ships P2WPKH and P2TR key path with the same proof boundary: rules proved in the Lean model, shipped code tested, binary kernel proof in phase 5 (#268).
 
 ```mermaid
 flowchart LR
