@@ -11,7 +11,7 @@ The [Testnet v0 target](./rfcs/specs/wave2-tier1-consensus.md) pays zero at gene
 ## Mandatory Reading Before Contributing
 - [Constitution](./CONSTITUTION.md): Non-negotiable values (strictly 0% premine / 100% pure PoW L1 emission, hard supply cap, permanent L1 ossification, quantum-safe cryptography, permissive licenses, Lean 4 formal verification).
 - [Architecture Baseline](./ARCHITECTURE.md): Testnet v0 Tier-1 consensus baseline (`SLH-DSA-128s`, linear Nakamoto PoW, `T = 120 s`, `W_MAX = B_MAX = 2 MiB`, ≈ 1.94–2.06 tx/s `[estimate]`; §8 formal admission required before live consensus wiring), adversary model (`A1`-`A5`), **rejected alternatives** (including no custom STARK VM at genesis), and Lean proof bar.
-- [Incentives & Anti-Slop Policy](./INCENTIVES.md): Phase 0 Credit-Only Mode (`T0`-`T4`, `SR`), zero upfront deposit, `LEDGER.json` credit weights, and `main`-only executable Red-Team rules.
+- [Incentives & Anti-Slop Policy](./INCENTIVES.md): Phase 0 Credit-Only Mode (`T0`-`T3` and `SR` are historical before launch; only `T4` executable breaks on `main` remain eligible), zero upfront deposit, `LEDGER.json` credit weights, and `main`-only executable Red-Team rules.
 - [Agent Contribution Rules](./AGENTS.md): PR-only workflow, pre-accepted issue/RFC requirement, `Assisted-by:` AI disclosure, multi-pass review (`§1.7`), and local CI gates.
 - [README](./README.md): What PQR is (and is not), pre-launch status, at-a-glance design, and local verification commands.
 - [Monetary Policy](./docs/monetary-policy.md): The emission schedule in plain language.
