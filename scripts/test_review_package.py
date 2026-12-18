@@ -50,7 +50,8 @@ class PackageTests(unittest.TestCase):
 
     def test_registry_inputs_are_base_context_when_present(self):
         inputs = ("lean/consensus-registry.yaml", "lean/formalization.yaml",
-                  ".github/workflows/ci-gates.yml")
+                  ".github/workflows/ci-gates.yml", "lean/A/lakefile.toml",
+                  "lean/A/lean-toolchain", "lean/A/lake-manifest.json")
         Path("AGENTS.md").write_text("Proposed rule")
         head = self.commit()
         data = rp.build("88", self.base, head)
