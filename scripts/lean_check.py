@@ -17,8 +17,8 @@ python3 -m unittest discover -s scripts -p test_lean_check.py
    collide on `main`, and its whole-environment export of `import Std` made
    nanoda exceed 30 GB on monetary-invariants.
 Library modules are replayed in one export. Each lean_exe root is replayed in
-an export of its own, restricted to its theorems and axioms (and skipped if it
-has none), because every root defines `main`. So declaring a module as an
+an export of its own, restricted to its proofs (theorems, axioms, and Prop-typed
+definitions; skipped if it has none), because every root defines `main`. So declaring a module as an
 executable root does not keep a proof out of coverage or replay.
 A root AxiomCheck.lean is skipped only if it is the text manifest that
 Axioms.lean parses (`import` and `#print axioms` lines); otherwise it is a

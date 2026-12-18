@@ -191,10 +191,16 @@ class CoverageTests(unittest.TestCase):
         clean = "theorem t (p : Prop) (h : p) : p ∨ False := Or.inl h\n"
         bad = "axiom myAx : False\ntheorem u : 1 = 2 := myAx.elim\n"
         exe = 'def main : IO Unit := IO.println "x"\n'
+        # DeepSeek review on 86fcf9a: `sorry` (sorryAx), and a proof carried by a `def` in an
+        # exe root, are rejected too.
+        sorry = "theorem s : 1 = 2 := by sorry\n"
+        def_proof = "def d : 1 = 2 := by sorry\n"
         cases = [
             ({"Pkg.lean": clean, "Tool.lean": exe}, 0),
             ({"Pkg.lean": bad, "Tool.lean": exe}, 1),
             ({"Pkg.lean": clean, "Tool.lean": bad + exe}, 1),
+            ({"Pkg.lean": sorry, "Tool.lean": exe}, 1),
+            ({"Pkg.lean": clean, "Tool.lean": def_proof + exe}, 1),
         ]
         for files, expected in cases:
             with self.subTest(files=files), tempfile.TemporaryDirectory() as d:

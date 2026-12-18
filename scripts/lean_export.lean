@@ -3,11 +3,20 @@ Export the constants declared in the given modules, with everything they depend 
 `lake check --from-export` (#83). Used by scripts/lean_check.py:
 lake env lean --run ../../scripts/lean_export.lean [--theorems-only] -- Mod1 Mod2 ... > export.ndjson
 Unlike `lake check`, this leaves out the unused rest of the imported prelude and `Std`.
-`--theorems-only` (for lean_exe roots) exports only the modules' theorems and axioms with
-their dependencies, and prints nothing when there are none.
+`--theorems-only` (for lean_exe roots) exports only the modules' proofs (theorems, axioms,
+and definitions or opaques whose type is a proposition) with their dependencies, and prints
+nothing when there are none.
 -/
 import LeanExport.Basic
 open Lean
+
+/-- Whether `ty` is a proposition; if Meta cannot decide, say yes so the constant is exported. -/
+def isPropType (env : Environment) (ty : Expr) : IO Bool := do
+  let ctx : Core.Context := { fileName := "<lean_export>", fileMap := default }
+  try
+    let (b, _) ← ((Meta.isProp ty).run' {} {}).toIO ctx { env }
+    return b
+  catch _ => return true
 
 def main (args : List String) : IO Unit := do
   -- `--` always ends the options, so a module named «--theorems-only» stays a module
@@ -21,12 +30,16 @@ def main (args : List String) : IO Unit := do
   if mods.isEmpty then throw <| IO.userError "lean_export: no modules given"
   let env ← importModules (mods.map ({ module := · })) {}
   -- keep private and `_`-named theorems/axioms; skip compiler-generated definitions
-  let own := env.constants.toList.filterMap fun (n, ci) => do
-    let idx ← env.getModuleIdxFor? n
+  let mut own := #[]
+  for (n, ci) in env.constants.toList do
+    let some idx := env.getModuleIdxFor? n | continue
+    unless mods.contains env.header.moduleNames[idx.toNat]! do continue
     let proof := ci matches .thmInfo _ | .axiomInfo _
-    let keep := if thmsOnly then proof else !(privateToUserName n).isInternal || proof
-    guard (mods.contains env.header.moduleNames[idx.toNat]! && keep)
-    return n
+    let keep ← if !thmsOnly then pure (!(privateToUserName n).isInternal || proof)
+      else if proof then pure true
+      else if ci matches .defnInfo _ | .opaqueInfo _ then isPropType env ci.type
+      else pure false
+    if keep then own := own.push n
   if own.isEmpty && thmsOnly then return
   if own.isEmpty then throw <| IO.userError "lean_export: the modules declare no constants"
-  LeanExport.dumpEnv env own
+  LeanExport.dumpEnv env own.toList
