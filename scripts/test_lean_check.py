@@ -36,9 +36,13 @@ needs_sandbox = unittest.skipUnless(HAVE_SANDBOX, "lake or a working bwrap sandb
 
 
 def touch(root: Path, *paths: str) -> None:
+    """Create empty files; each .olean is dated a second later, as a real build would be."""
     for p in paths:
         (root / p).parent.mkdir(parents=True, exist_ok=True)
         (root / p).write_text("")
+        if p.endswith(".olean"):
+            later = (root / p).stat().st_mtime + 1
+            os.utime(root / p, (later, later))
 
 
 def lakefile(pkg: Path, body: str) -> None:
@@ -201,6 +205,7 @@ class CoverageTests(unittest.TestCase):
             ({"Pkg.lean": clean, "Tool.lean": bad + exe}, 1),
             ({"Pkg.lean": sorry, "Tool.lean": exe}, 1),
             ({"Pkg.lean": clean, "Tool.lean": def_proof + exe}, 1),
+            ({"Pkg.lean": clean + "def _bad : False := by sorry\n", "Tool.lean": exe}, 1),
         ]
         for files, expected in cases:
             with self.subTest(files=files), tempfile.TemporaryDirectory() as d:
@@ -274,9 +279,12 @@ class CoverageTests(unittest.TestCase):
             touch(pkg, ".lake/build/lib/lean/Pkg.olean", ".lake/build/lib/lean/Pkg/Orphan.olean",
                   "Pkg.lean", "Pkg/Orphan.lean")
             olean = pkg / ".lake/build/lib/lean/Pkg/Orphan.olean"
-            for path in (pkg / "Pkg.lean", pkg / ".lake/build/lib/lean/Pkg.olean", olean):
-                os.utime(path, (1_000_000, 1_000_000))
+            os.utime(pkg / "Pkg.lean", (1_000_000, 1_000_000))
+            for path in (pkg / ".lake/build/lib/lean/Pkg.olean", olean):
+                os.utime(path, (1_000_001, 1_000_001))
             os.utime(pkg / "Pkg/Orphan.lean", (1_000_010, 1_000_010))
+            self.assertEqual(m.uncovered(pkg), ["Pkg/Orphan.lean"])
+            os.utime(olean, (1_000_010, 1_000_010))  # DeepSeek on 38e9537: equal is not fresh
             self.assertEqual(m.uncovered(pkg), ["Pkg/Orphan.lean"])
             os.utime(olean, (1_000_020, 1_000_020))
             self.assertEqual(m.uncovered(pkg), [])

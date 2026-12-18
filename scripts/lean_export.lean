@@ -29,16 +29,16 @@ def main (args : List String) : IO Unit := do
   let mods := mods.toArray.map fun s => (s.splitOn ".").foldl Name.str .anonymous
   if mods.isEmpty then throw <| IO.userError "lean_export: no modules given"
   let env ← importModules (mods.map ({ module := · })) {}
-  -- keep private and `_`-named theorems/axioms; skip compiler-generated definitions
+  -- keep private and `_`-named proofs; skip other compiler-generated definitions
   let mut own := #[]
   for (n, ci) in env.constants.toList do
     let some idx := env.getModuleIdxFor? n | continue
     unless mods.contains env.header.moduleNames[idx.toNat]! do continue
-    let proof := ci matches .thmInfo _ | .axiomInfo _
-    let keep ← if !thmsOnly then pure (!(privateToUserName n).isInternal || proof)
-      else if proof then pure true
+    -- a proof is a theorem, an axiom, or a definition or opaque whose type is a Prop
+    let proof ← if ci matches .thmInfo _ | .axiomInfo _ then pure true
       else if ci matches .defnInfo _ | .opaqueInfo _ then isPropType env ci.type
       else pure false
+    let keep := proof || (!thmsOnly && !(privateToUserName n).isInternal)
     if keep then own := own.push n
   if own.isEmpty && thmsOnly then return
   if own.isEmpty then throw <| IO.userError "lean_export: the modules declare no constants"

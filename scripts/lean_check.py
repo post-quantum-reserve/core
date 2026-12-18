@@ -129,7 +129,7 @@ def uncovered(pkg: Path, mods: list[Path] | None = None) -> list[str]:
         olean = out / rel.with_suffix(".olean")
         linked = any(p.is_symlink() for p in [olean, *olean.parents][:len(rel.parts) + 4])
         if (linked or not olean.is_file()
-                or olean.stat().st_mtime < (pkg / rel).stat().st_mtime):
+                or olean.stat().st_mtime <= (pkg / rel).stat().st_mtime):
             missing.append(str(rel))
     return missing
 
