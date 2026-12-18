@@ -14,7 +14,6 @@ flowchart TD
     D["4. Red-team window and bug bounty<br/>Public testnet running the frozen rules"]
     G3{{"T_freeze: at least 7 days before genesis"}}
     E["5. Mainnet genesis<br/>Future Bitcoin block hash + drand round"]
-    A --> G1
     A --> B --> G1 --> C --> G2 --> D --> G3 --> E
 ```
 
