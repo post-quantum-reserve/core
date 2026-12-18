@@ -13,7 +13,7 @@ All four Wave 1 challenges are complete. New external implementation work, inclu
 
 ## Historical claim rules (not open before launch)
 
-These rules applied to Wave 1. Do not start or submit new starter proofs until recruitment reopens after launch.
+These rules applied to Wave 1. Do not start or submit new starter proofs. Any future reopening would need a new announcement and policy change.
 
 
 1. **Do NOT alter the theorem signature or definitions.** Only replace `sorry` with a complete proof term/tactic script.

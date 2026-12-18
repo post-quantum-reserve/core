@@ -10,7 +10,7 @@ We are not recruiting outside contributors to build the protocol before launch. 
 
 We will finish reviewing existing PRs, including drafts, and honor active claims, agreed work and posted credit or funding terms. Their deadlines, acceptance criteria and review gates still apply. An expired claim does not reopen a task.
 
-[Security reports](./SECURITY.md) stay open, and so do independent reviews, public research and design discussions. We plan to replace task credit with [two stages](#draft-post-launch-bug-bounty): a time-boxed public red-team window on a spec-locked, reproducibly tagged release running on a test network before the Mainnet freeze, then a standing bug bounty once Mainnet is frozen and deployed. We will announce it in [SECURITY.md](./SECURITY.md) and [CONTRIBUTING.md](./CONTRIBUTING.md).
+[Security reports](./SECURITY.md) stay open, and so do independent reviews, public research and design discussions. We plan to replace task credit with [two stages](#draft-red-team-window-and-bug-bounty): a time-boxed public red-team window on a spec-locked, reproducibly tagged release running on a test network before the Mainnet freeze, then a standing bug bounty once Mainnet is frozen and deployed. We will announce it in [SECURITY.md](./SECURITY.md) and [CONTRIBUTING.md](./CONTRIBUTING.md).
 
 ---
 
@@ -63,7 +63,7 @@ Before launch, this workflow applies only to existing PRs, active claims and agr
 
 ---
 
-## Draft: post-launch bug bounty
+## Draft: red-team window and bug bounty
 
 > **Draft, not in effect.** These terms are a plan. Nothing in this section offers a reward today. Maintainers will publish final terms, amounts and funding before the program opens.
 

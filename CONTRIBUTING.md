@@ -9,7 +9,7 @@
 - **Discuss the design.** Compare proposals in the [open RFCs](./rfcs/README.md) or share research in [Discussions](https://github.com/post-quantum-reserve/core/discussions).
 - **Report a security issue.** Follow [SECURITY.md](./SECURITY.md). Security reporting remains open.
 
-Instead of task credit, we plan a time-boxed public red-team window on a spec-locked, reproducibly tagged release running on a test network before the Mainnet freeze, then a standing bug bounty once Mainnet is frozen and deployed. The [draft terms](./INCENTIVES.md#draft-post-launch-bug-bounty) are not in effect yet. We will announce the program here and in [SECURITY.md](./SECURITY.md). See the [pre-launch policy](./INCENTIVES.md#no-new-external-implementation-work-before-launch) for details.
+Instead of task credit, we plan a time-boxed public red-team window on a spec-locked, reproducibly tagged release running on a test network before the Mainnet freeze, then a standing bug bounty once Mainnet is frozen and deployed. The [draft terms](./INCENTIVES.md#draft-red-team-window-and-bug-bounty) are not in effect yet. We will announce the program here and in [SECURITY.md](./SECURITY.md). See the [pre-launch policy](./INCENTIVES.md#no-new-external-implementation-work-before-launch) for details.
 
 ## Working on an existing task
 
@@ -17,7 +17,7 @@ Read [CONSTITUTION.md](./CONSTITUTION.md), [INCENTIVES.md](./INCENTIVES.md), [AG
 
 ## Contribution Standards
 
-- **Pre-Accepted Scope Only:** Every PR must link to an open Issue, an open RFC under `rfcs/`, or an open challenge under `lean/open-challenges/`. Drive-by PRs without linked scope are closed without review.
+- **Pre-Accepted Scope Only:** Every PR must link to an open Issue, or an open RFC under `rfcs/`. Before launch this covers only existing PRs, active claims and agreed work; the `lean/open-challenges/` starter proofs are closed. Drive-by PRs without linked scope are closed without review.
 - **CI-First Review:** Maintainers only review PRs that pass all automated CI gates (`G0` license audit, `G1` Spec-Lock, `G2` Lean 4 + vector diff, `G3` Rust tests).
 - **Shared Agent Playbooks & Lints:** Cross-harness `SKILL.md` playbooks (`.agents/skills/`, mirrored in `.claude/skills/`) enforce repro-first bug fixes and [`LESSONS.md`](./LESSONS.md) invariants; run `python3 scripts/repo_lint.py --verbose` before opening a PR.
 - **Multi-Pass Review for Design & Governance PRs:** Architecture, governance, CI/verification-gate, RFC, `*Spec.lean`, and consensus-rule PRs need at least two independent review passes (human passes never from the author; AI passes from fresh sessions, at most one per model family, never from a family that helped write the change; each declaring a `Reviewer:` identity line) before merge. See [`AGENTS.md`](./AGENTS.md) §1.7.
