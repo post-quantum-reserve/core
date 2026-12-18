@@ -221,6 +221,36 @@ class CoverageTests(unittest.TestCase):
             self.assertEqual(m.uncovered(pkg), [])
             self.assertEqual(m.main([d, "--paranoid"]), 1)
 
+    def test_symlinked_olean_is_not_coverage(self):
+        # Muse review on 740a377: a symlinked .olean, or a symlinked directory below .lake.
+        for link in ("file", "dir"):
+            with self.subTest(link=link), tempfile.TemporaryDirectory() as d:
+                pkg = Path(d)
+                touch(pkg, "Pkg.lean", "elsewhere/Pkg.olean", ".lake/build/lib/keep")
+                os.utime(pkg / "Pkg.lean", (1_000_000, 1_000_000))
+                if link == "file":
+                    (pkg / ".lake/build/lib/lean").mkdir()
+                    (pkg / ".lake/build/lib/lean/Pkg.olean").symlink_to(pkg / "elsewhere/Pkg.olean")
+                else:
+                    (pkg / ".lake/build/lib/lean").symlink_to(pkg / "elsewhere")
+                (pkg / "lakefile.toml").write_text('[[lean_lib]]\nname = "Pkg"\n')
+                self.assertEqual(m.uncovered(pkg), ["Pkg.lean"])
+
+    def test_axiom_manifest_must_be_the_text_format(self):
+        # Muse review on 740a377: AxiomCheck.lean is skipped only in the manifest format.
+        with tempfile.TemporaryDirectory() as d:
+            pkg = Path(d)
+            (pkg / "lakefile.toml").write_text('[[lean_lib]]\nname = "Pkg"\n')
+            touch(pkg, "Pkg.lean", ".lake/build/lib/lean/Pkg.olean")
+            manifest = "import Pkg\n\n#print axioms Pkg.a -- note\n#print\taxioms Pkg.b\n"
+            (pkg / "AxiomCheck.lean").write_text(manifest)
+            self.assertEqual(m.uncovered(pkg), [])
+            (pkg / "AxiomCheck.lean").write_text(manifest + "axiom badAx : False\n")
+            self.assertEqual(m.uncovered(pkg), ["AxiomCheck.lean"])
+        for real in Path(__file__).resolve().parents[1].glob("lean/*/AxiomCheck.lean"):
+            with self.subTest(manifest=str(real)):
+                self.assertTrue(m.is_manifest(real.read_text()))
+
     def test_symlinked_lake_dir_fails_closed(self):
         # Richard's Gemini review on 69157eb: .lake -> a committed directory of .olean files.
         with tempfile.TemporaryDirectory() as d:

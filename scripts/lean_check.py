@@ -20,7 +20,9 @@ Library modules are replayed in one export. Each lean_exe root is replayed in
 an export of its own, restricted to its theorems and axioms (and skipped if it
 has none), because every root defines `main`. So declaring a module as an
 executable root does not keep a proof out of coverage or replay.
-AxiomCheck.lean (a text manifest) is skipped. The executable roots come from
+A root AxiomCheck.lean is skipped only if it is the text manifest that
+Axioms.lean parses (`import` and `#print axioms` lines); otherwise it is a
+module. The executable roots come from
 Lake itself: a lakefile.lean is translated with `lake translate-config toml`,
 so strings, comments, attributes and «» names are read exactly as
 `lake build` reads them, and a lakefile that Lake cannot load fails the check.
@@ -37,7 +39,8 @@ import time
 import tomllib
 from pathlib import Path
 
-TEXT_ONLY = {"AxiomCheck.lean", "lakefile.lean"}
+TEXT_ONLY = {"lakefile.lean"}
+MANIFEST = "AxiomCheck.lean"
 EXPORTER = Path(__file__).resolve().with_name("lean_export.lean")
 NAME_PART = re.compile(r"«([^»]*)»|([^.«»]+)")
 
@@ -87,6 +90,8 @@ def split_modules(pkg: Path) -> tuple[list[Path], list[Path]]:
         rel = src.relative_to(pkg)
         if rel.parts[0] == ".lake" or str(rel) in TEXT_ONLY:
             continue
+        if str(rel) == MANIFEST and is_manifest(src.read_text()):
+            continue
         (exes if module_name(rel) in roots else libs).append(rel)
     return libs, exes
 
@@ -100,13 +105,31 @@ def module_name(rel: Path) -> str:
     return ".".join(rel.with_suffix("").parts)
 
 
+def is_manifest(text: str) -> bool:
+    """The AxiomCheck.lean format, parsed as listedTheorems in lean/*/Axioms.lean parses it."""
+    for raw in text.split("\n"):
+        line = raw.replace("\r", "").replace("\t", " ").split("--")[0]
+        words = line.split(" ")
+        words = [w for w in words if w]
+        if not (words == [] or (len(words) == 2 and words[0] == "import")
+                or (len(words) == 3 and words[:2] == ["#print", "axioms"])):
+            return False
+    return True
+
+
 def uncovered(pkg: Path, mods: list[Path] | None = None) -> list[str]:
-    """Return modules under pkg, exe roots included, with no .olean or a stale one."""
+    """Return modules under pkg, exe roots included, with no .olean or a stale one.
+
+    An .olean reached through a symlink (the file or any directory below .lake) does
+    not count: it could point at a pre-built file from anywhere.
+    """
     out = pkg / ".lake" / "build" / "lib" / "lean"
     missing = []
     for rel in sum(split_modules(pkg), []) if mods is None else mods:
         olean = out / rel.with_suffix(".olean")
-        if not olean.is_file() or olean.stat().st_mtime < (pkg / rel).stat().st_mtime:
+        linked = any(p.is_symlink() for p in [olean, *olean.parents][:len(rel.parts) + 4])
+        if (linked or not olean.is_file()
+                or olean.stat().st_mtime < (pkg / rel).stat().st_mtime):
             missing.append(str(rel))
     return missing
 
