@@ -331,7 +331,7 @@ The Aegis desktop app is now optional: a reference builder for people who want e
 | 5 | `PaymentGuaranteesSpec.lean` and the AArch64 kernel proof for P2WPKH and P2TR over the policy table in §5.2 (#268) | Checked proof or a published obstruction, replayed independently |
 | 6 | Phone-hosted signers (Trezor over USB OTG on Android, Bluetooth Ledger) | Transport and licence review per device family |
 
-Phases 1 and 2 are the critical path. Phase 5 runs alongside them.
+Phases 1 and 2 are the critical path. Phase 5 may start alongside them, but it exits after version 1.
 
 ## 12. Later options, out of scope here
 
