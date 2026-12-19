@@ -219,9 +219,10 @@ structure ChainState where
   /-- Verified confirmations of funding outputs, where the chain source knows
   them (§5.2, relative timelocks). -/
   confirmations : List (OutPoint × Nat)
-  /-- Median time past of the synced tip, read only when releasing a timed hold
-  (§5.6). -/
-  mtp : Nat := 0
+  /-- Median time past of the synced tip. Every time rule reads the earlier of
+  it and the phone clock (`clock`), so changing the phone clock cannot shorten
+  a wait (§3.1). -/
+  mtp : Nat
 
 /-- The caps a timed hold can cover (§5.2). -/
 inductive CapKind where
@@ -327,6 +328,8 @@ inductive Finding where
   -- Intended payment output count and BIP 21 address (REJECT)
   | intendedOutputCount (name : String)
   | intendedScriptMismatch (name : String)
+  -- A timed hold over a cap still running (WAIT)
+  | holdNotReleased
   deriving DecidableEq, Repr
 
 def Finding.severity : Finding → Decision
@@ -337,7 +340,7 @@ def Finding.severity : Finding → Decision
   | .splitChange
   | .versionNotTwo | .locktimeNotAllowed | .relativeLockAge _ | .rbfNotAllowed => .hold
   | .payeeCoolingOff _ | .payeeCapExceeded _ | .payeeDayCapExceeded _ | .payeeMonthCapExceeded _
-  | .paymentCapExceeded _ | .dayCapExceeded _ | .monthCapExceeded _ => .wait
+  | .paymentCapExceeded _ | .dayCapExceeded _ | .monthCapExceeded _ | .holdNotReleased => .wait
   | _ => .reject
 
 /-- §5.6: a definite violation takes precedence over missing evidence, either
@@ -361,13 +364,12 @@ def holdFor (ctx : Context) (p : Psbt) : Option HoldRecord :=
   | some h => if h.txid = p.txid then some h else none
   | none => none
 
-/-- The time the cooling-off rule reads. With a hold record for this
-transaction, a time has passed only once both the phone clock and the median
-time past of the synced tip have passed it. -/
-def clock (ctx : Context) (p : Psbt) : Nat :=
-  match holdFor ctx p with
-  | some _ => min ctx.now ctx.chain.mtp
-  | none => ctx.now
+/-- The time the cooling-off, hold and rolling-window rules read: a time has
+passed only once both the phone clock and the median time past of the synced
+tip have passed it, so moving the phone clock forward shortens nothing (§3.1).
+It is the same with or without a hold record, so dropping or mismatching the
+record cannot make a check looser. -/
+def clock (ctx : Context) (_p : Psbt) : Nat := min ctx.now ctx.chain.mtp
 
 /-- Cooling-off lasts at least 24 hours whatever the entry says (§4.2). -/
 def coolingEnd (e : Payee) : Nat := e.enrolledAt + max e.coolingOff day
@@ -404,6 +406,14 @@ def waived (ctx : Context) (p : Psbt) (c : CapKind) : Bool :=
       covers ctx h c && decide (ctx.now ≤ ctx.chain.syncedAt + 3600) &&
       decide (h.confirmedAt + day ≤ ctx.now) && decide (h.confirmedAt + day ≤ ctx.chain.mtp)
   | none => false
+
+/-- §5.6: a hold over a cap lasts until 24 hours after Confirm on both clocks,
+whatever the rolling totals have done since, and there is no way to end it
+early. A hold for cooling-off only (no caps) ends with the cooling-off rule. -/
+def holdFindings (ctx : Context) (p : Psbt) : List Finding :=
+  match holdFor ctx p with
+  | some h => need (h.caps.isEmpty || decide (h.confirmedAt + day ≤ clock ctx p)) .holdNotReleased
+  | none => []
 
 /-! ## Address windows (§5.3) -/
 
@@ -517,14 +527,17 @@ def relativeLockSatisfied (ctx : Context) (i : Input) : Bool :=
     | some c => decide (i.sequence % 0x10000 ≤ c)
     | none => false)
 
-/-- REJECT for a time-based or unmatured lock, HOLD when the input's
-confirmations are unknown. -/
+/-- REJECT for a time-based lock, or a block-based lock unmatured against a tip
+synced within the hour; HOLD when the input's confirmations are unknown. On an
+older tip an unmatured lock is left to `staleTip` (HOLD), since it may have
+matured meanwhile (§5.2, §5.5). -/
 def relativeLockFindings (ctx : Context) (i : Input) : List Finding :=
   if relativeLock i.sequence then
     if timeBased i.sequence then [.relativeTimelock i.prevout]
     else
       match ctx.chain.confirmations.lookup i.prevout with
-      | some c => need (decide (i.sequence % 0x10000 ≤ c)) (.relativeTimelock i.prevout)
+      | some c => need (decide (i.sequence % 0x10000 ≤ c) ||
+                        decide (ctx.chain.syncedAt + 3600 < ctx.now)) (.relativeTimelock i.prevout)
       | none => [.relativeLockAge i.prevout]
   else []
 
@@ -662,9 +675,9 @@ def feeLimit (ctx : Context) (p : Psbt) : Nat :=
   min (ctx.rules.feeRateCap * nominalVsize ctx.account.kind p) ctx.rules.feeCap
 
 /-- Approvals still counted in a window of `len` seconds: not voided, not this
-same unsigned txid, and not yet expired. -/
+same unsigned txid, and not yet expired on the earlier of the two clocks. -/
 def counted (ctx : Context) (p : Psbt) (len : Nat) : List Approval :=
-  ctx.history.filter (fun h => !h.voided && h.txid != p.txid && decide (ctx.now < h.time + len))
+  ctx.history.filter (fun h => !h.voided && h.txid != p.txid && decide (clock ctx p < h.time + len))
 
 def windowTotal (ctx : Context) (p : Psbt) (len : Nat) : Nat :=
   ((counted ctx p len).map Approval.debit).sum
@@ -718,15 +731,16 @@ def rangeFindings (ctx : Context) (p : Psbt) : List Finding :=
 
 /-- Amount checks while some input's funding is missing. The established inputs
 are a lower bound on the input total, so a total, fee or debit that already
-breaks a limit on that bound is a definite violation (§5.6). The fee is held to
-`feeCap`, which bounds `feeLimit` from above whatever the missing inputs are. -/
+breaks a limit on that bound is a definite violation (§5.6). The fee limit
+depends only on the account kind and the input and output counts, not on any
+funding, so it applies in full. -/
 def partialAmountFindings (ctx : Context) (p : Psbt) : List Finding :=
   let est := sumValues (p.inputs.filterMap (funding ctx p))
   let outSum := sumValues (p.outputs.map Output.txout)
   if est ≤ maxMoney ∧ outSum ≤ maxMoney then
     let fee := est - outSum
     let debit := est - ownerReturn ctx p
-    need (decide (fee ≤ ctx.rules.feeCap)) (.feeOverCap fee ctx.rules.feeCap) ++
+    need (decide (fee ≤ feeLimit ctx p)) (.feeOverCap fee (feeLimit ctx p)) ++
     debitCapFindings ctx p debit
   else [.amountOutOfRange]
 
@@ -777,8 +791,10 @@ def txFindings (ctx : Context) (p : Psbt) : List Finding :=
   need (p.psbtVersion == 0 || p.psbtVersion == 2) .unsupportedPsbtVersion ++
   need (decide (a.window .external ≤ 1000) && decide (a.window .internal ≤ 1000)) .windowTooLarge ++
   need (decide (ctx.now ≤ ctx.chain.syncedAt + day)) .staleChainData ++
-  -- §5.5: a nonzero locktime or a BIP 68 relative lock needs a tip synced within the hour.
-  need ((p.locktime == 0 && !p.inputs.any (fun i => relativeLock i.sequence)) ||
+  -- §5.5, §5.6: a nonzero locktime, a BIP 68 relative lock or a timed-hold release
+  -- needs a tip synced within the hour.
+  need ((p.locktime == 0 && !p.inputs.any (fun i => relativeLock i.sequence) &&
+         (holdFor ctx p).isNone) ||
         decide (ctx.now ≤ ctx.chain.syncedAt + 3600)) .staleTip ++
   need (!p.inputs.isEmpty) .noInputs ++
   need (!p.outputs.isEmpty) .noOutputs ++
@@ -818,6 +834,7 @@ def intendedFindings (ctx : Context) (p : Psbt) : List Finding :=
 /-- Every finding, in a fixed order. -/
 def findings (ctx : Context) (p : Psbt) : List Finding :=
   txFindings ctx p ++
+  holdFindings ctx p ++
   intendedFindings ctx p ++
   duplicateFindings p ++
   rangeFindings ctx p ++
@@ -862,8 +879,8 @@ def RejectDominatesFor (chk : Context → Psbt → Decision) : Prop :=
 
 def RejectDominatesStmt : Prop := RejectDominatesFor check
 
-/-- WAIT means there are findings and every one of them is a cooling-off or cap
-finding: nothing else is wrong and no evidence is missing. -/
+/-- WAIT means there are findings and every one of them is a cooling-off, cap or
+running-hold finding: nothing else is wrong and no evidence is missing. -/
 def WaitOnlyFor (chk : Context → Psbt → Decision) : Prop :=
   ∀ ctx p, chk ctx p = .wait ↔
     findings ctx p ≠ [] ∧ ∀ f ∈ findings ctx p, f.severity = .wait
@@ -877,7 +894,7 @@ of a tip synced within the hour. -/
 def WaiverFor (w : Context → Psbt → CapKind → Bool) : Prop :=
   ∀ ctx p c, w ctx p c = true →
     ∃ h, ctx.hold = some h ∧ h.txid = p.txid ∧
-      (∃ v, (c, v) ∈ h.caps ∧ ∀ l, capLimit ctx c = some l → v ≤ l) ∧
+      (∃ v, (c, v) ∈ h.caps ∧ ∃ l, capLimit ctx c = some l ∧ v ≤ l) ∧
       ctx.now ≤ ctx.chain.syncedAt + 3600 ∧
       h.confirmedAt + day ≤ ctx.now ∧ h.confirmedAt + day ≤ ctx.chain.mtp
 

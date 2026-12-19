@@ -283,11 +283,7 @@ fn expect(
     has: impl Fn(&Finding) -> bool,
 ) {
     assert_eq!(got.0, want, "{name} {what}: {:?}", got.1);
-    assert!(
-        got.1.is_empty() || got.1.iter().any(has),
-        "{name} {what}: {:?}",
-        got.1
-    );
+    assert!(got.1.iter().any(has), "{name} {what}: {:?}", got.1);
 }
 
 #[test]
