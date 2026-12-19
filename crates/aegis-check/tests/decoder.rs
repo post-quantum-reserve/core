@@ -7,6 +7,7 @@ mod support;
 use aegis_check::psbt::{decode, DecodeResult, Malformed, Map};
 use aegis_check::tx::{self, ParseError};
 use support::hex;
+use aegis_check::rules::GlobalKey;
 
 /// One input, one output, PSBT v0, no other fields.
 fn minimal() -> Vec<u8> {
@@ -264,5 +265,51 @@ fn negative_witness_utxo_amount_is_malformed() {
     assert_eq!(
         decode(&b),
         DecodeResult::Malformed(Malformed::BadField(Map::Input, 0x01))
+    );
+}
+
+/// Key-list deduplication is not quadratic either: 100,000 distinct unknown
+/// key types in one input map (each its own `Other` key) decode quickly.
+#[test]
+fn many_unknown_key_types_decode_quickly() {
+    let m = minimal();
+    let sep = m.len() - 2;
+    let mut b = m[..sep].to_vec();
+    for i in 0..100_000u64 {
+        let mut k = Vec::new();
+        tx::write_compact(&mut k, 0x1000 + i);
+        tx::write_var_bytes(&mut b, &k);
+        tx::write_var_bytes(&mut b, &[]);
+    }
+    b.extend(&m[sep..]);
+    let t = std::time::Instant::now();
+    let DecodeResult::Ok(p) = decode(&b) else {
+        panic!("expected Ok")
+    };
+    assert_eq!(p.inputs[0].keys.len(), 100_000);
+    assert!(t.elapsed().as_secs() < 2, "took {:?}", t.elapsed());
+}
+
+/// Global keys are a set of key types, like input and output keys: two
+/// global records of one type (distinct key data) list that type once, so
+/// the rules give one `GlobalKeyNotAllowed` for it, as Lean's decoded view.
+#[test]
+fn repeated_global_key_type_is_listed_once() {
+    let m = minimal();
+    // The global map ends just before the separator that precedes the input
+    // map: insert two proprietary records with distinct key data there.
+    let sep = m.len() - 3;
+    let mut b = m[..sep].to_vec();
+    for i in 0..2u8 {
+        tx::write_var_bytes(&mut b, &[0xfc, i]);
+        tx::write_var_bytes(&mut b, &[]);
+    }
+    b.extend(&m[sep..]);
+    let DecodeResult::Ok(p) = decode(&b) else {
+        panic!("expected Ok, got {:?}", decode(&b));
+    };
+    assert_eq!(
+        p.global_keys,
+        vec![GlobalKey::UnsignedTx, GlobalKey::Proprietary]
     );
 }

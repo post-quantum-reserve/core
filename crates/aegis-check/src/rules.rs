@@ -19,9 +19,11 @@
 //!   `est - out_sum` and `est - owner_return` in [`partial_amount_findings`] and
 //!   `tip - 100` in [`locktime_allowed`] (Lean `tipAtConfirm - 100` too).
 //! * Times, heights and window bounds are `u64`; the sums `enrolled_at +
-//!   cooling_off`, `synced_at + day` and `time + len` saturate, which can only
-//!   matter beyond the year 584 billion.
+//!   cooling_off`, `confirmed_at + day`, `synced_at + day` (or `+ 3600`) and
+//!   `time + len` are widened to `u128` by `plus` and compared exactly, as
+//!   Lean's `Nat` sums are. Only the subtractions listed above saturate.
 
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 pub type Bytes = Vec<u8>;
@@ -114,7 +116,7 @@ pub struct Derivation {
     pub leaf_hashes: Vec<[u8; 32]>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum GlobalKey {
     UnsignedTx,
     Xpub,
@@ -128,7 +130,7 @@ pub enum GlobalKey {
     Other(u64),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum InputKey {
     NonWitnessUtxo,
     WitnessUtxo,
@@ -154,7 +156,7 @@ pub enum InputKey {
     Other(u64),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OutputKey {
     RedeemScript,
     WitnessScript,
@@ -653,7 +655,15 @@ struct View<'a> {
     p: &'a Psbt,
     taproot: bool,
     /// Scripts this transaction spends, from established funding only (`spentScripts`).
-    spent: Vec<&'a [u8]>,
+    spent: BTreeSet<&'a [u8]>,
+    /// `locate` as a map: each script's first in-bound key, in table order.
+    owned: BTreeMap<&'a [u8], &'a DerivedKey>,
+    /// Some output pays an enrolled payee (`hasPayee`).
+    has_payee: bool,
+    /// Scripts in chain history (`chain.used`).
+    used: BTreeSet<&'a [u8]>,
+    /// Scripts reserved by an approval of another unsigned txid.
+    reserved_elsewhere: BTreeSet<&'a [u8]>,
 }
 
 impl<'a> View<'a> {
@@ -664,12 +674,44 @@ impl<'a> View<'a> {
             .iter()
             .filter_map(|i| funding(ctx, taproot, i).map(|t| t.script.as_slice()))
             .collect();
+        // Computed once so no rule is quadratic in outputs or table size.
+        let a = &ctx.account;
+        let mut owned = BTreeMap::new();
+        for k in a
+            .keys
+            .iter()
+            .filter(|k| (k.index as u64) < bound(a, k.chain))
+        {
+            owned.entry(k.script.as_slice()).or_insert(k);
+        }
+        // `classify` answers Payee exactly when `payee_of` finds an entry.
+        let has_payee = p
+            .outputs
+            .iter()
+            .any(|o| payee_of(ctx, &o.txout.script).is_some());
+        let used = ctx.chain.used.iter().map(|u| u.as_slice()).collect();
+        let reserved_elsewhere = ctx
+            .chain
+            .reserved
+            .iter()
+            .filter(|r| r.1 != p.txid)
+            .map(|r| r.0.as_slice())
+            .collect();
         View {
             ctx,
             p,
             taproot,
             spent,
+            owned,
+            has_payee,
+            used,
+            reserved_elsewhere,
         }
+    }
+
+    /// `locate`, from the map.
+    fn locate(&self, s: &[u8]) -> Option<&'a DerivedKey> {
+        self.owned.get(s).copied()
     }
 
     fn funding(&self, i: &'a Input) -> Option<&'a TxOut> {
@@ -768,7 +810,7 @@ fn input_findings(v: &View, i: &Input) -> Vec<Finding> {
     let fund = v.funding(i);
     fs.extend(need(fund.is_some(), Finding::FundingMissing(i.prevout)));
     if let Some(t) = fund {
-        match locate(a, &t.script) {
+        match v.locate(&t.script) {
             None => fs.push(Finding::InputNotOwned(i.prevout)),
             Some(k) => fs.extend(need(
                 i.derivations.iter().all(|d| derivation_matches(a, k, d))
@@ -815,17 +857,11 @@ fn payee_of<'a>(ctx: &'a Context, s: &[u8]) -> Option<&'a Payee> {
     ctx.payees.iter().find(|e| e.scripts.iter().any(|x| x == s))
 }
 
-fn reserved_elsewhere(ctx: &Context, p: &Psbt, s: &[u8]) -> bool {
-    ctx.chain.reserved.iter().any(|r| r.0 == s && r.1 != p.txid)
-}
-
 /// Unused: absent from chain history, other approvals' reservations and the
 /// scripts this transaction spends. A reservation made for this same unsigned
 /// txid still counts as unused (§5.3).
 fn fresh(v: &View, s: &[u8]) -> bool {
-    !v.ctx.chain.used.iter().any(|u| u == s)
-        && !reserved_elsewhere(v.ctx, v.p, s)
-        && !v.spent.contains(&s)
+    !v.used.contains(s) && !v.reserved_elsewhere.contains(s) && !v.spent.contains(s)
 }
 
 fn classify<'a>(v: &View<'a>, o: &Output) -> OutputClass<'a> {
@@ -833,17 +869,13 @@ fn classify<'a>(v: &View<'a>, o: &Output) -> OutputClass<'a> {
     if let Some(e) = payee_of(v.ctx, s) {
         return OutputClass::Payee(e);
     }
-    match locate(&v.ctx.account, s) {
+    match v.locate(s) {
         Some(k) if fresh(v, s) => match k.chain {
             Chain::Internal => OutputClass::Change(k),
             Chain::External => OutputClass::SelfOut(k),
         },
         _ => OutputClass::Unknown,
     }
-}
-
-fn is_payee(v: &View, o: &Output) -> bool {
-    matches!(classify(v, o), OutputClass::Payee(_))
 }
 
 fn is_change(v: &View, o: &Output) -> bool {
@@ -855,7 +887,7 @@ fn is_self(v: &View, o: &Output) -> bool {
 }
 
 fn has_payee(v: &View) -> bool {
-    v.p.outputs.iter().any(|o| is_payee(v, o))
+    v.has_payee
 }
 
 /// What an output is to the owner (§5.1#4), for the summary (§6) and the
