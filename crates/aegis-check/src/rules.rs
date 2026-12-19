@@ -310,6 +310,16 @@ pub struct HoldRecord {
     pub caps: Vec<(CapKind, u64)>,
 }
 
+/// An intended payment (§5.2): an amount the owner entered on the phone, or a
+/// BIP 21 request scanned with the phone camera, which also fixes the address.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Intended {
+    pub payee: alloc::string::String,
+    pub amount: u64,
+    /// The BIP 21 request's address, as a script; `None` for a manual entry.
+    pub script: Option<Bytes>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Context {
     pub now: u64,
@@ -318,8 +328,8 @@ pub struct Context {
     pub rules: Rules,
     pub history: Vec<Approval>,
     pub chain: ChainState,
-    /// An amount the owner entered on the phone for the named payee (§5.2).
-    pub intended: Option<(alloc::string::String, u64)>,
+    /// The intended payment, when the owner entered or scanned one (§5.2).
+    pub intended: Option<Intended>,
     /// The timed-hold record, when the owner confirmed a WAIT (§5.6).
     pub hold: Option<HoldRecord>,
 }
@@ -388,6 +398,9 @@ pub enum Finding {
     UnintendedPayee(Bytes),
     PayeeDayCapExceeded(alloc::string::String),
     PayeeMonthCapExceeded(alloc::string::String),
+    // Intended payment output count and BIP 21 address (REJECT)
+    IntendedOutputCount(alloc::string::String),
+    IntendedScriptMismatch(alloc::string::String),
 }
 
 impl Finding {
@@ -1032,11 +1045,22 @@ fn out_sum(p: &Psbt) -> Amount {
     sum_values(p.outputs.iter().map(|o| &o.txout))
 }
 
+/// `ownerOnly`: every output is change or self, so there is no payee output
+/// (§5.2). Such a transfer skips the debit caps so the §7 emergency spend
+/// always works; the fee cap still applies.
+fn owner_only(v: &View) -> bool {
+    v.p.outputs.iter().all(|o| is_change(v, o) || is_self(v, o))
+}
+
+/// The fee cap, then `debitCapFindings`.
 fn cap_findings(v: &View, fee: Amount, fee_cap: Amount, debit: Amount) -> Vec<Finding> {
     let (ctx, p) = (v.ctx, v.p);
+    let mut fs = need(fee <= fee_cap, Finding::FeeOverCap { fee, cap: fee_cap });
+    if owner_only(v) {
+        return fs;
+    }
     let day24 = window_total(ctx, p, DAY) + debit;
     let day30 = window_total(ctx, p, 30 * DAY) + debit;
-    let mut fs = need(fee <= fee_cap, Finding::FeeOverCap { fee, cap: fee_cap });
     fs.extend(need(
         debit <= ctx.rules.payment_cap as Amount || waived(ctx, p, &CapKind::Payment),
         Finding::PaymentCapExceeded(debit),
@@ -1101,7 +1125,8 @@ fn partial_amount_findings(v: &View) -> Vec<Finding> {
     cap_findings(v, fee, v.ctx.rules.fee_cap as Amount, debit)
 }
 
-/// §5.2 per-payee caps, from outputs and history only.
+/// §5.2 per-payee caps, from outputs and history only. The rolling caps are
+/// checked only for a payee this transaction pays.
 fn payee_cap_findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
     let mut fs: Vec<Finding> = ctx
         .payees
@@ -1117,7 +1142,8 @@ fn payee_cap_findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
             .iter()
             .filter(|e| {
                 matches!(e.day_cap, Some(c)
-                    if (c as Amount) < payee_window_total(ctx, p, e, DAY) + paid_to(ctx, p, e))
+                    if paid_to(ctx, p, e) > 0
+                        && (c as Amount) < payee_window_total(ctx, p, e, DAY) + paid_to(ctx, p, e))
                     && !waived(ctx, p, &CapKind::PayeeDay(e.name.clone()))
             })
             .map(|e| Finding::PayeeDayCapExceeded(e.name.clone())),
@@ -1127,7 +1153,8 @@ fn payee_cap_findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
             .iter()
             .filter(|e| {
                 matches!(e.month_cap, Some(c)
-                    if (c as Amount) < payee_window_total(ctx, p, e, 30 * DAY) + paid_to(ctx, p, e))
+                    if paid_to(ctx, p, e) > 0
+                        && (c as Amount) < payee_window_total(ctx, p, e, 30 * DAY) + paid_to(ctx, p, e))
                     && !waived(ctx, p, &CapKind::PayeeMonth(e.name.clone()))
             })
             .map(|e| Finding::PayeeMonthCapExceeded(e.name.clone())),
@@ -1226,18 +1253,36 @@ fn duplicate_findings(p: &Psbt) -> Vec<Finding> {
         .collect()
 }
 
-/// §5.2 intended amount.
+/// §5.2 intended payment: the named payee is enrolled, there is exactly one
+/// payee output, it pays exactly the intended amount, for a BIP 21 request its
+/// script is the request's address, and no other payee is paid.
 fn intended_findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
-    let Some((n, a)) = &ctx.intended else {
+    let Some(i) = &ctx.intended else {
         return Vec::new();
     };
+    let n = &i.payee;
+    let pays: Vec<&Output> = p
+        .outputs
+        .iter()
+        .filter(|o| payee_of(ctx, &o.txout.script).is_some())
+        .collect();
     let mut fs = match ctx.payees.iter().find(|e| e.name == *n) {
         Some(e) => need(
-            paid_to(ctx, p, e) == *a as Amount,
+            paid_to(ctx, p, e) == i.amount as Amount,
             Finding::IntendedAmountMismatch(n.clone()),
         ),
         None => alloc::vec![Finding::IntendedAmountMismatch(n.clone())],
     };
+    fs.extend(need(
+        pays.len() == 1,
+        Finding::IntendedOutputCount(n.clone()),
+    ));
+    if let Some(s) = &i.script {
+        fs.extend(need(
+            pays.iter().all(|o| o.txout.script == *s),
+            Finding::IntendedScriptMismatch(n.clone()),
+        ));
+    }
     fs.extend(
         p.outputs
             .iter()
