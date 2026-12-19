@@ -89,6 +89,8 @@ Maintainers do not review PRs with failing CI. Before opening a PR or marking it
 
 ## 3.5 Engineering & Live-State Discipline
 
+- **Verification claims:** When adding or changing a claim, give its approved or proposed rule, scope, controls and replay evidence as described in [Verifying a replacement client](./docs/verification.md). Keep specification amendments explicit and independently reviewed.
+
 - **Think first:** State assumptions and open spec tradeoffs before editing; stop and ask if an invariant is ambiguous.
 - **Simplest code & surgical diffs:** Touch only linked issue/RFC scope; reuse existing crates/lemmas; no drive-by refactors.
 - **Live state is checked, not assumed:** Verify current PRs, CI status, and `/claim` labels live via tools rather than relying on stale docs.

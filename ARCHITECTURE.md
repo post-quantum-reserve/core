@@ -134,6 +134,8 @@ Design inputs (not yet ratified): Draft RFCs #38/#39 (`@Seraphimchyk`), #35 (`@k
 
 ## 8. Evidence Register & Lean Proof Bar
 
+**Independent verification across client changes.** A replacement client should let an independent operator establish which monetary rules it preserves. For new or revised verification claims, follow the [evidence and replay procedure](./docs/verification.md). Distinguish a theorem about a model, equivalence to source, coverage of a specific executable and agreement of complete clients. Report any gaps. The consensus admission rule below remains unchanged.
+
 ### Current evidence
 
 | Claim | Status |
