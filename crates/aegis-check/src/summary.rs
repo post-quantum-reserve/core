@@ -64,16 +64,18 @@ pub struct Summary {
     pub txid: Txid,
     pub outputs: Vec<OutputLine>,
     pub inputs: Vec<InputLine>,
-    /// Verified inputs minus outputs, when every input's funding is established.
+    /// Established inputs minus outputs, when every input's funding is
+    /// established (includes Taproot claims in a P2TR account; see `InputLine::source`).
     pub fee: Option<u64>,
     /// The nominal virtual size the fee cap uses (§5.2).
     pub vsize: u64,
     /// The fee rate over `vsize`, in sat/vB rounded up to two decimals.
     pub fee_rate: Option<String>,
-    /// Verified inputs minus change and self outputs: all payee outputs plus fee.
+    /// Established inputs minus change and self outputs: all payee outputs plus
+    /// fee (same funding as `fee`).
     pub debit: Option<u64>,
     /// For WAIT: when the timed hold would end if confirmed now (§5.6).
-    pub release_time: Option<u64>,
+    pub release_time: Option<u128>,
 }
 
 /// Satoshis as BTC with exactly eight decimals.

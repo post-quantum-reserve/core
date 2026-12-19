@@ -916,10 +916,13 @@ pub fn input_funding(ctx: &Context, p: &Psbt) -> Vec<Option<Funding>> {
 /// The release time a WAIT would get if the owner confirmed it at `ctx.now`
 /// (§5.6): the end of the cooling-off period of every payee entry an output
 /// pays that is still cooling off and, when a cap is exceeded, a day after
-/// Confirm. Entries are found by script, as the rules find them, so two
-/// entries sharing a name cannot give the wrong one. `None` when nothing is held.
-pub fn release_time(ctx: &Context, p: &Psbt, fs: &[Finding]) -> Option<u64> {
-    let now = clock(ctx, p);
+/// Confirm (the recorded Confirm when a hold record exists for this
+/// transaction; release also waits for the median time past, §5.6). Entries
+/// are found by script, as the rules find them, so two entries sharing a name
+/// cannot give the wrong one. Exact, like the rules' time sums. `None` when
+/// nothing is held.
+pub fn release_time(ctx: &Context, p: &Psbt, fs: &[Finding]) -> Option<u128> {
+    let now = clock(ctx, p) as u128;
     let cooling = fs
         .iter()
         .any(|f| matches!(f, Finding::PayeeCoolingOff(_)))
@@ -935,7 +938,11 @@ pub fn release_time(ctx: &Context, p: &Psbt, fs: &[Finding]) -> Option<u64> {
     let cap = fs
         .iter()
         .any(|f| f.severity() == Decision::Wait && !matches!(f, Finding::PayeeCoolingOff(_)))
-        .then(|| ctx.now.saturating_add(DAY));
+        .then(|| match hold_for(ctx, p) {
+            // Already confirmed: the hold record fixes the cap's release.
+            Some(h) => plus(h.confirmed_at, DAY),
+            None => plus(ctx.now, DAY),
+        });
     cooling.max(cap)
 }
 

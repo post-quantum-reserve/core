@@ -558,10 +558,10 @@ fn lean_vectors_rebuild_only_on_match() {
             Err(e) => panic!("{}: {e:?}", v.name),
         }
     }
-    // The counts the crate README states: 35 of the 36 MATCH vectors rebuild,
-    // one has chain-source-only P2WPKH funding, and the 116 others are refused
+    // The counts the crate README states: 44 of the 45 MATCH vectors rebuild,
+    // one has chain-source-only P2WPKH funding, and the 129 others are refused
     // (2 of them because their bytes do not decode).
-    assert_eq!((rebuilt, missing, refused, undecodable), (35, 1, 114, 2));
+    assert_eq!((rebuilt, missing, refused, undecodable), (44, 1, 127, 2));
 }
 
 // ------------------------------------------------------------ Summary
@@ -621,7 +621,7 @@ fn summary_of_a_waiting_payment() {
     let s = summarize(&f.ctx, &decoded(&wallet_psbt(&f, true)), Network::Signet);
     assert_eq!(s.decision, Decision::Wait);
     assert_eq!(s.findings, vec![Finding::PayeeCoolingOff("Alice".into())]);
-    assert_eq!(s.release_time, Some(NOW - 3600 + 86400));
+    assert_eq!(s.release_time, Some((NOW - 3600 + 86400) as u128));
     assert_eq!(s.network, Network::Signet);
     assert!(s.outputs[0].address.as_deref().unwrap().starts_with("tb1q"));
     // BIP 86 internal 1/0 output key, on signet.
@@ -642,15 +642,32 @@ fn release_time_takes_the_later_end() {
     let cooling = Finding::PayeeCoolingOff("Alice".into());
     assert_eq!(
         release_time(&f.ctx, &p, std::slice::from_ref(&cap)),
-        Some(NOW + 86400)
+        Some((NOW + 86400) as u128)
     );
     f.ctx.payees[0].enrolled_at = NOW + 3600;
     assert_eq!(
         release_time(&f.ctx, &p, &[cooling.clone(), cap.clone()]),
-        Some(NOW + 3600 + 86400)
+        Some((NOW + 3600 + 86400) as u128)
     );
     f.ctx.payees[0].enrolled_at = NOW - 3600;
-    assert_eq!(release_time(&f.ctx, &p, &[cap, cooling]), Some(NOW + 86400));
+    assert_eq!(
+        release_time(&f.ctx, &p, &[cap, cooling]),
+        Some((NOW + 86400) as u128)
+    );
+    // A hold record for this transaction fixes the cap's release at a day
+    // after the recorded Confirm, even while the median time past lags.
+    f.ctx.hold = Some(HoldRecord {
+        txid: p.txid,
+        confirmed_at: NOW - 86400,
+        tip_at_confirm: 200,
+        caps: vec![],
+    });
+    f.ctx.chain.mtp = NOW - 90_000;
+    assert_eq!(
+        release_time(&f.ctx, &p, &[Finding::PaymentCapExceeded(1)]),
+        Some((NOW) as u128)
+    );
+    f.ctx.hold = None;
     assert_eq!(release_time(&f.ctx, &p, &[Finding::SplitChange]), None);
     assert_eq!(release_time(&f.ctx, &p, &[]), None);
 }
@@ -671,7 +688,7 @@ fn release_time_uses_the_paid_entry_when_names_repeat() {
     let s = summarize(&f.ctx, &decoded(&wallet_psbt(&f, true)), Network::Mainnet);
     assert_eq!(s.decision, Decision::Wait);
     assert_eq!(s.findings, vec![Finding::PayeeCoolingOff("Alice".into())]);
-    assert_eq!(s.release_time, Some(NOW - 3600 + 86400));
+    assert_eq!(s.release_time, Some((NOW - 3600 + 86400) as u128));
 }
 
 /// Funding a finding disputes is never shown as an amount, and neither is a
