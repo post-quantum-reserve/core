@@ -21,7 +21,7 @@ No phase has a date yet, because `crates/node` has no estimate.
 
 ## 1. Testnet v0 consensus admission
 
-[`ARCHITECTURE.md`](../ARCHITECTURE.md) §8 admits a rule into `crates/node` through (a) a G1-locked `*Spec.lean`, G2 proofs under the standard axioms and Rust ↔ Lean vectors in CI, or (b) for a standardized primitive, pinned G0 code, official test vectors and a two-implementation differential suite. External implementation work is paused while the Testnet v0 design changes ([`INCENTIVES.md`](../INCENTIVES.md#testnet-v0-implementation-pause)), and #256 proposes keeping it closed until launch; in-flight claims (#83, #87, #80) are honoured. Once #191 merges, each admission PR also registers its spec and vector files in `lean/consensus-registry.yaml`, which #191 creates.
+[`ARCHITECTURE.md`](../ARCHITECTURE.md) §8 admits a rule into `crates/node` through (a) a G1-locked `*Spec.lean`, G2 proofs under the standard axioms and Rust ↔ Lean vectors in CI, or (b) for a standardized primitive, pinned G0 code, official test vectors and a two-implementation differential suite. External implementation work is paused while the Testnet v0 design changes ([`INCENTIVES.md`](../INCENTIVES.md)), and #256 proposes keeping it closed until launch; in-flight claims (#83, #87, #80) are honoured. Once #191 merges, each admission PR also registers its spec and vector files in `lean/consensus-registry.yaml`, which #191 creates.
 
 | Rule | Issue | PR | State | Exit gate | Blocked by |
 | --- | --- | --- | --- | --- | --- |
