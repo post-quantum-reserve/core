@@ -406,7 +406,9 @@ fn input_map(map: &[Record]) -> Result<(Input, InputV2), Malformed> {
             }
             0x15 => {
                 let n = rec.key_data.len();
-                if n < 33 || (n - 33) % 32 != 0 || (n - 33) / 32 > 128 {
+                // BIP 371: the value is `<script> <leaf version>`, so it
+                // holds at least the leaf-version byte.
+                if n < 33 || (n - 33) % 32 != 0 || (n - 33) / 32 > 128 || rec.value.is_empty() {
                     return Err(bad);
                 }
                 InputKey::TapLeafScript
@@ -524,12 +526,29 @@ fn v2_locktime(fallback: Option<u32>, ins: &[InputV2]) -> Result<u32, Malformed>
     }
 }
 
+/// `PSBT_GLOBAL_VERSION` when its record is well formed.
+fn declared_version(map: &[Record]) -> Option<u32> {
+    map.iter()
+        .find(|rec| rec.key_type == 0xfb && rec.key_data.is_empty())
+        .and_then(|rec| <[u8; 4]>::try_from(rec.value).ok())
+        .map(u32::from_le_bytes)
+}
+
 fn decode_inner(bytes: &[u8]) -> Result<Result<Psbt, u32>, Malformed> {
     let mut r = Reader::new(bytes);
     if r.take(5).map_err(|_| Malformed::BadMagic)? != b"psbt\xff" {
         return Err(Malformed::BadMagic);
     }
-    let g = globals(&read_map(&mut r)?)?;
+    let map = read_map(&mut r)?;
+    // The version decides how every other field is read, so an unknown one is
+    // Unsupported before any v0 or v2 field shape is checked. A malformed
+    // version record is left to `globals`.
+    if let Some(v) = declared_version(&map) {
+        if v != 0 && v != 2 {
+            return Ok(Err(v));
+        }
+    }
+    let g = globals(&map)?;
     if g.version != 0 && g.version != 2 {
         return Ok(Err(g.version));
     }
