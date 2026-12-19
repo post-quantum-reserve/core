@@ -78,7 +78,7 @@ pub fn hash160(b: &[u8]) -> [u8; 20] {
 }
 
 /// BIP 340 tagged hash.
-fn tagged_hash(tag: &[u8], msg: &[u8]) -> [u8; 32] {
+pub(crate) fn tagged_hash(tag: &[u8], msg: &[u8]) -> [u8; 32] {
     let t = Sha256::digest(tag);
     let mut h = Sha256::new();
     h.update(t);

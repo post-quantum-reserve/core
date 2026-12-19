@@ -965,7 +965,8 @@ pub fn nominal_vsize(k: ScriptKind, p: &Psbt) -> u64 {
     (4 * base_size(p) + 2 + p.inputs.len() as u64 * nominal_witness(k)).div_ceil(4)
 }
 
-fn fee_limit(ctx: &Context, p: &Psbt) -> Amount {
+/// The §5.2 fee cap: the owner's rate cap times the nominal vsize, at most the absolute cap.
+pub fn fee_limit(ctx: &Context, p: &Psbt) -> Amount {
     core::cmp::min(
         ctx.rules.fee_rate_cap as Amount * nominal_vsize(ctx.account.kind, p) as Amount,
         ctx.rules.fee_cap as Amount,
@@ -1301,6 +1302,15 @@ pub fn findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
         None => fs.extend(partial_amount_findings(&v)),
     }
     fs
+}
+
+/// Every input's established funding output, in input order, or `None` while
+/// any is missing (`fundingAll`). The signed-transaction check (§5.4) verifies
+/// signatures against these.
+pub fn funding_outputs(ctx: &Context, p: &Psbt) -> Option<Vec<TxOut>> {
+    View::new(ctx, p)
+        .funding_all()
+        .map(|all| all.into_iter().cloned().collect())
 }
 
 /// **The checker rules.**

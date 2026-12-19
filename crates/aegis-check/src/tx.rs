@@ -231,6 +231,27 @@ impl Tx {
         out
     }
 
+    /// The network serialization: BIP 144 witness form when any input has a
+    /// witness, otherwise the non-witness form.
+    pub fn serialize(&self) -> Vec<u8> {
+        if !self.has_witness() {
+            return self.serialize_no_witness();
+        }
+        let base = self.serialize_no_witness();
+        let mut out = Vec::with_capacity(base.len() + 2);
+        out.extend_from_slice(&base[..4]);
+        out.extend_from_slice(&[0x00, 0x01]);
+        out.extend_from_slice(&base[4..base.len() - 4]);
+        for i in &self.inputs {
+            write_compact(&mut out, i.witness.len() as u64);
+            for item in &i.witness {
+                write_var_bytes(&mut out, item);
+            }
+        }
+        out.extend_from_slice(&base[base.len() - 4..]);
+        out
+    }
+
     /// The txid in internal byte order (the order outpoints use; displayed reversed).
     pub fn txid(&self) -> Txid {
         sha256d(&self.serialize_no_witness())
