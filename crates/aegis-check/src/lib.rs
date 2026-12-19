@@ -12,7 +12,8 @@
 //! * [`relay`] writes the canonical PSBT v0 the phone shows the signer in
 //!   Relay mode (§3.1).
 //! * [`summary`] is the summary screen (§6) as data.
-//! * [`address`] encodes and decodes Bech32, Bech32m and Base58Check addresses.
+//! * [`address`] encodes and decodes Bech32 and Bech32m addresses, and encodes
+//!   Base58Check ones (decoding them is not built yet).
 //!
 //! The crate is `no_std` with `alloc`, so the same code can run in a phone app,
 //! a command-line tool or a small dedicated device. It forbids `unsafe`.

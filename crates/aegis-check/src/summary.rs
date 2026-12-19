@@ -121,26 +121,36 @@ pub fn summarize(ctx: &Context, p: &Psbt, network: Network) -> Summary {
     let fs = findings(ctx, p);
     let decision = verdict(&fs);
     // Funding the summary may show: none for an input whose evidence a
-    // finding disputes, and no Taproot claim outside a Taproot account.
+    // finding disputes or that the transaction spends twice, and a Taproot
+    // claim only in a Taproot account and only for a script the owner holds
+    // (nothing verifies a claim on someone else's script).
     // One pass over the findings, so the work stays O(n log n) on a large PSBT.
-    let disputed_set: BTreeSet<(Txid, u32)> = fs
-        .iter()
-        .filter_map(|f| match f {
+    let mut disputed_set: BTreeSet<(Txid, u32)> = BTreeSet::new();
+    let mut not_owned_set: BTreeSet<(Txid, u32)> = BTreeSet::new();
+    for f in &fs {
+        match f {
             Finding::PrevTxMismatch(x)
             | Finding::PrevIndexMissing(x)
             | Finding::FundingConflict(x)
-            | Finding::FundingMissing(x) => Some((x.txid, x.vout)),
-            _ => None,
-        })
-        .collect();
-    let disputed = |o: &OutPoint| disputed_set.contains(&(o.txid, o.vout));
+            | Finding::FundingMissing(x)
+            | Finding::DuplicateInput(x) => {
+                disputed_set.insert((x.txid, x.vout));
+            }
+            Finding::InputNotOwned(x) => {
+                not_owned_set.insert((x.txid, x.vout));
+            }
+            _ => {}
+        }
+    }
     let funding: Vec<_> = input_funding(ctx, p)
         .into_iter()
         .zip(&p.inputs)
         .map(|(f, i)| {
+            let o = (i.prevout.txid, i.prevout.vout);
             f.filter(|f| {
-                !disputed(&i.prevout)
-                    && (f.source == FundingSource::Verified || ctx.account.kind == ScriptKind::P2tr)
+                !disputed_set.contains(&o)
+                    && (f.source == FundingSource::Verified
+                        || (ctx.account.kind == ScriptKind::P2tr && !not_owned_set.contains(&o)))
             })
         })
         .collect();

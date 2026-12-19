@@ -780,6 +780,34 @@ fn summary_hides_disputed_and_unverified_funding() {
         .all(|i| i.sats.is_none() && i.source.is_none()));
     assert_eq!((s.fee, s.debit, s.fee_rate), (None, None, None));
 
+    // P2TR account, WITNESS_UTXO only, one claim on a script the owner does
+    // not hold: the unverified amount is not shown or summed.
+    let mut p = decoded(&wallet_psbt(&f, false));
+    let mut foreign = vec![0x51, 0x20];
+    foreign.extend([0x66; 32]);
+    p.inputs[0].witness_utxo = Some(TxOut {
+        value: 1_000_000,
+        script: foreign,
+    });
+    let s = summarize(&f.ctx, &p, Network::Mainnet);
+    assert!(s
+        .findings
+        .contains(&Finding::InputNotOwned(p.inputs[0].prevout)));
+    assert_ne!(s.decision, Decision::Matched);
+    assert_eq!((s.inputs[0].sats, s.inputs[0].source), (None, None));
+    assert_eq!(s.inputs[1].sats, Some(IN_B));
+    assert_eq!((s.fee, s.debit, s.fee_rate), (None, None, None));
+
+    // An input spent twice: neither copy's amount is summed.
+    let mut p = decoded(&wallet_psbt(&f, true));
+    p.inputs[1] = p.inputs[0].clone();
+    let s = summarize(&f.ctx, &p, Network::Mainnet);
+    assert!(s
+        .findings
+        .contains(&Finding::DuplicateInput(p.inputs[0].prevout)));
+    assert!(s.inputs.iter().all(|i| i.sats.is_none()));
+    assert_eq!((s.fee, s.debit, s.fee_rate), (None, None, None));
+
     // P2TR account, WITNESS_UTXO only: MATCH, amounts shown as claims.
     let s = summarize(&f.ctx, &decoded(&wallet_psbt(&f, false)), Network::Mainnet);
     assert_eq!(s.decision, Decision::Matched);
