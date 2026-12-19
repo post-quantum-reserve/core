@@ -80,7 +80,7 @@ fn fixture() -> Fixture {
 
 /// Sign input `n` with `hash_type`, appending the type byte unless it is DEFAULT.
 fn sign(f: &Fixture, t: &Tx, n: usize, hash_type: u8) -> Vec<u8> {
-    let digest = bip341(t, n, f.approved.funding(), hash_type, None).unwrap();
+    let digest = bip341(t, n, f.approved.funding(), hash_type).unwrap();
     let mut sig = f
         .key
         .sign_raw(&digest, &[0u8; 32])
@@ -246,7 +246,7 @@ fn tampered_key_path_spends_do_not_match() {
     // claimed amount that is not the approved one does not verify.
     let mut lied = f.approved.funding().to_vec();
     lied[1].value += 1;
-    let digest = bip341(f.approved.tx(), 0, &lied, 0, None).unwrap();
+    let digest = bip341(f.approved.tx(), 0, &lied, 0).unwrap();
     let sig = f
         .key
         .sign_raw(&digest, &[0u8; 32])
@@ -517,7 +517,7 @@ mod bip86 {
 
         let mut t = unsigned.clone();
         for (n, s) in signers[..2].iter().enumerate() {
-            let digest = bip341(&unsigned, n, a.funding(), 0, None).unwrap();
+            let digest = bip341(&unsigned, n, a.funding(), 0).unwrap();
             t.inputs[n].witness = vec![s.sign_raw(&digest, &[7; 32]).unwrap().to_bytes().to_vec()];
         }
         // Raw, TAP_KEY_SIG and FINAL_SCRIPTWITNESS returns all broadcast `t`.

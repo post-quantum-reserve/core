@@ -509,7 +509,7 @@ fn check_p2tr(t: &Tx, n: usize, funding: &[TxOut], w: &[Vec<u8>]) -> Result<(), 
         _ => return Err(SignedFinding::SignatureEncoding(n)),
     };
     let bad = SignedFinding::BadSignature(n);
-    let digest = sighash::bip341(t, n, funding, hash_type, None).ok_or(bad.clone())?;
+    let digest = sighash::bip341(t, n, funding, hash_type).ok_or(bad.clone())?;
     if schnorr_verify(&funding[n].script[2..34], &digest, &sig[..64]) {
         Ok(())
     } else {

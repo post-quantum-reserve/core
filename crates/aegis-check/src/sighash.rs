@@ -94,16 +94,11 @@ fn sha256(b: &[u8]) -> [u8; 32] {
 
 /// The BIP 341 signature message for a key-path spend of input `index`
 /// (extension flag 0), starting with the epoch byte 0x00. `spent` holds the
-/// output each input spends, in input order. `None` for an invalid hash type,
+/// output each input spends, in input order. There is no annex (spend type
+/// 0): the checker refuses any witness that carries one. `None` for an invalid hash type,
 /// an index out of range, `spent` of the wrong length, or `SIGHASH_SINGLE`
 /// without a matching output.
-pub fn bip341_message(
-    tx: &Tx,
-    index: usize,
-    spent: &[TxOut],
-    hash_type: u8,
-    annex: Option<&[u8]>,
-) -> Option<Vec<u8>> {
+pub fn bip341_message(tx: &Tx, index: usize, spent: &[TxOut], hash_type: u8) -> Option<Vec<u8>> {
     if !matches!(hash_type, 0x00..=0x03 | 0x81..=0x83) || spent.len() != tx.inputs.len() {
         return None;
     }
@@ -127,7 +122,8 @@ pub fn bip341_message(
     if base != NONE && base != SINGLE {
         m.extend_from_slice(&sha256(&outputs(&tx.outputs)));
     }
-    m.push(annex.is_some() as u8);
+    // spend_type: extension flag 0, no annex.
+    m.push(0);
     if acp {
         m.extend_from_slice(&input.prevout.txid);
         m.extend_from_slice(&input.prevout.vout.to_le_bytes());
@@ -135,11 +131,6 @@ pub fn bip341_message(
         m.extend_from_slice(&input.sequence.to_le_bytes());
     } else {
         m.extend_from_slice(&(index as u32).to_le_bytes());
-    }
-    if let Some(a) = annex {
-        let mut b = Vec::new();
-        write_var_bytes(&mut b, a);
-        m.extend_from_slice(&sha256(&b));
     }
     if base == SINGLE {
         let o = tx.outputs.get(index)?;
@@ -149,12 +140,6 @@ pub fn bip341_message(
 }
 
 /// The BIP 341 key-path sighash: `TapSighash` tagged hash of [`bip341_message`].
-pub fn bip341(
-    tx: &Tx,
-    index: usize,
-    spent: &[TxOut],
-    hash_type: u8,
-    annex: Option<&[u8]>,
-) -> Option<[u8; 32]> {
-    bip341_message(tx, index, spent, hash_type, annex).map(|m| tagged_hash(b"TapSighash", &m))
+pub fn bip341(tx: &Tx, index: usize, spent: &[TxOut], hash_type: u8) -> Option<[u8; 32]> {
+    bip341_message(tx, index, spent, hash_type).map(|m| tagged_hash(b"TapSighash", &m))
 }

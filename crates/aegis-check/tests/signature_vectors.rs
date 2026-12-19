@@ -108,9 +108,9 @@ fn bip341_key_path_vectors() {
     for c in cases {
         let i = c["given"]["txinIndex"].as_u64().unwrap() as usize;
         let ht = c["given"]["hashType"].as_u64().unwrap() as u8;
-        let msg = bip341_message(&tx, i, &spent, ht, None).unwrap();
+        let msg = bip341_message(&tx, i, &spent, ht).unwrap();
         assert_eq!(msg, s(&c["intermediary"]["sigMsg"]), "input {i}: sigMsg");
-        let digest = bip341(&tx, i, &spent, ht, None).unwrap();
+        let digest = bip341(&tx, i, &spent, ht).unwrap();
         assert_eq!(
             digest.to_vec(),
             s(&c["intermediary"]["sigHash"]),
@@ -134,10 +134,10 @@ fn bip341_key_path_vectors() {
     }
     assert_eq!(cases.len(), 7);
     // Invalid hash types and SIGHASH_SINGLE without a matching output have no message.
-    assert!(bip341_message(&tx, 0, &spent, 0x04, None).is_none());
-    assert!(bip341_message(&tx, 0, &spent, 0x80, None).is_none());
-    assert!(bip341_message(&tx, 2, &spent, 0x03, None).is_none());
-    assert!(bip341_message(&tx, 0, &spent[1..], 0x00, None).is_none());
+    assert!(bip341_message(&tx, 0, &spent, 0x04).is_none());
+    assert!(bip341_message(&tx, 0, &spent, 0x80).is_none());
+    assert!(bip341_message(&tx, 2, &spent, 0x03).is_none());
+    assert!(bip341_message(&tx, 0, &spent[1..], 0x00).is_none());
 }
 
 #[test]
