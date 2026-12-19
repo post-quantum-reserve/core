@@ -91,6 +91,11 @@ impl Xpub {
     /// Parse a Base58Check extended public key (any network's version bytes:
     /// `xpub`, `tpub`, `zpub`, `vpub` and so on). The version is kept, not judged.
     pub fn parse(s: &str) -> Result<Xpub, Bip32Error> {
+        // 82 bytes take at most 112 Base58 characters (82 · log 256 / log 58 <
+        // 112). Refuse longer strings before the quadratic decode.
+        if s.len() > 112 {
+            return Err(Bip32Error::Length);
+        }
         let raw = base58_decode(s)?;
         if raw.len() != 82 {
             return Err(Bip32Error::Length);

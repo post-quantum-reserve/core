@@ -297,3 +297,13 @@ fn enrollment_xpub_must_match_its_path() {
     wrong.account_path = vec![84 + H, H, 1 + H];
     assert_eq!(wrong.derive(Chain::External, 0), Err(Bip32Error::BadKey));
 }
+
+/// An over-long string is refused before any Base58 work: 82 bytes need at
+/// most 112 Base58 characters, so a 100,000-character string must fail fast.
+#[test]
+fn overlong_xpub_string_fails_fast() {
+    let s = "z".repeat(100_000);
+    let t = std::time::Instant::now();
+    assert_eq!(Xpub::parse(&s), Err(Bip32Error::Length));
+    assert!(t.elapsed().as_millis() < 100, "took {:?}", t.elapsed());
+}
