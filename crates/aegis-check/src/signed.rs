@@ -417,7 +417,7 @@ fn check_final(a: &Approved, t: &Tx) -> SignedCheck {
 }
 
 /// BIP 66 `IsValidSignatureEncoding`, on the signature with its sighash byte.
-/// Returns R and S without their sign padding.
+/// Returns the R and S integer bytes as encoded, including any 0x00 sign-padding byte.
 pub fn strict_der(sig: &[u8]) -> Option<(&[u8], &[u8])> {
     let len = sig.len();
     if !(9..=73).contains(&len) || sig[0] != 0x30 || sig[1] as usize != len - 3 {
