@@ -1,0 +1,36 @@
+name: Refresh PR branch
+
+on:
+  issue_comment:
+    types: [created]
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  refresh:
+    if: >-
+      github.repository == 'post-quantum-reserve/core' &&
+      github.ref == 'refs/heads/main' && github.run_attempt == '1' &&
+      ((github.event_name == 'push' && vars.PQR_REFRESH_PRS != '') ||
+       (github.event_name == 'issue_comment' && github.event.issue.pull_request &&
+        startsWith(github.event.comment.body, '/refresh-branch')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Load only the G1-locked helper from the triggering main commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/workflows/refresh_pr.py
+          sparse-checkout-cone-mode: false
+      - name: Check eligibility and request selected updates
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PQR_REFRESH_PRS: ${{ vars.PQR_REFRESH_PRS }}
+        run: python3 -I .github/workflows/refresh_pr.py
