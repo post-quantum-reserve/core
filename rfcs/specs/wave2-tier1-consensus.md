@@ -1,6 +1,6 @@
 # Wave 2 Tier-1 Consensus Specification (Testnet v0 Baseline)
 
-- **Version:** `v5.3` (consolidates the #92 `v4` blueprint and its `v5` addendum into one file; `v5.1` replaces the frozen Bitcoin literal in §6.1 with a future Bitcoin block hash so the launch beacon does not rest on BLS alone; `v5.2` settles the two open items from #114: `canonicalNBits` caps the target at `2²⁵²` (§3.3), and the `0x21..0x25` sighash sub-digest element encodings are fixed (§4.4.1); `v5.3` replaces the 64-sub-epoch smooth halving schedule in §5 with Direct `u128` Expanding Frontier (`K = 2,629,800` blocks = 10 nominal years) for Testnet v0 and Mainnet candidate under #126, updates §6.2 cold-start excess-coin figures to match, and records the Mainnet emission ratification gate in §7; a `v5.3` §5 erratum from #142 corrects the tail wording and adds three boundary anchors, with no change to the formula, constants or Testnet economics)
+- **Version:** `v5.4` (consolidates the #92 `v4` blueprint and its `v5` addendum into one file; `v5.1` replaces the frozen Bitcoin literal in §6.1 with a future Bitcoin block hash so the launch beacon does not rest on BLS alone; `v5.2` settles the two open items from #114: `canonicalNBits` caps the target at `2²⁵²` (§3.3), and the `0x21..0x25` sighash sub-digest element encodings are fixed (§4.4.1); `v5.3` replaces the 64-sub-epoch smooth halving schedule in §5 with Direct `u128` Expanding Frontier (`K = 2,629,800` blocks = 10 nominal years) for Testnet v0 and Mainnet candidate under #126, updates §6.2 cold-start excess-coin figures to match, and records the Mainnet emission ratification gate in §7; a `v5.3` §5 erratum from #142 corrects the tail wording and adds three boundary anchors, with no change to the formula, constants or Testnet economics; `v5.4` pins `asert_next_target_u256` in new §3.3.1, which earlier versions named without defining, using the `aserti3-2d` polynomial already in `crates/adversary-sim` (#114))
 - **Status:** Ratified as the Testnet v0 Tier-1 target specification (`#92`, `#126`; synchronized with [`ARCHITECTURE.md`](../../ARCHITECTURE.md) and `RFC-001`–`RFC-004`). Admission into live consensus code still requires [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §8(a), and pre-Mainnet items in §7 remain deferred until Mainnet freeze. This file is the single text that `#87` (`lean/wire-codec`), `#86` (`crates/node`), `#65` (weight), `#95` (calibration) and the `AsertSpec` / `SpendSpec` / `EmissionSpec` Lean packages lock against.
 - **Source:** Issue #92: [`v4`](https://github.com/post-quantum-reserve/core/issues/92#issuecomment-7626013785) and [`v5` addendum](https://github.com/post-quantum-reserve/core/issues/92#issuecomment-7626858486), plus Issue [#126](https://github.com/post-quantum-reserve/core/issues/126) (Expanding Frontier, `scripts/compare_emission.py`) for §5. Neither #92 addendum changes the other's wire codec, tag registry, ASERT equations, weight formula, spend predicates or emission schedule.
 - **Governance:** [`CONSTITUTION.md`](../../CONSTITUTION.md) wins on any conflict. Implementing any rule below in consensus code still requires [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §8(a) admission (G1-locked `*Spec.lean`, G2 proofs, Rust ↔ Lean vectors).
@@ -84,6 +84,22 @@ Every protocol `SHA3-256` input is non-empty and starts with a unique tag byte. 
   This is independent of the candidate's own timestamp. Then require `header.n_bits == compress(expected_target_256)` and `pow_hash(header) ≤ expand(header.n_bits)`.
 - `compress` / `expand` form the canonical positive 23-bit-mantissa bijection. **`canonicalNBits(n_bits)`** holds iff `1 ≤ exp = n_bits >> 24 ≤ 32`, `mant = n_bits & 0x00ff_ffff ≠ 0`, `(mant & 0x0080_0000) == 0`, `compress(expand(n_bits)) == n_bits` **and** `expand(n_bits) ≤ MAX_TARGET = 2²⁵²`. `MIN_NBITS = 0x0101_0000 ↔ 1`, `MAX_NBITS = 0x2010_0000 ↔ MAX_TARGET = 2²⁵²`.
 - The `2²⁵²` cap is part of `canonicalNBits`, so it is checked at wire decode (`CodecSpec.lean`) for every header, including height 0. Without it a genesis header could carry a target up to `≈ 2²⁵⁵`, outside the range ASERT can ever produce. For `h ≥ 1` the cap changes nothing, because `expected_target_256` is already clamped to `[1, 2²⁵²]`. Rejected examples: `0x2010_0001`, `0x207f_ffff`, and `0x0101_2345` (round-trip failure).
+
+#### 3.3.1 `asert_next_target_u256` (`AsertSpec.lean`)
+
+Constants: target spacing `T = 120 s`, half-life `H = 172,800 s` (2 days), radix `2¹⁶`. Inputs are `anchor = expand(G.n_bits) ∈ [1, 2²⁵²]`, `height_delta = h − 1 ≥ 0` and the signed `time_delta = P.timestamp − G.timestamp`. All steps are exact integer arithmetic with no floating point:
+
+1. `drift = time_delta − T × height_delta`, computed in signed arithmetic of **at least 128 bits** (widen `height_delta` before multiplying, as §5 does for `u64` heights). On a valid chain `0 ≤ time_delta ≤ 2⁴⁰` and, with at most six blocks per timestamp second (§3.2), `height_delta < 6 × (2⁴⁰ + 1)`, so `−720 × (2⁴⁰ + 1) < drift ≤ 2⁴⁰` and `|drift| < 2⁵⁰`. `T × height_delta` overflows `i64` once `height_delta > ⌊i64::MAX / 120⌋`, so a 64-bit product is not conforming even though valid chains stay far below that.
+2. `q = ⌊drift / H⌋` and `r = drift − q × H`, Euclidean, so `0 ≤ r < H` also for negative `drift`.
+3. `frac = ⌊r × 2¹⁶ / H⌋`, so `0 ≤ frac ≤ 65,535`.
+4. `poly = 2¹⁶ + ⌊(195,766,423,245,049 × frac + 971,821,376 × frac² + 5,127 × frac³ + 2⁴⁷) / 2⁴⁸⌋`, the `aserti3-2d` cubic approximation of `2¹⁶ × 2^(frac / 2¹⁶)`. `poly(0) = 65,536` and `poly(65,535) = 131,071`.
+5. `scaled = ⌊anchor × poly / 2¹⁶⌋`. The product is below `2²⁶⁹`.
+6. `shifted = scaled × 2^q` for `q ≥ 0`, else `⌊scaled / 2^(−q)⌋`. An implementation may saturate a left shift at any value above `MAX_TARGET`.
+7. `expected_target_256 = min(MAX_TARGET, max(MIN_TARGET, shifted))`.
+
+`scaled` is floored **before** the shift (step 5, then step 6). Bitcoin Cash's reference shifts the full product by `q − 16` in one step, which differs from this order in the last bits for `q > 0`. `vectors/asert_vectors.json` includes rows that tell the two orders apart.
+
+Properties proved in `AsertSpec.lean` / `AsertProofs.lean`: `compress(t)` encodes the greatest canonical target `≤ t` and `expand ∘ compress` is monotone; the result is in `[1, 2²⁵²]`; on schedule (`drift = 0`) it equals `anchor`; each whole half-life of drift doubles or halves it exactly, up to the clamp; it is non-decreasing in `time_delta` and non-increasing in `height_delta`; and `compress(expected_target_256)` is always canonical. Hand-check anchors: `(2²⁰⁰, height_delta = 5, time_delta = 600 ± 3H) → 2²⁰³ / 2¹⁹⁷`, and `(2²⁵², 0, H) → 2²⁵²` (clamped).
 
 ### 3.4 Validation cache and failure isolation (`#86`)
 
@@ -296,4 +312,4 @@ All use `timestamp = 0`, `n_bits = 0x2010_0000`, `version = 1`, `nonce = prev_ha
 
 ---
 
-*Assisted-by: Antigravity (Gemini) for the #92 `v4` / `v5` source text; Claude Code (Anthropic) for consolidation into this file; Antigravity (Gemini) for v5.3 Direct u128 Expanding Frontier update.*
+*Assisted-by: Antigravity (Gemini) for the #92 `v4` / `v5` source text; Claude Code (Anthropic) for consolidation into this file; Antigravity (Gemini) for v5.3 Direct u128 Expanding Frontier update; Claude Code (Claude Opus 5.5) for the v5.4 §3.3.1 ASERT definition.*

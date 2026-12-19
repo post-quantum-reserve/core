@@ -1,0 +1,244 @@
+/-
+AsertSpec.lean
+
+Spec-locked statements for the Wave 2 header difficulty and timestamp rules in
+`rfcs/specs/wave2-tier1-consensus.md` (`v5.4`):
+
+* §3.2 stateless timestamp validity for `h ≥ 1` (non-decreasing, strict
+  `mtp11` progress, `MAX_CONSENSUS_TIMESTAMP = 2⁴⁰`);
+* §3.3 the canonical compact `n_bits` bijection (`expand`, `compress`,
+  `canonicalNBits` with the `2²⁵²` cap);
+* §3.3 / §3.3.1 the parent-anchored ASERT-2d target
+  `asert_next_target_u256` and the header rule
+  `header.n_bits == compress(expected_target_256)`.
+
+Scope:
+
+* All arithmetic is unbounded `Nat` / `Int`. The Rust mirror uses 256-bit
+  limbs with saturating left shifts. The two agree on every input with
+  `anchor ≤ 2²⁵²`: the Rust product `anchor × poly` fits in 269 bits before the
+  `>> 16`, and any saturated left shift is already above `MAX_TARGET`, so the
+  final clamp gives the same value. The exported vectors check that agreement on
+  samples; it is not proved here.
+* `pow_hash(header) ≤ expand(header.n_bits)`, chain work and genesis identity
+  belong to `ChainSpec.lean` (#114) and are not stated here.
+* Timestamps are a list `ts = [chain[0].timestamp, …, chain[h-1].timestamp]`
+  of the ancestors of a candidate at height `h = ts.length`.
+
+Nothing in this file is a proof. Proofs live in `AsertProofs.lean`.
+-/
+
+namespace ConsensusRules
+
+/-! ## Constants (spec §3.2, §3.3, §3.3.1) -/
+
+/-- `MIN_TARGET = 1`. -/
+def MIN_TARGET : Nat := 1
+
+/-- `MAX_TARGET = 2²⁵²`. -/
+def MAX_TARGET : Nat := 2 ^ 252
+
+/-- `MAX_CONSENSUS_TIMESTAMP = 2⁴⁰` (§3.2 rule 3). -/
+def MAX_CONSENSUS_TIMESTAMP : Nat := 2 ^ 40
+
+/-- Target block spacing `T = 120 s`. -/
+def TARGET_SPACING_SECS : Nat := 120
+
+/-- ASERT half-life `H = 172,800 s` (2 days). -/
+def ASERT_HALF_LIFE_SECS : Nat := 172800
+
+/-- Fixed-point radix `2¹⁶` of the ASERT polynomial. -/
+def ASERT_RADIX : Nat := 65536
+
+/-- `MIN_NBITS = 0x0101_0000 ↔ 1`. -/
+def MIN_NBITS : Nat := 0x01010000
+
+/-- `MAX_NBITS = 0x2010_0000 ↔ 2²⁵²`. -/
+def MAX_NBITS : Nat := 0x20100000
+
+/-! ## Compact `n_bits` (§3.3) -/
+
+/-- Exponent byte `n_bits >> 24`. -/
+def nbitsExp (n : Nat) : Nat := n / 2 ^ 24
+
+/-- Low 24 bits `n_bits & 0x00ff_ffff`, sign bit included. -/
+def nbitsMant (n : Nat) : Nat := n % 2 ^ 24
+
+/-- `expand(n_bits) = mant × 256^(exp − 3)`, with the 23-bit mantissa
+`mant = n_bits & 0x007f_ffff`. For `exp < 3` the mantissa is shifted right. -/
+def expand (n : Nat) : Nat :=
+  if nbitsExp n ≤ 3 then nbitsMant n % 2 ^ 23 / 256 ^ (3 - nbitsExp n)
+  else nbitsMant n % 2 ^ 23 * 256 ^ (nbitsExp n - 3)
+
+/-- Byte count with fuel. `byteLen t` below supplies fuel `t`, which is enough. -/
+def byteLenFuel : Nat → Nat → Nat
+  | 0, _ => 0
+  | f + 1, t => if t = 0 then 0 else byteLenFuel f (t / 256) + 1
+
+/-- Minimal big-endian byte length of `t` (`0` for `t = 0`). -/
+def byteLen (t : Nat) : Nat := byteLenFuel t t
+
+/-- `compress(t)`: the canonical compact encoding of `t`. Take the top three
+bytes of `t` as the mantissa. If its sign bit `0x0080_0000` would be set, drop
+one more byte and add one to the exponent. -/
+def compress (t : Nat) : Nat :=
+  let s := byteLen t
+  let c := if s ≤ 3 then t * 256 ^ (3 - s) else t / 256 ^ (s - 3)
+  if c < 2 ^ 23 then c + s * 2 ^ 24 else c / 256 + (s + 1) * 2 ^ 24
+
+/-- `canonicalNBits(n_bits)` (§3.3): a `u32` with `1 ≤ exp ≤ 32`, non-zero
+mantissa, clear sign bit, `compress(expand(n_bits)) == n_bits` and
+`expand(n_bits) ≤ MAX_TARGET = 2²⁵²`. Checked at wire decode for every
+header, including height 0. -/
+def canonicalNBits (n : Nat) : Bool :=
+  decide (n < 2 ^ 32) && decide (1 ≤ nbitsExp n) && decide (nbitsExp n ≤ 32) &&
+    decide (nbitsMant n ≠ 0) && decide (nbitsMant n < 2 ^ 23) &&
+    decide (compress (expand n) = n) && decide (expand n ≤ MAX_TARGET)
+
+/-! ## Timestamps (§3.2) -/
+
+/-- Parent timestamp: the last entry of the ancestor list. -/
+def parentTimestamp (ts : List Nat) : Nat := ts.getD (ts.length - 1) 0
+
+/-- `mtp11(chain[0..=h−1]) = ts[h − k + ⌊k/2⌋]` with `k = min(h, 11)`. Under
+rule 1 the ancestors are sorted, so this index is the median of the last `k`. -/
+def mtp11 (ts : List Nat) : Nat :=
+  ts.getD (ts.length - min ts.length 11 + min ts.length 11 / 2) 0
+
+/-- §3.2 validity of a candidate timestamp `t` at height `h = ts.length ≥ 1`. -/
+def timestampValid (ts : List Nat) (t : Nat) : Bool :=
+  !ts.isEmpty && decide (parentTimestamp ts ≤ t) && decide (mtp11 ts < t) &&
+    decide (t ≤ MAX_CONSENSUS_TIMESTAMP)
+
+/-- A full timestamp history is valid: a genesis timestamp `≤ 2⁴⁰` (§3.1), then
+every later timestamp valid against the ones before it. -/
+def timestampsValid (ts : List Nat) : Bool :=
+  !ts.isEmpty && decide (ts.getD 0 0 ≤ MAX_CONSENSUS_TIMESTAMP) &&
+    (List.range ts.length).all fun i => i == 0 || timestampValid (ts.take i) (ts.getD i 0)
+
+/-- Miner template timestamp `max(local_clock, parent.timestamp, mtp11 + 1)`. -/
+def templateTimestamp (ts : List Nat) (localClock : Nat) : Nat :=
+  max (max localClock (parentTimestamp ts)) (mtp11 ts + 1)
+
+/-! ## ASERT-2d (§3.3, §3.3.1) -/
+
+/-- Cubic approximation of `2^(frac / 2¹⁶) × 2¹⁶` for `0 ≤ frac < 2¹⁶`
+(the `aserti3-2d` coefficients, §3.3.1). -/
+def asertPoly (frac : Nat) : Nat :=
+  ASERT_RADIX +
+    (195766423245049 * frac + 971821376 * frac ^ 2 + 5127 * frac ^ 3 + 2 ^ 47) / 2 ^ 48
+
+/-- Multiply by `2^q` for `q ≥ 0`, floor-divide by `2^(−q)` for `q < 0`
+(`x <<< n = x × 2ⁿ`, `x >>> n = ⌊x / 2ⁿ⌋`). Written with shifts so that the
+exporter can evaluate it for the `2⁶²`-block boundary vectors. -/
+def shiftBy (x : Nat) (q : Int) : Nat :=
+  if 0 ≤ q then x <<< q.toNat else x >>> (-q).toNat
+
+/-- Clamp into `[MIN_TARGET, MAX_TARGET]`. -/
+def clampTarget (x : Nat) : Nat := max MIN_TARGET (min MAX_TARGET x)
+
+/-- `asert_next_target_u256(anchor, height_delta, time_delta, 1, 2²⁵²)` (§3.3.1):
+
+* `drift = time_delta − 120 × height_delta`;
+* `q = ⌊drift / H⌋`, `r = drift mod H` (Euclidean, `0 ≤ r < H`);
+* `frac = ⌊r × 2¹⁶ / H⌋`;
+* `scaled = ⌊anchor × asertPoly(frac) / 2¹⁶⌋`;
+* result `= clamp(scaled × 2^q)` (floor division for `q < 0`). -/
+def asertNextTarget (anchor heightDelta : Nat) (timeDelta : Int) : Nat :=
+  let drift : Int := timeDelta - (heightDelta : Int) * (TARGET_SPACING_SECS : Int)
+  let q : Int := Int.ediv drift (ASERT_HALF_LIFE_SECS : Int)
+  let r : Nat := (Int.emod drift (ASERT_HALF_LIFE_SECS : Int)).toNat
+  let frac := r * ASERT_RADIX / ASERT_HALF_LIFE_SECS
+  clampTarget (shiftBy (anchor * asertPoly frac / ASERT_RADIX) q)
+
+/-- `expected_target_256` for a candidate at height `h ≥ 1` with parent
+timestamp `parentTs`, from genesis `n_bits` and timestamp. It does not read the
+candidate's own timestamp. -/
+def expectedTarget (genesisNBits genesisTs parentTs h : Nat) : Nat :=
+  asertNextTarget (expand genesisNBits) (h - 1) ((parentTs : Int) - (genesisTs : Int))
+
+/-- §3.3 header rule for `h ≥ 1`: `header.n_bits == compress(expected_target_256)`. -/
+def nBitsValid (genesisNBits genesisTs parentTs h nBits : Nat) : Bool :=
+  decide (1 ≤ h) && decide (nBits = compress (expectedTarget genesisNBits genesisTs parentTs h))
+
+/-! ## Locked statements -/
+
+/-- Every canonical `n_bits` expands to a target in `[1, 2²⁵²]`. -/
+def ExpandCanonicalRangeStmt : Prop :=
+  ∀ n, canonicalNBits n = true → MIN_TARGET ≤ expand n ∧ expand n ≤ MAX_TARGET
+
+/-- `expand` is injective on canonical encodings, so canonical `n_bits` and
+their targets are in bijection. -/
+def CanonicalInjectiveStmt : Prop :=
+  ∀ n₁ n₂, canonicalNBits n₁ = true → canonicalNBits n₂ = true →
+    expand n₁ = expand n₂ → n₁ = n₂
+
+/-- Every target in `[1, 2²⁵²]` compresses to a canonical `n_bits` whose
+expansion is the greatest canonical target not above it: truncation only
+rounds down, and to the nearest canonical value. With `CanonicalInjectiveStmt`
+this pins `compress` uniquely on `[1, 2²⁵²]`. -/
+def CompressCanonicalStmt : Prop :=
+  ∀ t, MIN_TARGET ≤ t → t ≤ MAX_TARGET →
+    canonicalNBits (compress t) = true ∧ expand (compress t) ≤ t ∧
+      ∀ n, canonicalNBits n = true → expand n ≤ t → expand n ≤ expand (compress t)
+
+/-- `expand ∘ compress` is monotone on `[1, 2²⁵²]`, so the ASERT monotonicity
+statements carry over to `expand(header.n_bits)`. -/
+def CompressMonotoneStmt : Prop :=
+  ∀ t₁ t₂, MIN_TARGET ≤ t₁ → t₁ ≤ t₂ → t₂ ≤ MAX_TARGET →
+    expand (compress t₁) ≤ expand (compress t₂)
+
+/-- The required `n_bits` of every candidate at `h ≥ 1` is canonical, so an
+honest header can always pass wire decode. -/
+def ExpectedNBitsCanonicalStmt : Prop :=
+  ∀ genesisNBits genesisTs parentTs h,
+    canonicalNBits (compress (expectedTarget genesisNBits genesisTs parentTs h)) = true
+
+/-- The ASERT result always lies in `[1, 2²⁵²]`. -/
+def AsertRangeStmt : Prop :=
+  ∀ anchor heightDelta timeDelta,
+    MIN_TARGET ≤ asertNextTarget anchor heightDelta timeDelta ∧
+      asertNextTarget anchor heightDelta timeDelta ≤ MAX_TARGET
+
+/-- On schedule (`time_delta = 120 × height_delta`) the target equals the anchor. -/
+def AsertScheduleFixedPointStmt : Prop :=
+  ∀ anchor heightDelta, MIN_TARGET ≤ anchor → anchor ≤ MAX_TARGET →
+    asertNextTarget anchor heightDelta ((heightDelta : Int) * (TARGET_SPACING_SECS : Int)) =
+      anchor
+
+/-- Each half-life of drift doubles or halves the target exactly, up to the clamp. -/
+def AsertHalfLifeStmt : Prop :=
+  ∀ anchor heightDelta (j : Nat),
+    asertNextTarget anchor heightDelta
+        ((heightDelta : Int) * (TARGET_SPACING_SECS : Int) + (j : Int) * (ASERT_HALF_LIFE_SECS : Int)) =
+      clampTarget (anchor * 2 ^ j) ∧
+    asertNextTarget anchor heightDelta
+        ((heightDelta : Int) * (TARGET_SPACING_SECS : Int) - (j : Int) * (ASERT_HALF_LIFE_SECS : Int)) =
+      clampTarget (anchor / 2 ^ j)
+
+/-- More elapsed time never makes the target harder (no #41-style inversion). -/
+def AsertTimeMonotoneStmt : Prop :=
+  ∀ anchor heightDelta (t₁ t₂ : Int), t₁ ≤ t₂ →
+    asertNextTarget anchor heightDelta t₁ ≤ asertNextTarget anchor heightDelta t₂
+
+/-- More blocks over the same elapsed time never make the target easier. -/
+def AsertHeightAntitoneStmt : Prop :=
+  ∀ anchor (h₁ h₂ : Nat) timeDelta, h₁ ≤ h₂ →
+    asertNextTarget anchor h₂ timeDelta ≤ asertNextTarget anchor h₁ timeDelta
+
+/-- Valid timestamp histories are non-decreasing. -/
+def TimestampsMonotoneStmt : Prop :=
+  ∀ ts, timestampsValid ts = true → ∀ i j, i ≤ j → j < ts.length → ts.getD i 0 ≤ ts.getD j 0
+
+/-- The miner template timestamp is valid whenever it is within the ceiling. -/
+def TemplateTimestampValidStmt : Prop :=
+  ∀ ts localClock, ts ≠ [] → templateTimestamp ts localClock ≤ MAX_CONSENSUS_TIMESTAMP →
+    timestampValid ts (templateTimestamp ts localClock) = true
+
+/-- No valid history has seven consecutive equal timestamps (spec: "up to 6
+consecutive blocks may share one second"). -/
+def NoSevenEqualTimestampsStmt : Prop :=
+  ∀ ts, timestampsValid ts = true → ∀ i, i + 7 ≤ ts.length →
+    ¬ ∀ j, j < 7 → ts.getD (i + j) 0 = ts.getD i 0
+
+end ConsensusRules

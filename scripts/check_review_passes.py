@@ -48,6 +48,7 @@ G1_GLOBS = [
     "lean/mersenne31/Mersenne31/*Spec.lean",
     "lean/domain-merkle/DomainMerkle/*Spec.lean",
     "lean/wire-codec/WireCodec/*Spec.lean",
+    "lean/consensus-rules/ConsensusRules/*Spec.lean",
 ]
 
 # Model family is decided by the model, never by the harness: Antigravity, OpenCode
