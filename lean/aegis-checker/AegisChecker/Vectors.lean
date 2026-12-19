@@ -103,7 +103,7 @@ def txid (n : UInt8) : Bytes := n :: List.replicate 31 0
 def chainState : ChainState :=
   { tip := 200, syncedAt := now - 600, utxos := [],
     used := (List.range 4).map (fun i => wpkh (tag .external) i), reserved := [],
-    confirmations := [(⟨txid 1, 0⟩, 10)] }
+    confirmations := [(⟨txid 1, 0⟩, 10)], mtp := now }
 
 def ctx : Context :=
   { now := now, account := wAccount, payees := [payee], rules := rules,
@@ -586,6 +586,10 @@ def ctxSynced2h : Context := { ctx with chain := { chainState with syncedAt := n
 def r_relative_lock_stale_tip : Vector := ⟨ctxSynced2h, psbt [in0 10] [pay 50000, change0], .hold,
   [.staleTip]⟩
 def r_no_lock_stale_tip : Vector := ⟨ctxSynced2h, baseline, .matched, []⟩
+/-- An unmatured lock on a tip two hours old may have matured since: HOLD for
+fresher data, not REJECT (§5.2). -/
+def r_relative_lock_unmatured_stale_tip : Vector :=
+  ⟨ctxSynced2h, psbt [in0 15] [pay 50000, change0], .hold, [.staleTip]⟩
 def r_relative_lock_unknown_age : Vector :=
   ⟨{ ctx with chain := { chainState with confirmations := [] } }, psbt [in0 10] [pay 50000, change0],
    .hold, [.relativeLockAge ⟨txid 1, 0⟩]⟩
@@ -598,10 +602,17 @@ def r_missing_funding_over_max_money : Vector := ⟨ctx, psbt [wuOnly] [pay (max
 def unfunded : Input :=
   { inp (wkey .external 3) (fund 9 (wkey .external 3) 1000) with
     nonWitnessUtxo := none, witnessUtxo := none, keys := [.bip32Derivation] }
-/-- The established 200,000 already puts the fee at ≥ 150,000 > 20,000 and the
-debit at ≥ 200,000 > 150,000, whatever the missing input holds. -/
+/-- The established 200,000 already puts the fee at ≥ 150,000 and the debit at
+≥ 200,000 > 150,000, whatever the missing input holds. The fee limit needs no
+funding: 2 P2WPKH inputs and 1 output weigh 4 × 123 + 2 + 2 × 107 = 708 WU,
+177 vB, so 25 × 177 = 4,425. -/
 def r_partial_funding_fee_and_debit : Vector := ⟨ctx, psbt [in0, unfunded] [pay 50000], .reject,
-  [.feeOverCap 150000 20000, .paymentCapExceeded 200000, .fundingMissing ⟨txid 9, 0⟩]⟩
+  [.feeOverCap 150000 4425, .paymentCapExceeded 200000, .fundingMissing ⟨txid 9, 0⟩]⟩
+/-- A fee over the rate cap but under the absolute cap is still a definite
+REJECT when funding is missing: 2 inputs and 2 outputs weigh 4 × 154 + 2 +
+2 × 107 = 832 WU, 208 vB, so the limit is 5,200 and the fee is at least 10,000. -/
+def r_partial_funding_fee_rate : Vector := ⟨ctx, psbt [in0, unfunded] [pay 50000, change0 140000],
+  .reject, [.feeOverCap 10000 5200, .fundingMissing ⟨txid 9, 0⟩]⟩
 /-- Two established inputs of 1.5e15 already exceed MAX_MONEY together. -/
 def r_partial_funding_over_max_money : Vector := ⟨ctx,
   psbt [inp (wkey .external 1) (fund 3 (wkey .external 1) 1500000000000000),
@@ -617,6 +628,54 @@ def r_missing_funding_payee_cap : Vector := ⟨ctx, psbt [wuOnly] [pay 199000], 
 def r_missing_funding_payee_day_cap : Vector :=
   ⟨ctxPayeeWindow (some 120000) none 7200, psbt [wuOnly] [pay 50000, change0], .hold,
    [.payeeDayCapExceeded "payee", .fundingMissing ⟨txid 1, 0⟩]⟩
+
+/-! ### Exact edges (lesson L-261216-9he4)
+
+Each pair sits on a limit and one past it, worked by hand from `rules`. -/
+
+/-- Debit exactly the 150,000 payment cap (fee 1,000 + 149,000 paid), with the
+payee cap raised out of the way; one sat more is WAIT. -/
+def ctxPayeeCap200k : Context := { ctx with payees := [{ payee with cap := some 200000 }] }
+def r_payment_cap_at : Vector := ⟨ctxPayeeCap200k, psbt [in0] [pay 149000, change0 50000], .matched, []⟩
+def r_payment_cap_over : Vector := ⟨ctxPayeeCap200k, psbt [in0] [pay 149000, change0 49999], .wait,
+  [.paymentCapExceeded 150001]⟩
+/-- 249,000 two hours ago plus this 51,000 debit is exactly the 300,000 day cap. -/
+def r_day_cap_at : Vector := ⟨{ ctx with history := [approval (now - 7200) 249000] }, baseline, .matched, []⟩
+def r_day_cap_over : Vector := ⟨{ ctx with history := [approval (now - 7200) 249001] }, baseline, .wait,
+  [.dayCapExceeded 300001]⟩
+/-- 949,000 two days ago plus 51,000 is exactly the 1,000,000 month cap. -/
+def r_month_cap_at : Vector :=
+  ⟨{ ctx with history := [approval (now - 2 * day) 949000] }, baseline, .matched, []⟩
+def r_month_cap_over : Vector :=
+  ⟨{ ctx with history := [approval (now - 2 * day) 949001] }, baseline, .wait, [.monthCapExceeded 1000001]⟩
+/-- The 30-day window: an approval exactly 30 days old has expired, one a second
+younger still counts. -/
+def r_month_window_expired : Vector :=
+  ⟨{ ctx with history := [approval (now - 30 * day) 949001] }, baseline, .matched, []⟩
+def r_month_window_last_second : Vector :=
+  ⟨{ ctx with history := [approval (now - 30 * day + 1) 949001] }, baseline, .wait,
+   [.monthCapExceeded 1000001]⟩
+/-- Outputs equal to inputs: a zero fee is allowed. -/
+def r_fee_zero : Vector := ⟨ctx, psbt [in0] [pay 50000, change0 150000], .matched, []⟩
+/-- An input of exactly MAX_MONEY is in range. -/
+def r_max_money_at : Vector :=
+  ⟨ctx, psbt [inp (wkey .external 1) (fund 5 (wkey .external 1) maxMoney)]
+             [pay 50000, change0 (maxMoney - 51000)], .matched, []⟩
+/-- Chain data exactly an hour old is fresh for a relative lock, a second older
+is not; exactly a day old is fresh for the other checks. -/
+def r_relative_lock_synced_1h : Vector :=
+  ⟨{ ctx with chain := { chainState with syncedAt := now - 3600 } }, psbt [in0 10] [pay 50000, change0],
+   .matched, []⟩
+def r_relative_lock_synced_1h_1s : Vector :=
+  ⟨{ ctx with chain := { chainState with syncedAt := now - 3601 } }, psbt [in0 10] [pay 50000, change0],
+   .hold, [.staleTip]⟩
+def r_synced_1d : Vector :=
+  ⟨{ ctx with chain := { chainState with syncedAt := now - day } }, baseline, .matched, []⟩
+/-- BIP 68 with the type flag (bit 22) set but a lock value of zero is not a
+lock, even with no confirmations known; it only signals RBF. -/
+def r_sequence_time_flag_zero : Vector :=
+  ⟨{ ctx with chain := { chainState with confirmations := [] } },
+   psbt [in0 0x00400000] [pay 50000, change0], .matched, []⟩
 
 /-! ### Timed hold (§5.6)
 
@@ -674,11 +733,43 @@ def r_hold_duplicate_payee_loose_first : Vector :=
       payees := [{ payee with cap := some 100000, scripts := [attacker] },
                  { payee with cap := some 40000 }] },
    baseline, .wait, [.payeeCapExceeded "payee"]⟩
-/-- Chain data two hours old: the cap is not waived without a tip synced within
-the hour. -/
+/-- Chain data two hours old: releasing a hold needs a tip synced within the
+hour, so HOLD (§5.5, §5.6), not a fresh WAIT. -/
 def r_hold_stale_tip : Vector :=
   ⟨{ heldCtx heldDay with chain := { chainState with mtp := now, syncedAt := now - 7200 } },
-   baseline, .wait, [.dayCapExceeded 311000]⟩
+   baseline, .hold, [.staleTip]⟩
+/-- A cooling-off hold (no caps) on chain data 23 hours old: HOLD too. -/
+def r_hold_cooling_off_stale_tip : Vector :=
+  ⟨{ ctx with
+      payees := [{ payee with enrolledAt := now - 24 * 3600 - 1800 }]
+      chain := { chainState with mtp := now, syncedAt := now - 23 * 3600 }
+      hold := some { txid := txid 0xAA, confirmedAt := now - 3600, tipAtConfirm := 200, caps := [] } },
+   baseline, .hold, [.staleTip]⟩
+/-- Confirmed over the day cap 2 hours ago. The approval that pushed it over
+has since left the 24-hour window, so no cap is exceeded now, but the hold
+still runs to Confirm + 24 h (§5.6: no early end). -/
+def r_hold_window_expired_early : Vector :=
+  ⟨{ heldCtx (heldDay (now - 7200)) (mtp := now - 600) with
+      history := [approval (now - 90000) 260000] },
+   baseline, .wait, [.holdNotReleased]⟩
+/-- The phone clock moved a day ahead right after Confirm, with no real time
+passed (median time past and sync still at Confirm): the release needs a fresh
+tip, and the hold is not over on the median time past. -/
+def r_hold_clock_jump : Vector :=
+  ⟨{ heldCtx (heldDay now) with
+      now := now + day, chain := { chainState with mtp := now, syncedAt := now } },
+   baseline, .hold, [.staleTip, .holdNotReleased]⟩
+/-- The same clock jump without a hold record: rolling windows read the earlier
+clock, so the approval two hours before still counts (WAIT), and a payee
+enrolled an hour before is still cooling off. -/
+def ctxClockJump : Context :=
+  { ctx with now := now + day, chain := { chainState with mtp := now, syncedAt := now } }
+def r_clock_jump_window : Vector :=
+  ⟨{ ctxClockJump with history := [approval (now - 7200) 260000] }, baseline, .wait,
+   [.dayCapExceeded 311000]⟩
+def r_clock_jump_cooling_off : Vector :=
+  ⟨{ ctxClockJump with payees := [{ payee with enrolledAt := now - 3600 }] }, baseline, .wait,
+   [.payeeCoolingOff "payee"]⟩
 /-- Released, but an unknown output still REJECTs: the hold covers caps only. -/
 def r_hold_unknown_output : Vector :=
   ⟨heldCtx heldDay, psbt [in0] [pay 50000, change0 139000, pay 10000 attacker], .reject,
@@ -701,6 +792,11 @@ def r_hold_cooling_off_mtp : Vector :=
       chain := { chainState with mtp := now - 3600 }
       hold := some { txid := txid 0xAA, confirmedAt := now - 3600, tipAtConfirm := 200, caps := [] } },
    baseline, .wait, [.payeeCoolingOff "payee"]⟩
+/-- The cooling-off case with the record for another txid (a host that changed
+the transaction): the median time past still governs, so WAIT. -/
+def r_hold_cooling_off_other_txid : Vector :=
+  ⟨r_hold_cooling_off_mtp.ctx, { baseline with txid := txid 0xAB }, .wait,
+   [.payeeCoolingOff "payee"]⟩
 /-- The same with the median time past also past the end: released. -/
 def r_hold_cooling_off_released : Vector :=
   ⟨{ ctx with
@@ -893,6 +989,28 @@ theorem r_hold_cooling_off_mtp_ok : r_hold_cooling_off_mtp.passes = true := by d
 theorem r_hold_cooling_off_released_ok : r_hold_cooling_off_released.passes = true := by decide +kernel
 theorem r_dup_name_split_cap_ok : r_dup_name_split_cap.passes = true := by decide +kernel
 theorem r_dup_name_intended_ok : r_dup_name_intended.passes = true := by decide +kernel
+theorem r_payment_cap_at_ok : r_payment_cap_at.passes = true := by decide +kernel
+theorem r_payment_cap_over_ok : r_payment_cap_over.passes = true := by decide +kernel
+theorem r_day_cap_at_ok : r_day_cap_at.passes = true := by decide +kernel
+theorem r_day_cap_over_ok : r_day_cap_over.passes = true := by decide +kernel
+theorem r_month_cap_at_ok : r_month_cap_at.passes = true := by decide +kernel
+theorem r_month_cap_over_ok : r_month_cap_over.passes = true := by decide +kernel
+theorem r_month_window_expired_ok : r_month_window_expired.passes = true := by decide +kernel
+theorem r_month_window_last_second_ok : r_month_window_last_second.passes = true := by decide +kernel
+theorem r_fee_zero_ok : r_fee_zero.passes = true := by decide +kernel
+theorem r_max_money_at_ok : r_max_money_at.passes = true := by decide +kernel
+theorem r_relative_lock_synced_1h_ok : r_relative_lock_synced_1h.passes = true := by decide +kernel
+theorem r_relative_lock_synced_1h_1s_ok : r_relative_lock_synced_1h_1s.passes = true := by decide +kernel
+theorem r_synced_1d_ok : r_synced_1d.passes = true := by decide +kernel
+theorem r_sequence_time_flag_zero_ok : r_sequence_time_flag_zero.passes = true := by decide +kernel
+theorem r_partial_funding_fee_rate_ok : r_partial_funding_fee_rate.passes = true := by decide +kernel
+theorem r_relative_lock_unmatured_stale_tip_ok : r_relative_lock_unmatured_stale_tip.passes = true := by decide +kernel
+theorem r_hold_cooling_off_other_txid_ok : r_hold_cooling_off_other_txid.passes = true := by decide +kernel
+theorem r_hold_cooling_off_stale_tip_ok : r_hold_cooling_off_stale_tip.passes = true := by decide +kernel
+theorem r_hold_window_expired_early_ok : r_hold_window_expired_early.passes = true := by decide +kernel
+theorem r_hold_clock_jump_ok : r_hold_clock_jump.passes = true := by decide +kernel
+theorem r_clock_jump_window_ok : r_clock_jump_window.passes = true := by decide +kernel
+theorem r_clock_jump_cooling_off_ok : r_clock_jump_cooling_off.passes = true := by decide +kernel
 theorem r_dup_name_intended_split_ok : r_dup_name_intended_split.passes = true := by decide +kernel
 theorem r_intended_no_payee_output_ok : r_intended_no_payee_output.passes = true := by decide +kernel
 theorem r_bip21_wrong_address_ok : r_bip21_wrong_address.passes = true := by decide +kernel
@@ -1055,6 +1173,28 @@ def ruleVectors : List (String × Vector) := [
   ("r_intended_second_payee", r_intended_second_payee),
   ("r_dup_name_split_cap", r_dup_name_split_cap),
   ("r_dup_name_intended", r_dup_name_intended),
+  ("r_payment_cap_at", r_payment_cap_at),
+  ("r_payment_cap_over", r_payment_cap_over),
+  ("r_day_cap_at", r_day_cap_at),
+  ("r_day_cap_over", r_day_cap_over),
+  ("r_month_cap_at", r_month_cap_at),
+  ("r_month_cap_over", r_month_cap_over),
+  ("r_month_window_expired", r_month_window_expired),
+  ("r_month_window_last_second", r_month_window_last_second),
+  ("r_fee_zero", r_fee_zero),
+  ("r_max_money_at", r_max_money_at),
+  ("r_relative_lock_synced_1h", r_relative_lock_synced_1h),
+  ("r_relative_lock_synced_1h_1s", r_relative_lock_synced_1h_1s),
+  ("r_synced_1d", r_synced_1d),
+  ("r_sequence_time_flag_zero", r_sequence_time_flag_zero),
+  ("r_partial_funding_fee_rate", r_partial_funding_fee_rate),
+  ("r_relative_lock_unmatured_stale_tip", r_relative_lock_unmatured_stale_tip),
+  ("r_hold_cooling_off_other_txid", r_hold_cooling_off_other_txid),
+  ("r_hold_cooling_off_stale_tip", r_hold_cooling_off_stale_tip),
+  ("r_hold_window_expired_early", r_hold_window_expired_early),
+  ("r_hold_clock_jump", r_hold_clock_jump),
+  ("r_clock_jump_window", r_clock_jump_window),
+  ("r_clock_jump_cooling_off", r_clock_jump_cooling_off),
   ("r_dup_name_intended_split", r_dup_name_intended_split),
   ("r_intended_no_payee_output", r_intended_no_payee_output),
   ("r_bip21_wrong_address", r_bip21_wrong_address),

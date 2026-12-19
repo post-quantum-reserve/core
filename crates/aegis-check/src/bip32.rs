@@ -111,6 +111,10 @@ impl Xpub {
         x.parent_fingerprint.copy_from_slice(&body[5..9]);
         x.chain_code.copy_from_slice(&body[13..45]);
         x.key.copy_from_slice(&body[45..78]);
+        // BIP 32 test vector 5: a master key has no parent and no index.
+        if x.depth == 0 && (x.parent_fingerprint != [0; 4] || x.child_number != 0) {
+            return Err(Bip32Error::BadKey);
+        }
         decompress(&x.key)?;
         Ok(x)
     }
@@ -120,6 +124,8 @@ impl Xpub {
         if i >= 0x8000_0000 {
             return Err(Bip32Error::Hardened);
         }
+        // Depth is one byte: a depth-255 key has no child.
+        let depth = self.depth.checked_add(1).ok_or(Bip32Error::BadKey)?;
         let mut mac =
             Hmac::<Sha512>::new_from_slice(&self.chain_code).expect("HMAC takes any key length");
         mac.update(&self.key);
@@ -140,7 +146,7 @@ impl Xpub {
         let fp = hash160(&self.key);
         Ok(Xpub {
             version: self.version,
-            depth: self.depth.wrapping_add(1),
+            depth,
             parent_fingerprint: [fp[0], fp[1], fp[2], fp[3]],
             child_number: i,
             chain_code,
@@ -186,6 +192,10 @@ pub fn p2tr_script(key: &[u8; 33]) -> Result<Vec<u8>, Bip32Error> {
     Ok(s)
 }
 
+/// The most keys [`Enrollment::account`] derives on one chain. Past this the
+/// table is left empty (fail safe) instead of costing up to 2^32 derivations.
+pub const MAX_ACCOUNT_KEYS: u32 = 100_000;
+
 /// The enrolled account: its xpub at `m/purpose'/coin'/account'`, the master
 /// fingerprint and the account path, which the phone records at enrollment.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -200,6 +210,14 @@ impl Enrollment {
     /// The key the phone derives for `account_path/c/i`, with its script and the
     /// origin a PSBT derivation entry must carry.
     pub fn derive(&self, c: Chain, i: u32) -> Result<DerivedKey, Bip32Error> {
+        // The xpub must sit at the end of the account path, or the origins the
+        // phone expects would not be the xpub's keys.
+        let x = &self.xpub;
+        if x.depth as usize != self.account_path.len()
+            || (x.depth > 0 && self.account_path.last() != Some(&x.child_number))
+        {
+            return Err(Bip32Error::BadKey);
+        }
         let cn = match c {
             Chain::External => 0,
             Chain::Internal => 1,
@@ -227,6 +245,12 @@ impl Enrollment {
     /// `Account` with keys for indices `0 .. bound` on each chain, so the
     /// window rule, not the table, decides which indices count. An index whose
     /// child is invalid under BIP32 is left out, which fails safe.
+    ///
+    /// No keys at all are derived when the rules could not accept the account
+    /// anyway (an unsupported kind, a window above 1,000) or when a chain's
+    /// bound exceeds [`MAX_ACCOUNT_KEYS`] (say, an inflated `highest_used` from
+    /// a chain source). An empty table fails safe: no output or input is the
+    /// owner's, so nothing can MATCH.
     pub fn account(&self, highest_used: PerChain<Option<u32>>, window: PerChain<u32>) -> Account {
         let mut a = Account {
             kind: self.kind,
@@ -235,8 +259,19 @@ impl Enrollment {
             highest_used,
             window,
         };
-        for c in [Chain::External, Chain::Internal] {
-            let n = crate::rules::bound(&a, c).min(u32::MAX as u64) as u32;
+        let chains = [Chain::External, Chain::Internal];
+        let supported = matches!(self.kind, ScriptKind::P2wpkh | ScriptKind::P2tr);
+        if !supported
+            || window.external > 1000
+            || window.internal > 1000
+            || chains
+                .iter()
+                .any(|&c| crate::rules::bound(&a, c) > MAX_ACCOUNT_KEYS as u64)
+        {
+            return a;
+        }
+        for c in chains {
+            let n = crate::rules::bound(&a, c) as u32;
             for i in 0..n {
                 if let Ok(k) = self.derive(c, i) {
                     a.keys.push(k);
