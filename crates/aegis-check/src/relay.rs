@@ -130,13 +130,15 @@ fn derivation_fields(kind: ScriptKind, k: &DerivedKey, types: (u8, u8, u8)) -> V
 /// funding the checker established. The caller shows the result only after
 /// the owner's Confirm and the durable reservation (§5.2).
 pub fn rebuild(ctx: &Context, p: &Psbt, prev_txs: &[Tx]) -> Result<Vec<u8>, RebuildError> {
-    let d = check(ctx, p);
-    if d != Decision::Matched {
-        return Err(RebuildError::NotMatched(d));
-    }
+    // Checked first: the checker HOLDs such an account, which would hide
+    // this more specific reason.
     let kind = ctx.account.kind;
     if kind != ScriptKind::P2wpkh && kind != ScriptKind::P2tr {
         return Err(RebuildError::UnsupportedAccount);
+    }
+    let d = check(ctx, p);
+    if d != Decision::Matched {
+        return Err(RebuildError::NotMatched(d));
     }
     let funding = input_funding(ctx, p);
     // Each offered transaction is serialized and hashed once, so the work is

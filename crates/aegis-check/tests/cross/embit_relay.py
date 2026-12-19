@@ -12,6 +12,9 @@ and every signature verifies (BIP 143 or BIP 341 sighash, computed by embit)
 against the funding output the PSBT carries.
 """
 import sys
+from importlib.metadata import version
+
+assert version("embit") == "0.8.0", f"recorded with embit 0.8.0, found {version('embit')}"
 
 from embit import bip32, bip39, ec
 from embit.finalizer import finalize_psbt

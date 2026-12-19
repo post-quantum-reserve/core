@@ -434,6 +434,14 @@ fn rebuild_refuses_anything_but_match() {
         rebuild_bytes(&f.ctx, b"psbt\xff\x00", &[]),
         Err(RebuildError::Undecodable)
     );
+    // An account type with no Relay profile is named as such, before the
+    // checker runs (the checker would HOLD it with `UnsupportedAccount`).
+    let mut ctx = f.ctx.clone();
+    ctx.account.kind = ScriptKind::P2wsh;
+    assert_eq!(
+        rebuild_bytes(&ctx, &wallet_psbt(&f, true), &[]),
+        Err(RebuildError::UnsupportedAccount)
+    );
 }
 
 /// Funding from the chain source alone MATCHes, but a P2WPKH Relay PSBT needs
@@ -531,6 +539,11 @@ fn lean_vectors_rebuild_only_on_match() {
             Err(RebuildError::NotMatched(d)) => {
                 assert_ne!(v.expect, Decision::Matched, "{}", v.name);
                 assert_eq!(d, v.expect, "{}", v.name);
+                refused += 1;
+            }
+            // r_unsupported_account: refused before the checker runs.
+            Err(RebuildError::UnsupportedAccount) => {
+                assert_ne!(v.expect, Decision::Matched, "{}", v.name);
                 refused += 1;
             }
             Err(RebuildError::MissingPrevTx(o)) => {
