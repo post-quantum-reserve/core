@@ -9,7 +9,7 @@
 mod support;
 
 use aegis_check::psbt::{check_bytes, decode, DecodeResult};
-use aegis_check::rules::{check, findings, Decision, Finding};
+use aegis_check::rules::{check, findings, Decision, Finding, OutPoint};
 use serde_json::Value;
 use support::*;
 
@@ -176,4 +176,74 @@ fn time_shift_to_u64_max_keeps_every_decision() {
         shifted += 1;
     }
     assert!(shifted >= 100, "only {shifted} vectors shifted");
+}
+
+/// The inputs export and the expectation manifest give each vector the same
+/// required findings: the same count and the same constructors, in order.
+#[test]
+fn because_matches_the_expectation_manifest() {
+    let manifest: Value =
+        serde_json::from_str(&repo_file("vectors/aegis_checker_vectors.json")).expect("json");
+    let ctor = |s: &str| -> String {
+        let s = s.strip_prefix("Aegis.Checker.Finding.").expect("Lean repr");
+        let name: String = s.chars().take_while(|c| c.is_alphanumeric()).collect();
+        let mut c = name.chars();
+        c.next().unwrap().to_uppercase().chain(c).collect()
+    };
+    let mut lean = Vec::new();
+    for group in ["p01_vectors", "rule_vectors"] {
+        for v in manifest[group].as_array().expect("array") {
+            let b: Vec<String> = v["because"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| ctor(f.as_str().unwrap()))
+                .collect();
+            lean.push(b);
+        }
+    }
+    let ours: Vec<Vec<String>> = lean_vectors()
+        .iter()
+        .map(|v| {
+            v.because
+                .iter()
+                .map(|f| {
+                    format!("{f:?}")
+                        .chars()
+                        .take_while(|c| c.is_alphanumeric())
+                        .collect()
+                })
+                .collect()
+        })
+        .collect();
+    assert_eq!(ours, lean);
+}
+
+/// Duplicate-input detection is not quadratic: 24,000 inputs (about what a
+/// 1 MB PSBT can hold) are checked quickly, and a repeated outpoint is still
+/// reported once per occurrence.
+#[test]
+fn many_inputs_check_quickly() {
+    let v = &lean_vectors()[0];
+    let mut p = v.psbt.clone();
+    let proto = p.inputs[0].clone();
+    p.inputs = (0..24_000u32)
+        .map(|n| {
+            let mut i = proto.clone();
+            i.prevout = OutPoint {
+                txid: [0x42; 32],
+                vout: n,
+            };
+            i
+        })
+        .collect();
+    p.inputs[23_999].prevout.vout = 0;
+    let t = std::time::Instant::now();
+    let fs = findings(&v.ctx, &p);
+    let dups = fs
+        .iter()
+        .filter(|f| matches!(f, Finding::DuplicateInput(_)))
+        .count();
+    assert_eq!(dups, 2);
+    assert!(t.elapsed().as_secs() < 3, "took {:?}", t.elapsed());
 }

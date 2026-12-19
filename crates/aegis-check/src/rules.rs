@@ -73,7 +73,7 @@ pub struct TxOut {
     pub script: Bytes,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct OutPoint {
     pub txid: Txid,
     pub vout: u32,
@@ -1228,10 +1228,16 @@ fn tx_findings(v: &View) -> Vec<Finding> {
 
 /// One finding for each input whose outpoint appears more than once.
 fn duplicate_findings(p: &Psbt) -> Vec<Finding> {
+    // Count once (O(n log n)), then report each repeated outpoint at every
+    // occurrence, in input order, as the Lean filter does.
+    let mut count: alloc::collections::BTreeMap<OutPoint, usize> = Default::default();
+    for i in &p.inputs {
+        *count.entry(i.prevout).or_default() += 1;
+    }
     p.inputs
         .iter()
         .map(|i| i.prevout)
-        .filter(|o| p.inputs.iter().filter(|i| i.prevout == *o).count() > 1)
+        .filter(|o| count[o] > 1)
         .map(Finding::DuplicateInput)
         .collect()
 }

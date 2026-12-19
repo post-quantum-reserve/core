@@ -224,3 +224,76 @@ fn bip32_depth_bounds() {
     deep.depth = 255;
     assert!(deep.child(0).is_err(), "depth 255");
 }
+
+fn bip84_enrollment() -> Enrollment {
+    Enrollment {
+        kind: ScriptKind::P2wpkh,
+        xpub: Xpub::parse("zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs").unwrap(),
+        fingerprint: [0; 4],
+        account_path: vec![84 + H, H, H],
+    }
+}
+
+/// The account table is never built past what the rules can accept: a window
+/// above 1,000 (WindowTooLarge), an unsupported kind, or a chain bound above
+/// `MAX_ACCOUNT_KEYS` (for example an inflated `highest_used` from a chain
+/// source) gives no keys at once, which fails safe, rather than up to 2^32
+/// derivations.
+#[test]
+fn account_table_is_bounded() {
+    let e = bip84_enrollment();
+    let t = std::time::Instant::now();
+    let a = e.account(
+        PerChain {
+            external: None,
+            internal: None,
+        },
+        PerChain {
+            external: u32::MAX,
+            internal: 0,
+        },
+    );
+    assert!(a.keys.is_empty());
+    let a = e.account(
+        PerChain {
+            external: Some(u32::MAX - 1),
+            internal: None,
+        },
+        PerChain {
+            external: 20,
+            internal: 20,
+        },
+    );
+    assert!(a.keys.is_empty());
+    let mut other = e.clone();
+    other.kind = ScriptKind::P2pkh;
+    assert!(other
+        .account(
+            PerChain {
+                external: None,
+                internal: None
+            },
+            PerChain {
+                external: 5,
+                internal: 5
+            }
+        )
+        .keys
+        .is_empty());
+    assert!(t.elapsed().as_secs() < 2, "took {:?}", t.elapsed());
+}
+
+/// The enrolled xpub must sit at the end of the recorded account path: its
+/// depth is the path length and its child number the path's last step.
+/// Otherwise the origins the phone expects would not be the xpub's keys.
+#[test]
+fn enrollment_xpub_must_match_its_path() {
+    let e = bip84_enrollment();
+    assert!(e.derive(Chain::External, 0).is_ok());
+    let mut short = e.clone();
+    short.account_path = vec![84 + H, H];
+    assert_eq!(short.derive(Chain::External, 0), Err(Bip32Error::BadKey));
+    let mut wrong = e.clone();
+    wrong.account_path = vec![84 + H, H, 1 + H];
+    assert_eq!(wrong.derive(Chain::External, 0), Err(Bip32Error::BadKey));
+}
