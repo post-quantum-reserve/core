@@ -14,8 +14,9 @@
 //!   `est - out_sum` and `est - owner_return` in [`partial_amount_findings`] and
 //!   `tip - 100` in [`locktime_allowed`] (Lean `tipAtConfirm - 100` too).
 //! * Times, heights and window bounds are `u64`; the sums `enrolled_at +
-//!   cooling_off`, `synced_at + day` and `time + len` saturate, which can only
-//!   matter beyond the year 584 billion.
+//!   cooling_off`, `confirmed_at + day`, `synced_at + day` (or `+ 3600`) and
+//!   `time + len` are widened to `u128` by `plus` and compared exactly, as
+//!   Lean's `Nat` sums are. Only the subtractions listed above saturate.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
@@ -110,7 +111,7 @@ pub struct Derivation {
     pub leaf_hashes: Vec<[u8; 32]>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum GlobalKey {
     UnsignedTx,
     Xpub,

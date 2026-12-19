@@ -7,6 +7,7 @@ mod support;
 use aegis_check::psbt::{decode, DecodeResult, Malformed, Map};
 use aegis_check::tx::{self, ParseError};
 use support::hex;
+use aegis_check::rules::GlobalKey;
 
 /// One input, one output, PSBT v0, no other fields.
 fn minimal() -> Vec<u8> {
@@ -287,4 +288,28 @@ fn many_unknown_key_types_decode_quickly() {
     };
     assert_eq!(p.inputs[0].keys.len(), 100_000);
     assert!(t.elapsed().as_secs() < 2, "took {:?}", t.elapsed());
+}
+
+/// Global keys are a set of key types, like input and output keys: two
+/// global records of one type (distinct key data) list that type once, so
+/// the rules give one `GlobalKeyNotAllowed` for it, as Lean's decoded view.
+#[test]
+fn repeated_global_key_type_is_listed_once() {
+    let m = minimal();
+    // The global map ends just before the separator that precedes the input
+    // map: insert two proprietary records with distinct key data there.
+    let sep = m.len() - 3;
+    let mut b = m[..sep].to_vec();
+    for i in 0..2u8 {
+        tx::write_var_bytes(&mut b, &[0xfc, i]);
+        tx::write_var_bytes(&mut b, &[]);
+    }
+    b.extend(&m[sep..]);
+    let DecodeResult::Ok(p) = decode(&b) else {
+        panic!("expected Ok, got {:?}", decode(&b));
+    };
+    assert_eq!(
+        p.global_keys,
+        vec![GlobalKey::UnsignedTx, GlobalKey::Proprietary]
+    );
 }

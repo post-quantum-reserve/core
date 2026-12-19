@@ -215,6 +215,7 @@ struct Globals {
 
 fn globals(map: &[Record]) -> Result<Globals, Malformed> {
     let g = Map::Global;
+    let mut seen = BTreeSet::new();
     let mut out = Globals {
         keys: Vec::new(),
         version: 0,
@@ -275,7 +276,7 @@ fn globals(map: &[Record]) -> Result<Globals, Malformed> {
             0xfc => GlobalKey::Proprietary,
             other => GlobalKey::Other(other),
         };
-        out.keys.push(key);
+        note(&mut out.keys, &mut seen, key);
     }
     Ok(out)
 }
