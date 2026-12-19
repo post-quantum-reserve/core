@@ -404,3 +404,425 @@ packages:
         scope: vectors
         vector_samples: [p01_vectors, rule_vectors]
         status: verified
+  - name: wire-codec
+    path: lean/wire-codec
+    mapped_rust_crate: crates/core-types
+    vector_export_exe: export-vectors
+    verified_vectors_file: vectors/codec_vectors.json
+    sparse_checkout_paths:
+      - lean/wire-codec
+    locked_spec_files:
+      - lean/wire-codec/WireCodec/CodecSpec.lean
+    editable_proof_files:
+      - lean/wire-codec/WireCodec/CodecProofs.lean
+    scopes:
+      codec_laws: "Abstract laws of bijective codecs and their composition. These are conditional on the component laws."
+      primitives: "Primitive encodings, canonical forms and fixed-width bounds."
+      payloads: "Payload framing, lengths, witness counts and round trips. No transaction validity or chain selection claim."
+      preimages: "Domain tags and preimage encodings. Does not establish hash collision resistance."
+    theorems:
+      - id: exact_bijection
+        symbol: WireCodec.exact_bijection
+        statement_def: WireCodec.ExactBijectionStmt
+        scope: codec_laws
+        vector_samples: []
+        status: verified
+      - id: non_malleability
+        symbol: WireCodec.non_malleability
+        statement_def: WireCodec.NonMalleabilityStmt
+        scope: codec_laws
+        vector_samples: []
+        status: verified
+      - id: encode_injective
+        symbol: WireCodec.encode_injective
+        statement_def: WireCodec.EncodeInjectiveStmt
+        scope: codec_laws
+        vector_samples: []
+        status: verified
+      - id: payload_codecs_bijective
+        symbol: WireCodec.payload_codecs_bijective
+        statement_def: WireCodec.PayloadCodecsBijectiveStmt
+        scope: payloads
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: header_length
+        symbol: WireCodec.header_length
+        statement_def: WireCodec.HeaderLengthStmt
+        scope: payloads
+        vector_samples: [valid]
+        status: verified
+      - id: compact_size_minimal
+        symbol: WireCodec.compactSize_minimal
+        statement_def: WireCodec.CompactSizeMinimalStmt
+        scope: primitives
+        vector_samples: [invalid]
+        status: verified
+      - id: n_bits_canonical
+        symbol: WireCodec.nBits_canonical
+        statement_def: WireCodec.NBitsCanonicalStmt
+        scope: primitives
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: sighash_injective
+        symbol: WireCodec.sighash_injective
+        statement_def: WireCodec.SighashInjectiveStmt
+        scope: preimages
+        vector_samples: []
+        status: verified
+      - id: sighash_length
+        symbol: WireCodec.sighash_length
+        statement_def: WireCodec.SighashLengthStmt
+        scope: preimages
+        vector_samples: [valid]
+        status: verified
+      - id: coinbase_height_separation
+        symbol: WireCodec.coinbase_height_separation
+        statement_def: WireCodec.CoinbaseHeightSeparationStmt
+        scope: preimages
+        vector_samples: []
+        status: verified
+      - id: domain_tag_registry
+        symbol: WireCodec.domain_tag_registry
+        statement_def: WireCodec.DomainTagRegistryStmt
+        scope: preimages
+        vector_samples: []
+        status: verified
+      - id: identifier_preimages
+        symbol: WireCodec.identifier_preimages
+        statement_def: WireCodec.IdentifierPreimagesStmt
+        scope: preimages
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: subdigest_preimages
+        symbol: WireCodec.subdigest_preimages
+        statement_def: WireCodec.SubDigestPreimagesStmt
+        scope: preimages
+        vector_samples: [valid]
+        status: verified
+      - id: transaction_rejects_mismatch
+        symbol: WireCodec.transaction_rejects_mismatch
+        statement_def: WireCodec.TransactionRejectsMismatchStmt
+        scope: payloads
+        vector_samples: [invalid]
+        status: verified
+      - id: payload_lengths
+        symbol: WireCodec.payload_lengths
+        statement_def: WireCodec.PayloadLengthsStmt
+        scope: payloads
+        vector_samples: [valid]
+        status: verified
+      - id: codec_seq_law1
+        symbol: WireCodec.seq_law1
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: codec_laws
+        vector_samples: []
+        status: verified
+      - id: codec_seq_law2
+        symbol: WireCodec.seq_law2
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: codec_laws
+        vector_samples: []
+        status: verified
+      - id: codec_depSeq_law1
+        symbol: WireCodec.depSeq_law1
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: codec_laws
+        vector_samples: []
+        status: verified
+      - id: codec_depSeq_law2
+        symbol: WireCodec.depSeq_law2
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: codec_laws
+        vector_samples: []
+        status: verified
+      - id: codec_mapIso_law1
+        symbol: WireCodec.mapIso_law1
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: codec_laws
+        vector_samples: []
+        status: verified
+      - id: codec_mapIso_law2
+        symbol: WireCodec.mapIso_law2
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: codec_laws
+        vector_samples: []
+        status: verified
+      - id: codec_refine_law1
+        symbol: WireCodec.refine_law1
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: codec_laws
+        vector_samples: []
+        status: verified
+      - id: codec_refine_law2
+        symbol: WireCodec.refine_law2
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: codec_laws
+        vector_samples: []
+        status: verified
+      - id: codec_vecBounded_law1
+        symbol: WireCodec.vecBounded_law1
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: codec_laws
+        vector_samples: []
+        status: verified
+      - id: codec_vecBounded_law2
+        symbol: WireCodec.vecBounded_law2
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: codec_laws
+        vector_samples: []
+        status: verified
+      - id: codec_vecBoundedNonEmpty_law1
+        symbol: WireCodec.vecBoundedNonEmpty_law1
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: codec_laws
+        vector_samples: []
+        status: verified
+      - id: codec_vecBoundedNonEmpty_law2
+        symbol: WireCodec.vecBoundedNonEmpty_law2
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: codec_laws
+        vector_samples: []
+        status: verified
+      - id: codec_taggedSum_law1
+        symbol: WireCodec.taggedSum_law1
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: codec_laws
+        vector_samples: []
+        status: verified
+      - id: codec_taggedSum_law2
+        symbol: WireCodec.taggedSum_law2
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: codec_laws
+        vector_samples: []
+        status: verified
+      - id: codec_domainByte_law1
+        symbol: WireCodec.domainByte_law1
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: primitives
+        vector_samples: []
+        status: verified
+      - id: codec_domainByte_law2
+        symbol: WireCodec.domainByte_law2
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: primitives
+        vector_samples: []
+        status: verified
+      - id: codec_natLE_law1
+        symbol: WireCodec.natLE_law1
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: primitives
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: codec_natLE_law2
+        symbol: WireCodec.natLE_law2
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: primitives
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: codec_compactSize_law1
+        symbol: WireCodec.compactSize_law1
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: primitives
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: codec_compactSize_law2
+        symbol: WireCodec.compactSize_law2
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: primitives
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: codec_mersenne31_law1
+        symbol: WireCodec.mersenne31_law1
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: primitives
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: codec_mersenne31_law2
+        symbol: WireCodec.mersenne31_law2
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: primitives
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: codec_nBits_law1
+        symbol: WireCodec.nBits_law1
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: primitives
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: codec_nBits_law2
+        symbol: WireCodec.nBits_law2
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: primitives
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: codec_schemeId_law1
+        symbol: WireCodec.schemeId_law1
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: primitives
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: codec_schemeId_law2
+        symbol: WireCodec.schemeId_law2
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: primitives
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: codec_blockHeader_law1
+        symbol: WireCodec.blockHeader_law1
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: payloads
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: codec_blockHeader_law2
+        symbol: WireCodec.blockHeader_law2
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: payloads
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: codec_txOut_law1
+        symbol: WireCodec.txOut_law1
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: payloads
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: codec_txOut_law2
+        symbol: WireCodec.txOut_law2
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: payloads
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: codec_txIn_law1
+        symbol: WireCodec.txIn_law1
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: payloads
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: codec_txIn_law2
+        symbol: WireCodec.txIn_law2
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: payloads
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: codec_baseTx_law1
+        symbol: WireCodec.baseTx_law1
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: payloads
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: codec_baseTx_law2
+        symbol: WireCodec.baseTx_law2
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: payloads
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: codec_inputWitness_law1
+        symbol: WireCodec.inputWitness_law1
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: payloads
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: codec_inputWitness_law2
+        symbol: WireCodec.inputWitness_law2
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: payloads
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: codec_txWitness_law1
+        symbol: WireCodec.txWitness_law1
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: payloads
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: codec_txWitness_law2
+        symbol: WireCodec.txWitness_law2
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: payloads
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: codec_transaction_law1
+        symbol: WireCodec.transaction_law1
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: payloads
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: codec_transaction_law2
+        symbol: WireCodec.transaction_law2
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: payloads
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: codec_block_law1
+        symbol: WireCodec.block_law1
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: payloads
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: codec_block_law2
+        symbol: WireCodec.block_law2
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: payloads
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: codec_sighash_law1
+        symbol: WireCodec.sighash_law1
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: preimages
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: codec_sighash_law2
+        symbol: WireCodec.sighash_law2
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: preimages
+        vector_samples: [valid, invalid]
+        status: verified
+      - id: codec_encList_injective
+        symbol: WireCodec.encList_injective
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: codec_laws
+        vector_samples: []
+        status: verified
