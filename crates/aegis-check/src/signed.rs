@@ -73,7 +73,10 @@ impl Approved {
 
     /// Rebuild an approval record, for example one read back from the phone's
     /// durable store. It checks the record's own consistency, not the rules:
-    /// only store what [`Approved::new`] returned.
+    /// only store what [`Approved::new`] returned. [`check_signed`] treats the
+    /// record as the authority, so the store must be integrity-protected
+    /// (phone-verifier.md §8.3): anyone who can edit it can approve any
+    /// transaction, with any fee cap.
     pub fn from_parts(tx: Tx, funding: Vec<TxOut>, fee_cap: Amount) -> Result<Approved, BadRecord> {
         if tx
             .inputs
