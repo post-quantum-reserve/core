@@ -307,3 +307,22 @@ fn overlong_xpub_string_fails_fast() {
     assert_eq!(Xpub::parse(&s), Err(Bip32Error::Length));
     assert!(t.elapsed().as_millis() < 100, "took {:?}", t.elapsed());
 }
+
+/// A window above 1,000 is the rules' `WindowTooLarge` (HOLD). The table is
+/// still derived while the bound is within `MAX_ACCOUNT_KEYS`, so the owner's
+/// own change is still recognised and does not turn that HOLD into an
+/// `UnknownOutput` REJECT.
+#[test]
+fn wide_window_still_derives_the_table() {
+    let a = bip84_enrollment().account(
+        PerChain {
+            external: None,
+            internal: None,
+        },
+        PerChain {
+            external: 1,
+            internal: 1001,
+        },
+    );
+    assert_eq!(a.keys.len(), 1002);
+}
