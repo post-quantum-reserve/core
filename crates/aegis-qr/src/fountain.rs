@@ -335,6 +335,10 @@ pub struct FountainDecoder {
     result: Option<Result<Vec<u8>, FountainError>>,
 }
 
+fn is_subset(small: &[usize], big: &[usize]) -> bool {
+    small.len() <= big.len() && small.iter().all(|i| big.binary_search(i).is_ok())
+}
+
 fn is_strict_subset(small: &[usize], big: &[usize]) -> bool {
     small.len() < big.len() && small.iter().all(|i| big.binary_search(i).is_ok())
 }
@@ -485,8 +489,11 @@ impl FountainDecoder {
                 xor_into(&mut data, f);
             }
         }
+        // Reduce by any held key inside idx, equal ones included: a part that
+        // is a combination of held parts then reduces to nothing and is
+        // dropped, instead of replacing a held entry with the same key.
         for (k, v) in &self.mixed {
-            if is_strict_subset(k, &idx) {
+            if is_subset(k, &idx) {
                 idx = difference(&idx, k);
                 xor_into(&mut data, v);
             }

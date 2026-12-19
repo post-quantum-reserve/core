@@ -41,8 +41,8 @@ impl Payload {
 /// Scan state after a frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Progress {
-    /// More frames are needed. `expected` is known once the first frame of a
-    /// multi-frame series has been read.
+    /// More frames are needed. `expected` is the series length once a frame
+    /// of it has been accepted, and `None` while it is unknown.
     Incomplete {
         /// Fragments or frames received so far.
         received: usize,
@@ -80,6 +80,12 @@ enum Mode {
 }
 
 /// Accumulates frames from the camera until one payload is complete.
+///
+/// Call [`Scanner::reset`] when a scan times out, loses its target, is
+/// interrupted by the user, or fails with `BbqrError::Mismatch`. BC-UR binds
+/// every frame to the message's length and CRC-32, but BBQr has no
+/// whole-file check, so frames of two different BBQr files with the same
+/// header prefix and frame size can combine into one payload.
 #[derive(Default)]
 pub struct Scanner {
     mode: Option<Mode>,
@@ -147,11 +153,7 @@ impl Scanner {
                 };
                 return self.complete(psbt, Some(true));
             }
-            let (received, expected) = d.progress().unwrap_or((0, 0));
-            return Ok(Progress::Incomplete {
-                received,
-                expected: Some(expected),
-            });
+            return Ok(incomplete(d.progress()));
         }
         if bbqr::is_bbqr(frame) {
             if matches!(self.mode, Some(Mode::Ur(_))) {
@@ -175,11 +177,7 @@ impl Scanner {
             if let Some((ft, bytes)) = d.result().cloned() {
                 return self.complete(bytes, Some(ft == FileType::Psbt));
             }
-            let (received, expected) = d.progress().unwrap_or((0, 0));
-            return Ok(Progress::Incomplete {
-                received,
-                expected: Some(expected),
-            });
+            return Ok(incomplete(d.progress()));
         }
         if self.mode.is_some() {
             return Err(ScanError::FormatChanged);
@@ -216,5 +214,12 @@ impl Scanner {
         }
         self.done = Some(payload.clone());
         Ok(Progress::Complete(payload))
+    }
+}
+
+fn incomplete(progress: Option<(usize, usize)>) -> Progress {
+    Progress::Incomplete {
+        received: progress.map_or(0, |(r, _)| r),
+        expected: progress.map(|(_, e)| e),
     }
 }
