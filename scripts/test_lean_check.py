@@ -231,6 +231,26 @@ class CoverageTests(unittest.TestCase):
                 self.assertEqual(m.main([d, "--paranoid"]), expected)
 
     @needs_sandbox
+    def test_unsafe_code_in_a_required_package_is_refused(self):
+        # Muse review on 7951542: the unsafe/extern/implemented_by refusal must cover a
+        # `require`d package, not only the modules being replayed.
+        for dep_text, expected in [("def ok : Nat := 0\n", 0),
+                                   ("unsafe def bad : Nat := 0\n", 1)]:
+            with self.subTest(dep=dep_text), tempfile.TemporaryDirectory() as d:
+                dep, pkg = Path(d) / "dep", Path(d) / "pkg"
+                dep.mkdir()
+                pkg.mkdir()
+                lakefile(dep, "@[default_target]\nlean_lib Dep\n")
+                (dep / "Dep.lean").write_text(dep_text)
+                (pkg / "lean-toolchain").write_text(TOOLCHAIN)
+                (pkg / "lakefile.lean").write_text(
+                    'import Lake\nopen Lake DSL\n\npackage pkg\n\nrequire dep from "../dep"\n\n'
+                    "@[default_target]\nlean_lib Pkg\n")
+                (pkg / "Pkg.lean").write_text("import Dep\ntheorem t : True := trivial\n")
+                subprocess.run(["lake", "build"], cwd=pkg, check=True, capture_output=True)
+                self.assertEqual(m.main([str(pkg), "--paranoid"]), expected)
+
+    @needs_sandbox
     def test_module_named_like_the_flag_is_replayed(self):
         # Richard's Gemini review on 69157eb: a library module «--theorems-only» must not be
         # read as lean_export's flag and dropped from the export.
@@ -297,16 +317,20 @@ class CoverageTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 m.lake_config(pkg)
         with tempfile.TemporaryDirectory() as d:
-            pkg = Path(d)
+            pkg = Path(d) / "pkg"
             touch(pkg, ".lake/packages/x/lakefile.toml")  # fetched packages are not nested
+            touch(Path(d), "CoreLemmas/lakefile.toml", "vendor/evil/lakefile.toml")
             (pkg / "lakefile.toml").write_text('[[lean_lib]]\nname = "Pkg"\n')
-            (pkg / "lake-manifest.json").write_text(
-                '{"packages": [{"type": "path", "name": "CoreLemmas", "dir": "../CoreLemmas"}]}')
+            manifest = '{"packages": [{"type": "%s", "name": "x", "dir": "%s"}]}'
+            (pkg / "lake-manifest.json").write_text(manifest % ("path", "../CoreLemmas"))
             self.assertEqual(m.lake_config(pkg), {"lean_lib": [{"name": "Pkg"}]})
-            (pkg / "lake-manifest.json").write_text(
-                '{"packages": [{"type": "git", "name": "x", "url": "https://example.invalid"}]}')
-            with self.assertRaises(ValueError):
-                m.lake_config(pkg)
+            # Muse review on 7951542: a dependency outside lean/<pkg> has no replay leg
+            for kind, where in [("git", "../CoreLemmas"), ("path", "../vendor/evil"),
+                                ("path", "../missing")]:
+                with self.subTest(kind=kind, where=where):
+                    (pkg / "lake-manifest.json").write_text(manifest % (kind, where))
+                    with self.assertRaises(ValueError):
+                        m.lake_config(pkg)
 
     def test_symlinked_olean_is_not_coverage(self):
         # Muse review on 740a377: a symlinked .olean, or a symlinked directory below .lake.

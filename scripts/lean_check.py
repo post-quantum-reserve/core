@@ -29,7 +29,7 @@ so strings, comments, attributes and «» names are read exactly as
 Module names are kept as path components, so `«A.B»` (file A.B.lean) is not
 `A.B` (file A/B.lean). A package that moves its sources or build outputs
 (srcDir, buildDir, leanLibDir, lakeDir, packagesDir), nests another Lake
-package, or depends on anything but a local path fails the check, because
+package, or depends on anything but a sibling package fails the check, because
 coverage assumes the default layout. lean_export.lean refuses unsafe,
 @[extern] and @[implemented_by] constants, which the checkers never see.
 Prints one Markdown table row: package, coverage, result, wall time and peak
@@ -78,7 +78,10 @@ def lean_name(name: str) -> tuple[str, ...]:
 
 
 def check_package(pkg: Path) -> None:
-    """Refuse nested Lake packages and non-path dependencies (both are outside coverage)."""
+    """Refuse nested Lake packages and dependencies that are not sibling packages.
+
+    Both would be outside the per-package replay matrix.
+    """
     for f in pkg.rglob("lakefile.*"):
         rel = f.relative_to(pkg)
         if rel.parts[0] != ".lake" and len(rel.parts) > 1 and f.suffix in (".lean", ".toml"):
@@ -88,6 +91,11 @@ def check_package(pkg: Path) -> None:
         for dep in json.loads(manifest.read_text()).get("packages", []):
             if dep.get("type") != "path":
                 raise ValueError(f"dependency {dep.get('name')!r} is not a local path")
+            # a sibling package (lean/<dep>) is replayed by its own matrix leg
+            where = (pkg / dep.get("dir", "")).resolve()
+            if where.parent != pkg.resolve().parent or not any(
+                    (where / f).is_file() for f in ("lakefile.lean", "lakefile.toml")):
+                raise ValueError(f"dependency {dep.get('name')!r} is not a sibling package")
 
 
 def lake_config(pkg: Path) -> dict:

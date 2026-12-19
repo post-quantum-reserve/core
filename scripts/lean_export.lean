@@ -8,7 +8,8 @@ Unlike `lake check`, this leaves out the unused rest of the imported prelude and
 `--theorems-only` (for lean_exe roots) exports only the modules' proofs (theorems, axioms,
 and definitions or opaques whose type is a proposition) with their dependencies, and prints
 nothing when there are none.
-Fails if a constant declared in the given modules is `unsafe`, `@[extern]` or
+Fails if a constant declared in the given modules, or in any other imported module outside
+the toolchain's own library (such as a `require`d package), is `unsafe`, `@[extern]` or
 `@[implemented_by]`: the external checkers never see such code, and no package here uses it.
 Lean's generated `I.ctorIdx` and its unsafe `I.ctorIdx._impl` are the one exception.
 -/
@@ -38,21 +39,31 @@ def main (args : List String) : IO Unit := do
     | "--theorems-only" :: "--" :: mods => pure (true, mods)
     | "--" :: mods => pure (false, mods)
     | _ => throw <| IO.userError "usage: lean_export.lean [--theorems-only] -- A/B C ..."
-  initSearchPath (← findSysroot)
+  let sysroot ← findSysroot
+  initSearchPath sysroot
   -- split by hand on `/`: `String.toName` reads `Pkg.01` as a numeric component and `«A.B»`
   -- as two components
   let mods := mods.toArray.map fun s => (s.splitOn "/").foldl Name.str .anonymous
   if mods.isEmpty then throw <| IO.userError "lean_export: no modules given"
   -- `importAll` also loads `module`-private declarations from `.olean.private`
   let env ← importModules (mods.map ({ module := ·, importAll := true })) {}
+  -- Every imported module outside the toolchain's own library (Init, Std, Lean, ...) is
+  -- local: the given modules and any `require`d package, wherever its directory is.
+  let toolchainLib := (← IO.FS.realPath (← getLibDir sysroot)).toString ++ "/"
+  let mut localMods : NameSet := {}
+  for m in env.header.moduleNames do
+    let olean ← IO.FS.realPath (← findOLean m)
+    unless olean.toString.startsWith toolchainLib do localMods := localMods.insert m
   -- keep private and `_`-named proofs; skip other compiler-generated definitions
   let mut own := #[]
   for (n, ci) in env.constants.toList do
     let some idx := env.getModuleIdxFor? n | continue
-    unless mods.contains env.header.moduleNames[idx.toNat]! do continue
+    let modName := env.header.moduleNames[idx.toNat]!
+    unless localMods.contains modName do continue
     if (ci.isUnsafe || isExtern env n || (Compiler.getImplementedBy? env n).isSome)
         && !generatedCtorIdx env n then
       throw <| IO.userError s!"lean_export: {n} is unsafe, @[extern] or @[implemented_by]"
+    unless mods.contains modName do continue
     -- a proof is a theorem, an axiom, or a definition or opaque whose type is a Prop
     let proof ← if ci matches .thmInfo _ | .axiomInfo _ then pure true
       else if ci matches .defnInfo _ | .opaqueInfo _ then isPropType env ci.type
