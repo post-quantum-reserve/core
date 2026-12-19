@@ -28,7 +28,7 @@ flowchart LR
     classDef todo stroke-dasharray:4 4
 ```
 
-#259 and #241 can merge now: #259 has green CI, and #241 has two counted passes and green CI on its newest head, which added three spec fixes (rolling caps for uninvolved payees, the owner-only debit exemption, and BIP 21 intended script binding). #258, #260 and #257 all edit `crates/aegis-check`, so landing them in that order avoids repeated three-way conflicts; #261 is a separate crate and can land in parallel.
+#259 and #241 can merge now (checked 2026-12-19): #259 has green CI at `2196396`, and #241 has two counted passes and green CI at `1aad961`, its newest head, which added three spec fixes (rolling caps for uninvolved payees, the owner-only debit exemption, and BIP 21 intended script binding). #258, #260 and #257 all edit `crates/aegis-check`, so landing them in that order avoids repeated three-way conflicts; #261 is a separate crate and can land in parallel.
 
 ## 1. v1 build state
 

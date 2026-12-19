@@ -71,7 +71,7 @@ After Mainnet there is no later ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §1), s
 | Reproducible release builds verified by several operators | #71, #99 | Not started; needed before the red-team window, whose draft terms in #256 assume a reproducible release |
 | Off-node dual-beacon genesis tool: checks `H_btc` across independent Bitcoin nodes, verifies the drand `quicknet` signature, outputs `expected_genesis_id`; keeps Bitcoin and BLS code out of `crates/node` | wave 2 §6.1 | Not started |
 | Specification manifest generator | #253 | Open; depends on #191, which creates `lean/consensus-registry.yaml` |
-| Constitution §§1.5–1.7, §2.2 | #191 | In review |
+| Proposed Constitution §§1.5–1.7, §2.2 (#191, not on `main`) | #191 | In review |
 
 ## 4. Freeze, red-team window and Mainnet
 
