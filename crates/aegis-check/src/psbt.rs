@@ -642,3 +642,26 @@ pub fn decode(bytes: &[u8]) -> DecodeResult {
         Err(e) => DecodeResult::Malformed(e),
     }
 }
+
+/// The full `NON_WITNESS_UTXO` transactions of a well-formed PSBT, in input
+/// order, for the Relay rebuild (§3.1), which carries them forward witness-stripped.
+/// `None` when the bytes do not decode.
+pub fn non_witness_utxos(bytes: &[u8]) -> Option<Vec<Option<Tx>>> {
+    let n_in = match decode(bytes) {
+        DecodeResult::Ok(p) => p.inputs.len(),
+        _ => return None,
+    };
+    let mut r = Reader::new(bytes);
+    r.take(5).ok()?;
+    read_map(&mut r).ok()?;
+    let mut out = Vec::with_capacity(n_in);
+    for _ in 0..n_in {
+        let map = read_map(&mut r).ok()?;
+        let prev = match map.iter().find(|rec| rec.key_type == 0x00) {
+            Some(rec) => Some(tx::parse_tx(rec.value, true).ok()?),
+            None => None,
+        };
+        out.push(prev);
+    }
+    Some(out)
+}
