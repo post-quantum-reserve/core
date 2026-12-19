@@ -534,7 +534,8 @@ def r_payee_cap_split_at_cap : Vector :=
 /-- §5.2 intended amount: case 04's 58,000 against an entered 50,000 is REJECT;
 the honest 50,000 MATCHes; an intended amount for a payee not in the book is
 REJECT. -/
-def ctxIntended (n : String) (a : Nat) : Context := { ctx with intended := some (n, a) }
+def ctxIntended (n : String) (a : Nat) (s : Option Bytes := none) : Context :=
+  { ctx with intended := some { payee := n, amount := a, script := s } }
 def r_intended_amount : Vector := ⟨ctxIntended "payee" 50000, p01_04.psbt, .reject,
   [.intendedAmountMismatch "payee"]⟩
 def r_intended_amount_match : Vector := ⟨ctxIntended "payee" 50000, baseline, .matched, []⟩
@@ -578,6 +579,13 @@ confirmations is allowed; 11 is unmatured; unknown confirmations HOLD. -/
 def r_relative_lock_matured : Vector := ⟨ctx, psbt [in0 10] [pay 50000, change0], .matched, []⟩
 def r_relative_lock_unmatured : Vector := ⟨ctx, psbt [in0 11] [pay 50000, change0], .reject,
   [.relativeTimelock ⟨txid 1, 0⟩]⟩
+/-- §5.5: a relative lock is checked against a tip synced within the hour. With
+chain data two hours old the matured lock is HOLD; the same transaction with no
+lock passes on the same data (24-hour rule). -/
+def ctxSynced2h : Context := { ctx with chain := { chainState with syncedAt := now - 7200 } }
+def r_relative_lock_stale_tip : Vector := ⟨ctxSynced2h, psbt [in0 10] [pay 50000, change0], .hold,
+  [.staleTip]⟩
+def r_no_lock_stale_tip : Vector := ⟨ctxSynced2h, baseline, .matched, []⟩
 def r_relative_lock_unknown_age : Vector :=
   ⟨{ ctx with chain := { chainState with confirmations := [] } }, psbt [in0 10] [pay 50000, change0],
    .hold, [.relativeLockAge ⟨txid 1, 0⟩]⟩
@@ -658,6 +666,14 @@ def r_hold_duplicate_payee_name : Vector :=
       payees := [{ payee with cap := none, scripts := [attacker] },
                  { payee with cap := some 40000 }] },
    baseline, .wait, [.payeeCapExceeded "payee"]⟩
+/-- Two payee entries share a name with caps 100,000 and 40,000, and the record
+lists `(.payee "payee", 60000)`. The looser first entry does not stand in for
+the tighter second one (the lowest limit, 40,000, is below 60,000): WAIT. -/
+def r_hold_duplicate_payee_loose_first : Vector :=
+  ⟨{ heldCtx (heldDay (caps := [(.day, 300000), (.payee "payee", 60000)])) with
+      payees := [{ payee with cap := some 100000, scripts := [attacker] },
+                 { payee with cap := some 40000 }] },
+   baseline, .wait, [.payeeCapExceeded "payee"]⟩
 /-- Chain data two hours old: the cap is not waived without a tip synced within
 the hour. -/
 def r_hold_stale_tip : Vector :=
@@ -702,9 +718,75 @@ def bob : Payee :=
     cap := some 100000, dayCap := none, monthCap := none }
 def twoPayees : Psbt := psbt [in0] [pay 50000, pay 90000 bobScript, change0 59000]
 def r_intended_second_payee : Vector :=
-  ⟨{ ctx with payees := [payee, bob], intended := some ("payee", 50000) }, twoPayees, .reject,
-   [.unintendedPayee bobScript]⟩
+  ⟨{ ctx with payees := [payee, bob], intended := some { payee := "payee", amount := 50000 } },
+   twoPayees, .reject, [.intendedOutputCount "payee", .unintendedPayee bobScript]⟩
 def r_two_payees_no_intent : Vector := ⟨{ ctx with payees := [payee, bob] }, twoPayees, .matched, []⟩
+
+/-- Two entries share the name "payee", each with a 100,000 cap. 60,000 to each
+script is 120,000 to the name, over its cap: WAIT, as for one entry
+(`r_payee_cap_split_outputs`). -/
+def ctxDupName : Context :=
+  { ctx with payees := [payee, { payee with scripts := [bobScript] }] }
+def r_dup_name_split_cap : Vector :=
+  ⟨ctxDupName, psbt [in0] [pay 60000, pay 60000 bobScript, change0 79000], .wait,
+   [.payeeCapExceeded "payee"]⟩
+/-- An intended 50,000 to "payee" while 30,000 more goes to the second entry of
+the same name: 80,000 to the name and two payee outputs, so REJECT. -/
+def r_dup_name_intended : Vector :=
+  ⟨{ ctxDupName with intended := some { payee := "payee", amount := 50000 } },
+   psbt [in0] [pay 50000, pay 30000 bobScript, change0 119000], .reject,
+   [.intendedAmountMismatch "payee", .intendedOutputCount "payee"]⟩
+/-- The same two outputs with an intended 80,000: the total is right, but §5.2
+asks for exactly one payee output. -/
+def r_dup_name_intended_split : Vector :=
+  ⟨{ ctxDupName with intended := some { payee := "payee", amount := 80000 } },
+   psbt [in0] [pay 50000, pay 30000 bobScript, change0 119000], .reject,
+   [.intendedOutputCount "payee"]⟩
+/-- An intended 0 with no payee output at all is not a payment of 0: REJECT. -/
+def r_intended_no_payee_output : Vector :=
+  ⟨ctxIntended "payee" 0, psbt [in0] [change0 199000], .reject, [.intendedOutputCount "payee"]⟩
+/-- A BIP 21 request for one of a payee's two enrolled addresses: paying the
+other address is REJECT even at the right amount; paying the requested one
+MATCHes. -/
+def ctxBip21 : Context :=
+  { ctxIntended "payee" 50000 (some bobScript) with
+      payees := [{ payee with scripts := [payeeScript, bobScript] }] }
+def r_bip21_wrong_address : Vector := ⟨ctxBip21, baseline, .reject, [.intendedScriptMismatch "payee"]⟩
+def r_bip21_match : Vector := ⟨ctxBip21, psbt [in0] [pay 50000 bobScript, change0], .matched, []⟩
+
+/-- Per-payee caps bound only what is paid to that payee: "payee" is already
+over its 30-day cap, which does not stop a payment to "bob" alone, but does
+stop one more payment to "payee". -/
+def ctxPayeeOverMonth : Context :=
+  { ctx with
+      payees := [{ payee with monthCap := some 100000 }, bob]
+      history := [approval (now - 2 * day) 151000 (paid := [("payee", 150000)])] }
+def r_payee_cap_uninvolved : Vector :=
+  ⟨ctxPayeeOverMonth, psbt [in0] [pay 50000 bobScript, change0], .matched, []⟩
+def r_payee_cap_involved : Vector :=
+  ⟨ctxPayeeOverMonth, baseline, .wait, [.payeeMonthCapExceeded "payee"]⟩
+
+/-- §5.2 and §7: an owner-only transfer is exempt from the debit caps, so the
+emergency spend works with the day cap all but used; a payment in the same
+state waits. The fee cap still applies to an owner-only transfer. -/
+def ctxNearDayCap : Context := { ctx with history := [approval (now - 7200) 299500] }
+def r_self_transfer_near_cap : Vector := ⟨ctxNearDayCap, r_self_transfer.psbt, .matched, []⟩
+def r_payment_near_cap : Vector := ⟨ctxNearDayCap, baseline, .wait, [.dayCapExceeded 350500]⟩
+def r_self_transfer_fee_cap : Vector :=
+  ⟨ctxNearDayCap, psbt [in0] [own 190000 (wkey .external 10)], .reject, [.feeOverCap 10000 2750]⟩
+
+/-- Boundaries: a hold confirmed exactly a day ago with both clocks at the
+release time is released, and one second short on the median time past still
+waits; a payee whose cooling-off ends exactly now can be paid, one second
+earlier it cannot. -/
+def r_hold_release_exact : Vector := ⟨heldCtx (heldDay (now - day)), baseline, .matched, []⟩
+def r_hold_release_mtp_short : Vector :=
+  ⟨heldCtx (heldDay (now - day)) (mtp := now - 1), baseline, .wait, [.dayCapExceeded 311000]⟩
+def r_cooling_off_exact : Vector :=
+  ⟨{ ctx with payees := [{ payee with enrolledAt := now - day }] }, baseline, .matched, []⟩
+def r_cooling_off_one_short : Vector :=
+  ⟨{ ctx with payees := [{ payee with enrolledAt := now - day + 1 }] }, baseline, .wait,
+   [.payeeCoolingOff "payee"]⟩
 
 theorem r_sighash_all_ok : r_sighash_all.passes = true := by decide +kernel
 theorem r_sighash_default_on_wpkh_ok : r_sighash_default_on_wpkh.passes = true := by decide +kernel
@@ -785,6 +867,8 @@ theorem r_change_reserved_elsewhere_ok : r_change_reserved_elsewhere.passes = tr
 theorem r_change_reserved_same_tx_ok : r_change_reserved_same_tx.passes = true := by decide +kernel
 theorem r_relative_lock_matured_ok : r_relative_lock_matured.passes = true := by decide +kernel
 theorem r_relative_lock_unmatured_ok : r_relative_lock_unmatured.passes = true := by decide +kernel
+theorem r_relative_lock_stale_tip_ok : r_relative_lock_stale_tip.passes = true := by decide +kernel
+theorem r_no_lock_stale_tip_ok : r_no_lock_stale_tip.passes = true := by decide +kernel
 theorem r_relative_lock_unknown_age_ok : r_relative_lock_unknown_age.passes = true := by decide +kernel
 theorem r_missing_funding_over_max_money_ok : r_missing_funding_over_max_money.passes = true := by decide +kernel
 theorem r_partial_funding_fee_and_debit_ok : r_partial_funding_fee_and_debit.passes = true := by decide +kernel
@@ -799,6 +883,7 @@ theorem r_hold_other_txid_ok : r_hold_other_txid.passes = true := by decide +ker
 theorem r_hold_cap_tightened_ok : r_hold_cap_tightened.passes = true := by decide +kernel
 theorem r_hold_cap_loosened_ok : r_hold_cap_loosened.passes = true := by decide +kernel
 theorem r_hold_duplicate_payee_name_ok : r_hold_duplicate_payee_name.passes = true := by decide +kernel
+theorem r_hold_duplicate_payee_loose_first_ok : r_hold_duplicate_payee_loose_first.passes = true := by decide +kernel
 theorem r_hold_new_cap_ok : r_hold_new_cap.passes = true := by decide +kernel
 theorem r_hold_stale_tip_ok : r_hold_stale_tip.passes = true := by decide +kernel
 theorem r_hold_unknown_output_ok : r_hold_unknown_output.passes = true := by decide +kernel
@@ -806,6 +891,21 @@ theorem r_hold_locktime_floor_ok : r_hold_locktime_floor.passes = true := by dec
 theorem r_locktime_floor_no_hold_ok : r_locktime_floor_no_hold.passes = true := by decide +kernel
 theorem r_hold_cooling_off_mtp_ok : r_hold_cooling_off_mtp.passes = true := by decide +kernel
 theorem r_hold_cooling_off_released_ok : r_hold_cooling_off_released.passes = true := by decide +kernel
+theorem r_dup_name_split_cap_ok : r_dup_name_split_cap.passes = true := by decide +kernel
+theorem r_dup_name_intended_ok : r_dup_name_intended.passes = true := by decide +kernel
+theorem r_dup_name_intended_split_ok : r_dup_name_intended_split.passes = true := by decide +kernel
+theorem r_intended_no_payee_output_ok : r_intended_no_payee_output.passes = true := by decide +kernel
+theorem r_bip21_wrong_address_ok : r_bip21_wrong_address.passes = true := by decide +kernel
+theorem r_bip21_match_ok : r_bip21_match.passes = true := by decide +kernel
+theorem r_payee_cap_uninvolved_ok : r_payee_cap_uninvolved.passes = true := by decide +kernel
+theorem r_payee_cap_involved_ok : r_payee_cap_involved.passes = true := by decide +kernel
+theorem r_self_transfer_near_cap_ok : r_self_transfer_near_cap.passes = true := by decide +kernel
+theorem r_payment_near_cap_ok : r_payment_near_cap.passes = true := by decide +kernel
+theorem r_self_transfer_fee_cap_ok : r_self_transfer_fee_cap.passes = true := by decide +kernel
+theorem r_hold_release_exact_ok : r_hold_release_exact.passes = true := by decide +kernel
+theorem r_hold_release_mtp_short_ok : r_hold_release_mtp_short.passes = true := by decide +kernel
+theorem r_cooling_off_exact_ok : r_cooling_off_exact.passes = true := by decide +kernel
+theorem r_cooling_off_one_short_ok : r_cooling_off_one_short.passes = true := by decide +kernel
 theorem r_intended_second_payee_ok : r_intended_second_payee.passes = true := by decide +kernel
 theorem r_two_payees_no_intent_ok : r_two_payees_no_intent.passes = true := by decide +kernel
 
@@ -928,6 +1028,8 @@ def ruleVectors : List (String × Vector) := [
   ("r_change_reserved_same_tx", r_change_reserved_same_tx),
   ("r_relative_lock_matured", r_relative_lock_matured),
   ("r_relative_lock_unmatured", r_relative_lock_unmatured),
+  ("r_relative_lock_stale_tip", r_relative_lock_stale_tip),
+  ("r_no_lock_stale_tip", r_no_lock_stale_tip),
   ("r_relative_lock_unknown_age", r_relative_lock_unknown_age),
   ("r_missing_funding_over_max_money", r_missing_funding_over_max_money),
   ("r_partial_funding_fee_and_debit", r_partial_funding_fee_and_debit),
@@ -940,6 +1042,7 @@ def ruleVectors : List (String × Vector) := [
   ("r_hold_mtp_behind", r_hold_mtp_behind),
   ("r_hold_other_txid", r_hold_other_txid),
   ("r_hold_new_cap", r_hold_new_cap),
+  ("r_hold_duplicate_payee_loose_first", r_hold_duplicate_payee_loose_first),
   ("r_hold_duplicate_payee_name", r_hold_duplicate_payee_name),
   ("r_hold_cap_tightened", r_hold_cap_tightened),
   ("r_hold_cap_loosened", r_hold_cap_loosened),
@@ -950,6 +1053,21 @@ def ruleVectors : List (String × Vector) := [
   ("r_hold_cooling_off_mtp", r_hold_cooling_off_mtp),
   ("r_hold_cooling_off_released", r_hold_cooling_off_released),
   ("r_intended_second_payee", r_intended_second_payee),
+  ("r_dup_name_split_cap", r_dup_name_split_cap),
+  ("r_dup_name_intended", r_dup_name_intended),
+  ("r_dup_name_intended_split", r_dup_name_intended_split),
+  ("r_intended_no_payee_output", r_intended_no_payee_output),
+  ("r_bip21_wrong_address", r_bip21_wrong_address),
+  ("r_bip21_match", r_bip21_match),
+  ("r_payee_cap_uninvolved", r_payee_cap_uninvolved),
+  ("r_payee_cap_involved", r_payee_cap_involved),
+  ("r_self_transfer_near_cap", r_self_transfer_near_cap),
+  ("r_payment_near_cap", r_payment_near_cap),
+  ("r_self_transfer_fee_cap", r_self_transfer_fee_cap),
+  ("r_hold_release_exact", r_hold_release_exact),
+  ("r_hold_release_mtp_short", r_hold_release_mtp_short),
+  ("r_cooling_off_exact", r_cooling_off_exact),
+  ("r_cooling_off_one_short", r_cooling_off_one_short),
   ("r_two_payees_no_intent", r_two_payees_no_intent)]
 
 theorem all_vectors_pass : (p01Vectors ++ ruleVectors).all (fun v => v.2.passes) = true := by
