@@ -264,3 +264,50 @@ fn many_self_outputs_check_quickly() {
     assert!(!fs.is_empty());
     assert!(t.elapsed().as_secs() < 3, "took {:?}", t.elapsed());
 }
+
+/// A large account (100,000 keys, all used on chain) with 20,000 outputs to
+/// owner scripts checks quickly: owner lookup and the used and reserved
+/// checks are indexed, not linear scans per output.
+#[test]
+fn large_account_many_owner_outputs_check_quickly() {
+    use aegis_check::rules::{Chain, DerivedKey, KeyOrigin};
+    let v = lean_vectors()
+        .into_iter()
+        .find(|v| v.name == "r_self_transfer")
+        .expect("r_self_transfer");
+    let mut ctx = v.ctx.clone();
+    let script = |i: u32| {
+        let mut s = vec![0x00, 0x14];
+        s.extend([0xee; 16]);
+        s.extend(i.to_be_bytes());
+        s
+    };
+    for i in 0..100_000u32 {
+        ctx.account.keys.push(DerivedKey {
+            chain: Chain::External,
+            index: 1_000_000 + i,
+            script: script(i),
+            origin: KeyOrigin {
+                key: vec![2; 33],
+                fingerprint: [0; 4],
+                path: vec![],
+            },
+        });
+        ctx.chain.used.push(script(i));
+        ctx.chain.reserved.push((script(i), [0x99; 32]));
+    }
+    ctx.account.highest_used.external = Some(1_100_000);
+    let mut p = v.psbt.clone();
+    let proto = p.outputs[0].clone();
+    p.outputs = (0..20_000u32)
+        .map(|i| {
+            let mut o = proto.clone();
+            o.txout.script = script(40_000 + i);
+            o
+        })
+        .collect();
+    let t = std::time::Instant::now();
+    let fs = findings(&ctx, &p);
+    assert!(!fs.is_empty());
+    assert!(t.elapsed().as_secs() < 3, "took {:?}", t.elapsed());
+}

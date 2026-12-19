@@ -654,6 +654,10 @@ struct View<'a> {
     owned: BTreeMap<&'a [u8], &'a DerivedKey>,
     /// Some output pays an enrolled payee (`hasPayee`).
     has_payee: bool,
+    /// Scripts in chain history (`chain.used`).
+    used: BTreeSet<&'a [u8]>,
+    /// Scripts reserved by an approval of another unsigned txid.
+    reserved_elsewhere: BTreeSet<&'a [u8]>,
 }
 
 impl<'a> View<'a> {
@@ -679,6 +683,14 @@ impl<'a> View<'a> {
             .outputs
             .iter()
             .any(|o| payee_of(ctx, &o.txout.script).is_some());
+        let used = ctx.chain.used.iter().map(|u| u.as_slice()).collect();
+        let reserved_elsewhere = ctx
+            .chain
+            .reserved
+            .iter()
+            .filter(|r| r.1 != p.txid)
+            .map(|r| r.0.as_slice())
+            .collect();
         View {
             ctx,
             p,
@@ -686,6 +698,8 @@ impl<'a> View<'a> {
             spent,
             owned,
             has_payee,
+            used,
+            reserved_elsewhere,
         }
     }
 
@@ -837,17 +851,11 @@ fn payee_of<'a>(ctx: &'a Context, s: &[u8]) -> Option<&'a Payee> {
     ctx.payees.iter().find(|e| e.scripts.iter().any(|x| x == s))
 }
 
-fn reserved_elsewhere(ctx: &Context, p: &Psbt, s: &[u8]) -> bool {
-    ctx.chain.reserved.iter().any(|r| r.0 == s && r.1 != p.txid)
-}
-
 /// Unused: absent from chain history, other approvals' reservations and the
 /// scripts this transaction spends. A reservation made for this same unsigned
 /// txid still counts as unused (§5.3).
 fn fresh(v: &View, s: &[u8]) -> bool {
-    !v.ctx.chain.used.iter().any(|u| u == s)
-        && !reserved_elsewhere(v.ctx, v.p, s)
-        && !v.spent.contains(&s)
+    !v.used.contains(s) && !v.reserved_elsewhere.contains(s) && !v.spent.contains(s)
 }
 
 fn classify<'a>(v: &View<'a>, o: &Output) -> OutputClass<'a> {
