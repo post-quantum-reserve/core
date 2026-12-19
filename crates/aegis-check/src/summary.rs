@@ -74,7 +74,10 @@ pub struct Summary {
     /// Established inputs minus change and self outputs: all payee outputs plus
     /// fee (same funding as `fee`).
     pub debit: Option<u64>,
-    /// For WAIT: when the timed hold would end if confirmed now (§5.6).
+    /// For WAIT: the time the timed hold releases at if confirmed now (§5.6),
+    /// or at the existing hold record's release. Release needs both the phone
+    /// clock and the median time past of a freshly synced tip to pass it, so
+    /// it can already be past on the phone clock while the chain lags.
     pub release_time: Option<u128>,
 }
 

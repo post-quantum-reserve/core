@@ -16,14 +16,15 @@
 //! signatures. Every map is written with its keys in ascending byte order, so
 //! the same approved transaction always gives the same bytes.
 
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 use crate::psbt::{decode, non_witness_utxos, DecodeResult};
 use crate::rules::{
     check, input_funding, locate, output_roles, Context, Decision, DerivedKey, OutPoint,
-    OutputRole, Psbt, ScriptKind, TxOut,
+    OutputRole, Psbt, ScriptKind, TxOut, Txid,
 };
-use crate::tx::{write_compact, write_txout, write_var_bytes, Tx, TxIn};
+use crate::tx::{sha256d, write_compact, write_txout, write_var_bytes, Tx, TxIn};
 
 /// One key-value pair: the whole key (type byte and key data) and the value.
 pub type Field = (Vec<u8>, Vec<u8>);
@@ -138,6 +139,16 @@ pub fn rebuild(ctx: &Context, p: &Psbt, prev_txs: &[Tx]) -> Result<Vec<u8>, Rebu
         return Err(RebuildError::UnsupportedAccount);
     }
     let funding = input_funding(ctx, p);
+    // Each offered transaction is serialized and hashed once, so the work is
+    // linear in the PSBT, however many inputs share or list transactions.
+    // The first transaction with a given txid wins.
+    let mut by_txid: BTreeMap<Txid, (&Tx, Vec<u8>)> = BTreeMap::new();
+    if kind == ScriptKind::P2wpkh {
+        for t in prev_txs {
+            let stripped = t.serialize_no_witness();
+            by_txid.entry(sha256d(&stripped)).or_insert((t, stripped));
+        }
+    }
     let mut inputs = Vec::with_capacity(p.inputs.len());
     for (i, f) in p.inputs.iter().zip(&funding) {
         let f: &TxOut = f
@@ -146,14 +157,13 @@ pub fn rebuild(ctx: &Context, p: &Psbt, prev_txs: &[Tx]) -> Result<Vec<u8>, Rebu
             .ok_or(RebuildError::FundingUnavailable(i.prevout))?;
         let mut fields = Vec::new();
         if kind == ScriptKind::P2wpkh {
-            let prev = prev_txs
-                .iter()
-                .find(|t| t.txid() == i.prevout.txid)
+            let (prev, stripped) = by_txid
+                .get(&i.prevout.txid)
                 .ok_or(RebuildError::MissingPrevTx(i.prevout))?;
             if prev.outputs.get(i.prevout.vout as usize) != Some(f) {
                 return Err(RebuildError::FundingUnavailable(i.prevout));
             }
-            fields.push((key(0x00, &[]), prev.serialize_no_witness()));
+            fields.push((key(0x00, &[]), stripped.clone()));
         }
         let mut wu = Vec::new();
         write_txout(&mut wu, f);

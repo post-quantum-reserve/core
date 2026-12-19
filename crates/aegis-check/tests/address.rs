@@ -247,6 +247,16 @@ fn base58check_addresses() {
     );
 }
 
+/// A nonstandard but valid witness program (v1, 20 bytes) still has an
+/// address, so an unknown output can be shown in full.
+#[test]
+fn nonstandard_witness_programs_have_addresses() {
+    let script = hex("5114000102030405060708090a0b0c0d0e0f10111213");
+    let addr = address(Network::Mainnet, &script).unwrap();
+    assert!(addr.starts_with("bc1p"));
+    assert_eq!(decode_segwit("bc", &addr), Some(script));
+}
+
 #[test]
 fn scripts_without_an_address() {
     assert_eq!(address(Network::Mainnet, &hex("6a0401020304")), None);

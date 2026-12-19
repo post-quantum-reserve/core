@@ -10,7 +10,7 @@ cargo test -p aegis-check
 
 | Module | Contents |
 | --- | --- |
-| [rules.rs](src/rules.rs) | A function-by-function port of `Aegis.Checker.check` from [RulesSpec.lean](../../lean/aegis-checker/AegisChecker/RulesSpec.lean). Same names in `snake_case`, same order. The Lean file is the specification. |
+| [rules.rs](src/rules.rs) | A function-by-function port of `Aegis.Checker.check` from [RulesSpec.lean](../../lean/aegis-checker/AegisChecker/RulesSpec.lean). Same names in `snake_case`, same order. The Lean file is the specification. Four public helpers at the end of the outputs section are not in Lean: `output_roles` and `input_funding` expose `classify` and `funding` for the summary and the Relay rebuild, and `release_time` (§5.6) computes the release time the summary shows, tested only in `relay_summary.rs`. |
 | [psbt.rs](src/psbt.rs) | PSBT v0 (BIP 174) and v2 (BIP 370) reader, with the BIP 371 Taproot fields. It returns `Malformed` (REJECT) or `Unsupported` (HOLD), or the decoded PSBT with txids it hashed itself. |
 | [tx.rs](src/tx.rs) | Strict transaction parsing, non-witness serialization and txids. |
 | [bip32.rs](src/bip32.rs) | xpub parsing, BIP32 public derivation, and BIP84 (P2WPKH) and BIP86 (P2TR key-path) scripts. This builds the rules' `Account.keys`. |

@@ -681,6 +681,16 @@ fn release_time_takes_the_later_end() {
         Some((NOW + 86400) as u128)
     );
     f.ctx.hold = None;
+    // With the chain's median time lagging the phone clock, a payee whose
+    // cooling-off ended 100 s ago on the phone clock is still WAIT, and the
+    // release time is that end, below `now`.
+    f.ctx.chain.mtp = NOW - 90_000;
+    f.ctx.payees[0].enrolled_at = NOW - 86_500;
+    let s = summarize(&f.ctx, &p, Network::Mainnet);
+    assert_eq!(s.decision, Decision::Wait);
+    assert_eq!(s.release_time, Some((NOW - 100) as u128));
+    f.ctx.payees[0].enrolled_at = NOW - 3600;
+    f.ctx.chain.mtp = NOW - 3600;
     assert_eq!(release_time(&f.ctx, &p, &[Finding::SplitChange]), None);
     assert_eq!(release_time(&f.ctx, &p, &[]), None);
 }

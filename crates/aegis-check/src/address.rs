@@ -260,8 +260,11 @@ fn base58check(version: u8, payload: &[u8]) -> String {
 
 // ---------------------------------------------------------------- Scripts to addresses
 
-/// The address of a standard output script on `network`, or `None` for a
-/// script with no address (OP_RETURN and nonstandard scripts).
+/// The address of an output script on `network`: P2PKH and P2SH in
+/// Base58Check, and any valid witness program (BIP 141 version and length),
+/// standard or not, in Bech32 or Bech32m. `None` for a script with no
+/// address, such as OP_RETURN or a bare script, so the summary can still show
+/// an unknown output's address where one exists (§6).
 pub fn address(network: Network, script: &[u8]) -> Option<String> {
     let (pkh, sh) = network.base58_versions();
     match script_kind(script) {

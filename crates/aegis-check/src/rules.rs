@@ -895,7 +895,8 @@ pub struct Funding {
 }
 
 /// Every input's funding output as the rules established it (§5.1#2), with
-/// its source, in input order; `None` where no acceptable evidence exists.
+/// its source, in input order (not part of the Lean rules: it exposes
+/// `funding`); `None` where no acceptable evidence exists.
 pub fn input_funding(ctx: &Context, p: &Psbt) -> Vec<Option<Funding>> {
     let v = View::new(ctx, p);
     p.inputs
@@ -918,7 +919,9 @@ pub fn input_funding(ctx: &Context, p: &Psbt) -> Vec<Option<Funding>> {
 /// pays that is still cooling off and, when a cap is exceeded, a day after
 /// Confirm: the recorded Confirm when this transaction's hold record covers
 /// that cap, otherwise now, since a fresh Confirm is needed. Release also
-/// waits for the median time past (§5.6). Entries
+/// waits for the median time past (§5.6), so the result can be below
+/// `ctx.now` while the chain lags. Not part of the Lean rules: no Lean
+/// statement or vector covers it yet; its tests are in `relay_summary.rs`. Entries
 /// are found by script, as the rules find them, so two entries sharing a name
 /// cannot give the wrong one. Exact, like the rules' time sums. `None` when
 /// nothing is held.
