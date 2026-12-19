@@ -182,3 +182,87 @@ fn damaged_psbts_never_panic() {
         "some damage (e.g. inside a value) still decodes"
     );
 }
+
+/// A v2 global map announcing `n_in` inputs and no outputs.
+fn v2_header(n_in: u64) -> Vec<u8> {
+    let mut p = b"psbt\xff".to_vec();
+    let rec = |p: &mut Vec<u8>, k: &[u8], v: &[u8]| {
+        tx::write_var_bytes(p, k);
+        tx::write_var_bytes(p, v);
+    };
+    rec(&mut p, &[0xfb], &2u32.to_le_bytes());
+    rec(&mut p, &[0x02], &2u32.to_le_bytes());
+    let mut c = Vec::new();
+    tx::write_compact(&mut c, n_in);
+    rec(&mut p, &[0x04], &c);
+    rec(&mut p, &[0x05], &[0]);
+    p.push(0);
+    p
+}
+
+/// A v2 PSBT whose input count is backed only by one-byte empty maps is
+/// refused before any per-input allocation: a v2 input map with its required
+/// fields is at least 43 bytes (and an output map 15), so the count bound uses
+/// those minimums rather than one byte per map.
+#[test]
+fn v2_counts_are_bounded_by_required_fields() {
+    let mut p = v2_header(10_000);
+    p.extend(std::iter::repeat_n(0u8, 10_000));
+    assert_eq!(
+        decode(&p),
+        DecodeResult::Malformed(Malformed::Parse(ParseError::Truncated))
+    );
+}
+
+/// Duplicate-key detection in one map is not quadratic: 100,000 distinct
+/// proprietary keys decode quickly, and a repeat of the first is still caught.
+#[test]
+fn many_keys_in_one_map_decode_quickly() {
+    let m = minimal();
+    // Insert records into the first input map (just before its separator).
+    let sep = m.len() - 2;
+    let mut recs = Vec::new();
+    for i in 0..100_000u32 {
+        let mut k = vec![0xfc];
+        k.extend(i.to_le_bytes());
+        tx::write_var_bytes(&mut recs, &k);
+        tx::write_var_bytes(&mut recs, &[]);
+    }
+    let build = |extra: &[u8]| {
+        let mut b = m[..sep].to_vec();
+        b.extend(&recs);
+        b.extend(extra);
+        b.extend(&m[sep..]);
+        b
+    };
+    let t = std::time::Instant::now();
+    assert!(matches!(decode(&build(&[])), DecodeResult::Ok(_)));
+    let mut dup = Vec::new();
+    tx::write_var_bytes(&mut dup, &[0xfc, 0, 0, 0, 0]);
+    tx::write_var_bytes(&mut dup, &[]);
+    assert_eq!(
+        decode(&build(&dup)),
+        DecodeResult::Malformed(Malformed::DuplicateKey)
+    );
+    assert!(t.elapsed().as_secs() < 2, "took {:?}", t.elapsed());
+}
+
+/// `WITNESS_UTXO` amounts are `int64` like `PSBT_OUT_AMOUNT`: a negative one
+/// is malformed (REJECT), not funding that merely awaits evidence (HOLD).
+#[test]
+fn negative_witness_utxo_amount_is_malformed() {
+    let m = minimal();
+    let sep = m.len() - 2;
+    let mut txout = Vec::new();
+    txout.extend(u64::MAX.to_le_bytes());
+    txout.extend(hex("160014"));
+    txout.extend([0x55; 20]);
+    let mut b = m[..sep].to_vec();
+    tx::write_var_bytes(&mut b, &[0x01]);
+    tx::write_var_bytes(&mut b, &txout);
+    b.extend(&m[sep..]);
+    assert_eq!(
+        decode(&b),
+        DecodeResult::Malformed(Malformed::BadField(Map::Input, 0x01))
+    );
+}
