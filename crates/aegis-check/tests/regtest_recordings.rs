@@ -842,3 +842,140 @@ fn mutated_signed_returns_never_match_anything_else() {
     // finalized return, for example) can change and still MATCH.
     assert!(matched < 500, "{matched}");
 }
+
+/// The signed return as PSBT v2 (BIP 370): the transaction in v2 fields, the
+/// signatures as `PARTIAL_SIG` or `FINAL_SCRIPTWITNESS`. `extra_global` adds
+/// records to the global map.
+fn signed_psbt_v2(unsigned: &Tx, signed: &Tx, finalized: bool, extra_global: &[u8]) -> Vec<u8> {
+    let mut out = b"psbt\xff".to_vec();
+    record(&mut out, 0x02, &[], &unsigned.version.to_le_bytes());
+    record(&mut out, 0x03, &[], &unsigned.locktime.to_le_bytes());
+    let mut n = Vec::new();
+    tx::write_compact(&mut n, unsigned.inputs.len() as u64);
+    record(&mut out, 0x04, &[], &n);
+    n.clear();
+    tx::write_compact(&mut n, unsigned.outputs.len() as u64);
+    record(&mut out, 0x05, &[], &n);
+    record(&mut out, 0xfb, &[], &2u32.to_le_bytes());
+    out.extend_from_slice(extra_global);
+    out.push(0);
+    for (u, i) in unsigned.inputs.iter().zip(&signed.inputs) {
+        record(&mut out, 0x0e, &[], &u.prevout.txid);
+        record(&mut out, 0x0f, &[], &u.prevout.vout.to_le_bytes());
+        record(&mut out, 0x10, &[], &u.sequence.to_le_bytes());
+        if finalized {
+            let mut w = Vec::new();
+            tx::write_compact(&mut w, i.witness.len() as u64);
+            for item in &i.witness {
+                tx::write_var_bytes(&mut w, item);
+            }
+            record(&mut out, 0x08, &[], &w);
+        } else {
+            record(&mut out, 0x02, &i.witness[1], &i.witness[0]);
+        }
+        out.push(0);
+    }
+    for o in &unsigned.outputs {
+        record(&mut out, 0x03, &[], &o.value.to_le_bytes());
+        record(&mut out, 0x04, &[], &o.script);
+        out.push(0);
+    }
+    out
+}
+
+#[test]
+fn psbt_v2_returns_match_and_mixed_versions_do_not() {
+    for name in NAMES {
+        let r = load(name);
+        let (a, signed, raw) = approval(&r);
+        for finalized in [false, true] {
+            let c = check_signed(&a, &signed_psbt_v2(&r.unsigned, &signed, finalized, &[]));
+            assert_eq!(
+                c.decision,
+                Decision::Matched,
+                "{name} v2 {finalized}: {:?}",
+                c.findings
+            );
+            assert_eq!(c.tx.as_deref(), Some(&raw[..]), "{name} v2 {finalized}");
+        }
+
+        // A v2 return that also carries UNSIGNED_TX, holding another transaction.
+        let mut other = r.unsigned.clone();
+        other.outputs[0].script = hex(ATTACKER);
+        let mut extra = Vec::new();
+        record(&mut extra, 0x00, &[], &other.serialize_no_witness());
+        for finalized in [false, true] {
+            rejects(
+                &a,
+                &signed_psbt_v2(&r.unsigned, &signed, finalized, &extra),
+                "v2 with UNSIGNED_TX",
+                SignedFinding::FieldForOtherVersion,
+            );
+        }
+
+        // A v0 return with v2 fields: PSBT_OUT_SCRIPT paying the attacker on
+        // output 0, then PSBT_GLOBAL_TX_VERSION, then PSBT_IN_SEQUENCE.
+        let global_len = {
+            let mut g = Vec::new();
+            record(&mut g, 0x00, &[], &r.unsigned.serialize_no_witness());
+            g.len()
+        };
+        for finalized in [false, true] {
+            let base = signed_psbt(&r.unsigned, &signed, finalized);
+            let map_len = |b: &[u8]| {
+                let mut rd = tx::Reader::new(b);
+                while !rd.var_bytes().unwrap().is_empty() {
+                    rd.var_bytes().unwrap();
+                }
+                b.len() - rd.remaining()
+            };
+            let mut at = 5 + global_len + 1;
+            for _ in &signed.inputs {
+                at += map_len(&base[at..]);
+            }
+            let mut script = Vec::new();
+            record(&mut script, 0x04, &[], &hex(ATTACKER));
+            let mut out_script = base.clone();
+            out_script.splice(at..at, script);
+            let mut version = Vec::new();
+            record(&mut version, 0x02, &[], &2u32.to_le_bytes());
+            let mut tx_version = base.clone();
+            tx_version.splice(5 + global_len..5 + global_len, version);
+            let mut seq = Vec::new();
+            record(&mut seq, 0x10, &[], &0u32.to_le_bytes());
+            let mut in_seq = base.clone();
+            in_seq.splice(5 + global_len + 1..5 + global_len + 1, seq);
+            for (what, b) in [
+                ("OUT_SCRIPT", out_script),
+                ("TX_VERSION", tx_version),
+                ("IN_SEQUENCE", in_seq),
+            ] {
+                rejects(&a, &b, what, SignedFinding::FieldForOtherVersion);
+            }
+        }
+    }
+}
+
+#[test]
+fn fee_recheck_is_exact_at_the_cap() {
+    for name in NAMES {
+        let r = load(name);
+        let (a, signed, _) = approval(&r);
+        let funded: u64 = a.funding().iter().map(|o| o.value).sum();
+        let paid: u64 = r.unsigned.outputs.iter().map(|o| o.value).sum();
+        let fee = (funded - paid) as u128;
+        assert!(fee <= a.fee_cap(), "{name}: approved fee within its cap");
+        let at = |cap| Approved::from_parts(a.tx().clone(), a.funding().to_vec(), cap).unwrap();
+        assert_eq!(
+            check_signed(&at(fee), &signed.serialize()).decision,
+            Decision::Matched,
+            "{name}: cap = fee"
+        );
+        let c = check_signed(&at(fee - 1), &signed.serialize());
+        assert_eq!(
+            c.findings,
+            vec![SignedFinding::FeeOverCap { fee, cap: fee - 1 }],
+            "{name}: cap = fee - 1"
+        );
+    }
+}

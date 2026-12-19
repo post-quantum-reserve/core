@@ -144,6 +144,10 @@ pub enum SignedFinding {
     MalformedTx(ParseError),
     /// A `FINAL_SCRIPTWITNESS` value that is not one witness stack.
     MalformedFinalWitness(usize),
+    /// A field BIP 370 forbids in this PSBT version: a v2-only field in a v0
+    /// PSBT, or `UNSIGNED_TX` in a v2 PSBT. Either can carry a second copy of
+    /// the transaction that the decoder does not read.
+    FieldForOtherVersion,
     /// Some inputs are finalized and others are not.
     PartlyFinalized,
     /// An unfinalized input without exactly one signature of its type.
@@ -185,7 +189,9 @@ impl SignedFinding {
 }
 
 /// The result of [`check_signed`]. `tx` is the network serialization to
-/// broadcast, present only on MATCH.
+/// broadcast, present only on MATCH. It is the only output to pass on, to the
+/// network or back to the wallet: MATCH says nothing about the returned
+/// container's other fields, so never forward the returned PSBT itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignedCheck {
     pub decision: Decision,
@@ -271,6 +277,9 @@ fn finalize(a: &Approved, bytes: &[u8]) -> Result<Tx, SignedFinding> {
         DecodeResult::Malformed(m) => return Err(SignedFinding::MalformedPsbt(m)),
         DecodeResult::Unsupported(v) => return Err(SignedFinding::UnsupportedPsbtVersion(v)),
     };
+    if !version_fields_ok(&p) {
+        return Err(SignedFinding::FieldForOtherVersion);
+    }
     // The decoder has validated the whole structure; read the maps again for
     // the signature values it does not keep.
     let mut r = Reader::new(&bytes[5..]);
@@ -328,6 +337,39 @@ fn finalize(a: &Approved, bytes: &[u8]) -> Result<Tx, SignedFinding> {
         };
     }
     Ok(t)
+}
+
+/// BIP 370 field placement. The decoder lists these keys and leaves the
+/// judgement to the rules' allowlist, which the signed return does not pass
+/// through, so it is checked here.
+fn version_fields_ok(p: &Psbt) -> bool {
+    use crate::rules::{GlobalKey as G, InputKey as I, OutputKey as O};
+    if p.psbt_version == 2 {
+        return !p.global_keys.contains(&G::UnsignedTx);
+    }
+    !p.global_keys.iter().any(|k| {
+        matches!(
+            k,
+            G::TxVersion
+                | G::FallbackLocktime
+                | G::InputCount
+                | G::OutputCount
+                | G::TxModifiable(_)
+        )
+    }) && !p.inputs.iter().flat_map(|i| &i.keys).any(|k| {
+        matches!(
+            k,
+            I::PreviousTxid
+                | I::OutputIndex
+                | I::Sequence
+                | I::RequiredTimeLocktime
+                | I::RequiredHeightLocktime
+        )
+    }) && !p
+        .outputs
+        .iter()
+        .flat_map(|o| &o.keys)
+        .any(|k| matches!(k, O::Amount | O::Script))
 }
 
 /// Steps 2, 4 and 5 on the transaction that would be broadcast.
