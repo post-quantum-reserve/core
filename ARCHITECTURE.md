@@ -17,7 +17,7 @@
 3. Security that degrades gracefully under rented hashpower, network partitions, and long-horizon cryptanalytic surprises.
 
 **Non-goals**
-- High throughput, smart contracts, privacy pools, or L1 programmability (Constitution §1.3).
+- High throughput, general-purpose smart contracts on L1, privacy pools, or L1 programmability (Constitution §1.3).
 - Shipping features "later": after Mainnet there is no later. Anything deferred is deferred forever unless it fits inside a mechanism committed at genesis (§4).
 
 ---
@@ -88,6 +88,7 @@ With a hard cap and no tail emission, long-run security is paid **entirely by fe
 1. **Unconditional 1-byte `SHA3-256` domain separation (`CodecSpec.lean`, `#87`):** Every L1 `SHA3-256` preimage is non-empty and starts with a unique tag byte (`x[0] ≠ y[0]`, guaranteeing pairwise set- and prefix-disjointness): `0x00` Merkle leaf · `0x01` Merkle node · `0x02` Merkle padding (`[0x02]`) · `0x03` `tx_merkle_root` · `0x04` `witness_commitment_root` · `0x05` *reserved* (#72 MMR) · `0x06` `block_id` · `0x07` `pow_hash` outer stage · `0x10` `txid` · `0x11` `witness_hash` · `0x12` `wtxid` · `0x20` `227 B` `SighashPreimage` · `0x21..0x25` `u32le`-count-prefixed sighash sub-digests (`prevouts`, `amounts`, `locking_digests`, `input_ages`, `outputs` including `BurnData`, `wave2` §4.4.1) · `0x30` `locking_digest` · `0x40..0x4F` *reserved* for off-consensus proof transcripts (#103/#104).
 2. **Spend templates & height locks:** Testnet v0 admits only `0x00 SingleSig` (`TxIn` `40 B` carries `min_input_age_blocks: u32le`, `BaseTx::Spend` carries `min_spend_height: u64le`, both checked inclusively via `h_spend ≥ min_spend_height` and checked `h_spend ≥ h_create + age`). `0x01 ThresholdMultisig` (requiring strictly increasing `key_digest`s and signer indices), `0x02 DelayedVault`, and `0x03 HashTimeLock` (exact `32 B` preimage) must be explicitly admitted or omitted before Mainnet freeze; each admitted template requires §8(a) proofs and negative vectors (`#105` F1/F5/F15).
 3. **100 % off-consensus HBM boundary:** L1 consensus contains zero STARK verifiers, zero GPU/HBM subsidy splits, and zero consensus UTXO state roots; optional HBM acceleration (sync receipts, PIR, batch screening) lives strictly off-consensus.
+4. **Optional applications.** People may use independent applications to propose transactions, combine payments and check agreements before signing. Layer 1 validates native transactions under its fixed rules. It neither interprets application records nor decides whether a service was delivered. A program chosen by an application cannot determine native spend validity through execution or a general proof verifier. Ordinary verification and the recovery of unrelated savings must remain possible if every such application disappears. See the [RFC-003 research proposal](./rfcs/proposals/003-optional-smart-contracts.md) for the experiment and its limits.
 
 ---
 
