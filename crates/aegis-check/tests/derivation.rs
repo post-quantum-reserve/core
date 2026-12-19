@@ -140,16 +140,15 @@ fn bip86_vectors() {
     odd[1..].copy_from_slice(&hex(
         "cc8a4bc64d897bddc5fbc2f670f7a8ba0b386779106cf1223c6fc5d7cd6fc115",
     ));
-    if let Ok((ik, ok)) = p2tr_keys(&odd) {
-        assert_eq!(
-            to_hex(&ik),
-            "cc8a4bc64d897bddc5fbc2f670f7a8ba0b386779106cf1223c6fc5d7cd6fc115"
-        );
-        assert_eq!(
-            to_hex(&ok),
-            "a60869f0dbcf1dc659c9cecbaf8050135ea9e8cdc487053f1dc6880949dc684c"
-        );
-    }
+    let (ik, ok) = p2tr_keys(&odd).expect("odd-parity key lifts");
+    assert_eq!(
+        to_hex(&ik),
+        "cc8a4bc64d897bddc5fbc2f670f7a8ba0b386779106cf1223c6fc5d7cd6fc115"
+    );
+    assert_eq!(
+        to_hex(&ok),
+        "a60869f0dbcf1dc659c9cecbaf8050135ea9e8cdc487053f1dc6880949dc684c"
+    );
 }
 
 /// The account table holds exactly the indices inside each chain's bound.
