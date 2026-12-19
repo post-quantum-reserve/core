@@ -9,11 +9,14 @@
 //! * [`bip32`] derives the owner's BIP84 (P2WPKH) and BIP86 (P2TR key-path)
 //!   scripts from the enrolled account xpub, the table the rules call
 //!   `Account.keys`.
+//! * [`state`] keeps the payee book, the rules with their pending loosenings,
+//!   the approvals counted in the rolling caps, the change and self
+//!   reservations and the timed hold, behind a storage trait that is written
+//!   before anything is released (§4.2, §4.3, §5.2, §5.3, §5.6).
 //!
 //! The crate is `no_std` with `alloc`, so the same code can run in a phone app,
 //! a command-line tool or a small dedicated device. It forbids `unsafe`.
-//! Signed-transaction checks (§5.4), the summary screen (§6) and state updates
-//! after an approval are not here yet.
+//! Signed-transaction checks (§5.4) and the summary screen (§6) are not here yet.
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -22,6 +25,7 @@ extern crate alloc;
 pub mod bip32;
 pub mod psbt;
 pub mod rules;
+pub mod state;
 pub mod tx;
 
 pub use psbt::{check_bytes, decode, DecodeResult};

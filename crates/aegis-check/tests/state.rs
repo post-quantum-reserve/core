@@ -1,0 +1,872 @@
+//! The approval state and timed hold (`aegis/phone-verifier.md` §4.2, §4.3,
+//! §5.2, §5.3, §5.6), driven through [`aegis_check::state::State`].
+//!
+//! The base is the honest P01 vector `p01_00` from `Vectors.lean`: one 200,000
+//! sat input, 50,000 to the payee `payee`, 149,000 change to internal index 0,
+//! fee 1,000, so the debit is 51,000. Its rules: payment cap 150,000, 24 h cap
+//! 300,000, 30 d cap 1,000,000, payee cap 100,000. Every expected value below is
+//! worked by hand from those numbers and the spec.
+
+mod support;
+
+use aegis_check::rules::*;
+use aegis_check::state::*;
+
+const NOW: u64 = 1_800_000_000;
+const BOB: &str = "00147777777777777777777777777777777777777777";
+
+#[derive(Default)]
+struct Mem {
+    commits: Vec<State>,
+}
+
+impl Store for Mem {
+    type Error = ();
+    fn commit(&mut self, s: &State) -> Result<(), ()> {
+        self.commits.push(s.clone());
+        Ok(())
+    }
+}
+
+struct Broken;
+
+impl Store for Broken {
+    type Error = &'static str;
+    fn commit(&mut self, _: &State) -> Result<(), &'static str> {
+        Err("disk full")
+    }
+}
+
+struct Base {
+    state: State,
+    ctx: Context,
+    psbt: Psbt,
+}
+
+fn base() -> Base {
+    let v = support::lean_vectors()
+        .into_iter()
+        .find(|v| v.name == "p01_00")
+        .unwrap();
+    assert_eq!(v.ctx.now, NOW);
+    let mut state = State::new(v.ctx.rules.clone());
+    state.window = v.ctx.account.window;
+    state.payees = v
+        .ctx
+        .payees
+        .iter()
+        .map(|e| PayeeEntry {
+            name: e.name.clone(),
+            addresses: e
+                .scripts
+                .iter()
+                .map(|s| PayeeAddress {
+                    script: s.clone(),
+                    added_at: e.enrolled_at,
+                    method: Method::Scanned,
+                })
+                .collect(),
+            cooling_off: e.cooling_off,
+            cap: e.cap,
+            day_cap: e.day_cap,
+            month_cap: e.month_cap,
+        })
+        .collect();
+    Base {
+        state,
+        ctx: v.ctx,
+        psbt: v.psbt,
+    }
+}
+
+impl Base {
+    fn ext(&self, now: u64) -> External {
+        let mut chain = self.ctx.chain.clone();
+        chain.synced_at = now - 60;
+        chain.mtp = now;
+        External {
+            now,
+            account: self.ctx.account.clone(),
+            chain,
+            intended: None,
+        }
+    }
+
+    /// The base transaction with another txid, change to internal `change`
+    /// and the payee output paid to `payee_script`.
+    fn tx(&self, id: u8, change: u32, payee_script: &str) -> Psbt {
+        let mut p = self.psbt.clone();
+        p.txid = [id; 32];
+        let k = self
+            .ctx
+            .account
+            .keys
+            .iter()
+            .find(|k| k.chain == Chain::Internal && k.index == change)
+            .unwrap();
+        p.outputs[1].txout.script = k.script.clone();
+        p.outputs[1].derivations[0].origin = k.origin.clone();
+        p.outputs[0].txout.script = support::hex(payee_script);
+        p
+    }
+
+    fn payee_script(&self) -> String {
+        support::to_hex(&self.ctx.payees[0].scripts[0])
+    }
+
+    fn check(&self, now: u64, p: &Psbt) -> (Decision, Vec<Finding>) {
+        let ctx = self.state.context(self.ext(now), p);
+        let fs = findings(&ctx, p);
+        (verdict(&fs), fs)
+    }
+}
+
+fn shown(r: Result<Confirmed, Error<()>>) -> Txid {
+    match r {
+        Ok(Confirmed::Show(q)) => q.txid,
+        other => panic!("expected the QR, got {other:?}"),
+    }
+}
+
+#[test]
+fn context_round_trips_the_vector() {
+    let b = base();
+    let mut ext = b.ext(NOW);
+    ext.chain = b.ctx.chain.clone();
+    assert_eq!(b.state.context(ext, &b.psbt), b.ctx);
+    assert_eq!(check(&b.ctx, &b.psbt), Decision::Matched);
+}
+
+#[test]
+fn match_records_debit_payee_amount_and_change_before_the_qr() {
+    let mut b = base();
+    let mut store = Mem::default();
+    let p = b.psbt.clone();
+    assert_eq!(shown(b.state.confirm(&mut store, b.ext(NOW), &p)), p.txid);
+    let a = b.state.approval(&p.txid).unwrap();
+    assert_eq!(a.debit, 51_000);
+    assert_eq!(a.paid, vec![("payee".to_string(), 50_000)]);
+    assert_eq!(a.reserved, vec![p.outputs[1].txout.script.clone()]);
+    assert_eq!(a.status, Status::Released);
+    assert_eq!(a.hold, None);
+    assert_eq!(store.commits, vec![b.state.clone()]);
+}
+
+#[test]
+fn a_failed_write_changes_nothing_and_shows_nothing() {
+    let mut b = base();
+    let before = b.state.clone();
+    let p = b.psbt.clone();
+    assert_eq!(
+        b.state.confirm(&mut Broken, b.ext(NOW), &p),
+        Err(Error::Store("disk full"))
+    );
+    assert_eq!(b.state, before);
+    assert_eq!(
+        b.state.cancel(&mut Broken, &p.txid, NOW),
+        Err(Error::NotHeld)
+    );
+}
+
+#[test]
+fn the_same_txid_is_counted_once() {
+    let mut b = base();
+    let mut store = Mem::default();
+    let p = b.psbt.clone();
+    shown(b.state.confirm(&mut store, b.ext(NOW), &p));
+    shown(b.state.confirm(&mut store, b.ext(NOW + 60), &p));
+    assert_eq!(b.state.approvals.len(), 1);
+    assert_eq!(store.commits.len(), 1);
+    // Its own reservation still counts as unused for it (§5.3).
+    assert_eq!(b.check(NOW + 60, &p).0, Decision::Matched);
+}
+
+#[test]
+fn reserved_change_is_unknown_to_another_transaction() {
+    let mut b = base();
+    let mut store = Mem::default();
+    let p = b.psbt.clone();
+    shown(b.state.confirm(&mut store, b.ext(NOW), &p));
+    let reuse = b.tx(0xb1, 0, &b.payee_script());
+    let (d, fs) = b.check(NOW, &reuse);
+    assert_eq!(d, Decision::Reject);
+    assert!(fs.contains(&Finding::UnknownOutput(p.outputs[1].txout.script.clone())));
+    assert!(matches!(
+        b.state.confirm(&mut store, b.ext(NOW), &reuse),
+        Err(Error::NotApprovable(Decision::Reject, _))
+    ));
+    let fresh = b.tx(0xb2, 1, &b.payee_script());
+    assert_eq!(b.check(NOW, &fresh).0, Decision::Matched);
+}
+
+/// Month cap tightened to 100,000 after a 51,000 approval: a second 51,000
+/// debit makes 102,000 in 30 days, so WAIT for 24 h from Confirm.
+fn held_on_month_cap() -> (Base, Mem, Psbt) {
+    let mut b = base();
+    let mut store = Mem::default();
+    let p = b.psbt.clone();
+    shown(b.state.confirm(&mut store, b.ext(NOW), &p));
+    assert_eq!(
+        b.state.set(&mut store, Setting::MonthCap(100_000), NOW),
+        Ok(NOW)
+    );
+    let t = NOW + 600;
+    let q = b.tx(0xc1, 1, &b.payee_script());
+    let (d, fs) = b.check(t, &q);
+    assert_eq!(d, Decision::Wait);
+    assert_eq!(fs, vec![Finding::MonthCapExceeded(102_000)]);
+    assert_eq!(
+        b.state.confirm(&mut store, b.ext(t), &q),
+        Ok(Confirmed::Held {
+            txid: q.txid,
+            release_at: t + 86_400
+        })
+    );
+    let a = b.state.approval(&q.txid).unwrap();
+    assert_eq!(a.status, Status::Held);
+    assert_eq!(
+        a.hold,
+        Some(HoldRecord {
+            txid: q.txid,
+            confirmed_at: t,
+            tip_at_confirm: 200,
+            caps: vec![(CapKind::Month, 100_000)],
+        })
+    );
+    // Reserved and counted from Confirm, while still held (§5.2).
+    assert_eq!(a.debit, 51_000);
+    assert_eq!(a.reserved, vec![q.outputs[1].txout.script.clone()]);
+    (b, store, q)
+}
+
+#[test]
+fn a_held_payment_releases_after_a_day_and_a_recheck() {
+    let (mut b, mut store, q) = held_on_month_cap();
+    let release = NOW + 600 + 86_400;
+    assert_eq!(
+        b.state
+            .confirm(&mut store, b.ext(NOW + 700), &q)
+            .map(|c| matches!(c, Confirmed::Held { .. })),
+        Ok(true),
+        "confirming again reports the running hold"
+    );
+    assert_eq!(
+        b.state.release(&mut store, b.ext(release - 1), &q),
+        Err(Error::TooEarly {
+            release_at: release
+        })
+    );
+    // The tip's median time past is still behind: the rules keep the WAIT.
+    let mut ext = b.ext(release);
+    ext.chain.mtp = release - 1;
+    assert!(matches!(
+        b.state.release(&mut store, ext, &q),
+        Err(Error::NotApprovable(Decision::Wait, _))
+    ));
+    assert_eq!(
+        b.state
+            .release(&mut store, b.ext(release), &q)
+            .unwrap()
+            .txid,
+        q.txid
+    );
+    assert_eq!(b.state.approval(&q.txid).unwrap().status, Status::Released);
+    assert_eq!(
+        b.state.cancel(&mut store, &q.txid, release),
+        Err(Error::NotHeld),
+        "a payment shown to the signer cannot be cancelled"
+    );
+}
+
+#[test]
+fn tightening_applies_to_a_waiting_payment_and_loosening_waits() {
+    let (mut b, mut store, q) = held_on_month_cap();
+    let release = NOW + 600 + 86_400;
+    // Raising the cap is a loosening: it takes effect a day later.
+    assert_eq!(
+        b.state
+            .set(&mut store, Setting::MonthCap(5_000_000), NOW + 900),
+        Ok(NOW + 900 + 86_400)
+    );
+    assert_eq!(b.state.settled(NOW + 900).rules.month_cap, 100_000);
+    assert_eq!(
+        b.state.settled(NOW + 900 + 86_400).rules.month_cap,
+        5_000_000
+    );
+    // Tightening replaces the pending loosening and applies at once.
+    assert_eq!(
+        b.state
+            .set(&mut store, Setting::MonthCap(90_000), NOW + 1000),
+        Ok(NOW + 1000)
+    );
+    assert!(b.state.pending.is_empty());
+    assert_eq!(b.state.rules.month_cap, 90_000);
+    // The hold recorded a 100,000 limit; the limit is now lower, so not covered.
+    assert!(matches!(
+        b.state.release(&mut store, b.ext(release), &q),
+        Err(Error::NotApprovable(Decision::Wait, ref fs))
+            if fs == &vec![Finding::MonthCapExceeded(102_000)]
+    ));
+    assert_eq!(b.state.approval(&q.txid).unwrap().status, Status::Held);
+}
+
+#[test]
+fn loosening_any_rule_is_deferred() {
+    let mut b = base();
+    let mut s = Mem::default();
+    let day = NOW + 86_400;
+    for (setting, now_or_later) in [
+        (Setting::PaymentCap(150_001), day),
+        (Setting::PaymentCap(149_999), NOW),
+        (Setting::FeeCap(20_001), day),
+        (Setting::FeeRateCap(24), NOW),
+        (Setting::AllowRbf(false), NOW),
+        (Setting::AllowRbf(true), day),
+        (Setting::Window(Chain::Internal, 21), day),
+        (Setting::Window(Chain::External, 20), NOW),
+        (Setting::PayeeCap("payee".into(), None), day),
+        (Setting::PayeeDayCap("payee".into(), Some(1)), NOW),
+        (Setting::PayeeDayCap("payee".into(), Some(2)), day),
+        (Setting::CoolingOff("payee".into(), 2 * 86_400), NOW),
+        (Setting::CoolingOff("payee".into(), 86_400), day),
+    ] {
+        assert_eq!(
+            b.state.set(&mut s, setting.clone(), NOW),
+            Ok(now_or_later),
+            "{setting:?}"
+        );
+    }
+    assert_eq!(
+        b.state
+            .set(&mut s, Setting::Window(Chain::Internal, 1001), NOW),
+        Err(Error::WindowTooLarge)
+    );
+    assert_eq!(
+        b.state
+            .set(&mut s, Setting::CoolingOff("payee".into(), 86_399), NOW),
+        Err(Error::CoolingOffTooShort)
+    );
+    assert_eq!(
+        b.state
+            .set(&mut s, Setting::PayeeCap("nobody".into(), None), NOW),
+        Err(Error::UnknownPayee)
+    );
+}
+
+#[test]
+fn cancel_needs_no_unlock_and_frees_the_reservation() {
+    let (mut b, mut store, q) = held_on_month_cap();
+    let reuse = b.tx(0xc2, 1, &b.payee_script());
+    assert_eq!(b.check(NOW + 700, &reuse).0, Decision::Reject);
+    b.state.cancel(&mut store, &q.txid, NOW + 700).unwrap();
+    assert_eq!(b.state.approval(&q.txid), None);
+    // Change index 1 is free again, and the 30-day total is back to 51,000 + 51,000
+    // for the new transaction, still over the 100,000 cap.
+    assert_eq!(
+        b.check(NOW + 700, &reuse).1,
+        vec![Finding::MonthCapExceeded(102_000)]
+    );
+}
+
+#[test]
+fn a_new_payee_waits_out_its_cooling_off() {
+    let mut b = base();
+    let mut s = Mem::default();
+    let account = b.ctx.account.clone();
+    let enrolled = NOW - 3600;
+    b.state
+        .add_payee(
+            &mut s,
+            &account,
+            "bob".into(),
+            support::hex(BOB),
+            Method::TypedAndConfirmed,
+            86_400,
+            enrolled,
+        )
+        .unwrap();
+    let q = b.tx(0xd1, 1, BOB);
+    assert_eq!(
+        b.check(NOW, &q).1,
+        vec![Finding::PayeeCoolingOff("bob".into())]
+    );
+    let release = enrolled + 86_400;
+    assert_eq!(
+        b.state.confirm(&mut s, b.ext(NOW), &q),
+        Ok(Confirmed::Held {
+            txid: q.txid,
+            release_at: release
+        })
+    );
+    assert_eq!(
+        b.state
+            .approval(&q.txid)
+            .unwrap()
+            .hold
+            .as_ref()
+            .unwrap()
+            .caps,
+        vec![]
+    );
+    assert_eq!(
+        b.state.release(&mut s, b.ext(release - 1), &q),
+        Err(Error::TooEarly {
+            release_at: release
+        })
+    );
+    assert_eq!(
+        b.state.release(&mut s, b.ext(release), &q).unwrap().txid,
+        q.txid
+    );
+}
+
+#[test]
+fn a_new_address_starts_its_own_cooling_off() {
+    let mut b = base();
+    let mut s = Mem::default();
+    let account = b.ctx.account.clone();
+    let new = "00148888888888888888888888888888888888888888";
+    b.state
+        .add_address(
+            &mut s,
+            &account,
+            "payee",
+            support::hex(new),
+            Method::Scanned,
+            NOW,
+        )
+        .unwrap();
+    // The old address is long past its cooling-off; the new one is not.
+    assert_eq!(b.check(NOW, &b.psbt).0, Decision::Matched);
+    let q = b.tx(0xd2, 1, new);
+    assert_eq!(
+        b.check(NOW, &q).1,
+        vec![Finding::PayeeCoolingOff("payee".into())]
+    );
+}
+
+#[test]
+fn enrollment_refuses_owner_scripts_duplicates_and_short_cooling_off() {
+    let mut b = base();
+    let mut s = Mem::default();
+    let account = b.ctx.account.clone();
+    let own = account.keys[0].script.clone();
+    let taken = b.ctx.payees[0].scripts[0].clone();
+    let bob = support::hex(BOB);
+    assert_eq!(
+        b.state.add_payee(
+            &mut s,
+            &account,
+            "x".into(),
+            own,
+            Method::Scanned,
+            86_400,
+            NOW
+        ),
+        Err(Error::OwnScript)
+    );
+    assert_eq!(
+        b.state.add_payee(
+            &mut s,
+            &account,
+            "x".into(),
+            taken,
+            Method::Scanned,
+            86_400,
+            NOW
+        ),
+        Err(Error::ScriptInUse)
+    );
+    assert_eq!(
+        b.state.add_payee(
+            &mut s,
+            &account,
+            "payee".into(),
+            bob.clone(),
+            Method::Scanned,
+            86_400,
+            NOW
+        ),
+        Err(Error::DuplicateName)
+    );
+    assert_eq!(
+        b.state.add_payee(
+            &mut s,
+            &account,
+            "x".into(),
+            bob.clone(),
+            Method::Scanned,
+            86_399,
+            NOW
+        ),
+        Err(Error::CoolingOffTooShort)
+    );
+    assert_eq!(
+        b.state
+            .add_address(&mut s, &account, "nobody", bob, Method::Scanned, NOW),
+        Err(Error::UnknownPayee)
+    );
+    assert!(s.commits.is_empty());
+}
+
+#[test]
+fn removing_a_payee_cancels_its_held_payments() {
+    let (mut b, mut store, q) = held_on_month_cap();
+    assert_eq!(
+        b.state.remove_payee(&mut store, "payee", NOW + 700),
+        Ok(vec![q.txid])
+    );
+    assert_eq!(b.state.approval(&q.txid), None);
+    assert!(
+        b.state.approval(&b.psbt.txid).is_some(),
+        "released stays counted"
+    );
+    assert!(b.state.payees.is_empty());
+}
+
+#[test]
+fn six_confirmations_of_a_conflicting_spend_void_an_approval() {
+    let (mut b, mut store, q) = held_on_month_cap();
+    let p = b.psbt.clone();
+    let coin = p.inputs[0].prevout;
+    let other = [0xee; 32];
+    // Five confirmations, or an unspent coin, change nothing.
+    b.state
+        .observe_spends(&mut store, &[(coin, other, 5)], NOW + 700)
+        .unwrap();
+    assert!(!b.state.approval(&p.txid).unwrap().voided);
+    b.state
+        .observe_spends(&mut store, &[(coin, other, 6)], NOW + 700)
+        .unwrap();
+    // Both spend the same coin: the released one is voided, the held one dropped.
+    assert!(b.state.approval(&p.txid).unwrap().voided);
+    assert_eq!(b.state.approval(&q.txid), None);
+    let ctx = b.state.context(b.ext(NOW + 700), &p);
+    assert!(ctx.chain.reserved.is_empty());
+    // A third 51,000 debit now counts alone: 51,000 ≤ 100,000.
+    let r = b.tx(0xc3, 0, &b.payee_script());
+    assert_eq!(b.check(NOW + 700, &r).0, Decision::Matched);
+    // Forgotten once its 30-day window has passed.
+    b.state
+        .observe_spends(&mut store, &[], NOW + 30 * 86_400)
+        .unwrap();
+    assert!(b.state.approvals.is_empty());
+}
+
+#[test]
+fn its_own_confirmation_keeps_an_approval_counted() {
+    let mut b = base();
+    let mut store = Mem::default();
+    let p = b.psbt.clone();
+    shown(b.state.confirm(&mut store, b.ext(NOW), &p));
+    let coin = p.inputs[0].prevout;
+    b.state
+        .observe_spends(&mut store, &[(coin, p.txid, 6)], NOW + 60)
+        .unwrap();
+    let a = b.state.approval(&p.txid).unwrap();
+    assert!(a.mined && !a.voided);
+    assert_eq!(
+        b.state.context(b.ext(NOW + 60), &p).history[0].debit,
+        51_000
+    );
+    b.state
+        .observe_spends(&mut store, &[], NOW + 30 * 86_400 - 1)
+        .unwrap();
+    assert_eq!(b.state.approvals.len(), 1);
+    b.state
+        .observe_spends(&mut store, &[], NOW + 30 * 86_400)
+        .unwrap();
+    assert!(b.state.approvals.is_empty());
+}
+
+#[test]
+fn a_voided_or_mined_approval_is_never_shown_again() {
+    for (by, n, refused) in [
+        ([0xee; 32], 5, false),
+        ([0xee; 32], 6, true),
+        ([0; 32], 6, true),
+    ] {
+        let mut b = base();
+        let mut store = Mem::default();
+        let p = b.psbt.clone();
+        let by = if by == [0; 32] { p.txid } else { by };
+        shown(b.state.confirm(&mut store, b.ext(NOW), &p));
+        b.state
+            .observe_spends(&mut store, &[(p.inputs[0].prevout, by, n)], NOW + 60)
+            .unwrap();
+        let commits = store.commits.len();
+        let r = b.state.confirm(&mut store, b.ext(NOW + 120), &p);
+        if refused {
+            assert_eq!(r, Err(Error::Spent), "{n} confirmations");
+        } else {
+            shown(r);
+        }
+        assert_eq!(store.commits.len(), commits);
+    }
+}
+
+#[test]
+fn enrolling_does_not_bring_a_pending_loosening_forward() {
+    let mut b = base();
+    let mut s = Mem::default();
+    let account = b.ctx.account.clone();
+    b.state
+        .set(&mut s, Setting::MonthCap(5_000_000), NOW)
+        .unwrap();
+    b.state
+        .add_payee(
+            &mut s,
+            &account,
+            "bob".into(),
+            support::hex(BOB),
+            Method::Scanned,
+            86_400,
+            NOW + 86_399,
+        )
+        .unwrap();
+    assert_eq!(b.state.rules.month_cap, 1_000_000);
+    assert_eq!(b.state.pending.len(), 1);
+    assert_eq!(b.state.payees[1].addresses[0].added_at, NOW + 86_399);
+}
+
+#[test]
+fn reservations_come_from_the_state_alone() {
+    let b = base();
+    let mut ext = b.ext(NOW);
+    let change = b.psbt.outputs[1].txout.script.clone();
+    ext.chain.reserved.push((change, [0x99; 32]));
+    let ctx = b.state.context(ext, &b.psbt);
+    assert!(ctx.chain.reserved.is_empty());
+    assert_eq!(check(&ctx, &b.psbt), Decision::Matched);
+}
+
+#[test]
+fn owner_scripts_are_refused_within_the_state_window() {
+    let mut b = base();
+    let mut s = Mem::default();
+    // No internal index is used, so a window of w covers indices 0..w-1. The
+    // caller's account says 20, the state 25: internal index 22 is outside the
+    // caller's window but the owner's under the state's, so it is refused.
+    let mut account = b.ctx.account.clone();
+    let k22 = account
+        .keys
+        .iter()
+        .find(|k| k.chain == Chain::Internal && k.index == 22)
+        .unwrap()
+        .script
+        .clone();
+    assert_eq!(locate(&account, &k22), None);
+    b.state.window.internal = 25;
+    account.window.internal = 20;
+    assert_eq!(
+        b.state.add_payee(
+            &mut s,
+            &account,
+            "x".into(),
+            k22,
+            Method::Scanned,
+            86_400,
+            NOW
+        ),
+        Err(Error::OwnScript)
+    );
+}
+
+#[test]
+fn a_held_payment_that_is_mined_stays_counted() {
+    let (mut b, mut store, q) = held_on_month_cap();
+    b.state
+        .observe_spends(&mut store, &[(q.inputs[0].prevout, q.txid, 6)], NOW + 700)
+        .unwrap();
+    let a = b.state.approval(&q.txid).unwrap();
+    assert!(a.mined && a.status == Status::Released);
+    assert_eq!(
+        b.state.cancel(&mut store, &q.txid, NOW + 700),
+        Err(Error::NotHeld)
+    );
+}
+
+#[test]
+fn a_forgotten_spent_txid_is_still_refused() {
+    // Held and voided: dropped at once, refused on a new Confirm.
+    let (mut b, mut store, q) = held_on_month_cap();
+    b.state
+        .observe_spends(
+            &mut store,
+            &[(q.inputs[0].prevout, [0xee; 32], 6)],
+            NOW + 700,
+        )
+        .unwrap();
+    assert_eq!(b.state.approval(&q.txid), None);
+    assert_eq!(
+        b.state.confirm(&mut store, b.ext(NOW + 800), &q),
+        Err(Error::Spent)
+    );
+    // Released and mined: forgotten after 30 days, still refused.
+    let p = b.psbt.clone();
+    b.state
+        .observe_spends(&mut store, &[(p.inputs[0].prevout, p.txid, 6)], NOW + 900)
+        .unwrap();
+    let later = NOW + 30 * 86_400;
+    b.state.observe_spends(&mut store, &[], later).unwrap();
+    assert!(b.state.approvals.is_empty());
+    assert_eq!(b.state.spent.len(), 2);
+    assert_eq!(
+        b.state.confirm(&mut store, b.ext(later), &p),
+        Err(Error::Spent)
+    );
+}
+
+#[test]
+fn a_voided_approval_gives_no_hold_evidence() {
+    let (mut b, mut store, q) = held_on_month_cap();
+    let release = NOW + 600 + 86_400;
+    b.state.release(&mut store, b.ext(release), &q).unwrap();
+    assert!(b.state.context(b.ext(release), &q).hold.is_some());
+    b.state
+        .observe_spends(&mut store, &[(q.inputs[0].prevout, [0xee; 32], 6)], release)
+        .unwrap();
+    assert_eq!(b.state.context(b.ext(release), &q).hold, None);
+}
+
+#[test]
+fn every_transition_writes_before_it_changes_or_releases() {
+    let (mut b, _, q) = held_on_month_cap();
+    let before = b.state.clone();
+    let release = NOW + 600 + 86_400;
+    let account = b.ctx.account.clone();
+    let disk = |e: Option<Error<&'static str>>| matches!(e, Some(Error::Store("disk full")));
+    let t = NOW + 700;
+    let ext = b.ext(release);
+    let st = &mut b.state;
+    assert!(disk(st.release(&mut Broken, ext, &q).err()));
+    assert!(disk(st.cancel(&mut Broken, &q.txid, t).err()));
+    assert!(disk(st.set(&mut Broken, Setting::DayCap(1), t).err()));
+    let bob = support::hex(BOB);
+    let r = st.add_payee(
+        &mut Broken,
+        &account,
+        "bob".into(),
+        bob.clone(),
+        Method::Scanned,
+        86_400,
+        t,
+    );
+    assert!(disk(r.err()));
+    let r = st.add_address(&mut Broken, &account, "payee", bob, Method::Scanned, t);
+    assert!(disk(r.err()));
+    assert!(disk(st.remove_payee(&mut Broken, "payee", t).err()));
+    let spend = [(q.inputs[0].prevout, [0xee; 32], 6)];
+    assert!(disk(st.observe_spends(&mut Broken, &spend, t).err()));
+    assert_eq!(b.state, before);
+    assert_eq!(b.state.approval(&q.txid).unwrap().status, Status::Held);
+}
+
+/// The unsigned txid does not commit to the funding a PSBT claims. The same
+/// txid with its funding raised from 200,000 to 202,000 has debit 53,000
+/// (fee 3,000, under the nominal-rate cap), not the 51,000 recorded.
+fn refunded(q: &Psbt) -> Psbt {
+    let mut r = q.clone();
+    let i = &mut r.inputs[0];
+    i.non_witness_utxo.as_mut().unwrap().outputs[0].value = 202_000;
+    i.witness_utxo.as_mut().unwrap().value = 202_000;
+    r
+}
+
+#[test]
+fn an_approval_is_reused_only_for_the_same_funded_amounts() {
+    let (mut b, mut store, q) = held_on_month_cap();
+    let release = NOW + 600 + 86_400;
+    let r = refunded(&q);
+    assert_eq!(
+        b.check(release, &r).0,
+        Decision::Matched,
+        "the hold waives the cap"
+    );
+    assert_eq!(
+        b.state.release(&mut store, b.ext(release), &r),
+        Err(Error::Changed)
+    );
+    assert_eq!(b.state.approval(&q.txid).unwrap().status, Status::Held);
+    b.state.release(&mut store, b.ext(release), &q).unwrap();
+    assert_eq!(
+        b.state.confirm(&mut store, b.ext(release), &r),
+        Err(Error::Changed)
+    );
+    shown(b.state.confirm(&mut store, b.ext(release), &q));
+}
+
+#[test]
+fn its_own_confirmation_wins_over_a_conflicting_report() {
+    for order in [false, true] {
+        let mut b = base();
+        let mut store = Mem::default();
+        let p = b.psbt.clone();
+        shown(b.state.confirm(&mut store, b.ext(NOW), &p));
+        let coin = p.inputs[0].prevout;
+        let (mine, other) = ((coin, p.txid, 6), (coin, [0xee; 32], 6));
+        let steps = if order { [mine, other] } else { [other, mine] };
+        for s in steps {
+            b.state.observe_spends(&mut store, &[s], NOW + 60).unwrap();
+        }
+        let a = b.state.approval(&p.txid).unwrap();
+        assert!(a.mined && !a.voided, "order {order}");
+        let ctx = b.state.context(b.ext(NOW + 60), &p);
+        assert!(!ctx.history[0].voided);
+        assert_eq!(ctx.chain.reserved.len(), 1);
+    }
+}
+
+#[test]
+fn a_phone_clock_behind_the_chain_does_not_shorten_the_hold() {
+    let mut b = base();
+    let mut store = Mem::default();
+    let p = b.psbt.clone();
+    shown(b.state.confirm(&mut store, b.ext(NOW), &p));
+    b.state
+        .set(&mut store, Setting::MonthCap(100_000), NOW)
+        .unwrap();
+    let q = b.tx(0xc1, 1, &b.payee_script());
+    // At Confirm the phone says a day earlier than the chain's MTP.
+    let chain_time = NOW + 600;
+    let mut ext = b.ext(chain_time);
+    ext.now = chain_time - 86_400;
+    assert_eq!(
+        b.state.confirm(&mut store, ext, &q),
+        Ok(Confirmed::Held {
+            txid: q.txid,
+            release_at: chain_time + 86_400
+        })
+    );
+    assert_eq!(b.state.approval(&q.txid).unwrap().confirmed_at, chain_time);
+    assert_eq!(
+        b.state.release(&mut store, b.ext(chain_time), &q),
+        Err(Error::TooEarly {
+            release_at: chain_time + 86_400
+        })
+    );
+}
+
+#[test]
+fn an_owner_only_transfer_records_no_debit() {
+    let mut b = base();
+    let mut store = Mem::default();
+    // Output 0 goes to fresh external index 5 instead of the payee: every
+    // output is the owner's, so §5.2 exempts it from the debit caps.
+    let self5 = b
+        .ctx
+        .account
+        .keys
+        .iter()
+        .find(|k| k.chain == Chain::External && k.index == 5)
+        .unwrap()
+        .script
+        .clone();
+    let p = b.tx(0xe1, 0, &support::to_hex(&self5));
+    assert_eq!(b.check(NOW, &p).0, Decision::Matched);
+    shown(b.state.confirm(&mut store, b.ext(NOW), &p));
+    let a = b.state.approval(&p.txid).unwrap();
+    assert_eq!(a.debit, 0);
+    assert_eq!(a.paid, vec![]);
+    assert_eq!(a.reserved.len(), 2);
+}
