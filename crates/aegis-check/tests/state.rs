@@ -846,3 +846,27 @@ fn a_phone_clock_behind_the_chain_does_not_shorten_the_hold() {
         })
     );
 }
+
+#[test]
+fn an_owner_only_transfer_records_no_debit() {
+    let mut b = base();
+    let mut store = Mem::default();
+    // Output 0 goes to fresh external index 5 instead of the payee: every
+    // output is the owner's, so §5.2 exempts it from the debit caps.
+    let self5 = b
+        .ctx
+        .account
+        .keys
+        .iter()
+        .find(|k| k.chain == Chain::External && k.index == 5)
+        .unwrap()
+        .script
+        .clone();
+    let p = b.tx(0xe1, 0, &support::to_hex(&self5));
+    assert_eq!(b.check(NOW, &p).0, Decision::Matched);
+    shown(b.state.confirm(&mut store, b.ext(NOW), &p));
+    let a = b.state.approval(&p.txid).unwrap();
+    assert_eq!(a.debit, 0);
+    assert_eq!(a.paid, vec![]);
+    assert_eq!(a.reserved.len(), 2);
+}

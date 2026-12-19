@@ -1282,6 +1282,7 @@ pub fn check(ctx: &Context, p: &Psbt) -> Decision {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Tally {
     /// Verified inputs minus change and self outputs: payee outputs plus fee.
+    /// Zero for an owner-only transfer, which the debit caps exempt.
     pub debit: u64,
     /// Amount paid to each payee in this transaction, by name, nonzero only.
     pub paid: Vec<(alloc::string::String, u64)>,
@@ -1297,7 +1298,13 @@ pub fn tally(ctx: &Context, p: &Psbt) -> Option<Tally> {
     if in_sum > MAX_MONEY || out_sum(p) > in_sum {
         return None;
     }
-    let debit = u64::try_from(in_sum - owner_return(&v)).ok()?;
+    // §5.2: owner-only transfers are exempt from the debit caps, so they
+    // record no debit for later rolling windows either (`owner_only`).
+    let debit = if owner_only(&v) {
+        0
+    } else {
+        u64::try_from(in_sum - owner_return(&v)).ok()?
+    };
     let mut paid = Vec::new();
     // Amounts are keyed by name: an entry whose name is already counted adds
     // nothing, since `paid_to` sums every entry with that name.

@@ -25,8 +25,8 @@ use alloc::vec::Vec;
 
 use crate::rules::{
     cap_limit, findings, locate, tally, verdict, Account, Approval, Bytes, CapKind, Chain,
-    ChainState, Context, Decision, Finding, HoldRecord, OutPoint, Payee, PerChain, Psbt, Rules,
-    Txid, DAY,
+    ChainState, Context, Decision, Finding, HoldRecord, Intended, OutPoint, Payee, PerChain, Psbt,
+    Rules, Txid, DAY,
 };
 
 /// A loosened rule waits this long before it takes effect (§4.3).
@@ -200,7 +200,7 @@ pub struct External {
     pub now: u64,
     pub account: Account,
     pub chain: ChainState,
-    pub intended: Option<(String, u64)>,
+    pub intended: Option<Intended>,
 }
 
 /// Permission to show the signing QR. Only [`State::confirm`] and
