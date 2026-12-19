@@ -1,0 +1,112 @@
+package org.continuon.aegis
+
+import android.app.AlarmManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import org.json.JSONObject
+
+/**
+ * Timed-hold reminders (§5.6): when the hold starts, about an hour later, and
+ * a few hours before release. Each repeats the payee name, the full address
+ * in groups of four and the amount, with a Cancel payment button that needs
+ * no unlock. Alarms are rescheduled from the sealed ledger after a reboot or
+ * an app update, so the reminders survive both; the hold itself lives in the
+ * ledger and the release check, not in these alarms.
+ */
+object Reminders {
+    private const val CHANNEL = "holds"
+    const val ACTION_REMIND = "org.continuon.aegis.REMIND"
+    const val ACTION_CANCEL = "org.continuon.aegis.CANCEL"
+    const val EXTRA_TXID = "txid"
+    private const val HOUR = 3600L
+
+    /** Schedule every reminder still ahead for every held payment. */
+    fun scheduleAll(context: Context) {
+        if (!Aegis.init(context)) return
+        val now = Aegis.now()
+        val approvals = Aegis.view().getJSONArray("approvals")
+        for (i in 0 until approvals.length()) {
+            val a = approvals.getJSONObject(i)
+            if (a.getString("status") != "held") continue
+            val confirmed = a.getLong("confirmed_at")
+            val release = a.getLong("release_at")
+            val times = listOf(confirmed + HOUR, release - 3 * HOUR, release).filter { it > now }
+            times.forEachIndexed { n, t -> schedule(context, a.getString("txid"), n, t) }
+        }
+    }
+
+    private fun schedule(context: Context, txid: String, n: Int, at: Long) {
+        val am = context.getSystemService(AlarmManager::class.java)!!
+        val pi = PendingIntent.getBroadcast(
+            context,
+            (txid.hashCode() * 4) + n,
+            Intent(context, HoldReceiver::class.java).setAction(ACTION_REMIND).putExtra(EXTRA_TXID, txid),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        // Inexact is enough for "about an hour"; it needs no exact-alarm permission.
+        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, at * 1000, pi)
+    }
+
+    /** Post the reminder for a held payment now (also called at Confirm). */
+    fun notify(context: Context, txid: String) {
+        if (!Aegis.init(context)) return
+        val a = findApproval(txid) ?: return
+        if (a.getString("status") != "held") return
+        val nm = context.getSystemService(NotificationManager::class.java)!!
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, "Held payments", NotificationManager.IMPORTANCE_HIGH))
+        val brief = a.optJSONArray("brief")
+        val lines = StringBuilder()
+        if (brief != null) for (i in 0 until brief.length()) {
+            val b = brief.getJSONObject(i)
+            lines.append("${b.getString("name")}: ${b.getLong("sats")} sats to ${b.getString("address")}\n")
+        }
+        lines.append("Releases ${Ui.time(a.getLong("release_at"))}. Scammers often push for urgent payments. If anyone is rushing you, cancel.")
+        val cancel = PendingIntent.getBroadcast(
+            context,
+            txid.hashCode(),
+            Intent(context, HoldReceiver::class.java).setAction(ACTION_CANCEL).putExtra(EXTRA_TXID, txid),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val open = PendingIntent.getActivity(
+            context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
+        )
+        val n = Notification.Builder(context, CHANNEL)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle("Payment on hold")
+            .setStyle(Notification.BigTextStyle().bigText(lines))
+            .setContentText(lines.lineSequence().firstOrNull() ?: "")
+            .setContentIntent(open)
+            .addAction(Notification.Action.Builder(null as android.graphics.drawable.Icon?, "Cancel payment", cancel).build())
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .build()
+        nm.notify(txid.hashCode(), n)
+    }
+
+    fun findApproval(txid: String): JSONObject? {
+        val approvals = Aegis.view().getJSONArray("approvals")
+        return (0 until approvals.length()).map { approvals.getJSONObject(it) }.firstOrNull { it.getString("txid") == txid }
+    }
+}
+
+/** Reminder alarms, the notification's Cancel button, and reboot rescheduling. */
+class HoldReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val txid = intent.getStringExtra(Reminders.EXTRA_TXID)
+        when (intent.action) {
+            Reminders.ACTION_REMIND -> if (txid != null) Reminders.notify(context, txid)
+            Reminders.ACTION_CANCEL -> if (txid != null && Aegis.init(context)) {
+                // Cancelling only makes things safer, so it needs no unlock (§5.6).
+                val r = Aegis.ledger { h, s -> Native.appCancel(h, s, txid, Aegis.now()) }
+                val nm = context.getSystemService(NotificationManager::class.java)!!
+                nm.cancel(txid.hashCode())
+                if (r.optString("result") != "ok") Reminders.notify(context, txid)
+            }
+            Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> Reminders.scheduleAll(context)
+        }
+    }
+}

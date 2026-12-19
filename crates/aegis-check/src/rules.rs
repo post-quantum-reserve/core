@@ -456,7 +456,7 @@ fn need(ok: bool, f: Finding) -> Vec<Finding> {
     }
 }
 
-const DAY: u64 = 86400;
+pub const DAY: u64 = 86400;
 
 // ---------------------------------------------------------------- Timed hold (§5.6)
 
@@ -481,7 +481,7 @@ fn cooling_end(e: &Payee) -> u64 {
 }
 
 /// The limit a cap has now, if it is set (`capLimit`).
-fn cap_limit(ctx: &Context, c: &CapKind) -> Option<u64> {
+pub fn cap_limit(ctx: &Context, c: &CapKind) -> Option<u64> {
     // `nameLimit`: the lowest limit on any entry with this name, so a repeated
     // name cannot let a looser entry stand in for a tighter one.
     let lowest = |n: &str, f: fn(&Payee) -> Option<u64>| {
@@ -828,6 +828,52 @@ fn has_payee(v: &View) -> bool {
     v.p.outputs.iter().any(|o| is_payee(v, o))
 }
 
+/// What an output is to the owner (§5.1#4), for the summary (§6) and the
+/// Relay rebuild (§3.1). Not part of the Lean rules: it exposes `classify`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OutputRole {
+    Payee(alloc::string::String),
+    Change(DerivedKey),
+    SelfOut(DerivedKey),
+    Unknown,
+}
+
+/// Every output's role, in transaction order.
+pub fn output_roles(ctx: &Context, p: &Psbt) -> Vec<OutputRole> {
+    let v = View::new(ctx, p);
+    p.outputs
+        .iter()
+        .map(|o| match classify(&v, o) {
+            OutputClass::Payee(e) => OutputRole::Payee(e.name.clone()),
+            OutputClass::Change(k) => OutputRole::Change(k.clone()),
+            OutputClass::SelfOut(k) => OutputRole::SelfOut(k.clone()),
+            OutputClass::Unknown => OutputRole::Unknown,
+        })
+        .collect()
+}
+
+/// Every input's funding output as the rules established it (§5.1#2), in
+/// input order; `None` where no acceptable evidence exists.
+pub fn input_funding(ctx: &Context, p: &Psbt) -> Vec<Option<TxOut>> {
+    let v = View::new(ctx, p);
+    p.inputs.iter().map(|i| v.funding(i).cloned()).collect()
+}
+
+/// The release time a WAIT would get if the owner confirmed it at `ctx.now`
+/// (§5.6): the end of every involved payee's cooling-off period and, when a
+/// cap is exceeded, a day after Confirm. `None` when nothing is held.
+pub fn release_time(ctx: &Context, fs: &[Finding]) -> Option<u64> {
+    fs.iter()
+        .filter_map(|f| match f {
+            Finding::PayeeCoolingOff(n) => {
+                ctx.payees.iter().find(|e| e.name == *n).map(cooling_end)
+            }
+            f if f.severity() == Decision::Wait => Some(ctx.now.saturating_add(DAY)),
+            _ => None,
+        })
+        .max()
+}
+
 pub fn output_key_allowed(a: &Account, v: u32, owner_output: bool, k: OutputKey) -> bool {
     use OutputKey::*;
     match k {
@@ -940,7 +986,8 @@ pub fn nominal_vsize(k: ScriptKind, p: &Psbt) -> u64 {
     (4 * base_size(p) + 2 + p.inputs.len() as u64 * nominal_witness(k)).div_ceil(4)
 }
 
-fn fee_limit(ctx: &Context, p: &Psbt) -> Amount {
+/// The §5.2 fee cap: the owner's rate cap times the nominal vsize, at most the absolute cap.
+pub fn fee_limit(ctx: &Context, p: &Psbt) -> Amount {
     core::cmp::min(
         ctx.rules.fee_rate_cap as Amount * nominal_vsize(ctx.account.kind, p) as Amount,
         ctx.rules.fee_cap as Amount,
@@ -1267,7 +1314,67 @@ pub fn findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
     fs
 }
 
+/// Every input's established funding output, in input order, or `None` while
+/// any is missing (`fundingAll`). The signed-transaction check (§5.4) verifies
+/// signatures against these.
+pub fn funding_outputs(ctx: &Context, p: &Psbt) -> Option<Vec<TxOut>> {
+    View::new(ctx, p)
+        .funding_all()
+        .map(|all| all.into_iter().cloned().collect())
+}
+
 /// **The checker rules.**
 pub fn check(ctx: &Context, p: &Psbt) -> Decision {
     verdict(&findings(ctx, p))
+}
+
+// ---------------------------------------------------------------- Approval tally (not in Lean)
+
+/// What an approval records (§5.2, §5.3): the wallet-wide debit, the amount
+/// paid to each payee, and the change and self scripts to reserve. This is not
+/// part of the Lean `check`; it reads the same classification and sums the
+/// rules use, so the state layer ([`crate::state`]) never classifies outputs
+/// itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tally {
+    /// Verified inputs minus change and self outputs: payee outputs plus fee.
+    pub debit: u64,
+    /// Amount paid to each payee in this transaction, by name, nonzero only.
+    pub paid: Vec<(alloc::string::String, u64)>,
+    /// Scripts of the change and self outputs.
+    pub owner_scripts: Vec<Bytes>,
+}
+
+/// The tally, or `None` while some input's funding is not established or an
+/// amount is out of range. It is meaningful only for a MATCH or WAIT.
+pub fn tally(ctx: &Context, p: &Psbt) -> Option<Tally> {
+    let v = View::new(ctx, p);
+    let in_sum = sum_values(v.funding_all()?);
+    if in_sum > MAX_MONEY || out_sum(p) > in_sum {
+        return None;
+    }
+    let debit = u64::try_from(in_sum - owner_return(&v)).ok()?;
+    let mut paid = Vec::new();
+    // Amounts are keyed by name: an entry whose name is already counted adds
+    // nothing, since `paid_to` sums every entry with that name.
+    for e in &ctx.payees {
+        if paid.iter().any(|(n, _): &(alloc::string::String, u64)| *n == e.name) {
+            continue;
+        }
+        let a = u64::try_from(paid_to(ctx, p, e)).ok()?;
+        if a > 0 {
+            paid.push((e.name.clone(), a));
+        }
+    }
+    let owner_scripts = p
+        .outputs
+        .iter()
+        .filter(|o| is_change(&v, o) || is_self(&v, o))
+        .map(|o| o.txout.script.clone())
+        .collect();
+    Some(Tally {
+        debit,
+        paid,
+        owner_scripts,
+    })
 }

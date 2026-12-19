@@ -1,0 +1,185 @@
+//! The summary screen (§6) as data. Every value is computed from the decoded
+//! bytes and the owner's context; an amount the checker could not establish is
+//! `None` (shown as unknown, never as zero). Outputs and inputs keep their
+//! transaction order, so two transactions that differ only in output order
+//! give different summaries.
+//!
+//! Display strings (BTC amounts, grouped addresses, sat/vB) are produced here
+//! too, so every front end shows the same text.
+
+use alloc::string::String;
+use alloc::vec::Vec;
+
+use crate::address::{address, grouped, Network};
+use crate::rules::{
+    findings, input_funding, nominal_vsize, output_roles, release_time, verdict, Amount, Chain,
+    Context, Decision, Finding, OutPoint, OutputRole, Psbt, Txid,
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// An enrolled payee, by name.
+    Payee(String),
+    /// Change to internal address N.
+    Change(u32),
+    /// Back to the owner's receive address N (transfers to self only).
+    SelfOut(u32),
+    /// Not the owner's and not enrolled: shown in red.
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OutputLine {
+    pub role: Role,
+    pub sats: u64,
+    /// `sats` in BTC with eight decimals, e.g. "0.00050000".
+    pub btc: String,
+    /// `None` for a script with no address (OP_RETURN, nonstandard).
+    pub address: Option<String>,
+    /// The address in groups of four characters.
+    pub address_grouped: Option<String>,
+    pub script: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InputLine {
+    pub outpoint: OutPoint,
+    /// The txid as block explorers display it (byte-reversed hex).
+    pub txid_display: String,
+    /// The verified amount, or `None` when the checker could not establish it.
+    pub sats: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Summary {
+    pub decision: Decision,
+    /// The reasons for a WAIT, HOLD or REJECT, in the checker's order.
+    pub findings: Vec<Finding>,
+    /// The network the account is bound to; anything but mainnet is highlighted.
+    pub network: Network,
+    pub txid: Txid,
+    pub outputs: Vec<OutputLine>,
+    pub inputs: Vec<InputLine>,
+    /// Verified inputs minus outputs, when every input's funding is established.
+    pub fee: Option<u64>,
+    /// The nominal virtual size the fee cap uses (§5.2).
+    pub vsize: u64,
+    /// The fee rate over `vsize`, in sat/vB rounded up to two decimals.
+    pub fee_rate: Option<String>,
+    /// Verified inputs minus change and self outputs: all payee outputs plus fee.
+    pub debit: Option<u64>,
+    /// For WAIT: when the timed hold would end if confirmed now (§5.6).
+    pub release_time: Option<u64>,
+}
+
+/// Satoshis as BTC with exactly eight decimals.
+pub fn btc(sats: u64) -> String {
+    let frac = sats % 100_000_000;
+    let mut s = alloc::format!("{}.", sats / 100_000_000);
+    let digits = alloc::format!("{frac}");
+    for _ in digits.len()..8 {
+        s.push('0');
+    }
+    s.push_str(&digits);
+    s
+}
+
+/// `fee / vsize` in sat/vB, rounded up to two decimals, so the screen never
+/// shows a rate below the true nominal rate.
+pub fn fee_rate(fee: u64, vsize: u64) -> Option<String> {
+    if vsize == 0 {
+        return None;
+    }
+    let hundredths = (fee as u128 * 100).div_ceil(vsize as u128);
+    Some(alloc::format!(
+        "{}.{:02}",
+        hundredths / 100,
+        hundredths % 100
+    ))
+}
+
+fn display_txid(t: &Txid) -> String {
+    let mut s = String::with_capacity(64);
+    for b in t.iter().rev() {
+        s.push_str(&alloc::format!("{b:02x}"));
+    }
+    s
+}
+
+/// The summary of a decoded PSBT under `ctx` on `network`.
+pub fn summarize(ctx: &Context, p: &Psbt, network: Network) -> Summary {
+    let fs = findings(ctx, p);
+    let decision = verdict(&fs);
+    let funding = input_funding(ctx, p);
+    let roles = output_roles(ctx, p);
+
+    let outputs: Vec<OutputLine> = p
+        .outputs
+        .iter()
+        .zip(roles)
+        .map(|(o, r)| {
+            let addr = address(network, &o.txout.script);
+            OutputLine {
+                role: match r {
+                    OutputRole::Payee(n) => Role::Payee(n),
+                    OutputRole::Change(k) if k.chain == Chain::Internal => Role::Change(k.index),
+                    OutputRole::SelfOut(k) if k.chain == Chain::External => Role::SelfOut(k.index),
+                    _ => Role::Unknown,
+                },
+                sats: o.txout.value,
+                btc: btc(o.txout.value),
+                address_grouped: addr.as_deref().map(grouped),
+                address: addr,
+                script: o.txout.script.clone(),
+            }
+        })
+        .collect();
+
+    let inputs: Vec<InputLine> = p
+        .inputs
+        .iter()
+        .zip(&funding)
+        .map(|(i, f)| InputLine {
+            outpoint: i.prevout,
+            txid_display: display_txid(&i.prevout.txid),
+            sats: f.as_ref().map(|t| t.value),
+        })
+        .collect();
+
+    let in_sum: Option<Amount> = funding
+        .iter()
+        .map(|f| f.as_ref().map(|t| t.value as Amount))
+        .sum();
+    let out_sum: Amount = outputs.iter().map(|o| o.sats as Amount).sum();
+    let owner_return: Amount = outputs
+        .iter()
+        .filter(|o| matches!(o.role, Role::Change(_) | Role::SelfOut(_)))
+        .map(|o| o.sats as Amount)
+        .sum();
+    let fee = in_sum
+        .and_then(|i| i.checked_sub(out_sum))
+        .and_then(|f| u64::try_from(f).ok());
+    let debit = in_sum
+        .filter(|&i| i >= out_sum)
+        .and_then(|i| i.checked_sub(owner_return))
+        .and_then(|d| u64::try_from(d).ok());
+    let vsize = nominal_vsize(ctx.account.kind, p);
+
+    Summary {
+        decision,
+        release_time: if decision == Decision::Wait {
+            release_time(ctx, &fs)
+        } else {
+            None
+        },
+        findings: fs,
+        network,
+        txid: p.txid,
+        outputs,
+        inputs,
+        fee,
+        vsize,
+        fee_rate: fee.and_then(|f| fee_rate(f, vsize)),
+        debit,
+    }
+}

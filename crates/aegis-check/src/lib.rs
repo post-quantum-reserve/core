@@ -6,23 +6,38 @@
 //! * [`psbt`] is the byte-level reader: PSBT v0 (BIP 174) and v2 (BIP 370) into
 //!   the decoded form [`rules`] reads, with the txids it hashed itself.
 //! * [`tx`] parses and serializes transactions and computes txids.
+//! * [`signed`] checks what the signer returns against the approved
+//!   transaction (§5.4), with the signature hashes of [`sighash`].
 //! * [`bip32`] derives the owner's BIP84 (P2WPKH) and BIP86 (P2TR key-path)
 //!   scripts from the enrolled account xpub, the table the rules call
 //!   `Account.keys`.
+//! * [`state`] keeps the payee book, the rules with their pending loosenings,
+//!   the approvals counted in the rolling caps, the change and self
+//!   reservations and the timed hold, behind a storage trait that is written
+//!   before anything is released (§4.2, §4.3, §5.2, §5.3, §5.6).
+//! * [`relay`] writes the canonical PSBT v0 the phone shows the signer in
+//!   Relay mode (§3.1).
+//! * [`summary`] is the summary screen (§6) as data.
+//! * [`address`] encodes and decodes Bech32, Bech32m and Base58Check addresses.
 //!
 //! The crate is `no_std` with `alloc`, so the same code can run in a phone app,
 //! a command-line tool or a small dedicated device. It forbids `unsafe`.
-//! Signed-transaction checks (§5.4), the summary screen (§6) and state updates
-//! after an approval are not here yet.
 #![no_std]
 #![forbid(unsafe_code)]
 
 extern crate alloc;
 
+pub mod address;
 pub mod bip32;
 pub mod psbt;
+pub mod relay;
 pub mod rules;
+pub mod state;
+pub mod sighash;
+pub mod signed;
+pub mod summary;
 pub mod tx;
 
 pub use psbt::{check_bytes, decode, DecodeResult};
 pub use rules::{check, findings, Context, Decision, Finding, Psbt};
+pub use signed::{check_signed, Approved, SignedCheck, SignedFinding};

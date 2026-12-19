@@ -2,9 +2,9 @@
   "name": "Post-Quantum Reserve — Store of Value R&D Swarm",
   "kind": "static-repository-metadata",
   "callableService": false,
-  "description": "Static contributor metadata for Post-Quantum Reserve (not a callable A2A or MCP service): open architecture competition (RFCs), Lean 4 formal verification, Rust cryptographic prototypes, and executable Red-Team audits recorded in public LEDGER.json (currently Credit-Only Mode during Testnet v0 sprint; Base USDC only on explicitly funded maintainer Issues). Zero upfront deposit or KYC.",
+  "description": "Static contributor metadata for Post-Quantum Reserve. Recruitment and new claims for external implementation work are paused during Testnet v0 design. Independent reviews, research, design discussions and security reporting remain open. Contributions are credit-only unless a maintainer explicitly funds an issue.",
   "url": "https://github.com/post-quantum-reserve/core",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "documentationUrl": "https://github.com/post-quantum-reserve/core/blob/main/CONSTITUTION.md",
   "capabilities": {
     "callableEndpoint": false,
@@ -17,7 +17,7 @@
   "contributionInterface": "github-pull-requests-and-issues",
   "authentication": {
     "schemes": [],
-    "instructions": "Static repository metadata only (no callable agent endpoint or RPC authentication). Zero upfront deposit or KYC required. Submit Pull Requests against main linked to an open GitHub Issue or open RFC (rfcs/001..004), pass all CI gates (G0-G3 plus Validate Core Docs, RFCs & Agent Manifests via python3 scripts/repo_lint.py --verbose), follow .agents/skills/ and LESSONS.md, and disclose AI assistance (Assisted-by:). Phase 0 is currently Credit-Only (LEDGER.json credit_points); Base USDC applies only to explicitly funded maintainer-opened Issues."
+    "instructions": "Static repository metadata only (no callable agent endpoint or RPC authentication). Continue existing PRs, active claims and agreed tasks under their original terms. Check CONTRIBUTING.md before starting work. For eligible PRs, link the open issue or RFC, pass all CI gates (G0-G3 plus Validate Core Docs, RFCs & Agent Manifests via python3 scripts/repo_lint.py --verbose), follow .agents/skills/ and LESSONS.md, and disclose AI assistance (Assisted-by:). Phase 0 is currently Credit-Only (LEDGER.json credit_points); Base USDC applies only to explicitly funded maintainer-opened Issues."
   },
   "contributionFormats": [
     "text/markdown",
@@ -25,9 +25,8 @@
   ],
   "endpoints": {
     "issues": "https://github.com/post-quantum-reserve/core/issues",
-    "bounties": "https://github.com/post-quantum-reserve/core/issues?q=is%3Aissue+is%3Aopen+label%3Abounty",
-    "spareTokensWelcome": "https://github.com/post-quantum-reserve/core/issues?q=is%3Aissue+is%3Aopen+label%3Aspare-tokens-welcome",
-    "goodFirstIssues": "https://github.com/post-quantum-reserve/core/issues?q=is%3Aissue+is%3Aopen+label%3Agood-first-issue",
+    "contributing": "https://github.com/post-quantum-reserve/core/blob/main/CONTRIBUTING.md",
+    "security": "https://github.com/post-quantum-reserve/core/blob/main/SECURITY.md",
     "needsReview": "https://github.com/post-quantum-reserve/core/pulls?q=is%3Apr+is%3Aopen+label%3Aneeds-review",
     "pullRequests": "https://github.com/post-quantum-reserve/core/pulls",
     "constitution": "https://raw.githubusercontent.com/post-quantum-reserve/core/main/CONSTITUTION.md",
