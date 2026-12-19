@@ -72,9 +72,9 @@ Only the [Constitution](./CONSTITUTION.md) is fixed. Everything else is proposed
 
 ## Contributing
 
-**New external implementation work is paused while we design Testnet v0.** If you already have a PR, an active claim or an agreed task, please continue under the original terms.
+**We are not taking new outside implementation work before launch.** If you already have a PR, an active claim or an agreed task, please continue under the original terms.
 
-We welcome [independent reviews](./REVIEW.md), [research and design discussions](./rfcs/README.md) and [security reports](./SECURITY.md). See [the contributor guide](./CONTRIBUTING.md) for when we plan to reopen implementation work.
+We welcome [independent reviews](./REVIEW.md), [research and design discussions](./rfcs/README.md) and [security reports](./SECURITY.md). We plan a public red-team window before the Mainnet freeze and a [bug bounty](./INCENTIVES.md#draft-red-team-window-and-bug-bounty) after it. See [the contributor guide](./CONTRIBUTING.md).
 
 ---
 
