@@ -4,6 +4,11 @@
 //! `snake_case`), in the same order, so a reviewer can read the two side by side.
 //! The Lean file is the specification; where the two differ, this file is wrong.
 //!
+//! Exceptions: `OutputRole`, `output_roles`, `FundingSource`, `Funding`,
+//! `input_funding` and `release_time` (after `has_payee`) have no Lean
+//! counterpart. They expose `classify` and `funding` and compute the §5.6
+//! release time for the summary (§6) and the Relay rebuild (§3.1).
+//!
 //! Differences forced by machine integers, all chosen so the result equals the
 //! Lean result on every input this crate can represent:
 //!

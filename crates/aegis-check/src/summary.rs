@@ -7,6 +7,7 @@
 //! Display strings (BTC amounts, grouped addresses, sat/vB) are produced here
 //! too, so every front end shows the same text.
 
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -121,12 +122,18 @@ pub fn summarize(ctx: &Context, p: &Psbt, network: Network) -> Summary {
     let decision = verdict(&fs);
     // Funding the summary may show: none for an input whose evidence a
     // finding disputes, and no Taproot claim outside a Taproot account.
-    let disputed = |o: &OutPoint| {
-        fs.iter().any(|f| {
-            matches!(f, Finding::PrevTxMismatch(x) | Finding::PrevIndexMissing(x)
-                | Finding::FundingConflict(x) | Finding::FundingMissing(x) if x == o)
+    // One pass over the findings, so the work stays O(n log n) on a large PSBT.
+    let disputed_set: BTreeSet<(Txid, u32)> = fs
+        .iter()
+        .filter_map(|f| match f {
+            Finding::PrevTxMismatch(x)
+            | Finding::PrevIndexMissing(x)
+            | Finding::FundingConflict(x)
+            | Finding::FundingMissing(x) => Some((x.txid, x.vout)),
+            _ => None,
         })
-    };
+        .collect();
+    let disputed = |o: &OutPoint| disputed_set.contains(&(o.txid, o.vout));
     let funding: Vec<_> = input_funding(ctx, p)
         .into_iter()
         .zip(&p.inputs)
