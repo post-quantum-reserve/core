@@ -1,0 +1,1214 @@
+//! Sync against a fake Electrum server serving an independently generated
+//! regtest chain (tests/data/gen_regtest.py), and against tampered versions of it.
+
+mod support;
+
+use aegis_chain::electrum::{script_hash, Electrum};
+use aegis_chain::header::{Header, HeaderError};
+use aegis_chain::source::{Error, Invalid};
+use aegis_chain::wallet::{ChainSource, Config, Snapshot, DAY, HOUR};
+use aegis_chain::{hash_to_display_hex, Checkpoint, Network};
+use aegis_check::bip32::{Enrollment, Xpub};
+use aegis_check::rules::{Chain, PerChain, ScriptKind};
+use serde_json::{json, Value};
+use support::{data, hex, FakeServer};
+
+const H: u32 = 0x8000_0000;
+
+fn fixture() -> Value {
+    data("regtest_server.json")
+}
+
+fn enrollment(f: &Value) -> Enrollment {
+    Enrollment {
+        kind: ScriptKind::P2wpkh,
+        xpub: Xpub::parse(f["xpub"].as_str().unwrap()).unwrap(),
+        fingerprint: [0x73, 0xc5, 0xda, 0x0a],
+        account_path: vec![84 + H, H, H],
+    }
+}
+
+fn config(f: &Value) -> Config {
+    let w = f["window"].as_u64().unwrap() as u32;
+    Config {
+        window: PerChain {
+            external: w,
+            internal: w,
+        },
+        ..Config::default_for(Network::Regtest)
+    }
+}
+
+fn now(f: &Value, s: &str) -> u64 {
+    f[format!("now_{}", s.to_lowercase())].as_u64().unwrap()
+}
+
+fn server(f: &Value, name: &str) -> Electrum<FakeServer> {
+    Electrum::connect(FakeServer::new(&f["servers"][name])).unwrap()
+}
+
+fn start(f: &Value) -> ChainSource {
+    let mut e = server(f, "A");
+    ChainSource::init(
+        &mut e,
+        enrollment(f),
+        Network::Regtest,
+        Checkpoint::default_for(Network::Regtest),
+        config(f),
+    )
+    .unwrap()
+}
+
+/// Compare a snapshot with the Python model's expectation.
+fn assert_matches(s: &Snapshot, want: &Value) {
+    assert_eq!(s.tip_height, want["tip"].as_u64().unwrap());
+    assert_eq!(
+        hash_to_display_hex(&s.tip_hash),
+        want["tip_hash"].as_str().unwrap()
+    );
+    assert_eq!(s.mtp, want["mtp"].as_u64().unwrap());
+    let hu = |k: &str| want["highest_used"][k].as_u64().map(|x| x as u32);
+    assert_eq!(s.highest_used.external, hu("external"));
+    assert_eq!(s.highest_used.internal, hu("internal"));
+    let used: Vec<Value> = s
+        .used
+        .iter()
+        .map(|u| {
+            json!([
+                if u.chain == Chain::External { 0 } else { 1 },
+                u.index,
+                u.confirmed
+            ])
+        })
+        .collect();
+    assert_eq!(Value::Array(used), want["used"]);
+    let mut funding: Vec<Value> = s
+        .funding_outputs()
+        .iter()
+        .map(|(o, t)| {
+            json!({"txid": hash_to_display_hex(&o.txid), "vout": o.vout, "value": t.value,
+                   "confirmations": s.confirmations(&o.txid).unwrap()})
+        })
+        .collect();
+    funding.sort_by_key(|v| (v["txid"].as_str().unwrap().to_string(), v["vout"].as_u64()));
+    assert_eq!(Value::Array(funding), want["funding"]);
+}
+
+#[test]
+fn bip84_script_hash_matches_electrum_docs() {
+    // protocol-basics.rst: P2PKH script of 1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa.
+    assert_eq!(
+        script_hash(&hex("76a91462e907b15cbf27d5425399ebf6f0fb50ebb88f1888ac")),
+        "8b01df4e368ea28f8dc0423bcf7a4923e3a12d307c875e47a0cfbf90b5c39161"
+    );
+}
+
+#[test]
+fn unsynced_state_is_stale() {
+    let f = fixture();
+    let cs = start(&f);
+    let s = cs.snapshot();
+    assert_eq!(s.synced_at, 0);
+    assert!(!s.fresh(now(&f, "A")));
+    assert_eq!(cs.chain().tip_height(), 0);
+}
+
+#[test]
+fn sync_matches_model() {
+    let f = fixture();
+    let mut cs = start(&f);
+    let mut e = server(&f, "A");
+    let t = now(&f, "A");
+    let s = cs.sync(&mut e, t).unwrap().clone();
+    assert_matches(&s, &f["expected"]["A"]);
+    assert_eq!(s.synced_at, t);
+    assert!(s.fresh_for_locks(t + HOUR) && !s.fresh_for_locks(t + HOUR + 1));
+    assert!(s.fresh(t + DAY) && !s.fresh(t + DAY + 1));
+    // External indices 0 ..= 6 + 5 queried, then stop; index 13 never asked.
+    let e13 = script_hash(&enrollment(&f).derive(Chain::External, 13).unwrap().script);
+    let e11 = script_hash(&enrollment(&f).derive(Chain::External, 11).unwrap().script);
+    let fs = e.into_inner();
+    let asked = |sh: &str| {
+        fs.calls
+            .iter()
+            .any(|(m, p)| m.ends_with("get_history") && p[0] == sh)
+    };
+    assert!(asked(&e11) && !asked(&e13));
+}
+
+#[test]
+fn chain_state_for_checker() {
+    let f = fixture();
+    let mut cs = start(&f);
+    let t = now(&f, "A");
+    cs.sync(&mut server(&f, "A"), t).unwrap();
+    let s = cs.snapshot();
+    let st = s.chain_state(vec![]);
+    assert_eq!(st.tip, 12);
+    assert_eq!(st.synced_at, t);
+    assert_eq!(st.mtp, s.mtp);
+    assert_eq!(st.utxos.len(), 7);
+    assert_eq!(st.used.len(), 7);
+    assert_eq!(st.confirmations.len(), 7);
+    let acc = s.account(&enrollment(&f), config(&f).window);
+    assert_eq!(acc.highest_used.external, Some(6));
+    // Keys for 0 .. H + 1 + window on each chain.
+    assert_eq!(acc.keys.len(), 12 + 6);
+}
+
+#[test]
+fn reorg_to_heavier_fork() {
+    let f = fixture();
+    let mut cs = start(&f);
+    cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
+    let s = cs.sync(&mut server(&f, "B"), now(&f, "B")).unwrap().clone();
+    assert_matches(&s, &f["expected"]["B"]);
+}
+
+#[test]
+fn lighter_fork_is_refused_and_old_state_kept() {
+    let f = fixture();
+    let mut cs = start(&f);
+    let t = now(&f, "A");
+    cs.sync(&mut server(&f, "A"), t).unwrap();
+    let before = cs.clone();
+    let r = cs.sync(&mut server(&f, "C"), t + 600);
+    assert_eq!(r.unwrap_err(), Error::Invalid(Invalid::NotMoreWork));
+    assert_eq!(cs, before);
+    assert_eq!(cs.snapshot().synced_at, t);
+}
+
+#[test]
+fn protocol_16_and_notifications() {
+    let f = fixture();
+    let mut fs = FakeServer::new(&f["servers"]["A"]);
+    fs.v16 = true;
+    fs.notify = true;
+    let mut e = Electrum::connect(fs).unwrap();
+    assert_eq!(e.protocol, "1.6");
+    let mut cs = ChainSource::init(
+        &mut e,
+        enrollment(&f),
+        Network::Regtest,
+        Checkpoint::default_for(Network::Regtest),
+        config(&f),
+    )
+    .unwrap();
+    let s = cs.sync(&mut e, now(&f, "A")).unwrap().clone();
+    assert_matches(&s, &f["expected"]["A"]);
+}
+
+#[test]
+fn store_round_trip_and_tamper() {
+    let f = fixture();
+    let mut cs = start(&f);
+    cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
+    let b = cs.encode();
+    let back = ChainSource::decode(
+        &b,
+        Network::Regtest,
+        Checkpoint::default_for(Network::Regtest),
+        enrollment(&f),
+        config(&f),
+    )
+    .unwrap();
+    assert_eq!(back.snapshot(), cs.snapshot());
+    assert_eq!(back.chain(), cs.chain());
+    // decode re-checks what the chain anchors. It is not an integrity check
+    // for `synced_at` or unconfirmed transactions: the app keeps the bytes
+    // encrypted and authenticated (README).
+    let find = |needle: &[u8]| b.windows(needle.len()).position(|w| w == needle).unwrap();
+    let conf = cs
+        .snapshot()
+        .txs
+        .iter()
+        .find(|t| t.height.is_some())
+        .unwrap();
+    let at = find(&conf.raw) + 49; // first output's value
+    let mut t = b.clone();
+    t[at] ^= 1;
+    assert!(
+        ChainSource::decode(
+            &t,
+            Network::Regtest,
+            Checkpoint::default_for(Network::Regtest),
+            enrollment(&f),
+            config(&f)
+        )
+        .is_err(),
+        "confirmed tx"
+    );
+    let p = conf.proof.as_ref().unwrap();
+    let at = find(&p.branch[0]);
+    let mut t = b.clone();
+    t[at] ^= 1;
+    assert!(
+        ChainSource::decode(
+            &t,
+            Network::Regtest,
+            Checkpoint::default_for(Network::Regtest),
+            enrollment(&f),
+            config(&f)
+        )
+        .is_err(),
+        "proof"
+    );
+    let h5 = cs.chain().header_at(5).unwrap().serialize();
+    let at = find(&h5) + 4; // prev hash of header 5
+    let mut t = b.clone();
+    t[at] ^= 1;
+    assert!(
+        ChainSource::decode(
+            &t,
+            Network::Regtest,
+            Checkpoint::default_for(Network::Regtest),
+            enrollment(&f),
+            config(&f)
+        )
+        .is_err(),
+        "header link"
+    );
+    let mut t = b.clone();
+    t[0] ^= 1;
+    assert!(
+        ChainSource::decode(
+            &t,
+            Network::Regtest,
+            Checkpoint::default_for(Network::Regtest),
+            enrollment(&f),
+            config(&f)
+        )
+        .is_err(),
+        "magic"
+    );
+    // Truncation.
+    assert!(ChainSource::decode(
+        &b[..b.len() - 1],
+        Network::Regtest,
+        Checkpoint::default_for(Network::Regtest),
+        enrollment(&f),
+        config(&f)
+    )
+    .is_err());
+}
+
+// ------------------------------------------------------------ lying servers
+
+fn sync_with(
+    f: &Value,
+    hook: impl FnMut(&str, &Value, &mut Value) + 'static,
+) -> Result<Snapshot, Error> {
+    let mut cs = start(f);
+    let mut e = Electrum::connect(FakeServer::new(&f["servers"]["A"]).with_hook(hook)).unwrap();
+    cs.sync(&mut e, now(f, "A")).cloned()
+}
+
+fn first_tx(f: &Value) -> String {
+    f["servers"]["A"]["merkle"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn altered_transaction_is_txid_mismatch() {
+    let f = fixture();
+    let r = sync_with(&f, |m, _, r| {
+        if m == "blockchain.transaction.get" {
+            let mut b = hex(r.as_str().unwrap());
+            b[49] ^= 1; // first output's value (version, marker, one input before it)
+            *r = json!(aegis_chain::to_hex(&b));
+        }
+    });
+    assert!(
+        matches!(r, Err(Error::Invalid(Invalid::TxidMismatch(_)))),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn garbage_transaction_is_bad_transaction() {
+    let f = fixture();
+    let r = sync_with(&f, |m, _, r| {
+        if m == "blockchain.transaction.get" {
+            *r = json!("0200");
+        }
+    });
+    assert!(
+        matches!(r, Err(Error::Invalid(Invalid::BadTransaction(_)))),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn altered_merkle_branch_or_position_is_refused() {
+    let f = fixture();
+    let r = sync_with(&f, |m, _, r| {
+        if m == "blockchain.transaction.get_merkle" {
+            let s = r["merkle"][0].as_str().unwrap().replace('0', "1");
+            r["merkle"][0] = json!(s);
+        }
+    });
+    assert!(
+        matches!(r, Err(Error::Invalid(Invalid::BadMerkleProof(_)))),
+        "{r:?}"
+    );
+    let r = sync_with(&f, |m, _, r| {
+        if m == "blockchain.transaction.get_merkle" {
+            let p = r["pos"].as_u64().unwrap();
+            r["pos"] = json!(p ^ 1);
+        }
+    });
+    assert!(
+        matches!(r, Err(Error::Invalid(Invalid::BadMerkleProof(_)))),
+        "{r:?}"
+    );
+    // A position too large for the branch.
+    let r = sync_with(&f, |m, _, r| {
+        if m == "blockchain.transaction.get_merkle" {
+            let p = r["pos"].as_u64().unwrap();
+            r["pos"] = json!(p + (1 << 20));
+        }
+    });
+    assert!(
+        matches!(r, Err(Error::Invalid(Invalid::BadMerkleProof(_)))),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn confirmed_claim_above_tip_is_refused() {
+    let f = fixture();
+    let r = sync_with(&f, |m, _, r| {
+        if m == "blockchain.scripthash.get_history" {
+            if let Some(a) = r.as_array_mut() {
+                for e in a.iter_mut() {
+                    e["height"] = json!(99);
+                }
+            }
+        }
+    });
+    assert!(
+        matches!(r, Err(Error::Invalid(Invalid::HeightAboveTip(_)))),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn unconfirmed_claim_of_a_confirmed_tx_does_not_move_the_bound() {
+    // A server that reports every transaction as unconfirmed hides
+    // confirmations; the bound falls back to the window from index 0.
+    let f = fixture();
+    let s = sync_with(&f, |m, _, r| {
+        if m == "blockchain.scripthash.get_history" {
+            if let Some(a) = r.as_array_mut() {
+                for e in a.iter_mut() {
+                    e["height"] = json!(0);
+                }
+            }
+        }
+    })
+    .unwrap();
+    assert_eq!(s.highest_used.external, None);
+    assert!(s.used.iter().all(|u| !u.confirmed));
+    assert!(s.used.iter().all(|u| u.index < 5));
+}
+
+#[test]
+fn invented_unconfirmed_payment_does_not_stretch_window() {
+    // The server invents an unconfirmed payment to external index 10 (inside
+    // the bound 12), then one to every next index. None of them moves H.
+    let f = fixture();
+    let e = enrollment(&f);
+    let fake: Vec<(String, String, String)> = (7..30)
+        .map(|i| {
+            let script = e.derive(Chain::External, i).unwrap().script;
+            // version 2, one input, one output paying `script`, no witness.
+            let mut tx = hex("02000000");
+            tx.push(1);
+            tx.extend([i as u8; 32]);
+            tx.extend([0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 1]);
+            tx.extend(5000u64.to_le_bytes());
+            tx.push(script.len() as u8);
+            tx.extend(&script);
+            tx.extend([0, 0, 0, 0]);
+            let txid = aegis_check::tx::parse_tx(&tx, false).unwrap().txid();
+            (
+                script_hash(&script),
+                hash_to_display_hex(&txid),
+                aegis_chain::to_hex(&tx),
+            )
+        })
+        .collect();
+    let mut fs = FakeServer::new(&f["servers"]["A"]);
+    for (sh, txid, raw) in &fake {
+        fs.state["history"][sh] = json!([{"height": 0, "tx_hash": txid}]);
+        fs.state["txs"][txid] = json!(raw);
+    }
+    let mut cs = start(&f);
+    let mut el = Electrum::connect(fs).unwrap();
+    let s = cs.sync(&mut el, now(&f, "A")).unwrap();
+    assert_eq!(s.highest_used.external, Some(6));
+    let fake_used: Vec<u32> = s
+        .used
+        .iter()
+        .filter(|u| u.chain == Chain::External && !u.confirmed)
+        .map(|u| u.index)
+        .collect();
+    assert_eq!(fake_used, vec![7, 8, 9, 10, 11]);
+}
+
+#[test]
+fn sixty_four_byte_transaction_is_refused() {
+    let f = fixture();
+    let target = first_tx(&f);
+    // 64-byte stripped transaction: version, 1 input with empty script, 0 outputs...
+    // shaped so it parses: 4 + 1 + 41 + 1 + 9 + ... use one input and one
+    // output with a 4-byte script: 4+1+41+1+(8+1+4)+4 = 64.
+    let mut tx = hex("02000000");
+    tx.push(1);
+    tx.extend([7u8; 32]);
+    tx.extend([0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 1]);
+    tx.extend(1u64.to_le_bytes());
+    tx.extend([4, 0x6a, 1, 2, 3]);
+    tx.extend([0, 0, 0, 0]);
+    assert_eq!(tx.len(), 64);
+    let txid = aegis_check::tx::parse_tx(&tx, false).unwrap().txid();
+    let shown = hash_to_display_hex(&txid);
+    let raw = aegis_chain::to_hex(&tx);
+    let mut fs = FakeServer::new(&f["servers"]["A"]).with_hook(move |m, _, r| {
+        if m == "blockchain.scripthash.get_history" {
+            if let Some(a) = r.as_array_mut() {
+                for e in a.iter_mut() {
+                    if e["tx_hash"] == target.as_str() {
+                        e["tx_hash"] = json!(shown);
+                        e["height"] = json!(0);
+                    }
+                }
+            }
+        }
+    });
+    fs.state["txs"][hash_to_display_hex(&txid)] = json!(raw);
+    let mut cs = start(&f);
+    let mut e = Electrum::connect(fs).unwrap();
+    let r = cs.sync(&mut e, now(&f, "A"));
+    assert!(
+        matches!(r, Err(Error::Invalid(Invalid::SuspiciousTransaction(_)))),
+        "{r:?}"
+    );
+}
+
+#[test]
+fn history_limit() {
+    let f = fixture();
+    let mut cs = start(&f);
+    let mut cfg = config(&f);
+    cfg.max_history = 1;
+    let mut e = server(&f, "A");
+    let mut small = ChainSource::init(
+        &mut e,
+        enrollment(&f),
+        Network::Regtest,
+        Checkpoint::default_for(Network::Regtest),
+        cfg,
+    )
+    .unwrap();
+    // External 0 has two entries (payment and spend).
+    assert_eq!(
+        small.sync(&mut e, now(&f, "A")).unwrap_err(),
+        Error::HistoryTooLong
+    );
+    assert!(cs.sync(&mut server(&f, "A"), now(&f, "A")).is_ok());
+}
+
+#[test]
+fn old_tip_is_refused() {
+    let f = fixture();
+    let mut cfg = config(&f);
+    cfg.max_tip_age = Some(3 * HOUR);
+    let mut e = server(&f, "A");
+    let mut cs = ChainSource::init(
+        &mut e,
+        enrollment(&f),
+        Network::Regtest,
+        Checkpoint::default_for(Network::Regtest),
+        cfg,
+    )
+    .unwrap();
+    let t = now(&f, "A");
+    assert!(matches!(
+        cs.sync(&mut e, t + 4 * HOUR),
+        Err(Error::TipTooOld { .. })
+    ));
+    assert_eq!(cs.snapshot().synced_at, 0);
+    assert!(cs.sync(&mut e, t).is_ok());
+}
+
+// ------------------------------------------------------------ headers
+
+fn header_hook(
+    f: &Value,
+    height: usize,
+    edit: impl Fn(&mut Header) + 'static,
+) -> Result<Snapshot, Error> {
+    let mut hs: Vec<String> = f["servers"]["A"]["headers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h.as_str().unwrap().to_string())
+        .collect();
+    let mut h = Header::parse(&hex(&hs[height])).unwrap();
+    edit(&mut h);
+    hs[height] = aegis_chain::to_hex(&h.serialize());
+    let mut fs = FakeServer::new(&f["servers"]["A"]);
+    fs.state["headers"] = json!(hs);
+    let mut cs = start(f);
+    let mut e = Electrum::connect(fs).unwrap();
+    cs.sync(&mut e, now(f, "A")).cloned()
+}
+
+/// Re-mine a regtest header (about two tries per success).
+fn mine(h: &mut Header) {
+    let p = Network::Regtest.params();
+    h.nonce = 0;
+    while aegis_chain::header::check_pow(h, &p).is_err() {
+        h.nonce += 1;
+    }
+}
+
+fn hdr_err(r: Result<Snapshot, Error>) -> (u64, HeaderError) {
+    match r {
+        Err(Error::Invalid(Invalid::Header(h, e))) => (h, e),
+        x => panic!("expected a header error, got {x:?}"),
+    }
+}
+
+#[test]
+fn header_rules() {
+    let f = fixture();
+    // Proof of work: a nonce that misses the target.
+    let (h, e) = hdr_err(header_hook(&f, 5, |h| {
+        while aegis_chain::header::check_pow(h, &Network::Regtest.params()).is_ok() {
+            h.nonce += 1;
+        }
+    }));
+    assert_eq!((h, e), (5, HeaderError::BadPow));
+    // Wrong difficulty, even though the hash meets it.
+    let (h, e) = hdr_err(header_hook(&f, 5, |h| {
+        h.bits = 0x2000ffff;
+        mine(h);
+    }));
+    assert_eq!((h, e), (5, HeaderError::BadBits));
+    // Timestamp equal to the median time past of the 11 before it.
+    let (h, e) = hdr_err(header_hook(&f, 12, |h| {
+        h.time = 1_765_000_000 + 600 * 6; // median of heights 1..=11
+        mine(h);
+    }));
+    assert_eq!((h, e), (12, HeaderError::TimeTooOld));
+    // More than two hours ahead of the phone's clock.
+    let (h, e) = hdr_err(header_hook(&f, 12, |h| {
+        h.time += 3 * 3600;
+        mine(h);
+    }));
+    assert_eq!((h, e), (12, HeaderError::TimeTooNew));
+    // A header that does not link to its parent (the parent changed under it).
+    let (h, e) = hdr_err(header_hook(&f, 7, |h| {
+        h.time += 1;
+        mine(h);
+    }));
+    assert_eq!((h, e), (8, HeaderError::BadLink));
+}
+
+#[test]
+fn announced_tip_must_be_the_served_tip() {
+    let f = fixture();
+    let tip_other = f["servers"]["B"]["headers"][12]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let r = sync_with(&f, move |m, _, r| {
+        if m == "blockchain.headers.subscribe" {
+            r["hex"] = json!(tip_other);
+        }
+    });
+    assert_eq!(r.unwrap_err(), Error::Invalid(Invalid::TipMismatch));
+}
+
+#[test]
+fn wrong_checkpoint_is_refused() {
+    let f = fixture();
+    let mut e = server(&f, "A");
+    let cp = Checkpoint::new(
+        0,
+        "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2207",
+    )
+    .unwrap();
+    let r = ChainSource::init(&mut e, enrollment(&f), Network::Regtest, cp, config(&f));
+    assert_eq!(r.unwrap_err(), Error::Invalid(Invalid::CheckpointMismatch));
+    // A checkpoint at height 4 of A, then a server whose chain differs at 4.
+    let a4 = Header::parse(&hex(f["servers"]["A"]["headers"][4].as_str().unwrap())).unwrap();
+    let cp4 = Checkpoint {
+        height: 4,
+        hash: a4.hash(),
+    };
+    let mut cs = ChainSource::init(
+        &mut server(&f, "A"),
+        enrollment(&f),
+        Network::Regtest,
+        cp4,
+        config(&f),
+    )
+    .unwrap();
+    assert_eq!(cs.chain().base(), 0);
+    let r = header_hook_on(&f, &mut cs, 4);
+    assert_eq!(
+        r.unwrap_err(),
+        Error::Invalid(Invalid::ReorgBelowCheckpoint)
+    );
+}
+
+fn header_hook_on(f: &Value, cs: &mut ChainSource, height: usize) -> Result<Snapshot, Error> {
+    let mut hs: Vec<String> = f["servers"]["A"]["headers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h.as_str().unwrap().to_string())
+        .collect();
+    // Rebuild a chain that forks at `height` and is longer than A.
+    let mut prev = Header::parse(&hex(&hs[height - 1])).unwrap();
+    hs.truncate(height);
+    for i in 0..15 {
+        let mut h = prev;
+        h.prev = prev.hash();
+        h.time = prev.time + 600;
+        h.merkle_root = [i as u8; 32];
+        mine(&mut h);
+        hs.push(aegis_chain::to_hex(&h.serialize()));
+        prev = h;
+    }
+    let mut fs = FakeServer::new(&f["servers"]["A"]);
+    fs.state["headers"] = json!(hs);
+    let mut e = Electrum::connect(fs).unwrap();
+    cs.sync(&mut e, now(f, "A") + 15 * 600).cloned()
+}
+
+#[test]
+fn server_errors_and_bad_replies() {
+    let f = fixture();
+    let r = sync_with(&f, |m, _, r| {
+        if m == "blockchain.block.headers" {
+            *r = json!({"count": 3, "hex": "00"});
+        }
+    });
+    assert!(matches!(r, Err(Error::Protocol(_))), "{r:?}");
+    let mut fs = FakeServer::new(&f["servers"]["A"]);
+    fs.state["txs"] = json!({});
+    let mut cs = start(&f);
+    let mut e = Electrum::connect(fs).unwrap();
+    assert!(matches!(
+        cs.sync(&mut e, now(&f, "A")),
+        Err(Error::Server(_))
+    ));
+    let _ = Snapshot::clone;
+}
+
+#[test]
+fn time_limits_at_their_boundaries() {
+    let f = fixture();
+    let tip = Header::parse(&hex(f["servers"]["A"]["headers"][12].as_str().unwrap())).unwrap();
+    let t = tip.time as u64;
+    // A header may be exactly two hours ahead of the phone's clock, not one second more.
+    assert!(start(&f).sync(&mut server(&f, "A"), t - 7200).is_ok());
+    let r = start(&f).sync(&mut server(&f, "A"), t - 7201).cloned();
+    assert_eq!(
+        r.unwrap_err(),
+        Error::Invalid(Invalid::Header(12, HeaderError::TimeTooNew))
+    );
+    // The tip may be exactly max_tip_age old, not one second more.
+    let mut cfg = config(&f);
+    cfg.max_tip_age = Some(3 * HOUR);
+    let init = |cfg| {
+        ChainSource::init(
+            &mut server(&f, "A"),
+            enrollment(&f),
+            Network::Regtest,
+            Checkpoint::default_for(Network::Regtest),
+            cfg,
+        )
+        .unwrap()
+    };
+    assert!(init(cfg).sync(&mut server(&f, "A"), t + 3 * HOUR).is_ok());
+    assert_eq!(
+        init(cfg)
+            .sync(&mut server(&f, "A"), t + 3 * HOUR + 1)
+            .unwrap_err(),
+        Error::TipTooOld { tip_time: t }
+    );
+}
+
+// ------------------------------------------------------------ hostile sizes (review of a5f3225)
+
+#[test]
+fn absurd_tip_height_is_refused_without_overflow() {
+    let f = fixture();
+    let r = sync_with(&f, |m, _, r| {
+        if m == "blockchain.headers.subscribe" {
+            r["height"] = json!(u64::MAX);
+        }
+    });
+    assert_eq!(r.unwrap_err(), Error::TooManyHeaders);
+}
+
+#[test]
+fn garbage_headers_are_refused_chunk_by_chunk() {
+    // The server claims a tip 100,000 blocks ahead and serves junk: the
+    // client must stop at the first bad chunk, not download all of it.
+    let f = fixture();
+    let junk = "00".repeat(80);
+    let mut fs = FakeServer::new(&f["servers"]["A"]);
+    let mut hs: Vec<String> = fs.state["headers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h.as_str().unwrap().to_string())
+        .collect();
+    hs.resize(100_000, junk);
+    fs.state["headers"] = json!(hs);
+    let mut cs = start(&f);
+    let mut e = Electrum::connect(fs).unwrap();
+    let r = cs.sync(&mut e, now(&f, "A"));
+    assert!(
+        matches!(r, Err(Error::Invalid(Invalid::Header(13, _)))),
+        "{r:?}"
+    );
+    let calls = e.into_inner().calls;
+    let header_calls = calls
+        .iter()
+        .filter(|(m, _)| m == "blockchain.block.headers")
+        .count();
+    assert!(header_calls <= 3, "{header_calls} header requests");
+}
+
+#[test]
+fn unrelated_history_is_dropped_and_cache_stays_bounded() {
+    // The server pads one script's history with a fresh unrelated
+    // unconfirmed transaction on every sync.
+    let f = fixture();
+    let e0 = script_hash(&enrollment(&f).derive(Chain::External, 0).unwrap().script);
+    let mut cs = start(&f);
+    let mut sizes = vec![];
+    for round in 0..4u8 {
+        let mut tx = hex("02000000");
+        tx.push(1);
+        tx.extend([round; 32]);
+        tx.extend([0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 1]);
+        tx.extend(5000u64.to_le_bytes());
+        tx.extend([22, 0, 20]);
+        tx.extend([0x55; 20]);
+        tx.extend([0, 0, 0, 0]);
+        let txid = hash_to_display_hex(&aegis_check::tx::parse_tx(&tx, false).unwrap().txid());
+        let mut fs = FakeServer::new(&f["servers"]["A"]);
+        fs.state["history"][&e0]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"height": 0, "tx_hash": txid}));
+        fs.state["txs"][&txid] = json!(aegis_chain::to_hex(&tx));
+        let mut e = Electrum::connect(fs).unwrap();
+        let s = cs.sync(&mut e, now(&f, "A") + round as u64).unwrap();
+        assert!(s
+            .txs
+            .iter()
+            .all(|t| aegis_chain::hash_to_display_hex(&t.txid) != txid));
+        assert_matches(s, &f["expected"]["A"]);
+        sizes.push(cs.encode().len());
+    }
+    assert!(sizes.windows(2).all(|w| w[0] == w[1]), "{sizes:?}");
+    assert_eq!(cs.cached_transactions(), cs.snapshot().txs.len());
+}
+
+#[test]
+fn decode_requires_the_pinned_checkpoint() {
+    let f = fixture();
+    let mut cs = start(&f);
+    cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
+    let b = cs.encode();
+    let cp = Checkpoint::default_for(Network::Regtest);
+    assert!(ChainSource::decode(&b, Network::Regtest, cp, enrollment(&f), config(&f)).is_ok());
+    let other = Checkpoint {
+        height: 4,
+        hash: cs.chain().hash_at(4).unwrap(),
+    };
+    assert!(ChainSource::decode(&b, Network::Regtest, other, enrollment(&f), config(&f)).is_err());
+    assert!(ChainSource::decode(&b, Network::Mainnet, cp, enrollment(&f), config(&f)).is_err());
+    // The reviewer's blob: one arbitrary header, pinned to itself.
+    let h = Header::parse(&[7u8; 80]).unwrap();
+    let mut hc = b"AEGISHC1".to_vec();
+    hc.push(0);
+    hc.extend(0u64.to_le_bytes());
+    hc.extend(h.hash());
+    hc.extend(0u64.to_le_bytes());
+    hc.extend(1u64.to_le_bytes());
+    hc.extend(h.serialize());
+    let main_cp = Checkpoint::default_for(Network::Mainnet);
+    assert!(aegis_chain::HeaderChain::decode(&hc, Network::Mainnet, main_cp).is_err());
+}
+
+// ------------------------------------------------------------ byte limits (review of 0483cb7)
+
+#[test]
+fn transaction_bytes_are_bounded() {
+    let f = fixture();
+    // Total budget: the fixture's transactions are about 230 bytes each.
+    let mut cfg = config(&f);
+    cfg.max_sync_bytes = 1000;
+    let mut e = server(&f, "A");
+    let mut cs = ChainSource::init(
+        &mut e,
+        enrollment(&f),
+        Network::Regtest,
+        Checkpoint::default_for(Network::Regtest),
+        cfg,
+    )
+    .unwrap();
+    assert_eq!(
+        cs.sync(&mut e, now(&f, "A")).unwrap_err(),
+        Error::TooMuchData
+    );
+    assert_eq!(cs.snapshot().synced_at, 0);
+    // One transaction above MAX_TX_BYTES is refused before it is parsed.
+    let big = "00".repeat(aegis_chain::wallet::MAX_TX_BYTES + 1);
+    let r = sync_with(&f, move |m, _, r| {
+        if m == "blockchain.transaction.get" {
+            *r = json!(big);
+        }
+    });
+    assert_eq!(r.unwrap_err(), Error::TooMuchData);
+}
+
+#[test]
+fn decode_enforces_the_window_limit() {
+    let f = fixture();
+    let mut cs = start(&f);
+    cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
+    let b = cs.encode();
+    let mut cfg = config(&f);
+    cfg.window.external = 1001;
+    let cp = Checkpoint::default_for(Network::Regtest);
+    assert!(ChainSource::decode(&b, Network::Regtest, cp, enrollment(&f), cfg).is_err());
+}
+
+#[test]
+fn stored_base_overflow_is_an_error() {
+    let f = fixture();
+    let cs = start(&f);
+    let mut b = cs.chain().encode();
+    b[49..57].copy_from_slice(&[0xff; 8]);
+    let cp = Checkpoint::default_for(Network::Regtest);
+    assert!(matches!(
+        aegis_chain::HeaderChain::decode(&b, Network::Regtest, cp),
+        Err(Error::Store(_))
+    ));
+}
+
+// ------------------------------------------------------------ review of 29d7d5d
+
+#[test]
+fn cached_transactions_do_not_use_the_download_budget() {
+    let f = fixture();
+    let mut cs = start(&f);
+    cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
+    let total: usize = cs.snapshot().txs.iter().map(|t| t.raw.len()).sum();
+    // A budget exactly as large as the history: the next sync downloads
+    // only the new payment, so it must still fit.
+    let mut cfg = config(&f);
+    cfg.max_sync_bytes = total;
+    let b = cs.encode();
+    let cp = Checkpoint::default_for(Network::Regtest);
+    let mut cs = ChainSource::decode(&b, Network::Regtest, cp, enrollment(&f), cfg).unwrap();
+    let script = enrollment(&f).derive(Chain::External, 0).unwrap().script;
+    let mut tx = hex("02000000");
+    tx.push(1);
+    tx.extend([9u8; 32]);
+    tx.extend([0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 1]);
+    tx.extend(777u64.to_le_bytes());
+    tx.push(script.len() as u8);
+    tx.extend(&script);
+    tx.extend([0, 0, 0, 0]);
+    let txid = hash_to_display_hex(&aegis_check::tx::parse_tx(&tx, false).unwrap().txid());
+    let mut fs = FakeServer::new(&f["servers"]["A"]);
+    fs.state["history"][script_hash(&script)]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"height": 0, "tx_hash": txid}));
+    fs.state["txs"][&txid] = json!(aegis_chain::to_hex(&tx));
+    let s = cs
+        .sync(&mut Electrum::connect(fs).unwrap(), now(&f, "A") + 60)
+        .unwrap();
+    assert_eq!(s.txs.len(), 8);
+}
+
+#[test]
+fn reorg_limit_counts_only_headers_above_the_true_fork() {
+    // A holds 0..=12; B forks after 10 and has 11', 12', 13': three new headers.
+    // A step-down probe alone would land on 9 and count four.
+    let f = fixture();
+    let headers = |n: &str| -> Vec<Header> {
+        f["servers"][n]["headers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| Header::parse(&hex(h.as_str().unwrap())).unwrap())
+            .collect()
+    };
+    struct Mem(Vec<Header>);
+    impl aegis_chain::Source for Mem {
+        fn tip(&mut self) -> Result<(u64, Header), Error> {
+            Ok((self.0.len() as u64 - 1, *self.0.last().unwrap()))
+        }
+        fn headers(&mut self, s: u64, c: u32) -> Result<Vec<Header>, Error> {
+            Ok(self
+                .0
+                .iter()
+                .skip(s as usize)
+                .take(c as usize)
+                .copied()
+                .collect())
+        }
+        fn history(&mut self, _: &[u8]) -> Result<Vec<aegis_chain::source::HistoryItem>, Error> {
+            Ok(vec![])
+        }
+        fn transaction(&mut self, _: &aegis_chain::Hash) -> Result<Vec<u8>, Error> {
+            Err(Error::Server("none".into()))
+        }
+        fn merkle(
+            &mut self,
+            _: &aegis_chain::Hash,
+            _: u64,
+        ) -> Result<aegis_chain::source::MerkleProof, Error> {
+            Err(Error::Server("none".into()))
+        }
+    }
+    let cp = Checkpoint::default_for(Network::Regtest);
+    let mut a =
+        aegis_chain::HeaderChain::init(&mut Mem(headers("A")), Network::Regtest, cp).unwrap();
+    a.sync(&mut Mem(headers("A")), now(&f, "A")).unwrap();
+    let held = a.clone();
+    assert_eq!(
+        a.sync_at_most(&mut Mem(headers("B")), now(&f, "B"), 2)
+            .unwrap_err(),
+        Error::TooManyHeaders
+    );
+    assert_eq!(a, held);
+    a.sync_at_most(&mut Mem(headers("B")), now(&f, "B"), 3)
+        .unwrap();
+    assert_eq!(a.tip_height(), 13);
+}
+
+// ------------------------------------------------------------ review of ea514b7
+
+#[test]
+fn lagging_server_on_the_same_chain_changes_nothing() {
+    // A holds tip 12; this server has 0..=11 of the same chain and, like a
+    // real lagging server, knows nothing of block 12's transactions.
+    let f = fixture();
+    let mut cs = start(&f);
+    cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
+    assert!(cs.snapshot().txs.iter().any(|t| t.height == Some(12)));
+    let held = cs.clone();
+    let mut fs = FakeServer::new(&f["servers"]["A"]);
+    let hs = fs.state["headers"].as_array().unwrap()[..12].to_vec();
+    fs.state["headers"] = json!(hs);
+    for (_, h) in fs.state["history"].as_object_mut().unwrap() {
+        h.as_array_mut()
+            .unwrap()
+            .retain(|e| e["height"].as_i64().unwrap() <= 11);
+    }
+    let t11 = Header::parse(&hex(hs[11].as_str().unwrap())).unwrap();
+    assert_eq!(
+        cs.sync(&mut Electrum::connect(fs).unwrap(), now(&f, "A") + 60)
+            .unwrap_err(),
+        Error::ServerBehind {
+            server_tip: t11.hash()
+        }
+    );
+    // The header store and the snapshot, with block 12's coin, are kept.
+    assert_eq!(cs, held);
+}
+
+#[test]
+fn oversized_replies_are_refused_before_parsing() {
+    let f = fixture();
+    // A history reply padded past the limit.
+    let pad = "x".repeat(aegis_chain::electrum::HISTORY_REPLY);
+    let r = sync_with(&f, move |m, _, r| {
+        if m == "blockchain.scripthash.get_history" {
+            let a = match r {
+                Value::Object(o) => o.get_mut("history").and_then(Value::as_array_mut),
+                v => v.as_array_mut(),
+            };
+            if let Some(e) = a.and_then(|a| a.first_mut()) {
+                e["pad"] = json!(pad.clone());
+            }
+        }
+    });
+    assert_eq!(r.unwrap_err(), Error::TooMuchData);
+    // A Merkle reply past its small limit.
+    let big = "y".repeat(aegis_chain::electrum::SMALL_REPLY);
+    let r = sync_with(&f, move |m, _, r| {
+        if m == "blockchain.transaction.get_merkle" {
+            r["pad"] = json!(big.clone());
+        }
+    });
+    assert_eq!(r.unwrap_err(), Error::TooMuchData);
+}
+
+#[test]
+fn oversized_or_endless_notifications_are_refused() {
+    let f = fixture();
+    let note = |n: usize| {
+        json!({"jsonrpc": "2.0", "method": "blockchain.headers.subscribe",
+               "params": [{"height": 1, "hex": "y".repeat(n)}]})
+        .to_string()
+    };
+    // One notification past 4 KiB before the version reply.
+    let mut fs = FakeServer::new(&f["servers"]["A"]);
+    fs.out.push_back(note(5000));
+    assert_eq!(Electrum::connect(fs).err().unwrap(), Error::TooMuchData);
+    // Small ones, but more than 100 of them before the reply.
+    let mut fs = FakeServer::new(&f["servers"]["A"]);
+    for _ in 0..100 {
+        fs.out.push_back(note(10));
+    }
+    assert!(matches!(
+        Electrum::connect(fs).err().unwrap(),
+        Error::Protocol(_)
+    ));
+    // 99 small ones are skipped.
+    let mut fs = FakeServer::new(&f["servers"]["A"]);
+    for _ in 0..99 {
+        fs.out.push_back(note(10));
+    }
+    assert!(Electrum::connect(fs).is_ok());
+}
+
+// ------------------------------------------------------------ review of c07c35b
+
+#[test]
+fn kept_transactions_have_a_total_byte_cap() {
+    let f = fixture();
+    let mut cs = start(&f);
+    cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
+    let total: usize = cs.snapshot().txs.iter().map(|t| t.raw.len()).sum();
+    let init = |cap: usize| {
+        let mut cfg = config(&f);
+        cfg.max_kept_bytes = cap;
+        ChainSource::init(
+            &mut server(&f, "A"),
+            enrollment(&f),
+            Network::Regtest,
+            Checkpoint::default_for(Network::Regtest),
+            cfg,
+        )
+        .unwrap()
+    };
+    // A byte under the wallet's real total fails.
+    let mut tight = init(total - 1);
+    assert_eq!(
+        tight.sync(&mut server(&f, "A"), now(&f, "A")).unwrap_err(),
+        Error::TooMuchData
+    );
+    // At exactly the total it syncs, and again from the cache.
+    let mut exact = init(total);
+    exact.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
+    exact.sync(&mut server(&f, "A"), now(&f, "A") + 1).unwrap();
+    let held = exact.snapshot().clone();
+    // One more unconfirmed payment to a used address: cached bytes count,
+    // so the sync fails and the snapshot stays as it was.
+    let s0 = enrollment(&f).derive(Chain::External, 0).unwrap().script;
+    let mut tx = hex("02000000");
+    tx.push(1);
+    tx.extend([7u8; 32]);
+    tx.extend([0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 1]);
+    tx.extend(5000u64.to_le_bytes());
+    tx.push(s0.len() as u8);
+    tx.extend(&s0);
+    tx.extend([0, 0, 0, 0]);
+    let txid = hash_to_display_hex(&aegis_check::tx::parse_tx(&tx, false).unwrap().txid());
+    let mut fs = FakeServer::new(&f["servers"]["A"]);
+    fs.state["history"][&script_hash(&s0)]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"height": 0, "tx_hash": txid}));
+    fs.state["txs"][&txid] = json!(aegis_chain::to_hex(&tx));
+    assert_eq!(
+        exact
+            .sync(&mut Electrum::connect(fs).unwrap(), now(&f, "A") + 2)
+            .unwrap_err(),
+        Error::TooMuchData
+    );
+    assert_eq!(exact.snapshot(), &held);
+    // The stored state is held to the same cap.
+    let cp = Checkpoint::default_for(Network::Regtest);
+    let mut cfg = config(&f);
+    cfg.max_kept_bytes = total - 1;
+    assert_eq!(
+        ChainSource::decode(&cs.encode(), Network::Regtest, cp, enrollment(&f), cfg).unwrap_err(),
+        Error::Store("kept bytes".to_string())
+    );
+}
+
+#[test]
+fn decode_refuses_duplicate_and_oversized_transactions() {
+    let f = fixture();
+    let mut cs = start(&f);
+    cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
+    let b = cs.encode();
+    let chain_len = u64::from_le_bytes(b[8..16].try_into().unwrap()) as usize;
+    let count_at = 16 + chain_len + 16;
+    let n = u64::from_le_bytes(b[count_at..count_at + 8].try_into().unwrap());
+    assert_eq!(n as usize, cs.snapshot().txs.len());
+    // The first record, appended again.
+    let t = &cs.snapshot().txs[0];
+    let mut rec = (t.raw.len() as u64).to_le_bytes().to_vec();
+    rec.extend_from_slice(&t.raw);
+    match (&t.height, &t.proof) {
+        (Some(h), Some(p)) => {
+            rec.push(1);
+            rec.extend_from_slice(&h.to_le_bytes());
+            rec.extend_from_slice(&p.pos.to_le_bytes());
+            rec.push(p.branch.len() as u8);
+            for s in &p.branch {
+                rec.extend_from_slice(s);
+            }
+        }
+        _ => rec.push(0),
+    }
+    let start_at = count_at + 8;
+    assert_eq!(&b[start_at..start_at + rec.len()], rec.as_slice());
+    let mut dup = b.clone();
+    dup[count_at..count_at + 8].copy_from_slice(&(n + 1).to_le_bytes());
+    dup.extend_from_slice(&rec);
+    let dec = |x: &[u8]| {
+        ChainSource::decode(
+            x,
+            Network::Regtest,
+            Checkpoint::default_for(Network::Regtest),
+            enrollment(&f),
+            config(&f),
+        )
+    };
+    assert!(dec(&b).is_ok());
+    assert_eq!(
+        dec(&dup).unwrap_err(),
+        Error::Store("duplicate tx".to_string())
+    );
+    // A record claiming more than MAX_TX_BYTES is refused before parsing.
+    let mut big = b.clone();
+    big[start_at..start_at + 8]
+        .copy_from_slice(&((aegis_chain::wallet::MAX_TX_BYTES + 1) as u64).to_le_bytes());
+    big.extend(std::iter::repeat_n(0u8, aegis_chain::wallet::MAX_TX_BYTES));
+    assert_eq!(dec(&big).unwrap_err(), Error::Store("tx size".to_string()));
+}
