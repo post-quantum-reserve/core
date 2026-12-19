@@ -167,7 +167,11 @@ fn context(r: &Recording) -> Context {
                 .collect(),
             mtp: NOW - 3600,
         },
-        intended: Some(("recipient".into(), r.amount)),
+        intended: Some(Intended {
+            payee: "recipient".into(),
+            amount: r.amount,
+            script: None,
+        }),
         hold: None,
     }
 }
