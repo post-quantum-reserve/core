@@ -14,7 +14,7 @@ lake exe export-vectors   # prints vectors/aegis_checker_vectors.json
 | --- | --- |
 | [RulesSpec.lean](AegisChecker/RulesSpec.lean) | Decoded PSBT, owner context, findings, `check`, and the statements below |
 | [RulesProofs.lean](AegisChecker/RulesProofs.lean) | Proofs of those statements |
-| [Vectors.lean](AegisChecker/Vectors.lean) | 32 P01 vectors (baseline plus 31 cases), 128 one-rule vectors and two nominal-size checks |
+| [Vectors.lean](AegisChecker/Vectors.lean) | 32 P01 vectors (baseline plus 31 cases), 142 one-rule vectors and two nominal-size checks |
 | [ExportVectors.lean](ExportVectors.lean) | Writes each vector's name, expected decision and expected reasons as JSON |
 
 ## What `check` covers

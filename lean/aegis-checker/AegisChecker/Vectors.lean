@@ -629,6 +629,54 @@ def r_missing_funding_payee_day_cap : Vector :=
   ⟨ctxPayeeWindow (some 120000) none 7200, psbt [wuOnly] [pay 50000, change0], .hold,
    [.payeeDayCapExceeded "payee", .fundingMissing ⟨txid 1, 0⟩]⟩
 
+/-! ### Exact edges (lesson L-261216-9he4)
+
+Each pair sits on a limit and one past it, worked by hand from `rules`. -/
+
+/-- Debit exactly the 150,000 payment cap (fee 1,000 + 149,000 paid), with the
+payee cap raised out of the way; one sat more is WAIT. -/
+def ctxPayeeCap200k : Context := { ctx with payees := [{ payee with cap := some 200000 }] }
+def r_payment_cap_at : Vector := ⟨ctxPayeeCap200k, psbt [in0] [pay 149000, change0 50000], .matched, []⟩
+def r_payment_cap_over : Vector := ⟨ctxPayeeCap200k, psbt [in0] [pay 149000, change0 49999], .wait,
+  [.paymentCapExceeded 150001]⟩
+/-- 249,000 two hours ago plus this 51,000 debit is exactly the 300,000 day cap. -/
+def r_day_cap_at : Vector := ⟨{ ctx with history := [approval (now - 7200) 249000] }, baseline, .matched, []⟩
+def r_day_cap_over : Vector := ⟨{ ctx with history := [approval (now - 7200) 249001] }, baseline, .wait,
+  [.dayCapExceeded 300001]⟩
+/-- 949,000 two days ago plus 51,000 is exactly the 1,000,000 month cap. -/
+def r_month_cap_at : Vector :=
+  ⟨{ ctx with history := [approval (now - 2 * day) 949000] }, baseline, .matched, []⟩
+def r_month_cap_over : Vector :=
+  ⟨{ ctx with history := [approval (now - 2 * day) 949001] }, baseline, .wait, [.monthCapExceeded 1000001]⟩
+/-- The 30-day window: an approval exactly 30 days old has expired, one a second
+younger still counts. -/
+def r_month_window_expired : Vector :=
+  ⟨{ ctx with history := [approval (now - 30 * day) 949001] }, baseline, .matched, []⟩
+def r_month_window_last_second : Vector :=
+  ⟨{ ctx with history := [approval (now - 30 * day + 1) 949001] }, baseline, .wait,
+   [.monthCapExceeded 1000001]⟩
+/-- Outputs equal to inputs: a zero fee is allowed. -/
+def r_fee_zero : Vector := ⟨ctx, psbt [in0] [pay 50000, change0 150000], .matched, []⟩
+/-- An input of exactly MAX_MONEY is in range. -/
+def r_max_money_at : Vector :=
+  ⟨ctx, psbt [inp (wkey .external 1) (fund 5 (wkey .external 1) maxMoney)]
+             [pay 50000, change0 (maxMoney - 51000)], .matched, []⟩
+/-- Chain data exactly an hour old is fresh for a relative lock, a second older
+is not; exactly a day old is fresh for the other checks. -/
+def r_relative_lock_synced_1h : Vector :=
+  ⟨{ ctx with chain := { chainState with syncedAt := now - 3600 } }, psbt [in0 10] [pay 50000, change0],
+   .matched, []⟩
+def r_relative_lock_synced_1h_1s : Vector :=
+  ⟨{ ctx with chain := { chainState with syncedAt := now - 3601 } }, psbt [in0 10] [pay 50000, change0],
+   .hold, [.staleTip]⟩
+def r_synced_1d : Vector :=
+  ⟨{ ctx with chain := { chainState with syncedAt := now - day } }, baseline, .matched, []⟩
+/-- BIP 68 with the type flag (bit 22) set but a lock value of zero is not a
+lock, even with no confirmations known; it only signals RBF. -/
+def r_sequence_time_flag_zero : Vector :=
+  ⟨{ ctx with chain := { chainState with confirmations := [] } },
+   psbt [in0 0x00400000] [pay 50000, change0], .matched, []⟩
+
 /-! ### Timed hold (§5.6)
 
 The baseline (txid 0xAA) on a day already holding 260,000 is over the 300,000
@@ -941,6 +989,20 @@ theorem r_hold_cooling_off_mtp_ok : r_hold_cooling_off_mtp.passes = true := by d
 theorem r_hold_cooling_off_released_ok : r_hold_cooling_off_released.passes = true := by decide +kernel
 theorem r_dup_name_split_cap_ok : r_dup_name_split_cap.passes = true := by decide +kernel
 theorem r_dup_name_intended_ok : r_dup_name_intended.passes = true := by decide +kernel
+theorem r_payment_cap_at_ok : r_payment_cap_at.passes = true := by decide +kernel
+theorem r_payment_cap_over_ok : r_payment_cap_over.passes = true := by decide +kernel
+theorem r_day_cap_at_ok : r_day_cap_at.passes = true := by decide +kernel
+theorem r_day_cap_over_ok : r_day_cap_over.passes = true := by decide +kernel
+theorem r_month_cap_at_ok : r_month_cap_at.passes = true := by decide +kernel
+theorem r_month_cap_over_ok : r_month_cap_over.passes = true := by decide +kernel
+theorem r_month_window_expired_ok : r_month_window_expired.passes = true := by decide +kernel
+theorem r_month_window_last_second_ok : r_month_window_last_second.passes = true := by decide +kernel
+theorem r_fee_zero_ok : r_fee_zero.passes = true := by decide +kernel
+theorem r_max_money_at_ok : r_max_money_at.passes = true := by decide +kernel
+theorem r_relative_lock_synced_1h_ok : r_relative_lock_synced_1h.passes = true := by decide +kernel
+theorem r_relative_lock_synced_1h_1s_ok : r_relative_lock_synced_1h_1s.passes = true := by decide +kernel
+theorem r_synced_1d_ok : r_synced_1d.passes = true := by decide +kernel
+theorem r_sequence_time_flag_zero_ok : r_sequence_time_flag_zero.passes = true := by decide +kernel
 theorem r_partial_funding_fee_rate_ok : r_partial_funding_fee_rate.passes = true := by decide +kernel
 theorem r_relative_lock_unmatured_stale_tip_ok : r_relative_lock_unmatured_stale_tip.passes = true := by decide +kernel
 theorem r_hold_cooling_off_other_txid_ok : r_hold_cooling_off_other_txid.passes = true := by decide +kernel
@@ -1111,6 +1173,20 @@ def ruleVectors : List (String × Vector) := [
   ("r_intended_second_payee", r_intended_second_payee),
   ("r_dup_name_split_cap", r_dup_name_split_cap),
   ("r_dup_name_intended", r_dup_name_intended),
+  ("r_payment_cap_at", r_payment_cap_at),
+  ("r_payment_cap_over", r_payment_cap_over),
+  ("r_day_cap_at", r_day_cap_at),
+  ("r_day_cap_over", r_day_cap_over),
+  ("r_month_cap_at", r_month_cap_at),
+  ("r_month_cap_over", r_month_cap_over),
+  ("r_month_window_expired", r_month_window_expired),
+  ("r_month_window_last_second", r_month_window_last_second),
+  ("r_fee_zero", r_fee_zero),
+  ("r_max_money_at", r_max_money_at),
+  ("r_relative_lock_synced_1h", r_relative_lock_synced_1h),
+  ("r_relative_lock_synced_1h_1s", r_relative_lock_synced_1h_1s),
+  ("r_synced_1d", r_synced_1d),
+  ("r_sequence_time_flag_zero", r_sequence_time_flag_zero),
   ("r_partial_funding_fee_rate", r_partial_funding_fee_rate),
   ("r_relative_lock_unmatured_stale_tip", r_relative_lock_unmatured_stale_tip),
   ("r_hold_cooling_off_other_txid", r_hold_cooling_off_other_txid),
