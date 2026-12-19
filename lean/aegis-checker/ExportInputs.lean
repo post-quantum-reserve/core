@@ -199,6 +199,7 @@ def finding : Finding → Json
   | .unintendedPayee s => tagged "unintended_payee" [hex s]
   | .intendedOutputCount n => tagged "intended_output_count" [Json.str n]
   | .intendedScriptMismatch n => tagged "intended_script_mismatch" [Json.str n]
+  | .holdNotReleased => tagged "hold_not_released" []
   | .payeeDayCapExceeded n => tagged "payee_day_cap_exceeded" [Json.str n]
   | .payeeMonthCapExceeded n => tagged "payee_month_cap_exceeded" [Json.str n]
 
@@ -211,6 +212,9 @@ def accounts : List Json :=
 def entry (v : String × Vector) : Json :=
   Json.mkObj [("name", Json.str v.1), ("decision", Json.str (decisionName v.2.expect)),
     ("because", arr finding v.2.because),
+    -- Every finding `findings` reports, in order, so a port can be compared
+    -- exactly on the decoded PSBT and not only against the required subset.
+    ("findings", arr finding (findings v.2.ctx v.2.psbt)),
     ("context", context v.2.ctx (accounts.idxOf (account v.2.ctx.account))),
     ("psbt", psbt v.2.psbt)]
 

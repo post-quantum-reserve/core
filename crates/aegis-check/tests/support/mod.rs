@@ -354,6 +354,7 @@ pub fn finding(v: &Value) -> Finding {
         "unintended_payee" => UnintendedPayee(bytes(&a[0])),
         "intended_output_count" => IntendedOutputCount(s(&a[0])),
         "intended_script_mismatch" => IntendedScriptMismatch(s(&a[0])),
+        "hold_not_released" => HoldNotReleased,
         "payee_day_cap_exceeded" => PayeeDayCapExceeded(s(&a[0])),
         "payee_month_cap_exceeded" => PayeeMonthCapExceeded(s(&a[0])),
         t => panic!("finding {t}"),
@@ -374,6 +375,8 @@ pub struct Vector {
     pub name: String,
     pub expect: Decision,
     pub because: Vec<Finding>,
+    /// Every finding Lean's `findings` reports, in order.
+    pub all_findings: Vec<Finding>,
     pub ctx: Context,
     pub psbt: Psbt,
 }
@@ -390,6 +393,7 @@ pub fn lean_vectors() -> Vec<Vector> {
                 name: s(&v["name"]),
                 expect: decision(&v["decision"]),
                 because: list(&v["because"], finding),
+                all_findings: list(&v["findings"], finding),
                 ctx: context(&v["context"], &accounts),
                 psbt: psbt(&v["psbt"]),
             });

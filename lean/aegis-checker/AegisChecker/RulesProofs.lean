@@ -72,9 +72,10 @@ theorem waiver : WaiverStmt := by
       obtain ⟨⟨k, v⟩, hmem, hkv⟩ := List.any_eq_true.mp hc
       simp only [Bool.and_eq_true, beq_iff_eq] at hkv
       obtain ⟨rfl, hl⟩ := hkv
-      refine ⟨v, hmem, fun l hlim => ?_⟩
-      rw [hlim] at hl
-      simpa using hl
+      refine ⟨v, hmem, ?_⟩
+      cases hlim : capLimit ctx k with
+      | none => rw [hlim] at hl; simp at hl
+      | some l => rw [hlim] at hl; exact ⟨l, rfl, by simpa using hl⟩
     · simp [hh, ht] at hw
 
 /-- The pieces of `findings` that a MATCH forces empty. -/
@@ -91,7 +92,7 @@ theorem nil_parts {ctx : Context} {p : Psbt} (h : check ctx p = .matched) :
      | none => partialAmountFindings ctx p) = [] := by
   have h' := (match_iff_no_findings ctx p).mp h
   simp only [findings, List.append_eq_nil_iff, List.flatMap_eq_nil_iff] at h'
-  exact ⟨h'.1.1.1.1.1.1.1, h'.1.1.1.1.1.1.2, h'.1.1.1.1.1.2, h'.1.1.1.1.2, h'.1.1.1.2,
+  exact ⟨h'.1.1.1.1.1.1.1.1, h'.1.1.1.1.1.1.2, h'.1.1.1.1.1.2, h'.1.1.1.1.2, h'.1.1.1.2,
     h'.1.1.2, h'.1.2, h'.2⟩
 
 theorem locate_some {a : Account} {s : Bytes} {k : DerivedKey} (h : locate a s = some k) :
@@ -259,7 +260,8 @@ theorem match_amounts : MatchAmountsStmt := by
       · simp at hamt
     · simp at hamt
 
-theorem relativeLock_ok {ctx : Context} {i : Input} (h : relativeLockFindings ctx i = []) :
+theorem relativeLock_ok {ctx : Context} {i : Input} (h : relativeLockFindings ctx i = [])
+    (hf : relativeLock i.sequence = true → ctx.now ≤ ctx.chain.syncedAt + 3600) :
     relativeLockSatisfied ctx i = true := by
   unfold relativeLockFindings at h
   unfold relativeLockSatisfied
@@ -274,8 +276,10 @@ theorem relativeLock_ok {ctx : Context} {i : Input} (h : relativeLockFindings ct
       | none => rw [hc] at h; simp at h
       | some c =>
         rw [hc] at h
-        simp only [need_nil] at h
-        simp [h]
+        simp only [need_nil, Bool.or_eq_true, decide_eq_true_eq] at h
+        have := hf hr
+        simp only [Bool.not_true, Bool.false_or, Bool.not_false, Bool.true_and, decide_eq_true_eq]
+        omega
     · rw [ht] at h
       simp at h
 
@@ -284,13 +288,19 @@ theorem match_silent_fields : MatchSilentFieldsStmt := by
   obtain ⟨htx, _, _, _, _, hin, _, _⟩ := nil_parts h
   unfold txFindings at htx
   simp only [List.append_eq_nil_iff, need_nil, beq_iff_eq] at htx
-  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, _⟩, hver⟩, hlt⟩, hrbf⟩, hsplit⟩ := htx
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, hstale⟩, _⟩, _⟩, _⟩, hver⟩, hlt⟩, hrbf⟩, hsplit⟩ := htx
   refine ⟨hver, hlt, ?_, ?_, ?_⟩
   · intro i hi
     have := hin i hi
     unfold inputFindings at this
     simp only [List.append_eq_nil_iff, need_nil] at this
-    exact ⟨relativeLock_ok this.2, this.1.2⟩
+    refine ⟨relativeLock_ok this.2 (fun hr => ?_), this.1.2⟩
+    simp only [Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq] at hstale
+    rcases hstale with ⟨⟨_, hany⟩, _⟩ | hfr
+    · have : p.inputs.any (fun i => relativeLock i.sequence) = true :=
+        List.any_eq_true.mpr ⟨i, hi, hr⟩
+      simp_all
+    · exact hfr
   · simpa using hsplit
   · intro hr
     simpa [hr] using hrbf
@@ -410,6 +420,43 @@ theorem acceptAll_fails_match_payee_amounts : ¬ MatchPayeeAmountsFor acceptAll 
   revert this
   decide +kernel
 
+/-! Conditional clauses: each is reached on MATCH, and refutes accept-all on its
+own, on a fixture where the statement's other clauses hold, so weakening the
+clause would break the refutation. -/
+
+theorem intended_match_reachable : check ctxBip21 r_bip21_match.psbt = .matched := by decide +kernel
+
+theorem rbf_off_match_reachable : check r_rbf_disallowed.ctx baseline = .matched := by decide +kernel
+
+theorem payee_window_match_reachable :
+    check ctxPayeeOverMonth r_payee_cap_uninvolved.psbt = .matched := by decide +kernel
+
+/-- A BIP 21 request for `bobScript` paid to the payee's other address. -/
+theorem acceptAll_fails_match_payee_amounts_intended : ¬ MatchPayeeAmountsFor acceptAll := by
+  intro h
+  have hm : pay 50000 ∈ baseline.outputs := List.mem_cons_self
+  have hi := ((h ctxBip21 baseline rfl).2 _ rfl).2.2 _ hm
+  have hp : payeeOf ctxBip21 (pay 50000).txout.script =
+      some { payee with scripts := [payeeScript, bobScript] } := rfl
+  have := (hi _ hp).2 bobScript rfl
+  revert this
+  decide +kernel
+
+/-- RBF signalled with RBF turned off. -/
+theorem acceptAll_fails_match_silent_fields_rbf : ¬ MatchSilentFieldsFor acceptAll := by
+  intro h
+  have := (h r_rbf_disallowed.ctx p01_21.psbt rfl).2.2.2.2 rfl
+  revert this
+  decide +kernel
+
+/-- A payment to a payee already over its 30-day cap. -/
+theorem acceptAll_fails_match_amounts_payee_window : ¬ MatchAmountsFor acceptAll := by
+  intro h
+  obtain ⟨_, -, -, -, -, -, -, -, -, -, -, -, -, hm⟩ := h ctxPayeeOverMonth baseline rfl
+  have := hm _ List.mem_cons_self 100000 rfl
+  revert this
+  decide +kernel
+
 /-- Every statement's hypothesis is reachable and a permissive candidate fails
 it (one theorem, so the axiom audit covers all of them). -/
 theorem statements_nonvacuous :
@@ -418,11 +465,18 @@ theorem statements_nonvacuous :
     ¬ MatchIffNoFindingsFor acceptAll ∧ ¬ RejectDominatesFor acceptAll ∧
     ¬ WaitOnlyFor acceptAll ∧ ¬ WaiverFor (fun _ _ _ => true) ∧
     ¬ MatchOutputsFor acceptAll ∧ ¬ MatchAmountsFor acceptAll ∧
-    ¬ MatchSilentFieldsFor acceptAll ∧ ¬ MatchPayeeAmountsFor acceptAll :=
+    ¬ MatchSilentFieldsFor acceptAll ∧ ¬ MatchPayeeAmountsFor acceptAll ∧
+    check ctxBip21 r_bip21_match.psbt = .matched ∧ check r_rbf_disallowed.ctx baseline = .matched ∧
+    check ctxPayeeOverMonth r_payee_cap_uninvolved.psbt = .matched ∧
+    ¬ MatchPayeeAmountsFor acceptAll ∧ ¬ MatchSilentFieldsFor acceptAll ∧
+    ¬ MatchAmountsFor acceptAll :=
   ⟨match_reachable, wait_reachable, reject_reachable.2, waiver_reachable,
    acceptAll_fails_match_iff, acceptAll_fails_reject_dominates, acceptAll_fails_wait_only,
    anyWaiver_fails_waiver, acceptAll_fails_match_outputs, acceptAll_fails_match_amounts,
-   acceptAll_fails_match_silent_fields, acceptAll_fails_match_payee_amounts⟩
+   acceptAll_fails_match_silent_fields, acceptAll_fails_match_payee_amounts,
+   intended_match_reachable, rbf_off_match_reachable, payee_window_match_reachable,
+   acceptAll_fails_match_payee_amounts_intended, acceptAll_fails_match_silent_fields_rbf,
+   acceptAll_fails_match_amounts_payee_window⟩
 
 end NonVacuity
 

@@ -9,7 +9,7 @@
 mod support;
 
 use aegis_check::psbt::{check_bytes, decode, DecodeResult};
-use aegis_check::rules::{check, findings, Decision, Finding};
+use aegis_check::rules::{check, findings, Decision, Finding, OutPoint};
 use serde_json::Value;
 use support::*;
 
@@ -61,9 +61,11 @@ fn inputs_match_the_expectation_manifest() {
 #[test]
 fn rules_agree_with_every_lean_vector() {
     let vectors = lean_vectors();
-    assert!(vectors.len() >= 152, "only {} vectors", vectors.len());
+    assert!(vectors.len() >= 174, "only {} vectors", vectors.len());
     for v in &vectors {
         let fs = findings(&v.ctx, &v.psbt);
+        // Exact parity: the same findings, in the same order, as Lean's `findings`.
+        assert_eq!(fs, v.all_findings, "{}: findings differ from Lean", v.name);
         assert_outcome(
             &v.name,
             "decoded",
@@ -128,4 +130,120 @@ fn every_lean_vector_as_psbt_bytes() {
     }
     assert_eq!(unsupported, 1, "only r_psbt_v1 uses an unreadable version");
     assert_eq!(malformed, ["r_taproot_internal_key_compressed"]);
+}
+
+/// The rules have `Nat` semantics on times (RulesSpec.lean header): shifting
+/// every timestamp in a vector by the same amount cannot change its outcome.
+/// Each vector with a height locktime (or none) is shifted so that `now` is
+/// `u64::MAX`, where a saturating `u64` sum would flip a comparison.
+#[test]
+fn time_shift_to_u64_max_keeps_every_decision() {
+    let mut shifted = 0;
+    for v in &lean_vectors() {
+        if v.psbt.locktime >= 500_000_000 {
+            continue;
+        }
+        let d = u64::MAX - v.ctx.now;
+        let sh = |t: u64| t.checked_add(d);
+        let mut c = v.ctx.clone();
+        let ok = (|| {
+            c.now = sh(c.now)?;
+            c.chain.synced_at = sh(c.chain.synced_at)?;
+            c.chain.mtp = sh(c.chain.mtp)?;
+            for e in &mut c.payees {
+                e.enrolled_at = sh(e.enrolled_at)?;
+            }
+            for h in &mut c.history {
+                h.time = sh(h.time)?;
+            }
+            if let Some(h) = &mut c.hold {
+                h.confirmed_at = sh(h.confirmed_at)?;
+            }
+            Some(())
+        })();
+        if ok.is_none() {
+            continue;
+        }
+        let fs = findings(&c, &v.psbt);
+        assert_outcome(
+            &v.name,
+            "shifted",
+            check(&c, &v.psbt),
+            &fs,
+            v.expect,
+            &v.because,
+        );
+        shifted += 1;
+    }
+    assert!(shifted >= 100, "only {shifted} vectors shifted");
+}
+
+/// The inputs export and the expectation manifest give each vector the same
+/// required findings: the same count and the same constructors, in order.
+#[test]
+fn because_matches_the_expectation_manifest() {
+    let manifest: Value =
+        serde_json::from_str(&repo_file("vectors/aegis_checker_vectors.json")).expect("json");
+    let ctor = |s: &str| -> String {
+        let s = s.strip_prefix("Aegis.Checker.Finding.").expect("Lean repr");
+        let name: String = s.chars().take_while(|c| c.is_alphanumeric()).collect();
+        let mut c = name.chars();
+        c.next().unwrap().to_uppercase().chain(c).collect()
+    };
+    let mut lean = Vec::new();
+    for group in ["p01_vectors", "rule_vectors"] {
+        for v in manifest[group].as_array().expect("array") {
+            let b: Vec<String> = v["because"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|f| ctor(f.as_str().unwrap()))
+                .collect();
+            lean.push(b);
+        }
+    }
+    let ours: Vec<Vec<String>> = lean_vectors()
+        .iter()
+        .map(|v| {
+            v.because
+                .iter()
+                .map(|f| {
+                    format!("{f:?}")
+                        .chars()
+                        .take_while(|c| c.is_alphanumeric())
+                        .collect()
+                })
+                .collect()
+        })
+        .collect();
+    assert_eq!(ours, lean);
+}
+
+/// Duplicate-input detection is not quadratic: 24,000 inputs (about what a
+/// 1 MB PSBT can hold) are checked quickly, and a repeated outpoint is still
+/// reported once per occurrence.
+#[test]
+fn many_inputs_check_quickly() {
+    let v = &lean_vectors()[0];
+    let mut p = v.psbt.clone();
+    let proto = p.inputs[0].clone();
+    p.inputs = (0..24_000u32)
+        .map(|n| {
+            let mut i = proto.clone();
+            i.prevout = OutPoint {
+                txid: [0x42; 32],
+                vout: n,
+            };
+            i
+        })
+        .collect();
+    p.inputs[23_999].prevout.vout = 0;
+    let t = std::time::Instant::now();
+    let fs = findings(&v.ctx, &p);
+    let dups = fs
+        .iter()
+        .filter(|f| matches!(f, Finding::DuplicateInput(_)))
+        .count();
+    assert_eq!(dups, 2);
+    assert!(t.elapsed().as_secs() < 3, "took {:?}", t.elapsed());
 }

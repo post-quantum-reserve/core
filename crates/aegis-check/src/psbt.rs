@@ -18,6 +18,7 @@
 //! rules compare them byte for byte with the phone's own derivation, so a key
 //! that is not a point can never match an owner key.
 
+use alloc::collections::BTreeSet;
 use alloc::vec::Vec;
 
 use crate::rules::{
@@ -94,16 +95,16 @@ struct Record<'a> {
 /// One key-value map, up to and including its 0x00 separator.
 fn read_map<'a>(r: &mut Reader<'a>) -> Result<Vec<Record<'a>>, Malformed> {
     let mut out: Vec<Record<'a>> = Vec::new();
-    let mut seen: Vec<&'a [u8]> = Vec::new();
+    // A set, not a list: a map of k distinct keys must not cost k² comparisons.
+    let mut seen: BTreeSet<&'a [u8]> = BTreeSet::new();
     loop {
         let key = r.var_bytes()?;
         if key.is_empty() {
             return Ok(out);
         }
-        if seen.contains(&key) {
+        if !seen.insert(key) {
             return Err(Malformed::DuplicateKey);
         }
-        seen.push(key);
         let mut kr = Reader::new(key);
         let key_type = kr.compact()?;
         let key_data = kr.take(kr.remaining())?;
@@ -195,7 +196,8 @@ fn compact_value(rec: &Record, m: Map) -> Result<u64, Malformed> {
 fn single_txout(v: &[u8], m: Map, t: u64) -> Result<TxOut, Malformed> {
     let mut r = Reader::new(v);
     let o = tx::read_txout(&mut r).map_err(|_| Malformed::BadField(m, t))?;
-    if !r.is_empty() {
+    // The amount is an int64, as for PSBT_OUT_AMOUNT: negative is malformed.
+    if !r.is_empty() || (o.value as i64) < 0 {
         return Err(Malformed::BadField(m, t));
     }
     Ok(o)
@@ -537,8 +539,16 @@ fn decode_inner(bytes: &[u8]) -> Result<Result<Psbt, u32>, Malformed> {
             g.output_count.ok_or(Malformed::MissingV2Field(gm, 0x05))?,
         )
     };
-    // Every map holds at least its separator byte.
-    if n_in.saturating_add(n_out) > r.remaining() as u64 {
+    // Bound the counts by the bytes left before allocating per map. A v0 map
+    // holds at least its separator; a v2 input map also needs PREVIOUS_TXID and
+    // OUTPUT_INDEX (35 + 7 + 1 bytes) and a v2 output map AMOUNT and SCRIPT
+    // (11 + 3 + 1 bytes), so v2 counts cannot outrun the input 1:1.
+    let (min_in, min_out) = if g.version == 0 { (1, 1) } else { (43, 15) };
+    if n_in
+        .saturating_mul(min_in)
+        .saturating_add(n_out.saturating_mul(min_out))
+        > r.remaining() as u64
+    {
         return Err(Malformed::Parse(ParseError::Truncated));
     }
     let mut inputs = Vec::with_capacity(n_in as usize);

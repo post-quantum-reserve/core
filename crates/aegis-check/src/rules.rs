@@ -73,7 +73,7 @@ pub struct TxOut {
     pub script: Bytes,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct OutPoint {
     pub txid: Txid,
     pub vout: u32,
@@ -283,7 +283,8 @@ pub struct ChainState {
     pub reserved: Vec<(Bytes, Txid)>,
     /// Verified confirmations of funding outputs, where the chain source knows them.
     pub confirmations: Vec<(OutPoint, u64)>,
-    /// Median time past of the synced tip, read only when releasing a timed hold (§5.6).
+    /// Median time past of the synced tip. Every time rule reads the earlier of
+    /// it and the phone clock (`clock`, §3.1).
     pub mtp: u64,
 }
 
@@ -381,7 +382,10 @@ pub enum Finding {
     // Amounts (REJECT)
     AmountOutOfRange,
     OutputsExceedInputs,
-    FeeOverCap { fee: Amount, cap: Amount },
+    FeeOverCap {
+        fee: Amount,
+        cap: Amount,
+    },
     PayeeCapExceeded(alloc::string::String),
     PaymentCapExceeded(Amount),
     DayCapExceeded(Amount),
@@ -401,6 +405,8 @@ pub enum Finding {
     // Intended payment output count and BIP 21 address (REJECT)
     IntendedOutputCount(alloc::string::String),
     IntendedScriptMismatch(alloc::string::String),
+    /// A hold over a cap that has not run its 24 hours on `clock` (WAIT).
+    HoldNotReleased,
 }
 
 impl Finding {
@@ -428,7 +434,8 @@ impl Finding {
             | PayeeMonthCapExceeded(_)
             | PaymentCapExceeded(_)
             | DayCapExceeded(_)
-            | MonthCapExceeded(_) => Decision::Wait,
+            | MonthCapExceeded(_)
+            | HoldNotReleased => Decision::Wait,
             _ => Decision::Reject,
         }
     }
@@ -465,19 +472,35 @@ fn hold_for<'a>(ctx: &'a Context, p: &Psbt) -> Option<&'a HoldRecord> {
     ctx.hold.as_ref().filter(|h| h.txid == p.txid)
 }
 
-/// The time the cooling-off rule reads: with a hold record for this
-/// transaction, the earlier of the phone clock and the tip's median time past.
-fn clock(ctx: &Context, p: &Psbt) -> u64 {
+/// The time the cooling-off, hold and rolling-window rules read: the earlier
+/// of the phone clock and the synced tip's median time past, with or without a
+/// hold record, so moving the phone clock forward shortens nothing (§3.1).
+fn clock(ctx: &Context, _p: &Psbt) -> u64 {
+    core::cmp::min(ctx.now, ctx.chain.mtp)
+}
+
+/// §5.6: a hold over a cap lasts until 24 hours after Confirm on `clock`,
+/// whatever the rolling totals have done since. A hold for cooling-off only
+/// (no caps) ends with the cooling-off rule.
+fn hold_findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
     match hold_for(ctx, p) {
-        Some(_) => core::cmp::min(ctx.now, ctx.chain.mtp),
-        None => ctx.now,
+        Some(h) => need(
+            h.caps.is_empty() || plus(h.confirmed_at, DAY) <= clock(ctx, p) as u128,
+            Finding::HoldNotReleased,
+        ),
+        None => Vec::new(),
     }
 }
 
+/// A time sum with Lean's exact `Nat` semantics: in `u128` it cannot overflow,
+/// so no comparison flips near `u64::MAX`.
+fn plus(t: u64, d: u64) -> u128 {
+    t as u128 + d as u128
+}
+
 /// Cooling-off lasts at least 24 hours whatever the entry says (§4.2).
-fn cooling_end(e: &Payee) -> u64 {
-    e.enrolled_at
-        .saturating_add(core::cmp::max(e.cooling_off, DAY))
+fn cooling_end(e: &Payee) -> u128 {
+    plus(e.enrolled_at, core::cmp::max(e.cooling_off, DAY))
 }
 
 /// The limit a cap has now, if it is set (`capLimit`).
@@ -521,11 +544,11 @@ fn covers(ctx: &Context, h: &HoldRecord, c: &CapKind) -> bool {
 pub fn waived(ctx: &Context, p: &Psbt, c: &CapKind) -> bool {
     match hold_for(ctx, p) {
         Some(h) => {
-            let release = h.confirmed_at.saturating_add(DAY);
+            let release = plus(h.confirmed_at, DAY);
             covers(ctx, h, c)
-                && ctx.now <= ctx.chain.synced_at.saturating_add(3600)
-                && release <= ctx.now
-                && release <= ctx.chain.mtp
+                && ctx.now as u128 <= plus(ctx.chain.synced_at, 3600)
+                && release <= ctx.now as u128
+                && release <= ctx.chain.mtp as u128
         }
         None => false,
     }
@@ -724,8 +747,10 @@ fn relative_lock_findings(ctx: &Context, i: &Input) -> Vec<Finding> {
         return alloc::vec![Finding::RelativeTimelock(i.prevout)];
     }
     match confirmations(ctx, &i.prevout) {
+        // Unmatured against a tip older than an hour is left to `staleTip`
+        // (HOLD): the lock may have matured meanwhile (§5.2, §5.5).
         Some(c) => need(
-            (i.sequence % 0x10000) as u64 <= c,
+            (i.sequence % 0x10000) as u64 <= c || plus(ctx.chain.synced_at, 3600) < ctx.now as u128,
             Finding::RelativeTimelock(i.prevout),
         ),
         None => alloc::vec![Finding::RelativeLockAge(i.prevout)],
@@ -956,7 +981,7 @@ fn output_findings(v: &View, o: &Output) -> Vec<Finding> {
     match classify(v, o) {
         OutputClass::Payee(e) => {
             fs.extend(need(
-                clock(ctx, v.p) >= cooling_end(e),
+                clock(ctx, v.p) as u128 >= cooling_end(e),
                 Finding::PayeeCoolingOff(e.name.clone()),
             ));
             fs.extend(need(
@@ -1035,9 +1060,9 @@ fn fee_limit(ctx: &Context, p: &Psbt) -> Amount {
 
 /// Approvals still counted in a window of `len` seconds.
 fn counted<'a>(ctx: &'a Context, p: &'a Psbt, len: u64) -> impl Iterator<Item = &'a Approval> {
-    ctx.history
-        .iter()
-        .filter(move |h| !h.voided && h.txid != p.txid && ctx.now < h.time.saturating_add(len))
+    ctx.history.iter().filter(move |h| {
+        !h.voided && h.txid != p.txid && (clock(ctx, p) as u128) < plus(h.time, len)
+    })
 }
 
 fn window_total(ctx: &Context, p: &Psbt, len: u64) -> Amount {
@@ -1162,7 +1187,9 @@ fn partial_amount_findings(v: &View) -> Vec<Finding> {
     }
     let fee = est.saturating_sub(out);
     let debit = est.saturating_sub(owner_return(v));
-    cap_findings(v, fee, v.ctx.rules.fee_cap as Amount, debit)
+    // The fee limit depends only on the account kind and the input and output
+    // counts, not on funding, so it applies in full.
+    cap_findings(v, fee, fee_limit(v.ctx, v.p), debit)
 }
 
 /// §5.2 per-payee caps, from outputs and history only. The rolling caps are
@@ -1252,14 +1279,16 @@ fn tx_findings(v: &View) -> Vec<Finding> {
         Finding::WindowTooLarge,
     ));
     fs.extend(need(
-        ctx.now <= ctx.chain.synced_at.saturating_add(DAY),
+        ctx.now as u128 <= plus(ctx.chain.synced_at, DAY),
         Finding::StaleChainData,
     ));
     fs.extend(need(
         // §5.5: a nonzero locktime or a BIP 68 relative lock needs a tip
         // synced within the hour.
-        (p.locktime == 0 && !p.inputs.iter().any(|i| relative_lock(i.sequence)))
-            || ctx.now <= ctx.chain.synced_at.saturating_add(3600),
+        (p.locktime == 0
+            && !p.inputs.iter().any(|i| relative_lock(i.sequence))
+            && hold_for(ctx, p).is_none())
+            || ctx.now as u128 <= plus(ctx.chain.synced_at, 3600),
         Finding::StaleTip,
     ));
     fs.extend(need(!p.inputs.is_empty(), Finding::NoInputs));
@@ -1285,10 +1314,16 @@ fn tx_findings(v: &View) -> Vec<Finding> {
 
 /// One finding for each input whose outpoint appears more than once.
 fn duplicate_findings(p: &Psbt) -> Vec<Finding> {
+    // Count once (O(n log n)), then report each repeated outpoint at every
+    // occurrence, in input order, as the Lean filter does.
+    let mut count: alloc::collections::BTreeMap<OutPoint, usize> = Default::default();
+    for i in &p.inputs {
+        *count.entry(i.prevout).or_default() += 1;
+    }
     p.inputs
         .iter()
         .map(|i| i.prevout)
-        .filter(|o| p.inputs.iter().filter(|i| i.prevout == *o).count() > 1)
+        .filter(|o| count[o] > 1)
         .map(Finding::DuplicateInput)
         .collect()
 }
@@ -1336,6 +1371,7 @@ fn intended_findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
 pub fn findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
     let v = View::new(ctx, p);
     let mut fs = tx_findings(&v);
+    fs.extend(hold_findings(ctx, p));
     fs.extend(intended_findings(ctx, p));
     fs.extend(duplicate_findings(p));
     fs.extend(range_findings(&v));
