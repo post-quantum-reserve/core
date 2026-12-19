@@ -26,10 +26,13 @@ What stays outside, as obligations of the code that builds the inputs:
 
 Only P2WPKH (BIP84) and P2TR key-path (BIP86) accounts are supported, as in the
 first release (§4.1). Amounts are satoshis as `Nat`, which cannot overflow. The
-rules add amounts before comparing the totals with `maxMoney`, so a `u64`
-implementation must use checked addition and treat an overflow like a total
-above `maxMoney` (REJECT). `Nat` subtraction stops at zero, and the rules rely
-on it (`est - outSum` and `est - ownerReturn` in `partialAmountFindings`,
+rules have `Nat` semantics throughout: every sum and product (amount totals,
+rolling-window totals, `feeRateCap * nominalVsize`, and times such as
+`time + len`, `enrolledAt + coolingOff` and `syncedAt + 3600`) is exact. A
+fixed-width implementation must use checked addition and multiplication and
+treat an overflow like a value above the limit it is compared with (REJECT
+for amounts above `maxMoney`). `Nat` subtraction stops at zero, and the rules
+rely on it (`est - outSum` and `est - ownerReturn` in `partialAmountFindings`,
 `tip - 100` in `locktimeAllowed`), so those must be saturating subtractions.
 -/
 namespace Aegis.Checker
@@ -175,7 +178,8 @@ structure Payee where
   scripts : List Bytes
   /-- Unix time the cooling-off period started (§4.2). -/
   enrolledAt : Nat
-  /-- Cooling-off length in seconds; zero when waived. -/
+  /-- Cooling-off length in seconds. Anything below 24 hours, zero included,
+  is read as 24 hours (`coolingEnd`, §4.2). -/
   coolingOff : Nat
   /-- Per-payee caps on the total paid to this payee: in one transaction, and
   in the rolling 24 hours and 30 days including this transaction (§5.2). -/
@@ -239,6 +243,15 @@ structure HoldRecord where
   /-- The caps that were exceeded at Confirm, each with its limit at that time. -/
   caps : List (CapKind × Nat)
 
+/-- An intended payment (§5.2): an amount the owner entered on the phone, or a
+BIP 21 request scanned with the phone camera, which also fixes the address. -/
+structure Intended where
+  payee : String
+  amount : Nat
+  /-- The BIP 21 request's address, as a script; `none` for a manual entry. -/
+  script : Option Bytes := none
+  deriving DecidableEq, Repr
+
 structure Context where
   now : Nat
   account : Account
@@ -246,9 +259,8 @@ structure Context where
   rules : Rules
   history : List Approval
   chain : ChainState
-  /-- An amount the owner entered on the phone, or scanned from a BIP 21
-  request, for the named payee (§5.2). -/
-  intended : Option (String × Nat)
+  /-- The intended payment, when the owner entered or scanned one (§5.2). -/
+  intended : Option Intended
   /-- The timed-hold record, when the owner confirmed a WAIT (§5.6). -/
   hold : Option HoldRecord := none
 
@@ -305,12 +317,16 @@ inductive Finding where
   | relativeTimelock (o : OutPoint)
   | relativeLockAge (o : OutPoint)
   | rbfNotAllowed
-  -- Added with spec v0.2 revisions (REJECT)
+  -- Added with spec v0.2 revisions: dust and intended payment (REJECT),
+  -- rolling per-payee caps (WAIT)
   | dustOutput (s : Bytes)
   | intendedAmountMismatch (name : String)
   | unintendedPayee (s : Bytes)
   | payeeDayCapExceeded (name : String)
   | payeeMonthCapExceeded (name : String)
+  -- Intended payment output count and BIP 21 address (REJECT)
+  | intendedOutputCount (name : String)
+  | intendedScriptMismatch (name : String)
   deriving DecidableEq, Repr
 
 def Finding.severity : Finding → Decision
@@ -582,6 +598,12 @@ def isSelf (ctx : Context) (p : Psbt) (o : Output) : Bool :=
 
 def hasPayee (ctx : Context) (p : Psbt) : Bool := p.outputs.any (isPayee ctx p)
 
+/-- A transfer to the owner's own wallet: every output is change or self, so no
+payee output (§5.2). It is exempt from the per-payment and rolling debit caps,
+so the §7 emergency spend always works; the fee cap still applies. -/
+def ownerOnly (ctx : Context) (p : Psbt) : Bool :=
+  p.outputs.all (fun o => isChange ctx p o || isSelf ctx p o)
+
 def outputKeyAllowed (a : Account) (v : Nat) (ownerOutput : Bool) : OutputKey → Bool
   | .bip32Derivation => ownerOutput && a.kind == .p2wpkh
   | .tapBip32Derivation | .tapInternalKey => ownerOutput && a.kind == .p2tr
@@ -661,6 +683,15 @@ def paidTo (ctx : Context) (p : Psbt) (e : Payee) : Nat :=
 def ownerReturn (ctx : Context) (p : Psbt) : Nat :=
   sumValues ((p.outputs.filter (fun o => isChange ctx p o || isSelf ctx p o)).map Output.txout)
 
+/-- §5.2 wallet-wide caps on the debit, which an owner-only transfer skips. -/
+def debitCapFindings (ctx : Context) (p : Psbt) (debit : Nat) : List Finding :=
+  if ownerOnly ctx p then [] else
+  let day24 := windowTotal ctx p day + debit
+  let day30 := windowTotal ctx p (30 * day) + debit
+  need (decide (debit ≤ ctx.rules.paymentCap) || waived ctx p .payment) (.paymentCapExceeded debit) ++
+  need (decide (day24 ≤ ctx.rules.dayCap) || waived ctx p .day) (.dayCapExceeded day24) ++
+  need (decide (day30 ≤ ctx.rules.monthCap) || waived ctx p .month) (.monthCapExceeded day30)
+
 def amountFindings (ctx : Context) (p : Psbt) (fs : List TxOut) : List Finding :=
   let inSum := sumValues fs
   let outSum := sumValues (p.outputs.map Output.txout)
@@ -670,12 +701,8 @@ def amountFindings (ctx : Context) (p : Psbt) (fs : List TxOut) : List Finding :
     if outSum ≤ inSum then
       let fee := inSum - outSum
       let debit := inSum - ownerReturn ctx p
-      let day24 := windowTotal ctx p day + debit
-      let day30 := windowTotal ctx p (30 * day) + debit
       need (decide (fee ≤ feeLimit ctx p)) (.feeOverCap fee (feeLimit ctx p)) ++
-      need (decide (debit ≤ ctx.rules.paymentCap) || waived ctx p .payment) (.paymentCapExceeded debit) ++
-      need (decide (day24 ≤ ctx.rules.dayCap) || waived ctx p .day) (.dayCapExceeded day24) ++
-      need (decide (day30 ≤ ctx.rules.monthCap) || waived ctx p .month) (.monthCapExceeded day30)
+      debitCapFindings ctx p debit
     else [.outputsExceedInputs]
   else [.amountOutOfRange]
 
@@ -699,26 +726,25 @@ def partialAmountFindings (ctx : Context) (p : Psbt) : List Finding :=
   if est ≤ maxMoney ∧ outSum ≤ maxMoney then
     let fee := est - outSum
     let debit := est - ownerReturn ctx p
-    let day24 := windowTotal ctx p day + debit
-    let day30 := windowTotal ctx p (30 * day) + debit
     need (decide (fee ≤ ctx.rules.feeCap)) (.feeOverCap fee ctx.rules.feeCap) ++
-    need (decide (debit ≤ ctx.rules.paymentCap) || waived ctx p .payment) (.paymentCapExceeded debit) ++
-    need (decide (day24 ≤ ctx.rules.dayCap) || waived ctx p .day) (.dayCapExceeded day24) ++
-    need (decide (day30 ≤ ctx.rules.monthCap) || waived ctx p .month) (.monthCapExceeded day30)
+    debitCapFindings ctx p debit
   else [.amountOutOfRange]
 
-/-- §5.2 per-payee caps. They depend only on outputs and history, so they also
-run when funding is missing. -/
+/-- §5.2 per-payee caps, checked only for a payee this transaction pays: they
+bound only the amount paid to that payee. They depend only on outputs and
+history, so they also run when funding is missing. -/
 def payeeCapFindings (ctx : Context) (p : Psbt) : List Finding :=
   (ctx.payees.filter (fun e => match e.cap with
       | some c => decide (c < paidTo ctx p e) && !waived ctx p (.payee e.name)
       | none => false)).map (fun e => .payeeCapExceeded e.name) ++
   (ctx.payees.filter (fun e => match e.dayCap with
-      | some c => decide (c < payeeWindowTotal ctx p e day + paidTo ctx p e) &&
+      | some c => decide (0 < paidTo ctx p e) &&
+          decide (c < payeeWindowTotal ctx p e day + paidTo ctx p e) &&
           !waived ctx p (.payeeDay e.name)
       | none => false)).map (fun e => .payeeDayCapExceeded e.name) ++
   (ctx.payees.filter (fun e => match e.monthCap with
-      | some c => decide (c < payeeWindowTotal ctx p e (30 * day) + paidTo ctx p e) &&
+      | some c => decide (0 < paidTo ctx p e) &&
+          decide (c < payeeWindowTotal ctx p e (30 * day) + paidTo ctx p e) &&
           !waived ctx p (.payeeMonth e.name)
       | none => false)).map (fun e => .payeeMonthCapExceeded e.name)
 
@@ -767,16 +793,24 @@ def duplicateFindings (p : Psbt) : List Finding :=
   let ops := p.inputs.map Input.prevout
   (ops.filter (fun o => decide (1 < ops.count o))).map .duplicateInput
 
-/-- §5.2 intended amount: when the owner entered one, the named payee must be
-enrolled and receive exactly that amount in this transaction, and no other
-enrolled payee may be paid alongside it. -/
+/-- §5.2 intended payment: when the owner entered or scanned one, the named
+payee must be enrolled, the transaction must have exactly one payee output and
+it must pay that payee exactly the intended amount. For a BIP 21 request that
+output's script must also be the request's address. No other enrolled payee
+may be paid. -/
 def intendedFindings (ctx : Context) (p : Psbt) : List Finding :=
   match ctx.intended with
   | none => []
-  | some (n, a) =>
+  | some i =>
+    let n := i.payee
+    let pays := p.outputs.filter (fun o => (payeeOf ctx o.txout.script).isSome)
     (match ctx.payees.find? (fun e => e.name == n) with
-     | some e => need (paidTo ctx p e == a) (.intendedAmountMismatch n)
+     | some e => need (paidTo ctx p e == i.amount) (.intendedAmountMismatch n)
      | none => [.intendedAmountMismatch n]) ++
+    need (pays.length == 1) (.intendedOutputCount n) ++
+    (match i.script with
+     | some s => need (pays.all (fun o => o.txout.script == s)) (.intendedScriptMismatch n)
+     | none => []) ++
     (p.outputs.filter (fun o => match payeeOf ctx o.txout.script with
         | some e => e.name != n
         | none => false)).map (fun o => .unintendedPayee o.txout.script)
@@ -866,8 +900,9 @@ def MatchOutputsStmt : Prop := MatchOutputsFor check
 
 /-- On MATCH every input is funded by established evidence that pays one of the
 owner's derived scripts, the fee is within both fee caps, and the debit is
-within the per-payment and rolling caps and every payee within its own cap,
-except a cap a released timed hold covers (`WaiverStmt`). Inputs spend distinct outpoints, so no funding output is counted twice, and
+within the per-payment and rolling caps unless the transfer is owner-only, and
+every payee this transaction pays within its own caps, except a cap a released
+timed hold covers (`WaiverStmt`). Inputs spend distinct outpoints, so no funding output is counted twice, and
 there is at least one input and one output. -/
 def MatchAmountsFor (chk : Context → Psbt → Decision) : Prop :=
   ∀ ctx p, chk ctx p = .matched →
@@ -878,16 +913,17 @@ def MatchAmountsFor (chk : Context → Psbt → Decision) : Prop :=
       sumValues fs - sumValues (p.outputs.map Output.txout) ≤ ctx.rules.feeCap ∧
       sumValues fs - sumValues (p.outputs.map Output.txout) ≤
         ctx.rules.feeRateCap * nominalVsize ctx.account.kind p ∧
-      (sumValues fs - ownerReturn ctx p ≤ ctx.rules.paymentCap ∨ waived ctx p .payment) ∧
-      (windowTotal ctx p day + (sumValues fs - ownerReturn ctx p) ≤ ctx.rules.dayCap ∨
-        waived ctx p .day) ∧
-      (windowTotal ctx p (30 * day) + (sumValues fs - ownerReturn ctx p) ≤ ctx.rules.monthCap ∨
-        waived ctx p .month) ∧
+      (ownerOnly ctx p = true ∨
+        ((sumValues fs - ownerReturn ctx p ≤ ctx.rules.paymentCap ∨ waived ctx p .payment) ∧
+         (windowTotal ctx p day + (sumValues fs - ownerReturn ctx p) ≤ ctx.rules.dayCap ∨
+           waived ctx p .day) ∧
+         (windowTotal ctx p (30 * day) + (sumValues fs - ownerReturn ctx p) ≤ ctx.rules.monthCap ∨
+           waived ctx p .month))) ∧
       (p.inputs.map Input.prevout).Nodup ∧ p.inputs ≠ [] ∧ p.outputs ≠ [] ∧
       (∀ e ∈ ctx.payees, ∀ c, e.cap = some c → paidTo ctx p e ≤ c ∨ waived ctx p (.payee e.name)) ∧
-      (∀ e ∈ ctx.payees, ∀ c, e.dayCap = some c →
+      (∀ e ∈ ctx.payees, ∀ c, e.dayCap = some c → paidTo ctx p e = 0 ∨
         payeeWindowTotal ctx p e day + paidTo ctx p e ≤ c ∨ waived ctx p (.payeeDay e.name)) ∧
-      (∀ e ∈ ctx.payees, ∀ c, e.monthCap = some c →
+      (∀ e ∈ ctx.payees, ∀ c, e.monthCap = some c → paidTo ctx p e = 0 ∨
         payeeWindowTotal ctx p e (30 * day) + paidTo ctx p e ≤ c ∨ waived ctx p (.payeeMonth e.name))
 
 def MatchAmountsStmt : Prop := MatchAmountsFor check
@@ -904,15 +940,18 @@ def MatchSilentFieldsFor (chk : Context → Psbt → Decision) : Prop :=
 
 def MatchSilentFieldsStmt : Prop := MatchSilentFieldsFor check
 
-/-- On MATCH every output is at or above its dust threshold, and an intended
-amount the owner entered is exactly what the named enrolled payee receives,
-with no other enrolled payee paid. -/
+/-- On MATCH every output is at or above its dust threshold, and with an
+intended payment there is exactly one payee output, it pays the named enrolled
+payee exactly the intended amount, and for a BIP 21 request its script is the
+request's address. -/
 def MatchPayeeAmountsFor (chk : Context → Psbt → Decision) : Prop :=
   ∀ ctx p, chk ctx p = .matched →
     (∀ o ∈ p.outputs, dustLimit (scriptKind o.txout.script) ≤ o.txout.value) ∧
-    (∀ n a, ctx.intended = some (n, a) →
-      (∃ e ∈ ctx.payees, e.name = n ∧ paidTo ctx p e = a) ∧
-      ∀ o ∈ p.outputs, ∀ e, payeeOf ctx o.txout.script = some e → e.name = n)
+    (∀ i, ctx.intended = some i →
+      (∃ e ∈ ctx.payees, e.name = i.payee ∧ paidTo ctx p e = i.amount) ∧
+      (p.outputs.filter (fun o => (payeeOf ctx o.txout.script).isSome)).length = 1 ∧
+      (∀ o ∈ p.outputs, ∀ e, payeeOf ctx o.txout.script = some e →
+        e.name = i.payee ∧ ∀ s, i.script = some s → o.txout.script = s))
 
 def MatchPayeeAmountsStmt : Prop := MatchPayeeAmountsFor check
 

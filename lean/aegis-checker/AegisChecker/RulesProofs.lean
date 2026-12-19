@@ -215,8 +215,8 @@ theorem match_amounts : MatchAmountsStmt := by
       simp only [Bool.and_eq_true, decide_eq_true_eq] at hg
       split at hamt
       · rename_i hle
-        simp only [List.append_eq_nil_iff, need_nil, Bool.or_eq_true, decide_eq_true_eq] at hamt
-        obtain ⟨⟨⟨hfee, hpay⟩, hday⟩, hmonth⟩ := hamt
+        simp only [List.append_eq_nil_iff, need_nil, decide_eq_true_eq] at hamt
+        obtain ⟨hfee, hdc⟩ := hamt
         unfold feeLimit at hfee
         unfold payeeCapFindings at hpc
         simp only [List.append_eq_nil_iff, List.map_eq_nil_iff, List.filter_eq_nil_iff] at hpc
@@ -225,8 +225,15 @@ theorem match_amounts : MatchAmountsStmt := by
         simp only [List.append_eq_nil_iff, need_nil] at htx
         obtain ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, _⟩, _⟩, hni⟩, hno⟩, _⟩, _⟩, _⟩, _⟩, _⟩ := htx
         refine ⟨hle, hg.1.2, Nat.le_trans hfee (Nat.min_le_right _ _),
-          Nat.le_trans hfee (Nat.min_le_left _ _), hpay, hday, hmonth, nodup_of_no_duplicates hdup,
+          Nat.le_trans hfee (Nat.min_le_left _ _), ?_, nodup_of_no_duplicates hdup,
           by simpa using hni, by simpa using hno, ?_, ?_, ?_⟩
+        · unfold debitCapFindings at hdc
+          cases ho : ownerOnly ctx p
+          · simp only [ho, Bool.false_eq_true, ite_false, List.append_eq_nil_iff, need_nil,
+              Bool.or_eq_true, decide_eq_true_eq] at hdc
+            obtain ⟨⟨hpay, hday⟩, hmonth⟩ := hdc
+            exact Or.inr ⟨hpay, hday, hmonth⟩
+          · exact Or.inl rfl
         · intro e he c hc
           have := hpayee e he
           cases hw : waived ctx p (.payee e.name)
@@ -236,15 +243,19 @@ theorem match_amounts : MatchAmountsStmt := by
         · intro e he c hc
           have := hpd e he
           cases hw : waived ctx p (.payeeDay e.name)
-          · simp only [hc, hw] at this
-            exact Or.inl (by simpa using this)
-          · exact Or.inr rfl
+          · simp only [hc, hw, Bool.not_false, Bool.and_true, Bool.and_eq_true,
+              decide_eq_true_eq, not_and, Nat.not_lt] at this
+            simp only [Bool.false_eq_true, or_false]
+            omega
+          · exact Or.inr (Or.inr rfl)
         · intro e he c hc
           have := hpm e he
           cases hw : waived ctx p (.payeeMonth e.name)
-          · simp only [hc, hw] at this
-            exact Or.inl (by simpa using this)
-          · exact Or.inr rfl
+          · simp only [hc, hw, Bool.not_false, Bool.and_true, Bool.and_eq_true,
+              decide_eq_true_eq, not_and, Nat.not_lt] at this
+            simp only [Bool.false_eq_true, or_false]
+            omega
+          · exact Or.inr (Or.inr rfl)
       · simp at hamt
     · simp at hamt
 
@@ -293,13 +304,13 @@ theorem match_payee_amounts : MatchPayeeAmountsStmt := by
     unfold outputFindings at hnil
     simp only [List.append_eq_nil_iff, need_nil, decide_eq_true_eq] at hnil
     exact hnil.1.1.2
-  · intro n a hi
+  · intro i hi
     unfold intendedFindings at hint
     rw [hi] at hint
     simp only [List.append_eq_nil_iff, List.map_eq_nil_iff, List.filter_eq_nil_iff] at hint
-    obtain ⟨hfind, hother⟩ := hint
-    refine ⟨?_, ?_⟩
-    · cases hf : ctx.payees.find? (fun e => e.name == n) with
+    obtain ⟨⟨⟨hfind, hcount⟩, hscript⟩, hother⟩ := hint
+    refine ⟨?_, by simpa [need_nil] using hcount, ?_⟩
+    · cases hf : ctx.payees.find? (fun e => e.name == i.payee) with
       | none => rw [hf] at hfind; simp at hfind
       | some e =>
         rw [hf] at hfind
@@ -310,7 +321,10 @@ theorem match_payee_amounts : MatchPayeeAmountsStmt := by
     · intro o ho e he
       have := hother o ho
       simp only [he, bne_iff_ne, ne_eq, Decidable.not_not] at this
-      exact this
+      refine ⟨this, fun s hs => ?_⟩
+      rw [hs] at hscript
+      simp only [need_nil, List.all_eq_true, List.mem_filter, beq_iff_eq] at hscript
+      exact hscript o ⟨ho, by simp [he]⟩
 
 /-! ## Non-vacuity (lesson L-261216-qzii)
 

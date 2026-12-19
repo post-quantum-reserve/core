@@ -152,7 +152,8 @@ def holdRecord (h : HoldRecord) : Json :=
 def context (c : Context) (acct : Nat) : Json :=
   Json.mkObj [("now", num c.now), ("account", num acct), ("payees", arr payee c.payees),
     ("rules", rules c.rules), ("history", arr approval c.history), ("chain", chainState c.chain),
-    ("intended", opt (fun (q : String × Nat) => Json.mkObj [("name", Json.str q.1), ("amount", num q.2)]) c.intended),
+    ("intended", opt (fun (q : Intended) => Json.mkObj [("name", Json.str q.payee), ("amount", num q.amount),
+      ("script", opt hex q.script)]) c.intended),
     ("hold", opt holdRecord c.hold)]
 
 def finding : Finding → Json
@@ -196,6 +197,8 @@ def finding : Finding → Json
   | .dustOutput s => tagged "dust_output" [hex s]
   | .intendedAmountMismatch n => tagged "intended_amount_mismatch" [Json.str n]
   | .unintendedPayee s => tagged "unintended_payee" [hex s]
+  | .intendedOutputCount n => tagged "intended_output_count" [Json.str n]
+  | .intendedScriptMismatch n => tagged "intended_script_mismatch" [Json.str n]
   | .payeeDayCapExceeded n => tagged "payee_day_cap_exceeded" [Json.str n]
   | .payeeMonthCapExceeded n => tagged "payee_month_cap_exceeded" [Json.str n]
 

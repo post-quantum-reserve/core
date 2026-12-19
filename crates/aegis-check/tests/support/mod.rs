@@ -277,7 +277,11 @@ pub fn context(v: &Value, accounts: &[Account]) -> Context {
             }),
             mtp: u(&c["mtp"]),
         },
-        intended: opt(&v["intended"], |q| (s(&q["name"]), u(&q["amount"]))),
+        intended: opt(&v["intended"], |q| Intended {
+            payee: s(&q["name"]),
+            amount: u(&q["amount"]),
+            script: opt(&q["script"], bytes),
+        }),
         hold: opt(&v["hold"], |h| HoldRecord {
             txid: arr32(&h["txid"]),
             confirmed_at: u(&h["confirmed_at"]),
@@ -348,6 +352,8 @@ pub fn finding(v: &Value) -> Finding {
         "dust_output" => DustOutput(bytes(&a[0])),
         "intended_amount_mismatch" => IntendedAmountMismatch(s(&a[0])),
         "unintended_payee" => UnintendedPayee(bytes(&a[0])),
+        "intended_output_count" => IntendedOutputCount(s(&a[0])),
+        "intended_script_mismatch" => IntendedScriptMismatch(s(&a[0])),
         "payee_day_cap_exceeded" => PayeeDayCapExceeded(s(&a[0])),
         "payee_month_cap_exceeded" => PayeeMonthCapExceeded(s(&a[0])),
         t => panic!("finding {t}"),
