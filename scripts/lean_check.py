@@ -26,10 +26,17 @@ module. The executable roots come from
 Lake itself: a lakefile.lean is translated with `lake translate-config toml`,
 so strings, comments, attributes and «» names are read exactly as
 `lake build` reads them, and a lakefile that Lake cannot load fails the check.
+Module names are kept as path components, so `«A.B»` (file A.B.lean) is not
+`A.B` (file A/B.lean). A package that moves its sources or build outputs
+(srcDir, buildDir, leanLibDir, lakeDir, packagesDir), nests another Lake
+package, or depends on anything but a local path fails the check, because
+coverage assumes the default layout. lean_export.lean refuses unsafe,
+@[extern] and @[implemented_by] constants, which the checkers never see.
 Prints one Markdown table row: package, coverage, result, wall time and peak
 RSS of the largest child process.
 """
 import argparse
+import json
 import re
 import resource
 import subprocess
@@ -43,10 +50,16 @@ TEXT_ONLY = {"lakefile.lean"}
 MANIFEST = "AxiomCheck.lean"
 EXPORTER = Path(__file__).resolve().with_name("lean_export.lean")
 NAME_PART = re.compile(r"«([^»]*)»|([^.«»]+)")
+# Lake settings that move sources or build outputs; coverage assumes the defaults
+DIR_KEYS = {"srcDir": ".", "buildDir": ".lake/build", "leanLibDir": "lib/lean",
+            "lakeDir": ".lake", "packagesDir": ".lake/packages"}
 
 
-def lean_name(name: str) -> str:
-    """Module name `A.«b-c».D` -> `A.b-c.D`, as its file path A/b-c/D.lean spells it."""
+def lean_name(name: str) -> tuple[str, ...]:
+    """Module name `A.«b-c».D` -> ("A", "b-c", "D"), the components of its path A/b-c/D.lean.
+
+    Components stay separate, so `«A.B»` (file A.B.lean) and `A.B` (file A/B.lean) differ.
+    """
     parts, i = [], 0
     while True:
         part = NAME_PART.match(name, i)
@@ -55,29 +68,59 @@ def lean_name(name: str) -> str:
         parts.append(part.group(1) if part.group(1) is not None else part.group(2))
         i = part.end()
         if i == len(name):
-            return ".".join(parts)
+            break
         if name[i] != ".":
             raise ValueError(f"not a Lean module name: {name!r}")
         i += 1
+    if any(p in ("", ".", "..") or "/" in p for p in parts):
+        raise ValueError(f"not a Lean module name: {name!r}")
+    return tuple(parts)
+
+
+def check_package(pkg: Path) -> None:
+    """Refuse nested Lake packages and non-path dependencies (both are outside coverage)."""
+    for f in pkg.rglob("lakefile.*"):
+        rel = f.relative_to(pkg)
+        if rel.parts[0] != ".lake" and len(rel.parts) > 1 and f.suffix in (".lean", ".toml"):
+            raise ValueError(f"nested Lake package {rel} is not supported")
+    manifest = pkg / "lake-manifest.json"
+    if manifest.is_file():
+        for dep in json.loads(manifest.read_text()).get("packages", []):
+            if dep.get("type") != "path":
+                raise ValueError(f"dependency {dep.get('name')!r} is not a local path")
 
 
 def lake_config(pkg: Path) -> dict:
     """The package configuration as Lake loads it, in Lake's TOML form."""
+    check_package(pkg)
     if (pkg / "lakefile.toml").is_file() and (pkg / "lakefile.lean").is_file():
         # Lake would load lakefile.lean; refuse rather than guess which one a reader means.
         raise ValueError("both lakefile.lean and lakefile.toml are present")
     if (pkg / "lakefile.toml").is_file():
-        return tomllib.loads((pkg / "lakefile.toml").read_text())
+        config = tomllib.loads((pkg / "lakefile.toml").read_text())
+        check_dirs(config)
+        return config
     if not (pkg / "lakefile.lean").is_file():
         return {}
     with tempfile.TemporaryDirectory() as d:
         out = Path(d) / "lakefile.toml"
         subprocess.run(["lake", "translate-config", "toml", str(out)], cwd=pkg, check=True,
                        stdout=subprocess.DEVNULL)
-        return tomllib.loads(out.read_text())
+        config = tomllib.loads(out.read_text())
+    check_dirs(config)
+    return config
 
 
-def exe_roots(pkg: Path) -> set[str]:
+def check_dirs(config: dict) -> None:
+    """Refuse a package that moves sources or build outputs (coverage assumes the defaults)."""
+    targets = [config] + config.get("lean_lib", []) + config.get("lean_exe", [])
+    for table in targets:
+        for key, default in DIR_KEYS.items():
+            if key in table and table[key].rstrip("/") not in (default, f"./{default}"):
+                raise ValueError(f"non-default {key} = {table[key]!r} is not supported")
+
+
+def exe_roots(pkg: Path) -> set[tuple[str, ...]]:
     """Root modules of the package's lean_exe targets (Lake defaults root to the name)."""
     return {lean_name(e.get("root", e["name"])) for e in lake_config(pkg).get("lean_exe", [])}
 
@@ -101,8 +144,8 @@ def modules(pkg: Path) -> list[Path]:
     return split_modules(pkg)[0]
 
 
-def module_name(rel: Path) -> str:
-    return ".".join(rel.with_suffix("").parts)
+def module_name(rel: Path) -> tuple[str, ...]:
+    return rel.with_suffix("").parts
 
 
 def is_manifest(text: str) -> bool:
@@ -145,7 +188,7 @@ def replay(pkg: Path, libs: list[Path], exes: list[Path], paranoid: bool) -> int
     groups = ([([module_name(rel) for rel in libs], False)] if libs else []) + \
         [([module_name(rel)], True) for rel in exes]
     for names, thms_only in groups:
-        code = replay_group(pkg, names, thms_only, paranoid)
+        code = replay_group(pkg, ["/".join(name) for name in names], thms_only, paranoid)
         if code:
             return code
     return 0
@@ -178,8 +221,8 @@ def main(argv=None) -> int:
     try:  # the lakefile is evaluated once; OSError includes a missing `lake`
         libs, exes = split_modules(args.pkg) if args.pkg.is_dir() else ([], [])
         missing = uncovered(args.pkg, libs + exes)
-    except (OSError, ValueError, KeyError, subprocess.CalledProcessError,
-            tomllib.TOMLDecodeError) as err:
+    except (OSError, ValueError, KeyError, AttributeError, subprocess.CalledProcessError,
+            tomllib.TOMLDecodeError) as err:  # json.JSONDecodeError is a ValueError
         print(f"::error::{args.pkg}: cannot read the Lake configuration: {err}", file=sys.stderr)
         return 1
     if not libs + exes:
@@ -198,6 +241,9 @@ def main(argv=None) -> int:
     else:
         code = replay(args.pkg, libs, exes, args.paranoid)
         result = "accepted" if code == 0 else f"failed (exit {code})"
+        if code:
+            print(f"::error::{args.pkg}: external checker replay failed (exit {code})",
+                  file=sys.stderr)
     wall = time.monotonic() - start
 
     rss_mib = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024

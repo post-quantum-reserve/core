@@ -105,10 +105,10 @@ class CoverageTests(unittest.TestCase):
 
     def test_exe_roots_toml(self):
         cases = [
-            (LAKEFILE_TOML, {"Axioms", "ExportVectors"}),
-            ("[[lean_exe]]\nname = 'axioms'\nroot = 'Axioms'\n", {"Axioms"}),
-            ('[[lean_exe]]\nname = "Axioms"\n', {"Axioms"}),
-            ('[[lean_exe]]\nname = "tool"\nroot = "Pkg.«my-tool»"\n', {"Pkg.my-tool"}),
+            (LAKEFILE_TOML, {("Axioms",), ("ExportVectors",)}),
+            ("[[lean_exe]]\nname = 'axioms'\nroot = 'Axioms'\n", {("Axioms",)}),
+            ('[[lean_exe]]\nname = "Axioms"\n', {("Axioms",)}),
+            ('[[lean_exe]]\nname = "tool"\nroot = "Pkg.«my-tool»"\n', {("Pkg", "my-tool")}),
             ('[[lean_lib]]\nname = "Pkg"\nroot = "Pkg.Orphan"\n', set()),
         ]
         for text, roots in cases:
@@ -117,9 +117,13 @@ class CoverageTests(unittest.TestCase):
                 self.assertEqual(m.exe_roots(Path(d)), roots)
 
     def test_lean_name(self):
-        self.assertEqual(m.lean_name("Pkg.«my-tool».X"), "Pkg.my-tool.X")
-        self.assertEqual(m.lean_name("«export-vectors»"), "export-vectors")
-        for bad in ["", "Pkg.", ".Pkg", "Pkg..X", "«open", "Pkg.«a»b"]:
+        self.assertEqual(m.lean_name("Pkg.«my-tool».X"), ("Pkg", "my-tool", "X"))
+        self.assertEqual(m.lean_name("«export-vectors»"), ("export-vectors",))
+        # Richard's Gemini review on c2218cc: «A.B» is the file A.B.lean, not A/B.lean
+        self.assertEqual(m.lean_name("«A.B»"), ("A.B",))
+        self.assertNotEqual(m.lean_name("«A.B»"), m.lean_name("A.B"))
+        for bad in ["", "Pkg.", ".Pkg", "Pkg..X", "«open", "Pkg.«a»b", "«»", "«..».X",
+                    "«.»", "«a/b»"]:
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 m.lean_name(bad)
 
@@ -129,17 +133,17 @@ class CoverageTests(unittest.TestCase):
         # string holding a whole `lean_exe` block, a same-line attribute and a hierarchical
         # «» name. Lake reads each one as `lake build` does.
         cases = [
-            (LAKEFILE, {"Axioms", "ExportVectors"}),
+            (LAKEFILE, {("Axioms",), ("ExportVectors",)}),
             ("/-\n  root := `Pkg.Orphan\n-/\n-- root := `Pkg.Other\n", set()),
-            ("lean_exe Axioms\n", {"Axioms"}),
-            ("lean_exe «export-vectors» where root := `«ExportVectors»\n", {"ExportVectors"}),
-            ('lean_exe tool where\n  moreLeanArgs := #["--x"]\n  root := `Tool\n', {"Tool"}),
+            ("lean_exe Axioms\n", {("Axioms",)}),
+            ("lean_exe «export-vectors» where root := `«ExportVectors»\n", {("ExportVectors",)}),
+            ('lean_exe tool where\n  moreLeanArgs := #["--x"]\n  root := `Tool\n', {("Tool",)}),
             ('lean_exe axioms where\n  moreLinkArgs := #["note: root := Pkg.Orphan"]\n'
-             "  root := `Axioms\n", {"Axioms"}),
+             "  root := `Axioms\n", {("Axioms",)}),
             ('def doc := "\nlean_exe fake where\n  root := `Pkg.Orphan\n"\n', set()),
-            ("@[default_target] lean_exe axioms where\n  root := `Axioms\n", {"Axioms"}),
-            ("lean_exe tool where\n  root := `Pkg.«my-tool»\n", {"Pkg.my-tool"}),
-            ('def raw := r#"/-"#\nlean_exe tool where\n  root := `Tool\n', {"Tool"}),
+            ("@[default_target] lean_exe axioms where\n  root := `Axioms\n", {("Axioms",)}),
+            ("lean_exe tool where\n  root := `Pkg.«my-tool»\n", {("Pkg", "my-tool")}),
+            ('def raw := r#"/-"#\nlean_exe tool where\n  root := `Tool\n', {("Tool",)}),
         ]
         for text, roots in cases:
             with self.subTest(text=text), tempfile.TemporaryDirectory() as d:
@@ -206,6 +210,15 @@ class CoverageTests(unittest.TestCase):
             ({"Pkg.lean": sorry, "Tool.lean": exe}, 1),
             ({"Pkg.lean": clean, "Tool.lean": def_proof + exe}, 1),
             ({"Pkg.lean": clean + "def _bad : False := by sorry\n", "Tool.lean": exe}, 1),
+            # Richard's Gemini review on c2218cc: code the external checkers never see
+            ({"Pkg.lean": clean + "unsafe def u : Nat := 0\n", "Tool.lean": exe}, 1),
+            ({"Pkg.lean": clean + "def impl (n : Nat) : Nat := n\n"
+              "@[implemented_by impl] def f (n : Nat) : Nat := n + 1\n", "Tool.lean": exe}, 1),
+            ({"Pkg.lean": clean + '@[extern "c_f"] def g (n : Nat) : Nat := n\n',
+              "Tool.lean": exe}, 1),
+            ({"Pkg.lean": clean, "Tool.lean": "unsafe def u : Nat := 0\n" + exe}, 1),
+            # ...but Lean's own `C.ctorIdx` (implemented by the unsafe `C.ctorIdx._impl`) is fine
+            ({"Pkg.lean": clean + "inductive C where\n  | a | b\n", "Tool.lean": exe}, 0),
         ]
         for files, expected in cases:
             with self.subTest(files=files), tempfile.TemporaryDirectory() as d:
@@ -231,6 +244,69 @@ class CoverageTests(unittest.TestCase):
             subprocess.run(["lake", "build"], cwd=pkg, check=True, capture_output=True)
             self.assertEqual(m.uncovered(pkg), [])
             self.assertEqual(m.main([d, "--paranoid"]), 1)
+
+    def test_dotted_guillemet_root_does_not_hide_a_module(self):
+        # Richard's Gemini review on c2218cc: root `«A.B»` names the file A.B.lean, so it must
+        # not turn the library module A/B.lean into an exe root.
+        with tempfile.TemporaryDirectory() as d:
+            pkg = Path(d)
+            touch(pkg, "A.lean", "A/B.lean", "A.B.lean")
+            (pkg / "lakefile.toml").write_text(
+                '[[lean_lib]]\nname = "A"\n\n[[lean_exe]]\nname = "t"\nroot = "«A.B»"\n')
+            libs, exes = m.split_modules(pkg)
+            self.assertEqual(libs, [Path("A/B.lean"), Path("A.lean")])
+            self.assertEqual(exes, [Path("A.B.lean")])
+
+    def test_moved_source_or_build_dirs_fail_closed(self):
+        # Richard's Gemini review on c2218cc: coverage looks in ./ and .lake/build/lib/lean.
+        for key, value in [("srcDir", "src"), ("buildDir", "out"), ("leanLibDir", "olean"),
+                           ("lakeDir", "lk"), ("packagesDir", "deps")]:
+            for where in ("package", "lean_lib", "lean_exe"):
+                with self.subTest(key=key, where=where), tempfile.TemporaryDirectory() as d:
+                    pkg = Path(d)
+                    touch(pkg, "Pkg.lean", ".lake/build/lib/lean/Pkg.olean")
+                    line = f'{key} = "{value}"\n'
+                    text = ('name = "p"\n' + line if where == "package" else "") + \
+                        f'[[{where}]]\nname = "Pkg"\n' + (line if where != "package" else "")
+                    (pkg / "lakefile.toml").write_text(text)
+                    with self.assertRaises(ValueError):
+                        m.lake_config(pkg)
+                    self.assertEqual(m.main([d]), 1)
+        with tempfile.TemporaryDirectory() as d:  # spelled-out defaults are fine
+            pkg = Path(d)
+            (pkg / "lakefile.toml").write_text('srcDir = "."\nbuildDir = ".lake/build"\n')
+            self.assertEqual(m.lake_config(pkg), {"srcDir": ".", "buildDir": ".lake/build"})
+
+    @needs_lake
+    def test_moved_dirs_in_lakefile_lean_fail_closed(self):
+        for body in ['package p where\n  srcDir := "src"\n',
+                     'package p\nlean_lib Pkg where\n  srcDir := "src"\n']:
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as d:
+                pkg = Path(d)
+                (pkg / "lean-toolchain").write_text(TOOLCHAIN)
+                (pkg / "lakefile.lean").write_text("import Lake\nopen Lake DSL\n" + body)
+                with self.assertRaises(ValueError):
+                    m.lake_config(pkg)
+
+    def test_nested_package_or_git_dependency_fails_closed(self):
+        # Richard's Gemini review on c2218cc (minor): both sit outside the coverage walk.
+        with tempfile.TemporaryDirectory() as d:
+            pkg = Path(d)
+            touch(pkg, "Pkg.lean", "Sub/lakefile.toml", ".lake/packages/x/lakefile.toml")
+            (pkg / "lakefile.toml").write_text('[[lean_lib]]\nname = "Pkg"\n')
+            with self.assertRaises(ValueError):
+                m.lake_config(pkg)
+        with tempfile.TemporaryDirectory() as d:
+            pkg = Path(d)
+            touch(pkg, ".lake/packages/x/lakefile.toml")  # fetched packages are not nested
+            (pkg / "lakefile.toml").write_text('[[lean_lib]]\nname = "Pkg"\n')
+            (pkg / "lake-manifest.json").write_text(
+                '{"packages": [{"type": "path", "name": "CoreLemmas", "dir": "../CoreLemmas"}]}')
+            self.assertEqual(m.lake_config(pkg), {"lean_lib": [{"name": "Pkg"}]})
+            (pkg / "lake-manifest.json").write_text(
+                '{"packages": [{"type": "git", "name": "x", "url": "https://example.invalid"}]}')
+            with self.assertRaises(ValueError):
+                m.lake_config(pkg)
 
     def test_symlinked_olean_is_not_coverage(self):
         # Muse review on 740a377: a symlinked .olean, or a symlinked directory below .lake.

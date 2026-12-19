@@ -269,7 +269,9 @@ jobs:
 
   g2-lake-packages:
     name: "G2 replay: list Lake packages"
+    needs: docs-and-manifests
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       pkgs: ${{ steps.find.outputs.pkgs }}
     steps:
@@ -291,7 +293,8 @@ jobs:
     needs: g2-lake-packages
     runs-on: ubuntu-latest
     continue-on-error: true
-    timeout-minutes: 120
+    # Each package took under 2 minutes on 2026-12-19; a hang should not hold a runner.
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -335,6 +338,13 @@ jobs:
         env:
           LEAN_CHECK_REQUIRE_LAKE: "1"
         run: python3 -m unittest discover -s scripts -p test_lean_check.py -v
+
+      # The job is non-blocking, so its check shows green even when a step fails: say so.
+      - name: Report a failed replay
+        if: failure()
+        run: |
+          echo "::warning::G2 replay failed for $PKG (non-blocking); see the step logs above"
+          echo "**G2 replay failed for \`$PKG\` (non-blocking).**" >> "$GITHUB_STEP_SUMMARY"
 
   g1-spec-lock:
     name: "G1: Spec-Lock Integrity Check"

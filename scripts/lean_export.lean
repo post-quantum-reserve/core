@@ -1,11 +1,16 @@
 /-
 Export the constants declared in the given modules, with everything they depend on, for
 `lake check --from-export` (#83). Used by scripts/lean_check.py:
-lake env lean --run ../../scripts/lean_export.lean [--theorems-only] -- Mod1 Mod2 ... > export.ndjson
+lake env lean --run ../../scripts/lean_export.lean [--theorems-only] -- A/B C ... > export.ndjson
+Modules are given as `/`-separated name components (the module's path without `.lean`), so
+a component holding a dot, such as `«A.B»`, stays one component.
 Unlike `lake check`, this leaves out the unused rest of the imported prelude and `Std`.
 `--theorems-only` (for lean_exe roots) exports only the modules' proofs (theorems, axioms,
 and definitions or opaques whose type is a proposition) with their dependencies, and prints
 nothing when there are none.
+Fails if a constant declared in the given modules is `unsafe`, `@[extern]` or
+`@[implemented_by]`: the external checkers never see such code, and no package here uses it.
+Lean's generated `I.ctorIdx` and its unsafe `I.ctorIdx._impl` are the one exception.
 -/
 import LeanExport.Basic
 open Lean
@@ -18,22 +23,36 @@ def isPropType (env : Environment) (ty : Expr) : IO Bool := do
     return b
   catch _ => return true
 
+/-- Lean's own `I.ctorIdx`, which it compiles through the unsafe `I.ctorIdx._impl`
+(Lean/Meta/Constructions/CtorIdx.lean); only these two are let through. -/
+def generatedCtorIdx (env : Environment) (n : Name) : Bool :=
+  let isInd (i : Name) := env.find? i matches some (.inductInfo _)
+  match n with
+  | .str (.str i "ctorIdx") "_impl" => isInd i
+  | .str i "ctorIdx" => isInd i && Compiler.getImplementedBy? env n == some (n.str "_impl")
+  | _ => false
+
 def main (args : List String) : IO Unit := do
   -- `--` always ends the options, so a module named «--theorems-only» stays a module
   let (thmsOnly, mods) ← match args with
     | "--theorems-only" :: "--" :: mods => pure (true, mods)
     | "--" :: mods => pure (false, mods)
-    | _ => throw <| IO.userError "usage: lean_export.lean [--theorems-only] -- Mod1 Mod2 ..."
+    | _ => throw <| IO.userError "usage: lean_export.lean [--theorems-only] -- A/B C ..."
   initSearchPath (← findSysroot)
-  -- split by hand: `String.toName` reads `Pkg.01` as a numeric component
-  let mods := mods.toArray.map fun s => (s.splitOn ".").foldl Name.str .anonymous
+  -- split by hand on `/`: `String.toName` reads `Pkg.01` as a numeric component and `«A.B»`
+  -- as two components
+  let mods := mods.toArray.map fun s => (s.splitOn "/").foldl Name.str .anonymous
   if mods.isEmpty then throw <| IO.userError "lean_export: no modules given"
-  let env ← importModules (mods.map ({ module := · })) {}
+  -- `importAll` also loads `module`-private declarations from `.olean.private`
+  let env ← importModules (mods.map ({ module := ·, importAll := true })) {}
   -- keep private and `_`-named proofs; skip other compiler-generated definitions
   let mut own := #[]
   for (n, ci) in env.constants.toList do
     let some idx := env.getModuleIdxFor? n | continue
     unless mods.contains env.header.moduleNames[idx.toNat]! do continue
+    if (ci.isUnsafe || isExtern env n || (Compiler.getImplementedBy? env n).isSome)
+        && !generatedCtorIdx env n then
+      throw <| IO.userError s!"lean_export: {n} is unsafe, @[extern] or @[implemented_by]"
     -- a proof is a theorem, an axiom, or a definition or opaque whose type is a Prop
     let proof ← if ci matches .thmInfo _ | .axiomInfo _ then pure true
       else if ci matches .defnInfo _ | .opaqueInfo _ then isPropType env ci.type
