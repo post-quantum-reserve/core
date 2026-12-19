@@ -7,6 +7,8 @@
 
 An earlier draft listed twelve "agent-readiness" items as a roadmap of their own. Reviewers showed that this would become a second source of truth and drift. On `main` today there is no node, RPC or wallet, so before Testnet v0 an item is worth doing only if it makes a project claim smaller or easier to check. This page records where each item now lives, and what was corrected.
 
+For proposed experiments across money, software and custody, see the [verification questions and local inventory view](verification-applications.md). They do not establish that any product behavior has been verified.
+
 ## Near-term coverage (items 1–5)
 
 | Topic | Where it lives | Notes |
