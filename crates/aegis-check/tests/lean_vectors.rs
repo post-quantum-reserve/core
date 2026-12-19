@@ -247,3 +247,20 @@ fn many_inputs_check_quickly() {
     assert_eq!(dups, 2);
     assert!(t.elapsed().as_secs() < 3, "took {:?}", t.elapsed());
 }
+
+/// Output classification is not quadratic: 30,000 outputs to one fresh self
+/// script (each asking whether any output pays a payee) check quickly.
+#[test]
+fn many_self_outputs_check_quickly() {
+    let v = lean_vectors()
+        .into_iter()
+        .find(|v| v.name == "r_self_transfer")
+        .expect("r_self_transfer");
+    let mut p = v.psbt.clone();
+    let proto = p.outputs[0].clone();
+    p.outputs = vec![proto; 30_000];
+    let t = std::time::Instant::now();
+    let fs = findings(&v.ctx, &p);
+    assert!(!fs.is_empty());
+    assert!(t.elapsed().as_secs() < 3, "took {:?}", t.elapsed());
+}

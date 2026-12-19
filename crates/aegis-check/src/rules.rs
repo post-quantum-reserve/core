@@ -17,6 +17,7 @@
 //!   cooling_off`, `synced_at + day` and `time + len` saturate, which can only
 //!   matter beyond the year 584 billion.
 
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 pub type Bytes = Vec<u8>;
@@ -648,7 +649,11 @@ struct View<'a> {
     p: &'a Psbt,
     taproot: bool,
     /// Scripts this transaction spends, from established funding only (`spentScripts`).
-    spent: Vec<&'a [u8]>,
+    spent: BTreeSet<&'a [u8]>,
+    /// `locate` as a map: each script's first in-bound key, in table order.
+    owned: BTreeMap<&'a [u8], &'a DerivedKey>,
+    /// Some output pays an enrolled payee (`hasPayee`).
+    has_payee: bool,
 }
 
 impl<'a> View<'a> {
@@ -659,12 +664,34 @@ impl<'a> View<'a> {
             .iter()
             .filter_map(|i| funding(ctx, taproot, i).map(|t| t.script.as_slice()))
             .collect();
+        // Computed once so no rule is quadratic in outputs or table size.
+        let a = &ctx.account;
+        let mut owned = BTreeMap::new();
+        for k in a
+            .keys
+            .iter()
+            .filter(|k| (k.index as u64) < bound(a, k.chain))
+        {
+            owned.entry(k.script.as_slice()).or_insert(k);
+        }
+        // `classify` answers Payee exactly when `payee_of` finds an entry.
+        let has_payee = p
+            .outputs
+            .iter()
+            .any(|o| payee_of(ctx, &o.txout.script).is_some());
         View {
             ctx,
             p,
             taproot,
             spent,
+            owned,
+            has_payee,
         }
+    }
+
+    /// `locate`, from the map.
+    fn locate(&self, s: &[u8]) -> Option<&'a DerivedKey> {
+        self.owned.get(s).copied()
     }
 
     fn funding(&self, i: &'a Input) -> Option<&'a TxOut> {
@@ -763,7 +790,7 @@ fn input_findings(v: &View, i: &Input) -> Vec<Finding> {
     let fund = v.funding(i);
     fs.extend(need(fund.is_some(), Finding::FundingMissing(i.prevout)));
     if let Some(t) = fund {
-        match locate(a, &t.script) {
+        match v.locate(&t.script) {
             None => fs.push(Finding::InputNotOwned(i.prevout)),
             Some(k) => fs.extend(need(
                 i.derivations.iter().all(|d| derivation_matches(a, k, d))
@@ -828,17 +855,13 @@ fn classify<'a>(v: &View<'a>, o: &Output) -> OutputClass<'a> {
     if let Some(e) = payee_of(v.ctx, s) {
         return OutputClass::Payee(e);
     }
-    match locate(&v.ctx.account, s) {
+    match v.locate(s) {
         Some(k) if fresh(v, s) => match k.chain {
             Chain::Internal => OutputClass::Change(k),
             Chain::External => OutputClass::SelfOut(k),
         },
         _ => OutputClass::Unknown,
     }
-}
-
-fn is_payee(v: &View, o: &Output) -> bool {
-    matches!(classify(v, o), OutputClass::Payee(_))
 }
 
 fn is_change(v: &View, o: &Output) -> bool {
@@ -850,7 +873,7 @@ fn is_self(v: &View, o: &Output) -> bool {
 }
 
 fn has_payee(v: &View) -> bool {
-    v.p.outputs.iter().any(|o| is_payee(v, o))
+    v.has_payee
 }
 
 pub fn output_key_allowed(a: &Account, v: u32, owner_output: bool, k: OutputKey) -> bool {
