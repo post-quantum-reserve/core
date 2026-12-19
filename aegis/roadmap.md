@@ -20,10 +20,11 @@ flowchart LR
     S3["v1 release:<br/>trial, store"]:::todo
     S4["Later phases"]:::todo
     P241 --> P250 --> P258 --> P260 --> P257 --> P263
-    P250 --> P261 --> P263
+    P250 --> P261 --> S2
     P259 --> P263
     P263 --> P264
-    P263 --> S1 --> S2 --> S3 --> S4
+    P263 --> S2
+    P257 --> S1 --> S2 --> S3 --> S4
     classDef ready stroke:#2e7d32,stroke-width:2px
     classDef todo stroke-dasharray:4 4
 ```
@@ -92,7 +93,7 @@ Five PRs (#257, #258, #260, #261, #263) are stacked on #250's branch, which is s
 | --- | --- | --- | --- |
 | 1 | #259 QR codec | Merge | #263's QR layer |
 | 2 | #241 Lean rules | Merge (two counted passes and green CI on the current head) | #250 and the PRs stacked on it |
-| 3 | #250, then #258, #260, #257; #261 in parallel | Review and merge as each retargets with green CI | #263 |
+| 3 | #250, then #258, #260, #257; #261 in parallel | Review and merge as each retargets with green CI | Phase 1 exit (aegis-check); #263 and the chain source in the app |
 | 4 | #263 Android app | Review after it retargets; install on a phone | Device testing |
 | 5 | #264 APK workflow | Answer the standing DeepSeek REQUEST CHANGES, maintainer pass, `spec-lock-approved`; choose its landing order relative to #263 and where the Gradle licence gate belongs | Debug APK from CI |
 | 6 | Backup posture and broadcast path | Decide the two open rows in §2 | v1 release |

@@ -292,17 +292,17 @@ The kernel proof (§9, phase 5) will say: on every input, the pinned AArch64 ker
 
 ## 9. Verification
 
-The proof obligations in [verification.md](verification.md) carry over with these placements.
+The proof obligations in [verification.md](verification.md) carry over with these placements. They are phase 5 proof targets (#268): version 1 proves none of them and covers them with unit tests, vector tests and differential tests against Bitcoin Core.
 
 | Contract | Where it applies in the phone verifier |
 | --- | --- |
 | P1 Payment integrity | Payee and change classification (§5.1, §5.2), generalised from one payee to every non-change output in the payee book |
 | P2 Conservation | Fee and debit (§5.2) |
 | P3 Authority | Payee book, rules and enrolled account as the authenticated instruction |
-| P4 Presentation | The summary screen (§6), including network and ordered inputs, proved to round-trip through an independent reader |
+| P4 Presentation | The summary screen (§6), including network and ordered inputs, to be proved in phase 5 to round-trip through an independent reader |
 | P5 Execution integrity | Relay release of a PSBT rebuilt from the approved bytes (§3.1) and the signed-transaction checks (§5.4) |
 
-The binary proof stays limited to the decision kernel, as agreed in [verification.md §3](verification.md#3-active-payment-verification-plan). Phones run AArch64, so when the phase 5 kernel is pinned it must be the same code the app ships, not a stand-in. Version 1 claims no pinned, proved kernel. QR decoding, PSBT map parsing, BIP32 derivation, the screen and broadcasting stay outside the binary proof and are checked by source-level models, bounded checks and differential tests against Bitcoin Core.
+The binary proof stays limited to the decision kernel, as agreed in [verification.md §3](verification.md#3-active-payment-verification-plan). Phones run AArch64, so when the phase 5 kernel is pinned it must be the same code the app ships, not a stand-in. Version 1 claims no pinned, proved kernel. QR decoding, PSBT map parsing, BIP32 derivation, the screen and broadcasting stay outside the binary proof. In version 1 they are checked by unit tests, vector tests and differential tests against Bitcoin Core; source-level reference definitions (#252) and bounded checks are phase 5 work.
 
 Version 1 is to support P2WPKH and P2TR key-path spends in Relay mode, because many current wallets default to P2TR. Both profiles have the same version 1 target boundary (§8.4): the §§5.1–5.3, 5.5 and 5.6 decision rules proved in the abstract Lean model (#241); §5.4, approval state, byte parsing, hashing and BIP 32 tested in Rust only; and the Rust checker tested against the model's vectors, official BIP vectors and Bitcoin Core differential tests. `PaymentGuaranteesSpec.lean` and the pinned AArch64 kernel proof, covering P2WPKH and P2TR over the full §5.2 policy table, move to phase 5 (#268).
 

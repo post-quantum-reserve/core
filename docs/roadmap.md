@@ -34,7 +34,7 @@ No phase has a date yet, because `crates/node` has no estimate.
 | EmissionSpec re-lock to the `K = 10 y` schedule | #126, #142 | — | Not started; `EmissionSpec.lean` and `emission.rs` still hold the legacy 210,000-block halving | One `spec-lock-approved` PR: 21 anchors in a consensus-only vector file (split from the toy Merkle samples in `verified_vectors.json`), replace the "subsidy eventually zero" statement, division-free check | — (SpendSpec waits on it) |
 | BLAKE3 inner PoW hash, §8(b) | none yet | — | Pending (`ARCHITECTURE.md` §8 evidence register); not in `crates/crypto-diff` | Pinned pure-Rust G0 implementation, designer test vectors, two-implementation differential tests including exact 144 B headers | — |
 
-Supporting gate work: #265 (Lean multi-checker replay for #83) and #266 (bind locked theorem types to their statements in every Lean package).
+Supporting gate work: #265 (Lean multi-checker replay for #83; it lands advisory, with `continue-on-error` and the PR tree's own scripts, so closing #83's blocking G2 criterion still needs a follow-up G1 PR that runs trusted-base scripts (L009) and removes `continue-on-error`) and #266 (bind locked theorem types to their statements in every Lean package).
 
 ## 2. Node, genesis and Testnet v0 launch
 
@@ -60,9 +60,9 @@ After Mainnet there is no later ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §1), s
 | --- | --- | --- |
 | Mainnet emission sign-off on the capped schedule parameters: `K` = 10 years or another capped `K` or curve under the 21,000,000 cap, informed by #152's counterfactuals | #126, #152 | Testnet schedule fixed; Mainnet parameters open. An uncapped tail is ruled out by Constitution §1.2 unless that section were amended |
 | Mechanical Rust→Lean extraction of emission (`U128`) | #80, #113 | #113 has a confirmed blocking CI finding and targets the legacy schedule |
-| Kani harnesses on `core-types` | #84 | Done (#173); extend to the new emission code |
+| Kani harnesses on `core-types` | #84 (closed) | Done (#173); extend to the new emission code |
 | Spend templates `0x01` multisig, `0x02` vault, `0x03` HTLC: admit or omit | wave 2 §7, #105 | Undecided; each admitted template needs its own spec, proofs and negative vectors |
-| 264-signature block verification under 500 ms, then freeze `extra_sig_weight` | #65, #85 | Differential suite done (#135); benchmark across x86_64 and ARM64 not run |
+| 264-signature block verification under 500 ms, then freeze `extra_sig_weight` | #65, #85 (closed) | Differential suite done (#135); benchmark across x86_64 and ARM64 not run |
 | Header `chain_mmr_root` (+32 B): admit or reject | #72 | Undecided |
 | Extra `scheme_id` slots (Category-5 cold vault, compact hash signatures) | #63, #72 | Undecided |
 | Open-hardware PoW reference, `GENESIS_NBITS` inputs, quantum PoW cost | #95, #132 | Research |
