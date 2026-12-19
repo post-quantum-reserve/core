@@ -13,7 +13,7 @@ use alloc::vec::Vec;
 use crate::address::{address, grouped, Network};
 use crate::rules::{
     findings, input_funding, nominal_vsize, output_roles, release_time, verdict, Amount, Chain,
-    Context, Decision, Finding, OutPoint, OutputRole, Psbt, Txid,
+    Context, Decision, Finding, FundingSource, OutPoint, OutputRole, Psbt, ScriptKind, Txid,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,8 +46,12 @@ pub struct InputLine {
     pub outpoint: OutPoint,
     /// The txid as block explorers display it (byte-reversed hex).
     pub txid_display: String,
-    /// The verified amount, or `None` when the checker could not establish it.
+    /// The amount, or `None` when the checker could not establish it, when
+    /// any finding disputes this input's funding, or when it rests on a
+    /// Taproot `WITNESS_UTXO` claim in an account that is not Taproot.
     pub sats: Option<u64>,
+    /// Where `sats` came from; `None` exactly when `sats` is.
+    pub source: Option<FundingSource>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -110,7 +114,24 @@ fn display_txid(t: &Txid) -> String {
 pub fn summarize(ctx: &Context, p: &Psbt, network: Network) -> Summary {
     let fs = findings(ctx, p);
     let decision = verdict(&fs);
-    let funding = input_funding(ctx, p);
+    // Funding the summary may show: none for an input whose evidence a
+    // finding disputes, and no Taproot claim outside a Taproot account.
+    let disputed = |o: &OutPoint| {
+        fs.iter().any(|f| {
+            matches!(f, Finding::PrevTxMismatch(x) | Finding::PrevIndexMissing(x)
+                | Finding::FundingConflict(x) | Finding::FundingMissing(x) if x == o)
+        })
+    };
+    let funding: Vec<_> = input_funding(ctx, p)
+        .into_iter()
+        .zip(&p.inputs)
+        .map(|(f, i)| {
+            f.filter(|f| {
+                !disputed(&i.prevout)
+                    && (f.source == FundingSource::Verified || ctx.account.kind == ScriptKind::P2tr)
+            })
+        })
+        .collect();
     let roles = output_roles(ctx, p);
 
     let outputs: Vec<OutputLine> = p
@@ -142,13 +163,14 @@ pub fn summarize(ctx: &Context, p: &Psbt, network: Network) -> Summary {
         .map(|(i, f)| InputLine {
             outpoint: i.prevout,
             txid_display: display_txid(&i.prevout.txid),
-            sats: f.as_ref().map(|t| t.value),
+            sats: f.as_ref().map(|f| f.txout.value),
+            source: f.as_ref().map(|f| f.source),
         })
         .collect();
 
     let in_sum: Option<Amount> = funding
         .iter()
-        .map(|f| f.as_ref().map(|t| t.value as Amount))
+        .map(|f| f.as_ref().map(|f| f.txout.value as Amount))
         .sum();
     let out_sum: Amount = outputs.iter().map(|o| o.sats as Amount).sum();
     let owner_return: Amount = outputs
@@ -168,7 +190,7 @@ pub fn summarize(ctx: &Context, p: &Psbt, network: Network) -> Summary {
     Summary {
         decision,
         release_time: if decision == Decision::Wait {
-            release_time(ctx, &fs)
+            release_time(ctx, p, &fs)
         } else {
             None
         },

@@ -86,13 +86,19 @@ fn hrp_expand(hrp: &[u8]) -> impl Iterator<Item = u8> + '_ {
         .chain(hrp.iter().map(|c| c & 31))
 }
 
-/// Encode 5-bit `data` under a lowercase `hrp`. The caller supplies a valid
-/// HRP. `None` if any value is above 31.
+/// Encode 5-bit `data` under a lowercase `hrp`. `None` for an empty HRP, an
+/// HRP character outside 33..=126 or uppercase, a value above 31, or a result
+/// over BIP 173's 90 characters.
 pub fn bech32_encode(hrp: &str, data: &[u8], variant: Variant) -> Option<String> {
-    if data.iter().any(|&d| d > 31) {
+    let h = hrp.as_bytes();
+    if h.is_empty()
+        || h.len() + 7 + data.len() > 90
+        || h.iter()
+            .any(|&c| !(33..=126).contains(&c) || c.is_ascii_uppercase())
+        || data.iter().any(|&d| d > 31)
+    {
         return None;
     }
-    let h = hrp.as_bytes();
     let pm =
         polymod(hrp_expand(h).chain(data.iter().copied()).chain([0u8; 6])) ^ variant.constant();
     let mut s = String::with_capacity(h.len() + 1 + data.len() + 6);

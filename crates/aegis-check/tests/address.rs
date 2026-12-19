@@ -155,6 +155,22 @@ fn bech32_encode_refuses_values_above_31() {
 }
 
 #[test]
+fn bech32_encode_refuses_bad_hrps_and_overlong_results() {
+    // 2 + 1 + 81 + 6 = 90 characters is the longest allowed.
+    assert_eq!(
+        bech32_encode("bc", &[0; 81], Variant::Bech32)
+            .unwrap()
+            .len(),
+        90
+    );
+    assert_eq!(bech32_encode("bc", &[0; 82], Variant::Bech32), None);
+    assert_eq!(bech32_encode("BC", &[0], Variant::Bech32), None);
+    assert_eq!(bech32_encode("", &[0], Variant::Bech32), None);
+    assert_eq!(bech32_encode("b c", &[0], Variant::Bech32), None);
+    assert_eq!(bech32_encode("b\u{7f}", &[0], Variant::Bech32), None);
+}
+
+#[test]
 fn bech32_invalid_strings_are_refused() {
     for s in INVALID {
         assert!(bech32_decode(s).is_none(), "{s:?} should not decode");

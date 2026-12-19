@@ -852,26 +852,66 @@ pub fn output_roles(ctx: &Context, p: &Psbt) -> Vec<OutputRole> {
         .collect()
 }
 
-/// Every input's funding output as the rules established it (§5.1#2), in
-/// input order; `None` where no acceptable evidence exists.
-pub fn input_funding(ctx: &Context, p: &Psbt) -> Vec<Option<TxOut>> {
+/// Where an input's funding amount and script came from (§5.1#2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FundingSource {
+    /// A hash-checked `NON_WITNESS_UTXO` or the phone's own chain source.
+    Verified,
+    /// An unchecked Taproot `WITNESS_UTXO`, accepted only because every input
+    /// is Taproot. A BIP 341 signature commits to it, so a false value only
+    /// makes the signature invalid, but the phone has not verified it.
+    TaprootClaim,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Funding {
+    pub txout: TxOut,
+    pub source: FundingSource,
+}
+
+/// Every input's funding output as the rules established it (§5.1#2), with
+/// its source, in input order; `None` where no acceptable evidence exists.
+pub fn input_funding(ctx: &Context, p: &Psbt) -> Vec<Option<Funding>> {
     let v = View::new(ctx, p);
-    p.inputs.iter().map(|i| v.funding(i).cloned()).collect()
+    p.inputs
+        .iter()
+        .map(|i| {
+            v.funding(i).map(|t| Funding {
+                txout: t.clone(),
+                source: if trusted(ctx, i).is_some() {
+                    FundingSource::Verified
+                } else {
+                    FundingSource::TaprootClaim
+                },
+            })
+        })
+        .collect()
 }
 
 /// The release time a WAIT would get if the owner confirmed it at `ctx.now`
-/// (§5.6): the end of every involved payee's cooling-off period and, when a
-/// cap is exceeded, a day after Confirm. `None` when nothing is held.
-pub fn release_time(ctx: &Context, fs: &[Finding]) -> Option<u64> {
-    fs.iter()
-        .filter_map(|f| match f {
-            Finding::PayeeCoolingOff(n) => {
-                ctx.payees.iter().find(|e| e.name == *n).map(cooling_end)
-            }
-            f if f.severity() == Decision::Wait => Some(ctx.now.saturating_add(DAY)),
-            _ => None,
+/// (§5.6): the end of the cooling-off period of every payee entry an output
+/// pays that is still cooling off and, when a cap is exceeded, a day after
+/// Confirm. Entries are found by script, as the rules find them, so two
+/// entries sharing a name cannot give the wrong one. `None` when nothing is held.
+pub fn release_time(ctx: &Context, p: &Psbt, fs: &[Finding]) -> Option<u64> {
+    let now = clock(ctx, p);
+    let cooling = fs
+        .iter()
+        .any(|f| matches!(f, Finding::PayeeCoolingOff(_)))
+        .then(|| {
+            p.outputs
+                .iter()
+                .filter_map(|o| payee_of(ctx, &o.txout.script))
+                .map(cooling_end)
+                .filter(|&end| end > now)
+                .max()
         })
-        .max()
+        .flatten();
+    let cap = fs
+        .iter()
+        .any(|f| f.severity() == Decision::Wait && !matches!(f, Finding::PayeeCoolingOff(_)))
+        .then(|| ctx.now.saturating_add(DAY));
+    cooling.max(cap)
 }
 
 pub fn output_key_allowed(a: &Account, v: u32, owner_output: bool, k: OutputKey) -> bool {

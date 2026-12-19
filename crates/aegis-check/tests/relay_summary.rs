@@ -472,6 +472,45 @@ fn p2wpkh_rebuild_needs_the_previous_transaction() {
     );
 }
 
+/// Two copies disagree: the checker MATCHes on chain-source funding alone,
+/// but the previous transaction the phone holds (which hashes to the previous
+/// txid) carries a different output. The rebuild refuses rather than carry
+/// either copy.
+#[test]
+fn p2wpkh_rebuild_refuses_a_chain_source_that_disagrees() {
+    let f = fixture(ScriptKind::P2wpkh);
+    let ftxid = f.funding.txid();
+    let mut ctx = f.ctx.clone();
+    ctx.chain.utxos = (1..3u32)
+        .map(|v| {
+            let mut o = f.funding.outputs[v as usize].clone();
+            if v == 1 {
+                o.value += 100; // stale or corrupted chain data
+            }
+            (
+                OutPoint {
+                    txid: ftxid,
+                    vout: v,
+                },
+                o,
+            )
+        })
+        .collect();
+    let mut p = decoded(&wallet_psbt(&f, false));
+    for i in p.inputs.iter_mut() {
+        i.witness_utxo = None;
+        i.keys.retain(|k| *k != InputKey::WitnessUtxo);
+    }
+    assert_eq!(check(&ctx, &p), Decision::Matched);
+    assert_eq!(
+        rebuild(&ctx, &p, std::slice::from_ref(&f.funding)),
+        Err(RebuildError::FundingUnavailable(OutPoint {
+            txid: ftxid,
+            vout: 1
+        }))
+    );
+}
+
 /// Every Lean vector, written as PSBT bytes: a MATCH rebuilds to a PSBT that
 /// decodes to the same transaction and MATCHes again (or, for P2WPKH funding
 /// known only from the chain source, is refused for want of the previous
@@ -519,10 +558,10 @@ fn lean_vectors_rebuild_only_on_match() {
             Err(e) => panic!("{}: {e:?}", v.name),
         }
     }
-    // The counts the crate README states: 30 of the 31 MATCH vectors rebuild,
-    // one has chain-source-only P2WPKH funding, and the 108 others are refused
+    // The counts the crate README states: 35 of the 36 MATCH vectors rebuild,
+    // one has chain-source-only P2WPKH funding, and the 116 others are refused
     // (2 of them because their bytes do not decode).
-    assert_eq!((rebuilt, missing, refused, undecodable), (30, 1, 106, 2));
+    assert_eq!((rebuilt, missing, refused, undecodable), (35, 1, 114, 2));
 }
 
 // ------------------------------------------------------------ Summary
@@ -597,22 +636,112 @@ fn summary_of_a_waiting_payment() {
 /// off as well, the later of the two; with nothing held, none.
 #[test]
 fn release_time_takes_the_later_end() {
-    let mut ctx = fixture(ScriptKind::P2wpkh).ctx;
+    let mut f = fixture(ScriptKind::P2wpkh);
+    let p = decoded(&wallet_psbt(&f, true));
     let cap = Finding::PaymentCapExceeded(1);
     let cooling = Finding::PayeeCoolingOff("Alice".into());
     assert_eq!(
-        release_time(&ctx, std::slice::from_ref(&cap)),
+        release_time(&f.ctx, &p, std::slice::from_ref(&cap)),
         Some(NOW + 86400)
     );
-    ctx.payees[0].enrolled_at = NOW + 3600;
+    f.ctx.payees[0].enrolled_at = NOW + 3600;
     assert_eq!(
-        release_time(&ctx, &[cooling.clone(), cap.clone()]),
+        release_time(&f.ctx, &p, &[cooling.clone(), cap.clone()]),
         Some(NOW + 3600 + 86400)
     );
-    ctx.payees[0].enrolled_at = NOW - 3600;
-    assert_eq!(release_time(&ctx, &[cap, cooling]), Some(NOW + 86400));
-    assert_eq!(release_time(&ctx, &[Finding::SplitChange]), None);
-    assert_eq!(release_time(&ctx, &[]), None);
+    f.ctx.payees[0].enrolled_at = NOW - 3600;
+    assert_eq!(release_time(&f.ctx, &p, &[cap, cooling]), Some(NOW + 86400));
+    assert_eq!(release_time(&f.ctx, &p, &[Finding::SplitChange]), None);
+    assert_eq!(release_time(&f.ctx, &p, &[]), None);
+}
+
+/// Two entries share the name "Alice": an old address long out of cooling
+/// off, and the paid address, added an hour ago. The release time is the paid
+/// entry's (found by script), never the old entry's past end.
+#[test]
+fn release_time_uses_the_paid_entry_when_names_repeat() {
+    let mut f = fixture(ScriptKind::P2wpkh);
+    let old = Payee {
+        scripts: vec![hex("00141111111111111111111111111111111111111111")],
+        enrolled_at: NOW - 30 * 86400,
+        ..f.ctx.payees[0].clone()
+    };
+    f.ctx.payees[0].enrolled_at = NOW - 3600;
+    f.ctx.payees.insert(0, old);
+    let s = summarize(&f.ctx, &decoded(&wallet_psbt(&f, true)), Network::Mainnet);
+    assert_eq!(s.decision, Decision::Wait);
+    assert_eq!(s.findings, vec![Finding::PayeeCoolingOff("Alice".into())]);
+    assert_eq!(s.release_time, Some(NOW - 3600 + 86400));
+}
+
+/// Funding a finding disputes is never shown as an amount, and neither is a
+/// Taproot WITNESS_UTXO claim in a P2WPKH account. A Taproot account's
+/// WITNESS_UTXO-only funding is shown, marked as a claim.
+#[test]
+fn summary_hides_disputed_and_unverified_funding() {
+    // P2TR: a NON_WITNESS_UTXO that does not hash to the previous txid.
+    let f = fixture(ScriptKind::P2tr);
+    let mut p = decoded(&wallet_psbt(&f, true));
+    p.inputs[0].non_witness_utxo.as_mut().unwrap().txid = [0xaa; 32];
+    let s = summarize(&f.ctx, &p, Network::Mainnet);
+    assert_eq!(s.decision, Decision::Reject);
+    assert!(s
+        .findings
+        .contains(&Finding::PrevTxMismatch(p.inputs[0].prevout)));
+    assert_eq!((s.inputs[0].sats, s.inputs[0].source), (None, None));
+    assert_eq!(s.inputs[1].sats, Some(IN_B));
+    assert_eq!((s.fee, s.debit, s.fee_rate), (None, None, None));
+
+    // P2TR: a WITNESS_UTXO that disagrees with the verified previous output.
+    let mut p = decoded(&wallet_psbt(&f, true));
+    p.inputs[1].witness_utxo.as_mut().unwrap().value += 1;
+    let s = summarize(&f.ctx, &p, Network::Mainnet);
+    assert!(s
+        .findings
+        .contains(&Finding::FundingConflict(p.inputs[1].prevout)));
+    assert_eq!(s.inputs[1].sats, None);
+    assert_eq!((s.fee, s.debit), (None, None));
+
+    // P2WPKH account, no NON_WITNESS_UTXO, forged Taproot WITNESS_UTXOs.
+    let g = fixture(ScriptKind::P2wpkh);
+    let mut p = decoded(&wallet_psbt(&g, false));
+    for i in p.inputs.iter_mut() {
+        i.witness_utxo = Some(TxOut {
+            value: 60_000,
+            script: vector_key(ScriptKind::P2tr, 0, 0).1,
+        });
+    }
+    let s = summarize(&g.ctx, &p, Network::Mainnet);
+    // InputNotOwned (HOLD); the inputs' P2WPKH derivations no longer match
+    // the claimed scripts, which also makes it REJECT.
+    assert!(
+        s.findings
+            .contains(&Finding::InputNotOwned(p.inputs[0].prevout)),
+        "{:?}",
+        s.findings
+    );
+    assert_ne!(s.decision, Decision::Matched);
+    assert!(s
+        .inputs
+        .iter()
+        .all(|i| i.sats.is_none() && i.source.is_none()));
+    assert_eq!((s.fee, s.debit, s.fee_rate), (None, None, None));
+
+    // P2TR account, WITNESS_UTXO only: MATCH, amounts shown as claims.
+    let s = summarize(&f.ctx, &decoded(&wallet_psbt(&f, false)), Network::Mainnet);
+    assert_eq!(s.decision, Decision::Matched);
+    assert_eq!(s.inputs[0].sats, Some(IN_A));
+    assert!(s
+        .inputs
+        .iter()
+        .all(|i| i.source == Some(FundingSource::TaprootClaim)));
+    assert_eq!(s.fee, Some(FEE));
+    // With the previous transaction, the same amounts are verified.
+    let s = summarize(&f.ctx, &decoded(&wallet_psbt(&f, true)), Network::Mainnet);
+    assert!(s
+        .inputs
+        .iter()
+        .all(|i| i.source == Some(FundingSource::Verified)));
 }
 
 #[test]

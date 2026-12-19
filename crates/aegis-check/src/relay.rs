@@ -39,8 +39,11 @@ pub enum RebuildError {
     UnsupportedAccount,
     /// A SegWit v0 input whose previous transaction the phone does not hold.
     MissingPrevTx(OutPoint),
-    /// Funding the checker established is missing or disagrees with the
-    /// previous transaction offered (cannot happen after MATCH; fails safe).
+    /// Funding the checker established is missing, or disagrees with the
+    /// previous transaction offered. Reachable after MATCH when the funding
+    /// came from the chain source alone and a transaction that hashes to the
+    /// previous txid carries a different output: the two copies disagree, so
+    /// no QR.
     FundingUnavailable(OutPoint),
     /// An input or owner output the phone cannot derive (cannot happen after MATCH).
     NotDerived,
@@ -139,6 +142,7 @@ pub fn rebuild(ctx: &Context, p: &Psbt, prev_txs: &[Tx]) -> Result<Vec<u8>, Rebu
     for (i, f) in p.inputs.iter().zip(&funding) {
         let f: &TxOut = f
             .as_ref()
+            .map(|f| &f.txout)
             .ok_or(RebuildError::FundingUnavailable(i.prevout))?;
         let mut fields = Vec::new();
         if kind == ScriptKind::P2wpkh {
