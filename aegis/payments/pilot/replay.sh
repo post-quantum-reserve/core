@@ -31,16 +31,17 @@ export PATH="$work/lean-4.35.0-linux/bin:$PATH"
 lean --version
 
 install_rust() {
-  local pkg="$1-1.90.0-$2-unknown-linux-gnu"
-  obtain "$pkg.tar.xz" "$3" "https://static.rust-lang.org/dist/2025-09-18/$pkg.tar.xz"
+  local pkg="$1-$version-$2-unknown-linux-gnu"
+  obtain "$pkg.tar.xz" "$3" "https://static.rust-lang.org/dist/$released/$pkg.tar.xz"
   tar -xf "$pkg.tar.xz"
-  "$pkg/install.sh" --prefix="$work/rust" --disable-ldconfig
+  "$pkg/install.sh" --prefix="$work/rust-$version" --disable-ldconfig
   rm -rf "$pkg"
 }
+version=1.90.0 released=2025-09-18
 install_rust rustc x86_64 48c2a42de9e92fcae8c24568f5fe40d5734696a6f80e83cc6d46eef1a78f13c9
 install_rust rust-std x86_64 663f4ab7945b392d5e5294dec1b050a66820a20e86f084ec37eeb0f2f7ff5569
 install_rust rust-std aarch64 4952abb7d9d3ed7cea4f7ea44dcb23dc67631fae4ac44a5f059b90a4b5e9223f
-export PATH="$work/rust/bin:$PATH"
+export PATH="$work/rust-$version/bin:$PATH"
 rustc -Vv
 for opt in 0 3; do
   rustc -Dwarnings --test -C opt-level="$opt" "$src/payment.rs" -o tests
@@ -120,3 +121,67 @@ if [[ ${AEGIS_PROOFLIB:-0} == 1 ]]; then
   echo 'import ProofLib.VDec.V2' > "$work/Smoke.lean"
   lake env lean "$work/Smoke.lean"
 fi
+
+mkdir "$work/guard"
+cd "$work/guard"
+cp "$src/guard/"*.lean "$src/guard/guard.rs" .
+check_guard() {
+  rustc -Vv
+  for opt in 0 3; do
+    rustc -Dwarnings --test -C opt-level="$opt" guard.rs -o tests
+    ./tests
+  done
+  rustc -Dwarnings --crate-type lib --target aarch64-unknown-linux-gnu -O --emit=obj guard.rs
+  python3 "$src/guard/check.py" "$1.lean"
+}
+check_guard Guard
+version=1.91.0 released=2025-10-30
+install_rust rustc x86_64 a7169e8cb6174af2f45717703370363d8de82ce55f6ccba185893045b9370874
+install_rust rust-std x86_64 89e6520b16c12b43526440298d2da0dcb70747c5cc2d0b8e47d39b5da9aeef49
+install_rust rust-std aarch64 ff23dc81f796d64e34e866a44fd0bcae726e34014835369b8f9393a544167eca
+export PATH="$work/rust-$version/bin:$PATH"
+check_guard Upgrade
+
+export LEAN_PATH="$PWD:$work/arm64-semantics/Arm64/.lake/build/lib/lean"
+for module in Reference Guard Upgrade Witness; do
+  lean -DwarningAsError=true -o "$module.olean" "$module.lean" | tee "$module.log"
+done
+for pair in Guard:guarded Upgrade:Upgrade.guarded Witness:witnesses; do
+  module=${pair%:*}
+  name=PaymentGuard.${pair#*:}
+  grep -Fx "'$name' depends on axioms: [propext, Classical.choice, Quot.sound]" "$module.log"
+  leanexport "$module" -- "$name" > "$module.ndjson"
+  leanchecker --from-export "$module.ndjson"
+  con-ron --verified --jobs=2 "$module.ndjson"
+done
+
+# Pin the exported arithmetic definition and its dependencies, separately from proof replay.
+expected=${AEGIS_STATUS_SHA256:-4f57e325aac5205bf86e7754fbf0cc0a26139eeb06564eb61aae5d353e21b1bc}
+for module in Reference Guard Upgrade Witness; do
+  leanexport "$module" -- PaymentGuard.status > status.ndjson
+  echo "$expected  status.ndjson" | sha256sum -c -
+done
+# Same theorem name and text, same proof, changed underlying cap rule.
+mkdir control
+(
+  cd control
+  export LEAN_PATH="$PWD"
+  for mode in original changed; do
+    cp ../Reference.lean Probe.lean
+    if [[ $mode == changed ]]; then
+      sed -i 's/fee ≤ f/fee < f/' Probe.lean
+    fi
+    echo 'theorem probe (i p c f d : Nat) : PaymentGuard.status i p c f d = PaymentGuard.status i p c f d := rfl' >> Probe.lean
+    lean -o Probe.olean Probe.lean
+    leanexport Probe -- probe > probe.ndjson
+    con-ron --verified --jobs=2 probe.ndjson
+    leanexport Probe -- PaymentGuard.status > status.ndjson
+    digest=$(sha256sum status.ndjson)
+    if [[ $mode == original ]]; then
+      [[ ${digest%% *} == "$expected" ]]
+    else
+      [[ ${digest%% *} != "$expected" ]]
+      echo 'Changed cap definition detected under identical probe theorem'
+    fi
+  done
+)
