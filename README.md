@@ -49,6 +49,7 @@ Only the [Constitution](./CONSTITUTION.md) is fixed. Everything else is proposed
 | [`CONSTITUTION.md`](./CONSTITUTION.md) | Non-negotiable invariants: strictly 0% premine (100% pure PoW L1 emission), hard supply cap, permanent L1 ossification, hash-only post-quantum foundations, permissive licenses (`G0`), Lean 4 formal verification (`G2`). |
 | [`ARCHITECTURE.md`](./ARCHITECTURE.md) | Ratified Testnet v0 Tier-1 target and implementation status, adversary model (`A1`–`A5`), **rejected alternatives** (e.g., no custom STARK VM at genesis, no lattices/BlockDAG), permanent Mainnet decisions, and Lean proof bar. |
 | [`docs/monetary-policy.md`](./docs/monetary-policy.md) | The emission schedule in plain language: milestones, fairness, dilution versus Bitcoin, and what is still open. |
+| [`docs/roadmap.md`](./docs/roadmap.md) | Remaining L1 work to Testnet v0, the rules freeze, the red-team window and Mainnet, with open issues and pull requests. |
 | [`INCENTIVES.md`](./INCENTIVES.md) | Phase 0 Credit-Only Mode (`LEDGER.json` recognition-only `credit_points`), contribution tiers (`T0`–`T4`, `SR`), claim rules, and executable-only Red-Team policy. |
 | [`AGENTS.md`](./AGENTS.md) | PR workflow, CI gates (`G0`–`G3`), `Assisted-by:` disclosure, and multi-pass review rules ([`REVIEW.md`](./REVIEW.md)). |
 
