@@ -45,7 +45,8 @@ impl Xoshiro256 {
     }
 
     /// `next / (u64::MAX + 1)`, nominally in [0, 1). The reference arithmetic
-    /// returns exactly 1.0 for outputs of at least 2^64 - 2048, so every caller
+    /// returns exactly 1.0 for outputs of at least 2^64 - 1024 (those round
+    /// to 2^64 in `f64`; the next value down is 2^64 - 2048), so every caller
     /// that turns it into an index clamps (see [`int_from_double`]).
     pub fn next_double(&mut self) -> f64 {
         // u64::MAX as f64 rounds to 2^64, and 2^64 + 1 is 2^64 again, exactly
@@ -54,6 +55,7 @@ impl Xoshiro256 {
     }
 
     /// Integer in `low..low + count`, by truncating `next_double() * count`.
+    /// See [`int_from_double`] for the range when `low + count` overflows.
     pub fn next_int(&mut self, low: u64, count: u64) -> u64 {
         int_from_double(self.next_double(), low, count)
     }
@@ -67,11 +69,15 @@ impl Xoshiro256 {
 /// `low + trunc(d * count)`, clamped to `low + count - 1` for `count > 0`.
 ///
 /// `next_double` can return exactly 1.0 (any output of at least
-/// 2^64 - 2048 rounds to 2^64 in `f64`), and `d * count` for `d` just below
+/// 2^64 - 1024 rounds to 2^64 in `f64`), and `d * count` for `d` just below
 /// 1.0 can round up to `count`. Unclamped, either gives an index
 /// one past the end. The clamp changes nothing else, so the published vectors
 /// still hold.
+///
+/// The sum saturates at `u64::MAX`, so when `low + count - 1` exceeds it the
+/// result stays at or above `low` rather than wrapping. Every caller in this
+/// crate passes `low = 0`.
 pub fn int_from_double(d: f64, low: u64, count: u64) -> u64 {
     let i = (d * count as f64) as u64;
-    low + i.min(count.saturating_sub(1))
+    low.saturating_add(i.min(count.saturating_sub(1)))
 }

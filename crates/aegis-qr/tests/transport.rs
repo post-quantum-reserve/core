@@ -786,8 +786,13 @@ fn near_maximum_single_frame_is_accepted() {
 /// Raw deflate of `data` in stored blocks only: the largest stream an
 /// encoder can produce for it (RFC 1951 §3.2.4, written by hand here).
 fn deflate_stored(data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(data.len() + data.len() / 65_535 * 5 + 5);
-    let chunks: Vec<&[u8]> = data.chunks(65_535).collect();
+    deflate_stored_blocks(data, 65_535)
+}
+
+/// As [`deflate_stored`], with stored blocks of at most `block` bytes.
+fn deflate_stored_blocks(data: &[u8], block: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() + data.len() / block * 5 + 5);
+    let chunks: Vec<&[u8]> = data.chunks(block).collect();
     for (i, c) in chunks.iter().enumerate() {
         out.push(u8::from(i + 1 == chunks.len())); // BFINAL, BTYPE = 00
         let len = c.len() as u16;
@@ -1075,4 +1080,175 @@ fn gemini_review_strictness_points() {
     // Base64 that starts like the PSBT magic but is not a PSBT is refused.
     let mut s = Scanner::new();
     assert_eq!(s.receive("cHNidPA="), Err(ScanError::KindMismatch));
+}
+
+// Follow-ups to the review of PR 259 (DeepSeek on d297765 and 2196396,
+// Gemini on 2196396).
+
+#[test]
+fn int_from_double_saturates_instead_of_wrapping() {
+    assert_eq!(int_from_double(1.0, 5, u64::MAX), u64::MAX);
+    assert_eq!(int_from_double(0.0, 5, u64::MAX), 5);
+    assert_eq!(int_from_double(0.5, 0, 10), 5);
+}
+
+#[test]
+fn encoder_refuses_bad_arguments_with_an_error() {
+    let cbor = cbor::encode_bytes(b"psbt\xff");
+    assert_eq!(
+        UrEncoder::new("crypto-psbt", &cbor, 9).err(),
+        Some(UrError::Argument)
+    );
+    assert_eq!(
+        UrEncoder::new("crypto-psbt", &[], 100).err(),
+        Some(UrError::Argument)
+    );
+    assert_eq!(
+        UrEncoder::new("", &cbor, 100).err(),
+        Some(UrError::Argument)
+    );
+    assert_eq!(
+        UrEncoder::new("Bad_Type", &cbor, 100).err(),
+        Some(UrError::Argument)
+    );
+    assert_eq!(
+        UrEncoder::psbt(b"psbt\xff", 0).err(),
+        Some(UrError::Argument)
+    );
+    assert!(UrEncoder::new("crypto-psbt", &cbor, 10).is_ok());
+}
+
+#[test]
+fn progress_reports_the_series_length() {
+    let mut e = UrEncoder::psbt(&psbt_bytes(), 100).unwrap();
+    let n = e.seq_len();
+    let mut s = Scanner::new();
+    assert_eq!(
+        s.receive(&e.next_part()).unwrap(),
+        Progress::Incomplete {
+            received: 1,
+            expected: Some(n)
+        }
+    );
+}
+
+#[test]
+fn single_fragment_part_decodes_at_any_sequence_number() {
+    let message = cbor::encode_bytes(b"psbt\xff");
+    let p = Part {
+        seq_num: 2,
+        seq_len: 1,
+        message_len: message.len(),
+        checksum: aegis_qr::crc32::crc32(&message),
+        data: message.clone(),
+    };
+    let frame = format!(
+        "ur:crypto-psbt/2-1/{}",
+        aegis_qr::bytewords::encode_minimal(&p.to_cbor())
+    );
+    assert_eq!(ur::decode_single(&frame).unwrap().cbor, message);
+    assert_eq!(
+        Scanner::new().receive(&frame),
+        Ok(Progress::Complete(Payload::Psbt(b"psbt\xff".to_vec())))
+    );
+}
+
+#[test]
+fn bbqr_frames_of_two_files_can_splice_so_callers_must_reset() {
+    // Records the protocol limit the docs now state: BBQr has no whole-file
+    // check, so frames of two files with the same prefix and frame size
+    // combine. Reset prevents it.
+    let mut s = Scanner::new();
+    assert!(matches!(
+        s.receive("B$HP020070736274FF00").unwrap(),
+        Progress::Incomplete { .. }
+    ));
+    assert_eq!(
+        s.receive("B$HP0201FFFF").unwrap(),
+        Progress::Complete(Payload::Psbt(vec![
+            0x70, 0x73, 0x62, 0x74, 0xff, 0x00, 0xff, 0xff
+        ]))
+    );
+    let mut s = Scanner::new();
+    s.receive("B$HP020070736274FF00").unwrap();
+    s.reset();
+    s.receive("B$HP0200707362").unwrap();
+    assert_eq!(
+        s.receive("B$HP020174FF01").unwrap(),
+        Progress::Complete(Payload::Psbt(vec![0x70, 0x73, 0x62, 0x74, 0xff, 0x01]))
+    );
+}
+
+#[test]
+fn z_series_in_one_kib_stored_blocks_at_the_size_limit() {
+    // BBQr deflates with a 1 KiB window, which caps zlib's stored blocks near
+    // 1 KiB: a 4 MiB file then needs about 20 KB of block headers.
+    let max = aegis_qr::MAX_MESSAGE_LEN;
+    let mut rng = Xoshiro256::from_seed(b"aegis-qr 1 KiB stored blocks");
+    let data: Vec<u8> = (0..max).map(|_| rng.next_u64() as u8).collect();
+    let mut d = BbqrDecoder::new();
+    for f in z_frames(&deflate_stored_blocks(&data, 1_024)) {
+        d.receive(&f).unwrap();
+    }
+    assert_eq!(d.result(), Some(&(FileType::Transaction, data)));
+}
+
+#[test]
+fn mixed_part_spanning_held_parts_does_not_replace_them() {
+    // A mixed part whose fragments are exactly two held mixed parts used to
+    // reduce to the second key and overwrite its entry. Find such a triple,
+    // corrupt the spanning part, and check the message still decodes.
+    let message: Vec<u8> = (0u8..60).collect();
+    let checksum = aegis_qr::crc32::crc32(&message);
+    let fragment_len = 10;
+    let fragments = aegis_qr::fountain::partition_message(&message, fragment_len);
+    let seq_len = fragments.len();
+    let chooser = FragmentChooser::new(seq_len, checksum);
+    let part = |seq_num: u32, corrupt: bool| {
+        let mut data = vec![0u8; fragment_len];
+        for i in chooser.choose(seq_num) {
+            for (a, b) in data.iter_mut().zip(&fragments[i]) {
+                *a ^= b;
+            }
+        }
+        if corrupt {
+            data[0] ^= 0xff;
+        }
+        Part {
+            seq_num,
+            seq_len,
+            message_len: message.len(),
+            checksum,
+            data,
+        }
+    };
+    let pairs: Vec<(u32, Vec<usize>)> = (seq_len as u32 + 1..5_000)
+        .map(|n| (n, chooser.choose(n)))
+        .filter(|(_, k)| k.len() == 2)
+        .collect();
+    let (a, b, c) = pairs
+        .iter()
+        .flat_map(|(na, ka)| pairs.iter().map(move |(nb, kb)| (na, ka, nb, kb)))
+        .filter(|(_, ka, _, kb)| ka.iter().all(|i| !kb.contains(i)))
+        .find_map(|(na, ka, nb, kb)| {
+            let mut u: Vec<usize> = ka.iter().chain(kb).copied().collect();
+            u.sort_unstable();
+            (seq_len as u32 + 1..20_000)
+                .find(|&n| chooser.choose(n) == u)
+                .map(|nc| (*na, *nb, nc))
+        })
+        .expect("a spanning triple exists");
+    let kb = chooser.choose(b);
+    let mut d = FountainDecoder::new();
+    d.receive(&part(a, false)).unwrap();
+    d.receive(&part(b, false)).unwrap();
+    d.receive(&part(c, true)).unwrap();
+    // Every simple part except the second fragment of b's key, which must
+    // then come from the held entry for b.
+    for i in 0..seq_len {
+        if i != kb[1] {
+            d.receive(&part(i as u32 + 1, false)).unwrap();
+        }
+    }
+    assert_eq!(d.result(), Some(&Ok(message)));
 }

@@ -67,6 +67,9 @@ pub enum UrError {
     /// [`MAX_MESSAGE_LEN`] bytes carried by a frame (or a frame longer than
     /// any such message needs).
     TooLarge,
+    /// The encoder was given an invalid UR type, empty CBOR, or a maximum
+    /// fragment length below 10.
+    Argument,
 }
 
 fn valid_type(t: &str) -> bool {
@@ -94,7 +97,6 @@ enum Frame {
     Single(Ur),
     Multi {
         ur_type: String,
-        seq_num: u32,
         seq_len: usize,
         part: Part,
     },
@@ -140,7 +142,6 @@ fn parse_frame(text: &str) -> Result<Frame, UrError> {
             }
             Ok(Frame::Multi {
                 ur_type: t.to_string(),
-                seq_num,
                 seq_len,
                 part,
             })
@@ -220,11 +221,13 @@ pub const MAX_UR_TYPE_LEN: usize = 64;
 pub fn decode_single(text: &str) -> Result<Ur, UrError> {
     match parse_frame(text)? {
         Frame::Single(ur) => Ok(ur),
+        // With one fragment every part carries the whole message, whatever
+        // its sequence number (BCR-2024-001 chooses fragment 0 for all).
         Frame::Multi {
             seq_len: 1,
             ur_type,
-            seq_num: 1,
             part,
+            ..
         } => {
             let mut d = FountainDecoder::new();
             d.receive(&part).map_err(UrError::Fountain)?;
@@ -270,16 +273,17 @@ impl UrEncoder {
     /// refused, so every frame this encoder emits is one the decoder accepts
     /// (a single frame is at most `2 * MAX_MESSAGE_LEN + 76` characters).
     ///
-    /// # Panics
-    /// If `ur_type` is not a valid UR type, `cbor` is empty, or
-    /// `max_fragment_len` is below 10.
+    /// Refuses an invalid UR type, empty CBOR or a `max_fragment_len` below
+    /// 10 with [`UrError::Argument`].
     pub fn with_first_seq_num(
         ur_type: &str,
         cbor: &[u8],
         max_fragment_len: usize,
         first_seq_num: u32,
     ) -> Result<Self, UrError> {
-        assert!(valid_type(ur_type) && !cbor.is_empty() && max_fragment_len >= 10);
+        if !valid_type(ur_type) || cbor.is_empty() || max_fragment_len < 10 {
+            return Err(UrError::Argument);
+        }
         if cbor.len() > MAX_MESSAGE_LEN || ur_type.len() > MAX_UR_TYPE_LEN {
             return Err(UrError::TooLarge);
         }

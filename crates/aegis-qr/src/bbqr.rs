@@ -150,15 +150,16 @@ fn parse_header(t: &[u8]) -> Result<Header, BbqrError> {
 }
 
 /// Most bytes the frames of a series may carry: [`MAX_MESSAGE_LEN`], or for
-/// `Z` the stored-block deflate stream of such a file (blocks of at most
-/// 65,535 bytes with 5 bytes of header each, plus a little slack). That is
-/// the most a zlib encoder emits; a longer, deliberately suboptimal stream
+/// `Z` the stored-block deflate stream of such a file, with 5 bytes of
+/// header per block and blocks as small as 1 KiB (BBQr deflates with a
+/// 1 KiB window, `wbits = -10`, which caps zlib's stored blocks near that
+/// size), plus a little slack. That is the most a zlib encoder emits; a longer, deliberately suboptimal stream
 /// is refused even if it would inflate within the limit.
 fn max_stream_bytes(encoding: Encoding) -> usize {
     const DEFLATE_SLACK: usize = 16;
     match encoding {
         Encoding::Hex | Encoding::Base32 => MAX_MESSAGE_LEN,
-        Encoding::Zlib => MAX_MESSAGE_LEN + 5 * MAX_MESSAGE_LEN.div_ceil(65_535) + DEFLATE_SLACK,
+        Encoding::Zlib => MAX_MESSAGE_LEN + 5 * MAX_MESSAGE_LEN.div_ceil(1_024) + DEFLATE_SLACK,
     }
 }
 
@@ -181,6 +182,12 @@ fn decode_part(encoding: Encoding, data: &str) -> Result<Vec<u8>, BbqrError> {
 }
 
 /// Accumulates BBQr frames until the series is complete.
+///
+/// BBQr frames carry no series id and no checksum of the whole file: frames
+/// are bound only by their shared header prefix and lengths. Frames of two
+/// different files with the same prefix and frame size can therefore combine
+/// into a third file. Start a new decoder when the scan is interrupted (see
+/// [`crate::Scanner::reset`]); the checker still judges whatever comes out.
 #[derive(Default)]
 pub struct BbqrDecoder {
     prefix: Option<[u8; 6]>,
