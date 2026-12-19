@@ -654,18 +654,31 @@ fn release_time_takes_the_later_end() {
         release_time(&f.ctx, &p, &[cap, cooling]),
         Some((NOW + 86400) as u128)
     );
-    // A hold record for this transaction fixes the cap's release at a day
-    // after the recorded Confirm, even while the median time past lags.
+    // A hold record that covers the cap fixes its release at a day after
+    // the recorded Confirm, even while the median time past lags. A record
+    // that does not cover it (cooling-off only, here) needs a fresh Confirm,
+    // so the release is a day after now, as `waived` would require.
+    let limit = f.ctx.rules.payment_cap;
     f.ctx.hold = Some(HoldRecord {
         txid: p.txid,
         confirmed_at: NOW - 86400,
         tip_at_confirm: 200,
-        caps: vec![],
+        caps: vec![(CapKind::Payment, limit)],
     });
     f.ctx.chain.mtp = NOW - 90_000;
+    let over = Finding::PaymentCapExceeded(1);
     assert_eq!(
-        release_time(&f.ctx, &p, &[Finding::PaymentCapExceeded(1)]),
-        Some((NOW) as u128)
+        release_time(&f.ctx, &p, std::slice::from_ref(&over)),
+        Some(NOW as u128)
+    );
+    assert_eq!(
+        release_time(&f.ctx, &p, &[Finding::HoldNotReleased]),
+        Some(NOW as u128)
+    );
+    f.ctx.hold.as_mut().unwrap().caps.clear();
+    assert_eq!(
+        release_time(&f.ctx, &p, std::slice::from_ref(&over)),
+        Some((NOW + 86400) as u128)
     );
     f.ctx.hold = None;
     assert_eq!(release_time(&f.ctx, &p, &[Finding::SplitChange]), None);

@@ -916,8 +916,9 @@ pub fn input_funding(ctx: &Context, p: &Psbt) -> Vec<Option<Funding>> {
 /// The release time a WAIT would get if the owner confirmed it at `ctx.now`
 /// (§5.6): the end of the cooling-off period of every payee entry an output
 /// pays that is still cooling off and, when a cap is exceeded, a day after
-/// Confirm (the recorded Confirm when a hold record exists for this
-/// transaction; release also waits for the median time past, §5.6). Entries
+/// Confirm: the recorded Confirm when this transaction's hold record covers
+/// that cap, otherwise now, since a fresh Confirm is needed. Release also
+/// waits for the median time past (§5.6). Entries
 /// are found by script, as the rules find them, so two entries sharing a name
 /// cannot give the wrong one. Exact, like the rules' time sums. `None` when
 /// nothing is held.
@@ -935,14 +936,31 @@ pub fn release_time(ctx: &Context, p: &Psbt, fs: &[Finding]) -> Option<u128> {
                 .max()
         })
         .flatten();
+    let hold = hold_for(ctx, p);
+    let held = |c: CapKind| {
+        hold.filter(|h| covers(ctx, h, &c))
+            .map(|h| plus(h.confirmed_at, DAY))
+    };
     let cap = fs
         .iter()
-        .any(|f| f.severity() == Decision::Wait && !matches!(f, Finding::PayeeCoolingOff(_)))
-        .then(|| match hold_for(ctx, p) {
-            // Already confirmed: the hold record fixes the cap's release.
-            Some(h) => plus(h.confirmed_at, DAY),
-            None => plus(ctx.now, DAY),
-        });
+        .filter_map(|f| {
+            // A cap the hold record covers releases a day after the recorded
+            // Confirm; any other needs a fresh Confirm, a day after now.
+            let kind = match f {
+                Finding::PayeeCapExceeded(n) => CapKind::Payee(n.clone()),
+                Finding::PayeeDayCapExceeded(n) => CapKind::PayeeDay(n.clone()),
+                Finding::PayeeMonthCapExceeded(n) => CapKind::PayeeMonth(n.clone()),
+                Finding::PaymentCapExceeded(_) => CapKind::Payment,
+                Finding::DayCapExceeded(_) => CapKind::Day,
+                Finding::MonthCapExceeded(_) => CapKind::Month,
+                Finding::HoldNotReleased => {
+                    return hold.map(|h| plus(h.confirmed_at, DAY));
+                }
+                _ => return None,
+            };
+            Some(held(kind).unwrap_or_else(|| plus(ctx.now, DAY)))
+        })
+        .max();
     cooling.max(cap)
 }
 
