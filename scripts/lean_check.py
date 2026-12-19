@@ -31,7 +31,8 @@ Module names are kept as path components, so `«A.B»` (file A.B.lean) is not
 (srcDir, buildDir, leanLibDir, lakeDir, packagesDir), nests another Lake
 package, or depends on anything but a sibling package fails the check, because
 coverage assumes the default layout. lean_export.lean refuses unsafe,
-@[extern] and @[implemented_by] constants, which the checkers never see.
+@[extern] and @[implemented_by] constants, which the checkers never see,
+except the shape of Lean's generated `I.ctorIdx` / `I.ctorIdx._impl` pair.
 Prints one Markdown table row: package, coverage, result, wall time and peak
 RSS of the largest child process.
 """

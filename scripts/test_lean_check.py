@@ -219,6 +219,9 @@ class CoverageTests(unittest.TestCase):
             ({"Pkg.lean": clean, "Tool.lean": "unsafe def u : Nat := 0\n" + exe}, 1),
             # ...but Lean's own `C.ctorIdx` (implemented by the unsafe `C.ctorIdx._impl`) is fine
             ({"Pkg.lean": clean + "inductive C where\n  | a | b\n", "Tool.lean": exe}, 0),
+            # DeepSeek on c389482: an unsafe `_impl` that no `I.ctorIdx` is implemented by fails
+            ({"Pkg.lean": clean + "inductive P : Prop where\n  | a | b\n"
+              "unsafe def P.ctorIdx._impl : Nat := 0\n", "Tool.lean": exe}, 1),
         ]
         for files, expected in cases:
             with self.subTest(files=files), tempfile.TemporaryDirectory() as d:

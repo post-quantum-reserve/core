@@ -11,7 +11,8 @@ nothing when there are none.
 Fails if a constant declared in the given modules, or in any other imported module outside
 the toolchain's own library (such as a `require`d package), is `unsafe`, `@[extern]` or
 `@[implemented_by]`: the external checkers never see such code, and no package here uses it.
-Lean's generated `I.ctorIdx` and its unsafe `I.ctorIdx._impl` are the one exception.
+Lean's generated `I.ctorIdx` and its unsafe `I.ctorIdx._impl` are the one exception, matched by
+shape (see `generatedCtorIdx`).
 -/
 import LeanExport.Basic
 open Lean
@@ -24,13 +25,19 @@ def isPropType (env : Environment) (ty : Expr) : IO Bool := do
     return b
   catch _ => return true
 
-/-- Lean's own `I.ctorIdx`, which it compiles through the unsafe `I.ctorIdx._impl`
-(Lean/Meta/Constructions/CtorIdx.lean); only these two are let through. -/
+/-- The shape of Lean's own `I.ctorIdx`, which it compiles through the unsafe
+`I.ctorIdx._impl` (Lean/Meta/Constructions/CtorIdx.lean): `I` is an inductive and
+`I.ctorIdx` is `@[implemented_by I.ctorIdx._impl]`. The match is by shape, so a hand-written
+pair of the same shape also passes. That is safe for the replay: the kernel still checks
+`I.ctorIdx`'s own definition, a safe declaration cannot refer to the unsafe `_impl`, and
+the compiled code only matters to `native_decide`, whose `Lean.ofReduceBool` axiom the
+checkers reject. -/
 def generatedCtorIdx (env : Environment) (n : Name) : Bool :=
   let isInd (i : Name) := env.find? i matches some (.inductInfo _)
+  let linked (c : Name) := Compiler.getImplementedBy? env c == some (c.str "_impl")
   match n with
-  | .str (.str i "ctorIdx") "_impl" => isInd i
-  | .str i "ctorIdx" => isInd i && Compiler.getImplementedBy? env n == some (n.str "_impl")
+  | .str (.str i "ctorIdx") "_impl" => isInd i && linked (i.str "ctorIdx")
+  | .str i "ctorIdx" => isInd i && linked n
   | _ => false
 
 def main (args : List String) : IO Unit := do
