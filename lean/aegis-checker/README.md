@@ -6,6 +6,7 @@ The phone verifier's checker rules ([aegis/phone-verifier.md](../../aegis/phone-
 cd lean/aegis-checker
 lake build && lake exe axioms
 lake exe export-vectors   # prints vectors/aegis_checker_vectors.json
+lake exe export-inputs    # prints vectors/aegis_checker_inputs.json
 ```
 
 ## Files
@@ -16,6 +17,7 @@ lake exe export-vectors   # prints vectors/aegis_checker_vectors.json
 | [RulesProofs.lean](AegisChecker/RulesProofs.lean) | Proofs of those statements |
 | [Vectors.lean](AegisChecker/Vectors.lean) | 32 P01 vectors (baseline plus 31 cases), 142 one-rule vectors and two nominal-size checks |
 | [ExportVectors.lean](ExportVectors.lean) | Writes each vector's name, expected decision and expected reasons as JSON |
+| [ExportInputs.lean](ExportInputs.lean) | Writes every vector in full (owner context, decoded PSBT, expected decision and findings as structured values) for the Rust checker in [crates/aegis-check](../../crates/aegis-check/README.md) |
 
 ## What `check` covers
 
@@ -57,7 +59,7 @@ Proved in `RulesProofs.lean`, under the standard axioms only:
 
 Amounts are `Nat` here. The rules add amounts before comparing the totals with `maxMoney`, so a `u64` implementation must use checked addition and treat an overflow as a total above `maxMoney` (REJECT). Subtraction must saturate at zero as `Nat` does: `partialAmountFindings` (`est - outSum`, `est - ownerReturn`) and `locktimeAllowed` (`tip - 100`) rely on it, and a wrapping `u64` subtraction would turn the HOLD of `r_taproot_mixed` into a REJECT.
 
-The vectors use toy scripts and keys with the P01 amounts, paths, sequences, locktimes and versions. Byte-level PSBTs of the same cases belong to the phase-1 reference checker. `vectors/aegis_checker_vectors.json` is an expectation-only manifest: it records each vector's name, decision and required reasons (as Lean `repr` text), not its inputs. The reasons are a required subset: `check` may report further findings, so a differential test compares the decision exactly and the reasons as a subset. The inputs live only in `Vectors.lean`, so a Rust checker cannot run these vectors from the JSON alone. Its differential suite should be byte-level PSBTs of the same cases, with expectations taken from this manifest. The JSON is also not yet diffed in CI: that needs a step in `ci-gates.yml`, which is a G1 change, tracked with the G1 lock for `RulesSpec.lean` in #262. The committed file is exactly what `lake exe export-vectors` prints (Lean's `Json` object rendering decides the key order).
+The vectors use toy scripts and keys with the P01 amounts, paths, sequences, locktimes and versions. `vectors/aegis_checker_vectors.json` is an expectation-only manifest: it records each vector's name, decision and required reasons (as Lean `repr` text), not its inputs. The reasons are a required subset: `check` may report further findings, so a differential test compares the decision exactly and the reasons as a subset. `vectors/aegis_checker_inputs.json` (from `export-inputs`) carries the full vectors. The phase-1 reference checker, [crates/aegis-check](../../crates/aegis-check/README.md), replays every one of them on the decoded PSBT and again as real PSBT bytes, with real txids substituted for the toy ones. Neither JSON file is diffed in CI yet: that needs a step in `ci-gates.yml`, which is a G1 change, tracked with the G1 lock for `RulesSpec.lean` in #262, so regenerate both after editing `Vectors.lean`. The committed manifest is exactly what `lake exe export-vectors` prints (Lean's `Json` object rendering decides the key order).
 
 ## Choices the spec leaves open
 

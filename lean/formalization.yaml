@@ -311,8 +311,8 @@ packages:
         vector_samples: []
   - name: aegis-checker
     path: lean/aegis-checker
-    # No Rust implementation yet: the phase-1 aegis-check library (aegis/phone-verifier.md §11).
-    mapped_rust_crate: none
+    # Phase-1 reference checker (aegis/phone-verifier.md §11): rules port, PSBT reader, BIP32.
+    mapped_rust_crate: crates/aegis-check
     vector_export_exe: export-vectors
     verified_vectors_file: vectors/aegis_checker_vectors.json
     sparse_checkout_paths:
@@ -326,7 +326,7 @@ packages:
       - lean/aegis-checker/AegisChecker/RulesProofs.lean
     scopes:
       decoded_psbt: "Rules over an already decoded PSBT and the phone's own derived keys. Byte parsing, hashing, BIP32 derivation, signatures (§5.4) and the summary screen are outside."
-      vectors: "Hand-derived expectations for the 31 P01 cases, the honest baseline and one-rule cases, on toy scripts and keys. Not byte-level PSBTs. The JSON is an expectation-only manifest (name, decision, reasons); inputs exist only in Vectors.lean."
+      vectors: "Hand-derived expectations for the 31 P01 cases, the honest baseline and one-rule cases, on toy scripts and keys. vectors/aegis_checker_vectors.json is the expectation-only manifest (name, decision, reasons); export-inputs writes the full vectors to vectors/aegis_checker_inputs.json, which crates/aegis-check replays decoded and as real PSBT bytes."
     theorems:
       - id: aegis_match_iff_no_findings
         symbol: Aegis.Checker.match_iff_no_findings
