@@ -354,6 +354,7 @@ pub fn finding(v: &Value) -> Finding {
         "unintended_payee" => UnintendedPayee(bytes(&a[0])),
         "intended_output_count" => IntendedOutputCount(s(&a[0])),
         "intended_script_mismatch" => IntendedScriptMismatch(s(&a[0])),
+        "hold_not_released" => HoldNotReleased,
         "payee_day_cap_exceeded" => PayeeDayCapExceeded(s(&a[0])),
         "payee_month_cap_exceeded" => PayeeMonthCapExceeded(s(&a[0])),
         t => panic!("finding {t}"),

@@ -199,6 +199,7 @@ def finding : Finding → Json
   | .unintendedPayee s => tagged "unintended_payee" [hex s]
   | .intendedOutputCount n => tagged "intended_output_count" [Json.str n]
   | .intendedScriptMismatch n => tagged "intended_script_mismatch" [Json.str n]
+  | .holdNotReleased => tagged "hold_not_released" []
   | .payeeDayCapExceeded n => tagged "payee_day_cap_exceeded" [Json.str n]
   | .payeeMonthCapExceeded n => tagged "payee_month_cap_exceeded" [Json.str n]
 
