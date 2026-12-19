@@ -4,10 +4,11 @@
 //! `snake_case`), in the same order, so a reviewer can read the two side by side.
 //! The Lean file is the specification; where the two differ, this file is wrong.
 //!
-//! Exceptions: `OutputRole`, `output_roles`, `FundingSource`, `Funding`,
-//! `input_funding` and `release_time` (after `has_payee`) have no Lean
-//! counterpart. They expose `classify` and `funding` and compute the §5.6
-//! release time for the summary (§6) and the Relay rebuild (§3.1).
+//! Exceptions: `owner_keys` (after `locate`, which it equals as a map), and
+//! `OutputRole`, `output_roles`, `FundingSource`, `Funding`, `input_funding`
+//! and `release_time` (after `has_payee`) have no Lean counterpart. They
+//! expose `locate`, `classify` and `funding` and compute the §5.6 release time
+//! for the summary (§6) and the Relay rebuild (§3.1).
 //!
 //! Differences forced by machine integers, all chosen so the result equals the
 //! Lean result on every input this crate can represent:
@@ -583,6 +584,21 @@ pub fn locate<'a>(a: &'a Account, s: &[u8]) -> Option<&'a DerivedKey> {
         .find(|k| k.script == s && (k.index as u64) < bound(a, k.chain))
 }
 
+/// `locate` as an ordered map built once: each script's first in-bound key,
+/// in table order, so `owner_keys(a).get(s) == locate(a, s)`. Not in Lean;
+/// it keeps callers that look up many scripts O(n log n).
+pub fn owner_keys(a: &Account) -> BTreeMap<&[u8], &DerivedKey> {
+    let mut owned = BTreeMap::new();
+    for k in a
+        .keys
+        .iter()
+        .filter(|k| (k.index as u64) < bound(a, k.chain))
+    {
+        owned.entry(k.script.as_slice()).or_insert(k);
+    }
+    owned
+}
+
 // ---------------------------------------------------------------- Funding evidence (§5.1#2)
 
 fn nwu_out(i: &Input) -> Option<&TxOut> {
@@ -675,15 +691,7 @@ impl<'a> View<'a> {
             .filter_map(|i| funding(ctx, taproot, i).map(|t| t.script.as_slice()))
             .collect();
         // Computed once so no rule is quadratic in outputs or table size.
-        let a = &ctx.account;
-        let mut owned = BTreeMap::new();
-        for k in a
-            .keys
-            .iter()
-            .filter(|k| (k.index as u64) < bound(a, k.chain))
-        {
-            owned.entry(k.script.as_slice()).or_insert(k);
-        }
+        let owned = owner_keys(&ctx.account);
         // `classify` answers Payee exactly when `payee_of` finds an entry.
         let has_payee = p
             .outputs

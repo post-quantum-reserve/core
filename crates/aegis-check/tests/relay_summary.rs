@@ -849,6 +849,30 @@ fn summary_shows_unknown_outputs_and_unknown_amounts() {
     assert_eq!(s.inputs[0].sats, Some(IN_A));
     assert_eq!(s.inputs[1].sats, None);
     assert_eq!((s.fee, s.debit, s.fee_rate), (None, None, None));
+    // Still unknown when input 0's amount alone covers every output: a
+    // missing amount is never left out of the sum.
+    for o in p.outputs.iter_mut() {
+        o.txout.value = 1_000;
+    }
+    let s = summarize(&f.ctx, &p, Network::Mainnet);
+    assert_eq!(s.inputs[0].sats, Some(IN_A));
+    assert_eq!((s.fee, s.debit, s.fee_rate), (None, None, None));
+}
+
+/// `owner_keys` is `locate` as a map, including for scripts past the bound
+/// and scripts the account does not hold.
+#[test]
+fn owner_keys_equals_locate() {
+    for kind in [ScriptKind::P2wpkh, ScriptKind::P2tr] {
+        let f = fixture(kind);
+        let a = &f.ctx.account;
+        let m = owner_keys(a);
+        let mut scripts: Vec<Vec<u8>> = a.keys.iter().map(|k| k.script.clone()).collect();
+        scripts.push(hex(ATTACKER));
+        for s in &scripts {
+            assert_eq!(m.get(s.as_slice()).copied(), locate(a, s));
+        }
+    }
 }
 
 #[test]

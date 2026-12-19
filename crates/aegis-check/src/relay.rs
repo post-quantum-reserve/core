@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 
 use crate::psbt::{decode, non_witness_utxos, DecodeResult};
 use crate::rules::{
-    check, input_funding, locate, output_roles, Context, Decision, DerivedKey, OutPoint,
+    check, input_funding, output_roles, owner_keys, Context, Decision, DerivedKey, OutPoint,
     OutputRole, Psbt, ScriptKind, TxOut, Txid,
 };
 use crate::tx::{sha256d, write_compact, write_txout, write_var_bytes, Tx, TxIn};
@@ -141,6 +141,8 @@ pub fn rebuild(ctx: &Context, p: &Psbt, prev_txs: &[Tx]) -> Result<Vec<u8>, Rebu
         return Err(RebuildError::NotMatched(d));
     }
     let funding = input_funding(ctx, p);
+    // Owner keys by script, built once (not a table scan per input).
+    let owned = owner_keys(&ctx.account);
     // Each offered transaction is serialized and hashed once, so the work is
     // linear in the PSBT, however many inputs share or list transactions.
     // The first transaction with a given txid wins.
@@ -170,7 +172,9 @@ pub fn rebuild(ctx: &Context, p: &Psbt, prev_txs: &[Tx]) -> Result<Vec<u8>, Rebu
         let mut wu = Vec::new();
         write_txout(&mut wu, f);
         fields.push((key(0x01, &[]), wu));
-        let k = locate(&ctx.account, &f.script).ok_or(RebuildError::NotDerived)?;
+        let k = *owned
+            .get(f.script.as_slice())
+            .ok_or(RebuildError::NotDerived)?;
         fields.extend(derivation_fields(kind, k, (0x06, 0x16, 0x17)));
         inputs.push(fields);
     }
