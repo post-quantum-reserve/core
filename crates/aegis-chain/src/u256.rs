@@ -46,7 +46,7 @@ impl U256 {
 
     /// From big-endian hex as Bitcoin Core writes `uint256` constants.
     pub fn from_be_hex(s: &str) -> Option<U256> {
-        if s.len() != 64 {
+        if s.len() != 64 || !s.is_ascii() {
             return None;
         }
         let mut l = [0u64; 4];

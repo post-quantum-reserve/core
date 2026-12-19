@@ -7,7 +7,7 @@ extern crate std;
 
 use alloc::string::{String, ToString};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 use crate::electrum::Transport;
@@ -55,9 +55,23 @@ impl<S: Read + Write> Transport for LineTransport<S> {
     }
 }
 
-/// Connect to `host:port` with a read and write timeout.
+/// Connect to `host:port`, trying each resolved address with `timeout`,
+/// and keep that timeout for reads and writes. Name resolution itself uses
+/// the system resolver's own timeout.
 pub fn connect(addr: &str, timeout: Duration) -> Result<LineTransport<TcpStream>, Error> {
-    let s = TcpStream::connect(addr).map_err(|e| Error::Transport(e.to_string()))?;
+    let tr = |e: std::io::Error| Error::Transport(e.to_string());
+    let mut last = Error::Transport("no address".to_string());
+    let mut stream = None;
+    for a in addr.to_socket_addrs().map_err(tr)? {
+        match TcpStream::connect_timeout(&a, timeout) {
+            Ok(s) => {
+                stream = Some(s);
+                break;
+            }
+            Err(e) => last = tr(e),
+        }
+    }
+    let s = stream.ok_or(last)?;
     s.set_read_timeout(Some(timeout))
         .and_then(|_| s.set_write_timeout(Some(timeout)))
         .map_err(|e| Error::Transport(e.to_string()))?;

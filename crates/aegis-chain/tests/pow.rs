@@ -336,3 +336,12 @@ fn default_checkpoints() {
     let main = Checkpoint::default_for(Network::Mainnet);
     assert!(U256::from_le_bytes(&main.hash) < U256::from_compact(0x1d00ffff).unwrap().shr(46));
 }
+
+#[test]
+fn be_hex_refuses_non_ascii_without_panicking() {
+    use aegis_chain::u256::U256;
+    // 64 bytes long, with a 3-byte character across a 16-byte boundary.
+    let s = format!("{}€{}", "0".repeat(31), "0".repeat(30));
+    assert_eq!(s.len(), 64);
+    assert_eq!(U256::from_be_hex(&s), None);
+}

@@ -1010,32 +1010,32 @@ fn reorg_limit_counts_only_headers_above_the_true_fork() {
 // ------------------------------------------------------------ review of ea514b7
 
 #[test]
-fn lagging_server_on_the_same_chain_is_accepted() {
-    // A holds tip 12; this server has 0..=11 of the same chain.
+fn lagging_server_on_the_same_chain_changes_nothing() {
+    // A holds tip 12; this server has 0..=11 of the same chain and, like a
+    // real lagging server, knows nothing of block 12's transactions.
     let f = fixture();
     let mut cs = start(&f);
     cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
+    assert!(cs.snapshot().txs.iter().any(|t| t.height == Some(12)));
+    let held = cs.clone();
     let mut fs = FakeServer::new(&f["servers"]["A"]);
     let hs = fs.state["headers"].as_array().unwrap()[..12].to_vec();
     fs.state["headers"] = json!(hs);
-    let t = now(&f, "A") + 60;
-    let s = cs.sync(&mut Electrum::connect(fs).unwrap(), t).unwrap();
-    assert_eq!(s.tip_height, 12);
-    assert_eq!(s.synced_at, t);
-    // Its tip age counts: with a 3 h limit, an 11th-block tip 3 h + 1 s old fails.
-    let mut cfg = config(&f);
-    cfg.max_tip_age = Some(3 * HOUR);
-    let b = cs.encode();
-    let cp = Checkpoint::default_for(Network::Regtest);
-    let mut cs = ChainSource::decode(&b, Network::Regtest, cp, enrollment(&f), cfg).unwrap();
-    let t11 = Header::parse(&hex(hs[11].as_str().unwrap())).unwrap().time as u64;
-    let mut fs = FakeServer::new(&f["servers"]["A"]);
-    fs.state["headers"] = json!(hs);
+    for (_, h) in fs.state["history"].as_object_mut().unwrap() {
+        h.as_array_mut()
+            .unwrap()
+            .retain(|e| e["height"].as_i64().unwrap() <= 11);
+    }
+    let t11 = Header::parse(&hex(hs[11].as_str().unwrap())).unwrap();
     assert_eq!(
-        cs.sync(&mut Electrum::connect(fs).unwrap(), t11 + 3 * HOUR + 1)
+        cs.sync(&mut Electrum::connect(fs).unwrap(), now(&f, "A") + 60)
             .unwrap_err(),
-        Error::TipTooOld { tip_time: t11 }
+        Error::ServerBehind {
+            server_tip: t11.hash()
+        }
     );
+    // The header store and the snapshot, with block 12's coin, are kept.
+    assert_eq!(cs, held);
 }
 
 #[test]

@@ -87,6 +87,10 @@ pub enum Error {
     /// The server's tip is older than the configured limit: it may be behind
     /// or withholding blocks.
     TipTooOld { tip_time: u64 },
+    /// The server is on the held chain but behind its tip, so its history
+    /// may lack the newest blocks' transactions. Nothing is changed; sync
+    /// again later or with another server.
+    ServerBehind { server_tip: Hash },
     /// The stored state cannot be decoded.
     Store(String),
 }

@@ -38,3 +38,19 @@ fn electrum_handshake_over_loopback() {
     assert!(matches!(t.recv(), Err(Error::Transport(_))));
     srv.join().unwrap();
 }
+
+#[test]
+fn connect_errors_are_transport_errors() {
+    // A port nothing listens on: bind, read the port, then close it.
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let r = connect(&format!("127.0.0.1:{port}"), Duration::from_secs(2));
+    assert!(matches!(r, Err(Error::Transport(_))));
+    assert!(matches!(
+        connect("not an address", Duration::from_secs(2)),
+        Err(Error::Transport(_))
+    ));
+}

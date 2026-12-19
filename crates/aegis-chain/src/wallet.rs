@@ -386,9 +386,15 @@ impl ChainSource {
     pub fn sync<S: Source>(&mut self, src: &mut S, now: u64) -> Result<&Snapshot, Error> {
         let mut chain = self.chain.clone();
         let srv_tip = chain.sync(src, now)?;
-        // The older of the two tips: a lagging server's history is only as
-        // fresh as its own tip.
-        let tip_time = core::cmp::min(chain.tip().time, srv_tip.time) as u64;
+        // A server behind the held tip on the same chain is truthful but may
+        // not know the newest blocks' transactions: rebuilding the snapshot
+        // from it could drop confirmed coins while reporting the higher tip.
+        if srv_tip.hash() != chain.tip_hash() {
+            return Err(Error::ServerBehind {
+                server_tip: srv_tip.hash(),
+            });
+        }
+        let tip_time = chain.tip().time as u64;
         if let Some(max) = self.cfg.max_tip_age {
             if tip_time.saturating_add(max) < now {
                 return Err(Error::TipTooOld { tip_time });
