@@ -123,7 +123,7 @@ pub enum GlobalKey {
     Other(u64),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum InputKey {
     NonWitnessUtxo,
     WitnessUtxo,
@@ -149,7 +149,7 @@ pub enum InputKey {
     Other(u64),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OutputKey {
     RedeemScript,
     WitnessScript,

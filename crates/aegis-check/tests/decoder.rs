@@ -266,3 +266,25 @@ fn negative_witness_utxo_amount_is_malformed() {
         DecodeResult::Malformed(Malformed::BadField(Map::Input, 0x01))
     );
 }
+
+/// Key-list deduplication is not quadratic either: 100,000 distinct unknown
+/// key types in one input map (each its own `Other` key) decode quickly.
+#[test]
+fn many_unknown_key_types_decode_quickly() {
+    let m = minimal();
+    let sep = m.len() - 2;
+    let mut b = m[..sep].to_vec();
+    for i in 0..100_000u64 {
+        let mut k = Vec::new();
+        tx::write_compact(&mut k, 0x1000 + i);
+        tx::write_var_bytes(&mut b, &k);
+        tx::write_var_bytes(&mut b, &[]);
+    }
+    b.extend(&m[sep..]);
+    let t = std::time::Instant::now();
+    let DecodeResult::Ok(p) = decode(&b) else {
+        panic!("expected Ok")
+    };
+    assert_eq!(p.inputs[0].keys.len(), 100_000);
+    assert!(t.elapsed().as_secs() < 2, "took {:?}", t.elapsed());
+}

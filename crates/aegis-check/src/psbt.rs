@@ -281,8 +281,10 @@ fn globals(map: &[Record]) -> Result<Globals, Malformed> {
 }
 
 /// Push `k` unless it is already listed: `keys` lists the key types found.
-fn note<K: PartialEq>(keys: &mut Vec<K>, k: K) {
-    if !keys.contains(&k) {
+/// Record `k` once, in first-occurrence order. The set keeps this O(log n)
+/// per key: a map of n distinct unknown key types must not cost n² compares.
+fn note<K: Ord + Copy>(keys: &mut Vec<K>, seen: &mut BTreeSet<K>, k: K) {
+    if seen.insert(k) {
         keys.push(k);
     }
 }
@@ -298,6 +300,7 @@ struct InputV2 {
 
 fn input_map(map: &[Record]) -> Result<(Input, InputV2), Malformed> {
     let m = Map::Input;
+    let mut seen = BTreeSet::new();
     let mut i = Input {
         prevout: OutPoint {
             txid: [0; 32],
@@ -422,7 +425,7 @@ fn input_map(map: &[Record]) -> Result<(Input, InputV2), Malformed> {
             0xfc => InputKey::Proprietary,
             other => InputKey::Other(other),
         };
-        note(&mut i.keys, key);
+        note(&mut i.keys, &mut seen, key);
     }
     Ok((i, v2))
 }
@@ -435,6 +438,7 @@ struct OutputV2 {
 
 fn output_map(map: &[Record]) -> Result<(Output, OutputV2), Malformed> {
     let m = Map::Output;
+    let mut seen = BTreeSet::new();
     let mut o = Output {
         txout: TxOut {
             value: 0,
@@ -486,7 +490,7 @@ fn output_map(map: &[Record]) -> Result<(Output, OutputV2), Malformed> {
             0xfc => OutputKey::Proprietary,
             other => OutputKey::Other(other),
         };
-        note(&mut o.keys, key);
+        note(&mut o.keys, &mut seen, key);
     }
     Ok((o, v2))
 }
