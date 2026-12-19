@@ -33,14 +33,21 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          # On pull_request this checks out the merge commit; depth 2 brings
+          # its first parent (the base) so the check can see a deleted app.
+          fetch-depth: 2
 
       - name: Check for the app
         id: present
         run: |
-          # Bootstrap skip until #263 lands; removal tracked in #270.
+          # Skip only while the base branch has no app either (before #263 lands).
           if [ ! -e aegis/android ] && [ ! -L aegis/android ]; then
             if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
               echo "::error::No aegis/android on this branch: nothing to build."
+              exit 1
+            fi
+            if git cat-file -e HEAD^1:aegis/android 2>/dev/null; then
+              echo "::error::This change removes aegis/android, which the base branch has."
               exit 1
             fi
             echo "Skipped: no aegis/android directory on this branch (no APK built)." | tee -a "$GITHUB_STEP_SUMMARY"
