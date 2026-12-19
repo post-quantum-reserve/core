@@ -111,6 +111,10 @@ impl Xpub {
         x.parent_fingerprint.copy_from_slice(&body[5..9]);
         x.chain_code.copy_from_slice(&body[13..45]);
         x.key.copy_from_slice(&body[45..78]);
+        // BIP 32 test vector 5: a master key has no parent and no index.
+        if x.depth == 0 && (x.parent_fingerprint != [0; 4] || x.child_number != 0) {
+            return Err(Bip32Error::BadKey);
+        }
         decompress(&x.key)?;
         Ok(x)
     }
@@ -120,6 +124,8 @@ impl Xpub {
         if i >= 0x8000_0000 {
             return Err(Bip32Error::Hardened);
         }
+        // Depth is one byte: a depth-255 key has no child.
+        let depth = self.depth.checked_add(1).ok_or(Bip32Error::BadKey)?;
         let mut mac =
             Hmac::<Sha512>::new_from_slice(&self.chain_code).expect("HMAC takes any key length");
         mac.update(&self.key);
@@ -140,7 +146,7 @@ impl Xpub {
         let fp = hash160(&self.key);
         Ok(Xpub {
             version: self.version,
-            depth: self.depth.wrapping_add(1),
+            depth,
             parent_fingerprint: [fp[0], fp[1], fp[2], fp[3]],
             child_number: i,
             chain_code,

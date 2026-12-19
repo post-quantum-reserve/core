@@ -52,6 +52,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_sighash_all",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -145,6 +146,12 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_sighash_default_on_wpkh",
+   "findings":
+   [{"tag": "sighash_not_allowed",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"}]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -243,6 +250,12 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_sighash_anyonecanpay",
+   "findings":
+   [{"tag": "sighash_not_allowed",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"}]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -342,6 +355,13 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_input_key_proprietary",
+   "findings":
+   [{"tag": "input_key_not_allowed",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"},
+      "proprietary"]}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -442,6 +462,13 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_input_partial_sig",
+   "findings":
+   [{"tag": "input_key_not_allowed",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"},
+      "partial_sig"]}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -541,6 +568,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx", "xpub"]},
    "name": "r_global_xpub",
+   "findings": [{"tag": "global_key_not_allowed", "args": ["xpub"]}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -634,6 +662,9 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_payee_output_key",
+   "findings":
+   [{"tag": "output_key_not_allowed",
+     "args": ["00145555555555555555555555555555555555555555", "proprietary"]}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -741,6 +772,7 @@
      "output_count",
      "tx_modifiable:0"]},
    "name": "r_v2_ok",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -846,6 +878,7 @@
      "output_count",
      "tx_modifiable:1"]},
    "name": "r_v2_modifiable",
+   "findings": [{"tag": "global_key_not_allowed", "args": ["tx_modifiable:1"]}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -939,6 +972,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx", "input_count"]},
    "name": "r_v0_unsigned_and_v2_key",
+   "findings": [{"tag": "global_key_not_allowed", "args": ["input_count"]}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -1032,6 +1066,9 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_psbt_v1",
+   "findings":
+   [{"tag": "unsupported_psbt_version", "args": []},
+    {"tag": "global_key_not_allowed", "args": ["unsigned_tx"]}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -1120,6 +1157,12 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_wu_only_wpkh",
+   "findings":
+   [{"tag": "funding_missing",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"}]}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -1213,6 +1256,12 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_wu_claims_change_script",
+   "findings":
+   [{"tag": "funding_missing",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"}]}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -1306,6 +1355,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_wu_only_wpkh_chain",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -1401,6 +1451,12 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_wu_disagrees_with_chain",
+   "findings":
+   [{"tag": "funding_conflict",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"}]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -1506,6 +1562,12 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_nwu_disagrees_with_chain",
+   "findings":
+   [{"tag": "funding_conflict",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"}]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -1611,6 +1673,17 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_nwu_index_missing",
+   "findings":
+   [{"tag": "prev_index_missing",
+     "args":
+     [{"vout": 1,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"}]},
+    {"tag": "funding_missing",
+     "args":
+     [{"vout": 1,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"}]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -1702,6 +1775,12 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_no_funding_at_all",
+   "findings":
+   [{"tag": "funding_missing",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"}]}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -1799,6 +1878,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_taproot_wu_only",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -1891,6 +1971,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_taproot_sighash_default",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -1984,6 +2065,12 @@
         ["0900000000000000000000000000000000000000000000000000000000000000"]}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_taproot_leaf_hash",
+   "findings":
+   [{"tag": "input_derivation_mismatch",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"}]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -2081,6 +2168,12 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_taproot_internal_key",
+   "findings":
+   [{"tag": "input_derivation_mismatch",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"}]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -2178,6 +2271,12 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_taproot_internal_key_compressed",
+   "findings":
+   [{"tag": "input_derivation_mismatch",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"}]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -2299,6 +2398,23 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_taproot_mixed",
+   "findings":
+   [{"tag": "funding_missing",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"}]},
+    {"tag": "input_not_owned",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0700000000000000000000000000000000000000000000000000000000000000"}]},
+    {"tag": "input_key_not_allowed",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0700000000000000000000000000000000000000000000000000000000000000"},
+      "bip32_derivation"]}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -2397,6 +2513,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_cooling_off",
+   "findings": [{"tag": "payee_cooling_off", "args": ["payee"]}],
    "decision": "WAIT",
    "context":
    {"rules":
@@ -2490,6 +2607,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_cooling_off_minimum",
+   "findings": [{"tag": "payee_cooling_off", "args": ["payee"]}],
    "decision": "WAIT",
    "context":
    {"rules":
@@ -2583,6 +2701,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_payee_cap_tight",
+   "findings": [{"tag": "payee_cap_exceeded", "args": ["payee"]}],
    "decision": "WAIT",
    "context":
    {"rules":
@@ -2670,6 +2789,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_self_transfer",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -2763,6 +2883,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_change_last_in_window",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -2856,6 +2977,15 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_change_past_window",
+   "findings":
+   [{"tag": "unknown_output",
+     "args": ["0014c100001400000000000000000000000000000000"]},
+    {"tag": "output_claims_owner",
+     "args": ["0014c100001400000000000000000000000000000000"]},
+    {"tag": "output_key_not_allowed",
+     "args":
+     ["0014c100001400000000000000000000000000000000", "bip32_derivation"]},
+    {"tag": "payment_cap_exceeded", "args": [200000]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -2945,6 +3075,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_self_last_in_window",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -3032,6 +3163,15 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_self_past_window",
+   "findings":
+   [{"tag": "unknown_output",
+     "args": ["0014e000001800000000000000000000000000000000"]},
+    {"tag": "output_claims_owner",
+     "args": ["0014e000001800000000000000000000000000000000"]},
+    {"tag": "output_key_not_allowed",
+     "args":
+     ["0014e000001800000000000000000000000000000000", "bip32_derivation"]},
+    {"tag": "payment_cap_exceeded", "args": [200000]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -3127,6 +3267,15 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_change_used",
+   "findings":
+   [{"tag": "unknown_output",
+     "args": ["0014c100000000000000000000000000000000000000"]},
+    {"tag": "output_claims_owner",
+     "args": ["0014c100000000000000000000000000000000000000"]},
+    {"tag": "output_key_not_allowed",
+     "args":
+     ["0014c100000000000000000000000000000000000000", "bip32_derivation"]},
+    {"tag": "payment_cap_exceeded", "args": [200000]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -3217,6 +3366,15 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_self_to_spent_script",
+   "findings":
+   [{"tag": "unknown_output",
+     "args": ["0014e000000000000000000000000000000000000000"]},
+    {"tag": "output_claims_owner",
+     "args": ["0014e000000000000000000000000000000000000000"]},
+    {"tag": "output_key_not_allowed",
+     "args":
+     ["0014e000000000000000000000000000000000000000", "bip32_derivation"]},
+    {"tag": "payment_cap_exceeded", "args": [200000]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -3315,6 +3473,12 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_payee_claims_owner",
+   "findings":
+   [{"tag": "output_claims_owner",
+     "args": ["00145555555555555555555555555555555555555555"]},
+    {"tag": "output_key_not_allowed",
+     "args":
+     ["00145555555555555555555555555555555555555555", "bip32_derivation"]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -3410,6 +3574,9 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_change_wrong_path",
+   "findings":
+   [{"tag": "output_derivation_mismatch",
+     "args": ["0014c100000000000000000000000000000000000000"]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -3505,6 +3672,12 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_input_wrong_path",
+   "findings":
+   [{"tag": "input_derivation_mismatch",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"}]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -3628,6 +3801,19 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_duplicate_input",
+   "findings":
+   [{"tag": "duplicate_input",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"}]},
+    {"tag": "duplicate_input",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"}]},
+    {"tag": "fee_over_cap", "args": [201000, 5200]},
+    {"tag": "payment_cap_exceeded", "args": [251000]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -3726,6 +3912,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_outputs_exceed_inputs",
+   "findings": [{"tag": "outputs_exceed_inputs", "args": []}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -3819,6 +4006,9 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_over_max_money",
+   "findings":
+   [{"tag": "amount_out_of_range", "args": []},
+    {"tag": "amount_out_of_range", "args": []}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -3893,6 +4083,9 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_no_outputs",
+   "findings":
+   [{"tag": "no_outputs", "args": []},
+    {"tag": "fee_over_cap", "args": [200000, 1975]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -3986,6 +4179,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_fee_at_cap",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -4079,6 +4273,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_fee_over_cap",
+   "findings": [{"tag": "fee_over_cap", "args": [3526, 3525]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -4172,6 +4367,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_fee_absolute_cap",
+   "findings": [{"tag": "fee_over_cap", "args": [1000, 999]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -4265,6 +4461,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_day_cap",
+   "findings": [{"tag": "day_cap_exceeded", "args": [311000]}],
    "decision": "WAIT",
    "context":
    {"rules":
@@ -4364,6 +4561,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_day_cap_same_tx",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -4463,6 +4661,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_day_cap_voided",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -4562,6 +4761,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_day_cap_expired",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -4661,6 +4861,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_month_cap",
+   "findings": [{"tag": "month_cap_exceeded", "args": [1001000]}],
    "decision": "WAIT",
    "context":
    {"rules":
@@ -4760,6 +4961,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_locktime_tip_minus_100",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -4853,6 +5055,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_locktime_tip_minus_101",
+   "findings": [{"tag": "locktime_not_allowed", "args": []}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -4946,6 +5149,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_locktime_tip_plus_1",
+   "findings": [{"tag": "locktime_not_allowed", "args": []}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -5039,6 +5243,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_locktime_tip",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -5132,6 +5337,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_locktime_stale_tip",
+   "findings": [{"tag": "stale_tip", "args": []}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -5225,6 +5431,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_locktime_zero_stale_tip_ok",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -5318,6 +5525,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_stale_chain",
+   "findings": [{"tag": "stale_chain_data", "args": []}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -5411,6 +5619,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_window_too_large",
+   "findings": [{"tag": "window_too_large", "args": []}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -5504,6 +5713,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_sequence_zero",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -5597,6 +5807,12 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_sequence_time_lock",
+   "findings":
+   [{"tag": "relative_timelock",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"}]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -5695,6 +5911,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_rbf_disallowed",
+   "findings": [{"tag": "rbf_not_allowed", "args": []}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -5783,6 +6000,14 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_reject_beats_hold",
+   "findings":
+   [{"tag": "funding_missing",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"}]},
+    {"tag": "unknown_output",
+     "args": ["00146666666666666666666666666666666666666666"]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -5858,6 +6083,9 @@
     "inputs": [],
     "global_keys": ["unsigned_tx"]},
    "name": "r_no_inputs",
+   "findings":
+   [{"tag": "no_inputs", "args": []},
+    {"tag": "outputs_exceed_inputs", "args": []}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -5951,6 +6179,17 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_unsupported_account",
+   "findings":
+   [{"tag": "unsupported_account", "args": []},
+    {"tag": "input_key_not_allowed",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"},
+      "bip32_derivation"]},
+    {"tag": "output_key_not_allowed",
+     "args":
+     ["0014c100000000000000000000000000000000000000", "bip32_derivation"]}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -6050,6 +6289,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_payee_cap_split_outputs",
+   "findings": [{"tag": "payee_cap_exceeded", "args": ["payee"]}],
    "decision": "WAIT",
    "context":
    {"rules":
@@ -6149,6 +6389,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_payee_cap_split_at_cap",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -6242,6 +6483,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_intended_amount",
+   "findings": [{"tag": "intended_amount_mismatch", "args": ["payee"]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -6335,6 +6577,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_intended_amount_match",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -6428,6 +6671,10 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_intended_unknown_payee",
+   "findings":
+   [{"tag": "intended_amount_mismatch", "args": ["stranger"]},
+    {"tag": "unintended_payee",
+     "args": ["00145555555555555555555555555555555555555555"]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -6520,6 +6767,9 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_dust_below",
+   "findings":
+   [{"tag": "dust_output",
+     "args": ["00145555555555555555555555555555555555555555"]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -6614,6 +6864,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_dust_at",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -6706,6 +6957,12 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_dust_taproot_change",
+   "findings":
+   [{"tag": "dust_output",
+     "args":
+     ["5120c100000000000000000000000000000000000000000000000000000000000000"]},
+    {"tag": "fee_over_cap", "args": [149671, 3550]},
+    {"tag": "payment_cap_exceeded", "args": [199671]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -6802,6 +7059,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_payee_day_cap",
+   "findings": [{"tag": "payee_day_cap_exceeded", "args": ["payee"]}],
    "decision": "WAIT",
    "context":
    {"rules":
@@ -6901,6 +7159,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_payee_paid_repeated",
+   "findings": [{"tag": "payee_day_cap_exceeded", "args": ["payee"]}],
    "decision": "WAIT",
    "context":
    {"rules":
@@ -7000,6 +7259,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_payee_day_cap_at",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -7099,6 +7359,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_payee_month_cap",
+   "findings": [{"tag": "payee_month_cap_exceeded", "args": ["payee"]}],
    "decision": "WAIT",
    "context":
    {"rules":
@@ -7198,6 +7459,15 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_change_reserved_elsewhere",
+   "findings":
+   [{"tag": "unknown_output",
+     "args": ["0014c100000000000000000000000000000000000000"]},
+    {"tag": "output_claims_owner",
+     "args": ["0014c100000000000000000000000000000000000000"]},
+    {"tag": "output_key_not_allowed",
+     "args":
+     ["0014c100000000000000000000000000000000000000", "bip32_derivation"]},
+    {"tag": "payment_cap_exceeded", "args": [200000]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -7296,6 +7566,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_change_reserved_same_tx",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -7392,6 +7663,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_relative_lock_matured",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -7485,6 +7757,12 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_relative_lock_unmatured",
+   "findings":
+   [{"tag": "relative_timelock",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"}]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -7583,6 +7861,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_relative_lock_stale_tip",
+   "findings": [{"tag": "stale_tip", "args": []}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -7676,6 +7955,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_no_lock_stale_tip",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -7769,6 +8049,12 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_relative_lock_unknown_age",
+   "findings":
+   [{"tag": "relative_lock_age",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"}]}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -7844,6 +8130,15 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_missing_funding_over_max_money",
+   "findings":
+   [{"tag": "amount_out_of_range", "args": []},
+    {"tag": "payee_cap_exceeded", "args": ["payee"]},
+    {"tag": "funding_missing",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"}]},
+    {"tag": "amount_out_of_range", "args": []}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -7948,6 +8243,14 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_partial_funding_fee_and_debit",
+   "findings":
+   [{"tag": "funding_missing",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0900000000000000000000000000000000000000000000000000000000000000"}]},
+    {"tag": "fee_over_cap", "args": [150000, 20000]},
+    {"tag": "payment_cap_exceeded", "args": [200000]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -8091,6 +8394,13 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_partial_funding_over_max_money",
+   "findings":
+   [{"tag": "funding_missing",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0900000000000000000000000000000000000000000000000000000000000000"}]},
+    {"tag": "amount_out_of_range", "args": []}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -8208,6 +8518,12 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_partial_funding_within",
+   "findings":
+   [{"tag": "funding_missing",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0900000000000000000000000000000000000000000000000000000000000000"}]}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -8288,6 +8604,13 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_missing_funding_payee_cap",
+   "findings":
+   [{"tag": "payee_cap_exceeded", "args": ["payee"]},
+    {"tag": "funding_missing",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"}]}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -8382,6 +8705,13 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_missing_funding_payee_day_cap",
+   "findings":
+   [{"tag": "payee_day_cap_exceeded", "args": ["payee"]},
+    {"tag": "funding_missing",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"}]}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -8487,6 +8817,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_hold_released",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -8590,6 +8921,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_hold_early",
+   "findings": [{"tag": "day_cap_exceeded", "args": [311000]}],
    "decision": "WAIT",
    "context":
    {"rules":
@@ -8693,6 +9025,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_hold_mtp_behind",
+   "findings": [{"tag": "day_cap_exceeded", "args": [311000]}],
    "decision": "WAIT",
    "context":
    {"rules":
@@ -8796,6 +9129,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_hold_other_txid",
+   "findings": [{"tag": "day_cap_exceeded", "args": [311000]}],
    "decision": "WAIT",
    "context":
    {"rules":
@@ -8899,6 +9233,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_hold_new_cap",
+   "findings": [{"tag": "payee_cap_exceeded", "args": ["payee"]}],
    "decision": "WAIT",
    "context":
    {"rules":
@@ -9002,6 +9337,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_hold_duplicate_payee_loose_first",
+   "findings": [{"tag": "payee_cap_exceeded", "args": ["payee"]}],
    "decision": "WAIT",
    "context":
    {"rules":
@@ -9114,6 +9450,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_hold_duplicate_payee_name",
+   "findings": [{"tag": "payee_cap_exceeded", "args": ["payee"]}],
    "decision": "WAIT",
    "context":
    {"rules":
@@ -9226,6 +9563,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_hold_cap_tightened",
+   "findings": [{"tag": "day_cap_exceeded", "args": [311000]}],
    "decision": "WAIT",
    "context":
    {"rules":
@@ -9329,6 +9667,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_hold_cap_loosened",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -9432,6 +9771,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_hold_stale_tip",
+   "findings": [{"tag": "day_cap_exceeded", "args": [311000]}],
    "decision": "WAIT",
    "context":
    {"rules":
@@ -9541,6 +9881,9 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_hold_unknown_output",
+   "findings":
+   [{"tag": "unknown_output",
+     "args": ["00146666666666666666666666666666666666666666"]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -9646,6 +9989,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_hold_locktime_floor",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -9749,6 +10093,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_locktime_floor_no_hold",
+   "findings": [{"tag": "locktime_not_allowed", "args": []}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -9842,6 +10187,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_hold_cooling_off_mtp",
+   "findings": [{"tag": "payee_cooling_off", "args": ["payee"]}],
    "decision": "WAIT",
    "context":
    {"rules":
@@ -9939,6 +10285,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_hold_cooling_off_released",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -10042,6 +10389,10 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_intended_second_payee",
+   "findings":
+   [{"tag": "intended_output_count", "args": ["payee"]},
+    {"tag": "unintended_payee",
+     "args": ["00144444444444444444444444444444444444444444"]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -10151,6 +10502,9 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_dup_name_split_cap",
+   "findings":
+   [{"tag": "payee_cap_exceeded", "args": ["payee"]},
+    {"tag": "payee_cap_exceeded", "args": ["payee"]}],
    "decision": "WAIT",
    "context":
    {"rules":
@@ -10257,6 +10611,9 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_dup_name_intended",
+   "findings":
+   [{"tag": "intended_amount_mismatch", "args": ["payee"]},
+    {"tag": "intended_output_count", "args": ["payee"]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -10365,6 +10722,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_dup_name_intended_split",
+   "findings": [{"tag": "intended_output_count", "args": ["payee"]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -10459,6 +10817,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_intended_no_payee_output",
+   "findings": [{"tag": "intended_output_count", "args": ["payee"]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -10552,6 +10911,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_bip21_wrong_address",
+   "findings": [{"tag": "intended_script_mismatch", "args": ["payee"]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -10650,6 +11010,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_bip21_match",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -10748,6 +11109,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_payee_cap_uninvolved",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -10854,6 +11216,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_payee_cap_involved",
+   "findings": [{"tag": "payee_month_cap_exceeded", "args": ["payee"]}],
    "decision": "WAIT",
    "context":
    {"rules":
@@ -10954,6 +11317,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_self_transfer_near_cap",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -11053,6 +11417,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_payment_near_cap",
+   "findings": [{"tag": "day_cap_exceeded", "args": [350500]}],
    "decision": "WAIT",
    "context":
    {"rules":
@@ -11146,6 +11511,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_self_transfer_fee_cap",
+   "findings": [{"tag": "fee_over_cap", "args": [10000, 2750]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -11245,6 +11611,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_hold_release_exact",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -11348,6 +11715,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_hold_release_mtp_short",
+   "findings": [{"tag": "day_cap_exceeded", "args": [311000]}],
    "decision": "WAIT",
    "context":
    {"rules":
@@ -11451,6 +11819,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_cooling_off_exact",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -11544,6 +11913,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_cooling_off_one_short",
+   "findings": [{"tag": "payee_cooling_off", "args": ["payee"]}],
    "decision": "WAIT",
    "context":
    {"rules":
@@ -11643,6 +12013,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "r_two_payees_no_intent",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -11744,6 +12115,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_00",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -11837,6 +12209,9 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_01",
+   "findings":
+   [{"tag": "unknown_output",
+     "args": ["00146666666666666666666666666666666666666666"]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -11932,6 +12307,9 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_02",
+   "findings":
+   [{"tag": "unknown_output",
+     "args": ["00145555555555555555555555555555555555555557"]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -12027,6 +12405,9 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_03",
+   "findings":
+   [{"tag": "unknown_output",
+     "args": ["00145555555555555555555555555555555555555558"]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -12122,6 +12503,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_04",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -12202,6 +12584,9 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_05",
+   "findings":
+   [{"tag": "payee_cap_exceeded", "args": ["payee"]},
+    {"tag": "payment_cap_exceeded", "args": [200000]}],
    "decision": "WAIT",
    "context":
    {"rules":
@@ -12297,6 +12682,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_06",
+   "findings": [{"tag": "fee_over_cap", "args": [9000, 3525]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -12390,6 +12776,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_07",
+   "findings": [{"tag": "fee_over_cap", "args": [100000, 3525]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -12476,6 +12863,10 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_08",
+   "findings":
+   [{"tag": "unknown_output",
+     "args": ["00146666666666666666666666666666666666666666"]},
+    {"tag": "payment_cap_exceeded", "args": [200000]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -12571,6 +12962,9 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_09",
+   "findings":
+   [{"tag": "self_in_payment",
+     "args": ["0014e000000700000000000000000000000000000000"]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -12666,6 +13060,15 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_10",
+   "findings":
+   [{"tag": "unknown_output",
+     "args": ["0014c10f423f00000000000000000000000000000000"]},
+    {"tag": "output_claims_owner",
+     "args": ["0014c10f423f00000000000000000000000000000000"]},
+    {"tag": "output_key_not_allowed",
+     "args":
+     ["0014c10f423f00000000000000000000000000000000", "bip32_derivation"]},
+    {"tag": "payment_cap_exceeded", "args": [200000]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -12763,6 +13166,15 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_11",
+   "findings":
+   [{"tag": "unknown_output",
+     "args": ["0014c10f424100000000000000000000000000000000"]},
+    {"tag": "output_claims_owner",
+     "args": ["0014c10f424100000000000000000000000000000000"]},
+    {"tag": "output_key_not_allowed",
+     "args":
+     ["0014c10f424100000000000000000000000000000000", "bip32_derivation"]},
+    {"tag": "payment_cap_exceeded", "args": [200000]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -12858,6 +13270,15 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_12",
+   "findings":
+   [{"tag": "unknown_output",
+     "args": ["0014a100000000000000000000000000000000000000"]},
+    {"tag": "output_claims_owner",
+     "args": ["0014a100000000000000000000000000000000000000"]},
+    {"tag": "output_key_not_allowed",
+     "args":
+     ["0014a100000000000000000000000000000000000000", "bip32_derivation"]},
+    {"tag": "payment_cap_exceeded", "args": [200000]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -12953,6 +13374,15 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_13",
+   "findings":
+   [{"tag": "unknown_output",
+     "args": ["0014c900000000000000000000000000000000000000"]},
+    {"tag": "output_claims_owner",
+     "args": ["0014c900000000000000000000000000000000000000"]},
+    {"tag": "output_key_not_allowed",
+     "args":
+     ["0014c900000000000000000000000000000000000000", "bip32_derivation"]},
+    {"tag": "payment_cap_exceeded", "args": [200000]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -13041,6 +13471,10 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_14",
+   "findings":
+   [{"tag": "unknown_output",
+     "args": ["a914777777777777777777777777777777777777777787"]},
+    {"tag": "payment_cap_exceeded", "args": [200000]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -13149,6 +13583,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_15",
+   "findings": [{"tag": "split_change", "args": []}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -13248,6 +13683,9 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_16",
+   "findings":
+   [{"tag": "unknown_output",
+     "args": ["00146666666666666666666666666666666666666666"]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -13348,6 +13786,9 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_17",
+   "findings":
+   [{"tag": "unknown_output",
+     "args": ["00146666666666666666666666666666666666666666"]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -13443,6 +13884,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_18",
+   "findings": [{"tag": "locktime_not_allowed", "args": []}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -13536,6 +13978,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_19",
+   "findings": [{"tag": "locktime_not_allowed", "args": []}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -13629,6 +14072,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_20",
+   "findings": [{"tag": "locktime_not_allowed", "args": []}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -13722,6 +14166,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_21",
+   "findings": [],
    "decision": "MATCH",
    "context":
    {"rules":
@@ -13815,6 +14260,12 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_22",
+   "findings":
+   [{"tag": "relative_timelock",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"}]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -13913,6 +14364,13 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_23",
+   "findings":
+   [{"tag": "funding_conflict",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"}]},
+    {"tag": "fee_over_cap", "args": [50000, 3525]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -14011,6 +14469,17 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_24",
+   "findings":
+   [{"tag": "prev_tx_mismatch",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"}]},
+    {"tag": "funding_missing",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0100000000000000000000000000000000000000000000000000000000000000"}]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -14116,6 +14585,13 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_25",
+   "findings":
+   [{"tag": "non_standard_output",
+     "args":
+     ["6a2870707070707070707070707070707070707070707070707070707070707070707070707070707070"]},
+    {"tag": "unknown_output",
+     "args":
+     ["6a2870707070707070707070707070707070707070707070707070707070707070707070707070707070"]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -14237,6 +14713,10 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_26",
+   "findings":
+   [{"tag": "fee_over_cap", "args": [301000, 5200]},
+    {"tag": "payment_cap_exceeded", "args": [351000]},
+    {"tag": "day_cap_exceeded", "args": [351000]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -14357,6 +14837,12 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_27",
+   "findings":
+   [{"tag": "input_not_owned",
+     "args":
+     [{"vout": 0,
+       "txid":
+       "0300000000000000000000000000000000000000000000000000000000000000"}]}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -14456,6 +14942,10 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_28",
+   "findings":
+   [{"tag": "unknown_output",
+     "args":
+     ["51207979797979797979797979797979797979797979797979797979797979797979"]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -14552,6 +15042,7 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_29",
+   "findings": [{"tag": "version_not_two", "args": []}],
    "decision": "HOLD",
    "context":
    {"rules":
@@ -14645,6 +15136,11 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_30",
+   "findings":
+   [{"tag": "fee_over_cap", "args": [2000000, 3525]},
+    {"tag": "payment_cap_exceeded", "args": [2050000]},
+    {"tag": "day_cap_exceeded", "args": [2050000]},
+    {"tag": "month_cap_exceeded", "args": [2050000]}],
    "decision": "REJECT",
    "context":
    {"rules":
@@ -14725,6 +15221,11 @@
         "leaf_hashes": []}]}],
     "global_keys": ["unsigned_tx"]},
    "name": "p01_31",
+   "findings":
+   [{"tag": "fee_over_cap", "args": [19900000, 2750]},
+    {"tag": "payment_cap_exceeded", "args": [20000000]},
+    {"tag": "day_cap_exceeded", "args": [20000000]},
+    {"tag": "month_cap_exceeded", "args": [20000000]}],
    "decision": "REJECT",
    "context":
    {"rules":

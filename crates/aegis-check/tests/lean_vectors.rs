@@ -64,6 +64,8 @@ fn rules_agree_with_every_lean_vector() {
     assert!(vectors.len() >= 152, "only {} vectors", vectors.len());
     for v in &vectors {
         let fs = findings(&v.ctx, &v.psbt);
+        // Exact parity: the same findings, in the same order, as Lean's `findings`.
+        assert_eq!(fs, v.all_findings, "{}: findings differ from Lean", v.name);
         assert_outcome(
             &v.name,
             "decoded",
@@ -128,4 +130,50 @@ fn every_lean_vector_as_psbt_bytes() {
     }
     assert_eq!(unsupported, 1, "only r_psbt_v1 uses an unreadable version");
     assert_eq!(malformed, ["r_taproot_internal_key_compressed"]);
+}
+
+/// The rules have `Nat` semantics on times (RulesSpec.lean header): shifting
+/// every timestamp in a vector by the same amount cannot change its outcome.
+/// Each vector with a height locktime (or none) is shifted so that `now` is
+/// `u64::MAX`, where a saturating `u64` sum would flip a comparison.
+#[test]
+fn time_shift_to_u64_max_keeps_every_decision() {
+    let mut shifted = 0;
+    for v in &lean_vectors() {
+        if v.psbt.locktime >= 500_000_000 {
+            continue;
+        }
+        let d = u64::MAX - v.ctx.now;
+        let sh = |t: u64| t.checked_add(d);
+        let mut c = v.ctx.clone();
+        let ok = (|| {
+            c.now = sh(c.now)?;
+            c.chain.synced_at = sh(c.chain.synced_at)?;
+            c.chain.mtp = sh(c.chain.mtp)?;
+            for e in &mut c.payees {
+                e.enrolled_at = sh(e.enrolled_at)?;
+            }
+            for h in &mut c.history {
+                h.time = sh(h.time)?;
+            }
+            if let Some(h) = &mut c.hold {
+                h.confirmed_at = sh(h.confirmed_at)?;
+            }
+            Some(())
+        })();
+        if ok.is_none() {
+            continue;
+        }
+        let fs = findings(&c, &v.psbt);
+        assert_outcome(
+            &v.name,
+            "shifted",
+            check(&c, &v.psbt),
+            &fs,
+            v.expect,
+            &v.because,
+        );
+        shifted += 1;
+    }
+    assert!(shifted >= 100, "only {shifted} vectors shifted");
 }

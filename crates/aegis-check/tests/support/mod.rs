@@ -374,6 +374,8 @@ pub struct Vector {
     pub name: String,
     pub expect: Decision,
     pub because: Vec<Finding>,
+    /// Every finding Lean's `findings` reports, in order.
+    pub all_findings: Vec<Finding>,
     pub ctx: Context,
     pub psbt: Psbt,
 }
@@ -390,6 +392,7 @@ pub fn lean_vectors() -> Vec<Vector> {
                 name: s(&v["name"]),
                 expect: decision(&v["decision"]),
                 because: list(&v["because"], finding),
+                all_findings: list(&v["findings"], finding),
                 ctx: context(&v["context"], &accounts),
                 psbt: psbt(&v["psbt"]),
             });

@@ -174,3 +174,53 @@ fn account_table_covers_the_window() {
     let int = a.keys.iter().filter(|k| k.chain == Chain::Internal).count();
     assert_eq!((ext, int), (24, 5));
 }
+
+/// Base58Check of 78 bytes, for building malformed extended keys.
+fn b58check(body: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut data = body.to_vec();
+    data.extend_from_slice(&Sha256::digest(Sha256::digest(body))[..4]);
+    const A: &[u8] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+    let mut digits: Vec<u8> = Vec::new();
+    for &b in &data {
+        let mut carry = b as u32;
+        for d in digits.iter_mut() {
+            carry += (*d as u32) << 8;
+            *d = (carry % 58) as u8;
+            carry /= 58;
+        }
+        while carry > 0 {
+            digits.push((carry % 58) as u8);
+            carry /= 58;
+        }
+    }
+    let zeros = data.iter().take_while(|&&b| b == 0).count();
+    std::iter::repeat_n('1', zeros)
+        .chain(digits.iter().rev().map(|&d| A[d as usize] as char))
+        .collect()
+}
+
+/// BIP 32 test vector 5: a depth-0 key with a parent fingerprint or a child
+/// index is invalid. And a depth-255 key has no child (depth would wrap to 0).
+#[test]
+fn bip32_depth_bounds() {
+    let x = Xpub::parse("xpub6FHa3pjLCk84BayeJxFW2SP4XRrFd1JYnxeLeU8EqN3vDfZmbqBqaGJAyiLjTAwm6ZLRQUMv1ZACTj37sR62cfN7fe5JnJ7dh8zL4fiyLHV").unwrap();
+    let body = |depth: u8, fp: [u8; 4], idx: u32| {
+        let mut b = x.version.to_vec();
+        b.push(depth);
+        b.extend(fp);
+        b.extend(idx.to_be_bytes());
+        b.extend(x.chain_code);
+        b.extend(x.key);
+        b58check(&b)
+    };
+    assert!(Xpub::parse(&body(0, [0; 4], 0)).is_ok(), "encoder sanity");
+    assert!(
+        Xpub::parse(&body(0, [1, 2, 3, 4], 0)).is_err(),
+        "fingerprint"
+    );
+    assert!(Xpub::parse(&body(0, [0; 4], 1)).is_err(), "child index");
+    let mut deep = x.clone();
+    deep.depth = 255;
+    assert!(deep.child(0).is_err(), "depth 255");
+}

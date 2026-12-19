@@ -474,10 +474,15 @@ fn clock(ctx: &Context, p: &Psbt) -> u64 {
     }
 }
 
+/// A time sum with Lean's exact `Nat` semantics: in `u128` it cannot overflow,
+/// so no comparison flips near `u64::MAX`.
+fn plus(t: u64, d: u64) -> u128 {
+    t as u128 + d as u128
+}
+
 /// Cooling-off lasts at least 24 hours whatever the entry says (§4.2).
-fn cooling_end(e: &Payee) -> u64 {
-    e.enrolled_at
-        .saturating_add(core::cmp::max(e.cooling_off, DAY))
+fn cooling_end(e: &Payee) -> u128 {
+    plus(e.enrolled_at, core::cmp::max(e.cooling_off, DAY))
 }
 
 /// The limit a cap has now, if it is set (`capLimit`).
@@ -521,11 +526,11 @@ fn covers(ctx: &Context, h: &HoldRecord, c: &CapKind) -> bool {
 pub fn waived(ctx: &Context, p: &Psbt, c: &CapKind) -> bool {
     match hold_for(ctx, p) {
         Some(h) => {
-            let release = h.confirmed_at.saturating_add(DAY);
+            let release = plus(h.confirmed_at, DAY);
             covers(ctx, h, c)
-                && ctx.now <= ctx.chain.synced_at.saturating_add(3600)
-                && release <= ctx.now
-                && release <= ctx.chain.mtp
+                && ctx.now as u128 <= plus(ctx.chain.synced_at, 3600)
+                && release <= ctx.now as u128
+                && release <= ctx.chain.mtp as u128
         }
         None => false,
     }
@@ -870,7 +875,7 @@ fn output_findings(v: &View, o: &Output) -> Vec<Finding> {
     match classify(v, o) {
         OutputClass::Payee(e) => {
             fs.extend(need(
-                clock(ctx, v.p) >= cooling_end(e),
+                clock(ctx, v.p) as u128 >= cooling_end(e),
                 Finding::PayeeCoolingOff(e.name.clone()),
             ));
             fs.extend(need(
@@ -951,7 +956,7 @@ fn fee_limit(ctx: &Context, p: &Psbt) -> Amount {
 fn counted<'a>(ctx: &'a Context, p: &'a Psbt, len: u64) -> impl Iterator<Item = &'a Approval> {
     ctx.history
         .iter()
-        .filter(move |h| !h.voided && h.txid != p.txid && ctx.now < h.time.saturating_add(len))
+        .filter(move |h| !h.voided && h.txid != p.txid && (ctx.now as u128) < plus(h.time, len))
 }
 
 fn window_total(ctx: &Context, p: &Psbt, len: u64) -> Amount {
@@ -1166,14 +1171,14 @@ fn tx_findings(v: &View) -> Vec<Finding> {
         Finding::WindowTooLarge,
     ));
     fs.extend(need(
-        ctx.now <= ctx.chain.synced_at.saturating_add(DAY),
+        ctx.now as u128 <= plus(ctx.chain.synced_at, DAY),
         Finding::StaleChainData,
     ));
     fs.extend(need(
         // §5.5: a nonzero locktime or a BIP 68 relative lock needs a tip
         // synced within the hour.
         (p.locktime == 0 && !p.inputs.iter().any(|i| relative_lock(i.sequence)))
-            || ctx.now <= ctx.chain.synced_at.saturating_add(3600),
+            || ctx.now as u128 <= plus(ctx.chain.synced_at, 3600),
         Finding::StaleTip,
     ));
     fs.extend(need(!p.inputs.is_empty(), Finding::NoInputs));

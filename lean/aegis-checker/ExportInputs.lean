@@ -211,6 +211,9 @@ def accounts : List Json :=
 def entry (v : String × Vector) : Json :=
   Json.mkObj [("name", Json.str v.1), ("decision", Json.str (decisionName v.2.expect)),
     ("because", arr finding v.2.because),
+    -- Every finding `findings` reports, in order, so a port can be compared
+    -- exactly on the decoded PSBT and not only against the required subset.
+    ("findings", arr finding (findings v.2.ctx v.2.psbt)),
     ("context", context v.2.ctx (accounts.idxOf (account v.2.ctx.account))),
     ("psbt", psbt v.2.psbt)]
 
