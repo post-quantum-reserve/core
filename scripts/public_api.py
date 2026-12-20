@@ -125,13 +125,17 @@ def main(argv: list[str] | None = None, runner: Runner | None = None,
                         help="workspace to check (CI runs main's copy of this script on the PR tree)")
     args = parser.parse_args(argv)
     root = (args.root or root or ROOT).resolve()
-    if runner is None:
-        workdir = Path(tempfile.mkdtemp(prefix="public-api-"))
-        runner = runner_in(workdir)
 
     if args.print_toolchain:
         print(f"{TOOLCHAIN} {TOOL_VERSION}")
         return 0
+    if runner is None:
+        with tempfile.TemporaryDirectory(prefix="public-api-") as workdir:
+            return check(args.bless, runner_in(Path(workdir)), root)
+    return check(args.bless, runner, root)
+
+
+def check(bless: bool, runner: Runner, root: Path) -> int:
 
     have = tool_version(runner)
     if have != TOOL_VERSION:
@@ -166,10 +170,10 @@ def main(argv: list[str] | None = None, runner: Runner | None = None,
         rel = snapshot.relative_to(root)
         expected = snapshots[package]
         actual = listed_api(package, runner, root)
-        if not args.bless and tracked_changes(root) != before:
+        if not bless and tracked_changes(root) != before:
             print(f"::error::tracked files changed while listing {package} (a build script?)")
             return 1
-        if args.bless:
+        if bless:
             if expected != actual:
                 snapshot.write_text(actual, encoding="utf-8")
                 print(f"updated {rel}")
