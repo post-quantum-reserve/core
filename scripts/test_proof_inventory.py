@@ -112,3 +112,36 @@ class ProofInventoryTests(unittest.TestCase):
                 for phrase in ("core rules machine-checked", "fully verified rust",
                                "all consensus rules are proved", "rust implementation is formally verified"):
                     self.assertNotIn(phrase, text)
+
+    def test_aegis_checker_locked_pairs_and_ci_vector_diffs(self):
+        inventory = read("lean/formalization.yaml").split("  - name: aegis-checker\n", 1)[1]
+        header, *entries = inventory.split("\n      - id: ")
+        self.assertRegex(header, r"(?m)^    inputs_export_exe: export-inputs$")
+        self.assertRegex(header, r"(?m)^    verified_inputs_file: vectors/aegis_checker_inputs\.json$")
+        inputs = json.loads(read("vectors/aegis_checker_inputs.json"))
+        for key in ("p01_vectors", "rule_vectors"):
+            self.assertIsInstance(inputs.get(key), list)
+            self.assertTrue(inputs[key])
+
+        expected_pairs = []
+        for entry in entries:
+            fields = dict(line.strip().split(": ", 1) for line in entry.splitlines()[1:]
+                          if line.startswith("        "))
+            if fields.get("spec_locked") != "false":
+                expected_pairs.append((fields["symbol"], fields["statement_def"]))
+        self.assertTrue(expected_pairs)
+
+        axioms_src = read("lean/aegis-checker/Axioms.lean")
+        self.assertIn("def lockedSpecModule : Name := `AegisChecker.RulesSpec", axioms_src)
+        bound_pairs = re.findall(r"\(`([A-Za-z0-9_.]+),\s*`([A-Za-z0-9_.]+)\)", axioms_src)
+        self.assertEqual(bound_pairs, expected_pairs)
+
+        workflow = read(".github/workflows/ci-gates.yml")
+        for exe, vec_file in (
+            ("export-vectors", "vectors/aegis_checker_vectors.json"),
+            ("export-inputs", "vectors/aegis_checker_inputs.json"),
+        ):
+            self.assertIn(f"lake exe {exe}", workflow)
+            self.assertIn(f"diff -u {vec_file}", workflow)
+        self.assertIn("lean/aegis-checker/AegisChecker/*Spec.lean", workflow)
+

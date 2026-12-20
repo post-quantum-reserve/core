@@ -315,12 +315,11 @@ packages:
     mapped_rust_crate: crates/aegis-check
     vector_export_exe: export-vectors
     verified_vectors_file: vectors/aegis_checker_vectors.json
+    inputs_export_exe: export-inputs
+    verified_inputs_file: vectors/aegis_checker_inputs.json
     sparse_checkout_paths:
       - lean/aegis-checker
     locked_spec_files:
-      # PENDING LOCK: listed so the inventory can find the statement defs, but G1 does not
-      # lock it yet. Adding it to ci-gates.yml is a G1 workflow change (#262); until then
-      # RulesSpec.lean can change without spec-lock-approved.
       - lean/aegis-checker/AegisChecker/RulesSpec.lean
     editable_proof_files:
       - lean/aegis-checker/AegisChecker/RulesProofs.lean

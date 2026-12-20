@@ -267,6 +267,17 @@ jobs:
             echo "::notice::Wire codec package and vectors absent. Skipping codec vector comparison."
           fi
 
+          # Aegis phone-verifier checker rules & full inputs (#241, #262).
+          (
+            cd lean/aegis-checker
+            lake exe export-vectors > "$RUNNER_TEMP/lean_aegis_checker_vectors.json"
+            lake exe export-inputs > "$RUNNER_TEMP/lean_aegis_checker_inputs.json"
+          )
+          diff -u vectors/aegis_checker_vectors.json "$RUNNER_TEMP/lean_aegis_checker_vectors.json"
+          echo "Lean 4 -> Rust aegis_checker_vectors.json matches byte-for-byte."
+          diff -u vectors/aegis_checker_inputs.json "$RUNNER_TEMP/lean_aegis_checker_inputs.json"
+          echo "Lean 4 -> Rust aegis_checker_inputs.json matches byte-for-byte."
+
   g2-lake-packages:
     name: "G2 replay: list Lake packages"
     needs: docs-and-manifests
@@ -371,7 +382,7 @@ jobs:
           violations=()
           while IFS= read -r file; do
             case "$file" in
-              CONSTITUTION.md|deny.toml|LEDGER.json|INCENTIVES.md|.github/workflows/*|lean/monetary-invariants/MonetaryInvariants/*Spec.lean|lean/mersenne31/Mersenne31/*Spec.lean|lean/domain-merkle/DomainMerkle/*Spec.lean|lean/wire-codec/WireCodec/*Spec.lean)
+              CONSTITUTION.md|deny.toml|LEDGER.json|INCENTIVES.md|.github/workflows/*|lean/monetary-invariants/MonetaryInvariants/*Spec.lean|lean/mersenne31/Mersenne31/*Spec.lean|lean/domain-merkle/DomainMerkle/*Spec.lean|lean/wire-codec/WireCodec/*Spec.lean|lean/aegis-checker/AegisChecker/*Spec.lean)
                 violations+=("$file")
                 ;;
             esac
