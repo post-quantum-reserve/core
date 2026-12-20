@@ -3,6 +3,8 @@
 //! Every function here mirrors the Lean definition of the same name (in
 //! `snake_case`), in the same order, so a reviewer can read the two side by side.
 //! The Lean file is the specification; where the two differ, this file is wrong.
+//! Another exception is [`tally`] at the end, which has no Lean counterpart:
+//! the state layer's bookkeeping is tested, not modelled in Lean.
 //!
 //! Exceptions: `owner_keys` (after `locate`, which it equals as a map), and
 //! `OutputRole`, `output_roles`, `FundingSource`, `Funding`, `input_funding`
@@ -471,7 +473,7 @@ fn need(ok: bool, f: Finding) -> Vec<Finding> {
     }
 }
 
-const DAY: u64 = 86400;
+pub const DAY: u64 = 86400;
 
 // ---------------------------------------------------------------- Timed hold (§5.6)
 
@@ -512,7 +514,7 @@ fn cooling_end(e: &Payee) -> u128 {
 }
 
 /// The limit a cap has now, if it is set (`capLimit`).
-fn cap_limit(ctx: &Context, c: &CapKind) -> Option<u64> {
+pub fn cap_limit(ctx: &Context, c: &CapKind) -> Option<u64> {
     // `nameLimit`: the lowest limit on any entry with this name, so a repeated
     // name cannot let a looser entry stand in for a tighter one.
     let lowest = |n: &str, f: fn(&Payee) -> Option<u64>| {
@@ -1502,4 +1504,62 @@ pub fn funding_outputs(ctx: &Context, p: &Psbt) -> Option<Vec<TxOut>> {
 /// **The checker rules.**
 pub fn check(ctx: &Context, p: &Psbt) -> Decision {
     verdict(&findings(ctx, p))
+}
+
+// ---------------------------------------------------------------- Approval tally (not in Lean)
+
+/// What an approval records (§5.2, §5.3): the wallet-wide debit, the amount
+/// paid to each payee, and the change and self scripts to reserve. This is not
+/// part of the Lean `check`; it reads the same classification and sums the
+/// rules use, so the state layer ([`crate::state`]) never classifies outputs
+/// itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tally {
+    /// Verified inputs minus change and self outputs: payee outputs plus fee.
+    /// Zero for an owner-only transfer, which the debit caps exempt.
+    pub debit: u64,
+    /// Amount paid to each payee in this transaction, by name, nonzero only.
+    pub paid: Vec<(alloc::string::String, u64)>,
+    /// Scripts of the change and self outputs.
+    pub owner_scripts: Vec<Bytes>,
+}
+
+/// The tally, or `None` while some input's funding is not established or an
+/// amount is out of range. It is meaningful only for a MATCH or WAIT.
+pub fn tally(ctx: &Context, p: &Psbt) -> Option<Tally> {
+    let v = View::new(ctx, p);
+    let in_sum = sum_values(v.funding_all()?);
+    if in_sum > MAX_MONEY || out_sum(p) > in_sum {
+        return None;
+    }
+    // §5.2: owner-only transfers are exempt from the debit caps, so they
+    // record no debit for later rolling windows either (`owner_only`).
+    let debit = if owner_only(&v) {
+        0
+    } else {
+        u64::try_from(in_sum - owner_return(&v)).ok()?
+    };
+    let mut paid = Vec::new();
+    // Amounts are keyed by name: an entry whose name is already counted adds
+    // nothing, since the per-name total covers every entry with that name.
+    for e in &ctx.payees {
+        if paid.iter().any(|(n, _)| *n == e.name) {
+            continue;
+        }
+        let a = u64::try_from(v.paid_to(e)).ok()?;
+        if a > 0 {
+            paid.push((e.name.clone(), a));
+        }
+    }
+    let owner_scripts = p
+        .outputs
+        .iter()
+        .filter(|o| is_change(&v, o) || is_self(&v, o))
+        .map(|o| o.txout.script.clone())
+        .collect();
+    Some(Tally {
+        debit,
+        paid,
+        owner_scripts,
+    })
 }

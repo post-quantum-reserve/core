@@ -62,6 +62,9 @@ pub enum BadRecord {
     /// The same outpoint spent twice (the rules REJECT this as
     /// `DuplicateInput`).
     DuplicateInput,
+    /// A funding script, at this input, that is neither P2WPKH nor P2TR (the
+    /// rules MATCH only those).
+    UnsupportedScript(usize),
 }
 
 impl Approved {
@@ -102,6 +105,14 @@ impl Approved {
         }
         if funding.len() != tx.inputs.len() {
             return Err(BadRecord::FundingCount);
+        }
+        if let Some(n) = funding.iter().position(|o| {
+            !matches!(
+                script_kind(&o.script),
+                ScriptKind::P2wpkh | ScriptKind::P2tr
+            )
+        }) {
+            return Err(BadRecord::UnsupportedScript(n));
         }
         let funded: Amount = funding.iter().map(|o| o.value as Amount).sum();
         let paid: Amount = tx.outputs.iter().map(|o| o.value as Amount).sum();
@@ -298,6 +309,12 @@ fn finalize(a: &Approved, bytes: &[u8]) -> Result<Tx, SignedFinding> {
     if !version_fields_ok(&p) {
         return Err(SignedFinding::FieldForOtherVersion);
     }
+    // Both are unsigned, so a changed transaction is caught here, before any
+    // input map is read for signatures or final fields.
+    let mut t = unsigned_tx(&p);
+    if t != a.tx {
+        return Err(SignedFinding::NotApproved);
+    }
     // The decoder has validated the whole structure; read the maps again for
     // the signature values it does not keep.
     let mut r = Reader::new(&bytes[5..]);
@@ -319,7 +336,6 @@ fn finalize(a: &Approved, bytes: &[u8]) -> Result<Tx, SignedFinding> {
         sigs.push(s);
     }
 
-    let mut t = unsigned_tx(&p);
     if sigs.iter().all(InputSigs::finalized) {
         for (n, (i, s)) in t.inputs.iter_mut().zip(&sigs).enumerate() {
             i.script_sig = s.final_script_sig.unwrap_or_default().to_vec();
@@ -334,9 +350,6 @@ fn finalize(a: &Approved, bytes: &[u8]) -> Result<Tx, SignedFinding> {
         return Err(SignedFinding::PartlyFinalized);
     }
     // Build each witness from the one signature its approved funding script calls for.
-    if t.inputs.len() != a.funding.len() {
-        return Err(SignedFinding::NotApproved);
-    }
     for (n, ((i, s), f)) in t.inputs.iter_mut().zip(&sigs).zip(&a.funding).enumerate() {
         i.witness = match (
             script_kind(&f.script),

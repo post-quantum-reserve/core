@@ -16,10 +16,13 @@
 //! * [`summary`] is the summary screen (§6) as data.
 //! * [`address`] encodes and decodes Bech32 and Bech32m addresses, and encodes
 //!   Base58Check ones (decoding them is not built yet).
+//! * [`state`] keeps the payee book, the rules with their pending loosenings,
+//!   the approvals counted in the rolling caps, the change and self
+//!   reservations and the timed hold, behind a storage trait that is written
+//!   before anything is released (§4.2, §4.3, §5.2, §5.3, §5.6).
 //!
 //! The crate is `no_std` with `alloc`, so the same code can run in a phone app,
 //! a command-line tool or a small dedicated device. It forbids `unsafe`.
-//! State updates after an approval are not here yet.
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -32,6 +35,7 @@ pub mod relay;
 pub mod rules;
 pub mod sighash;
 pub mod signed;
+pub mod state;
 pub mod summary;
 pub mod tx;
 
