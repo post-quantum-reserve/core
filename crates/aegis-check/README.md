@@ -19,7 +19,7 @@ cargo test -p aegis-check
 
 The crate is `no_std` with `alloc` and forbids `unsafe`. Its dependencies are RustCrypto's `sha2`, `hmac`, `ripemd` and `k256` (with its `ecdsa` and `schnorr` features, which add `ecdsa`, `signature` and `rfc6979`), all MIT or Apache-2.0. It does not use `rust-bitcoin` or `secp256k1`, whose CC0 licence is not in [deny.toml](../../deny.toml) (phone-verifier.md §12 item 6). It uses no code from trezorlib or any other copyleft source.
 
-`k256` is secp256k1 arithmetic, used only to derive the Bitcoin keys a wallet already has (BIP32 public derivation and the BIP 86 Taproot tweak) so the phone can recognise its own scripts. This is off-chain verification of Bitcoin transactions, outside Constitution §2.1, which governs the PQR chain's consensus, signature and proof primitives. The crate is not a dependency of `crates/node` or any other consensus crate, and it never creates or checks a signature.
+`k256` is secp256k1 arithmetic, used for two things: to derive the Bitcoin keys a wallet already has (BIP32 public derivation and the BIP 86 Taproot tweak) so the phone can recognise its own scripts, and to verify the ECDSA and BIP 340 Schnorr signatures in a signer's return (§5.4, `signed.rs`). It never creates a signature and holds no private key. This is off-chain verification of Bitcoin transactions, outside Constitution §2.1, which governs the PQR chain's consensus, signature and proof primitives. The crate is not a dependency of `crates/node` or any other consensus crate.
 
 ## Tests
 
