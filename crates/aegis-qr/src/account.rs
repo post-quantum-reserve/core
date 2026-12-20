@@ -203,13 +203,21 @@ impl HdKey {
             Some(origin) => {
                 if origin.components.is_empty() {
                     match origin.depth {
-                        Some(0) if self.parent_fingerprint.is_none() => (0u8, [0u8; 4], 0u32),
+                        Some(0)
+                            if self.parent_fingerprint.is_none()
+                                && origin.source_fingerprint.is_none() =>
+                        {
+                            (0u8, [0u8; 4], 0u32)
+                        }
                         _ => return Err(AccountError::IncompleteOrigin),
                     }
                 } else {
                     let comp_len =
                         u8::try_from(origin.components.len()).map_err(|_| AccountError::InvalidPath)?;
                     let d = origin.depth.unwrap_or(comp_len);
+                    if d < comp_len {
+                        return Err(AccountError::IncompleteOrigin);
+                    }
                     let last = origin
                         .components
                         .last()
@@ -771,8 +779,25 @@ fn read_hdkey_map(r: &mut Reader<'_>) -> Result<HdKey, AccountError> {
         return Err(AccountError::InvalidPublicKey);
     }
 
-    // Cross-check network against BIP44 coin_type step (`0'` mainnet vs `1'` testnet) when present.
-    let path_coin_network = origin.as_ref().and_then(bip44_coin_network_from_path);
+    if let Some(orig) = &origin {
+        let comp_len =
+            u8::try_from(orig.components.len()).map_err(|_| AccountError::InvalidPath)?;
+        if let Some(d) = orig.depth {
+            if d < comp_len {
+                return Err(AccountError::IncompleteOrigin);
+            }
+            if d == 0 && (parent_fingerprint.is_some() || orig.source_fingerprint.is_some()) {
+                return Err(AccountError::IncompleteOrigin);
+            }
+        }
+    }
+
+    // Cross-check network against BIP44 coin_type step (`0'` mainnet vs `1'` testnet) when present,
+    // and reject non-Bitcoin SLIP-44 coin types (`60'`, etc.) across all `HdKey` decoders.
+    let path_coin_network = match &origin {
+        Some(orig) => bip44_coin_network_from_path(orig)?,
+        None => None,
+    };
     let network = match (use_info, path_coin_network) {
         (Some(explicit_net), Some(path_net)) => {
             if explicit_net != path_net {
@@ -795,31 +820,31 @@ fn read_hdkey_map(r: &mut Reader<'_>) -> Result<HdKey, AccountError> {
     })
 }
 
-fn bip44_coin_network_from_path(origin: &KeyPath) -> Option<CoinNetwork> {
+fn bip44_coin_network_from_path(origin: &KeyPath) -> Result<Option<CoinNetwork>, AccountError> {
     if origin.components.len() < 2 {
-        return None;
+        return Ok(None);
     }
     let PathStep::Index {
         index: purpose,
         hardened: true,
     } = origin.components[0]
     else {
-        return None;
+        return Ok(None);
     };
     if !matches!(purpose, 44 | 48 | 49 | 84 | 86) {
-        return None;
+        return Ok(None);
     }
     let PathStep::Index {
         index: coin_type,
         hardened: true,
     } = origin.components[1]
     else {
-        return None;
+        return Ok(None);
     };
     match coin_type {
-        0 => Some(CoinNetwork::Mainnet),
-        1 => Some(CoinNetwork::Testnet),
-        _ => None,
+        0 => Ok(Some(CoinNetwork::Mainnet)),
+        1 => Ok(Some(CoinNetwork::Testnet)),
+        _ => Err(AccountError::UnsupportedCoin),
     }
 }
 
@@ -1067,19 +1092,37 @@ fn read_v2_output_descriptor(
     }
 
     let source = source.ok_or(AccountError::MissingField)?;
-    // Strip an optional `#checksum` suffix before matching the template.
-    let body = source.split('#').next().unwrap_or(source);
-    let classify_single = |b: &str| -> Option<AccountScript> {
+    let body = if let Some((b, csum)) = source.split_once('#') {
+        if csum.contains('#') || csum.len() != 8 {
+            return Err(AccountError::UnsupportedDescriptor);
+        }
+        let expected =
+            bip380_descriptor_checksum(b).ok_or(AccountError::UnsupportedDescriptor)?;
+        if csum.as_bytes() != expected {
+            return Err(AccountError::UnsupportedDescriptor);
+        }
+        b
+    } else {
+        source
+    };
+
+    let classify_single = |b: &str| -> Option<(AccountScript, bool)> {
         match b {
-            "wpkh(@0)" | "wpkh(@0/<0;1>/*)" => Some(AccountScript::P2wpkh),
-            "tr(@0)" | "tr(@0/<0;1>/*)" => Some(AccountScript::P2tr),
-            "sh(wpkh(@0))" | "sh(wpkh(@0/<0;1>/*))" => Some(AccountScript::P2shP2wpkh),
-            "pkh(@0)" | "pkh(@0/<0;1>/*)" => Some(AccountScript::P2pkh),
+            "wpkh(@0)" => Some((AccountScript::P2wpkh, false)),
+            "wpkh(@0/<0;1>/*)" | "wpkh(@0/0/*)" => Some((AccountScript::P2wpkh, true)),
+            "tr(@0)" => Some((AccountScript::P2tr, false)),
+            "tr(@0/<0;1>/*)" | "tr(@0/0/*)" => Some((AccountScript::P2tr, true)),
+            "sh(wpkh(@0))" => Some((AccountScript::P2shP2wpkh, false)),
+            "sh(wpkh(@0/<0;1>/*))" | "sh(wpkh(@0/0/*))" => {
+                Some((AccountScript::P2shP2wpkh, true))
+            }
+            "pkh(@0)" => Some((AccountScript::P2pkh, false)),
+            "pkh(@0/<0;1>/*)" | "pkh(@0/0/*)" => Some((AccountScript::P2pkh, true)),
             _ => None,
         }
     };
 
-    if let Some(script) = classify_single(body) {
+    if let Some((script, template_has_children)) = classify_single(body) {
         if !has_keys || keys.len() != 1 {
             return Err(AccountError::UnsupportedDescriptor);
         }
@@ -1088,6 +1131,14 @@ fn read_v2_output_descriptor(
             .next()
             .flatten()
             .ok_or(AccountError::UnsupportedDescriptor)?;
+        if template_has_children
+            && hdkey
+                .children
+                .as_ref()
+                .is_some_and(|c| !c.components.is_empty())
+        {
+            return Err(AccountError::InvalidPath);
+        }
         Ok(Some((script, hdkey)))
     } else if body.starts_with("sh(cosigner(")
         || body.starts_with("sh(wsh(cosigner(")
@@ -1099,11 +1150,98 @@ fn read_v2_output_descriptor(
         || body.starts_with("sh(wsh(multi(")
         || body.starts_with("sh(wsh(sortedmulti(")
         || body.starts_with("pk(")
+        || body.starts_with("combo(")
     {
+        if !has_keys || keys.is_empty() || !is_well_formed_skipped_v2_expr(body) {
+            return Err(AccountError::UnsupportedDescriptor);
+        }
         Ok(None)
     } else {
         Err(AccountError::UnsupportedDescriptor)
     }
+}
+
+fn bip380_input_pos(b: u8) -> Option<u64> {
+    const INPUT_CHARSET: &[u8; 95] =
+        b"0123456789()[],'/*abcdefgh@:$%{}IJKLMNOPQRSTUVWXYZ&+-.;<=>?!^_|~ijklmnopqrstuvwxyzABCDEFGH`\"\\# ";
+    INPUT_CHARSET
+        .iter()
+        .position(|&c| c == b)
+        .map(|i| i as u64)
+}
+
+fn bip380_polymod(mut c: u64, val: u64) -> u64 {
+    let c0 = c >> 35;
+    c = ((c & 0x07_ffff_ffff) << 5) ^ val;
+    if c0 & 1 != 0 {
+        c ^= 0xf5_dee5_1989;
+    }
+    if c0 & 2 != 0 {
+        c ^= 0xa9_fdca_3312;
+    }
+    if c0 & 4 != 0 {
+        c ^= 0x1b_ab10_e32d;
+    }
+    if c0 & 8 != 0 {
+        c ^= 0x37_06b1_677a;
+    }
+    if c0 & 16 != 0 {
+        c ^= 0x64_4d62_6ffd;
+    }
+    c
+}
+
+fn bip380_descriptor_checksum(desc: &str) -> Option<[u8; 8]> {
+    const CHECKSUM_CHARSET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
+    let mut c: u64 = 1;
+    let mut cls: u64 = 0;
+    let mut clscount: u32 = 0;
+    for b in desc.bytes() {
+        let pos = bip380_input_pos(b)?;
+        c = bip380_polymod(c, pos & 31);
+        cls = cls * 3 + (pos >> 5);
+        clscount += 1;
+        if clscount == 3 {
+            c = bip380_polymod(c, cls);
+            cls = 0;
+            clscount = 0;
+        }
+    }
+    if clscount > 0 {
+        c = bip380_polymod(c, cls);
+    }
+    for _ in 0..8 {
+        c = bip380_polymod(c, 0);
+    }
+    c ^= 1;
+    let mut out = [0u8; 8];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = CHECKSUM_CHARSET[((c >> (5 * (7 - i))) & 31) as usize];
+    }
+    Some(out)
+}
+
+fn is_well_formed_skipped_v2_expr(body: &str) -> bool {
+    if !body.ends_with(')') || !body.contains("@0") {
+        return false;
+    }
+    let mut depth: i32 = 0;
+    for b in body.bytes() {
+        if bip380_input_pos(b).is_none() || b == b'#' {
+            return false;
+        }
+        match b {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth < 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0
 }
 
 fn decode_crypto_account_cbor(data: &[u8], v2: bool) -> Result<EnrolledAccount, AccountError> {
@@ -1124,7 +1262,7 @@ fn decode_crypto_account_cbor(data: &[u8], v2: bool) -> Result<EnrolledAccount, 
     }
     let mut prev = None;
     let mut top_fp: Option<[u8; 4]> = None;
-    let mut descriptors = Vec::new();
+    let mut descriptors: Vec<EnrolledDescriptor> = Vec::new();
 
     for _ in 0..2 {
         match next_map_key(&mut r, &mut prev)? {
@@ -1148,11 +1286,16 @@ fn decode_crypto_account_cbor(data: &[u8], v2: bool) -> Result<EnrolledAccount, 
                         read_v1_output_expr(&mut r)?
                     };
                     if let Some((script, hdkey)) = parsed {
-                        descriptors.push(build_enrolled_descriptor(
-                            script,
-                            &hdkey,
-                            Some(master_fp),
-                        )?);
+                        let desc = build_enrolled_descriptor(script, &hdkey, Some(master_fp))?;
+                        if let Some(first) = descriptors.first() {
+                            if desc.network != first.network {
+                                return Err(AccountError::NetworkMismatch);
+                            }
+                        }
+                        if descriptors.iter().any(|d| d.script == desc.script) {
+                            return Err(AccountError::UnsupportedDescriptor);
+                        }
+                        descriptors.push(desc);
                     }
                 }
             }
@@ -1315,12 +1458,13 @@ fn hex_lower(bytes: &[u8]) -> String {
 pub fn base58check_encode(payload: &[u8]) -> String {
     let h1 = Sha256::digest(payload);
     let h2 = Sha256::digest(h1);
-    let mut full = Vec::with_capacity(payload.len() + 4);
+    let mut full = Vec::with_capacity(payload.len().saturating_add(4));
     full.extend_from_slice(payload);
     full.extend_from_slice(&h2[..4]);
 
     let leading_zeros = full.iter().take_while(|&&b| b == 0).count();
-    let mut digits: Vec<u8> = Vec::with_capacity(full.len() * 138 / 100 + 1);
+    let mut digits: Vec<u8> =
+        Vec::with_capacity(full.len().saturating_mul(138) / 100 + 1);
     for &byte in &full[leading_zeros..] {
         let mut carry = byte as u32;
         for d in &mut digits {

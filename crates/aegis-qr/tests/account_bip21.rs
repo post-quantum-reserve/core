@@ -201,12 +201,13 @@ fn single_descriptor_and_hdkey_enrollment_round_trips() {
     assert!(d.xpub.starts_with("tpub"));
     assert!(d.to_descriptor_string().starts_with("tr([37b5eed4/86'/1'/0']tpub"));
 
-    // Wrap the same key in a v2 `ur:output-descriptor` with multipath `"tr(@0/<0;1>/*)#abcd1234"`.
+    // Wrap the same key (which already carries `children = <0;1>/*`) in a v2
+    // `ur:output-descriptor` `"tr(@0)#2zpxc4y8"` with its exact BIP 380 checksum.
     let mut od = Vec::new();
     write_tag(&mut od, 40308);
     write_map_head(&mut od, 2);
     write_uint(&mut od, 1);
-    write_text(&mut od, "tr(@0/<0;1>/*)#abcd1234");
+    write_text(&mut od, "tr(@0)#2zpxc4y8");
     write_uint(&mut od, 2);
     write_array_head(&mut od, 1);
     write_tag(&mut od, 40303);
@@ -766,3 +767,339 @@ fn review_findings_children_template_eckey_secret_and_canonical_origin() {
         assert_eq!(HdKey::from_cbor(&eth_ci), Err(AccountError::UnsupportedCoin));
     }
 }
+
+#[test]
+fn security_review_round2_bip21_and_account_hardening() {
+    use aegis_qr::account::{KeyPath, PathStep};
+
+    // 1. BIP 21 case-insensitive query parameter matching & duplicate smuggling (`L-261216-b35j`).
+    let upper_q = parse_bip21(
+        "BITCOIN:BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4?AMOUNT=0.001&LABEL=Alice&MESSAGE=Invoice%2042",
+    )
+    .expect("uppercase BIP 21 query keys must parse");
+    assert_eq!(upper_q.amount_sats, Some(100_000));
+    assert_eq!(upper_q.label.as_deref(), Some("Alice"));
+    assert_eq!(upper_q.message.as_deref(), Some("Invoice 42"));
+
+    assert_eq!(
+        parse_bip21(
+            "bitcoin:bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4?Amount=0.001&amount=0.50"
+        ),
+        Err(Bip21Error::DuplicateParam),
+        "mixed-case duplicate amount must fail closed"
+    );
+    assert_eq!(
+        parse_bip21("bitcoin:bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4?Memo=1&memo=2"),
+        Err(Bip21Error::DuplicateParam),
+        "duplicate optional query keys must fail closed"
+    );
+
+    // 2. BIP 21 mixed-case Bech32, non-address punctuation, raw `?` in keys, and control/BiDi escapes.
+    assert_eq!(
+        parse_bip21("bitcoin:bc1qW508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"),
+        Err(Bip21Error::EmptyOrInvalidAddress),
+        "mixed-case Bech32 must fail"
+    );
+    assert_eq!(
+        parse_bip21("bitcoin:175tWpb8K1S7NmH4Zx6rewF9WQrcZv245!"),
+        Err(Bip21Error::EmptyOrInvalidAddress),
+        "non-Base58 punctuation must fail"
+    );
+    assert_eq!(
+        parse_bip21("bitcoin:bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4?foo?req-bar=1"),
+        Err(Bip21Error::Syntax),
+        "raw '?' inside query key must fail"
+    );
+    for bad_escape in [
+        "evil%00null",
+        "line%0Abreak",
+        "c1%C2%85nel",
+        "rlo%E2%80%AEspoof",
+        "lri%E2%81%A6spoof",
+    ] {
+        let uri = format!(
+            "bitcoin:bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4?label={bad_escape}"
+        );
+        assert_eq!(
+            parse_bip21(&uri),
+            Err(Bip21Error::PercentEncoding),
+            "control/BiDi escape {bad_escape} must be rejected"
+        );
+    }
+
+    // 3. Mixed Mainnet + Testnet and duplicate same-kind descriptors in a single account bundle.
+    let key_a =
+        hex_decode("02bbb97cf9efa176b738efd6ee1d4d0fa391a973394fbc16e4c5e78e536cd14d2d").unwrap();
+    let key_b =
+        hex_decode("03fd433450b6924b4f7efdd5d1ed017d364be95ab2b592dc8bddb3b00c1c24f63f").unwrap();
+    let cc =
+        hex_decode("4b4693e1f794206ed1355b838da24949a92b63d02e58910bf3bd3d9c242281e6").unwrap();
+
+    let mk_hd = |pub_key: &[u8],
+                 steps: &[(u32, bool)],
+                 depth_override: Option<u8>,
+                 with_pair_children: bool,
+                 name_len: Option<usize>|
+     -> Vec<u8> {
+        let mut hd = Vec::new();
+        let mut count = 4u64; // 3, 4, 6, 8
+        if with_pair_children {
+            count += 1;
+        }
+        if name_len.is_some() {
+            count += 1;
+        }
+        write_map_head(&mut hd, count);
+        write_uint(&mut hd, 3);
+        write_bytes(&mut hd, pub_key);
+        write_uint(&mut hd, 4);
+        write_bytes(&mut hd, &cc);
+        write_uint(&mut hd, 6);
+        write_tag(&mut hd, 40304);
+        write_map_head(&mut hd, 3);
+        write_uint(&mut hd, 1);
+        write_array_head(&mut hd, (steps.len() * 2) as u64);
+        for &(idx, hard) in steps {
+            write_uint(&mut hd, idx as u64);
+            write_bool(&mut hd, hard);
+        }
+        write_uint(&mut hd, 2);
+        write_uint(&mut hd, 0x37b5_eed4);
+        write_uint(&mut hd, 3);
+        write_uint(&mut hd, depth_override.unwrap_or(steps.len() as u8) as u64);
+        if with_pair_children {
+            write_uint(&mut hd, 7);
+            write_tag(&mut hd, 40304);
+            write_map_head(&mut hd, 1);
+            write_uint(&mut hd, 1);
+            write_array_head(&mut hd, 3);
+            write_array_head(&mut hd, 4);
+            write_uint(&mut hd, 0);
+            write_bool(&mut hd, false);
+            write_uint(&mut hd, 1);
+            write_bool(&mut hd, false);
+            write_array_head(&mut hd, 0);
+            write_bool(&mut hd, false);
+        }
+        write_uint(&mut hd, 8);
+        write_uint(&mut hd, 0xcec7_070c);
+        if let Some(nlen) = name_len {
+            write_uint(&mut hd, 9);
+            write_text(&mut hd, &"n".repeat(nlen));
+        }
+        hd
+    };
+
+    let hd_main_wpkh = mk_hd(&key_a, &[(84, true), (0, true), (0, true)], None, false, None);
+    let hd_test_pkh = mk_hd(&key_a, &[(44, true), (1, true), (0, true)], None, false, None);
+    let mut mixed_net_acc = Vec::new();
+    write_map_head(&mut mixed_net_acc, 2);
+    write_uint(&mut mixed_net_acc, 1);
+    write_uint(&mut mixed_net_acc, 0x37b5_eed4);
+    write_uint(&mut mixed_net_acc, 2);
+    write_array_head(&mut mixed_net_acc, 2);
+    write_tag(&mut mixed_net_acc, 308);
+    write_tag(&mut mixed_net_acc, 404);
+    write_tag(&mut mixed_net_acc, 303);
+    mixed_net_acc.extend_from_slice(&hd_main_wpkh);
+    write_tag(&mut mixed_net_acc, 308);
+    write_tag(&mut mixed_net_acc, 403);
+    write_tag(&mut mixed_net_acc, 303);
+    mixed_net_acc.extend_from_slice(&hd_test_pkh);
+    assert_eq!(
+        decode_single_account(&ur::encode_single("crypto-account", &mixed_net_acc)),
+        Err(AccountError::NetworkMismatch)
+    );
+
+    let hd_main_wpkh_b = mk_hd(&key_b, &[(84, true), (0, true), (0, true)], None, false, None);
+    let mut dup_kind_acc = Vec::new();
+    write_map_head(&mut dup_kind_acc, 2);
+    write_uint(&mut dup_kind_acc, 1);
+    write_uint(&mut dup_kind_acc, 0x37b5_eed4);
+    write_uint(&mut dup_kind_acc, 2);
+    write_array_head(&mut dup_kind_acc, 2);
+    write_tag(&mut dup_kind_acc, 308);
+    write_tag(&mut dup_kind_acc, 404);
+    write_tag(&mut dup_kind_acc, 303);
+    dup_kind_acc.extend_from_slice(&hd_main_wpkh);
+    write_tag(&mut dup_kind_acc, 308);
+    write_tag(&mut dup_kind_acc, 404);
+    write_tag(&mut dup_kind_acc, 303);
+    dup_kind_acc.extend_from_slice(&hd_main_wpkh_b);
+    assert_eq!(
+        decode_single_account(&ur::encode_single("crypto-account", &dup_kind_acc)),
+        Err(AccountError::UnsupportedDescriptor)
+    );
+
+    // 4. `decode_single_hdkey` / `to_xpub` on non-Bitcoin `84'/60'/0'` and `origin.depth < components.len()`.
+    let hd_eth = mk_hd(&key_a, &[(84, true), (60, true), (0, true)], None, false, None);
+    assert_eq!(
+        decode_single_hdkey(&ur::encode_single("hdkey", &hd_eth)),
+        Err(AccountError::UnsupportedCoin)
+    );
+
+    let hd_bad_depth = mk_hd(&key_a, &[(84, true), (0, true)], Some(0), false, None);
+    assert_eq!(
+        decode_single_hdkey(&ur::encode_single("hdkey", &hd_bad_depth)),
+        Err(AccountError::IncompleteOrigin)
+    );
+    let mut k_struct = HdKey::from_cbor(&hd_main_wpkh).unwrap();
+    k_struct.origin = Some(KeyPath {
+        components: vec![
+            PathStep::Index {
+                index: 84,
+                hardened: true,
+            },
+            PathStep::Index {
+                index: 0,
+                hardened: true,
+            },
+        ],
+        source_fingerprint: Some([0x37, 0xb5, 0xee, 0xd4]),
+        depth: Some(0),
+    });
+    assert_eq!(k_struct.to_xpub(), Err(AccountError::IncompleteOrigin));
+
+    // 5. v2 `output-descriptor`: BIP 380 `#checksum`, double-multipath rejection, and skipped `pk(...)` validation.
+    let mk_v2_od = |src: &str, key_cbors: Option<&[Vec<u8>]>| -> Vec<u8> {
+        let mut od = Vec::new();
+        write_tag(&mut od, 40308);
+        write_map_head(&mut od, if key_cbors.is_some() { 2 } else { 1 });
+        write_uint(&mut od, 1);
+        write_text(&mut od, src);
+        if let Some(ks) = key_cbors {
+            write_uint(&mut od, 2);
+            write_array_head(&mut od, ks.len() as u64);
+            for k in ks {
+                write_tag(&mut od, 40303);
+                od.extend_from_slice(k);
+            }
+        }
+        od
+    };
+
+    let bad_csum = mk_v2_od("wpkh(@0/<0;1>/*)#00000000", Some(core::slice::from_ref(&hd_main_wpkh)));
+    assert_eq!(
+        decode_single_account(&ur::encode_single("output-descriptor", &bad_csum)),
+        Err(AccountError::UnsupportedDescriptor)
+    );
+    let good_csum = mk_v2_od("wpkh(@0/<0;1>/*)#tjn2smvh", Some(core::slice::from_ref(&hd_main_wpkh)));
+    assert!(decode_single_account(&ur::encode_single("output-descriptor", &good_csum)).is_ok());
+
+    let hd_with_children = mk_hd(&key_a, &[(86, true), (0, true), (0, true)], None, true, None);
+    let double_multi = mk_v2_od(
+        "tr(@0/<0;1>/*)#n3cue0ad",
+        Some(core::slice::from_ref(&hd_with_children)),
+    );
+    assert_eq!(
+        decode_single_account(&ur::encode_single("output-descriptor", &double_multi)),
+        Err(AccountError::InvalidPath),
+        "double-multipath @0/<0;1>/* + hdkey.children must be refused"
+    );
+    let single_multi = mk_v2_od(
+        "tr(@0)#2zpxc4y8",
+        Some(core::slice::from_ref(&hd_with_children)),
+    );
+    assert!(decode_single_account(&ur::encode_single("output-descriptor", &single_multi)).is_ok());
+
+    // Malformed skipped `pk(...)` in `account-descriptor` bundle must fail closed.
+    for bad_skipped in [
+        mk_v2_od("pk(@0", Some(core::slice::from_ref(&hd_main_wpkh))),
+        mk_v2_od("pk(foo)", Some(core::slice::from_ref(&hd_main_wpkh))),
+        mk_v2_od("pk(@0)", None),
+    ] {
+        let mut acc = Vec::new();
+        write_tag(&mut acc, 40311);
+        write_map_head(&mut acc, 2);
+        write_uint(&mut acc, 1);
+        write_uint(&mut acc, 0x37b5_eed4);
+        write_uint(&mut acc, 2);
+        write_array_head(&mut acc, 2);
+        acc.extend_from_slice(&good_csum);
+        acc.extend_from_slice(&bad_skipped);
+        assert_eq!(
+            decode_single_account(&ur::encode_single("account-descriptor", &acc)),
+            Err(AccountError::UnsupportedDescriptor)
+        );
+    }
+
+    // 6. L-261216-9he4: n / n+1 CBOR boundary tests for MAX_PATH_DEPTH (16), MAX_MULTI_KEYS (20),
+    //    MAX_DESCRIPTORS (32), and 256 / 512-byte text caps.
+    let steps_16: Vec<(u32, bool)> = (0..16).map(|i| (i, false)).collect();
+    let steps_17: Vec<(u32, bool)> = (0..17).map(|i| (i, false)).collect();
+    assert!(HdKey::from_cbor(&mk_hd(&key_a, &steps_16, None, false, None)).is_ok());
+    assert_eq!(
+        HdKey::from_cbor(&mk_hd(&key_a, &steps_17, None, false, None)),
+        Err(AccountError::InvalidPath)
+    );
+
+    assert!(HdKey::from_cbor(&mk_hd(&key_a, &[(84, true), (0, true), (0, true)], None, false, Some(256))).is_ok());
+    assert_eq!(
+        HdKey::from_cbor(&mk_hd(&key_a, &[(84, true), (0, true), (0, true)], None, false, Some(257))),
+        Err(AccountError::Size)
+    );
+
+    let keys_20: Vec<Vec<u8>> = (0..20).map(|_| hd_main_wpkh.clone()).collect();
+    let keys_21: Vec<Vec<u8>> = (0..21).map(|_| hd_main_wpkh.clone()).collect();
+    let multi_ok = mk_v2_od("wsh(multi(2,@0,@1))", Some(&keys_20));
+    let multi_over = mk_v2_od("wsh(multi(2,@0,@1))", Some(&keys_21));
+    let wrap_bundle = |entries: &[Vec<u8>]| -> String {
+        let mut acc = Vec::new();
+        write_tag(&mut acc, 40311);
+        write_map_head(&mut acc, 2);
+        write_uint(&mut acc, 1);
+        write_uint(&mut acc, 0x37b5_eed4);
+        write_uint(&mut acc, 2);
+        write_array_head(&mut acc, entries.len() as u64);
+        for e in entries {
+            acc.extend_from_slice(e);
+        }
+        ur::encode_single("account-descriptor", &acc)
+    };
+    assert!(decode_single_account(&wrap_bundle(&[good_csum.clone(), multi_ok])).is_ok());
+    assert_eq!(
+        decode_single_account(&wrap_bundle(&[good_csum.clone(), multi_over])),
+        Err(AccountError::UnsupportedDescriptor)
+    );
+
+    let valid_skipped_pk = mk_v2_od("pk(@0)#nn3klcel", Some(core::slice::from_ref(&hd_main_wpkh)));
+    let mut descs_32 = vec![good_csum.clone()];
+    for _ in 0..31 {
+        descs_32.push(valid_skipped_pk.clone());
+    }
+    assert_eq!(descs_32.len(), 32);
+    assert!(decode_single_account(&wrap_bundle(&descs_32)).is_ok());
+    let mut descs_33 = descs_32;
+    descs_33.push(valid_skipped_pk);
+    assert_eq!(
+        decode_single_account(&wrap_bundle(&descs_33)),
+        Err(AccountError::UnsupportedDescriptor)
+    );
+
+    // 512 vs 513-byte v2 source text cap (`wsh(multi(1,@0,...))` padded with valid `@0` refs).
+    let prefix = "wsh(multi(1,@0";
+    let suffix = "))";
+    let mut src_512 = String::from(prefix);
+    while src_512.len() + 3 + suffix.len() <= 512 {
+        src_512.push_str(",@0");
+    }
+    // Pad the final key index digits so total length is exactly 512.
+    let rem = 512 - src_512.len() - suffix.len();
+    for _ in 0..rem {
+        src_512.push('0');
+    }
+    src_512.push_str(suffix);
+    assert_eq!(src_512.len(), 512);
+    let od_512 = mk_v2_od(&src_512, Some(core::slice::from_ref(&hd_main_wpkh)));
+    assert!(decode_single_account(&wrap_bundle(&[good_csum.clone(), od_512])).is_ok());
+
+    let mut src_513 = src_512[..510].to_string();
+    src_513.push_str("0))");
+    assert_eq!(src_513.len(), 513);
+    let od_513 = mk_v2_od(&src_513, Some(core::slice::from_ref(&hd_main_wpkh)));
+    assert_eq!(
+        decode_single_account(&wrap_bundle(&[good_csum, od_513])),
+        Err(AccountError::Size)
+    );
+}
+
