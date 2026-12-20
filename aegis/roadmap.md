@@ -80,7 +80,7 @@ Five PRs (#257, #258, #260, #261, #263) are stacked on #250's branch, which is s
 | --- | --- | --- |
 | 3 | Compare (PSBT-exporting desktop wallets) and Gate (Trezor Suite, a Ledger route), labelled advisory | Answer [open questions](phone-verifier.md#13-open-questions) 1 and 2 on current Suite and Live releases |
 | 4 | iOS app, same acceptance set as phase 2 | After phase 2 passes |
-| 5 | `PaymentGuaranteesSpec.lean` and the AArch64 kernel proof for P2WPKH and P2TR over the §5.2 policy table (#268) | Builds on the proof track (#219, #223, #225; [verification.md](verification.md) §3) and #252; includes type-checking `PaymentGuaranteesSpec.lean` in CI on Lean 4.36.0; measures the two x86-64 routes of verification.md §3 step 3 beside ProofLib, as intermediate results that do not cover the AArch64 code |
+| 5 | `PaymentGuaranteesSpec.lean` and the AArch64 kernel proof for P2WPKH and P2TR over the §5.2 policy table (#268) | Builds on the proof track (#219, #223, #225; [verification.md](verification.md) §3) and #252; includes type-checking `PaymentGuaranteesSpec.lean` in CI on Lean 4.36.0; measures the Lean x86-model route of verification.md §3 step 3 beside ProofLib, as an intermediate result that does not cover the AArch64 code |
 | 5 | A Lean model of the signed-transaction checks (§5.4) and of approval state | After v1; v1 tests both in Rust only (#258, #257) |
 | 6 | Phone-hosted signers: Trezor over USB OTG, Bluetooth Ledger | Transport and licence review per device family |
 | Later | Opt-in vault or policy co-signer; chain watcher with alerts; a dedicated offline verifier device running the same checker ([§12](phone-verifier.md#12-later-options-out-of-scope-here)) | Each needs its own specification |
