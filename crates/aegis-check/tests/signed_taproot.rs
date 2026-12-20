@@ -168,11 +168,28 @@ fn inconsistent_records_are_refused() {
         Approved::from_parts(tx.clone(), funding[..1].to_vec(), 10_000),
         Err(BadRecord::FundingCount)
     );
-    let mut witnessed = tx;
+    let mut witnessed = tx.clone();
     witnessed.inputs[0].witness = vec![vec![1]];
     assert_eq!(
-        Approved::from_parts(witnessed, funding, 10_000),
+        Approved::from_parts(witnessed, funding.clone(), 10_000),
         Err(BadRecord::NotUnsigned)
+    );
+    // No inputs: the rules REJECT this (NoInputs), so no approval has it.
+    let empty = Tx {
+        inputs: vec![],
+        outputs: vec![],
+        ..tx.clone()
+    };
+    assert_eq!(
+        Approved::from_parts(empty, vec![], 0),
+        Err(BadRecord::NoInputs)
+    );
+    // The same outpoint twice: the rules REJECT this (DuplicateInput).
+    let mut twice = tx;
+    twice.inputs[1].prevout = twice.inputs[0].prevout;
+    assert_eq!(
+        Approved::from_parts(twice, funding, 10_000),
+        Err(BadRecord::DuplicateInput)
     );
 }
 

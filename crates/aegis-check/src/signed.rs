@@ -32,7 +32,9 @@ use k256::elliptic_curve::scalar::IsHigh;
 
 use crate::bip32::hash160;
 use crate::psbt::{self, DecodeResult, Malformed};
-use crate::rules::{self, script_kind, Amount, Context, Decision, Psbt, ScriptKind, TxOut};
+use crate::rules::{
+    self, script_kind, Amount, Context, Decision, OutPoint, Psbt, ScriptKind, TxOut,
+};
 use crate::sighash;
 use crate::tx::{self, ParseError, Reader, Tx, TxIn};
 
@@ -55,6 +57,11 @@ pub enum BadRecord {
     FundingCount,
     /// Outputs worth more than the funding.
     OutputsExceedFunding,
+    /// No inputs (the rules REJECT this as `NoInputs`).
+    NoInputs,
+    /// The same outpoint spent twice (the rules REJECT this as
+    /// `DuplicateInput`).
+    DuplicateInput,
 }
 
 impl Approved {
@@ -84,6 +91,14 @@ impl Approved {
             .any(|i| !i.script_sig.is_empty() || !i.witness.is_empty())
         {
             return Err(BadRecord::NotUnsigned);
+        }
+        if tx.inputs.is_empty() {
+            return Err(BadRecord::NoInputs);
+        }
+        let mut seen: Vec<OutPoint> = tx.inputs.iter().map(|i| i.prevout).collect();
+        seen.sort_unstable();
+        if seen.windows(2).any(|w| w[0] == w[1]) {
+            return Err(BadRecord::DuplicateInput);
         }
         if funding.len() != tx.inputs.len() {
             return Err(BadRecord::FundingCount);
