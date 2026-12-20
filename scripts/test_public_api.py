@@ -152,6 +152,15 @@ class PublicApiTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("aegis-qr: public API matches", out.getvalue())
 
+    def test_nested_non_member_fails(self):
+        make_crate(self.root, "aegis-qr/extra", "aegis-qr-extra", member=False)
+        with self.assertRaisesRegex(SystemExit, "aegis-qr/extra/Cargo.toml is not a workspace member"):
+            public_api.aegis_crates(self.cargo, self.root)
+
+    def test_prerelease_of_the_pinned_version_refuses(self):
+        self.cargo.version = public_api.TOOL_VERSION + "-alpha.1"
+        self.assertEqual(self.run_main()[0], 2)
+
     def test_wrong_tool_version_refuses(self):
         self.cargo.version = "0.1.0"
         code, _, err = self.run_main()

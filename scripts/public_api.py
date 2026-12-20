@@ -14,7 +14,8 @@ listed API differs from the snapshot, or when an Aegis crate has none.
 
 The rustdoc JSON format and its rendering change between nightlies and
 tool releases, so both are pinned here and CI installs these exact ones.
-Bump them together and re-bless in a PR of their own.
+Bump them together and re-bless in a PR of their own: CI runs main's copy of
+this script, so that PR needs a maintainer's `public-api-checker-approved`.
 """
 
 from __future__ import annotations
@@ -67,7 +68,7 @@ def aegis_crates(runner: Runner, root: Path = ROOT) -> list[tuple[str, Path]]:
         if not any(LIB_KINDS & set(t["kind"]) for t in pkg["targets"]):
             raise SystemExit(f"{pkg['name']}: crates/aegis-* crates must have a library target")
         by_dir[crate_dir] = pkg["name"]
-    for manifest in crates_dir.glob("aegis-*/Cargo.toml"):
+    for manifest in crates_dir.glob("aegis-*/**/Cargo.toml"):  # nested ones too
         if manifest.resolve().parent not in by_dir:
             raise SystemExit(f"{manifest.relative_to(root)} is not a workspace member")
     names = list(by_dir.values())
@@ -88,9 +89,10 @@ def runner_in(root: Path) -> Runner:
 
 
 def tool_version(runner: Runner) -> str:
-    out = runner(["cargo", "public-api", "--version"])
-    match = re.search(r"(\d+\.\d+\.\d+)", out)
-    return match.group(1) if match else out.strip()
+    out = runner(["cargo", "public-api", "--version"]).strip()
+    # The whole version token, so 0.53.0-alpha or 0.53.0+local is not 0.53.0.
+    match = re.fullmatch(r"cargo-public-api (\S+)", out)
+    return match.group(1) if match else out
 
 
 def listed_api(package: str, runner: Runner) -> str:
