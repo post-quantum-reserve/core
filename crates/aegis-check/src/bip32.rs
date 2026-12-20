@@ -197,8 +197,9 @@ pub fn p2tr_script(key: &[u8; 33]) -> Result<Vec<u8>, Bip32Error> {
     Ok(s)
 }
 
-/// The most keys [`Enrollment::account`] derives on one chain. Past this the
-/// table is left empty (fail safe) instead of costing up to 2^32 derivations.
+/// The most keys [`Enrollment::account`] derives on one chain. A chain past
+/// this contributes no keys (fail safe) instead of costing up to 2^32
+/// derivations; the other chain is still derived.
 pub const MAX_ACCOUNT_KEYS: u32 = 100_000;
 
 /// The enrolled account: its xpub at `m/purpose'/coin'/account'`, the master

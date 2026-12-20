@@ -234,11 +234,11 @@ fn bip84_enrollment() -> Enrollment {
     }
 }
 
-/// The account table is never built past what the rules can accept: a window
-/// above 1,000 (WindowTooLarge), an unsupported kind, or a chain bound above
+/// The account table is bounded: a chain whose bound is above
 /// `MAX_ACCOUNT_KEYS` (for example an inflated `highest_used` from a chain
-/// source) gives no keys at once, which fails safe, rather than up to 2^32
-/// derivations.
+/// source) contributes no keys, which fails safe, rather than up to 2^32
+/// derivations, while the other chain is still derived. An unsupported kind
+/// gives no keys at all.
 #[test]
 fn account_table_is_bounded() {
     let e = bip84_enrollment();
