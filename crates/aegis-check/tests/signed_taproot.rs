@@ -184,6 +184,14 @@ fn inconsistent_records_are_refused() {
         Approved::from_parts(empty, vec![], 0),
         Err(BadRecord::NoInputs)
     );
+    // A funding script the check cannot sign for: the rules only MATCH
+    // P2WPKH and P2TR funding, so no approval has it.
+    let mut p2sh = funding.clone();
+    p2sh[0].script = [&[0xa9, 0x14][..], &[7; 20], &[0x87]].concat();
+    assert_eq!(
+        Approved::from_parts(tx.clone(), p2sh, 10_000),
+        Err(BadRecord::UnsupportedScript(0))
+    );
     // The same outpoint twice: the rules REJECT this (DuplicateInput).
     let mut twice = tx;
     twice.inputs[1].prevout = twice.inputs[0].prevout;
