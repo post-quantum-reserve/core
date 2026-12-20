@@ -13,6 +13,7 @@ import java.security.Signature
  */
 object Aegis {
     private var handle = 0L
+    private var reopenRequired = false
     private lateinit var vault: Vault
     private lateinit var chain: ChainStore
     lateinit var evidence: File
@@ -56,6 +57,34 @@ object Aegis {
 
     fun chainStore(): ChainStore = chain
 
+    private fun hold(reason: String) = JSONObject().put("decision", "HOLD").put("result", "refused")
+        .put("error", reason).put("findings", org.json.JSONArray().put(reason))
+
+    private const val RECOVERY = "HOLD: restore the latest sealed file, restart and authenticate with fresh chain data."
+
+    @Synchronized
+    fun ready(): Boolean = handle != 0L && !reopenRequired && vault.ready()
+
+    @Synchronized
+    fun generation(): Long = vault.currentGeneration()
+
+    /** Any intervening write, even Cancel then a new hold for the same
+     * txid, invalidates the pending unlock. Read the chain after unlock. */
+    @Synchronized
+    fun release(txid: String, expected: Long): JSONObject {
+        if (!ready()) return hold(RECOVERY)
+        if (generation() != expected) return hold("The payment state changed. Review it again.")
+        val c = chain.get() ?: return hold("Import fresh chain state first.")
+        return ledger { h, s -> Native.appRelease(h, s, txid, c, now()) }
+    }
+
+    @Synchronized
+    fun recover(authed: Signature) {
+        val raw = checkNotNull(chain.reimported) { "Import fresh chain state first." }
+        check(raw == chain.get() && Native.freshChain(raw, now())) { "Import a fresh, valid chain snapshot." }
+        vault.recover(authed, raw)
+    }
+
     /** Run a ledger-only operation (no authentication). */
     @Synchronized
     fun ledger(op: (Long, Native.Sink) -> String): JSONObject = run(null, op)
@@ -65,14 +94,24 @@ object Aegis {
     fun config(authed: Signature, op: (Long, Native.Sink) -> String): JSONObject = run(authed, op)
 
     private fun run(authed: Signature?, op: (Long, Native.Sink) -> String): JSONObject {
+        if (!ready()) return hold(RECOVERY)
+        val before = generation()
         val w = vault.Writer(authed)
         val r = JSONObject(op(handle, w))
+        // If a sink committed but JNI could not acknowledge it, this handle
+        // may be behind disk. Never retry against stale in-memory accounting.
+        if (r.optString("result") == "error" && before != generation()) {
+            reopenRequired = true
+            return hold("Restart Aegis to reload the last saved payment state.")
+        }
+        if (!ready()) return hold(RECOVERY)
         w.error?.let { if (r.optString("result") == "error") r.put("error", r.optString("error") + " (" + it + ")") }
         return r
     }
 
     @Synchronized
     fun check(psbt: ByteArray, intended: String): JSONObject {
+        if (!ready()) return hold(RECOVERY)
         val c = chain.get() ?: return JSONObject().put("decision", "HOLD")
             .put("findings", org.json.JSONArray().put("No chain state yet. Import one on the Chain screen."))
         return JSONObject(Native.appCheck(handle, psbt, c, now(), intended))
@@ -80,11 +119,8 @@ object Aegis {
 
     @Synchronized
     fun checkSigned(txid: String, returned: ByteArray): JSONObject =
-        JSONObject(Native.appCheckSigned(handle, txid, returned))
+        if (ready()) JSONObject(Native.appCheckSigned(handle, txid, returned)) else hold(RECOVERY)
 
-    @Synchronized
-    fun relayPsbt(txid: String): ByteArray? =
-        JSONObject(Native.appRelayPsbt(handle, txid)).optString("relay_psbt", "").takeIf { it.isNotEmpty() }?.let(::unhex)
 }
 
 /**
@@ -95,6 +131,8 @@ object Aegis {
  */
 class ChainStore(context: Context) {
     private val file = File(context.filesDir, "chain.json")
+    var reimported: String? = null
+        private set
 
     fun get(): String? = if (file.exists()) String(AtomicFile(file).readFully()) else null
 
@@ -110,6 +148,7 @@ class ChainStore(context: Context) {
         try {
             out.write(o.toString().toByteArray())
             a.finishWrite(out)
+            reimported = o.toString()
         } catch (e: Exception) {
             a.failWrite(out)
             throw e

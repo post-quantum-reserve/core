@@ -63,6 +63,8 @@ class MainActivity : Activity() {
     override fun onPause() {
         super.onPause()
         camera?.stop()
+        // Never resume a cached QR. Showing it again requires a fresh check.
+        if (qr != null) reset { home() }
     }
 
     override fun onResume() {
@@ -176,6 +178,20 @@ class MainActivity : Activity() {
         val now = Aegis.now()
         title("Aegis (debug build)")
         text("Debug build: imported chain state, no network. Not for real funds.", color = Ui.AMBER)
+        if (!Aegis.ready()) {
+            text("HOLD. No signing QR can be released. Recovery requires the latest intact ledger, a fresh chain import and owner authentication.", color = Ui.RED)
+            button("Import chain state") { go { chain() } }
+            button("Authenticate recovery") {
+                runCatching {
+                    authenticate("Recover the latest ledger", Aegis.signer()) { signer ->
+                        runCatching { Aegis.recover(checkNotNull(signer)) }
+                            .onSuccess { reset { home() } }
+                            .onFailure { toast(it.message ?: "Recovery refused.") }
+                    }
+                }.onFailure { toast("Recovery unavailable.") }
+            }
+            return@page
+        }
         val enroll = v.optJSONObject("enroll")
         if (enroll == null) {
             text("No account enrolled.", bold = true)
@@ -392,6 +408,10 @@ class MainActivity : Activity() {
         title(decision)
         val findings = s.optJSONArray("findings") ?: JSONArray()
         for (i in 0 until findings.length()) text(findings.getString(i), color = Ui.decisionColor(decision))
+        if (s.optBoolean("tampering")) {
+            text(TAMPERING, color = Ui.RED)
+            saveEvidence(psbt, s, "tampering")
+        }
         if (!s.has("outputs")) {
             button("Back") { onBackPressedCompat() }
             return@page
@@ -448,7 +468,6 @@ class MainActivity : Activity() {
             stack.removeLast()
             go { summary(psbt, i.toString()) }
         }
-        if (decision == "REJECT") saveEvidence(psbt, s, "reject")
     }
 
     private fun intendedField(intended: String, k: String): String =
@@ -465,8 +484,19 @@ class MainActivity : Activity() {
                 Reminders.scheduleAll(this)
                 reset { held(txid) }
             }
-            "refused" -> toast("Refused: " + r.optJSONArray("findings")?.join(" "))
+            "refused" -> refused(r, psbt)
             else -> toast(r.optString("error", "Not confirmed."))
+        }
+    }
+
+    private fun refused(r: JSONObject, proposal: ByteArray? = null) {
+        val reasons = r.optJSONArray("findings")?.join(" ") ?: r.optString("error")
+        if (r.optBoolean("tampering")) {
+            saveEvidence(proposal ?: unhex(r.getString("proposal")), r, "tampering")
+            AlertDialog.Builder(this).setTitle("Payment refused")
+                .setMessage("$TAMPERING\n$reasons").setPositiveButton("OK", null).show()
+        } else {
+            toast("${r.optString("decision")}: $reasons")
         }
     }
 
@@ -513,6 +543,7 @@ class MainActivity : Activity() {
     // ------------------------------------------------------------ Relay (§3.1) and the signer's return (§5.4)
 
     private fun relay(txid: String, psbt: ByteArray) {
+        if (!Aegis.ready()) return reset { home() }
         val ui = Ui(this)
         ui.title("Scan this with your signer")
         ui.text("Only this PSBT goes to the signer. Check the signer's screen shows the same payee address and amount.")
@@ -523,7 +554,7 @@ class MainActivity : Activity() {
         if (!d.showUr(psbt)) toast("Too large for a BC-UR QR. Try BBQr.")
         ui.button("Show as BBQr (Coldcard Q)") { if (!d.showBbqr(psbt, true)) toast("Too large for BBQr.") }
         ui.button("Show as BC-UR") { if (!d.showUr(psbt)) toast("Too large for a BC-UR QR.") }
-        ui.button("Scan the signer's result") { go { scan(Purpose.Signed(txid)) } }
+        ui.button("Scan the signer's result") { reset { scan(Purpose.Signed(txid)) } }
         ui.button("Home") { reset { home() } }
         setContentView(ui.scroll())
     }
@@ -534,6 +565,10 @@ class MainActivity : Activity() {
         title(if (decision == "MATCH") "Signed transaction checks out" else decision)
         val f = r.optJSONArray("findings") ?: JSONArray()
         for (i in 0 until f.length()) text(f.getString(i), color = Ui.RED)
+        if (r.optBoolean("tampering")) {
+            text(TAMPERING, color = Ui.RED)
+            saveEvidence(returned, r, "signed-return")
+        }
         if (decision != "MATCH" || r.isNull("tx")) {
             text("Do not broadcast it. If the signer returned a transaction other than the one you approved, spend the affected coins to one of your own addresses in a fresh, checked payment.", color = Ui.RED)
             return@page
@@ -575,41 +610,37 @@ class MainActivity : Activity() {
                 val release = p.getLong("release_at")
                 text("On hold until ${Ui.time(release)}", color = Ui.AMBER)
                 button("Cancel payment") { cancel(txid) }
-                button("Release (needs unlock)", now >= release) { release(txid) }
+                val blocked = p.optBoolean("cancel_only")
+                if (blocked) text("Instruction unavailable. Cancel this hold to free its reservation.", color = Ui.RED)
+                button("Release (needs unlock)", !blocked && now >= release) { release(txid) }
             } else {
                 text(if (p.getBoolean("voided")) "Released, then replaced on chain" else "Released to the signer", size = 13f)
-                button("Show signing QR again") {
-                    val r = Aegis.relayPsbt(txid)
-                    if (r != null) go { relay(txid, r) } else reshow(txid)
-                }
+                button("Show signing QR again", p.getBoolean("signable")) { reshow(txid) }
                 button("Scan the signer's result", p.getBoolean("signable")) { go { scan(Purpose.Signed(txid)) } }
             }
         }
     }
 
     private fun release(txid: String) {
-        val chain = Aegis.chainJson() ?: return toast("Import fresh chain state first.")
+        val generation = Aegis.generation()
         authenticate("Release held payment", null) {
-            val r = Aegis.ledger { h, s -> Native.appRelease(h, s, txid, chain, Aegis.now()) }
+            val r = Aegis.release(txid, generation)
             when (r.optString("result")) {
                 "show" -> reset { relay(txid, unhex(r.getString("relay_psbt"))) }
                 "too_early" -> toast("Not yet: on hold until ${Ui.time(r.getLong("release_at"))}. Both the phone clock and the chain must pass it.")
-                "refused" -> toast("${r.optString("decision")}: " + r.optJSONArray("findings")?.join(" "))
+                "refused" -> refused(r)
                 else -> toast(r.optString("error", r.toString()))
             }
         }
     }
 
-    /**
-     * A released approval whose signing QR was never saved (the save failed
-     * after release): check it again and rebuild. No unlock, as for any MATCH.
-     */
+    /** Recheck a previously exposed approval against current rules and chain. */
     private fun reshow(txid: String) {
         val chain = Aegis.chainJson() ?: return toast("Import fresh chain state first.")
-        val r = Aegis.ledger { h, s -> Native.appRelease(h, s, txid, chain, Aegis.now()) }
+        val r = Aegis.ledger { h, s -> Native.appRedisplay(h, s, txid, chain, Aegis.now()) }
         when (r.optString("result")) {
             "show" -> go { relay(txid, unhex(r.getString("relay_psbt"))) }
-            "refused" -> toast("${r.optString("decision")}: " + r.optJSONArray("findings")?.join(" "))
+            "refused" -> refused(r)
             else -> toast(r.optString("error", r.toString()))
         }
     }
@@ -742,6 +773,7 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        private const val TAMPERING = "Do not approve this payment on the signer. Treat the computer as compromised."
         private const val REQ_CAMERA = 1
         private const val REQ_NOTIFY = 2
         private const val REQ_OPEN_PSBT = 3

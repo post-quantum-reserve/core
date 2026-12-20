@@ -207,6 +207,24 @@ pub enum SignedFinding {
 }
 
 impl SignedFinding {
+    /// §7 covers changed transactions and invalid or non-canonical signatures.
+    pub fn is_tampering(&self) -> bool {
+        use SignedFinding::*;
+        matches!(
+            self,
+            NotApproved
+                | MalformedFinalWitness(_)
+                | ScriptSigNotEmpty(_)
+                | WitnessShape(_)
+                | SignatureEncoding(_)
+                | HighS(_)
+                | SighashNotAll(_)
+                | KeyNotCompressed(_)
+                | KeyMismatch(_)
+                | BadSignature(_)
+        )
+    }
+
     pub fn severity(&self) -> Decision {
         match self {
             SignedFinding::UnsupportedPsbtVersion(_) | SignedFinding::UnsupportedScript(_) => {

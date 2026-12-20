@@ -380,14 +380,21 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appCheckSigned<'l>(
 }
 
 #[no_mangle]
-pub extern "system" fn Java_org_continuon_aegis_Native_appRelayPsbt<'l>(
+pub extern "system" fn Java_org_continuon_aegis_Native_appRedisplay<'l>(
     mut env: JNIEnv<'l>,
     _: JClass<'l>,
     h: jlong,
+    sink: JObject<'l>,
     txid: JString<'l>,
+    chain: JString<'l>,
+    now: jlong,
 ) -> jstring {
     let t = jstr(&mut env, &txid);
-    with_app(&mut env, h, |a, _| json!({"relay_psbt": a.relay_psbt(&t).map(|r| hex(&r))}))
+    let c = jstr(&mut env, &chain);
+    with_app(&mut env, h, |a, env| match chain_parse(&c) {
+        Ok(c) => a.redisplay(&mut JniSink { env, obj: &sink }, &t, &c, now as u64),
+        Err(e) => err(e),
+    })
 }
 
 #[no_mangle]
@@ -461,6 +468,28 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appSetRule<'l>(
             Ok(s) => a.set_rule(&mut JniSink { env, obj: &sink }, s, now as u64, mtp),
             Err(e) => err(e),
         }
+    })
+}
+
+/// A debug recovery import must parse under exactly the same schema as a
+/// normal payment. As elsewhere in this build the chain source is trusted.
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_freshChain(
+    mut env: JNIEnv,
+    _: JClass,
+    chain: JString,
+    now: jlong,
+) -> jboolean {
+    guard(0, || {
+        let Ok(now) = u64::try_from(now) else {
+            return 0;
+        };
+        let Ok(c) = chain_parse(&jstr(&mut env, &chain)) else {
+            return 0;
+        };
+        let synced = c.chain.synced_at;
+        (c.chain.mtp > 0 && c.chain.mtp <= synced && synced <= now && now - synced <= 3600)
+            as jboolean
     })
 }
 

@@ -70,6 +70,16 @@ impl Mem {
     }
 }
 
+/// Inspect stored bytes in tests only. Production redisplay must recheck.
+fn stored_relay(app: &App, txid: &str) -> Option<Vec<u8>> {
+    let id = aegis_jni::codec::txid_parse(txid).ok()?;
+    let a = app.state.approval(&id)?;
+    if a.status != aegis_check::state::Status::Released || a.voided || a.mined {
+        return None;
+    }
+    app.extras.iter().find(|e| e.txid == id)?.relay.clone()
+}
+
 fn origin(c: u32, i: u32) -> Vec<u8> {
     let mut v = vec![0x73, 0xc5, 0xda, 0x0a];
     for s in [84 + 0x8000_0000u32, 0x8000_0000, 0x8000_0000, c, i] {
@@ -235,7 +245,7 @@ fn a_match_is_confirmed_without_authentication_and_shows_the_relay_psbt() {
     let DecodeResult::Ok(q) = decode(&relay) else { panic!() };
     assert_eq!(q.txid, unsigned.txid());
     let txid = r["txid"].as_str().unwrap();
-    assert_eq!(app.relay_psbt(txid), Some(relay.clone()));
+    assert_eq!(stored_relay(&app, txid), Some(relay.clone()));
 
     // Read back from what was written: the approval, its Relay PSBT and the
     // signed check are all there.
@@ -245,7 +255,7 @@ fn a_match_is_confirmed_without_authentication_and_shows_the_relay_psbt() {
     assert_eq!(v["approvals"][0]["debit"], 52_081);
     assert_eq!(v["approvals"][0]["signable"], true);
     let txid = v["approvals"][0]["txid"].as_str().unwrap().to_string();
-    assert_eq!(app2.relay_psbt(&txid), Some(relay.clone()));
+    assert_eq!(stored_relay(&app2, &txid), Some(relay.clone()));
     // An unsigned PSBT back from the signer is not a signed transaction.
     let c = app2.check_signed(&txid, &relay);
     assert_ne!(c["decision"], "MATCH", "{c}");
@@ -282,7 +292,10 @@ fn a_new_payee_waits_a_day_can_be_cancelled_without_unlock_and_is_released_on_bo
     assert_eq!(v["approvals"][0]["brief"][0]["name"], "Bob");
     assert_eq!(v["approvals"][0]["brief"][0]["sats"], 50_000);
     assert_eq!(v["approvals"][0]["signable"], false);
-    assert!(app.relay_psbt(&txid).is_none(), "nothing for the signer during a hold");
+    assert!(
+        stored_relay(&app, &txid).is_none(),
+        "nothing for the signer during a hold"
+    );
 
     // Too early.
     let r = app.release(&mut m, &txid, &chain(NOW + DAY - 1), NOW + DAY - 1);
@@ -304,7 +317,7 @@ fn a_new_payee_waits_a_day_can_be_cancelled_without_unlock_and_is_released_on_bo
     // Once both clocks are past the release time, it is shown.
     let r = app.release(&mut m, &txid, &chain(NOW + DAY + 3600), NOW + DAY + 3600);
     assert_eq!(r["result"], "show", "{r}");
-    assert!(app.relay_psbt(&txid).is_some());
+    assert!(stored_relay(&app, &txid).is_some());
 }
 
 #[test]
@@ -471,13 +484,13 @@ fn a_hold_is_not_released_when_no_signing_qr_can_be_built() {
     let r = app.release(&mut m, &txid, &at(later, "[]"), later);
     assert_eq!(r["result"], "error", "{r}");
     assert_eq!(app.view(later)["approvals"][0]["status"], "held");
-    assert!(app.relay_psbt(&txid).is_none());
+    assert!(stored_relay(&app, &txid).is_none());
 
     // With the funding transaction it is released and shown.
     let txs = format!(r#"["{}"]"#, hex(&funding.serialize_no_witness()));
     let r = app.release(&mut m, &txid, &at(later, &txs), later);
     assert_eq!(r["result"], "show", "{r}");
-    assert!(app.relay_psbt(&txid).is_some());
+    assert!(stored_relay(&app, &txid).is_some());
 }
 
 #[test]
@@ -500,7 +513,10 @@ fn a_payment_replaced_on_chain_cannot_be_shown_again() {
     let r = app.release(&mut m, &txid, &c, NOW + 600);
     assert_ne!(r["result"], "show", "{r}");
     assert_eq!(app.view(NOW + 600)["approvals"][0]["voided"], true);
-    assert!(app.relay_psbt(&txid).is_none(), "no stored QR for a voided approval");
+    assert!(
+        stored_relay(&app, &txid).is_none(),
+        "no stored QR for a voided approval"
+    );
     // Remembered after a restart.
     let mut app = reopen(&m);
     let r = app.confirm(&mut m, &psbt, &chain(NOW + 700), NOW + 700, None);
@@ -527,7 +543,7 @@ fn held_intent_survives_restart_and_is_rechecked_without_new_input() {
     let (mut app, mut m) = enrolled();
     assert_eq!(app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW, NOW - 3600)["result"], "ok");
     let (psbt, _) = wallet_psbt(BOB_SCRIPT, 50_000, 151);
-    let intent = Some(("Bob".to_owned(), 50_000));
+    let intent = aegis_jni::app::parse_intended(r#"{"payee":"Bob","sats":50000}"#).unwrap();
     let r = app.confirm(&mut m, &psbt, &chain(NOW), NOW, intent);
     assert_eq!(r["result"], "held", "{r}");
     let id = r["txid"].as_str().unwrap();
@@ -540,7 +556,8 @@ fn held_intent_survives_restart_and_is_rechecked_without_new_input() {
     assert!(record["intended"]["script"].is_null());
     let mut missing = saved.clone();
     missing["approvals"][0].as_object_mut().unwrap().remove("intended");
-    assert!(App::open(Some(&cfg), Some(&serde_json::to_vec(&missing).unwrap())).is_err());
+    let blocked = App::open(Some(&cfg), Some(&serde_json::to_vec(&missing).unwrap())).unwrap();
+    assert_eq!(blocked.view(NOW)["approvals"][0]["cancel_only"], true);
 
     // A mismatching saved instruction must be checked even though the caller
     // supplies no new intent at release. Test both amount and exact script.
@@ -551,16 +568,257 @@ fn held_intent_survives_restart_and_is_rechecked_without_new_input() {
         let encoded = serde_json::to_vec(&altered).unwrap();
         let mut bad = App::open(Some(&cfg), Some(&encoded)).unwrap();
         let mut sink = Mem::default();
-        assert_eq!(bad.release(&mut sink, id, &chain(t), t)["result"], "refused");
-        assert!(bad.relay_psbt(id).is_none());
+        assert_eq!(bad.release(&mut sink, id, &chain(t), t)["decision"], "HOLD");
+        assert!(stored_relay(&bad, id).is_none());
         assert!(sink.writes.is_empty());
     }
     let mut restored = reopen(&m);
-    assert!(restored.relay_psbt(id).is_none());
+    assert!(stored_relay(&restored, id).is_none());
     assert_eq!(restored.release(&mut m, id, &chain(t), t)["result"], "show");
     let again = reopen(&m);
-    assert_eq!(again.relay_psbt(id).unwrap(), restored.relay_psbt(id).unwrap());
+    assert_eq!(
+        stored_relay(&again, id).unwrap(),
+        stored_relay(&restored, id).unwrap()
+    );
     let approvals = ledger_decode(&m.last().2).unwrap().0;
     assert_eq!(approvals.len(), 1);
     assert_eq!(approvals[0].intended.as_ref().unwrap().amount, 50_000);
+}
+
+fn instructed_hold() -> (App, Mem, Vec<u8>, String) {
+    let (mut app, mut m) = enrolled();
+    assert_eq!(
+        app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW, NOW - 3600)["result"],
+        "ok"
+    );
+    let (psbt, _) = wallet_psbt(BOB_SCRIPT, 50_000, 151);
+    let intent = aegis_jni::app::parse_intended(r#"{"payee":"Bob","sats":50000}"#).unwrap();
+    let r = app.confirm(&mut m, &psbt, &chain(NOW), NOW, intent);
+    assert_eq!(r["result"], "held");
+    (app, m, psbt, r["txid"].as_str().unwrap().to_owned())
+}
+
+#[test]
+fn exposure_is_one_complete_commit_on_confirm_and_release() {
+    let (mut app, _) = enrolled();
+    let (psbt, _) = wallet_psbt(ALICE_SCRIPT, 50_000, 150);
+    let mut writes = Mem::default();
+    let r = app.confirm(&mut writes, &psbt, &chain(NOW), NOW, None);
+    assert_eq!(r["result"], "show");
+    assert_eq!(writes.writes.len(), 1);
+    assert_eq!(reopen(&writes).view(NOW)["approvals"][0]["signable"], true);
+
+    let (_, held, _, id) = instructed_hold();
+    let mut app = reopen(&held);
+    let t = NOW + DAY + 3600;
+    let mut sink = Mem {
+        fail: true,
+        ..Mem::default()
+    };
+    assert_eq!(app.release(&mut sink, &id, &chain(t), t)["result"], "error");
+    assert_eq!(app.view(t)["approvals"][0]["status"], "held");
+    assert!(stored_relay(&app, &id).is_none());
+    sink.fail = false;
+    let result = app.release(&mut sink, &id, &chain(t), t);
+    assert_eq!(result["result"], "show");
+    assert_eq!(sink.writes.len(), 1);
+    let restored = reopen(&sink);
+    assert_eq!(restored.view(t)["approvals"][0]["signable"], true);
+    assert_eq!(restored.state.approvals.len(), 1);
+    assert_eq!(
+        hex(&stored_relay(&restored, &id).unwrap()),
+        result["relay_psbt"]
+    );
+}
+
+#[test]
+fn missing_intent_survives_another_write_as_cancel_only() {
+    let (_, m, psbt, id) = instructed_hold();
+    let (cfg, _, ledger) = m.last();
+    let mut doc: Value = serde_json::from_slice(ledger).unwrap();
+    doc["approvals"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("intended");
+    let mut app = App::open(Some(cfg), Some(doc.to_string().as_bytes())).unwrap();
+    let mut sink = Mem::authed();
+    let setting = parse_setting(r#"{"kind":"payment_cap","value":800000}"#).unwrap();
+    assert_eq!(
+        app.set_rule(&mut sink, setting, NOW, NOW - 3600)["result"],
+        "ok"
+    );
+    let mut app = reopen(&sink);
+    let mut sink = Mem::default();
+    let t = NOW + DAY + 3600;
+    assert_eq!(app.check(&psbt, &chain(t), t, None)["decision"], "HOLD");
+    assert_eq!(
+        app.confirm(&mut sink, &psbt, &chain(t), t, None)["decision"],
+        "HOLD"
+    );
+    assert_eq!(
+        app.release(&mut sink, &id, &chain(t), t)["decision"],
+        "HOLD"
+    );
+    assert_eq!(app.state.approvals[0].debit, 52_081);
+    assert!(sink.writes.is_empty());
+    assert_eq!(app.cancel(&mut sink, &id, t)["result"], "ok");
+    assert!(reopen(&sink).state.approvals.is_empty());
+}
+
+#[test]
+fn cancel_and_release_have_one_winner_even_after_restart() {
+    let (mut app, mut sink, _, id) = instructed_hold();
+    let mut other_order = reopen(&sink);
+    let t = NOW + DAY + 3600;
+    assert_eq!(app.cancel(&mut sink, &id, t)["result"], "ok");
+    let mut after_cancel = reopen(&sink);
+    let mut next = Mem::default();
+    assert_eq!(
+        after_cancel.release(&mut next, &id, &chain(t), t)["decision"],
+        "HOLD"
+    );
+    assert!(next.writes.is_empty());
+    assert_eq!(
+        other_order.release(&mut next, &id, &chain(t), t)["result"],
+        "show"
+    );
+    let mut exposed = reopen(&next);
+    let late = exposed.cancel(&mut next, &id, t);
+    assert_eq!(late["result"], "already_exposed");
+    assert_eq!(exposed.state.approvals.len(), 1);
+    assert_eq!(exposed.state.approvals[0].debit, 52_081);
+    assert_ne!(
+        exposed.release(&mut next, &id, &chain(t), t)["result"],
+        "show"
+    );
+}
+
+#[test]
+fn only_section_seven_findings_trigger_tampering() {
+    let (mut app, _) = enrolled();
+    let (mut psbt, _) = wallet_psbt(ALICE_SCRIPT, 50_000, 150);
+    let path = origin(0, 0);
+    let start = psbt.windows(path.len()).position(|w| w == path).unwrap();
+    psbt[start + 8] ^= 1; // wrong coin type on an owned input
+    let wrong = app.check(&psbt, &chain(NOW), NOW, None);
+    assert_eq!(wrong["decision"], "REJECT");
+    assert_eq!(wrong["tampering"], false);
+    app.state.rules.fee_cap = 2_080;
+    for (script, warn) in [(ALICE_SCRIPT, false), (BOB_SCRIPT, true)] {
+        let (p, _) = wallet_psbt(script, 50_000, 150);
+        let s = app.check(&p, &chain(NOW), NOW, None);
+        assert_eq!(s["decision"], "REJECT");
+        assert_eq!(s["tampering"], warn);
+        let r = app.confirm(&mut Mem::default(), &p, &chain(NOW), NOW, None);
+        assert_eq!(r["tampering"], warn);
+    }
+}
+
+#[test]
+fn lost_acknowledgement_requires_reopening_the_complete_exposure() {
+    // The snapshot reached disk, but the process never saw the acknowledgement.
+    struct LostAck(Mem);
+    impl Sink for LostAck {
+        fn write(&mut self, c: &[u8], changed: bool, l: &[u8]) -> Result<(), String> {
+            self.0.write(c, changed, l)?;
+            Err("lost acknowledgement".into())
+        }
+    }
+    for release in [false, true] {
+        let mut disk = LostAck(Mem::default());
+        let t = NOW + DAY + 3600;
+        let result = if release {
+            let (mut app, _, _, id) = instructed_hold();
+            app.release(&mut disk, &id, &chain(t), t)
+        } else {
+            let (mut app, _) = enrolled();
+            let (psbt, _) = wallet_psbt(ALICE_SCRIPT, 50_000, 150);
+            app.confirm(&mut disk, &psbt, &chain(t), t, None)
+        };
+        assert_eq!(result["result"], "error");
+        assert!(result.get("relay_psbt").is_none());
+        assert_eq!(disk.0.writes.len(), 1);
+        let mut restored = reopen(&disk.0);
+        let id = txid_display(&restored.state.approvals[0].txid);
+        let mut sink = Mem::default();
+        let stale = restored.redisplay(&mut sink, &id, &chain(NOW), t);
+        assert_eq!(stale["decision"], "HOLD");
+        assert!(stale.get("relay_psbt").is_none());
+        let again = restored.redisplay(&mut sink, &id, &chain(t), t);
+        assert_eq!(again["result"], "show");
+        assert_eq!(restored.state.approvals.len(), 1);
+        assert!(sink.writes.is_empty());
+    }
+}
+
+#[test]
+fn incomplete_or_duplicated_exposures_are_never_reopened() {
+    let (mut app, mut sink, _, id) = instructed_hold();
+    let t = NOW + DAY + 3600;
+    assert_eq!(app.release(&mut sink, &id, &chain(t), t)["result"], "show");
+    let (config, _, ledger) = sink.last();
+    let mut doc: Value = serde_json::from_slice(ledger).unwrap();
+    let refused = |v: &Value| App::open(Some(config), Some(v.to_string().as_bytes())).is_err();
+    for field in ["approved", "relay"] {
+        let mut broken = doc.clone();
+        broken["extras"][0][field] = Value::Null;
+        assert!(refused(&broken));
+    }
+    let mut broken = doc.clone();
+    broken["approvals"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("intended");
+    assert!(refused(&broken));
+    for key in ["approvals", "extras"] {
+        let records = doc[key].as_array_mut().unwrap();
+        records.push(records[0].clone());
+    }
+    assert!(refused(&doc));
+}
+
+// embit 0.8.0 signed the rebuilt two-input PSBT with the public BIP 84
+// example wallet. Only the resulting synthetic transaction ships with the test.
+fn signed_return() -> Vec<u8> {
+    unhex(include_str!("../../../aegis/android/restart-test/signed.hex").trim()).unwrap()
+}
+
+#[test]
+fn signed_return_stays_bound_after_reopening() {
+    let (mut app, mut disk, _, id) = instructed_hold();
+    let t = NOW + DAY + 3600;
+    let mut tx = signed_return();
+    assert_eq!(app.check_signed(&id, &tx)["decision"], "HOLD");
+    assert_eq!(app.release(&mut disk, &id, &chain(t), t)["result"], "show");
+    let restored = reopen(&disk);
+    let good = restored.check_signed(&id, &tx);
+    assert_eq!(good["decision"], "MATCH", "{good}");
+    assert_eq!(good["tx"], hex(&tx));
+    assert_eq!(good["tampering"], false);
+    *tx.last_mut().unwrap() ^= 1; // different locktime
+    let changed = restored.check_signed(&id, &tx);
+    assert_eq!(changed["decision"], "REJECT");
+    assert_eq!(changed["tampering"], true);
+    assert!(changed["tx"].is_null());
+}
+
+/// Generate the same synthetic BIP 84 fixture for the standalone Android APK.
+#[test]
+#[ignore = "the Android restart probe supplies a temporary assets directory"]
+fn export_android_restart_fixtures() {
+    let dir = std::path::PathBuf::from(std::env::var_os("AEGIS_RESTART_ASSETS").unwrap());
+    let (mut app, mut m) = enrolled();
+    let result = app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW, NOW - 3600);
+    assert_eq!(result["result"], "ok");
+    let (config, _, ledger) = m.last();
+    let (psbt, _) = wallet_psbt(BOB_SCRIPT, 50_000, 151);
+    std::fs::write(dir.join("config"), config).unwrap();
+    std::fs::write(dir.join("ledger"), ledger).unwrap();
+    std::fs::write(dir.join("psbt"), psbt).unwrap();
+    let (mut app, mut disk, _, id) = instructed_hold();
+    let t = NOW + DAY + 3600;
+    let r = app.release(&mut disk, &id, &chain(t), t);
+    let relay = unhex(r["relay_psbt"].as_str().unwrap()).unwrap();
+    std::fs::write(dir.join("relay"), relay).unwrap();
+    std::fs::write(dir.join("signed"), signed_return()).unwrap();
 }

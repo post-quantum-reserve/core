@@ -43,9 +43,10 @@ object Native {
     @JvmStatic external fun appRelease(h: Long, sink: Sink, txid: String, chain: String, now: Long): String
     @JvmStatic external fun appCancel(h: Long, sink: Sink, txid: String, now: Long): String
     @JvmStatic external fun appCheckSigned(h: Long, txid: String, returned: ByteArray): String
-    @JvmStatic external fun appRelayPsbt(h: Long, txid: String): String
+    @JvmStatic external fun appRedisplay(h: Long, sink: Sink, txid: String, chain: String, now: Long): String
     @JvmStatic external fun appAddPayee(h: Long, sink: Sink, name: String, address: String, method: String, coolingOff: Long, now: Long, chain: String): String
     @JvmStatic external fun appRemovePayee(h: Long, sink: Sink, name: String, now: Long): String
     @JvmStatic external fun appSetRule(h: Long, sink: Sink, setting: String, now: Long, chain: String): String
+    @JvmStatic external fun freshChain(chain: String, now: Long): Boolean
     @JvmStatic external fun selfTest(): String
 }

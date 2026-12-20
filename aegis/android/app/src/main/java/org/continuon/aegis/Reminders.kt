@@ -19,7 +19,7 @@ import org.json.JSONObject
  * ledger and the release check, not in these alarms.
  */
 object Reminders {
-    private const val CHANNEL = "holds"
+    internal const val CHANNEL = "holds"
     const val ACTION_REMIND = "org.continuon.aegis.REMIND"
     const val ACTION_CANCEL = "org.continuon.aegis.CANCEL"
     const val EXTRA_TXID = "txid"
@@ -103,8 +103,19 @@ class HoldReceiver : BroadcastReceiver() {
                 // Cancelling only makes things safer, so it needs no unlock (§5.6).
                 val r = Aegis.ledger { h, s -> Native.appCancel(h, s, txid, Aegis.now()) }
                 val nm = context.getSystemService(NotificationManager::class.java)!!
-                nm.cancel(txid.hashCode())
-                if (r.optString("result") != "ok") Reminders.notify(context, txid)
+                if (r.optString("result") == "ok") {
+                    nm.cancel(txid.hashCode())
+                } else {
+                    val message = r.optString("error", "Open Aegis to check the payment.")
+                    val warning = Notification.Builder(context, Reminders.CHANNEL)
+                        .setSmallIcon(android.R.drawable.ic_dialog_alert)
+                        .setContentTitle("Payment was not cancelled")
+                        .setContentText(message)
+                        .setStyle(Notification.BigTextStyle().bigText(message))
+                        .setVisibility(Notification.VISIBILITY_PRIVATE)
+                        .build()
+                    nm.notify(txid.hashCode(), warning)
+                }
             }
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> Reminders.scheduleAll(context)
         }

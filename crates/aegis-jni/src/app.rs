@@ -18,7 +18,7 @@ use aegis_check::relay::rebuild_bytes;
 use aegis_qr::ur::UrEncoder;
 use aegis_qr::MAX_MESSAGE_LEN;
 use aegis_check::rules::{
-    findings, script_kind, verdict, Account, Bytes, Decision, Psbt, Rules, ScriptKind, Txid,
+    script_kind, Account, Bytes, Decision, Finding, Intended, Psbt, Rules, ScriptKind, Txid,
 };
 use aegis_check::signed::{check_signed, Approved};
 use aegis_check::state::{
@@ -123,6 +123,7 @@ fn state_err<E: core::fmt::Debug>(e: StateError<E>, n: Network) -> Value {
         StateError::NotApprovable(d, fs) => json!({
             "result": "refused",
             "decision": describe::decision_name(d),
+            "tampering": fs.iter().any(Finding::is_tampering),
             "findings": fs.iter().map(|f| describe::finding(f, n)).collect::<Vec<_>>(),
         }),
         StateError::Store(e) => json!({"result": "error", "error": format!("Not saved: {e:?}")}),
@@ -294,6 +295,7 @@ fn summary_json(s: &Summary, relay_error: Option<String>) -> Value {
     let n = s.network;
     json!({
         "decision": describe::decision_name(s.decision),
+        "tampering": s.findings.iter().any(Finding::is_tampering),
         "findings": s.findings.iter().map(|f| describe::finding(f, n)).collect::<Vec<_>>(),
         "network": network_name(n),
         "txid": txid_display(&s.txid),
@@ -338,9 +340,23 @@ fn brief(s: &Summary) -> Vec<BriefLine> {
         .collect()
 }
 
+fn hold(reason: &str) -> Value {
+    json!({"result": "refused", "decision": "HOLD", "findings": [reason], "tampering": false})
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Confirm,
+    Release,
+    Redisplay,
+}
+
 impl App {
     /// Open from the two documents as last written, or a fresh install.
     pub fn open(config: Option<&[u8]>, ledger: Option<&[u8]>) -> R<App> {
+        if config.is_some() != ledger.is_some() {
+            return Err("config and ledger must be restored together".into());
+        }
         let saved = match config {
             Some(b) => config_decode(b)?,
             None => Config {
@@ -421,8 +437,7 @@ impl App {
         out
     }
 
-    /// Write the current state again, for example after adding a Relay PSBT
-    /// to an approval's extras.
+    /// Save the initial enrollment.
     fn rewrite<S: Sink>(&mut self, sink: &mut S, now: u64, extras: Vec<Extra>) -> R<()> {
         self.with_store(sink, now, extras, |st, c| c.commit(st))
     }
@@ -439,7 +454,7 @@ impl App {
             .map_err(|e| state_err(e, n))
     }
 
-    fn external(&self, chain: &ChainInput, now: u64, intended: Option<(String, u64)>) -> R<External> {
+    fn external(&self, chain: &ChainInput, now: u64, intended: Option<Intended>) -> R<External> {
         let e = self
             .enrollment
             .as_ref()
@@ -449,7 +464,7 @@ impl App {
             now,
             account,
             chain: chain.chain.clone(),
-            intended: intended.map(|(payee, amount)| aegis_check::rules::Intended { payee, amount, script: None }),
+            intended,
         })
     }
 
@@ -498,7 +513,13 @@ impl App {
     // ------------------------------------------------------------ Checks
 
     /// The summary of a scanned PSBT (§6). Changes nothing.
-    pub fn check(&self, psbt: &[u8], chain: &ChainInput, now: u64, intended: Option<(String, u64)>) -> Value {
+    pub fn check(
+        &self,
+        psbt: &[u8],
+        chain: &ChainInput,
+        now: u64,
+        intended: Option<Intended>,
+    ) -> Value {
         let p = match decoded(psbt) {
             Ok(p) => p,
             Err(v) => return v,
@@ -507,6 +528,9 @@ impl App {
             Ok(e) => e,
             Err(e) => return json!({"decision": "HOLD", "findings": [e]}),
         };
+        if self.cancel_only(&p.txid) {
+            return hold("Instruction unavailable. Cancel the held payment.");
+        }
         let ctx = self.state.context(ext, &p);
         let s = summarize(&ctx, &p, self.network());
         let relay_error = (s.decision == Decision::Matched)
@@ -522,122 +546,172 @@ impl App {
         psbt: &[u8],
         chain: &ChainInput,
         now: u64,
-        intended: Option<(String, u64)>,
+        intended: Option<Intended>,
+    ) -> Value {
+        if let Err(v) = self.observe(sink, chain, now) {
+            return v;
+        }
+        self.submit(sink, psbt, chain, now, intended, Action::Confirm)
+    }
+
+    fn cancel_only(&self, txid: &Txid) -> bool {
+        self.extras.iter().any(|e| e.txid == *txid && e.cancel_only)
+    }
+
+    /// Release requires a live hold even if the UI began unlocking earlier.
+    /// A cancelled or superseded record is never a fresh Confirm.
+    pub fn release<S: Sink>(
+        &mut self,
+        sink: &mut S,
+        txid: &str,
+        chain: &ChainInput,
+        now: u64,
+    ) -> Value {
+        self.resume(sink, txid, chain, now, Action::Release)
+    }
+
+    pub fn redisplay<S: Sink>(
+        &mut self,
+        sink: &mut S,
+        txid: &str,
+        chain: &ChainInput,
+        now: u64,
+    ) -> Value {
+        self.resume(sink, txid, chain, now, Action::Redisplay)
+    }
+
+    fn resume<S: Sink>(
+        &mut self,
+        sink: &mut S,
+        id: &str,
+        chain: &ChainInput,
+        now: u64,
+        action: Action,
+    ) -> Value {
+        let Ok(txid) = txid_parse(id) else {
+            return hold("Invalid payment ID.");
+        };
+        if let Err(v) = self.observe(sink, chain, now) {
+            return v;
+        }
+        let expected = if action == Action::Release {
+            Status::Held
+        } else {
+            Status::Released
+        };
+        let Some(a) = self
+            .state
+            .approval(&txid)
+            .filter(|a| a.status == expected && !a.mined && !a.voided)
+        else {
+            return hold("Payment no longer eligible for this action.");
+        };
+        let Some(extra) = self.extras.iter().find(|e| e.txid == txid) else {
+            return hold("Missing approval data.");
+        };
+        let psbt = extra.psbt.clone();
+        if !matches!(decoded(&psbt), Ok(p) if p.txid == txid) {
+            return hold("Stored payment differs from the approval.");
+        }
+        let mut result = self.submit(sink, &psbt, chain, now, a.intended.clone(), action);
+        if result["tampering"] == true {
+            // The activity has no copy of this proposal after restart. Return
+            // only the rejected wallet bytes for local §7 evidence.
+            result["proposal"] = json!(hex(&psbt));
+        }
+        result
+    }
+
+    /// Prepare all exposure material before State's only approval commit.
+    /// A failed callback drops the candidate, including its Relay bytes.
+    fn submit<S: Sink>(
+        &mut self,
+        sink: &mut S,
+        psbt: &[u8],
+        chain: &ChainInput,
+        now: u64,
+        intended: Option<Intended>,
+        action: Action,
     ) -> Value {
         let n = self.network();
         let p = match decoded(psbt) {
             Ok(p) => p,
             Err(v) => return json!({"result": "refused", "decision": v["decision"], "findings": v["findings"]}),
         };
-        if let Err(v) = self.observe(sink, chain, now) {
-            return v;
+        if self.cancel_only(&p.txid) {
+            return hold("Instruction unavailable. Cancel the held payment.");
         }
         let ext = match self.external(chain, now, intended) {
             Ok(e) => e,
-            Err(e) => return json!({"result": "error", "error": e}),
+            Err(e) => return hold(&e),
         };
         let ctx = self.state.context(ext.clone(), &p);
         let s = summarize(&ctx, &p, n);
-        // A MATCH the phone cannot turn into a signing QR is not confirmed, so
-        // nothing is reserved for a payment that cannot proceed.
-        if verdict(&findings(&ctx, &p)) == Decision::Matched {
-            if let Err(e) = signing_qr(&ctx, psbt, &chain.txs) {
-                return json!({"result": "error", "error": e});
-            }
-        }
         let mut extras = self.extras.clone();
-        if !extras.iter().any(|e| e.txid == p.txid) {
+        let existing = self.state.approval(&p.txid);
+        if existing.is_none() {
+            if action != Action::Confirm {
+                return hold("Missing approval.");
+            }
             extras.push(Extra {
                 txid: p.txid,
                 psbt: psbt.to_vec(),
+                cancel_only: false,
                 relay: None,
                 approved: None,
                 brief: brief(&s),
             });
         }
-        let r = self.with_store(sink, now.min(chain.chain.mtp), extras, |st, c| st.confirm(c, ext.clone(), &p));
-        match r {
+        let Some(extra) = extras.iter_mut().find(|e| e.txid == p.txid) else {
+            return hold("Missing approval data.");
+        };
+        if extra.psbt != psbt {
+            return hold("Proposal bytes differ from the stored payment.");
+        }
+        let already_held = existing.is_some_and(|a| a.status == Status::Held);
+        let prepared =
+            if s.decision == Decision::Matched && !(already_held && action == Action::Confirm) {
+                let relay = match signing_qr(&ctx, psbt, &chain.txs) {
+                    Ok(r) => r,
+                    Err(e) => return json!({"result": "error", "error": e}),
+                };
+                let Ok(approved) = Approved::new(&ctx, &p) else {
+                    return hold("Could not bind the signed-return check.");
+                };
+                if existing.is_some_and(|a| a.status == Status::Released) {
+                    // Re-display is read-only. Keep the original fee ceiling.
+                    if extra.relay.as_ref() != Some(&relay)
+                        || !extra.approved.as_ref().is_some_and(|old| {
+                            old.tx() == approved.tx() && old.funding() == approved.funding()
+                        })
+                    {
+                        return hold("Stored exposure does not match the rebuilt payment.");
+                    }
+                } else {
+                    extra.relay = Some(relay.clone());
+                    extra.approved = Some(approved);
+                }
+                Some(relay)
+            } else {
+                None
+            };
+        let clock = now.min(chain.chain.mtp);
+        let result = self.with_store(sink, clock, extras, |st, c| match action {
+            Action::Release => st.release(c, ext, &p).map(Confirmed::Show),
+            // State::confirm rechecks existing released approvals without
+            // committing or reserving them again.
+            Action::Confirm | Action::Redisplay => st.confirm(c, ext, &p),
+        });
+        match result {
             Ok(Confirmed::Held { txid, release_at }) => json!({
-                "result": "held",
-                "txid": txid_display(&txid),
-                "release_at": release_at,
+                "result": "held", "txid": txid_display(&txid), "release_at": release_at,
             }),
-            Ok(Confirmed::Show(q)) => self.show(sink, q.txid, &p, psbt, chain, ext, now),
-            Err(e) => state_err(e, n),
-        }
-    }
-
-    /// After a [`aegis_check::state::ShowQr`]: write the Relay PSBT and the
-    /// approval the signer's return is checked against, then return the QR.
-    #[allow(clippy::too_many_arguments)]
-    fn show<S: Sink>(
-        &mut self,
-        sink: &mut S,
-        txid: Txid,
-        p: &Psbt,
-        psbt: &[u8],
-        chain: &ChainInput,
-        ext: External,
-        now: u64,
-    ) -> Value {
-        let ctx = self.state.context(ext, p);
-        let relay = match signing_qr(&ctx, psbt, &chain.txs) {
-            Ok(r) => r,
-            Err(e) => return json!({"result": "error", "error": e}),
-        };
-        let approved = match Approved::new(&ctx, p) {
-            Ok(a) => a,
-            Err(d) => return json!({"result": "error", "error": format!("Not approvable now: {}", describe::decision_name(d))}),
-        };
-        let mut extras = self.extras.clone();
-        for e in extras.iter_mut().filter(|e| e.txid == txid) {
-            e.relay = Some(relay.clone());
-            e.approved = Some(approved.clone());
-        }
-        if let Err(e) = self.rewrite(sink, now.min(chain.chain.mtp), extras) {
-            return json!({"result": "error", "error": format!("Not saved: {e}")});
-        }
-        json!({"result": "show", "txid": txid_display(&txid), "relay_psbt": hex(&relay)})
-    }
-
-    /// Release a timed hold, or show again an approval already released.
-    pub fn release<S: Sink>(&mut self, sink: &mut S, txid: &str, chain: &ChainInput, now: u64) -> Value {
-        let n = self.network();
-        let txid = match txid_parse(txid) {
-            Ok(t) => t,
-            Err(e) => return json!({"result": "error", "error": e}),
-        };
-        let Some(extra) = self.extras.iter().find(|e| e.txid == txid).cloned() else {
-            return json!({"result": "error", "error": "No stored payment with that txid."});
-        };
-        let p = match decoded(&extra.psbt) {
-            Ok(p) => p,
-            Err(_) => return json!({"result": "error", "error": "The stored PSBT no longer decodes."}),
-        };
-        let ext = match self.external(chain, now, None) {
-            Ok(e) => e,
-            Err(e) => return json!({"result": "error", "error": e}),
-        };
-        if let Err(v) = self.observe(sink, chain, now) {
-            return v;
-        }
-        let held = self.state.approval(&txid).map(|a| a.status) == Some(Status::Held);
-        if !held {
-            return self.confirm(sink, &extra.psbt, chain, now, None);
-        }
-        // Released is final (a released approval cannot be cancelled), so make
-        // sure the signing QR can be built before releasing. State::release
-        // itself refuses anything but MATCH, which Approved::new also needs.
-        let ctx = self.state.context(ext.clone(), &p);
-        if verdict(&findings(&ctx, &p)) == Decision::Matched {
-            if let Err(e) = signing_qr(&ctx, &extra.psbt, &chain.txs) {
-                return json!({"result": "error", "error": format!("{e} The hold stays.")});
-            }
-        }
-        let extras = self.extras.clone();
-        let r = self.with_store(sink, now.min(chain.chain.mtp), extras, |st, c| st.release(c, ext.clone(), &p));
-        match r {
-            Ok(q) => self.show(sink, q.txid, &p, &extra.psbt, chain, ext, now),
+            Ok(Confirmed::Show(q)) => match prepared {
+                Some(bytes) if q.txid == p.txid => json!({
+                    "result": "show", "txid": txid_display(&q.txid), "relay_psbt": hex(&bytes),
+                }),
+                _ => hold("No matching exposure."),
+            },
             Err(e) => state_err(e, n),
         }
     }
@@ -649,6 +723,13 @@ impl App {
             Ok(t) => t,
             Err(e) => return json!({"result": "error", "error": e}),
         };
+        if self
+            .state
+            .approval(&txid)
+            .is_some_and(|a| a.status == Status::Released)
+        {
+            return json!({"result": "already_exposed", "error": "The signing QR was already exposed. Cancellation cannot recall it."});
+        }
         let extras = self.extras.clone();
         match self.with_store(sink, now, extras, |st, c| st.cancel(c, &txid)) {
             Ok(()) => json!({"result": "ok"}),
@@ -662,6 +743,13 @@ impl App {
             Ok(t) => t,
             Err(e) => return json!({"decision": "HOLD", "findings": [e]}),
         };
+        if !self
+            .state
+            .approval(&txid)
+            .is_some_and(|a| a.status == Status::Released && !a.voided && !a.mined)
+        {
+            return hold("No live released approval.");
+        }
         let Some(a) = self
             .extras
             .iter()
@@ -673,6 +761,7 @@ impl App {
         let c = check_signed(a, returned);
         json!({
             "decision": describe::decision_name(c.decision),
+            "tampering": c.findings.iter().any(|f| f.is_tampering()),
             "findings": c.findings.iter().map(describe::signed).collect::<Vec<_>>(),
             "tx": c.tx.as_ref().map(|t| hex(t)),
         })
@@ -779,25 +868,12 @@ impl App {
                     "debit": a.debit,
                     "voided": a.voided,
                     "mined": a.mined,
-                    "signable": x.and_then(|x| x.approved.as_ref()).is_some(),
+                    "cancel_only": x.is_some_and(|e| e.cancel_only),
+                    "signable": !a.voided && !a.mined && x.and_then(|x| x.approved.as_ref()).is_some(),
                     "brief": x.map(|x| x.brief.iter().map(|b| json!({"name": b.name, "sats": b.sats, "address": b.address})).collect::<Vec<_>>()),
                 })
             }).collect::<Vec<_>>(),
         })
-    }
-
-    /// The stored Relay PSBT of a released approval, to show its QR again
-    /// without re-confirming (the owner returns to the signing screen).
-    pub fn relay_psbt(&self, txid: &str) -> Option<Vec<u8>> {
-        let t = txid_parse(txid).ok()?;
-        // Not for an approval voided by a conflicting spend or already mined.
-        let released = self
-            .state
-            .approval(&t)
-            .is_some_and(|a| a.status == Status::Released && !a.voided && !a.mined);
-        released
-            .then(|| self.extras.iter().find(|e| e.txid == t)?.relay.clone())
-            .flatten()
     }
 
     /// Debug helper: the kind of a script, for the payee screen.
@@ -820,18 +896,22 @@ pub fn parse_setting(s: &str) -> R<Setting> {
     codec::setting_parse(&v)
 }
 
-/// Parse an intended payment `{"payee": "...", "sats": n}`, or `None` for an
+/// Parse an intended payment (payee, sats, optional exact script hex), or `None` for an
 /// empty string.
-pub fn parse_intended(s: &str) -> R<Option<(String, u64)>> {
+pub fn parse_intended(s: &str) -> R<Option<Intended>> {
     if s.trim().is_empty() {
         return Ok(None);
     }
     let v: Value = serde_json::from_str(s).map_err(|e| e.to_string())?;
     let o = v.as_object().ok_or("intended: not an object")?;
-    Ok(Some((
-        codec::str_of(o, "payee")?.to_string(),
-        codec::u64_of(o, "sats")?,
-    )))
+    Ok(Some(Intended {
+        payee: codec::str_of(o, "payee")?.to_string(),
+        amount: codec::u64_of(o, "sats")?,
+        script: o
+            .get("script")
+            .map(|_| codec::unhex(codec::str_of(o, "script")?))
+            .transpose()?,
+    }))
 }
 
 /// The Relay PSBT for the signer, or why none can be shown: the rebuild must

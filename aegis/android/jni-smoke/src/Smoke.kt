@@ -48,6 +48,8 @@ fun main() {
     check(JSONObject(Native.appEnroll(h, auth, desc, "mainnet", 1_800_000_000)).getString("result") == "ok", "enroll with auth")
     check(auth.last!!.second, "config flagged changed")
     val chain = """{"tip":200,"mtp":1800000000,"synced_at":1800000000,"highest_used":{"external":null,"internal":null},"used":[],"utxos":[],"confirmations":[],"txs":[]}"""
+    check(Native.freshChain(chain, 1_800_003_600) && !Native.freshChain(chain, 1_800_003_601), "fresh chain boundary")
+    check(!Native.freshChain("{}", 1_800_000_000), "incomplete chain refused")
     val r = JSONObject(Native.appAddPayee(h, Mem(true, boom = true), "Alice", "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "scanned", 86400, 1_800_000_000, chain))
     check(r.getString("result") == "error", "throwing sink is an error, no crash: $r")
     check(JSONObject(Native.appAddPayee(h, auth, "Alice", "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4", "scanned", 86400, 1_800_000_000, chain)).getString("result") == "ok", "add payee")
@@ -58,6 +60,8 @@ fun main() {
     check(JSONObject(Native.appConfirm(h, Mem(false), psbt, chain, 1_800_000_000, "")).getString("result") == "refused", "confirm refused")
     check(JSONObject(Native.appCancel(h, Mem(false), "00".repeat(32), 1_800_000_000)).getString("result") == "error", "cancel unknown")
     check(JSONObject(Native.appCheck(h, psbt, "{bad json", 1_800_000_000, "")).getString("decision") == "HOLD", "bad chain JSON holds")
+    check(JSONObject(Native.appRelease(h, noAuth, "00".repeat(32), chain, 1_800_000_000)).getString("decision") == "HOLD", "unknown release holds")
+    check(JSONObject(Native.appRedisplay(h, noAuth, "00".repeat(32), chain, 1_800_000_000)).getString("decision") == "HOLD", "unknown redisplay holds")
     Native.appFree(h)
     val h2 = Native.appOpen(auth.last!!.first, auth.last!!.third)
     check(h2 != 0L && JSONObject(Native.appView(h2, 1_800_000_000)).getJSONArray("payees").length() == 1, "reopen from written bytes")

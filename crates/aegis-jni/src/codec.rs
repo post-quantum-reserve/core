@@ -12,7 +12,8 @@
 //!   cancelled without unlocking (§5.6).
 //!
 //! Decoding is strict: an unknown version, a missing field or a value of the
-//! wrong type is an error, never a default.
+//! wrong type is an error. An otherwise intact, unexposed hold may be
+//! opened for cancellation only when its instruction cannot be restored.
 
 use aegis_check::address::Network;
 use aegis_check::rules::{
@@ -371,6 +372,8 @@ pub fn config_decode(b: &[u8]) -> R<Config> {
 pub struct Extra {
     pub txid: Txid,
     pub psbt: Vec<u8>,
+    /// Never normalize unreadable intent to an intentional absence on rewrite.
+    pub cancel_only: bool,
     pub relay: Option<Vec<u8>>,
     pub approved: Option<Approved>,
     pub brief: Vec<BriefLine>,
@@ -423,8 +426,8 @@ fn cap_parse(v: &Value) -> R<(CapKind, u64)> {
     Ok((k, u64_of(o, "limit")?))
 }
 
-fn approval_json(a: &ApprovalRecord) -> Value {
-    json!({
+fn approval_json(a: &ApprovalRecord, cancel_only: bool) -> Value {
+    let mut value = json!({
         "txid": txid_display(&a.txid),
         "confirmed_at": a.confirmed_at,
         "debit": a.debit,
@@ -444,12 +447,32 @@ fn approval_json(a: &ApprovalRecord) -> Value {
         "intended": a.intended.as_ref().map(|i| json!({
             "payee": i.payee, "amount": i.amount, "script": i.script.as_deref().map(hex),
         })),
-    })
+    });
+    if cancel_only {
+        value["intended"] = json!({"unavailable": true});
+    }
+    value
 }
 
-fn approval_parse(v: &Value) -> R<ApprovalRecord> {
+fn stored_intent(o: &Map<String, Value>) -> R<Option<aegis_check::rules::Intended>> {
+    let value = field(o, "intended")?;
+    if value.is_null() {
+        return Ok(None);
+    }
+    let i = obj(value, "intended")?;
+    Ok(Some(aegis_check::rules::Intended {
+        payee: str_of(i, "payee")?.to_owned(),
+        amount: u64_of(i, "amount")?,
+        script: match field(i, "script")? {
+            Value::Null => None,
+            _ => Some(hex_of(i, "script")?),
+        },
+    }))
+}
+
+fn approval_parse(v: &Value, extra: &mut Extra) -> R<ApprovalRecord> {
     let o = obj(v, "approval")?;
-    Ok(ApprovalRecord {
+    let mut a = ApprovalRecord {
         txid: txid_parse(str_of(o, "txid")?)?,
         confirmed_at: u64_of(o, "confirmed_at")?,
         debit: u64_of(o, "debit")?,
@@ -491,23 +514,58 @@ fn approval_parse(v: &Value) -> R<ApprovalRecord> {
         release_at: u64_of(o, "release_at")?,
         voided: bool_of(o, "voided")?,
         mined: bool_of(o, "mined")?,
-        // Explicit null means optional intent. Missing data must never silently
-        // turn a previously instructed approval into an unrestricted one.
-        intended: match field(o, "intended")? {
-            Value::Null => None,
-            value => {
-                let i = obj(value, "intended")?;
-                Some(aegis_check::rules::Intended {
-                    payee: str_of(i, "payee")?.to_owned(),
-                    amount: u64_of(i, "amount")?,
-                    script: match field(i, "script")? {
-                        Value::Null => None,
-                        _ => Some(hex_of(i, "script")?),
-                    },
-                })
-            }
-        },
-    })
+        intended: None,
+    };
+    if a.txid != extra.txid
+        || a.hold
+            .as_ref()
+            .is_some_and(|h| h.txid != a.txid || h.confirmed_at != a.confirmed_at)
+    {
+        return Err("inconsistent approval identity".into());
+    }
+    let aegis_check::psbt::DecodeResult::Ok(p) = aegis_check::psbt::decode(&extra.psbt) else {
+        return Err("stored PSBT cannot be decoded".into());
+    };
+    if p.txid != a.txid {
+        return Err("stored PSBT differs from approval".into());
+    }
+    if a.status == Status::Held {
+        if a.hold.is_none()
+            || extra.relay.is_some()
+            || extra.approved.is_some()
+            || a.mined
+            || a.voided
+        {
+            return Err("inconsistent held approval".into());
+        }
+    } else if !(a.mined && extra.relay.is_none() && extra.approved.is_none()) {
+        let (Some(approved), Some(raw)) = (&extra.approved, &extra.relay) else {
+            return Err("incomplete exposure record".into());
+        };
+        if approved.tx() != &aegis_check::signed::unsigned_tx(&p)
+            || !matches!(aegis_check::psbt::decode(raw), aegis_check::psbt::DecodeResult::Ok(q) if q.txid == a.txid)
+        {
+            return Err("inconsistent exposure record".into());
+        }
+    }
+    // Only an authenticated explicit null means no instruction. An unreadable
+    // or stale binding must not prevent cancelling a demonstrably held record.
+    match stored_intent(o) {
+        Ok(None) => {}
+        Ok(Some(i))
+            if a.paid.as_slice() == [(i.payee.clone(), i.amount)]
+                && i.script.as_ref().is_none_or(|s| {
+                    p.outputs
+                        .iter()
+                        .any(|out| out.txout.script == *s && out.txout.value == i.amount)
+                }) =>
+        {
+            a.intended = Some(i);
+        }
+        _ if a.status == Status::Held || a.mined => extra.cancel_only = true,
+        _ => return Err("unreadable or inconsistent instruction".into()),
+    }
+    Ok(a)
 }
 
 fn txout_json(t: &TxOut) -> Value {
@@ -541,6 +599,7 @@ fn extra_parse(v: &Value) -> R<Extra> {
     Ok(Extra {
         txid: txid_parse(str_of(o, "txid")?)?,
         psbt: hex_of(o, "psbt")?,
+        cancel_only: false,
         relay: match field(o, "relay")? {
             Value::Null => None,
             r => Some(unhex(r.as_str().ok_or("relay: not a string")?)?),
@@ -581,7 +640,10 @@ fn extra_parse(v: &Value) -> R<Extra> {
 pub fn ledger_encode(approvals: &[ApprovalRecord], spent: &[Txid], extras: &[Extra]) -> Vec<u8> {
     json!({
         "v": 1,
-        "approvals": approvals.iter().map(approval_json).collect::<Vec<_>>(),
+        "approvals": approvals.iter().map(|a| {
+            let blocked = extras.iter().any(|x| x.txid == a.txid && x.cancel_only);
+            approval_json(a, blocked)
+        }).collect::<Vec<_>>(),
         "spent": spent.iter().map(txid_display).collect::<Vec<_>>(),
         "extras": extras.iter().map(extra_json).collect::<Vec<_>>(),
     })
@@ -596,20 +658,30 @@ pub fn ledger_decode(b: &[u8]) -> R<Ledger> {
     let v: Value = serde_json::from_slice(b).map_err(|e| format!("ledger: {e}"))?;
     let o = obj(&v, "ledger")?;
     version(o)?;
-    Ok((
-        arr_of(o, "approvals")?
-            .iter()
-            .map(approval_parse)
-            .collect::<R<_>>()?,
-        arr_of(o, "spent")?
-            .iter()
-            .map(|t| txid_parse(t.as_str().ok_or("spent: not a string")?))
-            .collect::<R<_>>()?,
-        arr_of(o, "extras")?
-            .iter()
-            .map(extra_parse)
-            .collect::<R<_>>()?,
-    ))
+    let records = arr_of(o, "approvals")?;
+    let mut extras = arr_of(o, "extras")?
+        .iter()
+        .map(extra_parse)
+        .collect::<R<Vec<_>>>()?;
+    if records.len() != extras.len() {
+        return Err("missing or extra approval data".into());
+    }
+    let mut seen = std::collections::HashSet::new();
+    let approvals = records
+        .iter()
+        .zip(&mut extras)
+        .map(|(v, x)| {
+            if !seen.insert(x.txid) {
+                return Err("duplicate approval".into());
+            }
+            approval_parse(v, x)
+        })
+        .collect::<R<_>>()?;
+    let spent = arr_of(o, "spent")?
+        .iter()
+        .map(|t| txid_parse(t.as_str().ok_or("spent: not a string")?))
+        .collect::<R<_>>()?;
+    Ok((approvals, spent, extras))
 }
 
 // ---------------------------------------------------------------- Chain input

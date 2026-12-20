@@ -4,12 +4,15 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.security.keystore.StrongBoxUnavailableException
+import android.system.Os
+import android.system.OsConstants
 import android.util.AtomicFile
 import android.util.Base64
 import org.json.JSONObject
 import java.io.File
 import java.security.KeyPairGenerator
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
@@ -31,13 +34,13 @@ import javax.crypto.spec.GCMParameterSpec
  * key that needs the owner's biometric or device credential for **every**
  * use. Writing a changed config therefore needs a fresh authentication, and
  * a config whose signature does not verify is refused on load. Both keys are
- * StrongBox-backed where the phone has StrongBox. This stops another app or a
- * copied file from adding a payee; it does not stop malware with full control
- * of the phone (§8.1), and it does not stop an older sealed file being put
- * back (see README.md, open points).
+ * StrongBox-backed where available. A separate Keystore alias records the
+ * latest commit generation and ciphertext digest. This detects a file-only
+ * rollback while the app's Keystore survives. It is not a hardware counter.
  *
- * Writes go through [AtomicFile], which syncs before it replaces the old
- * file, so [Writer.write] returns true only once the data is on disk.
+ * The app serializes Vault access. Publication requires file and directory
+ * sync, readback and the new Keystore marker. A crash between the two stores
+ * can block availability, but cannot authorize a QR from a partial write.
  */
 class Vault(context: Context) {
     private val file = AtomicFile(File(context.filesDir, "aegis.sealed"))
@@ -49,12 +52,69 @@ class Vault(context: Context) {
     @Volatile
     private var current: Loaded = Loaded(null, null, null)
 
-    fun load(): Loaded {
-        if (!file.baseFile.exists()) {
-            current = Loaded(null, null, null)
-            return current
+    private var marker: String? = null
+    private var failed = false
+
+    private fun generation(alias: String) = alias.removePrefix(PREFIX).substringBefore('.').toLong()
+
+    private fun latest(): String? = ks.aliases().toList()
+        .filter { it.startsWith(PREFIX) }
+        .maxByOrNull(::generation)
+
+    private fun checkpoint(n: Long, raw: ByteArray): String =
+        "$PREFIX$n." + hex(MessageDigest.getInstance("SHA-256").digest(raw))
+
+    private fun freeze(): Nothing {
+        failed = true
+        if (!ks.containsAlias(FROZEN)) generateKey(FROZEN)
+        error("HOLD: stored state is missing or rolled back. Restore the latest sealed file and authenticate recovery.")
+    }
+
+    // Called on open and again before commands, including read-only redisplay.
+    // An absent file is a clean install only before the first seal.
+    private fun checkedBytes(): ByteArray? {
+        if (failed || latest() != marker) freeze()
+        val expected = marker
+        if (expected == null) {
+            if (file.baseFile.exists() || ks.containsAlias(SEAL_ALIAS) || ks.containsAlias(FROZEN)) freeze()
+            return null
         }
+        if (!file.baseFile.exists()) freeze()
         val raw = file.readFully()
+        if (checkpoint(generation(expected), raw) != expected) freeze()
+        return raw
+    }
+
+    fun currentGeneration(): Long = marker?.let(::generation) ?: 0L
+
+    fun ready(): Boolean = try {
+        checkedBytes()
+        !ks.containsAlias(FROZEN)
+    } catch (_: Exception) {
+        false
+    }
+
+    /** Recovery never adopts an older or unanchored ledger. Only the latest
+     * authenticated snapshot, a new chain import and owner presence qualify. */
+    fun recover(signer: Signature, chain: String) {
+        checkedBytes()
+        val expected = checkNotNull(marker)
+        check(ks.containsAlias(FROZEN))
+        val data = "Aegis recovery\n$expected\n$chain".toByteArray()
+        signer.update(data)
+        val sig = signer.sign()
+        val verify = Signature.getInstance(SIG_ALG)
+        verify.initVerify(ks.getCertificate(CONFIG_ALIAS).publicKey)
+        verify.update(data)
+        check(verify.verify(sig))
+        checkedBytes()
+        ks.deleteEntry(FROZEN)
+        check(ready())
+    }
+
+    fun load(): Loaded {
+        marker = latest()
+        val raw = checkedBytes() ?: return current
         require(raw.size > IV_LEN) { "sealed file truncated" }
         val c = Cipher.getInstance(AES_MODE)
         c.init(Cipher.DECRYPT_MODE, sealKey(), GCMParameterSpec(128, raw, 0, IV_LEN))
@@ -81,6 +141,7 @@ class Vault(context: Context) {
 
         override fun write(config: ByteArray, configChanged: Boolean, ledger: ByteArray): Boolean =
             try {
+                check(ready()) { "HOLD: ledger continuity requires recovery." }
                 val sig: ByteArray = if (configChanged) {
                     val s = authed ?: throw IllegalStateException("Unlock the phone to change the payee book or rules.")
                     authed = null // one authentication, one config write
@@ -114,15 +175,31 @@ class Vault(context: Context) {
         val iv = c.iv
         check(iv.size == IV_LEN)
         val body = c.doFinal(doc)
+        val raw = iv + body
+        val next = checkpoint(Math.addExact(currentGeneration(), 1L), raw)
         val out = file.startWrite()
         try {
-            out.write(iv)
-            out.write(body)
-            file.finishWrite(out) // fsyncs, then renames over the old file
+            out.write(raw)
+            out.fd.sync()
+            file.finishWrite(out)
         } catch (e: Exception) {
             file.failWrite(out)
             throw e
         }
+        val dir = Os.open(file.baseFile.parent!!, OsConstants.O_RDONLY, 0)
+        try {
+            Os.fsync(dir)
+        } finally {
+            Os.close(dir)
+        }
+        check(file.readFully().contentEquals(raw)) { "Sealed write did not persist." }
+        // A marker is published only after the entire encrypted snapshot.
+        // If cleanup is interrupted, latest() still selects the highest one.
+        val previous = marker
+        generateKey(next)
+        check(ks.containsAlias(next))
+        marker = next
+        if (previous != null) runCatching { ks.deleteEntry(previous) }
     }
 
     /** A Signature for the config key, to be unlocked by a BiometricPrompt. */
@@ -135,10 +212,15 @@ class Vault(context: Context) {
 
     private fun sealKey(): SecretKey {
         (ks.getKey(SEAL_ALIAS, null) as? SecretKey)?.let { return it }
+        check(marker == null) { "Missing ledger key." }
+        return generateKey(SEAL_ALIAS)
+    }
+
+    private fun generateKey(alias: String): SecretKey {
         fun gen(strongBox: Boolean): SecretKey {
             val g = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE)
             g.init(
-                KeyGenParameterSpec.Builder(SEAL_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                     .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                     .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                     .setKeySize(256)
@@ -178,6 +260,8 @@ class Vault(context: Context) {
     companion object {
         private const val KEYSTORE = "AndroidKeyStore"
         private const val SEAL_ALIAS = "aegis.seal.v1"
+        private const val PREFIX = "aegis.commit.v1."
+        private const val FROZEN = "aegis.recovery.v1"
         private const val CONFIG_ALIAS = "aegis.config.v1"
         private const val AES_MODE = "AES/GCM/NoPadding"
         private const val SIG_ALG = "SHA256withECDSA"
