@@ -292,7 +292,8 @@ class CoverageTests(unittest.TestCase):
     def test_moved_source_or_build_dirs_fail_closed(self):
         # Richard's Gemini review on c2218cc: coverage looks in ./ and .lake/build/lib/lean.
         for key, value in [("srcDir", "src"), ("buildDir", "out"), ("leanLibDir", "olean"),
-                           ("lakeDir", "lk"), ("packagesDir", "deps")]:
+                           ("lakeDir", "lk"), ("packagesDir", "deps"),
+                           ("manifestFile", ".lake/manifest.json")]:
             for where in ("package", "lean_lib", "lean_exe"):
                 with self.subTest(key=key, where=where), tempfile.TemporaryDirectory() as d:
                     pkg = Path(d)
@@ -373,7 +374,11 @@ class CoverageTests(unittest.TestCase):
             for text in ['[[require]]\nname = "evil"\npath = "../vendor/evil"\n',
                          '[[require]]\nname = "x"\ngit = "https://example.invalid/x"\n',
                          '[[require]]\nname = "x"\nscope = "someone"\n',
-                         ok + 'manifestFile = ".lake/manifest.json"\n']:
+                         # Muse and DeepSeek on b931c55: package scope, before any table
+                         'manifestFile = ".lake/manifest.json"\n' + ok,
+                         # DeepSeek on b931c55: the package itself is not a sibling
+                         '[[require]]\nname = "self"\npath = "."\n',
+                         '[[require]]\nname = "self"\npath = ""\n']:
                 with self.subTest(text=text):
                     (pkg / "lakefile.toml").write_text(text)
                     with self.assertRaises(ValueError):

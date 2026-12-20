@@ -86,7 +86,7 @@ def sibling_package(pkg: Path, name, where) -> None:
     if not isinstance(where, str):
         raise ValueError(f"dependency {name!r} is not a local path")
     where = (pkg / where).resolve()
-    if where.parent != pkg.resolve().parent or not any(
+    if where == pkg.resolve() or where.parent != pkg.resolve().parent or not any(
             (where / f).is_file() for f in ("lakefile.lean", "lakefile.toml")):
         raise ValueError(f"dependency {name!r} is not a sibling package")
 
