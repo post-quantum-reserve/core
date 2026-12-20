@@ -1012,3 +1012,146 @@ fn a_phone_clock_set_forward_cannot_bring_a_loosening_in_early() {
         Ok(NOW + 1000 + 86_400)
     );
 }
+
+// ---------------------------------------------------------------- Intent (#276)
+
+fn intent(amount: u64) -> Option<Intended> {
+    Some(Intended {
+        payee: "payee".into(),
+        amount,
+        script: None,
+    })
+}
+
+/// `held_on_month_cap`, with the owner having entered "50,000 to payee" before
+/// Confirm. Returns the state as last committed, as an app would reload it.
+fn held_with_intent() -> (Base, Mem, Psbt) {
+    let mut b = base();
+    let mut store = Mem::default();
+    let p = b.psbt.clone();
+    shown(b.state.confirm(&mut store, b.ext(NOW), &p));
+    b.state
+        .set(&mut store, Setting::MonthCap(100_000), NOW, NOW)
+        .unwrap();
+    let t = NOW + 600;
+    let q = b.tx(0xc7, 1, &b.payee_script());
+    let mut ext = b.ext(t);
+    ext.intended = intent(50_000);
+    assert_eq!(
+        b.state.confirm(&mut store, ext, &q),
+        Ok(Confirmed::Held {
+            txid: q.txid,
+            release_at: t + 86_400
+        })
+    );
+    assert_eq!(b.state.approval(&q.txid).unwrap().intended, intent(50_000));
+    b.state = store.commits.last().unwrap().clone();
+    (b, store, q)
+}
+
+#[test]
+fn an_intended_payment_is_frozen_across_the_hold() {
+    // I07 and I20: the intent recorded at Confirm is the one checked at
+    // release and redisplay, even when the app no longer passes it.
+    let (mut b, mut store, q) = held_with_intent();
+    let release = NOW + 600 + 86_400;
+    assert_eq!(b.state.context(b.ext(release), &q).intended, intent(50_000));
+    // A different intent cannot replace it, before or at release.
+    let mut other = b.ext(NOW + 700);
+    other.intended = intent(49_999);
+    assert_eq!(
+        b.state.confirm(&mut store, other.clone(), &q),
+        Err(Error::Changed)
+    );
+    other.now = release;
+    other.chain.mtp = release;
+    other.chain.synced_at = release - 60;
+    assert_eq!(b.state.release(&mut store, other, &q), Err(Error::Changed));
+    assert_eq!(b.state.approval(&q.txid).unwrap().status, Status::Held);
+    // Released with no intent passed: the recorded one is rechecked.
+    assert_eq!(
+        b.state
+            .release(&mut store, b.ext(release), &q)
+            .unwrap()
+            .txid,
+        q.txid
+    );
+    let a = b.state.approval(&q.txid).unwrap();
+    assert_eq!(
+        (a.status, a.intended.clone()),
+        (Status::Released, intent(50_000))
+    );
+    // Redisplay after a restart: same txid, counted once, same intent.
+    b.state = store.commits.last().unwrap().clone();
+    let mut again = b.ext(release + 60);
+    again.intended = intent(50_000);
+    assert_eq!(shown(b.state.confirm(&mut store, again, &q)), q.txid);
+    assert_eq!(b.state.approvals.len(), 2);
+    // An intent cannot be added to an approval confirmed without one.
+    let mut late = b.ext(release + 60);
+    late.intended = intent(51_000);
+    assert_eq!(
+        b.state.confirm(&mut store, late, &b.psbt.clone()),
+        Err(Error::Changed)
+    );
+}
+
+#[test]
+fn a_cancelled_or_missing_hold_never_releases() {
+    // I17: cancel, restart, try to release.
+    let (mut b, mut store, q) = held_with_intent();
+    let release = NOW + 600 + 86_400;
+    b.state.cancel(&mut store, &q.txid).unwrap();
+    b.state = store.commits.last().unwrap().clone();
+    assert_eq!(
+        b.state.release(&mut store, b.ext(release), &q),
+        Err(Error::NotHeld)
+    );
+    let ctx = b.state.context(b.ext(release), &q);
+    assert!(ctx.chain.reserved.iter().all(|(_, t)| *t != q.txid));
+    // I08: a state without the approval (lost or never written) shows no QR.
+    let (mut b, mut store, q) = held_with_intent();
+    b.state = store.commits[store.commits.len() - 2].clone();
+    assert_eq!(
+        b.state.release(&mut store, b.ext(release), &q),
+        Err(Error::NotHeld)
+    );
+}
+
+#[test]
+fn a_failed_release_commit_shows_no_qr_and_keeps_the_hold() {
+    // I18: the write fails, so no QR; a retry reserves once.
+    let (mut b, mut store, q) = held_with_intent();
+    let release = NOW + 600 + 86_400;
+    let before = b.state.clone();
+    assert_eq!(
+        b.state.release(&mut Broken, b.ext(release), &q),
+        Err(Error::Store("disk full"))
+    );
+    assert_eq!(b.state, before);
+    b.state.release(&mut store, b.ext(release), &q).unwrap();
+    let ctx = b.state.context(b.ext(release), &q);
+    let mine = ctx.chain.reserved.iter().filter(|(_, t)| *t == q.txid);
+    assert_eq!(mine.count(), 1);
+}
+
+#[test]
+fn cancel_and_release_never_both_win() {
+    // I21: whichever runs first wins; the other finds nothing held.
+    let (b, _, q) = held_with_intent();
+    let release = NOW + 600 + 86_400;
+    let (mut first_release, mut first_cancel) = (b.state.clone(), b.state.clone());
+    let mut s = Mem::default();
+    first_release.release(&mut s, b.ext(release), &q).unwrap();
+    assert_eq!(first_release.cancel(&mut s, &q.txid), Err(Error::NotHeld));
+    assert_eq!(
+        first_release.approval(&q.txid).unwrap().status,
+        Status::Released
+    );
+    first_cancel.cancel(&mut s, &q.txid).unwrap();
+    assert_eq!(
+        first_cancel.release(&mut s, b.ext(release), &q),
+        Err(Error::NotHeld)
+    );
+    assert_eq!(first_cancel.approval(&q.txid), None);
+}

@@ -167,6 +167,9 @@ pub struct ApprovalRecord {
     pub voided: bool,
     /// This transaction itself has at least [`RELEASE_CONFIRMATIONS`].
     pub mined: bool,
+    /// The payment the owner entered on the phone before Confirm (§5.2),
+    /// frozen with the approval and checked again at release and redisplay.
+    pub intended: Option<Intended>,
 }
 
 /// The phone's persistent state. Fields are public so the app can encode it;
@@ -194,7 +197,9 @@ pub trait Store {
 /// What the caller supplies for a check: the clock, the account keys with the
 /// used indices it last synced, the chain state, and an amount the owner
 /// entered on the phone. The account's windows and the chain's reservations
-/// are overwritten from [`State`].
+/// are overwritten from [`State`]. For a txid that already has an approval,
+/// the intended payment recorded at Confirm is used; `intended` may then be
+/// `None` or the same value, and anything else is [`Error::Changed`].
 #[derive(Clone, Debug)]
 pub struct External {
     pub now: u64,
@@ -231,7 +236,8 @@ pub enum Error<E> {
     /// [`RELEASE_CONFIRMATIONS`], by another transaction or by this one.
     Spent,
     /// Same unsigned txid, but the PSBT's funded amounts, payee amounts or
-    /// owner scripts differ from those recorded at Confirm.
+    /// owner scripts, or the intended payment passed in, differ from those
+    /// recorded at Confirm.
     Changed,
     TooEarly {
         release_at: u64,
@@ -528,11 +534,23 @@ impl State {
                 })
                 .collect(),
             chain,
-            intended: ext.intended,
+            intended: match st.approval(&p.txid) {
+                Some(a) => a.intended.clone(),
+                None => ext.intended,
+            },
             hold: st
                 .approval(&p.txid)
                 .filter(|a| !a.voided && !a.mined)
                 .and_then(|a| a.hold.clone()),
+        }
+    }
+
+    /// An intended payment is frozen at Confirm: a later call may leave it out
+    /// but not replace it or add one.
+    fn same_intent<E>(&self, txid: &Txid, intended: &Option<Intended>) -> Result<(), Error<E>> {
+        match self.approval(txid) {
+            Some(a) if intended.is_some() && *intended != a.intended => Err(Error::Changed),
+            _ => Ok(()),
         }
     }
 
@@ -571,6 +589,8 @@ impl State {
         {
             return Err(Error::Spent);
         }
+        self.same_intent(&p.txid, &ext.intended)?;
+        let intended = ext.intended.clone();
         if let Some((Status::Held, release_at)) = existing {
             return Ok(Confirmed::Held {
                 txid: p.txid,
@@ -633,6 +653,7 @@ impl State {
             release_at,
             voided: false,
             mined: false,
+            intended,
         });
         self.commit(store, next)?;
         Ok(if held {
@@ -665,6 +686,7 @@ impl State {
                 release_at: a.release_at,
             });
         }
+        self.same_intent(&p.txid, &ext.intended)?;
         let ctx = self.context(ext, p);
         let fs = findings(&ctx, p);
         let d = verdict(&fs);
