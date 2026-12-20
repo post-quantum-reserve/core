@@ -22,7 +22,9 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import hashlib
 import json
+import os
 import re
 import subprocess
 import sys
@@ -108,11 +110,27 @@ def listed_api(package: str, runner: Runner, root: Path) -> str:
     return out if out.endswith("\n") else out + "\n"
 
 
-def tracked_changes(root: Path) -> str | None:
-    """`git status` of the tracked files under root, or None outside git."""
-    proc = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
-                          capture_output=True, text=True)
-    return proc.stdout if proc.returncode == 0 else None
+# Build output and VCS or Lake state, which a listing may legitimately write.
+SKIP_DIRS = {"target", ".git", ".lake"}
+
+
+def tree_digest(root: Path) -> str:
+    """Hash every file under root (names, link targets and contents), skipping SKIP_DIRS.
+
+    The checker hashes the files itself rather than asking git, whose index and
+    flags a build script in the checked tree could also rewrite.
+    """
+    digest = hashlib.sha256()
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+        for name in sorted(filenames):
+            path = Path(dirpath) / name
+            digest.update(str(path.relative_to(root)).encode() + b"\0")
+            if path.is_symlink():
+                digest.update(b"L" + os.readlink(path).encode() + b"\0")
+            elif path.is_file():
+                digest.update(b"F" + hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
 
 
 def main(argv: list[str] | None = None, runner: Runner | None = None,
@@ -151,7 +169,7 @@ def check(bless: bool, runner: Runner, root: Path) -> int:
 
     failed = []
     # Build scripts of the checked tree run during each listing: read every snapshot
-    # before the first one, and fail as soon as a listing changes a tracked file.
+    # before the first one, and fail as soon as a listing changes any file in the tree.
     snapshots: dict[str, str | None] = {}
     for package, crate_dir in crates:
         snapshot = crate_dir / SNAPSHOT
@@ -162,7 +180,7 @@ def check(bless: bool, runner: Runner, root: Path) -> int:
             failed.append(package)
             continue
         snapshots[package] = snapshot.read_text(encoding="utf-8") if snapshot.is_file() else None
-    before = tracked_changes(root)
+    before = tree_digest(root)
     for package, crate_dir in crates:
         if package not in snapshots:
             continue
@@ -170,8 +188,8 @@ def check(bless: bool, runner: Runner, root: Path) -> int:
         rel = snapshot.relative_to(root)
         expected = snapshots[package]
         actual = listed_api(package, runner, root)
-        if not bless and tracked_changes(root) != before:
-            print(f"::error::tracked files changed while listing {package} (a build script?)")
+        if not bless and tree_digest(root) != before:
+            print(f"::error::files in the tree changed while listing {package} (a build script?)")
             return 1
         if bless:
             if expected != actual:

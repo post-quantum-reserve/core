@@ -161,29 +161,51 @@ class PublicApiTest(unittest.TestCase):
         self.cargo.version = public_api.TOOL_VERSION + "-alpha.1"
         self.assertEqual(self.run_main()[0], 2)
 
-    def test_tracked_file_changed_during_listing_fails(self):
-        # DeepSeek on a74bff8: a build script could rewrite sources mid-check.
-        self.bless()
-        git = ["git", "-C", str(self.root), "-c", "user.email=t@t", "-c", "user.name=t"]
-        subprocess.run(git + ["init", "-q"], check=True)
-        subprocess.run(git + ["add", "-A"], check=True)
-        subprocess.run(git + ["commit", "-qm", "x"], check=True)
-        lib = self.check / "src" / "lib.rs"
-
-        original = lib.read_text()
-
-        def rewriting(cmd):
-            # Rewrite during the first listing and restore during the second: only a
-            # check after each listing sees it (DeepSeek on a6c34e4).
+    def run_with_build_script(self, effect):
+        """Run a check whose listing of each package calls effect(package) first."""
+        def listing(cmd):
             if "-p" in cmd:
-                package = cmd[cmd.index("-p") + 1]
-                lib.write_text("// rewritten\n" if package == "aegis-check" else original)
+                effect(cmd[cmd.index("-p") + 1])
             return self.cargo(cmd)
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = public_api.main([], runner=rewriting, root=self.root)
+            code = public_api.main([], runner=listing, root=self.root)
+        return code, out.getvalue()
+
+    def test_source_rewritten_then_restored_during_listing_fails(self):
+        # DeepSeek on a6c34e4: rewrite during one listing, restore during the next.
+        self.bless()
+        lib = self.check / "src" / "lib.rs"
+        original = lib.read_text()
+        code, out = self.run_with_build_script(
+            lambda p: lib.write_text("// rewritten\n" if p == "aegis-check" else original))
         self.assertEqual(code, 1)
-        self.assertIn("tracked files changed while listing aegis-check", out.getvalue())
+        self.assertIn("files in the tree changed while listing aegis-check", out)
+
+    def test_new_untracked_file_during_listing_fails_without_git(self):
+        # Muse on b972fcd: git state is not a safe signal; the tree is not even a repo here.
+        self.bless()
+        code, out = self.run_with_build_script(
+            lambda p: (self.check / "src" / "extra.rs").write_text("pub fn x() {}\n"))
+        self.assertEqual(code, 1)
+        self.assertIn("changed while listing", out)
+
+    def test_build_output_in_target_is_allowed(self):
+        self.bless()
+        target = self.root / "target"
+
+        def build(_package):
+            target.mkdir(exist_ok=True)
+            (target / "out.json").write_text("{}")
+        self.assertEqual(self.run_with_build_script(build)[0], 0)
+
+    def test_print_toolchain_is_one_line_of_two_fields(self):
+        # The workflow reads it with `read -r toolchain tool_version`.
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(public_api.main(["--print-toolchain"], runner=self.cargo), 0)
+        self.assertEqual(out.getvalue(), f"{public_api.TOOLCHAIN} {public_api.TOOL_VERSION}\n")
+        self.assertEqual(self.cargo.calls, [])
 
     def test_commands_run_outside_the_checked_tree(self):
         # DeepSeek on a74bff8: a checked tree's .cargo/config.toml could alias public-api.
