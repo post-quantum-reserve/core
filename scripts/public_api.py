@@ -38,6 +38,9 @@ SNAPSHOT = "public-api.txt"
 # feature-gated item is part of the snapshot too.
 FLAGS = ["-ss", "--all-features", "--color", "never"]
 
+# Target kinds `cargo metadata` reports for a library, e.g. ["cdylib", "rlib"] for the JNI bridge.
+LIB_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
+
 Runner = Callable[[list[str]], str]
 
 
@@ -55,9 +58,13 @@ def aegis_crates(runner: Runner, root: Path = ROOT) -> list[tuple[str, Path]]:
     by_dir: dict[Path, str] = {}
     for pkg in meta["packages"]:
         crate_dir = Path(pkg["manifest_path"]).resolve().parent
-        if crate_dir.parent != crates_dir or not crate_dir.name.startswith("aegis-"):
+        try:
+            top = crate_dir.relative_to(crates_dir).parts[0]
+        except (ValueError, IndexError):
             continue
-        if not any("lib" in t["kind"] for t in pkg["targets"]):
+        if not top.startswith("aegis-"):  # nested members of an Aegis crate count too
+            continue
+        if not any(LIB_KINDS & set(t["kind"]) for t in pkg["targets"]):
             raise SystemExit(f"{pkg['name']}: crates/aegis-* crates must have a library target")
         by_dir[crate_dir] = pkg["name"]
     for manifest in crates_dir.glob("aegis-*/Cargo.toml"):

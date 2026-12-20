@@ -14,12 +14,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import public_api  # noqa: E402
 
 
-def make_crate(root: Path, dirname: str, package: str, extra: str = "", member=True) -> Path:
+def make_crate(root: Path, dirname: str, package: str, extra: str = "", member=True,
+               tail: str = "") -> Path:
     crate = root / "crates" / dirname
     (crate / "src").mkdir(parents=True)
     (crate / "src" / "lib.rs").write_text("", encoding="utf-8")
     (crate / "Cargo.toml").write_text(
-        f'[package]\n{extra}name = "{package}"\nversion = "0.1.0"\nedition = "2021"\n',
+        f'[package]\n{extra}name = "{package}"\nversion = "0.1.0"\nedition = "2021"\n{tail}',
         encoding="utf-8")
     if member:
         listed = root / "members.txt"  # workspace members so far, one per line
@@ -86,6 +87,13 @@ class PublicApiTest(unittest.TestCase):
         found = dict(public_api.aegis_crates(self.cargo, self.root))
         self.assertIn("aegis-spoof", found)
         self.assertEqual(found["aegis-qr"].name, "aegis-qr")
+
+    def test_nested_member_and_cdylib_crate_are_covered(self):
+        # DeepSeek on 6b980dc: nested members were skipped, cdylib-only crates refused.
+        make_crate(self.root, "aegis-qr/extra", "aegis-qr-extra")
+        make_crate(self.root, "aegis-jni", "aegis-jni", tail='[lib]\ncrate-type = ["cdylib"]\n')
+        names = [name for name, _ in public_api.aegis_crates(self.cargo, self.root)]
+        self.assertEqual(names, ["aegis-check", "aegis-jni", "aegis-qr", "aegis-qr-extra"])
 
     def test_aegis_crate_outside_the_workspace_fails(self):
         make_crate(self.root, "aegis-stray", "aegis-stray", member=False)
