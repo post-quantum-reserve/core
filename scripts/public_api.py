@@ -26,6 +26,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Callable
 
@@ -78,9 +79,15 @@ def aegis_crates(runner: Runner, root: Path = ROOT) -> list[tuple[str, Path]]:
     return sorted(((name, d) for d, name in by_dir.items()), key=lambda c: str(c[1]))
 
 
-def runner_in(root: Path) -> Runner:
+def runner_in(workdir: Path) -> Runner:
+    """Run commands in `workdir`, which must lie outside the tree being checked.
+
+    Cargo reads `.cargo/config.toml` from its working directory upward, and a
+    checked tree's config could alias `public-api` to its own program. So the
+    tree is named only by --manifest-path, never by the working directory.
+    """
     def run(cmd: list[str]) -> str:
-        proc = subprocess.run(cmd, cwd=root, capture_output=True, text=True)
+        proc = subprocess.run(cmd, cwd=workdir, capture_output=True, text=True)
         if proc.returncode != 0:
             sys.stderr.write(proc.stderr)
             raise SystemExit(f"command failed ({proc.returncode}): {' '.join(cmd)}")
@@ -95,9 +102,17 @@ def tool_version(runner: Runner) -> str:
     return match.group(1) if match else out
 
 
-def listed_api(package: str, runner: Runner) -> str:
-    out = runner(["cargo", f"+{TOOLCHAIN}", "public-api", "-p", package, *FLAGS])
+def listed_api(package: str, runner: Runner, root: Path) -> str:
+    out = runner(["cargo", f"+{TOOLCHAIN}", "public-api", "--manifest-path",
+                  str(root / "Cargo.toml"), "-p", package, *FLAGS])
     return out if out.endswith("\n") else out + "\n"
+
+
+def tracked_changes(root: Path) -> str | None:
+    """`git status` of the tracked files under root, or None outside git."""
+    proc = subprocess.run(["git", "-C", str(root), "status", "--porcelain", "--untracked-files=no"],
+                          capture_output=True, text=True)
+    return proc.stdout if proc.returncode == 0 else None
 
 
 def main(argv: list[str] | None = None, runner: Runner | None = None,
@@ -110,7 +125,9 @@ def main(argv: list[str] | None = None, runner: Runner | None = None,
                         help="workspace to check (CI runs main's copy of this script on the PR tree)")
     args = parser.parse_args(argv)
     root = (args.root or root or ROOT).resolve()
-    runner = runner or runner_in(root)
+    if runner is None:
+        workdir = Path(tempfile.mkdtemp(prefix="public-api-"))
+        runner = runner_in(workdir)
 
     if args.print_toolchain:
         print(f"{TOOLCHAIN} {TOOL_VERSION}")
@@ -129,6 +146,9 @@ def main(argv: list[str] | None = None, runner: Runner | None = None,
         return 2
 
     failed = []
+    # Build scripts of the checked tree run during the listing: read every snapshot
+    # first, and fail if a tracked file changed while listing.
+    before = tracked_changes(root)
     for package, crate_dir in crates:
         snapshot = crate_dir / SNAPSHOT
         rel = snapshot.relative_to(root)
@@ -137,17 +157,17 @@ def main(argv: list[str] | None = None, runner: Runner | None = None,
             print(f"::error file={rel}::{rel} must be a regular file, not a link")
             failed.append(package)
             continue
-        actual = listed_api(package, runner)
+        expected = snapshot.read_text(encoding="utf-8") if snapshot.is_file() else None
+        actual = listed_api(package, runner, root)
         if args.bless:
-            if not snapshot.is_file() or snapshot.read_text(encoding="utf-8") != actual:
+            if expected != actual:
                 snapshot.write_text(actual, encoding="utf-8")
                 print(f"updated {rel}")
             continue
-        if not snapshot.is_file():
+        if expected is None:
             print(f"::error file={rel}::{package} has no public-API snapshot")
             failed.append(package)
             continue
-        expected = snapshot.read_text(encoding="utf-8")
         if expected != actual:
             diff = difflib.unified_diff(expected.splitlines(keepends=True),
                                         actual.splitlines(keepends=True),
@@ -157,6 +177,10 @@ def main(argv: list[str] | None = None, runner: Runner | None = None,
             failed.append(package)
         else:
             print(f"{package}: public API matches {rel}")
+
+    if not args.bless and tracked_changes(root) != before:
+        print("::error::tracked files changed while listing the public API (a build script?)")
+        return 1
 
     if failed:
         print(f"\nPublic API changed for: {', '.join(failed)}.\n"

@@ -161,6 +161,36 @@ class PublicApiTest(unittest.TestCase):
         self.cargo.version = public_api.TOOL_VERSION + "-alpha.1"
         self.assertEqual(self.run_main()[0], 2)
 
+    def test_tracked_file_changed_during_listing_fails(self):
+        # DeepSeek on a74bff8: a build script could rewrite sources mid-check.
+        self.bless()
+        git = ["git", "-C", str(self.root), "-c", "user.email=t@t", "-c", "user.name=t"]
+        subprocess.run(git + ["init", "-q"], check=True)
+        subprocess.run(git + ["add", "-A"], check=True)
+        subprocess.run(git + ["commit", "-qm", "x"], check=True)
+        lib = self.check / "src" / "lib.rs"
+
+        def rewriting(cmd):
+            if "-p" in cmd:
+                lib.write_text("// rewritten by build.rs\n")
+            return self.cargo(cmd)
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = public_api.main([], runner=rewriting, root=self.root)
+        self.assertEqual(code, 1)
+        self.assertIn("tracked files changed while listing", out.getvalue())
+
+    def test_commands_run_outside_the_checked_tree(self):
+        # DeepSeek on a74bff8: a checked tree's .cargo/config.toml could alias public-api.
+        workdir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, workdir)
+        cwd = public_api.runner_in(workdir)([sys.executable, "-c", "import os; print(os.getcwd())"])
+        self.assertEqual(Path(cwd.strip()).resolve(), workdir.resolve())
+        self.bless()
+        listing = [c for c in self.cargo.calls if "-p" in c][0]
+        manifest = listing[listing.index("--manifest-path") + 1]
+        self.assertEqual(Path(manifest), self.root.resolve() / "Cargo.toml")
+
     def test_wrong_tool_version_refuses(self):
         self.cargo.version = "0.1.0"
         code, _, err = self.run_main()
