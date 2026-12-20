@@ -5,9 +5,9 @@
 mod support;
 
 use aegis_check::psbt::{decode, DecodeResult, Malformed, Map};
+use aegis_check::rules::GlobalKey;
 use aegis_check::tx::{self, ParseError};
 use support::hex;
-use aegis_check::rules::GlobalKey;
 
 /// One input, one output, PSBT v0, no other fields.
 fn minimal() -> Vec<u8> {
@@ -311,5 +311,44 @@ fn repeated_global_key_type_is_listed_once() {
     assert_eq!(
         p.global_keys,
         vec![GlobalKey::UnsignedTx, GlobalKey::Proprietary]
+    );
+}
+
+/// The version decides how the other global fields are read, so an unknown
+/// version is Unsupported (HOLD) even when a field it carries would be
+/// malformed under v0 or v2 rules.
+#[test]
+fn unknown_version_is_unsupported_before_field_checks() {
+    let mut m = minimal();
+    let end = m.len() - 3;
+    // PSBT_GLOBAL_VERSION = 3, then PSBT_GLOBAL_TX_VERSION with a 1-byte value.
+    m.splice(
+        end..end,
+        [
+            0x01, 0xfb, 0x04, 0x03, 0x00, 0x00, 0x00, 0x01, 0x02, 0x01, 0x00,
+        ],
+    );
+    assert_eq!(decode(&m), DecodeResult::Unsupported(3));
+}
+
+/// BIP 371: a `PSBT_IN_TAP_LEAF_SCRIPT` value is `<script> <leaf version>`,
+/// so it holds at least the leaf-version byte. An empty value is malformed.
+#[test]
+fn empty_tap_leaf_script_value_is_malformed() {
+    let m = minimal();
+    let sep = m.len() - 2;
+    let build = |value: &[u8]| {
+        let mut b = m[..sep].to_vec();
+        let mut key = vec![0x15];
+        key.extend([0xc0; 33]);
+        tx::write_var_bytes(&mut b, &key);
+        tx::write_var_bytes(&mut b, value);
+        b.extend(&m[sep..]);
+        b
+    };
+    assert!(matches!(decode(&build(&[0x51, 0xc0])), DecodeResult::Ok(_)));
+    assert_eq!(
+        decode(&build(&[])),
+        DecodeResult::Malformed(Malformed::BadField(Map::Input, 0x15))
     );
 }

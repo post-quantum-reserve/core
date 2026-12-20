@@ -311,3 +311,46 @@ fn large_account_many_owner_outputs_check_quickly() {
     assert!(!fs.is_empty());
     assert!(t.elapsed().as_secs() < 3, "took {:?}", t.elapsed());
 }
+
+/// A large payee book (1,000 entries, two scripts each, all with caps) and
+/// 30,000 outputs to the last entry check quickly: payee lookup and the
+/// per-name paid totals are indexed once per check, so the work is not
+/// payees² × outputs.
+#[test]
+fn large_payee_book_many_payee_outputs_check_quickly() {
+    use aegis_check::rules::Payee;
+    let v = lean_vectors()
+        .into_iter()
+        .find(|v| v.name == "r_sighash_all")
+        .expect("r_sighash_all");
+    let mut ctx = v.ctx.clone();
+    let proto = ctx.payees[0].clone();
+    for i in 0..1_000u32 {
+        let script = |j: u8| {
+            let mut s = vec![0x00, 0x14];
+            s.extend([0xdd; 15]);
+            s.push(j);
+            s.extend(i.to_be_bytes());
+            s
+        };
+        ctx.payees.push(Payee {
+            name: format!("payee {i}"),
+            scripts: vec![script(0), script(1)],
+            cap: Some(1),
+            day_cap: Some(1),
+            month_cap: Some(1),
+            ..proto.clone()
+        });
+    }
+    let target = ctx.payees.last().expect("payee").scripts[1].clone();
+    let mut p = v.psbt.clone();
+    let mut out = p.outputs[0].clone();
+    out.txout.script = target;
+    p.outputs = vec![out; 30_000];
+    let t = std::time::Instant::now();
+    let fs = findings(&ctx, &p);
+    assert!(fs.contains(&aegis_check::rules::Finding::PayeeCapExceeded(
+        "payee 999".into()
+    )));
+    assert!(t.elapsed().as_secs() < 3, "took {:?}", t.elapsed());
+}

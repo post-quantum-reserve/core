@@ -6,6 +6,8 @@
 //! * [`psbt`] is the byte-level reader: PSBT v0 (BIP 174) and v2 (BIP 370) into
 //!   the decoded form [`rules`] reads, with the txids it hashed itself.
 //! * [`tx`] parses and serializes transactions and computes txids.
+//! * [`signed`] checks what the signer returns against the approved
+//!   transaction (§5.4), with the signature hashes of [`sighash`].
 //! * [`bip32`] derives the owner's BIP84 (P2WPKH) and BIP86 (P2TR key-path)
 //!   scripts from the enrolled account xpub, the table the rules call
 //!   `Account.keys`.
@@ -17,8 +19,7 @@
 //!
 //! The crate is `no_std` with `alloc`, so the same code can run in a phone app,
 //! a command-line tool or a small dedicated device. It forbids `unsafe`.
-//! Signed-transaction checks (§5.4) and state updates after an approval are
-//! not here yet.
+//! State updates after an approval are not here yet.
 #![no_std]
 #![forbid(unsafe_code)]
 
@@ -29,8 +30,11 @@ pub mod bip32;
 pub mod psbt;
 pub mod relay;
 pub mod rules;
+pub mod sighash;
+pub mod signed;
 pub mod summary;
 pub mod tx;
 
 pub use psbt::{check_bytes, decode, DecodeResult};
 pub use rules::{check, findings, Context, Decision, Finding, Psbt};
+pub use signed::{check_signed, Approved, SignedCheck, SignedFinding};
