@@ -619,7 +619,6 @@ impl State {
         // clock and the synced tip's median time past, so a phone clock that
         // runs behind the chain cannot shorten the 24 h on either clock.
         let start = core::cmp::max(now, mtp);
-        clock_ok(now, mtp)?;
         let existing = self.approval(&p.txid).map(|a| (a.status, a.release_at));
         if self.spent.contains(&p.txid)
             || self.approval(&p.txid).is_some_and(|a| a.voided || a.mined)
@@ -648,6 +647,8 @@ impl State {
         if !matches!(d, Decision::Matched | Decision::Wait) {
             return Err(Error::NotApprovable(d, fs));
         }
+        // Only a new approval is dated; reconfirming an existing one is not.
+        clock_ok(now, mtp)?;
         let t = tally(&ctx, p).ok_or(Error::NotApprovable(Decision::Hold, Vec::new()))?;
         let caps: Vec<(CapKind, u64)> = fs
             .iter()

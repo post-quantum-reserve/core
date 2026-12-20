@@ -1316,5 +1316,24 @@ fn a_phone_clock_far_ahead_of_the_chain_dates_nothing() {
     b.state
         .set(&mut s, Setting::DayCap(300_000), ok, NOW)
         .unwrap();
-    assert!(b.state.confirm(&mut s, at(&b, ok), &p).is_ok());
+    assert_eq!(
+        b.state.confirm(&mut s, at(&b, ok), &p),
+        Ok(Confirmed::Held {
+            txid: p.txid,
+            release_at: ok + 86_400
+        })
+    );
+    // Reconfirming dates nothing, so it is not refused: a held txid reports
+    // its hold and a released one may be shown again.
+    assert!(matches!(
+        b.state.confirm(&mut s, at(&b, late), &p),
+        Ok(Confirmed::Held { .. })
+    ));
+    // On a clean state a Confirm at the bound is the ordinary MATCH, and a
+    // released txid may be shown again one second past it.
+    let mut c = base();
+    let mut s = Mem::default();
+    let q = c.psbt.clone();
+    assert_eq!(shown(c.state.confirm(&mut s, at(&c, ok), &q)), q.txid);
+    assert_eq!(shown(c.state.confirm(&mut s, at(&c, late), &q)), q.txid);
 }
