@@ -190,9 +190,15 @@ impl Snapshot {
     /// source does not know.
     pub fn chain_state(&self, reserved: Vec<(Bytes, Txid)>) -> ChainState {
         let utxos = self.funding_outputs();
+        // Only Merkle-verified confirmations: an unconfirmed claim is the
+        // server's word alone, so it leaves the count unknown (HOLD), never
+        // a verified 0 that could turn a relative lock into REJECT.
         let confirmations = utxos
             .iter()
-            .map(|(o, _)| (*o, self.confirmations(&o.txid).unwrap_or(0)))
+            .filter_map(|(o, _)| {
+                let c = self.confirmations(&o.txid)?;
+                (c > 0).then_some((*o, c))
+            })
             .collect();
         ChainState {
             tip: self.tip_height,

@@ -149,7 +149,9 @@ fn chain_state_for_checker() {
     assert_eq!(st.mtp, s.mtp);
     assert_eq!(st.utxos.len(), 7);
     assert_eq!(st.used.len(), 7);
-    assert_eq!(st.confirmations.len(), 7);
+    // The two unconfirmed funding outputs have no verified count.
+    assert_eq!(st.confirmations.len(), 5);
+    assert!(st.confirmations.iter().all(|(_, c)| *c > 0));
     let acc = s.account(&enrollment(&f), config(&f).window);
     assert_eq!(acc.highest_used.external, Some(6));
     // Keys for 0 .. H + 1 + window on each chain.
