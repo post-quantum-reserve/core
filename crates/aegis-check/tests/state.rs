@@ -838,6 +838,72 @@ fn an_approval_is_reused_only_for_the_same_funded_amounts() {
 }
 
 #[test]
+fn a_held_approval_is_reconfirmed_only_for_the_same_funded_amounts() {
+    let (mut b, mut store, q) = held_on_month_cap();
+    assert_eq!(
+        b.state.confirm(&mut store, b.ext(NOW + 700), &refunded(&q)),
+        Err(Error::Changed)
+    );
+    assert_eq!(
+        b.state.confirm(&mut store, b.ext(NOW + 700), &q),
+        Ok(Confirmed::Held {
+            txid: q.txid,
+            release_at: NOW + 600 + 86_400
+        })
+    );
+}
+
+#[test]
+fn a_cooling_off_loosened_during_the_hold_applies_once_in_effect() {
+    let mut b = base();
+    let mut s = Mem::default();
+    let account = b.ctx.account.clone();
+    let month = 30 * 86_400;
+    b.state
+        .add_payee(
+            &mut s,
+            &account,
+            "bob".into(),
+            support::hex(BOB),
+            Method::Scanned,
+            month,
+            NOW,
+            NOW,
+        )
+        .unwrap();
+    let q = b.tx(0xd7, 1, BOB);
+    assert_eq!(
+        b.state.confirm(&mut s, b.ext(NOW + 60), &q),
+        Ok(Confirmed::Held {
+            txid: q.txid,
+            release_at: NOW + month
+        })
+    );
+    let due = b
+        .state
+        .set(
+            &mut s,
+            Setting::CoolingOff("bob".into(), 86_400),
+            NOW + 60,
+            NOW + 60,
+        )
+        .unwrap();
+    assert_eq!(due, NOW + 60 + 86_400);
+    // Before the loosening takes effect the old cooling-off still holds.
+    assert_eq!(
+        b.state.release(&mut s, b.ext(due - 1), &q),
+        Err(Error::TooEarly {
+            release_at: NOW + month
+        })
+    );
+    // Once it does, the rules MATCH and release no longer waits a month.
+    assert_eq!(
+        b.state.release(&mut s, b.ext(due), &q).unwrap().txid,
+        q.txid
+    );
+}
+
+#[test]
 fn its_own_confirmation_wins_over_a_conflicting_report() {
     for order in [false, true] {
         let mut b = base();

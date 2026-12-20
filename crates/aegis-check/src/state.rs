@@ -159,8 +159,9 @@ pub struct ApprovalRecord {
     pub status: Status,
     /// The record the rules read at release (§5.6), present when it was a WAIT.
     pub hold: Option<HoldRecord>,
-    /// Earliest release: 24 h after Confirm when a cap was exceeded, and the end
-    /// of every involved payee's cooling-off period.
+    /// Earliest release as computed at Confirm: 24 h after Confirm when a cap
+    /// was exceeded, and the end of every paid payee's cooling-off period.
+    /// Release recomputes the cooling-off part under the rules then in force.
     pub release_at: u64,
     /// An input was spent by a different transaction with at least
     /// [`RELEASE_CONFIRMATIONS`]: no longer counted, reservations released.
@@ -545,6 +546,21 @@ impl State {
         }
     }
 
+    /// When a held approval may be released: its cap delay, fixed at Confirm,
+    /// and the end of each paid payee's cooling-off under the rules in force,
+    /// so a cooling-off loosened during the hold applies once it takes effect.
+    fn release_time(&self, ctx: &Context, txid: &Txid) -> u64 {
+        self.approval(txid).map_or(0, |a| {
+            let capped = a.hold.as_ref().is_some_and(|h| !h.caps.is_empty());
+            let cap = if capped {
+                a.confirmed_at.saturating_add(DAY)
+            } else {
+                0
+            };
+            core::cmp::max(cap, cooling_end(ctx, &a.paid))
+        })
+    }
+
     /// An intended payment is frozen at Confirm: a later call may leave it out
     /// but not replace it or add one.
     fn same_intent<E>(&self, txid: &Txid, intended: &Option<Intended>) -> Result<(), Error<E>> {
@@ -591,13 +607,14 @@ impl State {
         }
         self.same_intent(&p.txid, &ext.intended)?;
         let intended = ext.intended.clone();
-        if let Some((Status::Held, release_at)) = existing {
+        let ctx = self.context(ext, p);
+        if let Some((Status::Held, _)) = existing {
+            self.same_tally(&ctx, p)?;
             return Ok(Confirmed::Held {
                 txid: p.txid,
-                release_at,
+                release_at: self.release_time(&ctx, &p.txid),
             });
         }
-        let ctx = self.context(ext, p);
         let fs = findings(&ctx, p);
         let d = verdict(&fs);
         if existing.is_some() {
@@ -621,20 +638,8 @@ impl State {
         } else {
             start.saturating_add(DAY)
         };
-        let cooling_release = fs
-            .iter()
-            .filter_map(|f| match f {
-                Finding::PayeeCoolingOff(n) => ctx.payees.iter().find(|e| e.name == *n),
-                _ => None,
-            })
-            .map(|e| {
-                e.enrolled_at
-                    .saturating_add(core::cmp::max(e.cooling_off, DAY))
-            })
-            .max()
-            .unwrap_or(0);
         let held = d == Decision::Wait;
-        let release_at = core::cmp::max(cap_release, cooling_release);
+        let release_at = core::cmp::max(cap_release, cooling_end(&ctx, &t.paid));
         let mut next = self.settled(core::cmp::min(now, mtp));
         next.approvals.push(ApprovalRecord {
             txid: p.txid,
@@ -681,13 +686,12 @@ impl State {
         if a.status != Status::Held {
             return Err(Error::NotHeld);
         }
-        if now < a.release_at {
-            return Err(Error::TooEarly {
-                release_at: a.release_at,
-            });
-        }
         self.same_intent(&p.txid, &ext.intended)?;
         let ctx = self.context(ext, p);
+        let release_at = self.release_time(&ctx, &p.txid);
+        if now < release_at {
+            return Err(Error::TooEarly { release_at });
+        }
         let fs = findings(&ctx, p);
         let d = verdict(&fs);
         if d != Decision::Matched {
@@ -765,4 +769,18 @@ impl State {
         }
         self.commit(store, next)
     }
+}
+
+/// The latest end of cooling-off among the payees `paid` names, as the rules
+/// in `ctx` see them (newest paid address, at least a day).
+fn cooling_end(ctx: &Context, paid: &[(String, u64)]) -> u64 {
+    ctx.payees
+        .iter()
+        .filter(|e| paid.iter().any(|(n, _)| *n == e.name))
+        .map(|e| {
+            e.enrolled_at
+                .saturating_add(core::cmp::max(e.cooling_off, DAY))
+        })
+        .max()
+        .unwrap_or(0)
 }
