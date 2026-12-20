@@ -16,12 +16,16 @@
 //!
 //! Review of #241, #250, #257 and #285 found the same mistake repeatedly: a
 //! call site that picked the wrong clock, or dated a record without the
-//! clock-ahead check. Both values here have private fields and no constructor
-//! from a single clock, and the single clocks are readable only inside this
-//! crate, so outside it a deadline check that reads only the phone clock, or a
-//! dated record that skipped the check, does not compile. Inside the crate the
-//! two single-clock readers are confined to `synced_within`-style phone-time
-//! comparisons; review checks that.
+//! clock-ahead check. `RuleTime` and `Dated` have private fields and are made
+//! only from a [`Clocks`], which takes both readings, and the single clocks are
+//! readable only inside this crate. So outside it, no code can compare a
+//! deadline with one clock or store a date without the check. What the types
+//! cannot see is a caller passing the same reading twice
+//! (`Clocks::new(now, now)`), which drops the chain clock from every check:
+//! pass the phone clock and the synced tip's median time past, as
+//! `state::External::clocks` does. Inside the crate the single-clock readers
+//! serve only the phone-time sync comparison and the summary's release
+//! preview.
 
 /// How far the phone clock may run ahead of the synced tip's median time past
 /// when an approval, an address or a loosening is dated. MTP normally trails
