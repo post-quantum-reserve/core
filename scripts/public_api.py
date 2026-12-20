@@ -146,19 +146,29 @@ def main(argv: list[str] | None = None, runner: Runner | None = None,
         return 2
 
     failed = []
-    # Build scripts of the checked tree run during the listing: read every snapshot
-    # first, and fail if a tracked file changed while listing.
-    before = tracked_changes(root)
+    # Build scripts of the checked tree run during each listing: read every snapshot
+    # before the first one, and fail as soon as a listing changes a tracked file.
+    snapshots: dict[str, str | None] = {}
     for package, crate_dir in crates:
         snapshot = crate_dir / SNAPSHOT
-        rel = snapshot.relative_to(root)
         if snapshot.is_symlink() or (snapshot.exists() and not snapshot.is_file()):
             # --bless would write through a link to any file; check would read one.
+            rel = snapshot.relative_to(root)
             print(f"::error file={rel}::{rel} must be a regular file, not a link")
             failed.append(package)
             continue
-        expected = snapshot.read_text(encoding="utf-8") if snapshot.is_file() else None
+        snapshots[package] = snapshot.read_text(encoding="utf-8") if snapshot.is_file() else None
+    before = tracked_changes(root)
+    for package, crate_dir in crates:
+        if package not in snapshots:
+            continue
+        snapshot = crate_dir / SNAPSHOT
+        rel = snapshot.relative_to(root)
+        expected = snapshots[package]
         actual = listed_api(package, runner, root)
+        if not args.bless and tracked_changes(root) != before:
+            print(f"::error::tracked files changed while listing {package} (a build script?)")
+            return 1
         if args.bless:
             if expected != actual:
                 snapshot.write_text(actual, encoding="utf-8")
@@ -177,10 +187,6 @@ def main(argv: list[str] | None = None, runner: Runner | None = None,
             failed.append(package)
         else:
             print(f"{package}: public API matches {rel}")
-
-    if not args.bless and tracked_changes(root) != before:
-        print("::error::tracked files changed while listing the public API (a build script?)")
-        return 1
 
     if failed:
         print(f"\nPublic API changed for: {', '.join(failed)}.\n"

@@ -170,15 +170,20 @@ class PublicApiTest(unittest.TestCase):
         subprocess.run(git + ["commit", "-qm", "x"], check=True)
         lib = self.check / "src" / "lib.rs"
 
+        original = lib.read_text()
+
         def rewriting(cmd):
+            # Rewrite during the first listing and restore during the second: only a
+            # check after each listing sees it (DeepSeek on a6c34e4).
             if "-p" in cmd:
-                lib.write_text("// rewritten by build.rs\n")
+                package = cmd[cmd.index("-p") + 1]
+                lib.write_text("// rewritten\n" if package == "aegis-check" else original)
             return self.cargo(cmd)
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = public_api.main([], runner=rewriting, root=self.root)
         self.assertEqual(code, 1)
-        self.assertIn("tracked files changed while listing", out.getvalue())
+        self.assertIn("tracked files changed while listing aegis-check", out.getvalue())
 
     def test_commands_run_outside_the_checked_tree(self):
         # DeepSeek on a74bff8: a checked tree's .cargo/config.toml could alias public-api.
