@@ -2,6 +2,7 @@
 
 import contextlib
 import io
+import os
 import shutil
 import subprocess
 import sys
@@ -44,8 +45,16 @@ class FakeCargo:
         return self.apis[cmd[cmd.index("-p") + 1]]
 
 
-@unittest.skipUnless(shutil.which("cargo"), "cargo not installed")
 class PublicApiTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Discovery runs real `cargo metadata`. Skip only off CI: on CI a
+        # missing cargo must fail, or the whole gate would go untested.
+        if not shutil.which("cargo"):
+            if os.environ.get("CI"):
+                raise RuntimeError("cargo is required to test scripts/public_api.py on CI")
+            raise unittest.SkipTest("cargo not installed")
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
@@ -116,6 +125,24 @@ class PublicApiTest(unittest.TestCase):
         code, out, _ = self.run_main()
         self.assertEqual(code, 1)
         self.assertIn("aegis-chain has no public-API snapshot", out)
+
+    def test_symlinked_snapshot_is_refused_and_not_written_through(self):
+        target = self.root / "victim.txt"
+        target.write_text("keep\n")
+        (self.check / "public-api.txt").symlink_to(target)
+        for argv in ([], ["--bless"]):
+            code, out, _ = self.run_main(*argv)
+            self.assertEqual(code, 1)
+            self.assertIn("must be a regular file, not a link", out)
+        self.assertEqual(target.read_text(), "keep\n")
+
+    def test_root_option_checks_another_tree(self):
+        self.bless()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = public_api.main(["--root", str(self.root)], runner=self.cargo)
+        self.assertEqual(code, 0)
+        self.assertIn("aegis-qr: public API matches", out.getvalue())
 
     def test_wrong_tool_version_refuses(self):
         self.cargo.version = "0.1.0"

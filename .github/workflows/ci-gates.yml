@@ -129,20 +129,42 @@ jobs:
   g3d-public-api:
     # Aegis crates ship as libraries: a public-API change must show up in review as a
     # snapshot diff (crates/aegis-*/public-api.txt), never slip in through a refactor.
+    # main's copy of the checker runs on the PR tree, so a PR cannot weaken the check it
+    # is judged by. A maintainer's `spec-lock-approved` label runs the PR's copy instead
+    # (for a pin bump), and so does a base that has no checker yet.
     name: "G3d: Aegis Public-API Snapshots"
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Checkout repository
+      - name: Checkout PR tree
         uses: actions/checkout@v4
         with:
+          path: pr
           persist-credentials: false
 
-      - name: Install pinned nightly and cargo-public-api
+      - name: Checkout trusted base commit
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+
+      - name: Choose the checker and install its pinned nightly
+        env:
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
         run: |
           set -euo pipefail
-          read -r toolchain tool_version < <(python3 -I scripts/public_api.py --print-toolchain)
+          checker=base/scripts/public_api.py
+          if echo ",$PR_LABELS," | grep -q ",spec-lock-approved,"; then
+            echo "::notice::spec-lock-approved: running the PR's copy of scripts/public_api.py"
+            checker=pr/scripts/public_api.py
+          elif [ ! -f "$checker" ]; then
+            echo "::notice::main has no scripts/public_api.py yet: running the PR's copy"
+            checker=pr/scripts/public_api.py
+          fi
+          read -r toolchain tool_version < <(python3 -I "$checker" --print-toolchain)
           rustup toolchain install "$toolchain" --profile minimal
+          echo "CHECKER=$checker" >> "$GITHUB_ENV"
           echo "TOOL_VERSION=$tool_version" >> "$GITHUB_ENV"
 
       - name: Install cargo-public-api
@@ -151,7 +173,7 @@ jobs:
           tool: cargo-public-api@${{ env.TOOL_VERSION }}
 
       - name: Compare public APIs with their snapshots
-        run: python3 -I scripts/public_api.py
+        run: python3 -I "$CHECKER" --root pr
 
   g3b-kani:
     name: "G3b: Kani Bounded Model Checking (core-types)"

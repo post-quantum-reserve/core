@@ -36,8 +36,8 @@ CATEGORY_GLOBS = [
     "CLAUDE.md", "REVIEW.md", "LESSONS.md", "CONTRIBUTING.md", ".github/workflows/*",
     ".agents/skills/*", ".claude/skills/*", "lessons/*", "scripts/repo_lint.py",
     "scripts/lesson_id.py", "scripts/check_review_passes.py", "scripts/check_learning_rollout.py",
-    "scripts/review_package.py", "scripts/openrouter_review.py", "rfcs/*", "*Spec.lean",
-    "lean/*/Axiom*.lean",
+    "scripts/review_package.py", "scripts/openrouter_review.py", "scripts/public_api.py", "rfcs/*",
+    "*Spec.lean", "lean/*/Axiom*.lean",
 ]
 CATEGORY_LABEL = "multi-pass-review"
 

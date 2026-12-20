@@ -10,6 +10,7 @@ listed API differs from the snapshot, or when an Aegis crate has none.
     python3 scripts/public_api.py            # check (what CI runs)
     python3 scripts/public_api.py --bless    # rewrite the snapshots
     python3 scripts/public_api.py --print-toolchain
+    python3 base/scripts/public_api.py --root pr   # main's checker on a PR tree
 
 The rustdoc JSON format and its rendering change between nightlies and
 tool releases, so both are pinned here and CI installs these exact ones.
@@ -47,6 +48,7 @@ def aegis_crates(runner: Runner, root: Path = ROOT) -> list[tuple[str, Path]]:
     the one Cargo builds. Every crates/aegis-*/Cargo.toml must be a workspace
     library package, and package names must be unique.
     """
+    root = root.resolve()
     meta = json.loads(runner(["cargo", "metadata", "--no-deps", "--format-version", "1",
                               "--manifest-path", str(root / "Cargo.toml")]))
     crates_dir = (root / "crates").resolve()
@@ -60,7 +62,7 @@ def aegis_crates(runner: Runner, root: Path = ROOT) -> list[tuple[str, Path]]:
         by_dir[crate_dir] = pkg["name"]
     for manifest in crates_dir.glob("aegis-*/Cargo.toml"):
         if manifest.resolve().parent not in by_dir:
-            raise SystemExit(f"{manifest.relative_to(root.resolve())} is not a workspace member")
+            raise SystemExit(f"{manifest.relative_to(root)} is not a workspace member")
     names = list(by_dir.values())
     dupes = sorted({n for n in names if names.count(n) > 1})
     if dupes:
@@ -68,12 +70,14 @@ def aegis_crates(runner: Runner, root: Path = ROOT) -> list[tuple[str, Path]]:
     return sorted(((name, d) for d, name in by_dir.items()), key=lambda c: str(c[1]))
 
 
-def run(cmd: list[str]) -> str:
-    proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
-    if proc.returncode != 0:
-        sys.stderr.write(proc.stderr)
-        raise SystemExit(f"command failed ({proc.returncode}): {' '.join(cmd)}")
-    return proc.stdout
+def runner_in(root: Path) -> Runner:
+    def run(cmd: list[str]) -> str:
+        proc = subprocess.run(cmd, cwd=root, capture_output=True, text=True)
+        if proc.returncode != 0:
+            sys.stderr.write(proc.stderr)
+            raise SystemExit(f"command failed ({proc.returncode}): {' '.join(cmd)}")
+        return proc.stdout
+    return run
 
 
 def tool_version(runner: Runner) -> str:
@@ -87,12 +91,17 @@ def listed_api(package: str, runner: Runner) -> str:
     return out if out.endswith("\n") else out + "\n"
 
 
-def main(argv: list[str] | None = None, runner: Runner = run, root: Path = ROOT) -> int:
+def main(argv: list[str] | None = None, runner: Runner | None = None,
+         root: Path | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--bless", action="store_true", help="rewrite the snapshots")
     parser.add_argument("--print-toolchain", action="store_true",
                         help="print the pinned nightly and cargo-public-api version")
+    parser.add_argument("--root", type=Path, default=None,
+                        help="workspace to check (CI runs main's copy of this script on the PR tree)")
     args = parser.parse_args(argv)
+    root = (args.root or root or ROOT).resolve()
+    runner = runner or runner_in(root)
 
     if args.print_toolchain:
         print(f"{TOOLCHAIN} {TOOL_VERSION}")
@@ -113,7 +122,12 @@ def main(argv: list[str] | None = None, runner: Runner = run, root: Path = ROOT)
     failed = []
     for package, crate_dir in crates:
         snapshot = crate_dir / SNAPSHOT
-        rel = snapshot.relative_to(root.resolve())
+        rel = snapshot.relative_to(root)
+        if snapshot.is_symlink() or (snapshot.exists() and not snapshot.is_file()):
+            # --bless would write through a link to any file; check would read one.
+            print(f"::error file={rel}::{rel} must be a regular file, not a link")
+            failed.append(package)
+            continue
         actual = listed_api(package, runner)
         if args.bless:
             if not snapshot.is_file() or snapshot.read_text(encoding="utf-8") != actual:
