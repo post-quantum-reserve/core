@@ -62,6 +62,9 @@ pub enum BadRecord {
     /// The same outpoint spent twice (the rules REJECT this as
     /// `DuplicateInput`).
     DuplicateInput,
+    /// A funding script, at this input, that is neither P2WPKH nor P2TR (the
+    /// rules MATCH only those).
+    UnsupportedScript(usize),
 }
 
 impl Approved {
@@ -102,6 +105,14 @@ impl Approved {
         }
         if funding.len() != tx.inputs.len() {
             return Err(BadRecord::FundingCount);
+        }
+        if let Some(n) = funding.iter().position(|o| {
+            !matches!(
+                script_kind(&o.script),
+                ScriptKind::P2wpkh | ScriptKind::P2tr
+            )
+        }) {
+            return Err(BadRecord::UnsupportedScript(n));
         }
         let funded: Amount = funding.iter().map(|o| o.value as Amount).sum();
         let paid: Amount = tx.outputs.iter().map(|o| o.value as Amount).sum();
@@ -333,10 +344,12 @@ fn finalize(a: &Approved, bytes: &[u8]) -> Result<Tx, SignedFinding> {
     if sigs.iter().any(InputSigs::finalized) {
         return Err(SignedFinding::PartlyFinalized);
     }
-    // Build each witness from the one signature its approved funding script calls for.
-    if t.inputs.len() != a.funding.len() {
+    // Both are unsigned, so a changed transaction is caught here, before any
+    // signature record is looked at.
+    if t != a.tx {
         return Err(SignedFinding::NotApproved);
     }
+    // Build each witness from the one signature its approved funding script calls for.
     for (n, ((i, s), f)) in t.inputs.iter_mut().zip(&sigs).zip(&a.funding).enumerate() {
         i.witness = match (
             script_kind(&f.script),

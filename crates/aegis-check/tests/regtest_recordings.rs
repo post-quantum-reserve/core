@@ -975,3 +975,34 @@ fn fee_recheck_is_exact_at_the_cap() {
         );
     }
 }
+
+/// Richard's Gemini pass on #258 (c8103cb): an unfinalized return carrying a
+/// changed transaction is `NotApproved` whatever its signature records hold,
+/// not `NotFinalizable`.
+#[test]
+fn a_changed_unsigned_return_is_not_approved_before_finalizing() {
+    for name in NAMES {
+        let r = load(name);
+        let (a, signed, _) = approval(&r);
+        let mut changed = a.tx().clone();
+        changed.outputs[0].value -= 1;
+        // One signature per input, as the signer would return it.
+        rejects(
+            &a,
+            &signed_psbt(&changed, &signed, false),
+            &format!("{name}: changed output, signed"),
+            SignedFinding::NotApproved,
+        );
+        // No signature records at all.
+        let mut bare = b"psbt\xff".to_vec();
+        record(&mut bare, 0x00, &[], &changed.serialize_no_witness());
+        bare.push(0);
+        bare.resize(bare.len() + changed.inputs.len() + changed.outputs.len(), 0);
+        rejects(
+            &a,
+            &bare,
+            &format!("{name}: changed output, unsigned"),
+            SignedFinding::NotApproved,
+        );
+    }
+}
