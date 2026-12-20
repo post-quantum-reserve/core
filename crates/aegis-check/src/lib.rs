@@ -1,0 +1,28 @@
+//! Reference checker for the Aegis phone verifier (`aegis/phone-verifier.md` §5).
+//!
+//! * [`rules`] is a line-by-line port of `Aegis.Checker.check` from
+//!   `lean/aegis-checker/AegisChecker/RulesSpec.lean`. It reads a decoded PSBT and
+//!   the owner's context and returns MATCH, WAIT, HOLD or REJECT with its findings.
+//! * [`psbt`] is the byte-level reader: PSBT v0 (BIP 174) and v2 (BIP 370) into
+//!   the decoded form [`rules`] reads, with the txids it hashed itself.
+//! * [`tx`] parses and serializes transactions and computes txids.
+//! * [`bip32`] derives the owner's BIP84 (P2WPKH) and BIP86 (P2TR key-path)
+//!   scripts from the enrolled account xpub, the table the rules call
+//!   `Account.keys`.
+//!
+//! The crate is `no_std` with `alloc`, so the same code can run in a phone app,
+//! a command-line tool or a small dedicated device. It forbids `unsafe`.
+//! Signed-transaction checks (§5.4), the summary screen (§6) and state updates
+//! after an approval are not here yet.
+#![no_std]
+#![forbid(unsafe_code)]
+
+extern crate alloc;
+
+pub mod bip32;
+pub mod psbt;
+pub mod rules;
+pub mod tx;
+
+pub use psbt::{check_bytes, decode, DecodeResult};
+pub use rules::{check, findings, Context, Decision, Finding, Psbt};
