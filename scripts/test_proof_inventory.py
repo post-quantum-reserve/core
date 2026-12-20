@@ -206,3 +206,36 @@ class ProofInventoryTests(unittest.TestCase):
                 audit.stderr,
             )
 
+    def test_aegis_checker_axioms_requires_an_audited_refutation(self):
+        import shutil
+        import subprocess
+        import tempfile
+
+        lake = shutil.which("lake")
+        if lake is None:
+            self.skipTest("lake not on PATH")
+
+        src_pkg = ROOT / "lean/aegis-checker"
+        with tempfile.TemporaryDirectory() as tmp:
+            dst_pkg = Path(tmp) / "aegis-checker"
+            shutil.copytree(src_pkg, dst_pkg, ignore=shutil.ignore_patterns(".lake"))
+            check = dst_pkg / "AxiomCheck.lean"
+            original = check.read_text(encoding="utf-8")
+            target = "#print axioms Aegis.Checker.statements_nonvacuous\n"
+            self.assertIn(target, original)
+            # The refutations still exist and still build, but nothing audited
+            # states them, so the locked statements count as unrefuted.
+            check.write_text(original.replace(target, "", 1), encoding="utf-8")
+            build = subprocess.run(
+                [lake, "build"], cwd=dst_pkg, capture_output=True, text=True, check=False
+            )
+            self.assertEqual(build.returncode, 0, f"lake build failed: {build.stderr}\n{build.stdout}")
+            audit = subprocess.run(
+                [lake, "exe", "axioms"], cwd=dst_pkg, capture_output=True, text=True, check=False
+            )
+            self.assertNotEqual(audit.returncode, 0, "lake exe axioms accepted unrefuted locked statements")
+            self.assertIn(
+                "Aegis.Checker.MatchAmountsStmt: no audited theorem proves "
+                "¬ Aegis.Checker.MatchAmountsFor for another candidate",
+                audit.stderr,
+            )

@@ -3,10 +3,13 @@
   "date": "2026-12-16",
   "origin": "Review findings on #91 (CollisionWitness statement vacuous by pigeonhole), #233 (ExecutionIntegrity satisfied by <none, none>; RefusalFieldsValid needs only an existential output), #241 (MatchAmountsStmt omits three caps)",
   "mistake": "Locked Lean statements were true for trivial or unintended reasons (vacuous witnesses, unconstrained existentials, omitted conditions), so a proof passed G2 without constraining the behaviour the spec was meant to pin down.",
-  "rule": "Every new locked *Spec.lean statement ships, in its *Proofs.lean, with a witness that its hypotheses and non-trivial branch are satisfiable and a refutation that fits its shape: ¬ BrokenStmt for a deliberately false candidate proposition, or, for a statement parameterised by a checker, a proof that a permissive candidate (such as accept-all) fails it; accept and reject examples of the executable checker alone do not count.",
+  "rule": "Every new locked *Spec.lean statement ships, in its *Proofs.lean, with a witness that its hypotheses and non-trivial branch are satisfiable and a refutation that fits its shape: ¬ BrokenStmt for a deliberately false candidate proposition, or, for a statement parameterised by a checker, a proof that a permissive candidate (such as accept-all) fails it; accept and reject examples of the executable checker alone do not count. For checker-parameterised statements in lean/aegis-checker, the G2 axioms executable fails unless an audited theorem has a conjunct ¬ P candidate for each locked P checker; that the hypotheses are reachable and the candidate is the right permissive one is still judged in review.",
   "checks": [
+    "lean/aegis-checker/Axioms.lean",
+    "scripts/test_proof_inventory.py",
     "REVIEW.md",
     ".agents/skills/lean-rust-formal-parity/SKILL.md"
   ],
-  "coverage": "judgment"
+  "coverage": "one",
+  "gap": "Only lean/aegis-checker's axioms executable checks for refutations. domain-merkle, mersenne31 and monetary-invariants bind locked statements (#288) but do not check non-vacuity, and their statements are not all of the form P candidate, so each needs its own refutation or a recorded exemption."
 }
