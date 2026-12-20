@@ -204,7 +204,8 @@ fn segwit_address(hrp: &str, version: u8, program: &[u8]) -> Option<String> {
 pub fn decode_segwit(hrp: &str, addr: &str) -> Option<Vec<u8>> {
     let (h, data, variant) = bech32_decode(addr)?;
     let (&version, rest) = data.split_first()?;
-    if h != hrp || version > 16 {
+    // Addresses are case-insensitive (BIP 173), and so is the HRP given.
+    if !h.eq_ignore_ascii_case(hrp) || version > 16 {
         return None;
     }
     let want = if version == 0 {
