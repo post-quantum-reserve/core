@@ -267,6 +267,18 @@ fn account_table_is_bounded() {
     // The oversized chain derives nothing; the other is still derived.
     assert!(a.keys.iter().all(|k| k.chain == Chain::Internal));
     assert_eq!(a.keys.len(), 20);
+    let a = e.account(
+        PerChain {
+            external: None,
+            internal: Some(u32::MAX - 1),
+        },
+        PerChain {
+            external: 20,
+            internal: 20,
+        },
+    );
+    assert!(a.keys.iter().all(|k| k.chain == Chain::External));
+    assert_eq!(a.keys.len(), 20);
     let mut other = e.clone();
     other.kind = ScriptKind::P2pkh;
     assert!(other
