@@ -229,6 +229,9 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
                 path = f"lean/aegis-checker/{name}"
                 result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
                 self.assertEqual(result["touches_g1"], locked)
+                if locked:
+                    self.assertTrue(result["in_category"])
+                    self.assertEqual(result["state"], "failure")
 
     def test_workflow_and_review_checker_lock_the_same_paths(self) -> None:
         workflow = (REPO_ROOT / ".github/workflows/ci-gates.yml").read_text(encoding="utf-8")
@@ -236,6 +239,15 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
         patterns = re.search(r'case "\$file" in\s+([^)]+)\)', g1)
         self.assertIsNotNone(patterns, "Could not locate the G1 shell case patterns")
         self.assertCountEqual(patterns[1].split("|"), check_review_passes.G1_GLOBS)
+        for glob_pat in check_review_passes.G1_GLOBS:
+            if glob_pat == "LEDGER.json":
+                continue
+            sample = glob_pat.replace("*", "Sample")
+            with self.subTest(g1_glob=glob_pat, sample=sample):
+                self.assertTrue(
+                    check_review_passes.matches(sample, check_review_passes.CATEGORY_GLOBS),
+                    f"G1 glob '{glob_pat}' (sample '{sample}') must also enter CATEGORY_GLOBS",
+                )
 
     def test_newly_covered_skill_lesson_and_lint_paths_require_two_passes_without_label(self) -> None:
         newly_covered_cases = {

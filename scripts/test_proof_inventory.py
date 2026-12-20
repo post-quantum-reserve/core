@@ -145,3 +145,45 @@ class ProofInventoryTests(unittest.TestCase):
             self.assertIn(f"diff -u {vec_file}", workflow)
         self.assertIn("lean/aegis-checker/*Spec.lean|lean/aegis-checker/lakefile.lean", workflow)
 
+    def test_aegis_checker_axioms_rejects_weakened_theorem_type(self):
+        import shutil
+        import subprocess
+        import tempfile
+
+        lake = shutil.which("lake")
+        if lake is None:
+            self.skipTest("lake not on PATH")
+
+        src_pkg = ROOT / "lean/aegis-checker"
+        with tempfile.TemporaryDirectory() as tmp:
+            dst_pkg = Path(tmp) / "aegis-checker"
+            shutil.copytree(src_pkg, dst_pkg, ignore=shutil.ignore_patterns(".lake"))
+            proofs = dst_pkg / "AegisChecker/RulesProofs.lean"
+            original = proofs.read_text(encoding="utf-8")
+            target = "theorem reject_dominates : RejectDominatesStmt := fun _ _ _ h hs => verdict_reject h hs"
+            self.assertIn(target, original)
+            proofs.write_text(
+                original.replace(target, "theorem reject_dominates : True := trivial", 1),
+                encoding="utf-8",
+            )
+            build = subprocess.run(
+                [lake, "build"],
+                cwd=dst_pkg,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(build.returncode, 0, f"lake build failed: {build.stderr}\n{build.stdout}")
+            audit = subprocess.run(
+                [lake, "exe", "axioms"],
+                cwd=dst_pkg,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(audit.returncode, 0, "lake exe axioms accepted weakened theorem type")
+            self.assertIn(
+                "Aegis.Checker.reject_dominates: type True is not the locked Aegis.Checker.RejectDominatesStmt",
+                audit.stderr,
+            )
+
