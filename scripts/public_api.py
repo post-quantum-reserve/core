@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import json
 import re
 import subprocess
 import sys
@@ -32,22 +33,39 @@ TOOL_VERSION = "0.53.0"
 SNAPSHOT = "public-api.txt"
 # -ss: leave out blanket impls (`impl<T> From<T> for T`) and auto-trait impls
 # (Send, Sync, Unpin), which change with the standard library, not with us.
-# Derived impls such as Clone and Eq stay: they are API.
-FLAGS = ["-ss", "--color", "never"]
+# Derived impls such as Clone and Eq stay: they are API. --all-features so a
+# feature-gated item is part of the snapshot too.
+FLAGS = ["-ss", "--all-features", "--color", "never"]
 
 Runner = Callable[[list[str]], str]
 
 
-def aegis_crates(root: Path = ROOT) -> list[tuple[str, Path]]:
-    """Return (package name, crate dir) for every crates/aegis-*/ crate."""
-    found = []
-    for manifest in sorted(root.glob("crates/aegis-*/Cargo.toml")):
-        text = manifest.read_text(encoding="utf-8")
-        match = re.search(r'(?m)^\[package\][^\[]*?^name\s*=\s*"([^"]+)"', text)
-        if not match:
-            raise SystemExit(f"{manifest}: no [package] name")
-        found.append((match.group(1), manifest.parent))
-    return found
+def aegis_crates(runner: Runner, root: Path = ROOT) -> list[tuple[str, Path]]:
+    """Return (package name, crate dir) for every library crate in crates/aegis-*/.
+
+    Cargo parses the manifests (`cargo metadata`), not a regex, so the name is
+    the one Cargo builds. Every crates/aegis-*/Cargo.toml must be a workspace
+    library package, and package names must be unique.
+    """
+    meta = json.loads(runner(["cargo", "metadata", "--no-deps", "--format-version", "1",
+                              "--manifest-path", str(root / "Cargo.toml")]))
+    crates_dir = (root / "crates").resolve()
+    by_dir: dict[Path, str] = {}
+    for pkg in meta["packages"]:
+        crate_dir = Path(pkg["manifest_path"]).resolve().parent
+        if crate_dir.parent != crates_dir or not crate_dir.name.startswith("aegis-"):
+            continue
+        if not any("lib" in t["kind"] for t in pkg["targets"]):
+            raise SystemExit(f"{pkg['name']}: crates/aegis-* crates must have a library target")
+        by_dir[crate_dir] = pkg["name"]
+    for manifest in crates_dir.glob("aegis-*/Cargo.toml"):
+        if manifest.resolve().parent not in by_dir:
+            raise SystemExit(f"{manifest.relative_to(root.resolve())} is not a workspace member")
+    names = list(by_dir.values())
+    dupes = sorted({n for n in names if names.count(n) > 1})
+    if dupes:
+        raise SystemExit(f"duplicate package names: {', '.join(dupes)}")
+    return sorted(((name, d) for d, name in by_dir.items()), key=lambda c: str(c[1]))
 
 
 def run(cmd: list[str]) -> str:
@@ -87,7 +105,7 @@ def main(argv: list[str] | None = None, runner: Runner = run, root: Path = ROOT)
               f"  rustup toolchain install {TOOLCHAIN} --profile minimal", file=sys.stderr)
         return 2
 
-    crates = aegis_crates(root)
+    crates = aegis_crates(runner, root)
     if not crates:
         print("no crates/aegis-*/ crates found", file=sys.stderr)
         return 2
@@ -95,7 +113,7 @@ def main(argv: list[str] | None = None, runner: Runner = run, root: Path = ROOT)
     failed = []
     for package, crate_dir in crates:
         snapshot = crate_dir / SNAPSHOT
-        rel = snapshot.relative_to(root)
+        rel = snapshot.relative_to(root.resolve())
         actual = listed_api(package, runner)
         if args.bless:
             if not snapshot.is_file() or snapshot.read_text(encoding="utf-8") != actual:
