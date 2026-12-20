@@ -1,0 +1,155 @@
+package org.continuon.aegis
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.ImageFormat
+import android.graphics.SurfaceTexture
+import android.hardware.camera2.CameraCaptureSession
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraDevice
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CaptureRequest
+import android.hardware.camera2.params.OutputConfiguration
+import android.hardware.camera2.params.SessionConfiguration
+import android.media.ImageReader
+import android.os.Handler
+import android.os.HandlerThread
+import android.util.Size
+import android.view.Surface
+import android.view.TextureView
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.DecodeHintType
+import com.google.zxing.MultiFormatReader
+import com.google.zxing.ReaderException
+import com.google.zxing.PlanarYUVLuminanceSource
+import com.google.zxing.common.HybridBinarizer
+import java.util.concurrent.Executor
+
+/**
+ * Camera2 preview plus QR decoding with ZXing. Platform camera APIs only, so
+ * the app needs no library beyond ZXing core.
+ *
+ * Each decoded frame's text goes to [onText] on the main thread. Repeats of
+ * the previous text are dropped; the Rust scanner ignores repeated fragments
+ * anyway. Nothing here interprets the text.
+ */
+class CameraScanner(
+    private val context: Context,
+    private val preview: TextureView,
+    private val mainExecutor: Executor,
+    private val onText: (String) -> Unit,
+) {
+    private var thread: HandlerThread? = null
+    private var handler: Handler? = null
+    private var device: CameraDevice? = null
+    private var session: CameraCaptureSession? = null
+    private var reader: ImageReader? = null
+    private var last: String? = null
+    private val zxing = MultiFormatReader().apply {
+        setHints(
+            mapOf(
+                DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+                DecodeHintType.TRY_HARDER to true,
+            )
+        )
+    }
+
+    fun start() {
+        val t = HandlerThread("aegis-camera").also { it.start() }
+        thread = t
+        handler = Handler(t.looper)
+        if (preview.isAvailable) open() else preview.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(s: SurfaceTexture, w: Int, h: Int) = open()
+            override fun onSurfaceTextureSizeChanged(s: SurfaceTexture, w: Int, h: Int) {}
+            override fun onSurfaceTextureDestroyed(s: SurfaceTexture) = true
+            override fun onSurfaceTextureUpdated(s: SurfaceTexture) {}
+        }
+    }
+
+    /** Accept the same text again (after the caller reset its scan). */
+    fun resetLast() {
+        last = null
+    }
+
+    fun stop() {
+        session?.close(); session = null
+        device?.close(); device = null
+        reader?.close(); reader = null
+        thread?.quitSafely(); thread = null; handler = null
+    }
+
+    @SuppressLint("MissingPermission") // the activity checks CAMERA first
+    private fun open() {
+        val cm = context.getSystemService(CameraManager::class.java)!!
+        val id = cm.cameraIdList.firstOrNull {
+            cm.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
+        } ?: cm.cameraIdList.firstOrNull() ?: return
+        val map = cm.getCameraCharacteristics(id).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return
+        // A mid-size YUV stream: dense animated QR frames need detail, but
+        // decoding every frame must keep up.
+        val size = map.getOutputSizes(ImageFormat.YUV_420_888)
+            .filter { it.width <= 1920 && it.height <= 1080 }
+            .maxByOrNull { it.width * it.height } ?: Size(1280, 720)
+        val r = ImageReader.newInstance(size.width, size.height, ImageFormat.YUV_420_888, 2)
+        r.setOnImageAvailableListener({ decode(it) }, handler)
+        reader = r
+        cm.openCamera(id, object : CameraDevice.StateCallback() {
+            override fun onOpened(d: CameraDevice) {
+                device = d
+                val tex = preview.surfaceTexture ?: return
+                tex.setDefaultBufferSize(size.width, size.height)
+                val previewSurface = Surface(tex)
+                val req = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
+                    addTarget(previewSurface)
+                    addTarget(r.surface)
+                    set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
+                }
+                val cfg = SessionConfiguration(
+                    SessionConfiguration.SESSION_REGULAR,
+                    listOf(OutputConfiguration(previewSurface), OutputConfiguration(r.surface)),
+                    { cmd -> handler?.post(cmd) },
+                    object : CameraCaptureSession.StateCallback() {
+                        override fun onConfigured(s: CameraCaptureSession) {
+                            session = s
+                            s.setRepeatingRequest(req.build(), null, handler)
+                        }
+
+                        override fun onConfigureFailed(s: CameraCaptureSession) {}
+                    },
+                )
+                d.createCaptureSession(cfg)
+            }
+
+            override fun onDisconnected(d: CameraDevice) { d.close() }
+            override fun onError(d: CameraDevice, error: Int) { d.close() }
+        }, handler)
+    }
+
+    private fun decode(r: ImageReader) {
+        val img = r.acquireLatestImage() ?: return
+        try {
+            val plane = img.planes[0] // luminance
+            val w = img.width
+            val h = img.height
+            val stride = plane.rowStride
+            val buf = plane.buffer
+            val data = ByteArray(stride * h)
+            buf.get(data, 0, minOf(data.size, buf.remaining()))
+            val src = PlanarYUVLuminanceSource(data, stride, h, 0, 0, w, h, false)
+            val text = try {
+                zxing.decodeWithState(BinaryBitmap(HybridBinarizer(src))).text
+            } catch (e: ReaderException) {
+                null
+            } finally {
+                zxing.reset()
+            }
+            if (text != null && text != last) {
+                last = text
+                mainExecutor.execute { onText(text) }
+            }
+        } finally {
+            img.close()
+        }
+    }
+}

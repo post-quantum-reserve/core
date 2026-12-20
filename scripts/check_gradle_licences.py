@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""Licence gate for the Aegis Android Gradle builds (issue #270, lesson L-261215-enhj).
+
+`cargo deny` sees only the Cargo graph. The Android app and its JNI smoke
+test resolve Gradle plugins and Maven artifacts, which this script checks:
+
+1. Each Gradle project under aegis/android has gradle/verification-metadata.xml
+   (SHA-256 for every artifact, so Gradle's strict verification refuses any
+   artifact that is not listed) and sets strict verification.
+2. Every component listed there has an entry in aegis/android/gradle-licences.json
+   whose SPDX expression the deny.toml allowlist satisfies, or a named
+   build-tool exception with a reason (a component that runs only inside the
+   build, such as the Kotlin compiler's own libraries), and the table names
+   nothing the metadata does not.
+3. With --shipped FILE (written by the app's shippedComponents task), every
+   component packed into the APK is allowlisted outright: no exception ships.
+
+    python3 scripts/check_gradle_licences.py
+    python3 scripts/check_gradle_licences.py --shipped aegis/android/app/build/shipped-components.txt
+    python3 scripts/check_gradle_licences.py --from-cache ~/.gradle/caches/modules-2/files-2.1
+
+`--from-cache` prints a draft table from the POMs Gradle downloaded (with
+parent POMs followed), for review before it is committed. It never edits the
+table itself.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sys
+import tomllib
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+ANDROID = ROOT / "aegis" / "android"
+PROJECTS = [ANDROID, ANDROID / "jni-smoke"]
+TABLE = ANDROID / "gradle-licences.json"
+NS = "{https://schema.gradle.org/dependency-verification}"
+
+
+def allowlist(deny: Path = ROOT / "deny.toml") -> set[str]:
+    return set(tomllib.loads(deny.read_text())["licenses"]["allow"])
+
+
+def satisfied(expr: str, allow: set[str]) -> bool:
+    """An SPDX expression of ids joined by OR / AND, with parentheses.
+
+    OR needs one allowed side; AND needs both. WITH (exceptions) and anything
+    else unexpected is refused rather than guessed.
+    """
+    if re.sub(r"[()A-Za-z0-9.+\-\s]", "", expr):
+        return False
+    tokens = re.findall(r"\(|\)|[A-Za-z0-9.+-]+", expr)
+    pos = 0
+
+    def atom() -> bool:
+        nonlocal pos
+        if pos >= len(tokens):
+            raise ValueError(expr)
+        t = tokens[pos]
+        pos += 1
+        if t == "(":
+            v = disj()
+            if pos >= len(tokens) or tokens[pos] != ")":
+                raise ValueError(expr)
+            pos += 1
+            return v
+        if t in ("AND", "OR", "WITH", ")"):
+            raise ValueError(expr)
+        return t in allow
+
+    def conj() -> bool:
+        nonlocal pos
+        v = atom()
+        while pos < len(tokens) and tokens[pos] == "AND":
+            pos += 1
+            v = atom() and v
+        return v
+
+    def disj() -> bool:
+        nonlocal pos
+        v = conj()
+        while pos < len(tokens) and tokens[pos] == "OR":
+            pos += 1
+            v = conj() or v
+        return v
+
+    try:
+        v = disj()
+    except ValueError:
+        return False
+    return v and pos == len(tokens)
+
+
+def components(metadata: Path) -> set[str]:
+    tree = ET.parse(metadata).getroot()
+    config = tree.find(f"{NS}configuration")
+    if config is None or (config.findtext(f"{NS}verify-metadata") or "").strip() != "true":
+        raise ValueError(f"{metadata}: verify-metadata must be true")
+    out = set()
+    for c in tree.iter(f"{NS}component"):
+        if not any(a.find(f"{NS}sha256") is not None for a in c.iter(f"{NS}artifact")):
+            raise ValueError(f"{metadata}: {c.get('group')}:{c.get('name')} has no sha256")
+        out.add(f"{c.get('group')}:{c.get('name')}:{c.get('version')}")
+    return out
+
+
+def check(projects=PROJECTS, table=TABLE, allow=None) -> list[str]:
+    allow = allowlist() if allow is None else allow
+    errors: list[str] = []
+    seen: set[str] = set()
+    for p in projects:
+        meta = p / "gradle" / "verification-metadata.xml"
+        props = p / "gradle.properties"
+        if not meta.is_file():
+            errors.append(f"{meta.relative_to(ROOT) if meta.is_relative_to(ROOT) else meta}: missing")
+            continue
+        if not props.is_file() or "org.gradle.dependency.verification=strict" not in props.read_text().split("\n"):
+            errors.append(f"{props}: must set org.gradle.dependency.verification=strict")
+        try:
+            seen |= components(meta)
+        except (ValueError, ET.ParseError) as e:
+            errors.append(str(e))
+    try:
+        entries, exceptions = load(table)
+    except (OSError, ValueError, KeyError) as e:
+        return errors + [f"{table}: unreadable ({e})"]
+    for c in sorted(seen):
+        lic = entries.get(c)
+        if lic is None:
+            errors.append(f"{c}: no licence entry in {table.name}")
+        elif not satisfied(lic, allow) and not exceptions.get(c, "").strip():
+            errors.append(f"{c}: licence {lic!r} is not on the deny.toml allowlist")
+    for c in sorted(set(entries) - seen):
+        errors.append(f"{c}: in {table.name} but in no verification-metadata.xml")
+    for c in sorted(set(exceptions) - set(entries)):
+        errors.append(f"{c}: build-tool exception for a component with no licence entry")
+    return errors
+
+
+def load(table: Path) -> tuple[dict, dict]:
+    doc = json.loads(table.read_text())
+    return doc["components"], doc.get("build_tool_exceptions", {})
+
+
+def check_shipped(shipped: Path, table=TABLE, allow=None) -> list[str]:
+    allow = allowlist() if allow is None else allow
+    try:
+        entries, _ = load(table)
+        comps = [l.strip() for l in shipped.read_text().splitlines() if l.strip()]
+    except (OSError, ValueError, KeyError) as e:
+        return [f"unreadable ({e})"]
+    errors = []
+    for c in comps:
+        lic = entries.get(c)
+        if lic is None or not satisfied(lic, allow):
+            errors.append(f"{c}: packed into the APK but licence {lic!r} is not on the deny.toml allowlist")
+    return errors
+
+
+# ---------------------------------------------------------------- draft table
+
+SPDX = [
+    (r"apache.*2|apache-2\.0|asl.*2", "Apache-2.0"),
+    (r"\bmit\b", "MIT"),
+    (r"bsd.*3|3-clause|new bsd|revised bsd", "BSD-3-Clause"),
+    (r"bsd.*2|2-clause|simplified bsd", "BSD-2-Clause"),
+    (r"\bisc\b", "ISC"),
+    (r"zlib", "Zlib"),
+]
+
+
+def spdx(name: str, url: str) -> str:
+    s = f"{name} {url}".lower()
+    for pat, sid in SPDX:
+        if re.search(pat, s):
+            return sid
+    return f"UNKNOWN({name.strip()}|{url.strip()})"
+
+
+def pom_licences(cache: Path, g: str, a: str, v: str, depth=0) -> list[str]:
+    poms = sorted((cache / g / a / v).glob("*/*.pom"))
+    if not poms or depth > 10:
+        return []
+    root = ET.parse(poms[0]).getroot()
+    ns = root.tag[: root.tag.index("}") + 1] if root.tag.startswith("{") else ""
+    lics = [
+        spdx(l.findtext(f"{ns}name") or "", l.findtext(f"{ns}url") or "")
+        for l in root.iter(f"{ns}license")
+    ]
+    if lics:
+        return lics
+    parent = root.find(f"{ns}parent")
+    if parent is None:
+        return []
+    return pom_licences(
+        cache,
+        parent.findtext(f"{ns}groupId") or g,
+        parent.findtext(f"{ns}artifactId") or "",
+        parent.findtext(f"{ns}version") or "",
+        depth + 1,
+    )
+
+
+def draft(cache: Path) -> dict:
+    seen: set[str] = set()
+    for p in PROJECTS:
+        meta = p / "gradle" / "verification-metadata.xml"
+        if meta.is_file():
+            seen |= components(meta)
+    out = {}
+    for c in sorted(seen):
+        g, a, v = c.split(":")
+        lics = sorted(set(pom_licences(cache, g, a, v)))
+        out[c] = " OR ".join(lics) if lics else "UNKNOWN(no licence in POM)"
+    return {"components": out}
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) == 2 and argv[0] == "--from-cache":
+        print(json.dumps(draft(Path(argv[1]).expanduser()), indent=2, sort_keys=True))
+        return 0
+    if len(argv) == 2 and argv[0] == "--shipped":
+        errors = check_shipped(Path(argv[1]))
+    elif argv:
+        print(__doc__, file=sys.stderr)
+        return 2
+    else:
+        errors = check()
+    for e in errors:
+        print(f"gradle licences: {e}", file=sys.stderr)
+    if errors:
+        return 1
+    print("gradle licences: ok")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

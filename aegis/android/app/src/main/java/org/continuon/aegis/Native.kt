@@ -1,0 +1,51 @@
+package org.continuon.aegis
+
+/**
+ * The hand-written JNI surface of `crates/aegis-jni` (src/ffi.rs).
+ *
+ * Every decision comes from the Rust checker. Results are JSON strings;
+ * PSBT and transaction bytes cross as ByteArray. Handles are freed by their
+ * owners exactly once. Calls on one app handle are serialized by a mutex in
+ * Rust, and [Aegis] serializes them on this side too.
+ */
+object Native {
+    init {
+        System.loadLibrary("aegis_jni")
+    }
+
+    /** Durable storage the Rust state commits through (see [Vault.Writer]). */
+    interface Sink {
+        /**
+         * Write both documents as one atomic, synced file. [configChanged]
+         * means the payee book, rules or account changed: refuse unless the
+         * owner has just authenticated. Return true only once on disk.
+         */
+        fun write(config: ByteArray, configChanged: Boolean, ledger: ByteArray): Boolean
+    }
+
+    // QR transport (aegis-qr)
+    @JvmStatic external fun scannerNew(): Long
+    @JvmStatic external fun scannerFree(h: Long)
+    @JvmStatic external fun scannerReceive(h: Long, frame: String): String
+    @JvmStatic external fun urEncoderNew(psbt: ByteArray, maxFragmentLen: Int): Long
+    @JvmStatic external fun urEncoderFree(h: Long)
+    @JvmStatic external fun urEncoderNext(h: Long): String
+    @JvmStatic external fun bbqrFrames(data: ByteArray, isPsbt: Boolean, maxChars: Int): String
+
+    // Checker and state (aegis-check)
+    @JvmStatic external fun appOpen(config: ByteArray?, ledger: ByteArray?): Long
+    @JvmStatic external fun lastError(): String
+    @JvmStatic external fun appFree(h: Long)
+    @JvmStatic external fun appView(h: Long, now: Long): String
+    @JvmStatic external fun appEnroll(h: Long, sink: Sink, descriptor: String, network: String, now: Long): String
+    @JvmStatic external fun appCheck(h: Long, psbt: ByteArray, chain: String, now: Long, intended: String): String
+    @JvmStatic external fun appConfirm(h: Long, sink: Sink, psbt: ByteArray, chain: String, now: Long, intended: String): String
+    @JvmStatic external fun appRelease(h: Long, sink: Sink, txid: String, chain: String, now: Long): String
+    @JvmStatic external fun appCancel(h: Long, sink: Sink, txid: String, now: Long): String
+    @JvmStatic external fun appCheckSigned(h: Long, txid: String, returned: ByteArray): String
+    @JvmStatic external fun appRelayPsbt(h: Long, txid: String): String
+    @JvmStatic external fun appAddPayee(h: Long, sink: Sink, name: String, address: String, method: String, coolingOff: Long, now: Long, chain: String): String
+    @JvmStatic external fun appRemovePayee(h: Long, sink: Sink, name: String, now: Long): String
+    @JvmStatic external fun appSetRule(h: Long, sink: Sink, setting: String, now: Long, chain: String): String
+    @JvmStatic external fun selfTest(): String
+}
