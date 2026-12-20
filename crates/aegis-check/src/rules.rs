@@ -1000,7 +1000,8 @@ pub fn input_funding(ctx: &Context, p: &Psbt) -> Vec<Option<Funding>> {
 /// that cap, otherwise now, since a fresh Confirm is needed. Release also
 /// waits for the median time past (§5.6), so the result can be below
 /// `ctx.now` while the chain lags. Not part of the Lean rules: no Lean
-/// statement or vector covers it yet; its tests are in `relay_summary.rs`. Entries
+/// statement covers it. `relay_summary.rs` checks it against the rules on
+/// every Lean WAIT vector (released at it, still WAIT a second earlier). Entries
 /// are found by script, as the rules find them, so two entries sharing a name
 /// cannot give the wrong one. Exact, like the rules' time sums. `None` when
 /// nothing is held.

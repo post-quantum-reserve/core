@@ -902,3 +902,68 @@ fn display_helpers() {
     assert_eq!(fee_rate(1, 3).as_deref(), Some("0.34"));
     assert_eq!(fee_rate(5, 0), None);
 }
+
+/// Parity of `release_time` with the rules over every Lean WAIT vector: if
+/// the owner confirms now (keeping the vector's hold record when the rules
+/// would waive every exceeded cap with it, otherwise recording a fresh one at
+/// `now` that covers them), then with both clocks at the release time and a fresh sync the
+/// transaction is no longer WAIT, and one second earlier it still is.
+#[test]
+fn release_time_is_when_lean_wait_vectors_release() {
+    let mut n = 0;
+    for v in lean_vectors() {
+        if v.expect != Decision::Wait {
+            continue;
+        }
+        let (ctx, p) = (&v.ctx, &v.psbt);
+        let fs = findings(ctx, p);
+        let r = release_time(ctx, p, &fs).unwrap_or_else(|| panic!("{}: no release", v.name));
+        let caps: Vec<CapKind> = fs
+            .iter()
+            .filter_map(|f| match f {
+                Finding::PayeeCapExceeded(x) => Some(CapKind::Payee(x.clone())),
+                Finding::PayeeDayCapExceeded(x) => Some(CapKind::PayeeDay(x.clone())),
+                Finding::PayeeMonthCapExceeded(x) => Some(CapKind::PayeeMonth(x.clone())),
+                Finding::PaymentCapExceeded(_) => Some(CapKind::Payment),
+                Finding::DayCapExceeded(_) => Some(CapKind::Day),
+                Finding::MonthCapExceeded(_) => Some(CapKind::Month),
+                _ => None,
+            })
+            .collect();
+        let mut confirmed = ctx.clone();
+        // The vector's hold covers a cap when the rules would waive it once
+        // enough time has passed (`waived` with both clocks well past release).
+        let kept = ctx.hold.as_ref().filter(|h| {
+            let mut later = ctx.clone();
+            let t = h.confirmed_at + 10 * 86_400;
+            (later.now, later.chain.mtp, later.chain.synced_at) = (t, t, t);
+            h.txid == p.txid && caps.iter().all(|c| waived(&later, p, c))
+        });
+        if kept.is_none() && !caps.is_empty() {
+            confirmed.hold = Some(HoldRecord {
+                txid: p.txid,
+                confirmed_at: ctx.now,
+                tip_at_confirm: ctx.chain.tip,
+                caps: caps.iter().map(|c| (c.clone(), 0)).collect(),
+            });
+        }
+        let at = |t: u128| {
+            let t = u64::try_from(t).expect("release fits u64");
+            let mut c = confirmed.clone();
+            c.now = t;
+            c.chain.mtp = t;
+            c.chain.synced_at = t;
+            check(&c, p)
+        };
+        assert_ne!(
+            at(r),
+            Decision::Wait,
+            "{}: still WAIT at release {r}",
+            v.name
+        );
+        assert_eq!(at(r - 1), Decision::Wait, "{}: released before {r}", v.name);
+        n += 1;
+    }
+    assert!(n > 0);
+    eprintln!("{n} WAIT vectors");
+}
