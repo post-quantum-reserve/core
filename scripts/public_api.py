@@ -56,9 +56,21 @@ def aegis_crates(runner: Runner, root: Path = ROOT) -> list[tuple[str, Path]]:
     library package, and package names must be unique.
     """
     root = root.resolve()
+    crates_dir = root / "crates"
+    # Walk the Aegis crate dirs without following links, and refuse any linked
+    # directory: a linked crate would resolve outside crates/ and be skipped below.
+    manifests = []
+    for top in sorted(crates_dir.glob("aegis-*")):
+        if top.is_symlink():
+            raise SystemExit(f"{top.relative_to(root)} must be a directory, not a link")
+        for dirpath, dirnames, filenames in os.walk(top):
+            for d in dirnames:
+                if (Path(dirpath) / d).is_symlink():
+                    raise SystemExit(f"{(Path(dirpath) / d).relative_to(root)} must be a directory, not a link")
+            if "Cargo.toml" in filenames:
+                manifests.append(Path(dirpath) / "Cargo.toml")
     meta = json.loads(runner(["cargo", "metadata", "--no-deps", "--format-version", "1",
                               "--manifest-path", str(root / "Cargo.toml")]))
-    crates_dir = (root / "crates").resolve()
     by_dir: dict[Path, str] = {}
     for pkg in meta["packages"]:
         crate_dir = Path(pkg["manifest_path"]).resolve().parent
@@ -71,8 +83,8 @@ def aegis_crates(runner: Runner, root: Path = ROOT) -> list[tuple[str, Path]]:
         if not any(LIB_KINDS & set(t["kind"]) for t in pkg["targets"]):
             raise SystemExit(f"{pkg['name']}: crates/aegis-* crates must have a library target")
         by_dir[crate_dir] = pkg["name"]
-    for manifest in crates_dir.glob("aegis-*/**/Cargo.toml"):  # nested ones too
-        if manifest.resolve().parent not in by_dir:
+    for manifest in manifests:  # nested ones too
+        if manifest.parent not in by_dir:
             raise SystemExit(f"{manifest.relative_to(root)} is not a workspace member")
     names = list(by_dir.values())
     dupes = sorted({n for n in names if names.count(n) > 1})
@@ -110,19 +122,25 @@ def listed_api(package: str, runner: Runner, root: Path) -> str:
     return out if out.endswith("\n") else out + "\n"
 
 
-# Build output and VCS or Lake state, which a listing may legitimately write.
-SKIP_DIRS = {"target", ".git", ".lake"}
+def skipped(rel: Path) -> bool:
+    """Build output, VCS and Lake state, which a listing may write: only the workspace's
+    own target/ and .git/ and the Lake packages' lean/<pkg>/.lake/, never a directory
+    that merely has one of those names deeper in the tree."""
+    parts = rel.parts
+    return parts in (("target",), (".git",)) or (
+        len(parts) == 3 and parts[0] == "lean" and parts[2] == ".lake")
 
 
 def tree_digest(root: Path) -> str:
-    """Hash every file under root (names, link targets and contents), skipping SKIP_DIRS.
+    """Hash every file under root (names, link targets and contents), except skipped dirs.
 
     The checker hashes the files itself rather than asking git, whose index and
     flags a build script in the checked tree could also rewrite.
     """
     digest = hashlib.sha256()
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+        base = Path(dirpath).relative_to(root)
+        dirnames[:] = sorted(d for d in dirnames if not skipped(base / d))
         for name in sorted(filenames):
             path = Path(dirpath) / name
             digest.update(str(path.relative_to(root)).encode() + b"\0")

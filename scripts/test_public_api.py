@@ -199,6 +199,29 @@ class PublicApiTest(unittest.TestCase):
             (target / "out.json").write_text("{}")
         self.assertEqual(self.run_with_build_script(build)[0], 0)
 
+    def test_nested_dir_named_target_is_still_hashed(self):
+        # Muse on 57d3555: only the workspace's own target/ is build output.
+        self.bless()
+        nested = self.check / "src" / "target"
+        nested.mkdir()
+        (nested / "api.rs").write_text("pub fn a() {}\n")
+        code, out = self.run_with_build_script(
+            lambda p: (nested / "api.rs").write_text("pub fn other() {}\n"))
+        self.assertEqual(code, 1)
+        self.assertIn("changed while listing", out)
+
+    def test_linked_crate_directory_is_refused(self):
+        # Muse on 57d3555: a linked crates/aegis-* dir resolves outside crates/.
+        outside = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, outside)
+        (self.root / "crates" / "aegis-evil").symlink_to(outside, target_is_directory=True)
+        with self.assertRaisesRegex(SystemExit, "aegis-evil must be a directory, not a link"):
+            public_api.aegis_crates(self.cargo, self.root)
+        (self.root / "crates" / "aegis-evil").unlink()
+        (self.qr / "linked").symlink_to(outside, target_is_directory=True)
+        with self.assertRaisesRegex(SystemExit, "aegis-qr/linked must be a directory, not a link"):
+            public_api.aegis_crates(self.cargo, self.root)
+
     def test_print_toolchain_is_one_line_of_two_fields(self):
         # The workflow reads it with `read -r toolchain tool_version`.
         out = io.StringIO()
