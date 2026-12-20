@@ -219,6 +219,16 @@ class ProofInventoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             dst_pkg = Path(tmp) / "aegis-checker"
             shutil.copytree(src_pkg, dst_pkg, ignore=shutil.ignore_patterns(".lake"))
+            # Control: the unmodified copy passes, so the failure below is
+            # caused by the edit and not by a gate that rejects every tree.
+            build = subprocess.run(
+                [lake, "build"], cwd=dst_pkg, capture_output=True, text=True, check=False
+            )
+            self.assertEqual(build.returncode, 0, f"lake build failed: {build.stderr}\n{build.stdout}")
+            control = subprocess.run(
+                [lake, "exe", "axioms"], cwd=dst_pkg, capture_output=True, text=True, check=False
+            )
+            self.assertEqual(control.returncode, 0, control.stderr)
             check = dst_pkg / "AxiomCheck.lean"
             original = check.read_text(encoding="utf-8")
             target = "#print axioms Aegis.Checker.statements_nonvacuous\n"
