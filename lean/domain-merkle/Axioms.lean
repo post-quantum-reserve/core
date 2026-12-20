@@ -14,6 +14,28 @@ open Lean
 
 def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
+/-- Each locked statement and the theorem that must prove it. In `DomainMerkleSpec`,
+each `*Stmt` is parameterized by `(H : UInt8 → List UInt8 → Digest) : Prop`, so the
+theorem's kernel type must syntactically quantify every parameter of `stmt` with the
+exact parameter types and conclude `stmt` applied to those parameters without
+definitional unfolding (`L-261216-7tvl`, `#266`). -/
+def lockedSpecModule : Name := `DomainMerkle.DomainMerkleSpec
+
+def lockedPairs : List (Name × Name) := [
+  (`DomainMerkle.completeness_stmt, `DomainMerkle.CompletenessStmt),
+  (`DomainMerkle.binding_stmt, `DomainMerkle.BindingStmt),
+  (`DomainMerkle.soundness_stmt, `DomainMerkle.SoundnessStmt),
+  (`DomainMerkle.padding_stmt, `DomainMerkle.PaddingStmt)]
+
+def matchesLockedStmt (stmt : Name) : Expr → Expr → List Expr → Bool
+  | .sort .zero, thmTy, revArgs =>
+    thmTy == mkAppN (mkConst stmt) revArgs.reverse.toArray
+  | .forallE _ sDom sBody _, .forallE _ tDom tBody _, revArgs =>
+    sDom == tDom &&
+      let nextArgs := (.bvar 0) :: revArgs.map (·.liftLooseBVars 0 1)
+      matchesLockedStmt stmt sBody tBody nextArgs
+  | _, _, _ => false
+
 /-- A pure environment-only monad, so `collectAxioms` runs without elaborating anything. -/
 abbrev EnvM := StateM Environment
 
@@ -47,6 +69,26 @@ def main : IO UInt32 := do
   initSearchPath (← findSysroot)
   let env ← importModules #[{ module := `DomainMerkle }] {} 0
   let mut failed := false
+  for (thm, stmt) in lockedPairs do
+    unless targets.contains thm do
+      IO.eprintln s!"{thm}: proves locked {stmt} but is missing from AxiomCheck.lean"
+      failed := true
+    let mut stmtTy? : Option Expr := none
+    match env.find? stmt, env.getModuleIdxFor? stmt with
+    | some (.defnInfo di), some idx =>
+      stmtTy? := some di.type
+      if env.header.moduleNames[idx.toNat]! != lockedSpecModule then
+        IO.eprintln s!"{stmt}: not declared in {lockedSpecModule}"
+        failed := true
+    | _, _ =>
+      IO.eprintln s!"{stmt}: not a definition imported from {lockedSpecModule}"
+      failed := true
+    match env.find? thm, stmtTy? with
+    | some (.thmInfo ti), some stmtTy =>
+      if !matchesLockedStmt stmt stmtTy ti.type [] then
+        IO.eprintln s!"{thm}: type {ti.type} is not the locked {stmt}"
+        failed := true
+    | _, _ => pure ()
   for n in targets do
     -- Require a kernel-checked theorem: `thmInfo` is safe, Prop-typed and
     -- non-recursive. A `def` or an `unsafe` declaration can have no axioms.
