@@ -231,6 +231,10 @@ fn signet_and_regtest_prefixes() {
         decode_segwit("bc", "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4")
     );
     assert!(decode_segwit("BC", "BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4").is_some());
+    // Case never lets one network's address decode under another's HRP.
+    assert!(decode_segwit("TB", "BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4").is_none());
+    assert!(decode_segwit("BC", "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx").is_none());
+    assert!(decode_segwit("TB", "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx").is_some());
 }
 
 #[test]
