@@ -1018,6 +1018,20 @@ fn a_changed_unsigned_return_is_not_approved_before_finalizing() {
             &format!("{name}: changed output, partly finalized"),
             SignedFinding::NotApproved,
         );
+        // PSBT v2, where the transaction is rebuilt from per-field records:
+        // a changed amount and a changed locktime, signed and finalized.
+        let mut late = a.tx().clone();
+        late.locktime += 1;
+        for (what, t) in [("amount", &changed), ("locktime", &late)] {
+            for fin in [false, true] {
+                rejects(
+                    &a,
+                    &signed_psbt_v2(t, &signed, fin, &[]),
+                    &format!("{name}: v2 changed {what}, finalized {fin}"),
+                    SignedFinding::NotApproved,
+                );
+            }
+        }
         // No signature records at all.
         let mut bare = b"psbt\xff".to_vec();
         record(&mut bare, 0x00, &[], &changed.serialize_no_witness());
