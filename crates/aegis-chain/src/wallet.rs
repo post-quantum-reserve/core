@@ -609,10 +609,11 @@ impl ChainSource {
         let mut ids: BTreeMap<Txid, ()> = BTreeMap::new();
         let mut kept_bytes: usize = 0;
         for _ in 0..n {
-            let raw = r.bytes()?.to_vec();
+            let raw = r.bytes()?;
             if raw.len() > MAX_TX_BYTES {
                 return Err(bad("tx size"));
             }
+            let raw = raw.to_vec();
             kept_bytes = kept_bytes
                 .checked_add(raw.len())
                 .filter(|k| *k <= cfg.max_kept_bytes)

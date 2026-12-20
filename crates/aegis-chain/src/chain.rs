@@ -127,8 +127,12 @@ impl HeaderChain {
             cp.height - cp.height % interval,
             cp.height.saturating_sub(MTP_SPAN - 1),
         );
-        let headers = fetch_range(src, base, cp.height + 1)?;
-        if headers.len() as u64 != cp.height + 1 - base {
+        let end = cp
+            .height
+            .checked_add(1)
+            .ok_or_else(|| Error::Protocol("checkpoint height".to_string()))?;
+        let headers = fetch_range(src, base, end)?;
+        if headers.len() as u64 != end - base {
             return Err(Error::Protocol("header count".to_string()));
         }
         let hashes: Vec<Hash> = headers.iter().map(Header::hash).collect();

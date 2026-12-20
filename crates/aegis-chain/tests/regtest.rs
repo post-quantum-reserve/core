@@ -1212,3 +1212,15 @@ fn decode_refuses_duplicate_and_oversized_transactions() {
     big.extend(std::iter::repeat_n(0u8, aegis_chain::wallet::MAX_TX_BYTES));
     assert_eq!(dec(&big).unwrap_err(), Error::Store("tx size".to_string()));
 }
+
+#[test]
+fn checkpoint_at_u64_max_is_an_error() {
+    // DeepSeek review of bbb157f.
+    let f = fixture();
+    let cp = Checkpoint {
+        height: u64::MAX,
+        hash: [0u8; 32],
+    };
+    let r = aegis_chain::HeaderChain::init(&mut server(&f, "A"), Network::Regtest, cp);
+    assert!(matches!(r, Err(Error::Protocol(_))), "{r:?}");
+}
