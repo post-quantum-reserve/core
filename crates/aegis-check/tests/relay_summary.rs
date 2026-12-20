@@ -664,8 +664,17 @@ fn release_time_takes_the_later_end() {
     );
     f.ctx.payees[0].enrolled_at = NOW - 3600;
     assert_eq!(
-        release_time(&f.ctx, &p, &[cap, cooling]),
+        release_time(&f.ctx, &p, &[cap.clone(), cooling]),
         Some((NOW + 86400) as u128)
+    );
+    // A fresh Confirm is dated by the later clock, so with the phone clock
+    // behind the chain the cap releases a day after the median time past, as
+    // `State::confirm` would record it.
+    let mut behind = f.ctx.clone();
+    behind.now = behind.chain.mtp - 600;
+    assert_eq!(
+        release_time(&behind, &p, std::slice::from_ref(&cap)),
+        Some((behind.chain.mtp + 86400) as u128)
     );
     // A hold record that covers the cap fixes its release at a day after
     // the recorded Confirm, even while the median time past lags. A record

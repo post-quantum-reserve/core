@@ -1,0 +1,13 @@
+{
+  "id": "L-261220-t1sx",
+  "date": "2026-12-20",
+  "origin": "Review findings on #241 and again on its Rust port #250 (rolling-cap holds released before Confirm + 24 h, clock without the median time past when no hold record), #257 (timed hold, 30-day forgetting, payee cooling-off and loosening delay anchored to the phone clock alone), #285 (records dated into the future while the phone clock ran ahead, guarded separately at four call sites)",
+  "mistake": "Time rules combined the phone clock and the synced tip's median time past by hand at each call site as bare u64 values, so a site that read the phone clock alone, took the wrong one of min and max, or dated a record without the clock-ahead check compiled and passed review until someone noticed.",
+  "rule": "Deadlines are read only through Clocks::rule (the earlier clock) and records are dated only through Clocks::date (the later clock, refused past MAX_CLOCK_AHEAD); neither value can be built from a single clock, and State's methods take Clocks rather than separate phone and chain times.",
+  "checks": [
+    "crates/aegis-check/src/time.rs",
+    "crates/aegis-check/tests/state.rs",
+    "crates/aegis-check/tests/relay_summary.rs"
+  ],
+  "coverage": "component"
+}

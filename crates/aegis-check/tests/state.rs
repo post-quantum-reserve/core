@@ -11,6 +11,7 @@ mod support;
 
 use aegis_check::rules::*;
 use aegis_check::state::*;
+use aegis_check::time::Clocks;
 
 const NOW: u64 = 1_800_000_000;
 const BOB: &str = "00147777777777777777777777777777777777777777";
@@ -204,8 +205,11 @@ fn held_on_month_cap() -> (Base, Mem, Psbt) {
     let p = b.psbt.clone();
     shown(b.state.confirm(&mut store, b.ext(NOW), &p));
     assert_eq!(
-        b.state
-            .set(&mut store, Setting::MonthCap(100_000), NOW, NOW),
+        b.state.set(
+            &mut store,
+            Setting::MonthCap(100_000),
+            Clocks::new(NOW, NOW)
+        ),
         Ok(NOW)
     );
     let t = NOW + 600;
@@ -254,13 +258,19 @@ fn a_held_payment_releases_after_a_day_and_a_recheck() {
             release_at: release
         })
     );
-    // The tip's median time past is still behind: the rules keep the WAIT.
+    // The tip's median time past is still behind: the release time is read
+    // on the rules' clock, the earlier of the two, so it is still too early.
     let mut ext = b.ext(release);
     ext.chain.mtp = release - 1;
-    assert!(matches!(
-        b.state.release(&mut store, ext, &q),
-        Err(Error::NotApprovable(Decision::Wait, _))
-    ));
+    assert_eq!(
+        b.state.release(&mut store, ext.clone(), &q),
+        Err(Error::TooEarly {
+            release_at: release
+        })
+    );
+    // And the rules agree: on the same clocks they still say WAIT.
+    let ctx = b.state.context(ext, &q);
+    assert_eq!(check(&ctx, &q), Decision::Wait);
     assert_eq!(
         b.state
             .release(&mut store, b.ext(release), &q)
@@ -285,14 +295,22 @@ fn tightening_applies_to_a_waiting_payment_and_loosening_waits() {
         b.state.set(
             &mut store,
             Setting::MonthCap(5_000_000),
-            NOW + 900,
-            NOW + 900
+            Clocks::new(NOW + 900, NOW + 900)
         ),
         Ok(NOW + 900 + 86_400)
     );
-    assert_eq!(b.state.settled(NOW + 900).rules.month_cap, 100_000);
     assert_eq!(
-        b.state.settled(NOW + 900 + 86_400).rules.month_cap,
+        b.state
+            .settled(Clocks::new(NOW + 900, NOW + 900))
+            .rules
+            .month_cap,
+        100_000
+    );
+    assert_eq!(
+        b.state
+            .settled(Clocks::new(NOW + 900 + 86_400, NOW + 900 + 86_400))
+            .rules
+            .month_cap,
         5_000_000
     );
     // Tightening replaces the pending loosening and applies at once.
@@ -300,8 +318,7 @@ fn tightening_applies_to_a_waiting_payment_and_loosening_waits() {
         b.state.set(
             &mut store,
             Setting::MonthCap(90_000),
-            NOW + 1000,
-            NOW + 1000
+            Clocks::new(NOW + 1000, NOW + 1000)
         ),
         Ok(NOW + 1000)
     );
@@ -337,28 +354,33 @@ fn loosening_any_rule_is_deferred() {
         (Setting::CoolingOff("payee".into(), 86_400), day),
     ] {
         assert_eq!(
-            b.state.set(&mut s, setting.clone(), NOW, NOW),
+            b.state.set(&mut s, setting.clone(), Clocks::new(NOW, NOW)),
             Ok(now_or_later),
             "{setting:?}"
         );
     }
     assert_eq!(
-        b.state
-            .set(&mut s, Setting::Window(Chain::Internal, 1001), NOW, NOW),
+        b.state.set(
+            &mut s,
+            Setting::Window(Chain::Internal, 1001),
+            Clocks::new(NOW, NOW)
+        ),
         Err(Error::WindowTooLarge)
     );
     assert_eq!(
         b.state.set(
             &mut s,
             Setting::CoolingOff("payee".into(), 86_399),
-            NOW,
-            NOW
+            Clocks::new(NOW, NOW)
         ),
         Err(Error::CoolingOffTooShort)
     );
     assert_eq!(
-        b.state
-            .set(&mut s, Setting::PayeeCap("nobody".into(), None), NOW, NOW),
+        b.state.set(
+            &mut s,
+            Setting::PayeeCap("nobody".into(), None),
+            Clocks::new(NOW, NOW)
+        ),
         Err(Error::UnknownPayee)
     );
 }
@@ -392,8 +414,7 @@ fn a_new_payee_waits_out_its_cooling_off() {
             support::hex(BOB),
             Method::TypedAndConfirmed,
             86_400,
-            enrolled,
-            enrolled,
+            Clocks::new(enrolled, enrolled),
         )
         .unwrap();
     let q = b.tx(0xd1, 1, BOB);
@@ -444,8 +465,7 @@ fn a_new_address_starts_its_own_cooling_off() {
             "payee",
             support::hex(new),
             Method::Scanned,
-            NOW,
-            NOW,
+            Clocks::new(NOW, NOW),
         )
         .unwrap();
     // The old address is long past its cooling-off; the new one is not.
@@ -473,8 +493,7 @@ fn enrollment_refuses_owner_scripts_duplicates_and_short_cooling_off() {
             own,
             Method::Scanned,
             86_400,
-            NOW,
-            NOW
+            Clocks::new(NOW, NOW)
         ),
         Err(Error::OwnScript)
     );
@@ -486,8 +505,7 @@ fn enrollment_refuses_owner_scripts_duplicates_and_short_cooling_off() {
             taken,
             Method::Scanned,
             86_400,
-            NOW,
-            NOW
+            Clocks::new(NOW, NOW)
         ),
         Err(Error::ScriptInUse)
     );
@@ -499,8 +517,7 @@ fn enrollment_refuses_owner_scripts_duplicates_and_short_cooling_off() {
             bob.clone(),
             Method::Scanned,
             86_400,
-            NOW,
-            NOW
+            Clocks::new(NOW, NOW)
         ),
         Err(Error::DuplicateName)
     );
@@ -512,14 +529,19 @@ fn enrollment_refuses_owner_scripts_duplicates_and_short_cooling_off() {
             bob.clone(),
             Method::Scanned,
             86_399,
-            NOW,
-            NOW
+            Clocks::new(NOW, NOW)
         ),
         Err(Error::CoolingOffTooShort)
     );
     assert_eq!(
-        b.state
-            .add_address(&mut s, &account, "nobody", bob, Method::Scanned, NOW, NOW),
+        b.state.add_address(
+            &mut s,
+            &account,
+            "nobody",
+            bob,
+            Method::Scanned,
+            Clocks::new(NOW, NOW)
+        ),
         Err(Error::UnknownPayee)
     );
     assert!(s.commits.is_empty());
@@ -545,11 +567,19 @@ fn six_confirmations_of_a_conflicting_spend_void_an_approval() {
     let other = [0xee; 32];
     // Five confirmations, or an unspent coin, change nothing.
     b.state
-        .observe_spends(&mut store, &[(coin, other, 5)], NOW + 700, NOW + 700)
+        .observe_spends(
+            &mut store,
+            &[(coin, other, 5)],
+            Clocks::new(NOW + 700, NOW + 700),
+        )
         .unwrap();
     assert!(!b.state.approval(&p.txid).unwrap().voided);
     b.state
-        .observe_spends(&mut store, &[(coin, other, 6)], NOW + 700, NOW + 700)
+        .observe_spends(
+            &mut store,
+            &[(coin, other, 6)],
+            Clocks::new(NOW + 700, NOW + 700),
+        )
         .unwrap();
     // Both spend the same coin: the released one is voided, the held one dropped.
     assert!(b.state.approval(&p.txid).unwrap().voided);
@@ -561,7 +591,11 @@ fn six_confirmations_of_a_conflicting_spend_void_an_approval() {
     assert_eq!(b.check(NOW + 700, &r).0, Decision::Matched);
     // Forgotten once its 30-day window has passed.
     b.state
-        .observe_spends(&mut store, &[], NOW + 30 * 86_400, NOW + 30 * 86_400)
+        .observe_spends(
+            &mut store,
+            &[],
+            Clocks::new(NOW + 30 * 86_400, NOW + 30 * 86_400),
+        )
         .unwrap();
     assert!(b.state.approvals.is_empty());
 }
@@ -574,7 +608,11 @@ fn its_own_confirmation_keeps_an_approval_counted() {
     shown(b.state.confirm(&mut store, b.ext(NOW), &p));
     let coin = p.inputs[0].prevout;
     b.state
-        .observe_spends(&mut store, &[(coin, p.txid, 6)], NOW + 60, NOW + 60)
+        .observe_spends(
+            &mut store,
+            &[(coin, p.txid, 6)],
+            Clocks::new(NOW + 60, NOW + 60),
+        )
         .unwrap();
     let a = b.state.approval(&p.txid).unwrap();
     assert!(a.mined && !a.voided);
@@ -586,13 +624,16 @@ fn its_own_confirmation_keeps_an_approval_counted() {
         .observe_spends(
             &mut store,
             &[],
-            NOW + 30 * 86_400 - 1,
-            NOW + 30 * 86_400 - 1,
+            Clocks::new(NOW + 30 * 86_400 - 1, NOW + 30 * 86_400 - 1),
         )
         .unwrap();
     assert_eq!(b.state.approvals.len(), 1);
     b.state
-        .observe_spends(&mut store, &[], NOW + 30 * 86_400, NOW + 30 * 86_400)
+        .observe_spends(
+            &mut store,
+            &[],
+            Clocks::new(NOW + 30 * 86_400, NOW + 30 * 86_400),
+        )
         .unwrap();
     assert!(b.state.approvals.is_empty());
 }
@@ -613,8 +654,7 @@ fn a_voided_or_mined_approval_is_never_shown_again() {
             .observe_spends(
                 &mut store,
                 &[(p.inputs[0].prevout, by, n)],
-                NOW + 60,
-                NOW + 60,
+                Clocks::new(NOW + 60, NOW + 60),
             )
             .unwrap();
         let commits = store.commits.len();
@@ -634,7 +674,7 @@ fn enrolling_does_not_bring_a_pending_loosening_forward() {
     let mut s = Mem::default();
     let account = b.ctx.account.clone();
     b.state
-        .set(&mut s, Setting::MonthCap(5_000_000), NOW, NOW)
+        .set(&mut s, Setting::MonthCap(5_000_000), Clocks::new(NOW, NOW))
         .unwrap();
     b.state
         .add_payee(
@@ -644,8 +684,7 @@ fn enrolling_does_not_bring_a_pending_loosening_forward() {
             support::hex(BOB),
             Method::Scanned,
             86_400,
-            NOW + 86_399,
-            NOW + 86_399,
+            Clocks::new(NOW + 86_399, NOW + 86_399),
         )
         .unwrap();
     assert_eq!(b.state.rules.month_cap, 1_000_000);
@@ -690,8 +729,7 @@ fn owner_scripts_are_refused_within_the_state_window() {
             k22,
             Method::Scanned,
             86_400,
-            NOW,
-            NOW
+            Clocks::new(NOW, NOW)
         ),
         Err(Error::OwnScript)
     );
@@ -704,8 +742,7 @@ fn a_held_payment_that_is_mined_stays_counted() {
         .observe_spends(
             &mut store,
             &[(q.inputs[0].prevout, q.txid, 6)],
-            NOW + 700,
-            NOW + 700,
+            Clocks::new(NOW + 700, NOW + 700),
         )
         .unwrap();
     let a = b.state.approval(&q.txid).unwrap();
@@ -721,8 +758,7 @@ fn a_forgotten_spent_txid_is_still_refused() {
         .observe_spends(
             &mut store,
             &[(q.inputs[0].prevout, [0xee; 32], 6)],
-            NOW + 700,
-            NOW + 700,
+            Clocks::new(NOW + 700, NOW + 700),
         )
         .unwrap();
     assert_eq!(b.state.approval(&q.txid), None);
@@ -736,13 +772,12 @@ fn a_forgotten_spent_txid_is_still_refused() {
         .observe_spends(
             &mut store,
             &[(p.inputs[0].prevout, p.txid, 6)],
-            NOW + 900,
-            NOW + 900,
+            Clocks::new(NOW + 900, NOW + 900),
         )
         .unwrap();
     let later = NOW + 30 * 86_400;
     b.state
-        .observe_spends(&mut store, &[], later, later)
+        .observe_spends(&mut store, &[], Clocks::new(later, later))
         .unwrap();
     assert!(b.state.approvals.is_empty());
     assert_eq!(b.state.spent.len(), 2);
@@ -762,8 +797,7 @@ fn a_voided_approval_gives_no_hold_evidence() {
         .observe_spends(
             &mut store,
             &[(q.inputs[0].prevout, [0xee; 32], 6)],
-            release,
-            release,
+            Clocks::new(release, release),
         )
         .unwrap();
     assert_eq!(b.state.context(b.ext(release), &q).hold, None);
@@ -781,7 +815,10 @@ fn every_transition_writes_before_it_changes_or_releases() {
     let st = &mut b.state;
     assert!(disk(st.release(&mut Broken, ext, &q).err()));
     assert!(disk(st.cancel(&mut Broken, &q.txid).err()));
-    assert!(disk(st.set(&mut Broken, Setting::DayCap(1), t, t).err()));
+    assert!(disk(
+        st.set(&mut Broken, Setting::DayCap(1), Clocks::new(t, t))
+            .err()
+    ));
     let bob = support::hex(BOB);
     let r = st.add_payee(
         &mut Broken,
@@ -790,15 +827,24 @@ fn every_transition_writes_before_it_changes_or_releases() {
         bob.clone(),
         Method::Scanned,
         86_400,
-        t,
-        t,
+        Clocks::new(t, t),
     );
     assert!(disk(r.err()));
-    let r = st.add_address(&mut Broken, &account, "payee", bob, Method::Scanned, t, t);
+    let r = st.add_address(
+        &mut Broken,
+        &account,
+        "payee",
+        bob,
+        Method::Scanned,
+        Clocks::new(t, t),
+    );
     assert!(disk(r.err()));
     assert!(disk(st.remove_payee(&mut Broken, "payee").err()));
     let spend = [(q.inputs[0].prevout, [0xee; 32], 6)];
-    assert!(disk(st.observe_spends(&mut Broken, &spend, t, t).err()));
+    assert!(disk(
+        st.observe_spends(&mut Broken, &spend, Clocks::new(t, t))
+            .err()
+    ));
     assert_eq!(b.state, before);
     assert_eq!(b.state.approval(&q.txid).unwrap().status, Status::Held);
 }
@@ -867,8 +913,7 @@ fn a_cooling_off_loosened_during_the_hold_applies_once_in_effect() {
             support::hex(BOB),
             Method::Scanned,
             month,
-            NOW,
-            NOW,
+            Clocks::new(NOW, NOW),
         )
         .unwrap();
     let q = b.tx(0xd7, 1, BOB);
@@ -884,8 +929,7 @@ fn a_cooling_off_loosened_during_the_hold_applies_once_in_effect() {
         .set(
             &mut s,
             Setting::CoolingOff("bob".into(), 86_400),
-            NOW + 60,
-            NOW + 60,
+            Clocks::new(NOW + 60, NOW + 60),
         )
         .unwrap();
     assert_eq!(due, NOW + 60 + 86_400);
@@ -914,7 +958,7 @@ fn an_approval_is_never_forgotten_early_at_the_clock_limit() {
     b.state.approvals[0].confirmed_at = u64::MAX - 1;
     b.state.approvals[0].mined = true;
     b.state
-        .observe_spends(&mut store, &[], u64::MAX, u64::MAX)
+        .observe_spends(&mut store, &[], Clocks::new(u64::MAX, u64::MAX))
         .unwrap();
     assert_eq!(b.state.approvals.len(), 1);
     assert!(b.state.spent.is_empty());
@@ -932,7 +976,7 @@ fn its_own_confirmation_wins_over_a_conflicting_report() {
         let steps = if order { [mine, other] } else { [other, mine] };
         for s in steps {
             b.state
-                .observe_spends(&mut store, &[s], NOW + 60, NOW + 60)
+                .observe_spends(&mut store, &[s], Clocks::new(NOW + 60, NOW + 60))
                 .unwrap();
         }
         let a = b.state.approval(&p.txid).unwrap();
@@ -950,7 +994,11 @@ fn a_phone_clock_behind_the_chain_does_not_shorten_the_hold() {
     let p = b.psbt.clone();
     shown(b.state.confirm(&mut store, b.ext(NOW), &p));
     b.state
-        .set(&mut store, Setting::MonthCap(100_000), NOW, NOW)
+        .set(
+            &mut store,
+            Setting::MonthCap(100_000),
+            Clocks::new(NOW, NOW),
+        )
         .unwrap();
     let q = b.tx(0xc1, 1, &b.payee_script());
     // At Confirm the phone says a day earlier than the chain's MTP.
@@ -1005,12 +1053,16 @@ fn a_mined_approval_is_forgotten_only_on_both_clocks() {
     shown(b.state.confirm(&mut store, b.ext(NOW), &p));
     let coin = p.inputs[0].prevout;
     b.state
-        .observe_spends(&mut store, &[(coin, p.txid, 6)], NOW + 60, NOW + 60)
+        .observe_spends(
+            &mut store,
+            &[(coin, p.txid, 6)],
+            Clocks::new(NOW + 60, NOW + 60),
+        )
         .unwrap();
     let month = NOW + 30 * 86_400;
     // The phone clock is past the window, the tip's MTP one second short.
     b.state
-        .observe_spends(&mut store, &[], month, month - 1)
+        .observe_spends(&mut store, &[], Clocks::new(month, month - 1))
         .unwrap();
     assert_eq!(b.state.approvals.len(), 1);
     // Still counted by the rules on their clock min(now, mtp).
@@ -1019,7 +1071,7 @@ fn a_mined_approval_is_forgotten_only_on_both_clocks() {
     let q = b.tx(0xf1, 1, &b.payee_script());
     assert_eq!(b.state.context(ext, &q).history[0].debit, 51_000);
     b.state
-        .observe_spends(&mut store, &[], month, month)
+        .observe_spends(&mut store, &[], Clocks::new(month, month))
         .unwrap();
     assert!(b.state.approvals.is_empty());
 }
@@ -1038,8 +1090,7 @@ fn a_phone_clock_set_back_cannot_backdate_a_new_payee() {
             support::hex(BOB),
             Method::TypedAndConfirmed,
             86_400,
-            NOW - 2 * 86_400,
-            NOW,
+            Clocks::new(NOW - 2 * 86_400, NOW),
         )
         .unwrap();
     assert_eq!(b.state.payees[1].addresses[0].added_at, NOW);
@@ -1063,22 +1114,30 @@ fn a_phone_clock_set_forward_cannot_bring_a_loosening_in_early() {
     // A loosening with the phone a day ahead of the chain is refused.
     let loosen = Setting::MonthCap(5_000_000);
     assert_eq!(
-        b.state
-            .set(&mut store, loosen.clone(), NOW + 900 + 86_400, NOW + 900),
+        b.state.set(
+            &mut store,
+            loosen.clone(),
+            Clocks::new(NOW + 900 + 86_400, NOW + 900)
+        ),
         Err(Error::ClockAhead)
     );
     assert!(b.state.pending.is_empty());
     // Within the bound, the delay counts from the later clock.
     let skew = MAX_CLOCK_AHEAD;
     assert_eq!(
-        b.state.set(&mut store, loosen, NOW + 900 + skew, NOW + 900),
+        b.state
+            .set(&mut store, loosen, Clocks::new(NOW + 900 + skew, NOW + 900)),
         Ok(NOW + 900 + skew + 86_400)
     );
     // A tightening is never refused, and with the phone ahead but the tip
     // behind it leaves the loosening pending.
     let ahead = NOW + 900 + 2 * 86_400;
     b.state
-        .set(&mut store, Setting::FeeCap(1), ahead, NOW + 1000)
+        .set(
+            &mut store,
+            Setting::FeeCap(1),
+            Clocks::new(ahead, NOW + 1000),
+        )
         .unwrap();
     assert_eq!(b.state.rules.month_cap, 100_000);
     assert_eq!(b.state.pending.len(), 1);
@@ -1087,14 +1146,16 @@ fn a_phone_clock_set_forward_cannot_bring_a_loosening_in_early() {
     let ctx = b.state.context(ext, &q);
     assert_eq!(ctx.rules.month_cap, 100_000);
     // Once both clocks pass it, it applies.
-    assert_eq!(b.state.settled(ahead).rules.month_cap, 5_000_000);
+    assert_eq!(
+        b.state.settled(Clocks::new(ahead, ahead)).rules.month_cap,
+        5_000_000
+    );
     // With the phone behind the chain, the delay still counts from the tip.
     assert_eq!(
         b.state.set(
             &mut store,
             Setting::PaymentCap(200_000),
-            NOW - 86_400,
-            NOW + 1000
+            Clocks::new(NOW - 86_400, NOW + 1000)
         ),
         Ok(NOW + 1000 + 86_400)
     );
@@ -1118,7 +1179,11 @@ fn held_with_intent() -> (Base, Mem, Psbt) {
     let p = b.psbt.clone();
     shown(b.state.confirm(&mut store, b.ext(NOW), &p));
     b.state
-        .set(&mut store, Setting::MonthCap(100_000), NOW, NOW)
+        .set(
+            &mut store,
+            Setting::MonthCap(100_000),
+            Clocks::new(NOW, NOW),
+        )
         .unwrap();
     let t = NOW + 600;
     let q = b.tx(0xc7, 1, &b.payee_script());
@@ -1270,18 +1335,19 @@ fn a_phone_clock_far_ahead_of_the_chain_dates_nothing() {
             support::hex(BOB),
             Method::Scanned,
             86_400,
-            late,
-            NOW
+            Clocks::new(late, NOW)
         ),
         Err(Error::ClockAhead)
     );
     assert_eq!(
-        b.state.set(&mut s, Setting::DayCap(400_000), late, NOW),
+        b.state
+            .set(&mut s, Setting::DayCap(400_000), Clocks::new(late, NOW)),
         Err(Error::ClockAhead)
     );
     assert!(s.commits.is_empty());
     assert_eq!(
-        b.state.set(&mut s, Setting::DayCap(1_000), late, NOW),
+        b.state
+            .set(&mut s, Setting::DayCap(1_000), Clocks::new(late, NOW)),
         Ok(late),
         "a tightening is never refused"
     );
@@ -1293,8 +1359,7 @@ fn a_phone_clock_far_ahead_of_the_chain_dates_nothing() {
             support::hex(BOB),
             Method::Scanned,
             86_400,
-            ok,
-            NOW,
+            Clocks::new(ok, NOW),
         )
         .unwrap();
     let carol = support::hex("00148888888888888888888888888888888888888888");
@@ -1305,16 +1370,22 @@ fn a_phone_clock_far_ahead_of_the_chain_dates_nothing() {
             "bob",
             carol.clone(),
             Method::Scanned,
-            late,
-            NOW
+            Clocks::new(late, NOW)
         ),
         Err(Error::ClockAhead)
     );
     b.state
-        .add_address(&mut s, &account, "bob", carol, Method::Scanned, ok, NOW)
+        .add_address(
+            &mut s,
+            &account,
+            "bob",
+            carol,
+            Method::Scanned,
+            Clocks::new(ok, NOW),
+        )
         .unwrap();
     b.state
-        .set(&mut s, Setting::DayCap(300_000), ok, NOW)
+        .set(&mut s, Setting::DayCap(300_000), Clocks::new(ok, NOW))
         .unwrap();
     assert_eq!(
         b.state.confirm(&mut s, at(&b, ok), &p),

@@ -16,6 +16,9 @@
 //! * [`summary`] is the summary screen (§6) as data.
 //! * [`address`] encodes and decodes Bech32 and Bech32m addresses, and encodes
 //!   Base58Check ones (decoding them is not built yet).
+//! * [`time`] combines the phone clock and the synced tip's median time past
+//!   in the only two ways the rules and the state may: the earlier clock for
+//!   deadlines, the later (checked) clock for dating records.
 //! * [`state`] keeps the payee book, the rules with their pending loosenings,
 //!   the approvals counted in the rolling caps, the change and self
 //!   reservations and the timed hold, behind a storage trait that is written
@@ -37,6 +40,7 @@ pub mod sighash;
 pub mod signed;
 pub mod state;
 pub mod summary;
+pub mod time;
 pub mod tx;
 
 pub use psbt::{check_bytes, decode, DecodeResult};
