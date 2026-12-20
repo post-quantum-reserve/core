@@ -16,6 +16,13 @@ The rustdoc JSON format and its rendering change between nightlies and
 tool releases, so both are pinned here and CI installs these exact ones.
 Bump them together and re-bless in a PR of their own: CI runs main's copy of
 this script, so that PR needs a maintainer's `public-api-checker-approved`.
+
+Threat model (maintainer decision, 2026-12-20): this gate catches public-API
+changes that reach a PR unreviewed, such as refactor drift or an edit to the
+checker itself. It does not defend against hostile build code in the PR
+(a build.rs or proc-macro that tampers with the runner or the toolchain).
+PR code already runs with full access on CI runners (G3), so that is left to
+review: a new build.rs, linked source file or .cargo/config.toml shows in the diff.
 """
 
 from __future__ import annotations
