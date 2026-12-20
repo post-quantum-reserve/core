@@ -345,3 +345,23 @@ fn be_hex_refuses_non_ascii_without_panicking() {
     assert_eq!(s.len(), 64);
     assert_eq!(U256::from_be_hex(&s), None);
 }
+
+#[test]
+fn height_zero_and_max_are_errors_not_panics() {
+    // Muse review of bbb157f: no ancestor below height 0.
+    let p = Network::Mainnet.params();
+    let c = Chain(vec![hdr(1269211443, 0x1d00ffff)]);
+    let h = hdr(1269212043, 0x1d00ffff);
+    assert_eq!(
+        check_header(&c, 0, &h, u64::MAX, &p),
+        Err(HeaderError::MissingAncestor)
+    );
+    assert_eq!(
+        next_work_required(&c, 0, 0, &p),
+        Err(HeaderError::MissingAncestor)
+    );
+    assert_eq!(
+        aegis_chain::header::median_time_past(&c, u64::MAX),
+        Err(HeaderError::MissingAncestor)
+    );
+}

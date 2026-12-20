@@ -221,7 +221,10 @@ pub fn next_work_required<A: Ancestors + ?Sized>(
     time: u32,
     p: &Params,
 ) -> Result<u32, HeaderError> {
-    let last = a.get(height - 1).ok_or(HeaderError::MissingAncestor)?;
+    let last = height
+        .checked_sub(1)
+        .and_then(|h| a.get(h))
+        .ok_or(HeaderError::MissingAncestor)?;
     let interval = p.interval();
     let limit_bits = p.pow_limit.to_compact();
     if !height.is_multiple_of(interval) {
@@ -250,7 +253,7 @@ pub fn next_work_required<A: Ancestors + ?Sized>(
 /// Median of the timestamps of the 11 blocks ending at `height` (fewer near
 /// genesis), as Bitcoin Core's `GetMedianTimePast`.
 pub fn median_time_past<A: Ancestors + ?Sized>(a: &A, height: u64) -> Result<u32, HeaderError> {
-    let n = core::cmp::min(MTP_SPAN, height + 1);
+    let n = core::cmp::min(MTP_SPAN, height.saturating_add(1));
     let mut t = [0u32; MTP_SPAN as usize];
     for i in 0..n {
         t[i as usize] = a.get(height - i).ok_or(HeaderError::MissingAncestor)?.time;
@@ -270,7 +273,10 @@ pub fn check_header<A: Ancestors + ?Sized>(
     now: u64,
     p: &Params,
 ) -> Result<(), HeaderError> {
-    let prev = a.get(height - 1).ok_or(HeaderError::MissingAncestor)?;
+    let prev = height
+        .checked_sub(1)
+        .and_then(|h| a.get(h))
+        .ok_or(HeaderError::MissingAncestor)?;
     if h.prev != prev.hash() {
         return Err(HeaderError::BadLink);
     }
