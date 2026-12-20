@@ -48,7 +48,10 @@ G1_GLOBS = [
     "lean/mersenne31/Mersenne31/*Spec.lean",
     "lean/domain-merkle/DomainMerkle/*Spec.lean",
     "lean/wire-codec/WireCodec/*Spec.lean",
-    "lean/aegis-checker/AegisChecker/*Spec.lean",
+    # Package-wide, plus the lakefile: Lake decides which file supplies the module
+    # AegisChecker.RulesSpec, so a srcDir change could otherwise swap in an unlocked copy.
+    "lean/aegis-checker/*Spec.lean",
+    "lean/aegis-checker/lakefile.lean",
 ]
 
 # Model family is decided by the model, never by the harness: Antigravity, OpenCode

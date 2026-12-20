@@ -143,5 +143,5 @@ class ProofInventoryTests(unittest.TestCase):
         ):
             self.assertIn(f"lake exe {exe}", workflow)
             self.assertIn(f"diff -u {vec_file}", workflow)
-        self.assertIn("lean/aegis-checker/AegisChecker/*Spec.lean", workflow)
+        self.assertIn("lean/aegis-checker/*Spec.lean|lean/aegis-checker/lakefile.lean", workflow)
 
