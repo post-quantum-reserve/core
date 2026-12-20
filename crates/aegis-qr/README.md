@@ -16,7 +16,7 @@ It decides nothing about safety. Every payload it returns goes to the checker (`
 
 This follows the default for spec open question 3 in the v1 build map: BC-UR first, BBQr next. The writer does not produce BBQr `Z`, because a general deflate stream may reference further back than the 1 KiB window (`wbits = 10`) that BBQr receivers allocate.
 
-`AccountScanner` is separate from `Scanner`: payment scans continue to refuse account-export URs on the first frame, and enrollment scans refuse PSBTs. `account` rejects private/master keys (`is-master`, `is-private`, `0x00`-prefixed secret keys), non-Bitcoin SLIP-44 coin types, and conflicting duplicate fingerprints or network tags (`L-261216-b35j`). `bip21` converts decimal BTC amounts to integer satoshis without floating-point operations (`L003`), refuses `req-*` unknown required parameters and duplicate `amount`/`label`/`message` keys, and enforces `1 ..= 2,100,000,000,000,000` sats.
+`AccountScanner` is separate from `Scanner`: payment scans continue to refuse account-export URs on the first frame, and enrollment scans refuse PSBTs. `account` rejects private/master keys (`is-master`, `is-private`, 32-byte raw or `0x00`-prefixed secret keys in both `crypto-hdkey` and bundled `crypto-eckey` entries), non-Bitcoin SLIP-44 coin types, non-canonical origin paths outside `m/purpose'/coin'/account'`, nonstandard child derivation templates outside `<0;1>/*` / `[0,1]/*` / `0/*`, and conflicting duplicate fingerprints or network tags (`L-261216-b35j`). `bip21` converts decimal BTC amounts to integer satoshis without floating-point operations (`L003`), refuses `req-*` unknown required parameters and duplicate `amount`/`label`/`message` keys, and enforces `1 ..= 2,100,000,000,000,000` sats.
 
 ## Interface
 

@@ -564,9 +564,12 @@ fn read_coininfo(r: &mut Reader<'_>) -> Result<CoinNetwork, AccountError> {
         }
     }
     match (coin_type, network) {
+        // BCR-2020-007 CDDL: `type` defaults to 0 (Bitcoin currency across all networks),
+        // while `network` distinguishes `btc-mainnet = 0` from `btc-testnet = 1`.
         (None | Some(0), None | Some(CoinNetwork::Mainnet)) => Ok(CoinNetwork::Mainnet),
         (None | Some(0), Some(CoinNetwork::Testnet)) => Ok(CoinNetwork::Testnet),
-        // SLIP-44 coin type 1 is "Testnet (all coins)"; conflicting `network: 0` is refused.
+        // Some exporters put SLIP-44 coin type 1 ("Testnet (all coins)") in `type`;
+        // accept it for Testnet only and reject conflicting `network: 0`.
         (Some(1), None | Some(CoinNetwork::Testnet)) => Ok(CoinNetwork::Testnet),
         (Some(1), Some(CoinNetwork::Mainnet)) => Err(AccountError::NetworkMismatch),
         (Some(_), _) => Err(AccountError::UnsupportedCoin),
@@ -832,22 +835,33 @@ fn consume_v1_key_exp(r: &mut Reader<'_>) -> Result<Option<HdKey>, AccountError>
                 return Err(AccountError::InvalidMapKey);
             }
             let mut prev = None;
+            let mut is_priv = false;
+            let mut data: Option<&[u8]> = None;
             for _ in 0..count {
                 match next_map_key(r, &mut prev)? {
                     1 => {
                         let _ = r.uint().map_err(AccountError::Cbor)?;
                     }
                     2 => {
-                        let is_priv = r.bool().map_err(AccountError::Cbor)?;
-                        if is_priv {
-                            return Err(AccountError::PrivateKey);
-                        }
+                        is_priv = r.bool().map_err(AccountError::Cbor)?;
                     }
                     3 => {
-                        let _ = r.bytes().map_err(AccountError::Cbor)?;
+                        data = Some(r.bytes().map_err(AccountError::Cbor)?);
                     }
                     _ => return Err(AccountError::InvalidMapKey),
                 }
+            }
+            if is_priv {
+                return Err(AccountError::PrivateKey);
+            }
+            let key = data.ok_or(AccountError::MissingField)?;
+            if key.len() == 32 || (key.len() == 33 && key[0] == 0x00) {
+                return Err(AccountError::PrivateKey);
+            }
+            let valid_pub = (key.len() == 33 && matches!(key[0], 0x02 | 0x03))
+                || (key.len() == 65 && key[0] == 0x04);
+            if !valid_pub {
+                return Err(AccountError::InvalidPublicKey);
             }
             Ok(None)
         }
@@ -1204,8 +1218,8 @@ fn build_enrolled_descriptor(
         (None, None) => return Err(AccountError::MissingMasterFingerprint),
     };
 
-    // Account-level key paths in §4.1 must be hardened fixed indices (e.g. 84'/0'/0'),
-    // never unhardened receive/change leaves or wildcards inside `origin`.
+    // Account-level key paths in §4.1 must be canonical 3-step hardened paths
+    // `m/purpose'/coin'/account'` (never unhardened leaves or arbitrary depths).
     let mut account_path = Vec::with_capacity(origin.components.len());
     for step in &origin.components {
         match *step {
@@ -1218,33 +1232,54 @@ fn build_enrolled_descriptor(
             _ => return Err(AccountError::InvalidPath),
         }
     }
-
-    // When `children` is present on an account key, only allow standard `<0;1>/*`
-    // (or empty) receive/change suffixes, never hardened children.
-    if let Some(children) = &hdkey.children {
-        for step in &children.components {
-            match *step {
-                PathStep::Index {
-                    hardened: false, ..
-                }
-                | PathStep::Range {
-                    hardened: false, ..
-                }
-                | PathStep::Wildcard { hardened: false }
-                | PathStep::Pair {
-                    external: (_, false),
-                    internal: (_, false),
-                } => {}
-                _ => return Err(AccountError::InvalidPath),
-            }
-        }
+    if account_path.len() != 3 {
+        return Err(AccountError::InvalidPath);
     }
 
-    // Cross-check standard BIP44/49/84/86 purpose against the enclosing descriptor script
-    // when the first path component names one of the four single-key BIP purposes.
     let first_purpose = account_path[0] & !HARDENED;
-    if matches!(first_purpose, 44 | 49 | 84 | 86) && first_purpose != script.purpose() {
+    if first_purpose != script.purpose() {
         return Err(AccountError::UnsupportedDescriptor);
+    }
+    let coin_step = account_path[1] & !HARDENED;
+    let coin_net = match coin_step {
+        0 => CoinNetwork::Mainnet,
+        1 => CoinNetwork::Testnet,
+        _ => return Err(AccountError::UnsupportedCoin),
+    };
+    if coin_net != hdkey.network {
+        return Err(AccountError::NetworkMismatch);
+    }
+
+    // When `children` is present on an account key, only allow the standard
+    // external/internal derivation suffixes that `aegis-check` derives (`<0;1>/*`,
+    // `[0,1]/*`, `0/*`, or empty `[]`), rejecting nonstandard templates like `<2;3>/*`.
+    if let Some(children) = &hdkey.children {
+        let valid_children = matches!(
+            children.components.as_slice(),
+            [] | [
+                PathStep::Index {
+                    index: 0,
+                    hardened: false,
+                },
+                PathStep::Wildcard { hardened: false },
+            ] | [
+                PathStep::Range {
+                    low: 0,
+                    high: 1,
+                    hardened: false,
+                },
+                PathStep::Wildcard { hardened: false },
+            ] | [
+                PathStep::Pair {
+                    external: (0, false),
+                    internal: (1, false),
+                },
+                PathStep::Wildcard { hardened: false },
+            ]
+        );
+        if !valid_children {
+            return Err(AccountError::InvalidPath);
+        }
     }
 
     // Ensure `to_xpub` works even when `origin.source_fingerprint` was omitted on a

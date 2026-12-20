@@ -518,3 +518,251 @@ fn bip21_amount_boundaries_and_adversarial_uris() {
     let over_limit = format!("{at_limit}a");
     assert_eq!(parse_bip21(&over_limit), Err(Bip21Error::Size));
 }
+
+#[test]
+fn review_findings_children_template_eckey_secret_and_canonical_origin() {
+    let key_bytes =
+        hex_decode("02bbb97cf9efa176b738efd6ee1d4d0fa391a973394fbc16e4c5e78e536cd14d2d").unwrap();
+    let chain_code =
+        hex_decode("4b4693e1f794206ed1355b838da24949a92b63d02e58910bf3bd3d9c242281e6").unwrap();
+
+    // Helper building a `crypto-hdkey` with custom origin steps and children CBOR array body.
+    let build_hdkey_with_children = |origin_steps: &[(u32, bool)],
+                                     children_items: Option<&[u8]>,
+                                     children_array_len: u64,
+                                     coin_info: Option<(u32, u64)>|
+     -> Vec<u8> {
+        let mut hd = Vec::new();
+        let mut map_count = 4u64; // 3, 4, 6, 8
+        if coin_info.is_some() {
+            map_count += 1;
+        }
+        if children_items.is_some() {
+            map_count += 1;
+        }
+        write_map_head(&mut hd, map_count);
+        write_uint(&mut hd, 3);
+        write_bytes(&mut hd, &key_bytes);
+        write_uint(&mut hd, 4);
+        write_bytes(&mut hd, &chain_code);
+        if let Some((ct, net)) = coin_info {
+            write_uint(&mut hd, 5);
+            write_tag(&mut hd, 40305);
+            write_map_head(&mut hd, 2);
+            write_uint(&mut hd, 1);
+            write_uint(&mut hd, ct as u64);
+            write_uint(&mut hd, 2);
+            write_uint(&mut hd, net);
+        }
+        write_uint(&mut hd, 6);
+        write_tag(&mut hd, 40304);
+        write_map_head(&mut hd, 3);
+        write_uint(&mut hd, 1);
+        write_array_head(&mut hd, (origin_steps.len() * 2) as u64);
+        for &(idx, hard) in origin_steps {
+            write_uint(&mut hd, idx as u64);
+            write_bool(&mut hd, hard);
+        }
+        write_uint(&mut hd, 2);
+        write_uint(&mut hd, 0x37b5_eed4);
+        write_uint(&mut hd, 3);
+        write_uint(&mut hd, origin_steps.len() as u64);
+        if let Some(ch_bytes) = children_items {
+            write_uint(&mut hd, 7);
+            write_tag(&mut hd, 40304);
+            write_map_head(&mut hd, 1);
+            write_uint(&mut hd, 1);
+            write_array_head(&mut hd, children_array_len);
+            hd.extend_from_slice(ch_bytes);
+        }
+        write_uint(&mut hd, 8);
+        write_uint(&mut hd, 0xcec7_070c);
+        hd
+    };
+
+    let std_origin = [(86, true), (1, true), (0, true)];
+
+    // 1. Codex P2 finding: nonstandard children `<2;3>/*` MUST be rejected, whereas `<0;1>/*`,
+    //    `[0,1]/*`, `0/*`, and empty `[]` succeed.
+    let mut pair_0_1 = Vec::new();
+    write_array_head(&mut pair_0_1, 4);
+    write_uint(&mut pair_0_1, 0);
+    write_bool(&mut pair_0_1, false);
+    write_uint(&mut pair_0_1, 1);
+    write_bool(&mut pair_0_1, false);
+    write_array_head(&mut pair_0_1, 0);
+    write_bool(&mut pair_0_1, false);
+    let ok_pair = ur::encode_single(
+        "crypto-hdkey",
+        &build_hdkey_with_children(&std_origin, Some(&pair_0_1), 3, None),
+    );
+    assert!(decode_single_account(&ok_pair).is_ok());
+
+    let mut range_0_1 = Vec::new();
+    write_array_head(&mut range_0_1, 2);
+    write_uint(&mut range_0_1, 0);
+    write_uint(&mut range_0_1, 1);
+    write_bool(&mut range_0_1, false);
+    write_array_head(&mut range_0_1, 0);
+    write_bool(&mut range_0_1, false);
+    let ok_range = ur::encode_single(
+        "crypto-hdkey",
+        &build_hdkey_with_children(&std_origin, Some(&range_0_1), 4, None),
+    );
+    assert!(decode_single_account(&ok_range).is_ok());
+
+    let mut zero_star = Vec::new();
+    write_uint(&mut zero_star, 0);
+    write_bool(&mut zero_star, false);
+    write_array_head(&mut zero_star, 0);
+    write_bool(&mut zero_star, false);
+    let ok_zero_star = ur::encode_single(
+        "crypto-hdkey",
+        &build_hdkey_with_children(&std_origin, Some(&zero_star), 4, None),
+    );
+    assert!(decode_single_account(&ok_zero_star).is_ok());
+
+    let mut pair_2_3 = Vec::new();
+    write_array_head(&mut pair_2_3, 4);
+    write_uint(&mut pair_2_3, 2);
+    write_bool(&mut pair_2_3, false);
+    write_uint(&mut pair_2_3, 3);
+    write_bool(&mut pair_2_3, false);
+    write_array_head(&mut pair_2_3, 0);
+    write_bool(&mut pair_2_3, false);
+    let bad_pair_2_3 = ur::encode_single(
+        "crypto-hdkey",
+        &build_hdkey_with_children(&std_origin, Some(&pair_2_3), 3, None),
+    );
+    assert_eq!(
+        decode_single_account(&bad_pair_2_3),
+        Err(AccountError::InvalidPath),
+        "<2;3>/* must be refused"
+    );
+
+    let mut branch_2_star = Vec::new();
+    write_uint(&mut branch_2_star, 2);
+    write_bool(&mut branch_2_star, false);
+    write_array_head(&mut branch_2_star, 0);
+    write_bool(&mut branch_2_star, false);
+    let bad_2_star = ur::encode_single(
+        "crypto-hdkey",
+        &build_hdkey_with_children(&std_origin, Some(&branch_2_star), 4, None),
+    );
+    assert_eq!(
+        decode_single_account(&bad_2_star),
+        Err(AccountError::InvalidPath),
+        "2/* must be refused"
+    );
+
+    let mut bare_wildcard = Vec::new();
+    write_array_head(&mut bare_wildcard, 0);
+    write_bool(&mut bare_wildcard, false);
+    let bad_bare_star = ur::encode_single(
+        "crypto-hdkey",
+        &build_hdkey_with_children(&std_origin, Some(&bare_wildcard), 2, None),
+    );
+    assert_eq!(
+        decode_single_account(&bad_bare_star),
+        Err(AccountError::InvalidPath),
+        "bare * without external/internal branch must be refused"
+    );
+
+    // 2. Canonical [purpose', coin', account'] origin enforcement across descriptor wrappers:
+    //    `wpkh` wrapping `[48', 0', 0']` or depth-2 `[84', 0']` or unknown coin `[84', 5', 0']` is refused.
+    let wrap_in_v2_wpkh = |hd_cbor: &[u8]| -> String {
+        let mut od = Vec::new();
+        write_tag(&mut od, 40308);
+        write_map_head(&mut od, 2);
+        write_uint(&mut od, 1);
+        write_text(&mut od, "wpkh(@0/<0;1>/*)");
+        write_uint(&mut od, 2);
+        write_array_head(&mut od, 1);
+        write_tag(&mut od, 40303);
+        od.extend_from_slice(hd_cbor);
+        ur::encode_single("output-descriptor", &od)
+    };
+    let hd_p48 = build_hdkey_with_children(&[(48, true), (0, true), (0, true)], None, 0, None);
+    assert_eq!(
+        decode_single_account(&wrap_in_v2_wpkh(&hd_p48)),
+        Err(AccountError::UnsupportedDescriptor)
+    );
+    let hd_depth2 = build_hdkey_with_children(&[(84, true), (0, true)], None, 0, None);
+    assert_eq!(
+        decode_single_account(&wrap_in_v2_wpkh(&hd_depth2)),
+        Err(AccountError::InvalidPath)
+    );
+    let hd_coin5 = build_hdkey_with_children(&[(84, true), (5, true), (0, true)], None, 0, None);
+    assert_eq!(
+        decode_single_account(&wrap_in_v2_wpkh(&hd_coin5)),
+        Err(AccountError::UnsupportedCoin)
+    );
+
+    // 3. Lying `crypto-eckey` (`is-private: false` with 0x00-prefixed 33-byte secret or 32-byte raw secret)
+    //    bundled alongside a valid BIP84 descriptor inside `crypto-account` MUST reject the whole bundle.
+    let valid_hd = build_hdkey_with_children(&[(84, true), (0, true), (0, true)], None, 0, None);
+    let build_bundle_with_eckey = |ec_bytes: &[u8]| -> String {
+        let mut acc = Vec::new();
+        write_map_head(&mut acc, 2);
+        write_uint(&mut acc, 1);
+        write_uint(&mut acc, 0x37b5_eed4);
+        write_uint(&mut acc, 2);
+        write_array_head(&mut acc, 2);
+        // Entry 0: valid wpkh(hdkey)
+        write_tag(&mut acc, 308);
+        write_tag(&mut acc, 404);
+        write_tag(&mut acc, 303);
+        acc.extend_from_slice(&valid_hd);
+        // Entry 1: pkh(eckey { 2: false, 3: ec_bytes })
+        write_tag(&mut acc, 308);
+        write_tag(&mut acc, 403);
+        write_tag(&mut acc, 306);
+        write_map_head(&mut acc, 2);
+        write_uint(&mut acc, 2);
+        write_bool(&mut acc, false);
+        write_uint(&mut acc, 3);
+        write_bytes(&mut acc, ec_bytes);
+        ur::encode_single("crypto-account", &acc)
+    };
+    let mut zero_prefixed_secret = vec![0x00u8];
+    zero_prefixed_secret.extend_from_slice(&[0x42u8; 32]);
+    assert_eq!(
+        decode_single_account(&build_bundle_with_eckey(&zero_prefixed_secret)),
+        Err(AccountError::PrivateKey)
+    );
+    assert_eq!(
+        decode_single_account(&build_bundle_with_eckey(&[0x42u8; 32])),
+        Err(AccountError::PrivateKey)
+    );
+    assert_eq!(
+        decode_single_account(&build_bundle_with_eckey(&[0x05u8; 33])),
+        Err(AccountError::InvalidPublicKey)
+    );
+
+    // 4. BCR-2020-007 `crypto-coin-info` {0, 1, 60} x {0, 1} matrix:
+    //    `type: 0` = Bitcoin (mainnet when network=0, testnet when network=1 per BCR-2020-007 CDDL);
+    //    `type: 1` = SLIP-44 Testnet (conflicts with network=0, valid with network=1);
+    //    `type: 60` = non-Bitcoin (UnsupportedCoin).
+    let ok_btc_main = build_hdkey_with_children(&[(86, true), (0, true), (0, true)], None, 0, Some((0, 0)));
+    assert_eq!(HdKey::from_cbor(&ok_btc_main).unwrap().network, CoinNetwork::Mainnet);
+
+    let ok_btc_test = build_hdkey_with_children(&[(86, true), (1, true), (0, true)], None, 0, Some((0, 1)));
+    assert_eq!(HdKey::from_cbor(&ok_btc_test).unwrap().network, CoinNetwork::Testnet);
+
+    let conflict_slip44_test_net0 =
+        build_hdkey_with_children(&[(86, true), (1, true), (0, true)], None, 0, Some((1, 0)));
+    assert_eq!(
+        HdKey::from_cbor(&conflict_slip44_test_net0),
+        Err(AccountError::NetworkMismatch)
+    );
+
+    let ok_slip44_test_net1 =
+        build_hdkey_with_children(&[(86, true), (1, true), (0, true)], None, 0, Some((1, 1)));
+    assert_eq!(HdKey::from_cbor(&ok_slip44_test_net1).unwrap().network, CoinNetwork::Testnet);
+
+    for net in [0u64, 1u64] {
+        let eth_ci =
+            build_hdkey_with_children(&[(86, true), (0, true), (0, true)], None, 0, Some((60, net)));
+        assert_eq!(HdKey::from_cbor(&eth_ci), Err(AccountError::UnsupportedCoin));
+    }
+}
