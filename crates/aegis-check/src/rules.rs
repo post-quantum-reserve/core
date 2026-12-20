@@ -1011,7 +1011,10 @@ pub fn input_funding(ctx: &Context, p: &Psbt) -> Vec<Option<Funding>> {
 /// pays that is still cooling off and, when a cap is exceeded, a day after
 /// Confirm: the recorded Confirm when this transaction's hold record covers
 /// that cap, otherwise a day after the date a fresh Confirm would get (the
-/// later clock, [`crate::time::Clocks::date`]). Release also
+/// later clock, [`crate::time::Clocks::date`]). It is the rules' answer: with
+/// the phone clock more than 2 h ahead of the median time past, the state layer
+/// refuses that Confirm (`state::Error::ClockAhead`) and the app shows that
+/// refusal instead. Release also
 /// waits for the median time past (§5.6), so the result can be below
 /// `ctx.now` while the chain lags. Not part of the Lean rules: no Lean
 /// statement covers it. `relay_summary.rs` checks it against the rules on

@@ -17,8 +17,11 @@
 //! Review of #241, #250, #257 and #285 found the same mistake repeatedly: a
 //! call site that picked the wrong clock, or dated a record without the
 //! clock-ahead check. Both values here have private fields and no constructor
-//! from a single clock, so a deadline check that reads only the phone clock,
-//! or a dated record that skipped the check, no longer compiles.
+//! from a single clock, and the single clocks are readable only inside this
+//! crate, so outside it a deadline check that reads only the phone clock, or a
+//! dated record that skipped the check, does not compile. Inside the crate the
+//! two single-clock readers are confined to `synced_within`-style phone-time
+//! comparisons; review checks that.
 
 /// How far the phone clock may run ahead of the synced tip's median time past
 /// when an approval, an address or a loosening is dated. MTP normally trails
@@ -53,12 +56,8 @@ impl Clocks {
 
     /// The phone clock alone. Use it only against other phone-clock readings,
     /// such as when the chain was last synced; never for a deadline.
-    pub const fn phone(self) -> u64 {
+    pub(crate) const fn phone(self) -> u64 {
         self.phone
-    }
-
-    pub const fn mtp(self) -> u64 {
-        self.mtp
     }
 
     /// The earlier clock, for deciding whether a deadline has passed.
@@ -84,9 +83,12 @@ impl Clocks {
     }
 
     /// The later clock without the clock-ahead check, for a *preview* of when
-    /// a record would be dated (the release time the summary shows). Nothing
-    /// may be stored with it; storing goes through [`Clocks::date`].
-    pub const fn preview(self) -> u64 {
+    /// a record would be dated: the release time the summary shows for a WAIT
+    /// the rules allow. While the phone clock is past [`MAX_CLOCK_AHEAD`],
+    /// `State::confirm` refuses that Confirm (`Error::ClockAhead`) whatever
+    /// the preview says. Nothing may be stored with it; storing goes through
+    /// [`Clocks::date`].
+    pub(crate) const fn preview(self) -> u64 {
         if self.phone > self.mtp {
             self.phone
         } else {
