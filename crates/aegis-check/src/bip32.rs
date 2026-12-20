@@ -197,8 +197,9 @@ pub fn p2tr_script(key: &[u8; 33]) -> Result<Vec<u8>, Bip32Error> {
     Ok(s)
 }
 
-/// The most keys [`Enrollment::account`] derives on one chain. Past this the
-/// table is left empty (fail safe) instead of costing up to 2^32 derivations.
+/// The most keys [`Enrollment::account`] derives on one chain. A chain past
+/// this contributes no keys (fail safe) instead of costing up to 2^32
+/// derivations; the other chain is still derived.
 pub const MAX_ACCOUNT_KEYS: u32 = 100_000;
 
 /// The enrolled account: its xpub at `m/purpose'/coin'/account'`, the master
@@ -254,10 +255,10 @@ impl Enrollment {
     /// A window above 1,000 is still derived (within the bound below), so the
     /// rules report it as `WindowTooLarge` (HOLD) while still recognising the
     /// owner's own outputs. No keys at all are derived for an unsupported kind,
-    /// which has no scripts to derive, or when a chain's bound exceeds
+    /// which has no scripts to derive, and none on a chain whose bound exceeds
     /// [`MAX_ACCOUNT_KEYS`] (say, an inflated `highest_used` from a chain
-    /// source). An empty table fails safe: no output or input is the owner's,
-    /// so nothing can MATCH.
+    /// source); the other chain is still derived. A missing chain fails safe:
+    /// none of its scripts is the owner's, so nothing paying them can MATCH.
     pub fn account(&self, highest_used: PerChain<Option<u32>>, window: PerChain<u32>) -> Account {
         let mut a = Account {
             kind: self.kind,
@@ -268,15 +269,16 @@ impl Enrollment {
         };
         let chains = [Chain::External, Chain::Internal];
         let supported = matches!(self.kind, ScriptKind::P2wpkh | ScriptKind::P2tr);
-        if !supported
-            || chains
-                .iter()
-                .any(|&c| crate::rules::bound(&a, c) > MAX_ACCOUNT_KEYS as u64)
-        {
+        if !supported {
             return a;
         }
         for c in chains {
-            let n = crate::rules::bound(&a, c) as u32;
+            let n = crate::rules::bound(&a, c);
+            // An oversized chain derives nothing; the other is still derived.
+            if n > MAX_ACCOUNT_KEYS as u64 {
+                continue;
+            }
+            let n = n as u32;
             for i in 0..n {
                 if let Ok(k) = self.derive(c, i) {
                     a.keys.push(k);
