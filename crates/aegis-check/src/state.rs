@@ -691,14 +691,20 @@ impl State {
     /// spending txid, confirmations)`. A spend by a different transaction with
     /// at least [`RELEASE_CONFIRMATIONS`] voids the approval and releases its
     /// reservations; a held one is dropped. Seeing inputs unspent proves
-    /// nothing and changes nothing. Approvals past the 30-day window that are
+    /// nothing and changes nothing. `mtp` is the synced tip's median time
+    /// past. Approvals past the 30-day window on both clocks that are
     /// voided or mined are forgotten, leaving their txid in [`State::spent`].
     pub fn observe_spends<S: Store>(
         &mut self,
         store: &mut S,
         spends: &[(OutPoint, Txid, u64)],
         now: u64,
+        mtp: u64,
     ) -> Result<(), Error<S::Error>> {
+        // Forgetting reads the rules' clock, the earlier of the phone clock and
+        // the tip's median time past, so an approval is never forgotten while
+        // the rules would still count it.
+        let clock = core::cmp::min(now, mtp);
         let mut next = self.settled(now);
         for a in next.approvals.iter_mut() {
             let deep = |o: &OutPoint, n: u64| n >= RELEASE_CONFIRMATIONS && a.inputs.contains(o);
@@ -718,7 +724,7 @@ impl State {
             (a.voided && a.status == Status::Held)
                 || (a.status == Status::Released
                     && (a.voided || a.mined)
-                    && a.confirmed_at.saturating_add(MONTH) <= now)
+                    && a.confirmed_at.saturating_add(MONTH) <= clock)
         };
         let gone: Vec<Txid> = next
             .approvals

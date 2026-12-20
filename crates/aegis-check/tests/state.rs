@@ -532,11 +532,11 @@ fn six_confirmations_of_a_conflicting_spend_void_an_approval() {
     let other = [0xee; 32];
     // Five confirmations, or an unspent coin, change nothing.
     b.state
-        .observe_spends(&mut store, &[(coin, other, 5)], NOW + 700)
+        .observe_spends(&mut store, &[(coin, other, 5)], NOW + 700, NOW + 700)
         .unwrap();
     assert!(!b.state.approval(&p.txid).unwrap().voided);
     b.state
-        .observe_spends(&mut store, &[(coin, other, 6)], NOW + 700)
+        .observe_spends(&mut store, &[(coin, other, 6)], NOW + 700, NOW + 700)
         .unwrap();
     // Both spend the same coin: the released one is voided, the held one dropped.
     assert!(b.state.approval(&p.txid).unwrap().voided);
@@ -548,7 +548,7 @@ fn six_confirmations_of_a_conflicting_spend_void_an_approval() {
     assert_eq!(b.check(NOW + 700, &r).0, Decision::Matched);
     // Forgotten once its 30-day window has passed.
     b.state
-        .observe_spends(&mut store, &[], NOW + 30 * 86_400)
+        .observe_spends(&mut store, &[], NOW + 30 * 86_400, NOW + 30 * 86_400)
         .unwrap();
     assert!(b.state.approvals.is_empty());
 }
@@ -561,7 +561,7 @@ fn its_own_confirmation_keeps_an_approval_counted() {
     shown(b.state.confirm(&mut store, b.ext(NOW), &p));
     let coin = p.inputs[0].prevout;
     b.state
-        .observe_spends(&mut store, &[(coin, p.txid, 6)], NOW + 60)
+        .observe_spends(&mut store, &[(coin, p.txid, 6)], NOW + 60, NOW + 60)
         .unwrap();
     let a = b.state.approval(&p.txid).unwrap();
     assert!(a.mined && !a.voided);
@@ -570,11 +570,16 @@ fn its_own_confirmation_keeps_an_approval_counted() {
         51_000
     );
     b.state
-        .observe_spends(&mut store, &[], NOW + 30 * 86_400 - 1)
+        .observe_spends(
+            &mut store,
+            &[],
+            NOW + 30 * 86_400 - 1,
+            NOW + 30 * 86_400 - 1,
+        )
         .unwrap();
     assert_eq!(b.state.approvals.len(), 1);
     b.state
-        .observe_spends(&mut store, &[], NOW + 30 * 86_400)
+        .observe_spends(&mut store, &[], NOW + 30 * 86_400, NOW + 30 * 86_400)
         .unwrap();
     assert!(b.state.approvals.is_empty());
 }
@@ -592,7 +597,12 @@ fn a_voided_or_mined_approval_is_never_shown_again() {
         let by = if by == [0; 32] { p.txid } else { by };
         shown(b.state.confirm(&mut store, b.ext(NOW), &p));
         b.state
-            .observe_spends(&mut store, &[(p.inputs[0].prevout, by, n)], NOW + 60)
+            .observe_spends(
+                &mut store,
+                &[(p.inputs[0].prevout, by, n)],
+                NOW + 60,
+                NOW + 60,
+            )
             .unwrap();
         let commits = store.commits.len();
         let r = b.state.confirm(&mut store, b.ext(NOW + 120), &p);
@@ -676,7 +686,12 @@ fn owner_scripts_are_refused_within_the_state_window() {
 fn a_held_payment_that_is_mined_stays_counted() {
     let (mut b, mut store, q) = held_on_month_cap();
     b.state
-        .observe_spends(&mut store, &[(q.inputs[0].prevout, q.txid, 6)], NOW + 700)
+        .observe_spends(
+            &mut store,
+            &[(q.inputs[0].prevout, q.txid, 6)],
+            NOW + 700,
+            NOW + 700,
+        )
         .unwrap();
     let a = b.state.approval(&q.txid).unwrap();
     assert!(a.mined && a.status == Status::Released);
@@ -695,6 +710,7 @@ fn a_forgotten_spent_txid_is_still_refused() {
             &mut store,
             &[(q.inputs[0].prevout, [0xee; 32], 6)],
             NOW + 700,
+            NOW + 700,
         )
         .unwrap();
     assert_eq!(b.state.approval(&q.txid), None);
@@ -705,10 +721,17 @@ fn a_forgotten_spent_txid_is_still_refused() {
     // Released and mined: forgotten after 30 days, still refused.
     let p = b.psbt.clone();
     b.state
-        .observe_spends(&mut store, &[(p.inputs[0].prevout, p.txid, 6)], NOW + 900)
+        .observe_spends(
+            &mut store,
+            &[(p.inputs[0].prevout, p.txid, 6)],
+            NOW + 900,
+            NOW + 900,
+        )
         .unwrap();
     let later = NOW + 30 * 86_400;
-    b.state.observe_spends(&mut store, &[], later).unwrap();
+    b.state
+        .observe_spends(&mut store, &[], later, later)
+        .unwrap();
     assert!(b.state.approvals.is_empty());
     assert_eq!(b.state.spent.len(), 2);
     assert_eq!(
@@ -724,7 +747,12 @@ fn a_voided_approval_gives_no_hold_evidence() {
     b.state.release(&mut store, b.ext(release), &q).unwrap();
     assert!(b.state.context(b.ext(release), &q).hold.is_some());
     b.state
-        .observe_spends(&mut store, &[(q.inputs[0].prevout, [0xee; 32], 6)], release)
+        .observe_spends(
+            &mut store,
+            &[(q.inputs[0].prevout, [0xee; 32], 6)],
+            release,
+            release,
+        )
         .unwrap();
     assert_eq!(b.state.context(b.ext(release), &q).hold, None);
 }
@@ -757,7 +785,7 @@ fn every_transition_writes_before_it_changes_or_releases() {
     assert!(disk(r.err()));
     assert!(disk(st.remove_payee(&mut Broken, "payee", t).err()));
     let spend = [(q.inputs[0].prevout, [0xee; 32], 6)];
-    assert!(disk(st.observe_spends(&mut Broken, &spend, t).err()));
+    assert!(disk(st.observe_spends(&mut Broken, &spend, t, t).err()));
     assert_eq!(b.state, before);
     assert_eq!(b.state.approval(&q.txid).unwrap().status, Status::Held);
 }
@@ -807,7 +835,9 @@ fn its_own_confirmation_wins_over_a_conflicting_report() {
         let (mine, other) = ((coin, p.txid, 6), (coin, [0xee; 32], 6));
         let steps = if order { [mine, other] } else { [other, mine] };
         for s in steps {
-            b.state.observe_spends(&mut store, &[s], NOW + 60).unwrap();
+            b.state
+                .observe_spends(&mut store, &[s], NOW + 60, NOW + 60)
+                .unwrap();
         }
         let a = b.state.approval(&p.txid).unwrap();
         assert!(a.mined && !a.voided, "order {order}");
@@ -869,4 +899,31 @@ fn an_owner_only_transfer_records_no_debit() {
     assert_eq!(a.debit, 0);
     assert_eq!(a.paid, vec![]);
     assert_eq!(a.reserved.len(), 2);
+}
+
+#[test]
+fn a_mined_approval_is_forgotten_only_on_both_clocks() {
+    let mut b = base();
+    let mut store = Mem::default();
+    let p = b.psbt.clone();
+    shown(b.state.confirm(&mut store, b.ext(NOW), &p));
+    let coin = p.inputs[0].prevout;
+    b.state
+        .observe_spends(&mut store, &[(coin, p.txid, 6)], NOW + 60, NOW + 60)
+        .unwrap();
+    let month = NOW + 30 * 86_400;
+    // The phone clock is past the window, the tip's MTP one second short.
+    b.state
+        .observe_spends(&mut store, &[], month, month - 1)
+        .unwrap();
+    assert_eq!(b.state.approvals.len(), 1);
+    // Still counted by the rules on their clock min(now, mtp).
+    let mut ext = b.ext(month);
+    ext.chain.mtp = month - 1;
+    let q = b.tx(0xf1, 1, &b.payee_script());
+    assert_eq!(b.state.context(ext, &q).history[0].debit, 51_000);
+    b.state
+        .observe_spends(&mut store, &[], month, month)
+        .unwrap();
+    assert!(b.state.approvals.is_empty());
 }
