@@ -216,9 +216,17 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
             self.assertIn(f"`{path}` also needs a counted maintainer pass", rules)
 
     def test_aegis_checker_spec_requires_g1_maintainer_review(self) -> None:
-        for name, locked in (("RulesSpec.lean", True), ("RulesProofs.lean", False), ("Vectors.lean", False)):
+        for name, locked in (
+            ("AegisChecker/RulesSpec.lean", True),
+            ("AegisChecker/RulesProofs.lean", False),
+            ("AegisChecker/Vectors.lean", False),
+            # A copy under a new source root, or a srcDir change, must not escape G1.
+            ("src/AegisChecker/RulesSpec.lean", True),
+            ("lakefile.lean", True),
+            ("Axioms.lean", False),
+        ):
             with self.subTest(name=name):
-                path = f"lean/aegis-checker/AegisChecker/{name}"
+                path = f"lean/aegis-checker/{name}"
                 result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
                 self.assertEqual(result["touches_g1"], locked)
 
