@@ -153,9 +153,39 @@ fn assert_derivations_match_core(
     );
 }
 
+fn extract_tap_merkle_roots(raw_psbt: &[u8], n_inputs: usize) -> Vec<Option<[u8; 32]>> {
+    let mut r = tx::Reader::new(raw_psbt);
+    assert_eq!(r.take(5).expect("magic"), b"psbt\xff");
+    loop {
+        let key = r.var_bytes().expect("global key");
+        if key.is_empty() {
+            break;
+        }
+        let _ = r.var_bytes().expect("global val");
+    }
+    let mut roots = Vec::with_capacity(n_inputs);
+    for _ in 0..n_inputs {
+        let mut root = None;
+        loop {
+            let key = r.var_bytes().expect("in key");
+            if key.is_empty() {
+                break;
+            }
+            let val = r.var_bytes().expect("in val");
+            if key == [0x18] {
+                let arr: [u8; 32] = val.try_into().expect("32-byte TAP_MERKLE_ROOT");
+                root = Some(arr);
+            }
+        }
+        roots.push(root);
+    }
+    roots
+}
+
 fn assert_psbt_agrees_with_core(
     case_name: &str,
     profile: Option<ScriptKind>,
+    raw_psbt: &[u8],
     p: &Psbt,
     core_dec: &Value,
     core_ana: &Value,
@@ -195,14 +225,16 @@ fn assert_psbt_agrees_with_core(
     assert_eq!(p.outputs.len(), core_vout.len(), "{case_name}: vout count");
     assert_eq!(p.outputs.len(), core_outs.len(), "{case_name}: output map count");
 
+    let merkle_roots = extract_tap_merkle_roots(raw_psbt, p.inputs.len());
     let mut input_sum_sats: Option<u64> = Some(0);
     let mut funding_conflict = false;
 
-    for (idx, ((inp, cvin), cin)) in p
+    for (idx, (((inp, cvin), cin), raw_merkle)) in p
         .inputs
         .iter()
         .zip(core_vin.iter())
         .zip(core_ins.iter())
+        .zip(merkle_roots.iter())
         .enumerate()
     {
         let scope = format!("input[{idx}]");
@@ -307,7 +339,8 @@ fn assert_psbt_agrees_with_core(
             "{case_name} ({scope}): sighash mismatch"
         );
 
-        // TAP_INTERNAL_KEY & TAP_MERKLE_ROOT
+        // TAP_INTERNAL_KEY & TAP_MERKLE_ROOT (both InputKey presence in `aegis-check`
+        // and exact 32-byte value preserved on the wire)
         assert_eq!(
             inp.tap_internal_key.as_deref().map(hex_encode),
             cin.get("taproot_internal_key")
@@ -319,6 +352,13 @@ fn assert_psbt_agrees_with_core(
             inp.keys.contains(&InputKey::TapMerkleRoot),
             cin.get("taproot_merkle_root").is_some(),
             "{case_name} ({scope}): tap_merkle_root presence"
+        );
+        assert_eq!(
+            raw_merkle.as_ref().map(|m| hex_encode(m)),
+            cin.get("taproot_merkle_root")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            "{case_name} ({scope}): tap_merkle_root 32-byte value"
         );
 
         // BIP32 & Taproot derivations
@@ -385,14 +425,12 @@ fn assert_psbt_agrees_with_core(
         }
     }
 
-    // Virtual size parity (`nominal_vsize` vs Core 29.0 `analyzepsbt.estimated_vsize`)
+    // Virtual size parity (`nominal_vsize` vs Core 29.0 `analyzepsbt.estimated_vsize`):
+    // Core's `analyzepsbt` estimates 107 WU per unsigned P2WPKH input and 66 WU per
+    // unsigned P2TR key-path input, matching `RulesSpec.lean`'s `nominalVsize`.
     if let (Some(kind), Some(est_vsize)) =
         (profile, core_ana.get("estimated_vsize").and_then(Value::as_u64))
     {
-        // Only compare when no input sets an explicit 65-byte Taproot SIGHASH_ALL flag:
-        // Core's `analyzepsbt` assumes default 64-byte Taproot witness when estimating
-        // unsigned inputs, and `RulesSpec.lean`'s `nominal_vsize` also models 66 WU
-        // (1-item 64-byte Schnorr key-path witness) per P2TR input and 107 WU per P2WPKH input!
         assert_eq!(
             nominal_vsize(kind, p),
             est_vsize,
@@ -427,6 +465,7 @@ fn core_29_0_decodepsbt_and_analyzepsbt_agree_on_every_valid_and_p01_case() {
         assert_psbt_agrees_with_core(
             name,
             Some(kind),
+            &raw,
             &p,
             &c["core_decodepsbt"],
             &c["core_analyzepsbt"],
@@ -447,6 +486,7 @@ fn core_29_0_decodepsbt_and_analyzepsbt_agree_on_every_valid_and_p01_case() {
             assert_psbt_agrees_with_core(
                 id,
                 Some(ScriptKind::P2wpkh),
+                &raw,
                 &p,
                 &c["core_decodepsbt"],
                 &c["core_analyzepsbt"],
@@ -515,10 +555,12 @@ fn ser_txout(t: &TxOut) -> Vec<u8> {
 }
 
 /// Re-encode a decoded PSBT v0 as a BIP 370 PSBT v2 (carrying the original raw
-/// `NON_WITNESS_UTXO` bytes where present) so PSBT v2 decoding is checked
-/// against Bitcoin Core 29.0's v0 oracle on the exact same transactions.
+/// `NON_WITNESS_UTXO` and `TAP_MERKLE_ROOT` bytes where present) so PSBT v2
+/// decoding is checked against Bitcoin Core 29.0's v0 oracle on the exact same
+/// transactions.
 fn encode_as_psbt_v2(p: &Psbt, raw_v0: &[u8]) -> Vec<u8> {
     let nwu_txs = aegis_check::psbt::non_witness_utxos(raw_v0).expect("v0 nwu");
+    let merkle_roots = extract_tap_merkle_roots(raw_v0, p.inputs.len());
     let mut out = b"psbt\xff".to_vec();
 
     // Global v2 fields: TX_VERSION (0x02), FALLBACK_LOCKTIME (0x03),
@@ -534,7 +576,12 @@ fn encode_as_psbt_v2(p: &Psbt, raw_v0: &[u8]) -> Vec<u8> {
     write_kv(&mut out, 0xfb, &[], &2u32.to_le_bytes());
     out.push(0x00);
 
-    for (inp, maybe_nwu) in p.inputs.iter().zip(nwu_txs.iter()) {
+    for ((inp, maybe_nwu), maybe_merkle) in p
+        .inputs
+        .iter()
+        .zip(nwu_txs.iter())
+        .zip(merkle_roots.iter())
+    {
         if let Some(prev_tx) = maybe_nwu {
             write_kv(&mut out, 0x00, &[], &prev_tx.serialize());
         }
@@ -558,7 +605,8 @@ fn encode_as_psbt_v2(p: &Psbt, raw_v0: &[u8]) -> Vec<u8> {
             write_kv(&mut out, 0x17, &[], ik);
         }
         if inp.keys.contains(&InputKey::TapMerkleRoot) {
-            write_kv(&mut out, 0x18, &[], &[0xaa; 32]);
+            let mr = maybe_merkle.as_ref().expect("TAP_MERKLE_ROOT bytes");
+            write_kv(&mut out, 0x18, &[], mr);
         }
         out.push(0x00);
     }
@@ -607,6 +655,7 @@ fn psbt_v2_translation_matches_core_29_0_decoded_fields() {
         assert_psbt_agrees_with_core(
             &format!("{name}_as_psbt_v2"),
             Some(kind),
+            &raw_v2,
             &p_v2,
             &c["core_decodepsbt"],
             &c["core_analyzepsbt"],

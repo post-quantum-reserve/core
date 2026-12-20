@@ -1,0 +1,588 @@
+//! Durable atomic JSON [`Store`] implementation for [`aegis_check::state::State`].
+
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use aegis_check::rules::{
+    CapKind, Chain, Context, HoldRecord, Intended, OutPoint, PerChain, Rules, Txid, DAY,
+};
+use aegis_check::state::{
+    ApprovalRecord, Method, PayeeAddress, PayeeEntry, Setting, State, Status, Store,
+};
+use serde_json::{json, Value};
+
+use crate::codec::{format_display_txid, hex_decode, hex_encode, parse_display_txid};
+use crate::error::CliError;
+
+/// File-backed atomic [`Store`] writing `<path>.tmp.<pid>` + `sync_all()` +
+/// `rename` before [`Store::commit`] returns `Ok(())`.
+pub struct JsonStateStore {
+    path: PathBuf,
+}
+
+impl JsonStateStore {
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self { path: path.into() }
+    }
+
+    /// Load existing [`State`] from disk, or initialize a fresh [`State`] from
+    /// `seed_ctx` when the state file does not exist yet.
+    pub fn load_or_seed(&self, seed_ctx: &Context) -> Result<State, CliError> {
+        if self.path.exists() {
+            let raw = fs::read_to_string(&self.path).map_err(|e| {
+                CliError::Io(format!(
+                    "failed to read state '{}': {e}",
+                    self.path.display()
+                ))
+            })?;
+            decode_state_json(&raw)
+        } else {
+            Ok(seed_state_from_context(seed_ctx))
+        }
+    }
+
+    /// Load an existing [`State`] file (failing if absent).
+    pub fn load_existing(&self) -> Result<State, CliError> {
+        let raw = fs::read_to_string(&self.path).map_err(|e| {
+            CliError::Io(format!(
+                "failed to read state '{}': {e}",
+                self.path.display()
+            ))
+        })?;
+        decode_state_json(&raw)
+    }
+}
+
+impl Store for JsonStateStore {
+    type Error = CliError;
+
+    fn commit(&mut self, state: &State) -> Result<(), Self::Error> {
+        let doc = encode_state_json(state);
+        let mut bytes = serde_json::to_vec_pretty(&doc)
+            .map_err(|e| CliError::Config(format!("failed to serialize state JSON: {e}")))?;
+        bytes.push(b'\n');
+
+        if let Some(parent) = self.path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|e| {
+                    CliError::Io(format!(
+                        "failed to create state directory '{}': {e}",
+                        parent.display()
+                    ))
+                })?;
+            }
+        }
+        let tmp_name = format!("{}.tmp.{}", self.path.display(), std::process::id());
+        let tmp_path = Path::new(&tmp_name);
+        let mut file = File::create(tmp_path)
+            .map_err(|e| CliError::Io(format!("failed to create '{tmp_name}': {e}")))?;
+        file.write_all(&bytes)
+            .and_then(|()| file.sync_all())
+            .map_err(|e| CliError::Io(format!("failed to sync '{tmp_name}': {e}")))?;
+        drop(file);
+        fs::rename(tmp_path, &self.path).map_err(|e| {
+            CliError::Io(format!(
+                "failed to atomically rename state to '{}': {e}",
+                self.path.display()
+            ))
+        })
+    }
+}
+
+/// Seed an initial [`State`] from a static [`Context`] document.
+pub fn seed_state_from_context(ctx: &Context) -> State {
+    let payees = ctx
+        .payees
+        .iter()
+        .map(|p| PayeeEntry {
+            name: p.name.clone(),
+            addresses: p
+                .scripts
+                .iter()
+                .map(|s| PayeeAddress {
+                    script: s.clone(),
+                    added_at: p.enrolled_at,
+                    method: Method::Scanned,
+                })
+                .collect(),
+            cooling_off: core::cmp::max(p.cooling_off, DAY),
+            cap: p.cap,
+            day_cap: p.day_cap,
+            month_cap: p.month_cap,
+        })
+        .collect();
+
+    let approvals = ctx
+        .history
+        .iter()
+        .map(|h| ApprovalRecord {
+            txid: h.txid,
+            confirmed_at: h.time,
+            debit: h.debit,
+            paid: h.paid.clone(),
+            reserved: Vec::new(),
+            inputs: Vec::new(),
+            status: Status::Released,
+            hold: None,
+            release_at: h.time,
+            voided: h.voided,
+            mined: false,
+            intended: None,
+        })
+        .collect();
+
+    State {
+        payees,
+        rules: ctx.rules.clone(),
+        window: ctx.account.window,
+        pending: Vec::new(),
+        approvals,
+        spent: Vec::new(),
+    }
+}
+
+fn encode_cap_kind(c: &CapKind) -> Value {
+    match c {
+        CapKind::Payment => json!({ "tag": "payment" }),
+        CapKind::Day => json!({ "tag": "day" }),
+        CapKind::Month => json!({ "tag": "month" }),
+        CapKind::Payee(n) => json!({ "tag": "payee", "payee": n }),
+        CapKind::PayeeDay(n) => json!({ "tag": "payee_day", "payee": n }),
+        CapKind::PayeeMonth(n) => json!({ "tag": "payee_month", "payee": n }),
+    }
+}
+
+fn decode_cap_kind(v: &Value) -> Result<CapKind, CliError> {
+    let tag = v
+        .get("tag")
+        .and_then(Value::as_str)
+        .ok_or_else(|| CliError::Config("missing cap kind tag".into()))?;
+    match tag {
+        "payment" => Ok(CapKind::Payment),
+        "day" => Ok(CapKind::Day),
+        "month" => Ok(CapKind::Month),
+        "payee" => Ok(CapKind::Payee(req_str(v, "payee")?.to_string())),
+        "payee_day" => Ok(CapKind::PayeeDay(req_str(v, "payee")?.to_string())),
+        "payee_month" => Ok(CapKind::PayeeMonth(req_str(v, "payee")?.to_string())),
+        other => Err(CliError::Config(format!("unknown cap kind '{other}'"))),
+    }
+}
+
+fn encode_setting(s: &Setting) -> Value {
+    match s {
+        Setting::FeeRateCap(v) => json!({ "kind": "fee_rate_cap", "value": v }),
+        Setting::FeeCap(v) => json!({ "kind": "fee_cap", "value": v }),
+        Setting::PaymentCap(v) => json!({ "kind": "payment_cap", "value": v }),
+        Setting::DayCap(v) => json!({ "kind": "day_cap", "value": v }),
+        Setting::MonthCap(v) => json!({ "kind": "month_cap", "value": v }),
+        Setting::AllowRbf(v) => json!({ "kind": "allow_rbf", "value": v }),
+        Setting::Window(c, v) => json!({
+            "kind": "window",
+            "chain": match c { Chain::External => "external", Chain::Internal => "internal" },
+            "value": v,
+        }),
+        Setting::PayeeCap(n, v) => json!({ "kind": "payee_cap", "payee": n, "value": v }),
+        Setting::PayeeDayCap(n, v) => json!({ "kind": "payee_day_cap", "payee": n, "value": v }),
+        Setting::PayeeMonthCap(n, v) => json!({ "kind": "payee_month_cap", "payee": n, "value": v }),
+        Setting::CoolingOff(n, v) => json!({ "kind": "cooling_off", "payee": n, "value": v }),
+    }
+}
+
+fn decode_setting(v: &Value) -> Result<Setting, CliError> {
+    let kind = req_str(v, "kind")?;
+    match kind {
+        "fee_rate_cap" => Ok(Setting::FeeRateCap(req_u64(v, "value")?)),
+        "fee_cap" => Ok(Setting::FeeCap(req_u64(v, "value")?)),
+        "payment_cap" => Ok(Setting::PaymentCap(req_u64(v, "value")?)),
+        "day_cap" => Ok(Setting::DayCap(req_u64(v, "value")?)),
+        "month_cap" => Ok(Setting::MonthCap(req_u64(v, "value")?)),
+        "allow_rbf" => {
+            let b = v
+                .get("value")
+                .and_then(Value::as_bool)
+                .ok_or_else(|| CliError::Config("allow_rbf setting value must be bool".into()))?;
+            Ok(Setting::AllowRbf(b))
+        }
+        "window" => {
+            let chain = match req_str(v, "chain")? {
+                "external" => Chain::External,
+                "internal" => Chain::Internal,
+                other => return Err(CliError::Config(format!("unknown chain '{other}'"))),
+            };
+            let val = u32::try_from(req_u64(v, "value")?)
+                .map_err(|_| CliError::Config("window exceeds u32".into()))?;
+            Ok(Setting::Window(chain, val))
+        }
+        "payee_cap" => Ok(Setting::PayeeCap(
+            req_str(v, "payee")?.to_string(),
+            opt_u64(v, "value")?,
+        )),
+        "payee_day_cap" => Ok(Setting::PayeeDayCap(
+            req_str(v, "payee")?.to_string(),
+            opt_u64(v, "value")?,
+        )),
+        "payee_month_cap" => Ok(Setting::PayeeMonthCap(
+            req_str(v, "payee")?.to_string(),
+            opt_u64(v, "value")?,
+        )),
+        "cooling_off" => Ok(Setting::CoolingOff(
+            req_str(v, "payee")?.to_string(),
+            req_u64(v, "value")?,
+        )),
+        other => Err(CliError::Config(format!("unknown setting kind '{other}'"))),
+    }
+}
+
+/// Serialize [`State`] into deterministic JSON.
+pub fn encode_state_json(st: &State) -> Value {
+    let payees: Vec<Value> = st
+        .payees
+        .iter()
+        .map(|e| {
+            let addrs: Vec<Value> = e
+                .addresses
+                .iter()
+                .map(|a| {
+                    json!({
+                        "script": hex_encode(&a.script),
+                        "added_at": a.added_at,
+                        "method": match a.method {
+                            Method::Scanned => "scanned",
+                            Method::TypedAndConfirmed => "typed_and_confirmed",
+                        },
+                    })
+                })
+                .collect();
+            json!({
+                "name": e.name,
+                "addresses": addrs,
+                "cooling_off": e.cooling_off,
+                "cap": e.cap,
+                "day_cap": e.day_cap,
+                "month_cap": e.month_cap,
+            })
+        })
+        .collect();
+
+    let pending: Vec<Value> = st
+        .pending
+        .iter()
+        .map(|(at, s)| json!({ "effective_at": at, "setting": encode_setting(s) }))
+        .collect();
+
+    let approvals: Vec<Value> = st
+        .approvals
+        .iter()
+        .map(|a| {
+            let paid: Vec<Value> = a
+                .paid
+                .iter()
+                .map(|(n, amt)| json!([n, amt]))
+                .collect();
+            let reserved: Vec<String> = a.reserved.iter().map(|s| hex_encode(s)).collect();
+            let inputs: Vec<Value> = a
+                .inputs
+                .iter()
+                .map(|o| json!({ "txid": format_display_txid(&o.txid), "vout": o.vout }))
+                .collect();
+            let hold = a.hold.as_ref().map(|h| {
+                let caps: Vec<Value> = h
+                    .caps
+                    .iter()
+                    .map(|(c, lim)| json!({ "cap": encode_cap_kind(c), "limit": lim }))
+                    .collect();
+                json!({
+                    "txid": format_display_txid(&h.txid),
+                    "confirmed_at": h.confirmed_at,
+                    "tip_at_confirm": h.tip_at_confirm,
+                    "caps": caps,
+                })
+            });
+            let intended = a.intended.as_ref().map(|i| {
+                json!({
+                    "payee": i.payee,
+                    "amount": i.amount,
+                    "script": i.script.as_deref().map(hex_encode),
+                })
+            });
+            json!({
+                "txid": format_display_txid(&a.txid),
+                "confirmed_at": a.confirmed_at,
+                "debit": a.debit,
+                "paid": paid,
+                "reserved": reserved,
+                "inputs": inputs,
+                "status": match a.status { Status::Held => "held", Status::Released => "released" },
+                "hold": hold,
+                "release_at": a.release_at,
+                "voided": a.voided,
+                "mined": a.mined,
+                "intended": intended,
+            })
+        })
+        .collect();
+
+    let spent: Vec<String> = st.spent.iter().map(format_display_txid).collect();
+
+    json!({
+        "schema_version": 1,
+        "payees": payees,
+        "rules": {
+            "fee_rate_cap": st.rules.fee_rate_cap,
+            "fee_cap": st.rules.fee_cap,
+            "payment_cap": st.rules.payment_cap,
+            "day_cap": st.rules.day_cap,
+            "month_cap": st.rules.month_cap,
+            "allow_rbf": st.rules.allow_rbf,
+        },
+        "window": {
+            "external": st.window.external,
+            "internal": st.window.internal,
+        },
+        "pending": pending,
+        "approvals": approvals,
+        "spent": spent,
+    })
+}
+
+fn req_str<'a>(v: &'a Value, k: &str) -> Result<&'a str, CliError> {
+    v.get(k)
+        .and_then(Value::as_str)
+        .ok_or_else(|| CliError::Config(format!("state field '{k}' must be a string")))
+}
+
+fn req_u64(v: &Value, k: &str) -> Result<u64, CliError> {
+    v.get(k)
+        .and_then(Value::as_u64)
+        .ok_or_else(|| CliError::Config(format!("state field '{k}' must be u64")))
+}
+
+fn req_bool(v: &Value, k: &str) -> Result<bool, CliError> {
+    v.get(k)
+        .and_then(Value::as_bool)
+        .ok_or_else(|| CliError::Config(format!("state field '{k}' must be bool")))
+}
+
+fn opt_u64(v: &Value, k: &str) -> Result<Option<u64>, CliError> {
+    match v.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(n) => n
+            .as_u64()
+            .map(Some)
+            .ok_or_else(|| CliError::Config(format!("state field '{k}' must be u64 or null"))),
+    }
+}
+
+/// Parse [`State`] from JSON produced by [`encode_state_json`].
+pub fn decode_state_json(raw: &str) -> Result<State, CliError> {
+    let root: Value = serde_json::from_str(raw)
+        .map_err(|e| CliError::Config(format!("invalid state JSON: {e}")))?;
+
+    let mut payees = Vec::new();
+    for e in root
+        .get("payees")
+        .and_then(Value::as_array)
+        .ok_or_else(|| CliError::Config("state missing 'payees'".into()))?
+    {
+        let mut addresses = Vec::new();
+        for a in e
+            .get("addresses")
+            .and_then(Value::as_array)
+            .ok_or_else(|| CliError::Config("payee missing 'addresses'".into()))?
+        {
+            let method = match req_str(a, "method")? {
+                "scanned" => Method::Scanned,
+                "typed_and_confirmed" => Method::TypedAndConfirmed,
+                other => return Err(CliError::Config(format!("unknown method '{other}'"))),
+            };
+            addresses.push(PayeeAddress {
+                script: hex_decode(req_str(a, "script")?)?,
+                added_at: req_u64(a, "added_at")?,
+                method,
+            });
+        }
+        payees.push(PayeeEntry {
+            name: req_str(e, "name")?.to_string(),
+            addresses,
+            cooling_off: req_u64(e, "cooling_off")?,
+            cap: opt_u64(e, "cap")?,
+            day_cap: opt_u64(e, "day_cap")?,
+            month_cap: opt_u64(e, "month_cap")?,
+        });
+    }
+
+    let r = root
+        .get("rules")
+        .ok_or_else(|| CliError::Config("state missing 'rules'".into()))?;
+    let rules = Rules {
+        fee_rate_cap: req_u64(r, "fee_rate_cap")?,
+        fee_cap: req_u64(r, "fee_cap")?,
+        payment_cap: req_u64(r, "payment_cap")?,
+        day_cap: req_u64(r, "day_cap")?,
+        month_cap: req_u64(r, "month_cap")?,
+        allow_rbf: req_bool(r, "allow_rbf")?,
+    };
+
+    let w = root
+        .get("window")
+        .ok_or_else(|| CliError::Config("state missing 'window'".into()))?;
+    let window = PerChain {
+        external: u32::try_from(req_u64(w, "external")?)
+            .map_err(|_| CliError::Config("window.external exceeds u32".into()))?,
+        internal: u32::try_from(req_u64(w, "internal")?)
+            .map_err(|_| CliError::Config("window.internal exceeds u32".into()))?,
+    };
+
+    let mut pending = Vec::new();
+    for p in root
+        .get("pending")
+        .and_then(Value::as_array)
+        .ok_or_else(|| CliError::Config("state missing 'pending'".into()))?
+    {
+        let at = req_u64(p, "effective_at")?;
+        let setting = decode_setting(
+            p.get("setting")
+                .ok_or_else(|| CliError::Config("pending entry missing 'setting'".into()))?,
+        )?;
+        pending.push((at, setting));
+    }
+
+    let mut approvals = Vec::new();
+    for a in root
+        .get("approvals")
+        .and_then(Value::as_array)
+        .ok_or_else(|| CliError::Config("state missing 'approvals'".into()))?
+    {
+        let mut paid = Vec::new();
+        for pair in a
+            .get("paid")
+            .and_then(Value::as_array)
+            .ok_or_else(|| CliError::Config("approval missing 'paid'".into()))?
+        {
+            let arr = pair
+                .as_array()
+                .ok_or_else(|| CliError::Config("paid item must be [name, sats]".into()))?;
+            if arr.len() != 2 {
+                return Err(CliError::Config("paid item must have length 2".into()));
+            }
+            let n = arr[0]
+                .as_str()
+                .ok_or_else(|| CliError::Config("paid name must be string".into()))?;
+            let amt = arr[1]
+                .as_u64()
+                .ok_or_else(|| CliError::Config("paid sats must be u64".into()))?;
+            paid.push((n.to_string(), amt));
+        }
+
+        let mut reserved = Vec::new();
+        for s in a
+            .get("reserved")
+            .and_then(Value::as_array)
+            .ok_or_else(|| CliError::Config("approval missing 'reserved'".into()))?
+        {
+            let h = s
+                .as_str()
+                .ok_or_else(|| CliError::Config("reserved script must be hex".into()))?;
+            reserved.push(hex_decode(h)?);
+        }
+
+        let mut inputs = Vec::new();
+        for i in a
+            .get("inputs")
+            .and_then(Value::as_array)
+            .ok_or_else(|| CliError::Config("approval missing 'inputs'".into()))?
+        {
+            let txid = parse_display_txid(req_str(i, "txid")?)?;
+            let vout = u32::try_from(req_u64(i, "vout")?)
+                .map_err(|_| CliError::Config("vout exceeds u32".into()))?;
+            inputs.push(OutPoint { txid, vout });
+        }
+
+        let status = match req_str(a, "status")? {
+            "held" => Status::Held,
+            "released" => Status::Released,
+            other => return Err(CliError::Config(format!("unknown status '{other}'"))),
+        };
+
+        let hold = match a.get("hold") {
+            None | Some(Value::Null) => None,
+            Some(hv) => {
+                let mut caps = Vec::new();
+                for c in hv
+                    .get("caps")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| CliError::Config("hold missing 'caps'".into()))?
+                {
+                    let ck = decode_cap_kind(
+                        c.get("cap")
+                            .ok_or_else(|| CliError::Config("hold cap missing 'cap'".into()))?,
+                    )?;
+                    caps.push((ck, req_u64(c, "limit")?));
+                }
+                Some(HoldRecord {
+                    txid: parse_display_txid(req_str(hv, "txid")?)?,
+                    confirmed_at: req_u64(hv, "confirmed_at")?,
+                    tip_at_confirm: req_u64(hv, "tip_at_confirm")?,
+                    caps,
+                })
+            }
+        };
+
+        let intended = match a.get("intended") {
+            None | Some(Value::Null) => None,
+            Some(iv) => {
+                let script = match iv.get("script") {
+                    None | Some(Value::Null) => None,
+                    Some(sv) => {
+                        let sh = sv.as_str().ok_or_else(|| {
+                            CliError::Config("intended.script must be hex".into())
+                        })?;
+                        Some(hex_decode(sh)?)
+                    }
+                };
+                Some(Intended {
+                    payee: req_str(iv, "payee")?.to_string(),
+                    amount: req_u64(iv, "amount")?,
+                    script,
+                })
+            }
+        };
+
+        approvals.push(ApprovalRecord {
+            txid: parse_display_txid(req_str(a, "txid")?)?,
+            confirmed_at: req_u64(a, "confirmed_at")?,
+            debit: req_u64(a, "debit")?,
+            paid,
+            reserved,
+            inputs,
+            status,
+            hold,
+            release_at: req_u64(a, "release_at")?,
+            voided: req_bool(a, "voided")?,
+            mined: req_bool(a, "mined")?,
+            intended,
+        });
+    }
+
+    let mut spent: Vec<Txid> = Vec::new();
+    for s in root
+        .get("spent")
+        .and_then(Value::as_array)
+        .ok_or_else(|| CliError::Config("state missing 'spent'".into()))?
+    {
+        let h = s
+            .as_str()
+            .ok_or_else(|| CliError::Config("spent txid must be hex".into()))?;
+        spent.push(parse_display_txid(h)?);
+    }
+
+    Ok(State {
+        payees,
+        rules,
+        window,
+        pending,
+        approvals,
+        spent,
+    })
+}

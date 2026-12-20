@@ -680,3 +680,37 @@ fn cli_replays_taproot_p2tr_regtest_recording_end_to_end() {
     assert_eq!(inc_code, 3, "incomplete multipart QR must HOLD, never MATCH");
     assert!(inc_out.is_empty());
 }
+
+#[test]
+fn cli_accepts_hex_and_raw_binary_psbt_inputs() {
+    let fixtures: Value = serde_json::from_str(&data_file("p01_fixtures.json")).expect("fixtures");
+    let tmp = TempDir::new("hex_and_raw_psbt");
+    let ctx_path = tmp.write(
+        "context.json",
+        serde_json::to_vec(&fixtures["context"]).expect("ctx").as_slice(),
+    );
+    let ctx_s = ctx_path.to_str().expect("ctx");
+
+    let p01_00_b64 = fixtures["cases"][0]["psbt_base64"].as_str().expect("b64");
+    let raw_psbt = base64_decode(p01_00_b64).expect("decode b64");
+    let hex_psbt = hex_encode(&raw_psbt);
+
+    let hex_path = tmp.write("p01_00.psbt.hex", hex_psbt.as_bytes());
+    let bin_path = tmp.write("p01_00.psbt", &raw_psbt);
+
+    for p in [&hex_path, &bin_path] {
+        let p_s = p.to_str().expect("path");
+        let (c_code, c_out, c_err) =
+            run_bin(&["check", "--context", ctx_s, "--psbt", p_s, "--json"], None);
+        assert_eq!(c_code, 0, "check failed on {p_s}: {c_err}");
+        let rep: Value = serde_json::from_slice(&c_out).expect("json");
+        assert_eq!(rep["decision"].as_str(), Some("MATCH"));
+
+        let (r_code, r_out, r_err) =
+            run_bin(&["relay", "--context", ctx_s, "--psbt", p_s, "--format", "hex"], None);
+        assert_eq!(r_code, 0, "relay failed on {p_s}: {r_err}");
+        let rebuilt_hex = String::from_utf8(r_out).expect("hex utf8");
+        let rebuilt_bytes = hex_decode(rebuilt_hex.trim()).expect("valid hex output");
+        assert!(rebuilt_bytes.starts_with(b"psbt\xff"));
+    }
+}

@@ -1,0 +1,560 @@
+//! End-to-end stateful CLI (`confirm`, `release`, `cancel`, `sync-spends`) and
+//! §7 tampering evidence export tests (`aegis/phone-verifier.md` §§4.2–4.3,
+//! 5.2–5.3, 5.6, 7).
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use aegis_check::psbt::{decode, DecodeResult};
+use aegis_check::tx::{self, Tx, TxIn};
+use aegis_cli::codec::{base64_decode, base64_encode, format_display_txid, hex_decode, hex_encode};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(prefix: &str) -> Self {
+        let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "aegis_cli_state_test_{}_{}_{}",
+            prefix,
+            std::process::id(),
+            id
+        ));
+        fs::create_dir_all(&path).expect("create temp dir");
+        Self { path }
+    }
+
+    fn write(&self, name: &str, contents: &[u8]) -> PathBuf {
+        let p = self.path.join(name);
+        fs::write(&p, contents).expect("write temp file");
+        p
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
+fn data_file(name: &str) -> String {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("data")
+        .join(name);
+    fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()))
+}
+
+fn run_bin(args: &[&str], stdin_data: Option<&[u8]>) -> (i32, Vec<u8>, String) {
+    let exe = env!("CARGO_BIN_EXE_aegis-cli");
+    let mut cmd = Command::new(exe);
+    cmd.args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if stdin_data.is_some() {
+        cmd.stdin(Stdio::piped());
+    }
+    let mut child = cmd.spawn().expect("spawn aegis-cli");
+    if let Some(input) = stdin_data {
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(input)
+            .expect("write stdin");
+    }
+    let out = child.wait_with_output().expect("wait aegis-cli");
+    (
+        out.status.code().expect("exit code"),
+        out.stdout,
+        String::from_utf8(out.stderr).expect("utf8 stderr"),
+    )
+}
+
+#[test]
+fn stateful_confirm_rolling_caps_reservations_cancel_and_timed_hold_release() {
+    let fixtures: Value = serde_json::from_str(&data_file("p01_fixtures.json")).expect("fixtures");
+    let tmp = TempDir::new("stateful_lifecycle");
+
+    // Set a tight 24h day_cap of 90,000 sats so one 51,000-sat debit MATCHes
+    // immediately while a second 51,000-sat debit within 24h enters WAIT (102,000 > 90,000).
+    let mut ctx_doc = fixtures["context"].clone();
+    ctx_doc["rules"]["day_cap"] = json!(90_000);
+
+    let ctx_path = tmp.write(
+        "context.json",
+        serde_json::to_vec_pretty(&ctx_doc).expect("ctx").as_slice(),
+    );
+    let state_path = tmp.path.join("state.json");
+    let ctx_s = ctx_path.to_str().expect("ctx");
+    let st_s = state_path.to_str().expect("state");
+
+    let cases = fixtures["cases"].as_array().expect("cases");
+    let find_case = |id: &str| -> String {
+        cases
+            .iter()
+            .find(|c| c["id"].as_str() == Some(id))
+            .and_then(|c| c["psbt_base64"].as_str())
+            .expect("psbt")
+            .to_string()
+    };
+
+    // 1. Payment 1 (`p01_00`, 51,000 debit, change to 1/0) -> immediate MATCH (exit 0)
+    let p1_b64 = find_case("p01_00");
+    let p1_path = tmp.write("p1.psbt.b64", p1_b64.as_bytes());
+    let p1_s = p1_path.to_str().expect("p1");
+
+    let (c1_code, c1_out, c1_err) = run_bin(
+        &["confirm", "--context", ctx_s, "--state", st_s, "--psbt", p1_s],
+        None,
+    );
+    assert_eq!(c1_code, 0, "payment 1 confirm failed: {c1_err}");
+    assert!(
+        base64_decode(String::from_utf8(c1_out).expect("utf8").trim())
+            .expect("b64")
+            .starts_with(b"psbt\xff")
+    );
+    assert!(state_path.is_file(), "state.json must be durably written");
+
+    // 2. A distinct transaction (`p01_21`, sequence 0xfffffffd so different txid!)
+    //    that reuses internal change address `1/0` reserved by Payment 1 MUST be
+    //    REJECTed (`unknown_output` because reserved change `1/0` is no longer fresh!).
+    let p_reuse_b64 = find_case("p01_21");
+    let p_reuse_path = tmp.write("p_reuse.psbt.b64", p_reuse_b64.as_bytes());
+    let p_reuse_s = p_reuse_path.to_str().expect("p_reuse");
+
+    let (reuse_code, reuse_out, reuse_err) = run_bin(
+        &[
+            "confirm",
+            "--context",
+            ctx_s,
+            "--state",
+            st_s,
+            "--psbt",
+            p_reuse_s,
+        ],
+        None,
+    );
+    assert_eq!(reuse_code, 4, "reusing reserved change 1/0 must REJECT: {reuse_err}");
+    assert!(reuse_out.is_empty());
+    assert!(reuse_err.contains("unknown_output"));
+
+    // 3. Payment 2 (`p01_05`: 199,000 sats to payee, no change output so no 1/0 collision,
+    //    exceeds payee_cap 100k, payment_cap 150k, and day_cap 90k) -> WAIT (exit 2, empty stdout).
+    let p2_b64 = find_case("p01_05");
+    let p2_bytes = base64_decode(&p2_b64).expect("p2 bytes");
+    let DecodeResult::Ok(p2_decoded) = decode(&p2_bytes) else {
+        panic!("decode p2");
+    };
+    let p2_txid_hex = format_display_txid(&p2_decoded.txid);
+    let p2_path = tmp.write("p2.psbt.b64", p2_b64.as_bytes());
+    let p2_s = p2_path.to_str().expect("p2");
+
+    let (c2_code, c2_out, c2_err) = run_bin(
+        &["confirm", "--context", ctx_s, "--state", st_s, "--psbt", p2_s],
+        None,
+    );
+    assert_eq!(c2_code, 2, "payment 2 must enter WAIT timed hold: {c2_err}");
+    assert!(c2_out.is_empty(), "WAIT must never emit signing bytes");
+    assert!(c2_err.contains("WAIT: timed hold started"));
+
+    // 4a. Phone clock jumps +48h without fresh chain sync -> HOLD (exit 3: stale_chain_data + hold_not_released).
+    let (unsynced_code, unsynced_out, unsynced_err) = run_bin(
+        &[
+            "release",
+            "--context",
+            ctx_s,
+            "--state",
+            st_s,
+            "--psbt",
+            p2_s,
+            "--now",
+            "1800172800",
+        ],
+        None,
+    );
+    assert_eq!(unsynced_code, 3, "unsynced +48h jump must HOLD: {unsynced_err}");
+    assert!(unsynced_out.is_empty());
+    assert!(unsynced_err.contains("stale_chain_data"));
+    assert!(unsynced_err.contains("hold_not_released"));
+
+    // 4b. Phone clock jumps +48h and stamps a fresh `synced_at`, while PoW header `mtp`
+    //     has only advanced +1h -> MUST stay in WAIT (exit 2: hold_not_released) with empty stdout!
+    let mut skewed_ctx = ctx_doc.clone();
+    let jumped_now = 1_800_000_000u64 + 172_800;
+    skewed_ctx["now"] = json!(jumped_now);
+    skewed_ctx["chain"]["synced_at"] = json!(jumped_now - 30);
+    skewed_ctx["chain"]["mtp"] = json!(1_800_000_000u64 + 3_600);
+    let skewed_ctx_path = tmp.write(
+        "context_clock_jump.json",
+        serde_json::to_vec_pretty(&skewed_ctx).expect("ctx").as_slice(),
+    );
+    let (early_code, early_out, early_err) = run_bin(
+        &[
+            "release",
+            "--context",
+            skewed_ctx_path.to_str().expect("skewed ctx"),
+            "--state",
+            st_s,
+            "--psbt",
+            p2_s,
+        ],
+        None,
+    );
+    assert_eq!(
+        early_code, 2,
+        "phone clock jump ahead without 24h chain MTP advance must stay WAIT: {early_err}"
+    );
+    assert!(early_out.is_empty());
+    assert!(early_err.contains("hold_not_released"));
+
+    // 5. Advance BOTH phone clock AND synced chain (`synced_at` and `mtp`) by +86,400s -> `release` succeeds (exit 0)!
+    let mut released_ctx = ctx_doc.clone();
+    let after_hold = 1_800_000_000u64 + 86_400;
+    released_ctx["now"] = json!(after_hold);
+    released_ctx["chain"]["synced_at"] = json!(after_hold - 60);
+    released_ctx["chain"]["mtp"] = json!(after_hold);
+    let rel_ctx_path = tmp.write(
+        "context_after_24h.json",
+        serde_json::to_vec_pretty(&released_ctx).expect("ctx").as_slice(),
+    );
+
+    // First test `cancel` on a separate copy of `state.json`: unauthenticated cancel frees the hold!
+    let cancel_state_path = tmp.path.join("state_for_cancel.json");
+    fs::copy(&state_path, &cancel_state_path).expect("copy state");
+    let cancel_st_s = cancel_state_path.to_str().expect("cancel state");
+    let (can_code, can_out, can_err) = run_bin(
+        &["cancel", "--state", cancel_st_s, "--txid", &p2_txid_hex],
+        None,
+    );
+    assert_eq!(can_code, 0, "cancel failed: {can_err}");
+    assert!(String::from_utf8_lossy(&can_out).contains(&p2_txid_hex));
+
+    // After cancel, `release` on that cancelled state must fail closed (HOLD, exit 3, empty stdout)!
+    let (post_can_code, post_can_out, _) = run_bin(
+        &[
+            "release",
+            "--context",
+            rel_ctx_path.to_str().expect("rel ctx"),
+            "--state",
+            cancel_st_s,
+            "--psbt",
+            p2_s,
+        ],
+        None,
+    );
+    assert_eq!(post_can_code, 3);
+    assert!(post_can_out.is_empty());
+
+    // Meanwhile on the uncanceled `state.json`, `release` after 24h on both clocks emits the Relay PSBT (exit 0)!
+    let (rel_code, rel_out, rel_err) = run_bin(
+        &[
+            "release",
+            "--context",
+            rel_ctx_path.to_str().expect("rel ctx"),
+            "--state",
+            st_s,
+            "--psbt",
+            p2_s,
+        ],
+        None,
+    );
+    assert_eq!(rel_code, 0, "release after 24h on both clocks failed: {rel_err}");
+    assert!(
+        base64_decode(String::from_utf8(rel_out).expect("utf8").trim())
+            .expect("b64")
+            .starts_with(b"psbt\xff")
+    );
+
+    // 6. `sync-spends`: if Payment 1's funding input is spent by a conflicting transaction with 6 confirmations,
+    //    Payment 1 is voided and its reserved change script `1/0` becomes available to `p01_21`!
+    let DecodeResult::Ok(p1_decoded) = decode(&base64_decode(&p1_b64).expect("p1")) else {
+        panic!("decode p1");
+    };
+    let in0 = p1_decoded.inputs[0].prevout;
+    let conflicting_txid = "99".repeat(32);
+    let spends_doc = json!([{
+        "txid": format_display_txid(&in0.txid),
+        "vout": in0.vout,
+        "spent_by": conflicting_txid,
+        "confirmations": 6
+    }]);
+    let spends_path = tmp.write(
+        "spends.json",
+        serde_json::to_vec(&spends_doc).expect("spends").as_slice(),
+    );
+    let (sp_code, _, sp_err) = run_bin(
+        &[
+            "sync-spends",
+            "--state",
+            cancel_st_s,
+            "--spends",
+            spends_path.to_str().expect("spends"),
+            "--now",
+            &after_hold.to_string(),
+            "--mtp",
+            &after_hold.to_string(),
+        ],
+        None,
+    );
+    assert_eq!(sp_code, 0, "sync-spends failed: {sp_err}");
+
+    let (reuse_ok_code, reuse_ok_out, reuse_ok_err) = run_bin(
+        &[
+            "confirm",
+            "--context",
+            rel_ctx_path.to_str().expect("rel ctx"),
+            "--state",
+            cancel_st_s,
+            "--psbt",
+            p_reuse_s,
+        ],
+        None,
+    );
+    assert_eq!(
+        reuse_ok_code, 0,
+        "after 6-conf conflicting spend voids p1, change 1/0 reservation is released: {reuse_ok_err}"
+    );
+    assert!(!reuse_ok_out.is_empty());
+}
+
+#[test]
+fn atomic_confirm_does_not_record_debit_when_p2wpkh_prev_tx_is_missing() {
+    let fixtures: Value = serde_json::from_str(&data_file("p01_fixtures.json")).expect("fixtures");
+    let tmp = TempDir::new("atomic_exposure");
+
+    // Build a PSBT identical to p01_00 EXCEPT omit NON_WITNESS_UTXO while supplying
+    // the verified UTXO in `chain.utxos` (and omitting `chain.prev_txs`).
+    // `rules::check` returns `MATCH`, but `relay::rebuild` cannot construct a P2WPKH
+    // PSBT without the full previous transaction (`RebuildError::MissingPrevTx`).
+    // `confirm` MUST return HOLD (3) with empty stdout and MUST NOT commit an approval!
+    let p01_00_raw =
+        base64_decode(fixtures["cases"][0]["psbt_base64"].as_str().expect("b64")).expect("b64");
+    let DecodeResult::Ok(p) = decode(&p01_00_raw) else {
+        panic!("decode p01_00");
+    };
+    let wu = p.inputs[0].witness_utxo.as_ref().expect("wu");
+
+    let unsigned = Tx {
+        version: p.tx_version,
+        inputs: vec![TxIn {
+            prevout: p.inputs[0].prevout,
+            script_sig: Vec::new(),
+            sequence: p.inputs[0].sequence,
+            witness: Vec::new(),
+        }],
+        outputs: p.outputs.iter().map(|o| o.txout.clone()).collect(),
+        locktime: p.locktime,
+    };
+    let mut wu_only_psbt = b"psbt\xff".to_vec();
+    let kv = |t: u8, kd: &[u8], v: &[u8], dst: &mut Vec<u8>| {
+        let mut k = vec![t];
+        k.extend_from_slice(kd);
+        tx::write_var_bytes(dst, &k);
+        tx::write_var_bytes(dst, v);
+    };
+    kv(0x00, &[], &unsigned.serialize_no_witness(), &mut wu_only_psbt);
+    wu_only_psbt.push(0x00);
+    let mut wu_bytes = Vec::new();
+    tx::write_txout(&mut wu_bytes, wu);
+    kv(0x01, &[], &wu_bytes, &mut wu_only_psbt);
+    let d_in = &p.inputs[0].derivations[0].origin;
+    let mut orig_in = d_in.fingerprint.to_vec();
+    for step in &d_in.path {
+        orig_in.extend_from_slice(&step.to_le_bytes());
+    }
+    kv(0x06, &d_in.key, &orig_in, &mut wu_only_psbt);
+    wu_only_psbt.push(0x00);
+    // Output 0 (payee), Output 1 (change)
+    wu_only_psbt.push(0x00);
+    let d_out = &p.outputs[1].derivations[0].origin;
+    let mut orig_out = d_out.fingerprint.to_vec();
+    for step in &d_out.path {
+        orig_out.extend_from_slice(&step.to_le_bytes());
+    }
+    kv(0x02, &d_out.key, &orig_out, &mut wu_only_psbt);
+    wu_only_psbt.push(0x00);
+
+    let mut ctx_doc = fixtures["context"].clone();
+    ctx_doc["chain"]["utxos"] = json!([{
+        "outpoint": {
+            "txid": format_display_txid(&p.inputs[0].prevout.txid),
+            "vout": p.inputs[0].prevout.vout
+        },
+        "txout": {
+            "value": wu.value,
+            "script": hex_encode(&wu.script)
+        }
+    }]);
+    let ctx_path = tmp.write(
+        "ctx.json",
+        serde_json::to_vec(&ctx_doc).expect("ctx").as_slice(),
+    );
+    let psbt_path = tmp.write("wu_only.psbt.b64", base64_encode(&wu_only_psbt).as_bytes());
+    let state_path = tmp.path.join("state.json");
+
+    let (code, stdout, stderr) = run_bin(
+        &[
+            "confirm",
+            "--context",
+            ctx_path.to_str().expect("ctx"),
+            "--state",
+            state_path.to_str().expect("st"),
+            "--psbt",
+            psbt_path.to_str().expect("psbt"),
+        ],
+        None,
+    );
+    assert_eq!(code, 3, "MissingPrevTx must HOLD before committing: {stderr}");
+    assert!(stdout.is_empty());
+    assert!(
+        !state_path.exists(),
+        "state.json must not record an approval when Relay QR cannot be built"
+    );
+}
+
+#[test]
+fn section7_tampering_classifier_and_evidence_bundle_export() {
+    let fixtures: Value = serde_json::from_str(&data_file("p01_fixtures.json")).expect("fixtures");
+    let tap_rec: Value =
+        serde_json::from_str(&data_file("taproot_regtest_recording.json")).expect("taproot");
+    let tmp = TempDir::new("evidence_export");
+
+    let ctx_path = tmp.write(
+        "ctx.json",
+        serde_json::to_vec(&fixtures["context"]).expect("ctx").as_slice(),
+    );
+    let ctx_s = ctx_path.to_str().expect("ctx");
+    let cases = fixtures["cases"].as_array().expect("cases");
+    let find_case = |id: &str| -> String {
+        cases
+            .iter()
+            .find(|c| c["id"].as_str() == Some(id))
+            .and_then(|c| c["psbt_base64"].as_str())
+            .expect("psbt")
+            .to_string()
+    };
+
+    // 1. Pre-sign tampering (`p01_10`: far change 1/999999 claiming owner fingerprint)
+    //    -> REJECT (4), `tampering_detected == true`, `compromise_advisory` populated,
+    //       exact raw PSBT SHA-256 and hex recorded in exported bundle!
+    let p10_b64 = find_case("p01_10");
+    let p10_raw = base64_decode(&p10_b64).expect("b64");
+    let p10_path = tmp.write("p01_10.b64", p10_b64.as_bytes());
+    let ev1_path = tmp.path.join("ev_p01_10.json");
+
+    let (code, stdout, _) = run_bin(
+        &[
+            "check",
+            "--context",
+            ctx_s,
+            "--psbt",
+            p10_path.to_str().expect("p10"),
+            "--export-evidence",
+            ev1_path.to_str().expect("ev1"),
+        ],
+        None,
+    );
+    assert_eq!(code, 4);
+    let human = String::from_utf8(stdout).expect("utf8");
+    assert!(human.contains("TAMPERING ALERT:"));
+    let ev1: Value =
+        serde_json::from_str(&fs::read_to_string(&ev1_path).expect("read ev1")).expect("json");
+    assert_eq!(ev1["stage"].as_str(), Some("pre_sign"));
+    assert_eq!(ev1["decision"].as_str(), Some("REJECT"));
+    assert_eq!(ev1["tampering_detected"].as_bool(), Some(true));
+    assert!(ev1["compromise_advisory"].as_str().is_some());
+    assert!(ev1["emergency_self_spend_advisory"].is_null());
+    let want_sha = hex_encode(&Sha256::digest(&p10_raw));
+    assert_eq!(ev1["raw_payload_sha256"].as_str(), Some(want_sha.as_str()));
+    assert_eq!(
+        ev1["raw_payload_hex"].as_str(),
+        Some(hex_encode(&p10_raw).as_str())
+    );
+
+    // 2. Non-tampering fee-cap rejection (`p01_06`: fee over 25 sat/vB cap)
+    //    -> REJECT (4), evidence exported, `tampering_detected == false` (no compromise alarm).
+    let p06_b64 = find_case("p01_06");
+    let p06_path = tmp.write("p01_06.b64", p06_b64.as_bytes());
+    let ev2_path = tmp.path.join("ev_p01_06.json");
+    let (c6_code, c6_out, _) = run_bin(
+        &[
+            "check",
+            "--context",
+            ctx_s,
+            "--psbt",
+            p06_path.to_str().expect("p06"),
+            "--export-evidence",
+            ev2_path.to_str().expect("ev2"),
+        ],
+        None,
+    );
+    assert_eq!(c6_code, 4);
+    assert!(!String::from_utf8(c6_out).expect("utf8").contains("TAMPERING ALERT:"));
+    let ev2: Value =
+        serde_json::from_str(&fs::read_to_string(&ev2_path).expect("read ev2")).expect("json");
+    assert_eq!(ev2["tampering_detected"].as_bool(), Some(false));
+    assert!(ev2["compromise_advisory"].is_null());
+
+    // 3. Post-sign tampering (`check-signed` with tampered Schnorr signature on Taproot recording)
+    //    -> REJECT (4), `tampering_detected == true`, AND `emergency_self_spend_advisory` populated (§7 step 5)!
+    let tap_ctx_path = tmp.write(
+        "tap_ctx.json",
+        serde_json::to_vec(&tap_rec["context"]).expect("ctx").as_slice(),
+    );
+    let tap_psbt_path = tmp.write(
+        "tap_unsigned.b64",
+        tap_rec["wallet_unsigned_psbt_base64"]
+            .as_str()
+            .expect("b64")
+            .as_bytes(),
+    );
+    let mut bad_signed = hex_decode(
+        tap_rec["signed_returns"]["sighash_default_raw_tx_hex"]
+            .as_str()
+            .expect("hex"),
+    )
+    .expect("decode hex");
+    let last_sig_byte = bad_signed.len() - 8;
+    bad_signed[last_sig_byte] ^= 0x01;
+    let ev3_path = tmp.path.join("ev_post_sign.json");
+
+    let (sc_code, sc_out, sc_err) = run_bin(
+        &[
+            "check-signed",
+            "--context",
+            tap_ctx_path.to_str().expect("tap ctx"),
+            "--approved-psbt",
+            tap_psbt_path.to_str().expect("tap psbt"),
+            "--signed",
+            "-",
+            "--export-evidence",
+            ev3_path.to_str().expect("ev3"),
+        ],
+        Some(hex_encode(&bad_signed).as_bytes()),
+    );
+    assert_eq!(sc_code, 4);
+    assert!(sc_out.is_empty());
+    assert!(sc_err.contains("TAMPERING ALERT:"));
+    assert!(sc_err.contains("EMERGENCY ACTION:"));
+    let ev3: Value =
+        serde_json::from_str(&fs::read_to_string(&ev3_path).expect("read ev3")).expect("json");
+    assert_eq!(ev3["stage"].as_str(), Some("post_sign"));
+    assert_eq!(ev3["tampering_detected"].as_bool(), Some(true));
+    assert!(ev3["compromise_advisory"].as_str().is_some());
+    assert!(
+        ev3["emergency_self_spend_advisory"]
+            .as_str()
+            .expect("step 5 advisory")
+            .contains("self output")
+    );
+}
