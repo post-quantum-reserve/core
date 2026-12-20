@@ -6,6 +6,7 @@
   "rule": "Deadlines are read through Clocks::rule (the earlier clock) and records are dated through Clocks::date (the later clock, refused past MAX_CLOCK_AHEAD); both come only from a Clocks that takes the phone and chain readings, the single clocks are readable only inside aegis-check, and State's methods take Clocks rather than separate times. Callers must pass the two real readings (External::clocks does); passing one twice is not caught by the types.",
   "checks": [
     "crates/aegis-check/src/time.rs",
+    "crates/aegis-check/src/state.rs",
     "crates/aegis-check/tests/state.rs",
     "crates/aegis-check/tests/relay_summary.rs"
   ],

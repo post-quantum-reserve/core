@@ -928,7 +928,7 @@ fn display_helpers() {
 /// Parity of `release_time` with the rules over every Lean WAIT vector: if
 /// the owner confirms now (keeping the vector's hold record when the rules
 /// would waive every exceeded cap with it, otherwise recording a fresh one at
-/// `now` that covers them), then with both clocks at the release time and a fresh sync the
+/// the later of `now` and the MTP, as `State::confirm` dates it, that covers them), then with both clocks at the release time and a fresh sync the
 /// transaction is no longer WAIT, and one second earlier it still is.
 #[test]
 fn release_time_is_when_lean_wait_vectors_release() {
@@ -964,7 +964,7 @@ fn release_time_is_when_lean_wait_vectors_release() {
         if kept.is_none() && !caps.is_empty() {
             confirmed.hold = Some(HoldRecord {
                 txid: p.txid,
-                confirmed_at: ctx.now,
+                confirmed_at: ctx.now.max(ctx.chain.mtp),
                 tip_at_confirm: ctx.chain.tip,
                 caps: caps.iter().map(|c| (c.clone(), 0)).collect(),
             });
