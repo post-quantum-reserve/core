@@ -11,15 +11,21 @@ data alone. The finalized transaction keeps the PSBT's unsigned transaction,
 and every signature verifies (BIP 143 or BIP 341 sighash, computed by embit)
 against the funding output the PSBT carries.
 """
+import glob
+import os
 import sys
-from importlib.metadata import version
 
-assert version("embit") == "0.8.0", f"recorded with embit 0.8.0, found {version('embit')}"
-
+import embit
 from embit import bip32, bip39, ec
 from embit.finalizer import finalize_psbt
 from embit.psbt import PSBT
 from embit.script import p2pkh_from_p2wpkh
+
+# Recorded with embit 0.8.0: refuse any other installed version. (Read from
+# the installed distribution's directory name, without a module loader.)
+_site = os.path.dirname(os.path.dirname(os.path.abspath(embit.__file__)))
+_dists = [os.path.basename(d) for d in glob.glob(os.path.join(_site, "embit-*.dist-info"))]
+assert _dists == ["embit-0.8.0.dist-info"], f"recorded with embit 0.8.0, found {_dists}"
 
 seed = bip39.mnemonic_to_seed("abandon " * 11 + "about")
 root = bip32.HDKey.from_seed(seed)

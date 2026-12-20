@@ -765,15 +765,28 @@ fn summary_hides_disputed_and_unverified_funding() {
         });
     }
     let s = summarize(&g.ctx, &p, Network::Mainnet);
-    // InputNotOwned (HOLD); the inputs' P2WPKH derivations no longer match
-    // the claimed scripts, which also makes it REJECT.
+    // The claimed P2TR scripts are not in the P2WPKH account, so each input
+    // is InputNotOwned (HOLD; no derivation check runs). The inflated claimed
+    // total, 120,000 against 97,919 out, makes the fee 22,081, above the
+    // 4,160 cap (20 sat/vB x 208 vB), so FeeOverCap makes it REJECT.
     assert!(
         s.findings
             .contains(&Finding::InputNotOwned(p.inputs[0].prevout)),
         "{:?}",
         s.findings
     );
-    assert_ne!(s.decision, Decision::Matched);
+    assert!(
+        s.findings.iter().any(|f| matches!(
+            f,
+            Finding::FeeOverCap {
+                fee: 22_081,
+                cap: 4_160
+            }
+        )),
+        "{:?}",
+        s.findings
+    );
+    assert_eq!(s.decision, Decision::Reject);
     assert!(s
         .inputs
         .iter()
@@ -964,6 +977,6 @@ fn release_time_is_when_lean_wait_vectors_release() {
         assert_eq!(at(r - 1), Decision::Wait, "{}: released before {r}", v.name);
         n += 1;
     }
-    assert!(n > 0);
-    eprintln!("{n} WAIT vectors");
+    // The count the crate README states.
+    assert_eq!(n, 31);
 }
