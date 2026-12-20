@@ -22,6 +22,7 @@ const FINGERPRINT: [u8; 4] = [0xa5, 0x0e, 0x91, 0x5c];
 const ATTACKER: &str = "0014666666666666666666666666666666666666666666";
 
 struct Recording {
+    name: &'static str,
     enrollment: Enrollment,
     funding_raw: Vec<u8>,
     funding: Tx,
@@ -72,6 +73,7 @@ fn load(name: &'static str) -> Recording {
         })
         .collect();
     Recording {
+        name,
         enrollment: Enrollment {
             kind: ScriptKind::P2wpkh,
             xpub: Xpub::parse(ins["account"].as_str().unwrap()).unwrap(),
@@ -461,4 +463,515 @@ fn chain_state_changes_the_decision() {
         Decision::Wait,
         "other cap"
     );
+}
+
+// ------------------------------------------------------------ §5.4 signed return
+
+use aegis_check::signed::{check_signed, Approved, SignedFinding};
+use aegis_check::tx::sha256d;
+use k256::elliptic_curve::PrimeField;
+
+/// The approval of the honest recording, and the signed transaction the Trezor
+/// produced and Core mined.
+fn approval(r: &Recording) -> (Approved, Tx, Vec<u8>) {
+    let ctx = context(r);
+    let bytes = psbt_bytes(r, &r.unsigned, &r.funding_raw, (1, r.change.1));
+    let DecodeResult::Ok(p) = decode(&bytes) else {
+        panic!("decode")
+    };
+    let a = Approved::new(&ctx, &p).expect("MATCH");
+    let d: Value = serde_json::from_str(&repo_file(&format!(
+        "aegis/payments/experiments/regtest/{}",
+        r.name
+    )))
+    .unwrap();
+    let raw = hex(d["signed"].as_str().unwrap());
+    (a, tx::parse_tx(&raw, true).unwrap(), raw)
+}
+
+/// An unfinalized (`finalized = false`) or finalized PSBT v0 return carrying
+/// the signed transaction's witnesses.
+fn signed_psbt(unsigned: &Tx, signed: &Tx, finalized: bool) -> Vec<u8> {
+    let mut out = b"psbt\xff".to_vec();
+    record(&mut out, 0x00, &[], &unsigned.serialize_no_witness());
+    out.push(0);
+    for i in &signed.inputs {
+        if finalized {
+            let mut w = Vec::new();
+            tx::write_compact(&mut w, i.witness.len() as u64);
+            for item in &i.witness {
+                tx::write_var_bytes(&mut w, item);
+            }
+            record(&mut out, 0x08, &[], &w);
+        } else {
+            record(&mut out, 0x02, &i.witness[1], &i.witness[0]);
+        }
+        out.push(0);
+    }
+    out.resize(out.len() + unsigned.outputs.len(), 0);
+    out
+}
+
+fn wtxid_display(raw: &[u8]) -> String {
+    display(&sha256d(raw))
+}
+
+#[test]
+fn signed_recordings_match_in_every_return_form() {
+    for name in NAMES {
+        let r = load(name);
+        let (a, signed, raw) = approval(&r);
+        let d: Value = serde_json::from_str(&repo_file(&format!(
+            "aegis/payments/experiments/regtest/{name}"
+        )))
+        .unwrap();
+        // Independent anchor: Core's wtxid for the transaction it mined.
+        assert_eq!(
+            wtxid_display(&raw),
+            d["wtxid"].as_str().unwrap(),
+            "{name}: wtxid"
+        );
+        for (form, bytes) in [
+            ("raw", raw.clone()),
+            ("partial sigs", signed_psbt(&r.unsigned, &signed, false)),
+            ("finalized", signed_psbt(&r.unsigned, &signed, true)),
+        ] {
+            let c = check_signed(&a, &bytes);
+            assert_eq!(
+                c.decision,
+                Decision::Matched,
+                "{name} {form}: {:?}",
+                c.findings
+            );
+            assert_eq!(
+                c.tx.as_deref(),
+                Some(&raw[..]),
+                "{name} {form}: broadcast bytes"
+            );
+        }
+    }
+}
+
+fn rejects(a: &Approved, bytes: &[u8], what: &str, want: SignedFinding) {
+    let c = check_signed(a, bytes);
+    assert_eq!(c.decision, want.severity(), "{what}: {:?}", c.findings);
+    assert!(c.findings.contains(&want), "{what}: {:?}", c.findings);
+    assert_eq!(c.tx, None, "{what}");
+}
+
+/// Re-encode an ECDSA signature (with its sighash byte) with S replaced by n − S.
+fn high_s(sig: &[u8]) -> Vec<u8> {
+    let (r, s) = aegis_check::signed::strict_der(sig).unwrap();
+    let mut s32 = [0u8; 32];
+    let s = if s.len() == 33 { &s[1..] } else { s };
+    s32[32 - s.len()..].copy_from_slice(s);
+    let neg = -k256::Scalar::from_repr(s32.into()).unwrap();
+    let mut s_new = neg.to_repr().to_vec();
+    if s_new[0] & 0x80 != 0 {
+        s_new.insert(0, 0);
+    }
+    let mut out = vec![0x30, 0, 0x02, r.len() as u8];
+    out.extend_from_slice(r);
+    out.extend([0x02, s_new.len() as u8]);
+    out.extend_from_slice(&s_new);
+    out[1] = (out.len() - 2) as u8;
+    out.push(sig[sig.len() - 1]);
+    out
+}
+
+#[test]
+fn tampered_signed_returns_do_not_match() {
+    for name in NAMES {
+        let r = load(name);
+        let (a, signed, _) = approval(&r);
+        let edit = |f: &dyn Fn(&mut Tx)| {
+            let mut t = signed.clone();
+            f(&mut t);
+            t.serialize()
+        };
+        let last = signed.inputs.len() - 1;
+
+        rejects(
+            &a,
+            &edit(&|t| t.outputs[0].value -= 1),
+            "output changed",
+            SignedFinding::NotApproved,
+        );
+        rejects(
+            &a,
+            &edit(&|t| t.locktime += 1),
+            "locktime changed",
+            SignedFinding::NotApproved,
+        );
+        rejects(
+            &a,
+            &edit(&|t| t.inputs[0].script_sig = vec![0x00]),
+            "scriptSig",
+            SignedFinding::ScriptSigNotEmpty(0),
+        );
+        rejects(
+            &a,
+            &edit(&|t| t.inputs[0].witness.push(vec![])),
+            "extra item",
+            SignedFinding::WitnessShape(0),
+        );
+        rejects(
+            &a,
+            &edit(&|t| t.inputs[last].witness.clear()),
+            "missing witness",
+            SignedFinding::WitnessShape(last),
+        );
+        rejects(
+            &a,
+            &edit(&|t| *t.inputs[0].witness[0].last_mut().unwrap() = 0x81),
+            "ALL|ANYONECANPAY",
+            SignedFinding::SighashNotAll(0),
+        );
+        rejects(
+            &a,
+            &edit(&|t| *t.inputs[0].witness[0].last_mut().unwrap() = 0x03),
+            "SINGLE",
+            SignedFinding::SighashNotAll(0),
+        );
+        rejects(
+            &a,
+            &edit(&|t| t.inputs[0].witness[0] = high_s(&t.inputs[0].witness[0])),
+            "high S",
+            SignedFinding::HighS(0),
+        );
+        rejects(
+            &a,
+            &edit(&|t| {
+                let w = &mut t.inputs[0].witness[0];
+                // Pad R with a needless zero byte: not strict DER.
+                w.insert(4, 0);
+                w[3] += 1;
+                w[1] += 1;
+            }),
+            "padded R",
+            SignedFinding::SignatureEncoding(0),
+        );
+        rejects(
+            &a,
+            &edit(&|t| t.inputs[0].witness[0][10] ^= 1),
+            "R bit flipped",
+            SignedFinding::BadSignature(0),
+        );
+        rejects(
+            &a,
+            &edit(&|t| {
+                // The same point, uncompressed: k256 gives the SEC1 encoding.
+                let k = k256::PublicKey::from_sec1_bytes(&t.inputs[0].witness[1]).unwrap();
+                use k256::elliptic_curve::sec1::ToEncodedPoint;
+                t.inputs[0].witness[1] = k.to_encoded_point(false).as_bytes().to_vec();
+            }),
+            "uncompressed key",
+            SignedFinding::KeyNotCompressed(0),
+        );
+        rejects(
+            &a,
+            &edit(&|t| t.inputs[0].witness[1][1] ^= 1),
+            "other key",
+            SignedFinding::KeyMismatch(0),
+        );
+        if signed.inputs.len() > 1 {
+            // Two inputs' witnesses swapped: each key belongs to another script.
+            rejects(
+                &a,
+                &edit(&|t| {
+                    let w = t.inputs[0].witness.clone();
+                    t.inputs[0].witness = t.inputs[1].witness.clone();
+                    t.inputs[1].witness = w;
+                }),
+                "witnesses swapped",
+                SignedFinding::KeyMismatch(0),
+            );
+        }
+        let mut trailing = signed.serialize();
+        trailing.push(0);
+        rejects(
+            &a,
+            &trailing,
+            "trailing byte",
+            SignedFinding::MalformedTx(tx::ParseError::TrailingBytes),
+        );
+
+        // PSBT returns. A second PARTIAL_SIG on input 0, under the generator
+        // point as key: the phone will not choose between signatures.
+        let global_len = {
+            let mut g = Vec::new();
+            record(&mut g, 0x00, &[], &r.unsigned.serialize_no_witness());
+            g.len() + 1
+        };
+        let mut b = signed_psbt(&r.unsigned, &signed, false);
+        let mut extra = Vec::new();
+        let g = hex("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798");
+        record(&mut extra, 0x02, &g, &signed.inputs[0].witness[0]);
+        b.splice(5 + global_len..5 + global_len, extra);
+        rejects(&a, &b, "two partial sigs", SignedFinding::NotFinalizable(0));
+
+        let mut tap = b"psbt\xff".to_vec();
+        record(&mut tap, 0x00, &[], &r.unsigned.serialize_no_witness());
+        tap.push(0);
+        for _ in &signed.inputs {
+            record(&mut tap, 0x13, &[], &[1u8; 64]);
+            tap.push(0);
+        }
+        tap.resize(tap.len() + signed.outputs.len(), 0);
+        rejects(
+            &a,
+            &tap,
+            "TAP_KEY_SIG on P2WPKH",
+            SignedFinding::NotFinalizable(0),
+        );
+
+        let mut unsigned_return = b"psbt\xff".to_vec();
+        record(
+            &mut unsigned_return,
+            0x00,
+            &[],
+            &r.unsigned.serialize_no_witness(),
+        );
+        unsigned_return.push(0);
+        unsigned_return.resize(
+            unsigned_return.len() + signed.inputs.len() + signed.outputs.len(),
+            0,
+        );
+        rejects(
+            &a,
+            &unsigned_return,
+            "not signed",
+            SignedFinding::NotFinalizable(0),
+        );
+
+        if signed.inputs.len() > 1 {
+            // Input 0 finalized, the others left with partial sigs.
+            let fin = signed_psbt(&r.unsigned, &signed, true);
+            let part = signed_psbt(&r.unsigned, &signed, false);
+            let map_len = |b: &[u8]| {
+                let mut rd = tx::Reader::new(b);
+                while !rd.var_bytes().unwrap().is_empty() {
+                    rd.var_bytes().unwrap();
+                }
+                b.len() - rd.remaining()
+            };
+            let (f0, p0) = (&fin[5 + global_len..], &part[5 + global_len..]);
+            let mut mixed = fin[..5 + global_len].to_vec();
+            mixed.extend_from_slice(&f0[..map_len(f0)]);
+            mixed.extend_from_slice(&p0[map_len(p0)..]);
+            rejects(
+                &a,
+                &mixed,
+                "partly finalized",
+                SignedFinding::PartlyFinalized,
+            );
+        }
+
+        let mut v1 = b"psbt\xff".to_vec();
+        record(&mut v1, 0xfb, &[], &1u32.to_le_bytes());
+        v1.push(0);
+        rejects(
+            &a,
+            &v1,
+            "PSBT version 1",
+            SignedFinding::UnsupportedPsbtVersion(1),
+        );
+
+        // A tighter fee cap at approval: the recheck refuses.
+        let tight = Approved::from_parts(a.tx().clone(), a.funding().to_vec(), 0).unwrap();
+        let c = check_signed(&tight, &signed.serialize());
+        assert_eq!(c.decision, Decision::Reject, "{name}: fee");
+        assert!(
+            matches!(c.findings[..], [SignedFinding::FeeOverCap { .. }]),
+            "{name}: {:?}",
+            c.findings
+        );
+    }
+}
+
+#[test]
+fn only_a_matched_psbt_can_be_approved() {
+    let r = load("fixture.json");
+    let bytes = psbt_bytes(&r, &r.unsigned, &r.funding_raw, (1, r.change.1));
+    let DecodeResult::Ok(p) = decode(&bytes) else {
+        panic!("decode")
+    };
+    let mut tight = context(&r);
+    tight.rules.payment_cap = r.amount;
+    assert_eq!(Approved::new(&tight, &p), Err(Decision::Wait));
+    let mut stale = context(&r);
+    stale.chain.synced_at = NOW - 2 * 86400;
+    assert_eq!(Approved::new(&stale, &p), Err(Decision::Hold));
+}
+
+/// Single-byte mutations of every return form: the check never panics, and
+/// anything that still MATCHes broadcasts exactly the transaction Core mined.
+#[test]
+fn mutated_signed_returns_never_match_anything_else() {
+    let r = load("three.json");
+    let (a, signed, raw) = approval(&r);
+    let mut seed: u64 = 0x5eed_1234;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let mut matched = 0;
+    for base in [
+        raw.clone(),
+        signed_psbt(&r.unsigned, &signed, false),
+        signed_psbt(&r.unsigned, &signed, true),
+    ] {
+        for _ in 0..1500 {
+            let mut b = base.clone();
+            let at = (next() % b.len() as u64) as usize;
+            b[at] ^= 1 + (next() % 255) as u8;
+            let c = check_signed(&a, &b);
+            if c.decision == Decision::Matched {
+                matched += 1;
+                assert_eq!(c.tx.as_deref(), Some(&raw[..]), "mutation at {at}");
+            }
+        }
+    }
+    // Only bytes the signed transaction does not contain (PSBT key data of a
+    // finalized return, for example) can change and still MATCH.
+    assert!(matched < 500, "{matched}");
+}
+
+/// The signed return as PSBT v2 (BIP 370): the transaction in v2 fields, the
+/// signatures as `PARTIAL_SIG` or `FINAL_SCRIPTWITNESS`. `extra_global` adds
+/// records to the global map.
+fn signed_psbt_v2(unsigned: &Tx, signed: &Tx, finalized: bool, extra_global: &[u8]) -> Vec<u8> {
+    let mut out = b"psbt\xff".to_vec();
+    record(&mut out, 0x02, &[], &unsigned.version.to_le_bytes());
+    record(&mut out, 0x03, &[], &unsigned.locktime.to_le_bytes());
+    let mut n = Vec::new();
+    tx::write_compact(&mut n, unsigned.inputs.len() as u64);
+    record(&mut out, 0x04, &[], &n);
+    n.clear();
+    tx::write_compact(&mut n, unsigned.outputs.len() as u64);
+    record(&mut out, 0x05, &[], &n);
+    record(&mut out, 0xfb, &[], &2u32.to_le_bytes());
+    out.extend_from_slice(extra_global);
+    out.push(0);
+    for (u, i) in unsigned.inputs.iter().zip(&signed.inputs) {
+        record(&mut out, 0x0e, &[], &u.prevout.txid);
+        record(&mut out, 0x0f, &[], &u.prevout.vout.to_le_bytes());
+        record(&mut out, 0x10, &[], &u.sequence.to_le_bytes());
+        if finalized {
+            let mut w = Vec::new();
+            tx::write_compact(&mut w, i.witness.len() as u64);
+            for item in &i.witness {
+                tx::write_var_bytes(&mut w, item);
+            }
+            record(&mut out, 0x08, &[], &w);
+        } else {
+            record(&mut out, 0x02, &i.witness[1], &i.witness[0]);
+        }
+        out.push(0);
+    }
+    for o in &unsigned.outputs {
+        record(&mut out, 0x03, &[], &o.value.to_le_bytes());
+        record(&mut out, 0x04, &[], &o.script);
+        out.push(0);
+    }
+    out
+}
+
+#[test]
+fn psbt_v2_returns_match_and_mixed_versions_do_not() {
+    for name in NAMES {
+        let r = load(name);
+        let (a, signed, raw) = approval(&r);
+        for finalized in [false, true] {
+            let c = check_signed(&a, &signed_psbt_v2(&r.unsigned, &signed, finalized, &[]));
+            assert_eq!(
+                c.decision,
+                Decision::Matched,
+                "{name} v2 {finalized}: {:?}",
+                c.findings
+            );
+            assert_eq!(c.tx.as_deref(), Some(&raw[..]), "{name} v2 {finalized}");
+        }
+
+        // A v2 return that also carries UNSIGNED_TX, holding another transaction.
+        let mut other = r.unsigned.clone();
+        other.outputs[0].script = hex(ATTACKER);
+        let mut extra = Vec::new();
+        record(&mut extra, 0x00, &[], &other.serialize_no_witness());
+        for finalized in [false, true] {
+            rejects(
+                &a,
+                &signed_psbt_v2(&r.unsigned, &signed, finalized, &extra),
+                "v2 with UNSIGNED_TX",
+                SignedFinding::FieldForOtherVersion,
+            );
+        }
+
+        // A v0 return with v2 fields: PSBT_OUT_SCRIPT paying the attacker on
+        // output 0, then PSBT_GLOBAL_TX_VERSION, then PSBT_IN_SEQUENCE.
+        let global_len = {
+            let mut g = Vec::new();
+            record(&mut g, 0x00, &[], &r.unsigned.serialize_no_witness());
+            g.len()
+        };
+        for finalized in [false, true] {
+            let base = signed_psbt(&r.unsigned, &signed, finalized);
+            let map_len = |b: &[u8]| {
+                let mut rd = tx::Reader::new(b);
+                while !rd.var_bytes().unwrap().is_empty() {
+                    rd.var_bytes().unwrap();
+                }
+                b.len() - rd.remaining()
+            };
+            let mut at = 5 + global_len + 1;
+            for _ in &signed.inputs {
+                at += map_len(&base[at..]);
+            }
+            let mut script = Vec::new();
+            record(&mut script, 0x04, &[], &hex(ATTACKER));
+            let mut out_script = base.clone();
+            out_script.splice(at..at, script);
+            let mut version = Vec::new();
+            record(&mut version, 0x02, &[], &2u32.to_le_bytes());
+            let mut tx_version = base.clone();
+            tx_version.splice(5 + global_len..5 + global_len, version);
+            let mut seq = Vec::new();
+            record(&mut seq, 0x10, &[], &0u32.to_le_bytes());
+            let mut in_seq = base.clone();
+            in_seq.splice(5 + global_len + 1..5 + global_len + 1, seq);
+            for (what, b) in [
+                ("OUT_SCRIPT", out_script),
+                ("TX_VERSION", tx_version),
+                ("IN_SEQUENCE", in_seq),
+            ] {
+                rejects(&a, &b, what, SignedFinding::FieldForOtherVersion);
+            }
+        }
+    }
+}
+
+#[test]
+fn fee_recheck_is_exact_at_the_cap() {
+    for name in NAMES {
+        let r = load(name);
+        let (a, signed, _) = approval(&r);
+        let funded: u64 = a.funding().iter().map(|o| o.value).sum();
+        let paid: u64 = r.unsigned.outputs.iter().map(|o| o.value).sum();
+        let fee = (funded - paid) as u128;
+        assert!(fee <= a.fee_cap(), "{name}: approved fee within its cap");
+        let at = |cap| Approved::from_parts(a.tx().clone(), a.funding().to_vec(), cap).unwrap();
+        assert_eq!(
+            check_signed(&at(fee), &signed.serialize()).decision,
+            Decision::Matched,
+            "{name}: cap = fee"
+        );
+        let c = check_signed(&at(fee - 1), &signed.serialize());
+        assert_eq!(
+            c.findings,
+            vec![SignedFinding::FeeOverCap { fee, cap: fee - 1 }],
+            "{name}: cap = fee - 1"
+        );
+    }
 }

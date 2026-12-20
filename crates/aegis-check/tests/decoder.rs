@@ -5,6 +5,7 @@
 mod support;
 
 use aegis_check::psbt::{decode, DecodeResult, Malformed, Map};
+use aegis_check::rules::GlobalKey;
 use aegis_check::tx::{self, ParseError};
 use support::hex;
 
@@ -264,5 +265,90 @@ fn negative_witness_utxo_amount_is_malformed() {
     assert_eq!(
         decode(&b),
         DecodeResult::Malformed(Malformed::BadField(Map::Input, 0x01))
+    );
+}
+
+/// Key-list deduplication is not quadratic either: 100,000 distinct unknown
+/// key types in one input map (each its own `Other` key) decode quickly.
+#[test]
+fn many_unknown_key_types_decode_quickly() {
+    let m = minimal();
+    let sep = m.len() - 2;
+    let mut b = m[..sep].to_vec();
+    for i in 0..100_000u64 {
+        let mut k = Vec::new();
+        tx::write_compact(&mut k, 0x1000 + i);
+        tx::write_var_bytes(&mut b, &k);
+        tx::write_var_bytes(&mut b, &[]);
+    }
+    b.extend(&m[sep..]);
+    let t = std::time::Instant::now();
+    let DecodeResult::Ok(p) = decode(&b) else {
+        panic!("expected Ok")
+    };
+    assert_eq!(p.inputs[0].keys.len(), 100_000);
+    assert!(t.elapsed().as_secs() < 2, "took {:?}", t.elapsed());
+}
+
+/// Global keys are a set of key types, like input and output keys: two
+/// global records of one type (distinct key data) list that type once, so
+/// the rules give one `GlobalKeyNotAllowed` for it, as Lean's decoded view.
+#[test]
+fn repeated_global_key_type_is_listed_once() {
+    let m = minimal();
+    // The global map ends just before the separator that precedes the input
+    // map: insert two proprietary records with distinct key data there.
+    let sep = m.len() - 3;
+    let mut b = m[..sep].to_vec();
+    for i in 0..2u8 {
+        tx::write_var_bytes(&mut b, &[0xfc, i]);
+        tx::write_var_bytes(&mut b, &[]);
+    }
+    b.extend(&m[sep..]);
+    let DecodeResult::Ok(p) = decode(&b) else {
+        panic!("expected Ok, got {:?}", decode(&b));
+    };
+    assert_eq!(
+        p.global_keys,
+        vec![GlobalKey::UnsignedTx, GlobalKey::Proprietary]
+    );
+}
+
+/// The version decides how the other global fields are read, so an unknown
+/// version is Unsupported (HOLD) even when a field it carries would be
+/// malformed under v0 or v2 rules.
+#[test]
+fn unknown_version_is_unsupported_before_field_checks() {
+    let mut m = minimal();
+    let end = m.len() - 3;
+    // PSBT_GLOBAL_VERSION = 3, then PSBT_GLOBAL_TX_VERSION with a 1-byte value.
+    m.splice(
+        end..end,
+        [
+            0x01, 0xfb, 0x04, 0x03, 0x00, 0x00, 0x00, 0x01, 0x02, 0x01, 0x00,
+        ],
+    );
+    assert_eq!(decode(&m), DecodeResult::Unsupported(3));
+}
+
+/// BIP 371: a `PSBT_IN_TAP_LEAF_SCRIPT` value is `<script> <leaf version>`,
+/// so it holds at least the leaf-version byte. An empty value is malformed.
+#[test]
+fn empty_tap_leaf_script_value_is_malformed() {
+    let m = minimal();
+    let sep = m.len() - 2;
+    let build = |value: &[u8]| {
+        let mut b = m[..sep].to_vec();
+        let mut key = vec![0x15];
+        key.extend([0xc0; 33]);
+        tx::write_var_bytes(&mut b, &key);
+        tx::write_var_bytes(&mut b, value);
+        b.extend(&m[sep..]);
+        b
+    };
+    assert!(matches!(decode(&build(&[0x51, 0xc0])), DecodeResult::Ok(_)));
+    assert_eq!(
+        decode(&build(&[])),
+        DecodeResult::Malformed(Malformed::BadField(Map::Input, 0x15))
     );
 }

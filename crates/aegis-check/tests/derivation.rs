@@ -234,11 +234,11 @@ fn bip84_enrollment() -> Enrollment {
     }
 }
 
-/// The account table is never built past what the rules can accept: a window
-/// above 1,000 (WindowTooLarge), an unsupported kind, or a chain bound above
+/// The account table is bounded: a chain whose bound is above
 /// `MAX_ACCOUNT_KEYS` (for example an inflated `highest_used` from a chain
-/// source) gives no keys at once, which fails safe, rather than up to 2^32
-/// derivations.
+/// source) contributes no keys, which fails safe, rather than up to 2^32
+/// derivations, while the other chain is still derived. An unsupported kind
+/// gives no keys at all.
 #[test]
 fn account_table_is_bounded() {
     let e = bip84_enrollment();
@@ -264,7 +264,21 @@ fn account_table_is_bounded() {
             internal: 20,
         },
     );
-    assert!(a.keys.is_empty());
+    // The oversized chain derives nothing; the other is still derived.
+    assert!(a.keys.iter().all(|k| k.chain == Chain::Internal));
+    assert_eq!(a.keys.len(), 20);
+    let a = e.account(
+        PerChain {
+            external: None,
+            internal: Some(u32::MAX - 1),
+        },
+        PerChain {
+            external: 20,
+            internal: 20,
+        },
+    );
+    assert!(a.keys.iter().all(|k| k.chain == Chain::External));
+    assert_eq!(a.keys.len(), 20);
     let mut other = e.clone();
     other.kind = ScriptKind::P2pkh;
     assert!(other
@@ -296,4 +310,33 @@ fn enrollment_xpub_must_match_its_path() {
     let mut wrong = e.clone();
     wrong.account_path = vec![84 + H, H, 1 + H];
     assert_eq!(wrong.derive(Chain::External, 0), Err(Bip32Error::BadKey));
+}
+
+/// An over-long string is refused before any Base58 work: 82 bytes need at
+/// most 112 Base58 characters, so a 100,000-character string must fail fast.
+#[test]
+fn overlong_xpub_string_fails_fast() {
+    let s = "z".repeat(100_000);
+    let t = std::time::Instant::now();
+    assert_eq!(Xpub::parse(&s), Err(Bip32Error::Length));
+    assert!(t.elapsed().as_millis() < 100, "took {:?}", t.elapsed());
+}
+
+/// A window above 1,000 is the rules' `WindowTooLarge` (HOLD). The table is
+/// still derived while the bound is within `MAX_ACCOUNT_KEYS`, so the owner's
+/// own change is still recognised and does not turn that HOLD into an
+/// `UnknownOutput` REJECT.
+#[test]
+fn wide_window_still_derives_the_table() {
+    let a = bip84_enrollment().account(
+        PerChain {
+            external: None,
+            internal: None,
+        },
+        PerChain {
+            external: 1,
+            internal: 1001,
+        },
+    );
+    assert_eq!(a.keys.len(), 1002);
 }

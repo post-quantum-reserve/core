@@ -10,7 +10,7 @@ description = "Aegis phone verifier reference checker: PSBT v0/v2 reader, BIP32 
 sha2 = { version = "0.10", default-features = false }
 hmac = { version = "0.12", default-features = false }
 ripemd = { version = "0.1", default-features = false }
-k256 = { version = "0.13", default-features = false, features = ["arithmetic"] }
+k256 = { version = "0.13", default-features = false, features = ["arithmetic", "ecdsa", "schnorr"] }
 
 [dev-dependencies]
 serde_json = "1"
