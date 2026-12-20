@@ -77,6 +77,11 @@ Maintainers do not review PRs with failing CI. Before opening a PR or marking it
    python3 scripts/repo_lint.py --verbose
    ```
    Run `python3 -m unittest discover -s scripts -p 'test_*.py' -v` when modifying `scripts/` or `lessons/`.
+5. **Gate G3d — Aegis Public-API Snapshots:** when touching `crates/aegis-*`:
+   ```bash
+   python3 scripts/public_api.py
+   ```
+   A difference fails CI. If the API change is intended, run it with `--bless`, commit the updated `public-api.txt` and say why in the PR description. A new `crates/aegis-*` crate needs its snapshot in the same PR.
 
 ---
 

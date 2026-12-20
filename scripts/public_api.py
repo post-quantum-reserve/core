@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""Check or update the public-API snapshots of the Aegis library crates.
+
+Every crate under crates/aegis-*/ ships as a library (the phone app and
+other wallets link against it), so a refactor must not change its public
+API without a reviewer seeing it. Each such crate keeps its API, as listed
+by cargo-public-api, in crates/<crate>/public-api.txt. CI fails when the
+listed API differs from the snapshot, or when an Aegis crate has none.
+
+    python3 scripts/public_api.py            # check (what CI runs)
+    python3 scripts/public_api.py --bless    # rewrite the snapshots
+    python3 scripts/public_api.py --print-toolchain
+
+The rustdoc JSON format and its rendering change between nightlies and
+tool releases, so both are pinned here and CI installs these exact ones.
+Bump them together and re-bless in a PR of their own.
+"""
+
+from __future__ import annotations
+
+import argparse
+import difflib
+import re
+import subprocess
+import sys
+from pathlib import Path
+from typing import Callable
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOLCHAIN = "nightly-2026-12-20"
+TOOL_VERSION = "0.53.0"
+SNAPSHOT = "public-api.txt"
+# -ss: leave out blanket impls (`impl<T> From<T> for T`) and auto-trait impls
+# (Send, Sync, Unpin), which change with the standard library, not with us.
+# Derived impls such as Clone and Eq stay: they are API.
+FLAGS = ["-ss", "--color", "never"]
+
+Runner = Callable[[list[str]], str]
+
+
+def aegis_crates(root: Path = ROOT) -> list[tuple[str, Path]]:
+    """Return (package name, crate dir) for every crates/aegis-*/ crate."""
+    found = []
+    for manifest in sorted(root.glob("crates/aegis-*/Cargo.toml")):
+        text = manifest.read_text(encoding="utf-8")
+        match = re.search(r'(?m)^\[package\][^\[]*?^name\s*=\s*"([^"]+)"', text)
+        if not match:
+            raise SystemExit(f"{manifest}: no [package] name")
+        found.append((match.group(1), manifest.parent))
+    return found
+
+
+def run(cmd: list[str]) -> str:
+    proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True)
+    if proc.returncode != 0:
+        sys.stderr.write(proc.stderr)
+        raise SystemExit(f"command failed ({proc.returncode}): {' '.join(cmd)}")
+    return proc.stdout
+
+
+def tool_version(runner: Runner) -> str:
+    out = runner(["cargo", "public-api", "--version"])
+    match = re.search(r"(\d+\.\d+\.\d+)", out)
+    return match.group(1) if match else out.strip()
+
+
+def listed_api(package: str, runner: Runner) -> str:
+    out = runner(["cargo", f"+{TOOLCHAIN}", "public-api", "-p", package, *FLAGS])
+    return out if out.endswith("\n") else out + "\n"
+
+
+def main(argv: list[str] | None = None, runner: Runner = run, root: Path = ROOT) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--bless", action="store_true", help="rewrite the snapshots")
+    parser.add_argument("--print-toolchain", action="store_true",
+                        help="print the pinned nightly and cargo-public-api version")
+    args = parser.parse_args(argv)
+
+    if args.print_toolchain:
+        print(f"{TOOLCHAIN} {TOOL_VERSION}")
+        return 0
+
+    have = tool_version(runner)
+    if have != TOOL_VERSION:
+        print(f"cargo-public-api {have} found, {TOOL_VERSION} required. Run:\n"
+              f"  cargo install cargo-public-api --version {TOOL_VERSION} --locked\n"
+              f"  rustup toolchain install {TOOLCHAIN} --profile minimal", file=sys.stderr)
+        return 2
+
+    crates = aegis_crates(root)
+    if not crates:
+        print("no crates/aegis-*/ crates found", file=sys.stderr)
+        return 2
+
+    failed = []
+    for package, crate_dir in crates:
+        snapshot = crate_dir / SNAPSHOT
+        rel = snapshot.relative_to(root)
+        actual = listed_api(package, runner)
+        if args.bless:
+            if not snapshot.is_file() or snapshot.read_text(encoding="utf-8") != actual:
+                snapshot.write_text(actual, encoding="utf-8")
+                print(f"updated {rel}")
+            continue
+        if not snapshot.is_file():
+            print(f"::error file={rel}::{package} has no public-API snapshot")
+            failed.append(package)
+            continue
+        expected = snapshot.read_text(encoding="utf-8")
+        if expected != actual:
+            diff = difflib.unified_diff(expected.splitlines(keepends=True),
+                                        actual.splitlines(keepends=True),
+                                        f"{rel} (snapshot)", f"{package} (this tree)")
+            print(f"::error file={rel}::the public API of {package} differs from its snapshot")
+            sys.stdout.writelines(diff)
+            failed.append(package)
+        else:
+            print(f"{package}: public API matches {rel}")
+
+    if failed:
+        print(f"\nPublic API changed for: {', '.join(failed)}.\n"
+              "If the change is intended, run `python3 scripts/public_api.py --bless`, "
+              "commit the snapshot and say why in the PR description.", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
