@@ -1,52 +1,95 @@
-# Should Relay require an independent payment instruction?
+# How should Relay check a payment instruction?
 
 Draft for #217 and #218 • 20 December 2026
 
-[Phone verifier §5.2](phone-verifier.md#52-policy-checks) currently allows the owner to omit intent. This proposal changes the default **Send** flow for external payments. It leaves the current checker contract and [roadmap](roadmap.md) in force pending review.
+An owner wants to send Alice 100,000 sats. A wallet proposes Bob for the same amount. Both are enrolled and within limits. The phone can catch that substitution only if it knows which payment the owner wanted.
 
-Suppose Alice and Bob are both enrolled. The owner wants to pay Alice 100,000 sats. A payment to Bob for 100,000 sats can satisfy the same limits. Reading a summary is then the only check on who gets paid. The phone can make that comparison before showing any signing QR.
+**Recommendation.** Pilot a phone-first Send flow. Let the owner send the wallet a Bitcoin payment request from the phone to avoid entering the payment twice. Compare it with mandatory entry before import and with the existing optional flow. Leave [§5.2](phone-verifier.md#52-policy-checks), the [roadmap](roadmap.md) release gates and the default unchanged until the tests and trial below pass.
 
-## Proposed decision for v1
+## What the owner sees
 
-1. On the phone, choose the sending account, an enrolled recipient and **one exact destination**. Enter a positive amount in sats, or scan an independently obtained Bitcoin payment request and confirm its destination and amount. If the request omits the amount, enter it on the phone. Never prefill from the wallet transaction. A QR from the computer that built it is not independent. The app must explain this condition because it cannot establish where a camera image came from.
-2. Before importing the transaction, freeze a single-use instruction with a local ID, network, account, destination script and integer amount. Show the selected address even for a familiar name. A name, a shared amount or a second address under that name cannot substitute for the script. Enrollment still follows §4.2.
-3. Run all ordinary checks. Require exactly one external output with that script and value. Independently derive change under §5.3. Show the fee and total debit separately. A mismatch blocks release even if a cap would otherwise cause a wait. A match cannot override any refusal, missing evidence, cap or cooling period.
-4. Show **Matches your instruction** only after this comparison. Distinguish **Enrolled address** from evidence of recipient identity. If no instruction exists, allow inspection only, with no reservation, countdown or signing QR. Start a fresh Send to proceed. Keep §7 self-transfer available through a distinct action that requires zero external outputs. Never switch modes on the wallet's advice.
-5. On confirmation, persist the instruction and exact approved unsigned transaction together with the §5 reservation, before displaying a QR. A held payment keeps this binding across restart. Recheck it alongside all release conditions after unlock. Missing or inconsistent state blocks release. Editing requires a new instruction and confirmation. Preserve existing reservation rules for any QR already exposed. A retry may redisplay the same approved transaction but must never authorize a replacement or double-count a reservation.
-6. Check the returned signed transaction under §5.4 before handoff. Cancellation after QR exposure cannot recall a transaction. A signer used directly can bypass Relay entirely. Keep verifying the hardware display.
+Choose the network and sending account on the phone. Select one enrolled destination, show its full address and enter an exact positive amount in sats, or import a BIP 21 request and confirm both fields. Supply a missing amount on the phone. Never prefill either field from the wallet proposal. Keep §4.2 enrollment and cooling periods.
 
-## Acceptance cases before changing the default
+Show how the instruction was obtained next to any comparison result.
 
-Run with both BIP 84 and BIP 86 on test networks. Use independent fixtures for instruction and wallet proposal. Unless specified, use the same enrolled account and network, mature addresses A and B, valid change, sufficient evidence and limits, and an instruction for A at 100,000 sats. Record the decision, QR exposure and durable reservation count separately.
+- **Entered on this phone** describes manual entry. Ask where the owner obtained the address.
+- **Matches scanned request · source unverified** describes equality with a QR. A camera cannot establish origin. A computer can supply both the request and the wallet transaction. Display **Same computer · verify separately** for a reported shared source. Unknown or shared sources cannot earn an independent-match claim. Require separate confirmation against a trusted source before proceeding in the independent flow. Otherwise allow inspection only.
+- **Enrolled address** describes a saved script. It establishes neither recipient identity nor ownership of an exchange account.
 
-| Case | Variation | Expected observation |
+In the phone-first arm, export the confirmed destination and amount as a BIP 21 QR for the wallet to scan. Exclude private labels and account IDs. Verify the returned proposal afresh. Show the §6 summary, full destination, fee and total debit. Keep checking the hardware display. Direct use of the signer bypasses Relay.
+
+## Proposed decision contract
+
+The current [Lean rules](../lean/aegis-checker/AegisChecker/RulesSpec.lean) and [Rust rules](../crates/aegis-check/src/rules.rs) allow absent intent and an optional script. Absence adds no intent finding. It cannot express an owner-only instruction. Introduce an explicit `IntentMode` in both models before enabling this flow.
+
+| Mode | Additional requirement |
+| --- | --- |
+| InspectOnly | HOLD even on an otherwise valid proposal. No Confirm, timer, reservation or signing QR. Missing or incomplete instructions land here. |
+| SelfTransfer | Owner explicitly chooses this action. Require §5.3 ownership of every output (`ownerOnly`). REJECT even one enrolled payee output. |
+| Pay | Bind an enrolled payee, mandatory exact script and positive integer sats. Require exactly one payee output matching both script and value. Allow only independently derived valid change alongside it. REJECT any mismatch. |
+
+Run ordinary checks in every mode. Combine findings in order REJECT, HOLD, WAIT, MATCH. Preserve §7 warnings even during inspection. Extend §7 to substituted scripts, unexpected payee outputs and payees in SelfTransfer. Missing evidence alone triggers no tampering warning. Bind network and account from local configuration and validate input ownership and derivations. A PSBT need not encode a network. Never infer one from an output script.
+
+**Sweep / Max experiment.** Test a separate explicit action within Pay, disabled outside the trial. Freeze the exact locally selected input set and verified total, one enrolled script and an owner-approved fee ceiling. Require exactly those inputs, one positive output equal to total minus fee, zero change and both fee limits met. Show the exact result before Confirm. HOLD if the input set or value is unverified. REJECT substitutions. No automatic conversion of exact payments to Max or arbitrary fee subtraction. Defer batches.
+
+## One instruction, one approval
+
+Freeze a local ID, mode, terms, source information, account and network before comparing. Never switch modes from wallet data.
+
+1. **Before Confirm.** HOLD or REJECT creates no reservation and consumes no ID. Retry unchanged terms with fresh evidence. Discarding or editing retires the ID. Follow §7 on suspected tampering.
+2. **Confirm.** Recheck, then atomically consume the ID and persist the frozen instruction, exact approved unsigned bytes, funding, fee limit, transaction ID, reservations, approval and any hold evidence. WAIT creates a held record. MATCH commits an exposed record before the first signing QR. A failed or ambiguous commit permits no QR. Recover from durable state before retrying.
+3. **Held.** One-tap Cancel before exposure atomically retires the approval and releases its reservations. Keep a consumed-ID record. Serialize Cancel and release so only one wins. After restart and unlock, load the authenticated binding and repeat §5.6 on the same bytes, including both clocks, fresh chain evidence and current rules. Commit exposure before display only on MATCH. Missing, inconsistent or rolled-back state means HOLD, preserve accounting and require recovery. Never reconstruct intent from the transaction.
+4. **Exposed.** Cancellation cannot recall a QR. Retain accounting under §5. Redisplay only the identical still-eligible approval, without charging twice. Check the signed return against that approval under §5.4 before handoff. Retain exposure on failure.
+
+**Fee bumps.** RBF signaling follows existing policy. A replacement is a separate approval linked by `replaces_txid`. Until the following accounting is modeled and tested, HOLD proposed replacements and leave the original intact. A fresh instruction cannot bypass a live input reservation.
+
+For the first replacement experiment require an unconfirmed exposed exact payment, identical inputs, unchanged payee script and amount, and a higher fee funded solely by reducing the same change output. Require RBF permission, fresh checks, a new ID and explicit confirmation. No Max, added inputs, unrelated change reuse or branching replacement chains. Reserve change once for the linked group. Every version conflicts on the same inputs. For each rolling window charge the maximum live debit once, adding only the positive excess over the already counted group debit. Retain the original history and timestamps, count the payee once and test window expiry across versions. A pending bump reserves any increment. Cancel releases only that increment. Keep all exposed versions until chain evidence resolves the group under §5. A mined original must invalidate its pending bump.
+
+## Acceptance cases
+
+Run both BIP 84 and BIP 86 on test networks. Start with independent instruction and wallet fixtures, mature enrolled scripts A and B, valid change, sufficient evidence and limits, and exact Pay to A for 100,000 sats. Record decision, §7 warning, signing QR exposure and durable reservations separately. Unless stated otherwise, HOLD and REJECT create no exposure or reservation. These are proposed tests.
+
+| Case | Variation | Expected result |
 | --- | --- | --- |
-| I01 | A receives 100,000 with valid fee | Only confirmation releases QR, one reservation |
-| I02 | B receives 100,000, same payee name as A | Reject, no QR or reservation |
-| I03 | A receives 100,001 within caps | Reject, no QR or reservation |
-| I04 | A receives 100,000 plus B receives 1,000 | Reject, no QR or reservation |
-| I05 | Missing instruction or amount only | Inspection only, no reservation or timer |
-| I06 | Different source account or network | Block, no QR or reservation |
-| I07 | A is newly enrolled or debit exceeds cap | Confirm starts wait, one reservation, no QR until §5.6 rechecks pass |
-| I08 | Restart during I07, instruction unavailable | Block release, preserve accounting, no silent reconstruction |
-| I09 | Repeat I01 display after restart | Same approved transaction only, still one reservation |
-| I10 | Signed return differs from approved unsigned transaction | Refuse handoff, retain exposure record |
-| I11 | Explicit self-transfer, valid self output only | Apply existing self rules, no recipient required |
-| I12 | External output in self-transfer | Reject, no QR or reservation |
-| I13 | Exact instruction but excessive fee | Reject, no QR or reservation |
-| I14 | Wrong destination and over cap | Reject, no timed route to release |
+| I01 | A receives 100,000 | MATCH, one reservation and QR only after Confirm commits |
+| I02 | B under the same payee name | REJECT, §7 |
+| I03 | A receives one sat more or less within caps | REJECT, §7 |
+| I04 | A plus a payment to B | REJECT, §7 |
+| I05 | Absent intent, amount alone or name and amount without script | HOLD, inspection only, no §7 |
+| I06a | Owned input with conflicting coin type in derivation | REJECT, InputDerivationMismatch, no §7 for this finding alone |
+| I06b | Input outside the selected account with no ownership evidence | HOLD, InputNotOwned, no §7 |
+| I07 | New payee or over cap | WAIT, Confirm reserves once, release only after §5.6 MATCH |
+| I08 | Restart I07 with missing or stale instruction record | HOLD, retain reservation, no QR or automatic §7 accusation |
+| I09 | Redisplay eligible I01 after restart | MATCH, same bytes and one reservation |
+| I10 | Signed return differs from approval | REJECT handoff, §7, preserve exposure |
+| I11 | Explicit SelfTransfer with valid self output only | MATCH under ordinary self rules |
+| I12 | SelfTransfer pays mature enrolled A | REJECT, §7 |
+| I13 | Exact payment with excessive fee | REJECT, ID remains unconsumed |
+| I14 | Wrong destination and over cap | REJECT, §7, no timed release |
+| I15 | Same desktop supplies matching invoice and proposal, no independent check | HOLD in independent flow, source warning |
+| I16 | Valid Max, then vary inputs or add change | MATCH for valid fixture, REJECT mutations |
+| I17 | Cancel I07, reboot and attempt release | HOLD on retired ID, zero reservations |
+| I18 | Crash on either side of exposure commit | No QR before durable commit, at most one reservation after recovery |
+| I19 | Linked fee bump with same change | HOLD until supported, then test incremental debit, cancellation, expiry and either version mining |
+| I20 | Restart I07 intact and reach both deadlines | MATCH after successful rechecks, one reservation, original instruction |
+| I21 | Cancel races release | Either I17 or committed exposure with intact accounting, never both |
 
-First add paired cases to the Lean decision model and Rust differential tests, then exercise state transitions in #257, reconstruction in #260, signed return in #258 and the Android UI in #263. Keep the existing optional path as the experimental comparator. These are proposed cases, not test results.
+## Pilot and decision rule
 
-## How to decide
+Extend §11 with 12 participants using simulated funds. Assign six to each physical QR signer model. Within each signer use the four orders ABCD, BDAC, CADB and DCBA once each. For the two remaining slots on each model use ABCD and CADB on the first, BDAC and DCBA on the second. This balances position and immediate carryover overall, with partial balance per model. Use fresh equivalent tasks and rotate the first staged error. Report first encounters separately to expose learning effects.
 
-Extend the §11 five-person pilot. Compare ordinary Sparrow signing, optional intent and required intent on the same two physical QR signer models. Rotate condition order, use equivalent fresh tasks and include a correct routine payment, a wrong enrolled recipient, a wrong amount and a fresh address. Include enrollment time separately. Use simulated funds and record no real addresses.
+- **A** — ordinary Sparrow signing.
+- **B** — Relay with current optional intent.
+- **C** — mandatory exact instruction before wallet import.
+- **D** — phone-first export or, on direct import, blind selection of destination and amount before showing wallet values when multiple scripts, a debit above a preregistered threshold or WAIT applies. Use 100,000 sats as the simulated quick-confirm threshold and include tasks on both sides. This is a trial parameter only. Other direct imports use the optional comparator with an explicit policy-only label. Record these separately. This pilot-only path runs the existing optional checker outside the proposed three modes. Never claim an independent match for skipped checks.
 
-Report counts per condition and signer for incorrect QR releases (Relay only), incorrect signatures, valid payments blocked, direct signer bypasses, cancellations, abandonment and median active completion time. Separate waiting time from active time. Count abandoned tasks in the denominator. Ask participants what an enrolled address proves. Any incorrect release in required mode stops rollout. If users routinely bypass Relay or misunderstand identity, revise the flow and repeat. A small pilot can expose friction but cannot establish a population safety benefit.
+Include routine payment, wrong enrolled recipient, wrong amount, fresh address, desktop invoice, shared-source substitution, a signer-silent field violation and Send Max. For unsupported tasks record the refusal and any workaround. Time enrollment, active work and waiting separately. Record no real addresses. Ask what enrollment and QR equality establish.
 
-## Parallel work and later decisions
+For each candidate arm require **zero** incorrect signing QR releases or incorrect signatures, including silent fields. Stop that arm on the first such event. Require desktop-screen scans on fewer than 25% of desktop invoice tasks, direct bypass or abandonment on at most 10% of assigned tasks combined, first-attempt false blocks on at most 15% of valid tasks and median paired active time on completed valid tasks at most twice A. Count each task once per metric. Include abandoned assignments in task denominators. Report counts by signer, cancellations, unsupported tasks and missing time pairs. Incomplete safety trials or missing comparisons cannot pass. These are proposed screening thresholds. Passing permits a larger trial only. Evaluate C and D separately. If neither arm passes, revise and repeat.
 
-- **Recipient authentication.** Prototype a mock exchange issuing deposit instructions bound to issuer, customer account, network, script, expiry and request ID. Compare independently enrolled issuer credentials with ordinary address enrollment. Test wrong account, expired or reused requests, key rotation, revocation and unavailable freshness evidence. Do not disclose an account identifier in the public transaction. Keep the existing delay for fresh addresses throughout the study. Decide separately whether authenticated rotation can ever justify a policy change.
-- **Offline operation.** Retain a build without network permission for the prototype. Test stale evidence, unavailable time checks, restart and re-enrollment after device loss with #261 and #263. If fresh evidence is required and unavailable, block release. Document what the phone trusts and what a compromised phone can misrepresent. Check reproducibility of the distributed build separately.
-- **Verification.** Alongside the prototype, scope one #268 compiled-code milestone for exact destination and amount comparison against a frozen instruction. Publish the artifact, assumptions and replay result or obstruction. This leaves the full proof in phase 5. A comparison proof alone says nothing about enrollment, screen rendering, persistent state or the complete shipped app.
-- **Signer coverage.** After the two-signer trial, prioritize phone-hosted Trezor over advisory modes if the phone can control the complete handoff. Require independent evidence of that property before extending the Relay claim.
+## Implementation order
+
+1. Add paired Lean and Rust cases first. Preserve existing optional fixtures as the comparator. Prioritize a proposed `StateSpec.lean` for #257 and #263. Prove that every signing QR requires a prior durable, uncancelled approval with the same instruction and bytes. Model failures, cancellation races, replay, rollback and replacement accounting. Test storage and recovery on device, including unavailable freshness evidence (#261) and an offline build. Document the trusted storage and clock assumptions.
+2. Exercise reconstruction (#260), Android restart and signed return. At #263 revision `45b0007`, release supplies `None` for intent. The merged [signed checker](../crates/aegis-check/src/signed.rs) binds transaction, funding and fee cap. Persist the instruction alongside that record and authenticate the association through release. Demonstrate rollback detection or keep release disabled when continuity cannot be established.
+3. Keep the binary proof in #268. Proving comparison alone leaves storage, rendering and handoff outside the claim. After the two-signer trial, prioritize phone-hosted Trezor if the phone can control the complete handoff.
+4. Defer custom exchange credentials. Any later experiment must independently enroll the issuer and intended customer account, test a genuine ticket for someone else's account, expiry, replay and unavailable revocation evidence, keep identifiers private and preserve fresh-address delays.

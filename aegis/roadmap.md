@@ -1,6 +1,6 @@
 # Aegis roadmap: v1 phone verifier and later modes
 
-**Under discussion for #217.** [Independent Relay instructions](relay-intent.md) proposes a default Send flow, 14 acceptance cases and a comparison with optional intent. The current release gates remain unchanged pending review.
+**Under discussion for #217.** [Independent Relay instructions](relay-intent.md) proposes 22 acceptance cases and a four-way pilot comparing Sparrow, optional intent, mandatory entry and phone-first Send. The current release gates remain unchanged pending review.
 
 Status as of 2026-12-19 (`main` at `ffc3d37`), from the open issues and pull requests. This page records state and order; the product is specified in [phone-verifier.md](phone-verifier.md). Aegis is separate from the L1, which has its own [roadmap](../docs/roadmap.md). PR heads move with each review round, so the tables give exit gates rather than commit hashes or test counts.
 
