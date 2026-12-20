@@ -215,6 +215,13 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
             self.assertIn(f"`{path}` lacks a maintainer pass", rules)
             self.assertIn(f"`{path}` also needs a counted maintainer pass", rules)
 
+    def test_aegis_checker_spec_requires_g1_maintainer_review(self) -> None:
+        for name, locked in (("RulesSpec.lean", True), ("RulesProofs.lean", False), ("Vectors.lean", False)):
+            with self.subTest(name=name):
+                path = f"lean/aegis-checker/AegisChecker/{name}"
+                result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
+                self.assertEqual(result["touches_g1"], locked)
+
     def test_workflow_and_review_checker_lock_the_same_paths(self) -> None:
         workflow = (REPO_ROOT / ".github/workflows/ci-gates.yml").read_text(encoding="utf-8")
         g1 = workflow.split("  g1-spec-lock:", 1)[1]

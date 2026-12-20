@@ -14,6 +14,22 @@ open Lean
 
 def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
+/-- Each locked statement and the theorem that must prove it. The theorem's
+kernel type must be exactly the constant `stmt`, and `stmt` must be declared in
+the G1-locked module, so an edit to the unlocked proof file cannot weaken what
+is proved (`L-261216-7tvl`). -/
+def lockedSpecModule : Name := `AegisChecker.RulesSpec
+
+def lockedPairs : List (Name × Name) := [
+  (`Aegis.Checker.match_iff_no_findings, `Aegis.Checker.MatchIffNoFindingsStmt),
+  (`Aegis.Checker.reject_dominates, `Aegis.Checker.RejectDominatesStmt),
+  (`Aegis.Checker.wait_only, `Aegis.Checker.WaitOnlyStmt),
+  (`Aegis.Checker.waiver, `Aegis.Checker.WaiverStmt),
+  (`Aegis.Checker.match_outputs, `Aegis.Checker.MatchOutputsStmt),
+  (`Aegis.Checker.match_amounts, `Aegis.Checker.MatchAmountsStmt),
+  (`Aegis.Checker.match_silent_fields, `Aegis.Checker.MatchSilentFieldsStmt),
+  (`Aegis.Checker.match_payee_amounts, `Aegis.Checker.MatchPayeeAmountsStmt)]
+
 /-- A pure environment-only monad, so `collectAxioms` runs without elaborating anything. -/
 abbrev EnvM := StateM Environment
 
@@ -47,6 +63,26 @@ def main : IO UInt32 := do
   initSearchPath (← findSysroot)
   let env ← importModules #[{ module := `AegisChecker }] {} 0
   let mut failed := false
+  -- Every locked statement must be audited, and its theorem must have exactly
+  -- the locked type.
+  for (thm, stmt) in lockedPairs do
+    unless targets.contains thm do
+      IO.eprintln s!"{thm}: proves locked {stmt} but is missing from AxiomCheck.lean"
+      failed := true
+    match env.find? stmt, env.getModuleIdxFor? stmt with
+    | some (.defnInfo _), some idx =>
+      if env.header.moduleNames[idx.toNat]! != lockedSpecModule then
+        IO.eprintln s!"{stmt}: not declared in {lockedSpecModule}"
+        failed := true
+    | _, _ =>
+      IO.eprintln s!"{stmt}: not a definition imported from {lockedSpecModule}"
+      failed := true
+    match env.find? thm with
+    | some (.thmInfo ti) =>
+      if ti.type != mkConst stmt then
+        IO.eprintln s!"{thm}: type {ti.type} is not the locked {stmt}"
+        failed := true
+    | _ => pure ()
   for n in targets do
     -- Require a kernel-checked theorem: `thmInfo` is safe, Prop-typed and
     -- non-recursive. A `def` or an `unsafe` declaration can have no axioms.
