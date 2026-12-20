@@ -334,10 +334,13 @@ impl State {
         }
     }
 
-    /// The state with every loosening due by `now` applied.
-    pub fn settled(&self, now: u64) -> State {
+    /// The state with every loosening due by `clock` applied. Callers pass the
+    /// rules' clock, the earlier of the phone clock and the synced tip's
+    /// median time past, so moving either clock forward alone cannot bring a
+    /// loosening in early.
+    pub fn settled(&self, clock: u64) -> State {
         let mut st = self.clone();
-        let (due, later): (Vec<_>, Vec<_>) = st.pending.drain(..).partition(|(t, _)| *t <= now);
+        let (due, later): (Vec<_>, Vec<_>) = st.pending.drain(..).partition(|(t, _)| *t <= clock);
         st.pending = later;
         for (_, s) in &due {
             st.apply(s);
@@ -348,12 +351,15 @@ impl State {
     /// Change a rule. A tightening applies at once, including to payments
     /// already waiting; a loosening takes effect [`LOOSEN_DELAY`] later, with
     /// no waiver. Either replaces a pending change to the same rule. Returns
-    /// when the change takes effect.
+    /// when the change takes effect. `mtp` is the synced tip's median time
+    /// past: the delay counts from the later clock and ends only once both
+    /// clocks have passed it.
     pub fn set<S: Store>(
         &mut self,
         store: &mut S,
         s: Setting,
         now: u64,
+        mtp: u64,
     ) -> Result<u64, Error<S::Error>> {
         if let Some(n) = s.payee() {
             if !self.payees.iter().any(|e| e.name == n) {
@@ -365,10 +371,10 @@ impl State {
             Setting::CoolingOff(_, v) if v < DAY => return Err(Error::CoolingOffTooShort),
             _ => {}
         }
-        let mut next = self.settled(now);
+        let mut next = self.settled(core::cmp::min(now, mtp));
         next.pending.retain(|(_, p)| !p.same_target(&s));
         let at = if next.looser(&s) {
-            let at = now.saturating_add(LOOSEN_DELAY);
+            let at = core::cmp::max(now, mtp).saturating_add(LOOSEN_DELAY);
             next.pending.push((at, s));
             at
         } else {
@@ -401,7 +407,8 @@ impl State {
     /// Enroll a payee with one address. The app must have checked the device
     /// unlock and shown the **new payee** warning. Caps start unset; setting
     /// them later is a tightening and applies at once. The address is dated
-    /// `now`, the phone clock, so its cooling-off starts now.
+    /// by the later of `now` and `mtp`, the synced tip's median time past, so
+    /// a phone clock set back cannot backdate it past its cooling-off.
     #[allow(clippy::too_many_arguments)]
     pub fn add_payee<S: Store>(
         &mut self,
@@ -412,6 +419,7 @@ impl State {
         method: Method,
         cooling_off: u64,
         now: u64,
+        mtp: u64,
     ) -> Result<(), Error<S::Error>> {
         if cooling_off < DAY {
             return Err(Error::CoolingOffTooShort);
@@ -419,13 +427,13 @@ impl State {
         if self.payees.iter().any(|e| e.name == name) {
             return Err(Error::DuplicateName);
         }
-        let mut next = self.settled(now);
+        let mut next = self.settled(core::cmp::min(now, mtp));
         next.check_new_script(account, &script)?;
         next.payees.push(PayeeEntry {
             name,
             addresses: alloc::vec![PayeeAddress {
                 script,
-                added_at: now,
+                added_at: core::cmp::max(now, mtp),
                 method,
             }],
             cooling_off,
@@ -436,8 +444,9 @@ impl State {
         self.commit(store, next)
     }
 
-    /// Add an address to an existing payee, dated `now`; it starts its own
-    /// cooling-off.
+    /// Add an address to an existing payee, dated like [`State::add_payee`];
+    /// it starts its own cooling-off.
+    #[allow(clippy::too_many_arguments)]
     pub fn add_address<S: Store>(
         &mut self,
         store: &mut S,
@@ -446,15 +455,16 @@ impl State {
         script: Bytes,
         method: Method,
         now: u64,
+        mtp: u64,
     ) -> Result<(), Error<S::Error>> {
-        let mut next = self.settled(now);
+        let mut next = self.settled(core::cmp::min(now, mtp));
         next.check_new_script(account, &script)?;
         next.entry_mut(name)
             .ok_or(Error::UnknownPayee)?
             .addresses
             .push(PayeeAddress {
                 script,
-                added_at: now,
+                added_at: core::cmp::max(now, mtp),
                 method,
             });
         self.commit(store, next)
@@ -466,9 +476,8 @@ impl State {
         &mut self,
         store: &mut S,
         name: &str,
-        now: u64,
     ) -> Result<Vec<Txid>, Error<S::Error>> {
-        let mut next = self.settled(now);
+        let mut next = self.clone();
         let before = next.payees.len();
         next.payees.retain(|e| e.name != name);
         if next.payees.len() == before {
@@ -492,7 +501,7 @@ impl State {
     /// this state's payees, rules in force, windows, approvals, reservations
     /// and the hold record for `p`'s txid.
     pub fn context(&self, ext: External, p: &Psbt) -> Context {
-        let st = self.settled(ext.now);
+        let st = self.settled(core::cmp::min(ext.now, ext.chain.mtp));
         let mut account = ext.account;
         account.window = st.window;
         let mut chain = ext.chain;
@@ -551,11 +560,11 @@ impl State {
         ext: External,
         p: &Psbt,
     ) -> Result<Confirmed, Error<S::Error>> {
-        let (now, tip) = (ext.now, ext.chain.tip);
+        let (now, tip, mtp) = (ext.now, ext.chain.tip, ext.chain.mtp);
         // The hold and the rolling windows start at the later of the phone
         // clock and the synced tip's median time past, so a phone clock that
         // runs behind the chain cannot shorten the 24 h on either clock.
-        let start = core::cmp::max(now, ext.chain.mtp);
+        let start = core::cmp::max(now, mtp);
         let existing = self.approval(&p.txid).map(|a| (a.status, a.release_at));
         if self.spent.contains(&p.txid)
             || self.approval(&p.txid).is_some_and(|a| a.voided || a.mined)
@@ -606,7 +615,7 @@ impl State {
             .unwrap_or(0);
         let held = d == Decision::Wait;
         let release_at = core::cmp::max(cap_release, cooling_release);
-        let mut next = self.settled(now);
+        let mut next = self.settled(core::cmp::min(now, mtp));
         next.approvals.push(ApprovalRecord {
             txid: p.txid,
             confirmed_at: start,
@@ -646,7 +655,7 @@ impl State {
         ext: External,
         p: &Psbt,
     ) -> Result<ShowQr, Error<S::Error>> {
-        let now = ext.now;
+        let (now, mtp) = (ext.now, ext.chain.mtp);
         let a = self.approval(&p.txid).ok_or(Error::NotHeld)?;
         if a.status != Status::Held {
             return Err(Error::NotHeld);
@@ -663,7 +672,7 @@ impl State {
             return Err(Error::NotApprovable(d, fs));
         }
         self.same_tally(&ctx, p)?;
-        let mut next = self.settled(now);
+        let mut next = self.settled(core::cmp::min(now, mtp));
         for r in next.approvals.iter_mut().filter(|r| r.txid == p.txid) {
             r.status = Status::Released;
         }
@@ -673,16 +682,11 @@ impl State {
 
     /// Cancel a held payment and release its reservations. It needs no
     /// authentication, since it only makes things safer (§5.6).
-    pub fn cancel<S: Store>(
-        &mut self,
-        store: &mut S,
-        txid: &Txid,
-        now: u64,
-    ) -> Result<(), Error<S::Error>> {
+    pub fn cancel<S: Store>(&mut self, store: &mut S, txid: &Txid) -> Result<(), Error<S::Error>> {
         if self.approval(txid).map(|a| a.status) != Some(Status::Held) {
             return Err(Error::NotHeld);
         }
-        let mut next = self.settled(now);
+        let mut next = self.clone();
         next.approvals.retain(|a| a.txid != *txid);
         self.commit(store, next)
     }
@@ -705,7 +709,7 @@ impl State {
         // the tip's median time past, so an approval is never forgotten while
         // the rules would still count it.
         let clock = core::cmp::min(now, mtp);
-        let mut next = self.settled(now);
+        let mut next = self.settled(clock);
         for a in next.approvals.iter_mut() {
             let deep = |o: &OutPoint, n: u64| n >= RELEASE_CONFIRMATIONS && a.inputs.contains(o);
             let own = spends.iter().any(|(o, by, n)| deep(o, *n) && *by == a.txid);
