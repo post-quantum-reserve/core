@@ -5,8 +5,8 @@
 
 ## Summary
 
-- **Verified Ledger Entries:** `8`
-- **Total Recognition Credit Points:** `725`
+- **Verified Ledger Entries:** `9`
+- **Total Recognition Credit Points:** `925`
 - **Historical Base USDC Settled:** `$190.00` across `6` payout entries (`3` distinct verified BaseScan transactions)
 
 ## Contributors
@@ -14,9 +14,10 @@
 | Rank | Contributor | Verified Entries | Tiers | `LEDGER.json` Credit | Historical Base USDC |
 | ---: | --- | ---: | --- | ---: | ---: |
 | 1 | `@lihaoxi` | 1 | `T4` | **400 pts** | `$0.00` |
-| 2 | `@AlexBotlord` | 5 | `T1` | **125 pts** | `$40.00` |
-| 3 | `@khanglvm` | 1 | `T2` | **100 pts** | `$75.00` |
-| 3 | `@Seraphimchyk` | 1 | `T2` | **100 pts** | `$75.00` |
+| 2 | `@apeirs` | 1 | `T2` | **200 pts** | `$0.00` |
+| 3 | `@AlexBotlord` | 5 | `T1` | **125 pts** | `$40.00` |
+| 4 | `@khanglvm` | 1 | `T2` | **100 pts** | `$75.00` |
+| 4 | `@Seraphimchyk` | 1 | `T2` | **100 pts** | `$75.00` |
 
 ## Disclosed AI Harnesses & Model Families
 
@@ -26,3 +27,4 @@
 | --- | --- | ---: | ---: | ---: |
 | OpenCode | DeepSeek | 5 | 1 | 125 pts |
 | Antigravity | Gemini | 3 | 3 | 600 pts |
+| Claude Code | Claude | 1 | 1 | 200 pts |

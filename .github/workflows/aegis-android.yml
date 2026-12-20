@@ -1,0 +1,115 @@
+name: Aegis Android debug APK
+
+# Builds the Aegis phone-verifier debug app (aegis/android) in Actions, since
+# the development sandbox cannot reach Google's Maven repository or the
+# Android SDK. The build logic lives in aegis/android/build.sh and
+# aegis/android/jni-smoke/run.sh, outside this G1-locked file, so it can
+# change without a workflow change. On a branch without aegis/android the
+# job reports that there is nothing to build and passes; once that directory
+# exists, a missing or non-executable script fails the job.
+
+on:
+  pull_request:
+    paths:
+      - 'aegis/android/**'
+      - 'crates/aegis-*/**'
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+      - '.cargo/**'
+      # No pin file exists today; adding one must also change toolchain: below.
+      - 'rust-toolchain.toml'
+      - '.github/workflows/aegis-android.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    name: Build debug APK and run the JNI smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          # On pull_request this checks out the merge commit; depth 2 brings
+          # its first parent (the base) so the check can see a deleted app.
+          fetch-depth: 2
+
+      - name: Check for the app
+        id: present
+        run: |
+          # Skip only while the base branch has no app either (before #263 lands).
+          if [ ! -e aegis/android ] && [ ! -L aegis/android ]; then
+            if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+              echo "::error::No aegis/android on this branch: nothing to build."
+              exit 1
+            fi
+            if git cat-file -e HEAD^1:aegis/android 2>/dev/null; then
+              echo "::error::This change removes aegis/android, which the base branch has."
+              exit 1
+            fi
+            echo "Skipped: no aegis/android directory on this branch (no APK built)." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "app=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ ! -d aegis/android ]; then
+            echo "::error file=aegis/android::aegis/android exists but is not a directory."
+            exit 1
+          fi
+          for script in aegis/android/build.sh aegis/android/jni-smoke/run.sh; do
+            if [ ! -f "$script" ] || [ ! -x "$script" ]; then
+              echo "::error file=$script::aegis/android exists but $script is missing or not executable."
+              exit 1
+            fi
+          done
+          echo "app=true" >> "$GITHUB_OUTPUT"
+
+      - name: Install JDK 17
+        if: steps.present.outputs.app == 'true'
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Gradle
+        if: steps.present.outputs.app == 'true'
+        uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with:
+          gradle-version: '8.14.3'
+
+      - name: Install Rust with the Android targets
+        if: steps.present.outputs.app == 'true'
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - name: JNI smoke test (host .so, desktop JVM)
+        if: steps.present.outputs.app == 'true'
+        run: aegis/android/jni-smoke/run.sh
+
+      - name: Build the APK
+        if: steps.present.outputs.app == 'true'
+        # The runner image ships the Android SDK and NDKs.
+        run: |
+          export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME}"
+          aegis/android/build.sh
+
+      - name: Record the APK digest
+        if: steps.present.outputs.app == 'true'
+        shell: bash
+        run: |
+          apk=aegis/android/app/build/outputs/apk/debug/app-debug.apk
+          test -s "$apk" || { echo "::error::$apk was not built."; exit 1; }
+          sha256sum "$apk" | tee "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the APK
+        if: steps.present.outputs.app == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: aegis-debug-apk
+          path: aegis/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14

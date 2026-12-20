@@ -167,7 +167,7 @@ All amounts are integer satoshis with checked arithmetic. The input is the exact
 | Change goes to an unused internal address within the change window (§5.3) | Window = 20 | REJECT outside the window, including far indices such as 1/999999 |
 | At most one change output | On | HOLD if more (split change) |
 | Transaction version | 2 | HOLD otherwise |
-| Absolute locktime | 0, or a block height with max(0, tip − 100) ≤ locktime ≤ tip (anti-fee-sniping). A locktime above tip is not final for the next block, so it would not relay. Timestamp locktimes (500,000,000 or more) are not accepted. If the locktime is above tip, the phone refreshes its tip once before deciding. | HOLD otherwise |
+| Absolute locktime | 0, or a block height with max(0, tip − 100) ≤ locktime ≤ tip (anti-fee-sniping). This bound is Aegis policy, not a relay rule. A locktime above tip makes the transaction non-final for the next block unless every input sequence is 0xffffffff, in which case the locktime has no effect at all, so honest wallets have no reason to set one. Timestamp locktimes (500,000,000 or more) are not accepted. If the locktime is above tip, the phone refreshes its tip once before deciding. | HOLD otherwise |
 | Relative timelocks (BIP 68) in sequences | None, except a block-based lock no greater than the input's verified confirmations, which BIP 326 Taproot wallets set for anti-fee-sniping. Confirmations are counted against a tip synced within the last hour, refreshed once if the lock exceeds them. | REJECT for time-based locks or locks unmatured against a fresh tip; HOLD when the tip cannot be refreshed or the input's confirmation height is unknown |
 | Replace-by-fee signalling | Owner choice, default allowed (most wallets signal it) | HOLD if the owner disallowed it |
 | OP_RETURN and other non-standard outputs | None | REJECT |
@@ -284,23 +284,27 @@ The later Compare and Gate modes make no security claim against a malicious comp
 
 ### 8.4 What the proofs add, and what they do not
 
-The kernel proof (§9) says: on every input, the pinned AArch64 kernel returns MATCH only for bytes that satisfy the frozen rules relative to the `Instruction` and `Evidence` it is given. It rules out a bug in the kernel's own transaction decoding or arithmetic turning an attacker's transaction into MATCH. It does not show that the signer reads the same bytes the same way: a proof about our parser says nothing about the signer's parser. The canonical rebuild in Relay (§3.1) narrows that gap, because the signer parses a PSBT the phone wrote around the exact matched transaction, but it does not close it. It does not rule out a bug in the code outside the kernel that parses the PSBT, derives addresses or binds funding evidence: a wrong amount or script passed in would be judged correctly against the wrong facts. That code is checked at source level and by differential tests (§9), and the theorem states the decoded-input assumption. The Lean specification of the rules (PR #241) proves properties of a Lean model of the checker, not of the shipped code. The Rust reference checker (PR #250) is tested against that model's exported vectors, not proven equal to it ([verification.md §3 step 4](verification.md#3-active-payment-verification-plan)). It says nothing about the screen, the camera, the QR decoder, the person's comparison, the hardware wallet or the phone OS. Those are covered by testing and by the threat model above.
+**Version 1 proof boundary, the same for P2WPKH and P2TR.** This is the target for version 1; none of it is on `main` yet. For both P2WPKH (BIP 84) and P2TR key-path (BIP 86) spends, the decision rules of §§5.1–5.3, 5.5 and 5.6, over a decoded PSBT, are to be proved in the abstract Lean model (`lean/aegis-checker`, open PR #241). The signed-transaction checks (§5.4, open PR #258), approval state (open PR #257), byte parsing, hashing and BIP 32 derivation are tested in Rust only in version 1; a Lean model of §5.4 and of state comes after version 1. For both, the Rust checker that ships (`crates/aegis-check`, open PR #250 and the PRs stacked on it) is to be tested against that model's exported vectors and official BIP vectors, and, before the phase 1 exit, against Bitcoin Core in differential tests. It will not be proved equivalent to the model at Rust source or AArch64 binary level. The binary kernel proof below is phase 5 work (#268), after version 1, for both profiles.
+
+The summary screen (§6) carries no verification badge. The difference between model-proved rules and implementation-tested code is stated here, in §9 and in the [roadmap](roadmap.md), and must be stated in the app's About or help text, for both script types, before release.
+
+The kernel proof (§9, phase 5) will say: on every input, the pinned AArch64 kernel returns MATCH only for bytes that satisfy the frozen rules relative to the `Instruction` and `Evidence` it is given. It rules out a bug in the kernel's own transaction decoding or arithmetic turning an attacker's transaction into MATCH. It does not show that the signer reads the same bytes the same way: a proof about our parser says nothing about the signer's parser. The canonical rebuild in Relay (§3.1) narrows that gap, because the signer parses a PSBT the phone wrote around the exact matched transaction, but it does not close it. It does not rule out a bug in the code outside the kernel that parses the PSBT, derives addresses or binds funding evidence: a wrong amount or script passed in would be judged correctly against the wrong facts. That code is checked at source level and by differential tests (§9), and the theorem states the decoded-input assumption. The Lean specification of the rules (open PR #241) is to prove properties of a Lean model of the checker, not of the shipped code. The Rust reference checker (open PR #250) is to be tested against that model's exported vectors, not proven equal to it ([verification.md §3 step 4](verification.md#3-active-payment-verification-plan)). It says nothing about the screen, the camera, the QR decoder, the person's comparison, the hardware wallet or the phone OS. Those are covered by testing and by the threat model above.
 
 ## 9. Verification
 
-The proof obligations in [verification.md](verification.md) carry over with these placements.
+The proof obligations in [verification.md](verification.md) carry over with these placements. They are phase 5 proof targets (#268): version 1 proves none of them and covers them with unit tests, vector tests and differential tests against Bitcoin Core.
 
 | Contract | Where it applies in the phone verifier |
 | --- | --- |
 | P1 Payment integrity | Payee and change classification (§5.1, §5.2), generalised from one payee to every non-change output in the payee book |
 | P2 Conservation | Fee and debit (§5.2) |
 | P3 Authority | Payee book, rules and enrolled account as the authenticated instruction |
-| P4 Presentation | The summary screen (§6), including network and ordered inputs, proved to round-trip through an independent reader |
+| P4 Presentation | The summary screen (§6), including network and ordered inputs, to be proved in phase 5 to round-trip through an independent reader |
 | P5 Execution integrity | Relay release of a PSBT rebuilt from the approved bytes (§3.1) and the signed-transaction checks (§5.4) |
 
-The binary proof stays limited to the decision kernel, as agreed in [verification.md §3](verification.md#3-active-payment-verification-plan). Phones run AArch64, so the pinned AArch64 kernel is the same code the app ships, not a stand-in. QR decoding, PSBT map parsing, BIP32 derivation, the screen and broadcasting stay outside the binary proof and are checked by source-level models, bounded checks and differential tests against Bitcoin Core.
+The binary proof stays limited to the decision kernel, as agreed in [verification.md §3](verification.md#3-active-payment-verification-plan). Phones run AArch64, so when the phase 5 kernel is pinned it must be the same code the app ships, not a stand-in. Version 1 claims no pinned, proved kernel. QR decoding, PSBT map parsing, BIP32 derivation, the screen and broadcasting stay outside the binary proof. In version 1 they are checked by unit tests, vector tests and differential tests against Bitcoin Core; source-level reference definitions (#252) and bounded checks are phase 5 work.
 
-The first proof profile stays P2WPKH. The app needs P2TR key-path spends early, because many current wallets default to it. The kernel profile is extended to P2TR before the app supports P2TR in Relay mode.
+Version 1 is to support P2WPKH and P2TR key-path spends in Relay mode, because many current wallets default to P2TR. Both profiles have the same version 1 target boundary (§8.4): the §§5.1–5.3, 5.5 and 5.6 decision rules proved in the abstract Lean model (#241); §5.4, approval state, byte parsing, hashing and BIP 32 tested in Rust only; and the Rust checker tested against the model's vectors, official BIP vectors and Bitcoin Core differential tests. `PaymentGuaranteesSpec.lean` and the pinned AArch64 kernel proof, covering P2WPKH and P2TR over the full §5.2 policy table, move to phase 5 (#268).
 
 ## 10. What carries over
 
@@ -324,10 +328,10 @@ The Aegis desktop app is now optional: a reference builder for people who want e
 | 2 | Android prototype (version 1): QR scan (BC-UR, BBQr), file and paste input, payee book, rules, summary, timed hold, Relay with QR signers on testnet and regtest | Sparrow + two QR signers run end to end; every P01 case gives the answer-key decision; the timed hold survives reboot, clock change and app kill; a user trial with at least five people records whether they read the summary and whether reminders lead to cancels in staged scam scenarios |
 | 3 | Later advisory modes: Compare for PSBT-exporting desktop wallets, Gate for Trezor Suite (installed and web) and a Ledger route | Confirm the current Suite and Live behaviour on real releases first; document exactly what each wallet holds back; label both modes advisory in the app |
 | 4 | iOS app | Same acceptance set as phase 2 |
-| 5 | Kernel proof extended to P2TR and the policy table in §5.2 | Checked proof or a published obstruction, replayed independently |
+| 5 | `PaymentGuaranteesSpec.lean` and the AArch64 kernel proof for P2WPKH and P2TR over the policy table in §5.2 (#268) | Checked proof or a published obstruction, replayed independently |
 | 6 | Phone-hosted signers (Trezor over USB OTG on Android, Bluetooth Ledger) | Transport and licence review per device family |
 
-Phases 1 and 2 are the critical path. Phase 5 runs alongside them.
+Phases 1 and 2 are the critical path. Phase 5 may start alongside them, but it exits after version 1.
 
 ## 12. Later options, out of scope here
 

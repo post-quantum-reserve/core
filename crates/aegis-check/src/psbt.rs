@@ -86,14 +86,14 @@ pub fn check_bytes(ctx: &Context, bytes: &[u8]) -> (Decision, Vec<Finding>) {
     (check_decoded(ctx, &d), fs)
 }
 
-struct Record<'a> {
-    key_type: u64,
-    key_data: &'a [u8],
-    value: &'a [u8],
+pub(crate) struct Record<'a> {
+    pub(crate) key_type: u64,
+    pub(crate) key_data: &'a [u8],
+    pub(crate) value: &'a [u8],
 }
 
 /// One key-value map, up to and including its 0x00 separator.
-fn read_map<'a>(r: &mut Reader<'a>) -> Result<Vec<Record<'a>>, Malformed> {
+pub(crate) fn read_map<'a>(r: &mut Reader<'a>) -> Result<Vec<Record<'a>>, Malformed> {
     let mut out: Vec<Record<'a>> = Vec::new();
     // A set, not a list: a map of k distinct keys must not cost k² comparisons.
     let mut seen: BTreeSet<&'a [u8]> = BTreeSet::new();
@@ -215,6 +215,7 @@ struct Globals {
 
 fn globals(map: &[Record]) -> Result<Globals, Malformed> {
     let g = Map::Global;
+    let mut seen = BTreeSet::new();
     let mut out = Globals {
         keys: Vec::new(),
         version: 0,
@@ -275,14 +276,16 @@ fn globals(map: &[Record]) -> Result<Globals, Malformed> {
             0xfc => GlobalKey::Proprietary,
             other => GlobalKey::Other(other),
         };
-        out.keys.push(key);
+        note(&mut out.keys, &mut seen, key);
     }
     Ok(out)
 }
 
 /// Push `k` unless it is already listed: `keys` lists the key types found.
-fn note<K: PartialEq>(keys: &mut Vec<K>, k: K) {
-    if !keys.contains(&k) {
+/// Record `k` once, in first-occurrence order. The set keeps this O(log n)
+/// per key: a map of n distinct unknown key types must not cost n² compares.
+fn note<K: Ord + Copy>(keys: &mut Vec<K>, seen: &mut BTreeSet<K>, k: K) {
+    if seen.insert(k) {
         keys.push(k);
     }
 }
@@ -298,6 +301,7 @@ struct InputV2 {
 
 fn input_map(map: &[Record]) -> Result<(Input, InputV2), Malformed> {
     let m = Map::Input;
+    let mut seen = BTreeSet::new();
     let mut i = Input {
         prevout: OutPoint {
             txid: [0; 32],
@@ -402,7 +406,9 @@ fn input_map(map: &[Record]) -> Result<(Input, InputV2), Malformed> {
             }
             0x15 => {
                 let n = rec.key_data.len();
-                if n < 33 || (n - 33) % 32 != 0 || (n - 33) / 32 > 128 {
+                // BIP 371: the value is `<script> <leaf version>`, so it
+                // holds at least the leaf-version byte.
+                if n < 33 || (n - 33) % 32 != 0 || (n - 33) / 32 > 128 || rec.value.is_empty() {
                     return Err(bad);
                 }
                 InputKey::TapLeafScript
@@ -422,7 +428,7 @@ fn input_map(map: &[Record]) -> Result<(Input, InputV2), Malformed> {
             0xfc => InputKey::Proprietary,
             other => InputKey::Other(other),
         };
-        note(&mut i.keys, key);
+        note(&mut i.keys, &mut seen, key);
     }
     Ok((i, v2))
 }
@@ -435,6 +441,7 @@ struct OutputV2 {
 
 fn output_map(map: &[Record]) -> Result<(Output, OutputV2), Malformed> {
     let m = Map::Output;
+    let mut seen = BTreeSet::new();
     let mut o = Output {
         txout: TxOut {
             value: 0,
@@ -486,7 +493,7 @@ fn output_map(map: &[Record]) -> Result<(Output, OutputV2), Malformed> {
             0xfc => OutputKey::Proprietary,
             other => OutputKey::Other(other),
         };
-        note(&mut o.keys, key);
+        note(&mut o.keys, &mut seen, key);
     }
     Ok((o, v2))
 }
@@ -519,12 +526,29 @@ fn v2_locktime(fallback: Option<u32>, ins: &[InputV2]) -> Result<u32, Malformed>
     }
 }
 
+/// `PSBT_GLOBAL_VERSION` when its record is well formed.
+fn declared_version(map: &[Record]) -> Option<u32> {
+    map.iter()
+        .find(|rec| rec.key_type == 0xfb && rec.key_data.is_empty())
+        .and_then(|rec| <[u8; 4]>::try_from(rec.value).ok())
+        .map(u32::from_le_bytes)
+}
+
 fn decode_inner(bytes: &[u8]) -> Result<Result<Psbt, u32>, Malformed> {
     let mut r = Reader::new(bytes);
     if r.take(5).map_err(|_| Malformed::BadMagic)? != b"psbt\xff" {
         return Err(Malformed::BadMagic);
     }
-    let g = globals(&read_map(&mut r)?)?;
+    let map = read_map(&mut r)?;
+    // The version decides how every other field is read, so an unknown one is
+    // Unsupported before any v0 or v2 field shape is checked. A malformed
+    // version record is left to `globals`.
+    if let Some(v) = declared_version(&map) {
+        if v != 0 && v != 2 {
+            return Ok(Err(v));
+        }
+    }
+    let g = globals(&map)?;
     if g.version != 0 && g.version != 2 {
         return Ok(Err(g.version));
     }
