@@ -37,6 +37,19 @@ pub const MONTH: u64 = 30 * DAY;
 pub const RELEASE_CONFIRMATIONS: u64 = 6;
 /// The largest receive gap limit or change window the owner may set (§5.3).
 pub const MAX_WINDOW: u32 = 1000;
+/// How far the phone clock may run ahead of the synced tip's median time past
+/// when an approval, an address or a loosening is dated. MTP normally trails
+/// real time by about an hour; a clock further ahead would date a record into
+/// the future, keeping a payment counted or a delay running for the skew.
+pub const MAX_CLOCK_AHEAD: u64 = 2 * 3600;
+
+/// [`Error::ClockAhead`] when `now` is more than [`MAX_CLOCK_AHEAD`] past `mtp`.
+fn clock_ok<E>(now: u64, mtp: u64) -> Result<(), Error<E>> {
+    if now > mtp.saturating_add(MAX_CLOCK_AHEAD) {
+        return Err(Error::ClockAhead);
+    }
+    Ok(())
+}
 
 /// How a payee address reached the phone (§4.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -251,6 +264,9 @@ pub enum Error<E> {
     OwnScript,
     CoolingOffTooShort,
     WindowTooLarge,
+    /// The phone clock is more than [`MAX_CLOCK_AHEAD`] ahead of the synced
+    /// tip's median time past; fix the clock or sync, then try again.
+    ClockAhead,
 }
 
 /// The cap a WAIT finding reports, if it is one.
@@ -355,12 +371,13 @@ impl State {
         st
     }
 
-    /// Change a rule. A tightening applies at once, including to payments
-    /// already waiting; a loosening takes effect [`LOOSEN_DELAY`] later, with
-    /// no waiver. Either replaces a pending change to the same rule. Returns
-    /// when the change takes effect. `mtp` is the synced tip's median time
-    /// past: the delay counts from the later clock and ends only once both
-    /// clocks have passed it.
+    /// Change a rule. A tightening applies at once, whatever the clocks say,
+    /// including to payments already waiting; a loosening takes effect
+    /// [`LOOSEN_DELAY`] later, with no waiver. Either replaces a pending change
+    /// to the same rule. Returns when the change takes effect. `mtp` is the
+    /// synced tip's median time past: the delay counts from the later clock
+    /// and ends only once both clocks have passed it. A loosening is refused
+    /// with [`Error::ClockAhead`] while the phone clock runs ahead of `mtp`.
     pub fn set<S: Store>(
         &mut self,
         store: &mut S,
@@ -381,6 +398,7 @@ impl State {
         let mut next = self.settled(core::cmp::min(now, mtp));
         next.pending.retain(|(_, p)| !p.same_target(&s));
         let at = if next.looser(&s) {
+            clock_ok(now, mtp)?;
             let at = core::cmp::max(now, mtp).saturating_add(LOOSEN_DELAY);
             next.pending.push((at, s));
             at
@@ -431,6 +449,7 @@ impl State {
         if cooling_off < DAY {
             return Err(Error::CoolingOffTooShort);
         }
+        clock_ok(now, mtp)?;
         if self.payees.iter().any(|e| e.name == name) {
             return Err(Error::DuplicateName);
         }
@@ -464,6 +483,7 @@ impl State {
         now: u64,
         mtp: u64,
     ) -> Result<(), Error<S::Error>> {
+        clock_ok(now, mtp)?;
         let mut next = self.settled(core::cmp::min(now, mtp));
         next.check_new_script(account, &script)?;
         next.entry_mut(name)
@@ -599,6 +619,7 @@ impl State {
         // clock and the synced tip's median time past, so a phone clock that
         // runs behind the chain cannot shorten the 24 h on either clock.
         let start = core::cmp::max(now, mtp);
+        clock_ok(now, mtp)?;
         let existing = self.approval(&p.txid).map(|a| (a.status, a.release_at));
         if self.spent.contains(&p.txid)
             || self.approval(&p.txid).is_some_and(|a| a.voided || a.mined)

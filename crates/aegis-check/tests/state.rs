@@ -1060,18 +1060,22 @@ fn a_phone_clock_set_back_cannot_backdate_a_new_payee() {
 #[test]
 fn a_phone_clock_set_forward_cannot_bring_a_loosening_in_early() {
     let (mut b, mut store, q) = held_on_month_cap();
-    // Loosened with the phone a day ahead of the chain: the delay counts from
-    // the later clock.
+    // A loosening with the phone a day ahead of the chain is refused.
+    let loosen = Setting::MonthCap(5_000_000);
     assert_eq!(
-        b.state.set(
-            &mut store,
-            Setting::MonthCap(5_000_000),
-            NOW + 900 + 86_400,
-            NOW + 900
-        ),
-        Ok(NOW + 900 + 2 * 86_400)
+        b.state
+            .set(&mut store, loosen.clone(), NOW + 900 + 86_400, NOW + 900),
+        Err(Error::ClockAhead)
     );
-    // Any later call with the phone ahead but the tip behind leaves it pending.
+    assert!(b.state.pending.is_empty());
+    // Within the bound, the delay counts from the later clock.
+    let skew = MAX_CLOCK_AHEAD;
+    assert_eq!(
+        b.state.set(&mut store, loosen, NOW + 900 + skew, NOW + 900),
+        Ok(NOW + 900 + skew + 86_400)
+    );
+    // A tightening is never refused, and with the phone ahead but the tip
+    // behind it leaves the loosening pending.
     let ahead = NOW + 900 + 2 * 86_400;
     b.state
         .set(&mut store, Setting::FeeCap(1), ahead, NOW + 1000)
@@ -1237,4 +1241,80 @@ fn cancel_and_release_never_both_win() {
         Err(Error::NotHeld)
     );
     assert_eq!(first_cancel.approval(&q.txid), None);
+}
+
+#[test]
+fn a_phone_clock_far_ahead_of_the_chain_dates_nothing() {
+    // Confirm, enrollment and loosening date records by max(now, mtp); with
+    // the phone ahead they would stay counted or running for the skew. At the
+    // bound they proceed, one second past it they are refused.
+    let (ok, late) = (NOW + MAX_CLOCK_AHEAD, NOW + MAX_CLOCK_AHEAD + 1);
+    let at = |b: &Base, now: u64| {
+        let mut e = b.ext(now);
+        e.chain.mtp = NOW;
+        e
+    };
+    let mut b = base();
+    let mut s = Mem::default();
+    let account = b.ctx.account.clone();
+    let p = b.psbt.clone();
+    assert_eq!(
+        b.state.confirm(&mut s, at(&b, late), &p),
+        Err(Error::ClockAhead)
+    );
+    assert_eq!(
+        b.state.add_payee(
+            &mut s,
+            &account,
+            "bob".into(),
+            support::hex(BOB),
+            Method::Scanned,
+            86_400,
+            late,
+            NOW
+        ),
+        Err(Error::ClockAhead)
+    );
+    assert_eq!(
+        b.state.set(&mut s, Setting::DayCap(400_000), late, NOW),
+        Err(Error::ClockAhead)
+    );
+    assert!(s.commits.is_empty());
+    assert_eq!(
+        b.state.set(&mut s, Setting::DayCap(1_000), late, NOW),
+        Ok(late),
+        "a tightening is never refused"
+    );
+    b.state
+        .add_payee(
+            &mut s,
+            &account,
+            "bob".into(),
+            support::hex(BOB),
+            Method::Scanned,
+            86_400,
+            ok,
+            NOW,
+        )
+        .unwrap();
+    let carol = support::hex("00148888888888888888888888888888888888888888");
+    assert_eq!(
+        b.state.add_address(
+            &mut s,
+            &account,
+            "bob",
+            carol.clone(),
+            Method::Scanned,
+            late,
+            NOW
+        ),
+        Err(Error::ClockAhead)
+    );
+    b.state
+        .add_address(&mut s, &account, "bob", carol, Method::Scanned, ok, NOW)
+        .unwrap();
+    b.state
+        .set(&mut s, Setting::DayCap(300_000), ok, NOW)
+        .unwrap();
+    assert!(b.state.confirm(&mut s, at(&b, ok), &p).is_ok());
 }
