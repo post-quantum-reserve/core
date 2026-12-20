@@ -1169,7 +1169,8 @@ fn decode_refuses_duplicate_and_oversized_transactions() {
     cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
     let b = cs.encode();
     let chain_len = u64::from_le_bytes(b[8..16].try_into().unwrap()) as usize;
-    let count_at = 16 + chain_len + 16;
+    // magic, chain, enrollment id, window, synced_at, tip.
+    let count_at = 16 + chain_len + 32 + 8 + 16;
     let n = u64::from_le_bytes(b[count_at..count_at + 8].try_into().unwrap());
     assert_eq!(n as usize, cs.snapshot().txs.len());
     // The first record, appended again.
@@ -1225,4 +1226,182 @@ fn checkpoint_at_u64_max_is_an_error() {
     };
     let r = aegis_chain::HeaderChain::init(&mut server(&f, "A"), Network::Regtest, cp);
     assert!(matches!(r, Err(Error::Protocol(_))), "{r:?}");
+}
+
+// ------------------------------------------------------------ review of 3462c3c
+
+#[test]
+fn a_wider_window_than_scanned_is_never_fresh() {
+    // Synced with window 5, external/13 (used at height 9) was never looked at.
+    let f = fixture();
+    let mut cs = start(&f);
+    let t = now(&f, "A");
+    cs.sync(&mut server(&f, "A"), t).unwrap();
+    assert_eq!(cs.snapshot().window.external, 5);
+    let e13 = enrollment(&f).derive(Chain::External, 13).unwrap().script;
+    assert!(cs.snapshot().used.iter().all(|u| u.script != e13));
+    let wide = PerChain {
+        external: 20,
+        internal: 20,
+    };
+    // The account never reaches past the scanned window.
+    let acc = cs.snapshot().account(&enrollment(&f), wide);
+    assert_eq!(acc.window.external, 5);
+    assert!(acc.keys.iter().all(|k| k.script != e13));
+    // Read back with a wider window: never synced.
+    let cp = Checkpoint::default_for(Network::Regtest);
+    let mut cfg = config(&f);
+    cfg.window = wide;
+    let d = ChainSource::decode(&cs.encode(), Network::Regtest, cp, enrollment(&f), cfg).unwrap();
+    assert_eq!(d.snapshot().synced_at, 0);
+    assert_eq!(d.snapshot().window.external, 5);
+    // The same or a narrower window keeps the stored time.
+    let d = ChainSource::decode(
+        &cs.encode(),
+        Network::Regtest,
+        cp,
+        enrollment(&f),
+        config(&f),
+    )
+    .unwrap();
+    assert_eq!(d.snapshot().synced_at, t);
+    // Widening in place does the same; a sync then scans external/13.
+    let mut w = cs.clone();
+    w.set_window(PerChain {
+        external: 4,
+        internal: 5,
+    })
+    .unwrap();
+    assert_eq!(w.snapshot().synced_at, t);
+    w.set_window(wide).unwrap();
+    assert_eq!(w.snapshot().synced_at, 0);
+    let s = w.sync(&mut server(&f, "A"), t + 1).unwrap();
+    assert_eq!(s.window.external, 20);
+    assert!(s.used.iter().any(|u| u.script == e13 && u.confirmed));
+}
+
+#[test]
+fn a_store_is_read_back_only_under_its_enrollment() {
+    let f = fixture();
+    let mut cs = start(&f);
+    cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
+    let cp = Checkpoint::default_for(Network::Regtest);
+    let mut other = enrollment(&f);
+    other.fingerprint = [0, 0, 0, 1];
+    assert_eq!(
+        ChainSource::decode(&cs.encode(), Network::Regtest, cp, other, config(&f)).unwrap_err(),
+        Error::Store("enrollment".to_string())
+    );
+}
+
+/// An unconfirmed transaction spending `prev:vout` to a foreign script.
+fn spender(prev: &aegis_check::rules::Txid, vout: u32, tag: u8) -> (String, Vec<u8>) {
+    let mut tx = hex("02000000");
+    tx.push(1);
+    tx.extend(prev);
+    tx.extend(vout.to_le_bytes());
+    tx.extend([0, 0xff, 0xff, 0xff, 0xff, 1]);
+    tx.extend((1000 + tag as u64).to_le_bytes());
+    tx.extend([22, 0, 20]);
+    tx.extend([0x55; 20]);
+    tx.extend([0, 0, 0, 0]);
+    let txid = hash_to_display_hex(&aegis_check::tx::parse_tx(&tx, false).unwrap().txid());
+    (txid, tx)
+}
+
+#[test]
+fn a_spend_is_kept_only_from_the_spent_scripts_history() {
+    let f = fixture();
+    let mut cs = start(&f);
+    cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
+    let ext = |i| enrollment(&f).derive(Chain::External, i).unwrap().script;
+    let (e0, e1) = (ext(0), ext(1));
+    let funding = cs
+        .snapshot()
+        .txs
+        .iter()
+        .find(|t| t.height.is_some() && t.tx.outputs.iter().any(|o| o.script == e0))
+        .unwrap()
+        .clone();
+    let vout = funding
+        .tx
+        .outputs
+        .iter()
+        .position(|o| o.script == e0)
+        .unwrap() as u32;
+    let (txid, tx) = spender(&funding.txid, vout, 1);
+    let with_spend_in = |script: &[u8]| {
+        let mut fs = FakeServer::new(&f["servers"]["A"]);
+        let h = &mut fs.state["history"][&script_hash(script)];
+        if h.is_null() {
+            *h = json!([]);
+        }
+        h.as_array_mut()
+            .unwrap()
+            .push(json!({"height": 0, "tx_hash": txid}));
+        fs.state["txs"][&txid] = json!(aegis_chain::to_hex(&tx));
+        Electrum::connect(fs).unwrap()
+    };
+    let has = |s: &Snapshot| s.txs.iter().any(|t| hash_to_display_hex(&t.txid) == txid);
+    // Listed under external/1, which it neither pays nor spends from: dropped.
+    let mut c1 = cs.clone();
+    assert!(!has(c1
+        .sync(&mut with_spend_in(&e1), now(&f, "A") + 1)
+        .unwrap()));
+    // Listed under external/0, whose output it spends: kept.
+    let mut c0 = cs.clone();
+    assert!(has(c0
+        .sync(&mut with_spend_in(&e0), now(&f, "A") + 1)
+        .unwrap()));
+}
+
+#[test]
+fn examined_bytes_have_a_cap() {
+    let f = fixture();
+    let mut cfg = config(&f);
+    cfg.max_examined_bytes = 1;
+    let mut cs = ChainSource::init(
+        &mut server(&f, "A"),
+        enrollment(&f),
+        Network::Regtest,
+        Checkpoint::default_for(Network::Regtest),
+        cfg,
+    )
+    .unwrap();
+    assert_eq!(
+        cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap_err(),
+        Error::TooMuchData
+    );
+    // The honest wallet fits in the default.
+    let mut cs = start(&f);
+    cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
+}
+
+#[test]
+fn checkpoint_and_store_at_the_top_height_are_errors() {
+    let f = fixture();
+    let g = f["servers"]["A"]["headers"][0]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(Checkpoint::new(u64::MAX, &"00".repeat(32)).is_none());
+    // A stored chain whose tip would be u64::MAX: base + n overflows.
+    let mut cs = start(&f);
+    cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
+    let b = cs.chain().encode();
+    let n = u64::from_le_bytes(
+        b[8 + 1 + 8 + 32 + 8..8 + 1 + 8 + 32 + 16]
+            .try_into()
+            .unwrap(),
+    );
+    let mut bad = b.clone();
+    let top = Header::parse(&hex(&g)).unwrap().hash();
+    bad[9..17].copy_from_slice(&u64::MAX.to_le_bytes());
+    bad[17..49].copy_from_slice(&top);
+    bad[49..57].copy_from_slice(&(u64::MAX - (n - 1)).to_le_bytes());
+    let cp = Checkpoint {
+        height: u64::MAX,
+        hash: top,
+    };
+    assert!(aegis_chain::HeaderChain::decode(&bad, Network::Regtest, cp).is_err());
 }

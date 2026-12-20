@@ -30,7 +30,12 @@ pub struct Checkpoint {
 
 impl Checkpoint {
     /// From a hash in the usual display (reversed) hex.
+    /// `None` for a bad hash, or for height `u64::MAX`, which leaves no room
+    /// for a header above it.
     pub fn new(height: u64, display_hex: &str) -> Option<Checkpoint> {
+        if height == u64::MAX {
+            return None;
+        }
         Some(Checkpoint {
             height,
             hash: hash_from_display_hex(display_hex)?,
@@ -181,12 +186,14 @@ impl HeaderChain {
 
     pub fn header_at(&self, h: u64) -> Option<&Header> {
         h.checked_sub(self.base)
-            .and_then(|i| self.headers.get(i as usize))
+            .and_then(|i| usize::try_from(i).ok())
+            .and_then(|i| self.headers.get(i))
     }
 
     pub fn hash_at(&self, h: u64) -> Option<Hash> {
         h.checked_sub(self.base)
-            .and_then(|i| self.hashes.get(i as usize))
+            .and_then(|i| usize::try_from(i).ok())
+            .and_then(|i| self.hashes.get(i))
             .copied()
     }
 
@@ -452,7 +459,8 @@ impl HeaderChain {
         if n == 0 || body.len() as u64 != n.saturating_mul(HEADER_LEN as u64) {
             return Err(bad("length"));
         }
-        if base.checked_add(n - 1).is_none() {
+        // The tip and the height above it must both fit.
+        if base.checked_add(n).is_none() {
             return Err(bad("height"));
         }
         let headers: Vec<Header> = body

@@ -2,13 +2,14 @@
 //! transactions with their verified heights, and the chain state the checker
 //! reads (`aegis_check::rules::ChainState`).
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::ToString;
 use alloc::vec::Vec;
 
 use aegis_check::bip32::Enrollment;
 use aegis_check::rules::{Account, Bytes, Chain, ChainState, OutPoint, PerChain, TxOut, Txid};
 use aegis_check::tx::{parse_tx, Tx};
+use sha2::{Digest, Sha256};
 
 use crate::chain::{Checkpoint, HeaderChain};
 use crate::header::{Header, Network};
@@ -43,6 +44,11 @@ pub struct Config {
     /// used address's history across syncs makes the sync fail instead of
     /// growing the store.
     pub max_kept_bytes: usize,
+    /// Most transaction bytes the scan examines in one sync, counting a
+    /// transaction once for every script history that lists it. More is
+    /// `Error::TooMuchData`, so a server repeating large transactions across
+    /// many histories cannot make the phone parse and compare without end.
+    pub max_examined_bytes: usize,
 }
 
 /// Largest transaction accepted from a server: a standard transaction's
@@ -73,6 +79,7 @@ impl Config {
             },
             max_sync_bytes: 16 * 1024 * 1024,
             max_kept_bytes: 32 * 1024 * 1024,
+            max_examined_bytes: 192 * 1024 * 1024,
         }
     }
 }
@@ -112,9 +119,17 @@ pub struct Snapshot {
     pub synced_at: u64,
     /// Highest index paid by a confirmed transaction on each chain (§5.3 `H`).
     pub highest_used: PerChain<Option<u32>>,
+    /// The window this snapshot scanned past `H` on each chain. Indices
+    /// above `H + window` were not looked at.
+    pub window: PerChain<u32>,
     pub used: Vec<UsedScript>,
     pub txs: Vec<WalletTx>,
 }
+
+const NO_WINDOW: PerChain<u32> = PerChain {
+    external: 0,
+    internal: 0,
+};
 
 impl Snapshot {
     fn empty(chain: &HeaderChain) -> Snapshot {
@@ -128,6 +143,7 @@ impl Snapshot {
                 external: None,
                 internal: None,
             },
+            window: NO_WINDOW,
             used: Vec::new(),
             txs: Vec::new(),
         }
@@ -157,10 +173,13 @@ impl Snapshot {
         self.txs
             .iter()
             .find(|t| t.txid == *txid)
-            .map(|t| match t.height {
-                Some(h) => self.tip_height + 1 - h,
-                None => 0,
-            })
+            .map(|t| self.confirmations_of(t))
+    }
+
+    fn confirmations_of(&self, t: &WalletTx) -> u64 {
+        t.height
+            .and_then(|h| self.tip_height.checked_sub(h))
+            .map_or(0, |d| d.saturating_add(1))
     }
 
     /// Every output of a found transaction that pays an owner address. These
@@ -168,10 +187,11 @@ impl Snapshot {
     /// transaction whose hash is its txid. Outputs already spent are kept,
     /// since spending one twice fails on chain anyway and a fee bump needs it.
     pub fn funding_outputs(&self) -> Vec<(OutPoint, TxOut)> {
+        let used: BTreeSet<&[u8]> = self.used.iter().map(|u| u.script.as_slice()).collect();
         let mut out = Vec::new();
         for t in &self.txs {
             for (vout, o) in t.tx.outputs.iter().enumerate() {
-                if self.used.iter().any(|u| u.script == o.script) {
+                if used.contains(o.script.as_slice()) {
                     out.push((
                         OutPoint {
                             txid: t.txid,
@@ -193,10 +213,15 @@ impl Snapshot {
         // Only Merkle-verified confirmations: an unconfirmed claim is the
         // server's word alone, so it leaves the count unknown (HOLD), never
         // a verified 0 that could turn a relative lock into REJECT.
+        let conf: BTreeMap<Txid, u64> = self
+            .txs
+            .iter()
+            .map(|t| (t.txid, self.confirmations_of(t)))
+            .collect();
         let confirmations = utxos
             .iter()
             .filter_map(|(o, _)| {
-                let c = self.confirmations(&o.txid)?;
+                let c = *conf.get(&o.txid)?;
                 (c > 0).then_some((*o, c))
             })
             .collect();
@@ -211,9 +236,16 @@ impl Snapshot {
         }
     }
 
-    /// The checker's account table, with the derivation bounds this sync found.
+    /// The checker's account table, with the derivation bounds this sync
+    /// found. The window is capped at the one this snapshot scanned: keys
+    /// past it would be unchecked addresses presented as fresh, so a wider
+    /// setting takes effect only after a sync with it.
     pub fn account(&self, e: &Enrollment, window: PerChain<u32>) -> Account {
-        e.account(self.highest_used, window)
+        let w = PerChain {
+            external: window.external.min(self.window.external),
+            internal: window.internal.min(self.window.internal),
+        };
+        e.account(self.highest_used, w)
     }
 }
 
@@ -230,16 +262,27 @@ fn usage(
         internal: None,
     };
     let mut used = Vec::new();
+    let mut paid: BTreeMap<&[u8], bool> = BTreeMap::new();
+    for t in txs {
+        for o in &t.tx.outputs {
+            *paid.entry(o.script.as_slice()).or_insert(false) |= t.height.is_some();
+        }
+    }
     for c in [Chain::External, Chain::Internal] {
         let mut h: Option<u32> = None;
         let mut i: u64 = 0;
         while i < bound(h, window.get(c)) {
             if let Ok(k) = e.derive(c, i as u32) {
-                if let Some(u) = paid(c, i as u32, &k.script, txs) {
-                    if u.confirmed {
+                if let Some(&confirmed) = paid.get(k.script.as_slice()) {
+                    if confirmed {
                         h = Some(i as u32);
                     }
-                    used.push(u);
+                    used.push(UsedScript {
+                        chain: c,
+                        index: i as u32,
+                        script: k.script,
+                        confirmed,
+                    });
                 }
             }
             i += 1;
@@ -256,58 +299,53 @@ fn bound(h: Option<u32>, window: u32) -> u64 {
     h.map_or(0, |x| x as u64 + 1) + window as u64
 }
 
-fn paid(c: Chain, i: u32, script: &[u8], txs: &[WalletTx]) -> Option<UsedScript> {
-    let mut found = None;
-    for t in txs {
-        if t.tx.outputs.iter().any(|o| o.script == script) {
-            let confirmed = t.height.is_some();
-            found = Some(found.unwrap_or(false) || confirmed);
-        }
-    }
-    found.map(|confirmed| UsedScript {
-        chain: c,
-        index: i,
-        script: script.to_vec(),
-        confirmed,
-    })
-}
-
 /// The transactions that pay a scanned owner script, and those that spend an
 /// owner output of one of them. A server can list anything in a script's
 /// history; the rest is dropped.
 fn relevant(txs: Vec<WalletTx>, scanned: &[Bytes]) -> Vec<WalletTx> {
-    let pays = |t: &WalletTx| t.tx.outputs.iter().any(|o| scanned.contains(&o.script));
-    let mut keep: Vec<bool> = txs.iter().map(pays).collect();
-    loop {
-        let mut changed = false;
-        for i in 0..txs.len() {
-            if keep[i] {
-                continue;
+    let scanned: BTreeSet<&[u8]> = scanned.iter().map(|s| s.as_slice()).collect();
+    // Owner outputs of the transactions that pay an owner script.
+    let mut owner_outs: BTreeSet<OutPoint> = BTreeSet::new();
+    let pays: Vec<bool> = txs
+        .iter()
+        .map(|t| {
+            let mut p = false;
+            for (vout, o) in t.tx.outputs.iter().enumerate() {
+                if scanned.contains(o.script.as_slice()) {
+                    owner_outs.insert(OutPoint {
+                        txid: t.txid,
+                        vout: vout as u32,
+                    });
+                    p = true;
+                }
             }
-            let spends_owner = txs[i].tx.inputs.iter().any(|inp| {
-                txs.iter().enumerate().any(|(j, p)| {
-                    keep[j]
-                        && pays(p)
-                        && p.txid == inp.prevout.txid
-                        && p.tx
-                            .outputs
-                            .get(inp.prevout.vout as usize)
-                            .is_some_and(|o| scanned.contains(&o.script))
-                })
-            });
-            if spends_owner {
-                keep[i] = true;
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
+            p
+        })
+        .collect();
     txs.into_iter()
-        .zip(keep)
-        .filter_map(|(t, k)| k.then_some(t))
+        .zip(pays)
+        .filter(|(t, p)| *p || t.tx.inputs.iter().any(|i| owner_outs.contains(&i.prevout)))
+        .map(|(t, _)| t)
         .collect()
+}
+
+/// A stable identity for an enrollment: its origin and the first key of
+/// each chain, so a store is never read back under another account.
+fn enrollment_id(e: &Enrollment) -> Hash {
+    let mut h = Sha256::new();
+    h.update(e.fingerprint);
+    h.update((e.account_path.len() as u64).to_le_bytes());
+    for c in &e.account_path {
+        h.update(c.to_le_bytes());
+    }
+    h.update(e.xpub.chain_code);
+    h.update(e.xpub.key);
+    for c in [Chain::External, Chain::Internal] {
+        let s = e.derive(c, 0).map(|k| k.script).unwrap_or_default();
+        h.update((s.len() as u64).to_le_bytes());
+        h.update(&s);
+    }
+    h.finalize().into()
 }
 
 /// Check a transaction against its txid; reject a 64-byte stripped
@@ -382,6 +420,20 @@ impl ChainSource {
         self.chain.backfill(src, height)
     }
 
+    /// Change the scan window. Widening it on either chain marks the snapshot
+    /// as never synced, since the new indices have not been looked at.
+    pub fn set_window(&mut self, window: PerChain<u32>) -> Result<(), Error> {
+        let cfg = Config { window, ..self.cfg };
+        cfg.validate()?;
+        if window.external > self.snapshot.window.external
+            || window.internal > self.snapshot.window.internal
+        {
+            self.snapshot.synced_at = 0;
+        }
+        self.cfg = cfg;
+        Ok(())
+    }
+
     /// Raw transactions kept between syncs: exactly the snapshot's.
     pub fn cached_transactions(&self) -> usize {
         self.snapshot.txs.len()
@@ -425,6 +477,7 @@ impl ChainSource {
             mtp: chain.tip_mtp() as u64,
             synced_at: now,
             highest_used,
+            window: self.cfg.window,
             used,
             txs,
         };
@@ -433,8 +486,11 @@ impl ChainSource {
     }
 
     /// The gap-limit scan. A history entry is kept only if it pays the
-    /// queried script or spends an owner output of a kept transaction; only
-    /// kept confirmed entries get a Merkle proof (and a backfill).
+    /// queried script or spends an output of a kept transaction that pays
+    /// it (Electrum lists exactly those); only kept confirmed entries get a
+    /// Merkle proof (and a backfill). Each transaction is downloaded and
+    /// verified at most once a sync, and every examination of one counts
+    /// against `max_examined_bytes`.
     fn scan<S: Source>(
         &self,
         src: &mut S,
@@ -442,15 +498,16 @@ impl ChainSource {
         txs: &mut Vec<WalletTx>,
         scanned: &mut Vec<Bytes>,
     ) -> Result<(), Error> {
-        let mut seen: BTreeMap<Txid, ()> = BTreeMap::new();
         let mut budget = self.cfg.max_sync_bytes;
+        let mut examined = self.cfg.max_examined_bytes;
         let mut kept_bytes: usize = 0;
-        let cache: BTreeMap<Txid, &[u8]> = self
-            .snapshot
-            .txs
-            .iter()
-            .map(|t| (t.txid, t.raw.as_slice()))
-            .collect();
+        // Kept transactions by txid, and whether a confirmed one pays a script.
+        let mut kept: BTreeMap<Txid, usize> = BTreeMap::new();
+        let mut paid: BTreeMap<Bytes, bool> = BTreeMap::new();
+        // Verified this sync but not kept (yet): another script may need them.
+        let mut spare: BTreeMap<Txid, (Vec<u8>, Tx)> = BTreeMap::new();
+        let cache: BTreeMap<Txid, &WalletTx> =
+            self.snapshot.txs.iter().map(|t| (t.txid, t)).collect();
         for c in [Chain::External, Chain::Internal] {
             let mut h: Option<u32> = None;
             let mut i: u64 = 0;
@@ -467,62 +524,61 @@ impl ChainSource {
                 if hist.len() > self.cfg.max_history {
                     return Err(Error::HistoryTooLong);
                 }
+                let mut here: BTreeSet<Txid> = BTreeSet::new();
                 let mut fresh: Vec<(HistoryItem, Vec<u8>, Tx)> = Vec::new();
                 for item in hist {
-                    if seen.insert(item.txid, ()).is_some() {
+                    if kept.contains_key(&item.txid) || !here.insert(item.txid) {
                         continue;
                     }
-                    // Only downloads count against the budget, not cached transactions.
-                    let raw = match cache.get(&item.txid) {
-                        Some(r) => r.to_vec(),
-                        None => {
-                            let r = src.transaction(&item.txid)?;
-                            if r.len() > MAX_TX_BYTES {
-                                return Err(Error::TooMuchData);
-                            }
-                            budget = budget.checked_sub(r.len()).ok_or(Error::TooMuchData)?;
-                            r
+                    let (raw, tx) = if let Some(f) = spare.remove(&item.txid) {
+                        f
+                    } else if let Some(w) = cache.get(&item.txid) {
+                        // Verified when it was kept; a txid fixes the bytes.
+                        (w.raw.clone(), w.tx.clone())
+                    } else {
+                        let r = src.transaction(&item.txid)?;
+                        if r.len() > MAX_TX_BYTES {
+                            return Err(Error::TooMuchData);
                         }
+                        budget = budget.checked_sub(r.len()).ok_or(Error::TooMuchData)?;
+                        let tx = verified_tx(&item.txid, &r)?;
+                        (r, tx)
                     };
-                    let tx = verified_tx(&item.txid, &raw)?;
+                    examined = examined.checked_sub(raw.len()).ok_or(Error::TooMuchData)?;
                     fresh.push((item, raw, tx));
                 }
-                // Payers of this script first, then spenders of owner outputs.
-                let mut keep: Vec<bool> = fresh
+                // Payers of this script, then spenders of an output paying it
+                // (a spent output's transaction pays the script, so one pass
+                // over the payers is enough).
+                let pays = |t: &Tx| t.outputs.iter().any(|o| o.script == script);
+                let keep_pay: Vec<bool> = fresh.iter().map(|(_, _, t)| pays(t)).collect();
+                let pays_at = |txid: &Txid, vout: u32| -> bool {
+                    let out = |t: &Tx| {
+                        t.outputs
+                            .get(vout as usize)
+                            .is_some_and(|o| o.script == script)
+                    };
+                    if let Some(&ix) = kept.get(txid) {
+                        return out(&txs[ix].tx);
+                    }
+                    fresh
+                        .iter()
+                        .zip(keep_pay.iter())
+                        .any(|((it, _, t), k)| *k && it.txid == *txid && out(t))
+                };
+                let keep: Vec<bool> = fresh
                     .iter()
-                    .map(|(_, _, t)| t.outputs.iter().any(|o| o.script == script))
+                    .zip(keep_pay.iter())
+                    .map(|((_, _, t), k)| {
+                        *k || t
+                            .inputs
+                            .iter()
+                            .any(|inp| pays_at(&inp.prevout.txid, inp.prevout.vout))
+                    })
                     .collect();
-                loop {
-                    let mut changed = false;
-                    for k in 0..fresh.len() {
-                        if keep[k] {
-                            continue;
-                        }
-                        let spends = fresh[k].2.inputs.iter().any(|inp| {
-                            let owner_out = |txid: &Txid, t: &Tx| {
-                                *txid == inp.prevout.txid
-                                    && t.outputs
-                                        .get(inp.prevout.vout as usize)
-                                        .is_some_and(|o| scanned.contains(&o.script))
-                            };
-                            txs.iter().any(|w| owner_out(&w.txid, &w.tx))
-                                || fresh
-                                    .iter()
-                                    .zip(keep.iter())
-                                    .any(|((it, _, t), kk)| *kk && owner_out(&it.txid, t))
-                        });
-                        if spends {
-                            keep[k] = true;
-                            changed = true;
-                        }
-                    }
-                    if !changed {
-                        break;
-                    }
-                }
                 for ((item, raw, tx), k) in fresh.into_iter().zip(keep) {
                     if !k {
-                        seen.remove(&item.txid);
+                        spare.insert(item.txid, (raw, tx));
                         continue;
                     }
                     let (height, proof) = if item.height > 0 {
@@ -541,6 +597,10 @@ impl ChainSource {
                         .checked_add(raw.len())
                         .filter(|k| *k <= self.cfg.max_kept_bytes)
                         .ok_or(Error::TooMuchData)?;
+                    for o in &tx.outputs {
+                        *paid.entry(o.script.clone()).or_insert(false) |= height.is_some();
+                    }
+                    kept.insert(item.txid, txs.len());
                     txs.push(WalletTx {
                         txid: item.txid,
                         raw,
@@ -549,10 +609,8 @@ impl ChainSource {
                         proof,
                     });
                 }
-                if let Some(u) = paid(c, i as u32, &script, txs) {
-                    if u.confirmed {
-                        h = Some(i as u32);
-                    }
+                if paid.get(&script) == Some(&true) {
+                    h = Some(i as u32);
                 }
                 i += 1;
             }
@@ -564,9 +622,12 @@ impl ChainSource {
     /// storage (to be kept encrypted, like the payee book).
     pub fn encode(&self) -> Vec<u8> {
         let mut b = Vec::new();
-        b.extend_from_slice(b"AEGISCS1");
+        b.extend_from_slice(b"AEGISCS2");
         let chain = self.chain.encode();
         put_bytes(&mut b, &chain);
+        b.extend_from_slice(&enrollment_id(&self.enrollment));
+        b.extend_from_slice(&self.snapshot.window.external.to_le_bytes());
+        b.extend_from_slice(&self.snapshot.window.internal.to_le_bytes());
         b.extend_from_slice(&self.snapshot.synced_at.to_le_bytes());
         b.extend_from_slice(&self.snapshot.tip_height.to_le_bytes());
         b.extend_from_slice(&(self.snapshot.txs.len() as u64).to_le_bytes());
@@ -589,8 +650,10 @@ impl ChainSource {
     }
 
     /// Read a stored state back, re-checking the headers, every txid and every
-    /// proof, and recomputing the address usage. The snapshot keeps its
-    /// stored `synced_at`, so its age is still honest offline.
+    /// proof, and recomputing the address usage over the stored window. The
+    /// snapshot keeps its stored `synced_at`, so its age is still honest
+    /// offline, unless `cfg` asks for a wider window than was scanned: then
+    /// it reads as never synced. A store of another enrollment is refused.
     pub fn decode(
         b: &[u8],
         network: Network,
@@ -601,11 +664,27 @@ impl ChainSource {
         cfg.validate()?;
         let bad = |m: &str| Error::Store(m.to_string());
         let mut r = Rd { b, i: 0 };
-        if r.take(8)? != b"AEGISCS1" {
+        if r.take(8)? != b"AEGISCS2" {
             return Err(bad("magic"));
         }
         let chain = HeaderChain::decode(r.bytes()?, network, checkpoint)?;
-        let synced_at = r.u64()?;
+        if r.take(32)? != enrollment_id(&enrollment) {
+            return Err(bad("enrollment"));
+        }
+        let u32_at = |r: &mut Rd| -> Result<u32, Error> {
+            Ok(u32::from_le_bytes(r.take(4)?.try_into().unwrap()))
+        };
+        let window = PerChain {
+            external: u32_at(&mut r)?,
+            internal: u32_at(&mut r)?,
+        };
+        if window.external > MAX_WINDOW || window.internal > MAX_WINDOW {
+            return Err(bad("window"));
+        }
+        let mut synced_at = r.u64()?;
+        if cfg.window.external > window.external || cfg.window.internal > window.internal {
+            synced_at = 0;
+        }
         let tip_height = r.u64()?;
         if tip_height != chain.tip_height() {
             return Err(bad("tip"));
@@ -658,7 +737,7 @@ impl ChainSource {
         if r.i != b.len() {
             return Err(bad("trailing"));
         }
-        let (highest_used, used) = usage(&enrollment, cfg.window, &txs);
+        let (highest_used, used) = usage(&enrollment, window, &txs);
         let snapshot = Snapshot {
             network: chain.network(),
             tip_height,
@@ -666,6 +745,7 @@ impl ChainSource {
             mtp: chain.tip_mtp() as u64,
             synced_at,
             highest_used,
+            window,
             used,
             txs,
         };

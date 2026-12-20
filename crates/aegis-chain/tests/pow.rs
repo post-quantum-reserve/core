@@ -132,6 +132,11 @@ fn testnet4_min_difficulty_and_bip94() {
         next_work_required(&c2, 2017, t + 600 + 1201, &p).unwrap(),
         limit
     );
+    // Exactly 20 minutes is not enough: the parent's bits carry over.
+    assert_eq!(
+        next_work_required(&c2, 2017, t + 600 + 1200, &p).unwrap(),
+        real
+    );
     // Otherwise the last block that was not a min-difficulty block sets it,
     // walking back over 2014 and 2015 but not past a retarget height.
     let c3 = Chain(v);
@@ -364,4 +369,49 @@ fn height_zero_and_max_are_errors_not_panics() {
         aegis_chain::header::median_time_past(&c, u64::MAX),
         Err(HeaderError::MissingAncestor)
     );
+}
+
+#[test]
+fn bip94_timewarp_boundary() {
+    // Regtest's trivial proof of work with BIP 94 switched on (Core's
+    // -test=bip94), so check_header runs every rule up to the timewarp one.
+    let p = Params {
+        enforce_bip94: true,
+        ..Network::Regtest.params()
+    };
+    let n = p.interval();
+    let t0 = 1_700_000_000u32;
+    let mut v: Vec<Header> = (0..n as u32)
+        .map(|i| hdr(t0 + i * 600, 0x207fffff))
+        .collect();
+    for i in 1..v.len() {
+        v[i].prev = v[i - 1].hash();
+    }
+    let c = Chain(v);
+    let prev = *c.0.last().unwrap();
+    let at = |time: u32| {
+        let mut h = hdr(time, 0x207fffff);
+        h.prev = prev.hash();
+        while check_pow(&h, &p).is_err() {
+            h.nonce += 1;
+        }
+        check_header(&c, n, &h, u64::MAX, &p)
+    };
+    // The first block of a period may be at most 600 s before its parent.
+    assert_eq!(at(prev.time - 600), Ok(()));
+    assert_eq!(at(prev.time - 601), Err(HeaderError::TimeWarp));
+    // Inside a period only median time past applies.
+    let mut h = hdr(prev.time - 601, 0x207fffff);
+    h.prev = c.0[n as usize - 2].hash();
+    while check_pow(&h, &p).is_err() {
+        h.nonce += 1;
+    }
+    assert_eq!(check_header(&c, n - 1, &h, u64::MAX, &p), Ok(()));
+}
+
+#[test]
+fn be_hex_refuses_signs() {
+    let s = "+000000000000001+000000000000002+000000000000003+000000000000004";
+    assert_eq!(s.len(), 64);
+    assert_eq!(U256::from_be_hex(s), None);
 }
