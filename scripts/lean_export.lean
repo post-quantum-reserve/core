@@ -25,19 +25,29 @@ def isPropType (env : Environment) (ty : Expr) : IO Bool := do
     return b
   catch _ => return true
 
-/-- The shape of Lean's own `I.ctorIdx`, which it compiles through the unsafe
-`I.ctorIdx._impl` (Lean/Meta/Constructions/CtorIdx.lean): `I` is an inductive and
-`I.ctorIdx` is `@[implemented_by I.ctorIdx._impl]`. The match is by shape, so a hand-written
-pair of the same shape also passes. That is safe for the replay: the kernel still checks
+/-- Lean's own `I.ctorIdx`, which it compiles through the unsafe `I.ctorIdx._impl`
+(Lean/Meta/Constructions/CtorIdx.lean). Only the pair Lean would generate passes: `I` is a
+safe inductive that is not a proposition and whose `casesOn` eliminates into `Type`,
+`I.ctorIdx` is safe, not `@[extern]` and `@[implemented_by I.ctorIdx._impl]`, and
+`I.ctorIdx._impl` is not `@[extern]` and not itself `@[implemented_by]`. A hand-written pair
+of that exact shape still passes; that is safe for the replay, because the kernel checks
 `I.ctorIdx`'s own definition, a safe declaration cannot refer to the unsafe `_impl`, and
-the compiled code only matters to `native_decide`, whose `Lean.ofReduceBool` axiom the
-checkers reject. -/
+compiled code only matters to `native_decide` (whose `Lean.ofReduceBool` axiom the checkers
+reject) and to executables such as `export-vectors`, which prove nothing. -/
 def generatedCtorIdx (env : Environment) (n : Name) : Bool :=
-  let isInd (i : Name) := env.find? i matches some (.inductInfo _)
-  let linked (c : Name) := Compiler.getImplementedBy? env c == some (c.str "_impl")
+  let ctorIdxOf (i : Name) : Bool := Id.run do
+    let some (.inductInfo iv) := env.find? i | return false
+    if iv.isUnsafe || iv.type.getForallBody.isProp then return false
+    let some cases := env.find? (mkCasesOnName i) | return false
+    unless cases.levelParams.length > iv.levelParams.length do return false
+    let c := i.str "ctorIdx"
+    let some ci := env.find? c | return false
+    let impl := c.str "_impl"
+    return !ci.isUnsafe && !isExtern env c && Compiler.getImplementedBy? env c == some impl
+      && !isExtern env impl && (Compiler.getImplementedBy? env impl).isNone
   match n with
-  | .str (.str i "ctorIdx") "_impl" => isInd i && linked (i.str "ctorIdx")
-  | .str i "ctorIdx" => isInd i && linked n
+  | .str (.str i "ctorIdx") "_impl" => ctorIdxOf i
+  | .str i "ctorIdx" => ctorIdxOf i
   | _ => false
 
 def main (args : List String) : IO Unit := do
