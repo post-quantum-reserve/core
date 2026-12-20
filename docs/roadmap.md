@@ -105,4 +105,5 @@ Open: the length of the red-team window and its restart rule. One proposal from 
 - **Close when their work lands:** #92 and #142 with the emission re-lock; #57 (`from_canonical` in decoders) with #116.
 - **Parked drafts, RFC and governance:** #78 and #109 (RFC-005), #103, #129–#131, #181, #182, #171.
 - **Parked research PRs:** #186, #187, #192, #194, #197.
+- **Verified-toolchain evaluation:** #274 asks whether Anthropic's Rattle (a research preview that proves an x86-64 Linux process down to its executable bytes; unmaintained and not security audited) or its Lean x86 model can carry the consensus kernel, starting no earlier than node slice N0. It changes no §8 admission rule, and Lean 4 stays the gate.
 - **Research and tracking issues with no code due:** #68, #71, #94, #99, #104, #105, #108, #110, #127, #132, #141, #144, #149, #151, #154–#158, #161–#163, #165, #167, #169, #174, #176, #177, #180, #183, #184, #189, #190, #195, #198.
