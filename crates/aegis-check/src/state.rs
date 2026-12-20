@@ -754,7 +754,7 @@ impl State {
             (a.voided && a.status == Status::Held)
                 || (a.status == Status::Released
                     && (a.voided || a.mined)
-                    && a.confirmed_at.saturating_add(MONTH) <= clock)
+                    && u128::from(a.confirmed_at) + u128::from(MONTH) <= u128::from(clock))
         };
         let gone: Vec<Txid> = next
             .approvals

@@ -904,6 +904,23 @@ fn a_cooling_off_loosened_during_the_hold_applies_once_in_effect() {
 }
 
 #[test]
+fn an_approval_is_never_forgotten_early_at_the_clock_limit() {
+    // The rules count an approval while clock < time + 30 d, in u128. A
+    // saturating sum near u64::MAX would end the window early.
+    let mut b = base();
+    let mut store = Mem::default();
+    let p = b.psbt.clone();
+    shown(b.state.confirm(&mut store, b.ext(NOW), &p));
+    b.state.approvals[0].confirmed_at = u64::MAX - 1;
+    b.state.approvals[0].mined = true;
+    b.state
+        .observe_spends(&mut store, &[], u64::MAX, u64::MAX)
+        .unwrap();
+    assert_eq!(b.state.approvals.len(), 1);
+    assert!(b.state.spent.is_empty());
+}
+
+#[test]
 fn its_own_confirmation_wins_over_a_conflicting_report() {
     for order in [false, true] {
         let mut b = base();

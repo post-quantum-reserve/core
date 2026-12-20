@@ -3,6 +3,8 @@
 //! Every function here mirrors the Lean definition of the same name (in
 //! `snake_case`), in the same order, so a reviewer can read the two side by side.
 //! The Lean file is the specification; where the two differ, this file is wrong.
+//! The one exception is [`tally`] at the end, which has no Lean counterpart:
+//! the state layer's bookkeeping is tested, not modelled in Lean.
 //!
 //! Differences forced by machine integers, all chosen so the result equals the
 //! Lean result on every input this crate can represent:
