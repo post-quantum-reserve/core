@@ -91,6 +91,11 @@ impl Xpub {
     /// Parse a Base58Check extended public key (any network's version bytes:
     /// `xpub`, `tpub`, `zpub`, `vpub` and so on). The version is kept, not judged.
     pub fn parse(s: &str) -> Result<Xpub, Bip32Error> {
+        // 82 bytes take at most 112 Base58 characters (82 · log 256 / log 58 <
+        // 112). Refuse longer strings before the quadratic decode.
+        if s.len() > 112 {
+            return Err(Bip32Error::Length);
+        }
         let raw = base58_decode(s)?;
         if raw.len() != 82 {
             return Err(Bip32Error::Length);
@@ -246,11 +251,13 @@ impl Enrollment {
     /// window rule, not the table, decides which indices count. An index whose
     /// child is invalid under BIP32 is left out, which fails safe.
     ///
-    /// No keys at all are derived when the rules could not accept the account
-    /// anyway (an unsupported kind, a window above 1,000) or when a chain's
-    /// bound exceeds [`MAX_ACCOUNT_KEYS`] (say, an inflated `highest_used` from
-    /// a chain source). An empty table fails safe: no output or input is the
-    /// owner's, so nothing can MATCH.
+    /// A window above 1,000 is still derived (within the bound below), so the
+    /// rules report it as `WindowTooLarge` (HOLD) while still recognising the
+    /// owner's own outputs. No keys at all are derived for an unsupported kind,
+    /// which has no scripts to derive, or when a chain's bound exceeds
+    /// [`MAX_ACCOUNT_KEYS`] (say, an inflated `highest_used` from a chain
+    /// source). An empty table fails safe: no output or input is the owner's,
+    /// so nothing can MATCH.
     pub fn account(&self, highest_used: PerChain<Option<u32>>, window: PerChain<u32>) -> Account {
         let mut a = Account {
             kind: self.kind,
@@ -262,8 +269,6 @@ impl Enrollment {
         let chains = [Chain::External, Chain::Internal];
         let supported = matches!(self.kind, ScriptKind::P2wpkh | ScriptKind::P2tr);
         if !supported
-            || window.external > 1000
-            || window.internal > 1000
             || chains
                 .iter()
                 .any(|&c| crate::rules::bound(&a, c) > MAX_ACCOUNT_KEYS as u64)

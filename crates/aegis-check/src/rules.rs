@@ -14,9 +14,11 @@
 //!   `est - out_sum` and `est - owner_return` in [`partial_amount_findings`] and
 //!   `tip - 100` in [`locktime_allowed`] (Lean `tipAtConfirm - 100` too).
 //! * Times, heights and window bounds are `u64`; the sums `enrolled_at +
-//!   cooling_off`, `synced_at + day` and `time + len` saturate, which can only
-//!   matter beyond the year 584 billion.
+//!   cooling_off`, `confirmed_at + day`, `synced_at + day` (or `+ 3600`) and
+//!   `time + len` are widened to `u128` by `plus` and compared exactly, as
+//!   Lean's `Nat` sums are. Only the subtractions listed above saturate.
 
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 pub type Bytes = Vec<u8>;
@@ -109,7 +111,7 @@ pub struct Derivation {
     pub leaf_hashes: Vec<[u8; 32]>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum GlobalKey {
     UnsignedTx,
     Xpub,
@@ -123,7 +125,7 @@ pub enum GlobalKey {
     Other(u64),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum InputKey {
     NonWitnessUtxo,
     WitnessUtxo,
@@ -149,7 +151,7 @@ pub enum InputKey {
     Other(u64),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OutputKey {
     RedeemScript,
     WitnessScript,
@@ -648,7 +650,20 @@ struct View<'a> {
     p: &'a Psbt,
     taproot: bool,
     /// Scripts this transaction spends, from established funding only (`spentScripts`).
-    spent: Vec<&'a [u8]>,
+    spent: BTreeSet<&'a [u8]>,
+    /// `locate` as a map: each script's first in-bound key, in table order.
+    owned: BTreeMap<&'a [u8], &'a DerivedKey>,
+    /// Some output pays an enrolled payee (`hasPayee`).
+    has_payee: bool,
+    /// Scripts in chain history (`chain.used`).
+    used: BTreeSet<&'a [u8]>,
+    /// Scripts reserved by an approval of another unsigned txid.
+    reserved_elsewhere: BTreeSet<&'a [u8]>,
+    /// `payeeOf` as a map: each script's first payee entry, in book order.
+    payee_by_script: BTreeMap<&'a [u8], &'a Payee>,
+    /// `paidTo` per name: the outputs whose script is on any entry with
+    /// that name.
+    paid: BTreeMap<&'a str, Amount>,
 }
 
 impl<'a> View<'a> {
@@ -659,12 +674,77 @@ impl<'a> View<'a> {
             .iter()
             .filter_map(|i| funding(ctx, taproot, i).map(|t| t.script.as_slice()))
             .collect();
+        // Computed once so no rule is quadratic in outputs or table size.
+        let a = &ctx.account;
+        let mut owned = BTreeMap::new();
+        for k in a
+            .keys
+            .iter()
+            .filter(|k| (k.index as u64) < bound(a, k.chain))
+        {
+            owned.entry(k.script.as_slice()).or_insert(k);
+        }
+        let mut payee_by_script = BTreeMap::new();
+        let mut names_by_script: BTreeMap<&[u8], BTreeSet<&str>> = BTreeMap::new();
+        for e in &ctx.payees {
+            for x in &e.scripts {
+                payee_by_script.entry(x.as_slice()).or_insert(e);
+                names_by_script
+                    .entry(x.as_slice())
+                    .or_default()
+                    .insert(e.name.as_str());
+            }
+        }
+        let mut paid: BTreeMap<&str, Amount> = BTreeMap::new();
+        for o in &p.outputs {
+            for n in names_by_script
+                .get(o.txout.script.as_slice())
+                .into_iter()
+                .flatten()
+            {
+                *paid.entry(n).or_insert(0) += o.txout.value as Amount;
+            }
+        }
+        // `classify` answers Payee exactly when `payee_of` finds an entry.
+        let has_payee = p
+            .outputs
+            .iter()
+            .any(|o| payee_by_script.contains_key(o.txout.script.as_slice()));
+        let used = ctx.chain.used.iter().map(|u| u.as_slice()).collect();
+        let reserved_elsewhere = ctx
+            .chain
+            .reserved
+            .iter()
+            .filter(|r| r.1 != p.txid)
+            .map(|r| r.0.as_slice())
+            .collect();
         View {
             ctx,
             p,
             taproot,
             spent,
+            owned,
+            has_payee,
+            used,
+            reserved_elsewhere,
+            payee_by_script,
+            paid,
         }
+    }
+
+    /// `payeeOf`, from the map.
+    fn payee_of(&self, s: &[u8]) -> Option<&'a Payee> {
+        self.payee_by_script.get(s).copied()
+    }
+
+    /// `paidTo`, from the per-name totals.
+    fn paid_to(&self, e: &Payee) -> Amount {
+        self.paid.get(e.name.as_str()).copied().unwrap_or(0)
+    }
+
+    /// `locate`, from the map.
+    fn locate(&self, s: &[u8]) -> Option<&'a DerivedKey> {
+        self.owned.get(s).copied()
     }
 
     fn funding(&self, i: &'a Input) -> Option<&'a TxOut> {
@@ -763,7 +843,7 @@ fn input_findings(v: &View, i: &Input) -> Vec<Finding> {
     let fund = v.funding(i);
     fs.extend(need(fund.is_some(), Finding::FundingMissing(i.prevout)));
     if let Some(t) = fund {
-        match locate(a, &t.script) {
+        match v.locate(&t.script) {
             None => fs.push(Finding::InputNotOwned(i.prevout)),
             Some(k) => fs.extend(need(
                 i.derivations.iter().all(|d| derivation_matches(a, k, d))
@@ -806,39 +886,25 @@ enum OutputClass<'a> {
     Unknown,
 }
 
-fn payee_of<'a>(ctx: &'a Context, s: &[u8]) -> Option<&'a Payee> {
-    ctx.payees.iter().find(|e| e.scripts.iter().any(|x| x == s))
-}
-
-fn reserved_elsewhere(ctx: &Context, p: &Psbt, s: &[u8]) -> bool {
-    ctx.chain.reserved.iter().any(|r| r.0 == s && r.1 != p.txid)
-}
-
 /// Unused: absent from chain history, other approvals' reservations and the
 /// scripts this transaction spends. A reservation made for this same unsigned
 /// txid still counts as unused (§5.3).
 fn fresh(v: &View, s: &[u8]) -> bool {
-    !v.ctx.chain.used.iter().any(|u| u == s)
-        && !reserved_elsewhere(v.ctx, v.p, s)
-        && !v.spent.contains(&s)
+    !v.used.contains(s) && !v.reserved_elsewhere.contains(s) && !v.spent.contains(s)
 }
 
 fn classify<'a>(v: &View<'a>, o: &Output) -> OutputClass<'a> {
     let s = &o.txout.script;
-    if let Some(e) = payee_of(v.ctx, s) {
+    if let Some(e) = v.payee_of(s) {
         return OutputClass::Payee(e);
     }
-    match locate(&v.ctx.account, s) {
+    match v.locate(s) {
         Some(k) if fresh(v, s) => match k.chain {
             Chain::Internal => OutputClass::Change(k),
             Chain::External => OutputClass::SelfOut(k),
         },
         _ => OutputClass::Unknown,
     }
-}
-
-fn is_payee(v: &View, o: &Output) -> bool {
-    matches!(classify(v, o), OutputClass::Payee(_))
 }
 
 fn is_change(v: &View, o: &Output) -> bool {
@@ -850,7 +916,7 @@ fn is_self(v: &View, o: &Output) -> bool {
 }
 
 fn has_payee(v: &View) -> bool {
-    v.p.outputs.iter().any(|o| is_payee(v, o))
+    v.has_payee
 }
 
 pub fn output_key_allowed(a: &Account, v: u32, owner_output: bool, k: OutputKey) -> bool {
@@ -996,21 +1062,10 @@ fn payee_window_total(ctx: &Context, p: &Psbt, e: &Payee, len: u64) -> Amount {
         .sum()
 }
 
-/// Paid in this transaction to the payee's name: every output whose script is
-/// on any entry with that name, so a name repeated across entries cannot split
-/// a payment under its caps or its intended amount.
-fn paid_to(ctx: &Context, p: &Psbt, e: &Payee) -> Amount {
-    sum_values(
-        p.outputs
-            .iter()
-            .filter(|o| {
-                ctx.payees
-                    .iter()
-                    .any(|f| f.name == e.name && f.scripts.contains(&o.txout.script))
-            })
-            .map(|o| &o.txout),
-    )
-}
+// `paidTo` (`View::paid_to`): paid in this transaction to the payee's name,
+// every output whose script is on any entry with that name, so a name
+// repeated across entries cannot split a payment under its caps or its
+// intended amount.
 
 fn owner_return(v: &View) -> Amount {
     sum_values(
@@ -1109,12 +1164,13 @@ fn partial_amount_findings(v: &View) -> Vec<Finding> {
 
 /// §5.2 per-payee caps, from outputs and history only. The rolling caps are
 /// checked only for a payee this transaction pays.
-fn payee_cap_findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
+fn payee_cap_findings(v: &View) -> Vec<Finding> {
+    let (ctx, p) = (v.ctx, v.p);
     let mut fs: Vec<Finding> = ctx
         .payees
         .iter()
         .filter(|e| {
-            matches!(e.cap, Some(c) if (c as Amount) < paid_to(ctx, p, e))
+            matches!(e.cap, Some(c) if (c as Amount) < v.paid_to(e))
                 && !waived(ctx, p, &CapKind::Payee(e.name.clone()))
         })
         .map(|e| Finding::PayeeCapExceeded(e.name.clone()))
@@ -1124,8 +1180,8 @@ fn payee_cap_findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
             .iter()
             .filter(|e| {
                 matches!(e.day_cap, Some(c)
-                    if paid_to(ctx, p, e) > 0
-                        && (c as Amount) < payee_window_total(ctx, p, e, DAY) + paid_to(ctx, p, e))
+                    if v.paid_to(e) > 0
+                        && (c as Amount) < payee_window_total(ctx, p, e, DAY) + v.paid_to(e))
                     && !waived(ctx, p, &CapKind::PayeeDay(e.name.clone()))
             })
             .map(|e| Finding::PayeeDayCapExceeded(e.name.clone())),
@@ -1135,8 +1191,8 @@ fn payee_cap_findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
             .iter()
             .filter(|e| {
                 matches!(e.month_cap, Some(c)
-                    if paid_to(ctx, p, e) > 0
-                        && (c as Amount) < payee_window_total(ctx, p, e, 30 * DAY) + paid_to(ctx, p, e))
+                    if v.paid_to(e) > 0
+                        && (c as Amount) < payee_window_total(ctx, p, e, 30 * DAY) + v.paid_to(e))
                     && !waived(ctx, p, &CapKind::PayeeMonth(e.name.clone()))
             })
             .map(|e| Finding::PayeeMonthCapExceeded(e.name.clone())),
@@ -1246,7 +1302,8 @@ fn duplicate_findings(p: &Psbt) -> Vec<Finding> {
 /// §5.2 intended payment: the named payee is enrolled, there is exactly one
 /// payee output, it pays exactly the intended amount, for a BIP 21 request its
 /// script is the request's address, and no other payee is paid.
-fn intended_findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
+fn intended_findings(v: &View) -> Vec<Finding> {
+    let (ctx, p) = (v.ctx, v.p);
     let Some(i) = &ctx.intended else {
         return Vec::new();
     };
@@ -1254,11 +1311,11 @@ fn intended_findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
     let pays: Vec<&Output> = p
         .outputs
         .iter()
-        .filter(|o| payee_of(ctx, &o.txout.script).is_some())
+        .filter(|o| v.payee_of(&o.txout.script).is_some())
         .collect();
     let mut fs = match ctx.payees.iter().find(|e| e.name == *n) {
         Some(e) => need(
-            paid_to(ctx, p, e) == i.amount as Amount,
+            v.paid_to(e) == i.amount as Amount,
             Finding::IntendedAmountMismatch(n.clone()),
         ),
         None => alloc::vec![Finding::IntendedAmountMismatch(n.clone())],
@@ -1276,7 +1333,7 @@ fn intended_findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
     fs.extend(
         p.outputs
             .iter()
-            .filter(|o| matches!(payee_of(ctx, &o.txout.script), Some(e) if e.name != *n))
+            .filter(|o| matches!(v.payee_of(&o.txout.script), Some(e) if e.name != *n))
             .map(|o| Finding::UnintendedPayee(o.txout.script.clone())),
     );
     fs
@@ -1287,10 +1344,10 @@ pub fn findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
     let v = View::new(ctx, p);
     let mut fs = tx_findings(&v);
     fs.extend(hold_findings(ctx, p));
-    fs.extend(intended_findings(ctx, p));
+    fs.extend(intended_findings(&v));
     fs.extend(duplicate_findings(p));
     fs.extend(range_findings(&v));
-    fs.extend(payee_cap_findings(ctx, p));
+    fs.extend(payee_cap_findings(&v));
     for i in &p.inputs {
         fs.extend(input_findings(&v, i));
     }
