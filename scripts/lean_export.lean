@@ -25,25 +25,37 @@ def isPropType (env : Environment) (ty : Expr) : IO Bool := do
     return b
   catch _ => return true
 
+/-- Strip leading lambdas. -/
+partial def lambdaBody : Expr → Expr
+  | .lam _ _ b _ => lambdaBody b
+  | e => e
+
 /-- Lean's own `I.ctorIdx`, which it compiles through the unsafe `I.ctorIdx._impl`
-(Lean/Meta/Constructions/CtorIdx.lean). Only the pair Lean would generate passes: `I` is a
-safe inductive that is not a proposition and whose `casesOn` eliminates into `Type`,
-`I.ctorIdx` is safe, not `@[extern]` and `@[implemented_by I.ctorIdx._impl]`, and
-`I.ctorIdx._impl` is not `@[extern]` and not itself `@[implemented_by]`. A hand-written pair
-of that exact shape still passes; that is safe for the replay, because the kernel checks
-`I.ctorIdx`'s own definition, a safe declaration cannot refer to the unsafe `_impl`, and
-compiled code only matters to `native_decide` (whose `Lean.ofReduceBool` axiom the checkers
-reject) and to executables such as `export-vectors`, which prove nothing. -/
+(`mkCtorIdx` / `mkCtorIdxImpl` in Lean/Meta/Constructions/CtorIdx.lean). Only what that
+generator makes passes: `I` is a safe inductive with more than one constructor that is not a
+proposition and whose `casesOn` eliminates into `Type`; `I.ctorIdx` and `I.ctorIdx._impl` are
+declared in `I`'s own module; `I.ctorIdx` is a safe, non-`@[extern]` definition returning
+`Nat` and `@[implemented_by I.ctorIdx._impl]`; `I.ctorIdx._impl` is a non-`@[extern]`,
+non-`@[implemented_by]` definition of the same type whose body is `getObjTagNat`. A
+hand-written pair (possible with `set_option genCtorIdx false`) must match all of that, and is
+still safe for the replay: the kernel checks `I.ctorIdx`'s own definition, a safe declaration
+cannot refer to the unsafe `_impl`, and compiled code only matters to `native_decide` (whose
+`Lean.ofReduceBool` axiom the checkers reject) and to executables, which prove nothing. -/
 def generatedCtorIdx (env : Environment) (n : Name) : Bool :=
   let ctorIdxOf (i : Name) : Bool := Id.run do
     let some (.inductInfo iv) := env.find? i | return false
-    if iv.isUnsafe || iv.type.getForallBody.isProp then return false
+    if iv.isUnsafe || iv.numCtors ≤ 1 || iv.type.getForallBody.isProp then return false
     let some cases := env.find? (mkCasesOnName i) | return false
     unless cases.levelParams.length > iv.levelParams.length do return false
     let c := i.str "ctorIdx"
-    let some ci := env.find? c | return false
     let impl := c.str "_impl"
-    return !ci.isUnsafe && !isExtern env c && Compiler.getImplementedBy? env c == some impl
+    let some (.defnInfo cv) := env.find? c | return false
+    let some (.defnInfo iv') := env.find? impl | return false
+    let mod := env.getModuleIdxFor? i
+    unless env.getModuleIdxFor? c == mod && env.getModuleIdxFor? impl == mod do return false
+    return cv.safety != .unsafe && !isExtern env c && cv.type.getForallBody.isConstOf ``Nat
+      && Compiler.getImplementedBy? env c == some impl
+      && iv'.type == cv.type && (lambdaBody iv'.value).isAppOf ``getObjTagNat
       && !isExtern env impl && (Compiler.getImplementedBy? env impl).isNone
   match n with
   | .str (.str i "ctorIdx") "_impl" => ctorIdxOf i

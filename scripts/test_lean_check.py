@@ -231,6 +231,13 @@ class CoverageTests(unittest.TestCase):
               '@[extern "c_f"] unsafe def Q.ctorIdx._impl : Nat := 0\n'
               "@[implemented_by Q.ctorIdx._impl] unsafe def Q.ctorIdx : Nat := Q.ctorIdx\n",
               "Tool.lean": exe}, 1),
+            # Richard's Gemini review on 010fb42: with genCtorIdx off, a hand-written pair
+            # whose _impl runs other code fails
+            ({"Pkg.lean": clean + "set_option genCtorIdx false in\n"
+              "inductive B : Type where\n  | x | y\n"
+              "unsafe def B.ctorIdx._impl (n : Nat) : Nat := n + 999\n"
+              "@[implemented_by B.ctorIdx._impl] def B.ctorIdx (n : Nat) : Nat := n\n",
+              "Tool.lean": exe}, 1),
         ]
         for files, expected in cases:
             with self.subTest(files=files), tempfile.TemporaryDirectory() as d:
