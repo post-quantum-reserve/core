@@ -28,6 +28,7 @@ use crate::rules::{
     ChainState, Context, Decision, Finding, HoldRecord, Intended, OutPoint, Payee, PerChain, Psbt,
     Rules, Txid, DAY,
 };
+use crate::time::{ClockAhead, Clocks};
 
 /// A loosened rule waits this long before it takes effect (§4.3).
 pub const LOOSEN_DELAY: u64 = DAY;
@@ -37,6 +38,7 @@ pub const MONTH: u64 = 30 * DAY;
 pub const RELEASE_CONFIRMATIONS: u64 = 6;
 /// The largest receive gap limit or change window the owner may set (§5.3).
 pub const MAX_WINDOW: u32 = 1000;
+pub use crate::time::MAX_CLOCK_AHEAD;
 
 /// How a payee address reached the phone (§4.2).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,6 +211,13 @@ pub struct External {
     pub intended: Option<Intended>,
 }
 
+impl External {
+    /// The phone clock and the synced tip's median time past.
+    pub fn clocks(&self) -> Clocks {
+        Clocks::new(self.now, self.chain.mtp)
+    }
+}
+
 /// Permission to show the signing QR. Only [`State::confirm`] and
 /// [`State::release`] make one, after the store confirmed the write.
 #[derive(Debug, PartialEq, Eq)]
@@ -251,6 +260,15 @@ pub enum Error<E> {
     OwnScript,
     CoolingOffTooShort,
     WindowTooLarge,
+    /// The phone clock is more than [`MAX_CLOCK_AHEAD`] ahead of the synced
+    /// tip's median time past; fix the clock or sync, then try again.
+    ClockAhead,
+}
+
+impl<E> From<ClockAhead> for Error<E> {
+    fn from(_: ClockAhead) -> Self {
+        Error::ClockAhead
+    }
 }
 
 /// The cap a WAIT finding reports, if it is one.
@@ -341,13 +359,16 @@ impl State {
         }
     }
 
-    /// The state with every loosening due by `clock` applied. Callers pass the
-    /// rules' clock, the earlier of the phone clock and the synced tip's
-    /// median time past, so moving either clock forward alone cannot bring a
-    /// loosening in early.
-    pub fn settled(&self, clock: u64) -> State {
+    /// The state with every loosening due on the rules' clock applied: the
+    /// earlier of the phone clock and the synced tip's median time past, so
+    /// moving either clock forward alone cannot bring a loosening in early.
+    pub fn settled(&self, clocks: Clocks) -> State {
+        let clock = clocks.rule();
         let mut st = self.clone();
-        let (due, later): (Vec<_>, Vec<_>) = st.pending.drain(..).partition(|(t, _)| *t <= clock);
+        let (due, later): (Vec<_>, Vec<_>) = st
+            .pending
+            .drain(..)
+            .partition(|(t, _)| clock.reached(u128::from(*t)));
         st.pending = later;
         for (_, s) in &due {
             st.apply(s);
@@ -355,18 +376,19 @@ impl State {
         st
     }
 
-    /// Change a rule. A tightening applies at once, including to payments
-    /// already waiting; a loosening takes effect [`LOOSEN_DELAY`] later, with
-    /// no waiver. Either replaces a pending change to the same rule. Returns
-    /// when the change takes effect. `mtp` is the synced tip's median time
-    /// past: the delay counts from the later clock and ends only once both
-    /// clocks have passed it.
+    /// Change a rule. A tightening applies at once, whatever the clocks say,
+    /// including to payments already waiting; a loosening takes effect
+    /// [`LOOSEN_DELAY`] later, with no waiver. Either replaces a pending change
+    /// to the same rule. Returns when the change takes effect: the phone clock
+    /// for a tightening. A loosening's delay counts from the later clock and
+    /// ends only once both clocks have passed it ([`Clocks::date`]); it is
+    /// refused with [`Error::ClockAhead`] while the phone clock runs ahead of
+    /// the synced tip's median time past.
     pub fn set<S: Store>(
         &mut self,
         store: &mut S,
         s: Setting,
-        now: u64,
-        mtp: u64,
+        clocks: Clocks,
     ) -> Result<u64, Error<S::Error>> {
         if let Some(n) = s.payee() {
             if !self.payees.iter().any(|e| e.name == n) {
@@ -378,15 +400,15 @@ impl State {
             Setting::CoolingOff(_, v) if v < DAY => return Err(Error::CoolingOffTooShort),
             _ => {}
         }
-        let mut next = self.settled(core::cmp::min(now, mtp));
+        let mut next = self.settled(clocks);
         next.pending.retain(|(_, p)| !p.same_target(&s));
         let at = if next.looser(&s) {
-            let at = core::cmp::max(now, mtp).saturating_add(LOOSEN_DELAY);
+            let at = clocks.date()?.after(LOOSEN_DELAY);
             next.pending.push((at, s));
             at
         } else {
             next.apply(&s);
-            now
+            clocks.phone()
         };
         self.commit(store, next)?;
         Ok(at)
@@ -414,8 +436,8 @@ impl State {
     /// Enroll a payee with one address. The app must have checked the device
     /// unlock and shown the **new payee** warning. Caps start unset; setting
     /// them later is a tightening and applies at once. The address is dated
-    /// by the later of `now` and `mtp`, the synced tip's median time past, so
-    /// a phone clock set back cannot backdate it past its cooling-off.
+    /// by [`Clocks::date`], so a phone clock set back cannot backdate it past
+    /// its cooling-off, and one set far ahead is refused.
     #[allow(clippy::too_many_arguments)]
     pub fn add_payee<S: Store>(
         &mut self,
@@ -425,8 +447,7 @@ impl State {
         script: Bytes,
         method: Method,
         cooling_off: u64,
-        now: u64,
-        mtp: u64,
+        clocks: Clocks,
     ) -> Result<(), Error<S::Error>> {
         if cooling_off < DAY {
             return Err(Error::CoolingOffTooShort);
@@ -434,13 +455,15 @@ impl State {
         if self.payees.iter().any(|e| e.name == name) {
             return Err(Error::DuplicateName);
         }
-        let mut next = self.settled(core::cmp::min(now, mtp));
+        let mut next = self.settled(clocks);
         next.check_new_script(account, &script)?;
+        // Dated last, as `set` is: the entry's own errors come first.
+        let added_at = clocks.date()?.get();
         next.payees.push(PayeeEntry {
             name,
             addresses: alloc::vec![PayeeAddress {
                 script,
-                added_at: core::cmp::max(now, mtp),
+                added_at,
                 method,
             }],
             cooling_off,
@@ -461,19 +484,17 @@ impl State {
         name: &str,
         script: Bytes,
         method: Method,
-        now: u64,
-        mtp: u64,
+        clocks: Clocks,
     ) -> Result<(), Error<S::Error>> {
-        let mut next = self.settled(core::cmp::min(now, mtp));
+        let mut next = self.settled(clocks);
         next.check_new_script(account, &script)?;
-        next.entry_mut(name)
-            .ok_or(Error::UnknownPayee)?
-            .addresses
-            .push(PayeeAddress {
-                script,
-                added_at: core::cmp::max(now, mtp),
-                method,
-            });
+        let entry = next.entry_mut(name).ok_or(Error::UnknownPayee)?;
+        let added_at = clocks.date()?.get();
+        entry.addresses.push(PayeeAddress {
+            script,
+            added_at,
+            method,
+        });
         self.commit(store, next)
     }
 
@@ -508,7 +529,7 @@ impl State {
     /// this state's payees, rules in force, windows, approvals, reservations
     /// and the hold record for `p`'s txid.
     pub fn context(&self, ext: External, p: &Psbt) -> Context {
-        let st = self.settled(core::cmp::min(ext.now, ext.chain.mtp));
+        let st = self.settled(ext.clocks());
         let mut account = ext.account;
         account.window = st.window;
         let mut chain = ext.chain;
@@ -594,11 +615,7 @@ impl State {
         ext: External,
         p: &Psbt,
     ) -> Result<Confirmed, Error<S::Error>> {
-        let (now, tip, mtp) = (ext.now, ext.chain.tip, ext.chain.mtp);
-        // The hold and the rolling windows start at the later of the phone
-        // clock and the synced tip's median time past, so a phone clock that
-        // runs behind the chain cannot shorten the 24 h on either clock.
-        let start = core::cmp::max(now, mtp);
+        let (clocks, tip) = (ext.clocks(), ext.chain.tip);
         let existing = self.approval(&p.txid).map(|a| (a.status, a.release_at));
         if self.spent.contains(&p.txid)
             || self.approval(&p.txid).is_some_and(|a| a.voided || a.mined)
@@ -627,23 +644,23 @@ impl State {
         if !matches!(d, Decision::Matched | Decision::Wait) {
             return Err(Error::NotApprovable(d, fs));
         }
+        // Only a new approval is dated; reconfirming an existing one is not.
+        // The hold and the rolling windows start at the later clock, so a
+        // phone clock behind the chain cannot shorten the 24 h on either.
+        let start = clocks.date()?;
         let t = tally(&ctx, p).ok_or(Error::NotApprovable(Decision::Hold, Vec::new()))?;
         let caps: Vec<(CapKind, u64)> = fs
             .iter()
             .filter_map(cap_kind)
             .filter_map(|k| cap_limit(&ctx, &k).map(|l| (k, l)))
             .collect();
-        let cap_release = if caps.is_empty() {
-            0
-        } else {
-            start.saturating_add(DAY)
-        };
+        let cap_release = if caps.is_empty() { 0 } else { start.after(DAY) };
         let held = d == Decision::Wait;
         let release_at = core::cmp::max(cap_release, cooling_end(&ctx, &t.paid));
-        let mut next = self.settled(core::cmp::min(now, mtp));
+        let mut next = self.settled(clocks);
         next.approvals.push(ApprovalRecord {
             txid: p.txid,
-            confirmed_at: start,
+            confirmed_at: start.get(),
             debit: t.debit,
             paid: t.paid,
             reserved: t.owner_scripts,
@@ -651,7 +668,7 @@ impl State {
             status: if held { Status::Held } else { Status::Released },
             hold: held.then_some(HoldRecord {
                 txid: p.txid,
-                confirmed_at: start,
+                confirmed_at: start.get(),
                 tip_at_confirm: tip,
                 caps,
             }),
@@ -681,24 +698,46 @@ impl State {
         ext: External,
         p: &Psbt,
     ) -> Result<ShowQr, Error<S::Error>> {
-        let (now, mtp) = (ext.now, ext.chain.mtp);
+        let clocks = ext.clocks();
         let a = self.approval(&p.txid).ok_or(Error::NotHeld)?;
         if a.status != Status::Held {
             return Err(Error::NotHeld);
         }
         self.same_intent(&p.txid, &ext.intended)?;
+        let later = ext.clone();
         let ctx = self.context(ext, p);
         let release_at = self.release_time(&ctx, &p.txid);
-        if now < release_at {
-            return Err(Error::TooEarly { release_at });
-        }
         let fs = findings(&ctx, p);
         let d = verdict(&fs);
-        if d != Decision::Matched {
+        // REJECT and HOLD, and a changed transaction, take precedence over
+        // the timed hold (§5.6), so they are reported before it.
+        if matches!(d, Decision::Reject | Decision::Hold) {
             return Err(Error::NotApprovable(d, fs));
         }
         self.same_tally(&ctx, p)?;
-        let mut next = self.settled(core::cmp::min(now, mtp));
+        // On the rules' clock: a release time passed on the phone clock alone
+        // is still too early.
+        if !clocks.rule().reached(u128::from(release_at)) {
+            // Too early only if waiting helps: the rules, read from the state
+            // as it will be at the release time (loosenings due by then
+            // applied) with both clocks there and a sync then, must pass. A
+            // cap tightened during the hold, which the hold record does not
+            // cover, is reported now rather than at the release time.
+            let mut later = later;
+            later.now = later.now.max(release_at);
+            later.chain.mtp = later.chain.mtp.max(release_at);
+            later.chain.synced_at = later.chain.synced_at.max(later.now);
+            let then = self.context(later, p);
+            if d == Decision::Matched || verdict(&findings(&then, p)) == Decision::Matched {
+                return Err(Error::TooEarly { release_at });
+            }
+            // Here `d` is WAIT: never a refusal paired with MATCH.
+            return Err(Error::NotApprovable(d, fs));
+        }
+        if d != Decision::Matched {
+            return Err(Error::NotApprovable(d, fs));
+        }
+        let mut next = self.settled(clocks);
         for r in next.approvals.iter_mut().filter(|r| r.txid == p.txid) {
             r.status = Status::Released;
         }
@@ -721,21 +760,19 @@ impl State {
     /// spending txid, confirmations)`. A spend by a different transaction with
     /// at least [`RELEASE_CONFIRMATIONS`] voids the approval and releases its
     /// reservations; a held one is dropped. Seeing inputs unspent proves
-    /// nothing and changes nothing. `mtp` is the synced tip's median time
-    /// past. Approvals past the 30-day window on both clocks that are
-    /// voided or mined are forgotten, leaving their txid in [`State::spent`].
+    /// nothing and changes nothing. Approvals past the 30-day window on both
+    /// clocks that are voided or mined are forgotten, leaving their txid in
+    /// [`State::spent`].
     pub fn observe_spends<S: Store>(
         &mut self,
         store: &mut S,
         spends: &[(OutPoint, Txid, u64)],
-        now: u64,
-        mtp: u64,
+        clocks: Clocks,
     ) -> Result<(), Error<S::Error>> {
-        // Forgetting reads the rules' clock, the earlier of the phone clock and
-        // the tip's median time past, so an approval is never forgotten while
-        // the rules would still count it.
-        let clock = core::cmp::min(now, mtp);
-        let mut next = self.settled(clock);
+        // Forgetting reads the rules' clock, so an approval is never forgotten
+        // while the rules would still count it.
+        let clock = clocks.rule();
+        let mut next = self.settled(clocks);
         for a in next.approvals.iter_mut() {
             let deep = |o: &OutPoint, n: u64| n >= RELEASE_CONFIRMATIONS && a.inputs.contains(o);
             let own = spends.iter().any(|(o, by, n)| deep(o, *n) && *by == a.txid);
@@ -754,7 +791,7 @@ impl State {
             (a.voided && a.status == Status::Held)
                 || (a.status == Status::Released
                     && (a.voided || a.mined)
-                    && u128::from(a.confirmed_at) + u128::from(MONTH) <= u128::from(clock))
+                    && clock.reached(u128::from(a.confirmed_at) + u128::from(MONTH)))
         };
         let gone: Vec<Txid> = next
             .approvals
