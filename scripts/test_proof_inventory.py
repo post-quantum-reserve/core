@@ -244,8 +244,21 @@ class ProofInventoryTests(unittest.TestCase):
                 [lake, "exe", "axioms"], cwd=dst_pkg, capture_output=True, text=True, check=False
             )
             self.assertNotEqual(audit.returncode, 0, "lake exe axioms accepted unrefuted locked statements")
-            self.assertIn(
-                "Aegis.Checker.MatchAmountsStmt: no audited theorem proves "
-                "¬ Aegis.Checker.MatchAmountsFor for another candidate",
-                audit.stderr,
-            )
+            # Every locked statement is reported, not only the first or one.
+            locked = {
+                "MatchIffNoFindingsStmt": "MatchIffNoFindingsFor",
+                "RejectDominatesStmt": "RejectDominatesFor",
+                "WaitOnlyStmt": "WaitOnlyFor",
+                "WaiverStmt": "WaiverFor",
+                "MatchOutputsStmt": "MatchOutputsFor",
+                "MatchAmountsStmt": "MatchAmountsFor",
+                "MatchSilentFieldsStmt": "MatchSilentFieldsFor",
+                "MatchPayeeAmountsStmt": "MatchPayeeAmountsFor",
+            }
+            for stmt, pred in locked.items():
+                self.assertIn(
+                    f"Aegis.Checker.{stmt}: no audited theorem proves "
+                    f"¬ Aegis.Checker.{pred} for another candidate",
+                    audit.stderr,
+                )
+            self.assertEqual(audit.stderr.count("no audited theorem proves"), len(locked))
