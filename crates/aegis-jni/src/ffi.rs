@@ -192,7 +192,8 @@ pub extern "system" fn Java_org_continuon_aegis_Native_bbqrFrames<'l>(
     is_psbt: jboolean,
     max_chars: jint,
 ) -> jstring {
-    let b = take!(env, jbytes(&mut env, &data)).unwrap_or_default();
+    // Answers are always a JSON array; an unreadable argument gives no frames.
+    let b = take!(env, jbytes(&mut env, &data), |_: String| json!([])).unwrap_or_default();
     let v = guard(json!([]), || {
         let t = if is_psbt != 0 { FileType::Psbt } else { FileType::Transaction };
         json!(bbqr::split(&b, t, Encoding::Hex, max_chars.max(2) as usize).unwrap_or_default())

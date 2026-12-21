@@ -29,7 +29,8 @@ object Reminders {
     fun scheduleAll(context: Context) {
         if (!Aegis.init(context)) return
         val now = Aegis.now()
-        val approvals = Aegis.view().getJSONArray("approvals")
+        // An error view (no handle, internal error) schedules nothing.
+        val approvals = Aegis.view().optJSONArray("approvals") ?: return
         for (i in 0 until approvals.length()) {
             val a = approvals.getJSONObject(i)
             if (a.getString("status") != "held") continue
@@ -88,7 +89,7 @@ object Reminders {
     }
 
     fun findApproval(txid: String): JSONObject? {
-        val approvals = Aegis.view().getJSONArray("approvals")
+        val approvals = Aegis.view().optJSONArray("approvals") ?: return null
         return (0 until approvals.length()).map { approvals.getJSONObject(it) }.firstOrNull { it.getString("txid") == txid }
     }
 }
