@@ -73,6 +73,12 @@ class Crate(NamedTuple):
     lib: bool  # has a library target; binary-only crates are skipped
 
 
+def aegis_named(name: str) -> bool:
+    """`aegis`, `aegis-x` and `aegis_x` all name an Aegis crate (Rust sees `aegis_x`)."""
+    name = name.lower()
+    return name == "aegis" or name.startswith(("aegis-", "aegis_"))
+
+
 def aegis_crates(runner: Runner, root: Path = ROOT) -> list[Crate]:
     """Return every library crate in crates/aegis-*/.
 
@@ -85,6 +91,9 @@ def aegis_crates(runner: Runner, root: Path = ROOT) -> list[Crate]:
     # Walk the Aegis crate dirs without following links, and refuse any linked
     # directory: a linked crate would resolve outside crates/ and be skipped below.
     manifests = []
+    for top in sorted(crates_dir.iterdir()) if crates_dir.is_dir() else []:
+        if aegis_named(top.name) and not top.name.startswith("aegis-"):
+            raise SystemExit(f"{top.relative_to(root)}: Aegis crates belong in crates/aegis-*/")
     for top in sorted(crates_dir.glob("aegis-*")):
         if top.is_symlink():
             raise SystemExit(f"{top.relative_to(root)} must be a directory, not a link")
@@ -95,7 +104,12 @@ def aegis_crates(runner: Runner, root: Path = ROOT) -> list[Crate]:
             if "Cargo.toml" in filenames:
                 manifests.append(Path(dirpath) / "Cargo.toml")
     # Rust crates under aegis/ would escape the snapshot check: they belong in crates/aegis-*.
+    if (root / "aegis").is_symlink():
+        raise SystemExit("aegis must be a directory, not a link")
     for dirpath, dirnames, filenames in os.walk(root / "aegis"):
+        for d in dirnames:  # a linked directory would hide a Cargo.toml from this walk
+            if (Path(dirpath) / d).is_symlink():
+                raise SystemExit(f"{(Path(dirpath) / d).relative_to(root)} must be a directory, not a link")
         if "Cargo.toml" in filenames:
             rel = (Path(dirpath) / "Cargo.toml").relative_to(root)
             raise SystemExit(f"{rel}: Aegis Rust crates belong in crates/aegis-*/")
@@ -109,7 +123,7 @@ def aegis_crates(runner: Runner, root: Path = ROOT) -> list[Crate]:
         except (ValueError, IndexError):
             top = ""
         if not top.startswith("aegis-"):  # nested members of an Aegis crate count too
-            if pkg["name"].startswith("aegis-"):
+            if aegis_named(pkg["name"]):
                 raise SystemExit(f"{pkg['name']}: Aegis packages belong in crates/aegis-*/")
             continue
         lib = any(LIB_KINDS & set(t["kind"]) for t in pkg["targets"])

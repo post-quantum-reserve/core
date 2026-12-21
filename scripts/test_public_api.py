@@ -130,6 +130,28 @@ class PublicApiTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "aegis-qr2: Aegis packages belong in crates/aegis-"):
             public_api.aegis_crates(self.cargo, self.root)
 
+    def test_underscore_and_bare_aegis_names_fail_outside_crates_aegis(self):
+        # Richard's Gemini pass on 58050e7: `aegis_x` and `aegis` escaped discovery.
+        for dirname, package, message in (
+                ("aegis_jni", "aegis_jni", "crates/aegis_jni: Aegis crates belong in crates/aegis-"),
+                ("aegis", "aegis", "crates/aegis: Aegis crates belong in crates/aegis-"),
+                ("jni", "aegis_jni", "aegis_jni: Aegis packages belong in crates/aegis-")):
+            with self.subTest(dirname=dirname), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                make_crate(root, "aegis-check", "aegis-check")
+                make_crate(root, dirname, package)
+                with self.assertRaisesRegex(SystemExit, message):
+                    public_api.aegis_crates(self.cargo, root)
+
+    def test_linked_directory_under_aegis_is_refused(self):
+        outside = self.root / "tools" / "native"
+        outside.mkdir(parents=True)
+        (outside / "Cargo.toml").write_text('[package]\nname = "native"\n')
+        (self.root / "aegis" / "android").mkdir(parents=True)
+        (self.root / "aegis" / "android" / "native").symlink_to(outside)
+        with self.assertRaisesRegex(SystemExit, "aegis/android/native must be a directory, not a link"):
+            public_api.aegis_crates(self.cargo, self.root)
+
     def test_rust_crate_under_aegis_dir_fails(self):
         native = self.root / "aegis" / "android" / "native"
         native.mkdir(parents=True)
