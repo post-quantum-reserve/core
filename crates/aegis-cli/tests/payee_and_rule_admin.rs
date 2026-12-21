@@ -1173,3 +1173,230 @@ fn all_eleven_setting_variants_and_sparse_keys_mode_refusal() {
     assert!(err.contains("missing external index 1"), "{err}");
     assert!(!sparse_st.exists());
 }
+
+#[test]
+fn review_regressions_settled_payee_view_window_tightening_and_exact_n_edges() {
+    let fixtures: Value = serde_json::from_str(&data_file("p01_fixtures.json")).expect("fixtures");
+    let tmp = TempDir::new("review_regressions");
+
+    let t0 = 1_800_000_000u64;
+    let mut ctx_doc = fixtures["context"].clone();
+    ctx_doc["now"] = json!(t0);
+    ctx_doc["chain"]["synced_at"] = json!(t0);
+    ctx_doc["chain"]["mtp"] = json!(t0);
+    ctx_doc["payees"] = json!([]);
+
+    let ctx_path = tmp.write(
+        "context.json",
+        serde_json::to_vec_pretty(&ctx_doc).expect("ctx").as_slice(),
+    );
+    let state_path = tmp.path.join("state.json");
+    let ctx_s = ctx_path.to_str().expect("ctx");
+    let st_s = state_path.to_str().expect("state");
+
+    // 1. Exact `n` sync-age edge (`now == synced_at + 86_400`) on `add-payee` and loosening
+    //    `set-rule`, plus exact `MAX_WINDOW = 1000` on `set-rule` (Claude Minor 1 / L-261216-9he4).
+    let exact_fresh_now = (t0 + DAY).to_string();
+    // Keep `now <= mtp + MAX_CLOCK_AHEAD` at `t0 + DAY` by setting `mtp = t0 + DAY` while
+    // keeping `synced_at = t0` so sync age is still exactly `86_400`s!
+    ctx_doc["chain"]["mtp"] = json!(t0 + DAY);
+    fs::write(
+        &ctx_path,
+        serde_json::to_vec_pretty(&ctx_doc).expect("ctx").as_slice(),
+    )
+    .expect("write ctx");
+
+    let (erin_addr, _) = synthetic_regtest_p2wpkh(0x51);
+    let (code, _, err) = run_cli(&[
+        "add-payee",
+        "--context",
+        ctx_s,
+        "--state",
+        st_s,
+        "--name",
+        "erin",
+        "--address",
+        &erin_addr,
+        "--method",
+        "scanned",
+        "--cooling-off",
+        "172800",
+        "--now",
+        &exact_fresh_now,
+    ]);
+    assert_eq!(
+        code, 0,
+        "add-payee at exact synced_at + 86_400 must succeed: {err}"
+    );
+
+    // Tighten erin's `payee_cap=50000` immediately, then queue two per-payee loosenings
+    // (`cooling_off=86400` and `payee_cap=120000`) and `external_window=1000` at exact
+    // `now == synced_at + 86_400` (`t1 = t0 + DAY`).
+    let (code, _, err) = run_cli(&[
+        "set-rule",
+        "--context",
+        ctx_s,
+        "--state",
+        st_s,
+        "--payee",
+        "erin",
+        "--rule",
+        "payee_cap=50000",
+        "--now",
+        &exact_fresh_now,
+    ]);
+    assert_eq!(code, 0, "{err}");
+
+    for (args, label) in [
+        (
+            vec![
+                "set-rule",
+                "--context",
+                ctx_s,
+                "--state",
+                st_s,
+                "--payee",
+                "erin",
+                "--rule",
+                "cooling_off=86400",
+                "--now",
+                &exact_fresh_now,
+                "--json",
+            ],
+            "cooling_off loosening at exact 86400s sync age",
+        ),
+        (
+            vec![
+                "set-rule",
+                "--context",
+                ctx_s,
+                "--state",
+                st_s,
+                "--payee",
+                "erin",
+                "--rule",
+                "payee_cap=120000",
+                "--now",
+                &exact_fresh_now,
+                "--json",
+            ],
+            "payee_cap loosening at exact 86400s sync age",
+        ),
+        (
+            vec![
+                "set-rule",
+                "--context",
+                ctx_s,
+                "--state",
+                st_s,
+                "--rule",
+                "external_window=1000",
+                "--now",
+                &exact_fresh_now,
+                "--json",
+            ],
+            "external_window at exact MAX_WINDOW=1000",
+        ),
+    ] {
+        let (code, out, err) = run_cli(&args);
+        assert_eq!(code, 0, "{label} failed: {err}");
+        let doc: Value = serde_json::from_str(&out).expect("json");
+        assert_eq!(doc["delayed"], json!(true), "{label}");
+    }
+
+    // 2. Codex P2 #1 (`show-state` settled payee policy):
+    //    `erin` was added at `t1 = t0 + DAY` with `cooling_off = 172_800` and `cap = 50_000`,
+    //    and loosenings to `cooling_off = 86_400` and `cap = 120_000` were queued with
+    //    `effective_at = t1 + DAY = t0 + 2 * DAY`.
+    //    Once both clocks reach `t1 + DAY`, `State::settled` ends erin's cooling-off
+    //    (`t1 + 86_400 <= t1 + DAY`) and raises `cap` to `120_000` — `show-state` MUST
+    //    report the settled payee policy (`in_cooling_off: false`, `cooling_off: 86_400`,
+    //    `cooling_off_ends_at: t1 + DAY`, `cap: 120_000`), while `stored.payees` retains
+    //    the pre-settlement values!
+    let t2_str = (t0 + 2 * DAY).to_string();
+    let (code, show_json, err) = run_cli(&[
+        "show-state",
+        "--state",
+        st_s,
+        "--network",
+        "regtest",
+        "--now",
+        &t2_str,
+        "--mtp",
+        &t2_str,
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{err}");
+    let view: Value = serde_json::from_str(&show_json).expect("json");
+    assert_eq!(view["payees"][0]["cooling_off"], json!(DAY));
+    assert_eq!(view["payees"][0]["cap"], json!(120_000));
+    assert_eq!(
+        view["payees"][0]["addresses"][0]["cooling_off_ends_at"],
+        json!(t0 + 2 * DAY)
+    );
+    assert_eq!(
+        view["payees"][0]["addresses"][0]["in_cooling_off"],
+        json!(false)
+    );
+    assert_eq!(view["stored"]["payees"][0]["cooling_off"], json!(2 * DAY));
+    assert_eq!(view["stored"]["payees"][0]["cap"], json!(50_000));
+    assert_eq!(view["settled"]["payees"][0]["cooling_off"], json!(DAY));
+    assert_eq!(view["settled"]["payees"][0]["cap"], json!(120_000));
+
+    let (code, show_human, err) = run_cli(&[
+        "show-state",
+        "--state",
+        st_s,
+        "--network",
+        "regtest",
+        "--now",
+        &t2_str,
+        "--mtp",
+        &t2_str,
+    ]);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        show_human.contains("cooling_off=86400s, cap=Some(120000)"),
+        "human show-state must reflect settled payee policy: {show_human}"
+    );
+
+    // 3. Codex P2 #2 (window tightening in a sparse `keys`-mode context):
+    //    With `keys: []`, `payees: []`, and `window: {external: 5, internal: 0}`,
+    //    tightening `external_window=0` needs no derived keys and cannot introduce
+    //    any payee collision, so it must succeed immediately instead of failing with
+    //    a missing-key config error!
+    let mut empty_keys_ctx = ctx_doc.clone();
+    empty_keys_ctx["account"] = json!({
+        "kind": "p2wpkh",
+        "fingerprint": "00000000",
+        "highest_used": { "external": null, "internal": null },
+        "window": { "external": 5, "internal": 0 },
+        "keys": []
+    });
+    empty_keys_ctx["payees"] = json!([]);
+    let ek_ctx_path = tmp.write(
+        "empty_keys_ctx.json",
+        serde_json::to_vec_pretty(&empty_keys_ctx)
+            .expect("json")
+            .as_slice(),
+    );
+    let ek_st_path = tmp.path.join("empty_keys_state.json");
+    let (code, out_json, err) = run_cli(&[
+        "set-rule",
+        "--context",
+        ek_ctx_path.to_str().expect("p"),
+        "--state",
+        ek_st_path.to_str().expect("s"),
+        "--rule",
+        "external_window=0",
+        "--now",
+        &exact_fresh_now,
+        "--json",
+    ]);
+    assert_eq!(
+        code, 0,
+        "window tightening to 0 in sparse keys mode must succeed: {err}"
+    );
+    let doc: Value = serde_json::from_str(&out_json).expect("json");
+    assert_eq!(doc["delayed"], json!(false));
+}

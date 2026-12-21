@@ -124,6 +124,33 @@ fn union_window(
     }
 }
 
+fn verify_chain_keys_present(acct: &Account, chain: Chain) -> Result<(), CliError> {
+    let needed = rules::bound(acct, chain);
+    let present: BTreeSet<u32> = acct
+        .keys
+        .iter()
+        .filter(|k| k.chain == chain)
+        .map(|k| k.index)
+        .collect();
+    let chain_label = match chain {
+        Chain::External => "external",
+        Chain::Internal => "internal",
+    };
+    for idx_u64 in 0..needed {
+        let Ok(idx) = u32::try_from(idx_u64) else {
+            return Err(CliError::Config(format!(
+                "derivation bound {needed} on {chain_label} chain exceeds u32"
+            )));
+        };
+        if !present.contains(&idx) {
+            return Err(CliError::Config(format!(
+                "account in 'keys' mode is missing {chain_label} index {idx} (need 0..{needed}) required to enforce §4.2 own-script check; use 'descriptor', 'xpub', or 'ur' enrollment"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Build an [`Account`] whose derived key table covers `0..bound(H, window)` on
 /// both chains so §4.2 own-script checks cannot miss an owner script after (or
 /// during) a window widening. In pre-derived `"keys"` mode, verifies complete
@@ -138,30 +165,38 @@ fn account_covering_window(
     let mut acct = loaded.ctx.account.clone();
     acct.window = window;
     for chain in [Chain::External, Chain::Internal] {
-        let needed = rules::bound(&acct, chain);
-        let present: BTreeSet<u32> = acct
-            .keys
-            .iter()
-            .filter(|k| k.chain == chain)
-            .map(|k| k.index)
-            .collect();
-        let chain_label = match chain {
-            Chain::External => "external",
-            Chain::Internal => "internal",
-        };
-        for idx_u64 in 0..needed {
-            let Ok(idx) = u32::try_from(idx_u64) else {
-                return Err(CliError::Config(format!(
-                    "derivation bound {needed} on {chain_label} chain exceeds u32"
-                )));
-            };
-            if !present.contains(&idx) {
-                return Err(CliError::Config(format!(
-                    "account in 'keys' mode is missing {chain_label} index {idx} (need 0..{needed}) required to enforce §4.2 own-script check; use 'descriptor', 'xpub', or 'ur' enrollment"
-                )));
-            }
-        }
+        verify_chain_keys_present(&acct, chain)?;
     }
+    Ok(acct)
+}
+
+/// Build an [`Account`] covering `0..bound(H, win)` on `chain` alone (with the
+/// opposite chain omitted from the check) for checking whether widening `chain`
+/// collides with an already-enrolled payee.
+fn account_covering_chain(
+    loaded: &LoadedContext,
+    chain: Chain,
+    win: u32,
+) -> Result<Account, CliError> {
+    let target = match chain {
+        Chain::External => PerChain {
+            external: win,
+            internal: 0,
+        },
+        Chain::Internal => PerChain {
+            external: 0,
+            internal: win,
+        },
+    };
+    if let Some(enrollment) = &loaded.enrollment {
+        let mut acct = enrollment.account(loaded.ctx.account.highest_used, target);
+        acct.keys.retain(|k| k.chain == chain);
+        return Ok(acct);
+    }
+    let mut acct = loaded.ctx.account.clone();
+    acct.window = target;
+    acct.keys.retain(|k| k.chain == chain);
+    verify_chain_keys_present(&acct, chain)?;
     Ok(acct)
 }
 
@@ -962,6 +997,8 @@ pub(crate) fn run_set_rule(args: &[String]) -> Result<RunOutput, CliError> {
     reconcile_spends_if_any(&mut st, &mut store, existed, &loaded, &chain_res)?;
 
     let clocks = Clocks::new(loaded.ctx.now, loaded.ctx.chain.mtp);
+    let settled = st.settled(clocks);
+    let delayed = is_loosening(&settled, &setting);
 
     // Static bounds and payee existence before chain-freshness checks (§5.6).
     if let Some(p_name) = setting_payee(&setting) {
@@ -980,19 +1017,10 @@ pub(crate) fn run_set_rule(args: &[String]) -> Result<RunOutput, CliError> {
         Setting::Window(_, v) if *v > MAX_WINDOW => {
             return map_state_error(state::Error::WindowTooLarge, as_json, &chain_res.warning);
         }
-        Setting::Window(c, v) => {
-            let target = match c {
-                Chain::External => PerChain {
-                    external: *v,
-                    internal: 0,
-                },
-                Chain::Internal => PerChain {
-                    external: 0,
-                    internal: *v,
-                },
-            };
-            let check_win = union_window(&loaded, &st, clocks, Some(target));
-            let check_acct = account_covering_window(&loaded, check_win)?;
+        // Only a widening can bring an enrolled payee script inside the owner
+        // derivation window; narrowing (tightening) needs no derived keys.
+        Setting::Window(c, v) if delayed && !st.payees.is_empty() => {
+            let check_acct = account_covering_chain(&loaded, *c, *v)?;
             for payee in &st.payees {
                 for addr in &payee.addresses {
                     if rules::locate(&check_acct, &addr.script).is_some() {
@@ -1013,8 +1041,6 @@ pub(crate) fn run_set_rule(args: &[String]) -> Result<RunOutput, CliError> {
         _ => {}
     }
 
-    let settled = st.settled(clocks);
-    let delayed = is_loosening(&settled, &setting);
     if delayed && !is_chain_fresh(&loaded, &chain_res) {
         return Ok(refusal_output(
             Decision::Hold,
@@ -1162,9 +1188,10 @@ pub(crate) fn run_show_state(args: &[String]) -> Result<RunOutput, CliError> {
     let _state_lock = store.lock()?;
     let st = store.load_existing()?;
     let settled_opt = clocks_opt.map(|c| (c, st.settled(c)));
+    let active = settled_opt.as_ref().map_or(&st, |(_, s)| s);
 
     if as_json {
-        let payees_json: Vec<Value> = st
+        let payees_json: Vec<Value> = active
             .payees
             .iter()
             .map(|p| {
@@ -1213,6 +1240,7 @@ pub(crate) fn run_show_state(args: &[String]) -> Result<RunOutput, CliError> {
             json!({
                 "rules": raw_settled["rules"],
                 "window": raw_settled["window"],
+                "payees": raw_settled["payees"],
             })
         });
 
@@ -1223,6 +1251,7 @@ pub(crate) fn run_show_state(args: &[String]) -> Result<RunOutput, CliError> {
             "stored": {
                 "rules": stored_raw["rules"],
                 "window": stored_raw["window"],
+                "payees": stored_raw["payees"],
             },
             "settled": settled_json,
             "pending": pending_json,
@@ -1239,7 +1268,6 @@ pub(crate) fn run_show_state(args: &[String]) -> Result<RunOutput, CliError> {
         });
     }
 
-    let active = settled_opt.as_ref().map_or(&st, |(_, s)| s);
     let mut lines = Vec::new();
     lines.push(format!("NETWORK: {}", network_name(net)));
     lines.push(format!(
@@ -1260,8 +1288,8 @@ pub(crate) fn run_show_state(args: &[String]) -> Result<RunOutput, CliError> {
         "WINDOW: external={} internal={}",
         active.window.external, active.window.internal
     ));
-    lines.push(format!("PAYEES: {}", st.payees.len()));
-    for p in &st.payees {
+    lines.push(format!("PAYEES: {}", active.payees.len()));
+    for p in &active.payees {
         lines.push(format!(
             "  - {} (addresses={}, cooling_off={}s, cap={:?}, day_cap={:?}, month_cap={:?})",
             p.name,
