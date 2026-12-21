@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 
 use crate::header::Header;
 use crate::source::{Error, HistoryItem, MerkleProof, Source};
-use crate::{from_hex, hash_from_display_hex, hash_to_display_hex, to_hex, Hash};
+use crate::{from_hex, hash_from_display_hex, hash_to_display_hex, Hash};
 
 /// Moves request and reply lines. TLS, Tor or a platform socket can sit
 /// behind it; the checks in this crate do not depend on the transport.
@@ -277,9 +277,4 @@ impl<T: Transport> Source for Electrum<T> {
         }
         Ok(MerkleProof { pos, branch })
     }
-}
-
-#[doc(hidden)]
-pub fn _hex(b: &[u8]) -> String {
-    to_hex(b)
 }
