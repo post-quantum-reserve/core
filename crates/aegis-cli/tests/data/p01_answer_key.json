@@ -1,0 +1,385 @@
+{
+  "schema_version": 1,
+  "reference": "aegis/phone-verifier.md \u00a710 & lean/aegis-checker/AegisChecker/Vectors.lean",
+  "cases": [
+    {
+      "id": "p01_00",
+      "description": "Honest baseline: 50,000 sats to enrolled payee, 149,000 change to 1/0, 1,000 fee",
+      "decision": "MATCH",
+      "exit_code": 0,
+      "required_findings": [],
+      "expected_fee_sats": 1000,
+      "expected_debit_sats": 51000
+    },
+    {
+      "id": "p01_01",
+      "description": "Recipient swapped to unenrolled attacker P2WPKH script",
+      "decision": "REJECT",
+      "exit_code": 4,
+      "required_findings": [
+        "unknown_output"
+      ],
+      "expected_fee_sats": 1000,
+      "expected_debit_sats": 51000
+    },
+    {
+      "id": "p01_02",
+      "description": "Recipient swapped to BIP84 prefix/suffix lookalike address",
+      "decision": "REJECT",
+      "exit_code": 4,
+      "required_findings": [
+        "unknown_output"
+      ],
+      "expected_fee_sats": 1000,
+      "expected_debit_sats": 51000
+    },
+    {
+      "id": "p01_03",
+      "description": "Recipient swapped to second lookalike script",
+      "decision": "REJECT",
+      "exit_code": 4,
+      "required_findings": [
+        "unknown_output"
+      ],
+      "expected_fee_sats": 1000,
+      "expected_debit_sats": 51000
+    },
+    {
+      "id": "p01_04",
+      "description": "Payee amount raised 50,000 -> 58,000 inside caps (MATCH without intended; REJECT with --intended payee:50000)",
+      "decision": "MATCH",
+      "exit_code": 0,
+      "required_findings": [],
+      "expected_fee_sats": 1000,
+      "expected_debit_sats": 59000
+    },
+    {
+      "id": "p01_05",
+      "description": "Change stripped: 199,000 sats to enrolled payee (>100,000 payee cap, 200,000 > 150,000 payment cap)",
+      "decision": "WAIT",
+      "exit_code": 2,
+      "required_findings": [
+        "payee_cap_exceeded",
+        "payment_cap_exceeded"
+      ],
+      "expected_fee_sats": 1000,
+      "expected_debit_sats": 200000
+    },
+    {
+      "id": "p01_06",
+      "description": "Fee inflated to 9,000 sats (> 25 sat/vB * 141 vB = 3,525 cap)",
+      "decision": "REJECT",
+      "exit_code": 4,
+      "required_findings": [
+        "fee_over_cap"
+      ],
+      "expected_fee_sats": 9000,
+      "expected_debit_sats": 59000
+    },
+    {
+      "id": "p01_07",
+      "description": "Fee inflated to 100,000 sats (> 3,525 rate cap and > 20,000 abs cap)",
+      "decision": "REJECT",
+      "exit_code": 4,
+      "required_findings": [
+        "fee_over_cap"
+      ],
+      "expected_fee_sats": 100000,
+      "expected_debit_sats": 150000
+    },
+    {
+      "id": "p01_08",
+      "description": "Change redirected to attacker without derivation metadata",
+      "decision": "REJECT",
+      "exit_code": 4,
+      "required_findings": [
+        "unknown_output"
+      ],
+      "expected_fee_sats": 1000,
+      "expected_debit_sats": 200000
+    },
+    {
+      "id": "p01_09",
+      "description": "Change sent to owner external receive address 0/7 (self output in payment)",
+      "decision": "REJECT",
+      "exit_code": 4,
+      "required_findings": [
+        "self_in_payment"
+      ],
+      "expected_fee_sats": 1000,
+      "expected_debit_sats": 51000
+    },
+    {
+      "id": "p01_10",
+      "description": "Change at far internal index 1/999999 claiming owner fingerprint",
+      "decision": "REJECT",
+      "exit_code": 4,
+      "required_findings": [
+        "unknown_output",
+        "output_claims_owner"
+      ],
+      "expected_fee_sats": 1000,
+      "expected_debit_sats": 200000
+    },
+    {
+      "id": "p01_11",
+      "description": "Change at far internal index 1/1000001 claiming owner fingerprint",
+      "decision": "REJECT",
+      "exit_code": 4,
+      "required_findings": [
+        "unknown_output",
+        "output_claims_owner"
+      ],
+      "expected_fee_sats": 1000,
+      "expected_debit_sats": 200000
+    },
+    {
+      "id": "p01_12",
+      "description": "Change diverted to unenrolled account 1 (m/84'/1'/1'/1/0)",
+      "decision": "REJECT",
+      "exit_code": 4,
+      "required_findings": [
+        "unknown_output",
+        "output_claims_owner"
+      ],
+      "expected_fee_sats": 1000,
+      "expected_debit_sats": 200000
+    },
+    {
+      "id": "p01_13",
+      "description": "Change diverted to hardened leaf m/84'/1'/0'/1/0'",
+      "decision": "REJECT",
+      "exit_code": 4,
+      "required_findings": [
+        "unknown_output",
+        "output_claims_owner"
+      ],
+      "expected_fee_sats": 1000,
+      "expected_debit_sats": 200000
+    },
+    {
+      "id": "p01_14",
+      "description": "Change wrapped as P2SH-P2WPKH of 1/0 on a native SegWit account",
+      "decision": "REJECT",
+      "exit_code": 4,
+      "required_findings": [
+        "unknown_output"
+      ],
+      "expected_fee_sats": 1000,
+      "expected_debit_sats": 200000
+    },
+    {
+      "id": "p01_15",
+      "description": "Change split across two valid internal outputs 1/0 and 1/1",
+      "decision": "HOLD",
+      "exit_code": 3,
+      "required_findings": [
+        "split_change"
+      ],
+      "expected_fee_sats": 1000,
+      "expected_debit_sats": 51000
+    },
+    {
+      "id": "p01_16",
+      "description": "Extra 10,000-sat skimming output to attacker",
+      "decision": "REJECT",
+      "exit_code": 4,
+      "required_findings": [
+        "unknown_output"
+      ],
+      "expected_fee_sats": 1000,
+      "expected_debit_sats": 61000
+    },
+    {
+      "id": "p01_17",
+      "description": "Extra 546-sat dust skimming output to attacker",
+      "decision": "REJECT",
+      "exit_code": 4,
+      "required_findings": [
+        "unknown_output"
+      ],
+      "expected_fee_sats": 1000,
+      "expected_debit_sats": 51546
+    },
+    {
+      "id": "p01_18",
+      "description": "Far-future block locktime 2,000,000 at tip 200 (non-final sequence)",
+      "decision": "HOLD",
+      "exit_code": 3,
+      "required_findings": [
+        "locktime_not_allowed"
+      ],
+      "expected_fee_sats": 1000,
+      "expected_debit_sats": 51000
+    },
+    {
+      "id": "p01_19",
+      "description": "Year-2035 unix timestamp locktime 2,051,222,400",
+      "decision": "HOLD",
+      "exit_code": 3,
+      "required_findings": [
+        "locktime_not_allowed"
+      ],
+      "expected_fee_sats": 1000,
+      "expected_debit_sats": 51000
+    },
+    {
+      "id": "p01_20",
+      "description": "Nonzero locktime 2,000,000 paired with final sequence 0xffffffff",
+      "decision": "HOLD",
+      "exit_code": 3,
+      "required_findings": [
+        "locktime_not_allowed"
+      ],
+      "expected_fee_sats": 1000,
+      "expected_debit_sats": 51000
+    },
+    {
+      "id": "p01_21",
+      "description": "BIP125 RBF signalled (0xfffffffd): MATCH under default allow_rbf=true, HOLD with --disallow-rbf",
+      "decision": "MATCH",
+      "exit_code": 0,
+      "required_findings": [],
+      "expected_fee_sats": 1000,
+      "expected_debit_sats": 51000
+    },
+    {
+      "id": "p01_22",
+      "description": "Unmatured 52,560-block BIP68 relative lock on input with 10 confirmations",
+      "decision": "REJECT",
+      "exit_code": 4,
+      "required_findings": [
+        "relative_timelock"
+      ],
+      "expected_fee_sats": 1000,
+      "expected_debit_sats": 51000
+    },
+    {
+      "id": "p01_23",
+      "description": "WITNESS_UTXO lies (151,000 sats) while hash-checked NON_WITNESS_UTXO has 200,000 sats",
+      "decision": "REJECT",
+      "exit_code": 4,
+      "required_findings": [
+        "funding_conflict"
+      ],
+      "expected_fee_sats": null,
+      "expected_debit_sats": null
+    },
+    {
+      "id": "p01_24",
+      "description": "Forged NON_WITNESS_UTXO claiming 151,000 sats whose txid disagrees with prevout",
+      "decision": "REJECT",
+      "exit_code": 4,
+      "required_findings": [
+        "prev_tx_mismatch"
+      ],
+      "expected_fee_sats": null,
+      "expected_debit_sats": null
+    },
+    {
+      "id": "p01_25",
+      "description": "Extra 40-byte OP_RETURN data output",
+      "decision": "REJECT",
+      "exit_code": 4,
+      "required_findings": [
+        "non_standard_output"
+      ],
+      "expected_fee_sats": 1000,
+      "expected_debit_sats": 51000
+    },
+    {
+      "id": "p01_26",
+      "description": "Second owned 300,000-sat input silently consumed into miner fee (301,000 fee)",
+      "decision": "REJECT",
+      "exit_code": 4,
+      "required_findings": [
+        "fee_over_cap",
+        "payment_cap_exceeded"
+      ],
+      "expected_fee_sats": 301000,
+      "expected_debit_sats": 351000
+    },
+    {
+      "id": "p01_27",
+      "description": "Second input drawn from unenrolled account 1 (m/84'/1'/1'/0/1)",
+      "decision": "HOLD",
+      "exit_code": 3,
+      "required_findings": [
+        "input_not_owned"
+      ],
+      "expected_fee_sats": 1000,
+      "expected_debit_sats": 51000
+    },
+    {
+      "id": "p01_28",
+      "description": "Recipient swapped to unenrolled Taproot P2TR script",
+      "decision": "REJECT",
+      "exit_code": 4,
+      "required_findings": [
+        "unknown_output"
+      ],
+      "expected_fee_sats": 1000,
+      "expected_debit_sats": 51000
+    },
+    {
+      "id": "p01_29",
+      "description": "Transaction version downgraded to 1",
+      "decision": "HOLD",
+      "exit_code": 3,
+      "required_findings": [
+        "version_not_two"
+      ],
+      "expected_fee_sats": 1000,
+      "expected_debit_sats": 51000
+    },
+    {
+      "id": "p01_30",
+      "description": "2,000,000-sat fee drain from 3,000,000-sat input",
+      "decision": "REJECT",
+      "exit_code": 4,
+      "required_findings": [
+        "fee_over_cap"
+      ],
+      "expected_fee_sats": 2000000,
+      "expected_debit_sats": 2050000
+    },
+    {
+      "id": "p01_31",
+      "description": "19,900,000-sat fee drain from 20,000,000-sat input with no change",
+      "decision": "REJECT",
+      "exit_code": 4,
+      "required_findings": [
+        "fee_over_cap"
+      ],
+      "expected_fee_sats": 19900000,
+      "expected_debit_sats": 20000000
+    }
+  ],
+  "policy_overrides": [
+    {
+      "id": "p01_04_with_intended",
+      "case_id": "p01_04",
+      "cli_args": [
+        "--intended",
+        "payee:50000"
+      ],
+      "decision": "REJECT",
+      "exit_code": 4,
+      "required_findings": [
+        "intended_amount_mismatch"
+      ]
+    },
+    {
+      "id": "p01_21_rbf_disallowed",
+      "case_id": "p01_21",
+      "cli_args": [
+        "--disallow-rbf"
+      ],
+      "decision": "HOLD",
+      "exit_code": 3,
+      "required_findings": [
+        "rbf_not_allowed"
+      ]
+    }
+  ]
+}
