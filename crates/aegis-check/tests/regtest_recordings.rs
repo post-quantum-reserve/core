@@ -1046,9 +1046,10 @@ fn a_changed_unsigned_return_is_not_approved_before_finalizing() {
             SignedFinding::NotApproved,
         );
         // PSBT v2, where the transaction is rebuilt from per-field records.
-        // Each field the rebuild reads is changed in turn: an output amount,
-        // the fallback locktime, an input sequence and the transaction
-        // version. Every signature form is tried: none, one input finalized
+        // Each field the rebuild reads is changed in turn: an output amount
+        // and script, the fallback locktime, an input's sequence and previous
+        // txid and vout, and the transaction version (a required locktime
+        // follows below). Every signature form is tried: none, one input finalized
         // and the rest signed, all signed, all finalized. Without the early
         // comparison the first two would fail as NotFinalizable or
         // PartlyFinalized instead.
@@ -1058,6 +1059,13 @@ fn a_changed_unsigned_return_is_not_approved_before_finalizing() {
         resequenced.inputs[0].sequence = 0xffff_fffd;
         let mut reversioned = a.tx().clone();
         reversioned.version = 1;
+        let mut retxid = a.tx().clone();
+        retxid.inputs[0].prevout.txid[0] ^= 1;
+        let mut revout = a.tx().clone();
+        revout.inputs[0].prevout.vout ^= 1;
+        let mut rescript = a.tx().clone();
+        let last = rescript.outputs[0].script.len() - 1;
+        rescript.outputs[0].script[last] ^= 1;
         let forms: [(&str, SigForm); 4] = [
             ("unsigned", |_| Sig::None),
             ("partly finalized", |n| {
@@ -1075,7 +1083,15 @@ fn a_changed_unsigned_return_is_not_approved_before_finalizing() {
             ("locktime", &late),
             ("sequence", &resequenced),
             ("version", &reversioned),
+            ("previous txid", &retxid),
+            ("previous vout", &revout),
+            ("output script", &rescript),
         ] {
+            assert_ne!(
+                t,
+                a.tx(),
+                "{name}: changing the {what} changes the transaction"
+            );
             for (form, sig) in forms {
                 rejects(
                     &a,
