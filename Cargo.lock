@@ -13,6 +13,15 @@ name = "adversary-sim"
 version = "0.1.0"
 
 [[package]]
+name = "aegis-chain"
+version = "0.1.0"
+dependencies = [
+ "aegis-check",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "aegis-check"
 version = "0.1.0"
 dependencies = [
