@@ -18,14 +18,18 @@
 //! call site that picked the wrong clock, or dated a record without the
 //! clock-ahead check. `RuleTime` and `Dated` have private fields and are made
 //! only from a [`Clocks`], which takes both readings, and the single clocks are
-//! readable only inside this crate. So outside it, no code can compare a
-//! deadline with one clock or store a date without the check. What the types
-//! cannot see is a caller passing the same reading twice
-//! (`Clocks::new(now, now)`), which drops the chain clock from every check:
-//! pass the phone clock and the synced tip's median time past, as
+//! readable only inside this crate. So code outside it that goes through
+//! `State`'s methods cannot compare a deadline with one clock or date a record
+//! without the check. The guarantee covers that API only: the stored dates
+//! (`PayeeAddress::added_at`, `ApprovalRecord::confirmed_at`, `State::pending`),
+//! `External::now`, `ChainState::mtp` and the rules' `Context` stay public
+//! `u64` fields, for serialisation and for building a check, and are trusted
+//! not to be edited by hand. Nor can the types see a caller passing the same
+//! reading twice (`Clocks::new(now, now)`), which drops the chain clock from
+//! every check: pass the phone clock and the synced tip's median time past, as
 //! `state::External::clocks` does. Inside the crate the single-clock readers
-//! serve only the phone-time sync comparison and the summary's release
-//! preview.
+//! serve only the phone-time sync comparison, the summary's release preview
+//! and the time a tightening takes effect (`State::set`).
 
 /// How far the phone clock may run ahead of the synced tip's median time past
 /// when an approval, an address or a loosening is dated. MTP normally trails
@@ -103,7 +107,7 @@ impl Clocks {
     /// The phone clock is within `secs` of `synced_at`, the phone-clock time
     /// of the last sync (§5.5). Both readings are phone time, so comparing
     /// them is sound.
-    pub fn synced_within(self, synced_at: u64, secs: u64) -> bool {
+    pub(crate) fn synced_within(self, synced_at: u64, secs: u64) -> bool {
         u128::from(self.phone) <= u128::from(synced_at) + u128::from(secs)
     }
 }
@@ -131,7 +135,7 @@ impl Dated {
     }
 
     /// `secs` after this date, saturating as stored `u64` times do.
-    pub const fn after(self, secs: u64) -> u64 {
+    pub(crate) const fn after(self, secs: u64) -> u64 {
         self.0.saturating_add(secs)
     }
 }
