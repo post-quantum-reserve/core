@@ -426,6 +426,52 @@ fn cap_parse(v: &Value) -> R<(CapKind, u64)> {
     Ok((k, u64_of(o, "limit")?))
 }
 
+/// The ledger (v2) and view name of an approval status.
+pub fn status_name(s: Status) -> &'static str {
+    match s {
+        Status::Held => "held",
+        Status::Released => "released",
+        Status::Voided => "voided",
+        Status::Mined => "mined",
+    }
+}
+
+/// The current ledger document version. Version 1 kept `voided` and `mined`
+/// flags beside a held/released status; it is still read (and migrated), but
+/// only version 2 is written. The config document stays at version 1.
+pub const LEDGER_VERSION: u64 = 2;
+
+/// An approval's status from a ledger of version `v`. Version 1's
+/// (status, voided, mined) triples map one to one onto the four statuses;
+/// combinations no version-1 build could write are refused.
+fn status_parse(o: &Map<String, Value>, v: u64) -> R<Status> {
+    let name = str_of(o, "status")?;
+    if v == 1 {
+        let base = match name {
+            "held" => Status::Held,
+            "released" => Status::Released,
+            s => return Err(format!("unknown status {s}")),
+        };
+        return match (base, bool_of(o, "voided")?, bool_of(o, "mined")?) {
+            (Status::Held, false, false) => Ok(Status::Held),
+            (Status::Released, false, false) => Ok(Status::Released),
+            (Status::Released, true, false) => Ok(Status::Voided),
+            (Status::Released, false, true) => Ok(Status::Mined),
+            _ => Err("impossible version 1 approval flags".into()),
+        };
+    }
+    if o.contains_key("voided") || o.contains_key("mined") {
+        return Err("version 2 approvals have no voided or mined flags".into());
+    }
+    match name {
+        "held" => Ok(Status::Held),
+        "released" => Ok(Status::Released),
+        "voided" => Ok(Status::Voided),
+        "mined" => Ok(Status::Mined),
+        s => Err(format!("unknown status {s}")),
+    }
+}
+
 fn approval_json(a: &ApprovalRecord, cancel_only: bool) -> Value {
     let mut value = json!({
         "txid": txid_display(&a.txid),
@@ -434,7 +480,7 @@ fn approval_json(a: &ApprovalRecord, cancel_only: bool) -> Value {
         "paid": a.paid.iter().map(|(n, s)| json!([n, s])).collect::<Vec<_>>(),
         "reserved": a.reserved.iter().map(|s| hex(s)).collect::<Vec<_>>(),
         "inputs": a.inputs.iter().map(outpoint_json).collect::<Vec<_>>(),
-        "status": match a.status { Status::Held => "held", Status::Released => "released" },
+        "status": status_name(a.status),
         "hold": a.hold.as_ref().map(|h| json!({
             "txid": txid_display(&h.txid),
             "confirmed_at": h.confirmed_at,
@@ -442,8 +488,6 @@ fn approval_json(a: &ApprovalRecord, cancel_only: bool) -> Value {
             "caps": h.caps.iter().map(|(c, l)| cap_json(c, *l)).collect::<Vec<_>>(),
         })),
         "release_at": a.release_at,
-        "voided": a.voided,
-        "mined": a.mined,
         "intended": a.intended.as_ref().map(|i| json!({
             "payee": i.payee, "amount": i.amount, "script": i.script.as_deref().map(hex),
         })),
@@ -470,7 +514,7 @@ fn stored_intent(o: &Map<String, Value>) -> R<Option<aegis_check::rules::Intende
     }))
 }
 
-fn approval_parse(v: &Value, extra: &mut Extra) -> R<ApprovalRecord> {
+fn approval_parse(v: &Value, extra: &mut Extra, version: u64) -> R<ApprovalRecord> {
     let o = obj(v, "approval")?;
     let mut a = ApprovalRecord {
         txid: txid_parse(str_of(o, "txid")?)?,
@@ -494,11 +538,7 @@ fn approval_parse(v: &Value, extra: &mut Extra) -> R<ApprovalRecord> {
             .iter()
             .map(outpoint_parse)
             .collect::<R<_>>()?,
-        status: match str_of(o, "status")? {
-            "held" => Status::Held,
-            "released" => Status::Released,
-            s => return Err(format!("unknown status {s}")),
-        },
+        status: status_parse(o, version)?,
         hold: match field(o, "hold")? {
             Value::Null => None,
             h => {
@@ -512,8 +552,6 @@ fn approval_parse(v: &Value, extra: &mut Extra) -> R<ApprovalRecord> {
             }
         },
         release_at: u64_of(o, "release_at")?,
-        voided: bool_of(o, "voided")?,
-        mined: bool_of(o, "mined")?,
         intended: None,
     };
     if a.txid != extra.txid
@@ -529,16 +567,11 @@ fn approval_parse(v: &Value, extra: &mut Extra) -> R<ApprovalRecord> {
     if p.txid != a.txid {
         return Err("stored PSBT differs from approval".into());
     }
-    if a.status == Status::Held {
-        if a.hold.is_none()
-            || extra.relay.is_some()
-            || extra.approved.is_some()
-            || a.mined
-            || a.voided
-        {
-            return Err("inconsistent held approval".into());
-        }
-    } else if !(a.mined && extra.relay.is_none() && extra.approved.is_none()) {
+    // Exposure is exactly the Relay bytes plus the approved transaction.
+    // Held: never shown. Released and Voided: shown (Voided needs a release
+    // first). Mined: either shown, or confirmed on chain while still held.
+    let unexposed = extra.relay.is_none() && extra.approved.is_none();
+    let verified_exposure = || -> R<()> {
         let (Some(approved), Some(raw)) = (&extra.approved, &extra.relay) else {
             return Err("incomplete exposure record".into());
         };
@@ -547,6 +580,17 @@ fn approval_parse(v: &Value, extra: &mut Extra) -> R<ApprovalRecord> {
         {
             return Err("inconsistent exposure record".into());
         }
+        Ok(())
+    };
+    match a.status {
+        Status::Held => {
+            if a.hold.is_none() || !unexposed {
+                return Err("inconsistent held approval".into());
+            }
+        }
+        Status::Released | Status::Voided => verified_exposure()?,
+        Status::Mined if unexposed => {}
+        Status::Mined => verified_exposure()?,
     }
     // Only an authenticated explicit null means no instruction. An unreadable
     // or stale binding must not prevent cancelling a demonstrably held record.
@@ -562,7 +606,11 @@ fn approval_parse(v: &Value, extra: &mut Extra) -> R<ApprovalRecord> {
         {
             a.intended = Some(i);
         }
-        _ if a.status == Status::Held || a.mined => extra.cancel_only = true,
+        // Only a record never shown may fall back to Cancel-only; an exposed
+        // one with an unreadable binding is refused.
+        _ if a.status == Status::Held || (a.status == Status::Mined && extra.relay.is_none()) => {
+            extra.cancel_only = true
+        }
         _ => return Err("unreadable or inconsistent instruction".into()),
     }
     Ok(a)
@@ -639,7 +687,7 @@ fn extra_parse(v: &Value) -> R<Extra> {
 
 pub fn ledger_encode(approvals: &[ApprovalRecord], spent: &[Txid], extras: &[Extra]) -> Vec<u8> {
     json!({
-        "v": 1,
+        "v": LEDGER_VERSION,
         "approvals": approvals.iter().map(|a| {
             let blocked = extras.iter().any(|x| x.txid == a.txid && x.cancel_only);
             approval_json(a, blocked)
@@ -657,7 +705,10 @@ pub type Ledger = (Vec<ApprovalRecord>, Vec<Txid>, Vec<Extra>);
 pub fn ledger_decode(b: &[u8]) -> R<Ledger> {
     let v: Value = serde_json::from_slice(b).map_err(|e| format!("ledger: {e}"))?;
     let o = obj(&v, "ledger")?;
-    version(o)?;
+    let ver = u64_of(o, "v")?;
+    if ver != 1 && ver != LEDGER_VERSION {
+        return Err("unsupported document version".into());
+    }
     let records = arr_of(o, "approvals")?;
     let mut extras = arr_of(o, "extras")?
         .iter()
@@ -666,7 +717,7 @@ pub fn ledger_decode(b: &[u8]) -> R<Ledger> {
     if records.len() != extras.len() {
         return Err("missing or extra approval data".into());
     }
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = std::collections::BTreeSet::new();
     let approvals = records
         .iter()
         .zip(&mut extras)
@@ -674,12 +725,23 @@ pub fn ledger_decode(b: &[u8]) -> R<Ledger> {
             if !seen.insert(x.txid) {
                 return Err("duplicate approval".into());
             }
-            approval_parse(v, x)
+            approval_parse(v, x, ver)
         })
         .collect::<R<_>>()?;
+    // A tombstone is a forgotten approval: never also a live one, never twice.
+    let mut tombstones = std::collections::BTreeSet::new();
     let spent = arr_of(o, "spent")?
         .iter()
-        .map(|t| txid_parse(t.as_str().ok_or("spent: not a string")?))
+        .map(|t| {
+            let t = txid_parse(t.as_str().ok_or("spent: not a string")?)?;
+            if seen.contains(&t) {
+                return Err("txid is both an approval and spent".to_string());
+            }
+            if !tombstones.insert(t) {
+                return Err("duplicate spent txid".to_string());
+            }
+            Ok(t)
+        })
         .collect::<R<_>>()?;
     Ok((approvals, spent, extras))
 }

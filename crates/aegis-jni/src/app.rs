@@ -25,6 +25,7 @@ use aegis_check::state::{
     Confirmed, Error as StateError, External, Method, Setting, State, Status, Store,
 };
 use aegis_check::summary::{summarize, Role, Summary};
+use aegis_check::time::Clocks;
 use aegis_check::tx::sha256d;
 use serde_json::{json, Value};
 
@@ -79,7 +80,10 @@ struct Commit<'a, S: Sink> {
     extras: &'a [Extra],
     saved: &'a Config,
     saved_bytes: &'a [u8],
-    now: u64,
+    /// The rules' clock of this write, `min(now, mtp)`; 0 for a write made
+    /// without chain data (enroll, cancel, remove payee), which settles
+    /// nothing new.
+    rule_now: u64,
     /// The config written by the last successful commit, if it changed.
     wrote: Option<(Config, Vec<u8>)>,
     /// A commit succeeded, so the extras passed in are now on disk.
@@ -101,11 +105,17 @@ impl<S: Sink> Store for Commit<'_, S> {
             base.payees = self.saved.payees.clone();
             base.window = self.saved.window;
             base.pending = self.saved.pending.clone();
+            // Each checkpoint is a rules-clock reading at which a prefix of
+            // the saved, already authenticated pending list is due. Both
+            // clocks are set to it (Clocks::new(t, t)) because only the rules'
+            // clock min(phone, mtp) decides what is due; nothing is dated here.
             let mut clocks: Vec<u64> = base.pending.iter().map(|(t, _)| *t).collect();
-            clocks.push(self.now);
+            clocks.push(self.rule_now);
             self.saved.enroll == *self.enroll
                 && (cfg == *self.saved
-                    || clocks.iter().any(|&t| cfg == Config::of(self.enroll, &base.settled(t))))
+                    || clocks
+                        .iter()
+                        .any(|&t| cfg == Config::of(self.enroll, &base.settled(Clocks::new(t, t)))))
         };
         let extras: Vec<Extra> = self
             .extras
@@ -138,6 +148,11 @@ fn state_err<E: core::fmt::Debug>(e: StateError<E>, n: Network) -> Value {
         StateError::TooEarly { release_at } => {
             json!({"result": "too_early", "release_at": release_at})
         }
+        StateError::ClockAhead => json!({
+            "result": "error",
+            "error": "ClockAhead",
+            "message": "The phone clock is more than two hours ahead of the chain. Check the clock or sync the chain, then try again.",
+        }),
         other => json!({"result": "error", "error": format!("{other:?}")}),
     }
 }
@@ -423,7 +438,7 @@ impl App {
     fn with_store<S: Sink, T>(
         &mut self,
         sink: &mut S,
-        now: u64,
+        rule_now: u64,
         extras: Vec<Extra>,
         f: impl FnOnce(&mut State, &mut Commit<'_, S>) -> T,
     ) -> T {
@@ -434,7 +449,7 @@ impl App {
             extras: &extras,
             saved: &self.saved,
             saved_bytes: &self.saved_bytes,
-            now,
+            rule_now,
             wrote: None,
             ok: false,
         };
@@ -456,8 +471,8 @@ impl App {
     }
 
     /// Save the initial enrollment.
-    fn rewrite<S: Sink>(&mut self, sink: &mut S, now: u64, extras: Vec<Extra>) -> R<()> {
-        self.with_store(sink, now, extras, |st, c| c.commit(st))
+    fn rewrite<S: Sink>(&mut self, sink: &mut S, extras: Vec<Extra>) -> R<()> {
+        self.with_store(sink, 0, extras, |st, c| c.commit(st))
     }
 
     /// Record an imported chain snapshot's spends at once, so the ledger
@@ -481,7 +496,7 @@ impl App {
         }
         let n = self.network();
         let extras = self.extras.clone();
-        self.with_store(sink, now.min(chain.chain.mtp), extras, |st, c| st.observe_spends(c, &chain.spends, now, chain.chain.mtp))
+        self.with_store(sink, now.min(chain.chain.mtp), extras, |st, c| st.observe_spends(c, &chain.spends, Clocks::new(now, chain.chain.mtp)))
             .map_err(|e| state_err(e, n))
     }
 
@@ -490,7 +505,7 @@ impl App {
             .enrollment
             .as_ref()
             .ok_or("Enroll an account first.")?;
-        let account: Account = e.account(chain.highest_used, self.state.settled(now.min(chain.chain.mtp)).window);
+        let account: Account = e.account(chain.highest_used, self.state.settled(Clocks::new(now, chain.chain.mtp)).window);
         Ok(External {
             now,
             account,
@@ -499,7 +514,7 @@ impl App {
         })
     }
 
-    fn account(&self, highest_used: PerChain<Option<u32>>, now: u64) -> R<Account> {
+    fn account(&self, highest_used: PerChain<Option<u32>>, clocks: Clocks) -> R<Account> {
         let e = self
             .enrollment
             .as_ref()
@@ -507,12 +522,13 @@ impl App {
         // Every index from zero up to the chain's highest used index plus the
         // window, as at a check: a payee script is refused if it is any of the
         // owner's own addresses the phone can derive (§4.2).
-        Ok(e.account(highest_used, self.state.settled(now).window))
+        Ok(e.account(highest_used, self.state.settled(clocks).window))
     }
 
     // ------------------------------------------------------------ Enrollment
 
-    pub fn enroll<S: Sink>(&mut self, sink: &mut S, descriptor: &str, network: Network, now: u64) -> Value {
+    /// `_now` is unused: enrollment dates nothing and settles nothing.
+    pub fn enroll<S: Sink>(&mut self, sink: &mut S, descriptor: &str, network: Network, _now: u64) -> Value {
         let e = match parse_descriptor(descriptor, network) {
             Ok(e) => e,
             Err(e) => return json!({"result": "error", "error": e}),
@@ -527,7 +543,7 @@ impl App {
         });
         self.enrollment = Some(e);
         let extras = self.extras.clone();
-        match self.rewrite(sink, now, extras) {
+        match self.rewrite(sink, extras) {
             Ok(()) => json!({"result": "ok"}),
             Err(err) => {
                 (self.enroll, self.enrollment) = before;
@@ -562,7 +578,7 @@ impl App {
         // spends first, which can void approvals and free cap headroom.
         let mut st = self.state.clone();
         if !chain.spends.is_empty()
-            && st.observe_spends(&mut Preview, &chain.spends, now, chain.chain.mtp).is_err()
+            && st.observe_spends(&mut Preview, &chain.spends, Clocks::new(now, chain.chain.mtp)).is_err()
         {
             return hold("The chain's spends cannot be applied.");
         }
@@ -671,7 +687,7 @@ impl App {
         let Some(a) = self
             .state
             .approval(&txid)
-            .filter(|a| a.status == expected && !a.mined && !a.voided)
+            .filter(|a| a.status == expected && !self.state.spent.contains(&txid))
         else {
             return hold("Payment no longer eligible for this action.");
         };
@@ -802,21 +818,33 @@ impl App {
     }
 
     /// Cancel a held payment. No authentication (§5.6).
-    pub fn cancel<S: Sink>(&mut self, sink: &mut S, txid: &str, now: u64) -> Value {
+    /// `_now` is unused: a Cancel reads no clock (State::cancel takes none).
+    pub fn cancel<S: Sink>(&mut self, sink: &mut S, txid: &str, _now: u64) -> Value {
         let n = self.network();
         let txid = match txid_parse(txid) {
             Ok(t) => t,
             Err(e) => return json!({"result": "error", "error": e}),
         };
-        if self
-            .state
-            .approval(&txid)
-            .is_some_and(|a| a.status == Status::Released)
-        {
-            return json!({"result": "already_exposed", "error": "The signing QR was already exposed. Cancellation cannot recall it."});
+        // Held -> Mined happens without any QR shown (SpentBySelf while
+        // held), so whether Aegis exposed a payment is read from its stored
+        // Relay bytes, not from the status alone.
+        let status = self.state.approval(&txid).map(|a| a.status);
+        let spent = self.state.spent.contains(&txid);
+        let exposed = self.extras.iter().any(|e| e.txid == txid && e.relay.is_some());
+        match (status, spent, exposed) {
+            (Some(Status::Released), _, _) | (_, _, true) => {
+                return json!({"result": "already_exposed", "error": "The signing QR was already exposed. Cancellation cannot recall it."});
+            }
+            (Some(Status::Mined), _, false) => {
+                return json!({"result": "already_confirmed", "error": "This payment is already confirmed on chain. No signing QR was shown by Aegis."});
+            }
+            (Some(Status::Voided), _, false) | (_, true, _) => {
+                return json!({"result": "already_settled", "error": "This payment is already settled or invalidated on chain."});
+            }
+            (Some(Status::Held), false, false) | (None, false, false) => {}
         }
         let extras = self.extras.clone();
-        match self.with_store(sink, now, extras, |st, c| st.cancel(c, &txid)) {
+        match self.with_store(sink, 0, extras, |st, c| st.cancel(c, &txid)) {
             Ok(()) => json!({"result": "ok"}),
             Err(e) => state_err(e, n),
         }
@@ -831,7 +859,7 @@ impl App {
         if !self
             .state
             .approval(&txid)
-            .is_some_and(|a| a.status == Status::Released && !a.voided && !a.mined)
+            .is_some_and(|a| a.status == Status::Released && !self.state.spent.contains(&txid))
         {
             return hold("No live released approval.");
         }
@@ -867,7 +895,7 @@ impl App {
         highest_used: PerChain<Option<u32>>,
     ) -> Value {
         let n = self.network();
-        let (account, script) = match self.account(highest_used, now.min(mtp)).and_then(|a| Ok((a, address_script(n, addr)?))) {
+        let (account, script) = match self.account(highest_used, Clocks::new(now, mtp)).and_then(|a| Ok((a, address_script(n, addr)?))) {
             Ok(x) => x,
             Err(e) => return json!({"result": "error", "error": e}),
         };
@@ -877,11 +905,12 @@ impl App {
         }
         let extras = self.extras.clone();
         let existing = self.state.payees.iter().any(|e| e.name == name);
-        let r = self.with_store(sink, now, extras, |st, c| {
+        let clocks = Clocks::new(now, mtp);
+        let r = self.with_store(sink, now.min(mtp), extras, |st, c| {
             if existing {
-                st.add_address(c, &account, &name, script.clone(), method, now, mtp)
+                st.add_address(c, &account, &name, script.clone(), method, clocks)
             } else {
-                st.add_payee(c, &account, name.clone(), script.clone(), method, cooling_off, now, mtp)
+                st.add_payee(c, &account, name.clone(), script.clone(), method, cooling_off, clocks)
             }
         });
         match r {
@@ -890,10 +919,11 @@ impl App {
         }
     }
 
-    pub fn remove_payee<S: Sink>(&mut self, sink: &mut S, name: &str, now: u64) -> Value {
+    /// `_now` is unused: removing a payee reads no clock.
+    pub fn remove_payee<S: Sink>(&mut self, sink: &mut S, name: &str, _now: u64) -> Value {
         let n = self.network();
         let extras = self.extras.clone();
-        match self.with_store(sink, now, extras, |st, c| st.remove_payee(c, name)) {
+        match self.with_store(sink, 0, extras, |st, c| st.remove_payee(c, name)) {
             Ok(cancelled) => json!({
                 "result": "ok",
                 "cancelled": cancelled.iter().map(txid_display).collect::<Vec<_>>(),
@@ -905,7 +935,7 @@ impl App {
     pub fn set_rule<S: Sink>(&mut self, sink: &mut S, setting: Setting, now: u64, mtp: u64) -> Value {
         let n = self.network();
         let extras = self.extras.clone();
-        match self.with_store(sink, now, extras, |st, c| st.set(c, setting, now, mtp)) {
+        match self.with_store(sink, now.min(mtp), extras, |st, c| st.set(c, setting, Clocks::new(now, mtp))) {
             Ok(at) => json!({"result": "ok", "effective_at": at}),
             Err(e) => state_err(e, n),
         }
@@ -913,10 +943,11 @@ impl App {
 
     // ------------------------------------------------------------ View
 
-    /// Everything the screens and the reminders show.
-    pub fn view(&self, now: u64) -> Value {
+    /// Everything the screens and the reminders show. Pending loosenings
+    /// show as settled only once both clocks pass them, as at a check.
+    pub fn view(&self, now: u64, mtp: u64) -> Value {
         let n = self.network();
-        let st = self.state.settled(now);
+        let st = self.state.settled(Clocks::new(now, mtp));
         json!({
             "enroll": self.enroll.as_ref().map(|e| json!({
                 "descriptor": e.descriptor,
@@ -948,14 +979,15 @@ impl App {
                 let x = self.extras.iter().find(|e| e.txid == a.txid);
                 json!({
                     "txid": txid_display(&a.txid),
-                    "status": match a.status { Status::Held => "held", Status::Released => "released" },
+                    "status": codec::status_name(a.status),
                     "confirmed_at": a.confirmed_at,
                     "release_at": a.release_at,
                     "debit": a.debit,
-                    "voided": a.voided,
-                    "mined": a.mined,
+                    "exposed": x.is_some_and(|e| e.relay.is_some()),
                     "cancel_only": x.is_some_and(|e| e.cancel_only),
-                    "signable": !a.voided && !a.mined && x.and_then(|x| x.approved.as_ref()).is_some(),
+                    "signable": a.status == Status::Released
+                        && !st.spent.contains(&a.txid)
+                        && x.and_then(|x| x.approved.as_ref()).is_some(),
                     "brief": x.map(|x| x.brief.iter().map(|b| json!({"name": b.name, "sats": b.sats, "address": b.address})).collect::<Vec<_>>()),
                 })
             }).collect::<Vec<_>>(),

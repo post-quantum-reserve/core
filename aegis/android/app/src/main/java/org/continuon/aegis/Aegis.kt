@@ -58,8 +58,7 @@ object Aegis {
         if (!vault.ready()) return JSONObject().put("result", "error").put("error", RECOVERY)
         // Pending rule changes take effect only after both clocks pass.
         val mtp = chain.get()?.let { runCatching { JSONObject(it).getLong("mtp") }.getOrNull() }
-        val clock = minOf(now(), (mtp ?: 0L).coerceAtLeast(0L))
-        return JSONObject(Native.appView(handle, clock))
+        return JSONObject(Native.appView(handle, now(), (mtp ?: 0L).coerceAtLeast(0L)))
     }
 
     fun chainJson(): String? = chain.get()

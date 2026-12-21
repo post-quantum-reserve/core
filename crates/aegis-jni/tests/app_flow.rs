@@ -76,7 +76,7 @@ impl Mem {
 fn stored_relay(app: &App, txid: &str) -> Option<Vec<u8>> {
     let id = aegis_jni::codec::txid_parse(txid).ok()?;
     let a = app.state.approval(&id)?;
-    if a.status != aegis_check::state::Status::Released || a.voided || a.mined {
+    if a.status != aegis_check::state::Status::Released || app.state.spent.contains(&id) {
         return None;
     }
     app.extras.iter().find(|e| e.txid == id)?.relay.clone()
@@ -252,7 +252,7 @@ fn a_match_is_confirmed_without_authentication_and_shows_the_relay_psbt() {
     // Read back from what was written: the approval, its Relay PSBT and the
     // signed check are all there.
     let app2 = reopen(&m);
-    let v = app2.view(NOW);
+    let v = app2.view(NOW, NOW);
     assert_eq!(v["approvals"][0]["status"], "released");
     assert_eq!(v["approvals"][0]["debit"], 52_081);
     assert_eq!(v["approvals"][0]["signable"], true);
@@ -290,7 +290,7 @@ fn a_new_payee_waits_a_day_can_be_cancelled_without_unlock_and_is_released_on_bo
     assert_eq!(r["result"], "held", "{r}");
     assert_eq!(r["release_at"], NOW + DAY);
     let txid = r["txid"].as_str().unwrap().to_string();
-    let v = app.view(NOW);
+    let v = app.view(NOW, NOW);
     assert_eq!(v["approvals"][0]["brief"][0]["name"], "Bob");
     assert_eq!(v["approvals"][0]["brief"][0]["sats"], 50_000);
     assert_eq!(v["approvals"][0]["signable"], false);
@@ -305,7 +305,7 @@ fn a_new_payee_waits_a_day_can_be_cancelled_without_unlock_and_is_released_on_bo
 
     // Cancel needs no authentication and releases everything.
     assert_eq!(app.cancel(&mut m, &txid, NOW + 60)["result"], "ok");
-    assert!(app.view(NOW + 60)["approvals"].as_array().unwrap().is_empty());
+    assert!(app.view(NOW + 60, NOW + 60)["approvals"].as_array().unwrap().is_empty());
     assert!(m.writes.iter().all(|w| !w.1));
 
     // Confirmed again later, it waits from the payee's enrollment, not longer.
@@ -314,8 +314,9 @@ fn a_new_payee_waits_a_day_can_be_cancelled_without_unlock_and_is_released_on_bo
     // After a restart, at the release time on the phone clock, the chain's
     // median time past (an hour behind in this fixture) still holds it.
     let mut app = reopen(&m);
+    // State reports this as too early (the rules' clock is min(now, mtp)).
     let r = app.release(&mut m, &txid, &chain(NOW + DAY), NOW + DAY);
-    assert_eq!(r["result"], "refused", "{r}");
+    assert_eq!(r["result"], "too_early", "{r}");
     // Once both clocks are past the release time, it is shown.
     let r = app.release(&mut m, &txid, &chain(NOW + DAY + 3600), NOW + DAY + 3600);
     assert_eq!(r["result"], "show", "{r}");
@@ -337,7 +338,7 @@ fn a_cap_wait_needs_the_chain_median_time_past_too() {
     let mut stale_mtp = chain(NOW + DAY);
     stale_mtp.chain.mtp = NOW + DAY - 1;
     let r = app.release(&mut m, &txid, &stale_mtp, NOW + DAY);
-    assert_eq!(r["result"], "refused", "{r}");
+    assert_eq!(r["result"], "too_early", "{r}");
     let r = app.release(&mut m, &txid, &chain(NOW + DAY + 3600), NOW + DAY + 3600);
     assert_eq!(r["result"], "show", "{r}");
 }
@@ -347,8 +348,8 @@ fn a_loosening_waits_a_day_and_settling_it_is_not_an_owner_write() {
     let (mut app, mut m) = enrolled();
     let r = app.set_rule(&mut m, parse_setting(r#"{"kind": "fee_rate_cap", "value": 80}"#).unwrap(), NOW, NOW - 3600);
     assert_eq!(r["effective_at"], NOW + DAY, "{r}");
-    assert_eq!(app.view(NOW)["rules"]["fee_rate_cap"], 50);
-    assert_eq!(app.view(NOW + DAY)["rules"]["fee_rate_cap"], 80);
+    assert_eq!(app.view(NOW, NOW)["rules"]["fee_rate_cap"], 50);
+    assert_eq!(app.view(NOW + DAY, NOW + DAY)["rules"]["fee_rate_cap"], 80);
     // Two days on, a confirm (no authentication) must still be able to write:
     // the settled loosening is not a config change.
     let (psbt, _) = wallet_psbt(ALICE_SCRIPT, 50_000, 153);
@@ -358,7 +359,7 @@ fn a_loosening_waits_a_day_and_settling_it_is_not_an_owner_write() {
     assert_eq!(r["result"], "show", "{r}");
     let cfg = config_decode(&m.last().0).unwrap();
     assert_eq!(cfg.pending.len(), 1, "the stored config keeps its unsettled form");
-    assert_eq!(reopen(&m).view(t)["rules"]["fee_rate_cap"], 80);
+    assert_eq!(reopen(&m).view(t, t)["rules"]["fee_rate_cap"], 80);
 }
 
 #[test]
@@ -417,11 +418,12 @@ fn documents_are_strict() {
     let (c, _, l) = m.last();
     assert!(App::open(Some(c), Some(l)).is_ok());
     // An unknown version of either document is refused, with the other valid.
-    for which in [0, 1] {
+    // The config is version 1 only; the ledger is read at versions 1 and 2.
+    for (which, ver) in [(0, 0), (0, 2), (1, 0), (1, 3)] {
         let mut docs: [Value; 2] = [serde_json::from_slice(c).unwrap(), serde_json::from_slice(l).unwrap()];
-        docs[which]["v"] = Value::from(2);
+        docs[which]["v"] = Value::from(ver);
         let [cv, lv] = docs.map(|d| d.to_string());
-        assert!(App::open(Some(cv.as_bytes()), Some(lv.as_bytes())).is_err(), "v2 in document {which}");
+        assert!(App::open(Some(cv.as_bytes()), Some(lv.as_bytes())).is_err(), "v{ver} in document {which}");
     }
     let mut v: Value = serde_json::from_slice(c).unwrap();
     v["rules"]["fee_cap"] = Value::from(-1);
@@ -501,7 +503,7 @@ fn a_hold_is_not_released_when_no_signing_qr_can_be_built() {
     let later = NOW + DAY + 3600;
     let r = app.release(&mut m, &txid, &at(later, "[]"), later);
     assert_eq!(r["result"], "error", "{r}");
-    assert_eq!(app.view(later)["approvals"][0]["status"], "held");
+    assert_eq!(app.view(later, later)["approvals"][0]["status"], "held");
     assert!(stored_relay(&app, &txid).is_none());
 
     // With the funding transaction it is released and shown.
@@ -530,7 +532,7 @@ fn a_payment_replaced_on_chain_cannot_be_shown_again() {
     let c = chain_with(NOW + 600, "[]", "[]", &spends);
     let r = app.release(&mut m, &txid, &c, NOW + 600);
     assert_ne!(r["result"], "show", "{r}");
-    assert_eq!(app.view(NOW + 600)["approvals"][0]["voided"], true);
+    assert_eq!(app.view(NOW + 600, NOW + 600)["approvals"][0]["status"], "voided");
     assert!(
         stored_relay(&app, &txid).is_none(),
         "no stored QR for a voided approval"
@@ -553,7 +555,7 @@ fn a_match_too_large_for_the_qr_transport_is_not_confirmed() {
     let r = app.confirm(&mut m, &psbt, &chain(NOW), NOW, None);
     assert_eq!(r["result"], "error", "{r}");
     assert_eq!(m.writes.len(), before, "nothing recorded");
-    assert!(app.view(NOW)["approvals"].as_array().unwrap().is_empty());
+    assert!(app.view(NOW, NOW)["approvals"].as_array().unwrap().is_empty());
 }
 
 #[test]
@@ -575,7 +577,7 @@ fn held_intent_survives_restart_and_is_rechecked_without_new_input() {
     let mut missing = saved.clone();
     missing["approvals"][0].as_object_mut().unwrap().remove("intended");
     let blocked = App::open(Some(&cfg), Some(&serde_json::to_vec(&missing).unwrap())).unwrap();
-    assert_eq!(blocked.view(NOW)["approvals"][0]["cancel_only"], true);
+    assert_eq!(blocked.view(NOW, NOW)["approvals"][0]["cancel_only"], true);
 
     // A mismatching saved instruction must be checked even though the caller
     // supplies no new intent at release. Test both amount and exact script.
@@ -624,7 +626,7 @@ fn exposure_is_one_complete_commit_on_confirm_and_release() {
     let r = app.confirm(&mut writes, &psbt, &chain(NOW), NOW, None);
     assert_eq!(r["result"], "show");
     assert_eq!(writes.writes.len(), 1);
-    assert_eq!(reopen(&writes).view(NOW)["approvals"][0]["signable"], true);
+    assert_eq!(reopen(&writes).view(NOW, NOW)["approvals"][0]["signable"], true);
 
     let (_, held, _, id) = instructed_hold();
     let mut app = reopen(&held);
@@ -634,14 +636,14 @@ fn exposure_is_one_complete_commit_on_confirm_and_release() {
         ..Mem::default()
     };
     assert_eq!(app.release(&mut sink, &id, &chain(t), t)["result"], "error");
-    assert_eq!(app.view(t)["approvals"][0]["status"], "held");
+    assert_eq!(app.view(t, t)["approvals"][0]["status"], "held");
     assert!(stored_relay(&app, &id).is_none());
     sink.fail = false;
     let result = app.release(&mut sink, &id, &chain(t), t);
     assert_eq!(result["result"], "show");
     assert_eq!(sink.writes.len(), 1);
     let restored = reopen(&sink);
-    assert_eq!(restored.view(t)["approvals"][0]["signable"], true);
+    assert_eq!(restored.view(t, t)["approvals"][0]["signable"], true);
     assert_eq!(restored.state.approvals.len(), 1);
     assert_eq!(
         hex(&stored_relay(&restored, &id).unwrap()),
@@ -865,7 +867,7 @@ fn the_summary_applies_the_chain_spends_that_confirm_applies() {
     let c = chain_with(NOW + 60, "[]", "[]", &spends);
     let s = app.check(&second, &c, NOW + 60, None);
     assert_eq!(s["decision"], "MATCH", "{s}");
-    assert!(app.view(NOW + 60)["approvals"][0]["voided"] == false, "check changed nothing");
+    assert_eq!(app.view(NOW + 60, NOW + 60)["approvals"][0]["status"], "released", "check changed nothing");
     let r = app.confirm_shown(&mut m, &second, &c, NOW + 60, None, Some("MATCH"));
     assert_eq!(r["result"], "show", "{r}");
 }
@@ -883,7 +885,7 @@ fn confirm_refuses_a_decision_other_than_the_one_shown() {
     assert_eq!(r["result"], "changed", "{r}");
     assert_eq!(r["decision"], "MATCH");
     assert!(m.writes.is_empty(), "nothing recorded");
-    assert!(app.view(NOW)["approvals"].as_array().unwrap().is_empty());
+    assert!(app.view(NOW, NOW)["approvals"].as_array().unwrap().is_empty());
     // The reverse: a new payee waits, but the owner was shown MATCH.
     assert_eq!(
         app.add_payee(&mut Mem::authed(), "Bob", BOB, Method::Scanned, DAY, NOW, NOW - 3600, UNUSED)["result"],
@@ -940,7 +942,7 @@ fn a_held_payment_voided_on_chain_is_dropped_and_the_ledger_reopens() {
         "{saved}"
     );
     let reopened = App::open(Some(&cfg), Some(&ledger)).expect("ledger reopens");
-    assert!(reopened.view(NOW + 60)["approvals"]
+    assert!(reopened.view(NOW + 60, NOW + 60)["approvals"]
         .as_array()
         .unwrap()
         .iter()
@@ -1049,7 +1051,7 @@ fn an_imported_spend_is_committed_before_any_payment_write() {
     assert!(r.get("qr").is_none(), "{r}");
     let (cfg, _, ledger) = m.last().clone();
     let reopened = App::open(Some(&cfg), Some(&ledger)).expect("ledger reopens");
-    assert!(reopened.view(NOW + 120)["approvals"]
+    assert!(reopened.view(NOW + 120, NOW + 120)["approvals"]
         .as_array()
         .unwrap()
         .iter()
@@ -1057,4 +1059,204 @@ fn an_imported_spend_is_committed_before_any_payment_write() {
     // Before enrollment there is nothing to record.
     let mut fresh = App::open(None, None).unwrap();
     assert_eq!(fresh.observe_chain(&mut Mem::default(), &newer, NOW)["result"], "ok");
+}
+
+// ------------------------------------------------- Integration with #292's four statuses
+
+/// One chain spend of `prev` by `by` (display txid), six confirmations deep.
+fn deep_spend(prev: &OutPoint, by: &str) -> String {
+    format!(r#"[{{"txid": "{}", "vout": {}, "by": "{by}", "n": 6}}]"#, txid_display(&prev.txid), prev.vout)
+}
+
+/// A fresh app with one approval: MATCH to Alice (released, shown) or WAIT
+/// to a new payee Bob (held). Returns the app, its writes, the txid and the
+/// spent input.
+fn one_approval(held: bool) -> (App, Mem, String, OutPoint) {
+    let (mut app, mut m) = enrolled();
+    let (psbt, unsigned) = if held {
+        assert_eq!(
+            app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW, NOW - 3600, UNUSED)["result"],
+            "ok"
+        );
+        wallet_psbt(BOB_SCRIPT, 50_000, 160)
+    } else {
+        wallet_psbt(ALICE_SCRIPT, 5_000, 161)
+    };
+    let shown = if held { "WAIT" } else { "MATCH" };
+    let r = app.confirm_shown(&mut m, &psbt, &chain(NOW), NOW, None, Some(shown));
+    assert_eq!(r["result"], if held { "held" } else { "show" }, "{r}");
+    let txid = r["txid"].as_str().unwrap().to_string();
+    (app, m, txid, unsigned.inputs[0].prevout)
+}
+
+fn observe(app: &mut App, m: &mut Mem, prev: &OutPoint, by: &str, now: u64) {
+    let c = chain_with(now, "[]", "[]", &deep_spend(prev, by));
+    assert_eq!(app.observe_chain(m, &c, now)["result"], "ok");
+}
+
+fn open_docs(c: &Value, l: &Value) -> Result<App, String> {
+    App::open(Some(c.to_string().as_bytes()), Some(l.to_string().as_bytes()))
+}
+
+#[test]
+fn version_1_ledger_flags_become_statuses_and_bad_combinations_fail() {
+    let other = txid_display(&[9; 32]);
+    for held in [false, true] {
+        let (_, m, _, _) = one_approval(held);
+        let (c, _, l) = m.last();
+        let c: Value = serde_json::from_slice(c).unwrap();
+        let v2: Value = serde_json::from_slice(l).unwrap();
+        assert_eq!(v2["v"], 2, "only version 2 is written");
+        assert!(v2["approvals"][0].get("voided").is_none() && v2["approvals"][0].get("mined").is_none());
+        let base = if held { "held" } else { "released" };
+        let v1 = |status: &str, voided: bool, mined: bool| {
+            let mut d = v2.clone();
+            d["v"] = Value::from(1);
+            d["approvals"][0]["status"] = Value::from(status);
+            d["approvals"][0]["voided"] = Value::from(voided);
+            d["approvals"][0]["mined"] = Value::from(mined);
+            d
+        };
+        let status_after = |d: &Value| open_docs(&c, d).map(|a| a.view(NOW, NOW)["approvals"][0]["status"].clone());
+        // The one valid version-1 record per status.
+        assert_eq!(status_after(&v1(base, false, false)).unwrap(), base);
+        if held {
+            assert!(open_docs(&c, &v1("held", true, false)).is_err(), "held and voided");
+            assert!(open_docs(&c, &v1("held", false, true)).is_err(), "held and mined");
+        } else {
+            assert_eq!(status_after(&v1("released", true, false)).unwrap(), "voided");
+            assert_eq!(status_after(&v1("released", false, true)).unwrap(), "mined");
+        }
+        assert!(open_docs(&c, &v1(base, true, true)).is_err(), "voided and mined");
+        // Version 2 status names are not version 1, and flags are required there.
+        for s in ["voided", "mined"] {
+            assert!(open_docs(&c, &v1(s, false, false)).is_err(), "v2 status {s} in v1");
+        }
+        let mut no_flags = v1(base, false, false);
+        no_flags["approvals"][0].as_object_mut().unwrap().remove("mined");
+        assert!(open_docs(&c, &no_flags).is_err(), "v1 needs both flags");
+        // Version 2 refuses the old flags, even when false.
+        for k in ["voided", "mined"] {
+            let mut d = v2.clone();
+            d["approvals"][0][k] = Value::from(false);
+            assert!(open_docs(&c, &d).is_err(), "legacy {k} in v2");
+        }
+        // A migrated ledger is written back as version 2.
+        let mut app = open_docs(&c, &v1(base, false, false)).unwrap();
+        let mut w = Mem::default();
+        let (_, unsigned) = wallet_psbt(ALICE_SCRIPT, 5_000, if held { 160 } else { 161 });
+        observe(&mut app, &mut w, &unsigned.inputs[0].prevout, &other, NOW + 60);
+        let back: Value = serde_json::from_slice(&w.last().2).unwrap();
+        assert_eq!(back["v"], 2);
+    }
+}
+
+#[test]
+fn a_txid_is_never_both_an_approval_and_spent() {
+    let (_, m, txid, _) = one_approval(true);
+    let (c, _, l) = m.last();
+    let c: Value = serde_json::from_slice(c).unwrap();
+    let l: Value = serde_json::from_slice(l).unwrap();
+    assert!(open_docs(&c, &l).is_ok());
+    let mut both = l.clone();
+    both["spent"] = serde_json::json!([txid]);
+    assert!(open_docs(&c, &both).is_err(), "approval and tombstone");
+    let t = txid_display(&[7; 32]);
+    let mut twice = l.clone();
+    twice["spent"] = serde_json::json!([t, t]);
+    assert!(open_docs(&c, &twice).is_err(), "duplicate tombstone");
+    let mut once = l;
+    once["spent"] = serde_json::json!([t]);
+    assert!(open_docs(&c, &once).is_ok());
+}
+
+#[test]
+fn exposure_must_match_the_status() {
+    // A mined record is either never shown or fully shown, never half.
+    let (mut app, mut m, txid, prev) = one_approval(false);
+    observe(&mut app, &mut m, &prev, &txid, NOW + 60);
+    let (c, _, l) = m.last();
+    let c: Value = serde_json::from_slice(c).unwrap();
+    let l: Value = serde_json::from_slice(l).unwrap();
+    assert_eq!(l["approvals"][0]["status"], "mined");
+    assert!(open_docs(&c, &l).is_ok(), "shown, then mined");
+    let mut half = l.clone();
+    half["extras"][0]["approved"] = Value::Null;
+    assert!(open_docs(&c, &half).is_err(), "Relay bytes without the approved tx");
+    let mut half = l.clone();
+    half["extras"][0]["relay"] = Value::Null;
+    assert!(open_docs(&c, &half).is_err(), "approved tx without Relay bytes");
+    let mut never = l.clone();
+    never["extras"][0]["relay"] = Value::Null;
+    never["extras"][0]["approved"] = Value::Null;
+    assert!(open_docs(&c, &never).is_ok(), "mined while held, never shown");
+    // A voided or released record needs its exposure.
+    for s in ["released", "voided"] {
+        let mut d = never.clone();
+        d["approvals"][0]["status"] = Value::from(s);
+        assert!(open_docs(&c, &d).is_err(), "{s} without exposure");
+    }
+    // An unreadable instruction makes a never-shown record Cancel-only, and
+    // refuses a shown one.
+    let bad = serde_json::json!({"payee": "Mallory", "amount": 1, "script": null});
+    let mut d = never.clone();
+    d["approvals"][0]["intended"] = bad.clone();
+    let a = open_docs(&c, &d).expect("never shown: Cancel-only");
+    assert_eq!(a.view(NOW, NOW)["approvals"][0]["cancel_only"], true);
+    let mut d = l.clone();
+    d["approvals"][0]["intended"] = bad;
+    assert!(open_docs(&c, &d).is_err(), "shown record with a bad instruction");
+}
+
+#[test]
+fn cancel_says_whether_a_settled_payment_was_ever_shown() {
+    let other = txid_display(&[9; 32]);
+    // Held, then confirmed on chain: nothing was shown by Aegis.
+    let (mut app, mut m, txid, prev) = one_approval(true);
+    observe(&mut app, &mut m, &prev, &txid, NOW + 60);
+    assert_eq!(app.view(NOW + 60, NOW + 60)["approvals"][0]["status"], "mined");
+    assert_eq!(app.view(NOW + 60, NOW + 60)["approvals"][0]["exposed"], false);
+    let r = app.cancel(&mut Mem::default(), &txid, NOW + 60);
+    assert_eq!(r["result"], "already_confirmed", "{r}");
+    // Released, then mined or voided: the QR was shown.
+    for by_self in [true, false] {
+        let (mut app, mut m, txid, prev) = one_approval(false);
+        observe(&mut app, &mut m, &prev, if by_self { &txid } else { &other }, NOW + 60);
+        let v = app.view(NOW + 60, NOW + 60);
+        assert_eq!(v["approvals"][0]["status"], if by_self { "mined" } else { "voided" });
+        assert_eq!(v["approvals"][0]["exposed"], true);
+        assert_eq!(v["approvals"][0]["signable"], false);
+        let r = app.cancel(&mut Mem::default(), &txid, NOW + 60);
+        assert_eq!(r["result"], "already_exposed", "{r}");
+    }
+    // Held, then its input spent by another transaction: tombstoned.
+    let (mut app, mut m, txid, prev) = one_approval(true);
+    observe(&mut app, &mut m, &prev, &other, NOW + 60);
+    assert!(app.view(NOW + 60, NOW + 60)["approvals"].as_array().unwrap().is_empty());
+    let r = app.cancel(&mut Mem::default(), &txid, NOW + 60);
+    assert_eq!(r["result"], "already_settled", "{r}");
+    // A txid never confirmed is still an ordinary error.
+    let r = app.cancel(&mut Mem::default(), &txid_display(&[5; 32]), NOW + 60);
+    assert_eq!(r["result"], "error", "{r}");
+}
+
+#[test]
+fn a_phone_clock_far_ahead_of_the_chain_is_refused() {
+    let (mut app, mut m) = enrolled();
+    let ahead = NOW + aegis_check::time::MAX_CLOCK_AHEAD + 1;
+    let r = app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, ahead, NOW, UNUSED);
+    assert_eq!(r["error"], "ClockAhead", "{r}");
+    assert!(app.state.payees.iter().all(|p| p.name != "Bob"));
+    let r = app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW + aegis_check::time::MAX_CLOCK_AHEAD, NOW, UNUSED);
+    assert_eq!(r["result"], "ok", "{r}");
+}
+
+#[test]
+fn the_view_settles_a_loosening_only_once_both_clocks_pass() {
+    let (mut app, mut m) = enrolled();
+    let r = app.set_rule(&mut m, parse_setting(r#"{"kind": "fee_rate_cap", "value": 80}"#).unwrap(), NOW, NOW);
+    assert_eq!(r["effective_at"], NOW + DAY, "{r}");
+    assert_eq!(app.view(NOW + DAY, NOW)["rules"]["fee_rate_cap"], 50, "mtp lags: still pending");
+    assert_eq!(app.view(NOW, NOW + DAY)["rules"]["fee_rate_cap"], 50, "phone lags: still pending");
+    assert_eq!(app.view(NOW + DAY, NOW + DAY)["rules"]["fee_rate_cap"], 80);
 }

@@ -671,7 +671,11 @@ class MainActivity : Activity() {
                 if (blocked) text("Instruction unavailable. Cancel this hold to free its reservation.", color = Ui.RED)
                 button("Release (needs unlock)", !blocked && now >= release) { release(txid) }
             } else {
-                text(if (p.getBoolean("voided")) "Released, then replaced on chain" else "Released to the signer", size = 13f)
+                text(when (p.getString("status")) {
+                    "voided" -> "Released, then replaced on chain"
+                    "mined" -> if (p.optBoolean("exposed")) "Released, then confirmed on chain" else "Confirmed on chain while on hold (no signing QR was shown)"
+                    else -> "Released to the signer"
+                }, size = 13f)
                 button("Show signing QR again", p.getBoolean("signable")) { reshow(txid) }
                 button("Scan the signer's result", p.getBoolean("signable")) { go { scan(Purpose.Signed(txid)) } }
             }

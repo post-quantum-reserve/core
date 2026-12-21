@@ -308,8 +308,9 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appView<'l>(
     _: JClass<'l>,
     h: jlong,
     now: jlong,
+    mtp: jlong,
 ) -> jstring {
-    with_app(&mut env, h, |a, _| a.view(now as u64))
+    with_app(&mut env, h, |a, _| a.view(now as u64, mtp.max(0) as u64))
 }
 
 #[no_mangle]
