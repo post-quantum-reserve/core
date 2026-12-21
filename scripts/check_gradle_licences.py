@@ -118,6 +118,27 @@ def components(metadata: Path) -> set[str]:
     return out
 
 
+def verification_mode(props: Path) -> str | None:
+    """The single value of org.gradle.dependency.verification, or None when it
+    is missing or set more than once (a later line would win in Gradle)."""
+    if not props.is_file():
+        return None
+    values = []
+    for line in props.read_text().splitlines():
+        line = line.strip()
+        if not line or line[0] in "#!":
+            continue
+        key, _, value = _split(line)
+        if key == "org.gradle.dependency.verification":
+            values.append(value)
+    return values[0] if len(values) == 1 else None
+
+
+def _split(line: str) -> tuple[str, str, str]:
+    m = re.match(r"([^=:\s]+)\s*([=:\s])\s*(.*)$", line)
+    return (m.group(1), m.group(2), m.group(3).strip()) if m else (line, "", "")
+
+
 def check(projects=PROJECTS, table=TABLE, allow=None) -> list[str]:
     allow = allowlist() if allow is None else allow
     errors: list[str] = []
@@ -128,8 +149,8 @@ def check(projects=PROJECTS, table=TABLE, allow=None) -> list[str]:
         if not meta.is_file():
             errors.append(f"{meta.relative_to(ROOT) if meta.is_relative_to(ROOT) else meta}: missing")
             continue
-        if not props.is_file() or "org.gradle.dependency.verification=strict" not in props.read_text().split("\n"):
-            errors.append(f"{props}: must set org.gradle.dependency.verification=strict")
+        if verification_mode(props) != "strict":
+            errors.append(f"{props}: must set org.gradle.dependency.verification=strict, once")
         try:
             seen |= components(meta)
         except (ValueError, ET.ParseError) as e:

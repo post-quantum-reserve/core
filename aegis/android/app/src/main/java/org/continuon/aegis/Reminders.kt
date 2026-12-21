@@ -5,6 +5,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.net.Uri
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -24,6 +25,12 @@ object Reminders {
     const val ACTION_CANCEL = "org.continuon.aegis.CANCEL"
     const val EXTRA_TXID = "txid"
     private const val HOUR = 3600L
+    // Notifications are told apart by their tag (the full txid), never a hash.
+    const val NOTIFICATION = 1
+
+    // The intent data carries the full txid, so PendingIntents for different
+    // payments never match each other, whatever their request codes.
+    private fun key(txid: String, slot: String): Uri = Uri.fromParts("aegis-hold", txid, slot)
 
     /** Schedule every reminder still ahead for every held payment. */
     fun scheduleAll(context: Context) {
@@ -45,8 +52,9 @@ object Reminders {
         val am = context.getSystemService(AlarmManager::class.java)!!
         val pi = PendingIntent.getBroadcast(
             context,
-            (txid.hashCode() * 4) + n,
-            Intent(context, HoldReceiver::class.java).setAction(ACTION_REMIND).putExtra(EXTRA_TXID, txid),
+            n,
+            Intent(context, HoldReceiver::class.java).setAction(ACTION_REMIND).setData(key(txid, "remind$n"))
+                .putExtra(EXTRA_TXID, txid),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         // Inexact is enough for "about an hour"; it needs no exact-alarm permission.
@@ -69,8 +77,9 @@ object Reminders {
         lines.append("Releases ${Ui.time(a.getLong("release_at"))}. Scammers often push for urgent payments. If anyone is rushing you, cancel.")
         val cancel = PendingIntent.getBroadcast(
             context,
-            txid.hashCode(),
-            Intent(context, HoldReceiver::class.java).setAction(ACTION_CANCEL).putExtra(EXTRA_TXID, txid),
+            0,
+            Intent(context, HoldReceiver::class.java).setAction(ACTION_CANCEL).setData(key(txid, "cancel"))
+                .putExtra(EXTRA_TXID, txid),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val open = PendingIntent.getActivity(
@@ -85,7 +94,7 @@ object Reminders {
             .addAction(Notification.Action.Builder(null as android.graphics.drawable.Icon?, "Cancel payment", cancel).build())
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .build()
-        nm.notify(txid.hashCode(), n)
+        nm.notify(txid, NOTIFICATION, n)
     }
 
     fun findApproval(txid: String): JSONObject? {
@@ -105,7 +114,7 @@ class HoldReceiver : BroadcastReceiver() {
                 val r = Aegis.ledger { h, s -> Native.appCancel(h, s, txid, Aegis.now()) }
                 val nm = context.getSystemService(NotificationManager::class.java)!!
                 if (r.optString("result") == "ok") {
-                    nm.cancel(txid.hashCode())
+                    nm.cancel(txid, Reminders.NOTIFICATION)
                 } else {
                     val message = r.optString("error", "Open Aegis to check the payment.")
                     val warning = Notification.Builder(context, Reminders.CHANNEL)
@@ -115,7 +124,7 @@ class HoldReceiver : BroadcastReceiver() {
                         .setStyle(Notification.BigTextStyle().bigText(message))
                         .setVisibility(Notification.VISIBILITY_PRIVATE)
                         .build()
-                    nm.notify(txid.hashCode(), warning)
+                    nm.notify(txid, Reminders.NOTIFICATION, warning)
                 }
             }
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> Reminders.scheduleAll(context)

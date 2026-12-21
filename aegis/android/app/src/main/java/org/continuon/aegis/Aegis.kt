@@ -54,6 +54,8 @@ object Aegis {
     @Synchronized
     fun view(): JSONObject {
         if (handle == 0L) return JSONObject().put("result", "error").put("error", openError ?: "Aegis is not open.")
+        // After a freeze the in-memory state may not match the file: show nothing from it.
+        if (!vault.ready()) return JSONObject().put("result", "error").put("error", RECOVERY)
         // Pending rule changes take effect only after both clocks pass.
         val mtp = chain.get()?.let { runCatching { JSONObject(it).getLong("mtp") }.getOrNull() }
         val clock = minOf(now(), (mtp ?: 0L).coerceAtLeast(0L))

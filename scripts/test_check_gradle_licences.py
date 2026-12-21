@@ -98,6 +98,20 @@ class Check(unittest.TestCase):
 
 
 class Repository(unittest.TestCase):
+    def test_verification_must_be_strict_exactly_once(self):
+        with tempfile.TemporaryDirectory() as d:
+            props = Path(d) / "gradle.properties"
+            for text, mode in [
+                ("org.gradle.dependency.verification=strict\n", "strict"),
+                ("# x\norg.gradle.dependency.verification = strict\n", "strict"),
+                ("org.gradle.dependency.verification=strict\norg.gradle.dependency.verification=lenient\n", None),
+                ("org.gradle.dependency.verification=strict\norg.gradle.dependency.verification=strict\n", None),
+                ("org.gradle.dependency.verification=lenient\n", "lenient"),
+                ("#org.gradle.dependency.verification=strict\n", None),
+            ]:
+                props.write_text(text)
+                self.assertEqual(g.verification_mode(props), mode, text)
+
     def test_repository_passes(self):
         self.assertEqual(g.check(), [])
 
