@@ -583,8 +583,9 @@ fn review_findings_children_template_eckey_secret_and_canonical_origin() {
 
     let std_origin = [(86, true), (1, true), (0, true)];
 
-    // 1. Codex P2 finding: nonstandard children `<2;3>/*` MUST be rejected, whereas `<0;1>/*`,
-    //    `[0,1]/*`, `0/*`, and empty `[]` succeed.
+    // 1. Codex P2 finding: nonstandard children `<2;3>/*` MUST be rejected, whereas `<0;1>/*`
+    //    and `[0,1]/*` succeed. Single-branch `0/*` and empty `[]` are refused too: aegis-check
+    //    derives both branches, so enrolling `0/*` would trust `1/*` outputs as owner change.
     let mut pair_0_1 = Vec::new();
     write_array_head(&mut pair_0_1, 4);
     write_uint(&mut pair_0_1, 0);
@@ -621,7 +622,21 @@ fn review_findings_children_template_eckey_secret_and_canonical_origin() {
         "crypto-hdkey",
         &build_hdkey_with_children(&std_origin, Some(&zero_star), 4, None),
     );
-    assert!(decode_single_account(&ok_zero_star).is_ok());
+    assert_eq!(
+        decode_single_account(&ok_zero_star).err(),
+        Some(AccountError::InvalidPath),
+        "single-branch 0/* must be refused"
+    );
+
+    let empty_children = ur::encode_single(
+        "crypto-hdkey",
+        &build_hdkey_with_children(&std_origin, Some(&[]), 0, None),
+    );
+    assert_eq!(
+        decode_single_account(&empty_children).err(),
+        Some(AccountError::InvalidPath),
+        "empty children must be refused as a path error"
+    );
 
     let mut pair_2_3 = Vec::new();
     write_array_head(&mut pair_2_3, 4);
@@ -698,6 +713,38 @@ fn review_findings_children_template_eckey_secret_and_canonical_origin() {
         decode_single_account(&wrap_in_v2_wpkh(&hd_coin5)),
         Err(AccountError::UnsupportedCoin)
     );
+
+    // Single-branch `@0/0/*` descriptor templates are refused for every script, while the
+    // two-branch `@0/<0;1>/*` form of the same key enrolls (aegis-check derives both branches).
+    let wrap_v2 = |template: &str, hd_cbor: &[u8]| -> String {
+        let mut od = Vec::new();
+        write_tag(&mut od, 40308);
+        write_map_head(&mut od, 2);
+        write_uint(&mut od, 1);
+        write_text(&mut od, template);
+        write_uint(&mut od, 2);
+        write_array_head(&mut od, 1);
+        write_tag(&mut od, 40303);
+        od.extend_from_slice(hd_cbor);
+        ur::encode_single("output-descriptor", &od)
+    };
+    for (purpose, two_branch, single_branch) in [
+        (84, "wpkh(@0/<0;1>/*)", "wpkh(@0/0/*)"),
+        (86, "tr(@0/<0;1>/*)", "tr(@0/0/*)"),
+        (49, "sh(wpkh(@0/<0;1>/*))", "sh(wpkh(@0/0/*))"),
+        (44, "pkh(@0/<0;1>/*)", "pkh(@0/0/*)"),
+    ] {
+        let hd = build_hdkey_with_children(&[(purpose, true), (0, true), (0, true)], None, 0, None);
+        assert!(
+            decode_single_account(&wrap_v2(two_branch, &hd)).is_ok(),
+            "{two_branch} must enroll"
+        );
+        assert_eq!(
+            decode_single_account(&wrap_v2(single_branch, &hd)),
+            Err(AccountError::UnsupportedDescriptor),
+            "{single_branch} must be refused"
+        );
+    }
 
     // 3. Lying `crypto-eckey` (`is-private: false` with 0x00-prefixed 33-byte secret or 32-byte raw secret)
     //    bundled alongside a valid BIP84 descriptor inside `crypto-account` MUST reject the whole bundle.
@@ -816,6 +863,8 @@ fn security_review_round2_bip21_and_account_hardening() {
         "c1%C2%85nel",
         "rlo%E2%80%AEspoof",
         "lri%E2%81%A6spoof",
+        "ls%E2%80%A8break",
+        "ps%E2%80%A9break",
     ] {
         let uri = format!(
             "bitcoin:bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4?label={bad_escape}"
