@@ -317,6 +317,8 @@ class MainActivity : Activity() {
                 scanner = Native.scannerNew()
             }
             camera?.resetLast()
+            // A completed scan of the wrong kind stopped the camera.
+            camera?.let { if (!it.running()) it.start() }
             status.text = "Point the camera at the QR code."
         }
         setContentView(ui.root)
@@ -575,6 +577,7 @@ class MainActivity : Activity() {
     private fun cancel(txid: String) {
         val r = Aegis.ledger { h, s -> Native.appCancel(h, s, txid, Aegis.now()) }
         if (r.optString("result") == "ok") {
+            Reminders.dismiss(this, txid)
             toast("Payment cancelled.")
             reset { approvals() }
         } else {
@@ -680,7 +683,10 @@ class MainActivity : Activity() {
         authenticate("Release held payment", null) {
             val r = Aegis.release(txid, generation)
             when (r.optString("result")) {
-                "show" -> reset { relay(txid, unhex(r.getString("relay_psbt"))) }
+                "show" -> {
+                    Reminders.dismiss(this, txid) // no longer on hold
+                    reset { relay(txid, unhex(r.getString("relay_psbt"))) }
+                }
                 "too_early" -> toast("Not yet: on hold until ${Ui.time(r.getLong("release_at"))}. Both the phone clock and the chain must pass it.")
                 "refused" -> { refused(r); refreshApprovals() }
                 else -> { toast(r.optString("error", r.toString())); refreshApprovals() }

@@ -75,6 +75,9 @@ class CameraScanner(
         }
     }
 
+    /** Between start() and stop(). */
+    fun running(): Boolean = run != null
+
     /** Accept the same text again (after the caller reset its scan). */
     fun resetLast() {
         last = null

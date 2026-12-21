@@ -78,6 +78,9 @@ class Vault(context: Context) {
     // Called on open and again before commands, including read-only redisplay.
     // An absent file is a clean install only before the first seal.
     private fun checkedBytes(): ByteArray? {
+        // A write in this process that landed but failed before its commit
+        // marker is finished here, before the freeze decision.
+        if (resolvePending()) marker = latest()
         if (latest() != marker) freeze()
         val expected = marker
         if (expected == null) {
@@ -120,10 +123,12 @@ class Vault(context: Context) {
         check(ready())
     }
 
-    /** Finish or drop a publication interrupted between the two stores. */
-    private fun resolvePending() {
+    /** Finish or drop a publication interrupted between the two stores.
+     * Returns true when a landed write was promoted. */
+    private fun resolvePending(): Boolean {
         val pending = ks.aliases().toList().filter { it.startsWith(PENDING) }
-        if (pending.isEmpty()) return
+        if (pending.isEmpty()) return false
+        var promoted = false
         val committed = latest()
         val nextGen = (committed?.let(::generation) ?: 0L) + 1
         val raw = if (file.baseFile.exists()) file.readFully() else null
@@ -133,9 +138,11 @@ class Vault(context: Context) {
                 generateKey(name)
                 check(ks.containsAlias(name))
                 if (committed != null) runCatching { ks.deleteEntry(committed) }
+                promoted = true
             }
             runCatching { ks.deleteEntry(p) }
         }
+        return promoted
     }
 
     fun load(): Loaded {

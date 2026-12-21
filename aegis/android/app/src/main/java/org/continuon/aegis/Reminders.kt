@@ -97,6 +97,11 @@ object Reminders {
         nm.notify(txid, NOTIFICATION, n)
     }
 
+    /** Remove the hold notification once the payment is no longer held. */
+    fun dismiss(context: Context, txid: String) {
+        context.getSystemService(NotificationManager::class.java)?.cancel(txid, NOTIFICATION)
+    }
+
     fun findApproval(txid: String): JSONObject? {
         val approvals = Aegis.view().optJSONArray("approvals") ?: return null
         return (0 until approvals.length()).map { approvals.getJSONObject(it) }.firstOrNull { it.getString("txid") == txid }

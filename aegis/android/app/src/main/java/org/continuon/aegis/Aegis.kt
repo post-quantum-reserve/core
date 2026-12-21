@@ -110,6 +110,9 @@ object Aegis {
         val before = generation()
         val w = vault.Writer(authed)
         val r = JSONObject(op(handle, w))
+        // Finish a publication that landed but failed before its commit marker
+        // (Vault.checkedBytes), so the generation check below sees it.
+        vault.ready()
         // A commit followed by an error (a spend recorded, then a refusal;
         // or a write JNI could not acknowledge) may leave this handle behind
         // disk. Reload from the sealed file instead of using stale memory.
