@@ -944,3 +944,55 @@ fn a_held_payment_voided_on_chain_is_dropped_and_the_ledger_reopens() {
         .iter()
         .all(|a| a["status"] != "held"));
 }
+
+/// Gemini on ef11f91: a ledger write that settled one of two staggered
+/// loosenings must not turn a later unauthenticated Cancel into an owner write.
+#[test]
+fn cancel_needs_no_unlock_after_one_of_two_loosenings_settled() {
+    let (mut app, mut m) = enrolled();
+    let set = |app: &mut App, m: &mut Mem, s: &str, now: u64| {
+        app.set_rule(m, parse_setting(s).unwrap(), now, now - 3600)
+    };
+    assert_eq!(set(&mut app, &mut m, r#"{"kind": "payment_cap", "value": 40000}"#, NOW)["result"], "ok");
+    let r = set(&mut app, &mut m, r#"{"kind": "fee_rate_cap", "value": 80}"#, NOW);
+    assert_eq!(r["effective_at"], NOW + DAY, "{r}");
+    let t0 = NOW + 43_200;
+    let r = set(&mut app, &mut m, r#"{"kind": "fee_cap", "value": 60000}"#, t0);
+    assert_eq!(r["effective_at"], t0 + DAY, "{r}");
+    // A held payment confirmed once the first loosening is due settles it.
+    let mut noauth = Mem::default();
+    let t1 = NOW + DAY + 3_600;
+    let (psbt, _) = wallet_psbt(ALICE_SCRIPT, 50_000, 156);
+    let h = app.confirm(&mut noauth, &psbt, &chain(t1), t1, None);
+    assert_eq!(h["result"], "held", "{h}");
+    let txid = h["txid"].as_str().unwrap().to_string();
+    // Later, after the second loosening is due too, Cancel needs no unlock.
+    let t2 = t0 + DAY + 60;
+    let c = app.cancel(&mut noauth, &txid, t2);
+    assert_eq!(c["result"], "ok", "{c}");
+    // And with the clock stepped back between the two due times.
+    let (psbt, _) = wallet_psbt(ALICE_SCRIPT, 50_000, 157);
+    let h = app.confirm(&mut noauth, &psbt, &chain(t2), t2, None);
+    assert_eq!(h["result"], "held", "{h}");
+    let txid = h["txid"].as_str().unwrap().to_string();
+    let c = app.cancel(&mut noauth, &txid, t1);
+    assert_eq!(c["result"], "ok", "{c}");
+    // A real config change still needs the unlock.
+    assert_eq!(set(&mut app, &mut noauth, r#"{"kind": "payment_cap", "value": 30000}"#, t2)["result"], "error");
+}
+
+/// Gemini on ef11f91: a newly typed payee/amount is checked even when an
+/// approval for the same transaction already exists.
+#[test]
+fn a_new_intent_is_checked_against_an_existing_approval() {
+    let (mut app, mut m) = enrolled();
+    let (psbt, _) = wallet_psbt(ALICE_SCRIPT, 50_000, 158);
+    assert_eq!(app.confirm(&mut m, &psbt, &chain(NOW), NOW, None)["result"], "show");
+    let typed = |j: &str| aegis_jni::app::parse_intended(j).unwrap();
+    let wrong = app.check(&psbt, &chain(NOW), NOW, typed(r#"{"payee": "Alice", "sats": 40000}"#));
+    assert_eq!(wrong["decision"], "REJECT", "{wrong}");
+    assert_eq!(wrong["tampering"], true, "{wrong}");
+    let right = app.check(&psbt, &chain(NOW), NOW, typed(r#"{"payee": "Alice", "sats": 50000}"#));
+    assert_eq!(right["decision"], "HOLD", "differs from the recorded (absent) instruction: {right}");
+    assert_eq!(app.check(&psbt, &chain(NOW), NOW, None)["decision"], "MATCH");
+}

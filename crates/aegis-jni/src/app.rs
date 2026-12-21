@@ -90,14 +90,22 @@ impl<S: Sink> Store for Commit<'_, S> {
     type Error = String;
     fn commit(&mut self, s: &State) -> Result<(), String> {
         let cfg = Config::of(self.enroll, s);
+        // Not an owner write: the saved config with some of its pending
+        // loosenings settled, in order of their due times. Each was
+        // authenticated when it was scheduled, and State decides when one is
+        // due (on min(now, mtp)); an earlier ledger write may already have
+        // settled some of them, and the clock may since have moved. Anything
+        // else (a payee, a rule, a different pending list) is an owner write.
         let unchanged = {
-            let mut settled = State::new(self.saved.rules.clone());
-            settled.payees = self.saved.payees.clone();
-            settled.window = self.saved.window;
-            settled.pending = self.saved.pending.clone();
-            let settled = settled.settled(self.now);
+            let mut base = State::new(self.saved.rules.clone());
+            base.payees = self.saved.payees.clone();
+            base.window = self.saved.window;
+            base.pending = self.saved.pending.clone();
+            let mut clocks: Vec<u64> = base.pending.iter().map(|(t, _)| *t).collect();
+            clocks.push(self.now);
             self.saved.enroll == *self.enroll
-                && (cfg == *self.saved || cfg == Config::of(self.enroll, &settled))
+                && (cfg == *self.saved
+                    || clocks.iter().any(|&t| cfg == Config::of(self.enroll, &base.settled(t))))
         };
         let extras: Vec<Extra> = self
             .extras
@@ -534,6 +542,7 @@ impl App {
             Ok(p) => p,
             Err(v) => return v,
         };
+        let typed = intended.clone();
         let ext = match self.external(chain, now, intended) {
             Ok(e) => e,
             Err(e) => return json!({"decision": "HOLD", "findings": [e]}),
@@ -549,7 +558,25 @@ impl App {
         {
             return hold("The chain's spends cannot be applied.");
         }
-        let ctx = st.context(ext, &p);
+        let mut ctx = st.context(ext, &p);
+        // An existing approval keeps the instruction recorded at Confirm, and
+        // Confirm refuses any other. A newly typed one that differs is still
+        // checked against the PSBT, so a mismatch shows as REJECT (and as
+        // tampering); if the PSBT does match it, the summary holds instead of
+        // showing a decision that Confirm would refuse.
+        if let (Some(t), Some(a)) = (&typed, st.approval(&p.txid)) {
+            if a.intended.as_ref() != Some(t) {
+                ctx.intended = typed.clone();
+                let s = summarize(&ctx, &p, self.network());
+                if matches!(s.decision, Decision::Matched | Decision::Wait) {
+                    return hold(
+                        "This payment was already confirmed with a different payee or amount. \
+                         Check it without a new amount, or cancel it first.",
+                    );
+                }
+                return summary_json(&s, None);
+            }
+        }
         let s = summarize(&ctx, &p, self.network());
         let relay_error = (s.decision == Decision::Matched)
             .then(|| signing_qr(&ctx, psbt, &chain.txs).err())
