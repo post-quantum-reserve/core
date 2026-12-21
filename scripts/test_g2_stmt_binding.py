@@ -16,6 +16,15 @@ REQUIRED_BOUND_PACKAGES = frozenset({
     "domain-merkle",
 })
 
+# Packages with locked statements whose binding lands in another PR. The entry
+# expires on its own: the parity test fails once the package has bindings
+# (move it to REQUIRED_BOUND_PACKAGES then) or no longer has locked statements.
+# "aegis-checker" waits for #280, which adds its lockedPairs. Any other package
+# that has locked statements but no bindings fails the parity test.
+PENDING_BOUND_PACKAGES = frozenset({
+    "aegis-checker",
+})
+
 
 def read_text(rel_path: str) -> str:
     return (ROOT / rel_path).read_text(encoding="utf-8")
@@ -94,9 +103,22 @@ class G2StmtBindingTests(unittest.TestCase):
             pkg_path, expected = parse_expected_triples(block)
             axioms_src = read_text(f"{pkg_path}/Axioms.lean")
             actual = parse_axioms_triples(axioms_src)
-            if pkg_name not in REQUIRED_BOUND_PACKAGES and not actual:
-                # Packages whose G1/G2 lock PR is landing separately (e.g. #280)
-                # are checked automatically as soon as lockedPairs/lockedTriples lands.
+            if pkg_name in PENDING_BOUND_PACKAGES:
+                with self.subTest(package=pkg_name, pending=True):
+                    self.assertTrue(
+                        expected,
+                        f"{pkg_name} has no locked statements: remove it from "
+                        "PENDING_BOUND_PACKAGES",
+                    )
+                    self.assertEqual(
+                        actual,
+                        [],
+                        f"{pkg_name} now has bindings: move it from "
+                        "PENDING_BOUND_PACKAGES to REQUIRED_BOUND_PACKAGES",
+                    )
+                continue
+            if not actual and not expected:
+                # Nothing locked to bind (e.g. CoreLemmas).
                 continue
             with self.subTest(package=pkg_name):
                 self.assertTrue(expected, f"{pkg_name} has no locked statements")
