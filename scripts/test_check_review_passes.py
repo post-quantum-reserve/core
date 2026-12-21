@@ -210,6 +210,10 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
         self.assertIn("public-api-checker-approved", section)
         for path in checkers:
             self.assertIn(path, section)
+        rules = agents.split("Multi-Pass Review", 1)[1].split("\n8. ", 1)[0]
+        for path in checkers:  # §1.7 states the maintainer-pass rule too
+            self.assertIn(f"`{path}` lacks a maintainer pass", rules)
+            self.assertIn(f"`{path}` also needs a counted maintainer pass", rules)
 
     def test_workflow_and_review_checker_lock_the_same_paths(self) -> None:
         workflow = (REPO_ROOT / ".github/workflows/ci-gates.yml").read_text(encoding="utf-8")
