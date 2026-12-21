@@ -252,6 +252,7 @@ pub aegis_check::rules::Finding::UnsupportedPsbtVersion
 pub aegis_check::rules::Finding::VersionNotTwo
 pub aegis_check::rules::Finding::WindowTooLarge
 impl aegis_check::rules::Finding
+pub fn aegis_check::rules::Finding::is_tampering(&self) -> bool
 pub fn aegis_check::rules::Finding::severity(&self) -> aegis_check::rules::Decision
 impl core::clone::Clone for aegis_check::rules::Finding
 pub fn aegis_check::rules::Finding::clone(&self) -> Self
@@ -733,6 +734,7 @@ pub aegis_check::signed::SignedFinding::UnsupportedPsbtVersion(u32)
 pub aegis_check::signed::SignedFinding::UnsupportedScript(usize)
 pub aegis_check::signed::SignedFinding::WitnessShape(usize)
 impl aegis_check::signed::SignedFinding
+pub fn aegis_check::signed::SignedFinding::is_tampering(&self) -> bool
 pub fn aegis_check::signed::SignedFinding::severity(&self) -> aegis_check::rules::Decision
 impl core::clone::Clone for aegis_check::signed::SignedFinding
 pub fn aegis_check::signed::SignedFinding::clone(&self) -> Self
@@ -1159,6 +1161,7 @@ pub aegis_check::Finding::UnsupportedPsbtVersion
 pub aegis_check::Finding::VersionNotTwo
 pub aegis_check::Finding::WindowTooLarge
 impl aegis_check::rules::Finding
+pub fn aegis_check::rules::Finding::is_tampering(&self) -> bool
 pub fn aegis_check::rules::Finding::severity(&self) -> aegis_check::rules::Decision
 impl core::clone::Clone for aegis_check::rules::Finding
 pub fn aegis_check::rules::Finding::clone(&self) -> Self
@@ -1190,6 +1193,7 @@ pub aegis_check::SignedFinding::UnsupportedPsbtVersion(u32)
 pub aegis_check::SignedFinding::UnsupportedScript(usize)
 pub aegis_check::SignedFinding::WitnessShape(usize)
 impl aegis_check::signed::SignedFinding
+pub fn aegis_check::signed::SignedFinding::is_tampering(&self) -> bool
 pub fn aegis_check::signed::SignedFinding::severity(&self) -> aegis_check::rules::Decision
 impl core::clone::Clone for aegis_check::signed::SignedFinding
 pub fn aegis_check::signed::SignedFinding::clone(&self) -> Self
