@@ -369,72 +369,27 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('if [[ -z "$BASE_SHA" ]]; then', post)
         self.assertIn(".base.sha", post)
 
-    def test_automatic_runs_are_muse_on_same_repo_ready_prs_only(self):
-        trigger = WORKFLOW.split("\n  pull_request:\n", 1)[1].split("\npermissions:", 1)[0]
-        self.assertIn("branches: [main]", trigger)
-        self.assertIn("types: [opened, reopened, ready_for_review]", trigger)
-        self.assertNotIn("synchronize", trigger)
-        self.assertIn("!github.event.pull_request.draft", WORKFLOW)
-        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", WORKFLOW)
-        self.assertIn('if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then\n            family=meta', WORKFLOW)
-        # The automatic run executes the PR branch's copy of this file, so it must stay
-        # same-repository only, and the header must say so (DeepSeek pass on 08703f4).
-        self.assertIn("uses the file as it is on the PR branch", WORKFLOW)
+    def test_no_automatic_runs(self):
+        # Reviews run only on request, once a fix session's head settles (review
+        # budget adopted 2026-12-21), and always from main's copy of this file.
+        triggers = WORKFLOW.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertNotRegex(triggers, r"(?m)^  pull_request")
+        self.assertRegex(triggers, r"(?m)^  workflow_dispatch:")
+        self.assertRegex(triggers, r"(?m)^  issue_comment:")
+        self.assertNotIn("skip", WORKFLOW)
 
-    def test_automatic_run_skips_when_the_pr_changes_the_reviewer(self):
-        # The PR branch's workflow runs main's script; a PR changing either can skew
-        # (DeepSeek pass on 90d8f58). Every later step must honour the skip.
-        skew = WORKFLOW.split("- name: Skip an automatic run whose PR changes the review workflow or script", 1)[1]
-        self.assertIn("if: github.event_name == 'pull_request'", skew.split("- name:", 1)[0])
-        self.assertIn(".github/workflows/openrouter-review.yml scripts/openrouter_review.py", skew)
-        for step in skew.split("      - name: ")[1:]:
-            self.assertIn("steps.skew.outputs.skip != 'true'", step.split("\n        run:", 1)[0], step[:60])
-
-    def test_disclosure_refusal_skips_only_automatic_runs(self):
-        # A Meta-assisted PR made the automatic Muse run fail (DeepSeek pass on c6faac2).
+    def test_a_pass_that_cannot_count_fails_the_run(self):
         step = WORKFLOW.split("- name: Check the PR's AI disclosures", 1)[1].split("      - name:", 1)[0]
-        self.assertIn('if [[ $status -eq 3 && "$GITHUB_EVENT_NAME" == pull_request ]]; then', step)
-        self.assertIn('echo "skip=true" >> "$GITHUB_OUTPUT"', step)
-        self.assertIn("exit 1", step.split("else", 1)[1])
-        later = WORKFLOW.split("- name: Build the review input from pinned Git objects", 1)[1]
-        for chunk in ["Build the review input from pinned Git objects" + later.split("      - name: ")[0],
-                      *later.split("      - name: ")[1:]]:
-            self.assertIn("steps.disclosures.outputs.skip != 'true'", chunk.split("\n        run:", 1)[0], chunk[:60])
-
-    def run_disclosures(self, event, body, script_path=None):
-        step = WORKFLOW.split("- name: Check the PR's AI disclosures", 1)[1].split("        run: |\n", 1)[1]
-        script = textwrap.dedent(step.split("\n      - name:", 1)[0])
+        self.assertNotIn("if:", step)
         root = Path(__file__).resolve().parents[1]
-        if script_path:
-            script = script.replace("scripts/openrouter_review.py", script_path)
         with tempfile.TemporaryDirectory() as d:
-            Path(d, "pr-body.txt").write_text(body)
+            Path(d, "pr-body.txt").write_text("Assisted-by: Muse Ember 1.1")
             Path(d, "pr-commits.txt").write_text("")
-            env = dict(os.environ, RUNNER_TEMP=d, GITHUB_OUTPUT=str(Path(d, "out")), FAMILY="meta",
-                       GITHUB_EVENT_NAME=event)
-            # GitHub Actions runs `shell: bash` as below; plain `bash -c` hid errexit (Gemini pass on 7110a49).
-            r = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", script], cwd=root, env=env, capture_output=True, text=True)
-            out = Path(d, "out").read_text() if Path(d, "out").exists() else ""
-        return r.returncode, r.stdout, out
-
-    def test_disclosure_step_behaviour(self):
-        self.assertEqual(self.run_disclosures("pull_request", "Assisted-by: Claude Opus 5.5")[0::2], (0, ""))
-        code, stdout, out = self.run_disclosures("pull_request", "Assisted-by: Muse Ember 1.1")
-        self.assertEqual((code, out), (0, "skip=true\n"))
-        self.assertIn("::notice::Automatic review skipped", stdout)
-        code, stdout, out = self.run_disclosures("issue_comment", "Assisted-by: Muse Ember 1.1")
-        self.assertEqual((code, out), (1, ""))
-        self.assertIn("::error::", stdout)
-
-    def test_a_crashing_checker_still_fails_automatic_runs(self):
-        # Only "cannot count" (exit 3) may skip (DeepSeek pass on b5f7fae).
-        with tempfile.TemporaryDirectory() as d:
-            broken = Path(d, "broken.py")
-            broken.write_text("raise RuntimeError('boom')\n")
-            code, stdout, out = self.run_disclosures("pull_request", "Assisted-by: Claude Opus 5.5", str(broken))
-        self.assertEqual((code, out), (1, ""))
-        self.assertIn("::error::", stdout)
-        self.assertNotIn("skipped", stdout)
+            cmd = step.split("run: ", 1)[1].strip()
+            r = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", cmd], cwd=root,
+                               env=dict(os.environ, RUNNER_TEMP=d, FAMILY="meta"), capture_output=True, text=True)
+        self.assertEqual(r.returncode, ds.CANNOT_COUNT_EXIT)
+        self.assertIn("::error::", r.stderr)
 
     def test_comment_trigger_is_limited_to_trusted_associations(self):
         self.assertIn('fromJSON(\'["OWNER","MEMBER","COLLABORATOR"]\')', WORKFLOW)
