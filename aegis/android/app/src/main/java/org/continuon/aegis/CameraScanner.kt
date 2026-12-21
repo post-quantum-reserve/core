@@ -46,6 +46,9 @@ class CameraScanner(
     private var session: CameraCaptureSession? = null
     private var reader: ImageReader? = null
     private var last: String? = null
+    // Set by stop(). Callbacks already queued on the camera thread see it and
+    // do nothing, so none touches a closed reader or opens a camera late.
+    @Volatile private var stopped = false
     private val zxing = MultiFormatReader().apply {
         setHints(
             mapOf(
@@ -56,6 +59,7 @@ class CameraScanner(
     }
 
     fun start() {
+        stopped = false
         val t = HandlerThread("aegis-camera").also { it.start() }
         thread = t
         handler = Handler(t.looper)
@@ -73,14 +77,21 @@ class CameraScanner(
     }
 
     fun stop() {
+        stopped = true
         session?.close(); session = null
         device?.close(); device = null
-        reader?.close(); reader = null
+        val r = reader
+        reader = null
+        val h = handler
+        // Close the reader on the camera thread, after every frame callback
+        // queued before it, then let the thread finish.
+        if (r != null && (h == null || !h.post { r.close() })) r.close()
         thread?.quitSafely(); thread = null; handler = null
     }
 
     @SuppressLint("MissingPermission") // the activity checks CAMERA first
     private fun open() {
+        if (stopped) return
         val cm = context.getSystemService(CameraManager::class.java)!!
         val id = cm.cameraIdList.firstOrNull {
             cm.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
@@ -96,6 +107,7 @@ class CameraScanner(
         reader = r
         cm.openCamera(id, object : CameraDevice.StateCallback() {
             override fun onOpened(d: CameraDevice) {
+                if (stopped) { d.close(); return }
                 device = d
                 val tex = preview.surfaceTexture ?: return
                 tex.setDefaultBufferSize(size.width, size.height)
@@ -111,6 +123,7 @@ class CameraScanner(
                     { cmd -> handler?.post(cmd) },
                     object : CameraCaptureSession.StateCallback() {
                         override fun onConfigured(s: CameraCaptureSession) {
+                            if (stopped) { s.close(); return }
                             session = s
                             s.setRepeatingRequest(req.build(), null, handler)
                         }
@@ -127,7 +140,12 @@ class CameraScanner(
     }
 
     private fun decode(r: ImageReader) {
-        val img = r.acquireLatestImage() ?: return
+        if (stopped) return
+        val img = try {
+            r.acquireLatestImage()
+        } catch (e: IllegalStateException) {
+            null // the reader was closed
+        } ?: return
         try {
             val plane = img.planes[0] // luminance
             val w = img.width
