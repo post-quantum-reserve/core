@@ -902,3 +902,45 @@ fn confirm_refuses_a_decision_other_than_the_one_shown() {
     assert!(again.get("relay_psbt").is_none());
     assert_eq!(app.confirm_shown(&mut m, &psbt, &chain(NOW), NOW, None, Some("MATCH"))["result"], "show");
 }
+
+/// A held payment whose input another transaction spends deeply is dropped
+/// (and tombstoned) in the same commit, so the ledger never holds a voided
+/// hold and always reopens.
+#[test]
+fn a_held_payment_voided_on_chain_is_dropped_and_the_ledger_reopens() {
+    let (mut app, mut m) = enrolled();
+    assert_eq!(
+        app.add_payee(&mut Mem::authed(), "Bob", BOB, Method::Scanned, DAY, NOW, NOW - 3600)["result"],
+        "ok"
+    );
+    let (held, unsigned) = wallet_psbt(BOB_SCRIPT, 50_000, 152);
+    let h = app.confirm_shown(&mut m, &held, &chain(NOW), NOW, None, Some("WAIT"));
+    assert_eq!(h["result"], "held", "{h}");
+    let before: Value = serde_json::from_slice(&m.last().2).unwrap();
+    assert_eq!(before["approvals"][0]["status"], "held");
+    let writes = m.writes.len();
+    let prev = &unsigned.inputs[0].prevout;
+    let spends = format!(
+        r#"[{{"txid": "{}", "vout": {}, "by": "{}", "n": 6}}]"#,
+        txid_display(&prev.txid),
+        prev.vout,
+        txid_display(&[9; 32]),
+    );
+    let c = chain_with(NOW + 60, "[]", "[]", &spends);
+    // Any write observes the spends first and commits them.
+    let (other, _) = wallet_psbt(ALICE_SCRIPT, 5_000, 153);
+    let _ = app.confirm_shown(&mut m, &other, &c, NOW + 60, None, Some("MATCH"));
+    assert!(m.writes.len() > writes, "the spend was committed");
+    let (cfg, _, ledger) = m.last().clone();
+    let saved: Value = serde_json::from_slice(&ledger).unwrap();
+    assert!(
+        saved["approvals"].as_array().unwrap().iter().all(|a| a["status"] != "held"),
+        "{saved}"
+    );
+    let reopened = App::open(Some(&cfg), Some(&ledger)).expect("ledger reopens");
+    assert!(reopened.view(NOW + 60)["approvals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|a| a["status"] != "held"));
+}

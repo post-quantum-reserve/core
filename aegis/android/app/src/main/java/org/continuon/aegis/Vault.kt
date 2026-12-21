@@ -38,9 +38,14 @@ import javax.crypto.spec.GCMParameterSpec
  * latest commit generation and ciphertext digest. This detects a file-only
  * rollback while the app's Keystore survives. It is not a hardware counter.
  *
- * The app serializes Vault access. Publication requires file and directory
- * sync, readback and the new Keystore marker. A crash between the two stores
- * can block availability, but cannot authorize a QR from a partial write.
+ * The app serializes Vault access. Publication is two-phase: a pending
+ * marker for the next generation and digest is created first, then the file
+ * is written, synced and read back, then the committed marker replaces the
+ * pending one. On open, a pending marker whose digest matches the file is
+ * promoted (the write landed but the process died before committing it);
+ * any other pending marker is dropped (the write never landed). A rollback
+ * to the previous file is accepted only in that window, for a write that was
+ * never acknowledged.
  */
 class Vault(context: Context) {
     private val file = AtomicFile(File(context.filesDir, "aegis.sealed"))
@@ -115,7 +120,26 @@ class Vault(context: Context) {
         check(ready())
     }
 
+    /** Finish or drop a publication interrupted between the two stores. */
+    private fun resolvePending() {
+        val pending = ks.aliases().toList().filter { it.startsWith(PENDING) }
+        if (pending.isEmpty()) return
+        val committed = latest()
+        val nextGen = (committed?.let(::generation) ?: 0L) + 1
+        val raw = if (file.baseFile.exists()) file.readFully() else null
+        for (p in pending) {
+            val name = PREFIX + p.removePrefix(PENDING)
+            if (raw != null && checkpoint(nextGen, raw) == name) {
+                generateKey(name)
+                check(ks.containsAlias(name))
+                if (committed != null) runCatching { ks.deleteEntry(committed) }
+            }
+            runCatching { ks.deleteEntry(p) }
+        }
+    }
+
     fun load(): Loaded {
+        resolvePending()
         marker = latest()
         val raw = checkedBytes() ?: return current
         require(raw.size > IV_LEN) { "sealed file truncated" }
@@ -180,6 +204,11 @@ class Vault(context: Context) {
         val body = c.doFinal(doc)
         val raw = iv + body
         val next = checkpoint(Math.addExact(currentGeneration(), 1L), raw)
+        // Phase one: record the intended generation and digest before the file
+        // changes, so an interrupted publication can be finished on open.
+        val pending = PENDING + next.removePrefix(PREFIX)
+        generateKey(pending)
+        check(ks.containsAlias(pending))
         val out = file.startWrite()
         try {
             out.write(raw)
@@ -187,6 +216,7 @@ class Vault(context: Context) {
             file.finishWrite(out)
         } catch (e: Exception) {
             file.failWrite(out)
+            runCatching { ks.deleteEntry(pending) }
             throw e
         }
         val dir = Os.open(file.baseFile.parent!!, OsConstants.O_RDONLY, 0)
@@ -202,6 +232,7 @@ class Vault(context: Context) {
         generateKey(next)
         check(ks.containsAlias(next))
         marker = next
+        runCatching { ks.deleteEntry(pending) }
         if (previous != null) runCatching { ks.deleteEntry(previous) }
     }
 
@@ -288,6 +319,7 @@ class Vault(context: Context) {
         private const val KEYSTORE = "AndroidKeyStore"
         private const val SEAL_ALIAS = "aegis.seal.v1"
         private const val PREFIX = "aegis.commit.v1."
+        private const val PENDING = "aegis.pending.v1."
         private const val FROZEN = "aegis.recovery.v1"
         private const val CONFIG_ALIAS = "aegis.config.v1"
         private const val CHAIN_ALIAS = "aegis.chain.v1"
