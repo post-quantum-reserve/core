@@ -54,9 +54,11 @@ SNAPSHOT = "public-api.txt"
 # Derived impls such as Clone and Eq stay: they are API.
 FLAGS = ["-ss", "--color", "never"]
 # A crate without features is listed once, with --all-features. A crate with
-# features is listed with --all-features and with --no-default-features, as two
-# sections, so moving an item behind a feature shows up too.
-FEATURE_SETS = ["--all-features", "--no-default-features"]
+# features is listed three times, as sections: all features, default features and
+# no default features, so moving an item into or out of the default set shows up.
+# Moving it between two features that are both off by default does not: review.
+FEATURE_SETS = {"--all-features": ["--all-features"], "default features": [],
+                "--no-default-features": ["--no-default-features"]}
 
 # Target kinds `cargo metadata` reports for a library, e.g. ["cdylib", "rlib"] for the JNI bridge.
 LIB_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
@@ -146,13 +148,13 @@ def tool_version(runner: Runner) -> str:
 
 
 def listed_api(crate: Crate, runner: Runner, root: Path) -> str:
-    def listing(features: str) -> str:
+    def listing(features: list[str]) -> str:
         out = runner(["cargo", f"+{TOOLCHAIN}", "public-api", "--manifest-path",
-                      str(root / "Cargo.toml"), "-p", crate.name, features, *FLAGS])
+                      str(root / "Cargo.toml"), "-p", crate.name, *features, *FLAGS])
         return out if out.endswith("\n") else out + "\n"
     if not crate.featured:
-        return listing(FEATURE_SETS[0])
-    return "".join(f"# {features}\n" + listing(features) for features in FEATURE_SETS)
+        return listing(FEATURE_SETS["--all-features"])
+    return "".join(f"# {name}\n" + listing(args) for name, args in FEATURE_SETS.items())
 
 
 def skipped(rel: Path) -> bool:

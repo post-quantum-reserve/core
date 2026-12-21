@@ -165,6 +165,10 @@ jobs:
           if echo ",$PR_LABELS," | grep -q ",public-api-checker-approved,"; then
             echo "::notice::public-api-checker-approved: running the PR's copy of scripts/public_api.py"
             checker=pr/scripts/public_api.py
+            if [ -L "$checker" ] || [ ! -f "$checker" ]; then
+              echo "::error::pr/scripts/public_api.py must be a regular file, not a link."
+              exit 1
+            fi
           elif [ ! -f "$checker" ]; then
             echo "::error::The base has no scripts/public_api.py. A maintainer's 'public-api-checker-approved' label is needed to run the PR's copy."
             exit 1

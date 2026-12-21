@@ -118,7 +118,11 @@ class PublicApiTest(unittest.TestCase):
         self.cargo.apis["aegis-chain"] = "pub fn c()\n"
         self.bless()
         self.assertEqual((self.root / "crates/aegis-chain/public-api.txt").read_text(),
-                         "# --all-features\npub fn c()\n# --no-default-features\npub fn c()\n")
+                         "# --all-features\npub fn c()\n# default features\npub fn c()\n"
+                         "# --no-default-features\npub fn c()\n")
+        chain = [c[c.index("aegis-chain") + 1:c.index("-ss")] for c in self.cargo.calls
+                 if "-p" in c and "aegis-chain" in c]
+        self.assertEqual(chain, [["--all-features"], [], ["--no-default-features"]])
         self.assertEqual((self.check / "public-api.txt").read_text(), "pub fn a()\n")
 
     def test_aegis_package_outside_crates_aegis_fails(self):
