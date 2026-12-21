@@ -3,12 +3,6 @@
   "A": {
    "funding": [
     {
-     "confirmations": 0,
-     "txid": "3f717ed010415cb7eeb7e4e18888162cec8060620b01baae530e1392a71bd1a2",
-     "value": 700000,
-     "vout": 0
-    },
-    {
      "confirmations": 10,
      "txid": "5f7b9b54ad5f557685263e5d5a84d77a4d6218310dd55ab6b292654459a04e39",
      "value": 100000,
@@ -37,12 +31,6 @@
      "txid": "c0d71a42cdf115e300944d21f371f04388654bdab858d277053e7074ff4b4ac9",
      "value": 39000,
      "vout": 1
-    },
-    {
-     "confirmations": 0,
-     "txid": "cb76ec761e3dbb222e05af5d8c1524c2c08f37c64d3330f5e8728c5e166252e3",
-     "value": 400000,
-     "vout": 0
     }
    ],
    "highest_used": {
@@ -99,21 +87,9 @@
      "vout": 0
     },
     {
-     "confirmations": 0,
-     "txid": "3f717ed010415cb7eeb7e4e18888162cec8060620b01baae530e1392a71bd1a2",
-     "value": 700000,
-     "vout": 0
-    },
-    {
      "confirmations": 11,
      "txid": "5f7b9b54ad5f557685263e5d5a84d77a4d6218310dd55ab6b292654459a04e39",
      "value": 100000,
-     "vout": 0
-    },
-    {
-     "confirmations": 0,
-     "txid": "a3a29879488ed333057e34c1d8bbee9f2fde1613bbee761bd0a49cd0574e95e4",
-     "value": 800000,
      "vout": 0
     },
     {
@@ -133,12 +109,6 @@
      "txid": "c0d71a42cdf115e300944d21f371f04388654bdab858d277053e7074ff4b4ac9",
      "value": 39000,
      "vout": 1
-    },
-    {
-     "confirmations": 0,
-     "txid": "cb76ec761e3dbb222e05af5d8c1524c2c08f37c64d3330f5e8728c5e166252e3",
-     "value": 400000,
-     "vout": 0
     }
    ],
    "highest_used": {
