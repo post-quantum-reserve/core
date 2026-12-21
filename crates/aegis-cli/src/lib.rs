@@ -61,7 +61,7 @@ use crate::report::{
     render_summary_human, render_summary_json, render_undecoded, signed_finding_tag, EXIT_ERROR,
     EXIT_HOLD, EXIT_MATCH, EXIT_REJECT, EXIT_WAIT,
 };
-use crate::state_store::JsonStateStore;
+use crate::state_store::{check_payees_against_account, JsonStateStore};
 
 /// Result of executing a CLI invocation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,8 +92,8 @@ USAGE:
   aegis-cli check --context <context.json> --psbt <file|-> [--state <state.json>] [OPTIONS]
   aegis-cli confirm --context <context.json> --state <state.json> --psbt <file|-> [OPTIONS]
   aegis-cli release --context <context.json> --state <state.json> --psbt <file|-> [OPTIONS]
-  aegis-cli cancel --state <state.json> --txid <txid_hex> [--network <net>]
-  aegis-cli sync-spends --state <state.json> --spends <spends.json> --now <unix> --mtp <unix> [--network <net>]
+  aegis-cli cancel --state <state.json> --txid <txid_hex> --network <net>
+  aegis-cli sync-spends --state <state.json> --spends <spends.json> --now <unix> --mtp <unix> --network <net>
   aegis-cli check-signed --context <context.json> --approved-psbt <file> --signed <file|-> [--state <state.json>] [OPTIONS]
 
 COMMON OPTIONS (check, confirm, release, check-signed):
@@ -170,18 +170,36 @@ fn effective_context_for_psbt(
     let Some(sp) = state_path else {
         return Ok(loaded.ctx.clone());
     };
-    let store = JsonStateStore::new_for_network(sp, loaded.network);
+    let store = JsonStateStore::new(sp, loaded.network);
     let mut st = store.load_or_seed(&loaded.ctx)?;
     if let Some(rbf) = allow_rbf_override {
         st.rules.allow_rbf = rbf;
     }
-    let ext = External {
+    let ext = stateful_external(loaded, &st)?;
+    Ok(st.context(ext, psbt))
+}
+
+/// The context's external inputs for a command that reads `st`. In
+/// `descriptor`/`xpub` mode the owner's keys are derived again for the window
+/// the state settles to (§5.3), which may be wider than the context's; then
+/// the state's payees are checked against those keys (§4.2), since they
+/// replace the context's checked payees.
+fn stateful_external(loaded: &LoadedContext, st: &state::State) -> Result<External, CliError> {
+    let settled = st.settled(core::cmp::min(loaded.ctx.now, loaded.ctx.chain.mtp));
+    let mut account = loaded.ctx.account.clone();
+    if let Some(enrollment) = &loaded.enrollment {
+        if settled.window != account.window {
+            account = enrollment.account(account.highest_used, settled.window);
+        }
+    }
+    check_payees_against_account(st, &account)?;
+    check_payees_against_account(&settled, &account)?;
+    Ok(External {
         now: loaded.ctx.now,
-        account: loaded.ctx.account.clone(),
+        account,
         chain: loaded.ctx.chain.clone(),
         intended: loaded.ctx.intended.clone(),
-    };
-    Ok(st.context(ext, psbt))
+    })
 }
 
 fn collect_prev_txs(psbt_bytes: &[u8], extra: &[Tx]) -> Vec<Tx> {
@@ -529,16 +547,11 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
         }
     };
 
-    let mut store = JsonStateStore::new_for_network(st_file, loaded.network);
+    let mut store = JsonStateStore::new(st_file, loaded.network);
     let _state_lock = store.lock()?;
     let mut st = store.load_or_seed(&loaded.ctx)?;
 
-    let ext = External {
-        now: loaded.ctx.now,
-        account: loaded.ctx.account.clone(),
-        chain: loaded.ctx.chain.clone(),
-        intended: loaded.ctx.intended.clone(),
-    };
+    let ext = stateful_external(&loaded, &st)?;
 
     // Atomic exposure check: if the payment is an immediate MATCH, ensure the
     // canonical Relay PSBT v0 can actually be rebuilt BEFORE committing debits
@@ -560,15 +573,23 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
     } else {
         None
     };
+    // Encode the output before committing too, so an encoder error (for
+    // example `--format ur`) cannot leave a recorded approval with no PSBT.
+    let pre_output = match prebuilt {
+        Some(b) => Some(format_relay_output(b, format, max_fragment_len)?),
+        None => None,
+    };
 
     match st.confirm(&mut store, ext, &psbt) {
         Ok(Confirmed::Show(_show_qr)) => {
-            let rebuilt = match prebuilt {
-                Some(b) => b,
-                None => relay::rebuild(&preview_ctx, &psbt, &all_prev_txs)
-                    .map_err(|e| CliError::Config(format!("relay rebuild failed: {e:?}")))?,
+            let stdout = match pre_output {
+                Some(out) => out,
+                None => {
+                    let rebuilt = relay::rebuild(&preview_ctx, &psbt, &all_prev_txs)
+                        .map_err(|e| CliError::Config(format!("relay rebuild failed: {e:?}")))?;
+                    format_relay_output(rebuilt, format, max_fragment_len)?
+                }
             };
-            let stdout = format_relay_output(rebuilt, format, max_fragment_len)?;
             Ok(RunOutput {
                 exit_code: EXIT_MATCH,
                 stdout,
@@ -722,33 +743,40 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
         }
     };
 
-    let mut store = JsonStateStore::new_for_network(st_file, loaded.network);
+    let mut store = JsonStateStore::new(st_file, loaded.network);
     let _state_lock = store.lock()?;
     let mut st = store.load_existing()?;
 
-    let ext = External {
-        now: loaded.ctx.now,
-        account: loaded.ctx.account.clone(),
-        chain: loaded.ctx.chain.clone(),
-        intended: loaded.ctx.intended.clone(),
-    };
+    let ext = stateful_external(&loaded, &st)?;
     let preview_ctx = st.context(ext.clone(), &psbt);
     let all_prev_txs = collect_prev_txs(&psbt_bytes, &loaded.prev_txs);
-    if rules::check(&preview_ctx, &psbt) == Decision::Matched {
-        if let Err(err) = relay::rebuild(&preview_ctx, &psbt, &all_prev_txs) {
-            return Ok(RunOutput {
-                exit_code: EXIT_HOLD,
-                stdout: Vec::new(),
-                stderr: format!("HOLD: relay rebuild refused before release ({err:?})\n"),
-            });
+    // Rebuild and encode before `State::release` commits (it commits only on
+    // MATCH under this same context), so a failure leaves the hold in place.
+    let pre_output = if rules::check(&preview_ctx, &psbt) == Decision::Matched {
+        match relay::rebuild(&preview_ctx, &psbt, &all_prev_txs) {
+            Ok(bytes) => Some(format_relay_output(bytes, format, max_fragment_len)?),
+            Err(err) => {
+                return Ok(RunOutput {
+                    exit_code: EXIT_HOLD,
+                    stdout: Vec::new(),
+                    stderr: format!("HOLD: relay rebuild refused before release ({err:?})\n"),
+                });
+            }
         }
-    }
+    } else {
+        None
+    };
 
     match st.release(&mut store, ext, &psbt) {
         Ok(_show_qr) => {
-            let rebuilt = relay::rebuild(&preview_ctx, &psbt, &all_prev_txs)
-                .map_err(|e| CliError::Config(format!("relay rebuild failed: {e:?}")))?;
-            let stdout = format_relay_output(rebuilt, format, max_fragment_len)?;
+            let stdout = match pre_output {
+                Some(out) => out,
+                None => {
+                    let rebuilt = relay::rebuild(&preview_ctx, &psbt, &all_prev_txs)
+                        .map_err(|e| CliError::Config(format!("relay rebuild failed: {e:?}")))?;
+                    format_relay_output(rebuilt, format, max_fragment_len)?
+                }
+            };
             Ok(RunOutput {
                 exit_code: EXIT_MATCH,
                 stdout,
@@ -763,10 +791,14 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
         }),
         Err(state::Error::NotApprovable(d, fs)) => {
             let reasons: Vec<String> = fs.iter().map(finding_label).collect();
+            let mut msg = format!("{}: release refused ({})\n", decision_name(d), reasons.join(", "));
+            if has_presign_tampering(&fs) {
+                msg.push_str(&format!("TAMPERING ALERT: {COMPROMISE_ADVISORY}\n"));
+            }
             Ok(RunOutput {
                 exit_code: decision_exit_code(d),
                 stdout: Vec::new(),
-                stderr: format!("{}: release refused ({})\n", decision_name(d), reasons.join(", ")),
+                stderr: msg,
             })
         }
         Err(state::Error::Changed) => Ok(RunOutput {
@@ -808,10 +840,10 @@ fn run_cancel(args: &[String]) -> Result<RunOutput, CliError> {
         txid_str.ok_or_else(|| CliError::Usage("'cancel' requires --txid <txid_hex>".into()))?;
     let txid = parse_display_txid(txid_hex)?;
 
-    let mut store = match network {
-        Some(net) => JsonStateStore::new_for_network(st_file, net),
-        None => JsonStateStore::new(st_file),
-    };
+    let net = network.ok_or_else(|| {
+        CliError::Usage("'cancel' requires --network <net> (the state file's network)".into())
+    })?;
+    let mut store = JsonStateStore::new(st_file, net);
     let _state_lock = store.lock()?;
     let mut st = store.load_existing()?;
     match st.cancel(&mut store, &txid) {
@@ -912,10 +944,10 @@ fn run_sync_spends(args: &[String]) -> Result<RunOutput, CliError> {
         ));
     }
 
-    let mut store = match network {
-        Some(net) => JsonStateStore::new_for_network(st_file, net),
-        None => JsonStateStore::new(st_file),
-    };
+    let net = network.ok_or_else(|| {
+        CliError::Usage("'sync-spends' requires --network <net> (the state file's network)".into())
+    })?;
+    let mut store = JsonStateStore::new(st_file, net);
     let _state_lock = store.lock()?;
     let mut st = store.load_existing()?;
     st.observe_spends(&mut store, &parsed_spends, now_ts, mtp_ts)
@@ -1033,7 +1065,7 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
     // With durable state, the stored approval is the authority (§5.4, signed.rs):
     // only a payment whose signing QR was shown (Released) may be broadcast.
     if let Some(sp) = state_path {
-        let st = JsonStateStore::new_for_network(sp, loaded.network).load_existing()?;
+        let st = JsonStateStore::new(sp, loaded.network).load_existing()?;
         let released = st
             .approval(&approved_psbt.txid)
             .is_some_and(|a| a.status == state::Status::Released && !a.voided);

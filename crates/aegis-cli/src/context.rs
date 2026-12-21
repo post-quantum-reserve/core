@@ -25,6 +25,10 @@ pub struct LoadedContext {
     pub network: Network,
     pub ctx: Context,
     pub prev_txs: Vec<Tx>,
+    /// The enrolled account (`descriptor` or `xpub` mode), so a stateful
+    /// command can derive the owner's keys for the state's own window (§5.3).
+    /// `None` in `keys` mode, where the listed keys are all there is.
+    pub enrollment: Option<Enrollment>,
 }
 
 fn req_field<'a>(obj: &'a Value, key: &str) -> Result<&'a Value, CliError> {
@@ -111,8 +115,37 @@ fn parse_txid_obj(obj: &Value) -> Result<[u8; 32], CliError> {
     }
 }
 
+/// `nested` (if present and not null) or the object itself, refusing an
+/// object that gives both the nested form and any of the `flat` fields, so
+/// two disagreeing copies can never both be accepted.
+fn nested_or_flat<'a>(obj: &'a Value, nested: &str, flat: &[&str]) -> Result<&'a Value, CliError> {
+    match obj.get(nested) {
+        None | Some(Value::Null) => Ok(obj),
+        Some(inner) => {
+            if let Some(f) = flat.iter().find(|f| obj.get(**f).is_some_and(|v| !v.is_null())) {
+                return Err(CliError::Config(format!(
+                    "'{nested}' and flat '{f}' given together"
+                )));
+            }
+            if !inner.is_object() {
+                return Err(CliError::Config(format!("'{nested}' must be an object")));
+            }
+            Ok(inner)
+        }
+    }
+}
+
+/// A non-null optional field that must be a JSON object.
+fn opt_object<'a>(obj: &'a Value, key: &str) -> Result<Option<&'a Value>, CliError> {
+    match obj.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) if v.is_object() => Ok(Some(v)),
+        Some(_) => Err(CliError::Config(format!("'{key}' must be an object or null"))),
+    }
+}
+
 fn parse_outpoint(obj: &Value) -> Result<OutPoint, CliError> {
-    let target = obj.get("outpoint").unwrap_or(obj);
+    let target = nested_or_flat(obj, "outpoint", &["txid", "txid_internal", "vout"])?;
     Ok(OutPoint {
         txid: parse_txid_obj(target)?,
         vout: req_u32(target, "vout")?,
@@ -207,9 +240,12 @@ fn parse_path_value(v: &Value) -> Result<Vec<u32>, CliError> {
     }
 }
 
-fn parse_account(network: Network, obj: &Value) -> Result<Account, CliError> {
-    let highest_used = match obj.get("highest_used") {
-        Some(hu) if !hu.is_null() => PerChain {
+fn parse_account(
+    network: Network,
+    obj: &Value,
+) -> Result<(Account, Option<Enrollment>), CliError> {
+    let highest_used = match opt_object(obj, "highest_used")? {
+        Some(hu) => PerChain {
             external: opt_u32(hu, "external")?,
             internal: opt_u32(hu, "internal")?,
         },
@@ -218,8 +254,8 @@ fn parse_account(network: Network, obj: &Value) -> Result<Account, CliError> {
             internal: None,
         },
     };
-    let window = match obj.get("window") {
-        Some(w) if !w.is_null() => PerChain {
+    let window = match opt_object(obj, "window")? {
+        Some(w) => PerChain {
             external: opt_u32(w, "external")?.unwrap_or(20),
             internal: opt_u32(w, "internal")?.unwrap_or(20),
         },
@@ -254,7 +290,8 @@ fn parse_account(network: Network, obj: &Value) -> Result<Account, CliError> {
                 network_name(network)
             )));
         }
-        return Ok(enrollment.account(highest_used, window));
+        let account = enrollment.account(highest_used, window);
+        return Ok((account, Some(enrollment)));
     }
 
     if has_xpub {
@@ -281,7 +318,8 @@ fn parse_account(network: Network, obj: &Value) -> Result<Account, CliError> {
                 .derive(Chain::External, 0)
                 .map_err(|e| CliError::Config(format!("account xpub/path mismatch: {e:?}")))?;
         }
-        return Ok(enrollment.account(highest_used, window));
+        let account = enrollment.account(highest_used, window);
+        return Ok((account, Some(enrollment)));
     }
 
     if has_keys {
@@ -317,13 +355,16 @@ fn parse_account(network: Network, obj: &Value) -> Result<Account, CliError> {
                 origin,
             });
         }
-        return Ok(Account {
-            kind,
-            fingerprint,
-            keys,
-            highest_used,
-            window,
-        });
+        return Ok((
+            Account {
+                kind,
+                fingerprint,
+                keys,
+                highest_used,
+                window,
+            },
+            None,
+        ));
     }
 
     Err(CliError::Config(
@@ -374,6 +415,12 @@ fn parse_payees(network: Network, account: &Account, val: &Value) -> Result<Vec<
             if account.keys.iter().any(|k| &k.script == script) {
                 return Err(CliError::Config(format!(
                     "payee '{name}' contains a script derived from the owner's own account (§4.2)"
+                )));
+            }
+            if let Some(other) = out.iter().find(|p: &&Payee| p.scripts.contains(script)) {
+                return Err(CliError::Config(format!(
+                    "payees '{}' and '{name}' share a script",
+                    other.name
                 )));
             }
         }
@@ -593,6 +640,13 @@ fn parse_chain(network: Network, val: &Value) -> Result<(ChainState, Vec<Tx>), C
             for item in arr {
                 let op = parse_outpoint(item)?;
                 let count = req_u64(item, "count")?;
+                if confirmations.iter().any(|(o, _): &(OutPoint, u64)| *o == op) {
+                    return Err(CliError::Config(format!(
+                        "duplicate outpoint {}:{} in 'chain.confirmations'",
+                        format_display_txid(&op.txid),
+                        op.vout
+                    )));
+                }
                 confirmations.push((op, count));
             }
         }
@@ -703,20 +757,33 @@ fn parse_cap_kind(val: &Value) -> Result<CapKind, CliError> {
 }
 
 fn payee_arg(val: &Value) -> Result<String, CliError> {
-    if let Some(p) = val.get("payee").and_then(Value::as_str) {
-        return Ok(p.to_string());
+    let from_payee = match val.get("payee") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(
+            v.as_str()
+                .ok_or_else(|| CliError::Config("cap 'payee' must be a string".into()))?,
+        ),
+    };
+    let from_args = match val.get("args") {
+        None | Some(Value::Null) => None,
+        Some(v) => match v.as_array().map(Vec::as_slice) {
+            Some([Value::String(s)]) => Some(s.as_str()),
+            _ => {
+                return Err(CliError::Config(
+                    "cap 'args' must be an array of exactly one payee name".into(),
+                ))
+            }
+        },
+    };
+    match (from_payee, from_args) {
+        (Some(p), Some(a)) if p != a => Err(CliError::Config(
+            "conflicting cap 'payee' and 'args' values".into(),
+        )),
+        (Some(p), _) | (None, Some(p)) => Ok(p.to_string()),
+        (None, None) => Err(CliError::Config(
+            "payee cap kind requires 'payee' string".into(),
+        )),
     }
-    if let Some(first) = val
-        .get("args")
-        .and_then(Value::as_array)
-        .and_then(|a| a.first())
-        .and_then(Value::as_str)
-    {
-        return Ok(first.to_string());
-    }
-    Err(CliError::Config(
-        "payee cap kind requires 'payee' string".into(),
-    ))
 }
 
 fn parse_hold_json(val: Option<&Value>) -> Result<Option<HoldRecord>, CliError> {
@@ -735,7 +802,7 @@ fn parse_hold_json(val: Option<&Value>) -> Result<Option<HoldRecord>, CliError> 
             .as_array()
             .ok_or_else(|| CliError::Config("'hold.caps' must be an array".into()))?;
         for item in arr {
-            let cap_obj = item.get("cap").unwrap_or(item);
+            let cap_obj = nested_or_flat(item, "cap", &["tag", "payee", "args"])?;
             let kind = parse_cap_kind(cap_obj)?;
             let limit = req_u64(item, "limit")?;
             caps.push((kind, limit));
@@ -754,7 +821,7 @@ pub fn parse_context_json(json_str: &str) -> Result<LoadedContext, CliError> {
     let root = parse_json_no_dup_keys(json_str, "context JSON")?;
     let network = parse_network(req_str(&root, "network")?)?;
     let now = req_u64(&root, "now")?;
-    let account = parse_account(network, req_field(&root, "account")?)?;
+    let (account, enrollment) = parse_account(network, req_field(&root, "account")?)?;
     let payees = parse_payees(network, &account, req_field(&root, "payees")?)?;
     let rules = parse_rules(req_field(&root, "rules")?)?;
     let history = parse_history(root.get("history"))?;
@@ -775,6 +842,7 @@ pub fn parse_context_json(json_str: &str) -> Result<LoadedContext, CliError> {
             hold,
         },
         prev_txs,
+        enrollment,
     })
 }
 

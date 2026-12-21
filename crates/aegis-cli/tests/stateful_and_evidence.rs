@@ -233,7 +233,7 @@ fn stateful_confirm_rolling_caps_reservations_cancel_and_timed_hold_release() {
     fs::copy(&state_path, &cancel_state_path).expect("copy state");
     let cancel_st_s = cancel_state_path.to_str().expect("cancel state");
     let (can_code, can_out, can_err) = run_bin(
-        &["cancel", "--state", cancel_st_s, "--txid", &p2_txid_hex],
+        &["cancel", "--state", cancel_st_s, "--network", "regtest", "--txid", &p2_txid_hex],
         None,
     );
     assert_eq!(can_code, 0, "cancel failed: {can_err}");
@@ -297,6 +297,8 @@ fn stateful_confirm_rolling_caps_reservations_cancel_and_timed_hold_release() {
             "sync-spends",
             "--state",
             cancel_st_s,
+            "--network",
+            "regtest",
             "--spends",
             spends_path.to_str().expect("spends"),
             "--now",
@@ -832,4 +834,74 @@ fn concurrent_confirms_on_one_state_file_never_both_match() {
             serde_json::from_str(&fs::read_to_string(&st).expect("state")).expect("json");
         assert_eq!(doc["approvals"].as_array().map(Vec::len), Some(1), "round {round}");
     }
+}
+
+#[test]
+fn release_refused_with_tampering_findings_shows_the_tampering_alert() {
+    // Held over a cap at Confirm; at release the account no longer derives the
+    // change (another descriptor), so release REJECTs with unknown_output and
+    // must print the §7 alert, as confirm does.
+    let fixtures: Value = serde_json::from_str(&data_file("p01_fixtures.json")).expect("fixtures");
+    let tap: Value =
+        serde_json::from_str(&data_file("taproot_regtest_recording.json")).expect("taproot");
+    let tmp = TempDir::new("release_tamper");
+    let mut ctx_doc = fixtures["context"].clone();
+    ctx_doc["rules"]["payment_cap"] = json!(40_000);
+    let ctx0 = tmp.write("ctx0.json", &serde_json::to_vec(&ctx_doc).expect("ctx"));
+    let psbt = tmp.write("p01_00.b64", p01_case(&fixtures, "p01_00").as_bytes());
+    let st = tmp.path.join("state.json");
+    let (st_s, psbt_s) = (st.to_str().expect("p"), psbt.to_str().expect("p"));
+    let (code, _, err) = run_bin(
+        &["confirm", "--context", ctx0.to_str().expect("p"), "--state", st_s, "--psbt", psbt_s],
+        None,
+    );
+    assert_eq!(code, 2, "{err}");
+
+    let later = ctx_doc["now"].as_u64().expect("now") + 2 * 86_400;
+    ctx_doc["now"] = json!(later);
+    ctx_doc["chain"]["mtp"] = json!(later);
+    ctx_doc["chain"]["synced_at"] = json!(later - 60);
+    ctx_doc["account"]["descriptor"] = tap["context"]["account"]["descriptor"].clone();
+    let ctx1 = tmp.write("ctx1.json", &serde_json::to_vec(&ctx_doc).expect("ctx"));
+    let (code, out, err) = run_bin(
+        &["release", "--context", ctx1.to_str().expect("p"), "--state", st_s, "--psbt", psbt_s],
+        None,
+    );
+    assert_eq!(code, 4, "{err}");
+    assert!(out.is_empty());
+    assert!(err.contains("unknown_output"), "{err}");
+    assert!(err.contains("TAMPERING ALERT:"), "{err}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_stdout_write_exits_1_even_for_raw_output() {
+    // /dev/full fails every write with ENOSPC. Raw PSBT bytes end without a
+    // newline, so without an explicit flush they stayed buffered and the CLI
+    // exited 0 although nothing reached stdout.
+    let fixtures: Value = serde_json::from_str(&data_file("p01_fixtures.json")).expect("fixtures");
+    let tmp = TempDir::new("stdout_full");
+    let ctx = tmp.write("ctx.json", &serde_json::to_vec(&fixtures["context"]).expect("ctx"));
+    let psbt = tmp.write("p01_00.b64", p01_case(&fixtures, "p01_00").as_bytes());
+    let st = tmp.path.join("state.json");
+    let full = fs::OpenOptions::new().write(true).open("/dev/full").expect("/dev/full");
+    let out = Command::new(env!("CARGO_BIN_EXE_aegis-cli"))
+        .args([
+            "confirm",
+            "--context",
+            ctx.to_str().expect("p"),
+            "--state",
+            st.to_str().expect("p"),
+            "--psbt",
+            psbt.to_str().expect("p"),
+            "--format",
+            "raw",
+        ])
+        .stdout(Stdio::from(full))
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("failed to write output"), "{err}");
 }

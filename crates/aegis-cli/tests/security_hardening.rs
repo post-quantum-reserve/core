@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use aegis_check::rules::Finding;
-use aegis_cli::codec::{base64_decode, format_display_txid, hex_encode};
+use aegis_cli::codec::{base64_decode, format_display_txid, hex_encode, parse_descriptor};
 use aegis_cli::evidence::is_presign_tampering;
 use aegis_qr::bbqr::{self, Encoding, FileType};
 use serde_json::{json, Value};
@@ -105,9 +105,9 @@ fn trailing_lines_refused_while_wrapped_base64_hex_and_bbqr_succeed() {
         &["confirm", "--context", ctx_s, "--state", st_s, "--psbt", "-"],
         Some(smuggled.as_bytes()),
     );
-    assert_ne!(
-        smug_code, 0,
-        "trailing line after Base64 PSBT must never MATCH"
+    assert_eq!(
+        smug_code, 3,
+        "trailing line after Base64 PSBT must HOLD as unreadable input"
     );
     assert!(smug_out.is_empty());
     assert!(
@@ -234,8 +234,8 @@ fn context_and_state_strict_validation_and_private_permissions() {
     assert_eq!(dup_code, 1, "duplicate JSON keys in context.json must exit 1");
 
     // 3. `state.json` written with `0600` permissions on Unix, bound to `network`,
-    //    rejecting `cooling_off < 86400` / `window > 1000` on load, and preserving
-    //    waived `cooling_off == 0` payees on initial seed.
+    //    and rejecting `cooling_off < 86400` on load (window bounds are tested in
+    //    `context_and_state_boundaries_on_load`).
     let state_path = tmp.path.join("state.json");
     let (c_code, _, c_err) = run_bin(
         &[
@@ -500,4 +500,398 @@ fn context_and_state_strict_validation_and_private_permissions() {
         mp_code, 1,
         "chain.prev_txs disagreeing with chain.utxos must exit 1"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Follow-up to Richard's Gemini pass on ce871f2 (PR #296).
+// ---------------------------------------------------------------------------
+
+struct Fixture {
+    tmp: TempDir,
+    ctx: Value,
+    psbt: PathBuf,
+}
+
+impl Fixture {
+    fn new(prefix: &str) -> Self {
+        let fixtures: Value =
+            serde_json::from_str(&data_file("p01_fixtures.json")).expect("fixtures");
+        let tmp = TempDir::new(prefix);
+        let b64 = fixtures["cases"]
+            .as_array()
+            .expect("cases")
+            .iter()
+            .find(|c| c["id"].as_str() == Some("p01_00"))
+            .and_then(|c| c["psbt_base64"].as_str())
+            .expect("p01_00")
+            .to_string();
+        let psbt = tmp.write("p01_00.b64", b64.as_bytes());
+        Self {
+            ctx: fixtures["context"].clone(),
+            tmp,
+            psbt,
+        }
+    }
+
+    fn write_json(&self, name: &str, v: &Value) -> PathBuf {
+        self.tmp
+            .write(name, serde_json::to_vec_pretty(v).expect("json").as_slice())
+    }
+
+    /// `check` with `ctx` (and optionally `--state`), returning (exit, stderr).
+    fn check(&self, name: &str, ctx_text: &str, state: Option<&Path>) -> (i32, String) {
+        let ctx_path = self.tmp.write(name, ctx_text.as_bytes());
+        let mut args = vec![
+            "check".to_string(),
+            "--context".into(),
+            ctx_path.to_str().expect("ctx").into(),
+            "--psbt".into(),
+            self.psbt.to_str().expect("psbt").into(),
+        ];
+        if let Some(st) = state {
+            args.push("--state".into());
+            args.push(st.to_str().expect("state").into());
+        }
+        let argv: Vec<&str> = args.iter().map(String::as_str).collect();
+        let (code, _, err) = run_bin(&argv, None);
+        (code, err)
+    }
+
+    fn ctx_text(v: &Value) -> String {
+        serde_json::to_string_pretty(v).expect("json")
+    }
+
+    /// `confirm --state` on the base context, returning the written state.
+    fn seeded_state(&self, name: &str) -> (PathBuf, Value) {
+        let ctx_path = self.write_json(&format!("{name}_ctx.json"), &self.ctx);
+        let st = self.tmp.path.join(name);
+        let (code, _, err) = run_bin(
+            &[
+                "confirm",
+                "--context",
+                ctx_path.to_str().expect("ctx"),
+                "--state",
+                st.to_str().expect("st"),
+                "--psbt",
+                self.psbt.to_str().expect("psbt"),
+            ],
+            None,
+        );
+        assert_eq!(code, 0, "seed confirm failed: {err}");
+        let v: Value = serde_json::from_str(&fs::read_to_string(&st).expect("read")).expect("json");
+        (st, v)
+    }
+}
+
+const OTHER_TXID: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const OWNER_SCRIPT: &str = "0014ab1b809e43fef1c27d86d2c9a7e05cb0f52ade09";
+
+#[test]
+fn conflicting_or_mistyped_context_fields_are_refused() {
+    let f = Fixture::new("dual_fields");
+    assert_eq!(f.check("base.json", &Fixture::ctx_text(&f.ctx), None).0, 0, "base context must MATCH");
+
+    let hold = |caps: Value| {
+        json!({"txid": OTHER_TXID, "confirmed_at": 0, "tip_at_confirm": 0, "caps": caps})
+    };
+    let conf_txid = f.ctx["chain"]["confirmations"][0]["txid"].clone();
+    type Mutation = Box<dyn Fn(&mut Value)>;
+    let cases: Vec<(&str, Mutation)> = vec![
+        ("outpoint object next to flat txid/vout", Box::new(move |c: &mut Value| {
+            c["chain"]["confirmations"][0]["outpoint"] = json!({"txid": OTHER_TXID, "vout": 1});
+        })),
+        ("outpoint object next to flat vout only", Box::new(move |c: &mut Value| {
+            let e = c["chain"]["confirmations"][0].as_object_mut().expect("obj");
+            e.remove("txid");
+            e.insert("outpoint".into(), json!({"txid": conf_txid.clone(), "vout": 0}));
+        })),
+        ("txid and txid_internal disagree", Box::new(|c: &mut Value| {
+            c["chain"]["confirmations"][0]["txid_internal"] = json!(OTHER_TXID);
+        })),
+        ("intended payee and name disagree", Box::new(|c: &mut Value| {
+            c["intended"] = json!({"payee": "payee", "name": "other", "amount": 58000});
+        })),
+        ("descriptor and xpub both given", Box::new(|c: &mut Value| {
+            c["account"]["xpub"] = json!("tpubDCsM27sr4BVqRVdPRs6QsrUTBXj6KLLACs3TwgJ5K8gUTG3fLgPhDwkqyUMPd3GPbVhRotwSSeYP74DTJWztgSfEXcTazDNwLcz4QfsHeRW");
+        })),
+        ("window is a number", Box::new(|c: &mut Value| c["account"]["window"] = json!(1001))),
+        ("window is a string", Box::new(|c: &mut Value| c["account"]["window"] = json!("20"))),
+        ("highest_used is a number", Box::new(|c: &mut Value| c["account"]["highest_used"] = json!(3))),
+        ("window 1001", Box::new(|c: &mut Value| {
+            c["account"]["window"] = json!({"external": 1001, "internal": 20});
+        })),
+        ("same script under two payees", Box::new(|c: &mut Value| {
+            let mut other = c["payees"][0].clone();
+            other["name"] = json!("other");
+            c["payees"].as_array_mut().expect("arr").push(other);
+        })),
+        ("hold cap object next to flat tag", Box::new(move |c: &mut Value| {
+            c["hold"] = hold(json!([{"cap": {"tag": "payee", "payee": "payee"}, "tag": "payment", "limit": 1}]));
+        })),
+        ("hold cap payee and args disagree", Box::new(move |c: &mut Value| {
+            c["hold"] = hold(json!([{"cap": {"tag": "payee", "payee": "payee", "args": ["other"]}, "limit": 1}]));
+        })),
+        ("hold cap payee not a string", Box::new(move |c: &mut Value| {
+            c["hold"] = hold(json!([{"cap": {"tag": "payee", "payee": 123, "args": ["payee"]}, "limit": 1}]));
+        })),
+        ("confirmations list one outpoint twice", Box::new(|c: &mut Value| {
+            let mut dup = c["chain"]["confirmations"][0].clone();
+            dup["count"] = json!(1);
+            c["chain"]["confirmations"].as_array_mut().expect("arr").push(dup);
+        })),
+        ("hold cap args with two names", Box::new(move |c: &mut Value| {
+            c["hold"] = hold(json!([{"cap": {"tag": "payee", "args": ["payee", "other"]}, "limit": 1}]));
+        })),
+    ];
+    for (i, (label, mutate)) in cases.iter().enumerate() {
+        let mut ctx = f.ctx.clone();
+        mutate(&mut ctx);
+        let (code, err) = f.check(&format!("case_{i}.json"), &Fixture::ctx_text(&ctx), None);
+        assert_eq!(code, 1, "{label}: expected exit 1, got {code} ({err})");
+    }
+
+    // Accepted spellings stay accepted: a null `outpoint` is absent, matching
+    // copies agree, a single-name `args` works, and window 1000 is the maximum.
+    let mut ok = f.ctx.clone();
+    ok["chain"]["confirmations"][0]["outpoint"] = Value::Null;
+    ok["account"]["window"] = json!({"external": 1000, "internal": 1000});
+    assert_eq!(f.check("ok.json", &Fixture::ctx_text(&ok), None).0, 0, "null outpoint / window 1000");
+    let mut ok_hold = f.ctx.clone();
+    ok_hold["hold"] = hold(json!([{"cap": {"tag": "payee", "args": ["payee"]}, "limit": 1},
+                                  {"cap": {"tag": "payee_day", "payee": "payee", "args": ["payee"]}, "limit": 1},
+                                  {"tag": "payment", "limit": 1}]));
+    let (code, err) = f.check("ok_hold.json", &Fixture::ctx_text(&ok_hold), None);
+    assert_ne!(code, 1, "well-formed hold caps must parse: {err}");
+}
+
+#[test]
+fn strict_json_refuses_floats_and_escaped_duplicate_keys() {
+    let f = Fixture::new("strict_json");
+    let base = Fixture::ctx_text(&f.ctx);
+    let float = base.replacen("\"fee_cap\": 20000", "\"fee_cap\": 20000.0", 1);
+    assert_ne!(float, base);
+    assert_eq!(f.check("float.json", &float, None).0, 1, "float literal must exit 1");
+    let exp = base.replacen("\"fee_cap\": 20000", "\"fee_cap\": 2e4", 1);
+    assert_eq!(f.check("exp.json", &exp, None).0, 1, "exponent literal must exit 1");
+    let dup = base.replacen(
+        "\"allow_rbf\": true",
+        "\"allow_rbf\": false, \"allow\\u005frbf\": true",
+        1,
+    );
+    assert_ne!(dup, base);
+    assert_eq!(f.check("dup.json", &dup, None).0, 1, "escaped duplicate key must exit 1");
+}
+
+#[test]
+fn context_and_state_boundaries_on_load() {
+    let f = Fixture::new("boundaries");
+    let ctx = Fixture::ctx_text(&f.ctx);
+    let (_, st) = f.seeded_state("seed.json");
+
+    let mut cases: Vec<(&str, Value, i32)> = Vec::new();
+    let mut w1000 = st.clone();
+    w1000["window"] = json!({"external": 1000, "internal": 1000});
+    cases.push(("state window 1000", w1000, 0));
+    let mut w1001 = st.clone();
+    w1001["window"] = json!({"external": 20, "internal": 1001});
+    cases.push(("state window 1001", w1001, 1));
+    let mut c86399 = st.clone();
+    c86399["payees"][0]["cooling_off"] = json!(86_399);
+    cases.push(("state cooling_off 86399", c86399, 1));
+    let mut c86400 = st.clone();
+    c86400["payees"][0]["cooling_off"] = json!(86_400);
+    cases.push(("state cooling_off 86400", c86400, 0));
+    let mut no_net = st.clone();
+    no_net.as_object_mut().expect("obj").remove("network");
+    cases.push(("state without network", no_net, 1));
+    let mut owner_payee = st.clone();
+    owner_payee["payees"][0]["addresses"][0]["script"] = json!(OWNER_SCRIPT);
+    cases.push(("state payee holds an owner script", owner_payee, 1));
+    let mut owner_second = st.clone();
+    owner_second["payees"][0]["addresses"]
+        .as_array_mut()
+        .expect("arr")
+        .push(json!({"added_at": 0, "method": "scanned", "script": OWNER_SCRIPT}));
+    cases.push(("state payee adds an owner script", owner_second, 1));
+    let mut dup_script = st.clone();
+    let mut other = dup_script["payees"][0].clone();
+    other["name"] = json!("other");
+    dup_script["payees"].as_array_mut().expect("arr").push(other);
+    cases.push(("state script under two payees", dup_script, 1));
+
+    for (i, (label, state, want)) in cases.into_iter().enumerate() {
+        let sp = f.write_json(&format!("state_{i}.json"), &state);
+        let (code, err) = f.check(&format!("ctx_{i}.json"), &ctx, Some(&sp));
+        assert_eq!(code, want, "{label}: expected exit {want}, got {code} ({err})");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn state_path_errors_other_than_not_found_fail_closed() {
+    use std::os::unix::fs::symlink;
+    let f = Fixture::new("state_path");
+    let ctx = Fixture::ctx_text(&f.ctx);
+
+    // A path component that is a regular file (ENOTDIR).
+    let file = f.tmp.write("plain_file", b"x");
+    let (code, err) = f.check("enotdir.json", &ctx, Some(&file.join("state.json")));
+    assert_eq!(code, 1, "ENOTDIR must exit 1, not seed: {err}");
+
+    // A symlink loop (ELOOP).
+    let looped = f.tmp.path.join("loop.json");
+    symlink(&looped, &looped).expect("symlink");
+    let (code, err) = f.check("eloop.json", &ctx, Some(&looped));
+    assert_eq!(code, 1, "ELOOP must exit 1, not seed: {err}");
+
+    // A dangling symlink: the state file it names is missing, but seeding
+    // would write through or replace a link someone placed there.
+    let dangling = f.tmp.path.join("dangling.json");
+    symlink(f.tmp.path.join("missing.json"), &dangling).expect("symlink");
+    let (code, err) = f.check("dangling.json", &ctx, Some(&dangling));
+    assert_eq!(code, 1, "dangling symlink must exit 1, not seed: {err}");
+
+    // Not found still seeds.
+    let (code, err) = f.check("fresh.json", &ctx, Some(&f.tmp.path.join("fresh_state.json")));
+    assert_eq!(code, 0, "a missing state file seeds: {err}");
+}
+
+#[cfg(unix)]
+#[test]
+fn lock_symlink_refused_and_private_files_stay_private() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let f = Fixture::new("lock_evidence");
+    let ctx_path = f.write_json("ctx.json", &f.ctx);
+
+    // `<state>.lock` placed as a symlink is refused and its target is not created.
+    let st = f.tmp.path.join("state.json");
+    let target = f.tmp.path.join("elsewhere");
+    symlink(&target, f.tmp.path.join("state.json.lock")).expect("symlink");
+    let (code, _, err) = run_bin(
+        &["confirm", "--context", ctx_path.to_str().expect("ctx"), "--state",
+          st.to_str().expect("st"), "--psbt", f.psbt.to_str().expect("psbt")],
+        None,
+    );
+    assert_eq!(code, 1, "symlinked lock file must exit 1: {err}");
+    assert!(!target.exists(), "lock symlink target must not be created");
+    assert!(!st.exists(), "no state may be written without the lock");
+
+    // A fresh lock file is 0600.
+    let st2 = f.tmp.path.join("state2.json");
+    let (code, _, err) = run_bin(
+        &["confirm", "--context", ctx_path.to_str().expect("ctx"), "--state",
+          st2.to_str().expect("st"), "--psbt", f.psbt.to_str().expect("psbt")],
+        None,
+    );
+    assert_eq!(code, 0, "{err}");
+    let mode = |p: &Path| fs::metadata(p).expect("meta").permissions().mode() & 0o777;
+    assert_eq!(mode(&f.tmp.path.join("state2.json.lock")), 0o600);
+
+    // Evidence for a REJECT: written 0600; when the destination is a directory
+    // the write fails and leaves no temp file behind.
+    let fixtures: Value = serde_json::from_str(&data_file("p01_fixtures.json")).expect("fixtures");
+    let reject_b64 = fixtures["cases"]
+        .as_array()
+        .expect("cases")
+        .iter()
+        .find(|c| c["id"].as_str() == Some("p01_04"))
+        .and_then(|c| c["psbt_base64"].as_str())
+        .expect("p01_04")
+        .to_string();
+    let reject = f.tmp.write("p01_04.b64", reject_b64.as_bytes());
+    let mut ctx = f.ctx.clone();
+    ctx["intended"] = json!({"payee": "payee", "amount": 58000,
+                             "script": "00141111111111111111111111111111111111111111"});
+    let rctx = f.write_json("rctx.json", &ctx);
+    let ev = f.tmp.path.join("evidence.json");
+    let (code, _, err) = run_bin(
+        &["check", "--context", rctx.to_str().expect("ctx"), "--psbt",
+          reject.to_str().expect("psbt"), "--export-evidence", ev.to_str().expect("ev")],
+        None,
+    );
+    assert_eq!(code, 4, "{err}");
+    assert_eq!(mode(&ev), 0o600, "evidence must be 0600");
+
+    let ev_dir = f.tmp.path.join("evidence_dir");
+    fs::create_dir(&ev_dir).expect("dir");
+    let (code, _, err) = run_bin(
+        &["check", "--context", rctx.to_str().expect("ctx"), "--psbt",
+          reject.to_str().expect("psbt"), "--export-evidence", ev_dir.to_str().expect("ev")],
+        None,
+    );
+    assert_eq!(code, 4, "verdict kept when the export fails: {err}");
+    let leftovers: Vec<String> = fs::read_dir(&f.tmp.path)
+        .expect("ls")
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().into_owned()))
+        .filter(|n| n.contains(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "temp files left behind: {leftovers:?}");
+}
+
+#[test]
+fn state_window_wider_than_context_derives_owner_keys_for_it() {
+    // The context's window is 20 (keys for external 0..24 with highest_used 3);
+    // the state's window is 50. An owner script at external index 30 is only
+    // known if the keys are derived again for the state's window, and then a
+    // state payee holding it must be refused (§4.2, §5.3).
+    let f = Fixture::new("state_window");
+    let desc = f.ctx["account"]["descriptor"].as_str().expect("descriptor");
+    let enrollment = parse_descriptor(desc).expect("descriptor");
+    let owner_30 = enrollment
+        .derive(aegis_check::rules::Chain::External, 30)
+        .expect("derive");
+    let owner_30_hex = hex_encode(&owner_30.script);
+    let ctx = Fixture::ctx_text(&f.ctx);
+    let (_, st) = f.seeded_state("seed.json");
+
+    let mut narrow = st.clone();
+    narrow["payees"][0]["addresses"][0]["script"] = json!(owner_30_hex);
+    let narrow_path = f.write_json("narrow.json", &narrow);
+    let (code, err) = f.check("ctx_narrow.json", &ctx, Some(&narrow_path));
+    assert_ne!(code, 1, "index 30 is outside window 20, so not an owner script yet: {err}");
+
+    let mut wide = narrow.clone();
+    wide["window"] = json!({"external": 50, "internal": 50});
+    let wide_path = f.write_json("wide.json", &wide);
+    let (code, err) = f.check("ctx_wide.json", &ctx, Some(&wide_path));
+    assert_eq!(code, 1, "with window 50, index 30 is the owner's and must be refused: {err}");
+    assert!(err.contains("§4.2"), "{err}");
+}
+
+#[test]
+fn cancel_and_sync_spends_require_network_and_a_bound_state() {
+    let f = Fixture::new("network_required");
+    let (st, state) = f.seeded_state("seed.json");
+    let st_s = st.to_str().expect("st");
+    let spends = f.tmp.write("spends.json", b"[]");
+    let spends_s = spends.to_str().expect("spends");
+    let txid = "11".repeat(32);
+
+    let before = fs::read(&st).expect("read");
+    let (code, _, err) = run_bin(&["cancel", "--state", st_s, "--txid", &txid], None);
+    assert_eq!(code, 1, "cancel without --network: {err}");
+    let (code, _, err) = run_bin(
+        &["sync-spends", "--state", st_s, "--spends", spends_s, "--now", "1800000000",
+          "--mtp", "1800000000"],
+        None,
+    );
+    assert_eq!(code, 1, "sync-spends without --network: {err}");
+    assert_eq!(fs::read(&st).expect("read"), before, "state must be unchanged");
+
+    let (code, _, err) = run_bin(
+        &["sync-spends", "--state", st_s, "--spends", spends_s, "--now", "1800000000",
+          "--mtp", "1800000000", "--network", "regtest"],
+        None,
+    );
+    assert_eq!(code, 0, "sync-spends with the right network: {err}");
+
+    let mut unbound = state.clone();
+    unbound.as_object_mut().expect("obj").remove("network");
+    let ub = f.write_json("unbound.json", &unbound);
+    let (code, _, err) = run_bin(
+        &["sync-spends", "--state", ub.to_str().expect("ub"), "--spends", spends_s,
+          "--now", "1800000000", "--mtp", "1800000000", "--network", "regtest"],
+        None,
+    );
+    assert_eq!(code, 1, "unbound state file must be refused: {err}");
 }
