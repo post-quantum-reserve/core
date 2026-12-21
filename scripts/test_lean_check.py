@@ -4,6 +4,8 @@ Tests that read a lakefile.lean need `lake` on PATH, and the end-to-end replay t
 needs a working bwrap sandbox. The replay job runs them with LEAN_CHECK_REQUIRE_LAKE=1,
 which turns a missing `lake` or sandbox into an error instead of a skip.
 """
+import contextlib
+import io
 import os
 import shutil
 import subprocess
@@ -89,6 +91,7 @@ class CoverageTests(unittest.TestCase):
                   ".lake/build/lib/lean/Pkg.olean", ".lake/build/lib/lean/Pkg/Spec.olean",
                   ".lake/build/lib/lean/Axioms.olean", ".lake/build/lib/lean/ExportVectors.olean")
             (pkg / "lakefile.toml").write_text(LAKEFILE_TOML)
+            (pkg / "AxiomCheck.lean").write_text("import Pkg\n#print axioms Pkg.t\n")
             self.assertEqual(m.uncovered(pkg), [])
             libs, exes = m.split_modules(pkg)
             self.assertEqual(set(libs), {Path("Pkg.lean"), Path("Pkg/Spec.lean")})
@@ -222,6 +225,19 @@ class CoverageTests(unittest.TestCase):
             # DeepSeek on c389482: an unsafe `_impl` that no `I.ctorIdx` is implemented by fails
             ({"Pkg.lean": clean + "inductive P : Prop where\n  | a | b\n"
               "unsafe def P.ctorIdx._impl : Nat := 0\n", "Tool.lean": exe}, 1),
+            # Richard's Gemini review on 2ce5de0: a hand-written pair for a Prop inductive,
+            # with an unsafe `ctorIdx` and an @[extern] `_impl`, fails too
+            ({"Pkg.lean": clean + "inductive Q : Prop where\n  | a | b\n"
+              '@[extern "c_f"] unsafe def Q.ctorIdx._impl : Nat := 0\n'
+              "@[implemented_by Q.ctorIdx._impl] unsafe def Q.ctorIdx : Nat := Q.ctorIdx\n",
+              "Tool.lean": exe}, 1),
+            # Richard's Gemini review on 010fb42: with genCtorIdx off, a hand-written pair
+            # whose _impl runs other code fails
+            ({"Pkg.lean": clean + "set_option genCtorIdx false in\n"
+              "inductive B : Type where\n  | x | y\n"
+              "unsafe def B.ctorIdx._impl (n : Nat) : Nat := n + 999\n"
+              "@[implemented_by B.ctorIdx._impl] def B.ctorIdx (n : Nat) : Nat := n\n",
+              "Tool.lean": exe}, 1),
         ]
         for files, expected in cases:
             with self.subTest(files=files), tempfile.TemporaryDirectory() as d:
@@ -283,7 +299,8 @@ class CoverageTests(unittest.TestCase):
     def test_moved_source_or_build_dirs_fail_closed(self):
         # Richard's Gemini review on c2218cc: coverage looks in ./ and .lake/build/lib/lean.
         for key, value in [("srcDir", "src"), ("buildDir", "out"), ("leanLibDir", "olean"),
-                           ("lakeDir", "lk"), ("packagesDir", "deps")]:
+                           ("lakeDir", "lk"), ("packagesDir", "deps"),
+                           ("manifestFile", ".lake/manifest.json")]:
             for where in ("package", "lean_lib", "lean_exe"):
                 with self.subTest(key=key, where=where), tempfile.TemporaryDirectory() as d:
                     pkg = Path(d)
@@ -335,6 +352,80 @@ class CoverageTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         m.lake_config(pkg)
 
+    def test_malformed_config_values_fail_closed(self):
+        # Muse and DeepSeek on 2ce5de0: wrong value types give the ::error:: line, not a
+        # traceback.
+        cases = ['[[lean_exe]]\nname = "x"\nroot = 123\n',
+                 '[lean_lib]\nname = "Pkg"\n',
+                 'srcDir = 1\n[[lean_lib]]\nname = "Pkg"\n',
+                 '[[require]]\nname = "x"\npath = 1\n']
+        for text in cases:
+            with self.subTest(text=text), tempfile.TemporaryDirectory() as d:
+                pkg = Path(d)
+                touch(pkg, "Pkg.lean", ".lake/build/lib/lean/Pkg.olean")
+                (pkg / "lakefile.toml").write_text(text)
+                self.assertEqual(m.main([d]), 1)
+        with self.assertRaises(ValueError):
+            m.lean_name(123)
+
+    def test_requires_are_checked_without_a_manifest(self):
+        # Richard's Gemini review on 2ce5de0: the manifest can be moved (manifestFile) or not
+        # written yet, so `require` entries are checked from the configuration as well.
+        with tempfile.TemporaryDirectory() as d:
+            pkg = Path(d) / "pkg"
+            touch(Path(d), "CoreLemmas/lakefile.toml", "vendor/evil/lakefile.toml",
+                  "pkg/Pkg.lean")
+            ok = '[[require]]\nname = "CoreLemmas"\npath = "../CoreLemmas"\n'
+            (pkg / "lakefile.toml").write_text(ok)
+            self.assertEqual(m.lake_config(pkg)["require"][0]["path"], "../CoreLemmas")
+            for text in ['[[require]]\nname = "evil"\npath = "../vendor/evil"\n',
+                         '[[require]]\nname = "x"\ngit = "https://example.invalid/x"\n',
+                         '[[require]]\nname = "x"\nscope = "someone"\n',
+                         # Muse and DeepSeek on b931c55: package scope, before any table
+                         'manifestFile = ".lake/manifest.json"\n' + ok,
+                         # DeepSeek on b931c55: the package itself is not a sibling
+                         '[[require]]\nname = "self"\npath = "."\n',
+                         '[[require]]\nname = "self"\npath = ""\n']:
+                with self.subTest(text=text):
+                    (pkg / "lakefile.toml").write_text(text)
+                    with self.assertRaises(ValueError):
+                        m.lake_config(pkg)
+
+    @needs_lake
+    def test_requires_in_lakefile_lean_are_checked(self):
+        with tempfile.TemporaryDirectory() as d:
+            pkg = Path(d) / "pkg"
+            pkg.mkdir()
+            (pkg / "lean-toolchain").write_text(TOOLCHAIN)
+            (pkg / "lakefile.lean").write_text(
+                'import Lake\nopen Lake DSL\npackage pkg\nrequire evil from "../../evil"\n')
+            with self.assertRaises(ValueError):
+                m.lake_config(pkg)
+
+    def test_missing_lake_at_replay_fails_closed(self):
+        # DeepSeek on 2ce5de0: a lakefile.toml package needs `lake` only for the replay.
+        with tempfile.TemporaryDirectory() as d:
+            pkg = Path(d)
+            touch(pkg, "Pkg.lean", ".lake/build/lib/lean/Pkg.olean")
+            (pkg / "lakefile.toml").write_text('[[lean_lib]]\nname = "Pkg"\n')
+            path = os.environ.get("PATH", "")
+            os.environ["PATH"] = ""
+            try:
+                self.assertEqual(m.main([d]), 1)
+            finally:
+                os.environ["PATH"] = path
+
+    def test_unbuilt_exe_root_gets_a_hint(self):
+        with tempfile.TemporaryDirectory() as d:
+            pkg = Path(d)
+            touch(pkg, "Pkg.lean", "Tool.lean", ".lake/build/lib/lean/Pkg.olean")
+            (pkg / "lakefile.toml").write_text(
+                '[[lean_lib]]\nname = "Pkg"\n[[lean_exe]]\nname = "tool"\nroot = "Tool"\n')
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(m.main([d]), 1)
+            self.assertIn("@[default_target]", err.getvalue())
+
     def test_symlinked_olean_is_not_coverage(self):
         # Muse review on 740a377: a symlinked .olean, or a symlinked directory below .lake.
         for link in ("file", "dir"):
@@ -361,6 +452,11 @@ class CoverageTests(unittest.TestCase):
             self.assertEqual(m.uncovered(pkg), [])
             (pkg / "AxiomCheck.lean").write_text(manifest + "axiom badAx : False\n")
             self.assertEqual(m.uncovered(pkg), ["AxiomCheck.lean"])
+            # DeepSeek on 2ce5de0: a manifest that lists nothing audits nothing
+            for empty in ("", "-- nothing\n", "import Pkg\n\n"):
+                with self.subTest(empty=empty):
+                    (pkg / "AxiomCheck.lean").write_text(empty)
+                    self.assertEqual(m.uncovered(pkg), ["AxiomCheck.lean"])
         for real in Path(__file__).resolve().parents[1].glob("lean/*/AxiomCheck.lean"):
             with self.subTest(manifest=str(real)):
                 self.assertTrue(m.is_manifest(real.read_text()))

@@ -1,7 +1,6 @@
 //! Addresses: Bech32 (BIP 173), Bech32m (BIP 350) and Base58Check, as the
-//! summary screen shows them (§6). Segwit addresses can also be decoded, as a
-//! payee address typed or scanned on the phone is read (§4.2); Base58Check
-//! decoding is not built yet.
+//! summary screen shows them (§6) and as payee addresses and payment requests
+//! typed or scanned on the phone are read (§4.2, §5.2).
 //!
 //! Output scripts carry no network, so every function here takes the
 //! [`Network`] the account is bound to (§4.1).
@@ -204,7 +203,8 @@ fn segwit_address(hrp: &str, version: u8, program: &[u8]) -> Option<String> {
 pub fn decode_segwit(hrp: &str, addr: &str) -> Option<Vec<u8>> {
     let (h, data, variant) = bech32_decode(addr)?;
     let (&version, rest) = data.split_first()?;
-    if h != hrp || version > 16 {
+    // Addresses are case-insensitive (BIP 173), and so is the HRP given.
+    if !h.eq_ignore_ascii_case(hrp) || version > 16 {
         return None;
     }
     let want = if version == 0 {
@@ -258,7 +258,97 @@ fn base58check(version: u8, payload: &[u8]) -> String {
     s
 }
 
-// ---------------------------------------------------------------- Scripts to addresses
+/// Maximum Base58Check length accepted before quadratic base conversion
+/// (covers 25-byte P2PKH/P2SH addresses up to 35 chars, WIF keys up to 52
+/// chars, and 82-byte BIP 32 extended keys up to 112 chars).
+const MAX_BASE58CHECK_LEN: usize = 128;
+
+/// Maximum Base58Check length of a 25-byte P2PKH or P2SH address
+/// (`256^25 < 58^35`).
+const MAX_BASE58_ADDRESS_LEN: usize = 35;
+
+/// Decode a Base58Check string into its `(version, payload)` after verifying
+/// the 4-byte double-SHA-256 checksum. Rejects empty strings, strings over
+/// 128 characters, characters outside the Base58 alphabet (including
+/// whitespace and `0`, `O`, `I`, `l`), payloads shorter than a version plus
+/// 4-byte checksum, and bad checksums.
+pub fn base58check_decode(s: &str) -> Option<(u8, Vec<u8>)> {
+    if s.is_empty() || s.len() > MAX_BASE58CHECK_LEN {
+        return None;
+    }
+    // Little-endian base-256 accumulator.
+    let mut acc: Vec<u8> = Vec::new();
+    for c in s.bytes() {
+        let mut carry = B58.iter().position(|&b| b == c)? as u32;
+        for byte in acc.iter_mut() {
+            carry += (*byte as u32) * 58;
+            *byte = (carry & 0xff) as u8;
+            carry >>= 8;
+        }
+        while carry > 0 {
+            acc.push((carry & 0xff) as u8);
+            carry >>= 8;
+        }
+    }
+    let zeros = s.bytes().take_while(|&b| b == b'1').count();
+    let total_len = zeros.checked_add(acc.len())?;
+    if total_len < 5 {
+        return None;
+    }
+    let mut raw = Vec::with_capacity(total_len);
+    raw.resize(zeros, 0u8);
+    for &b in acc.iter().rev() {
+        raw.push(b);
+    }
+    let (body, check) = raw.split_at(total_len - 4);
+    if sha256d(body)[..4] != *check {
+        return None;
+    }
+    Some((body[0], body[1..].to_vec()))
+}
+
+/// Decode a Base58Check P2PKH or P2SH address for `network` into its output
+/// script (`OP_DUP OP_HASH160 <20B> OP_EQUALVERIFY OP_CHECKSIG` or
+/// `OP_HASH160 <20B> OP_EQUAL`). Refuses addresses for another network,
+/// non-20-byte payloads, and strings over 35 characters.
+pub fn decode_base58check(network: Network, addr: &str) -> Option<Vec<u8>> {
+    if addr.len() > MAX_BASE58_ADDRESS_LEN {
+        return None;
+    }
+    let (version, payload) = base58check_decode(addr)?;
+    if payload.len() != 20 {
+        return None;
+    }
+    let (pkh, sh) = network.base58_versions();
+    if version == pkh {
+        let mut script = Vec::with_capacity(25);
+        script.extend_from_slice(&[0x76, 0xa9, 0x14]);
+        script.extend_from_slice(&payload);
+        script.extend_from_slice(&[0x88, 0xac]);
+        Some(script)
+    } else if version == sh {
+        let mut script = Vec::with_capacity(23);
+        script.extend_from_slice(&[0xa9, 0x14]);
+        script.extend_from_slice(&payload);
+        script.push(0x87);
+        Some(script)
+    } else {
+        None
+    }
+}
+
+// ---------------------------------------------------------------- Scripts and addresses
+
+/// Decode any address [`address`] produces on `network` into its output
+/// script: Base58Check P2PKH and P2SH, and any valid BIP 141 witness program
+/// in Bech32 (BIP 173) or Bech32m (BIP 350) (§4.2, §5.2). Callers restricting
+/// enrolled payees to standard templates check
+/// [`ScriptKind::standard`](crate::rules::ScriptKind::standard) on the script.
+/// Rejects mixed-case Bech32/Bech32m, whitespace, bad checksums, and addresses
+/// belonging to another network.
+pub fn decode_address(network: Network, addr: &str) -> Option<Vec<u8>> {
+    decode_segwit(network.hrp(), addr).or_else(|| decode_base58check(network, addr))
+}
 
 /// The address of an output script on `network`: P2PKH and P2SH in
 /// Base58Check, and any valid witness program (BIP 141 version and length),

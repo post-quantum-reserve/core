@@ -10,7 +10,9 @@
 //! `OutputRole`, `output_roles`, `FundingSource`, `Funding`, `input_funding`
 //! and `release_time` (after `has_payee`) have no Lean counterpart. They
 //! expose `locate`, `classify` and `funding` and compute the §5.6 release time
-//! for the summary (§6) and the Relay rebuild (§3.1).
+//! for the summary (§6) and the Relay rebuild (§3.1). `clocks` and
+//! `synced_within` (before `clock`) name the clock comparisons the Lean rules
+//! write inline; [`crate::time`] holds the only two ways to combine the clocks.
 //!
 //! Differences forced by machine integers, all chosen so the result equals the
 //! Lean result on every input this crate can represent:
@@ -28,6 +30,8 @@
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
+
+use crate::time::{Clocks, RuleTime};
 
 pub type Bytes = Vec<u8>;
 pub type Txid = [u8; 32];
@@ -482,11 +486,20 @@ fn hold_for<'a>(ctx: &'a Context, p: &Psbt) -> Option<&'a HoldRecord> {
     ctx.hold.as_ref().filter(|h| h.txid == p.txid)
 }
 
+fn clocks(ctx: &Context) -> Clocks {
+    Clocks::new(ctx.now, ctx.chain.mtp)
+}
+
+/// The phone clock is within `secs` of the last sync, on the phone clock.
+fn synced_within(ctx: &Context, secs: u64) -> bool {
+    clocks(ctx).synced_within(ctx.chain.synced_at, secs)
+}
+
 /// The time the cooling-off, hold and rolling-window rules read: the earlier
 /// of the phone clock and the synced tip's median time past, with or without a
 /// hold record, so moving the phone clock forward shortens nothing (§3.1).
-fn clock(ctx: &Context, _p: &Psbt) -> u64 {
-    core::cmp::min(ctx.now, ctx.chain.mtp)
+fn clock(ctx: &Context, _p: &Psbt) -> RuleTime {
+    clocks(ctx).rule()
 }
 
 /// §5.6: a hold over a cap lasts until 24 hours after Confirm on `clock`,
@@ -495,7 +508,7 @@ fn clock(ctx: &Context, _p: &Psbt) -> u64 {
 fn hold_findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
     match hold_for(ctx, p) {
         Some(h) => need(
-            h.caps.is_empty() || plus(h.confirmed_at, DAY) <= clock(ctx, p) as u128,
+            h.caps.is_empty() || clock(ctx, p).reached(plus(h.confirmed_at, DAY)),
             Finding::HoldNotReleased,
         ),
         None => Vec::new(),
@@ -554,11 +567,9 @@ fn covers(ctx: &Context, h: &HoldRecord, c: &CapKind) -> bool {
 pub fn waived(ctx: &Context, p: &Psbt, c: &CapKind) -> bool {
     match hold_for(ctx, p) {
         Some(h) => {
-            let release = plus(h.confirmed_at, DAY);
             covers(ctx, h, c)
-                && ctx.now as u128 <= plus(ctx.chain.synced_at, 3600)
-                && release <= ctx.now as u128
-                && release <= ctx.chain.mtp as u128
+                && synced_within(ctx, 3600)
+                && clock(ctx, p).reached(plus(h.confirmed_at, DAY))
         }
         None => false,
     }
@@ -845,7 +856,7 @@ fn relative_lock_findings(ctx: &Context, i: &Input) -> Vec<Finding> {
         // Unmatured against a tip older than an hour is left to `staleTip`
         // (HOLD): the lock may have matured meanwhile (§5.2, §5.5).
         Some(c) => need(
-            (i.sequence % 0x10000) as u64 <= c || plus(ctx.chain.synced_at, 3600) < ctx.now as u128,
+            (i.sequence % 0x10000) as u64 <= c || !synced_within(ctx, 3600),
             Finding::RelativeTimelock(i.prevout),
         ),
         None => alloc::vec![Finding::RelativeLockAge(i.prevout)],
@@ -995,11 +1006,20 @@ pub fn input_funding(ctx: &Context, p: &Psbt) -> Vec<Option<Funding>> {
         .collect()
 }
 
-/// The release time a WAIT would get if the owner confirmed it at `ctx.now`
+/// The release time a WAIT would get if the owner confirmed it now
 /// (§5.6): the end of the cooling-off period of every payee entry an output
 /// pays that is still cooling off and, when a cap is exceeded, a day after
 /// Confirm: the recorded Confirm when this transaction's hold record covers
-/// that cap, otherwise now, since a fresh Confirm is needed. Release also
+/// that cap, otherwise a day after the date a fresh Confirm would get (the
+/// later clock, [`crate::time::Clocks::date`]). It is the rules' answer for a
+/// fresh Confirm, and the state layer can differ from it in three cases, where
+/// the app shows the state's answer: with the phone clock more than 2 h ahead
+/// of the median time past, the state refuses that Confirm
+/// (`state::Error::ClockAhead`); a payment already held keeps its recorded
+/// release time on reconfirm, even when a cap tightened since is not covered
+/// by its hold record (it must be cancelled and confirmed again to move it);
+/// and the state stores times as saturating `u64`, so within a day of
+/// `u64::MAX` it records `u64::MAX` where this exact sum is larger. Release also
 /// waits for the median time past (§5.6), so the result can be below
 /// `ctx.now` while the chain lags. Not part of the Lean rules: no Lean
 /// statement covers it. `relay_summary.rs` checks it against the rules on
@@ -1008,7 +1028,7 @@ pub fn input_funding(ctx: &Context, p: &Psbt) -> Vec<Option<Funding>> {
 /// cannot give the wrong one. Exact, like the rules' time sums. `None` when
 /// nothing is held.
 pub fn release_time(ctx: &Context, p: &Psbt, fs: &[Finding]) -> Option<u128> {
-    let now = clock(ctx, p) as u128;
+    let clock = clock(ctx, p);
     let v = View::new(ctx, p);
     let cooling = fs
         .iter()
@@ -1018,7 +1038,7 @@ pub fn release_time(ctx: &Context, p: &Psbt, fs: &[Finding]) -> Option<u128> {
                 .iter()
                 .filter_map(|o| v.payee_of(&o.txout.script))
                 .map(cooling_end)
-                .filter(|&end| end > now)
+                .filter(|&end| !clock.reached(end))
                 .max()
         })
         .flatten();
@@ -1044,7 +1064,7 @@ pub fn release_time(ctx: &Context, p: &Psbt, fs: &[Finding]) -> Option<u128> {
                 }
                 _ => return None,
             };
-            Some(held(kind).unwrap_or_else(|| plus(ctx.now, DAY)))
+            Some(held(kind).unwrap_or_else(|| plus(clocks(ctx).preview(), DAY)))
         })
         .max();
     cooling.max(cap)
@@ -1092,7 +1112,7 @@ fn output_findings(v: &View, o: &Output) -> Vec<Finding> {
     match classify(v, o) {
         OutputClass::Payee(e) => {
             fs.extend(need(
-                clock(ctx, v.p) as u128 >= cooling_end(e),
+                clock(ctx, v.p).reached(cooling_end(e)),
                 Finding::PayeeCoolingOff(e.name.clone()),
             ));
             fs.extend(need(
@@ -1172,9 +1192,9 @@ pub fn fee_limit(ctx: &Context, p: &Psbt) -> Amount {
 
 /// Approvals still counted in a window of `len` seconds.
 fn counted<'a>(ctx: &'a Context, p: &'a Psbt, len: u64) -> impl Iterator<Item = &'a Approval> {
-    ctx.history.iter().filter(move |h| {
-        !h.voided && h.txid != p.txid && (clock(ctx, p) as u128) < plus(h.time, len)
-    })
+    ctx.history
+        .iter()
+        .filter(move |h| !h.voided && h.txid != p.txid && !clock(ctx, p).reached(plus(h.time, len)))
 }
 
 fn window_total(ctx: &Context, p: &Psbt, len: u64) -> Amount {
@@ -1380,17 +1400,14 @@ fn tx_findings(v: &View) -> Vec<Finding> {
         a.window.external <= 1000 && a.window.internal <= 1000,
         Finding::WindowTooLarge,
     ));
-    fs.extend(need(
-        ctx.now as u128 <= plus(ctx.chain.synced_at, DAY),
-        Finding::StaleChainData,
-    ));
+    fs.extend(need(synced_within(ctx, DAY), Finding::StaleChainData));
     fs.extend(need(
         // §5.5: a nonzero locktime or a BIP 68 relative lock needs a tip
         // synced within the hour.
         (p.locktime == 0
             && !p.inputs.iter().any(|i| relative_lock(i.sequence))
             && hold_for(ctx, p).is_none())
-            || ctx.now as u128 <= plus(ctx.chain.synced_at, 3600),
+            || synced_within(ctx, 3600),
         Finding::StaleTip,
     ));
     fs.extend(need(!p.inputs.is_empty(), Finding::NoInputs));
