@@ -47,7 +47,7 @@ use serde_json::Value;
 
 use crate::codec::{
     base64_encode, format_display_txid, hex_encode, load_input_bytes, parse_display_txid,
-    read_limited,
+    parse_json_no_dup_keys, read_limited, read_utf8_file_limited, MAX_INPUT_BYTES,
 };
 use crate::context::{parse_context_json, parse_intended_flag, LoadedContext};
 use crate::error::CliError;
@@ -128,9 +128,14 @@ EXIT CODES:
 
 fn read_source(path: &str, stdin_bytes: Option<&[u8]>) -> Result<Vec<u8>, CliError> {
     if path == "-" {
-        stdin_bytes
-            .map(<[u8]>::to_vec)
-            .ok_or_else(|| CliError::Io("stdin requested ('-') but no stdin provided".into()))
+        let bytes = stdin_bytes
+            .ok_or_else(|| CliError::Io("stdin requested ('-') but no stdin provided".into()))?;
+        if (bytes.len() as u64) > MAX_INPUT_BYTES {
+            return Err(CliError::Io(format!(
+                "stdin exceeds the {MAX_INPUT_BYTES}-byte input limit"
+            )));
+        }
+        Ok(bytes.to_vec())
     } else {
         let file = fs::File::open(Path::new(path))
             .map_err(|e| CliError::Io(format!("failed to read '{path}': {e}")))?;
@@ -142,8 +147,7 @@ fn load_context_with_overrides(
     context_path: &str,
     overrides: &CommonOverrides,
 ) -> Result<LoadedContext, CliError> {
-    let raw = fs::read_to_string(Path::new(context_path))
-        .map_err(|e| CliError::Io(format!("failed to read context '{context_path}': {e}")))?;
+    let raw = read_utf8_file_limited(Path::new(context_path), "context")?;
     let mut loaded = parse_context_json(&raw)?;
     if let Some(now) = overrides.now {
         loaded.ctx.now = now;
@@ -166,7 +170,7 @@ fn effective_context_for_psbt(
     let Some(sp) = state_path else {
         return Ok(loaded.ctx.clone());
     };
-    let store = JsonStateStore::new(sp);
+    let store = JsonStateStore::new_for_network(sp, loaded.network);
     let mut st = store.load_or_seed(&loaded.ctx)?;
     if let Some(rbf) = allow_rbf_override {
         st.rules.allow_rbf = rbf;
@@ -525,7 +529,7 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
         }
     };
 
-    let mut store = JsonStateStore::new(st_file);
+    let mut store = JsonStateStore::new_for_network(st_file, loaded.network);
     let _state_lock = store.lock()?;
     let mut st = store.load_or_seed(&loaded.ctx)?;
 
@@ -718,7 +722,7 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
         }
     };
 
-    let mut store = JsonStateStore::new(st_file);
+    let mut store = JsonStateStore::new_for_network(st_file, loaded.network);
     let _state_lock = store.lock()?;
     let mut st = store.load_existing()?;
 
@@ -861,10 +865,8 @@ fn run_sync_spends(args: &[String]) -> Result<RunOutput, CliError> {
     let mtp_ts =
         mtp.ok_or_else(|| CliError::Usage("'sync-spends' requires --mtp <unix>".into()))?;
 
-    let raw = fs::read_to_string(Path::new(sp_file))
-        .map_err(|e| CliError::Io(format!("failed to read '{sp_file}': {e}")))?;
-    let root: Value = serde_json::from_str(&raw)
-        .map_err(|e| CliError::Config(format!("invalid spends JSON: {e}")))?;
+    let raw = read_utf8_file_limited(Path::new(sp_file), "spends")?;
+    let root = parse_json_no_dup_keys(&raw, "spends JSON")?;
     let arr = root
         .as_array()
         .ok_or_else(|| CliError::Config("spends JSON must be an array".into()))?;
@@ -1017,7 +1019,7 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
     // With durable state, the stored approval is the authority (§5.4, signed.rs):
     // only a payment whose signing QR was shown (Released) may be broadcast.
     if let Some(sp) = state_path {
-        let st = JsonStateStore::new(sp).load_existing()?;
+        let st = JsonStateStore::new_for_network(sp, loaded.network).load_existing()?;
         let released = st
             .approval(&approved_psbt.txid)
             .is_some_and(|a| a.status == state::Status::Released && !a.voided);

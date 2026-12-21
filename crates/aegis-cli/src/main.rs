@@ -22,7 +22,16 @@ fn uses_stdin(args: &[String]) -> bool {
 }
 
 fn main() {
-    let all_args: Vec<String> = env::args().skip(1).collect();
+    let mut all_args = Vec::new();
+    for os_arg in env::args_os().skip(1) {
+        match os_arg.into_string() {
+            Ok(s) => all_args.push(s),
+            Err(_) => {
+                let _ = writeln!(io::stderr(), "error: CLI argument contains invalid UTF-8");
+                process::exit(EXIT_ERROR);
+            }
+        }
+    }
     let stdin_buf = if uses_stdin(&all_args) {
         match aegis_cli::codec::read_limited(io::stdin(), "stdin") {
             Ok(buf) => Some(buf),

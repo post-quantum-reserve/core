@@ -1,30 +1,51 @@
 //! Durable atomic JSON [`Store`] implementation for [`aegis_check::state::State`].
 
+use std::cell::Cell;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use aegis_check::address::Network;
 use aegis_check::rules::{
     CapKind, Chain, Context, HoldRecord, Intended, OutPoint, PerChain, Rules, Txid, DAY,
 };
 use aegis_check::state::{
-    ApprovalRecord, Method, PayeeAddress, PayeeEntry, Setting, State, Status, Store,
+    ApprovalRecord, Method, PayeeAddress, PayeeEntry, Setting, State, Status, Store, MAX_WINDOW,
 };
 use serde_json::{json, Value};
 
-use crate::codec::{format_display_txid, hex_decode, hex_encode, parse_display_txid};
+use crate::codec::{
+    format_display_txid, hex_decode, hex_encode, network_name, parse_display_txid,
+    parse_json_no_dup_keys, parse_network, read_utf8_file_limited,
+};
 use crate::error::CliError;
 
 /// File-backed atomic [`Store`]: writes a new `<path>.tmp.<pid>.<random>`
-/// file, `sync_all()`s it, renames it over `<path>` and syncs the parent
-/// directory before [`Store::commit`] returns `Ok(())`.
+/// file (`0o600` on Unix), `sync_all()`s it, renames it over `<path>` and syncs
+/// the parent directory before [`Store::commit`] returns `Ok(())`.
 pub struct JsonStateStore {
     path: PathBuf,
+    expected_network: Option<Network>,
+    loaded_network: Cell<Option<Network>>,
 }
 
 impl JsonStateStore {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            expected_network: None,
+            loaded_network: Cell::new(None),
+        }
+    }
+
+    /// Create a store bound to `network` so `state.json` cannot cross Bitcoin
+    /// networks (`mainnet` vs `testnet`/`signet`/`regtest`).
+    pub fn new_for_network(path: impl Into<PathBuf>, network: Network) -> Self {
+        Self {
+            path: path.into(),
+            expected_network: Some(network),
+            loaded_network: Cell::new(Some(network)),
+        }
     }
 
     /// Take an exclusive advisory lock on `<path>.lock` for a whole
@@ -44,10 +65,14 @@ impl JsonStateStore {
             }
         }
         let lock_path = format!("{}.lock", self.path.display());
-        let file = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(false);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let file = opts
             .open(&lock_path)
             .map_err(|e| CliError::Io(format!("failed to open '{lock_path}': {e}")))?;
         file.lock()
@@ -55,17 +80,37 @@ impl JsonStateStore {
         Ok(file)
     }
 
+    fn verify_network(&self, file_net: Option<Network>) -> Result<(), CliError> {
+        if let Some(expected) = self.expected_network {
+            let Some(got) = file_net else {
+                return Err(CliError::Config(format!(
+                    "state file '{}' is missing bound 'network' field",
+                    self.path.display()
+                )));
+            };
+            if got != expected {
+                return Err(CliError::Config(format!(
+                    "state file '{}' is bound to network '{}', cannot use with context network '{}'",
+                    self.path.display(),
+                    network_name(got),
+                    network_name(expected)
+                )));
+            }
+            self.loaded_network.set(Some(expected));
+        } else {
+            self.loaded_network.set(file_net);
+        }
+        Ok(())
+    }
+
     /// Load existing [`State`] from disk, or initialize a fresh [`State`] from
     /// `seed_ctx` when the state file does not exist yet.
     pub fn load_or_seed(&self, seed_ctx: &Context) -> Result<State, CliError> {
         if self.path.exists() {
-            let raw = fs::read_to_string(&self.path).map_err(|e| {
-                CliError::Io(format!(
-                    "failed to read state '{}': {e}",
-                    self.path.display()
-                ))
-            })?;
-            decode_state_json(&raw)
+            let raw = read_utf8_file_limited(&self.path, "state")?;
+            let (st, file_net) = decode_state_json_with_network(&raw)?;
+            self.verify_network(file_net)?;
+            Ok(st)
         } else if seed_ctx.hold.is_some() {
             // A context hold record cannot be carried into a new state file
             // (its approval, reservations and tally are not in the context).
@@ -74,19 +119,17 @@ impl JsonStateStore {
                 "context 'hold' cannot seed a new state file; remove it or use an existing --state".into(),
             ))
         } else {
+            self.loaded_network.set(self.expected_network);
             Ok(seed_state_from_context(seed_ctx))
         }
     }
 
     /// Load an existing [`State`] file (failing if absent).
     pub fn load_existing(&self) -> Result<State, CliError> {
-        let raw = fs::read_to_string(&self.path).map_err(|e| {
-            CliError::Io(format!(
-                "failed to read state '{}': {e}",
-                self.path.display()
-            ))
-        })?;
-        decode_state_json(&raw)
+        let raw = read_utf8_file_limited(&self.path, "state")?;
+        let (st, file_net) = decode_state_json_with_network(&raw)?;
+        self.verify_network(file_net)?;
+        Ok(st)
     }
 }
 
@@ -94,7 +137,8 @@ impl Store for JsonStateStore {
     type Error = CliError;
 
     fn commit(&mut self, state: &State) -> Result<(), Self::Error> {
-        let doc = encode_state_json(state);
+        let net = self.expected_network.or_else(|| self.loaded_network.get());
+        let doc = encode_state_json_with_network(state, net);
         let mut bytes = serde_json::to_vec_pretty(&doc)
             .map_err(|e| CliError::Config(format!("failed to serialize state JSON: {e}")))?;
         bytes.push(b'\n');
@@ -112,16 +156,19 @@ impl Store for JsonStateStore {
         let tmp_name = crate::codec::temp_name(&self.path.display().to_string());
         let tmp_path = Path::new(&tmp_name);
         let mut file = crate::codec::create_new_file(tmp_path)?;
-        file.write_all(&bytes)
-            .and_then(|()| file.sync_all())
-            .map_err(|e| CliError::Io(format!("failed to sync '{tmp_name}': {e}")))?;
+        if let Err(e) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
+            drop(file);
+            let _ = fs::remove_file(tmp_path);
+            return Err(CliError::Io(format!("failed to sync '{tmp_name}': {e}")));
+        }
         drop(file);
-        fs::rename(tmp_path, &self.path).map_err(|e| {
-            CliError::Io(format!(
+        if let Err(e) = fs::rename(tmp_path, &self.path) {
+            let _ = fs::remove_file(tmp_path);
+            return Err(CliError::Io(format!(
                 "failed to atomically rename state to '{}': {e}",
                 self.path.display()
-            ))
-        })?;
+            )));
+        }
         crate::codec::sync_parent_dir(&self.path)
     }
 }
@@ -131,21 +178,28 @@ pub fn seed_state_from_context(ctx: &Context) -> State {
     let payees = ctx
         .payees
         .iter()
-        .map(|p| PayeeEntry {
-            name: p.name.clone(),
-            addresses: p
-                .scripts
-                .iter()
-                .map(|s| PayeeAddress {
-                    script: s.clone(),
-                    added_at: p.enrolled_at,
-                    method: Method::Scanned,
-                })
-                .collect(),
-            cooling_off: core::cmp::max(p.cooling_off, DAY),
-            cap: p.cap,
-            day_cap: p.day_cap,
-            month_cap: p.month_cap,
+        .map(|p| {
+            let added_at = if p.cooling_off == 0 {
+                0
+            } else {
+                p.enrolled_at
+            };
+            PayeeEntry {
+                name: p.name.clone(),
+                addresses: p
+                    .scripts
+                    .iter()
+                    .map(|s| PayeeAddress {
+                        script: s.clone(),
+                        added_at,
+                        method: Method::Scanned,
+                    })
+                    .collect(),
+                cooling_off: core::cmp::max(p.cooling_off, DAY),
+                cap: p.cap,
+                day_cap: p.day_cap,
+                month_cap: p.month_cap,
+            }
         })
         .collect();
 
@@ -248,6 +302,11 @@ fn decode_setting(v: &Value) -> Result<Setting, CliError> {
             };
             let val = u32::try_from(req_u64(v, "value")?)
                 .map_err(|_| CliError::Config("window exceeds u32".into()))?;
+            if val > MAX_WINDOW {
+                return Err(CliError::Config(format!(
+                    "pending window ({val}) exceeds maximum {MAX_WINDOW}"
+                )));
+            }
             Ok(Setting::Window(chain, val))
         }
         "payee_cap" => Ok(Setting::PayeeCap(
@@ -262,16 +321,26 @@ fn decode_setting(v: &Value) -> Result<Setting, CliError> {
             req_str(v, "payee")?.to_string(),
             opt_u64(v, "value")?,
         )),
-        "cooling_off" => Ok(Setting::CoolingOff(
-            req_str(v, "payee")?.to_string(),
-            req_u64(v, "value")?,
-        )),
+        "cooling_off" => {
+            let secs = req_u64(v, "value")?;
+            if secs < DAY {
+                return Err(CliError::Config(format!(
+                    "pending cooling_off ({secs}) is shorter than minimum {DAY}"
+                )));
+            }
+            Ok(Setting::CoolingOff(req_str(v, "payee")?.to_string(), secs))
+        }
         other => Err(CliError::Config(format!("unknown setting kind '{other}'"))),
     }
 }
 
 /// Serialize [`State`] into deterministic JSON.
 pub fn encode_state_json(st: &State) -> Value {
+    encode_state_json_with_network(st, None)
+}
+
+/// Serialize [`State`] with optional bound [`Network`].
+pub fn encode_state_json_with_network(st: &State, network: Option<Network>) -> Value {
     let payees: Vec<Value> = st
         .payees
         .iter()
@@ -361,7 +430,7 @@ pub fn encode_state_json(st: &State) -> Value {
 
     let spent: Vec<String> = st.spent.iter().map(format_display_txid).collect();
 
-    json!({
+    let mut doc = json!({
         "schema_version": 1,
         "payees": payees,
         "rules": {
@@ -379,7 +448,11 @@ pub fn encode_state_json(st: &State) -> Value {
         "pending": pending,
         "approvals": approvals,
         "spent": spent,
-    })
+    });
+    if let (Some(net), Some(obj)) = (network, doc.as_object_mut()) {
+        obj.insert("network".into(), Value::String(network_name(net).into()));
+    }
+    doc
 }
 
 fn req_str<'a>(v: &'a Value, k: &str) -> Result<&'a str, CliError> {
@@ -412,8 +485,29 @@ fn opt_u64(v: &Value, k: &str) -> Result<Option<u64>, CliError> {
 
 /// Parse [`State`] from JSON produced by [`encode_state_json`].
 pub fn decode_state_json(raw: &str) -> Result<State, CliError> {
-    let root: Value = serde_json::from_str(raw)
-        .map_err(|e| CliError::Config(format!("invalid state JSON: {e}")))?;
+    decode_state_json_with_network(raw).map(|(st, _)| st)
+}
+
+/// Parse [`State`] and its optional bound [`Network`] from JSON.
+pub fn decode_state_json_with_network(raw: &str) -> Result<(State, Option<Network>), CliError> {
+    let root = parse_json_no_dup_keys(raw, "state JSON")?;
+    if let Some(sv) = root.get("schema_version") {
+        if sv.as_u64() != Some(1) {
+            return Err(CliError::Config(format!(
+                "unsupported state schema_version: {sv}"
+            )));
+        }
+    }
+
+    let network = match root.get("network") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let s = v
+                .as_str()
+                .ok_or_else(|| CliError::Config("state 'network' must be a string".into()))?;
+            Some(parse_network(s)?)
+        }
+    };
 
     let mut payees = Vec::new();
     for e in root
@@ -421,6 +515,18 @@ pub fn decode_state_json(raw: &str) -> Result<State, CliError> {
         .and_then(Value::as_array)
         .ok_or_else(|| CliError::Config("state missing 'payees'".into()))?
     {
+        let name = req_str(e, "name")?.to_string();
+        if payees.iter().any(|p: &PayeeEntry| p.name == name) {
+            return Err(CliError::Config(format!(
+                "duplicate payee '{name}' in state JSON"
+            )));
+        }
+        let cooling_off = req_u64(e, "cooling_off")?;
+        if cooling_off < DAY {
+            return Err(CliError::Config(format!(
+                "state payee '{name}' cooling_off ({cooling_off}) is shorter than minimum {DAY}"
+            )));
+        }
         let mut addresses = Vec::new();
         for a in e
             .get("addresses")
@@ -439,9 +545,9 @@ pub fn decode_state_json(raw: &str) -> Result<State, CliError> {
             });
         }
         payees.push(PayeeEntry {
-            name: req_str(e, "name")?.to_string(),
+            name,
             addresses,
-            cooling_off: req_u64(e, "cooling_off")?,
+            cooling_off,
             cap: opt_u64(e, "cap")?,
             day_cap: opt_u64(e, "day_cap")?,
             month_cap: opt_u64(e, "month_cap")?,
@@ -469,6 +575,12 @@ pub fn decode_state_json(raw: &str) -> Result<State, CliError> {
         internal: u32::try_from(req_u64(w, "internal")?)
             .map_err(|_| CliError::Config("window.internal exceeds u32".into()))?,
     };
+    if window.external > MAX_WINDOW || window.internal > MAX_WINDOW {
+        return Err(CliError::Config(format!(
+            "state window ({}, {}) exceeds maximum {MAX_WINDOW}",
+            window.external, window.internal
+        )));
+    }
 
     let mut pending = Vec::new();
     for p in root
@@ -613,12 +725,15 @@ pub fn decode_state_json(raw: &str) -> Result<State, CliError> {
         spent.push(parse_display_txid(h)?);
     }
 
-    Ok(State {
-        payees,
-        rules,
-        window,
-        pending,
-        approvals,
-        spent,
-    })
+    Ok((
+        State {
+            payees,
+            rules,
+            window,
+            pending,
+            approvals,
+            spent,
+        },
+        network,
+    ))
 }

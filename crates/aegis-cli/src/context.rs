@@ -6,12 +6,14 @@ use aegis_check::rules::{
     Account, Approval, CapKind, Chain, ChainState, Context, DerivedKey, HoldRecord, Intended,
     KeyOrigin, OutPoint, Payee, PerChain, Rules, ScriptKind, TxOut,
 };
+use aegis_check::state::MAX_WINDOW;
 use aegis_check::tx::{self, Tx};
 use serde_json::Value;
 
 use crate::codec::{
-    decode_address, hex_decode, parse_bip32_path, parse_descriptor, parse_display_txid,
-    parse_internal_txid, parse_network,
+    decode_address, format_display_txid, hex_decode, network_name, parse_bip32_path,
+    parse_descriptor, parse_display_txid, parse_internal_txid, parse_json_no_dup_keys,
+    parse_network, xpub_matches_network,
 };
 use crate::error::CliError;
 
@@ -74,20 +76,38 @@ fn opt_u32(obj: &Value, key: &str) -> Result<Option<u32>, CliError> {
 }
 
 fn parse_txid_obj(obj: &Value) -> Result<[u8; 32], CliError> {
-    if let Some(v) = obj.get("txid") {
-        let s = v
-            .as_str()
-            .ok_or_else(|| CliError::Config("'txid' must be a hex string".into()))?;
-        parse_display_txid(s)
-    } else if let Some(v) = obj.get("txid_internal") {
-        let s = v
-            .as_str()
-            .ok_or_else(|| CliError::Config("'txid_internal' must be a hex string".into()))?;
-        parse_internal_txid(s)
-    } else {
-        Err(CliError::Config(
+    let display = match obj.get("txid") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let s = v
+                .as_str()
+                .ok_or_else(|| CliError::Config("'txid' must be a hex string".into()))?;
+            Some(parse_display_txid(s)?)
+        }
+    };
+    let internal = match obj.get("txid_internal") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let s = v
+                .as_str()
+                .ok_or_else(|| CliError::Config("'txid_internal' must be a hex string".into()))?;
+            Some(parse_internal_txid(s)?)
+        }
+    };
+    match (display, internal) {
+        (Some(d), Some(i)) => {
+            if d != i {
+                return Err(CliError::Config(
+                    "conflicting 'txid' and 'txid_internal' values".into(),
+                ));
+            }
+            Ok(d)
+        }
+        (Some(d), None) => Ok(d),
+        (None, Some(i)) => Ok(i),
+        (None, None) => Err(CliError::Config(
             "expected 'txid' (display hex) or 'txid_internal'".into(),
-        ))
+        )),
     }
 }
 
@@ -100,14 +120,37 @@ fn parse_outpoint(obj: &Value) -> Result<OutPoint, CliError> {
 }
 
 fn parse_script_or_address(network: Network, obj: &Value) -> Result<Vec<u8>, CliError> {
-    if let Some(s) = obj.get("script").and_then(Value::as_str) {
-        hex_decode(s)
-    } else if let Some(addr) = obj.get("address").and_then(Value::as_str) {
-        decode_address(network, addr)
-    } else {
-        Err(CliError::Config(
+    let from_script = match obj.get("script") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let s = v
+                .as_str()
+                .ok_or_else(|| CliError::Config("'script' must be a hex string".into()))?;
+            Some(hex_decode(s)?)
+        }
+    };
+    let from_addr = match obj.get("address") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let addr = v
+                .as_str()
+                .ok_or_else(|| CliError::Config("'address' must be a string".into()))?;
+            Some(decode_address(network, addr)?)
+        }
+    };
+    match (from_script, from_addr) {
+        (Some(s), Some(a)) => {
+            if s != a {
+                return Err(CliError::Config(
+                    "conflicting 'script' and 'address' fields".into(),
+                ));
+            }
+            Ok(s)
+        }
+        (Some(s), None) | (None, Some(s)) => Ok(s),
+        (None, None) => Err(CliError::Config(
             "expected 'script' (hex) or 'address'".into(),
-        ))
+        )),
     }
 }
 
@@ -164,39 +207,69 @@ fn parse_path_value(v: &Value) -> Result<Vec<u32>, CliError> {
     }
 }
 
-fn parse_account(obj: &Value) -> Result<Account, CliError> {
+fn parse_account(network: Network, obj: &Value) -> Result<Account, CliError> {
     let highest_used = match obj.get("highest_used") {
-        Some(hu) => PerChain {
+        Some(hu) if !hu.is_null() => PerChain {
             external: opt_u32(hu, "external")?,
             internal: opt_u32(hu, "internal")?,
         },
-        None => PerChain {
+        _ => PerChain {
             external: None,
             internal: None,
         },
     };
     let window = match obj.get("window") {
-        Some(w) => PerChain {
+        Some(w) if !w.is_null() => PerChain {
             external: opt_u32(w, "external")?.unwrap_or(20),
             internal: opt_u32(w, "internal")?.unwrap_or(20),
         },
-        None => PerChain {
+        _ => PerChain {
             external: 20,
             internal: 20,
         },
     };
+    if window.external > MAX_WINDOW || window.internal > MAX_WINDOW {
+        return Err(CliError::Config(format!(
+            "account window ({}, {}) exceeds maximum {MAX_WINDOW}",
+            window.external, window.internal
+        )));
+    }
 
-    if let Some(desc) = obj.get("descriptor").and_then(Value::as_str) {
+    let has_desc = obj.get("descriptor").is_some_and(|v| !v.is_null());
+    let has_xpub = obj.get("xpub").is_some_and(|v| !v.is_null());
+    let has_keys = obj.get("keys").is_some_and(|v| !v.is_null());
+    let modes = (has_desc as u8) + (has_xpub as u8) + (has_keys as u8);
+    if modes > 1 {
+        return Err(CliError::Config(
+            "account must specify only one of 'descriptor', 'xpub', or 'keys'".into(),
+        ));
+    }
+
+    if has_desc {
+        let desc = req_str(obj, "descriptor")?;
         let enrollment = parse_descriptor(desc)?;
+        if !xpub_matches_network(&enrollment.xpub, network) {
+            return Err(CliError::Config(format!(
+                "account descriptor xpub version does not match network '{}'",
+                network_name(network)
+            )));
+        }
         return Ok(enrollment.account(highest_used, window));
     }
 
-    if let Some(xpub_str) = obj.get("xpub").and_then(Value::as_str) {
+    if has_xpub {
+        let xpub_str = req_str(obj, "xpub")?;
         let kind = parse_script_kind(req_str(obj, "kind")?)?;
         let fingerprint = parse_fingerprint(req_str(obj, "fingerprint")?)?;
         let account_path = parse_path_value(req_field(obj, "account_path")?)?;
         let xpub = Xpub::parse(xpub_str)
             .map_err(|e| CliError::Config(format!("invalid account xpub: {e:?}")))?;
+        if !xpub_matches_network(&xpub, network) {
+            return Err(CliError::Config(format!(
+                "account xpub version does not match network '{}'",
+                network_name(network)
+            )));
+        }
         let enrollment = Enrollment {
             kind,
             xpub,
@@ -211,7 +284,11 @@ fn parse_account(obj: &Value) -> Result<Account, CliError> {
         return Ok(enrollment.account(highest_used, window));
     }
 
-    if let Some(keys_arr) = obj.get("keys").and_then(Value::as_array) {
+    if has_keys {
+        let keys_arr = obj
+            .get("keys")
+            .and_then(Value::as_array)
+            .ok_or_else(|| CliError::Config("account 'keys' must be an array".into()))?;
         let kind = parse_script_kind(req_str(obj, "kind")?)?;
         let fingerprint = parse_fingerprint(req_str(obj, "fingerprint")?)?;
         let mut keys = Vec::with_capacity(keys_arr.len());
@@ -254,34 +331,50 @@ fn parse_account(obj: &Value) -> Result<Account, CliError> {
     ))
 }
 
-fn parse_payees(network: Network, val: &Value) -> Result<Vec<Payee>, CliError> {
+fn parse_payees(network: Network, account: &Account, val: &Value) -> Result<Vec<Payee>, CliError> {
     let arr = val
         .as_array()
         .ok_or_else(|| CliError::Config("'payees' must be an array".into()))?;
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
         let name = req_str(item, "name")?.to_string();
+        if out.iter().any(|p: &Payee| p.name == name) {
+            return Err(CliError::Config(format!(
+                "duplicate payee name '{name}'"
+            )));
+        }
         let mut scripts = Vec::new();
         if let Some(addrs) = item.get("addresses") {
-            let list = addrs
-                .as_array()
-                .ok_or_else(|| CliError::Config("payee 'addresses' must be an array".into()))?;
-            for a in list {
-                let s = a.as_str().ok_or_else(|| {
-                    CliError::Config("payee address entry must be a string".into())
-                })?;
-                scripts.push(decode_address(network, s)?);
+            if !addrs.is_null() {
+                let list = addrs
+                    .as_array()
+                    .ok_or_else(|| CliError::Config("payee 'addresses' must be an array".into()))?;
+                for a in list {
+                    let s = a.as_str().ok_or_else(|| {
+                        CliError::Config("payee address entry must be a string".into())
+                    })?;
+                    scripts.push(decode_address(network, s)?);
+                }
             }
         }
         if let Some(scrs) = item.get("scripts") {
-            let list = scrs
-                .as_array()
-                .ok_or_else(|| CliError::Config("payee 'scripts' must be an array".into()))?;
-            for s in list {
-                let h = s.as_str().ok_or_else(|| {
-                    CliError::Config("payee script entry must be a hex string".into())
-                })?;
-                scripts.push(hex_decode(h)?);
+            if !scrs.is_null() {
+                let list = scrs
+                    .as_array()
+                    .ok_or_else(|| CliError::Config("payee 'scripts' must be an array".into()))?;
+                for s in list {
+                    let h = s.as_str().ok_or_else(|| {
+                        CliError::Config("payee script entry must be a hex string".into())
+                    })?;
+                    scripts.push(hex_decode(h)?);
+                }
+            }
+        }
+        for script in &scripts {
+            if account.keys.iter().any(|k| &k.script == script) {
+                return Err(CliError::Config(format!(
+                    "payee '{name}' contains a script derived from the owner's own account (§4.2)"
+                )));
             }
         }
         let enrolled_at = req_u64(item, "enrolled_at")?;
@@ -325,28 +418,35 @@ fn parse_history(val: Option<&Value>) -> Result<Vec<Approval>, CliError> {
         let txid = parse_txid_obj(h)?;
         let time = req_u64(h, "time")?;
         let debit = req_u64(h, "debit")?;
-        let voided = h.get("voided").and_then(Value::as_bool).unwrap_or(false);
+        let voided = match h.get("voided") {
+            None | Some(Value::Null) => false,
+            Some(b) => b
+                .as_bool()
+                .ok_or_else(|| CliError::Config("approval 'voided' must be bool".into()))?,
+        };
         let mut paid = Vec::new();
         if let Some(p_val) = h.get("paid") {
-            let p_arr = p_val
-                .as_array()
-                .ok_or_else(|| CliError::Config("approval 'paid' must be an array".into()))?;
-            for entry in p_arr {
-                if let Some(pair) = entry.as_array() {
-                    if pair.len() != 2 {
-                        return Err(CliError::Config(
-                            "approval 'paid' tuple must have [name, sats]".into(),
-                        ));
+            if !p_val.is_null() {
+                let p_arr = p_val
+                    .as_array()
+                    .ok_or_else(|| CliError::Config("approval 'paid' must be an array".into()))?;
+                for entry in p_arr {
+                    if let Some(pair) = entry.as_array() {
+                        if pair.len() != 2 {
+                            return Err(CliError::Config(
+                                "approval 'paid' tuple must have [name, sats]".into(),
+                            ));
+                        }
+                        let n = pair[0].as_str().ok_or_else(|| {
+                            CliError::Config("approval 'paid' payee name must be a string".into())
+                        })?;
+                        let amt = pair[1].as_u64().ok_or_else(|| {
+                            CliError::Config("approval 'paid' amount must be u64".into())
+                        })?;
+                        paid.push((n.to_string(), amt));
+                    } else {
+                        paid.push((req_str(entry, "payee")?.to_string(), req_u64(entry, "amount")?));
                     }
-                    let n = pair[0].as_str().ok_or_else(|| {
-                        CliError::Config("approval 'paid' payee name must be a string".into())
-                    })?;
-                    let amt = pair[1].as_u64().ok_or_else(|| {
-                        CliError::Config("approval 'paid' amount must be u64".into())
-                    })?;
-                    paid.push((n.to_string(), amt));
-                } else {
-                    paid.push((req_str(entry, "payee")?.to_string(), req_u64(entry, "amount")?));
                 }
             }
         }
@@ -368,79 +468,133 @@ fn parse_chain(network: Network, val: &Value) -> Result<(ChainState, Vec<Tx>), C
 
     let mut prev_txs = Vec::new();
     if let Some(pt_val) = val.get("prev_txs") {
-        let arr = pt_val
-            .as_array()
-            .ok_or_else(|| CliError::Config("'chain.prev_txs' must be an array".into()))?;
-        for item in arr {
-            let hex_str = item.as_str().ok_or_else(|| {
-                CliError::Config("'chain.prev_txs' entries must be hex strings".into())
-            })?;
-            let raw = hex_decode(hex_str)?;
-            let parsed = tx::parse_tx(&raw, true).map_err(|e| {
-                CliError::Config(format!("invalid raw transaction in 'chain.prev_txs': {e:?}"))
-            })?;
-            prev_txs.push(parsed);
+        if !pt_val.is_null() {
+            let arr = pt_val
+                .as_array()
+                .ok_or_else(|| CliError::Config("'chain.prev_txs' must be an array".into()))?;
+            for item in arr {
+                let hex_str = item.as_str().ok_or_else(|| {
+                    CliError::Config("'chain.prev_txs' entries must be hex strings".into())
+                })?;
+                let raw = hex_decode(hex_str)?;
+                let parsed = tx::parse_tx(&raw, true).map_err(|e| {
+                    CliError::Config(format!("invalid raw transaction in 'chain.prev_txs': {e:?}"))
+                })?;
+                prev_txs.push(parsed);
+            }
         }
     }
 
     let mut utxos = Vec::new();
     if let Some(u_val) = val.get("utxos") {
-        let arr = u_val
-            .as_array()
-            .ok_or_else(|| CliError::Config("'chain.utxos' must be an array".into()))?;
-        for item in arr {
-            let op = parse_outpoint(item)?;
-            let txo_val = req_field(item, "txout")?;
-            let txo = parse_txout(network, txo_val)?;
-            utxos.push((op, txo));
+        if !u_val.is_null() {
+            let arr = u_val
+                .as_array()
+                .ok_or_else(|| CliError::Config("'chain.utxos' must be an array".into()))?;
+            for item in arr {
+                let op = parse_outpoint(item)?;
+                let txo_val = req_field(item, "txout")?;
+                let txo = parse_txout(network, txo_val)?;
+                if let Some((_, existing)) = utxos.iter().find(|(o, _)| *o == op) {
+                    if existing != &txo {
+                        return Err(CliError::Config(format!(
+                            "conflicting duplicate outpoint {}:{} in 'chain.utxos'",
+                            format_display_txid(&op.txid),
+                            op.vout
+                        )));
+                    }
+                    continue;
+                }
+                utxos.push((op, txo));
+            }
+        }
+    }
+
+    for ptx in &prev_txs {
+        let ptxid = ptx.txid();
+        for (op, txo) in &utxos {
+            if op.txid == ptxid {
+                let Some(actual) = ptx.outputs.get(op.vout as usize) else {
+                    return Err(CliError::Config(format!(
+                        "chain.utxos outpoint {}:{} exceeds output count ({}) of matching chain.prev_txs transaction",
+                        format_display_txid(&op.txid),
+                        op.vout,
+                        ptx.outputs.len()
+                    )));
+                };
+                if actual != txo {
+                    return Err(CliError::Config(format!(
+                        "chain.utxos entry {}:{} disagrees with matching transaction in chain.prev_txs",
+                        format_display_txid(&op.txid),
+                        op.vout
+                    )));
+                }
+            }
+        }
+        for (idx, out) in ptx.outputs.iter().enumerate() {
+            let Ok(vout) = u32::try_from(idx) else {
+                continue;
+            };
+            let op = OutPoint { txid: ptxid, vout };
+            if !utxos.iter().any(|(existing, _)| *existing == op) {
+                utxos.push((op, out.clone()));
+            }
         }
     }
 
     let mut used = Vec::new();
     if let Some(u_val) = val.get("used") {
-        let arr = u_val
-            .as_array()
-            .ok_or_else(|| CliError::Config("'chain.used' must be an array".into()))?;
-        for item in arr {
-            let s = item
-                .as_str()
-                .ok_or_else(|| CliError::Config("'chain.used' entries must be strings".into()))?;
-            used.push(hex_decode(s)?);
+        if !u_val.is_null() {
+            let arr = u_val
+                .as_array()
+                .ok_or_else(|| CliError::Config("'chain.used' must be an array".into()))?;
+            for item in arr {
+                let s = item
+                    .as_str()
+                    .ok_or_else(|| CliError::Config("'chain.used' entries must be strings".into()))?;
+                used.push(hex_decode(s)?);
+            }
         }
     }
     if let Some(ua_val) = val.get("used_addresses") {
-        let arr = ua_val
-            .as_array()
-            .ok_or_else(|| CliError::Config("'chain.used_addresses' must be an array".into()))?;
-        for item in arr {
-            let addr = item.as_str().ok_or_else(|| {
-                CliError::Config("'chain.used_addresses' entries must be strings".into())
-            })?;
-            used.push(decode_address(network, addr)?);
+        if !ua_val.is_null() {
+            let arr = ua_val
+                .as_array()
+                .ok_or_else(|| CliError::Config("'chain.used_addresses' must be an array".into()))?;
+            for item in arr {
+                let addr = item.as_str().ok_or_else(|| {
+                    CliError::Config("'chain.used_addresses' entries must be strings".into())
+                })?;
+                used.push(decode_address(network, addr)?);
+            }
         }
     }
 
     let mut reserved = Vec::new();
     if let Some(r_val) = val.get("reserved") {
-        let arr = r_val
-            .as_array()
-            .ok_or_else(|| CliError::Config("'chain.reserved' must be an array".into()))?;
-        for item in arr {
-            let script = parse_script_or_address(network, item)?;
-            let txid = parse_txid_obj(item)?;
-            reserved.push((script, txid));
+        if !r_val.is_null() {
+            let arr = r_val
+                .as_array()
+                .ok_or_else(|| CliError::Config("'chain.reserved' must be an array".into()))?;
+            for item in arr {
+                let script = parse_script_or_address(network, item)?;
+                let txid = parse_txid_obj(item)?;
+                reserved.push((script, txid));
+            }
         }
     }
 
     let mut confirmations = Vec::new();
     if let Some(c_val) = val.get("confirmations") {
-        let arr = c_val
-            .as_array()
-            .ok_or_else(|| CliError::Config("'chain.confirmations' must be an array".into()))?;
-        for item in arr {
-            let op = parse_outpoint(item)?;
-            let count = req_u64(item, "count")?;
-            confirmations.push((op, count));
+        if !c_val.is_null() {
+            let arr = c_val
+                .as_array()
+                .ok_or_else(|| CliError::Config("'chain.confirmations' must be an array".into()))?;
+            for item in arr {
+                let op = parse_outpoint(item)?;
+                let count = req_u64(item, "count")?;
+                confirmations.push((op, count));
+            }
         }
     }
 
@@ -465,38 +619,68 @@ fn parse_intended_json(network: Network, val: Option<&Value>) -> Result<Option<I
     if v.is_null() {
         return Ok(None);
     }
-    let payee = match v.get("payee").or_else(|| v.get("name")) {
-        Some(s) => s
-            .as_str()
-            .ok_or_else(|| CliError::Config("'intended.payee' must be a string".into()))?
-            .to_string(),
-        None => {
+    let payee_field = match v.get("payee") {
+        None | Some(Value::Null) => None,
+        Some(s) => Some(
+            s.as_str()
+                .ok_or_else(|| CliError::Config("'intended.payee' must be a string".into()))?,
+        ),
+    };
+    let name_field = match v.get("name") {
+        None | Some(Value::Null) => None,
+        Some(s) => Some(
+            s.as_str()
+                .ok_or_else(|| CliError::Config("'intended.name' must be a string".into()))?,
+        ),
+    };
+    let payee = match (payee_field, name_field) {
+        (Some(p), Some(n)) => {
+            if p != n {
+                return Err(CliError::Config(
+                    "conflicting 'intended.payee' and 'intended.name' fields".into(),
+                ));
+            }
+            p.to_string()
+        }
+        (Some(p), None) | (None, Some(p)) => p.to_string(),
+        (None, None) => {
             return Err(CliError::Config(
                 "'intended' must include 'payee' (or 'name')".into(),
             ));
         }
     };
     let amount = req_u64(v, "amount")?;
-    let script = if let Some(addr_val) = v.get("address") {
-        if addr_val.is_null() {
-            None
-        } else {
+
+    let from_addr = match v.get("address") {
+        None | Some(Value::Null) => None,
+        Some(addr_val) => {
             let addr = addr_val
                 .as_str()
                 .ok_or_else(|| CliError::Config("'intended.address' must be a string".into()))?;
             Some(decode_address(network, addr)?)
         }
-    } else if let Some(scr_val) = v.get("script") {
-        if scr_val.is_null() {
-            None
-        } else {
+    };
+    let from_script = match v.get("script") {
+        None | Some(Value::Null) => None,
+        Some(scr_val) => {
             let h = scr_val
                 .as_str()
                 .ok_or_else(|| CliError::Config("'intended.script' must be hex".into()))?;
             Some(hex_decode(h)?)
         }
-    } else {
-        None
+    };
+    let script = match (from_addr, from_script) {
+        (Some(a), Some(s)) => {
+            if a != s {
+                return Err(CliError::Config(
+                    "conflicting 'intended.address' and 'intended.script' fields".into(),
+                ));
+            }
+            Some(a)
+        }
+        (Some(a), None) => Some(a),
+        (None, Some(s)) => Some(s),
+        (None, None) => None,
     };
     Ok(Some(Intended {
         payee,
@@ -567,12 +751,11 @@ fn parse_hold_json(val: Option<&Value>) -> Result<Option<HoldRecord>, CliError> 
 
 /// Parse a JSON context document into a [`LoadedContext`].
 pub fn parse_context_json(json_str: &str) -> Result<LoadedContext, CliError> {
-    let root: Value = serde_json::from_str(json_str)
-        .map_err(|e| CliError::Config(format!("invalid context JSON: {e}")))?;
+    let root = parse_json_no_dup_keys(json_str, "context JSON")?;
     let network = parse_network(req_str(&root, "network")?)?;
     let now = req_u64(&root, "now")?;
-    let account = parse_account(req_field(&root, "account")?)?;
-    let payees = parse_payees(network, req_field(&root, "payees")?)?;
+    let account = parse_account(network, req_field(&root, "account")?)?;
+    let payees = parse_payees(network, &account, req_field(&root, "payees")?)?;
     let rules = parse_rules(req_field(&root, "rules")?)?;
     let history = parse_history(root.get("history"))?;
     let (chain, prev_txs) = parse_chain(network, req_field(&root, "chain")?)?;

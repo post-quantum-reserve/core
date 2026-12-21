@@ -1,10 +1,16 @@
-//! Text, address, descriptor, and QR/PSBT payload codecs for `aegis-cli`.
+//! Text, address, descriptor, JSON, and QR/PSBT payload codecs for `aegis-cli`.
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::path::Path;
 
 use aegis_check::address::{decode_segwit, Network};
 use aegis_check::bip32::{Enrollment, Xpub};
 use aegis_check::rules::{Chain, ScriptKind};
 use aegis_check::tx::{self, sha256d};
-use aegis_qr::{text, Progress, ScanError, Scanner};
+use aegis_qr::{text, Progress, Scanner, MAX_MESSAGE_LEN};
+use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
+use serde_json::{Map, Number, Value};
 
 use crate::error::CliError;
 
@@ -393,17 +399,144 @@ pub fn parse_descriptor(desc: &str) -> Result<Enrollment, CliError> {
     Ok(enrollment)
 }
 
+/// True when `xpub`'s 4-byte SLIP-132 public version prefix matches `network`.
+pub fn xpub_matches_network(xpub: &Xpub, network: Network) -> bool {
+    match network {
+        Network::Mainnet => matches!(
+            xpub.version,
+            [0x04, 0x88, 0xB2, 0x1E]
+                | [0x04, 0x9D, 0x7C, 0xB2]
+                | [0x04, 0xB2, 0x47, 0x46]
+                | [0x02, 0x95, 0xB4, 0x3F]
+                | [0x02, 0xAA, 0x7E, 0xD3]
+        ),
+        Network::Testnet | Network::Signet | Network::Regtest => matches!(
+            xpub.version,
+            [0x04, 0x35, 0x87, 0xCF]
+                | [0x04, 0x4A, 0x52, 0x62]
+                | [0x04, 0x5F, 0x1C, 0xF6]
+                | [0x02, 0x42, 0x89, 0xEF]
+                | [0x02, 0x57, 0x54, 0x83]
+        ),
+    }
+}
+
+struct StrictJson(Value);
+
+impl<'de> Deserialize<'de> for StrictJson {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct StrictVisitor;
+
+        impl<'de> Visitor<'de> for StrictVisitor {
+            type Value = StrictJson;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a JSON value without duplicate object keys or floats")
+            }
+
+            fn visit_bool<E>(self, v: bool) -> Result<StrictJson, E> {
+                Ok(StrictJson(Value::Bool(v)))
+            }
+
+            fn visit_i64<E>(self, v: i64) -> Result<StrictJson, E> {
+                Ok(StrictJson(Value::Number(Number::from(v))))
+            }
+
+            fn visit_u64<E>(self, v: u64) -> Result<StrictJson, E> {
+                Ok(StrictJson(Value::Number(Number::from(v))))
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<StrictJson, E>
+            where
+                E: de::Error,
+            {
+                Ok(StrictJson(Value::String(v.to_string())))
+            }
+
+            fn visit_string<E>(self, v: String) -> Result<StrictJson, E> {
+                Ok(StrictJson(Value::String(v)))
+            }
+
+            fn visit_none<E>(self, ) -> Result<StrictJson, E> {
+                Ok(StrictJson(Value::Null))
+            }
+
+            fn visit_unit<E>(self) -> Result<StrictJson, E> {
+                Ok(StrictJson(Value::Null))
+            }
+
+            fn visit_seq<A>(self, mut seq: A) -> Result<StrictJson, A::Error>
+            where
+                A: SeqAccess<'de>,
+            {
+                let mut vec = Vec::new();
+                while let Some(StrictJson(elem)) = seq.next_element()? {
+                    vec.push(elem);
+                }
+                Ok(StrictJson(Value::Array(vec)))
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<StrictJson, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let mut seen = BTreeSet::new();
+                let mut values = Map::new();
+                while let Some(key) = map.next_key::<String>()? {
+                    if !seen.insert(key.clone()) {
+                        return Err(de::Error::custom(format!("duplicate JSON key '{key}'")));
+                    }
+                    let StrictJson(val) = map.next_value()?;
+                    values.insert(key, val);
+                }
+                Ok(StrictJson(Value::Object(values)))
+            }
+        }
+
+        deserializer.deserialize_any(StrictVisitor)
+    }
+}
+
+/// Parse JSON while rejecting duplicate object keys (including `\uXXXX`-escaped
+/// duplicates) and floating-point literals (`L-261216-7tvl`, `L003`).
+pub fn parse_json_no_dup_keys(raw: &str, label: &str) -> Result<Value, CliError> {
+    let StrictJson(val) = serde_json::from_str(raw)
+        .map_err(|e| CliError::Config(format!("invalid {label}: {e}")))?;
+    Ok(val)
+}
+
+fn is_qr_frame_line(line: &str) -> bool {
+    line.as_bytes()
+        .get(..3)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"ur:"))
+        || line.starts_with("B$")
+}
+
 /// Load a PSBT or signed transaction payload from raw bytes, QR frame lines
-/// (`ur:crypto-psbt`, `ur:psbt`, BBQr), Base64, or hex text.
+/// (`ur:crypto-psbt`, `ur:psbt`, BBQr), Base64 (single-line or RFC 2045 wrapped),
+/// or hex text (single-line or line-wrapped).
 pub fn load_input_bytes(raw: &[u8]) -> Result<Vec<u8>, CliError> {
     if raw.is_empty() {
         return Err(CliError::UnreadableInput("empty input".into()));
     }
+    if (raw.len() as u64) > MAX_INPUT_BYTES {
+        return Err(CliError::UnreadableInput(format!(
+            "input exceeds {MAX_INPUT_BYTES}-byte limit"
+        )));
+    }
     if raw.starts_with(b"psbt\xff") {
+        if raw.len() > MAX_MESSAGE_LEN {
+            return Err(CliError::UnreadableInput(format!(
+                "PSBT exceeds {MAX_MESSAGE_LEN}-byte limit"
+            )));
+        }
         return Ok(raw.to_vec());
     }
     let Ok(utf8) = core::str::from_utf8(raw) else {
-        if tx::parse_tx(raw, true).is_ok() {
+        if raw.len() <= MAX_MESSAGE_LEN && tx::parse_tx(raw, true).is_ok() {
             return Ok(raw.to_vec());
         }
         return Err(CliError::UnreadableInput(
@@ -420,40 +553,72 @@ pub fn load_input_bytes(raw: &[u8]) -> Result<Vec<u8>, CliError> {
         return Err(CliError::UnreadableInput("whitespace-only input".into()));
     }
 
-    let mut scanner = Scanner::new();
-    let mut completed: Option<Vec<u8>> = None;
-    for (idx, line) in lines.iter().enumerate() {
-        match scanner.receive(line) {
-            Ok(Progress::Complete(payload)) => {
-                completed = Some(payload.bytes().to_vec());
-            }
-            Ok(Progress::Incomplete { .. }) => {}
-            Err(ScanError::Text(_)) if lines.len() == 1 => {
-                // Single-line Base64 that does not begin with `cHNidP` (for
-                // example a malformed-magic PSBT fixture) still decodes to raw
-                // bytes so `aegis_check::decode` reports `Malformed(BadMagic)`.
-                if let Ok(b64) = text::base64_decode(line) {
-                    if !b64.is_empty() {
-                        return Ok(b64);
+    if is_qr_frame_line(lines[0]) {
+        let mut scanner = Scanner::new();
+        for (idx, line) in lines.iter().enumerate() {
+            match scanner.receive(line) {
+                Ok(Progress::Complete(payload)) => {
+                    if idx + 1 < lines.len() {
+                        return Err(CliError::UnreadableInput(format!(
+                            "unexpected trailing frame or text on line {} after completed QR payload",
+                            idx + 2
+                        )));
                     }
+                    return Ok(payload.bytes().to_vec());
                 }
-                return Err(CliError::UnreadableInput(format!(
-                    "unrecognized single-frame text on line {}",
-                    idx + 1
-                )));
-            }
-            Err(err) => {
-                return Err(CliError::UnreadableInput(format!(
-                    "QR/frame error on line {}: {err:?}",
-                    idx + 1
-                )));
+                Ok(Progress::Incomplete { .. }) => {}
+                Err(err) => {
+                    return Err(CliError::UnreadableInput(format!(
+                        "QR/frame error on line {}: {err:?}",
+                        idx + 1
+                    )));
+                }
             }
         }
+        return Err(CliError::UnreadableInput(
+            "incomplete multipart QR frame sequence".into(),
+        ));
     }
 
-    completed.ok_or_else(|| {
-        CliError::UnreadableInput("incomplete multipart QR frame sequence".into())
-    })
+    if lines.iter().skip(1).any(|l| is_qr_frame_line(l)) {
+        return Err(CliError::UnreadableInput(
+            "mixed plain-text and QR frame lines".into(),
+        ));
+    }
+
+    let mut joined = String::with_capacity(utf8.len());
+    for line in &lines {
+        if line.bytes().any(|b| b.is_ascii_whitespace()) {
+            return Err(CliError::UnreadableInput(
+                "unexpected internal whitespace inside encoded payload line".into(),
+            ));
+        }
+        joined.push_str(line);
+    }
+
+    if let Ok(bytes) = text::hex_decode(&joined) {
+        if !bytes.is_empty() {
+            if bytes.len() > MAX_MESSAGE_LEN {
+                return Err(CliError::UnreadableInput(format!(
+                    "decoded hex payload exceeds {MAX_MESSAGE_LEN}-byte limit"
+                )));
+            }
+            return Ok(bytes);
+        }
+    }
+    if let Ok(bytes) = text::base64_decode(&joined) {
+        if !bytes.is_empty() {
+            if bytes.len() > MAX_MESSAGE_LEN {
+                return Err(CliError::UnreadableInput(format!(
+                    "decoded base64 payload exceeds {MAX_MESSAGE_LEN}-byte limit"
+                )));
+            }
+            return Ok(bytes);
+        }
+    }
+    Err(CliError::UnreadableInput(
+        "unrecognized text encoding (expected QR frames, Base64, or hex PSBT/transaction)".into(),
+    ))
 }
 
 /// Largest payload (PSBT, signed return or QR text) the CLI reads from a file
@@ -477,6 +642,16 @@ pub fn read_limited<R: std::io::Read>(r: R, what: &str) -> Result<Vec<u8>, CliEr
     Ok(buf)
 }
 
+/// Open `path`, read at most [`MAX_INPUT_BYTES`], and validate UTF-8.
+pub fn read_utf8_file_limited(path: &Path, what: &str) -> Result<String, CliError> {
+    let file = std::fs::File::open(path)
+        .map_err(|e| CliError::Io(format!("failed to read {what} '{}': {e}", path.display())))?;
+    let bytes = read_limited(file, &format!("{what} '{}'", path.display()))?;
+    String::from_utf8(bytes).map_err(|e| {
+        CliError::Config(format!("{what} '{}' is not valid UTF-8: {e}", path.display()))
+    })
+}
+
 /// A temporary sibling path for an atomic write: `<path>.tmp.<pid>.<random>`.
 /// The suffix comes from std's per-process random hash keys, so another local
 /// user cannot predict it.
@@ -488,13 +663,18 @@ pub fn temp_name(path: &str) -> String {
     format!("{path}.tmp.{}.{:016x}", std::process::id(), h.finish())
 }
 
-/// Create `path` only if nothing exists there (`O_CREAT | O_EXCL`), so a
-/// pre-placed file or symlink is never followed or truncated.
+/// Create `path` only if nothing exists there (`O_CREAT | O_EXCL`) with
+/// owner-only (`0o600` on Unix) permissions, so a pre-placed file or symlink is
+/// never followed or truncated and sensitive state/evidence is not world-readable.
 pub fn create_new_file(path: &std::path::Path) -> Result<std::fs::File, CliError> {
-    std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)
         .map_err(|e| CliError::Io(format!("failed to create '{}': {e}", path.display())))
 }
 

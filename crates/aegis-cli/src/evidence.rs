@@ -34,6 +34,7 @@ pub fn is_presign_tampering(f: &Finding) -> bool {
     matches!(
         f,
         UnknownOutput(_)
+            | NonStandardOutput(_)
             | SelfInPayment(_)
             | RelativeTimelock(_)
             | OutputClaimsOwner(_)
