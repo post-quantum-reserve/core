@@ -6,8 +6,13 @@ use aegis_check::rules::{
     Account, Approval, CapKind, Chain, ChainState, Context, DerivedKey, HoldRecord, Intended,
     KeyOrigin, OutPoint, Payee, PerChain, Rules, ScriptKind, TxOut,
 };
-use aegis_check::state::MAX_WINDOW;
+use aegis_check::state::{PayeeEntry, MAX_WINDOW};
 use aegis_check::tx::{self, Tx};
+use aegis_qr::account::{
+    AccountProgress, AccountScanner, AccountScript, CoinNetwork, EnrolledAccount,
+    EnrolledDescriptor,
+};
+use aegis_qr::bip21::{is_bip21, parse_bip21, MAX_MONEY_SATS};
 use serde_json::Value;
 
 use crate::codec::{
@@ -17,6 +22,63 @@ use crate::codec::{
 };
 use crate::error::CliError;
 
+/// A parsed BIP 21 payment request (`bitcoin:<address>?amount=<btc>...`, §5.2)
+/// whose address has been decoded and network-checked into a locking script,
+/// ready to resolve against the active payee book (`context.json` in stateless
+/// runs, or durable `state.json` in `--state` runs).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bip21Intended {
+    pub address: String,
+    pub script: Vec<u8>,
+    pub amount: u64,
+}
+
+impl Bip21Intended {
+    fn unenrolled_payee_name<'a, I>(&self, names: I) -> String
+    where
+        I: IntoIterator<Item = &'a str>,
+    {
+        let existing: Vec<&str> = names.into_iter().collect();
+        let mut candidate = format!("unenrolled:{}", self.address);
+        while existing.contains(&candidate.as_str()) {
+            candidate.push('_');
+        }
+        candidate
+    }
+
+    /// Resolve against a `Context` payee list (`rules::Payee`). When no
+    /// enrolled payee owns `self.script`, returns a non-colliding unenrolled
+    /// payee name so `aegis_check::rules::check` deterministically `REJECT`s
+    /// the payment (§5.2).
+    pub fn resolve_in_payees(&self, payees: &[Payee]) -> Intended {
+        let payee = match payees.iter().find(|p| p.scripts.contains(&self.script)) {
+            Some(p) => p.name.clone(),
+            None => self.unenrolled_payee_name(payees.iter().map(|p| p.name.as_str())),
+        };
+        Intended {
+            payee,
+            amount: self.amount,
+            script: Some(self.script.clone()),
+        }
+    }
+
+    /// Resolve against durable `State` payee entries (`state::PayeeEntry`).
+    pub fn resolve_in_state(&self, payees: &[PayeeEntry]) -> Intended {
+        let payee = match payees
+            .iter()
+            .find(|p| p.addresses.iter().any(|a| a.script == self.script))
+        {
+            Some(p) => p.name.clone(),
+            None => self.unenrolled_payee_name(payees.iter().map(|p| p.name.as_str())),
+        };
+        Intended {
+            payee,
+            amount: self.amount,
+            script: Some(self.script.clone()),
+        }
+    }
+}
+
 /// Owner verification context loaded from JSON, paired with the bound network
 /// and any full previous transactions held by the chain source for Relay
 /// rebuilds (§3.1, §5.5).
@@ -25,10 +87,14 @@ pub struct LoadedContext {
     pub network: Network,
     pub ctx: Context,
     pub prev_txs: Vec<Tx>,
-    /// The enrolled account (`descriptor` or `xpub` mode), so a stateful
+    /// The enrolled account (`descriptor`, `xpub`, or `ur` mode), so a stateful
     /// command can derive the owner's keys for the state's own window (§5.3).
     /// `None` in `keys` mode, where the listed keys are all there is.
     pub enrollment: Option<Enrollment>,
+    /// When the intended payment came from a BIP 21 request (§5.2), preserved
+    /// so `--state` commands resolve enrollment against `state.json`'s payee
+    /// book rather than `context.json`'s `payees`.
+    pub bip21_intended: Option<Bip21Intended>,
 }
 
 fn req_field<'a>(obj: &'a Value, key: &str) -> Result<&'a Value, CliError> {
@@ -37,15 +103,14 @@ fn req_field<'a>(obj: &'a Value, key: &str) -> Result<&'a Value, CliError> {
 }
 
 fn req_u64(obj: &Value, key: &str) -> Result<u64, CliError> {
-    req_field(obj, key)?
-        .as_u64()
-        .ok_or_else(|| CliError::Config(format!("field '{key}' must be an unsigned 64-bit integer")))
+    req_field(obj, key)?.as_u64().ok_or_else(|| {
+        CliError::Config(format!("field '{key}' must be an unsigned 64-bit integer"))
+    })
 }
 
 fn req_u32(obj: &Value, key: &str) -> Result<u32, CliError> {
     let n = req_u64(obj, key)?;
-    u32::try_from(n)
-        .map_err(|_| CliError::Config(format!("field '{key}' ({n}) exceeds u32::MAX")))
+    u32::try_from(n).map_err(|_| CliError::Config(format!("field '{key}' ({n}) exceeds u32::MAX")))
 }
 
 fn req_str<'a>(obj: &'a Value, key: &str) -> Result<&'a str, CliError> {
@@ -122,7 +187,10 @@ fn nested_or_flat<'a>(obj: &'a Value, nested: &str, flat: &[&str]) -> Result<&'a
     match obj.get(nested) {
         None | Some(Value::Null) => Ok(obj),
         Some(inner) => {
-            if let Some(f) = flat.iter().find(|f| obj.get(**f).is_some_and(|v| !v.is_null())) {
+            if let Some(f) = flat
+                .iter()
+                .find(|f| obj.get(**f).is_some_and(|v| !v.is_null()))
+            {
                 return Err(CliError::Config(format!(
                     "'{nested}' and flat '{f}' given together"
                 )));
@@ -140,7 +208,9 @@ fn opt_object<'a>(obj: &'a Value, key: &str) -> Result<Option<&'a Value>, CliErr
     match obj.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(v) if v.is_object() => Ok(Some(v)),
-        Some(_) => Err(CliError::Config(format!("'{key}' must be an object or null"))),
+        Some(_) => Err(CliError::Config(format!(
+            "'{key}' must be an object or null"
+        ))),
     }
 }
 
@@ -240,10 +310,79 @@ fn parse_path_value(v: &Value) -> Result<Vec<u32>, CliError> {
     }
 }
 
-fn parse_account(
-    network: Network,
-    obj: &Value,
-) -> Result<(Account, Option<Enrollment>), CliError> {
+fn parse_ur_script(s: &str) -> Result<AccountScript, CliError> {
+    match s {
+        "p2wpkh" | "wpkh" => Ok(AccountScript::P2wpkh),
+        "p2tr" | "tr" => Ok(AccountScript::P2tr),
+        "p2sh-p2wpkh" | "sh-wpkh" => Ok(AccountScript::P2shP2wpkh),
+        "p2pkh" | "pkh" => Ok(AccountScript::P2pkh),
+        other => Err(CliError::Config(format!(
+            "unknown account 'ur_script' '{other}' (expected 'p2wpkh' or 'p2tr')"
+        ))),
+    }
+}
+
+fn parse_account_ur_frames(ur_val: &Value) -> Result<EnrolledAccount, CliError> {
+    let frames: Vec<&str> = if let Some(s) = ur_val.as_str() {
+        s.lines().map(str::trim).filter(|l| !l.is_empty()).collect()
+    } else if let Some(arr) = ur_val.as_array() {
+        let mut out = Vec::with_capacity(arr.len());
+        for (idx, item) in arr.iter().enumerate() {
+            let s = item.as_str().ok_or_else(|| {
+                CliError::Config(format!("account 'ur' frame {} must be a string", idx + 1))
+            })?;
+            let trimmed = s.trim();
+            if trimmed.is_empty() || trimmed.contains(['\n', '\r']) {
+                return Err(CliError::Config(format!(
+                    "account 'ur' array element {} must be a single non-empty UR frame",
+                    idx + 1
+                )));
+            }
+            out.push(trimmed);
+        }
+        out
+    } else {
+        return Err(CliError::Config(
+            "account 'ur' must be a UR string or an array of UR frame strings".into(),
+        ));
+    };
+
+    if frames.is_empty() {
+        return Err(CliError::Config(
+            "account 'ur' contains no UR frames".into(),
+        ));
+    }
+
+    let mut scanner = AccountScanner::new();
+    for (idx, frame) in frames.iter().enumerate() {
+        match scanner.receive(frame) {
+            Ok(AccountProgress::Complete(enrolled)) => {
+                if idx + 1 < frames.len() {
+                    return Err(CliError::Config(format!(
+                        "unexpected trailing UR frame {} after completed account enrollment",
+                        idx + 2
+                    )));
+                }
+                return Ok(enrolled);
+            }
+            Ok(AccountProgress::Incomplete { .. }) => {}
+            Err(err) => {
+                return Err(CliError::Config(format!(
+                    "invalid account enrollment UR on frame {}: {err:?}",
+                    idx + 1
+                )));
+            }
+        }
+    }
+    Err(CliError::Config(
+        "incomplete multipart account enrollment UR".into(),
+    ))
+}
+
+fn parse_account(network: Network, obj: &Value) -> Result<(Account, Option<Enrollment>), CliError> {
+    if !obj.is_object() {
+        return Err(CliError::Config("'account' must be an object".into()));
+    }
     let highest_used = match opt_object(obj, "highest_used")? {
         Some(hu) => PerChain {
             external: opt_u32(hu, "external")?,
@@ -273,11 +412,17 @@ fn parse_account(
 
     let has_desc = obj.get("descriptor").is_some_and(|v| !v.is_null());
     let has_xpub = obj.get("xpub").is_some_and(|v| !v.is_null());
+    let has_ur = obj.get("ur").is_some_and(|v| !v.is_null());
     let has_keys = obj.get("keys").is_some_and(|v| !v.is_null());
-    let modes = (has_desc as u8) + (has_xpub as u8) + (has_keys as u8);
+    let modes = (has_desc as u8) + (has_xpub as u8) + (has_ur as u8) + (has_keys as u8);
     if modes > 1 {
         return Err(CliError::Config(
-            "account must specify only one of 'descriptor', 'xpub', or 'keys'".into(),
+            "account must specify only one of 'descriptor', 'xpub', 'ur', or 'keys'".into(),
+        ));
+    }
+    if !has_ur && obj.get("ur_script").is_some_and(|v| !v.is_null()) {
+        return Err(CliError::Config(
+            "'ur_script' is only valid when account specifies 'ur'".into(),
         ));
     }
 
@@ -287,6 +432,81 @@ fn parse_account(
         if !xpub_matches_network(&enrollment.xpub, network) {
             return Err(CliError::Config(format!(
                 "account descriptor xpub version does not match network '{}'",
+                network_name(network)
+            )));
+        }
+        let account = enrollment.account(highest_used, window);
+        return Ok((account, Some(enrollment)));
+    }
+
+    if has_ur {
+        for forbidden in ["kind", "fingerprint", "account_path"] {
+            if obj.get(forbidden).is_some_and(|v| !v.is_null()) {
+                return Err(CliError::Config(format!(
+                    "account 'ur' must not be combined with '{forbidden}'"
+                )));
+            }
+        }
+        let want_script = match obj.get("ur_script") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let s = v.as_str().ok_or_else(|| {
+                    CliError::Config("account 'ur_script' must be a string or null".into())
+                })?;
+                Some(parse_ur_script(s)?)
+            }
+        };
+        let enrolled = parse_account_ur_frames(req_field(obj, "ur")?)?;
+        let chosen: &EnrolledDescriptor = match want_script {
+            Some(want) => {
+                let matches: Vec<&EnrolledDescriptor> = enrolled
+                    .descriptors
+                    .iter()
+                    .filter(|d| d.script == want)
+                    .collect();
+                match matches.as_slice() {
+                    [single] => single,
+                    [] => {
+                        return Err(CliError::Config(format!(
+                            "account UR contains no {want:?} descriptor"
+                        )));
+                    }
+                    _ => {
+                        return Err(CliError::Config(format!(
+                            "account UR contains multiple {want:?} descriptors; export a single account descriptor"
+                        )));
+                    }
+                }
+            }
+            None => match enrolled.descriptors.as_slice() {
+                [single] => single,
+                [] => {
+                    return Err(CliError::Config(
+                        "account UR contains no descriptors".into(),
+                    ));
+                }
+                _ => {
+                    return Err(CliError::Config(
+                        "account UR contains multiple descriptors; set 'ur_script' ('p2wpkh' or 'p2tr') to select one".into(),
+                    ));
+                }
+            },
+        };
+        let want_coin_net = match network {
+            Network::Mainnet => CoinNetwork::Mainnet,
+            Network::Testnet | Network::Signet | Network::Regtest => CoinNetwork::Testnet,
+        };
+        if chosen.network != want_coin_net {
+            return Err(CliError::Config(format!(
+                "account UR coin network ({:?}) does not match context network '{}'",
+                chosen.network,
+                network_name(network)
+            )));
+        }
+        let enrollment = parse_descriptor(&chosen.to_descriptor_string())?;
+        if !xpub_matches_network(&enrollment.xpub, network) {
+            return Err(CliError::Config(format!(
+                "account UR xpub version does not match network '{}'",
                 network_name(network)
             )));
         }
@@ -368,7 +588,7 @@ fn parse_account(
     }
 
     Err(CliError::Config(
-        "account must specify 'descriptor', 'xpub', or 'keys'".into(),
+        "account must specify 'descriptor', 'xpub', 'ur', or 'keys'".into(),
     ))
 }
 
@@ -380,9 +600,7 @@ fn parse_payees(network: Network, account: &Account, val: &Value) -> Result<Vec<
     for item in arr {
         let name = req_str(item, "name")?.to_string();
         if out.iter().any(|p: &Payee| p.name == name) {
-            return Err(CliError::Config(format!(
-                "duplicate payee name '{name}'"
-            )));
+            return Err(CliError::Config(format!("duplicate payee name '{name}'")));
         }
         let mut scripts = Vec::new();
         if let Some(addrs) = item.get("addresses") {
@@ -492,7 +710,10 @@ fn parse_history(val: Option<&Value>) -> Result<Vec<Approval>, CliError> {
                         })?;
                         paid.push((n.to_string(), amt));
                     } else {
-                        paid.push((req_str(entry, "payee")?.to_string(), req_u64(entry, "amount")?));
+                        paid.push((
+                            req_str(entry, "payee")?.to_string(),
+                            req_u64(entry, "amount")?,
+                        ));
                     }
                 }
             }
@@ -525,7 +746,9 @@ fn parse_chain(network: Network, val: &Value) -> Result<(ChainState, Vec<Tx>), C
                 })?;
                 let raw = hex_decode(hex_str)?;
                 let parsed = tx::parse_tx(&raw, true).map_err(|e| {
-                    CliError::Config(format!("invalid raw transaction in 'chain.prev_txs': {e:?}"))
+                    CliError::Config(format!(
+                        "invalid raw transaction in 'chain.prev_txs': {e:?}"
+                    ))
                 })?;
                 prev_txs.push(parsed);
             }
@@ -596,18 +819,18 @@ fn parse_chain(network: Network, val: &Value) -> Result<(ChainState, Vec<Tx>), C
                 .as_array()
                 .ok_or_else(|| CliError::Config("'chain.used' must be an array".into()))?;
             for item in arr {
-                let s = item
-                    .as_str()
-                    .ok_or_else(|| CliError::Config("'chain.used' entries must be strings".into()))?;
+                let s = item.as_str().ok_or_else(|| {
+                    CliError::Config("'chain.used' entries must be strings".into())
+                })?;
                 used.push(hex_decode(s)?);
             }
         }
     }
     if let Some(ua_val) = val.get("used_addresses") {
         if !ua_val.is_null() {
-            let arr = ua_val
-                .as_array()
-                .ok_or_else(|| CliError::Config("'chain.used_addresses' must be an array".into()))?;
+            let arr = ua_val.as_array().ok_or_else(|| {
+                CliError::Config("'chain.used_addresses' must be an array".into())
+            })?;
             for item in arr {
                 let addr = item.as_str().ok_or_else(|| {
                     CliError::Config("'chain.used_addresses' entries must be strings".into())
@@ -640,7 +863,10 @@ fn parse_chain(network: Network, val: &Value) -> Result<(ChainState, Vec<Tx>), C
             for item in arr {
                 let op = parse_outpoint(item)?;
                 let count = req_u64(item, "count")?;
-                if confirmations.iter().any(|(o, _): &(OutPoint, u64)| *o == op) {
+                if confirmations
+                    .iter()
+                    .any(|(o, _): &(OutPoint, u64)| *o == op)
+                {
                     return Err(CliError::Config(format!(
                         "duplicate outpoint {}:{} in 'chain.confirmations'",
                         format_display_txid(&op.txid),
@@ -666,12 +892,90 @@ fn parse_chain(network: Network, val: &Value) -> Result<(ChainState, Vec<Tx>), C
     ))
 }
 
-fn parse_intended_json(network: Network, val: Option<&Value>) -> Result<Option<Intended>, CliError> {
+fn decode_bip21_uri(
+    network: Network,
+    uri: &str,
+    explicit_amount: Option<u64>,
+) -> Result<Bip21Intended, String> {
+    let parsed =
+        parse_bip21(uri).map_err(|e| format!("invalid BIP 21 payment request '{uri}': {e:?}"))?;
+    let script =
+        aegis_check::address::decode_address(network, &parsed.address).ok_or_else(|| {
+            format!(
+                "BIP 21 address '{}' is not a valid {} address",
+                parsed.address,
+                network_name(network)
+            )
+        })?;
+    let amount = match (parsed.amount_sats, explicit_amount) {
+        (Some(uri_amt), Some(exp_amt)) => {
+            if uri_amt != exp_amt {
+                return Err(format!(
+                    "conflicting BIP 21 'amount=' ({uri_amt} sats) and 'intended.amount' ({exp_amt} sats)"
+                ));
+            }
+            uri_amt
+        }
+        (Some(uri_amt), None) => uri_amt,
+        (None, Some(exp_amt)) => {
+            if exp_amt == 0 || exp_amt > MAX_MONEY_SATS {
+                return Err(format!(
+                    "intended amount {exp_amt} sats must lie in 1..={MAX_MONEY_SATS}"
+                ));
+            }
+            exp_amt
+        }
+        (None, None) => {
+            return Err(format!(
+                "BIP 21 payment request '{uri}' is missing a required 'amount=' parameter"
+            ));
+        }
+    };
+    Ok(Bip21Intended {
+        address: parsed.address,
+        script,
+        amount,
+    })
+}
+
+fn parse_intended_json(
+    network: Network,
+    payees: &[Payee],
+    val: Option<&Value>,
+) -> Result<(Option<Intended>, Option<Bip21Intended>), CliError> {
     let Some(v) = val else {
-        return Ok(None);
+        return Ok((None, None));
     };
     if v.is_null() {
-        return Ok(None);
+        return Ok((None, None));
+    }
+    if let Some(uri) = v.as_str() {
+        let bip = decode_bip21_uri(network, uri, None).map_err(CliError::Config)?;
+        let resolved = bip.resolve_in_payees(payees);
+        return Ok((Some(resolved), Some(bip)));
+    }
+    if !v.is_object() {
+        return Err(CliError::Config(
+            "'intended' must be an object, a BIP 21 URI string, or null".into(),
+        ));
+    }
+    if let Some(bip_val) = v.get("bip21") {
+        if !bip_val.is_null() {
+            for forbidden in ["payee", "name", "address", "script"] {
+                if v.get(forbidden).is_some_and(|f| !f.is_null()) {
+                    return Err(CliError::Config(format!(
+                        "'intended.bip21' must not be combined with 'intended.{forbidden}'"
+                    )));
+                }
+            }
+            let uri = bip_val
+                .as_str()
+                .ok_or_else(|| CliError::Config("'intended.bip21' must be a string".into()))?;
+            let explicit_amount = opt_u64(v, "amount")?;
+            let bip = decode_bip21_uri(network, uri, explicit_amount).map_err(CliError::Config)?;
+            let resolved = bip.resolve_in_payees(payees);
+            return Ok((Some(resolved), Some(bip)));
+        }
     }
     let payee_field = match v.get("payee") {
         None | Some(Value::Null) => None,
@@ -699,7 +1003,7 @@ fn parse_intended_json(network: Network, val: Option<&Value>) -> Result<Option<I
         (Some(p), None) | (None, Some(p)) => p.to_string(),
         (None, None) => {
             return Err(CliError::Config(
-                "'intended' must include 'payee' (or 'name')".into(),
+                "'intended' must include 'payee' (or 'name') or 'bip21'".into(),
             ));
         }
     };
@@ -736,11 +1040,14 @@ fn parse_intended_json(network: Network, val: Option<&Value>) -> Result<Option<I
         (None, Some(s)) => Some(s),
         (None, None) => None,
     };
-    Ok(Some(Intended {
-        payee,
-        amount,
-        script,
-    }))
+    Ok((
+        Some(Intended {
+            payee,
+            amount,
+            script,
+        }),
+        None,
+    ))
 }
 
 fn parse_cap_kind(val: &Value) -> Result<CapKind, CliError> {
@@ -826,7 +1133,7 @@ pub fn parse_context_json(json_str: &str) -> Result<LoadedContext, CliError> {
     let rules = parse_rules(req_field(&root, "rules")?)?;
     let history = parse_history(root.get("history"))?;
     let (chain, prev_txs) = parse_chain(network, req_field(&root, "chain")?)?;
-    let intended = parse_intended_json(network, root.get("intended"))?;
+    let (intended, bip21_intended) = parse_intended_json(network, &payees, root.get("intended"))?;
     let hold = parse_hold_json(root.get("hold"))?;
 
     Ok(LoadedContext {
@@ -843,7 +1150,29 @@ pub fn parse_context_json(json_str: &str) -> Result<LoadedContext, CliError> {
         },
         prev_txs,
         enrollment,
+        bip21_intended,
     })
+}
+
+/// True when `--intended <spec>` is a BIP 21 `bitcoin:` URI rather than the
+/// `<payee>:<sats>[:<address_or_script>]` shorthand (preserving a payee
+/// literally named `"bitcoin"` when followed by an integer satoshi amount).
+pub fn is_bip21_intended_spec(spec: &str) -> bool {
+    let trimmed = spec.trim();
+    if !is_bip21(trimmed) {
+        return false;
+    }
+    let rest = &trimmed["bitcoin:".len()..];
+    if rest.contains('?') {
+        return true;
+    }
+    let first_seg = rest.split(':').next().unwrap_or("");
+    !(!first_seg.is_empty() && first_seg.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// Parse `--intended bitcoin:<address>?amount=<btc>[&...]` into a [`Bip21Intended`].
+pub fn parse_bip21_intended_flag(network: Network, spec: &str) -> Result<Bip21Intended, CliError> {
+    decode_bip21_uri(network, spec, None).map_err(CliError::Usage)
 }
 
 /// Parse `--intended <payee>:<sats>[:<address_or_hex_script>]`.

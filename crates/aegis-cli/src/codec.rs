@@ -4,10 +4,10 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::path::Path;
 
-use aegis_check::address::{decode_segwit, Network};
+use aegis_check::address::Network;
 use aegis_check::bip32::{Enrollment, Xpub};
 use aegis_check::rules::{Chain, ScriptKind};
-use aegis_check::tx::{self, sha256d};
+use aegis_check::tx;
 use aegis_qr::{text, Progress, Scanner, MAX_MESSAGE_LEN};
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value};
@@ -15,7 +15,6 @@ use serde_json::{Map, Number, Value};
 use crate::error::CliError;
 
 const B64_ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-const B58_ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 
 // BIP 380 output-descriptor checksum tables.
 const DESC_INPUT_CHARSET: &[u8; 95] =
@@ -129,94 +128,23 @@ pub fn network_name(network: Network) -> &'static str {
 /// Decode a Base58Check legacy P2PKH or P2SH address for `network` into its
 /// locking script.
 pub fn decode_base58check_address(network: Network, addr: &str) -> Result<Vec<u8>, CliError> {
-    if addr.is_empty() || addr.len() > 40 {
-        return Err(CliError::Config(format!(
-            "invalid Base58Check address length for '{addr}'"
-        )));
-    }
-    let mut acc: Vec<u8> = Vec::new();
-    for c in addr.bytes() {
-        let digit = B58_ALPHABET
-            .iter()
-            .position(|&b| b == c)
-            .ok_or_else(|| CliError::Config(format!("invalid Base58 character in '{addr}'")))?;
-        let mut carry = digit as u32;
-        for byte in &mut acc {
-            carry += (*byte as u32) * 58;
-            *byte = (carry & 0xff) as u8;
-            carry >>= 8;
-        }
-        while carry > 0 {
-            acc.push((carry & 0xff) as u8);
-            carry >>= 8;
-        }
-    }
-    let leading_zeros = addr.bytes().take_while(|&b| b == b'1').count();
-    let mut raw = vec![0u8; leading_zeros];
-    raw.extend(acc.iter().rev().copied());
-    if raw.len() != 25 {
-        return Err(CliError::Config(format!(
-            "Base58Check address '{addr}' decoded to {} bytes, expected 25",
-            raw.len()
-        )));
-    }
-    let check = sha256d(&raw[..21]);
-    if check[..4] != raw[21..25] {
-        return Err(CliError::Config(format!(
-            "Base58Check checksum mismatch for '{addr}'"
-        )));
-    }
-    let (p2pkh_ver, p2sh_ver) = match network {
-        Network::Mainnet => (0x00u8, 0x05u8),
-        Network::Testnet | Network::Signet | Network::Regtest => (0x6fu8, 0xc4u8),
-    };
-    let ver = raw[0];
-    let payload = &raw[1..21];
-    if ver == p2pkh_ver {
-        let mut script = Vec::with_capacity(25);
-        script.extend_from_slice(&[0x76, 0xa9, 0x14]);
-        script.extend_from_slice(payload);
-        script.extend_from_slice(&[0x88, 0xac]);
-        Ok(script)
-    } else if ver == p2sh_ver {
-        let mut script = Vec::with_capacity(23);
-        script.extend_from_slice(&[0xa9, 0x14]);
-        script.extend_from_slice(payload);
-        script.push(0x87);
-        Ok(script)
-    } else {
-        Err(CliError::Config(format!(
-            "Base58Check version 0x{ver:02x} not valid on {}",
+    aegis_check::address::decode_base58check(network, addr).ok_or_else(|| {
+        CliError::Config(format!(
+            "invalid Base58Check address '{addr}' for network {}",
             network_name(network)
-        )))
-    }
+        ))
+    })
 }
 
 /// Decode a Bitcoin address (Bech32, Bech32m, or Base58Check P2PKH/P2SH) bound
 /// to `network` into its locking script.
 pub fn decode_address(network: Network, addr: &str) -> Result<Vec<u8>, CliError> {
-    let has_lower = addr.bytes().any(|b| b.is_ascii_lowercase());
-    let has_upper = addr.bytes().any(|b| b.is_ascii_uppercase());
-    let lower = addr.to_ascii_lowercase();
-    let looks_segwit =
-        lower.starts_with("bc1") || lower.starts_with("tb1") || lower.starts_with("bcrt1");
-    if looks_segwit {
-        if has_lower && has_upper {
-            return Err(CliError::Config(format!(
-                "mixed-case segwit address '{addr}'"
-            )));
-        }
-        let want_prefix = format!("{}1", network.hrp());
-        if !lower.starts_with(&want_prefix) {
-            return Err(CliError::Config(format!(
-                "segwit address '{addr}' does not match network {}",
-                network_name(network)
-            )));
-        }
-        return decode_segwit(network.hrp(), &lower)
-            .ok_or_else(|| CliError::Config(format!("invalid segwit address '{addr}'")));
-    }
-    decode_base58check_address(network, addr)
+    aegis_check::address::decode_address(network, addr).ok_or_else(|| {
+        CliError::Config(format!(
+            "invalid Bitcoin address '{addr}' for network {}",
+            network_name(network)
+        ))
+    })
 }
 
 fn descsum_polymod(symbols: &[u8]) -> u64 {
@@ -328,21 +256,16 @@ pub fn parse_descriptor(desc: &str) -> Result<Enrollment, CliError> {
         trimmed
     };
 
-    let (kind, inner) = if let Some(rest) = body
-        .strip_prefix("wpkh(")
-        .and_then(|s| s.strip_suffix(')'))
-    {
-        (ScriptKind::P2wpkh, rest)
-    } else if let Some(rest) = body
-        .strip_prefix("tr(")
-        .and_then(|s| s.strip_suffix(')'))
-    {
-        (ScriptKind::P2tr, rest)
-    } else {
-        return Err(CliError::Config(
-            "descriptor must be wpkh(...) or tr(...) single-key key-path".into(),
-        ));
-    };
+    let (kind, inner) =
+        if let Some(rest) = body.strip_prefix("wpkh(").and_then(|s| s.strip_suffix(')')) {
+            (ScriptKind::P2wpkh, rest)
+        } else if let Some(rest) = body.strip_prefix("tr(").and_then(|s| s.strip_suffix(')')) {
+            (ScriptKind::P2tr, rest)
+        } else {
+            return Err(CliError::Config(
+                "descriptor must be wpkh(...) or tr(...) single-key key-path".into(),
+            ));
+        };
 
     if inner.contains(',') {
         return Err(CliError::Config(
@@ -353,9 +276,9 @@ pub fn parse_descriptor(desc: &str) -> Result<Enrollment, CliError> {
     let after_bracket = inner.strip_prefix('[').ok_or_else(|| {
         CliError::Config("descriptor must include [fingerprint/account_path] key origin".into())
     })?;
-    let (origin_str, key_expr) = after_bracket.split_once(']').ok_or_else(|| {
-        CliError::Config("unclosed '[' in descriptor key origin".into())
-    })?;
+    let (origin_str, key_expr) = after_bracket
+        .split_once(']')
+        .ok_or_else(|| CliError::Config("unclosed '[' in descriptor key origin".into()))?;
     let (fp_hex, path_str) = match origin_str.split_once('/') {
         Some((fp, p)) => (fp, p),
         None => (origin_str, ""),
@@ -460,7 +383,7 @@ impl<'de> Deserialize<'de> for StrictJson {
                 Ok(StrictJson(Value::String(v)))
             }
 
-            fn visit_none<E>(self, ) -> Result<StrictJson, E> {
+            fn visit_none<E>(self) -> Result<StrictJson, E> {
                 Ok(StrictJson(Value::Null))
             }
 
@@ -503,8 +426,8 @@ impl<'de> Deserialize<'de> for StrictJson {
 /// Parse JSON while rejecting duplicate object keys (including `\uXXXX`-escaped
 /// duplicates) and floating-point literals (`L-261216-7tvl`, `L003`).
 pub(crate) fn parse_json_no_dup_keys(raw: &str, label: &str) -> Result<Value, CliError> {
-    let StrictJson(val) = serde_json::from_str(raw)
-        .map_err(|e| CliError::Config(format!("invalid {label}: {e}")))?;
+    let StrictJson(val) =
+        serde_json::from_str(raw).map_err(|e| CliError::Config(format!("invalid {label}: {e}")))?;
     Ok(val)
 }
 
@@ -648,7 +571,10 @@ pub(crate) fn read_utf8_file_limited(path: &Path, what: &str) -> Result<String, 
         .map_err(|e| CliError::Io(format!("failed to read {what} '{}': {e}", path.display())))?;
     let bytes = read_limited(file, &format!("{what} '{}'", path.display()))?;
     String::from_utf8(bytes).map_err(|e| {
-        CliError::Config(format!("{what} '{}' is not valid UTF-8: {e}", path.display()))
+        CliError::Config(format!(
+            "{what} '{}' is not valid UTF-8: {e}",
+            path.display()
+        ))
     })
 }
 
@@ -690,7 +616,12 @@ pub fn sync_parent_dir(path: &std::path::Path) -> Result<(), CliError> {
         };
         std::fs::File::open(parent)
             .and_then(|d| d.sync_all())
-            .map_err(|e| CliError::Io(format!("failed to sync directory '{}': {e}", parent.display())))?;
+            .map_err(|e| {
+                CliError::Io(format!(
+                    "failed to sync directory '{}': {e}",
+                    parent.display()
+                ))
+            })?;
     }
     #[cfg(not(unix))]
     let _ = path;
@@ -703,7 +634,10 @@ mod tests {
     fn read_limited_refuses_input_over_the_limit() {
         use std::io::Read;
         let at_limit = std::io::repeat(0).take(MAX_INPUT_BYTES);
-        assert_eq!(read_limited(at_limit, "x").map(|v| v.len() as u64), Ok(MAX_INPUT_BYTES));
+        assert_eq!(
+            read_limited(at_limit, "x").map(|v| v.len() as u64),
+            Ok(MAX_INPUT_BYTES)
+        );
         let over = std::io::repeat(0).take(MAX_INPUT_BYTES + 1);
         assert!(matches!(read_limited(over, "x"), Err(CliError::Io(_))));
     }
@@ -711,7 +645,9 @@ mod tests {
     #[test]
     fn temp_names_differ_and_create_new_never_follows_an_existing_path() {
         let dir = std::env::temp_dir().join(format!("aegis_cli_codec_{}", std::process::id()));
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).ok();
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| e.to_string())
+            .ok();
         let base = dir.join("state.json");
         let base_s = base.to_string_lossy().to_string();
         assert_ne!(temp_name(&base_s), temp_name(&base_s));
@@ -774,7 +710,10 @@ mod tests {
         let upper = address(Network::Regtest, &p2tr)
             .expect("addr")
             .to_ascii_uppercase();
-        assert_eq!(decode_address(Network::Regtest, &upper).expect("upper"), p2tr);
+        assert_eq!(
+            decode_address(Network::Regtest, &upper).expect("upper"),
+            p2tr
+        );
         let mut mixed = upper.clone();
         mixed.replace_range(0..1, "b");
         assert!(decode_address(Network::Regtest, &mixed).is_err());
