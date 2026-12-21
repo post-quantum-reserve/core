@@ -1,0 +1,65 @@
+# `aegis-cli` — Aegis Phone Verifier Command-Line Checker
+
+Command-line driver, P01 byte-fixture acceptance runner, durable-state Relay workflow (`confirm` / `release` / `cancel` / `sync-spends`), §7 tampering evidence exporter, and Bitcoin Core `v29.0.0` differential test suite for the Aegis phone verifier ([`aegis/phone-verifier.md`](../../aegis/phone-verifier.md) §§3.1, 4–7, 10–11; [`aegis/roadmap.md`](../../aegis/roadmap.md) §1 pieces 8, 9, 14 and §2 Phase 1 exit).
+
+`aegis-cli` wraps [`aegis-check`](../aegis-check) and [`aegis-qr`](../aegis-qr) without duplicating rule logic.
+
+## Subcommands & Exit Codes
+
+```bash
+# 1. Pre-sign PSBT verification (§§5.1–5.3, 5.5–5.6) and §6 summary screen
+cargo run -p aegis-cli -- check --context context.json --psbt payment.psbt [--state state.json] [--export-evidence ev.json] [--json]
+
+# 2. Owner confirmation, timed hold, cancellation & spend reconciliation (§§3.1, 4.2–4.3, 5.2–5.3, 5.6).
+#    `confirm` and `release` are the only commands that emit a Relay PSBT, and only on MATCH,
+#    after recording the approval (debit, reservations) in the state file.
+cargo run -p aegis-cli -- confirm --context context.json --state state.json --psbt payment.psbt [--format base64|hex|ur|raw]
+cargo run -p aegis-cli -- release --context context.json --state state.json --psbt payment.psbt [--format base64|hex|ur|raw]
+cargo run -p aegis-cli -- cancel --state state.json --txid <txid_display_hex>
+cargo run -p aegis-cli -- sync-spends --state state.json --spends spends.json --now <unix> --mtp <unix>
+
+# 3. Signed-return verification (§5.4) — emits broadcast tx hex ONLY on MATCH.
+#    With --state it also requires a released approval for the payment in the state file;
+#    without --state it is a stateless check of the signed return against the given PSBT.
+cargo run -p aegis-cli -- check-signed --context context.json --approved-psbt payment.psbt --signed signed.psbt [--state state.json] [--export-evidence ev.json]
+```
+
+Input payloads (`--psbt`, `--approved-psbt`, `--signed`, or `-` for `stdin`) accept (up to 16 MiB) raw binary `.psbt` / `.txn` files, RFC 4648 Base64, hex, single- or multi-frame BC-UR (`ur:crypto-psbt`, `ur:psbt`), and BBQr (`B$...`) frame sequences.
+
+| Exit code | Meaning | `confirm` / `release` / `check-signed` `stdout` (`check-signed --json` prints its JSON report once the signed return is checked; earlier input, state and approved-PSBT refusals print nothing) |
+| --- | --- | --- |
+| `0` | `MATCH` (or `cancel` / `sync-spends` success) | Rebuilt canonical PSBT v0 (`confirm` / `release`) or verified raw transaction hex (`check-signed`) |
+| `1` | CLI usage, flag, or configuration/file I/O error | Empty (`0` bytes) |
+| `2` | `WAIT` (cooling-off or cap exceeded; timed hold started or still active) | Empty (`0` bytes) |
+| `3` | `HOLD` (missing evidence, unreadable QR, or soft policy refusal) | Empty (`0` bytes) |
+| `4` | `REJECT` (definite rule violation, malformed PSBT, or tampering) | Empty (`0` bytes) |
+
+`--intended <payee>:<sats>[:<address_or_script>]` and `--now <unix_seconds>` apply to `check`, `confirm`, `release` and `check-signed`. `--disallow-rbf` and `--allow-rbf <true|false>` apply to `check` and `check-signed` for that run only and are never written to the state file; `confirm` and `release` refuse them, because a looser rule takes effect only after the §5.6 delay (`State::set`). `--export-evidence <file.json>` applies to `check`, `confirm` and `check-signed`. When the checked payload is rejected (a pre-sign rule REJECT or malformed PSBT on `check`/`confirm`, or a REJECT of the signed return on `check-signed`), it writes an atomic JSON bundle recording the rejected bytes (hex + SHA-256), findings, §7 tampering classification, and—when a signature already exists on `check-signed`—the §7 step 5 emergency self-transfer advisory. A failed evidence write is reported on `stderr` and never changes the decision, exit code or `stdout`.
+
+**State file.** `confirm`, `release`, `cancel` and `sync-spends` hold an exclusive lock on `<state>.lock` for the whole load-check-commit, and each commit writes a new temp file, syncs it, renames it over the state file and syncs the directory before any PSBT is emitted.
+
+**Trust boundary.** The CLI trusts its context file, state file and `--now`: it is a reference driver and test harness for `aegis-check`, not the phone's security boundary.
+
+## Context JSON Schema
+
+- `network`: `"mainnet"` | `"testnet"` | `"signet"` | `"regtest"`.
+- `now`: Unix timestamp (`u64`).
+- `account`: Enrolled single-key BIP 84 (`wpkh([fp/84'/...]xpub/0/*)#checksum`) or BIP 86 (`tr([fp/86'/...]xpub/0/*)#checksum`) descriptor with optional BIP 380 checksum verification, explicit `{ "kind", "xpub", "fingerprint", "account_path" }`, or pre-derived `{ "kind", "fingerprint", "keys" }`, paired with `highest_used` and `window` (default `20` on both chains).
+- `payees`: Enrolled payees with `addresses` (Bech32, Bech32m, or legacy Base58Check P2PKH / P2SH decoded for `network`) and/or `scripts` (hex), `enrolled_at`, `cooling_off`, and optional `cap`, `day_cap`, `month_cap`.
+- `rules`: `fee_rate_cap`, `fee_cap`, `payment_cap`, `day_cap`, `month_cap`, `allow_rbf`.
+- `chain`: `tip`, `synced_at`, `mtp`, `utxos`, `prev_txs` (full witness-serialized transactions held by the chain source for P2WPKH Relay rebuilds), `used` / `used_addresses`, `reserved`, and `confirmations`. All `"txid"` strings use standard Bitcoin display order (big-endian hash hex, matching `bitcoin-cli` and block explorers).
+- `intended` / `hold`: Optional §5.2 intended payment and §5.6 timed-hold confirmation record. A context `hold` is refused when it would seed a new state file, since its approval and reservations are not in the context.
+
+## Fixtures & Provenance (`tests/data/`)
+
+All committed JSON fixtures under [`tests/data/`](./tests/data/) were generated by [`scripts/gen_core_fixtures.py`](./scripts/gen_core_fixtures.py) (stdlib Python 3.12 only) against a local **Bitcoin Core `v29.0.0`** (`x86_64-linux-gnu`). The script records the SHA-256 of the binaries it ran (`bitcoind` `e91640d84f5dbaaa0934831dc21e9e72434cec57359cb83cb75b877a81bf2794`, `bitcoin-cli` `58df490e9c98e802c8165a88e794c0abcd8f9dcc8439a2b46eac62b2875fecbe`) but does not check them against an expected value. Core's signed `SHA256SUMS` covers the release tarballs, not these binaries, so verify the tarball before extracting it if you regenerate. The tests replay the recorded Core output and assert these two hashes, so a corpus regenerated with another build must update them deliberately; they do not run Core.
+
+1. **[`p01_fixtures.json`](./tests/data/p01_fixtures.json) & [`p01_answer_key.json`](./tests/data/p01_answer_key.json):** All 32 P01 cases (`p01_00` honest baseline + `p01_01`..`p01_31` malicious-host cases from [`Vectors.lean`](../../lean/aegis-checker/AegisChecker/Vectors.lean)), materialized with real secp256k1 BIP 32 / BIP 84 keys, witness-stripped funding transactions, and BIP 174 PSBT v0 bytes. The P01 test also checks each case's decision and full findings list against Lean's exported vectors ([`vectors/aegis_checker_inputs.json`](../../vectors/aegis_checker_inputs.json)); the answer key keeps the fee, debit and a subset of required findings. Tested via subprocess invocations of `aegis-cli` in [`tests/p01_cli_acceptance.rs`](./tests/p01_cli_acceptance.rs) (Base64, hex, raw binary, and multipart BC-UR), alongside the three `#233` P2WPKH regtest recordings (`one.json`, `fixture.json`, `three.json`).
+2. **[`taproot_regtest_recording.json`](./tests/data/taproot_regtest_recording.json):** End-to-end BIP 86 P2TR key-path regtest payment funded, constructed (`walletprocesspsbt`), rebuilt into a `WITNESS_UTXO`-only Relay PSBT v0 (omitting `NON_WITNESS_UTXO` per §3.1), signed by Bitcoin Core `v29.0.0` under both `SIGHASH_DEFAULT` (64-byte BIP 340 Schnorr) and `SIGHASH_ALL` (65-byte Schnorr), finalized (`finalizepsbt`), and mined on regtest.
+3. **[`core_29_0_differential.json`](./tests/data/core_29_0_differential.json):** Bitcoin Core `v29.0.0` `decodepsbt` and `analyzepsbt` oracle outputs across 9 dedicated P2WPKH and P2TR key-path PSBTs, all 32 P01 fixtures, and 6 malformed PSBTs. [`tests/core_differential.rs`](./tests/core_differential.rs) checks agreement on unsigned `txid`, `tx_version`, `locktime`, input outpoints and sequences, `witness_utxo`, `non_witness_utxo`, `sighash`, `BIP32_DERIVATION`, `TAP_BIP32_DERIVATION` (including `leaf_hashes`), `TAP_INTERNAL_KEY`, `TAP_MERKLE_ROOT` (`InputKey::TapMerkleRoot` presence in `aegis-check` plus exact 32-byte wire value parity), output values/scripts/addresses (Bech32, Bech32m, P2PKH, P2SH, `OP_RETURN`), `fee`, and `nominal_vsize` vs `analyzepsbt.estimated_vsize`. Bitcoin Core `v29.0.0` `decodepsbt` parses PSBT v0 only, so the PSBT v2 test is not a Core comparison: it re-encodes each valid v0 case as BIP 370 PSBT v2 with the test's own encoder and checks that `aegis-check` decodes it to the same fields Core gave for the v0 original (a v0/v2 self-consistency check).
+
+To regenerate all fixtures against a local Bitcoin Core 29.0 installation:
+
+```bash
+BITCOIN_BIN_DIR=/path/to/bitcoin-29.0/bin python3 crates/aegis-cli/scripts/gen_core_fixtures.py
+```
