@@ -70,13 +70,16 @@ def refutes (p : Name) (us : List Level) (cand : Expr) (e : Expr) : Bool :=
 
 /-- The non-vacuity errors for locked statements, each given with its body,
 when `facts` are the conjuncts of the audited theorems: a statement `P c`
-needs a refutation, and any other shape needs an exemption. -/
+needs a refutation (an exemption for one is an error), and any other shape
+needs an exemption. -/
 def refutationErrors (inSpec : Name → Bool) (exempt : List (Name × String))
     (bodies : List (Name × Option Expr)) (facts : List Expr) : List String :=
   bodies.filterMap fun (stmt, body) =>
     match body.bind (lockedStmtApp? inSpec) with
     | some (p, us, cand) =>
-      if facts.any (refutes p us cand) then none
+      if exempt.any (·.1 == stmt) then
+        some s!"{stmt}: is {p} applied to a checker, so it needs a refutation; remove it from exemptFromRefutation"
+      else if facts.any (refutes p us cand) then none
       else some s!"{stmt}: no audited theorem proves ¬ {p} for another candidate (L-261216-qzii)"
     | none =>
       if exempt.any (·.1 == stmt) then none
@@ -115,6 +118,9 @@ private def stmts : List (Name × Option Expr) :=
 #guard (refutationErrors inSpec [(`S3, "why")] stmts
   [mkNot (mkApp (cP `P) (cP `acceptAll))]).isEmpty
 #guard (refutationErrors inSpec [(`S3, "why")] [(`S4, none)] []).length == 1
+-- An exemption cannot stand in for a refutation of a `P c` statement.
+#guard (refutationErrors inSpec [(`S1, "why")] stmts
+  [mkNot (mkApp (cP `P) (cP `acceptAll))]).length == 2
 end SelfTest
 
 /-- A pure environment-only monad, so `collectAxioms` runs without elaborating anything. -/
