@@ -26,7 +26,7 @@ cargo run -p aegis-cli -- check-signed --context context.json --approved-psbt pa
 
 Input payloads (`--psbt`, `--approved-psbt`, `--signed`, or `-` for `stdin`) accept (up to 16 MiB) raw binary `.psbt` / `.txn` files, RFC 4648 Base64, hex, single- or multi-frame BC-UR (`ur:crypto-psbt`, `ur:psbt`), and BBQr (`B$...`) frame sequences.
 
-| Exit code | Meaning | `confirm` / `release` / `check-signed` `stdout` |
+| Exit code | Meaning | `confirm` / `release` / `check-signed` `stdout` (`check-signed --json` always prints its JSON report) |
 | --- | --- | --- |
 | `0` | `MATCH` (or `cancel` / `sync-spends` success) | Rebuilt canonical PSBT v0 (`confirm` / `release`) or verified raw transaction hex (`check-signed`) |
 | `1` | CLI usage, flag, or configuration/file I/O error | Empty (`0` bytes) |
