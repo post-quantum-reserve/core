@@ -1211,7 +1211,7 @@ fn live_observe_spends_reconciles_5_vs_6_confirmations_across_sync_chain_confirm
         .load_existing()
         .expect("state at 5 confs");
     assert!(
-        !st_at_5.approvals[0].voided && st_at_5.approvals[0].status == Status::Released,
+        st_at_5.approvals[0].status == Status::Released,
         "5 confirmations must not void Payment 1"
     );
 
@@ -1249,7 +1249,7 @@ fn live_observe_spends_reconciles_5_vs_6_confirmations_across_sync_chain_confirm
         .load_existing()
         .expect("state at 6 confs");
     assert!(
-        st_at_6.approvals[0].voided,
+        st_at_6.approvals[0].status == Status::Voided,
         "6 confirmations of conflicting spend must void Payment 1"
     );
 
@@ -1295,8 +1295,8 @@ fn live_observe_spends_reconciles_5_vs_6_confirmations_across_sync_chain_confirm
     let st_at_7 = JsonStateStore::new(&state_path, Network::Regtest)
         .load_existing()
         .expect("state at 7 confs");
-    assert!(st_at_7.approvals[0].voided);
-    assert!(!st_at_7.approvals[1].voided && st_at_7.approvals[1].status == Status::Released);
+    assert_eq!(st_at_7.approvals[0].status, Status::Voided);
+    assert_eq!(st_at_7.approvals[1].status, Status::Released);
 }
 
 #[test]
