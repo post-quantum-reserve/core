@@ -21,7 +21,23 @@ pub fn aegis_cli::codec::read_limited<R: alloc::io::read::Read>(R, &str) -> core
 pub fn aegis_cli::codec::sync_parent_dir(&std::path::Path) -> core::result::Result<(), aegis_cli::error::CliError>
 pub fn aegis_cli::codec::temp_name(&str) -> alloc::string::String
 pub mod aegis_cli::context
+pub struct aegis_cli::context::Bip21Intended
+pub aegis_cli::context::Bip21Intended::address: alloc::string::String
+pub aegis_cli::context::Bip21Intended::amount: u64
+pub aegis_cli::context::Bip21Intended::script: alloc::vec::Vec<u8>
+impl aegis_cli::context::Bip21Intended
+pub fn aegis_cli::context::Bip21Intended::resolve_in_payees(&self, &[aegis_check::rules::Payee]) -> aegis_check::rules::Intended
+pub fn aegis_cli::context::Bip21Intended::resolve_in_state(&self, &[aegis_check::state::PayeeEntry]) -> aegis_check::rules::Intended
+impl core::clone::Clone for aegis_cli::context::Bip21Intended
+pub fn aegis_cli::context::Bip21Intended::clone(&self) -> Self
+impl core::cmp::Eq for aegis_cli::context::Bip21Intended
+impl core::cmp::PartialEq for aegis_cli::context::Bip21Intended
+pub fn aegis_cli::context::Bip21Intended::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_cli::context::Bip21Intended
+pub fn aegis_cli::context::Bip21Intended::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_cli::context::Bip21Intended
 pub struct aegis_cli::context::LoadedContext
+pub aegis_cli::context::LoadedContext::bip21_intended: core::option::Option<aegis_cli::context::Bip21Intended>
 pub aegis_cli::context::LoadedContext::ctx: aegis_check::rules::Context
 pub aegis_cli::context::LoadedContext::enrollment: core::option::Option<aegis_check::bip32::Enrollment>
 pub aegis_cli::context::LoadedContext::network: aegis_check::address::Network
@@ -30,6 +46,8 @@ impl core::clone::Clone for aegis_cli::context::LoadedContext
 pub fn aegis_cli::context::LoadedContext::clone(&self) -> Self
 impl core::fmt::Debug for aegis_cli::context::LoadedContext
 pub fn aegis_cli::context::LoadedContext::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn aegis_cli::context::is_bip21_intended_spec(&str) -> bool
+pub fn aegis_cli::context::parse_bip21_intended_flag(aegis_check::address::Network, &str) -> core::result::Result<aegis_cli::context::Bip21Intended, aegis_cli::error::CliError>
 pub fn aegis_cli::context::parse_context_json(&str) -> core::result::Result<aegis_cli::context::LoadedContext, aegis_cli::error::CliError>
 pub fn aegis_cli::context::parse_intended_flag(aegis_check::address::Network, &str) -> core::result::Result<aegis_check::rules::Intended, aegis_cli::error::CliError>
 pub mod aegis_cli::error

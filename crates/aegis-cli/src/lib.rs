@@ -49,7 +49,10 @@ use crate::codec::{
     base64_encode, format_display_txid, hex_encode, load_input_bytes, parse_display_txid,
     parse_json_no_dup_keys, parse_network, read_limited, read_utf8_file_limited, MAX_INPUT_BYTES,
 };
-use crate::context::{parse_context_json, parse_intended_flag, LoadedContext};
+use crate::context::{
+    is_bip21_intended_spec, parse_bip21_intended_flag, parse_context_json, parse_intended_flag,
+    LoadedContext,
+};
 use crate::error::CliError;
 use crate::evidence::{
     export_postsign_evidence, export_presign_evidence, has_presign_tampering,
@@ -97,7 +100,8 @@ USAGE:
   aegis-cli check-signed --context <context.json> --approved-psbt <file> --signed <file|-> [--state <state.json>] [OPTIONS]
 
 COMMON OPTIONS (check, confirm, release, check-signed):
-  --intended <payee>:<sats>[:<address_or_script>]  Override intended payment (§5.2)
+  --intended <payee>:<sats>[:<address_or_script>]  Override intended payment (§5.2; also accepts
+             | bitcoin:<addr>?amount=<btc>[&...]     a BIP 21 payment-request URI)
   --now <unix_seconds>                             Override phone clock timestamp
 
 CHECK / CHECK-SIGNED OPTIONS:
@@ -156,7 +160,14 @@ fn load_context_with_overrides(
         loaded.ctx.rules.allow_rbf = allow_rbf;
     }
     if let Some(spec) = &overrides.intended {
-        loaded.ctx.intended = Some(parse_intended_flag(loaded.network, spec)?);
+        if is_bip21_intended_spec(spec) {
+            let bip = parse_bip21_intended_flag(loaded.network, spec)?;
+            loaded.ctx.intended = Some(bip.resolve_in_payees(&loaded.ctx.payees));
+            loaded.bip21_intended = Some(bip);
+        } else {
+            loaded.ctx.intended = Some(parse_intended_flag(loaded.network, spec)?);
+            loaded.bip21_intended = None;
+        }
     }
     Ok(loaded)
 }
@@ -180,10 +191,11 @@ fn effective_context_for_psbt(
 }
 
 /// The context's external inputs for a command that reads `st`. In
-/// `descriptor`/`xpub` mode the owner's keys are derived again for the window
-/// the state settles to (§5.3), which may be wider than the context's; then
-/// the state's payees are checked against those keys (§4.2), since they
-/// replace the context's checked payees.
+/// `descriptor`/`xpub`/`ur` mode the owner's keys are derived again for the
+/// window the state settles to (§5.3), which may be wider than the context's;
+/// then the state's payees are checked against those keys (§4.2), since they
+/// replace the context's checked payees, and any BIP 21 intended payment is
+/// resolved against the state's settled payee book (§5.2).
 fn stateful_external(loaded: &LoadedContext, st: &state::State) -> Result<External, CliError> {
     let settled = st.settled(aegis_check::time::Clocks::new(
         loaded.ctx.now,
@@ -197,11 +209,15 @@ fn stateful_external(loaded: &LoadedContext, st: &state::State) -> Result<Extern
     }
     check_payees_against_account(st, &account)?;
     check_payees_against_account(&settled, &account)?;
+    let intended = match &loaded.bip21_intended {
+        Some(bip) => Some(bip.resolve_in_state(&settled.payees)),
+        None => loaded.ctx.intended.clone(),
+    };
     Ok(External {
         now: loaded.ctx.now,
         account,
         chain: loaded.ctx.chain.clone(),
-        intended: loaded.ctx.intended.clone(),
+        intended,
     })
 }
 
