@@ -23,9 +23,11 @@
 //!
 //! What a single server can still do: omit transactions (inclusion proofs show
 //! a transaction is real, not that the list is complete) and withhold new
-//! blocks within the tip-age limit. Omission can only make an address look
-//! unused or a coin unknown, which the checker's reservations and HOLD rules
-//! absorb; see the crate README.
+//! blocks within the tip-age limit. Omission can make a coin unknown (the
+//! checker HOLDs) or a used address look unused. The phone's reservations
+//! cover change and self addresses of its own approvals while they are kept;
+//! older or outside reuse of an address is caught only with the owner's own
+//! server or by comparing servers. See the crate README.
 //!
 //! The crate is `no_std` with `alloc`; the `std` feature adds a TCP transport.
 #![no_std]

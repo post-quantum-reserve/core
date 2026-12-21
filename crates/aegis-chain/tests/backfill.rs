@@ -184,3 +184,106 @@ fn capped_backfill_reserves_only_what_it_adds() {
     // Held: 4220 ..= 4400 (capacity itself is not observable; this pins what is stored).
     assert_eq!(c.encode().len(), 65 + 181 * 80);
 }
+
+/// A server that claims an old height for a payment to external/0, with a
+/// proof that does not check.
+struct Liar {
+    m: Mem,
+    e0: Vec<u8>,
+    tx: Vec<u8>,
+    txid: Hash,
+    err: Option<Error>,
+}
+
+impl Source for Liar {
+    fn tip(&mut self) -> Result<(u64, Header), Error> {
+        self.m.tip()
+    }
+    fn headers(&mut self, start: u64, count: u32) -> Result<Vec<Header>, Error> {
+        self.m.headers(start, count)
+    }
+    fn history(&mut self, s: &[u8]) -> Result<Vec<HistoryItem>, Error> {
+        Ok(if s == self.e0.as_slice() {
+            vec![HistoryItem {
+                txid: self.txid,
+                height: 3000,
+            }]
+        } else {
+            vec![]
+        })
+    }
+    fn transaction(&mut self, _: &Hash) -> Result<Vec<u8>, Error> {
+        Ok(self.tx.clone())
+    }
+    fn merkle(&mut self, _: &Hash, _: u64) -> Result<MerkleProof, Error> {
+        match self.err.clone() {
+            Some(e) => Err(e),
+            None => Ok(MerkleProof {
+                pos: 0,
+                branch: vec![[7; 32]],
+            }),
+        }
+    }
+}
+
+#[test]
+fn a_caught_lie_does_not_grow_the_store() {
+    use aegis_chain::wallet::{ChainSource, Config};
+    use aegis_check::bip32::{Enrollment, Xpub};
+    use aegis_check::rules::{Chain, ScriptKind};
+    const H: u32 = 0x8000_0000;
+    let f = support::data("regtest_server.json");
+    let e = Enrollment {
+        kind: ScriptKind::P2wpkh,
+        xpub: Xpub::parse(f["xpub"].as_str().unwrap()).unwrap(),
+        fingerprint: [0x73, 0xc5, 0xda, 0x0a],
+        account_path: vec![84 + H, H, H],
+    };
+    let e0 = e.derive(Chain::External, 0).unwrap().script;
+    let mut tx = support::hex("02000000");
+    tx.push(1);
+    tx.extend([9u8; 32]);
+    tx.extend([0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff, 1]);
+    tx.extend(5000u64.to_le_bytes());
+    tx.push(e0.len() as u8);
+    tx.extend(&e0);
+    tx.extend([0, 0, 0, 0]);
+    let txid = aegis_check::tx::parse_tx(&tx, false).unwrap().txid();
+    let hs = mined(4401);
+    let cp = Checkpoint {
+        height: 4400,
+        hash: hs[4400].hash(),
+    };
+    let liar = |err| Liar {
+        m: Mem {
+            hs: hs.clone(),
+            calls: 0,
+        },
+        e0: e0.clone(),
+        tx: tx.clone(),
+        txid,
+        err,
+    };
+    let now = hs[4400].time as u64;
+    let mut cs = ChainSource::init(
+        &mut liar(None),
+        e.clone(),
+        Network::Regtest,
+        cp,
+        Config::default_for(Network::Regtest),
+    )
+    .unwrap();
+    assert_eq!(cs.chain().base(), 4320);
+    // The false proof is caught after the backfill to 3000: nothing is kept.
+    assert_eq!(
+        cs.sync(&mut liar(None), now).unwrap_err(),
+        Error::Invalid(Invalid::BadMerkleProof(txid))
+    );
+    assert_eq!(cs.chain().base(), 4320);
+    // A broken connection at the same point keeps the linked headers.
+    assert!(matches!(
+        cs.sync(&mut liar(Some(Error::Transport("reset".into()))), now),
+        Err(Error::Transport(_))
+    ));
+    assert_eq!(cs.chain().base(), 3000);
+}

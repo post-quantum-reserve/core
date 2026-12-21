@@ -205,10 +205,15 @@ impl Snapshot {
         out
     }
 
-    /// The checker's chain state. `reserved` is the phone's own record of
+    /// The checker's chain state for an account checked with `window` (the
+    /// phone's active window). `reserved` is the phone's own record of
     /// change and self scripts reserved by approvals (§5.3), which the chain
-    /// source does not know.
-    pub fn chain_state(&self, reserved: Vec<(Bytes, Txid)>) -> ChainState {
+    /// source does not know. If `window` is wider than this snapshot scanned
+    /// on either chain, the state reads as never synced, so the checker
+    /// HOLDs (stale chain data) until a sync covers it.
+    pub fn chain_state(&self, window: PerChain<u32>, reserved: Vec<(Bytes, Txid)>) -> ChainState {
+        let covered =
+            window.external <= self.window.external && window.internal <= self.window.internal;
         let utxos = self.funding_outputs();
         // Only Merkle-verified confirmations: an unconfirmed claim is the
         // server's word alone, so it leaves the count unknown (HOLD), never
@@ -227,7 +232,7 @@ impl Snapshot {
             .collect();
         ChainState {
             tip: self.tip_height,
-            synced_at: self.synced_at,
+            synced_at: if covered { self.synced_at } else { 0 },
             utxos,
             used: self.used.iter().map(|u| u.script.clone()).collect(),
             reserved,
@@ -236,16 +241,13 @@ impl Snapshot {
         }
     }
 
-    /// The checker's account table, with the derivation bounds this sync
-    /// found. The window is capped at the one this snapshot scanned: keys
-    /// past it would be unchecked addresses presented as fresh, so a wider
-    /// setting takes effect only after a sync with it.
+    /// The checker's account table for `window`, with the derivation bounds
+    /// this sync found. It always covers the whole window, so owner
+    /// addresses are recognised as the owner's (for the payee book's
+    /// own-script guard and for change); freshness past the scanned window
+    /// is handled by `chain_state`.
     pub fn account(&self, e: &Enrollment, window: PerChain<u32>) -> Account {
-        let w = PerChain {
-            external: window.external.min(self.window.external),
-            internal: window.internal.min(self.window.internal),
-        };
-        e.account(self.highest_used, w)
+        e.account(self.highest_used, window)
     }
 }
 
@@ -463,9 +465,13 @@ impl ChainSource {
         let r = self.scan(src, &mut chain, &mut txs, &mut scanned);
         if let Err(e) = r {
             // Headers linked below the store are authenticated by the hash
-            // chain alone: keep them, so a deep backfill progresses across
-            // retries. Nothing else from this sync is kept.
-            self.chain.adopt_prefix(&chain);
+            // chain alone. Keep them only when the sync stopped at the header
+            // cap or on a broken connection, so a deep backfill progresses
+            // across retries; a server caught lying (a false height, a bad
+            // proof) does not grow the store. Nothing else is kept.
+            if matches!(e, Error::TooManyHeaders | Error::Transport(_)) {
+                self.chain.adopt_prefix(&chain);
+            }
             return Err(e);
         }
         let txs = relevant(txs, &scanned);

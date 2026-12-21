@@ -143,7 +143,7 @@ fn chain_state_for_checker() {
     let t = now(&f, "A");
     cs.sync(&mut server(&f, "A"), t).unwrap();
     let s = cs.snapshot();
-    let st = s.chain_state(vec![]);
+    let st = s.chain_state(config(&f).window, vec![]);
     assert_eq!(st.tip, 12);
     assert_eq!(st.synced_at, t);
     assert_eq!(st.mtp, s.mtp);
@@ -1244,10 +1244,30 @@ fn a_wider_window_than_scanned_is_never_fresh() {
         external: 20,
         internal: 20,
     };
-    // The account never reaches past the scanned window.
+    // The account covers the whole window, so external/13 is still known as
+    // the owner's; the chain state for that window reads as never synced.
     let acc = cs.snapshot().account(&enrollment(&f), wide);
-    assert_eq!(acc.window.external, 5);
-    assert!(acc.keys.iter().all(|k| k.script != e13));
+    assert_eq!(acc.window.external, 20);
+    assert!(acc.keys.iter().any(|k| k.script == e13));
+    assert_eq!(cs.snapshot().chain_state(wide, vec![]).synced_at, 0);
+    let half = PerChain {
+        external: 5,
+        internal: 6,
+    };
+    assert_eq!(cs.snapshot().chain_state(half, vec![]).synced_at, 0);
+    assert_eq!(
+        cs.snapshot()
+            .chain_state(config(&f).window, vec![])
+            .synced_at,
+        t
+    );
+    // Before any sync nothing is covered, but owner keys are still known.
+    let fresh = start(&f);
+    assert!(!fresh
+        .snapshot()
+        .account(&enrollment(&f), wide)
+        .keys
+        .is_empty());
     // Read back with a wider window: never synced.
     let cp = Checkpoint::default_for(Network::Regtest);
     let mut cfg = config(&f);

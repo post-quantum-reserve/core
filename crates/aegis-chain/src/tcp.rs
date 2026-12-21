@@ -6,9 +6,10 @@
 extern crate std;
 
 use alloc::string::{String, ToString};
+use std::io;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::electrum::Transport;
 use crate::source::Error;
@@ -55,10 +56,45 @@ impl<S: Read + Write> Transport for LineTransport<S> {
     }
 }
 
-/// Connect to `host:port`, trying each resolved address with `timeout`,
-/// and keep that timeout for reads and writes. Name resolution itself uses
+/// A TCP stream whose reads share one deadline per request. Each write
+/// starts a fresh `timeout`, and every read until the next write must end
+/// within it, so a server that drips a byte at a time (or a stream of
+/// notifications) cannot stretch one call past `timeout`. A per-read socket
+/// timeout alone restarts with every byte.
+pub struct DeadlineStream {
+    s: TcpStream,
+    timeout: Duration,
+    deadline: Instant,
+}
+
+impl Read for DeadlineStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let left = self
+            .deadline
+            .checked_duration_since(Instant::now())
+            .filter(|d| !d.is_zero())
+            .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "reply deadline passed"))?;
+        self.s.set_read_timeout(Some(left))?;
+        self.s.read(buf)
+    }
+}
+
+impl Write for DeadlineStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.deadline = Instant::now() + self.timeout;
+        self.s.write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.s.flush()
+    }
+}
+
+/// Connect to `host:port`, trying each resolved address with `timeout`.
+/// The same timeout bounds each write, and each request from its sending to
+/// the end of its reply (see `DeadlineStream`). Name resolution itself uses
 /// the system resolver's own timeout.
-pub fn connect(addr: &str, timeout: Duration) -> Result<LineTransport<TcpStream>, Error> {
+pub fn connect(addr: &str, timeout: Duration) -> Result<LineTransport<DeadlineStream>, Error> {
     let tr = |e: std::io::Error| Error::Transport(e.to_string());
     let mut last = Error::Transport("no address".to_string());
     let mut stream = None;
@@ -72,8 +108,11 @@ pub fn connect(addr: &str, timeout: Duration) -> Result<LineTransport<TcpStream>
         }
     }
     let s = stream.ok_or(last)?;
-    s.set_read_timeout(Some(timeout))
-        .and_then(|_| s.set_write_timeout(Some(timeout)))
+    s.set_write_timeout(Some(timeout))
         .map_err(|e| Error::Transport(e.to_string()))?;
-    Ok(LineTransport::new(s))
+    Ok(LineTransport::new(DeadlineStream {
+        s,
+        timeout,
+        deadline: Instant::now() + timeout,
+    }))
 }
