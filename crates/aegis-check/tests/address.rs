@@ -225,6 +225,16 @@ fn signet_and_regtest_prefixes() {
         .starts_with("tb1q"));
     // The same script decoded under another network's prefix is refused.
     assert!(decode_segwit("bc", "bcrt1qqypqxpq9qcrsszg2pvxq6rs0zqg3yyc5phstwt").is_none());
+    // Case-insensitive, HRP included (BIP 173).
+    assert_eq!(
+        decode_segwit("BC", "BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4"),
+        decode_segwit("bc", "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4")
+    );
+    assert!(decode_segwit("BC", "BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4").is_some());
+    // Case never lets one network's address decode under another's HRP.
+    assert!(decode_segwit("TB", "BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4").is_none());
+    assert!(decode_segwit("BC", "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx").is_none());
+    assert!(decode_segwit("TB", "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx").is_some());
 }
 
 #[test]

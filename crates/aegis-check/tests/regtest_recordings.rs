@@ -843,6 +843,30 @@ fn mutated_signed_returns_never_match_anything_else() {
 /// signatures as `PARTIAL_SIG` or `FINAL_SCRIPTWITNESS`. `extra_global` adds
 /// records to the global map.
 fn signed_psbt_v2(unsigned: &Tx, signed: &Tx, finalized: bool, extra_global: &[u8]) -> Vec<u8> {
+    let sig = if finalized { Sig::Final } else { Sig::Partial };
+    psbt_v2_with(unsigned, signed, extra_global, |_| sig, |_| Vec::new())
+}
+
+/// Picks each input's signature form by its index.
+type SigForm = fn(usize) -> Sig;
+
+/// What a v2 input map carries for its signature.
+#[derive(Clone, Copy)]
+enum Sig {
+    None,
+    Partial,
+    Final,
+}
+
+/// A PSBT v2 return with each input's signature form chosen by `sig`, and
+/// extra raw records for each input from `extra_input`.
+fn psbt_v2_with(
+    unsigned: &Tx,
+    signed: &Tx,
+    extra_global: &[u8],
+    sig: impl Fn(usize) -> Sig,
+    extra_input: impl Fn(usize) -> Vec<u8>,
+) -> Vec<u8> {
     let mut out = b"psbt\xff".to_vec();
     record(&mut out, 0x02, &[], &unsigned.version.to_le_bytes());
     record(&mut out, 0x03, &[], &unsigned.locktime.to_le_bytes());
@@ -855,19 +879,22 @@ fn signed_psbt_v2(unsigned: &Tx, signed: &Tx, finalized: bool, extra_global: &[u
     record(&mut out, 0xfb, &[], &2u32.to_le_bytes());
     out.extend_from_slice(extra_global);
     out.push(0);
-    for (u, i) in unsigned.inputs.iter().zip(&signed.inputs) {
+    for (n, (u, i)) in unsigned.inputs.iter().zip(&signed.inputs).enumerate() {
         record(&mut out, 0x0e, &[], &u.prevout.txid);
         record(&mut out, 0x0f, &[], &u.prevout.vout.to_le_bytes());
         record(&mut out, 0x10, &[], &u.sequence.to_le_bytes());
-        if finalized {
-            let mut w = Vec::new();
-            tx::write_compact(&mut w, i.witness.len() as u64);
-            for item in &i.witness {
-                tx::write_var_bytes(&mut w, item);
+        out.extend_from_slice(&extra_input(n));
+        match sig(n) {
+            Sig::None => {}
+            Sig::Final => {
+                let mut w = Vec::new();
+                tx::write_compact(&mut w, i.witness.len() as u64);
+                for item in &i.witness {
+                    tx::write_var_bytes(&mut w, item);
+                }
+                record(&mut out, 0x08, &[], &w);
             }
-            record(&mut out, 0x08, &[], &w);
-        } else {
-            record(&mut out, 0x02, &i.witness[1], &i.witness[0]);
+            Sig::Partial => record(&mut out, 0x02, &i.witness[1], &i.witness[0]),
         }
         out.push(0);
     }
@@ -1018,6 +1045,80 @@ fn a_changed_unsigned_return_is_not_approved_before_finalizing() {
             &format!("{name}: changed output, partly finalized"),
             SignedFinding::NotApproved,
         );
+        // PSBT v2, where the transaction is rebuilt from per-field records.
+        // Each field the rebuild reads is changed in turn: an output amount
+        // and script, the fallback locktime, an input's sequence and previous
+        // txid and vout, and the transaction version (a required locktime
+        // follows below). Every signature form is tried: none, one input finalized
+        // and the rest signed, all signed, all finalized. Without the early
+        // comparison the first two would fail as NotFinalizable or
+        // PartlyFinalized instead.
+        let mut late = a.tx().clone();
+        late.locktime += 1;
+        let mut resequenced = a.tx().clone();
+        resequenced.inputs[0].sequence = 0xffff_fffd;
+        let mut reversioned = a.tx().clone();
+        reversioned.version = 1;
+        let mut retxid = a.tx().clone();
+        retxid.inputs[0].prevout.txid[0] ^= 1;
+        let mut revout = a.tx().clone();
+        revout.inputs[0].prevout.vout ^= 1;
+        let mut rescript = a.tx().clone();
+        let last = rescript.outputs[0].script.len() - 1;
+        rescript.outputs[0].script[last] ^= 1;
+        let forms: [(&str, SigForm); 4] = [
+            ("unsigned", |_| Sig::None),
+            ("partly finalized", |n| {
+                if n == 0 {
+                    Sig::Final
+                } else {
+                    Sig::Partial
+                }
+            }),
+            ("signed", |_| Sig::Partial),
+            ("finalized", |_| Sig::Final),
+        ];
+        for (what, t) in [
+            ("amount", &changed),
+            ("locktime", &late),
+            ("sequence", &resequenced),
+            ("version", &reversioned),
+            ("previous txid", &retxid),
+            ("previous vout", &revout),
+            ("output script", &rescript),
+        ] {
+            assert_ne!(
+                t,
+                a.tx(),
+                "{name}: changing the {what} changes the transaction"
+            );
+            for (form, sig) in forms {
+                rejects(
+                    &a,
+                    &psbt_v2_with(t, &signed, &[], sig, |_| Vec::new()),
+                    &format!("{name}: v2 changed {what}, {form}"),
+                    SignedFinding::NotApproved,
+                );
+            }
+        }
+        // A required height locktime on input 0 overrides the unchanged
+        // fallback locktime (BIP 370), so the rebuilt transaction differs.
+        assert!(a.tx().locktime < 499_999_999, "{name}: height locktime");
+        let required = |n: usize| {
+            let mut v = Vec::new();
+            if n == 0 {
+                record(&mut v, 0x12, &[], &(a.tx().locktime + 1).to_le_bytes());
+            }
+            v
+        };
+        for (form, sig) in forms {
+            rejects(
+                &a,
+                &psbt_v2_with(a.tx(), &signed, &[], sig, required),
+                &format!("{name}: v2 required height locktime, {form}"),
+                SignedFinding::NotApproved,
+            );
+        }
         // No signature records at all.
         let mut bare = b"psbt\xff".to_vec();
         record(&mut bare, 0x00, &[], &changed.serialize_no_witness());
