@@ -288,6 +288,12 @@ fn is_bidi_override_or_isolate(ch: char) -> bool {
     )
 }
 
+/// U+2028 LINE SEPARATOR and U+2029 PARAGRAPH SEPARATOR are not `Cc` controls,
+/// but text views render them as line breaks, so a label could fake extra lines.
+fn is_line_separator(ch: char) -> bool {
+    matches!(ch, '\u{2028}' | '\u{2029}')
+}
+
 fn percent_decode(s: &str) -> Result<String, Bip21Error> {
     let raw = s.as_bytes();
     let mut out = Vec::with_capacity(raw.len());
@@ -309,7 +315,7 @@ fn percent_decode(s: &str) -> Result<String, Bip21Error> {
     let decoded = String::from_utf8(out).map_err(|_| Bip21Error::PercentEncoding)?;
     if decoded
         .chars()
-        .any(|ch| ch.is_control() || is_bidi_override_or_isolate(ch))
+        .any(|ch| ch.is_control() || is_bidi_override_or_isolate(ch) || is_line_separator(ch))
     {
         return Err(Bip21Error::PercentEncoding);
     }

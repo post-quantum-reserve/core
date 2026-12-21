@@ -163,7 +163,7 @@ pub struct HdKey {
     pub network: CoinNetwork,
     /// Origin path from an ancestor (the master key for account enrollment).
     pub origin: Option<KeyPath>,
-    /// Optional child derivation template (such as `<0;1>/*`).
+    /// Optional child derivation template; enrollment accepts only `<0;1>/*` or `[0,1]/*`.
     pub children: Option<KeyPath>,
     /// 4-byte big-endian direct parent fingerprint (`parent-fingerprint`), non-zero when present.
     pub parent_fingerprint: Option<[u8; 4]>,
@@ -585,6 +585,27 @@ fn read_coininfo(r: &mut Reader<'_>) -> Result<CoinNetwork, AccountError> {
 }
 
 fn read_keypath(r: &mut Reader<'_>) -> Result<KeyPath, AccountError> {
+    let path = read_keypath_fields(r)?;
+    // BCR-2020-007: if components is empty, source-fingerprint MUST be present,
+    // except for an explicit depth-0 master public key (`{1: [], 3: 0}`).
+    if path.components.is_empty() && path.source_fingerprint.is_none() && path.depth != Some(0) {
+        return Err(AccountError::MissingMasterFingerprint);
+    }
+    Ok(path)
+}
+
+/// Reads an `hdkey` `children` template. An empty template names no address
+/// branch, so it is refused as a path error rather than as a missing origin
+/// fingerprint (the origin-only BCR-2020-007 rule does not apply here).
+fn read_children(r: &mut Reader<'_>) -> Result<KeyPath, AccountError> {
+    let path = read_keypath_fields(r)?;
+    if path.components.is_empty() {
+        return Err(AccountError::InvalidPath);
+    }
+    Ok(path)
+}
+
+fn read_keypath_fields(r: &mut Reader<'_>) -> Result<KeyPath, AccountError> {
     let t = r.tag().map_err(AccountError::Cbor)?;
     if t != TAG_KEYPATH_V1 && t != TAG_KEYPATH_V2 {
         return Err(AccountError::UnexpectedTag);
@@ -689,11 +710,6 @@ fn read_keypath(r: &mut Reader<'_>) -> Result<KeyPath, AccountError> {
     }
 
     let components = components.ok_or(AccountError::MissingField)?;
-    // BCR-2020-007: if components is empty, source-fingerprint MUST be present,
-    // except for an explicit depth-0 master public key (`{1: [], 3: 0}`).
-    if components.is_empty() && source_fingerprint.is_none() && depth != Some(0) {
-        return Err(AccountError::MissingMasterFingerprint);
-    }
     Ok(KeyPath {
         components,
         source_fingerprint,
@@ -749,7 +765,7 @@ fn read_hdkey_map(r: &mut Reader<'_>) -> Result<HdKey, AccountError> {
                 origin = Some(read_keypath(r)?);
             }
             7 => {
-                children = Some(read_keypath(r)?);
+                children = Some(read_children(r)?);
             }
             8 => {
                 let v = r.uint32().map_err(AccountError::Cbor)?;
@@ -1109,15 +1125,13 @@ fn read_v2_output_descriptor(
     let classify_single = |b: &str| -> Option<(AccountScript, bool)> {
         match b {
             "wpkh(@0)" => Some((AccountScript::P2wpkh, false)),
-            "wpkh(@0/<0;1>/*)" | "wpkh(@0/0/*)" => Some((AccountScript::P2wpkh, true)),
+            "wpkh(@0/<0;1>/*)" => Some((AccountScript::P2wpkh, true)),
             "tr(@0)" => Some((AccountScript::P2tr, false)),
-            "tr(@0/<0;1>/*)" | "tr(@0/0/*)" => Some((AccountScript::P2tr, true)),
+            "tr(@0/<0;1>/*)" => Some((AccountScript::P2tr, true)),
             "sh(wpkh(@0))" => Some((AccountScript::P2shP2wpkh, false)),
-            "sh(wpkh(@0/<0;1>/*))" | "sh(wpkh(@0/0/*))" => {
-                Some((AccountScript::P2shP2wpkh, true))
-            }
+            "sh(wpkh(@0/<0;1>/*))" => Some((AccountScript::P2shP2wpkh, true)),
             "pkh(@0)" => Some((AccountScript::P2pkh, false)),
-            "pkh(@0/<0;1>/*)" | "pkh(@0/0/*)" => Some((AccountScript::P2pkh, true)),
+            "pkh(@0/<0;1>/*)" => Some((AccountScript::P2pkh, true)),
             _ => None,
         }
     };
@@ -1163,7 +1177,7 @@ fn read_v2_output_descriptor(
 
 fn bip380_input_pos(b: u8) -> Option<u64> {
     const INPUT_CHARSET: &[u8; 95] =
-        b"0123456789()[],'/*abcdefgh@:$%{}IJKLMNOPQRSTUVWXYZ&+-.;<=>?!^_|~ijklmnopqrstuvwxyzABCDEFGH`\"\\# ";
+        b"0123456789()[],'/*abcdefgh@:$%{}IJKLMNOPQRSTUVWXYZ&+-.;<=>?!^_|~ijklmnopqrstuvwxyzABCDEFGH`#\"\\ ";
     INPUT_CHARSET
         .iter()
         .position(|&c| c == b)
@@ -1393,19 +1407,16 @@ fn build_enrolled_descriptor(
         return Err(AccountError::NetworkMismatch);
     }
 
-    // When `children` is present on an account key, only allow the standard
-    // external/internal derivation suffixes that `aegis-check` derives (`<0;1>/*`,
-    // `[0,1]/*`, `0/*`, or empty `[]`), rejecting nonstandard templates like `<2;3>/*`.
+    // `aegis-check` derives both the external (`0/*`) and internal (`1/*`) branch
+    // of every enrolled account, and `EnrolledDescriptor` keeps no template. So when
+    // `children` is present, accept only a template naming exactly those two branches
+    // (`<0;1>/*` or `[0,1]/*`). A single-branch export such as `0/*` is refused:
+    // enrolling it would make `1/*` outputs count as owner change although the
+    // export never named that branch. Empty `children` is refused when decoded.
     if let Some(children) = &hdkey.children {
         let valid_children = matches!(
             children.components.as_slice(),
-            [] | [
-                PathStep::Index {
-                    index: 0,
-                    hardened: false,
-                },
-                PathStep::Wildcard { hardened: false },
-            ] | [
+            [
                 PathStep::Range {
                     low: 0,
                     high: 1,
@@ -1486,4 +1497,32 @@ pub fn base58check_encode(payload: &[u8]) -> String {
         out.push(BASE58_ALPHABET[d as usize] as char);
     }
     out
+}
+
+#[cfg(test)]
+mod bip380_tests {
+    use super::bip380_descriptor_checksum;
+
+    // Cases from the "Test Vectors" section of BIP 380
+    // (https://github.com/bitcoin/bips/blob/master/bip-0380.mediawiki).
+    #[test]
+    fn bip380_published_checksum_vectors() {
+        // Published valid checksum: raw(deadbeef)#89f8spxm
+        assert_eq!(bip380_descriptor_checksum("raw(deadbeef)"), Some(*b"89f8spxm"));
+        // Published "error in payload" case: raw(deedbeef)#89f8spxm must not verify.
+        assert_ne!(bip380_descriptor_checksum("raw(deedbeef)"), Some(*b"89f8spxm"));
+        // Published "invalid characters in payload" case: raw(Ü)
+        assert_eq!(bip380_descriptor_checksum("raw(\u{dc})"), None);
+    }
+
+    // The published vectors use no `#`, `"` or `\`, whose INPUT_CHARSET positions
+    // (91, 92, 93) were once mis-ordered here. Expected values come from an
+    // independent Python implementation written from BIP 380's specification text,
+    // which reproduces the published raw(deadbeef)#89f8spxm.
+    #[test]
+    fn bip380_checksum_charset_tail_order() {
+        assert_eq!(bip380_descriptor_checksum("pk(@0\\)"), Some(*b"58pj26gp"));
+        assert_eq!(bip380_descriptor_checksum("raw(a\"b)"), Some(*b"wswmaz8v"));
+        assert_eq!(bip380_descriptor_checksum("raw(#)"), Some(*b"jpkdfz7q"));
+    }
 }
