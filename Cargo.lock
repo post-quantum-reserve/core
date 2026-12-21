@@ -24,6 +24,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "aegis-cli"
+version = "0.1.0"
+dependencies = [
+ "aegis-check",
+ "aegis-qr",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "aegis-jni"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "profile": "p2tr_key_path_bip86",
+  "context": {
+    "network": "regtest",
+    "now": 1800000000,
+    "account": {
+      "descriptor": "tr([f1742fff/86'/1'/0']tpubDD25ejMf1cuj6LNcxRcU8DYNi6reiCydg2dCcyg7BsWUPwDM6StXHaopBPUJicQfU2gbKZeu8dwLVJiHjV9i43TS1BEdYRV9uttgNeMcAUJ/0/*)#d36xchj2",
+      "highest_used": {
+        "external": 0,
+        "internal": null
+      },
+      "window": {
+        "external": 20,
+        "internal": 20
+      }
+    },
+    "payees": [
+      {
+        "name": "taproot_merchant",
+        "addresses": [
+          "bcrt1pfanqt5uqdajnjmvlsv45wtwgfeduac930dcfhllqz7j8pkvhenrqs2e3ta"
+        ],
+        "enrolled_at": 1797408000,
+        "cooling_off": 86400,
+        "cap": 100000,
+        "day_cap": null,
+        "month_cap": null
+      }
+    ],
+    "rules": {
+      "fee_rate_cap": 25,
+      "fee_cap": 20000,
+      "payment_cap": 150000,
+      "day_cap": 300000,
+      "month_cap": 1000000,
+      "allow_rbf": true
+    },
+    "history": [],
+    "chain": {
+      "tip": 112,
+      "synced_at": 1799999940,
+      "mtp": 1799999400,
+      "utxos": [],
+      "used": [
+        "512025615db7342b52df87c6f3af0eac67d41df7734b47933b553176898bc9f034fb"
+      ],
+      "reserved": [],
+      "confirmations": [
+        {
+          "txid": "3e25048b5882fe8b32f8340db7bbc188350c70f8a39cfe7dc0fbe6573d700bda",
+          "vout": 0,
+          "count": 6
+        }
+      ]
+    },
+    "intended": {
+      "payee": "taproot_merchant",
+      "amount": 50000,
+      "address": "bcrt1pfanqt5uqdajnjmvlsv45wtwgfeduac930dcfhllqz7j8pkvhenrqs2e3ta"
+    },
+    "hold": null
+  },
+  "funding": {
+    "txid": "3e25048b5882fe8b32f8340db7bbc188350c70f8a39cfe7dc0fbe6573d700bda",
+    "vout": 0,
+    "amount_sats": 200000,
+    "raw_tx_hex": "0200000000010193e960b88cd54294abb9ed4966a2041c346ad25e90314cb96ff8dbb9e720f7b40000000000fdffffff02400d03000000000022512025615db7342b52df87c6f3af0eac67d41df7734b47933b553176898bc9f034fbb2de022a0100000022512046950895af58ca3f5575db5af923f8e9b016243abfadb55aa206d3994b48c0df0140a87b556e16c1b0a86d065ccaed5a8b6cf6f4a1f5723ca285893f2b9792346bff1729a8cb9e0136685f7f468949afb4c3264ef90c0180cf389b03a4a8412a88b069000000",
+    "block_hash": "3df52ba777bb93779749877298a0eaa0d216701b975cc7d69e98817eecc74c9b"
+  },
+  "wallet_unsigned_psbt_base64": "cHNidP8BAIkCAAAAAdoLcD1X5vvAff6co/hwDDWIwbu3DTT4Mov+gliLBCU+AAAAAAD/////AlDDAAAAAAAAIlEgT2YF04BvZTltn4MrRy3ITlvO4LF7cJv/4BekcNmXzMYIRgIAAAAAACJRIMMC+1ahIDw2DPoVXorXCsK6Ez9QnD6KLfQmFUUjelHPAAAAAAABAStADQMAAAAAACJRICVhXbc0K1Lfh8bzrw6sZ9Qd93NLR5M7VTF2iYvJ8DT7IRZLgtRnJPYazc2RyliG5vmSip8ibIoboeUV/9bUUeVEFRkA8XQv/1YAAIABAACAAAAAgAAAAAAAAAAAARcgS4LUZyT2Gs3NkcpYhub5koqfImyKG6HlFf/W1FHlRBUAAAEFIG3UWOMg8Qz4+efnWr6875/eIwiFcN+PZvyvBjYlKp4bIQdt1FjjIPEM+Pnn51q+vO+f3iMIhXDfj2b8rwY2JSqeGxkA8XQv/1YAAIABAACAAAAAgAEAAAAAAAAAAA==",
+  "expected_relay_psbt_base64": "cHNidP8BAIkCAAAAAdoLcD1X5vvAff6co/hwDDWIwbu3DTT4Mov+gliLBCU+AAAAAAD/////AlDDAAAAAAAAIlEgT2YF04BvZTltn4MrRy3ITlvO4LF7cJv/4BekcNmXzMYIRgIAAAAAACJRIMMC+1ahIDw2DPoVXorXCsK6Ez9QnD6KLfQmFUUjelHPAAAAAAABAStADQMAAAAAACJRICVhXbc0K1Lfh8bzrw6sZ9Qd93NLR5M7VTF2iYvJ8DT7IRZLgtRnJPYazc2RyliG5vmSip8ibIoboeUV/9bUUeVEFRkA8XQv/1YAAIABAACAAAAAgAAAAAAAAAAAARcgS4LUZyT2Gs3NkcpYhub5koqfImyKG6HlFf/W1FHlRBUAAAEFIG3UWOMg8Qz4+efnWr6875/eIwiFcN+PZvyvBjYlKp4bIQdt1FjjIPEM+Pnn51q+vO+f3iMIhXDfj2b8rwY2JSqeGxkA8XQv/1YAAIABAACAAAAAgAEAAAAAAAAAAA==",
+  "signed_returns": {
+    "sighash_default_unfinalized_psbt_base64": "cHNidP8BAIkCAAAAAdoLcD1X5vvAff6co/hwDDWIwbu3DTT4Mov+gliLBCU+AAAAAAD/////AlDDAAAAAAAAIlEgT2YF04BvZTltn4MrRy3ITlvO4LF7cJv/4BekcNmXzMYIRgIAAAAAACJRIMMC+1ahIDw2DPoVXorXCsK6Ez9QnD6KLfQmFUUjelHPAAAAAAABAStADQMAAAAAACJRICVhXbc0K1Lfh8bzrw6sZ9Qd93NLR5M7VTF2iYvJ8DT7ARNAEgr7phgfml60HCWx01yUHgs4EkH79guS/mxsS6nilVh7MhsokziQK2Jje01aPOvR7Xst3eA7A4j8yJntJmY/GCEWS4LUZyT2Gs3NkcpYhub5koqfImyKG6HlFf/W1FHlRBUZAPF0L/9WAACAAQAAgAAAAIAAAAAAAAAAAAEXIEuC1Gck9hrNzZHKWIbm+ZKKnyJsihuh5RX/1tRR5UQVAAABBSBt1FjjIPEM+Pnn51q+vO+f3iMIhXDfj2b8rwY2JSqeGyEHbdRY4yDxDPj55+davrzvn94jCIVw349m/K8GNiUqnhsZAPF0L/9WAACAAQAAgAAAAIABAAAAAAAAAAA=",
+    "sighash_default_finalized_psbt_base64": "cHNidP8BAIkCAAAAAdoLcD1X5vvAff6co/hwDDWIwbu3DTT4Mov+gliLBCU+AAAAAAD/////AlDDAAAAAAAAIlEgT2YF04BvZTltn4MrRy3ITlvO4LF7cJv/4BekcNmXzMYIRgIAAAAAACJRIMMC+1ahIDw2DPoVXorXCsK6Ez9QnD6KLfQmFUUjelHPAAAAAAABAStADQMAAAAAACJRICVhXbc0K1Lfh8bzrw6sZ9Qd93NLR5M7VTF2iYvJ8DT7AQhCAUASCvumGB+aXrQcJbHTXJQeCzgSQfv2C5L+bGxLqeKVWHsyGyiTOJArYmN7TVo869Htey3d4DsDiPzIme0mZj8YAAABBSBt1FjjIPEM+Pnn51q+vO+f3iMIhXDfj2b8rwY2JSqeGyEHbdRY4yDxDPj55+davrzvn94jCIVw349m/K8GNiUqnhsZAPF0L/9WAACAAQAAgAAAAIABAAAAAAAAAAA=",
+    "sighash_default_raw_tx_hex": "02000000000101da0b703d57e6fbc07dfe9ca3f8700c3588c1bbb70d34f8328bfe82588b04253e0000000000ffffffff0250c30000000000002251204f6605d3806f65396d9f832b472dc84e5bcee0b17b709bffe017a470d997ccc60846020000000000225120c302fb56a1203c360cfa155e8ad70ac2ba133f509c3e8a2df4261545237a51cf0140120afba6181f9a5eb41c25b1d35c941e0b381241fbf60b92fe6c6c4ba9e295587b321b289338902b62637b4d5a3cebd1ed7b2ddde03b0388fcc899ed26663f1800000000",
+    "sighash_all_unfinalized_psbt_base64": "cHNidP8BAIkCAAAAAdoLcD1X5vvAff6co/hwDDWIwbu3DTT4Mov+gliLBCU+AAAAAAD/////AlDDAAAAAAAAIlEgT2YF04BvZTltn4MrRy3ITlvO4LF7cJv/4BekcNmXzMYIRgIAAAAAACJRIMMC+1ahIDw2DPoVXorXCsK6Ez9QnD6KLfQmFUUjelHPAAAAAAABAStADQMAAAAAACJRICVhXbc0K1Lfh8bzrw6sZ9Qd93NLR5M7VTF2iYvJ8DT7ARNBOfFdNkOF4YOl0NszOuEFvYLJJlEpsmHKjS66EHpOugl6luY8vNIalFe3OIE5JjhVaxD0IuVoVUHZp82+m7jjFgEhFkuC1Gck9hrNzZHKWIbm+ZKKnyJsihuh5RX/1tRR5UQVGQDxdC//VgAAgAEAAIAAAACAAAAAAAAAAAABFyBLgtRnJPYazc2RyliG5vmSip8ibIoboeUV/9bUUeVEFQAAAQUgbdRY4yDxDPj55+davrzvn94jCIVw349m/K8GNiUqnhshB23UWOMg8Qz4+efnWr6875/eIwiFcN+PZvyvBjYlKp4bGQDxdC//VgAAgAEAAIAAAACAAQAAAAAAAAAA",
+    "sighash_all_raw_tx_hex": "02000000000101da0b703d57e6fbc07dfe9ca3f8700c3588c1bbb70d34f8328bfe82588b04253e0000000000ffffffff0250c30000000000002251204f6605d3806f65396d9f832b472dc84e5bcee0b17b709bffe017a470d997ccc60846020000000000225120c302fb56a1203c360cfa155e8ad70ac2ba133f509c3e8a2df4261545237a51cf014139f15d364385e183a5d0db333ae105bd82c9265129b261ca8d2eba107a4eba097a96e63cbcd21a9457b73881392638556b10f422e5685541d9a7cdbe9bb8e3160100000000"
+  },
+  "mined": {
+    "txid": "805efb35db2265ad51b9d686f93a3eb32640f8e6f811ae5f372923eb422a8c5e",
+    "wtxid": "630aaf63f5d522d5eec2297a10c31848bf37421129fffd1c2c08dd7ef7457526",
+    "block_hash": "05fea835e00e3708f84ed5b0595083c0dc6cd7a307b9a7bd6328056277db99ea",
+    "vsize": 154,
+    "weight": 616
+  }
+}

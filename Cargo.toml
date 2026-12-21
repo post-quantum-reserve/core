@@ -7,6 +7,7 @@ members = [
     "crates/adversary-sim",
     "crates/aegis-check",
     "crates/aegis-qr",
+    "crates/aegis-cli",
     "crates/aegis-jni",
 ]
 
