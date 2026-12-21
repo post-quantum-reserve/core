@@ -45,7 +45,8 @@ pub struct Config {
     /// growing the store.
     pub max_kept_bytes: usize,
     /// Most transaction bytes the scan examines in one sync, counting a
-    /// transaction once for every script history that lists it. More is
+    /// transaction not yet kept once for every script history that lists it
+    /// (a kept or repeated txid costs one lookup and is not counted). More is
     /// `Error::TooMuchData`, so a server repeating large transactions across
     /// many histories cannot make the phone parse and compare without end.
     pub max_examined_bytes: usize,
