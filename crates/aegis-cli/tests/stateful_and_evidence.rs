@@ -234,7 +234,7 @@ fn stateful_confirm_rolling_caps_reservations_cancel_and_timed_hold_release() {
     fs::copy(&state_path, &cancel_state_path).expect("copy state");
     let cancel_st_s = cancel_state_path.to_str().expect("cancel state");
     let (can_code, can_out, can_err) = run_bin(
-        &["cancel", "--state", cancel_st_s, "--txid", &p2_txid_hex],
+        &["cancel", "--state", cancel_st_s, "--network", "regtest", "--txid", &p2_txid_hex],
         None,
     );
     assert_eq!(can_code, 0, "cancel failed: {can_err}");
@@ -298,6 +298,8 @@ fn stateful_confirm_rolling_caps_reservations_cancel_and_timed_hold_release() {
             "sync-spends",
             "--state",
             cancel_st_s,
+            "--network",
+            "regtest",
             "--spends",
             spends_path.to_str().expect("spends"),
             "--now",

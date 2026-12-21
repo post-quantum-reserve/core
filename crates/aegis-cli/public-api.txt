@@ -23,6 +23,7 @@ pub fn aegis_cli::codec::temp_name(&str) -> alloc::string::String
 pub mod aegis_cli::context
 pub struct aegis_cli::context::LoadedContext
 pub aegis_cli::context::LoadedContext::ctx: aegis_check::rules::Context
+pub aegis_cli::context::LoadedContext::enrollment: core::option::Option<aegis_check::bip32::Enrollment>
 pub aegis_cli::context::LoadedContext::network: aegis_check::address::Network
 pub aegis_cli::context::LoadedContext::prev_txs: alloc::vec::Vec<aegis_check::tx::Tx>
 impl core::clone::Clone for aegis_cli::context::LoadedContext
@@ -87,7 +88,7 @@ impl aegis_cli::state_store::JsonStateStore
 pub fn aegis_cli::state_store::JsonStateStore::load_existing(&self) -> core::result::Result<aegis_check::state::State, aegis_cli::error::CliError>
 pub fn aegis_cli::state_store::JsonStateStore::load_or_seed(&self, &aegis_check::rules::Context) -> core::result::Result<aegis_check::state::State, aegis_cli::error::CliError>
 pub fn aegis_cli::state_store::JsonStateStore::lock(&self) -> core::result::Result<std::fs::File, aegis_cli::error::CliError>
-pub fn aegis_cli::state_store::JsonStateStore::new(impl core::convert::Into<std::path::PathBuf>) -> Self
+pub fn aegis_cli::state_store::JsonStateStore::new(impl core::convert::Into<std::path::PathBuf>, aegis_check::address::Network) -> Self
 impl aegis_check::state::Store for aegis_cli::state_store::JsonStateStore
 pub type aegis_cli::state_store::JsonStateStore::Error = aegis_cli::error::CliError
 pub fn aegis_cli::state_store::JsonStateStore::commit(&mut self, &aegis_check::state::State) -> core::result::Result<(), Self::Error>
