@@ -250,6 +250,37 @@ impl Snapshot {
     pub fn account(&self, e: &Enrollment, window: PerChain<u32>) -> Account {
         e.account(self.highest_used, window)
     }
+
+    /// Confirmed spends of the owner's outputs found by this sync:
+    /// `(spent_outpoint, spending_txid, confirmations)`, ready for
+    /// `aegis_check::state::State::observe_spends`. Only Merkle-verified
+    /// confirmed transactions (`confirmations > 0`) are included, and
+    /// non-owner inputs (such as foreign inputs on a batch deposit paying the
+    /// owner) are omitted.
+    pub fn spends(&self) -> Vec<(OutPoint, Txid, u64)> {
+        let owner_outs: BTreeSet<OutPoint> =
+            self.funding_outputs().into_iter().map(|(o, _)| o).collect();
+        let mut out = Vec::new();
+        for t in &self.txs {
+            let c = self.confirmations_of(t);
+            if c == 0 {
+                continue;
+            }
+            for inp in &t.tx.inputs {
+                if owner_outs.contains(&inp.prevout) {
+                    out.push((inp.prevout, t.txid, c));
+                }
+            }
+        }
+        out
+    }
+
+    /// Full verified transactions held in this snapshot, for P2WPKH
+    /// `NON_WITNESS_UTXO` reconstruction during Relay PSBT rebuilds
+    /// (`aegis_check::relay::rebuild`).
+    pub fn prev_txs(&self) -> Vec<Tx> {
+        self.txs.iter().map(|t| t.tx.clone()).collect()
+    }
 }
 
 /// Which derived scripts the found transactions pay, walking each chain from

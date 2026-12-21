@@ -17,8 +17,8 @@ use serde_json::Value;
 
 use crate::codec::{
     decode_address, format_display_txid, hex_decode, network_name, parse_bip32_path,
-    parse_descriptor, parse_display_txid, parse_internal_txid, parse_json_no_dup_keys,
-    parse_network, xpub_matches_network,
+    parse_chain_network, parse_descriptor, parse_display_txid, parse_internal_txid,
+    parse_json_no_dup_keys, parse_network, xpub_matches_network,
 };
 use crate::error::CliError;
 
@@ -85,6 +85,9 @@ impl Bip21Intended {
 #[derive(Clone, Debug)]
 pub struct LoadedContext {
     pub network: Network,
+    /// Bound `aegis-chain` header network (`Mainnet`, `Testnet4`, `Signet`, or
+    /// `Regtest`); `None` when `context.json` specified legacy `"testnet3"`.
+    pub chain_network: Option<aegis_chain::Network>,
     pub ctx: Context,
     pub prev_txs: Vec<Tx>,
     /// The enrolled account (`descriptor`, `xpub`, or `ur` mode), so a stateful
@@ -1123,21 +1126,57 @@ fn parse_hold_json(val: Option<&Value>) -> Result<Option<HoldRecord>, CliError> 
     }))
 }
 
-/// Parse a JSON context document into a [`LoadedContext`].
-pub fn parse_context_json(json_str: &str) -> Result<LoadedContext, CliError> {
+/// Ensure no payee in `payees` holds a script derived from `account` (§4.2).
+pub(crate) fn verify_payees_not_owner(account: &Account, payees: &[Payee]) -> Result<(), CliError> {
+    for p in payees {
+        for script in &p.scripts {
+            if account.keys.iter().any(|k| &k.script == script) {
+                return Err(CliError::Config(format!(
+                    "payee '{}' contains a script derived from the owner's own account (§4.2)",
+                    p.name
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn empty_chain_state() -> ChainState {
+    ChainState {
+        tip: 0,
+        synced_at: 0,
+        utxos: Vec::new(),
+        used: Vec::new(),
+        reserved: Vec::new(),
+        confirmations: Vec::new(),
+        mtp: 0,
+    }
+}
+
+fn parse_context_json_inner(
+    json_str: &str,
+    require_chain: bool,
+) -> Result<LoadedContext, CliError> {
     let root = parse_json_no_dup_keys(json_str, "context JSON")?;
-    let network = parse_network(req_str(&root, "network")?)?;
+    let raw_net = req_str(&root, "network")?;
+    let network = parse_network(raw_net)?;
+    let chain_network = parse_chain_network(raw_net)?;
     let now = req_u64(&root, "now")?;
     let (account, enrollment) = parse_account(network, req_field(&root, "account")?)?;
     let payees = parse_payees(network, &account, req_field(&root, "payees")?)?;
     let rules = parse_rules(req_field(&root, "rules")?)?;
     let history = parse_history(root.get("history"))?;
-    let (chain, prev_txs) = parse_chain(network, req_field(&root, "chain")?)?;
+    let (chain, prev_txs) = match root.get("chain") {
+        Some(c) if !c.is_null() => parse_chain(network, c)?,
+        _ if !require_chain => (empty_chain_state(), Vec::new()),
+        _ => return Err(CliError::Config("missing required field 'chain'".into())),
+    };
     let (intended, bip21_intended) = parse_intended_json(network, &payees, root.get("intended"))?;
     let hold = parse_hold_json(root.get("hold"))?;
 
     Ok(LoadedContext {
         network,
+        chain_network,
         ctx: Context {
             now,
             account,
@@ -1152,6 +1191,17 @@ pub fn parse_context_json(json_str: &str) -> Result<LoadedContext, CliError> {
         enrollment,
         bip21_intended,
     })
+}
+
+/// Parse a JSON context document into a [`LoadedContext`] (`"chain"` required).
+pub fn parse_context_json(json_str: &str) -> Result<LoadedContext, CliError> {
+    parse_context_json_inner(json_str, true)
+}
+
+/// Parse a JSON context document when `--electrum` or `--chain-cache` supplies
+/// the verified chain state, allowing `"chain"` to be omitted or `null`.
+pub fn parse_context_json_with_optional_chain(json_str: &str) -> Result<LoadedContext, CliError> {
+    parse_context_json_inner(json_str, false)
 }
 
 /// True when `--intended <spec>` is a BIP 21 `bitcoin:` URI rather than the
