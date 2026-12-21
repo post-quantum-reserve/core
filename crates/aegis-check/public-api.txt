@@ -790,6 +790,7 @@ pub fn aegis_check::state::Confirmed::fmt(&self, &mut core::fmt::Formatter<'_>) 
 impl core::marker::StructuralPartialEq for aegis_check::state::Confirmed
 pub enum aegis_check::state::Error<E>
 pub aegis_check::state::Error::Changed
+pub aegis_check::state::Error::ClockAhead
 pub aegis_check::state::Error::CoolingOffTooShort
 pub aegis_check::state::Error::DuplicateName
 pub aegis_check::state::Error::NotApprovable(aegis_check::rules::Decision, alloc::vec::Vec<aegis_check::rules::Finding>)
@@ -946,6 +947,7 @@ impl core::fmt::Debug for aegis_check::state::State
 pub fn aegis_check::state::State::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for aegis_check::state::State
 pub const aegis_check::state::LOOSEN_DELAY: u64
+pub const aegis_check::state::MAX_CLOCK_AHEAD: u64
 pub const aegis_check::state::MAX_WINDOW: u32
 pub const aegis_check::state::MONTH: u64
 pub const aegis_check::state::RELEASE_CONFIRMATIONS: u64
