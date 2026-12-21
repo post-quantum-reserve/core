@@ -2,6 +2,7 @@
 # Run a pinned, checksum-verified Gradle for the Aegis Android builds.
 #
 #   aegis/android/gradle.sh <gradle arguments…>
+#   aegis/android/gradle.sh --extract-to DIR   (verified Gradle home in DIR/gradle-<version>)
 #
 # Downloads the Gradle distribution once into a cache. Every run checks a
 # copy of it against the SHA-256 pinned here and runs a fresh extraction. Dependency verification (each project's
@@ -34,6 +35,14 @@ if ! echo "$sha256  $work/gradle.zip" | sha256sum -c --quiet -; then
   rm -f "$zip"
   echo "gradle.sh: cached Gradle $version does not match the pinned SHA-256; removed it, run again to download." >&2
   exit 1
+fi
+if [ "${1:-}" = "--extract-to" ]; then
+  # For callers that need the verified distribution's jars (restart-test).
+  dest="${2:?--extract-to needs a directory}"
+  rm -rf "$dest/gradle-$version"
+  mkdir -p "$dest"
+  unzip -q "$work/gradle.zip" -d "$dest"
+  exit 0
 fi
 (cd "$work" && unzip -q gradle.zip)
 "$work/gradle-$version/bin/gradle" -Dorg.gradle.dependency.verification=strict "$@"

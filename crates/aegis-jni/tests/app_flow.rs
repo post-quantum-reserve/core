@@ -893,4 +893,12 @@ fn confirm_refuses_a_decision_other_than_the_one_shown() {
     assert_eq!(r["decision"], "WAIT");
     // As shown, each goes through.
     assert_eq!(app.confirm_shown(&mut m, &held, &chain(NOW), NOW, None, Some("WAIT"))["result"], "held");
+    // The same holds when an approval already exists: a summary that showed
+    // WAIT never turns into a signing QR for an earlier released approval.
+    let (mut app, mut m) = enrolled();
+    assert_eq!(app.confirm_shown(&mut m, &psbt, &chain(NOW), NOW, None, Some("MATCH"))["result"], "show");
+    let again = app.confirm_shown(&mut m, &psbt, &chain(NOW), NOW, None, Some("WAIT"));
+    assert_eq!(again["result"], "changed", "{again}");
+    assert!(again.get("relay_psbt").is_none());
+    assert_eq!(app.confirm_shown(&mut m, &psbt, &chain(NOW), NOW, None, Some("MATCH"))["result"], "show");
 }

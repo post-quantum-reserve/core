@@ -9,8 +9,9 @@ tools="${ANDROID_HOME:?}/build-tools/35.0.0"
 platform="$ANDROID_HOME/platforms/android-35/android.jar"
 ndk="${ANDROID_NDK_HOME:?}/toolchains/llvm/prebuilt/linux-x86_64/bin"
 mkdir -p "$out/assets" "$out/lib/x86_64"
-"$here/../gradle.sh" --version >/dev/null
-lib="${AEGIS_GRADLE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/aegis-gradle}/gradle-8.14.3/lib"
+# The pinned, checksum-verified Gradle, extracted fresh for its Kotlin jars.
+"$here/../gradle.sh" --extract-to "$out"
+lib="$out/gradle-8.14.3/lib"
 stdlib="$lib/kotlin-stdlib-2.0.21.jar"
 zxing="$out/core-3.5.3.jar"
 if [[ -n "${ZXING_JAR:-}" ]]; then

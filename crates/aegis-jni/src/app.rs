@@ -685,7 +685,7 @@ impl App {
         let existing = self.state.approval(&p.txid);
         // A HOLD or REJECT is refused below as usual; this catches a
         // confirmable decision that is not the one the owner saw.
-        if let (Action::Confirm(Some(shown)), None) = (action, existing) {
+        if let Action::Confirm(Some(shown)) = action {
             if matches!(s.decision, Decision::Matched | Decision::Wait)
                 && shown != describe::decision_name(s.decision)
             {

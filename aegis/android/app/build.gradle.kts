@@ -52,6 +52,8 @@ tasks.register("shippedComponents") {
     val classpaths = listOf("debugCompileClasspath", "debugRuntimeClasspath").map { configurations.named(it) }
     val out = layout.buildDirectory.file("shipped-components.txt")
     outputs.file(out)
+    // A licence gate input: always regenerate, never trust an old list.
+    outputs.upToDateWhen { false }
     doLast {
         val ids = classpaths.flatMap { it.get().incoming.resolutionResult.allComponents }
             .mapNotNull { it.id as? org.gradle.api.artifacts.component.ModuleComponentIdentifier }

@@ -118,6 +118,7 @@ class Repository(unittest.TestCase):
         self.assertIn("shippedComponents", build)
         for kts in [a / "app" / "build.gradle.kts", a / "jni-smoke" / "build.gradle.kts"]:
             self.assertIn('tasks.register("shippedComponents")', kts.read_text())
+            self.assertIn("outputs.upToDateWhen { false }", kts.read_text())
             self.assertIn("CompileClasspath" if "app" in kts.parts else "compileClasspath", kts.read_text())
         # Nothing calls an unpinned Gradle.
         for f in [a / "build.sh", a / "jni-smoke" / "run.sh"]:
@@ -143,6 +144,15 @@ class Repository(unittest.TestCase):
             self.assertIn("does not match the pinned SHA-256", r.stderr)
             self.assertFalse((cache / "gradle-8.14.3-bin.zip").exists(), "bad zip removed")
             self.assertEqual(list(cache.glob("run.*")), [], "work directory cleaned up")
+            # The restart test takes its compiler jars from a verified extraction.
+            restart = (g.ANDROID / "restart-test" / "build.sh").read_text()
+            self.assertIn('gradle.sh" --extract-to "$out"', restart)
+            self.assertNotIn("aegis-gradle}/gradle-", restart)
+            (cache / "gradle-8.14.3-bin.zip").write_bytes(b"not gradle")
+            r = subprocess.run(["bash", str(g.ANDROID / "gradle.sh"), "--extract-to", str(Path(d) / "x")],
+                               env=env, capture_output=True, text=True, timeout=120)
+            self.assertNotEqual(r.returncode, 0, "no extraction without a verified zip")
+            self.assertFalse((Path(d) / "x").exists())
 
 
 if __name__ == "__main__":
