@@ -847,6 +847,9 @@ fn signed_psbt_v2(unsigned: &Tx, signed: &Tx, finalized: bool, extra_global: &[u
     psbt_v2_with(unsigned, signed, extra_global, |_| sig, |_| Vec::new())
 }
 
+/// Picks each input's signature form by its index.
+type SigForm = fn(usize) -> Sig;
+
 /// What a v2 input map carries for its signature.
 #[derive(Clone, Copy)]
 enum Sig {
@@ -1055,7 +1058,7 @@ fn a_changed_unsigned_return_is_not_approved_before_finalizing() {
         resequenced.inputs[0].sequence = 0xffff_fffd;
         let mut reversioned = a.tx().clone();
         reversioned.version = 1;
-        let forms: [(&str, fn(usize) -> Sig); 4] = [
+        let forms: [(&str, SigForm); 4] = [
             ("unsigned", |_| Sig::None),
             ("partly finalized", |n| {
                 if n == 0 {
