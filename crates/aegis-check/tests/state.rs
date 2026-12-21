@@ -319,6 +319,36 @@ fn release_reports_reject_hold_and_changes_before_the_timed_hold() {
     assert_eq!(b.state.approval(&q.txid).unwrap().status, Status::Held);
 }
 
+/// A loosening due by the release time counts when deciding whether waiting
+/// helps: the cap tightened and loosened again in the Confirm's second is
+/// back by the release time, so release is only too early, not refused.
+#[test]
+fn a_loosening_due_by_the_release_time_makes_release_only_too_early() {
+    let (mut b, mut store, q) = held_on_month_cap();
+    let release = NOW + 600 + 86_400;
+    let at = Clocks::new(NOW + 600, NOW + 600);
+    assert_eq!(
+        b.state.set(&mut store, Setting::MonthCap(90_000), at),
+        Ok(NOW + 600)
+    );
+    assert_eq!(
+        b.state.set(&mut store, Setting::MonthCap(5_000_000), at),
+        Ok(release)
+    );
+    assert_eq!(
+        b.state.release(&mut store, b.ext(NOW + 2000), &q),
+        Err(Error::TooEarly {
+            release_at: release
+        })
+    );
+    assert_eq!(
+        b.state
+            .release(&mut store, b.ext(release), &q)
+            .map(|s| s.txid),
+        Ok(q.txid)
+    );
+}
+
 #[test]
 fn tightening_applies_to_a_waiting_payment_and_loosening_waits() {
     let (mut b, mut store, q) = held_on_month_cap();

@@ -704,6 +704,7 @@ impl State {
             return Err(Error::NotHeld);
         }
         self.same_intent(&p.txid, &ext.intended)?;
+        let later = ext.clone();
         let ctx = self.context(ext, p);
         let release_at = self.release_time(&ctx, &p.txid);
         let fs = findings(&ctx, p);
@@ -717,14 +718,16 @@ impl State {
         // On the rules' clock: a release time passed on the phone clock alone
         // is still too early.
         if !clocks.rule().reached(u128::from(release_at)) {
-            // Too early only if waiting helps: the rules, read with both
-            // clocks at the release time and a sync then, must pass. A cap
-            // tightened during the hold, which the hold record does not
+            // Too early only if waiting helps: the rules, read from the state
+            // as it will be at the release time (loosenings due by then
+            // applied) with both clocks there and a sync then, must pass. A
+            // cap tightened during the hold, which the hold record does not
             // cover, is reported now rather than at the release time.
-            let mut then = ctx.clone();
-            then.now = then.now.max(release_at);
-            then.chain.mtp = then.chain.mtp.max(release_at);
-            then.chain.synced_at = then.chain.synced_at.max(then.now);
+            let mut later = later;
+            later.now = later.now.max(release_at);
+            later.chain.mtp = later.chain.mtp.max(release_at);
+            later.chain.synced_at = later.chain.synced_at.max(later.now);
+            let then = self.context(later, p);
             if d == Decision::Matched || verdict(&findings(&then, p)) == Decision::Matched {
                 return Err(Error::TooEarly { release_at });
             }
