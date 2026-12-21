@@ -29,8 +29,11 @@ pub fn aegis_check::address::Variant::fmt(&self, &mut core::fmt::Formatter<'_>) 
 impl core::marker::Copy for aegis_check::address::Variant
 impl core::marker::StructuralPartialEq for aegis_check::address::Variant
 pub fn aegis_check::address::address(aegis_check::address::Network, &[u8]) -> core::option::Option<alloc::string::String>
+pub fn aegis_check::address::base58check_decode(&str) -> core::option::Option<(u8, alloc::vec::Vec<u8>)>
 pub fn aegis_check::address::bech32_decode(&str) -> core::option::Option<(alloc::string::String, alloc::vec::Vec<u8>, aegis_check::address::Variant)>
 pub fn aegis_check::address::bech32_encode(&str, &[u8], aegis_check::address::Variant) -> core::option::Option<alloc::string::String>
+pub fn aegis_check::address::decode_address(aegis_check::address::Network, &str) -> core::option::Option<alloc::vec::Vec<u8>>
+pub fn aegis_check::address::decode_base58check(aegis_check::address::Network, &str) -> core::option::Option<alloc::vec::Vec<u8>>
 pub fn aegis_check::address::decode_segwit(&str, &str) -> core::option::Option<alloc::vec::Vec<u8>>
 pub fn aegis_check::address::grouped(&str) -> alloc::string::String
 pub mod aegis_check::bip32
