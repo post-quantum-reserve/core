@@ -52,6 +52,10 @@ G1_GLOBS = [
     # AegisChecker.RulesSpec, so a srcDir change could otherwise swap in an unlocked copy.
     "lean/aegis-checker/*Spec.lean",
     "lean/aegis-checker/lakefile.lean",
+    # Axioms.lean is what binds each locked theorem's type to its *Stmt; unlocked, it could
+    # be weakened together with RulesProofs.lean. AxiomCheck.lean stays editable: Axioms.lean
+    # itself requires every locked theorem to be listed there.
+    "lean/aegis-checker/Axioms.lean",
 ]
 
 # Not G1-locked, but a PR that touches these needs a counted maintainer pass on its

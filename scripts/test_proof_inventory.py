@@ -1,5 +1,6 @@
 """Cross-check the checked-in discovery inventory using only the CI standard library."""
 import json
+import os
 from pathlib import Path
 import re
 import unittest
@@ -143,7 +144,7 @@ class ProofInventoryTests(unittest.TestCase):
         ):
             self.assertIn(f"lake exe {exe}", workflow)
             self.assertIn(f"diff -u {vec_file}", workflow)
-        self.assertIn("lean/aegis-checker/*Spec.lean|lean/aegis-checker/lakefile.lean", workflow)
+        self.assertIn("lean/aegis-checker/*Spec.lean|lean/aegis-checker/lakefile.lean|lean/aegis-checker/Axioms.lean", workflow)
 
     def test_aegis_checker_axioms_rejects_weakened_theorem_type(self):
         import shutil
@@ -152,6 +153,8 @@ class ProofInventoryTests(unittest.TestCase):
 
         lake = shutil.which("lake")
         if lake is None:
+            if os.environ.get("LEAN_CHECK_REQUIRE_LAKE") == "1":
+                self.fail("LEAN_CHECK_REQUIRE_LAKE=1 but lake is not on PATH")
             self.skipTest("lake not on PATH")
 
         src_pkg = ROOT / "lean/aegis-checker"
@@ -160,10 +163,16 @@ class ProofInventoryTests(unittest.TestCase):
             shutil.copytree(src_pkg, dst_pkg, ignore=shutil.ignore_patterns(".lake"))
             proofs = dst_pkg / "AegisChecker/RulesProofs.lean"
             original = proofs.read_text(encoding="utf-8")
-            target = "theorem reject_dominates : RejectDominatesStmt := fun _ _ _ h hs => verdict_reject h hs"
-            self.assertIn(target, original)
+            # Rename the real proof, whatever its body, and add a weakened theorem in its place.
+            header = re.compile(r"(?m)^theorem\s+reject_dominates\s*:\s*RejectDominatesStmt\s*:=")
+            self.assertEqual(len(header.findall(original)), 1)
             proofs.write_text(
-                original.replace(target, "theorem reject_dominates : True := trivial", 1),
+                header.sub(
+                    "theorem reject_dominates : True := trivial\n\n"
+                    "theorem reject_dominates_real : RejectDominatesStmt :=",
+                    original,
+                    count=1,
+                ),
                 encoding="utf-8",
             )
             build = subprocess.run(

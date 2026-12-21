@@ -267,6 +267,10 @@ jobs:
           # unproven theorem signatures and are only required to typecheck).
           axioms_exempt=("lean/open-challenges")
 
+          # Build from source only: a checked-out .lake or .olean with a matching trace could
+          # be counted as built and skip compiling a changed proof file.
+          find lean \( -name .lake -o -name '*.olean' \) -prune -exec rm -rf {} +
+
           packages=()
           if [ -d "lean/CoreLemmas" ]; then
             packages+=("lean/CoreLemmas")
@@ -355,6 +359,14 @@ jobs:
           echo "Lean 4 -> Rust aegis_checker_vectors.json matches byte-for-byte."
           diff -u vectors/aegis_checker_inputs.json "$RUNNER_TEMP/lean_aegis_checker_inputs.json"
           echo "Lean 4 -> Rust aegis_checker_inputs.json matches byte-for-byte."
+
+      # Lake-backed negative tests (e.g. a weakened locked theorem must fail `lake exe axioms`).
+      # docs-and-manifests has no Lean, so they would only ever skip there.
+      - name: Run Lake-backed proof inventory tests
+        if: hashFiles('lean/**/lakefile.toml', 'lean/**/lakefile.lean') != ''
+        env:
+          LEAN_CHECK_REQUIRE_LAKE: "1"
+        run: python3 -m unittest discover -s scripts -p test_proof_inventory.py -v
 
   g2-lake-packages:
     name: "G2 replay: list Lake packages"
@@ -460,7 +472,7 @@ jobs:
           violations=()
           while IFS= read -r file; do
             case "$file" in
-              CONSTITUTION.md|deny.toml|LEDGER.json|INCENTIVES.md|.github/workflows/*|lean/monetary-invariants/MonetaryInvariants/*Spec.lean|lean/mersenne31/Mersenne31/*Spec.lean|lean/domain-merkle/DomainMerkle/*Spec.lean|lean/wire-codec/WireCodec/*Spec.lean|lean/aegis-checker/*Spec.lean|lean/aegis-checker/lakefile.lean)
+              CONSTITUTION.md|deny.toml|LEDGER.json|INCENTIVES.md|.github/workflows/*|lean/monetary-invariants/MonetaryInvariants/*Spec.lean|lean/mersenne31/Mersenne31/*Spec.lean|lean/domain-merkle/DomainMerkle/*Spec.lean|lean/wire-codec/WireCodec/*Spec.lean|lean/aegis-checker/*Spec.lean|lean/aegis-checker/lakefile.lean|lean/aegis-checker/Axioms.lean)
                 violations+=("$file")
                 ;;
             esac

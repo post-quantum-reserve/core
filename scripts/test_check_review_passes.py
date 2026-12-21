@@ -223,7 +223,8 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
             # A copy under a new source root, or a srcDir change, must not escape G1.
             ("src/AegisChecker/RulesSpec.lean", True),
             ("lakefile.lean", True),
-            ("Axioms.lean", False),
+            ("Axioms.lean", True),
+            ("AxiomCheck.lean", False),
         ):
             with self.subTest(name=name):
                 path = f"lean/aegis-checker/{name}"
