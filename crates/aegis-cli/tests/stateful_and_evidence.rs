@@ -620,6 +620,36 @@ fn check_signed_with_state_requires_a_released_approval() {
     assert_eq!(code, 3, "{err}");
     assert!(out.is_empty());
     assert!(err.contains("no released approval"), "{err}");
+
+    // Held, voided or mined: refused too, saying why (only an unsettled
+    // Released approval may be broadcast).
+    for (status, why) in [
+        ("held", "still held"),
+        ("voided", "voided"),
+        ("mined", "already confirmed"),
+    ] {
+        let mut doc: Value =
+            serde_json::from_str(&fs::read_to_string(&st).expect("state")).expect("json");
+        doc["approvals"][0]["status"] = json!(status);
+        let f = tmp.write(
+            &format!("{status}_state.json"),
+            &serde_json::to_vec(&doc).expect("json"),
+        );
+        let (code, out, err) = check(f.to_str().expect("p"));
+        assert_eq!(code, 3, "{status}: {err}");
+        assert!(out.is_empty(), "{status}");
+        assert!(err.contains(why), "{status}: {err}");
+    }
+
+    // A released record whose txid is also tombstoned is refused outright.
+    let mut doc: Value =
+        serde_json::from_str(&fs::read_to_string(&st).expect("state")).expect("json");
+    let txid = doc["approvals"][0]["txid"].clone();
+    doc["spent"] = json!([txid]);
+    let f = tmp.write("spent_state.json", &serde_json::to_vec(&doc).expect("json"));
+    let (code, out, err) = check(f.to_str().expect("p"));
+    assert_ne!(code, 0, "{err}");
+    assert!(out.is_empty());
 }
 
 #[test]

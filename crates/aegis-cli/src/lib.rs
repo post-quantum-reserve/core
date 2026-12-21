@@ -974,10 +974,10 @@ fn run_sync_spends(args: &[String]) -> Result<RunOutput, CliError> {
         &parsed_spends,
         aegis_check::time::Clocks::new(now_ts, mtp_ts),
     )
-        .map_err(|e| match e {
-            state::Error::Store(ce) => ce,
-            other => CliError::Config(format!("observe_spends error: {other:?}")),
-        })?;
+    .map_err(|e| match e {
+        state::Error::Store(ce) => ce,
+        other => CliError::Config(format!("observe_spends error: {other:?}")),
+    })?;
     Ok(RunOutput {
         exit_code: EXIT_MATCH,
         stdout: b"SPENDS_SYNCED\n".to_vec(),
@@ -1086,18 +1086,27 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
     };
 
     // With durable state, the stored approval is the authority (§5.4, signed.rs):
-    // only a payment whose signing QR was shown (Released) may be broadcast.
+    // only a payment whose signing QR was shown (Released) and that is not
+    // yet settled may be broadcast: a voided or mined one may not.
     if let Some(sp) = state_path {
         let st = JsonStateStore::new(sp, loaded.network).load_existing()?;
-        let released = st
-            .approval(&approved_psbt.txid)
-            .is_some_and(|a| a.status == state::Status::Released && !a.voided);
-        if !released {
+        let status = st.approval(&approved_psbt.txid).map(|a| a.status);
+        // The decoder already refuses a record for a spent txid; checked
+        // here too, so the broadcast gate does not rest on that alone.
+        let tombstoned = st.spent.contains(&approved_psbt.txid);
+        if tombstoned || status != Some(state::Status::Released) {
+            let why = match status {
+                Some(state::Status::Mined) => "already confirmed (mined)",
+                Some(state::Status::Voided) => "voided by a conflicting spend",
+                Some(state::Status::Held) => "still held",
+                _ if tombstoned => "spent (tombstoned)",
+                _ => "no released approval",
+            };
             return Ok(RunOutput {
                 exit_code: EXIT_HOLD,
                 stdout: Vec::new(),
                 stderr: format!(
-                    "HOLD: no released approval for {} in the state file\n",
+                    "HOLD: {} in the state file: {why}\n",
                     format_display_txid(&approved_psbt.txid)
                 ),
             });

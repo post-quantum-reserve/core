@@ -110,6 +110,7 @@ pub fn aegis_cli::state_store::JsonStateStore::new(impl core::convert::Into<std:
 impl aegis_check::state::Store for aegis_cli::state_store::JsonStateStore
 pub type aegis_cli::state_store::JsonStateStore::Error = aegis_cli::error::CliError
 pub fn aegis_cli::state_store::JsonStateStore::commit(&mut self, &aegis_check::state::State) -> core::result::Result<(), Self::Error>
+pub const aegis_cli::state_store::SCHEMA_VERSION: u64
 pub fn aegis_cli::state_store::decode_state_json(&str) -> core::result::Result<aegis_check::state::State, aegis_cli::error::CliError>
 pub fn aegis_cli::state_store::encode_state_json(&aegis_check::state::State) -> serde_json::value::Value
 pub fn aegis_cli::state_store::seed_state_from_context(&aegis_check::rules::Context) -> aegis_check::state::State
