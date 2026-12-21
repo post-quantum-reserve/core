@@ -408,10 +408,19 @@ fn malformed_bytes_are_rejected() {
 
 #[test]
 fn documents_are_strict() {
+    // Config and ledger are restored together or not at all.
     assert!(App::open(Some(br#"{"v": 2}"#), None).is_err());
     assert!(App::open(None, Some(br#"{"v": 1, "approvals": []}"#)).is_err());
     let (_, m) = enrolled();
     let (c, _, l) = m.last();
+    assert!(App::open(Some(c), Some(l)).is_ok());
+    // An unknown version of either document is refused, with the other valid.
+    for which in [0, 1] {
+        let mut docs: [Value; 2] = [serde_json::from_slice(c).unwrap(), serde_json::from_slice(l).unwrap()];
+        docs[which]["v"] = Value::from(2);
+        let [cv, lv] = docs.map(|d| d.to_string());
+        assert!(App::open(Some(cv.as_bytes()), Some(lv.as_bytes())).is_err(), "v2 in document {which}");
+    }
     let mut v: Value = serde_json::from_slice(c).unwrap();
     v["rules"]["fee_cap"] = Value::from(-1);
     assert!(App::open(Some(v.to_string().as_bytes()), Some(l)).is_err());

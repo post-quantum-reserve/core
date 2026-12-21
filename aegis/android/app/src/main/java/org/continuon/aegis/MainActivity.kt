@@ -394,7 +394,7 @@ class MainActivity : Activity() {
                     val s = Native.scannerNew()
                     val r = JSONObject(Native.scannerReceive(s, String(bytes).trim()))
                     Native.scannerFree(s)
-                    if (r.optString("state") == "complete") unhex(r.getString("hex")) else null
+                    if (r.optString("state") == "complete" && r.optString("kind") == "psbt") unhex(r.getString("hex")) else null
                 }
                 if (psbt == null) toast("Not a PSBT file.") else go { summary(psbt, "") }
             }
