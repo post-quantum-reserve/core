@@ -365,8 +365,8 @@ if __name__ == "__main__":
     if cmd == "disclosures" and len(args) == 3:
         why = check_disclosures(Path(args[1]).read_text() + "\n" + Path(args[2]).read_text(), args[0])
         if why:
-            # A distinct status, so the workflow can tell "this pass cannot count"
-            # (skip an automatic run) from a crash or usage error (always fail).
+            # A distinct status for "this pass cannot count", apart from a crash or
+            # usage error. The workflow fails on both.
             print(f"::error::{why}", file=sys.stderr)
             sys.exit(CANNOT_COUNT_EXIT)
     elif cmd == "prepare" and len(args) in (4, 5):

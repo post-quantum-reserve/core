@@ -664,8 +664,17 @@ fn release_time_takes_the_later_end() {
     );
     f.ctx.payees[0].enrolled_at = NOW - 3600;
     assert_eq!(
-        release_time(&f.ctx, &p, &[cap, cooling]),
+        release_time(&f.ctx, &p, &[cap.clone(), cooling]),
         Some((NOW + 86400) as u128)
+    );
+    // A fresh Confirm is dated by the later clock, so with the phone clock
+    // behind the chain the cap releases a day after the median time past, as
+    // `State::confirm` would record it.
+    let mut behind = f.ctx.clone();
+    behind.now = behind.chain.mtp - 600;
+    assert_eq!(
+        release_time(&behind, &p, std::slice::from_ref(&cap)),
+        Some((behind.chain.mtp + 86400) as u128)
     );
     // A hold record that covers the cap fixes its release at a day after
     // the recorded Confirm, even while the median time past lags. A record
@@ -919,7 +928,7 @@ fn display_helpers() {
 /// Parity of `release_time` with the rules over every Lean WAIT vector: if
 /// the owner confirms now (keeping the vector's hold record when the rules
 /// would waive every exceeded cap with it, otherwise recording a fresh one at
-/// `now` that covers them), then with both clocks at the release time and a fresh sync the
+/// the later of `now` and the MTP, as `State::confirm` dates it, that covers them), then with both clocks at the release time and a fresh sync the
 /// transaction is no longer WAIT, and one second earlier it still is.
 #[test]
 fn release_time_is_when_lean_wait_vectors_release() {
@@ -955,7 +964,7 @@ fn release_time_is_when_lean_wait_vectors_release() {
         if kept.is_none() && !caps.is_empty() {
             confirmed.hold = Some(HoldRecord {
                 txid: p.txid,
-                confirmed_at: ctx.now,
+                confirmed_at: ctx.now.max(ctx.chain.mtp),
                 tip_at_confirm: ctx.chain.tip,
                 caps: caps.iter().map(|c| (c.clone(), 0)).collect(),
             });

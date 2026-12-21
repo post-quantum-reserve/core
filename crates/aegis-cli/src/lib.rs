@@ -17,6 +17,10 @@
 //!   on `MATCH`.
 //! * `cancel`: one-step unauthenticated cancellation of a held payment
 //!   (`State::cancel`), freeing its reserved change/self scripts.
+//! * `sync-chain`: verifies block headers (PoW + difficulty transitions) and
+//!   Merkle inclusion proofs over Electrum TCP (`aegis-chain`), persists an
+//!   atomic `ChainSource` cache, and reconciles confirmed spends against
+//!   `--state` (`State::observe_spends`).
 //! * `sync-spends`: records confirmed on-chain spends (`State::observe_spends`)
 //!   to mark approvals mined or voided and release reservations after 6 blocks.
 //! * `check-signed`: verifies a returned signed PSBT, finalized PSBT, or raw
@@ -25,6 +29,7 @@
 //!   emergency self-transfer guidance on post-sign tampering.
 #![forbid(unsafe_code)]
 
+pub mod chain_sync;
 pub mod codec;
 pub mod context;
 pub mod error;
@@ -45,11 +50,17 @@ use aegis_check::tx::Tx;
 use aegis_qr::ur::UrEncoder;
 use serde_json::Value;
 
+use crate::chain_sync::{
+    apply_chain_options, parse_timeout_ms_arg, ChainOverlayResult, ChainSyncOpts, SyncedSpends,
+};
 use crate::codec::{
     base64_encode, format_display_txid, hex_encode, load_input_bytes, parse_display_txid,
-    read_limited,
+    parse_json_no_dup_keys, parse_network, read_limited, read_utf8_file_limited, MAX_INPUT_BYTES,
 };
-use crate::context::{parse_context_json, parse_intended_flag, LoadedContext};
+use crate::context::{
+    is_bip21_intended_spec, parse_bip21_intended_flag, parse_context_json,
+    parse_context_json_with_optional_chain, parse_intended_flag, LoadedContext,
+};
 use crate::error::CliError;
 use crate::evidence::{
     export_postsign_evidence, export_presign_evidence, has_presign_tampering,
@@ -61,7 +72,7 @@ use crate::report::{
     render_summary_human, render_summary_json, render_undecoded, signed_finding_tag, EXIT_ERROR,
     EXIT_HOLD, EXIT_MATCH, EXIT_REJECT, EXIT_WAIT,
 };
-use crate::state_store::JsonStateStore;
+use crate::state_store::{check_payees_against_account, JsonStateStore};
 
 /// Result of executing a CLI invocation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -79,10 +90,22 @@ enum RelayFormat {
     Raw,
 }
 
+#[derive(Default)]
 struct CommonOverrides {
     intended: Option<String>,
     allow_rbf: Option<bool>,
     now: Option<u64>,
+    chain: ChainSyncOpts,
+}
+
+struct NoopStore;
+
+impl state::Store for NoopStore {
+    type Error = CliError;
+
+    fn commit(&mut self, _: &state::State) -> Result<(), CliError> {
+        Ok(())
+    }
 }
 
 const USAGE_TEXT: &str = "\
@@ -92,13 +115,25 @@ USAGE:
   aegis-cli check --context <context.json> --psbt <file|-> [--state <state.json>] [OPTIONS]
   aegis-cli confirm --context <context.json> --state <state.json> --psbt <file|-> [OPTIONS]
   aegis-cli release --context <context.json> --state <state.json> --psbt <file|-> [OPTIONS]
-  aegis-cli cancel --state <state.json> --txid <txid_hex>
-  aegis-cli sync-spends --state <state.json> --spends <spends.json> --now <unix> --mtp <unix>
+  aegis-cli cancel --state <state.json> --txid <txid_hex> --network <net>
+  aegis-cli sync-chain --context <context.json> --electrum <host:port> [--chain-cache <chain.bin>] [--state <state.json>] [OPTIONS]
+  aegis-cli sync-spends --state <state.json> --spends <spends.json> --now <unix> --mtp <unix> --network <net>
   aegis-cli check-signed --context <context.json> --approved-psbt <file> --signed <file|-> [--state <state.json>] [OPTIONS]
 
 COMMON OPTIONS (check, confirm, release, check-signed):
-  --intended <payee>:<sats>[:<address_or_script>]  Override intended payment (§5.2)
+  --intended <payee>:<sats>[:<address_or_script>]  Override intended payment (§5.2; also accepts
+             | bitcoin:<addr>?amount=<btc>[&...]     a BIP 21 payment-request URI)
   --now <unix_seconds>                             Override phone clock timestamp
+
+CHAIN SOURCE OPTIONS (check, confirm, release, check-signed, sync-chain; §5.5):
+  --electrum <host:port>                           Sync headers & Merkle-verified wallet txs via Electrum TCP
+  --chain-cache <file.bin>                         Read/write durable ChainSource snapshot & header store
+  --checkpoint <height>:<block_hash_hex>           Override pinned header checkpoint
+  --timeout-ms <ms>                                Electrum TCP connect & per-reply deadline (default: 15000)
+
+SYNC-CHAIN OPTIONS:
+  --backfill-to <height>                           Backfill headers down to <height> before scanning
+  --json                                           Emit deterministic JSON sync report
 
 CHECK / CHECK-SIGNED OPTIONS:
   --json                                           Emit deterministic JSON output
@@ -119,7 +154,7 @@ looser rule takes effect only after the §5.6 delay (State::set).
 INPUT LIMIT: payload files and stdin are refused above 16 MiB.
 
 EXIT CODES:
-  0  MATCH (or cancel / sync-spends success)
+  0  MATCH (or cancel / sync-chain / sync-spends success)
   1  CLI usage or configuration/file error
   2  WAIT (timed hold active or started)
   3  HOLD (missing evidence or soft policy refusal)
@@ -128,9 +163,14 @@ EXIT CODES:
 
 fn read_source(path: &str, stdin_bytes: Option<&[u8]>) -> Result<Vec<u8>, CliError> {
     if path == "-" {
-        stdin_bytes
-            .map(<[u8]>::to_vec)
-            .ok_or_else(|| CliError::Io("stdin requested ('-') but no stdin provided".into()))
+        let bytes = stdin_bytes
+            .ok_or_else(|| CliError::Io("stdin requested ('-') but no stdin provided".into()))?;
+        if (bytes.len() as u64) > MAX_INPUT_BYTES {
+            return Err(CliError::Io(format!(
+                "stdin exceeds the {MAX_INPUT_BYTES}-byte input limit"
+            )));
+        }
+        Ok(bytes.to_vec())
     } else {
         let file = fs::File::open(Path::new(path))
             .map_err(|e| CliError::Io(format!("failed to read '{path}': {e}")))?;
@@ -138,13 +178,17 @@ fn read_source(path: &str, stdin_bytes: Option<&[u8]>) -> Result<Vec<u8>, CliErr
     }
 }
 
-fn load_context_with_overrides(
+fn load_context_with_overrides_and_chain(
     context_path: &str,
     overrides: &CommonOverrides,
-) -> Result<LoadedContext, CliError> {
-    let raw = fs::read_to_string(Path::new(context_path))
-        .map_err(|e| CliError::Io(format!("failed to read context '{context_path}': {e}")))?;
-    let mut loaded = parse_context_json(&raw)?;
+    state_path: Option<&str>,
+) -> Result<(LoadedContext, ChainOverlayResult), CliError> {
+    let raw = read_utf8_file_limited(Path::new(context_path), "context")?;
+    let mut loaded = if overrides.chain.is_active() {
+        parse_context_json_with_optional_chain(&raw)?
+    } else {
+        parse_context_json(&raw)?
+    };
     if let Some(now) = overrides.now {
         loaded.ctx.now = now;
     }
@@ -152,9 +196,47 @@ fn load_context_with_overrides(
         loaded.ctx.rules.allow_rbf = allow_rbf;
     }
     if let Some(spec) = &overrides.intended {
-        loaded.ctx.intended = Some(parse_intended_flag(loaded.network, spec)?);
+        if is_bip21_intended_spec(spec) {
+            let bip = parse_bip21_intended_flag(loaded.network, spec)?;
+            loaded.ctx.intended = Some(bip.resolve_in_payees(&loaded.ctx.payees));
+            loaded.bip21_intended = Some(bip);
+        } else {
+            loaded.ctx.intended = Some(parse_intended_flag(loaded.network, spec)?);
+            loaded.bip21_intended = None;
+        }
     }
-    Ok(loaded)
+    let chain_res = apply_chain_options(&mut loaded, &overrides.chain, state_path)?;
+    Ok((loaded, chain_res))
+}
+
+fn effective_context_for_psbt_with_spends(
+    loaded: &LoadedContext,
+    state_path: Option<&str>,
+    allow_rbf_override: Option<bool>,
+    synced_spends: Option<&SyncedSpends>,
+    psbt: &Psbt,
+) -> Result<Context, CliError> {
+    let Some(sp) = state_path else {
+        return Ok(loaded.ctx.clone());
+    };
+    let store = JsonStateStore::new(sp, loaded.network);
+    let mut st = store.load_or_seed(&loaded.ctx)?;
+    if let Some(ss) = synced_spends {
+        st.observe_spends(
+            &mut NoopStore,
+            &ss.spends,
+            aegis_check::time::Clocks::new(loaded.ctx.now, ss.mtp),
+        )
+        .map_err(|e| match e {
+            state::Error::Store(ce) => ce,
+            other => CliError::Config(format!("observe_spends error: {other:?}")),
+        })?;
+    }
+    if let Some(rbf) = allow_rbf_override {
+        st.rules.allow_rbf = rbf;
+    }
+    let ext = stateful_external(loaded, &st)?;
+    Ok(st.context(ext, psbt))
 }
 
 fn effective_context_for_psbt(
@@ -163,21 +245,38 @@ fn effective_context_for_psbt(
     allow_rbf_override: Option<bool>,
     psbt: &Psbt,
 ) -> Result<Context, CliError> {
-    let Some(sp) = state_path else {
-        return Ok(loaded.ctx.clone());
-    };
-    let store = JsonStateStore::new(sp);
-    let mut st = store.load_or_seed(&loaded.ctx)?;
-    if let Some(rbf) = allow_rbf_override {
-        st.rules.allow_rbf = rbf;
+    effective_context_for_psbt_with_spends(loaded, state_path, allow_rbf_override, None, psbt)
+}
+
+/// The context's external inputs for a command that reads `st`. In
+/// `descriptor`/`xpub`/`ur` mode the owner's keys are derived again for the
+/// window the state settles to (§5.3), which may be wider than the context's;
+/// then the state's payees are checked against those keys (§4.2), since they
+/// replace the context's checked payees, and any BIP 21 intended payment is
+/// resolved against the state's settled payee book (§5.2).
+fn stateful_external(loaded: &LoadedContext, st: &state::State) -> Result<External, CliError> {
+    let settled = st.settled(aegis_check::time::Clocks::new(
+        loaded.ctx.now,
+        loaded.ctx.chain.mtp,
+    ));
+    let mut account = loaded.ctx.account.clone();
+    if let Some(enrollment) = &loaded.enrollment {
+        if settled.window != account.window {
+            account = enrollment.account(account.highest_used, settled.window);
+        }
     }
-    let ext = External {
-        now: loaded.ctx.now,
-        account: loaded.ctx.account.clone(),
-        chain: loaded.ctx.chain.clone(),
-        intended: loaded.ctx.intended.clone(),
+    check_payees_against_account(st, &account)?;
+    check_payees_against_account(&settled, &account)?;
+    let intended = match &loaded.bip21_intended {
+        Some(bip) => Some(bip.resolve_in_state(&settled.payees)),
+        None => loaded.ctx.intended.clone(),
     };
-    Ok(st.context(ext, psbt))
+    Ok(External {
+        now: loaded.ctx.now,
+        account,
+        chain: loaded.ctx.chain.clone(),
+        intended,
+    })
 }
 
 fn collect_prev_txs(psbt_bytes: &[u8], extra: &[Tx]) -> Vec<Tx> {
@@ -253,6 +352,39 @@ fn evidence_warning(res: Result<(), CliError>) -> String {
     }
 }
 
+fn parse_chain_flag(
+    flag: &str,
+    args: &[String],
+    idx: &mut usize,
+    chain: &mut ChainSyncOpts,
+) -> Result<bool, CliError> {
+    match flag {
+        "--electrum" => {
+            chain.electrum = Some(next_arg(args, idx, "--electrum")?.to_string());
+            Ok(true)
+        }
+        "--chain-cache" => {
+            chain.chain_cache = Some(next_arg(args, idx, "--chain-cache")?.to_string());
+            Ok(true)
+        }
+        "--checkpoint" => {
+            chain.checkpoint = Some(next_arg(args, idx, "--checkpoint")?.to_string());
+            Ok(true)
+        }
+        "--timeout-ms" => {
+            chain.timeout_ms = Some(parse_timeout_ms_arg(next_arg(args, idx, "--timeout-ms")?)?);
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn ensure_stale_finding(findings: &mut Vec<rules::Finding>) {
+    if !findings.contains(&rules::Finding::StaleChainData) {
+        findings.push(rules::Finding::StaleChainData);
+    }
+}
+
 fn run_check(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, CliError> {
     let mut ev_warn = String::new();
     let mut context_path: Option<&str> = None;
@@ -260,15 +392,16 @@ fn run_check(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, C
     let mut psbt_path: Option<&str> = None;
     let mut evidence_path: Option<&str> = None;
     let mut as_json = false;
-    let mut overrides = CommonOverrides {
-        intended: None,
-        allow_rbf: None,
-        now: None,
-    };
+    let mut overrides = CommonOverrides::default();
 
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
+        let flag = args[i].as_str();
+        if parse_chain_flag(flag, args, &mut i, &mut overrides.chain)? {
+            i += 1;
+            continue;
+        }
+        match flag {
             "--context" | "-c" => context_path = Some(next_arg(args, &mut i, "--context")?),
             "--state" => state_path = Some(next_arg(args, &mut i, "--state")?),
             "--psbt" | "-p" => psbt_path = Some(next_arg(args, &mut i, "--psbt")?),
@@ -305,7 +438,8 @@ fn run_check(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, C
     let psbt_file =
         psbt_path.ok_or_else(|| CliError::Usage("'check' requires --psbt <file|->".into()))?;
 
-    let loaded = load_context_with_overrides(ctx_file, &overrides)?;
+    let (loaded, chain_res) =
+        load_context_with_overrides_and_chain(ctx_file, &overrides, state_path)?;
     let raw_input = read_source(psbt_file, stdin_bytes)?;
     let psbt_bytes = match load_input_bytes(&raw_input) {
         Ok(b) => b,
@@ -320,7 +454,7 @@ fn run_check(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, C
             return Ok(RunOutput {
                 exit_code: EXIT_HOLD,
                 stdout: text.into_bytes(),
-                stderr: String::new(),
+                stderr: chain_res.warning,
             });
         }
         Err(e) => return Err(e),
@@ -328,9 +462,21 @@ fn run_check(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, C
 
     match decode(&psbt_bytes) {
         DecodeResult::Ok(psbt) => {
-            let eff_ctx =
-                effective_context_for_psbt(&loaded, state_path, overrides.allow_rbf, &psbt)?;
-            let summary = summarize(&eff_ctx, &psbt, loaded.network);
+            let eff_ctx = effective_context_for_psbt_with_spends(
+                &loaded,
+                state_path,
+                overrides.allow_rbf,
+                chain_res.synced_spends.as_ref(),
+                &psbt,
+            )?;
+            let mut summary = summarize(&eff_ctx, &psbt, loaded.network);
+            if chain_res.unsynced {
+                ensure_stale_finding(&mut summary.findings);
+                summary.decision = rules::verdict(&summary.findings);
+                if summary.decision != Decision::Wait {
+                    summary.release_time = None;
+                }
+            }
             if summary.decision == Decision::Reject {
                 if let Some(ev_path) = evidence_path {
                     ev_warn = evidence_warning(export_presign_evidence(
@@ -359,7 +505,7 @@ fn run_check(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, C
             Ok(RunOutput {
                 exit_code,
                 stdout: text.into_bytes(),
-                stderr: ev_warn,
+                stderr: format!("{}{ev_warn}", chain_res.warning),
             })
         }
         DecodeResult::Malformed(m) => {
@@ -388,7 +534,7 @@ fn run_check(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, C
             Ok(RunOutput {
                 exit_code: EXIT_REJECT,
                 stdout: text.into_bytes(),
-                stderr: ev_warn,
+                stderr: format!("{}{ev_warn}", chain_res.warning),
             })
         }
         DecodeResult::Unsupported(ver) => {
@@ -403,7 +549,7 @@ fn run_check(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, C
             Ok(RunOutput {
                 exit_code: EXIT_HOLD,
                 stdout: text.into_bytes(),
-                stderr: String::new(),
+                stderr: chain_res.warning,
             })
         }
     }
@@ -417,15 +563,16 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
     let mut evidence_path: Option<&str> = None;
     let mut format = RelayFormat::Base64;
     let mut max_fragment_len: usize = 120;
-    let mut overrides = CommonOverrides {
-        intended: None,
-        allow_rbf: None,
-        now: None,
-    };
+    let mut overrides = CommonOverrides::default();
 
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
+        let flag = args[i].as_str();
+        if parse_chain_flag(flag, args, &mut i, &mut overrides.chain)? {
+            i += 1;
+            continue;
+        }
+        match flag {
             "--context" | "-c" => context_path = Some(next_arg(args, &mut i, "--context")?),
             "--state" => state_path = Some(next_arg(args, &mut i, "--state")?),
             "--psbt" | "-p" => psbt_path = Some(next_arg(args, &mut i, "--psbt")?),
@@ -478,7 +625,8 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
     let psbt_file =
         psbt_path.ok_or_else(|| CliError::Usage("'confirm' requires --psbt <file|->".into()))?;
 
-    let loaded = load_context_with_overrides(ctx_file, &overrides)?;
+    let (loaded, chain_res) =
+        load_context_with_overrides_and_chain(ctx_file, &overrides, Some(st_file))?;
     let raw_input = read_source(psbt_file, stdin_bytes)?;
     let psbt_bytes = match load_input_bytes(&raw_input) {
         Ok(b) => b,
@@ -486,7 +634,7 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
             return Ok(RunOutput {
                 exit_code: EXIT_HOLD,
                 stdout: Vec::new(),
-                stderr: format!("HOLD: unreadable input ({detail})\n"),
+                stderr: format!("{}HOLD: unreadable input ({detail})\n", chain_res.warning),
             });
         }
         Err(e) => return Err(e),
@@ -513,34 +661,96 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
             return Ok(RunOutput {
                 exit_code: EXIT_REJECT,
                 stdout: Vec::new(),
-                stderr: format!("REJECT: malformed PSBT ({detail})\n{ev_warn}"),
+                stderr: format!(
+                    "{}REJECT: malformed PSBT ({detail})\n{ev_warn}",
+                    chain_res.warning
+                ),
             });
         }
         DecodeResult::Unsupported(ver) => {
             return Ok(RunOutput {
                 exit_code: EXIT_HOLD,
                 stdout: Vec::new(),
-                stderr: format!("HOLD: unsupported PSBT version {ver}\n"),
+                stderr: format!(
+                    "{}HOLD: unsupported PSBT version {ver}\n",
+                    chain_res.warning
+                ),
             });
         }
     };
 
-    let mut store = JsonStateStore::new(st_file);
+    let mut store = JsonStateStore::new(st_file, loaded.network);
     let _state_lock = store.lock()?;
     let mut st = store.load_or_seed(&loaded.ctx)?;
+    if let Some(ss) = &chain_res.synced_spends {
+        st.observe_spends(
+            &mut store,
+            &ss.spends,
+            aegis_check::time::Clocks::new(loaded.ctx.now, ss.mtp),
+        )
+        .map_err(|e| match e {
+            state::Error::Store(ce) => ce,
+            other => CliError::Config(format!("observe_spends error: {other:?}")),
+        })?;
+    }
 
-    let ext = External {
-        now: loaded.ctx.now,
-        account: loaded.ctx.account.clone(),
-        chain: loaded.ctx.chain.clone(),
-        intended: loaded.ctx.intended.clone(),
-    };
+    let ext = stateful_external(&loaded, &st)?;
 
     // Atomic exposure check: if the payment is an immediate MATCH, ensure the
     // canonical Relay PSBT v0 can actually be rebuilt BEFORE committing debits
     // or reservations to durable state.
     let preview_ctx = st.context(ext.clone(), &psbt);
-    let preview_fs = rules::findings(&preview_ctx, &psbt);
+    let mut preview_fs = rules::findings(&preview_ctx, &psbt);
+    if chain_res.unsynced {
+        if st
+            .approval(&psbt.txid)
+            .is_some_and(|a| ext.intended.is_some() && ext.intended != a.intended)
+        {
+            return Ok(RunOutput {
+                exit_code: EXIT_REJECT,
+                stdout: Vec::new(),
+                stderr: format!(
+                    "{}REJECT: approval parameters differ from recorded confirmation\n",
+                    chain_res.warning
+                ),
+            });
+        }
+        ensure_stale_finding(&mut preview_fs);
+        let d = rules::verdict(&preview_fs);
+        if d == Decision::Reject {
+            if let Some(ev_path) = evidence_path {
+                ev_warn = evidence_warning(export_presign_evidence(
+                    ev_path,
+                    &PreSignEvidence {
+                        recorded_at: loaded.ctx.now,
+                        network: loaded.network,
+                        decision: d,
+                        txid: Some(psbt.txid),
+                        raw_bytes: &psbt_bytes,
+                        findings: &preview_fs,
+                        malformed_reason: None,
+                    },
+                ));
+            }
+        }
+        let reasons: Vec<String> = preview_fs.iter().map(finding_label).collect();
+        let mut msg = format!(
+            "{}{}: confirm refused ({})\n",
+            chain_res.warning,
+            decision_name(d),
+            reasons.join(", ")
+        );
+        if has_presign_tampering(&preview_fs) {
+            msg.push_str(&format!("TAMPERING ALERT: {COMPROMISE_ADVISORY}\n"));
+        }
+        msg.push_str(&ev_warn);
+        return Ok(RunOutput {
+            exit_code: decision_exit_code(d),
+            stdout: Vec::new(),
+            stderr: msg,
+        });
+    }
+
     let all_prev_txs = collect_prev_txs(&psbt_bytes, &loaded.prev_txs);
     let prebuilt = if rules::verdict(&preview_fs) == Decision::Matched {
         match relay::rebuild(&preview_ctx, &psbt, &all_prev_txs) {
@@ -549,7 +759,10 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
                 return Ok(RunOutput {
                     exit_code: EXIT_HOLD,
                     stdout: Vec::new(),
-                    stderr: format!("HOLD: relay rebuild refused before confirm ({err:?})\n"),
+                    stderr: format!(
+                        "{}HOLD: relay rebuild refused before confirm ({err:?})\n",
+                        chain_res.warning
+                    ),
                 });
             }
         }
@@ -576,14 +789,15 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
             Ok(RunOutput {
                 exit_code: EXIT_MATCH,
                 stdout,
-                stderr: String::new(),
+                stderr: chain_res.warning,
             })
         }
         Ok(Confirmed::Held { txid, release_at }) => Ok(RunOutput {
             exit_code: EXIT_WAIT,
             stdout: Vec::new(),
             stderr: format!(
-                "WAIT: timed hold started for {} (release_at={release_at})\n",
+                "{}WAIT: timed hold started for {} (release_at={release_at})\n",
+                chain_res.warning,
                 format_display_txid(&txid)
             ),
         }),
@@ -606,7 +820,12 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
                 }
             }
             let reasons: Vec<String> = fs.iter().map(finding_label).collect();
-            let mut msg = format!("{}: confirm refused ({})\n", decision_name(d), reasons.join(", "));
+            let mut msg = format!(
+                "{}{}: confirm refused ({})\n",
+                chain_res.warning,
+                decision_name(d),
+                reasons.join(", ")
+            );
             if has_presign_tampering(&fs) {
                 msg.push_str(&format!("TAMPERING ALERT: {COMPROMISE_ADVISORY}\n"));
             }
@@ -620,12 +839,15 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
         Err(state::Error::Changed) => Ok(RunOutput {
             exit_code: EXIT_REJECT,
             stdout: Vec::new(),
-            stderr: "REJECT: approval parameters differ from recorded confirmation\n".into(),
+            stderr: format!(
+                "{}REJECT: approval parameters differ from recorded confirmation\n",
+                chain_res.warning
+            ),
         }),
         Err(other) => Ok(RunOutput {
             exit_code: EXIT_HOLD,
             stdout: Vec::new(),
-            stderr: format!("HOLD: confirm refused ({other:?})\n"),
+            stderr: format!("{}HOLD: confirm refused ({other:?})\n", chain_res.warning),
         }),
     }
 }
@@ -636,15 +858,16 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
     let mut psbt_path: Option<&str> = None;
     let mut format = RelayFormat::Base64;
     let mut max_fragment_len: usize = 120;
-    let mut overrides = CommonOverrides {
-        intended: None,
-        allow_rbf: None,
-        now: None,
-    };
+    let mut overrides = CommonOverrides::default();
 
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
+        let flag = args[i].as_str();
+        if parse_chain_flag(flag, args, &mut i, &mut overrides.chain)? {
+            i += 1;
+            continue;
+        }
+        match flag {
             "--context" | "-c" => context_path = Some(next_arg(args, &mut i, "--context")?),
             "--state" => state_path = Some(next_arg(args, &mut i, "--state")?),
             "--psbt" | "-p" => psbt_path = Some(next_arg(args, &mut i, "--psbt")?),
@@ -694,7 +917,8 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
     let psbt_file =
         psbt_path.ok_or_else(|| CliError::Usage("'release' requires --psbt <file|->".into()))?;
 
-    let loaded = load_context_with_overrides(ctx_file, &overrides)?;
+    let (loaded, chain_res) =
+        load_context_with_overrides_and_chain(ctx_file, &overrides, Some(st_file))?;
     let raw_input = read_source(psbt_file, stdin_bytes)?;
     let psbt_bytes = match load_input_bytes(&raw_input) {
         Ok(b) => b,
@@ -702,7 +926,7 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
             return Ok(RunOutput {
                 exit_code: EXIT_HOLD,
                 stdout: Vec::new(),
-                stderr: format!("HOLD: unreadable input ({detail})\n"),
+                stderr: format!("{}HOLD: unreadable input ({detail})\n", chain_res.warning),
             });
         }
         Err(e) => return Err(e),
@@ -714,29 +938,95 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
             return Ok(RunOutput {
                 exit_code: EXIT_REJECT,
                 stdout: Vec::new(),
-                stderr: format!("REJECT: malformed PSBT ({})\n", malformed_detail(&m)),
+                stderr: format!(
+                    "{}REJECT: malformed PSBT ({})\n",
+                    chain_res.warning,
+                    malformed_detail(&m)
+                ),
             });
         }
         DecodeResult::Unsupported(ver) => {
             return Ok(RunOutput {
                 exit_code: EXIT_HOLD,
                 stdout: Vec::new(),
-                stderr: format!("HOLD: unsupported PSBT version {ver}\n"),
+                stderr: format!(
+                    "{}HOLD: unsupported PSBT version {ver}\n",
+                    chain_res.warning
+                ),
             });
         }
     };
 
-    let mut store = JsonStateStore::new(st_file);
+    let mut store = JsonStateStore::new(st_file, loaded.network);
     let _state_lock = store.lock()?;
     let mut st = store.load_existing()?;
+    if let Some(ss) = &chain_res.synced_spends {
+        st.observe_spends(
+            &mut store,
+            &ss.spends,
+            aegis_check::time::Clocks::new(loaded.ctx.now, ss.mtp),
+        )
+        .map_err(|e| match e {
+            state::Error::Store(ce) => ce,
+            other => CliError::Config(format!("observe_spends error: {other:?}")),
+        })?;
+    }
 
-    let ext = External {
-        now: loaded.ctx.now,
-        account: loaded.ctx.account.clone(),
-        chain: loaded.ctx.chain.clone(),
-        intended: loaded.ctx.intended.clone(),
-    };
+    let ext = stateful_external(&loaded, &st)?;
     let preview_ctx = st.context(ext.clone(), &psbt);
+    if chain_res.unsynced {
+        let Some(a) = st.approval(&psbt.txid) else {
+            return Ok(RunOutput {
+                exit_code: EXIT_HOLD,
+                stdout: Vec::new(),
+                stderr: format!(
+                    "{}HOLD: release refused ({:?})\n",
+                    chain_res.warning,
+                    state::Error::<CliError>::NotHeld
+                ),
+            });
+        };
+        if a.status != state::Status::Held {
+            return Ok(RunOutput {
+                exit_code: EXIT_HOLD,
+                stdout: Vec::new(),
+                stderr: format!(
+                    "{}HOLD: release refused ({:?})\n",
+                    chain_res.warning,
+                    state::Error::<CliError>::NotHeld
+                ),
+            });
+        }
+        if ext.intended.is_some() && ext.intended != a.intended {
+            return Ok(RunOutput {
+                exit_code: EXIT_REJECT,
+                stdout: Vec::new(),
+                stderr: format!(
+                    "{}REJECT: PSBT or intended payment changed since Confirm\n",
+                    chain_res.warning
+                ),
+            });
+        }
+        let mut fs = rules::findings(&preview_ctx, &psbt);
+        ensure_stale_finding(&mut fs);
+        let d = rules::verdict(&fs);
+        let reasons: Vec<String> = fs.iter().map(finding_label).collect();
+        let mut msg = format!(
+            "{}{}: release refused ({})\n",
+            chain_res.warning,
+            decision_name(d),
+            reasons.join(", ")
+        );
+        if has_presign_tampering(&fs) {
+            msg.push_str(&format!("TAMPERING ALERT: {COMPROMISE_ADVISORY}\n"));
+        }
+        return Ok(RunOutput {
+            exit_code: decision_exit_code(d),
+            stdout: Vec::new(),
+            stderr: msg,
+        });
+    }
+
     let all_prev_txs = collect_prev_txs(&psbt_bytes, &loaded.prev_txs);
     // Rebuild and encode before `State::release` commits (it commits only on
     // MATCH under this same context), so a failure leaves the hold in place.
@@ -747,7 +1037,10 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
                 return Ok(RunOutput {
                     exit_code: EXIT_HOLD,
                     stdout: Vec::new(),
-                    stderr: format!("HOLD: relay rebuild refused before release ({err:?})\n"),
+                    stderr: format!(
+                        "{}HOLD: relay rebuild refused before release ({err:?})\n",
+                        chain_res.warning
+                    ),
                 });
             }
         }
@@ -768,18 +1061,26 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
             Ok(RunOutput {
                 exit_code: EXIT_MATCH,
                 stdout,
-                stderr: String::new(),
+                stderr: chain_res.warning,
             })
         }
         Err(state::Error::Store(e)) => Err(e),
         Err(state::Error::TooEarly { release_at }) => Ok(RunOutput {
             exit_code: EXIT_WAIT,
             stdout: Vec::new(),
-            stderr: format!("WAIT: timed hold has not reached release_at={release_at}\n"),
+            stderr: format!(
+                "{}WAIT: timed hold has not reached release_at={release_at}\n",
+                chain_res.warning
+            ),
         }),
         Err(state::Error::NotApprovable(d, fs)) => {
             let reasons: Vec<String> = fs.iter().map(finding_label).collect();
-            let mut msg = format!("{}: release refused ({})\n", decision_name(d), reasons.join(", "));
+            let mut msg = format!(
+                "{}{}: release refused ({})\n",
+                chain_res.warning,
+                decision_name(d),
+                reasons.join(", ")
+            );
             if has_presign_tampering(&fs) {
                 msg.push_str(&format!("TAMPERING ALERT: {COMPROMISE_ADVISORY}\n"));
             }
@@ -792,12 +1093,15 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
         Err(state::Error::Changed) => Ok(RunOutput {
             exit_code: EXIT_REJECT,
             stdout: Vec::new(),
-            stderr: "REJECT: PSBT or intended payment changed since Confirm\n".into(),
+            stderr: format!(
+                "{}REJECT: PSBT or intended payment changed since Confirm\n",
+                chain_res.warning
+            ),
         }),
         Err(other) => Ok(RunOutput {
             exit_code: EXIT_HOLD,
             stdout: Vec::new(),
-            stderr: format!("HOLD: release refused ({other:?})\n"),
+            stderr: format!("{}HOLD: release refused ({other:?})\n", chain_res.warning),
         }),
     }
 }
@@ -805,11 +1109,15 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
 fn run_cancel(args: &[String]) -> Result<RunOutput, CliError> {
     let mut state_path: Option<&str> = None;
     let mut txid_str: Option<&str> = None;
+    let mut network = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--state" => state_path = Some(next_arg(args, &mut i, "--state")?),
             "--txid" => txid_str = Some(next_arg(args, &mut i, "--txid")?),
+            "--network" => {
+                network = Some(parse_network(next_arg(args, &mut i, "--network")?)?);
+            }
             other => {
                 return Err(CliError::Usage(format!(
                     "unknown option '{other}' for 'cancel'"
@@ -824,7 +1132,10 @@ fn run_cancel(args: &[String]) -> Result<RunOutput, CliError> {
         txid_str.ok_or_else(|| CliError::Usage("'cancel' requires --txid <txid_hex>".into()))?;
     let txid = parse_display_txid(txid_hex)?;
 
-    let mut store = JsonStateStore::new(st_file);
+    let net = network.ok_or_else(|| {
+        CliError::Usage("'cancel' requires --network <net> (the state file's network)".into())
+    })?;
+    let mut store = JsonStateStore::new(st_file, net);
     let _state_lock = store.lock()?;
     let mut st = store.load_existing()?;
     match st.cancel(&mut store, &txid) {
@@ -847,12 +1158,16 @@ fn run_sync_spends(args: &[String]) -> Result<RunOutput, CliError> {
     let mut spends_path: Option<&str> = None;
     let mut now: Option<u64> = None;
     let mut mtp: Option<u64> = None;
+    let mut network = None;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--state" => state_path = Some(next_arg(args, &mut i, "--state")?),
             "--spends" => spends_path = Some(next_arg(args, &mut i, "--spends")?),
+            "--network" => {
+                network = Some(parse_network(next_arg(args, &mut i, "--network")?)?);
+            }
             "--now" => {
                 let v = next_arg(args, &mut i, "--now")?;
                 now = Some(
@@ -885,10 +1200,8 @@ fn run_sync_spends(args: &[String]) -> Result<RunOutput, CliError> {
     let mtp_ts =
         mtp.ok_or_else(|| CliError::Usage("'sync-spends' requires --mtp <unix>".into()))?;
 
-    let raw = fs::read_to_string(Path::new(sp_file))
-        .map_err(|e| CliError::Io(format!("failed to read '{sp_file}': {e}")))?;
-    let root: Value = serde_json::from_str(&raw)
-        .map_err(|e| CliError::Config(format!("invalid spends JSON: {e}")))?;
+    let raw = read_utf8_file_limited(Path::new(sp_file), "spends")?;
+    let root = parse_json_no_dup_keys(&raw, "spends JSON")?;
     let arr = root
         .as_array()
         .ok_or_else(|| CliError::Config("spends JSON must be an array".into()))?;
@@ -923,14 +1236,21 @@ fn run_sync_spends(args: &[String]) -> Result<RunOutput, CliError> {
         ));
     }
 
-    let mut store = JsonStateStore::new(st_file);
+    let net = network.ok_or_else(|| {
+        CliError::Usage("'sync-spends' requires --network <net> (the state file's network)".into())
+    })?;
+    let mut store = JsonStateStore::new(st_file, net);
     let _state_lock = store.lock()?;
     let mut st = store.load_existing()?;
-    st.observe_spends(&mut store, &parsed_spends, now_ts, mtp_ts)
-        .map_err(|e| match e {
-            state::Error::Store(ce) => ce,
-            other => CliError::Config(format!("observe_spends error: {other:?}")),
-        })?;
+    st.observe_spends(
+        &mut store,
+        &parsed_spends,
+        aegis_check::time::Clocks::new(now_ts, mtp_ts),
+    )
+    .map_err(|e| match e {
+        state::Error::Store(ce) => ce,
+        other => CliError::Config(format!("observe_spends error: {other:?}")),
+    })?;
     Ok(RunOutput {
         exit_code: EXIT_MATCH,
         stdout: b"SPENDS_SYNCED\n".to_vec(),
@@ -946,15 +1266,16 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
     let mut signed_path: Option<&str> = None;
     let mut evidence_path: Option<&str> = None;
     let mut as_json = false;
-    let mut overrides = CommonOverrides {
-        intended: None,
-        allow_rbf: None,
-        now: None,
-    };
+    let mut overrides = CommonOverrides::default();
 
     let mut i = 0;
     while i < args.len() {
-        match args[i].as_str() {
+        let flag = args[i].as_str();
+        if parse_chain_flag(flag, args, &mut i, &mut overrides.chain)? {
+            i += 1;
+            continue;
+        }
+        match flag {
             "--context" | "-c" => context_path = Some(next_arg(args, &mut i, "--context")?),
             "--state" => state_path = Some(next_arg(args, &mut i, "--state")?),
             "--approved-psbt" | "-a" => {
@@ -996,7 +1317,23 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
     let signed_file = signed_path
         .ok_or_else(|| CliError::Usage("'check-signed' requires --signed <file|->".into()))?;
 
-    let loaded = load_context_with_overrides(ctx_file, &overrides)?;
+    let (loaded, chain_res) =
+        load_context_with_overrides_and_chain(ctx_file, &overrides, state_path)?;
+
+    if let (Some(sp), Some(ss)) = (state_path, &chain_res.synced_spends) {
+        let mut store = JsonStateStore::new(sp, loaded.network);
+        let _state_lock = store.lock()?;
+        let mut st = store.load_existing()?;
+        st.observe_spends(
+            &mut store,
+            &ss.spends,
+            aegis_check::time::Clocks::new(loaded.ctx.now, ss.mtp),
+        )
+        .map_err(|e| match e {
+            state::Error::Store(ce) => ce,
+            other => CliError::Config(format!("observe_spends error: {other:?}")),
+        })?;
+    }
 
     if approved_file == "-" && signed_file == "-" {
         return Err(CliError::Usage(
@@ -1011,7 +1348,10 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
             return Ok(RunOutput {
                 exit_code: EXIT_HOLD,
                 stdout: Vec::new(),
-                stderr: format!("HOLD: unreadable approved PSBT ({detail})\n"),
+                stderr: format!(
+                    "{}HOLD: unreadable approved PSBT ({detail})\n",
+                    chain_res.warning
+                ),
             });
         }
         Err(e) => return Err(e),
@@ -1024,7 +1364,8 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
                 exit_code: EXIT_REJECT,
                 stdout: Vec::new(),
                 stderr: format!(
-                    "REJECT: approved PSBT is malformed ({})\n",
+                    "{}REJECT: approved PSBT is malformed ({})\n",
+                    chain_res.warning,
                     malformed_detail(&m)
                 ),
             });
@@ -1033,24 +1374,36 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
             return Ok(RunOutput {
                 exit_code: EXIT_HOLD,
                 stdout: Vec::new(),
-                stderr: format!("HOLD: approved PSBT version {ver} unsupported\n"),
+                stderr: format!(
+                    "{}HOLD: approved PSBT version {ver} unsupported\n",
+                    chain_res.warning
+                ),
             });
         }
     };
 
     // With durable state, the stored approval is the authority (§5.4, signed.rs):
-    // only a payment whose signing QR was shown (Released) may be broadcast.
+    // only a payment whose signing QR was shown (Released) and that is not
+    // yet settled may be broadcast: a voided or mined one may not.
     if let Some(sp) = state_path {
-        let st = JsonStateStore::new(sp).load_existing()?;
-        let released = st
-            .approval(&approved_psbt.txid)
-            .is_some_and(|a| a.status == state::Status::Released && !a.voided);
-        if !released {
+        let st = JsonStateStore::new(sp, loaded.network).load_existing()?;
+        let status = st.approval(&approved_psbt.txid).map(|a| a.status);
+        // The decoder already refuses a record for a spent txid; checked
+        // here too, so the broadcast gate does not rest on that alone.
+        let tombstoned = st.spent.contains(&approved_psbt.txid);
+        if tombstoned || status != Some(state::Status::Released) {
+            let why = match status {
+                Some(state::Status::Mined) => "already confirmed (mined)",
+                Some(state::Status::Voided) => "voided by a conflicting spend",
+                Some(state::Status::Held) => "still held",
+                _ if tombstoned => "spent (tombstoned)",
+                _ => "no released approval",
+            };
             return Ok(RunOutput {
                 exit_code: EXIT_HOLD,
                 stdout: Vec::new(),
                 stderr: format!(
-                    "HOLD: no released approval for {} in the state file\n",
+                    "HOLD: {} in the state file: {why}\n",
                     format_display_txid(&approved_psbt.txid)
                 ),
             });
@@ -1059,13 +1412,44 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
     let eff_ctx =
         effective_context_for_psbt(&loaded, state_path, overrides.allow_rbf, &approved_psbt)?;
     let approved = match Approved::new(&eff_ctx, &approved_psbt) {
-        Ok(a) => a,
+        Ok(a) if !chain_res.unsynced => a,
+        Ok(_) => {
+            return Ok(RunOutput {
+                exit_code: EXIT_HOLD,
+                stdout: Vec::new(),
+                stderr: format!(
+                    "{}HOLD: approved PSBT requires synced chain data\n",
+                    chain_res.warning
+                ),
+            });
+        }
+        Err(Decision::Reject) => {
+            return Ok(RunOutput {
+                exit_code: EXIT_REJECT,
+                stdout: Vec::new(),
+                stderr: format!(
+                    "{}REJECT: approved PSBT does not pass pre-sign rules\n",
+                    chain_res.warning
+                ),
+            });
+        }
+        Err(_) if chain_res.unsynced => {
+            return Ok(RunOutput {
+                exit_code: EXIT_HOLD,
+                stdout: Vec::new(),
+                stderr: format!(
+                    "{}HOLD: approved PSBT requires synced chain data\n",
+                    chain_res.warning
+                ),
+            });
+        }
         Err(d) => {
             return Ok(RunOutput {
                 exit_code: decision_exit_code(d),
                 stdout: Vec::new(),
                 stderr: format!(
-                    "{}: approved PSBT does not pass pre-sign rules\n",
+                    "{}{}: approved PSBT does not pass pre-sign rules\n",
+                    chain_res.warning,
                     decision_name(d)
                 ),
             });
@@ -1079,7 +1463,10 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
             return Ok(RunOutput {
                 exit_code: EXIT_HOLD,
                 stdout: Vec::new(),
-                stderr: format!("HOLD: unreadable signed return ({detail})\n"),
+                stderr: format!(
+                    "{}HOLD: unreadable signed return ({detail})\n",
+                    chain_res.warning
+                ),
             });
         }
         Err(e) => return Err(e),
@@ -1107,7 +1494,7 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
         return Ok(RunOutput {
             exit_code,
             stdout: text.into_bytes(),
-            stderr: ev_warn,
+            stderr: format!("{}{ev_warn}", chain_res.warning),
         });
     }
 
@@ -1115,12 +1502,13 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
         (Decision::Matched, Some(tx_bytes)) => Ok(RunOutput {
             exit_code: EXIT_MATCH,
             stdout: format!("{}\n", hex_encode(tx_bytes)).into_bytes(),
-            stderr: String::new(),
+            stderr: chain_res.warning,
         }),
         (d, _) => {
             let reasons: Vec<&str> = sc.findings.iter().map(signed_finding_tag).collect();
             let mut msg = format!(
-                "{}: signed return refused ({})\n",
+                "{}{}: signed return refused ({})\n",
+                chain_res.warning,
                 decision_name(d),
                 reasons.join(", ")
             );
@@ -1163,10 +1551,11 @@ pub fn run(args: &[String], stdin_bytes: Option<&[u8]>) -> RunOutput {
         "confirm" => run_confirm(&args[1..], stdin_bytes),
         "release" => run_release(&args[1..], stdin_bytes),
         "cancel" => run_cancel(&args[1..]),
+        "sync-chain" => crate::chain_sync::run_sync_chain(&args[1..]),
         "sync-spends" => run_sync_spends(&args[1..]),
         "check-signed" => run_check_signed(&args[1..], stdin_bytes),
         other => Err(CliError::Usage(format!(
-            "unknown subcommand '{other}'; expected check, confirm, release, cancel, sync-spends, or check-signed"
+            "unknown subcommand '{other}'; expected check, confirm, release, cancel, sync-chain, sync-spends, or check-signed"
         ))),
     };
 

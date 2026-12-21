@@ -1,0 +1,1839 @@
+# --all-features
+pub mod aegis_chain
+pub mod aegis_chain::chain
+pub struct aegis_chain::chain::Checkpoint
+pub aegis_chain::chain::Checkpoint::hash: aegis_chain::Hash
+pub aegis_chain::chain::Checkpoint::height: u64
+impl aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::default_for(aegis_chain::header::Network) -> aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::new(u64, &str) -> core::option::Option<aegis_chain::chain::Checkpoint>
+impl core::clone::Clone for aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::chain::Checkpoint
+impl core::cmp::PartialEq for aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::chain::Checkpoint
+impl core::marker::StructuralPartialEq for aegis_chain::chain::Checkpoint
+pub struct aegis_chain::chain::HeaderChain
+impl aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::adopt_prefix(&mut self, &aegis_chain::chain::HeaderChain)
+pub fn aegis_chain::chain::HeaderChain::backfill<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::backfill_at_most<S: aegis_chain::source::Source>(&mut self, &mut S, u64, u64) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::base(&self) -> u64
+pub fn aegis_chain::chain::HeaderChain::checkpoint(&self) -> aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::HeaderChain::decode(&[u8], aegis_chain::header::Network, aegis_chain::chain::Checkpoint) -> core::result::Result<aegis_chain::chain::HeaderChain, aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::encode(&self) -> alloc::vec::Vec<u8>
+pub fn aegis_chain::chain::HeaderChain::hash_at(&self, u64) -> core::option::Option<aegis_chain::Hash>
+pub fn aegis_chain::chain::HeaderChain::header_at(&self, u64) -> core::option::Option<&aegis_chain::header::Header>
+pub fn aegis_chain::chain::HeaderChain::init<S: aegis_chain::source::Source>(&mut S, aegis_chain::header::Network, aegis_chain::chain::Checkpoint) -> core::result::Result<Self, aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::network(&self) -> aegis_chain::header::Network
+pub fn aegis_chain::chain::HeaderChain::sync<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<aegis_chain::header::Header, aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::sync_at_most<S: aegis_chain::source::Source>(&mut self, &mut S, u64, u64) -> core::result::Result<aegis_chain::header::Header, aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::tip(&self) -> &aegis_chain::header::Header
+pub fn aegis_chain::chain::HeaderChain::tip_hash(&self) -> aegis_chain::Hash
+pub fn aegis_chain::chain::HeaderChain::tip_height(&self) -> u64
+pub fn aegis_chain::chain::HeaderChain::tip_mtp(&self) -> u32
+impl aegis_chain::header::Ancestors for aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::get(&self, u64) -> core::option::Option<&aegis_chain::header::Header>
+impl core::clone::Clone for aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::chain::HeaderChain
+impl core::cmp::PartialEq for aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::chain::HeaderChain
+pub const aegis_chain::chain::CHUNK: u32
+pub const aegis_chain::chain::MAX_NEW_HEADERS: u64
+pub mod aegis_chain::electrum
+pub struct aegis_chain::electrum::Electrum<T: aegis_chain::electrum::Transport>
+pub aegis_chain::electrum::Electrum::history_reply_limit: usize
+pub aegis_chain::electrum::Electrum::protocol: alloc::string::String
+pub aegis_chain::electrum::Electrum::server: alloc::string::String
+impl<T: aegis_chain::electrum::Transport> aegis_chain::electrum::Electrum<T>
+pub fn aegis_chain::electrum::Electrum<T>::call_limited(&mut self, &str, serde_json::value::Value, usize) -> core::result::Result<serde_json::value::Value, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::connect(T) -> core::result::Result<Self, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::into_inner(self) -> T
+impl<T: aegis_chain::electrum::Transport> aegis_chain::source::Source for aegis_chain::electrum::Electrum<T>
+pub fn aegis_chain::electrum::Electrum<T>::headers(&mut self, u64, u32) -> core::result::Result<alloc::vec::Vec<aegis_chain::header::Header>, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::history(&mut self, &[u8]) -> core::result::Result<alloc::vec::Vec<aegis_chain::source::HistoryItem>, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::merkle(&mut self, &aegis_chain::Hash, u64) -> core::result::Result<aegis_chain::source::MerkleProof, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::tip(&mut self) -> core::result::Result<(u64, aegis_chain::header::Header), aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::transaction(&mut self, &aegis_chain::Hash) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::source::Error>
+pub const aegis_chain::electrum::HISTORY_REPLY: usize
+pub const aegis_chain::electrum::SMALL_REPLY: usize
+pub trait aegis_chain::electrum::Transport
+pub fn aegis_chain::electrum::Transport::recv(&mut self) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Transport::send(&mut self, &str) -> core::result::Result<(), aegis_chain::source::Error>
+impl<S: alloc::io::read::Read + core::io::write::Write> aegis_chain::electrum::Transport for aegis_chain::tcp::LineTransport<S>
+pub fn aegis_chain::tcp::LineTransport<S>::recv(&mut self) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
+pub fn aegis_chain::tcp::LineTransport<S>::send(&mut self, &str) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::electrum::script_hash(&[u8]) -> alloc::string::String
+pub mod aegis_chain::header
+pub enum aegis_chain::header::HeaderError
+pub aegis_chain::header::HeaderError::BadBits
+pub aegis_chain::header::HeaderError::BadLink
+pub aegis_chain::header::HeaderError::BadPow
+pub aegis_chain::header::HeaderError::BadTarget
+pub aegis_chain::header::HeaderError::MissingAncestor
+pub aegis_chain::header::HeaderError::TimeTooNew
+pub aegis_chain::header::HeaderError::TimeTooOld
+pub aegis_chain::header::HeaderError::TimeWarp
+impl core::clone::Clone for aegis_chain::header::HeaderError
+pub fn aegis_chain::header::HeaderError::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::header::HeaderError
+impl core::cmp::PartialEq for aegis_chain::header::HeaderError
+pub fn aegis_chain::header::HeaderError::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::header::HeaderError
+pub fn aegis_chain::header::HeaderError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::header::HeaderError
+impl core::marker::StructuralPartialEq for aegis_chain::header::HeaderError
+pub enum aegis_chain::header::Network
+pub aegis_chain::header::Network::Mainnet
+pub aegis_chain::header::Network::Regtest
+pub aegis_chain::header::Network::Signet
+pub aegis_chain::header::Network::Testnet4
+impl aegis_chain::header::Network
+pub fn aegis_chain::header::Network::params(self) -> aegis_chain::header::Params
+impl core::clone::Clone for aegis_chain::header::Network
+pub fn aegis_chain::header::Network::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::header::Network
+impl core::cmp::PartialEq for aegis_chain::header::Network
+pub fn aegis_chain::header::Network::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::header::Network
+pub fn aegis_chain::header::Network::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::header::Network
+impl core::marker::StructuralPartialEq for aegis_chain::header::Network
+pub struct aegis_chain::header::Header
+pub aegis_chain::header::Header::bits: u32
+pub aegis_chain::header::Header::merkle_root: aegis_chain::Hash
+pub aegis_chain::header::Header::nonce: u32
+pub aegis_chain::header::Header::prev: aegis_chain::Hash
+pub aegis_chain::header::Header::time: u32
+pub aegis_chain::header::Header::version: i32
+impl aegis_chain::header::Header
+pub fn aegis_chain::header::Header::hash(&self) -> aegis_chain::Hash
+pub fn aegis_chain::header::Header::parse(&[u8]) -> core::option::Option<aegis_chain::header::Header>
+pub fn aegis_chain::header::Header::serialize(&self) -> [u8; 80]
+impl core::clone::Clone for aegis_chain::header::Header
+pub fn aegis_chain::header::Header::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::header::Header
+impl core::cmp::PartialEq for aegis_chain::header::Header
+pub fn aegis_chain::header::Header::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::header::Header
+pub fn aegis_chain::header::Header::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::header::Header
+impl core::marker::StructuralPartialEq for aegis_chain::header::Header
+pub struct aegis_chain::header::Params
+pub aegis_chain::header::Params::allow_min_difficulty: bool
+pub aegis_chain::header::Params::enforce_bip94: bool
+pub aegis_chain::header::Params::no_retargeting: bool
+pub aegis_chain::header::Params::pow_limit: aegis_chain::u256::U256
+pub aegis_chain::header::Params::spacing: i64
+pub aegis_chain::header::Params::timespan: i64
+impl aegis_chain::header::Params
+pub fn aegis_chain::header::Params::interval(&self) -> u64
+impl core::clone::Clone for aegis_chain::header::Params
+pub fn aegis_chain::header::Params::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::header::Params
+impl core::cmp::PartialEq for aegis_chain::header::Params
+pub fn aegis_chain::header::Params::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::header::Params
+pub fn aegis_chain::header::Params::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::header::Params
+impl core::marker::StructuralPartialEq for aegis_chain::header::Params
+pub const aegis_chain::header::HEADER_LEN: usize
+pub const aegis_chain::header::MAX_FUTURE_BLOCK_TIME: u64
+pub const aegis_chain::header::MAX_TIMEWARP: i64
+pub const aegis_chain::header::MTP_SPAN: u64
+pub trait aegis_chain::header::Ancestors
+pub fn aegis_chain::header::Ancestors::get(&self, u64) -> core::option::Option<&aegis_chain::header::Header>
+impl aegis_chain::header::Ancestors for aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::get(&self, u64) -> core::option::Option<&aegis_chain::header::Header>
+pub fn aegis_chain::header::calculate_next_work(u32, u32, u32, u32, &aegis_chain::header::Params) -> u32
+pub fn aegis_chain::header::check_header<A: aegis_chain::header::Ancestors + ?core::marker::Sized>(&A, u64, &aegis_chain::header::Header, u64, &aegis_chain::header::Params) -> core::result::Result<(), aegis_chain::header::HeaderError>
+pub fn aegis_chain::header::check_pow(&aegis_chain::header::Header, &aegis_chain::header::Params) -> core::result::Result<(), aegis_chain::header::HeaderError>
+pub fn aegis_chain::header::header_work(&aegis_chain::header::Header) -> aegis_chain::u256::U256
+pub fn aegis_chain::header::median_time_past<A: aegis_chain::header::Ancestors + ?core::marker::Sized>(&A, u64) -> core::result::Result<u32, aegis_chain::header::HeaderError>
+pub fn aegis_chain::header::next_work_required<A: aegis_chain::header::Ancestors + ?core::marker::Sized>(&A, u64, u32, &aegis_chain::header::Params) -> core::result::Result<u32, aegis_chain::header::HeaderError>
+pub mod aegis_chain::merkle
+pub fn aegis_chain::merkle::merkle_root(&aegis_chain::Hash, u32, &[aegis_chain::Hash]) -> core::option::Option<aegis_chain::Hash>
+pub mod aegis_chain::source
+pub enum aegis_chain::source::Error
+pub aegis_chain::source::Error::HistoryTooLong
+pub aegis_chain::source::Error::Invalid(aegis_chain::source::Invalid)
+pub aegis_chain::source::Error::Protocol(alloc::string::String)
+pub aegis_chain::source::Error::Server(alloc::string::String)
+pub aegis_chain::source::Error::ServerBehind
+pub aegis_chain::source::Error::ServerBehind::server_tip: aegis_chain::Hash
+pub aegis_chain::source::Error::Store(alloc::string::String)
+pub aegis_chain::source::Error::TipTooOld
+pub aegis_chain::source::Error::TipTooOld::tip_time: u64
+pub aegis_chain::source::Error::TooManyHeaders
+pub aegis_chain::source::Error::TooMuchData
+pub aegis_chain::source::Error::Transport(alloc::string::String)
+impl core::clone::Clone for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::source::Error
+impl core::cmp::PartialEq for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::eq(&self, &Self) -> bool
+impl core::convert::From<aegis_chain::source::Invalid> for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::from(aegis_chain::source::Invalid) -> aegis_chain::source::Error
+impl core::fmt::Debug for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::source::Error
+pub enum aegis_chain::source::Invalid
+pub aegis_chain::source::Invalid::BadMerkleProof(aegis_chain::Hash)
+pub aegis_chain::source::Invalid::BadTransaction(aegis_chain::Hash)
+pub aegis_chain::source::Invalid::CheckpointMismatch
+pub aegis_chain::source::Invalid::Header(u64, aegis_chain::header::HeaderError)
+pub aegis_chain::source::Invalid::HeightAboveTip(aegis_chain::Hash)
+pub aegis_chain::source::Invalid::NotMoreWork
+pub aegis_chain::source::Invalid::ReorgBelowCheckpoint
+pub aegis_chain::source::Invalid::SuspiciousTransaction(aegis_chain::Hash)
+pub aegis_chain::source::Invalid::TipMismatch
+pub aegis_chain::source::Invalid::TxidMismatch(aegis_chain::Hash)
+impl core::clone::Clone for aegis_chain::source::Invalid
+pub fn aegis_chain::source::Invalid::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::source::Invalid
+impl core::cmp::PartialEq for aegis_chain::source::Invalid
+pub fn aegis_chain::source::Invalid::eq(&self, &Self) -> bool
+impl core::convert::From<aegis_chain::source::Invalid> for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::from(aegis_chain::source::Invalid) -> aegis_chain::source::Error
+impl core::fmt::Debug for aegis_chain::source::Invalid
+pub fn aegis_chain::source::Invalid::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::source::Invalid
+pub struct aegis_chain::source::HistoryItem
+pub aegis_chain::source::HistoryItem::height: i64
+pub aegis_chain::source::HistoryItem::txid: aegis_chain::Hash
+impl core::clone::Clone for aegis_chain::source::HistoryItem
+pub fn aegis_chain::source::HistoryItem::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::source::HistoryItem
+impl core::cmp::PartialEq for aegis_chain::source::HistoryItem
+pub fn aegis_chain::source::HistoryItem::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::source::HistoryItem
+pub fn aegis_chain::source::HistoryItem::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::source::HistoryItem
+pub struct aegis_chain::source::MerkleProof
+pub aegis_chain::source::MerkleProof::branch: alloc::vec::Vec<aegis_chain::Hash>
+pub aegis_chain::source::MerkleProof::pos: u32
+impl core::clone::Clone for aegis_chain::source::MerkleProof
+pub fn aegis_chain::source::MerkleProof::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::source::MerkleProof
+impl core::cmp::PartialEq for aegis_chain::source::MerkleProof
+pub fn aegis_chain::source::MerkleProof::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::source::MerkleProof
+pub fn aegis_chain::source::MerkleProof::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::source::MerkleProof
+pub trait aegis_chain::source::Source
+pub fn aegis_chain::source::Source::headers(&mut self, u64, u32) -> core::result::Result<alloc::vec::Vec<aegis_chain::header::Header>, aegis_chain::source::Error>
+pub fn aegis_chain::source::Source::history(&mut self, &[u8]) -> core::result::Result<alloc::vec::Vec<aegis_chain::source::HistoryItem>, aegis_chain::source::Error>
+pub fn aegis_chain::source::Source::merkle(&mut self, &aegis_chain::Hash, u64) -> core::result::Result<aegis_chain::source::MerkleProof, aegis_chain::source::Error>
+pub fn aegis_chain::source::Source::tip(&mut self) -> core::result::Result<(u64, aegis_chain::header::Header), aegis_chain::source::Error>
+pub fn aegis_chain::source::Source::transaction(&mut self, &aegis_chain::Hash) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::source::Error>
+impl<T: aegis_chain::electrum::Transport> aegis_chain::source::Source for aegis_chain::electrum::Electrum<T>
+pub fn aegis_chain::electrum::Electrum<T>::headers(&mut self, u64, u32) -> core::result::Result<alloc::vec::Vec<aegis_chain::header::Header>, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::history(&mut self, &[u8]) -> core::result::Result<alloc::vec::Vec<aegis_chain::source::HistoryItem>, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::merkle(&mut self, &aegis_chain::Hash, u64) -> core::result::Result<aegis_chain::source::MerkleProof, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::tip(&mut self) -> core::result::Result<(u64, aegis_chain::header::Header), aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::transaction(&mut self, &aegis_chain::Hash) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::source::Error>
+pub mod aegis_chain::tcp
+pub struct aegis_chain::tcp::DeadlineStream
+impl alloc::io::read::Read for aegis_chain::tcp::DeadlineStream
+pub fn aegis_chain::tcp::DeadlineStream::read(&mut self, &mut [u8]) -> core::io::error::Result<usize>
+impl core::io::write::Write for aegis_chain::tcp::DeadlineStream
+pub fn aegis_chain::tcp::DeadlineStream::flush(&mut self) -> core::io::error::Result<()>
+pub fn aegis_chain::tcp::DeadlineStream::write(&mut self, &[u8]) -> core::io::error::Result<usize>
+pub struct aegis_chain::tcp::LineTransport<S: alloc::io::read::Read + core::io::write::Write>
+impl<S: alloc::io::read::Read + core::io::write::Write> aegis_chain::tcp::LineTransport<S>
+pub fn aegis_chain::tcp::LineTransport<S>::new(S) -> Self
+impl<S: alloc::io::read::Read + core::io::write::Write> aegis_chain::electrum::Transport for aegis_chain::tcp::LineTransport<S>
+pub fn aegis_chain::tcp::LineTransport<S>::recv(&mut self) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
+pub fn aegis_chain::tcp::LineTransport<S>::send(&mut self, &str) -> core::result::Result<(), aegis_chain::source::Error>
+pub const aegis_chain::tcp::MAX_LINE: usize
+pub fn aegis_chain::tcp::connect(&str, core::time::Duration) -> core::result::Result<aegis_chain::tcp::LineTransport<aegis_chain::tcp::DeadlineStream>, aegis_chain::source::Error>
+pub mod aegis_chain::u256
+pub struct aegis_chain::u256::U256(pub [u64; 4])
+impl aegis_chain::u256::U256
+pub const aegis_chain::u256::U256::MAX: aegis_chain::u256::U256
+pub const aegis_chain::u256::U256::ZERO: aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::bits(&self) -> u32
+pub fn aegis_chain::u256::U256::checked_add(&self, &aegis_chain::u256::U256) -> core::option::Option<aegis_chain::u256::U256>
+pub fn aegis_chain::u256::U256::div_rem(&self, &aegis_chain::u256::U256) -> (aegis_chain::u256::U256, aegis_chain::u256::U256)
+pub fn aegis_chain::u256::U256::from_be_hex(&str) -> core::option::Option<aegis_chain::u256::U256>
+pub fn aegis_chain::u256::U256::from_compact(u32) -> core::option::Option<aegis_chain::u256::U256>
+pub fn aegis_chain::u256::U256::from_le_bytes(&[u8; 32]) -> aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::from_u64(u64) -> aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::is_zero(&self) -> bool
+pub fn aegis_chain::u256::U256::low_u64(&self) -> u64
+pub fn aegis_chain::u256::U256::shl(&self, u32) -> aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::shr(&self, u32) -> aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::to_compact(&self) -> u32
+pub fn aegis_chain::u256::U256::work(&aegis_chain::u256::U256) -> aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::wrapping_add(&self, &aegis_chain::u256::U256) -> aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::wrapping_mul_u64(&self, u64) -> aegis_chain::u256::U256
+impl core::clone::Clone for aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::u256::U256
+impl core::cmp::Ord for aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::default::Default for aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::default() -> Self
+impl core::fmt::Debug for aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::u256::U256
+impl core::marker::StructuralPartialEq for aegis_chain::u256::U256
+pub mod aegis_chain::wallet
+pub struct aegis_chain::wallet::ChainSource
+impl aegis_chain::wallet::ChainSource
+pub fn aegis_chain::wallet::ChainSource::backfill<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::cached_transactions(&self) -> usize
+pub fn aegis_chain::wallet::ChainSource::chain(&self) -> &aegis_chain::chain::HeaderChain
+pub fn aegis_chain::wallet::ChainSource::config(&self) -> &aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::ChainSource::decode(&[u8], aegis_chain::header::Network, aegis_chain::chain::Checkpoint, aegis_check::bip32::Enrollment, aegis_chain::wallet::Config) -> core::result::Result<aegis_chain::wallet::ChainSource, aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::encode(&self) -> alloc::vec::Vec<u8>
+pub fn aegis_chain::wallet::ChainSource::init<S: aegis_chain::source::Source>(&mut S, aegis_check::bip32::Enrollment, aegis_chain::header::Network, aegis_chain::chain::Checkpoint, aegis_chain::wallet::Config) -> core::result::Result<aegis_chain::wallet::ChainSource, aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::set_window(&mut self, aegis_check::rules::PerChain<u32>) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::snapshot(&self) -> &aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::ChainSource::sync<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<&aegis_chain::wallet::Snapshot, aegis_chain::source::Error>
+impl core::clone::Clone for aegis_chain::wallet::ChainSource
+pub fn aegis_chain::wallet::ChainSource::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::wallet::ChainSource
+impl core::cmp::PartialEq for aegis_chain::wallet::ChainSource
+pub fn aegis_chain::wallet::ChainSource::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::wallet::ChainSource
+pub fn aegis_chain::wallet::ChainSource::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::wallet::ChainSource
+pub struct aegis_chain::wallet::Config
+pub aegis_chain::wallet::Config::max_examined_bytes: usize
+pub aegis_chain::wallet::Config::max_history: usize
+pub aegis_chain::wallet::Config::max_kept_bytes: usize
+pub aegis_chain::wallet::Config::max_sync_bytes: usize
+pub aegis_chain::wallet::Config::max_tip_age: core::option::Option<u64>
+pub aegis_chain::wallet::Config::window: aegis_check::rules::PerChain<u32>
+impl aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::default_for(aegis_chain::header::Network) -> aegis_chain::wallet::Config
+impl aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::validate(&self) -> core::result::Result<(), aegis_chain::source::Error>
+impl core::clone::Clone for aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::wallet::Config
+impl core::cmp::PartialEq for aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::wallet::Config
+impl core::marker::StructuralPartialEq for aegis_chain::wallet::Config
+pub struct aegis_chain::wallet::Snapshot
+pub aegis_chain::wallet::Snapshot::highest_used: aegis_check::rules::PerChain<core::option::Option<u32>>
+pub aegis_chain::wallet::Snapshot::mtp: u64
+pub aegis_chain::wallet::Snapshot::network: aegis_chain::header::Network
+pub aegis_chain::wallet::Snapshot::synced_at: u64
+pub aegis_chain::wallet::Snapshot::tip_hash: aegis_chain::Hash
+pub aegis_chain::wallet::Snapshot::tip_height: u64
+pub aegis_chain::wallet::Snapshot::txs: alloc::vec::Vec<aegis_chain::wallet::WalletTx>
+pub aegis_chain::wallet::Snapshot::used: alloc::vec::Vec<aegis_chain::wallet::UsedScript>
+pub aegis_chain::wallet::Snapshot::window: aegis_check::rules::PerChain<u32>
+impl aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::Snapshot::account(&self, &aegis_check::bip32::Enrollment, aegis_check::rules::PerChain<u32>) -> aegis_check::rules::Account
+pub fn aegis_chain::wallet::Snapshot::age(&self, u64) -> u64
+pub fn aegis_chain::wallet::Snapshot::chain_state(&self, aegis_check::rules::PerChain<u32>, alloc::vec::Vec<(aegis_check::rules::Bytes, aegis_check::rules::Txid)>) -> aegis_check::rules::ChainState
+pub fn aegis_chain::wallet::Snapshot::confirmations(&self, &aegis_check::rules::Txid) -> core::option::Option<u64>
+pub fn aegis_chain::wallet::Snapshot::fresh(&self, u64) -> bool
+pub fn aegis_chain::wallet::Snapshot::fresh_for_locks(&self, u64) -> bool
+pub fn aegis_chain::wallet::Snapshot::funding_outputs(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::TxOut)>
+pub fn aegis_chain::wallet::Snapshot::prev_txs(&self) -> alloc::vec::Vec<aegis_check::tx::Tx>
+pub fn aegis_chain::wallet::Snapshot::spends(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::Txid, u64)>
+impl core::clone::Clone for aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::Snapshot::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::wallet::Snapshot
+impl core::cmp::PartialEq for aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::Snapshot::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::Snapshot::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::wallet::Snapshot
+pub struct aegis_chain::wallet::UsedScript
+pub aegis_chain::wallet::UsedScript::chain: aegis_check::rules::Chain
+pub aegis_chain::wallet::UsedScript::confirmed: bool
+pub aegis_chain::wallet::UsedScript::index: u32
+pub aegis_chain::wallet::UsedScript::script: aegis_check::rules::Bytes
+impl core::clone::Clone for aegis_chain::wallet::UsedScript
+pub fn aegis_chain::wallet::UsedScript::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::wallet::UsedScript
+impl core::cmp::PartialEq for aegis_chain::wallet::UsedScript
+pub fn aegis_chain::wallet::UsedScript::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::wallet::UsedScript
+pub fn aegis_chain::wallet::UsedScript::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::wallet::UsedScript
+pub struct aegis_chain::wallet::WalletTx
+pub aegis_chain::wallet::WalletTx::height: core::option::Option<u64>
+pub aegis_chain::wallet::WalletTx::proof: core::option::Option<aegis_chain::source::MerkleProof>
+pub aegis_chain::wallet::WalletTx::raw: alloc::vec::Vec<u8>
+pub aegis_chain::wallet::WalletTx::tx: aegis_check::tx::Tx
+pub aegis_chain::wallet::WalletTx::txid: aegis_check::rules::Txid
+impl core::clone::Clone for aegis_chain::wallet::WalletTx
+pub fn aegis_chain::wallet::WalletTx::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::wallet::WalletTx
+impl core::cmp::PartialEq for aegis_chain::wallet::WalletTx
+pub fn aegis_chain::wallet::WalletTx::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::wallet::WalletTx
+pub fn aegis_chain::wallet::WalletTx::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::wallet::WalletTx
+pub const aegis_chain::wallet::DAY: u64
+pub const aegis_chain::wallet::HOUR: u64
+pub const aegis_chain::wallet::MAX_TX_BYTES: usize
+pub const aegis_chain::wallet::MAX_WINDOW: u32
+pub enum aegis_chain::Error
+pub aegis_chain::Error::HistoryTooLong
+pub aegis_chain::Error::Invalid(aegis_chain::source::Invalid)
+pub aegis_chain::Error::Protocol(alloc::string::String)
+pub aegis_chain::Error::Server(alloc::string::String)
+pub aegis_chain::Error::ServerBehind
+pub aegis_chain::Error::ServerBehind::server_tip: aegis_chain::Hash
+pub aegis_chain::Error::Store(alloc::string::String)
+pub aegis_chain::Error::TipTooOld
+pub aegis_chain::Error::TipTooOld::tip_time: u64
+pub aegis_chain::Error::TooManyHeaders
+pub aegis_chain::Error::TooMuchData
+pub aegis_chain::Error::Transport(alloc::string::String)
+impl core::clone::Clone for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::source::Error
+impl core::cmp::PartialEq for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::eq(&self, &Self) -> bool
+impl core::convert::From<aegis_chain::source::Invalid> for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::from(aegis_chain::source::Invalid) -> aegis_chain::source::Error
+impl core::fmt::Debug for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::source::Error
+pub enum aegis_chain::Invalid
+pub aegis_chain::Invalid::BadMerkleProof(aegis_chain::Hash)
+pub aegis_chain::Invalid::BadTransaction(aegis_chain::Hash)
+pub aegis_chain::Invalid::CheckpointMismatch
+pub aegis_chain::Invalid::Header(u64, aegis_chain::header::HeaderError)
+pub aegis_chain::Invalid::HeightAboveTip(aegis_chain::Hash)
+pub aegis_chain::Invalid::NotMoreWork
+pub aegis_chain::Invalid::ReorgBelowCheckpoint
+pub aegis_chain::Invalid::SuspiciousTransaction(aegis_chain::Hash)
+pub aegis_chain::Invalid::TipMismatch
+pub aegis_chain::Invalid::TxidMismatch(aegis_chain::Hash)
+impl core::clone::Clone for aegis_chain::source::Invalid
+pub fn aegis_chain::source::Invalid::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::source::Invalid
+impl core::cmp::PartialEq for aegis_chain::source::Invalid
+pub fn aegis_chain::source::Invalid::eq(&self, &Self) -> bool
+impl core::convert::From<aegis_chain::source::Invalid> for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::from(aegis_chain::source::Invalid) -> aegis_chain::source::Error
+impl core::fmt::Debug for aegis_chain::source::Invalid
+pub fn aegis_chain::source::Invalid::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::source::Invalid
+pub enum aegis_chain::Network
+pub aegis_chain::Network::Mainnet
+pub aegis_chain::Network::Regtest
+pub aegis_chain::Network::Signet
+pub aegis_chain::Network::Testnet4
+impl aegis_chain::header::Network
+pub fn aegis_chain::header::Network::params(self) -> aegis_chain::header::Params
+impl core::clone::Clone for aegis_chain::header::Network
+pub fn aegis_chain::header::Network::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::header::Network
+impl core::cmp::PartialEq for aegis_chain::header::Network
+pub fn aegis_chain::header::Network::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::header::Network
+pub fn aegis_chain::header::Network::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::header::Network
+impl core::marker::StructuralPartialEq for aegis_chain::header::Network
+pub struct aegis_chain::ChainSource
+impl aegis_chain::wallet::ChainSource
+pub fn aegis_chain::wallet::ChainSource::backfill<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::cached_transactions(&self) -> usize
+pub fn aegis_chain::wallet::ChainSource::chain(&self) -> &aegis_chain::chain::HeaderChain
+pub fn aegis_chain::wallet::ChainSource::config(&self) -> &aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::ChainSource::decode(&[u8], aegis_chain::header::Network, aegis_chain::chain::Checkpoint, aegis_check::bip32::Enrollment, aegis_chain::wallet::Config) -> core::result::Result<aegis_chain::wallet::ChainSource, aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::encode(&self) -> alloc::vec::Vec<u8>
+pub fn aegis_chain::wallet::ChainSource::init<S: aegis_chain::source::Source>(&mut S, aegis_check::bip32::Enrollment, aegis_chain::header::Network, aegis_chain::chain::Checkpoint, aegis_chain::wallet::Config) -> core::result::Result<aegis_chain::wallet::ChainSource, aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::set_window(&mut self, aegis_check::rules::PerChain<u32>) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::snapshot(&self) -> &aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::ChainSource::sync<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<&aegis_chain::wallet::Snapshot, aegis_chain::source::Error>
+impl core::clone::Clone for aegis_chain::wallet::ChainSource
+pub fn aegis_chain::wallet::ChainSource::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::wallet::ChainSource
+impl core::cmp::PartialEq for aegis_chain::wallet::ChainSource
+pub fn aegis_chain::wallet::ChainSource::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::wallet::ChainSource
+pub fn aegis_chain::wallet::ChainSource::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::wallet::ChainSource
+pub struct aegis_chain::Checkpoint
+pub aegis_chain::Checkpoint::hash: aegis_chain::Hash
+pub aegis_chain::Checkpoint::height: u64
+impl aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::default_for(aegis_chain::header::Network) -> aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::new(u64, &str) -> core::option::Option<aegis_chain::chain::Checkpoint>
+impl core::clone::Clone for aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::chain::Checkpoint
+impl core::cmp::PartialEq for aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::chain::Checkpoint
+impl core::marker::StructuralPartialEq for aegis_chain::chain::Checkpoint
+pub struct aegis_chain::Config
+pub aegis_chain::Config::max_examined_bytes: usize
+pub aegis_chain::Config::max_history: usize
+pub aegis_chain::Config::max_kept_bytes: usize
+pub aegis_chain::Config::max_sync_bytes: usize
+pub aegis_chain::Config::max_tip_age: core::option::Option<u64>
+pub aegis_chain::Config::window: aegis_check::rules::PerChain<u32>
+impl aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::default_for(aegis_chain::header::Network) -> aegis_chain::wallet::Config
+impl aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::validate(&self) -> core::result::Result<(), aegis_chain::source::Error>
+impl core::clone::Clone for aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::wallet::Config
+impl core::cmp::PartialEq for aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::wallet::Config
+impl core::marker::StructuralPartialEq for aegis_chain::wallet::Config
+pub struct aegis_chain::Electrum<T: aegis_chain::electrum::Transport>
+pub aegis_chain::Electrum::history_reply_limit: usize
+pub aegis_chain::Electrum::protocol: alloc::string::String
+pub aegis_chain::Electrum::server: alloc::string::String
+impl<T: aegis_chain::electrum::Transport> aegis_chain::electrum::Electrum<T>
+pub fn aegis_chain::electrum::Electrum<T>::call_limited(&mut self, &str, serde_json::value::Value, usize) -> core::result::Result<serde_json::value::Value, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::connect(T) -> core::result::Result<Self, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::into_inner(self) -> T
+impl<T: aegis_chain::electrum::Transport> aegis_chain::source::Source for aegis_chain::electrum::Electrum<T>
+pub fn aegis_chain::electrum::Electrum<T>::headers(&mut self, u64, u32) -> core::result::Result<alloc::vec::Vec<aegis_chain::header::Header>, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::history(&mut self, &[u8]) -> core::result::Result<alloc::vec::Vec<aegis_chain::source::HistoryItem>, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::merkle(&mut self, &aegis_chain::Hash, u64) -> core::result::Result<aegis_chain::source::MerkleProof, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::tip(&mut self) -> core::result::Result<(u64, aegis_chain::header::Header), aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::transaction(&mut self, &aegis_chain::Hash) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::source::Error>
+pub struct aegis_chain::Header
+pub aegis_chain::Header::bits: u32
+pub aegis_chain::Header::merkle_root: aegis_chain::Hash
+pub aegis_chain::Header::nonce: u32
+pub aegis_chain::Header::prev: aegis_chain::Hash
+pub aegis_chain::Header::time: u32
+pub aegis_chain::Header::version: i32
+impl aegis_chain::header::Header
+pub fn aegis_chain::header::Header::hash(&self) -> aegis_chain::Hash
+pub fn aegis_chain::header::Header::parse(&[u8]) -> core::option::Option<aegis_chain::header::Header>
+pub fn aegis_chain::header::Header::serialize(&self) -> [u8; 80]
+impl core::clone::Clone for aegis_chain::header::Header
+pub fn aegis_chain::header::Header::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::header::Header
+impl core::cmp::PartialEq for aegis_chain::header::Header
+pub fn aegis_chain::header::Header::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::header::Header
+pub fn aegis_chain::header::Header::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::header::Header
+impl core::marker::StructuralPartialEq for aegis_chain::header::Header
+pub struct aegis_chain::HeaderChain
+impl aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::adopt_prefix(&mut self, &aegis_chain::chain::HeaderChain)
+pub fn aegis_chain::chain::HeaderChain::backfill<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::backfill_at_most<S: aegis_chain::source::Source>(&mut self, &mut S, u64, u64) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::base(&self) -> u64
+pub fn aegis_chain::chain::HeaderChain::checkpoint(&self) -> aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::HeaderChain::decode(&[u8], aegis_chain::header::Network, aegis_chain::chain::Checkpoint) -> core::result::Result<aegis_chain::chain::HeaderChain, aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::encode(&self) -> alloc::vec::Vec<u8>
+pub fn aegis_chain::chain::HeaderChain::hash_at(&self, u64) -> core::option::Option<aegis_chain::Hash>
+pub fn aegis_chain::chain::HeaderChain::header_at(&self, u64) -> core::option::Option<&aegis_chain::header::Header>
+pub fn aegis_chain::chain::HeaderChain::init<S: aegis_chain::source::Source>(&mut S, aegis_chain::header::Network, aegis_chain::chain::Checkpoint) -> core::result::Result<Self, aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::network(&self) -> aegis_chain::header::Network
+pub fn aegis_chain::chain::HeaderChain::sync<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<aegis_chain::header::Header, aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::sync_at_most<S: aegis_chain::source::Source>(&mut self, &mut S, u64, u64) -> core::result::Result<aegis_chain::header::Header, aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::tip(&self) -> &aegis_chain::header::Header
+pub fn aegis_chain::chain::HeaderChain::tip_hash(&self) -> aegis_chain::Hash
+pub fn aegis_chain::chain::HeaderChain::tip_height(&self) -> u64
+pub fn aegis_chain::chain::HeaderChain::tip_mtp(&self) -> u32
+impl aegis_chain::header::Ancestors for aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::get(&self, u64) -> core::option::Option<&aegis_chain::header::Header>
+impl core::clone::Clone for aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::chain::HeaderChain
+impl core::cmp::PartialEq for aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::chain::HeaderChain
+pub struct aegis_chain::Snapshot
+pub aegis_chain::Snapshot::highest_used: aegis_check::rules::PerChain<core::option::Option<u32>>
+pub aegis_chain::Snapshot::mtp: u64
+pub aegis_chain::Snapshot::network: aegis_chain::header::Network
+pub aegis_chain::Snapshot::synced_at: u64
+pub aegis_chain::Snapshot::tip_hash: aegis_chain::Hash
+pub aegis_chain::Snapshot::tip_height: u64
+pub aegis_chain::Snapshot::txs: alloc::vec::Vec<aegis_chain::wallet::WalletTx>
+pub aegis_chain::Snapshot::used: alloc::vec::Vec<aegis_chain::wallet::UsedScript>
+pub aegis_chain::Snapshot::window: aegis_check::rules::PerChain<u32>
+impl aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::Snapshot::account(&self, &aegis_check::bip32::Enrollment, aegis_check::rules::PerChain<u32>) -> aegis_check::rules::Account
+pub fn aegis_chain::wallet::Snapshot::age(&self, u64) -> u64
+pub fn aegis_chain::wallet::Snapshot::chain_state(&self, aegis_check::rules::PerChain<u32>, alloc::vec::Vec<(aegis_check::rules::Bytes, aegis_check::rules::Txid)>) -> aegis_check::rules::ChainState
+pub fn aegis_chain::wallet::Snapshot::confirmations(&self, &aegis_check::rules::Txid) -> core::option::Option<u64>
+pub fn aegis_chain::wallet::Snapshot::fresh(&self, u64) -> bool
+pub fn aegis_chain::wallet::Snapshot::fresh_for_locks(&self, u64) -> bool
+pub fn aegis_chain::wallet::Snapshot::funding_outputs(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::TxOut)>
+pub fn aegis_chain::wallet::Snapshot::prev_txs(&self) -> alloc::vec::Vec<aegis_check::tx::Tx>
+pub fn aegis_chain::wallet::Snapshot::spends(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::Txid, u64)>
+impl core::clone::Clone for aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::Snapshot::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::wallet::Snapshot
+impl core::cmp::PartialEq for aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::Snapshot::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::Snapshot::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::wallet::Snapshot
+pub trait aegis_chain::Source
+pub fn aegis_chain::Source::headers(&mut self, u64, u32) -> core::result::Result<alloc::vec::Vec<aegis_chain::header::Header>, aegis_chain::source::Error>
+pub fn aegis_chain::Source::history(&mut self, &[u8]) -> core::result::Result<alloc::vec::Vec<aegis_chain::source::HistoryItem>, aegis_chain::source::Error>
+pub fn aegis_chain::Source::merkle(&mut self, &aegis_chain::Hash, u64) -> core::result::Result<aegis_chain::source::MerkleProof, aegis_chain::source::Error>
+pub fn aegis_chain::Source::tip(&mut self) -> core::result::Result<(u64, aegis_chain::header::Header), aegis_chain::source::Error>
+pub fn aegis_chain::Source::transaction(&mut self, &aegis_chain::Hash) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::source::Error>
+impl<T: aegis_chain::electrum::Transport> aegis_chain::source::Source for aegis_chain::electrum::Electrum<T>
+pub fn aegis_chain::electrum::Electrum<T>::headers(&mut self, u64, u32) -> core::result::Result<alloc::vec::Vec<aegis_chain::header::Header>, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::history(&mut self, &[u8]) -> core::result::Result<alloc::vec::Vec<aegis_chain::source::HistoryItem>, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::merkle(&mut self, &aegis_chain::Hash, u64) -> core::result::Result<aegis_chain::source::MerkleProof, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::tip(&mut self) -> core::result::Result<(u64, aegis_chain::header::Header), aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::transaction(&mut self, &aegis_chain::Hash) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::source::Error>
+pub trait aegis_chain::Transport
+pub fn aegis_chain::Transport::recv(&mut self) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
+pub fn aegis_chain::Transport::send(&mut self, &str) -> core::result::Result<(), aegis_chain::source::Error>
+impl<S: alloc::io::read::Read + core::io::write::Write> aegis_chain::electrum::Transport for aegis_chain::tcp::LineTransport<S>
+pub fn aegis_chain::tcp::LineTransport<S>::recv(&mut self) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
+pub fn aegis_chain::tcp::LineTransport<S>::send(&mut self, &str) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::from_hex(&str) -> core::option::Option<alloc::vec::Vec<u8>>
+pub fn aegis_chain::hash_from_display_hex(&str) -> core::option::Option<aegis_chain::Hash>
+pub fn aegis_chain::hash_to_display_hex(&aegis_chain::Hash) -> alloc::string::String
+pub fn aegis_chain::to_hex(&[u8]) -> alloc::string::String
+pub type aegis_chain::Hash = [u8; 32]
+# default features
+pub mod aegis_chain
+pub mod aegis_chain::chain
+pub struct aegis_chain::chain::Checkpoint
+pub aegis_chain::chain::Checkpoint::hash: aegis_chain::Hash
+pub aegis_chain::chain::Checkpoint::height: u64
+impl aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::default_for(aegis_chain::header::Network) -> aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::new(u64, &str) -> core::option::Option<aegis_chain::chain::Checkpoint>
+impl core::clone::Clone for aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::chain::Checkpoint
+impl core::cmp::PartialEq for aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::chain::Checkpoint
+impl core::marker::StructuralPartialEq for aegis_chain::chain::Checkpoint
+pub struct aegis_chain::chain::HeaderChain
+impl aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::adopt_prefix(&mut self, &aegis_chain::chain::HeaderChain)
+pub fn aegis_chain::chain::HeaderChain::backfill<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::backfill_at_most<S: aegis_chain::source::Source>(&mut self, &mut S, u64, u64) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::base(&self) -> u64
+pub fn aegis_chain::chain::HeaderChain::checkpoint(&self) -> aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::HeaderChain::decode(&[u8], aegis_chain::header::Network, aegis_chain::chain::Checkpoint) -> core::result::Result<aegis_chain::chain::HeaderChain, aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::encode(&self) -> alloc::vec::Vec<u8>
+pub fn aegis_chain::chain::HeaderChain::hash_at(&self, u64) -> core::option::Option<aegis_chain::Hash>
+pub fn aegis_chain::chain::HeaderChain::header_at(&self, u64) -> core::option::Option<&aegis_chain::header::Header>
+pub fn aegis_chain::chain::HeaderChain::init<S: aegis_chain::source::Source>(&mut S, aegis_chain::header::Network, aegis_chain::chain::Checkpoint) -> core::result::Result<Self, aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::network(&self) -> aegis_chain::header::Network
+pub fn aegis_chain::chain::HeaderChain::sync<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<aegis_chain::header::Header, aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::sync_at_most<S: aegis_chain::source::Source>(&mut self, &mut S, u64, u64) -> core::result::Result<aegis_chain::header::Header, aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::tip(&self) -> &aegis_chain::header::Header
+pub fn aegis_chain::chain::HeaderChain::tip_hash(&self) -> aegis_chain::Hash
+pub fn aegis_chain::chain::HeaderChain::tip_height(&self) -> u64
+pub fn aegis_chain::chain::HeaderChain::tip_mtp(&self) -> u32
+impl aegis_chain::header::Ancestors for aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::get(&self, u64) -> core::option::Option<&aegis_chain::header::Header>
+impl core::clone::Clone for aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::chain::HeaderChain
+impl core::cmp::PartialEq for aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::chain::HeaderChain
+pub const aegis_chain::chain::CHUNK: u32
+pub const aegis_chain::chain::MAX_NEW_HEADERS: u64
+pub mod aegis_chain::electrum
+pub struct aegis_chain::electrum::Electrum<T: aegis_chain::electrum::Transport>
+pub aegis_chain::electrum::Electrum::history_reply_limit: usize
+pub aegis_chain::electrum::Electrum::protocol: alloc::string::String
+pub aegis_chain::electrum::Electrum::server: alloc::string::String
+impl<T: aegis_chain::electrum::Transport> aegis_chain::electrum::Electrum<T>
+pub fn aegis_chain::electrum::Electrum<T>::call_limited(&mut self, &str, serde_json::value::Value, usize) -> core::result::Result<serde_json::value::Value, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::connect(T) -> core::result::Result<Self, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::into_inner(self) -> T
+impl<T: aegis_chain::electrum::Transport> aegis_chain::source::Source for aegis_chain::electrum::Electrum<T>
+pub fn aegis_chain::electrum::Electrum<T>::headers(&mut self, u64, u32) -> core::result::Result<alloc::vec::Vec<aegis_chain::header::Header>, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::history(&mut self, &[u8]) -> core::result::Result<alloc::vec::Vec<aegis_chain::source::HistoryItem>, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::merkle(&mut self, &aegis_chain::Hash, u64) -> core::result::Result<aegis_chain::source::MerkleProof, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::tip(&mut self) -> core::result::Result<(u64, aegis_chain::header::Header), aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::transaction(&mut self, &aegis_chain::Hash) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::source::Error>
+pub const aegis_chain::electrum::HISTORY_REPLY: usize
+pub const aegis_chain::electrum::SMALL_REPLY: usize
+pub trait aegis_chain::electrum::Transport
+pub fn aegis_chain::electrum::Transport::recv(&mut self) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Transport::send(&mut self, &str) -> core::result::Result<(), aegis_chain::source::Error>
+impl<S: alloc::io::read::Read + core::io::write::Write> aegis_chain::electrum::Transport for aegis_chain::tcp::LineTransport<S>
+pub fn aegis_chain::tcp::LineTransport<S>::recv(&mut self) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
+pub fn aegis_chain::tcp::LineTransport<S>::send(&mut self, &str) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::electrum::script_hash(&[u8]) -> alloc::string::String
+pub mod aegis_chain::header
+pub enum aegis_chain::header::HeaderError
+pub aegis_chain::header::HeaderError::BadBits
+pub aegis_chain::header::HeaderError::BadLink
+pub aegis_chain::header::HeaderError::BadPow
+pub aegis_chain::header::HeaderError::BadTarget
+pub aegis_chain::header::HeaderError::MissingAncestor
+pub aegis_chain::header::HeaderError::TimeTooNew
+pub aegis_chain::header::HeaderError::TimeTooOld
+pub aegis_chain::header::HeaderError::TimeWarp
+impl core::clone::Clone for aegis_chain::header::HeaderError
+pub fn aegis_chain::header::HeaderError::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::header::HeaderError
+impl core::cmp::PartialEq for aegis_chain::header::HeaderError
+pub fn aegis_chain::header::HeaderError::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::header::HeaderError
+pub fn aegis_chain::header::HeaderError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::header::HeaderError
+impl core::marker::StructuralPartialEq for aegis_chain::header::HeaderError
+pub enum aegis_chain::header::Network
+pub aegis_chain::header::Network::Mainnet
+pub aegis_chain::header::Network::Regtest
+pub aegis_chain::header::Network::Signet
+pub aegis_chain::header::Network::Testnet4
+impl aegis_chain::header::Network
+pub fn aegis_chain::header::Network::params(self) -> aegis_chain::header::Params
+impl core::clone::Clone for aegis_chain::header::Network
+pub fn aegis_chain::header::Network::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::header::Network
+impl core::cmp::PartialEq for aegis_chain::header::Network
+pub fn aegis_chain::header::Network::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::header::Network
+pub fn aegis_chain::header::Network::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::header::Network
+impl core::marker::StructuralPartialEq for aegis_chain::header::Network
+pub struct aegis_chain::header::Header
+pub aegis_chain::header::Header::bits: u32
+pub aegis_chain::header::Header::merkle_root: aegis_chain::Hash
+pub aegis_chain::header::Header::nonce: u32
+pub aegis_chain::header::Header::prev: aegis_chain::Hash
+pub aegis_chain::header::Header::time: u32
+pub aegis_chain::header::Header::version: i32
+impl aegis_chain::header::Header
+pub fn aegis_chain::header::Header::hash(&self) -> aegis_chain::Hash
+pub fn aegis_chain::header::Header::parse(&[u8]) -> core::option::Option<aegis_chain::header::Header>
+pub fn aegis_chain::header::Header::serialize(&self) -> [u8; 80]
+impl core::clone::Clone for aegis_chain::header::Header
+pub fn aegis_chain::header::Header::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::header::Header
+impl core::cmp::PartialEq for aegis_chain::header::Header
+pub fn aegis_chain::header::Header::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::header::Header
+pub fn aegis_chain::header::Header::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::header::Header
+impl core::marker::StructuralPartialEq for aegis_chain::header::Header
+pub struct aegis_chain::header::Params
+pub aegis_chain::header::Params::allow_min_difficulty: bool
+pub aegis_chain::header::Params::enforce_bip94: bool
+pub aegis_chain::header::Params::no_retargeting: bool
+pub aegis_chain::header::Params::pow_limit: aegis_chain::u256::U256
+pub aegis_chain::header::Params::spacing: i64
+pub aegis_chain::header::Params::timespan: i64
+impl aegis_chain::header::Params
+pub fn aegis_chain::header::Params::interval(&self) -> u64
+impl core::clone::Clone for aegis_chain::header::Params
+pub fn aegis_chain::header::Params::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::header::Params
+impl core::cmp::PartialEq for aegis_chain::header::Params
+pub fn aegis_chain::header::Params::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::header::Params
+pub fn aegis_chain::header::Params::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::header::Params
+impl core::marker::StructuralPartialEq for aegis_chain::header::Params
+pub const aegis_chain::header::HEADER_LEN: usize
+pub const aegis_chain::header::MAX_FUTURE_BLOCK_TIME: u64
+pub const aegis_chain::header::MAX_TIMEWARP: i64
+pub const aegis_chain::header::MTP_SPAN: u64
+pub trait aegis_chain::header::Ancestors
+pub fn aegis_chain::header::Ancestors::get(&self, u64) -> core::option::Option<&aegis_chain::header::Header>
+impl aegis_chain::header::Ancestors for aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::get(&self, u64) -> core::option::Option<&aegis_chain::header::Header>
+pub fn aegis_chain::header::calculate_next_work(u32, u32, u32, u32, &aegis_chain::header::Params) -> u32
+pub fn aegis_chain::header::check_header<A: aegis_chain::header::Ancestors + ?core::marker::Sized>(&A, u64, &aegis_chain::header::Header, u64, &aegis_chain::header::Params) -> core::result::Result<(), aegis_chain::header::HeaderError>
+pub fn aegis_chain::header::check_pow(&aegis_chain::header::Header, &aegis_chain::header::Params) -> core::result::Result<(), aegis_chain::header::HeaderError>
+pub fn aegis_chain::header::header_work(&aegis_chain::header::Header) -> aegis_chain::u256::U256
+pub fn aegis_chain::header::median_time_past<A: aegis_chain::header::Ancestors + ?core::marker::Sized>(&A, u64) -> core::result::Result<u32, aegis_chain::header::HeaderError>
+pub fn aegis_chain::header::next_work_required<A: aegis_chain::header::Ancestors + ?core::marker::Sized>(&A, u64, u32, &aegis_chain::header::Params) -> core::result::Result<u32, aegis_chain::header::HeaderError>
+pub mod aegis_chain::merkle
+pub fn aegis_chain::merkle::merkle_root(&aegis_chain::Hash, u32, &[aegis_chain::Hash]) -> core::option::Option<aegis_chain::Hash>
+pub mod aegis_chain::source
+pub enum aegis_chain::source::Error
+pub aegis_chain::source::Error::HistoryTooLong
+pub aegis_chain::source::Error::Invalid(aegis_chain::source::Invalid)
+pub aegis_chain::source::Error::Protocol(alloc::string::String)
+pub aegis_chain::source::Error::Server(alloc::string::String)
+pub aegis_chain::source::Error::ServerBehind
+pub aegis_chain::source::Error::ServerBehind::server_tip: aegis_chain::Hash
+pub aegis_chain::source::Error::Store(alloc::string::String)
+pub aegis_chain::source::Error::TipTooOld
+pub aegis_chain::source::Error::TipTooOld::tip_time: u64
+pub aegis_chain::source::Error::TooManyHeaders
+pub aegis_chain::source::Error::TooMuchData
+pub aegis_chain::source::Error::Transport(alloc::string::String)
+impl core::clone::Clone for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::source::Error
+impl core::cmp::PartialEq for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::eq(&self, &Self) -> bool
+impl core::convert::From<aegis_chain::source::Invalid> for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::from(aegis_chain::source::Invalid) -> aegis_chain::source::Error
+impl core::fmt::Debug for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::source::Error
+pub enum aegis_chain::source::Invalid
+pub aegis_chain::source::Invalid::BadMerkleProof(aegis_chain::Hash)
+pub aegis_chain::source::Invalid::BadTransaction(aegis_chain::Hash)
+pub aegis_chain::source::Invalid::CheckpointMismatch
+pub aegis_chain::source::Invalid::Header(u64, aegis_chain::header::HeaderError)
+pub aegis_chain::source::Invalid::HeightAboveTip(aegis_chain::Hash)
+pub aegis_chain::source::Invalid::NotMoreWork
+pub aegis_chain::source::Invalid::ReorgBelowCheckpoint
+pub aegis_chain::source::Invalid::SuspiciousTransaction(aegis_chain::Hash)
+pub aegis_chain::source::Invalid::TipMismatch
+pub aegis_chain::source::Invalid::TxidMismatch(aegis_chain::Hash)
+impl core::clone::Clone for aegis_chain::source::Invalid
+pub fn aegis_chain::source::Invalid::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::source::Invalid
+impl core::cmp::PartialEq for aegis_chain::source::Invalid
+pub fn aegis_chain::source::Invalid::eq(&self, &Self) -> bool
+impl core::convert::From<aegis_chain::source::Invalid> for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::from(aegis_chain::source::Invalid) -> aegis_chain::source::Error
+impl core::fmt::Debug for aegis_chain::source::Invalid
+pub fn aegis_chain::source::Invalid::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::source::Invalid
+pub struct aegis_chain::source::HistoryItem
+pub aegis_chain::source::HistoryItem::height: i64
+pub aegis_chain::source::HistoryItem::txid: aegis_chain::Hash
+impl core::clone::Clone for aegis_chain::source::HistoryItem
+pub fn aegis_chain::source::HistoryItem::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::source::HistoryItem
+impl core::cmp::PartialEq for aegis_chain::source::HistoryItem
+pub fn aegis_chain::source::HistoryItem::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::source::HistoryItem
+pub fn aegis_chain::source::HistoryItem::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::source::HistoryItem
+pub struct aegis_chain::source::MerkleProof
+pub aegis_chain::source::MerkleProof::branch: alloc::vec::Vec<aegis_chain::Hash>
+pub aegis_chain::source::MerkleProof::pos: u32
+impl core::clone::Clone for aegis_chain::source::MerkleProof
+pub fn aegis_chain::source::MerkleProof::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::source::MerkleProof
+impl core::cmp::PartialEq for aegis_chain::source::MerkleProof
+pub fn aegis_chain::source::MerkleProof::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::source::MerkleProof
+pub fn aegis_chain::source::MerkleProof::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::source::MerkleProof
+pub trait aegis_chain::source::Source
+pub fn aegis_chain::source::Source::headers(&mut self, u64, u32) -> core::result::Result<alloc::vec::Vec<aegis_chain::header::Header>, aegis_chain::source::Error>
+pub fn aegis_chain::source::Source::history(&mut self, &[u8]) -> core::result::Result<alloc::vec::Vec<aegis_chain::source::HistoryItem>, aegis_chain::source::Error>
+pub fn aegis_chain::source::Source::merkle(&mut self, &aegis_chain::Hash, u64) -> core::result::Result<aegis_chain::source::MerkleProof, aegis_chain::source::Error>
+pub fn aegis_chain::source::Source::tip(&mut self) -> core::result::Result<(u64, aegis_chain::header::Header), aegis_chain::source::Error>
+pub fn aegis_chain::source::Source::transaction(&mut self, &aegis_chain::Hash) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::source::Error>
+impl<T: aegis_chain::electrum::Transport> aegis_chain::source::Source for aegis_chain::electrum::Electrum<T>
+pub fn aegis_chain::electrum::Electrum<T>::headers(&mut self, u64, u32) -> core::result::Result<alloc::vec::Vec<aegis_chain::header::Header>, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::history(&mut self, &[u8]) -> core::result::Result<alloc::vec::Vec<aegis_chain::source::HistoryItem>, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::merkle(&mut self, &aegis_chain::Hash, u64) -> core::result::Result<aegis_chain::source::MerkleProof, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::tip(&mut self) -> core::result::Result<(u64, aegis_chain::header::Header), aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::transaction(&mut self, &aegis_chain::Hash) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::source::Error>
+pub mod aegis_chain::tcp
+pub struct aegis_chain::tcp::DeadlineStream
+impl alloc::io::read::Read for aegis_chain::tcp::DeadlineStream
+pub fn aegis_chain::tcp::DeadlineStream::read(&mut self, &mut [u8]) -> core::io::error::Result<usize>
+impl core::io::write::Write for aegis_chain::tcp::DeadlineStream
+pub fn aegis_chain::tcp::DeadlineStream::flush(&mut self) -> core::io::error::Result<()>
+pub fn aegis_chain::tcp::DeadlineStream::write(&mut self, &[u8]) -> core::io::error::Result<usize>
+pub struct aegis_chain::tcp::LineTransport<S: alloc::io::read::Read + core::io::write::Write>
+impl<S: alloc::io::read::Read + core::io::write::Write> aegis_chain::tcp::LineTransport<S>
+pub fn aegis_chain::tcp::LineTransport<S>::new(S) -> Self
+impl<S: alloc::io::read::Read + core::io::write::Write> aegis_chain::electrum::Transport for aegis_chain::tcp::LineTransport<S>
+pub fn aegis_chain::tcp::LineTransport<S>::recv(&mut self) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
+pub fn aegis_chain::tcp::LineTransport<S>::send(&mut self, &str) -> core::result::Result<(), aegis_chain::source::Error>
+pub const aegis_chain::tcp::MAX_LINE: usize
+pub fn aegis_chain::tcp::connect(&str, core::time::Duration) -> core::result::Result<aegis_chain::tcp::LineTransport<aegis_chain::tcp::DeadlineStream>, aegis_chain::source::Error>
+pub mod aegis_chain::u256
+pub struct aegis_chain::u256::U256(pub [u64; 4])
+impl aegis_chain::u256::U256
+pub const aegis_chain::u256::U256::MAX: aegis_chain::u256::U256
+pub const aegis_chain::u256::U256::ZERO: aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::bits(&self) -> u32
+pub fn aegis_chain::u256::U256::checked_add(&self, &aegis_chain::u256::U256) -> core::option::Option<aegis_chain::u256::U256>
+pub fn aegis_chain::u256::U256::div_rem(&self, &aegis_chain::u256::U256) -> (aegis_chain::u256::U256, aegis_chain::u256::U256)
+pub fn aegis_chain::u256::U256::from_be_hex(&str) -> core::option::Option<aegis_chain::u256::U256>
+pub fn aegis_chain::u256::U256::from_compact(u32) -> core::option::Option<aegis_chain::u256::U256>
+pub fn aegis_chain::u256::U256::from_le_bytes(&[u8; 32]) -> aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::from_u64(u64) -> aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::is_zero(&self) -> bool
+pub fn aegis_chain::u256::U256::low_u64(&self) -> u64
+pub fn aegis_chain::u256::U256::shl(&self, u32) -> aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::shr(&self, u32) -> aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::to_compact(&self) -> u32
+pub fn aegis_chain::u256::U256::work(&aegis_chain::u256::U256) -> aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::wrapping_add(&self, &aegis_chain::u256::U256) -> aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::wrapping_mul_u64(&self, u64) -> aegis_chain::u256::U256
+impl core::clone::Clone for aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::u256::U256
+impl core::cmp::Ord for aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::default::Default for aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::default() -> Self
+impl core::fmt::Debug for aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::u256::U256
+impl core::marker::StructuralPartialEq for aegis_chain::u256::U256
+pub mod aegis_chain::wallet
+pub struct aegis_chain::wallet::ChainSource
+impl aegis_chain::wallet::ChainSource
+pub fn aegis_chain::wallet::ChainSource::backfill<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::cached_transactions(&self) -> usize
+pub fn aegis_chain::wallet::ChainSource::chain(&self) -> &aegis_chain::chain::HeaderChain
+pub fn aegis_chain::wallet::ChainSource::config(&self) -> &aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::ChainSource::decode(&[u8], aegis_chain::header::Network, aegis_chain::chain::Checkpoint, aegis_check::bip32::Enrollment, aegis_chain::wallet::Config) -> core::result::Result<aegis_chain::wallet::ChainSource, aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::encode(&self) -> alloc::vec::Vec<u8>
+pub fn aegis_chain::wallet::ChainSource::init<S: aegis_chain::source::Source>(&mut S, aegis_check::bip32::Enrollment, aegis_chain::header::Network, aegis_chain::chain::Checkpoint, aegis_chain::wallet::Config) -> core::result::Result<aegis_chain::wallet::ChainSource, aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::set_window(&mut self, aegis_check::rules::PerChain<u32>) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::snapshot(&self) -> &aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::ChainSource::sync<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<&aegis_chain::wallet::Snapshot, aegis_chain::source::Error>
+impl core::clone::Clone for aegis_chain::wallet::ChainSource
+pub fn aegis_chain::wallet::ChainSource::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::wallet::ChainSource
+impl core::cmp::PartialEq for aegis_chain::wallet::ChainSource
+pub fn aegis_chain::wallet::ChainSource::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::wallet::ChainSource
+pub fn aegis_chain::wallet::ChainSource::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::wallet::ChainSource
+pub struct aegis_chain::wallet::Config
+pub aegis_chain::wallet::Config::max_examined_bytes: usize
+pub aegis_chain::wallet::Config::max_history: usize
+pub aegis_chain::wallet::Config::max_kept_bytes: usize
+pub aegis_chain::wallet::Config::max_sync_bytes: usize
+pub aegis_chain::wallet::Config::max_tip_age: core::option::Option<u64>
+pub aegis_chain::wallet::Config::window: aegis_check::rules::PerChain<u32>
+impl aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::default_for(aegis_chain::header::Network) -> aegis_chain::wallet::Config
+impl aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::validate(&self) -> core::result::Result<(), aegis_chain::source::Error>
+impl core::clone::Clone for aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::wallet::Config
+impl core::cmp::PartialEq for aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::wallet::Config
+impl core::marker::StructuralPartialEq for aegis_chain::wallet::Config
+pub struct aegis_chain::wallet::Snapshot
+pub aegis_chain::wallet::Snapshot::highest_used: aegis_check::rules::PerChain<core::option::Option<u32>>
+pub aegis_chain::wallet::Snapshot::mtp: u64
+pub aegis_chain::wallet::Snapshot::network: aegis_chain::header::Network
+pub aegis_chain::wallet::Snapshot::synced_at: u64
+pub aegis_chain::wallet::Snapshot::tip_hash: aegis_chain::Hash
+pub aegis_chain::wallet::Snapshot::tip_height: u64
+pub aegis_chain::wallet::Snapshot::txs: alloc::vec::Vec<aegis_chain::wallet::WalletTx>
+pub aegis_chain::wallet::Snapshot::used: alloc::vec::Vec<aegis_chain::wallet::UsedScript>
+pub aegis_chain::wallet::Snapshot::window: aegis_check::rules::PerChain<u32>
+impl aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::Snapshot::account(&self, &aegis_check::bip32::Enrollment, aegis_check::rules::PerChain<u32>) -> aegis_check::rules::Account
+pub fn aegis_chain::wallet::Snapshot::age(&self, u64) -> u64
+pub fn aegis_chain::wallet::Snapshot::chain_state(&self, aegis_check::rules::PerChain<u32>, alloc::vec::Vec<(aegis_check::rules::Bytes, aegis_check::rules::Txid)>) -> aegis_check::rules::ChainState
+pub fn aegis_chain::wallet::Snapshot::confirmations(&self, &aegis_check::rules::Txid) -> core::option::Option<u64>
+pub fn aegis_chain::wallet::Snapshot::fresh(&self, u64) -> bool
+pub fn aegis_chain::wallet::Snapshot::fresh_for_locks(&self, u64) -> bool
+pub fn aegis_chain::wallet::Snapshot::funding_outputs(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::TxOut)>
+pub fn aegis_chain::wallet::Snapshot::prev_txs(&self) -> alloc::vec::Vec<aegis_check::tx::Tx>
+pub fn aegis_chain::wallet::Snapshot::spends(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::Txid, u64)>
+impl core::clone::Clone for aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::Snapshot::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::wallet::Snapshot
+impl core::cmp::PartialEq for aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::Snapshot::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::Snapshot::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::wallet::Snapshot
+pub struct aegis_chain::wallet::UsedScript
+pub aegis_chain::wallet::UsedScript::chain: aegis_check::rules::Chain
+pub aegis_chain::wallet::UsedScript::confirmed: bool
+pub aegis_chain::wallet::UsedScript::index: u32
+pub aegis_chain::wallet::UsedScript::script: aegis_check::rules::Bytes
+impl core::clone::Clone for aegis_chain::wallet::UsedScript
+pub fn aegis_chain::wallet::UsedScript::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::wallet::UsedScript
+impl core::cmp::PartialEq for aegis_chain::wallet::UsedScript
+pub fn aegis_chain::wallet::UsedScript::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::wallet::UsedScript
+pub fn aegis_chain::wallet::UsedScript::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::wallet::UsedScript
+pub struct aegis_chain::wallet::WalletTx
+pub aegis_chain::wallet::WalletTx::height: core::option::Option<u64>
+pub aegis_chain::wallet::WalletTx::proof: core::option::Option<aegis_chain::source::MerkleProof>
+pub aegis_chain::wallet::WalletTx::raw: alloc::vec::Vec<u8>
+pub aegis_chain::wallet::WalletTx::tx: aegis_check::tx::Tx
+pub aegis_chain::wallet::WalletTx::txid: aegis_check::rules::Txid
+impl core::clone::Clone for aegis_chain::wallet::WalletTx
+pub fn aegis_chain::wallet::WalletTx::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::wallet::WalletTx
+impl core::cmp::PartialEq for aegis_chain::wallet::WalletTx
+pub fn aegis_chain::wallet::WalletTx::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::wallet::WalletTx
+pub fn aegis_chain::wallet::WalletTx::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::wallet::WalletTx
+pub const aegis_chain::wallet::DAY: u64
+pub const aegis_chain::wallet::HOUR: u64
+pub const aegis_chain::wallet::MAX_TX_BYTES: usize
+pub const aegis_chain::wallet::MAX_WINDOW: u32
+pub enum aegis_chain::Error
+pub aegis_chain::Error::HistoryTooLong
+pub aegis_chain::Error::Invalid(aegis_chain::source::Invalid)
+pub aegis_chain::Error::Protocol(alloc::string::String)
+pub aegis_chain::Error::Server(alloc::string::String)
+pub aegis_chain::Error::ServerBehind
+pub aegis_chain::Error::ServerBehind::server_tip: aegis_chain::Hash
+pub aegis_chain::Error::Store(alloc::string::String)
+pub aegis_chain::Error::TipTooOld
+pub aegis_chain::Error::TipTooOld::tip_time: u64
+pub aegis_chain::Error::TooManyHeaders
+pub aegis_chain::Error::TooMuchData
+pub aegis_chain::Error::Transport(alloc::string::String)
+impl core::clone::Clone for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::source::Error
+impl core::cmp::PartialEq for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::eq(&self, &Self) -> bool
+impl core::convert::From<aegis_chain::source::Invalid> for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::from(aegis_chain::source::Invalid) -> aegis_chain::source::Error
+impl core::fmt::Debug for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::source::Error
+pub enum aegis_chain::Invalid
+pub aegis_chain::Invalid::BadMerkleProof(aegis_chain::Hash)
+pub aegis_chain::Invalid::BadTransaction(aegis_chain::Hash)
+pub aegis_chain::Invalid::CheckpointMismatch
+pub aegis_chain::Invalid::Header(u64, aegis_chain::header::HeaderError)
+pub aegis_chain::Invalid::HeightAboveTip(aegis_chain::Hash)
+pub aegis_chain::Invalid::NotMoreWork
+pub aegis_chain::Invalid::ReorgBelowCheckpoint
+pub aegis_chain::Invalid::SuspiciousTransaction(aegis_chain::Hash)
+pub aegis_chain::Invalid::TipMismatch
+pub aegis_chain::Invalid::TxidMismatch(aegis_chain::Hash)
+impl core::clone::Clone for aegis_chain::source::Invalid
+pub fn aegis_chain::source::Invalid::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::source::Invalid
+impl core::cmp::PartialEq for aegis_chain::source::Invalid
+pub fn aegis_chain::source::Invalid::eq(&self, &Self) -> bool
+impl core::convert::From<aegis_chain::source::Invalid> for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::from(aegis_chain::source::Invalid) -> aegis_chain::source::Error
+impl core::fmt::Debug for aegis_chain::source::Invalid
+pub fn aegis_chain::source::Invalid::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::source::Invalid
+pub enum aegis_chain::Network
+pub aegis_chain::Network::Mainnet
+pub aegis_chain::Network::Regtest
+pub aegis_chain::Network::Signet
+pub aegis_chain::Network::Testnet4
+impl aegis_chain::header::Network
+pub fn aegis_chain::header::Network::params(self) -> aegis_chain::header::Params
+impl core::clone::Clone for aegis_chain::header::Network
+pub fn aegis_chain::header::Network::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::header::Network
+impl core::cmp::PartialEq for aegis_chain::header::Network
+pub fn aegis_chain::header::Network::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::header::Network
+pub fn aegis_chain::header::Network::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::header::Network
+impl core::marker::StructuralPartialEq for aegis_chain::header::Network
+pub struct aegis_chain::ChainSource
+impl aegis_chain::wallet::ChainSource
+pub fn aegis_chain::wallet::ChainSource::backfill<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::cached_transactions(&self) -> usize
+pub fn aegis_chain::wallet::ChainSource::chain(&self) -> &aegis_chain::chain::HeaderChain
+pub fn aegis_chain::wallet::ChainSource::config(&self) -> &aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::ChainSource::decode(&[u8], aegis_chain::header::Network, aegis_chain::chain::Checkpoint, aegis_check::bip32::Enrollment, aegis_chain::wallet::Config) -> core::result::Result<aegis_chain::wallet::ChainSource, aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::encode(&self) -> alloc::vec::Vec<u8>
+pub fn aegis_chain::wallet::ChainSource::init<S: aegis_chain::source::Source>(&mut S, aegis_check::bip32::Enrollment, aegis_chain::header::Network, aegis_chain::chain::Checkpoint, aegis_chain::wallet::Config) -> core::result::Result<aegis_chain::wallet::ChainSource, aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::set_window(&mut self, aegis_check::rules::PerChain<u32>) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::snapshot(&self) -> &aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::ChainSource::sync<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<&aegis_chain::wallet::Snapshot, aegis_chain::source::Error>
+impl core::clone::Clone for aegis_chain::wallet::ChainSource
+pub fn aegis_chain::wallet::ChainSource::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::wallet::ChainSource
+impl core::cmp::PartialEq for aegis_chain::wallet::ChainSource
+pub fn aegis_chain::wallet::ChainSource::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::wallet::ChainSource
+pub fn aegis_chain::wallet::ChainSource::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::wallet::ChainSource
+pub struct aegis_chain::Checkpoint
+pub aegis_chain::Checkpoint::hash: aegis_chain::Hash
+pub aegis_chain::Checkpoint::height: u64
+impl aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::default_for(aegis_chain::header::Network) -> aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::new(u64, &str) -> core::option::Option<aegis_chain::chain::Checkpoint>
+impl core::clone::Clone for aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::chain::Checkpoint
+impl core::cmp::PartialEq for aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::chain::Checkpoint
+impl core::marker::StructuralPartialEq for aegis_chain::chain::Checkpoint
+pub struct aegis_chain::Config
+pub aegis_chain::Config::max_examined_bytes: usize
+pub aegis_chain::Config::max_history: usize
+pub aegis_chain::Config::max_kept_bytes: usize
+pub aegis_chain::Config::max_sync_bytes: usize
+pub aegis_chain::Config::max_tip_age: core::option::Option<u64>
+pub aegis_chain::Config::window: aegis_check::rules::PerChain<u32>
+impl aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::default_for(aegis_chain::header::Network) -> aegis_chain::wallet::Config
+impl aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::validate(&self) -> core::result::Result<(), aegis_chain::source::Error>
+impl core::clone::Clone for aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::wallet::Config
+impl core::cmp::PartialEq for aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::wallet::Config
+impl core::marker::StructuralPartialEq for aegis_chain::wallet::Config
+pub struct aegis_chain::Electrum<T: aegis_chain::electrum::Transport>
+pub aegis_chain::Electrum::history_reply_limit: usize
+pub aegis_chain::Electrum::protocol: alloc::string::String
+pub aegis_chain::Electrum::server: alloc::string::String
+impl<T: aegis_chain::electrum::Transport> aegis_chain::electrum::Electrum<T>
+pub fn aegis_chain::electrum::Electrum<T>::call_limited(&mut self, &str, serde_json::value::Value, usize) -> core::result::Result<serde_json::value::Value, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::connect(T) -> core::result::Result<Self, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::into_inner(self) -> T
+impl<T: aegis_chain::electrum::Transport> aegis_chain::source::Source for aegis_chain::electrum::Electrum<T>
+pub fn aegis_chain::electrum::Electrum<T>::headers(&mut self, u64, u32) -> core::result::Result<alloc::vec::Vec<aegis_chain::header::Header>, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::history(&mut self, &[u8]) -> core::result::Result<alloc::vec::Vec<aegis_chain::source::HistoryItem>, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::merkle(&mut self, &aegis_chain::Hash, u64) -> core::result::Result<aegis_chain::source::MerkleProof, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::tip(&mut self) -> core::result::Result<(u64, aegis_chain::header::Header), aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::transaction(&mut self, &aegis_chain::Hash) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::source::Error>
+pub struct aegis_chain::Header
+pub aegis_chain::Header::bits: u32
+pub aegis_chain::Header::merkle_root: aegis_chain::Hash
+pub aegis_chain::Header::nonce: u32
+pub aegis_chain::Header::prev: aegis_chain::Hash
+pub aegis_chain::Header::time: u32
+pub aegis_chain::Header::version: i32
+impl aegis_chain::header::Header
+pub fn aegis_chain::header::Header::hash(&self) -> aegis_chain::Hash
+pub fn aegis_chain::header::Header::parse(&[u8]) -> core::option::Option<aegis_chain::header::Header>
+pub fn aegis_chain::header::Header::serialize(&self) -> [u8; 80]
+impl core::clone::Clone for aegis_chain::header::Header
+pub fn aegis_chain::header::Header::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::header::Header
+impl core::cmp::PartialEq for aegis_chain::header::Header
+pub fn aegis_chain::header::Header::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::header::Header
+pub fn aegis_chain::header::Header::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::header::Header
+impl core::marker::StructuralPartialEq for aegis_chain::header::Header
+pub struct aegis_chain::HeaderChain
+impl aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::adopt_prefix(&mut self, &aegis_chain::chain::HeaderChain)
+pub fn aegis_chain::chain::HeaderChain::backfill<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::backfill_at_most<S: aegis_chain::source::Source>(&mut self, &mut S, u64, u64) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::base(&self) -> u64
+pub fn aegis_chain::chain::HeaderChain::checkpoint(&self) -> aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::HeaderChain::decode(&[u8], aegis_chain::header::Network, aegis_chain::chain::Checkpoint) -> core::result::Result<aegis_chain::chain::HeaderChain, aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::encode(&self) -> alloc::vec::Vec<u8>
+pub fn aegis_chain::chain::HeaderChain::hash_at(&self, u64) -> core::option::Option<aegis_chain::Hash>
+pub fn aegis_chain::chain::HeaderChain::header_at(&self, u64) -> core::option::Option<&aegis_chain::header::Header>
+pub fn aegis_chain::chain::HeaderChain::init<S: aegis_chain::source::Source>(&mut S, aegis_chain::header::Network, aegis_chain::chain::Checkpoint) -> core::result::Result<Self, aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::network(&self) -> aegis_chain::header::Network
+pub fn aegis_chain::chain::HeaderChain::sync<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<aegis_chain::header::Header, aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::sync_at_most<S: aegis_chain::source::Source>(&mut self, &mut S, u64, u64) -> core::result::Result<aegis_chain::header::Header, aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::tip(&self) -> &aegis_chain::header::Header
+pub fn aegis_chain::chain::HeaderChain::tip_hash(&self) -> aegis_chain::Hash
+pub fn aegis_chain::chain::HeaderChain::tip_height(&self) -> u64
+pub fn aegis_chain::chain::HeaderChain::tip_mtp(&self) -> u32
+impl aegis_chain::header::Ancestors for aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::get(&self, u64) -> core::option::Option<&aegis_chain::header::Header>
+impl core::clone::Clone for aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::chain::HeaderChain
+impl core::cmp::PartialEq for aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::chain::HeaderChain
+pub struct aegis_chain::Snapshot
+pub aegis_chain::Snapshot::highest_used: aegis_check::rules::PerChain<core::option::Option<u32>>
+pub aegis_chain::Snapshot::mtp: u64
+pub aegis_chain::Snapshot::network: aegis_chain::header::Network
+pub aegis_chain::Snapshot::synced_at: u64
+pub aegis_chain::Snapshot::tip_hash: aegis_chain::Hash
+pub aegis_chain::Snapshot::tip_height: u64
+pub aegis_chain::Snapshot::txs: alloc::vec::Vec<aegis_chain::wallet::WalletTx>
+pub aegis_chain::Snapshot::used: alloc::vec::Vec<aegis_chain::wallet::UsedScript>
+pub aegis_chain::Snapshot::window: aegis_check::rules::PerChain<u32>
+impl aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::Snapshot::account(&self, &aegis_check::bip32::Enrollment, aegis_check::rules::PerChain<u32>) -> aegis_check::rules::Account
+pub fn aegis_chain::wallet::Snapshot::age(&self, u64) -> u64
+pub fn aegis_chain::wallet::Snapshot::chain_state(&self, aegis_check::rules::PerChain<u32>, alloc::vec::Vec<(aegis_check::rules::Bytes, aegis_check::rules::Txid)>) -> aegis_check::rules::ChainState
+pub fn aegis_chain::wallet::Snapshot::confirmations(&self, &aegis_check::rules::Txid) -> core::option::Option<u64>
+pub fn aegis_chain::wallet::Snapshot::fresh(&self, u64) -> bool
+pub fn aegis_chain::wallet::Snapshot::fresh_for_locks(&self, u64) -> bool
+pub fn aegis_chain::wallet::Snapshot::funding_outputs(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::TxOut)>
+pub fn aegis_chain::wallet::Snapshot::prev_txs(&self) -> alloc::vec::Vec<aegis_check::tx::Tx>
+pub fn aegis_chain::wallet::Snapshot::spends(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::Txid, u64)>
+impl core::clone::Clone for aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::Snapshot::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::wallet::Snapshot
+impl core::cmp::PartialEq for aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::Snapshot::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::Snapshot::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::wallet::Snapshot
+pub trait aegis_chain::Source
+pub fn aegis_chain::Source::headers(&mut self, u64, u32) -> core::result::Result<alloc::vec::Vec<aegis_chain::header::Header>, aegis_chain::source::Error>
+pub fn aegis_chain::Source::history(&mut self, &[u8]) -> core::result::Result<alloc::vec::Vec<aegis_chain::source::HistoryItem>, aegis_chain::source::Error>
+pub fn aegis_chain::Source::merkle(&mut self, &aegis_chain::Hash, u64) -> core::result::Result<aegis_chain::source::MerkleProof, aegis_chain::source::Error>
+pub fn aegis_chain::Source::tip(&mut self) -> core::result::Result<(u64, aegis_chain::header::Header), aegis_chain::source::Error>
+pub fn aegis_chain::Source::transaction(&mut self, &aegis_chain::Hash) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::source::Error>
+impl<T: aegis_chain::electrum::Transport> aegis_chain::source::Source for aegis_chain::electrum::Electrum<T>
+pub fn aegis_chain::electrum::Electrum<T>::headers(&mut self, u64, u32) -> core::result::Result<alloc::vec::Vec<aegis_chain::header::Header>, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::history(&mut self, &[u8]) -> core::result::Result<alloc::vec::Vec<aegis_chain::source::HistoryItem>, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::merkle(&mut self, &aegis_chain::Hash, u64) -> core::result::Result<aegis_chain::source::MerkleProof, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::tip(&mut self) -> core::result::Result<(u64, aegis_chain::header::Header), aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::transaction(&mut self, &aegis_chain::Hash) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::source::Error>
+pub trait aegis_chain::Transport
+pub fn aegis_chain::Transport::recv(&mut self) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
+pub fn aegis_chain::Transport::send(&mut self, &str) -> core::result::Result<(), aegis_chain::source::Error>
+impl<S: alloc::io::read::Read + core::io::write::Write> aegis_chain::electrum::Transport for aegis_chain::tcp::LineTransport<S>
+pub fn aegis_chain::tcp::LineTransport<S>::recv(&mut self) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
+pub fn aegis_chain::tcp::LineTransport<S>::send(&mut self, &str) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::from_hex(&str) -> core::option::Option<alloc::vec::Vec<u8>>
+pub fn aegis_chain::hash_from_display_hex(&str) -> core::option::Option<aegis_chain::Hash>
+pub fn aegis_chain::hash_to_display_hex(&aegis_chain::Hash) -> alloc::string::String
+pub fn aegis_chain::to_hex(&[u8]) -> alloc::string::String
+pub type aegis_chain::Hash = [u8; 32]
+# --no-default-features
+pub mod aegis_chain
+pub mod aegis_chain::chain
+pub struct aegis_chain::chain::Checkpoint
+pub aegis_chain::chain::Checkpoint::hash: aegis_chain::Hash
+pub aegis_chain::chain::Checkpoint::height: u64
+impl aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::default_for(aegis_chain::header::Network) -> aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::new(u64, &str) -> core::option::Option<aegis_chain::chain::Checkpoint>
+impl core::clone::Clone for aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::chain::Checkpoint
+impl core::cmp::PartialEq for aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::chain::Checkpoint
+impl core::marker::StructuralPartialEq for aegis_chain::chain::Checkpoint
+pub struct aegis_chain::chain::HeaderChain
+impl aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::adopt_prefix(&mut self, &aegis_chain::chain::HeaderChain)
+pub fn aegis_chain::chain::HeaderChain::backfill<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::backfill_at_most<S: aegis_chain::source::Source>(&mut self, &mut S, u64, u64) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::base(&self) -> u64
+pub fn aegis_chain::chain::HeaderChain::checkpoint(&self) -> aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::HeaderChain::decode(&[u8], aegis_chain::header::Network, aegis_chain::chain::Checkpoint) -> core::result::Result<aegis_chain::chain::HeaderChain, aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::encode(&self) -> alloc::vec::Vec<u8>
+pub fn aegis_chain::chain::HeaderChain::hash_at(&self, u64) -> core::option::Option<aegis_chain::Hash>
+pub fn aegis_chain::chain::HeaderChain::header_at(&self, u64) -> core::option::Option<&aegis_chain::header::Header>
+pub fn aegis_chain::chain::HeaderChain::init<S: aegis_chain::source::Source>(&mut S, aegis_chain::header::Network, aegis_chain::chain::Checkpoint) -> core::result::Result<Self, aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::network(&self) -> aegis_chain::header::Network
+pub fn aegis_chain::chain::HeaderChain::sync<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<aegis_chain::header::Header, aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::sync_at_most<S: aegis_chain::source::Source>(&mut self, &mut S, u64, u64) -> core::result::Result<aegis_chain::header::Header, aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::tip(&self) -> &aegis_chain::header::Header
+pub fn aegis_chain::chain::HeaderChain::tip_hash(&self) -> aegis_chain::Hash
+pub fn aegis_chain::chain::HeaderChain::tip_height(&self) -> u64
+pub fn aegis_chain::chain::HeaderChain::tip_mtp(&self) -> u32
+impl aegis_chain::header::Ancestors for aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::get(&self, u64) -> core::option::Option<&aegis_chain::header::Header>
+impl core::clone::Clone for aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::chain::HeaderChain
+impl core::cmp::PartialEq for aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::chain::HeaderChain
+pub const aegis_chain::chain::CHUNK: u32
+pub const aegis_chain::chain::MAX_NEW_HEADERS: u64
+pub mod aegis_chain::electrum
+pub struct aegis_chain::electrum::Electrum<T: aegis_chain::electrum::Transport>
+pub aegis_chain::electrum::Electrum::history_reply_limit: usize
+pub aegis_chain::electrum::Electrum::protocol: alloc::string::String
+pub aegis_chain::electrum::Electrum::server: alloc::string::String
+impl<T: aegis_chain::electrum::Transport> aegis_chain::electrum::Electrum<T>
+pub fn aegis_chain::electrum::Electrum<T>::call_limited(&mut self, &str, serde_json::value::Value, usize) -> core::result::Result<serde_json::value::Value, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::connect(T) -> core::result::Result<Self, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::into_inner(self) -> T
+impl<T: aegis_chain::electrum::Transport> aegis_chain::source::Source for aegis_chain::electrum::Electrum<T>
+pub fn aegis_chain::electrum::Electrum<T>::headers(&mut self, u64, u32) -> core::result::Result<alloc::vec::Vec<aegis_chain::header::Header>, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::history(&mut self, &[u8]) -> core::result::Result<alloc::vec::Vec<aegis_chain::source::HistoryItem>, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::merkle(&mut self, &aegis_chain::Hash, u64) -> core::result::Result<aegis_chain::source::MerkleProof, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::tip(&mut self) -> core::result::Result<(u64, aegis_chain::header::Header), aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::transaction(&mut self, &aegis_chain::Hash) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::source::Error>
+pub const aegis_chain::electrum::HISTORY_REPLY: usize
+pub const aegis_chain::electrum::SMALL_REPLY: usize
+pub trait aegis_chain::electrum::Transport
+pub fn aegis_chain::electrum::Transport::recv(&mut self) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Transport::send(&mut self, &str) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::electrum::script_hash(&[u8]) -> alloc::string::String
+pub mod aegis_chain::header
+pub enum aegis_chain::header::HeaderError
+pub aegis_chain::header::HeaderError::BadBits
+pub aegis_chain::header::HeaderError::BadLink
+pub aegis_chain::header::HeaderError::BadPow
+pub aegis_chain::header::HeaderError::BadTarget
+pub aegis_chain::header::HeaderError::MissingAncestor
+pub aegis_chain::header::HeaderError::TimeTooNew
+pub aegis_chain::header::HeaderError::TimeTooOld
+pub aegis_chain::header::HeaderError::TimeWarp
+impl core::clone::Clone for aegis_chain::header::HeaderError
+pub fn aegis_chain::header::HeaderError::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::header::HeaderError
+impl core::cmp::PartialEq for aegis_chain::header::HeaderError
+pub fn aegis_chain::header::HeaderError::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::header::HeaderError
+pub fn aegis_chain::header::HeaderError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::header::HeaderError
+impl core::marker::StructuralPartialEq for aegis_chain::header::HeaderError
+pub enum aegis_chain::header::Network
+pub aegis_chain::header::Network::Mainnet
+pub aegis_chain::header::Network::Regtest
+pub aegis_chain::header::Network::Signet
+pub aegis_chain::header::Network::Testnet4
+impl aegis_chain::header::Network
+pub fn aegis_chain::header::Network::params(self) -> aegis_chain::header::Params
+impl core::clone::Clone for aegis_chain::header::Network
+pub fn aegis_chain::header::Network::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::header::Network
+impl core::cmp::PartialEq for aegis_chain::header::Network
+pub fn aegis_chain::header::Network::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::header::Network
+pub fn aegis_chain::header::Network::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::header::Network
+impl core::marker::StructuralPartialEq for aegis_chain::header::Network
+pub struct aegis_chain::header::Header
+pub aegis_chain::header::Header::bits: u32
+pub aegis_chain::header::Header::merkle_root: aegis_chain::Hash
+pub aegis_chain::header::Header::nonce: u32
+pub aegis_chain::header::Header::prev: aegis_chain::Hash
+pub aegis_chain::header::Header::time: u32
+pub aegis_chain::header::Header::version: i32
+impl aegis_chain::header::Header
+pub fn aegis_chain::header::Header::hash(&self) -> aegis_chain::Hash
+pub fn aegis_chain::header::Header::parse(&[u8]) -> core::option::Option<aegis_chain::header::Header>
+pub fn aegis_chain::header::Header::serialize(&self) -> [u8; 80]
+impl core::clone::Clone for aegis_chain::header::Header
+pub fn aegis_chain::header::Header::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::header::Header
+impl core::cmp::PartialEq for aegis_chain::header::Header
+pub fn aegis_chain::header::Header::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::header::Header
+pub fn aegis_chain::header::Header::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::header::Header
+impl core::marker::StructuralPartialEq for aegis_chain::header::Header
+pub struct aegis_chain::header::Params
+pub aegis_chain::header::Params::allow_min_difficulty: bool
+pub aegis_chain::header::Params::enforce_bip94: bool
+pub aegis_chain::header::Params::no_retargeting: bool
+pub aegis_chain::header::Params::pow_limit: aegis_chain::u256::U256
+pub aegis_chain::header::Params::spacing: i64
+pub aegis_chain::header::Params::timespan: i64
+impl aegis_chain::header::Params
+pub fn aegis_chain::header::Params::interval(&self) -> u64
+impl core::clone::Clone for aegis_chain::header::Params
+pub fn aegis_chain::header::Params::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::header::Params
+impl core::cmp::PartialEq for aegis_chain::header::Params
+pub fn aegis_chain::header::Params::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::header::Params
+pub fn aegis_chain::header::Params::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::header::Params
+impl core::marker::StructuralPartialEq for aegis_chain::header::Params
+pub const aegis_chain::header::HEADER_LEN: usize
+pub const aegis_chain::header::MAX_FUTURE_BLOCK_TIME: u64
+pub const aegis_chain::header::MAX_TIMEWARP: i64
+pub const aegis_chain::header::MTP_SPAN: u64
+pub trait aegis_chain::header::Ancestors
+pub fn aegis_chain::header::Ancestors::get(&self, u64) -> core::option::Option<&aegis_chain::header::Header>
+impl aegis_chain::header::Ancestors for aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::get(&self, u64) -> core::option::Option<&aegis_chain::header::Header>
+pub fn aegis_chain::header::calculate_next_work(u32, u32, u32, u32, &aegis_chain::header::Params) -> u32
+pub fn aegis_chain::header::check_header<A: aegis_chain::header::Ancestors + ?core::marker::Sized>(&A, u64, &aegis_chain::header::Header, u64, &aegis_chain::header::Params) -> core::result::Result<(), aegis_chain::header::HeaderError>
+pub fn aegis_chain::header::check_pow(&aegis_chain::header::Header, &aegis_chain::header::Params) -> core::result::Result<(), aegis_chain::header::HeaderError>
+pub fn aegis_chain::header::header_work(&aegis_chain::header::Header) -> aegis_chain::u256::U256
+pub fn aegis_chain::header::median_time_past<A: aegis_chain::header::Ancestors + ?core::marker::Sized>(&A, u64) -> core::result::Result<u32, aegis_chain::header::HeaderError>
+pub fn aegis_chain::header::next_work_required<A: aegis_chain::header::Ancestors + ?core::marker::Sized>(&A, u64, u32, &aegis_chain::header::Params) -> core::result::Result<u32, aegis_chain::header::HeaderError>
+pub mod aegis_chain::merkle
+pub fn aegis_chain::merkle::merkle_root(&aegis_chain::Hash, u32, &[aegis_chain::Hash]) -> core::option::Option<aegis_chain::Hash>
+pub mod aegis_chain::source
+pub enum aegis_chain::source::Error
+pub aegis_chain::source::Error::HistoryTooLong
+pub aegis_chain::source::Error::Invalid(aegis_chain::source::Invalid)
+pub aegis_chain::source::Error::Protocol(alloc::string::String)
+pub aegis_chain::source::Error::Server(alloc::string::String)
+pub aegis_chain::source::Error::ServerBehind
+pub aegis_chain::source::Error::ServerBehind::server_tip: aegis_chain::Hash
+pub aegis_chain::source::Error::Store(alloc::string::String)
+pub aegis_chain::source::Error::TipTooOld
+pub aegis_chain::source::Error::TipTooOld::tip_time: u64
+pub aegis_chain::source::Error::TooManyHeaders
+pub aegis_chain::source::Error::TooMuchData
+pub aegis_chain::source::Error::Transport(alloc::string::String)
+impl core::clone::Clone for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::source::Error
+impl core::cmp::PartialEq for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::eq(&self, &Self) -> bool
+impl core::convert::From<aegis_chain::source::Invalid> for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::from(aegis_chain::source::Invalid) -> aegis_chain::source::Error
+impl core::fmt::Debug for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::source::Error
+pub enum aegis_chain::source::Invalid
+pub aegis_chain::source::Invalid::BadMerkleProof(aegis_chain::Hash)
+pub aegis_chain::source::Invalid::BadTransaction(aegis_chain::Hash)
+pub aegis_chain::source::Invalid::CheckpointMismatch
+pub aegis_chain::source::Invalid::Header(u64, aegis_chain::header::HeaderError)
+pub aegis_chain::source::Invalid::HeightAboveTip(aegis_chain::Hash)
+pub aegis_chain::source::Invalid::NotMoreWork
+pub aegis_chain::source::Invalid::ReorgBelowCheckpoint
+pub aegis_chain::source::Invalid::SuspiciousTransaction(aegis_chain::Hash)
+pub aegis_chain::source::Invalid::TipMismatch
+pub aegis_chain::source::Invalid::TxidMismatch(aegis_chain::Hash)
+impl core::clone::Clone for aegis_chain::source::Invalid
+pub fn aegis_chain::source::Invalid::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::source::Invalid
+impl core::cmp::PartialEq for aegis_chain::source::Invalid
+pub fn aegis_chain::source::Invalid::eq(&self, &Self) -> bool
+impl core::convert::From<aegis_chain::source::Invalid> for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::from(aegis_chain::source::Invalid) -> aegis_chain::source::Error
+impl core::fmt::Debug for aegis_chain::source::Invalid
+pub fn aegis_chain::source::Invalid::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::source::Invalid
+pub struct aegis_chain::source::HistoryItem
+pub aegis_chain::source::HistoryItem::height: i64
+pub aegis_chain::source::HistoryItem::txid: aegis_chain::Hash
+impl core::clone::Clone for aegis_chain::source::HistoryItem
+pub fn aegis_chain::source::HistoryItem::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::source::HistoryItem
+impl core::cmp::PartialEq for aegis_chain::source::HistoryItem
+pub fn aegis_chain::source::HistoryItem::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::source::HistoryItem
+pub fn aegis_chain::source::HistoryItem::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::source::HistoryItem
+pub struct aegis_chain::source::MerkleProof
+pub aegis_chain::source::MerkleProof::branch: alloc::vec::Vec<aegis_chain::Hash>
+pub aegis_chain::source::MerkleProof::pos: u32
+impl core::clone::Clone for aegis_chain::source::MerkleProof
+pub fn aegis_chain::source::MerkleProof::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::source::MerkleProof
+impl core::cmp::PartialEq for aegis_chain::source::MerkleProof
+pub fn aegis_chain::source::MerkleProof::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::source::MerkleProof
+pub fn aegis_chain::source::MerkleProof::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::source::MerkleProof
+pub trait aegis_chain::source::Source
+pub fn aegis_chain::source::Source::headers(&mut self, u64, u32) -> core::result::Result<alloc::vec::Vec<aegis_chain::header::Header>, aegis_chain::source::Error>
+pub fn aegis_chain::source::Source::history(&mut self, &[u8]) -> core::result::Result<alloc::vec::Vec<aegis_chain::source::HistoryItem>, aegis_chain::source::Error>
+pub fn aegis_chain::source::Source::merkle(&mut self, &aegis_chain::Hash, u64) -> core::result::Result<aegis_chain::source::MerkleProof, aegis_chain::source::Error>
+pub fn aegis_chain::source::Source::tip(&mut self) -> core::result::Result<(u64, aegis_chain::header::Header), aegis_chain::source::Error>
+pub fn aegis_chain::source::Source::transaction(&mut self, &aegis_chain::Hash) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::source::Error>
+impl<T: aegis_chain::electrum::Transport> aegis_chain::source::Source for aegis_chain::electrum::Electrum<T>
+pub fn aegis_chain::electrum::Electrum<T>::headers(&mut self, u64, u32) -> core::result::Result<alloc::vec::Vec<aegis_chain::header::Header>, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::history(&mut self, &[u8]) -> core::result::Result<alloc::vec::Vec<aegis_chain::source::HistoryItem>, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::merkle(&mut self, &aegis_chain::Hash, u64) -> core::result::Result<aegis_chain::source::MerkleProof, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::tip(&mut self) -> core::result::Result<(u64, aegis_chain::header::Header), aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::transaction(&mut self, &aegis_chain::Hash) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::source::Error>
+pub mod aegis_chain::u256
+pub struct aegis_chain::u256::U256(pub [u64; 4])
+impl aegis_chain::u256::U256
+pub const aegis_chain::u256::U256::MAX: aegis_chain::u256::U256
+pub const aegis_chain::u256::U256::ZERO: aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::bits(&self) -> u32
+pub fn aegis_chain::u256::U256::checked_add(&self, &aegis_chain::u256::U256) -> core::option::Option<aegis_chain::u256::U256>
+pub fn aegis_chain::u256::U256::div_rem(&self, &aegis_chain::u256::U256) -> (aegis_chain::u256::U256, aegis_chain::u256::U256)
+pub fn aegis_chain::u256::U256::from_be_hex(&str) -> core::option::Option<aegis_chain::u256::U256>
+pub fn aegis_chain::u256::U256::from_compact(u32) -> core::option::Option<aegis_chain::u256::U256>
+pub fn aegis_chain::u256::U256::from_le_bytes(&[u8; 32]) -> aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::from_u64(u64) -> aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::is_zero(&self) -> bool
+pub fn aegis_chain::u256::U256::low_u64(&self) -> u64
+pub fn aegis_chain::u256::U256::shl(&self, u32) -> aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::shr(&self, u32) -> aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::to_compact(&self) -> u32
+pub fn aegis_chain::u256::U256::work(&aegis_chain::u256::U256) -> aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::wrapping_add(&self, &aegis_chain::u256::U256) -> aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::wrapping_mul_u64(&self, u64) -> aegis_chain::u256::U256
+impl core::clone::Clone for aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::u256::U256
+impl core::cmp::Ord for aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::default::Default for aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::default() -> Self
+impl core::fmt::Debug for aegis_chain::u256::U256
+pub fn aegis_chain::u256::U256::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::u256::U256
+impl core::marker::StructuralPartialEq for aegis_chain::u256::U256
+pub mod aegis_chain::wallet
+pub struct aegis_chain::wallet::ChainSource
+impl aegis_chain::wallet::ChainSource
+pub fn aegis_chain::wallet::ChainSource::backfill<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::cached_transactions(&self) -> usize
+pub fn aegis_chain::wallet::ChainSource::chain(&self) -> &aegis_chain::chain::HeaderChain
+pub fn aegis_chain::wallet::ChainSource::config(&self) -> &aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::ChainSource::decode(&[u8], aegis_chain::header::Network, aegis_chain::chain::Checkpoint, aegis_check::bip32::Enrollment, aegis_chain::wallet::Config) -> core::result::Result<aegis_chain::wallet::ChainSource, aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::encode(&self) -> alloc::vec::Vec<u8>
+pub fn aegis_chain::wallet::ChainSource::init<S: aegis_chain::source::Source>(&mut S, aegis_check::bip32::Enrollment, aegis_chain::header::Network, aegis_chain::chain::Checkpoint, aegis_chain::wallet::Config) -> core::result::Result<aegis_chain::wallet::ChainSource, aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::set_window(&mut self, aegis_check::rules::PerChain<u32>) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::snapshot(&self) -> &aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::ChainSource::sync<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<&aegis_chain::wallet::Snapshot, aegis_chain::source::Error>
+impl core::clone::Clone for aegis_chain::wallet::ChainSource
+pub fn aegis_chain::wallet::ChainSource::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::wallet::ChainSource
+impl core::cmp::PartialEq for aegis_chain::wallet::ChainSource
+pub fn aegis_chain::wallet::ChainSource::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::wallet::ChainSource
+pub fn aegis_chain::wallet::ChainSource::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::wallet::ChainSource
+pub struct aegis_chain::wallet::Config
+pub aegis_chain::wallet::Config::max_examined_bytes: usize
+pub aegis_chain::wallet::Config::max_history: usize
+pub aegis_chain::wallet::Config::max_kept_bytes: usize
+pub aegis_chain::wallet::Config::max_sync_bytes: usize
+pub aegis_chain::wallet::Config::max_tip_age: core::option::Option<u64>
+pub aegis_chain::wallet::Config::window: aegis_check::rules::PerChain<u32>
+impl aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::default_for(aegis_chain::header::Network) -> aegis_chain::wallet::Config
+impl aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::validate(&self) -> core::result::Result<(), aegis_chain::source::Error>
+impl core::clone::Clone for aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::wallet::Config
+impl core::cmp::PartialEq for aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::wallet::Config
+impl core::marker::StructuralPartialEq for aegis_chain::wallet::Config
+pub struct aegis_chain::wallet::Snapshot
+pub aegis_chain::wallet::Snapshot::highest_used: aegis_check::rules::PerChain<core::option::Option<u32>>
+pub aegis_chain::wallet::Snapshot::mtp: u64
+pub aegis_chain::wallet::Snapshot::network: aegis_chain::header::Network
+pub aegis_chain::wallet::Snapshot::synced_at: u64
+pub aegis_chain::wallet::Snapshot::tip_hash: aegis_chain::Hash
+pub aegis_chain::wallet::Snapshot::tip_height: u64
+pub aegis_chain::wallet::Snapshot::txs: alloc::vec::Vec<aegis_chain::wallet::WalletTx>
+pub aegis_chain::wallet::Snapshot::used: alloc::vec::Vec<aegis_chain::wallet::UsedScript>
+pub aegis_chain::wallet::Snapshot::window: aegis_check::rules::PerChain<u32>
+impl aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::Snapshot::account(&self, &aegis_check::bip32::Enrollment, aegis_check::rules::PerChain<u32>) -> aegis_check::rules::Account
+pub fn aegis_chain::wallet::Snapshot::age(&self, u64) -> u64
+pub fn aegis_chain::wallet::Snapshot::chain_state(&self, aegis_check::rules::PerChain<u32>, alloc::vec::Vec<(aegis_check::rules::Bytes, aegis_check::rules::Txid)>) -> aegis_check::rules::ChainState
+pub fn aegis_chain::wallet::Snapshot::confirmations(&self, &aegis_check::rules::Txid) -> core::option::Option<u64>
+pub fn aegis_chain::wallet::Snapshot::fresh(&self, u64) -> bool
+pub fn aegis_chain::wallet::Snapshot::fresh_for_locks(&self, u64) -> bool
+pub fn aegis_chain::wallet::Snapshot::funding_outputs(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::TxOut)>
+pub fn aegis_chain::wallet::Snapshot::prev_txs(&self) -> alloc::vec::Vec<aegis_check::tx::Tx>
+pub fn aegis_chain::wallet::Snapshot::spends(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::Txid, u64)>
+impl core::clone::Clone for aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::Snapshot::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::wallet::Snapshot
+impl core::cmp::PartialEq for aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::Snapshot::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::Snapshot::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::wallet::Snapshot
+pub struct aegis_chain::wallet::UsedScript
+pub aegis_chain::wallet::UsedScript::chain: aegis_check::rules::Chain
+pub aegis_chain::wallet::UsedScript::confirmed: bool
+pub aegis_chain::wallet::UsedScript::index: u32
+pub aegis_chain::wallet::UsedScript::script: aegis_check::rules::Bytes
+impl core::clone::Clone for aegis_chain::wallet::UsedScript
+pub fn aegis_chain::wallet::UsedScript::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::wallet::UsedScript
+impl core::cmp::PartialEq for aegis_chain::wallet::UsedScript
+pub fn aegis_chain::wallet::UsedScript::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::wallet::UsedScript
+pub fn aegis_chain::wallet::UsedScript::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::wallet::UsedScript
+pub struct aegis_chain::wallet::WalletTx
+pub aegis_chain::wallet::WalletTx::height: core::option::Option<u64>
+pub aegis_chain::wallet::WalletTx::proof: core::option::Option<aegis_chain::source::MerkleProof>
+pub aegis_chain::wallet::WalletTx::raw: alloc::vec::Vec<u8>
+pub aegis_chain::wallet::WalletTx::tx: aegis_check::tx::Tx
+pub aegis_chain::wallet::WalletTx::txid: aegis_check::rules::Txid
+impl core::clone::Clone for aegis_chain::wallet::WalletTx
+pub fn aegis_chain::wallet::WalletTx::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::wallet::WalletTx
+impl core::cmp::PartialEq for aegis_chain::wallet::WalletTx
+pub fn aegis_chain::wallet::WalletTx::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::wallet::WalletTx
+pub fn aegis_chain::wallet::WalletTx::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::wallet::WalletTx
+pub const aegis_chain::wallet::DAY: u64
+pub const aegis_chain::wallet::HOUR: u64
+pub const aegis_chain::wallet::MAX_TX_BYTES: usize
+pub const aegis_chain::wallet::MAX_WINDOW: u32
+pub enum aegis_chain::Error
+pub aegis_chain::Error::HistoryTooLong
+pub aegis_chain::Error::Invalid(aegis_chain::source::Invalid)
+pub aegis_chain::Error::Protocol(alloc::string::String)
+pub aegis_chain::Error::Server(alloc::string::String)
+pub aegis_chain::Error::ServerBehind
+pub aegis_chain::Error::ServerBehind::server_tip: aegis_chain::Hash
+pub aegis_chain::Error::Store(alloc::string::String)
+pub aegis_chain::Error::TipTooOld
+pub aegis_chain::Error::TipTooOld::tip_time: u64
+pub aegis_chain::Error::TooManyHeaders
+pub aegis_chain::Error::TooMuchData
+pub aegis_chain::Error::Transport(alloc::string::String)
+impl core::clone::Clone for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::source::Error
+impl core::cmp::PartialEq for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::eq(&self, &Self) -> bool
+impl core::convert::From<aegis_chain::source::Invalid> for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::from(aegis_chain::source::Invalid) -> aegis_chain::source::Error
+impl core::fmt::Debug for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::source::Error
+pub enum aegis_chain::Invalid
+pub aegis_chain::Invalid::BadMerkleProof(aegis_chain::Hash)
+pub aegis_chain::Invalid::BadTransaction(aegis_chain::Hash)
+pub aegis_chain::Invalid::CheckpointMismatch
+pub aegis_chain::Invalid::Header(u64, aegis_chain::header::HeaderError)
+pub aegis_chain::Invalid::HeightAboveTip(aegis_chain::Hash)
+pub aegis_chain::Invalid::NotMoreWork
+pub aegis_chain::Invalid::ReorgBelowCheckpoint
+pub aegis_chain::Invalid::SuspiciousTransaction(aegis_chain::Hash)
+pub aegis_chain::Invalid::TipMismatch
+pub aegis_chain::Invalid::TxidMismatch(aegis_chain::Hash)
+impl core::clone::Clone for aegis_chain::source::Invalid
+pub fn aegis_chain::source::Invalid::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::source::Invalid
+impl core::cmp::PartialEq for aegis_chain::source::Invalid
+pub fn aegis_chain::source::Invalid::eq(&self, &Self) -> bool
+impl core::convert::From<aegis_chain::source::Invalid> for aegis_chain::source::Error
+pub fn aegis_chain::source::Error::from(aegis_chain::source::Invalid) -> aegis_chain::source::Error
+impl core::fmt::Debug for aegis_chain::source::Invalid
+pub fn aegis_chain::source::Invalid::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::source::Invalid
+pub enum aegis_chain::Network
+pub aegis_chain::Network::Mainnet
+pub aegis_chain::Network::Regtest
+pub aegis_chain::Network::Signet
+pub aegis_chain::Network::Testnet4
+impl aegis_chain::header::Network
+pub fn aegis_chain::header::Network::params(self) -> aegis_chain::header::Params
+impl core::clone::Clone for aegis_chain::header::Network
+pub fn aegis_chain::header::Network::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::header::Network
+impl core::cmp::PartialEq for aegis_chain::header::Network
+pub fn aegis_chain::header::Network::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::header::Network
+pub fn aegis_chain::header::Network::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::header::Network
+impl core::marker::StructuralPartialEq for aegis_chain::header::Network
+pub struct aegis_chain::ChainSource
+impl aegis_chain::wallet::ChainSource
+pub fn aegis_chain::wallet::ChainSource::backfill<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::cached_transactions(&self) -> usize
+pub fn aegis_chain::wallet::ChainSource::chain(&self) -> &aegis_chain::chain::HeaderChain
+pub fn aegis_chain::wallet::ChainSource::config(&self) -> &aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::ChainSource::decode(&[u8], aegis_chain::header::Network, aegis_chain::chain::Checkpoint, aegis_check::bip32::Enrollment, aegis_chain::wallet::Config) -> core::result::Result<aegis_chain::wallet::ChainSource, aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::encode(&self) -> alloc::vec::Vec<u8>
+pub fn aegis_chain::wallet::ChainSource::init<S: aegis_chain::source::Source>(&mut S, aegis_check::bip32::Enrollment, aegis_chain::header::Network, aegis_chain::chain::Checkpoint, aegis_chain::wallet::Config) -> core::result::Result<aegis_chain::wallet::ChainSource, aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::set_window(&mut self, aegis_check::rules::PerChain<u32>) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::wallet::ChainSource::snapshot(&self) -> &aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::ChainSource::sync<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<&aegis_chain::wallet::Snapshot, aegis_chain::source::Error>
+impl core::clone::Clone for aegis_chain::wallet::ChainSource
+pub fn aegis_chain::wallet::ChainSource::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::wallet::ChainSource
+impl core::cmp::PartialEq for aegis_chain::wallet::ChainSource
+pub fn aegis_chain::wallet::ChainSource::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::wallet::ChainSource
+pub fn aegis_chain::wallet::ChainSource::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::wallet::ChainSource
+pub struct aegis_chain::Checkpoint
+pub aegis_chain::Checkpoint::hash: aegis_chain::Hash
+pub aegis_chain::Checkpoint::height: u64
+impl aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::default_for(aegis_chain::header::Network) -> aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::new(u64, &str) -> core::option::Option<aegis_chain::chain::Checkpoint>
+impl core::clone::Clone for aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::chain::Checkpoint
+impl core::cmp::PartialEq for aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::Checkpoint::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::chain::Checkpoint
+impl core::marker::StructuralPartialEq for aegis_chain::chain::Checkpoint
+pub struct aegis_chain::Config
+pub aegis_chain::Config::max_examined_bytes: usize
+pub aegis_chain::Config::max_history: usize
+pub aegis_chain::Config::max_kept_bytes: usize
+pub aegis_chain::Config::max_sync_bytes: usize
+pub aegis_chain::Config::max_tip_age: core::option::Option<u64>
+pub aegis_chain::Config::window: aegis_check::rules::PerChain<u32>
+impl aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::default_for(aegis_chain::header::Network) -> aegis_chain::wallet::Config
+impl aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::validate(&self) -> core::result::Result<(), aegis_chain::source::Error>
+impl core::clone::Clone for aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::wallet::Config
+impl core::cmp::PartialEq for aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::wallet::Config
+pub fn aegis_chain::wallet::Config::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::wallet::Config
+impl core::marker::StructuralPartialEq for aegis_chain::wallet::Config
+pub struct aegis_chain::Electrum<T: aegis_chain::electrum::Transport>
+pub aegis_chain::Electrum::history_reply_limit: usize
+pub aegis_chain::Electrum::protocol: alloc::string::String
+pub aegis_chain::Electrum::server: alloc::string::String
+impl<T: aegis_chain::electrum::Transport> aegis_chain::electrum::Electrum<T>
+pub fn aegis_chain::electrum::Electrum<T>::call_limited(&mut self, &str, serde_json::value::Value, usize) -> core::result::Result<serde_json::value::Value, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::connect(T) -> core::result::Result<Self, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::into_inner(self) -> T
+impl<T: aegis_chain::electrum::Transport> aegis_chain::source::Source for aegis_chain::electrum::Electrum<T>
+pub fn aegis_chain::electrum::Electrum<T>::headers(&mut self, u64, u32) -> core::result::Result<alloc::vec::Vec<aegis_chain::header::Header>, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::history(&mut self, &[u8]) -> core::result::Result<alloc::vec::Vec<aegis_chain::source::HistoryItem>, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::merkle(&mut self, &aegis_chain::Hash, u64) -> core::result::Result<aegis_chain::source::MerkleProof, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::tip(&mut self) -> core::result::Result<(u64, aegis_chain::header::Header), aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::transaction(&mut self, &aegis_chain::Hash) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::source::Error>
+pub struct aegis_chain::Header
+pub aegis_chain::Header::bits: u32
+pub aegis_chain::Header::merkle_root: aegis_chain::Hash
+pub aegis_chain::Header::nonce: u32
+pub aegis_chain::Header::prev: aegis_chain::Hash
+pub aegis_chain::Header::time: u32
+pub aegis_chain::Header::version: i32
+impl aegis_chain::header::Header
+pub fn aegis_chain::header::Header::hash(&self) -> aegis_chain::Hash
+pub fn aegis_chain::header::Header::parse(&[u8]) -> core::option::Option<aegis_chain::header::Header>
+pub fn aegis_chain::header::Header::serialize(&self) -> [u8; 80]
+impl core::clone::Clone for aegis_chain::header::Header
+pub fn aegis_chain::header::Header::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::header::Header
+impl core::cmp::PartialEq for aegis_chain::header::Header
+pub fn aegis_chain::header::Header::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::header::Header
+pub fn aegis_chain::header::Header::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::header::Header
+impl core::marker::StructuralPartialEq for aegis_chain::header::Header
+pub struct aegis_chain::HeaderChain
+impl aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::adopt_prefix(&mut self, &aegis_chain::chain::HeaderChain)
+pub fn aegis_chain::chain::HeaderChain::backfill<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::backfill_at_most<S: aegis_chain::source::Source>(&mut self, &mut S, u64, u64) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::base(&self) -> u64
+pub fn aegis_chain::chain::HeaderChain::checkpoint(&self) -> aegis_chain::chain::Checkpoint
+pub fn aegis_chain::chain::HeaderChain::decode(&[u8], aegis_chain::header::Network, aegis_chain::chain::Checkpoint) -> core::result::Result<aegis_chain::chain::HeaderChain, aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::encode(&self) -> alloc::vec::Vec<u8>
+pub fn aegis_chain::chain::HeaderChain::hash_at(&self, u64) -> core::option::Option<aegis_chain::Hash>
+pub fn aegis_chain::chain::HeaderChain::header_at(&self, u64) -> core::option::Option<&aegis_chain::header::Header>
+pub fn aegis_chain::chain::HeaderChain::init<S: aegis_chain::source::Source>(&mut S, aegis_chain::header::Network, aegis_chain::chain::Checkpoint) -> core::result::Result<Self, aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::network(&self) -> aegis_chain::header::Network
+pub fn aegis_chain::chain::HeaderChain::sync<S: aegis_chain::source::Source>(&mut self, &mut S, u64) -> core::result::Result<aegis_chain::header::Header, aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::sync_at_most<S: aegis_chain::source::Source>(&mut self, &mut S, u64, u64) -> core::result::Result<aegis_chain::header::Header, aegis_chain::source::Error>
+pub fn aegis_chain::chain::HeaderChain::tip(&self) -> &aegis_chain::header::Header
+pub fn aegis_chain::chain::HeaderChain::tip_hash(&self) -> aegis_chain::Hash
+pub fn aegis_chain::chain::HeaderChain::tip_height(&self) -> u64
+pub fn aegis_chain::chain::HeaderChain::tip_mtp(&self) -> u32
+impl aegis_chain::header::Ancestors for aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::get(&self, u64) -> core::option::Option<&aegis_chain::header::Header>
+impl core::clone::Clone for aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::chain::HeaderChain
+impl core::cmp::PartialEq for aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::chain::HeaderChain
+pub fn aegis_chain::chain::HeaderChain::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::chain::HeaderChain
+pub struct aegis_chain::Snapshot
+pub aegis_chain::Snapshot::highest_used: aegis_check::rules::PerChain<core::option::Option<u32>>
+pub aegis_chain::Snapshot::mtp: u64
+pub aegis_chain::Snapshot::network: aegis_chain::header::Network
+pub aegis_chain::Snapshot::synced_at: u64
+pub aegis_chain::Snapshot::tip_hash: aegis_chain::Hash
+pub aegis_chain::Snapshot::tip_height: u64
+pub aegis_chain::Snapshot::txs: alloc::vec::Vec<aegis_chain::wallet::WalletTx>
+pub aegis_chain::Snapshot::used: alloc::vec::Vec<aegis_chain::wallet::UsedScript>
+pub aegis_chain::Snapshot::window: aegis_check::rules::PerChain<u32>
+impl aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::Snapshot::account(&self, &aegis_check::bip32::Enrollment, aegis_check::rules::PerChain<u32>) -> aegis_check::rules::Account
+pub fn aegis_chain::wallet::Snapshot::age(&self, u64) -> u64
+pub fn aegis_chain::wallet::Snapshot::chain_state(&self, aegis_check::rules::PerChain<u32>, alloc::vec::Vec<(aegis_check::rules::Bytes, aegis_check::rules::Txid)>) -> aegis_check::rules::ChainState
+pub fn aegis_chain::wallet::Snapshot::confirmations(&self, &aegis_check::rules::Txid) -> core::option::Option<u64>
+pub fn aegis_chain::wallet::Snapshot::fresh(&self, u64) -> bool
+pub fn aegis_chain::wallet::Snapshot::fresh_for_locks(&self, u64) -> bool
+pub fn aegis_chain::wallet::Snapshot::funding_outputs(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::TxOut)>
+pub fn aegis_chain::wallet::Snapshot::prev_txs(&self) -> alloc::vec::Vec<aegis_check::tx::Tx>
+pub fn aegis_chain::wallet::Snapshot::spends(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::Txid, u64)>
+impl core::clone::Clone for aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::Snapshot::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::wallet::Snapshot
+impl core::cmp::PartialEq for aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::Snapshot::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::wallet::Snapshot
+pub fn aegis_chain::wallet::Snapshot::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::wallet::Snapshot
+pub trait aegis_chain::Source
+pub fn aegis_chain::Source::headers(&mut self, u64, u32) -> core::result::Result<alloc::vec::Vec<aegis_chain::header::Header>, aegis_chain::source::Error>
+pub fn aegis_chain::Source::history(&mut self, &[u8]) -> core::result::Result<alloc::vec::Vec<aegis_chain::source::HistoryItem>, aegis_chain::source::Error>
+pub fn aegis_chain::Source::merkle(&mut self, &aegis_chain::Hash, u64) -> core::result::Result<aegis_chain::source::MerkleProof, aegis_chain::source::Error>
+pub fn aegis_chain::Source::tip(&mut self) -> core::result::Result<(u64, aegis_chain::header::Header), aegis_chain::source::Error>
+pub fn aegis_chain::Source::transaction(&mut self, &aegis_chain::Hash) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::source::Error>
+impl<T: aegis_chain::electrum::Transport> aegis_chain::source::Source for aegis_chain::electrum::Electrum<T>
+pub fn aegis_chain::electrum::Electrum<T>::headers(&mut self, u64, u32) -> core::result::Result<alloc::vec::Vec<aegis_chain::header::Header>, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::history(&mut self, &[u8]) -> core::result::Result<alloc::vec::Vec<aegis_chain::source::HistoryItem>, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::merkle(&mut self, &aegis_chain::Hash, u64) -> core::result::Result<aegis_chain::source::MerkleProof, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::tip(&mut self) -> core::result::Result<(u64, aegis_chain::header::Header), aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Electrum<T>::transaction(&mut self, &aegis_chain::Hash) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::source::Error>
+pub trait aegis_chain::Transport
+pub fn aegis_chain::Transport::recv(&mut self) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
+pub fn aegis_chain::Transport::send(&mut self, &str) -> core::result::Result<(), aegis_chain::source::Error>
+pub fn aegis_chain::from_hex(&str) -> core::option::Option<alloc::vec::Vec<u8>>
+pub fn aegis_chain::hash_from_display_hex(&str) -> core::option::Option<aegis_chain::Hash>
+pub fn aegis_chain::hash_to_display_hex(&aegis_chain::Hash) -> alloc::string::String
+pub fn aegis_chain::to_hex(&[u8]) -> alloc::string::String
+pub type aegis_chain::Hash = [u8; 32]

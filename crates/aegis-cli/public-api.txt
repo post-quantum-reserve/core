@@ -1,4 +1,45 @@
 pub mod aegis_cli
+pub mod aegis_cli::chain_sync
+pub struct aegis_cli::chain_sync::ChainOverlayResult
+pub aegis_cli::chain_sync::ChainOverlayResult::synced_spends: core::option::Option<aegis_cli::chain_sync::SyncedSpends>
+pub aegis_cli::chain_sync::ChainOverlayResult::unsynced: bool
+pub aegis_cli::chain_sync::ChainOverlayResult::used_chain_source: bool
+pub aegis_cli::chain_sync::ChainOverlayResult::warning: alloc::string::String
+impl core::clone::Clone for aegis_cli::chain_sync::ChainOverlayResult
+pub fn aegis_cli::chain_sync::ChainOverlayResult::clone(&self) -> Self
+impl core::default::Default for aegis_cli::chain_sync::ChainOverlayResult
+pub fn aegis_cli::chain_sync::ChainOverlayResult::default() -> Self
+impl core::fmt::Debug for aegis_cli::chain_sync::ChainOverlayResult
+pub fn aegis_cli::chain_sync::ChainOverlayResult::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct aegis_cli::chain_sync::ChainSyncOpts
+pub aegis_cli::chain_sync::ChainSyncOpts::chain_cache: core::option::Option<alloc::string::String>
+pub aegis_cli::chain_sync::ChainSyncOpts::checkpoint: core::option::Option<alloc::string::String>
+pub aegis_cli::chain_sync::ChainSyncOpts::electrum: core::option::Option<alloc::string::String>
+pub aegis_cli::chain_sync::ChainSyncOpts::timeout_ms: core::option::Option<u64>
+impl aegis_cli::chain_sync::ChainSyncOpts
+pub fn aegis_cli::chain_sync::ChainSyncOpts::is_active(&self) -> bool
+impl core::clone::Clone for aegis_cli::chain_sync::ChainSyncOpts
+pub fn aegis_cli::chain_sync::ChainSyncOpts::clone(&self) -> Self
+impl core::default::Default for aegis_cli::chain_sync::ChainSyncOpts
+pub fn aegis_cli::chain_sync::ChainSyncOpts::default() -> Self
+impl core::fmt::Debug for aegis_cli::chain_sync::ChainSyncOpts
+pub fn aegis_cli::chain_sync::ChainSyncOpts::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct aegis_cli::chain_sync::SyncedSpends
+pub aegis_cli::chain_sync::SyncedSpends::mtp: u64
+pub aegis_cli::chain_sync::SyncedSpends::spends: alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::Txid, u64)>
+impl core::clone::Clone for aegis_cli::chain_sync::SyncedSpends
+pub fn aegis_cli::chain_sync::SyncedSpends::clone(&self) -> Self
+impl core::cmp::Eq for aegis_cli::chain_sync::SyncedSpends
+impl core::cmp::PartialEq for aegis_cli::chain_sync::SyncedSpends
+pub fn aegis_cli::chain_sync::SyncedSpends::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_cli::chain_sync::SyncedSpends
+pub fn aegis_cli::chain_sync::SyncedSpends::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_cli::chain_sync::SyncedSpends
+pub const aegis_cli::chain_sync::DEFAULT_ELECTRUM_TIMEOUT_MS: u64
+pub const aegis_cli::chain_sync::MAX_CHAIN_CACHE_BYTES: u64
+pub fn aegis_cli::chain_sync::apply_chain_options(&mut aegis_cli::context::LoadedContext, &aegis_cli::chain_sync::ChainSyncOpts, core::option::Option<&str>) -> core::result::Result<aegis_cli::chain_sync::ChainOverlayResult, aegis_cli::error::CliError>
+pub fn aegis_cli::chain_sync::parse_checkpoint_arg(&str) -> core::result::Result<aegis_chain::chain::Checkpoint, aegis_cli::error::CliError>
+pub fn aegis_cli::chain_sync::run_sync_chain(&[alloc::string::String]) -> core::result::Result<aegis_cli::RunOutput, aegis_cli::error::CliError>
 pub mod aegis_cli::codec
 pub const aegis_cli::codec::MAX_INPUT_BYTES: u64
 pub fn aegis_cli::codec::base64_decode(&str) -> core::result::Result<alloc::vec::Vec<u8>, aegis_cli::error::CliError>
@@ -13,6 +54,7 @@ pub fn aegis_cli::codec::hex_encode(&[u8]) -> alloc::string::String
 pub fn aegis_cli::codec::load_input_bytes(&[u8]) -> core::result::Result<alloc::vec::Vec<u8>, aegis_cli::error::CliError>
 pub fn aegis_cli::codec::network_name(aegis_check::address::Network) -> &'static str
 pub fn aegis_cli::codec::parse_bip32_path(&str) -> core::result::Result<alloc::vec::Vec<u32>, aegis_cli::error::CliError>
+pub fn aegis_cli::codec::parse_chain_network(&str) -> core::result::Result<core::option::Option<aegis_chain::header::Network>, aegis_cli::error::CliError>
 pub fn aegis_cli::codec::parse_descriptor(&str) -> core::result::Result<aegis_check::bip32::Enrollment, aegis_cli::error::CliError>
 pub fn aegis_cli::codec::parse_display_txid(&str) -> core::result::Result<[u8; 32], aegis_cli::error::CliError>
 pub fn aegis_cli::codec::parse_internal_txid(&str) -> core::result::Result<[u8; 32], aegis_cli::error::CliError>
@@ -21,15 +63,36 @@ pub fn aegis_cli::codec::read_limited<R: alloc::io::read::Read>(R, &str) -> core
 pub fn aegis_cli::codec::sync_parent_dir(&std::path::Path) -> core::result::Result<(), aegis_cli::error::CliError>
 pub fn aegis_cli::codec::temp_name(&str) -> alloc::string::String
 pub mod aegis_cli::context
+pub struct aegis_cli::context::Bip21Intended
+pub aegis_cli::context::Bip21Intended::address: alloc::string::String
+pub aegis_cli::context::Bip21Intended::amount: u64
+pub aegis_cli::context::Bip21Intended::script: alloc::vec::Vec<u8>
+impl aegis_cli::context::Bip21Intended
+pub fn aegis_cli::context::Bip21Intended::resolve_in_payees(&self, &[aegis_check::rules::Payee]) -> aegis_check::rules::Intended
+pub fn aegis_cli::context::Bip21Intended::resolve_in_state(&self, &[aegis_check::state::PayeeEntry]) -> aegis_check::rules::Intended
+impl core::clone::Clone for aegis_cli::context::Bip21Intended
+pub fn aegis_cli::context::Bip21Intended::clone(&self) -> Self
+impl core::cmp::Eq for aegis_cli::context::Bip21Intended
+impl core::cmp::PartialEq for aegis_cli::context::Bip21Intended
+pub fn aegis_cli::context::Bip21Intended::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_cli::context::Bip21Intended
+pub fn aegis_cli::context::Bip21Intended::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_cli::context::Bip21Intended
 pub struct aegis_cli::context::LoadedContext
+pub aegis_cli::context::LoadedContext::bip21_intended: core::option::Option<aegis_cli::context::Bip21Intended>
+pub aegis_cli::context::LoadedContext::chain_network: core::option::Option<aegis_chain::header::Network>
 pub aegis_cli::context::LoadedContext::ctx: aegis_check::rules::Context
+pub aegis_cli::context::LoadedContext::enrollment: core::option::Option<aegis_check::bip32::Enrollment>
 pub aegis_cli::context::LoadedContext::network: aegis_check::address::Network
 pub aegis_cli::context::LoadedContext::prev_txs: alloc::vec::Vec<aegis_check::tx::Tx>
 impl core::clone::Clone for aegis_cli::context::LoadedContext
 pub fn aegis_cli::context::LoadedContext::clone(&self) -> Self
 impl core::fmt::Debug for aegis_cli::context::LoadedContext
 pub fn aegis_cli::context::LoadedContext::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn aegis_cli::context::is_bip21_intended_spec(&str) -> bool
+pub fn aegis_cli::context::parse_bip21_intended_flag(aegis_check::address::Network, &str) -> core::result::Result<aegis_cli::context::Bip21Intended, aegis_cli::error::CliError>
 pub fn aegis_cli::context::parse_context_json(&str) -> core::result::Result<aegis_cli::context::LoadedContext, aegis_cli::error::CliError>
+pub fn aegis_cli::context::parse_context_json_with_optional_chain(&str) -> core::result::Result<aegis_cli::context::LoadedContext, aegis_cli::error::CliError>
 pub fn aegis_cli::context::parse_intended_flag(aegis_check::address::Network, &str) -> core::result::Result<aegis_check::rules::Intended, aegis_cli::error::CliError>
 pub mod aegis_cli::error
 pub enum aegis_cli::error::CliError
@@ -87,10 +150,11 @@ impl aegis_cli::state_store::JsonStateStore
 pub fn aegis_cli::state_store::JsonStateStore::load_existing(&self) -> core::result::Result<aegis_check::state::State, aegis_cli::error::CliError>
 pub fn aegis_cli::state_store::JsonStateStore::load_or_seed(&self, &aegis_check::rules::Context) -> core::result::Result<aegis_check::state::State, aegis_cli::error::CliError>
 pub fn aegis_cli::state_store::JsonStateStore::lock(&self) -> core::result::Result<std::fs::File, aegis_cli::error::CliError>
-pub fn aegis_cli::state_store::JsonStateStore::new(impl core::convert::Into<std::path::PathBuf>) -> Self
+pub fn aegis_cli::state_store::JsonStateStore::new(impl core::convert::Into<std::path::PathBuf>, aegis_check::address::Network) -> Self
 impl aegis_check::state::Store for aegis_cli::state_store::JsonStateStore
 pub type aegis_cli::state_store::JsonStateStore::Error = aegis_cli::error::CliError
 pub fn aegis_cli::state_store::JsonStateStore::commit(&mut self, &aegis_check::state::State) -> core::result::Result<(), Self::Error>
+pub const aegis_cli::state_store::SCHEMA_VERSION: u64
 pub fn aegis_cli::state_store::decode_state_json(&str) -> core::result::Result<aegis_check::state::State, aegis_cli::error::CliError>
 pub fn aegis_cli::state_store::encode_state_json(&aegis_check::state::State) -> serde_json::value::Value
 pub fn aegis_cli::state_store::seed_state_from_context(&aegis_check::rules::Context) -> aegis_check::state::State

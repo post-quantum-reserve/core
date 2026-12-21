@@ -34,6 +34,7 @@ pub fn is_presign_tampering(f: &Finding) -> bool {
     matches!(
         f,
         UnknownOutput(_)
+            | NonStandardOutput(_)
             | SelfInPayment(_)
             | RelativeTimelock(_)
             | OutputClaimsOwner(_)
@@ -119,12 +120,17 @@ fn write_atomic_json(path: &str, doc: &Value) -> Result<(), CliError> {
     }
     let tmp_path = crate::codec::temp_name(path);
     let mut file = crate::codec::create_new_file(Path::new(&tmp_path))?;
-    file.write_all(&encoded)
-        .and_then(|()| file.sync_all())
-        .map_err(|e| CliError::Io(format!("failed to sync '{tmp_path}': {e}")))?;
+    // On any failure the temp file (rejected PSBT bytes included) is removed.
+    if let Err(e) = file.write_all(&encoded).and_then(|()| file.sync_all()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(CliError::Io(format!("failed to sync '{tmp_path}': {e}")));
+    }
     drop(file);
-    fs::rename(&tmp_path, dest)
-        .map_err(|e| CliError::Io(format!("failed to commit evidence '{path}': {e}")))?;
+    if let Err(e) = fs::rename(&tmp_path, dest) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(CliError::Io(format!("failed to commit evidence '{path}': {e}")));
+    }
     crate::codec::sync_parent_dir(dest)
 }
 

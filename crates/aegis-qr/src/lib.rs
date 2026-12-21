@@ -27,7 +27,9 @@
 
 extern crate alloc;
 
+pub mod account;
 pub mod bbqr;
+pub mod bip21;
 pub mod bytewords;
 pub mod cbor;
 pub mod crc32;

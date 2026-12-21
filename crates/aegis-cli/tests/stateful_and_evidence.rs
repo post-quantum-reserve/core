@@ -188,7 +188,8 @@ fn stateful_confirm_rolling_caps_reservations_cancel_and_timed_hold_release() {
     assert!(unsynced_err.contains("hold_not_released"));
 
     // 4b. Phone clock jumps +48h and stamps a fresh `synced_at`, while PoW header `mtp`
-    //     has only advanced +1h -> MUST stay in WAIT (exit 2: hold_not_released) with empty stdout!
+    //     has only advanced +1h -> MUST stay in WAIT (exit 2: the release time is not
+    //     reached on the rules' clock, min(now, mtp)) with empty stdout!
     let mut skewed_ctx = ctx_doc.clone();
     let jumped_now = 1_800_000_000u64 + 172_800;
     skewed_ctx["now"] = json!(jumped_now);
@@ -215,7 +216,7 @@ fn stateful_confirm_rolling_caps_reservations_cancel_and_timed_hold_release() {
         "phone clock jump ahead without 24h chain MTP advance must stay WAIT: {early_err}"
     );
     assert!(early_out.is_empty());
-    assert!(early_err.contains("hold_not_released"));
+    assert!(early_err.contains("timed hold has not reached release_at"));
 
     // 5. Advance BOTH phone clock AND synced chain (`synced_at` and `mtp`) by +86,400s -> `release` succeeds (exit 0)!
     let mut released_ctx = ctx_doc.clone();
@@ -233,7 +234,7 @@ fn stateful_confirm_rolling_caps_reservations_cancel_and_timed_hold_release() {
     fs::copy(&state_path, &cancel_state_path).expect("copy state");
     let cancel_st_s = cancel_state_path.to_str().expect("cancel state");
     let (can_code, can_out, can_err) = run_bin(
-        &["cancel", "--state", cancel_st_s, "--txid", &p2_txid_hex],
+        &["cancel", "--state", cancel_st_s, "--network", "regtest", "--txid", &p2_txid_hex],
         None,
     );
     assert_eq!(can_code, 0, "cancel failed: {can_err}");
@@ -297,6 +298,8 @@ fn stateful_confirm_rolling_caps_reservations_cancel_and_timed_hold_release() {
             "sync-spends",
             "--state",
             cancel_st_s,
+            "--network",
+            "regtest",
             "--spends",
             spends_path.to_str().expect("spends"),
             "--now",
@@ -617,6 +620,36 @@ fn check_signed_with_state_requires_a_released_approval() {
     assert_eq!(code, 3, "{err}");
     assert!(out.is_empty());
     assert!(err.contains("no released approval"), "{err}");
+
+    // Held, voided or mined: refused too, saying why (only an unsettled
+    // Released approval may be broadcast).
+    for (status, why) in [
+        ("held", "still held"),
+        ("voided", "voided"),
+        ("mined", "already confirmed"),
+    ] {
+        let mut doc: Value =
+            serde_json::from_str(&fs::read_to_string(&st).expect("state")).expect("json");
+        doc["approvals"][0]["status"] = json!(status);
+        let f = tmp.write(
+            &format!("{status}_state.json"),
+            &serde_json::to_vec(&doc).expect("json"),
+        );
+        let (code, out, err) = check(f.to_str().expect("p"));
+        assert_eq!(code, 3, "{status}: {err}");
+        assert!(out.is_empty(), "{status}");
+        assert!(err.contains(why), "{status}: {err}");
+    }
+
+    // A released record whose txid is also tombstoned is refused outright.
+    let mut doc: Value =
+        serde_json::from_str(&fs::read_to_string(&st).expect("state")).expect("json");
+    let txid = doc["approvals"][0]["txid"].clone();
+    doc["spent"] = json!([txid]);
+    let f = tmp.write("spent_state.json", &serde_json::to_vec(&doc).expect("json"));
+    let (code, out, err) = check(f.to_str().expect("p"));
+    assert_ne!(code, 0, "{err}");
+    assert!(out.is_empty());
 }
 
 #[test]
@@ -869,4 +902,37 @@ fn release_refused_with_tampering_findings_shows_the_tampering_alert() {
     assert!(out.is_empty());
     assert!(err.contains("unknown_output"), "{err}");
     assert!(err.contains("TAMPERING ALERT:"), "{err}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_stdout_write_exits_1_even_for_raw_output() {
+    // /dev/full fails every write with ENOSPC. Raw PSBT bytes end without a
+    // newline, so without an explicit flush they stayed buffered and the CLI
+    // exited 0 although nothing reached stdout.
+    let fixtures: Value = serde_json::from_str(&data_file("p01_fixtures.json")).expect("fixtures");
+    let tmp = TempDir::new("stdout_full");
+    let ctx = tmp.write("ctx.json", &serde_json::to_vec(&fixtures["context"]).expect("ctx"));
+    let psbt = tmp.write("p01_00.b64", p01_case(&fixtures, "p01_00").as_bytes());
+    let st = tmp.path.join("state.json");
+    let full = fs::OpenOptions::new().write(true).open("/dev/full").expect("/dev/full");
+    let out = Command::new(env!("CARGO_BIN_EXE_aegis-cli"))
+        .args([
+            "confirm",
+            "--context",
+            ctx.to_str().expect("p"),
+            "--state",
+            st.to_str().expect("p"),
+            "--psbt",
+            psbt.to_str().expect("p"),
+            "--format",
+            "raw",
+        ])
+        .stdout(Stdio::from(full))
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("failed to write output"), "{err}");
 }
