@@ -7,6 +7,7 @@ repository.workspace = true
 description = "Command-line checker for the Aegis phone verifier (aegis/phone-verifier.md)"
 
 [dependencies]
+aegis-chain = { path = "../aegis-chain" }
 aegis-check = { path = "../aegis-check" }
 aegis-qr = { path = "../aegis-qr" }
 serde = { version = "1", default-features = false, features = ["std"] }

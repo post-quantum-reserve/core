@@ -348,6 +348,8 @@ pub fn aegis_chain::wallet::Snapshot::confirmations(&self, &aegis_check::rules::
 pub fn aegis_chain::wallet::Snapshot::fresh(&self, u64) -> bool
 pub fn aegis_chain::wallet::Snapshot::fresh_for_locks(&self, u64) -> bool
 pub fn aegis_chain::wallet::Snapshot::funding_outputs(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::TxOut)>
+pub fn aegis_chain::wallet::Snapshot::prev_txs(&self) -> alloc::vec::Vec<aegis_check::tx::Tx>
+pub fn aegis_chain::wallet::Snapshot::spends(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::Txid, u64)>
 impl core::clone::Clone for aegis_chain::wallet::Snapshot
 pub fn aegis_chain::wallet::Snapshot::clone(&self) -> Self
 impl core::cmp::Eq for aegis_chain::wallet::Snapshot
@@ -583,6 +585,8 @@ pub fn aegis_chain::wallet::Snapshot::confirmations(&self, &aegis_check::rules::
 pub fn aegis_chain::wallet::Snapshot::fresh(&self, u64) -> bool
 pub fn aegis_chain::wallet::Snapshot::fresh_for_locks(&self, u64) -> bool
 pub fn aegis_chain::wallet::Snapshot::funding_outputs(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::TxOut)>
+pub fn aegis_chain::wallet::Snapshot::prev_txs(&self) -> alloc::vec::Vec<aegis_check::tx::Tx>
+pub fn aegis_chain::wallet::Snapshot::spends(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::Txid, u64)>
 impl core::clone::Clone for aegis_chain::wallet::Snapshot
 pub fn aegis_chain::wallet::Snapshot::clone(&self) -> Self
 impl core::cmp::Eq for aegis_chain::wallet::Snapshot
@@ -964,6 +968,8 @@ pub fn aegis_chain::wallet::Snapshot::confirmations(&self, &aegis_check::rules::
 pub fn aegis_chain::wallet::Snapshot::fresh(&self, u64) -> bool
 pub fn aegis_chain::wallet::Snapshot::fresh_for_locks(&self, u64) -> bool
 pub fn aegis_chain::wallet::Snapshot::funding_outputs(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::TxOut)>
+pub fn aegis_chain::wallet::Snapshot::prev_txs(&self) -> alloc::vec::Vec<aegis_check::tx::Tx>
+pub fn aegis_chain::wallet::Snapshot::spends(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::Txid, u64)>
 impl core::clone::Clone for aegis_chain::wallet::Snapshot
 pub fn aegis_chain::wallet::Snapshot::clone(&self) -> Self
 impl core::cmp::Eq for aegis_chain::wallet::Snapshot
@@ -1199,6 +1205,8 @@ pub fn aegis_chain::wallet::Snapshot::confirmations(&self, &aegis_check::rules::
 pub fn aegis_chain::wallet::Snapshot::fresh(&self, u64) -> bool
 pub fn aegis_chain::wallet::Snapshot::fresh_for_locks(&self, u64) -> bool
 pub fn aegis_chain::wallet::Snapshot::funding_outputs(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::TxOut)>
+pub fn aegis_chain::wallet::Snapshot::prev_txs(&self) -> alloc::vec::Vec<aegis_check::tx::Tx>
+pub fn aegis_chain::wallet::Snapshot::spends(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::Txid, u64)>
 impl core::clone::Clone for aegis_chain::wallet::Snapshot
 pub fn aegis_chain::wallet::Snapshot::clone(&self) -> Self
 impl core::cmp::Eq for aegis_chain::wallet::Snapshot
@@ -1562,6 +1570,8 @@ pub fn aegis_chain::wallet::Snapshot::confirmations(&self, &aegis_check::rules::
 pub fn aegis_chain::wallet::Snapshot::fresh(&self, u64) -> bool
 pub fn aegis_chain::wallet::Snapshot::fresh_for_locks(&self, u64) -> bool
 pub fn aegis_chain::wallet::Snapshot::funding_outputs(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::TxOut)>
+pub fn aegis_chain::wallet::Snapshot::prev_txs(&self) -> alloc::vec::Vec<aegis_check::tx::Tx>
+pub fn aegis_chain::wallet::Snapshot::spends(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::Txid, u64)>
 impl core::clone::Clone for aegis_chain::wallet::Snapshot
 pub fn aegis_chain::wallet::Snapshot::clone(&self) -> Self
 impl core::cmp::Eq for aegis_chain::wallet::Snapshot
@@ -1797,6 +1807,8 @@ pub fn aegis_chain::wallet::Snapshot::confirmations(&self, &aegis_check::rules::
 pub fn aegis_chain::wallet::Snapshot::fresh(&self, u64) -> bool
 pub fn aegis_chain::wallet::Snapshot::fresh_for_locks(&self, u64) -> bool
 pub fn aegis_chain::wallet::Snapshot::funding_outputs(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::TxOut)>
+pub fn aegis_chain::wallet::Snapshot::prev_txs(&self) -> alloc::vec::Vec<aegis_check::tx::Tx>
+pub fn aegis_chain::wallet::Snapshot::spends(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::Txid, u64)>
 impl core::clone::Clone for aegis_chain::wallet::Snapshot
 pub fn aegis_chain::wallet::Snapshot::clone(&self) -> Self
 impl core::cmp::Eq for aegis_chain::wallet::Snapshot

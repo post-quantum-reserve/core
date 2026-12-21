@@ -14,6 +14,9 @@
 //! (§5.2). The module does no I/O: encryption and the device-unlock check are
 //! the app's job (§4.2).
 //!
+//! An approval's life is one [`Status`]; after Confirm it changes only through
+//! [`step`], the transition table, so no method edits it by hand.
+//!
 //! Nothing here decides a payment. Every path that records an approval or
 //! returns a [`ShowQr`] re-runs [`rules::findings`]
 //! on the exact PSBT and acts only on its decision.
@@ -140,12 +143,92 @@ fn opt_looser(old: Option<u64>, new: Option<u64>) -> bool {
     }
 }
 
+/// Where an approval is in its life (§5.2, §5.3, §5.6). One enum, so a record
+/// cannot be both held and mined, or voided and shown; every change goes
+/// through [`step`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
     /// In its timed hold: nothing has been shown to the signer.
     Held,
     /// The signing QR has been shown, so the signer's result may be broadcast.
     Released,
+    /// Released, then an input was spent by a different transaction with at
+    /// least [`RELEASE_CONFIRMATIONS`]: no longer counted, reservations
+    /// released, never shown again.
+    Voided,
+    /// This transaction itself has at least [`RELEASE_CONFIRMATIONS`]: counted
+    /// for the full window, never cancelled or shown again.
+    Mined,
+}
+
+impl Status {
+    /// Counted in the rolling caps and holding its reservations.
+    pub fn counted(self) -> bool {
+        self != Status::Voided
+    }
+
+    /// Settled on chain one way or the other: never confirmed, released or
+    /// shown again.
+    pub fn settled(self) -> bool {
+        matches!(self, Status::Voided | Status::Mined)
+    }
+}
+
+/// Something that happens to an approval after Confirm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Event {
+    /// The owner released a timed hold and the rules MATCHed.
+    Release,
+    /// The owner cancelled a timed hold.
+    Cancel,
+    /// An input was spent by a different transaction, deep enough.
+    SpentByOther,
+    /// This transaction confirmed, deep enough.
+    SpentBySelf,
+    /// The 30-day window has passed on the rules' clock.
+    Expire,
+}
+
+/// What an [`Event`] does to an approval.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum After {
+    Stay(Status),
+    /// Removed; its txid may be confirmed again (nothing was shown).
+    Drop,
+    /// Removed; its txid is kept in [`State::spent`] so it can never be
+    /// confirmed again.
+    Tombstone,
+}
+
+/// The status an approval starts in at Confirm: MATCH shows the QR, WAIT
+/// starts the timed hold. Nothing else can be confirmed.
+pub fn initial(d: Decision) -> Option<Status> {
+    match d {
+        Decision::Matched => Some(Status::Released),
+        Decision::Wait => Some(Status::Held),
+        Decision::Hold | Decision::Reject => None,
+    }
+}
+
+/// The one transition table for approvals; `None` refuses the event. Its own
+/// confirmation wins over a conflicting report in either order, a held
+/// payment whose input another transaction spent is gone for good, and only
+/// a release turns a hold into something shown.
+pub fn step(from: Status, ev: Event) -> Option<After> {
+    use After::*;
+    use Event::*;
+    use Status::*;
+    Some(match (from, ev) {
+        (Held, Release) => Stay(Released),
+        (Held, Cancel) => Drop,
+        (_, SpentBySelf) => Stay(Mined),
+        (Held, SpentByOther) => Tombstone,
+        (Released | Voided, SpentByOther) => Stay(Voided),
+        (Mined, SpentByOther) => Stay(Mined),
+        (Voided | Mined, Expire) => Tombstone,
+        (Held | Released, Expire) => Stay(from),
+        (Released | Voided | Mined, Release | Cancel) => return None,
+    })
 }
 
 /// An approval the owner confirmed, keyed by its unsigned txid (§5.2).
@@ -165,11 +248,6 @@ pub struct ApprovalRecord {
     /// was exceeded, and the end of every paid payee's cooling-off period.
     /// Release recomputes the cooling-off part under the rules then in force.
     pub release_at: u64,
-    /// An input was spent by a different transaction with at least
-    /// [`RELEASE_CONFIRMATIONS`]: no longer counted, reservations released.
-    pub voided: bool,
-    /// This transaction itself has at least [`RELEASE_CONFIRMATIONS`].
-    pub mined: bool,
     /// The payment the owner entered on the phone before Confirm (§5.2),
     /// frozen with the approval and checked again at release and redisplay.
     pub intended: Option<Intended>,
@@ -307,6 +385,41 @@ impl State {
 
     pub fn approval(&self, txid: &Txid) -> Option<&ApprovalRecord> {
         self.approvals.iter().find(|a| a.txid == *txid)
+    }
+
+    /// Apply `ev` to the approval for `txid` through [`step`]. `false`, with
+    /// nothing changed, when there is no such approval or the table refuses.
+    fn apply_event(&mut self, txid: &Txid, ev: Event) -> bool {
+        // Every record with this txid moves, so a duplicate (from a store
+        // that allowed one) cannot keep counting after the event.
+        let (mut applied, mut tomb, mut i) = (false, false, 0);
+        while i < self.approvals.len() {
+            if self.approvals[i].txid != *txid {
+                i += 1;
+                continue;
+            }
+            match step(self.approvals[i].status, ev) {
+                None => i += 1,
+                Some(After::Stay(s)) => {
+                    self.approvals[i].status = s;
+                    applied = true;
+                    i += 1;
+                }
+                Some(After::Drop) => {
+                    self.approvals.remove(i);
+                    applied = true;
+                }
+                Some(After::Tombstone) => {
+                    self.approvals.remove(i);
+                    applied = true;
+                    tomb = true;
+                }
+            }
+        }
+        if tomb && !self.spent.contains(txid) {
+            self.spent.push(*txid);
+        }
+        applied
     }
 
     fn entry_mut(&mut self, name: &str) -> Option<&mut PayeeEntry> {
@@ -515,10 +628,14 @@ impl State {
         let cancelled: Vec<Txid> = next
             .approvals
             .iter()
-            .filter(|a| a.status == Status::Held && a.paid.iter().any(|(n, _)| n == name))
+            .filter(|a| {
+                step(a.status, Event::Cancel).is_some() && a.paid.iter().any(|(n, _)| n == name)
+            })
             .map(|a| a.txid)
             .collect();
-        next.approvals.retain(|a| !cancelled.contains(&a.txid));
+        for t in &cancelled {
+            next.apply_event(t, Event::Cancel);
+        }
         self.commit(store, next)?;
         Ok(cancelled)
     }
@@ -534,7 +651,7 @@ impl State {
         account.window = st.window;
         let mut chain = ext.chain;
         chain.reserved.clear();
-        for a in st.approvals.iter().filter(|a| !a.voided) {
+        for a in st.approvals.iter().filter(|a| a.status.counted()) {
             chain
                 .reserved
                 .extend(a.reserved.iter().map(|s| (s.clone(), a.txid)));
@@ -551,7 +668,7 @@ impl State {
                     txid: a.txid,
                     time: a.confirmed_at,
                     debit: a.debit,
-                    voided: a.voided,
+                    voided: !a.status.counted(),
                     paid: a.paid.clone(),
                 })
                 .collect(),
@@ -562,7 +679,7 @@ impl State {
             },
             hold: st
                 .approval(&p.txid)
-                .filter(|a| !a.voided && !a.mined)
+                .filter(|a| !a.status.settled())
                 .and_then(|a| a.hold.clone()),
         }
     }
@@ -618,7 +735,7 @@ impl State {
         let (clocks, tip) = (ext.clocks(), ext.chain.tip);
         let existing = self.approval(&p.txid).map(|a| (a.status, a.release_at));
         if self.spent.contains(&p.txid)
-            || self.approval(&p.txid).is_some_and(|a| a.voided || a.mined)
+            || self.approval(&p.txid).is_some_and(|a| a.status.settled())
         {
             return Err(Error::Spent);
         }
@@ -641,9 +758,9 @@ impl State {
             self.same_tally(&ctx, p)?;
             return Ok(Confirmed::Show(ShowQr { txid: p.txid }));
         }
-        if !matches!(d, Decision::Matched | Decision::Wait) {
+        let Some(status) = initial(d) else {
             return Err(Error::NotApprovable(d, fs));
-        }
+        };
         // Only a new approval is dated; reconfirming an existing one is not.
         // The hold and the rolling windows start at the later clock, so a
         // phone clock behind the chain cannot shorten the 24 h on either.
@@ -655,7 +772,7 @@ impl State {
             .filter_map(|k| cap_limit(&ctx, &k).map(|l| (k, l)))
             .collect();
         let cap_release = if caps.is_empty() { 0 } else { start.after(DAY) };
-        let held = d == Decision::Wait;
+        let held = status == Status::Held;
         let release_at = core::cmp::max(cap_release, cooling_end(&ctx, &t.paid));
         let mut next = self.settled(clocks);
         next.approvals.push(ApprovalRecord {
@@ -665,7 +782,7 @@ impl State {
             paid: t.paid,
             reserved: t.owner_scripts,
             inputs: p.inputs.iter().map(|i| i.prevout).collect(),
-            status: if held { Status::Held } else { Status::Released },
+            status,
             hold: held.then_some(HoldRecord {
                 txid: p.txid,
                 confirmed_at: start.get(),
@@ -673,8 +790,6 @@ impl State {
                 caps,
             }),
             release_at,
-            voided: false,
-            mined: false,
             intended,
         });
         self.commit(store, next)?;
@@ -700,7 +815,7 @@ impl State {
     ) -> Result<ShowQr, Error<S::Error>> {
         let clocks = ext.clocks();
         let a = self.approval(&p.txid).ok_or(Error::NotHeld)?;
-        if a.status != Status::Held {
+        if step(a.status, Event::Release).is_none() {
             return Err(Error::NotHeld);
         }
         self.same_intent(&p.txid, &ext.intended)?;
@@ -738,8 +853,8 @@ impl State {
             return Err(Error::NotApprovable(d, fs));
         }
         let mut next = self.settled(clocks);
-        for r in next.approvals.iter_mut().filter(|r| r.txid == p.txid) {
-            r.status = Status::Released;
+        if !next.apply_event(&p.txid, Event::Release) {
+            return Err(Error::NotHeld);
         }
         self.commit(store, next)?;
         Ok(ShowQr { txid: p.txid })
@@ -748,11 +863,10 @@ impl State {
     /// Cancel a held payment and release its reservations. It needs no
     /// authentication, since it only makes things safer (§5.6).
     pub fn cancel<S: Store>(&mut self, store: &mut S, txid: &Txid) -> Result<(), Error<S::Error>> {
-        if self.approval(txid).map(|a| a.status) != Some(Status::Held) {
+        let mut next = self.clone();
+        if !next.apply_event(txid, Event::Cancel) {
             return Err(Error::NotHeld);
         }
-        let mut next = self.clone();
-        next.approvals.retain(|a| a.txid != *txid);
         self.commit(store, next)
     }
 
@@ -773,34 +887,25 @@ impl State {
         // while the rules would still count it.
         let clock = clocks.rule();
         let mut next = self.settled(clocks);
-        for a in next.approvals.iter_mut() {
+        let mut events: Vec<(Txid, Event)> = Vec::new();
+        for a in &next.approvals {
             let deep = |o: &OutPoint, n: u64| n >= RELEASE_CONFIRMATIONS && a.inputs.contains(o);
             let own = spends.iter().any(|(o, by, n)| deep(o, *n) && *by == a.txid);
             let other = spends.iter().any(|(o, by, n)| deep(o, *n) && *by != a.txid);
-            if own || a.mined {
-                // Its own confirmation wins over any conflicting report, in
-                // any order: it stays counted and can no longer be cancelled.
-                a.mined = true;
-                a.voided = false;
-                a.status = Status::Released;
+            // Its own confirmation wins over any conflicting report, in any
+            // order (the table keeps Mined on SpentByOther).
+            if own {
+                events.push((a.txid, Event::SpentBySelf));
             } else if other {
-                a.voided = true;
+                events.push((a.txid, Event::SpentByOther));
+            }
+            if clock.reached(u128::from(a.confirmed_at) + u128::from(MONTH)) {
+                events.push((a.txid, Event::Expire));
             }
         }
-        let forget = |a: &ApprovalRecord| {
-            (a.voided && a.status == Status::Held)
-                || (a.status == Status::Released
-                    && (a.voided || a.mined)
-                    && clock.reached(u128::from(a.confirmed_at) + u128::from(MONTH)))
-        };
-        let gone: Vec<Txid> = next
-            .approvals
-            .iter()
-            .filter(|a| forget(a) && !next.spent.contains(&a.txid))
-            .map(|a| a.txid)
-            .collect();
-        next.spent.extend(gone);
-        next.approvals.retain(|a| !forget(a));
+        for (t, ev) in events {
+            next.apply_event(&t, ev);
+        }
         if next == *self {
             return Ok(());
         }
