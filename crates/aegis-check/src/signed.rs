@@ -1,0 +1,577 @@
+//! Signed-transaction checks (`aegis/phone-verifier.md` §5.4), for the Relay
+//! return: the signer hands back a signed PSBT, a finalized PSBT or a raw
+//! signed transaction, and the phone checks it against the transaction the
+//! owner approved before broadcasting it.
+//!
+//! The flow is:
+//!
+//! 1. At approval, [`Approved::new`] records the unsigned transaction, every
+//!    input's established funding output and the §5.2 fee cap, and only when
+//!    the rules return MATCH for it.
+//! 2. When the signer's result comes back, [`check_signed`] builds the
+//!    transaction that would be broadcast and checks it:
+//!    * a finalized PSBT or a raw transaction is checked exactly as returned;
+//!    * an unfinalized PSBT is finalized here, only from exactly one
+//!      `PARTIAL_SIG` (P2WPKH) or `TAP_KEY_SIG` (P2TR) per input and no
+//!      `FINAL_*` field on any input;
+//!    * the witness-stripped result must equal the approved transaction byte
+//!      for byte (step 2);
+//!    * every input has an empty scriptSig and a canonical single-key
+//!      witness, and its signature verifies against its funding output under
+//!      BIP 143 or BIP 341: strict DER, low S and `SIGHASH_ALL` with a
+//!      compressed key for ECDSA; BIP 340, 64 bytes or 65 ending in 0x01 for
+//!      Schnorr (step 4);
+//!    * the fee is rechecked against the recorded cap (step 5).
+//!
+//! Step 3 (Gate mode without an approved PSBT) is not here: version 1 ships
+//! Relay only.
+
+use alloc::vec::Vec;
+use k256::ecdsa::signature::hazmat::PrehashVerifier;
+use k256::elliptic_curve::scalar::IsHigh;
+
+use crate::bip32::hash160;
+use crate::psbt::{self, DecodeResult, Malformed};
+use crate::rules::{
+    self, script_kind, Amount, Context, Decision, OutPoint, Psbt, ScriptKind, TxOut,
+};
+use crate::sighash;
+use crate::tx::{self, ParseError, Reader, Tx, TxIn};
+
+/// What the phone recorded when the owner approved a transaction (§5.2).
+/// The fields are private so every value passes [`Approved::new`] or the
+/// checks of [`Approved::from_parts`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Approved {
+    tx: Tx,
+    funding: Vec<TxOut>,
+    fee_cap: Amount,
+}
+
+/// Why [`Approved::from_parts`] refused a record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BadRecord {
+    /// A scriptSig or witness in the unsigned transaction.
+    NotUnsigned,
+    /// Not one funding output per input.
+    FundingCount,
+    /// Outputs worth more than the funding.
+    OutputsExceedFunding,
+    /// No inputs (the rules REJECT this as `NoInputs`).
+    NoInputs,
+    /// The same outpoint spent twice (the rules REJECT this as
+    /// `DuplicateInput`).
+    DuplicateInput,
+    /// A funding script, at this input, that is neither P2WPKH nor P2TR (the
+    /// rules MATCH only those).
+    UnsupportedScript(usize),
+}
+
+impl Approved {
+    /// Record an approval. Only a PSBT the rules MATCH can be approved; any
+    /// other decision is returned as the error.
+    pub fn new(ctx: &Context, p: &Psbt) -> Result<Approved, Decision> {
+        let d = rules::check(ctx, p);
+        if d != Decision::Matched {
+            return Err(d);
+        }
+        // MATCH implies every input's funding is established.
+        let funding = rules::funding_outputs(ctx, p).ok_or(Decision::Hold)?;
+        Approved::from_parts(unsigned_tx(p), funding, rules::fee_limit(ctx, p))
+            .map_err(|_| Decision::Reject)
+    }
+
+    /// Rebuild an approval record, for example one read back from the phone's
+    /// durable store. It checks the record's own consistency, not the rules:
+    /// only store what [`Approved::new`] returned. [`check_signed`] treats the
+    /// record as the authority, so the store must be integrity-protected
+    /// (phone-verifier.md §8.3): anyone who can edit it can approve any
+    /// transaction, with any fee cap.
+    pub fn from_parts(tx: Tx, funding: Vec<TxOut>, fee_cap: Amount) -> Result<Approved, BadRecord> {
+        if tx
+            .inputs
+            .iter()
+            .any(|i| !i.script_sig.is_empty() || !i.witness.is_empty())
+        {
+            return Err(BadRecord::NotUnsigned);
+        }
+        if tx.inputs.is_empty() {
+            return Err(BadRecord::NoInputs);
+        }
+        let mut seen: Vec<OutPoint> = tx.inputs.iter().map(|i| i.prevout).collect();
+        seen.sort_unstable();
+        if seen.windows(2).any(|w| w[0] == w[1]) {
+            return Err(BadRecord::DuplicateInput);
+        }
+        if funding.len() != tx.inputs.len() {
+            return Err(BadRecord::FundingCount);
+        }
+        if let Some(n) = funding.iter().position(|o| {
+            !matches!(
+                script_kind(&o.script),
+                ScriptKind::P2wpkh | ScriptKind::P2tr
+            )
+        }) {
+            return Err(BadRecord::UnsupportedScript(n));
+        }
+        let funded: Amount = funding.iter().map(|o| o.value as Amount).sum();
+        let paid: Amount = tx.outputs.iter().map(|o| o.value as Amount).sum();
+        if paid > funded {
+            return Err(BadRecord::OutputsExceedFunding);
+        }
+        Ok(Approved {
+            tx,
+            funding,
+            fee_cap,
+        })
+    }
+
+    /// The approved unsigned transaction (every scriptSig empty, no witness).
+    pub fn tx(&self) -> &Tx {
+        &self.tx
+    }
+
+    /// Each input's established funding output, in input order (§5.1#2).
+    pub fn funding(&self) -> &[TxOut] {
+        &self.funding
+    }
+
+    /// The §5.2 fee cap on the nominal vsize.
+    pub fn fee_cap(&self) -> Amount {
+        self.fee_cap
+    }
+}
+
+/// The unsigned transaction a decoded PSBT describes.
+pub fn unsigned_tx(p: &Psbt) -> Tx {
+    Tx {
+        version: p.tx_version,
+        inputs: p
+            .inputs
+            .iter()
+            .map(|i| TxIn {
+                prevout: i.prevout,
+                script_sig: Vec::new(),
+                sequence: i.sequence,
+                witness: Vec::new(),
+            })
+            .collect(),
+        outputs: p.outputs.iter().map(|o| o.txout.clone()).collect(),
+        locktime: p.locktime,
+    }
+}
+
+/// Why a signed return does not pass. Every finding is REJECT except
+/// [`SignedFinding::UnsupportedPsbtVersion`] and
+/// [`SignedFinding::UnsupportedScript`], which are HOLD.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SignedFinding {
+    /// A PSBT version the reader cannot read (HOLD).
+    UnsupportedPsbtVersion(u32),
+    /// The bytes are neither a well-formed PSBT nor a transaction.
+    MalformedPsbt(Malformed),
+    MalformedTx(ParseError),
+    /// A `FINAL_SCRIPTWITNESS` value that is not one witness stack.
+    MalformedFinalWitness(usize),
+    /// A field BIP 370 forbids in this PSBT version: a v2-only field in a v0
+    /// PSBT, or `UNSIGNED_TX` in a v2 PSBT. Either can carry a second copy of
+    /// the transaction that the decoder does not read.
+    FieldForOtherVersion,
+    /// Some inputs are finalized and others are not.
+    PartlyFinalized,
+    /// An unfinalized input without exactly one signature of its type.
+    NotFinalizable(usize),
+    /// The witness-stripped transaction is not the approved one.
+    NotApproved,
+    /// A funding output that is neither P2WPKH nor P2TR (HOLD).
+    UnsupportedScript(usize),
+    ScriptSigNotEmpty(usize),
+    /// Wrong witness item count: missing, extra items or an annex.
+    WitnessShape(usize),
+    /// ECDSA: not strict DER (BIP 66). Schnorr: not 64 or 65 bytes.
+    SignatureEncoding(usize),
+    /// ECDSA S above half the group order (BIP 146).
+    HighS(usize),
+    /// A sighash type other than `SIGHASH_ALL` (or `SIGHASH_DEFAULT` for P2TR).
+    SighashNotAll(usize),
+    /// ECDSA public key not a 33-byte compressed key.
+    KeyNotCompressed(usize),
+    /// ECDSA public key that does not hash to the funding script's program.
+    KeyMismatch(usize),
+    /// The signature does not verify.
+    BadSignature(usize),
+    FeeOverCap {
+        fee: Amount,
+        cap: Amount,
+    },
+}
+
+impl SignedFinding {
+    pub fn severity(&self) -> Decision {
+        match self {
+            SignedFinding::UnsupportedPsbtVersion(_) | SignedFinding::UnsupportedScript(_) => {
+                Decision::Hold
+            }
+            _ => Decision::Reject,
+        }
+    }
+}
+
+/// The result of [`check_signed`]. `tx` is the network serialization to
+/// broadcast, present only on MATCH. It is the only output to pass on, to the
+/// network or back to the wallet: MATCH says nothing about the returned
+/// container's other fields, so never forward the returned PSBT itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedCheck {
+    pub decision: Decision,
+    pub findings: Vec<SignedFinding>,
+    pub tx: Option<Vec<u8>>,
+}
+
+fn done(findings: Vec<SignedFinding>, final_tx: &Tx) -> SignedCheck {
+    let decision = if findings.iter().any(|f| f.severity() == Decision::Reject) {
+        Decision::Reject
+    } else if findings.is_empty() {
+        Decision::Matched
+    } else {
+        Decision::Hold
+    };
+    let tx = (decision == Decision::Matched).then(|| final_tx.serialize());
+    SignedCheck {
+        decision,
+        findings,
+        tx,
+    }
+}
+
+fn fail(f: SignedFinding) -> SignedCheck {
+    let decision = f.severity();
+    SignedCheck {
+        decision,
+        findings: alloc::vec![f],
+        tx: None,
+    }
+}
+
+/// **§5.4**: check what the signer returned (PSBT or raw transaction bytes,
+/// not base64) against the approval.
+pub fn check_signed(a: &Approved, returned: &[u8]) -> SignedCheck {
+    let final_tx = if returned.starts_with(b"psbt\xff") {
+        match finalize(a, returned) {
+            Ok(t) => t,
+            Err(f) => return fail(f),
+        }
+    } else {
+        match tx::parse_tx(returned, true) {
+            Ok(t) => t,
+            Err(e) => return fail(SignedFinding::MalformedTx(e)),
+        }
+    };
+    check_final(a, &final_tx)
+}
+
+/// The signature fields of one returned input.
+#[derive(Default)]
+struct InputSigs<'a> {
+    partial: Vec<(&'a [u8], &'a [u8])>,
+    tap_key: Option<&'a [u8]>,
+    tap_script: bool,
+    final_script_sig: Option<&'a [u8]>,
+    final_witness: Option<&'a [u8]>,
+}
+
+impl InputSigs<'_> {
+    fn finalized(&self) -> bool {
+        self.final_script_sig.is_some() || self.final_witness.is_some()
+    }
+}
+
+fn witness_stack(b: &[u8]) -> Result<Vec<Vec<u8>>, ParseError> {
+    let mut r = Reader::new(b);
+    let n = r.count(1)?;
+    let mut w = Vec::with_capacity(n);
+    for _ in 0..n {
+        w.push(r.var_bytes()?.to_vec());
+    }
+    if !r.is_empty() {
+        return Err(ParseError::TrailingBytes);
+    }
+    Ok(w)
+}
+
+/// Step 1 for a PSBT return: the transaction it would broadcast.
+fn finalize(a: &Approved, bytes: &[u8]) -> Result<Tx, SignedFinding> {
+    let p = match psbt::decode(bytes) {
+        DecodeResult::Ok(p) => p,
+        DecodeResult::Malformed(m) => return Err(SignedFinding::MalformedPsbt(m)),
+        DecodeResult::Unsupported(v) => return Err(SignedFinding::UnsupportedPsbtVersion(v)),
+    };
+    if !version_fields_ok(&p) {
+        return Err(SignedFinding::FieldForOtherVersion);
+    }
+    // Both are unsigned, so a changed transaction is caught here, before any
+    // input map is read for signatures or final fields.
+    let mut t = unsigned_tx(&p);
+    if t != a.tx {
+        return Err(SignedFinding::NotApproved);
+    }
+    // The decoder has validated the whole structure; read the maps again for
+    // the signature values it does not keep.
+    let mut r = Reader::new(&bytes[5..]);
+    let malformed = SignedFinding::MalformedPsbt;
+    psbt::read_map(&mut r).map_err(malformed)?;
+    let mut sigs = Vec::with_capacity(p.inputs.len());
+    for _ in 0..p.inputs.len() {
+        let mut s = InputSigs::default();
+        for rec in psbt::read_map(&mut r).map_err(malformed)? {
+            match rec.key_type {
+                0x02 => s.partial.push((rec.key_data, rec.value)),
+                0x07 => s.final_script_sig = Some(rec.value),
+                0x08 => s.final_witness = Some(rec.value),
+                0x13 => s.tap_key = Some(rec.value),
+                0x14 => s.tap_script = true,
+                _ => {}
+            }
+        }
+        sigs.push(s);
+    }
+
+    if sigs.iter().all(InputSigs::finalized) {
+        for (n, (i, s)) in t.inputs.iter_mut().zip(&sigs).enumerate() {
+            i.script_sig = s.final_script_sig.unwrap_or_default().to_vec();
+            if let Some(w) = s.final_witness {
+                i.witness =
+                    witness_stack(w).map_err(|_| SignedFinding::MalformedFinalWitness(n))?;
+            }
+        }
+        return Ok(t);
+    }
+    if sigs.iter().any(InputSigs::finalized) {
+        return Err(SignedFinding::PartlyFinalized);
+    }
+    // Build each witness from the one signature its approved funding script calls for.
+    for (n, ((i, s), f)) in t.inputs.iter_mut().zip(&sigs).zip(&a.funding).enumerate() {
+        i.witness = match (
+            script_kind(&f.script),
+            &s.partial[..],
+            s.tap_key,
+            s.tap_script,
+        ) {
+            (ScriptKind::P2wpkh, [(key, sig)], None, false) => {
+                alloc::vec![sig.to_vec(), key.to_vec()]
+            }
+            (ScriptKind::P2tr, [], Some(sig), false) => alloc::vec![sig.to_vec()],
+            (ScriptKind::P2wpkh | ScriptKind::P2tr, ..) => {
+                return Err(SignedFinding::NotFinalizable(n))
+            }
+            _ => return Err(SignedFinding::UnsupportedScript(n)),
+        };
+    }
+    Ok(t)
+}
+
+/// BIP 370 field placement. The decoder lists these keys and leaves the
+/// judgement to the rules' allowlist, which the signed return does not pass
+/// through, so it is checked here.
+fn version_fields_ok(p: &Psbt) -> bool {
+    use crate::rules::{GlobalKey as G, InputKey as I, OutputKey as O};
+    if p.psbt_version == 2 {
+        return !p.global_keys.contains(&G::UnsignedTx);
+    }
+    !p.global_keys.iter().any(|k| {
+        matches!(
+            k,
+            G::TxVersion
+                | G::FallbackLocktime
+                | G::InputCount
+                | G::OutputCount
+                | G::TxModifiable(_)
+        )
+    }) && !p.inputs.iter().flat_map(|i| &i.keys).any(|k| {
+        matches!(
+            k,
+            I::PreviousTxid
+                | I::OutputIndex
+                | I::Sequence
+                | I::RequiredTimeLocktime
+                | I::RequiredHeightLocktime
+        )
+    }) && !p
+        .outputs
+        .iter()
+        .flat_map(|o| &o.keys)
+        .any(|k| matches!(k, O::Amount | O::Script))
+}
+
+/// Steps 2, 4 and 5 on the transaction that would be broadcast.
+fn check_final(a: &Approved, t: &Tx) -> SignedCheck {
+    // Compared with scriptSigs cleared, so a scriptSig is reported as such below.
+    let mut stripped = t.clone();
+    for i in stripped.inputs.iter_mut() {
+        i.script_sig.clear();
+    }
+    if stripped.serialize_no_witness() != a.tx.serialize_no_witness()
+        || t.inputs.len() != a.funding.len()
+    {
+        return fail(SignedFinding::NotApproved);
+    }
+    let mut fs = Vec::new();
+    for (n, (i, f)) in t.inputs.iter().zip(&a.funding).enumerate() {
+        if !i.script_sig.is_empty() {
+            fs.push(SignedFinding::ScriptSigNotEmpty(n));
+        }
+        let r = match script_kind(&f.script) {
+            ScriptKind::P2wpkh => check_p2wpkh(t, n, f, &i.witness),
+            ScriptKind::P2tr => check_p2tr(t, n, &a.funding, &i.witness),
+            _ => Err(SignedFinding::UnsupportedScript(n)),
+        };
+        if let Err(e) = r {
+            fs.push(e);
+        }
+    }
+    let funded: Amount = a.funding.iter().map(|o| o.value as Amount).sum();
+    let paid: Amount = t.outputs.iter().map(|o| o.value as Amount).sum();
+    // `from_parts` guarantees funded ≥ paid; check again rather than rely on it.
+    let Some(fee) = funded.checked_sub(paid) else {
+        return fail(SignedFinding::NotApproved);
+    };
+    if fee > a.fee_cap {
+        fs.push(SignedFinding::FeeOverCap {
+            fee,
+            cap: a.fee_cap,
+        });
+    }
+    done(fs, t)
+}
+
+/// BIP 66 `IsValidSignatureEncoding`, on the signature with its sighash byte.
+/// Returns the R and S integer bytes as encoded, including any 0x00 sign-padding byte.
+pub fn strict_der(sig: &[u8]) -> Option<(&[u8], &[u8])> {
+    let len = sig.len();
+    if !(9..=73).contains(&len) || sig[0] != 0x30 || sig[1] as usize != len - 3 {
+        return None;
+    }
+    let len_r = sig[3] as usize;
+    if 5 + len_r >= len {
+        return None;
+    }
+    let len_s = sig[5 + len_r] as usize;
+    if len_r + len_s + 7 != len {
+        return None;
+    }
+    if sig[2] != 0x02 || len_r == 0 || sig[4] & 0x80 != 0 {
+        return None;
+    }
+    if len_r > 1 && sig[4] == 0 && sig[5] & 0x80 == 0 {
+        return None;
+    }
+    if sig[len_r + 4] != 0x02 || len_s == 0 || sig[len_r + 6] & 0x80 != 0 {
+        return None;
+    }
+    if len_s > 1 && sig[len_r + 6] == 0 && sig[len_r + 7] & 0x80 == 0 {
+        return None;
+    }
+    Some((&sig[4..4 + len_r], &sig[6 + len_r..6 + len_r + len_s]))
+}
+
+/// A DER integer as 32 big-endian bytes, or `None` when it is wider.
+fn scalar_bytes(b: &[u8]) -> Option<[u8; 32]> {
+    let b = if b.len() > 32 && b[0] == 0 {
+        &b[1..]
+    } else {
+        b
+    };
+    if b.len() > 32 {
+        return None;
+    }
+    let mut out = [0u8; 32];
+    out[32 - b.len()..].copy_from_slice(b);
+    Some(out)
+}
+
+fn check_p2wpkh(t: &Tx, n: usize, f: &TxOut, w: &[Vec<u8>]) -> Result<(), SignedFinding> {
+    let [sig, key] = w else {
+        return Err(SignedFinding::WitnessShape(n));
+    };
+    let Some((r, s)) = strict_der(sig) else {
+        return Err(SignedFinding::SignatureEncoding(n));
+    };
+    if sig[sig.len() - 1] != 0x01 {
+        return Err(SignedFinding::SighashNotAll(n));
+    }
+    if key.len() != 33 || !matches!(key[0], 0x02 | 0x03) {
+        return Err(SignedFinding::KeyNotCompressed(n));
+    }
+    if hash160(key)[..] != f.script[2..22] {
+        return Err(SignedFinding::KeyMismatch(n));
+    }
+    let bad = SignedFinding::BadSignature(n);
+    let (r, s) = (
+        scalar_bytes(r).ok_or(bad.clone())?,
+        scalar_bytes(s).ok_or(bad.clone())?,
+    );
+    let sig = k256::ecdsa::Signature::from_scalars(r, s).map_err(|_| bad.clone())?;
+    if bool::from(sig.s().is_high()) {
+        return Err(SignedFinding::HighS(n));
+    }
+    let vk = k256::ecdsa::VerifyingKey::from_sec1_bytes(key).map_err(|_| bad.clone())?;
+    let digest = sighash::bip143(
+        t,
+        n,
+        &sighash::p2wpkh_script_code(&f.script[2..22]),
+        f.value,
+        1,
+    )
+    .ok_or(bad.clone())?;
+    vk.verify_prehash(&digest, &sig).map_err(|_| bad)
+}
+
+fn check_p2tr(t: &Tx, n: usize, funding: &[TxOut], w: &[Vec<u8>]) -> Result<(), SignedFinding> {
+    let [sig] = w else {
+        return Err(SignedFinding::WitnessShape(n));
+    };
+    let hash_type = match sig.len() {
+        64 => 0x00,
+        65 if sig[64] == 0x01 => 0x01,
+        65 => return Err(SignedFinding::SighashNotAll(n)),
+        _ => return Err(SignedFinding::SignatureEncoding(n)),
+    };
+    let bad = SignedFinding::BadSignature(n);
+    let digest = sighash::bip341(t, n, funding, hash_type).ok_or(bad.clone())?;
+    if schnorr_verify(&funding[n].script[2..34], &digest, &sig[..64]) {
+        Ok(())
+    } else {
+        Err(bad)
+    }
+}
+
+/// BIP 340 verification of a 64-byte signature over `msg` by x-only key `key`.
+pub fn schnorr_verify(key: &[u8], msg: &[u8], sig: &[u8]) -> bool {
+    let (Ok(vk), Ok(sig)) = (
+        k256::schnorr::VerifyingKey::from_bytes(key),
+        k256::schnorr::Signature::try_from(sig),
+    ) else {
+        return false;
+    };
+    vk.verify_raw(msg, &sig).is_ok()
+}
+
+/// ECDSA verification of a 32-byte digest, with `sig` in strict DER (no
+/// sighash byte) and `key` in SEC1 form. Low S is required.
+pub fn ecdsa_verify(key: &[u8], digest: &[u8; 32], der: &[u8]) -> bool {
+    let mut with_type = der.to_vec();
+    with_type.push(0x01);
+    let Some((r, s)) = strict_der(&with_type) else {
+        return false;
+    };
+    let (Some(r), Some(s)) = (scalar_bytes(r), scalar_bytes(s)) else {
+        return false;
+    };
+    let (Ok(sig), Ok(vk)) = (
+        k256::ecdsa::Signature::from_scalars(r, s),
+        k256::ecdsa::VerifyingKey::from_sec1_bytes(key),
+    ) else {
+        return false;
+    };
+    !bool::from(sig.s().is_high()) && vk.verify_prehash(digest, &sig).is_ok()
+}

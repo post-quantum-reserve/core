@@ -36,8 +36,8 @@ CATEGORY_GLOBS = [
     "CLAUDE.md", "REVIEW.md", "LESSONS.md", "CONTRIBUTING.md", ".github/workflows/*",
     ".agents/skills/*", ".claude/skills/*", "lessons/*", "scripts/repo_lint.py",
     "scripts/lesson_id.py", "scripts/check_review_passes.py", "scripts/check_learning_rollout.py",
-    "scripts/review_package.py", "scripts/openrouter_review.py", "rfcs/*", "*Spec.lean",
-    "lean/*/Axiom*.lean", "lean/consensus-registry.yaml",
+    "scripts/review_package.py", "scripts/openrouter_review.py", "scripts/public_api.py", "rfcs/*",
+    "*Spec.lean", "lean/*/Axiom*.lean", "lean/consensus-registry.yaml",
 ]
 CATEGORY_LABEL = "multi-pass-review"
 
@@ -50,6 +50,11 @@ G1_GLOBS = [
     "lean/domain-merkle/DomainMerkle/*Spec.lean",
     "lean/wire-codec/WireCodec/*Spec.lean",
 ]
+
+# Not G1-locked, but a PR that touches these needs a counted maintainer pass on its
+# head too: CI runs main's copy of the public-API checker, and the maintainer label
+# that runs a PR's own copy is not bound to a commit (AGENTS.md §2 G3d).
+MAINTAINER_PASS_GLOBS = ["scripts/public_api.py"]
 
 # Model family is decided by the model, never by the harness: Antigravity, OpenCode
 # and Cursor can all run models from several vendors.
@@ -321,6 +326,7 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
 
     in_category = CATEGORY_LABEL in labels or any(matches(f, CATEGORY_GLOBS) for f in files)
     touches_g1 = any(matches(f, G1_GLOBS) for f in files)
+    needs_maintainer = touches_g1 or any(matches(f, MAINTAINER_PASS_GLOBS) for f in files)
 
     authors = {pr["user"]["login"].lower()}
     authoring_text = pr.get("body") or ""
@@ -416,7 +422,7 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
         if p.dismissed and p.verdict != "REQUEST CHANGES":
             p.problems.append("GitHub review was dismissed")
     standing = [p for p in standing if not p.dismissed]
-    if touches_g1:
+    if needs_maintainer:
         # Prefer a maintainer's pass as the family's representative, so the G1
         # maintainer requirement is met whenever some valid selection meets it.
         standing.sort(key=lambda p: (not is_maintainer(p.poster), p.at))
@@ -440,7 +446,7 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
     ai_handles = {p.handle.lower() for p in counted}
     counted += [p for p in standing if p.kind == "human" and p.handle.lower() not in ai_handles]
 
-    maintainers = {p.poster for p in counted if touches_g1 and is_maintainer(p.poster)}
+    maintainers = {p.poster for p in counted if needs_maintainer and is_maintainer(p.poster)}
 
     if not in_category:
         state, desc = "success", "Not a §1.7 multi-pass PR"
@@ -448,8 +454,9 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
         state, desc = "failure", f"{len(blocking)} pass(es) on head request changes"
     elif len(counted) < 2:
         state, desc = "failure", f"{len(counted)}/2 independent passes on head {head[:7]}"
-    elif touches_g1 and not maintainers:
-        state, desc = "failure", "G1-locked paths: no counted pass from a maintainer"
+    elif needs_maintainer and not maintainers:
+        where = "G1-locked paths" if touches_g1 else "public-API checker"
+        state, desc = "failure", f"{where}: no counted pass from a maintainer"
     else:
         state, desc = "success", f"{len(counted)} independent passes on head {head[:7]}"
 
@@ -460,7 +467,7 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
 
     return {
         "learning_error": problem,
-        "pr": number, "head": head, "in_category": in_category, "touches_g1": touches_g1,
+        "pr": number, "head": head, "in_category": in_category, "touches_g1": touches_g1, "needs_maintainer": needs_maintainer,
         "authors": sorted(authors), "authoring_families": sorted(authoring_families),
         "counted": [p.__dict__ for p in counted],
         "not_counted": [p.__dict__ for p in passes if p.problems],

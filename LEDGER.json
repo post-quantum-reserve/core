@@ -8,8 +8,8 @@
   "notes": "Public, auditable ledger of every merged contribution, Base USDC payout tx hash, and weighted contributor credit points. Entries are append-only upon PR merge. verified_entry_count counts all ledger entries; verified_payout_count counts USDC payout entries; verified_tx_count counts distinct on-chain BaseScan transactions (batched entries share a batch_id and base_tx_hash).",
   "totals": {
     "total_usdc_paid": "190.00",
-    "total_credit_points": 725,
-    "verified_entry_count": 8,
+    "total_credit_points": 925,
+    "verified_entry_count": 9,
     "verified_payout_count": 6,
     "verified_tx_count": 3
   },
@@ -144,6 +144,20 @@
       "usdc_paid": "0.00",
       "base_tx_hash": null,
       "credit_points": 40
+    },
+    {
+      "id": "PAY-0009",
+      "date_utc": "2026-12-20T09:42:37Z",
+      "pr_number": 265,
+      "commit_sha": "b9da63fcb4ccd6eb5dd26636486ed2e1b8bd1b29",
+      "issue_or_rfc": "#83",
+      "tier": "T2",
+      "contributor_github": "apeirs",
+      "assisted_by": "Claude Code (Claude Opus 5.5)",
+      "payout_address_base": "0x00dC04a4DbB13C9fe3bf20c98f18fAcfd18Cdd2B",
+      "usdc_paid": "0.00",
+      "base_tx_hash": null,
+      "credit_points": 200
     }
   ]
 }
