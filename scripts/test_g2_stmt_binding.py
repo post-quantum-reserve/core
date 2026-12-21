@@ -16,9 +16,11 @@ REQUIRED_BOUND_PACKAGES = frozenset({
     "domain-merkle",
 })
 
-# Packages with locked statements whose binding lands in another PR. Remove
-# "aegis-checker" once #280 (which adds its lockedPairs) is on main. Any other
-# package that has locked statements but no bindings fails the parity test.
+# Packages with locked statements whose binding lands in another PR. The entry
+# expires on its own: the parity test fails once the package has bindings
+# (move it to REQUIRED_BOUND_PACKAGES then) or no longer has locked statements.
+# "aegis-checker" waits for #280, which adds its lockedPairs. Any other package
+# that has locked statements but no bindings fails the parity test.
 PENDING_BOUND_PACKAGES = frozenset({
     "aegis-checker",
 })
@@ -101,10 +103,22 @@ class G2StmtBindingTests(unittest.TestCase):
             pkg_path, expected = parse_expected_triples(block)
             axioms_src = read_text(f"{pkg_path}/Axioms.lean")
             actual = parse_axioms_triples(axioms_src)
-            if not actual and (not expected or pkg_name in PENDING_BOUND_PACKAGES):
-                # Nothing locked to bind (e.g. CoreLemmas), or a package whose
-                # binding PR is still open. A pending package is checked as soon
-                # as its lockedPairs/lockedTriples land.
+            if pkg_name in PENDING_BOUND_PACKAGES:
+                with self.subTest(package=pkg_name, pending=True):
+                    self.assertTrue(
+                        expected,
+                        f"{pkg_name} has no locked statements: remove it from "
+                        "PENDING_BOUND_PACKAGES",
+                    )
+                    self.assertEqual(
+                        actual,
+                        [],
+                        f"{pkg_name} now has bindings: move it from "
+                        "PENDING_BOUND_PACKAGES to REQUIRED_BOUND_PACKAGES",
+                    )
+                continue
+            if not actual and not expected:
+                # Nothing locked to bind (e.g. CoreLemmas).
                 continue
             with self.subTest(package=pkg_name):
                 self.assertTrue(expected, f"{pkg_name} has no locked statements")
