@@ -178,28 +178,21 @@ pub fn seed_state_from_context(ctx: &Context) -> State {
     let payees = ctx
         .payees
         .iter()
-        .map(|p| {
-            let added_at = if p.cooling_off == 0 {
-                0
-            } else {
-                p.enrolled_at
-            };
-            PayeeEntry {
-                name: p.name.clone(),
-                addresses: p
-                    .scripts
-                    .iter()
-                    .map(|s| PayeeAddress {
-                        script: s.clone(),
-                        added_at,
-                        method: Method::Scanned,
-                    })
-                    .collect(),
-                cooling_off: core::cmp::max(p.cooling_off, DAY),
-                cap: p.cap,
-                day_cap: p.day_cap,
-                month_cap: p.month_cap,
-            }
+        .map(|p| PayeeEntry {
+            name: p.name.clone(),
+            addresses: p
+                .scripts
+                .iter()
+                .map(|s| PayeeAddress {
+                    script: s.clone(),
+                    added_at: p.enrolled_at,
+                    method: Method::Scanned,
+                })
+                .collect(),
+            cooling_off: core::cmp::max(p.cooling_off, DAY),
+            cap: p.cap,
+            day_cap: p.day_cap,
+            month_cap: p.month_cap,
         })
         .collect();
 

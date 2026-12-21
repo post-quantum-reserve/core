@@ -316,31 +316,105 @@ fn context_and_state_strict_validation_and_private_permissions() {
     );
     assert_eq!(bc_code, 1, "state.json with cooling_off < 86400 must exit 1");
 
-    let mut waived_seed_ctx = fixtures["context"].clone();
-    waived_seed_ctx["payees"][0]["cooling_off"] = json!(0);
-    waived_seed_ctx["payees"][0]["enrolled_at"] = json!(1_799_999_900u64);
-    let waived_seed_ctx_path = tmp.write(
-        "waived_seed_ctx.json",
-        serde_json::to_vec_pretty(&waived_seed_ctx)
-            .expect("ctx")
-            .as_slice(),
-    );
-    let waived_state_path = tmp.path.join("waived_seed_state.json");
-    let (ws_code, _, ws_err) = run_bin(
+    // Stateless `check` and seeded `confirm --state` MUST agree across the
+    // `cooling_off` boundary matrix `{0, 1, 86_399, 86_400, 86_401}` (`RulesSpec.lean`:
+    // `coolingEnd = enrolled_at + max(cooling_off, 86_400)`; `cooling_off = 0`
+    // is still clamped to 24h from `enrolled_at`, never waived to `added_at = 0`).
+    let now_ts = 1_800_000_000u64;
+    for (idx, (cool, enrolled, want_code)) in [
+        (0u64, now_ts - 100, 2i32),
+        (1, now_ts - 86_399, 2),
+        (86_399, now_ts - 86_399, 2),
+        (0, now_ts - 86_400, 0),
+        (86_400, now_ts - 86_399, 2),
+        (86_400, now_ts - 86_400, 0),
+        (86_401, now_ts - 86_400, 2),
+        (86_401, now_ts - 86_401, 0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut parity_ctx = fixtures["context"].clone();
+        parity_ctx["payees"][0]["cooling_off"] = json!(cool);
+        parity_ctx["payees"][0]["enrolled_at"] = json!(enrolled);
+        let p_ctx_path = tmp.write(
+            &format!("cool_parity_{idx}.json"),
+            serde_json::to_vec_pretty(&parity_ctx)
+                .expect("ctx")
+                .as_slice(),
+        );
+        let p_st_path = tmp.path.join(format!("cool_state_{idx}.json"));
+        let (stateless_code, _, stateless_err) = run_bin(
+            &[
+                "check",
+                "--context",
+                p_ctx_path.to_str().expect("ctx"),
+                "--psbt",
+                p01_00_path.to_str().expect("p0"),
+                "--json",
+            ],
+            None,
+        );
+        let (seeded_code, _, seeded_err) = run_bin(
+            &[
+                "confirm",
+                "--context",
+                p_ctx_path.to_str().expect("ctx"),
+                "--state",
+                p_st_path.to_str().expect("st"),
+                "--psbt",
+                p01_00_path.to_str().expect("p0"),
+            ],
+            None,
+        );
+        assert_eq!(
+            stateless_code, want_code,
+            "case {idx} (cool={cool}, enrolled={enrolled}) stateless mismatch: {stateless_err}"
+        );
+        assert_eq!(
+            seeded_code, stateless_code,
+            "case {idx} (cool={cool}, enrolled={enrolled}) seeded confirm diverged from stateless check: {seeded_err}"
+        );
+    }
+
+    // `cancel --network testnet` and `sync-spends --network testnet` on a
+    // `regtest`-bound `state.json` must also fail closed (exit 1).
+    let spends_path = tmp.write("empty_spends.json", b"[]");
+    let (sp_net_code, _, _) = run_bin(
         &[
-            "confirm",
-            "--context",
-            waived_seed_ctx_path.to_str().expect("ctx"),
+            "sync-spends",
             "--state",
-            waived_state_path.to_str().expect("st"),
-            "--psbt",
-            p01_00_path.to_str().expect("p0"),
+            state_path.to_str().expect("st"),
+            "--network",
+            "testnet",
+            "--spends",
+            spends_path.to_str().expect("sp"),
+            "--now",
+            "1800000000",
+            "--mtp",
+            "1800000000",
         ],
         None,
     );
     assert_eq!(
-        ws_code, 0,
-        "seeded payee with cooling_off=0 must preserve active status: {ws_err}"
+        sp_net_code, 1,
+        "sync-spends --network testnet on regtest state.json must exit 1"
+    );
+    let (can_net_code, _, _) = run_bin(
+        &[
+            "cancel",
+            "--state",
+            state_path.to_str().expect("st"),
+            "--network",
+            "testnet",
+            "--txid",
+            &"11".repeat(32),
+        ],
+        None,
+    );
+    assert_eq!(
+        can_net_code, 1,
+        "cancel --network testnet on regtest state.json must exit 1"
     );
 
     // 4. `tpub` under `"mainnet"` refused, owner script in `payees` refused,

@@ -47,7 +47,7 @@ use serde_json::Value;
 
 use crate::codec::{
     base64_encode, format_display_txid, hex_encode, load_input_bytes, parse_display_txid,
-    parse_json_no_dup_keys, read_limited, read_utf8_file_limited, MAX_INPUT_BYTES,
+    parse_json_no_dup_keys, parse_network, read_limited, read_utf8_file_limited, MAX_INPUT_BYTES,
 };
 use crate::context::{parse_context_json, parse_intended_flag, LoadedContext};
 use crate::error::CliError;
@@ -92,8 +92,8 @@ USAGE:
   aegis-cli check --context <context.json> --psbt <file|-> [--state <state.json>] [OPTIONS]
   aegis-cli confirm --context <context.json> --state <state.json> --psbt <file|-> [OPTIONS]
   aegis-cli release --context <context.json> --state <state.json> --psbt <file|-> [OPTIONS]
-  aegis-cli cancel --state <state.json> --txid <txid_hex>
-  aegis-cli sync-spends --state <state.json> --spends <spends.json> --now <unix> --mtp <unix>
+  aegis-cli cancel --state <state.json> --txid <txid_hex> [--network <net>]
+  aegis-cli sync-spends --state <state.json> --spends <spends.json> --now <unix> --mtp <unix> [--network <net>]
   aegis-cli check-signed --context <context.json> --approved-psbt <file> --signed <file|-> [--state <state.json>] [OPTIONS]
 
 COMMON OPTIONS (check, confirm, release, check-signed):
@@ -785,11 +785,15 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
 fn run_cancel(args: &[String]) -> Result<RunOutput, CliError> {
     let mut state_path: Option<&str> = None;
     let mut txid_str: Option<&str> = None;
+    let mut network = None;
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--state" => state_path = Some(next_arg(args, &mut i, "--state")?),
             "--txid" => txid_str = Some(next_arg(args, &mut i, "--txid")?),
+            "--network" => {
+                network = Some(parse_network(next_arg(args, &mut i, "--network")?)?);
+            }
             other => {
                 return Err(CliError::Usage(format!(
                     "unknown option '{other}' for 'cancel'"
@@ -804,7 +808,10 @@ fn run_cancel(args: &[String]) -> Result<RunOutput, CliError> {
         txid_str.ok_or_else(|| CliError::Usage("'cancel' requires --txid <txid_hex>".into()))?;
     let txid = parse_display_txid(txid_hex)?;
 
-    let mut store = JsonStateStore::new(st_file);
+    let mut store = match network {
+        Some(net) => JsonStateStore::new_for_network(st_file, net),
+        None => JsonStateStore::new(st_file),
+    };
     let _state_lock = store.lock()?;
     let mut st = store.load_existing()?;
     match st.cancel(&mut store, &txid) {
@@ -827,12 +834,16 @@ fn run_sync_spends(args: &[String]) -> Result<RunOutput, CliError> {
     let mut spends_path: Option<&str> = None;
     let mut now: Option<u64> = None;
     let mut mtp: Option<u64> = None;
+    let mut network = None;
 
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--state" => state_path = Some(next_arg(args, &mut i, "--state")?),
             "--spends" => spends_path = Some(next_arg(args, &mut i, "--spends")?),
+            "--network" => {
+                network = Some(parse_network(next_arg(args, &mut i, "--network")?)?);
+            }
             "--now" => {
                 let v = next_arg(args, &mut i, "--now")?;
                 now = Some(
@@ -901,7 +912,10 @@ fn run_sync_spends(args: &[String]) -> Result<RunOutput, CliError> {
         ));
     }
 
-    let mut store = JsonStateStore::new(st_file);
+    let mut store = match network {
+        Some(net) => JsonStateStore::new_for_network(st_file, net),
+        None => JsonStateStore::new(st_file),
+    };
     let _state_lock = store.lock()?;
     let mut st = store.load_existing()?;
     st.observe_spends(&mut store, &parsed_spends, now_ts, mtp_ts)
