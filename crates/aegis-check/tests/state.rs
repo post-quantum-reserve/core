@@ -358,6 +358,13 @@ fn tightening_applies_to_a_waiting_payment_and_loosening_waits() {
     assert!(b.state.pending.is_empty());
     assert_eq!(b.state.rules.month_cap, 90_000);
     // The hold recorded a 100,000 limit; the limit is now lower, so not covered.
+    // Waiting for the release time would not help, so the cap is reported
+    // now rather than as too early.
+    assert!(matches!(
+        b.state.release(&mut store, b.ext(NOW + 2000), &q),
+        Err(Error::NotApprovable(Decision::Wait, ref fs))
+            if fs.contains(&Finding::MonthCapExceeded(102_000))
+    ));
     assert!(matches!(
         b.state.release(&mut store, b.ext(release), &q),
         Err(Error::NotApprovable(Decision::Wait, ref fs))
@@ -1406,6 +1413,30 @@ fn a_phone_clock_far_ahead_of_the_chain_dates_nothing() {
             Clocks::new(late, NOW)
         ),
         Err(Error::ClockAhead)
+    );
+    // The entry's own errors come first, as for `set`.
+    assert_eq!(
+        b.state.add_payee(
+            &mut s,
+            &account,
+            "bob".into(),
+            carol.clone(),
+            Method::Scanned,
+            86_400,
+            Clocks::new(late, NOW)
+        ),
+        Err(Error::DuplicateName)
+    );
+    assert_eq!(
+        b.state.add_address(
+            &mut s,
+            &account,
+            "nobody",
+            carol.clone(),
+            Method::Scanned,
+            Clocks::new(late, NOW)
+        ),
+        Err(Error::UnknownPayee)
     );
     b.state
         .add_address(

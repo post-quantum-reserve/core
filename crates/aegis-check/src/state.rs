@@ -452,12 +452,13 @@ impl State {
         if cooling_off < DAY {
             return Err(Error::CoolingOffTooShort);
         }
-        let added_at = clocks.date()?.get();
         if self.payees.iter().any(|e| e.name == name) {
             return Err(Error::DuplicateName);
         }
         let mut next = self.settled(clocks);
         next.check_new_script(account, &script)?;
+        // Dated last, as `set` is: the entry's own errors come first.
+        let added_at = clocks.date()?.get();
         next.payees.push(PayeeEntry {
             name,
             addresses: alloc::vec![PayeeAddress {
@@ -485,17 +486,15 @@ impl State {
         method: Method,
         clocks: Clocks,
     ) -> Result<(), Error<S::Error>> {
-        let added_at = clocks.date()?.get();
         let mut next = self.settled(clocks);
         next.check_new_script(account, &script)?;
-        next.entry_mut(name)
-            .ok_or(Error::UnknownPayee)?
-            .addresses
-            .push(PayeeAddress {
-                script,
-                added_at,
-                method,
-            });
+        let entry = next.entry_mut(name).ok_or(Error::UnknownPayee)?;
+        let added_at = clocks.date()?.get();
+        entry.addresses.push(PayeeAddress {
+            script,
+            added_at,
+            method,
+        });
         self.commit(store, next)
     }
 
@@ -718,7 +717,18 @@ impl State {
         // On the rules' clock: a release time passed on the phone clock alone
         // is still too early.
         if !clocks.rule().reached(u128::from(release_at)) {
-            return Err(Error::TooEarly { release_at });
+            // Too early only if waiting helps: the rules, read with both
+            // clocks at the release time and a sync then, must pass. A cap
+            // tightened during the hold, which the hold record does not
+            // cover, is reported now rather than at the release time.
+            let mut then = ctx.clone();
+            then.now = then.now.max(release_at);
+            then.chain.mtp = then.chain.mtp.max(release_at);
+            then.chain.synced_at = then.chain.synced_at.max(then.now);
+            if verdict(&findings(&then, p)) == Decision::Matched {
+                return Err(Error::TooEarly { release_at });
+            }
+            return Err(Error::NotApprovable(d, fs));
         }
         if d != Decision::Matched {
             return Err(Error::NotApprovable(d, fs));

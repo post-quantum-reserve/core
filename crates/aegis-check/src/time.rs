@@ -124,7 +124,9 @@ impl RuleTime {
 }
 
 impl Dated {
-    pub const fn get(self) -> u64 {
+    /// For storing the date only; inside the crate, so outside code cannot
+    /// compare a deadline with the later clock.
+    pub(crate) const fn get(self) -> u64 {
         self.0
     }
 
