@@ -27,8 +27,16 @@
 //!   signed transaction against the approved unsigned PSBT (§5.4), emitting the
 //!   verified broadcast transaction hex only on `MATCH` and surfacing §7 step 5
 //!   emergency self-transfer guidance on post-sign tampering.
+//! * `add-payee`, `add-payee-address`, `remove-payee`: durable §4.2 payee-book
+//!   administration with network-bound address / BIP 21 QR decoding, owner-script
+//!   refusal across active and pending windows, ≥24h cooling-off dating on
+//!   [`aegis_check::time::Clocks`], and immediate hold cancellation on removal.
+//! * `set-rule`, `show-state`: durable §4.3 policy and window administration
+//!   (immediate tightening even offline; 24h delayed loosening gated on fresh
+//!   chain sync and MTP clock-ahead bounds) and read-only state inspection.
 #![forbid(unsafe_code)]
 
+pub(crate) mod admin;
 pub mod chain_sync;
 pub mod codec;
 pub mod context;
@@ -91,14 +99,14 @@ enum RelayFormat {
 }
 
 #[derive(Default)]
-struct CommonOverrides {
-    intended: Option<String>,
-    allow_rbf: Option<bool>,
-    now: Option<u64>,
-    chain: ChainSyncOpts,
+pub(crate) struct CommonOverrides {
+    pub(crate) intended: Option<String>,
+    pub(crate) allow_rbf: Option<bool>,
+    pub(crate) now: Option<u64>,
+    pub(crate) chain: ChainSyncOpts,
 }
 
-struct NoopStore;
+pub(crate) struct NoopStore;
 
 impl state::Store for NoopStore {
     type Error = CliError;
@@ -119,13 +127,18 @@ USAGE:
   aegis-cli sync-chain --context <context.json> --electrum <host:port> [--chain-cache <chain.bin>] [--state <state.json>] [OPTIONS]
   aegis-cli sync-spends --state <state.json> --spends <spends.json> --now <unix> --mtp <unix> --network <net>
   aegis-cli check-signed --context <context.json> --approved-psbt <file> --signed <file|-> [--state <state.json>] [OPTIONS]
+  aegis-cli add-payee --context <context.json> --state <state.json> --name <name> --address <addr_or_bip21> --method <scanned|typed> [--cooling-off <secs>] [OPTIONS]
+  aegis-cli add-payee-address --context <context.json> --state <state.json> --name <name> --address <addr_or_bip21> --method <scanned|typed> [OPTIONS]
+  aegis-cli remove-payee --state <state.json> --name <name> (--network <net> | --context <context.json>) [--json]
+  aegis-cli set-rule --context <context.json> --state <state.json> --rule <rule>[=<val>] [--value <val>] [--payee <name>] [--chain <external|internal>] [OPTIONS]
+  aegis-cli show-state --state <state.json> (--context <context.json> | --network <net> [--now <unix> --mtp <unix>]) [OPTIONS]
 
 COMMON OPTIONS (check, confirm, release, check-signed):
   --intended <payee>:<sats>[:<address_or_script>]  Override intended payment (§5.2; also accepts
              | bitcoin:<addr>?amount=<btc>[&...]     a BIP 21 payment-request URI)
   --now <unix_seconds>                             Override phone clock timestamp
 
-CHAIN SOURCE OPTIONS (check, confirm, release, check-signed, sync-chain; §5.5):
+CHAIN SOURCE OPTIONS (check, confirm, release, check-signed, sync-chain, add-payee, add-payee-address, set-rule, show-state; §5.5):
   --electrum <host:port>                           Sync headers & Merkle-verified wallet txs via Electrum TCP
   --chain-cache <file.bin>                         Read/write durable ChainSource snapshot & header store
   --checkpoint <height>:<block_hash_hex>           Override pinned header checkpoint
@@ -134,6 +147,12 @@ CHAIN SOURCE OPTIONS (check, confirm, release, check-signed, sync-chain; §5.5):
 SYNC-CHAIN OPTIONS:
   --backfill-to <height>                           Backfill headers down to <height> before scanning
   --json                                           Emit deterministic JSON sync report
+
+PAYEE BOOK & RULE ADMINISTRATION (§4.2, §4.3):
+  --rule <fee_rate_cap|fee_cap|payment_cap|day_cap|month_cap|allow_rbf|
+          external_window|internal_window|window|payee_cap|payee_day_cap|
+          payee_month_cap|cooling_off>             Target rule for set-rule (per-payee caps accept 'none')
+  --json                                           Emit deterministic JSON output
 
 CHECK / CHECK-SIGNED OPTIONS:
   --json                                           Emit deterministic JSON output
@@ -148,13 +167,13 @@ CONFIRM / RELEASE OPTIONS:
   --format <base64|hex|ur|raw>                     Output encoding on MATCH (default: base64)
   --max-fragment-len <bytes>                       Max UR fragment size for --format ur (default: 120)
 
-Rule changes such as allow_rbf are not CLI flags on confirm or release: a
-looser rule takes effect only after the §5.6 delay (State::set).
+Rule changes such as allow_rbf are not CLI flags on confirm or release: use
+'set-rule' so a looser rule takes effect only after the §4.3 / §5.6 24h delay.
 
 INPUT LIMIT: payload files and stdin are refused above 16 MiB.
 
 EXIT CODES:
-  0  MATCH (or cancel / sync-chain / sync-spends success)
+  0  MATCH (or cancel / sync-chain / sync-spends / payee / rule / show-state success)
   1  CLI usage or configuration/file error
   2  WAIT (timed hold active or started)
   3  HOLD (missing evidence or soft policy refusal)
@@ -178,7 +197,7 @@ fn read_source(path: &str, stdin_bytes: Option<&[u8]>) -> Result<Vec<u8>, CliErr
     }
 }
 
-fn load_context_with_overrides_and_chain(
+pub(crate) fn load_context_with_overrides_and_chain(
     context_path: &str,
     overrides: &CommonOverrides,
     state_path: Option<&str>,
@@ -314,7 +333,7 @@ fn format_relay_output(
     }
 }
 
-fn parse_bool_arg(flag: &str, val: &str) -> Result<bool, CliError> {
+pub(crate) fn parse_bool_arg(flag: &str, val: &str) -> Result<bool, CliError> {
     match val {
         "true" | "1" => Ok(true),
         "false" | "0" => Ok(false),
@@ -324,7 +343,11 @@ fn parse_bool_arg(flag: &str, val: &str) -> Result<bool, CliError> {
     }
 }
 
-fn next_arg<'a>(args: &'a [String], idx: &mut usize, flag: &str) -> Result<&'a str, CliError> {
+pub(crate) fn next_arg<'a>(
+    args: &'a [String],
+    idx: &mut usize,
+    flag: &str,
+) -> Result<&'a str, CliError> {
     *idx += 1;
     args.get(*idx)
         .map(String::as_str)
@@ -352,7 +375,7 @@ fn evidence_warning(res: Result<(), CliError>) -> String {
     }
 }
 
-fn parse_chain_flag(
+pub(crate) fn parse_chain_flag(
     flag: &str,
     args: &[String],
     idx: &mut usize,
@@ -1516,7 +1539,9 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
                 msg.push_str(&format!("TAMPERING ALERT: {COMPROMISE_ADVISORY}\n"));
             }
             if needs_emergency_self_spend(&sc.findings) {
-                msg.push_str(&format!("EMERGENCY ACTION: {EMERGENCY_SELF_SPEND_ADVISORY}\n"));
+                msg.push_str(&format!(
+                    "EMERGENCY ACTION: {EMERGENCY_SELF_SPEND_ADVISORY}\n"
+                ));
             }
             msg.push_str(&ev_warn);
             Ok(RunOutput {
@@ -1554,8 +1579,13 @@ pub fn run(args: &[String], stdin_bytes: Option<&[u8]>) -> RunOutput {
         "sync-chain" => crate::chain_sync::run_sync_chain(&args[1..]),
         "sync-spends" => run_sync_spends(&args[1..]),
         "check-signed" => run_check_signed(&args[1..], stdin_bytes),
+        "add-payee" => crate::admin::run_add_payee(&args[1..]),
+        "add-payee-address" => crate::admin::run_add_payee_address(&args[1..]),
+        "remove-payee" => crate::admin::run_remove_payee(&args[1..]),
+        "set-rule" => crate::admin::run_set_rule(&args[1..]),
+        "show-state" => crate::admin::run_show_state(&args[1..]),
         other => Err(CliError::Usage(format!(
-            "unknown subcommand '{other}'; expected check, confirm, release, cancel, sync-chain, sync-spends, or check-signed"
+            "unknown subcommand '{other}'; expected check, confirm, release, cancel, sync-chain, sync-spends, check-signed, add-payee, add-payee-address, remove-payee, set-rule, or show-state"
         ))),
     };
 
