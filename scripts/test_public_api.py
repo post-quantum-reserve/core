@@ -95,6 +95,23 @@ class PublicApiTest(unittest.TestCase):
         names = [c.name for c in public_api.aegis_crates(self.cargo, self.root)]
         self.assertEqual(names, ["aegis-check", "aegis-jni", "aegis-qr", "aegis-qr-extra"])
 
+    def test_binary_only_crate_is_skipped_without_a_snapshot(self):
+        # Richard's Gemini pass on d75edd9: a bin-only crates/aegis-* package was refused.
+        tool = make_crate(self.root, "aegis-tool", "aegis-tool",
+                          tail='[[bin]]\nname = "aegis-tool"\npath = "src/main.rs"\n')
+        (tool / "src" / "lib.rs").unlink()
+        (tool / "src" / "main.rs").write_text("fn main() {}\n")
+        self.bless()
+        self.assertFalse((tool / "public-api.txt").exists())
+        code, out, _ = self.run_main()
+        self.assertEqual(code, 0)
+        self.assertIn("skipped aegis-tool: no library target", out)
+        self.assertFalse(any("aegis-tool" in c for c in self.cargo.calls if "-p" in c))
+        (tool / "public-api.txt").write_text("pub fn stale()\n")
+        code, out, _ = self.run_main()
+        self.assertEqual(code, 1)
+        self.assertIn("aegis-tool has no library target; remove crates/aegis-tool/public-api.txt", out)
+
     def test_crate_with_features_is_listed_with_and_without_them(self):
         # Richard's Gemini pass on d75edd9: moving an item behind a feature must show.
         make_crate(self.root, "aegis-chain", "aegis-chain", tail='[features]\ndefault = ["std"]\nstd = []\n')

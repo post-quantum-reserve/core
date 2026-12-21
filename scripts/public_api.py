@@ -6,6 +6,8 @@ other wallets link against it), so a refactor must not change its public
 API without a reviewer seeing it. Each such crate keeps its API, as listed
 by cargo-public-api, in crates/<crate>/public-api.txt. CI fails when the
 listed API differs from the snapshot, or when an Aegis crate has none.
+A crate with no library target (only binaries, such as aegis-cli would be)
+has no public API to list: it is skipped, and must not keep a snapshot.
 
     python3 scripts/public_api.py            # check (what CI runs)
     python3 scripts/public_api.py --bless    # rewrite the snapshots
@@ -66,6 +68,7 @@ class Crate(NamedTuple):
     name: str
     dir: Path
     featured: bool  # declares [features]: listed with and without them
+    lib: bool  # has a library target; binary-only crates are skipped
 
 
 def aegis_crates(runner: Runner, root: Path = ROOT) -> list[Crate]:
@@ -107,9 +110,8 @@ def aegis_crates(runner: Runner, root: Path = ROOT) -> list[Crate]:
             if pkg["name"].startswith("aegis-"):
                 raise SystemExit(f"{pkg['name']}: Aegis packages belong in crates/aegis-*/")
             continue
-        if not any(LIB_KINDS & set(t["kind"]) for t in pkg["targets"]):
-            raise SystemExit(f"{pkg['name']}: crates/aegis-* crates must have a library target")
-        by_dir[crate_dir] = Crate(pkg["name"], crate_dir, bool(pkg.get("features")))
+        lib = any(LIB_KINDS & set(t["kind"]) for t in pkg["targets"])
+        by_dir[crate_dir] = Crate(pkg["name"], crate_dir, bool(pkg.get("features")), lib)
     for manifest in manifests:  # nested ones too
         if manifest.parent not in by_dir:
             raise SystemExit(f"{manifest.relative_to(root)} is not a workspace member")
@@ -228,6 +230,14 @@ def check(bless: bool, runner: Runner, root: Path) -> int:
             rel = snapshot.relative_to(root)
             print(f"::error file={rel}::{rel} must be a regular file, not a link")
             failed.append(package)
+            continue
+        if not crate.lib:
+            if snapshot.exists():
+                rel = snapshot.relative_to(root)
+                print(f"::error file={rel}::{package} has no library target; remove {rel}")
+                failed.append(package)
+            else:
+                print(f"skipped {package}: no library target")
             continue
         snapshots[package] = snapshot.read_text(encoding="utf-8") if snapshot.is_file() else None
     before = tree_digest(root)
