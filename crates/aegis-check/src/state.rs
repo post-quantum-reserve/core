@@ -725,9 +725,10 @@ impl State {
             then.now = then.now.max(release_at);
             then.chain.mtp = then.chain.mtp.max(release_at);
             then.chain.synced_at = then.chain.synced_at.max(then.now);
-            if verdict(&findings(&then, p)) == Decision::Matched {
+            if d == Decision::Matched || verdict(&findings(&then, p)) == Decision::Matched {
                 return Err(Error::TooEarly { release_at });
             }
+            // Here `d` is WAIT: never a refusal paired with MATCH.
             return Err(Error::NotApprovable(d, fs));
         }
         if d != Decision::Matched {
