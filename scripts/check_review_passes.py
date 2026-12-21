@@ -42,6 +42,8 @@ CATEGORY_GLOBS = [
 CATEGORY_LABEL = "multi-pass-review"
 
 # G1-locked paths (must match the G1 job in .github/workflows/ci-gates.yml).
+# Extending package-wide *Spec.lean, lakefile.lean, and Axioms.lean G1 locks
+# to the older G2 packages is tracked on #266.
 G1_GLOBS = [
     "CONSTITUTION.md", "deny.toml", "LEDGER.json", "INCENTIVES.md", ".github/workflows/*",
     "lean/monetary-invariants/MonetaryInvariants/*Spec.lean",

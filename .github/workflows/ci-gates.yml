@@ -447,6 +447,8 @@ jobs:
           echo "::warning::G2 replay failed for $PKG (non-blocking); see the step logs above"
           echo "**G2 replay failed for \`$PKG\` (non-blocking).**" >> "$GITHUB_STEP_SUMMARY"
 
+  # Extending package-wide *Spec.lean, lakefile.lean, and Axioms.lean G1 locks
+  # to the older G2 packages is tracked on #266.
   g1-spec-lock:
     name: "G1: Spec-Lock Integrity Check"
     runs-on: ubuntu-latest
