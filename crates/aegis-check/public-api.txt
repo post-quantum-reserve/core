@@ -807,6 +807,8 @@ pub fn aegis_check::state::Error<E>::eq(&self, &Self) -> bool
 impl<E: core::cmp::PartialEq> core::marker::StructuralPartialEq for aegis_check::state::Error<E>
 impl<E: core::fmt::Debug> core::fmt::Debug for aegis_check::state::Error<E>
 pub fn aegis_check::state::Error<E>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<E> core::convert::From<aegis_check::time::ClockAhead> for aegis_check::state::Error<E>
+pub fn aegis_check::state::Error<E>::from(aegis_check::time::ClockAhead) -> Self
 pub enum aegis_check::state::Method
 pub aegis_check::state::Method::Scanned
 pub aegis_check::state::Method::TypedAndConfirmed
@@ -877,6 +879,8 @@ pub aegis_check::state::External::account: aegis_check::rules::Account
 pub aegis_check::state::External::chain: aegis_check::rules::ChainState
 pub aegis_check::state::External::intended: core::option::Option<aegis_check::rules::Intended>
 pub aegis_check::state::External::now: u64
+impl aegis_check::state::External
+pub fn aegis_check::state::External::clocks(&self) -> aegis_check::time::Clocks
 impl core::clone::Clone for aegis_check::state::External
 pub fn aegis_check::state::External::clone(&self) -> Self
 impl core::fmt::Debug for aegis_check::state::External
@@ -924,18 +928,18 @@ pub aegis_check::state::State::rules: aegis_check::rules::Rules
 pub aegis_check::state::State::spent: alloc::vec::Vec<aegis_check::rules::Txid>
 pub aegis_check::state::State::window: aegis_check::rules::PerChain<u32>
 impl aegis_check::state::State
-pub fn aegis_check::state::State::add_address<S: aegis_check::state::Store>(&mut self, &mut S, &aegis_check::rules::Account, &str, aegis_check::rules::Bytes, aegis_check::state::Method, u64, u64) -> core::result::Result<(), aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
-pub fn aegis_check::state::State::add_payee<S: aegis_check::state::Store>(&mut self, &mut S, &aegis_check::rules::Account, alloc::string::String, aegis_check::rules::Bytes, aegis_check::state::Method, u64, u64, u64) -> core::result::Result<(), aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
+pub fn aegis_check::state::State::add_address<S: aegis_check::state::Store>(&mut self, &mut S, &aegis_check::rules::Account, &str, aegis_check::rules::Bytes, aegis_check::state::Method, aegis_check::time::Clocks) -> core::result::Result<(), aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
+pub fn aegis_check::state::State::add_payee<S: aegis_check::state::Store>(&mut self, &mut S, &aegis_check::rules::Account, alloc::string::String, aegis_check::rules::Bytes, aegis_check::state::Method, u64, aegis_check::time::Clocks) -> core::result::Result<(), aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
 pub fn aegis_check::state::State::approval(&self, &aegis_check::rules::Txid) -> core::option::Option<&aegis_check::state::ApprovalRecord>
 pub fn aegis_check::state::State::cancel<S: aegis_check::state::Store>(&mut self, &mut S, &aegis_check::rules::Txid) -> core::result::Result<(), aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
 pub fn aegis_check::state::State::confirm<S: aegis_check::state::Store>(&mut self, &mut S, aegis_check::state::External, &aegis_check::rules::Psbt) -> core::result::Result<aegis_check::state::Confirmed, aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
 pub fn aegis_check::state::State::context(&self, aegis_check::state::External, &aegis_check::rules::Psbt) -> aegis_check::rules::Context
 pub fn aegis_check::state::State::new(aegis_check::rules::Rules) -> aegis_check::state::State
-pub fn aegis_check::state::State::observe_spends<S: aegis_check::state::Store>(&mut self, &mut S, &[(aegis_check::rules::OutPoint, aegis_check::rules::Txid, u64)], u64, u64) -> core::result::Result<(), aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
+pub fn aegis_check::state::State::observe_spends<S: aegis_check::state::Store>(&mut self, &mut S, &[(aegis_check::rules::OutPoint, aegis_check::rules::Txid, u64)], aegis_check::time::Clocks) -> core::result::Result<(), aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
 pub fn aegis_check::state::State::release<S: aegis_check::state::Store>(&mut self, &mut S, aegis_check::state::External, &aegis_check::rules::Psbt) -> core::result::Result<aegis_check::state::ShowQr, aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
 pub fn aegis_check::state::State::remove_payee<S: aegis_check::state::Store>(&mut self, &mut S, &str) -> core::result::Result<alloc::vec::Vec<aegis_check::rules::Txid>, aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
-pub fn aegis_check::state::State::set<S: aegis_check::state::Store>(&mut self, &mut S, aegis_check::state::Setting, u64, u64) -> core::result::Result<u64, aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
-pub fn aegis_check::state::State::settled(&self, u64) -> aegis_check::state::State
+pub fn aegis_check::state::State::set<S: aegis_check::state::Store>(&mut self, &mut S, aegis_check::state::Setting, aegis_check::time::Clocks) -> core::result::Result<u64, aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
+pub fn aegis_check::state::State::settled(&self, aegis_check::time::Clocks) -> aegis_check::state::State
 impl core::clone::Clone for aegis_check::state::State
 pub fn aegis_check::state::State::clone(&self) -> Self
 impl core::cmp::Eq for aegis_check::state::State
@@ -1017,6 +1021,67 @@ impl core::marker::StructuralPartialEq for aegis_check::summary::Summary
 pub fn aegis_check::summary::btc(u64) -> alloc::string::String
 pub fn aegis_check::summary::fee_rate(u64, u64) -> core::option::Option<alloc::string::String>
 pub fn aegis_check::summary::summarize(&aegis_check::rules::Context, &aegis_check::rules::Psbt, aegis_check::address::Network) -> aegis_check::summary::Summary
+pub mod aegis_check::time
+pub struct aegis_check::time::ClockAhead
+impl core::clone::Clone for aegis_check::time::ClockAhead
+pub fn aegis_check::time::ClockAhead::clone(&self) -> Self
+impl core::cmp::Eq for aegis_check::time::ClockAhead
+impl core::cmp::PartialEq for aegis_check::time::ClockAhead
+pub fn aegis_check::time::ClockAhead::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_check::time::ClockAhead
+pub fn aegis_check::time::ClockAhead::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_check::time::ClockAhead
+impl core::marker::StructuralPartialEq for aegis_check::time::ClockAhead
+impl<E> core::convert::From<aegis_check::time::ClockAhead> for aegis_check::state::Error<E>
+pub fn aegis_check::state::Error<E>::from(aegis_check::time::ClockAhead) -> Self
+pub struct aegis_check::time::Clocks
+impl aegis_check::time::Clocks
+pub const fn aegis_check::time::Clocks::date(self) -> core::result::Result<aegis_check::time::Dated, aegis_check::time::ClockAhead>
+pub const fn aegis_check::time::Clocks::new(u64, u64) -> aegis_check::time::Clocks
+pub const fn aegis_check::time::Clocks::rule(self) -> aegis_check::time::RuleTime
+pub fn aegis_check::time::Clocks::synced_within(self, u64, u64) -> bool
+impl core::clone::Clone for aegis_check::time::Clocks
+pub fn aegis_check::time::Clocks::clone(&self) -> Self
+impl core::cmp::Eq for aegis_check::time::Clocks
+impl core::cmp::PartialEq for aegis_check::time::Clocks
+pub fn aegis_check::time::Clocks::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_check::time::Clocks
+pub fn aegis_check::time::Clocks::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_check::time::Clocks
+impl core::marker::StructuralPartialEq for aegis_check::time::Clocks
+pub struct aegis_check::time::Dated(_)
+impl aegis_check::time::Dated
+pub const fn aegis_check::time::Dated::after(self, u64) -> u64
+impl core::clone::Clone for aegis_check::time::Dated
+pub fn aegis_check::time::Dated::clone(&self) -> Self
+impl core::cmp::Eq for aegis_check::time::Dated
+impl core::cmp::Ord for aegis_check::time::Dated
+pub fn aegis_check::time::Dated::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for aegis_check::time::Dated
+pub fn aegis_check::time::Dated::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for aegis_check::time::Dated
+pub fn aegis_check::time::Dated::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for aegis_check::time::Dated
+pub fn aegis_check::time::Dated::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_check::time::Dated
+impl core::marker::StructuralPartialEq for aegis_check::time::Dated
+pub struct aegis_check::time::RuleTime(_)
+impl aegis_check::time::RuleTime
+pub const fn aegis_check::time::RuleTime::reached(self, u128) -> bool
+impl core::clone::Clone for aegis_check::time::RuleTime
+pub fn aegis_check::time::RuleTime::clone(&self) -> Self
+impl core::cmp::Eq for aegis_check::time::RuleTime
+impl core::cmp::Ord for aegis_check::time::RuleTime
+pub fn aegis_check::time::RuleTime::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for aegis_check::time::RuleTime
+pub fn aegis_check::time::RuleTime::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for aegis_check::time::RuleTime
+pub fn aegis_check::time::RuleTime::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for aegis_check::time::RuleTime
+pub fn aegis_check::time::RuleTime::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_check::time::RuleTime
+impl core::marker::StructuralPartialEq for aegis_check::time::RuleTime
+pub const aegis_check::time::MAX_CLOCK_AHEAD: u64
 pub mod aegis_check::tx
 pub enum aegis_check::tx::ParseError
 pub aegis_check::tx::ParseError::BadWitness
