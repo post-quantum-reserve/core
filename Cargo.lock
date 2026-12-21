@@ -38,6 +38,7 @@ name = "aegis-jni"
 version = "0.1.0"
 dependencies = [
  "aegis-check",
+ "aegis-cli",
  "aegis-qr",
  "jni",
  "serde_json",

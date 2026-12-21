@@ -123,12 +123,18 @@ object Aegis {
         if (!ready()) return hold(RECOVERY)
         val c = chain.get() ?: return JSONObject().put("decision", "HOLD")
             .put("findings", org.json.JSONArray().put("No chain state yet. Import one on the Chain screen."))
-        return JSONObject(Native.appCheck(handle, psbt, c, now(), intended))
+        return decided(Native.appCheck(handle, psbt, c, now(), intended))
     }
 
     @Synchronized
     fun checkSigned(txid: String, returned: ByteArray): JSONObject =
-        if (ready()) JSONObject(Native.appCheckSigned(handle, txid, returned)) else hold(RECOVERY)
+        if (ready()) decided(Native.appCheckSigned(handle, txid, returned)) else hold(RECOVERY)
+
+    /** A check result; an answer without a decision (an error) is a HOLD. */
+    private fun decided(raw: String): JSONObject {
+        val r = JSONObject(raw)
+        return if (r.has("decision")) r else hold(r.optString("error", "internal error"))
+    }
 
 }
 

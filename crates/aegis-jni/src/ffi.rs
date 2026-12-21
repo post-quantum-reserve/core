@@ -49,12 +49,17 @@ fn failed(env: &mut JNIEnv, e: jni::errors::Error) -> String {
     format!("argument not readable: {e}")
 }
 
-/// Unwrap an argument or return its error as the export's JSON result.
+/// Unwrap an argument or return its error as the export's JSON result, by
+/// default `{"result": "error"}`; pass a shape for exports that answer in
+/// another one (the scanner's `{"state": "error"}`).
 macro_rules! take {
     ($env:ident, $e:expr) => {
+        take!($env, $e, err)
+    };
+    ($env:ident, $e:expr, $shape:expr) => {
         match $e {
             Ok(v) => v,
-            Err(m) => return out(&mut $env, &err(m)),
+            Err(m) => return out(&mut $env, &$shape(m)),
         }
     };
 }
@@ -102,7 +107,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_scannerReceive<'l>(
     h: jlong,
     frame: JString<'l>,
 ) -> jstring {
-    let frame = take!(env, jstr(&mut env, &frame));
+    let frame = take!(env, jstr(&mut env, &frame), |m: String| json!({"state": "error", "error": m}));
     if h == 0 {
         return out(&mut env, &json!({"state": "error", "error": "scanner closed"}));
     }

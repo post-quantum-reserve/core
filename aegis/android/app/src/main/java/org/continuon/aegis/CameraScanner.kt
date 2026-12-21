@@ -164,7 +164,9 @@ class CameraScanner(
             }
             if (text != null && text != last) {
                 last = text
-                mainExecutor.execute { onText(text) }
+                // stop() runs on the main thread, so a frame queued before it
+                // is dropped here rather than reaching a closed screen.
+                mainExecutor.execute { if (!stopped) onText(text) }
             }
         } finally {
             img.close()

@@ -141,7 +141,16 @@ fn state_err<E: core::fmt::Debug>(e: StateError<E>, n: Network) -> Value {
 /// account-level extended key whose depth matches the path, on `network`.
 pub fn parse_descriptor(d: &str, network: Network) -> R<Enrollment> {
     let d = d.trim();
-    let d = d.split('#').next().unwrap_or(d);
+    // BIP 380: a `#checksum` is optional, but one that is present must match.
+    let d = match d.rsplit_once('#') {
+        Some((body, sum)) => {
+            if aegis_cli::codec::descriptor_checksum(body).as_deref() != Some(sum) {
+                return Err("The descriptor checksum does not match; it may be mistyped or corrupted.".into());
+            }
+            body
+        }
+        None => d,
+    };
     let (kind, inner) = if let Some(r) = d.strip_prefix("wpkh(") {
         (ScriptKind::P2wpkh, r)
     } else if let Some(r) = d.strip_prefix("tr(") {

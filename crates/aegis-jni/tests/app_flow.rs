@@ -420,7 +420,14 @@ fn documents_are_strict() {
 #[test]
 fn descriptors() {
     assert!(parse_descriptor(DESCRIPTOR, Network::Mainnet).is_ok());
-    assert!(parse_descriptor(&format!("{DESCRIPTOR}#abcdefgh"), Network::Mainnet).is_ok());
+    // Checksum from the BIP 380 reference algorithm (Python, run separately).
+    assert!(parse_descriptor(&format!("{DESCRIPTOR}#aepek354"), Network::Mainnet).is_ok());
+    assert!(parse_descriptor(&format!("{DESCRIPTOR}#aepek355"), Network::Mainnet).is_err());
+    assert!(parse_descriptor(&format!("{DESCRIPTOR}#abcdefgh"), Network::Mainnet).is_err());
+    // A body that parses on its own, under the full descriptor's checksum.
+    let short = DESCRIPTOR.replace("/<0;1>/*", "");
+    assert!(parse_descriptor(&short, Network::Mainnet).is_ok());
+    assert!(parse_descriptor(&format!("{short}#aepek354"), Network::Mainnet).is_err());
     // A mainnet key on testnet, a wrong purpose, a missing origin.
     assert!(parse_descriptor(DESCRIPTOR, Network::Testnet).is_err());
     assert!(parse_descriptor(&DESCRIPTOR.replace("wpkh(", "tr("), Network::Mainnet).is_err());
