@@ -8,6 +8,7 @@ members = [
     "crates/aegis-check",
     "crates/aegis-chain",
     "crates/aegis-qr",
+    "crates/aegis-cli",
 ]
 
 [workspace.package]

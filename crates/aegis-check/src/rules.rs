@@ -3,6 +3,14 @@
 //! Every function here mirrors the Lean definition of the same name (in
 //! `snake_case`), in the same order, so a reviewer can read the two side by side.
 //! The Lean file is the specification; where the two differ, this file is wrong.
+//! Another exception is [`tally`] at the end, which has no Lean counterpart:
+//! the state layer's bookkeeping is tested, not modelled in Lean.
+//!
+//! Exceptions: `owner_keys` (after `locate`, which it equals as a map), and
+//! `OutputRole`, `output_roles`, `FundingSource`, `Funding`, `input_funding`
+//! and `release_time` (after `has_payee`) have no Lean counterpart. They
+//! expose `locate`, `classify` and `funding` and compute the §5.6 release time
+//! for the summary (§6) and the Relay rebuild (§3.1).
 //!
 //! Differences forced by machine integers, all chosen so the result equals the
 //! Lean result on every input this crate can represent:
@@ -465,7 +473,7 @@ fn need(ok: bool, f: Finding) -> Vec<Finding> {
     }
 }
 
-const DAY: u64 = 86400;
+pub const DAY: u64 = 86400;
 
 // ---------------------------------------------------------------- Timed hold (§5.6)
 
@@ -506,7 +514,7 @@ fn cooling_end(e: &Payee) -> u128 {
 }
 
 /// The limit a cap has now, if it is set (`capLimit`).
-fn cap_limit(ctx: &Context, c: &CapKind) -> Option<u64> {
+pub fn cap_limit(ctx: &Context, c: &CapKind) -> Option<u64> {
     // `nameLimit`: the lowest limit on any entry with this name, so a repeated
     // name cannot let a looser entry stand in for a tighter one.
     let lowest = |n: &str, f: fn(&Payee) -> Option<u64>| {
@@ -576,6 +584,21 @@ pub fn locate<'a>(a: &'a Account, s: &[u8]) -> Option<&'a DerivedKey> {
     a.keys
         .iter()
         .find(|k| k.script == s && (k.index as u64) < bound(a, k.chain))
+}
+
+/// `locate` as an ordered map built once: each script's first in-bound key,
+/// in table order, so `owner_keys(a).get(s) == locate(a, s)`. Not in Lean;
+/// it keeps callers that look up many scripts O(n log n).
+pub fn owner_keys(a: &Account) -> BTreeMap<&[u8], &DerivedKey> {
+    let mut owned = BTreeMap::new();
+    for k in a
+        .keys
+        .iter()
+        .filter(|k| (k.index as u64) < bound(a, k.chain))
+    {
+        owned.entry(k.script.as_slice()).or_insert(k);
+    }
+    owned
 }
 
 // ---------------------------------------------------------------- Funding evidence (§5.1#2)
@@ -675,15 +698,7 @@ impl<'a> View<'a> {
             .filter_map(|i| funding(ctx, taproot, i).map(|t| t.script.as_slice()))
             .collect();
         // Computed once so no rule is quadratic in outputs or table size.
-        let a = &ctx.account;
-        let mut owned = BTreeMap::new();
-        for k in a
-            .keys
-            .iter()
-            .filter(|k| (k.index as u64) < bound(a, k.chain))
-        {
-            owned.entry(k.script.as_slice()).or_insert(k);
-        }
+        let owned = owner_keys(&ctx.account);
         let mut payee_by_script = BTreeMap::new();
         let mut names_by_script: BTreeMap<&[u8], BTreeSet<&str>> = BTreeMap::new();
         for e in &ctx.payees {
@@ -917,6 +932,122 @@ fn is_self(v: &View, o: &Output) -> bool {
 
 fn has_payee(v: &View) -> bool {
     v.has_payee
+}
+
+/// What an output is to the owner (§5.1#4), for the summary (§6) and the
+/// Relay rebuild (§3.1). Not part of the Lean rules: it exposes `classify`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OutputRole {
+    Payee(alloc::string::String),
+    Change(DerivedKey),
+    SelfOut(DerivedKey),
+    Unknown,
+}
+
+/// Every output's role, in transaction order.
+pub fn output_roles(ctx: &Context, p: &Psbt) -> Vec<OutputRole> {
+    let v = View::new(ctx, p);
+    p.outputs
+        .iter()
+        .map(|o| match classify(&v, o) {
+            OutputClass::Payee(e) => OutputRole::Payee(e.name.clone()),
+            OutputClass::Change(k) => OutputRole::Change(k.clone()),
+            OutputClass::SelfOut(k) => OutputRole::SelfOut(k.clone()),
+            OutputClass::Unknown => OutputRole::Unknown,
+        })
+        .collect()
+}
+
+/// Where an input's funding amount and script came from (§5.1#2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FundingSource {
+    /// A hash-checked `NON_WITNESS_UTXO` or the phone's own chain source.
+    Verified,
+    /// An unchecked Taproot `WITNESS_UTXO`, accepted only because every input
+    /// is Taproot. A BIP 341 signature commits to it, so a false value only
+    /// makes the signature invalid, but the phone has not verified it.
+    TaprootClaim,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Funding {
+    pub txout: TxOut,
+    pub source: FundingSource,
+}
+
+/// Every input's funding output as the rules established it (§5.1#2), with
+/// its source, in input order (not part of the Lean rules: it exposes
+/// `funding`); `None` where no acceptable evidence exists.
+pub fn input_funding(ctx: &Context, p: &Psbt) -> Vec<Option<Funding>> {
+    let v = View::new(ctx, p);
+    p.inputs
+        .iter()
+        .map(|i| {
+            v.funding(i).map(|t| Funding {
+                txout: t.clone(),
+                source: if trusted(ctx, i).is_some() {
+                    FundingSource::Verified
+                } else {
+                    FundingSource::TaprootClaim
+                },
+            })
+        })
+        .collect()
+}
+
+/// The release time a WAIT would get if the owner confirmed it at `ctx.now`
+/// (§5.6): the end of the cooling-off period of every payee entry an output
+/// pays that is still cooling off and, when a cap is exceeded, a day after
+/// Confirm: the recorded Confirm when this transaction's hold record covers
+/// that cap, otherwise now, since a fresh Confirm is needed. Release also
+/// waits for the median time past (§5.6), so the result can be below
+/// `ctx.now` while the chain lags. Not part of the Lean rules: no Lean
+/// statement covers it. `relay_summary.rs` checks it against the rules on
+/// every Lean WAIT vector (released at it, still WAIT a second earlier). Entries
+/// are found by script, as the rules find them, so two entries sharing a name
+/// cannot give the wrong one. Exact, like the rules' time sums. `None` when
+/// nothing is held.
+pub fn release_time(ctx: &Context, p: &Psbt, fs: &[Finding]) -> Option<u128> {
+    let now = clock(ctx, p) as u128;
+    let v = View::new(ctx, p);
+    let cooling = fs
+        .iter()
+        .any(|f| matches!(f, Finding::PayeeCoolingOff(_)))
+        .then(|| {
+            p.outputs
+                .iter()
+                .filter_map(|o| v.payee_of(&o.txout.script))
+                .map(cooling_end)
+                .filter(|&end| end > now)
+                .max()
+        })
+        .flatten();
+    let hold = hold_for(ctx, p);
+    let held = |c: CapKind| {
+        hold.filter(|h| covers(ctx, h, &c))
+            .map(|h| plus(h.confirmed_at, DAY))
+    };
+    let cap = fs
+        .iter()
+        .filter_map(|f| {
+            // A cap the hold record covers releases a day after the recorded
+            // Confirm; any other needs a fresh Confirm, a day after now.
+            let kind = match f {
+                Finding::PayeeCapExceeded(n) => CapKind::Payee(n.clone()),
+                Finding::PayeeDayCapExceeded(n) => CapKind::PayeeDay(n.clone()),
+                Finding::PayeeMonthCapExceeded(n) => CapKind::PayeeMonth(n.clone()),
+                Finding::PaymentCapExceeded(_) => CapKind::Payment,
+                Finding::DayCapExceeded(_) => CapKind::Day,
+                Finding::MonthCapExceeded(_) => CapKind::Month,
+                Finding::HoldNotReleased => {
+                    return hold.map(|h| plus(h.confirmed_at, DAY));
+                }
+                _ => return None,
+            };
+            Some(held(kind).unwrap_or_else(|| plus(ctx.now, DAY)))
+        })
+        .max();
+    cooling.max(cap)
 }
 
 pub fn output_key_allowed(a: &Account, v: u32, owner_output: bool, k: OutputKey) -> bool {
@@ -1373,4 +1504,62 @@ pub fn funding_outputs(ctx: &Context, p: &Psbt) -> Option<Vec<TxOut>> {
 /// **The checker rules.**
 pub fn check(ctx: &Context, p: &Psbt) -> Decision {
     verdict(&findings(ctx, p))
+}
+
+// ---------------------------------------------------------------- Approval tally (not in Lean)
+
+/// What an approval records (§5.2, §5.3): the wallet-wide debit, the amount
+/// paid to each payee, and the change and self scripts to reserve. This is not
+/// part of the Lean `check`; it reads the same classification and sums the
+/// rules use, so the state layer ([`crate::state`]) never classifies outputs
+/// itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tally {
+    /// Verified inputs minus change and self outputs: payee outputs plus fee.
+    /// Zero for an owner-only transfer, which the debit caps exempt.
+    pub debit: u64,
+    /// Amount paid to each payee in this transaction, by name, nonzero only.
+    pub paid: Vec<(alloc::string::String, u64)>,
+    /// Scripts of the change and self outputs.
+    pub owner_scripts: Vec<Bytes>,
+}
+
+/// The tally, or `None` while some input's funding is not established or an
+/// amount is out of range. It is meaningful only for a MATCH or WAIT.
+pub fn tally(ctx: &Context, p: &Psbt) -> Option<Tally> {
+    let v = View::new(ctx, p);
+    let in_sum = sum_values(v.funding_all()?);
+    if in_sum > MAX_MONEY || out_sum(p) > in_sum {
+        return None;
+    }
+    // §5.2: owner-only transfers are exempt from the debit caps, so they
+    // record no debit for later rolling windows either (`owner_only`).
+    let debit = if owner_only(&v) {
+        0
+    } else {
+        u64::try_from(in_sum - owner_return(&v)).ok()?
+    };
+    let mut paid = Vec::new();
+    // Amounts are keyed by name: an entry whose name is already counted adds
+    // nothing, since the per-name total covers every entry with that name.
+    for e in &ctx.payees {
+        if paid.iter().any(|(n, _)| *n == e.name) {
+            continue;
+        }
+        let a = u64::try_from(v.paid_to(e)).ok()?;
+        if a > 0 {
+            paid.push((e.name.clone(), a));
+        }
+    }
+    let owner_scripts = p
+        .outputs
+        .iter()
+        .filter(|o| is_change(&v, o) || is_self(&v, o))
+        .map(|o| o.txout.script.clone())
+        .collect();
+    Some(Tally {
+        debit,
+        paid,
+        owner_scripts,
+    })
 }

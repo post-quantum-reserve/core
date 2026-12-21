@@ -975,3 +975,59 @@ fn fee_recheck_is_exact_at_the_cap() {
         );
     }
 }
+
+/// Richard's Gemini pass on #258 (c8103cb): an unfinalized return carrying a
+/// changed transaction is `NotApproved` whatever its signature records hold,
+/// not `NotFinalizable`.
+#[test]
+fn a_changed_unsigned_return_is_not_approved_before_finalizing() {
+    for name in NAMES {
+        let r = load(name);
+        let (a, signed, _) = approval(&r);
+        let mut changed = a.tx().clone();
+        changed.outputs[0].value -= 1;
+        // One signature per input, as the signer would return it.
+        rejects(
+            &a,
+            &signed_psbt(&changed, &signed, false),
+            &format!("{name}: changed output, signed"),
+            SignedFinding::NotApproved,
+        );
+        // One input finalized, the rest left with their signatures (and, for
+        // a single input, a finalized return).
+        let mut mixed = b"psbt\xff".to_vec();
+        record(&mut mixed, 0x00, &[], &changed.serialize_no_witness());
+        mixed.push(0);
+        for (n, i) in signed.inputs.iter().enumerate() {
+            if n == 0 {
+                let mut w = Vec::new();
+                tx::write_compact(&mut w, i.witness.len() as u64);
+                for item in &i.witness {
+                    tx::write_var_bytes(&mut w, item);
+                }
+                record(&mut mixed, 0x08, &[], &w);
+            } else {
+                record(&mut mixed, 0x02, &i.witness[1], &i.witness[0]);
+            }
+            mixed.push(0);
+        }
+        mixed.resize(mixed.len() + changed.outputs.len(), 0);
+        rejects(
+            &a,
+            &mixed,
+            &format!("{name}: changed output, partly finalized"),
+            SignedFinding::NotApproved,
+        );
+        // No signature records at all.
+        let mut bare = b"psbt\xff".to_vec();
+        record(&mut bare, 0x00, &[], &changed.serialize_no_witness());
+        bare.push(0);
+        bare.resize(bare.len() + changed.inputs.len() + changed.outputs.len(), 0);
+        rejects(
+            &a,
+            &bare,
+            &format!("{name}: changed output, unsigned"),
+            SignedFinding::NotApproved,
+        );
+    }
+}
