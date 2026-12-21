@@ -834,3 +834,40 @@ fn concurrent_confirms_on_one_state_file_never_both_match() {
         assert_eq!(doc["approvals"].as_array().map(Vec::len), Some(1), "round {round}");
     }
 }
+
+#[test]
+fn release_refused_with_tampering_findings_shows_the_tampering_alert() {
+    // Held over a cap at Confirm; at release the account no longer derives the
+    // change (another descriptor), so release REJECTs with unknown_output and
+    // must print the §7 alert, as confirm does.
+    let fixtures: Value = serde_json::from_str(&data_file("p01_fixtures.json")).expect("fixtures");
+    let tap: Value =
+        serde_json::from_str(&data_file("taproot_regtest_recording.json")).expect("taproot");
+    let tmp = TempDir::new("release_tamper");
+    let mut ctx_doc = fixtures["context"].clone();
+    ctx_doc["rules"]["payment_cap"] = json!(40_000);
+    let ctx0 = tmp.write("ctx0.json", &serde_json::to_vec(&ctx_doc).expect("ctx"));
+    let psbt = tmp.write("p01_00.b64", p01_case(&fixtures, "p01_00").as_bytes());
+    let st = tmp.path.join("state.json");
+    let (st_s, psbt_s) = (st.to_str().expect("p"), psbt.to_str().expect("p"));
+    let (code, _, err) = run_bin(
+        &["confirm", "--context", ctx0.to_str().expect("p"), "--state", st_s, "--psbt", psbt_s],
+        None,
+    );
+    assert_eq!(code, 2, "{err}");
+
+    let later = ctx_doc["now"].as_u64().expect("now") + 2 * 86_400;
+    ctx_doc["now"] = json!(later);
+    ctx_doc["chain"]["mtp"] = json!(later);
+    ctx_doc["chain"]["synced_at"] = json!(later - 60);
+    ctx_doc["account"]["descriptor"] = tap["context"]["account"]["descriptor"].clone();
+    let ctx1 = tmp.write("ctx1.json", &serde_json::to_vec(&ctx_doc).expect("ctx"));
+    let (code, out, err) = run_bin(
+        &["release", "--context", ctx1.to_str().expect("p"), "--state", st_s, "--psbt", psbt_s],
+        None,
+    );
+    assert_eq!(code, 4, "{err}");
+    assert!(out.is_empty());
+    assert!(err.contains("unknown_output"), "{err}");
+    assert!(err.contains("TAMPERING ALERT:"), "{err}");
+}

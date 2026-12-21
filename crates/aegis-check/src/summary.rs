@@ -48,8 +48,10 @@ pub struct InputLine {
     /// The txid as block explorers display it (byte-reversed hex).
     pub txid_display: String,
     /// The amount, or `None` when the checker could not establish it, when
-    /// any finding disputes this input's funding, or when it rests on a
-    /// Taproot `WITNESS_UTXO` claim in an account that is not Taproot.
+    /// any finding disputes this input's funding or the transaction spends it
+    /// twice, or when it rests on a Taproot `WITNESS_UTXO` claim in an account
+    /// that is not Taproot or claims a script the owner does not hold. A
+    /// verified amount is shown even for a script the owner does not hold.
     pub sats: Option<u64>,
     /// Where `sats` came from; `None` exactly when `sats` is.
     pub source: Option<FundingSource>,

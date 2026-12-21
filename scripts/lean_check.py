@@ -53,7 +53,8 @@ EXPORTER = Path(__file__).resolve().with_name("lean_export.lean")
 NAME_PART = re.compile(r"«([^»]*)»|([^.«»]+)")
 # Lake settings that move sources or build outputs; coverage assumes the defaults
 DIR_KEYS = {"srcDir": ".", "buildDir": ".lake/build", "leanLibDir": "lib/lean",
-            "lakeDir": ".lake", "packagesDir": ".lake/packages"}
+            "lakeDir": ".lake", "packagesDir": ".lake/packages",
+            "manifestFile": "lake-manifest.json"}
 
 
 def lean_name(name: str) -> tuple[str, ...]:
@@ -61,6 +62,8 @@ def lean_name(name: str) -> tuple[str, ...]:
 
     Components stay separate, so `«A.B»` (file A.B.lean) and `A.B` (file A/B.lean) differ.
     """
+    if not isinstance(name, str):
+        raise ValueError(f"not a Lean module name: {name!r}")
     parts, i = [], 0
     while True:
         part = NAME_PART.match(name, i)
@@ -78,6 +81,27 @@ def lean_name(name: str) -> tuple[str, ...]:
     return tuple(parts)
 
 
+def sibling_package(pkg: Path, name, where) -> None:
+    """Refuse a dependency that is not a sibling package (lean/<dep>, with its own replay leg)."""
+    if not isinstance(where, str):
+        raise ValueError(f"dependency {name!r} is not a local path")
+    where = (pkg / where).resolve()
+    if where == pkg.resolve() or where.parent != pkg.resolve().parent or not any(
+            (where / f).is_file() for f in ("lakefile.lean", "lakefile.toml")):
+        raise ValueError(f"dependency {name!r} is not a sibling package")
+
+
+def check_requires(pkg: Path, config: dict) -> None:
+    """Every `require` in the configuration must be a path to a sibling package.
+
+    This holds whether or not a lake-manifest.json has been written yet.
+    """
+    for req in config.get("require", []):
+        if not isinstance(req, dict) or set(req) - {"name", "path"}:
+            raise ValueError(f"require {req!r} is not a plain path dependency")
+        sibling_package(pkg, req.get("name"), req.get("path"))
+
+
 def check_package(pkg: Path) -> None:
     """Refuse nested Lake packages and dependencies that are not sibling packages.
 
@@ -90,13 +114,9 @@ def check_package(pkg: Path) -> None:
     manifest = pkg / "lake-manifest.json"
     if manifest.is_file():
         for dep in json.loads(manifest.read_text()).get("packages", []):
-            if dep.get("type") != "path":
-                raise ValueError(f"dependency {dep.get('name')!r} is not a local path")
-            # a sibling package (lean/<dep>) is replayed by its own matrix leg
-            where = (pkg / dep.get("dir", "")).resolve()
-            if where.parent != pkg.resolve().parent or not any(
-                    (where / f).is_file() for f in ("lakefile.lean", "lakefile.toml")):
-                raise ValueError(f"dependency {dep.get('name')!r} is not a sibling package")
+            if not isinstance(dep, dict) or dep.get("type") != "path":
+                raise ValueError(f"dependency {dep!r} is not a local path")
+            sibling_package(pkg, dep.get("name"), dep.get("dir"))
 
 
 def lake_config(pkg: Path) -> dict:
@@ -108,6 +128,7 @@ def lake_config(pkg: Path) -> dict:
     if (pkg / "lakefile.toml").is_file():
         config = tomllib.loads((pkg / "lakefile.toml").read_text())
         check_dirs(config)
+        check_requires(pkg, config)
         return config
     if not (pkg / "lakefile.lean").is_file():
         return {}
@@ -117,15 +138,22 @@ def lake_config(pkg: Path) -> dict:
                        stdout=subprocess.DEVNULL)
         config = tomllib.loads(out.read_text())
     check_dirs(config)
+    check_requires(pkg, config)
     return config
 
 
 def check_dirs(config: dict) -> None:
     """Refuse a package that moves sources or build outputs (coverage assumes the defaults)."""
-    targets = [config] + config.get("lean_lib", []) + config.get("lean_exe", [])
+    targets = [config]
+    for kind in ("lean_lib", "lean_exe"):
+        tables = config.get(kind, [])
+        if not isinstance(tables, list) or not all(isinstance(t, dict) for t in tables):
+            raise ValueError(f"{kind} must be an array of tables ([[{kind}]])")
+        targets += tables
     for table in targets:
         for key, default in DIR_KEYS.items():
-            if key in table and table[key].rstrip("/") not in (default, f"./{default}"):
+            if key in table and (not isinstance(table[key], str)
+                                 or table[key].rstrip("/") not in (default, f"./{default}")):
                 raise ValueError(f"non-default {key} = {table[key]!r} is not supported")
 
 
@@ -158,7 +186,11 @@ def module_name(rel: Path) -> tuple[str, ...]:
 
 
 def is_manifest(text: str) -> bool:
-    """The AxiomCheck.lean format, parsed as listedTheorems in lean/*/Axioms.lean parses it."""
+    """The AxiomCheck.lean format, parsed as listedTheorems in lean/*/Axioms.lean parses it.
+
+    It must list at least one theorem: an empty manifest audits nothing, so it is a module.
+    """
+    listed = False
     for raw in text.split("\n"):
         line = raw.replace("\r", "").replace("\t", " ").split("--")[0]
         words = line.split(" ")
@@ -166,7 +198,8 @@ def is_manifest(text: str) -> bool:
         if not (words == [] or (len(words) == 2 and words[0] == "import")
                 or (len(words) == 3 and words[:2] == ["#print", "axioms"])):
             return False
-    return True
+        listed = listed or len(words) == 3
+    return listed
 
 
 def uncovered(pkg: Path, mods: list[Path] | None = None) -> list[str]:
@@ -230,8 +263,8 @@ def main(argv=None) -> int:
     try:  # the lakefile is evaluated once; OSError includes a missing `lake`
         libs, exes = split_modules(args.pkg) if args.pkg.is_dir() else ([], [])
         missing = uncovered(args.pkg, libs + exes)
-    except (OSError, ValueError, KeyError, AttributeError, subprocess.CalledProcessError,
-            tomllib.TOMLDecodeError) as err:  # json.JSONDecodeError is a ValueError
+    except (OSError, ValueError, KeyError, AttributeError, TypeError,
+            subprocess.CalledProcessError, tomllib.TOMLDecodeError) as err:  # json.JSONDecodeError is a ValueError
         print(f"::error::{args.pkg}: cannot read the Lake configuration: {err}", file=sys.stderr)
         return 1
     if not libs + exes:
@@ -240,22 +273,30 @@ def main(argv=None) -> int:
     coverage = (f"all {len(libs)} modules and {len(exes)} exe roots built" if not missing
                 else "missing " + ", ".join(missing))
     if missing:
+        hint = (" (a lean_exe root must be a default target: add @[default_target])"
+                if any(Path(m) in exes for m in missing) else "")
         print(f"::error::{args.pkg}: no fresh .olean from the default targets: "
-              f"{', '.join(missing)}",
+              f"{', '.join(missing)}{hint}",
               file=sys.stderr)
 
     start = time.monotonic()
     if missing:
         code, result = 1, "not run"
     else:
-        code = replay(args.pkg, libs, exes, args.paranoid)
+        try:
+            code = replay(args.pkg, libs, exes, args.paranoid)
+        except OSError as err:  # e.g. `lake` missing for a lakefile.toml-only package
+            print(f"::error::{args.pkg}: cannot run the replay: {err}", file=sys.stderr)
+            code = 1
         result = "accepted" if code == 0 else f"failed (exit {code})"
         if code:
             print(f"::error::{args.pkg}: external checker replay failed (exit {code})",
                   file=sys.stderr)
     wall = time.monotonic() - start
 
-    rss_mib = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss // 1024
+    # ru_maxrss is in KiB on Linux and in bytes on macOS
+    rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    rss_mib = rss // (1 << 20) if sys.platform == "darwin" else rss // 1024
     print(f"| `{args.pkg}` | {coverage} | {result} | {wall / 60:.1f} min | {rss_mib} MiB |")
     return 1 if missing or code else 0
 

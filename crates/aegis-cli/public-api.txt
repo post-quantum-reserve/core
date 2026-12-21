@@ -1,0 +1,109 @@
+pub mod aegis_cli
+pub mod aegis_cli::codec
+pub const aegis_cli::codec::MAX_INPUT_BYTES: u64
+pub fn aegis_cli::codec::base64_decode(&str) -> core::result::Result<alloc::vec::Vec<u8>, aegis_cli::error::CliError>
+pub fn aegis_cli::codec::base64_encode(&[u8]) -> alloc::string::String
+pub fn aegis_cli::codec::create_new_file(&std::path::Path) -> core::result::Result<std::fs::File, aegis_cli::error::CliError>
+pub fn aegis_cli::codec::decode_address(aegis_check::address::Network, &str) -> core::result::Result<alloc::vec::Vec<u8>, aegis_cli::error::CliError>
+pub fn aegis_cli::codec::decode_base58check_address(aegis_check::address::Network, &str) -> core::result::Result<alloc::vec::Vec<u8>, aegis_cli::error::CliError>
+pub fn aegis_cli::codec::descriptor_checksum(&str) -> core::option::Option<alloc::string::String>
+pub fn aegis_cli::codec::format_display_txid(&[u8; 32]) -> alloc::string::String
+pub fn aegis_cli::codec::hex_decode(&str) -> core::result::Result<alloc::vec::Vec<u8>, aegis_cli::error::CliError>
+pub fn aegis_cli::codec::hex_encode(&[u8]) -> alloc::string::String
+pub fn aegis_cli::codec::load_input_bytes(&[u8]) -> core::result::Result<alloc::vec::Vec<u8>, aegis_cli::error::CliError>
+pub fn aegis_cli::codec::network_name(aegis_check::address::Network) -> &'static str
+pub fn aegis_cli::codec::parse_bip32_path(&str) -> core::result::Result<alloc::vec::Vec<u32>, aegis_cli::error::CliError>
+pub fn aegis_cli::codec::parse_descriptor(&str) -> core::result::Result<aegis_check::bip32::Enrollment, aegis_cli::error::CliError>
+pub fn aegis_cli::codec::parse_display_txid(&str) -> core::result::Result<[u8; 32], aegis_cli::error::CliError>
+pub fn aegis_cli::codec::parse_internal_txid(&str) -> core::result::Result<[u8; 32], aegis_cli::error::CliError>
+pub fn aegis_cli::codec::parse_network(&str) -> core::result::Result<aegis_check::address::Network, aegis_cli::error::CliError>
+pub fn aegis_cli::codec::read_limited<R: alloc::io::read::Read>(R, &str) -> core::result::Result<alloc::vec::Vec<u8>, aegis_cli::error::CliError>
+pub fn aegis_cli::codec::sync_parent_dir(&std::path::Path) -> core::result::Result<(), aegis_cli::error::CliError>
+pub fn aegis_cli::codec::temp_name(&str) -> alloc::string::String
+pub mod aegis_cli::context
+pub struct aegis_cli::context::LoadedContext
+pub aegis_cli::context::LoadedContext::ctx: aegis_check::rules::Context
+pub aegis_cli::context::LoadedContext::network: aegis_check::address::Network
+pub aegis_cli::context::LoadedContext::prev_txs: alloc::vec::Vec<aegis_check::tx::Tx>
+impl core::clone::Clone for aegis_cli::context::LoadedContext
+pub fn aegis_cli::context::LoadedContext::clone(&self) -> Self
+impl core::fmt::Debug for aegis_cli::context::LoadedContext
+pub fn aegis_cli::context::LoadedContext::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub fn aegis_cli::context::parse_context_json(&str) -> core::result::Result<aegis_cli::context::LoadedContext, aegis_cli::error::CliError>
+pub fn aegis_cli::context::parse_intended_flag(aegis_check::address::Network, &str) -> core::result::Result<aegis_check::rules::Intended, aegis_cli::error::CliError>
+pub mod aegis_cli::error
+pub enum aegis_cli::error::CliError
+pub aegis_cli::error::CliError::Config(alloc::string::String)
+pub aegis_cli::error::CliError::Io(alloc::string::String)
+pub aegis_cli::error::CliError::UnreadableInput(alloc::string::String)
+pub aegis_cli::error::CliError::Usage(alloc::string::String)
+impl core::clone::Clone for aegis_cli::error::CliError
+pub fn aegis_cli::error::CliError::clone(&self) -> Self
+impl core::cmp::Eq for aegis_cli::error::CliError
+impl core::cmp::PartialEq for aegis_cli::error::CliError
+pub fn aegis_cli::error::CliError::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_cli::error::CliError
+pub fn aegis_cli::error::CliError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for aegis_cli::error::CliError
+pub fn aegis_cli::error::CliError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_cli::error::CliError
+pub mod aegis_cli::evidence
+pub struct aegis_cli::evidence::PreSignEvidence<'a>
+pub aegis_cli::evidence::PreSignEvidence::decision: aegis_check::rules::Decision
+pub aegis_cli::evidence::PreSignEvidence::findings: &'a [aegis_check::rules::Finding]
+pub aegis_cli::evidence::PreSignEvidence::malformed_reason: core::option::Option<&'a str>
+pub aegis_cli::evidence::PreSignEvidence::network: aegis_check::address::Network
+pub aegis_cli::evidence::PreSignEvidence::raw_bytes: &'a [u8]
+pub aegis_cli::evidence::PreSignEvidence::recorded_at: u64
+pub aegis_cli::evidence::PreSignEvidence::txid: core::option::Option<aegis_check::rules::Txid>
+pub const aegis_cli::evidence::COMPROMISE_ADVISORY: &str
+pub const aegis_cli::evidence::EMERGENCY_SELF_SPEND_ADVISORY: &str
+pub fn aegis_cli::evidence::export_postsign_evidence(&str, u64, aegis_check::address::Network, aegis_check::rules::Decision, aegis_check::rules::Txid, &[u8], &[aegis_check::signed::SignedFinding]) -> core::result::Result<(), aegis_cli::error::CliError>
+pub fn aegis_cli::evidence::export_presign_evidence(&str, &aegis_cli::evidence::PreSignEvidence<'_>) -> core::result::Result<(), aegis_cli::error::CliError>
+pub fn aegis_cli::evidence::has_presign_tampering(&[aegis_check::rules::Finding]) -> bool
+pub fn aegis_cli::evidence::is_postsign_tampering(&aegis_check::signed::SignedFinding) -> bool
+pub fn aegis_cli::evidence::is_presign_tampering(&aegis_check::rules::Finding) -> bool
+pub fn aegis_cli::evidence::needs_emergency_self_spend(&[aegis_check::signed::SignedFinding]) -> bool
+pub mod aegis_cli::report
+pub const aegis_cli::report::EXIT_ERROR: i32
+pub const aegis_cli::report::EXIT_HOLD: i32
+pub const aegis_cli::report::EXIT_MATCH: i32
+pub const aegis_cli::report::EXIT_REJECT: i32
+pub const aegis_cli::report::EXIT_WAIT: i32
+pub fn aegis_cli::report::decision_exit_code(aegis_check::rules::Decision) -> i32
+pub fn aegis_cli::report::decision_name(aegis_check::rules::Decision) -> &'static str
+pub fn aegis_cli::report::finding_label(&aegis_check::rules::Finding) -> alloc::string::String
+pub fn aegis_cli::report::finding_tag(&aegis_check::rules::Finding) -> &'static str
+pub fn aegis_cli::report::finding_to_json(&aegis_check::rules::Finding) -> serde_json::value::Value
+pub fn aegis_cli::report::malformed_detail(&aegis_check::psbt::Malformed) -> alloc::string::String
+pub fn aegis_cli::report::render_signed_json(&aegis_check::signed::SignedCheck, core::option::Option<[u8; 32]>) -> alloc::string::String
+pub fn aegis_cli::report::render_summary_human(&aegis_check::summary::Summary) -> alloc::string::String
+pub fn aegis_cli::report::render_summary_json(&aegis_check::summary::Summary) -> alloc::string::String
+pub fn aegis_cli::report::render_undecoded(aegis_check::rules::Decision, aegis_check::address::Network, &str, &str, bool) -> alloc::string::String
+pub fn aegis_cli::report::signed_finding_tag(&aegis_check::signed::SignedFinding) -> &'static str
+pub mod aegis_cli::state_store
+pub struct aegis_cli::state_store::JsonStateStore
+impl aegis_cli::state_store::JsonStateStore
+pub fn aegis_cli::state_store::JsonStateStore::load_existing(&self) -> core::result::Result<aegis_check::state::State, aegis_cli::error::CliError>
+pub fn aegis_cli::state_store::JsonStateStore::load_or_seed(&self, &aegis_check::rules::Context) -> core::result::Result<aegis_check::state::State, aegis_cli::error::CliError>
+pub fn aegis_cli::state_store::JsonStateStore::lock(&self) -> core::result::Result<std::fs::File, aegis_cli::error::CliError>
+pub fn aegis_cli::state_store::JsonStateStore::new(impl core::convert::Into<std::path::PathBuf>) -> Self
+impl aegis_check::state::Store for aegis_cli::state_store::JsonStateStore
+pub type aegis_cli::state_store::JsonStateStore::Error = aegis_cli::error::CliError
+pub fn aegis_cli::state_store::JsonStateStore::commit(&mut self, &aegis_check::state::State) -> core::result::Result<(), Self::Error>
+pub fn aegis_cli::state_store::decode_state_json(&str) -> core::result::Result<aegis_check::state::State, aegis_cli::error::CliError>
+pub fn aegis_cli::state_store::encode_state_json(&aegis_check::state::State) -> serde_json::value::Value
+pub fn aegis_cli::state_store::seed_state_from_context(&aegis_check::rules::Context) -> aegis_check::state::State
+pub struct aegis_cli::RunOutput
+pub aegis_cli::RunOutput::exit_code: i32
+pub aegis_cli::RunOutput::stderr: alloc::string::String
+pub aegis_cli::RunOutput::stdout: alloc::vec::Vec<u8>
+impl core::clone::Clone for aegis_cli::RunOutput
+pub fn aegis_cli::RunOutput::clone(&self) -> Self
+impl core::cmp::Eq for aegis_cli::RunOutput
+impl core::cmp::PartialEq for aegis_cli::RunOutput
+pub fn aegis_cli::RunOutput::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_cli::RunOutput
+pub fn aegis_cli::RunOutput::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_cli::RunOutput
+pub fn aegis_cli::run(&[alloc::string::String], core::option::Option<&[u8]>) -> aegis_cli::RunOutput
