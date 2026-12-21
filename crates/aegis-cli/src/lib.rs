@@ -185,7 +185,7 @@ fn effective_context_for_psbt(
 /// the state's payees are checked against those keys (§4.2), since they
 /// replace the context's checked payees.
 fn stateful_external(loaded: &LoadedContext, st: &state::State) -> Result<External, CliError> {
-    let settled = st.settled(core::cmp::min(loaded.ctx.now, loaded.ctx.chain.mtp));
+    let settled = st.settled(aegis_check::time::Clocks::new(loaded.ctx.now, loaded.ctx.chain.mtp));
     let mut account = loaded.ctx.account.clone();
     if let Some(enrollment) = &loaded.enrollment {
         if settled.window != account.window {
@@ -950,7 +950,11 @@ fn run_sync_spends(args: &[String]) -> Result<RunOutput, CliError> {
     let mut store = JsonStateStore::new(st_file, net);
     let _state_lock = store.lock()?;
     let mut st = store.load_existing()?;
-    st.observe_spends(&mut store, &parsed_spends, now_ts, mtp_ts)
+    st.observe_spends(
+        &mut store,
+        &parsed_spends,
+        aegis_check::time::Clocks::new(now_ts, mtp_ts),
+    )
         .map_err(|e| match e {
             state::Error::Store(ce) => ce,
             other => CliError::Config(format!("observe_spends error: {other:?}")),
