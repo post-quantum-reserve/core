@@ -90,6 +90,7 @@ object Aegis {
         val raw = checkNotNull(chain.reimported) { "Import fresh chain state first." }
         check(raw == chain.get() && Native.freshChain(raw, now())) { "Import a fresh, valid chain snapshot." }
         vault.recover(authed, raw)
+        chain.consumeReimport()
         // The restored file may be ahead of this process's memory.
         check(reload()) { openError ?: "Stored state refused." }
     }
@@ -151,6 +152,11 @@ class ChainStore(context: Context, private val vault: Vault) {
     var reimported: String? = null
         private set
 
+    /** Recovery used the import; the next freeze needs a new one. */
+    fun consumeReimport() {
+        reimported = null
+    }
+
     /** True when a chain file exists but does not open (altered or foreign). */
     var unreadable = false
         private set
@@ -178,7 +184,9 @@ class ChainStore(context: Context, private val vault: Vault) {
             out.write(vault.sealChain(o.toString().toByteArray(Charsets.UTF_8)))
             out.fd.sync()
             a.finishWrite(out)
-            reimported = o.toString()
+            // Only an import made while frozen can authorise recovery, so a
+            // snapshot imported before the freeze never counts as fresh.
+            reimported = if (vault.ready()) null else o.toString()
         } catch (e: Exception) {
             a.failWrite(out)
             throw e

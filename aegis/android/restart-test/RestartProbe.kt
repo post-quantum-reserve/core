@@ -160,8 +160,11 @@ class RestartProbe : Activity() {
                 }
                 check(stale.getString("decision") == "HOLD" && !stale.has("relay_psbt"))
                 check(Aegis.ledger { h, s -> Native.appCancel(h, s, id, Aegis.now()) }.getString("result") == "already_exposed")
+                // A chain imported before the freeze must not authorise recovery.
+                check(Aegis.chainStore().put(chain(Aegis.now())) == null)
                 earlier.copyTo(sealedFile, overwrite = true)
                 check(redisplay().getString("decision") == "HOLD")
+                check(Aegis.chainStore().reimported == null)
                 check(Aegis.ledger { _, _ -> error("must never enter JNI") }.getString("decision") == "HOLD")
                 pass("again")
             }
