@@ -1,5 +1,6 @@
 """Verify Gate G2 Axioms.lean binds locked theorem types to their *Stmt defs (#266)."""
 
+import os
 from pathlib import Path
 import re
 import shutil
@@ -108,36 +109,74 @@ class G2StmtBindingTests(unittest.TestCase):
     def test_weakened_proof_theorems_fail_g2_axioms(self) -> None:
         lake = shutil.which("lake")
         if lake is None:
+            if os.environ.get("LEAN_CHECK_REQUIRE_LAKE") == "1":
+                self.fail("LEAN_CHECK_REQUIRE_LAKE=1 but lake is not on PATH")
             self.skipTest("lake not on PATH")
 
+        # Each case edits theorem headers only, so proof-body refactors do not
+        # break the test: the locked theorem is renamed to a private `_orig`
+        # and a weakened theorem takes its name. Each case is a list of
+        # (old, new) replacements applied to the package's original proof file.
+        dm_header = "theorem padding_stmt : PaddingStmt H :="
+        dm_orig = "private theorem padding_stmt_orig : PaddingStmt H :="
+        dm_end = "\nend DomainMerkle"
+        dm_err = "is not the locked DomainMerkle.PaddingStmt"
         cases = (
             (
                 "monetary-invariants",
                 "MonetaryInvariants/MonetaryProofs.lean",
-                "theorem no_double_spend : NoDoubleSpendStmt := by\n"
-                "  intro st id hValid hIn\n"
-                "  exact hValid.1 id hIn",
-                "theorem no_double_spend : True := trivial",
+                [(
+                    "theorem no_double_spend : NoDoubleSpendStmt := by",
+                    "theorem no_double_spend : True := trivial\n"
+                    "private theorem no_double_spend_orig : NoDoubleSpendStmt := by",
+                )],
                 "MonetaryInvariants.no_double_spend: type True is not the locked "
                 "MonetaryInvariants.NoDoubleSpendStmt",
             ),
             (
                 "mersenne31",
                 "Mersenne31/Mersenne31Proofs.lean",
-                "theorem field_identity_inverse : FieldIdentityInverseStmt := by",
-                "theorem field_identity_inverse : True := trivial\n"
-                "private theorem field_identity_inverse_orig : FieldIdentityInverseStmt := by",
+                [(
+                    "theorem field_identity_inverse : FieldIdentityInverseStmt := by",
+                    "theorem field_identity_inverse : True := trivial\n"
+                    "private theorem field_identity_inverse_orig : FieldIdentityInverseStmt := by",
+                )],
                 "Mersenne31.field_identity_inverse: type True is not the locked "
                 "Mersenne31.FieldIdentityInverseStmt",
+            ),
+            # domain-merkle's PaddingStmt takes the hash as a parameter, so it is
+            # checked by matchesLockedStmt; exercise its parameter-specific cases.
+            (
+                "domain-merkle",
+                "DomainMerkle/DomainMerkleProofs.lean",
+                [(dm_header, "theorem padding_stmt : True := trivial\n" + dm_orig)],
+                dm_err,
             ),
             (
                 "domain-merkle",
                 "DomainMerkle/DomainMerkleProofs.lean",
-                "theorem padding_stmt : PaddingStmt H :=\n"
-                "  fun hlen leaves bytes i n' π h hdepth hi =>\n"
-                "    padding_soundness hlen leaves bytes i n' π h hdepth hi",
-                "theorem padding_stmt (_ : UInt8 → List UInt8 → Digest) : True := trivial",
-                "is not the locked DomainMerkle.PaddingStmt",
+                [
+                    (dm_header, dm_orig),
+                    (
+                        dm_end,
+                        "\ntheorem padding_stmt (_ : UInt8 → List UInt8 → Digest) :\n"
+                        "    PaddingStmt (fun _ _ => []) := padding_stmt_orig\n" + dm_end,
+                    ),
+                ],
+                dm_err,
+            ),
+            (
+                "domain-merkle",
+                "DomainMerkle/DomainMerkleProofs.lean",
+                [
+                    (dm_header, dm_orig),
+                    (
+                        dm_end,
+                        "\ntheorem padding_stmt (_ : False) : PaddingStmt H := padding_stmt_orig\n"
+                        + dm_end,
+                    ),
+                ],
+                dm_err,
             ),
         )
 
@@ -151,43 +190,45 @@ class G2StmtBindingTests(unittest.TestCase):
                     ignore=shutil.ignore_patterns(".lake", "lake-manifest.json"),
                 )
 
-            for pkg_name, rel_proof, old_text, new_text, expected_err in cases:
-                with self.subTest(package=pkg_name):
+            for index, (pkg_name, rel_proof, edits, expected_err) in enumerate(cases):
+                with self.subTest(package=pkg_name, case=index):
                     pkg_dir = tmp_lean / pkg_name
                     proof_file = pkg_dir / rel_proof
                     original = proof_file.read_text(encoding="utf-8")
-                    self.assertIn(old_text, original)
-                    proof_file.write_text(
-                        original.replace(old_text, new_text, 1),
-                        encoding="utf-8",
-                    )
-                    build = subprocess.run(
-                        [lake, "build"],
-                        cwd=pkg_dir,
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                    )
-                    self.assertEqual(
-                        build.returncode,
-                        0,
-                        f"{pkg_name} lake build failed:\n{build.stderr}\n{build.stdout}",
-                    )
-                    audit = subprocess.run(
-                        [lake, "exe", "axioms"],
-                        cwd=pkg_dir,
-                        capture_output=True,
-                        text=True,
-                        check=False,
-                    )
-                    self.assertNotEqual(
-                        audit.returncode,
-                        0,
-                        f"{pkg_name} lake exe axioms accepted weakened theorem",
-                    )
-                    self.assertIn(expected_err, audit.stderr)
-                    self.assertIn(pkg_name, audit.stderr)
-
+                    mutated = original
+                    for old_text, new_text in edits:
+                        self.assertEqual(mutated.count(old_text), 1, old_text)
+                        mutated = mutated.replace(old_text, new_text, 1)
+                    proof_file.write_text(mutated, encoding="utf-8")
+                    try:
+                        build = subprocess.run(
+                            [lake, "build"],
+                            cwd=pkg_dir,
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                        )
+                        self.assertEqual(
+                            build.returncode,
+                            0,
+                            f"{pkg_name} lake build failed:\n{build.stderr}\n{build.stdout}",
+                        )
+                        audit = subprocess.run(
+                            [lake, "exe", "axioms"],
+                            cwd=pkg_dir,
+                            capture_output=True,
+                            text=True,
+                            check=False,
+                        )
+                        self.assertNotEqual(
+                            audit.returncode,
+                            0,
+                            f"{pkg_name} lake exe axioms accepted weakened theorem",
+                        )
+                        self.assertIn(expected_err, audit.stderr)
+                        self.assertIn(pkg_name, audit.stderr)
+                    finally:
+                        proof_file.write_text(original, encoding="utf-8")
 
 if __name__ == "__main__":
     unittest.main()
