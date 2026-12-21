@@ -1,4 +1,168 @@
 pub mod aegis_qr
+pub mod aegis_qr::account
+pub enum aegis_qr::account::AccountError
+pub aegis_qr::account::AccountError::Cbor(aegis_qr::cbor::CborError)
+pub aegis_qr::account::AccountError::FingerprintMismatch
+pub aegis_qr::account::AccountError::IncompleteOrigin
+pub aegis_qr::account::AccountError::InvalidMapKey
+pub aegis_qr::account::AccountError::InvalidPath
+pub aegis_qr::account::AccountError::InvalidPublicKey
+pub aegis_qr::account::AccountError::MissingChainCode
+pub aegis_qr::account::AccountError::MissingField
+pub aegis_qr::account::AccountError::MissingMasterFingerprint
+pub aegis_qr::account::AccountError::MissingParentFingerprint
+pub aegis_qr::account::AccountError::NetworkMismatch
+pub aegis_qr::account::AccountError::PrivateKey
+pub aegis_qr::account::AccountError::Size
+pub aegis_qr::account::AccountError::UnexpectedTag
+pub aegis_qr::account::AccountError::UnsupportedCoin
+pub aegis_qr::account::AccountError::UnsupportedDescriptor
+pub aegis_qr::account::AccountError::UnsupportedUrType
+pub aegis_qr::account::AccountError::Ur(aegis_qr::ur::UrError)
+impl core::clone::Clone for aegis_qr::account::AccountError
+pub fn aegis_qr::account::AccountError::clone(&self) -> Self
+impl core::cmp::Eq for aegis_qr::account::AccountError
+impl core::cmp::PartialEq for aegis_qr::account::AccountError
+pub fn aegis_qr::account::AccountError::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_qr::account::AccountError
+pub fn aegis_qr::account::AccountError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_qr::account::AccountError
+impl core::marker::StructuralPartialEq for aegis_qr::account::AccountError
+pub enum aegis_qr::account::AccountProgress
+pub aegis_qr::account::AccountProgress::Complete(aegis_qr::account::EnrolledAccount)
+pub aegis_qr::account::AccountProgress::Incomplete
+pub aegis_qr::account::AccountProgress::Incomplete::expected: core::option::Option<usize>
+pub aegis_qr::account::AccountProgress::Incomplete::received: usize
+impl core::clone::Clone for aegis_qr::account::AccountProgress
+pub fn aegis_qr::account::AccountProgress::clone(&self) -> Self
+impl core::cmp::Eq for aegis_qr::account::AccountProgress
+impl core::cmp::PartialEq for aegis_qr::account::AccountProgress
+pub fn aegis_qr::account::AccountProgress::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_qr::account::AccountProgress
+pub fn aegis_qr::account::AccountProgress::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_qr::account::AccountProgress
+pub enum aegis_qr::account::AccountScript
+pub aegis_qr::account::AccountScript::P2pkh
+pub aegis_qr::account::AccountScript::P2shP2wpkh
+pub aegis_qr::account::AccountScript::P2tr
+pub aegis_qr::account::AccountScript::P2wpkh
+impl core::clone::Clone for aegis_qr::account::AccountScript
+pub fn aegis_qr::account::AccountScript::clone(&self) -> Self
+impl core::cmp::Eq for aegis_qr::account::AccountScript
+impl core::cmp::PartialEq for aegis_qr::account::AccountScript
+pub fn aegis_qr::account::AccountScript::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_qr::account::AccountScript
+pub fn aegis_qr::account::AccountScript::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_qr::account::AccountScript
+impl core::marker::StructuralPartialEq for aegis_qr::account::AccountScript
+pub enum aegis_qr::account::CoinNetwork
+pub aegis_qr::account::CoinNetwork::Mainnet
+pub aegis_qr::account::CoinNetwork::Testnet
+impl core::clone::Clone for aegis_qr::account::CoinNetwork
+pub fn aegis_qr::account::CoinNetwork::clone(&self) -> Self
+impl core::cmp::Eq for aegis_qr::account::CoinNetwork
+impl core::cmp::PartialEq for aegis_qr::account::CoinNetwork
+pub fn aegis_qr::account::CoinNetwork::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_qr::account::CoinNetwork
+pub fn aegis_qr::account::CoinNetwork::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_qr::account::CoinNetwork
+impl core::marker::StructuralPartialEq for aegis_qr::account::CoinNetwork
+pub enum aegis_qr::account::PathStep
+pub aegis_qr::account::PathStep::Index
+pub aegis_qr::account::PathStep::Index::hardened: bool
+pub aegis_qr::account::PathStep::Index::index: u32
+pub aegis_qr::account::PathStep::Pair
+pub aegis_qr::account::PathStep::Pair::external: (u32, bool)
+pub aegis_qr::account::PathStep::Pair::internal: (u32, bool)
+pub aegis_qr::account::PathStep::Range
+pub aegis_qr::account::PathStep::Range::hardened: bool
+pub aegis_qr::account::PathStep::Range::high: u32
+pub aegis_qr::account::PathStep::Range::low: u32
+pub aegis_qr::account::PathStep::Wildcard
+pub aegis_qr::account::PathStep::Wildcard::hardened: bool
+impl aegis_qr::account::PathStep
+pub fn aegis_qr::account::PathStep::child_number(self) -> core::option::Option<u32>
+impl core::clone::Clone for aegis_qr::account::PathStep
+pub fn aegis_qr::account::PathStep::clone(&self) -> Self
+impl core::cmp::Eq for aegis_qr::account::PathStep
+impl core::cmp::PartialEq for aegis_qr::account::PathStep
+pub fn aegis_qr::account::PathStep::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_qr::account::PathStep
+pub fn aegis_qr::account::PathStep::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_qr::account::PathStep
+impl core::marker::StructuralPartialEq for aegis_qr::account::PathStep
+pub struct aegis_qr::account::AccountScanner
+impl aegis_qr::account::AccountScanner
+pub fn aegis_qr::account::AccountScanner::new() -> Self
+pub fn aegis_qr::account::AccountScanner::receive(&mut self, &str) -> core::result::Result<aegis_qr::account::AccountProgress, aegis_qr::account::AccountError>
+pub fn aegis_qr::account::AccountScanner::reset(&mut self)
+impl core::default::Default for aegis_qr::account::AccountScanner
+pub fn aegis_qr::account::AccountScanner::default() -> Self
+pub struct aegis_qr::account::EnrolledAccount
+pub aegis_qr::account::EnrolledAccount::descriptors: alloc::vec::Vec<aegis_qr::account::EnrolledDescriptor>
+pub aegis_qr::account::EnrolledAccount::master_fingerprint: [u8; 4]
+impl aegis_qr::account::EnrolledAccount
+pub fn aegis_qr::account::EnrolledAccount::descriptor(&self, aegis_qr::account::AccountScript) -> core::option::Option<&aegis_qr::account::EnrolledDescriptor>
+impl core::clone::Clone for aegis_qr::account::EnrolledAccount
+pub fn aegis_qr::account::EnrolledAccount::clone(&self) -> Self
+impl core::cmp::Eq for aegis_qr::account::EnrolledAccount
+impl core::cmp::PartialEq for aegis_qr::account::EnrolledAccount
+pub fn aegis_qr::account::EnrolledAccount::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_qr::account::EnrolledAccount
+pub fn aegis_qr::account::EnrolledAccount::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_qr::account::EnrolledAccount
+pub struct aegis_qr::account::EnrolledDescriptor
+pub aegis_qr::account::EnrolledDescriptor::account_path: alloc::vec::Vec<u32>
+pub aegis_qr::account::EnrolledDescriptor::master_fingerprint: [u8; 4]
+pub aegis_qr::account::EnrolledDescriptor::network: aegis_qr::account::CoinNetwork
+pub aegis_qr::account::EnrolledDescriptor::script: aegis_qr::account::AccountScript
+pub aegis_qr::account::EnrolledDescriptor::xpub: alloc::string::String
+impl aegis_qr::account::EnrolledDescriptor
+pub fn aegis_qr::account::EnrolledDescriptor::to_descriptor_string(&self) -> alloc::string::String
+impl core::clone::Clone for aegis_qr::account::EnrolledDescriptor
+pub fn aegis_qr::account::EnrolledDescriptor::clone(&self) -> Self
+impl core::cmp::Eq for aegis_qr::account::EnrolledDescriptor
+impl core::cmp::PartialEq for aegis_qr::account::EnrolledDescriptor
+pub fn aegis_qr::account::EnrolledDescriptor::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_qr::account::EnrolledDescriptor
+pub fn aegis_qr::account::EnrolledDescriptor::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_qr::account::EnrolledDescriptor
+pub struct aegis_qr::account::HdKey
+pub aegis_qr::account::HdKey::chain_code: core::option::Option<[u8; 32]>
+pub aegis_qr::account::HdKey::children: core::option::Option<aegis_qr::account::KeyPath>
+pub aegis_qr::account::HdKey::key_data: [u8; 33]
+pub aegis_qr::account::HdKey::network: aegis_qr::account::CoinNetwork
+pub aegis_qr::account::HdKey::origin: core::option::Option<aegis_qr::account::KeyPath>
+pub aegis_qr::account::HdKey::parent_fingerprint: core::option::Option<[u8; 4]>
+impl aegis_qr::account::HdKey
+pub fn aegis_qr::account::HdKey::from_cbor(&[u8]) -> core::result::Result<Self, aegis_qr::account::AccountError>
+pub fn aegis_qr::account::HdKey::to_xpub(&self) -> core::result::Result<alloc::string::String, aegis_qr::account::AccountError>
+impl core::clone::Clone for aegis_qr::account::HdKey
+pub fn aegis_qr::account::HdKey::clone(&self) -> Self
+impl core::cmp::Eq for aegis_qr::account::HdKey
+impl core::cmp::PartialEq for aegis_qr::account::HdKey
+pub fn aegis_qr::account::HdKey::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_qr::account::HdKey
+pub fn aegis_qr::account::HdKey::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_qr::account::HdKey
+pub struct aegis_qr::account::KeyPath
+pub aegis_qr::account::KeyPath::components: alloc::vec::Vec<aegis_qr::account::PathStep>
+pub aegis_qr::account::KeyPath::depth: core::option::Option<u8>
+pub aegis_qr::account::KeyPath::source_fingerprint: core::option::Option<[u8; 4]>
+impl core::clone::Clone for aegis_qr::account::KeyPath
+pub fn aegis_qr::account::KeyPath::clone(&self) -> Self
+impl core::cmp::Eq for aegis_qr::account::KeyPath
+impl core::cmp::PartialEq for aegis_qr::account::KeyPath
+pub fn aegis_qr::account::KeyPath::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_qr::account::KeyPath
+pub fn aegis_qr::account::KeyPath::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_qr::account::KeyPath
+pub fn aegis_qr::account::base58check_encode(&[u8]) -> alloc::string::String
+pub fn aegis_qr::account::decode_account_ur(&aegis_qr::ur::Ur) -> core::result::Result<aegis_qr::account::EnrolledAccount, aegis_qr::account::AccountError>
+pub fn aegis_qr::account::decode_hdkey_ur(&aegis_qr::ur::Ur) -> core::result::Result<aegis_qr::account::HdKey, aegis_qr::account::AccountError>
+pub fn aegis_qr::account::decode_single_account(&str) -> core::result::Result<aegis_qr::account::EnrolledAccount, aegis_qr::account::AccountError>
+pub fn aegis_qr::account::decode_single_hdkey(&str) -> core::result::Result<aegis_qr::account::HdKey, aegis_qr::account::AccountError>
+pub fn aegis_qr::account::is_account_ur_type(&str) -> bool
 pub mod aegis_qr::bbqr
 pub enum aegis_qr::bbqr::BbqrError
 pub aegis_qr::bbqr::BbqrError::Header
@@ -51,6 +215,44 @@ impl core::default::Default for aegis_qr::bbqr::BbqrDecoder
 pub fn aegis_qr::bbqr::BbqrDecoder::default() -> Self
 pub fn aegis_qr::bbqr::is_bbqr(&str) -> bool
 pub fn aegis_qr::bbqr::split(&[u8], aegis_qr::bbqr::FileType, aegis_qr::bbqr::Encoding, usize) -> core::option::Option<alloc::vec::Vec<alloc::string::String>>
+pub mod aegis_qr::bip21
+pub enum aegis_qr::bip21::Bip21Error
+pub aegis_qr::bip21::Bip21Error::AmountOutOfRange
+pub aegis_qr::bip21::Bip21Error::DuplicateParam
+pub aegis_qr::bip21::Bip21Error::EmptyOrInvalidAddress
+pub aegis_qr::bip21::Bip21Error::InvalidAmount
+pub aegis_qr::bip21::Bip21Error::PercentEncoding
+pub aegis_qr::bip21::Bip21Error::Size
+pub aegis_qr::bip21::Bip21Error::Syntax
+pub aegis_qr::bip21::Bip21Error::UnsupportedRequiredParam
+pub aegis_qr::bip21::Bip21Error::ZeroAmount
+impl core::clone::Clone for aegis_qr::bip21::Bip21Error
+pub fn aegis_qr::bip21::Bip21Error::clone(&self) -> Self
+impl core::cmp::Eq for aegis_qr::bip21::Bip21Error
+impl core::cmp::PartialEq for aegis_qr::bip21::Bip21Error
+pub fn aegis_qr::bip21::Bip21Error::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_qr::bip21::Bip21Error
+pub fn aegis_qr::bip21::Bip21Error::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_qr::bip21::Bip21Error
+impl core::marker::StructuralPartialEq for aegis_qr::bip21::Bip21Error
+pub struct aegis_qr::bip21::Bip21
+pub aegis_qr::bip21::Bip21::address: alloc::string::String
+pub aegis_qr::bip21::Bip21::amount_sats: core::option::Option<u64>
+pub aegis_qr::bip21::Bip21::label: core::option::Option<alloc::string::String>
+pub aegis_qr::bip21::Bip21::message: core::option::Option<alloc::string::String>
+impl core::clone::Clone for aegis_qr::bip21::Bip21
+pub fn aegis_qr::bip21::Bip21::clone(&self) -> Self
+impl core::cmp::Eq for aegis_qr::bip21::Bip21
+impl core::cmp::PartialEq for aegis_qr::bip21::Bip21
+pub fn aegis_qr::bip21::Bip21::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_qr::bip21::Bip21
+pub fn aegis_qr::bip21::Bip21::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_qr::bip21::Bip21
+pub const aegis_qr::bip21::MAX_BIP21_LEN: usize
+pub const aegis_qr::bip21::MAX_MONEY_SATS: u64
+pub fn aegis_qr::bip21::is_bip21(&str) -> bool
+pub fn aegis_qr::bip21::parse_bip21(&str) -> core::result::Result<aegis_qr::bip21::Bip21, aegis_qr::bip21::Bip21Error>
+pub fn aegis_qr::bip21::parse_btc_amount(&str) -> core::result::Result<u64, aegis_qr::bip21::Bip21Error>
 pub mod aegis_qr::bytewords
 pub enum aegis_qr::bytewords::BytewordsError
 pub aegis_qr::bytewords::BytewordsError::Checksum
@@ -70,6 +272,7 @@ pub fn aegis_qr::bytewords::encode_minimal(&[u8]) -> alloc::string::String
 pub fn aegis_qr::bytewords::encode_standard(&[u8]) -> alloc::string::String
 pub mod aegis_qr::cbor
 pub enum aegis_qr::cbor::CborError
+pub aegis_qr::cbor::CborError::InvalidUtf8
 pub aegis_qr::cbor::CborError::NonCanonical
 pub aegis_qr::cbor::CborError::Overflow
 pub aegis_qr::cbor::CborError::TrailingData
@@ -87,16 +290,34 @@ impl core::marker::StructuralPartialEq for aegis_qr::cbor::CborError
 pub struct aegis_qr::cbor::Reader<'a>
 impl<'a> aegis_qr::cbor::Reader<'a>
 pub fn aegis_qr::cbor::Reader<'a>::array_head(&mut self) -> core::result::Result<u64, aegis_qr::cbor::CborError>
+pub fn aegis_qr::cbor::Reader<'a>::bool(&mut self) -> core::result::Result<bool, aegis_qr::cbor::CborError>
 pub fn aegis_qr::cbor::Reader<'a>::bytes(&mut self) -> core::result::Result<&'a [u8], aegis_qr::cbor::CborError>
 pub fn aegis_qr::cbor::Reader<'a>::finish(&self) -> core::result::Result<(), aegis_qr::cbor::CborError>
+pub fn aegis_qr::cbor::Reader<'a>::map_head(&mut self) -> core::result::Result<u64, aegis_qr::cbor::CborError>
 pub fn aegis_qr::cbor::Reader<'a>::new(&'a [u8]) -> Self
+pub fn aegis_qr::cbor::Reader<'a>::peek_major(&self) -> core::result::Result<u8, aegis_qr::cbor::CborError>
+pub fn aegis_qr::cbor::Reader<'a>::tag(&mut self) -> core::result::Result<u64, aegis_qr::cbor::CborError>
+pub fn aegis_qr::cbor::Reader<'a>::text(&mut self) -> core::result::Result<&'a str, aegis_qr::cbor::CborError>
 pub fn aegis_qr::cbor::Reader<'a>::uint(&mut self) -> core::result::Result<u64, aegis_qr::cbor::CborError>
 pub fn aegis_qr::cbor::Reader<'a>::uint32(&mut self) -> core::result::Result<u32, aegis_qr::cbor::CborError>
+pub fn aegis_qr::cbor::Reader<'a>::uint8(&mut self) -> core::result::Result<u8, aegis_qr::cbor::CborError>
+pub const aegis_qr::cbor::MAJOR_ARRAY: u8
+pub const aegis_qr::cbor::MAJOR_BYTES: u8
+pub const aegis_qr::cbor::MAJOR_MAP: u8
+pub const aegis_qr::cbor::MAJOR_NEGATIVE: u8
+pub const aegis_qr::cbor::MAJOR_SIMPLE: u8
+pub const aegis_qr::cbor::MAJOR_TAG: u8
+pub const aegis_qr::cbor::MAJOR_TEXT: u8
+pub const aegis_qr::cbor::MAJOR_UNSIGNED: u8
 pub fn aegis_qr::cbor::decode_bytes(&[u8]) -> core::result::Result<&[u8], aegis_qr::cbor::CborError>
 pub fn aegis_qr::cbor::encode_bytes(&[u8]) -> alloc::vec::Vec<u8>
 pub fn aegis_qr::cbor::write_array_head(&mut alloc::vec::Vec<u8>, u64)
+pub fn aegis_qr::cbor::write_bool(&mut alloc::vec::Vec<u8>, bool)
 pub fn aegis_qr::cbor::write_bytes(&mut alloc::vec::Vec<u8>, &[u8])
 pub fn aegis_qr::cbor::write_head(&mut alloc::vec::Vec<u8>, u8, u64)
+pub fn aegis_qr::cbor::write_map_head(&mut alloc::vec::Vec<u8>, u64)
+pub fn aegis_qr::cbor::write_tag(&mut alloc::vec::Vec<u8>, u64)
+pub fn aegis_qr::cbor::write_text(&mut alloc::vec::Vec<u8>, &str)
 pub fn aegis_qr::cbor::write_uint(&mut alloc::vec::Vec<u8>, u64)
 pub mod aegis_qr::crc32
 pub fn aegis_qr::crc32::crc32(&[u8]) -> u32

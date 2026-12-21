@@ -556,15 +556,23 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
     } else {
         None
     };
+    // Encode the output before committing too, so an encoder error (for
+    // example `--format ur`) cannot leave a recorded approval with no PSBT.
+    let pre_output = match prebuilt {
+        Some(b) => Some(format_relay_output(b, format, max_fragment_len)?),
+        None => None,
+    };
 
     match st.confirm(&mut store, ext, &psbt) {
         Ok(Confirmed::Show(_show_qr)) => {
-            let rebuilt = match prebuilt {
-                Some(b) => b,
-                None => relay::rebuild(&preview_ctx, &psbt, &all_prev_txs)
-                    .map_err(|e| CliError::Config(format!("relay rebuild failed: {e:?}")))?,
+            let stdout = match pre_output {
+                Some(out) => out,
+                None => {
+                    let rebuilt = relay::rebuild(&preview_ctx, &psbt, &all_prev_txs)
+                        .map_err(|e| CliError::Config(format!("relay rebuild failed: {e:?}")))?;
+                    format_relay_output(rebuilt, format, max_fragment_len)?
+                }
             };
-            let stdout = format_relay_output(rebuilt, format, max_fragment_len)?;
             Ok(RunOutput {
                 exit_code: EXIT_MATCH,
                 stdout,
@@ -730,21 +738,33 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
     };
     let preview_ctx = st.context(ext.clone(), &psbt);
     let all_prev_txs = collect_prev_txs(&psbt_bytes, &loaded.prev_txs);
-    if rules::check(&preview_ctx, &psbt) == Decision::Matched {
-        if let Err(err) = relay::rebuild(&preview_ctx, &psbt, &all_prev_txs) {
-            return Ok(RunOutput {
-                exit_code: EXIT_HOLD,
-                stdout: Vec::new(),
-                stderr: format!("HOLD: relay rebuild refused before release ({err:?})\n"),
-            });
+    // Rebuild and encode before `State::release` commits (it commits only on
+    // MATCH under this same context), so a failure leaves the hold in place.
+    let pre_output = if rules::check(&preview_ctx, &psbt) == Decision::Matched {
+        match relay::rebuild(&preview_ctx, &psbt, &all_prev_txs) {
+            Ok(bytes) => Some(format_relay_output(bytes, format, max_fragment_len)?),
+            Err(err) => {
+                return Ok(RunOutput {
+                    exit_code: EXIT_HOLD,
+                    stdout: Vec::new(),
+                    stderr: format!("HOLD: relay rebuild refused before release ({err:?})\n"),
+                });
+            }
         }
-    }
+    } else {
+        None
+    };
 
     match st.release(&mut store, ext, &psbt) {
         Ok(_show_qr) => {
-            let rebuilt = relay::rebuild(&preview_ctx, &psbt, &all_prev_txs)
-                .map_err(|e| CliError::Config(format!("relay rebuild failed: {e:?}")))?;
-            let stdout = format_relay_output(rebuilt, format, max_fragment_len)?;
+            let stdout = match pre_output {
+                Some(out) => out,
+                None => {
+                    let rebuilt = relay::rebuild(&preview_ctx, &psbt, &all_prev_txs)
+                        .map_err(|e| CliError::Config(format!("relay rebuild failed: {e:?}")))?;
+                    format_relay_output(rebuilt, format, max_fragment_len)?
+                }
+            };
             Ok(RunOutput {
                 exit_code: EXIT_MATCH,
                 stdout,
@@ -759,10 +779,14 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
         }),
         Err(state::Error::NotApprovable(d, fs)) => {
             let reasons: Vec<String> = fs.iter().map(finding_label).collect();
+            let mut msg = format!("{}: release refused ({})\n", decision_name(d), reasons.join(", "));
+            if has_presign_tampering(&fs) {
+                msg.push_str(&format!("TAMPERING ALERT: {COMPROMISE_ADVISORY}\n"));
+            }
             Ok(RunOutput {
                 exit_code: decision_exit_code(d),
                 stdout: Vec::new(),
-                stderr: format!("{}: release refused ({})\n", decision_name(d), reasons.join(", ")),
+                stderr: msg,
             })
         }
         Err(state::Error::Changed) => Ok(RunOutput {
