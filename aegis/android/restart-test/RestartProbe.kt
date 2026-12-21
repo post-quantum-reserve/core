@@ -96,6 +96,8 @@ class RestartProbe : Activity() {
         if (step == "rollback") {
             check(!Aegis.init(this) && !Aegis.ready())
             latest.copyTo(sealedFile, overwrite = true)
+            // "Try again" in the same process: it opens, still frozen.
+            check(Aegis.init(this) && !Aegis.ready()) { Aegis.openError.toString() }
             pass("rollback")
             return
         }

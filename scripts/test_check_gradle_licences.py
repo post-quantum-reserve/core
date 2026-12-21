@@ -7,6 +7,9 @@ import json
 import re
 import sys
 import tempfile
+import os
+import shutil
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -121,6 +124,25 @@ class Repository(unittest.TestCase):
             for line in f.read_text().splitlines():
                 if not line.lstrip().startswith("#"):
                     self.assertIsNone(re.match(r"\s*(gradle|\./gradlew)\b", line), f"{f}: {line}")
+
+    @unittest.skipUnless(shutil.which("sha256sum") and shutil.which("unzip"), "needs sha256sum and unzip")
+    def test_gradle_runner_trusts_nothing_in_its_cache(self):
+        with tempfile.TemporaryDirectory() as d:
+            cache = Path(d) / "cache"
+            # A poisoned extraction and a zip that is not the pinned one.
+            tree = cache / "gradle-8.14.3" / "bin"
+            tree.mkdir(parents=True)
+            (tree / "gradle").write_text("#!/bin/sh\necho POISONED\n")
+            (tree / "gradle").chmod(0o755)
+            (cache / "gradle-8.14.3-bin.zip").write_bytes(b"not gradle")
+            env = dict(os.environ, AEGIS_GRADLE_CACHE=str(cache))
+            r = subprocess.run(["bash", str(g.ANDROID / "gradle.sh"), "--version"],
+                               env=env, capture_output=True, text=True, timeout=120)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertNotIn("POISONED", r.stdout + r.stderr)
+            self.assertIn("does not match the pinned SHA-256", r.stderr)
+            self.assertFalse((cache / "gradle-8.14.3-bin.zip").exists(), "bad zip removed")
+            self.assertEqual(list(cache.glob("run.*")), [], "work directory cleaned up")
 
 
 if __name__ == "__main__":

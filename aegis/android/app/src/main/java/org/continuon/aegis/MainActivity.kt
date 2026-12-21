@@ -52,11 +52,18 @@ class MainActivity : Activity() {
         ) {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
         }
+        start()
+    }
+
+    /** Open the stored state and show home, or say why it cannot open. */
+    private fun start() {
         if (!Aegis.init(this)) {
+            stack.clear()
             fatal(Aegis.openError ?: "Cannot open the stored state.")
             return
         }
         Reminders.scheduleAll(this)
+        stack.clear()
         go { home() }
     }
 
@@ -128,6 +135,11 @@ class MainActivity : Activity() {
         title("Aegis cannot start")
         text(msg, color = Ui.RED)
         text("Nothing was changed. If the payee book failed its signature check, the stored file was altered outside the app.")
+        // A missing or rolled-back file is recoverable in this process: once
+        // the latest sealed file is back, opening succeeds and home offers
+        // the chain import and authenticated recovery.
+        text("If the sealed file was missing or rolled back, put the latest copy back, then try again.")
+        button("Try again") { start() }
     }
 
     // ------------------------------------------------------------ Authentication (§4.2)

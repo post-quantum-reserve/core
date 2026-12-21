@@ -3,8 +3,8 @@
 #
 #   aegis/android/gradle.sh <gradle arguments…>
 #
-# Downloads the Gradle distribution once into a cache, checks it against the
-# SHA-256 pinned here, then runs it. Dependency verification (each project's
+# Downloads the Gradle distribution once into a cache. Every run checks a
+# copy of it against the SHA-256 pinned here and runs a fresh extraction. Dependency verification (each project's
 # gradle/verification-metadata.xml) and the licence check
 # (scripts/check_gradle_licences.py) run first, so no unpinned or
 # non-allowlisted artifact is resolved.
@@ -19,15 +19,21 @@ root=$(cd "$here/../.." && pwd)
 python3 "$root/scripts/check_gradle_licences.py"
 
 cache="${AEGIS_GRADLE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/aegis-gradle}"
-home="$cache/gradle-$version"
-if [ ! -x "$home/bin/gradle" ]; then
-  mkdir -p "$cache"
-  zip="$cache/gradle-$version-bin.zip"
+mkdir -p "$cache"
+zip="$cache/gradle-$version-bin.zip"
+if [ ! -f "$zip" ]; then
   curl -fsSL --retry 3 -o "$zip.part" "https://services.gradle.org/distributions/gradle-$version-bin.zip"
-  echo "$sha256  $zip.part" | sha256sum -c --quiet -
   mv "$zip.part" "$zip"
-  rm -rf "$home"
-  (cd "$cache" && unzip -q "$zip")
-  rm -f "$zip"
 fi
-exec "$home/bin/gradle" -Dorg.gradle.dependency.verification=strict "$@"
+# Nothing in the cache is trusted: copy the zip into a fresh directory,
+# check the copy against the pin, and run Gradle from that extraction only.
+work=$(mktemp -d "$cache/run.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+cp "$zip" "$work/gradle.zip"
+if ! echo "$sha256  $work/gradle.zip" | sha256sum -c --quiet -; then
+  rm -f "$zip"
+  echo "gradle.sh: cached Gradle $version does not match the pinned SHA-256; removed it, run again to download." >&2
+  exit 1
+fi
+(cd "$work" && unzip -q gradle.zip)
+"$work/gradle-$version/bin/gradle" -Dorg.gradle.dependency.verification=strict "$@"
