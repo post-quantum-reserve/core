@@ -188,7 +188,8 @@ fn stateful_confirm_rolling_caps_reservations_cancel_and_timed_hold_release() {
     assert!(unsynced_err.contains("hold_not_released"));
 
     // 4b. Phone clock jumps +48h and stamps a fresh `synced_at`, while PoW header `mtp`
-    //     has only advanced +1h -> MUST stay in WAIT (exit 2: hold_not_released) with empty stdout!
+    //     has only advanced +1h -> MUST stay in WAIT (exit 2: the release time is not
+    //     reached on the rules' clock, min(now, mtp)) with empty stdout!
     let mut skewed_ctx = ctx_doc.clone();
     let jumped_now = 1_800_000_000u64 + 172_800;
     skewed_ctx["now"] = json!(jumped_now);
@@ -215,7 +216,7 @@ fn stateful_confirm_rolling_caps_reservations_cancel_and_timed_hold_release() {
         "phone clock jump ahead without 24h chain MTP advance must stay WAIT: {early_err}"
     );
     assert!(early_out.is_empty());
-    assert!(early_err.contains("hold_not_released"));
+    assert!(early_err.contains("timed hold has not reached release_at"));
 
     // 5. Advance BOTH phone clock AND synced chain (`synced_at` and `mtp`) by +86,400s -> `release` succeeds (exit 0)!
     let mut released_ctx = ctx_doc.clone();

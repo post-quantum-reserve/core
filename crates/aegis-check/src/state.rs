@@ -707,17 +707,22 @@ impl State {
         self.same_intent(&p.txid, &ext.intended)?;
         let ctx = self.context(ext, p);
         let release_at = self.release_time(&ctx, &p.txid);
+        let fs = findings(&ctx, p);
+        let d = verdict(&fs);
+        // REJECT and HOLD, and a changed transaction, take precedence over
+        // the timed hold (§5.6), so they are reported before it.
+        if matches!(d, Decision::Reject | Decision::Hold) {
+            return Err(Error::NotApprovable(d, fs));
+        }
+        self.same_tally(&ctx, p)?;
         // On the rules' clock: a release time passed on the phone clock alone
         // is still too early.
         if !clocks.rule().reached(u128::from(release_at)) {
             return Err(Error::TooEarly { release_at });
         }
-        let fs = findings(&ctx, p);
-        let d = verdict(&fs);
         if d != Decision::Matched {
             return Err(Error::NotApprovable(d, fs));
         }
-        self.same_tally(&ctx, p)?;
         let mut next = self.settled(clocks);
         for r in next.approvals.iter_mut().filter(|r| r.txid == p.txid) {
             r.status = Status::Released;

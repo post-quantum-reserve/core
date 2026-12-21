@@ -286,6 +286,39 @@ fn a_held_payment_releases_after_a_day_and_a_recheck() {
     );
 }
 
+/// While the median time past still lags the release time, a REJECT, a
+/// HOLD or a changed transaction is reported before the timed hold (§5.6:
+/// REJECT, then HOLD, then WAIT).
+#[test]
+fn release_reports_reject_hold_and_changes_before_the_timed_hold() {
+    let (mut b, mut store, q) = held_on_month_cap();
+    let release = NOW + 600 + 86_400;
+    let mut lagging = b.ext(release);
+    lagging.chain.mtp = release - 1;
+    // Same txid, other funding: changed, not too early.
+    assert_eq!(
+        b.state.release(&mut store, lagging.clone(), &refunded(&q)),
+        Err(Error::Changed)
+    );
+    // A disallowed sighash is a REJECT.
+    let mut bad = q.clone();
+    bad.inputs[0].sighash = Some(2);
+    assert!(matches!(
+        b.state.release(&mut store, lagging, &bad),
+        Err(Error::NotApprovable(Decision::Reject, _))
+    ));
+    // The phone clock jumped two days without a sync: HOLD, as the Lean
+    // vector r_hold_clock_jump expects, not too early.
+    let mut unsynced = b.ext(NOW + 172_800);
+    unsynced.chain.synced_at = NOW - 60;
+    unsynced.chain.mtp = NOW;
+    assert!(matches!(
+        b.state.release(&mut store, unsynced, &q),
+        Err(Error::NotApprovable(Decision::Hold, _))
+    ));
+    assert_eq!(b.state.approval(&q.txid).unwrap().status, Status::Held);
+}
+
 #[test]
 fn tightening_applies_to_a_waiting_payment_and_loosening_waits() {
     let (mut b, mut store, q) = held_on_month_cap();

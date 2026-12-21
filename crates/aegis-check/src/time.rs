@@ -109,6 +109,9 @@ impl Clocks {
 }
 
 impl RuleTime {
+    /// Tests only: outside them, compare through [`RuleTime::reached`], whose
+    /// exact sums cannot wrap.
+    #[cfg(test)]
     pub const fn get(self) -> u64 {
         self.0
     }
