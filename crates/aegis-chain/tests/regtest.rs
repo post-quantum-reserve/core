@@ -1449,3 +1449,60 @@ fn server_must_choose_an_offered_protocol() {
         );
     }
 }
+
+#[test]
+fn spends_and_prev_txs_report_only_confirmed_owner_spends() {
+    let f = fixture();
+    let mut cs = start(&f);
+
+    // Server A (tip = 12): `t_spend` at height 9 spends `(t_e0, vout=0)` with
+    // 12 - 9 + 1 = 4 confirmations; foreign funding inputs and unconfirmed txs are excluded.
+    let s_a = cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap().clone();
+    let e0_script = enrollment(&f).derive(Chain::External, 0).unwrap().script;
+    let (e0_outpoint, _) = s_a
+        .funding_outputs()
+        .into_iter()
+        .find(|(_, txo)| txo.script == e0_script)
+        .expect("e0 funding output");
+    let spends_a = s_a.spends();
+    assert_eq!(spends_a.len(), 1);
+    assert_eq!(spends_a[0].0, e0_outpoint);
+    assert_eq!(spends_a[0].2, 4);
+    let t_spend_txid = spends_a[0].1;
+
+    let prevs_a = s_a.prev_txs();
+    assert_eq!(prevs_a.len(), s_a.txs.len());
+    assert!(prevs_a.iter().any(|tx| tx.txid() == e0_outpoint.txid));
+    assert!(prevs_a.iter().any(|tx| tx.txid() == t_spend_txid));
+
+    // Server B (heavier fork at tip = 13): `t_spend` remains at height 9 -> 5 confirmations.
+    let s_b = cs.sync(&mut server(&f, "B"), now(&f, "B")).unwrap().clone();
+    assert_eq!(s_b.spends(), vec![(e0_outpoint, t_spend_txid, 5)]);
+
+    // If `t_spend` is demoted to mempool (`height: 0`), `spends()` excludes it because
+    // unconfirmed entries carry no Merkle proof.
+    let demoted = FakeServer::new(&f["servers"]["A"]).with_hook(move |m, _, r| {
+        if m == "blockchain.scripthash.get_history" {
+            let disp = hash_to_display_hex(&t_spend_txid);
+            if let Some(arr) = r.as_array_mut() {
+                for item in arr {
+                    if item["tx_hash"].as_str() == Some(&disp) {
+                        item["height"] = json!(0);
+                    }
+                }
+            }
+        }
+    });
+    let mut e_demoted = Electrum::connect(demoted).unwrap();
+    let mut cs_unconf = ChainSource::init(
+        &mut e_demoted,
+        enrollment(&f),
+        Network::Regtest,
+        Checkpoint::default_for(Network::Regtest),
+        config(&f),
+    )
+    .unwrap();
+    let s_unconf = cs_unconf.sync(&mut e_demoted, now(&f, "A")).unwrap();
+    assert!(s_unconf.spends().is_empty());
+}
+
