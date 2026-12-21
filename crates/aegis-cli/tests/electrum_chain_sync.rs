@@ -382,8 +382,8 @@ impl LoopbackServer {
                 let Ok(stream) = incoming else {
                     break;
                 };
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
-                let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(60)));
                 let Ok(reader_stream) = stream.try_clone() else {
                     continue;
                 };
@@ -807,7 +807,35 @@ fn electrum_unreachable_fallback_and_unsynced_sentinel_preserve_reject_over_hold
     let rep_a: Value = serde_json::from_slice(&out_a).expect("json");
     assert_eq!(rep_a["decision"].as_str(), Some("MATCH"));
 
-    // B. Unreachable `--electrum` WITH stale `--chain-cache` (> 24h old) -> HOLD (`stale_chain_data`).
+    // B0. Exact 24h boundary (`synced_at + 86_400`) is still fresh (`MATCH`).
+    let exact_day_now = (fx.now + 86_400).to_string();
+    let (code_b0, out_b0, err_b0) = run_bin(
+        &[
+            "check",
+            "--context",
+            ctx_s,
+            "--electrum",
+            &closed_addr,
+            "--chain-cache",
+            cache_s,
+            "--timeout-ms",
+            "200",
+            "--now",
+            &exact_day_now,
+            "--psbt",
+            psbt_s,
+            "--json",
+        ],
+        None,
+    );
+    assert_eq!(
+        code_b0, 0,
+        "exact 86_400s cache age must still MATCH: {err_b0}"
+    );
+    let rep_b0: Value = serde_json::from_slice(&out_b0).expect("json");
+    assert_eq!(rep_b0["decision"].as_str(), Some("MATCH"));
+
+    // B. Unreachable `--electrum` WITH stale `--chain-cache` (> 24h old, `86_401`s) -> HOLD (`stale_chain_data`).
     let stale_now = (fx.now + 86_401).to_string();
     let (code_b, out_b, err_b) = run_bin(
         &[
@@ -1245,6 +1273,30 @@ fn live_observe_spends_reconciles_5_vs_6_confirmations_across_sync_chain_confirm
         "Payment 2 must MATCH once Payment 1's reservation is released at 6 confirmations: {cf2_err}"
     );
     assert!(!cf2_out.is_empty());
+
+    // Mine 1 more block -> `conflict_tx` has 7 confirmations (`RELEASE_CONFIRMATIONS + 1`):
+    // syncing again keeps Payment 1 voided and Payment 2 unsettled/released.
+    srv.mine_block(t_base + 700, Vec::new());
+    let (sc7_code, _, sc7_err) = run_bin(
+        &[
+            "sync-chain",
+            "--context",
+            ctx_s,
+            "--electrum",
+            &srv.addr,
+            "--chain-cache",
+            cache_s,
+            "--state",
+            state_s,
+        ],
+        None,
+    );
+    assert_eq!(sc7_code, 0, "{sc7_err}");
+    let st_at_7 = JsonStateStore::new(&state_path, Network::Regtest)
+        .load_existing()
+        .expect("state at 7 confs");
+    assert!(st_at_7.approvals[0].voided);
+    assert!(!st_at_7.approvals[1].voided && st_at_7.approvals[1].status == Status::Released);
 }
 
 #[test]
@@ -1490,7 +1542,7 @@ fn chain_cache_tamper_symlink_network_and_flag_boundaries_fail_closed() {
     );
     assert_eq!(sc_code, 0, "{sc_err}");
 
-    // 1. Corrupting header bytes or Merkle/tx bytes in `chain.bin` fails closed with exit 1.
+    // 1. Corrupting header bytes or confirmed Merkle/tx bytes in `chain.bin` fails closed with exit 1.
     let raw_cache = fs::read(&cache_path).expect("read cache");
     for (label, offset) in [("header", 24usize), ("merkle_tail", raw_cache.len() - 4)] {
         let mut mutated = raw_cache.clone();
@@ -1669,4 +1721,165 @@ fn chain_cache_tamper_symlink_network_and_flag_boundaries_fail_closed() {
         let (b_code, _, _) = run_bin(bad_args, None);
         assert_eq!(b_code, 1, "expected exit 1 for {bad_args:?}");
     }
+}
+
+#[test]
+fn multi_chunk_backfill_persists_progress_and_loads_caches_above_16_mib() {
+    let fx = load_one_fixture();
+    let mut chain = ElectrumChain::new();
+
+    // Block 1 holds `one.json`'s real funding transaction (more than `2 * MAX_NEW_HEADERS`
+    // below our pinned checkpoint at height `215_000`!).
+    let t_start = (fx.now - 300_000) as u32;
+    chain.mine_block(t_start + 1, vec![fx.funding_raw.clone()]);
+
+    // Append hash-linked headers `2..=212_000` below/at the pinned checkpoint
+    // (`212_000 - (212_000 % 2016) = 211_680 > 2 * MAX_NEW_HEADERS = 210_240`, so
+    // `--backfill-to 0` crosses two `TooManyHeaders` chunks AND serializes > 16 MiB!).
+    let cp_height = 212_000u64;
+    chain.headers.reserve(cp_height as usize);
+    let mut prev_hash = sha256d(chain.headers.last().expect("block 1"));
+    for h in 2..=cp_height {
+        let mut hdr = [0u8; 80];
+        hdr[0..4].copy_from_slice(&0x2000_0000u32.to_le_bytes());
+        hdr[4..36].copy_from_slice(&prev_hash);
+        hdr[68..72].copy_from_slice(&(t_start + h as u32).to_le_bytes());
+        hdr[72..76].copy_from_slice(&REGTEST_BITS.to_le_bytes());
+        prev_hash = sha256d(&hdr);
+        chain.headers.push(hdr);
+    }
+    let cp_hash_hex = hash_to_display_hex(&prev_hash);
+    let cp_arg = format!("{cp_height}:{cp_hash_hex}");
+
+    // Mine 1 real PoW block at `212_001` above the checkpoint so `HeaderChain::sync`
+    // also exercises full PoW + MTP rules above the checkpoint.
+    chain.mine_block((fx.now - 60) as u32, Vec::new());
+    assert_eq!(chain.headers.len() as u64 - 1, cp_height + 1);
+
+    let srv = LoopbackServer::start(chain);
+    let tmp = TempDir::new("deep_backfill");
+
+    let ctx_path = tmp.write(
+        "ctx.json",
+        &serde_json::to_vec_pretty(&fx.ctx_no_chain).expect("ctx"),
+    );
+    let psbt_path = tmp.write(
+        "payment.b64",
+        base64_encode(&fx.psbt_witness_utxo_only).as_bytes(),
+    );
+    let cache_path = tmp.path.join("large_chain.bin");
+
+    let ctx_s = ctx_path.to_str().expect("ctx");
+    let psbt_s = psbt_path.to_str().expect("psbt");
+    let cache_s = cache_path.to_str().expect("cache");
+
+    // 1. Verify multi-chunk backfill (`base: 211_680 -> 106_560 -> 1_440 -> 0`) persists
+    //    its `> 16 MiB` progress even when forward `cs.sync` subsequently fails on an
+    //    invalid tip header at `212_002`.
+    srv.chain.lock().expect("mutex").headers.push([0u8; 80]);
+    let (fail_code, _, fail_err) = run_bin(
+        &[
+            "sync-chain",
+            "--context",
+            ctx_s,
+            "--electrum",
+            &srv.addr,
+            "--chain-cache",
+            cache_s,
+            "--checkpoint",
+            &cp_arg,
+            "--backfill-to",
+            "0",
+            "--timeout-ms",
+            "60000",
+        ],
+        None,
+    );
+    assert_eq!(fail_code, 1, "bad tip above checkpoint must fail sync");
+    assert!(fail_err.contains("electrum sync failed"), "{fail_err}");
+    let partial_len = fs::metadata(&cache_path).expect("partial meta").len();
+    assert!(
+        partial_len > 16 * 1024 * 1024,
+        "expected > 16 MiB persisted backfill cache, got {partial_len} bytes"
+    );
+
+    // Because `large_chain.bin` has `synced_at == 0`, offline `check` loads the `> 16 MiB`
+    // cache and clamps to HOLD (`stale_chain_data`).
+    let (p_chk_code, p_chk_out, p_chk_err) = run_bin(
+        &[
+            "check",
+            "--context",
+            ctx_s,
+            "--chain-cache",
+            cache_s,
+            "--checkpoint",
+            &cp_arg,
+            "--psbt",
+            psbt_s,
+            "--json",
+        ],
+        None,
+    );
+    assert_eq!(p_chk_code, 3, "{p_chk_err}");
+    let p_chk_rep: Value = serde_json::from_slice(&p_chk_out).expect("json");
+    assert_eq!(p_chk_rep["decision"].as_str(), Some("HOLD"));
+
+    // 2. Restore the valid tip `212_001` and resume `sync-chain` on `large_chain.bin`
+    //    WITHOUT `--backfill-to`: persisted `base_height == 0` is kept, and `funding_raw`'s
+    //    Merkle proof at height 1 verifies!
+    srv.chain.lock().expect("mutex").headers.pop();
+    let (sc_code, sc_out, sc_err) = run_bin(
+        &[
+            "sync-chain",
+            "--context",
+            ctx_s,
+            "--electrum",
+            &srv.addr,
+            "--chain-cache",
+            cache_s,
+            "--checkpoint",
+            &cp_arg,
+            "--timeout-ms",
+            "60000",
+            "--json",
+        ],
+        None,
+    );
+    assert_eq!(sc_code, 0, "resume on persisted backfill failed: {sc_err}");
+    let sc_rep: Value = serde_json::from_slice(&sc_out).expect("sync json");
+    assert_eq!(sc_rep["base_height"].as_u64(), Some(0));
+    assert_eq!(sc_rep["tip"].as_u64(), Some(cp_height + 1));
+    assert!(sc_rep["utxos"].as_u64().unwrap_or(0) >= 1);
+
+    let cache_len = fs::metadata(&cache_path).expect("cache meta").len();
+    assert!(
+        cache_len > 16 * 1024 * 1024,
+        "expected > 16 MiB cache file, got {cache_len} bytes"
+    );
+
+    drop(srv);
+
+    // 3. Offline `check --chain-cache large_chain.bin` loads the `> 16 MiB` synced cache
+    //    using `MAX_CHAIN_CACHE_BYTES` (not the 16 MiB PSBT input limit) and MATCHes!
+    let (chk_code, chk_out, chk_err) = run_bin(
+        &[
+            "check",
+            "--context",
+            ctx_s,
+            "--chain-cache",
+            cache_s,
+            "--checkpoint",
+            &cp_arg,
+            "--psbt",
+            psbt_s,
+            "--json",
+        ],
+        None,
+    );
+    assert_eq!(
+        chk_code, 0,
+        "offline check on >16 MiB chain cache failed: {chk_err}"
+    );
+    let chk_rep: Value = serde_json::from_slice(&chk_out).expect("check json");
+    assert_eq!(chk_rep["decision"].as_str(), Some("MATCH"));
 }

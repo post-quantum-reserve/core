@@ -2,7 +2,7 @@
 //! caching, and `State::observe_spends` reconciliation (`aegis/phone-verifier.md` §5.5).
 
 use std::fs::{self, File};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::time::Duration;
 
@@ -17,7 +17,7 @@ use aegis_check::time::Clocks;
 use serde_json::json;
 
 use crate::codec::{
-    create_new_file, network_name, read_limited, read_utf8_file_limited, sync_parent_dir, temp_name,
+    create_new_file, network_name, read_utf8_file_limited, sync_parent_dir, temp_name,
 };
 use crate::context::{
     parse_context_json_with_optional_chain, verify_payees_not_owner, LoadedContext,
@@ -29,6 +29,11 @@ use crate::RunOutput;
 
 /// Default per-request and TCP connect deadline when talking to an Electrum server.
 pub const DEFAULT_ELECTRUM_TIMEOUT_MS: u64 = 15_000;
+
+/// Maximum serialized `AEGISCS2` chain-cache file size accepted on disk (`256 MiB`),
+/// covering full header history plus `Config::max_kept_bytes` (`32 MiB`) of retained
+/// raw transactions and Merkle proofs while bounding memory against unbounded files.
+pub const MAX_CHAIN_CACHE_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Common CLI chain-source flags accepted by `check`, `confirm`, and `release`.
 #[derive(Clone, Debug, Default)]
@@ -180,7 +185,21 @@ fn read_cache_bytes_strict(path: &Path, must_exist: bool) -> Result<Option<Vec<u
             path.display()
         ))
     })?;
-    let bytes = read_limited(file, &format!("chain cache '{}'", path.display()))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_CHAIN_CACHE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| {
+            CliError::Io(format!(
+                "failed to read chain cache '{}': {e}",
+                path.display()
+            ))
+        })?;
+    if (bytes.len() as u64) > MAX_CHAIN_CACHE_BYTES {
+        return Err(CliError::Io(format!(
+            "chain cache '{}' exceeds the {MAX_CHAIN_CACHE_BYTES}-byte cache limit",
+            path.display()
+        )));
+    }
     Ok(Some(bytes))
 }
 
@@ -342,15 +361,23 @@ struct LiveSyncParams<'a> {
     checkpoint: Checkpoint,
     cfg: Config,
     backfill_to: Option<u64>,
+    persist_backfill_path: Option<&'a Path>,
     now: u64,
 }
 
-fn sync_live(params: LiveSyncParams<'_>) -> Result<ChainSource, aegis_chain::Error> {
-    let transport = tcp::connect(params.addr, params.timeout)?;
-    let mut electrum = Electrum::connect(transport)?;
+enum LiveSyncError {
+    Chain(aegis_chain::Error),
+    CacheWrite(CliError),
+}
+
+fn sync_live(params: LiveSyncParams<'_>) -> Result<ChainSource, LiveSyncError> {
+    let transport = tcp::connect(params.addr, params.timeout).map_err(LiveSyncError::Chain)?;
+    let mut electrum = Electrum::connect(transport).map_err(LiveSyncError::Chain)?;
     let mut cs = match params.existing {
         Some(mut cached) => {
-            cached.set_window(params.cfg.window)?;
+            cached
+                .set_window(params.cfg.window)
+                .map_err(LiveSyncError::Chain)?;
             cached
         }
         None => ChainSource::init(
@@ -359,18 +386,35 @@ fn sync_live(params: LiveSyncParams<'_>) -> Result<ChainSource, aegis_chain::Err
             params.chain_net,
             params.checkpoint,
             params.cfg,
-        )?,
+        )
+        .map_err(LiveSyncError::Chain)?,
     };
     if let Some(target_height) = params.backfill_to {
         while cs.chain().base() > target_height {
             let before = cs.chain().base();
-            cs.backfill(&mut electrum, target_height)?;
-            if cs.chain().base() >= before {
-                break;
+            match cs.backfill(&mut electrum, target_height) {
+                Ok(()) => {
+                    if cs.chain().base() < before {
+                        if let Some(p) = params.persist_backfill_path {
+                            let encoded = cs.encode();
+                            write_cache_bytes_atomic(p, &encoded)
+                                .map_err(LiveSyncError::CacheWrite)?;
+                        }
+                    }
+                    break;
+                }
+                Err(aegis_chain::Error::TooManyHeaders) if cs.chain().base() < before => {
+                    if let Some(p) = params.persist_backfill_path {
+                        let encoded = cs.encode();
+                        write_cache_bytes_atomic(p, &encoded).map_err(LiveSyncError::CacheWrite)?;
+                    }
+                }
+                Err(e) => return Err(LiveSyncError::Chain(e)),
             }
         }
     }
-    cs.sync(&mut electrum, params.now)?;
+    cs.sync(&mut electrum, params.now)
+        .map_err(LiveSyncError::Chain)?;
     Ok(cs)
 }
 
@@ -465,6 +509,7 @@ pub fn apply_chain_options(
         checkpoint,
         cfg,
         backfill_to: None,
+        persist_backfill_path: None,
         now: loaded.ctx.now,
     }) {
         Ok(cs) => {
@@ -485,7 +530,8 @@ pub fn apply_chain_options(
                 warning: String::new(),
             })
         }
-        Err(err) => {
+        Err(LiveSyncError::CacheWrite(ce)) => Err(ce),
+        Err(LiveSyncError::Chain(err)) => {
             drop(cache_lock);
             if let Some(cs) = cached_cs {
                 let snap = cs.snapshot();
@@ -673,9 +719,13 @@ pub fn run_sync_chain(args: &[String]) -> Result<RunOutput, CliError> {
         checkpoint,
         cfg,
         backfill_to,
+        persist_backfill_path: chain_cache.map(Path::new),
         now: loaded.ctx.now,
     })
-    .map_err(|e| CliError::Io(format!("electrum sync failed: {e:?}")))?;
+    .map_err(|e| match e {
+        LiveSyncError::Chain(err) => CliError::Io(format!("electrum sync failed: {err:?}")),
+        LiveSyncError::CacheWrite(ce) => ce,
+    })?;
 
     if let Some(p) = chain_cache {
         let encoded = cs.encode();

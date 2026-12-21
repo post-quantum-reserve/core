@@ -36,6 +36,7 @@ impl core::fmt::Debug for aegis_cli::chain_sync::SyncedSpends
 pub fn aegis_cli::chain_sync::SyncedSpends::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for aegis_cli::chain_sync::SyncedSpends
 pub const aegis_cli::chain_sync::DEFAULT_ELECTRUM_TIMEOUT_MS: u64
+pub const aegis_cli::chain_sync::MAX_CHAIN_CACHE_BYTES: u64
 pub fn aegis_cli::chain_sync::apply_chain_options(&mut aegis_cli::context::LoadedContext, &aegis_cli::chain_sync::ChainSyncOpts, core::option::Option<&str>) -> core::result::Result<aegis_cli::chain_sync::ChainOverlayResult, aegis_cli::error::CliError>
 pub fn aegis_cli::chain_sync::parse_checkpoint_arg(&str) -> core::result::Result<aegis_chain::chain::Checkpoint, aegis_cli::error::CliError>
 pub fn aegis_cli::chain_sync::run_sync_chain(&[alloc::string::String]) -> core::result::Result<aegis_cli::RunOutput, aegis_cli::error::CliError>
