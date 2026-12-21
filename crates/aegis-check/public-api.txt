@@ -1075,7 +1075,6 @@ impl aegis_check::time::Clocks
 pub const fn aegis_check::time::Clocks::date(self) -> core::result::Result<aegis_check::time::Dated, aegis_check::time::ClockAhead>
 pub const fn aegis_check::time::Clocks::new(u64, u64) -> aegis_check::time::Clocks
 pub const fn aegis_check::time::Clocks::rule(self) -> aegis_check::time::RuleTime
-pub fn aegis_check::time::Clocks::synced_within(self, u64, u64) -> bool
 impl core::clone::Clone for aegis_check::time::Clocks
 pub fn aegis_check::time::Clocks::clone(&self) -> Self
 impl core::cmp::Eq for aegis_check::time::Clocks
@@ -1086,8 +1085,6 @@ pub fn aegis_check::time::Clocks::fmt(&self, &mut core::fmt::Formatter<'_>) -> c
 impl core::marker::Copy for aegis_check::time::Clocks
 impl core::marker::StructuralPartialEq for aegis_check::time::Clocks
 pub struct aegis_check::time::Dated(_)
-impl aegis_check::time::Dated
-pub const fn aegis_check::time::Dated::after(self, u64) -> u64
 impl core::clone::Clone for aegis_check::time::Dated
 pub fn aegis_check::time::Dated::clone(&self) -> Self
 impl core::cmp::Eq for aegis_check::time::Dated
