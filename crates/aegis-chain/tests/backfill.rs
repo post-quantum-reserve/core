@@ -287,3 +287,51 @@ fn a_caught_lie_does_not_grow_the_store() {
     ));
     assert_eq!(cs.chain().base(), 3000);
 }
+
+/// Serves at most one header per request.
+struct Drip(Mem);
+
+impl Source for Drip {
+    fn tip(&mut self) -> Result<(u64, Header), Error> {
+        self.0.tip()
+    }
+    fn headers(&mut self, start: u64, count: u32) -> Result<Vec<Header>, Error> {
+        self.0.headers(start, count.min(1))
+    }
+    fn history(&mut self, s: &[u8]) -> Result<Vec<HistoryItem>, Error> {
+        self.0.history(s)
+    }
+    fn transaction(&mut self, t: &Hash) -> Result<Vec<u8>, Error> {
+        self.0.transaction(t)
+    }
+    fn merkle(&mut self, t: &Hash, h: u64) -> Result<MerkleProof, Error> {
+        self.0.merkle(t, h)
+    }
+}
+
+#[test]
+fn short_header_replies_are_refused() {
+    // Muse review of 00685c0: one header per round trip is a protocol error,
+    // so a sync or backfill costs at most one request per 2016 headers.
+    let hs = mined(4401);
+    let cp = Checkpoint {
+        height: 4400,
+        hash: hs[4400].hash(),
+    };
+    let mem = |hs: &[Header]| Mem {
+        hs: hs.to_vec(),
+        calls: 0,
+    };
+    let mut d = Drip(mem(&hs));
+    assert!(matches!(
+        HeaderChain::init(&mut d, Network::Regtest, cp),
+        Err(Error::Protocol(_))
+    ));
+    assert_eq!(d.0.calls, 1);
+    let mut c = HeaderChain::init(&mut mem(&hs), Network::Regtest, cp).unwrap();
+    let held = c.clone();
+    let mut d = Drip(mem(&hs));
+    assert!(matches!(c.backfill(&mut d, 1), Err(Error::Protocol(_))));
+    assert_eq!(d.0.calls, 1);
+    assert_eq!(c, held);
+}

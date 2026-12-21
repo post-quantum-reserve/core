@@ -108,7 +108,10 @@ fn fetch_range<S: Source>(src: &mut S, start: u64, end: u64) -> Result<Vec<Heade
     while h < end {
         let want = core::cmp::min(CHUNK as u64, end - h) as u32;
         let got = src.headers(h, want)?;
-        if got.is_empty() || got.len() > want as usize {
+        // Every request is inside the server's chain and at most 2016
+        // (Electrum's own cap), so a short reply is a protocol error: one
+        // header per round trip would stretch a sync without bound.
+        if got.len() != want as usize {
             return Err(Error::Protocol("header count".to_string()));
         }
         h += got.len() as u64;
@@ -364,7 +367,7 @@ impl HeaderChain {
         while h < end {
             let want = core::cmp::min(CHUNK as u64, end - h) as u32;
             let got = src.headers(h, want)?;
-            if got.is_empty() || got.len() > want as usize {
+            if got.len() != want as usize {
                 return Err(Error::Protocol("header count".to_string()));
             }
             for hdr in got {

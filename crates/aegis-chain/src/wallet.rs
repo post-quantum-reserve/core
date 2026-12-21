@@ -557,21 +557,34 @@ impl ChainSource {
                 // Payers of this script, then spenders of an output paying it
                 // (a spent output's transaction pays the script, so one pass
                 // over the payers is enough).
-                let pays = |t: &Tx| t.outputs.iter().any(|o| o.script == script);
-                let keep_pay: Vec<bool> = fresh.iter().map(|(_, _, t)| pays(t)).collect();
+                // Outputs of this history's payers that pay the script, as a
+                // set, so each input is one lookup (or one in `kept`).
+                let mut paying: BTreeSet<OutPoint> = BTreeSet::new();
+                let keep_pay: Vec<bool> = fresh
+                    .iter()
+                    .map(|(it, _, t)| {
+                        let mut p = false;
+                        for (vout, o) in t.outputs.iter().enumerate() {
+                            if o.script == script {
+                                paying.insert(OutPoint {
+                                    txid: it.txid,
+                                    vout: vout as u32,
+                                });
+                                p = true;
+                            }
+                        }
+                        p
+                    })
+                    .collect();
                 let pays_at = |txid: &Txid, vout: u32| -> bool {
-                    let out = |t: &Tx| {
-                        t.outputs
-                            .get(vout as usize)
-                            .is_some_and(|o| o.script == script)
-                    };
                     if let Some(&ix) = kept.get(txid) {
-                        return out(&txs[ix].tx);
+                        return txs[ix]
+                            .tx
+                            .outputs
+                            .get(vout as usize)
+                            .is_some_and(|o| o.script == script);
                     }
-                    fresh
-                        .iter()
-                        .zip(keep_pay.iter())
-                        .any(|((it, _, t), k)| *k && it.txid == *txid && out(t))
+                    paying.contains(&OutPoint { txid: *txid, vout })
                 };
                 let keep: Vec<bool> = fresh
                     .iter()
