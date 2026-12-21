@@ -280,11 +280,16 @@ fn a_caught_lie_does_not_grow_the_store() {
         Error::Invalid(Invalid::BadMerkleProof(txid))
     );
     assert_eq!(cs.chain().base(), 4320);
-    // A broken connection at the same point keeps the linked headers.
+    // Nor when the connection breaks at the same point (DeepSeek review of
+    // 6e34df0): the height was never proven, so a server could otherwise
+    // grow the store towards genesis one failed sync at a time.
     assert!(matches!(
         cs.sync(&mut liar(Some(Error::Transport("reset".into()))), now),
         Err(Error::Transport(_))
     ));
+    assert_eq!(cs.chain().base(), 4320);
+    // The owner's own backfill to a birth height keeps its progress.
+    cs.backfill(&mut liar(None), 3000).unwrap();
     assert_eq!(cs.chain().base(), 3000);
 }
 

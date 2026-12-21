@@ -417,7 +417,9 @@ impl ChainSource {
     }
 
     /// Backfill headers down to `height` (the wallet's birth height, say)
-    /// outside a sync. Adds at most `chain::MAX_NEW_HEADERS` per call and keeps
+    /// outside a sync. A sync backfills only as far as one call allows and
+    /// keeps nothing when it fails, so a wallet with transactions more than
+    /// `chain::MAX_NEW_HEADERS` below the store calls this first. Adds at most `chain::MAX_NEW_HEADERS` per call and keeps
     /// what it linked, so repeat it until it returns `Ok`.
     pub fn backfill<S: Source>(&mut self, src: &mut S, height: u64) -> Result<(), Error> {
         self.chain.backfill(src, height)
@@ -463,18 +465,13 @@ impl ChainSource {
         }
         let mut txs: Vec<WalletTx> = Vec::new();
         let mut scanned: Vec<Bytes> = Vec::new();
-        let r = self.scan(src, &mut chain, &mut txs, &mut scanned);
-        if let Err(e) = r {
-            // Headers linked below the store are authenticated by the hash
-            // chain alone. Keep them only when the sync stopped at the header
-            // cap or on a broken connection, so a deep backfill progresses
-            // across retries; a server caught lying (a false height, a bad
-            // proof) does not grow the store. Nothing else is kept.
-            if matches!(e, Error::TooManyHeaders | Error::Transport(_)) {
-                self.chain.adopt_prefix(&chain);
-            }
-            return Err(e);
-        }
+        // Nothing from a failed sync is kept, not even headers it linked
+        // below the store: the height that asked for them is the server's
+        // unproven claim, so keeping them would let a server grow the store
+        // towards genesis one failed sync at a time. A wallet older than the
+        // store backfills to its birth height with `ChainSource::backfill`
+        // first, which keeps its progress.
+        self.scan(src, &mut chain, &mut txs, &mut scanned)?;
         let txs = relevant(txs, &scanned);
         let (highest_used, used) = usage(&self.enrollment, self.cfg.window, &txs);
         self.snapshot = Snapshot {
