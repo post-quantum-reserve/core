@@ -124,7 +124,8 @@ fn write_atomic_json(path: &str, doc: &Value) -> Result<(), CliError> {
         .map_err(|e| CliError::Io(format!("failed to sync '{tmp_path}': {e}")))?;
     drop(file);
     fs::rename(&tmp_path, dest)
-        .map_err(|e| CliError::Io(format!("failed to commit evidence '{path}': {e}")))
+        .map_err(|e| CliError::Io(format!("failed to commit evidence '{path}': {e}")))?;
+    crate::codec::sync_parent_dir(dest)
 }
 
 /// Inputs captured when exporting a §7 pre-sign rejection / tampering record.

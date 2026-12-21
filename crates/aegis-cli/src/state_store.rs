@@ -1,6 +1,6 @@
 //! Durable atomic JSON [`Store`] implementation for [`aegis_check::state::State`].
 
-use std::fs;
+use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -15,8 +15,9 @@ use serde_json::{json, Value};
 use crate::codec::{format_display_txid, hex_decode, hex_encode, parse_display_txid};
 use crate::error::CliError;
 
-/// File-backed atomic [`Store`] writing `<path>.tmp.<pid>` + `sync_all()` +
-/// `rename` before [`Store::commit`] returns `Ok(())`.
+/// File-backed atomic [`Store`]: writes a new `<path>.tmp.<pid>.<random>`
+/// file, `sync_all()`s it, renames it over `<path>` and syncs the parent
+/// directory before [`Store::commit`] returns `Ok(())`.
 pub struct JsonStateStore {
     path: PathBuf,
 }
@@ -24,6 +25,34 @@ pub struct JsonStateStore {
 impl JsonStateStore {
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self { path: path.into() }
+    }
+
+    /// Take an exclusive advisory lock on `<path>.lock` for a whole
+    /// load-check-commit transaction. Without it, two concurrent runs could
+    /// both load the same state, both pass the caps, and the later commit would
+    /// drop the earlier approval. The lock is released when the returned file
+    /// is dropped.
+    pub fn lock(&self) -> Result<File, CliError> {
+        if let Some(parent) = self.path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent).map_err(|e| {
+                    CliError::Io(format!(
+                        "failed to create state directory '{}': {e}",
+                        parent.display()
+                    ))
+                })?;
+            }
+        }
+        let lock_path = format!("{}.lock", self.path.display());
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .map_err(|e| CliError::Io(format!("failed to open '{lock_path}': {e}")))?;
+        file.lock()
+            .map_err(|e| CliError::Io(format!("failed to lock '{lock_path}': {e}")))?;
+        Ok(file)
     }
 
     /// Load existing [`State`] from disk, or initialize a fresh [`State`] from
@@ -92,7 +121,8 @@ impl Store for JsonStateStore {
                 "failed to atomically rename state to '{}': {e}",
                 self.path.display()
             ))
-        })
+        })?;
+        crate::codec::sync_parent_dir(&self.path)
     }
 }
 

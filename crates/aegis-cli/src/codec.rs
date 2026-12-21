@@ -498,6 +498,25 @@ pub fn create_new_file(path: &std::path::Path) -> Result<std::fs::File, CliError
         .map_err(|e| CliError::Io(format!("failed to create '{}': {e}", path.display())))
 }
 
+/// Flush the directory entry for `path` after a rename, so a power loss
+/// cannot bring back the old file (POSIX needs an fsync of the parent
+/// directory). Platforms that cannot open a directory skip it.
+pub fn sync_parent_dir(path: &std::path::Path) -> Result<(), CliError> {
+    #[cfg(unix)]
+    {
+        let parent = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => std::path::Path::new("."),
+        };
+        std::fs::File::open(parent)
+            .and_then(|d| d.sync_all())
+            .map_err(|e| CliError::Io(format!("failed to sync directory '{}': {e}", parent.display())))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

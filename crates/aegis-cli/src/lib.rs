@@ -107,7 +107,7 @@ CHECK / CHECK-SIGNED OPTIONS:
                                                    (this run only; never written to --state)
 
 CHECK / CONFIRM / CHECK-SIGNED OPTIONS:
-  --export-evidence <file.json>                    Export §7 tampering evidence bundle on REJECT
+  --export-evidence <file.json>                    Export §7 evidence when the checked payload is REJECTed
 
 CONFIRM / RELEASE OPTIONS:
   --format <base64|hex|ur|raw>                     Output encoding on MATCH (default: base64)
@@ -526,6 +526,7 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
     };
 
     let mut store = JsonStateStore::new(st_file);
+    let _state_lock = store.lock()?;
     let mut st = store.load_or_seed(&loaded.ctx)?;
 
     let ext = External {
@@ -718,6 +719,7 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
     };
 
     let mut store = JsonStateStore::new(st_file);
+    let _state_lock = store.lock()?;
     let mut st = store.load_existing()?;
 
     let ext = External {
@@ -799,6 +801,7 @@ fn run_cancel(args: &[String]) -> Result<RunOutput, CliError> {
     let txid = parse_display_txid(txid_hex)?;
 
     let mut store = JsonStateStore::new(st_file);
+    let _state_lock = store.lock()?;
     let mut st = store.load_existing()?;
     match st.cancel(&mut store, &txid) {
         Ok(()) => Ok(RunOutput {
@@ -897,6 +900,7 @@ fn run_sync_spends(args: &[String]) -> Result<RunOutput, CliError> {
     }
 
     let mut store = JsonStateStore::new(st_file);
+    let _state_lock = store.lock()?;
     let mut st = store.load_existing()?;
     st.observe_spends(&mut store, &parsed_spends, now_ts, mtp_ts)
         .map_err(|e| match e {

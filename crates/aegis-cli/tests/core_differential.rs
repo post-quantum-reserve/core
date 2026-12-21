@@ -452,6 +452,16 @@ fn core_29_0_decodepsbt_and_analyzepsbt_agree_on_every_valid_and_p01_case() {
             .expect("version")
             .contains("v29.0.0")
     );
+    // The binaries that produced the corpus (README, Fixtures & Provenance).
+    // Regenerating with any other build must update these on purpose.
+    assert_eq!(
+        corpus["provenance"]["bitcoind_sha256"].as_str(),
+        Some("e91640d84f5dbaaa0934831dc21e9e72434cec57359cb83cb75b877a81bf2794")
+    );
+    assert_eq!(
+        corpus["provenance"]["bitcoin_cli_sha256"].as_str(),
+        Some("58df490e9c98e802c8165a88e794c0abcd8f9dcc8439a2b46eac62b2875fecbe")
+    );
 
     let valid_cases = corpus["valid_cases"].as_array().expect("valid_cases");
     assert_eq!(valid_cases.len(), 9);

@@ -337,64 +337,7 @@ fn atomic_confirm_does_not_record_debit_when_p2wpkh_prev_tx_is_missing() {
     // `rules::check` returns `MATCH`, but `relay::rebuild` cannot construct a P2WPKH
     // PSBT without the full previous transaction (`RebuildError::MissingPrevTx`).
     // `confirm` MUST return HOLD (3) with empty stdout and MUST NOT commit an approval!
-    let p01_00_raw =
-        base64_decode(fixtures["cases"][0]["psbt_base64"].as_str().expect("b64")).expect("b64");
-    let DecodeResult::Ok(p) = decode(&p01_00_raw) else {
-        panic!("decode p01_00");
-    };
-    let wu = p.inputs[0].witness_utxo.as_ref().expect("wu");
-
-    let unsigned = Tx {
-        version: p.tx_version,
-        inputs: vec![TxIn {
-            prevout: p.inputs[0].prevout,
-            script_sig: Vec::new(),
-            sequence: p.inputs[0].sequence,
-            witness: Vec::new(),
-        }],
-        outputs: p.outputs.iter().map(|o| o.txout.clone()).collect(),
-        locktime: p.locktime,
-    };
-    let mut wu_only_psbt = b"psbt\xff".to_vec();
-    let kv = |t: u8, kd: &[u8], v: &[u8], dst: &mut Vec<u8>| {
-        let mut k = vec![t];
-        k.extend_from_slice(kd);
-        tx::write_var_bytes(dst, &k);
-        tx::write_var_bytes(dst, v);
-    };
-    kv(0x00, &[], &unsigned.serialize_no_witness(), &mut wu_only_psbt);
-    wu_only_psbt.push(0x00);
-    let mut wu_bytes = Vec::new();
-    tx::write_txout(&mut wu_bytes, wu);
-    kv(0x01, &[], &wu_bytes, &mut wu_only_psbt);
-    let d_in = &p.inputs[0].derivations[0].origin;
-    let mut orig_in = d_in.fingerprint.to_vec();
-    for step in &d_in.path {
-        orig_in.extend_from_slice(&step.to_le_bytes());
-    }
-    kv(0x06, &d_in.key, &orig_in, &mut wu_only_psbt);
-    wu_only_psbt.push(0x00);
-    // Output 0 (payee), Output 1 (change)
-    wu_only_psbt.push(0x00);
-    let d_out = &p.outputs[1].derivations[0].origin;
-    let mut orig_out = d_out.fingerprint.to_vec();
-    for step in &d_out.path {
-        orig_out.extend_from_slice(&step.to_le_bytes());
-    }
-    kv(0x02, &d_out.key, &orig_out, &mut wu_only_psbt);
-    wu_only_psbt.push(0x00);
-
-    let mut ctx_doc = fixtures["context"].clone();
-    ctx_doc["chain"]["utxos"] = json!([{
-        "outpoint": {
-            "txid": format_display_txid(&p.inputs[0].prevout.txid),
-            "vout": p.inputs[0].prevout.vout
-        },
-        "txout": {
-            "value": wu.value,
-            "script": hex_encode(&wu.script)
-        }
-    }]);
+    let (wu_only_psbt, ctx_doc) = wu_only_p01_00(&fixtures);
     let ctx_path = tmp.write(
         "ctx.json",
         serde_json::to_vec(&ctx_doc).expect("ctx").as_slice(),
@@ -739,4 +682,154 @@ fn failed_evidence_export_keeps_the_reject_verdict_and_report() {
     let rep: Value = serde_json::from_slice(&out).expect("JSON report still printed");
     assert_eq!(rep["decision"].as_str(), Some("REJECT"));
     assert!(err.contains("evidence export failed"), "{err}");
+}
+
+/// p01_00 without NON_WITNESS_UTXO, with the verified UTXO in `chain.utxos`
+/// and no `chain.prev_txs`: `rules::check` can MATCH, but `relay::rebuild`
+/// cannot build a P2WPKH Relay PSBT (`RebuildError::MissingPrevTx`).
+fn wu_only_p01_00(fixtures: &Value) -> (Vec<u8>, Value) {
+    let p01_00_raw =
+        base64_decode(fixtures["cases"][0]["psbt_base64"].as_str().expect("b64")).expect("b64");
+    let DecodeResult::Ok(p) = decode(&p01_00_raw) else {
+        panic!("decode p01_00");
+    };
+    let wu = p.inputs[0].witness_utxo.as_ref().expect("wu");
+
+    let unsigned = Tx {
+        version: p.tx_version,
+        inputs: vec![TxIn {
+            prevout: p.inputs[0].prevout,
+            script_sig: Vec::new(),
+            sequence: p.inputs[0].sequence,
+            witness: Vec::new(),
+        }],
+        outputs: p.outputs.iter().map(|o| o.txout.clone()).collect(),
+        locktime: p.locktime,
+    };
+    let mut wu_only_psbt = b"psbt\xff".to_vec();
+    let kv = |t: u8, kd: &[u8], v: &[u8], dst: &mut Vec<u8>| {
+        let mut k = vec![t];
+        k.extend_from_slice(kd);
+        tx::write_var_bytes(dst, &k);
+        tx::write_var_bytes(dst, v);
+    };
+    kv(0x00, &[], &unsigned.serialize_no_witness(), &mut wu_only_psbt);
+    wu_only_psbt.push(0x00);
+    let mut wu_bytes = Vec::new();
+    tx::write_txout(&mut wu_bytes, wu);
+    kv(0x01, &[], &wu_bytes, &mut wu_only_psbt);
+    let d_in = &p.inputs[0].derivations[0].origin;
+    let mut orig_in = d_in.fingerprint.to_vec();
+    for step in &d_in.path {
+        orig_in.extend_from_slice(&step.to_le_bytes());
+    }
+    kv(0x06, &d_in.key, &orig_in, &mut wu_only_psbt);
+    wu_only_psbt.push(0x00);
+    // Output 0 (payee), Output 1 (change)
+    wu_only_psbt.push(0x00);
+    let d_out = &p.outputs[1].derivations[0].origin;
+    let mut orig_out = d_out.fingerprint.to_vec();
+    for step in &d_out.path {
+        orig_out.extend_from_slice(&step.to_le_bytes());
+    }
+    kv(0x02, &d_out.key, &orig_out, &mut wu_only_psbt);
+    wu_only_psbt.push(0x00);
+
+    let mut ctx_doc = fixtures["context"].clone();
+    ctx_doc["chain"]["utxos"] = json!([{
+        "outpoint": {
+            "txid": format_display_txid(&p.inputs[0].prevout.txid),
+            "vout": p.inputs[0].prevout.vout
+        },
+        "txout": {
+            "value": wu.value,
+            "script": hex_encode(&wu.script)
+        }
+    }]);
+    (wu_only_psbt, ctx_doc)
+}
+
+#[test]
+fn release_of_a_held_payment_does_not_commit_when_the_relay_psbt_cannot_be_built() {
+    // Held over a cap at Confirm (no rebuild needed for WAIT), then released
+    // after 24 h. At release time the state's hold record waives the cap, so the
+    // CLI's pre-commit rebuild runs, fails, and the approval must stay Held.
+    let fixtures: Value = serde_json::from_str(&data_file("p01_fixtures.json")).expect("fixtures");
+    let tmp = TempDir::new("atomic_release");
+    let (psbt, mut ctx_doc) = wu_only_p01_00(&fixtures);
+    ctx_doc["rules"]["payment_cap"] = json!(40_000);
+    let ctx0 = tmp.write("ctx0.json", &serde_json::to_vec(&ctx_doc).expect("ctx"));
+    let psbt_path = tmp.write("wu_only.b64", base64_encode(&psbt).as_bytes());
+    let st = tmp.path.join("state.json");
+    let st_s = st.to_str().expect("st");
+    let psbt_s = psbt_path.to_str().expect("psbt");
+
+    let (code, out, err) = run_bin(
+        &["confirm", "--context", ctx0.to_str().expect("p"), "--state", st_s, "--psbt", psbt_s],
+        None,
+    );
+    assert_eq!(code, 2, "over-cap payment must start a timed hold: {err}");
+    assert!(out.is_empty());
+    let held = fs::read_to_string(&st).expect("state after confirm");
+
+    let later = ctx_doc["now"].as_u64().expect("now") + 2 * 86_400;
+    ctx_doc["now"] = json!(later);
+    ctx_doc["chain"]["mtp"] = json!(later);
+    ctx_doc["chain"]["synced_at"] = json!(later - 60);
+    let ctx1 = tmp.write("ctx1.json", &serde_json::to_vec(&ctx_doc).expect("ctx"));
+    let (code, out, err) = run_bin(
+        &["release", "--context", ctx1.to_str().expect("p"), "--state", st_s, "--psbt", psbt_s],
+        None,
+    );
+    assert_eq!(code, 3, "rebuild failure must HOLD before release commits: {err}");
+    assert!(err.contains("rebuild refused before release"), "{err}");
+    assert!(out.is_empty());
+    assert_eq!(
+        fs::read_to_string(&st).expect("state after release"),
+        held,
+        "release must not change the state when the Relay PSBT cannot be built"
+    );
+}
+
+#[test]
+fn concurrent_confirms_on_one_state_file_never_both_match() {
+    // p01_00 and p01_04 both send change to 1/0, so once one is confirmed the
+    // other must be refused (reserved change). Without a lock around the
+    // load-check-commit transaction both could MATCH and one approval be lost.
+    let fixtures: Value = serde_json::from_str(&data_file("p01_fixtures.json")).expect("fixtures");
+    let tmp = TempDir::new("concurrent_confirm");
+    let ctx = tmp.write("ctx.json", &serde_json::to_vec(&fixtures["context"]).expect("ctx"));
+    let a = tmp.write("a.b64", p01_case(&fixtures, "p01_00").as_bytes());
+    let b = tmp.write("b.b64", p01_case(&fixtures, "p01_04").as_bytes());
+    let exe = env!("CARGO_BIN_EXE_aegis-cli");
+    for round in 0..8 {
+        let st = tmp.path.join(format!("state_{round}.json"));
+        let spawn = |psbt: &Path| {
+            Command::new(exe)
+                .args([
+                    "confirm",
+                    "--context",
+                    ctx.to_str().expect("p"),
+                    "--state",
+                    st.to_str().expect("p"),
+                    "--psbt",
+                    psbt.to_str().expect("p"),
+                ])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .expect("spawn")
+        };
+        let (ca, cb) = (spawn(&a), spawn(&b));
+        let ra = ca.wait_with_output().expect("wait");
+        let rb = cb.wait_with_output().expect("wait");
+        let matched = [&ra, &rb]
+            .iter()
+            .filter(|o| o.status.code() == Some(0))
+            .count();
+        assert_eq!(matched, 1, "round {round}: exactly one confirm may MATCH");
+        let doc: Value =
+            serde_json::from_str(&fs::read_to_string(&st).expect("state")).expect("json");
+        assert_eq!(doc["approvals"].as_array().map(Vec::len), Some(1), "round {round}");
+    }
 }
