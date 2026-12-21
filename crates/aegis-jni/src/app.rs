@@ -18,7 +18,7 @@ use aegis_check::relay::rebuild_bytes;
 use aegis_qr::ur::UrEncoder;
 use aegis_qr::MAX_MESSAGE_LEN;
 use aegis_check::rules::{
-    script_kind, Account, Bytes, Decision, Finding, Intended, Psbt, Rules, ScriptKind, Txid,
+    script_kind, Account, Bytes, Decision, Finding, Intended, PerChain, Psbt, Rules, ScriptKind, Txid,
 };
 use aegis_check::signed::{check_signed, Approved};
 use aegis_check::state::{
@@ -460,6 +460,19 @@ impl App {
         self.with_store(sink, now, extras, |st, c| c.commit(st))
     }
 
+    /// Record an imported chain snapshot's spends at once, so the ledger
+    /// (rollback-protected by the Vault) keeps them even if an older sealed
+    /// chain copy is put back later. Nothing to record before enrollment.
+    pub fn observe_chain<S: Sink>(&mut self, sink: &mut S, chain: &ChainInput, now: u64) -> Value {
+        if self.enrollment.is_none() {
+            return json!({"result": "ok"});
+        }
+        match self.observe(sink, chain, now) {
+            Ok(()) => json!({"result": "ok"}),
+            Err(e) => e,
+        }
+    }
+
     /// Record the chain's spends of approved inputs (§5.5) before acting on
     /// approvals, so a payment replaced or mined on chain cannot be shown again.
     fn observe<S: Sink>(&mut self, sink: &mut S, chain: &ChainInput, now: u64) -> Result<(), Value> {
@@ -486,20 +499,15 @@ impl App {
         })
     }
 
-    fn account(&self, now: u64) -> R<Account> {
+    fn account(&self, highest_used: PerChain<Option<u32>>, now: u64) -> R<Account> {
         let e = self
             .enrollment
             .as_ref()
             .ok_or("Enroll an account first.")?;
-        // Every index up to the window from zero: a payee script is refused if
-        // it is any of the owner's own addresses the phone can derive.
-        Ok(e.account(
-            aegis_check::rules::PerChain {
-                external: None,
-                internal: None,
-            },
-            self.state.settled(now).window,
-        ))
+        // Every index from zero up to the chain's highest used index plus the
+        // window, as at a check: a payee script is refused if it is any of the
+        // owner's own addresses the phone can derive (§4.2).
+        Ok(e.account(highest_used, self.state.settled(now).window))
     }
 
     // ------------------------------------------------------------ Enrollment
@@ -856,9 +864,10 @@ impl App {
         cooling_off: u64,
         now: u64,
         mtp: u64,
+        highest_used: PerChain<Option<u32>>,
     ) -> Value {
         let n = self.network();
-        let (account, script) = match self.account(now.min(mtp)).and_then(|a| Ok((a, address_script(n, addr)?))) {
+        let (account, script) = match self.account(highest_used, now.min(mtp)).and_then(|a| Ok((a, address_script(n, addr)?))) {
             Ok(x) => x,
             Err(e) => return json!({"result": "error", "error": e}),
         };

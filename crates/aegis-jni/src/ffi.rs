@@ -438,6 +438,23 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appRedisplay<'l>(
     })
 }
 
+/// Record a just-imported chain snapshot's spends in the ledger (no unlock).
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_appObserve<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    sink: JObject<'l>,
+    chain: JString<'l>,
+    now: jlong,
+) -> jstring {
+    let c = take!(env, jstr(&mut env, &chain));
+    with_app(&mut env, h, |a, env| match chain_parse(&c) {
+        Ok(c) => a.observe_chain(&mut JniSink { env, obj: &sink }, &c, now as u64),
+        Err(e) => err(e),
+    })
+}
+
 #[no_mangle]
 pub extern "system" fn Java_org_continuon_aegis_Native_appAddPayee<'l>(
     mut env: JNIEnv<'l>,
@@ -456,8 +473,8 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appAddPayee<'l>(
     let ad = take!(env, jstr(&mut env, &address));
     let m = take!(env, jstr(&mut env, &method));
     with_app(&mut env, h, |a, env| {
-        let mtp = match chain_parse(&raw) {
-            Ok(c) => c.chain.mtp,
+        let (mtp, used) = match chain_parse(&raw) {
+            Ok(c) => (c.chain.mtp, c.highest_used),
             Err(e) => return err(e),
         };
         match method_parse(&m) {
@@ -469,6 +486,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appAddPayee<'l>(
                 cooling_off.max(0) as u64,
                 now as u64,
                 mtp,
+                used,
             ),
             Err(e) => err(e),
         }

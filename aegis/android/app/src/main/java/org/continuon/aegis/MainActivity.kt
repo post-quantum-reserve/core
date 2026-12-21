@@ -413,7 +413,7 @@ class MainActivity : Activity() {
                 if (psbt == null) toast("Not a PSBT file.") else go { summary(psbt, "") }
             }
             REQ_OPEN_CHAIN -> {
-                val err = Aegis.chainStore().put(String(bytes))
+                val err = Aegis.importChain(String(bytes))
                 toast(err ?: "Chain state imported.")
                 show { chain() }
             }
@@ -829,7 +829,7 @@ class MainActivity : Activity() {
         text("This build has no network. Import a chain-state JSON produced from your own node or the regtest harness (format in aegis/android/README.md). The checker holds any payment whose data is too old.", size = 13f)
         val e = edit("{\"tip\": …}", Aegis.chainJson() ?: "", lines = 6)
         button("Save") {
-            val err = Aegis.chainStore().put(e.text.toString())
+            val err = Aegis.importChain(e.text.toString())
             toast(err ?: "Saved.")
             if (err == null) show { chain() }
         }

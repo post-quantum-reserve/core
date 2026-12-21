@@ -7,7 +7,7 @@
 //! the fixture below and the spec's 24 h constants.
 
 use aegis_check::psbt::{decode, DecodeResult};
-use aegis_check::rules::{OutPoint, TxOut};
+use aegis_check::rules::{Chain, OutPoint, PerChain, TxOut};
 use aegis_check::state::Method;
 use aegis_check::tx::{self, Tx, TxIn};
 use aegis_jni::app::{address_script, parse_descriptor, parse_setting, App, Sink};
@@ -38,6 +38,8 @@ const C0: (&str, &str) = (
     "00143e34985dca6fddc9fb369940e4c7d8e2873f529c",
 );
 /// BIP 84 receive address 0/0.
+/// No index used yet on either chain.
+const UNUSED: PerChain<Option<u32>> = PerChain { external: None, internal: None };
 const RECEIVE0: &str = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
 
 #[derive(Default)]
@@ -185,7 +187,7 @@ fn enrolled() -> (App, Mem) {
     let mut m = Mem::authed();
     assert_eq!(app.enroll(&mut m, DESCRIPTOR, Network::Mainnet, NOW - 40 * DAY)["result"], "ok");
     assert_eq!(
-        app.add_payee(&mut m, "Alice", ALICE, Method::Scanned, DAY, NOW - 30 * DAY, NOW - 30 * DAY - 3600)["result"],
+        app.add_payee(&mut m, "Alice", ALICE, Method::Scanned, DAY, NOW - 30 * DAY, NOW - 30 * DAY - 3600, UNUSED)["result"],
         "ok"
     );
     (app, m)
@@ -207,16 +209,16 @@ fn enrollment_and_payee_writes_need_authentication() {
     assert_eq!(app.enroll(&mut m, DESCRIPTOR, Network::Mainnet, NOW)["result"], "ok");
     assert!(m.last().1);
     m.auth = false;
-    let r = app.add_payee(&mut m, "Alice", ALICE, Method::Scanned, DAY, NOW, NOW - 3600);
+    let r = app.add_payee(&mut m, "Alice", ALICE, Method::Scanned, DAY, NOW, NOW - 3600, UNUSED);
     assert_eq!(r["result"], "error", "{r}");
     assert!(app.state.payees.is_empty());
     m.auth = true;
-    assert_eq!(app.add_payee(&mut m, "Alice", ALICE, Method::Scanned, DAY, NOW, NOW - 3600)["result"], "ok");
+    assert_eq!(app.add_payee(&mut m, "Alice", ALICE, Method::Scanned, DAY, NOW, NOW - 3600, UNUSED)["result"], "ok");
     // The owner's own receive address cannot be a payee (§4.2).
-    let r = app.add_payee(&mut m, "Me", RECEIVE0, Method::TypedAndConfirmed, DAY, NOW, NOW - 3600);
+    let r = app.add_payee(&mut m, "Me", RECEIVE0, Method::TypedAndConfirmed, DAY, NOW, NOW - 3600, UNUSED);
     assert_eq!(r["error"], "OwnScript", "{r}");
     // Cooling-off below 24 h is refused.
-    let r = app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY - 1, NOW, NOW - 3600);
+    let r = app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY - 1, NOW, NOW - 3600, UNUSED);
     assert_eq!(r["error"], "CoolingOffTooShort", "{r}");
     // The config written is the one read back.
     let cfg = config_decode(&m.last().0).unwrap();
@@ -277,7 +279,7 @@ fn a_failed_write_shows_nothing_and_changes_nothing() {
 #[test]
 fn a_new_payee_waits_a_day_can_be_cancelled_without_unlock_and_is_released_on_both_clocks() {
     let (mut app, mut m) = enrolled();
-    assert_eq!(app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW, NOW - 3600)["result"], "ok");
+    assert_eq!(app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW, NOW - 3600, UNUSED)["result"], "ok");
     let (psbt, _) = wallet_psbt(BOB_SCRIPT, 50_000, 151);
     let s = app.check(&psbt, &chain(NOW), NOW, None);
     assert_eq!(s["decision"], "WAIT", "{s}");
@@ -362,7 +364,7 @@ fn a_loosening_waits_a_day_and_settling_it_is_not_an_owner_write() {
 #[test]
 fn removing_a_payee_cancels_its_holds() {
     let (mut app, mut m) = enrolled();
-    assert_eq!(app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW, NOW - 3600)["result"], "ok");
+    assert_eq!(app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW, NOW - 3600, UNUSED)["result"], "ok");
     let (psbt, _) = wallet_psbt(BOB_SCRIPT, 50_000, 154);
     let r = app.confirm(&mut m, &psbt, &chain(NOW), NOW, None);
     let txid = r["txid"].as_str().unwrap().to_string();
@@ -472,7 +474,7 @@ fn addresses() {
 #[test]
 fn a_hold_is_not_released_when_no_signing_qr_can_be_built() {
     let (mut app, mut m) = enrolled();
-    assert_eq!(app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW, NOW - 3600)["result"], "ok");
+    assert_eq!(app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW, NOW - 3600, UNUSED)["result"], "ok");
     let (psbt, _, funding) = wallet_psbt_with(BOB_SCRIPT, 50_000, 151, false, 0);
     // The chain source knows the coins' amounts (so the check can verify
     // them) but holds no full funding transaction.
@@ -557,7 +559,7 @@ fn a_match_too_large_for_the_qr_transport_is_not_confirmed() {
 #[test]
 fn held_intent_survives_restart_and_is_rechecked_without_new_input() {
     let (mut app, mut m) = enrolled();
-    assert_eq!(app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW, NOW - 3600)["result"], "ok");
+    assert_eq!(app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW, NOW - 3600, UNUSED)["result"], "ok");
     let (psbt, _) = wallet_psbt(BOB_SCRIPT, 50_000, 151);
     let intent = aegis_jni::app::parse_intended(r#"{"payee":"Bob","sats":50000}"#).unwrap();
     let r = app.confirm(&mut m, &psbt, &chain(NOW), NOW, intent);
@@ -604,7 +606,7 @@ fn held_intent_survives_restart_and_is_rechecked_without_new_input() {
 fn instructed_hold() -> (App, Mem, Vec<u8>, String) {
     let (mut app, mut m) = enrolled();
     assert_eq!(
-        app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW, NOW - 3600)["result"],
+        app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW, NOW - 3600, UNUSED)["result"],
         "ok"
     );
     let (psbt, _) = wallet_psbt(BOB_SCRIPT, 50_000, 151);
@@ -824,7 +826,7 @@ fn signed_return_stays_bound_after_reopening() {
 fn export_android_restart_fixtures() {
     let dir = std::path::PathBuf::from(std::env::var_os("AEGIS_RESTART_ASSETS").unwrap());
     let (mut app, mut m) = enrolled();
-    let result = app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW, NOW - 3600);
+    let result = app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW, NOW - 3600, UNUSED);
     assert_eq!(result["result"], "ok");
     let (config, _, ledger) = m.last();
     let (psbt, _) = wallet_psbt(BOB_SCRIPT, 50_000, 151);
@@ -884,7 +886,7 @@ fn confirm_refuses_a_decision_other_than_the_one_shown() {
     assert!(app.view(NOW)["approvals"].as_array().unwrap().is_empty());
     // The reverse: a new payee waits, but the owner was shown MATCH.
     assert_eq!(
-        app.add_payee(&mut Mem::authed(), "Bob", BOB, Method::Scanned, DAY, NOW, NOW - 3600)["result"],
+        app.add_payee(&mut Mem::authed(), "Bob", BOB, Method::Scanned, DAY, NOW, NOW - 3600, UNUSED)["result"],
         "ok"
     );
     let (held, _) = wallet_psbt(BOB_SCRIPT, 50_000, 152);
@@ -910,7 +912,7 @@ fn confirm_refuses_a_decision_other_than_the_one_shown() {
 fn a_held_payment_voided_on_chain_is_dropped_and_the_ledger_reopens() {
     let (mut app, mut m) = enrolled();
     assert_eq!(
-        app.add_payee(&mut Mem::authed(), "Bob", BOB, Method::Scanned, DAY, NOW, NOW - 3600)["result"],
+        app.add_payee(&mut Mem::authed(), "Bob", BOB, Method::Scanned, DAY, NOW, NOW - 3600, UNUSED)["result"],
         "ok"
     );
     let (held, unsigned) = wallet_psbt(BOB_SCRIPT, 50_000, 152);
@@ -995,4 +997,64 @@ fn a_new_intent_is_checked_against_an_existing_approval() {
     let right = app.check(&psbt, &chain(NOW), NOW, typed(r#"{"payee": "Alice", "sats": 50000}"#));
     assert_eq!(right["decision"], "HOLD", "differs from the recorded (absent) instruction: {right}");
     assert_eq!(app.check(&psbt, &chain(NOW), NOW, None)["decision"], "MATCH");
+}
+
+/// DeepSeek on 4ff72d5: the payee book refuses the owner's own addresses up
+/// to the chain's highest used index plus the window, not just the window.
+#[test]
+fn an_owner_address_past_the_window_is_refused_as_a_payee() {
+    let (mut app, _) = enrolled();
+    let used = PerChain { external: Some(100), internal: None };
+    let e = parse_descriptor(DESCRIPTOR, Network::Mainnet).unwrap();
+    let acct = e.account(used, PerChain { external: 20, internal: 20 });
+    let key = acct
+        .keys
+        .iter()
+        .find(|k| k.chain == Chain::External && k.index == 100)
+        .expect("index 100 derived");
+    let addr = aegis_check::address::address(Network::Mainnet, &key.script).unwrap();
+    let r = app.add_payee(&mut Mem::authed(), "Me", &addr, Method::TypedAndConfirmed, DAY, NOW, NOW - 3600, used);
+    assert_eq!(r["error"], "OwnScript", "{r}");
+    assert!(app.state.payees.iter().all(|p| p.name != "Me"));
+}
+
+/// DeepSeek on 4ff72d5: an imported snapshot's spends are committed to the
+/// ledger at import, so restoring an older sealed chain copy cannot bring a
+/// replaced payment back.
+#[test]
+fn an_imported_spend_is_committed_before_any_payment_write() {
+    let (mut app, mut m) = enrolled();
+    assert_eq!(
+        app.add_payee(&mut Mem::authed(), "Bob", BOB, Method::Scanned, DAY, NOW, NOW - 3600, UNUSED)["result"],
+        "ok"
+    );
+    let (held, unsigned) = wallet_psbt(BOB_SCRIPT, 50_000, 152);
+    let h = app.confirm_shown(&mut m, &held, &chain(NOW), NOW, None, Some("WAIT"));
+    assert_eq!(h["result"], "held", "{h}");
+    let txid = h["txid"].as_str().unwrap().to_string();
+    let prev = &unsigned.inputs[0].prevout;
+    let spends = format!(
+        r#"[{{"txid": "{}", "vout": {}, "by": "{}", "n": 6}}]"#,
+        txid_display(&prev.txid),
+        prev.vout,
+        txid_display(&[9; 32]),
+    );
+    let writes = m.writes.len();
+    let newer = chain_with(NOW + 60, "[]", "[]", &spends);
+    assert_eq!(app.observe_chain(&mut m, &newer, NOW + 60)["result"], "ok");
+    assert!(m.writes.len() > writes, "the import's spend was committed");
+    // The older snapshot (no spends) is put back: the payment stays voided.
+    let r = app.redisplay(&mut m, &txid, &chain(NOW), NOW + 120);
+    assert_ne!(r["result"], "ok", "{r}");
+    assert!(r.get("qr").is_none(), "{r}");
+    let (cfg, _, ledger) = m.last().clone();
+    let reopened = App::open(Some(&cfg), Some(&ledger)).expect("ledger reopens");
+    assert!(reopened.view(NOW + 120)["approvals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|a| a["status"] != "held"));
+    // Before enrollment there is nothing to record.
+    let mut fresh = App::open(None, None).unwrap();
+    assert_eq!(fresh.observe_chain(&mut Mem::default(), &newer, NOW)["result"], "ok");
 }

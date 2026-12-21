@@ -62,6 +62,7 @@ fun main() {
     check(JSONObject(Native.appCancel(h, Mem(false), "00".repeat(32), 1_800_000_000)).getString("result") == "error", "cancel unknown")
     check(JSONObject(Native.appCheck(h, psbt, "{bad json", 1_800_000_000, "")).getString("decision") == "HOLD", "bad chain JSON holds")
     check(JSONObject(Native.appRelease(h, noAuth, "00".repeat(32), chain, 1_800_000_000)).getString("decision") == "HOLD", "unknown release holds")
+    check(JSONObject(Native.appObserve(h, noAuth, chain, 1_800_000_000)).getString("result") == "ok", "observe")
     check(JSONObject(Native.appRedisplay(h, noAuth, "00".repeat(32), chain, 1_800_000_000)).getString("decision") == "HOLD", "unknown redisplay holds")
     check(JSONObject(Native.appCheckSigned(h, "00".repeat(32), psbt)).getString("decision") == "HOLD", "signed return for unknown txid holds")
     val rule = """{"kind":"payment_cap","value":100000}"""

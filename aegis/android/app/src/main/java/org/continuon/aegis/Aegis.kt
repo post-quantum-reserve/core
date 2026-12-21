@@ -66,6 +66,18 @@ object Aegis {
 
     fun chainStore(): ChainStore = chain
 
+    /** Store an imported snapshot, then record its spends in the ledger at
+     * once: the ledger is rollback-protected, the chain file is not, so an
+     * older sealed chain copy put back later cannot hide them. */
+    @Synchronized
+    fun importChain(json: String): String? {
+        chain.put(json)?.let { return it }
+        if (!ready()) return null
+        val raw = chain.get() ?: return "The imported chain state does not open."
+        val r = ledger { h, s -> Native.appObserve(h, s, raw, now()) }
+        return if (r.optString("result") == "ok") null else "Imported, but its spends were not recorded: " + r.optString("error")
+    }
+
     private fun hold(reason: String) = JSONObject().put("decision", "HOLD").put("result", "refused")
         .put("error", reason).put("findings", org.json.JSONArray().put(reason))
 
