@@ -23,6 +23,10 @@ checker itself. It does not defend against hostile build code in the PR
 (a build.rs or proc-macro that tampers with the runner or the toolchain).
 PR code already runs with full access on CI runners (G3), so that is left to
 review: a new build.rs, linked source file or .cargo/config.toml shows in the diff.
+
+Limits of cargo-public-api, left to review: `#[doc(hidden)]` items, and
+`#[no_mangle]`/`#[export_name]` symbols that are not public Rust items (such as
+JNI functions in a private module of a cdylib), are not listed.
 """
 
 from __future__ import annotations
@@ -37,7 +41,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Callable
+from typing import Callable, NamedTuple
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLCHAIN = "nightly-2026-12-20"
@@ -45,9 +49,12 @@ TOOL_VERSION = "0.53.0"
 SNAPSHOT = "public-api.txt"
 # -ss: leave out blanket impls (`impl<T> From<T> for T`) and auto-trait impls
 # (Send, Sync, Unpin), which change with the standard library, not with us.
-# Derived impls such as Clone and Eq stay: they are API. --all-features so a
-# feature-gated item is part of the snapshot too.
-FLAGS = ["-ss", "--all-features", "--color", "never"]
+# Derived impls such as Clone and Eq stay: they are API.
+FLAGS = ["-ss", "--color", "never"]
+# A crate without features is listed once, with --all-features. A crate with
+# features is listed with --all-features and with --no-default-features, as two
+# sections, so moving an item behind a feature shows up too.
+FEATURE_SETS = ["--all-features", "--no-default-features"]
 
 # Target kinds `cargo metadata` reports for a library, e.g. ["cdylib", "rlib"] for the JNI bridge.
 LIB_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
@@ -55,8 +62,14 @@ LIB_KINDS = {"lib", "rlib", "dylib", "cdylib", "staticlib", "proc-macro"}
 Runner = Callable[[list[str]], str]
 
 
-def aegis_crates(runner: Runner, root: Path = ROOT) -> list[tuple[str, Path]]:
-    """Return (package name, crate dir) for every library crate in crates/aegis-*/.
+class Crate(NamedTuple):
+    name: str
+    dir: Path
+    featured: bool  # declares [features]: listed with and without them
+
+
+def aegis_crates(runner: Runner, root: Path = ROOT) -> list[Crate]:
+    """Return every library crate in crates/aegis-*/.
 
     Cargo parses the manifests (`cargo metadata`), not a regex, so the name is
     the one Cargo builds. Every crates/aegis-*/Cargo.toml must be a workspace
@@ -76,28 +89,35 @@ def aegis_crates(runner: Runner, root: Path = ROOT) -> list[tuple[str, Path]]:
                     raise SystemExit(f"{(Path(dirpath) / d).relative_to(root)} must be a directory, not a link")
             if "Cargo.toml" in filenames:
                 manifests.append(Path(dirpath) / "Cargo.toml")
+    # Rust crates under aegis/ would escape the snapshot check: they belong in crates/aegis-*.
+    for dirpath, dirnames, filenames in os.walk(root / "aegis"):
+        if "Cargo.toml" in filenames:
+            rel = (Path(dirpath) / "Cargo.toml").relative_to(root)
+            raise SystemExit(f"{rel}: Aegis Rust crates belong in crates/aegis-*/")
     meta = json.loads(runner(["cargo", "metadata", "--no-deps", "--format-version", "1",
                               "--manifest-path", str(root / "Cargo.toml")]))
-    by_dir: dict[Path, str] = {}
+    by_dir: dict[Path, Crate] = {}
     for pkg in meta["packages"]:
         crate_dir = Path(pkg["manifest_path"]).resolve().parent
         try:
             top = crate_dir.relative_to(crates_dir).parts[0]
         except (ValueError, IndexError):
-            continue
+            top = ""
         if not top.startswith("aegis-"):  # nested members of an Aegis crate count too
+            if pkg["name"].startswith("aegis-"):
+                raise SystemExit(f"{pkg['name']}: Aegis packages belong in crates/aegis-*/")
             continue
         if not any(LIB_KINDS & set(t["kind"]) for t in pkg["targets"]):
             raise SystemExit(f"{pkg['name']}: crates/aegis-* crates must have a library target")
-        by_dir[crate_dir] = pkg["name"]
+        by_dir[crate_dir] = Crate(pkg["name"], crate_dir, bool(pkg.get("features")))
     for manifest in manifests:  # nested ones too
         if manifest.parent not in by_dir:
             raise SystemExit(f"{manifest.relative_to(root)} is not a workspace member")
-    names = list(by_dir.values())
+    names = [c.name for c in by_dir.values()]
     dupes = sorted({n for n in names if names.count(n) > 1})
     if dupes:
         raise SystemExit(f"duplicate package names: {', '.join(dupes)}")
-    return sorted(((name, d) for d, name in by_dir.items()), key=lambda c: str(c[1]))
+    return sorted(by_dir.values(), key=lambda c: str(c.dir))
 
 
 def runner_in(workdir: Path) -> Runner:
@@ -123,10 +143,14 @@ def tool_version(runner: Runner) -> str:
     return match.group(1) if match else out
 
 
-def listed_api(package: str, runner: Runner, root: Path) -> str:
-    out = runner(["cargo", f"+{TOOLCHAIN}", "public-api", "--manifest-path",
-                  str(root / "Cargo.toml"), "-p", package, *FLAGS])
-    return out if out.endswith("\n") else out + "\n"
+def listed_api(crate: Crate, runner: Runner, root: Path) -> str:
+    def listing(features: str) -> str:
+        out = runner(["cargo", f"+{TOOLCHAIN}", "public-api", "--manifest-path",
+                      str(root / "Cargo.toml"), "-p", crate.name, features, *FLAGS])
+        return out if out.endswith("\n") else out + "\n"
+    if not crate.featured:
+        return listing(FEATURE_SETS[0])
+    return "".join(f"# {features}\n" + listing(features) for features in FEATURE_SETS)
 
 
 def skipped(rel: Path) -> bool:
@@ -196,7 +220,8 @@ def check(bless: bool, runner: Runner, root: Path) -> int:
     # Build scripts of the checked tree run during each listing: read every snapshot
     # before the first one, and fail as soon as a listing changes any file in the tree.
     snapshots: dict[str, str | None] = {}
-    for package, crate_dir in crates:
+    for crate in crates:
+        package, crate_dir = crate.name, crate.dir
         snapshot = crate_dir / SNAPSHOT
         if snapshot.is_symlink() or (snapshot.exists() and not snapshot.is_file()):
             # --bless would write through a link to any file; check would read one.
@@ -206,13 +231,14 @@ def check(bless: bool, runner: Runner, root: Path) -> int:
             continue
         snapshots[package] = snapshot.read_text(encoding="utf-8") if snapshot.is_file() else None
     before = tree_digest(root)
-    for package, crate_dir in crates:
+    for crate in crates:
+        package, crate_dir = crate.name, crate.dir
         if package not in snapshots:
             continue
         snapshot = crate_dir / SNAPSHOT
         rel = snapshot.relative_to(root)
         expected = snapshots[package]
-        actual = listed_api(package, runner, root)
+        actual = listed_api(crate, runner, root)
         if not bless and tree_digest(root) != before:
             print(f"::error::files in the tree changed while listing {package} (a build script?)")
             return 1

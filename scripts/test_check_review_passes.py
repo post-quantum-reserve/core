@@ -191,6 +191,13 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
                 result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
                 self.assertEqual(result["touches_g1"], locked)
 
+    def test_public_api_checker_requires_maintainer_pass(self) -> None:
+        for path, needed in (("scripts/public_api.py", True), ("scripts/test_public_api.py", False)):
+            with self.subTest(path=path):
+                result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
+                self.assertFalse(result["touches_g1"])
+                self.assertEqual(result["needs_maintainer"], needed)
+
     def test_workflow_and_review_checker_lock_the_same_paths(self) -> None:
         workflow = (REPO_ROOT / ".github/workflows/ci-gates.yml").read_text(encoding="utf-8")
         g1 = workflow.split("  g1-spec-lock:", 1)[1]

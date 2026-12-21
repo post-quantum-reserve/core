@@ -81,7 +81,7 @@ Maintainers do not review PRs with failing CI. Before opening a PR or marking it
    ```bash
    python3 scripts/public_api.py
    ```
-   A difference fails CI. If the API change is intended, run it with `--bless`, commit the updated `public-api.txt` and say why in the PR description. A new `crates/aegis-*` crate needs its snapshot in the same PR. CI runs main's copy of the checker on the PR tree; a PR that changes the checker or its pins needs a maintainer's `public-api-checker-approved` label for its own copy to run.
+   A difference fails CI. If the API change is intended, run it with `--bless`, commit the updated `public-api.txt` and say why in the PR description. A new `crates/aegis-*` crate needs its snapshot in the same PR. CI runs main's copy of the checker on the PR tree. A PR that changes the checker or its pins needs a maintainer's `public-api-checker-approved` label for its own copy to run, and a counted maintainer pass on its head.
 
 ---
 

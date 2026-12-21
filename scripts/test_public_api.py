@@ -77,14 +77,14 @@ class PublicApiTest(unittest.TestCase):
         self.assertEqual(self.run_main("--bless")[0], 0)
 
     def test_discovers_only_aegis_crates_by_package_name(self):
-        names = [name for name, _ in public_api.aegis_crates(self.cargo, self.root)]
+        names = [c.name for c in public_api.aegis_crates(self.cargo, self.root)]
         self.assertEqual(names, ["aegis-check", "aegis-qr"])
 
     def test_name_inside_a_multiline_string_is_not_the_package_name(self):
         # Muse on 439c7b2: a regex took `name` from inside a description string.
         make_crate(self.root, "aegis-spoof", "aegis-spoof",
                    extra='description = """\nname = "aegis-qr"\n"""\n')
-        found = dict(public_api.aegis_crates(self.cargo, self.root))
+        found = {c.name: c.dir for c in public_api.aegis_crates(self.cargo, self.root)}
         self.assertIn("aegis-spoof", found)
         self.assertEqual(found["aegis-qr"].name, "aegis-qr")
 
@@ -92,8 +92,29 @@ class PublicApiTest(unittest.TestCase):
         # DeepSeek on 6b980dc: nested members were skipped, cdylib-only crates refused.
         make_crate(self.root, "aegis-qr/extra", "aegis-qr-extra")
         make_crate(self.root, "aegis-jni", "aegis-jni", tail='[lib]\ncrate-type = ["cdylib"]\n')
-        names = [name for name, _ in public_api.aegis_crates(self.cargo, self.root)]
+        names = [c.name for c in public_api.aegis_crates(self.cargo, self.root)]
         self.assertEqual(names, ["aegis-check", "aegis-jni", "aegis-qr", "aegis-qr-extra"])
+
+    def test_crate_with_features_is_listed_with_and_without_them(self):
+        # Richard's Gemini pass on d75edd9: moving an item behind a feature must show.
+        make_crate(self.root, "aegis-chain", "aegis-chain", tail='[features]\ndefault = ["std"]\nstd = []\n')
+        self.cargo.apis["aegis-chain"] = "pub fn c()\n"
+        self.bless()
+        self.assertEqual((self.root / "crates/aegis-chain/public-api.txt").read_text(),
+                         "# --all-features\npub fn c()\n# --no-default-features\npub fn c()\n")
+        self.assertEqual((self.check / "public-api.txt").read_text(), "pub fn a()\n")
+
+    def test_aegis_package_outside_crates_aegis_fails(self):
+        make_crate(self.root, "qr2", "aegis-qr2")
+        with self.assertRaisesRegex(SystemExit, "aegis-qr2: Aegis packages belong in crates/aegis-"):
+            public_api.aegis_crates(self.cargo, self.root)
+
+    def test_rust_crate_under_aegis_dir_fails(self):
+        native = self.root / "aegis" / "android" / "native"
+        native.mkdir(parents=True)
+        (native / "Cargo.toml").write_text('[package]\nname = "native"\n')
+        with self.assertRaisesRegex(SystemExit, "aegis/android/native/Cargo.toml: Aegis Rust crates belong"):
+            public_api.aegis_crates(self.cargo, self.root)
 
     def test_aegis_crate_outside_the_workspace_fails(self):
         make_crate(self.root, "aegis-stray", "aegis-stray", member=False)

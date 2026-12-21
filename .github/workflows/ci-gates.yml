@@ -131,26 +131,32 @@ jobs:
     # snapshot diff (crates/aegis-*/public-api.txt), never slip in through a refactor.
     # main's copy of the checker runs on the PR tree, so a PR cannot weaken the check it
     # is judged by. Only a maintainer's `public-api-checker-approved` label runs the PR's
-    # copy instead: for a pin bump, or while main has no checker (fail closed otherwise).
-    # It is a label of its own, so a G1 approval never also trusts the PR's checker.
+    # copy instead: for a pin bump, or while main has no checker. Without the label, a PR
+    # whose checker differs from main's fails. It is a label of its own, so a G1 approval
+    # never also trusts the PR's checker, and a PR touching the checker also needs a
+    # counted maintainer pass on its head (scripts/check_review_passes.py).
     name: "G3d: Aegis Public-API Snapshots"
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    concurrency:
+      group: g3d-public-api-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
     steps:
       - name: Checkout PR tree
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: pr
           persist-credentials: false
 
       - name: Checkout trusted base commit
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           path: base
           persist-credentials: false
 
-      - name: Choose the checker and install its pinned nightly
+      - name: Choose the checker, or skip when no Rust or checker path changed
+        id: choose
         env:
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
         run: |
@@ -162,18 +168,36 @@ jobs:
           elif [ ! -f "$checker" ]; then
             echo "::error::The base has no scripts/public_api.py. A maintainer's 'public-api-checker-approved' label is needed to run the PR's copy."
             exit 1
+          elif [ -L pr/scripts/public_api.py ] || ! cmp -s "$checker" pr/scripts/public_api.py; then
+            echo "::error::This PR changes scripts/public_api.py. A maintainer's 'public-api-checker-approved' label is needed to run its copy."
+            exit 1
+          else
+            changed=false
+            for path in crates aegis Cargo.toml Cargo.lock .cargo rust-toolchain rust-toolchain.toml \
+                        scripts/public_api.py .github/workflows/ci-gates.yml; do
+              if [ -e "base/$path" ] || [ -e "pr/$path" ] || [ -L "pr/$path" ]; then
+                diff -rq --no-dereference "base/$path" "pr/$path" > /dev/null 2>&1 || changed=true
+              fi
+            done
+            if [ "$changed" = false ]; then
+              echo "::notice::No Rust, Aegis or checker path changed: public-API check skipped."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           fi
-          read -r toolchain tool_version < <(python3 -I "$checker" --print-toolchain)
+          out=$(python3 -I "$checker" --print-toolchain)
+          read -r toolchain tool_version extra <<< "$out"
+          if [ -z "$toolchain" ] || [ -z "$tool_version" ] || [ -n "${extra:-}" ]; then
+            echo "::error::$checker --print-toolchain must print '<toolchain> <version>', got: $out"
+            exit 1
+          fi
           rustup toolchain install "$toolchain" --profile minimal
+          cargo install cargo-public-api --version "=$tool_version" --locked
+          echo "skip=false" >> "$GITHUB_OUTPUT"
           echo "CHECKER=$checker" >> "$GITHUB_ENV"
-          echo "TOOL_VERSION=$tool_version" >> "$GITHUB_ENV"
-
-      - name: Install cargo-public-api
-        uses: taiki-e/install-action@v2.91.1
-        with:
-          tool: cargo-public-api@${{ env.TOOL_VERSION }}
 
       - name: Compare public APIs with their snapshots
+        if: steps.choose.outputs.skip != 'true'
         run: python3 -I "$CHECKER" --root pr
 
   g3b-kani:
