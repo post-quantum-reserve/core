@@ -1177,7 +1177,7 @@ fn read_v2_output_descriptor(
 
 fn bip380_input_pos(b: u8) -> Option<u64> {
     const INPUT_CHARSET: &[u8; 95] =
-        b"0123456789()[],'/*abcdefgh@:$%{}IJKLMNOPQRSTUVWXYZ&+-.;<=>?!^_|~ijklmnopqrstuvwxyzABCDEFGH`\"\\# ";
+        b"0123456789()[],'/*abcdefgh@:$%{}IJKLMNOPQRSTUVWXYZ&+-.;<=>?!^_|~ijklmnopqrstuvwxyzABCDEFGH`#\"\\ ";
     INPUT_CHARSET
         .iter()
         .position(|&c| c == b)
@@ -1503,15 +1503,26 @@ pub fn base58check_encode(payload: &[u8]) -> String {
 mod bip380_tests {
     use super::bip380_descriptor_checksum;
 
-    // Test vectors published in BIP 380 ("Test Vectors" section,
-    // https://github.com/bitcoin/bips/blob/master/bip-0380.mediawiki).
+    // Cases from the "Test Vectors" section of BIP 380
+    // (https://github.com/bitcoin/bips/blob/master/bip-0380.mediawiki).
     #[test]
     fn bip380_published_checksum_vectors() {
-        // Valid checksum: raw(deadbeef)#89f8spxm
+        // Published valid checksum: raw(deadbeef)#89f8spxm
         assert_eq!(bip380_descriptor_checksum("raw(deadbeef)"), Some(*b"89f8spxm"));
-        // Error in payload: raw(deedbeef)#89f8spxm must not verify.
+        // Published "error in payload" case: raw(deedbeef)#89f8spxm must not verify.
         assert_ne!(bip380_descriptor_checksum("raw(deedbeef)"), Some(*b"89f8spxm"));
-        // Invalid characters in payload: raw(Ü)#00000000
+        // Published "invalid characters in payload" case: raw(Ü)
         assert_eq!(bip380_descriptor_checksum("raw(\u{dc})"), None);
+    }
+
+    // The published vectors use no `#`, `"` or `\`, whose INPUT_CHARSET positions
+    // (91, 92, 93) were once mis-ordered here. Expected values come from an
+    // independent Python implementation written from BIP 380's specification text,
+    // which reproduces the published raw(deadbeef)#89f8spxm.
+    #[test]
+    fn bip380_checksum_charset_tail_order() {
+        assert_eq!(bip380_descriptor_checksum("pk(@0\\)"), Some(*b"58pj26gp"));
+        assert_eq!(bip380_descriptor_checksum("raw(a\"b)"), Some(*b"wswmaz8v"));
+        assert_eq!(bip380_descriptor_checksum("raw(#)"), Some(*b"jpkdfz7q"));
     }
 }
