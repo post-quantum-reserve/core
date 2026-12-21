@@ -89,10 +89,10 @@ object Aegis {
     fun recover(authed: Signature) {
         val raw = checkNotNull(chain.reimported) { "Import fresh chain state first." }
         check(raw == chain.get() && Native.freshChain(raw, now())) { "Import a fresh, valid chain snapshot." }
-        vault.recover(authed, raw)
+        // The restored file may be ahead of this process's memory. Reopen
+        // from it before the freeze is lifted, and keep the import until then.
+        vault.recover(authed, raw) { reload() }
         chain.consumeReimport()
-        // The restored file may be ahead of this process's memory.
-        check(reload()) { openError ?: "Stored state refused." }
     }
 
     /** Run a ledger-only operation (no authentication). */

@@ -45,7 +45,8 @@ class CameraScanner(
     private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var reader: ImageReader? = null
-    private var last: String? = null
+    // Written by resetLast() on the main thread, read on the camera thread.
+    @Volatile private var last: String? = null
     // Set by stop(). Callbacks already queued on the camera thread see it and
     // do nothing, so none touches a closed reader or opens a camera late.
     @Volatile private var stopped = false

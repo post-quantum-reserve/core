@@ -96,7 +96,9 @@ class Vault(context: Context) {
 
     /** Recovery never adopts an older or unanchored ledger. Only the latest
      * authenticated snapshot, a new chain import and owner presence qualify. */
-    fun recover(signer: Signature, chain: String) {
+    /** [reopened] must reopen the app from the file as it is now; the freeze
+     * is lifted only after it succeeds, so a failed reopen can be retried. */
+    fun recover(signer: Signature, chain: String, reopened: () -> Boolean) {
         checkedBytes()
         val expected = checkNotNull(marker)
         check(ks.containsAlias(FROZEN))
@@ -108,6 +110,7 @@ class Vault(context: Context) {
         verify.update(data)
         check(verify.verify(sig))
         checkedBytes()
+        check(reopened()) { "The restored state did not open; still frozen." }
         ks.deleteEntry(FROZEN)
         check(ready())
     }
