@@ -40,7 +40,7 @@ impl JsonStateStore {
 
     /// Create a store bound to `network` so `state.json` cannot cross Bitcoin
     /// networks (`mainnet` vs `testnet`/`signet`/`regtest`).
-    pub fn new_for_network(path: impl Into<PathBuf>, network: Network) -> Self {
+    pub(crate) fn new_for_network(path: impl Into<PathBuf>, network: Network) -> Self {
         Self {
             path: path.into(),
             expected_network: Some(network),
@@ -65,6 +65,11 @@ impl JsonStateStore {
             }
         }
         let lock_path = format!("{}.lock", self.path.display());
+        if fs::symlink_metadata(&lock_path).is_ok_and(|m| m.file_type().is_symlink()) {
+            return Err(CliError::Io(format!(
+                "refusing to lock '{lock_path}': it is a symlink"
+            )));
+        }
         let mut opts = fs::OpenOptions::new();
         opts.write(true).create(true).truncate(false);
         #[cfg(unix)]
@@ -98,6 +103,14 @@ impl JsonStateStore {
             }
             self.loaded_network.set(Some(expected));
         } else {
+            // Even without an expected network, an unbound state file is
+            // refused rather than loaded and re-committed without a binding.
+            if file_net.is_none() {
+                return Err(CliError::Config(format!(
+                    "state file '{}' is missing bound 'network' field",
+                    self.path.display()
+                )));
+            }
             self.loaded_network.set(file_net);
         }
         Ok(())
@@ -106,7 +119,7 @@ impl JsonStateStore {
     /// Load existing [`State`] from disk, or initialize a fresh [`State`] from
     /// `seed_ctx` when the state file does not exist yet.
     pub fn load_or_seed(&self, seed_ctx: &Context) -> Result<State, CliError> {
-        if self.path.exists() {
+        if self.state_file_exists()? {
             let raw = read_utf8_file_limited(&self.path, "state")?;
             let (st, file_net) = decode_state_json_with_network(&raw)?;
             self.verify_network(file_net)?;
@@ -121,6 +134,29 @@ impl JsonStateStore {
         } else {
             self.loaded_network.set(self.expected_network);
             Ok(seed_state_from_context(seed_ctx))
+        }
+    }
+
+    /// Whether the state file exists. Only `NotFound` means "absent": any
+    /// other error (EACCES, ELOOP, ENOTDIR) fails closed instead of seeding a
+    /// fresh state over the durable one. A dangling symlink is refused too,
+    /// since seeding would write where someone else pointed it.
+    fn state_file_exists(&self) -> Result<bool, CliError> {
+        match fs::metadata(&self.path) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if fs::symlink_metadata(&self.path).is_ok() {
+                    return Err(CliError::Io(format!(
+                        "state file '{}' is a dangling symlink",
+                        self.path.display()
+                    )));
+                }
+                Ok(false)
+            }
+            Err(e) => Err(CliError::Io(format!(
+                "cannot access state file '{}': {e}",
+                self.path.display()
+            ))),
         }
     }
 
@@ -333,7 +369,7 @@ pub fn encode_state_json(st: &State) -> Value {
 }
 
 /// Serialize [`State`] with optional bound [`Network`].
-pub fn encode_state_json_with_network(st: &State, network: Option<Network>) -> Value {
+pub(crate) fn encode_state_json_with_network(st: &State, network: Option<Network>) -> Value {
     let payees: Vec<Value> = st
         .payees
         .iter()
@@ -482,7 +518,7 @@ pub fn decode_state_json(raw: &str) -> Result<State, CliError> {
 }
 
 /// Parse [`State`] and its optional bound [`Network`] from JSON.
-pub fn decode_state_json_with_network(raw: &str) -> Result<(State, Option<Network>), CliError> {
+pub(crate) fn decode_state_json_with_network(raw: &str) -> Result<(State, Option<Network>), CliError> {
     let root = parse_json_no_dup_keys(raw, "state JSON")?;
     if let Some(sv) = root.get("schema_version") {
         if sv.as_u64() != Some(1) {
@@ -536,6 +572,17 @@ pub fn decode_state_json_with_network(raw: &str) -> Result<(State, Option<Networ
                 added_at: req_u64(a, "added_at")?,
                 method,
             });
+        }
+        for a in &addresses {
+            if let Some(other) = payees
+                .iter()
+                .find(|p: &&PayeeEntry| p.addresses.iter().any(|b| b.script == a.script))
+            {
+                return Err(CliError::Config(format!(
+                    "state payees '{}' and '{name}' share a script",
+                    other.name
+                )));
+            }
         }
         payees.push(PayeeEntry {
             name,
@@ -729,4 +776,24 @@ pub fn decode_state_json_with_network(raw: &str) -> Result<(State, Option<Networ
         },
         network,
     ))
+}
+
+/// §4.2: a payee script must never be one of the owner's own scripts. The
+/// context's payees are checked when parsed; a loaded state replaces them, so
+/// its payees are checked here against the account the rules will use.
+pub(crate) fn check_payees_against_account(
+    st: &State,
+    account: &aegis_check::rules::Account,
+) -> Result<(), CliError> {
+    for p in &st.payees {
+        for a in &p.addresses {
+            if account.keys.iter().any(|k| k.script == a.script) {
+                return Err(CliError::Config(format!(
+                    "state payee '{}' contains a script derived from the owner's own account (§4.2)",
+                    p.name
+                )));
+            }
+        }
+    }
+    Ok(())
 }

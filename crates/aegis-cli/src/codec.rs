@@ -400,7 +400,7 @@ pub fn parse_descriptor(desc: &str) -> Result<Enrollment, CliError> {
 }
 
 /// True when `xpub`'s 4-byte SLIP-132 public version prefix matches `network`.
-pub fn xpub_matches_network(xpub: &Xpub, network: Network) -> bool {
+pub(crate) fn xpub_matches_network(xpub: &Xpub, network: Network) -> bool {
     match network {
         Network::Mainnet => matches!(
             xpub.version,
@@ -502,7 +502,7 @@ impl<'de> Deserialize<'de> for StrictJson {
 
 /// Parse JSON while rejecting duplicate object keys (including `\uXXXX`-escaped
 /// duplicates) and floating-point literals (`L-261216-7tvl`, `L003`).
-pub fn parse_json_no_dup_keys(raw: &str, label: &str) -> Result<Value, CliError> {
+pub(crate) fn parse_json_no_dup_keys(raw: &str, label: &str) -> Result<Value, CliError> {
     let StrictJson(val) = serde_json::from_str(raw)
         .map_err(|e| CliError::Config(format!("invalid {label}: {e}")))?;
     Ok(val)
@@ -643,7 +643,7 @@ pub fn read_limited<R: std::io::Read>(r: R, what: &str) -> Result<Vec<u8>, CliEr
 }
 
 /// Open `path`, read at most [`MAX_INPUT_BYTES`], and validate UTF-8.
-pub fn read_utf8_file_limited(path: &Path, what: &str) -> Result<String, CliError> {
+pub(crate) fn read_utf8_file_limited(path: &Path, what: &str) -> Result<String, CliError> {
     let file = std::fs::File::open(path)
         .map_err(|e| CliError::Io(format!("failed to read {what} '{}': {e}", path.display())))?;
     let bytes = read_limited(file, &format!("{what} '{}'", path.display()))?;

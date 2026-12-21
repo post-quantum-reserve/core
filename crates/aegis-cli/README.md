@@ -15,8 +15,8 @@ cargo run -p aegis-cli -- check --context context.json --psbt payment.psbt [--st
 #    after recording the approval (debit, reservations) in the state file.
 cargo run -p aegis-cli -- confirm --context context.json --state state.json --psbt payment.psbt [--format base64|hex|ur|raw]
 cargo run -p aegis-cli -- release --context context.json --state state.json --psbt payment.psbt [--format base64|hex|ur|raw]
-cargo run -p aegis-cli -- cancel --state state.json --txid <txid_display_hex>
-cargo run -p aegis-cli -- sync-spends --state state.json --spends spends.json --now <unix> --mtp <unix>
+cargo run -p aegis-cli -- cancel --state state.json --txid <txid_display_hex> --network <net>
+cargo run -p aegis-cli -- sync-spends --state state.json --spends spends.json --now <unix> --mtp <unix> --network <net>
 
 # 3. Signed-return verification (§5.4) — emits broadcast tx hex ONLY on MATCH.
 #    With --state it also requires a released approval for the payment in the state file;

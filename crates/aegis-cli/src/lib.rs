@@ -61,7 +61,7 @@ use crate::report::{
     render_summary_human, render_summary_json, render_undecoded, signed_finding_tag, EXIT_ERROR,
     EXIT_HOLD, EXIT_MATCH, EXIT_REJECT, EXIT_WAIT,
 };
-use crate::state_store::JsonStateStore;
+use crate::state_store::{check_payees_against_account, JsonStateStore};
 
 /// Result of executing a CLI invocation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -92,8 +92,8 @@ USAGE:
   aegis-cli check --context <context.json> --psbt <file|-> [--state <state.json>] [OPTIONS]
   aegis-cli confirm --context <context.json> --state <state.json> --psbt <file|-> [OPTIONS]
   aegis-cli release --context <context.json> --state <state.json> --psbt <file|-> [OPTIONS]
-  aegis-cli cancel --state <state.json> --txid <txid_hex> [--network <net>]
-  aegis-cli sync-spends --state <state.json> --spends <spends.json> --now <unix> --mtp <unix> [--network <net>]
+  aegis-cli cancel --state <state.json> --txid <txid_hex> --network <net>
+  aegis-cli sync-spends --state <state.json> --spends <spends.json> --now <unix> --mtp <unix> --network <net>
   aegis-cli check-signed --context <context.json> --approved-psbt <file> --signed <file|-> [--state <state.json>] [OPTIONS]
 
 COMMON OPTIONS (check, confirm, release, check-signed):
@@ -175,13 +175,31 @@ fn effective_context_for_psbt(
     if let Some(rbf) = allow_rbf_override {
         st.rules.allow_rbf = rbf;
     }
-    let ext = External {
+    let ext = stateful_external(loaded, &st)?;
+    Ok(st.context(ext, psbt))
+}
+
+/// The context's external inputs for a command that reads `st`. In
+/// `descriptor`/`xpub` mode the owner's keys are derived again for the window
+/// the state settles to (§5.3), which may be wider than the context's; then
+/// the state's payees are checked against those keys (§4.2), since they
+/// replace the context's checked payees.
+fn stateful_external(loaded: &LoadedContext, st: &state::State) -> Result<External, CliError> {
+    let settled = st.settled(core::cmp::min(loaded.ctx.now, loaded.ctx.chain.mtp));
+    let mut account = loaded.ctx.account.clone();
+    if let Some(enrollment) = &loaded.enrollment {
+        if settled.window != account.window {
+            account = enrollment.account(account.highest_used, settled.window);
+        }
+    }
+    check_payees_against_account(st, &account)?;
+    check_payees_against_account(&settled, &account)?;
+    Ok(External {
         now: loaded.ctx.now,
-        account: loaded.ctx.account.clone(),
+        account,
         chain: loaded.ctx.chain.clone(),
         intended: loaded.ctx.intended.clone(),
-    };
-    Ok(st.context(ext, psbt))
+    })
 }
 
 fn collect_prev_txs(psbt_bytes: &[u8], extra: &[Tx]) -> Vec<Tx> {
@@ -533,12 +551,7 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
     let _state_lock = store.lock()?;
     let mut st = store.load_or_seed(&loaded.ctx)?;
 
-    let ext = External {
-        now: loaded.ctx.now,
-        account: loaded.ctx.account.clone(),
-        chain: loaded.ctx.chain.clone(),
-        intended: loaded.ctx.intended.clone(),
-    };
+    let ext = stateful_external(&loaded, &st)?;
 
     // Atomic exposure check: if the payment is an immediate MATCH, ensure the
     // canonical Relay PSBT v0 can actually be rebuilt BEFORE committing debits
@@ -726,12 +739,7 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
     let _state_lock = store.lock()?;
     let mut st = store.load_existing()?;
 
-    let ext = External {
-        now: loaded.ctx.now,
-        account: loaded.ctx.account.clone(),
-        chain: loaded.ctx.chain.clone(),
-        intended: loaded.ctx.intended.clone(),
-    };
+    let ext = stateful_external(&loaded, &st)?;
     let preview_ctx = st.context(ext.clone(), &psbt);
     let all_prev_txs = collect_prev_txs(&psbt_bytes, &loaded.prev_txs);
     if rules::check(&preview_ctx, &psbt) == Decision::Matched {
@@ -808,10 +816,10 @@ fn run_cancel(args: &[String]) -> Result<RunOutput, CliError> {
         txid_str.ok_or_else(|| CliError::Usage("'cancel' requires --txid <txid_hex>".into()))?;
     let txid = parse_display_txid(txid_hex)?;
 
-    let mut store = match network {
-        Some(net) => JsonStateStore::new_for_network(st_file, net),
-        None => JsonStateStore::new(st_file),
-    };
+    let net = network.ok_or_else(|| {
+        CliError::Usage("'cancel' requires --network <net> (the state file's network)".into())
+    })?;
+    let mut store = JsonStateStore::new_for_network(st_file, net);
     let _state_lock = store.lock()?;
     let mut st = store.load_existing()?;
     match st.cancel(&mut store, &txid) {
@@ -912,10 +920,10 @@ fn run_sync_spends(args: &[String]) -> Result<RunOutput, CliError> {
         ));
     }
 
-    let mut store = match network {
-        Some(net) => JsonStateStore::new_for_network(st_file, net),
-        None => JsonStateStore::new(st_file),
-    };
+    let net = network.ok_or_else(|| {
+        CliError::Usage("'sync-spends' requires --network <net> (the state file's network)".into())
+    })?;
+    let mut store = JsonStateStore::new_for_network(st_file, net);
     let _state_lock = store.lock()?;
     let mut st = store.load_existing()?;
     st.observe_spends(&mut store, &parsed_spends, now_ts, mtp_ts)
