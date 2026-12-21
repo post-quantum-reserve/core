@@ -870,3 +870,36 @@ fn release_refused_with_tampering_findings_shows_the_tampering_alert() {
     assert!(err.contains("unknown_output"), "{err}");
     assert!(err.contains("TAMPERING ALERT:"), "{err}");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failed_stdout_write_exits_1_even_for_raw_output() {
+    // /dev/full fails every write with ENOSPC. Raw PSBT bytes end without a
+    // newline, so without an explicit flush they stayed buffered and the CLI
+    // exited 0 although nothing reached stdout.
+    let fixtures: Value = serde_json::from_str(&data_file("p01_fixtures.json")).expect("fixtures");
+    let tmp = TempDir::new("stdout_full");
+    let ctx = tmp.write("ctx.json", &serde_json::to_vec(&fixtures["context"]).expect("ctx"));
+    let psbt = tmp.write("p01_00.b64", p01_case(&fixtures, "p01_00").as_bytes());
+    let st = tmp.path.join("state.json");
+    let full = fs::OpenOptions::new().write(true).open("/dev/full").expect("/dev/full");
+    let out = Command::new(env!("CARGO_BIN_EXE_aegis-cli"))
+        .args([
+            "confirm",
+            "--context",
+            ctx.to_str().expect("p"),
+            "--state",
+            st.to_str().expect("p"),
+            "--psbt",
+            psbt.to_str().expect("p"),
+            "--format",
+            "raw",
+        ])
+        .stdout(Stdio::from(full))
+        .stderr(Stdio::piped())
+        .output()
+        .expect("run");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("failed to write output"), "{err}");
+}
