@@ -123,7 +123,8 @@ impl JsonStateStore {
             // (its approval, reservations and tally are not in the context).
             // Dropping it could release a held payment early (§5.6), so refuse.
             Err(CliError::Config(
-                "context 'hold' cannot seed a new state file; remove it or use an existing --state".into(),
+                "context 'hold' cannot seed a new state file; remove it or use an existing --state"
+                    .into(),
             ))
         } else if seed_ctx
             .history
@@ -162,6 +163,11 @@ impl JsonStateStore {
                 self.path.display()
             ))),
         }
+    }
+
+    /// Whether the state file already exists on disk.
+    pub(crate) fn exists(&self) -> Result<bool, CliError> {
+        self.state_file_exists()
     }
 
     /// Load an existing [`State`] file (failing if absent).
@@ -294,7 +300,7 @@ fn decode_cap_kind(v: &Value) -> Result<CapKind, CliError> {
     }
 }
 
-fn encode_setting(s: &Setting) -> Value {
+pub(crate) fn encode_setting(s: &Setting) -> Value {
     match s {
         Setting::FeeRateCap(v) => json!({ "kind": "fee_rate_cap", "value": v }),
         Setting::FeeCap(v) => json!({ "kind": "fee_cap", "value": v }),
@@ -309,7 +315,9 @@ fn encode_setting(s: &Setting) -> Value {
         }),
         Setting::PayeeCap(n, v) => json!({ "kind": "payee_cap", "payee": n, "value": v }),
         Setting::PayeeDayCap(n, v) => json!({ "kind": "payee_day_cap", "payee": n, "value": v }),
-        Setting::PayeeMonthCap(n, v) => json!({ "kind": "payee_month_cap", "payee": n, "value": v }),
+        Setting::PayeeMonthCap(n, v) => {
+            json!({ "kind": "payee_month_cap", "payee": n, "value": v })
+        }
         Setting::CoolingOff(n, v) => json!({ "kind": "cooling_off", "payee": n, "value": v }),
     }
 }
@@ -415,11 +423,7 @@ pub(crate) fn encode_state_json_with_network(st: &State, network: Option<Network
         .approvals
         .iter()
         .map(|a| {
-            let paid: Vec<Value> = a
-                .paid
-                .iter()
-                .map(|(n, amt)| json!([n, amt]))
-                .collect();
+            let paid: Vec<Value> = a.paid.iter().map(|(n, amt)| json!([n, amt])).collect();
             let reserved: Vec<String> = a.reserved.iter().map(|s| hex_encode(s)).collect();
             let inputs: Vec<Value> = a
                 .inputs
@@ -532,7 +536,9 @@ pub fn decode_state_json(raw: &str) -> Result<State, CliError> {
 }
 
 /// Parse [`State`] and its optional bound [`Network`] from JSON.
-pub(crate) fn decode_state_json_with_network(raw: &str) -> Result<(State, Option<Network>), CliError> {
+pub(crate) fn decode_state_json_with_network(
+    raw: &str,
+) -> Result<(State, Option<Network>), CliError> {
     let root = parse_json_no_dup_keys(raw, "state JSON")?;
     // A file without a schema_version predates it and is version 1.
     let version = match root.get("schema_version") {
