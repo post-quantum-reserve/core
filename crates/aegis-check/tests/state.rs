@@ -462,6 +462,17 @@ fn cancel_needs_no_unlock_and_frees_the_reservation() {
     assert_eq!(b.check(NOW + 700, &reuse).0, Decision::Reject);
     b.state.cancel(&mut store, &q.txid).unwrap();
     assert_eq!(b.state.approval(&q.txid), None);
+    // Nothing was shown, so no tombstone: the same txid can be confirmed
+    // again and starts a new hold.
+    assert!(b.state.spent.is_empty());
+    let again = b
+        .state
+        .clone()
+        .confirm(&mut Mem::default(), b.ext(NOW + 700), &q);
+    assert!(
+        matches!(again, Ok(Confirmed::Held { txid, .. }) if txid == q.txid),
+        "{again:?}"
+    );
     // Change index 1 is free again, and the 30-day total is back to 51,000 + 51,000
     // for the new transaction, still over the 100,000 cap.
     assert_eq!(
@@ -643,7 +654,7 @@ fn six_confirmations_of_a_conflicting_spend_void_an_approval() {
             Clocks::new(NOW + 700, NOW + 700),
         )
         .unwrap();
-    assert!(!b.state.approval(&p.txid).unwrap().voided);
+    assert_eq!(b.state.approval(&p.txid).unwrap().status, Status::Released);
     b.state
         .observe_spends(
             &mut store,
@@ -652,7 +663,7 @@ fn six_confirmations_of_a_conflicting_spend_void_an_approval() {
         )
         .unwrap();
     // Both spend the same coin: the released one is voided, the held one dropped.
-    assert!(b.state.approval(&p.txid).unwrap().voided);
+    assert_eq!(b.state.approval(&p.txid).unwrap().status, Status::Voided);
     assert_eq!(b.state.approval(&q.txid), None);
     let ctx = b.state.context(b.ext(NOW + 700), &p);
     assert!(ctx.chain.reserved.is_empty());
@@ -670,6 +681,28 @@ fn six_confirmations_of_a_conflicting_spend_void_an_approval() {
     assert!(b.state.approvals.is_empty());
 }
 
+/// A store that let two records share a txid: a conflicting spend voids
+/// both, so neither keeps counting.
+#[test]
+fn a_conflicting_spend_voids_every_record_with_the_txid() {
+    let mut b = base();
+    let mut store = Mem::default();
+    let p = b.psbt.clone();
+    shown(b.state.confirm(&mut store, b.ext(NOW), &p));
+    let dup = b.state.approvals[0].clone();
+    b.state.approvals.push(dup);
+    let coin = p.inputs[0].prevout;
+    b.state
+        .observe_spends(
+            &mut store,
+            &[(coin, [0xee; 32], 6)],
+            Clocks::new(NOW + 60, NOW + 60),
+        )
+        .unwrap();
+    assert_eq!(b.state.approvals.len(), 2);
+    assert!(b.state.approvals.iter().all(|a| a.status == Status::Voided));
+}
+
 #[test]
 fn its_own_confirmation_keeps_an_approval_counted() {
     let mut b = base();
@@ -685,7 +718,7 @@ fn its_own_confirmation_keeps_an_approval_counted() {
         )
         .unwrap();
     let a = b.state.approval(&p.txid).unwrap();
-    assert!(a.mined && !a.voided);
+    assert_eq!(a.status, Status::Mined);
     assert_eq!(
         b.state.context(b.ext(NOW + 60), &p).history[0].debit,
         51_000
@@ -816,7 +849,7 @@ fn a_held_payment_that_is_mined_stays_counted() {
         )
         .unwrap();
     let a = b.state.approval(&q.txid).unwrap();
-    assert!(a.mined && a.status == Status::Released);
+    assert_eq!(a.status, Status::Mined);
     assert_eq!(b.state.cancel(&mut store, &q.txid), Err(Error::NotHeld));
 }
 
@@ -1026,7 +1059,7 @@ fn an_approval_is_never_forgotten_early_at_the_clock_limit() {
     let p = b.psbt.clone();
     shown(b.state.confirm(&mut store, b.ext(NOW), &p));
     b.state.approvals[0].confirmed_at = u64::MAX - 1;
-    b.state.approvals[0].mined = true;
+    b.state.approvals[0].status = Status::Mined;
     b.state
         .observe_spends(&mut store, &[], Clocks::new(u64::MAX, u64::MAX))
         .unwrap();
@@ -1050,7 +1083,7 @@ fn its_own_confirmation_wins_over_a_conflicting_report() {
                 .unwrap();
         }
         let a = b.state.approval(&p.txid).unwrap();
-        assert!(a.mined && !a.voided, "order {order}");
+        assert_eq!(a.status, Status::Mined, "order {order}");
         let ctx = b.state.context(b.ext(NOW + 60), &p);
         assert!(!ctx.history[0].voided);
         assert_eq!(ctx.chain.reserved.len(), 1);
@@ -1501,4 +1534,303 @@ fn a_phone_clock_far_ahead_of_the_chain_dates_nothing() {
     let q = c.psbt.clone();
     assert_eq!(shown(c.state.confirm(&mut s, at(&c, ok), &q)), q.txid);
     assert_eq!(shown(c.state.confirm(&mut s, at(&c, late), &q)), q.txid);
+}
+
+/// Every row of the approval transition table, against the properties the
+/// spec asks of it (§5.2, §5.3, §5.6), not against a copy of the table.
+#[test]
+fn the_transition_table_keeps_the_approval_invariants() {
+    use Status::*;
+    let all = [Held, Released, Voided, Mined];
+    let events = [
+        Event::Release,
+        Event::Cancel,
+        Event::SpentByOther,
+        Event::SpentBySelf,
+        Event::Expire,
+    ];
+    for from in all {
+        for ev in events {
+            let to = step(from, ev);
+            // Something shown or settled is never dropped without a
+            // tombstone, so its txid cannot be confirmed and counted afresh.
+            if from != Held {
+                assert_ne!(to, Some(After::Drop), "{from:?} {ev:?}");
+            }
+            if let Some(After::Stay(s)) = to {
+                // Only a release turns a hold into something shown.
+                if s == Released && from != Released {
+                    assert_eq!((from, ev), (Held, Event::Release));
+                }
+                // Settled stays settled.
+                if from.settled() {
+                    assert!(s.settled(), "{from:?} {ev:?} -> {s:?}");
+                }
+            }
+            // Mined is never voided or forgotten early: only expiry ends it.
+            if from == Mined && ev != Event::Expire {
+                assert!(
+                    matches!(to, Some(After::Stay(Mined)) | None),
+                    "{from:?} {ev:?}"
+                );
+            }
+            // Its own confirmation always ends in Mined, whatever came before.
+            if ev == Event::SpentBySelf {
+                assert_eq!(to, Some(After::Stay(Mined)), "{from:?}");
+            }
+            // Expiry forgets what is settled, with a tombstone, and leaves
+            // anything still held or counted exactly as it was.
+            if ev == Event::Expire {
+                let want = if from.settled() {
+                    After::Tombstone
+                } else {
+                    After::Stay(from)
+                };
+                assert_eq!(to, Some(want), "{from:?} expire");
+            }
+            // A tombstone only where a txid can never be shown again: a hold
+            // another transaction conflicted, or a settled record expiring.
+            assert_eq!(
+                to == Some(After::Tombstone),
+                (from == Held && ev == Event::SpentByOther)
+                    || (from.settled() && ev == Event::Expire),
+                "{from:?} {ev:?}"
+            );
+            // Release and Cancel apply only to a hold.
+            if matches!(ev, Event::Release | Event::Cancel) {
+                assert_eq!(to.is_some(), from == Held, "{from:?} {ev:?}");
+            }
+        }
+    }
+    // The whole table, row by row, from §5.2, §5.3 and §5.6: a release shows
+    // a hold; a cancel drops it with no tombstone (nothing was shown); a
+    // conflicting spend forgets a hold for good and voids a shown payment,
+    // but never a mined one; its own confirmation mines anything; expiry
+    // forgets only what is settled. Release and cancel need a hold.
+    let stay = |s| Some(After::Stay(s));
+    let expected = [
+        (
+            Held,
+            [
+                stay(Released),
+                Some(After::Drop),
+                Some(After::Tombstone),
+                stay(Mined),
+                stay(Held),
+            ],
+        ),
+        (
+            Released,
+            [None, None, stay(Voided), stay(Mined), stay(Released)],
+        ),
+        (
+            Voided,
+            [
+                None,
+                None,
+                stay(Voided),
+                stay(Mined),
+                Some(After::Tombstone),
+            ],
+        ),
+        (
+            Mined,
+            [None, None, stay(Mined), stay(Mined), Some(After::Tombstone)],
+        ),
+    ];
+    for (from, row) in expected {
+        for (ev, want) in events.into_iter().zip(row) {
+            assert_eq!(step(from, ev), want, "{from:?} {ev:?}");
+        }
+    }
+    assert_eq!(initial(Decision::Matched), Some(Released));
+    assert_eq!(initial(Decision::Wait), Some(Held));
+    assert_eq!(initial(Decision::Hold), None);
+    assert_eq!(initial(Decision::Reject), None);
+}
+
+/// Random sequences of Confirm, Release, Cancel, chain reports and clock
+/// moves on three payments that spend the same input, checked after every
+/// step against what the phone may never do (show a QR for a settled or
+/// tombstoned txid, lose a shown payment without a tombstone) and against
+/// where each record should end, worked out from the spec independently of
+/// `state::step`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Op {
+    Confirm,
+    Release,
+    Cancel,
+    /// A chain report: one spend at this depth, or none for 0.
+    Spends(u64),
+    Clock,
+}
+
+#[test]
+fn random_operation_sequences_keep_the_approval_invariants() {
+    let mut seed: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut next = move |n: u64| {
+        // xorshift64*: deterministic, no dependency.
+        seed ^= seed >> 12;
+        seed ^= seed << 25;
+        seed ^= seed >> 27;
+        seed.wrapping_mul(0x2545_f491_4f6c_dd1d) % n
+    };
+    let mut steps = 0;
+    let (mut seen, mut tombstones, mut shows) = (Vec::new(), 0, 0);
+    for _run in 0..150 {
+        let mut b = base();
+        // A 30-day cap of 100,000: the second 51,000 debit in a window WAITs.
+        b.state.rules.month_cap = 100_000;
+        let mut store = Mem::default();
+        let txs = [
+            b.psbt.clone(),
+            b.tx(0xd1, 1, &b.payee_script()),
+            b.tx(0xd2, 2, &b.payee_script()),
+        ];
+        let input = b.psbt.inputs[0].prevout;
+        let mut now = NOW;
+        let mut shown_ever: Vec<Txid> = Vec::new();
+        for _ in 0..40 {
+            let before = b.state.clone();
+            let t = &txs[next(3) as usize];
+            let mut showed = None;
+            let mut reported = None;
+            let op = match next(6) {
+                0 => Op::Confirm,
+                1 => Op::Release,
+                2 => Op::Cancel,
+                3 => Op::Spends(5 + next(2)),
+                4 => Op::Clock,
+                _ => Op::Spends(0),
+            };
+            match op {
+                Op::Confirm => {
+                    if let Ok(Confirmed::Show(q)) = b.state.confirm(&mut store, b.ext(now), t) {
+                        showed = Some(q.txid);
+                    }
+                }
+                Op::Release => {
+                    if let Ok(q) = b.state.release(&mut store, b.ext(now), t) {
+                        showed = Some(q.txid);
+                    }
+                }
+                Op::Cancel => {
+                    let _ = b.state.cancel(&mut store, &t.txid);
+                }
+                Op::Spends(0) => {
+                    b.state
+                        .observe_spends(&mut store, &[], Clocks::new(now, now))
+                        .unwrap();
+                }
+                Op::Spends(depth) => {
+                    reported = Some(t.txid);
+                    b.state
+                        .observe_spends(
+                            &mut store,
+                            &[(input, t.txid, depth)],
+                            Clocks::new(now, now),
+                        )
+                        .unwrap();
+                }
+                Op::Clock => {
+                    now += [60, 3_600, 86_401, 31 * 86_400][next(4) as usize];
+                }
+            }
+            steps += 1;
+            for a in &b.state.approvals {
+                if !seen.contains(&a.status) {
+                    seen.push(a.status);
+                }
+            }
+            tombstones += b.state.spent.len().saturating_sub(before.spent.len());
+            if let Some(q) = showed {
+                shows += 1;
+                assert!(!before.spent.contains(&q), "shown after tombstone");
+                assert!(
+                    before.approval(&q).is_none_or(|a| !a.status.settled()),
+                    "shown after settling"
+                );
+                assert_eq!(
+                    b.state.approval(&q).map(|a| a.status),
+                    Some(Status::Released)
+                );
+                if !shown_ever.contains(&q) {
+                    shown_ever.push(q);
+                }
+            }
+            // Tombstones are kept for good.
+            for t in &before.spent {
+                assert!(b.state.spent.contains(t));
+            }
+            // A shown payment stays recorded until it has a tombstone.
+            for q in &shown_ever {
+                assert!(
+                    b.state.approval(q).is_some() || b.state.spent.contains(q),
+                    "a shown payment was dropped without a tombstone"
+                );
+            }
+            // Every existing record ends where the operation says, worked
+            // out here from the spec rather than from `step`: `None` is
+            // removed, with a tombstone when `true`.
+            for a in &before.approvals {
+                let (want, tomb): (Option<Status>, bool) = match op {
+                    Op::Release if a.txid == t.txid && showed.is_some() => {
+                        (Some(Status::Released), false)
+                    }
+                    Op::Cancel if a.txid == t.txid && a.status == Status::Held => (None, false),
+                    Op::Spends(depth) => {
+                        let deep = depth >= 6 && a.inputs.contains(&input);
+                        let own = deep && reported == Some(a.txid);
+                        let other = deep && reported.is_some_and(|r| r != a.txid);
+                        let expired = now >= a.confirmed_at + 30 * 86_400;
+                        // Own confirmation mines it; a conflicting one forgets
+                        // a hold for good and voids a shown payment, never a
+                        // mined one; then expiry forgets what is settled.
+                        let after = if own {
+                            Some(Status::Mined)
+                        } else if other {
+                            match a.status {
+                                Status::Held => None,
+                                Status::Mined => Some(Status::Mined),
+                                _ => Some(Status::Voided),
+                            }
+                        } else {
+                            Some(a.status)
+                        };
+                        match after {
+                            None => (None, true),
+                            Some(s) if s.settled() && expired => (None, true),
+                            s => (s, false),
+                        }
+                    }
+                    _ => (Some(a.status), false),
+                };
+                assert_eq!(
+                    b.state.approval(&a.txid).map(|n| n.status),
+                    want,
+                    "{op:?} on {:?}",
+                    a.status
+                );
+                assert_eq!(
+                    b.state.spent.contains(&a.txid),
+                    tomb || before.spent.contains(&a.txid),
+                    "{op:?} tombstone for {:?}",
+                    a.status
+                );
+            }
+            // A new record starts only as the table's initial status.
+            for n in &b.state.approvals {
+                if before.approval(&n.txid).is_none() {
+                    assert!(matches!(n.status, Status::Held | Status::Released));
+                }
+            }
+        }
+    }
+    assert_eq!(steps, 150 * 40);
+    // Not vacuous: every status, tombstones and QRs all occur.
+    assert_eq!(seen.len(), 4, "statuses seen: {seen:?}");
+    assert!(
+        tombstones > 0 && shows > 0,
+        "{tombstones} tombstones, {shows} shows"
+    );
 }

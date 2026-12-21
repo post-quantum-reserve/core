@@ -125,6 +125,16 @@ impl JsonStateStore {
             Err(CliError::Config(
                 "context 'hold' cannot seed a new state file; remove it or use an existing --state".into(),
             ))
+        } else if seed_ctx
+            .history
+            .iter()
+            .enumerate()
+            .any(|(i, h)| seed_ctx.history[..i].iter().any(|g| g.txid == h.txid))
+        {
+            // The state keeps one approval per txid (decode refuses two).
+            Err(CliError::Config(
+                "context 'history' lists a txid twice; it cannot seed a state file".into(),
+            ))
         } else {
             self.loaded_network.set(self.expected_network);
             Ok(seed_state_from_context(seed_ctx))
@@ -236,11 +246,13 @@ pub fn seed_state_from_context(ctx: &Context) -> State {
             paid: h.paid.clone(),
             reserved: Vec::new(),
             inputs: Vec::new(),
-            status: Status::Released,
+            status: if h.voided {
+                Status::Voided
+            } else {
+                Status::Released
+            },
             hold: None,
             release_at: h.time,
-            voided: h.voided,
-            mined: false,
             intended: None,
         })
         .collect();
@@ -441,11 +453,14 @@ pub(crate) fn encode_state_json_with_network(st: &State, network: Option<Network
                 "paid": paid,
                 "reserved": reserved,
                 "inputs": inputs,
-                "status": match a.status { Status::Held => "held", Status::Released => "released" },
+                "status": match a.status {
+                    Status::Held => "held",
+                    Status::Released => "released",
+                    Status::Voided => "voided",
+                    Status::Mined => "mined",
+                },
                 "hold": hold,
                 "release_at": a.release_at,
-                "voided": a.voided,
-                "mined": a.mined,
                 "intended": intended,
             })
         })
@@ -454,7 +469,7 @@ pub(crate) fn encode_state_json_with_network(st: &State, network: Option<Network
     let spent: Vec<String> = st.spent.iter().map(format_display_txid).collect();
 
     let mut doc = json!({
-        "schema_version": 1,
+        "schema_version": SCHEMA_VERSION,
         "payees": payees,
         "rules": {
             "fee_rate_cap": st.rules.fee_rate_cap,
@@ -506,6 +521,11 @@ fn opt_u64(v: &Value, k: &str) -> Result<Option<u64>, CliError> {
     }
 }
 
+/// The state file's format. Version 2 stores an approval's life as one
+/// status (held, released, voided, mined); version 1 stored held/released
+/// with separate `voided` and `mined` flags and is still read.
+pub const SCHEMA_VERSION: u64 = 2;
+
 /// Parse [`State`] from JSON produced by [`encode_state_json`].
 pub fn decode_state_json(raw: &str) -> Result<State, CliError> {
     decode_state_json_with_network(raw).map(|(st, _)| st)
@@ -514,13 +534,18 @@ pub fn decode_state_json(raw: &str) -> Result<State, CliError> {
 /// Parse [`State`] and its optional bound [`Network`] from JSON.
 pub(crate) fn decode_state_json_with_network(raw: &str) -> Result<(State, Option<Network>), CliError> {
     let root = parse_json_no_dup_keys(raw, "state JSON")?;
-    if let Some(sv) = root.get("schema_version") {
-        if sv.as_u64() != Some(1) {
-            return Err(CliError::Config(format!(
-                "unsupported state schema_version: {sv}"
-            )));
-        }
-    }
+    // A file without a schema_version predates it and is version 1.
+    let version = match root.get("schema_version") {
+        None => 1,
+        Some(sv) => match sv.as_u64() {
+            Some(v @ (1 | SCHEMA_VERSION)) => v,
+            _ => {
+                return Err(CliError::Config(format!(
+                    "unsupported state schema_version: {sv}"
+                )))
+            }
+        },
+    };
 
     let network = match root.get("network") {
         None | Some(Value::Null) => None,
@@ -681,10 +706,37 @@ pub(crate) fn decode_state_json_with_network(raw: &str) -> Result<(State, Option
             inputs.push(OutPoint { txid, vout });
         }
 
-        let status = match req_str(a, "status")? {
-            "held" => Status::Held,
-            "released" => Status::Released,
-            other => return Err(CliError::Config(format!("unknown status '{other}'"))),
+        let status = if version == 1 {
+            // Version 1: held/released with voided and mined flags beside it.
+            // Only a released record could carry one, and never both.
+            let base = match req_str(a, "status")? {
+                "held" => Status::Held,
+                "released" => Status::Released,
+                other => return Err(CliError::Config(format!("unknown status '{other}'"))),
+            };
+            match (base, req_bool(a, "voided")?, req_bool(a, "mined")?) {
+                (s, false, false) => s,
+                (Status::Released, true, false) => Status::Voided,
+                (Status::Released, false, true) => Status::Mined,
+                (s, v, m) => {
+                    return Err(CliError::Config(format!(
+                        "approval status {s:?} with voided={v} mined={m} is not a valid record"
+                    )))
+                }
+            }
+        } else {
+            if a.get("voided").is_some() || a.get("mined").is_some() {
+                return Err(CliError::Config(
+                    "schema_version 2 approvals have no voided or mined flags".into(),
+                ));
+            }
+            match req_str(a, "status")? {
+                "held" => Status::Held,
+                "released" => Status::Released,
+                "voided" => Status::Voided,
+                "mined" => Status::Mined,
+                other => return Err(CliError::Config(format!("unknown status '{other}'"))),
+            }
         };
 
         let hold = match a.get("hold") {
@@ -741,8 +793,6 @@ pub(crate) fn decode_state_json_with_network(raw: &str) -> Result<(State, Option
             status,
             hold,
             release_at: req_u64(a, "release_at")?,
-            voided: req_bool(a, "voided")?,
-            mined: req_bool(a, "mined")?,
             intended,
         });
     }
@@ -757,6 +807,24 @@ pub(crate) fn decode_state_json_with_network(raw: &str) -> Result<(State, Option
             .as_str()
             .ok_or_else(|| CliError::Config("spent txid must be hex".into()))?;
         spent.push(parse_display_txid(h)?);
+    }
+    // The state keeps one record per txid, and a tombstoned txid has no
+    // record (the table removes it); a file breaking either is refused.
+    let spent_set: std::collections::BTreeSet<&Txid> = spent.iter().collect();
+    let mut seen = std::collections::BTreeSet::new();
+    for a in &approvals {
+        if !seen.insert(a.txid) {
+            return Err(CliError::Config(format!(
+                "two approvals for txid {}",
+                format_display_txid(&a.txid)
+            )));
+        }
+        if spent_set.contains(&a.txid) {
+            return Err(CliError::Config(format!(
+                "txid {} is both an approval and spent",
+                format_display_txid(&a.txid)
+            )));
+        }
     }
 
     Ok((
@@ -790,4 +858,110 @@ pub(crate) fn check_payees_against_account(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn seeded() -> State {
+        let doc: Value =
+            serde_json::from_str(include_str!("../tests/data/p01_fixtures.json")).expect("fixture");
+        let loaded =
+            crate::context::parse_context_json(&doc["context"].to_string()).expect("context");
+        seed_state_from_context(&loaded.ctx)
+    }
+
+    fn record(id: u8, status: Status) -> ApprovalRecord {
+        ApprovalRecord {
+            txid: [id; 32],
+            confirmed_at: 1_800_000_000,
+            debit: 51_000,
+            paid: vec![("alice".into(), 50_000)],
+            reserved: Vec::new(),
+            inputs: Vec::new(),
+            status,
+            hold: None,
+            release_at: 1_800_000_000,
+            intended: None,
+        }
+    }
+
+    #[test]
+    fn every_approval_status_survives_a_round_trip() {
+        let mut st = seeded();
+        st.approvals = [
+            Status::Held,
+            Status::Released,
+            Status::Voided,
+            Status::Mined,
+        ]
+        .into_iter()
+        .zip(1u8..)
+        .map(|(s, id)| record(id, s))
+        .collect();
+        let raw = encode_state_json(&st).to_string();
+        assert_eq!(decode_state_json(&raw).expect("decode"), st);
+        // Two records for one txid, or a record for a spent txid, are refused.
+        let mut spent = st.clone();
+        spent.spent.push([2; 32]);
+        assert!(decode_state_json(&encode_state_json(&spent).to_string()).is_err());
+        st.approvals.push(record(1, Status::Released));
+        assert!(decode_state_json(&encode_state_json(&st).to_string()).is_err());
+    }
+
+    #[test]
+    fn version_1_flags_become_statuses() {
+        let mut st = seeded();
+        st.approvals = vec![record(1, Status::Released), record(2, Status::Released)];
+        let mut v = encode_state_json(&st);
+        assert_eq!(v["schema_version"], json!(SCHEMA_VERSION));
+        v["schema_version"] = json!(1);
+        for (a, (voided, mined)) in v["approvals"]
+            .as_array_mut()
+            .expect("approvals")
+            .iter_mut()
+            .zip([(true, false), (false, true)])
+        {
+            a["voided"] = json!(voided);
+            a["mined"] = json!(mined);
+        }
+        let back = decode_state_json(&v.to_string()).expect("decode");
+        assert_eq!(back.approvals[0].status, Status::Voided);
+        assert_eq!(back.approvals[1].status, Status::Mined);
+        // A file from before schema_version existed reads as version 1.
+        let mut unversioned = v.clone();
+        unversioned
+            .as_object_mut()
+            .expect("object")
+            .remove("schema_version");
+        assert_eq!(
+            decode_state_json(&unversioned.to_string()).expect("decode"),
+            back
+        );
+        // Combinations no version 1 file could hold, a version 2 status in a
+        // version 1 file, and flags in a version 2 file are refused.
+        for (version, status, voided, mined) in [
+            (1, "released", true, true),
+            (1, "held", true, false),
+            (1, "held", false, true),
+            (1, "voided", false, false),
+            (2, "released", true, false),
+            (2, "voided", false, false),
+        ] {
+            let mut bad = v.clone();
+            bad["schema_version"] = json!(version);
+            let a = &mut bad["approvals"][0];
+            a["status"] = json!(status);
+            a["voided"] = json!(voided);
+            a["mined"] = json!(mined);
+            assert!(
+                decode_state_json(&bad.to_string()).is_err(),
+                "v{version} {status} voided={voided} mined={mined}"
+            );
+        }
+        let mut unknown = encode_state_json(&st);
+        unknown["schema_version"] = json!(3);
+        assert!(decode_state_json(&unknown.to_string()).is_err());
+    }
 }
