@@ -14,6 +14,21 @@ open Lean
 
 def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
+/-- Each locked statement, the theorem that must prove it, and the G1-locked
+module where the statement must be defined (`L-261216-7tvl`, `#266`). -/
+def lockedTriples : List (Name × Name × Name) := [
+  (`MonetaryInvariants.conservation_of_value, `MonetaryInvariants.ConservationOfValueStmt, `MonetaryInvariants.MonetarySpec),
+  (`MonetaryInvariants.supply_cap_bound, `MonetaryInvariants.SupplyCapBoundStmt, `MonetaryInvariants.MonetarySpec),
+  (`MonetaryInvariants.no_double_spend, `MonetaryInvariants.NoDoubleSpendStmt, `MonetaryInvariants.MonetarySpec),
+  (`MonetaryInvariants.epoch_subsidy_zero_after_33, `MonetaryInvariants.EpochSubsidyZeroAfter33Stmt, `MonetaryInvariants.EmissionSpec),
+  (`MonetaryInvariants.cumulative_epoch_supply_le_cap, `MonetaryInvariants.CumulativeEpochSupplyLeCapStmt, `MonetaryInvariants.EmissionSpec),
+  (`MonetaryInvariants.cumulative_block_supply_le_cap, `MonetaryInvariants.CumulativeBlockSupplyLeCapStmt, `MonetaryInvariants.EmissionSpec),
+  (`JointSpend.maximum_exact, `JointSpend.MaximumStmt, `MonetaryInvariants.JointSpendSpec),
+  (`JointSpend.budget_iff, `JointSpend.BudgetStmt, `MonetaryInvariants.JointSpendSpec),
+  (`JointSpend.retained_floor, `JointSpend.RetainedStmt, `MonetaryInvariants.JointSpendSpec),
+  (`MonetaryInvariants.merkle_completeness, `MonetaryInvariants.MerkleCompletenessStmt, `MonetaryInvariants.MerkleSpec),
+  (`MonetaryInvariants.merkle_binding_soundness, `MonetaryInvariants.MerkleBindingSoundnessStmt, `MonetaryInvariants.MerkleSpec)]
+
 /-- A pure environment-only monad, so `collectAxioms` runs without elaborating anything. -/
 abbrev EnvM := StateM Environment
 
@@ -47,6 +62,24 @@ def main : IO UInt32 := do
   initSearchPath (← findSysroot)
   let env ← importModules #[{ module := `MonetaryInvariants }] {} 0
   let mut failed := false
+  for (thm, stmt, specMod) in lockedTriples do
+    unless targets.contains thm do
+      IO.eprintln s!"{thm}: proves locked {stmt} but is missing from AxiomCheck.lean"
+      failed := true
+    match env.find? stmt, env.getModuleIdxFor? stmt with
+    | some (.defnInfo _), some idx =>
+      if env.header.moduleNames[idx.toNat]! != specMod then
+        IO.eprintln s!"{stmt}: not declared in {specMod}"
+        failed := true
+    | _, _ =>
+      IO.eprintln s!"{stmt}: not a definition imported from {specMod}"
+      failed := true
+    match env.find? thm with
+    | some (.thmInfo ti) =>
+      if ti.type != mkConst stmt then
+        IO.eprintln s!"{thm}: type {ti.type} is not the locked {stmt}"
+        failed := true
+    | _ => pure ()
   for n in targets do
     -- Require a kernel-checked theorem: `thmInfo` is safe, Prop-typed and
     -- non-recursive. A `def` or an `unsafe` declaration can have no axioms.
