@@ -128,6 +128,14 @@ def main : IO UInt32 := do
   initSearchPath (← findSysroot)
   let env ← importModules #[{ module := `AegisChecker }] {} 0
   let mut failed := false
+  -- Every exemption names a locked statement and gives a reason.
+  for (s, r) in exemptFromRefutation do
+    unless lockedPairs.any (·.2 == s) do
+      IO.eprintln s!"{s}: listed in exemptFromRefutation but not a locked statement"
+      failed := true
+    if r.all Char.isWhitespace then
+      IO.eprintln s!"{s}: exempt from refutation without a reason"
+      failed := true
   -- Every locked statement must be audited, and its theorem must have exactly
   -- the locked type.
   for (thm, stmt) in lockedPairs do
