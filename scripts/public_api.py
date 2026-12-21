@@ -6,7 +6,7 @@ other wallets link against it), so a refactor must not change its public
 API without a reviewer seeing it. Each such crate keeps its API, as listed
 by cargo-public-api, in crates/<crate>/public-api.txt. CI fails when the
 listed API differs from the snapshot, or when an Aegis crate has none.
-A crate with no library target (only binaries, such as aegis-cli would be)
+A crate with no library target (only binaries, such as a CLI-only tool)
 has no public API to list: it is skipped, and must not keep a snapshot.
 
     python3 scripts/public_api.py            # check (what CI runs)

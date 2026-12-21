@@ -187,7 +187,7 @@ jobs:
           fi
           out=$(python3 -I "$checker" --print-toolchain)
           read -r toolchain tool_version extra <<< "$out"
-          if [ -z "$toolchain" ] || [ -z "$tool_version" ] || [ -n "${extra:-}" ]; then
+          if [[ "$out" == *$'\n'* ]] || [ -z "$toolchain" ] || [ -z "$tool_version" ] || [ -n "${extra:-}" ]; then
             echo "::error::$checker --print-toolchain must print '<toolchain> <version>', got: $out"
             exit 1
           fi

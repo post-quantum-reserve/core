@@ -198,6 +198,19 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
                 self.assertFalse(result["touches_g1"])
                 self.assertEqual(result["needs_maintainer"], needed)
 
+    def test_g3d_trusts_the_checker_that_needs_a_maintainer_pass(self) -> None:
+        # DeepSeek on 447831a: a rename in the workflow alone would drop the maintainer pass.
+        workflow = (REPO_ROOT / ".github/workflows/ci-gates.yml").read_text(encoding="utf-8")
+        g3d = workflow.split("  g3d-public-api:", 1)[1].split("\n  g", 1)[0]
+        checkers = set(re.findall(r"\b(?:base|pr)/(scripts/\S+?\.py)\b", g3d))
+        self.assertEqual(checkers, set(check_review_passes.MAINTAINER_PASS_GLOBS))
+        self.assertIn("public-api-checker-approved", g3d)
+        agents = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        section = agents.split("Gate G3d", 1)[1].split("\n---", 1)[0]
+        self.assertIn("public-api-checker-approved", section)
+        for path in checkers:
+            self.assertIn(path, section)
+
     def test_workflow_and_review_checker_lock_the_same_paths(self) -> None:
         workflow = (REPO_ROOT / ".github/workflows/ci-gates.yml").read_text(encoding="utf-8")
         g1 = workflow.split("  g1-spec-lock:", 1)[1]
