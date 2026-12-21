@@ -36,11 +36,23 @@ fn main() {
     };
 
     let out = aegis_cli::run(&all_args, stdin_buf.as_deref());
-    if !out.stdout.is_empty() && io::stdout().write_all(&out.stdout).is_err() {
-        process::exit(EXIT_ERROR);
+    // `process::exit` skips the exit-time flush, and stdout is line-buffered:
+    // raw PSBT bytes after the last newline would otherwise stay buffered and a
+    // failed write could exit 0. Flush explicitly and fail with exit 1.
+    if !out.stdout.is_empty() {
+        let mut stdout = io::stdout().lock();
+        if let Err(err) = stdout.write_all(&out.stdout).and_then(|()| stdout.flush()) {
+            let mut stderr = io::stderr();
+            let _ = stderr.write_all(out.stderr.as_bytes());
+            let _ = writeln!(stderr, "error: failed to write output: {err}");
+            let _ = stderr.flush();
+            process::exit(EXIT_ERROR);
+        }
     }
     if !out.stderr.is_empty() {
-        let _ = io::stderr().write_all(out.stderr.as_bytes());
+        let mut stderr = io::stderr();
+        let _ = stderr.write_all(out.stderr.as_bytes());
+        let _ = stderr.flush();
     }
     process::exit(out.exit_code);
 }
