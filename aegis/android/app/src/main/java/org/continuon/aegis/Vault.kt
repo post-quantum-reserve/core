@@ -84,7 +84,10 @@ class Vault(context: Context) {
         if (latest() != marker) freeze()
         val expected = marker
         if (expected == null) {
-            if (file.baseFile.exists() || ks.containsAlias(SEAL_ALIAS) || ks.containsAlias(FROZEN)) freeze()
+            // No commit marker yet. The seal key alone is an interrupted first
+            // write (the key is made before the file), never a lost state:
+            // once anything is committed a marker always exists.
+            if (file.baseFile.exists() || ks.containsAlias(FROZEN)) freeze()
             return null
         }
         if (!file.baseFile.exists()) freeze()
