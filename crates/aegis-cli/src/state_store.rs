@@ -1,6 +1,6 @@
 //! Durable atomic JSON [`Store`] implementation for [`aegis_check::state::State`].
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -37,6 +37,13 @@ impl JsonStateStore {
                 ))
             })?;
             decode_state_json(&raw)
+        } else if seed_ctx.hold.is_some() {
+            // A context hold record cannot be carried into a new state file
+            // (its approval, reservations and tally are not in the context).
+            // Dropping it could release a held payment early (§5.6), so refuse.
+            Err(CliError::Config(
+                "context 'hold' cannot seed a new state file; remove it or use an existing --state".into(),
+            ))
         } else {
             Ok(seed_state_from_context(seed_ctx))
         }
@@ -73,10 +80,9 @@ impl Store for JsonStateStore {
                 })?;
             }
         }
-        let tmp_name = format!("{}.tmp.{}", self.path.display(), std::process::id());
+        let tmp_name = crate::codec::temp_name(&self.path.display().to_string());
         let tmp_path = Path::new(&tmp_name);
-        let mut file = File::create(tmp_path)
-            .map_err(|e| CliError::Io(format!("failed to create '{tmp_name}': {e}")))?;
+        let mut file = crate::codec::create_new_file(tmp_path)?;
         file.write_all(&bytes)
             .and_then(|()| file.sync_all())
             .map_err(|e| CliError::Io(format!("failed to sync '{tmp_name}': {e}")))?;

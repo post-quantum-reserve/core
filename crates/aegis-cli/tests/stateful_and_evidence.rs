@@ -558,3 +558,185 @@ fn section7_tampering_classifier_and_evidence_bundle_export() {
             .contains("self output")
     );
 }
+
+fn p01_case(fixtures: &Value, id: &str) -> String {
+    fixtures["cases"]
+        .as_array()
+        .expect("cases")
+        .iter()
+        .find(|c| c["id"].as_str() == Some(id))
+        .and_then(|c| c["psbt_base64"].as_str())
+        .expect("case psbt")
+        .to_string()
+}
+
+#[test]
+fn relay_subcommand_is_gone_so_only_confirm_and_release_emit_psbts() {
+    let fixtures: Value = serde_json::from_str(&data_file("p01_fixtures.json")).expect("fixtures");
+    let tmp = TempDir::new("no_relay");
+    let ctx = tmp.write("ctx.json", &serde_json::to_vec(&fixtures["context"]).expect("ctx"));
+    let psbt = tmp.write("p01_00.b64", p01_case(&fixtures, "p01_00").as_bytes());
+    let (code, out, err) = run_bin(
+        &["relay", "--context", ctx.to_str().expect("p"), "--psbt", psbt.to_str().expect("p")],
+        None,
+    );
+    assert_eq!(code, 1, "relay must be an unknown subcommand: {err}");
+    assert!(out.is_empty());
+    assert!(err.contains("unknown subcommand 'relay'"), "{err}");
+}
+
+#[test]
+fn confirm_and_release_refuse_rule_flags_and_never_write_them_to_state() {
+    let fixtures: Value = serde_json::from_str(&data_file("p01_fixtures.json")).expect("fixtures");
+    let tmp = TempDir::new("no_rule_flags");
+    let mut ctx_doc = fixtures["context"].clone();
+    ctx_doc["rules"]["allow_rbf"] = json!(false);
+    let ctx = tmp.write("ctx.json", &serde_json::to_vec(&ctx_doc).expect("ctx"));
+    let ctx_s = ctx.to_str().expect("p");
+    let psbt = tmp.write("p01_00.b64", p01_case(&fixtures, "p01_00").as_bytes());
+    let psbt_s = psbt.to_str().expect("p");
+    let st = tmp.path.join("state.json");
+    let st_s = st.to_str().expect("p");
+
+    for cmd in ["confirm", "release"] {
+        for flags in [&["--allow-rbf", "true"][..], &["--disallow-rbf"][..]] {
+            let mut args = vec![cmd, "--context", ctx_s, "--state", st_s, "--psbt", psbt_s];
+            args.extend_from_slice(flags);
+            let (code, out, err) = run_bin(&args, None);
+            assert_eq!(code, 1, "{cmd} {flags:?} must be refused: {err}");
+            assert!(out.is_empty(), "{cmd} {flags:?}: no PSBT bytes");
+            assert!(err.contains("loosening delay"), "{cmd}: {err}");
+            assert!(!st.exists(), "{cmd} {flags:?} must not write state");
+        }
+    }
+
+    // A normal confirm stores the context's own rule, unchanged.
+    let (code, _, err) = run_bin(
+        &["confirm", "--context", ctx_s, "--state", st_s, "--psbt", psbt_s],
+        None,
+    );
+    assert_eq!(code, 0, "{err}");
+    let stored: Value = serde_json::from_str(&fs::read_to_string(&st).expect("state")).expect("json");
+    assert_eq!(stored["rules"]["allow_rbf"], json!(false));
+}
+
+#[test]
+fn check_signed_with_state_requires_a_released_approval() {
+    let rec: Value =
+        serde_json::from_str(&data_file("taproot_regtest_recording.json")).expect("taproot json");
+    let tmp = TempDir::new("signed_needs_approval");
+    let ctx = tmp.write("ctx.json", &serde_json::to_vec(&rec["context"]).expect("ctx"));
+    let ctx_s = ctx.to_str().expect("p");
+    let unsigned = tmp.write(
+        "unsigned.b64",
+        rec["wallet_unsigned_psbt_base64"].as_str().expect("psbt").as_bytes(),
+    );
+    let unsigned_s = unsigned.to_str().expect("p");
+    let signed_hex = rec["signed_returns"]["sighash_default_raw_tx_hex"]
+        .as_str()
+        .expect("raw tx");
+    let signed = tmp.write("signed.hex", signed_hex.as_bytes());
+    let signed_s = signed.to_str().expect("p");
+
+    // State with the payment confirmed (Released): the signed return passes.
+    let st = tmp.path.join("state.json");
+    let st_s = st.to_str().expect("p");
+    let (code, _, err) = run_bin(
+        &["confirm", "--context", ctx_s, "--state", st_s, "--psbt", unsigned_s],
+        None,
+    );
+    assert_eq!(code, 0, "{err}");
+    let check = |state: &str| {
+        run_bin(
+            &[
+                "check-signed",
+                "--context",
+                ctx_s,
+                "--state",
+                state,
+                "--approved-psbt",
+                unsigned_s,
+                "--signed",
+                signed_s,
+            ],
+            None,
+        )
+    };
+    let (code, out, err) = check(st_s);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(String::from_utf8(out).expect("utf8").trim(), signed_hex);
+
+    // Same state without that approval: refused, no broadcast bytes.
+    let mut doc: Value = serde_json::from_str(&fs::read_to_string(&st).expect("state")).expect("json");
+    doc["approvals"] = json!([]);
+    let bare = tmp.write("bare_state.json", &serde_json::to_vec(&doc).expect("json"));
+    let (code, out, err) = check(bare.to_str().expect("p"));
+    assert_eq!(code, 3, "{err}");
+    assert!(out.is_empty());
+    assert!(err.contains("no released approval"), "{err}");
+}
+
+#[test]
+fn context_hold_cannot_seed_a_new_state_file() {
+    let fixtures: Value = serde_json::from_str(&data_file("p01_fixtures.json")).expect("fixtures");
+    let tmp = TempDir::new("hold_seed");
+    let psbt_b64 = p01_case(&fixtures, "p01_00");
+    let raw = base64_decode(&psbt_b64).expect("b64");
+    let DecodeResult::Ok(p) = decode(&raw) else {
+        panic!("decode p01_00");
+    };
+    let mut ctx_doc = fixtures["context"].clone();
+    ctx_doc["hold"] = json!({
+        "txid": format_display_txid(&p.txid),
+        "confirmed_at": ctx_doc["now"],
+        "tip_at_confirm": ctx_doc["chain"]["tip"],
+        "caps": []
+    });
+    let ctx = tmp.write("ctx.json", &serde_json::to_vec(&ctx_doc).expect("ctx"));
+    let psbt = tmp.write("p01_00.b64", psbt_b64.as_bytes());
+    let st = tmp.path.join("state.json");
+    let (code, out, err) = run_bin(
+        &[
+            "confirm",
+            "--context",
+            ctx.to_str().expect("p"),
+            "--state",
+            st.to_str().expect("p"),
+            "--psbt",
+            psbt.to_str().expect("p"),
+        ],
+        None,
+    );
+    assert_eq!(code, 1, "{err}");
+    assert!(out.is_empty());
+    assert!(err.contains("'hold' cannot seed"), "{err}");
+    assert!(!st.exists());
+}
+
+#[test]
+fn failed_evidence_export_keeps_the_reject_verdict_and_report() {
+    let fixtures: Value = serde_json::from_str(&data_file("p01_fixtures.json")).expect("fixtures");
+    let tmp = TempDir::new("evidence_fail");
+    let ctx = tmp.write("ctx.json", &serde_json::to_vec(&fixtures["context"]).expect("ctx"));
+    let psbt = tmp.write("p01_01.b64", p01_case(&fixtures, "p01_01").as_bytes());
+    // The evidence path's parent is a regular file, so the export cannot be written.
+    let blocker = tmp.write("blocker", b"not a directory");
+    let ev = blocker.join("evidence.json");
+    let (code, out, err) = run_bin(
+        &[
+            "check",
+            "--context",
+            ctx.to_str().expect("p"),
+            "--psbt",
+            psbt.to_str().expect("p"),
+            "--json",
+            "--export-evidence",
+            ev.to_str().expect("p"),
+        ],
+        None,
+    );
+    assert_eq!(code, 4, "REJECT must survive a failed export: {err}");
+    let rep: Value = serde_json::from_slice(&out).expect("JSON report still printed");
+    assert_eq!(rep["decision"].as_str(), Some("REJECT"));
+    assert!(err.contains("evidence export failed"), "{err}");
+}

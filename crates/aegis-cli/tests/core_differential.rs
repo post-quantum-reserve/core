@@ -2,9 +2,13 @@
 //! `analyzepsbt` (`aegis/phone-verifier.md` §11 phase 1 exit & `aegis/roadmap.md`
 //! §1 piece 9).
 //!
-//! Compares every field `aegis-check` reads against Bitcoin Core 29.0's oracle
-//! output across P2WPKH (BIP 84) and P2TR key-path (BIP 86) PSBTs, all 32 P01
-//! byte fixtures, malformed PSBTs, and BIP 370 PSBT v2 translations.
+//! Replays recorded Bitcoin Core 29.0 oracle output (from
+//! `scripts/gen_core_fixtures.py`, run against a local `bitcoind` v29.0.0
+//! whose binary SHA-256 is recorded in the corpus; Core is not re-run here)
+//! and compares the PSBT fields `aegis-check` decodes with it across P2WPKH
+//! (BIP 84) and P2TR key-path (BIP 86) PSBTs, all 32 P01 byte fixtures, and
+//! malformed PSBTs. The PSBT v2 test is a local v0 -> v2 round trip checked
+//! against Core's decoding of the v0 original: Core never sees the v2 bytes.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -515,6 +519,12 @@ fn core_29_0_and_aegis_check_both_reject_malformed_psbts() {
     for c in malformed {
         let name = c["name"].as_str().expect("name");
         let raw = base64_decode(c["psbt_base64"].as_str().expect("b64")).expect("b64");
+        assert!(
+            c["core_error"]
+                .as_str()
+                .is_some_and(|e| e.contains("TX decode failed")),
+            "{name}: recorded Bitcoin Core 29.0 decodepsbt must have rejected it"
+        );
         match decode(&raw) {
             DecodeResult::Malformed(_) => {}
             other => panic!("{name}: expected DecodeResult::Malformed, got {other:?}"),
@@ -630,7 +640,7 @@ fn encode_as_psbt_v2(p: &Psbt, raw_v0: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn psbt_v2_translation_matches_core_29_0_decoded_fields() {
+fn psbt_v2_round_trip_of_core_vectors_decodes_to_the_same_fields() {
     let corpus = load_corpus();
     for c in corpus["valid_cases"].as_array().expect("valid_cases") {
         let name = c["name"].as_str().expect("name");

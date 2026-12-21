@@ -456,8 +456,79 @@ pub fn load_input_bytes(raw: &[u8]) -> Result<Vec<u8>, CliError> {
     })
 }
 
+/// Largest payload (PSBT, signed return or QR text) the CLI reads from a file
+/// or stdin. A Relay PSBT is a few KiB; multipart UR text for the largest
+/// PSBT `aegis-check` accepts stays well below this.
+pub const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Read at most [`MAX_INPUT_BYTES`] from `r`, refusing anything longer without
+/// buffering it.
+pub fn read_limited<R: std::io::Read>(r: R, what: &str) -> Result<Vec<u8>, CliError> {
+    use std::io::Read as _;
+    let mut buf = Vec::new();
+    r.take(MAX_INPUT_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| CliError::Io(format!("failed to read {what}: {e}")))?;
+    if buf.len() as u64 > MAX_INPUT_BYTES {
+        return Err(CliError::Io(format!(
+            "{what} exceeds the {MAX_INPUT_BYTES}-byte input limit"
+        )));
+    }
+    Ok(buf)
+}
+
+/// A temporary sibling path for an atomic write: `<path>.tmp.<pid>.<random>`.
+/// The suffix comes from std's per-process random hash keys, so another local
+/// user cannot predict it.
+pub fn temp_name(path: &str) -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = RandomState::new().build_hasher();
+    h.write_u32(std::process::id());
+    format!("{path}.tmp.{}.{:016x}", std::process::id(), h.finish())
+}
+
+/// Create `path` only if nothing exists there (`O_CREAT | O_EXCL`), so a
+/// pre-placed file or symlink is never followed or truncated.
+pub fn create_new_file(path: &std::path::Path) -> Result<std::fs::File, CliError> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| CliError::Io(format!("failed to create '{}': {e}", path.display())))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn read_limited_refuses_input_over_the_limit() {
+        use std::io::Read;
+        let at_limit = std::io::repeat(0).take(MAX_INPUT_BYTES);
+        assert_eq!(read_limited(at_limit, "x").map(|v| v.len() as u64), Ok(MAX_INPUT_BYTES));
+        let over = std::io::repeat(0).take(MAX_INPUT_BYTES + 1);
+        assert!(matches!(read_limited(over, "x"), Err(CliError::Io(_))));
+    }
+
+    #[test]
+    fn temp_names_differ_and_create_new_never_follows_an_existing_path() {
+        let dir = std::env::temp_dir().join(format!("aegis_cli_codec_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).ok();
+        let base = dir.join("state.json");
+        let base_s = base.to_string_lossy().to_string();
+        assert_ne!(temp_name(&base_s), temp_name(&base_s));
+
+        let victim = dir.join("victim");
+        std::fs::write(&victim, b"keep").ok();
+        let planted = dir.join("planted");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&victim, &planted).ok();
+        #[cfg(not(unix))]
+        std::fs::write(&planted, b"x").ok();
+        assert!(create_new_file(&planted).is_err());
+        assert_eq!(std::fs::read(&victim).ok().as_deref(), Some(&b"keep"[..]));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     use super::*;
     use aegis_check::address::address;
 

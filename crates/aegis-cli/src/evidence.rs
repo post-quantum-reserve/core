@@ -1,6 +1,6 @@
 //! Tampering mismatch classification and §7 evidence export (`aegis/phone-verifier.md` §7).
 
-use std::fs::{self, File};
+use std::fs;
 use std::io::Write;
 use std::path::Path;
 
@@ -117,9 +117,8 @@ fn write_atomic_json(path: &str, doc: &Value) -> Result<(), CliError> {
             })?;
         }
     }
-    let tmp_path = format!("{path}.tmp.{}", std::process::id());
-    let mut file = File::create(&tmp_path)
-        .map_err(|e| CliError::Io(format!("failed to create '{tmp_path}': {e}")))?;
+    let tmp_path = crate::codec::temp_name(path);
+    let mut file = crate::codec::create_new_file(Path::new(&tmp_path))?;
     file.write_all(&encoded)
         .and_then(|()| file.sync_all())
         .map_err(|e| CliError::Io(format!("failed to sync '{tmp_path}': {e}")))?;

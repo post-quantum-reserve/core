@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 
 use std::env;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::process;
 
 use aegis_cli::report::EXIT_ERROR;
@@ -24,12 +24,13 @@ fn uses_stdin(args: &[String]) -> bool {
 fn main() {
     let all_args: Vec<String> = env::args().skip(1).collect();
     let stdin_buf = if uses_stdin(&all_args) {
-        let mut buf = Vec::new();
-        if let Err(err) = io::stdin().read_to_end(&mut buf) {
-            let _ = writeln!(io::stderr(), "error: failed to read stdin: {err}");
-            process::exit(EXIT_ERROR);
+        match aegis_cli::codec::read_limited(io::stdin(), "stdin") {
+            Ok(buf) => Some(buf),
+            Err(err) => {
+                let _ = writeln!(io::stderr(), "error: {err}");
+                process::exit(EXIT_ERROR);
+            }
         }
-        Some(buf)
     } else {
         None
     };

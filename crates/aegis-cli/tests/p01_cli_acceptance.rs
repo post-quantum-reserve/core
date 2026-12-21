@@ -1,12 +1,12 @@
 //! End-to-end command-line acceptance tests (`aegis/phone-verifier.md` §§10–11):
 //!
 //! 1. All 32 committed real-key P01 byte fixtures (`p01_00`..`p01_31`) run
-//!    through the compiled `aegis-cli` binary (`check` and `relay`) against the
+//!    through the compiled `aegis-cli` binary (`check` and `confirm`) against the
 //!    frozen answer key (`tests/data/p01_answer_key.json`).
 //! 2. Policy overrides from §10 (`p01_04` with `--intended`, `p01_21` with
 //!    `--disallow-rbf`, and BIP 21 address mismatch).
 //! 3. All three P2WPKH regtest recordings (`one.json`, `fixture.json`,
-//!    `three.json`) replayed end-to-end through `check` -> `relay` (`ur:crypto-psbt`)
+//!    `three.json`) replayed end-to-end through `check` -> `confirm` (`ur:crypto-psbt`)
 //!    -> `check-signed`.
 //! 4. Authentic Bitcoin Core 29.0 BIP 86 P2TR key-path regtest recording
 //!    (`tests/data/taproot_regtest_recording.json`) replayed end-to-end across
@@ -56,6 +56,31 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.path);
     }
+}
+
+/// A path for a state file that does not exist yet, so `confirm` seeds a
+/// fresh state from the context (no earlier approvals or reservations).
+fn fresh_state(tmp: &TempDir) -> String {
+    let id = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    tmp.path
+        .join(format!("state_{id}.json"))
+        .to_str()
+        .expect("utf8 path")
+        .to_string()
+}
+
+/// `unknownOutput` -> `unknown_output` (Lean constructor to CLI tag).
+fn camel_to_snake(s: &str) -> String {
+    let mut out = String::new();
+    for ch in s.chars() {
+        if ch.is_ascii_uppercase() {
+            out.push('_');
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(ch);
+        }
+    }
+    out
 }
 
 fn data_file(name: &str) -> String {
@@ -113,6 +138,14 @@ fn cli_p01_all_32_cases_match_answer_key_and_relay_gate() {
     let ctx_path = tmp.write("context.json", &ctx_bytes);
     let ctx_str = ctx_path.to_str().expect("utf8 path");
 
+    // Lean's exported P01 vectors: decision and full findings list per case,
+    // computed by `RulesSpec.lean` (`lake exe export-inputs`). The CLI must
+    // agree with them exactly, so a change to `Vectors.lean` fails here.
+    let lean: Value = serde_json::from_str(&repo_file("vectors/aegis_checker_inputs.json"))
+        .expect("Lean inputs JSON");
+    let lean_p01 = lean["p01_vectors"].as_array().expect("p01_vectors");
+    assert_eq!(lean_p01.len(), 32);
+
     let mut matched_ids = Vec::new();
     let mut wait_ids = Vec::new();
 
@@ -147,6 +180,26 @@ fn cli_p01_all_32_cases_match_answer_key_and_relay_gate() {
             .iter()
             .map(|f| f["tag"].as_str().expect("tag"))
             .collect();
+        let lean_case = lean_p01
+            .iter()
+            .find(|v| v["name"].as_str() == Some(id))
+            .unwrap_or_else(|| panic!("{id}: missing from Lean vectors"));
+        assert_eq!(
+            report["decision"].as_str(),
+            lean_case["decision"].as_str(),
+            "{id}: decision differs from Lean"
+        );
+        let mut lean_tags: Vec<String> = lean_case["findings"]
+            .as_array()
+            .expect("Lean findings")
+            .iter()
+            .map(|f| camel_to_snake(f["tag"].as_str().expect("Lean tag")))
+            .collect();
+        let mut cli_tags: Vec<String> = got_tags.iter().map(|t| t.to_string()).collect();
+        lean_tags.sort();
+        cli_tags.sort();
+        assert_eq!(cli_tags, lean_tags, "{id}: findings differ from Lean's full list");
+
         for req in ans_val["required_findings"].as_array().expect("req findings") {
             let req_tag = req.as_str().expect("req tag");
             assert!(
@@ -193,8 +246,11 @@ fn cli_p01_all_32_cases_match_answer_key_and_relay_gate() {
         }
 
         // 3. Relay gate: emits canonical PSBT v0 ONLY on MATCH, zero stdout bytes otherwise
-        let (r_code, r_stdout, r_stderr) =
-            run_bin(&["relay", "--context", ctx_str, "--psbt", psbt_str], None);
+        let st = fresh_state(&tmp);
+        let (r_code, r_stdout, r_stderr) = run_bin(
+            &["confirm", "--context", ctx_str, "--state", &st, "--psbt", psbt_str],
+            None,
+        );
         assert_eq!(r_code, want_exit, "{id}: relay exit code");
         if want_decision == "MATCH" {
             matched_ids.push(id.to_string());
@@ -276,12 +332,30 @@ fn cli_p01_policy_overrides_catch_p01_04_and_p01_21_and_bip21_mismatch() {
             assert!(got_tags.contains(&tag), "{ov_id}: missing {tag} in {got_tags:?}");
         }
 
-        // Relay must also refuse and emit zero stdout bytes.
-        let mut relay_args = vec!["relay", "--context", ctx_str, "--psbt", psbt_str];
-        relay_args.extend_from_slice(&extra);
-        let (r_code, r_stdout, _) = run_bin(&relay_args, None);
-        assert_eq!(r_code, want_exit, "{ov_id}: relay exit");
-        assert!(r_stdout.is_empty(), "{ov_id}: relay stdout must be empty");
+        // Confirm must also refuse and emit zero stdout bytes. Confirm takes no
+        // rule flags (they would change stored rules), so the RBF case runs
+        // against a context whose own rules disallow RBF.
+        let st = fresh_state(&tmp);
+        let mut confirm_ctx = fixtures["context"].clone();
+        let mut confirm_extra: Vec<&str> = Vec::new();
+        for a in &extra {
+            if *a == "--disallow-rbf" {
+                confirm_ctx["rules"]["allow_rbf"] = json!(false);
+            } else {
+                confirm_extra.push(a);
+            }
+        }
+        let confirm_ctx_path = tmp.write(
+            &format!("{ov_id}.ctx.json"),
+            &serde_json::to_vec(&confirm_ctx).expect("ctx json"),
+        );
+        let confirm_ctx_str = confirm_ctx_path.to_str().expect("utf8");
+        let mut confirm_args =
+            vec!["confirm", "--context", confirm_ctx_str, "--state", &st, "--psbt", psbt_str];
+        confirm_args.extend_from_slice(&confirm_extra);
+        let (r_code, r_stdout, _) = run_bin(&confirm_args, None);
+        assert_eq!(r_code, want_exit, "{ov_id}: confirm exit");
+        assert!(r_stdout.is_empty(), "{ov_id}: confirm stdout must be empty");
     }
 
     // BIP 21 script mismatch: p01_00 pays 50,000 sats to enrolled `payee`, but if
@@ -480,11 +554,14 @@ fn cli_replays_all_three_p2wpkh_regtest_recordings_end_to_end() {
         assert_eq!(rep["txid"].as_str(), doc["txid"].as_str(), "{name}: txid");
 
         // 2. Relay rebuild as multi-part UR (`ur:crypto-psbt`) -> feed back into `check --psbt -`!
+        let st = fresh_state(&tmp);
         let (r_code, r_stdout, r_stderr) = run_bin(
             &[
-                "relay",
+                "confirm",
                 "--context",
                 ctx_s,
+                "--state",
+                &st,
                 "--psbt",
                 psbt_s,
                 "--format",
@@ -583,8 +660,11 @@ fn cli_replays_taproot_p2tr_regtest_recording_end_to_end() {
     assert_eq!(rep["inputs"][0]["source"].as_str(), Some("taproot_claim"));
 
     // 2. Relay rebuild: must match expected_relay_psbt_base64 and omit NON_WITNESS_UTXO (§3.1)
-    let (r_code, r_stdout, r_stderr) =
-        run_bin(&["relay", "--context", ctx_s, "--psbt", psbt_s], None);
+    let st = fresh_state(&tmp);
+    let (r_code, r_stdout, r_stderr) = run_bin(
+        &["confirm", "--context", ctx_s, "--state", &st, "--psbt", psbt_s],
+        None,
+    );
     assert_eq!(r_code, 0, "taproot relay failed: {r_stderr}");
     let rebuilt_b64 = String::from_utf8(r_stdout).expect("utf8");
     assert_eq!(
@@ -674,7 +754,7 @@ fn cli_replays_taproot_p2tr_regtest_recording_end_to_end() {
 
     let incomplete_ur = b"UR:CRYPTO-PSBT/1-4/LPADASCFADGDCXCPAZADAE";
     let (inc_code, inc_out, _) = run_bin(
-        &["relay", "--context", ctx_s, "--psbt", "-"],
+        &["confirm", "--context", ctx_s, "--state", &fresh_state(&tmp), "--psbt", "-"],
         Some(incomplete_ur),
     );
     assert_eq!(inc_code, 3, "incomplete multipart QR must HOLD, never MATCH");
@@ -707,7 +787,10 @@ fn cli_accepts_hex_and_raw_binary_psbt_inputs() {
         assert_eq!(rep["decision"].as_str(), Some("MATCH"));
 
         let (r_code, r_out, r_err) =
-            run_bin(&["relay", "--context", ctx_s, "--psbt", p_s, "--format", "hex"], None);
+            run_bin(
+                &["confirm", "--context", ctx_s, "--state", &fresh_state(&tmp), "--psbt", p_s, "--format", "hex"],
+                None,
+            );
         assert_eq!(r_code, 0, "relay failed on {p_s}: {r_err}");
         let rebuilt_hex = String::from_utf8(r_out).expect("hex utf8");
         let rebuilt_bytes = hex_decode(rebuilt_hex.trim()).expect("valid hex output");

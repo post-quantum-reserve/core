@@ -1,12 +1,13 @@
 //! Command-line checker for the Aegis phone verifier (`aegis/phone-verifier.md`).
 //!
-//! Exposes both stateless and durable-state Relay workflows (§3.1, §§4–7):
+//! Exposes the Relay workflow (§3.1, §§4–7). Only `confirm` and `release`
+//! emit a Relay PSBT, and both record the approval in durable `--state`
+//! before they do, so every PSBT handed to a signer counts against the
+//! rolling caps and reservations:
 //! * `check`: decode a PSBT (raw bytes, Base64, hex, BC-UR, or BBQr), run the
 //!   Lean-ported checker rules (optionally overlaid with durable `--state`),
 //!   print either the §6 human summary or JSON, and optionally export a §7
 //!   tampering evidence bundle on `REJECT`.
-//! * `relay`: stateless canonical PSBT v0 rebuild (`aegis_check::relay::rebuild`),
-//!   emitting bytes only on `MATCH`.
 //! * `confirm`: stateful owner confirmation over `--state <state.json>`
 //!   (`aegis_check::state::State::confirm`); commits reservations and rolling
 //!   debits durably before emitting the Relay PSBT on `MATCH`, or starts a 24h
@@ -46,6 +47,7 @@ use serde_json::Value;
 
 use crate::codec::{
     base64_encode, format_display_txid, hex_encode, load_input_bytes, parse_display_txid,
+    read_limited,
 };
 use crate::context::{parse_context_json, parse_intended_flag, LoadedContext};
 use crate::error::CliError;
@@ -88,26 +90,33 @@ aegis-cli — Aegis Phone Verifier command-line checker
 
 USAGE:
   aegis-cli check --context <context.json> --psbt <file|-> [--state <state.json>] [OPTIONS]
-  aegis-cli relay --context <context.json> --psbt <file|-> [OPTIONS]
   aegis-cli confirm --context <context.json> --state <state.json> --psbt <file|-> [OPTIONS]
   aegis-cli release --context <context.json> --state <state.json> --psbt <file|-> [OPTIONS]
   aegis-cli cancel --state <state.json> --txid <txid_hex>
   aegis-cli sync-spends --state <state.json> --spends <spends.json> --now <unix> --mtp <unix>
   aegis-cli check-signed --context <context.json> --approved-psbt <file> --signed <file|-> [--state <state.json>] [OPTIONS]
 
-COMMON OPTIONS:
+COMMON OPTIONS (check, confirm, release, check-signed):
   --intended <payee>:<sats>[:<address_or_script>]  Override intended payment (§5.2)
-  --disallow-rbf                                   Set rules.allow_rbf = false
-  --allow-rbf <true|false>                         Override rules.allow_rbf
   --now <unix_seconds>                             Override phone clock timestamp
-  --export-evidence <file.json>                    Export §7 tampering evidence bundle on REJECT
 
 CHECK / CHECK-SIGNED OPTIONS:
   --json                                           Emit deterministic JSON output
+  --disallow-rbf                                   Check with rules.allow_rbf = false
+  --allow-rbf <true|false>                         Check with rules.allow_rbf overridden
+                                                   (this run only; never written to --state)
 
-RELAY / CONFIRM / RELEASE OPTIONS:
+CHECK / CONFIRM / CHECK-SIGNED OPTIONS:
+  --export-evidence <file.json>                    Export §7 tampering evidence bundle on REJECT
+
+CONFIRM / RELEASE OPTIONS:
   --format <base64|hex|ur|raw>                     Output encoding on MATCH (default: base64)
   --max-fragment-len <bytes>                       Max UR fragment size for --format ur (default: 120)
+
+Rule changes such as allow_rbf are not CLI flags on confirm or release: a
+looser rule takes effect only after the §5.6 delay (State::set).
+
+INPUT LIMIT: payload files and stdin are refused above 16 MiB.
 
 EXIT CODES:
   0  MATCH (or cancel / sync-spends success)
@@ -123,8 +132,9 @@ fn read_source(path: &str, stdin_bytes: Option<&[u8]>) -> Result<Vec<u8>, CliErr
             .map(<[u8]>::to_vec)
             .ok_or_else(|| CliError::Io("stdin requested ('-') but no stdin provided".into()))
     } else {
-        fs::read(Path::new(path))
-            .map_err(|e| CliError::Io(format!("failed to read '{path}': {e}")))
+        let file = fs::File::open(Path::new(path))
+            .map_err(|e| CliError::Io(format!("failed to read '{path}': {e}")))?;
+        read_limited(file, &format!("'{path}'"))
     }
 }
 
@@ -234,7 +244,17 @@ fn parse_format_arg(val: &str) -> Result<RelayFormat, CliError> {
     }
 }
 
+/// A failed `--export-evidence` write must not hide the verdict: the decision,
+/// exit code and stdout stay as they are, and the failure goes to stderr.
+fn evidence_warning(res: Result<(), CliError>) -> String {
+    match res {
+        Ok(()) => String::new(),
+        Err(e) => format!("warning: evidence export failed: {e}\n"),
+    }
+}
+
 fn run_check(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, CliError> {
+    let mut ev_warn = String::new();
     let mut context_path: Option<&str> = None;
     let mut state_path: Option<&str> = None;
     let mut psbt_path: Option<&str> = None;
@@ -313,7 +333,7 @@ fn run_check(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, C
             let summary = summarize(&eff_ctx, &psbt, loaded.network);
             if summary.decision == Decision::Reject {
                 if let Some(ev_path) = evidence_path {
-                    export_presign_evidence(
+                    ev_warn = evidence_warning(export_presign_evidence(
                         ev_path,
                         &PreSignEvidence {
                             recorded_at: eff_ctx.now,
@@ -324,7 +344,7 @@ fn run_check(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, C
                             findings: &summary.findings,
                             malformed_reason: None,
                         },
-                    )?;
+                    ));
                 }
             }
             let exit_code = decision_exit_code(summary.decision);
@@ -339,13 +359,13 @@ fn run_check(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, C
             Ok(RunOutput {
                 exit_code,
                 stdout: text.into_bytes(),
-                stderr: String::new(),
+                stderr: ev_warn,
             })
         }
         DecodeResult::Malformed(m) => {
             let detail = malformed_detail(&m);
             if let Some(ev_path) = evidence_path {
-                export_presign_evidence(
+                ev_warn = evidence_warning(export_presign_evidence(
                     ev_path,
                     &PreSignEvidence {
                         recorded_at: loaded.ctx.now,
@@ -356,7 +376,7 @@ fn run_check(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, C
                         findings: &[],
                         malformed_reason: Some(&detail),
                     },
-                )?;
+                ));
             }
             let text = render_undecoded(
                 Decision::Reject,
@@ -368,7 +388,7 @@ fn run_check(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, C
             Ok(RunOutput {
                 exit_code: EXIT_REJECT,
                 stdout: text.into_bytes(),
-                stderr: String::new(),
+                stderr: ev_warn,
             })
         }
         DecodeResult::Unsupported(ver) => {
@@ -389,133 +409,8 @@ fn run_check(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, C
     }
 }
 
-fn run_relay(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, CliError> {
-    let mut context_path: Option<&str> = None;
-    let mut psbt_path: Option<&str> = None;
-    let mut format = RelayFormat::Base64;
-    let mut max_fragment_len: usize = 120;
-    let mut overrides = CommonOverrides {
-        intended: None,
-        allow_rbf: None,
-        now: None,
-    };
-
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--context" | "-c" => context_path = Some(next_arg(args, &mut i, "--context")?),
-            "--psbt" | "-p" => psbt_path = Some(next_arg(args, &mut i, "--psbt")?),
-            "--format" | "-f" => {
-                format = parse_format_arg(next_arg(args, &mut i, "--format")?)?;
-            }
-            "--max-fragment-len" => {
-                let v = next_arg(args, &mut i, "--max-fragment-len")?;
-                max_fragment_len = v
-                    .parse()
-                    .map_err(|_| CliError::Usage(format!("invalid --max-fragment-len '{v}'")))?;
-                if max_fragment_len < 10 {
-                    return Err(CliError::Usage(
-                        "--max-fragment-len must be at least 10".into(),
-                    ));
-                }
-            }
-            "--intended" => {
-                overrides.intended = Some(next_arg(args, &mut i, "--intended")?.to_string());
-            }
-            "--disallow-rbf" => overrides.allow_rbf = Some(false),
-            "--allow-rbf" => {
-                let v = next_arg(args, &mut i, "--allow-rbf")?;
-                overrides.allow_rbf = Some(parse_bool_arg("--allow-rbf", v)?);
-            }
-            "--now" => {
-                let v = next_arg(args, &mut i, "--now")?;
-                let ts: u64 = v
-                    .parse()
-                    .map_err(|_| CliError::Usage(format!("invalid --now timestamp '{v}'")))?;
-                overrides.now = Some(ts);
-            }
-            other => {
-                return Err(CliError::Usage(format!(
-                    "unknown option '{other}' for 'relay'"
-                )));
-            }
-        }
-        i += 1;
-    }
-
-    let ctx_file =
-        context_path.ok_or_else(|| CliError::Usage("'relay' requires --context <file>".into()))?;
-    let psbt_file =
-        psbt_path.ok_or_else(|| CliError::Usage("'relay' requires --psbt <file|->".into()))?;
-
-    let loaded = load_context_with_overrides(ctx_file, &overrides)?;
-    let raw_input = read_source(psbt_file, stdin_bytes)?;
-    let psbt_bytes = match load_input_bytes(&raw_input) {
-        Ok(b) => b,
-        Err(CliError::UnreadableInput(detail)) => {
-            return Ok(RunOutput {
-                exit_code: EXIT_HOLD,
-                stdout: Vec::new(),
-                stderr: format!("HOLD: unreadable input ({detail})\n"),
-            });
-        }
-        Err(e) => return Err(e),
-    };
-
-    let psbt = match decode(&psbt_bytes) {
-        DecodeResult::Ok(p) => p,
-        DecodeResult::Malformed(m) => {
-            return Ok(RunOutput {
-                exit_code: EXIT_REJECT,
-                stdout: Vec::new(),
-                stderr: format!("REJECT: malformed PSBT ({})\n", malformed_detail(&m)),
-            });
-        }
-        DecodeResult::Unsupported(ver) => {
-            return Ok(RunOutput {
-                exit_code: EXIT_HOLD,
-                stdout: Vec::new(),
-                stderr: format!("HOLD: unsupported PSBT version {ver}\n"),
-            });
-        }
-    };
-
-    let fs = rules::findings(&loaded.ctx, &psbt);
-    let decision = rules::verdict(&fs);
-    if decision != Decision::Matched {
-        let reasons: Vec<String> = fs.iter().map(finding_label).collect();
-        return Ok(RunOutput {
-            exit_code: decision_exit_code(decision),
-            stdout: Vec::new(),
-            stderr: format!(
-                "{}: relay refused ({})\n",
-                decision_name(decision),
-                reasons.join(", ")
-            ),
-        });
-    }
-
-    let all_prev_txs = collect_prev_txs(&psbt_bytes, &loaded.prev_txs);
-    let rebuilt = match relay::rebuild(&loaded.ctx, &psbt, &all_prev_txs) {
-        Ok(bytes) => bytes,
-        Err(err) => {
-            return Ok(RunOutput {
-                exit_code: EXIT_HOLD,
-                stdout: Vec::new(),
-                stderr: format!("HOLD: relay rebuild refused ({err:?})\n"),
-            });
-        }
-    };
-
-    let stdout = format_relay_output(rebuilt, format, max_fragment_len)?;
-    Ok(RunOutput {
-        exit_code: EXIT_MATCH,
-        stdout,
-        stderr: String::new(),
-    })
-}
-
 fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, CliError> {
+    let mut ev_warn = String::new();
     let mut context_path: Option<&str> = None;
     let mut state_path: Option<&str> = None;
     let mut psbt_path: Option<&str> = None;
@@ -554,10 +449,11 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
             "--intended" => {
                 overrides.intended = Some(next_arg(args, &mut i, "--intended")?.to_string());
             }
-            "--disallow-rbf" => overrides.allow_rbf = Some(false),
-            "--allow-rbf" => {
-                let v = next_arg(args, &mut i, "--allow-rbf")?;
-                overrides.allow_rbf = Some(parse_bool_arg("--allow-rbf", v)?);
+            "--disallow-rbf" | "--allow-rbf" => {
+                return Err(CliError::Usage(format!(
+                    "{} is not accepted by '{}': it would change the stored rules without the §5.6 loosening delay",
+                    args[i], "confirm"
+                )));
             }
             "--now" => {
                 let v = next_arg(args, &mut i, "--now")?;
@@ -601,7 +497,7 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
         DecodeResult::Malformed(m) => {
             let detail = malformed_detail(&m);
             if let Some(ev_path) = evidence_path {
-                export_presign_evidence(
+                ev_warn = evidence_warning(export_presign_evidence(
                     ev_path,
                     &PreSignEvidence {
                         recorded_at: loaded.ctx.now,
@@ -612,12 +508,12 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
                         findings: &[],
                         malformed_reason: Some(&detail),
                     },
-                )?;
+                ));
             }
             return Ok(RunOutput {
                 exit_code: EXIT_REJECT,
                 stdout: Vec::new(),
-                stderr: format!("REJECT: malformed PSBT ({detail})\n"),
+                stderr: format!("REJECT: malformed PSBT ({detail})\n{ev_warn}"),
             });
         }
         DecodeResult::Unsupported(ver) => {
@@ -631,9 +527,6 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
 
     let mut store = JsonStateStore::new(st_file);
     let mut st = store.load_or_seed(&loaded.ctx)?;
-    if let Some(rbf) = overrides.allow_rbf {
-        st.rules.allow_rbf = rbf;
-    }
 
     let ext = External {
         now: loaded.ctx.now,
@@ -689,7 +582,7 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
         Err(state::Error::NotApprovable(d, fs)) => {
             if d == Decision::Reject {
                 if let Some(ev_path) = evidence_path {
-                    export_presign_evidence(
+                    ev_warn = evidence_warning(export_presign_evidence(
                         ev_path,
                         &PreSignEvidence {
                             recorded_at: loaded.ctx.now,
@@ -700,7 +593,7 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
                             findings: &fs,
                             malformed_reason: None,
                         },
-                    )?;
+                    ));
                 }
             }
             let reasons: Vec<String> = fs.iter().map(finding_label).collect();
@@ -708,6 +601,7 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
             if has_presign_tampering(&fs) {
                 msg.push_str(&format!("TAMPERING ALERT: {COMPROMISE_ADVISORY}\n"));
             }
+            msg.push_str(&ev_warn);
             Ok(RunOutput {
                 exit_code: decision_exit_code(d),
                 stdout: Vec::new(),
@@ -762,10 +656,11 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
             "--intended" => {
                 overrides.intended = Some(next_arg(args, &mut i, "--intended")?.to_string());
             }
-            "--disallow-rbf" => overrides.allow_rbf = Some(false),
-            "--allow-rbf" => {
-                let v = next_arg(args, &mut i, "--allow-rbf")?;
-                overrides.allow_rbf = Some(parse_bool_arg("--allow-rbf", v)?);
+            "--disallow-rbf" | "--allow-rbf" => {
+                return Err(CliError::Usage(format!(
+                    "{} is not accepted by '{}': it would change the stored rules without the §5.6 loosening delay",
+                    args[i], "release"
+                )));
             }
             "--now" => {
                 let v = next_arg(args, &mut i, "--now")?;
@@ -824,9 +719,6 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
 
     let mut store = JsonStateStore::new(st_file);
     let mut st = store.load_existing()?;
-    if let Some(rbf) = overrides.allow_rbf {
-        st.rules.allow_rbf = rbf;
-    }
 
     let ext = External {
         now: loaded.ctx.now,
@@ -1019,6 +911,7 @@ fn run_sync_spends(args: &[String]) -> Result<RunOutput, CliError> {
 }
 
 fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, CliError> {
+    let mut ev_warn = String::new();
     let mut context_path: Option<&str> = None;
     let mut state_path: Option<&str> = None;
     let mut approved_path: Option<&str> = None;
@@ -1117,6 +1010,24 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
         }
     };
 
+    // With durable state, the stored approval is the authority (§5.4, signed.rs):
+    // only a payment whose signing QR was shown (Released) may be broadcast.
+    if let Some(sp) = state_path {
+        let st = JsonStateStore::new(sp).load_existing()?;
+        let released = st
+            .approval(&approved_psbt.txid)
+            .is_some_and(|a| a.status == state::Status::Released && !a.voided);
+        if !released {
+            return Ok(RunOutput {
+                exit_code: EXIT_HOLD,
+                stdout: Vec::new(),
+                stderr: format!(
+                    "HOLD: no released approval for {} in the state file\n",
+                    format_display_txid(&approved_psbt.txid)
+                ),
+            });
+        }
+    }
     let eff_ctx =
         effective_context_for_psbt(&loaded, state_path, overrides.allow_rbf, &approved_psbt)?;
     let approved = match Approved::new(&eff_ctx, &approved_psbt) {
@@ -1149,7 +1060,7 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
     let sc = check_signed(&approved, &signed_bytes);
     if sc.decision == Decision::Reject {
         if let Some(ev_path) = evidence_path {
-            export_postsign_evidence(
+            ev_warn = evidence_warning(export_postsign_evidence(
                 ev_path,
                 eff_ctx.now,
                 loaded.network,
@@ -1157,7 +1068,7 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
                 approved.tx().txid(),
                 &signed_bytes,
                 &sc.findings,
-            )?;
+            ));
         }
     }
 
@@ -1168,7 +1079,7 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
         return Ok(RunOutput {
             exit_code,
             stdout: text.into_bytes(),
-            stderr: String::new(),
+            stderr: ev_warn,
         });
     }
 
@@ -1191,6 +1102,7 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
             if needs_emergency_self_spend(&sc.findings) {
                 msg.push_str(&format!("EMERGENCY ACTION: {EMERGENCY_SELF_SPEND_ADVISORY}\n"));
             }
+            msg.push_str(&ev_warn);
             Ok(RunOutput {
                 exit_code,
                 stdout: Vec::new(),
@@ -1220,14 +1132,13 @@ pub fn run(args: &[String], stdin_bytes: Option<&[u8]>) -> RunOutput {
 
     let result = match cmd {
         "check" => run_check(&args[1..], stdin_bytes),
-        "relay" => run_relay(&args[1..], stdin_bytes),
         "confirm" => run_confirm(&args[1..], stdin_bytes),
         "release" => run_release(&args[1..], stdin_bytes),
         "cancel" => run_cancel(&args[1..]),
         "sync-spends" => run_sync_spends(&args[1..]),
         "check-signed" => run_check_signed(&args[1..], stdin_bytes),
         other => Err(CliError::Usage(format!(
-            "unknown subcommand '{other}'; expected check, relay, confirm, release, cancel, sync-spends, or check-signed"
+            "unknown subcommand '{other}'; expected check, confirm, release, cancel, sync-spends, or check-signed"
         ))),
     };
 
