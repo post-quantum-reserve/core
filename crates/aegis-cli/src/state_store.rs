@@ -30,17 +30,11 @@ pub struct JsonStateStore {
 }
 
 impl JsonStateStore {
-    pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self {
-            path: path.into(),
-            expected_network: None,
-            loaded_network: Cell::new(None),
-        }
-    }
-
     /// Create a store bound to `network` so `state.json` cannot cross Bitcoin
-    /// networks (`mainnet` vs `testnet`/`signet`/`regtest`).
-    pub(crate) fn new_for_network(path: impl Into<PathBuf>, network: Network) -> Self {
+    /// networks (`mainnet` vs `testnet`/`signet`/`regtest`). There is no
+    /// unbound constructor: every state file it writes carries its network,
+    /// and an unbound one is refused on load.
+    pub fn new(path: impl Into<PathBuf>, network: Network) -> Self {
         Self {
             path: path.into(),
             expected_network: Some(network),

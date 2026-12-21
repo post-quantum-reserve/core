@@ -170,7 +170,7 @@ fn effective_context_for_psbt(
     let Some(sp) = state_path else {
         return Ok(loaded.ctx.clone());
     };
-    let store = JsonStateStore::new_for_network(sp, loaded.network);
+    let store = JsonStateStore::new(sp, loaded.network);
     let mut st = store.load_or_seed(&loaded.ctx)?;
     if let Some(rbf) = allow_rbf_override {
         st.rules.allow_rbf = rbf;
@@ -547,7 +547,7 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
         }
     };
 
-    let mut store = JsonStateStore::new_for_network(st_file, loaded.network);
+    let mut store = JsonStateStore::new(st_file, loaded.network);
     let _state_lock = store.lock()?;
     let mut st = store.load_or_seed(&loaded.ctx)?;
 
@@ -743,7 +743,7 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
         }
     };
 
-    let mut store = JsonStateStore::new_for_network(st_file, loaded.network);
+    let mut store = JsonStateStore::new(st_file, loaded.network);
     let _state_lock = store.lock()?;
     let mut st = store.load_existing()?;
 
@@ -843,7 +843,7 @@ fn run_cancel(args: &[String]) -> Result<RunOutput, CliError> {
     let net = network.ok_or_else(|| {
         CliError::Usage("'cancel' requires --network <net> (the state file's network)".into())
     })?;
-    let mut store = JsonStateStore::new_for_network(st_file, net);
+    let mut store = JsonStateStore::new(st_file, net);
     let _state_lock = store.lock()?;
     let mut st = store.load_existing()?;
     match st.cancel(&mut store, &txid) {
@@ -947,7 +947,7 @@ fn run_sync_spends(args: &[String]) -> Result<RunOutput, CliError> {
     let net = network.ok_or_else(|| {
         CliError::Usage("'sync-spends' requires --network <net> (the state file's network)".into())
     })?;
-    let mut store = JsonStateStore::new_for_network(st_file, net);
+    let mut store = JsonStateStore::new(st_file, net);
     let _state_lock = store.lock()?;
     let mut st = store.load_existing()?;
     st.observe_spends(&mut store, &parsed_spends, now_ts, mtp_ts)
@@ -1065,7 +1065,7 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
     // With durable state, the stored approval is the authority (§5.4, signed.rs):
     // only a payment whose signing QR was shown (Released) may be broadcast.
     if let Some(sp) = state_path {
-        let st = JsonStateStore::new_for_network(sp, loaded.network).load_existing()?;
+        let st = JsonStateStore::new(sp, loaded.network).load_existing()?;
         let released = st
             .approval(&approved_psbt.txid)
             .is_some_and(|a| a.status == state::Status::Released && !a.voided);
