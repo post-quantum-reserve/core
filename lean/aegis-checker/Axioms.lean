@@ -68,6 +68,20 @@ def refutes (p : Name) (us : List Level) (cand : Expr) (e : Expr) : Bool :=
     | some (q, us', cand') => q == p && us' == us && cand' != cand
     | none => false
 
+/-- The non-vacuity errors for locked statements, each given with its body,
+when `facts` are the conjuncts of the audited theorems: a statement `P c`
+needs a refutation, and any other shape needs an exemption. -/
+def refutationErrors (inSpec : Name → Bool) (exempt : List (Name × String))
+    (bodies : List (Name × Option Expr)) (facts : List Expr) : List String :=
+  bodies.filterMap fun (stmt, body) =>
+    match body.bind (lockedStmtApp? inSpec) with
+    | some (p, us, cand) =>
+      if facts.any (refutes p us cand) then none
+      else some s!"{stmt}: no audited theorem proves ¬ {p} for another candidate (L-261216-qzii)"
+    | none =>
+      if exempt.any (·.1 == stmt) then none
+      else some s!"{stmt}: not a locked predicate applied to one of {lockedCandidates}; make it one or list it in exemptFromRefutation with a reason"
+
 -- The classifier on hand-built terms, checked whenever G2 builds this file.
 section SelfTest
 private def cP (n : Name) : Expr := mkConst n
@@ -93,6 +107,14 @@ private def inSpec (n : Name) : Bool := n == `P
 #guard (lockedStmtApp? inSpec (mkAnd (cP `True) (cP `True))).isNone
 #guard (lockedStmtApp? inSpec (mkApp3 (mkConst ``Eq [Level.one]) (cP ``Bool) (cP ``true) (cP ``true))).isNone
 #guard (lockedStmtApp? inSpec (mkNot (mkApp (cP `P) chk))).isNone
+-- The audit loop itself: every unrefuted or unexempted statement is reported.
+private def stmts : List (Name × Option Expr) :=
+  [(`S1, some (mkApp (cP `P) chk)), (`S2, some (mkApp (cP `P) chk)), (`S3, some (cP `True))]
+#guard (refutationErrors inSpec [] stmts []).length == 3
+#guard (refutationErrors inSpec [] stmts [mkNot (mkApp (cP `P) (cP `acceptAll))]).length == 1
+#guard (refutationErrors inSpec [(`S3, "why")] stmts
+  [mkNot (mkApp (cP `P) (cP `acceptAll))]).isEmpty
+#guard (refutationErrors inSpec [(`S3, "why")] [(`S4, none)] []).length == 1
 end SelfTest
 
 /-- A pure environment-only monad, so `collectAxioms` runs without elaborating anything. -/
@@ -170,19 +192,13 @@ def main : IO UInt32 := do
     match env.getModuleIdxFor? n with
     | some idx => env.header.moduleNames[idx.toNat]? == some lockedSpecModule
     | none => false
-  for (_, stmt) in lockedPairs do
-    let body := match env.find? stmt with
+  let bodies := lockedPairs.map fun (_, stmt) =>
+    (stmt, match env.find? stmt with
       | some (.defnInfo di) => some di.value
-      | _ => none
-    match body.bind (lockedStmtApp? inSpec) with
-    | some (p, us, cand) =>
-      unless facts.any (refutes p us cand) do
-        IO.eprintln s!"{stmt}: no audited theorem proves ¬ {p} for another candidate (L-261216-qzii)"
-        failed := true
-    | none =>
-      unless exemptFromRefutation.any (·.1 == stmt) do
-        IO.eprintln s!"{stmt}: not a locked predicate applied to one of {lockedCandidates}; make it one or list it in exemptFromRefutation with a reason"
-        failed := true
+      | _ => none)
+  for e in refutationErrors inSpec exemptFromRefutation bodies facts do
+    IO.eprintln e
+    failed := true
   for n in targets do
     -- Require a kernel-checked theorem: `thmInfo` is safe, Prop-typed and
     -- non-recursive. A `def` or an `unsafe` declaration can have no axioms.
