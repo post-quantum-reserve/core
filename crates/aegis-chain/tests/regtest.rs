@@ -1425,3 +1425,27 @@ fn checkpoint_and_store_at_the_top_height_are_errors() {
     };
     assert!(aegis_chain::HeaderChain::decode(&bad, Network::Regtest, cp).is_err());
 }
+
+#[test]
+fn server_must_choose_an_offered_protocol() {
+    // Muse review of 6ef6579.
+    let f = fixture();
+    let with = |v: &'static str| {
+        FakeServer::new(&f["servers"]["A"]).with_hook(move |m, _, r| {
+            if m == "server.version" {
+                r[1] = json!(v);
+            }
+        })
+    };
+    for ok in ["1.4", "1.4.2", "1.5", "1.6"] {
+        assert_eq!(Electrum::connect(with(ok)).unwrap().protocol, ok);
+    }
+    for bad in [
+        "1.3", "1.3.9", "1.6.1", "1.7", "2.0", "0.1", "1", "", "1.4.", "+1.4", "1.4.0.0",
+    ] {
+        assert!(
+            matches!(Electrum::connect(with(bad)), Err(Error::Protocol(_))),
+            "{bad}"
+        );
+    }
+}

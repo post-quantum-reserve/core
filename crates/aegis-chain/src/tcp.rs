@@ -90,7 +90,8 @@ impl Write for DeadlineStream {
     }
 }
 
-/// Connect to `host:port`, trying each resolved address with `timeout`.
+/// Connect to `host:port`, trying the resolved addresses in turn within one
+/// `timeout` in all.
 /// The same timeout bounds each write, and each request from its sending to
 /// the end of its reply (see `DeadlineStream`). Name resolution itself uses
 /// the system resolver's own timeout.
@@ -98,8 +99,17 @@ pub fn connect(addr: &str, timeout: Duration) -> Result<LineTransport<DeadlineSt
     let tr = |e: std::io::Error| Error::Transport(e.to_string());
     let mut last = Error::Transport("no address".to_string());
     let mut stream = None;
+    // One deadline for all resolved addresses, not `timeout` for each.
+    let deadline = Instant::now() + timeout;
     for a in addr.to_socket_addrs().map_err(tr)? {
-        match TcpStream::connect_timeout(&a, timeout) {
+        let left = match deadline.checked_duration_since(Instant::now()) {
+            Some(d) if !d.is_zero() => d,
+            _ => {
+                last = Error::Transport("connect deadline passed".to_string());
+                break;
+            }
+        };
+        match TcpStream::connect_timeout(&a, left) {
             Ok(s) => {
                 stream = Some(s);
                 break;

@@ -273,8 +273,9 @@ impl HeaderChain {
         Ok(())
     }
 
-    /// Take the headers `other` holds below this store, if they link to it.
-    /// Used to keep a backfill's progress when the rest of a sync fails.
+    /// Take the headers `other` holds below this store, if they link to it
+    /// (for a caller that backfilled a copy). `ChainSource::sync` does not
+    /// use it: a failed sync keeps nothing.
     pub fn adopt_prefix(&mut self, other: &HeaderChain) {
         if other.network != self.network
             || other.checkpoint != self.checkpoint

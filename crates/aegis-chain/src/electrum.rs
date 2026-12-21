@@ -72,6 +72,7 @@ impl<T: Transport> Electrum<T> {
             .to_string();
         e.protocol = a[1]
             .as_str()
+            .filter(|v| offered(v))
             .ok_or_else(|| proto("server.version"))?
             .to_string();
         Ok(e)
@@ -128,6 +129,20 @@ impl<T: Transport> Electrum<T> {
         }
         Err(proto("too many notifications"))
     }
+}
+
+/// A version inside the offered range 1.4 ..= 1.6 (such as 1.4.2 or 1.5).
+fn offered(v: &str) -> bool {
+    let mut parts = [0u32; 3];
+    let mut n = 0;
+    for p in v.split('.') {
+        if n == 3 || p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()) || p.len() > 4 {
+            return false;
+        }
+        parts[n] = p.parse().unwrap_or(u32::MAX);
+        n += 1;
+    }
+    n >= 2 && ([1, 4, 0]..=[1, 6, 0]).contains(&parts)
 }
 
 /// Electrum's script hash: SHA-256 of the output script, hex in reversed order.

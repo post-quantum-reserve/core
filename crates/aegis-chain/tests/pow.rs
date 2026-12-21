@@ -149,10 +149,10 @@ fn testnet4_min_difficulty_and_bip94() {
     let r = next_work_required(&c3, 2016, 0, &p).unwrap();
     let span = (c3.0[2015].time - c3.0[0].time) as i64;
     let mainnet = Network::Mainnet.params();
-    assert_eq!(
-        r,
-        calculate_next_work(c3.0[2015].time, real, c3.0[0].time, real, &mainnet)
-    );
+    // 2015 spacings of 600 s from the first block's bits: the same window as
+    // Core's pow_tests get_next_work_first_block_time, whose expected value
+    // this is (and a hand computation: 0x05a3f4·256^25 · 1,209,000 / 1,209,600).
+    assert_eq!(r, 0x1c05a33c);
     assert!(span < p.timespan);
     assert_ne!(
         r,
