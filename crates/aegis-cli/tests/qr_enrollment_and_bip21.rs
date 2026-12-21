@@ -322,9 +322,8 @@ fn end_to_end_cli_ur_account_enrollment_single_and_multipart_with_non_latching_g
     let summary: Value = serde_json::from_slice(&stdout).expect("summary json");
     assert_eq!(summary["decision"], "MATCH");
 
-    // 2. Multipart fountain `ur:account-descriptor` (BCR-2023-019 v2) bundling two descriptors
-    //    when fingerprints match, or single-account `ur:account-descriptor` for Taproot regtest
-    //    through `confirm --state` -> `check-signed --state`.
+    // 2. Multipart fountain `ur:account-descriptor` (BCR-2023-019 v2) for the Taproot
+    //    regtest account through `confirm --state` -> `check-signed --state`.
     let tr_hd_v2 = encode_hdkey_cbor_map(&tr_xpub, tr_fp, 86, 1, 0, true);
     let mut acct_v2 = Vec::new();
     write_tag(&mut acct_v2, 40311);
@@ -430,6 +429,52 @@ fn end_to_end_cli_ur_account_enrollment_single_and_multipart_with_non_latching_g
         "incomplete multipart account UR must fail closed"
     );
 
+    // Bare `ur:crypto-hdkey` with no origin metadata (`§4.1: "A bare xpub is not enough"`),
+    // `ur:account-descriptor` whose top-level master fingerprint disagrees with `origin`,
+    // and a testnet-coin `ur:crypto-hdkey` on a `"mainnet"` context must all exit `1`.
+    let mut bare_hd = Vec::new();
+    write_map_head(&mut bare_hd, 2);
+    write_uint(&mut bare_hd, 3);
+    write_bytes(&mut bare_hd, &wpkh_xpub.key);
+    write_uint(&mut bare_hd, 4);
+    write_bytes(&mut bare_hd, &wpkh_xpub.chain_code);
+    let bare_hd_ur = ur::encode_single("crypto-hdkey", &bare_hd);
+
+    let mut mismatched_fp_acct = Vec::new();
+    write_tag(&mut mismatched_fp_acct, 40311);
+    write_map_head(&mut mismatched_fp_acct, 2);
+    write_uint(&mut mismatched_fp_acct, 1);
+    write_uint(&mut mismatched_fp_acct, u64::from(tr_fp ^ 0x0000_0001));
+    write_uint(&mut mismatched_fp_acct, 2);
+    write_array_head(&mut mismatched_fp_acct, 1);
+    write_tag(&mut mismatched_fp_acct, 40308);
+    write_map_head(&mut mismatched_fp_acct, 2);
+    write_uint(&mut mismatched_fp_acct, 1);
+    write_text(&mut mismatched_fp_acct, "tr(@0/<0;1>/*)");
+    write_uint(&mut mismatched_fp_acct, 2);
+    write_array_head(&mut mismatched_fp_acct, 1);
+    write_tag(&mut mismatched_fp_acct, 40303);
+    mismatched_fp_acct.extend_from_slice(&tr_hd_v2);
+    let mismatched_fp_ur = ur::encode_single("account-descriptor", &mismatched_fp_acct);
+
+    let mut testnet_on_mainnet = p01_ctx.clone();
+    testnet_on_mainnet["network"] = json!("mainnet");
+    testnet_on_mainnet["payees"] = json!([]);
+    testnet_on_mainnet["chain"] = json!({
+        "tip": 850000,
+        "synced_at": 1700000000,
+        "mtp": 1700000000,
+        "utxos": [],
+        "used": [],
+        "reserved": [],
+        "confirmations": []
+    });
+    testnet_on_mainnet["account"] = json!({ "ur": wpkh_hd_ur.clone() });
+    assert!(
+        parse_context_json(&testnet_on_mainnet.to_string()).is_err(),
+        "testnet UR on mainnet context must fail closed"
+    );
+
     for (label, bad_acct) in [
         (
             "ur_script without ur",
@@ -437,11 +482,19 @@ fn end_to_end_cli_ur_account_enrollment_single_and_multipart_with_non_latching_g
         ),
         (
             "ur and descriptor together",
-            json!({ "descriptor": wpkh_desc, "ur": wpkh_hd_ur }),
+            json!({ "descriptor": wpkh_desc, "ur": wpkh_hd_ur.clone() }),
         ),
         (
             "ur and fingerprint together",
             json!({ "ur": wpkh_hd_ur, "fingerprint": "deadbeef" }),
+        ),
+        (
+            "bare hdkey UR without origin (§4.1)",
+            json!({ "ur": bare_hd_ur }),
+        ),
+        (
+            "account-descriptor with conflicting master fingerprint",
+            json!({ "ur": mismatched_fp_ur }),
         ),
         (
             "PSBT UR fed into account enrollment",
@@ -805,25 +858,53 @@ fn bip21_intended_payment_enforces_enrolled_address_exact_amount_and_stateful_pa
 
 #[test]
 fn cli_base58check_and_segwit_decoding_matches_aegis_check_kats() {
-    // Independent Satoshi genesis P2PKH (`1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa`) and BIP 13 P2SH.
+    use aegis_cli::codec::hex_decode;
+
+    // 1. Satoshi genesis P2PKH (`1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa`).
     let genesis_p2pkh = "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa";
-    let expected_script = {
-        let mut s = vec![0x76, 0xa9, 0x14];
-        s.extend_from_slice(&[
-            0x62, 0xe9, 0x07, 0xb1, 0x5c, 0xbf, 0x27, 0xd5, 0x42, 0x53, 0x99, 0xeb, 0xf6, 0xf0,
-            0xfb, 0x50, 0xeb, 0xb8, 0x8f, 0x18,
-        ]);
-        s.extend_from_slice(&[0x88, 0xac]);
-        s
-    };
+    let expected_p2pkh =
+        hex_decode("76a91462e907b15cbf27d5425399ebf6f0fb50ebb88f1888ac").expect("hex");
     assert_eq!(
         decode_base58check_address(Network::Mainnet, genesis_p2pkh).expect("mainnet p2pkh"),
-        expected_script
+        expected_p2pkh
     );
     assert_eq!(
         decode_address(Network::Mainnet, genesis_p2pkh).expect("mainnet decode_address"),
-        expected_script
+        expected_p2pkh
     );
     assert!(decode_address(Network::Testnet, genesis_p2pkh).is_err());
     assert!(decode_address(Network::Regtest, genesis_p2pkh).is_err());
+
+    // 2. Mainnet BIP 13 P2SH (`3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy`, hash160 = b472a266...).
+    let mainnet_p2sh = "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy";
+    let expected_p2sh =
+        hex_decode("a914b472a266d0bd89c13706a4132ccfb16f7c3b9fcb87").expect("hex");
+    assert_eq!(
+        decode_base58check_address(Network::Mainnet, mainnet_p2sh).expect("mainnet p2sh"),
+        expected_p2sh
+    );
+    assert_eq!(
+        decode_address(Network::Mainnet, mainnet_p2sh).expect("mainnet p2sh decode_address"),
+        expected_p2sh
+    );
+    assert!(decode_address(Network::Testnet, mainnet_p2sh).is_err());
+
+    // 3. Official BIP 173 P2WPKH and BIP 350 P2TR test vectors.
+    let bip173_v0 = "BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4";
+    let expected_v0 = hex_decode("0014751e76e8199196d454941c45d1b3a323f1433bd6").expect("hex");
+    assert_eq!(
+        decode_address(Network::Mainnet, bip173_v0).expect("bip173 v0"),
+        expected_v0
+    );
+    assert!(decode_address(Network::Regtest, bip173_v0).is_err());
+
+    let bip350_v1 = "bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0";
+    let expected_v1 = hex_decode(
+        "512079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+    )
+    .expect("hex");
+    assert_eq!(
+        decode_address(Network::Mainnet, bip350_v1).expect("bip350 v1"),
+        expected_v1
+    );
 }
