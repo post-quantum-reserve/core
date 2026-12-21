@@ -345,8 +345,9 @@ fn hold(reason: &str) -> Value {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Action {
-    Confirm,
+enum Action<'a> {
+    /// With the decision the owner was shown, if known.
+    Confirm(Option<&'a str>),
     Release,
     Redisplay,
 }
@@ -531,7 +532,15 @@ impl App {
         if self.cancel_only(&p.txid) {
             return hold("Instruction unavailable. Cancel the held payment.");
         }
-        let ctx = self.state.context(ext, &p);
+        // Show the state Confirm will act on: Confirm records the chain's
+        // spends first, which can void approvals and free cap headroom.
+        let mut st = self.state.clone();
+        if !chain.spends.is_empty()
+            && st.observe_spends(&mut Preview, &chain.spends, now, chain.chain.mtp).is_err()
+        {
+            return hold("The chain's spends cannot be applied.");
+        }
+        let ctx = st.context(ext, &p);
         let s = summarize(&ctx, &p, self.network());
         let relay_error = (s.decision == Decision::Matched)
             .then(|| signing_qr(&ctx, psbt, &chain.txs).err())
@@ -548,10 +557,26 @@ impl App {
         now: u64,
         intended: Option<Intended>,
     ) -> Value {
+        self.confirm_shown(sink, psbt, chain, now, intended, None)
+    }
+
+    /// Confirm as the owner saw it: `shown` is the decision on the summary
+    /// ("MATCH" or "WAIT"). If Confirm would now decide otherwise, nothing is
+    /// recorded and the owner checks again, so "Confirm and start the hold"
+    /// never shows a signing QR, and a MATCH is never silently held.
+    pub fn confirm_shown<S: Sink>(
+        &mut self,
+        sink: &mut S,
+        psbt: &[u8],
+        chain: &ChainInput,
+        now: u64,
+        intended: Option<Intended>,
+        shown: Option<&str>,
+    ) -> Value {
         if let Err(v) = self.observe(sink, chain, now) {
             return v;
         }
-        self.submit(sink, psbt, chain, now, intended, Action::Confirm)
+        self.submit(sink, psbt, chain, now, intended, Action::Confirm(shown))
     }
 
     fn cancel_only(&self, txid: &Txid) -> bool {
@@ -586,7 +611,7 @@ impl App {
         id: &str,
         chain: &ChainInput,
         now: u64,
-        action: Action,
+        action: Action<'_>,
     ) -> Value {
         let Ok(txid) = txid_parse(id) else {
             return hold("Invalid payment ID.");
@@ -631,7 +656,7 @@ impl App {
         chain: &ChainInput,
         now: u64,
         intended: Option<Intended>,
-        action: Action,
+        action: Action<'_>,
     ) -> Value {
         let n = self.network();
         let p = match decoded(psbt) {
@@ -649,8 +674,24 @@ impl App {
         let s = summarize(&ctx, &p, n);
         let mut extras = self.extras.clone();
         let existing = self.state.approval(&p.txid);
+        // A HOLD or REJECT is refused below as usual; this catches a
+        // confirmable decision that is not the one the owner saw.
+        if let (Action::Confirm(Some(shown)), None) = (action, existing) {
+            if matches!(s.decision, Decision::Matched | Decision::Wait)
+                && shown != describe::decision_name(s.decision)
+            {
+                return json!({
+                    "result": "changed",
+                    "decision": describe::decision_name(s.decision),
+                    "error": format!(
+                        "The decision is now {} (the summary showed {shown}). Nothing was confirmed; check the payment again.",
+                        describe::decision_name(s.decision)
+                    ),
+                });
+            }
+        }
         if existing.is_none() {
-            if action != Action::Confirm {
+            if !matches!(action, Action::Confirm(_)) {
                 return hold("Missing approval.");
             }
             extras.push(Extra {
@@ -670,7 +711,7 @@ impl App {
         }
         let already_held = existing.is_some_and(|a| a.status == Status::Held);
         let prepared =
-            if s.decision == Decision::Matched && !(already_held && action == Action::Confirm) {
+            if s.decision == Decision::Matched && !(already_held && matches!(action, Action::Confirm(_))) {
                 let relay = match signing_qr(&ctx, psbt, &chain.txs) {
                     Ok(r) => r,
                     Err(e) => return json!({"result": "error", "error": e}),
@@ -700,7 +741,7 @@ impl App {
             Action::Release => st.release(c, ext, &p).map(Confirmed::Show),
             // State::confirm rechecks existing released approvals without
             // committing or reserving them again.
-            Action::Confirm | Action::Redisplay => st.confirm(c, ext, &p),
+            Action::Confirm(_) | Action::Redisplay => st.confirm(c, ext, &p),
         });
         match result {
             Ok(Confirmed::Held { txid, release_at }) => json!({
@@ -928,4 +969,14 @@ fn signing_qr(ctx: &aegis_check::rules::Context, psbt: &[u8], txs: &[aegis_check
         )
     })?;
     Ok(relay)
+}
+
+/// A store for previews: the state it is given is thrown away.
+struct Preview;
+
+impl Store for Preview {
+    type Error = core::convert::Infallible;
+    fn commit(&mut self, _: &State) -> Result<(), Self::Error> {
+        Ok(())
+    }
 }

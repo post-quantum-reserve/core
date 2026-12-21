@@ -192,6 +192,12 @@ class MainActivity : Activity() {
             }
             return@page
         }
+        if (v.optString("result") == "error") {
+            // Never read a failed view as "nothing enrolled".
+            text("HOLD. Aegis could not read its state: ${v.optString("error")}", color = Ui.RED)
+            button("Try again") { reset { home() } }
+            return@page
+        }
         val enroll = v.optJSONObject("enroll")
         if (enroll == null) {
             text("No account enrolled.", bold = true)
@@ -455,28 +461,52 @@ class MainActivity : Activity() {
         }
         text("txid ${s.getString("txid")}", mono = true, size = 11f)
         gap()
-        val canConfirm = (decision == "MATCH" || decision == "WAIT") && s.isNull("relay_error")
-        button(if (decision == "WAIT") "Confirm and start the hold" else "Confirm", canConfirm) {
-            confirm(psbt, intended)
-        }
-        button("Not what I intended") { notIntended(psbt, s) }
         text("Optional: the payment you meant to make. A different amount or payee is then REJECT.", size = 13f)
         val payee = edit("Payee name", intendedField(intended, "payee"))
         val amount = edit("Amount in sats", intendedField(intended, "sats"), number = true)
-        button("Check against this amount") {
-            val i = JSONObject().put("payee", payee.text.toString().trim()).put("sats", amount.text.toString().toLongOrNull() ?: 0L)
-            stack.removeLast()
-            go { summary(psbt, i.toString()) }
+        // The intent as typed now, or null with the reason it is not usable.
+        fun typed(): Pair<String?, String?> {
+            val name = payee.text.toString().trim()
+            val sats = amount.text.toString().trim()
+            if (name.isEmpty() && sats.isEmpty()) return "" to null
+            val n = sats.toLongOrNull()
+            if (name.isEmpty() || n == null || n <= 0) return null to "Give both a payee name and a whole, positive amount in sats, or clear both."
+            return JSONObject().put("payee", name).put("sats", n).toString() to null
         }
+        button("Check against this amount") {
+            val (i, why) = typed()
+            if (i == null) return@button toast(why!!)
+            stack.removeLast()
+            go { summary(psbt, i) }
+        }
+        gap()
+        val canConfirm = (decision == "MATCH" || decision == "WAIT") && s.isNull("relay_error")
+        button(if (decision == "WAIT") "Confirm and start the hold" else "Confirm", canConfirm) {
+            // Confirm only what this summary checked: an edited intent is
+            // checked first, never dropped or confirmed unseen.
+            val (i, why) = typed()
+            when {
+                i == null -> toast(why!!)
+                i != intended ->
+                    toast("You changed the payee or amount. Tap \"Check against this amount\" first.")
+                else -> confirm(psbt, intended, decision)
+            }
+        }
+        button("Not what I intended") { notIntended(psbt, s) }
     }
 
     private fun intendedField(intended: String, k: String): String =
         if (intended.isEmpty()) "" else JSONObject(intended).opt(k)?.toString() ?: ""
 
-    private fun confirm(psbt: ByteArray, intended: String) {
+    private fun confirm(psbt: ByteArray, intended: String, shown: String) {
         val chain = Aegis.chainJson() ?: return toast("Import chain state first.")
-        val r = Aegis.ledger { h, sink -> Native.appConfirm(h, sink, psbt, chain, Aegis.now(), intended) }
+        val r = Aegis.ledger { h, sink -> Native.appConfirm(h, sink, psbt, chain, Aegis.now(), intended, shown) }
         when (r.optString("result")) {
+            "changed" -> {
+                toast(r.optString("error"))
+                stack.removeLast()
+                go { summary(psbt, intended) }
+            }
             "show" -> reset { relay(r.getString("txid"), unhex(r.getString("relay_psbt"))) }
             "held" -> {
                 val txid = r.getString("txid")
@@ -537,7 +567,14 @@ class MainActivity : Activity() {
             reset { approvals() }
         } else {
             toast(r.optString("error", r.toString()))
+            refreshApprovals()
         }
+    }
+
+    /** After a refusal the ledger may have changed (a spend voided an
+     * approval, or recovery is needed): never leave stale buttons up. */
+    private fun refreshApprovals() {
+        if (!Aegis.ready()) reset { home() } else reset { approvals() }
     }
 
     // ------------------------------------------------------------ Relay (§3.1) and the signer's return (§5.4)
@@ -593,7 +630,12 @@ class MainActivity : Activity() {
     private fun approvals(): Unit = page {
         val now = Aegis.now()
         title("Payments and holds")
-        val a = Aegis.view().getJSONArray("approvals")
+        val view = Aegis.view()
+        if (view.optString("result") == "error") {
+            text("HOLD. Aegis could not read its state: ${view.optString("error")}", color = Ui.RED)
+            return@page
+        }
+        val a = view.getJSONArray("approvals")
         if (a.length() == 0) text("No approved payments in the last 30 days.")
         for (i in 0 until a.length()) {
             val p = a.getJSONObject(i)
@@ -628,8 +670,8 @@ class MainActivity : Activity() {
             when (r.optString("result")) {
                 "show" -> reset { relay(txid, unhex(r.getString("relay_psbt"))) }
                 "too_early" -> toast("Not yet: on hold until ${Ui.time(r.getLong("release_at"))}. Both the phone clock and the chain must pass it.")
-                "refused" -> refused(r)
-                else -> toast(r.optString("error", r.toString()))
+                "refused" -> { refused(r); refreshApprovals() }
+                else -> { toast(r.optString("error", r.toString())); refreshApprovals() }
             }
         }
     }
@@ -640,8 +682,8 @@ class MainActivity : Activity() {
         val r = Aegis.ledger { h, s -> Native.appRedisplay(h, s, txid, chain, Aegis.now()) }
         when (r.optString("result")) {
             "show" -> go { relay(txid, unhex(r.getString("relay_psbt"))) }
-            "refused" -> refused(r)
-            else -> toast(r.optString("error", r.toString()))
+            "refused" -> { refused(r); refreshApprovals() }
+            else -> { toast(r.optString("error", r.toString())); refreshApprovals() }
         }
     }
 
@@ -649,7 +691,12 @@ class MainActivity : Activity() {
 
     private fun payees(): Unit = page {
         title("Payee book")
-        val p = Aegis.view().getJSONArray("payees")
+        val view = Aegis.view()
+        if (view.optString("result") == "error") {
+            text("HOLD. Aegis could not read its state: ${view.optString("error")}", color = Ui.RED)
+            return@page
+        }
+        val p = view.getJSONArray("payees")
         val now = Aegis.now()
         for (i in 0 until p.length()) {
             val e = p.getJSONObject(i)
@@ -709,6 +756,10 @@ class MainActivity : Activity() {
 
     private fun rules(): Unit = page {
         val v = Aegis.view()
+        if (v.optString("result") == "error") {
+            text("HOLD. Aegis could not read its state: ${v.optString("error")}", color = Ui.RED)
+            return@page
+        }
         val r = v.getJSONObject("rules")
         title("Rules")
         text("Tightening applies at once. Loosening takes effect after 24 hours.", size = 13f)

@@ -53,7 +53,6 @@ class Vault(context: Context) {
     private var current: Loaded = Loaded(null, null, null)
 
     private var marker: String? = null
-    private var failed = false
 
     private fun generation(alias: String) = alias.removePrefix(PREFIX).substringBefore('.').toLong()
 
@@ -64,8 +63,9 @@ class Vault(context: Context) {
     private fun checkpoint(n: Long, raw: ByteArray): String =
         "$PREFIX$n." + hex(MessageDigest.getInstance("SHA-256").digest(raw))
 
+    // The freeze lives in Keystore (FROZEN), not in memory, so recovery can
+    // verify a restored file without restarting the process.
     private fun freeze(): Nothing {
-        failed = true
         if (!ks.containsAlias(FROZEN)) generateKey(FROZEN)
         error("HOLD: stored state is missing or rolled back. Restore the latest sealed file and authenticate recovery.")
     }
@@ -73,7 +73,7 @@ class Vault(context: Context) {
     // Called on open and again before commands, including read-only redisplay.
     // An absent file is a clean install only before the first seal.
     private fun checkedBytes(): ByteArray? {
-        if (failed || latest() != marker) freeze()
+        if (latest() != marker) freeze()
         val expected = marker
         if (expected == null) {
             if (file.baseFile.exists() || ks.containsAlias(SEAL_ALIAS) || ks.containsAlias(FROZEN)) freeze()
@@ -202,6 +202,30 @@ class Vault(context: Context) {
         if (previous != null) runCatching { ks.deleteEntry(previous) }
     }
 
+    /**
+     * Seal the imported chain file under its own Keystore key (no
+     * authentication), so an edit to the file on disk is refused rather than
+     * read: injected spends could otherwise void reservations (§5.2).
+     */
+    fun sealChain(plain: ByteArray): ByteArray {
+        val key = (ks.getKey(CHAIN_ALIAS, null) as? SecretKey) ?: generateKey(CHAIN_ALIAS)
+        val c = Cipher.getInstance(AES_MODE)
+        c.init(Cipher.ENCRYPT_MODE, key)
+        c.updateAAD(CHAIN_AAD)
+        check(c.iv.size == IV_LEN)
+        return c.iv + c.doFinal(plain)
+    }
+
+    /** The chain file's contents, or an exception if it was altered. */
+    fun openChain(raw: ByteArray): ByteArray {
+        val key = checkNotNull(ks.getKey(CHAIN_ALIAS, null) as? SecretKey) { "chain key missing" }
+        require(raw.size > IV_LEN) { "chain file truncated" }
+        val c = Cipher.getInstance(AES_MODE)
+        c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, raw, 0, IV_LEN))
+        c.updateAAD(CHAIN_AAD)
+        return c.doFinal(raw, IV_LEN, raw.size - IV_LEN)
+    }
+
     /** A Signature for the config key, to be unlocked by a BiometricPrompt. */
     fun configSigner(): Signature {
         configKey()
@@ -263,6 +287,8 @@ class Vault(context: Context) {
         private const val PREFIX = "aegis.commit.v1."
         private const val FROZEN = "aegis.recovery.v1"
         private const val CONFIG_ALIAS = "aegis.config.v1"
+        private const val CHAIN_ALIAS = "aegis.chain.v1"
+        private val CHAIN_AAD = "aegis chain v1".toByteArray()
         private const val AES_MODE = "AES/GCM/NoPadding"
         private const val SIG_ALG = "SHA256withECDSA"
         private const val IV_LEN = 12

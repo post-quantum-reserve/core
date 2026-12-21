@@ -39,7 +39,7 @@ object Native {
     @JvmStatic external fun appView(h: Long, now: Long): String
     @JvmStatic external fun appEnroll(h: Long, sink: Sink, descriptor: String, network: String, now: Long): String
     @JvmStatic external fun appCheck(h: Long, psbt: ByteArray, chain: String, now: Long, intended: String): String
-    @JvmStatic external fun appConfirm(h: Long, sink: Sink, psbt: ByteArray, chain: String, now: Long, intended: String): String
+    @JvmStatic external fun appConfirm(h: Long, sink: Sink, psbt: ByteArray, chain: String, now: Long, intended: String, shown: String): String
     @JvmStatic external fun appRelease(h: Long, sink: Sink, txid: String, chain: String, now: Long): String
     @JvmStatic external fun appCancel(h: Long, sink: Sink, txid: String, now: Long): String
     @JvmStatic external fun appCheckSigned(h: Long, txid: String, returned: ByteArray): String

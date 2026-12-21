@@ -12,8 +12,10 @@ test resolve Gradle plugins and Maven artifacts, which this script checks:
    build-tool exception with a reason (a component that runs only inside the
    build, such as the Kotlin compiler's own libraries), and the table names
    nothing the metadata does not.
-3. With --shipped FILE (written by the app's shippedComponents task), every
-   component packed into the APK is allowlisted outright: no exception ships.
+3. With --shipped FILE (written by each project's shippedComponents task),
+   every component on the app's compile or runtime classpath, or the smoke
+   test's, is allowlisted outright: no build-tool exception may be code that
+   is compiled against or shipped.
 
     python3 scripts/check_gradle_licences.py
     python3 scripts/check_gradle_licences.py --shipped aegis/android/app/build/shipped-components.txt
@@ -98,11 +100,21 @@ def components(metadata: Path) -> set[str]:
     config = tree.find(f"{NS}configuration")
     if config is None or (config.findtext(f"{NS}verify-metadata") or "").strip() != "true":
         raise ValueError(f"{metadata}: verify-metadata must be true")
+    # Trusted artifacts or keys let strict verification skip the pins.
+    for skip in ("trusted-artifacts", "trusted-keys", "ignored-keys"):
+        if config.find(f"{NS}{skip}") is not None:
+            raise ValueError(f"{metadata}: <{skip}> is not allowed")
     out = set()
     for c in tree.iter(f"{NS}component"):
-        if not any(a.find(f"{NS}sha256") is not None for a in c.iter(f"{NS}artifact")):
-            raise ValueError(f"{metadata}: {c.get('group')}:{c.get('name')} has no sha256")
-        out.add(f"{c.get('group')}:{c.get('name')}:{c.get('version')}")
+        coord = f"{c.get('group')}:{c.get('name')}:{c.get('version')}"
+        artifacts = list(c.iter(f"{NS}artifact"))
+        if not artifacts:
+            raise ValueError(f"{metadata}: {coord} lists no artifact")
+        for a in artifacts:
+            sums = [h.get("value", "") for h in a.findall(f"{NS}sha256")]
+            if not sums or not all(re.fullmatch(r"[0-9a-f]{64}", v) for v in sums):
+                raise ValueError(f"{metadata}: {coord} {a.get('name')} has no valid sha256")
+        out.add(coord)
     return out
 
 
@@ -151,11 +163,13 @@ def check_shipped(shipped: Path, table=TABLE, allow=None) -> list[str]:
         comps = [l.strip() for l in shipped.read_text().splitlines() if l.strip()]
     except (OSError, ValueError, KeyError) as e:
         return [f"unreadable ({e})"]
+    if not comps:
+        return [f"{shipped}: lists no components (the classpath task did not run?)"]
     errors = []
     for c in comps:
         lic = entries.get(c)
         if lic is None or not satisfied(lic, allow):
-            errors.append(f"{c}: packed into the APK but licence {lic!r} is not on the deny.toml allowlist")
+            errors.append(f"{c}: on a compile or runtime classpath but licence {lic!r} is not on the deny.toml allowlist")
     return errors
 
 

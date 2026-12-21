@@ -44,18 +44,19 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
 }
 
-// The Maven components packed into the APK (debugRuntimeClasspath), one
-// group:name:version per line, for scripts/check_gradle_licences.py --shipped:
-// these must be on the deny.toml allowlist with no build-tool exception.
+// The Maven components the app's code compiles against or packs into the APK
+// (debugCompileClasspath and debugRuntimeClasspath), one group:name:version
+// per line, for scripts/check_gradle_licences.py --shipped: these must be on
+// the deny.toml allowlist outright, with no build-tool exception.
 tasks.register("shippedComponents") {
-    val classpath = configurations.named("debugRuntimeClasspath")
+    val classpaths = listOf("debugCompileClasspath", "debugRuntimeClasspath").map { configurations.named(it) }
     val out = layout.buildDirectory.file("shipped-components.txt")
     outputs.file(out)
     doLast {
-        val ids = classpath.get().incoming.resolutionResult.allComponents
+        val ids = classpaths.flatMap { it.get().incoming.resolutionResult.allComponents }
             .mapNotNull { it.id as? org.gradle.api.artifacts.component.ModuleComponentIdentifier }
             .map { "${it.group}:${it.module}:${it.version}" }
-            .sorted()
+            .toSortedSet()
         out.get().asFile.writeText(ids.joinToString("\n", postfix = "\n"))
     }
 }

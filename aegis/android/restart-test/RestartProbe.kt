@@ -74,7 +74,7 @@ class RestartProbe : Activity() {
                 val writer = vault.Writer(signer)
                 check(writer.write(config.toString().toByteArray(), true, fixture("ledger"))) { writer.error.toString() }
                 check(Aegis.init(this)) { Aegis.openError.toString() }
-                val hold = Aegis.ledger { h, s -> Native.appConfirm(h, s, fixture("psbt"), chain(t), t, instruction) }
+                val hold = Aegis.ledger { h, s -> Native.appConfirm(h, s, fixture("psbt"), chain(t), t, instruction, "WAIT") }
                 check(hold.getString("result") == "held") { hold.toString() }
                 verify("held")
                 sealedFile.copyTo(earlier)
@@ -111,7 +111,7 @@ class RestartProbe : Activity() {
             check(Aegis.view().getJSONArray("approvals").length() == 0)
             // A delayed unlock must not release a new hold with the same txid.
             val t = held.getLong("confirmed_at")
-            val next = Aegis.ledger { h, s -> Native.appConfirm(h, s, fixture("psbt"), chain(t), t, instruction) }
+            val next = Aegis.ledger { h, s -> Native.appConfirm(h, s, fixture("psbt"), chain(t), t, instruction, "WAIT") }
             check(next.getString("result") == "held" && next.getString("txid") == id)
             check(Aegis.release(id, before).getString("decision") == "HOLD")
             verify("held")

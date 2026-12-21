@@ -13,7 +13,6 @@ import java.security.Signature
  */
 object Aegis {
     private var handle = 0L
-    private var reopenRequired = false
     private lateinit var vault: Vault
     private lateinit var chain: ChainStore
     lateinit var evidence: File
@@ -28,12 +27,19 @@ object Aegis {
         if (handle != 0L) return true
         val app = context.applicationContext
         vault = Vault(app)
-        chain = ChainStore(app)
+        chain = ChainStore(app, vault)
         evidence = File(app.filesDir, "evidence").apply { mkdirs() }
+        return reload()
+    }
+
+    /** (Re)open the Rust state from the sealed file as it is on disk now. */
+    private fun reload(): Boolean {
+        if (handle != 0L) Native.appFree(handle)
+        handle = 0L
         return try {
             val l = vault.load()
             handle = Native.appOpen(l.config, l.ledger)
-            if (handle == 0L) openError = "Stored state refused: " + Native.lastError()
+            openError = if (handle == 0L) "Stored state refused: " + Native.lastError() else null
             handle != 0L
         } catch (e: Exception) {
             openError = e.message ?: e.javaClass.simpleName
@@ -47,6 +53,7 @@ object Aegis {
 
     @Synchronized
     fun view(): JSONObject {
+        if (handle == 0L) return JSONObject().put("result", "error").put("error", openError ?: "Aegis is not open.")
         // Pending rule changes take effect only after both clocks pass.
         val mtp = chain.get()?.let { runCatching { JSONObject(it).getLong("mtp") }.getOrNull() }
         val clock = minOf(now(), (mtp ?: 0L).coerceAtLeast(0L))
@@ -63,7 +70,7 @@ object Aegis {
     private const val RECOVERY = "HOLD: restore the latest sealed file, restart and authenticate with fresh chain data."
 
     @Synchronized
-    fun ready(): Boolean = handle != 0L && !reopenRequired && vault.ready()
+    fun ready(): Boolean = handle != 0L && vault.ready()
 
     @Synchronized
     fun generation(): Long = vault.currentGeneration()
@@ -83,6 +90,8 @@ object Aegis {
         val raw = checkNotNull(chain.reimported) { "Import fresh chain state first." }
         check(raw == chain.get() && Native.freshChain(raw, now())) { "Import a fresh, valid chain snapshot." }
         vault.recover(authed, raw)
+        // The restored file may be ahead of this process's memory.
+        check(reload()) { openError ?: "Stored state refused." }
     }
 
     /** Run a ledger-only operation (no authentication). */
@@ -98,11 +107,11 @@ object Aegis {
         val before = generation()
         val w = vault.Writer(authed)
         val r = JSONObject(op(handle, w))
-        // If a sink committed but JNI could not acknowledge it, this handle
-        // may be behind disk. Never retry against stale in-memory accounting.
+        // A commit followed by an error (a spend recorded, then a refusal;
+        // or a write JNI could not acknowledge) may leave this handle behind
+        // disk. Reload from the sealed file instead of using stale memory.
         if (r.optString("result") == "error" && before != generation()) {
-            reopenRequired = true
-            return hold("Restart Aegis to reload the last saved payment state.")
+            if (!reload()) return hold(RECOVERY)
         }
         if (!ready()) return hold(RECOVERY)
         w.error?.let { if (r.optString("result") == "error") r.put("error", r.optString("error") + " (" + it + ")") }
@@ -129,12 +138,26 @@ object Aegis {
  * from their own node or the regtest harness. A real chain source with header
  * and Merkle checks is separate work and replaces this store.
  */
-class ChainStore(context: Context) {
-    private val file = File(context.filesDir, "chain.json")
+class ChainStore(context: Context, private val vault: Vault) {
+    // Sealed (see Vault.sealChain): a file-only edit fails to open and reads
+    // as no chain state, so every check holds until the owner imports again.
+    private val file = File(context.filesDir, "chain.sealed")
     var reimported: String? = null
         private set
 
-    fun get(): String? = if (file.exists()) String(AtomicFile(file).readFully()) else null
+    /** True when a chain file exists but does not open (altered or foreign). */
+    var unreadable = false
+        private set
+
+    fun get(): String? {
+        if (!file.exists()) return null
+        return try {
+            String(vault.openChain(AtomicFile(file).readFully()), Charsets.UTF_8).also { unreadable = false }
+        } catch (e: Exception) {
+            unreadable = true
+            null
+        }
+    }
 
     /** Validate the shape, then store. Returns an error message or null. */
     fun put(json: String): String? = try {
@@ -146,7 +169,8 @@ class ChainStore(context: Context) {
         val a = AtomicFile(file)
         val out = a.startWrite()
         try {
-            out.write(o.toString().toByteArray())
+            out.write(vault.sealChain(o.toString().toByteArray(Charsets.UTF_8)))
+            out.fd.sync()
             a.finishWrite(out)
             reimported = o.toString()
         } catch (e: Exception) {
@@ -159,7 +183,7 @@ class ChainStore(context: Context) {
     }
 
     fun summary(now: Long): String {
-        val j = get() ?: return "No chain state imported."
+        val j = get() ?: return if (unreadable) "Chain state unreadable or altered. Import it again." else "No chain state imported."
         return try {
             val o = JSONObject(j)
             val age = now - o.getLong("synced_at")

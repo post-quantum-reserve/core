@@ -822,3 +822,59 @@ fn export_android_restart_fixtures() {
     std::fs::write(dir.join("relay"), relay).unwrap();
     std::fs::write(dir.join("signed"), signed_return()).unwrap();
 }
+
+/// Gemini on c075fd7: check() ignored the chain's spends while confirm()
+/// applied them first, so the summary could differ from what Confirm does.
+#[test]
+fn the_summary_applies_the_chain_spends_that_confirm_applies() {
+    let (mut app, mut m) = enrolled();
+    let (first, unsigned) = wallet_psbt(ALICE_SCRIPT, 50_000, 151);
+    assert_eq!(app.confirm(&mut m, &first, &chain(NOW), NOW, None)["result"], "show");
+    // A second payment from the same coins reuses the change script the
+    // first approval reserved: without spends, it is refused.
+    let (second, _) = wallet_psbt(ALICE_SCRIPT, 5_000, 152);
+    assert_eq!(app.check(&second, &chain(NOW + 60), NOW + 60, None)["decision"], "REJECT");
+    // The chain reports the first payment's input spent by another transaction
+    // with six confirmations: Confirm voids the first approval before
+    // deciding, and the summary must already show that outcome.
+    let prev = &unsigned.inputs[0].prevout;
+    let spends = format!(
+        r#"[{{"txid": "{}", "vout": {}, "by": "{}", "n": 6}}]"#,
+        txid_display(&prev.txid),
+        prev.vout,
+        txid_display(&[9; 32]),
+    );
+    let c = chain_with(NOW + 60, "[]", "[]", &spends);
+    let s = app.check(&second, &c, NOW + 60, None);
+    assert_eq!(s["decision"], "MATCH", "{s}");
+    assert!(app.view(NOW + 60)["approvals"][0]["voided"] == false, "check changed nothing");
+    let r = app.confirm_shown(&mut m, &second, &c, NOW + 60, None, Some("MATCH"));
+    assert_eq!(r["result"], "show", "{r}");
+}
+
+/// "Confirm and start the hold" (a WAIT summary) never shows a signing QR,
+/// and a MATCH summary is never silently held: a different decision at
+/// Confirm records nothing and asks for a new check.
+#[test]
+fn confirm_refuses_a_decision_other_than_the_one_shown() {
+    let (mut app, _) = enrolled();
+    let (psbt, _) = wallet_psbt(ALICE_SCRIPT, 50_000, 151);
+    assert_eq!(app.check(&psbt, &chain(NOW), NOW, None)["decision"], "MATCH");
+    let mut m = Mem::default();
+    let r = app.confirm_shown(&mut m, &psbt, &chain(NOW), NOW, None, Some("WAIT"));
+    assert_eq!(r["result"], "changed", "{r}");
+    assert_eq!(r["decision"], "MATCH");
+    assert!(m.writes.is_empty(), "nothing recorded");
+    assert!(app.view(NOW)["approvals"].as_array().unwrap().is_empty());
+    // The reverse: a new payee waits, but the owner was shown MATCH.
+    assert_eq!(
+        app.add_payee(&mut Mem::authed(), "Bob", BOB, Method::Scanned, DAY, NOW, NOW - 3600)["result"],
+        "ok"
+    );
+    let (held, _) = wallet_psbt(BOB_SCRIPT, 50_000, 152);
+    let r = app.confirm_shown(&mut m, &held, &chain(NOW), NOW, None, Some("MATCH"));
+    assert_eq!(r["result"], "changed", "{r}");
+    assert_eq!(r["decision"], "WAIT");
+    // As shown, each goes through.
+    assert_eq!(app.confirm_shown(&mut m, &held, &chain(NOW), NOW, None, Some("WAIT"))["result"], "held");
+}

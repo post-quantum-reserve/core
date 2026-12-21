@@ -37,6 +37,7 @@ fun main() {
     check(JSONObject(Native.scannerReceive(sc3, "not a qr payload")).getString("state") == "error", "bad frame is an error")
     Native.scannerFree(sc3)
     check(JSONObject(Native.scannerReceive(0L, "UR:CRYPTO-PSBT/X")).getString("state") == "error", "closed scanner is an error")
+    check(JSONObject(Native.appView(0L, 1_800_000_000)).getString("result") == "error", "closed app handle is an error")
     check(Native.urEncoderNew(ByteArray(4 * 1024 * 1024), 250) == 0L, "PSBT over the transport limit gives no encoder")
 
     val h = Native.appOpen(null, null)
@@ -57,7 +58,7 @@ fun main() {
     check(v.getJSONArray("payees").length() == 1, "view shows payee")
     val c = JSONObject(Native.appCheck(h, psbt, chain, 1_800_000_000, ""))
     check(c.getString("decision") != "MATCH", "foreign PSBT does not MATCH: ${c.getString("decision")}")
-    check(JSONObject(Native.appConfirm(h, Mem(false), psbt, chain, 1_800_000_000, "")).getString("result") == "refused", "confirm refused")
+    check(JSONObject(Native.appConfirm(h, Mem(false), psbt, chain, 1_800_000_000, "", "MATCH")).getString("result") == "refused", "confirm refused")
     check(JSONObject(Native.appCancel(h, Mem(false), "00".repeat(32), 1_800_000_000)).getString("result") == "error", "cancel unknown")
     check(JSONObject(Native.appCheck(h, psbt, "{bad json", 1_800_000_000, "")).getString("decision") == "HOLD", "bad chain JSON holds")
     check(JSONObject(Native.appRelease(h, noAuth, "00".repeat(32), chain, 1_800_000_000)).getString("decision") == "HOLD", "unknown release holds")

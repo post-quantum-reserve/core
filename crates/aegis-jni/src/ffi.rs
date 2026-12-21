@@ -24,18 +24,39 @@ fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or(fallback)
 }
 
-fn jstr(env: &mut JNIEnv, s: &JString) -> String {
+/// A Java string argument (null reads as empty). A failed conversion leaves
+/// a pending Java exception, which is cleared so later JNI calls stay legal,
+/// and is reported as an error rather than read as an empty string.
+fn jstr(env: &mut JNIEnv, s: &JString) -> Result<String, String> {
     if s.is_null() {
-        return String::new();
+        return Ok(String::new());
     }
-    env.get_string(s).map(Into::into).unwrap_or_default()
+    env.get_string(s).map(Into::into).map_err(|e| failed(env, e))
 }
 
-fn jbytes(env: &mut JNIEnv, b: &JByteArray) -> Option<Vec<u8>> {
+/// A Java byte-array argument (`None` only for a real null), as [`jstr`].
+fn jbytes(env: &mut JNIEnv, b: &JByteArray) -> Result<Option<Vec<u8>>, String> {
     if b.is_null() {
-        return None;
+        return Ok(None);
     }
-    env.convert_byte_array(b).ok()
+    env.convert_byte_array(b).map(Some).map_err(|e| failed(env, e))
+}
+
+fn failed(env: &mut JNIEnv, e: jni::errors::Error) -> String {
+    if env.exception_check().unwrap_or(true) {
+        let _ = env.exception_clear();
+    }
+    format!("argument not readable: {e}")
+}
+
+/// Unwrap an argument or return its error as the export's JSON result.
+macro_rules! take {
+    ($env:ident, $e:expr) => {
+        match $e {
+            Ok(v) => v,
+            Err(m) => return out(&mut $env, &err(m)),
+        }
+    };
 }
 
 fn out(env: &mut JNIEnv, v: &Value) -> jstring {
@@ -81,7 +102,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_scannerReceive<'l>(
     h: jlong,
     frame: JString<'l>,
 ) -> jstring {
-    let frame = jstr(&mut env, &frame);
+    let frame = take!(env, jstr(&mut env, &frame));
     if h == 0 {
         return out(&mut env, &json!({"state": "error", "error": "scanner closed"}));
     }
@@ -115,7 +136,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_urEncoderNew<'l>(
     psbt: JByteArray<'l>,
     max_fragment_len: jint,
 ) -> jlong {
-    let Some(b) = jbytes(&mut env, &psbt) else { return 0 };
+    let Ok(Some(b)) = jbytes(&mut env, &psbt) else { return 0 };
     guard(0, || {
         if b.is_empty() || max_fragment_len < 10 {
             return 0;
@@ -166,7 +187,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_bbqrFrames<'l>(
     is_psbt: jboolean,
     max_chars: jint,
 ) -> jstring {
-    let b = jbytes(&mut env, &data).unwrap_or_default();
+    let b = take!(env, jbytes(&mut env, &data)).unwrap_or_default();
     let v = guard(json!([]), || {
         let t = if is_psbt != 0 { FileType::Psbt } else { FileType::Transaction };
         json!(bbqr::split(&b, t, Encoding::Hex, max_chars.max(2) as usize).unwrap_or_default())
@@ -212,6 +233,9 @@ fn with_app<'l>(
     h: jlong,
     f: impl FnOnce(&mut App, &mut JNIEnv<'l>) -> Value,
 ) -> jstring {
+    if h == 0 {
+        return out(env, &err("app closed"));
+    }
     let r = guard(None, || {
         // SAFETY: `h` is a live handle from `appOpen`; the Mutex serializes access.
         let m = unsafe { &*(h as *const Mutex<App>) };
@@ -234,8 +258,14 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appOpen<'l>(
     config: JByteArray<'l>,
     ledger: JByteArray<'l>,
 ) -> jlong {
-    let c = jbytes(&mut env, &config);
-    let l = jbytes(&mut env, &ledger);
+    // A document that cannot be read is not a fresh install: fail closed.
+    let (c, l) = match (jbytes(&mut env, &config), jbytes(&mut env, &ledger)) {
+        (Ok(c), Ok(l)) => (c, l),
+        (Err(e), _) | (_, Err(e)) => {
+            *LAST_ERROR.lock().unwrap_or_else(|p| p.into_inner()) = e;
+            return 0;
+        }
+    };
     guard(0, || match App::open(c.as_deref(), l.as_deref()) {
         Ok(app) => Box::into_raw(Box::new(Mutex::new(app))) as jlong,
         Err(e) => {
@@ -286,8 +316,8 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appEnroll<'l>(
     network: JString<'l>,
     now: jlong,
 ) -> jstring {
-    let d = jstr(&mut env, &descriptor);
-    let n = jstr(&mut env, &network);
+    let d = take!(env, jstr(&mut env, &descriptor));
+    let n = take!(env, jstr(&mut env, &network));
     with_app(&mut env, h, |a, env| match network_parse(&n) {
         Ok(n) => a.enroll(&mut JniSink { env, obj: &sink }, &d, n, now as u64),
         Err(e) => err(e),
@@ -304,9 +334,9 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appCheck<'l>(
     now: jlong,
     intended: JString<'l>,
 ) -> jstring {
-    let p = jbytes(&mut env, &psbt).unwrap_or_default();
-    let c = jstr(&mut env, &chain);
-    let i = jstr(&mut env, &intended);
+    let p = take!(env, jbytes(&mut env, &psbt)).unwrap_or_default();
+    let c = take!(env, jstr(&mut env, &chain));
+    let i = take!(env, jstr(&mut env, &intended));
     with_app(&mut env, h, |a, _| {
         match (chain_parse(&c), parse_intended(&i)) {
             (Ok(c), Ok(i)) => a.check(&p, &c, now as u64, i),
@@ -325,12 +355,17 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appConfirm<'l>(
     chain: JString<'l>,
     now: jlong,
     intended: JString<'l>,
+    shown: JString<'l>,
 ) -> jstring {
-    let p = jbytes(&mut env, &psbt).unwrap_or_default();
-    let c = jstr(&mut env, &chain);
-    let i = jstr(&mut env, &intended);
+    let p = take!(env, jbytes(&mut env, &psbt)).unwrap_or_default();
+    let c = take!(env, jstr(&mut env, &chain));
+    let i = take!(env, jstr(&mut env, &intended));
+    let d = take!(env, jstr(&mut env, &shown));
+    if d != "MATCH" && d != "WAIT" {
+        return out(&mut env, &err("Confirm needs the MATCH or WAIT decision the summary showed."));
+    }
     with_app(&mut env, h, |a, env| match (chain_parse(&c), parse_intended(&i)) {
-        (Ok(c), Ok(i)) => a.confirm(&mut JniSink { env, obj: &sink }, &p, &c, now as u64, i),
+        (Ok(c), Ok(i)) => a.confirm_shown(&mut JniSink { env, obj: &sink }, &p, &c, now as u64, i, Some(&d)),
         (Err(e), _) | (_, Err(e)) => err(e),
     })
 }
@@ -345,8 +380,8 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appRelease<'l>(
     chain: JString<'l>,
     now: jlong,
 ) -> jstring {
-    let t = jstr(&mut env, &txid);
-    let c = jstr(&mut env, &chain);
+    let t = take!(env, jstr(&mut env, &txid));
+    let c = take!(env, jstr(&mut env, &chain));
     with_app(&mut env, h, |a, env| match chain_parse(&c) {
         Ok(c) => a.release(&mut JniSink { env, obj: &sink }, &t, &c, now as u64),
         Err(e) => err(e),
@@ -362,7 +397,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appCancel<'l>(
     txid: JString<'l>,
     now: jlong,
 ) -> jstring {
-    let t = jstr(&mut env, &txid);
+    let t = take!(env, jstr(&mut env, &txid));
     with_app(&mut env, h, |a, env| a.cancel(&mut JniSink { env, obj: &sink }, &t, now as u64))
 }
 
@@ -374,8 +409,8 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appCheckSigned<'l>(
     txid: JString<'l>,
     returned: JByteArray<'l>,
 ) -> jstring {
-    let t = jstr(&mut env, &txid);
-    let r = jbytes(&mut env, &returned).unwrap_or_default();
+    let t = take!(env, jstr(&mut env, &txid));
+    let r = take!(env, jbytes(&mut env, &returned)).unwrap_or_default();
     with_app(&mut env, h, |a, _| a.check_signed(&t, &r))
 }
 
@@ -389,8 +424,8 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appRedisplay<'l>(
     chain: JString<'l>,
     now: jlong,
 ) -> jstring {
-    let t = jstr(&mut env, &txid);
-    let c = jstr(&mut env, &chain);
+    let t = take!(env, jstr(&mut env, &txid));
+    let c = take!(env, jstr(&mut env, &chain));
     with_app(&mut env, h, |a, env| match chain_parse(&c) {
         Ok(c) => a.redisplay(&mut JniSink { env, obj: &sink }, &t, &c, now as u64),
         Err(e) => err(e),
@@ -410,10 +445,10 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appAddPayee<'l>(
     now: jlong,
     chain: JString<'l>,
 ) -> jstring {
-    let raw = jstr(&mut env, &chain);
-    let n = jstr(&mut env, &name);
-    let ad = jstr(&mut env, &address);
-    let m = jstr(&mut env, &method);
+    let raw = take!(env, jstr(&mut env, &chain));
+    let n = take!(env, jstr(&mut env, &name));
+    let ad = take!(env, jstr(&mut env, &address));
+    let m = take!(env, jstr(&mut env, &method));
     with_app(&mut env, h, |a, env| {
         let mtp = match chain_parse(&raw) {
             Ok(c) => c.chain.mtp,
@@ -443,7 +478,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appRemovePayee<'l>(
     name: JString<'l>,
     now: jlong,
 ) -> jstring {
-    let n = jstr(&mut env, &name);
+    let n = take!(env, jstr(&mut env, &name));
     with_app(&mut env, h, |a, env| a.remove_payee(&mut JniSink { env, obj: &sink }, &n, now as u64))
 }
 
@@ -457,8 +492,8 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appSetRule<'l>(
     now: jlong,
     chain: JString<'l>,
 ) -> jstring {
-    let raw = jstr(&mut env, &chain);
-    let s = jstr(&mut env, &setting);
+    let raw = take!(env, jstr(&mut env, &chain));
+    let s = take!(env, jstr(&mut env, &setting));
     with_app(&mut env, h, |a, env| {
         let mtp = match chain_parse(&raw) {
             Ok(c) => c.chain.mtp,
@@ -484,7 +519,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_freshChain(
         let Ok(now) = u64::try_from(now) else {
             return 0;
         };
-        let Ok(c) = chain_parse(&jstr(&mut env, &chain)) else {
+        let Ok(c) = jstr(&mut env, &chain).and_then(|t| chain_parse(&t).map_err(|e| e.to_string())) else {
             return 0;
         };
         let synced = c.chain.synced_at;

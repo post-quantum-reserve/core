@@ -33,3 +33,20 @@ application {
     mainClass.set("SmokeKt")
     applicationDefaultJvmArgs = listOf("-Djava.library.path=" + rootDir.resolve("../../../target/debug").canonicalPath)
 }
+
+// As the app's task: every component the smoke test compiles or runs with,
+// checked by run.sh with check_gradle_licences.py --shipped, so a build-tool
+// exception (such as the Kotlin compiler's LGPL trove4j) cannot become a
+// dependency here either.
+tasks.register("shippedComponents") {
+    val classpaths = listOf("compileClasspath", "runtimeClasspath").map { configurations.named(it) }
+    val out = layout.buildDirectory.file("shipped-components.txt")
+    outputs.file(out)
+    doLast {
+        val ids = classpaths.flatMap { it.get().incoming.resolutionResult.allComponents }
+            .mapNotNull { it.id as? org.gradle.api.artifacts.component.ModuleComponentIdentifier }
+            .map { "${it.group}:${it.module}:${it.version}" }
+            .toSortedSet()
+        out.get().asFile.writeText(ids.joinToString("\n", postfix = "\n"))
+    }
+}
