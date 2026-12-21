@@ -23,6 +23,7 @@ pub fn aegis_cli::codec::temp_name(&str) -> alloc::string::String
 pub mod aegis_cli::context
 pub struct aegis_cli::context::LoadedContext
 pub aegis_cli::context::LoadedContext::ctx: aegis_check::rules::Context
+pub aegis_cli::context::LoadedContext::enrollment: core::option::Option<aegis_check::bip32::Enrollment>
 pub aegis_cli::context::LoadedContext::network: aegis_check::address::Network
 pub aegis_cli::context::LoadedContext::prev_txs: alloc::vec::Vec<aegis_check::tx::Tx>
 impl core::clone::Clone for aegis_cli::context::LoadedContext
