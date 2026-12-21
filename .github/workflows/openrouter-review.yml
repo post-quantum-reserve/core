@@ -19,8 +19,10 @@ run-name: "${{ (inputs.family || (startsWith(github.event.comment.body, '/muse-r
 # come from main, and the PR is read as Git objects. The model step gets only the
 # OpenRouter key, never a GitHub token.
 #
-# Workflow source: both triggers use this file as it is on main, so a PR cannot
-# change what its own review run does.
+# Workflow source: a comment run always uses this file as it is on main. A
+# dispatch run uses the copy on the ref picked under "Use workflow from", so
+# leave that set to main; only accounts with write access can dispatch or push
+# a branch here, and fork branches cannot be picked.
 on:
   workflow_dispatch:
     inputs:

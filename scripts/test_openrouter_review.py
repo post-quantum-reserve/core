@@ -11,6 +11,7 @@ import http.client
 import io
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -371,16 +372,16 @@ class WorkflowTests(unittest.TestCase):
 
     def test_no_automatic_runs(self):
         # Reviews run only on request, once a fix session's head settles (review
-        # budget adopted 2026-12-21), and always from main's copy of this file.
+        # budget adopted 2026-12-21). Allowlist the triggers (Gemini pass on 67c8341).
         triggers = WORKFLOW.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
-        self.assertNotRegex(triggers, r"(?m)^  pull_request")
-        self.assertRegex(triggers, r"(?m)^  workflow_dispatch:")
-        self.assertRegex(triggers, r"(?m)^  issue_comment:")
+        self.assertEqual(re.findall(r"(?m)^  ([^\s:#]+):", triggers), ["workflow_dispatch", "issue_comment"])
         self.assertNotIn("skip", WORKFLOW)
+        self.assertNotIn("continue-on-error", WORKFLOW)
 
     def test_a_pass_that_cannot_count_fails_the_run(self):
         step = WORKFLOW.split("- name: Check the PR's AI disclosures", 1)[1].split("      - name:", 1)[0]
         self.assertNotIn("if:", step)
+        self.assertNotIn("continue-on-error", step)
         root = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory() as d:
             Path(d, "pr-body.txt").write_text("Assisted-by: Muse Ember 1.1")
