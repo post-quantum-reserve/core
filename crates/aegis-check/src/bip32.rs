@@ -213,15 +213,18 @@ pub struct Enrollment {
 }
 
 impl Enrollment {
+    /// The xpub must sit at the end of the account path, or the origins the
+    /// phone expects would not be the xpub's keys.
+    pub(crate) fn key_at_path(&self) -> bool {
+        let x = &self.xpub;
+        x.depth as usize == self.account_path.len()
+            && (x.depth == 0 || self.account_path.last() == Some(&x.child_number))
+    }
+
     /// The key the phone derives for `account_path/c/i`, with its script and the
     /// origin a PSBT derivation entry must carry.
     pub fn derive(&self, c: Chain, i: u32) -> Result<DerivedKey, Bip32Error> {
-        // The xpub must sit at the end of the account path, or the origins the
-        // phone expects would not be the xpub's keys.
-        let x = &self.xpub;
-        if x.depth as usize != self.account_path.len()
-            || (x.depth > 0 && self.account_path.last() != Some(&x.child_number))
-        {
+        if !self.key_at_path() {
             return Err(Bip32Error::BadKey);
         }
         let cn = match c {
