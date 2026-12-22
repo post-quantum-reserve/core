@@ -45,7 +45,7 @@ theorem clock_discipline : ClockDisciplineStmt := by
       dsimp only
       omega
     · simp [h] at hd
-  · intro c d secs hd hr
+  · intro c d later secs hd hr
     unfold Clocks.date? at hd
     by_cases h : c.phone ≤ c.mtp + maxClockAhead
     · simp only [h, ite_true, Option.some.injEq] at hd

@@ -160,13 +160,16 @@ def TransitionSafetyFor (st : Status → Event → Option After) : Prop :=
 def TransitionSafetyStmt : Prop := TransitionSafetyFor step
 
 /-- Dating refuses phone clocks more than 2h ahead of MTP and never dates a
-record below `RuleTime`, preventing backdated holds or loosenings (`L-261220-t1sx`). -/
+record below `RuleTime`, preventing backdated holds or loosenings (`L-261220-t1sx`).
+A delay counted from that date is over at a later reading only once both clocks
+have run for the whole delay. -/
 def ClockDisciplineFor (dateFn : Clocks → Option Dated) : Prop :=
   (∀ c d, dateFn c = some d ↔
     c.phone ≤ c.mtp + maxClockAhead ∧ d.val = max c.phone c.mtp) ∧
   (∀ c d, dateFn c = some d → c.rule.val ≤ d.val) ∧
-  (∀ c d secs, dateFn c = some d → c.rule.reached (d.after secs) = true →
-    d.val + secs ≤ c.phone ∧ d.val + secs ≤ c.mtp)
+  (∀ c d (later : Clocks) secs, dateFn c = some d → later.rule.reached (d.after secs) = true →
+    c.phone + secs ≤ later.phone ∧ c.mtp + secs ≤ later.mtp ∧
+    d.val + secs ≤ later.phone ∧ d.val + secs ≤ later.mtp)
 
 def ClockDisciplineStmt : Prop := ClockDisciplineFor Clocks.date?
 
