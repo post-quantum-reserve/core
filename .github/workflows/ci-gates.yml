@@ -7,6 +7,12 @@ on:
     types: [opened, synchronize, reopened, labeled, unlabeled]
     branches:
       - main
+  # The merge queue tests each PR on top of main and the PRs ahead of it. The five required
+  # checks must report here too, or no queued PR can merge. The non-required jobs skip it.
+  merge_group:
+    types: [checks_requested]
+    branches:
+      - main
 
 permissions:
   contents: read
@@ -25,7 +31,8 @@ jobs:
       - name: Checkout trusted base commit
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          # Without the merge_group fallback an empty ref would check out the queued tree itself.
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           path: base
           persist-credentials: false
 
@@ -136,6 +143,7 @@ jobs:
     # never also trusts the PR's checker, and a PR touching the checker also needs a
     # counted maintainer pass on its head (scripts/check_review_passes.py).
     name: "G3d: Aegis Public-API Snapshots"
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
@@ -206,6 +214,7 @@ jobs:
 
   g3b-kani:
     name: "G3b: Kani Bounded Model Checking (core-types)"
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -218,6 +227,7 @@ jobs:
 
   g3c-mutants:
     name: "G3c: Incremental Mutation Testing (core-types)"
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -347,6 +357,7 @@ jobs:
 
   g2-lake-packages:
     name: "G2 replay: list Lake packages"
+    if: github.event_name == 'pull_request'
     needs: docs-and-manifests
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -427,6 +438,9 @@ jobs:
   g1-spec-lock:
     name: "G1: Spec-Lock Integrity Check"
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - name: Checkout repository with base history
         uses: actions/checkout@v4
@@ -435,11 +449,22 @@ jobs:
 
       - name: Enforce read-only lock on CONSTITUTION.md, deny.toml, LEDGER.json, INCENTIVES.md, consensus registry, workflows & *Spec.lean
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # A merge_group event carries no labels: read the queued PR's live ones, so removing
+          # spec-lock-approved while a PR waits in the queue still blocks it.
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            if ! [[ "$QUEUE_REF" =~ ^refs/heads/gh-readonly-queue/main/pr-([0-9]+)-[0-9a-f]{40}$ ]]; then
+              echo "::error::Cannot read the PR number from merge queue ref '$QUEUE_REF'."
+              exit 1
+            fi
+            PR_LABELS=$(gh api "repos/$GITHUB_REPOSITORY/issues/${BASH_REMATCH[1]}/labels?per_page=100" --jq 'map(.name) | join(",")')
+          fi
           if echo ",$PR_LABELS," | grep -q ",spec-lock-approved,"; then
             echo "Maintainer override label 'spec-lock-approved' present; skipping G1 lock."
             exit 0
