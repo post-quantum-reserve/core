@@ -221,14 +221,18 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
         self.assertIn("\n  licence-gate:\n", jobs)
         build, gate = jobs.split("\n  licence-gate:\n", 1)
         self.assertIn("needs: apk", gate)
-        self.assertNotIn("aegis/android/", gate.replace("aegis/android/gradle-licences.json", ""))
+        self.assertNotIn("aegis/android/", gate.replace("table=aegis/android/gradle-licences.json", ""))
         self.assertNotIn("check_gradle_licences", build.replace("aegis/android/build.sh", ""))
         self.assertIn("gradle-licence-checker-approved", gate)
-        self.assertIn('git show "HEAD^1:$checker" | cmp -s - "$checker"', gate)
-        # The checker the gate trusts is one that needs a maintainer pass.
-        checkers = set(re.findall(r"^\s*checker=(\S+)$", gate, re.M))
-        self.assertEqual(checkers, {"scripts/check_gradle_licences.py"})
-        self.assertLessEqual(checkers, set(check_review_passes.MAINTAINER_PASS_GLOBS))
+        # DeepSeek on #338: the table is a policy input too, compared to the base.
+        self.assertIn('for f in "$checker" "$table"; do', gate)
+        self.assertIn('git show "HEAD^1:$f" | cmp -s - "$f"', gate)
+        # What the gate trusts is exactly what needs a maintainer pass.
+        inputs = set(re.findall(r"^\s*(?:checker|table)=(\S+)$", gate, re.M))
+        self.assertEqual(inputs, {"scripts/check_gradle_licences.py", "aegis/android/gradle-licences.json"})
+        self.assertLessEqual(inputs, set(check_review_passes.MAINTAINER_PASS_GLOBS))
+        # Unrelated label events do not rebuild the APK.
+        self.assertIn("github.event.label.name == 'gradle-licence-checker-approved'", build)
         self.assertIn("python3 -I scripts/check_gradle_licences.py\n", gate)
         self.assertIn('python3 -I scripts/check_gradle_licences.py --shipped "$list"', gate)
         self.assertIn("shipped_app: ${{ steps.lists.outputs.app }}", build)

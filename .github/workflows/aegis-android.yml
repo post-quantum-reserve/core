@@ -9,16 +9,16 @@ name: Aegis Android debug APK
 # exists, a missing or non-executable script fails the job.
 #
 # The Gradle licence gate is a second job that runs no PR code: a fresh
-# checkout, the base branch's copy of scripts/check_gradle_licences.py (a PR
-# that changes the checker fails unless a maintainer adds
-# 'gradle-licence-checker-approved', which starts a new run), python -I, and
-# the shipped-component lists the build job hands over as outputs. The PR's
-# build scripts run only in the build job, so they cannot replace the checker
-# or the allowlist the gate runs; they do write the shipped lists, and build
-# logic rewritten to under-report (build.gradle.kts, build.sh) is left to
-# review, as for G3d. Changes to the checker or
-# aegis/android/gradle-licences.json need a counted maintainer pass
-# (AGENTS.md §1.7).
+# checkout, python -I, and the base branch's copies of the checker
+# (scripts/check_gradle_licences.py) and of its exception table
+# (aegis/android/gradle-licences.json). A PR that changes either fails the
+# gate unless a maintainer adds 'gradle-licence-checker-approved', which
+# starts a new run; deny.toml is G1-locked already. The build job hands over
+# the shipped-component lists as outputs. The PR's build scripts run only in
+# the build job, so they cannot replace what the gate runs; they do write the
+# shipped lists, and build logic rewritten to under-report (build.gradle.kts,
+# build.sh) is left to review, as for G3d. Changes to the checker or the table
+# also need a counted maintainer pass (AGENTS.md §1.7).
 
 on:
   pull_request:
@@ -44,6 +44,10 @@ permissions:
 jobs:
   apk:
     name: Build debug APK and run the JNI smoke test
+    # Label events rebuild only for the licence label, which the gate needs.
+    if: >-
+      (github.event.action != 'labeled' && github.event.action != 'unlabeled') ||
+      github.event.label.name == 'gradle-licence-checker-approved'
     runs-on: ubuntu-24.04
     outputs:
       app: ${{ steps.present.outputs.app }}
@@ -159,26 +163,35 @@ jobs:
           # Depth 2 brings the merge commit's first parent, the base.
           fetch-depth: 2
 
-      - name: Use the base branch's licence checker
+      - name: Use the base branch's licence checker and table
         env:
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
         run: |
           set -euo pipefail
           checker=scripts/check_gradle_licences.py
+          # The table grants the build-only licence exceptions, so it is a
+          # policy input like the checker: the PR's copy needs the label too.
+          table=aegis/android/gradle-licences.json
+          for f in "$checker" "$table"; do
+            if [ -L "$f" ] || [ ! -f "$f" ]; then
+              echo "::error file=$f::$f must be a regular file."
+              exit 1
+            fi
+          done
           if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
-            echo "::notice::$GITHUB_EVENT_NAME: running this ref's copy of $checker."
+            echo "::notice::$GITHUB_EVENT_NAME: running this ref's $checker and $table."
           elif echo ",$PR_LABELS," | grep -q ",gradle-licence-checker-approved,"; then
-            echo "::notice::gradle-licence-checker-approved: running the PR's copy of $checker."
-          elif ! git cat-file -e "HEAD^1:$checker" 2>/dev/null; then
-            echo "::error::The base has no $checker. A maintainer's 'gradle-licence-checker-approved' label is needed to run the PR's copy."
-            exit 1
-          elif [ -L "$checker" ] || ! git show "HEAD^1:$checker" | cmp -s - "$checker"; then
-            echo "::error file=$checker::This PR changes $checker. A maintainer's 'gradle-licence-checker-approved' label is needed to run its copy."
-            exit 1
-          fi
-          if [ -L "$checker" ] || [ ! -f "$checker" ]; then
-            echo "::error file=$checker::$checker must be a regular file."
-            exit 1
+            echo "::notice::gradle-licence-checker-approved: running the PR's $checker and $table."
+          else
+            for f in "$checker" "$table"; do
+              if ! git cat-file -e "HEAD^1:$f" 2>/dev/null; then
+                echo "::error file=$f::The base has no $f. A maintainer's 'gradle-licence-checker-approved' label is needed to use the PR's copy."
+                exit 1
+              elif ! git show "HEAD^1:$f" | cmp -s - "$f"; then
+                echo "::error file=$f::This PR changes $f. A maintainer's 'gradle-licence-checker-approved' label is needed to use its copy."
+                exit 1
+              fi
+            done
           fi
 
       - name: Licence gate (isolated interpreter)
