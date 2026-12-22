@@ -293,6 +293,23 @@ class Zone1FirewallTests(DependencyZoneFixtureCase):
         )
         self.assert_fails("disallowed top-level sections: patch")
 
+        # 6. A patch Cargo recorded as unused in Cargo.lock
+        self.files = base_files()
+        self.files["Cargo.lock"] += '\n[[patch.unused]]\nname = "core-types"\nversion = "0.1.0"\n'
+        self.assert_fails("Cargo.lock records a [patch] entry for Zone 1 core-types")
+
+    def test_zone1_rejects_a_moved_crate_root_and_unknown_package_keys(self) -> None:
+        # The attribute check reads src/lib.rs, so the crate root must stay there.
+        self.files["crates/core-types/Cargo.toml"] += '\n[lib]\npath = "src/other.rs"\n'
+        self.files["crates/core-types/src/other.rs"] = "pub unsafe fn f() {}\n"
+        self.assert_fails("[lib].path must stay src/lib.rs")
+
+        self.files = base_files()
+        self.files["crates/core-types/Cargo.toml"] = ZONE1_CARGO_TOML.replace(
+            'name = "core-types"\n', 'name = "core-types"\nforced-target = "x"\n'
+        )
+        self.assert_fails("[package] has disallowed top-level sections: forced-target")
+
     def test_zone1_requires_unconditional_crate_level_forbid_unsafe_code(self) -> None:
         for label, bad_lib in (
             ("missing", "pub fn id(x: u64) -> u64 { x }\n"),
@@ -304,6 +321,14 @@ class Zone1FirewallTests(DependencyZoneFixtureCase):
             (
                 "conditional-cfg-attr",
                 "#![cfg_attr(not(test), forbid(unsafe_code))]\npub fn id(x: u64) -> u64 { x }\n",
+            ),
+            (
+                "nested-block-comment",
+                "/* /* */ #![forbid(unsafe_code)] */\npub fn id(x: u64) -> u64 { x }\n",
+            ),
+            (
+                "in-raw-string-attribute",
+                '#![doc = r"]\n#![forbid(unsafe_code)]\n"]\npub fn id(x: u64) -> u64 { x }\n',
             ),
             (
                 "after-item",
@@ -319,6 +344,14 @@ class Zone1FirewallTests(DependencyZoneFixtureCase):
         self.files = base_files()
         self.files["crates/core-types/src/lib.rs"] = (
             "#![no_std]\n#![forbid(non_ascii_idents, unsafe_code)]\npub fn id(x: u64) -> u64 { x }\n"
+        )
+        self.assert_passes()
+
+        # Comments may come first, and what follows the attribute is never scanned.
+        self.files = base_files()
+        self.files["crates/core-types/src/lib.rs"] = (
+            "/* licence */\n//! Docs.\n#![forbid(unsafe_code)]\n"
+            "pub fn q(c: char) -> bool { matches!(c, '\\''|'\"') }\n"
         )
         self.assert_passes()
 
@@ -445,6 +478,32 @@ class Zone2AndFailClosedTests(DependencyZoneFixtureCase):
         )
         self.assert_fails('hidden behind renamed dependency `benign_rpc` via `package = "llm-client"`')
 
+        # A banned alias for a harmless package is refused too.
+        self.files = base_files()
+        self.files["crates/crypto-diff/Cargo.toml"] = ZONE2_CARGO_TOML.replace(
+            'sha3 = "=0.12.0"', 'mcp = { version = "=0.12.0", package = "sha3" }'
+        )
+        self.assert_fails('uses banned dependency alias "mcp"')
+
+    def test_name_variants(self) -> None:
+        for name, expected in (
+            ("gpt4", ["gpt"]),
+            ("llama3", ["llama"]),
+            ("mcp2", ["mcp"]),
+            ("hf-hub", ["hf"]),
+            ("tract-core", ["tract"]),
+            ("burn", ["burn"]),
+            ("tch", ["tch"]),
+            ("agent2agent", ["agent2agent"]),
+            ("a2a-rs", ["a2a"]),
+            # Two-letter parts match only exactly: `lm75` is a temperature sensor.
+            ("lm75", []),
+            ("sha2", []),
+            ("base64ct", []),
+        ):
+            with self.subTest(name):
+                self.assertEqual(dz.banned_parts_in(name), expected)
+
     def test_missing_or_unreadable_manifest_or_lockfile_fails_clearly(self) -> None:
         # Missing Zone 1 manifest
         self.materialize()
@@ -502,15 +561,65 @@ class Zone2AndFailClosedTests(DependencyZoneFixtureCase):
         )
         self.assert_fails('unversioned dependency "cfg-if" of blake3 1.8.9 is ambiguous')
 
+        # 5. Cargo.lock gives crypto-diff a direct dependency that its manifest doesn't declare.
+        self.files = base_files()
+        self.files["Cargo.lock"] = CARGO_LOCK.replace(
+            ' "core-types",\n "sha3",', ' "cfg-if",\n "core-types",\n "sha3",'
+        )
+        self.assert_fails('undeclared direct dependency "cfg-if" of Zone 2 crypto-diff')
+
+    def test_unrecognised_input_fails_closed(self) -> None:
+        for label, rel_path, old, new, expected in (
+            ("root-section", "Cargo.toml", "[workspace]\n", "cargo-features = []\n[workspace]\n",
+             "Cargo.toml has disallowed top-level sections: cargo-features"),
+            ("zone2-section", "crates/crypto-diff/Cargo.toml", "[dependencies]\n",
+             "[dev_dependencies]\nx = \"1\"\n[dependencies]\n", "sections: dev_dependencies"),
+            ("target-section", "crates/crypto-diff/Cargo.toml", "[dependencies]\n",
+             "[target.x.deps]\n[dependencies]\n", "sections: deps"),
+            ("workspace-dep", "crates/crypto-diff/Cargo.toml", "[dependencies]\n",
+             "[dependencies]\nx.workspace = true\n", "is not in root [workspace.dependencies]"),
+            ("lock-version", "Cargo.lock", "version = 4\n", "version = 5\n", "unsupported version 5"),
+            ("lock-no-workspace-crate", "Cargo.lock", 'name = "crypto-diff"', 'name = "crypto-dif"',
+             'workspace crate "crypto-diff" must appear exactly once'),
+            ("lock-reference", "Cargo.lock", ' "sha3",', ' "sha3 1 2 3",', "unparseable dependency reference"),
+            ("wrong-name", "crates/crypto-diff/Cargo.toml", 'name = "crypto-diff"', 'name = "other"',
+             '[package].name must be "crypto-diff"'),
+            ("wrong-type", "crates/crypto-diff/Cargo.toml", "[dependencies]\n",
+             "[target]\nx = 1\n[dependencies]\n", "malformed input"),
+        ):
+            with self.subTest(label):
+                self.files = base_files()
+                self.assertIn(old, self.files[rel_path])
+                self.files[rel_path] = self.files[rel_path].replace(old, new, 1)
+                self.assert_fails(expected)
+
     def test_fail_closed_on_unlisted_crate_dir_cargo_config_or_symlink(self) -> None:
         # Unlisted crate under `crates/node` (present on disk, omitted from `[workspace].members`)
         self.files["crates/node/Cargo.toml"] = '[package]\nname = "node"\nversion = "0.1.0"\n'
         self.assert_fails('crate directory "crates/node" has a Cargo.toml but is not in Cargo.toml [workspace].members')
 
-        # `.cargo/config.toml` source replacement override
+        # Any Cargo config file, at any depth. `--cap-lints=allow` turns forbid(unsafe_code) off, and
+        # `include` can move that flag into a file with any name.
+        for rel_path, content in (
+            (".cargo/config.toml", '[source.crates-io]\nreplace-with = "vendored"\n'),
+            (".cargo/config.toml", '[build]\nrustflags = ["--cap-lints=allow"]\n'),
+            (".cargo/config.toml", 'include = ["flags.toml"]\n'),
+            (".cargo/config", '[build]\nrustflags = ["--cap-lints=allow"]\n'),
+            ("crates/core-types/.cargo/config.toml", ""),
+        ):
+            with self.subTest(rel_path=rel_path, content=content):
+                self.files = base_files()
+                self.files[rel_path] = content
+                self.assert_fails(f"{rel_path}: Cargo config files are not allowed")
+
+        # A symlinked `.cargo` directory could point at a config outside the walk.
         self.files = base_files()
-        self.files[".cargo/config.toml"] = '[source.crates-io]\nreplace-with = "vendored"\n'
-        self.assert_fails(".cargo/config.toml: [source] dependency/source override in Cargo config is not allowed")
+        self.materialize()
+        (self.repo / "elsewhere").mkdir()
+        os.symlink(self.repo / "elsewhere", self.repo / ".cargo")
+        code, out, err = self.run_cli()
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn(".cargo: Cargo config files are not allowed", err)
 
         # Symlinked manifest fails closed
         self.files = base_files()
