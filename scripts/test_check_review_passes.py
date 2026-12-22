@@ -222,6 +222,25 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
         self.assertIsNotNone(patterns, "Could not locate the G1 shell case patterns")
         self.assertCountEqual(patterns[1].split("|"), check_review_passes.G1_GLOBS)
 
+    def test_prose_g1_lists_match_the_checker(self) -> None:
+        # #191 added a G1 path to five hand-kept lists; prose lists had no parity check (Muse on f0e336c).
+        expected = sorted(
+            g for g in check_review_passes.G1_GLOBS if not g.endswith("*Spec.lean")
+        ) + ["*Spec.lean"]  # the prose says "locked `*Spec.lean`"
+        sources = {
+            "AGENTS.md": r"touch `G1`-locked paths \(([^)]*)\)",
+            "REVIEW.md": r"touching `G1`-locked files \(([^)]*)\)",
+            "INCENTIVES.md": r"must \*\*never\*\* modify (.*?) without maintainer",
+        }
+        for name, pattern in sources.items():
+            with self.subTest(file=name):
+                text = (REPO_ROOT / name).read_text(encoding="utf-8")
+                m = re.search(pattern, text)
+                self.assertIsNotNone(m, f"Could not locate the G1 path list in {name}")
+                listed = re.findall(r"`([^`]+)`", m.group(1))
+                self.assertIn("locked `*Spec.lean`", m.group(1))
+                self.assertEqual(sorted(listed), sorted(expected), f"{name} G1 list differs from G1_GLOBS")
+
     def test_newly_covered_skill_lesson_and_lint_paths_require_two_passes_without_label(self) -> None:
         newly_covered_cases = {
             "claude_bridge": "CLAUDE.md",
