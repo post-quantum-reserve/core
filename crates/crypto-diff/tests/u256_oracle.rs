@@ -126,7 +126,12 @@ fn div_rem_matches_ruint() {
 #[test]
 fn shifts_match_ruint() {
     for_each_pair(5, |rng, a, _| {
-        let n = (rng.next() % 321) as u32;
+        // Mostly around the 256-bit range, sometimes any u32, sometimes the largest.
+        let n = match rng.next() % 16 {
+            0 => u32::MAX,
+            1 => rng.next() as u32,
+            _ => (rng.next() % 321) as u32,
+        };
         assert_eq!(a.shl(n), kernel(oracle(&a) << n as usize), "{a:?} << {n}");
         assert_eq!(a.shr(n), kernel(oracle(&a) >> n as usize), "{a:?} >> {n}");
     });
@@ -157,8 +162,13 @@ fn chainwork_matches_ruint() {
             _ => (rng.limb(), rng.limb()),
         };
         let start = [l0, l1, l2, l3, h0, h1];
-        let other = [l0, l1, l2, l3, rng.limb(), rng.limb()];
         let [w0, w1, w2, w3] = b.0;
+        // Half the pairs share their high limbs, so the low four decide the order.
+        let (o0, o1) = match rng.next() % 2 {
+            0 => (h0, h1),
+            _ => (rng.limb(), rng.limb()),
+        };
+        let other = [w0, w1, w2, w3, o0, o1];
         let big = Uint::<384, 6>::from_limbs(start);
         let sum = big.checked_add(Uint::from_limbs([w0, w1, w2, w3, 0, 0]));
         overflows += sum.is_none() as usize;

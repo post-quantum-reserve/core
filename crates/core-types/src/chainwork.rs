@@ -134,6 +134,12 @@ mod tests {
             ChainWork([1, 0, 0, 0, 0, 0]),
             ChainWork([M, M, M, M, 0, 0]),
             ChainWork([0, 0, 0, 0, 1, 0]),
+            // Equal non-zero high limb: limbs 0 to 3 decide, most significant first.
+            ChainWork([1, 0, 0, 0, 1, 0]),
+            ChainWork([0, 1, 0, 0, 1, 0]),
+            ChainWork([M, 1, 0, 0, 1, 0]),
+            ChainWork([0, 0, 1, 0, 1, 0]),
+            ChainWork([0, 0, 0, 1, 1, 0]),
             ChainWork([M, M, M, M, M, 0]),
             ChainWork([0, 0, 0, 0, 0, 1]),
         ];
