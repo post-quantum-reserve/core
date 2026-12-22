@@ -445,3 +445,217 @@ packages:
         scope: vectors
         vector_samples: [p01_vectors, rule_vectors]
         status: verified
+  - name: consensus-rules
+    path: lean/consensus-rules
+    mapped_rust_crate: crates/adversary-sim
+    vector_export_exe: export-vectors
+    verified_vectors_file: vectors/asert_vectors.json
+    sparse_checkout_paths:
+      - lean/consensus-rules
+    locked_spec_files:
+      - lean/consensus-rules/ConsensusRules/AsertSpec.lean
+    editable_proof_files:
+      - lean/consensus-rules/ConsensusRules/AsertProofs.lean
+    scopes:
+      compact: "Unbounded Nat model of the wave2 v5.4 section 3.3 compact n_bits bijection. No Rust mirror yet (#86 core-types U256 kernel)."
+      asert: "Unbounded Nat/Int model of asert_next_target_u256 (section 3.3.1). Agreement with 256-bit saturating Rust arithmetic is sampled by vectors only, against the non-consensus adversary-sim prototype."
+      nonvacuity: "Refutations of strengthened candidates and satisfiability witnesses for the locked statements (L-261216-qzii)."
+      timestamps: "Section 3.2 rules over an ancestor timestamp list. No clock, deferral (section 3.4) or Rust node claim."
+    theorems:
+      - id: asert_expand_canonical_range
+        symbol: ConsensusRules.expand_canonical_range
+        statement_def: ConsensusRules.ExpandCanonicalRangeStmt
+        scope: compact
+        vector_samples: [nbits]
+        status: verified
+      - id: asert_canonical_injective
+        symbol: ConsensusRules.canonical_injective
+        statement_def: ConsensusRules.CanonicalInjectiveStmt
+        scope: compact
+        vector_samples: [nbits]
+        status: verified
+      - id: asert_compress_canonical
+        symbol: ConsensusRules.compress_canonical
+        statement_def: ConsensusRules.CompressCanonicalStmt
+        scope: compact
+        vector_samples: [compress]
+        status: verified
+      - id: asert_compress_monotone
+        symbol: ConsensusRules.compress_monotone
+        statement_def: ConsensusRules.CompressMonotoneStmt
+        scope: compact
+        vector_samples: [compress]
+        status: verified
+      - id: asert_expected_nbits_canonical
+        symbol: ConsensusRules.expected_nbits_canonical
+        statement_def: ConsensusRules.ExpectedNBitsCanonicalStmt
+        scope: asert
+        vector_samples: [asert]
+        status: verified
+      - id: asert_range
+        symbol: ConsensusRules.asert_range
+        statement_def: ConsensusRules.AsertRangeStmt
+        scope: asert
+        vector_samples: [asert]
+        status: verified
+      - id: asert_schedule_fixed_point
+        symbol: ConsensusRules.asert_schedule_fixed_point
+        statement_def: ConsensusRules.AsertScheduleFixedPointStmt
+        scope: asert
+        vector_samples: [asert]
+        status: verified
+      - id: asert_half_life
+        symbol: ConsensusRules.asert_half_life
+        statement_def: ConsensusRules.AsertHalfLifeStmt
+        scope: asert
+        vector_samples: [asert]
+        status: verified
+      - id: asert_time_monotone
+        symbol: ConsensusRules.asert_time_monotone
+        statement_def: ConsensusRules.AsertTimeMonotoneStmt
+        scope: asert
+        vector_samples: [asert]
+        status: verified
+      - id: asert_height_antitone
+        symbol: ConsensusRules.asert_height_antitone
+        statement_def: ConsensusRules.AsertHeightAntitoneStmt
+        scope: asert
+        vector_samples: [asert]
+        status: verified
+      - id: timestamps_monotone
+        symbol: ConsensusRules.timestamps_monotone
+        statement_def: ConsensusRules.TimestampsMonotoneStmt
+        scope: timestamps
+        vector_samples: [timestamps]
+        status: verified
+      - id: template_timestamp_valid
+        symbol: ConsensusRules.template_timestamp_valid
+        statement_def: ConsensusRules.TemplateTimestampValidStmt
+        scope: timestamps
+        vector_samples: [timestamps]
+        status: verified
+      - id: no_seven_equal_timestamps
+        symbol: ConsensusRules.no_seven_equal_timestamps
+        statement_def: ConsensusRules.NoSevenEqualTimestampsStmt
+        scope: timestamps
+        vector_samples: [timestamps]
+        status: verified
+      - id: expand_range_needs_canonical
+        symbol: ConsensusRules.expand_range_needs_canonical
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: injective_needs_canonical
+        symbol: ConsensusRules.injective_needs_canonical
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: compress_needs_range_low
+        symbol: ConsensusRules.compress_needs_range_low
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: compress_needs_range_high
+        symbol: ConsensusRules.compress_needs_range_high
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: compress_not_exact
+        symbol: ConsensusRules.compress_not_exact
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: asert_raw_exceeds_max
+        symbol: ConsensusRules.asert_raw_exceeds_max
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: asert_raw_below_min
+        symbol: ConsensusRules.asert_raw_below_min
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: fixed_point_needs_range
+        symbol: ConsensusRules.fixed_point_needs_range
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: half_life_needs_clamp
+        symbol: ConsensusRules.half_life_needs_clamp
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: time_monotone_needs_order
+        symbol: ConsensusRules.time_monotone_needs_order
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: height_antitone_needs_order
+        symbol: ConsensusRules.height_antitone_needs_order
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: six_equal_valid
+        symbol: ConsensusRules.six_equal_valid
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: six_equal_possible
+        symbol: ConsensusRules.six_equal_possible
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: monotone_needs_validity
+        symbol: ConsensusRules.monotone_needs_validity
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: template_needs_ceiling
+        symbol: ConsensusRules.template_needs_ceiling
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: floor_opt_needs_bound
+        symbol: ConsensusRules.floor_opt_needs_bound
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: compress_monotone_needs_order
+        symbol: ConsensusRules.compress_monotone_needs_order
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
