@@ -1,12 +1,12 @@
 # L1 roadmap to Mainnet
 
-Status as of 2026-12-17 (`main` at `ffc3d37`), from the open issues and pull requests. This page records state and order. It decides nothing: rules live in [`ARCHITECTURE.md`](../ARCHITECTURE.md), the [wave 2 specification](../rfcs/specs/wave2-tier1-consensus.md) and the [Constitution](../CONSTITUTION.md). The Aegis phone verifier is a separate product with its own [roadmap](../aegis/roadmap.md). PR heads move with each review round, so the tables give exit gates rather than commit hashes.
+Status as of 2026-12-17 (`main` at `ffc3d37`), from the open issues and pull requests; the BLAKE3 entries are as of 2026-12-22. This page records state and order. It decides nothing: rules live in [`ARCHITECTURE.md`](../ARCHITECTURE.md), the [wave 2 specification](../rfcs/specs/wave2-tier1-consensus.md) and the [Constitution](../CONSTITUTION.md). The Aegis phone verifier is a separate product with its own [roadmap](../aegis/roadmap.md). PR heads move with each review round, so the tables give exit gates rather than commit hashes.
 
-Testnet v0 needs seven locked Lean specifications, one more audited primitive (BLAKE3) and a node that does not exist yet. One specification is done and two are in review. The critical path runs through the wire codec (#87, PR #116) and the emission re-lock, then SpendSpec, then `crates/node` (#86). The first node slices can start in parallel once AsertSpec (#254) merges. Everything after Testnet v0 is specified in outline and has no pull requests yet.
+Testnet v0 needs seven locked Lean specifications and a node that does not exist yet. One specification is done and two are in review. The critical path runs through the wire codec (#87, PR #116) and the emission re-lock, then SpendSpec, then `crates/node` (#86). The first node slices can start in parallel once AsertSpec (#254) merges. Everything after Testnet v0 is specified in outline and has no pull requests yet.
 
 ```mermaid
 flowchart TD
-    A["1. Admit consensus rules (ARCHITECTURE §8)<br/>Done: DomainMerkle<br/>In review: AsertSpec #254, CodecSpec #116<br/>Not started: ChainSpec, WeightSpec, SpendSpec,<br/>emission re-lock, BLAKE3 §8(b)"]
+    A["1. Admit consensus rules (ARCHITECTURE §8)<br/>Done: DomainMerkle, BLAKE3 §8(b)<br/>In review: AsertSpec #254, CodecSpec #116<br/>Not started: ChainSpec, WeightSpec, SpendSpec,<br/>emission re-lock"]
     B["2. Build crates/node (#86) in slices N0–N4<br/>N0 and N2 can start alongside step 1"]
     G1{{"Testnet v0 launch"}}
     C["3. Close the pre-Mainnet gates<br/>Emission sign-off, templates, header MMR,<br/>264-signature benchmark, fuzzing, supply soundness,<br/>reproducible builds, genesis tool"]
@@ -32,7 +32,7 @@ No phase has a date yet, because `crates/node` has no estimate.
 | WeightSpec (1-D block weight, #65) | #114 (3 of 4) | — | Not started; Testnet v0 uses `extra_sig_weight = (0, 0)` | Locked, proved, vectors in CI | #254, CodecSpec |
 | SpendSpec: all of wave 2 §§4.2–4.4 | #114 (4 of 4) | — | Not started. Covers coinbase height, `OutPoint` uniqueness, value conservation with `BurnData`, coinbase ≤ subsidy + fees, height locks and 720-block coinbase maturity, and `0x00 SingleSig` key binding with the 227 B sighash. Today's `MonetarySpec.lean` is an abstract prototype without these | Locked, proved, both mandatory negative vectors | CodecSpec; emission re-lock (`subsidyAtHeight`) |
 | EmissionSpec re-lock to the `K = 10 y` schedule | #126, #142 | — | Not started; `EmissionSpec.lean` and `emission.rs` still hold the legacy 210,000-block halving | One `spec-lock-approved` PR: 21 anchors in a consensus-only vector file (split from the toy Merkle samples in `verified_vectors.json`), replace the "subsidy eventually zero" statement, division-free check | — (SpendSpec waits on it) |
-| BLAKE3 inner PoW hash, §8(b) | none yet | — | Pending (`ARCHITECTURE.md` §8 evidence register); not in `crates/crypto-diff` | Pinned pure-Rust G0 implementation, designer test vectors, two-implementation differential tests including exact 144 B headers | — |
+| BLAKE3 inner PoW hash, §8(b) | #86 | #327, #335 (merged) | Done: pinned pure-Rust `blake3`, the designers' vectors, and differential tests against a second implementation, including exact 144 B headers. The `0x07` PoW wrapper is separate §8(a) logic | — | — |
 
 Supporting gate work: #265 (Lean multi-checker replay for #83; it lands advisory, with `continue-on-error` and the PR tree's own scripts, so closing #83's blocking G2 criterion still needs a follow-up G1 PR that runs trusted-base scripts (L009) and removes `continue-on-error`) and #266 (bind locked theorem types to their statements in every Lean package).
 
@@ -44,7 +44,7 @@ Proposed slices for #86, so work can start before every specification locks:
 
 | Slice | Scope | Can start |
 | --- | --- | --- |
-| N0 | Workspace dependency firewall (Zone 1 / Zone 2 in CI); zero-dependency `U256` and ≥ 320-bit chainwork in `core-types`, replaying `vectors/asert_vectors.json` against an oracle; BLAKE3 §8(b) suite | After #254 |
+| N0 | Workspace dependency firewall (Zone 1 / Zone 2 in CI); zero-dependency `U256` and ≥ 320-bit chainwork in `core-types`, replaying `vectors/asert_vectors.json` against an oracle; BLAKE3 §8(b) suite (done, #335) | After #254 |
 | N1 | Stateless block and transaction validation: codec, DomainMerkle, ChainSpec, WeightSpec, emission and SpendSpec, with the SLH-DSA adapter bound to `crypto-diff` | As each specification locks |
 | N2 | Storage: checksummed flat block archive plus disposable `redb` UTXO index, reindex by cumulative work, crash-injection tests, in-memory vs `redb` reorg equivalence | Alongside SpendSpec |
 | N3 | Validation cache and failure isolation (wave 2 §3.4), block-template RPC, local regtest, minimal CLI key generation and `0x00 SingleSig` signer (#96, #162) | After N1 |
@@ -90,7 +90,7 @@ Open: the length of the red-team window and its restart rule. One proposal from 
 | 1 | #254 AsertSpec | `spec-lock-approved`, merge | ChainSpec, WeightSpec, node slice N0 |
 | 2 | #116 CodecSpec | Review once the author meets the exit gate in §1; then `spec-lock-approved` | SpendSpec, ChainSpec genesis, node slice N1 |
 | 3 | Emission re-lock | Open the `spec-lock-approved` PR | SpendSpec; Testnet admission of `emission.rs` |
-| 4 | BLAKE3 §8(b) | Open a tracking issue | PoW validation in the node |
+| 4 | BLAKE3 §8(b) | None: done in #335 | PoW validation in the node, once its §8(a) wrapper is specified |
 | 5 | #265 Lean replay | Maintainer pass on the current head, `spec-lock-approved` | Replay for every new specification |
 | 6 | #191 Constitution | Maintainer pass on the current head (`spec-lock-approved` is already applied) | Consensus registry; manifest generator (#253) |
 | 7 | #256 Contributor policy and draft bug bounty | Maintainer pass on the current head, `spec-lock-approved` | The pre-launch closure policy and the red-team window terms |
