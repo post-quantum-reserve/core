@@ -8,6 +8,7 @@ import java.io.File
 import java.security.Signature
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The owner's chain source (§5.5): the server, and the block everything is
@@ -110,6 +111,9 @@ object ChainSync {
 
     @Volatile private var link: ElectrumLink? = null
 
+    /** Counts [cancel] calls: a job stops once this moves past its own value. */
+    private val stops = AtomicInteger()
+
     @Volatile
     var busy = false
         private set
@@ -124,43 +128,62 @@ object ChainSync {
         private set
 
     /** Sync unless the snapshot is at most [maxAge] seconds old; −1 always syncs. */
-    fun start(maxAge: Long, main: Executor, done: (Result) -> Unit) = worker.execute {
-        busy = true
-        val r = try {
-            if (Aegis.chainAge() <= maxAge) Result(true, "Up to date.") else run()
-        } catch (e: Exception) {
-            Result(false, e.message ?: e.javaClass.simpleName)
+    fun start(maxAge: Long, main: Executor, done: (Result) -> Unit) {
+        val at = stops.get()
+        worker.execute {
+            busy = true
+            val r = try {
+                when {
+                    stops.get() != at -> Result(false, CANCELLED)
+                    Aegis.chainAge() <= maxAge -> Result(true, "Up to date.")
+                    else -> run(at)
+                }
+            } catch (e: Exception) {
+                Result(false, e.message ?: e.javaClass.simpleName)
+            } catch (e: OutOfMemoryError) {
+                // A backstop for the limit in sync.rs: a failed sync, not a dead app.
+                Result(false, "The server sent more data than this phone can hold. Use another server.")
+            }
+            lastAttempt = Aegis.now()
+            lastError = if (r.ok) null else r.message
+            busy = false
+            main.execute { done(r) }
         }
-        lastAttempt = Aegis.now()
-        lastError = if (r.ok) null else r.message
-        busy = false
-        main.execute { done(r) }
     }
 
-    /** Stop a running sync. */
+    /** Stop the running sync, also while it connects, and any still waiting. */
     fun cancel() {
+        stops.incrementAndGet()
         link?.cancel()
     }
 
-    private fun run(): Result {
+    private fun run(at: Int): Result {
         val job = Aegis.syncJob()
         // Taken before the first request, so the age is never understated.
         val now = Aegis.now()
-        val l = ElectrumLink.open(job.server.endpoint) { Aegis.saveHeaders(it) }
-        link = l
+        var why: String? = null
+        val started = { l: ElectrumLink ->
+            link = l
+            // cancel() counts first and then looks for a link, so one of the two sees the other.
+            if (stops.get() != at) l.cancel()
+        }
         val r = try {
+            val l = ElectrumLink.open(job.server.endpoint, started = started) { Aegis.saveHeaders(it) }
             JSONObject(Native.chainSync(job.plan, job.server.json().toString(), job.headers, now, l))
         } finally {
+            why = link?.error
+            link?.close()
             link = null
-            l.close()
         }
         if (r.optString("result") != "ok") {
-            val why = l.error?.takeIf { r.optString("code") == "network" }?.let { " $it" } ?: ""
-            return Result(false, r.optString("error", "Sync failed.") + why)
+            val more = why?.takeIf { r.optString("code") == "network" }?.let { " $it" } ?: ""
+            return Result(false, r.optString("error", "Sync failed.") + more)
         }
-        Aegis.importChain(r.getJSONObject("chain").toString())?.let { return Result(false, it) }
+        Aegis.importChain(r.getJSONObject("chain"))?.let { return Result(false, it) }
         return Result(true, "Synced to block ${r.getLong("tip")}.")
     }
+
+    private const val CANCELLED = "Cancelled."
 
     /** Connect as saving [e] would. The result is the fingerprint the owner
      * must accept, null if none is needed, or an error. */

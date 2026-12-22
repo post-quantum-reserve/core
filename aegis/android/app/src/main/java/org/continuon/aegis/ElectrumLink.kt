@@ -90,6 +90,7 @@ class ElectrumLink private constructor(
         arm()
         watch()
         val all = InetAddress.getAllByName(e.host)
+        if (closed) throw IOException("closed")
         for ((i, a) in all.withIndex()) {
             try {
                 raw.connect(InetSocketAddress(a, e.port), requestMs.toInt())
@@ -165,17 +166,20 @@ class ElectrumLink private constructor(
         /**
          * Connect and, for TLS, authenticate the server before any request.
          * Throws an IOException with the reason. [context] replaces the
-         * phone's list of authorities in tests only.
+         * phone's list of authorities in tests only. [started] gets the link
+         * before it connects, so another thread can cancel that too.
          */
         fun open(
             e: Endpoint,
             context: SSLContext? = null,
             requestMs: Long = REQUEST_MS,
             totalMs: Long = TOTAL_MS,
+            started: (ElectrumLink) -> Unit = {},
             save: (ByteArray) -> Boolean,
         ): ElectrumLink {
             val l = ElectrumLink(requestMs, totalMs, save)
             try {
+                started(l)
                 l.connect(e)
                 val pin = e.pin
                 when {
@@ -186,6 +190,7 @@ class ElectrumLink private constructor(
                     else -> l.secure(e, tls(OneCertificate { sha256(it) == pin }), false)
                 }
                 l.busy = false
+                if (l.closed) throw IOException("closed")
                 return l
             } catch (x: Exception) {
                 l.close()

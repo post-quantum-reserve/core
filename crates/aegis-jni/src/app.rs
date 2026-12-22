@@ -503,7 +503,8 @@ impl App {
     /// Read chain JSON for this account. A snapshot the app's chain source
     /// made for another account or network is refused, and one that did not
     /// scan the whole active window reads as never synced, so checks HOLD
-    /// until the next sync (§5.3, §5.5). An imported file has no origin.
+    /// until the next sync (§5.3, §5.5). An imported file has no origin and
+    /// is trusted as it is, so signet and testnet accounts, which sync, refuse it.
     pub fn chain(&self, json: &str, now: u64) -> R<ChainInput> {
         let (mut c, origin) = codec::chain_parse_origin(json)?;
         if let Some(o) = origin {
@@ -514,6 +515,8 @@ impl App {
             if w.external > o.window.external || w.internal > o.window.internal {
                 c.chain.synced_at = 0;
             }
+        } else if self.enroll.as_ref().is_some_and(|e| matches!(e.network, Network::Signet | Network::Testnet)) {
+            return Err("The chain data was not synced for this account. Sync again.".into());
         }
         Ok(c)
     }

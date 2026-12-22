@@ -168,10 +168,16 @@ class MainActivity : Activity() {
      * Run [then] once the chain data is at most [maxAge] seconds old. If the
      * sync fails, [then] still runs on the older data unless [must] is set:
      * the checker itself HOLDs when the data is too old. Without a server
-     * (regtest imports) nothing is synced.
+     * nothing is synced, so [must] then stops, except on regtest (imports).
      */
     private fun synced(maxAge: Long, must: Boolean, then: () -> Unit) {
-        if (Aegis.server() == null || Aegis.chainAge() <= maxAge) return then()
+        if (Aegis.chainAge() <= maxAge) return then()
+        if (Aegis.server() == null) {
+            // Never set, or the stored settings no longer open.
+            if (must && network() != "regtest") toast("Set the Electrum server first, on the Chain and server screen.")
+            else then()
+            return
+        }
         go {
             page {
                 title("Syncing the chain")

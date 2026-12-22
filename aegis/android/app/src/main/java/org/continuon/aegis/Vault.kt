@@ -14,14 +14,12 @@ import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.security.PrivateKey
-import java.security.SecureRandom
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
-import javax.crypto.spec.SecretKeySpec
 
 /**
  * The sealed state file (phone-verifier.md §4.2, §5.2).
@@ -254,39 +252,14 @@ class Vault(context: Context) {
      * to the file on disk is refused rather than read: injected spends could
      * otherwise void reservations (§5.2).
      *
-     * The data is encrypted under a fresh key, and only that key under the
-     * Keystore one: secure hardware is far too slow for megabytes of headers.
+     * See [SealedFile] for the format.
      */
-    fun sealFile(what: String, plain: ByteArray): ByteArray {
-        val aad = what.toByteArray()
-        val key = (ks.getKey(CHAIN_ALIAS, null) as? SecretKey) ?: generateKey(CHAIN_ALIAS)
-        val once = ByteArray(32).also { SecureRandom().nextBytes(it) }
-        return encrypt(key, aad, once) + encrypt(SecretKeySpec(once, "AES"), aad, plain)
-    }
+    fun sealFile(what: String, plain: ByteArray): ByteArray =
+        SealedFile.seal((ks.getKey(CHAIN_ALIAS, null) as? SecretKey) ?: generateKey(CHAIN_ALIAS), what, plain)
 
     /** The contents of a [sealFile] file, or an exception if it was altered. */
-    fun openFile(what: String, raw: ByteArray): ByteArray {
-        val aad = what.toByteArray()
-        val key = checkNotNull(ks.getKey(CHAIN_ALIAS, null) as? SecretKey) { "chain key missing" }
-        require(raw.size > WRAPPED_LEN + IV_LEN) { "file truncated" }
-        val once = decrypt(key, aad, raw, 0, WRAPPED_LEN)
-        return decrypt(SecretKeySpec(once, "AES"), aad, raw, WRAPPED_LEN, raw.size - WRAPPED_LEN)
-    }
-
-    private fun encrypt(key: SecretKey, aad: ByteArray, plain: ByteArray): ByteArray {
-        val c = Cipher.getInstance(AES_MODE)
-        c.init(Cipher.ENCRYPT_MODE, key)
-        c.updateAAD(aad)
-        check(c.iv.size == IV_LEN)
-        return c.iv + c.doFinal(plain)
-    }
-
-    private fun decrypt(key: SecretKey, aad: ByteArray, raw: ByteArray, from: Int, len: Int): ByteArray {
-        val c = Cipher.getInstance(AES_MODE)
-        c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, raw, from, IV_LEN))
-        c.updateAAD(aad)
-        return c.doFinal(raw, from + IV_LEN, len - IV_LEN)
-    }
+    fun openFile(what: String, raw: ByteArray): ByteArray =
+        SealedFile.open(checkNotNull(ks.getKey(CHAIN_ALIAS, null) as? SecretKey) { "chain key missing" }, what, raw)
 
     /** Sign the chain-source settings with a Signature a BiometricPrompt just
      * unlocked. The prefix keeps this apart from a config or a recovery. */
@@ -369,7 +342,5 @@ class Vault(context: Context) {
         private const val AES_MODE = "AES/GCM/NoPadding"
         private const val SIG_ALG = "SHA256withECDSA"
         private const val IV_LEN = 12
-        /** A 32-byte key sealed by [encrypt]: IV, key, 16-byte tag. */
-        private const val WRAPPED_LEN = IV_LEN + 32 + 16
     }
 }

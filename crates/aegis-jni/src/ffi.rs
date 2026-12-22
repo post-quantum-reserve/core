@@ -533,7 +533,8 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appSetRule<'l>(
 }
 
 /// The account, network and window the next sync must cover, as opaque JSON
-/// for [`Java_org_continuon_aegis_Native_chainSync`], under `"plan"`.
+/// for [`Java_org_continuon_aegis_Native_chainSync`], under `"plan"`, and the
+/// tag its snapshots carry, under `"account"`.
 #[no_mangle]
 pub extern "system" fn Java_org_continuon_aegis_Native_appSyncPlan<'l>(
     mut env: JNIEnv<'l>,
@@ -541,7 +542,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appSyncPlan<'l>(
     h: jlong,
 ) -> jstring {
     with_app(&mut env, h, |a, _| match a.sync_plan() {
-        Ok(p) => json!({"result": "ok", "plan": p.to_json()}),
+        Ok(p) => json!({"result": "ok", "plan": p.to_json(), "account": codec::account_tag(&p.enroll)}),
         Err(e) => err(e),
     })
 }

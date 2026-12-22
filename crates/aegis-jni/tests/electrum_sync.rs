@@ -8,11 +8,12 @@ mod support;
 
 use aegis_chain::electrum::Transport;
 use aegis_check::address::Network;
-use aegis_check::rules::{Chain, PerChain};
+use aegis_check::rules::{Chain, OutPoint, PerChain, TxOut};
 use aegis_check::state::Setting;
-use aegis_jni::app::{App, Sink};
-use aegis_jni::codec::chain_parse;
-use aegis_jni::sync::{sync, Link, Plan, Settings};
+use aegis_check::tx::{Tx, TxIn};
+use aegis_jni::app::{parse_descriptor, App, Sink};
+use aegis_jni::codec::{chain_parse, hex, txid_display};
+use aegis_jni::sync::{sync, Link, Plan, Settings, MAX_TX_DATA};
 use serde_json::{json, Value};
 use support::FakeServer;
 
@@ -216,6 +217,70 @@ fn a_snapshot_is_bound_to_its_account_and_window() {
     import.as_object_mut().unwrap().remove("origin");
     assert_eq!(a.chain(&import.to_string(), now(&f)).unwrap().chain.synced_at, now(&f));
     assert!(chain_parse(&chain).is_ok());
+    // On a network that syncs, it is refused: a regtest import must not
+    // survive enrolling another account.
+    for n in [Network::Signet, Network::Testnet] {
+        assert!(app(n).chain(&import.to_string(), now(&f)).is_err(), "{n:?}");
+    }
+}
+
+/// Server A, and `n` made-up unconfirmed transactions of `size` bytes and a
+/// bit, each paying another of the wallet's receive addresses.
+fn padded(f: &Value, n: u32, size: usize) -> (Fake, Vec<String>) {
+    let e = parse_descriptor(DESCRIPTOR, Network::Regtest).unwrap();
+    let mut state = f["servers"]["A"].clone();
+    let mut made = Vec::new();
+    for i in 0..n {
+        let script = e.derive(Chain::External, i).unwrap().script;
+        let t = Tx {
+            version: 2,
+            inputs: vec![TxIn {
+                prevout: OutPoint { txid: [9; 32], vout: i },
+                script_sig: vec![],
+                sequence: 0xffff_ffff,
+                witness: vec![],
+            }],
+            outputs: vec![TxOut { value: 1000, script: script.clone() }, TxOut { value: 0, script: vec![0x6a; size] }],
+            locktime: 0,
+        };
+        let id = txid_display(&t.txid());
+        let h = &mut state["history"][aegis_chain::electrum::script_hash(&script)];
+        if h.is_null() {
+            *h = json!([]);
+        }
+        h.as_array_mut().unwrap().push(json!({"tx_hash": id, "height": 0}));
+        state["txs"][&id] = json!(hex(&t.serialize_no_witness()));
+        made.push(id);
+    }
+    let mut l = Fake::new(f, "A");
+    l.server = FakeServer::new(&state);
+    l.chunk = 1 << 16;
+    (l, made)
+}
+
+#[test]
+fn made_up_unconfirmed_transactions_cannot_fill_the_phone() {
+    let f = fixture();
+    let a = app(Network::Regtest);
+    let clean = sync(&mut Fake::new(&f, "A"), &plan(&a), &settings(), None, now(&f));
+    // Under the limit they are fetched, but the snapshot is the same as without them.
+    let (mut l, made) = padded(&f, 3, 100_000);
+    let r = sync(&mut l, &plan(&a), &settings(), None, now(&f));
+    assert_eq!(r["result"], "ok", "{r}");
+    for id in &made {
+        assert!(l.server.calls.iter().any(|(m, p)| m == "blockchain.transaction.get" && p[0] == json!(id)));
+    }
+    assert_eq!(r["chain"], clean["chain"]);
+    // Over it the sync fails, and neither the store nor a snapshot is kept.
+    // Every script stays under aegis-chain's own limits of 400,000 bytes a
+    // transaction and 16 MiB a sync.
+    let n = 11;
+    assert!(n * 390_000 > MAX_TX_DATA && n * 390_000 < 16 << 20);
+    let (mut l, _) = padded(&f, n as u32, 390_000);
+    let r = sync(&mut l, &plan(&a), &settings(), None, now(&f));
+    assert_eq!(r["code"], "server", "{r}");
+    assert!(r["error"].as_str().unwrap().contains("more data than this phone accepts"));
+    assert!(l.saved.is_empty() && r.get("chain").is_none());
 }
 
 #[test]

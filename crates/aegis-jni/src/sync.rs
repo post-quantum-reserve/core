@@ -73,6 +73,13 @@ impl<L: Link> Write for Stream<'_, L> {
     }
 }
 
+/// How many bytes of transactions one sync may download, and one account may
+/// keep. `aegis-chain` allows 16 and 32 MiB, but a server can fill any limit
+/// with made-up unconfirmed transactions for free, and the platform then holds
+/// several copies of the data in an app heap of a few hundred MiB. A wallet of
+/// a few thousand ordinary transactions fits.
+pub const MAX_TX_DATA: usize = 4 * 1024 * 1024;
+
 /// The account a sync is for, and the window it must scan.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
@@ -202,6 +209,8 @@ pub fn sync<L: Link>(
     let checkpoint = settings.checkpoint.unwrap_or_else(|| Checkpoint::default_for(net));
     let cfg = Config {
         window: plan.window,
+        max_sync_bytes: MAX_TX_DATA,
+        max_kept_bytes: MAX_TX_DATA,
         ..Config::default_for(net)
     };
     let link = RefCell::new(link);
@@ -237,7 +246,10 @@ pub fn sync<L: Link>(
         cs.sync(&mut srv, now).map_err(|e| explain(&e))?;
         save(&cs)?;
         let s = cs.snapshot();
-        let txs: Vec<&[u8]> = s.txs.iter().map(|t| t.raw.as_slice()).collect();
+        // Confirmed ones only: an unconfirmed one costs a server nothing to make
+        // up, and a coin it funds needs its previous transaction in the PSBT
+        // anyway (§5.1#2).
+        let txs: Vec<&[u8]> = s.txs.iter().filter(|t| t.height.is_some()).map(|t| t.raw.as_slice()).collect();
         let origin = ChainOrigin {
             account: account_tag(&plan.enroll),
             window: s.window,

@@ -1,6 +1,7 @@
 import org.continuon.aegis.ElectrumLink
 import org.continuon.aegis.Endpoint
 import org.continuon.aegis.Native
+import org.continuon.aegis.SealedFile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -10,6 +11,7 @@ import java.net.Socket
 import java.security.KeyStore
 import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.spec.SecretKeySpec
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.TrustManagerFactory
@@ -174,8 +176,44 @@ fun syncSmoke() {
         Thread { Thread.sleep(300); l.cancel() }.start()
         check(JSONObject(Native.chainSync(plan, settings, null, now, l)).getString("code") == "network" && l.error == "Cancelled.", "cancel")
     }
+    // Stop must also work before the connection stands: here during the handshake.
+    timed(5_000, "a cancelled handshake") {
+        val e = runCatching {
+            ElectrumLink.open(Endpoint("127.0.0.1", silent.port, true), started = { l -> Thread { Thread.sleep(300); l.cancel() }.start() }) { true }
+        }.exceptionOrNull()
+        check(e is IOException && e.message == "Cancelled.", "cancel while connecting: ${e?.message}")
+    }
+    val seen = asked.get()
+    val early = runCatching { ElectrumLink.open(tcp, started = { it.cancel() }) { true } }.exceptionOrNull()
+    check(early is IOException && early.message == "Cancelled." && asked.get() == seen, "a link cancelled before it connects never connects")
     val hangup = ElectrumLink.open(Endpoint("127.0.0.1", Listener(null) {}.port, false)) { true }
     check(JSONObject(Native.chainSync(plan, settings, null, now, hangup)).getString("code") == "network", "a closed connection: ${hangup.error}")
     check(JSONObject(Native.chainSync("{", settings, null, now, hangup)).getString("result") == "error", "bad plan is an error")
+    // The account tag the app compares with a snapshot's origin.
+    check(JSONObject(Native.appSyncPlan(h)).getString("account") == chain.getJSONObject("origin").getString("account"), "the plan names its snapshots' account")
     Native.appFree(h)
+    sealedSmoke()
+}
+
+/** The app's SealedFile.kt, with a plain AES key in place of the Keystore one. */
+private fun sealedSmoke() {
+    val key = SecretKeySpec(ByteArray(32) { 7 }, "AES")
+    val data = ByteArray(100_000) { it.toByte() }
+    for (d in listOf(ByteArray(0), byteArrayOf(1), data)) {
+        check(SealedFile.open(key, "a", SealedFile.seal(key, "a", d)).contentEquals(d), "sealed ${d.size} bytes open again")
+    }
+    val raw = SealedFile.seal(key, "a", data)
+    val other = SealedFile.seal(key, "a", data)
+    check(!raw.contentEquals(other), "sealing twice differs")
+    fun refused(what: String, k: SecretKeySpec = key, name: String = "a", b: ByteArray) =
+        check(runCatching { SealedFile.open(k, name, b) }.isFailure, "sealed file refused: $what")
+    refused("another kind", name = "b", b = raw)
+    refused("another key", k = SecretKeySpec(ByteArray(32) { 8 }, "AES"), b = raw)
+    // 12 + 32 + 16 bytes of wrapped key, then 12 of nonce, the data and a 16-byte tag.
+    check(raw.size == 60 + 12 + data.size + 16, "sealed size")
+    for (at in listOf(0, 12, 59, 60, 72, raw.size - 1)) {
+        refused("byte $at changed", b = raw.copyOf().also { it[at] = (it[at].toInt() xor 1).toByte() })
+    }
+    for (n in listOf(0, 59, 60, 87, 88, raw.size - 1)) refused("cut to $n bytes", b = raw.copyOf(n))
+    refused("one file's key with another's data", b = raw.copyOf(60) + other.copyOfRange(60, other.size))
 }
