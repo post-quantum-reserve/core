@@ -101,6 +101,16 @@ Maintainers do not review PRs with failing CI. Before opening a PR or marking it
 
 ---
 
+## 3.6 When to Refactor
+
+Refactor to stop a mistake that keeps coming back, not for tidiness or on a calendar.
+
+1. **Trigger:** When the same kind of mistake turns up in a third PR, whether review, CI or a later fix caught it, whoever makes that PR's §1.8 learning decision also opens an issue for a structural fix, unless one is open. Link the three PRs and the lesson. The fix must make the mistake impossible (a type, a single shared path) or make CI fail on it. Another written lesson is not enough. If neither is possible, say why in the issue and close it. A serious mistake need not wait for a third PR.
+2. **Checkpoint:** When a phase in [`docs/roadmap.md`](./docs/roadmap.md) or [`aegis/roadmap.md`](./aegis/roadmap.md) meets its exit gate, run [`scripts/harvest_review_findings.py`](./scripts/harvest_review_findings.py) on the PRs merged since the last checkpoint. First check whether the mistakes that earlier refactors targeted came back. Then re-rank the open refactor issues, pick at most three for the next phase and record the result in #149. If a targeted mistake came back, find out why before starting another refactor of that kind.
+3. **Limits:** One refactor per PR, with no behaviour change: tests may be adapted to a new API, but their expected values stay the same. A bug found on the way gets its own PR first (`repro-first-bugfix`). Do not start a refactor that would conflict with a large open PR; wait for it to merge.
+
+---
+
 ## 4. Shared Repo Skills & Engineering Playbooks
 
 Portable `SKILL.md` workflows live in `.agents/skills/` (symlinked into `.claude/skills/` and bridged via [`CLAUDE.md`](./CLAUDE.md)) and pair with [`LESSONS.md`](./LESSONS.md) and `lessons/entries/*.json`:
