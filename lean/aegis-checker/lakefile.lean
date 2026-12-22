@@ -18,3 +18,7 @@ lean_exe «export-vectors» where
 @[default_target]
 lean_exe «export-inputs» where
   root := `ExportInputs
+
+@[default_target]
+lean_exe «export-lifecycle-traces» where
+  root := `ExportLifecycleTraces
