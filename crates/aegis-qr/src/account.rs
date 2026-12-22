@@ -1204,7 +1204,9 @@ fn bip380_polymod(mut c: u64, val: u64) -> u64 {
     c
 }
 
-fn bip380_descriptor_checksum(desc: &str) -> Option<[u8; 8]> {
+/// The 8-character BIP 380 checksum of a descriptor body (without `#`), or
+/// `None` when the body has a character outside the BIP 380 input set.
+pub fn bip380_descriptor_checksum(desc: &str) -> Option<[u8; 8]> {
     const CHECKSUM_CHARSET: &[u8; 32] = b"qpzry9x8gf2tvdw0s3jn54khce6mua7l";
     let mut c: u64 = 1;
     let mut cls: u64 = 0;

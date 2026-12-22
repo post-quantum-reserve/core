@@ -428,21 +428,55 @@ impl Finding {
     /// neither an input derivation mismatch nor a high fee alone qualifies.
     pub fn is_tampering(&self) -> bool {
         use Finding::*;
-        matches!(
-            self,
-            UnknownOutput(_)
-                | SelfInPayment(_)
-                | OutputClaimsOwner(_)
-                | RelativeTimelock(_)
-                | PrevTxMismatch(_)
-                | PrevIndexMissing(_)
-                | FundingConflict(_)
-                | SighashNotAllowed(_)
-                | IntendedAmountMismatch(_)
-                | UnintendedPayee(_)
-                | IntendedOutputCount(_)
-                | IntendedScriptMismatch(_)
-        )
+        // Exhaustive, no wildcard: a new variant does not compile until it is
+        // classified (Muse on #263 at 99574a5).
+        match self {
+            UnknownOutput { .. }
+            | SelfInPayment { .. }
+            | OutputClaimsOwner { .. }
+            | RelativeTimelock { .. }
+            | PrevTxMismatch { .. }
+            | PrevIndexMissing { .. }
+            | FundingConflict { .. }
+            | SighashNotAllowed { .. }
+            | IntendedAmountMismatch { .. }
+            | UnintendedPayee { .. }
+            | IntendedOutputCount { .. }
+            | IntendedScriptMismatch { .. } => true,
+            UnsupportedAccount
+            | UnsupportedPsbtVersion
+            | WindowTooLarge
+            | StaleChainData
+            | StaleTip
+            | NoInputs
+            | NoOutputs
+            | DuplicateInput { .. }
+            | GlobalKeyNotAllowed { .. }
+            | InputKeyNotAllowed { .. }
+            | OutputKeyNotAllowed { .. }
+            | FundingMissing { .. }
+            | InputNotOwned { .. }
+            | InputDerivationMismatch { .. }
+            | OutputDerivationMismatch { .. }
+            | NonStandardOutput { .. }
+            | SplitChange
+            | PayeeCoolingOff { .. }
+            | AmountOutOfRange
+            | OutputsExceedInputs
+            | FeeOverCap { .. }
+            | PayeeCapExceeded { .. }
+            | PaymentCapExceeded { .. }
+            | DayCapExceeded { .. }
+            | MonthCapExceeded { .. }
+            | VersionNotTwo
+            | LocktimeNotAllowed
+            | RelativeLockAge { .. }
+            | RbfNotAllowed
+            | DustOutput { .. }
+            | PayeeDayCapExceeded { .. }
+            | PayeeMonthCapExceeded { .. }
+            | HoldNotReleased => false,
+        }
     }
 
     pub fn severity(&self) -> Decision {
