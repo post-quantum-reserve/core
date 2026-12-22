@@ -144,6 +144,31 @@ class Check(unittest.TestCase):
             self.assertEqual(g.check([self.project(d)], t, ALLOW), [])
 
 
+    def test_metadata_must_be_plain_ascii_utf8(self):
+        # DeepSeek on #366: a UTF-16 file without a BOM hid "<![CDATA[" from
+        # the text check, and the XML parser still read verify-metadata as true.
+        cdata = ("<verify-metadata>true</verify-metadata>", "<verify-metadata><![CDATA[true]]></verify-metadata>")
+        with tempfile.TemporaryDirectory() as d:
+            t = self.table(d, {"a:b:1": "MIT"})
+            def utf16(text, codec):
+                text = text.replace('encoding="UTF-8"', 'encoding="UTF-16"').replace(*cdata)
+                return text.encode(codec)
+            cases = {
+                "UTF-16LE CDATA, no BOM": lambda text: utf16(text, "utf-16-le"),
+                "UTF-16BE CDATA, no BOM": lambda text: utf16(text, "utf-16-be"),
+                "UTF-8 BOM": lambda text: b"\xef\xbb\xbf" + text.encode(),
+                "no declaration": lambda text: text.split("\n", 1)[1].encode(),
+                "non-ASCII": lambda text: text.replace("</components>", "</components><!-- \u00e9 -->").encode(),
+                "control character": lambda text: text.replace("</components>", "\x01</components>").encode(),
+            }
+            for name, make in cases.items():
+                with self.subTest(case=name):
+                    p = self.project(d)
+                    meta = p / "gradle" / "verification-metadata.xml"
+                    meta.write_bytes(make(meta.read_text()))
+                    self.assertTrue(g.check([p], t, ALLOW), name)
+            self.assertEqual(g.check([self.project(d)], t, ALLOW), [])
+
 class Repository(unittest.TestCase):
     def test_verification_must_be_strict_exactly_once(self):
         with tempfile.TemporaryDirectory() as d:

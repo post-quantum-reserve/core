@@ -96,10 +96,14 @@ def satisfied(expr: str, allow: set[str]) -> bool:
 
 
 # The only shape accepted: what each element may contain, and what must occur once.
+# No trusted-artifacts, trusted-keys or ignored-keys: they let strict verification skip the pins.
 CHILDREN = {"verification-metadata": {"configuration", "components"},
             "configuration": {"verify-metadata", "verify-signatures"},
             "components": {"component"}, "component": {"artifact"}, "artifact": {"sha256"}}
 ONCE = {"verification-metadata": {"configuration"}, "configuration": {"verify-metadata"}}
+
+
+XML_DECL = b'<?xml version="1.0" encoding="UTF-8"?>'
 
 
 def shape(el, name: str, metadata: Path) -> None:
@@ -117,9 +121,15 @@ def shape(el, name: str, metadata: Path) -> None:
 
 
 def components(metadata: Path) -> set[str]:
-    if re.search(r"&|<!", metadata.read_text(encoding="utf-8")):
+    # Check and parse the same bytes. Plain ASCII under a UTF-8 declaration
+    # means the text checked below is the text every XML parser reads; a
+    # UTF-16 file could hide "<!" from a byte search (DeepSeek on #366).
+    raw = metadata.read_bytes()
+    if not raw.startswith(XML_DECL) or not raw.isascii() or re.search(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]", raw):
+        raise ValueError(f"{metadata}: must be plain ASCII starting with {XML_DECL.decode()}")
+    if re.search(rb"&|<!", raw):
         raise ValueError(f"{metadata}: entities, comments and CDATA are not allowed")
-    tree = ET.parse(metadata).getroot()
+    tree = ET.fromstring(raw)
     # Gradle matches the raw tag name and ignores namespaces, so an
     # element in another (or no) namespace would be honoured but not checked.
     for el in tree.iter():
@@ -129,10 +139,6 @@ def components(metadata: Path) -> set[str]:
     config = tree.find(f"{NS}configuration")
     if config is None or config.findtext(f"{NS}verify-metadata") != "true":
         raise ValueError(f"{metadata}: verify-metadata must be true")
-    # Trusted artifacts or keys let strict verification skip the pins.
-    for skip in ("trusted-artifacts", "trusted-keys", "ignored-keys"):
-        if config.find(f"{NS}{skip}") is not None:
-            raise ValueError(f"{metadata}: <{skip}> is not allowed")
     out = set()
     for c in tree.iter(f"{NS}component"):
         coord = f"{c.get('group')}:{c.get('name')}:{c.get('version')}"
