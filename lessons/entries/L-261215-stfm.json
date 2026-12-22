@@ -1,0 +1,12 @@
+{
+  "id": "L-261215-stfm",
+  "date": "2026-12-15",
+  "origin": "#233 bccd673, offline replay accepted a substituted account string",
+  "mistake": "Replay trusted the declared change path and amount without deriving the script from the account and assumed each input path matched its position.",
+  "rule": "Derive each funding and change script from the checked public descriptor and explicit path, and compare the script bytes independently of output order.",
+  "checks": [
+    "aegis/payments/experiments/regtest/test_gate.py",
+    "scripts/test_aegis_regtest.py"
+  ],
+  "coverage": "component"
+}

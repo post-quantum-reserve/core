@@ -191,10 +191,61 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
                 result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
                 self.assertEqual(result["touches_g1"], locked)
 
-    def test_consensus_rules_spec_requires_g1_maintainer_review(self) -> None:
-        for name, locked in (("AsertSpec.lean", True), ("AsertProofs.lean", False)):
+    def test_public_api_checker_requires_maintainer_pass(self) -> None:
+        for path, needed in (("scripts/public_api.py", True), ("scripts/test_public_api.py", False)):
+            with self.subTest(path=path):
+                result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
+                self.assertFalse(result["touches_g1"])
+                self.assertEqual(result["needs_maintainer"], needed)
+
+    def test_g3d_trusts_the_checker_that_needs_a_maintainer_pass(self) -> None:
+        # DeepSeek on 447831a: a rename in the workflow alone would drop the maintainer pass.
+        workflow = (REPO_ROOT / ".github/workflows/ci-gates.yml").read_text(encoding="utf-8")
+        g3d = workflow.split("  g3d-public-api:", 1)[1].split("\n  g", 1)[0]
+        checkers = set(re.findall(r"\b(?:base|pr)/(scripts/\S+?\.py)\b", g3d))
+        self.assertEqual(checkers, set(check_review_passes.MAINTAINER_PASS_GLOBS))
+        self.assertIn("public-api-checker-approved", g3d)
+        agents = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        section = agents.split("Gate G3d", 1)[1].split("\n---", 1)[0]
+        self.assertIn("public-api-checker-approved", section)
+        for path in checkers:
+            self.assertIn(path, section)
+        rules = agents.split("Multi-Pass Review", 1)[1].split("\n8. ", 1)[0]
+        for path in checkers:  # §1.7 states the maintainer-pass rule too
+            self.assertIn(f"`{path}` lacks a maintainer pass", rules)
+            self.assertIn(f"`{path}` also needs a counted maintainer pass", rules)
+
+    def test_aegis_checker_spec_requires_g1_maintainer_review(self) -> None:
+        for name, locked in (
+            ("AegisChecker/RulesSpec.lean", True),
+            ("AegisChecker/RulesProofs.lean", False),
+            ("AegisChecker/Vectors.lean", False),
+            # A copy under a new source root, or a srcDir change, must not escape G1.
+            ("src/AegisChecker/RulesSpec.lean", True),
+            ("lakefile.lean", True),
+            ("Axioms.lean", True),
+            ("AxiomCheck.lean", False),
+        ):
             with self.subTest(name=name):
-                path = f"lean/consensus-rules/ConsensusRules/{name}"
+                path = f"lean/aegis-checker/{name}"
+                result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
+                self.assertEqual(result["touches_g1"], locked)
+                if locked:
+                    self.assertTrue(result["in_category"])
+                    self.assertEqual(result["state"], "failure")
+
+    def test_consensus_rules_spec_requires_g1_maintainer_review(self) -> None:
+        for name, locked in (
+            ("ConsensusRules/AsertSpec.lean", True),
+            ("ConsensusRules/AsertProofs.lean", False),
+            ("ExportVectors.lean", False),
+            ("src/ConsensusRules/AsertSpec.lean", True),
+            ("lakefile.lean", True),
+            ("Axioms.lean", True),
+            ("AxiomCheck.lean", False),
+        ):
+            with self.subTest(name=name):
+                path = f"lean/consensus-rules/{name}"
                 result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
                 self.assertEqual(result["touches_g1"], locked)
 
@@ -204,6 +255,40 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
         patterns = re.search(r'case "\$file" in\s+([^)]+)\)', g1)
         self.assertIsNotNone(patterns, "Could not locate the G1 shell case patterns")
         self.assertCountEqual(patterns[1].split("|"), check_review_passes.G1_GLOBS)
+        for glob_pat in check_review_passes.G1_GLOBS:
+            if glob_pat == "LEDGER.json":
+                continue
+            sample = glob_pat.replace("*", "Sample")
+            with self.subTest(g1_glob=glob_pat, sample=sample):
+                self.assertTrue(
+                    check_review_passes.matches(sample, check_review_passes.CATEGORY_GLOBS),
+                    f"G1 glob '{glob_pat}' (sample '{sample}') must also enter CATEGORY_GLOBS",
+                )
+
+    def test_prose_g1_lists_match_the_checker(self) -> None:
+        # #191 added a G1 path to five hand-kept lists; prose lists had no parity check (Muse on f0e336c).
+        per_pkg_suffixes = ("*Spec.lean", "/lakefile.lean", "/Axioms.lean")
+        expected: set[str] = set()
+        for g in check_review_passes.G1_GLOBS:
+            for suf in per_pkg_suffixes:
+                if g.endswith(suf):
+                    expected.add(suf.lstrip("/"))
+                    break
+            else:
+                expected.add(g)
+        sources = {
+            "AGENTS.md": r"touch `G1`-locked paths \(([^)]*)\)",
+            "REVIEW.md": r"touching `G1`-locked files \(([^)]*)\)",
+            "INCENTIVES.md": r"must \*\*never\*\* modify (.*?) without maintainer",
+        }
+        for name, pattern in sources.items():
+            with self.subTest(file=name):
+                text = (REPO_ROOT / name).read_text(encoding="utf-8")
+                m = re.search(pattern, text)
+                self.assertIsNotNone(m, f"Could not locate the G1 path list in {name}")
+                listed = re.findall(r"`([^`]+)`", m.group(1))
+                self.assertIn("locked `*Spec.lean`", m.group(1))
+                self.assertEqual(sorted(listed), sorted(expected), f"{name} G1 list differs from G1_GLOBS")
 
     def test_newly_covered_skill_lesson_and_lint_paths_require_two_passes_without_label(self) -> None:
         newly_covered_cases = {

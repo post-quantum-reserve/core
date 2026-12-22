@@ -8,14 +8,16 @@ See [`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`rfcs/specs/wave2-tier1-consens
 
 ---
 
+Research and design discussions remain open, but the reward tiers listed below are historical and no longer active offers (except `T4` security breaks on `main`, see [SECURITY.md](../SECURITY.md)). New external implementation work is [closed until launch](../INCENTIVES.md#no-new-external-implementation-work-before-launch).
+
 ## Active Open RFCs
 
-| RFC | Topic | Status | Reward Tier |
+| RFC | Topic | Status | Reward Tier (see note above) |
 | --- | --- | --- | --- |
-| [`RFC-001`](./001-consensus-and-propagation.md) | Consensus Topology & Block Propagation | Testnet v0 Tier-1 Baseline Ratified (`wave2` `v5.3`, `#92`); P2P/MMR Extensions Open | T2 / T3 / T4 |
-| [`RFC-002`](./002-proof-of-work.md) | Proof of Work & "AI-Safe" Hardware Security | Testnet v0 Tier-1 Baseline Ratified (`wave2` `v5.3`, `#92`); Open Hardware (`#95`), Quantum Cost (`#132`) & Off-Consensus HBM Open | T2 / T3 / T4 |
-| [`RFC-003`](./003-pq-cryptography-and-privacy.md) | Post-Quantum Signatures, Supply Auditability & Privacy | Testnet v0 Tier-1 Baseline Ratified (`wave2` `v5.3`, `#92`); Pre-Mainnet Templates, `#63`/`#72` & Sync Proofs Open | T2 / T3 / T4 |
-| [`RFC-004`](./004-contributor-incentives-and-launch.md) | Fair Launch, Emission Schedule & Contributor Recognition | Model A + Testnet v0 Emission Schedule & Dual-Beacon Launch (`#77`, `#92`, `#126`, `wave2` `v5.3`); Mainnet Emission & Ledger Governance Open | T2 / T3 / T4 |
+| [`RFC-001`](./001-consensus-and-propagation.md) | Consensus Topology & Block Propagation | Testnet v0 Tier-1 Baseline Ratified (`wave2` `v5.3`, `#92`); P2P/MMR Extensions Open | Historical: T2 / T3 (no active reward) |
+| [`RFC-002`](./002-proof-of-work.md) | Proof of Work & "AI-Safe" Hardware Security | Testnet v0 Tier-1 Baseline Ratified (`wave2` `v5.3`, `#92`); Open Hardware (`#95`), Quantum Cost (`#132`) & Off-Consensus HBM Open | Historical: T2 / T3 (no active reward) |
+| [`RFC-003`](./003-pq-cryptography-and-privacy.md) | Post-Quantum Signatures, Supply Auditability & Privacy | Testnet v0 Tier-1 Baseline Ratified (`wave2` `v5.3`, `#92`); Pre-Mainnet Templates, `#63`/`#72` & Sync Proofs Open | Historical: T2 / T3 (no active reward) |
+| [`RFC-004`](./004-contributor-incentives-and-launch.md) | Fair Launch, Emission Schedule & Contributor Recognition | Model A + Testnet v0 Emission Schedule & Dual-Beacon Launch (`#77`, `#92`, `#126`, `wave2` `v5.3`); Mainnet Emission & Ledger Governance Open | Historical: T2 / T3 (no active reward) |
 
 ---
 
@@ -23,4 +25,4 @@ See [`ARCHITECTURE.md`](../ARCHITECTURE.md) and [`rfcs/specs/wave2-tier1-consens
 
 1. **Submit a Competing Proposal:** Copy [`TEMPLATE.md`](./TEMPLATE.md) to `rfcs/proposals/<rfc-number>-<your-slug>.md`, open a PR against `main`, include any supporting Rust benchmarks or Lean 4 threat models, and disclose AI assistance (`Assisted-by:`).
 2. **Submit an Executable Red-Team Critique:** Open a PR or linked issue against an active proposal demonstrating a concrete attack, benchmark failure, or formal Lean 4 counterexample.
-3. **Ratification:** A proposal is ratified once it survives Red-Team review, satisfies [`CONSTITUTION.md`](../CONSTITUTION.md), and receives maintainer sign-off. Ratified RFCs define the frozen Rust traits and `*Spec.lean` theorem headers for Phase 1 implementation bounties.
+3. **Ratification:** A proposal is ratified once it survives Red-Team review, satisfies [`CONSTITUTION.md`](../CONSTITUTION.md), and receives maintainer sign-off. Ratified RFCs define the frozen Rust traits and `*Spec.lean` theorem headers for Phase 1 implementation.

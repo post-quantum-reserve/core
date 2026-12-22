@@ -1,5 +1,6 @@
 """Cross-check the checked-in discovery inventory using only the CI standard library."""
 import json
+import os
 from pathlib import Path
 import re
 import unittest
@@ -9,6 +10,26 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def read(path):
     return (ROOT / path).read_text(encoding="utf-8")
+
+
+def package_section(name):
+    """The formalization.yaml entry of one package, up to the next package."""
+    return read("lean/formalization.yaml").split(f"  - name: {name}\n", 1)[1].split("\n  - name: ", 1)[0]
+
+
+def locked_pairs(section):
+    pairs = []
+    for entry in section.split("\n      - id: ")[1:]:
+        fields = dict(line.strip().split(": ", 1) for line in entry.splitlines()[1:]
+                      if line.startswith("        "))
+        if fields.get("spec_locked") != "false":
+            pairs.append((fields["symbol"], fields["statement_def"]))
+    return pairs
+
+
+def axioms_pairs(path):
+    code = re.sub(r"--[^\n]*", "", re.sub(r"/-.*?-/", "", read(path), flags=re.DOTALL))
+    return code, re.findall(r"\(`([A-Za-z0-9_.]+),\s*`([A-Za-z0-9_.]+)\)", code)
 
 
 class ProofInventoryTests(unittest.TestCase):
@@ -112,3 +133,144 @@ class ProofInventoryTests(unittest.TestCase):
                 for phrase in ("core rules machine-checked", "fully verified rust",
                                "all consensus rules are proved", "rust implementation is formally verified"):
                     self.assertNotIn(phrase, text)
+
+    def test_aegis_checker_locked_pairs_and_ci_vector_diffs(self):
+        inventory = package_section("aegis-checker")
+        header, *entries = inventory.split("\n      - id: ")
+        self.assertRegex(header, r"(?m)^    inputs_export_exe: export-inputs$")
+        self.assertRegex(header, r"(?m)^    verified_inputs_file: vectors/aegis_checker_inputs\.json$")
+        inputs = json.loads(read("vectors/aegis_checker_inputs.json"))
+        for key in ("p01_vectors", "rule_vectors"):
+            self.assertIsInstance(inputs.get(key), list)
+            self.assertTrue(inputs[key])
+
+        expected_pairs = []
+        for entry in entries:
+            fields = dict(line.strip().split(": ", 1) for line in entry.splitlines()[1:]
+                          if line.startswith("        "))
+            if fields.get("spec_locked") != "false":
+                expected_pairs.append((fields["symbol"], fields["statement_def"]))
+        self.assertTrue(expected_pairs)
+
+        axioms_src = read("lean/aegis-checker/Axioms.lean")
+        axioms_code = re.sub(r"--[^\n]*", "", re.sub(r"/-.*?-/", "", axioms_src, flags=re.DOTALL))
+        self.assertIn("def lockedSpecModule : Name := `AegisChecker.RulesSpec", axioms_code)
+        bound_pairs = re.findall(r"\(`([A-Za-z0-9_.]+),\s*`([A-Za-z0-9_.]+)\)", axioms_code)
+        self.assertEqual(bound_pairs, expected_pairs)
+        commented_sample = re.sub(
+            r"--[^\n]*",
+            "",
+            "-- (`Aegis.Checker.waiver, `Aegis.Checker.WaiverStmt)\n" + axioms_code,
+        )
+        self.assertEqual(
+            re.findall(r"\(`([A-Za-z0-9_.]+),\s*`([A-Za-z0-9_.]+)\)", commented_sample),
+            expected_pairs,
+        )
+
+        workflow = read(".github/workflows/ci-gates.yml")
+        for exe, vec_file in (
+            ("export-vectors", "vectors/aegis_checker_vectors.json"),
+            ("export-inputs", "vectors/aegis_checker_inputs.json"),
+        ):
+            self.assertIn(f"lake exe {exe}", workflow)
+            self.assertIn(f"diff -u {vec_file}", workflow)
+        self.assertIn("lean/aegis-checker/*Spec.lean|lean/aegis-checker/lakefile.lean|lean/aegis-checker/Axioms.lean", workflow)
+
+    def test_aegis_checker_axioms_rejects_weakened_theorem_type(self):
+        import shutil
+        import subprocess
+        import tempfile
+
+        lake = shutil.which("lake")
+        if lake is None:
+            if os.environ.get("LEAN_CHECK_REQUIRE_LAKE") == "1":
+                self.fail("LEAN_CHECK_REQUIRE_LAKE=1 but lake is not on PATH")
+            self.skipTest("lake not on PATH")
+
+        src_pkg = ROOT / "lean/aegis-checker"
+        with tempfile.TemporaryDirectory() as tmp:
+            dst_pkg = Path(tmp) / "aegis-checker"
+            shutil.copytree(src_pkg, dst_pkg, ignore=shutil.ignore_patterns(".lake"))
+            proofs = dst_pkg / "AegisChecker/RulesProofs.lean"
+            original = proofs.read_text(encoding="utf-8")
+            # Rename the real proof, whatever its body, and add a weakened theorem in its place.
+            header = re.compile(r"(?m)^theorem\s+reject_dominates\s*:\s*RejectDominatesStmt\s*:=")
+            self.assertEqual(len(header.findall(original)), 1)
+            proofs.write_text(
+                header.sub(
+                    "theorem reject_dominates : True := trivial\n\n"
+                    "theorem reject_dominates_real : RejectDominatesStmt :=",
+                    original,
+                    count=1,
+                ),
+                encoding="utf-8",
+            )
+            build = subprocess.run(
+                [lake, "build"],
+                cwd=dst_pkg,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(build.returncode, 0, f"lake build failed: {build.stderr}\n{build.stdout}")
+            audit = subprocess.run(
+                [lake, "exe", "axioms"],
+                cwd=dst_pkg,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(audit.returncode, 0, "lake exe axioms accepted weakened theorem type")
+            self.assertIn(
+                "Aegis.Checker.reject_dominates: type True is not the locked Aegis.Checker.RejectDominatesStmt",
+                audit.stderr,
+            )
+
+    def test_consensus_rules_locked_pairs_and_ci_vector_diff(self):
+        expected = locked_pairs(package_section("consensus-rules"))
+        self.assertEqual(len(expected), 13)
+        code, bound = axioms_pairs("lean/consensus-rules/Axioms.lean")
+        self.assertIn("def lockedSpecModule : Name := `ConsensusRules.AsertSpec", code)
+        self.assertEqual(bound, expected)
+        workflow = read(".github/workflows/ci-gates.yml")
+        self.assertIn("diff -u vectors/asert_vectors.json", workflow)
+        self.assertIn("lean/consensus-rules/*Spec.lean|lean/consensus-rules/lakefile.lean|"
+                      "lean/consensus-rules/Axioms.lean", workflow)
+
+    def test_consensus_rules_axioms_rejects_weakened_theorem_type(self):
+        import shutil
+        import subprocess
+        import tempfile
+
+        lake = shutil.which("lake")
+        if lake is None:
+            if os.environ.get("LEAN_CHECK_REQUIRE_LAKE") == "1":
+                self.fail("LEAN_CHECK_REQUIRE_LAKE=1 but lake is not on PATH")
+            self.skipTest("lake not on PATH")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dst_pkg = Path(tmp) / "consensus-rules"
+            shutil.copytree(ROOT / "lean/consensus-rules", dst_pkg, ignore=shutil.ignore_patterns(".lake"))
+            proofs = dst_pkg / "ConsensusRules/AsertProofs.lean"
+            original = proofs.read_text(encoding="utf-8")
+            header = re.compile(r"(?m)^theorem\s+asert_time_monotone\s*:\s*AsertTimeMonotoneStmt\s*:=")
+            self.assertEqual(len(header.findall(original)), 1)
+            proofs.write_text(
+                header.sub(
+                    "theorem asert_time_monotone : True := trivial\n\n"
+                    "theorem asert_time_monotone_real : AsertTimeMonotoneStmt :=",
+                    original,
+                    count=1,
+                ),
+                encoding="utf-8",
+            )
+            build = subprocess.run([lake, "build"], cwd=dst_pkg, capture_output=True, text=True, check=False)
+            self.assertEqual(build.returncode, 0, f"lake build failed: {build.stderr}\n{build.stdout}")
+            audit = subprocess.run([lake, "exe", "axioms"], cwd=dst_pkg, capture_output=True, text=True,
+                                   check=False)
+            self.assertNotEqual(audit.returncode, 0, "lake exe axioms accepted weakened theorem type")
+            self.assertIn(
+                "ConsensusRules.asert_time_monotone: type True is not the locked "
+                "ConsensusRules.AsertTimeMonotoneStmt",
+                audit.stderr,
+            )

@@ -40,7 +40,13 @@ Run every check applicable to touched files after your last edit:
 - **Gate G2 — Lean 4 Kernel, Axioms & Vectors (when `lean/` or `vectors/` changed):**
   `(cd lean/<pkg> && lake build && lake exe axioms)` and `lake exe export-vectors | diff -u ../../vectors/<file>.json -`.
 
-## 4. PR Hygiene
+## 4. Check lessons before requesting review
+
+Review the original failure, review comments and CI failures against `LESSONS.md`. For each recurring defect or review blocker, identify the executable check, reproduce the failure and show that the correction passes. Reuse an existing lesson where it covers the same invariant. Otherwise mint an entry with `scripts/lesson_id.py` and follow the lessons-to-lints workflow. Give the lesson ID and check in the PR, or explain why no lesson applies.
+
+Verify discovery with the actual CI command. Identify any component tests that still require a separate replay. Passing the lesson schema lint establishes that recorded entries are valid. It cannot detect a missing entry.
+
+## 5. PR Hygiene
 
 Fill [`PULL_REQUEST_TEMPLATE.md`](../../../.github/PULL_REQUEST_TEMPLATE.md) with fresh verification outputs, reproducer confirmation for bug fixes (`../repro-first-bugfix/SKILL.md`), and [`AGENTS.md`](../../../AGENTS.md) §1.7 multi-pass review eligibility.
 

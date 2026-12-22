@@ -2,6 +2,8 @@
 
 [Continuon Aegis](README.md) · Threat model for independent review · December 2026
 
+> **On hold.** This is the threat model for the archived treasury continuity draft (#199). The active product is the [phone verifier](phone-verifier.md), whose threat model and claims are in [phone-verifier.md §8](phone-verifier.md#8-threat-model-and-claims).
+
 A departing agent leaves a balance sheet and says every unused order was cancelled. The owner wants to replace the agent today. **What can the successor safely conclude if one valid order is missing from the handover?**
 
 The [trial](trial.md) answers the question for a complete list. The 2027 experiment must also give a useful answer when that list is unavailable. This document sets requirements for the experiment. It makes no claim about deployed custody.

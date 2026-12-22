@@ -7,6 +7,12 @@ on:
     types: [opened, synchronize, reopened, labeled, unlabeled]
     branches:
       - main
+  # The merge queue tests each PR on top of main and the PRs ahead of it. The five required
+  # checks must report here too, or no queued PR can merge. The non-required jobs skip it.
+  merge_group:
+    types: [checks_requested]
+    branches:
+      - main
 
 permissions:
   contents: read
@@ -25,7 +31,9 @@ jobs:
       - name: Checkout trusted base commit
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          # Without the merge_group fallback an empty ref would check out the queued tree itself.
+          # In the queue, base_sha is main or the entry ahead, which must pass and merge first.
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           path: base
           persist-credentials: false
 
@@ -126,8 +134,88 @@ jobs:
           cargo test --workspace --locked
           cargo test --workspace --locked --release
 
+  g3d-public-api:
+    # Aegis crates ship as libraries: a public-API change must show up in review as a
+    # snapshot diff (crates/aegis-*/public-api.txt), never slip in through a refactor.
+    # main's copy of the checker runs on the PR tree, so a PR cannot weaken the check it
+    # is judged by. Only a maintainer's `public-api-checker-approved` label runs the PR's
+    # copy instead: for a pin bump, or while main has no checker. Without the label, a PR
+    # whose checker differs from main's fails. It is a label of its own, so a G1 approval
+    # never also trusts the PR's checker, and a PR touching the checker also needs a
+    # counted maintainer pass on its head (scripts/check_review_passes.py).
+    name: "G3d: Aegis Public-API Snapshots"
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: g3d-public-api-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    steps:
+      - name: Checkout PR tree
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: pr
+          persist-credentials: false
+
+      - name: Checkout trusted base commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+          persist-credentials: false
+
+      - name: Choose the checker, or skip when no Rust or checker path changed
+        id: choose
+        env:
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          set -euo pipefail
+          checker=base/scripts/public_api.py
+          if echo ",$PR_LABELS," | grep -q ",public-api-checker-approved,"; then
+            echo "::notice::public-api-checker-approved: running the PR's copy of scripts/public_api.py"
+            checker=pr/scripts/public_api.py
+            if [ -L "$checker" ] || [ ! -f "$checker" ]; then
+              echo "::error::pr/scripts/public_api.py must be a regular file, not a link."
+              exit 1
+            fi
+          elif [ ! -f "$checker" ]; then
+            echo "::error::The base has no scripts/public_api.py. A maintainer's 'public-api-checker-approved' label is needed to run the PR's copy."
+            exit 1
+          elif [ -L pr/scripts/public_api.py ] || ! cmp -s "$checker" pr/scripts/public_api.py; then
+            echo "::error::This PR changes scripts/public_api.py. A maintainer's 'public-api-checker-approved' label is needed to run its copy."
+            exit 1
+          else
+            changed=false
+            for path in crates aegis Cargo.toml Cargo.lock .cargo rust-toolchain rust-toolchain.toml \
+                        scripts/public_api.py .github/workflows/ci-gates.yml; do
+              if [ -e "base/$path" ] || [ -e "pr/$path" ] || [ -L "pr/$path" ]; then
+                diff -rq --no-dereference "base/$path" "pr/$path" > /dev/null 2>&1 || changed=true
+              fi
+            done
+            if [ "$changed" = false ]; then
+              echo "::notice::No Rust, Aegis or checker path changed: public-API check skipped."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          out=$(python3 -I "$checker" --print-toolchain)
+          read -r toolchain tool_version extra <<< "$out"
+          if [[ "$out" == *$'\n'* ]] || [ -z "$toolchain" ] || [ -z "$tool_version" ] || [ -n "${extra:-}" ]; then
+            echo "::error::$checker --print-toolchain must print '<toolchain> <version>', got: $out"
+            exit 1
+          fi
+          rustup toolchain install "$toolchain" --profile minimal
+          cargo install cargo-public-api --version "=$tool_version" --locked
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "CHECKER=$checker" >> "$GITHUB_ENV"
+
+      - name: Compare public APIs with their snapshots
+        if: steps.choose.outputs.skip != 'true'
+        run: python3 -I "$CHECKER" --root pr
+
   g3b-kani:
     name: "G3b: Kani Bounded Model Checking (core-types)"
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -140,6 +228,7 @@ jobs:
 
   g3c-mutants:
     name: "G3c: Incremental Mutation Testing (core-types)"
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -188,6 +277,10 @@ jobs:
           # except statement-only packages explicitly allowlisted here (they intentionally contain
           # unproven theorem signatures and are only required to typecheck).
           axioms_exempt=("lean/open-challenges")
+
+          # Build from source only: a checked-out .lake or .olean with a matching trace could
+          # be counted as built and skip compiling a changed proof file.
+          find lean \( -name .lake -o -name '*.olean' \) -prune -exec rm -rf {} +
 
           packages=()
           if [ -d "lean/CoreLemmas" ]; then
@@ -283,22 +376,144 @@ jobs:
             echo "::notice::Wire codec package and vectors absent. Skipping codec vector comparison."
           fi
 
+          # Aegis phone-verifier checker rules & full inputs (#241, #262).
+          (
+            cd lean/aegis-checker
+            lake exe export-vectors > "$RUNNER_TEMP/lean_aegis_checker_vectors.json"
+            lake exe export-inputs > "$RUNNER_TEMP/lean_aegis_checker_inputs.json"
+          )
+          diff -u vectors/aegis_checker_vectors.json "$RUNNER_TEMP/lean_aegis_checker_vectors.json"
+          echo "Lean 4 -> Rust aegis_checker_vectors.json matches byte-for-byte."
+          diff -u vectors/aegis_checker_inputs.json "$RUNNER_TEMP/lean_aegis_checker_inputs.json"
+          echo "Lean 4 -> Rust aegis_checker_inputs.json matches byte-for-byte."
+
+      # Lake-backed negative tests (e.g. a weakened locked theorem must fail `lake exe axioms`).
+      # docs-and-manifests has no Lean, so they would only ever skip there.
+      - name: Run Lake-backed proof inventory tests
+        if: hashFiles('lean/**/lakefile.toml', 'lean/**/lakefile.lean') != ''
+        env:
+          LEAN_CHECK_REQUIRE_LAKE: "1"
+        run: python3 -m unittest discover -s scripts -p test_proof_inventory.py -v
+
+  g2-lake-packages:
+    name: "G2 replay: list Lake packages"
+    if: github.event_name == 'pull_request'
+    needs: docs-and-manifests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      pkgs: ${{ steps.find.outputs.pkgs }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - id: find
+        run: |
+          set -euo pipefail
+          pkgs=$(find lean -mindepth 2 -maxdepth 2 \( -name 'lakefile.lean' -o -name 'lakefile.toml' \) -exec dirname {} \; | sort -u | jq -R . | jq -cs .)
+          echo "pkgs=$pkgs" >> "$GITHUB_OUTPUT"
+
+  g2-lake-check:
+    # Non-blocking (#83): replay each package through the kernel and the five bundled external
+    # checkers, and record time and memory before anyone makes this required.
+    name: "G2 replay (non-blocking): lake check --paranoid ${{ matrix.pkg }}"
+    needs: g2-lake-packages
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    # Each package took under 2 minutes on 2026-12-19; a hang should not hold a runner.
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        pkg: ${{ fromJSON(needs.g2-lake-packages.outputs.pkgs) }}
+    env:
+      PKG: ${{ matrix.pkg }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Install elan & Bubblewrap
+        run: |
+          set -euo pipefail
+          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          command -v bwrap || { sudo apt-get update -q && sudo apt-get install -y -q bubblewrap; }
+          # Ubuntu 24.04 AppArmor can block the unprivileged user namespaces bwrap needs.
+          if ! bwrap --unshare-all --ro-bind / / true; then
+            echo "::notice::bwrap failed; allowing unprivileged user namespaces for this runner"
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+            bwrap --unshare-all --ro-bind / / true
+          fi
+
+      - name: Build, check default-target coverage, run lake check --paranoid
+        run: |
+          set -euo pipefail
+          # Build from source only: a checked-out .lake (directory or symlink) or any other
+          # .olean could be counted as built by `lean_check.py` and replayed by `lake check`.
+          find lean \( -name .lake -o -name '*.olean' \) -prune -exec rm -rf {} +
+          (cd "$PKG" && lake build)
+          {
+            echo "| package | default-target coverage | lake check --paranoid | wall | peak RSS |"
+            echo "|---|---|---|---|---|"
+          } >> "$GITHUB_STEP_SUMMARY"
+          python3 -I scripts/lean_check.py "$PKG" --paranoid | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Test lean_check.py against Lake
+        if: matrix.pkg == 'lean/CoreLemmas'
+        env:
+          LEAN_CHECK_REQUIRE_LAKE: "1"
+        run: python3 -m unittest discover -s scripts -p test_lean_check.py -v
+
+      # The job is non-blocking, so its check shows green even when a step fails: say so.
+      - name: Report a failed replay
+        if: failure()
+        run: |
+          echo "::warning::G2 replay failed for $PKG (non-blocking); see the step logs above"
+          echo "**G2 replay failed for \`$PKG\` (non-blocking).**" >> "$GITHUB_STEP_SUMMARY"
+
+  # Extending package-wide *Spec.lean, lakefile.lean, and Axioms.lean G1 locks
+  # to the older G2 packages is tracked on #266.
   g1-spec-lock:
     name: "G1: Spec-Lock Integrity Check"
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - name: Checkout repository with base history
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Enforce read-only lock on CONSTITUTION.md, deny.toml, LEDGER.json, INCENTIVES.md, workflows & *Spec.lean
+      - name: Enforce read-only lock on CONSTITUTION.md, deny.toml, LEDGER.json, INCENTIVES.md, consensus registry, workflows & *Spec.lean
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # A merge_group event carries no labels, so read the queued PR's live ones. GitHub runs
+          # this once per queued PR: the ref names that PR, and base_sha is the entry ahead of it.
+          # Labels are read once, here: to stop a PR after this passes, remove it from the queue.
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            if ! [[ "$QUEUE_REF" =~ ^refs/heads/gh-readonly-queue/main/pr-([0-9]+)-[0-9a-f]{40}$ ]]; then
+              echo "::error::Cannot read the PR number from merge queue ref '$QUEUE_REF'."
+              exit 1
+            fi
+            # One label lookup may only cover one PR. The queue squashes, so its entry must be one
+            # commit whose only parent is the base; a merge commit could hold several PRs.
+            if [ "$(git show -s --format=%P "$HEAD_SHA")" != "$BASE_SHA" ]; then
+              echo "::error::Merge queue entry is not one squashed commit on its base; it may hold several PRs."
+              exit 1
+            fi
+            PR_LABELS=$(gh api "repos/$GITHUB_REPOSITORY/pulls/${BASH_REMATCH[1]}" --jq '[.labels[].name] | join(",")')
+          fi
           if echo ",$PR_LABELS," | grep -q ",spec-lock-approved,"; then
             echo "Maintainer override label 'spec-lock-approved' present; skipping G1 lock."
             exit 0
@@ -308,7 +523,7 @@ jobs:
           violations=()
           while IFS= read -r file; do
             case "$file" in
-              CONSTITUTION.md|deny.toml|LEDGER.json|INCENTIVES.md|.github/workflows/*|lean/monetary-invariants/MonetaryInvariants/*Spec.lean|lean/mersenne31/Mersenne31/*Spec.lean|lean/domain-merkle/DomainMerkle/*Spec.lean|lean/wire-codec/WireCodec/*Spec.lean|lean/consensus-rules/ConsensusRules/*Spec.lean)
+              CONSTITUTION.md|deny.toml|LEDGER.json|INCENTIVES.md|lean/consensus-registry.yaml|.github/workflows/*|lean/monetary-invariants/MonetaryInvariants/*Spec.lean|lean/mersenne31/Mersenne31/*Spec.lean|lean/domain-merkle/DomainMerkle/*Spec.lean|lean/wire-codec/WireCodec/*Spec.lean|lean/aegis-checker/*Spec.lean|lean/aegis-checker/lakefile.lean|lean/aegis-checker/Axioms.lean|lean/consensus-rules/*Spec.lean|lean/consensus-rules/lakefile.lean|lean/consensus-rules/Axioms.lean)
                 violations+=("$file")
                 ;;
             esac

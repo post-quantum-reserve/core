@@ -309,6 +309,99 @@ packages:
         spec_locked: false
         scope: extraction
         vector_samples: []
+  - name: aegis-checker
+    path: lean/aegis-checker
+    # Phase-1 reference checker (aegis/phone-verifier.md §11): rules port, PSBT reader, BIP32.
+    mapped_rust_crate: crates/aegis-check
+    vector_export_exe: export-vectors
+    verified_vectors_file: vectors/aegis_checker_vectors.json
+    inputs_export_exe: export-inputs
+    verified_inputs_file: vectors/aegis_checker_inputs.json
+    sparse_checkout_paths:
+      - lean/aegis-checker
+    locked_spec_files:
+      - lean/aegis-checker/AegisChecker/RulesSpec.lean
+    editable_proof_files:
+      - lean/aegis-checker/AegisChecker/RulesProofs.lean
+    scopes:
+      decoded_psbt: "Rules over an already decoded PSBT and the phone's own derived keys. Byte parsing, hashing, BIP32 derivation, signatures (§5.4) and the summary screen are outside."
+      vectors: "Hand-derived expectations for the 31 P01 cases, the honest baseline and one-rule cases, on toy scripts and keys. vectors/aegis_checker_vectors.json is the expectation-only manifest (name, decision, reasons); export-inputs writes the full vectors to vectors/aegis_checker_inputs.json, which crates/aegis-check replays decoded and as real PSBT bytes."
+    theorems:
+      - id: aegis_match_iff_no_findings
+        symbol: Aegis.Checker.match_iff_no_findings
+        statement_def: Aegis.Checker.MatchIffNoFindingsStmt
+        scope: decoded_psbt
+        vector_samples: []
+        status: verified
+      - id: aegis_reject_dominates
+        symbol: Aegis.Checker.reject_dominates
+        statement_def: Aegis.Checker.RejectDominatesStmt
+        scope: decoded_psbt
+        vector_samples: []
+        status: verified
+      - id: aegis_wait_only
+        symbol: Aegis.Checker.wait_only
+        statement_def: Aegis.Checker.WaitOnlyStmt
+        scope: decoded_psbt
+        vector_samples: []
+        status: verified
+      - id: aegis_waiver
+        symbol: Aegis.Checker.waiver
+        statement_def: Aegis.Checker.WaiverStmt
+        scope: decoded_psbt
+        vector_samples: []
+        status: verified
+      - id: aegis_statements_nonvacuous
+        symbol: Aegis.Checker.statements_nonvacuous
+        source: lean/aegis-checker/AegisChecker/RulesProofs.lean
+        spec_locked: false
+        scope: decoded_psbt
+        vector_samples: []
+        status: verified
+      - id: aegis_match_outputs
+        symbol: Aegis.Checker.match_outputs
+        statement_def: Aegis.Checker.MatchOutputsStmt
+        scope: decoded_psbt
+        vector_samples: []
+        status: verified
+      - id: aegis_match_amounts
+        symbol: Aegis.Checker.match_amounts
+        statement_def: Aegis.Checker.MatchAmountsStmt
+        scope: decoded_psbt
+        vector_samples: []
+        status: verified
+      - id: aegis_match_silent_fields
+        symbol: Aegis.Checker.match_silent_fields
+        statement_def: Aegis.Checker.MatchSilentFieldsStmt
+        scope: decoded_psbt
+        vector_samples: []
+        status: verified
+      - id: aegis_match_payee_amounts
+        symbol: Aegis.Checker.match_payee_amounts
+        statement_def: Aegis.Checker.MatchPayeeAmountsStmt
+        scope: decoded_psbt
+        vector_samples: []
+        status: verified
+      - id: aegis_vsize_wpkh_1_2
+        symbol: Aegis.Checker.Vectors.vsize_wpkh_1_2
+        source: lean/aegis-checker/AegisChecker/Vectors.lean
+        spec_locked: false
+        scope: vectors
+        vector_samples: []
+        status: verified
+      - id: aegis_vsize_tr_1_2
+        symbol: Aegis.Checker.Vectors.vsize_tr_1_2
+        source: lean/aegis-checker/AegisChecker/Vectors.lean
+        spec_locked: false
+        scope: vectors
+        vector_samples: []
+        status: verified
+      - id: aegis_all_vectors_pass
+        symbol: Aegis.Checker.Vectors.all_vectors_pass
+        source: lean/aegis-checker/AegisChecker/Vectors.lean
+        spec_locked: false
+        scope: vectors
+        vector_samples: [p01_vectors, rule_vectors]
         status: verified
   - name: consensus-rules
     path: lean/consensus-rules

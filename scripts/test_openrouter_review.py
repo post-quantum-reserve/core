@@ -11,8 +11,11 @@ import http.client
 import io
 import json
 import os
+import re
 import subprocess
+import sys
 import tempfile
+import textwrap
 import unittest
 from unittest import mock
 
@@ -337,6 +340,14 @@ class DisclosureTests(unittest.TestCase):
     def test_other_families_are_fine(self):
         self.assertIsNone(ds.check_disclosures("Assisted-by: Claude Opus 5.5\nCo-Authored-By: GPT-6 <x@y>"))
 
+    def test_refusal_exits_with_the_cannot_count_status(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "b").write_text("Assisted-by: Llama 4")
+            Path(d, "c").write_text("")
+            r = subprocess.run([sys.executable, "-I", str(Path(ds.__file__)), "disclosures", "meta",
+                                str(Path(d, "b")), str(Path(d, "c"))], capture_output=True, text=True)
+        self.assertEqual(r.returncode, ds.CANNOT_COUNT_EXIT)
+
     def test_meta_authored_pr_is_refused_for_muse_only(self):
         text = "Assisted-by: Muse Ember 1.1"
         self.assertIn("Muse (Meta) models helped write", ds.check_disclosures(text, "meta"))
@@ -359,26 +370,27 @@ class WorkflowTests(unittest.TestCase):
         self.assertIn('if [[ -z "$BASE_SHA" ]]; then', post)
         self.assertIn(".base.sha", post)
 
-    def test_automatic_runs_are_muse_on_same_repo_ready_prs_only(self):
-        trigger = WORKFLOW.split("\n  pull_request:\n", 1)[1].split("\npermissions:", 1)[0]
-        self.assertIn("branches: [main]", trigger)
-        self.assertIn("types: [opened, reopened, ready_for_review]", trigger)
-        self.assertNotIn("synchronize", trigger)
-        self.assertIn("!github.event.pull_request.draft", WORKFLOW)
-        self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", WORKFLOW)
-        self.assertIn('if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then\n            family=meta', WORKFLOW)
-        # The automatic run executes the PR branch's copy of this file, so it must stay
-        # same-repository only, and the header must say so (DeepSeek pass on 08703f4).
-        self.assertIn("uses the file as it is on the PR branch", WORKFLOW)
+    def test_no_automatic_runs(self):
+        # Reviews run only on request, once a fix session's head settles (review
+        # budget adopted 2026-12-21). Allowlist the triggers (Gemini pass on 67c8341).
+        triggers = WORKFLOW.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+        self.assertEqual(re.findall(r"(?m)^  ([^\s:#]+):", triggers), ["workflow_dispatch", "issue_comment"])
+        self.assertNotIn("skip", WORKFLOW)
+        self.assertNotIn("continue-on-error", WORKFLOW)
 
-    def test_automatic_run_skips_when_the_pr_changes_the_reviewer(self):
-        # The PR branch's workflow runs main's script; a PR changing either can skew
-        # (DeepSeek pass on 90d8f58). Every later step must honour the skip.
-        skew = WORKFLOW.split("- name: Skip an automatic run whose PR changes the review workflow or script", 1)[1]
-        self.assertIn("if: github.event_name == 'pull_request'", skew.split("- name:", 1)[0])
-        self.assertIn(".github/workflows/openrouter-review.yml scripts/openrouter_review.py", skew)
-        for step in skew.split("      - name: ")[1:]:
-            self.assertIn("steps.skew.outputs.skip != 'true'", step.split("\n        run:", 1)[0], step[:60])
+    def test_a_pass_that_cannot_count_fails_the_run(self):
+        step = WORKFLOW.split("- name: Check the PR's AI disclosures", 1)[1].split("      - name:", 1)[0]
+        self.assertNotIn("if:", step)
+        self.assertNotIn("continue-on-error", step)
+        root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "pr-body.txt").write_text("Assisted-by: Muse Ember 1.1")
+            Path(d, "pr-commits.txt").write_text("")
+            cmd = step.split("run: ", 1)[1].strip()
+            r = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", cmd], cwd=root,
+                               env=dict(os.environ, RUNNER_TEMP=d, FAMILY="meta"), capture_output=True, text=True)
+        self.assertEqual(r.returncode, ds.CANNOT_COUNT_EXIT)
+        self.assertIn("::error::", r.stderr)
 
     def test_comment_trigger_is_limited_to_trusted_associations(self):
         self.assertIn('fromJSON(\'["OWNER","MEMBER","COLLABORATOR"]\')', WORKFLOW)

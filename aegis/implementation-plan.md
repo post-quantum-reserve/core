@@ -2,6 +2,8 @@
 
 [Continuon Aegis](README.md) · Proposed engineering plan · December 2026
 
+> **On hold.** The 2027 treasury demonstration below belongs to the archived continuity draft (#199). The active work plan is the [phone verifier plan](phone-verifier.md#11-work-plan): a checker library first, then an Android app that checks PSBTs by QR before the owner signs on their existing hardware wallet. The regtest harness and Trezor emulator recordings serve that plan as the reference builder and test bed. The proof track (V5 on the decision kernel) stays active and is updated in [verification.md §3](verification.md#3-active-payment-verification-plan). Only the 2027 treasury demonstration is on hold.
+
 **Year-end demonstration.** A new operator takes over a synthetic Bitcoin treasury after 180 simulated days offline. The original app, provider and agent are gone. The former agent still holds valid orders. A replacement team reconstructs the spending limits, verifies an exact payment, checks a proof about the executable it rebuilt and completes a recovery on a private chain without the original software. No permission from Continuon is needed.
 
 Run the demonstration with the history complete, with operating orders withheld, and with evidence about reserve authority missing. The reader must tell the difference. A correct refusal is part of the demonstration.

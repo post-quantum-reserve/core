@@ -20,6 +20,7 @@ Learning: <decision and references> | <specific reason>
 - [ ] **Human Operator Comprehension:** I have reviewed every line of this diff and can defend the cryptographic/engineering trade-offs in review comments.
 - [ ] **Executable Red-Team Evidence (if Tier T4):** Includes a runnable failing test, fuzz input, benchmark, or Lean 4 counterexample (not prose-only).
 - [ ] **Repro-First Verification (if fixing a bug):** Captured a deterministic failing reproducer before the fix, confirmed it passes in debug and `--release` after the fix, and retained it as a regression test.
+- [ ] **Lessons reviewed:** For recurring defects and review blockers, list the lesson IDs and executable checks, distinguishing CI coverage from manual replay. Otherwise explain why no lesson applies.
 - [ ] **Repo Policy, Lessons & Skill Lint:** `python3 scripts/repo_lint.py --verbose` passes cleanly.
 - [ ] **G0 — License Audit:** `cargo deny check licenses` passes against `deny.toml`.
 - [ ] **G1 — Constitution & Spec-Lock:** No unauthorized weakening of `CONSTITUTION.md`, `deny.toml`, or locked `*Spec.lean` statements.
