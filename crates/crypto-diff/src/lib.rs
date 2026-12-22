@@ -11,12 +11,15 @@
 //!   against RustCrypto `sha3`.
 //! - SHA-256: `libcrux-sha2` against RustCrypto `sha2` and the clean-room
 //!   `pq_bench::sha256::sha256`.
+//! - BLAKE3: official `blake3` crate against the clean-room
+//!   `blake3_clean::hash`.
 //!
 //! The test suite in `tests/differential.rs` pins NIST known-answer values,
 //! a deterministic differential corpus over every input length `0..=4096`,
 //! and streaming/reset edge cases. See `README.md` for pinned versions and
 //! feature-flag policy.
 
+pub mod blake3_clean;
 pub mod slh_dsa;
 
 /// SHA3-256 via libcrux (one-shot).
@@ -59,4 +62,14 @@ pub fn sha256_rustcrypto(data: &[u8]) -> [u8; 32] {
 /// SHA-256 via the clean-room pq-bench implementation (one-shot).
 pub fn sha256_pq_bench(data: &[u8]) -> [u8; 32] {
     pq_bench::sha256::sha256(data)
+}
+
+/// BLAKE3 via the official blake3 crate (one-shot).
+pub fn blake3_official(data: &[u8]) -> [u8; 32] {
+    *blake3::hash(data).as_bytes()
+}
+
+/// BLAKE3 via the clean-room implementation (one-shot).
+pub fn blake3_clean_room(data: &[u8]) -> [u8; 32] {
+    blake3_clean::hash(data)
 }
