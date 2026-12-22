@@ -1276,4 +1276,13 @@ fn a_rescanned_settled_payment_holds_instead_of_matching() {
         let r = app.confirm_shown(&mut m, &psbt, &chain(NOW + 60), NOW + 60, None, Some("MATCH"));
         assert_ne!(r["result"], "show", "{r}");
     }
+    // DeepSeek on #340: a differing typed instruction still shows as REJECT
+    // and tampering, so the §7 warning and evidence are not lost.
+    let (mut app, mut m, txid, prev) = one_approval(false);
+    observe(&mut app, &mut m, &prev, &txid, NOW + 60);
+    let (psbt, _) = wallet_psbt(ALICE_SCRIPT, 5_000, 161);
+    let typed = aegis_jni::app::parse_intended(r#"{"payee":"Alice","sats":40000}"#).unwrap();
+    let r = app.check(&psbt, &chain(NOW + 60), NOW + 60, typed);
+    assert_eq!(r["decision"], "REJECT", "{r}");
+    assert_eq!(r["tampering"], true, "{r}");
 }
