@@ -1175,8 +1175,8 @@ fn decode_refuses_duplicate_and_oversized_transactions() {
     cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
     let b = cs.encode();
     let chain_len = u64::from_le_bytes(b[8..16].try_into().unwrap()) as usize;
-    // magic, chain, enrollment id, window, synced_at, tip.
-    let count_at = 16 + chain_len + 32 + 8 + 16;
+    // magic, chain, enrollment id, window, found, synced_at, tip.
+    let count_at = 16 + chain_len + 32 + 8 + 8 + 16;
     let n = u64::from_le_bytes(b[count_at..count_at + 8].try_into().unwrap());
     assert_eq!(n as usize, cs.snapshot().txs.len());
     // The first record, appended again.
@@ -1802,4 +1802,78 @@ fn spends_and_prev_txs_report_only_confirmed_owner_spends() {
     .unwrap();
     let s_unconf = cs_unconf.sync(&mut e_demoted, now(&f, "A")).unwrap();
     assert!(s_unconf.spends().is_empty());
+}
+
+// ------------------------------------------------------------ narrowed window (Codex on #305)
+
+#[test]
+fn narrowing_the_window_keeps_coins_already_found() {
+    // The model's chain A pays external 0, 3 and 6 with window 5. With window
+    // 2 a fresh scan would stop at index 5, before the coin at 6.
+    let f = fixture();
+    let t = now(&f, "A");
+    let cp = Checkpoint::default_for(Network::Regtest);
+    let narrow = PerChain {
+        external: 2,
+        internal: 2,
+    };
+    let mut cs = start(&f);
+    cs.sync(&mut server(&f, "A"), t).unwrap();
+    assert_matches(cs.snapshot(), &f["expected"]["A"]);
+
+    cs.set_window(narrow).unwrap();
+    cs.sync(&mut server(&f, "A"), t + 1).unwrap();
+    assert_matches(cs.snapshot(), &f["expected"]["A"]);
+    assert_eq!(cs.snapshot().window.external, 2);
+    let e6 = enrollment(&f).derive(Chain::External, 6).unwrap().script;
+    let acc = cs.snapshot().account(&enrollment(&f), narrow);
+    assert!(acc.keys.iter().any(|k| k.script == e6));
+
+    // The store keeps it too, and so does a sync after reading it back.
+    let mut cfg = config(&f);
+    cfg.window = narrow;
+    let mut back =
+        ChainSource::decode(&cs.encode(), Network::Regtest, cp, enrollment(&f), cfg).unwrap();
+    assert_eq!(back, cs);
+    back.sync(&mut server(&f, "A"), t + 2).unwrap();
+    assert_matches(back.snapshot(), &f["expected"]["A"]);
+
+    // A server that once hides every history does not make the phone forget
+    // where to look.
+    let hiding = FakeServer::new(&f["servers"]["A"]).with_hook(|m, _, r| {
+        if m.ends_with("get_history") {
+            *r = json!([]);
+        }
+    });
+    back.sync(&mut Electrum::connect(hiding).unwrap(), t + 3)
+        .unwrap();
+    assert_eq!(back.snapshot().highest_used.external, None);
+    let mut back =
+        ChainSource::decode(&back.encode(), Network::Regtest, cp, enrollment(&f), cfg).unwrap();
+    back.sync(&mut server(&f, "A"), t + 4).unwrap();
+    assert_matches(back.snapshot(), &f["expected"]["A"]);
+
+    // A stored count past the checker's account limit is refused, not walked.
+    // It follows the magic, the header store, the enrollment id and the window.
+    let mut b = back.encode();
+    let at = 8 + 8 + back.chain().encode().len() + 32 + 8;
+    assert_eq!(b[at..at + 4], 12u32.to_le_bytes(), "external/11 is pending");
+    b[at..at + 4].copy_from_slice(&100_001u32.to_le_bytes());
+    assert_eq!(
+        ChainSource::decode(&b, Network::Regtest, cp, enrollment(&f), cfg).unwrap_err(),
+        Error::Store("found".to_string())
+    );
+
+    // It is not a wider window: a phone that never found index 6 still stops
+    // at H + 2.
+    let mut fresh = ChainSource::init(
+        &mut server(&f, "A"),
+        enrollment(&f),
+        Network::Regtest,
+        cp,
+        cfg,
+    )
+    .unwrap();
+    fresh.sync(&mut server(&f, "A"), t).unwrap();
+    assert_eq!(fresh.snapshot().highest_used.external, Some(3));
 }
