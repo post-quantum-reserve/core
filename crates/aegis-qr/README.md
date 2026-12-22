@@ -58,7 +58,7 @@ The fountain code uses `f64`, because BCR-2024-001 defines its degree sampler in
 
 ## Dependencies
 
-`sha2` 0.10 (MIT OR Apache-2.0) seeds the fountain PRNG, as the spec requires. `miniz_oxide` 0.8 (MIT OR Zlib OR Apache-2.0) with its dependency `adler2` (0BSD OR MIT OR Apache-2.0) inflates BBQr `Z` data. Each offers a licence in the [`deny.toml`](../../deny.toml) allowlist (CI gate G0 runs `cargo deny check licenses`).
+`sha2` 0.10 (MIT OR Apache-2.0) seeds the fountain PRNG, as the spec requires. `miniz_oxide` 0.8 (MIT OR Zlib OR Apache-2.0) with its dependency `adler2` (0BSD OR MIT OR Apache-2.0) inflates BBQr `Z` data. `k256` 0.13 (MIT OR Apache-2.0, `arithmetic` feature only) checks that an exported Bitcoin public key is a point on secp256k1; `aegis-check` already uses it, and its README explains why that is outside Constitution §2.1. Each, with its own dependencies, offers a licence in the [`deny.toml`](../../deny.toml) allowlist (CI gate G0 runs `cargo deny check licenses`).
 
 ## Provenance
 

@@ -352,13 +352,16 @@ fn bound(h: Option<u32>, window: u32, found: u32) -> u64 {
 
 /// `found` raised to cover every used index of a scan. An unconfirmed claim
 /// counts, so a pending payment is not lost by narrowing. It cannot stretch
-/// the scan: a used index is always one that was scanned already.
+/// the scan: a used index is always one that was scanned already. Capped at
+/// `MAX_ACCOUNT_KEYS`, past which the checker derives no account, so `decode`
+/// reads back everything `sync` can store.
 fn raise(found: PerChain<u32>, used: &[UsedScript]) -> PerChain<u32> {
     let top = |c: Chain| {
         used.iter()
             .filter(|u| u.chain == c)
             .map(|u| u.index + 1)
             .fold(found.get(c), u32::max)
+            .min(MAX_ACCOUNT_KEYS)
     };
     PerChain {
         external: top(Chain::External),
@@ -888,5 +891,25 @@ impl<'a> Rd<'a> {
         let n = self.u64()?;
         let n = usize::try_from(n).map_err(|_| Error::Store("length".to_string()))?;
         self.take(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn found_stops_at_the_account_limit() {
+        // decode accepts up to 100,000, so raise must never pass it.
+        for (index, want) in [(99_998, 99_999), (99_999, 100_000), (100_000, 100_000)] {
+            let used = [UsedScript {
+                chain: Chain::External,
+                index,
+                script: Vec::new(),
+                confirmed: true,
+            }];
+            let f = raise(ZERO, &used);
+            assert_eq!((f.external, f.internal), (want, 0), "index {index}");
+        }
     }
 }
