@@ -25,8 +25,10 @@
 //!   to mark approvals mined or voided and release reservations after 6 blocks.
 //! * `check-signed`: verifies a returned signed PSBT, finalized PSBT, or raw
 //!   signed transaction against the approved unsigned PSBT (§5.4), emitting the
-//!   verified broadcast transaction hex only on `MATCH` and surfacing §7 step 5
-//!   emergency self-transfer guidance on post-sign tampering.
+//!   verified broadcast transaction hex only on `MATCH` (and optionally
+//!   broadcasting it via `--electrum` when `--broadcast` is given, §3.1 / §8.2)
+//!   and surfacing §7 step 5 emergency self-transfer guidance on post-sign
+//!   tampering.
 //! * `add-payee`, `add-payee-address`, `remove-payee`: durable §4.2 payee-book
 //!   administration with network-bound address / BIP 21 QR decoding, owner-script
 //!   refusal across active and pending windows, ≥24h cooling-off dating on
@@ -59,7 +61,8 @@ use aegis_qr::ur::UrEncoder;
 use serde_json::Value;
 
 use crate::chain_sync::{
-    apply_chain_options, parse_timeout_ms_arg, ChainOverlayResult, ChainSyncOpts, SyncedSpends,
+    apply_chain_options, broadcast_raw_tx, parse_timeout_ms_arg, ChainOverlayResult, ChainSyncOpts,
+    SyncedSpends,
 };
 use crate::codec::{
     base64_encode, format_display_txid, hex_encode, load_input_bytes, parse_display_txid,
@@ -76,9 +79,10 @@ use crate::evidence::{
     EMERGENCY_SELF_SPEND_ADVISORY,
 };
 use crate::report::{
-    decision_exit_code, decision_name, finding_label, malformed_detail, render_signed_json,
-    render_summary_human, render_summary_json, render_undecoded, signed_finding_tag, EXIT_ERROR,
-    EXIT_HOLD, EXIT_MATCH, EXIT_REJECT, EXIT_WAIT,
+    decision_exit_code, decision_name, finding_label, malformed_detail,
+    render_signed_broadcast_json, render_signed_json, render_summary_human, render_summary_json,
+    render_undecoded, signed_finding_tag, EXIT_ERROR, EXIT_HOLD, EXIT_MATCH, EXIT_REJECT,
+    EXIT_WAIT,
 };
 use crate::state_store::{check_payees_against_account, JsonStateStore};
 
@@ -159,6 +163,9 @@ CHECK / CHECK-SIGNED OPTIONS:
   --disallow-rbf                                   Check with rules.allow_rbf = false
   --allow-rbf <true|false>                         Check with rules.allow_rbf overridden
                                                    (this run only; never written to --state)
+  --broadcast                                      (check-signed only; requires --state and
+                                                   --electrum) Submit verified raw tx ONLY on
+                                                   MATCH (§3.1, §8.2)
 
 CHECK / CONFIRM / CHECK-SIGNED OPTIONS:
   --export-evidence <file.json>                    Export §7 evidence when the checked payload is REJECTed
@@ -1289,6 +1296,7 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
     let mut signed_path: Option<&str> = None;
     let mut evidence_path: Option<&str> = None;
     let mut as_json = false;
+    let mut broadcast = false;
     let mut overrides = CommonOverrides::default();
 
     let mut i = 0;
@@ -1309,6 +1317,7 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
                 evidence_path = Some(next_arg(args, &mut i, "--export-evidence")?);
             }
             "--json" => as_json = true,
+            "--broadcast" => broadcast = true,
             "--intended" => {
                 overrides.intended = Some(next_arg(args, &mut i, "--intended")?.to_string());
             }
@@ -1339,6 +1348,18 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
         .ok_or_else(|| CliError::Usage("'check-signed' requires --approved-psbt <file>".into()))?;
     let signed_file = signed_path
         .ok_or_else(|| CliError::Usage("'check-signed' requires --signed <file|->".into()))?;
+    let broadcast_addr = if broadcast {
+        if state_path.is_none() {
+            return Err(CliError::Usage(
+                "'check-signed --broadcast' requires --state <state.json>".into(),
+            ));
+        }
+        Some(overrides.chain.electrum.clone().ok_or_else(|| {
+            CliError::Usage("'check-signed --broadcast' requires --electrum <host:port>".into())
+        })?)
+    } else {
+        None
+    };
 
     let (loaded, chain_res) =
         load_context_with_overrides_and_chain(ctx_file, &overrides, state_path)?;
@@ -1511,6 +1532,119 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
     }
 
     let exit_code = decision_exit_code(sc.decision);
+    if let Some(addr) = broadcast_addr.as_deref() {
+        let expected_txid = approved.tx().txid();
+        return match (sc.decision, sc.tx.as_deref()) {
+            (Decision::Matched, Some(tx_bytes)) => {
+                // Fail closed (§8.2): if live `--electrum` sync fell back to
+                // `--chain-cache`, refuse to open a broadcast session rather
+                // than submitting after a failed live sync. Note: an echoed
+                // txid confirms server submission receipt only, not network
+                // propagation or mining (confirmed later via sync-chain).
+                let bcast_outcome = if chain_res.synced_spends.is_none() {
+                    Err(
+                        "live electrum sync failed; refusing to broadcast after offline fallback"
+                            .to_string(),
+                    )
+                } else {
+                    match broadcast_raw_tx(addr, overrides.chain.timeout_ms, tx_bytes) {
+                        Ok(txid) if txid == expected_txid => Ok(txid),
+                        Ok(other) => Err(format!(
+                            "broadcast txid mismatch ({})",
+                            format_display_txid(&other)
+                        )),
+                        Err(err) => Err(format!("{err:?}")),
+                    }
+                };
+                match bcast_outcome {
+                    Ok(txid) => {
+                        if as_json {
+                            let text = render_signed_broadcast_json(
+                                Decision::Matched,
+                                &sc,
+                                Some(txid),
+                                Some(tx_bytes),
+                                true,
+                                None,
+                            );
+                            Ok(RunOutput {
+                                exit_code: EXIT_MATCH,
+                                stdout: text.into_bytes(),
+                                stderr: format!("{}{ev_warn}", chain_res.warning),
+                            })
+                        } else {
+                            Ok(RunOutput {
+                                exit_code: EXIT_MATCH,
+                                stdout: format!("{}\n", hex_encode(tx_bytes)).into_bytes(),
+                                stderr: format!(
+                                    "{}BROADCAST: {}\n",
+                                    chain_res.warning,
+                                    format_display_txid(&txid)
+                                ),
+                            })
+                        }
+                    }
+                    Err(reason) => {
+                        let stderr =
+                            format!("{}HOLD: broadcast failed ({reason})\n", chain_res.warning);
+                        if as_json {
+                            let text = render_signed_broadcast_json(
+                                Decision::Hold,
+                                &sc,
+                                Some(expected_txid),
+                                None,
+                                false,
+                                Some(&reason),
+                            );
+                            Ok(RunOutput {
+                                exit_code: EXIT_HOLD,
+                                stdout: text.into_bytes(),
+                                stderr,
+                            })
+                        } else {
+                            Ok(RunOutput {
+                                exit_code: EXIT_HOLD,
+                                stdout: Vec::new(),
+                                stderr,
+                            })
+                        }
+                    }
+                }
+            }
+            (d, _) => {
+                if as_json {
+                    let text = render_signed_broadcast_json(d, &sc, None, None, false, None);
+                    return Ok(RunOutput {
+                        exit_code,
+                        stdout: text.into_bytes(),
+                        stderr: format!("{}{ev_warn}", chain_res.warning),
+                    });
+                }
+                let reasons: Vec<&str> = sc.findings.iter().map(signed_finding_tag).collect();
+                let mut msg = format!(
+                    "{}{}: signed return refused ({})\n",
+                    chain_res.warning,
+                    decision_name(d),
+                    reasons.join(", ")
+                );
+                if sc.findings.iter().any(is_postsign_tampering) {
+                    msg.push_str(&format!("TAMPERING ALERT: {COMPROMISE_ADVISORY}\n"));
+                }
+                if needs_emergency_self_spend(&sc.findings) {
+                    msg.push_str(&format!(
+                        "EMERGENCY ACTION: {EMERGENCY_SELF_SPEND_ADVISORY}\n"
+                    ));
+                }
+                msg.push_str(&ev_warn);
+                Ok(RunOutput {
+                    exit_code,
+                    stdout: Vec::new(),
+                    stderr: msg,
+                })
+            }
+        };
+    }
+
     if as_json {
         let txid = (sc.decision == Decision::Matched).then(|| approved.tx().txid());
         let text = render_signed_json(&sc, txid);

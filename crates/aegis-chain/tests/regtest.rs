@@ -1877,3 +1877,264 @@ fn narrowing_the_window_keeps_coins_already_found() {
     fresh.sync(&mut server(&f, "A"), t).unwrap();
     assert_eq!(fresh.snapshot().highest_used.external, Some(3));
 }
+
+// ------------------------------------------------------------ broadcast (§3.1 step 4, §8.2)
+
+#[test]
+fn electrum_broadcast_verifies_raw_tx_boundaries_and_server_echoed_txid() {
+    use aegis_check::rules::{OutPoint, TxOut};
+    use aegis_check::tx::{Tx, TxIn};
+
+    let f = fixture();
+    let sample_hex = f["servers"]["A"]["txs"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()
+        .as_str()
+        .unwrap();
+    let sample_raw = hex(sample_hex);
+    let sample_txid = aegis_check::tx::parse_tx(&sample_raw, true).unwrap().txid();
+
+    // 1. Valid raw transaction broadcasts once and checks the echoed display txid.
+    let mut e = Electrum::connect(FakeServer::new(&f["servers"]["A"])).unwrap();
+    assert_eq!(e.broadcast(&sample_raw).unwrap(), sample_txid);
+    let fs = e.into_inner();
+    assert_eq!(
+        fs.calls
+            .iter()
+            .filter(|(m, _)| m == "blockchain.transaction.broadcast")
+            .count(),
+        1
+    );
+
+    // 2. Empty, malformed, trailing-byte, and zero-output transactions are refused locally
+    //    before sending any broadcast RPC.
+    let no_outputs_raw = {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&2u32.to_le_bytes());
+        raw.push(1);
+        raw.extend_from_slice(&[0x11; 32]);
+        raw.extend_from_slice(&0u32.to_le_bytes());
+        raw.push(0);
+        raw.extend_from_slice(&u32::MAX.to_le_bytes());
+        raw.push(0); // 0 outputs
+        raw.extend_from_slice(&0u32.to_le_bytes());
+        raw
+    };
+    let mut trailing = sample_raw.clone();
+    trailing.push(0x00);
+
+    let mut e = Electrum::connect(FakeServer::new(&f["servers"]["A"])).unwrap();
+    for bad in [
+        &[][..],
+        &[0xde, 0xad, 0xbe, 0xef][..],
+        &trailing,
+        &no_outputs_raw,
+    ] {
+        assert!(
+            matches!(
+                e.broadcast(bad),
+                Err(Error::Invalid(Invalid::BadTransaction(_)))
+            ),
+            "expected BadTransaction for len={}",
+            bad.len()
+        );
+    }
+
+    // 3. 64-byte witness-stripped transactions (both non-SegWit 64 B and SegWit >64 B
+    //    whose stripped form is 64 B, CVE-2017-12842) are refused locally before sending.
+    let base_64 = Tx {
+        version: 2,
+        inputs: vec![TxIn {
+            prevout: OutPoint {
+                txid: [0x22; 32],
+                vout: 0,
+            },
+            script_sig: vec![0x51, 0x51, 0x51, 0x51], // 4 B -> 4 + 1 + 45 + 1 + 9 + 4 = 64 B
+            sequence: u32::MAX,
+            witness: Vec::new(),
+        }],
+        outputs: vec![TxOut {
+            value: 1_000,
+            script: Vec::new(),
+        }],
+        locktime: 0,
+    };
+    let non_segwit_64 = base_64.serialize();
+    assert_eq!(non_segwit_64.len(), 64);
+    let mut segwit_64 = base_64;
+    segwit_64.inputs[0].witness = vec![vec![0x01, 0x02, 0x03]];
+    let segwit_raw = segwit_64.serialize();
+    assert!(segwit_raw.len() > 64);
+    assert_eq!(segwit_64.serialize_no_witness().len(), 64);
+
+    for raw in [&non_segwit_64, &segwit_raw] {
+        let txid = aegis_check::tx::parse_tx(raw, true).unwrap().txid();
+        assert_eq!(
+            e.broadcast(raw),
+            Err(Error::Invalid(Invalid::SuspiciousTransaction(txid)))
+        );
+    }
+
+    // 3b. Exact n-1 / n+1 stripped-size boundaries (L-261216-9he4): 63 B and 65 B
+    //     witness-stripped transactions are accepted, killing `<= 64` and `>= 64` mutants.
+    for script_sig_len in [3usize, 5usize] {
+        let t = Tx {
+            version: 2,
+            inputs: vec![TxIn {
+                prevout: OutPoint {
+                    txid: [0x23; 32],
+                    vout: 0,
+                },
+                script_sig: vec![0x51; script_sig_len], // 60 + script_sig_len -> 63 B and 65 B
+                sequence: u32::MAX,
+                witness: Vec::new(),
+            }],
+            outputs: vec![TxOut {
+                value: 1_000,
+                script: Vec::new(),
+            }],
+            locktime: 0,
+        };
+        let raw = t.serialize();
+        assert_eq!(raw.len(), 60 + script_sig_len);
+        let mut e_adj = Electrum::connect(FakeServer::new(&f["servers"]["A"])).unwrap();
+        assert_eq!(e_adj.broadcast(&raw).unwrap(), t.txid());
+    }
+
+    // 4. Exact MAX_TX_BYTES (1,000,000 B) succeeds; MAX_TX_BYTES + 1 (1,000,001 B)
+    //    is refused with TooMuchData before sending.
+    let tx_of_len = |target: usize| -> Vec<u8> {
+        // Overhead with 3-byte CompactSize (`0xfe` + u32 for >= 65,536 -> 5 bytes):
+        // version(4) + n_in(1) + prevout(36) + script_sig(0 -> 1) + seq(4) + n_out(1)
+        // + value(8) + script_len_compact(5) + script(S) + locktime(4) = 64 + S.
+        let script_len = target - 64;
+        assert!(script_len > 0xffff);
+        let t = Tx {
+            version: 2,
+            inputs: vec![TxIn {
+                prevout: OutPoint {
+                    txid: [0x33; 32],
+                    vout: 0,
+                },
+                script_sig: Vec::new(),
+                sequence: u32::MAX,
+                witness: Vec::new(),
+            }],
+            outputs: vec![TxOut {
+                value: 10_000,
+                script: vec![0x6a; script_len],
+            }],
+            locktime: 0,
+        };
+        let b = t.serialize();
+        assert_eq!(b.len(), target);
+        b
+    };
+    let over_max = tx_of_len(aegis_chain::wallet::MAX_TX_BYTES + 1);
+    assert_eq!(e.broadcast(&over_max), Err(Error::TooMuchData));
+    // Confirm NONE of the local refusals in steps 2–4 ever emitted a broadcast RPC.
+    assert!(
+        e.into_inner()
+            .calls
+            .iter()
+            .all(|(m, _)| m != "blockchain.transaction.broadcast"),
+        "local broadcast refusals must never touch the transport"
+    );
+
+    let at_max = tx_of_len(aegis_chain::wallet::MAX_TX_BYTES);
+    let at_max_txid = aegis_check::tx::parse_tx(&at_max, true).unwrap().txid();
+    let mut e_max = Electrum::connect(FakeServer::new(&f["servers"]["A"])).unwrap();
+    assert_eq!(e_max.broadcast(&at_max).unwrap(), at_max_txid);
+
+    // 5. Dishonest server echoing a different txid -> Invalid::TxidMismatch(expected).
+    let wrong_hex = "11".repeat(32);
+    let lying = FakeServer::new(&f["servers"]["A"]).with_hook(move |m, _, r| {
+        if m == "blockchain.transaction.broadcast" {
+            *r = json!(wrong_hex.clone());
+        }
+    });
+    let mut e_lie = Electrum::connect(lying).unwrap();
+    assert_eq!(
+        e_lie.broadcast(&sample_raw),
+        Err(Error::Invalid(Invalid::TxidMismatch(sample_txid)))
+    );
+
+    // 6. Malformed non-hash reply -> Error::Protocol; JSON-RPC error -> Error::Server.
+    let bad_shape = FakeServer::new(&f["servers"]["A"]).with_hook(|m, _, r| {
+        if m == "blockchain.transaction.broadcast" {
+            *r = json!("not-a-txid");
+        }
+    });
+    let mut e_proto = Electrum::connect(bad_shape).unwrap();
+    assert!(matches!(
+        e_proto.broadcast(&sample_raw),
+        Err(Error::Protocol(_))
+    ));
+
+    let mut err_state = f["servers"]["A"].clone();
+    err_state["broadcast_error"] = json!("bad-txns-inputs-missingorspent");
+    let mut e_srv = Electrum::connect(FakeServer::new(&err_state)).unwrap();
+    assert_eq!(
+        e_srv.broadcast(&sample_raw),
+        Err(Error::Server("bad-txns-inputs-missingorspent".into()))
+    );
+
+    // 7. Exact SMALL_REPLY (8192 B) reply line succeeds; SMALL_REPLY + 1 (8193 B) -> TooMuchData.
+    let make_padded_reply = |target_len: usize| -> String {
+        let base = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "pad": "",
+            "result": aegis_chain::hash_to_display_hex(&sample_txid),
+        })
+        .to_string();
+        let pad = "a".repeat(target_len - base.len());
+        let line = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "pad": pad,
+            "result": aegis_chain::hash_to_display_hex(&sample_txid),
+        })
+        .to_string();
+        assert_eq!(line.len(), target_len);
+        line
+    };
+    struct PrebakedBroadcast(String);
+    impl aegis_chain::electrum::Transport for PrebakedBroadcast {
+        fn send(&mut self, line: &str) -> Result<(), Error> {
+            let v: Value = serde_json::from_str(line).unwrap();
+            if v["method"] == "server.version" {
+                return Ok(());
+            }
+            assert_eq!(v["method"], "blockchain.transaction.broadcast");
+            Ok(())
+        }
+        fn recv(&mut self) -> Result<String, Error> {
+            if self.0.starts_with("V:") {
+                let rest = self.0.split_off(2);
+                self.0 = rest;
+                return Ok(
+                    json!({"jsonrpc": "2.0", "id": 0, "result": ["FakeServer 1.0", "1.4"]})
+                        .to_string(),
+                );
+            }
+            Ok(self.0.clone())
+        }
+    }
+    let mut e_8192 = Electrum::connect(PrebakedBroadcast(format!(
+        "V:{}",
+        make_padded_reply(aegis_chain::electrum::SMALL_REPLY)
+    )))
+    .unwrap();
+    assert_eq!(e_8192.broadcast(&sample_raw), Ok(sample_txid));
+
+    let mut e_8193 = Electrum::connect(PrebakedBroadcast(format!(
+        "V:{}",
+        make_padded_reply(aegis_chain::electrum::SMALL_REPLY + 1)
+    )))
+    .unwrap();
+    assert_eq!(e_8193.broadcast(&sample_raw), Err(Error::TooMuchData));
+}
