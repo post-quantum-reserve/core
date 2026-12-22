@@ -1,0 +1,715 @@
+import AegisChecker.RulesSpec
+import AegisChecker.ApprovalSpec
+
+/-!
+# Aegis phone verifier: multi-transaction accounting, holds, and store atomicity
+
+Models `tally` (`crates/aegis-check/src/rules.rs`) and `State`
+(`crates/aegis-check/src/state.rs`) over exact `Nat` amounts and timestamps.
+
+These are proofs about this model, not about the Rust code. The replay of
+`vectors/aegis_lifecycle_traces.json` compares the two on the listed traces only.
+Known differences: Rust times are `u64` and stored sums saturate, where `Nat`
+is unbounded, and a store failure here carries no error value.
+-/
+namespace Aegis.Accounting
+
+open Aegis.Checker
+open Aegis.Approval
+
+abbrev Txid := Bytes
+
+def loosenDelay : Nat := day
+def month : Nat := 30 * day
+def releaseConfirmations : Nat := 6
+def maxWindow : Nat := 1000
+
+def listMax? : List Nat → Option Nat
+  | [] => none
+  | x :: xs => some (xs.foldl max x)
+
+def listMin? : List Nat → Option Nat
+  | [] => none
+  | x :: xs => some (xs.foldl min x)
+
+/-! ## Payee book, settings, and `tally` (§4.2, §4.3, §5.2, §5.3) -/
+
+inductive Method where
+  | scanned
+  | typedAndConfirmed
+  deriving DecidableEq, Repr
+
+structure PayeeAddress where
+  script : Bytes
+  addedAt : Nat
+  method : Method
+  deriving DecidableEq, Repr
+
+structure PayeeEntry where
+  name : String
+  addresses : List PayeeAddress
+  coolingOff : Nat
+  cap : Option Nat
+  dayCap : Option Nat
+  monthCap : Option Nat
+  deriving DecidableEq, Repr
+
+/-- Update the first payee entry matching `name` (`State::entry_mut` in Rust). -/
+def updateFirstPayee (n : String) (f : PayeeEntry → PayeeEntry) :
+    List PayeeEntry → List PayeeEntry
+  | [] => []
+  | e :: es => if e.name == n then f e :: es else e :: updateFirstPayee n f es
+
+/-- Cooling-off starts at the newest address paid by `p`, or the earliest
+enrolled address if none is paid (`crates/aegis-check/src/state.rs:79-96`). -/
+def PayeeEntry.forTx (e : PayeeEntry) (p : Psbt) : Payee :=
+  let paidTimes := (e.addresses.filter (fun a =>
+    p.outputs.any (fun o => o.txout.script == a.script))).map PayeeAddress.addedAt
+  let firstTime := listMin? (e.addresses.map PayeeAddress.addedAt)
+  let enrolled := ((listMax? paidTimes).orElse (fun _ => firstTime)).getD 0
+  { name := e.name
+    scripts := e.addresses.map PayeeAddress.script
+    enrolledAt := enrolled
+    coolingOff := e.coolingOff
+    cap := e.cap
+    dayCap := e.dayCap
+    monthCap := e.monthCap }
+
+structure PerChain (α : Type) where
+  external : α
+  internal : α
+  deriving DecidableEq, Repr
+
+def PerChain.get {α : Type} (w : PerChain α) : Chain → α
+  | .external => w.external
+  | .internal => w.internal
+
+inductive Setting where
+  | feeRateCap (v : Nat)
+  | feeCap (v : Nat)
+  | paymentCap (v : Nat)
+  | dayCap (v : Nat)
+  | monthCap (v : Nat)
+  | allowRbf (v : Bool)
+  | window (c : Chain) (v : Nat)
+  | payeeCap (name : String) (v : Option Nat)
+  | payeeDayCap (name : String) (v : Option Nat)
+  | payeeMonthCap (name : String) (v : Option Nat)
+  | coolingOff (name : String) (v : Nat)
+  deriving DecidableEq, Repr
+
+def Setting.payee? : Setting → Option String
+  | .payeeCap n _ | .payeeDayCap n _ | .payeeMonthCap n _ | .coolingOff n _ => some n
+  | _ => none
+
+def Setting.sameTarget : Setting → Setting → Bool
+  | .feeRateCap _, .feeRateCap _ => true
+  | .feeCap _, .feeCap _ => true
+  | .paymentCap _, .paymentCap _ => true
+  | .dayCap _, .dayCap _ => true
+  | .monthCap _, .monthCap _ => true
+  | .allowRbf _, .allowRbf _ => true
+  | .window a _, .window b _ => a == b
+  | .payeeCap a _, .payeeCap b _ => a == b
+  | .payeeDayCap a _, .payeeDayCap b _ => a == b
+  | .payeeMonthCap a _, .payeeMonthCap b _ => a == b
+  | .coolingOff a _, .coolingOff b _ => a == b
+  | _, _ => false
+
+def optLooser : Option Nat → Option Nat → Bool
+  | some _, none => true
+  | some o, some n => decide (o < n)
+  | none, _ => false
+
+structure Tally where
+  debit : Nat
+  paid : List (String × Nat)
+  ownerScripts : List Bytes
+  deriving DecidableEq, Repr
+
+def dedupPayeeAmounts (ctx : Context) (p : Psbt) : List Payee → List String → List (String × Nat)
+  | [], _ => []
+  | e :: es, seen =>
+    if seen.contains e.name then
+      dedupPayeeAmounts ctx p es seen
+    else
+      let amt := paidTo ctx p e
+      let rest := dedupPayeeAmounts ctx p es (e.name :: seen)
+      if 0 < amt then (e.name, amt) :: rest else rest
+
+/-- Lean mirror of `crates/aegis-check/src/rules.rs::tally`. -/
+def tally (ctx : Context) (p : Psbt) : Option Tally := do
+  let fs ← fundingAll ctx p
+  let inSum := sumValues fs
+  let outSum := sumValues (p.outputs.map Output.txout)
+  if inSum ≤ maxMoney ∧ outSum ≤ inSum then
+    let debit := if ownerOnly ctx p then 0 else inSum - ownerReturn ctx p
+    let paid := dedupPayeeAmounts ctx p ctx.payees []
+    let ownerScripts := (p.outputs.filter (fun o =>
+      isChange ctx p o || isSelf ctx p o)).map (fun o => o.txout.script)
+    some { debit, paid, ownerScripts }
+  else
+    none
+
+/-! ## Persistent `State` and `Store` transitions -/
+
+structure ApprovalRecord where
+  txid : Txid
+  confirmedAt : Nat
+  debit : Nat
+  paid : List (String × Nat)
+  reserved : List Bytes
+  inputs : List OutPoint
+  status : Status
+  hold : Option HoldRecord
+  releaseAt : Nat
+  intended : Option Intended
+
+structure State where
+  payees : List PayeeEntry
+  rules : Rules
+  window : PerChain Nat
+  pending : List (Nat × Setting)
+  approvals : List ApprovalRecord
+  spent : List Txid
+
+structure External where
+  now : Nat
+  account : Account
+  chain : ChainState
+  intended : Option Intended
+
+def External.clocks (ext : External) : Clocks :=
+  { phone := ext.now, mtp := ext.chain.mtp }
+
+def rulesEq (a b : Rules) : Bool :=
+  a.feeRateCap == b.feeRateCap && a.feeCap == b.feeCap &&
+  a.paymentCap == b.paymentCap && a.dayCap == b.dayCap &&
+  a.monthCap == b.monthCap && a.allowRbf == b.allowRbf
+
+def holdEq : Option HoldRecord → Option HoldRecord → Bool
+  | none, none => true
+  | some a, some b =>
+    a.txid == b.txid && a.confirmedAt == b.confirmedAt &&
+    a.tipAtConfirm == b.tipAtConfirm && a.caps == b.caps
+  | _, _ => false
+
+def recordEq (a b : ApprovalRecord) : Bool :=
+  a.txid == b.txid && a.confirmedAt == b.confirmedAt && a.debit == b.debit &&
+  a.paid == b.paid && a.reserved == b.reserved && a.inputs == b.inputs &&
+  a.status == b.status && holdEq a.hold b.hold &&
+  a.releaseAt == b.releaseAt && a.intended == b.intended
+
+def listEqBy {α : Type} (eq : α → α → Bool) : List α → List α → Bool
+  | [], [] => true
+  | x :: xs, y :: ys => eq x y && listEqBy eq xs ys
+  | _, _ => false
+
+def stateEq (a b : State) : Bool :=
+  a.payees == b.payees && rulesEq a.rules b.rules && a.window == b.window &&
+  a.pending == b.pending && listEqBy recordEq a.approvals b.approvals &&
+  a.spent == b.spent
+
+def capKind? : Finding → Option CapKind
+  | .payeeCapExceeded n => some (.payee n)
+  | .payeeDayCapExceeded n => some (.payeeDay n)
+  | .payeeMonthCapExceeded n => some (.payeeMonth n)
+  | .paymentCapExceeded _ => some .payment
+  | .dayCapExceeded _ => some .day
+  | .monthCapExceeded _ => some .month
+  | _ => none
+
+def coolingEndForPaid (ctx : Context) (paid : List (String × Nat)) : Nat :=
+  let ends := (ctx.payees.filter (fun e =>
+    paid.any (fun q => q.1 == e.name))).map (fun e =>
+      e.enrolledAt + max e.coolingOff day)
+  (listMax? ends).getD 0
+
+def applyEventRecords (txid : Txid) (ev : Event) :
+    List ApprovalRecord → List ApprovalRecord × Bool × Bool
+  | [] => ([], false, false)
+  | a :: rest =>
+    let (rest', applied, tomb) := applyEventRecords txid ev rest
+    if a.txid != txid then
+      (a :: rest', applied, tomb)
+    else
+      match step a.status ev with
+      | none => (a :: rest', applied, tomb)
+      | some (.stay s) => ({ a with status := s } :: rest', true, tomb)
+      | some .drop => (rest', true, tomb)
+      | some .tombstone => (rest', true, true)
+
+namespace State
+
+def init (r : Rules) : State :=
+  { payees := []
+    rules := r
+    window := { external := 20, internal := 20 }
+    pending := []
+    approvals := []
+    spent := [] }
+
+def approval? (st : State) (txid : Txid) : Option ApprovalRecord :=
+  st.approvals.find? (fun a => a.txid == txid)
+
+def looser (st : State) (s : Setting) : Bool :=
+  let r := st.rules
+  let entry? := s.payee?.bind (fun n => st.payees.find? (fun e => e.name == n))
+  match s with
+  | .feeRateCap v => decide (r.feeRateCap < v)
+  | .feeCap v => decide (r.feeCap < v)
+  | .paymentCap v => decide (r.paymentCap < v)
+  | .dayCap v => decide (r.dayCap < v)
+  | .monthCap v => decide (r.monthCap < v)
+  | .allowRbf v => v && !r.allowRbf
+  | .window c v => decide (st.window.get c < v)
+  | .payeeCap _ v => match entry? with | some e => optLooser e.cap v | none => false
+  | .payeeDayCap _ v => match entry? with | some e => optLooser e.dayCap v | none => false
+  | .payeeMonthCap _ v => match entry? with | some e => optLooser e.monthCap v | none => false
+  | .coolingOff _ v => match entry? with | some e => decide (v < e.coolingOff) | none => false
+
+def applySetting (st : State) (s : Setting) : State :=
+  match s with
+  | .feeRateCap v => { st with rules := { st.rules with feeRateCap := v } }
+  | .feeCap v => { st with rules := { st.rules with feeCap := v } }
+  | .paymentCap v => { st with rules := { st.rules with paymentCap := v } }
+  | .dayCap v => { st with rules := { st.rules with dayCap := v } }
+  | .monthCap v => { st with rules := { st.rules with monthCap := v } }
+  | .allowRbf v => { st with rules := { st.rules with allowRbf := v } }
+  | .window .external v => { st with window := { st.window with external := v } }
+  | .window .internal v => { st with window := { st.window with internal := v } }
+  | .payeeCap n v =>
+    { st with payees := updateFirstPayee n (fun e => { e with cap := v }) st.payees }
+  | .payeeDayCap n v =>
+    { st with payees := updateFirstPayee n (fun e => { e with dayCap := v }) st.payees }
+  | .payeeMonthCap n v =>
+    { st with payees := updateFirstPayee n (fun e => { e with monthCap := v }) st.payees }
+  | .coolingOff n v =>
+    { st with payees := updateFirstPayee n (fun e => { e with coolingOff := v }) st.payees }
+
+/-- Settle every loosening whose effective timestamp has passed on `clocks.rule`. -/
+def settled (st : State) (clocks : Clocks) : State :=
+  let rt := clocks.rule
+  let due := st.pending.filter (fun (t, _) => rt.reached t)
+  let later := st.pending.filter (fun (t, _) => !rt.reached t)
+  due.foldl (fun acc (_, s) => acc.applySetting s) { st with pending := later }
+
+/-- Apply `ev` through `Aegis.Approval.step` to every record matching `txid`. -/
+def applyEvent (st : State) (txid : Txid) (ev : Event) : State × Bool :=
+  let (approvals', applied, tomb) := applyEventRecords txid ev st.approvals
+  let spent' := if tomb && !st.spent.contains txid then st.spent ++ [txid] else st.spent
+  ({ st with approvals := approvals', spent := spent' }, applied)
+
+/-- Build the `RulesSpec.Context` for `p` from settled state and `ext`. -/
+def context (st : State) (ext : External) (p : Psbt) : Context :=
+  let s := st.settled ext.clocks
+  let account : Account := { ext.account with window := s.window.get }
+  let reserved : List (Bytes × Bytes) :=
+    (s.approvals.filter (fun a => a.status.counted)).flatMap
+      (fun a => a.reserved.map (fun sc => (sc, a.txid)))
+  let chain : ChainState := { ext.chain with reserved := reserved }
+  { now := ext.now
+    account := account
+    payees := s.payees.map (fun e => e.forTx p)
+    rules := s.rules
+    history := s.approvals.map (fun a =>
+      { txid := a.txid
+        time := a.confirmedAt
+        debit := a.debit
+        voided := !a.status.counted
+        paid := a.paid })
+    chain := chain
+    intended := match s.approval? p.txid with
+      | some a => a.intended
+      | none => ext.intended
+    hold := match s.approval? p.txid with
+      | some a => if a.status.settled then none else a.hold
+      | none => none }
+
+def releaseTime (st : State) (ctx : Context) (txid : Txid) : Nat :=
+  match st.approval? txid with
+  | none => 0
+  | some a =>
+    let capped := match a.hold with | some h => !h.caps.isEmpty | none => false
+    let capTime := if capped then a.confirmedAt + day else 0
+    max capTime (coolingEndForPaid ctx a.paid)
+
+/-- Structural well-formedness preserved across all `State` operations. -/
+def WF (st : State) : Prop :=
+  (st.approvals.map ApprovalRecord.txid).Nodup ∧
+  st.spent.Nodup ∧
+  (∀ a ∈ st.approvals, a.txid ∉ st.spent) ∧
+  (∀ a ∈ st.approvals, a.status = .held →
+    ∃ h, a.hold = some h ∧ h.txid = a.txid ∧ h.confirmedAt = a.confirmedAt)
+
+end State
+
+/-! ## Operations, store outcomes, and `stepOp` -/
+
+inductive StoreResult where
+  | commitOk
+  | commitErr
+  deriving DecidableEq, Repr
+
+inductive StateError where
+  | storeErr
+  | notApprovable (d : Decision) (fs : List Finding)
+  | notHeld
+  | spent
+  | changed
+  | tooEarly (releaseAt : Nat)
+  | unknownPayee
+  | duplicateName
+  | scriptInUse
+  | ownScript
+  | coolingOffTooShort
+  | windowTooLarge
+  | clockAhead
+  deriving DecidableEq, Repr
+
+inductive Op where
+  | confirm (ext : External) (p : Psbt)
+  | release (ext : External) (p : Psbt)
+  | cancel (txid : Txid)
+  | observeSpends (spends : List (OutPoint × Txid × Nat)) (clocks : Clocks)
+  | setRule (s : Setting) (clocks : Clocks)
+  | addPayee (account : Account) (name : String) (script : Bytes)
+      (method : Method) (coolingOff : Nat) (clocks : Clocks)
+  | addAddress (account : Account) (name : String) (script : Bytes)
+      (method : Method) (clocks : Clocks)
+  | removePayee (name : String)
+
+inductive Outcome where
+  | showQr (txid : Txid)
+  | held (txid : Txid) (releaseAt : Nat)
+  | ok
+  | cancelled (txids : List Txid)
+  | effectiveAt (atTime : Nat)
+  | err (e : StateError)
+  deriving DecidableEq, Repr
+
+def commitWith (store : StoreResult) (prev next : State) (out : Outcome) : State × Outcome :=
+  match store with
+  | .commitOk => (next, out)
+  | .commitErr => (prev, .err .storeErr)
+
+def sameIntent (st : State) (txid : Txid) (intended : Option Intended) : Bool :=
+  match st.approval? txid with
+  | some a => intended.isNone || intended == a.intended
+  | none => true
+
+def sameTally (st : State) (ctx : Context) (p : Psbt) : Except StateError Unit :=
+  match st.approval? p.txid with
+  | none => .error .notHeld
+  | some a =>
+    match tally ctx p with
+    | some t =>
+      if t.debit == a.debit && t.paid == a.paid && t.ownerScripts == a.reserved then
+        .ok ()
+      else
+        .error .changed
+    | none => .error .changed
+
+def checkNewScript (st : State) (account : Account) (script : Bytes) : Option StateError :=
+  let acc : Account := { account with window := st.window.get }
+  if (locate acc script).isSome then
+    some .ownScript
+  else if st.payees.any (fun e => e.addresses.any (fun a => a.script == script)) then
+    some .scriptInUse
+  else
+    none
+
+def finishSetRule (store : StoreResult) (st : State) (s : Setting) (clocks : Clocks) :
+    State × Outcome :=
+  let next0 := st.settled clocks
+  let nextBase : State :=
+    { next0 with pending := next0.pending.filter (fun (_, p) => !p.sameTarget s) }
+  if nextBase.looser s then
+    match clocks.date? with
+    | none => (st, .err .clockAhead)
+    | some d =>
+      let atTime := d.after loosenDelay
+      commitWith store st { nextBase with pending := nextBase.pending ++ [(atTime, s)] }
+        (.effectiveAt atTime)
+  else
+    commitWith store st (nextBase.applySetting s) (.effectiveAt clocks.phone)
+
+/-- Pure transition model of `crates/aegis-check/src/state.rs`. -/
+def stepOp (store : StoreResult) (st : State) (op : Op) : State × Outcome :=
+  match op with
+  | .confirm ext p =>
+    let clocks := ext.clocks
+    let tip := ext.chain.tip
+    let existing := st.approval? p.txid
+    if st.spent.contains p.txid ||
+        (match existing with | some a => a.status.settled | none => false) then
+      (st, .err .spent)
+    else if !sameIntent st p.txid ext.intended then
+      (st, .err .changed)
+    else
+      let intended := ext.intended
+      let ctx := st.context ext p
+      match existing with
+      | some a =>
+        if a.status == .held then
+          match sameTally st ctx p with
+          | .ok () => (st, .held p.txid (st.releaseTime ctx p.txid))
+          | .error e => (st, .err e)
+        else
+          let fs := findings ctx p
+          let d := verdict fs
+          if d != .matched then
+            (st, .err (.notApprovable d fs))
+          else
+            match sameTally st ctx p with
+            | .ok () => (st, .showQr p.txid)
+            | .error e => (st, .err e)
+      | none =>
+        let fs := findings ctx p
+        let d := verdict fs
+        match initial d with
+        | none => (st, .err (.notApprovable d fs))
+        | some status =>
+          match clocks.date? with
+          | none => (st, .err .clockAhead)
+          | some start =>
+            match tally ctx p with
+            | none => (st, .err (.notApprovable .hold []))
+            | some t =>
+              let caps := (fs.filterMap capKind?).filterMap (fun k =>
+                (capLimit ctx k).map (fun l => (k, l)))
+              let capRelease := if caps.isEmpty then 0 else start.after day
+              let isHeld := status == .held
+              let relAt := max capRelease (coolingEndForPaid ctx t.paid)
+              let next0 := st.settled clocks
+              let recNew : ApprovalRecord :=
+                { txid := p.txid
+                  confirmedAt := start.val
+                  debit := t.debit
+                  paid := t.paid
+                  reserved := t.ownerScripts
+                  inputs := p.inputs.map Input.prevout
+                  status := status
+                  hold := if isHeld then
+                    some { txid := p.txid
+                           confirmedAt := start.val
+                           tipAtConfirm := tip
+                           caps := caps }
+                  else none
+                  releaseAt := relAt
+                  intended := intended }
+              let next := { next0 with approvals := next0.approvals ++ [recNew] }
+              let out := if isHeld then .held p.txid relAt else .showQr p.txid
+              commitWith store st next out
+
+  | .release ext p =>
+    let clocks := ext.clocks
+    match st.approval? p.txid with
+    | none => (st, .err .notHeld)
+    | some a =>
+      if (step a.status .release).isNone then
+        (st, .err .notHeld)
+      else if !sameIntent st p.txid ext.intended then
+        (st, .err .changed)
+      else
+        let ctx := st.context ext p
+        let relAt := st.releaseTime ctx p.txid
+        let fs := findings ctx p
+        let d := verdict fs
+        if d == .reject || d == .hold then
+          (st, .err (.notApprovable d fs))
+        else
+          match sameTally st ctx p with
+          | .error e => (st, .err e)
+          | .ok () =>
+            if !clocks.rule.reached relAt then
+              let laterNow := max ext.now relAt
+              let laterMtp := max ext.chain.mtp relAt
+              let laterSync := max ext.chain.syncedAt laterNow
+              let laterExt : External :=
+                { ext with
+                  now := laterNow
+                  chain := { ext.chain with mtp := laterMtp, syncedAt := laterSync } }
+              let thenCtx := st.context laterExt p
+              if d == .matched || verdict (findings thenCtx p) == .matched then
+                (st, .err (.tooEarly relAt))
+              else
+                (st, .err (.notApprovable d fs))
+            else if d != .matched then
+              (st, .err (.notApprovable d fs))
+            else
+              let (next, applied) := (st.settled clocks).applyEvent p.txid .release
+              if !applied then (st, .err .notHeld)
+              else commitWith store st next (.showQr p.txid)
+
+  | .cancel txid =>
+    let (next, applied) := st.applyEvent txid .cancel
+    if !applied then (st, .err .notHeld)
+    else commitWith store st next .ok
+
+  | .observeSpends spends clocks =>
+    let rt := clocks.rule
+    let next0 := st.settled clocks
+    let events : List (Txid × Event) := next0.approvals.flatMap (fun a =>
+      let deep (o : OutPoint) (n : Nat) : Bool :=
+        decide (releaseConfirmations ≤ n) && a.inputs.contains o
+      let own := spends.any (fun (o, byTx, n) => deep o n && byTx == a.txid)
+      let other := spends.any (fun (o, byTx, n) => deep o n && byTx != a.txid)
+      let spendEv := if own then [(a.txid, Event.spentBySelf)]
+        else if other then [(a.txid, Event.spentByOther)]
+        else []
+      let expEv := if rt.reached (a.confirmedAt + month) then [(a.txid, Event.expire)] else []
+      spendEv ++ expEv)
+    let next := events.foldl (fun acc (t, ev) => (acc.applyEvent t ev).1) next0
+    if stateEq next st then (st, .ok)
+    else commitWith store st next .ok
+
+  | .setRule s clocks =>
+    match s.payee? with
+    | some n =>
+      if !st.payees.any (fun e => e.name == n) then
+        (st, .err .unknownPayee)
+      else
+        match s with
+        | .coolingOff _ v =>
+          if v < day then (st, .err .coolingOffTooShort)
+          else finishSetRule store st s clocks
+        | _ => finishSetRule store st s clocks
+    | none =>
+      match s with
+      | .window _ v =>
+        if maxWindow < v then (st, .err .windowTooLarge)
+        else finishSetRule store st s clocks
+      | _ => finishSetRule store st s clocks
+
+  | .addPayee account name script method coolingOff clocks =>
+    if coolingOff < day then
+      (st, .err .coolingOffTooShort)
+    else if st.payees.any (fun e => e.name == name) then
+      (st, .err .duplicateName)
+    else
+      let next0 := st.settled clocks
+      match checkNewScript next0 account script with
+      | some e => (st, .err e)
+      | none =>
+        match clocks.date? with
+        | none => (st, .err .clockAhead)
+        | some d =>
+          let entry : PayeeEntry :=
+            { name := name
+              addresses := [{ script := script, addedAt := d.val, method := method }]
+              coolingOff := coolingOff
+              cap := none, dayCap := none, monthCap := none }
+          commitWith store st { next0 with payees := next0.payees ++ [entry] } .ok
+
+  | .addAddress account name script method clocks =>
+    let next0 := st.settled clocks
+    match checkNewScript next0 account script with
+    | some e => (st, .err e)
+    | none =>
+      if !next0.payees.any (fun e => e.name == name) then
+        (st, .err .unknownPayee)
+      else
+        match clocks.date? with
+        | none => (st, .err .clockAhead)
+        | some d =>
+          let addr : PayeeAddress := { script := script, addedAt := d.val, method := method }
+          let payees' := updateFirstPayee name
+            (fun e => { e with addresses := e.addresses ++ [addr] }) next0.payees
+          commitWith store st { next0 with payees := payees' } .ok
+
+  | .removePayee name =>
+    let remaining := st.payees.filter (fun e => e.name != name)
+    if remaining.length == st.payees.length then
+      (st, .err .unknownPayee)
+    else
+      let pending' := st.pending.filter (fun (_, s) => s.payee? != some name)
+      let cancelled := (st.approvals.filter (fun a =>
+        (step a.status .cancel).isSome && a.paid.any (fun q => q.1 == name))).map
+          ApprovalRecord.txid
+      let nextBase : State := { st with payees := remaining, pending := pending' }
+      let next := cancelled.foldl (fun acc t => (acc.applyEvent t .cancel).1) nextBase
+      commitWith store st next (.cancelled cancelled)
+
+/-! ## Locked statements proved in `AccountingProofs.lean` -/
+
+abbrev Runner := StoreResult → State → Op → State × Outcome
+
+/-- Store failures never mutate `State` and never authorize a new approval or a
+hold release; every transition preserves `State.WF` and tombstones forever. -/
+def StoreAtomicityAndInvariantsFor (run : Runner) : Prop :=
+  (∀ st op, (run .commitErr st op).1 = st) ∧
+  (∀ st op txid, (run .commitErr st op).2 = .showQr txid →
+    ∃ a ∈ st.approvals, a.txid = txid ∧ a.status = .released) ∧
+  (∀ st op txid r, (run .commitErr st op).2 = .held txid r →
+    ∃ a ∈ st.approvals, a.txid = txid ∧ a.status = .held) ∧
+  (∀ store st op, st.WF → (run store st op).1.WF) ∧
+  (∀ store st op t, t ∈ st.spent → t ∈ (run store st op).1.spent)
+
+def StoreAtomicityAndInvariantsStmt : Prop := StoreAtomicityAndInvariantsFor stepOp
+
+/-- Permission to show a signing QR (`Outcome.showQr`) implies the rules
+returned `MATCH`, the txid was neither settled nor tombstoned, and a live
+`Released` record with its debit and change/self reservations is in `st'`. -/
+def ShowQrSoundnessFor (run : Runner) : Prop :=
+  ∀ store st op st' txid, st.WF → run store st op = (st', .showQr txid) →
+    txid ∉ st.spent ∧
+    (∀ a ∈ st.approvals, a.txid = txid → a.status.settled = false) ∧
+    (∃ ext p, (op = .confirm ext p ∨ op = .release ext p) ∧
+      p.txid = txid ∧
+      check (st.context ext p) p = .matched ∧
+      ∃ a ∈ st'.approvals, a.txid = txid ∧ a.status = .released ∧
+        ∃ t, tally (st.context ext p) p = some t ∧
+          a.debit = t.debit ∧ a.paid = t.paid ∧ a.reserved = t.ownerScripts)
+
+def ShowQrSoundnessStmt : Prop := ShowQrSoundnessFor stepOp
+
+/-- Confirming a new `WAIT` never shows a QR, and when it starts a hold the new
+`Held` record carries this transaction's debit, payee amounts and owner scripts.
+`release` shows a QR only on `MATCH` once both clocks have passed `releaseTime`,
+and never answers "too early" for a payment the rules now `REJECT` or `HOLD`. -/
+def WaitHoldAndPrecedenceFor (run : Runner) : Prop :=
+  (∀ store st ext p st' out, st.WF → st.approval? p.txid = none →
+    check (st.context ext p) p = .wait →
+    run store st (.confirm ext p) = (st', out) →
+      (∀ t, out ≠ .showQr t) ∧
+      (∀ t r, out = .held t r →
+        store = .commitOk ∧ t = p.txid ∧ (ext.clocks.date?).isSome ∧
+        ∃ a ∈ st'.approvals, a.txid = p.txid ∧ a.status = .held ∧ a.hold.isSome ∧
+          ∃ tl, tally (st.context ext p) p = some tl ∧
+            a.debit = tl.debit ∧ a.paid = tl.paid ∧ a.reserved = tl.ownerScripts)) ∧
+  (∀ store st ext p st' txid, st.WF →
+    run store st (.release ext p) = (st', .showQr txid) →
+      (ext.clocks.rule).reached (st.releaseTime (st.context ext p) txid) = true ∧
+      check (st.context ext p) p = .matched) ∧
+  (∀ store st ext p r,
+    (check (st.context ext p) p = .reject ∨ check (st.context ext p) p = .hold) →
+    (run store st (.release ext p)).2 ≠ .err (.tooEarly r))
+
+def WaitHoldAndPrecedenceStmt : Prop := WaitHoldAndPrecedenceFor stepOp
+
+/-- Reconfirmation never double-counts a txid, shallow spends leave statuses
+unchanged, and a rule loosening changes nothing now: it is scheduled 24 hours
+after the later clock, and refused when that clock cannot be dated. With
+`ClockDisciplineStmt` it is due only once both clocks have passed that time. -/
+def RollingAccountingAndLooseningFor (run : Runner) : Prop :=
+  (∀ store st ext p, (st.approval? p.txid).isSome →
+    ((run store st (.confirm ext p)).1.approvals.filter (fun a => a.txid == p.txid)).length ≤
+      (st.approvals.filter (fun a => a.txid == p.txid)).length) ∧
+  (∀ st spends clocks,
+    (∀ entry ∈ spends, entry.2.2 < releaseConfirmations) →
+    (∀ a ∈ (st.settled clocks).approvals, clocks.rule.reached (a.confirmedAt + month) = false) →
+    (run .commitOk st (.observeSpends spends clocks)).1.approvals.map ApprovalRecord.status =
+      (st.settled clocks).approvals.map ApprovalRecord.status) ∧
+  (∀ st s clocks st' atTime,
+    (st.settled clocks).looser s = true →
+    run .commitOk st (.setRule s clocks) = (st', .effectiveAt atTime) →
+      st'.rules = (st.settled clocks).rules ∧
+      st'.window = (st.settled clocks).window ∧
+      st'.payees = (st.settled clocks).payees ∧
+      (atTime, s) ∈ st'.pending ∧
+      ∃ d, clocks.date? = some d ∧ atTime = d.after loosenDelay)
+
+def RollingAccountingAndLooseningStmt : Prop := RollingAccountingAndLooseningFor stepOp
+
+end Aegis.Accounting
