@@ -213,6 +213,8 @@ class ProofInventoryTests(unittest.TestCase):
 
         lake = shutil.which("lake")
         if lake is None:
+            if os.environ.get("LEAN_CHECK_REQUIRE_LAKE") == "1":
+                self.fail("LEAN_CHECK_REQUIRE_LAKE=1 but lake is not on PATH")
             self.skipTest("lake not on PATH")
 
         src_pkg = ROOT / "lean/aegis-checker"
