@@ -71,6 +71,8 @@ object Aegis {
     @Synchronized
     fun importChain(json: String): String? {
         chain.put(json)?.let { return it }
+        // While frozen the ledger cannot be written: recover() records this
+        // snapshot's spends before it reports success.
         if (!ready()) return null
         val raw = chain.get() ?: return "The imported chain state does not open."
         val r = ledger { h, s -> Native.appObserve(h, s, raw, now()) }
@@ -106,6 +108,13 @@ object Aegis {
         // from it before the freeze is lifted, and keep the import until then.
         vault.recover(authed, raw) { reload() }
         chain.consumeReimport()
+        // The import was made while frozen, so its spends are not yet in the
+        // rollback-protected ledger. Record them now; an older chain.sealed
+        // put back later must not be able to hide them.
+        val r = ledger { h, s -> Native.appObserve(h, s, raw, now()) }
+        check(r.optString("result") == "ok") {
+            "Recovered, but the imported spends were not recorded (" + r.optString("error") + "). Import the chain state again."
+        }
     }
 
     /** Run a ledger-only operation (no authentication). */
@@ -138,8 +147,9 @@ object Aegis {
     @Synchronized
     fun check(psbt: ByteArray, intended: String): JSONObject {
         if (!ready()) return hold(RECOVERY)
-        val c = chain.get() ?: return JSONObject().put("decision", "HOLD")
-            .put("findings", org.json.JSONArray().put("No chain state yet. Import one on the Chain screen."))
+        val c = chain.get() ?: return JSONObject().put("decision", "HOLD").put("findings", org.json.JSONArray().put(
+            if (chain.unreadable) "Chain state unreadable or altered. Import it again on the Chain screen."
+            else "No chain state yet. Import one on the Chain screen."))
         return decided(Native.appCheck(handle, psbt, c, now(), intended))
     }
 

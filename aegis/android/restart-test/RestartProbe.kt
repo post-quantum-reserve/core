@@ -175,7 +175,9 @@ class RestartProbe : Activity() {
             }
             "recover" -> {
                 check(redisplay().getString("decision") == "HOLD")
-                check(Aegis.chainStore().put(chain(Aegis.now())) == null)
+                // The app's import path: while frozen it stores the snapshot,
+                // and recover() records its spends.
+                check(Aegis.importChain(chain(Aegis.now())) == null)
                 unlock(Aegis.signer()) { signer ->
                     Aegis.recover(checkNotNull(signer))
                     check(redisplay().getString("result") == "show")
