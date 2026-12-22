@@ -198,12 +198,151 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
                 self.assertFalse(result["touches_g1"])
                 self.assertEqual(result["needs_maintainer"], needed)
 
+    def test_gradle_licence_gate_requires_maintainer_pass(self) -> None:
+        # Richard, 2026-12-22: the gate and its exception table need his pass.
+        for path, needed in (("scripts/check_gradle_licences.py", True),
+                             ("aegis/android/gradle-licences.json", True),
+                             ("scripts/test_check_gradle_licences.py", False),
+                             ("aegis/android/README.md", False)):
+            with self.subTest(path=path):
+                result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
+                self.assertFalse(result["touches_g1"])
+                self.assertEqual(result["in_category"], needed)
+                self.assertEqual(result["needs_maintainer"], needed)
+
+        # Gemini on #338: two counted passes, neither a maintainer's, still fail.
+        class TwoPasses(_FakeGitHub):
+            def pages(self, path):
+                if path.endswith("/issues/1/comments"):
+                    return [{"user": {"login": login}, "html_url": "https://example.org/" + login,
+                             "created_at": "2026-12-22T00:00:00Z",
+                             "body": (f"Reviewer: @{login} (human) — non-author\n"
+                                      f"Commit Reviewed: {HEAD_SHA}\nVerdict: APPROVE")}
+                            for login in ("bob", "carol")]
+                return super().pages(path)
+
+        result = check_review_passes.evaluate(TwoPasses(["aegis/android/gradle-licences.json"]), "org/repo", 1)
+        self.assertEqual(result["state"], "failure")
+        self.assertIn("maintainer-reviewed gate files: no counted pass from a maintainer", result["description"])
+
+    @staticmethod
+    def _licence_gate() -> tuple[str, str, str]:
+        workflow = (REPO_ROOT / ".github/workflows/aegis-android.yml").read_text(encoding="utf-8")
+        head, jobs = workflow.split("\njobs:", 1)
+        build, gate = jobs.split("\n  licence-gate:\n", 1)
+        return head, build, gate
+
+    def test_android_workflow_runs_the_base_licence_checker(self) -> None:
+        head, build, gate = self._licence_gate()
+        for path in ("scripts/check_gradle_licences.py", "deny.toml"):
+            self.assertIn(f"- '{path}'", head)
+        # Gemini on #338: a label-only run would replace a failed gate with a
+        # skipped one, so there are no label events; the gate reads live labels.
+        self.assertIn("types: [opened, synchronize, reopened]\n", head)
+        self.assertNotIn("github.event.pull_request.labels", gate)
+        self.assertIn('gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq \'[.labels[].name] | join(",")\'', gate)
+        self.assertIn("pull-requests: read", gate)
+        self.assertIn("cancel-in-progress: true", head)
+        self.assertNotIn("\n    if:", build.split("\n    steps:", 1)[0])
+        # The gate is its own job, so no PR build script runs beside it.
+        self.assertIn("needs: apk", gate)
+        self.assertNotIn("aegis/android/", gate.replace("table=aegis/android/gradle-licences.json", ""))
+        self.assertNotIn("check_gradle_licences", build.replace("aegis/android/build.sh", ""))
+        # What the gate trusts is exactly what needs a maintainer pass.
+        inputs = set(re.findall(r"^\s*(?:checker|table)=(\S+)$", gate, re.M))
+        self.assertEqual(inputs, {"scripts/check_gradle_licences.py", "aegis/android/gradle-licences.json"})
+        self.assertLessEqual(inputs, set(check_review_passes.MAINTAINER_PASS_GLOBS))
+        # Both shipped lists reach the gate and are checked.
+        self.assertIn("shipped_app: ${{ steps.lists.outputs.app }}", build)
+        self.assertIn("shipped_jni_smoke: ${{ steps.lists.outputs.jni_smoke }}", build)
+        self.assertIn("SHIPPED_APP: ${{ needs.apk.outputs.shipped_app }}", gate)
+        self.assertIn("SHIPPED_JNI_SMOKE: ${{ needs.apk.outputs.shipped_jni_smoke }}", gate)
+        self.assertIn("for name in APP JNI_SMOKE; do", gate)
+        self.assertIn('python3 -I "$PWD/scripts/check_gradle_licences.py"\n', gate)
+        self.assertIn('python3 -I "$PWD/scripts/check_gradle_licences.py" --shipped "$list"\n', gate)
+        agents = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        rules = agents.split("Multi-Pass Review", 1)[1].split("\n8. ", 1)[0]
+        # The maintainer-pass sentence itself, not the category list.
+        self.assertIn("So does a PR that changes the Android Gradle licence gate "
+                      "`scripts/check_gradle_licences.py` or its table `aegis/android/gradle-licences.json`", rules)
+        self.assertIn("unless a maintainer adds `gradle-licence-checker-approved` and re-runs the gate job", rules)
+
+    def test_licence_gate_choose_step_fails_closed(self) -> None:
+        # DeepSeek and Gemini on #338: run the step, not only match its text.
+        import os, shutil, subprocess, tempfile
+        if not (shutil.which("bash") and shutil.which("git") and shutil.which("realpath")):
+            self.skipTest("needs bash, git and realpath")
+        _, _, gate = self._licence_gate()
+        step = gate.split("- name: Use main's licence checker and table\n", 1)[1]
+        body = step.split("        run: |\n", 1)[1].split("\n\n", 1)[0]
+        script = "\n".join(line[10:] for line in body.splitlines())
+        checker, table = "scripts/check_gradle_licences.py", "aegis/android/gradle-licences.json"
+
+        def git(cwd, *args):
+            subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],
+                           cwd=cwd, check=True, capture_output=True)
+
+        def run(mutate=None, labels="", event="pull_request", ref="refs/pull/1/merge"):
+            with tempfile.TemporaryDirectory() as tmp:
+                ws = Path(tmp, "ws")
+                for rel, text in ((checker, "print('base')\n"), (table, "{}\n"), ("deny.toml", "x\n")):
+                    Path(ws, rel).parent.mkdir(parents=True, exist_ok=True)
+                    Path(ws, rel).write_text(text)
+                git(ws, "init", "-q")
+                git(ws, "add", ".")
+                git(ws, "commit", "-qm", "base")
+                git(ws, "branch", "-M", "main")
+                git(tmp, "clone", "-q", "--bare", str(ws), "origin.git")
+                git(ws, "remote", "add", "origin", str(Path(tmp, "origin.git")))
+                if mutate:
+                    mutate(ws)
+                git(ws, "add", "-A")
+                git(ws, "commit", "-qm", "pr", "--allow-empty")
+                env = dict(os.environ, GITHUB_EVENT_NAME=event, GITHUB_REF=ref, PR_LABELS=labels,
+                           DEFAULT_BRANCH="main", RUNNER_TEMP=tmp, GH_TOKEN="")
+                return subprocess.run(["bash", "-c", script], cwd=ws, env=env, capture_output=True).returncode
+
+        def edit(rel):
+            return lambda ws: Path(ws, rel).write_text("changed\n")
+
+        def link_dir(ws):
+            # Gemini on #338: scripts/ as a link to a tree with its own deny.toml.
+            alt = Path(ws, "alt")
+            shutil.copytree(Path(ws, "scripts"), alt / "scripts")
+            Path(alt, "deny.toml").write_text("permissive\n")
+            shutil.rmtree(Path(ws, "scripts"))
+            os.symlink("alt/scripts", Path(ws, "scripts"))
+
+        def link_file(rel):
+            def mutate(ws):
+                Path(ws, rel).unlink()
+                os.symlink("/dev/null" if rel != table else "../../deny.toml", Path(ws, rel))
+            return mutate
+
+        approved = "spec-lock-approved,gradle-licence-checker-approved"
+        cases = [("unchanged", None, "", 0), ("checker changed", edit(checker), "", 1),
+                 ("table changed", edit(table), "", 1), ("table changed, other label", edit(table), "spec-lock-approved", 1),
+                 ("table changed, approved", edit(table), approved, 0),
+                 ("checker changed, approved", edit(checker), approved, 0),
+                 ("linked scripts dir", link_dir, approved, 1), ("linked table", link_file(table), approved, 1),
+                 ("linked deny.toml", link_file("deny.toml"), approved, 1),
+                 ("table removed", lambda ws: Path(ws, table).unlink(), approved, 1)]
+        for name, mutate, labels, expected in cases:
+            with self.subTest(case=name):
+                self.assertEqual(run(mutate, labels), expected)
+        # A dispatch on main runs its own copies; a label never helps outside a PR.
+        self.assertEqual(run(edit(table), event="workflow_dispatch", ref="refs/heads/main"), 0)
+        self.assertEqual(run(event="workflow_dispatch", ref="refs/heads/other"), 0)
+        self.assertEqual(run(edit(table), approved, event="workflow_dispatch", ref="refs/heads/other"), 1)
+        self.assertEqual(run(edit(checker), event="workflow_dispatch", ref="refs/heads/other"), 1)
+
     def test_g3d_trusts_the_checker_that_needs_a_maintainer_pass(self) -> None:
         # DeepSeek on 447831a: a rename in the workflow alone would drop the maintainer pass.
         workflow = (REPO_ROOT / ".github/workflows/ci-gates.yml").read_text(encoding="utf-8")
         g3d = workflow.split("  g3d-public-api:", 1)[1].split("\n  g", 1)[0]
         checkers = set(re.findall(r"\b(?:base|pr)/(scripts/\S+?\.py)\b", g3d))
-        self.assertEqual(checkers, set(check_review_passes.MAINTAINER_PASS_GLOBS))
+        self.assertEqual(checkers, {"scripts/public_api.py"})
+        self.assertLessEqual(checkers, set(check_review_passes.MAINTAINER_PASS_GLOBS))
         self.assertIn("public-api-checker-approved", g3d)
         agents = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
         section = agents.split("Gate G3d", 1)[1].split("\n---", 1)[0]
@@ -367,7 +506,7 @@ class DisclosureTests(unittest.TestCase):
             "- **Harness-only** (Gemini): `Assisted-by: Antigravity` hid the family",
             "matching Assisted-by / Co-Authored-By anywhere on a line",
             "Assisted-by: None",
-            "- **Assisted-by (Required AI Disclosure):** `None` or `<Model / Agent Name>`",
+            "- **Assisted-by (Required AI Disclosure):** `None` or `<Tool> (<exact model>)`",
             "- **Assisted-by (Required AI Disclosure):** Claude Code (Claude Opus 5.5)",
             "Assisted-by: Antigravity (Gemini 3 Pro)",
         ):
@@ -378,6 +517,25 @@ class DisclosureTests(unittest.TestCase):
         families, _ = check_review_passes.scan_disclosures(
             "Assisted-by: Claude Code (Claude Opus 5.5)\nCo-Authored-By: Codex <noreply@openai.com>")
         self.assertEqual(families, {"anthropic", "openai"})
+
+    def test_tool_and_model_form_maps_to_the_models_family(self) -> None:
+        # AGENTS.md §1.5 form. Antigravity runs several vendors' models, so only the
+        # model decides its family.
+        for credit, family in (
+            ("Gemini app (Gemini 4 Carbon)", "google"),
+            ("Gemini app (Gemini, version not shown)", "google"),
+            ("Antigravity (Gemini 3.1 Pro)", "google"),
+            ("Antigravity (Claude Opus 5.6)", "anthropic"),
+            ("Antigravity (GPT-OSS 120B)", "openai"),
+            ("Codex (GPT-6.2 Sol)", "openai"),
+            ("Claude Code (Claude Opus 5.6)", "anthropic"),
+        ):
+            for prefix in ("Assisted-by: ", "- **Assisted-by (Required AI Disclosure):** "):
+                with self.subTest(line=prefix + credit):
+                    self.assertEqual(check_review_passes.scan_disclosures(prefix + credit), ({family}, []))
+
+    def test_antigravity_with_an_unrecognized_model_blocks(self) -> None:
+        self.assertTrue(self.ambiguous("Assisted-by: Antigravity (Carbon)"))
 
     def test_commit_reviewed_sha_is_compared_lowercase(self) -> None:
         body = ("Reviewer: @bob (human) — non-author\n"
