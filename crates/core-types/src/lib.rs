@@ -3,6 +3,7 @@
 //! Differential test vectors in `vectors/verified_vectors.json` are generated directly from
 //! `lean/monetary-invariants` (`lake exe export-vectors`) and verified in CI.
 
+pub mod asert;
 pub mod chainwork;
 pub mod emission;
 pub mod merkle;
