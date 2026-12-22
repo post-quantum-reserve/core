@@ -7,6 +7,7 @@ pub mod chainwork;
 pub mod emission;
 pub mod merkle;
 pub mod mersenne31;
+pub mod timestamps;
 pub mod u256;
 
 /// 32-byte cryptographic digest.
