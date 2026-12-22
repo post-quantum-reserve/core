@@ -6,7 +6,7 @@ Testnet v0 needs seven locked Lean specifications, one more audited primitive (B
 
 ```mermaid
 flowchart TD
-    A["1. Admit consensus rules (ARCHITECTURE §8)<br/>Done: DomainMerkle<br/>In review: AsertSpec #254, CodecSpec #116<br/>Not started: ChainSpec, WeightSpec, SpendSpec,<br/>emission re-lock, BLAKE3 §8(b)"]
+    A["1. Admit consensus rules (ARCHITECTURE §8)<br/>Specified: DomainMerkle<br/>In review: AsertSpec #254, CodecSpec #116<br/>Not started: ChainSpec, WeightSpec, SpendSpec,<br/>emission re-lock, BLAKE3 §8(b)"]
     B["2. Build crates/node (#86) in slices N0–N4<br/>N0 and N2 can start alongside step 1"]
     G1{{"Testnet v0 launch"}}
     C["3. Close the pre-Mainnet gates<br/>Emission sign-off, templates, header MMR,<br/>264-signature benchmark, fuzzing, supply soundness,<br/>reproducible builds, genesis tool"]
@@ -25,7 +25,7 @@ No phase has a date yet, because `crates/node` has no estimate.
 
 | Rule | Issue | PR | State | Exit gate | Blocked by |
 | --- | --- | --- | --- | --- | --- |
-| DomainMerkleSpec (Merkle, tags `0x00`–`0x04`) | #56 | #185 (merged) | Done; #91's work landed through #185 | — | — |
+| DomainMerkleSpec (Merkle, tags `0x00`–`0x04`) | #56 | #185 (merged) | Specified, proved, vectors in CI; #91's work landed through #185. Not yet admitted | `consensus_spec_files` entry in `lean/consensus-registry.yaml` (§8(a) condition 4) | — |
 | CodecSpec (header, transaction, `n_bits`, 227 B sighash, `0x00`–`0x4F` tags) | #87 | #116 | Latest head answers the review at `5fb0aae`; no counted passes; G1, G3c and the docs validator fail | Rebase on `main` with `lean-toolchain` at v4.36.0 (L007); `main`'s environment-based `Axioms.lean` with statement type binding (#193, #266); import `DomainMerkle.root`; G3c fixes; `Learning:` line; `spec-lock-approved` | — (critical path) |
 | AsertSpec (timestamps, MTP-11, ASERT-2d, canonical `n_bits`) | #114 (1 of 4) | #254 (draft) | 13 locked statements proved with non-vacuity witnesses; wave 2 v5.4 §3.3.1 as proposed in #254 (`main` has v5.3); three counted passes; G1 waits for the label | `spec-lock-approved`, merge. Its `nbits`, `compress` and `timestamps` vectors still need a consensus Rust replay in `core-types` (node slice N0) | — |
 | ChainSpec (`W(T)` chainwork, `pow_hash ≤ expand`, genesis) | #114 (2 of 4) | — | Not started | Locked, proved, vectors in CI | #254; genesis needs CodecSpec |
