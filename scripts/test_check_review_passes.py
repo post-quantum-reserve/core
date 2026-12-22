@@ -282,7 +282,7 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
             subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],
                            cwd=cwd, check=True, capture_output=True)
 
-        def run(mutate=None, labels="", event="pull_request", ref="refs/pull/1/merge"):
+        def run(mutate=None, labels="", event="pull_request", ref="refs/pull/1/merge", earlier=None, main_after=None):
             with tempfile.TemporaryDirectory() as tmp:
                 ws = Path(tmp, "ws")
                 for rel, text in ((checker, "print('base')\n"), (table, "{}\n"), ("deny.toml", "x\n")):
@@ -294,6 +294,15 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
                 git(ws, "branch", "-M", "main")
                 git(tmp, "clone", "-q", "--bare", str(ws), "origin.git")
                 git(ws, "remote", "add", "origin", str(Path(tmp, "origin.git")))
+                if earlier:  # a change in an earlier commit of the branch
+                    earlier(ws)
+                    git(ws, "commit", "-qam", "earlier")
+                if main_after:  # main moves on after the branch was made
+                    side = Path(tmp, "side")
+                    git(tmp, "clone", "-q", str(Path(tmp, "origin.git")), "side")
+                    main_after(side)
+                    git(side, "commit", "-qam", "main moves")
+                    git(side, "push", "-q", "origin", "main")
                 if mutate:
                     mutate(ws)
                 git(ws, "add", "-A")
@@ -330,6 +339,11 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
         for name, mutate, labels, expected in cases:
             with self.subTest(case=name):
                 self.assertEqual(run(mutate, labels), expected)
+        # #345: the copies are compared with main as fetched now, not HEAD^1.
+        self.assertEqual(run(edit(table), earlier=edit(checker)), 1)
+        self.assertEqual(run(earlier=edit(checker)), 1)
+        self.assertEqual(run(main_after=edit(checker)), 1)
+        self.assertEqual(run(main_after=edit(checker), labels=approved), 0)
         # A dispatch on main runs its own copies; a label never helps outside a PR.
         self.assertEqual(run(edit(table), event="workflow_dispatch", ref="refs/heads/main"), 0)
         self.assertEqual(run(event="workflow_dispatch", ref="refs/heads/other"), 0)
@@ -343,6 +357,11 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
         checkers = set(re.findall(r"\b(?:base|pr)/(scripts/\S+?\.py)\b", g3d))
         self.assertEqual(checkers, {"scripts/public_api.py"})
         self.assertLessEqual(checkers, set(check_review_passes.MAINTAINER_PASS_GLOBS))
+        # #345: and the other way round, every maintainer-pass path is one that
+        # a workflow gate trusts, so a typo or stale path cannot sit there.
+        _, _, gate = self._licence_gate()
+        gate_inputs = set(re.findall(r"^\s*(?:checker|table)=(\S+)$", gate, re.M))
+        self.assertEqual(set(check_review_passes.MAINTAINER_PASS_GLOBS), checkers | gate_inputs)
         self.assertIn("public-api-checker-approved", g3d)
         agents = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
         section = agents.split("Gate G3d", 1)[1].split("\n---", 1)[0]

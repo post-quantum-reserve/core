@@ -97,6 +97,11 @@ def satisfied(expr: str, allow: set[str]) -> bool:
 
 def components(metadata: Path) -> set[str]:
     tree = ET.parse(metadata).getroot()
+    # Gradle reads elements by local name whatever their namespace, so an
+    # element in another (or no) namespace would be honoured but not checked.
+    for el in tree.iter():
+        if not isinstance(el.tag, str) or not el.tag.startswith(NS):
+            raise ValueError(f"{metadata}: element {el.tag!r} is outside the Gradle verification namespace")
     config = tree.find(f"{NS}configuration")
     if config is None or (config.findtext(f"{NS}verify-metadata") or "").strip() != "true":
         raise ValueError(f"{metadata}: verify-metadata must be true")

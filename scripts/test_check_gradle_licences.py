@@ -96,6 +96,25 @@ class Check(unittest.TestCase):
             self.assertTrue(g.check([self.project(d, extra="<trusted-keys/>")], t, ALLOW))
             self.assertEqual(g.check([self.project(d)], t, ALLOW), [])
 
+    def test_elements_outside_the_namespace_are_refused(self):
+        # Sonnet 5.6 on #338: Gradle 8.14.3 honours these; components() skipped them.
+        foreign = ('<component xmlns="{ns}" group="x" name="gpl" version="1">'
+                   '<artifact name="gpl-1.jar">' + SHA.replace("<sha256", '<sha256 xmlns="{ns}"') + '</artifact></component>')
+        with tempfile.TemporaryDirectory() as d:
+            t = self.table(d, {"a:b:1": "MIT"})
+            for extra in ('<trusted-artifacts xmlns="urn:x"><trust group="x"/></trusted-artifacts>',
+                          '<trusted-artifacts xmlns=""><trust group="x"/></trusted-artifacts>'):
+                with self.subTest(extra=extra):
+                    errors = g.check([self.project(d, extra=extra)], t, ALLOW)
+                    self.assertTrue(any("outside the Gradle verification namespace" in e for e in errors), errors)
+            for ns in ("urn:x", ""):
+                with self.subTest(component_ns=ns):
+                    p = self.project(d)
+                    meta = p / "gradle" / "verification-metadata.xml"
+                    meta.write_text(meta.read_text().replace("   </components>", foreign.format(ns=ns) + "\n   </components>"))
+                    errors = g.check([p], t, ALLOW)
+                    self.assertTrue(any("outside the Gradle verification namespace" in e for e in errors), errors)
+
 
 class Repository(unittest.TestCase):
     def test_verification_must_be_strict_exactly_once(self):
