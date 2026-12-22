@@ -22,7 +22,7 @@ lake exe export-lifecycle-traces   # prints vectors/aegis_lifecycle_traces.json
 | [ApprovalSpec.lean](AegisChecker/ApprovalSpec.lean), [ApprovalProofs.lean](AegisChecker/ApprovalProofs.lean) | The two clocks and the approval transition table, their statements and proofs |
 | [AccountingSpec.lean](AegisChecker/AccountingSpec.lean), [AccountingProofs.lean](AegisChecker/AccountingProofs.lean) | The state between checks (payee book, rules, pending loosenings, approvals, tombstones) and every operation on it, with a store that can fail |
 | [PersistenceSpec.lean](AegisChecker/PersistenceSpec.lean), [PersistenceProofs.lean](AegisChecker/PersistenceProofs.lean) | Decoding the stored ledger, which writes need the owner, and the sealed file across crashes and rollbacks |
-| [TraceVectors.lean](AegisChecker/TraceVectors.lean) | 32 multi-step state traces, 40 stored-ledger cases, 15 owner-authentication cases and 6 vault traces, with hand-worked expectations |
+| [TraceVectors.lean](AegisChecker/TraceVectors.lean) | 32 multi-step state traces, 40 stored-ledger cases, 15 owner-authentication cases and 7 vault traces, with hand-worked expectations |
 | [ExportLifecycleTraces.lean](ExportLifecycleTraces.lean) | Writes those traces for the Rust replays |
 | [ExportJson.lean](AegisChecker/ExportJson.lean) | JSON encoders shared by the two input exporters |
 
@@ -67,7 +67,7 @@ These statements are about the Lean model. The Rust code and the Kotlin vault ar
 Proved in `ApprovalProofs.lean`:
 
 - `initial_gate`: MATCH starts a released approval, WAIT a held one, and HOLD or REJECT none.
-- `transition_safety`: only a held approval can be cancelled or released, a shown one is never dropped, a settled one stays settled, its own confirmation wins, and a held payment whose input was spent, or a settled one after 30 days, leaves a tombstone.
+- `transition_safety`: only a held approval can be cancelled or released, a shown one is never dropped or put back on hold, a conflict on it gives `Voided`, a settled one stays settled, its own confirmation wins, and a held payment whose input was spent, or a settled one after 30 days, leaves a tombstone.
 - `clock_discipline`: a new record is dated by the later clock, and refused when the phone is more than two hours ahead. A delay counted from that date ends only once both clocks have passed it.
 
 Proved in `AccountingProofs.lean`:
@@ -76,14 +76,15 @@ Proved in `AccountingProofs.lean`:
 - `show_qr_soundness`: a QR is shown only on MATCH, for a txid that is not settled or tombstoned, with its debit, payee amounts and reserved addresses on record.
 - `wait_hold_and_precedence`: confirming a WAIT shows no QR. A release needs MATCH and both clocks past the release time, and a payment the rules now REJECT or HOLD is never answered with "too early".
 - `rolling_accounting_and_loosening`: confirming again never counts twice, spends with under six confirmations change no status, and a loosened rule waits 24 hours after the later clock.
+- `operation_effects`: a refused operation changes nothing, and any other gives exactly the next state that `Effect` writes out. A new approval is dated by the later clock, records this transaction's inputs and lists the caps it exceeded; every earlier approval stays; Cancel removes only a held one; and rules, windows and payees change only as the operation says, apart from due changes settling.
 
 Proved in `PersistenceProofs.lean`:
 
-- `ledger_decoding_strictness`: a ledger that decodes keeps every approval and tombstone in order, and gives consistent records: a held payment was never shown, a released or voided one was shown in full, and only one never shown can be limited to Cancel.
+- `ledger_decoding_strictness`: a ledger that decodes keeps every approval and tombstone in order, and gives consistent records: a held payment was never shown, a released or voided one was shown in full, and only one never shown can be limited to Cancel. Every stored amount, date, input, hold and status is unchanged, whether a payment was shown is read from its stored Relay PSBT and approved transaction, and an instruction that cannot be used limits the approval to Cancel instead of disappearing.
 - `unauthenticated_commit_prefix`: a write skips the owner's authentication only if the config is the saved one, possibly with some loosenings settled that are due at one of the checked times.
-- `two_phase_vault_crash_and_rollback`: a crash after creating the key is still a clean install, a file that landed before its commit marker is completed, a file that does not match freezes the app, and only an authenticated recovery with chain data imported while frozen lifts that.
+- `two_phase_vault_crash_and_rollback`: a crash after creating the key is still a clean install, a file that landed before its commit marker is completed, and one that did not land leaves the old file in use. A file that does not match freezes the app, also beside a leftover marker. A frozen app is never opened or written, and only an authenticated recovery of the right file, with chain data imported while frozen, lifts that.
 
-Each file ends with an audited `*_statements_nonvacuous` theorem: for every statement above, a broken variant (a store failure ignored, a QR shown on WAIT, a loosening due at once, tombstones forgotten, a recovery without the owner) that fails it.
+Each file ends with an audited `*_statements_nonvacuous` theorem: for every statement above, a broken variant (a store failure ignored, a QR shown on WAIT, a loosening due at once, tombstones or earlier approvals forgotten, a hold dated 0, a held payment read as never shown, an older file opened beside a leftover marker, a recovery without the owner) that fails it.
 
 `all_lifecycle_traces_pass` proves the model agrees with every trace in `TraceVectors.lean`. The Rust side replays the same traces:
 

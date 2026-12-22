@@ -712,4 +712,129 @@ def RollingAccountingAndLooseningFor (run : Runner) : Prop :=
 
 def RollingAccountingAndLooseningStmt : Prop := RollingAccountingAndLooseningFor stepOp
 
+/-- `spends` has a transaction at the release depth (§5.6) that takes one of
+`a`'s inputs: `a`'s own when `own`, another one otherwise. -/
+def deeplySpent (spends : List (OutPoint × Txid × Nat)) (a : ApprovalRecord) (own : Bool) : Bool :=
+  spends.any (fun (o, byTx, n) =>
+    decide (releaseConfirmations ≤ n) && a.inputs.contains o && (byTx == a.txid) == own)
+
+/-- What an approval becomes after `spends` are observed at `rt`, or `none` once
+it is a tombstone. Its own confirmation wins over a conflict, a conflict ends a
+hold and voids a payment that was shown, and a settled approval leaves the list
+a month after it was confirmed. -/
+def observed (spends : List (OutPoint × Txid × Nat)) (rt : RuleTime) (a : ApprovalRecord) :
+    Option ApprovalRecord :=
+  let status : Option Status :=
+    if deeplySpent spends a true then some .mined
+    else if deeplySpent spends a false then
+      match a.status with
+      | .held => none
+      | .released | .voided => some .voided
+      | .mined => some .mined
+    else some a.status
+  match status with
+  | none => none
+  | some s =>
+    if s.settled && rt.reached (a.confirmedAt + month) then none
+    else some { a with status := s }
+
+/-- The record a first Confirm of `p` adds: dated by the later clock, with this
+transaction's debit, payee amounts, owner scripts and inputs. A held one lists
+every exceeded cap with its limit, and its release time is at least a day after
+that date whenever a cap was exceeded. -/
+def NewRecord (st : State) (ext : External) (p : Psbt) (a : ApprovalRecord) : Prop :=
+  ∃ d t caps, ext.clocks.date? = some d ∧
+    tally (st.context ext p) p = some t ∧
+    (∀ k l, (k, l) ∈ caps ↔
+      (∃ f ∈ findings (st.context ext p) p, capKind? f = some k) ∧
+        capLimit (st.context ext p) k = some l) ∧
+    initial (check (st.context ext p) p) = some a.status ∧
+    a.txid = p.txid ∧ a.confirmedAt = d.val ∧
+    a.debit = t.debit ∧ a.paid = t.paid ∧ a.reserved = t.ownerScripts ∧
+    a.inputs = p.inputs.map Input.prevout ∧ a.intended = ext.intended ∧
+    a.hold = (if a.status = .held then
+      some { txid := p.txid, confirmedAt := d.val, tipAtConfirm := ext.chain.tip, caps := caps }
+      else none) ∧
+    a.releaseAt = max (if caps = [] then 0 else d.val + day)
+      (coolingEndForPaid (st.context ext p) t.paid)
+
+/-- The whole effect of an operation that is not refused. Each case gives the
+complete next state, so anything it does not mention is unchanged: the other
+approvals, the tombstones, and the settled payees, rules, windows and pending
+changes. -/
+def Effect (st : State) (op : Op) (st' : State) (out : Outcome) : Prop :=
+  match op with
+  | .confirm ext p =>
+    match st.approval? p.txid with
+    | some a =>
+      st' = st ∧
+        ((a.status = .held ∧
+            out = .held p.txid (st.releaseTime (st.context ext p) p.txid)) ∨
+          (a.status = .released ∧ out = .showQr p.txid))
+    | none =>
+      ∃ a, NewRecord st ext p a ∧
+        st' = { st.settled ext.clocks with approvals := st.approvals ++ [a] } ∧
+        out = (if a.status = .held then .held p.txid a.releaseAt else .showQr p.txid)
+  | .release ext p =>
+    out = .showQr p.txid ∧
+    (∃ a ∈ st.approvals, a.txid = p.txid ∧ a.status = .held) ∧
+    st' = { st.settled ext.clocks with
+      approvals := st.approvals.map (fun a =>
+        if a.txid = p.txid then { a with status := .released } else a) }
+  | .cancel txid =>
+    out = .ok ∧
+    (∃ a ∈ st.approvals, a.txid = txid ∧ a.status = .held) ∧
+    st' = { st with approvals := st.approvals.filter (fun a => a.txid != txid) }
+  | .observeSpends spends clocks =>
+    out = .ok ∧
+    (∀ t, t ∈ st'.spent ↔ t ∈ st.spent ∨
+      ∃ a ∈ st.approvals, a.txid = t ∧ observed spends clocks.rule a = none) ∧
+    st' = { st.settled clocks with
+      approvals := st.approvals.filterMap (observed spends clocks.rule)
+      spent := st'.spent }
+  | .setRule s clocks =>
+    let now := st.settled clocks
+    let base : State := { now with pending := now.pending.filter (fun q => !q.2.sameTarget s) }
+    if now.looser s then
+      ∃ d, clocks.date? = some d ∧ out = .effectiveAt (d.val + day) ∧
+        st' = { base with pending := base.pending ++ [(d.val + day, s)] }
+    else
+      out = .effectiveAt clocks.phone ∧ st' = base.applySetting s
+  | .addPayee account name script method coolingOff clocks =>
+    out = .ok ∧ day ≤ coolingOff ∧ (∀ e ∈ st.payees, e.name ≠ name) ∧
+    checkNewScript (st.settled clocks) account script = none ∧
+    ∃ d, clocks.date? = some d ∧
+      st' = { st.settled clocks with
+        payees := (st.settled clocks).payees ++
+          [{ name := name
+             addresses := [{ script := script, addedAt := d.val, method := method }]
+             coolingOff := coolingOff
+             cap := none, dayCap := none, monthCap := none }] }
+  | .addAddress account name script method clocks =>
+    out = .ok ∧ checkNewScript (st.settled clocks) account script = none ∧
+    ∃ d, clocks.date? = some d ∧
+      st' = { st.settled clocks with
+        payees := updateFirstPayee name
+          (fun e => { e with addresses := e.addresses ++
+            [{ script := script, addedAt := d.val, method := method }] })
+          (st.settled clocks).payees }
+  | .removePayee name =>
+    let ends (a : ApprovalRecord) : Bool :=
+      a.status == .held && a.paid.any (fun q => q.1 == name)
+    out = .cancelled ((st.approvals.filter ends).map ApprovalRecord.txid) ∧
+    st' = { st with
+      payees := st.payees.filter (fun e => e.name != name)
+      pending := st.pending.filter (fun q => q.2.payee? != some name)
+      approvals := st.approvals.filter (fun a => !ends a) }
+
+/-- A refused operation changes nothing, and any other has exactly the effect
+`Effect` gives. So a new approval is dated by the later clock and keeps every
+earlier one, Cancel removes only a held approval, and no operation changes a
+rule, window or payee that it does not name, apart from settling due changes. -/
+def OperationEffectsFor (run : Runner) : Prop :=
+  ∀ st op st' out, st.WF → run .commitOk st op = (st', out) →
+    (∃ e, out = .err e ∧ st' = st) ∨ Effect st op st' out
+
+def OperationEffectsStmt : Prop := OperationEffectsFor stepOp
+
 end Aegis.Accounting

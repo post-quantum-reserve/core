@@ -41,6 +41,7 @@ def lockedTriples : List (Name × Name × Name) := [
   (`Aegis.Accounting.show_qr_soundness, `Aegis.Accounting.ShowQrSoundnessStmt, `AegisChecker.AccountingSpec),
   (`Aegis.Accounting.wait_hold_and_precedence, `Aegis.Accounting.WaitHoldAndPrecedenceStmt, `AegisChecker.AccountingSpec),
   (`Aegis.Accounting.rolling_accounting_and_loosening, `Aegis.Accounting.RollingAccountingAndLooseningStmt, `AegisChecker.AccountingSpec),
+  (`Aegis.Accounting.operation_effects, `Aegis.Accounting.OperationEffectsStmt, `AegisChecker.AccountingSpec),
   (`Aegis.Persistence.ledger_decoding_strictness, `Aegis.Persistence.LedgerDecodingStrictnessStmt, `AegisChecker.PersistenceSpec),
   (`Aegis.Persistence.unauthenticated_commit_prefix, `Aegis.Persistence.UnauthenticatedCommitPrefixStmt, `AegisChecker.PersistenceSpec),
   (`Aegis.Persistence.two_phase_vault_crash_and_rollback, `Aegis.Persistence.TwoPhaseVaultCrashAndRollbackStmt, `AegisChecker.PersistenceSpec)]

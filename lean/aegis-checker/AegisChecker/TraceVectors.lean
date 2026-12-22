@@ -943,6 +943,20 @@ def v_rollback : VaultTrace :=
       ⟨.act (.recover true (now + 7000 + 3600) true), some (.recovered 2 d2), sealed2⟩,
       ⟨.act .openOrCheck, some (.ready 2 d2), sealed2⟩] }
 
+/-- An older file is put back after a save that stopped before writing its file. The
+marker it left behind names neither file, so opening still freezes, and stays
+frozen once the right file is back. -/
+def v_rollback_beside_marker : VaultTrace :=
+  { name := "rollback_beside_leftover_marker", init := sealed2
+    steps := [
+      ⟨.act (.seal d3 .afterPendingBeforeFile), some .wrotePartial,
+        { sealed2 with pending := some ⟨3, d3⟩ }⟩,
+      ⟨.replaceFile (some d1), none,
+        { sealed2 with pending := some ⟨3, d3⟩, diskDigest := some d1 }⟩,
+      ⟨.act .openOrCheck, some .froze, { frozen2 with diskDigest := some d1 }⟩,
+      ⟨.replaceFile (some d2), none, frozen2⟩,
+      ⟨.act .openOrCheck, some .froze, frozen2⟩] }
+
 /-- A chain imported before the freeze does not count towards recovery. -/
 def v_import_before_freeze : VaultTrace :=
   { name := "import_before_freeze_does_not_count", init := sealed2
@@ -962,8 +976,8 @@ def v_deleted : VaultTrace :=
       ⟨.act .openOrCheck, some .froze, { sealed1 with diskDigest := none, frozen := true }⟩] }
 
 def vaultTraces : List VaultTrace :=
-  [v_first_save, v_crash_after_file, v_crash_before_file, v_rollback, v_import_before_freeze,
-   v_deleted]
+  [v_first_save, v_crash_after_file, v_crash_before_file, v_rollback, v_rollback_beside_marker,
+   v_import_before_freeze, v_deleted]
 
 def VaultTraceStep.passes (v : VaultState) (s : VaultTraceStep) : Bool :=
   match s.event with

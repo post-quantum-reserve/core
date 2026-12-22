@@ -136,8 +136,10 @@ def InitialGateFor (init : Decision → Option Status) : Prop :=
 
 def InitialGateStmt : Prop := InitialGateFor initial
 
-/-- Every row of the approval transition table preserves exposure, settlement,
-own-confirmation dominance, and tombstone invariants (`L-261220-luwn`). -/
+/-- The approval transition table: exposure, settlement, own-confirmation
+dominance and tombstones (`L-261220-luwn`). The last four clauses fix the cells
+the general ones leave open, so a conflict on a payment that was shown always
+gives `Voided`, never `Held`, and Release always gives `Released`. -/
 def TransitionSafetyFor (st : Status → Event → Option After) : Prop :=
   (∀ s ev, s ≠ .held → st s ev ≠ some .drop) ∧
   (∀ s ev, st s ev = some (.stay .released) → s ≠ .released →
@@ -149,7 +151,11 @@ def TransitionSafetyFor (st : Status → Event → Option After) : Prop :=
   (∀ ev, ev ≠ .expire → st .mined ev = some (.stay .mined) ∨ st .mined ev = none) ∧
   (∀ s, st s .expire = some (if s.settled then .tombstone else .stay s)) ∧
   (∀ s ev, st s ev = some .tombstone ↔
-    (s = .held ∧ ev = .spentByOther) ∨ (s.settled = true ∧ ev = .expire))
+    (s = .held ∧ ev = .spentByOther) ∨ (s.settled = true ∧ ev = .expire)) ∧
+  st .held .release = some (.stay .released) ∧
+  st .released .spentByOther = some (.stay .voided) ∧
+  st .voided .spentByOther = some (.stay .voided) ∧
+  st .mined .spentByOther = some (.stay .mined)
 
 def TransitionSafetyStmt : Prop := TransitionSafetyFor step
 

@@ -334,10 +334,29 @@ def vaultStep (v0 : VaultState) (act : VaultAction) : VaultState × VaultResult 
 
 /-! ## Locked statements proved in `PersistenceProofs.lean` -/
 
+/-- The decoded pair `a`, `e` says what the stored pair `r`, `x` does. -/
+def StoredPairDecodes (ver : Nat) (r : RawApprovalEntry) (x : RawExtraEntry)
+    (a : ApprovalRecord) (e : DecodedExtra) : Prop :=
+  x.txid = r.txid ∧ x.psbtTxid = some r.txid ∧
+  a.txid = r.txid ∧ a.confirmedAt = r.confirmedAt ∧ a.debit = r.debit ∧ a.paid = r.paid ∧
+  a.reserved = r.reserved ∧ a.inputs = r.inputs ∧ a.hold = r.hold ∧ a.releaseAt = r.releaseAt ∧
+  parseStatus ver r.statusName r.voidedFlag r.minedFlag = .ok a.status ∧
+  (e.exposed = true → x.relayTxid = some r.txid ∧ x.approvedTxid = some r.txid) ∧
+  (e.exposed = false → x.relayTxid = none ∧ x.approvedTxid = none) ∧
+  (∀ i, a.intended = some i →
+    r.intent = .valid i ∧ intentMatches r x i = true ∧ e.cancelOnly = false) ∧
+  (a.intended = none → e.cancelOnly = false → r.intent = .none) ∧
+  (e.cancelOnly = true →
+    r.intent ≠ .none ∧ ∀ i, r.intent = .valid i → intentMatches r x i = false)
+
 /-- A ledger that decodes keeps every approval and tombstone of the document, in
 order, and gives a well-formed approval list (`State.WF`). A held record was
 never shown, a released or voided one was shown in full, and only a record that
-was never shown may fall back to cancel-only. -/
+was never shown may fall back to cancel-only. The last clause ties each decoded
+pair to its stored one: every accounting field is unchanged, `exposed` says
+whether the Relay PSBT and approved transaction are both stored for this txid or
+both absent, and an instruction that cannot be used gives cancel-only, never "no
+instruction". -/
 def LedgerDecodingStrictnessFor (dec : RawLedgerDoc → Except String DecodedLedger) : Prop :=
   ∀ doc out, dec doc = .ok out →
     (doc.version = 1 ∨ doc.version = 2) ∧
@@ -356,7 +375,10 @@ def LedgerDecodingStrictnessFor (dec : RawLedgerDoc → Except String DecodedLed
       ((pair.1.status = .released ∨ pair.1.status = .voided) →
         pair.2.exposed = true ∧ pair.2.cancelOnly = false) ∧
       (pair.2.cancelOnly = true →
-        pair.2.exposed = false ∧ (pair.1.status = .held ∨ pair.1.status = .mined)))
+        pair.2.exposed = false ∧ (pair.1.status = .held ∨ pair.1.status = .mined))) ∧
+    doc.approvals.length = doc.extras.length ∧
+    (∀ q ∈ (doc.approvals.zip doc.extras).zip (out.approvals.zip out.extras),
+      StoredPairDecodes doc.version q.1.1 q.1.2 q.2.1 q.2.2)
 
 def LedgerDecodingStrictnessStmt : Prop := LedgerDecodingStrictnessFor decodeLedger
 
@@ -387,19 +409,25 @@ def UnauthenticatedCommitPrefixFor
 def UnauthenticatedCommitPrefixStmt : Prop := UnauthenticatedCommitPrefixFor configUnchanged
 
 /-- A crash after the seal key alone is still a clean install, a write that
-landed before its commit marker is finished on open, a file that does not match
-the committed digest freezes, and only an authenticated recovery of that exact
-file with chain data imported while frozen lifts the freeze. -/
+landed is ready on the next open with or without its commit marker, and one that
+did not land leaves the old file in use. Once any pending marker is resolved,
+opening is ready only on an unfrozen vault whose file matches the committed
+digest and is a clean install only with neither; a file that does not match
+freezes. A frozen vault stays frozen and is never written, until an
+authenticated recovery of that exact file with chain data imported while frozen. -/
 def TwoPhaseVaultCrashAndRollbackFor
     (vstep : VaultState → VaultAction → VaultState × VaultResult) : Prop :=
   (∀ d, (vstep (vstep { sealKeyExists := false, committed := none, pending := none,
                         diskDigest := none, frozen := false, reimported := none }
                 (.seal d .afterSealKey)).1 .openOrCheck).2 = .cleanInstall) ∧
-  (∀ v d, v.frozen = false → v.pending = none →
+  (∀ v d cut, v.frozen = false → v.pending = none →
     (match v.committed with | some cm => v.diskDigest = some cm.digest | none => v.diskDigest = none) →
-    let v1 := (vstep v (.seal d .afterFileBeforeCommit)).1
-    (vstep v1 .openOrCheck).2 = .ready ((v.committed.map Marker.gen).getD 0 + 1) d) ∧
-  (∀ v cm, v.committed = some cm → v.pending = none → v.diskDigest ≠ some cm.digest →
+    let v1 := (vstep v (.seal d cut)).1
+    ((cut = .afterFileBeforeCommit ∨ cut = .complete) →
+      (vstep v1 .openOrCheck).2 = .ready ((v.committed.map Marker.gen).getD 0 + 1) d) ∧
+    ((cut = .afterSealKey ∨ cut = .afterPendingBeforeFile) → v.diskDigest ≠ some d →
+      (vstep v1 .openOrCheck).2 = (vstep v .openOrCheck).2)) ∧
+  (∀ v, (resolvePending v).diskDigest ≠ (resolvePending v).committed.map Marker.digest →
     (vstep v .openOrCheck).1.frozen = true ∧ (vstep v .openOrCheck).2 = .froze) ∧
   (∀ v act v' res, v.frozen = true → vstep v act = (v', res) → v'.frozen = false →
     ∃ now cm chain,
@@ -407,7 +435,16 @@ def TwoPhaseVaultCrashAndRollbackFor
       (resolvePending v).committed = some cm ∧
       (resolvePending v).diskDigest = some cm.digest ∧
       v.reimported = some chain ∧
-      freshChain chain now = true)
+      freshChain chain now = true) ∧
+  (∀ v g d, (vstep v .openOrCheck).2 = .ready g d →
+    v.frozen = false ∧ (resolvePending v).committed = some ⟨g, d⟩ ∧ v.diskDigest = some d) ∧
+  (∀ v, (vstep v .openOrCheck).2 = .cleanInstall →
+    v.frozen = false ∧ (resolvePending v).committed = none ∧ v.diskDigest = none) ∧
+  (∀ v, v.frozen = true → (vstep v .openOrCheck).2 = .froze) ∧
+  (∀ v d cut, (vstep v .openOrCheck).2 = .froze →
+    (vstep v (.seal d cut)).2 = .froze ∧
+    (vstep v (.seal d cut)).1.frozen = true ∧
+    (vstep v (.seal d cut)).1.diskDigest = v.diskDigest)
 
 def TwoPhaseVaultCrashAndRollbackStmt : Prop := TwoPhaseVaultCrashAndRollbackFor vaultStep
 

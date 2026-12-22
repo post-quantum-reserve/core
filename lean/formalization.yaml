@@ -504,6 +504,12 @@ packages:
         scope: lifecycle
         vector_samples: []
         status: verified
+      - id: aegis_operation_effects
+        symbol: Aegis.Accounting.operation_effects
+        statement_def: Aegis.Accounting.OperationEffectsStmt
+        scope: lifecycle
+        vector_samples: []
+        status: verified
       - id: aegis_accounting_statements_nonvacuous
         symbol: Aegis.Accounting.accounting_statements_nonvacuous
         source: lean/aegis-checker/AegisChecker/AccountingProofs.lean

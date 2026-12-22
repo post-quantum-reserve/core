@@ -8,7 +8,7 @@ theorem initial_gate : InitialGateStmt := by
   refine ⟨?_, ?_, ?_⟩ <;> intro d <;> cases d <;> simp [initial]
 
 theorem transition_safety : TransitionSafetyStmt := by
-  refine ⟨?_, ?_, ?_, rfl, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨?_, ?_, ?_, rfl, ?_, ?_, ?_, ?_, ?_, rfl, rfl, rfl, rfl⟩
   · intro s ev hs
     cases s <;> cases ev <;> simp [step] at hs ⊢
   · intro s ev hst hne
@@ -87,6 +87,12 @@ def stepConflictReleases (s : Status) (ev : Event) : Option After :=
   | .held, .spentByOther => some (.stay .released)
   | _, _ => step s ev
 
+/-- Puts a payment that was shown back in `Held`, from where Cancel drops it. -/
+def stepConflictReholds (s : Status) (ev : Event) : Option After :=
+  match s, ev with
+  | .released, .spentByOther => some (.stay .held)
+  | _, _ => step s ev
+
 def dateUncheckedSkew (c : Clocks) : Option Dated :=
   some ⟨max c.phone c.mtp⟩
 
@@ -111,6 +117,9 @@ theorem step_cancel_tombstones_refuted : ¬ TransitionSafetyFor stepCancelTombst
 
 theorem step_conflict_releases_refuted : ¬ TransitionSafetyFor stepConflictReleases := by
   intro h; have := (h.2.1 .held .spentByOther rfl (by decide)).2; cases this
+
+theorem step_conflict_reholds_refuted : ¬ TransitionSafetyFor stepConflictReholds := by
+  intro h; cases h.2.2.2.2.2.2.2.2.2.2.1
 
 theorem date_unchecked_skew_refuted : ¬ ClockDisciplineFor dateUncheckedSkew := by
   intro h
@@ -139,12 +148,14 @@ theorem approval_statements_nonvacuous :
     ¬ TransitionSafetyFor stepExpireDrops ∧
     ¬ TransitionSafetyFor stepCancelTombstones ∧
     ¬ TransitionSafetyFor stepConflictReleases ∧
+    ¬ TransitionSafetyFor stepConflictReholds ∧
     ¬ ClockDisciplineFor dateUncheckedSkew ∧
     ¬ ClockDisciplineFor datePhoneOnly :=
   ⟨rfl, rfl, rfl, rfl, by decide +kernel, by decide +kernel,
    initial_wait_releases_refuted, initial_hold_records_refuted,
    step_mined_voided_refuted, step_expire_drops_refuted,
    step_cancel_tombstones_refuted, step_conflict_releases_refuted,
+   step_conflict_reholds_refuted,
    date_unchecked_skew_refuted, date_phone_only_refuted⟩
 
 end NonVacuity

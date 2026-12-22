@@ -23,7 +23,7 @@ theorem zip_map_fst_snd {α β : Type} :
   | ⟨_, _⟩ :: tl => by simp [zip_map_fst_snd tl]
 
 /-- What `decodePair` guarantees about the record and extra it returns. -/
-structure PairOk (ver : Nat) (r : RawApprovalEntry) (a : ApprovalRecord) (e : DecodedExtra) :
+structure PairOk (ver : Nat) (r : RawApprovalEntry) (x : RawExtraEntry) (a : ApprovalRecord) (e : DecodedExtra) :
     Prop where
   flags : ver = 2 → r.voidedFlag = none ∧ r.minedFlag = none
   txid : a.txid = r.txid
@@ -32,6 +32,7 @@ structure PairOk (ver : Nat) (r : RawApprovalEntry) (a : ApprovalRecord) (e : De
     ∃ h, a.hold = some h ∧ h.txid = a.txid ∧ h.confirmedAt = a.confirmedAt
   shown : (a.status = .released ∨ a.status = .voided) → e.exposed = true ∧ e.cancelOnly = false
   cancel : e.cancelOnly = true → e.exposed = false ∧ (a.status = .held ∨ a.status = .mined)
+  stored : StoredPairDecodes ver r x a e
 
 theorem parseStatus_v2 {name : String} {vf mf : Option Bool} {st : Status}
     (h : parseStatus 2 name vf mf = .ok st) : vf = none ∧ mf = none := by
@@ -42,6 +43,13 @@ theorem verifyExposure_ok {t : Txid} {st : Status} {hold : Option HoldRecord}
     (st = .held → hold.isSome = true ∧ exp = false) ∧
     ((st = .released ∨ st = .voided) → exp = true) := by
   cases st <;> simp only [verifyExposure] at h <;> split at h <;>
+    simp_all
+
+theorem verifyExposure_stored {t : Txid} {st : Status} {hold : Option HoldRecord}
+    {x : RawExtraEntry} {exp : Bool} (h : verifyExposure t st hold x = .ok exp) :
+    (exp = true → x.relayTxid = some t ∧ x.approvedTxid = some t) ∧
+    (exp = false → x.relayTxid = none ∧ x.approvedTxid = none) := by
+  cases st <;> simp only [verifyExposure] at h <;> (repeat' split at h) <;>
     simp_all
 
 /-- The instruction step of `decodePair`, on its own. -/
@@ -66,16 +74,28 @@ theorem intentStep_ok {r : RawApprovalEntry} {x : RawExtraEntry} {st : Status} {
   repeat' split at h
   all_goals simp_all
 
+theorem intentStep_stored {r : RawApprovalEntry} {x : RawExtraEntry} {st : Status} {exp : Bool}
+    {i : Option Intended} {co : Bool} (h : intentStep r x st exp = .ok (i, co)) :
+    (∀ j, i = some j → r.intent = .valid j ∧ intentMatches r x j = true ∧ co = false) ∧
+    (i = none → co = false → r.intent = .none) ∧
+    (co = true → r.intent ≠ .none ∧ ∀ j, r.intent = .valid j → intentMatches r x j = false) := by
+  unfold intentStep at h
+  repeat' split at h
+  all_goals simp_all
+  all_goals (obtain ⟨rfl, rfl⟩ := h; simp_all)
+
 theorem decodePair_ok {ver : Nat} {r : RawApprovalEntry} {x : RawExtraEntry}
     {a : ApprovalRecord} {e : DecodedExtra} (h : decodePair ver r x = .ok (a, e)) :
-    PairOk ver r a e := by
+    PairOk ver r x a e := by
   simp only [decodePair, bind, Except.bind, pure, Except.pure, throw, throwThe,
     MonadExceptOf.throw] at h
   split at h
   · cases h
-  · split at h
+  · rename_i hx
+    split at h
     · cases h
-    · have hid : ∀ q, r.hold = some q → q.txid = r.txid ∧ q.confirmedAt = r.confirmedAt := by
+    · rename_i hpsbt
+      have hid : ∀ q, r.hold = some q → q.txid = r.txid ∧ q.confirmedAt = r.confirmedAt := by
         intro q hq
         simp only [hq] at h
         split at h
@@ -88,7 +108,7 @@ theorem decodePair_ok {ver : Nat} {r : RawApprovalEntry} {x : RawExtraEntry}
                 reserved := r.reserved, inputs := r.inputs, status := st, hold := r.hold,
                 releaseAt := r.releaseAt, intended := i } ∧
           e = { txid := r.txid, exposed := exp, cancelOnly := co } := by
-        clear hid
+        clear hid hx hpsbt
         cases hp : parseStatus ver r.statusName r.voidedFlag r.minedFlag with
         | error => simp only [hp] at h; (repeat' split at h) <;> cases h
         | ok st =>
@@ -105,7 +125,7 @@ theorem decodePair_ok {ver : Nat} {r : RawApprovalEntry} {x : RawExtraEntry}
       obtain ⟨st, exp, i, co, hp, hv, hi, rfl, rfl⟩ := tail
       have hvx := verifyExposure_ok hv
       have hco := intentStep_ok hi
-      refine ⟨fun h2 => parseStatus_v2 (h2 ▸ hp), rfl, rfl, fun hst => ?_, fun hst => ?_, hco⟩
+      refine ⟨fun h2 => parseStatus_v2 (h2 ▸ hp), rfl, rfl, fun hst => ?_, fun hst => ?_, hco, ?_⟩
       · obtain ⟨hs, he⟩ := hvx.1 hst
         obtain ⟨q, hq⟩ := Option.isSome_iff_exists.mp hs
         exact ⟨he, q, hq, hid q hq⟩
@@ -114,6 +134,10 @@ theorem decodePair_ok {ver : Nat} {r : RawApprovalEntry} {x : RawExtraEntry}
         cases co with
         | false => rfl
         | true => rw [he] at hco; cases (hco rfl).1
+      · obtain ⟨hs1, hs2⟩ := verifyExposure_stored hv
+        obtain ⟨hi1, hi2, hi3⟩ := intentStep_stored hi
+        exact ⟨(by simpa using hx : r.txid = x.txid).symm, by simpa using hpsbt, rfl, rfl, rfl, rfl, rfl, rfl,
+          rfl, rfl, hp, hs1, hs2, hi1, hi2, hi3⟩
 
 /-- `mapM` over `Except` keeps the order and relates each result to its source. -/
 theorem mapM_except_ok {α β γ : Type} {f : α → Except String β} {k : α → γ} {g : β → γ}
@@ -145,6 +169,25 @@ theorem mapM_except_ok {α β γ : Type} {f : α → Except String β} {k : α �
           · exact ⟨x, List.mem_cons_self, hy⟩
           · obtain ⟨w, hw, hf⟩ := h3 z hz
             exact ⟨w, List.mem_cons_of_mem _ hw, hf⟩
+
+/-- `mapM` over `Except` relates each position to the same position of the source. -/
+theorem mapM_except_zip {α β : Type} {f : α → Except String β} :
+    ∀ {xs : List α} {ys : List β}, xs.mapM f = .ok ys → ∀ q ∈ xs.zip ys, f q.1 = .ok q.2
+  | [], _, _ => by simp
+  | x :: xs, ys, h => by
+    simp only [List.mapM_cons, bind, Except.bind] at h
+    split at h
+    · cases h
+    · rename_i y hy
+      split at h
+      · cases h
+      · rename_i ys' hys
+        simp only [pure, Except.pure, Except.ok.injEq] at h
+        subst h
+        intro q hq
+        rcases List.mem_cons.mp hq with rfl | hq
+        · exact hy
+        · exact mapM_except_zip hys q hq
 
 theorem mem_zip_of_eq_len {α β : Type} :
     ∀ {xs : List α} {ys : List β}, xs.length = ys.length →
@@ -184,7 +227,7 @@ theorem ledger_decoding_strictness : LedgerDecodingStrictnessStmt := by
   obtain ⟨hids, hfwd, hbwd⟩ := mapM_except_ok (k := fun rx => rx.1.txid) (g := fun ae => ae.1.txid)
     (fun rx ae h => (decodePair_ok (a := ae.1) (e := ae.2) h).txid) hmap
   refine ⟨?_, ?_, ?_, rfl, hasNoDupBytes_nodup (by simpa using hnd),
-    hasNoDupBytes_nodup (by simpa using hsp), ?_, by simp, ?_⟩
+    hasNoDupBytes_nodup (by simpa using hsp), ?_, by simp, ?_, hlen', ?_⟩
   · simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hver
     omega
   · intro h2 r hr
@@ -208,13 +251,16 @@ theorem ledger_decoding_strictness : LedgerDecodingStrictnessStmt := by
     obtain ⟨⟨r, x⟩, -, h⟩ := hbwd (a, e) hm
     have hp := decodePair_ok h
     exact ⟨hp.txid.trans hp.extra.symm, hp.held, hp.shown, hp.cancel⟩
+  · rw [zip_map_fst_snd]
+    intro q hq
+    exact (decodePair_ok (mapM_except_zip hmap q hq)).stored
 
 /-- A decoded ledger is well formed, whatever config it is loaded beside, so the
 accounting statements apply to the state after a restart. -/
 theorem decoded_ledger_wf {doc : RawLedgerDoc} {out : DecodedLedger}
     (h : decodeLedger doc = .ok out) (st : State) :
     ({ st with approvals := out.approvals, spent := out.spent } : State).WF := by
-  obtain ⟨-, -, -, -, h1, h2, h3, hlen, h4⟩ := ledger_decoding_strictness doc out h
+  obtain ⟨-, -, -, -, h1, h2, h3, hlen, h4, -⟩ := ledger_decoding_strictness doc out h
   refine ⟨h1, h2, h3, fun a ha hst => ?_⟩
   obtain ⟨e, he⟩ := mem_zip_of_eq_len hlen a ha
   exact ((h4 (a, e) he).2.1 hst).2
@@ -231,12 +277,6 @@ theorem configEq_true {a b : ConfigSnapshot} (h : configEq a b = true) :
 theorem settled_empty_pending {st : State} (hp : st.pending = []) (c : Clocks) :
     st.settled c = st := by
   cases st; dsimp only at hp; subst hp; simp [State.settled]
-
-theorem rulesEq_true {a b : Rules} (h : rulesEq a b = true) : a = b := by
-  cases a; cases b
-  simp only [rulesEq, Bool.and_eq_true, beq_iff_eq] at h
-  simp only [Rules.mk.injEq]
-  exact ⟨h.1.1.1.1.1, h.1.1.1.1.2, h.1.1.1.2, h.1.1.2, h.1.2, h.2⟩
 
 theorem configEq_eq {a b : ConfigSnapshot} (h : configEq a b = true) : a = b := by
   obtain ⟨h1, h2, h3, h4, h5⟩ := configEq_true h
@@ -292,9 +332,43 @@ theorem checkedVault_frozen {v : VaultState} (h : v.frozen = true) :
     checkedVault v = (resolvePending v, .froze) := by
   simp only [checkedVault, (resolvePending_keeps v).1, h, ite_true]
 
+theorem resolvePending_disk (v : VaultState) : (resolvePending v).diskDigest = v.diskDigest := by
+  unfold resolvePending
+  split
+  · rfl
+  · dsimp only; split <;> rfl
+
+/-- What opening can answer, by the resolved vault. -/
+theorem checkedVault_cases (v : VaultState) :
+    ((checkedVault v).2 = .froze ∧ (checkedVault v).1.frozen = true ∧
+      (checkedVault v).1.diskDigest = v.diskDigest ∧
+      (v.frozen = true ∨
+        (resolvePending v).diskDigest ≠ (resolvePending v).committed.map Marker.digest)) ∨
+    (∃ cm, checkedVault v = (resolvePending v, .ready cm.gen cm.digest) ∧ v.frozen = false ∧
+      (resolvePending v).committed = some cm ∧ v.diskDigest = some cm.digest) ∨
+    (checkedVault v = (resolvePending v, .cleanInstall) ∧ v.frozen = false ∧
+      (resolvePending v).committed = none ∧ v.diskDigest = none) := by
+  have hd := resolvePending_disk v
+  have hf := (resolvePending_keeps v).1
+  cases hfr : v.frozen with
+  | true =>
+    rw [checkedVault_frozen hfr]
+    exact Or.inl ⟨rfl, hf.trans hfr, hd, Or.inl rfl⟩
+  | false =>
+    rw [hfr] at hf
+    cases hc : (resolvePending v).committed with
+    | none =>
+      cases hk : v.diskDigest with
+      | none => exact Or.inr (Or.inr ⟨by simp [checkedVault, hf, hc, hd, hk], rfl, rfl, rfl⟩)
+      | some k => exact Or.inl (by simp [checkedVault, hf, hc, hd, hk])
+    | some cm =>
+      by_cases hk : v.diskDigest = some cm.digest
+      · exact Or.inr (Or.inl ⟨cm, by simp [checkedVault, hf, hc, hd, hk], rfl, rfl, hk⟩)
+      · exact Or.inl (by simp [checkedVault, hf, hc, hd, hk])
+
 theorem two_phase_vault_crash_and_rollback : TwoPhaseVaultCrashAndRollbackStmt := by
-  refine ⟨fun _ => rfl, ?_, ?_, ?_⟩
-  · intro v d hnf hnp hdisk
+  refine ⟨fun _ => rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro v d cut hnf hnp hdisk
     obtain ⟨sk, com, pend, disk, fr, re⟩ := v
     dsimp only at hnf hnp hdisk
     subst hnf hnp
@@ -302,17 +376,17 @@ theorem two_phase_vault_crash_and_rollback : TwoPhaseVaultCrashAndRollbackStmt :
     | none =>
       dsimp only at hdisk
       subst hdisk
-      simp [vaultStep, checkedVault, resolvePending]
+      cases cut <;> simp [vaultStep, checkedVault, resolvePending]
     | some cm =>
       dsimp only at hdisk
       subst hdisk
-      simp [vaultStep, checkedVault, resolvePending]
-  · intro v cm hc hnp hmis
-    have hrp : resolvePending v = v := by simp [resolvePending, hnp]
+      cases cut <;> simp +contextual [vaultStep, checkedVault, resolvePending]
+  · intro v hmis
     simp only [vaultStep]
-    cases hf : v.frozen with
-    | true => rw [checkedVault_frozen hf, hrp]; exact ⟨hf, rfl⟩
-    | false => simp [checkedVault, hrp, hf, hc, hmis]
+    rcases checkedVault_cases v with ⟨h1, h2, -, -⟩ | ⟨cm, -, -, h1, h2⟩ | ⟨-, -, h1, h2⟩
+    · exact ⟨h2, h1⟩
+    · exact absurd (by rw [resolvePending_disk, h1, h2]; rfl) hmis
+    · exact absurd (by rw [resolvePending_disk, h1, h2]; rfl) hmis
   · intro v act v' res hf hstep hnf'
     have hfr : (resolvePending v).frozen = true := (resolvePending_keeps v).1.trans hf
     cases act with
@@ -345,6 +419,30 @@ theorem two_phase_vault_crash_and_rollback : TwoPhaseVaultCrashAndRollbackStmt :
             rw [← hstep.1, hfr] at hnf'; cases hnf'
         · simp only [Prod.mk.injEq] at hstep
           rw [← hstep.1, hfr] at hnf'; cases hnf'
+  · intro v g d h
+    simp only [vaultStep] at h
+    rcases checkedVault_cases v with ⟨h1, -⟩ | ⟨cm, h1, h2, h3, h4⟩ | ⟨h1, -⟩
+    · rw [h1] at h; cases h
+    · rw [h1] at h
+      simp only [VaultResult.ready.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      exact ⟨h2, h3, h4⟩
+    · rw [h1] at h; cases h
+  · intro v h
+    simp only [vaultStep] at h
+    rcases checkedVault_cases v with ⟨h1, -⟩ | ⟨cm, h1, -⟩ | ⟨-, h1⟩
+    · rw [h1] at h; cases h
+    · rw [h1] at h; cases h
+    · exact h1
+  · intro v hf
+    simp only [vaultStep, checkedVault_frozen hf]
+  · intro v d cut h
+    simp only [vaultStep] at h
+    rcases checkedVault_cases v with ⟨h1, h2, h3, -⟩ | ⟨cm, h1, -⟩ | ⟨h1, -⟩
+    · simp only [vaultStep, h1]
+      exact ⟨trivial, h2, h3⟩
+    · rw [h1] at h; cases h
+    · rw [h1] at h; cases h
 
 section NonVacuity
 
@@ -379,6 +477,30 @@ def decodeAllowExposedCancelOnly (_ : RawLedgerDoc) : Except String DecodedLedge
 def decodeDropApprovals (doc : RawLedgerDoc) : Except String DecodedLedger :=
   .ok { approvals := [], spent := doc.spent, extras := [] }
 
+/-- `validV2Doc`, but with its Relay PSBT and approved transaction stored: this
+held payment was shown, so the document must be refused. -/
+def shownHeldDoc : RawLedgerDoc :=
+  { validV2Doc with
+    extras := [{ txid := sampleTxid, psbtTxid := some sampleTxid,
+                 relayTxid := some sampleTxid, approvedTxid := some sampleTxid,
+                 psbtOutputs := [] }] }
+
+/-- What `decodeLedger` gives for `validV2Doc`, with a chosen debit and `cancelOnly`. -/
+def heldLedger (debit : Nat) (cancelOnly : Bool) : DecodedLedger :=
+  { approvals := [{ txid := sampleTxid, confirmedAt := 100, debit := debit,
+                    paid := [("alice", 5000)], reserved := [], inputs := [], status := .held,
+                    hold := some sampleHold, releaseAt := 86500, intended := none }]
+    spent := []
+    extras := [{ txid := sampleTxid, exposed := false, cancelOnly := cancelOnly }] }
+
+/-- Ignores the stored Relay PSBT and approved transaction. -/
+def decodeIgnoreExposure (_ : RawLedgerDoc) : Except String DecodedLedger := .ok (heldLedger 5000 true)
+/-- Decodes every approval with no debit. -/
+def decodeZeroDebit (_ : RawLedgerDoc) : Except String DecodedLedger := .ok (heldLedger 0 true)
+/-- Reads an unreadable instruction as "no instruction". -/
+def decodeForgetInstruction (_ : RawLedgerDoc) : Except String DecodedLedger :=
+  .ok (heldLedger 5000 false)
+
 /-- Accepts any config while a loosening is pending. -/
 def unchangedWhilePending (saved : ConfigSnapshot) (enroll : Option EnrollRecord)
     (st : State) (ruleNow : Nat) : Bool :=
@@ -400,6 +522,27 @@ def vaultUnauthedRecover (v0 : VaultState) (act : VaultAction) : VaultState × V
   | .recover _ _ _ => ({ v0 with frozen := false }, .recovered 1 [0x01])
   | _ => vaultStep v0 act
 
+/-- Opens an older file when a pending marker was left beside it. -/
+def vaultTrustLeftoverMarker (v0 : VaultState) (act : VaultAction) : VaultState × VaultResult :=
+  match act with
+  | .openOrCheck =>
+    if (checkedVault v0).2 == .froze && v0.pending.isSome then (v0, .ready 0 []) else checkedVault v0
+  | _ => vaultStep v0 act
+
+/-- Opens a frozen vault once the right file is back, without the owner. -/
+def vaultReopenOnMatch (v0 : VaultState) (act : VaultAction) : VaultState × VaultResult :=
+  match act with
+  | .openOrCheck =>
+    if v0.frozen && v0.committed.map Marker.digest == v0.diskDigest then (v0, .ready 0 [])
+    else checkedVault v0
+  | _ => vaultStep v0 act
+
+/-- Refuses to save while frozen, but writes the file anyway. -/
+def vaultWriteWhileFrozen (v0 : VaultState) (act : VaultAction) : VaultState × VaultResult :=
+  match act with
+  | .seal d _ => if v0.frozen then ({ v0 with diskDigest := some d }, .froze) else vaultStep v0 act
+  | _ => vaultStep v0 act
+
 theorem decode_valid_v2_reachable : (decodeLedger validV2Doc).isOk = true := by decide +kernel
 
 theorem decode_tombstoned_live_refuted : ¬ LedgerDecodingStrictnessFor decodeAllowTombstonedLive := by
@@ -417,13 +560,32 @@ theorem decode_tombstoned_live_disjoint_refuted :
 theorem decode_exposed_cancel_only_refuted :
     ¬ LedgerDecodingStrictnessFor decodeAllowExposedCancelOnly := by
   intro h
-  obtain ⟨-, -, -, -, -, -, -, -, hp⟩ := h validV2Doc _ rfl
+  obtain ⟨-, -, -, -, -, -, -, -, hp, -⟩ := h validV2Doc _ rfl
   cases ((hp _ List.mem_cons_self).2.2.2 rfl).1
 
 theorem decode_drop_approvals_refuted : ¬ LedgerDecodingStrictnessFor decodeDropApprovals := by
   intro h
   obtain ⟨-, -, hids, -⟩ := h validV2Doc _ rfl
   cases hids
+
+theorem decode_ignore_exposure_refuted : ¬ LedgerDecodingStrictnessFor decodeIgnoreExposure := by
+  intro h
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, hp⟩ := h shownHeldDoc _ rfl
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, hx, -⟩ := hp _ List.mem_cons_self
+  cases (hx rfl).1
+
+theorem decode_zero_debit_refuted : ¬ LedgerDecodingStrictnessFor decodeZeroDebit := by
+  intro h
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, hp⟩ := h validV2Doc _ rfl
+  obtain ⟨-, -, -, -, hd, -⟩ := hp _ List.mem_cons_self
+  cases hd
+
+theorem decode_forget_instruction_refuted :
+    ¬ LedgerDecodingStrictnessFor decodeForgetInstruction := by
+  intro h
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, hp⟩ := h validV2Doc _ rfl
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, hn, -⟩ := hp _ List.mem_cons_self
+  cases hn rfl rfl
 
 theorem unchanged_while_pending_refuted :
     ¬ UnauthenticatedCommitPrefixFor unchangedWhilePending := by
@@ -469,16 +631,37 @@ theorem vault_brick_on_crash_refuted : ¬ TwoPhaseVaultCrashAndRollbackFor vault
   intro h
   let v0 : VaultState := { sealKeyExists := false, committed := none, pending := none,
                            diskDigest := none, frozen := false, reimported := none }
-  cases h.2.1 v0 [0xAA] rfl rfl rfl
+  cases (h.2.1 v0 [0xAA] .afterFileBeforeCommit rfl rfl rfl).1 (Or.inl rfl)
 
 theorem vault_unauthed_recover_refuted : ¬ TwoPhaseVaultCrashAndRollbackFor vaultUnauthedRecover := by
   intro h
   let vFrz : VaultState := { sealKeyExists := true, committed := some ⟨1, [0xAA]⟩, pending := none,
                              diskDigest := some [0xBB], frozen := true, reimported := none }
   obtain ⟨_, _, _, hact, -⟩ :=
-    h.2.2.2 vFrz (.recover false 5000 false) { vFrz with frozen := false }
+    h.2.2.2.1 vFrz (.recover false 5000 false) { vFrz with frozen := false }
       (.recovered 1 [0x01]) rfl rfl rfl
   cases hact
+
+theorem vault_trust_leftover_marker_refuted :
+    ¬ TwoPhaseVaultCrashAndRollbackFor vaultTrustLeftoverMarker := by
+  intro h
+  let v : VaultState := { sealKeyExists := true, committed := some ⟨2, [2]⟩, pending := some ⟨3, [3]⟩,
+                          diskDigest := some [1], frozen := false, reimported := none }
+  cases (h.2.2.1 v (by decide)).2
+
+theorem vault_reopen_on_match_refuted :
+    ¬ TwoPhaseVaultCrashAndRollbackFor vaultReopenOnMatch := by
+  intro h
+  let v : VaultState := { sealKeyExists := true, committed := some ⟨2, [2]⟩, pending := none,
+                          diskDigest := some [2], frozen := true, reimported := none }
+  cases h.2.2.2.2.2.2.1 v rfl
+
+theorem vault_write_while_frozen_refuted :
+    ¬ TwoPhaseVaultCrashAndRollbackFor vaultWriteWhileFrozen := by
+  intro h
+  let v : VaultState := { sealKeyExists := true, committed := some ⟨2, [2]⟩, pending := none,
+                          diskDigest := some [2], frozen := true, reimported := none }
+  cases (h.2.2.2.2.2.2.2 v [9] .complete rfl).2.2
 
 theorem persistence_statements_nonvacuous :
     (decodeLedger validV2Doc).isOk = true ∧
@@ -489,12 +672,21 @@ theorem persistence_statements_nonvacuous :
     ¬ TwoPhaseVaultCrashAndRollbackFor vaultBrickOnCrash ∧
     ¬ TwoPhaseVaultCrashAndRollbackFor vaultUnauthedRecover ∧
     ¬ LedgerDecodingStrictnessFor decodeDropApprovals ∧
-    ¬ UnauthenticatedCommitPrefixFor unchangedWhilePending :=
+    ¬ UnauthenticatedCommitPrefixFor unchangedWhilePending ∧
+    ¬ LedgerDecodingStrictnessFor decodeIgnoreExposure ∧
+    ¬ LedgerDecodingStrictnessFor decodeZeroDebit ∧
+    ¬ LedgerDecodingStrictnessFor decodeForgetInstruction ∧
+    ¬ TwoPhaseVaultCrashAndRollbackFor vaultTrustLeftoverMarker ∧
+    ¬ TwoPhaseVaultCrashAndRollbackFor vaultReopenOnMatch ∧
+    ¬ TwoPhaseVaultCrashAndRollbackFor vaultWriteWhileFrozen :=
   ⟨decode_valid_v2_reachable,
    decode_tombstoned_live_refuted, decode_exposed_cancel_only_refuted,
    unchanged_allow_all_refuted, unchanged_exact_only_refuted,
    vault_brick_on_crash_refuted, vault_unauthed_recover_refuted,
-   decode_drop_approvals_refuted, unchanged_while_pending_refuted⟩
+   decode_drop_approvals_refuted, unchanged_while_pending_refuted,
+   decode_ignore_exposure_refuted, decode_zero_debit_refuted, decode_forget_instruction_refuted,
+   vault_trust_leftover_marker_refuted, vault_reopen_on_match_refuted,
+   vault_write_while_frozen_refuted⟩
 
 end NonVacuity
 
