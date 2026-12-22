@@ -215,18 +215,52 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
             self.assertIn(f"`{path}` lacks a maintainer pass", rules)
             self.assertIn(f"`{path}` also needs a counted maintainer pass", rules)
 
+    def test_aegis_checker_spec_requires_g1_maintainer_review(self) -> None:
+        for name, locked in (
+            ("AegisChecker/RulesSpec.lean", True),
+            ("AegisChecker/RulesProofs.lean", False),
+            ("AegisChecker/Vectors.lean", False),
+            # A copy under a new source root, or a srcDir change, must not escape G1.
+            ("src/AegisChecker/RulesSpec.lean", True),
+            ("lakefile.lean", True),
+            ("Axioms.lean", True),
+            ("AxiomCheck.lean", False),
+        ):
+            with self.subTest(name=name):
+                path = f"lean/aegis-checker/{name}"
+                result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
+                self.assertEqual(result["touches_g1"], locked)
+                if locked:
+                    self.assertTrue(result["in_category"])
+                    self.assertEqual(result["state"], "failure")
+
     def test_workflow_and_review_checker_lock_the_same_paths(self) -> None:
         workflow = (REPO_ROOT / ".github/workflows/ci-gates.yml").read_text(encoding="utf-8")
         g1 = workflow.split("  g1-spec-lock:", 1)[1]
         patterns = re.search(r'case "\$file" in\s+([^)]+)\)', g1)
         self.assertIsNotNone(patterns, "Could not locate the G1 shell case patterns")
         self.assertCountEqual(patterns[1].split("|"), check_review_passes.G1_GLOBS)
+        for glob_pat in check_review_passes.G1_GLOBS:
+            if glob_pat == "LEDGER.json":
+                continue
+            sample = glob_pat.replace("*", "Sample")
+            with self.subTest(g1_glob=glob_pat, sample=sample):
+                self.assertTrue(
+                    check_review_passes.matches(sample, check_review_passes.CATEGORY_GLOBS),
+                    f"G1 glob '{glob_pat}' (sample '{sample}') must also enter CATEGORY_GLOBS",
+                )
 
     def test_prose_g1_lists_match_the_checker(self) -> None:
         # #191 added a G1 path to five hand-kept lists; prose lists had no parity check (Muse on f0e336c).
-        expected = sorted(
-            g for g in check_review_passes.G1_GLOBS if not g.endswith("*Spec.lean")
-        ) + ["*Spec.lean"]  # the prose says "locked `*Spec.lean`"
+        per_pkg_suffixes = ("*Spec.lean", "/lakefile.lean", "/Axioms.lean")
+        expected: set[str] = set()
+        for g in check_review_passes.G1_GLOBS:
+            for suf in per_pkg_suffixes:
+                if g.endswith(suf):
+                    expected.add(suf.lstrip("/"))
+                    break
+            else:
+                expected.add(g)
         sources = {
             "AGENTS.md": r"touch `G1`-locked paths \(([^)]*)\)",
             "REVIEW.md": r"touching `G1`-locked files \(([^)]*)\)",
