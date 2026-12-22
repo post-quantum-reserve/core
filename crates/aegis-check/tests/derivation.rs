@@ -3,6 +3,8 @@
 
 mod support;
 
+work_harness::count_allocations!();
+
 use aegis_check::bip32::{p2tr_keys, p2wpkh_script, Bip32Error, Enrollment, Xpub};
 use aegis_check::rules::{Chain, PerChain, ScriptKind};
 use support::{hex, to_hex};
@@ -313,13 +315,18 @@ fn enrollment_xpub_must_match_its_path() {
 }
 
 /// An over-long string is refused before any Base58 work: 82 bytes need at
-/// most 112 Base58 characters, so a 100,000-character string must fail fast.
+/// most 112 Base58 characters, so strings of 2,000 and 16,000 characters must
+/// fail in near-linear work (Base58 decoding is quadratic in the length).
 #[test]
-fn overlong_xpub_string_fails_fast() {
-    let s = "z".repeat(100_000);
-    let t = std::time::Instant::now();
-    assert_eq!(Xpub::parse(&s), Err(Bip32Error::Length));
-    assert!(t.elapsed().as_millis() < 100, "took {:?}", t.elapsed());
+fn overlong_xpub_string_fails_in_near_linear_work() {
+    work_harness::assert_near_linear(
+        "overlong xpub",
+        2_000,
+        |k| "z".repeat(k),
+        |s| {
+            assert_eq!(Xpub::parse(s), Err(Bip32Error::Length));
+        },
+    );
 }
 
 /// A window above 1,000 is the rules' `WindowTooLarge` (HOLD). The table is

@@ -8,6 +8,8 @@
 
 mod support;
 
+work_harness::count_allocations!();
+
 use aegis_check::psbt::{check_bytes, decode, DecodeResult};
 use aegis_check::rules::{check, findings, Decision, Finding, OutPoint};
 use serde_json::Value;
@@ -219,138 +221,153 @@ fn because_matches_the_expectation_manifest() {
     assert_eq!(ours, lean);
 }
 
-/// Duplicate-input detection is not quadratic: 24,000 inputs (about what a
-/// 1 MB PSBT can hold) are checked quickly, and a repeated outpoint is still
-/// reported once per occurrence.
+/// Duplicate-input detection is not quadratic: 1,500 and 12,000 inputs are
+/// checked in near-linear work, and a repeated
+/// outpoint is still reported once per occurrence.
 #[test]
-fn many_inputs_check_quickly() {
+fn many_inputs_check_in_near_linear_work() {
     let v = &lean_vectors()[0];
-    let mut p = v.psbt.clone();
-    let proto = p.inputs[0].clone();
-    p.inputs = (0..24_000u32)
-        .map(|n| {
-            let mut i = proto.clone();
-            i.prevout = OutPoint {
-                txid: [0x42; 32],
-                vout: n,
-            };
-            i
-        })
-        .collect();
-    p.inputs[23_999].prevout.vout = 0;
-    let t = std::time::Instant::now();
-    let fs = findings(&v.ctx, &p);
-    let dups = fs
-        .iter()
-        .filter(|f| matches!(f, Finding::DuplicateInput(_)))
-        .count();
-    assert_eq!(dups, 2);
-    assert!(t.elapsed().as_secs() < 3, "took {:?}", t.elapsed());
+    let proto = v.psbt.inputs[0].clone();
+    let build = |k: usize| {
+        let mut p = v.psbt.clone();
+        p.inputs = (0..k as u32)
+            .map(|n| {
+                let mut i = proto.clone();
+                i.prevout = OutPoint {
+                    txid: [0x42; 32],
+                    vout: n,
+                };
+                i
+            })
+            .collect();
+        p.inputs[k - 1].prevout.vout = 0;
+        p
+    };
+    work_harness::assert_near_linear("duplicate inputs", 1_500, build, |p| {
+        let dups = findings(&v.ctx, p)
+            .iter()
+            .filter(|f| matches!(f, Finding::DuplicateInput(_)))
+            .count();
+        assert_eq!(dups, 2);
+    });
 }
 
-/// Output classification is not quadratic: 30,000 outputs to one fresh self
-/// script (each asking whether any output pays a payee) check quickly.
+/// Output classification is not quadratic: many outputs to one fresh self
+/// script (each asking whether any output pays a payee) take near-linear work.
 #[test]
-fn many_self_outputs_check_quickly() {
+fn many_self_outputs_check_in_near_linear_work() {
     let v = lean_vectors()
         .into_iter()
         .find(|v| v.name == "r_self_transfer")
         .expect("r_self_transfer");
-    let mut p = v.psbt.clone();
-    let proto = p.outputs[0].clone();
-    p.outputs = vec![proto; 30_000];
-    let t = std::time::Instant::now();
-    let fs = findings(&v.ctx, &p);
-    assert!(!fs.is_empty());
-    assert!(t.elapsed().as_secs() < 3, "took {:?}", t.elapsed());
+    let proto = v.psbt.outputs[0].clone();
+    let build = |k: usize| {
+        let mut p = v.psbt.clone();
+        p.outputs = vec![proto.clone(); k];
+        p
+    };
+    work_harness::assert_near_linear("self outputs", 1_500, build, |p| {
+        assert!(!findings(&v.ctx, p).is_empty());
+    });
 }
 
-/// A large account (100,000 keys, all used on chain) with 20,000 outputs to
-/// owner scripts checks quickly: owner lookup and the used and reserved
-/// checks are indexed, not linear scans per output.
+/// A large account (5,000 and 40,000 keys, half used on chain and all reserved
+/// by another approval) with 1,000 and
+/// 8,000 outputs to owner scripts takes near-linear work: owner lookup and the used
+/// and reserved checks are indexed, not linear scans per output. Keys and
+/// outputs grow together, so a scan of one per item of the other is
+/// quadratic in `k`.
 #[test]
-fn large_account_many_owner_outputs_check_quickly() {
-    use aegis_check::rules::{Chain, DerivedKey, KeyOrigin};
+fn large_account_many_owner_outputs_check_in_near_linear_work() {
+    use aegis_check::rules::{DerivedKey, KeyOrigin};
     let v = lean_vectors()
         .into_iter()
         .find(|v| v.name == "r_self_transfer")
         .expect("r_self_transfer");
-    let mut ctx = v.ctx.clone();
     let script = |i: u32| {
         let mut s = vec![0x00, 0x14];
         s.extend([0xee; 16]);
         s.extend(i.to_be_bytes());
         s
     };
-    for i in 0..100_000u32 {
-        ctx.account.keys.push(DerivedKey {
-            chain: Chain::External,
-            index: 1_000_000 + i,
-            script: script(i),
-            origin: KeyOrigin {
-                key: vec![2; 33],
-                fingerprint: [0; 4],
-                path: vec![],
-            },
-        });
-        ctx.chain.used.push(script(i));
-        ctx.chain.reserved.push((script(i), [0x99; 32]));
-    }
-    ctx.account.highest_used.external = Some(1_100_000);
-    let mut p = v.psbt.clone();
-    let proto = p.outputs[0].clone();
-    p.outputs = (0..20_000u32)
-        .map(|i| {
-            let mut o = proto.clone();
-            o.txout.script = script(40_000 + i);
-            o
-        })
-        .collect();
-    let t = std::time::Instant::now();
-    let fs = findings(&ctx, &p);
-    assert!(!fs.is_empty());
-    assert!(t.elapsed().as_secs() < 3, "took {:?}", t.elapsed());
+    let proto = v.psbt.outputs[0].clone();
+    let build = |k: usize| {
+        let keys = 5 * k as u32;
+        let mut ctx = v.ctx.clone();
+        for i in 0..keys {
+            ctx.account.keys.push(DerivedKey {
+                chain: aegis_check::rules::Chain::External,
+                index: 1_000_000 + i,
+                script: script(i),
+                origin: KeyOrigin {
+                    key: vec![2; 33],
+                    fingerprint: [0; 4],
+                    path: vec![],
+                },
+            });
+            // Half the scripts are only reserved, so the reserved index is
+            // reached: `fresh` stops at the first index that holds a script.
+            if i % 2 == 0 {
+                ctx.chain.used.push(script(i));
+            }
+            ctx.chain.reserved.push((script(i), [0x99; 32]));
+        }
+        ctx.account.highest_used.external = Some(1_000_000 + keys);
+        let mut p = v.psbt.clone();
+        p.outputs = (0..k as u32)
+            .map(|i| {
+                let mut o = proto.clone();
+                o.txout.script = script(2 * k as u32 + i);
+                o
+            })
+            .collect();
+        (ctx, p)
+    };
+    work_harness::assert_near_linear("owner outputs", 1_000, build, |(ctx, p)| {
+        assert!(!findings(ctx, p).is_empty());
+    });
 }
 
-/// A large payee book (1,000 entries, two scripts each, all with caps) and
-/// 30,000 outputs to the last entry check quickly: payee lookup and the
-/// per-name paid totals are indexed once per check, so the work is not
-/// payees² × outputs.
+/// A large payee book (250 and 2,000 entries, two scripts each, all with caps)
+/// and 1,000 and 8,000 outputs to the last entry take near-linear work: payee
+/// lookup and the per-name paid totals are indexed once per check, so the
+/// work is not payees² × outputs. Payees and outputs grow together.
 #[test]
-fn large_payee_book_many_payee_outputs_check_quickly() {
+fn large_payee_book_many_payee_outputs_check_in_near_linear_work() {
     use aegis_check::rules::Payee;
     let v = lean_vectors()
         .into_iter()
         .find(|v| v.name == "r_sighash_all")
         .expect("r_sighash_all");
-    let mut ctx = v.ctx.clone();
-    let proto = ctx.payees[0].clone();
-    for i in 0..1_000u32 {
-        let script = |j: u8| {
-            let mut s = vec![0x00, 0x14];
-            s.extend([0xdd; 15]);
-            s.push(j);
-            s.extend(i.to_be_bytes());
-            s
-        };
-        ctx.payees.push(Payee {
-            name: format!("payee {i}"),
-            scripts: vec![script(0), script(1)],
-            cap: Some(1),
-            day_cap: Some(1),
-            month_cap: Some(1),
-            ..proto.clone()
-        });
-    }
-    let target = ctx.payees.last().expect("payee").scripts[1].clone();
-    let mut p = v.psbt.clone();
-    let mut out = p.outputs[0].clone();
-    out.txout.script = target;
-    p.outputs = vec![out; 30_000];
-    let t = std::time::Instant::now();
-    let fs = findings(&ctx, &p);
-    assert!(fs.contains(&aegis_check::rules::Finding::PayeeCapExceeded(
-        "payee 999".into()
-    )));
-    assert!(t.elapsed().as_secs() < 3, "took {:?}", t.elapsed());
+    let proto = v.ctx.payees[0].clone();
+    let build = |k: usize| {
+        let mut ctx = v.ctx.clone();
+        for i in 0..(k / 4) as u32 {
+            let script = |j: u8| {
+                let mut s = vec![0x00, 0x14];
+                s.extend([0xdd; 15]);
+                s.push(j);
+                s.extend(i.to_be_bytes());
+                s
+            };
+            ctx.payees.push(Payee {
+                name: format!("payee {i}"),
+                scripts: vec![script(0), script(1)],
+                cap: Some(1),
+                day_cap: Some(1),
+                month_cap: Some(1),
+                ..proto.clone()
+            });
+        }
+        let last = ctx.payees.last().expect("payee");
+        let (name, target) = (last.name.clone(), last.scripts[1].clone());
+        let mut p = v.psbt.clone();
+        let mut out = p.outputs[0].clone();
+        out.txout.script = target;
+        p.outputs = vec![out; k];
+        (ctx, p, name)
+    };
+    work_harness::assert_near_linear("payee outputs", 1_000, build, |(ctx, p, name)| {
+        assert!(findings(ctx, p).contains(&Finding::PayeeCapExceeded(name.clone())));
+    });
 }
