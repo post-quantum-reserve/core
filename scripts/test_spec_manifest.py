@@ -444,6 +444,31 @@ class WithoutLean(ManifestCase):
                 self.commit()
                 self.assert_fails("duplicate path")
 
+    def test_duplicate_tree_entry_fails(self) -> None:
+        # `git cat-file blob <commit>:<path>` would read the first entry, `ls-tree` lists both.
+        self.commit()
+        blobs = [self.git("rev-parse", f"HEAD:{p}") for p in ("CONSTITUTION.md", SPEC)]
+        listing = "".join(f"100644 blob {oid}\ta.json\0" for oid in blobs)
+        tree = subprocess.run(["git", "-C", str(self.repo), "mktree", "-z"], input=listing,
+                              check=True, capture_output=True, text=True).stdout.strip()
+        self.assert_fails('duplicate path "a.json" in the commit tree', "generate", "--commit",
+                          self.git("commit-tree", tree, "-m", "duplicate"))
+
+    def test_git_environment_cannot_redirect_the_repository(self) -> None:
+        self.commit()
+        first = self.generate()
+        self.assertEqual(first[0], 0, first[2])
+        with tempfile.TemporaryDirectory() as other:
+            subprocess.run(["git", "init", "-q", other], check=True, capture_output=True)
+            for name in ("GIT_DIR", "GIT_OBJECT_DIRECTORY", "GIT_COMMON_DIR"):
+                with self.subTest(name), patch.dict(os.environ, {name: f"{other}/.git"}):
+                    self.assertEqual(self.generate(), first)
+
+    def test_closure_without_the_listed_spec_fails(self) -> None:
+        self.closure = {"lean/pkg/Pkg/DemoProofs.lean"}
+        self.commit()
+        self.assert_fails("does not contain every listed spec")
+
     def test_unknown_commit_fails(self) -> None:
         self.commit()
         self.assert_fails("rev-parse failed", "generate", "--commit", "no-such-rev")
@@ -475,6 +500,67 @@ class ExportTests(ManifestCase):
             return "Lean (version 4.0.0, x86_64-unknown-linux-gnu, commit abc, Release)\n"
         with patch.object(sm, "run_lean_tool", side_effect=tool):
             self.assert_fails("but the resolved toolchain is")
+
+    def test_caller_overrides_do_not_reach_lake(self) -> None:
+        self.commit()
+        seen: list[dict[str, str]] = []
+
+        def tool(_command, _cwd, env):
+            seen.append(env)
+            raise sm.ManifestError("stop")
+        overrides = {"ELAN_TOOLCHAIN": "other", "LEAN_PATH": "/x", "LAKE_NO_CACHE": "false",
+                     "LAKE_ARTIFACT_CACHE": "true", "LAKE_CONFIG": "/x", "LAKE_PKG_URL_MAP": "{}"}
+        with patch.dict(os.environ, overrides), \
+                patch.object(sm, "run_lean_tool", side_effect=tool):
+            self.assert_fails("stop")
+        env = seen[0]
+        self.assertEqual({k: env.get(k) for k in overrides if k != "LAKE_CONFIG"},
+                         {"ELAN_TOOLCHAIN": None, "LEAN_PATH": None, "LAKE_NO_CACHE": "true",
+                          "LAKE_ARTIFACT_CACHE": "false", "LAKE_PKG_URL_MAP": None})
+        self.assertFalse(Path(env["LAKE_CONFIG"]).exists())
+        self.assertNotEqual(env["LAKE_CONFIG"], "/x")
+
+    def test_ambiguous_or_misplaced_module_fails(self) -> None:
+        self.commit()
+        commit = sm.Commit(self.repo, "HEAD")
+        with tempfile.TemporaryDirectory() as temp:
+            top = Path(os.path.realpath(temp))
+            root = top / "export"
+            one, two, outside = root / "lean/pkg/one", root / "lean/pkg/two", top / "outside"
+            for folder in (one, two, outside):
+                (folder / "Pkg").mkdir(parents=True)
+            source = root / "lean/pkg"
+
+            def lake(sources: list[Path], oleans: list[Path]) -> sm.LakeEnv:
+                return sm.LakeEnv(root, source, {}, "lean", top / "sysroot", sources, oleans)
+
+            with patch.object(sm, "run_lean_tool", return_value=""):
+                with self.assertRaisesRegex(sm.ManifestError, "resolves to 0 files"):
+                    sm.compiled_closure(lake([source], [one]), [SPEC], commit)
+                for folder in (one, two, outside):
+                    (folder / "Pkg/DemoSpec.olean").write_bytes(b"")
+                self.assertEqual(sm.compiled_closure(lake([source], [one]), [SPEC], commit),
+                                 {("lean/pkg", "Pkg/DemoSpec")})
+                with self.assertRaisesRegex(sm.ManifestError, "resolves to 2 files"):
+                    sm.compiled_closure(lake([source], [one, two]), [SPEC], commit)
+                with self.assertRaisesRegex(sm.ManifestError, "outside the clean export"):
+                    sm.compiled_closure(lake([source], [outside]), [SPEC], commit)
+            for sources in ([], [source, root / "lean"]):
+                with self.assertRaisesRegex(sm.ManifestError, "exactly one Lean source root"):
+                    sm.module_of(SPEC, lake(sources, []), commit)
+
+    def test_changed_or_removed_export_fails(self) -> None:
+        self.commit()
+        commit = sm.Commit(self.repo, "HEAD")
+        with tempfile.TemporaryDirectory() as temp:
+            commit.export(Path(temp))
+            commit.require_unchanged(Path(temp))
+            (Path(temp) / SPEC).write_text("def demo : Nat := 2\n")
+            with self.assertRaisesRegex(sm.ManifestError, "changed in the clean export"):
+                commit.require_unchanged(Path(temp))
+            (Path(temp) / SPEC).unlink()
+            with self.assertRaises(OSError):  # main() reports it and exits 1.
+                commit.require_unchanged(Path(temp))
 
 
 class WithLean(ManifestCase):
@@ -553,20 +639,51 @@ class WithLean(ManifestCase):
 
     def test_import_from_an_external_lake_package_fails(self) -> None:
         # `ext` is a real Git dependency, which Lake clones under .lake/packages.
-        with tempfile.TemporaryDirectory() as temp:
-            ext = Path(temp)
-            (ext / "Ext.lean").write_text("def ext : Nat := 1\n")
-            (ext / "lakefile.lean").write_text(lakefile("ext", "Ext"))
-            (ext / "lean-toolchain").write_text(TOOLCHAIN)
-            for args in (["init", "-q", "-b", "main"], ["add", "-A"],
-                         ["-c", "user.name=F", "-c", "user.email=t@example.org",
-                          "-c", "commit.gpgsign=false", "commit", "-q", "-m", "ext"]):
-                subprocess.run(["git", "-C", temp, *args], check=True, capture_output=True)
-            self.files["lean/pkg/lakefile.lean"] = lakefile("pkg", "Pkg").replace(
-                "package pkg\n", f'package pkg\nrequire ext from git "{ext.as_uri()}" @ "main"\n')
-            self.files[SPEC] = "import Ext\n"
-            self.commit()
-            self.assert_fails("lean/pkg/.lake/packages/ext/Ext.lean")
+        self.require_external_package(lakefile("ext", "Ext"))
+        self.files[SPEC] = "import Ext\n"
+        self.commit()
+        self.assert_fails("lean/pkg/.lake/packages/ext/Ext.lean")
+
+    def require_external_package(self, config: str) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        ext = Path(temp.name)
+        (ext / "Ext.lean").write_text("def ext : Nat := 1\n")
+        (ext / "lakefile.lean").write_text(config, encoding="utf-8")
+        (ext / "lean-toolchain").write_text(TOOLCHAIN)
+        for args in (["init", "-q", "-b", "main"], ["add", "-A"],
+                     ["-c", "user.name=F", "-c", "user.email=t@example.org",
+                      "-c", "commit.gpgsign=false", "commit", "-q", "-m", "ext"]):
+            subprocess.run(["git", "-C", temp.name, *args], check=True, capture_output=True)
+        self.files["lean/pkg/lakefile.lean"] = lakefile("pkg", "Pkg").replace(
+            "package pkg\n", f'package pkg\nrequire ext from git "{ext.as_uri()}" @ "main"\n')
+
+    # Without the export check, both cases exit 0 with a manifest that omits Pkg/Dep.lean.
+    REWRITE = """
+run_cmd do
+  let p := (← IO.currentDir) / "Pkg" / "DemoSpec.lean"
+  IO.FS.writeFile p "def demo : Nat := 1\\n"
+"""
+
+    def test_unlisted_dependency_lakefile_that_rewrites_a_spec_fails(self) -> None:
+        self.files[SPEC] = "import Pkg.Dep\ndef demo : Nat := dep\n"
+        self.files["lean/pkg/Pkg/Dep.lean"] = "def dep : Nat := 1\n"
+        self.files["lean/pkg/lakefile.lean"] = lakefile("pkg", "Pkg", "dep")
+        self.files["lean/dep/lakefile.lean"] = lakefile("dep", "Dep")
+        self.files["lean/dep/lean-toolchain"] = TOOLCHAIN
+        self.files["lean/dep/Dep.lean"] = ""
+        self.commit()
+        self.assertIn("lean/pkg/Pkg/Dep.lean", self.paths())
+        self.files["lean/dep/lakefile.lean"] += self.REWRITE
+        self.commit()
+        self.assert_fails(f'"{SPEC}" changed in the clean export')
+
+    def test_external_package_lakefile_that_rewrites_a_spec_fails(self) -> None:
+        self.files[SPEC] = "import Pkg.Dep\ndef demo : Nat := dep\n"
+        self.files["lean/pkg/Pkg/Dep.lean"] = "def dep : Nat := 1\n"
+        self.require_external_package(lakefile("ext", "Ext") + self.REWRITE)
+        self.commit()
+        self.assert_fails(f'"{SPEC}" changed in the clean export')
 
     def test_dependency_that_builds_another_packages_files_fails(self) -> None:
         # `pkg` compiles sources from lean/other, so pkg's lakefile would go unlisted.

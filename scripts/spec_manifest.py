@@ -12,7 +12,11 @@ any failure exits 1 with one reason on stderr and writes nothing to stdout.
 Everything is read from Git objects, never the working tree. The Lean import closure needs `lake` on
 PATH and is computed twice on a clean export of the commit: from source headers by the pinned `lean`
 (`--src-deps`), then from the imports recorded in the .olean files that a fresh `lake build` writes.
-This runs the commit's own lakefiles, so use it only on commits you trust.
+The export is compared with the Git blobs after Lake has run, because a lakefile can write files.
+
+Running Lake executes the commit's lakefiles and those of every package they require, listed or not,
+external ones included. A hostile one could still hide a change by undoing it, so use this only on
+commits whose lakefiles and required packages you trust.
 """
 
 from __future__ import annotations
@@ -94,7 +98,10 @@ class Commit:
         for record in self.git("ls-tree", "-r", "-z", "--full-tree", self.sha).split(b"\0")[:-1]:
             meta, raw_path = record.split(b"\t", 1)
             mode, _, oid = meta.decode().split(" ")
-            self.tree[os.fsdecode(raw_path)] = Entry(mode, oid)
+            path = os.fsdecode(raw_path)
+            if path in self.tree:
+                raise ManifestError(f"duplicate path {show(path)} in the commit tree")
+            self.tree[path] = Entry(mode, oid)
 
     def git(self, *args: str, stdin: bytes = b"") -> bytes:
         done = subprocess.run(["git", "--no-replace-objects", "-C", str(self.repo), *args],
@@ -141,9 +148,16 @@ class Commit:
             start, end = len(header) + 1, len(header) + 1 + int(fields[2])
             target = dest / path
             target.parent.mkdir(parents=True, exist_ok=True)
+            self.blobs[oid] = bytes(rest[start:end])
             with target.open("xb") as out:
-                out.write(rest[start:end])
+                out.write(self.blobs[oid])
             rest = rest[end + 1:]
+
+    def require_unchanged(self, dest: Path) -> None:
+        """Fail if anything rewrote an exported file. Both closures read the export."""
+        for path, entry in self.tree.items():
+            if entry.mode in REGULAR_MODES and (dest / path).read_bytes() != self.blob(path):
+                raise ManifestError(f"{show(path)} changed in the clean export while Lake ran")
 
 
 # --- Strict readers for the generator's inputs ---------------------------------------------------
@@ -495,6 +509,7 @@ def lean_closure(specs: list[str], version: str, commit: Commit) -> set[str]:
                 names = sorted("/".join(module) for module in resolved ^ compiled)
                 raise ManifestError("the source import closure and the compiled .olean imports "
                                     f"disagree on: {', '.join(names)}")
+            commit.require_unchanged(root)
             closure |= sources
     return closure
 
@@ -542,7 +557,7 @@ def build_manifest(commit: Commit) -> bytes:
     for package in sorted(packages):
         package_files(package, commit)
     closure = lean_closure(specs, pinned_version(packages, commit), commit)
-    if not closure >= set(specs):
+    if not closure >= set(specs):  # Defensive: source_closure starts from the specs.
         raise ManifestError("the import closure does not contain every listed spec")
     packages = {package_of(path, commit) for path in closure}
     configs = [path for package in sorted(packages) for path in package_files(package, commit)]
