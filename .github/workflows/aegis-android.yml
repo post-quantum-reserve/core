@@ -9,22 +9,29 @@ name: Aegis Android debug APK
 # exists, a missing or non-executable script fails the job.
 #
 # The Gradle licence gate is a second job that runs no PR code: a fresh
-# checkout, python -I, and the base branch's copies of the checker
+# checkout, python -I, and main's copies of the checker
 # (scripts/check_gradle_licences.py) and of its exception table
 # (aegis/android/gradle-licences.json). A PR that changes either fails the
-# gate unless a maintainer adds 'gradle-licence-checker-approved', which
-# starts a new run; deny.toml is G1-locked already. The build job hands over
-# the shipped-component lists as outputs. The PR's build scripts run only in
-# the build job, so they cannot replace what the gate runs; they do write the
-# shipped lists, and build logic rewritten to under-report (build.gradle.kts,
-# build.sh) is left to review, as for G3d. Changes to the checker or the table
-# also need a counted maintainer pass (AGENTS.md §1.7).
+# gate unless a maintainer adds 'gradle-licence-checker-approved' and then
+# re-runs the failed gate job; the gate reads the PR's live labels, never the
+# event payload, so a re-run of an old run sees a removed label. A dispatch on
+# another branch is compared with main too. The checker, the table and
+# deny.toml must resolve to themselves inside the checkout (no linked file or
+# directory); deny.toml is G1-locked already. The build job hands over the
+# shipped-component lists as outputs. The PR's build scripts run only in the
+# build job, so they cannot replace what the gate runs. They do write the
+# shipped lists, though: unlike G3d, whose base checker derives the API from
+# the crates itself, this gate trusts lists made by PR build logic
+# (build.gradle.kts, build.sh), and logic rewritten to under-report is left
+# to review. Changes to the checker or the table also need a counted
+# maintainer pass (AGENTS.md §1.7).
 
 on:
   pull_request:
-    # labeled/unlabeled: a re-run replays the original payload and never sees
-    # a later gradle-licence-checker-approved label (as in ci-gates.yml).
-    types: [opened, synchronize, reopened, labeled, unlabeled]
+    # No label events: a label-only run would skip the build, and a skipped
+    # gate check would replace a failed one. The gate reads live labels on a
+    # re-run instead.
+    types: [opened, synchronize, reopened]
     paths:
       - 'aegis/android/**'
       - 'crates/aegis-*/**'
@@ -41,13 +48,14 @@ on:
 permissions:
   contents: read
 
+# A newer push cancels the older run, so a slow old run cannot finish last.
+concurrency:
+  group: aegis-android-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   apk:
     name: Build debug APK and run the JNI smoke test
-    # Label events rebuild only for the licence label, which the gate needs.
-    if: >-
-      (github.event.action != 'labeled' && github.event.action != 'unlabeled') ||
-      github.event.label.name == 'gradle-licence-checker-approved'
     runs-on: ubuntu-24.04
     outputs:
       app: ${{ steps.present.outputs.app }}
@@ -156,6 +164,9 @@ jobs:
     if: needs.apk.outputs.app == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -163,32 +174,60 @@ jobs:
           # Depth 2 brings the merge commit's first parent, the base.
           fetch-depth: 2
 
-      - name: Use the base branch's licence checker and table
+      - name: Read the PR's live labels
+        id: labels
+        if: github.event_name == 'pull_request'
         env:
-          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          # Live labels, not the event payload: a re-run replays the payload.
+          names=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels?per_page=100" --jq '.[].name' | paste -sd, -)
+          echo "names=$names" >> "$GITHUB_OUTPUT"
+
+      - name: Use main's licence checker and table
+        env:
+          PR_LABELS: ${{ steps.labels.outputs.names }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           checker=scripts/check_gradle_licences.py
           # The table grants the build-only licence exceptions, so it is a
           # policy input like the checker: the PR's copy needs the label too.
           table=aegis/android/gradle-licences.json
-          for f in "$checker" "$table"; do
-            if [ -L "$f" ] || [ ! -f "$f" ]; then
-              echo "::error file=$f::$f must be a regular file."
+          root=$(pwd -P)
+          # The checker reads deny.toml and the table next to its own resolved
+          # path, so none of the three may be, or sit under, a link.
+          for f in "$checker" "$table" deny.toml; do
+            if [ ! -f "$f" ] || [ "$(realpath -e -- "$f")" != "$root/$f" ]; then
+              echo "::error file=$f::$f must be a regular file at that path, not reached through a link."
               exit 1
             fi
           done
-          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
-            echo "::notice::$GITHUB_EVENT_NAME: running this ref's $checker and $table."
-          elif echo ",$PR_LABELS," | grep -q ",gradle-licence-checker-approved,"; then
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            base=pr
+          elif [ "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH" ]; then
+            base=
+          else
+            # A dispatch on another branch is compared with main.
+            auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+            git -c "http.extraheader=AUTHORIZATION: basic $auth" fetch --quiet --no-tags --depth=1 origin "refs/heads/$DEFAULT_BRANCH"
+            base=FETCH_HEAD
+          fi
+          if [ -z "$base" ]; then
+            echo "::notice::$GITHUB_EVENT_NAME on $DEFAULT_BRANCH: running its own $checker and $table."
+          elif [ "$base" = pr ] && echo ",$PR_LABELS," | grep -q ",gradle-licence-checker-approved,"; then
             echo "::notice::gradle-licence-checker-approved: running the PR's $checker and $table."
           else
+            [ "$base" = pr ] && base=HEAD^1
             for f in "$checker" "$table"; do
-              if ! git cat-file -e "HEAD^1:$f" 2>/dev/null; then
-                echo "::error file=$f::The base has no $f. A maintainer's 'gradle-licence-checker-approved' label is needed to use the PR's copy."
+              if ! git cat-file -e "$base:$f" 2>/dev/null; then
+                echo "::error file=$f::$DEFAULT_BRANCH has no $f. A maintainer's 'gradle-licence-checker-approved' label on a PR is needed to use this copy."
                 exit 1
-              elif ! git show "HEAD^1:$f" | cmp -s - "$f"; then
-                echo "::error file=$f::This PR changes $f. A maintainer's 'gradle-licence-checker-approved' label is needed to use its copy."
+              elif ! git show "$base:$f" | cmp -s - "$f"; then
+                echo "::error file=$f::This change differs from $DEFAULT_BRANCH's $f. A maintainer adds 'gradle-licence-checker-approved' to the PR and re-runs this job to use it."
                 exit 1
               fi
             done
@@ -201,11 +240,11 @@ jobs:
         run: |
           set -euo pipefail
           # -I keeps scripts/ and the working directory off sys.path.
-          python3 -I scripts/check_gradle_licences.py
+          python3 -I "$PWD/scripts/check_gradle_licences.py"
           for name in APP JNI_SMOKE; do
             var="SHIPPED_$name"
             test -n "${!var}" || { echo "::error::The build job handed over no $name shipped list."; exit 1; }
             list="$RUNNER_TEMP/shipped-$name.txt"
             printf '%s' "${!var}" | base64 -d > "$list"
-            python3 -I scripts/check_gradle_licences.py --shipped "$list"
+            python3 -I "$PWD/scripts/check_gradle_licences.py" --shipped "$list"
           done
