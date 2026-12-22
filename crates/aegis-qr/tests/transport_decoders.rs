@@ -304,6 +304,14 @@ fn fountain_part_cbor_header_mismatches_duplicate_suppression_and_wrap_completio
     assert_eq!(FountainDecoder::new().receive(&at_max_seq), Ok(()));
     assert_eq!(
         FountainDecoder::new().receive(&Part {
+            seq_len: MAX_SEQ_LEN + 1,
+            message_len: MAX_SEQ_LEN + 1,
+            ..at_max_seq
+        }),
+        Err(FountainError::InvalidPart)
+    );
+    assert_eq!(
+        FountainDecoder::new().receive(&Part {
             seq_num: 1,
             seq_len: 1,
             message_len: 0,
@@ -595,7 +603,11 @@ fn bytewords_text_crc32_and_xoshiro_cover_published_vectors_and_edge_cases() {
 
     let mut rng_s = Xoshiro256::from_digest(&digest);
     let sampler = RandomSampler::new(&[1.0, 3.0]);
-    assert!(sampler.next(&mut rng_s) < 2);
+    // The second draw is also 1.0: the first step leaves `s[1]` unchanged, because `s[0] = s[2] = 0`.
+    // By hand from the BCR-2024-001 sampler: weights [1, 3] scale to [0.5, 1.5], so column 0 keeps
+    // 0.5 with alias 1, and column 1 becomes full (1.0) with alias 0. The first draw clamps to column
+    // 1, and `1.0 < 1.0` is false, so the published rule takes that column's alias, 0.
+    assert_eq!(sampler.next(&mut rng_s), 0);
 
     // `int_from_double` with `count == 0` saturates cleanly to `low` without underflow.
     assert_eq!(int_from_double(0.0, 7, 0), 7);
