@@ -250,6 +250,31 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
                     f"G1 glob '{glob_pat}' (sample '{sample}') must also enter CATEGORY_GLOBS",
                 )
 
+    def test_prose_g1_lists_match_the_checker(self) -> None:
+        # #191 added a G1 path to five hand-kept lists; prose lists had no parity check (Muse on f0e336c).
+        per_pkg_suffixes = ("*Spec.lean", "/lakefile.lean", "/Axioms.lean")
+        expected: set[str] = set()
+        for g in check_review_passes.G1_GLOBS:
+            for suf in per_pkg_suffixes:
+                if g.endswith(suf):
+                    expected.add(suf.lstrip("/"))
+                    break
+            else:
+                expected.add(g)
+        sources = {
+            "AGENTS.md": r"touch `G1`-locked paths \(([^)]*)\)",
+            "REVIEW.md": r"touching `G1`-locked files \(([^)]*)\)",
+            "INCENTIVES.md": r"must \*\*never\*\* modify (.*?) without maintainer",
+        }
+        for name, pattern in sources.items():
+            with self.subTest(file=name):
+                text = (REPO_ROOT / name).read_text(encoding="utf-8")
+                m = re.search(pattern, text)
+                self.assertIsNotNone(m, f"Could not locate the G1 path list in {name}")
+                listed = re.findall(r"`([^`]+)`", m.group(1))
+                self.assertIn("locked `*Spec.lean`", m.group(1))
+                self.assertEqual(sorted(listed), sorted(expected), f"{name} G1 list differs from G1_GLOBS")
+
     def test_newly_covered_skill_lesson_and_lint_paths_require_two_passes_without_label(self) -> None:
         newly_covered_cases = {
             "claude_bridge": "CLAUDE.md",
