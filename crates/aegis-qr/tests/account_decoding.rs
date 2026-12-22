@@ -692,6 +692,13 @@ fn account_scanner_enforces_frame_bounds_recovers_from_failures_and_resets() {
     );
     // Mid-scan bad frame returns error while keeping the 1 received fragment.
     assert!(s.receive("ur:crypto-account/2-99/aeaeaeae").is_err());
+    assert_eq!(
+        s.receive(&enc.next_part()),
+        Ok(AccountProgress::Incomplete {
+            received: 2,
+            expected: Some(seq_len),
+        })
+    );
     s.reset();
     // After reset(), a single-frame `hdkey` UR (different type) succeeds immediately.
     let expected_acc = decode_single_account(&valid_hd_ur).unwrap();
