@@ -84,7 +84,10 @@ for step in init missing cancel release again rollback recover final; do
         # the probe, and is raised before the step changes anything, so the
         # step starts again in a new process. A cause in the app itself would
         # recur on every attempt and still fail.
-        if grep -q "AegisRestart.*FAIL 5 " <<<"$log" && (( attempt < 3 )); then
+        # Only a bare system cancel: a crash or any other FAIL in the same poll
+        # still fails at once (Codex on #369).
+        if grep -q "AegisRestart.*FAIL 5 " <<<"$log" && (( attempt < 3 )) &&
+            ! crashed "$log" && ! grep "AegisRestart.*FAIL" <<<"$log" | grep -vq "FAIL 5 "; then
             echo "RETRY $step: the system canceled the credential prompt (attempt $attempt)" >&2
             a shell dumpsys window | grep -E "mCurrentFocus|mFocusedApp" >&2 || true
             a logcat -d -v threadtime >>"$log_file" || true
