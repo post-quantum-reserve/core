@@ -589,9 +589,7 @@ fn fountain_mixed_entry_cap_and_header_limits_at_n_minus_1_n_and_n_plus_1() {
         let fed = idx + 2;
         if fed == DOC_MAX_MIXED_ENTRIES - 1 {
             assert_eq!(d.mixed_held(), (2_047, 34_799));
-        } else if fed == DOC_MAX_MIXED_ENTRIES {
-            assert_eq!(d.mixed_held(), (2_048, 34_816));
-        } else if fed == DOC_MAX_MIXED_ENTRIES + 1 {
+        } else if fed == DOC_MAX_MIXED_ENTRIES || fed == DOC_MAX_MIXED_ENTRIES + 1 {
             assert_eq!(d.mixed_held(), (2_048, 34_816));
         }
     }
