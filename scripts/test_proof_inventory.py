@@ -206,3 +206,61 @@ class ProofInventoryTests(unittest.TestCase):
                 audit.stderr,
             )
 
+    def test_aegis_checker_axioms_requires_an_audited_refutation(self):
+        import shutil
+        import subprocess
+        import tempfile
+
+        lake = shutil.which("lake")
+        if lake is None:
+            if os.environ.get("LEAN_CHECK_REQUIRE_LAKE") == "1":
+                self.fail("LEAN_CHECK_REQUIRE_LAKE=1 but lake is not on PATH")
+            self.skipTest("lake not on PATH")
+
+        src_pkg = ROOT / "lean/aegis-checker"
+        with tempfile.TemporaryDirectory() as tmp:
+            dst_pkg = Path(tmp) / "aegis-checker"
+            shutil.copytree(src_pkg, dst_pkg, ignore=shutil.ignore_patterns(".lake"))
+            # Control: the unmodified copy passes, so the failure below is
+            # caused by the edit and not by a gate that rejects every tree.
+            build = subprocess.run(
+                [lake, "build"], cwd=dst_pkg, capture_output=True, text=True, check=False
+            )
+            self.assertEqual(build.returncode, 0, f"lake build failed: {build.stderr}\n{build.stdout}")
+            control = subprocess.run(
+                [lake, "exe", "axioms"], cwd=dst_pkg, capture_output=True, text=True, check=False
+            )
+            self.assertEqual(control.returncode, 0, control.stderr)
+            check = dst_pkg / "AxiomCheck.lean"
+            original = check.read_text(encoding="utf-8")
+            target = "#print axioms Aegis.Checker.statements_nonvacuous\n"
+            self.assertIn(target, original)
+            # The refutations still exist and still build, but nothing audited
+            # states them, so the locked statements count as unrefuted.
+            check.write_text(original.replace(target, "", 1), encoding="utf-8")
+            build = subprocess.run(
+                [lake, "build"], cwd=dst_pkg, capture_output=True, text=True, check=False
+            )
+            self.assertEqual(build.returncode, 0, f"lake build failed: {build.stderr}\n{build.stdout}")
+            audit = subprocess.run(
+                [lake, "exe", "axioms"], cwd=dst_pkg, capture_output=True, text=True, check=False
+            )
+            self.assertNotEqual(audit.returncode, 0, "lake exe axioms accepted unrefuted locked statements")
+            # Every locked statement is reported, not only the first or one.
+            locked = {
+                "MatchIffNoFindingsStmt": "MatchIffNoFindingsFor",
+                "RejectDominatesStmt": "RejectDominatesFor",
+                "WaitOnlyStmt": "WaitOnlyFor",
+                "WaiverStmt": "WaiverFor",
+                "MatchOutputsStmt": "MatchOutputsFor",
+                "MatchAmountsStmt": "MatchAmountsFor",
+                "MatchSilentFieldsStmt": "MatchSilentFieldsFor",
+                "MatchPayeeAmountsStmt": "MatchPayeeAmountsFor",
+            }
+            for stmt, pred in locked.items():
+                self.assertIn(
+                    f"Aegis.Checker.{stmt}: no audited theorem proves "
+                    f"¬ Aegis.Checker.{pred} for another candidate",
+                    audit.stderr,
+                )
+            self.assertEqual(audit.stderr.count("no audited theorem proves"), len(locked))
