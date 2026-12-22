@@ -18,9 +18,14 @@ adb shell svc power stayon true
 adb shell settings put system screen_off_timeout 2147483647
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard >/dev/null 2>&1 || true
-if ! adb shell locksettings set-pin "$pin" | grep -qi "set to"; then
-    adb shell locksettings verify --old "$pin" | grep -qi "verified" || {
+# Outputs are captured, not piped into grep -q: under pipefail a closed pipe
+# (SIGPIPE) would turn a match into a failure.
+set_out=$(adb shell locksettings set-pin "$pin" 2>&1 || true)
+if ! grep -qi "set to" <<<"$set_out"; then
+    verify_out=$(adb shell locksettings verify --old "$pin" 2>&1 || true)
+    grep -qi "verified" <<<"$verify_out" || {
         echo "Cannot set the test PIN: the device already has another credential." >&2
+        echo "$set_out" >&2
         exit 1
     }
 fi
@@ -31,9 +36,15 @@ enter_pin() {
     adb shell input keyevent KEYCODE_ENTER
 }
 
-# The probe's own log lines, and a crash of the probe's process only.
-probe_log() { adb logcat -d -v brief AegisRestart:I AndroidRuntime:E '*:S'; }
-crashed() { adb logcat -d -v brief AndroidRuntime:E '*:S' | grep -A3 "FATAL EXCEPTION" | grep -q "Process: $package"; }
+# The probe's own log lines, Java crashes (AndroidRuntime) and native ones
+# (libc "Fatal signal", the DEBUG tombstone), captured once per poll.
+probe_log() { adb logcat -d -v brief AegisRestart:I AndroidRuntime:E libc:F DEBUG:I '*:S'; }
+# A crash of the probe's process only. Reads the captured log; the final grep
+# has no -q, so it reads all its input and no stage dies of SIGPIPE.
+crashed() {
+    { grep -A3 "FATAL EXCEPTION" <<<"$1" | grep -F "Process: $package" ||
+        grep "Fatal signal" <<<"$1" | grep -F "aegis.restart"; } >/dev/null
+}
 
 last_pid=""
 for step in init missing cancel release again rollback recover final; do
@@ -56,10 +67,9 @@ for step in init missing cancel release again rollback recover final; do
             echo "PASS $step pid=$pid ($((SECONDS - start)) s)"
             break
         fi
-        if grep -q "AegisRestart.*FAIL" <<<"$log" || crashed; then
+        if grep -q "AegisRestart.*FAIL" <<<"$log" || crashed "$log"; then
             echo "FAIL $step" >&2
             echo "$log" >&2
-            adb logcat -d -v brief AndroidRuntime:E '*:S' >&2
             exit 1
         fi
         if (( SECONDS - start > step_timeout )); then

@@ -13,7 +13,15 @@ bin="$sdk/cmdline-tools/latest/bin"
 export PATH="$sdk/platform-tools:$sdk/emulator:$PATH"
 
 mkdir -p "$here/build"
-"$bin/sdkmanager" --install platform-tools emulator "platforms;android-35" "build-tools;35.0.0" "$image" >/dev/null
+# Accept the SDK licences non-interactively (build-only tools; the shipped APK
+# carries none of them). `yes` dies of SIGPIPE when sdkmanager stops reading.
+{ yes || true; } | "$bin/sdkmanager" --licenses >"$here/build/sdk.log" 2>&1
+if ! "$bin/sdkmanager" --install platform-tools emulator "platforms;android-35" \
+    "build-tools;35.0.0" "$image" >>"$here/build/sdk.log" 2>&1; then
+    echo "Android SDK install failed:" >&2
+    tail -50 "$here/build/sdk.log" >&2
+    exit 1
+fi
 echo no | "$bin/avdmanager" create avd -n aegis-restart -k "$image" --force >/dev/null
 emulator -avd aegis-restart -no-window -no-audio -no-boot-anim -no-snapshot \
     -gpu swiftshader_indirect -camera-back none -camera-front none >"$here/build/emulator.log" 2>&1 &
@@ -24,9 +32,11 @@ export ANDROID_SERIAL=emulator-5554
 # Build while the emulator boots.
 "$here/build.sh"
 
-timeout 600 adb wait-for-device
-deadline=$((SECONDS + 600))
-until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; do
+# One loop for the device to appear and boot, so an emulator that dies early
+# fails at once with its log.
+deadline=$((SECONDS + 900))
+until [[ "$(adb get-state 2>/dev/null)" == device &&
+         "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]]; do
     if (( SECONDS > deadline )) || ! kill -0 "$emu" 2>/dev/null; then
         echo "The emulator did not boot." >&2
         tail -50 "$here/build/emulator.log" >&2
