@@ -14,11 +14,11 @@ Spec-locked statements for the Wave 2 header difficulty and timestamp rules in
 
 Scope:
 
-* All arithmetic is unbounded `Nat` / `Int`. The Rust mirror uses 256-bit
-  limbs with saturating left shifts. The two agree on every input with
-  `anchor ≤ 2²⁵²`: the Rust product `anchor × poly` fits in 269 bits before the
-  `>> 16`, and any saturated left shift is already above `MAX_TARGET`, so the
-  final clamp gives the same value. The exported vectors check that agreement on
+* All arithmetic is unbounded `Nat` / `Int`. The Rust prototype stores
+  targets in 256-bit limbs, computes `anchor × poly` in a 320-bit intermediate
+  (the product is below 2²⁶⁹ when `anchor ≤ 2²⁵²`) before the `>> 16`, and
+  saturates left shifts. Any saturated shift is already above `MAX_TARGET`, so
+  the final clamp gives the same value as the unbounded model. The exported vectors check that agreement on
   samples; it is not proved here.
 * `pow_hash(header) ≤ expand(header.n_bits)`, chain work and genesis identity
   belong to `ChainSpec.lean` (#114) and are not stated here.

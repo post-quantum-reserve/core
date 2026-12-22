@@ -93,7 +93,7 @@ Constants: target spacing `T = 120 s`, half-life `H = 172,800 s` (2 days), radix
 2. `q = ⌊drift / H⌋` and `r = drift − q × H`, Euclidean, so `0 ≤ r < H` also for negative `drift`.
 3. `frac = ⌊r × 2¹⁶ / H⌋`, so `0 ≤ frac ≤ 65,535`.
 4. `poly = 2¹⁶ + ⌊(195,766,423,245,049 × frac + 971,821,376 × frac² + 5,127 × frac³ + 2⁴⁷) / 2⁴⁸⌋`, the `aserti3-2d` cubic approximation of `2¹⁶ × 2^(frac / 2¹⁶)`. `poly(0) = 65,536` and `poly(65,535) = 131,071`.
-5. `scaled = ⌊anchor × poly / 2¹⁶⌋`. The product is below `2²⁶⁹`.
+5. `scaled = ⌊anchor × poly / 2¹⁶⌋`. The product is below `2²⁶⁹`, so it must be computed in at least 269 bits (for example five 64-bit limbs). A 256-bit multiply wraps when `anchor` is near `MAX_TARGET`, and the vectors include rows that catch it.
 6. `shifted = scaled × 2^q` for `q ≥ 0`, else `⌊scaled / 2^(−q)⌋`. An implementation may saturate a left shift at any value above `MAX_TARGET`.
 7. `expected_target_256 = min(MAX_TARGET, max(MIN_TARGET, shifted))`.
 
