@@ -452,7 +452,7 @@ Expected addresses and keys come from published BIP 32, 84 and 86 vectors or fro
 
 | Feature | Must pass | Must refuse or warn |
 | --- | --- | --- |
-| Address types (§4.2) | The five standard types enroll on their own network | A `bc1z` address, another unknown witness version, and a version 1 address whose program is not 32 bytes are refused with a reason, whether scanned, typed or imported from a stored state |
+| Address types (§4.2) | The five standard types enroll on their own network | A `bc1z` address, another unknown witness version, and a version 1 address whose program is not 32 bytes are refused with a reason, whether scanned or typed. An entry of such a type already in stored state loads, stays visible and is marked unusable |
 | Receiving (§4.4) | The first address of an empty account, and the next one after a gap, match the vectors; the same address is not offered twice, including after the app is killed as soon as it is shown | No address outside the window; a stale or missing sync shows the warning; a Trezor that returns a different address stops the screen |
 | Backup check, Trezor (§4.5) | On the Safe 3 emulator and a real Safe 3: correct words pass, with and without a passphrase | One wrong word, a valid backup of another seed, a wrong passphrase, a different device at step 1 or 3, a cancel and an unplugged cable never pass; the message encoder has no way to express a wipe or a normal recovery |
 | Backup check, spare signer (§4.5) | The same account scanned from a second signer passes | A different key, fingerprint, path or script type, or mainnet against a test network, fails and names the difference; every pass carries the note that the phone cannot tell which device showed the account |
