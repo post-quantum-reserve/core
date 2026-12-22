@@ -185,15 +185,28 @@ mod tests {
     #[test]
     fn chunk_counter_uses_both_words() {
         let chunk: Vec<u8> = (0..CHUNK_BYTES).map(|i| (i % 251) as u8).collect();
-        for index in [0, 1, (1 << 32) - 1, 1 << 32, (1 << 32) + 1, 0x12_3456_789a] {
-            let mut official = blake3::Hasher::new();
-            official.set_input_offset(index * CHUNK_BYTES as u64);
-            official.update(&chunk);
-            assert_eq!(
-                chunk_value(&chunk, index, 0),
-                official.finalize_non_root(),
-                "chunk index {index}"
-            );
+        // Inputs are shorter than 2^64 bytes, so chunk indexes stay below 2^54.
+        let indexes = [
+            0,
+            1,
+            (1 << 32) - 1,
+            1 << 32,
+            (1 << 32) + 1,
+            0x12_3456_789a,
+            0x3f_fedc_ba98_7654,
+            (1 << 54) - 2,
+        ];
+        for index in indexes {
+            for len in [144, CHUNK_BYTES] {
+                let mut official = blake3::Hasher::new();
+                official.set_input_offset(index * CHUNK_BYTES as u64);
+                official.update(&chunk[..len]);
+                assert_eq!(
+                    chunk_value(&chunk[..len], index, 0),
+                    official.finalize_non_root(),
+                    "chunk index {index}, length {len}"
+                );
+            }
         }
     }
 }

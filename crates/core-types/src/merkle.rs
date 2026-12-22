@@ -49,7 +49,7 @@ pub fn test_mix_hash(a: u64, b: u64) -> u64 {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Domain-separated Merkle tree (Rust-only prototype; Lean spec and vectors pending in #56)
+// Domain-separated Merkle tree (Lean spec, proofs and vectors: `lean/domain-merkle`)
 // ---------------------------------------------------------------------------------------------
 //
 // Tree shape (normative for `verify_domain_merkle_proof`, `domain_merkle_root`,
@@ -130,12 +130,14 @@ where
 ///    put a real leaf in a padding position.
 ///
 /// **`leaf_count` is caller-supplied and NOT authenticated by this function.** Lying about it can
-/// never make a non-member verify. But two counts with the same depth (e.g. 5 and 8) accept the
-/// same proofs. Consensus callers MUST take `leaf_count` from committed data (e.g. a header or
-/// transaction field covered by the signature or PoW), never from the prover.
+/// never make a non-member verify without a hash collision on that opening's path (Lean:
+/// `SoundnessStmt`, `PaddingStmt`, `CrossDepthSoundnessStmt`). But two counts with the same depth
+/// (e.g. 5 and 8) accept the same proofs. Consensus callers MUST take `leaf_count` from committed
+/// data (e.g. a header or transaction field covered by the signature or PoW), never from the prover.
 ///
-/// Status: Rust-only. There is no Lean spec or cross-language vectors yet (tracked as a follow-up).
-/// Do not use in consensus code until a `DomainMerkleSpec.lean` and vectors land.
+/// Status: prototype, not admitted to consensus. `DomainMerkleSpec.lean` specifies and proves a Lean
+/// model of this function; CI compares the two on test vectors only. Do not call from consensus code
+/// until it is admitted under ARCHITECTURE.md §8(a) (registry entry in `lean/consensus-registry.yaml`).
 pub fn verify_domain_merkle_proof<H>(
     hash_domain: H,
     leaf_bytes: &[u8],
@@ -195,8 +197,7 @@ where
 
 /// Reference builder: the domain-separated root of `leaves` (`None` for an empty tree).
 ///
-/// Status: Rust-only prototype (see [`verify_domain_merkle_proof`]; do not call from consensus
-/// code until `DomainMerkleSpec.lean` and differential vectors land in #56).
+/// Status: prototype, not admitted to consensus (see [`verify_domain_merkle_proof`]).
 pub fn domain_merkle_root<H, L>(hash_domain: H, leaves: &[L]) -> Option<[u8; 32]>
 where
     H: Fn(u8, &[u8]) -> [u8; 32],
@@ -212,8 +213,7 @@ where
 /// Reference builder: the inclusion proof for `leaves[leaf_index]`
 /// (`None` if `leaf_index >= leaves.len()`).
 ///
-/// Status: Rust-only prototype (see [`verify_domain_merkle_proof`]; do not call from consensus
-/// code until `DomainMerkleSpec.lean` and differential vectors land in #56).
+/// Status: prototype, not admitted to consensus (see [`verify_domain_merkle_proof`]).
 pub fn domain_merkle_proof<H, L>(hash_domain: H, leaves: &[L], leaf_index: usize) -> Option<Vec<[u8; 32]>>
 where
     H: Fn(u8, &[u8]) -> [u8; 32],

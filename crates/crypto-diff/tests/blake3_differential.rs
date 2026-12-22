@@ -110,10 +110,16 @@ fn differential_corpus_chunk_boundaries_to_16384_and_102400() {
     corpus.fill(&mut buf);
 
     // 1 byte either side of each multiple of 1024 up to 16,384 (plus the
-    // exact multiple itself).
+    // exact multiple itself), then a last chunk of one block and one of three.
     for k in 1..=16usize {
         let multiple = k * 1024;
-        for len in [multiple - 1, multiple, multiple + 1] {
+        for len in [
+            multiple - 1,
+            multiple,
+            multiple + 1,
+            multiple + 64,
+            multiple + 144,
+        ] {
             let input = &buf[..len];
             assert_eq!(
                 blake3_clean_room(input),

@@ -9,8 +9,9 @@
 //!   floating-point operations (`L003`).
 //! * Scheme `"bitcoin:"` and query parameter keys (`amount`, `label`,
 //!   `message`, `req-*`, and optional keys) are matched and deduplicated
-//!   ASCII-case-insensitively per BIP 21, while `address` preserves exact case
-//!   and must consist solely of Base58 or single-case Bech32 characters.
+//!   ASCII-case-insensitively. BIP 321 makes keys case-insensitive; BIP 21
+//!   itself calls them case-sensitive. `address` preserves exact case and must
+//!   consist solely of Base58 or single-case Bech32 characters.
 //! * Any unknown required parameter (`req-*`, matched case-insensitively) fails
 //!   closed per BIP 21 Forward Compatibility.
 //! * Duplicate query keys (regardless of ASCII capitalization) are refused so

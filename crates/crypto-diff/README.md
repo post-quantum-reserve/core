@@ -78,10 +78,16 @@ All are `MIT`/`Apache-2.0` and pass Gate G0 (`cargo deny check licenses`) with n
 `src/blake3_clean.rs`, which was written from the BLAKE3 paper without consulting
 the designers' code (its module doc gives the sources and the limits of that
 claim). It covers every input length `0..=4096`, both sides of each chunk boundary
-up to 16 chunks, a 100-chunk input, the 144-byte and 176-byte header lengths,
-streaming with empty updates, and single-bit flips. The upper half of the 64-bit
-chunk counter needs an input of over 4 TiB, so a unit test in `src/blake3_clean.rs`
+up to 16 chunks and 64 and 144 bytes past it, a 100-chunk input, the 144-byte and
+176-byte header lengths, streaming with empty updates, and single-bit flips. The
+upper half of the 64-bit chunk counter needs an input of over 4 TiB, so a unit test in `src/blake3_clean.rs`
 compares single chunks at high offsets with the crate's `hazmat` API instead.
+
+`tests/u256_oracle.rs` (run by Gate G3 in debug and release) compares every
+operation of the `core-types` 256-bit kernel, `block_work` and the 384-bit
+chainwork accumulator (#86 section 3) with `ruint`: all 6,561 pairs of values
+whose limbs are 0, 1 or `u64::MAX`, then 100,000 fixed-seed pairs weighted
+towards those limbs.
 
 ## Fixture provenance
 

@@ -14,11 +14,11 @@ use std::fmt::Write as _;
 use std::fs;
 use std::num::NonZeroUsize;
 use std::process::{self, Command};
-use std::sync::Barrier;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Barrier;
 use std::time::{Duration, Instant};
 
-use crypto_diff::slh_dsa::{PK_LEN, SIG_LEN, SK_LEN, sha2_128s, shake_128s};
+use crypto_diff::slh_dsa::{sha2_128s, shake_128s, PK_LEN, SIG_LEN, SK_LEN};
 
 const FULL_BLOCK_SIGS: usize = 264;
 const QUICK_BLOCK_SIGS: usize = 8;
@@ -185,7 +185,7 @@ fn build_worker_batch(
             let sig_b = (ops.sign_fips)(&sk_vec, &msg, EMPTY_CTX, false);
             assert_eq!(sig_a, sig_b, "deterministic pure signature divergence");
             sig_a
-        } else if idx % 2 == 0 {
+        } else if idx.is_multiple_of(2) {
             (ops.sign_slh)(&sk_vec, &msg, EMPTY_CTX, None)
         } else {
             (ops.sign_fips)(&sk_vec, &msg, EMPTY_CTX, false)
@@ -316,12 +316,18 @@ fn assert_invalid_last_signature_rejected(
 
     let single_valid = verify_block_single(&corrupted, verify_fn);
     let single_accepted = single_valid == corrupted.len();
-    assert!(!single_accepted, "single-thread verifier accepted invalid block");
+    assert!(
+        !single_accepted,
+        "single-thread verifier accepted invalid block"
+    );
     assert_eq!(single_valid, corrupted.len() - 1);
 
     let parallel_valid = verify_block_parallel_once(&corrupted, verify_fn, all_cores_threads);
     let parallel_accepted = parallel_valid == corrupted.len();
-    assert!(!parallel_accepted, "all-cores verifier accepted invalid block");
+    assert!(
+        !parallel_accepted,
+        "all-cores verifier accepted invalid block"
+    );
     assert_eq!(parallel_valid, corrupted.len() - 1);
 
     true
@@ -369,6 +375,13 @@ fn bench_single_thread(
     compute_stats(&samples)
 }
 
+/// [`verify_one`], with a panic counted as a rejection. A thread that unwound
+/// past the barrier would leave the others waiting for it forever; this way the
+/// run ends with the "all-cores iteration failed" panic instead.
+fn verify_one_caught(triple: &Triple, verify_fn: VerifyFn) -> bool {
+    std::panic::catch_unwind(|| verify_one(triple, verify_fn)).unwrap_or(false)
+}
+
 fn bench_all_cores(
     triples: &[Triple],
     verify_fn: VerifyFn,
@@ -401,7 +414,7 @@ fn bench_all_cores(
                         if idx >= triples.len() {
                             break;
                         }
-                        if verify_one(&triples[idx], verify_fn) {
+                        if verify_one_caught(&triples[idx], verify_fn) {
                             local_valid += 1;
                         }
                     }
@@ -414,6 +427,8 @@ fn bench_all_cores(
         for iter in 0..total_iters {
             next_index.store(0, Ordering::Relaxed);
             valid_total.store(0, Ordering::Relaxed);
+            // Before the barrier: a clock started after it could miss work that
+            // other threads begin first. This can only read high, never low.
             let start = Instant::now();
             barrier.wait();
 
@@ -423,7 +438,7 @@ fn bench_all_cores(
                 if idx >= triples.len() {
                     break;
                 }
-                if verify_one(&triples[idx], verify_fn) {
+                if verify_one_caught(&triples[idx], verify_fn) {
                     local_valid += 1;
                 }
             }
@@ -918,8 +933,7 @@ fn run_benchmark_suite(sig_count: usize, worker_threads: usize) -> Vec<BenchReco
             let rejected =
                 assert_invalid_last_signature_rejected(&triples, verify_fn, worker_threads);
 
-            let single_stats =
-                bench_single_thread(&triples, verify_fn, WARMUP_RUNS, MEASURED_RUNS);
+            let single_stats = bench_single_thread(&triples, verify_fn, WARMUP_RUNS, MEASURED_RUNS);
             records.push(BenchRecord {
                 scheme: ops.name,
                 implementation: impl_name,
@@ -1046,6 +1060,20 @@ mod tests {
         // 0x22 -> \", 0x5C -> \\, 0x0A -> \n, 0x09 -> \t, U+0000 -> \u0000, U+001F -> \u001f.
         let raw = "a\"b\\c\nd\te\u{0000}f\u{001f}";
         assert_eq!(json_escape(raw), "a\\\"b\\\\c\\nd\\te\\u0000f\\u001f");
+    }
+
+    #[test]
+    #[should_panic(expected = "all-cores iteration 0 failed: 0 valid")]
+    fn a_panicking_verifier_ends_the_all_cores_run() {
+        fn panics(_: &[u8], _: &[u8], _: &[u8], _: &[u8]) -> bool {
+            panic!("verifier panic");
+        }
+        let triple = Triple {
+            pk: [0; PK_LEN],
+            msg: [0; MSG_LEN],
+            sig: Vec::new(),
+        };
+        bench_all_cores(&vec![triple; 4], panics, 3, WARMUP_RUNS, MEASURED_RUNS);
     }
 
     #[test]

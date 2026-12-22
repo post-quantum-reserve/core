@@ -424,6 +424,61 @@ pub enum Finding {
 }
 
 impl Finding {
+    /// §7 mismatch response is narrower than §5.6 REJECT. In particular
+    /// neither an input derivation mismatch nor a high fee alone qualifies.
+    pub fn is_tampering(&self) -> bool {
+        use Finding::*;
+        // Exhaustive, no wildcard: a new variant does not compile until it is
+        // classified (Muse on #263 at 99574a5).
+        match self {
+            UnknownOutput { .. }
+            | SelfInPayment { .. }
+            | OutputClaimsOwner { .. }
+            | RelativeTimelock { .. }
+            | PrevTxMismatch { .. }
+            | PrevIndexMissing { .. }
+            | FundingConflict { .. }
+            | SighashNotAllowed { .. }
+            | IntendedAmountMismatch { .. }
+            | UnintendedPayee { .. }
+            | IntendedOutputCount { .. }
+            | IntendedScriptMismatch { .. } => true,
+            UnsupportedAccount
+            | UnsupportedPsbtVersion
+            | WindowTooLarge
+            | StaleChainData
+            | StaleTip
+            | NoInputs
+            | NoOutputs
+            | DuplicateInput { .. }
+            | GlobalKeyNotAllowed { .. }
+            | InputKeyNotAllowed { .. }
+            | OutputKeyNotAllowed { .. }
+            | FundingMissing { .. }
+            | InputNotOwned { .. }
+            | InputDerivationMismatch { .. }
+            | OutputDerivationMismatch { .. }
+            | NonStandardOutput { .. }
+            | SplitChange
+            | PayeeCoolingOff { .. }
+            | AmountOutOfRange
+            | OutputsExceedInputs
+            | FeeOverCap { .. }
+            | PayeeCapExceeded { .. }
+            | PaymentCapExceeded { .. }
+            | DayCapExceeded { .. }
+            | MonthCapExceeded { .. }
+            | VersionNotTwo
+            | LocktimeNotAllowed
+            | RelativeLockAge { .. }
+            | RbfNotAllowed
+            | DustOutput { .. }
+            | PayeeDayCapExceeded { .. }
+            | PayeeMonthCapExceeded { .. }
+            | HoldNotReleased => false,
+        }
+    }
+
     pub fn severity(&self) -> Decision {
         use Finding::*;
         match self {

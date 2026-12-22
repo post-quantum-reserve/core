@@ -1,0 +1,109 @@
+//! Plain-language text for checker findings, so every screen shows the rule
+//! and the evidence (§5.6, §7). Amounts and addresses come from the finding
+//! itself; nothing is looked up from the wallet.
+
+use aegis_check::address::{address, grouped, Network};
+use aegis_check::psbt::Malformed;
+use aegis_check::rules::{Decision, Finding, OutPoint};
+use aegis_check::signed::SignedFinding;
+
+use crate::codec::txid_display;
+
+pub fn decision_name(d: Decision) -> &'static str {
+    match d {
+        Decision::Matched => "MATCH",
+        Decision::Wait => "WAIT",
+        Decision::Hold => "HOLD",
+        Decision::Reject => "REJECT",
+    }
+}
+
+fn op(o: &OutPoint) -> String {
+    format!("{}:{}", txid_display(&o.txid), o.vout)
+}
+
+fn addr(n: Network, script: &[u8]) -> String {
+    match address(n, script) {
+        Some(a) => grouped(&a),
+        None => format!("script {}", crate::codec::hex(script)),
+    }
+}
+
+pub fn finding(f: &Finding, n: Network) -> String {
+    use Finding::*;
+    match f {
+        IntendedOutputCount(p) => format!("Expected one payment to {p}."),
+        IntendedScriptMismatch(p) => format!("Destination differs from the request for {p}."),
+        HoldNotReleased => "The payment is still on hold.".into(),
+        UnsupportedAccount => "This account type is not supported yet.".into(),
+        UnsupportedPsbtVersion => "This PSBT version is not supported.".into(),
+        WindowTooLarge => "An address window is larger than allowed.".into(),
+        StaleChainData => "Chain data is older than 24 hours. Sync and scan again.".into(),
+        StaleTip => "This check needs a chain tip synced within the last hour.".into(),
+        NoInputs => "The transaction has no inputs.".into(),
+        NoOutputs => "The transaction has no outputs.".into(),
+        DuplicateInput(o) => format!("Input {} is spent twice.", op(o)),
+        GlobalKeyNotAllowed(k) => format!("The PSBT carries a global field outside the profile ({k:?})."),
+        InputKeyNotAllowed(o, k) => format!("Input {} carries a field outside the profile ({k:?}).", op(o)),
+        OutputKeyNotAllowed(s, k) => format!("Output {} carries a field outside the profile ({k:?}).", addr(n, s)),
+        PrevTxMismatch(o) => format!("The previous transaction given for input {} does not hash to its txid.", op(o)),
+        PrevIndexMissing(o) => format!("The previous transaction for input {} has no output at that index.", op(o)),
+        FundingConflict(o) => format!("The funding records for input {} disagree.", op(o)),
+        FundingMissing(o) => format!("The amount of input {} cannot be verified.", op(o)),
+        InputNotOwned(o) => format!("Input {} is not from your enrolled account.", op(o)),
+        SighashNotAllowed(o) => format!("Input {} asks for a signature type that lets others change the payment.", op(o)),
+        InputDerivationMismatch(o) => format!("Input {} carries key data that does not match your account.", op(o)),
+        OutputDerivationMismatch(s) => format!("Output {} carries key data that does not match your account.", addr(n, s)),
+        OutputClaimsOwner(s) => format!("Output {} claims to be yours but is not your change. Signers may hide it.", addr(n, s)),
+        NonStandardOutput(s) => format!("Output {} is non-standard or OP_RETURN.", addr(n, s)),
+        UnknownOutput(s) => format!("Unknown recipient {}: not in your payee book and not your change.", addr(n, s)),
+        SelfInPayment(s) => format!("Output {} returns money to a receive address inside a payment.", addr(n, s)),
+        SplitChange => "The change is split over more than one output.".into(),
+        PayeeCoolingOff(p) => format!("{p} is a new payee in the cooling-off period."),
+        AmountOutOfRange => "An amount is out of range.".into(),
+        OutputsExceedInputs => "The outputs are larger than the inputs.".into(),
+        FeeOverCap { fee, cap } => format!("The fee of {fee} sats is above your cap of {cap} sats."),
+        PayeeCapExceeded(p) => format!("The amount to {p} is above that payee's per-payment cap."),
+        PaymentCapExceeded(a) => format!("The total of {a} sats is above your per-payment cap."),
+        DayCapExceeded(a) => format!("This payment brings the last 24 hours to {a} sats, above your daily cap."),
+        MonthCapExceeded(a) => format!("This payment brings the last 30 days to {a} sats, above your 30-day cap."),
+        VersionNotTwo => "The transaction version is not 2.".into(),
+        LocktimeNotAllowed => "The locktime is outside the allowed range.".into(),
+        RelativeTimelock(o) => format!("Input {} carries a time-based or unmatured relative timelock.", op(o)),
+        RelativeLockAge(o) => format!("The relative lock on input {} cannot be checked against a fresh tip.", op(o)),
+        RbfNotAllowed => "The transaction signals replace-by-fee, which you turned off.".into(),
+        DustOutput(s) => format!("Output {} is below the dust limit.", addr(n, s)),
+        IntendedAmountMismatch(p) => format!("The amount to {p} is not the amount you entered."),
+        UnintendedPayee(s) => format!("Output {} is not the payee you entered.", addr(n, s)),
+        PayeeDayCapExceeded(p) => format!("Payments to {p} in the last 24 hours are above that payee's daily cap."),
+        PayeeMonthCapExceeded(p) => format!("Payments to {p} in the last 30 days are above that payee's 30-day cap."),
+    }
+}
+
+pub fn malformed(m: &Malformed) -> String {
+    format!("The PSBT is malformed ({m:?}).")
+}
+
+pub fn signed(f: &SignedFinding) -> String {
+    use SignedFinding::*;
+    match f {
+        FieldForOtherVersion => "Unexpected field for this PSBT version.".into(),
+        UnsupportedPsbtVersion(v) => format!("PSBT version {v} is not supported."),
+        MalformedPsbt(m) => malformed(m),
+        MalformedTx(e) => format!("The transaction is malformed ({e:?})."),
+        MalformedFinalWitness(i) => format!("Input {i} has a malformed final witness."),
+        PartlyFinalized => "Some inputs are finalized and others are not.".into(),
+        NotFinalizable(i) => format!("Input {i} does not carry exactly one signature."),
+        NotApproved => "The signed transaction is not the one you approved.".into(),
+        UnsupportedScript(i) => format!("Input {i} spends a script type that is not supported."),
+        ScriptSigNotEmpty(i) => format!("Input {i} has a non-empty scriptSig."),
+        WitnessShape(i) => format!("Input {i} has a witness of the wrong shape."),
+        SignatureEncoding(i) => format!("Input {i} has a badly encoded signature."),
+        HighS(i) => format!("Input {i} has a non-canonical (high S) signature."),
+        SighashNotAll(i) => format!("Input {i} is signed with a sighash type other than ALL."),
+        KeyNotCompressed(i) => format!("Input {i} uses an uncompressed key."),
+        KeyMismatch(i) => format!("Input {i} is signed with a key that does not own the coin."),
+        BadSignature(i) => format!("Input {i} has an invalid signature."),
+        FeeOverCap { fee, cap } => format!("The fee of {fee} sats is above the cap of {cap} sats."),
+    }
+}
