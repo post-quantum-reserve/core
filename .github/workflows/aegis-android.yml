@@ -8,8 +8,8 @@ name: Aegis Android debug APK
 # job reports that there is nothing to build and passes; once that directory
 # exists, a missing or non-executable script fails the job.
 #
-# The Gradle licence gate is a second job that runs no PR code: a fresh
-# checkout, python -I, and main's copies of the checker
+# The Gradle licence gate is a second job that runs no PR build scripts: a
+# fresh checkout, python -I, and by default main's copies of the checker
 # (scripts/check_gradle_licences.py) and of its exception table
 # (aegis/android/gradle-licences.json). A PR that changes either fails the
 # gate unless a maintainer adds 'gradle-licence-checker-approved' and then
