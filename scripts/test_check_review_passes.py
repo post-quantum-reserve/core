@@ -212,22 +212,27 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
 
     def test_android_workflow_runs_the_base_licence_checker(self) -> None:
         workflow = (REPO_ROOT / ".github/workflows/aegis-android.yml").read_text(encoding="utf-8")
-        self.assertIn("gradle-licence-checker-approved", workflow)
-        self.assertIn('git show "HEAD^1:$checker" | cmp -s - "$checker"', workflow)
-        # DeepSeek on #338: a label added later is only seen by a labeled run.
-        self.assertIn("types: [opened, synchronize, reopened, labeled, unlabeled]", workflow.split("jobs:", 1)[0])
-        # The checker that runs is the copy taken before any PR script ran.
-        choose = workflow.split("- name: Use the base branch's licence checker", 1)[1].split("\n      - name:", 1)[0]
-        build = workflow.index("aegis/android/build.sh\n")
-        self.assertIn('cp "$checker" "$gate/scripts/check_gradle_licences.py"', choose)
-        self.assertLess(workflow.index('cp "$checker"'), build)
-        gate = workflow.split("- name: Licence gate", 1)[1].split("\n      - name:", 1)[0]
-        self.assertGreater(workflow.index("- name: Licence gate"), build)
-        self.assertIn('python3 -I "$gate/scripts/check_gradle_licences.py"\n', gate)
-        self.assertIn('python3 -I "$gate/scripts/check_gradle_licences.py" --shipped', gate)
-        self.assertNotIn("python3 -I scripts/", gate)
+        head, jobs = workflow.split("\njobs:", 1)
         for path in ("scripts/check_gradle_licences.py", "deny.toml"):
-            self.assertIn(f"- '{path}'", workflow.split("jobs:", 1)[0])
+            self.assertIn(f"- '{path}'", head)
+        # DeepSeek on #338: a label added later is only seen by a labeled run.
+        self.assertIn("types: [opened, synchronize, reopened, labeled, unlabeled]", head)
+        # The gate is its own job, so no PR build script runs beside it.
+        self.assertIn("\n  licence-gate:\n", jobs)
+        build, gate = jobs.split("\n  licence-gate:\n", 1)
+        self.assertIn("needs: apk", gate)
+        self.assertNotIn("aegis/android/", gate.replace("aegis/android/gradle-licences.json", ""))
+        self.assertNotIn("check_gradle_licences", build.replace("aegis/android/build.sh", ""))
+        self.assertIn("gradle-licence-checker-approved", gate)
+        self.assertIn('git show "HEAD^1:$checker" | cmp -s - "$checker"', gate)
+        # The checker the gate trusts is one that needs a maintainer pass.
+        checkers = set(re.findall(r"^\s*checker=(\S+)$", gate, re.M))
+        self.assertEqual(checkers, {"scripts/check_gradle_licences.py"})
+        self.assertLessEqual(checkers, set(check_review_passes.MAINTAINER_PASS_GLOBS))
+        self.assertIn("python3 -I scripts/check_gradle_licences.py\n", gate)
+        self.assertIn('python3 -I scripts/check_gradle_licences.py --shipped "$list"', gate)
+        self.assertIn("shipped_app: ${{ steps.lists.outputs.app }}", build)
+        self.assertIn("shipped_jni_smoke: ${{ steps.lists.outputs.jni_smoke }}", build)
         agents = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
         rules = agents.split("Multi-Pass Review", 1)[1].split("\n8. ", 1)[0]
         for path in ("scripts/check_gradle_licences.py", "aegis/android/gradle-licences.json"):

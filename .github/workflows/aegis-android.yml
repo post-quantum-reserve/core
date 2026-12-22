@@ -8,15 +8,17 @@ name: Aegis Android debug APK
 # job reports that there is nothing to build and passes; once that directory
 # exists, a missing or non-executable script fails the job.
 #
-# The Gradle licence gate runs from the base branch's copy of
-# scripts/check_gradle_licences.py: a PR that changes the checker fails here
-# unless a maintainer adds 'gradle-licence-checker-approved', which starts a
-# new run. The chosen checker (and the base deny.toml) are copied out of the
-# checkout before any PR script runs, and run from there after the build with
-# python -I, so a build script cannot swap them. Like G3d, this catches checker edits and unreviewed drift; build
-# logic that a PR rewrites to fool it (build.gradle.kts, build.sh) is left to
-# review. Changes to the checker or aegis/android/gradle-licences.json also
-# need a counted maintainer pass (AGENTS.md §1.7).
+# The Gradle licence gate is a second job that runs no PR code: a fresh
+# checkout, the base branch's copy of scripts/check_gradle_licences.py (a PR
+# that changes the checker fails unless a maintainer adds
+# 'gradle-licence-checker-approved', which starts a new run), python -I, and
+# the shipped-component lists the build job hands over as outputs. The PR's
+# build scripts run only in the build job, so they cannot replace the checker
+# or the allowlist the gate runs; they do write the shipped lists, and build
+# logic rewritten to under-report (build.gradle.kts, build.sh) is left to
+# review, as for G3d. Changes to the checker or
+# aegis/android/gradle-licences.json need a counted maintainer pass
+# (AGENTS.md §1.7).
 
 on:
   pull_request:
@@ -43,6 +45,10 @@ jobs:
   apk:
     name: Build debug APK and run the JNI smoke test
     runs-on: ubuntu-24.04
+    outputs:
+      app: ${{ steps.present.outputs.app }}
+      shipped_app: ${{ steps.lists.outputs.app }}
+      shipped_jni_smoke: ${{ steps.lists.outputs.jni_smoke }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -81,41 +87,6 @@ jobs:
           done
           echo "app=true" >> "$GITHUB_OUTPUT"
 
-      - name: Use the base branch's licence checker
-        if: steps.present.outputs.app == 'true'
-        env:
-          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
-        run: |
-          set -euo pipefail
-          checker=scripts/check_gradle_licences.py
-          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
-            echo "::notice::$GITHUB_EVENT_NAME: running this ref's copy of $checker."
-          elif echo ",$PR_LABELS," | grep -q ",gradle-licence-checker-approved,"; then
-            echo "::notice::gradle-licence-checker-approved: running the PR's copy of $checker."
-          elif ! git cat-file -e "HEAD^1:$checker" 2>/dev/null; then
-            echo "::error::The base has no $checker. A maintainer's 'gradle-licence-checker-approved' label is needed to run the PR's copy."
-            exit 1
-          elif [ -L "$checker" ] || ! git show "HEAD^1:$checker" | cmp -s - "$checker"; then
-            echo "::error file=$checker::This PR changes $checker. A maintainer's 'gradle-licence-checker-approved' label is needed to run its copy."
-            exit 1
-          fi
-          if [ -L "$checker" ] || [ ! -f "$checker" ]; then
-            echo "::error file=$checker::$checker must be a regular file."
-            exit 1
-          fi
-          # Copy the checker and the allowlist out of the checkout now, before
-          # any PR-controlled script runs. The checker finds its root from its
-          # own path, so the copy gets a root whose aegis/ is the checkout's.
-          gate="$RUNNER_TEMP/gradle-gate"
-          mkdir -p "$gate/scripts"
-          cp "$checker" "$gate/scripts/check_gradle_licences.py"
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            git show HEAD^1:deny.toml > "$gate/deny.toml"
-          else
-            cp deny.toml "$gate/deny.toml"
-          fi
-          ln -s "$GITHUB_WORKSPACE/aegis" "$gate/aegis"
-
       - name: Install JDK 17
         if: steps.present.outputs.app == 'true'
         uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
@@ -147,18 +118,15 @@ jobs:
           export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME}"
           aegis/android/build.sh
 
-      - name: Licence gate (copied checker, isolated interpreter)
+      - name: Hand the shipped lists to the licence gate
+        id: lists
         if: steps.present.outputs.app == 'true'
         run: |
           set -euo pipefail
-          # -I keeps scripts/ and the working directory off sys.path, so a
-          # module a PR plants next to the checker is never imported.
-          gate="$RUNNER_TEMP/gradle-gate"
-          python3 -I "$gate/scripts/check_gradle_licences.py"
-          for list in aegis/android/jni-smoke/build/shipped-components.txt \
-                      aegis/android/app/build/shipped-components.txt; do
+          for name in app jni-smoke; do
+            list="aegis/android/$name/build/shipped-components.txt"
             test -s "$list" || { echo "::error::$list was not written."; exit 1; }
-            python3 -I "$gate/scripts/check_gradle_licences.py" --shipped "$list"
+            echo "${name//-/_}=$(base64 -w0 "$list")" >> "$GITHUB_OUTPUT"
           done
 
       - name: Record the APK digest
@@ -177,3 +145,54 @@ jobs:
           path: aegis/android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 14
+
+  licence-gate:
+    name: Gradle licence gate (base checker, no PR code)
+    needs: apk
+    if: needs.apk.outputs.app == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          # Depth 2 brings the merge commit's first parent, the base.
+          fetch-depth: 2
+
+      - name: Use the base branch's licence checker
+        env:
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          set -euo pipefail
+          checker=scripts/check_gradle_licences.py
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            echo "::notice::$GITHUB_EVENT_NAME: running this ref's copy of $checker."
+          elif echo ",$PR_LABELS," | grep -q ",gradle-licence-checker-approved,"; then
+            echo "::notice::gradle-licence-checker-approved: running the PR's copy of $checker."
+          elif ! git cat-file -e "HEAD^1:$checker" 2>/dev/null; then
+            echo "::error::The base has no $checker. A maintainer's 'gradle-licence-checker-approved' label is needed to run the PR's copy."
+            exit 1
+          elif [ -L "$checker" ] || ! git show "HEAD^1:$checker" | cmp -s - "$checker"; then
+            echo "::error file=$checker::This PR changes $checker. A maintainer's 'gradle-licence-checker-approved' label is needed to run its copy."
+            exit 1
+          fi
+          if [ -L "$checker" ] || [ ! -f "$checker" ]; then
+            echo "::error file=$checker::$checker must be a regular file."
+            exit 1
+          fi
+
+      - name: Licence gate (isolated interpreter)
+        env:
+          SHIPPED_APP: ${{ needs.apk.outputs.shipped_app }}
+          SHIPPED_JNI_SMOKE: ${{ needs.apk.outputs.shipped_jni_smoke }}
+        run: |
+          set -euo pipefail
+          # -I keeps scripts/ and the working directory off sys.path.
+          python3 -I scripts/check_gradle_licences.py
+          for name in APP JNI_SMOKE; do
+            var="SHIPPED_$name"
+            test -n "${!var}" || { echo "::error::The build job handed over no $name shipped list."; exit 1; }
+            list="$RUNNER_TEMP/shipped-$name.txt"
+            printf '%s' "${!var}" | base64 -d > "$list"
+            python3 -I scripts/check_gradle_licences.py --shipped "$list"
+          done
