@@ -30,60 +30,83 @@ if ! grep -qi "set to" <<<"$set_out"; then
     }
 fi
 adb install -r -t "$apk" >/dev/null
+# A fresh start: init requires no sealed file from an earlier run.
+adb shell pm clear "$package" >/dev/null
+
+log_file="$here/build/logcat.log"
+mkdir -p "$here/build"
+: >"$log_file"
+
+# Every adb call in the loop is bounded, so a wedged transport cannot outlive
+# the step timeout.
+a() { timeout 30 adb "$@"; }
 
 enter_pin() {
-    adb shell input text "$pin"
-    adb shell input keyevent KEYCODE_ENTER
+    # Clear anything a raced earlier attempt typed, then type the PIN.
+    for _ in 1 2 3 4 5 6 7 8; do a shell input keyevent KEYCODE_DEL || true; done
+    a shell input text "$pin" || true
+    a shell input keyevent KEYCODE_ENTER || true
 }
 
-# The probe's own log lines, Java crashes (AndroidRuntime) and native ones
-# (libc "Fatal signal", the DEBUG tombstone), captured once per poll.
-probe_log() { adb logcat -d -v brief AegisRestart:I AndroidRuntime:E libc:F DEBUG:I '*:S'; }
+# The probe's own lines, Java crashes (AndroidRuntime) and native ones (libc
+# "Fatal signal", the DEBUG tombstone, ART's JNI checks), captured once per poll.
+probe_log() { a logcat -d -v brief AegisRestart:I AndroidRuntime:E libc:F DEBUG:I art:F '*:S' || true; }
 # A crash of the probe's process only. Reads the captured log; the final grep
 # has no -q, so it reads all its input and no stage dies of SIGPIPE.
 crashed() {
     { grep -A3 "FATAL EXCEPTION" <<<"$1" | grep -F "Process: $package" ||
-        grep "Fatal signal" <<<"$1" | grep -F "aegis.restart"; } >/dev/null
+        grep -E "Fatal signal|JNI DETECTED ERROR" <<<"$1" | grep -F "aegis.restart"; } >/dev/null
+}
+fail() {
+    echo "FAIL $step: $1" >&2
+    echo "$log" >&2
+    a logcat -d -v threadtime >>"$log_file" || true
+    exit 1
 }
 
-last_pid=""
+declare -A seen_pid=()
 for step in init missing cancel release again rollback recover final; do
-    adb shell am force-stop "$package"
-    adb logcat -c
-    adb shell am start -n "$package/org.continuon.aegis.RestartProbe" --es step "$step" >/dev/null
+    token="$step-$RANDOM$RANDOM-$(date +%s%N)"
+    a shell am force-stop "$package"
+    a logcat -c
+    a shell am start -n "$package/org.continuon.aegis.RestartProbe" --es step "$step" --es token "$token" >/dev/null
     start=$SECONDS
     next_pin=$((SECONDS + 5))
     while :; do
         log=$(probe_log)
-        line=$(grep -m1 "PASS $step pid=" <<<"$log" || true)
+        # A FAIL or crash wins over a PASS logged in the same poll.
+        if grep -q "AegisRestart.*FAIL" <<<"$log"; then fail "the probe reported a failure"; fi
+        if crashed "$log"; then fail "the probe crashed"; fi
+        line=$(grep -m1 -F "PASS $step token=$token pid=" <<<"$log" || true)
         if [[ -n "$line" ]]; then
             pid=${line##*pid=}
             pid=${pid//[^0-9]/}
-            if [[ -z "$pid" || "$pid" == "$last_pid" ]]; then
-                echo "FAIL $step: no new process (pid ${pid:-none})" >&2
-                exit 1
-            fi
-            last_pid=$pid
+            [[ -n "$pid" ]] || fail "no pid in the PASS line"
+            [[ -z "${seen_pid[$pid]:-}" ]] || fail "pid $pid already ran step ${seen_pid[$pid]}: no new process"
+            seen_pid[$pid]=$step
+            # Give a late FAIL or crash from this process a moment to show.
+            sleep 2
+            log=$(probe_log)
+            if grep -q "AegisRestart.*FAIL" <<<"$log"; then fail "the probe reported a failure"; fi
+            if crashed "$log"; then fail "the probe crashed"; fi
             echo "PASS $step pid=$pid ($((SECONDS - start)) s)"
+            a logcat -d -v threadtime >>"$log_file" || true
             break
         fi
-        if grep -q "AegisRestart.*FAIL" <<<"$log" || crashed "$log"; then
-            echo "FAIL $step" >&2
-            echo "$log" >&2
-            exit 1
-        fi
         if (( SECONDS - start > step_timeout )); then
-            echo "FAIL $step: no PASS within ${step_timeout}s" >&2
-            echo "$log" >&2
-            adb shell dumpsys window | grep -E "mCurrentFocus|mFocusedApp" >&2 || true
-            exit 1
+            a shell dumpsys window | grep -E "mCurrentFocus|mFocusedApp" >&2 || true
+            fail "no PASS within ${step_timeout}s"
         fi
-        # Steps that unlock wait at the system credential screen; typing the
-        # PIN anywhere else is harmless. Retry, since the screen can be slow.
-        if (( SECONDS >= next_pin )); then
-            enter_pin
-            next_pin=$((SECONDS + 10))
-        fi
+        # Only these steps unlock: they wait at the system credential screen.
+        # Retry, since the screen can be slow to take input.
+        case "$step" in
+            init | release | recover)
+                if (( SECONDS >= next_pin )); then
+                    enter_pin
+                    next_pin=$((SECONDS + 10))
+                fi
+                ;;
+        esac
         sleep 2
     done
 done

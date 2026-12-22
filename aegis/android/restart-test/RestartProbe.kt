@@ -37,7 +37,9 @@ class RestartProbe : Activity() {
         return a
     }
 
-    private fun pass(step: String) = Log.i("AegisRestart", "PASS $step pid=${Process.myPid()}")
+    // run.sh passes a fresh token per step, so a stale log line never counts.
+    private fun pass(step: String) =
+        Log.i("AegisRestart", "PASS $step token=${intent.getStringExtra("token") ?: "-"} pid=${Process.myPid()}")
 
     private fun unlock(signer: Signature?, action: (Signature?) -> Unit) {
         val prompt = BiometricPrompt.Builder(this).setTitle("Authorize synthetic restart test")
@@ -131,7 +133,7 @@ class RestartProbe : Activity() {
             check(lag.getString("result") == "too_early" && !lag.has("relay_psbt")) { lag.toString() }
             check(Aegis.generation() == before)
             check(Aegis.chainStore().put(chain(Aegis.now())) == null)
-            pass("held after restart, lagging MTP refused")
+            pass("held after restart, lagging MTP too early")
             unlock(null) {
                 val r = Aegis.release(id, before)
                 check(r.getString("result") == "show" && r.getString("relay_psbt").startsWith("70736274ff")) { r.toString() }

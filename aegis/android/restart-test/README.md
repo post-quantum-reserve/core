@@ -10,7 +10,7 @@ adb install -t aegis/android/restart-test/build/probe.apk
 adb logcat -s AegisRestart:I AndroidRuntime:E
 ```
 
-In a second terminal, run the following steps. Wait for the matching `PASS <step> pid=…` before continuing. Enter the emulator credential when prompted at init, release and recover. Each force-stop must yield a new process. A failed assertion, a missing PASS or an authentication error fails the test.
+In a second terminal, run the following steps. Wait for the matching `PASS <step> token=- pid=…` before continuing (or run `run.sh`, which does all of this unattended). Enter the emulator credential when prompted at init, release and recover. Each force-stop must yield a new process. A failed assertion, a missing PASS or an authentication error fails the test.
 
 ```sh
 package=org.continuon.aegis.restart
