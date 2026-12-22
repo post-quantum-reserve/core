@@ -3,9 +3,11 @@
 //! Differential test vectors in `vectors/verified_vectors.json` are generated directly from
 //! `lean/monetary-invariants` (`lake exe export-vectors`) and verified in CI.
 
+pub mod chainwork;
 pub mod emission;
 pub mod merkle;
 pub mod mersenne31;
+pub mod u256;
 
 /// 32-byte cryptographic digest.
 pub type Hash32 = [u8; 32];
