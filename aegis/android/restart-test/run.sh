@@ -86,8 +86,11 @@ for step in init missing cancel release again rollback recover final; do
         # recur on every attempt and still fail.
         # Only a bare system cancel: a crash or any other FAIL in the same poll
         # still fails at once (Codex on #369).
+        # No -q after a pipe: under pipefail an early exit would SIGPIPE the
+        # first grep and invert the test (DeepSeek on #369).
+        other_fail=$(grep "AegisRestart.*FAIL" <<<"$log" | grep -v "FAIL 5 " || true)
         if grep -q "AegisRestart.*FAIL 5 " <<<"$log" && (( attempt < 3 )) &&
-            ! crashed "$log" && ! grep "AegisRestart.*FAIL" <<<"$log" | grep -vq "FAIL 5 "; then
+            ! crashed "$log" && [[ -z "$other_fail" ]]; then
             echo "RETRY $step: the system canceled the credential prompt (attempt $attempt)" >&2
             a shell dumpsys window | grep -E "mCurrentFocus|mFocusedApp" >&2 || true
             a logcat -d -v threadtime >>"$log_file" || true
