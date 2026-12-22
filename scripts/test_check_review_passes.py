@@ -214,8 +214,18 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
         workflow = (REPO_ROOT / ".github/workflows/aegis-android.yml").read_text(encoding="utf-8")
         self.assertIn("gradle-licence-checker-approved", workflow)
         self.assertIn('git show "HEAD^1:$checker" | cmp -s - "$checker"', workflow)
-        self.assertIn("python3 -I scripts/check_gradle_licences.py\n", workflow)
-        self.assertIn("python3 -I scripts/check_gradle_licences.py --shipped", workflow)
+        # DeepSeek on #338: a label added later is only seen by a labeled run.
+        self.assertIn("types: [opened, synchronize, reopened, labeled, unlabeled]", workflow.split("jobs:", 1)[0])
+        # The checker that runs is the copy taken before any PR script ran.
+        choose = workflow.split("- name: Use the base branch's licence checker", 1)[1].split("\n      - name:", 1)[0]
+        build = workflow.index("aegis/android/build.sh\n")
+        self.assertIn('cp "$checker" "$gate/scripts/check_gradle_licences.py"', choose)
+        self.assertLess(workflow.index('cp "$checker"'), build)
+        gate = workflow.split("- name: Licence gate", 1)[1].split("\n      - name:", 1)[0]
+        self.assertGreater(workflow.index("- name: Licence gate"), build)
+        self.assertIn('python3 -I "$gate/scripts/check_gradle_licences.py"\n', gate)
+        self.assertIn('python3 -I "$gate/scripts/check_gradle_licences.py" --shipped', gate)
+        self.assertNotIn("python3 -I scripts/", gate)
         for path in ("scripts/check_gradle_licences.py", "deny.toml"):
             self.assertIn(f"- '{path}'", workflow.split("jobs:", 1)[0])
         agents = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")

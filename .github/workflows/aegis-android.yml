@@ -10,15 +10,19 @@ name: Aegis Android debug APK
 #
 # The Gradle licence gate runs from the base branch's copy of
 # scripts/check_gradle_licences.py: a PR that changes the checker fails here
-# unless a maintainer adds 'gradle-licence-checker-approved' (then re-run).
-# After the build, that checker runs again outside the PR's scripts, with
-# python -I. Like G3d, this catches checker edits and unreviewed drift; build
+# unless a maintainer adds 'gradle-licence-checker-approved', which starts a
+# new run. The chosen checker (and the base deny.toml) are copied out of the
+# checkout before any PR script runs, and run from there after the build with
+# python -I, so a build script cannot swap them. Like G3d, this catches checker edits and unreviewed drift; build
 # logic that a PR rewrites to fool it (build.gradle.kts, build.sh) is left to
 # review. Changes to the checker or aegis/android/gradle-licences.json also
 # need a counted maintainer pass (AGENTS.md §1.7).
 
 on:
   pull_request:
+    # labeled/unlabeled: a re-run replays the original payload and never sees
+    # a later gradle-licence-checker-approved label (as in ci-gates.yml).
+    types: [opened, synchronize, reopened, labeled, unlabeled]
     paths:
       - 'aegis/android/**'
       - 'crates/aegis-*/**'
@@ -99,6 +103,18 @@ jobs:
             echo "::error file=$checker::$checker must be a regular file."
             exit 1
           fi
+          # Copy the checker and the allowlist out of the checkout now, before
+          # any PR-controlled script runs. The checker finds its root from its
+          # own path, so the copy gets a root whose aegis/ is the checkout's.
+          gate="$RUNNER_TEMP/gradle-gate"
+          mkdir -p "$gate/scripts"
+          cp "$checker" "$gate/scripts/check_gradle_licences.py"
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            git show HEAD^1:deny.toml > "$gate/deny.toml"
+          else
+            cp deny.toml "$gate/deny.toml"
+          fi
+          ln -s "$GITHUB_WORKSPACE/aegis" "$gate/aegis"
 
       - name: Install JDK 17
         if: steps.present.outputs.app == 'true'
@@ -131,17 +147,18 @@ jobs:
           export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME}"
           aegis/android/build.sh
 
-      - name: Licence gate (checked checker, isolated interpreter)
+      - name: Licence gate (copied checker, isolated interpreter)
         if: steps.present.outputs.app == 'true'
         run: |
           set -euo pipefail
           # -I keeps scripts/ and the working directory off sys.path, so a
           # module a PR plants next to the checker is never imported.
-          python3 -I scripts/check_gradle_licences.py
+          gate="$RUNNER_TEMP/gradle-gate"
+          python3 -I "$gate/scripts/check_gradle_licences.py"
           for list in aegis/android/jni-smoke/build/shipped-components.txt \
                       aegis/android/app/build/shipped-components.txt; do
             test -s "$list" || { echo "::error::$list was not written."; exit 1; }
-            python3 -I scripts/check_gradle_licences.py --shipped "$list"
+            python3 -I "$gate/scripts/check_gradle_licences.py" --shipped "$list"
           done
 
       - name: Record the APK digest

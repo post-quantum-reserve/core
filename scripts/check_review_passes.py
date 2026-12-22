@@ -470,7 +470,7 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
     elif len(counted) < 2:
         state, desc = "failure", f"{len(counted)}/2 independent passes on head {head[:7]}"
     elif needs_maintainer and not maintainers:
-        where = "G1-locked paths" if touches_g1 else "public-API checker"
+        where = "G1-locked paths" if touches_g1 else "maintainer-reviewed gate files"
         state, desc = "failure", f"{where}: no counted pass from a maintainer"
     else:
         state, desc = "success", f"{len(counted)} independent passes on head {head[:7]}"
