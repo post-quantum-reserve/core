@@ -158,6 +158,7 @@ impl core::fmt::Debug for aegis_qr::account::KeyPath
 pub fn aegis_qr::account::KeyPath::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for aegis_qr::account::KeyPath
 pub fn aegis_qr::account::base58check_encode(&[u8]) -> alloc::string::String
+pub fn aegis_qr::account::bip380_descriptor_checksum(&str) -> core::option::Option<[u8; 8]>
 pub fn aegis_qr::account::decode_account_ur(&aegis_qr::ur::Ur) -> core::result::Result<aegis_qr::account::EnrolledAccount, aegis_qr::account::AccountError>
 pub fn aegis_qr::account::decode_hdkey_ur(&aegis_qr::ur::Ur) -> core::result::Result<aegis_qr::account::HdKey, aegis_qr::account::AccountError>
 pub fn aegis_qr::account::decode_single_account(&str) -> core::result::Result<aegis_qr::account::EnrolledAccount, aegis_qr::account::AccountError>

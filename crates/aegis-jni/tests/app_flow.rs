@@ -1260,3 +1260,20 @@ fn the_view_settles_a_loosening_only_once_both_clocks_pass() {
     assert_eq!(app.view(NOW, NOW + DAY)["rules"]["fee_rate_cap"], 50, "phone lags: still pending");
     assert_eq!(app.view(NOW + DAY, NOW + DAY)["rules"]["fee_rate_cap"], 80);
 }
+
+#[test]
+fn a_rescanned_settled_payment_holds_instead_of_matching() {
+    // Opus on #263 at ff69dd1: check showed MATCH and Confirm then failed
+    // with a bare "Spent".
+    let other = txid_display(&[9; 32]);
+    for (held, by_self) in [(false, true), (false, false), (true, false)] {
+        let (mut app, mut m, txid, prev) = one_approval(held);
+        observe(&mut app, &mut m, &prev, if by_self { &txid } else { &other }, NOW + 60);
+        let (psbt, _) = if held { wallet_psbt(BOB_SCRIPT, 50_000, 160) } else { wallet_psbt(ALICE_SCRIPT, 5_000, 161) };
+        let r = app.check(&psbt, &chain(NOW + 60), NOW + 60, None);
+        assert_eq!(r["decision"], "HOLD", "held={held} by_self={by_self}: {r}");
+        assert!(r["findings"][0].as_str().unwrap().contains("already settled"), "{r}");
+        let r = app.confirm_shown(&mut m, &psbt, &chain(NOW + 60), NOW + 60, None, Some("MATCH"));
+        assert_ne!(r["result"], "show", "{r}");
+    }
+}

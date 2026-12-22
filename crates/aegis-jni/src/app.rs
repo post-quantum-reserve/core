@@ -167,7 +167,7 @@ pub fn parse_descriptor(d: &str, network: Network) -> R<Enrollment> {
     // BIP 380: a `#checksum` is optional, but one that is present must match.
     let d = match d.rsplit_once('#') {
         Some((body, sum)) => {
-            if aegis_cli::codec::descriptor_checksum(body).as_deref() != Some(sum) {
+            if aegis_qr::account::bip380_descriptor_checksum(body).as_ref().map(|c| &c[..]) != Some(sum.as_bytes()) {
                 return Err("The descriptor checksum does not match; it may be mistyped or corrupted.".into());
             }
             body
@@ -581,6 +581,11 @@ impl App {
             && st.observe_spends(&mut Preview, &chain.spends, Clocks::new(now, chain.chain.mtp)).is_err()
         {
             return hold("The chain's spends cannot be applied.");
+        }
+        // Confirm refuses a payment its spends already settled (Error::Spent):
+        // say so here rather than show a MATCH whose Confirm must fail.
+        if st.spent.contains(&p.txid) || st.approval(&p.txid).is_some_and(|a| a.status.settled()) {
+            return hold("This payment is already settled or invalidated on chain. It cannot be confirmed again.");
         }
         let mut ctx = st.context(ext, &p);
         // An existing approval keeps the instruction recorded at Confirm, and
