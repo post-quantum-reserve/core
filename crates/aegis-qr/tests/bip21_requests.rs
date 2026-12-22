@@ -1,9 +1,13 @@
 //! Behavioural and spec-boundary tests for `aegis_qr::bip21` (§5.2 payment
 //! request scanning), derived from:
-//! - `BIP 21` (`bitcoin:` URI scheme, query key case-insensitivity, `req-*`)
-//! - `BIP 173` / `BIP 350` (`bc1`, `tb1`, `bcrt1` single-case Bech32 charset)
+//! - `BIP 21` (`bitcoin:` URI scheme, query grammar, `req-*`)
+//! - `BIP 173` / `BIP 350` (`bc1`, `tb1` single-case Bech32 charset; `bcrt1` is
+//!   Bitcoin Core's regtest prefix, not in either BIP)
 //! - `RFC 3986` / `RFC 3629` (percent-encoding and UTF-8 byte sequences)
 //! - Unicode Bidirectional Algorithm (`UAX #9`) override/isolate controls
+//!
+//! Refusing those controls, and `/` or `:` in a query key, is this decoder's own
+//! stricter rule: BIP 21 allows both.
 
 use aegis_qr::bip21::{is_bip21, parse_bip21, Bip21Error};
 
@@ -23,8 +27,8 @@ fn bip21_prefix_detection_is_case_insensitive_and_trimmed() {
 
 #[test]
 fn bip21_validates_mainnet_testnet_regtest_bech32_and_base58_charsets() {
-    // Published BIP 173 mainnet/testnet and regtest Bech32 addresses containing '0' and 'l'
-    // (which are valid in Bech32 data but forbidden in Base58).
+    // The BIP 173 mainnet/testnet P2WPKH examples, and the same key hash under the regtest
+    // prefix (checksum computed separately), containing '0' (forbidden in Base58).
     for valid_addr in [
         "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
         "BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4",
@@ -84,7 +88,7 @@ fn bip21_query_syntax_enforces_ascii_bounds_key_charset_and_equals_rules() {
 
     // Raw URI ASCII byte boundaries: 0x20 (' ') and 0x7F (DEL) and raw UTF-8 >= 0x80 fail,
     // while 0x21 ('!') and 0x7E ('~') succeed.
-    let printable_bounds = parse_bip21(&format!("bitcoin:{addr}?label=!~&x-1_2.3=ok=1")).unwrap();
+    let printable_bounds = parse_bip21(&format!("bitcoin:{addr}?label=!~&x-1_2.3=ok1")).unwrap();
     assert_eq!(printable_bounds.label.as_deref(), Some("!~"));
 
     for bad_raw_uri in [

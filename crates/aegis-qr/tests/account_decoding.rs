@@ -6,7 +6,7 @@
 //! - `BCR-2020-015` (`crypto-account` v1 descriptor bundles)
 //! - `BCR-2023-010` (`output-descriptor` v2 maps) and `BCR-2023-019` (`account-descriptor`)
 //! - `BIP 32` (extended key 78-byte serialization & Test Vector 1)
-//! - `BIP 13` / Bitcoin Core `key_io_valid` (Base58Check leading-zero vectors)
+//! - Base58Check (well-known mainnet addresses, recomputed separately with SHA-256)
 //! - `BIP 380` / `BIP 383` / `BIP 389` (output descriptors, multisig, multipath)
 
 use aegis_qr::account::{
@@ -141,7 +141,7 @@ fn base58check_preserves_leading_zero_bytes_on_published_addresses() {
         "1111111111111111111114oLvT2"
     );
 
-    // Published BIP 13 Mainnet P2SH (0 leading 0x00 bytes -> starts with '3').
+    // Well-known Mainnet P2SH example, version byte 5 per BIP 13 (0 leading 0x00 bytes -> starts with '3').
     let p2sh = hex_decode("05b472a266d0bd89c13706a4132ccfb16f7c3b9fcb").unwrap();
     assert_eq!(
         base58check_encode(&p2sh),
@@ -1107,7 +1107,9 @@ fn keypath_components_and_origin_depth_rules_cover_all_step_shapes_and_bounds() 
     write_uint(&mut kp_depth0, 3);
     write_uint(&mut kp_depth0, 0);
     assert!(HdKey::from_cbor(&wrap_origin(&kp_depth0, false)).is_ok());
-    // Depth 0 with parent_fingerprint or source_fingerprint is contradictory (`IncompleteOrigin`).
+    // A master key has no parent, so depth 0 with parent_fingerprint is contradictory. Refusing
+    // depth 0 with source_fingerprint, and accepting `{1: [], 3: 0}` without one above, are this
+    // decoder's own rules: the BCR-2020-007 CDDL requires source_fingerprint on empty components.
     assert_eq!(
         HdKey::from_cbor(&wrap_origin(&kp_depth0, true)),
         Err(AccountError::IncompleteOrigin)

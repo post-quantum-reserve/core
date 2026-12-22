@@ -314,6 +314,8 @@ fn fountain_part_cbor_header_mismatches_duplicate_suppression_and_wrap_completio
     );
 
     // `FountainEncoder::is_complete` stays `true` after wrapping past `u32::MAX` back to `seq_num = 1`.
+    // BCR-2024-001 wraps to 0, but parts are numbered from 1 and 0 names no fragment, so this
+    // encoder skips it.
     let msg: Vec<u8> = (0u8..50).collect();
     let mut wrap_enc = FountainEncoder::new(&msg, 10, 5, u32::MAX - 1);
     assert_eq!(wrap_enc.seq_len(), 5);
@@ -555,6 +557,7 @@ fn bytewords_text_crc32_and_xoshiro_cover_published_vectors_and_edge_cases() {
     for &(enc, raw) in rfc4648_b64 {
         assert_eq!(base64_decode(enc), Ok(raw.to_vec()), "{enc}");
     }
+    // RFC 4648 encodes empty input as ""; this decoder refuses it because an empty scan is no payload.
     for bad_b64_len in ["", "Z", "Zg", "Zg=", "Z===", "===="] {
         assert_eq!(
             base64_decode(bad_b64_len),
