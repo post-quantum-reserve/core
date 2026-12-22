@@ -25,9 +25,10 @@ name: Aegis Android debug APK
 # the crates itself, this gate trusts lists made by PR build logic
 # (build.gradle.kts, build.sh), and logic rewritten to under-report is left
 # to review. Every component in the Gradle verification metadata still needs
-# an allowed licence or a named build-tool exception in main's table, but a
-# file dependency (a jar in the tree) has no metadata entry, so build logic
-# could ship one that no check here sees. Changes to the checker or the table also need a counted
+# an allowed licence or a named build-tool exception in main's table, but
+# build logic can ship something no check here sees, for example a file
+# dependency (a jar in the tree) or a configuration with dependency
+# verification disabled. Changes to the checker or the table also need a counted
 # maintainer pass (AGENTS.md §1.7).
 
 on:
@@ -224,7 +225,7 @@ jobs:
                 echo "::error file=$f::$DEFAULT_BRANCH has no $f. A maintainer's 'gradle-licence-checker-approved' label on a PR is needed to use this copy."
                 exit 1
               elif ! git show "$base:$f" | cmp -s - "$f"; then
-                echo "::error file=$f::This change differs from $DEFAULT_BRANCH's $f. A maintainer adds 'gradle-licence-checker-approved' to the PR and re-runs this job to use it."
+                echo "::error file=$f::This change differs from $DEFAULT_BRANCH's $f. If the PR changes it, a maintainer adds 'gradle-licence-checker-approved' and re-runs this job. If not, $DEFAULT_BRANCH has moved on: push or update the branch instead of adding the label."
                 exit 1
               fi
             done

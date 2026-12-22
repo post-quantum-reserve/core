@@ -95,15 +95,39 @@ def satisfied(expr: str, allow: set[str]) -> bool:
     return v and pos == len(tokens)
 
 
+# The only shape accepted: what each element may contain, and what must occur once.
+CHILDREN = {"verification-metadata": {"configuration", "components"},
+            "configuration": {"verify-metadata", "verify-signatures"},
+            "components": {"component"}, "component": {"artifact"}, "artifact": {"sha256"}}
+ONCE = {"verification-metadata": {"configuration"}, "configuration": {"verify-metadata"}}
+
+
+def shape(el, name: str, metadata: Path) -> None:
+    if el.tag != NS + name:
+        raise ValueError(f"{metadata}: unexpected element {el.tag!r}")
+    tags = [c.tag for c in el]
+    for once in ONCE.get(name, ()):
+        if tags.count(NS + once) != 1:
+            raise ValueError(f"{metadata}: <{name}> needs exactly one <{once}>")
+    for c in el:
+        local = c.tag.removeprefix(NS)
+        if local not in CHILDREN.get(name, ()):
+            raise ValueError(f"{metadata}: <{local}> is not allowed in <{name}>")
+        shape(c, local, metadata)
+
+
 def components(metadata: Path) -> set[str]:
+    if re.search(r"&|<!", metadata.read_text(encoding="utf-8")):
+        raise ValueError(f"{metadata}: entities, comments and CDATA are not allowed")
     tree = ET.parse(metadata).getroot()
-    # Gradle reads elements by local name whatever their namespace, so an
+    # Gradle matches the raw tag name and ignores namespaces, so an
     # element in another (or no) namespace would be honoured but not checked.
     for el in tree.iter():
         if not isinstance(el.tag, str) or not el.tag.startswith(NS):
             raise ValueError(f"{metadata}: element {el.tag!r} is outside the Gradle verification namespace")
+    shape(tree, "verification-metadata", metadata)
     config = tree.find(f"{NS}configuration")
-    if config is None or (config.findtext(f"{NS}verify-metadata") or "").strip() != "true":
+    if config is None or config.findtext(f"{NS}verify-metadata") != "true":
         raise ValueError(f"{metadata}: verify-metadata must be true")
     # Trusted artifacts or keys let strict verification skip the pins.
     for skip in ("trusted-artifacts", "trusted-keys", "ignored-keys"):

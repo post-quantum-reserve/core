@@ -115,6 +115,34 @@ class Check(unittest.TestCase):
                     errors = g.check([p], t, ALLOW)
                     self.assertTrue(any("outside the Gradle verification namespace" in e for e in errors), errors)
 
+    def test_only_the_exact_metadata_shape_is_accepted(self):
+        # Opus 5.6 on #366: Gradle 8.14.3 resolved an unlisted GPL artifact with
+        # each of these, while the checker printed ok.
+        trust = '<trusted-artifacts><trust group=".*" regex="true"/></trusted-artifacts>'
+        with tempfile.TemporaryDirectory() as d:
+            t = self.table(d, {"a:b:1": "MIT"})
+            cases = {
+                "second configuration": ("   <components>", f"   <configuration>{trust}</configuration>\n   <components>"),
+                "nested in an unknown element": ("</configuration>", f"<x>{trust}</x></configuration>"),
+                "inside verify-signatures": ("<verify-signatures>false</verify-signatures>",
+                                             f"<verify-signatures>false{trust}</verify-signatures>"),
+                "second verify-metadata": ("</configuration>", "<verify-metadata>false</verify-metadata></configuration>"),
+                "padded verify-metadata": ("<verify-metadata>true</verify-metadata>", "<verify-metadata> true </verify-metadata>"),
+                "unknown child of a component": ("</component>", "<ignore/></component>"),
+                "comment": ("   <components>", "   <!-- x -->\n   <components>"),
+                "CDATA": ("<verify-metadata>true</verify-metadata>", "<verify-metadata><![CDATA[true]]></verify-metadata>"),
+                "entity": ('<verification-metadata', '<!DOCTYPE v [<!ENTITY t "true">]>\n<verification-metadata'),
+            }
+            for name, (old, new) in cases.items():
+                with self.subTest(case=name):
+                    p = self.project(d)
+                    meta = p / "gradle" / "verification-metadata.xml"
+                    text = meta.read_text()
+                    self.assertIn(old, text)
+                    meta.write_text(text.replace(old, new, 1))
+                    self.assertTrue(g.check([p], t, ALLOW), name)
+            self.assertEqual(g.check([self.project(d)], t, ALLOW), [])
+
 
 class Repository(unittest.TestCase):
     def test_verification_must_be_strict_exactly_once(self):
