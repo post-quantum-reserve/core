@@ -32,7 +32,7 @@ where
 ///
 /// **WARNING:** This abstract verifier mirrors `MerkleSpec.lean` (for differential vector tests
 /// only) and performs neither leaf/node domain separation nor tree-depth checks. Consensus code
-/// MUST NOT use it. Use [`verify_domain_merkle_proof`] once its Lean spec lands.
+/// MUST NOT use it. Use [`verify_domain_merkle_proof`] once it is admitted (ARCHITECTURE.md §8(a)).
 pub fn verify_merkle_proof<F>(hash: F, leaf: u64, proof: &[ProofStep], expected_root: u64) -> bool
 where
     F: Fn(u64, u64) -> u64,

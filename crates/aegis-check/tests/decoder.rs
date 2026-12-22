@@ -4,6 +4,8 @@
 
 mod support;
 
+work_harness::count_allocations!();
+
 use aegis_check::psbt::{decode, DecodeResult, Malformed, Map};
 use aegis_check::rules::GlobalKey;
 use aegis_check::tx::{self, ParseError};
@@ -215,37 +217,41 @@ fn v2_counts_are_bounded_by_required_fields() {
     );
 }
 
-/// Duplicate-key detection in one map is not quadratic: 100,000 distinct
-/// proprietary keys decode quickly, and a repeat of the first is still caught.
+/// Duplicate-key detection in one map is not quadratic: 1,500 and 12,000 distinct
+/// proprietary keys decode in near-linear work, and a repeat of the first is
+/// still caught.
 #[test]
-fn many_keys_in_one_map_decode_quickly() {
+fn many_keys_in_one_map_decode_in_near_linear_work() {
     let m = minimal();
     // Insert records into the first input map (just before its separator).
     let sep = m.len() - 2;
-    let mut recs = Vec::new();
-    for i in 0..100_000u32 {
-        let mut k = vec![0xfc];
-        k.extend(i.to_le_bytes());
-        tx::write_var_bytes(&mut recs, &k);
-        tx::write_var_bytes(&mut recs, &[]);
-    }
-    let build = |extra: &[u8]| {
-        let mut b = m[..sep].to_vec();
-        b.extend(&recs);
-        b.extend(extra);
-        b.extend(&m[sep..]);
-        b
+    let build = |k: usize| {
+        let mut recs = Vec::new();
+        for i in 0..k as u32 {
+            let mut key = vec![0xfc];
+            key.extend(i.to_le_bytes());
+            tx::write_var_bytes(&mut recs, &key);
+            tx::write_var_bytes(&mut recs, &[]);
+        }
+        let with = |extra: &[u8]| {
+            let mut b = m[..sep].to_vec();
+            b.extend(&recs);
+            b.extend(extra);
+            b.extend(&m[sep..]);
+            b
+        };
+        let mut dup = Vec::new();
+        tx::write_var_bytes(&mut dup, &[0xfc, 0, 0, 0, 0]);
+        tx::write_var_bytes(&mut dup, &[]);
+        (with(&[]), with(&dup))
     };
-    let t = std::time::Instant::now();
-    assert!(matches!(decode(&build(&[])), DecodeResult::Ok(_)));
-    let mut dup = Vec::new();
-    tx::write_var_bytes(&mut dup, &[0xfc, 0, 0, 0, 0]);
-    tx::write_var_bytes(&mut dup, &[]);
-    assert_eq!(
-        decode(&build(&dup)),
-        DecodeResult::Malformed(Malformed::DuplicateKey)
-    );
-    assert!(t.elapsed().as_secs() < 2, "took {:?}", t.elapsed());
+    work_harness::assert_near_linear("distinct map keys", 1_500, build, |(ok, dup)| {
+        assert!(matches!(decode(ok), DecodeResult::Ok(_)));
+        assert_eq!(
+            decode(dup),
+            DecodeResult::Malformed(Malformed::DuplicateKey)
+        );
+    });
 }
 
 /// `WITNESS_UTXO` amounts are `int64` like `PSBT_OUT_AMOUNT`: a negative one
@@ -268,26 +274,31 @@ fn negative_witness_utxo_amount_is_malformed() {
     );
 }
 
-/// Key-list deduplication is not quadratic either: 100,000 distinct unknown
-/// key types in one input map (each its own `Other` key) decode quickly.
+/// Key-list deduplication is not quadratic either: 1,500 and 12,000 distinct
+/// unknown key types in one input map (each its own `Other` key) decode in
+/// near-linear work. The types start at 0xfff0, so most need the 5-byte
+/// CompactSize form.
 #[test]
-fn many_unknown_key_types_decode_quickly() {
+fn many_unknown_key_types_decode_in_near_linear_work() {
     let m = minimal();
     let sep = m.len() - 2;
-    let mut b = m[..sep].to_vec();
-    for i in 0..100_000u64 {
-        let mut k = Vec::new();
-        tx::write_compact(&mut k, 0x1000 + i);
-        tx::write_var_bytes(&mut b, &k);
-        tx::write_var_bytes(&mut b, &[]);
-    }
-    b.extend(&m[sep..]);
-    let t = std::time::Instant::now();
-    let DecodeResult::Ok(p) = decode(&b) else {
-        panic!("expected Ok")
+    let build = |k: usize| {
+        let mut b = m[..sep].to_vec();
+        for i in 0..k as u64 {
+            let mut key = Vec::new();
+            tx::write_compact(&mut key, 0xfff0 + i);
+            tx::write_var_bytes(&mut b, &key);
+            tx::write_var_bytes(&mut b, &[]);
+        }
+        b.extend(&m[sep..]);
+        (b, k)
     };
-    assert_eq!(p.inputs[0].keys.len(), 100_000);
-    assert!(t.elapsed().as_secs() < 2, "took {:?}", t.elapsed());
+    work_harness::assert_near_linear("unknown key types", 1_500, build, |(b, k)| {
+        let DecodeResult::Ok(p) = decode(b) else {
+            panic!("expected Ok")
+        };
+        assert_eq!(p.inputs[0].keys.len(), *k);
+    });
 }
 
 /// Global keys are a set of key types, like input and output keys: two

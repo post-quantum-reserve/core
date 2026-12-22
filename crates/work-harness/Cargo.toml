@@ -1,0 +1,15 @@
+[package]
+name = "work-harness"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Test-only harness: asserts that work on hostile input grows near-linearly, by allocation counts and a timing ratio"
+
+[dependencies]
+
+# Thread CPU time (clock_gettime), so time spent preempted on a busy runner
+# is not counted. Already in the workspace lockfile.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
