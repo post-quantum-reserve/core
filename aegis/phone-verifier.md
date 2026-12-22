@@ -1,10 +1,10 @@
 # Aegis phone verifier
 
-[Continuon Aegis](README.md) · Draft product specification · v0.3 · 17 December 2026
+[Continuon Aegis](README.md) · Draft product specification · v0.4 · 22 December 2026
 
 **Direction.** Aegis is a phone app that checks a Bitcoin payment against the owner's own payee book and rules before the hardware wallet signs it. It works with the wallet and the signing device the owner already has. Coins stay on the owner's existing single-key addresses. Nothing moves to a vault, a multisig or a new script.
 
-**Version 1 scope.** Version 1 is Relay mode (§3.1) only, with QR signers: the phone is the only path from the wallet to the signer and releases a transaction only after it passes the checks and, for a new payee or an amount over a cap, a 24-hour timed hold (§5.6). Compare and Gate (§3.2, §3.3) stay in this document as later, advisory extras that make no security claim against a malicious computer. Signers the phone drives over USB or Bluetooth come in a later phase (§3.4). Trezor and Ledger owners who sign over USB are therefore not served by version 1.
+**Version 1 scope.** Version 1 is Relay mode (§3.1) only, with QR signers and with Trezor devices connected to an Android phone by USB (§3.4): the phone is the only path from the wallet to the signer and releases a transaction only after it passes the checks and, for a new payee or an amount over a cap, a 24-hour timed hold (§5.6). Compare and Gate (§3.2, §3.3) stay in this document as later, advisory extras that make no security claim against a malicious computer. The payment can come from a computer wallet or be created on the phone (§3.5), so a Trezor Suite user needs no second wallet. Trezor owners get Relay's protection only while the Trezor is used with the phone and not with a computer (§3.4). Ledger devices, Bluetooth and iPhone come later.
 
 This document replaces the earlier plan in which an Aegis desktop app replaced Trezor Suite as the host for a Trezor. That desktop work now serves as the reference builder and test bed (§10). The [treasury continuity draft](README.md#archived-treasury-continuity-draft-v01) (v0.1, issue #199) stays on hold.
 
@@ -27,7 +27,7 @@ Aegis targets the person who keeps their existing addresses. It adds an independ
 **Goals**
 
 - G1. Stop a payment to an address the owner did not enroll before any signature exists, even when the computer is fully compromised. Hold a payment to a newly enrolled payee, or above the owner's limits, for 24 hours before any signature exists, so a deceived owner has time to notice and cancel.
-- G2. Work with existing wallets and signers without moving coins. Version 1: wallets that export an unsigned PSBT by QR or file (Sparrow, Electrum, Nunchuk, Bitcoin Core) with QR signers (Keystone, Jade, SeedSigner, Passport, Coldcard Q). Later: Trezor and Ledger over USB or Bluetooth with the phone as host (§3.4), and the advisory modes for Trezor Suite and Ledger Live (§3.2, §3.3).
+- G2. Work with existing wallets and signers without moving coins. Version 1: wallets that export an unsigned PSBT by QR or file (Sparrow, Electrum, Nunchuk, Bitcoin Core) with QR signers (Keystone, Jade, SeedSigner, Passport, Coldcard Q) or a Trezor connected to the phone (§3.4), and payments created on the phone (§3.5). Later: Ledger with the phone as host, and the advisory modes for Trezor Suite and Ledger Live (§3.2, §3.3).
 - G3. Detect a tampering computer, tell the owner with evidence, and restrict further payments from it.
 - G4. Put formal proof where it changes a decision: the small decision kernel that returns MATCH, HOLD or REJECT on the exact transaction bytes (§9).
 - G5. Ship the checker as a library that other wallets can embed.
@@ -45,7 +45,7 @@ The mode depends on how the owner's signer connects. Version 1 ships Relay only.
 
 | Mode | When it applies | What the phone does | What reaches the signer |
 | --- | --- | --- | --- |
-| **R · Relay** (version 1) | QR signers (Keystone, Jade, SeedSigner, Passport, Coldcard Q). Later: a signer the phone drives directly over USB or Bluetooth (§3.4). | Scans the unsigned PSBT from the wallet and checks it. On MATCH and the owner's Confirm, shows a PSBT it rebuilds from the approved transaction (§3.1) as a QR for the signer. | Only the transaction the phone approved, in a PSBT the phone wrote. |
+| **R · Relay** (version 1) | QR signers (Keystone, Jade, SeedSigner, Passport, Coldcard Q), and Trezor devices the phone drives over USB (§3.4). Later: Ledger. | Scans the unsigned PSBT from the wallet, or creates one (§3.5), and checks it. On MATCH and the owner's Confirm, shows a PSBT it rebuilds from the approved transaction (§3.1) as a QR for the signer, or sends the same transaction to the Trezor. | Only the transaction the phone approved, in a form the phone wrote. |
 | **C · Compare** (later, advisory) | USB signers driven by a desktop wallet that exports PSBTs (Sparrow, Electrum, Nunchuk desktop, Bitcoin Core with HWI). | Scans the unsigned PSBT, checks it and shows a summary. The owner approves on the device only if the device screen agrees with the phone. | Whatever the computer sends. The person's comparison binds what the device displays. |
 | **G · Gate** (later, advisory) | Wallets that do not export an unsigned PSBT: Trezor Suite, Ledger Live. | The owner turns off broadcasting in the wallet, signs, and gives the signed transaction to the phone. The phone checks it and broadcasts only on MATCH. | Whatever the computer sends. The check happens after signing, before broadcast. |
 
@@ -93,11 +93,53 @@ Limits, stated plainly to the user in the app:
 - A signature that exists can leak later. After a REJECT the owner should treat the inputs as exposed to that transaction and spend them in a fresh, checked payment (§7).
 - The web version is weaker than the installed app, because the page code can change between visits.
 
-Version 1 does not serve Suite and Live users who sign over USB. They can use Aegis with a QR signer in Relay mode, or wait for phone-hosted signing (§3.4).
+Version 1 does not serve Suite and Live users who sign over USB with the computer as host. A Suite user can instead connect the Trezor to the phone (§3.4) and create the payment there (§3.5). Ledger Live users can use a QR signer, or wait for Ledger support.
 
-### 3.4 Phone-hosted signers (later)
+### 3.4 Trezor connected to the phone
 
-A phone can be the device host itself: Android phones can drive a Trezor over USB OTG, and Bluetooth Ledger models connect to phones. In that case the phone sends the device exactly the approved bytes, which gives Relay-mode guarantees for USB and Bluetooth signers. The regtest harness's Trezor recordings show the message flow such a host must follow, but its codec ([wire.py](payments/experiments/regtest/wire.py)) stays test tooling: under its [provenance record](payments/experiments/regtest/README.md) (PR #237), product code must not import or copy it. A phone-hosted transport needs a fresh implementation with its own provenance record, its brief committed before implementation. This is a later phase (§11), after QR Relay in version 1. Each device family needs its own transport review and licence check against [deny.toml](../deny.toml).
+In version 1 the phone can be the Trezor's host: the owner plugs the Trezor into an Android phone with a USB cable. The phone sends the device only the approved transaction, which gives Relay-mode guarantees without a QR signer. Nothing here is built yet.
+
+**Models.** All Trezor models can connect by USB. They differ in the protocol they speak.
+
+| Models | Protocol over USB | Extra work |
+| --- | --- | --- |
+| Safe 3, Safe 5, Model T | Codec v1, unencrypted | None. PIN and passphrase are entered on the device. |
+| Model One | Codec v1, unencrypted | The phone shows a blank PIN grid whose positions the device screen explains. |
+| Safe 7 | Trezor-Host Protocol, encrypted | Handshake, one-time code pairing and a pairing key kept in the phone's keystore. |
+
+The phone refuses a model it does not know and firmware below the minimum set for that model. Bluetooth and iPhone are not in version 1.
+
+**Enrollment.** The phone asks the Trezor for the account key and the master fingerprint. It then asks the device to show receive address 0/0, and the owner must confirm that it equals the address the phone derived itself. There is no way to skip this comparison.
+
+**Signing.**
+
+1. The checks, the owner's Confirm and any timed hold (§5.6) come first. Before that point the phone may read public keys but sends the device nothing about the payment.
+2. The phone reads the account key and master fingerprint again and stops if either differs from the enrolled account. This catches a different device, seed or passphrase.
+3. The phone records the approval as exposed in durable storage **before** it sends the first signing message, as it does before showing a QR. A Trezor can release a signature well before the last message: with two inputs, a Model T returned the first signature while still asking for data (issue #227). An unplugged cable or a cancelled session therefore never proves that no signature exists, and the reservations stay.
+4. The device asks for parts of the transaction in an order it chooses. The phone answers every request from one immutable copy of the approved transaction, its verified previous transactions and the phone's own derivation paths. It copies no script, path or label from the wallet's PSBT. A repeated request gets the same bytes. A request outside that copy, an unknown message or too many requests ends the session.
+5. The phone marks only its own **change** as change. It sends payee and **self** outputs as plain addresses, so the device shows them for the owner to confirm.
+6. The returned transaction goes through every signed-transaction check in §5.4 before the phone broadcasts it or hands it back.
+
+**What this does not cover.** A Trezor is not tied to one host. If the owner unlocks it for a computer, that computer can ask it to sign anything, and neither the phone nor the timed hold is involved. This is a larger gap than with a QR signer, because plugging into a computer is a Trezor owner's usual habit. The app must say so at setup and tell the owner to use the Trezor only with the phone.
+
+**Seed leaks through signatures.** A malicious or faulty signer can leak its seed through the random-looking part of a signature, and the phone cannot detect that. Trezor has said that host-contributed randomness ("anti-exfil") is planned. The signing exchange must leave room for such a step, but version 1 makes no claim from it. Even when it exists, the specification may claim only what the scheme shows for the signatures it covers. It must not claim that a malicious device cannot leak its seed by any route.
+
+**Passphrases** are entered on the device, never on the phone. Model One cannot take a passphrase on the device, so a Model One wallet that uses one is refused in version 1.
+
+**Provenance.** The regtest harness's recordings show the message flow and serve as test vectors, but its codec ([wire.py](payments/experiments/regtest/wire.py)) stays test tooling: under its [provenance record](payments/experiments/regtest/PROVENANCE.md), product code must not import or copy it. The product codec is a fresh implementation written from a [committed brief](trezor/BRIEF.md), with its own [provenance record](trezor/PROVENANCE.md). Each later device family needs its own transport review and licence check against [deny.toml](../deny.toml).
+
+### 3.5 Payments created on the phone
+
+We have found no documented way to export an unsigned payment from Trezor Suite. So version 1 also lets the owner create a payment on the phone, with either kind of signer. Nothing here is built yet.
+
+1. The owner picks an enrolled payee, or scans a BIP 21 request whose address is enrolled, and enters the amount. This is always an **intended payment** (§5.2): the transaction must pay exactly that payee exactly that amount.
+2. The builder selects coins, sets the fee and picks a fresh change address. It uses only confirmed coins whose previous transaction and inclusion proof the phone has verified (§5.5).
+3. The builder's output is an ordinary unsigned PSBT. It goes through the same checks, summary, Confirm, caps and timed hold as a PSBT scanned from a wallet. The checker gets no hint that the phone built it, and the builder cannot skip or relax a rule.
+4. After signing and the §5.4 checks, the phone can broadcast the transaction through the owner's chain source. A server's reply is only a receipt. The payment counts as confirmed when a later sync proves it.
+
+**Fees.** A fee estimate comes from the server, which can lie. The owner sees the rate and can change it, and the fee cap (§5.2) applies whatever the estimate says.
+
+**What changes in the threat model.** The computer takes no part, so it cannot tamper with the payment. The phone both builds and checks, so the two-device independence of a scanned payment is gone. Against a compromised phone the only remaining check is the recipient and amount on the signer's screen, which the owner must still read. A compromised phone stays out of scope (§8.1).
 
 ## 4. Enrollment
 
@@ -107,7 +149,7 @@ Enrollment sets up the facts every later check relies on. It must not rely on th
 
 The phone needs the owner's account public key with its key origin: the master key fingerprint and the hardened account path, as in an output descriptor `wpkh([fingerprint/84'/0'/0']xpub…)` or a UR `crypto-account`. A bare xpub is not enough, because it records its parent's fingerprint, not the master's, and PSBT derivation entries are checked against the master fingerprint and full path (§5.1#6).
 
-- **Preferred:** read it from the signer directly. QR signers show the account and its origin as a QR. For USB signers (later modes), read it from the wallet's export, then show receive address 0/0 on the device and compare it, and the derivation path where the device shows one, with the phone's own derivation. One matching address binds the account key. The path check catches a computer that exports a different account. Compare the master fingerprint too on devices that display it. Trezor Suite and Ledger Live cannot show change addresses on the device, so the change chain is not checked separately.
+- **Preferred:** read it from the signer directly. QR signers show the account and its origin as a QR. A Trezor connected to the phone returns the account key and master fingerprint over USB, and enrollment then **requires** the owner to compare one receive address on both screens (§3.4). For USB signers hosted by a computer (later modes), read it from the wallet's export, then show receive address 0/0 on the device and compare it, and the derivation path where the device shows one, with the phone's own derivation. One matching address binds the account key. The path check catches a computer that exports a different account. Compare the master fingerprint too on devices that display it. Trezor Suite and Ledger Live cannot show change addresses on the device, so the change chain is not checked separately.
 - **Network.** Each enrolled account, every payee and the chain source are bound to one network (mainnet, testnet, signet or regtest). Output scripts carry no network, so a payee address with another network's prefix is refused at enrollment, and the summary always names the network.
 - The phone derives addresses itself. It never takes a wallet's "this is change" label as evidence.
 - Supported script types, in order: P2WPKH (BIP84), P2TR key path (BIP86), P2SH-P2WPKH (BIP49), P2PKH (BIP44). The first release supports P2WPKH and P2TR. Other existing-address types follow (§11).
@@ -252,14 +294,14 @@ These REJECT findings point to a compromised or broken computer: an unknown outp
 | Malware on the phone without root or system privileges | Partly. Hardware-keystore sealing (§4.2) and OS sandboxing apply. |
 | Full compromise of the phone OS | No. It can change what the screen shows and what the app stores. Covered only when the computer is not also compromised. |
 | Compromise of both phone and computer | No. |
-| A compromised or counterfeit hardware wallet | No. |
+| A compromised, counterfeit or faulty hardware wallet, including one that leaks its seed through the signatures it makes | No. The phone checks that a signature is valid. It cannot see how the signer chose its secret numbers (§3.4). |
 | A payee the owner enrolled who turns out to be a scammer | Partly. Aegis checks the payment matches the owner's intent, not that the intent is wise. The timed hold gives a deceived owner a day to notice before the first payment to a new payee, or one over a cap, can be signed (§5.6). |
-| An owner who decides to bypass the phone | No. The owner can feed the signer directly (§3.1). |
+| An owner who decides to bypass the phone, or who plugs the Trezor into a computer | No. The signer can be fed directly (§3.1, §3.4). |
 | Theft of the seed backup | No. |
 
 ### 8.2 Claims, against a fully compromised computer
 
-These claims are for Relay mode with a QR signer, version 1's only mode. They assume the phone is not compromised and the owner signs only what the phone shows (§3.1).
+These claims are for Relay mode, version 1's only mode, with a QR signer or a Trezor connected to the phone. They assume the phone is not compromised and the owner signs only what the phone shows or sends (§3.1). For a Trezor that means it is never unlocked for a computer: Aegis cannot enforce this, and no claim below holds for a payment signed through a computer (§3.4). For a payment created on the phone (§3.5) the computer takes no part.
 
 | Claim | Relay |
 | --- | --- |
@@ -311,7 +353,7 @@ Version 1 is to support P2WPKH and P2TR key-path spends in Relay mode, because m
 | Existing work | Role now |
 | --- | --- |
 | [verify.py](payments/experiments/regtest/verify.py) `pre_sign` / `post_sign` | Reference behaviour for §5. Generalised from plain transactions to PSBT input, from one fixed profile to the rules in §5.2. |
-| Regtest harness, Trezor emulator recordings, test codec | The reference builder and test bed. Produces PSBTs and signed transactions for the phone checker. The recordings guide phone-hosted Trezor signing (§3.4), but the codec stays test tooling and product code does not reuse it. |
+| Regtest harness, Trezor emulator recordings, test codec | The reference builder and test bed. Produces PSBTs and signed transactions for the phone checker. The recordings are test vectors for phone-hosted Trezor signing (§3.4), but the codec stays test tooling and product code does not reuse it. |
 | [PaymentGuaranteesSpec.lean](payments/PaymentGuaranteesSpec.lean) P1–P5 | Proof targets, placed as in §9. |
 | Merged AArch64 amounts proof (#219/#221) and the ProofLib V2 measurement plan | Kernel proof track, unchanged. |
 | Lean rule specification (PR #241) and Rust reference checker (PR #250) | The Lean model states the §5 rules and proves properties of them; its exported vectors are the Rust checker's test oracle. The Rust checker is vector-tested, not proven. Both need the WAIT decision and the timed-hold evidence from §5.6. |
@@ -326,12 +368,14 @@ The Aegis desktop app is now optional: a reference builder for people who want e
 | 0 | This specification reviewed under AGENTS.md §1.7 | Two counted passes; open questions in §13 answered or deferred by name |
 | 1 | `aegis-check` library (Rust, `no_std` kernel plus a std reader for PSBT v0 and v2) and a command-line checker | All 31 P01 cases and the regtest recordings give the decision in the answer key; differential tests against Bitcoin Core `decodepsbt` and `analyzepsbt` agree on every field the checker reads |
 | 2 | Android prototype (version 1): QR scan (BC-UR, BBQr), file and paste input, payee book, rules, summary, timed hold, Relay with QR signers on testnet and regtest | Sparrow + two QR signers run end to end; every P01 case gives the answer-key decision; the timed hold survives reboot, clock change and app kill; a user trial with at least five people records whether they read the summary and whether reminders lead to cancels in staged scam scenarios |
+| 2b | Trezor over USB on Android (version 1, §3.4): Safe 3 first, then Safe 5, Model T and Model One, then Safe 7 | The [brief](trezor/BRIEF.md) is merged before any codec code; each model signs P2WPKH and P2TR payments on its emulator; a real Safe 3 completes a test-network payment; every P01 case gives the answer-key decision with a Trezor as signer; each model listed as supported has signed on at least one real device |
+| 2c | Payments created on the phone (version 1, §3.5) | Every payment the builder makes passes the unchanged checker, and a builder made to misbehave in tests is refused by it |
 | 3 | Later advisory modes: Compare for PSBT-exporting desktop wallets, Gate for Trezor Suite (installed and web) and a Ledger route | Confirm the current Suite and Live behaviour on real releases first; document exactly what each wallet holds back; label both modes advisory in the app |
 | 4 | iOS app | Same acceptance set as phase 2 |
 | 5 | `PaymentGuaranteesSpec.lean` and the AArch64 kernel proof for P2WPKH and P2TR over the policy table in §5.2 (#268) | Checked proof or a published obstruction, replayed independently |
-| 6 | Phone-hosted signers (Trezor over USB OTG on Android, Bluetooth Ledger) | Transport and licence review per device family |
+| 6 | Ledger with the phone as host, and Bluetooth for the Trezor Safe 7 | Transport and licence review per device family |
 
-Phases 1 and 2 are the critical path. Phase 5 may start alongside them, but it exits after version 1.
+Phases 1, 2, 2b and 2c are the critical path for version 1. Phase 5 may start alongside them, but it exits after version 1.
 
 ## 12. Later options, out of scope here
 
