@@ -66,14 +66,31 @@ fail() {
 
 declare -A seen_pid=()
 for step in init missing cancel release again rollback recover final; do
+  attempt=1
+  while :; do
     token="$step-$RANDOM$RANDOM-$(date +%s%N)"
     a shell am force-stop "$package"
+    # A system dialog (such as "System UI isn't responding" on a fresh
+    # emulator) takes focus, and the system then cancels the credential prompt.
+    a shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null || true
     a logcat -c
     a shell am start -n "$package/org.continuon.aegis.RestartProbe" --es step "$step" --es token "$token" >/dev/null
     start=$SECONDS
     next_pin=$((SECONDS + 5))
+    retry=
     while :; do
         log=$(probe_log)
+        # Code 5 (ERROR_CANCELED) comes from the system, not from the person or
+        # the probe, and is raised before the step changes anything, so the
+        # step starts again in a new process. A cause in the app itself would
+        # recur on every attempt and still fail.
+        if grep -q "AegisRestart.*FAIL 5 " <<<"$log" && (( attempt < 3 )); then
+            echo "RETRY $step: the system canceled the credential prompt (attempt $attempt)" >&2
+            a shell dumpsys window | grep -E "mCurrentFocus|mFocusedApp" >&2 || true
+            a logcat -d -v threadtime >>"$log_file" || true
+            retry=1
+            break
+        fi
         # A FAIL or crash wins over a PASS logged in the same poll.
         if grep -q "AegisRestart.*FAIL" <<<"$log"; then fail "the probe reported a failure"; fi
         if crashed "$log"; then fail "the probe crashed"; fi
@@ -109,5 +126,8 @@ for step in init missing cancel release again rollback recover final; do
         esac
         sleep 2
     done
+    [[ -n "$retry" ]] || break
+    attempt=$((attempt + 1))
+  done
 done
 echo "Restart probe: all steps passed."
