@@ -1,0 +1,128 @@
+name: Aegis Android restart probe
+
+# Runs the restart probe (aegis/android/restart-test) on a disposable x86_64
+# emulator: every step in a fresh process, the device credential entered by
+# the script. The steps live in aegis/android/restart-test/ci.sh and run.sh,
+# outside this G1-locked file. On a branch without aegis/android the job
+# reports that there is nothing to run and passes; once that directory exists,
+# a missing or non-executable script fails the job.
+
+on:
+  pull_request:
+    paths:
+      - 'aegis/android/**'
+      # Every Aegis crate: aegis-jni depends on aegis-cli, which depends on
+      # aegis-chain, so any of them can change the probe's library.
+      - 'crates/aegis-*/**'
+      # The probe build runs the Gradle licence gate against deny.toml.
+      - 'scripts/check_gradle_licences.py'
+      - 'deny.toml'
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+      - '.cargo/**'
+      - 'rust-toolchain.toml'
+      - '.github/workflows/aegis-android-restart.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Restart probe on an emulator
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          # Depth 2 brings the merge commit's base, to see a deleted app.
+          fetch-depth: 2
+
+      - name: Check for the probe
+        id: present
+        run: |
+          if [ ! -e aegis/android ] && [ ! -L aegis/android ]; then
+            if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+              echo "::error::No aegis/android on this branch: nothing to run."
+              exit 1
+            fi
+            if git cat-file -e HEAD^1:aegis/android 2>/dev/null; then
+              echo "::error::This change removes aegis/android, which the base branch has."
+              exit 1
+            fi
+            echo "Skipped: no aegis/android directory on this branch (no probe run)." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "app=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ ! -d aegis/android ]; then
+            echo "::error file=aegis/android::aegis/android exists but is not a directory."
+            exit 1
+          fi
+          for script in aegis/android/restart-test/build.sh aegis/android/restart-test/run.sh aegis/android/restart-test/ci.sh; do
+            if [ -L "$script" ] || [ ! -f "$script" ] || [ ! -s "$script" ] || [ ! -x "$script" ]; then
+              echo "::error file=$script::aegis/android exists but $script is missing, empty, a link or not executable."
+              exit 1
+            fi
+          done
+          echo "app=true" >> "$GITHUB_OUTPUT"
+
+      - name: Enable hardware acceleration for the emulator
+        if: steps.present.outputs.app == 'true'
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -w /dev/kvm || { echo "::error::/dev/kvm is not available on this runner."; exit 1; }
+
+      - name: Install JDK 17
+        if: steps.present.outputs.app == 'true'
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Install Rust with the Android target
+        if: steps.present.outputs.app == 'true'
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: stable
+          targets: x86_64-linux-android
+
+      - name: Run the restart probe
+        if: steps.present.outputs.app == 'true'
+        # The runner image ships the Android SDK, cmdline-tools and NDKs.
+        run: |
+          set -o pipefail
+          export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME}"
+          aegis/android/restart-test/ci.sh 2>&1 | tee "$RUNNER_TEMP/probe.log"
+
+      - name: Check that the probe was built and every step passed
+        if: steps.present.outputs.app == 'true'
+        # A script that exits 0 early must not turn the job green. The scripts
+        # live outside this G1-locked file, so edits to them are left to review.
+        run: |
+          test -s aegis/android/restart-test/build/probe.apk || { echo "::error::probe.apk was not built."; exit 1; }
+          pids=""
+          for step in init missing cancel release again rollback recover final; do
+            line=$(grep -m1 -E "^PASS $step pid=[0-9]+ " "$RUNNER_TEMP/probe.log" || true)
+            [ -n "$line" ] || { echo "::error::No PASS for step $step."; exit 1; }
+            pid=$(echo "$line" | sed -E 's/^PASS [a-z]+ pid=([0-9]+) .*/\1/')
+            pids="$pids $pid"
+          done
+          # Each step ran in its own process.
+          [ "$(echo $pids | tr ' ' '\n' | sort -u | wc -l)" -eq 8 ] || { echo "::error::Steps shared a process: $pids"; exit 1; }
+          grep -qx "Restart probe: all steps passed." "$RUNNER_TEMP/probe.log" || { echo "::error::run.sh did not report completion."; exit 1; }
+
+      - name: Keep the emulator, SDK and device logs
+        # Also when the job timed out (cancelled), where a hang needs them most.
+        if: (failure() || cancelled()) && steps.present.outputs.app == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: restart-probe-logs
+          path: |
+            aegis/android/restart-test/build/emulator.log
+            aegis/android/restart-test/build/sdk.log
+            aegis/android/restart-test/build/logcat.log
+          if-no-files-found: ignore
+          retention-days: 7
