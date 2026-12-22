@@ -408,13 +408,56 @@ def UnauthenticatedCommitPrefixFor
 
 def UnauthenticatedCommitPrefixStmt : Prop := UnauthenticatedCommitPrefixFor configUnchanged
 
+/-- The vault once it has been checked: any pending marker is resolved, and an
+unfrozen vault whose file does not match the committed digest freezes and forgets
+any chain imported before. The committed marker and the file never change here. -/
+def opened (v : VaultState) : VaultState :=
+  let r := resolvePending v
+  if r.frozen = false ∧ r.diskDigest ≠ r.committed.map Marker.digest then
+    { r with frozen := true, reimported := none }
+  else r
+
+/-- The complete next state and answer of each vault action. Nothing but a
+finished save, or a pending marker that names the file on disk, changes the
+committed marker, and only a chain imported while frozen is kept. -/
+def VaultEffect (v : VaultState) (act : VaultAction) (v' : VaultState) (res : VaultResult) : Prop :=
+  let o := opened v
+  match act with
+  | .openOrCheck =>
+    v' = o ∧ res = (if o.frozen then .froze else
+      match o.committed with | none => .cleanInstall | some cm => .ready cm.gen cm.digest)
+  | .importChain c =>
+    v' = { o with reimported := if o.frozen then some c else none } ∧ res = .imported
+  | .seal d cut =>
+    if o.frozen then v' = o ∧ res = .froze
+    else
+      let m : Marker := { gen := (o.committed.map Marker.gen).getD 0 + 1, digest := d }
+      match cut with
+      | .afterSealKey => v' = { o with sealKeyExists := true } ∧ res = .wrotePartial
+      | .afterPendingBeforeFile =>
+        v' = { o with sealKeyExists := true, pending := some m } ∧ res = .wrotePartial
+      | .afterFileBeforeCommit =>
+        v' = { o with sealKeyExists := true, pending := some m, diskDigest := some d } ∧
+          res = .wrotePartial
+      | .complete =>
+        v' = { o with sealKeyExists := true, committed := some m, diskDigest := some d } ∧
+          res = .ready m.gen d
+  | .recover authed now reopenOk =>
+    let ok (cm : Marker) : Prop :=
+      authed = true ∧ reopenOk = true ∧ o.frozen = true ∧ o.committed = some cm ∧
+        o.diskDigest = some cm.digest ∧ ∃ c, o.reimported = some c ∧ freshChain c now = true
+    (∃ cm, ok cm ∧ v' = { o with frozen := false, reimported := none } ∧
+      res = .recovered cm.gen cm.digest) ∨
+    ((∀ cm, ¬ ok cm) ∧ v' = o ∧ res = .refused)
+
 /-- A crash after the seal key alone is still a clean install, a write that
 landed is ready on the next open with or without its commit marker, and one that
 did not land leaves the old file in use. Once any pending marker is resolved,
 opening is ready only on an unfrozen vault whose file matches the committed
 digest and is a clean install only with neither; a file that does not match
 freezes. A frozen vault stays frozen and is never written, until an
-authenticated recovery of that exact file with chain data imported while frozen. -/
+authenticated recovery of that exact file with chain data imported while frozen.
+The last clause gives the complete next state of every action (`VaultEffect`). -/
 def TwoPhaseVaultCrashAndRollbackFor
     (vstep : VaultState → VaultAction → VaultState × VaultResult) : Prop :=
   (∀ d, (vstep (vstep { sealKeyExists := false, committed := none, pending := none,
@@ -444,7 +487,8 @@ def TwoPhaseVaultCrashAndRollbackFor
   (∀ v d cut, (vstep v .openOrCheck).2 = .froze →
     (vstep v (.seal d cut)).2 = .froze ∧
     (vstep v (.seal d cut)).1.frozen = true ∧
-    (vstep v (.seal d cut)).1.diskDigest = v.diskDigest)
+    (vstep v (.seal d cut)).1.diskDigest = v.diskDigest) ∧
+  (∀ v act, VaultEffect v act (vstep v act).1 (vstep v act).2)
 
 def TwoPhaseVaultCrashAndRollbackStmt : Prop := TwoPhaseVaultCrashAndRollbackFor vaultStep
 

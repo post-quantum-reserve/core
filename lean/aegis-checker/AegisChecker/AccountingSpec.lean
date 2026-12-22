@@ -636,7 +636,9 @@ def stepOp (store : StoreResult) (st : State) (op : Op) : State × Outcome :=
 abbrev Runner := StoreResult → State → Op → State × Outcome
 
 /-- Store failures never mutate `State` and never authorize a new approval or a
-hold release; every transition preserves `State.WF` and tombstones forever. -/
+hold release; every transition preserves `State.WF` and tombstones forever. With
+a failing store an operation either reports the failure or had nothing to save,
+and then answers as it would with a working one. -/
 def StoreAtomicityAndInvariantsFor (run : Runner) : Prop :=
   (∀ st op, (run .commitErr st op).1 = st) ∧
   (∀ st op txid, (run .commitErr st op).2 = .showQr txid →
@@ -644,7 +646,9 @@ def StoreAtomicityAndInvariantsFor (run : Runner) : Prop :=
   (∀ st op txid r, (run .commitErr st op).2 = .held txid r →
     ∃ a ∈ st.approvals, a.txid = txid ∧ a.status = .held) ∧
   (∀ store st op, st.WF → (run store st op).1.WF) ∧
-  (∀ store st op t, t ∈ st.spent → t ∈ (run store st op).1.spent)
+  (∀ store st op t, t ∈ st.spent → t ∈ (run store st op).1.spent) ∧
+  (∀ st op, run .commitErr st op = (st, .err .storeErr) ∨
+    (run .commitErr st op = run .commitOk st op ∧ (run .commitOk st op).1 = st))
 
 def StoreAtomicityAndInvariantsStmt : Prop := StoreAtomicityAndInvariantsFor stepOp
 
@@ -761,13 +765,14 @@ def NewRecord (st : State) (ext : External) (p : Psbt) (a : ApprovalRecord) : Pr
 /-- The whole effect of an operation that is not refused. Each case gives the
 complete next state, so anything it does not mention is unchanged: the other
 approvals, the tombstones, and the settled payees, rules, windows and pending
-changes. -/
+changes. An approval made for one instruction is never shown for another. -/
 def Effect (st : State) (op : Op) (st' : State) (out : Outcome) : Prop :=
   match op with
   | .confirm ext p =>
     match st.approval? p.txid with
     | some a =>
       st' = st ∧
+        (ext.intended = none ∨ ext.intended = a.intended) ∧
         ((a.status = .held ∧
             out = .held p.txid (st.releaseTime (st.context ext p) p.txid)) ∨
           (a.status = .released ∧ out = .showQr p.txid))
@@ -777,7 +782,8 @@ def Effect (st : State) (op : Op) (st' : State) (out : Outcome) : Prop :=
         out = (if a.status = .held then .held p.txid a.releaseAt else .showQr p.txid)
   | .release ext p =>
     out = .showQr p.txid ∧
-    (∃ a ∈ st.approvals, a.txid = p.txid ∧ a.status = .held) ∧
+    (∃ a ∈ st.approvals, a.txid = p.txid ∧ a.status = .held ∧
+      (ext.intended = none ∨ ext.intended = a.intended)) ∧
     st' = { st.settled ext.clocks with
       approvals := st.approvals.map (fun a =>
         if a.txid = p.txid then { a with status := .released } else a) }
@@ -827,13 +833,30 @@ def Effect (st : State) (op : Op) (st' : State) (out : Outcome) : Prop :=
       pending := st.pending.filter (fun q => q.2.payee? != some name)
       approvals := st.approvals.filter (fun a => !ends a) }
 
+/-- `s` names a payee that is enrolled, and keeps the limits on a cooling-off
+period and an address window. -/
+def Setting.Allowed (st : State) (s : Setting) : Prop :=
+  (∀ n, s.payee? = some n → ∃ e ∈ st.payees, e.name = n) ∧
+  (∀ n v, s = .coolingOff n v → day ≤ v) ∧
+  (∀ c v, s = .window c v → v ≤ maxWindow)
+
 /-- A refused operation changes nothing, and any other has exactly the effect
 `Effect` gives. So a new approval is dated by the later clock and keeps every
 earlier one, Cancel removes only a held approval, and no operation changes a
-rule, window or payee that it does not name, apart from settling due changes. -/
+rule, window or payee that it does not name, apart from settling due changes.
+The operations that make things safer are not refused: Cancel of a held
+approval, removing an enrolled payee, recording spends, and an allowed rule
+change that is not a loosening. -/
 def OperationEffectsFor (run : Runner) : Prop :=
-  ∀ st op st' out, st.WF → run .commitOk st op = (st', out) →
-    (∃ e, out = .err e ∧ st' = st) ∨ Effect st op st' out
+  (∀ st op st' out, st.WF → run .commitOk st op = (st', out) →
+    (∃ e, out = .err e ∧ st' = st) ∨ Effect st op st' out) ∧
+  (∀ st a, st.WF → a ∈ st.approvals → a.status = .held →
+    (run .commitOk st (.cancel a.txid)).2 = .ok) ∧
+  (∀ st e, st.WF → e ∈ st.payees →
+    ∃ ts, (run .commitOk st (.removePayee e.name)).2 = .cancelled ts) ∧
+  (∀ st spends clocks, st.WF → (run .commitOk st (.observeSpends spends clocks)).2 = .ok) ∧
+  (∀ st s clocks, st.WF → s.Allowed st → (st.settled clocks).looser s = false →
+    (run .commitOk st (.setRule s clocks)).2 = .effectiveAt clocks.phone)
 
 def OperationEffectsStmt : Prop := OperationEffectsFor stepOp
 

@@ -445,10 +445,18 @@ inductive ReleaseCase (store : StoreResult) (st : State) (ext : External) (p : P
   | show (a : ApprovalRecord) (hex : st.approval? p.txid = some a) (hst : a.status = .held)
       (hchk : check (st.context ext p) p = .matched)
       (hreach : ext.clocks.rule.reached (st.releaseTime (st.context ext p) p.txid) = true)
-      (hrec : Records (st.context ext p) p a) :
+      (hrec : Records (st.context ext p) p a)
+      (hint : ext.intended = none ∨ ext.intended = a.intended) :
       ReleaseCase store st ext p
         (commitWith store st ((st.settled ext.clocks).applyEvent p.txid .release).1
           (.showQr p.txid))
+
+theorem sameIntent_some {st : State} {txid : Txid} {i : Option Intended} {a : ApprovalRecord}
+    (hex : st.approval? txid = some a) (h : ¬(!sameIntent st txid i) = true) :
+    i = none ∨ i = a.intended := by
+  cases i with
+  | none => exact Or.inl rfl
+  | some j => exact Or.inr (by simpa [sameIntent, hex] using h)
 
 theorem release_cases (store : StoreResult) (st : State) (ext : External) (p : Psbt) :
     ReleaseCase store st ext p (stepOp store st (.release ext p)) := by
@@ -463,7 +471,8 @@ theorem release_cases (store : StoreResult) (st : State) (ext : External) (p : P
         cases hs : a.status <;> simp [hs, step] at hstep ⊢
       split
       · exact .refuse _ (fun _ h => by cases h)
-      · split
+      · rename_i hint
+        split
         · exact .refuse _ (fun _ h => by cases h)
         · rename_i hrh
           simp only [Bool.or_eq_true, beq_iff_eq, not_or] at hrh
@@ -481,7 +490,7 @@ theorem release_cases (store : StoreResult) (st : State) (ext : External) (p : P
                 split
                 · exact .refuse _ (fun _ h => by cases h)
                 · exact .show a hex hheld (by simpa [check] using hd) (by simpa using hreach)
-                    (sameTally_ok hex htal)
+                    (sameTally_ok hex htal) (sameIntent_some hex hint)
 
 /-! ### The locked statements -/
 
@@ -592,9 +601,23 @@ theorem commitOk_spent {st : State} (op : Op) {t : Txid} (ht : t ∈ st.spent) :
     | write next out hw hsp => exact hsp t ht
     | _ => exact ht
 
+/-- With a failing store an operation reports that, or had nothing to save. -/
+theorem commitErr_or_same (st : State) (op : Op) :
+    stepOp .commitErr st op = (st, .err .storeErr) ∨
+    (stepOp .commitErr st op = stepOp .commitOk st op ∧ (stepOp .commitOk st op).1 = st) := by
+  cases op with
+  | setRule s clocks =>
+    simp only [stepOp, finishSetRule, commitWith]
+    repeat' split
+    all_goals first | exact Or.inl rfl | exact Or.inr ⟨rfl, rfl⟩
+  | _ =>
+    simp only [stepOp, commitWith]
+    repeat' split
+    all_goals first | exact Or.inl rfl | exact Or.inr ⟨rfl, rfl⟩
+
 theorem store_atomicity_and_invariants : StoreAtomicityAndInvariantsStmt := by
   refine ⟨fun st op => (commitErr_result st op).1, fun st op => (commitErr_result st op).2.1,
-    fun st op => (commitErr_result st op).2.2, ?_, ?_⟩
+    fun st op => (commitErr_result st op).2.2, ?_, ?_, commitErr_or_same⟩
   · intro store st op hwf
     cases store with
     | commitOk => exact commitOk_wf op hwf
@@ -1155,16 +1178,18 @@ theorem confirm_effect (st : State) (ext : External) (p : Psbt) :
       simp only [Bool.or_eq_true, not_or, Bool.not_eq_true] at hnsp
       split
       · exact Or.inl ⟨_, rfl⟩
-      · split
+      · rename_i hint
+        have hint := sameIntent_some hex hint
+        split
         · rename_i hh
           split
-          · exact Or.inr ⟨rfl, Or.inl ⟨by simpa using hh, rfl⟩⟩
+          · exact Or.inr ⟨rfl, hint, Or.inl ⟨by simpa using hh, rfl⟩⟩
           · exact Or.inl ⟨_, rfl⟩
         · rename_i hh
           split
           · exact Or.inl ⟨_, rfl⟩
           · split
-            · exact Or.inr ⟨rfl, Or.inr
+            · exact Or.inr ⟨rfl, hint, Or.inr
                 ⟨released_of_unsettled_not_held hnsp.2 (by simpa using hh), rfl⟩⟩
             · exact Or.inl ⟨_, rfl⟩
   | none =>
@@ -1201,10 +1226,10 @@ theorem release_effect {st : State} (hwf : st.WF) (ext : External) (p : Psbt) :
   generalize stepOp .commitOk st (.release ext p) = res at hq ⊢
   cases hq with
   | refuse e => exact Or.inl ⟨e, rfl⟩
-  | «show» a hex hst =>
+  | «show» a hex hst _ _ _ hint =>
     obtain ⟨hm, ht⟩ := approval?_some_mem hex
     have huniq := status_of_approval hwf hex
-    refine Or.inr ⟨rfl, ⟨a, hm, ht, hst⟩, ?_⟩
+    refine Or.inr ⟨rfl, ⟨a, hm, ht, hst, hint⟩, ?_⟩
     simp only [commitWith]
     have hspent : ((st.settled ext.clocks).applyEvent p.txid .release).1.spent =
         (st.settled ext.clocks).spent := by
@@ -1361,7 +1386,56 @@ theorem addAddress_effect (st : State) (acc : Account) (name : String) (script :
       · rename_i d hd
         exact Or.inr ⟨rfl, hs, d, hd, rfl⟩
 
+theorem applyEventRecords_applied_of_held {t : Txid} {a : ApprovalRecord}
+    (hat : a.txid = t) (hst : a.status = .held) :
+    ∀ {l : List ApprovalRecord}, a ∈ l → (applyEventRecords t .cancel l).2.1 = true
+  | b :: bs, h => by
+    simp only [applyEventRecords]
+    rcases List.mem_cons.mp h with rfl | h
+    · simp [hat, hst, step]
+    · have ih := applyEventRecords_applied_of_held hat hst h
+      split
+      · exact ih
+      · split <;> first | exact ih | rfl
+
+theorem setRule_allowed {st : State} {s : Setting} {clocks : Clocks} (h : s.Allowed st) :
+    stepOp .commitOk st (.setRule s clocks) = finishSetRule .commitOk st s clocks := by
+  obtain ⟨h1, h2, h3⟩ := h
+  have hany : ∀ n, s.payee? = some n → st.payees.any (fun e => e.name == n) = true := by
+    intro n hn
+    obtain ⟨e, he, hen⟩ := h1 n hn
+    exact List.any_eq_true.mpr ⟨e, he, by simp [hen]⟩
+  cases s with
+  | coolingOff n v =>
+    simp [stepOp, Setting.payee?, hany n rfl, Nat.not_lt.mpr (h2 n v rfl)]
+  | window c v => simp [stepOp, Setting.payee?, Nat.not_lt.mpr (h3 c v rfl)]
+  | payeeCap n v => simp [stepOp, Setting.payee?, hany n rfl]
+  | payeeDayCap n v => simp [stepOp, Setting.payee?, hany n rfl]
+  | payeeMonthCap n v => simp [stepOp, Setting.payee?, hany n rfl]
+  | _ => rfl
+
 theorem operation_effects : OperationEffectsStmt := by
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  rotate_left
+  · intro st a _ ha hst
+    have happ : (st.applyEvent a.txid .cancel).2 = true := by
+      simp only [State.applyEvent]
+      exact applyEventRecords_applied_of_held rfl hst ha
+    simp only [stepOp, happ, Bool.not_true, Bool.false_eq_true, ite_false, commitWith]
+  · intro st e _ he
+    simp only [stepOp]
+    split
+    · rename_i hlen
+      have hall : ∀ x ∈ st.payees, ¬ x.name = e.name := by simpa using hlen
+      exact absurd rfl (hall e he)
+    · exact ⟨_, rfl⟩
+  · intro st spends clocks _
+    rw [observeSpends_eq]
+  · intro st s clocks _ hs hl
+    rw [setRule_allowed hs]
+    have hl' : ∀ q, ({ st.settled clocks with pending := q } : State).looser s = false :=
+      fun _ => hl
+    simp only [finishSetRule, hl', Bool.false_eq_true, ite_false, commitWith]
   intro st op st' out hwf hrun
   have key : (∃ e, stepOp .commitOk st op = (st, .err e)) ∨
       Effect st op (stepOp .commitOk st op).1 (stepOp .commitOk st op).2 := by
@@ -1491,6 +1565,24 @@ def runBackdatePayee : Runner := runThen fun _ op next =>
       { e with addresses := e.addresses.map (fun a => { a with addedAt := 0 }) }) }
   | _ => next
 
+/-- Reports a Cancel as done although the store failed. -/
+def runHideFailedCancel : Runner := fun store st op =>
+  match store, op with
+  | .commitErr, .cancel _ => (st, .ok)
+  | _, _ => stepOp store st op
+/-- Refuses every Cancel. -/
+def runRefuseCancel : Runner := fun store st op =>
+  match op with
+  | .cancel _ => (st, .err .notHeld)
+  | _ => stepOp store st op
+/-- Shows an approved payment again whatever instruction it is now checked for. -/
+def runIgnoreInstruction : Runner := fun store st op =>
+  match op with
+  | .confirm ext p =>
+    if (st.approval? p.txid).isSome then stepOp store st (.confirm { ext with intended := none } p)
+    else stepOp store st op
+  | _ => stepOp store st op
+
 /-- An approval of another transaction that was shown an hour ago. -/
 def earlierApproval : ApprovalRecord :=
   { txid := txid 0x99, confirmedAt := now - 3600, debit := 700000, paid := [], reserved := []
@@ -1509,7 +1601,7 @@ theorem effects_confirm {run : Runner} (h : OperationEffectsFor run) {st : State
     (hok : ∀ e, (run .commitOk st (.confirm ext p)).2 ≠ .err e) :
     ∃ a, NewRecord st ext p a ∧
       (run .commitOk st (.confirm ext p)).1.approvals = st.approvals ++ [a] := by
-  rcases h st (.confirm ext p) _ _ hwf rfl with ⟨e, he, -⟩ | h
+  rcases h.1 st (.confirm ext p) _ _ hwf rfl with ⟨e, he, -⟩ | h
   · exact absurd he (hok e)
   · simp only [Effect, hnew] at h
     obtain ⟨a, ha, hs, -⟩ := h
@@ -1562,7 +1654,7 @@ theorem forget_inputs_refuted : ¬ OperationEffectsFor runForgetInputs := by
 
 theorem cancel_any_refuted : ¬ OperationEffectsFor runCancelAny := by
   intro h
-  rcases h historyState (.cancel (txid 0x99)) _ _ historyState_wf rfl with
+  rcases h.1 historyState (.cancel (txid 0x99)) _ _ historyState_wf rfl with
     ⟨e, he, -⟩ | ⟨-, ⟨a, ha, -, hst⟩, -⟩
   · cases he
   · rw [List.mem_singleton.mp ha] at hst; cases hst
@@ -1571,7 +1663,7 @@ theorem remove_raises_cap_refuted : ¬ OperationEffectsFor runRemoveRaisesCap :=
   intro h
   have hout : (runRemoveRaisesCap .commitOk baseState (.removePayee "payee")).2 =
       .cancelled [] := by decide +kernel
-  rcases h baseState (.removePayee "payee") _ _ baseState_wf rfl with ⟨e, he, -⟩ | ⟨-, hs⟩
+  rcases h.1 baseState (.removePayee "payee") _ _ baseState_wf rfl with ⟨e, he, -⟩ | ⟨-, hs⟩
   · cases hout.symm.trans he
   · have hr := congrArg (fun s : State => s.rules.paymentCap) hs
     exact absurd hr (by decide +kernel)
@@ -1583,7 +1675,7 @@ theorem backdate_payee_refuted : ¬ OperationEffectsFor runBackdatePayee := by
   have hout : (stepOp .commitOk (State.init rules) op).2 = .ok := by decide +kernel
   have hwf : (State.init rules).WF := by
     refine ⟨List.nodup_nil, List.nodup_nil, ?_, ?_⟩ <;> (intro a ha; cases ha)
-  rcases h (State.init rules) op _ _ hwf rfl with ⟨e, he, -⟩ | ⟨-, -, -, -, d, hd, hs⟩
+  rcases h.1 (State.init rules) op _ _ hwf rfl with ⟨e, he, -⟩ | ⟨-, -, -, -, d, hd, hs⟩
   · rw [hout] at he; cases he
   · have hdate : clocks.date? = some ⟨now⟩ := by decide +kernel
     rw [hdate] at hd
@@ -1595,6 +1687,56 @@ theorem backdate_payee_refuted : ¬ OperationEffectsFor runBackdatePayee := by
     have hn : ((State.init rules).settled clocks).payees = [] := by decide +kernel
     rw [show (runBackdatePayee .commitOk (State.init rules) op).1 = _ from hs, hn] at hz
     exact absurd hz (by simp [now])
+
+theorem hide_failed_cancel_refuted : ¬ StoreAtomicityAndInvariantsFor runHideFailedCancel := by
+  intro h
+  rcases h.2.2.2.2.2 baseState (.cancel (txid 0xAA)) with h | ⟨h, -⟩
+  · cases congrArg Prod.snd h
+  · have hok : (runHideFailedCancel .commitOk baseState (.cancel (txid 0xAA))).2 =
+        .err .notHeld := by decide +kernel
+    rw [← h] at hok
+    cases hok
+
+def heldRecord : ApprovalRecord :=
+  { earlierApproval with
+    status := .held
+    hold := some { txid := txid 0x99, confirmedAt := now - 3600, tipAtConfirm := 0, caps := [] } }
+
+theorem refuse_cancel_refuted : ¬ OperationEffectsFor runRefuseCancel := by
+  intro h
+  have hwf : ({ baseState with approvals := [heldRecord] } : State).WF := by
+    refine ⟨by simp, List.nodup_nil, ?_, ?_⟩ <;> intro a ha
+    · exact List.not_mem_nil
+    · rw [List.mem_singleton.mp ha]; exact fun _ => ⟨_, rfl, rfl, rfl⟩
+  cases h.2.1 _ heldRecord hwf List.mem_cons_self rfl
+
+theorem ignore_instruction_refuted : ¬ OperationEffectsFor runIgnoreInstruction := by
+  intro h
+  let st := (stepOp .commitOk baseState (.confirm baseExt baseline)).1
+  let ext : External :=
+    { baseExt with intended := some { payee := "someone else", amount := 1, script := none } }
+  have hout : (stepOp .commitOk st (.confirm { ext with intended := none } baseline)).2 =
+      .showQr baseline.txid := by decide +kernel
+  have hrun : runIgnoreInstruction .commitOk st (.confirm ext baseline) =
+      stepOp .commitOk st (.confirm { ext with intended := none } baseline) := by
+    have hs : (st.approval? baseline.txid).isSome = true := by decide +kernel
+    simp only [runIgnoreInstruction, hs, ite_true]
+  have hwf : st.WF := commitOk_wf _ baseState_wf
+  generalize stepOp .commitOk st (.confirm { ext with intended := none } baseline) = res
+    at hout hrun
+  obtain ⟨st', out⟩ := res
+  rcases h.1 st (.confirm ext baseline) st' out hwf hrun with ⟨e, he, -⟩ | h
+  · rw [show out = _ from hout] at he; cases he
+  · have hi : (st.approval? baseline.txid).map ApprovalRecord.intended = some none := by
+      decide +kernel
+    cases ha : st.approval? baseline.txid with
+    | none => rw [ha] at hi; cases hi
+    | some a =>
+      rw [ha] at hi
+      simp only [Effect, ha] at h
+      have hn : a.intended = none := by simpa using hi
+      rw [hn] at h
+      rcases h.2.1 with h | h <;> cases h
 
 theorem ignore_store_err_refuted : ¬ StoreAtomicityAndInvariantsFor runIgnoreStoreErr := by
   intro h
@@ -1630,7 +1772,7 @@ theorem early_first_refuted : ¬ WaitHoldAndPrecedenceFor runEarlyFirst := by
 
 theorem forget_spent_refuted : ¬ StoreAtomicityAndInvariantsFor runForgetSpent := by
   intro h
-  exact absurd (h.2.2.2.2 .commitOk { baseState with spent := [txid 0xAA] }
+  exact absurd (h.2.2.2.2.1 .commitOk { baseState with spent := [txid 0xAA] }
     (.cancel (txid 0xAA)) (txid 0xAA) List.mem_cons_self) List.not_mem_nil
 
 theorem hold_without_debit_refuted : ¬ WaitHoldAndPrecedenceFor runHoldWithoutDebit := by
@@ -1671,13 +1813,17 @@ theorem accounting_statements_nonvacuous :
     ¬ OperationEffectsFor runForgetInputs ∧
     ¬ OperationEffectsFor runCancelAny ∧
     ¬ OperationEffectsFor runRemoveRaisesCap ∧
-    ¬ OperationEffectsFor runBackdatePayee :=
+    ¬ OperationEffectsFor runBackdatePayee ∧
+    ¬ StoreAtomicityAndInvariantsFor runHideFailedCancel ∧
+    ¬ OperationEffectsFor runRefuseCancel ∧
+    ¬ OperationEffectsFor runIgnoreInstruction :=
   ⟨confirm_match_reachable, confirm_wait_reachable,
    ignore_store_err_refuted, unchecked_show_refuted,
    show_on_wait_refuted, immediate_loosen_refuted,
    forget_spent_refuted, hold_without_debit_refuted, early_first_refuted, loosen_due_now_refuted,
    forget_history_refuted, backdate_hold_refuted, forget_inputs_refuted, cancel_any_refuted,
-   remove_raises_cap_refuted, backdate_payee_refuted⟩
+   remove_raises_cap_refuted, backdate_payee_refuted, hide_failed_cancel_refuted,
+   refuse_cancel_refuted, ignore_instruction_refuted⟩
 
 end NonVacuity
 

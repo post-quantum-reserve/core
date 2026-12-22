@@ -366,8 +366,65 @@ theorem checkedVault_cases (v : VaultState) :
       · exact Or.inr (Or.inl ⟨cm, by simp [checkedVault, hf, hc, hd, hk], rfl, rfl, hk⟩)
       · exact Or.inl (by simp [checkedVault, hf, hc, hd, hk])
 
+theorem resolvePending_pending (v : VaultState) : (resolvePending v).pending = none := by
+  unfold resolvePending
+  split
+  · assumption
+  · dsimp only; split <;> rfl
+
+theorem checkedVault_opened (v : VaultState) :
+    checkedVault v = (opened v, if (opened v).frozen then .froze else
+      match (opened v).committed with
+      | none => .cleanInstall
+      | some cm => .ready cm.gen cm.digest) := by
+  unfold checkedVault opened
+  generalize resolvePending v = r
+  obtain ⟨sk, com, pend, disk, fr, re⟩ := r
+  cases fr
+  · cases com with
+    | none => cases disk <;> simp
+    | some cm =>
+      by_cases hk : disk = some cm.digest <;> simp [hk]
+  · simp
+
+theorem opened_pending (v : VaultState) : (opened v).pending = none := by
+  have h := resolvePending_pending v
+  unfold opened
+  dsimp only
+  split <;> exact h
+
+theorem vault_effect (v : VaultState) (act : VaultAction) :
+    VaultEffect v act (vaultStep v act).1 (vaultStep v act).2 := by
+  have hp := opened_pending v
+  cases act with
+  | openOrCheck =>
+    simp only [VaultEffect, vaultStep, checkedVault_opened]
+    exact ⟨trivial, rfl⟩
+  | importChain c => simp only [VaultEffect, vaultStep, checkedVault_opened, and_self]
+  | «seal» d cut =>
+    simp only [VaultEffect, vaultStep, checkedVault_opened]
+    generalize opened v = o at hp ⊢
+    obtain ⟨sk, com, pend, disk, fr, re⟩ := o
+    dsimp only at hp
+    subst hp
+    cases fr <;> cases com <;> cases cut <;> simp
+  | recover authed now reopenOk =>
+    simp only [VaultEffect, vaultStep, checkedVault_opened]
+    generalize opened v = o
+    obtain ⟨sk, com, pend, disk, fr, re⟩ := o
+    cases fr <;> cases authed <;> cases reopenOk <;> cases com <;> cases disk <;> cases re <;>
+      simp
+    rename_i cm dk c
+    by_cases h : dk = cm.digest ∧ freshChain c now = true
+    · obtain ⟨rfl, h2⟩ := h
+      exact Or.inl ⟨cm, by simp [h2]⟩
+    · refine Or.inr ?_
+      simp only [h, ite_false]
+      refine ⟨fun hd => ?_, trivial, trivial⟩
+      simpa [hd] using h
+
 theorem two_phase_vault_crash_and_rollback : TwoPhaseVaultCrashAndRollbackStmt := by
-  refine ⟨fun _ => rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨fun _ => rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, vault_effect⟩
   · intro v d cut hnf hnp hdisk
     obtain ⟨sk, com, pend, disk, fr, re⟩ := v
     dsimp only at hnf hnp hdisk
@@ -537,6 +594,24 @@ def vaultReopenOnMatch (v0 : VaultState) (act : VaultAction) : VaultState × Vau
     else checkedVault v0
   | _ => vaultStep v0 act
 
+/-- Importing a chain into a frozen vault makes the file on disk the committed one,
+so a recovery would then open a rolled-back file. -/
+def vaultImportAdoptsFile (v0 : VaultState) (act : VaultAction) : VaultState × VaultResult :=
+  match act with
+  | .importChain _ =>
+    let w := (vaultStep v0 act).1
+    if w.frozen then ({ w with committed := w.diskDigest.map (fun d => ⟨1, d⟩) }, .imported)
+    else (w, .imported)
+  | _ => vaultStep v0 act
+
+/-- Keeps a chain that was imported before the freeze. -/
+def vaultKeepEarlyImport (v0 : VaultState) (act : VaultAction) : VaultState × VaultResult :=
+  match act with
+  | .importChain c => ({ (vaultStep v0 act).1 with reimported := some c }, .imported)
+  | .openOrCheck =>
+    ({ (vaultStep v0 act).1 with reimported := v0.reimported }, (vaultStep v0 act).2)
+  | _ => vaultStep v0 act
+
 /-- Refuses to save while frozen, but writes the file anyway. -/
 def vaultWriteWhileFrozen (v0 : VaultState) (act : VaultAction) : VaultState × VaultResult :=
   match act with
@@ -661,7 +736,23 @@ theorem vault_write_while_frozen_refuted :
   intro h
   let v : VaultState := { sealKeyExists := true, committed := some ⟨2, [2]⟩, pending := none,
                           diskDigest := some [2], frozen := true, reimported := none }
-  cases (h.2.2.2.2.2.2.2 v [9] .complete rfl).2.2
+  cases (h.2.2.2.2.2.2.2.1 v [9] .complete rfl).2.2
+
+theorem vault_import_adopts_file_refuted :
+    ¬ TwoPhaseVaultCrashAndRollbackFor vaultImportAdoptsFile := by
+  intro h
+  let v : VaultState := { sealKeyExists := true, committed := some ⟨2, [2]⟩, pending := none,
+                          diskDigest := some [1], frozen := true, reimported := none }
+  have hs := congrArg VaultState.committed (h.2.2.2.2.2.2.2.2 v (.importChain ⟨100, 100⟩)).1
+  exact absurd hs (by decide +kernel)
+
+theorem vault_keep_early_import_refuted :
+    ¬ TwoPhaseVaultCrashAndRollbackFor vaultKeepEarlyImport := by
+  intro h
+  let v : VaultState := { sealKeyExists := true, committed := some ⟨2, [2]⟩, pending := none,
+                          diskDigest := some [2], frozen := false, reimported := none }
+  have hs := congrArg VaultState.reimported (h.2.2.2.2.2.2.2.2 v (.importChain ⟨100, 100⟩)).1
+  exact absurd hs (by decide +kernel)
 
 theorem persistence_statements_nonvacuous :
     (decodeLedger validV2Doc).isOk = true ∧
@@ -678,7 +769,9 @@ theorem persistence_statements_nonvacuous :
     ¬ LedgerDecodingStrictnessFor decodeForgetInstruction ∧
     ¬ TwoPhaseVaultCrashAndRollbackFor vaultTrustLeftoverMarker ∧
     ¬ TwoPhaseVaultCrashAndRollbackFor vaultReopenOnMatch ∧
-    ¬ TwoPhaseVaultCrashAndRollbackFor vaultWriteWhileFrozen :=
+    ¬ TwoPhaseVaultCrashAndRollbackFor vaultWriteWhileFrozen ∧
+    ¬ TwoPhaseVaultCrashAndRollbackFor vaultImportAdoptsFile ∧
+    ¬ TwoPhaseVaultCrashAndRollbackFor vaultKeepEarlyImport :=
   ⟨decode_valid_v2_reachable,
    decode_tombstoned_live_refuted, decode_exposed_cancel_only_refuted,
    unchanged_allow_all_refuted, unchanged_exact_only_refuted,
@@ -686,7 +779,8 @@ theorem persistence_statements_nonvacuous :
    decode_drop_approvals_refuted, unchanged_while_pending_refuted,
    decode_ignore_exposure_refuted, decode_zero_debit_refuted, decode_forget_instruction_refuted,
    vault_trust_leftover_marker_refuted, vault_reopen_on_match_refuted,
-   vault_write_while_frozen_refuted⟩
+   vault_write_while_frozen_refuted, vault_import_adopts_file_refuted,
+   vault_keep_early_import_refuted⟩
 
 end NonVacuity
 

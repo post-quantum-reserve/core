@@ -72,17 +72,17 @@ Proved in `ApprovalProofs.lean`:
 
 Proved in `AccountingProofs.lean`:
 
-- `store_atomicity_and_invariants`: a failed write changes nothing and approves nothing new. Every operation keeps txids unique, tombstones apart from live approvals, and a hold record on every held approval, and never forgets a tombstone.
+- `store_atomicity_and_invariants`: a failed write changes nothing, approves nothing new and is always reported. Every operation keeps txids unique, tombstones apart from live approvals, and a hold record on every held approval, and never forgets a tombstone.
 - `show_qr_soundness`: a QR is shown only on MATCH, for a txid that is not settled or tombstoned, with its debit, payee amounts and reserved addresses on record.
 - `wait_hold_and_precedence`: confirming a WAIT shows no QR. A release needs MATCH and both clocks past the release time, and a payment the rules now REJECT or HOLD is never answered with "too early".
 - `rolling_accounting_and_loosening`: confirming again never counts twice, spends with under six confirmations change no status, and a loosened rule waits 24 hours after the later clock.
-- `operation_effects`: a refused operation changes nothing, and any other gives exactly the next state that `Effect` writes out. A new approval is dated by the later clock, records this transaction's inputs and lists the caps it exceeded; every earlier approval stays; Cancel removes only a held one; and rules, windows and payees change only as the operation says, apart from due changes settling.
+- `operation_effects`: a refused operation changes nothing, and any other gives exactly the next state that `Effect` writes out. A new approval is dated by the later clock, records this transaction's inputs and lists the caps it exceeded; every earlier approval stays; Cancel removes only a held one; and rules, windows and payees change only as the operation says, apart from due changes settling. An approval made for one instruction is not shown for another. Cancel of a held approval, removing a payee, recording spends and an allowed change that loosens nothing are never refused while the store works.
 
 Proved in `PersistenceProofs.lean`:
 
 - `ledger_decoding_strictness`: a ledger that decodes keeps every approval and tombstone in order, and gives consistent records: a held payment was never shown, a released or voided one was shown in full, and only one never shown can be limited to Cancel. Every stored amount, date, input, hold and status is unchanged, whether a payment was shown is read from its stored Relay PSBT and approved transaction, and an instruction that cannot be used limits the approval to Cancel instead of disappearing.
 - `unauthenticated_commit_prefix`: a write skips the owner's authentication only if the config is the saved one, possibly with some loosenings settled that are due at one of the checked times.
-- `two_phase_vault_crash_and_rollback`: a crash after creating the key is still a clean install, a file that landed before its commit marker is completed, and one that did not land leaves the old file in use. A file that does not match freezes the app, also beside a leftover marker. A frozen app is never opened or written, and only an authenticated recovery of the right file, with chain data imported while frozen, lifts that.
+- `two_phase_vault_crash_and_rollback`: a crash after creating the key is still a clean install, a file that landed before its commit marker is completed, and one that did not land leaves the old file in use. A file that does not match freezes the app, also beside a leftover marker. A frozen app is never opened or written, and only an authenticated recovery of the right file, with chain data imported while frozen, lifts that. `VaultEffect` gives the complete next state of every action.
 
 Each file ends with an audited `*_statements_nonvacuous` theorem: for every statement above, a broken variant (a store failure ignored, a QR shown on WAIT, a loosening due at once, tombstones or earlier approvals forgotten, a hold dated 0, a held payment read as never shown, an older file opened beside a leftover marker, a recovery without the owner) that fails it.
 
