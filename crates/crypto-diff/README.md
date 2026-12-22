@@ -11,6 +11,7 @@ silent divergence in any one of them fails CI instead of reaching the wire:
 | SHA3-256 | `libcrux-sha3` (formally verified) | RustCrypto `sha3` |
 | SHAKE256 (32-byte output) | `libcrux-sha3` | RustCrypto `shake` |
 | SHA-256 | `libcrux-sha2` | RustCrypto `sha2`, clean-room `pq_bench::sha256` |
+| BLAKE3 (`hash` mode, 32-byte output) | designers' `blake3` | `blake3_clean`, written in this crate from the paper |
 | SLH-DSA-SHA2-128s (`scheme_id = 0x01`) | RustCrypto `slh-dsa` | `integritychain/fips205` |
 | SLH-DSA-SHAKE-128s (`scheme_id = 0x02`) | RustCrypto `slh-dsa` | `integritychain/fips205` |
 
@@ -73,6 +74,15 @@ All are `MIT`/`Apache-2.0` and pass Gate G0 (`cargo deny check licenses`) with n
   libcrux-sha2's non-consuming `finish`.
 - Unaligned sub-slices at offsets 1..16 across boundary lengths.
 
+`tests/blake3_differential.rs` compares the pinned `blake3` crate with
+`src/blake3_clean.rs`, which was written from the BLAKE3 paper without consulting
+the designers' code (its module doc gives the sources and the limits of that
+claim). It covers every input length `0..=4096`, both sides of each chunk boundary
+up to 16 chunks and 64 and 144 bytes past it, a 100-chunk input, the 144-byte and
+176-byte header lengths, streaming with empty updates, and single-bit flips. The
+upper half of the 64-bit chunk counter needs an input of over 4 TiB, so a unit test in `src/blake3_clean.rs`
+compares single chunks at high offsets with the crate's `hazmat` API instead.
+
 `tests/u256_oracle.rs` (run by Gate G3 in debug and release) compares every
 operation of the `core-types` 256-bit kernel, `block_work` and the 384-bit
 chainwork accumulator (#86 section 3) with `ruint`: all 6,561 pairs of values
@@ -130,9 +140,8 @@ outputs, cut to 32 bytes, of all 35 cases in `test_vectors/test_vectors.json`
 from `BLAKE3-team/BLAKE3` tag `1.8.9` (commit
 `3d2992d47ca48a023da9f20dd458d1dadc3ab895`), SHA-256 of the file
 `dcb91ea8accc77e6d6e632af7cdc1a99a9f3ae78cf648da595c7d064db32f624`.
-`tests/blake3_official.rs` checks the pinned `blake3` crate against them. The
-differential suite against an independent implementation is pending, so BLAKE3
-does not meet section 8(b) yet.
+`tests/blake3_official.rs` checks the pinned `blake3` crate against them, and
+`tests/blake3_differential.rs` checks `src/blake3_clean.rs` against them.
 
 Everything else in the KAT table is a repo-specific fixture: the
 all-`a` 136 / 144 / 176-byte header-length rows and the SHA3-256 /
