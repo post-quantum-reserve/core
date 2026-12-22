@@ -22,7 +22,16 @@ if ! "$bin/sdkmanager" --install platform-tools emulator "platforms;android-35" 
     tail -50 "$here/build/sdk.log" >&2
     exit 1
 fi
-echo no | "$bin/avdmanager" create avd -n aegis-restart -k "$image" --force >/dev/null
+# One AVD directory for avdmanager and the emulator: left to defaults, the
+# two can look in different places (seen on ubuntu-24.04 runners).
+export ANDROID_AVD_HOME="$here/build/avd"
+mkdir -p "$ANDROID_AVD_HOME"
+echo no | "$bin/avdmanager" create avd -n aegis-restart -k "$image" --force >"$here/build/avd.log" 2>&1
+if [[ ! -f "$ANDROID_AVD_HOME/aegis-restart.ini" ]]; then
+    echo "AVD creation failed:" >&2
+    cat "$here/build/avd.log" >&2
+    exit 1
+fi
 emulator -avd aegis-restart -no-window -no-audio -no-boot-anim -no-snapshot \
     -gpu swiftshader_indirect -camera-back none -camera-front none >"$here/build/emulator.log" 2>&1 &
 emu=$!
