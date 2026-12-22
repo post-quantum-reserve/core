@@ -227,7 +227,8 @@ packages:
       - lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
     scopes:
       membership: "Honest path completeness and index bounds. Sample vectors use a toy hash."
-      extraction: "Opening-local collision witnesses under a 32-byte hash contract. Padding assumes equal depth. No claim of hash hardness."
+      extraction: "Opening-local collision witnesses under a 32-byte hash contract. Padding covers claimed counts of the committed depth, cross-depth all others. No claim of hash hardness."
+      non_vacuity: "The cross-depth statement is false when the node tag equals the leaf tag, and its hypotheses are reachable at a smaller and a larger claimed depth."
       arithmetic: "Tree depth bound."
     theorems:
       - id: domain_merkle_completeness
@@ -309,6 +310,47 @@ packages:
         spec_locked: false
         scope: extraction
         vector_samples: []
+      - id: domain_merkle_cross_depth_soundness_stmt
+        symbol: DomainMerkle.cross_depth_soundness_stmt
+        statement_def: DomainMerkle.CrossDepthSoundnessStmt
+        scope: extraction
+        vector_samples: []
+        status: verified
+      - id: domain_merkle_retagged_stmt_node_tag_iff
+        symbol: DomainMerkle.retaggedStmt_nodeTag_iff
+        source: lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
+        spec_locked: false
+        scope: non_vacuity
+        vector_samples: []
+        status: verified
+      - id: domain_merkle_shallow_forgery_if_node_tag_is_leaf_tag
+        symbol: DomainMerkle.shallow_forgery_if_node_tag_is_leaf_tag
+        source: lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
+        spec_locked: false
+        scope: non_vacuity
+        vector_samples: []
+        status: verified
+      - id: domain_merkle_deep_forgery_if_node_tag_is_leaf_tag
+        symbol: DomainMerkle.deep_forgery_if_node_tag_is_leaf_tag
+        source: lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
+        spec_locked: false
+        scope: non_vacuity
+        vector_samples: []
+        status: verified
+      - id: domain_merkle_cross_depth_fails_if_node_tag_is_leaf_tag
+        symbol: DomainMerkle.cross_depth_fails_if_node_tag_is_leaf_tag
+        source: lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
+        spec_locked: false
+        scope: non_vacuity
+        vector_samples: []
+        status: verified
+      - id: domain_merkle_cross_depth_hypotheses_reachable
+        symbol: DomainMerkle.cross_depth_hypotheses_reachable
+        source: lean/domain-merkle/DomainMerkle/DomainMerkleProofs.lean
+        spec_locked: false
+        scope: non_vacuity
+        vector_samples: []
+        status: verified
   - name: aegis-checker
     path: lean/aegis-checker
     # Phase-1 reference checker (aegis/phone-verifier.md §11): rules port, PSBT reader, BIP32.
