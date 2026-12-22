@@ -1017,6 +1017,21 @@ fn v2_output_descriptor_and_enrollment_boundaries_cover_limits_and_refusals() {
         Err(AccountError::InvalidPath)
     );
 
+    //    - Fully hardened path one step too long (`m/84'/0'/0'/0'`) -> `InvalidPath`.
+    let hd_four_hardened = build_hdkey_cbor(
+        BCR_BIP84_PUBKEY_HEX,
+        BCR_BIP84_CHAIN_CODE_HEX,
+        None,
+        &[(84, true), (0, true), (0, true), (0, true)],
+        Some(BCR_OFFICIAL_MASTER_FP),
+        Some(4),
+        Some(BCR_BIP84_PARENT_FP),
+    );
+    assert_eq!(
+        decode_single_account(&ur::encode_single("hdkey", &hd_four_hardened)),
+        Err(AccountError::InvalidPath)
+    );
+
     //    - `MAX_DESCRIPTORS = 32` at 31, 32 (accepted: 1 wpkh + N-1 skipped), and 33 (refused).
     let skipped_pk = {
         let mut out = Vec::new();
