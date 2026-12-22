@@ -1076,11 +1076,17 @@ fn oversized_or_endless_notifications_are_refused() {
                "params": [{"height": 1, "hex": "y".repeat(n)}]})
         .to_string()
     };
-    // One notification past 4 KiB before the version reply.
+    let overhead = note(0).len();
+    assert_eq!(note(4096 - overhead).len(), 4096);
+    assert_eq!(note(4097 - overhead).len(), 4097);
+    // Exact MAX_NOTIFICATION (4096 B) is skipped; 4097 B is refused.
+    let mut fs_ok = FakeServer::new(&f["servers"]["A"]);
+    fs_ok.out.push_back(note(4096 - overhead));
+    assert!(Electrum::connect(fs_ok).is_ok());
     let mut fs = FakeServer::new(&f["servers"]["A"]);
-    fs.out.push_back(note(5000));
+    fs.out.push_back(note(4097 - overhead));
     assert_eq!(Electrum::connect(fs).err().unwrap(), Error::TooMuchData);
-    // Small ones, but more than 100 of them before the reply.
+    // Small ones, but 100 of them before the reply fail; 99 are skipped.
     let mut fs = FakeServer::new(&f["servers"]["A"]);
     for _ in 0..100 {
         fs.out.push_back(note(10));
@@ -1089,7 +1095,6 @@ fn oversized_or_endless_notifications_are_refused() {
         Electrum::connect(fs).err().unwrap(),
         Error::Protocol(_)
     ));
-    // 99 small ones are skipped.
     let mut fs = FakeServer::new(&f["servers"]["A"]);
     for _ in 0..99 {
         fs.out.push_back(note(10));
@@ -1379,23 +1384,57 @@ fn a_spend_is_kept_only_from_the_spent_scripts_history() {
 #[test]
 fn examined_bytes_have_a_cap() {
     let f = fixture();
-    let mut cfg = config(&f);
-    cfg.max_examined_bytes = 1;
-    let mut cs = ChainSource::init(
-        &mut server(&f, "A"),
-        enrollment(&f),
-        Network::Regtest,
-        Checkpoint::default_for(Network::Regtest),
-        cfg,
-    )
-    .unwrap();
+    let mut base = start(&f);
+    base.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
+    let honest_bytes: usize = base.snapshot().txs.iter().map(|t| t.raw.len()).sum();
+
+    // One unkept transaction repeated across 3 scanned script histories is
+    // downloaded once (`sync_total = honest_bytes + noise_len`) and examined
+    // three times (`examined_total = honest_bytes + 3 * noise_len`).
+    let (noise_id, noise_raw) = spender(&[0xaa; 32], 0, 7);
+    let noise_len = noise_raw.len();
+    let sync_total = honest_bytes + noise_len;
+    let examined_total = honest_bytes + 3 * noise_len;
+
+    let noisy_server = || {
+        let mut fs = FakeServer::new(&f["servers"]["A"]);
+        fs.state["txs"][&noise_id] = json!(aegis_chain::to_hex(&noise_raw));
+        for idx in 0..3u32 {
+            let script = enrollment(&f).derive(Chain::External, idx).unwrap().script;
+            let h = &mut fs.state["history"][&script_hash(&script)];
+            if h.is_null() {
+                *h = json!([]);
+            }
+            h.as_array_mut()
+                .unwrap()
+                .push(json!({"height": 0, "tx_hash": noise_id}));
+        }
+        Electrum::connect(fs).unwrap()
+    };
+    let run_with_caps = |max_sync: usize, max_examined: usize| {
+        let mut cfg = config(&f);
+        cfg.max_sync_bytes = max_sync;
+        cfg.max_examined_bytes = max_examined;
+        let mut cs = ChainSource::init(
+            &mut server(&f, "A"),
+            enrollment(&f),
+            Network::Regtest,
+            Checkpoint::default_for(Network::Regtest),
+            cfg,
+        )
+        .unwrap();
+        cs.sync(&mut noisy_server(), now(&f, "A")).map(|_| ())
+    };
+
     assert_eq!(
-        cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap_err(),
-        Error::TooMuchData
+        run_with_caps(sync_total - 1, examined_total),
+        Err(Error::TooMuchData)
     );
-    // The honest wallet fits in the default.
-    let mut cs = start(&f);
-    cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
+    assert_eq!(run_with_caps(sync_total, examined_total), Ok(()));
+    assert_eq!(
+        run_with_caps(sync_total, examined_total - 1),
+        Err(Error::TooMuchData)
+    );
 }
 
 #[test]

@@ -2070,8 +2070,15 @@ def _collect_cargo_patches(base_dir: Path, toml_data: dict) -> dict[str, list[tu
 
 def _discover_consensus_crates(
     root_resolved: Path,
-) -> tuple[list[tuple[Path, list[tuple[Path, str]]]], list[LintFinding]]:
-    """Discover reachable in-repo consensus crates and custom entry targets via Cargo.toml BFS."""
+) -> tuple[list[tuple[Path, list[tuple[Path, str]], bool]], list[LintFinding]]:
+    """Discover reachable in-repo consensus and Aegis crates via Cargo.toml BFS.
+
+    Returns `(crate_dir, extra_root_files, enforce_l003)` triples. Consensus
+    crates (`crates/core-types`, `crates/node`, and their transitive workspace
+    dependencies) enforce L001, L002, and L003; `crates/aegis*` crates (and any
+    non-consensus transitive workspace dependencies) enforce L001 and L002 while
+    permitting IEEE-754 fountain degree arithmetic (`aegis-qr`) outside L003.
+    """
     findings: list[LintFinding] = []
     root_toml, root_toml_findings = _load_contained_toml(root_resolved, root_resolved / "Cargo.toml")
     findings.extend(root_toml_findings)
@@ -2084,88 +2091,113 @@ def _discover_consensus_crates(
             workspace_deps = ws_tbl["dependencies"]
         workspace_patches = _collect_cargo_patches(root_resolved, root_toml)
 
-    crate_queue: list[Path] = []
+    # Seed consensus crates first so any shared dependency inherits enforce_l003=True.
+    crate_queue: list[tuple[Path, bool]] = []
     for rel_dir in RUST_CONSENSUS_CRATE_DIRS:
         cand = root_resolved / rel_dir
         ok, dir_findings = _validate_contained_dir(root_resolved, cand, "L001")
         findings.extend(dir_findings)
         if ok:
-            crate_queue.append(cand.resolve())
+            crate_queue.append((cand.resolve(), True))
+
+    aegis_seeds: list[Path] = []
+    crates_root = root_resolved / "crates"
+    if os.path.lexists(crates_root):
+        ok_crates, crates_findings = _validate_contained_dir(root_resolved, crates_root, "L001")
+        findings.extend(crates_findings)
+        if ok_crates:
+            for name in sorted(os.listdir(crates_root)):
+                if name == "aegis" or name.startswith(("aegis-", "aegis_")):
+                    cand = crates_root / name
+                    ok, dir_findings = _validate_contained_dir(root_resolved, cand, "L001")
+                    findings.extend(dir_findings)
+                    if ok:
+                        aegis_seeds.append(cand.resolve())
 
     seen_crates: set[Path] = set()
-    discovered: list[tuple[Path, list[tuple[Path, str]]]] = []
-    c_idx = 0
-    while c_idx < len(crate_queue):
-        crate_dir = crate_queue[c_idx].resolve()
-        c_idx += 1
-        if crate_dir in seen_crates:
-            continue
-        seen_crates.add(crate_dir)
+    discovered: list[tuple[Path, list[tuple[Path, str]], bool]] = []
 
-        toml_path = crate_dir / "Cargo.toml"
-        toml_rel = toml_path.relative_to(root_resolved).as_posix()
-        toml_data, toml_findings = _load_contained_toml(root_resolved, toml_path)
-        findings.extend(toml_findings)
+    def drain_queue() -> None:
+        c_idx = 0
+        while c_idx < len(crate_queue):
+            crate_dir, enforce_l003 = crate_queue[c_idx]
+            crate_dir = crate_dir.resolve()
+            c_idx += 1
+            if crate_dir in seen_crates:
+                continue
+            seen_crates.add(crate_dir)
 
-        extra_root_files: list[tuple[Path, str]] = []
-        if isinstance(toml_data, dict):
-            target_specs: list[str] = []
-            lib_tbl = toml_data.get("lib")
-            if isinstance(lib_tbl, dict) and isinstance(lib_tbl.get("path"), str):
-                target_specs.append(lib_tbl["path"])
-            bin_list = toml_data.get("bin")
-            if isinstance(bin_list, list):
-                for b_entry in bin_list:
-                    if isinstance(b_entry, dict) and isinstance(b_entry.get("path"), str):
-                        target_specs.append(b_entry["path"])
-            for target_rel in target_specs:
-                t_path, t_raw, t_finding = _load_contained_target(
-                    root_resolved, toml_rel, 1, crate_dir, target_rel
-                )
-                if t_finding is not None:
-                    findings.append(t_finding)
-                elif t_path is not None and t_raw is not None:
-                    extra_root_files.append((t_path, t_raw))
+            toml_path = crate_dir / "Cargo.toml"
+            toml_rel = toml_path.relative_to(root_resolved).as_posix()
+            toml_data, toml_findings = _load_contained_toml(root_resolved, toml_path)
+            findings.extend(toml_findings)
 
-            local_patches = _collect_cargo_patches(crate_dir, toml_data)
-            dep_tables: list[dict] = []
-            if isinstance(toml_data.get("dependencies"), dict):
-                dep_tables.append(toml_data["dependencies"])
-            target_tbl = toml_data.get("target")
-            if isinstance(target_tbl, dict):
-                for target_val in target_tbl.values():
-                    if isinstance(target_val, dict) and isinstance(target_val.get("dependencies"), dict):
-                        dep_tables.append(target_val["dependencies"])
+            extra_root_files: list[tuple[Path, str]] = []
+            if isinstance(toml_data, dict):
+                target_specs: list[str] = []
+                lib_tbl = toml_data.get("lib")
+                if isinstance(lib_tbl, dict) and isinstance(lib_tbl.get("path"), str):
+                    target_specs.append(lib_tbl["path"])
+                bin_list = toml_data.get("bin")
+                if isinstance(bin_list, list):
+                    for b_entry in bin_list:
+                        if isinstance(b_entry, dict) and isinstance(b_entry.get("path"), str):
+                            target_specs.append(b_entry["path"])
+                for target_rel in target_specs:
+                    t_path, t_raw, t_finding = _load_contained_target(
+                        root_resolved, toml_rel, 1, crate_dir, target_rel
+                    )
+                    if t_finding is not None:
+                        findings.append(t_finding)
+                    elif t_path is not None and t_raw is not None:
+                        extra_root_files.append((t_path, t_raw))
 
-            for dep_tbl in dep_tables:
-                for dep_key, spec in dep_tbl.items():
-                    dep_paths: list[tuple[Path, str]] = []
-                    pkg_names: set[str] = {dep_key}
-                    if isinstance(spec, dict):
-                        if isinstance(spec.get("package"), str):
-                            pkg_names.add(spec["package"])
-                        if isinstance(spec.get("path"), str):
-                            dep_paths.append((crate_dir, spec["path"]))
-                        if spec.get("workspace") is True:
-                            ws_spec = workspace_deps.get(dep_key)
-                            if isinstance(ws_spec, dict):
-                                if isinstance(ws_spec.get("package"), str):
-                                    pkg_names.add(ws_spec["package"])
-                                if isinstance(ws_spec.get("path"), str):
-                                    dep_paths.append((root_resolved, ws_spec["path"]))
-                    for pname in sorted({p.replace("-", "_") for p in pkg_names}):
-                        for patch_base, patch_rel in workspace_patches.get(pname, ()):
-                            dep_paths.append((patch_base, patch_rel))
-                        for patch_base, patch_rel in local_patches.get(pname, ()):
-                            dep_paths.append((patch_base, patch_rel))
-                    for p_base, p_rel in dep_paths:
-                        dep_dir, dep_finding = _resolve_contained_dir(root_resolved, toml_rel, p_base, p_rel)
-                        if dep_finding is not None:
-                            findings.append(dep_finding)
-                        elif dep_dir is not None and dep_dir not in seen_crates:
-                            crate_queue.append(dep_dir)
+                local_patches = _collect_cargo_patches(crate_dir, toml_data)
+                dep_tables: list[dict] = []
+                if isinstance(toml_data.get("dependencies"), dict):
+                    dep_tables.append(toml_data["dependencies"])
+                target_tbl = toml_data.get("target")
+                if isinstance(target_tbl, dict):
+                    for target_val in target_tbl.values():
+                        if isinstance(target_val, dict) and isinstance(target_val.get("dependencies"), dict):
+                            dep_tables.append(target_val["dependencies"])
 
-        discovered.append((crate_dir, extra_root_files))
+                for dep_tbl in dep_tables:
+                    for dep_key, spec in dep_tbl.items():
+                        dep_paths: list[tuple[Path, str]] = []
+                        pkg_names: set[str] = {dep_key}
+                        if isinstance(spec, dict):
+                            if isinstance(spec.get("package"), str):
+                                pkg_names.add(spec["package"])
+                            if isinstance(spec.get("path"), str):
+                                dep_paths.append((crate_dir, spec["path"]))
+                            if spec.get("workspace") is True:
+                                ws_spec = workspace_deps.get(dep_key)
+                                if isinstance(ws_spec, dict):
+                                    if isinstance(ws_spec.get("package"), str):
+                                        pkg_names.add(ws_spec["package"])
+                                    if isinstance(ws_spec.get("path"), str):
+                                        dep_paths.append((root_resolved, ws_spec["path"]))
+                        for pname in sorted({p.replace("-", "_") for p in pkg_names}):
+                            for patch_base, patch_rel in workspace_patches.get(pname, ()):
+                                dep_paths.append((patch_base, patch_rel))
+                            for patch_base, patch_rel in local_patches.get(pname, ()):
+                                dep_paths.append((patch_base, patch_rel))
+                        for p_base, p_rel in dep_paths:
+                            dep_dir, dep_finding = _resolve_contained_dir(root_resolved, toml_rel, p_base, p_rel)
+                            if dep_finding is not None:
+                                findings.append(dep_finding)
+                            elif dep_dir is not None and dep_dir not in seen_crates:
+                                crate_queue.append((dep_dir, enforce_l003))
+
+            discovered.append((crate_dir, extra_root_files, enforce_l003))
+
+    drain_queue()
+    crate_queue.clear()
+    for aegis_dir in aegis_seeds:
+        if aegis_dir not in seen_crates:
+            crate_queue.append((aegis_dir, False))
+    drain_queue()
 
     return discovered, findings
 
@@ -2175,7 +2207,7 @@ def check_rust_consensus_rules(files_root: Path) -> list[LintFinding]:
     findings: list[LintFinding] = []
     discovered_crates, disc_findings = _discover_consensus_crates(root_resolved)
     findings.extend(disc_findings)
-    for crate_dir, extra_root_files in discovered_crates:
+    for crate_dir, extra_root_files, enforce_l003 in discovered_crates:
         base = crate_dir / "src"
         rs_files, walk_findings = _walk_contained_files(root_resolved, base, "L001", suffix=".rs")
         findings.extend(walk_findings)
@@ -2215,7 +2247,8 @@ def check_rust_consensus_rules(files_root: Path) -> list[LintFinding]:
                 linted_paths.add(cur_path)
                 findings.extend(run_rule_on_text("L001", rel, cur_raw))
                 findings.extend(run_rule_on_text("L002", rel, cur_raw))
-                findings.extend(run_rule_on_text("L003", rel, cur_raw))
+                if enforce_l003:
+                    findings.extend(run_rule_on_text("L003", rel, cur_raw))
 
                 lit_includes, dyn_lines = _extract_prod_includes(cur_raw)
                 for dyn_ln in dyn_lines:

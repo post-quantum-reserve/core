@@ -39,7 +39,7 @@ impl U256 {
     pub fn from_le_bytes(b: &[u8; 32]) -> U256 {
         let mut l = [0u64; 4];
         for (i, x) in l.iter_mut().enumerate() {
-            *x = u64::from_le_bytes(b[i * 8..i * 8 + 8].try_into().unwrap());
+            *x = u64::from_le_bytes(core::array::from_fn(|j| b[i * 8 + j]));
         }
         U256(l)
     }
