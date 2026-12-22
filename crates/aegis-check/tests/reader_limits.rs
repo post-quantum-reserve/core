@@ -17,8 +17,8 @@ fn hex(s: &str) -> Vec<u8> {
         .collect()
 }
 
-/// Published BIP 84 test vector 1 external 0/0 compressed public key (33 bytes),
-/// master fingerprint `73c5da0a` (BIP 84, BSD-2-Clause).
+/// BIP 84 test vector (CC0-1.0): the compressed public key at account 0, external 0/0.
+/// The fingerprint `73c5da0a` is not in the BIP; it is derived from its test mnemonic.
 const BIP84_PUBKEY_0_0_HEX: &str =
     "0330d54fd0dd420a6e5f8d3624f5f3482cae350f79d5f0753bf5beef9c2d91af3c";
 const BIP84_FINGERPRINT: [u8; 4] = [0x73, 0xc5, 0xda, 0x0a];
@@ -849,4 +849,60 @@ fn transaction_compact_size_and_segwit_framing_limits() {
         panic!("minimal hand-built v0 PSBT must decode");
     };
     assert_eq!(p_v0.global_keys, vec![GlobalKey::UnsignedTx]);
+}
+
+/// The smallest valid items must pass the item sizes `parse_tx` and the
+/// `TAP_BIP32_DERIVATION` reader give to `Reader::count`. Each case holds enough
+/// minimal items that a size one byte larger would refuse it.
+#[test]
+fn smallest_items_fit_each_reader_count() {
+    // An input is 32 + 4 + 1 + 4 = 41 bytes. After the count: 6 * 41 + 1 + 4 = 251
+    // bytes, and 251 / 42 = 5.
+    let mut inputs = 2u32.to_le_bytes().to_vec();
+    inputs.push(6);
+    for vout in 0..6u32 {
+        inputs.extend_from_slice(&[0x11; 32]);
+        inputs.extend_from_slice(&vout.to_le_bytes());
+        inputs.push(0x00);
+        inputs.extend_from_slice(&[0xff; 4]);
+    }
+    inputs.push(0x00);
+    inputs.extend_from_slice(&[0; 4]);
+    let t = tx::parse_tx(&inputs, true).expect("6 minimal inputs");
+    assert_eq!((t.inputs.len(), t.outputs.len()), (6, 0));
+
+    // An output is 8 + 1 = 9 bytes. After the count: 5 * 9 + 4 = 49 bytes, and 49 / 10 = 4.
+    let mut outputs = 2u32.to_le_bytes().to_vec();
+    outputs.push(1);
+    outputs.extend_from_slice(&[0x11; 36]);
+    outputs.push(0x00);
+    outputs.extend_from_slice(&[0xff; 4]);
+    outputs.push(5);
+    outputs.extend_from_slice(&[0; 5 * 9]);
+    outputs.extend_from_slice(&[0; 4]);
+    let t = tx::parse_tx(&outputs, true).expect("5 minimal outputs");
+    assert_eq!((t.inputs.len(), t.outputs.len()), (1, 5));
+
+    // An empty witness item is 1 byte. After the count: 5 + 4 = 9 bytes, and 9 / 2 = 4.
+    let mut witness = 2u32.to_le_bytes().to_vec();
+    witness.extend_from_slice(&[0x00, 0x01, 0x01]);
+    witness.extend_from_slice(&[0x11; 36]);
+    witness.push(0x00);
+    witness.extend_from_slice(&[0xff; 4]);
+    witness.push(0x00);
+    witness.push(5);
+    witness.extend_from_slice(&[0; 5]);
+    witness.extend_from_slice(&[0; 4]);
+    let t = tx::parse_tx(&witness, true).expect("5 empty witness items");
+    assert_eq!(t.inputs[0].witness, vec![Vec::<u8>::new(); 5]);
+
+    // A leaf hash is 32 bytes. After the count: 5 * 32 + 4 = 164 bytes, and 164 / 33 = 4.
+    let mut value = vec![5u8];
+    value.extend_from_slice(&[0x22; 5 * 32]);
+    value.extend_from_slice(&BIP84_FINGERPRINT);
+    let xonly = hex(BIP371_INTERNAL_KEY_HEX);
+    let DecodeResult::Ok(p) = decode(&build_v0_psbt(&[], &[(0x16, &xonly, &value)], &[])) else {
+        panic!("5 leaf hashes and a 4-byte origin are valid under BIP 371");
+    };
+    assert_eq!(p.inputs[0].derivations[0].leaf_hashes, vec![[0x22; 32]; 5]);
 }
