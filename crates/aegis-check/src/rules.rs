@@ -13,6 +13,10 @@
 //! for the summary (§6) and the Relay rebuild (§3.1). `clocks` and
 //! `synced_within` (before `clock`) name the clock comparisons the Lean rules
 //! write inline; [`crate::time`] holds the only two ways to combine the clocks.
+//! The funding evidence functions (`trusted`, `claimed`, `funding`) sit in a
+//! private module and return the types `Evidence` and `Established` in place
+//! of Lean's bare `TxOut`, so input amounts are read only from funding the
+//! rules accept; the values are the same.
 //!
 //! Differences forced by machine integers, all chosen so the result equals the
 //! Lean result on every input this crate can represent:
@@ -632,6 +636,8 @@ pub fn waived(ctx: &Context, p: &Psbt, c: &CapKind) -> bool {
 
 // ---------------------------------------------------------------- Address windows (§5.3)
 
+/// The total of output amounts. Input amounts are summed by [`in_total`], from
+/// established funding only.
 fn sum_values<'a>(l: impl IntoIterator<Item = &'a TxOut>) -> Amount {
     l.into_iter().map(|t| t.value as Amount).sum()
 }
@@ -669,68 +675,139 @@ pub fn owner_keys(a: &Account) -> BTreeMap<&[u8], &DerivedKey> {
 
 // ---------------------------------------------------------------- Funding evidence (§5.1#2)
 
-fn nwu_out(i: &Input) -> Option<&TxOut> {
-    match &i.non_witness_utxo {
-        Some(p) if p.txid == i.prevout.txid => p.outputs.get(i.prevout.vout as usize),
-        _ => None,
+use evidence::{funding, funding_findings, Established};
+
+/// The only code that reads an input's funding evidence. Outside this module
+/// an input amount exists only as an [`Established`], which only [`funding`]
+/// makes, so a total, fee, debit or cap is never taken from an unchecked
+/// `WITNESS_UTXO` that §5.1#2 does not accept, and an `Evidence` that is
+/// merely claimed exposes its script but no amount.
+mod evidence {
+    use super::*;
+
+    fn nwu_out(i: &Input) -> Option<&TxOut> {
+        match &i.non_witness_utxo {
+            Some(p) if p.txid == i.prevout.txid => p.outputs.get(i.prevout.vout as usize),
+            _ => None,
+        }
+    }
+
+    fn chain_out<'a>(ctx: &'a Context, i: &Input) -> Option<&'a TxOut> {
+        ctx.chain
+            .utxos
+            .iter()
+            .find(|u| u.0 == i.prevout)
+            .map(|u| &u.1)
+    }
+
+    /// Funding the computer cannot forge: a hash-checked `NON_WITNESS_UTXO` output,
+    /// or the phone's own chain source.
+    fn trusted<'a>(ctx: &'a Context, i: &'a Input) -> Option<&'a TxOut> {
+        nwu_out(i).or_else(|| chain_out(ctx, i))
+    }
+
+    /// Funding as any evidence claims it: trusted evidence when there is some,
+    /// otherwise an unchecked `WITNESS_UTXO`.
+    #[derive(Clone, Copy)]
+    pub(crate) enum Evidence<'a> {
+        Verified(&'a TxOut),
+        Claimed(&'a TxOut),
+    }
+
+    impl<'a> Evidence<'a> {
+        /// The script, which is all a claim may be used for before §5.1#2
+        /// accepts it (`allTaproot` reads only the script kind).
+        pub(crate) fn script(&self) -> &'a [u8] {
+            match self {
+                Evidence::Verified(t) | Evidence::Claimed(t) => &t.script,
+            }
+        }
+    }
+
+    /// `claimed`: funding as any evidence claims it, including an unchecked
+    /// `WITNESS_UTXO`.
+    pub(crate) fn claimed<'a>(ctx: &'a Context, i: &'a Input) -> Option<Evidence<'a>> {
+        match trusted(ctx, i) {
+            Some(t) => Some(Evidence::Verified(t)),
+            None => i.witness_utxo.as_ref().map(Evidence::Claimed),
+        }
+    }
+
+    /// An input's funding output that §5.1#2 accepts, with its source. Only
+    /// [`funding`] makes one.
+    #[derive(Clone, Copy)]
+    pub(crate) struct Established<'a> {
+        txout: &'a TxOut,
+        source: FundingSource,
+    }
+
+    impl<'a> Established<'a> {
+        pub(crate) fn txout(&self) -> &'a TxOut {
+            self.txout
+        }
+        pub(crate) fn value(&self) -> Amount {
+            self.txout.value as Amount
+        }
+        pub(crate) fn script(&self) -> &'a [u8] {
+            &self.txout.script
+        }
+        pub(crate) fn source(&self) -> FundingSource {
+            self.source
+        }
+    }
+
+    /// §5.1#2: `WITNESS_UTXO` alone is enough only when every input is Taproot.
+    /// `taproot` is `all_taproot(ctx, p)`, computed once per PSBT.
+    pub(crate) fn funding<'a>(
+        ctx: &'a Context,
+        taproot: bool,
+        i: &'a Input,
+    ) -> Option<Established<'a>> {
+        match claimed(ctx, i)? {
+            Evidence::Verified(txout) => Some(Established {
+                txout,
+                source: FundingSource::Verified,
+            }),
+            Evidence::Claimed(txout) if taproot => Some(Established {
+                txout,
+                source: FundingSource::TaprootClaim,
+            }),
+            Evidence::Claimed(_) => None,
+        }
+    }
+
+    pub(crate) fn funding_findings(ctx: &Context, i: &Input) -> Vec<Finding> {
+        let mut fs = Vec::new();
+        if let Some(prev) = &i.non_witness_utxo {
+            if prev.txid == i.prevout.txid {
+                fs.extend(need(
+                    (i.prevout.vout as usize) < prev.outputs.len(),
+                    Finding::PrevIndexMissing(i.prevout),
+                ));
+            } else {
+                fs.push(Finding::PrevTxMismatch(i.prevout));
+            }
+        }
+        if let (Some(w), Some(t)) = (&i.witness_utxo, trusted(ctx, i)) {
+            fs.extend(need(w == t, Finding::FundingConflict(i.prevout)));
+        }
+        if let (Some(a), Some(b)) = (nwu_out(i), chain_out(ctx, i)) {
+            fs.extend(need(a == b, Finding::FundingConflict(i.prevout)));
+        }
+        fs
     }
 }
 
-fn chain_out<'a>(ctx: &'a Context, i: &Input) -> Option<&'a TxOut> {
-    ctx.chain
-        .utxos
-        .iter()
-        .find(|u| u.0 == i.prevout)
-        .map(|u| &u.1)
-}
-
-/// Funding the computer cannot forge: a hash-checked `NON_WITNESS_UTXO` output,
-/// or the phone's own chain source.
-fn trusted<'a>(ctx: &'a Context, i: &'a Input) -> Option<&'a TxOut> {
-    nwu_out(i).or_else(|| chain_out(ctx, i))
-}
-
-/// Funding as any evidence claims it, including an unchecked `WITNESS_UTXO`.
-fn claimed<'a>(ctx: &'a Context, i: &'a Input) -> Option<&'a TxOut> {
-    trusted(ctx, i).or(i.witness_utxo.as_ref())
-}
-
 fn all_taproot(ctx: &Context, p: &Psbt) -> bool {
-    p.inputs.iter().all(|i| match claimed(ctx, i) {
-        Some(t) => script_kind(&t.script) == ScriptKind::P2tr,
+    p.inputs.iter().all(|i| match evidence::claimed(ctx, i) {
+        Some(e) => script_kind(e.script()) == ScriptKind::P2tr,
         None => false,
     })
 }
 
-/// §5.1#2: `WITNESS_UTXO` alone is enough only when every input is Taproot.
-/// `taproot` is `all_taproot(ctx, p)`, computed once per PSBT.
-fn funding<'a>(ctx: &'a Context, taproot: bool, i: &'a Input) -> Option<&'a TxOut> {
-    if taproot {
-        claimed(ctx, i)
-    } else {
-        trusted(ctx, i)
-    }
-}
-
-fn funding_findings(ctx: &Context, i: &Input) -> Vec<Finding> {
-    let mut fs = Vec::new();
-    if let Some(prev) = &i.non_witness_utxo {
-        if prev.txid == i.prevout.txid {
-            fs.extend(need(
-                (i.prevout.vout as usize) < prev.outputs.len(),
-                Finding::PrevIndexMissing(i.prevout),
-            ));
-        } else {
-            fs.push(Finding::PrevTxMismatch(i.prevout));
-        }
-    }
-    if let (Some(w), Some(t)) = (&i.witness_utxo, trusted(ctx, i)) {
-        fs.extend(need(w == t, Finding::FundingConflict(i.prevout)));
-    }
-    if let (Some(a), Some(b)) = (nwu_out(i), chain_out(ctx, i)) {
-        fs.extend(need(a == b, Finding::FundingConflict(i.prevout)));
-    }
-    fs
+/// The input total: the sum of established funding amounts, in `u128`.
+fn in_total<'a>(l: impl IntoIterator<Item = &'a Established<'a>>) -> Amount {
+    l.into_iter().map(|t| t.value()).sum()
 }
 
 /// The facts about one PSBT that several rules share, computed once.
@@ -761,7 +838,7 @@ impl<'a> View<'a> {
         let spent = p
             .inputs
             .iter()
-            .filter_map(|i| funding(ctx, taproot, i).map(|t| t.script.as_slice()))
+            .filter_map(|i| funding(ctx, taproot, i).map(|t| t.script()))
             .collect();
         // Computed once so no rule is quadratic in outputs or table size.
         let owned = owner_keys(&ctx.account);
@@ -828,17 +905,17 @@ impl<'a> View<'a> {
         self.owned.get(s).copied()
     }
 
-    fn funding(&self, i: &'a Input) -> Option<&'a TxOut> {
+    fn funding(&self, i: &'a Input) -> Option<Established<'a>> {
         funding(self.ctx, self.taproot, i)
     }
 
     /// Every input's funding, once all of them are established (`fundingAll`).
-    fn funding_all(&self) -> Option<Vec<&'a TxOut>> {
+    fn funding_all(&self) -> Option<Vec<Established<'a>>> {
         self.p.inputs.iter().map(|i| self.funding(i)).collect()
     }
 
     /// `p.inputs.filterMap (funding ctx p)`.
-    fn established(&self) -> Vec<&'a TxOut> {
+    fn established(&self) -> Vec<Established<'a>> {
         self.p
             .inputs
             .iter()
@@ -924,7 +1001,7 @@ fn input_findings(v: &View, i: &Input) -> Vec<Finding> {
     let fund = v.funding(i);
     fs.extend(need(fund.is_some(), Finding::FundingMissing(i.prevout)));
     if let Some(t) = fund {
-        match v.locate(&t.script) {
+        match v.locate(t.script()) {
             None => fs.push(Finding::InputNotOwned(i.prevout)),
             Some(k) => fs.extend(need(
                 i.derivations.iter().all(|d| derivation_matches(a, k, d))
@@ -1050,12 +1127,8 @@ pub fn input_funding(ctx: &Context, p: &Psbt) -> Vec<Option<Funding>> {
         .iter()
         .map(|i| {
             v.funding(i).map(|t| Funding {
-                txout: t.clone(),
-                source: if trusted(ctx, i).is_some() {
-                    FundingSource::Verified
-                } else {
-                    FundingSource::TaprootClaim
-                },
+                txout: t.txout().clone(),
+                source: t.source(),
             })
         })
         .collect()
@@ -1317,10 +1390,10 @@ fn cap_findings(v: &View, fee: Amount, fee_cap: Amount, debit: Amount) -> Vec<Fi
     fs
 }
 
-fn amount_findings(v: &View, fs: &[&TxOut]) -> Vec<Finding> {
-    let in_sum = sum_values(fs.iter().copied());
+fn amount_findings(v: &View, fs: &[Established]) -> Vec<Finding> {
+    let in_sum = in_total(fs);
     let out = out_sum(v.p);
-    let in_range = fs.iter().all(|t| t.value as Amount <= MAX_MONEY)
+    let in_range = fs.iter().all(|t| t.value() <= MAX_MONEY)
         && v.p
             .outputs
             .iter()
@@ -1346,9 +1419,7 @@ fn range_findings(v: &View) -> Vec<Finding> {
             .iter()
             .all(|o| o.txout.value as Amount <= MAX_MONEY)
             && out_sum(v.p) <= MAX_MONEY
-            && v.established()
-                .iter()
-                .all(|t| t.value as Amount <= MAX_MONEY),
+            && v.established().iter().all(|t| t.value() <= MAX_MONEY),
         Finding::AmountOutOfRange,
     )
 }
@@ -1356,7 +1427,7 @@ fn range_findings(v: &View) -> Vec<Finding> {
 /// Amount checks while some input's funding is missing: the established inputs
 /// are a lower bound on the input total. Subtractions saturate as in Lean.
 fn partial_amount_findings(v: &View) -> Vec<Finding> {
-    let est = sum_values(v.established());
+    let est = in_total(&v.established());
     let out = out_sum(v.p);
     if !(est <= MAX_MONEY && out <= MAX_MONEY) {
         return alloc::vec![Finding::AmountOutOfRange];
@@ -1570,7 +1641,7 @@ pub fn findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
 pub fn funding_outputs(ctx: &Context, p: &Psbt) -> Option<Vec<TxOut>> {
     View::new(ctx, p)
         .funding_all()
-        .map(|all| all.into_iter().cloned().collect())
+        .map(|all| all.iter().map(|t| t.txout().clone()).collect())
 }
 
 /// **The checker rules.**
@@ -1600,7 +1671,7 @@ pub struct Tally {
 /// amount is out of range. It is meaningful only for a MATCH or WAIT.
 pub fn tally(ctx: &Context, p: &Psbt) -> Option<Tally> {
     let v = View::new(ctx, p);
-    let in_sum = sum_values(v.funding_all()?);
+    let in_sum = in_total(&v.funding_all()?);
     if in_sum > MAX_MONEY || out_sum(p) > in_sum {
         return None;
     }
