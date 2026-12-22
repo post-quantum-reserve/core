@@ -2,7 +2,7 @@
 
 [Continuon Aegis](../README.md) · Implementation brief · 22 December 2026 · Requirements in [phone-verifier.md §3.4](../phone-verifier.md#34-trezor-connected-to-the-phone)
 
-This brief is the only description of Trezor's interface that the implementer may use, together with the recorded packets named in §8 and the Aegis specification. It covers the Safe 3, Safe 5, Model T and Model One. The Safe 7's encrypted protocol gets its own brief.
+This brief is the only description of Trezor's interface that the implementer may use, together with the recorded packets named in §9 and the Aegis specification. It covers the Safe 3, Safe 5, Model T and Model One. The Safe 7's encrypted protocol gets its own brief.
 
 **Rules for the implementer**
 
@@ -59,6 +59,7 @@ Standard protobuf wire format. Only two wire types are used: 0 (varint) and 2 (l
 | 30 | Address | from device | 1 address text |
 | 41 | PassphraseRequest | from device | none |
 | 42 | PassphraseAck | to device | 3 enter on device (bool) |
+| 45 | RecoveryDevice | to device | 6 and 10, only as §8 sets them |
 
 - **Nested node** (PublicKey field 1): 1 depth, 2 parent fingerprint, 3 child number, 4 chain code (32 bytes), 6 public key (33 bytes).
 - **Coin names:** `Bitcoin`, `Testnet`, `Regtest`. Signet uses `Testnet`, whose addresses have the same form.
@@ -74,7 +75,7 @@ Standard protobuf wire format. Only two wire types are used: 0 (varint) and 2 (l
 
 ## 6. Device identity and enrollment
 
-Features fields: 2, 3, 4 firmware version (major, minor, patch); 5 bootloader mode; 8 passphrase enabled; 12 set up; 16 unlocked; 21 model; 30 capabilities (repeated); 44 internal model name.
+Features fields: 2, 3, 4 firmware version (major, minor, patch); 5 bootloader mode; 8 passphrase enabled; 12 set up; 16 unlocked; 21 model; 30 capabilities (repeated); 44 internal model name. Fields 19, 27, 28 and 29 describe the backup (§8).
 
 | Internal name | Model |
 | --- | --- |
@@ -124,13 +125,52 @@ SignTx starts the exchange. The device then sends TxRequest messages and the hos
 
 **Not enforced by the device alone:** the host must not rely on the Trezor to notice a wrong plan. The plan comes only from a MATCH and the owner's Confirm.
 
-## 8. Tests
+## 8. Backup check
+
+The device can check a written backup against its own seed. The owner enters the words **on the Trezor**, and the device compares them. Safe 3, Safe 5 and Model T only.
+
+**The dangerous neighbour.** The same message, type 45, also starts a normal recovery, which loads a seed into an empty device. Field 10 selects the operation: 0 = normal recovery, 1 = check only, 2 = unlock for making another backup. **If field 10 is missing, the device assumes 0.**
+
+**Policy, on sending**
+
+1. The crate has one function for type 45. It takes no arguments and always writes the same body: field 6 = 1 (accept only words from the standard list), then field 10 = 1, which is `30 01 50 01`. No public type, option or generic message sender can produce another body or the values 0 and 2.
+2. Refuse Model One before sending anything. It makes the owner type the words on the host, in an order its screen gives.
+3. No recovery word is ever typed on, sent to or sent by the phone. The message that asks the host for a word (type 46) is refused like any other unlisted type: send Cancel, end the session and tell the owner not to type words on the phone. Its reply (type 47) is never implemented.
+
+**Before the check:** Initialize, then GetPublicKey, and require the enrolled key and fingerprint. This also makes a locked device ask for its PIN. Then Initialize again to read fresh Features, because the fields below are sent only while the device is unlocked.
+
+| Features field | Meaning | **Policy** |
+| --- | --- | --- |
+| 12 set up | false: no seed | refuse |
+| 16 unlocked | false: the other fields are missing | refuse |
+| 19 backup state | 1: backup not made yet | refuse, tell the owner to make one |
+| 27 backup unfinished | true: an earlier backup was interrupted | refuse, explain |
+| 28 no backup | true: created without a backup | refuse, explain |
+| 29 recovery state | 1: a recovery or check is already under way; 2: the device is unlocked for another backup | refuse, tell the owner to finish or cancel it on the device |
+
+Refuse too if field 29 is missing. That last row matters: a device with an operation under way continues that one, whatever the new message says.
+
+**The exchange:** send type 45. The device sends ButtonRequests, each answered with ButtonAck, and asks for its PIN and the words on its own screen. It then sends Success or Failure. **Policy:** no time limit, since entering words is slow, but refuse the session after 1,000 ButtonRequests.
+
+| Answer | What the crate reports |
+| --- | --- |
+| Success | the device says the backup matches |
+| Failure code 9 | the backup does not match, or the device could not check it; the owner should read the device's screen. The code does not tell these apart. |
+| Failure code 4 | cancelled by the owner |
+| Anything else, or a disconnect | no result; the check may still be open on the device |
+
+Never report a match for anything but Success, and never interpret the message text. No signature can result from this exchange, so the "a signature may exist" rule in §7 does not apply.
+
+**What a match does not show:** a passphrase is not part of the check, so an owner who uses one must keep it separately. The answer is the device's own claim, and a malicious device can lie.
+
+## 9. Tests
 
 - **Recordings.** `one.json`, `fixture.json` and `three.json` in [the regtest harness](../payments/experiments/regtest/README.md) hold real packets from a Model T emulator (firmware 2.10.0, one, two and three inputs, 14, 25 and 38 TxRequests). Decode every device packet, and require each host reply to carry the same meaning. The bytes may differ: the recordings also send optional fields at their default values.
 - **Order.** Replay requests repeated and reordered. The replies must not change.
-- **Hostile device.** Cover each refusal in §§3 to 7 with a test that fails when the check is removed: oversized lengths, endless requests, a foreign transaction ID, a changed key before signing, an altered signature or transaction, and a disconnect after the first signature.
+- **Hostile device.** Cover each refusal in §§3 to 8 with a test that fails when the check is removed: oversized lengths, endless requests, a foreign transaction ID, a changed key before signing, an altered signature or transaction, and a disconnect after the first signature.
+- **Backup check.** Compare the sent body with the four bytes in §8, written by hand in the test. Cover every row of the Features table, a missing field 29, a request for a word, and each answer. On the emulators, run a matching backup, a wrong one and a cancelled one.
 - **Emulators.** P2WPKH and P2TR payments with change, without change and to the owner's own receive address, on the emulator of every model listed. Emulators are GPL programs: run them as separate processes, and never link or commit them.
 
 ## Sources
 
-Read on 22 December 2026 from `trezor/trezor-firmware` at `b13e272`: `common/protob/protocol.md`, `messages.proto`, `messages-common.proto`, `messages-management.proto`, `messages-bitcoin.proto`, `docs/common/bitcoin-signing.md`, `docs/common/message-workflows.md`, `docs/common/protocol_v1/passphrase.md`, both firmware changelogs, and the USB descriptor constants in `legacy/firmware/usb.c`. The transaction-ID order, the early signature and the request counts were read from this repository's own recordings.
+Read on 22 December 2026 from `trezor/trezor-firmware` at `b13e272`: `common/protob/protocol.md`, `messages.proto`, `messages-common.proto`, `messages-management.proto`, `messages-bitcoin.proto`, `docs/common/bitcoin-signing.md`, `docs/common/message-workflows.md`, `docs/common/protocol_v1/passphrase.md`, both firmware changelogs, and the USB descriptor constants in `legacy/firmware/usb.c`. For §8, also `core/src/apps/management/recovery_device/__init__.py` and `homescreen.py`, parts of `core/src/apps/base.py`, and the recovery handler in `legacy/firmware/fsm_msg_common.h`. The transaction-ID order, the early signature and the request counts were read from this repository's own recordings.

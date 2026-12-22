@@ -13,6 +13,7 @@ Constitution §3.1 allows only permissively licensed code and requires anything 
 | Item | Written by | Date |
 | --- | --- | --- |
 | Brief, first version | Claude Code (Claude Opus 5.6) | 2026-12-22 |
+| Backup check (§8), same session | Claude Code (Claude Opus 5.6) | 2026-12-22 |
 
 The brief's author must not write the codec.
 
