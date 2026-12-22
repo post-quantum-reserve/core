@@ -11,5 +11,5 @@
     ".agents/skills/lean-rust-formal-parity/SKILL.md"
   ],
   "coverage": "one",
-  "gap": "Only lean/aegis-checker's axioms executable checks for refutations (#293). domain-merkle, mersenne31 and monetary-invariants do not check non-vacuity (their locked-statement binding, #288, is still open); extending the check, with a refutation or a recorded exemption per statement, is tracked in #294. The classifier and the audit loop (refutationErrors) have #guard self-tests built by G2, and G2 runs the temp-tree test in scripts/test_proof_inventory.py with lake required."
+  "gap": "Only lean/aegis-checker's axioms executable checks for refutations (#320). domain-merkle, mersenne31 and monetary-invariants bind their locked statements (#288) but do not check non-vacuity; extending the check, with a refutation or a recorded exemption per statement, is tracked in #294. The classifier and the audit loop (refutationErrors) have #guard self-tests built by G2, and G2 runs the temp-tree test in scripts/test_proof_inventory.py with lake required."
 }
