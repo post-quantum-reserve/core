@@ -198,12 +198,39 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
                 self.assertFalse(result["touches_g1"])
                 self.assertEqual(result["needs_maintainer"], needed)
 
+    def test_gradle_licence_gate_requires_maintainer_pass(self) -> None:
+        # Richard, 2026-12-22: the gate and its exception table need his pass.
+        for path, needed in (("scripts/check_gradle_licences.py", True),
+                             ("aegis/android/gradle-licences.json", True),
+                             ("scripts/test_check_gradle_licences.py", False),
+                             ("aegis/android/README.md", False)):
+            with self.subTest(path=path):
+                result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
+                self.assertFalse(result["touches_g1"])
+                self.assertEqual(result["in_category"], needed)
+                self.assertEqual(result["needs_maintainer"], needed)
+
+    def test_android_workflow_runs_the_base_licence_checker(self) -> None:
+        workflow = (REPO_ROOT / ".github/workflows/aegis-android.yml").read_text(encoding="utf-8")
+        self.assertIn("gradle-licence-checker-approved", workflow)
+        self.assertIn('git show "HEAD^1:$checker" | cmp -s - "$checker"', workflow)
+        self.assertIn("python3 -I scripts/check_gradle_licences.py\n", workflow)
+        self.assertIn("python3 -I scripts/check_gradle_licences.py --shipped", workflow)
+        for path in ("scripts/check_gradle_licences.py", "deny.toml"):
+            self.assertIn(f"- '{path}'", workflow.split("jobs:", 1)[0])
+        agents = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        rules = agents.split("Multi-Pass Review", 1)[1].split("\n8. ", 1)[0]
+        for path in ("scripts/check_gradle_licences.py", "aegis/android/gradle-licences.json"):
+            self.assertIn(f"`{path}`", rules)
+        self.assertIn("gradle-licence-checker-approved", rules)
+
     def test_g3d_trusts_the_checker_that_needs_a_maintainer_pass(self) -> None:
         # DeepSeek on 447831a: a rename in the workflow alone would drop the maintainer pass.
         workflow = (REPO_ROOT / ".github/workflows/ci-gates.yml").read_text(encoding="utf-8")
         g3d = workflow.split("  g3d-public-api:", 1)[1].split("\n  g", 1)[0]
         checkers = set(re.findall(r"\b(?:base|pr)/(scripts/\S+?\.py)\b", g3d))
-        self.assertEqual(checkers, set(check_review_passes.MAINTAINER_PASS_GLOBS))
+        self.assertEqual(checkers, {"scripts/public_api.py"})
+        self.assertLessEqual(checkers, set(check_review_passes.MAINTAINER_PASS_GLOBS))
         self.assertIn("public-api-checker-approved", g3d)
         agents = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
         section = agents.split("Gate G3d", 1)[1].split("\n---", 1)[0]

@@ -7,6 +7,15 @@ name: Aegis Android debug APK
 # change without a workflow change. On a branch without aegis/android the
 # job reports that there is nothing to build and passes; once that directory
 # exists, a missing or non-executable script fails the job.
+#
+# The Gradle licence gate runs from the base branch's copy of
+# scripts/check_gradle_licences.py: a PR that changes the checker fails here
+# unless a maintainer adds 'gradle-licence-checker-approved' (then re-run).
+# After the build, that checker runs again outside the PR's scripts, with
+# python -I. Like G3d, this catches checker edits and unreviewed drift; build
+# logic that a PR rewrites to fool it (build.gradle.kts, build.sh) is left to
+# review. Changes to the checker or aegis/android/gradle-licences.json also
+# need a counted maintainer pass (AGENTS.md §1.7).
 
 on:
   pull_request:
@@ -18,6 +27,8 @@ on:
       - '.cargo/**'
       # No pin file exists today; adding one must also change toolchain: below.
       - 'rust-toolchain.toml'
+      - 'scripts/check_gradle_licences.py'
+      - 'deny.toml'
       - '.github/workflows/aegis-android.yml'
   workflow_dispatch:
 
@@ -66,6 +77,29 @@ jobs:
           done
           echo "app=true" >> "$GITHUB_OUTPUT"
 
+      - name: Use the base branch's licence checker
+        if: steps.present.outputs.app == 'true'
+        env:
+          PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+        run: |
+          set -euo pipefail
+          checker=scripts/check_gradle_licences.py
+          if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
+            echo "::notice::$GITHUB_EVENT_NAME: running this ref's copy of $checker."
+          elif echo ",$PR_LABELS," | grep -q ",gradle-licence-checker-approved,"; then
+            echo "::notice::gradle-licence-checker-approved: running the PR's copy of $checker."
+          elif ! git cat-file -e "HEAD^1:$checker" 2>/dev/null; then
+            echo "::error::The base has no $checker. A maintainer's 'gradle-licence-checker-approved' label is needed to run the PR's copy."
+            exit 1
+          elif [ -L "$checker" ] || ! git show "HEAD^1:$checker" | cmp -s - "$checker"; then
+            echo "::error file=$checker::This PR changes $checker. A maintainer's 'gradle-licence-checker-approved' label is needed to run its copy."
+            exit 1
+          fi
+          if [ -L "$checker" ] || [ ! -f "$checker" ]; then
+            echo "::error file=$checker::$checker must be a regular file."
+            exit 1
+          fi
+
       - name: Install JDK 17
         if: steps.present.outputs.app == 'true'
         uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
@@ -96,6 +130,19 @@ jobs:
         run: |
           export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME}"
           aegis/android/build.sh
+
+      - name: Licence gate (checked checker, isolated interpreter)
+        if: steps.present.outputs.app == 'true'
+        run: |
+          set -euo pipefail
+          # -I keeps scripts/ and the working directory off sys.path, so a
+          # module a PR plants next to the checker is never imported.
+          python3 -I scripts/check_gradle_licences.py
+          for list in aegis/android/jni-smoke/build/shipped-components.txt \
+                      aegis/android/app/build/shipped-components.txt; do
+            test -s "$list" || { echo "::error::$list was not written."; exit 1; }
+            python3 -I scripts/check_gradle_licences.py --shipped "$list"
+          done
 
       - name: Record the APK digest
         if: steps.present.outputs.app == 'true'

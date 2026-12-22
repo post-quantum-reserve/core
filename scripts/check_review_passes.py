@@ -36,7 +36,8 @@ CATEGORY_GLOBS = [
     "CLAUDE.md", "REVIEW.md", "LESSONS.md", "CONTRIBUTING.md", ".github/workflows/*",
     ".agents/skills/*", ".claude/skills/*", "lessons/*", "scripts/repo_lint.py",
     "scripts/lesson_id.py", "scripts/check_review_passes.py", "scripts/check_learning_rollout.py",
-    "scripts/review_package.py", "scripts/openrouter_review.py", "scripts/public_api.py", "rfcs/*",
+    "scripts/review_package.py", "scripts/openrouter_review.py", "scripts/public_api.py",
+    "scripts/check_gradle_licences.py", "aegis/android/gradle-licences.json", "rfcs/*",
     "*Spec.lean", "lean/*/Axiom*.lean", "lean/*/lakefile.lean", "lean/consensus-registry.yaml",
 ]
 CATEGORY_LABEL = "multi-pass-review"
@@ -62,9 +63,13 @@ G1_GLOBS = [
 ]
 
 # Not G1-locked, but a PR that touches these needs a counted maintainer pass on its
-# head too: CI runs main's copy of the public-API checker, and the maintainer label
-# that runs a PR's own copy is not bound to a commit (AGENTS.md §2 G3d).
-MAINTAINER_PASS_GLOBS = ["scripts/public_api.py"]
+# head too: CI runs main's copy of the public-API checker and of the Android Gradle
+# licence checker, and the maintainer labels that run a PR's own copy are not bound
+# to a commit (AGENTS.md §2 G3d). The Gradle licence table is where build-only
+# licence exceptions are granted, so the maintainer reviews every change to it.
+MAINTAINER_PASS_GLOBS = [
+    "scripts/public_api.py", "scripts/check_gradle_licences.py", "aegis/android/gradle-licences.json",
+]
 
 # Model family is decided by the model, never by the harness: Antigravity, OpenCode
 # and Cursor can all run models from several vendors.
