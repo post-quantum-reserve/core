@@ -1118,6 +1118,98 @@ theorem observeSpends_eq (st : State) (spends : List (OutPoint × Txid × Nat)) 
     rw [stateEq_eq h]
   · rfl
 
+/-- Events for one txid add at most that txid to the tombstones. -/
+theorem foldl_applyEvent_spent_one {t : Txid} : ∀ (evs : List (Txid × Event)) (st : State),
+    (∀ q ∈ evs, q.1 = t) →
+    (evs.foldl (fun acc (t, ev) => (acc.applyEvent t ev).1) st).spent = st.spent ∨
+      (evs.foldl (fun acc (t, ev) => (acc.applyEvent t ev).1) st).spent = st.spent ++ [t]
+  | [], _, _ => Or.inl rfl
+  | (u, ev) :: tl, st, h => by
+    have hu : u = t := h _ List.mem_cons_self
+    subst hu
+    simp only [List.foldl_cons]
+    have ih := foldl_applyEvent_spent_one tl (st.applyEvent u ev).1
+      (fun q hq => h q (List.mem_cons_of_mem _ hq))
+    have hone : (st.applyEvent u ev).1.spent = st.spent ∨
+        (st.applyEvent u ev).1.spent = st.spent ++ [u] := by
+      simp only [State.applyEvent]; split <;> simp
+    rcases hone with h1 | h1
+    · rw [h1] at ih; exact ih
+    · refine Or.inr ?_
+      rw [← h1]
+      clear ih
+      have hin : u ∈ (st.applyEvent u ev).1.spent := by rw [h1]; simp
+      have htl : ∀ q ∈ tl, q.1 = u := fun q hq => h q (List.mem_cons_of_mem _ hq)
+      generalize (st.applyEvent u ev).1 = s1 at hin ⊢
+      clear h1 h
+      induction tl generalizing s1 with
+      | nil => rfl
+      | cons q tl ih =>
+        obtain ⟨w, e⟩ := q
+        have hw : w = u := htl _ List.mem_cons_self
+        subst hw
+        have hs : (s1.applyEvent w e).1.spent = s1.spent := by
+          simp [State.applyEvent, hin]
+        simp only [List.foldl_cons]
+        rw [ih (fun q hq => htl q (List.mem_cons_of_mem _ hq)) _ (hs.symm ▸ hin), hs]
+
+/-- Each record's own events, taken record by record, add its txid to the
+tombstones exactly when they end it. -/
+theorem foldl_flatMap_spent {evs : ApprovalRecord → List (Txid × Event)}
+    (hev : ∀ a, ∀ q ∈ evs a, q.1 = a.txid ∧ q.2 ≠ .cancel) :
+    ∀ (l : List ApprovalRecord) (st : State), (l.map ApprovalRecord.txid).Nodup →
+      (∀ a ∈ l, a.txid ∉ st.spent) → (∀ a ∈ l, a ∈ st.approvals) →
+      (∀ a ∈ l, ∀ b ∈ st.approvals, b.txid = a.txid → b = a) →
+      ((l.flatMap evs).foldl (fun acc (t, ev) => (acc.applyEvent t ev).1) st).spent =
+        st.spent ++ (l.filter (fun a => (stepAll (evs a) (some a)).isNone)).map ApprovalRecord.txid
+  | [], st, _, _, _, _ => by simp
+  | a :: l, st, hnd, hsp, hin, huniq => by
+    simp only [List.map_cons, List.nodup_cons] at hnd
+    have hne : ∀ b ∈ l, b.txid ≠ a.txid := fun b hb h => hnd.1 (List.mem_map.mpr ⟨b, hb, h⟩)
+    have hiff := foldl_applyEvent_spent_iff (evs a) st a.txid (fun q hq => (hev a q hq).2)
+    have hone := foldl_applyEvent_spent_one (evs a) st (fun q hq => (hev a q hq).1)
+    have happ := congrArg State.approvals (foldl_applyEvent_eq (evs a) st)
+    dsimp only at happ
+    have ha := hsp a List.mem_cons_self
+    have hs1 : ((evs a).foldl (fun acc (t, ev) => (acc.applyEvent t ev).1) st).spent =
+        st.spent ++ (if (stepAll (evs a) (some a)).isNone then [a.txid] else []) := by
+      cases hr : stepAll (evs a) (some a) with
+      | none =>
+        have hm := hiff.mpr (Or.inr ⟨a, hin a List.mem_cons_self, rfl, hr⟩)
+        rcases hone with h | h
+        · rw [h] at hm; exact absurd hm ha
+        · simpa using h
+      | some c =>
+        rcases hone with h | h
+        · simpa using h
+        · have hm : a.txid ∈ st.spent ++ [a.txid] := by simp
+          rw [← h] at hm
+          rcases hiff.mp hm with hm | ⟨b, hb, hbt, hbn⟩
+          · exact absurd hm ha
+          · rw [huniq a List.mem_cons_self b hb hbt, hr] at hbn; cases hbn
+    rw [List.flatMap_cons, List.foldl_append]
+    generalize (evs a).foldl (fun acc (t, ev) => (acc.applyEvent t ev).1) st = s1 at hs1 happ ⊢
+    rw [foldl_flatMap_spent hev l s1 hnd.2 ?_ ?_ ?_, hs1]
+    · cases hr : stepAll (evs a) (some a) <;> simp [hr]
+    · intro b hb hm
+      rw [hs1] at hm
+      rcases List.mem_append.mp hm with hm | hm
+      · exact hsp b (List.mem_cons_of_mem _ hb) hm
+      · split at hm
+        · exact hne b hb (List.mem_singleton.mp hm)
+        · cases hm
+    · intro b hb
+      rw [happ]
+      exact List.mem_filterMap.mpr ⟨b, hin b (List.mem_cons_of_mem _ hb),
+        stepAll_skip (fun q hq h => hne b hb (h.symm.trans (hev a q hq).1))⟩
+    · intro b hb c hc hcb
+      rw [happ] at hc
+      obtain ⟨d, hd, hdc⟩ := List.mem_filterMap.mp hc
+      have hdb := huniq b (List.mem_cons_of_mem _ hb) d hd ((stepAll_txid hdc).symm.trans hcb)
+      subst hdb
+      rw [stepAll_skip (fun q hq h => hne d hb (h.symm.trans (hev a q hq).1))] at hdc
+      exact (Option.some.inj hdc).symm
+
 theorem observeSpends_effect {st : State} (hwf : st.WF)
     (spends : List (OutPoint × Txid × Nat)) (clocks : Clocks) :
     Effect st (.observeSpends spends clocks)
@@ -1137,23 +1229,18 @@ theorem observeSpends_effect {st : State} (hwf : st.WF)
     intro b hb
     rw [settled_approvals, stepAll_flatMap (fun a q hq => (hev a q hq).1) hwf.1 b hb,
       spendEvents_observed]
-  refine ⟨rfl, fun t => ?_, ?_⟩
-  · rw [foldl_applyEvent_spent_iff _ _ _ (fun q hq => by
-      obtain ⟨a, -, ha⟩ := List.mem_flatMap.mp hq
-      exact (hev a q ha).2), settled_spent]
-    constructor
-    · rintro (h | ⟨b, hb, h1, h2⟩)
-      · exact Or.inl h
-      · rw [settled_approvals] at hb
-        exact Or.inr ⟨b, hb, h1, hall b hb ▸ h2⟩
-    · rintro (h | ⟨b, hb, h1, h2⟩)
-      · exact Or.inl h
-      · exact Or.inr ⟨b, by rw [settled_approvals]; exact hb, h1, (hall b hb).trans h2⟩
-  · dsimp only
-    conv => lhs; rw [foldl_applyEvent_eq]
-    congr 1
-    rw [settled_approvals] at hall ⊢
-    exact filterMap_congr_mem hall
+  refine ⟨rfl, ?_⟩
+  dsimp only
+  conv => lhs; rw [foldl_applyEvent_eq]
+  have hsp := foldl_flatMap_spent hev st.approvals (st.settled clocks) hwf.1
+    (by rw [settled_spent]; exact hwf.2.2.1) (by rw [settled_approvals]; exact fun _ h => h)
+    (by rw [settled_approvals]; exact fun a ha b hb h => nodup_unique_approval hwf.1 hb ha h)
+  rw [settled_spent] at hsp
+  simp only [spendEvents_observed] at hsp
+  rw [settled_approvals] at hall ⊢
+  rw [hsp]
+  congr 1
+  exact filterMap_congr_mem hall
 
 theorem capEntries_iff (ctx : Context) (fs : List Finding) (k : CapKind) (l : Nat) :
     (k, l) ∈ (fs.filterMap capKind?).filterMap (fun k => (capLimit ctx k).map (fun l => (k, l))) ↔
@@ -1456,6 +1543,424 @@ theorem operation_effects : OperationEffectsStmt := by
   · simp only [Prod.mk.injEq] at h
     exact Or.inl ⟨e, h.2, h.1⟩
   · exact Or.inr h
+
+/-! ### The functions the statements share with the model -/
+
+theorem applySetting_with_pending (st : State) (s : Setting) (l : List (Nat × Setting)) :
+    { st.applySetting s with pending := l } = ({ st with pending := l } : State).applySetting s := by
+  cases s with
+  | window c _ => cases c <;> rfl
+  | _ => rfl
+
+theorem foldl_applySetting_with_pending (due : List (Nat × Setting)) (st : State)
+    (l : List (Nat × Setting)) :
+    { due.foldl (fun acc (_, s) => acc.applySetting s) st with pending := l } =
+      due.foldl (fun acc (_, s) => acc.applySetting s) { st with pending := l } := by
+  induction due generalizing st with
+  | nil => rfl
+  | cons hd tl ih => simp only [List.foldl_cons]; rw [ih, applySetting_with_pending]
+
+theorem applySetting_pending (st : State) (s : Setting) :
+    (st.applySetting s).pending = st.pending := by
+  cases s with
+  | window c _ => cases c <;> rfl
+  | _ => rfl
+
+theorem foldl_applySetting_pending (due : List (Nat × Setting)) (st : State) :
+    (due.foldl (fun acc (_, s) => acc.applySetting s) st).pending = st.pending := by
+  induction due generalizing st with
+  | nil => rfl
+  | cons hd tl ih => simp only [List.foldl_cons]; rw [ih, applySetting_pending]
+
+theorem settles_only_due : SettlesOnlyDue State.settled := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro st clocks h
+    unfold State.settled
+    simp only [h, List.filter_nil, List.foldl_nil]
+    rw [← h]
+  · intro st clocks t s rest h hr
+    unfold State.settled
+    simp only [h, applySetting_pending, List.filter_cons, hr, Bool.not_true, Bool.false_eq_true,
+      ite_true, ite_false, List.foldl_cons, applySetting_with_pending]
+  · intro st clocks t s rest h hr
+    unfold State.settled
+    simp only [h, List.filter_cons, hr, Bool.not_false, Bool.false_eq_true, ite_true, ite_false,
+      foldl_applySetting_pending, foldl_applySetting_with_pending]
+
+theorem limitWithin_refl (a : Option Nat) : LimitWithin a a := fun l h => ⟨l, h, Nat.le_refl _⟩
+
+theorem optLooser_false {o v : Option Nat} : optLooser o v = false ↔ LimitWithin v o := by
+  cases o <;> cases v <;> simp [optLooser, LimitWithin]
+
+theorem find?_updateFirstPayee (m : String) (f : PayeeEntry → PayeeEntry)
+    (hf : ∀ e, (f e).name = e.name) (n : String) : ∀ l : List PayeeEntry,
+    (updateFirstPayee m f l).find? (fun x => x.name == n) =
+      if n = m then (l.find? (fun x => x.name == n)).map f else l.find? (fun x => x.name == n)
+  | [] => by simp [updateFirstPayee]
+  | e :: es => by
+    have ih := find?_updateFirstPayee m f hf n es
+    simp only [updateFirstPayee]
+    by_cases hem : e.name = m
+    · by_cases hn : n = m
+      · simp [hem, hn, hf]
+      · have hmn : ¬ m = n := fun h => hn h.symm
+        simp [hem, hn, hf, hmn]
+    · by_cases hn : n = m
+      · subst hn
+        simp [hem, ih]
+      · simp only [hn, ite_false] at ih
+        simp [hem, hn, List.find?_cons, ih]
+
+/-- A change to one payee's limits is within the old ones exactly when the changed
+entry is. -/
+theorem payees_within {l : List PayeeEntry} {m : String} {f : PayeeEntry → PayeeEntry}
+    (hf : ∀ e, (f e).name = e.name) :
+    (∀ n e, (updateFirstPayee m f l).find? (fun x => x.name == n) = some e →
+      ∃ old, l.find? (fun x => x.name == n) = some old ∧
+        LimitWithin e.cap old.cap ∧ LimitWithin e.dayCap old.dayCap ∧
+        LimitWithin e.monthCap old.monthCap ∧ old.coolingOff ≤ e.coolingOff) ↔
+    (∀ old, l.find? (fun x => x.name == m) = some old →
+      LimitWithin (f old).cap old.cap ∧ LimitWithin (f old).dayCap old.dayCap ∧
+      LimitWithin (f old).monthCap old.monthCap ∧ old.coolingOff ≤ (f old).coolingOff) := by
+  constructor
+  · intro h old ho
+    obtain ⟨o, h1, h2⟩ := h m (f old) (by rw [find?_updateFirstPayee m f hf]; simp [ho])
+    rw [ho] at h1
+    cases h1
+    exact h2
+  · intro h n e he
+    rw [find?_updateFirstPayee m f hf] at he
+    split at he
+    · rename_i hn
+      subst hn
+      cases ho : l.find? (fun x => x.name == n) with
+      | none => rw [ho] at he; cases he
+      | some old =>
+        rw [ho] at he
+        cases he
+        exact ⟨old, rfl, h old ho⟩
+    · exact ⟨e, he, limitWithin_refl _, limitWithin_refl _, limitWithin_refl _, Nat.le_refl _⟩
+
+theorem payees_within_refl (l : List PayeeEntry) (n : String) (e : PayeeEntry)
+    (he : l.find? (fun x => x.name == n) = some e) :
+    ∃ old, l.find? (fun x => x.name == n) = some old ∧
+      LimitWithin e.cap old.cap ∧ LimitWithin e.dayCap old.dayCap ∧
+      LimitWithin e.monthCap old.monthCap ∧ old.coolingOff ≤ e.coolingOff :=
+  ⟨e, he, limitWithin_refl _, limitWithin_refl _, limitWithin_refl _, Nat.le_refl _⟩
+
+theorem looser_iff (st : State) (s : Setting) :
+    st.looser s = false ↔ (st.applySetting s).LimitsWithin st := by
+  have hp := payees_within_refl st.payees
+  cases s with
+  | window c v =>
+    cases c <;>
+    · simp only [State.looser, PerChain.get, State.applySetting, State.LimitsWithin,
+        Nat.le_refl, imp_self, true_and]
+      exact ⟨fun h => ⟨Nat.not_lt.mp (of_decide_eq_false h), hp⟩,
+        fun h => decide_eq_false (Nat.not_lt.mpr h.1)⟩
+  | payeeCap n v | payeeDayCap n v | payeeMonthCap n v | coolingOff n v =>
+    simp only [State.applySetting, State.LimitsWithin, Nat.le_refl, imp_self, true_and]
+    refine Iff.trans ?_ (Iff.symm (payees_within ?_))
+    · cases ho : st.payees.find? (fun x => x.name == n) with
+      | none => simp [State.looser, Setting.payee?, ho]
+      | some old =>
+        simp [State.looser, Setting.payee?, ho, optLooser_false, limitWithin_refl]
+    · exact fun _ => rfl
+  | allowRbf v =>
+    simp only [State.looser, State.applySetting, State.LimitsWithin, Nat.le_refl, true_and]
+    cases v <;> cases st.rules.allowRbf <;> simp <;> exact hp
+  | _ =>
+    simp only [State.looser, State.applySetting, State.LimitsWithin,
+      decide_eq_false_iff_not, Nat.not_lt, Nat.le_refl, imp_self, true_and]
+    exact ⟨fun h => ⟨h, hp⟩, fun h => h.1⟩
+
+theorem sameTarget_iff (s u : Setting) : s.sameTarget u = true ↔ s.target = u.target := by
+  cases s <;> cases u <;> simp [Setting.sameTarget, Setting.target]
+
+theorem capKind?_iff (f : Finding) (k : CapKind) : capKind? f = some k ↔ exceeds k f := by
+  cases f <;> cases k <;> simp [capKind?, exceeds]
+
+theorem foldl_max_spec (l : List Nat) : ∀ x,
+    (l.foldl max x = x ∨ l.foldl max x ∈ l) ∧ ∀ t, l.foldl max x ≤ t ↔ x ≤ t ∧ ∀ y ∈ l, y ≤ t := by
+  induction l with
+  | nil => intro x; simp
+  | cons z zs ih =>
+    intro x
+    obtain ⟨h1, h2⟩ := ih (max x z)
+    refine ⟨?_, fun t => ?_⟩
+    · simp only [List.foldl_cons, List.mem_cons]
+      rcases h1 with h | h
+      · rw [h]; omega
+      · exact Or.inr (Or.inr h)
+    · simp only [List.foldl_cons, h2, List.mem_cons, forall_eq_or_imp, Nat.max_le, and_assoc]
+
+theorem foldl_min_spec (l : List Nat) : ∀ x,
+    (l.foldl min x = x ∨ l.foldl min x ∈ l) ∧ ∀ t, t ≤ l.foldl min x ↔ t ≤ x ∧ ∀ y ∈ l, t ≤ y := by
+  induction l with
+  | nil => intro x; simp
+  | cons z zs ih =>
+    intro x
+    obtain ⟨h1, h2⟩ := ih (min x z)
+    refine ⟨?_, fun t => ?_⟩
+    · simp only [List.foldl_cons, List.mem_cons]
+      rcases h1 with h | h
+      · rw [h]; omega
+      · exact Or.inr (Or.inr h)
+    · simp only [List.foldl_cons, h2, List.mem_cons, forall_eq_or_imp, Nat.le_min, and_assoc]
+
+theorem listMax?_le {l : List Nat} (t : Nat) : (listMax? l).getD 0 ≤ t ↔ ∀ y ∈ l, y ≤ t := by
+  cases l with
+  | nil => simp [listMax?]
+  | cons x xs => simp [listMax?, (foldl_max_spec xs x).2]
+
+theorem coolingEndForPaid_le (ctx : Context) (paid : List (String × Nat)) (t : Nat) :
+    coolingEndForPaid ctx paid ≤ t ↔
+      ∀ e ∈ ctx.payees, (∃ v, (e.name, v) ∈ paid) → e.enrolledAt + max e.coolingOff day ≤ t := by
+  simp only [coolingEndForPaid, listMax?_le, List.mem_map, List.mem_filter, List.any_eq_true,
+    beq_iff_eq, forall_exists_index, and_imp]
+  constructor
+  · intro h e he v hv
+    exact h _ e he (e.name, v) hv rfl rfl
+  · rintro h _ e he ⟨n, v⟩ hq hn rfl
+    dsimp only at hn
+    subst hn
+    exact h e he v hq
+
+theorem approval?_of_mem {st : State} (hwf : st.WF) {a : ApprovalRecord} (ha : a ∈ st.approvals) :
+    st.approval? a.txid = some a := by
+  cases h : st.approval? a.txid with
+  | none => exact absurd rfl (approval?_none_not_mem h a ha)
+  | some b =>
+    obtain ⟨hb, hbt⟩ := approval?_some_mem h
+    rw [nodup_unique_approval hwf.1 hb ha hbt]
+
+theorem releaseTime_le {st : State} (ctx : Context) {a : ApprovalRecord} (hwf : st.WF)
+    (ha : a ∈ st.approvals) (t : Nat) :
+    st.releaseTime ctx a.txid ≤ t ↔
+      ((∃ h, a.hold = some h ∧ h.caps ≠ []) → a.confirmedAt + day ≤ t) ∧
+      ∀ e ∈ ctx.payees, (∃ v, (e.name, v) ∈ a.paid) →
+        e.enrolledAt + max e.coolingOff day ≤ t := by
+  simp only [State.releaseTime, approval?_of_mem hwf ha, Nat.max_le, coolingEndForPaid_le]
+  refine and_congr ?_ Iff.rfl
+  cases a.hold with
+  | none => simp
+  | some h => cases hc : h.caps <;> simp [hc]
+
+theorem checkNewScript_none (st : State) (acc : Account) (script : Bytes) :
+    checkNewScript st acc script = none ↔
+      locate { acc with window := st.window.get } script = none ∧
+      ∀ e ∈ st.payees, ∀ a ∈ e.addresses, a.script ≠ script := by
+  simp only [checkNewScript]
+  cases locate { acc with window := st.window.get } script with
+  | some => simp
+  | none =>
+    simp only [Option.isSome_none, Bool.false_eq_true, ite_false, true_and]
+    split
+    · rename_i h
+      simp only [List.any_eq_true, beq_iff_eq] at h
+      obtain ⟨e, he, a, ha, h⟩ := h
+      simp only [reduceCtorEq, false_iff]
+      exact fun hn => hn e he a ha h
+    · rename_i h
+      simp only [List.any_eq_true, beq_iff_eq] at h
+      simp only [true_iff]
+      exact fun e he a ha hs => h ⟨e, he, a, ha, hs⟩
+
+theorem forTx_enrolledAt (e : PayeeEntry) (p : Psbt) :
+    let paid (a : PayeeAddress) : Prop := ∃ o ∈ p.outputs, o.txout.script = a.script
+    (∀ a ∈ e.addresses, paid a → a.addedAt ≤ (e.forTx p).enrolledAt) ∧
+    ((∃ a ∈ e.addresses, paid a) →
+      ∃ a ∈ e.addresses, paid a ∧ a.addedAt = (e.forTx p).enrolledAt) ∧
+    ((∀ a ∈ e.addresses, ¬ paid a) → e.addresses ≠ [] →
+      (∃ a ∈ e.addresses, a.addedAt = (e.forTx p).enrolledAt) ∧
+        ∀ a ∈ e.addresses, (e.forTx p).enrolledAt ≤ a.addedAt) := by
+  intro paid
+  have hmem : ∀ a, a ∈ e.addresses.filter (fun a =>
+      p.outputs.any (fun o => o.txout.script == a.script)) ↔ a ∈ e.addresses ∧ paid a := by
+    intro a
+    simp only [List.mem_filter, List.any_eq_true, beq_iff_eq, paid]
+  simp only [PayeeEntry.forTx]
+  generalize e.addresses.filter (fun a =>
+      p.outputs.any (fun o => o.txout.script == a.script)) = l at hmem ⊢
+  cases l with
+  | nil =>
+    have hno : ∀ a ∈ e.addresses, ¬ paid a := fun a ha h => by
+      have := (hmem a).mpr ⟨ha, h⟩
+      cases this
+    refine ⟨fun a ha h => absurd h (hno a ha), fun ⟨a, ha, h⟩ => absurd h (hno a ha), fun _ hne => ?_⟩
+    cases hl : e.addresses with
+    | nil => exact absurd hl hne
+    | cons b bs =>
+      obtain ⟨h1, h2⟩ := foldl_min_spec (bs.map PayeeAddress.addedAt) b.addedAt
+      simp only [List.map_nil, listMax?, List.map_cons, listMin?, Option.orElse, Option.getD_some]
+      have hle := (h2 _).mp (Nat.le_refl _)
+      refine ⟨?_, fun a ha => ?_⟩
+      · rcases h1 with h | h
+        · exact ⟨b, List.mem_cons_self, h.symm⟩
+        · obtain ⟨a, ha, h⟩ := List.mem_map.mp h
+          exact ⟨a, List.mem_cons_of_mem _ ha, h⟩
+      · rcases List.mem_cons.mp ha with rfl | ha
+        · exact hle.1
+        · exact hle.2 _ (List.mem_map.mpr ⟨a, ha, rfl⟩)
+  | cons b bs =>
+    obtain ⟨h1, h2⟩ := foldl_max_spec (bs.map PayeeAddress.addedAt) b.addedAt
+    simp only [listMax?, List.map_cons, Option.orElse, Option.getD_some]
+    have hle := (h2 _).mp (Nat.le_refl _)
+    have hb := (hmem b).mp List.mem_cons_self
+    refine ⟨fun a ha hp => ?_, fun _ => ?_, fun hno => absurd hb.2 (hno b hb.1)⟩
+    · rcases List.mem_cons.mp ((hmem a).mpr ⟨ha, hp⟩) with rfl | ha
+      · exact hle.1
+      · exact hle.2 _ (List.mem_map.mpr ⟨a, ha, rfl⟩)
+    · rcases h1 with h | h
+      · exact ⟨b, hb.1, hb.2, h.symm⟩
+      · obtain ⟨a, ha, h⟩ := List.mem_map.mp h
+        have hm := (hmem a).mp (List.mem_cons_of_mem _ ha)
+        exact ⟨a, hm.1, hm.2, h⟩
+
+theorem context_faithful : ContextFaithful State.context := by
+  intro st ext p c now
+  have happ : now.approvals = st.approvals := settled_approvals _ _
+  have hfind : ∀ t, now.approval? t = st.approval? t := by
+    intro t; simp only [State.approval?, happ]
+  refine ⟨rfl, rfl, rfl, rfl, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro sc t
+    simp only [c, State.context, List.mem_flatMap, List.mem_filter, List.mem_map, Prod.mk.injEq]
+    constructor
+    · rintro ⟨a, ⟨ha, hc⟩, s, hs, rfl, rfl⟩
+      exact ⟨a, happ ▸ ha, rfl, (by intro h; rw [h] at hc; cases hc), hs⟩
+    · rintro ⟨a, ha, rfl, hv, hs⟩
+      exact ⟨a, ⟨happ.symm ▸ ha, by cases h : a.status <;> simp_all [Status.counted]⟩, sc, hs, rfl, rfl⟩
+  · change now.approvals.map _ = _
+    rw [happ]
+    refine List.map_congr_left (fun a _ => ?_)
+    cases h : a.status <;> simp [Status.counted]
+  · simp [c, State.context, now]
+  · intro q hq
+    have hz : c.payees = now.payees.map (fun e => e.forTx p) := rfl
+    rw [hz, List.zip_map_right] at hq
+    obtain ⟨r, hr, rfl⟩ := List.mem_map.mp hq
+    have hrr : r.1 = r.2 := by
+      have : ∀ (l : List PayeeEntry), ∀ r ∈ l.zip l, r.1 = r.2 := by
+        intro l
+        induction l with
+        | nil => intro r h; cases h
+        | cons x xs ih =>
+          intro r h
+          rcases List.mem_cons.mp h with rfl | h
+          · rfl
+          · exact ih r h
+      exact this _ _ hr
+    obtain ⟨x, y⟩ := r
+    dsimp only at hrr
+    subst hrr
+    exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, forTx_enrolledAt x p⟩
+  · intro hno
+    have hn : now.approval? p.txid = none := by
+      rw [hfind]
+      exact List.find?_eq_none.mpr (fun a ha => by simpa using hno a ha)
+    change (match now.approval? p.txid with | some a => a.intended | none => ext.intended) = _ ∧
+      (match now.approval? p.txid with
+        | some a => if a.status.settled then none else a.hold | none => none) = _
+    rw [hn]
+    exact ⟨rfl, rfl⟩
+  · intro hwf a ha ht
+    have hs : now.approval? p.txid = some a := by rw [hfind, ← ht]; exact approval?_of_mem hwf ha
+    change (match now.approval? p.txid with | some a => a.intended | none => ext.intended) = _ ∧
+      (match now.approval? p.txid with
+        | some a => if a.status.settled then none else a.hold | none => none) = _
+    rw [hs]
+    refine ⟨rfl, ?_⟩
+    cases h : a.status <;> simp [h, Status.settled]
+
+theorem paidTo_congr (ctx : Context) (p : Psbt) {e f : Payee} (h : e.name = f.name) :
+    paidTo ctx p e = paidTo ctx p f := by
+  simp only [paidTo, h]
+
+theorem dedupPayeeAmounts_spec (ctx : Context) (p : Psbt) : ∀ (l : List Payee) (seen : List String),
+    ((dedupPayeeAmounts ctx p l seen).map Prod.fst).Nodup ∧
+    ∀ n v, (n, v) ∈ dedupPayeeAmounts ctx p l seen ↔
+      n ∉ seen ∧ 0 < v ∧ ∃ e ∈ l, e.name = n ∧ paidTo ctx p e = v
+  | [], seen => by simp [dedupPayeeAmounts]
+  | e :: es, seen => by
+    simp only [dedupPayeeAmounts]
+    split
+    · rename_i hc
+      have hc := List.contains_iff_mem.mp hc
+      obtain ⟨h1, h2⟩ := dedupPayeeAmounts_spec ctx p es seen
+      refine ⟨h1, fun n v => (h2 n v).trans ⟨?_, ?_⟩⟩
+      · rintro ⟨a, b, f, hf, h⟩
+        exact ⟨a, b, f, List.mem_cons_of_mem _ hf, h⟩
+      · rintro ⟨a, b, f, hf, h, hv⟩
+        rcases List.mem_cons.mp hf with rfl | hf
+        · exact absurd (h ▸ hc) a
+        · exact ⟨a, b, f, hf, h, hv⟩
+    · rename_i hc
+      have hc : e.name ∉ seen := fun h => hc (List.contains_iff_mem.mpr h)
+      obtain ⟨h1, h2⟩ := dedupPayeeAmounts_spec ctx p es (e.name :: seen)
+      have hrest : ∀ n v, n ≠ e.name → ((n, v) ∈ dedupPayeeAmounts ctx p es (e.name :: seen) ↔
+          n ∉ seen ∧ 0 < v ∧ ∃ f ∈ e :: es, f.name = n ∧ paidTo ctx p f = v) := by
+        intro n v hn
+        rw [h2]
+        constructor
+        · rintro ⟨a, b, f, hf, h⟩
+          exact ⟨fun h => a (List.mem_cons_of_mem _ h), b, f, List.mem_cons_of_mem _ hf, h⟩
+        · rintro ⟨a, b, f, hf, h, hv⟩
+          rcases List.mem_cons.mp hf with rfl | hf
+          · exact absurd h.symm hn
+          · exact ⟨by simp [hn, a], b, f, hf, h, hv⟩
+      have hsame : ∀ v, (∃ f ∈ e :: es, f.name = e.name ∧ paidTo ctx p f = v) ↔
+          paidTo ctx p e = v := by
+        intro v
+        constructor
+        · rintro ⟨f, -, hf, hv⟩; rw [← hv]; exact paidTo_congr ctx p hf.symm
+        · exact fun hv => ⟨e, List.mem_cons_self, rfl, hv⟩
+      split
+      · rename_i hpos
+        refine ⟨?_, fun n v => ?_⟩
+        · simp only [List.map_cons, List.nodup_cons]
+          refine ⟨fun h => ?_, h1⟩
+          obtain ⟨⟨m, v⟩, hm, hme⟩ := List.mem_map.mp h
+          dsimp only at hme
+          subst hme
+          exact ((h2 _ _).mp hm).1 List.mem_cons_self
+        · by_cases hn : n = e.name
+          · subst hn
+            rw [hsame]
+            simp only [List.mem_cons, Prod.mk.injEq, true_and, h2, not_true_eq_false,
+              false_and, or_false, hc, not_false_eq_true]
+            constructor
+            · rintro rfl; exact ⟨hpos, rfl⟩
+            · exact fun h => h.2.symm
+          · rw [← hrest n v hn]; simp [hn]
+      · rename_i hpos
+        refine ⟨h1, fun n v => ?_⟩
+        by_cases hn : n = e.name
+        · subst hn
+          rw [hsame, h2]
+          simp only [List.mem_cons, true_or, not_true_eq_false, false_and, false_iff, not_and]
+          intro _ hv h
+          exact hpos (h ▸ hv)
+        · exact hrest n v hn
+
+theorem tally_faithful : TallyFaithful tally := by
+  intro ctx p t h
+  unfold tally at h
+  cases hf : fundingAll ctx p with
+  | none => simp [hf] at h
+  | some fs =>
+    simp only [hf, Option.bind_eq_bind, Option.bind_some] at h
+    split at h
+    · rename_i hc
+      simp only [Option.some.injEq] at h
+      subst h
+      obtain ⟨h1, h2⟩ := dedupPayeeAmounts_spec ctx p ctx.payees []
+      refine ⟨fs, rfl, hc.1, hc.2, rfl, h1, fun n v => by simp [h2], fun sc => ?_⟩
+      simp only [List.mem_map, List.mem_filter, and_assoc]
+    · cases h
+
+theorem protections_hold : ProtectionsStmt :=
+  ⟨settles_only_due, looser_iff, sameTarget_iff, capKind?_iff, context_faithful, tally_faithful,
+   fun _ ctx _ hwf ha t => releaseTime_le ctx hwf ha t, checkNewScript_none⟩
 
 section NonVacuity
 
@@ -1797,6 +2302,151 @@ theorem loosen_due_now_refuted : ¬ RollingAccountingAndLooseningFor runLoosenDu
   cases hd
   exact absurd hat (by decide +kernel)
 
+/-! Each shared function with one protection removed. -/
+
+def withoutLoosening : Protections := { protections with looser := fun _ _ => false }
+def withEverythingDue : Protections :=
+  { protections with
+    settled := fun st _ => st.pending.foldl (fun acc (_, s) => acc.applySetting s)
+      { st with pending := [] } }
+/-- A tightening leaves an earlier loosening of the same limit pending. -/
+def withoutReplacing : Protections := { protections with sameTarget := fun _ _ => false }
+def withoutCapKinds : Protections := { protections with capKind := fun _ => none }
+def withoutHistory : Protections :=
+  { protections with context := fun st ext p => { st.context ext p with history := [] } }
+def withoutReservations : Protections :=
+  { protections with context := fun st ext p =>
+      { st.context ext p with chain := { (st.context ext p).chain with reserved := [] } } }
+def withoutPayeeCaps : Protections :=
+  { protections with context := fun st ext p =>
+      { st.context ext p with payees := (st.context ext p).payees.map (fun q =>
+          { q with cap := none, dayCap := none, monthCap := none }) } }
+def withoutCoolingOff : Protections :=
+  { protections with context := fun st ext p =>
+      { st.context ext p with payees := (st.context ext p).payees.map (fun q =>
+          { q with enrolledAt := 0 }) } }
+def withBackdatedHold : Protections :=
+  { protections with context := fun st ext p =>
+      { st.context ext p with hold := (st.context ext p).hold.map (fun h =>
+          { h with confirmedAt := 0 }) } }
+def withoutDebit : Protections :=
+  { protections with tally := fun ctx p => (tally ctx p).map (fun t => { t with debit := 0 }) }
+def withoutWait : Protections := { protections with releaseTime := fun _ _ _ => 0 }
+def withAnyScript : Protections := { protections with newScript := fun _ _ _ => none }
+
+theorem without_loosening_refuted : ¬ ProtectionsFor withoutLoosening := by
+  intro h
+  exact absurd ((h.2.1 baseState (.paymentCap 500000)).mp rfl).2.2.1 (by decide +kernel)
+
+theorem with_everything_due_refuted : ¬ ProtectionsFor withEverythingDue := by
+  intro h
+  have hs := congrArg (fun s : State => s.rules.paymentCap)
+    (h.1.2.2 { baseState with pending := [(now + day, .paymentCap 500000)] } ⟨now, now⟩
+      (now + day) (.paymentCap 500000) [] rfl (by decide +kernel))
+  exact absurd hs (by decide +kernel)
+
+theorem without_replacing_refuted : ¬ ProtectionsFor withoutReplacing := by
+  intro h
+  cases (h.2.2.1 (.paymentCap 1) (.paymentCap 2)).mpr rfl
+
+theorem without_cap_kinds_refuted : ¬ ProtectionsFor withoutCapKinds := by
+  intro h
+  cases (h.2.2.2.1 (.paymentCapExceeded 1) .payment).mpr ⟨1, rfl⟩
+
+theorem without_history_refuted : ¬ ProtectionsFor withoutHistory := by
+  intro h
+  obtain ⟨-, -, -, -, -, hh, -⟩ := h.2.2.2.2.1 historyState baseExt baseline
+  cases hh
+
+theorem without_reservations_refuted : ¬ ProtectionsFor withoutReservations := by
+  intro h
+  obtain ⟨-, -, -, -, hr, -⟩ :=
+    h.2.2.2.2.1 { baseState with approvals := [{ heldRecord with reserved := [[1]] }] } baseExt baseline
+  cases (hr [1] (txid 0x99)).mpr ⟨_, List.mem_cons_self, rfl, by simp [heldRecord], List.mem_cons_self⟩
+
+theorem without_payee_caps_refuted : ¬ ProtectionsFor withoutPayeeCaps := by
+  intro h
+  obtain ⟨-, -, -, -, -, -, -, hp, -⟩ := h.2.2.2.2.1 baseState baseExt baseline
+  obtain ⟨-, -, hc, -⟩ := hp (basePayeeEntry,
+    { basePayeeEntry.forTx baseline with cap := none, dayCap := none, monthCap := none })
+    List.mem_cons_self
+  cases hc
+
+theorem without_cooling_off_refuted : ¬ ProtectionsFor withoutCoolingOff := by
+  intro h
+  obtain ⟨-, -, -, -, -, -, -, hp, -⟩ := h.2.2.2.2.1 baseState baseExt baseline
+  obtain ⟨-, -, -, -, -, -, hn, -⟩ := hp (basePayeeEntry,
+    { basePayeeEntry.forTx baseline with enrolledAt := 0 }) List.mem_cons_self
+  have hpaid : ∃ o ∈ baseline.outputs, o.txout.script = payeeScript := by decide +kernel
+  exact absurd (hn _ List.mem_cons_self hpaid) (by decide +kernel)
+
+theorem with_backdated_hold_refuted : ¬ ProtectionsFor withBackdatedHold := by
+  intro h
+  let st : State := { baseState with approvals := [heldRecord] }
+  let p : Psbt := { baseline with txid := txid 0x99 }
+  have hwf : st.WF := by
+    refine ⟨by simp [st], List.nodup_nil, ?_, ?_⟩ <;> intro a ha
+    · exact List.not_mem_nil
+    · rw [List.mem_singleton.mp ha]; exact fun _ => ⟨_, rfl, rfl, rfl⟩
+  obtain ⟨-, -, -, -, -, -, -, -, -, hh⟩ := h.2.2.2.2.1 st baseExt p
+  have hc := congrArg (Option.map HoldRecord.confirmedAt)
+    (hh hwf heldRecord List.mem_cons_self rfl).2
+  exact absurd hc (by decide +kernel)
+
+theorem without_debit_refuted : ¬ ProtectionsFor withoutDebit := by
+  intro h
+  have hsome : ((withoutDebit.tally (baseState.context baseExt baseline) baseline).map
+      Tally.debit) = some 0 := by decide +kernel
+  cases ht : withoutDebit.tally (baseState.context baseExt baseline) baseline with
+  | none => rw [ht] at hsome; cases hsome
+  | some t =>
+    rw [ht] at hsome
+    obtain ⟨fs, hf, -, -, hd, -⟩ := h.2.2.2.2.2.1 _ _ t ht
+    have hz : t.debit = 0 := by simpa using hsome
+    have hw : (fundingAll (baseState.context baseExt baseline) baseline).map (fun fs =>
+        if ownerOnly (baseState.context baseExt baseline) baseline then 0
+        else sumValues fs - ownerReturn (baseState.context baseExt baseline) baseline) =
+        some 51000 := by decide +kernel
+    rw [hf] at hw
+    exact absurd (hz.symm.trans (hd.trans (Option.some.inj hw))) (by decide)
+
+theorem without_wait_refuted : ¬ ProtectionsFor withoutWait := by
+  intro h
+  let a : ApprovalRecord := { heldRecord with
+    hold := some { txid := txid 0x99, confirmedAt := now - 3600, tipAtConfirm := 0
+                   caps := [(.payment, 1)] } }
+  have hwf : ({ baseState with approvals := [a] } : State).WF := by
+    refine ⟨by simp, List.nodup_nil, ?_, ?_⟩ <;> intro b hb
+    · exact List.not_mem_nil
+    · rw [List.mem_singleton.mp hb]; exact fun _ => ⟨_, rfl, rfl, rfl⟩
+  have := ((h.2.2.2.2.2.2.1 _ (baseState.context baseExt baseline) a hwf List.mem_cons_self 0).mp
+    (Nat.le_refl 0)).1 ⟨_, rfl, by simp⟩
+  exact absurd this (by decide +kernel)
+
+theorem with_any_script_refuted : ¬ ProtectionsFor withAnyScript := by
+  intro h
+  exact ((h.2.2.2.2.2.2.2 baseState wAccount payeeScript).mp rfl).2 _ List.mem_cons_self _
+    List.mem_cons_self rfl
+
+/-- Forgets the order in which payments ended. -/
+def runReverseTombstones : Runner := fun store st op =>
+  match op with
+  | .observeSpends _ _ =>
+    let r := stepOp store st op
+    ({ r.1 with spent := r.1.spent.reverse }, r.2)
+  | _ => stepOp store st op
+
+theorem reverse_tombstones_refuted : ¬ OperationEffectsFor runReverseTombstones := by
+  intro h
+  let st : State := { baseState with spent := [txid 1, txid 2] }
+  have hwf : st.WF := by
+    refine ⟨List.nodup_nil, by decide +kernel, ?_, ?_⟩ <;> (intro a ha; cases ha)
+  have hout : (runReverseTombstones .commitOk st (.observeSpends [] ⟨now, now⟩)).2 = .ok := by
+    decide +kernel
+  rcases h.1 st (.observeSpends [] ⟨now, now⟩) _ _ hwf rfl with ⟨e, he, -⟩ | ⟨-, hs⟩
+  · cases hout.symm.trans he
+  · exact absurd (congrArg State.spent hs) (by decide +kernel)
+
 theorem accounting_statements_nonvacuous :
     (stepOp .commitOk baseState (.confirm baseExt baseline)).2 = .showQr baseline.txid ∧
     (stepOp .commitOk waitState (.confirm baseExt baseline)).2 = .held baseline.txid (now + day) ∧
@@ -1816,14 +2466,31 @@ theorem accounting_statements_nonvacuous :
     ¬ OperationEffectsFor runBackdatePayee ∧
     ¬ StoreAtomicityAndInvariantsFor runHideFailedCancel ∧
     ¬ OperationEffectsFor runRefuseCancel ∧
-    ¬ OperationEffectsFor runIgnoreInstruction :=
+    ¬ OperationEffectsFor runIgnoreInstruction ∧
+    ¬ OperationEffectsFor runReverseTombstones ∧
+    ¬ ProtectionsFor withoutLoosening ∧
+    ¬ ProtectionsFor withEverythingDue ∧
+    ¬ ProtectionsFor withoutReplacing ∧
+    ¬ ProtectionsFor withoutCapKinds ∧
+    ¬ ProtectionsFor withoutHistory ∧
+    ¬ ProtectionsFor withoutReservations ∧
+    ¬ ProtectionsFor withoutPayeeCaps ∧
+    ¬ ProtectionsFor withoutCoolingOff ∧
+    ¬ ProtectionsFor withBackdatedHold ∧
+    ¬ ProtectionsFor withoutDebit ∧
+    ¬ ProtectionsFor withoutWait ∧
+    ¬ ProtectionsFor withAnyScript :=
   ⟨confirm_match_reachable, confirm_wait_reachable,
    ignore_store_err_refuted, unchecked_show_refuted,
    show_on_wait_refuted, immediate_loosen_refuted,
    forget_spent_refuted, hold_without_debit_refuted, early_first_refuted, loosen_due_now_refuted,
    forget_history_refuted, backdate_hold_refuted, forget_inputs_refuted, cancel_any_refuted,
    remove_raises_cap_refuted, backdate_payee_refuted, hide_failed_cancel_refuted,
-   refuse_cancel_refuted, ignore_instruction_refuted⟩
+   refuse_cancel_refuted, ignore_instruction_refuted, reverse_tombstones_refuted,
+   without_loosening_refuted, with_everything_due_refuted, without_replacing_refuted, without_cap_kinds_refuted,
+   without_history_refuted, without_reservations_refuted, without_payee_caps_refuted,
+   without_cooling_off_refuted, with_backdated_hold_refuted, without_debit_refuted,
+   without_wait_refuted, with_any_script_refuted⟩
 
 end NonVacuity
 

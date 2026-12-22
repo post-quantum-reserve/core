@@ -42,6 +42,7 @@ def lockedTriples : List (Name × Name × Name) := [
   (`Aegis.Accounting.wait_hold_and_precedence, `Aegis.Accounting.WaitHoldAndPrecedenceStmt, `AegisChecker.AccountingSpec),
   (`Aegis.Accounting.rolling_accounting_and_loosening, `Aegis.Accounting.RollingAccountingAndLooseningStmt, `AegisChecker.AccountingSpec),
   (`Aegis.Accounting.operation_effects, `Aegis.Accounting.OperationEffectsStmt, `AegisChecker.AccountingSpec),
+  (`Aegis.Accounting.protections_hold, `Aegis.Accounting.ProtectionsStmt, `AegisChecker.AccountingSpec),
   (`Aegis.Persistence.ledger_decoding_strictness, `Aegis.Persistence.LedgerDecodingStrictnessStmt, `AegisChecker.PersistenceSpec),
   (`Aegis.Persistence.unauthenticated_commit_prefix, `Aegis.Persistence.UnauthenticatedCommitPrefixStmt, `AegisChecker.PersistenceSpec),
   (`Aegis.Persistence.two_phase_vault_crash_and_rollback, `Aegis.Persistence.TwoPhaseVaultCrashAndRollbackStmt, `AegisChecker.PersistenceSpec)]
@@ -55,7 +56,7 @@ def exemptFromRefutation : List (Name × String) := []
 def lockedCandidates : List Name := [
   `Aegis.Checker.check, `Aegis.Checker.waived,
   `Aegis.Approval.initial, `Aegis.Approval.step, `Aegis.Approval.Clocks.date?,
-  `Aegis.Accounting.stepOp,
+  `Aegis.Accounting.stepOp, `Aegis.Accounting.protections,
   `Aegis.Persistence.decodeLedger, `Aegis.Persistence.configUnchanged, `Aegis.Persistence.vaultStep]
 
 /-- The predicate, its universe levels and its one argument, for `P c`. Only a

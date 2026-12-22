@@ -2817,6 +2817,94 @@
      {"window": {"internal": 20, "external": 20},
       "spent": [],
       "rules":
+      {"payment_cap": 30000,
+       "month_cap": 1000000,
+       "fee_rate_cap": 25,
+       "fee_cap": 20000,
+       "day_cap": 300000,
+       "allow_rbf": true},
+      "pending":
+      [{"setting": {"tag": "fee_cap", "args": [900000]},
+        "effective_at": 1800086400}],
+      "payees":
+      [{"name": "payee",
+        "month_cap": null,
+        "day_cap": null,
+        "cooling_off": 86400,
+        "cap": 100000,
+        "addresses":
+        [{"script": "00145555555555555555555555555555555555555555",
+          "method": "scanned",
+          "added_at": 1797408000}]}],
+      "approvals": []},
+     "reserved": [],
+     "outcome": {"tag": "effective_at", "args": [1800003600]},
+     "op":
+     {"setting": {"tag": "payment_cap", "args": [30000]},
+      "op": "set_rule",
+      "clocks": {"phone": 1800003600, "mtp": 1800003600}}},
+    {"store": "commit_ok",
+     "state":
+     {"window": {"internal": 20, "external": 20},
+      "spent": [],
+      "rules":
+      {"payment_cap": 30000,
+       "month_cap": 1000000,
+       "fee_rate_cap": 25,
+       "fee_cap": 900000,
+       "day_cap": 300000,
+       "allow_rbf": true},
+      "pending": [],
+      "payees":
+      [{"name": "payee",
+        "month_cap": null,
+        "day_cap": null,
+        "cooling_off": 86400,
+        "cap": 100000,
+        "addresses":
+        [{"script": "00145555555555555555555555555555555555555555",
+          "method": "scanned",
+          "added_at": 1797408000}]}],
+      "approvals": []},
+     "reserved": [],
+     "outcome": {"tag": "ok", "args": []},
+     "op":
+     {"spends": [],
+      "op": "observe_spends",
+      "clocks": {"phone": 1800086400, "mtp": 1800086400}}}],
+   "name": "tightening_replaces_pending_loosening",
+   "initial":
+   {"window": {"internal": 20, "external": 20},
+    "spent": [],
+    "rules":
+    {"payment_cap": 40000,
+     "month_cap": 1000000,
+     "fee_rate_cap": 25,
+     "fee_cap": 20000,
+     "day_cap": 300000,
+     "allow_rbf": true},
+    "pending":
+    [{"setting": {"tag": "payment_cap", "args": [150000]},
+      "effective_at": 1800086400},
+     {"setting": {"tag": "fee_cap", "args": [900000]},
+      "effective_at": 1800086400}],
+    "payees":
+    [{"name": "payee",
+      "month_cap": null,
+      "day_cap": null,
+      "cooling_off": 86400,
+      "cap": 100000,
+      "addresses":
+      [{"script": "00145555555555555555555555555555555555555555",
+        "method": "scanned",
+        "added_at": 1797408000}]}],
+    "approvals": []}},
+  {"steps":
+   [{"store": "commit_ok",
+     "state":
+     {"window": {"internal": 20, "external": 20},
+      "spent": [],
+      "rules":
       {"payment_cap": 40000,
        "month_cap": 1000000,
        "fee_rate_cap": 25,
@@ -5171,6 +5259,395 @@
    [{"store": "commit_ok",
      "state":
      {"window": {"internal": 20, "external": 20},
+      "spent":
+      ["dd00000000000000000000000000000000000000000000000000000000000000",
+       "bb00000000000000000000000000000000000000000000000000000000000000",
+       "aa00000000000000000000000000000000000000000000000000000000000000"],
+      "rules":
+      {"payment_cap": 150000,
+       "month_cap": 1000000,
+       "fee_rate_cap": 25,
+       "fee_cap": 20000,
+       "day_cap": 300000,
+       "allow_rbf": true},
+      "pending": [],
+      "payees":
+      [{"name": "payee",
+        "month_cap": null,
+        "day_cap": null,
+        "cooling_off": 86400,
+        "cap": 100000,
+        "addresses":
+        [{"script": "00145555555555555555555555555555555555555555",
+          "method": "scanned",
+          "added_at": 1797408000}]}],
+      "approvals": []},
+     "reserved": [],
+     "outcome": {"tag": "ok", "args": []},
+     "op":
+     {"spends": [],
+      "op": "observe_spends",
+      "clocks": {"phone": 1802592000, "mtp": 1802592000}}}],
+   "name": "tombstones_in_approval_order",
+   "initial":
+   {"window": {"internal": 20, "external": 20},
+    "spent":
+    ["dd00000000000000000000000000000000000000000000000000000000000000"],
+    "rules":
+    {"payment_cap": 150000,
+     "month_cap": 1000000,
+     "fee_rate_cap": 25,
+     "fee_cap": 20000,
+     "day_cap": 300000,
+     "allow_rbf": true},
+    "pending": [],
+    "payees":
+    [{"name": "payee",
+      "month_cap": null,
+      "day_cap": null,
+      "cooling_off": 86400,
+      "cap": 100000,
+      "addresses":
+      [{"script": "00145555555555555555555555555555555555555555",
+        "method": "scanned",
+        "added_at": 1797408000}]}],
+    "approvals":
+    [{"txid":
+      "bb00000000000000000000000000000000000000000000000000000000000000",
+      "status": "mined",
+      "reserved": ["0014c100000100000000000000000000000000000000"],
+      "release_at": 1797494400,
+      "paid": [["payee", 50000]],
+      "intended": null,
+      "inputs":
+      [{"vout": 0,
+        "txid":
+        "0200000000000000000000000000000000000000000000000000000000000000"}],
+      "hold": null,
+      "debit": 51000,
+      "confirmed_at": 1800000000},
+     {"txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "status": "voided",
+      "reserved": ["0014c100000000000000000000000000000000000000"],
+      "release_at": 1797494400,
+      "paid": [["payee", 50000]],
+      "intended": null,
+      "inputs":
+      [{"vout": 0,
+        "txid":
+        "0100000000000000000000000000000000000000000000000000000000000000"}],
+      "hold": null,
+      "debit": 51000,
+      "confirmed_at": 1800000000}]}},
+  {"steps":
+   [{"store": "commit_ok",
+     "state":
+     {"window": {"internal": 20, "external": 20},
+      "spent": [],
+      "rules":
+      {"payment_cap": 150000,
+       "month_cap": 1000000,
+       "fee_rate_cap": 25,
+       "fee_cap": 20000,
+       "day_cap": 300000,
+       "allow_rbf": true},
+      "pending": [],
+      "payees":
+      [{"name": "payee",
+        "month_cap": null,
+        "day_cap": 40000,
+        "cooling_off": 86400,
+        "cap": 100000,
+        "addresses":
+        [{"script": "00145555555555555555555555555555555555555555",
+          "method": "scanned",
+          "added_at": 1797408000}]}],
+      "approvals":
+      [{"txid":
+        "aa00000000000000000000000000000000000000000000000000000000000000",
+        "status": "held",
+        "reserved": ["0014c100000000000000000000000000000000000000"],
+        "release_at": 1800086400,
+        "paid": [["payee", 50000]],
+        "intended": null,
+        "inputs":
+        [{"vout": 0,
+          "txid":
+          "0100000000000000000000000000000000000000000000000000000000000000"}],
+        "hold":
+        {"txid":
+         "aa00000000000000000000000000000000000000000000000000000000000000",
+         "tip_at_confirm": 200,
+         "confirmed_at": 1800000000,
+         "caps":
+         [{"limit": 40000, "cap": {"tag": "payee_day", "args": ["payee"]}}]},
+        "debit": 51000,
+        "confirmed_at": 1800000000}]},
+     "reserved":
+     [{"txid":
+       "aa00000000000000000000000000000000000000000000000000000000000000",
+       "script": "0014c100000000000000000000000000000000000000"}],
+     "outcome":
+     {"tag": "held",
+      "args":
+      ["aa00000000000000000000000000000000000000000000000000000000000000",
+       1800086400]},
+     "op":
+     {"psbt": 0,
+      "op": "confirm",
+      "now": 1800000000,
+      "intended": null,
+      "chain":
+      {"utxos": [],
+       "used":
+       ["0014e000000000000000000000000000000000000000",
+        "0014e000000100000000000000000000000000000000",
+        "0014e000000200000000000000000000000000000000",
+        "0014e000000300000000000000000000000000000000"],
+       "tip": 200,
+       "synced_at": 1799999400,
+       "reserved": [],
+       "mtp": 1800000000,
+       "confirmations":
+       [{"outpoint":
+         {"vout": 0,
+          "txid":
+          "0100000000000000000000000000000000000000000000000000000000000000"},
+         "count": 10}]},
+      "account": 0}},
+    {"store": "commit_ok",
+     "state":
+     {"window": {"internal": 20, "external": 20},
+      "spent": [],
+      "rules":
+      {"payment_cap": 150000,
+       "month_cap": 1000000,
+       "fee_rate_cap": 25,
+       "fee_cap": 20000,
+       "day_cap": 300000,
+       "allow_rbf": true},
+      "pending": [],
+      "payees":
+      [{"name": "payee",
+        "month_cap": null,
+        "day_cap": 40000,
+        "cooling_off": 86400,
+        "cap": 100000,
+        "addresses":
+        [{"script": "00145555555555555555555555555555555555555555",
+          "method": "scanned",
+          "added_at": 1797408000}]}],
+      "approvals":
+      [{"txid":
+        "aa00000000000000000000000000000000000000000000000000000000000000",
+        "status": "held",
+        "reserved": ["0014c100000000000000000000000000000000000000"],
+        "release_at": 1800086400,
+        "paid": [["payee", 50000]],
+        "intended": null,
+        "inputs":
+        [{"vout": 0,
+          "txid":
+          "0100000000000000000000000000000000000000000000000000000000000000"}],
+        "hold":
+        {"txid":
+         "aa00000000000000000000000000000000000000000000000000000000000000",
+         "tip_at_confirm": 200,
+         "confirmed_at": 1800000000,
+         "caps":
+         [{"limit": 40000, "cap": {"tag": "payee_day", "args": ["payee"]}}]},
+        "debit": 51000,
+        "confirmed_at": 1800000000}]},
+     "reserved":
+     [{"txid":
+       "aa00000000000000000000000000000000000000000000000000000000000000",
+       "script": "0014c100000000000000000000000000000000000000"}],
+     "outcome":
+     {"tag": "error", "args": [{"tag": "too_early", "args": [1800086400]}]},
+     "op":
+     {"psbt": 0,
+      "op": "release",
+      "now": 1800086399,
+      "intended": null,
+      "chain":
+      {"utxos": [],
+       "used":
+       ["0014e000000000000000000000000000000000000000",
+        "0014e000000100000000000000000000000000000000",
+        "0014e000000200000000000000000000000000000000",
+        "0014e000000300000000000000000000000000000000"],
+       "tip": 200,
+       "synced_at": 1800085799,
+       "reserved": [],
+       "mtp": 1800086399,
+       "confirmations":
+       [{"outpoint":
+         {"vout": 0,
+          "txid":
+          "0100000000000000000000000000000000000000000000000000000000000000"},
+         "count": 10}]},
+      "account": 0}},
+    {"store": "commit_ok",
+     "state":
+     {"window": {"internal": 20, "external": 20},
+      "spent": [],
+      "rules":
+      {"payment_cap": 150000,
+       "month_cap": 1000000,
+       "fee_rate_cap": 25,
+       "fee_cap": 20000,
+       "day_cap": 300000,
+       "allow_rbf": true},
+      "pending": [],
+      "payees":
+      [{"name": "payee",
+        "month_cap": null,
+        "day_cap": 40000,
+        "cooling_off": 86400,
+        "cap": 100000,
+        "addresses":
+        [{"script": "00145555555555555555555555555555555555555555",
+          "method": "scanned",
+          "added_at": 1797408000}]}],
+      "approvals":
+      [{"txid":
+        "aa00000000000000000000000000000000000000000000000000000000000000",
+        "status": "released",
+        "reserved": ["0014c100000000000000000000000000000000000000"],
+        "release_at": 1800086400,
+        "paid": [["payee", 50000]],
+        "intended": null,
+        "inputs":
+        [{"vout": 0,
+          "txid":
+          "0100000000000000000000000000000000000000000000000000000000000000"}],
+        "hold":
+        {"txid":
+         "aa00000000000000000000000000000000000000000000000000000000000000",
+         "tip_at_confirm": 200,
+         "confirmed_at": 1800000000,
+         "caps":
+         [{"limit": 40000, "cap": {"tag": "payee_day", "args": ["payee"]}}]},
+        "debit": 51000,
+        "confirmed_at": 1800000000}]},
+     "reserved":
+     [{"txid":
+       "aa00000000000000000000000000000000000000000000000000000000000000",
+       "script": "0014c100000000000000000000000000000000000000"}],
+     "outcome":
+     {"tag": "show_qr",
+      "args":
+      ["aa00000000000000000000000000000000000000000000000000000000000000"]},
+     "op":
+     {"psbt": 0,
+      "op": "release",
+      "now": 1800086400,
+      "intended": null,
+      "chain":
+      {"utxos": [],
+       "used":
+       ["0014e000000000000000000000000000000000000000",
+        "0014e000000100000000000000000000000000000000",
+        "0014e000000200000000000000000000000000000000",
+        "0014e000000300000000000000000000000000000000"],
+       "tip": 200,
+       "synced_at": 1800085800,
+       "reserved": [],
+       "mtp": 1800086400,
+       "confirmations":
+       [{"outpoint":
+         {"vout": 0,
+          "txid":
+          "0100000000000000000000000000000000000000000000000000000000000000"},
+         "count": 10}]},
+      "account": 0}},
+    {"store": "commit_ok",
+     "state":
+     {"window": {"internal": 20, "external": 20},
+      "spent": [],
+      "rules":
+      {"payment_cap": 150000,
+       "month_cap": 1000000,
+       "fee_rate_cap": 25,
+       "fee_cap": 20000,
+       "day_cap": 300000,
+       "allow_rbf": true},
+      "pending": [],
+      "payees":
+      [{"name": "payee",
+        "month_cap": null,
+        "day_cap": 40000,
+        "cooling_off": 86400,
+        "cap": 100000,
+        "addresses":
+        [{"script": "00145555555555555555555555555555555555555555",
+          "method": "scanned",
+          "added_at": 1797408000}]}],
+      "approvals":
+      [{"txid":
+        "aa00000000000000000000000000000000000000000000000000000000000000",
+        "status": "mined",
+        "reserved": ["0014c100000000000000000000000000000000000000"],
+        "release_at": 1800086400,
+        "paid": [["payee", 50000]],
+        "intended": null,
+        "inputs":
+        [{"vout": 0,
+          "txid":
+          "0100000000000000000000000000000000000000000000000000000000000000"}],
+        "hold":
+        {"txid":
+         "aa00000000000000000000000000000000000000000000000000000000000000",
+         "tip_at_confirm": 200,
+         "confirmed_at": 1800000000,
+         "caps":
+         [{"limit": 40000, "cap": {"tag": "payee_day", "args": ["payee"]}}]},
+        "debit": 51000,
+        "confirmed_at": 1800000000}]},
+     "reserved":
+     [{"txid":
+       "aa00000000000000000000000000000000000000000000000000000000000000",
+       "script": "0014c100000000000000000000000000000000000000"}],
+     "outcome": {"tag": "ok", "args": []},
+     "op":
+     {"spends":
+      [{"outpoint":
+        {"vout": 0,
+         "txid":
+         "0100000000000000000000000000000000000000000000000000000000000000"},
+        "confirmations": 6,
+        "by":
+        "aa00000000000000000000000000000000000000000000000000000000000000"}],
+      "op": "observe_spends",
+      "clocks": {"phone": 1800090000, "mtp": 1800090000}}}],
+   "name": "payee_cap_hold_release_and_mined",
+   "initial":
+   {"window": {"internal": 20, "external": 20},
+    "spent": [],
+    "rules":
+    {"payment_cap": 150000,
+     "month_cap": 1000000,
+     "fee_rate_cap": 25,
+     "fee_cap": 20000,
+     "day_cap": 300000,
+     "allow_rbf": true},
+    "pending": [],
+    "payees":
+    [{"name": "payee",
+      "month_cap": null,
+      "day_cap": 40000,
+      "cooling_off": 86400,
+      "cap": 100000,
+      "addresses":
+      [{"script": "00145555555555555555555555555555555555555555",
+        "method": "scanned",
+        "added_at": 1797408000}]}],
+    "approvals": []}},
+  {"steps":
+   [{"store": "commit_ok",
+     "state":
+     {"window": {"internal": 20, "external": 20},
       "spent": [],
       "rules":
       {"payment_cap": 150000,
@@ -7340,6 +7817,24 @@
      "frozen": false,
      "disk_digest": "02",
      "committed": {"gen": 2, "digest": "02"}}},
+   {"steps":
+    [{"state":
+      {"seal_key_exists": true,
+       "reimported": null,
+       "pending": null,
+       "frozen": true,
+       "disk_digest": "01",
+       "committed": {"gen": 5, "digest": "02"}},
+      "outcome": {"tag": "froze", "args": []},
+      "event": {"tag": "open", "args": []}}],
+    "name": "older_marker_names_the_older_file",
+    "initial":
+    {"seal_key_exists": true,
+     "reimported": null,
+     "pending": {"gen": 3, "digest": "01"},
+     "frozen": false,
+     "disk_digest": "01",
+     "committed": {"gen": 5, "digest": "02"}}},
    {"steps":
     [{"state":
       {"seal_key_exists": true,

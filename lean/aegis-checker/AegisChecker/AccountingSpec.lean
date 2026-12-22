@@ -694,8 +694,9 @@ def WaitHoldAndPrecedenceStmt : Prop := WaitHoldAndPrecedenceFor stepOp
 
 /-- Reconfirmation never double-counts a txid, shallow spends leave statuses
 unchanged, and a rule loosening changes nothing now: it is scheduled 24 hours
-after the later clock, and refused when that clock cannot be dated. With
-`ClockDisciplineStmt` it is due only once both clocks have passed that time. -/
+after the later clock, and refused when that clock cannot be dated.
+`ProtectionsStmt` says what counts as a loosening and that it waits until it is
+due on both clocks. -/
 def RollingAccountingAndLooseningFor (run : Runner) : Prop :=
   (∀ store st ext p, (st.approval? p.txid).isSome →
     ((run store st (.confirm ext p)).1.approvals.filter (fun a => a.txid == p.txid)).length ≤
@@ -793,11 +794,11 @@ def Effect (st : State) (op : Op) (st' : State) (out : Outcome) : Prop :=
     st' = { st with approvals := st.approvals.filter (fun a => a.txid != txid) }
   | .observeSpends spends clocks =>
     out = .ok ∧
-    (∀ t, t ∈ st'.spent ↔ t ∈ st.spent ∨
-      ∃ a ∈ st.approvals, a.txid = t ∧ observed spends clocks.rule a = none) ∧
     st' = { st.settled clocks with
       approvals := st.approvals.filterMap (observed spends clocks.rule)
-      spent := st'.spent }
+      spent := st.spent ++
+        (st.approvals.filter (fun a => (observed spends clocks.rule a).isNone)).map
+          ApprovalRecord.txid }
   | .setRule s clocks =>
     let now := st.settled clocks
     let base : State := { now with pending := now.pending.filter (fun q => !q.2.sameTarget s) }
@@ -859,5 +860,151 @@ def OperationEffectsFor (run : Runner) : Prop :=
     (run .commitOk st (.setRule s clocks)).2 = .effectiveAt clocks.phone)
 
 def OperationEffectsStmt : Prop := OperationEffectsFor stepOp
+
+/-- `a` is a limit at least as strict as `b`, where `none` is no limit. -/
+def LimitWithin (a b : Option Nat) : Prop := ∀ l, b = some l → ∃ k, a = some k ∧ k ≤ l
+
+/-- No rule, window or payee limit in `a` is looser than in `b`. -/
+def State.LimitsWithin (a b : State) : Prop :=
+  a.rules.feeRateCap ≤ b.rules.feeRateCap ∧ a.rules.feeCap ≤ b.rules.feeCap ∧
+  a.rules.paymentCap ≤ b.rules.paymentCap ∧ a.rules.dayCap ≤ b.rules.dayCap ∧
+  a.rules.monthCap ≤ b.rules.monthCap ∧
+  (a.rules.allowRbf = true → b.rules.allowRbf = true) ∧
+  a.window.external ≤ b.window.external ∧ a.window.internal ≤ b.window.internal ∧
+  ∀ n e, a.payees.find? (fun x => x.name == n) = some e →
+    ∃ old, b.payees.find? (fun x => x.name == n) = some old ∧
+      LimitWithin e.cap old.cap ∧ LimitWithin e.dayCap old.dayCap ∧
+      LimitWithin e.monthCap old.monthCap ∧ old.coolingOff ≤ e.coolingOff
+
+/-- The one thing a setting changes. -/
+inductive Target where
+  | feeRateCap | feeCap | paymentCap | dayCap | monthCap | allowRbf
+  | window (c : Chain)
+  | payeeCap (name : String) | payeeDayCap (name : String) | payeeMonthCap (name : String)
+  | coolingOff (name : String)
+  deriving DecidableEq
+
+def Setting.target : Setting → Target
+  | .feeRateCap _ => .feeRateCap
+  | .feeCap _ => .feeCap
+  | .paymentCap _ => .paymentCap
+  | .dayCap _ => .dayCap
+  | .monthCap _ => .monthCap
+  | .allowRbf _ => .allowRbf
+  | .window c _ => .window c
+  | .payeeCap n _ => .payeeCap n
+  | .payeeDayCap n _ => .payeeDayCap n
+  | .payeeMonthCap n _ => .payeeMonthCap n
+  | .coolingOff n _ => .coolingOff n
+
+/-- The functions that `stepOp` and the statements above both use, so that a
+statement about a runner alone would not notice if one of them were wrong. -/
+structure Protections where
+  settled : State → Clocks → State
+  looser : State → Setting → Bool
+  sameTarget : Setting → Setting → Bool
+  capKind : Finding → Option CapKind
+  context : State → External → Psbt → Context
+  tally : Context → Psbt → Option Tally
+  releaseTime : State → Context → Txid → Nat
+  newScript : State → Account → Bytes → Option StateError
+
+/-- Pending changes are taken in order: one that is due on the rules' clock is
+applied, and one that is not stays pending and changes nothing. -/
+def SettlesOnlyDue (settled : State → Clocks → State) : Prop :=
+  (∀ st clocks, st.pending = [] → settled st clocks = st) ∧
+  (∀ st clocks t s rest, st.pending = (t, s) :: rest → clocks.rule.reached t = true →
+    settled st clocks = settled (({ st with pending := rest } : State).applySetting s) clocks) ∧
+  (∀ st clocks t s rest, st.pending = (t, s) :: rest → clocks.rule.reached t = false →
+    let later := settled { st with pending := rest } clocks
+    settled st clocks = { later with pending := (t, s) :: later.pending })
+
+/-- The finding that cap `k` is exceeded. -/
+def exceeds : CapKind → Finding → Prop
+  | .payee n, f => f = .payeeCapExceeded n
+  | .payeeDay n, f => f = .payeeDayCapExceeded n
+  | .payeeMonth n, f => f = .payeeMonthCapExceeded n
+  | .payment, f => ∃ v, f = .paymentCapExceeded v
+  | .day, f => ∃ v, f = .dayCapExceeded v
+  | .month, f => ∃ v, f = .monthCapExceeded v
+
+/-- What the rules see for `p`: the settled rules, windows and payees, every
+approval in the rolling totals unless it was voided, and its reserved scripts. A
+payee keeps its caps, and its cooling-off runs from the newest address `p` pays,
+or from its first address when `p` pays none. A stored approval brings its own
+instruction, and its hold record until it is settled on chain. -/
+def ContextFaithful (context : State → External → Psbt → Context) : Prop :=
+  ∀ (st : State) ext p,
+    let c := context st ext p
+    let now := st.settled ext.clocks
+    c.now = ext.now ∧ c.rules = now.rules ∧
+    c.account = { ext.account with window := now.window.get } ∧
+    c.chain = { ext.chain with reserved := c.chain.reserved } ∧
+    (∀ sc t, (sc, t) ∈ c.chain.reserved ↔
+      ∃ a ∈ st.approvals, a.txid = t ∧ a.status ≠ .voided ∧ sc ∈ a.reserved) ∧
+    c.history = st.approvals.map (fun a =>
+      { txid := a.txid, time := a.confirmedAt, debit := a.debit
+        voided := decide (a.status = .voided), paid := a.paid }) ∧
+    c.payees.length = now.payees.length ∧
+    (∀ q ∈ now.payees.zip c.payees,
+      let paid (a : PayeeAddress) : Prop := ∃ o ∈ p.outputs, o.txout.script = a.script
+      q.2.name = q.1.name ∧ q.2.scripts = q.1.addresses.map PayeeAddress.script ∧
+      q.2.cap = q.1.cap ∧ q.2.dayCap = q.1.dayCap ∧ q.2.monthCap = q.1.monthCap ∧
+      q.2.coolingOff = q.1.coolingOff ∧
+      (∀ a ∈ q.1.addresses, paid a → a.addedAt ≤ q.2.enrolledAt) ∧
+      ((∃ a ∈ q.1.addresses, paid a) →
+        ∃ a ∈ q.1.addresses, paid a ∧ a.addedAt = q.2.enrolledAt) ∧
+      ((∀ a ∈ q.1.addresses, ¬ paid a) → q.1.addresses ≠ [] →
+        (∃ a ∈ q.1.addresses, a.addedAt = q.2.enrolledAt) ∧
+          ∀ a ∈ q.1.addresses, q.2.enrolledAt ≤ a.addedAt)) ∧
+    ((∀ a ∈ st.approvals, a.txid ≠ p.txid) → c.intended = ext.intended ∧ c.hold = none) ∧
+    (st.WF → ∀ a ∈ st.approvals, a.txid = p.txid →
+      c.intended = a.intended ∧
+      c.hold = if a.status = .held ∨ a.status = .released then a.hold else none)
+
+/-- The amounts recorded for `p`: it debits what its inputs hold less what comes
+back to the owner, or nothing when every output does. Each payee paid is listed
+once, with its total, and every output that comes back is reserved. -/
+def TallyFaithful (tally : Context → Psbt → Option Tally) : Prop :=
+  ∀ ctx p t, tally ctx p = some t →
+    ∃ fs, fundingAll ctx p = some fs ∧
+      sumValues fs ≤ maxMoney ∧ sumValues (p.outputs.map Output.txout) ≤ sumValues fs ∧
+      t.debit = (if ownerOnly ctx p then 0 else sumValues fs - ownerReturn ctx p) ∧
+      (t.paid.map Prod.fst).Nodup ∧
+      (∀ n v, (n, v) ∈ t.paid ↔ 0 < v ∧ ∃ e ∈ ctx.payees, e.name = n ∧ paidTo ctx p e = v) ∧
+      (∀ sc, sc ∈ t.ownerScripts ↔
+        ∃ o ∈ p.outputs, (isChange ctx p o || isSelf ctx p o) = true ∧ o.txout.script = sc)
+
+/-- What the shared functions guarantee: only due changes take effect. A setting
+is a loosening exactly when it leaves some limit looser than before, and a new
+setting replaces a pending one exactly when both change the same thing. Each cap
+finding names its cap. The rules see every approval that still counts, and the
+recorded amounts are this payment's. A hold is over only a day after Confirm when
+a cap was exceeded, and after the cooling-off, at least a day, of every payee it
+pays. An address enrolls only if it is not the owner's and not enrolled yet. -/
+def ProtectionsFor (f : Protections) : Prop :=
+  SettlesOnlyDue f.settled ∧
+  (∀ st s, f.looser st s = false ↔ (st.applySetting s).LimitsWithin st) ∧
+  (∀ s u, f.sameTarget s u = true ↔ s.target = u.target) ∧
+  (∀ x k, f.capKind x = some k ↔ exceeds k x) ∧
+  ContextFaithful f.context ∧
+  TallyFaithful f.tally ∧
+  (∀ (st : State) ctx a, st.WF → a ∈ st.approvals → ∀ t,
+    f.releaseTime st ctx a.txid ≤ t ↔
+      ((∃ h, a.hold = some h ∧ h.caps ≠ []) → a.confirmedAt + day ≤ t) ∧
+      ∀ e ∈ ctx.payees, (∃ v, (e.name, v) ∈ a.paid) →
+        e.enrolledAt + max e.coolingOff day ≤ t) ∧
+  (∀ (st : State) acc script, f.newScript st acc script = none ↔
+    locate { acc with window := st.window.get } script = none ∧
+    ∀ e ∈ st.payees, ∀ a ∈ e.addresses, a.script ≠ script)
+
+/-- The functions `stepOp` uses. -/
+def protections : Protections :=
+  { settled := State.settled, looser := State.looser
+    sameTarget := Setting.sameTarget, capKind := capKind?
+    context := State.context, tally := tally, releaseTime := State.releaseTime
+    newScript := checkNewScript }
+
+def ProtectionsStmt : Prop := ProtectionsFor protections
 
 end Aegis.Accounting

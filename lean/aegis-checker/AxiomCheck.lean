@@ -21,6 +21,7 @@ import AegisChecker
 #print axioms Aegis.Accounting.wait_hold_and_precedence
 #print axioms Aegis.Accounting.rolling_accounting_and_loosening
 #print axioms Aegis.Accounting.operation_effects
+#print axioms Aegis.Accounting.protections_hold
 #print axioms Aegis.Accounting.accounting_statements_nonvacuous
 #print axioms Aegis.Persistence.ledger_decoding_strictness
 #print axioms Aegis.Persistence.unauthenticated_commit_prefix

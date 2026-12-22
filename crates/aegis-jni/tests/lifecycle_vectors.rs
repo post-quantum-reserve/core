@@ -14,6 +14,8 @@
 #[path = "../../aegis-check/tests/support/mod.rs"]
 mod support;
 
+use std::collections::BTreeSet;
+
 use aegis_check::rules::{OutPoint, TxOut, Txid};
 use aegis_check::signed::Approved;
 use aegis_check::state::{ApprovalRecord, State, Status, Store};
@@ -117,6 +119,25 @@ fn extra(a: &ApprovalRecord, exposed: bool) -> Extra {
 struct Sealed {
     failing: bool,
     written: Option<State>,
+    /// Toy txids whose QR this trace has shown.
+    shown: BTreeSet<Txid>,
+}
+
+impl Sealed {
+    /// A released or voided payment was shown. A mined one was too if it never had a
+    /// hold; one with a hold counts only if the trace released it.
+    fn note_shown(&mut self, s: &State) {
+        self.shown.extend(
+            s.approvals
+                .iter()
+                .filter(|a| match a.status {
+                    Status::Held => false,
+                    Status::Released | Status::Voided => true,
+                    Status::Mined => a.hold.is_none(),
+                })
+                .map(|a| a.txid),
+        );
+    }
 }
 
 impl Store for Sealed {
@@ -125,17 +146,13 @@ impl Store for Sealed {
         if self.failing {
             return Err("disk full".into());
         }
+        self.note_shown(s);
         let approvals: Vec<_> = s.approvals.iter().map(with_real_txid).collect();
         let spent: Vec<_> = s.spent.iter().map(real).collect();
         let extras: Vec<_> = s
             .approvals
             .iter()
-            .map(|a| {
-                // Mined from a hold was never shown; any other settled one was.
-                let hidden = a.status == Status::Held
-                    || (a.status == Status::Mined && a.hold.is_some());
-                extra(a, !hidden)
-            })
+            .map(|a| extra(a, self.shown.contains(&a.txid)))
             .collect();
         let (a, t, x) = ledger_decode(&ledger_encode(&approvals, &spent, &extras))?;
         assert_eq!((a, t, x), (approvals, spent, extras));
@@ -147,6 +164,10 @@ impl Store for Sealed {
 }
 
 impl TraceStore for Sealed {
+    fn begin(&mut self, initial: &State) {
+        self.shown.clear();
+        self.note_shown(initial);
+    }
     fn set_failing(&mut self, failing: bool) {
         self.failing = failing;
     }

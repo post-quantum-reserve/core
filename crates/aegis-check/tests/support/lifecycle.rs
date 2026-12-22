@@ -322,6 +322,8 @@ fn done<E>(r: Result<(), Error<E>>) -> Outcome {
 
 /// A store the replay can break, and ask for the last state it wrote.
 pub trait TraceStore: Store {
+    /// Called with the initial state of each trace.
+    fn begin(&mut self, _initial: &State) {}
     fn set_failing(&mut self, failing: bool);
     /// The state written since the last call, if any.
     fn take_written(&mut self) -> Option<State>;
@@ -337,11 +339,12 @@ pub fn replay_state_traces<S: TraceStore>(store: &mut S) -> usize {
         psbts: list(&doc["psbts"], psbt),
     };
     let traces = array(&doc["state_traces"]);
-    assert_eq!(traces.len(), 32, "traces in the export");
+    assert_eq!(traces.len(), 35, "traces in the export");
     let mut writes = 0;
     let mut seen = BTreeSet::new();
     for trace in traces {
         let mut st = state(&trace["initial"]);
+        store.begin(&st);
         for (i, step) in array(&trace["steps"]).iter().enumerate() {
             let at = format!("{} step {i}", s(&trace["name"]));
             let op = &step["op"];

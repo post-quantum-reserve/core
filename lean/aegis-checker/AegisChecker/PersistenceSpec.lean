@@ -12,6 +12,8 @@ recovery).
 
 These are proofs about this model. What it leaves out:
 
+* Cancel-only. The decoder returns it, but `stepOp` never reads it: the app itself
+  refuses to release such an approval.
 * JSON parsing, hex and PSBT decoding. `RawApprovalEntry` and `RawExtraEntry`
   are the fields after parsing, and a stored transaction is represented by its txid.
 * The seal and signature themselves. A digest stands for the whole sealed file,
@@ -334,6 +336,12 @@ def vaultStep (v0 : VaultState) (act : VaultAction) : VaultState × VaultResult 
 
 /-! ## Locked statements proved in `PersistenceProofs.lean` -/
 
+/-- The instruction `i` describes the stored payment: its only payee and amount,
+and a requested script is an output of the stored PSBT with that amount. -/
+def Describes (r : RawApprovalEntry) (x : RawExtraEntry) (i : Intended) : Prop :=
+  r.paid = [(i.payee, i.amount)] ∧
+  ∀ s, i.script = some s → ∃ o ∈ x.psbtOutputs, o.script = s ∧ o.value = i.amount
+
 /-- The decoded pair `a`, `e` says what the stored pair `r`, `x` does. -/
 def StoredPairDecodes (ver : Nat) (r : RawApprovalEntry) (x : RawExtraEntry)
     (a : ApprovalRecord) (e : DecodedExtra) : Prop :=
@@ -344,10 +352,10 @@ def StoredPairDecodes (ver : Nat) (r : RawApprovalEntry) (x : RawExtraEntry)
   (e.exposed = true → x.relayTxid = some r.txid ∧ x.approvedTxid = some r.txid) ∧
   (e.exposed = false → x.relayTxid = none ∧ x.approvedTxid = none) ∧
   (∀ i, a.intended = some i →
-    r.intent = .valid i ∧ intentMatches r x i = true ∧ e.cancelOnly = false) ∧
+    r.intent = .valid i ∧ Describes r x i ∧ e.cancelOnly = false) ∧
   (a.intended = none → e.cancelOnly = false → r.intent = .none) ∧
   (e.cancelOnly = true →
-    r.intent ≠ .none ∧ ∀ i, r.intent = .valid i → intentMatches r x i = false)
+    r.intent ≠ .none ∧ ∀ i, r.intent = .valid i → ¬ Describes r x i)
 
 /-- A ledger that decodes keeps every approval and tombstone of the document, in
 order, and gives a well-formed approval list (`State.WF`). A held record was
@@ -457,7 +465,9 @@ opening is ready only on an unfrozen vault whose file matches the committed
 digest and is a clean install only with neither; a file that does not match
 freezes. A frozen vault stays frozen and is never written, until an
 authenticated recovery of that exact file with chain data imported while frozen.
-The last clause gives the complete next state of every action (`VaultEffect`). -/
+Opening adopts only a marker for the next generation that names the file on disk,
+so an old marker cannot bring back an older file. The last clause gives the
+complete next state of every action (`VaultEffect`). -/
 def TwoPhaseVaultCrashAndRollbackFor
     (vstep : VaultState → VaultAction → VaultState × VaultResult) : Prop :=
   (∀ d, (vstep (vstep { sealKeyExists := false, committed := none, pending := none,
@@ -488,6 +498,9 @@ def TwoPhaseVaultCrashAndRollbackFor
     (vstep v (.seal d cut)).2 = .froze ∧
     (vstep v (.seal d cut)).1.frozen = true ∧
     (vstep v (.seal d cut)).1.diskDigest = v.diskDigest) ∧
+  (∀ v, (vstep v .openOrCheck).1.committed ≠ v.committed →
+    ∃ pm, v.pending = some pm ∧ pm.gen = (v.committed.map Marker.gen).getD 0 + 1 ∧
+      v.diskDigest = some pm.digest ∧ (vstep v .openOrCheck).1.committed = some pm) ∧
   (∀ v act, VaultEffect v act (vstep v act).1 (vstep v act).2)
 
 def TwoPhaseVaultCrashAndRollbackStmt : Prop := TwoPhaseVaultCrashAndRollbackFor vaultStep

@@ -84,6 +84,11 @@ theorem intentStep_stored {r : RawApprovalEntry} {x : RawExtraEntry} {st : Statu
   all_goals simp_all
   all_goals (obtain ⟨rfl, rfl⟩ := h; simp_all)
 
+theorem intentMatches_iff (r : RawApprovalEntry) (x : RawExtraEntry) (i : Intended) :
+    intentMatches r x i = true ↔ Describes r x i := by
+  simp only [intentMatches, Describes, Bool.and_eq_true, beq_iff_eq]
+  cases i.script <;> simp
+
 theorem decodePair_ok {ver : Nat} {r : RawApprovalEntry} {x : RawExtraEntry}
     {a : ApprovalRecord} {e : DecodedExtra} (h : decodePair ver r x = .ok (a, e)) :
     PairOk ver r x a e := by
@@ -137,7 +142,12 @@ theorem decodePair_ok {ver : Nat} {r : RawApprovalEntry} {x : RawExtraEntry}
       · obtain ⟨hs1, hs2⟩ := verifyExposure_stored hv
         obtain ⟨hi1, hi2, hi3⟩ := intentStep_stored hi
         exact ⟨(by simpa using hx : r.txid = x.txid).symm, by simpa using hpsbt, rfl, rfl, rfl, rfl, rfl, rfl,
-          rfl, rfl, hp, hs1, hs2, hi1, hi2, hi3⟩
+          rfl, rfl, hp, hs1, hs2,
+          fun j hj => ⟨(hi1 j hj).1, (intentMatches_iff r x j).mp (hi1 j hj).2.1, (hi1 j hj).2.2⟩,
+          hi2, fun hco => ⟨(hi3 hco).1, fun j hj hd => by
+            have := (hi3 hco).2 j hj
+            rw [(intentMatches_iff r x j).mpr hd] at this
+            cases this⟩⟩
 
 /-- `mapM` over `Except` keeps the order and relates each result to its source. -/
 theorem mapM_except_ok {α β γ : Type} {f : α → Except String β} {k : α → γ} {g : β → γ}
@@ -424,7 +434,7 @@ theorem vault_effect (v : VaultState) (act : VaultAction) :
       simpa [hd] using h
 
 theorem two_phase_vault_crash_and_rollback : TwoPhaseVaultCrashAndRollbackStmt := by
-  refine ⟨fun _ => rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, vault_effect⟩
+  refine ⟨fun _ => rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, vault_effect⟩
   · intro v d cut hnf hnp hdisk
     obtain ⟨sk, com, pend, disk, fr, re⟩ := v
     dsimp only at hnf hnp hdisk
@@ -500,6 +510,22 @@ theorem two_phase_vault_crash_and_rollback : TwoPhaseVaultCrashAndRollbackStmt :
       exact ⟨trivial, h2, h3⟩
     · rw [h1] at h; cases h
     · rw [h1] at h; cases h
+  · intro v h
+    have hc : (vaultStep v .openOrCheck).1.committed = (resolvePending v).committed := by
+      simp only [vaultStep, checkedVault]
+      split
+      · rfl
+      · split <;> split <;> rfl
+    rw [hc] at h ⊢
+    cases hp : v.pending with
+    | none => simp [resolvePending, hp] at h
+    | some pm =>
+      simp only [resolvePending, hp] at h ⊢
+      split at h
+      · rename_i hcond
+        simp only [Bool.and_eq_true, beq_iff_eq] at hcond
+        exact ⟨pm, rfl, hcond.1, hcond.2, by simp [hcond.1, hcond.2]⟩
+      · exact absurd rfl h
 
 section NonVacuity
 
@@ -585,6 +611,16 @@ def vaultTrustLeftoverMarker (v0 : VaultState) (act : VaultAction) : VaultState 
   | .openOrCheck =>
     if (checkedVault v0).2 == .froze && v0.pending.isSome then (v0, .ready 0 []) else checkedVault v0
   | _ => vaultStep v0 act
+
+/-- Adopts a pending marker of any generation, so an old one beside the older file
+it names rolls the vault back. -/
+def vaultAdoptAnyGeneration (v0 : VaultState) (act : VaultAction) : VaultState × VaultResult :=
+  match act, v0.pending with
+  | .openOrCheck, some pm =>
+    if v0.diskDigest == some pm.digest then
+      ({ v0 with committed := some pm, pending := none }, .ready pm.gen pm.digest)
+    else checkedVault v0
+  | _, _ => vaultStep v0 act
 
 /-- Opens a frozen vault once the right file is back, without the owner. -/
 def vaultReopenOnMatch (v0 : VaultState) (act : VaultAction) : VaultState × VaultResult :=
@@ -724,6 +760,15 @@ theorem vault_trust_leftover_marker_refuted :
                           diskDigest := some [1], frozen := false, reimported := none }
   cases (h.2.2.1 v (by decide)).2
 
+theorem vault_adopt_any_generation_refuted :
+    ¬ TwoPhaseVaultCrashAndRollbackFor vaultAdoptAnyGeneration := by
+  intro h
+  let v : VaultState := { sealKeyExists := true, committed := some ⟨5, [2]⟩, pending := some ⟨3, [1]⟩,
+                          diskDigest := some [1], frozen := false, reimported := none }
+  obtain ⟨pm, hp, hg, -⟩ := h.2.2.2.2.2.2.2.2.1 v (by decide +kernel)
+  cases hp
+  cases hg
+
 theorem vault_reopen_on_match_refuted :
     ¬ TwoPhaseVaultCrashAndRollbackFor vaultReopenOnMatch := by
   intro h
@@ -743,7 +788,7 @@ theorem vault_import_adopts_file_refuted :
   intro h
   let v : VaultState := { sealKeyExists := true, committed := some ⟨2, [2]⟩, pending := none,
                           diskDigest := some [1], frozen := true, reimported := none }
-  have hs := congrArg VaultState.committed (h.2.2.2.2.2.2.2.2 v (.importChain ⟨100, 100⟩)).1
+  have hs := congrArg VaultState.committed (h.2.2.2.2.2.2.2.2.2 v (.importChain ⟨100, 100⟩)).1
   exact absurd hs (by decide +kernel)
 
 theorem vault_keep_early_import_refuted :
@@ -751,7 +796,7 @@ theorem vault_keep_early_import_refuted :
   intro h
   let v : VaultState := { sealKeyExists := true, committed := some ⟨2, [2]⟩, pending := none,
                           diskDigest := some [2], frozen := false, reimported := none }
-  have hs := congrArg VaultState.reimported (h.2.2.2.2.2.2.2.2 v (.importChain ⟨100, 100⟩)).1
+  have hs := congrArg VaultState.reimported (h.2.2.2.2.2.2.2.2.2 v (.importChain ⟨100, 100⟩)).1
   exact absurd hs (by decide +kernel)
 
 theorem persistence_statements_nonvacuous :
@@ -771,7 +816,8 @@ theorem persistence_statements_nonvacuous :
     ¬ TwoPhaseVaultCrashAndRollbackFor vaultReopenOnMatch ∧
     ¬ TwoPhaseVaultCrashAndRollbackFor vaultWriteWhileFrozen ∧
     ¬ TwoPhaseVaultCrashAndRollbackFor vaultImportAdoptsFile ∧
-    ¬ TwoPhaseVaultCrashAndRollbackFor vaultKeepEarlyImport :=
+    ¬ TwoPhaseVaultCrashAndRollbackFor vaultKeepEarlyImport ∧
+    ¬ TwoPhaseVaultCrashAndRollbackFor vaultAdoptAnyGeneration :=
   ⟨decode_valid_v2_reachable,
    decode_tombstoned_live_refuted, decode_exposed_cancel_only_refuted,
    unchanged_allow_all_refuted, unchanged_exact_only_refuted,
@@ -780,7 +826,7 @@ theorem persistence_statements_nonvacuous :
    decode_ignore_exposure_refuted, decode_zero_debit_refuted, decode_forget_instruction_refuted,
    vault_trust_leftover_marker_refuted, vault_reopen_on_match_refuted,
    vault_write_while_frozen_refuted, vault_import_adopts_file_refuted,
-   vault_keep_early_import_refuted⟩
+   vault_keep_early_import_refuted, vault_adopt_any_generation_refuted⟩
 
 end NonVacuity
 

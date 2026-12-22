@@ -322,6 +322,21 @@ def t3_loosening : StateTrace :=
         post := { releasedAfterHold with pending := [(now + hour + day, .paymentCap 60000)] }
         reserved := resA }] }
 
+/-- Two loosenings are pending. Tightening the payment cap drops the one for that cap
+for good, and the other still takes effect a day after it was asked for. -/
+def twoPending : State :=
+  { tight with pending := [(now + day, .paymentCap 150000), (now + day, .feeCap 900000)] }
+def tightenedAgain : State := { base with rules := { rules with paymentCap := 30000 } }
+
+def t3_replaces : StateTrace :=
+  { name := "tightening_replaces_pending_loosening", init := twoPending
+    steps := [
+      { op := .setRule (.paymentCap 30000) (clk (now + hour)), out := .effectiveAt (now + hour)
+        post := { tightenedAgain with pending := [(now + day, .feeCap 900000)] }, reserved := [] },
+      { op := .observeSpends [] (clk (now + day)), out := .ok
+        post := { base with rules := { rules with paymentCap := 30000, feeCap := 900000 } }
+        reserved := [] }] }
+
 /-! ### 4. Three ways a hold ends without a QR -/
 
 def t4_cancel : StateTrace :=
@@ -484,6 +499,36 @@ def t6_expiry : StateTrace :=
       { op := .confirm (at' expiry) baseline, out := .err .spent, post := twoLeft
         reserved := [(changeScript 2, txC), (changeScript 3, txD)] }] }
 
+/-- Two payments end together. Their tombstones follow the earlier ones in the order
+the payments were approved, here B before A. -/
+def t6_order : StateTrace :=
+  { name := "tombstones_in_approval_order"
+    init := withSpent (withApprovals base [recMined, recVoided]) [txD]
+    steps := [
+      { op := .observeSpends [] ⟨expiry, expiry⟩, out := .ok
+        post := withSpent base [txD, txB, txA], reserved := [] }] }
+
+/-- `base` with at most 40,000 to `payee` in 24 hours, so the fixture payment of
+50,000 is a WAIT over that payee's cap alone. -/
+def lowPayeeDay : State := { base with payees := [{ payeeEntry with dayCap := some 40000 }] }
+def heldPayeeDay : ApprovalRecord :=
+  { heldAt now with
+    hold := some { txid := txA, confirmedAt := now, tipAtConfirm := 200
+                   caps := [(.payeeDay "payee", 40000)] } }
+
+/-- A payee's own cap holds the payment for a day. It is then shown, and confirms. -/
+def t6_payee_cap : StateTrace :=
+  { name := "payee_cap_hold_release_and_mined", init := lowPayeeDay
+    steps := [
+      { op := .confirm (at' now) baseline, out := .held txA (now + day)
+        post := withApprovals lowPayeeDay [heldPayeeDay], reserved := resA },
+      { op := .release (at' (now + day - 1)) baseline, out := .err (.tooEarly (now + day))
+        post := withApprovals lowPayeeDay [heldPayeeDay], reserved := resA },
+      { op := .release (at' (now + day)) baseline, out := .showQr txA
+        post := withApprovals lowPayeeDay [as heldPayeeDay .released], reserved := resA },
+      { op := .observeSpends [(coinA, txA, 6)] (clk (now + day + hour)), out := .ok
+        post := withApprovals lowPayeeDay [as heldPayeeDay .mined], reserved := resA }] }
+
 /-! ### 7. The same txid with something else changed -/
 
 /-- The same unsigned txid, but the input now claims 199,500: fee 500, debit 50,500. -/
@@ -613,11 +658,11 @@ def t0_refusals : StateTrace :=
 def stateTraces : List StateTrace := [
   t1_confirm_match, t1_confirm_wait_release, t1_cancel, t1_observe, t1_set_rule, t1_remove_payee,
   t2_confirm, t2_add_payee, t2_add_address, t2_loosen, t2_release, t2_cooling,
-  t3_tightened, t3_loosening,
+  t3_tightened, t3_loosening, t3_replaces,
   t4_cancel, t4_spent_by_other, t4_spent_by_self,
   t5_depth, t5_void_frees, t5_mined_counts,
   t5_own_wins_together, t5_own_wins_after, t5_own_wins_before,
-  t6_expiry,
+  t6_expiry, t6_order, t6_payee_cap,
   t7_tally, t7_tally_held, t7_intent, t7_intent_release, t7_intent_added,
   t8_self, t9_staggered, t0_refusals]
 
@@ -957,6 +1002,15 @@ def v_rollback_beside_marker : VaultTrace :=
       ⟨.replaceFile (some d2), none, frozen2⟩,
       ⟨.act .openOrCheck, some .froze, frozen2⟩] }
 
+/-- A marker left from an older generation, and the older file it names put back.
+The marker is not the next generation, so opening freezes. -/
+def v_old_marker : VaultTrace :=
+  { name := "older_marker_names_the_older_file"
+    init := { keyOnly with committed := some ⟨5, d2⟩, pending := some ⟨3, d1⟩, diskDigest := some d1 }
+    steps := [
+      ⟨.act .openOrCheck, some .froze,
+        { keyOnly with committed := some ⟨5, d2⟩, diskDigest := some d1, frozen := true }⟩] }
+
 /-- A chain imported before the freeze does not count towards recovery. -/
 def v_import_before_freeze : VaultTrace :=
   { name := "import_before_freeze_does_not_count", init := sealed2
@@ -977,7 +1031,7 @@ def v_deleted : VaultTrace :=
 
 def vaultTraces : List VaultTrace :=
   [v_first_save, v_crash_after_file, v_crash_before_file, v_rollback, v_rollback_beside_marker,
-   v_import_before_freeze, v_deleted]
+   v_old_marker, v_import_before_freeze, v_deleted]
 
 def VaultTraceStep.passes (v : VaultState) (s : VaultTraceStep) : Bool :=
   match s.event with
