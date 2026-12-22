@@ -289,7 +289,9 @@ impl UrEncoder {
         }
         let max_fragment_len = max_fragment_len.max(cbor.len().div_ceil(MAX_SEQ_LEN));
         let fountain = FountainEncoder::new(cbor, max_fragment_len, 10, first_seq_num);
-        debug_assert!(fountain.seq_len() <= MAX_SEQ_LEN);
+        if fountain.seq_len() > MAX_SEQ_LEN {
+            return Err(UrError::TooLarge);
+        }
         let multi = fountain.seq_len() > 1;
         Ok(UrEncoder {
             ur_type: ur_type.to_string(),

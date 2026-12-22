@@ -680,7 +680,10 @@ impl ChainSource {
                         }
                         chain.backfill(src, ht)?;
                         let p = src.merkle(&item.txid, ht)?;
-                        check_proof(&item.txid, chain.header_at(ht).unwrap(), &p)?;
+                        let hdr = chain
+                            .header_at(ht)
+                            .ok_or(Invalid::HeightAboveTip(item.txid))?;
+                        check_proof(&item.txid, hdr, &p)?;
                         (Some(ht), Some(p))
                     } else {
                         (None, None)
@@ -765,19 +768,16 @@ impl ChainSource {
         if r.take(32)? != enrollment_id(&enrollment) {
             return Err(bad("enrollment"));
         }
-        let u32_at = |r: &mut Rd| -> Result<u32, Error> {
-            Ok(u32::from_le_bytes(r.take(4)?.try_into().unwrap()))
-        };
         let window = PerChain {
-            external: u32_at(&mut r)?,
-            internal: u32_at(&mut r)?,
+            external: r.u32()?,
+            internal: r.u32()?,
         };
         if window.external > MAX_WINDOW || window.internal > MAX_WINDOW {
             return Err(bad("window"));
         }
         let found = PerChain {
-            external: u32_at(&mut r)?,
-            internal: u32_at(&mut r)?,
+            external: r.u32()?,
+            internal: r.u32()?,
         };
         // Past this the checker derives no account, and the walk below would
         // take minutes.
@@ -812,11 +812,11 @@ impl ChainSource {
                 0 => (None, None),
                 1 => {
                     let h = r.u64()?;
-                    let pos = u32::from_le_bytes(r.take(4)?.try_into().unwrap());
+                    let pos = r.u32()?;
                     let len = r.take(1)?[0] as usize;
                     let mut branch = Vec::with_capacity(len);
                     for _ in 0..len {
-                        branch.push(<[u8; 32]>::try_from(r.take(32)?).unwrap());
+                        branch.push(r.array::<32>()?);
                     }
                     let p = MerkleProof { pos, branch };
                     let hdr = chain.header_at(h).ok_or_else(|| bad("proof height"))?;
@@ -884,8 +884,20 @@ impl<'a> Rd<'a> {
         self.i = end;
         Ok(s)
     }
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], Error> {
+        let chunk = self
+            .b
+            .get(self.i..)
+            .and_then(|s| s.first_chunk::<N>())
+            .ok_or_else(|| Error::Store("truncated".to_string()))?;
+        self.i += N;
+        Ok(*chunk)
+    }
+    fn u32(&mut self) -> Result<u32, Error> {
+        Ok(u32::from_le_bytes(self.array::<4>()?))
+    }
     fn u64(&mut self) -> Result<u64, Error> {
-        Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+        Ok(u64::from_le_bytes(self.array::<8>()?))
     }
     fn bytes(&mut self) -> Result<&'a [u8], Error> {
         let n = self.u64()?;

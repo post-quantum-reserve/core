@@ -594,7 +594,7 @@ fn decode_inner(bytes: &[u8]) -> Result<Result<Psbt, u32>, Malformed> {
     }
 
     let unsigned = if g.version == 0 {
-        let utx = g.unsigned.expect("checked above");
+        let utx = g.unsigned.ok_or(Malformed::MissingUnsignedTx)?;
         if utx.has_witness() {
             return Err(Malformed::UnsignedTxNotEmpty);
         }
@@ -628,7 +628,9 @@ fn decode_inner(bytes: &[u8]) -> Result<Result<Psbt, u32>, Malformed> {
             });
         }
         Tx {
-            version: g.tx_version.expect("checked above"),
+            version: g
+                .tx_version
+                .ok_or(Malformed::MissingV2Field(Map::Global, 0x02))?,
             inputs: tx_ins,
             outputs: tx_outs,
             locktime: v2_locktime(g.fallback_locktime, &ins_v2)?,
