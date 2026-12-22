@@ -203,6 +203,8 @@ class ChainStore(context: Context, private val vault: Vault) {
         for (k in listOf("tip", "mtp", "synced_at", "highest_used", "used", "utxos", "confirmations", "txs")) {
             require(o.has(k)) { "missing $k" }
         }
+        // A sync time in the future would never age out of the 24-hour limit.
+        require(o.getLong("synced_at") <= Aegis.now()) { "synced_at is in the future" }
         // Atomic, like the sealed file: a kill mid-write keeps the old copy.
         val a = AtomicFile(file)
         val out = a.startWrite()
