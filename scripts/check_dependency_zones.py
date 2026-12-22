@@ -218,6 +218,12 @@ class LockGraph:
     def __init__(self, data: dict) -> None:
         if data.get("version") not in (3, 4):
             raise FirewallError(f"Cargo.lock has unsupported version {data.get('version')!r}")
+        for package in data["package"]:
+            if "replace" in package:
+                raise FirewallError(
+                    f"Cargo.lock: {package['name']} is replaced through [replace], which hides the "
+                    "replacement's dependencies here; use [patch]"
+                )
         self.packages = [
             LockPackage(p["name"], p["version"], p.get("source"), tuple(p.get("dependencies", ())))
             for p in data["package"]

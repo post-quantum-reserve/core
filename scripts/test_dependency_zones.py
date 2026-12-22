@@ -568,6 +568,20 @@ class Zone2AndFailClosedTests(DependencyZoneFixtureCase):
         )
         self.assert_fails('undeclared direct dependency "cfg-if" of Zone 2 crypto-diff')
 
+    def test_replaced_lock_package_fails(self) -> None:
+        # With [replace], dependents still name the original entry, which lists no dependencies, so
+        # the replacement's own (here a banned one) would not be reached.
+        self.files["Cargo.toml"] += '\n[replace]\n"sha3:0.12.0" = { path = "vendor/sha3" }\n'
+        self.files["Cargo.lock"] = CARGO_LOCK.replace(
+            'checksum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"\n'
+            'dependencies = [\n "cfg-if",\n]',
+            'replace = "sha3 0.12.0"',
+        ) + (
+            '\n[[package]]\nname = "sha3"\nversion = "0.12.0"\ndependencies = [\n "mcp-sdk",\n]\n'
+            '\n[[package]]\nname = "mcp-sdk"\nversion = "0.1.0"\n'
+        )
+        self.assert_fails("Cargo.lock: sha3 is replaced through [replace]")
+
     def test_unrecognised_input_fails_closed(self) -> None:
         for label, rel_path, old, new, expected in (
             ("root-section", "Cargo.toml", "[workspace]\n", "cargo-features = []\n[workspace]\n",
