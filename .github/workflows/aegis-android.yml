@@ -183,7 +183,8 @@ jobs:
         run: |
           set -euo pipefail
           # Live labels, not the event payload: a re-run replays the payload.
-          names=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels?per_page=100" --jq '.[].name' | paste -sd, -)
+          # The pulls endpoint is covered by pull-requests: read.
+          names=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq '[.labels[].name] | join(",")')
           echo "names=$names" >> "$GITHUB_OUTPUT"
 
       - name: Use main's licence checker and table

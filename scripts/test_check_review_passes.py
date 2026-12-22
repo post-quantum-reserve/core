@@ -240,7 +240,7 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
         # skipped one, so there are no label events; the gate reads live labels.
         self.assertIn("types: [opened, synchronize, reopened]\n", head)
         self.assertNotIn("github.event.pull_request.labels", gate)
-        self.assertIn('gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels', gate)
+        self.assertIn('gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq \'[.labels[].name] | join(",")\'', gate)
         self.assertIn("pull-requests: read", gate)
         self.assertIn("cancel-in-progress: true", head)
         self.assertNotIn("\n    if:", build.split("\n    steps:", 1)[0])
