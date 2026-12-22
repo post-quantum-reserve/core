@@ -127,7 +127,8 @@ class RestartProbe : Activity() {
             val t = held.getLong("release_at")
             val before = Aegis.generation()
             val lag = Aegis.ledger { h, s -> Native.appRelease(h, s, id, chain(t), t) }
-            check(lag.getString("result") == "refused" && !lag.has("relay_psbt"))
+            // The rules' clock is min(now, mtp): a lagging MTP is too early (#292).
+            check(lag.getString("result") == "too_early" && !lag.has("relay_psbt")) { lag.toString() }
             check(Aegis.generation() == before)
             check(Aegis.chainStore().put(chain(Aegis.now())) == null)
             pass("held after restart, lagging MTP refused")
