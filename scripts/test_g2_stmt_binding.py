@@ -14,16 +14,20 @@ REQUIRED_BOUND_PACKAGES = frozenset({
     "monetary-invariants",
     "mersenne31",
     "domain-merkle",
+    "aegis-checker",
 })
 
 # Packages with locked statements whose binding lands in another PR. The entry
 # expires on its own: the parity test fails once the package has bindings
 # (move it to REQUIRED_BOUND_PACKAGES then) or no longer has locked statements.
-# "aegis-checker" waits for #280, which adds its lockedPairs. Any other package
-# that has locked statements but no bindings fails the parity test.
-PENDING_BOUND_PACKAGES = frozenset({
-    "aegis-checker",
-})
+# Any other package that has locked statements but no bindings fails the parity
+# test.
+PENDING_BOUND_PACKAGES: frozenset[str] = frozenset()
+
+
+def strip_lean_comments(src: str) -> str:
+    no_blocks = re.sub(r"/-.*?-/", "", src, flags=re.DOTALL)
+    return re.sub(r"--[^\n]*", "", no_blocks)
 
 
 def read_text(rel_path: str) -> str:
@@ -74,22 +78,23 @@ def parse_expected_triples(pkg_block: str) -> tuple[str, list[tuple[str, str, st
 
 
 def parse_axioms_triples(axioms_src: str) -> list[tuple[str, str, str]]:
+    code = strip_lean_comments(axioms_src)
     triples = re.findall(
         r"\(`([A-Za-z0-9_.']+),\s*`([A-Za-z0-9_.']+),\s*`([A-Za-z0-9_.']+)\)",
-        axioms_src,
+        code,
     )
     if triples:
         return triples
     mod_match = re.search(
         r"(?m)^def lockedSpecModule\s*:\s*Name\s*:=\s*`([A-Za-z0-9_.']+)\s*$",
-        axioms_src,
+        code,
     )
     if mod_match is None:
         return []
     spec_mod = mod_match.group(1)
     pairs = re.findall(
         r"\(`([A-Za-z0-9_.']+),\s*`([A-Za-z0-9_.']+)\)",
-        axioms_src,
+        code,
     )
     return [(thm, stmt, spec_mod) for thm, stmt in pairs]
 
