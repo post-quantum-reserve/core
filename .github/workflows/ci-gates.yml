@@ -519,7 +519,11 @@ jobs:
             exit 0
           fi
 
-          changed=$(git diff --name-only --no-renames "$BASE_SHA" "$HEAD_SHA")
+          # Three dots: the PR's own changes since its merge base. base.sha is main's tip when
+          # the event fires, so a two-dot diff would count files main changed after the branch
+          # was cut (#342). A queue entry's only parent is base_sha (checked above), so there
+          # both forms agree.
+          changed=$(git diff --name-only --no-renames "$BASE_SHA"..."$HEAD_SHA")
           violations=()
           while IFS= read -r file; do
             case "$file" in
