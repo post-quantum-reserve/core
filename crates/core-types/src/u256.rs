@@ -390,6 +390,34 @@ mod tests {
     }
 
     #[test]
+    fn shifts_combine_neighbouring_limbs() {
+        // Every limb is non-zero, so a shifted limb and the bits carried into it are both
+        // non-zero in many rows. Each limb is worked by hand, e.g. 3·2^64 >> 1 = 2^64 + 2^63.
+        let x = U256([1, 3, 5, 7]);
+        let rows = [
+            (1, [2, 6, 10, 14], [TOP, TOP + 1, TOP + 2, 3]),
+            (63, [TOP, TOP, TOP + 1, TOP + 2], [6, 10, 14, 0]),
+            (64, [0, 1, 3, 5], [3, 5, 7, 0]),
+            (65, [0, 2, 6, 10], [TOP + 1, TOP + 2, 3, 0]),
+            (127, [0, TOP, TOP, TOP + 1], [10, 14, 0, 0]),
+            (128, [0, 0, 1, 3], [5, 7, 0, 0]),
+            (129, [0, 0, 2, 6], [TOP + 2, 3, 0, 0]),
+            (191, [0, 0, TOP, TOP], [14, 0, 0, 0]),
+            (192, [0, 0, 0, 1], [7, 0, 0, 0]),
+            (193, [0, 0, 0, 2], [3, 0, 0, 0]),
+        ];
+        for (n, left, right) in rows {
+            assert_eq!(x.shl(n), U256(left), "shl {n}");
+            assert_eq!(x.shr(n), U256(right), "shr {n}");
+        }
+    }
+
+    #[test]
+    fn default_is_zero() {
+        assert_eq!(U256::default(), U256::ZERO);
+    }
+
+    #[test]
     fn shifts_move_a_single_bit_to_every_position() {
         for n in 0..256 {
             assert_eq!(U256::ONE.shl(n as u32), pow2(n));
