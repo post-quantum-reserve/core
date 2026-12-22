@@ -2,7 +2,7 @@
 
 Status as of 2026-12-19 (`main` at `ffc3d37`), from the open issues and pull requests. This page records state and order; the product is specified in [phone-verifier.md](phone-verifier.md). Aegis is separate from the L1, which has its own [roadmap](../docs/roadmap.md). PR heads move with each review round, so the tables give exit gates rather than commit hashes or test counts.
 
-**Scope change, 22 December 2026.** Version 1 now also covers Trezor devices connected to an Android phone by USB and payments created on the phone ([phone-verifier.md §3.4 and §3.5](phone-verifier.md#34-trezor-connected-to-the-phone)). Their steps are in §2. The status paragraphs below predate this change.
+**Scope change, 22 December 2026.** Version 1 now also covers Trezor devices connected to an Android phone by USB and payments created on the phone ([phone-verifier.md §3.4 and §3.5](phone-verifier.md#34-trezor-connected-to-the-phone)). It also gains receive addresses, a backup check, a view of exposed keys and a shareable report ([§§4.4–4.6](phone-verifier.md#44-receiving) and [§7.1](phone-verifier.md#71-shareable-report)). Their steps are in §2. The status paragraphs below predate this change.
 
 Aegis v1 is the phone verifier in Relay mode with QR signers, delivered as a Rust library and an Android debug app ([phone-verifier.md §11](phone-verifier.md#11-work-plan), phases 1 and 2). Twelve of its fifteen build pieces have code in open pull requests, and a thirteenth (piece 14) is partly built in #263. None has merged; #241, which the stack waits on, is ready to merge. Still unbuilt are the command-line P01 acceptance run, the Bitcoin Core differential tests, account-enrollment QR decoding, and the chain source wired into the app. v1 ships P2WPKH and P2TR key path with the same proof boundary: the §§5.1–5.3, 5.5 and 5.6 rules proved in the Lean model, shipped code tested, binary kernel proof in phase 5 (#268).
 
@@ -75,6 +75,11 @@ Five PRs (#257, #258, #260, #261, #263) are stacked on #250's branch, which is s
 | Trezor on Android | USB transport, enrollment from the device with a mandatory address comparison, signing screen, unplug and wrong-wallet handling; a real Safe 3 completes a test-network payment | Not started |
 | Other Trezor models | Safe 5, Model T and Model One (PIN grid), then Safe 7 (encrypted protocol, pairing), each on its emulator; one real device for each model listed as supported | Not started |
 | Payments created on the phone | Coin selection, fee choice and change; every built payment passes the unchanged checker as an intended payment | Not started |
+| Address types and nonce comparison | Enrollment refuses types that no payment could use, such as `bc1z` ([§4.2](phone-verifier.md#42-payee-book)); a returned transaction that repeats a nonce is withheld ([§5.4](phone-verifier.md#54-signed-transaction-checks-relay-return-later-gate)) | Not started |
+| Receive screen | [§4.4](phone-verifier.md#44-receiving) tests in [§11.1](phone-verifier.md#111-acceptance-tests-for-phase-2d); the Trezor comparison needs the Android Trezor row | Not started |
+| Exposed keys | View and leftover warning ([§4.6](phone-verifier.md#46-exposed-keys)); the move and whole-address coin selection need payments created on the phone | Not started |
+| Backup check | Spare signer and recovery card first; the check on the owner's Trezor needs the brief, the codec and the Android Trezor row ([§4.5](phone-verifier.md#45-backup-check)) | Not started |
+| Shareable report | [§7.1](phone-verifier.md#71-shareable-report); completes piece 14 | Not started |
 | User trial | At least five people; record whether they read the summary and whether reminders lead to cancels in staged scams | Not started |
 | Backup posture | Settle [open question 5](phone-verifier.md#13-open-questions), even if v1 documents "no cross-phone restore: re-enroll from the signer QR and re-add payees with the 24 h cooling-off" | Open |
 | Release build | Gradle dependency checksum and licence verification; remove #264's bootstrap skip; reproducible release APK | Not started |
