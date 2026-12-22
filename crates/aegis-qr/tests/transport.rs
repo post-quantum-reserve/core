@@ -700,9 +700,30 @@ fn completed_but_refused_series_does_not_wedge_the_scanner() {
         err,
         Some(ScanError::Ur(UrError::Fountain(FountainError::Checksum)))
     );
+    // The corrupt series no longer pins the format: BBQr is accepted next.
+    assert_eq!(scan_after(&mut s, &series[3]), Payload::Psbt(psbt.clone()));
+
+    // Nor does a first UR frame that was refused before anything was held.
+    let mut s = Scanner::new();
+    assert!(matches!(
+        s.receive("ur:crypto-psbt/1-3/zzzz"),
+        Err(ScanError::Ur(UrError::Bytewords(_)))
+    ));
+    assert_eq!(scan_after(&mut s, &series[3]), Payload::Psbt(psbt.clone()));
+
+    // A bad frame in the middle of a UR series keeps the parts already held.
+    let mut s = Scanner::new();
+    let mut e = UrEncoder::psbt(&psbt, 60).unwrap();
+    let expected = Some(e.seq_len());
+    assert!(e.seq_len() > 2);
+    s.receive(&e.next_part()).unwrap();
+    assert!(s.receive("ur:crypto-psbt/2-99/aeaeaeae").is_err());
     assert_eq!(
-        s.receive(&good).unwrap(),
-        Progress::Complete(Payload::Psbt(psbt))
+        s.receive(&e.next_part()),
+        Ok(Progress::Incomplete {
+            received: 2,
+            expected,
+        })
     );
 }
 
