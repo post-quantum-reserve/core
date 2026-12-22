@@ -204,7 +204,9 @@ impl<T: Transport> Source for Electrum<T> {
             if b.len() % 80 != 0 {
                 return Err(proto("header length"));
             }
-            b.chunks(80).map(|c| Header::parse(c).unwrap()).collect()
+            b.chunks(80)
+                .map(|c| Header::parse(c).ok_or_else(|| proto("header")))
+                .collect::<Result<_, _>>()?
         };
         if out.len() as u64 != n || n > count as u64 {
             return Err(proto("count"));

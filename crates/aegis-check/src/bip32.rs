@@ -132,7 +132,7 @@ impl Xpub {
         // Depth is one byte: a depth-255 key has no child.
         let depth = self.depth.checked_add(1).ok_or(Bip32Error::BadKey)?;
         let mut mac =
-            Hmac::<Sha512>::new_from_slice(&self.chain_code).expect("HMAC takes any key length");
+            Hmac::<Sha512>::new_from_slice(&self.chain_code).map_err(|_| Bip32Error::BadKey)?;
         mac.update(&self.key);
         mac.update(&i.to_be_bytes());
         let out = mac.finalize().into_bytes();
