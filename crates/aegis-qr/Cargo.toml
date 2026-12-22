@@ -9,3 +9,4 @@ description = "QR transport for the Aegis phone verifier: BC-UR (crypto-psbt) an
 [dependencies]
 sha2 = { version = "=0.10.9", default-features = false }
 miniz_oxide = { version = "=0.8.9", default-features = false, features = ["with-alloc"] }
+k256 = { version = "=0.13.4", default-features = false, features = ["arithmetic"] }
