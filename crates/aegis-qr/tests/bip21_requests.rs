@@ -10,11 +10,15 @@ use aegis_qr::bip21::{is_bip21, parse_bip21, Bip21Error};
 #[test]
 fn bip21_prefix_detection_is_case_insensitive_and_trimmed() {
     assert!(is_bip21("bitcoin:"));
-    assert!(is_bip21("  \t\nBiTcOiN:175tWpb8K1S7NmH4Zx6rewF9WQrcZv245W\r\n"));
+    assert!(is_bip21(
+        "  \t\nBiTcOiN:175tWpb8K1S7NmH4Zx6rewF9WQrcZv245W\r\n"
+    ));
     assert!(!is_bip21(""));
     assert!(!is_bip21("bitcoi:"));
     assert!(!is_bip21("bitcoin;175tWpb8K1S7NmH4Zx6rewF9WQrcZv245W"));
-    assert!(!is_bip21("ethereum:0x0000000000000000000000000000000000000000"));
+    assert!(!is_bip21(
+        "ethereum:0x0000000000000000000000000000000000000000"
+    ));
 }
 
 #[test]
@@ -72,10 +76,7 @@ fn bip21_query_syntax_enforces_ascii_bounds_key_charset_and_equals_rules() {
 
     assert_eq!(parse_bip21(""), Err(Bip21Error::Size));
     assert_eq!(parse_bip21("   \t\n  "), Err(Bip21Error::Size));
-    assert_eq!(
-        parse_bip21("lightning:lnbc10u1p0"),
-        Err(Bip21Error::Syntax)
-    );
+    assert_eq!(parse_bip21("lightning:lnbc10u1p0"), Err(Bip21Error::Syntax));
     assert_eq!(
         parse_bip21(&format!("bitcoin:/{addr}")),
         Err(Bip21Error::Syntax)
@@ -83,8 +84,7 @@ fn bip21_query_syntax_enforces_ascii_bounds_key_charset_and_equals_rules() {
 
     // Raw URI ASCII byte boundaries: 0x20 (' ') and 0x7F (DEL) and raw UTF-8 >= 0x80 fail,
     // while 0x21 ('!') and 0x7E ('~') succeed.
-    let printable_bounds =
-        parse_bip21(&format!("bitcoin:{addr}?label=!~&x-1_2.3=ok=1")).unwrap();
+    let printable_bounds = parse_bip21(&format!("bitcoin:{addr}?label=!~&x-1_2.3=ok=1")).unwrap();
     assert_eq!(printable_bounds.label.as_deref(), Some("!~"));
 
     for bad_raw_uri in [
@@ -125,7 +125,9 @@ fn bip21_query_syntax_enforces_ascii_bounds_key_charset_and_equals_rules() {
 
     // Optional unknown parameters still have their percent-encoding validated.
     assert_eq!(
-        parse_bip21(&format!("bitcoin:{addr}?pj=https%3A%2F%2Fexample.com&bad=%ZZ")),
+        parse_bip21(&format!(
+            "bitcoin:{addr}?pj=https%3A%2F%2Fexample.com&bad=%ZZ"
+        )),
         Err(Bip21Error::PercentEncoding)
     );
     assert_eq!(
@@ -177,21 +179,21 @@ fn bip21_percent_decoding_rejects_every_bidi_line_and_hex_escape_abuse() {
         "%0@",
         "%`0",
         "%0`",
-        "%7F",         // U+007F DELETE (ASCII control)
-        "%D8%9C",      // U+061C ARABIC LETTER MARK
-        "%E2%80%8E",   // U+200E LEFT-TO-RIGHT MARK
-        "%E2%80%8F",   // U+200F RIGHT-TO-LEFT MARK
-        "%E2%80%A8",   // U+2028 LINE SEPARATOR
-        "%E2%80%A9",   // U+2029 PARAGRAPH SEPARATOR
-        "%E2%80%AA",   // U+202A LEFT-TO-RIGHT EMBEDDING
-        "%E2%80%AB",   // U+202B RIGHT-TO-LEFT EMBEDDING
-        "%E2%80%AC",   // U+202C POP DIRECTIONAL FORMATTING
-        "%E2%80%AD",   // U+202D LEFT-TO-RIGHT OVERRIDE
-        "%E2%80%AE",   // U+202E RIGHT-TO-LEFT OVERRIDE
-        "%E2%81%A6",   // U+2066 LEFT-TO-RIGHT ISOLATE
-        "%E2%81%A7",   // U+2067 RIGHT-TO-LEFT ISOLATE
-        "%E2%81%A8",   // U+2068 FIRST STRONG ISOLATE
-        "%E2%81%A9",   // U+2069 POP DIRECTIONAL ISOLATE
+        "%7F",       // U+007F DELETE (ASCII control)
+        "%D8%9C",    // U+061C ARABIC LETTER MARK
+        "%E2%80%8E", // U+200E LEFT-TO-RIGHT MARK
+        "%E2%80%8F", // U+200F RIGHT-TO-LEFT MARK
+        "%E2%80%A8", // U+2028 LINE SEPARATOR
+        "%E2%80%A9", // U+2029 PARAGRAPH SEPARATOR
+        "%E2%80%AA", // U+202A LEFT-TO-RIGHT EMBEDDING
+        "%E2%80%AB", // U+202B RIGHT-TO-LEFT EMBEDDING
+        "%E2%80%AC", // U+202C POP DIRECTIONAL FORMATTING
+        "%E2%80%AD", // U+202D LEFT-TO-RIGHT OVERRIDE
+        "%E2%80%AE", // U+202E RIGHT-TO-LEFT OVERRIDE
+        "%E2%81%A6", // U+2066 LEFT-TO-RIGHT ISOLATE
+        "%E2%81%A7", // U+2067 RIGHT-TO-LEFT ISOLATE
+        "%E2%81%A8", // U+2068 FIRST STRONG ISOLATE
+        "%E2%81%A9", // U+2069 POP DIRECTIONAL ISOLATE
     ] {
         assert_eq!(
             parse_bip21(&format!("bitcoin:{addr}?message={bad_val}")),

@@ -5,8 +5,8 @@
 
 use aegis_qr::cbor::{
     decode_bytes, encode_bytes, write_array_head, write_bool, write_bytes, write_head,
-    write_map_head, write_tag, write_text, write_uint, CborError, Reader, MAJOR_ARRAY,
-    MAJOR_BYTES, MAJOR_MAP, MAJOR_NEGATIVE, MAJOR_SIMPLE, MAJOR_TAG, MAJOR_TEXT, MAJOR_UNSIGNED,
+    write_map_head, write_tag, write_text, write_uint, CborError, Reader, MAJOR_ARRAY, MAJOR_BYTES,
+    MAJOR_MAP, MAJOR_NEGATIVE, MAJOR_SIMPLE, MAJOR_TAG, MAJOR_TEXT, MAJOR_UNSIGNED,
 };
 
 #[test]
@@ -89,12 +89,12 @@ fn non_canonical_overlong_and_indefinite_heads_are_refused() {
         &[0x18, 0x17],                                           // 23 in 1-byte head (min is 24)
         &[0x19, 0x00, 0x18],                                     // 24 in 2-byte head
         &[0x19, 0x00, 0xFF],                                     // 255 in 2-byte head (min is 256)
-        &[0x1A, 0x00, 0x00, 0xFF, 0xFF],                         // 65535 in 4-byte head (min is 65536)
+        &[0x1A, 0x00, 0x00, 0xFF, 0xFF], // 65535 in 4-byte head (min is 65536)
         &[0x1B, 0x00, 0x00, 0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF], // u32::MAX in 8-byte head
-        &[0x1C],                                                 // reserved info 28
-        &[0x1D],                                                 // reserved info 29
-        &[0x1E],                                                 // reserved info 30
-        &[0x1F],                                                 // indefinite / malformed info 31
+        &[0x1C],                         // reserved info 28
+        &[0x1D],                         // reserved info 29
+        &[0x1E],                         // reserved info 30
+        &[0x1F],                         // indefinite / malformed info 31
     ];
 
     for &raw in non_canonical_uints {

@@ -300,7 +300,10 @@ fn hdkey_xpub_serialization_matches_bip32_layout_and_refuses_inconsistent_origin
     // Depth-0 keys with stray parent or source fingerprints, or empty components with depth != 0.
     let mut bad_master_pfp = master_none.clone();
     bad_master_pfp.parent_fingerprint = Some(pfp);
-    assert_eq!(bad_master_pfp.to_xpub(), Err(AccountError::IncompleteOrigin));
+    assert_eq!(
+        bad_master_pfp.to_xpub(),
+        Err(AccountError::IncompleteOrigin)
+    );
 
     let mut bad_explicit_pfp = master_explicit.clone();
     bad_explicit_pfp.parent_fingerprint = Some(pfp);
@@ -843,7 +846,10 @@ fn coininfo_keypath_and_hdkey_maps_enforce_dcbor_keys_tags_and_field_bounds() {
         write_uint(&mut ci, ct);
         write_uint(&mut ci, 2);
         write_uint(&mut ci, 99);
-        assert_eq!(HdKey::from_cbor(&hdkey_with_use_info(&ci)), Err(expected_err));
+        assert_eq!(
+            HdKey::from_cbor(&hdkey_with_use_info(&ci)),
+            Err(expected_err)
+        );
     }
 
     // Duplicate map key (`3` then `3`) in dCBOR is refused (`k == prev`).
@@ -1201,7 +1207,12 @@ fn keypath_components_and_origin_depth_rules_cover_all_step_shapes_and_bounds() 
         cases.push(c);
 
         // Equal range `[[3, 3], false]`, inverted `[[4, 3], false]`, and `high == HARDENED`.
-        for (lo, hi) in [(3u64, 3u64), (4, 3), (0x8000_0000, 0x8000_0001), (0, 0x8000_0000)] {
+        for (lo, hi) in [
+            (3u64, 3u64),
+            (4, 3),
+            (0x8000_0000, 0x8000_0001),
+            (0, 0x8000_0000),
+        ] {
             let mut c = Vec::new();
             write_array_head(&mut c, 2);
             write_array_head(&mut c, 2);
@@ -1343,9 +1354,8 @@ fn v1_account_bundles_validate_all_skipped_descriptor_and_key_forms() {
     let mk_eckey = |tag: u64, curve: Option<u64>, is_priv: Option<bool>, key: Option<&[u8]>| {
         let mut e = Vec::new();
         write_tag(&mut e, tag);
-        let count = u64::from(curve.is_some())
-            + u64::from(is_priv.is_some())
-            + u64::from(key.is_some());
+        let count =
+            u64::from(curve.is_some()) + u64::from(is_priv.is_some()) + u64::from(key.is_some());
         write_map_head(&mut e, count);
         if let Some(c) = curve {
             write_uint(&mut e, 1);
@@ -1560,7 +1570,12 @@ fn v1_account_bundles_validate_all_skipped_descriptor_and_key_forms() {
     );
 
     // Disallowed nested script tags: `sh(tr)`, `sh(wsh(wpkh))`, `wsh(wpkh)`, and unknown outer 499.
-    for bad_tags in [&[400u64, 409][..], &[400, 401, 404][..], &[401, 404][..], &[499][..]] {
+    for bad_tags in [
+        &[400u64, 409][..],
+        &[400, 401, 404][..],
+        &[401, 404][..],
+        &[499][..],
+    ] {
         let mut e = Vec::new();
         for &t in bad_tags {
             write_tag(&mut e, t);
@@ -1603,35 +1618,36 @@ fn v2_descriptors_account_bundles_and_children_templates_enforce_strict_invarian
     let hd_84 = build_account_hdkey_cbor(84, 0, 0);
     let ec_02 = sec2_generator_compressed(0x02);
 
-    let mk_v2_entry = |tagged: bool, src: Option<&str>, key_count: Option<usize>, note_len: usize| {
-        let mut out = Vec::new();
-        if tagged {
-            write_tag(&mut out, 40308);
-        }
-        let map_len = u64::from(src.is_some())
-            + u64::from(key_count.is_some())
-            + if note_len > 0 { 2 } else { 0 };
-        write_map_head(&mut out, map_len);
-        if let Some(s) = src {
-            write_uint(&mut out, 1);
-            write_text(&mut out, s);
-        }
-        if let Some(kc) = key_count {
-            write_uint(&mut out, 2);
-            write_array_head(&mut out, kc as u64);
-            for _ in 0..kc {
-                write_tag(&mut out, 40303);
-                out.extend_from_slice(&hd_84);
+    let mk_v2_entry =
+        |tagged: bool, src: Option<&str>, key_count: Option<usize>, note_len: usize| {
+            let mut out = Vec::new();
+            if tagged {
+                write_tag(&mut out, 40308);
             }
-        }
-        if note_len > 0 {
-            write_uint(&mut out, 3);
-            write_text(&mut out, &"n".repeat(256));
-            write_uint(&mut out, 4);
-            write_text(&mut out, &"m".repeat(note_len));
-        }
-        out
-    };
+            let map_len = u64::from(src.is_some())
+                + u64::from(key_count.is_some())
+                + if note_len > 0 { 2 } else { 0 };
+            write_map_head(&mut out, map_len);
+            if let Some(s) = src {
+                write_uint(&mut out, 1);
+                write_text(&mut out, s);
+            }
+            if let Some(kc) = key_count {
+                write_uint(&mut out, 2);
+                write_array_head(&mut out, kc as u64);
+                for _ in 0..kc {
+                    write_tag(&mut out, 40303);
+                    out.extend_from_slice(&hd_84);
+                }
+            }
+            if note_len > 0 {
+                write_uint(&mut out, 3);
+                write_text(&mut out, &"n".repeat(256));
+                write_uint(&mut out, 4);
+                write_text(&mut out, &"m".repeat(note_len));
+            }
+            out
+        };
 
     // Valid 4-field v2 `output-descriptor` (with 256-byte name & note) succeeds; 257-byte note fails.
     let four_field_ok = mk_v2_entry(true, Some("wpkh(@0/<0;1>/*)#tjn2smvh"), Some(1), 256);
@@ -1789,7 +1805,10 @@ fn v2_descriptors_account_bundles_and_children_templates_enforce_strict_invarian
     // Inside `account-descriptor`, an untagged v2 entry is refused (`allow_untagged == false`).
     let untagged_in_bundle = mk_v2_entry(false, Some("pk(@0)"), Some(1), 0);
     assert_eq!(
-        decode_single_account(&wrap_v2_bundle(&[four_field_ok.clone(), untagged_in_bundle])),
+        decode_single_account(&wrap_v2_bundle(&[
+            four_field_ok.clone(),
+            untagged_in_bundle
+        ])),
         Err(AccountError::UnexpectedTag)
     );
 

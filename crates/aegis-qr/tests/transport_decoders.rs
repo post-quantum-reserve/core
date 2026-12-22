@@ -106,8 +106,8 @@ fn ur_type_checks_sequence_bounds_and_decoder_state_transitions() {
         Err(UrError::Fountain(FountainError::Checksum))
     );
 
-    let mut multi_enc = UrEncoder::psbt(&[b'p', b's', b'b', b't', 0xff, 1, 2, 3, 4, 5, 6, 7], 10)
-        .unwrap();
+    let mut multi_enc =
+        UrEncoder::psbt(&[b"psbt\xff".as_slice(), &[7u8; 25]].concat(), 10).unwrap();
     assert!(!multi_enc.is_single_part());
     let m1 = multi_enc.next_part();
     assert_eq!(ur::decode_single(&m1), Err(UrError::Syntax));
@@ -181,10 +181,16 @@ fn bbqr_enforces_base32_eight_char_frame_alignment_length_order_and_1295_frame_c
     );
     assert_eq!(d.progress(), Some((1, 2)));
     d.receive("B$2T0201MY").unwrap(); // 2 chars <= 8 chars
-    assert_eq!(d.result(), Some(&(FileType::Transaction, b"foobaf".to_vec())));
+    assert_eq!(
+        d.result(),
+        Some(&(FileType::Transaction, b"foobaf".to_vec()))
+    );
     // Once complete, further calls to `BbqrDecoder::receive` return `Ok(())` unchanged.
     assert_eq!(d.receive("garbage"), Ok(()));
-    assert_eq!(d.result(), Some(&(FileType::Transaction, b"foobaf".to_vec())));
+    assert_eq!(
+        d.result(),
+        Some(&(FileType::Transaction, b"foobaf".to_vec()))
+    );
 
     // Final frame arriving FIRST (out-of-order) requires earlier frames to be >= its length (`(true, false)`).
     let mut d_ooo = BbqrDecoder::new();
@@ -201,10 +207,7 @@ fn bbqr_enforces_base32_eight_char_frame_alignment_length_order_and_1295_frame_c
 
     // Corrupted Zlib stream fails `finish()` with `BbqrError::Inflate` and resets the decoder.
     let mut d_bad_z = BbqrDecoder::new();
-    assert_eq!(
-        d_bad_z.receive("B$ZT010077777777"),
-        Err(BbqrError::Inflate)
-    );
+    assert_eq!(d_bad_z.receive("B$ZT010077777777"), Err(BbqrError::Inflate));
     assert_eq!(d_bad_z.progress(), None);
 
     // `bbqr::split` exact boundaries: empty data, sub-alignment `max_data_chars`, and 1,295 vs 1,296 frames.
@@ -224,10 +227,7 @@ fn bbqr_enforces_base32_eight_char_frame_alignment_length_order_and_1295_frame_c
     for f in &frames_1295 {
         d_1295.receive(f).unwrap();
     }
-    assert_eq!(
-        d_1295.result(),
-        Some(&(FileType::Transaction, data_1295))
-    );
+    assert_eq!(d_1295.result(), Some(&(FileType::Transaction, data_1295)));
 
     let data_1296 = vec![0xabu8; 1296];
     assert!(bbqr::split(&data_1296, FileType::Transaction, Encoding::Hex, 2).is_none());
@@ -261,7 +261,10 @@ fn fountain_part_cbor_header_mismatches_duplicate_suppression_and_wrap_completio
     };
     let mut trailing_part = valid_part.to_cbor();
     trailing_part.push(0);
-    assert_eq!(Part::from_cbor(&trailing_part), Err(CborError::TrailingData));
+    assert_eq!(
+        Part::from_cbor(&trailing_part),
+        Err(CborError::TrailingData)
+    );
 
     // `FountainDecoder::validate` checks all 4 header tuple elements `(seq_len, message_len, checksum, data.len())`.
     // For `(seq_len = 2, message_len = 5)`, both `data.len() = 3` and `data.len() = 4` are individually valid!
@@ -401,10 +404,7 @@ fn scanner_enforces_exact_frame_and_message_bounds_and_recovers_across_modes() {
 
     // BBQr `FileType::Psbt` (`B$HP...`) carrying non-PSBT bytes fails with `KindMismatch` and resets.
     let mut s = Scanner::new();
-    assert_eq!(
-        s.receive("B$HP010002000000"),
-        Err(ScanError::KindMismatch)
-    );
+    assert_eq!(s.receive("B$HP010002000000"), Err(ScanError::KindMismatch));
     assert_eq!(
         s.receive("02000000"),
         Ok(Progress::Complete(Payload::Transaction(vec![2, 0, 0, 0])))
@@ -471,9 +471,9 @@ fn bytewords_text_crc32_and_xoshiro_cover_published_vectors_and_edge_cases() {
             "{bad_len:?}"
         );
     }
-    // Non-letters and unassigned letter pair `"aa"` -> `UnknownWord`; wrong CRC -> `Checksum`.
+    // Non-letters and unassigned letter pair `"ab"` -> `UnknownWord`; wrong CRC -> `Checksum`.
     for bad_word in [
-        "1eaeaeae", "a1aeaeae", "`eaeaeae", "{eaeaeae", "@eaeaeae", "[eaeaeae", "aaaeaeae",
+        "1eaeaeae", "a1aeaeae", "`eaeaeae", "{eaeaeae", "@eaeaeae", "[eaeaeae", "abaeaeae",
     ] {
         assert_eq!(
             bytewords::decode_minimal(bad_word),
@@ -502,7 +502,9 @@ fn bytewords_text_crc32_and_xoshiro_cover_published_vectors_and_edge_cases() {
     assert_eq!(hex_decode("a"), Err(TextError::Length));
     assert_eq!(hex_decode_upper("0a"), Err(TextError::Character));
     assert_eq!(hex_decode_upper("A0f0"), Err(TextError::Character));
-    for bad_hex in ["/0", "0/", ":0", "0:", "@0", "0@", "G0", "0G", "`0", "0`", "g0", "0g"] {
+    for bad_hex in [
+        "/0", "0/", ":0", "0:", "@0", "0@", "G0", "0G", "`0", "0`", "g0", "0g",
+    ] {
         assert_eq!(hex_decode(bad_hex), Err(TextError::Character), "{bad_hex}");
     }
 
@@ -560,7 +562,9 @@ fn bytewords_text_crc32_and_xoshiro_cover_published_vectors_and_edge_cases() {
             "{bad_b64_len:?}"
         );
     }
-    for bad_b64_char in ["Zg=a", "Z=aa", "@AAA", "[AAA", "`AAA", "{AAA", "-AAA", "_AAA"] {
+    for bad_b64_char in [
+        "Zg=a", "Z=aa", "@AAA", "[AAA", "`AAA", "{AAA", "-AAA", "_AAA",
+    ] {
         assert_eq!(
             base64_decode(bad_b64_char),
             Err(TextError::Character),
