@@ -2,7 +2,7 @@
 
 Status as of 2026-12-17 (`main` at `ffc3d37`), from the open issues and pull requests; the BLAKE3 entries are as of 2026-12-22. This page records state and order. It decides nothing: rules live in [`ARCHITECTURE.md`](../ARCHITECTURE.md), the [wave 2 specification](../rfcs/specs/wave2-tier1-consensus.md) and the [Constitution](../CONSTITUTION.md). The Aegis phone verifier is a separate product with its own [roadmap](../aegis/roadmap.md). PR heads move with each review round, so the tables give exit gates rather than commit hashes.
 
-Testnet v0 needs seven locked Lean specifications and a node that does not exist yet. One specification is done and two are in review. The critical path runs through the wire codec (#87, PR #116) and the emission re-lock, then SpendSpec, then `crates/node` (#86). The first node slices can start in parallel once AsertSpec (#254) merges. Everything after Testnet v0 is specified in outline and has no pull requests yet.
+Testnet v0 needs seven locked Lean specifications and a node that does not exist yet. One specification is locked and proved but not yet admitted, and two are in review. The critical path runs through the wire codec (#87, PR #116) and the emission re-lock, then SpendSpec, then `crates/node` (#86). The first node slices can start in parallel once AsertSpec (#254) merges. Everything after Testnet v0 is specified in outline and has no pull requests yet.
 
 ```mermaid
 flowchart TD
