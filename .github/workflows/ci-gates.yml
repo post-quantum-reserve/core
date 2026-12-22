@@ -32,6 +32,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           # Without the merge_group fallback an empty ref would check out the queued tree itself.
+          # In the queue, base_sha is main or the entry ahead, which must pass and merge first.
           ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           path: base
           persist-credentials: false
@@ -462,6 +463,11 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
             if ! [[ "$QUEUE_REF" =~ ^refs/heads/gh-readonly-queue/main/pr-([0-9]+)-[0-9a-f]{40}$ ]]; then
               echo "::error::Cannot read the PR number from merge queue ref '$QUEUE_REF'."
+              exit 1
+            fi
+            # One label lookup may only cover one PR: the entry must be a single commit on its base.
+            if [ "$(git rev-parse "$HEAD_SHA^1")" != "$BASE_SHA" ]; then
+              echo "::error::Merge queue entry is not a single commit on its base; it may hold several PRs."
               exit 1
             fi
             PR_LABELS=$(gh api "repos/$GITHUB_REPOSITORY/pulls/${BASH_REMATCH[1]}" --jq '[.labels[].name] | join(",")')
