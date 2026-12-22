@@ -71,7 +71,7 @@ class MainActivity : Activity() {
         super.onPause()
         camera?.stop()
         // Never resume a cached QR. Showing it again requires a fresh check.
-        if (qr != null) reset { home() }
+        if (qr != null) resetHome()
     }
 
     override fun onResume() {
@@ -107,6 +107,12 @@ class MainActivity : Activity() {
         stack.clear()
         stack.addLast { home() }
         go(screen)
+    }
+
+    /** Back to a home screen with nothing under it, so Back leaves the app. */
+    private fun resetHome() {
+        stack.clear()
+        go { home() }
     }
 
     private fun show(screen: () -> Unit) {
@@ -197,7 +203,7 @@ class MainActivity : Activity() {
                 runCatching {
                     authenticate("Recover the latest ledger", Aegis.signer()) { signer ->
                         runCatching { Aegis.recover(checkNotNull(signer)) }
-                            .onSuccess { reset { home() } }
+                            .onSuccess { resetHome() }
                             .onFailure { toast(it.message ?: "Recovery refused.") }
                     }
                 }.onFailure { toast("Recovery unavailable.") }
@@ -207,7 +213,7 @@ class MainActivity : Activity() {
         if (v.optString("result") == "error") {
             // Never read a failed view as "nothing enrolled".
             text("HOLD. Aegis could not read its state: ${v.optString("error")}", color = Ui.RED)
-            button("Try again") { reset { home() } }
+            button("Try again") { resetHome() }
             return@page
         }
         val enroll = v.optJSONObject("enroll")
@@ -279,7 +285,7 @@ class MainActivity : Activity() {
             val d = desc.text.toString()
             val n = net.text.toString().trim()
             withAuth("Enroll account", { h, s -> Native.appEnroll(h, s, d, n, Aegis.now()) }) { r ->
-                if (r.optString("result") == "ok") reset { home() } else toast(r.optString("error"))
+                if (r.optString("result") == "ok") resetHome() else toast(r.optString("error"))
             }
         }
     }
@@ -549,9 +555,9 @@ class MainActivity : Activity() {
             .setTitle("Discard this payment?")
             .setMessage("Nothing was reserved or shown to the signer. If you did not ask the computer for this payment, treat the computer as compromised and do not approve anything on the hardware wallet for it.")
             .setPositiveButton("Discard, computer may be compromised") { _, _ ->
-                saveEvidence(psbt, s, "not-intended-compromised"); reset { home() }
+                saveEvidence(psbt, s, "not-intended-compromised"); resetHome()
             }
-            .setNegativeButton("Discard") { _, _ -> saveEvidence(psbt, s, "not-intended"); reset { home() } }
+            .setNegativeButton("Discard") { _, _ -> saveEvidence(psbt, s, "not-intended"); resetHome() }
             .show()
     }
 
@@ -571,7 +577,7 @@ class MainActivity : Activity() {
         text("Nothing has been shown to the signer. The phone will remind you before ${Ui.time(a.getLong("release_at"))}.")
         text("Scammers often push for urgent payments. If anyone is rushing you, cancel.", color = Ui.AMBER)
         button("Cancel payment") { cancel(txid) }
-        button("Home") { reset { home() } }
+        button("Home") { resetHome() }
     }
 
     private fun cancel(txid: String) {
@@ -589,13 +595,13 @@ class MainActivity : Activity() {
     /** After a refusal the ledger may have changed (a spend voided an
      * approval, or recovery is needed): never leave stale buttons up. */
     private fun refreshApprovals() {
-        if (!Aegis.ready()) reset { home() } else reset { approvals() }
+        if (!Aegis.ready()) resetHome() else reset { approvals() }
     }
 
     // ------------------------------------------------------------ Relay (§3.1) and the signer's return (§5.4)
 
     private fun relay(txid: String, psbt: ByteArray) {
-        if (!Aegis.ready()) return reset { home() }
+        if (!Aegis.ready()) return resetHome()
         val ui = Ui(this)
         ui.title("Scan this with your signer")
         ui.text("Only this PSBT goes to the signer. Check the signer's screen shows the same payee address and amount.")
@@ -607,7 +613,7 @@ class MainActivity : Activity() {
         ui.button("Show as BBQr (Coldcard Q)") { if (!d.showBbqr(psbt, true)) toast("Too large for BBQr.") }
         ui.button("Show as BC-UR") { if (!d.showUr(psbt)) toast("Too large for a BC-UR QR.") }
         ui.button("Scan the signer's result") { reset { scan(Purpose.Signed(txid)) } }
-        ui.button("Home") { reset { home() } }
+        ui.button("Home") { resetHome() }
         setContentView(ui.scroll())
     }
 

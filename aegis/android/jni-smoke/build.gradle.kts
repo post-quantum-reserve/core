@@ -45,10 +45,24 @@ tasks.register("shippedComponents") {
     // A licence gate input: always regenerate, never trust an old list.
     outputs.upToDateWhen { false }
     doLast {
-        val ids = classpaths.flatMap { it.get().incoming.resolutionResult.allComponents }
-            .mapNotNull { it.id as? org.gradle.api.artifacts.component.ModuleComponentIdentifier }
-            .map { "${it.group}:${it.module}:${it.version}" }
-            .toSortedSet()
+        // Only Maven components are checked against deny.toml, so anything
+        // else on these classpaths (a local jar, another project) fails here
+        // rather than reaching the APK unchecked.
+        val ids = sortedSetOf<String>()
+        for (c in classpaths) {
+            val conf = c.get()
+            val local = conf.allDependencies.withType(org.gradle.api.artifacts.FileCollectionDependency::class.java)
+            if (local.isNotEmpty()) {
+                throw GradleException("${conf.name}: file dependencies bypass the licence gate; use a verified Maven component.")
+            }
+            val result = conf.incoming.resolutionResult
+            for (comp in result.allComponents) {
+                if (comp == result.root) continue
+                val id = comp.id as? org.gradle.api.artifacts.component.ModuleComponentIdentifier
+                    ?: throw GradleException("${conf.name}: ${comp.id.displayName} is not a Maven component; the licence gate checks only those.")
+                ids += "${id.group}:${id.module}:${id.version}"
+            }
+        }
         out.get().asFile.writeText(ids.joinToString("\n", postfix = "\n"))
     }
 }
