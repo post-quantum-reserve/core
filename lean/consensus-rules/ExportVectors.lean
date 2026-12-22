@@ -1,0 +1,105 @@
+/-
+ExportVectors.lean
+
+Emits `vectors/asert_vectors.json`: ASERT targets, compact `n_bits` cases and
+timestamp-validity cases computed by the definitions in `AsertSpec.lean`.
+
+* `asert` is replayed in Rust by
+  `crates/adversary-sim/tests/asert_vectors.rs` against the non-consensus
+  `asert_next_target_u256` prototype (sample parity only).
+* `nbits`, `compress` and `timestamps` have no Rust implementation yet; the
+  consensus mirror is #86's `crates/core-types` `U256` kernel.
+-/
+
+import ConsensusRules
+
+open ConsensusRules
+
+def hexDigits (n : Nat) : String := String.ofList (Nat.toDigits 16 n)
+
+def hexNat (n : Nat) : String := "\"0x" ++ hexDigits n ++ "\""
+
+def joinWith (sep : String) : List String → String
+  | [] => ""
+  | [x] => x
+  | x :: xs => x ++ sep ++ joinWith sep xs
+
+def intStr (i : Int) : String := if 0 ≤ i then toString i.toNat else "-" ++ toString (-i).toNat
+
+/-- JSON braces, kept out of string literals so `repo_lint.py` L005 sees no
+interpolation-like `{...}`. -/
+def lbrace : String := Char.toString (Char.ofNat 123)
+def rbrace : String := Char.toString (Char.ofNat 125)
+
+def boolStr (b : Bool) : String := if b then "true" else "false"
+
+def H : Int := ASERT_HALF_LIFE_SECS
+
+/-- `(anchor, height_delta, time_delta)` samples: schedule, ±1 s, window
+edges, half-life multiples, clamps and the `2⁴⁰` timestamp ceiling. -/
+def asertInputs : List (Nat × Nat × Int) :=
+  let anchors : List Nat := [1, 2 ^ 32 + 12345, 2 ^ 200, 0x123456 * 2 ^ 200, 2 ^ 251, MAX_TARGET]
+  let drifts : List Int := [0, 1, -1, 119, -119, 86400, -86400, H - 1, -(H - 1), H, -H, H + 1,
+    -H - 1, H + 86400, 5 * H + 100000, 2 * H + 54321, -2 * H - 54321, 10 * H, -10 * H, 252 * H, -252 * H, 300 * H, -300 * H]
+  let heights : List Nat := [0, 1, 1440, 1000000]
+  (anchors.flatMap fun a => heights.flatMap fun hd =>
+    drifts.map fun d => ((a, hd, d + (hd : Int) * (TARGET_SPACING_SECS : Int)) : Nat × Nat × Int)) ++
+  [(MAX_TARGET, 0, (MAX_CONSENSUS_TIMESTAMP : Int)), (MAX_TARGET, 2 ^ 32, 0),
+   (1, 0, (MAX_CONSENSUS_TIMESTAMP : Int)), (2 ^ 200, 2 ^ 32, (MAX_CONSENSUS_TIMESTAMP : Int)),
+   -- valid-chain drift extreme (six blocks per second up to `2⁴⁰`, §3.3.1 step 1)
+   (MAX_TARGET, 6 * 2 ^ 40, 0), (MAX_TARGET, 6 * 2 ^ 40, (MAX_CONSENSUS_TIMESTAMP : Int)),
+   -- `120 × height_delta` above `i64::MAX`: a 64-bit product overflows here
+   (MAX_TARGET, 2 ^ 62, 0), (MAX_TARGET, 2 ^ 62, (MAX_CONSENSUS_TIMESTAMP : Int))]
+
+def asertJson : (Nat × Nat × Int) → String
+  | (a, hd, td) =>
+    lbrace ++ "\"anchor\":" ++ hexNat a ++ ",\"height_delta\":" ++ toString hd ++
+    ",\"time_delta\":" ++ intStr td ++ ",\"expected\":" ++ hexNat (asertNextTarget a hd td) ++ rbrace
+
+def nbitsInputs : List Nat :=
+  [0, MIN_NBITS, MAX_NBITS, 0x01800000, 0x01007fff, 0x02008000, 0x03123456, 0x04123456,
+   0x05009234, 0x1d00ffff, 0x1f7fffff, 0x20100000, 0x20100001, 0x207fffff, 0x21010000,
+   0x01012345, 0x02010000, 0x03000001, 0x04000080, 0x0400ffff, 0x00800000, 0x217fffff]
+
+def nbitsJson (n : Nat) : String :=
+  lbrace ++ "\"n_bits\":" ++ toString n ++ ",\"canonical\":" ++ boolStr (canonicalNBits n) ++
+  ",\"expand\":" ++ hexNat (expand n) ++ rbrace
+
+def compressInputs : List Nat :=
+  [1, 2, 127, 128, 255, 256, 0x7fff, 0x8000, 0xffff, 0x10000, 0x7fffff, 0x800000, 0xffffff,
+   0x1000000, 0x1000001, 0x7fffffff, 0x80000000, 2 ^ 200 + 1, 2 ^ 248 - 1, 2 ^ 248, MAX_TARGET - 1,
+   MAX_TARGET]
+
+def compressJson (t : Nat) : String :=
+  lbrace ++ "\"target\":" ++ hexNat t ++ ",\"n_bits\":" ++ toString (compress t) ++
+  ",\"expand\":" ++ hexNat (expand (compress t)) ++ rbrace
+
+def timestampInputs : List (List Nat × Nat) :=
+  let inc := List.range 11
+  [([0], 0), ([0], 1), ([5], 5), ([0, 1], 1), ([0, 1], 2), ([0, 1, 2], 2), ([0, 1, 2], 1),
+   (inc, 5), (inc, 6), (inc ++ List.replicate 5 11, 11), (inc ++ List.replicate 6 11, 11),
+   (inc ++ List.replicate 6 11, 12), ([0, 1, 2], MAX_CONSENSUS_TIMESTAMP),
+   ([0, 1, 2], MAX_CONSENSUS_TIMESTAMP + 1), ([], 7)]
+
+def listJson (ts : List Nat) : String := "[" ++ joinWith "," (ts.map toString) ++ "]"
+
+def timestampJson : (List Nat × Nat) → String
+  | (ts, t) =>
+    lbrace ++ "\"ancestors\":" ++ listJson ts ++ ",\"candidate\":" ++ toString t ++
+    ",\"mtp11\":" ++ toString (mtp11 ts) ++ ",\"valid\":" ++ boolStr (timestampValid ts t) ++ rbrace
+
+def jsonSection (name : String) (rows : List String) : String :=
+  "  \"" ++ name ++ "\": [\n    " ++ joinWith ",\n    " rows ++ "\n  ]"
+
+def main : IO Unit := do
+  -- Refuse to emit if a vector breaks a proved property.
+  for (a, hd, td) in asertInputs do
+    let r := asertNextTarget a hd td
+    unless 1 ≤ r && r ≤ MAX_TARGET && canonicalNBits (compress r) do
+      throw (IO.userError s!"asert vector out of range: {a} {hd} {td}")
+  IO.println (lbrace ++ "\n  \"schema\": \"asert_vectors/v1\",\n  \"spec\": " ++
+    "\"rfcs/specs/wave2-tier1-consensus.md v5.4 section 3.2, 3.3, 3.3.1\",\n" ++
+    jsonSection "asert" (asertInputs.map asertJson) ++ ",\n" ++
+    jsonSection "nbits" (nbitsInputs.map nbitsJson) ++ ",\n" ++
+    jsonSection "compress" (compressInputs.map compressJson) ++ ",\n" ++
+    jsonSection "timestamps" (timestampInputs.map timestampJson) ++ "\n" ++ rbrace)

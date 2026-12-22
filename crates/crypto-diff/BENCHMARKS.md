@@ -15,7 +15,7 @@ A full block holds at most **264** single-signature inputs. For both candidate F
   - RustCrypto `slh-dsa` (`=0.2.0`) via `verify_slh`
   - `integritychain/fips205` (`=0.5.0`) via `verify_fips`
 - **Inputs:** 264 distinct `(public_key, message, signature)` triples per scheme (`32`-byte public key, `32`-byte message, `7,856`-byte signature), derived deterministically from fixed `SplitMix64` seeds in **pure FIPS 205 mode** with an **empty context** (`ctx = b""`). Pairwise distinctness of all 264 public keys, messages, and signatures is asserted before timing starts.
-- **Timed boundary:** Key generation and signing are parallelized across all available cores and run **outside** the timed section. Only the 264 verification calls run inside `Instant::now()..start.elapsed()`, and every run asserts that all 264 verification results are `true`.
+- **Timed boundary:** Key generation and signing are parallelized across all available cores and run **outside** the timed section. The `one_thread` time covers only the 264 verification calls. The `all_cores` time also includes the threads meeting at the start and end barriers, so it can read slightly high but never low. In both modes every run asserts that all 264 verification results are `true`.
 - **Adversarial block check:** Outside the timed runs, a 264-signature block whose final (264th) signature has a flipped bit is verified in both one-thread and all-cores modes for every `(scheme, implementation)` pair and asserted to be rejected.
 - **Concurrency modes:**
   - `one_thread`: sequential verification on `1` thread.
