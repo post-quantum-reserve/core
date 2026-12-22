@@ -31,8 +31,9 @@ below carries the matching explicit check `∀ s ∈ π, s.length = 32` and
 rejects any proof containing a sibling of another length.
 
 `leaf_count` is caller-supplied and not authenticated by the verifier
-(same caveat as the Rust doc comment). All theorems are stated for a fixed,
-committed `n = leaves.length`.
+(same caveat as the Rust doc comment). The theorems are stated against a
+fixed committed tree with `n = leaves.length`. `PaddingStmt` covers a claimed
+count of the same depth and `CrossDepthSoundnessStmt` one of another depth.
 -/
 
 namespace DomainMerkle
@@ -189,11 +190,12 @@ abbrev BindingCollision (H : UInt8 → List UInt8 → Digest) (leaves : List (Li
 
 /-! ## Normative statements
 
-The four propositions below are the normative claims of this
-specification. They live in this file — the file the G1 spec-lock
+The four propositions below, and `CrossDepthSoundnessStmt` after them,
+are the normative claims of this specification. They live in this file — the file the G1 spec-lock
 covers — so that weakening any of them trips the lock; only their
 proofs live in `DomainMerkleProofs.lean` (`completeness_stmt`,
-`soundness_stmt`, `binding_stmt`, `padding_stmt`). Each statement
+`soundness_stmt`, `binding_stmt`, `padding_stmt`,
+`cross_depth_soundness_stmt`). Each statement
 takes the hash contract `(∀ t data, (H t data).length = 32)` as an
 explicit hypothesis; collision resistance is never assumed —
 soundness, binding and padding are stated as extraction of an
@@ -240,5 +242,81 @@ def PaddingStmt (H : UInt8 → List UInt8 → Digest) : Prop :=
     verify H bytes i n' π (root H leaves) = true →
     depth n' = depth leaves.length →
     leaves.length ≤ i → Nonempty (OpeningCollision H leaves bytes i π)
+
+/-! ## Cross-depth openings
+
+`leaf_count` is caller-supplied, so a claimed count can have another depth
+than the committed tree. Aligned at the root, the presented fold and the
+committed tree then end on different levels, and one side is a leaf-level
+digest (tag `0x00`, or the sentinel's `0x02`) where the other is an internal
+node (tag `0x01`). The definitions below name exactly that pair of hash calls. -/
+
+/-- The level `k` steps above `L`. -/
+def levelUp (H : UInt8 → List UInt8 → Digest) : Nat → List Digest → List Digest
+  | 0, L => L
+  | k + 1, L => levelUp H k (nextLevel H L)
+
+/-- The running digest after the first `k` siblings of `π`. -/
+def runningDigest (H : UInt8 → List UInt8 → Digest) (bytes : List UInt8) (i : Nat)
+    (π : List Digest) (k : Nat) : Digest :=
+  foldProof H (leafDigest H bytes) i (π.take k)
+
+/-- Proof shorter than the committed depth, by `k + 1` levels. The claimed leaf
+sits where the committed tree has the internal node `i` of level `k + 1`:
+either the leaf call collides with that node's call, or two node calls
+collide on the path above it. -/
+def ShallowHit (H : UInt8 → List UInt8 → Digest) (leaves : List (List UInt8))
+    (bytes : List UInt8) (i : Nat) (π : List Digest) (k : Nat)
+    (w : CollisionWitness H) : Prop :=
+  WitnessAt w leafTag bytes nodeTag
+    (nthOr (paddingDigest H) (2 * i) (levelUp H k (paddedLeaves H leaves)) ++
+      nthOr (paddingDigest H) (2 * i + 1) (levelUp H k (paddedLeaves H leaves))) ∨
+  OnPath H (levelUp H (k + 1) (paddedLeaves H leaves)) i (leafDigest H bytes) π w
+
+/-- Proof longer than the committed depth, by `k + 1` levels. The presented
+node computed from sibling `k` sits at leaf position `i / 2 ^ (k + 1)` of the
+committed tree: either its call collides with the call for the real leaf (or
+the sentinel) there, or two node calls collide on the path above it. -/
+def DeepHit (H : UInt8 → List UInt8 → Digest) (leaves : List (List UInt8))
+    (bytes : List UInt8) (i : Nat) (π : List Digest) (k : Nat)
+    (w : CollisionWitness H) : Prop :=
+  (if i / 2 ^ (k + 1) < leaves.length then
+    WitnessAt w nodeTag
+      (nodeInput (runningDigest H bytes i π k) (nthOr [] k π) (i / 2 ^ k))
+      leafTag (nthOr [] (i / 2 ^ (k + 1)) leaves)
+   else
+    WitnessAt w nodeTag
+      (nodeInput (runningDigest H bytes i π k) (nthOr [] k π) (i / 2 ^ k))
+      paddingTag []) ∨
+  OnPath H (paddedLeaves H leaves) (i / 2 ^ (k + 1))
+    (runningDigest H bytes i π (k + 1)) (π.drop (k + 1)) w
+
+/-- The collision sits on this opening's path, at or above the level where
+the shorter of the two trees ends. An accepted `π` has the claimed depth, so
+its length says which tree that is. Equal depths are `OpeningHit`'s case. -/
+def CrossDepthHit (H : UInt8 → List UInt8 → Digest) (leaves : List (List UInt8))
+    (bytes : List UInt8) (i : Nat) (π : List Digest) (w : CollisionWitness H) : Prop :=
+  if π.length < depth leaves.length then
+    ShallowHit H leaves bytes i π (depth leaves.length - π.length - 1) w
+  else if depth leaves.length < π.length then
+    DeepHit H leaves bytes i π (π.length - depth leaves.length - 1) w
+  else False
+
+abbrev CrossDepthCollision (H : UInt8 → List UInt8 → Digest) (leaves : List (List UInt8))
+    (bytes : List UInt8) (i : Nat) (π : List Digest) :=
+  {w : CollisionWitness H // CrossDepthHit H leaves bytes i π w}
+
+/-- **Cross-depth soundness.** Acceptance against the true root under a claimed
+`leaf_count` of another depth always yields a collision of `H` on this
+opening's path. Membership is no alternative here: even a committed leaf
+cannot be opened at the wrong depth without one. This is the statement that
+needs `leafTag ≠ nodeTag`; it fails if the two are equal
+(`cross_depth_fails_if_node_tag_is_leaf_tag`). -/
+def CrossDepthSoundnessStmt (H : UInt8 → List UInt8 → Digest) : Prop :=
+  ∀ (_hlen : ∀ t data, (H t data).length = 32) (leaves : List (List UInt8))
+    (bytes : List UInt8) (i n' : Nat) (π : List Digest),
+    verify H bytes i n' π (root H leaves) = true →
+    depth n' ≠ depth leaves.length →
+    Nonempty (CrossDepthCollision H leaves bytes i π)
 
 end DomainMerkle

@@ -12,7 +12,8 @@ that `bytes = leaves[i]` or an explicit `CollisionWitness H`.
 shape, and `bindingExtract` derives binding (two accepted openings of
 different leaves at one index give a collision, with the two proofs
 quantified independently). `paddingExtract` covers every overstated
-`leaf_count` of the same depth as the true count. No
+`leaf_count` of the same depth as the true count, and `crossDepthExtract`
+every `leaf_count` of another depth. No
 collision-resistance assumption and no custom axioms are used; the only
 hypothesis on `H` is the 32-byte output-length contract of the Rust
 signature `Fn(u8, &[u8]) -> [u8; 32]`, needed so that the node encoding
@@ -646,9 +647,8 @@ the `merkle.rs` doc comment calls out), acceptance at a padding index
 the extraction's base case, a collision of the claimed leaf digest with
 the padding sentinel `H 0x02 []`. Same depth is what matters: it forces
 `π.length = depth n`, so the attacker's fold and the honest fold have the
-same number of levels and `extractD` applies unchanged. (Counts of
-*greater* depth change the fold length and are outside the
-fixed-committed-`n` statement issue #56 asks for.) -/
+same number of levels and `extractD` applies unchanged. (Counts of another
+depth change the fold length; `crossDepthExtract` covers them.) -/
 def paddingExtract (hlen : ∀ t data, (H t data).length = 32)
     (leaves : List (List UInt8)) (bytes : List UInt8) (i n' : Nat) (π : List Digest)
     (h : verify H bytes i n' π (root H leaves) = true)
@@ -714,5 +714,332 @@ theorem singleton_locality (a b : List UInt8)
     (w : OpeningCollision H [a] b 0 []) : WitnessAt w.val leafTag b leafTag a := by
   have hw := w.property
   simpa [OpeningHit, OnPath, nthOr] using hw
+
+/-! ## Cross-depth soundness -/
+
+theorem levelUp_succ (k : Nat) : ∀ L : List Digest,
+    levelUp H (k + 1) L = nextLevel H (levelUp H k L) := by
+  induction k with
+  | zero => intro L; rfl
+  | succ k ih => intro L; exact ih (nextLevel H L)
+
+theorem levelUp_length (d : Nat) : ∀ (k : Nat) (L : List Digest),
+    L.length = 2 ^ (d + k) → (levelUp H k L).length = 2 ^ d
+  | 0, _, h => h
+  | k + 1, L, h => by
+      refine levelUp_length d k (nextLevel H L) ?_
+      have hp := pow2_succ (d + k)
+      rw [nextLevel_length, h, ← Nat.add_assoc, hp]
+      omega
+
+theorem levelUp_length32 (hlen : ∀ t data, (H t data).length = 32) :
+    ∀ (k : Nat) (L : List Digest), (∀ x ∈ L, x.length = 32) →
+      ∀ x ∈ levelUp H k L, x.length = 32
+  | 0, _, h => h
+  | k + 1, L, _ => levelUp_length32 hlen k (nextLevel H L) (nextLevel_length32 hlen L)
+
+theorem rootFrom_levelUp (d : Nat) : ∀ (k : Nat) (L : List Digest),
+    rootFrom H (d + k) L = rootFrom H d (levelUp H k L)
+  | 0, _ => rfl
+  | k + 1, L => rootFrom_levelUp d k (nextLevel H L)
+
+/-- Node `i` of the next level is the node call on entries `2i` and `2i + 1`. -/
+theorem nthOr_nextLevel_children {L : List Digest} {i : Nat}
+    (heven : L.length % 2 = 0) (hi : 2 * i < L.length) :
+    nthOr (paddingDigest H) i (nextLevel H L) =
+      H nodeTag (nthOr (paddingDigest H) (2 * i) L ++
+        nthOr (paddingDigest H) (2 * i + 1) L) := by
+  have h := nthOr_nextLevel (H := H) L (2 * i) heven hi
+  have hdiv : 2 * i / 2 = i := by omega
+  have hmod : 2 * i % 2 = 0 := by omega
+  rw [hdiv] at h
+  rw [h]
+  simp [combine, sibIdx, nodeDigest, hmod]
+
+theorem combine_eq_nodeInput (cur s : Digest) (i : Nat) :
+    combine H cur s i = H nodeTag (nodeInput cur s i) := by
+  unfold combine nodeInput nodeDigest
+  split <;> rfl
+
+/-- Folding `π` is folding its first `k` siblings, then the rest. -/
+theorem foldProof_split : ∀ (k : Nat) (π : List Digest) (cur : Digest) (i : Nat),
+    k ≤ π.length →
+    foldProof H cur i π =
+      foldProof H (foldProof H cur i (π.take k)) (i / 2 ^ k) (π.drop k)
+  | 0, π, cur, i, _ => by simp [foldProof]
+  | k + 1, [], _, _, h => by simp at h
+  | k + 1, s :: rest, cur, i, h => by
+      have ih := foldProof_split k rest (combine H cur s i) (i / 2) (by simpa using h)
+      have hdiv : i / 2 ^ (k + 1) = i / 2 / 2 ^ k := by
+        rw [pow2_succ, Nat.div_div_eq_div_mul]
+      rw [hdiv]
+      exact ih
+
+/-- The running digest after sibling `k` is the node call on the running
+digest before it. -/
+theorem foldProof_take_succ : ∀ (k : Nat) (π : List Digest) (cur : Digest) (i : Nat),
+    k < π.length →
+    foldProof H cur i (π.take (k + 1)) =
+      H nodeTag (nodeInput (foldProof H cur i (π.take k)) (nthOr [] k π) (i / 2 ^ k))
+  | _, [], _, _, h => by simp at h
+  | 0, s :: rest, cur, i, _ => by
+      simp [foldProof, nthOr, combine_eq_nodeInput]
+  | k + 1, s :: rest, cur, i, h => by
+      have ih := foldProof_take_succ k rest (combine H cur s i) (i / 2) (by simpa using h)
+      have hdiv : i / 2 ^ (k + 1) = i / 2 / 2 ^ k := by
+        rw [pow2_succ, Nat.div_div_eq_div_mul]
+      rw [hdiv]
+      exact ih
+
+/-- Claimed depth below the committed depth. The two folds are aligned at the
+root, so the claimed leaf meets a committed internal node. -/
+def shallowExtract (hlen : ∀ t data, (H t data).length = 32)
+    (leaves : List (List UInt8)) (bytes : List UInt8) (i : Nat) (π : List Digest) (k : Nat)
+    (hd : depth leaves.length = π.length + (k + 1)) (hi : i < 2 ^ π.length)
+    (hfold : foldProof H (leafDigest H bytes) i π = root H leaves) :
+    {w : CollisionWitness H // ShallowHit H leaves bytes i π k w} := by
+  have hfold' : foldProof H (leafDigest H bytes) i π =
+      rootFrom H π.length (levelUp H (k + 1) (paddedLeaves H leaves)) := by
+    rw [hfold, ← rootFrom_levelUp, ← hd]
+    rfl
+  have hpad : (paddedLeaves H leaves).length = 2 ^ (π.length + (k + 1)) := by
+    rw [paddedLeaves_length, hd]
+  rcases extractD hlen π.length (levelUp H (k + 1) (paddedLeaves H leaves)) i
+      (leafDigest H bytes) π (levelUp_length _ _ _ hpad) hi rfl hfold'
+      (levelUp_length32 hlen _ _ (paddedLeaves_length32 hlen leaves)) (hlen _ _)
+    with hcur | hwit
+  · have hbelow : (levelUp H k (paddedLeaves H leaves)).length = 2 * 2 ^ π.length := by
+      rw [← pow2_succ]
+      apply levelUp_length
+      rw [hpad]
+      congr 1
+      omega
+    rw [levelUp_succ, nthOr_nextLevel_children (by omega) (by omega)] at hcur
+    exact ⟨⟨leafTag, bytes, nodeTag, _, hcur, fun hpair =>
+      absurd (show leafTag = nodeTag from congrArg Prod.fst hpair) (by decide)⟩,
+      Or.inl ⟨rfl, rfl, rfl, rfl⟩⟩
+  · exact ⟨hwit.val, Or.inr hwit.property⟩
+
+/-- Claimed depth above the committed depth. A presented internal node meets a
+committed leaf or the padding sentinel. -/
+def deepExtract (hlen : ∀ t data, (H t data).length = 32)
+    (leaves : List (List UInt8)) (bytes : List UInt8) (i : Nat) (π : List Digest) (k : Nat)
+    (hd : π.length = depth leaves.length + (k + 1)) (hi : i < 2 ^ π.length)
+    (hfold : foldProof H (leafDigest H bytes) i π = root H leaves) :
+    {w : CollisionWitness H // DeepHit H leaves bytes i π k w} := by
+  have hj : i / 2 ^ (k + 1) < 2 ^ depth leaves.length := by
+    apply Nat.div_lt_of_lt_mul
+    rw [← Nat.pow_add, Nat.add_comm, ← hd]
+    exact hi
+  have hrun : runningDigest H bytes i π (k + 1) =
+      H nodeTag (nodeInput (runningDigest H bytes i π k) (nthOr [] k π) (i / 2 ^ k)) :=
+    foldProof_take_succ k π _ i (by omega)
+  have hfold' : foldProof H (runningDigest H bytes i π (k + 1)) (i / 2 ^ (k + 1))
+      (π.drop (k + 1)) = rootFrom H (depth leaves.length) (paddedLeaves H leaves) :=
+    (foldProof_split (k + 1) π _ i (by omega)).symm.trans hfold
+  rcases extractD hlen (depth leaves.length) (paddedLeaves H leaves) (i / 2 ^ (k + 1))
+      (runningDigest H bytes i π (k + 1)) (π.drop (k + 1)) (paddedLeaves_length leaves) hj
+      (by rw [List.length_drop]; omega) hfold' (paddedLeaves_length32 hlen leaves)
+      (by rw [hrun]; exact hlen _ _) with hcur | hwit
+  · rw [hrun] at hcur
+    by_cases hlt : i / 2 ^ (k + 1) < leaves.length
+    · rw [nthOr_paddedLeaves_of_lt hlt] at hcur
+      exact ⟨⟨nodeTag, _, leafTag, _, hcur, fun hpair =>
+        absurd (show nodeTag = leafTag from congrArg Prod.fst hpair) (by decide)⟩,
+        Or.inl (by rw [ite_eq_left hlt]; exact ⟨rfl, rfl, rfl, rfl⟩)⟩
+    · rw [nthOr_paddedLeaves_of_ge (by omega) hj] at hcur
+      exact ⟨⟨nodeTag, _, paddingTag, _, hcur, fun hpair =>
+        absurd (show nodeTag = paddingTag from congrArg Prod.fst hpair) (by decide)⟩,
+        Or.inl (by rw [ite_eq_right hlt]; exact ⟨rfl, rfl, rfl, rfl⟩)⟩
+  · exact ⟨hwit.val, Or.inr hwit.property⟩
+
+/-- **Cross-depth soundness (extraction).** A computable function from an
+accepted opening at the wrong depth to a collision on that opening's path. -/
+def crossDepthExtract (hlen : ∀ t data, (H t data).length = 32)
+    (leaves : List (List UInt8)) (bytes : List UInt8) (i n' : Nat) (π : List Digest)
+    (h : verify H bytes i n' π (root H leaves) = true)
+    (hdepth : depth n' ≠ depth leaves.length) :
+    CrossDepthCollision H leaves bytes i π := by
+  obtain ⟨hi, hπlen, _hπ32, hfold⟩ : i < n' ∧ π.length = depth n' ∧
+      (∀ s ∈ π, s.length = 32) ∧
+      foldProof H (leafDigest H bytes) i π = root H leaves := of_decide_eq_true h
+  have hi2 : i < 2 ^ π.length := by
+    have hle := le_pow2_depth_all n'
+    rw [← hπlen] at hle
+    omega
+  by_cases hlt : π.length < depth leaves.length
+  · have w := shallowExtract hlen leaves bytes i π (depth leaves.length - π.length - 1)
+      (by omega) hi2 hfold
+    exact ⟨w.val, by unfold CrossDepthHit; rw [ite_eq_left hlt]; exact w.property⟩
+  · have hgt : depth leaves.length < π.length := by omega
+    have w := deepExtract hlen leaves bytes i π (π.length - depth leaves.length - 1)
+      (by omega) hi2 hfold
+    exact ⟨w.val, by
+      unfold CrossDepthHit; rw [ite_eq_right hlt, ite_eq_left hgt]; exact w.property⟩
+
+/-- The cross-depth statement (`CrossDepthSoundnessStmt`, stated in
+`DomainMerkleSpec.lean` so the G1 spec-lock covers it) holds, by
+`crossDepthExtract`. -/
+theorem cross_depth_soundness_stmt : CrossDepthSoundnessStmt H :=
+  fun hlen leaves bytes i n' π h hdepth =>
+    ⟨crossDepthExtract hlen leaves bytes i n' π h hdepth⟩
+
+/-! ### Non-vacuity (`L-261216-qzii`)
+
+The tags are fixed definitions, so another node tag `nt` is modelled on the
+hash side: `retag nt H` sends every node call to `H nt` and leaves the other
+tags alone. Running the unchanged definitions on `retag nt H` therefore makes
+exactly the calls to `H` that they would make with `nodeTag := nt`.
+
+A witness must then be a collision of `H` itself, so its two inputs must
+still differ after retagging (`RetaggedStmt`). No assumption that `H` is
+injective is used. None could be: 32-byte outputs always collide somewhere,
+which is why the statement has to say where. -/
+
+/-- The tag actually passed to `H` when nodes are tagged `nt`. -/
+def retagged (nt t : UInt8) : UInt8 := if t = nodeTag then nt else t
+
+def retag (nt : UInt8) (H : UInt8 → List UInt8 → Digest) : UInt8 → List UInt8 → Digest :=
+  fun t data => H (retagged nt t) data
+
+/-- `CrossDepthSoundnessStmt` for a tree whose node tag is `nt`. -/
+def RetaggedStmt (nt : UInt8) (H : UInt8 → List UInt8 → Digest) : Prop :=
+  ∀ (_hlen : ∀ t data, (H t data).length = 32) (leaves : List (List UInt8))
+    (bytes : List UInt8) (i n' : Nat) (π : List Digest),
+    verify (retag nt H) bytes i n' π (root (retag nt H) leaves) = true →
+    depth n' ≠ depth leaves.length →
+    ∃ w : CollisionWitness (retag nt H), CrossDepthHit (retag nt H) leaves bytes i π w ∧
+      (retagged nt w.tag1, w.data1) ≠ (retagged nt w.tag2, w.data2)
+
+theorem retagged_nodeTag (t : UInt8) : retagged nodeTag t = t := by
+  unfold retagged
+  split
+  · next h => exact h.symm
+  · rfl
+
+/-- With the real node tag, the retagged statement is the locked one. -/
+theorem retaggedStmt_nodeTag_iff : RetaggedStmt nodeTag H ↔ CrossDepthSoundnessStmt H := by
+  have hH : retag nodeTag H = H := by
+    funext t data
+    unfold retag
+    rw [retagged_nodeTag]
+  unfold RetaggedStmt CrossDepthSoundnessStmt
+  rw [hH]
+  simp only [retagged_nodeTag]
+  constructor
+  · intro h hlen leaves bytes i n' π hv hd
+    obtain ⟨w, hw, _⟩ := h hlen leaves bytes i n' π hv hd
+    exact ⟨⟨w, hw⟩⟩
+  · intro h hlen leaves bytes i n' π hv hd
+    obtain ⟨w, hw⟩ := h hlen leaves bytes i n' π hv hd
+    exact ⟨w, hw, w.ne⟩
+
+theorem depth_two : depth 2 = 1 := depth_pow2 1
+
+theorem depth_one : depth 1 = 0 := depth_le_one (by omega)
+
+/-- The PR #46 forgery, for every `H`: if nodes are tagged like leaves, the
+64-byte preimage of the root of a two-leaf tree opens as its only leaf
+(claimed count 1, empty proof). It is not a committed leaf, and the opening
+contains no collision of `H`. -/
+theorem shallow_forgery_if_node_tag_is_leaf_tag
+    (hlen : ∀ t data, (H t data).length = 32) :
+    let leaves : List (List UInt8) := [[], [0]]
+    let bytes := H leafTag [] ++ H leafTag [0]
+    bytes ∉ leaves ∧
+    verify (retag leafTag H) bytes 0 1 [] (root (retag leafTag H) leaves) = true ∧
+    ¬ ∃ w : CollisionWitness (retag leafTag H),
+        CrossDepthHit (retag leafTag H) leaves bytes 0 [] w ∧
+          (retagged leafTag w.tag1, w.data1) ≠ (retagged leafTag w.tag2, w.data2) := by
+  intro leaves bytes
+  have hb : bytes.length = 64 := by simp [bytes, hlen]
+  have hd : depth leaves.length = 1 := depth_two
+  have hp : paddedLeaves (retag leafTag H) leaves = [H leafTag [], H leafTag [0]] := by
+    unfold paddedLeaves
+    rw [hd]
+    rfl
+  refine ⟨?_, ?_, ?_⟩
+  · intro hm
+    simp only [leaves, List.mem_cons, List.not_mem_nil, or_false] at hm
+    rcases hm with h | h <;> rw [h] at hb <;> simp at hb
+  · unfold verify root
+    rw [hd, hp, decide_eq_true_eq]
+    exact ⟨by omega, depth_one.symm, by simp, rfl⟩
+  · rintro ⟨w, hw, hne⟩
+    unfold CrossDepthHit at hw
+    rw [hd, ite_eq_left (by simp)] at hw
+    simp only [ShallowHit, OnPath, or_false, hp] at hw
+    obtain ⟨h1, h2, h3, h4⟩ := hw
+    apply hne
+    rw [h1, h2, h3, h4]
+    rfl
+
+/-- The mirrored forgery, for every `H`: a one-leaf tree whose leaf has the
+form `H 0x00 x ++ s` opens to `x` under the claimed count 2. -/
+theorem deep_forgery_if_node_tag_is_leaf_tag
+    (hlen : ∀ t data, (H t data).length = 32) :
+    let s := H leafTag [0]
+    let leaves : List (List UInt8) := [H leafTag [] ++ s]
+    ([] : List UInt8) ∉ leaves ∧
+    verify (retag leafTag H) [] 0 2 [s] (root (retag leafTag H) leaves) = true ∧
+    ¬ ∃ w : CollisionWitness (retag leafTag H),
+        CrossDepthHit (retag leafTag H) leaves [] 0 [s] w ∧
+          (retagged leafTag w.tag1, w.data1) ≠ (retagged leafTag w.tag2, w.data2) := by
+  intro s leaves
+  have hd : depth leaves.length = 0 := depth_one
+  have hp : paddedLeaves (retag leafTag H) leaves = [H leafTag (H leafTag [] ++ s)] := by
+    unfold paddedLeaves
+    rw [hd]
+    rfl
+  refine ⟨?_, ?_, ?_⟩
+  · intro hm
+    simp only [leaves, List.mem_cons, List.not_mem_nil, or_false] at hm
+    have h := congrArg List.length hm
+    simp only [List.length_nil, List.length_append, hlen] at h
+    omega
+  · unfold verify root
+    rw [hd, hp, decide_eq_true_eq]
+    exact ⟨by omega, depth_two.symm, by simp [s, hlen], rfl⟩
+  · rintro ⟨w, hw, hne⟩
+    unfold CrossDepthHit at hw
+    rw [hd, ite_eq_right (by simp), ite_eq_left (by simp)] at hw
+    have hk : [s].length - 0 - 1 = 0 := rfl
+    simp only [DeepHit, hk] at hw
+    rcases hw with hw | hw
+    · rw [ite_eq_left (by simp [leaves])] at hw
+      obtain ⟨h1, h2, h3, h4⟩ := hw
+      apply hne
+      rw [h1, h2, h3, h4]
+      rfl
+    · simp [OnPath] at hw
+
+/-- **Refutation.** With `nodeTag := leafTag` the locked statement is false,
+for every `H` that meets the hash contract. -/
+theorem cross_depth_fails_if_node_tag_is_leaf_tag
+    (hlen : ∀ t data, (H t data).length = 32) : ¬ RetaggedStmt leafTag H := by
+  intro h
+  obtain ⟨_, hv, hno⟩ := shallow_forgery_if_node_tag_is_leaf_tag hlen
+  refine hno (h hlen _ _ 0 1 [] hv ?_)
+  show depth 1 ≠ depth 2
+  rw [depth_one, depth_two]
+  decide
+
+/-- The hypotheses are satisfiable with the real tags, in both directions: a
+constant hash meets the contract and accepts openings at a smaller and at a
+larger depth. -/
+theorem cross_depth_hypotheses_reachable :
+    ∃ H : UInt8 → List UInt8 → Digest, (∀ t data, (H t data).length = 32) ∧
+      (verify H [] 0 1 [] (root H [[], []]) = true ∧ depth 1 < depth 2) ∧
+      (verify H [] 0 2 [List.replicate 32 0] (root H [[]]) = true ∧ depth 1 < depth 2) := by
+  have hlt : depth 1 < depth 2 := by rw [depth_one, depth_two]; decide
+  refine ⟨fun _ _ => List.replicate 32 0, by simp, ⟨?_, hlt⟩, ⟨?_, hlt⟩⟩
+  · unfold verify root paddedLeaves
+    simp only [List.length_cons, List.length_nil, Nat.zero_add]
+    rw [depth_two, decide_eq_true_eq]
+    exact ⟨by omega, depth_one.symm, by simp, rfl⟩
+  · unfold verify root paddedLeaves
+    simp only [List.length_cons, List.length_nil, Nat.zero_add]
+    rw [depth_one, decide_eq_true_eq]
+    exact ⟨by omega, depth_two.symm, by simp, rfl⟩
 
 end DomainMerkle

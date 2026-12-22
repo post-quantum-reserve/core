@@ -24,7 +24,6 @@
 //!   refuses PSBT frames.
 
 use crate::cbor::{CborError, Reader, MAJOR_ARRAY, MAJOR_MAP, MAJOR_TAG, MAJOR_UNSIGNED};
-use crate::fountain::FountainError;
 use crate::ur::{self, Ur, UrDecoder, UrError};
 use crate::MAX_FRAME_LEN;
 use alloc::format;
@@ -479,12 +478,9 @@ impl AccountScanner {
             return Err(AccountError::UnsupportedUrType);
         }
         let d = self.decoder.get_or_insert_with(UrDecoder::new);
-        if let Err(e) = d.receive(frame) {
-            if e == UrError::Fountain(FountainError::Checksum) || d.progress().is_none() {
-                self.decoder = None;
-            }
-            return Err(AccountError::Ur(e));
-        }
+        // After an error the decoder either keeps its progress or, if nothing
+        // was accepted or a complete series was corrupt, is empty again.
+        d.receive(frame).map_err(AccountError::Ur)?;
         if let Some(ur) = d.result() {
             match decode_account_ur(ur) {
                 Ok(acc) => {

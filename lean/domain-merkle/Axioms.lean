@@ -25,7 +25,8 @@ def lockedPairs : List (Name × Name) := [
   (`DomainMerkle.completeness_stmt, `DomainMerkle.CompletenessStmt),
   (`DomainMerkle.binding_stmt, `DomainMerkle.BindingStmt),
   (`DomainMerkle.soundness_stmt, `DomainMerkle.SoundnessStmt),
-  (`DomainMerkle.padding_stmt, `DomainMerkle.PaddingStmt)]
+  (`DomainMerkle.padding_stmt, `DomainMerkle.PaddingStmt),
+  (`DomainMerkle.cross_depth_soundness_stmt, `DomainMerkle.CrossDepthSoundnessStmt)]
 
 def matchesLockedStmt (stmt : Name) : Expr → Expr → List Expr → Bool
   | .sort .zero, thmTy, revArgs =>

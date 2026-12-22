@@ -59,6 +59,10 @@ G1_GLOBS = [
     # be weakened together with RulesProofs.lean. AxiomCheck.lean stays editable: Axioms.lean
     # itself requires every locked theorem to be listed there.
     "lean/aegis-checker/Axioms.lean",
+    # Same package-wide lock for the #114 consensus-rule specs (lean/consensus-rules).
+    "lean/consensus-rules/*Spec.lean",
+    "lean/consensus-rules/lakefile.lean",
+    "lean/consensus-rules/Axioms.lean",
 ]
 
 # Not G1-locked, but a PR that touches these needs a counted maintainer pass on its

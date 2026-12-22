@@ -1,7 +1,6 @@
 //! One entry point for QR frames of any supported format.
 
 use crate::bbqr::{self, BbqrDecoder, BbqrError, FileType};
-use crate::fountain::FountainError;
 use crate::text::{self, TextError};
 use crate::ur::{self, UrDecoder, UrError};
 use crate::{MAX_FRAME_LEN, MAX_MESSAGE_LEN};
@@ -135,10 +134,11 @@ impl Scanner {
                 return Err(ScanError::FormatChanged);
             };
             if let Err(e) = d.receive(frame) {
-                if e == UrError::Fountain(FountainError::Checksum) || d.progress().is_none() {
-                    // Every fragment arrived but the message is corrupt, or
-                    // nothing was accepted yet: start a fresh scan with the
-                    // next frame.
+                if d.progress().is_none() {
+                    // Nothing held: either nothing was accepted yet, or a
+                    // complete series was corrupt and the decoder reset.
+                    // Either way the next frame, in any format, starts a
+                    // fresh scan.
                     self.mode = None;
                 }
                 return Err(ScanError::Ur(e));
