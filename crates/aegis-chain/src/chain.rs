@@ -228,8 +228,10 @@ impl HeaderChain {
 
     /// Median time past of the tip.
     pub fn tip_mtp(&self) -> u32 {
-        // The store always holds MTP_SPAN headers ending at the checkpoint or above.
-        median_time_past(self, self.tip_height()).unwrap_or_else(|_| self.tip().time)
+        // The store always holds MTP_SPAN headers ending at the checkpoint or
+        // above; fall back to 0 (fail-closed for min(phone, mtp)) rather than
+        // the server's tip timestamp.
+        median_time_past(self, self.tip_height()).unwrap_or(0)
     }
 
     /// Extend the store down to `height`, accepting headers by hash link to

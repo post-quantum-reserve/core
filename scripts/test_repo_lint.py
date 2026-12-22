@@ -1793,8 +1793,10 @@ class RepoLintTests(unittest.TestCase):
         ):
             self.assertIn(expected_aegis, rel_map)
             self.assertFalse(rel_map[expected_aegis], expected_aegis)
-        for expected_consensus in ("crates/core-types", "crates/node"):
-            self.assertTrue(rel_map[expected_consensus], expected_consensus)
+        self.assertIn("crates/core-types", rel_map)
+        for expected_consensus in repo_lint.RUST_CONSENSUS_CRATE_DIRS:
+            if (REPO_ROOT / expected_consensus).is_dir():
+                self.assertTrue(rel_map[expected_consensus], expected_consensus)
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1843,11 +1845,21 @@ class RepoLintTests(unittest.TestCase):
             )
             self.assertEqual(repo_lint.run_lints(root, skip_leaderboard=True, code_root=root), [])
 
-            # If crates/node pulls in crates/aegis-demo, L003 immediately applies transitively.
-            node_toml = root / "crates" / "node" / "Cargo.toml"
-            node_toml.write_text(
-                node_toml.read_text(encoding="utf-8")
-                + '\n[dependencies]\naegis-demo = { path = "../aegis-demo" }\n',
+            # A symlinked crates/aegis-* directory fails closed under L001 containment.
+            sym_path = root / "crates" / "aegis-link"
+            os.symlink("aegis-demo", sym_path)
+            sym_findings = repo_lint.run_lints(root, skip_leaderboard=True, code_root=root)
+            self.assertTrue(
+                any(f.rule == "L001" and "aegis-link" in f.format() for f in sym_findings),
+                [f.format() for f in sym_findings],
+            )
+            sym_path.unlink()
+
+            # If crates/core-types pulls in crates/aegis-demo, L003 immediately applies transitively.
+            core_toml = root / "crates" / "core-types" / "Cargo.toml"
+            core_toml.write_text(
+                '[package]\nname = "core-types"\nversion = "0.1.0"\nedition = "2021"\n'
+                '[dependencies]\naegis-demo = { path = "../aegis-demo" }\n',
                 encoding="utf-8",
             )
             findings = repo_lint.run_lints(root, skip_leaderboard=True, code_root=root)
