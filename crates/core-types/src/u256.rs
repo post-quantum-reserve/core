@@ -1,0 +1,427 @@
+//! Fixed-width 256-bit unsigned integer for difficulty targets, proof-of-work comparison and
+//! chainwork (#86 section 3).
+//!
+//! Every operation is total: it never panics and never wraps silently, and it gives the same
+//! result in debug and release builds. Overflow, underflow and division by zero return `None`.
+//!
+//! The loops are deliberately plain (schoolbook multiplication, one-bit-at-a-time division) so
+//! the code stays easy to translate to Lean.
+//!
+//! Status: Rust-only prototype until the matching Lean spec and differential vectors land; it
+//! must not be called from consensus code before then (see `ARCHITECTURE.md` §8(a)).
+
+use core::cmp::Ordering;
+
+/// 256-bit unsigned integer.
+///
+/// Limbs are **little-endian**: the value is
+/// `limbs[0] + limbs[1]·2^64 + limbs[2]·2^128 + limbs[3]·2^192`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct U256(pub [u64; 4]);
+
+/// Numeric order of two equally long little-endian limb arrays (most significant limb first).
+pub(crate) fn cmp_limbs<const N: usize>(a: &[u64; N], b: &[u64; N]) -> Ordering {
+    for i in (0..N).rev() {
+        if a[i] != b[i] {
+            return a[i].cmp(&b[i]);
+        }
+    }
+    Ordering::Equal
+}
+
+/// Sum of two equally long little-endian limb arrays, or `None` if it needs more than `N` limbs.
+pub(crate) fn checked_add_limbs<const N: usize>(a: &[u64; N], b: &[u64; N]) -> Option<[u64; N]> {
+    let mut out = [0u64; N];
+    let mut carry = 0u128;
+    for i in 0..N {
+        // At most 2·(2^64 - 1) + 1, so the carry is 0 or 1.
+        let sum = a[i] as u128 + b[i] as u128 + carry;
+        out[i] = sum as u64;
+        carry = sum >> 64;
+    }
+    if carry == 0 {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+impl Ord for U256 {
+    fn cmp(&self, other: &Self) -> Ordering {
+        cmp_limbs(&self.0, &other.0)
+    }
+}
+
+impl PartialOrd for U256 {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl U256 {
+    pub const ZERO: U256 = U256([0; 4]);
+    pub const ONE: U256 = U256([1, 0, 0, 0]);
+    /// `2^256 - 1`.
+    pub const MAX: U256 = U256([u64::MAX; 4]);
+
+    /// Reads 32 big-endian bytes (`bytes[0]` is the most significant).
+    pub fn from_be_bytes(bytes: &[u8; 32]) -> U256 {
+        let mut out = [0u64; 4];
+        for i in 0..4 {
+            let mut limb = [0u8; 8];
+            for j in 0..8 {
+                limb[j] = bytes[8 * i + j];
+            }
+            out[3 - i] = u64::from_be_bytes(limb);
+        }
+        U256(out)
+    }
+
+    /// Writes 32 big-endian bytes (`bytes[0]` is the most significant).
+    pub fn to_be_bytes(&self) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        for i in 0..4 {
+            let limb = self.0[3 - i].to_be_bytes();
+            for j in 0..8 {
+                out[8 * i + j] = limb[j];
+            }
+        }
+        out
+    }
+
+    /// `self + other`, or `None` if it is `2^256` or more.
+    pub fn checked_add(&self, other: &U256) -> Option<U256> {
+        checked_add_limbs(&self.0, &other.0).map(U256)
+    }
+
+    /// `self - other`, or `None` if `other > self`.
+    pub fn checked_sub(&self, other: &U256) -> Option<U256> {
+        let mut out = [0u64; 4];
+        let mut borrow = 0u128;
+        for i in 0..4 {
+            // Lend 2^64 to every limb; bit 64 of the result is still set iff it was not needed.
+            let diff = (1u128 << 64) + self.0[i] as u128 - other.0[i] as u128 - borrow;
+            out[i] = diff as u64;
+            borrow = 1 - (diff >> 64);
+        }
+        if borrow == 0 {
+            Some(U256(out))
+        } else {
+            None
+        }
+    }
+
+    /// Full 512-bit product as `(high, low)`: `self · other = high·2^256 + low`.
+    pub fn mul_wide(&self, other: &U256) -> (U256, U256) {
+        let mut out = [0u64; 8];
+        for i in 0..4 {
+            let mut carry = 0u128;
+            for j in 0..4 {
+                // At most (2^64 - 1)^2 + 2·(2^64 - 1) = 2^128 - 1, so this cannot overflow.
+                let t = self.0[i] as u128 * other.0[j] as u128 + out[i + j] as u128 + carry;
+                out[i + j] = t as u64;
+                carry = t >> 64;
+            }
+            out[i + 4] = carry as u64;
+        }
+        (
+            U256([out[4], out[5], out[6], out[7]]),
+            U256([out[0], out[1], out[2], out[3]]),
+        )
+    }
+
+    /// `(self / divisor, self mod divisor)`, or `None` if `divisor` is zero.
+    ///
+    /// Binary long division. The running remainder never exceeds the bits of `self` read so far,
+    /// so shifting it left by one cannot lose a bit, even for divisors above `2^255`.
+    pub fn div_rem(&self, divisor: &U256) -> Option<(U256, U256)> {
+        if *divisor == U256::ZERO {
+            return None;
+        }
+        let mut quotient = U256::ZERO;
+        let mut remainder = U256::ZERO;
+        for i in (0..4).rev() {
+            for bit in (0..64).rev() {
+                remainder = remainder.shl(1);
+                remainder.0[0] += (self.0[i] >> bit) & 1;
+                if let Some(reduced) = remainder.checked_sub(divisor) {
+                    remainder = reduced;
+                    quotient.0[i] += 1u64 << bit;
+                }
+            }
+        }
+        Some((quotient, remainder))
+    }
+
+    /// `self · 2^n mod 2^256`: bits shifted past the top are dropped, and `n >= 256` gives zero.
+    pub fn shl(&self, n: u32) -> U256 {
+        let limbs = (n / 64) as usize;
+        let bits = n % 64;
+        let mut out = [0u64; 4];
+        let mut carry = 0u64;
+        for i in limbs..4 {
+            let wide = (self.0[i - limbs] as u128) << bits;
+            // The low `bits` bits of `wide` are zero and `carry < 2^bits`: no overflow.
+            out[i] = wide as u64 + carry;
+            carry = (wide >> 64) as u64;
+        }
+        U256(out)
+    }
+
+    /// `floor(self / 2^n)`; `n >= 256` gives zero.
+    pub fn shr(&self, n: u32) -> U256 {
+        let limbs = (n / 64) as usize;
+        let bits = n % 64;
+        let mut out = [0u64; 4];
+        let mut carry = 0u64;
+        for i in (limbs..4).rev() {
+            let wide = ((self.0[i] as u128) << 64) >> bits;
+            // The high `bits` bits of `wide` are zero and `carry` uses only those: no overflow.
+            out[i - limbs] = (wide >> 64) as u64 + carry;
+            carry = wide as u64;
+        }
+        U256(out)
+    }
+}
+
+/// Expected values below are worked by hand from powers of two. `crates/crypto-diff` compares
+/// the same operations with the independent `ruint` crate.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const M: u64 = u64::MAX;
+    const TOP: u64 = 1 << 63;
+
+    /// `2^n`, built without `shl`.
+    fn pow2(n: usize) -> U256 {
+        let mut limbs = [0u64; 4];
+        limbs[n / 64] = 1 << (n % 64);
+        U256(limbs)
+    }
+
+    #[test]
+    fn big_endian_bytes_round_trip() {
+        // 0x0001..1f: byte i holds i, so the top limb is 0x0001020304050607.
+        let mut bytes = [0u8; 32];
+        for (i, b) in bytes.iter_mut().enumerate() {
+            *b = i as u8;
+        }
+        let value = U256([
+            0x1819_1a1b_1c1d_1e1f,
+            0x1011_1213_1415_1617,
+            0x0809_0a0b_0c0d_0e0f,
+            0x0001_0203_0405_0607,
+        ]);
+        assert_eq!(U256::from_be_bytes(&bytes), value);
+        assert_eq!(value.to_be_bytes(), bytes);
+
+        let mut one = [0u8; 32];
+        one[31] = 1;
+        assert_eq!(U256::from_be_bytes(&one), U256::ONE);
+        assert_eq!(U256::ONE.to_be_bytes(), one);
+    }
+
+    #[test]
+    fn order_is_numeric_not_limb_lexicographic() {
+        // Ascending; a derived Ord on little-endian limbs would misplace most of these.
+        let ascending = [
+            U256::ZERO,
+            U256::ONE,
+            U256([M, 0, 0, 0]),
+            U256([0, 1, 0, 0]),
+            U256([1, 1, 0, 0]),
+            U256([M, M, 0, 0]),
+            U256([0, 0, 1, 0]),
+            U256([M, M, M, 0]),
+            U256([0, 0, 0, 1]),
+            U256([M, M, M, M - 1]),
+            U256([0, 0, 0, M]),
+            U256::MAX,
+        ];
+        for (i, a) in ascending.iter().enumerate() {
+            for (j, b) in ascending.iter().enumerate() {
+                assert_eq!(a.cmp(b), i.cmp(&j), "{a:?} vs {b:?}");
+                assert_eq!(a.partial_cmp(b), Some(i.cmp(&j)));
+            }
+        }
+    }
+
+    #[test]
+    fn add_and_sub_cross_every_limb_boundary() {
+        // (2^64k - 1) + 1 = 2^64k, and back.
+        let cases = [
+            (U256([M, 0, 0, 0]), U256([0, 1, 0, 0])),
+            (U256([M, M, 0, 0]), U256([0, 0, 1, 0])),
+            (U256([M, M, M, 0]), U256([0, 0, 0, 1])),
+        ];
+        for (below, power) in cases {
+            assert_eq!(below.checked_add(&U256::ONE), Some(power));
+            assert_eq!(U256::ONE.checked_add(&below), Some(power));
+            assert_eq!(power.checked_sub(&U256::ONE), Some(below));
+            assert_eq!(power.checked_sub(&below), Some(U256::ONE));
+            assert_eq!(below.checked_sub(&power), None);
+        }
+        // Limbs with no carry stay independent.
+        let a = U256([1, 2, 3, 4]);
+        let b = U256([10, 20, 30, 40]);
+        assert_eq!(a.checked_add(&b), Some(U256([11, 22, 33, 44])));
+        assert_eq!(b.checked_sub(&a), Some(U256([9, 18, 27, 36])));
+        // A limb that is full and also receives a carry: (2^128 - 1)·2 = 2^129 - 2.
+        let full = U256([M, M, 0, 0]);
+        assert_eq!(full.checked_add(&full), Some(U256([M - 1, M, 1, 0])));
+        assert_eq!(U256([M - 1, M, 1, 0]).checked_sub(&full), Some(full));
+    }
+
+    #[test]
+    fn add_and_sub_limits() {
+        let max_less_one = U256([M - 1, M, M, M]);
+        assert_eq!(max_less_one.checked_add(&U256::ONE), Some(U256::MAX));
+        assert_eq!(U256::MAX.checked_add(&U256::ZERO), Some(U256::MAX));
+        assert_eq!(U256::MAX.checked_add(&U256::ONE), None);
+        assert_eq!(pow2(255).checked_add(&pow2(255)), None);
+        assert_eq!(U256::ZERO.checked_sub(&U256::ZERO), Some(U256::ZERO));
+        assert_eq!(U256::MAX.checked_sub(&U256::MAX), Some(U256::ZERO));
+        assert_eq!(U256::ZERO.checked_sub(&U256::ONE), None);
+        assert_eq!(max_less_one.checked_sub(&U256::MAX), None);
+    }
+
+    #[test]
+    fn mul_wide_places_every_limb_product() {
+        // 2^64i · 2^64j = 2^64(i + j).
+        for i in 0..4 {
+            for j in 0..4 {
+                let (high, low) = pow2(64 * i).mul_wide(&pow2(64 * j));
+                let expected = if i + j < 4 {
+                    (U256::ZERO, pow2(64 * (i + j)))
+                } else {
+                    (pow2(64 * (i + j - 4)), U256::ZERO)
+                };
+                assert_eq!((high, low), expected, "i={i} j={j}");
+            }
+        }
+    }
+
+    #[test]
+    fn mul_wide_carries() {
+        // (2^64 - 1)^2 = 2^128 - 2^65 + 1.
+        let m = U256([M, 0, 0, 0]);
+        assert_eq!(m.mul_wide(&m), (U256::ZERO, U256([1, M - 1, 0, 0])));
+        // (2^256 - 1)^2 = (2^256 - 2)·2^256 + 1.
+        let expected = (U256([M - 1, M, M, M]), U256::ONE);
+        assert_eq!(U256::MAX.mul_wide(&U256::MAX), expected);
+        // (2^256 - 1)·2 = 1·2^256 + (2^256 - 2).
+        let expected = (U256::ONE, U256([M - 1, M, M, M]));
+        assert_eq!(U256::MAX.mul_wide(&U256([2, 0, 0, 0])), expected);
+        // (1 + 2·2^64)(3 + 5·2^64) = 3 + 11·2^64 + 10·2^128.
+        let (high, low) = U256([1, 2, 0, 0]).mul_wide(&U256([3, 5, 0, 0]));
+        assert_eq!((high, low), (U256::ZERO, U256([3, 11, 10, 0])));
+        assert_eq!(U256::MAX.mul_wide(&U256::ZERO), (U256::ZERO, U256::ZERO));
+    }
+
+    #[test]
+    fn div_rem_by_zero_is_none() {
+        assert_eq!(U256::MAX.div_rem(&U256::ZERO), None);
+        assert_eq!(U256::ZERO.div_rem(&U256::ZERO), None);
+    }
+
+    #[test]
+    fn div_rem_hand_worked() {
+        let small = |v| U256([v, 0, 0, 0]);
+        let cases = [
+            // 100 = 7·14 + 2
+            (small(100), small(7), small(14), small(2)),
+            // Divisor one below, equal to and one above the dividend.
+            (small(100), small(99), small(1), small(1)),
+            (small(100), small(100), small(1), small(0)),
+            (small(100), small(101), small(0), small(100)),
+            (U256::ZERO, U256::MAX, U256::ZERO, U256::ZERO),
+            (U256::MAX, U256::ONE, U256::MAX, U256::ZERO),
+            (U256::MAX, U256::MAX, U256::ONE, U256::ZERO),
+            // 2^256 - 1 = 3·0x5555...
+            (
+                U256::MAX,
+                small(3),
+                U256([0x5555_5555_5555_5555; 4]),
+                small(0),
+            ),
+            // Divisor above 2^255: 2^256 - 1 = 1·(2^255 + 1) + (2^255 - 2)
+            (
+                U256::MAX,
+                U256([1, 0, 0, TOP]),
+                small(1),
+                U256([M - 1, M, M, TOP - 1]),
+            ),
+            // 2^192 = 2^64·(2^128 - 1) + 2^64
+            (pow2(192), U256([M, M, 0, 0]), pow2(64), pow2(64)),
+            // 2^255 = (2^64 - 1)·(2^191 + 1) + (2^191 - 2^64 + 1). Estimating the quotient
+            // from the leading limbs gives 2^64, one too many.
+            (
+                pow2(255),
+                U256([1, 0, TOP, 0]),
+                small(M),
+                U256([1, M, TOP - 1, 0]),
+            ),
+        ];
+        for (n, d, q, r) in cases {
+            assert_eq!(n.div_rem(&d), Some((q, r)), "{n:?} / {d:?}");
+        }
+    }
+
+    #[test]
+    fn shifts_at_every_boundary() {
+        // Bits 0, 63, 192 and 255 are set; each row is where they land.
+        let x = U256([TOP + 1, 0, 0, TOP + 1]);
+        let rows = [
+            (0, x, x),
+            (1, U256([2, 1, 0, 2]), U256([1 << 62, 0, TOP, 1 << 62])),
+            (63, U256([TOP, 1 << 62, 0, TOP]), U256([1, 0, 2, 1])),
+            (64, U256([0, TOP + 1, 0, 0]), U256([0, 0, TOP + 1, 0])),
+            (65, U256([0, 2, 1, 0]), U256([0, TOP, 1 << 62, 0])),
+            (255, U256([0, 0, 0, TOP]), U256::ONE),
+            (256, U256::ZERO, U256::ZERO),
+            (257, U256::ZERO, U256::ZERO),
+            (u32::MAX, U256::ZERO, U256::ZERO),
+        ];
+        for (n, left, right) in rows {
+            assert_eq!(x.shl(n), left, "shl {n}");
+            assert_eq!(x.shr(n), right, "shr {n}");
+        }
+    }
+
+    #[test]
+    fn shifts_combine_neighbouring_limbs() {
+        // Every limb is non-zero, so a shifted limb and the bits carried into it are both
+        // non-zero in many rows. Each limb is worked by hand, e.g. 3·2^64 >> 1 = 2^64 + 2^63.
+        let x = U256([1, 3, 5, 7]);
+        let rows = [
+            (1, [2, 6, 10, 14], [TOP, TOP + 1, TOP + 2, 3]),
+            (63, [TOP, TOP, TOP + 1, TOP + 2], [6, 10, 14, 0]),
+            (64, [0, 1, 3, 5], [3, 5, 7, 0]),
+            (65, [0, 2, 6, 10], [TOP + 1, TOP + 2, 3, 0]),
+            (127, [0, TOP, TOP, TOP + 1], [10, 14, 0, 0]),
+            (128, [0, 0, 1, 3], [5, 7, 0, 0]),
+            (129, [0, 0, 2, 6], [TOP + 2, 3, 0, 0]),
+            (191, [0, 0, TOP, TOP], [14, 0, 0, 0]),
+            (192, [0, 0, 0, 1], [7, 0, 0, 0]),
+            (193, [0, 0, 0, 2], [3, 0, 0, 0]),
+        ];
+        for (n, left, right) in rows {
+            assert_eq!(x.shl(n), U256(left), "shl {n}");
+            assert_eq!(x.shr(n), U256(right), "shr {n}");
+        }
+    }
+
+    #[test]
+    fn default_is_zero() {
+        assert_eq!(U256::default(), U256::ZERO);
+    }
+
+    #[test]
+    fn shifts_move_a_single_bit_to_every_position() {
+        for n in 0..256 {
+            assert_eq!(U256::ONE.shl(n as u32), pow2(n));
+            assert_eq!(pow2(255).shr(n as u32), pow2(255 - n));
+        }
+    }
+}

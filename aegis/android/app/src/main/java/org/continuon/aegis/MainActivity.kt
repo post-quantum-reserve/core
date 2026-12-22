@@ -137,6 +137,14 @@ class MainActivity : Activity() {
 
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
+    /** The owner-facing text of a bridge error: its explanation when it has one
+     * (ClockAhead), else the error itself. */
+    private fun errorText(r: JSONObject, fallback: String = "Refused."): String = when {
+        r.has("message") && !r.isNull("message") -> r.getString("message")
+        r.has("error") && !r.isNull("error") -> r.getString("error")
+        else -> fallback
+    }
+
     private fun fatal(msg: String): Unit = page {
         title("Aegis cannot start")
         text(msg, color = Ui.RED)
@@ -277,15 +285,17 @@ class MainActivity : Activity() {
         }
         text("Paste or scan the account descriptor from your signer, with its key origin, for example wpkh([fingerprint/84h/0h/0h]xpub…).")
         val desc = edit("wpkh([…/84h/0h/0h]xpub…)", initial, lines = 3)
-        val net = edit("Network: mainnet, testnet, signet or regtest", "regtest")
+        // Debug build: chain state is a trusted import, so no real funds.
+        val net = edit("Network: testnet, signet or regtest (no mainnet in this debug build)", "regtest")
         button("Scan descriptor QR") {
             go { scan(Purpose.Text { s -> stack.removeLast(); show { enroll(s) } }) }
         }
         button("Save (needs unlock)") {
             val d = desc.text.toString()
             val n = net.text.toString().trim()
+            if (n == "mainnet") return@button toast("This debug build is for test networks only.")
             withAuth("Enroll account", { h, s -> Native.appEnroll(h, s, d, n, Aegis.now()) }) { r ->
-                if (r.optString("result") == "ok") resetHome() else toast(r.optString("error"))
+                if (r.optString("result") == "ok") resetHome() else toast(errorText(r))
             }
         }
     }
@@ -448,7 +458,8 @@ class MainActivity : Activity() {
         for (i in 0 until outs.length()) {
             val o = outs.getJSONObject(i)
             val amount = Ui.sats(o.getLong("sats"))
-            val addr = o.optString("address_grouped", "(no address)")
+            // optString turns a JSON null (an output with no address) into "null".
+            val addr = if (o.isNull("address_grouped")) "(no address)" else o.getString("address_grouped")
             when (o.getString("role")) {
                 "payee" -> {
                     text("Pay ${o.getString("name")}: $amount", bold = true)
@@ -523,7 +534,7 @@ class MainActivity : Activity() {
         val r = Aegis.ledger { h, sink -> Native.appConfirm(h, sink, psbt, chain, Aegis.now(), intended, shown) }
         when (r.optString("result")) {
             "changed" -> {
-                toast(r.optString("error"))
+                toast(errorText(r))
                 stack.removeLast()
                 go { summary(psbt, intended) }
             }
@@ -535,12 +546,12 @@ class MainActivity : Activity() {
                 reset { held(txid) }
             }
             "refused" -> refused(r, psbt)
-            else -> toast(r.optString("error", "Not confirmed."))
+            else -> toast(errorText(r, "Not confirmed."))
         }
     }
 
     private fun refused(r: JSONObject, proposal: ByteArray? = null) {
-        val reasons = r.optJSONArray("findings")?.join(" ") ?: r.optString("error")
+        val reasons = r.optJSONArray("findings")?.join(" ") ?: errorText(r)
         if (r.optBoolean("tampering")) {
             saveEvidence(proposal ?: unhex(r.getString("proposal")), r, "tampering")
             AlertDialog.Builder(this).setTitle("Payment refused")
@@ -740,7 +751,14 @@ class MainActivity : Activity() {
             }
             button("Remove $name (needs unlock)") {
                 withAuth("Remove $name", { h, s -> Native.appRemovePayee(h, s, name, Aegis.now()) }) { r ->
-                    if (r.optString("result") == "ok") show { payees() } else toast(r.optString("error"))
+                    if (r.optString("result") == "ok") {
+                        // Removing a payee cancels its holds: say so, and drop their reminders.
+                        val cancelled = r.optJSONArray("cancelled")
+                        for (k in 0 until (cancelled?.length() ?: 0)) Reminders.dismiss(this@MainActivity, cancelled!!.getString(k))
+                        Reminders.scheduleAll(this@MainActivity)
+                        if ((cancelled?.length() ?: 0) > 0) toast("Removed $name and cancelled ${cancelled!!.length()} held payment(s) to them.")
+                        show { payees() }
+                    } else toast(errorText(r))
                 }
             }
         }
@@ -775,7 +793,7 @@ class MainActivity : Activity() {
             val a = addr.text.toString()
             val chain = Aegis.chainJson() ?: return@button toast("Import chain state first.")
             withAuth("Add payee $n", { hd, s -> Native.appAddPayee(hd, s, n, a, method, h * 3600, Aegis.now(), chain) }) { r ->
-                if (r.optString("result") == "ok") reset { payees() } else toast(r.optString("error"))
+                if (r.optString("result") == "ok") reset { payees() } else toast(errorText(r))
             }
         }
     }
@@ -826,7 +844,7 @@ class MainActivity : Activity() {
                 toast(if (at > Aegis.now()) "Takes effect ${Ui.time(at)}." else "Applied.")
                 show { rules() }
             } else {
-                toast(r.optString("error"))
+                toast(errorText(r))
             }
         }
     }

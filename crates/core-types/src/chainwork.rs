@@ -1,0 +1,153 @@
+//! Expected work per block and the cumulative chainwork accumulator (#86 section 3,
+//! `rfcs/specs/wave2-tier1-consensus.md` W2-B(1)).
+//!
+//! This is the arithmetic only: no difficulty adjustment, `n_bits` handling or fork-choice rule.
+//!
+//! Status: Rust-only prototype until the matching Lean spec and differential vectors land; it
+//! must not be called from consensus code before then (see `ARCHITECTURE.md` §8(a)).
+
+use crate::u256::{checked_add_limbs, cmp_limbs, U256};
+use core::cmp::Ordering;
+
+/// Work of one block, `W(T) = floor(2^256 / (T + 1))`.
+///
+/// Returns `None` for `T = 0`, which is below the consensus target range `[1, 2^252]` and whose
+/// work, `2^256`, does not fit.
+///
+/// `2^256` itself needs 257 bits, so with `d = T + 1` this uses
+///
+/// ```text
+/// 2^256 = (2^256 - 1 - T) + (T + 1) = (MAX - T) + d
+/// floor(2^256 / d) = floor((MAX - T) / d) + 1
+/// ```
+pub fn block_work(target: &U256) -> Option<U256> {
+    let Some(d) = target.checked_add(&U256::ONE) else {
+        // T = 2^256 - 1, so d = 2^256 and the quotient is exactly 1.
+        return Some(U256::ONE);
+    };
+    let (quotient, _) = U256::MAX.checked_sub(target)?.div_rem(&d)?;
+    // Overflows only for T = 0, where the quotient is MAX.
+    quotient.checked_add(&U256::ONE)
+}
+
+/// Cumulative chainwork: a 384-bit unsigned integer with little-endian limbs, like [`U256`].
+///
+/// The spec requires at least 320 bits. A block adds at most `W(1) = 2^255`, so overflowing this
+/// accumulator would take at least `2^129` blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct ChainWork(pub [u64; 6]);
+
+impl ChainWork {
+    /// `chain_work(0)`: the genesis block contributes no work.
+    pub const ZERO: ChainWork = ChainWork([0; 6]);
+
+    /// `self + work`, or `None` if it is `2^384` or more.
+    pub fn checked_add(&self, work: &U256) -> Option<ChainWork> {
+        let [a, b, c, d] = work.0;
+        checked_add_limbs(&self.0, &[a, b, c, d, 0, 0]).map(ChainWork)
+    }
+}
+
+impl Ord for ChainWork {
+    fn cmp(&self, other: &Self) -> Ordering {
+        cmp_limbs(&self.0, &other.0)
+    }
+}
+
+impl PartialOrd for ChainWork {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// Expected values below are worked by hand from the formula in the spec.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const M: u64 = u64::MAX;
+
+    #[test]
+    fn block_work_hand_worked() {
+        let small = |v| U256([v, 0, 0, 0]);
+        let cases = [
+            // 2^256 / 2 = 2^255
+            (small(1), U256([0, 0, 0, 1 << 63])),
+            // 2^256 = 3·0x5555... + 1
+            (small(2), U256([0x5555_5555_5555_5555; 4])),
+            // 2^256 / 4 = 2^254
+            (small(3), U256([0, 0, 0, 1 << 62])),
+            // 2^256 / 2^64 = 2^192
+            (small(M), U256([0, 0, 0, 1])),
+            // Easiest consensus target: 16·(2^252 + 1) = 2^256 + 16 is too large, so 15.
+            (U256([0, 0, 0, 1 << 60]), small(15)),
+            // One below it: 2^256 / 2^252 = 16
+            (U256([M, M, M, (1 << 60) - 1]), small(16)),
+            // d = 2^255 divides exactly twice; d = 2^255 + 1 goes in once.
+            (U256([M, M, M, (1 << 63) - 1]), small(2)),
+            (U256([0, 0, 0, 1 << 63]), small(1)),
+            // d = 2^256 - 1, then d = 2^256
+            (U256([M - 1, M, M, M]), small(1)),
+            (U256::MAX, small(1)),
+        ];
+        for (target, work) in cases {
+            assert_eq!(block_work(&target), Some(work), "target {target:?}");
+        }
+    }
+
+    #[test]
+    fn block_work_of_zero_target_is_none() {
+        assert_eq!(block_work(&U256::ZERO), None);
+    }
+
+    #[test]
+    fn accumulator_starts_at_zero_and_passes_2_pow_256() {
+        let half = block_work(&U256::ONE).unwrap(); // 2^255
+        let once = ChainWork::ZERO.checked_add(&half).unwrap();
+        assert_eq!(once, ChainWork([0, 0, 0, 1 << 63, 0, 0]));
+        let twice = once.checked_add(&half).unwrap();
+        assert_eq!(twice, ChainWork([0, 0, 0, 0, 1, 0]));
+        let max = ChainWork::ZERO.checked_add(&U256::MAX).unwrap();
+        assert_eq!(max, ChainWork([M, M, M, M, 0, 0]));
+        assert_eq!(max.checked_add(&U256::ONE), Some(twice));
+        assert_eq!(ChainWork::default(), ChainWork::ZERO);
+    }
+
+    #[test]
+    fn accumulator_limits() {
+        // (2^320 - 1) + 1 = 2^320
+        let below = ChainWork([M, M, M, M, M, 0]);
+        let expected = ChainWork([0, 0, 0, 0, 0, 1]);
+        assert_eq!(below.checked_add(&U256::ONE), Some(expected));
+        // 2^384 - 1 is the last value.
+        let last = ChainWork([M; 6]);
+        let one_less = ChainWork([M - 1, M, M, M, M, M]);
+        assert_eq!(one_less.checked_add(&U256::ONE), Some(last));
+        assert_eq!(last.checked_add(&U256::ZERO), Some(last));
+        assert_eq!(last.checked_add(&U256::ONE), None);
+    }
+
+    #[test]
+    fn accumulator_order_is_numeric() {
+        let ascending = [
+            ChainWork::ZERO,
+            ChainWork([1, 0, 0, 0, 0, 0]),
+            ChainWork([M, M, M, M, 0, 0]),
+            ChainWork([0, 0, 0, 0, 1, 0]),
+            // Equal non-zero high limb: limbs 0 to 3 decide, most significant first.
+            ChainWork([1, 0, 0, 0, 1, 0]),
+            ChainWork([0, 1, 0, 0, 1, 0]),
+            ChainWork([M, 1, 0, 0, 1, 0]),
+            ChainWork([0, 0, 1, 0, 1, 0]),
+            ChainWork([0, 0, 0, 1, 1, 0]),
+            ChainWork([M, M, M, M, M, 0]),
+            ChainWork([0, 0, 0, 0, 0, 1]),
+        ];
+        for (i, a) in ascending.iter().enumerate() {
+            for (j, b) in ascending.iter().enumerate() {
+                assert_eq!(a.cmp(b), i.cmp(&j), "{a:?} vs {b:?}");
+                assert_eq!(a.partial_cmp(b), Some(i.cmp(&j)));
+            }
+        }
+    }
+}

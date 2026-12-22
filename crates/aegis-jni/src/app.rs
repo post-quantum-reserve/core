@@ -167,7 +167,7 @@ pub fn parse_descriptor(d: &str, network: Network) -> R<Enrollment> {
     // BIP 380: a `#checksum` is optional, but one that is present must match.
     let d = match d.rsplit_once('#') {
         Some((body, sum)) => {
-            if aegis_cli::codec::descriptor_checksum(body).as_deref() != Some(sum) {
+            if aegis_qr::account::bip380_descriptor_checksum(body).as_ref().map(|c| &c[..]) != Some(sum.as_bytes()) {
                 return Err("The descriptor checksum does not match; it may be mistyped or corrupted.".into());
             }
             body
@@ -600,6 +600,13 @@ impl App {
                 }
                 return summary_json(&s, None);
             }
+        }
+        // Confirm refuses a payment its spends already settled (Error::Spent):
+        // say so here rather than show a MATCH whose Confirm must fail. After
+        // the typed-intent branch above, so a differing instruction still
+        // shows as REJECT and tampering.
+        if st.spent.contains(&p.txid) || st.approval(&p.txid).is_some_and(|a| a.status.settled()) {
+            return hold("This payment is already settled or invalidated on chain. It cannot be confirmed again.");
         }
         let s = summarize(&ctx, &p, self.network());
         let relay_error = (s.decision == Decision::Matched)

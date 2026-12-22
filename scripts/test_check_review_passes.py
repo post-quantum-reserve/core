@@ -367,7 +367,7 @@ class DisclosureTests(unittest.TestCase):
             "- **Harness-only** (Gemini): `Assisted-by: Antigravity` hid the family",
             "matching Assisted-by / Co-Authored-By anywhere on a line",
             "Assisted-by: None",
-            "- **Assisted-by (Required AI Disclosure):** `None` or `<Model / Agent Name>`",
+            "- **Assisted-by (Required AI Disclosure):** `None` or `<Tool> (<exact model>)`",
             "- **Assisted-by (Required AI Disclosure):** Claude Code (Claude Opus 5.5)",
             "Assisted-by: Antigravity (Gemini 3 Pro)",
         ):
@@ -378,6 +378,25 @@ class DisclosureTests(unittest.TestCase):
         families, _ = check_review_passes.scan_disclosures(
             "Assisted-by: Claude Code (Claude Opus 5.5)\nCo-Authored-By: Codex <noreply@openai.com>")
         self.assertEqual(families, {"anthropic", "openai"})
+
+    def test_tool_and_model_form_maps_to_the_models_family(self) -> None:
+        # AGENTS.md §1.5 form. Antigravity runs several vendors' models, so only the
+        # model decides its family.
+        for credit, family in (
+            ("Gemini app (Gemini 4 Carbon)", "google"),
+            ("Gemini app (Gemini, version not shown)", "google"),
+            ("Antigravity (Gemini 3.1 Pro)", "google"),
+            ("Antigravity (Claude Opus 5.6)", "anthropic"),
+            ("Antigravity (GPT-OSS 120B)", "openai"),
+            ("Codex (GPT-6.2 Sol)", "openai"),
+            ("Claude Code (Claude Opus 5.6)", "anthropic"),
+        ):
+            for prefix in ("Assisted-by: ", "- **Assisted-by (Required AI Disclosure):** "):
+                with self.subTest(line=prefix + credit):
+                    self.assertEqual(check_review_passes.scan_disclosures(prefix + credit), ({family}, []))
+
+    def test_antigravity_with_an_unrecognized_model_blocks(self) -> None:
+        self.assertTrue(self.ambiguous("Assisted-by: Antigravity (Carbon)"))
 
     def test_commit_reviewed_sha_is_compared_lowercase(self) -> None:
         body = ("Reviewer: @bob (human) — non-author\n"

@@ -1,6 +1,6 @@
 //! The pinned `blake3` crate against the designers' official unkeyed vectors.
-//! This is one half of ARCHITECTURE.md section 8(b): the differential suite
-//! against an independent implementation is still pending.
+//! This is one half of ARCHITECTURE.md section 8(b). The other half, the suite
+//! against an independent implementation, is `blake3_differential.rs`.
 
 #[path = "fixtures/blake3_official.rs"]
 mod fixture;

@@ -2,7 +2,7 @@
 
 - **Target Open RFC:** `RFC-00X`
 - **Author(s):** `@github-handle`
-- **Assisted-by:** `[Model / Agent Name, or None]`
+- **Assisted-by:** `[Tool (exact model), or None]`
 - **Status:** Draft Proposal
 - **Recognition Mode:** `Credit-Only (LEDGER.json credit_points; Base USDC paused during Testnet v0 sprint)`
 
