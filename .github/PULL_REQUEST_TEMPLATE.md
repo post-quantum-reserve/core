@@ -7,7 +7,7 @@ Learning: <decision and references> | <specific reason>
 - **Linked Issue or Open RFC (Required):** Closes / Addresses `#...` or `RFC-00X`
 - **Reward Tier Claimed:** `T0` / `T1` / `T2` / `T3` / `T4` / `None`
 - **Reward Mode:** `Credit-Only (LEDGER.json credit_points — Base USDC paused unless linked Issue states a locked bounty)`
-- **Assisted-by (Required AI Disclosure):** `None` or `<Model / Agent Name>`
+- **Assisted-by (Required AI Disclosure):** `None` or `<Tool> (<exact model>)`
 - **Base USDC Payout Address (Only if linked Issue explicitly states a locked USDC bounty):** `N/A (credit-only)` or `0x...`
 
 <!-- Concise summary of what this PR proposes, proves, benchmarks, or fixes. -->

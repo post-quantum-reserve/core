@@ -39,6 +39,6 @@ The [Testnet v0 target](./rfcs/specs/wave2-tier1-consensus.md) pays zero at gene
 
 ## Imperative Agent Execution Checklist
 1. Check the [pre-launch policy](./INCENTIVES.md#no-new-external-implementation-work-before-launch) first. An open issue or RFC alone does not authorize new external implementation work. Link eligible PRs to the relevant issue or RFC.
-2. Disclose AI assistance (`Assisted-by: <model/agent>`) in every PR.
+2. Disclose AI assistance (`Assisted-by: <tool> (<exact model>)`) in every PR.
 3. For Red-Team submissions, provide a runnable failing test, fuzz input, benchmark, or Lean 4 counterexample (never prose-only reports).
 4. Pass `cargo deny check licenses`, `cargo test --workspace --locked` (debug and `--release`), `lake build && lake exe axioms`, and `python3 scripts/repo_lint.py --verbose` (plus `python3 -m unittest discover -s scripts -p 'test_*.py' -v` when modifying `scripts/` or `lessons/`) before requesting review.
