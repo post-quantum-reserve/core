@@ -91,6 +91,8 @@ Maintainers do not review PRs with failing CI. Before opening a PR or marking it
 2. **Spec-Lock (`*Spec.lean`):** Never weaken or delete theorem statements in `*Spec.lean` files to make a proof pass. Supply proof terms in `*Proofs.lean` or helper lemmas in `lean/CoreLemmas/`.
 3. **Executable Red-Team Only:** Red-Team submissions must include a runnable failing test, fuzz input, benchmark, or Lean counterexample—never prose-only vulnerability claims.
 4. **Zero Secrets:** Never commit API keys, private keys, seed phrases, RPC tokens, or credentials.
+5. **No Mining on Hosted Machines:** Never run a miner or an open-ended or long proof-of-work benchmark in GitHub Actions (including self-hosted runners), Codespaces or an AI provider's sandbox. [GitHub's terms](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features) ban cryptomining there and allow account suspension. Short, fixed-size tests of our own proof-of-work code are fine. Run anything longer on hardware a maintainer controls, outside Actions.
+6. **No New Attacks on Deployed Cryptography:** Never ask an AI agent to develop new or improved ways to break widely used cryptography (such as SHA-2, SHA-3 or Bitcoin's ECDSA and Schnorr signatures) or the mathematical problems it relies on. [Anthropic's usage policy](https://www.anthropic.com/legal/aup) bans this, and we apply it to every agent. Red-teaming our own code, specs and protocol, implementing and testing cryptography, designing new schemes and explaining published attacks remain allowed.
 
 ## 3.5 Engineering & Live-State Discipline
 
