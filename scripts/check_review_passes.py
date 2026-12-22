@@ -69,7 +69,7 @@ G1_GLOBS = [
 # Not G1-locked, but a PR that touches these needs a counted maintainer pass on its
 # head too: CI runs main's copy of the public-API checker and of the Android Gradle
 # licence checker, and the maintainer labels that run a PR's own copy are not bound
-# to a commit (AGENTS.md §2 G3d). The Gradle licence table is where build-only
+# to a commit (AGENTS.md §2 G3d for the first, §1.7 for the second). The Gradle licence table is where build-only
 # licence exceptions are granted, so the maintainer reviews every change to it.
 MAINTAINER_PASS_GLOBS = [
     "scripts/public_api.py", "scripts/check_gradle_licences.py", "aegis/android/gradle-licences.json",

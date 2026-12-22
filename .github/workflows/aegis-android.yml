@@ -23,7 +23,10 @@ name: Aegis Android debug APK
 # shipped lists, though: unlike G3d, whose base checker derives the API from
 # the crates itself, this gate trusts lists made by PR build logic
 # (build.gradle.kts, build.sh), and logic rewritten to under-report is left
-# to review. Changes to the checker or the table also need a counted
+# to review. What such a list can hide is narrow: every component in the
+# Gradle verification metadata still needs an allowed licence or a named
+# build-tool exception in main's table, so an under-reported list can only
+# let one of those already-excepted build tools into the APK. Changes to the checker or the table also need a counted
 # maintainer pass (AGENTS.md §1.7).
 
 on:
