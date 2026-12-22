@@ -133,9 +133,19 @@ class ProofInventoryTests(unittest.TestCase):
         self.assertTrue(expected_pairs)
 
         axioms_src = read("lean/aegis-checker/Axioms.lean")
-        self.assertIn("def lockedSpecModule : Name := `AegisChecker.RulesSpec", axioms_src)
-        bound_pairs = re.findall(r"\(`([A-Za-z0-9_.]+),\s*`([A-Za-z0-9_.]+)\)", axioms_src)
+        axioms_code = re.sub(r"--[^\n]*", "", re.sub(r"/-.*?-/", "", axioms_src, flags=re.DOTALL))
+        self.assertIn("def lockedSpecModule : Name := `AegisChecker.RulesSpec", axioms_code)
+        bound_pairs = re.findall(r"\(`([A-Za-z0-9_.]+),\s*`([A-Za-z0-9_.]+)\)", axioms_code)
         self.assertEqual(bound_pairs, expected_pairs)
+        commented_sample = re.sub(
+            r"--[^\n]*",
+            "",
+            "-- (`Aegis.Checker.waiver, `Aegis.Checker.WaiverStmt)\n" + axioms_code,
+        )
+        self.assertEqual(
+            re.findall(r"\(`([A-Za-z0-9_.]+),\s*`([A-Za-z0-9_.]+)\)", commented_sample),
+            expected_pairs,
+        )
 
         workflow = read(".github/workflows/ci-gates.yml")
         for exe, vec_file in (

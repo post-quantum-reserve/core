@@ -778,6 +778,19 @@ pub fn aegis_check::signed::schnorr_verify(&[u8], &[u8], &[u8]) -> bool
 pub fn aegis_check::signed::strict_der(&[u8]) -> core::option::Option<(&[u8], &[u8])>
 pub fn aegis_check::signed::unsigned_tx(&aegis_check::rules::Psbt) -> aegis_check::tx::Tx
 pub mod aegis_check::state
+pub enum aegis_check::state::After
+pub aegis_check::state::After::Drop
+pub aegis_check::state::After::Stay(aegis_check::state::Status)
+pub aegis_check::state::After::Tombstone
+impl core::clone::Clone for aegis_check::state::After
+pub fn aegis_check::state::After::clone(&self) -> Self
+impl core::cmp::Eq for aegis_check::state::After
+impl core::cmp::PartialEq for aegis_check::state::After
+pub fn aegis_check::state::After::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_check::state::After
+pub fn aegis_check::state::After::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_check::state::After
+impl core::marker::StructuralPartialEq for aegis_check::state::After
 pub enum aegis_check::state::Confirmed
 pub aegis_check::state::Confirmed::Held
 pub aegis_check::state::Confirmed::Held::release_at: u64
@@ -812,6 +825,21 @@ impl<E: core::fmt::Debug> core::fmt::Debug for aegis_check::state::Error<E>
 pub fn aegis_check::state::Error<E>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl<E> core::convert::From<aegis_check::time::ClockAhead> for aegis_check::state::Error<E>
 pub fn aegis_check::state::Error<E>::from(aegis_check::time::ClockAhead) -> Self
+pub enum aegis_check::state::Event
+pub aegis_check::state::Event::Cancel
+pub aegis_check::state::Event::Expire
+pub aegis_check::state::Event::Release
+pub aegis_check::state::Event::SpentByOther
+pub aegis_check::state::Event::SpentBySelf
+impl core::clone::Clone for aegis_check::state::Event
+pub fn aegis_check::state::Event::clone(&self) -> Self
+impl core::cmp::Eq for aegis_check::state::Event
+impl core::cmp::PartialEq for aegis_check::state::Event
+pub fn aegis_check::state::Event::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_check::state::Event
+pub fn aegis_check::state::Event::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_check::state::Event
+impl core::marker::StructuralPartialEq for aegis_check::state::Event
 pub enum aegis_check::state::Method
 pub aegis_check::state::Method::Scanned
 pub aegis_check::state::Method::TypedAndConfirmed
@@ -846,7 +874,12 @@ pub fn aegis_check::state::Setting::fmt(&self, &mut core::fmt::Formatter<'_>) ->
 impl core::marker::StructuralPartialEq for aegis_check::state::Setting
 pub enum aegis_check::state::Status
 pub aegis_check::state::Status::Held
+pub aegis_check::state::Status::Mined
 pub aegis_check::state::Status::Released
+pub aegis_check::state::Status::Voided
+impl aegis_check::state::Status
+pub fn aegis_check::state::Status::counted(self) -> bool
+pub fn aegis_check::state::Status::settled(self) -> bool
 impl core::clone::Clone for aegis_check::state::Status
 pub fn aegis_check::state::Status::clone(&self) -> Self
 impl core::cmp::Eq for aegis_check::state::Status
@@ -862,13 +895,11 @@ pub aegis_check::state::ApprovalRecord::debit: u64
 pub aegis_check::state::ApprovalRecord::hold: core::option::Option<aegis_check::rules::HoldRecord>
 pub aegis_check::state::ApprovalRecord::inputs: alloc::vec::Vec<aegis_check::rules::OutPoint>
 pub aegis_check::state::ApprovalRecord::intended: core::option::Option<aegis_check::rules::Intended>
-pub aegis_check::state::ApprovalRecord::mined: bool
 pub aegis_check::state::ApprovalRecord::paid: alloc::vec::Vec<(alloc::string::String, u64)>
 pub aegis_check::state::ApprovalRecord::release_at: u64
 pub aegis_check::state::ApprovalRecord::reserved: alloc::vec::Vec<aegis_check::rules::Bytes>
 pub aegis_check::state::ApprovalRecord::status: aegis_check::state::Status
 pub aegis_check::state::ApprovalRecord::txid: aegis_check::rules::Txid
-pub aegis_check::state::ApprovalRecord::voided: bool
 impl core::clone::Clone for aegis_check::state::ApprovalRecord
 pub fn aegis_check::state::ApprovalRecord::clone(&self) -> Self
 impl core::cmp::Eq for aegis_check::state::ApprovalRecord
@@ -959,6 +990,8 @@ pub const aegis_check::state::RELEASE_CONFIRMATIONS: u64
 pub trait aegis_check::state::Store
 pub type aegis_check::state::Store::Error
 pub fn aegis_check::state::Store::commit(&mut self, &aegis_check::state::State) -> core::result::Result<(), Self::Error>
+pub fn aegis_check::state::initial(aegis_check::rules::Decision) -> core::option::Option<aegis_check::state::Status>
+pub fn aegis_check::state::step(aegis_check::state::Status, aegis_check::state::Event) -> core::option::Option<aegis_check::state::After>
 pub mod aegis_check::summary
 pub enum aegis_check::summary::Role
 pub aegis_check::summary::Role::Change(u32)
@@ -1042,7 +1075,6 @@ impl aegis_check::time::Clocks
 pub const fn aegis_check::time::Clocks::date(self) -> core::result::Result<aegis_check::time::Dated, aegis_check::time::ClockAhead>
 pub const fn aegis_check::time::Clocks::new(u64, u64) -> aegis_check::time::Clocks
 pub const fn aegis_check::time::Clocks::rule(self) -> aegis_check::time::RuleTime
-pub fn aegis_check::time::Clocks::synced_within(self, u64, u64) -> bool
 impl core::clone::Clone for aegis_check::time::Clocks
 pub fn aegis_check::time::Clocks::clone(&self) -> Self
 impl core::cmp::Eq for aegis_check::time::Clocks
@@ -1053,8 +1085,6 @@ pub fn aegis_check::time::Clocks::fmt(&self, &mut core::fmt::Formatter<'_>) -> c
 impl core::marker::Copy for aegis_check::time::Clocks
 impl core::marker::StructuralPartialEq for aegis_check::time::Clocks
 pub struct aegis_check::time::Dated(_)
-impl aegis_check::time::Dated
-pub const fn aegis_check::time::Dated::after(self, u64) -> u64
 impl core::clone::Clone for aegis_check::time::Dated
 pub fn aegis_check::time::Dated::clone(&self) -> Self
 impl core::cmp::Eq for aegis_check::time::Dated

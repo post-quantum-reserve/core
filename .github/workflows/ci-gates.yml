@@ -458,7 +458,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Enforce read-only lock on CONSTITUTION.md, deny.toml, LEDGER.json, INCENTIVES.md, workflows & *Spec.lean
+      - name: Enforce read-only lock on CONSTITUTION.md, deny.toml, LEDGER.json, INCENTIVES.md, consensus registry, workflows & *Spec.lean
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
@@ -474,7 +474,7 @@ jobs:
           violations=()
           while IFS= read -r file; do
             case "$file" in
-              CONSTITUTION.md|deny.toml|LEDGER.json|INCENTIVES.md|.github/workflows/*|lean/monetary-invariants/MonetaryInvariants/*Spec.lean|lean/mersenne31/Mersenne31/*Spec.lean|lean/domain-merkle/DomainMerkle/*Spec.lean|lean/wire-codec/WireCodec/*Spec.lean|lean/aegis-checker/*Spec.lean|lean/aegis-checker/lakefile.lean|lean/aegis-checker/Axioms.lean)
+              CONSTITUTION.md|deny.toml|LEDGER.json|INCENTIVES.md|lean/consensus-registry.yaml|.github/workflows/*|lean/monetary-invariants/MonetaryInvariants/*Spec.lean|lean/mersenne31/Mersenne31/*Spec.lean|lean/domain-merkle/DomainMerkle/*Spec.lean|lean/wire-codec/WireCodec/*Spec.lean|lean/aegis-checker/*Spec.lean|lean/aegis-checker/lakefile.lean|lean/aegis-checker/Axioms.lean)
                 violations+=("$file")
                 ;;
             esac

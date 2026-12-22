@@ -37,7 +37,7 @@ CATEGORY_GLOBS = [
     ".agents/skills/*", ".claude/skills/*", "lessons/*", "scripts/repo_lint.py",
     "scripts/lesson_id.py", "scripts/check_review_passes.py", "scripts/check_learning_rollout.py",
     "scripts/review_package.py", "scripts/openrouter_review.py", "scripts/public_api.py", "rfcs/*",
-    "*Spec.lean", "lean/*/Axiom*.lean", "lean/*/lakefile.lean",
+    "*Spec.lean", "lean/*/Axiom*.lean", "lean/*/lakefile.lean", "lean/consensus-registry.yaml",
 ]
 CATEGORY_LABEL = "multi-pass-review"
 
@@ -45,7 +45,8 @@ CATEGORY_LABEL = "multi-pass-review"
 # Extending package-wide *Spec.lean, lakefile.lean, and Axioms.lean G1 locks
 # to the older G2 packages is tracked on #266.
 G1_GLOBS = [
-    "CONSTITUTION.md", "deny.toml", "LEDGER.json", "INCENTIVES.md", ".github/workflows/*",
+    "CONSTITUTION.md", "deny.toml", "LEDGER.json", "INCENTIVES.md", "lean/consensus-registry.yaml",
+    ".github/workflows/*",
     "lean/monetary-invariants/MonetaryInvariants/*Spec.lean",
     "lean/mersenne31/Mersenne31/*Spec.lean",
     "lean/domain-merkle/DomainMerkle/*Spec.lean",

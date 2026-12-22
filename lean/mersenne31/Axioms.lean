@@ -14,6 +14,21 @@ open Lean
 
 def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
+/-- Each locked statement and the theorem that must prove it. The theorem's
+kernel type must be exactly the constant `stmt`, and `stmt` must be declared in
+the G1-locked module (`L-261216-7tvl`, `#266`). -/
+def lockedSpecModule : Name := `Mersenne31.Mersenne31Spec
+
+def lockedPairs : List (Name × Name) := [
+  (`Mersenne31.reduceStep_mod, `Mersenne31.ReduceStepModStmt),
+  (`Mersenne31.fastReduce_eq_mod, `Mersenne31.FastReduceEqModStmt),
+  (`Mersenne31.fastReduce_closure, `Mersenne31.FastReduceClosureStmt),
+  (`Mersenne31.field_closure, `Mersenne31.FieldClosureStmt),
+  (`Mersenne31.field_comm, `Mersenne31.FieldCommStmt),
+  (`Mersenne31.field_assoc, `Mersenne31.FieldAssocStmt),
+  (`Mersenne31.field_distrib, `Mersenne31.FieldDistribStmt),
+  (`Mersenne31.field_identity_inverse, `Mersenne31.FieldIdentityInverseStmt)]
+
 /-- A pure environment-only monad, so `collectAxioms` runs without elaborating anything. -/
 abbrev EnvM := StateM Environment
 
@@ -47,6 +62,24 @@ def main : IO UInt32 := do
   initSearchPath (← findSysroot)
   let env ← importModules #[{ module := `Mersenne31 }] {} 0
   let mut failed := false
+  for (thm, stmt) in lockedPairs do
+    unless targets.contains thm do
+      IO.eprintln s!"{thm}: proves locked {stmt} but is missing from AxiomCheck.lean"
+      failed := true
+    match env.find? stmt, env.getModuleIdxFor? stmt with
+    | some (.defnInfo _), some idx =>
+      if env.header.moduleNames[idx.toNat]! != lockedSpecModule then
+        IO.eprintln s!"{stmt}: not declared in {lockedSpecModule}"
+        failed := true
+    | _, _ =>
+      IO.eprintln s!"{stmt}: not a definition imported from {lockedSpecModule}"
+      failed := true
+    match env.find? thm with
+    | some (.thmInfo ti) =>
+      if ti.type != mkConst stmt then
+        IO.eprintln s!"{thm}: type {ti.type} is not the locked {stmt}"
+        failed := true
+    | _ => pure ()
   for n in targets do
     -- Require a kernel-checked theorem: `thmInfo` is safe, Prop-typed and
     -- non-recursive. A `def` or an `unsafe` declaration can have no axioms.

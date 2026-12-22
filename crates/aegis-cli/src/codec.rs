@@ -115,6 +115,21 @@ pub fn parse_network(s: &str) -> Result<Network, CliError> {
     }
 }
 
+/// Map a network name to [`aegis_chain::Network`] for header/Merkle verification.
+/// Returns `Ok(None)` for `"testnet3"` / `"test"` so legacy Testnet3 contexts
+/// continue to work offline while live `aegis-chain` syncs fail closed rather
+/// than misapplying Testnet4 BIP 94 header rules and checkpoints.
+pub fn parse_chain_network(s: &str) -> Result<Option<aegis_chain::Network>, CliError> {
+    match s {
+        "mainnet" | "bitcoin" | "main" => Ok(Some(aegis_chain::Network::Mainnet)),
+        "testnet" | "testnet4" => Ok(Some(aegis_chain::Network::Testnet4)),
+        "testnet3" | "test" => Ok(None),
+        "signet" => Ok(Some(aegis_chain::Network::Signet)),
+        "regtest" => Ok(Some(aegis_chain::Network::Regtest)),
+        other => Err(CliError::Config(format!("unknown network '{other}'"))),
+    }
+}
+
 /// Canonical lowercase network name.
 pub fn network_name(network: Network) -> &'static str {
     match network {

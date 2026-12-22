@@ -183,14 +183,22 @@ impl Snapshot {
             .map_or(0, |d| d.saturating_add(1))
     }
 
-    /// Every output of a found transaction that pays an owner address. These
-    /// are funding evidence: the amount and script come from a full
-    /// transaction whose hash is its txid. Outputs already spent are kept,
-    /// since spending one twice fails on chain anyway and a fee bump needs it.
+    /// Every output of a confirmed (Merkle-verified) transaction that pays an
+    /// owner address within the scanned window. These are funding evidence
+    /// (§5.5): unconfirmed server claims have no inclusion proof and are
+    /// excluded, so spending an unconfirmed coin requires `NON_WITNESS_UTXO`
+    /// (`WITNESS_UTXO` when `all_taproot`) in the PSBT itself (§5.1#2). Outputs
+    /// already spent are kept, since spending one twice fails on chain anyway
+    /// and a fee bump needs it.
     pub fn funding_outputs(&self) -> Vec<(OutPoint, TxOut)> {
-        let used: BTreeSet<&[u8]> = self.used.iter().map(|u| u.script.as_slice()).collect();
+        let used: BTreeSet<&[u8]> = self
+            .used
+            .iter()
+            .filter(|u| u.confirmed)
+            .map(|u| u.script.as_slice())
+            .collect();
         let mut out = Vec::new();
-        for t in &self.txs {
+        for t in self.txs.iter().filter(|t| t.height.is_some()) {
             for (vout, o) in t.tx.outputs.iter().enumerate() {
                 if used.contains(o.script.as_slice()) {
                     out.push((
@@ -209,16 +217,16 @@ impl Snapshot {
     /// The checker's chain state for an account checked with `window` (the
     /// phone's active window). `reserved` is the phone's own record of
     /// change and self scripts reserved by approvals (§5.3), which the chain
-    /// source does not know. If `window` is wider than this snapshot scanned
-    /// on either chain, the state reads as never synced, so the checker
-    /// HOLDs (stale chain data) until a sync covers it.
+    /// source does not know. Only Merkle-verified confirmed transactions enter
+    /// `utxos`, `used` and `confirmations`: an unconfirmed claim is the
+    /// server's word alone and must neither masquerade as trusted funding nor
+    /// poison unused receive/change window indices. If `window` is wider than
+    /// this snapshot scanned on either chain, the state reads as never synced,
+    /// so the checker HOLDs (stale chain data) until a sync covers it.
     pub fn chain_state(&self, window: PerChain<u32>, reserved: Vec<(Bytes, Txid)>) -> ChainState {
         let covered =
             window.external <= self.window.external && window.internal <= self.window.internal;
         let utxos = self.funding_outputs();
-        // Only Merkle-verified confirmations: an unconfirmed claim is the
-        // server's word alone, so it leaves the count unknown (HOLD), never
-        // a verified 0 that could turn a relative lock into REJECT.
         let conf: BTreeMap<Txid, u64> = self
             .txs
             .iter()
@@ -235,7 +243,12 @@ impl Snapshot {
             tip: self.tip_height,
             synced_at: if covered { self.synced_at } else { 0 },
             utxos,
-            used: self.used.iter().map(|u| u.script.clone()).collect(),
+            used: self
+                .used
+                .iter()
+                .filter(|u| u.confirmed)
+                .map(|u| u.script.clone())
+                .collect(),
             reserved,
             confirmations,
             mtp: self.mtp,
@@ -249,6 +262,37 @@ impl Snapshot {
     /// is handled by `chain_state`.
     pub fn account(&self, e: &Enrollment, window: PerChain<u32>) -> Account {
         e.account(self.highest_used, window)
+    }
+
+    /// Confirmed spends of the owner's outputs found by this sync:
+    /// `(spent_outpoint, spending_txid, confirmations)`, ready for
+    /// `aegis_check::state::State::observe_spends`. Only Merkle-verified
+    /// confirmed transactions (`confirmations > 0`) are included, and
+    /// non-owner inputs (such as foreign inputs on a batch deposit paying the
+    /// owner) are omitted.
+    pub fn spends(&self) -> Vec<(OutPoint, Txid, u64)> {
+        let owner_outs: BTreeSet<OutPoint> =
+            self.funding_outputs().into_iter().map(|(o, _)| o).collect();
+        let mut out = Vec::new();
+        for t in &self.txs {
+            let c = self.confirmations_of(t);
+            if c == 0 {
+                continue;
+            }
+            for inp in &t.tx.inputs {
+                if owner_outs.contains(&inp.prevout) {
+                    out.push((inp.prevout, t.txid, c));
+                }
+            }
+        }
+        out
+    }
+
+    /// Full verified transactions held in this snapshot, for P2WPKH
+    /// `NON_WITNESS_UTXO` reconstruction during Relay PSBT rebuilds
+    /// (`aegis_check::relay::rebuild`).
+    pub fn prev_txs(&self) -> Vec<Tx> {
+        self.txs.iter().map(|t| t.tx.clone()).collect()
     }
 }
 

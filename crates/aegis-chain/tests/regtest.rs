@@ -143,13 +143,14 @@ fn chain_state_for_checker() {
     let t = now(&f, "A");
     cs.sync(&mut server(&f, "A"), t).unwrap();
     let s = cs.snapshot();
+    assert_eq!(s.used.len(), 7);
     let st = s.chain_state(config(&f).window, vec![]);
     assert_eq!(st.tip, 12);
     assert_eq!(st.synced_at, t);
     assert_eq!(st.mtp, s.mtp);
-    assert_eq!(st.utxos.len(), 7);
-    assert_eq!(st.used.len(), 7);
-    // The two unconfirmed funding outputs have no verified count.
+    // Only the five Merkle-verified confirmed outputs enter ChainState.
+    assert_eq!(st.utxos.len(), 5);
+    assert_eq!(st.used.len(), 5);
     assert_eq!(st.confirmations.len(), 5);
     assert!(st.confirmations.iter().all(|(_, c)| *c > 0));
     let acc = s.account(&enrollment(&f), config(&f).window);
@@ -1448,4 +1449,318 @@ fn server_must_choose_an_offered_protocol() {
             "{bad}"
         );
     }
+}
+
+#[test]
+fn unconfirmed_server_claims_do_not_poison_checker_chain_state() {
+    use aegis_check::rules::{
+        check, findings, Context, Decision, Derivation, Finding, GlobalKey, Input, InputKey,
+        OutPoint, Output, OutputKey, Payee, Psbt, Rules, TxOut,
+    };
+
+    let f = fixture();
+    let e = enrollment(&f);
+    let w = config(&f).window;
+    let t = now(&f, "A");
+
+    // One unsigned, unconfirmed (height 0) server transaction paying every
+    // derived external script in 0..12 (H_ext = 6, window = 5) and every
+    // derived internal script in 0..6 (H_int = 0, window = 5).
+    let mut all_scripts = Vec::new();
+    for i in 0..12u32 {
+        all_scripts.push(e.derive(Chain::External, i).unwrap().script);
+    }
+    for i in 0..6u32 {
+        all_scripts.push(e.derive(Chain::Internal, i).unwrap().script);
+    }
+    let mut poison_raw = hex("02000000");
+    poison_raw.push(1);
+    poison_raw.extend([0xee; 32]);
+    poison_raw.extend([0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]);
+    poison_raw.push(all_scripts.len() as u8);
+    for spk in &all_scripts {
+        poison_raw.extend(50_000u64.to_le_bytes());
+        poison_raw.push(spk.len() as u8);
+        poison_raw.extend(spk);
+    }
+    poison_raw.extend([0, 0, 0, 0]);
+    let poison_txid = aegis_check::tx::parse_tx(&poison_raw, false)
+        .unwrap()
+        .txid();
+    let poison_hex = hash_to_display_hex(&poison_txid);
+    let poison_raw_hex = aegis_chain::to_hex(&poison_raw);
+
+    let mut fs = FakeServer::new(&f["servers"]["A"]);
+    fs.state["txs"][&poison_hex] = json!(poison_raw_hex);
+    for spk in &all_scripts {
+        let sh = script_hash(spk);
+        let h = &mut fs.state["history"][&sh];
+        if h.is_null() {
+            *h = json!([]);
+        }
+        h.as_array_mut()
+            .unwrap()
+            .push(json!({"height": 0, "tx_hash": poison_hex}));
+    }
+
+    let mut cs = start(&f);
+    let mut el = Electrum::connect(fs).unwrap();
+    let s = cs.sync(&mut el, t).unwrap().clone();
+    assert_eq!(s.highest_used.external, Some(6));
+    assert_eq!(s.highest_used.internal, Some(0));
+    // Raw snapshot still records unconfirmed scripts with `confirmed: false`.
+    assert_eq!(s.used.len(), 18);
+    assert_eq!(s.used.iter().filter(|u| u.confirmed).count(), 5);
+
+    // 1. Only Merkle-verified confirmed transactions may appear as funding
+    // evidence (`funding_outputs` and `ChainState.utxos`).
+    let funding = s.funding_outputs();
+    assert_eq!(funding.len(), 5);
+    assert!(funding.iter().all(|(o, _)| o.txid != poison_txid));
+    assert!(funding
+        .iter()
+        .all(|(o, _)| s.confirmations(&o.txid).unwrap() > 0));
+
+    let st = s.chain_state(w, vec![]);
+    assert_eq!(st.utxos.len(), 5);
+    assert_eq!(st.used.len(), 5);
+    assert_eq!(st.confirmations.len(), 5);
+
+    let acc = s.account(&e, w);
+    let payee_script = hex("00142222222222222222222222222222222222222222");
+    let rules = Rules {
+        fee_rate_cap: 50,
+        fee_cap: 10_000,
+        payment_cap: 500_000,
+        day_cap: 1_000_000,
+        month_cap: 5_000_000,
+        allow_rbf: true,
+    };
+    let mk_ctx = |chain| Context {
+        now: t,
+        account: acc.clone(),
+        payees: vec![Payee {
+            name: "Alice".to_string(),
+            scripts: vec![payee_script.clone()],
+            enrolled_at: 0,
+            cooling_off: DAY,
+            cap: None,
+            day_cap: None,
+            month_cap: None,
+        }],
+        rules: rules.clone(),
+        history: vec![],
+        chain,
+        intended: None,
+        hold: None,
+    };
+
+    let e2 = e.derive(Chain::External, 2).unwrap();
+    let (conf_outpoint, conf_txout) = funding
+        .iter()
+        .find(|(_, o)| o.script == e2.script)
+        .unwrap()
+        .clone();
+    assert_eq!(conf_txout.value, 200_000);
+
+    let deriv = |k: &aegis_check::rules::DerivedKey| Derivation {
+        origin: k.origin.clone(),
+        tap: false,
+        leaf_hashes: vec![],
+    };
+
+    // 2. Spending the server's unconfirmed `poison_tx` output without
+    // `NON_WITNESS_UTXO` must HOLD (`FundingMissing`), never MATCH from
+    // unverified server mempool claims.
+    let e0 = e.derive(Chain::External, 0).unwrap();
+    let unconf_psbt = Psbt {
+        psbt_version: 0,
+        global_keys: vec![GlobalKey::UnsignedTx],
+        txid: [0x11; 32],
+        tx_version: 2,
+        locktime: 0,
+        inputs: vec![Input {
+            prevout: OutPoint {
+                txid: poison_txid,
+                vout: 0,
+            },
+            sequence: 0xffff_fffd,
+            keys: vec![InputKey::WitnessUtxo, InputKey::Bip32Derivation],
+            non_witness_utxo: None,
+            witness_utxo: Some(TxOut {
+                value: 50_000,
+                script: e0.script.clone(),
+            }),
+            sighash: None,
+            derivations: vec![deriv(&e0)],
+            tap_internal_key: None,
+        }],
+        outputs: vec![Output {
+            txout: TxOut {
+                value: 49_000,
+                script: payee_script.clone(),
+            },
+            keys: vec![],
+            derivations: vec![],
+            tap_internal_key: None,
+        }],
+    };
+    let ctx = mk_ctx(st.clone());
+    assert_eq!(check(&ctx, &unconf_psbt), Decision::Hold);
+    assert!(
+        findings(&ctx, &unconf_psbt).contains(&Finding::FundingMissing(OutPoint {
+            txid: poison_txid,
+            vout: 0,
+        }))
+    );
+
+    // 3. Honest payment spending confirmed `external/2` with change to unused
+    // `internal/1` must still MATCH (not falsely REJECT with `UnknownOutput`).
+    let i1 = e.derive(Chain::Internal, 1).unwrap();
+    let mk_payment = |change: &aegis_check::rules::DerivedKey, txid_byte: u8| Psbt {
+        psbt_version: 0,
+        global_keys: vec![GlobalKey::UnsignedTx],
+        txid: [txid_byte; 32],
+        tx_version: 2,
+        locktime: 0,
+        inputs: vec![Input {
+            prevout: conf_outpoint,
+            sequence: 0xffff_fffd,
+            keys: vec![InputKey::WitnessUtxo, InputKey::Bip32Derivation],
+            non_witness_utxo: None,
+            witness_utxo: Some(conf_txout.clone()),
+            sighash: None,
+            derivations: vec![deriv(&e2)],
+            tap_internal_key: None,
+        }],
+        outputs: vec![
+            Output {
+                txout: TxOut {
+                    value: 100_000,
+                    script: payee_script.clone(),
+                },
+                keys: vec![],
+                derivations: vec![],
+                tap_internal_key: None,
+            },
+            Output {
+                txout: TxOut {
+                    value: 99_000,
+                    script: change.script.clone(),
+                },
+                keys: vec![OutputKey::Bip32Derivation],
+                derivations: vec![deriv(change)],
+                tap_internal_key: None,
+            },
+        ],
+    };
+    let pay_i1 = mk_payment(&i1, 0x22);
+    assert_eq!(findings(&ctx, &pay_i1), vec![]);
+    assert_eq!(check(&ctx, &pay_i1), Decision::Matched);
+
+    // 4. §7 step 5 emergency self-spend to unused `external/7` (`H + 1`) must
+    // also MATCH when the server poisoned every unconfirmed index in `0..bound`.
+    let e7 = e.derive(Chain::External, 7).unwrap();
+    let emergency_sweep = Psbt {
+        psbt_version: 0,
+        global_keys: vec![GlobalKey::UnsignedTx],
+        txid: [0x33; 32],
+        tx_version: 2,
+        locktime: 0,
+        inputs: vec![Input {
+            prevout: conf_outpoint,
+            sequence: 0xffff_fffd,
+            keys: vec![InputKey::WitnessUtxo, InputKey::Bip32Derivation],
+            non_witness_utxo: None,
+            witness_utxo: Some(conf_txout.clone()),
+            sighash: None,
+            derivations: vec![deriv(&e2)],
+            tap_internal_key: None,
+        }],
+        outputs: vec![Output {
+            txout: TxOut {
+                value: 199_000,
+                script: e7.script.clone(),
+            },
+            keys: vec![OutputKey::Bip32Derivation],
+            derivations: vec![deriv(&e7)],
+            tap_internal_key: None,
+        }],
+    };
+    assert_eq!(findings(&ctx, &emergency_sweep), vec![]);
+    assert_eq!(check(&ctx, &emergency_sweep), Decision::Matched);
+
+    // 5. Phone-approved in-flight change remains protected against reuse by
+    // `ChainState.reserved` (§5.3): reusing `i1` for another txid classifies
+    // the output as unknown, rejecting both the script and its owner path claim.
+    let st_reserved = s.chain_state(w, vec![(i1.script.clone(), [0x99; 32])]);
+    let ctx_reserved = mk_ctx(st_reserved);
+    assert_eq!(
+        findings(&ctx_reserved, &pay_i1),
+        vec![
+            Finding::UnknownOutput(i1.script.clone()),
+            Finding::OutputClaimsOwner(i1.script.clone()),
+            Finding::OutputKeyNotAllowed(i1.script.clone(), OutputKey::Bip32Derivation),
+        ]
+    );
+    assert_eq!(check(&ctx_reserved, &pay_i1), Decision::Reject);
+    let i2 = e.derive(Chain::Internal, 2).unwrap();
+    let pay_i2 = mk_payment(&i2, 0x44);
+    assert_eq!(check(&ctx_reserved, &pay_i2), Decision::Matched);
+}
+
+#[test]
+fn spends_and_prev_txs_report_only_confirmed_owner_spends() {
+    let f = fixture();
+    let mut cs = start(&f);
+
+    // Server A (tip = 12): `t_spend` at height 9 spends `(t_e0, vout=0)` with
+    // 12 - 9 + 1 = 4 confirmations; foreign funding inputs and unconfirmed txs are excluded.
+    let s_a = cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap().clone();
+    let e0_script = enrollment(&f).derive(Chain::External, 0).unwrap().script;
+    let (e0_outpoint, _) = s_a
+        .funding_outputs()
+        .into_iter()
+        .find(|(_, txo)| txo.script == e0_script)
+        .expect("e0 funding output");
+    let spends_a = s_a.spends();
+    assert_eq!(spends_a.len(), 1);
+    assert_eq!(spends_a[0].0, e0_outpoint);
+    assert_eq!(spends_a[0].2, 4);
+    let t_spend_txid = spends_a[0].1;
+
+    let prevs_a = s_a.prev_txs();
+    assert_eq!(prevs_a.len(), s_a.txs.len());
+    assert!(prevs_a.iter().any(|tx| tx.txid() == e0_outpoint.txid));
+    assert!(prevs_a.iter().any(|tx| tx.txid() == t_spend_txid));
+
+    // Server B (heavier fork at tip = 13): `t_spend` remains at height 9 -> 5 confirmations.
+    let s_b = cs.sync(&mut server(&f, "B"), now(&f, "B")).unwrap().clone();
+    assert_eq!(s_b.spends(), vec![(e0_outpoint, t_spend_txid, 5)]);
+
+    // If `t_spend` is demoted to mempool (`height: 0`), `spends()` excludes it because
+    // unconfirmed entries carry no Merkle proof.
+    let demoted = FakeServer::new(&f["servers"]["A"]).with_hook(move |m, _, r| {
+        if m == "blockchain.scripthash.get_history" {
+            let disp = hash_to_display_hex(&t_spend_txid);
+            if let Some(arr) = r.as_array_mut() {
+                for item in arr {
+                    if item["tx_hash"].as_str() == Some(&disp) {
+                        item["height"] = json!(0);
+                    }
+                }
+            }
+        }
+    });
+    let mut e_demoted = Electrum::connect(demoted).unwrap();
+    let mut cs_unconf = ChainSource::init(
+        &mut e_demoted,
+        enrollment(&f),
+        Network::Regtest,
+        Checkpoint::default_for(Network::Regtest),
+        config(&f),
+    )
+    .unwrap();
+    let s_unconf = cs_unconf.sync(&mut e_demoted, now(&f, "A")).unwrap();
+    assert!(s_unconf.spends().is_empty());
 }
