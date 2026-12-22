@@ -424,6 +424,27 @@ pub enum Finding {
 }
 
 impl Finding {
+    /// §7 mismatch response is narrower than §5.6 REJECT. In particular
+    /// neither an input derivation mismatch nor a high fee alone qualifies.
+    pub fn is_tampering(&self) -> bool {
+        use Finding::*;
+        matches!(
+            self,
+            UnknownOutput(_)
+                | SelfInPayment(_)
+                | OutputClaimsOwner(_)
+                | RelativeTimelock(_)
+                | PrevTxMismatch(_)
+                | PrevIndexMissing(_)
+                | FundingConflict(_)
+                | SighashNotAllowed(_)
+                | IntendedAmountMismatch(_)
+                | UnintendedPayee(_)
+                | IntendedOutputCount(_)
+                | IntendedScriptMismatch(_)
+        )
+    }
+
     pub fn severity(&self) -> Decision {
         use Finding::*;
         match self {

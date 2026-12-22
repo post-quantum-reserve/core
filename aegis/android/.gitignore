@@ -1,0 +1,7 @@
+.gradle/
+build/
+local.properties
+app/src/main/jniLibs/
+jni-smoke/.gradle/
+jni-smoke/build/
+jni-smoke/.kotlin/

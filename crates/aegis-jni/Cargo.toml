@@ -1,0 +1,20 @@
+[package]
+name = "aegis-jni"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Hand-written JNI bridge from the Aegis Android debug app to aegis-check and aegis-qr"
+
+[lib]
+# cdylib for the app (libaegis_jni.so); rlib so the host tests can call the
+# bridge's Rust layer without a JVM.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+aegis-check = { path = "../aegis-check" }
+# Only for the BIP 380 descriptor checksum (aegis_cli::codec).
+aegis-cli = { path = "../aegis-cli" }
+aegis-qr = { path = "../aegis-qr" }
+jni = { version = "0.21", default-features = false }
+serde_json = "1"
