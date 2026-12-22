@@ -103,16 +103,26 @@ jobs:
         # live outside this G1-locked file, so edits to them are left to review.
         run: |
           test -s aegis/android/restart-test/build/probe.apk || { echo "::error::probe.apk was not built."; exit 1; }
+          pids=""
           for step in init missing cancel release again rollback recover final; do
-            grep -q "^PASS $step pid=" "$RUNNER_TEMP/probe.log" || { echo "::error::No PASS for step $step."; exit 1; }
+            line=$(grep -m1 -E "^PASS $step pid=[0-9]+ " "$RUNNER_TEMP/probe.log" || true)
+            [ -n "$line" ] || { echo "::error::No PASS for step $step."; exit 1; }
+            pid=$(echo "$line" | sed -E 's/^PASS [a-z]+ pid=([0-9]+) .*/\1/')
+            pids="$pids $pid"
           done
+          # Each step ran in its own process.
+          [ "$(echo $pids | tr ' ' '\n' | sort -u | wc -l)" -eq 8 ] || { echo "::error::Steps shared a process: $pids"; exit 1; }
           grep -qx "Restart probe: all steps passed." "$RUNNER_TEMP/probe.log" || { echo "::error::run.sh did not report completion."; exit 1; }
 
-      - name: Keep the emulator log
-        if: failure() && steps.present.outputs.app == 'true'
+      - name: Keep the emulator, SDK and device logs
+        # Also when the job timed out (cancelled), where a hang needs them most.
+        if: (failure() || cancelled()) && steps.present.outputs.app == 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: restart-probe-emulator-log
-          path: aegis/android/restart-test/build/emulator.log
+          name: restart-probe-logs
+          path: |
+            aegis/android/restart-test/build/emulator.log
+            aegis/android/restart-test/build/sdk.log
+            aegis/android/restart-test/build/logcat.log
           if-no-files-found: ignore
           retention-days: 7
