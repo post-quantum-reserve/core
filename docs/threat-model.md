@@ -65,7 +65,8 @@ Consensus code (anything in `crates/node/` or workspace dependencies deciding bl
   3. Rust ↔ Lean differential vectors for it are checked in CI.
   - **In-tree prototype & test-only boundaries today:**
     - `merkle::verify_merkle_proof` and `merkle::test_mix_hash` in [`merkle.rs`](../crates/core-types/src/merkle.rs) are **abstract differential-vector-test helpers only** (non-cryptographic, no domain separation, no tree-depth validation) and **must never** be called from consensus code.
-    - `merkle::verify_domain_merkle_proof` and [`lib.rs`](../crates/core-types/src/lib.rs) `verify_value_conservation` remain **Rust-only prototypes** until their Lean specs and CI differential vectors land.
+    - `merkle::verify_domain_merkle_proof` has a locked Lean spec, proofs and CI differential vectors ([`lean/domain-merkle`](../lean/domain-merkle/DomainMerkle/DomainMerkleSpec.lean)) but remains a **prototype** until an admission PR registers it in [`consensus-registry.yaml`](../lean/consensus-registry.yaml).
+    - [`lib.rs`](../crates/core-types/src/lib.rs) `verify_value_conservation` remains a **Rust-only prototype** until its CI differential vectors land.
 - **(b) Standardized cryptographic primitives** (`SHA3-256`, `SLH-DSA-SHA2-128s` / `SLH-DSA-SHAKE-128s`, and any `RFC-002` second hash family) require:
   1. Pinned, [`deny.toml`](../deny.toml)-compliant (`G0`) implementations.
   2. Official known-answer tests in CI (NIST CAVP/ACVP or designer vectors).
