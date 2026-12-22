@@ -1008,6 +1008,36 @@ fn security_review_round2_bip21_and_account_hardening() {
         depth: Some(0),
     });
     assert_eq!(k_struct.to_xpub(), Err(AccountError::IncompleteOrigin));
+    // A depth beyond the listed steps names a longer path than the origin shows.
+    let set_depth = |k: &mut HdKey, d| k.origin.as_mut().unwrap().depth = Some(d);
+    set_depth(&mut k_struct, 3);
+    assert_eq!(k_struct.to_xpub(), Err(AccountError::IncompleteOrigin));
+    set_depth(&mut k_struct, 2);
+    assert!(k_struct.to_xpub().is_ok());
+
+    // 4b. A 0x02/0x03 prefix is not enough: x must be on secp256k1. x = p is out
+    //     of range; x = 5 has no y, since 5^3 + 7 = 132 is not a square mod p
+    //     (Euler's criterion). x = 1 is on the curve (8 is a square).
+    let steps = [(84, true), (0, true), (0, true)];
+    let mut point = [0u8; 33];
+    for prefix in [2u8, 3] {
+        point[0] = prefix;
+        for (x, ok) in [(5u8, false), (1, true)] {
+            point[32] = x;
+            let hd = mk_hd(&point, &steps, None, false, None);
+            let got = decode_single_hdkey(&ur::encode_single("hdkey", &hd)).map(|_| ());
+            let want = if ok { Ok(()) } else { Err(AccountError::InvalidPublicKey) };
+            assert_eq!(got, want, "x = {x}");
+        }
+        let mut p = hex_decode("02fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f")
+            .unwrap();
+        p[0] = prefix;
+        let hd = mk_hd(&p, &steps, None, false, None);
+        assert_eq!(
+            decode_single_account(&ur::encode_single("hdkey", &hd)),
+            Err(AccountError::InvalidPublicKey)
+        );
+    }
 
     // 5. v2 `output-descriptor`: BIP 380 `#checksum`, double-multipath rejection, and skipped `pk(...)` validation.
     let mk_v2_od = |src: &str, key_cbors: Option<&[Vec<u8>]>| -> Vec<u8> {

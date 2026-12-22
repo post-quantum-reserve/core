@@ -7,6 +7,12 @@ on:
     types: [opened, synchronize, reopened, labeled, unlabeled]
     branches:
       - main
+  # The merge queue tests each PR on top of main and the PRs ahead of it. The five required
+  # checks must report here too, or no queued PR can merge. The non-required jobs skip it.
+  merge_group:
+    types: [checks_requested]
+    branches:
+      - main
 
 permissions:
   contents: read
@@ -25,7 +31,9 @@ jobs:
       - name: Checkout trusted base commit
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          # Without the merge_group fallback an empty ref would check out the queued tree itself.
+          # In the queue, base_sha is main or the entry ahead, which must pass and merge first.
+          ref: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           path: base
           persist-credentials: false
 
@@ -136,6 +144,7 @@ jobs:
     # never also trusts the PR's checker, and a PR touching the checker also needs a
     # counted maintainer pass on its head (scripts/check_review_passes.py).
     name: "G3d: Aegis Public-API Snapshots"
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     concurrency:
@@ -206,6 +215,7 @@ jobs:
 
   g3b-kani:
     name: "G3b: Kani Bounded Model Checking (core-types)"
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -218,6 +228,7 @@ jobs:
 
   g3c-mutants:
     name: "G3c: Incremental Mutation Testing (core-types)"
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -266,6 +277,10 @@ jobs:
           # except statement-only packages explicitly allowlisted here (they intentionally contain
           # unproven theorem signatures and are only required to typecheck).
           axioms_exempt=("lean/open-challenges")
+
+          # Build from source only: a checked-out .lake or .olean with a matching trace could
+          # be counted as built and skip compiling a changed proof file.
+          find lean \( -name .lake -o -name '*.olean' \) -prune -exec rm -rf {} +
 
           packages=()
           if [ -d "lean/CoreLemmas" ]; then
@@ -345,8 +360,28 @@ jobs:
             echo "::notice::Wire codec package and vectors absent. Skipping codec vector comparison."
           fi
 
+          # Aegis phone-verifier checker rules & full inputs (#241, #262).
+          (
+            cd lean/aegis-checker
+            lake exe export-vectors > "$RUNNER_TEMP/lean_aegis_checker_vectors.json"
+            lake exe export-inputs > "$RUNNER_TEMP/lean_aegis_checker_inputs.json"
+          )
+          diff -u vectors/aegis_checker_vectors.json "$RUNNER_TEMP/lean_aegis_checker_vectors.json"
+          echo "Lean 4 -> Rust aegis_checker_vectors.json matches byte-for-byte."
+          diff -u vectors/aegis_checker_inputs.json "$RUNNER_TEMP/lean_aegis_checker_inputs.json"
+          echo "Lean 4 -> Rust aegis_checker_inputs.json matches byte-for-byte."
+
+      # Lake-backed negative tests (e.g. a weakened locked theorem must fail `lake exe axioms`).
+      # docs-and-manifests has no Lean, so they would only ever skip there.
+      - name: Run Lake-backed proof inventory tests
+        if: hashFiles('lean/**/lakefile.toml', 'lean/**/lakefile.lean') != ''
+        env:
+          LEAN_CHECK_REQUIRE_LAKE: "1"
+        run: python3 -m unittest discover -s scripts -p test_proof_inventory.py -v
+
   g2-lake-packages:
     name: "G2 replay: list Lake packages"
+    if: github.event_name == 'pull_request'
     needs: docs-and-manifests
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -424,22 +459,45 @@ jobs:
           echo "::warning::G2 replay failed for $PKG (non-blocking); see the step logs above"
           echo "**G2 replay failed for \`$PKG\` (non-blocking).**" >> "$GITHUB_STEP_SUMMARY"
 
+  # Extending package-wide *Spec.lean, lakefile.lean, and Axioms.lean G1 locks
+  # to the older G2 packages is tracked on #266.
   g1-spec-lock:
     name: "G1: Spec-Lock Integrity Check"
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     steps:
       - name: Checkout repository with base history
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      - name: Enforce read-only lock on CONSTITUTION.md, deny.toml, LEDGER.json, INCENTIVES.md, workflows & *Spec.lean
+      - name: Enforce read-only lock on CONSTITUTION.md, deny.toml, LEDGER.json, INCENTIVES.md, consensus registry, workflows & *Spec.lean
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
           PR_LABELS: ${{ join(github.event.pull_request.labels.*.name, ',') }}
+          QUEUE_REF: ${{ github.event.merge_group.head_ref }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # A merge_group event carries no labels, so read the queued PR's live ones. GitHub runs
+          # this once per queued PR: the ref names that PR, and base_sha is the entry ahead of it.
+          # Labels are read once, here: to stop a PR after this passes, remove it from the queue.
+          if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
+            if ! [[ "$QUEUE_REF" =~ ^refs/heads/gh-readonly-queue/main/pr-([0-9]+)-[0-9a-f]{40}$ ]]; then
+              echo "::error::Cannot read the PR number from merge queue ref '$QUEUE_REF'."
+              exit 1
+            fi
+            # One label lookup may only cover one PR. The queue squashes, so its entry must be one
+            # commit whose only parent is the base; a merge commit could hold several PRs.
+            if [ "$(git show -s --format=%P "$HEAD_SHA")" != "$BASE_SHA" ]; then
+              echo "::error::Merge queue entry is not one squashed commit on its base; it may hold several PRs."
+              exit 1
+            fi
+            PR_LABELS=$(gh api "repos/$GITHUB_REPOSITORY/pulls/${BASH_REMATCH[1]}" --jq '[.labels[].name] | join(",")')
+          fi
           if echo ",$PR_LABELS," | grep -q ",spec-lock-approved,"; then
             echo "Maintainer override label 'spec-lock-approved' present; skipping G1 lock."
             exit 0
@@ -449,7 +507,7 @@ jobs:
           violations=()
           while IFS= read -r file; do
             case "$file" in
-              CONSTITUTION.md|deny.toml|LEDGER.json|INCENTIVES.md|.github/workflows/*|lean/monetary-invariants/MonetaryInvariants/*Spec.lean|lean/mersenne31/Mersenne31/*Spec.lean|lean/domain-merkle/DomainMerkle/*Spec.lean|lean/wire-codec/WireCodec/*Spec.lean)
+              CONSTITUTION.md|deny.toml|LEDGER.json|INCENTIVES.md|lean/consensus-registry.yaml|.github/workflows/*|lean/monetary-invariants/MonetaryInvariants/*Spec.lean|lean/mersenne31/Mersenne31/*Spec.lean|lean/domain-merkle/DomainMerkle/*Spec.lean|lean/wire-codec/WireCodec/*Spec.lean|lean/aegis-checker/*Spec.lean|lean/aegis-checker/lakefile.lean|lean/aegis-checker/Axioms.lean)
                 violations+=("$file")
                 ;;
             esac

@@ -37,17 +37,28 @@ CATEGORY_GLOBS = [
     ".agents/skills/*", ".claude/skills/*", "lessons/*", "scripts/repo_lint.py",
     "scripts/lesson_id.py", "scripts/check_review_passes.py", "scripts/check_learning_rollout.py",
     "scripts/review_package.py", "scripts/openrouter_review.py", "scripts/public_api.py", "rfcs/*",
-    "*Spec.lean", "lean/*/Axiom*.lean",
+    "*Spec.lean", "lean/*/Axiom*.lean", "lean/*/lakefile.lean", "lean/consensus-registry.yaml",
 ]
 CATEGORY_LABEL = "multi-pass-review"
 
 # G1-locked paths (must match the G1 job in .github/workflows/ci-gates.yml).
+# Extending package-wide *Spec.lean, lakefile.lean, and Axioms.lean G1 locks
+# to the older G2 packages is tracked on #266.
 G1_GLOBS = [
-    "CONSTITUTION.md", "deny.toml", "LEDGER.json", "INCENTIVES.md", ".github/workflows/*",
+    "CONSTITUTION.md", "deny.toml", "LEDGER.json", "INCENTIVES.md", "lean/consensus-registry.yaml",
+    ".github/workflows/*",
     "lean/monetary-invariants/MonetaryInvariants/*Spec.lean",
     "lean/mersenne31/Mersenne31/*Spec.lean",
     "lean/domain-merkle/DomainMerkle/*Spec.lean",
     "lean/wire-codec/WireCodec/*Spec.lean",
+    # Package-wide, plus the lakefile: Lake decides which file supplies the module
+    # AegisChecker.RulesSpec, so a srcDir change could otherwise swap in an unlocked copy.
+    "lean/aegis-checker/*Spec.lean",
+    "lean/aegis-checker/lakefile.lean",
+    # Axioms.lean is what binds each locked theorem's type to its *Stmt; unlocked, it could
+    # be weakened together with RulesProofs.lean. AxiomCheck.lean stays editable: Axioms.lean
+    # itself requires every locked theorem to be listed there.
+    "lean/aegis-checker/Axioms.lean",
 ]
 
 # Not G1-locked, but a PR that touches these needs a counted maintainer pass on its

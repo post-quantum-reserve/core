@@ -30,7 +30,7 @@ use crate::RunOutput;
 /// Default per-request and TCP connect deadline when talking to an Electrum server.
 pub const DEFAULT_ELECTRUM_TIMEOUT_MS: u64 = 15_000;
 
-/// Maximum serialized `AEGISCS2` chain-cache file size accepted on disk (`256 MiB`),
+/// Maximum serialized `AEGISCS3` chain-cache file size accepted on disk (`256 MiB`),
 /// covering full header history plus `Config::max_kept_bytes` (`32 MiB`) of retained
 /// raw transactions and Merkle proofs while bounding memory against unbounded files.
 pub const MAX_CHAIN_CACHE_BYTES: u64 = 256 * 1024 * 1024;
@@ -788,4 +788,17 @@ pub fn run_sync_chain(args: &[String]) -> Result<RunOutput, CliError> {
         stdout,
         stderr: String::new(),
     })
+}
+
+/// Broadcast a verified raw transaction over Electrum TCP (`blockchain.transaction.broadcast`),
+/// returning the verified txid echoed by the server.
+pub(crate) fn broadcast_raw_tx(
+    addr: &str,
+    timeout_ms: Option<u64>,
+    raw_tx: &[u8],
+) -> Result<Txid, aegis_chain::Error> {
+    let timeout = Duration::from_millis(timeout_ms.unwrap_or(DEFAULT_ELECTRUM_TIMEOUT_MS));
+    let transport = tcp::connect(addr, timeout)?;
+    let mut electrum = Electrum::connect(transport)?;
+    electrum.broadcast(raw_tx)
 }

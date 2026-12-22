@@ -6,7 +6,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::ToString;
 use alloc::vec::Vec;
 
-use aegis_check::bip32::Enrollment;
+use aegis_check::bip32::{Enrollment, MAX_ACCOUNT_KEYS};
 use aegis_check::rules::{Account, Bytes, Chain, ChainState, OutPoint, PerChain, TxOut, Txid};
 use aegis_check::tx::{parse_tx, Tx};
 use sha2::{Digest, Sha256};
@@ -28,7 +28,8 @@ pub const MAX_WINDOW: u32 = 1000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
     /// Receive gap limit (external) and change window (internal), §5.3. The
-    /// scan queries indices `0 ..= H + window` on each chain.
+    /// scan queries indices `0 ..= H + window` on each chain, and never stops
+    /// before an index it once found used, so narrowing loses no found coin.
     pub window: PerChain<u32>,
     /// Most history entries accepted for one script. More is
     /// `Error::HistoryTooLong` (a dusted address, or a server padding replies).
@@ -121,13 +122,14 @@ pub struct Snapshot {
     /// Highest index paid by a confirmed transaction on each chain (§5.3 `H`).
     pub highest_used: PerChain<Option<u32>>,
     /// The window this snapshot scanned past `H` on each chain. Indices
-    /// above `H + window` were not looked at.
+    /// above `H + window` were not looked at, except up to the highest one an
+    /// earlier sync found used.
     pub window: PerChain<u32>,
     pub used: Vec<UsedScript>,
     pub txs: Vec<WalletTx>,
 }
 
-const NO_WINDOW: PerChain<u32> = PerChain {
+const ZERO: PerChain<u32> = PerChain {
     external: 0,
     internal: 0,
 };
@@ -144,7 +146,7 @@ impl Snapshot {
                 external: None,
                 internal: None,
             },
-            window: NO_WINDOW,
+            window: ZERO,
             used: Vec::new(),
             txs: Vec::new(),
         }
@@ -183,14 +185,22 @@ impl Snapshot {
             .map_or(0, |d| d.saturating_add(1))
     }
 
-    /// Every output of a found transaction that pays an owner address. These
-    /// are funding evidence: the amount and script come from a full
-    /// transaction whose hash is its txid. Outputs already spent are kept,
-    /// since spending one twice fails on chain anyway and a fee bump needs it.
+    /// Every output of a confirmed (Merkle-verified) transaction that pays an
+    /// owner address within the scanned window. These are funding evidence
+    /// (§5.5): unconfirmed server claims have no inclusion proof and are
+    /// excluded, so spending an unconfirmed coin requires `NON_WITNESS_UTXO`
+    /// (`WITNESS_UTXO` when `all_taproot`) in the PSBT itself (§5.1#2). Outputs
+    /// already spent are kept, since spending one twice fails on chain anyway
+    /// and a fee bump needs it.
     pub fn funding_outputs(&self) -> Vec<(OutPoint, TxOut)> {
-        let used: BTreeSet<&[u8]> = self.used.iter().map(|u| u.script.as_slice()).collect();
+        let used: BTreeSet<&[u8]> = self
+            .used
+            .iter()
+            .filter(|u| u.confirmed)
+            .map(|u| u.script.as_slice())
+            .collect();
         let mut out = Vec::new();
-        for t in &self.txs {
+        for t in self.txs.iter().filter(|t| t.height.is_some()) {
             for (vout, o) in t.tx.outputs.iter().enumerate() {
                 if used.contains(o.script.as_slice()) {
                     out.push((
@@ -209,16 +219,16 @@ impl Snapshot {
     /// The checker's chain state for an account checked with `window` (the
     /// phone's active window). `reserved` is the phone's own record of
     /// change and self scripts reserved by approvals (§5.3), which the chain
-    /// source does not know. If `window` is wider than this snapshot scanned
-    /// on either chain, the state reads as never synced, so the checker
-    /// HOLDs (stale chain data) until a sync covers it.
+    /// source does not know. Only Merkle-verified confirmed transactions enter
+    /// `utxos`, `used` and `confirmations`: an unconfirmed claim is the
+    /// server's word alone and must neither masquerade as trusted funding nor
+    /// poison unused receive/change window indices. If `window` is wider than
+    /// this snapshot scanned on either chain, the state reads as never synced,
+    /// so the checker HOLDs (stale chain data) until a sync covers it.
     pub fn chain_state(&self, window: PerChain<u32>, reserved: Vec<(Bytes, Txid)>) -> ChainState {
         let covered =
             window.external <= self.window.external && window.internal <= self.window.internal;
         let utxos = self.funding_outputs();
-        // Only Merkle-verified confirmations: an unconfirmed claim is the
-        // server's word alone, so it leaves the count unknown (HOLD), never
-        // a verified 0 that could turn a relative lock into REJECT.
         let conf: BTreeMap<Txid, u64> = self
             .txs
             .iter()
@@ -235,7 +245,12 @@ impl Snapshot {
             tip: self.tip_height,
             synced_at: if covered { self.synced_at } else { 0 },
             utxos,
-            used: self.used.iter().map(|u| u.script.clone()).collect(),
+            used: self
+                .used
+                .iter()
+                .filter(|u| u.confirmed)
+                .map(|u| u.script.clone())
+                .collect(),
             reserved,
             confirmations,
             mtp: self.mtp,
@@ -284,11 +299,13 @@ impl Snapshot {
 }
 
 /// Which derived scripts the found transactions pay, walking each chain from
-/// index 0 to `H + window` as the scan does. Shared by the scan and by
+/// index 0 to `H + window`, and at least the first `found` indices, as the
+/// scan does. Shared by the scan and by
 /// `ChainSource::decode`, so a stored state recomputes to the same answer.
 fn usage(
     e: &Enrollment,
     window: PerChain<u32>,
+    found: PerChain<u32>,
     txs: &[WalletTx],
 ) -> (PerChain<Option<u32>>, Vec<UsedScript>) {
     let mut highest = PerChain {
@@ -305,7 +322,7 @@ fn usage(
     for c in [Chain::External, Chain::Internal] {
         let mut h: Option<u32> = None;
         let mut i: u64 = 0;
-        while i < bound(h, window.get(c)) {
+        while i < bound(h, window.get(c), found.get(c)) {
             if let Ok(k) = e.derive(c, i as u32) {
                 if let Some(&confirmed) = paid.get(k.script.as_slice()) {
                     if confirmed {
@@ -329,8 +346,27 @@ fn usage(
     (highest, used)
 }
 
-fn bound(h: Option<u32>, window: u32) -> u64 {
-    h.map_or(0, |x| x as u64 + 1) + window as u64
+fn bound(h: Option<u32>, window: u32, found: u32) -> u64 {
+    (h.map_or(0, |x| x as u64 + 1) + window as u64).max(found as u64)
+}
+
+/// `found` raised to cover every used index of a scan. An unconfirmed claim
+/// counts, so a pending payment is not lost by narrowing. It cannot stretch
+/// the scan: a used index is always one that was scanned already. Capped at
+/// `MAX_ACCOUNT_KEYS`, past which the checker derives no account, so `decode`
+/// reads back everything `sync` can store.
+fn raise(found: PerChain<u32>, used: &[UsedScript]) -> PerChain<u32> {
+    let top = |c: Chain| {
+        used.iter()
+            .filter(|u| u.chain == c)
+            .map(|u| u.index + 1)
+            .fold(found.get(c), u32::max)
+            .min(MAX_ACCOUNT_KEYS)
+    };
+    PerChain {
+        external: top(Chain::External),
+        internal: top(Chain::Internal),
+    }
 }
 
 /// The transactions that pay a scanned owner script, and those that spend an
@@ -412,6 +448,11 @@ pub struct ChainSource {
     /// The snapshot's transactions double as the download cache (a txid
     /// fixes the bytes, so they never go stale); no second copy is kept.
     snapshot: Snapshot,
+    /// One past the highest index any sync found used on each chain. Every
+    /// scan covers at least these, whatever the window. Never lowered, so
+    /// neither a narrower window nor one sync that omits a payment makes the
+    /// phone stop looking there.
+    found: PerChain<u32>,
 }
 
 impl ChainSource {
@@ -432,6 +473,7 @@ impl ChainSource {
             cfg,
             chain,
             snapshot,
+            found: ZERO,
         })
     }
 
@@ -458,6 +500,7 @@ impl ChainSource {
 
     /// Change the scan window. Widening it on either chain marks the snapshot
     /// as never synced, since the new indices have not been looked at.
+    /// Narrowing it keeps scanning every index already found used.
     pub fn set_window(&mut self, window: PerChain<u32>) -> Result<(), Error> {
         let cfg = Config { window, ..self.cfg };
         cfg.validate()?;
@@ -504,7 +547,8 @@ impl ChainSource {
         // first, which keeps its progress.
         self.scan(src, &mut chain, &mut txs, &mut scanned)?;
         let txs = relevant(txs, &scanned);
-        let (highest_used, used) = usage(&self.enrollment, self.cfg.window, &txs);
+        let (highest_used, used) = usage(&self.enrollment, self.cfg.window, self.found, &txs);
+        self.found = raise(self.found, &used);
         self.snapshot = Snapshot {
             network: chain.network(),
             tip_height: chain.tip_height(),
@@ -546,7 +590,7 @@ impl ChainSource {
         for c in [Chain::External, Chain::Internal] {
             let mut h: Option<u32> = None;
             let mut i: u64 = 0;
-            while i < bound(h, self.cfg.window.get(c)) {
+            while i < bound(h, self.cfg.window.get(c), self.found.get(c)) {
                 let script = match self.enrollment.derive(c, i as u32) {
                     Ok(k) => k.script,
                     Err(_) => {
@@ -636,7 +680,10 @@ impl ChainSource {
                         }
                         chain.backfill(src, ht)?;
                         let p = src.merkle(&item.txid, ht)?;
-                        check_proof(&item.txid, chain.header_at(ht).unwrap(), &p)?;
+                        let hdr = chain
+                            .header_at(ht)
+                            .ok_or(Invalid::HeightAboveTip(item.txid))?;
+                        check_proof(&item.txid, hdr, &p)?;
                         (Some(ht), Some(p))
                     } else {
                         (None, None)
@@ -670,12 +717,14 @@ impl ChainSource {
     /// storage (to be kept encrypted, like the payee book).
     pub fn encode(&self) -> Vec<u8> {
         let mut b = Vec::new();
-        b.extend_from_slice(b"AEGISCS2");
+        b.extend_from_slice(b"AEGISCS3");
         let chain = self.chain.encode();
         put_bytes(&mut b, &chain);
         b.extend_from_slice(&enrollment_id(&self.enrollment));
         b.extend_from_slice(&self.snapshot.window.external.to_le_bytes());
         b.extend_from_slice(&self.snapshot.window.internal.to_le_bytes());
+        b.extend_from_slice(&self.found.external.to_le_bytes());
+        b.extend_from_slice(&self.found.internal.to_le_bytes());
         b.extend_from_slice(&self.snapshot.synced_at.to_le_bytes());
         b.extend_from_slice(&self.snapshot.tip_height.to_le_bytes());
         b.extend_from_slice(&(self.snapshot.txs.len() as u64).to_le_bytes());
@@ -712,22 +761,28 @@ impl ChainSource {
         cfg.validate()?;
         let bad = |m: &str| Error::Store(m.to_string());
         let mut r = Rd { b, i: 0 };
-        if r.take(8)? != b"AEGISCS2" {
+        if r.take(8)? != b"AEGISCS3" {
             return Err(bad("magic"));
         }
         let chain = HeaderChain::decode(r.bytes()?, network, checkpoint)?;
         if r.take(32)? != enrollment_id(&enrollment) {
             return Err(bad("enrollment"));
         }
-        let u32_at = |r: &mut Rd| -> Result<u32, Error> {
-            Ok(u32::from_le_bytes(r.take(4)?.try_into().unwrap()))
-        };
         let window = PerChain {
-            external: u32_at(&mut r)?,
-            internal: u32_at(&mut r)?,
+            external: r.u32()?,
+            internal: r.u32()?,
         };
         if window.external > MAX_WINDOW || window.internal > MAX_WINDOW {
             return Err(bad("window"));
+        }
+        let found = PerChain {
+            external: r.u32()?,
+            internal: r.u32()?,
+        };
+        // Past this the checker derives no account, and the walk below would
+        // take minutes.
+        if found.external > MAX_ACCOUNT_KEYS || found.internal > MAX_ACCOUNT_KEYS {
+            return Err(bad("found"));
         }
         let mut synced_at = r.u64()?;
         if cfg.window.external > window.external || cfg.window.internal > window.internal {
@@ -757,11 +812,11 @@ impl ChainSource {
                 0 => (None, None),
                 1 => {
                     let h = r.u64()?;
-                    let pos = u32::from_le_bytes(r.take(4)?.try_into().unwrap());
+                    let pos = r.u32()?;
                     let len = r.take(1)?[0] as usize;
                     let mut branch = Vec::with_capacity(len);
                     for _ in 0..len {
-                        branch.push(<[u8; 32]>::try_from(r.take(32)?).unwrap());
+                        branch.push(r.array::<32>()?);
                     }
                     let p = MerkleProof { pos, branch };
                     let hdr = chain.header_at(h).ok_or_else(|| bad("proof height"))?;
@@ -785,7 +840,8 @@ impl ChainSource {
         if r.i != b.len() {
             return Err(bad("trailing"));
         }
-        let (highest_used, used) = usage(&enrollment, window, &txs);
+        let (highest_used, used) = usage(&enrollment, window, found, &txs);
+        let found = raise(found, &used);
         let snapshot = Snapshot {
             network: chain.network(),
             tip_height,
@@ -802,6 +858,7 @@ impl ChainSource {
             cfg,
             chain,
             snapshot,
+            found,
         })
     }
 }
@@ -827,12 +884,44 @@ impl<'a> Rd<'a> {
         self.i = end;
         Ok(s)
     }
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], Error> {
+        let chunk = self
+            .b
+            .get(self.i..)
+            .and_then(|s| s.first_chunk::<N>())
+            .ok_or_else(|| Error::Store("truncated".to_string()))?;
+        self.i += N;
+        Ok(*chunk)
+    }
+    fn u32(&mut self) -> Result<u32, Error> {
+        Ok(u32::from_le_bytes(self.array::<4>()?))
+    }
     fn u64(&mut self) -> Result<u64, Error> {
-        Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+        Ok(u64::from_le_bytes(self.array::<8>()?))
     }
     fn bytes(&mut self) -> Result<&'a [u8], Error> {
         let n = self.u64()?;
         let n = usize::try_from(n).map_err(|_| Error::Store("length".to_string()))?;
         self.take(n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn found_stops_at_the_account_limit() {
+        // decode accepts up to 100,000, so raise must never pass it.
+        for (index, want) in [(99_998, 99_999), (99_999, 100_000), (100_000, 100_000)] {
+            let used = [UsedScript {
+                chain: Chain::External,
+                index,
+                script: Vec::new(),
+                confirmed: true,
+            }];
+            let f = raise(ZERO, &used);
+            assert_eq!((f.external, f.internal), (want, 0), "index {index}");
+        }
     }
 }

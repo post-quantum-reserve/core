@@ -143,13 +143,14 @@ fn chain_state_for_checker() {
     let t = now(&f, "A");
     cs.sync(&mut server(&f, "A"), t).unwrap();
     let s = cs.snapshot();
+    assert_eq!(s.used.len(), 7);
     let st = s.chain_state(config(&f).window, vec![]);
     assert_eq!(st.tip, 12);
     assert_eq!(st.synced_at, t);
     assert_eq!(st.mtp, s.mtp);
-    assert_eq!(st.utxos.len(), 7);
-    assert_eq!(st.used.len(), 7);
-    // The two unconfirmed funding outputs have no verified count.
+    // Only the five Merkle-verified confirmed outputs enter ChainState.
+    assert_eq!(st.utxos.len(), 5);
+    assert_eq!(st.used.len(), 5);
     assert_eq!(st.confirmations.len(), 5);
     assert!(st.confirmations.iter().all(|(_, c)| *c > 0));
     let acc = s.account(&enrollment(&f), config(&f).window);
@@ -1075,11 +1076,17 @@ fn oversized_or_endless_notifications_are_refused() {
                "params": [{"height": 1, "hex": "y".repeat(n)}]})
         .to_string()
     };
-    // One notification past 4 KiB before the version reply.
+    let overhead = note(0).len();
+    assert_eq!(note(4096 - overhead).len(), 4096);
+    assert_eq!(note(4097 - overhead).len(), 4097);
+    // Exact MAX_NOTIFICATION (4096 B) is skipped; 4097 B is refused.
+    let mut fs_ok = FakeServer::new(&f["servers"]["A"]);
+    fs_ok.out.push_back(note(4096 - overhead));
+    assert!(Electrum::connect(fs_ok).is_ok());
     let mut fs = FakeServer::new(&f["servers"]["A"]);
-    fs.out.push_back(note(5000));
+    fs.out.push_back(note(4097 - overhead));
     assert_eq!(Electrum::connect(fs).err().unwrap(), Error::TooMuchData);
-    // Small ones, but more than 100 of them before the reply.
+    // Small ones, but 100 of them before the reply fail; 99 are skipped.
     let mut fs = FakeServer::new(&f["servers"]["A"]);
     for _ in 0..100 {
         fs.out.push_back(note(10));
@@ -1088,7 +1095,6 @@ fn oversized_or_endless_notifications_are_refused() {
         Electrum::connect(fs).err().unwrap(),
         Error::Protocol(_)
     ));
-    // 99 small ones are skipped.
     let mut fs = FakeServer::new(&f["servers"]["A"]);
     for _ in 0..99 {
         fs.out.push_back(note(10));
@@ -1169,8 +1175,8 @@ fn decode_refuses_duplicate_and_oversized_transactions() {
     cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
     let b = cs.encode();
     let chain_len = u64::from_le_bytes(b[8..16].try_into().unwrap()) as usize;
-    // magic, chain, enrollment id, window, synced_at, tip.
-    let count_at = 16 + chain_len + 32 + 8 + 16;
+    // magic, chain, enrollment id, window, found, synced_at, tip.
+    let count_at = 16 + chain_len + 32 + 8 + 8 + 16;
     let n = u64::from_le_bytes(b[count_at..count_at + 8].try_into().unwrap());
     assert_eq!(n as usize, cs.snapshot().txs.len());
     // The first record, appended again.
@@ -1378,23 +1384,57 @@ fn a_spend_is_kept_only_from_the_spent_scripts_history() {
 #[test]
 fn examined_bytes_have_a_cap() {
     let f = fixture();
-    let mut cfg = config(&f);
-    cfg.max_examined_bytes = 1;
-    let mut cs = ChainSource::init(
-        &mut server(&f, "A"),
-        enrollment(&f),
-        Network::Regtest,
-        Checkpoint::default_for(Network::Regtest),
-        cfg,
-    )
-    .unwrap();
+    let mut base = start(&f);
+    base.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
+    let honest_bytes: usize = base.snapshot().txs.iter().map(|t| t.raw.len()).sum();
+
+    // One unkept transaction repeated across 3 scanned script histories is
+    // downloaded once (`sync_total = honest_bytes + noise_len`) and examined
+    // three times (`examined_total = honest_bytes + 3 * noise_len`).
+    let (noise_id, noise_raw) = spender(&[0xaa; 32], 0, 7);
+    let noise_len = noise_raw.len();
+    let sync_total = honest_bytes + noise_len;
+    let examined_total = honest_bytes + 3 * noise_len;
+
+    let noisy_server = || {
+        let mut fs = FakeServer::new(&f["servers"]["A"]);
+        fs.state["txs"][&noise_id] = json!(aegis_chain::to_hex(&noise_raw));
+        for idx in 0..3u32 {
+            let script = enrollment(&f).derive(Chain::External, idx).unwrap().script;
+            let h = &mut fs.state["history"][&script_hash(&script)];
+            if h.is_null() {
+                *h = json!([]);
+            }
+            h.as_array_mut()
+                .unwrap()
+                .push(json!({"height": 0, "tx_hash": noise_id}));
+        }
+        Electrum::connect(fs).unwrap()
+    };
+    let run_with_caps = |max_sync: usize, max_examined: usize| {
+        let mut cfg = config(&f);
+        cfg.max_sync_bytes = max_sync;
+        cfg.max_examined_bytes = max_examined;
+        let mut cs = ChainSource::init(
+            &mut server(&f, "A"),
+            enrollment(&f),
+            Network::Regtest,
+            Checkpoint::default_for(Network::Regtest),
+            cfg,
+        )
+        .unwrap();
+        cs.sync(&mut noisy_server(), now(&f, "A")).map(|_| ())
+    };
+
     assert_eq!(
-        cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap_err(),
-        Error::TooMuchData
+        run_with_caps(sync_total - 1, examined_total),
+        Err(Error::TooMuchData)
     );
-    // The honest wallet fits in the default.
-    let mut cs = start(&f);
-    cs.sync(&mut server(&f, "A"), now(&f, "A")).unwrap();
+    assert_eq!(run_with_caps(sync_total, examined_total), Ok(()));
+    assert_eq!(
+        run_with_caps(sync_total, examined_total - 1),
+        Err(Error::TooMuchData)
+    );
 }
 
 #[test]
@@ -1448,6 +1488,264 @@ fn server_must_choose_an_offered_protocol() {
             "{bad}"
         );
     }
+}
+
+#[test]
+fn unconfirmed_server_claims_do_not_poison_checker_chain_state() {
+    use aegis_check::rules::{
+        check, findings, Context, Decision, Derivation, Finding, GlobalKey, Input, InputKey,
+        OutPoint, Output, OutputKey, Payee, Psbt, Rules, TxOut,
+    };
+
+    let f = fixture();
+    let e = enrollment(&f);
+    let w = config(&f).window;
+    let t = now(&f, "A");
+
+    // One unsigned, unconfirmed (height 0) server transaction paying every
+    // derived external script in 0..12 (H_ext = 6, window = 5) and every
+    // derived internal script in 0..6 (H_int = 0, window = 5).
+    let mut all_scripts = Vec::new();
+    for i in 0..12u32 {
+        all_scripts.push(e.derive(Chain::External, i).unwrap().script);
+    }
+    for i in 0..6u32 {
+        all_scripts.push(e.derive(Chain::Internal, i).unwrap().script);
+    }
+    let mut poison_raw = hex("02000000");
+    poison_raw.push(1);
+    poison_raw.extend([0xee; 32]);
+    poison_raw.extend([0, 0, 0, 0, 0, 0xff, 0xff, 0xff, 0xff]);
+    poison_raw.push(all_scripts.len() as u8);
+    for spk in &all_scripts {
+        poison_raw.extend(50_000u64.to_le_bytes());
+        poison_raw.push(spk.len() as u8);
+        poison_raw.extend(spk);
+    }
+    poison_raw.extend([0, 0, 0, 0]);
+    let poison_txid = aegis_check::tx::parse_tx(&poison_raw, false)
+        .unwrap()
+        .txid();
+    let poison_hex = hash_to_display_hex(&poison_txid);
+    let poison_raw_hex = aegis_chain::to_hex(&poison_raw);
+
+    let mut fs = FakeServer::new(&f["servers"]["A"]);
+    fs.state["txs"][&poison_hex] = json!(poison_raw_hex);
+    for spk in &all_scripts {
+        let sh = script_hash(spk);
+        let h = &mut fs.state["history"][&sh];
+        if h.is_null() {
+            *h = json!([]);
+        }
+        h.as_array_mut()
+            .unwrap()
+            .push(json!({"height": 0, "tx_hash": poison_hex}));
+    }
+
+    let mut cs = start(&f);
+    let mut el = Electrum::connect(fs).unwrap();
+    let s = cs.sync(&mut el, t).unwrap().clone();
+    assert_eq!(s.highest_used.external, Some(6));
+    assert_eq!(s.highest_used.internal, Some(0));
+    // Raw snapshot still records unconfirmed scripts with `confirmed: false`.
+    assert_eq!(s.used.len(), 18);
+    assert_eq!(s.used.iter().filter(|u| u.confirmed).count(), 5);
+
+    // 1. Only Merkle-verified confirmed transactions may appear as funding
+    // evidence (`funding_outputs` and `ChainState.utxos`).
+    let funding = s.funding_outputs();
+    assert_eq!(funding.len(), 5);
+    assert!(funding.iter().all(|(o, _)| o.txid != poison_txid));
+    assert!(funding
+        .iter()
+        .all(|(o, _)| s.confirmations(&o.txid).unwrap() > 0));
+
+    let st = s.chain_state(w, vec![]);
+    assert_eq!(st.utxos.len(), 5);
+    assert_eq!(st.used.len(), 5);
+    assert_eq!(st.confirmations.len(), 5);
+
+    let acc = s.account(&e, w);
+    let payee_script = hex("00142222222222222222222222222222222222222222");
+    let rules = Rules {
+        fee_rate_cap: 50,
+        fee_cap: 10_000,
+        payment_cap: 500_000,
+        day_cap: 1_000_000,
+        month_cap: 5_000_000,
+        allow_rbf: true,
+    };
+    let mk_ctx = |chain| Context {
+        now: t,
+        account: acc.clone(),
+        payees: vec![Payee {
+            name: "Alice".to_string(),
+            scripts: vec![payee_script.clone()],
+            enrolled_at: 0,
+            cooling_off: DAY,
+            cap: None,
+            day_cap: None,
+            month_cap: None,
+        }],
+        rules: rules.clone(),
+        history: vec![],
+        chain,
+        intended: None,
+        hold: None,
+    };
+
+    let e2 = e.derive(Chain::External, 2).unwrap();
+    let (conf_outpoint, conf_txout) = funding
+        .iter()
+        .find(|(_, o)| o.script == e2.script)
+        .unwrap()
+        .clone();
+    assert_eq!(conf_txout.value, 200_000);
+
+    let deriv = |k: &aegis_check::rules::DerivedKey| Derivation {
+        origin: k.origin.clone(),
+        tap: false,
+        leaf_hashes: vec![],
+    };
+
+    // 2. Spending the server's unconfirmed `poison_tx` output without
+    // `NON_WITNESS_UTXO` must HOLD (`FundingMissing`), never MATCH from
+    // unverified server mempool claims.
+    let e0 = e.derive(Chain::External, 0).unwrap();
+    let unconf_psbt = Psbt {
+        psbt_version: 0,
+        global_keys: vec![GlobalKey::UnsignedTx],
+        txid: [0x11; 32],
+        tx_version: 2,
+        locktime: 0,
+        inputs: vec![Input {
+            prevout: OutPoint {
+                txid: poison_txid,
+                vout: 0,
+            },
+            sequence: 0xffff_fffd,
+            keys: vec![InputKey::WitnessUtxo, InputKey::Bip32Derivation],
+            non_witness_utxo: None,
+            witness_utxo: Some(TxOut {
+                value: 50_000,
+                script: e0.script.clone(),
+            }),
+            sighash: None,
+            derivations: vec![deriv(&e0)],
+            tap_internal_key: None,
+        }],
+        outputs: vec![Output {
+            txout: TxOut {
+                value: 49_000,
+                script: payee_script.clone(),
+            },
+            keys: vec![],
+            derivations: vec![],
+            tap_internal_key: None,
+        }],
+    };
+    let ctx = mk_ctx(st.clone());
+    assert_eq!(check(&ctx, &unconf_psbt), Decision::Hold);
+    assert!(
+        findings(&ctx, &unconf_psbt).contains(&Finding::FundingMissing(OutPoint {
+            txid: poison_txid,
+            vout: 0,
+        }))
+    );
+
+    // 3. Honest payment spending confirmed `external/2` with change to unused
+    // `internal/1` must still MATCH (not falsely REJECT with `UnknownOutput`).
+    let i1 = e.derive(Chain::Internal, 1).unwrap();
+    let mk_payment = |change: &aegis_check::rules::DerivedKey, txid_byte: u8| Psbt {
+        psbt_version: 0,
+        global_keys: vec![GlobalKey::UnsignedTx],
+        txid: [txid_byte; 32],
+        tx_version: 2,
+        locktime: 0,
+        inputs: vec![Input {
+            prevout: conf_outpoint,
+            sequence: 0xffff_fffd,
+            keys: vec![InputKey::WitnessUtxo, InputKey::Bip32Derivation],
+            non_witness_utxo: None,
+            witness_utxo: Some(conf_txout.clone()),
+            sighash: None,
+            derivations: vec![deriv(&e2)],
+            tap_internal_key: None,
+        }],
+        outputs: vec![
+            Output {
+                txout: TxOut {
+                    value: 100_000,
+                    script: payee_script.clone(),
+                },
+                keys: vec![],
+                derivations: vec![],
+                tap_internal_key: None,
+            },
+            Output {
+                txout: TxOut {
+                    value: 99_000,
+                    script: change.script.clone(),
+                },
+                keys: vec![OutputKey::Bip32Derivation],
+                derivations: vec![deriv(change)],
+                tap_internal_key: None,
+            },
+        ],
+    };
+    let pay_i1 = mk_payment(&i1, 0x22);
+    assert_eq!(findings(&ctx, &pay_i1), vec![]);
+    assert_eq!(check(&ctx, &pay_i1), Decision::Matched);
+
+    // 4. §7 step 5 emergency self-spend to unused `external/7` (`H + 1`) must
+    // also MATCH when the server poisoned every unconfirmed index in `0..bound`.
+    let e7 = e.derive(Chain::External, 7).unwrap();
+    let emergency_sweep = Psbt {
+        psbt_version: 0,
+        global_keys: vec![GlobalKey::UnsignedTx],
+        txid: [0x33; 32],
+        tx_version: 2,
+        locktime: 0,
+        inputs: vec![Input {
+            prevout: conf_outpoint,
+            sequence: 0xffff_fffd,
+            keys: vec![InputKey::WitnessUtxo, InputKey::Bip32Derivation],
+            non_witness_utxo: None,
+            witness_utxo: Some(conf_txout.clone()),
+            sighash: None,
+            derivations: vec![deriv(&e2)],
+            tap_internal_key: None,
+        }],
+        outputs: vec![Output {
+            txout: TxOut {
+                value: 199_000,
+                script: e7.script.clone(),
+            },
+            keys: vec![OutputKey::Bip32Derivation],
+            derivations: vec![deriv(&e7)],
+            tap_internal_key: None,
+        }],
+    };
+    assert_eq!(findings(&ctx, &emergency_sweep), vec![]);
+    assert_eq!(check(&ctx, &emergency_sweep), Decision::Matched);
+
+    // 5. Phone-approved in-flight change remains protected against reuse by
+    // `ChainState.reserved` (§5.3): reusing `i1` for another txid classifies
+    // the output as unknown, rejecting both the script and its owner path claim.
+    let st_reserved = s.chain_state(w, vec![(i1.script.clone(), [0x99; 32])]);
+    let ctx_reserved = mk_ctx(st_reserved);
+    assert_eq!(
+        findings(&ctx_reserved, &pay_i1),
+        vec![
+            Finding::UnknownOutput(i1.script.clone()),
+            Finding::OutputClaimsOwner(i1.script.clone()),
+            Finding::OutputKeyNotAllowed(i1.script.clone(), OutputKey::Bip32Derivation),
+        ]
+    );
+    assert_eq!(check(&ctx_reserved, &pay_i1), Decision::Reject);
+    let i2 = e.derive(Chain::Internal, 2).unwrap();
+    let pay_i2 = mk_payment(&i2, 0x44);
+    assert_eq!(check(&ctx_reserved, &pay_i2), Decision::Matched);
 }
 
 #[test]
@@ -1506,3 +1804,337 @@ fn spends_and_prev_txs_report_only_confirmed_owner_spends() {
     assert!(s_unconf.spends().is_empty());
 }
 
+// ------------------------------------------------------------ narrowed window (Codex on #305)
+
+#[test]
+fn narrowing_the_window_keeps_coins_already_found() {
+    // The model's chain A pays external 0, 3 and 6 with window 5. With window
+    // 2 a fresh scan would stop at index 5, before the coin at 6.
+    let f = fixture();
+    let t = now(&f, "A");
+    let cp = Checkpoint::default_for(Network::Regtest);
+    let narrow = PerChain {
+        external: 2,
+        internal: 2,
+    };
+    let mut cs = start(&f);
+    cs.sync(&mut server(&f, "A"), t).unwrap();
+    assert_matches(cs.snapshot(), &f["expected"]["A"]);
+
+    cs.set_window(narrow).unwrap();
+    cs.sync(&mut server(&f, "A"), t + 1).unwrap();
+    assert_matches(cs.snapshot(), &f["expected"]["A"]);
+    assert_eq!(cs.snapshot().window.external, 2);
+    let e6 = enrollment(&f).derive(Chain::External, 6).unwrap().script;
+    let acc = cs.snapshot().account(&enrollment(&f), narrow);
+    assert!(acc.keys.iter().any(|k| k.script == e6));
+
+    // The store keeps it too, and so does a sync after reading it back.
+    let mut cfg = config(&f);
+    cfg.window = narrow;
+    let mut back =
+        ChainSource::decode(&cs.encode(), Network::Regtest, cp, enrollment(&f), cfg).unwrap();
+    assert_eq!(back, cs);
+    back.sync(&mut server(&f, "A"), t + 2).unwrap();
+    assert_matches(back.snapshot(), &f["expected"]["A"]);
+
+    // A server that once hides every history does not make the phone forget
+    // where to look.
+    let hiding = FakeServer::new(&f["servers"]["A"]).with_hook(|m, _, r| {
+        if m.ends_with("get_history") {
+            *r = json!([]);
+        }
+    });
+    back.sync(&mut Electrum::connect(hiding).unwrap(), t + 3)
+        .unwrap();
+    assert_eq!(back.snapshot().highest_used.external, None);
+    let mut back =
+        ChainSource::decode(&back.encode(), Network::Regtest, cp, enrollment(&f), cfg).unwrap();
+    back.sync(&mut server(&f, "A"), t + 4).unwrap();
+    assert_matches(back.snapshot(), &f["expected"]["A"]);
+
+    // A stored count past the checker's account limit is refused, not walked.
+    // It follows the magic, the header store, the enrollment id and the window.
+    let mut b = back.encode();
+    let at = 8 + 8 + back.chain().encode().len() + 32 + 8;
+    assert_eq!(b[at..at + 4], 12u32.to_le_bytes(), "external/11 is pending");
+    b[at..at + 4].copy_from_slice(&100_001u32.to_le_bytes());
+    assert_eq!(
+        ChainSource::decode(&b, Network::Regtest, cp, enrollment(&f), cfg).unwrap_err(),
+        Error::Store("found".to_string())
+    );
+
+    // It is not a wider window: a phone that never found index 6 still stops
+    // at H + 2.
+    let mut fresh = ChainSource::init(
+        &mut server(&f, "A"),
+        enrollment(&f),
+        Network::Regtest,
+        cp,
+        cfg,
+    )
+    .unwrap();
+    fresh.sync(&mut server(&f, "A"), t).unwrap();
+    assert_eq!(fresh.snapshot().highest_used.external, Some(3));
+}
+
+// ------------------------------------------------------------ broadcast (§3.1 step 4, §8.2)
+
+#[test]
+fn electrum_broadcast_verifies_raw_tx_boundaries_and_server_echoed_txid() {
+    use aegis_check::rules::{OutPoint, TxOut};
+    use aegis_check::tx::{Tx, TxIn};
+
+    let f = fixture();
+    let sample_hex = f["servers"]["A"]["txs"]
+        .as_object()
+        .unwrap()
+        .values()
+        .next()
+        .unwrap()
+        .as_str()
+        .unwrap();
+    let sample_raw = hex(sample_hex);
+    let sample_txid = aegis_check::tx::parse_tx(&sample_raw, true).unwrap().txid();
+
+    // 1. Valid raw transaction broadcasts once and checks the echoed display txid.
+    let mut e = Electrum::connect(FakeServer::new(&f["servers"]["A"])).unwrap();
+    assert_eq!(e.broadcast(&sample_raw).unwrap(), sample_txid);
+    let fs = e.into_inner();
+    assert_eq!(
+        fs.calls
+            .iter()
+            .filter(|(m, _)| m == "blockchain.transaction.broadcast")
+            .count(),
+        1
+    );
+
+    // 2. Empty, malformed, trailing-byte, and zero-output transactions are refused locally
+    //    before sending any broadcast RPC.
+    let no_outputs_raw = {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(&2u32.to_le_bytes());
+        raw.push(1);
+        raw.extend_from_slice(&[0x11; 32]);
+        raw.extend_from_slice(&0u32.to_le_bytes());
+        raw.push(0);
+        raw.extend_from_slice(&u32::MAX.to_le_bytes());
+        raw.push(0); // 0 outputs
+        raw.extend_from_slice(&0u32.to_le_bytes());
+        raw
+    };
+    let mut trailing = sample_raw.clone();
+    trailing.push(0x00);
+
+    let mut e = Electrum::connect(FakeServer::new(&f["servers"]["A"])).unwrap();
+    for bad in [
+        &[][..],
+        &[0xde, 0xad, 0xbe, 0xef][..],
+        &trailing,
+        &no_outputs_raw,
+    ] {
+        assert!(
+            matches!(
+                e.broadcast(bad),
+                Err(Error::Invalid(Invalid::BadTransaction(_)))
+            ),
+            "expected BadTransaction for len={}",
+            bad.len()
+        );
+    }
+
+    // 3. 64-byte witness-stripped transactions (both non-SegWit 64 B and SegWit >64 B
+    //    whose stripped form is 64 B, CVE-2017-12842) are refused locally before sending.
+    let base_64 = Tx {
+        version: 2,
+        inputs: vec![TxIn {
+            prevout: OutPoint {
+                txid: [0x22; 32],
+                vout: 0,
+            },
+            script_sig: vec![0x51, 0x51, 0x51, 0x51], // 4 B -> 4 + 1 + 45 + 1 + 9 + 4 = 64 B
+            sequence: u32::MAX,
+            witness: Vec::new(),
+        }],
+        outputs: vec![TxOut {
+            value: 1_000,
+            script: Vec::new(),
+        }],
+        locktime: 0,
+    };
+    let non_segwit_64 = base_64.serialize();
+    assert_eq!(non_segwit_64.len(), 64);
+    let mut segwit_64 = base_64;
+    segwit_64.inputs[0].witness = vec![vec![0x01, 0x02, 0x03]];
+    let segwit_raw = segwit_64.serialize();
+    assert!(segwit_raw.len() > 64);
+    assert_eq!(segwit_64.serialize_no_witness().len(), 64);
+
+    for raw in [&non_segwit_64, &segwit_raw] {
+        let txid = aegis_check::tx::parse_tx(raw, true).unwrap().txid();
+        assert_eq!(
+            e.broadcast(raw),
+            Err(Error::Invalid(Invalid::SuspiciousTransaction(txid)))
+        );
+    }
+
+    // 3b. Exact n-1 / n+1 stripped-size boundaries (L-261216-9he4): 63 B and 65 B
+    //     witness-stripped transactions are accepted, killing `<= 64` and `>= 64` mutants.
+    for script_sig_len in [3usize, 5usize] {
+        let t = Tx {
+            version: 2,
+            inputs: vec![TxIn {
+                prevout: OutPoint {
+                    txid: [0x23; 32],
+                    vout: 0,
+                },
+                script_sig: vec![0x51; script_sig_len], // 60 + script_sig_len -> 63 B and 65 B
+                sequence: u32::MAX,
+                witness: Vec::new(),
+            }],
+            outputs: vec![TxOut {
+                value: 1_000,
+                script: Vec::new(),
+            }],
+            locktime: 0,
+        };
+        let raw = t.serialize();
+        assert_eq!(raw.len(), 60 + script_sig_len);
+        let mut e_adj = Electrum::connect(FakeServer::new(&f["servers"]["A"])).unwrap();
+        assert_eq!(e_adj.broadcast(&raw).unwrap(), t.txid());
+    }
+
+    // 4. Exact MAX_TX_BYTES (1,000,000 B) succeeds; MAX_TX_BYTES + 1 (1,000,001 B)
+    //    is refused with TooMuchData before sending.
+    let tx_of_len = |target: usize| -> Vec<u8> {
+        // Overhead with 3-byte CompactSize (`0xfe` + u32 for >= 65,536 -> 5 bytes):
+        // version(4) + n_in(1) + prevout(36) + script_sig(0 -> 1) + seq(4) + n_out(1)
+        // + value(8) + script_len_compact(5) + script(S) + locktime(4) = 64 + S.
+        let script_len = target - 64;
+        assert!(script_len > 0xffff);
+        let t = Tx {
+            version: 2,
+            inputs: vec![TxIn {
+                prevout: OutPoint {
+                    txid: [0x33; 32],
+                    vout: 0,
+                },
+                script_sig: Vec::new(),
+                sequence: u32::MAX,
+                witness: Vec::new(),
+            }],
+            outputs: vec![TxOut {
+                value: 10_000,
+                script: vec![0x6a; script_len],
+            }],
+            locktime: 0,
+        };
+        let b = t.serialize();
+        assert_eq!(b.len(), target);
+        b
+    };
+    let over_max = tx_of_len(aegis_chain::wallet::MAX_TX_BYTES + 1);
+    assert_eq!(e.broadcast(&over_max), Err(Error::TooMuchData));
+    // Confirm NONE of the local refusals in steps 2–4 ever emitted a broadcast RPC.
+    assert!(
+        e.into_inner()
+            .calls
+            .iter()
+            .all(|(m, _)| m != "blockchain.transaction.broadcast"),
+        "local broadcast refusals must never touch the transport"
+    );
+
+    let at_max = tx_of_len(aegis_chain::wallet::MAX_TX_BYTES);
+    let at_max_txid = aegis_check::tx::parse_tx(&at_max, true).unwrap().txid();
+    let mut e_max = Electrum::connect(FakeServer::new(&f["servers"]["A"])).unwrap();
+    assert_eq!(e_max.broadcast(&at_max).unwrap(), at_max_txid);
+
+    // 5. Dishonest server echoing a different txid -> Invalid::TxidMismatch(expected).
+    let wrong_hex = "11".repeat(32);
+    let lying = FakeServer::new(&f["servers"]["A"]).with_hook(move |m, _, r| {
+        if m == "blockchain.transaction.broadcast" {
+            *r = json!(wrong_hex.clone());
+        }
+    });
+    let mut e_lie = Electrum::connect(lying).unwrap();
+    assert_eq!(
+        e_lie.broadcast(&sample_raw),
+        Err(Error::Invalid(Invalid::TxidMismatch(sample_txid)))
+    );
+
+    // 6. Malformed non-hash reply -> Error::Protocol; JSON-RPC error -> Error::Server.
+    let bad_shape = FakeServer::new(&f["servers"]["A"]).with_hook(|m, _, r| {
+        if m == "blockchain.transaction.broadcast" {
+            *r = json!("not-a-txid");
+        }
+    });
+    let mut e_proto = Electrum::connect(bad_shape).unwrap();
+    assert!(matches!(
+        e_proto.broadcast(&sample_raw),
+        Err(Error::Protocol(_))
+    ));
+
+    let mut err_state = f["servers"]["A"].clone();
+    err_state["broadcast_error"] = json!("bad-txns-inputs-missingorspent");
+    let mut e_srv = Electrum::connect(FakeServer::new(&err_state)).unwrap();
+    assert_eq!(
+        e_srv.broadcast(&sample_raw),
+        Err(Error::Server("bad-txns-inputs-missingorspent".into()))
+    );
+
+    // 7. Exact SMALL_REPLY (8192 B) reply line succeeds; SMALL_REPLY + 1 (8193 B) -> TooMuchData.
+    let make_padded_reply = |target_len: usize| -> String {
+        let base = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "pad": "",
+            "result": aegis_chain::hash_to_display_hex(&sample_txid),
+        })
+        .to_string();
+        let pad = "a".repeat(target_len - base.len());
+        let line = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "pad": pad,
+            "result": aegis_chain::hash_to_display_hex(&sample_txid),
+        })
+        .to_string();
+        assert_eq!(line.len(), target_len);
+        line
+    };
+    struct PrebakedBroadcast(String);
+    impl aegis_chain::electrum::Transport for PrebakedBroadcast {
+        fn send(&mut self, line: &str) -> Result<(), Error> {
+            let v: Value = serde_json::from_str(line).unwrap();
+            if v["method"] == "server.version" {
+                return Ok(());
+            }
+            assert_eq!(v["method"], "blockchain.transaction.broadcast");
+            Ok(())
+        }
+        fn recv(&mut self) -> Result<String, Error> {
+            if self.0.starts_with("V:") {
+                let rest = self.0.split_off(2);
+                self.0 = rest;
+                return Ok(
+                    json!({"jsonrpc": "2.0", "id": 0, "result": ["FakeServer 1.0", "1.4"]})
+                        .to_string(),
+                );
+            }
+            Ok(self.0.clone())
+        }
+    }
+    let mut e_8192 = Electrum::connect(PrebakedBroadcast(format!(
+        "V:{}",
+        make_padded_reply(aegis_chain::electrum::SMALL_REPLY)
+    )))
+    .unwrap();
+    assert_eq!(e_8192.broadcast(&sample_raw), Ok(sample_txid));
+
+    let mut e_8193 = Electrum::connect(PrebakedBroadcast(format!(
+        "V:{}",
+        make_padded_reply(aegis_chain::electrum::SMALL_REPLY + 1)
+    )))
+    .unwrap();
+    assert_eq!(e_8193.broadcast(&sample_raw), Err(Error::TooMuchData));
+}

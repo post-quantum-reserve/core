@@ -14,6 +14,115 @@ open Lean
 
 def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
+/-- Each locked statement and the theorem that must prove it. The theorem's
+kernel type must be exactly the constant `stmt`, and `stmt` must be declared in
+the G1-locked module, so an edit to the unlocked proof file cannot weaken what
+is proved (`L-261216-7tvl`). -/
+def lockedSpecModule : Name := `AegisChecker.RulesSpec
+
+def lockedPairs : List (Name × Name) := [
+  (`Aegis.Checker.match_iff_no_findings, `Aegis.Checker.MatchIffNoFindingsStmt),
+  (`Aegis.Checker.reject_dominates, `Aegis.Checker.RejectDominatesStmt),
+  (`Aegis.Checker.wait_only, `Aegis.Checker.WaitOnlyStmt),
+  (`Aegis.Checker.waiver, `Aegis.Checker.WaiverStmt),
+  (`Aegis.Checker.match_outputs, `Aegis.Checker.MatchOutputsStmt),
+  (`Aegis.Checker.match_amounts, `Aegis.Checker.MatchAmountsStmt),
+  (`Aegis.Checker.match_silent_fields, `Aegis.Checker.MatchSilentFieldsStmt),
+  (`Aegis.Checker.match_payee_amounts, `Aegis.Checker.MatchPayeeAmountsStmt)]
+
+/-- Locked statements whose body is not a locked predicate applied to a
+checker (`MatchAmountsFor check`), each with the reason it needs no refutation.
+Empty: every locked statement here is parameterised by the checker. -/
+def exemptFromRefutation : List (Name × String) := []
+
+/-- The checkers a locked statement may be parameterised by. -/
+def lockedCandidates : List Name := [`Aegis.Checker.check, `Aegis.Checker.waived]
+
+/-- The predicate, its universe levels and its one argument, for `P c`. Only a
+single explicit argument counts: with more, a refutation could vary another
+argument and keep the checker (`¬ P false check` against `P true check`). -/
+def unaryPredApp? (e : Expr) : Option (Name × List Level × Expr) :=
+  match e with
+  | .app (.const p us) cand => some (p, us, cand)
+  | _ => none
+
+/-- A locked statement body `P c`: `P` is declared in the locked module and `c`
+is one of `lockedCandidates`. Connectives and relations (`∧`, `=`, `∃`, `¬`,
+`↔`, a `Bool` coerced to `Prop`) are not declared there, so they do not match
+and must be listed in `exemptFromRefutation` instead. -/
+def lockedStmtApp? (inSpec : Name → Bool) (e : Expr) : Option (Name × List Level × Expr) := do
+  let (p, us, cand) ← unaryPredApp? e
+  let .const c _ := cand | none
+  if inSpec p && lockedCandidates.contains c then some (p, us, cand) else none
+
+/-- The conjuncts of a proposition, with `∧` flattened. -/
+partial def conjuncts (e : Expr) : List Expr :=
+  if e.isAppOfArity ``And 2 then conjuncts e.appFn!.appArg! ++ conjuncts e.appArg! else [e]
+
+/-- `e` is `¬ P c'` at the same universe levels for a candidate `c'` other than
+`cand`: the locked predicate fails for some other candidate, so it rules
+something out (`L-261216-qzii`). `c'` may be any term, such as a lambda. -/
+def refutes (p : Name) (us : List Level) (cand : Expr) (e : Expr) : Bool :=
+  e.isAppOfArity ``Not 1 &&
+    match unaryPredApp? e.appArg! with
+    | some (q, us', cand') => q == p && us' == us && cand' != cand
+    | none => false
+
+/-- The non-vacuity errors for locked statements, each given with its body,
+when `facts` are the conjuncts of the audited theorems: a statement `P c`
+needs a refutation (an exemption for one is an error), and any other shape
+needs an exemption. -/
+def refutationErrors (inSpec : Name → Bool) (exempt : List (Name × String))
+    (bodies : List (Name × Option Expr)) (facts : List Expr) : List String :=
+  bodies.filterMap fun (stmt, body) =>
+    match body.bind (lockedStmtApp? inSpec) with
+    | some (p, us, cand) =>
+      if exempt.any (·.1 == stmt) then
+        some s!"{stmt}: is {p} applied to a checker, so it needs a refutation; remove it from exemptFromRefutation"
+      else if facts.any (refutes p us cand) then none
+      else some s!"{stmt}: no audited theorem proves ¬ {p} for another candidate (L-261216-qzii)"
+    | none =>
+      if exempt.any (·.1 == stmt) then none
+      else some s!"{stmt}: not a locked predicate applied to one of {lockedCandidates}; make it one or list it in exemptFromRefutation with a reason"
+
+-- The classifier on hand-built terms, checked whenever G2 builds this file.
+section SelfTest
+private def cP (n : Name) : Expr := mkConst n
+private def chk : Expr := cP `Aegis.Checker.check
+private def inSpec (n : Name) : Bool := n == `P
+#guard refutes `P [] chk (mkNot (mkApp (cP `P) (cP `acceptAll)))
+#guard !refutes `P [] chk (mkNot (mkApp (cP `P) chk))
+#guard !refutes `P [] chk (mkApp (cP `P) (cP `acceptAll))
+#guard !refutes `P [] chk (mkNot (mkApp (cP `Q) (cP `acceptAll)))
+-- More than one argument never refutes: another argument could vary instead.
+#guard !refutes `P [] chk (mkNot (mkApp2 (cP `P) (cP `acceptAll) (cP `x)))
+#guard !refutes `P [] chk (mkNot (mkApp2 (cP `P) (cP `false) chk))
+-- Universe levels must match.
+#guard !refutes `P [Level.zero] chk (mkNot (mkApp (mkConst `P [Level.one]) (cP `acceptAll)))
+#guard conjuncts (mkAnd (cP `a) (mkAnd (cP `b) (cP `c))) == [cP `a, cP `b, cP `c]
+#guard (lockedStmtApp? inSpec (mkApp (cP `P) chk)).map (·.1) == some `P
+#guard (lockedStmtApp? inSpec (cP `P)).isNone
+-- Only a locked predicate applied to a listed checker counts.
+#guard (lockedStmtApp? inSpec (mkApp (cP `P) (cP `acceptAll))).isNone
+#guard (lockedStmtApp? inSpec (mkApp (cP `Q) chk)).isNone
+#guard (lockedStmtApp? inSpec (mkApp (cP ``Not) chk)).isNone
+#guard (lockedStmtApp? inSpec (mkApp2 (cP `P) (cP `true) chk)).isNone
+#guard (lockedStmtApp? inSpec (mkAnd (cP `True) (cP `True))).isNone
+#guard (lockedStmtApp? inSpec (mkApp3 (mkConst ``Eq [Level.one]) (cP ``Bool) (cP ``true) (cP ``true))).isNone
+#guard (lockedStmtApp? inSpec (mkNot (mkApp (cP `P) chk))).isNone
+-- The audit loop itself: every unrefuted or unexempted statement is reported.
+private def stmts : List (Name × Option Expr) :=
+  [(`S1, some (mkApp (cP `P) chk)), (`S2, some (mkApp (cP `P) chk)), (`S3, some (cP `True))]
+#guard (refutationErrors inSpec [] stmts []).length == 3
+#guard (refutationErrors inSpec [] stmts [mkNot (mkApp (cP `P) (cP `acceptAll))]).length == 1
+#guard (refutationErrors inSpec [(`S3, "why")] stmts
+  [mkNot (mkApp (cP `P) (cP `acceptAll))]).isEmpty
+#guard (refutationErrors inSpec [(`S3, "why")] [(`S4, none)] []).length == 1
+-- An exemption cannot stand in for a refutation of a `P c` statement.
+#guard (refutationErrors inSpec [(`S1, "why")] stmts
+  [mkNot (mkApp (cP `P) (cP `acceptAll))]).length == 2
+end SelfTest
+
 /-- A pure environment-only monad, so `collectAxioms` runs without elaborating anything. -/
 abbrev EnvM := StateM Environment
 
@@ -47,6 +156,55 @@ def main : IO UInt32 := do
   initSearchPath (← findSysroot)
   let env ← importModules #[{ module := `AegisChecker }] {} 0
   let mut failed := false
+  -- Every exemption names a locked statement and gives a reason.
+  for (s, r) in exemptFromRefutation do
+    unless lockedPairs.any (·.2 == s) do
+      IO.eprintln s!"{s}: listed in exemptFromRefutation but not a locked statement"
+      failed := true
+    if r.all Char.isWhitespace then
+      IO.eprintln s!"{s}: exempt from refutation without a reason"
+      failed := true
+  -- Every locked statement must be audited, and its theorem must have exactly
+  -- the locked type.
+  for (thm, stmt) in lockedPairs do
+    unless targets.contains thm do
+      IO.eprintln s!"{thm}: proves locked {stmt} but is missing from AxiomCheck.lean"
+      failed := true
+    match env.find? stmt, env.getModuleIdxFor? stmt with
+    | some (.defnInfo _), some idx =>
+      if env.header.moduleNames[idx.toNat]! != lockedSpecModule then
+        IO.eprintln s!"{stmt}: not declared in {lockedSpecModule}"
+        failed := true
+    | _, _ =>
+      IO.eprintln s!"{stmt}: not a definition imported from {lockedSpecModule}"
+      failed := true
+    match env.find? thm with
+    | some (.thmInfo ti) =>
+      if ti.type != mkConst stmt then
+        IO.eprintln s!"{thm}: type {ti.type} is not the locked {stmt}"
+        failed := true
+    | _ => pure ()
+  -- Non-vacuity: each locked statement of the form `P checker` (`P` declared in
+  -- the locked module, applied to one listed checker) needs an
+  -- audited theorem with a conjunct `¬ P candidate` for another candidate.
+  -- This checks the refutation exists and is kernel-checked; whether the
+  -- candidate is the right permissive one is still for review.
+  let audited := targets.filterMap fun n =>
+    match env.find? n with
+    | some (.thmInfo ti) => some ti.type
+    | _ => none
+  let facts := audited.flatMap conjuncts
+  let inSpec (n : Name) : Bool :=
+    match env.getModuleIdxFor? n with
+    | some idx => env.header.moduleNames[idx.toNat]? == some lockedSpecModule
+    | none => false
+  let bodies := lockedPairs.map fun (_, stmt) =>
+    (stmt, match env.find? stmt with
+      | some (.defnInfo di) => some di.value
+      | _ => none)
+  for e in refutationErrors inSpec exemptFromRefutation bodies facts do
+    IO.eprintln e
+    failed := true
   for n in targets do
     -- Require a kernel-checked theorem: `thmInfo` is safe, Prop-typed and
     -- non-recursive. A `def` or an `unsafe` declaration can have no axioms.

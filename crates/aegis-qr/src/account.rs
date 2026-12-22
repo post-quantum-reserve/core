@@ -188,7 +188,9 @@ impl HdKey {
 
     /// Serialize this key as a BIP32 Base58Check `xpub` (mainnet) or `tpub` (testnet).
     ///
-    /// Requires `chain_code` and BIP32-isomorphic depth / parent-fingerprint /
+    /// Refuses an origin whose `depth` is not its number of steps: Aegis reads
+    /// every origin as starting at the master key, although BCR-2020-007 also
+    /// allows partial paths. Requires `chain_code` and BIP32-isomorphic depth / parent-fingerprint /
     /// child-number metadata per BCR-2020-007.
     pub fn to_xpub(&self) -> Result<String, AccountError> {
         let chain_code = self.chain_code.ok_or(AccountError::MissingChainCode)?;
@@ -215,7 +217,7 @@ impl HdKey {
                     let comp_len =
                         u8::try_from(origin.components.len()).map_err(|_| AccountError::InvalidPath)?;
                     let d = origin.depth.unwrap_or(comp_len);
-                    if d < comp_len {
+                    if d != comp_len {
                         return Err(AccountError::IncompleteOrigin);
                     }
                     let last = origin
@@ -791,7 +793,8 @@ fn read_hdkey_map(r: &mut Reader<'_>) -> Result<HdKey, AccountError> {
     if key_data[0] == 0x00 {
         return Err(AccountError::PrivateKey);
     }
-    if key_data[0] != 0x02 && key_data[0] != 0x03 {
+    // 33 bytes that parse are a 0x02/0x03 prefix and an x on the curve.
+    if k256::PublicKey::from_sec1_bytes(&key_data).is_err() {
         return Err(AccountError::InvalidPublicKey);
     }
 

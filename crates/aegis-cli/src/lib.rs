@@ -25,10 +25,20 @@
 //!   to mark approvals mined or voided and release reservations after 6 blocks.
 //! * `check-signed`: verifies a returned signed PSBT, finalized PSBT, or raw
 //!   signed transaction against the approved unsigned PSBT (§5.4), emitting the
-//!   verified broadcast transaction hex only on `MATCH` and surfacing §7 step 5
-//!   emergency self-transfer guidance on post-sign tampering.
+//!   verified broadcast transaction hex only on `MATCH` (and optionally
+//!   broadcasting it via `--electrum` when `--broadcast` is given, §3.1 / §8.2)
+//!   and surfacing §7 step 5 emergency self-transfer guidance on post-sign
+//!   tampering.
+//! * `add-payee`, `add-payee-address`, `remove-payee`: durable §4.2 payee-book
+//!   administration with network-bound address / BIP 21 QR decoding, owner-script
+//!   refusal across active and pending windows, ≥24h cooling-off dating on
+//!   [`aegis_check::time::Clocks`], and immediate hold cancellation on removal.
+//! * `set-rule`, `show-state`: durable §4.3 policy and window administration
+//!   (immediate tightening even offline; 24h delayed loosening gated on fresh
+//!   chain sync and MTP clock-ahead bounds) and read-only state inspection.
 #![forbid(unsafe_code)]
 
+pub(crate) mod admin;
 pub mod chain_sync;
 pub mod codec;
 pub mod context;
@@ -51,7 +61,8 @@ use aegis_qr::ur::UrEncoder;
 use serde_json::Value;
 
 use crate::chain_sync::{
-    apply_chain_options, parse_timeout_ms_arg, ChainOverlayResult, ChainSyncOpts, SyncedSpends,
+    apply_chain_options, broadcast_raw_tx, parse_timeout_ms_arg, ChainOverlayResult, ChainSyncOpts,
+    SyncedSpends,
 };
 use crate::codec::{
     base64_encode, format_display_txid, hex_encode, load_input_bytes, parse_display_txid,
@@ -68,9 +79,10 @@ use crate::evidence::{
     EMERGENCY_SELF_SPEND_ADVISORY,
 };
 use crate::report::{
-    decision_exit_code, decision_name, finding_label, malformed_detail, render_signed_json,
-    render_summary_human, render_summary_json, render_undecoded, signed_finding_tag, EXIT_ERROR,
-    EXIT_HOLD, EXIT_MATCH, EXIT_REJECT, EXIT_WAIT,
+    decision_exit_code, decision_name, finding_label, malformed_detail,
+    render_signed_broadcast_json, render_signed_json, render_summary_human, render_summary_json,
+    render_undecoded, signed_finding_tag, EXIT_ERROR, EXIT_HOLD, EXIT_MATCH, EXIT_REJECT,
+    EXIT_WAIT,
 };
 use crate::state_store::{check_payees_against_account, JsonStateStore};
 
@@ -91,14 +103,14 @@ enum RelayFormat {
 }
 
 #[derive(Default)]
-struct CommonOverrides {
-    intended: Option<String>,
-    allow_rbf: Option<bool>,
-    now: Option<u64>,
-    chain: ChainSyncOpts,
+pub(crate) struct CommonOverrides {
+    pub(crate) intended: Option<String>,
+    pub(crate) allow_rbf: Option<bool>,
+    pub(crate) now: Option<u64>,
+    pub(crate) chain: ChainSyncOpts,
 }
 
-struct NoopStore;
+pub(crate) struct NoopStore;
 
 impl state::Store for NoopStore {
     type Error = CliError;
@@ -119,13 +131,18 @@ USAGE:
   aegis-cli sync-chain --context <context.json> --electrum <host:port> [--chain-cache <chain.bin>] [--state <state.json>] [OPTIONS]
   aegis-cli sync-spends --state <state.json> --spends <spends.json> --now <unix> --mtp <unix> --network <net>
   aegis-cli check-signed --context <context.json> --approved-psbt <file> --signed <file|-> [--state <state.json>] [OPTIONS]
+  aegis-cli add-payee --context <context.json> --state <state.json> --name <name> --address <addr_or_bip21> --method <scanned|typed> [--cooling-off <secs>] [OPTIONS]
+  aegis-cli add-payee-address --context <context.json> --state <state.json> --name <name> --address <addr_or_bip21> --method <scanned|typed> [OPTIONS]
+  aegis-cli remove-payee --state <state.json> --name <name> (--network <net> | --context <context.json>) [--json]
+  aegis-cli set-rule --context <context.json> --state <state.json> --rule <rule>[=<val>] [--value <val>] [--payee <name>] [--chain <external|internal>] [OPTIONS]
+  aegis-cli show-state --state <state.json> (--context <context.json> | --network <net> [--now <unix> --mtp <unix>]) [OPTIONS]
 
 COMMON OPTIONS (check, confirm, release, check-signed):
   --intended <payee>:<sats>[:<address_or_script>]  Override intended payment (§5.2; also accepts
              | bitcoin:<addr>?amount=<btc>[&...]     a BIP 21 payment-request URI)
   --now <unix_seconds>                             Override phone clock timestamp
 
-CHAIN SOURCE OPTIONS (check, confirm, release, check-signed, sync-chain; §5.5):
+CHAIN SOURCE OPTIONS (check, confirm, release, check-signed, sync-chain, add-payee, add-payee-address, set-rule, show-state; §5.5):
   --electrum <host:port>                           Sync headers & Merkle-verified wallet txs via Electrum TCP
   --chain-cache <file.bin>                         Read/write durable ChainSource snapshot & header store
   --checkpoint <height>:<block_hash_hex>           Override pinned header checkpoint
@@ -135,11 +152,20 @@ SYNC-CHAIN OPTIONS:
   --backfill-to <height>                           Backfill headers down to <height> before scanning
   --json                                           Emit deterministic JSON sync report
 
+PAYEE BOOK & RULE ADMINISTRATION (§4.2, §4.3):
+  --rule <fee_rate_cap|fee_cap|payment_cap|day_cap|month_cap|allow_rbf|
+          external_window|internal_window|window|payee_cap|payee_day_cap|
+          payee_month_cap|cooling_off>             Target rule for set-rule (per-payee caps accept 'none')
+  --json                                           Emit deterministic JSON output
+
 CHECK / CHECK-SIGNED OPTIONS:
   --json                                           Emit deterministic JSON output
   --disallow-rbf                                   Check with rules.allow_rbf = false
   --allow-rbf <true|false>                         Check with rules.allow_rbf overridden
                                                    (this run only; never written to --state)
+  --broadcast                                      (check-signed only; requires --state and
+                                                   --electrum) Submit verified raw tx ONLY on
+                                                   MATCH (§3.1, §8.2)
 
 CHECK / CONFIRM / CHECK-SIGNED OPTIONS:
   --export-evidence <file.json>                    Export §7 evidence when the checked payload is REJECTed
@@ -148,13 +174,13 @@ CONFIRM / RELEASE OPTIONS:
   --format <base64|hex|ur|raw>                     Output encoding on MATCH (default: base64)
   --max-fragment-len <bytes>                       Max UR fragment size for --format ur (default: 120)
 
-Rule changes such as allow_rbf are not CLI flags on confirm or release: a
-looser rule takes effect only after the §5.6 delay (State::set).
+Rule changes such as allow_rbf are not CLI flags on confirm or release: use
+'set-rule' so a looser rule takes effect only after the §4.3 / §5.6 24h delay.
 
 INPUT LIMIT: payload files and stdin are refused above 16 MiB.
 
 EXIT CODES:
-  0  MATCH (or cancel / sync-chain / sync-spends success)
+  0  MATCH (or cancel / sync-chain / sync-spends / payee / rule / show-state success)
   1  CLI usage or configuration/file error
   2  WAIT (timed hold active or started)
   3  HOLD (missing evidence or soft policy refusal)
@@ -178,7 +204,7 @@ fn read_source(path: &str, stdin_bytes: Option<&[u8]>) -> Result<Vec<u8>, CliErr
     }
 }
 
-fn load_context_with_overrides_and_chain(
+pub(crate) fn load_context_with_overrides_and_chain(
     context_path: &str,
     overrides: &CommonOverrides,
     state_path: Option<&str>,
@@ -314,7 +340,7 @@ fn format_relay_output(
     }
 }
 
-fn parse_bool_arg(flag: &str, val: &str) -> Result<bool, CliError> {
+pub(crate) fn parse_bool_arg(flag: &str, val: &str) -> Result<bool, CliError> {
     match val {
         "true" | "1" => Ok(true),
         "false" | "0" => Ok(false),
@@ -324,7 +350,11 @@ fn parse_bool_arg(flag: &str, val: &str) -> Result<bool, CliError> {
     }
 }
 
-fn next_arg<'a>(args: &'a [String], idx: &mut usize, flag: &str) -> Result<&'a str, CliError> {
+pub(crate) fn next_arg<'a>(
+    args: &'a [String],
+    idx: &mut usize,
+    flag: &str,
+) -> Result<&'a str, CliError> {
     *idx += 1;
     args.get(*idx)
         .map(String::as_str)
@@ -352,7 +382,7 @@ fn evidence_warning(res: Result<(), CliError>) -> String {
     }
 }
 
-fn parse_chain_flag(
+pub(crate) fn parse_chain_flag(
     flag: &str,
     args: &[String],
     idx: &mut usize,
@@ -1266,6 +1296,7 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
     let mut signed_path: Option<&str> = None;
     let mut evidence_path: Option<&str> = None;
     let mut as_json = false;
+    let mut broadcast = false;
     let mut overrides = CommonOverrides::default();
 
     let mut i = 0;
@@ -1286,6 +1317,7 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
                 evidence_path = Some(next_arg(args, &mut i, "--export-evidence")?);
             }
             "--json" => as_json = true,
+            "--broadcast" => broadcast = true,
             "--intended" => {
                 overrides.intended = Some(next_arg(args, &mut i, "--intended")?.to_string());
             }
@@ -1316,6 +1348,18 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
         .ok_or_else(|| CliError::Usage("'check-signed' requires --approved-psbt <file>".into()))?;
     let signed_file = signed_path
         .ok_or_else(|| CliError::Usage("'check-signed' requires --signed <file|->".into()))?;
+    let broadcast_addr = if broadcast {
+        if state_path.is_none() {
+            return Err(CliError::Usage(
+                "'check-signed --broadcast' requires --state <state.json>".into(),
+            ));
+        }
+        Some(overrides.chain.electrum.clone().ok_or_else(|| {
+            CliError::Usage("'check-signed --broadcast' requires --electrum <host:port>".into())
+        })?)
+    } else {
+        None
+    };
 
     let (loaded, chain_res) =
         load_context_with_overrides_and_chain(ctx_file, &overrides, state_path)?;
@@ -1488,6 +1532,119 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
     }
 
     let exit_code = decision_exit_code(sc.decision);
+    if let Some(addr) = broadcast_addr.as_deref() {
+        let expected_txid = approved.tx().txid();
+        return match (sc.decision, sc.tx.as_deref()) {
+            (Decision::Matched, Some(tx_bytes)) => {
+                // Fail closed (§8.2): if live `--electrum` sync fell back to
+                // `--chain-cache`, refuse to open a broadcast session rather
+                // than submitting after a failed live sync. Note: an echoed
+                // txid confirms server submission receipt only, not network
+                // propagation or mining (confirmed later via sync-chain).
+                let bcast_outcome = if chain_res.synced_spends.is_none() {
+                    Err(
+                        "live electrum sync failed; refusing to broadcast after offline fallback"
+                            .to_string(),
+                    )
+                } else {
+                    match broadcast_raw_tx(addr, overrides.chain.timeout_ms, tx_bytes) {
+                        Ok(txid) if txid == expected_txid => Ok(txid),
+                        Ok(other) => Err(format!(
+                            "broadcast txid mismatch ({})",
+                            format_display_txid(&other)
+                        )),
+                        Err(err) => Err(format!("{err:?}")),
+                    }
+                };
+                match bcast_outcome {
+                    Ok(txid) => {
+                        if as_json {
+                            let text = render_signed_broadcast_json(
+                                Decision::Matched,
+                                &sc,
+                                Some(txid),
+                                Some(tx_bytes),
+                                true,
+                                None,
+                            );
+                            Ok(RunOutput {
+                                exit_code: EXIT_MATCH,
+                                stdout: text.into_bytes(),
+                                stderr: format!("{}{ev_warn}", chain_res.warning),
+                            })
+                        } else {
+                            Ok(RunOutput {
+                                exit_code: EXIT_MATCH,
+                                stdout: format!("{}\n", hex_encode(tx_bytes)).into_bytes(),
+                                stderr: format!(
+                                    "{}BROADCAST: {}\n",
+                                    chain_res.warning,
+                                    format_display_txid(&txid)
+                                ),
+                            })
+                        }
+                    }
+                    Err(reason) => {
+                        let stderr =
+                            format!("{}HOLD: broadcast failed ({reason})\n", chain_res.warning);
+                        if as_json {
+                            let text = render_signed_broadcast_json(
+                                Decision::Hold,
+                                &sc,
+                                Some(expected_txid),
+                                None,
+                                false,
+                                Some(&reason),
+                            );
+                            Ok(RunOutput {
+                                exit_code: EXIT_HOLD,
+                                stdout: text.into_bytes(),
+                                stderr,
+                            })
+                        } else {
+                            Ok(RunOutput {
+                                exit_code: EXIT_HOLD,
+                                stdout: Vec::new(),
+                                stderr,
+                            })
+                        }
+                    }
+                }
+            }
+            (d, _) => {
+                if as_json {
+                    let text = render_signed_broadcast_json(d, &sc, None, None, false, None);
+                    return Ok(RunOutput {
+                        exit_code,
+                        stdout: text.into_bytes(),
+                        stderr: format!("{}{ev_warn}", chain_res.warning),
+                    });
+                }
+                let reasons: Vec<&str> = sc.findings.iter().map(signed_finding_tag).collect();
+                let mut msg = format!(
+                    "{}{}: signed return refused ({})\n",
+                    chain_res.warning,
+                    decision_name(d),
+                    reasons.join(", ")
+                );
+                if sc.findings.iter().any(is_postsign_tampering) {
+                    msg.push_str(&format!("TAMPERING ALERT: {COMPROMISE_ADVISORY}\n"));
+                }
+                if needs_emergency_self_spend(&sc.findings) {
+                    msg.push_str(&format!(
+                        "EMERGENCY ACTION: {EMERGENCY_SELF_SPEND_ADVISORY}\n"
+                    ));
+                }
+                msg.push_str(&ev_warn);
+                Ok(RunOutput {
+                    exit_code,
+                    stdout: Vec::new(),
+                    stderr: msg,
+                })
+            }
+        };
+    }
+
     if as_json {
         let txid = (sc.decision == Decision::Matched).then(|| approved.tx().txid());
         let text = render_signed_json(&sc, txid);
@@ -1516,7 +1673,9 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
                 msg.push_str(&format!("TAMPERING ALERT: {COMPROMISE_ADVISORY}\n"));
             }
             if needs_emergency_self_spend(&sc.findings) {
-                msg.push_str(&format!("EMERGENCY ACTION: {EMERGENCY_SELF_SPEND_ADVISORY}\n"));
+                msg.push_str(&format!(
+                    "EMERGENCY ACTION: {EMERGENCY_SELF_SPEND_ADVISORY}\n"
+                ));
             }
             msg.push_str(&ev_warn);
             Ok(RunOutput {
@@ -1554,8 +1713,13 @@ pub fn run(args: &[String], stdin_bytes: Option<&[u8]>) -> RunOutput {
         "sync-chain" => crate::chain_sync::run_sync_chain(&args[1..]),
         "sync-spends" => run_sync_spends(&args[1..]),
         "check-signed" => run_check_signed(&args[1..], stdin_bytes),
+        "add-payee" => crate::admin::run_add_payee(&args[1..]),
+        "add-payee-address" => crate::admin::run_add_payee_address(&args[1..]),
+        "remove-payee" => crate::admin::run_remove_payee(&args[1..]),
+        "set-rule" => crate::admin::run_set_rule(&args[1..]),
+        "show-state" => crate::admin::run_show_state(&args[1..]),
         other => Err(CliError::Usage(format!(
-            "unknown subcommand '{other}'; expected check, confirm, release, cancel, sync-chain, sync-spends, or check-signed"
+            "unknown subcommand '{other}'; expected check, confirm, release, cancel, sync-chain, sync-spends, check-signed, add-payee, add-payee-address, remove-payee, set-rule, or show-state"
         ))),
     };
 

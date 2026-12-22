@@ -28,14 +28,12 @@ pub struct Header {
 
 impl Header {
     pub fn parse(b: &[u8]) -> Option<Header> {
-        if b.len() != HEADER_LEN {
-            return None;
-        }
-        let u = |i: usize| u32::from_le_bytes(b[i..i + 4].try_into().unwrap());
+        let b: &[u8; HEADER_LEN] = b.try_into().ok()?;
+        let u = |i: usize| u32::from_le_bytes(core::array::from_fn(|j| b[i + j]));
         Some(Header {
             version: u(0) as i32,
-            prev: b[4..36].try_into().unwrap(),
-            merkle_root: b[36..68].try_into().unwrap(),
+            prev: core::array::from_fn(|j| b[4 + j]),
+            merkle_root: core::array::from_fn(|j| b[36 + j]),
             time: u(68),
             bits: u(72),
             nonce: u(76),
@@ -89,16 +87,28 @@ impl Params {
     }
 }
 
+const MAIN_POW_LIMIT: U256 = U256([
+    0xffff_ffff_ffff_ffff,
+    0xffff_ffff_ffff_ffff,
+    0xffff_ffff_ffff_ffff,
+    0x0000_0000_ffff_ffff,
+]);
+const SIGNET_POW_LIMIT: U256 = U256([0, 0, 0, 0x0000_0377_ae00_0000]);
+const REGTEST_POW_LIMIT: U256 = U256([
+    0xffff_ffff_ffff_ffff,
+    0xffff_ffff_ffff_ffff,
+    0xffff_ffff_ffff_ffff,
+    0x7fff_ffff_ffff_ffff,
+]);
+
 impl Network {
     /// From Bitcoin Core `kernel/chainparams.cpp`. Regtest is taken without
     /// `-test=bip94`.
     pub fn params(self) -> Params {
         const TWO_WEEKS: i64 = 14 * 24 * 60 * 60;
-        let limit = |s| U256::from_be_hex(s).unwrap();
-        let main_limit = "00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
         match self {
             Network::Mainnet => Params {
-                pow_limit: limit(main_limit),
+                pow_limit: MAIN_POW_LIMIT,
                 timespan: TWO_WEEKS,
                 spacing: 600,
                 allow_min_difficulty: false,
@@ -106,7 +116,7 @@ impl Network {
                 no_retargeting: false,
             },
             Network::Testnet4 => Params {
-                pow_limit: limit(main_limit),
+                pow_limit: MAIN_POW_LIMIT,
                 timespan: TWO_WEEKS,
                 spacing: 600,
                 allow_min_difficulty: true,
@@ -114,9 +124,7 @@ impl Network {
                 no_retargeting: false,
             },
             Network::Signet => Params {
-                pow_limit: limit(
-                    "00000377ae000000000000000000000000000000000000000000000000000000",
-                ),
+                pow_limit: SIGNET_POW_LIMIT,
                 timespan: TWO_WEEKS,
                 spacing: 600,
                 allow_min_difficulty: false,
@@ -124,9 +132,7 @@ impl Network {
                 no_retargeting: false,
             },
             Network::Regtest => Params {
-                pow_limit: limit(
-                    "7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
-                ),
+                pow_limit: REGTEST_POW_LIMIT,
                 timespan: 24 * 60 * 60,
                 spacing: 600,
                 allow_min_difficulty: true,
@@ -297,4 +303,29 @@ pub fn check_header<A: Ancestors + ?Sized>(
         return Err(HeaderError::TimeTooNew);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pow_limit_constants_match_bitcoin_core_hex() {
+        assert_eq!(
+            Some(Network::Mainnet.params().pow_limit),
+            U256::from_be_hex("00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff"),
+        );
+        assert_eq!(
+            Some(Network::Testnet4.params().pow_limit),
+            U256::from_be_hex("00000000ffffffffffffffffffffffffffffffffffffffffffffffffffffffff"),
+        );
+        assert_eq!(
+            Some(Network::Signet.params().pow_limit),
+            U256::from_be_hex("00000377ae000000000000000000000000000000000000000000000000000000"),
+        );
+        assert_eq!(
+            Some(Network::Regtest.params().pow_limit),
+            U256::from_be_hex("7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"),
+        );
+    }
 }

@@ -1777,6 +1777,97 @@ class RepoLintTests(unittest.TestCase):
             generated = lesson_id.new_lesson_id(Path(tmp))
             self.assertRegex(generated, r"^L-\d{6}-[0-9a-z]{4}$")
 
+    def test_aegis_crates_enforce_l001_and_l002_while_allowing_fountain_floats(self) -> None:
+        # Real repo discovery must include every crates/aegis-* crate on main.
+        discovered, disc_findings = repo_lint._discover_consensus_crates(REPO_ROOT.resolve())
+        self.assertEqual(disc_findings, [])
+        rel_map = {
+            c_dir.relative_to(REPO_ROOT.resolve()).as_posix(): l003
+            for c_dir, _, l003 in discovered
+        }
+        for expected_aegis in (
+            "crates/aegis-chain",
+            "crates/aegis-check",
+            "crates/aegis-cli",
+            "crates/aegis-qr",
+        ):
+            self.assertIn(expected_aegis, rel_map)
+            self.assertFalse(rel_map[expected_aegis], expected_aegis)
+        self.assertIn("crates/core-types", rel_map)
+        for expected_consensus in repo_lint.RUST_CONSENSUS_CRATE_DIRS:
+            if (REPO_ROOT / expected_consensus).is_dir():
+                self.assertTrue(rel_map[expected_consensus], expected_consensus)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _scaffold_valid_repo(root)
+            helper_src = root / "crates" / "qr-helper" / "src"
+            helper_src.mkdir(parents=True)
+            (root / "crates" / "qr-helper" / "Cargo.toml").write_text(
+                '[package]\nname = "qr-helper"\nversion = "0.1.0"\nedition = "2021"\n',
+                encoding="utf-8",
+            )
+            (helper_src / "lib.rs").write_text(
+                "pub fn helper(x: Option<u8>) -> u8 { x.unwrap() }\n",
+                encoding="utf-8",
+            )
+
+            aegis_src = root / "crates" / "aegis-demo" / "src"
+            aegis_src.mkdir(parents=True)
+            (root / "crates" / "aegis-demo" / "Cargo.toml").write_text(
+                '[package]\nname = "aegis-demo"\nversion = "0.1.0"\nedition = "2021"\n'
+                '[dependencies]\nqr-helper = { path = "../qr-helper" }\n',
+                encoding="utf-8",
+            )
+            (aegis_src / "lib.rs").write_text(
+                "pub fn sample_degree(p: f64) -> Option<u32> {\n"
+                "    debug_assert!(p >= 0.0);\n"
+                "    Some(Some(1u32).expect(\"bad\"))\n"
+                "}\n",
+                encoding="utf-8",
+            )
+
+            findings = repo_lint.run_lints(root, skip_leaderboard=True, code_root=root)
+            rules_by_path = {(f.rule, f.path) for f in findings}
+            self.assertIn(("L001", "crates/aegis-demo/src/lib.rs"), rules_by_path)
+            self.assertIn(("L002", "crates/aegis-demo/src/lib.rs"), rules_by_path)
+            self.assertIn(("L002", "crates/qr-helper/src/lib.rs"), rules_by_path)
+            self.assertNotIn(("L003", "crates/aegis-demo/src/lib.rs"), rules_by_path)
+
+            # Once clean of L001/L002, floats remain permitted in aegis-demo unless a consensus crate depends on it.
+            (helper_src / "lib.rs").write_text(
+                "pub fn helper(x: Option<u8>) -> Option<u8> { x }\n",
+                encoding="utf-8",
+            )
+            (aegis_src / "lib.rs").write_text(
+                "pub fn sample_degree(p: f64) -> bool { p > 0.5 }\n",
+                encoding="utf-8",
+            )
+            self.assertEqual(repo_lint.run_lints(root, skip_leaderboard=True, code_root=root), [])
+
+            # A symlinked crates/aegis-* directory fails closed under L001 containment.
+            sym_path = root / "crates" / "aegis-link"
+            os.symlink("aegis-demo", sym_path)
+            sym_findings = repo_lint.run_lints(root, skip_leaderboard=True, code_root=root)
+            self.assertTrue(
+                any(f.rule == "L001" and "aegis-link" in f.format() for f in sym_findings),
+                [f.format() for f in sym_findings],
+            )
+            sym_path.unlink()
+
+            # If crates/core-types pulls in crates/aegis-demo, L003 immediately applies transitively.
+            core_toml = root / "crates" / "core-types" / "Cargo.toml"
+            core_toml.write_text(
+                '[package]\nname = "core-types"\nversion = "0.1.0"\nedition = "2021"\n'
+                '[dependencies]\naegis-demo = { path = "../aegis-demo" }\n',
+                encoding="utf-8",
+            )
+            findings = repo_lint.run_lints(root, skip_leaderboard=True, code_root=root)
+            self.assertTrue(
+                any(f.rule == "L003" and f.path == "crates/aegis-demo/src/lib.rs" for f in findings),
+                [f.format() for f in findings],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

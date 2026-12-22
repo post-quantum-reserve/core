@@ -92,6 +92,19 @@ impl FakeServer {
                 .get(p[0].as_str().unwrap())
                 .cloned()
                 .ok_or("not confirmed")?,
+            "blockchain.transaction.broadcast" => {
+                if let Some(err) = self.state.get("broadcast_error").and_then(Value::as_str) {
+                    return Err(err.to_string());
+                }
+                let raw_hex = p
+                    .get(0)
+                    .and_then(Value::as_str)
+                    .ok_or("missing raw tx hex")?;
+                let raw = aegis_chain::from_hex(raw_hex).ok_or("bad raw tx hex")?;
+                let tx =
+                    aegis_check::tx::parse_tx(&raw, true).map_err(|e| format!("bad tx: {e:?}"))?;
+                json!(aegis_chain::hash_to_display_hex(&tx.txid()))
+            }
             _ => return Err(format!("unknown method {method}")),
         })
     }

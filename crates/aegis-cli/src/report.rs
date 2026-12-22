@@ -2,7 +2,9 @@
 
 use aegis_check::address::Network;
 use aegis_check::psbt::Malformed;
-use aegis_check::rules::{Decision, Finding, FundingSource, GlobalKey, InputKey, OutPoint, OutputKey};
+use aegis_check::rules::{
+    Decision, Finding, FundingSource, GlobalKey, InputKey, OutPoint, OutputKey,
+};
 use aegis_check::signed::{SignedCheck, SignedFinding};
 use aegis_check::summary::{btc, Role, Summary};
 use serde_json::{json, Value};
@@ -351,7 +353,9 @@ pub fn render_summary_human(s: &Summary) -> String {
     for (idx, inp) in s.inputs.iter().enumerate() {
         let amt = match (inp.sats, inp.source) {
             (Some(v), Some(FundingSource::Verified)) => format!("{v} sats (verified)"),
-            (Some(v), Some(FundingSource::TaprootClaim)) => format!("{v} sats (taproot witness_utxo)"),
+            (Some(v), Some(FundingSource::TaprootClaim)) => {
+                format!("{v} sats (taproot witness_utxo)")
+            }
             _ => "unknown".into(),
         };
         lines.push(format!(
@@ -516,6 +520,39 @@ pub fn render_signed_json(sc: &SignedCheck, txid: Option<[u8; 32]>) -> String {
         "txid": txid.as_ref().map(format_display_txid),
         "tx_hex": sc.tx.as_deref().map(hex_encode),
         "findings": findings,
+    });
+    let mut out = doc.to_string();
+    out.push('\n');
+    out
+}
+
+/// Render [`SignedCheck`] plus `--broadcast` outcome as JSON (`--json --broadcast`).
+pub(crate) fn render_signed_broadcast_json(
+    decision: Decision,
+    sc: &SignedCheck,
+    txid: Option<[u8; 32]>,
+    tx_bytes: Option<&[u8]>,
+    broadcast: bool,
+    broadcast_error: Option<&str>,
+) -> String {
+    let findings: Vec<Value> = sc
+        .findings
+        .iter()
+        .map(|f| {
+            json!({
+                "tag": signed_finding_tag(f),
+                "severity": decision_name(f.severity()),
+                "detail": format!("{f:?}"),
+            })
+        })
+        .collect();
+    let doc = json!({
+        "decision": decision_name(decision),
+        "txid": txid.as_ref().map(format_display_txid),
+        "tx_hex": tx_bytes.map(hex_encode),
+        "findings": findings,
+        "broadcast": broadcast,
+        "broadcast_error": broadcast_error,
     });
     let mut out = doc.to_string();
     out.push('\n');

@@ -46,27 +46,47 @@ impl Checkpoint {
     /// (master, December 2026) for each public network, and the regtest
     /// genesis block. An app may pin a newer block the owner checked.
     pub fn default_for(n: Network) -> Checkpoint {
-        let (h, s) = match n {
-            Network::Mainnet => (
-                965_000,
-                "00000000000000000001595977e6000ce56129f5c9b4073e31ccc30b90b97da9",
-            ),
-            Network::Testnet4 => (
-                150_000,
-                "0000000000d9877342754dea8ec1eb24631517d38e3443c370465ee53a8b7434",
-            ),
-            Network::Signet => (
-                320_000,
-                "0000000740ae66b284da84387dcfa14d7b1385b0bad482005ba4e770ea6c4b95",
-            ),
-            Network::Regtest => (
-                0,
-                "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206",
-            ),
-        };
-        Checkpoint::new(h, s).unwrap()
+        match n {
+            Network::Mainnet => MAINNET_CP,
+            Network::Testnet4 => TESTNET4_CP,
+            Network::Signet => SIGNET_CP,
+            Network::Regtest => REGTEST_CP,
+        }
     }
 }
+
+const MAINNET_CP: Checkpoint = Checkpoint {
+    height: 965_000,
+    hash: [
+        0xa9, 0x7d, 0xb9, 0x90, 0x0b, 0xc3, 0xcc, 0x31, 0x3e, 0x07, 0xb4, 0xc9, 0xf5, 0x29, 0x61,
+        0xe5, 0x0c, 0x00, 0xe6, 0x77, 0x59, 0x59, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00,
+    ],
+};
+const TESTNET4_CP: Checkpoint = Checkpoint {
+    height: 150_000,
+    hash: [
+        0x34, 0x74, 0x8b, 0x3a, 0xe5, 0x5e, 0x46, 0x70, 0xc3, 0x43, 0x34, 0x8e, 0xd3, 0x17, 0x15,
+        0x63, 0x24, 0xeb, 0xc1, 0x8e, 0xea, 0x4d, 0x75, 0x42, 0x73, 0x87, 0xd9, 0x00, 0x00, 0x00,
+        0x00, 0x00,
+    ],
+};
+const SIGNET_CP: Checkpoint = Checkpoint {
+    height: 320_000,
+    hash: [
+        0x95, 0x4b, 0x6c, 0xea, 0x70, 0xe7, 0xa4, 0x5b, 0x00, 0x82, 0xd4, 0xba, 0xb0, 0x85, 0x13,
+        0x7b, 0x4d, 0xa1, 0xcf, 0x7d, 0x38, 0x84, 0xda, 0x84, 0xb2, 0x66, 0xae, 0x40, 0x07, 0x00,
+        0x00, 0x00,
+    ],
+};
+const REGTEST_CP: Checkpoint = Checkpoint {
+    height: 0,
+    hash: [
+        0x06, 0x22, 0x6e, 0x46, 0x11, 0x1a, 0x0b, 0x59, 0xca, 0xaf, 0x12, 0x60, 0x43, 0xeb, 0x5b,
+        0xbf, 0x28, 0xc3, 0x4f, 0x3a, 0x5e, 0x33, 0x2a, 0x1f, 0xc7, 0xb2, 0xb7, 0x3c, 0xf1, 0x88,
+        0x91, 0x0f,
+    ],
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeaderChain {
@@ -76,6 +96,8 @@ pub struct HeaderChain {
     base: u64,
     headers: Vec<Header>,
     hashes: Vec<Hash>,
+    /// Verified header at `checkpoint.height`, keeping `tip()` total without `.unwrap()`.
+    pin_header: Header,
 }
 
 impl Ancestors for HeaderChain {
@@ -143,8 +165,11 @@ impl HeaderChain {
         if headers.len() as u64 != end - base {
             return Err(Error::Protocol("header count".to_string()));
         }
+        let Some(&pin_header) = headers.last() else {
+            return Err(Error::Protocol("header count".to_string()));
+        };
         let hashes: Vec<Hash> = headers.iter().map(Header::hash).collect();
-        if *hashes.last().unwrap() != cp.hash
+        if hashes.last() != Some(&cp.hash)
             || headers
                 .iter()
                 .skip(1)
@@ -159,6 +184,7 @@ impl HeaderChain {
             base,
             headers,
             hashes,
+            pin_header,
         })
     }
 
@@ -180,11 +206,11 @@ impl HeaderChain {
     }
 
     pub fn tip(&self) -> &Header {
-        self.headers.last().unwrap()
+        self.headers.last().unwrap_or(&self.pin_header)
     }
 
     pub fn tip_hash(&self) -> Hash {
-        *self.hashes.last().unwrap()
+        self.hashes.last().copied().unwrap_or(self.checkpoint.hash)
     }
 
     pub fn header_at(&self, h: u64) -> Option<&Header> {
@@ -202,8 +228,10 @@ impl HeaderChain {
 
     /// Median time past of the tip.
     pub fn tip_mtp(&self) -> u32 {
-        // The store always holds MTP_SPAN headers ending at the checkpoint or above.
-        median_time_past(self, self.tip_height()).expect("ancestors held")
+        // The store always holds MTP_SPAN headers ending at the checkpoint or
+        // above; fall back to 0 (fail-closed for min(phone, mtp)) rather than
+        // the server's tip timestamp.
+        median_time_past(self, self.tip_height()).unwrap_or(0)
     }
 
     /// Extend the store down to `height`, accepting headers by hash link to
@@ -247,7 +275,7 @@ impl HeaderChain {
                 .skip(1)
                 .zip(hashes.iter())
                 .all(|(h, prev)| h.prev == *prev)
-                && *hashes.last().unwrap() == lowest_prev;
+                && hashes.last() == Some(&lowest_prev);
             if !linked {
                 return Err(Invalid::CheckpointMismatch.into());
             }
@@ -443,23 +471,25 @@ impl HeaderChain {
         checkpoint: Checkpoint,
     ) -> Result<HeaderChain, Error> {
         let bad = |m: &str| Error::Store(m.to_string());
-        if b.len() < 65 || &b[..8] != b"AEGISHC1" {
+        let Some((hdr_bytes, body)) = b.split_first_chunk::<65>() else {
+            return Err(bad("header"));
+        };
+        if &hdr_bytes[..8] != b"AEGISHC1" {
             return Err(bad("header"));
         }
-        if byte_network(b[8]) != Some(network) {
+        if byte_network(hdr_bytes[8]) != Some(network) {
             return Err(bad("network"));
         }
-        let u = |i: usize| u64::from_le_bytes(b[i..i + 8].try_into().unwrap());
+        let u = |i: usize| u64::from_le_bytes(core::array::from_fn(|j| hdr_bytes[i + j]));
         let cp = Checkpoint {
             height: u(9),
-            hash: b[17..49].try_into().unwrap(),
+            hash: core::array::from_fn(|j| hdr_bytes[17 + j]),
         };
         if cp != checkpoint {
             return Err(bad("checkpoint"));
         }
         let base = u(49);
         let n = u(57);
-        let body = &b[65..];
         if n == 0 || body.len() as u64 != n.saturating_mul(HEADER_LEN as u64) {
             return Err(bad("length"));
         }
@@ -469,15 +499,22 @@ impl HeaderChain {
         }
         let headers: Vec<Header> = body
             .chunks(HEADER_LEN)
-            .map(|c| Header::parse(c).unwrap())
-            .collect();
+            .map(|c| Header::parse(c).ok_or_else(|| bad("header")))
+            .collect::<Result<_, _>>()?;
         let hashes: Vec<Hash> = headers.iter().map(Header::hash).collect();
+        let pin_idx = cp
+            .height
+            .checked_sub(base)
+            .and_then(|i| usize::try_from(i).ok())
+            .ok_or_else(|| bad("checkpoint"))?;
+        let pin_header = *headers.get(pin_idx).ok_or_else(|| bad("checkpoint"))?;
         let chain = HeaderChain {
             network,
             checkpoint: cp,
             base,
             headers,
             hashes,
+            pin_header,
         };
         let tip = chain.tip_height();
         let interval = network.params().interval();
@@ -489,14 +526,16 @@ impl HeaderChain {
             return Err(bad("checkpoint"));
         }
         for h in base + 1..=cp.height {
-            if chain.header_at(h).unwrap().prev != chain.hash_at(h - 1).unwrap() {
+            let hdr = chain.header_at(h).ok_or_else(|| bad("link"))?;
+            let prev = chain.hash_at(h - 1).ok_or_else(|| bad("link"))?;
+            if hdr.prev != prev {
                 return Err(bad("link"));
             }
         }
         let p = network.params();
         for h in cp.height + 1..=tip {
-            check_header(&chain, h, chain.header_at(h).unwrap(), u64::MAX, &p)
-                .map_err(|_| bad("header rule"))?;
+            let hdr = chain.header_at(h).ok_or_else(|| bad("header rule"))?;
+            check_header(&chain, h, hdr, u64::MAX, &p).map_err(|_| bad("header rule"))?;
         }
         Ok(chain)
     }
@@ -519,4 +558,41 @@ fn byte_network(b: u8) -> Option<Network> {
         3 => Network::Regtest,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_checkpoints_match_bitcoin_core_display_hex() {
+        assert_eq!(
+            Some(Checkpoint::default_for(Network::Mainnet)),
+            Checkpoint::new(
+                965_000,
+                "00000000000000000001595977e6000ce56129f5c9b4073e31ccc30b90b97da9",
+            ),
+        );
+        assert_eq!(
+            Some(Checkpoint::default_for(Network::Testnet4)),
+            Checkpoint::new(
+                150_000,
+                "0000000000d9877342754dea8ec1eb24631517d38e3443c370465ee53a8b7434",
+            ),
+        );
+        assert_eq!(
+            Some(Checkpoint::default_for(Network::Signet)),
+            Checkpoint::new(
+                320_000,
+                "0000000740ae66b284da84387dcfa14d7b1385b0bad482005ba4e770ea6c4b95",
+            ),
+        );
+        assert_eq!(
+            Some(Checkpoint::default_for(Network::Regtest)),
+            Checkpoint::new(
+                0,
+                "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206",
+            ),
+        );
+    }
 }
