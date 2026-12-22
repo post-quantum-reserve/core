@@ -11,10 +11,12 @@ on:
   pull_request:
     paths:
       - 'aegis/android/**'
-      - 'crates/aegis-jni/**'
-      - 'crates/aegis-check/**'
-      - 'crates/aegis-qr/**'
-      - 'crates/aegis-cli/**'
+      # Every Aegis crate: aegis-jni depends on aegis-cli, which depends on
+      # aegis-chain, so any of them can change the probe's library.
+      - 'crates/aegis-*/**'
+      # The probe build runs the Gradle licence gate against deny.toml.
+      - 'scripts/check_gradle_licences.py'
+      - 'deny.toml'
       - 'Cargo.lock'
       - 'Cargo.toml'
       - '.cargo/**'
@@ -58,8 +60,8 @@ jobs:
             exit 1
           fi
           for script in aegis/android/restart-test/build.sh aegis/android/restart-test/run.sh aegis/android/restart-test/ci.sh; do
-            if [ ! -f "$script" ] || [ ! -x "$script" ]; then
-              echo "::error file=$script::aegis/android exists but $script is missing or not executable."
+            if [ -L "$script" ] || [ ! -f "$script" ] || [ ! -s "$script" ] || [ ! -x "$script" ]; then
+              echo "::error file=$script::aegis/android exists but $script is missing, empty, a link or not executable."
               exit 1
             fi
           done
@@ -91,8 +93,20 @@ jobs:
         if: steps.present.outputs.app == 'true'
         # The runner image ships the Android SDK, cmdline-tools and NDKs.
         run: |
+          set -o pipefail
           export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME}"
-          aegis/android/restart-test/ci.sh
+          aegis/android/restart-test/ci.sh 2>&1 | tee "$RUNNER_TEMP/probe.log"
+
+      - name: Check that the probe was built and every step passed
+        if: steps.present.outputs.app == 'true'
+        # A script that exits 0 early must not turn the job green. The scripts
+        # live outside this G1-locked file, so edits to them are left to review.
+        run: |
+          test -s aegis/android/restart-test/build/probe.apk || { echo "::error::probe.apk was not built."; exit 1; }
+          for step in init missing cancel release again rollback recover final; do
+            grep -q "^PASS $step pid=" "$RUNNER_TEMP/probe.log" || { echo "::error::No PASS for step $step."; exit 1; }
+          done
+          grep -qx "Restart probe: all steps passed." "$RUNNER_TEMP/probe.log" || { echo "::error::run.sh did not report completion."; exit 1; }
 
       - name: Keep the emulator log
         if: failure() && steps.present.outputs.app == 'true'
