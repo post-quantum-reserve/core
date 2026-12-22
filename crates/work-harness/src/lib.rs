@@ -12,25 +12,35 @@
 //!   [`CountingAlloc`]. For a fixed input these are deterministic, so this
 //!   half never flakes. It catches allocation that grows faster than the
 //!   input: preallocating from a forged count, cloning a pool per item.
-//! * **Time**, the fastest of several runs at each size. A ratio does not
-//!   depend on the machine's speed. This half is the only one that sees a
-//!   quadratic loop that allocates nothing (a nested `iter().any`).
+//! * **Time**, per run, from the fastest of several interleaved windows at
+//!   each size, measured as this thread's CPU time on Unix, so time spent
+//!   preempted is not counted. The `n` window holds eight times as many runs as the `8n`
+//!   window, so both last about as long and load on a shared runner affects
+//!   them alike; the check fails only if three attempts all exceed the limit
+//!   (or one exceeds it twice over).
+//!   A ratio does not depend on the machine's speed. This half is the only
+//!   one that sees a quadratic loop that allocates nothing (a nested
+//!   `iter().any`).
 //!
 //! Linear work gives a ratio near 8, `n log n` a little more, and quadratic
-//! work 64. The limit is [`MAX_RATIO`] (24), well clear of both.
+//! work 64. The limit is [`MAX_RATIO`] (24), well clear of both. The one
+//! exception is work too fast to time even in a batch (see
+//! [`assert_near_linear`]), which is held to an absolute bound instead.
 //!
 //! A test binary that uses the harness must install the allocator once with
 //! [`count_allocations!`]; the harness refuses to run without it, so a
 //! forgotten line cannot turn the allocation half into a silent pass.
 //!
-//! This crate is a dev-dependency only. Its one `unsafe` block is the
-//! allocator shim, which forwards every call unchanged to
-//! [`std::alloc::System`].
+//! This crate is a dev-dependency only. Its `unsafe` code is the allocator
+//! shim, which forwards every call unchanged to [`std::alloc::System`], and
+//! one `clock_gettime` call.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(not(unix))]
+use std::time::Instant;
 
 /// Largest accepted ratio of work at `8n` to work at `n`.
 pub const MAX_RATIO: f64 = 24.0;
@@ -38,15 +48,27 @@ pub const MAX_RATIO: f64 = 24.0;
 /// The larger size is this many times the smaller.
 pub const SCALE: usize = 8;
 
-/// Timed runs per size; the fastest counts.
-const RUNS: usize = 5;
+/// Timed windows per size in one attempt, interleaved; the fastest counts.
+const RUNS: usize = 7;
 
-/// The time half repeats each run until one batch at `n` takes at least this
-/// long, so that timer resolution does not dominate the ratio.
+/// The time half fails only when every one of this many attempts exceeds
+/// [`MAX_RATIO`], or at once when one attempt exceeds twice that. Quadratic
+/// work exceeds it every time; load on a shared runner rarely does so three
+/// times in a row.
+const ATTEMPTS: usize = 3;
+
+/// Runs are batched until a window at `n` takes at least this long, so that
+/// timer resolution does not dominate the ratio.
 const MIN_BASE_TIME: Duration = Duration::from_millis(2);
 
-/// At most this many runs per batch while looking for [`MIN_BASE_TIME`].
+/// At most this many runs at `8n` per window (and [`SCALE`] times as many at
+/// `n`) while looking for [`MIN_BASE_TIME`].
 const MAX_REPS: u32 = 1 << 10;
+
+/// A window at `n` shorter than this, even after batching, is constant work
+/// that cannot be timed as a ratio; the `8n` window is then compared with
+/// this floor instead.
+const MIN_MEASURABLE: Duration = Duration::from_micros(50);
 
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 
@@ -108,18 +130,35 @@ pub fn allocations<R>(f: impl FnOnce() -> R) -> (u64, u64, R) {
     (b1 - b0, c1 - c0, r)
 }
 
-/// The fastest of [`RUNS`] batches, each `reps` back-to-back runs.
-fn fastest<I>(input: &I, reps: u32, run: &impl Fn(&I)) -> Duration {
-    (0..RUNS)
-        .map(|_| {
-            let t = Instant::now();
-            for _ in 0..reps {
-                run(input);
-            }
-            t.elapsed()
-        })
-        .min()
-        .unwrap_or_default()
+/// CPU time used by this thread so far. Time the thread spends preempted on a
+/// busy runner is not counted, so load does not inflate one window more than
+/// the other.
+#[cfg(unix)]
+fn thread_cpu_time() -> Duration {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: `ts` is a valid, writable timespec for the duration of the call.
+    let rc = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts) };
+    assert_eq!(rc, 0, "clock_gettime(CLOCK_THREAD_CPUTIME_ID) failed");
+    Duration::new(ts.tv_sec as u64, ts.tv_nsec as u32)
+}
+
+/// Elsewhere wall time, measured from the first call.
+#[cfg(not(unix))]
+fn thread_cpu_time() -> Duration {
+    static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    START.get_or_init(Instant::now).elapsed()
+}
+
+/// The time taken by `reps` back-to-back runs.
+fn window<I>(input: &I, reps: u32, run: &impl Fn(&I)) -> Duration {
+    let t = thread_cpu_time();
+    for _ in 0..reps {
+        run(input);
+    }
+    thread_cpu_time().saturating_sub(t)
 }
 
 fn ratio(big: u64, small: u64) -> f64 {
@@ -133,10 +172,13 @@ fn ratio(big: u64, small: u64) -> f64 {
 /// `build(k)` makes an input of size `k` (it is not measured); `run` does the
 /// work under test and should assert its own result, so that a refusal path
 /// that skips the work cannot pass. Both halves use sizes `n` and `8n` only.
-/// The time half batches runs (at most [`MAX_REPS`]) until a batch at `n`
-/// takes [`MIN_BASE_TIME`]; work that stays faster than that is held to an
-/// absolute limit instead of a ratio. Choose `n` so that a quadratic
-/// regression still finishes in seconds at `8n`.
+/// The time half batches runs (at most [`MAX_REPS`] at `8n`) until a window
+/// at `n` takes [`MIN_BASE_TIME`], and fails only if all [`ATTEMPTS`]
+/// attempts exceed the limit. Work too fast to time even then (under
+/// [`MIN_MEASURABLE`] per window at `n`) is compared with that floor instead,
+/// which bounds it but cannot tell linear from quadratic: choose `n` so that
+/// the work at `n` is measurable, and so that a quadratic regression still
+/// finishes in seconds at `8n`.
 ///
 /// Panics, naming `what`, when either ratio exceeds [`MAX_RATIO`], or when
 /// [`count_allocations!`] was not used in this binary.
@@ -162,32 +204,46 @@ pub fn assert_near_linear<I>(what: &str, n: usize, build: impl Fn(usize) -> I, r
         );
     }
 
-    // Repeat each run until one batch at n takes MIN_BASE_TIME, rather than
-    // growing n: a larger input than the caller chose can outgrow the CPU
-    // caches, and the ratio would then measure memory, not the algorithm.
-    let mut reps = 1;
-    let mut ts = fastest(&small, reps, &run);
-    while ts < MIN_BASE_TIME && reps < MAX_REPS {
+    // Time the n side over SCALE times as many runs as the 8n side, so that
+    // both windows last about as long for linear work and are equally
+    // exposed to preemption on a busy runner. Runs are batched rather than n
+    // grown: a larger input than the caller chose can outgrow the CPU caches,
+    // and the ratio would then measure memory, not the algorithm.
+    let mut reps: u32 = 1;
+    while window(&small, SCALE as u32 * reps, &run) < MIN_BASE_TIME && reps < MAX_REPS {
         reps *= 2;
-        ts = fastest(&small, reps, &run);
     }
-    let tb = fastest(&big, reps, &run);
-    if ts < MIN_BASE_TIME {
-        // Still too fast to time (a refusal that stops early, say): a ratio of
-        // two such times is mostly noise, so bound the larger batch by what
-        // near-linear growth from the time floor allows instead.
-        let limit = MIN_BASE_TIME.mul_f64(MAX_RATIO);
-        assert!(
-            tb <= limit,
-            "{what}: {reps} runs at n = {} took {tb:?}, over {limit:?}",
-            n * SCALE
+    let mut last = String::new();
+    for _ in 0..ATTEMPTS {
+        // Interleaved, so a burst of load hits both sides alike.
+        let (mut ts, mut tb) = (Duration::MAX, Duration::MAX);
+        for _ in 0..RUNS {
+            ts = ts.min(window(&small, SCALE as u32 * reps, &run));
+            tb = tb.min(window(&big, reps, &run));
+        }
+        let r = if ts >= MIN_MEASURABLE {
+            // Per-run time at 8n over per-run time at n.
+            SCALE as f64 * tb.as_secs_f64() / ts.as_secs_f64()
+        } else {
+            // Under a few nanoseconds per run even after batching: constant
+            // work, such as a refusal that stops early. A ratio of two such
+            // times is noise, so measure the 8n window against the floor.
+            SCALE as f64 * tb.as_secs_f64() / MIN_MEASURABLE.as_secs_f64()
+        };
+        if r <= MAX_RATIO {
+            return;
+        }
+        let clear = r > 2.0 * MAX_RATIO;
+        last = format!(
+            "{what}: time grew {r:.1}x from n = {n} to {} ({ts:?} for {} runs at n, {tb:?} for {reps} at 8n); near-linear work grows at most {MAX_RATIO}x",
+            n * SCALE,
+            SCALE as u32 * reps
         );
-        return;
+        if clear {
+            // Far past the limit: retrying would only make a quadratic
+            // regression slower to report.
+            panic!("{last}");
+        }
     }
-    let r = tb.as_secs_f64() / ts.as_secs_f64();
-    assert!(
-        r <= MAX_RATIO,
-        "{what}: time grew {r:.1}x from n = {n} to {} ({ts:?} -> {tb:?} for {reps} runs); near-linear work grows at most {MAX_RATIO}x",
-        n * SCALE
-    );
+    panic!("{last} (in each of {ATTEMPTS} attempts)");
 }

@@ -271,7 +271,8 @@ fn many_self_outputs_check_in_near_linear_work() {
     });
 }
 
-/// A large account (5,000 and 40,000 keys, all used on chain) with 1,000 and
+/// A large account (5,000 and 40,000 keys, half used on chain and all reserved
+/// by another approval) with 1,000 and
 /// 8,000 outputs to owner scripts takes near-linear work: owner lookup and the used
 /// and reserved checks are indexed, not linear scans per output. Keys and
 /// outputs grow together, so a scan of one per item of the other is
@@ -304,7 +305,11 @@ fn large_account_many_owner_outputs_check_in_near_linear_work() {
                     path: vec![],
                 },
             });
-            ctx.chain.used.push(script(i));
+            // Half the scripts are only reserved, so the reserved index is
+            // reached: `fresh` stops at the first index that holds a script.
+            if i % 2 == 0 {
+                ctx.chain.used.push(script(i));
+            }
             ctx.chain.reserved.push((script(i), [0x99; 32]));
         }
         ctx.account.highest_used.external = Some(1_000_000 + keys);

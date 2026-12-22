@@ -276,7 +276,8 @@ fn negative_witness_utxo_amount_is_malformed() {
 
 /// Key-list deduplication is not quadratic either: 1,500 and 12,000 distinct
 /// unknown key types in one input map (each its own `Other` key) decode in
-/// near-linear work.
+/// near-linear work. The types start at 0xfff0, so most need the 5-byte
+/// CompactSize form.
 #[test]
 fn many_unknown_key_types_decode_in_near_linear_work() {
     let m = minimal();
@@ -285,7 +286,7 @@ fn many_unknown_key_types_decode_in_near_linear_work() {
         let mut b = m[..sep].to_vec();
         for i in 0..k as u64 {
             let mut key = Vec::new();
-            tx::write_compact(&mut key, 0x1000 + i);
+            tx::write_compact(&mut key, 0xfff0 + i);
             tx::write_var_bytes(&mut b, &key);
             tx::write_var_bytes(&mut b, &[]);
         }
