@@ -28,7 +28,10 @@ All autonomous coding agents (Antigravity, Claude Code, Codex, OpenCode, Gemini 
    - `redteam/<scope>` — Executable Red-Team counterexamples or fuzz reproductions.
    - `fix/<scope>`, `docs/<topic>`, `chore/<scope>` — Bug fixes, documentation, or CI updates.
 4. **Conventional Commits Required:** Prefix commits with `feat:`, `fix:`, `proof:`, `rfc:`, `redteam:`, `docs:`, or `chore:`.
-5. **Mandatory AI Disclosure:** Include an `Assisted-by: <agent/model>` note in the PR description or commit trailer whenever AI tools assisted with the contribution.
+5. **Mandatory AI Disclosure:** Include an `Assisted-by: <tool> (<exact model>)` line in the PR description or commit trailer whenever AI tools assisted with the contribution.
+   - Name the product that did the work, then the model it ran: `Gemini app (Gemini 4 Carbon)`, `Antigravity (Gemini 3.1 Pro)`, `Codex (<exact model>)`, `Claude Code (Claude Opus 5.6)`. The Gemini app and Antigravity are different tools, so `Gemini (…)` is not enough.
+   - Use one line per tool and model. Copy the model name the tool shows. If it shows none, name the family and say so, such as `Gemini app (Gemini, version not shown)`. Never guess a version.
+   - This applies to new work. Do not rewrite old commits or merged PRs.
 6. **Check Open PRs, Claims & `under-review` Labels First:** Only the single merged PR wins a bounty for a given issue. Claiming rules depend on tier (see [`INCENTIVES.md`](./INCENTIVES.md) §1.3):
    - **`T0` / `T1`:** First merged PR wins. Slower or duplicate PRs—even if passing CI—are closed without payout.
    - **`T2`+:** Comment `/claim` on an unclaimed issue first (48-hour exclusive work timebox, max 1 active claim per contributor). PRs from non-claimants on an actively claimed (`in-progress`) issue are not bounty-eligible.
