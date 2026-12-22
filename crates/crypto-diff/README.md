@@ -25,6 +25,10 @@ workspace `Cargo.lock`:
 - `sha2 =0.11.3`
 - `shake =0.1.0` (RustCrypto split SHAKE out of the `sha3` crate in the 0.12
   series; SHAKE256 is required because `SLH-DSA-SHAKE-128s` depends on it)
+- `blake3 =1.8.9` (`CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception`),
+  `default-features = false` with only `pure`, so no C or assembly is built
+- `ruint =1.21.1` (`MIT`), dev-dependency only: the 256-bit oracle for the
+  `core-types` integer kernel of #86 section 3
 - `pq-bench` (workspace path dependency, for the clean-room SHA-256)
 - `slh-dsa =0.2.0` (RustCrypto, `Apache-2.0 OR MIT`)
 - `fips205 =0.5.0` (`integritychain/fips205`, `MIT OR Apache-2.0`),
@@ -114,6 +118,15 @@ above, not ACVP: where NIST publishes a legacy CAVP `.rsp` archive
 CAVP archive, so the ACVP-Server sample sets below are the canonical
 public NIST KAT distribution for SLH-DSA and are used, labelled as
 sample/demo vectors, for that suite.
+
+BLAKE3 rows in `tests/fixtures/blake3_official.rs` are the unkeyed `hash`
+outputs, cut to 32 bytes, of all 35 cases in `test_vectors/test_vectors.json`
+from `BLAKE3-team/BLAKE3` tag `1.8.9` (commit
+`3d2992d47ca48a023da9f20dd458d1dadc3ab895`), SHA-256 of the file
+`dcb91ea8accc77e6d6e632af7cdc1a99a9f3ae78cf648da595c7d064db32f624`.
+`tests/blake3_official.rs` checks the pinned `blake3` crate against them. The
+differential suite against an independent implementation is pending, so BLAKE3
+does not meet section 8(b) yet.
 
 Everything else in the KAT table is a repo-specific fixture: the
 all-`a` 136 / 144 / 176-byte header-length rows and the SHA3-256 /
