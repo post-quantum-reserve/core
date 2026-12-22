@@ -48,6 +48,7 @@ dependencies = [
 name = "aegis-jni"
 version = "0.1.0"
 dependencies = [
+ "aegis-chain",
  "aegis-check",
  "aegis-qr",
  "jni",

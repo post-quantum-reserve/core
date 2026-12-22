@@ -18,6 +18,7 @@ use jni::JNIEnv;
 use serde_json::{json, Value};
 
 use crate::app::{parse_intended, parse_setting, App, Sink};
+use crate::sync::{sync, Link, Plan, Settings};
 use crate::codec::{self, chain_parse, hex, method_parse, network_parse};
 
 fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
@@ -345,7 +346,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appCheck<'l>(
     let c = take!(env, jstr(&mut env, &chain));
     let i = take!(env, jstr(&mut env, &intended));
     with_app(&mut env, h, |a, _| {
-        match (chain_parse(&c), parse_intended(&i)) {
+        match (a.chain(&c, now as u64), parse_intended(&i)) {
             (Ok(c), Ok(i)) => a.check(&p, &c, now as u64, i),
             (Err(e), _) | (_, Err(e)) => json!({"decision": "HOLD", "findings": [e]}),
         }
@@ -371,7 +372,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appConfirm<'l>(
     if d != "MATCH" && d != "WAIT" {
         return out(&mut env, &err("Confirm needs the MATCH or WAIT decision the summary showed."));
     }
-    with_app(&mut env, h, |a, env| match (chain_parse(&c), parse_intended(&i)) {
+    with_app(&mut env, h, |a, env| match (a.chain(&c, now as u64), parse_intended(&i)) {
         (Ok(c), Ok(i)) => a.confirm_shown(&mut JniSink { env, obj: &sink }, &p, &c, now as u64, i, Some(&d)),
         (Err(e), _) | (_, Err(e)) => err(e),
     })
@@ -389,7 +390,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appRelease<'l>(
 ) -> jstring {
     let t = take!(env, jstr(&mut env, &txid));
     let c = take!(env, jstr(&mut env, &chain));
-    with_app(&mut env, h, |a, env| match chain_parse(&c) {
+    with_app(&mut env, h, |a, env| match a.chain(&c, now as u64) {
         Ok(c) => a.release(&mut JniSink { env, obj: &sink }, &t, &c, now as u64),
         Err(e) => err(e),
     })
@@ -433,7 +434,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appRedisplay<'l>(
 ) -> jstring {
     let t = take!(env, jstr(&mut env, &txid));
     let c = take!(env, jstr(&mut env, &chain));
-    with_app(&mut env, h, |a, env| match chain_parse(&c) {
+    with_app(&mut env, h, |a, env| match a.chain(&c, now as u64) {
         Ok(c) => a.redisplay(&mut JniSink { env, obj: &sink }, &t, &c, now as u64),
         Err(e) => err(e),
     })
@@ -450,7 +451,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appObserve<'l>(
     now: jlong,
 ) -> jstring {
     let c = take!(env, jstr(&mut env, &chain));
-    with_app(&mut env, h, |a, env| match chain_parse(&c) {
+    with_app(&mut env, h, |a, env| match a.chain(&c, now as u64) {
         Ok(c) => a.observe_chain(&mut JniSink { env, obj: &sink }, &c, now as u64),
         Err(e) => err(e),
     })
@@ -474,7 +475,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appAddPayee<'l>(
     let ad = take!(env, jstr(&mut env, &address));
     let m = take!(env, jstr(&mut env, &method));
     with_app(&mut env, h, |a, env| {
-        let (mtp, used) = match chain_parse(&raw) {
+        let (mtp, used) = match a.chain(&raw, now as u64) {
             Ok(c) => (c.chain.mtp, c.highest_used),
             Err(e) => return err(e),
         };
@@ -520,7 +521,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appSetRule<'l>(
     let raw = take!(env, jstr(&mut env, &chain));
     let s = take!(env, jstr(&mut env, &setting));
     with_app(&mut env, h, |a, env| {
-        let mtp = match chain_parse(&raw) {
+        let mtp = match a.chain(&raw, now as u64) {
             Ok(c) => c.chain.mtp,
             Err(e) => return err(e),
         };
@@ -529,6 +530,97 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appSetRule<'l>(
             Err(e) => err(e),
         }
     })
+}
+
+/// The account, network and window the next sync must cover, as opaque JSON
+/// for [`Java_org_continuon_aegis_Native_chainSync`], under `"plan"`.
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_appSyncPlan<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+) -> jstring {
+    with_app(&mut env, h, |a, _| match a.sync_plan() {
+        Ok(p) => json!({"result": "ok", "plan": p.to_json()}),
+        Err(e) => err(e),
+    })
+}
+
+/// The Kotlin `Native.Link`: `byte[] read(int max)`, `boolean write(byte[])`
+/// and `boolean save(byte[] store)`.
+struct JniLink<'a, 'l> {
+    env: &'a mut JNIEnv<'l>,
+    obj: &'a JObject<'l>,
+}
+
+impl JniLink<'_, '_> {
+    fn send(&mut self, method: &str, b: &[u8]) -> bool {
+        let env = &mut *self.env;
+        let Ok(a) = env.byte_array_from_slice(b) else {
+            let _ = env.exception_clear();
+            return false;
+        };
+        let r = env.call_method(self.obj, method, "([B)Z", &[JValue::Object(&a)]);
+        let _ = env.delete_local_ref(a);
+        if env.exception_check().unwrap_or(true) {
+            let _ = env.exception_clear();
+            return false;
+        }
+        r.and_then(|v| v.z()).unwrap_or(false)
+    }
+}
+
+impl Link for JniLink<'_, '_> {
+    fn read(&mut self, max: usize) -> Option<Vec<u8>> {
+        let env = &mut *self.env;
+        let max = max.min(1 << 16) as jint;
+        let r = env.call_method(self.obj, "read", "(I)[B", &[JValue::Int(max)]);
+        if env.exception_check().unwrap_or(true) {
+            let _ = env.exception_clear();
+            return None;
+        }
+        let a = JByteArray::from(r.and_then(|v| v.l()).ok()?);
+        if a.is_null() {
+            return None;
+        }
+        let b = env.convert_byte_array(&a).ok();
+        let _ = env.delete_local_ref(a);
+        b
+    }
+
+    fn write(&mut self, b: &[u8]) -> bool {
+        self.send("write", b)
+    }
+
+    fn save(&mut self, store: &[u8]) -> bool {
+        self.send("save", store)
+    }
+}
+
+/// One Electrum sync over `link`, on the calling (background) thread. It
+/// touches no app handle, so payments stay usable while it runs. See
+/// [`crate::sync::sync`] for the arguments and the result.
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_chainSync<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    plan: JString<'l>,
+    settings: JString<'l>,
+    store: JByteArray<'l>,
+    now: jlong,
+    link: JObject<'l>,
+) -> jstring {
+    let p = take!(env, jstr(&mut env, &plan));
+    let s = take!(env, jstr(&mut env, &settings));
+    let b = take!(env, jbytes(&mut env, &store));
+    let v = guard(err("internal error"), || {
+        match (Plan::parse(&p), Settings::parse(&s), u64::try_from(now)) {
+            (Ok(p), Ok(s), Ok(now)) => sync(&mut JniLink { env: &mut env, obj: &link }, &p, &s, b.as_deref(), now),
+            (Err(e), ..) | (_, Err(e), _) => err(e),
+            (.., Err(_)) => err("The phone clock is not set."),
+        }
+    });
+    out(&mut env, &v)
 }
 
 /// A debug recovery import must parse under exactly the same schema as a

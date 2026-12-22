@@ -1,0 +1,181 @@
+import org.continuon.aegis.ElectrumLink
+import org.continuon.aegis.Endpoint
+import org.continuon.aegis.Native
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.net.ServerSocket
+import java.net.Socket
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
+import javax.net.ssl.TrustManagerFactory
+
+// The app's own ElectrumLink.kt and the Rust sync, over real sockets on this
+// machine, against the regtest chain of crates/aegis-chain's tests.
+
+private val PASS = "aegis-smoke".toCharArray()
+private fun keys(name: String) = KeyStore.getInstance("PKCS12").apply {
+    File(System.getProperty("aegis.tls"), "$name.p12").inputStream().use { load(it, PASS) }
+}
+
+private fun serving(name: String): SSLContext {
+    val k = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply { init(keys(name), PASS) }
+    return SSLContext.getInstance("TLS").apply { init(k.keyManagers, null, null) }
+}
+
+/** Trusts this certificate as the phone would trust a public authority. */
+private fun trusting(name: String): SSLContext {
+    val only = KeyStore.getInstance("PKCS12").apply { load(null, null); setCertificateEntry("s", keys(name).getCertificate("s")) }
+    val t = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm()).apply { init(only) }
+    return SSLContext.getInstance("TLS").apply { init(null, t.trustManagers, null) }
+}
+
+private fun fingerprint(name: String) = hex(MessageDigest.getInstance("SHA-256").digest(keys(name).getCertificate("s").encoded))
+
+/** A server on 127.0.0.1; [talk] handles each connection on its own thread. */
+private class Listener(tls: SSLContext?, talk: (Socket) -> Unit) {
+    private val s: ServerSocket =
+        if (tls == null) ServerSocket(0, 5, java.net.InetAddress.getByName("127.0.0.1"))
+        else tls.serverSocketFactory.createServerSocket(0, 5, java.net.InetAddress.getByName("127.0.0.1"))
+    val port get() = s.localPort
+
+    init {
+        Thread {
+            while (true) {
+                val c = s.accept()
+                Thread { runCatching { c.use(talk) } }.apply { isDaemon = true }.start()
+            }
+        }.apply { isDaemon = true }.start()
+    }
+}
+
+/** Answers Electrum requests from one server state of the fixture. */
+private fun electrum(state: JSONObject, requests: AtomicInteger): (Socket) -> Unit = { c ->
+    val headers = state.getJSONArray("headers")
+    val out = c.getOutputStream()
+    c.getInputStream().bufferedReader().forEachLine { line ->
+        val q = JSONObject(line)
+        requests.incrementAndGet()
+        val p = q.getJSONArray("params")
+        val a: Any = when (q.getString("method")) {
+            "server.version" -> JSONArray().put("Smoke 1.0").put("1.4")
+            "blockchain.headers.subscribe" ->
+                JSONObject().put("height", headers.length() - 1).put("hex", headers.getString(headers.length() - 1))
+            "blockchain.block.headers" -> {
+                val from = p.getInt(0)
+                val got = (from until minOf(headers.length(), from + p.getInt(1))).map { headers.getString(it) }
+                JSONObject().put("count", got.size).put("hex", got.joinToString("")).put("max", 2016)
+            }
+            "blockchain.scripthash.get_history" -> state.getJSONObject("history").optJSONArray(p.getString(0)) ?: JSONArray()
+            "blockchain.transaction.get" -> state.getJSONObject("txs").getString(p.getString(0))
+            "blockchain.transaction.get_merkle" -> state.getJSONObject("merkle").getJSONObject(p.getString(0))
+            else -> error("unexpected request")
+        }
+        out.write((JSONObject().put("jsonrpc", "2.0").put("id", q.get("id")).put("result", a).toString() + "\n").toByteArray())
+        out.flush()
+    }
+}
+
+private fun fails(what: String, f: () -> Unit) {
+    val e = runCatching(f).exceptionOrNull()
+    check(e is IOException, "$what: ${e?.message}")
+}
+
+fun syncSmoke() {
+    val f = JSONObject(File(System.getProperty("aegis.fixture")).readText())
+    val want = f.getJSONObject("expected").getJSONObject("A")
+    val now = f.getLong("now_a")
+    val asked = AtomicInteger()
+    val talk = electrum(f.getJSONObject("servers").getJSONObject("A"), asked)
+
+    check(Endpoint.parse("node.example:50002") == Endpoint("node.example", 50002, true), "no scheme means TLS")
+    check(Endpoint.parse(" tcp://10.0.2.2:50001 ") == Endpoint("10.0.2.2", 50001, false), "plain TCP is explicit")
+    check(Endpoint.parse("ssl://[::1]:1")!!.let { it.host == "::1" && Endpoint.parse(it.toString()) == it }, "IPv6 address")
+    for (bad in listOf("", "node.example", "http://a:1", "a:0", "a:65536", "a b:1", "a:1/x")) check(Endpoint.parse(bad) == null, "refused endpoint '$bad'")
+
+    val h = Native.appOpen(null, null)
+    val desc = "wpkh([73c5da0a/84h/1h/0h]tpubDCxX2sYFS5bDkSe5GKKYHjBW7tgyN1R3UchpLJvdbf54ohxeGRtd8MbDUe1cguVHe4vnK68DsuD5MXjxi9EXx16rb9EnNsaF5KT99CinaJz)"
+    check(JSONObject(Native.appSyncPlan(h)).getString("result") == "error", "no sync before enrollment")
+    check(JSONObject(Native.appEnroll(h, Mem(true), desc, "regtest", now)).getString("result") == "ok", "enroll on regtest")
+    val plan = JSONObject(Native.appSyncPlan(h)).getString("plan")
+    val settings = """{"network":"regtest","checkpoint":null,"birth_height":null}"""
+
+    var store: ByteArray? = null
+    fun sync(e: Endpoint, set: String = settings, save: (ByteArray) -> Boolean = { store = it; true }): JSONObject {
+        val l = ElectrumLink.open(e, save = save)
+        try { return JSONObject(Native.chainSync(plan, set, store, now, l)) } finally { l.close() }
+    }
+
+    // TLS with the owner's accepted certificate, then plain TCP from the kept store.
+    val tls = Listener(serving("localhost"), talk)
+    val pinned = Endpoint("127.0.0.1", tls.port, true, fingerprint("localhost"))
+    val r = sync(pinned)
+    check(r.getString("result") == "ok" && r.getInt("tip") == want.getInt("tip"), "sync over pinned TLS")
+    val chain = r.getJSONObject("chain")
+    check(chain.getLong("mtp") == want.getLong("mtp") && chain.getLong("synced_at") == now, "median time past and sync time")
+    // The app scans 20 past the last used index, so it also finds the payment
+    // to index 13 that gen_regtest.py put beyond the 5 of its own expectations.
+    check(chain.getJSONObject("highest_used").getInt("external") == 13, "highest used index")
+    check(Native.freshChain(chain.toString(), now), "the synced chain parses")
+    check(JSONObject(Native.appObserve(h, Mem(false), chain.toString(), now)).getString("result") == "ok", "the app takes the synced chain")
+    val first = asked.get()
+    val tcp = Endpoint("127.0.0.1", Listener(null, talk).port, false)
+    check(sync(tcp).getString("result") == "ok" && asked.get() - first < first, "second sync over TCP reuses the store")
+    check(sync(tcp, save = { false }).getString("code") == "store", "a store that cannot be saved is an error")
+    check(sync(tcp, save = { throw IOException("disk") }).getString("code") == "store", "a throwing save is an error, no crash")
+    check(sync(tcp, """{"network":"signet"}""").getString("code") == "settings", "a server saved for another network is refused")
+
+    // Certificates.
+    val before = asked.get()
+    val open = pinned.copy(pin = null)
+    fails("an unknown certificate is refused") { ElectrumLink.open(open) { true } }
+    fails("another certificate than the accepted one is refused") { ElectrumLink.open(pinned.copy(pin = fingerprint("other"))) { true } }
+    check(ElectrumLink.unknownCertificate(open) == fingerprint("localhost"), "the unknown certificate's fingerprint is reported")
+    val byName = open.copy(host = "localhost")
+    check(ElectrumLink.unknownCertificate(byName, trusting("localhost")) == null, "a certificate from a trusted authority needs no pin")
+    val wrong = byName.copy(port = Listener(serving("other"), talk).port)
+    fails("a trusted certificate for another host is refused") { ElectrumLink.open(wrong, trusting("other")) { true } }
+    check(ElectrumLink.unknownCertificate(wrong, trusting("other")) == fingerprint("other"), "and its fingerprint is reported")
+    fails("TLS to a plain server") { ElectrumLink.open(tcp.copy(tls = true)) { true } }
+    check(asked.get() == before, "no request was sent to a refused server")
+
+    // Servers that stall.
+    val silent = Listener(null) { Thread.sleep(60_000) }
+    fun timed(ms: Long, what: String, f: () -> Unit) {
+        val t = System.nanoTime(); f()
+        val took = (System.nanoTime() - t) / 1_000_000
+        check(took < ms, "$what ended after $took ms")
+    }
+    timed(5_000, "a silent handshake") {
+        fails("TLS handshake deadline") { ElectrumLink.open(Endpoint("127.0.0.1", silent.port, true), requestMs = 500) { true } }
+    }
+    // One byte every 100 ms: each read succeeds, the request must still end.
+    val drip = Listener(null) { c -> while (true) { c.getOutputStream().run { write('1'.code); flush() }; Thread.sleep(100) } }
+    timed(5_000, "a dripping reply") {
+        val l = ElectrumLink.open(Endpoint("127.0.0.1", drip.port, false), requestMs = 700) { true }
+        val d = JSONObject(Native.chainSync(plan, settings, null, now, l))
+        check(d.getString("code") == "network" && l.error!!.contains("too long"), "drip deadline: ${l.error}")
+    }
+    // The phone's own work between requests does not count.
+    val idle = ElectrumLink.open(tcp, requestMs = 300) { true }
+    Thread.sleep(800)
+    check(JSONObject(Native.chainSync(plan, settings, store, now, idle)).getString("result") == "ok", "an idle link stays open")
+    idle.close()
+    timed(5_000, "the whole-sync deadline") {
+        val l = ElectrumLink.open(Endpoint("127.0.0.1", silent.port, false), totalMs = 500) { true }
+        check(JSONObject(Native.chainSync(plan, settings, null, now, l)).getString("code") == "network", "total deadline")
+    }
+    timed(5_000, "a cancelled sync") {
+        val l = ElectrumLink.open(Endpoint("127.0.0.1", silent.port, false)) { true }
+        Thread { Thread.sleep(300); l.cancel() }.start()
+        check(JSONObject(Native.chainSync(plan, settings, null, now, l)).getString("code") == "network" && l.error == "Cancelled.", "cancel")
+    }
+    val hangup = ElectrumLink.open(Endpoint("127.0.0.1", Listener(null) {}.port, false)) { true }
+    check(JSONObject(Native.chainSync(plan, settings, null, now, hangup)).getString("code") == "network", "a closed connection: ${hangup.error}")
+    check(JSONObject(Native.chainSync("{", settings, null, now, hangup)).getString("result") == "error", "bad plan is an error")
+    Native.appFree(h)
+}

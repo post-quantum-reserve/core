@@ -23,6 +23,16 @@ object Native {
         fun write(config: ByteArray, configChanged: Boolean, ledger: ByteArray): Boolean
     }
 
+    /** The connection and header store of one sync (see [ElectrumLink]). */
+    interface Link {
+        /** Up to [max] bytes; empty when the server closed; null on failure. */
+        fun read(max: Int): ByteArray?
+        /** Send one request; false on failure. */
+        fun write(b: ByteArray): Boolean
+        /** Keep the header store for the next sync; false if not on disk. */
+        fun save(store: ByteArray): Boolean
+    }
+
     // QR transport (aegis-qr)
     @JvmStatic external fun scannerNew(): Long
     @JvmStatic external fun scannerFree(h: Long)
@@ -48,6 +58,9 @@ object Native {
     @JvmStatic external fun appAddPayee(h: Long, sink: Sink, name: String, address: String, method: String, coolingOff: Long, now: Long, chain: String): String
     @JvmStatic external fun appRemovePayee(h: Long, sink: Sink, name: String, now: Long): String
     @JvmStatic external fun appSetRule(h: Long, sink: Sink, setting: String, now: Long, chain: String): String
+    @JvmStatic external fun appSyncPlan(h: Long): String
+    /** Blocks on the network: call it on a background thread only. */
+    @JvmStatic external fun chainSync(plan: String, settings: String, store: ByteArray?, now: Long, link: Link): String
     @JvmStatic external fun freshChain(chain: String, now: Long): Boolean
     @JvmStatic external fun selfTest(): String
 }

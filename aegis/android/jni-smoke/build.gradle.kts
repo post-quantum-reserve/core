@@ -10,9 +10,10 @@ plugins {
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 java { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
 
-// The app's Native.kt, copied as-is so this test compiles the shipped file.
+// The app's Native.kt and ElectrumLink.kt, copied as-is so this test compiles
+// the shipped files.
 val nativeKt = tasks.register<Sync>("nativeKt") {
-    from("../app/src/main/java/org/continuon/aegis/Native.kt")
+    from("../app/src/main/java/org/continuon/aegis") { include("Native.kt", "ElectrumLink.kt") }
     into(layout.buildDirectory.dir("native"))
 }
 
@@ -31,7 +32,12 @@ dependencies {
 
 application {
     mainClass.set("SmokeKt")
-    applicationDefaultJvmArgs = listOf("-Djava.library.path=" + rootDir.resolve("../../../target/debug").canonicalPath)
+    applicationDefaultJvmArgs = listOf(
+        "-Djava.library.path=" + rootDir.resolve("../../../target/debug").canonicalPath,
+        // The regtest chain of aegis-chain's tests, and run.sh's throwaway certificates.
+        "-Daegis.fixture=" + rootDir.resolve("../../../crates/aegis-chain/tests/data/regtest_server.json").canonicalPath,
+        "-Daegis.tls=" + rootDir.resolve("build/tls").canonicalPath,
+    )
 }
 
 // As the app's task: every component the smoke test compiles or runs with,
