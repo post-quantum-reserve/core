@@ -53,6 +53,7 @@ pub aegis_chain::electrum::Electrum::history_reply_limit: usize
 pub aegis_chain::electrum::Electrum::protocol: alloc::string::String
 pub aegis_chain::electrum::Electrum::server: alloc::string::String
 impl<T: aegis_chain::electrum::Transport> aegis_chain::electrum::Electrum<T>
+pub fn aegis_chain::electrum::Electrum<T>::broadcast(&mut self, &[u8]) -> core::result::Result<aegis_chain::Hash, aegis_chain::source::Error>
 pub fn aegis_chain::electrum::Electrum<T>::call_limited(&mut self, &str, serde_json::value::Value, usize) -> core::result::Result<serde_json::value::Value, aegis_chain::source::Error>
 pub fn aegis_chain::electrum::Electrum<T>::connect(T) -> core::result::Result<Self, aegis_chain::source::Error>
 pub fn aegis_chain::electrum::Electrum<T>::into_inner(self) -> T
@@ -509,6 +510,7 @@ pub aegis_chain::Electrum::history_reply_limit: usize
 pub aegis_chain::Electrum::protocol: alloc::string::String
 pub aegis_chain::Electrum::server: alloc::string::String
 impl<T: aegis_chain::electrum::Transport> aegis_chain::electrum::Electrum<T>
+pub fn aegis_chain::electrum::Electrum<T>::broadcast(&mut self, &[u8]) -> core::result::Result<aegis_chain::Hash, aegis_chain::source::Error>
 pub fn aegis_chain::electrum::Electrum<T>::call_limited(&mut self, &str, serde_json::value::Value, usize) -> core::result::Result<serde_json::value::Value, aegis_chain::source::Error>
 pub fn aegis_chain::electrum::Electrum<T>::connect(T) -> core::result::Result<Self, aegis_chain::source::Error>
 pub fn aegis_chain::electrum::Electrum<T>::into_inner(self) -> T
@@ -673,6 +675,7 @@ pub aegis_chain::electrum::Electrum::history_reply_limit: usize
 pub aegis_chain::electrum::Electrum::protocol: alloc::string::String
 pub aegis_chain::electrum::Electrum::server: alloc::string::String
 impl<T: aegis_chain::electrum::Transport> aegis_chain::electrum::Electrum<T>
+pub fn aegis_chain::electrum::Electrum<T>::broadcast(&mut self, &[u8]) -> core::result::Result<aegis_chain::Hash, aegis_chain::source::Error>
 pub fn aegis_chain::electrum::Electrum<T>::call_limited(&mut self, &str, serde_json::value::Value, usize) -> core::result::Result<serde_json::value::Value, aegis_chain::source::Error>
 pub fn aegis_chain::electrum::Electrum<T>::connect(T) -> core::result::Result<Self, aegis_chain::source::Error>
 pub fn aegis_chain::electrum::Electrum<T>::into_inner(self) -> T
@@ -1129,6 +1132,7 @@ pub aegis_chain::Electrum::history_reply_limit: usize
 pub aegis_chain::Electrum::protocol: alloc::string::String
 pub aegis_chain::Electrum::server: alloc::string::String
 impl<T: aegis_chain::electrum::Transport> aegis_chain::electrum::Electrum<T>
+pub fn aegis_chain::electrum::Electrum<T>::broadcast(&mut self, &[u8]) -> core::result::Result<aegis_chain::Hash, aegis_chain::source::Error>
 pub fn aegis_chain::electrum::Electrum<T>::call_limited(&mut self, &str, serde_json::value::Value, usize) -> core::result::Result<serde_json::value::Value, aegis_chain::source::Error>
 pub fn aegis_chain::electrum::Electrum<T>::connect(T) -> core::result::Result<Self, aegis_chain::source::Error>
 pub fn aegis_chain::electrum::Electrum<T>::into_inner(self) -> T
@@ -1293,6 +1297,7 @@ pub aegis_chain::electrum::Electrum::history_reply_limit: usize
 pub aegis_chain::electrum::Electrum::protocol: alloc::string::String
 pub aegis_chain::electrum::Electrum::server: alloc::string::String
 impl<T: aegis_chain::electrum::Transport> aegis_chain::electrum::Electrum<T>
+pub fn aegis_chain::electrum::Electrum<T>::broadcast(&mut self, &[u8]) -> core::result::Result<aegis_chain::Hash, aegis_chain::source::Error>
 pub fn aegis_chain::electrum::Electrum<T>::call_limited(&mut self, &str, serde_json::value::Value, usize) -> core::result::Result<serde_json::value::Value, aegis_chain::source::Error>
 pub fn aegis_chain::electrum::Electrum<T>::connect(T) -> core::result::Result<Self, aegis_chain::source::Error>
 pub fn aegis_chain::electrum::Electrum<T>::into_inner(self) -> T
@@ -1731,6 +1736,7 @@ pub aegis_chain::Electrum::history_reply_limit: usize
 pub aegis_chain::Electrum::protocol: alloc::string::String
 pub aegis_chain::Electrum::server: alloc::string::String
 impl<T: aegis_chain::electrum::Transport> aegis_chain::electrum::Electrum<T>
+pub fn aegis_chain::electrum::Electrum<T>::broadcast(&mut self, &[u8]) -> core::result::Result<aegis_chain::Hash, aegis_chain::source::Error>
 pub fn aegis_chain::electrum::Electrum<T>::call_limited(&mut self, &str, serde_json::value::Value, usize) -> core::result::Result<serde_json::value::Value, aegis_chain::source::Error>
 pub fn aegis_chain::electrum::Electrum<T>::connect(T) -> core::result::Result<Self, aegis_chain::source::Error>
 pub fn aegis_chain::electrum::Electrum<T>::into_inner(self) -> T

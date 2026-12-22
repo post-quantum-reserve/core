@@ -226,6 +226,12 @@ struct ElectrumChain {
     merkle: BTreeMap<String, Value>,
     /// Electrum scripthash hex -> `Vec<(height, tx_hash_display)>`.
     history: BTreeMap<String, Vec<(u64, String)>>,
+    /// Raw transaction hex strings received via `blockchain.transaction.broadcast`.
+    broadcast_calls: Vec<String>,
+    /// Optional server-side JSON-RPC error returned on `blockchain.transaction.broadcast`.
+    broadcast_error: Option<String>,
+    /// Optional forged display-hex txid returned on `blockchain.transaction.broadcast`.
+    broadcast_txid_override: Option<String>,
 }
 
 impl ElectrumChain {
@@ -236,6 +242,9 @@ impl ElectrumChain {
             outputs_by_outpoint: BTreeMap::new(),
             merkle: BTreeMap::new(),
             history: BTreeMap::new(),
+            broadcast_calls: Vec::new(),
+            broadcast_error: None,
+            broadcast_txid_override: None,
         }
     }
 
@@ -305,7 +314,7 @@ impl ElectrumChain {
         height
     }
 
-    fn answer(&self, method: &str, params: &Value) -> Result<Value, String> {
+    fn answer(&mut self, method: &str, params: &Value) -> Result<Value, String> {
         Ok(match method {
             "server.version" => json!(["LoopbackElectrum 1.0", "1.4"]),
             "blockchain.headers.subscribe" => json!({
@@ -352,6 +361,20 @@ impl ElectrumChain {
                     .get(tx_hash)
                     .cloned()
                     .ok_or_else(|| format!("unconfirmed tx {tx_hash}"))?
+            }
+            "blockchain.transaction.broadcast" => {
+                let raw_hex = params[0].as_str().ok_or("missing raw tx hex")?.to_string();
+                self.broadcast_calls.push(raw_hex.clone());
+                if let Some(err) = &self.broadcast_error {
+                    return Err(err.clone());
+                }
+                let raw = hex_decode(&raw_hex).map_err(|_| "bad raw tx hex".to_string())?;
+                let parsed = tx::parse_tx(&raw, true).map_err(|e| format!("bad tx: {e:?}"))?;
+                let disp = self
+                    .broadcast_txid_override
+                    .clone()
+                    .unwrap_or_else(|| format_display_txid(&parsed.txid()));
+                Value::String(disp)
             }
             other => return Err(format!("unknown method {other}")),
         })
@@ -405,7 +428,7 @@ impl LoopbackServer {
                     let method = req["method"].as_str().unwrap_or("");
                     let params = &req["params"];
                     let reply = {
-                        let guard = chain_bg.lock().expect("chain mutex");
+                        let mut guard = chain_bg.lock().expect("chain mutex");
                         match guard.answer(method, params) {
                             Ok(res) => json!({ "jsonrpc": "2.0", "id": id, "result": res }),
                             Err(msg) => json!({
@@ -435,6 +458,14 @@ impl LoopbackServer {
             .lock()
             .expect("chain mutex")
             .mine_block(time, txs)
+    }
+
+    fn broadcast_calls(&self) -> Vec<String> {
+        self.chain
+            .lock()
+            .expect("chain mutex")
+            .broadcast_calls
+            .clone()
     }
 }
 
@@ -1882,4 +1913,476 @@ fn multi_chunk_backfill_persists_progress_and_loads_caches_above_16_mib() {
     );
     let chk_rep: Value = serde_json::from_slice(&chk_out).expect("check json");
     assert_eq!(chk_rep["decision"].as_str(), Some("MATCH"));
+}
+
+#[test]
+fn check_signed_broadcast_relays_verified_tx_only_on_match_and_never_broadcasts_bad_returns() {
+    use aegis_qr::ur::UrEncoder;
+
+    let fx = load_one_fixture();
+    let srv = LoopbackServer::start(seed_chain_with_funding(&fx));
+    let tmp = TempDir::new("broadcast_e2e");
+
+    let ctx_path = tmp.write(
+        "ctx.json",
+        &serde_json::to_vec_pretty(&fx.ctx_no_chain).expect("ctx"),
+    );
+    let psbt_path = tmp.write(
+        "payment.b64",
+        base64_encode(&fx.psbt_witness_utxo_only).as_bytes(),
+    );
+    let cache_path = tmp.path.join("chain.bin");
+    let state_path = tmp.path.join("state.json");
+
+    let ctx_s = ctx_path.to_str().expect("ctx");
+    let psbt_s = psbt_path.to_str().expect("psbt");
+    let cache_s = cache_path.to_str().expect("cache");
+    let state_s = state_path.to_str().expect("state");
+
+    let signed_hex = fx.doc["signed"].as_str().expect("signed hex");
+    let expected_txid = fx.doc["txid"].as_str().expect("txid");
+
+    // 1. Usage check: `--broadcast` without `--electrum` exits 1 and sends nothing.
+    let (u_code, u_out, u_err) = run_bin(
+        &[
+            "check-signed",
+            "--context",
+            ctx_s,
+            "--chain-cache",
+            cache_s,
+            "--approved-psbt",
+            psbt_s,
+            "--signed",
+            "-",
+            "--broadcast",
+        ],
+        Some(signed_hex.as_bytes()),
+    );
+    assert_eq!(u_code, 1);
+    assert!(u_out.is_empty());
+    assert!(u_err.contains("requires --electrum"), "{u_err}");
+    assert!(srv.broadcast_calls().is_empty());
+
+    // 2. Confirm payment over live Electrum TCP (`confirm --format ur`) to record Released state.
+    let (cf_code, cf_out, cf_err) = run_bin(
+        &[
+            "confirm",
+            "--context",
+            ctx_s,
+            "--state",
+            state_s,
+            "--electrum",
+            &srv.addr,
+            "--chain-cache",
+            cache_s,
+            "--psbt",
+            psbt_s,
+            "--format",
+            "ur",
+        ],
+        None,
+    );
+    assert_eq!(cf_code, 0, "confirm failed: {cf_err}");
+    let relay_ur_path = tmp.write("relay.ur", &cf_out);
+    let relay_ur_s = relay_ur_path.to_str().expect("relay ur");
+
+    // 3. Held / voided / mined state gates block broadcast BEFORE touching `blockchain.transaction.broadcast`.
+    let base_state_doc: Value =
+        serde_json::from_str(&fs::read_to_string(&state_path).expect("state")).expect("json");
+    for status_name in ["held", "voided", "mined"] {
+        let mut alt = base_state_doc.clone();
+        alt["approvals"][0]["status"] = json!(status_name);
+        let alt_path = tmp.write(
+            &format!("state_{status_name}.json"),
+            &serde_json::to_vec(&alt).expect("alt json"),
+        );
+        let (g_code, g_out, g_err) = run_bin(
+            &[
+                "check-signed",
+                "--context",
+                ctx_s,
+                "--state",
+                alt_path.to_str().expect("alt"),
+                "--electrum",
+                &srv.addr,
+                "--chain-cache",
+                cache_s,
+                "--approved-psbt",
+                relay_ur_s,
+                "--signed",
+                "-",
+                "--broadcast",
+            ],
+            Some(signed_hex.as_bytes()),
+        );
+        assert_eq!(g_code, 3, "status={status_name}: {g_err}");
+        assert!(g_out.is_empty());
+        assert!(
+            srv.broadcast_calls().is_empty(),
+            "status={status_name} must never broadcast"
+        );
+    }
+
+    // 4. Post-sign tampering (§8.2: "A bad signed transaction is never broadcast"):
+    //    (a) flipped ECDSA signature byte -> REJECT (4), evidence exported, 0 broadcast calls!
+    let mut bad_sig_raw = hex_decode(signed_hex).expect("signed raw");
+    let flip = bad_sig_raw.len() - 40;
+    bad_sig_raw[flip] ^= 0x01;
+    let ev_path = tmp.path.join("postsign_ev.json");
+    let (bad_code, bad_out, bad_err) = run_bin(
+        &[
+            "check-signed",
+            "--context",
+            ctx_s,
+            "--state",
+            state_s,
+            "--electrum",
+            &srv.addr,
+            "--chain-cache",
+            cache_s,
+            "--approved-psbt",
+            relay_ur_s,
+            "--signed",
+            "-",
+            "--export-evidence",
+            ev_path.to_str().expect("ev"),
+            "--broadcast",
+        ],
+        Some(hex_encode(&bad_sig_raw).as_bytes()),
+    );
+    assert_eq!(bad_code, 4, "{bad_err}");
+    assert!(bad_out.is_empty());
+    assert!(bad_err.contains("TAMPERING ALERT:"), "{bad_err}");
+    assert!(bad_err.contains("EMERGENCY ACTION:"), "{bad_err}");
+    assert!(ev_path.exists());
+    assert!(
+        srv.broadcast_calls().is_empty(),
+        "tampered signature must NEVER be broadcast"
+    );
+
+    //    (b) unapproved transaction (substituted output value) in `--json --broadcast` mode
+    //        -> REJECT (4), `"broadcast": false`, 0 broadcast calls!
+    let mut wrong_tx = tx::parse_tx(&hex_decode(signed_hex).expect("raw"), true).expect("parse");
+    wrong_tx.outputs[0].value -= 1;
+    let (w_code, w_out, w_err) = run_bin(
+        &[
+            "check-signed",
+            "--context",
+            ctx_s,
+            "--state",
+            state_s,
+            "--electrum",
+            &srv.addr,
+            "--chain-cache",
+            cache_s,
+            "--approved-psbt",
+            relay_ur_s,
+            "--signed",
+            "-",
+            "--json",
+            "--broadcast",
+        ],
+        Some(hex_encode(&wrong_tx.serialize()).as_bytes()),
+    );
+    assert_eq!(w_code, 4, "{w_err}");
+    let w_rep: Value = serde_json::from_slice(&w_out).expect("wrong json");
+    assert_eq!(w_rep["decision"].as_str(), Some("REJECT"));
+    assert_eq!(w_rep["broadcast"].as_bool(), Some(false));
+    assert!(w_rep["tx_hex"].is_null());
+    assert!(
+        srv.broadcast_calls().is_empty(),
+        "unapproved transaction must NEVER be broadcast"
+    );
+
+    // 5. Happy path A (text mode) from a multipart BC-UR `ur:crypto-psbt` unfinalized signed PSBT!
+    let signed_tx = tx::parse_tx(&hex_decode(signed_hex).expect("raw"), true).expect("signed tx");
+    let mut unfinalized_psbt = b"psbt\xff".to_vec();
+    write_var(
+        &mut unfinalized_psbt,
+        0x00,
+        &[],
+        &fx.unsigned_tx.serialize_no_witness(),
+    );
+    unfinalized_psbt.push(0x00);
+    for inp in &signed_tx.inputs {
+        assert_eq!(inp.witness.len(), 2, "P2WPKH witness [sig, pubkey]");
+        // PSBT_IN_PARTIAL_SIG (`0x02` || compressed pubkey -> DER sig + sighash byte)
+        write_var(
+            &mut unfinalized_psbt,
+            0x02,
+            &inp.witness[1],
+            &inp.witness[0],
+        );
+        unfinalized_psbt.push(0x00);
+    }
+    unfinalized_psbt.resize(unfinalized_psbt.len() + signed_tx.outputs.len(), 0x00);
+    let mut enc = UrEncoder::psbt(&unfinalized_psbt, 80).expect("ur encoder");
+    let mut ur_frames = String::new();
+    for _ in 0..enc.seq_len() {
+        ur_frames.push_str(&enc.next_part_qr());
+        ur_frames.push('\n');
+    }
+
+    let (ok_code, ok_out, ok_err) = run_bin(
+        &[
+            "check-signed",
+            "--context",
+            ctx_s,
+            "--state",
+            state_s,
+            "--electrum",
+            &srv.addr,
+            "--chain-cache",
+            cache_s,
+            "--approved-psbt",
+            relay_ur_s,
+            "--signed",
+            "-",
+            "--broadcast",
+        ],
+        Some(ur_frames.as_bytes()),
+    );
+    assert_eq!(ok_code, 0, "broadcast failed: {ok_err}");
+    assert_eq!(String::from_utf8(ok_out).expect("utf8").trim(), signed_hex);
+    assert!(
+        ok_err.contains(&format!("BROADCAST: {expected_txid}")),
+        "expected BROADCAST banner in stderr, got: {ok_err}"
+    );
+    assert_eq!(srv.broadcast_calls(), vec![signed_hex.to_string()]);
+
+    // 6. Happy path B (`--json --broadcast` mode on raw signed tx hex).
+    let (j_code, j_out, j_err) = run_bin(
+        &[
+            "check-signed",
+            "--context",
+            ctx_s,
+            "--state",
+            state_s,
+            "--electrum",
+            &srv.addr,
+            "--chain-cache",
+            cache_s,
+            "--approved-psbt",
+            relay_ur_s,
+            "--signed",
+            "-",
+            "--json",
+            "--broadcast",
+        ],
+        Some(signed_hex.as_bytes()),
+    );
+    assert_eq!(j_code, 0, "json broadcast failed: {j_err}");
+    let j_rep: Value = serde_json::from_slice(&j_out).expect("json");
+    assert_eq!(j_rep["decision"].as_str(), Some("MATCH"));
+    assert_eq!(j_rep["txid"].as_str(), Some(expected_txid));
+    assert_eq!(j_rep["tx_hex"].as_str(), Some(signed_hex));
+    assert_eq!(j_rep["broadcast"].as_bool(), Some(true));
+    assert!(j_rep["broadcast_error"].is_null());
+    assert_eq!(srv.broadcast_calls().len(), 2);
+}
+
+#[test]
+fn check_signed_broadcast_fails_closed_with_hold_on_server_error_txid_lie_or_failed_live_sync() {
+    let fx = load_one_fixture();
+    let srv = LoopbackServer::start(seed_chain_with_funding(&fx));
+    let tmp = TempDir::new("broadcast_fail_closed");
+
+    let ctx_path = tmp.write(
+        "ctx.json",
+        &serde_json::to_vec_pretty(&fx.ctx_no_chain).expect("ctx"),
+    );
+    let psbt_path = tmp.write(
+        "payment.b64",
+        base64_encode(&fx.psbt_witness_utxo_only).as_bytes(),
+    );
+    let cache_path = tmp.path.join("chain.bin");
+    let state_path = tmp.path.join("state.json");
+
+    let ctx_s = ctx_path.to_str().expect("ctx");
+    let psbt_s = psbt_path.to_str().expect("psbt");
+    let cache_s = cache_path.to_str().expect("cache");
+    let state_s = state_path.to_str().expect("state");
+
+    let (cf_code, cf_out, cf_err) = run_bin(
+        &[
+            "confirm",
+            "--context",
+            ctx_s,
+            "--state",
+            state_s,
+            "--electrum",
+            &srv.addr,
+            "--chain-cache",
+            cache_s,
+            "--psbt",
+            psbt_s,
+        ],
+        None,
+    );
+    assert_eq!(cf_code, 0, "{cf_err}");
+    let relay_path = tmp.write("relay.b64", &cf_out);
+    let relay_s = relay_path.to_str().expect("relay");
+    let signed_hex = fx.doc["signed"].as_str().expect("signed hex");
+
+    // 1. Server JSON-RPC error on broadcast -> HOLD (exit 3), empty stdout in text mode,
+    //    and `"decision": "HOLD", "broadcast": false, "tx_hex": null` in `--json` mode.
+    srv.chain.lock().expect("mutex").broadcast_error =
+        Some("bad-txns-inputs-missingorspent".into());
+    let (e_code, e_out, e_err) = run_bin(
+        &[
+            "check-signed",
+            "--context",
+            ctx_s,
+            "--state",
+            state_s,
+            "--electrum",
+            &srv.addr,
+            "--chain-cache",
+            cache_s,
+            "--approved-psbt",
+            relay_s,
+            "--signed",
+            "-",
+            "--broadcast",
+        ],
+        Some(signed_hex.as_bytes()),
+    );
+    assert_eq!(e_code, 3, "server broadcast error must HOLD: {e_err}");
+    assert!(e_out.is_empty());
+    assert!(e_err.contains("HOLD: broadcast failed"), "{e_err}");
+
+    let (ej_code, ej_out, _) = run_bin(
+        &[
+            "check-signed",
+            "--context",
+            ctx_s,
+            "--state",
+            state_s,
+            "--electrum",
+            &srv.addr,
+            "--chain-cache",
+            cache_s,
+            "--approved-psbt",
+            relay_s,
+            "--signed",
+            "-",
+            "--json",
+            "--broadcast",
+        ],
+        Some(signed_hex.as_bytes()),
+    );
+    assert_eq!(ej_code, 3);
+    let ej_rep: Value = serde_json::from_slice(&ej_out).expect("json");
+    assert_eq!(ej_rep["decision"].as_str(), Some("HOLD"));
+    assert_eq!(ej_rep["broadcast"].as_bool(), Some(false));
+    assert!(ej_rep["tx_hex"].is_null());
+    assert!(
+        ej_rep["broadcast_error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("bad-txns-inputs-missingorspent"),
+        "{ej_rep}"
+    );
+
+    // 2. Dishonest server echoing a wrong txid -> HOLD (exit 3) with TxidMismatch.
+    {
+        let mut g = srv.chain.lock().expect("mutex");
+        g.broadcast_error = None;
+        g.broadcast_txid_override = Some("22".repeat(32));
+    }
+    let (m_code, m_out, m_err) = run_bin(
+        &[
+            "check-signed",
+            "--context",
+            ctx_s,
+            "--state",
+            state_s,
+            "--electrum",
+            &srv.addr,
+            "--chain-cache",
+            cache_s,
+            "--approved-psbt",
+            relay_s,
+            "--signed",
+            "-",
+            "--broadcast",
+        ],
+        Some(signed_hex.as_bytes()),
+    );
+    assert_eq!(m_code, 3, "txid lie must HOLD: {m_err}");
+    assert!(m_out.is_empty());
+    assert!(m_err.contains("TxidMismatch"), "{m_err}");
+
+    // 3. Dishonest server failing live PoW header sync while `--chain-cache` is fresh:
+    //    - tampered signed tx STILL returns REJECT (4, §5.6 REJECT > HOLD) and 0 broadcasts;
+    //    - honest signed tx returns HOLD (3) and NEVER leaks the signed tx to the unverified server!
+    let calls_before = srv.broadcast_calls().len();
+    {
+        let mut g = srv.chain.lock().expect("mutex");
+        g.broadcast_txid_override = None;
+        let mut bad_hdr = *g.headers.last().expect("tip");
+        bad_hdr[76..80].copy_from_slice(&0xffff_ffffu32.to_le_bytes()); // corrupt PoW/link
+        bad_hdr[4..36].copy_from_slice(&[0xee; 32]);
+        g.headers.push(bad_hdr);
+    }
+
+    let mut tampered = hex_decode(signed_hex).expect("raw");
+    let idx = tampered.len() - 35;
+    tampered[idx] ^= 0x01;
+    let (tr_code, tr_out, _) = run_bin(
+        &[
+            "check-signed",
+            "--context",
+            ctx_s,
+            "--state",
+            state_s,
+            "--electrum",
+            &srv.addr,
+            "--chain-cache",
+            cache_s,
+            "--approved-psbt",
+            relay_s,
+            "--signed",
+            "-",
+            "--broadcast",
+        ],
+        Some(hex_encode(&tampered).as_bytes()),
+    );
+    assert_eq!(tr_code, 4, "definite REJECT must beat live-sync HOLD");
+    assert!(tr_out.is_empty());
+    assert_eq!(srv.broadcast_calls().len(), calls_before);
+
+    let (ls_code, ls_out, ls_err) = run_bin(
+        &[
+            "check-signed",
+            "--context",
+            ctx_s,
+            "--state",
+            state_s,
+            "--electrum",
+            &srv.addr,
+            "--chain-cache",
+            cache_s,
+            "--approved-psbt",
+            relay_s,
+            "--signed",
+            "-",
+            "--broadcast",
+        ],
+        Some(signed_hex.as_bytes()),
+    );
+    assert_eq!(
+        ls_code, 3,
+        "must refuse broadcast when live sync failed: {ls_err}"
+    );
+    assert!(ls_out.is_empty());
+    assert!(
+        ls_err.contains("live electrum sync failed"),
+        "expected live-sync refusal reason, got: {ls_err}"
+    );
+    assert_eq!(
+        srv.broadcast_calls().len(),
+        calls_before,
+        "must not leak signed transaction to a server that failed PoW sync"
+    );
 }

@@ -1,7 +1,8 @@
-//! Electrum protocol client (JSON-RPC 2.0, one JSON object per line), the
-//! queries `Source` needs and nothing else. Uses the `blockchain.scripthash.*`
-//! methods, which every common server (ElectrumX, Fulcrum, electrs) serves at
-//! protocol 1.4, and accepts both the 1.4 and 1.6 reply shapes.
+//! Electrum protocol client (JSON-RPC 2.0, one JSON object per line), covering
+//! the read-only queries `Source` needs plus `blockchain.transaction.broadcast`
+//! via [`Electrum::broadcast`]. Uses the `blockchain.scripthash.*` methods,
+//! which every common server (ElectrumX, Fulcrum, electrs) serves at protocol
+//! 1.4, and accepts both the 1.4 and 1.6 reply shapes.
 
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -11,8 +12,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::header::Header;
-use crate::source::{Error, HistoryItem, MerkleProof, Source};
-use crate::{from_hex, hash_from_display_hex, hash_to_display_hex, Hash};
+use crate::source::{Error, HistoryItem, Invalid, MerkleProof, Source};
+use crate::{from_hex, hash_from_display_hex, hash_to_display_hex, to_hex, Hash};
 
 /// Moves request and reply lines. TLS, Tor or a platform socket can sit
 /// behind it; the checks in this crate do not depend on the transport.
@@ -128,6 +129,39 @@ impl<T: Transport> Electrum<T> {
             return obj.get("result").cloned().ok_or_else(|| proto("no result"));
         }
         Err(proto("too many notifications"))
+    }
+
+    /// Broadcast a verified raw transaction (`blockchain.transaction.broadcast`)
+    /// and check that the server echoes back its exact txid.
+    ///
+    /// Refuses payloads above [`crate::wallet::MAX_TX_BYTES`], bytes that do
+    /// not parse as a canonical transaction with at least one input and output,
+    /// and transactions whose witness-stripped serialization is 64 bytes
+    /// (`Invalid::SuspiciousTransaction`, CVE-2017-12842) before sending anything
+    /// on the transport.
+    pub fn broadcast(&mut self, raw_tx: &[u8]) -> Result<Hash, Error> {
+        if raw_tx.len() > crate::wallet::MAX_TX_BYTES {
+            return Err(Error::TooMuchData);
+        }
+        let tx = aegis_check::tx::parse_tx(raw_tx, true)
+            .map_err(|_| Error::from(Invalid::BadTransaction([0; 32])))?;
+        let expected_txid = tx.txid();
+        if tx.inputs.is_empty() || tx.outputs.is_empty() {
+            return Err(Invalid::BadTransaction(expected_txid).into());
+        }
+        if tx.serialize_no_witness().len() == 64 {
+            return Err(Invalid::SuspiciousTransaction(expected_txid).into());
+        }
+        let r = self.call_limited(
+            "blockchain.transaction.broadcast",
+            json!([to_hex(raw_tx)]),
+            SMALL_REPLY,
+        )?;
+        let returned = display_hash(&r)?;
+        if returned != expected_txid {
+            return Err(Invalid::TxidMismatch(expected_txid).into());
+        }
+        Ok(expected_txid)
     }
 }
 
