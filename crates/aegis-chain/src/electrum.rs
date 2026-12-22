@@ -131,8 +131,9 @@ impl<T: Transport> Electrum<T> {
         Err(proto("too many notifications"))
     }
 
-    /// Broadcast a verified raw transaction (`blockchain.transaction.broadcast`)
-    /// and check that the server echoes back its exact txid.
+    /// Submit a verified raw transaction (`blockchain.transaction.broadcast`)
+    /// and check that the server echoes back its exact txid (confirming the
+    /// server's submission receipt, not network propagation or block inclusion).
     ///
     /// Refuses payloads above [`crate::wallet::MAX_TX_BYTES`], bytes that do
     /// not parse as a canonical transaction with at least one input and output,

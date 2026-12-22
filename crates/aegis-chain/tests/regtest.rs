@@ -1978,6 +1978,32 @@ fn electrum_broadcast_verifies_raw_tx_boundaries_and_server_echoed_txid() {
         );
     }
 
+    // 3b. Exact n-1 / n+1 stripped-size boundaries (L-261216-9he4): 63 B and 65 B
+    //     witness-stripped transactions are accepted, killing `<= 64` and `>= 64` mutants.
+    for script_sig_len in [3usize, 5usize] {
+        let t = Tx {
+            version: 2,
+            inputs: vec![TxIn {
+                prevout: OutPoint {
+                    txid: [0x23; 32],
+                    vout: 0,
+                },
+                script_sig: vec![0x51; script_sig_len], // 60 + script_sig_len -> 63 B and 65 B
+                sequence: u32::MAX,
+                witness: Vec::new(),
+            }],
+            outputs: vec![TxOut {
+                value: 1_000,
+                script: Vec::new(),
+            }],
+            locktime: 0,
+        };
+        let raw = t.serialize();
+        assert_eq!(raw.len(), 60 + script_sig_len);
+        let mut e_adj = Electrum::connect(FakeServer::new(&f["servers"]["A"])).unwrap();
+        assert_eq!(e_adj.broadcast(&raw).unwrap(), t.txid());
+    }
+
     // 4. Exact MAX_TX_BYTES (1,000,000 B) succeeds; MAX_TX_BYTES + 1 (1,000,001 B)
     //    is refused with TooMuchData before sending.
     let tx_of_len = |target: usize| -> Vec<u8> {

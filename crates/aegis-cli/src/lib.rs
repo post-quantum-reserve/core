@@ -163,8 +163,9 @@ CHECK / CHECK-SIGNED OPTIONS:
   --disallow-rbf                                   Check with rules.allow_rbf = false
   --allow-rbf <true|false>                         Check with rules.allow_rbf overridden
                                                    (this run only; never written to --state)
-  --broadcast                                      (check-signed only) Broadcast verified raw tx
-                                                   via --electrum ONLY on MATCH (§3.1, §8.2)
+  --broadcast                                      (check-signed only; requires --state and
+                                                   --electrum) Submit verified raw tx ONLY on
+                                                   MATCH (§3.1, §8.2)
 
 CHECK / CONFIRM / CHECK-SIGNED OPTIONS:
   --export-evidence <file.json>                    Export §7 evidence when the checked payload is REJECTed
@@ -1348,6 +1349,11 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
     let signed_file = signed_path
         .ok_or_else(|| CliError::Usage("'check-signed' requires --signed <file|->".into()))?;
     let broadcast_addr = if broadcast {
+        if state_path.is_none() {
+            return Err(CliError::Usage(
+                "'check-signed --broadcast' requires --state <state.json>".into(),
+            ));
+        }
         Some(overrides.chain.electrum.clone().ok_or_else(|| {
             CliError::Usage("'check-signed --broadcast' requires --electrum <host:port>".into())
         })?)
@@ -1530,10 +1536,16 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
         let expected_txid = approved.tx().txid();
         return match (sc.decision, sc.tx.as_deref()) {
             (Decision::Matched, Some(tx_bytes)) => {
-                // Fail closed (§8.2): never send the signed transaction to an
-                // Electrum server whose live PoW/checkpoint header sync failed.
+                // Fail closed (§8.2): if live `--electrum` sync fell back to
+                // `--chain-cache`, refuse to open a broadcast session rather
+                // than submitting after a failed live sync. Note: an echoed
+                // txid confirms server submission receipt only, not network
+                // propagation or mining (confirmed later via sync-chain).
                 let bcast_outcome = if chain_res.synced_spends.is_none() {
-                    Err("live electrum sync failed; refusing to broadcast without verified server session".to_string())
+                    Err(
+                        "live electrum sync failed; refusing to broadcast after offline fallback"
+                            .to_string(),
+                    )
                 } else {
                     match broadcast_raw_tx(addr, overrides.chain.timeout_ms, tx_bytes) {
                         Ok(txid) if txid == expected_txid => Ok(txid),

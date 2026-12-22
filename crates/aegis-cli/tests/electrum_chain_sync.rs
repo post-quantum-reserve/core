@@ -1942,12 +1942,14 @@ fn check_signed_broadcast_relays_verified_tx_only_on_match_and_never_broadcasts_
     let signed_hex = fx.doc["signed"].as_str().expect("signed hex");
     let expected_txid = fx.doc["txid"].as_str().expect("txid");
 
-    // 1. Usage check: `--broadcast` without `--electrum` exits 1 and sends nothing.
+    // 1. Usage checks: `--broadcast` requires BOTH `--electrum` and `--state` (exit 1, 0 RPCs).
     let (u_code, u_out, u_err) = run_bin(
         &[
             "check-signed",
             "--context",
             ctx_s,
+            "--state",
+            state_s,
             "--chain-cache",
             cache_s,
             "--approved-psbt",
@@ -1961,6 +1963,26 @@ fn check_signed_broadcast_relays_verified_tx_only_on_match_and_never_broadcasts_
     assert_eq!(u_code, 1);
     assert!(u_out.is_empty());
     assert!(u_err.contains("requires --electrum"), "{u_err}");
+    assert!(srv.broadcast_calls().is_empty());
+
+    let (ns_code, ns_out, ns_err) = run_bin(
+        &[
+            "check-signed",
+            "--context",
+            ctx_s,
+            "--electrum",
+            &srv.addr,
+            "--approved-psbt",
+            psbt_s,
+            "--signed",
+            "-",
+            "--broadcast",
+        ],
+        Some(signed_hex.as_bytes()),
+    );
+    assert_eq!(ns_code, 1, "missing --state must fail usage: {ns_err}");
+    assert!(ns_out.is_empty());
+    assert!(ns_err.contains("requires --state"), "{ns_err}");
     assert!(srv.broadcast_calls().is_empty());
 
     // 2. Confirm payment over live Electrum TCP (`confirm --format ur`) to record Released state.
