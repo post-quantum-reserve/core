@@ -73,6 +73,12 @@ All are `MIT`/`Apache-2.0` and pass Gate G0 (`cargo deny check licenses`) with n
   libcrux-sha2's non-consuming `finish`.
 - Unaligned sub-slices at offsets 1..16 across boundary lengths.
 
+`tests/u256_oracle.rs` (run by Gate G3 in debug and release) compares every
+operation of the `core-types` 256-bit kernel, `block_work` and the 384-bit
+chainwork accumulator (#86 section 3) with `ruint`: all 6,561 pairs of values
+whose limbs are 0, 1 or `u64::MAX`, then 100,000 fixed-seed pairs weighted
+towards those limbs.
+
 ## Fixture provenance
 
 Official rows in `tests/differential.rs`
