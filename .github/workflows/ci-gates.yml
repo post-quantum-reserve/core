@@ -456,14 +456,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          # A merge_group event carries no labels: read the queued PR's live ones, so removing
-          # spec-lock-approved while a PR waits in the queue still blocks it.
+          # A merge_group event carries no labels, so read the queued PR's live ones. GitHub runs
+          # this once per queued PR: the ref names that PR, and base_sha is the entry ahead of it.
+          # Labels are read once, here: to stop a PR after this passes, remove it from the queue.
           if [ "$GITHUB_EVENT_NAME" = merge_group ]; then
             if ! [[ "$QUEUE_REF" =~ ^refs/heads/gh-readonly-queue/main/pr-([0-9]+)-[0-9a-f]{40}$ ]]; then
               echo "::error::Cannot read the PR number from merge queue ref '$QUEUE_REF'."
               exit 1
             fi
-            PR_LABELS=$(gh api "repos/$GITHUB_REPOSITORY/issues/${BASH_REMATCH[1]}/labels?per_page=100" --jq 'map(.name) | join(",")')
+            PR_LABELS=$(gh api "repos/$GITHUB_REPOSITORY/pulls/${BASH_REMATCH[1]}" --jq '[.labels[].name] | join(",")')
           fi
           if echo ",$PR_LABELS," | grep -q ",spec-lock-approved,"; then
             echo "Maintainer override label 'spec-lock-approved' present; skipping G1 lock."
