@@ -180,7 +180,7 @@ impl Transport for ScriptedTransport {
         Ok(())
     }
 
-    fn recv(&mut self) -> Result<String, Error> {
+    fn recv(&mut self, _max: usize) -> Result<String, Error> {
         self.replies
             .pop_front()
             .ok_or_else(|| Error::Transport("eof".to_string()))
