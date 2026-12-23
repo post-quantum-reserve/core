@@ -767,6 +767,13 @@ fn default_json_schema_null_infinity_and_estimate_labels() {
         558_500.0 / 7.0,
         "a1c[2].1h",
     );
+    for (key, value) in [
+        ("six_block_opex_usd", 111_700.0 / 7.0),
+        ("day_opex_usd", 13_404_000.0 / 7.0),
+        ("pool_matches_mw", 178.5),
+    ] {
+        assert_rel_close(a1c[2].get(key).as_f64(), value, key);
+    }
     let rented = a1c[2].get("rented_units").as_arr();
     assert_eq!(rented.len(), 3);
     assert_eq!(

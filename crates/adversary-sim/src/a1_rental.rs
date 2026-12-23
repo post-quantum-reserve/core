@@ -90,8 +90,9 @@ pub struct AlgoSharingRow {
 
 /// Reference 2026 hardware profiles (`[estimate]` — unverified parameter inputs for modeling).
 ///
-/// **ASIC row.** No chip for `SHA3-256(0x07 ‖ BLAKE3(header_144B))` exists. The row adds up the wall
-/// energy of its two parts, taken from vendor figures for miners of other coins (read 2026-12-23):
+/// **ASIC row.** No chip for `SHA3-256(0x07 ‖ BLAKE3(header_144B))` exists. The row adds up the
+/// energy of its two parts, taken from vendor figures for miners of other coins (read 2026-12-23).
+/// The boxes take 12 V, so these are probably ratings without power supply losses:
 /// - Keccak-f\[1600\]: Goldshell XT-BOX, 580 GH/s at 400 W. Tari's SHA3x is three chained `SHA3-256`
 ///   calls, so this is `580 * 3 / 400 = 4.35` G permutations per joule.
 /// - BLAKE3: Goldshell AL-BOX, 360 GH/s at 180 W. Alephium hashes a 326-byte header twice
@@ -100,9 +101,9 @@ pub struct AlgoSharingRow {
 /// Both boxes: <https://goldshellhelp.zendesk.com/hc/en-us/articles/17466093334809-BOX-Series-Miner-Specifications>
 ///
 /// One PoW hash is 3 BLAKE3 compressions and 1 permutation: `1 / (3/14 + 1/4.35) = 2.25` GH/J, or
-/// 900 GH/s in a 400 W box. The box is priced like the XT-BOX, which has the same power: $1,431, the
-/// vendor's lowest list price (<https://www.goldshell.com/product/goldshell-xt-box>). Resellers now
-/// ask less, about $800 to $1,000, so the capex columns are upper figures.
+/// 900 GH/s in a 400 W box. The box is priced like the XT-BOX, which has the same power: the
+/// vendor's lowest list price is $1,431, probably without a power supply ($1,639 with one)
+/// (<https://www.goldshell.com/product/goldshell-xt-box>). Resellers now ask about $800 to $1,000.
 ///
 /// Both boxes are the vendor's first miner for that hash. With the later Bitmain AL1 (15.6 TH/s at
 /// 3,510 W) for the BLAKE3 part the result is 3.06 GH/J, so 2.25 is the low end of this method.
