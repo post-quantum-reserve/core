@@ -70,13 +70,13 @@ class RestartProbe : Activity() {
         // owns the step. A new step in the same process means force-stop
         // didn't give a fresh process, so it fails at once. The step is
         // compared too, since the README's manual loop passes no token.
-        val id = "${intent.getStringExtra("step")} token=${intent.getStringExtra("token") ?: "-"}"
+        val launch = "${intent.getStringExtra("step")} token=${intent.getStringExtra("token") ?: "-"}"
         started?.let { owner ->
-            if (owner == id) Log.i("AegisRestart", "RELAUNCH ignored pid=${Process.myPid()}")
+            if (owner == launch) Log.i("AegisRestart", "RELAUNCH ignored pid=${Process.myPid()}")
             else Log.e("AegisRestart", "FAIL stale process pid=${Process.myPid()} already ran $owner")
             return
         }
-        started = id
+        started = launch
         check(packageName == "org.continuon.aegis.restart")
         val step = intent.getStringExtra("step")
         val earlier = File(filesDir, "held.test")
