@@ -9,10 +9,13 @@
 //!   moving either clock forward alone shortens no wait ([`Clocks::rule`]).
 //! * **When does a new record start?** Read [`Dated`], the *later* clock, so a
 //!   phone clock set back cannot backdate a payee, an approval or a loosening
-//!   past its delay ([`Clocks::date`]). Dating is refused while the phone
-//!   clock runs more than [`MAX_CLOCK_AHEAD`] ahead of the MTP, since a record
-//!   dated into the future would stay counted, or keep a delay running, for
-//!   the whole skew.
+//!   before the synced tip ([`Clocks::date`]). That tip may itself be old, and
+//!   nothing here can tell, because a clock set back to the time of the sync
+//!   agrees with it. The caller must pass a tip synced recently by a clock
+//!   nobody can set, as the app's `Aegis.withDatedChain` does. Dating is
+//!   refused while the phone clock runs more than [`MAX_CLOCK_AHEAD`] ahead of
+//!   the MTP, since a record dated into the future would stay counted, or keep
+//!   a delay running, for the whole skew.
 //!
 //! Review of #241, #250, #257 and #285 found the same mistake repeatedly: a
 //! call site that picked the wrong clock, or dated a record without the

@@ -52,7 +52,35 @@ private fun longer(genesis: String, n: Int): List<String> {
     return chain.map(::hex)
 }
 
+/**
+ * The phone clock set back to the time of an old snapshot, which then looks
+ * just synced: here the clock stands still while [Aegis.uptime] goes on. A
+ * record dated on that snapshot would have its waiting period behind it.
+ */
+private fun clockSetBack() {
+    val synced = JSONObject(Aegis.chainJson()!!).put("mtp", Aegis.now() - 3600).put("synced_at", Aegis.now())
+    var up = 1_000L
+    Aegis.uptime = { up }
+    check(Aegis.chainStore().put(synced) == null, "a snapshot with a recent tip")
+    fun payee(name: String, address: String) = Aegis.config(Aegis.signer()) { h, s ->
+        Aegis.withDatedChain { c -> Native.appAddPayee(h, s, name, address, "scanned", 86_400, Aegis.now(), c) }
+    }
+    fun rule(json: String) = Aegis.config(Aegis.signer()) { h, s -> Native.appSetRule(h, s, json, Aegis.now(), Aegis.datedChainOrNone()) }
+    up += 3600
+    // BIP 173's P2WPKH and P2WSH programs, encoded for regtest.
+    check(payee("Alice", "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080").getString("result") == "ok", "a payee an hour after the sync")
+    up += 1
+    check(Aegis.chainAge() < 3600, "the phone clock still calls the snapshot new")
+    check(payee("Bob", "bcrt1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3qzf4jry").getString("error").contains("sync from the last hour"), "a payee dated on an old snapshot is refused")
+    check(rule("""{"kind":"fee_rate_cap","value":80}""").getString("error").contains("sync from the last hour"), "so is loosening a rule")
+    check(rule("""{"kind":"payment_cap","value":1000}""").getString("result") == "ok", "tightening a rule needs no sync")
+    up = 5 // the phone restarted
+    check(Aegis.chainUptime() == Long.MAX_VALUE && Aegis.datedChainOrNone() == "", "a sync from before a restart does not count")
+}
+
 fun startOverSmoke() {
+    // No Android under this test, so no SystemClock.
+    Aegis.uptime = { System.nanoTime() / 1_000_000_000 }
     val dir = Files.createTempDirectory("aegis-smoke").toFile()
     check(Aegis.init(object : ContextWrapper(null) {
         override fun getFilesDir(): File = dir
@@ -107,6 +135,8 @@ fun startOverSmoke() {
     use(checkpoint, electrum(JSONObject().put("headers", JSONArray(headers.take(166))).put("history", JSONObject()), AtomicInteger()))
     check(!sync(false).ok, "a server with less work is refused")
     check(sync(true).let { it.ok && it.message == "Synced to block 165." }, "a start over takes it")
+
+    clockSetBack()
 
     // An ordinary sync that ends after the tap must not bring a snapshot back.
     val gate = java.util.concurrent.CountDownLatch(1)

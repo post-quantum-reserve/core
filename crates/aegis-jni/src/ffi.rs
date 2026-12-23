@@ -521,12 +521,21 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appSetRule<'l>(
     let raw = take!(env, jstr(&mut env, &chain));
     let s = take!(env, jstr(&mut env, &setting));
     with_app(&mut env, h, |a, env| {
+        // With no chain time a tightening still applies, and a loosening,
+        // which has to be dated, is refused as `ClockAhead`.
         let mtp = match a.chain(&raw, now as u64) {
+            _ if raw.is_empty() => 0,
             Ok(c) => c.chain.mtp,
             Err(e) => return err(e),
         };
         match parse_setting(&s) {
-            Ok(s) => a.set_rule(&mut JniSink { env, obj: &sink }, s, now as u64, mtp),
+            Ok(s) => {
+                let r = a.set_rule(&mut JniSink { env, obj: &sink }, s, now as u64, mtp);
+                if raw.is_empty() && r["error"] == "ClockAhead" {
+                    return err("Loosening a rule needs a chain sync from the last hour. Sync the chain, then try again.");
+                }
+                r
+            }
             Err(e) => err(e),
         }
     })

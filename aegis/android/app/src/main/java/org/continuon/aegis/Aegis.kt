@@ -1,6 +1,7 @@
 package org.continuon.aegis
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.AtomicFile
 import org.json.JSONObject
 import java.io.File
@@ -50,6 +51,36 @@ object Aegis {
     }
 
     fun now(): Long = System.currentTimeMillis() / 1000
+
+    /** Seconds since the phone started, sleep included. Unlike [now], nobody
+     * can set it. The desktop smoke test replaces it. */
+    internal var uptime: () -> Long = { SystemClock.elapsedRealtime() / 1000 }
+
+    /** The oldest sync, in seconds of [uptime], that may date a record. */
+    const val DATED = 3600L
+
+    private const val NOT_DATED = "This needs a chain sync from the last hour. Sync the chain, then try again."
+
+    /** Seconds of [uptime] since this process stored a snapshot; [Long.MAX_VALUE] if it has not. */
+    @Synchronized
+    fun chainUptime(): Long = if (chainAge() == Long.MAX_VALUE) Long.MAX_VALUE else chain.uptime()
+
+    /**
+     * Run [op], which dates a record (an approval, a payee, a loosening), on a
+     * snapshot synced in the last hour. The phone clock cannot show that: set
+     * back to the time of an old snapshot, it makes that snapshot look new, and
+     * a record dated then has its waiting period already behind it (§3.1).
+     */
+    @Synchronized
+    fun withDatedChain(op: (String) -> String): String {
+        val c = if (chainUptime() <= DATED) chain.get() else null
+        return if (c != null) op(c) else JSONObject().put("result", "error").put("error", NOT_DATED).toString()
+    }
+
+    /** The snapshot to date a rule change with; empty if it is too old, which
+     * the bridge accepts for a tightening only. */
+    @Synchronized
+    fun datedChainOrNone(): String = (if (chainUptime() <= DATED) chain.get() else null) ?: ""
 
     fun signer(): Signature = vault.configSigner()
 
@@ -271,11 +302,18 @@ class ChainStore(context: Context, private val vault: Vault) {
     /** Drop the snapshot: every check holds until the next sync. False if the file is still there. */
     fun forget(): Boolean {
         AtomicFile(file).delete()
+        storedAt = null
         head = null
         reimported = null
         unreadable = false
         return !file.exists()
     }
+
+    /** [Aegis.uptime] when this process last stored a snapshot. Kept in memory
+     * only: after a restart the next sync sets it. */
+    private var storedAt: Long? = null
+
+    fun uptime(): Long = storedAt?.let { Aegis.uptime() - it }?.takeIf { it >= 0 } ?: Long.MAX_VALUE
 
     /** Recovery used the import; the next freeze needs a new one. */
     fun consumeReimport() {
@@ -321,6 +359,7 @@ class ChainStore(context: Context, private val vault: Vault) {
             // snapshot imported before the freeze never counts as fresh.
             reimported = if (vault.ready()) null else json
             head = null
+            storedAt = Aegis.uptime()
         } catch (e: Exception) {
             a.failWrite(out)
             throw e
