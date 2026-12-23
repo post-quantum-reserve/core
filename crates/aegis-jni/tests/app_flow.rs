@@ -1518,3 +1518,19 @@ fn the_given_out_record_is_read_strictly() {
     old["v"] = Value::from(2);
     assert!(open_docs(&c, &old).is_err(), "version 2 has none");
 }
+
+/// `receive` commits the settled state, so it also decides when a pending
+/// loosening takes effect. Without a sync, or with a lagging median time past,
+/// the phone clock alone brings none in (§4.3).
+#[test]
+fn an_unsynced_receive_brings_no_loosening_in_early() {
+    let (mut app, mut m) = enrolled();
+    let cap = app.state.rules.payment_cap;
+    let s = format!(r#"{{"kind": "payment_cap", "value": {}}}"#, cap * 2);
+    assert_eq!(app.set_rule(&mut m, parse_setting(&s).unwrap(), NOW, NOW)["result"], "ok");
+    for c in [None, Some(chain(NOW))] {
+        let r = app.receive(&mut Mem::default(), c.as_ref(), NOW + 365 * DAY);
+        assert_eq!(r["result"], "ok", "{r}");
+        assert_eq!(app.state.rules.payment_cap, cap);
+    }
+}
