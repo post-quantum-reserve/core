@@ -258,6 +258,39 @@ fn padded(f: &Value, n: u32, size: usize) -> (Fake, Vec<String>) {
     (l, made)
 }
 
+fn scripts(of: &[(Chain, u32)]) -> Value {
+    let e = parse_descriptor(DESCRIPTOR, Network::Regtest).unwrap();
+    of.iter().map(|&(c, i)| hex(&e.derive(c, i).unwrap().script)).collect()
+}
+
+/// §4.4 over a real sync. In the model's server A, external 0, 2, 3 and 6 have
+/// confirmed payments and 11 an unconfirmed one. The window is 5, so the
+/// limit is 6 + 5 = 11.
+#[test]
+fn receive_skips_paid_addresses_and_a_lying_server_can_only_withhold_them() {
+    let f = fixture();
+    let mut a = app(Network::Regtest);
+    let t = now(&f);
+    let read = |a: &App, l: &mut Fake| {
+        let r = sync(l, &plan(a), &settings(), None, t);
+        a.chain(&r["chain"].to_string(), t).unwrap()
+    };
+    let honest = read(&a, &mut Fake::new(&f, "A"));
+    // A payment to each of 0 to 11, invented: no address, on a phone that has
+    // given none out and on one that has.
+    let lying = read(&a, &mut padded(&f, 12, 1).0);
+    assert_eq!(lying.highest_used.external, Some(6), "invented payments move no limit");
+    let mut next = |c| a.receive(&mut Yes, Some(c), t);
+    assert_eq!(next(&lying)["error"], "NoReceiveAddress");
+    let got: Vec<u64> = (0..7).map(|_| next(&honest)["index"].as_u64().unwrap()).collect();
+    assert_eq!(got, [1, 4, 5, 7, 8, 9, 10]);
+    let r = next(&lying);
+    assert_eq!(r["error"], "NoReceiveAddress", "{r}");
+    assert!(r["message"].as_str().unwrap().contains("use another one") && r.get("address").is_none());
+    let r = next(&honest);
+    assert_eq!((&r["index"], &r["given_before"]), (&json!(1), &json!(true)));
+}
+
 #[test]
 fn made_up_unconfirmed_transactions_cannot_fill_the_phone() {
     let f = fixture();
@@ -265,11 +298,17 @@ fn made_up_unconfirmed_transactions_cannot_fill_the_phone() {
     let clean = sync(&mut Fake::new(&f, "A"), &plan(&a), &settings(), None, now(&f));
     // Under the limit they are fetched, but the snapshot is the same as without them.
     let (mut l, made) = padded(&f, 3, 100_000);
-    let r = sync(&mut l, &plan(&a), &settings(), None, now(&f));
+    let mut r = sync(&mut l, &plan(&a), &settings(), None, now(&f));
     assert_eq!(r["result"], "ok", "{r}");
     for id in &made {
         assert!(l.server.calls.iter().any(|(m, p)| m == "blockchain.transaction.get" && p[0] == json!(id)));
     }
+    // Only the Receive screen's list differs: of 0/0 to 0/2, the model has
+    // confirmed payments to 0/0 and 0/2, so 0/1 is new in it (§4.4).
+    let mut clean = clean;
+    let take = |v: &mut Value| v["chain"].as_object_mut().unwrap().remove("unconfirmed").unwrap();
+    assert_eq!(take(&mut clean), scripts(&[(Chain::External, 11), (Chain::Internal, 1)]));
+    assert_eq!(take(&mut r), scripts(&[(Chain::External, 1), (Chain::External, 11), (Chain::Internal, 1)]));
     assert_eq!(r["chain"], clean["chain"]);
     // Over it the sync fails, and neither the store nor a snapshot is kept.
     // Every script stays under aegis-chain's own limits of 400,000 bytes a

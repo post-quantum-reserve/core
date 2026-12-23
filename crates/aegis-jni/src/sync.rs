@@ -250,13 +250,14 @@ pub fn sync<L: Link>(
         // up, and a coin it funds needs its previous transaction in the PSBT
         // anyway (§5.1#2).
         let txs: Vec<&[u8]> = s.txs.iter().filter(|t| t.height.is_some()).map(|t| t.raw.as_slice()).collect();
+        let unconfirmed: Vec<&[u8]> = s.used.iter().filter(|u| !u.confirmed).map(|u| u.script.as_slice()).collect();
         let origin = ChainOrigin {
             account: account_tag(&plan.enroll),
             window: s.window,
         };
         Ok(json!({
             "result": "ok",
-            "chain": chain_encode(&s.chain_state(plan.window, Vec::new()), &s.spends(), s.highest_used, &txs, &origin),
+            "chain": chain_encode(&s.chain_state(plan.window, Vec::new()), &s.spends(), s.highest_used, &txs, &unconfirmed, &origin),
             "tip": s.tip_height,
         }))
     };

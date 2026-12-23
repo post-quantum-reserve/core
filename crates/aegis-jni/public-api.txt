@@ -15,6 +15,7 @@ pub fn aegis_jni::app::App::confirm_shown<S: aegis_jni::app::Sink>(&mut self, &m
 pub fn aegis_jni::app::App::enroll<S: aegis_jni::app::Sink>(&mut self, &mut S, &str, aegis_check::address::Network, u64) -> serde_json::value::Value
 pub fn aegis_jni::app::App::observe_chain<S: aegis_jni::app::Sink>(&mut self, &mut S, &aegis_jni::codec::ChainInput, u64) -> serde_json::value::Value
 pub fn aegis_jni::app::App::open(core::option::Option<&[u8]>, core::option::Option<&[u8]>) -> aegis_jni::codec::R<aegis_jni::app::App>
+pub fn aegis_jni::app::App::receive<S: aegis_jni::app::Sink>(&mut self, &mut S, core::option::Option<&aegis_jni::codec::ChainInput>, u64) -> serde_json::value::Value
 pub fn aegis_jni::app::App::redisplay<S: aegis_jni::app::Sink>(&mut self, &mut S, &str, &aegis_jni::codec::ChainInput, u64) -> serde_json::value::Value
 pub fn aegis_jni::app::App::release<S: aegis_jni::app::Sink>(&mut self, &mut S, &str, &aegis_jni::codec::ChainInput, u64) -> serde_json::value::Value
 pub fn aegis_jni::app::App::remove_payee<S: aegis_jni::app::Sink>(&mut self, &mut S, &str, u64) -> serde_json::value::Value
@@ -47,6 +48,7 @@ pub aegis_jni::codec::ChainInput::chain: aegis_check::rules::ChainState
 pub aegis_jni::codec::ChainInput::highest_used: aegis_check::rules::PerChain<core::option::Option<u32>>
 pub aegis_jni::codec::ChainInput::spends: alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::Txid, u64)>
 pub aegis_jni::codec::ChainInput::txs: alloc::vec::Vec<aegis_check::tx::Tx>
+pub aegis_jni::codec::ChainInput::unconfirmed: alloc::vec::Vec<aegis_check::rules::Bytes>
 impl core::clone::Clone for aegis_jni::codec::ChainInput
 pub fn aegis_jni::codec::ChainInput::clone(&self) -> Self
 impl core::fmt::Debug for aegis_jni::codec::ChainInput
@@ -106,14 +108,14 @@ pub fn aegis_jni::codec::Extra::fmt(&self, &mut core::fmt::Formatter<'_>) -> cor
 impl core::marker::StructuralPartialEq for aegis_jni::codec::Extra
 pub const aegis_jni::codec::LEDGER_VERSION: u64
 pub fn aegis_jni::codec::account_tag(&aegis_jni::codec::EnrollRecord) -> alloc::string::String
-pub fn aegis_jni::codec::chain_encode(&aegis_check::rules::ChainState, &[(aegis_check::rules::OutPoint, aegis_check::rules::Txid, u64)], aegis_check::rules::PerChain<core::option::Option<u32>>, &[&[u8]], &aegis_jni::codec::ChainOrigin) -> serde_json::value::Value
+pub fn aegis_jni::codec::chain_encode(&aegis_check::rules::ChainState, &[(aegis_check::rules::OutPoint, aegis_check::rules::Txid, u64)], aegis_check::rules::PerChain<core::option::Option<u32>>, &[&[u8]], &[&[u8]], &aegis_jni::codec::ChainOrigin) -> serde_json::value::Value
 pub fn aegis_jni::codec::chain_parse(&str) -> aegis_jni::codec::R<aegis_jni::codec::ChainInput>
 pub fn aegis_jni::codec::chain_parse_origin(&str) -> aegis_jni::codec::R<(aegis_jni::codec::ChainInput, core::option::Option<aegis_jni::codec::ChainOrigin>)>
 pub fn aegis_jni::codec::config_decode(&[u8]) -> aegis_jni::codec::R<aegis_jni::codec::Config>
 pub fn aegis_jni::codec::config_encode(&aegis_jni::codec::Config) -> alloc::vec::Vec<u8>
 pub fn aegis_jni::codec::hex(&[u8]) -> alloc::string::String
 pub fn aegis_jni::codec::ledger_decode(&[u8]) -> aegis_jni::codec::R<aegis_jni::codec::Ledger>
-pub fn aegis_jni::codec::ledger_encode(&[aegis_check::state::ApprovalRecord], &[aegis_check::rules::Txid], &[aegis_jni::codec::Extra]) -> alloc::vec::Vec<u8>
+pub fn aegis_jni::codec::ledger_encode(&[aegis_check::state::ApprovalRecord], &[aegis_check::rules::Txid], &[aegis_check::rules::Bytes], &[aegis_jni::codec::Extra]) -> alloc::vec::Vec<u8>
 pub fn aegis_jni::codec::method_parse(&str) -> aegis_jni::codec::R<aegis_check::state::Method>
 pub fn aegis_jni::codec::network_name(aegis_check::address::Network) -> &'static str
 pub fn aegis_jni::codec::network_parse(&str) -> aegis_jni::codec::R<aegis_check::address::Network>
@@ -126,12 +128,17 @@ pub fn aegis_jni::codec::txid_display(&aegis_check::rules::Txid) -> alloc::strin
 pub fn aegis_jni::codec::txid_parse(&str) -> aegis_jni::codec::R<aegis_check::rules::Txid>
 pub fn aegis_jni::codec::u64_of(&serde_json::map::Map<alloc::string::String, serde_json::value::Value>, &str) -> aegis_jni::codec::R<u64>
 pub fn aegis_jni::codec::unhex(&str) -> aegis_jni::codec::R<alloc::vec::Vec<u8>>
-pub type aegis_jni::codec::Ledger = (alloc::vec::Vec<aegis_check::state::ApprovalRecord>, alloc::vec::Vec<aegis_check::rules::Txid>, alloc::vec::Vec<aegis_jni::codec::Extra>)
+pub type aegis_jni::codec::Ledger = (alloc::vec::Vec<aegis_check::state::ApprovalRecord>, alloc::vec::Vec<aegis_check::rules::Txid>, alloc::vec::Vec<aegis_check::rules::Bytes>, alloc::vec::Vec<aegis_jni::codec::Extra>)
 pub type aegis_jni::codec::R<T> = core::result::Result<T, alloc::string::String>
 pub mod aegis_jni::describe
+pub const aegis_jni::describe::GIVEN_BEFORE_NOTE: &str
+pub const aegis_jni::describe::NO_RECEIVE_ADDRESS: &str
+pub const aegis_jni::describe::RECEIVE_COPY_NOTE: &str
 pub fn aegis_jni::describe::decision_name(aegis_check::rules::Decision) -> &'static str
 pub fn aegis_jni::describe::finding(&aegis_check::rules::Finding, aegis_check::address::Network) -> alloc::string::String
 pub fn aegis_jni::describe::malformed(&aegis_check::psbt::Malformed) -> alloc::string::String
+pub fn aegis_jni::describe::receive_signer_note(u32, &str) -> alloc::string::String
+pub fn aegis_jni::describe::receive_sync_note(core::option::Option<u64>, u64) -> core::option::Option<&'static str>
 pub fn aegis_jni::describe::signed(&aegis_check::signed::SignedFinding) -> alloc::string::String
 pub mod aegis_jni::ffi
 #[no_mangle] pub system fn aegis_jni::ffi::Java_org_continuon_aegis_Native_appAddPayee<'l>(jni::wrapper::jnienv::JNIEnv<'l>, jni::wrapper::objects::jclass::JClass<'l>, jni_sys::jlong, jni::wrapper::objects::jobject::JObject<'l>, jni::wrapper::objects::jstring::JString<'l>, jni::wrapper::objects::jstring::JString<'l>, jni::wrapper::objects::jstring::JString<'l>, jni_sys::jlong, jni_sys::jlong, jni::wrapper::objects::jstring::JString<'l>) -> jni_sys::jstring

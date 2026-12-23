@@ -4,7 +4,7 @@
 
 use aegis_check::address::{address, grouped, Network};
 use aegis_check::psbt::Malformed;
-use aegis_check::rules::{Decision, Finding, OutPoint};
+use aegis_check::rules::{Decision, Finding, OutPoint, DAY};
 use aegis_check::signed::SignedFinding;
 
 use crate::codec::txid_display;
@@ -16,6 +16,29 @@ pub fn decision_name(d: Decision) -> &'static str {
         Decision::Hold => "HOLD",
         Decision::Reject => "REJECT",
     }
+}
+
+/// Shown with every receive address: the phone cannot protect it once it
+/// passes through the computer (§4.4).
+pub const RECEIVE_COPY_NOTE: &str = "Give the payer this address from the phone's screen or its QR code. If you copy it to the computer, or send it through an account the computer controls, the computer can replace it on the way and Aegis cannot see that.";
+
+pub const GIVEN_BEFORE_NOTE: &str = "No new address is left, so this is one you gave out before. No payment to it is known. Two payers using one address can see each other's payments.";
+
+pub const NO_RECEIVE_ADDRESS: &str = "There is no receive address to show. The server reports a payment to each one within the limit, except any set aside for a payment you confirmed. If you do not expect those payments, the server may be wrong: use another one. Otherwise sync again after an incoming payment confirms.";
+
+/// The warning when chain data is missing or more than 24 hours old (§4.4). A
+/// sync dated after `now` has no known age, so it warns too.
+pub fn receive_sync_note(synced_at: Option<u64>, now: u64) -> Option<&'static str> {
+    match synced_at.map(|t| now.checked_sub(t)) {
+        None => Some("The chain has not been synced for this account. This address may already have been used."),
+        Some(Some(age)) if age <= DAY => None,
+        Some(Some(_)) => Some("The last sync was more than 24 hours ago. This address may already have been used."),
+        Some(None) => Some("The last sync is dated later than the phone's clock. This address may already have been used."),
+    }
+}
+
+pub fn receive_signer_note(index: u32, path: &str) -> String {
+    format!("Not checked on the signer. On the signer, show receive address {index} of this account ({path}) and compare the whole address with this screen.")
 }
 
 fn op(o: &OutPoint) -> String {

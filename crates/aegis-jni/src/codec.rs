@@ -7,8 +7,8 @@
 //!   signature from a Keystore key that needs the owner's authentication for
 //!   every use.
 //! * the **ledger**: the approvals with their reservations and timed holds,
-//!   plus the bytes the app needs to release, re-show or check a payment
-//!   later. It is sealed but needs no authentication, so a held payment can be
+//!   the bytes the app needs to release, re-show or check a payment later, and
+//!   the receive addresses given out (§4.4). It is sealed but needs no authentication, so a held payment can be
 //!   cancelled without unlocking (§5.6).
 //!
 //! Decoding is strict: an unknown version, a missing field or a value of the
@@ -17,7 +17,7 @@
 
 use aegis_check::address::Network;
 use aegis_check::rules::{
-    Amount, CapKind, Chain, ChainState, HoldRecord, OutPoint, PerChain, Rules, TxOut, Txid,
+    Amount, Bytes, CapKind, Chain, ChainState, HoldRecord, OutPoint, PerChain, Rules, TxOut, Txid,
 };
 use aegis_check::signed::Approved;
 use aegis_check::state::{
@@ -140,6 +140,13 @@ fn opt_u32_of(o: &Map<String, Value>, k: &str) -> R<Option<u32>> {
 
 fn hex_of(o: &Map<String, Value>, k: &str) -> R<Vec<u8>> {
     unhex(str_of(o, k)?)
+}
+
+fn scripts_of(o: &Map<String, Value>, k: &str) -> R<Vec<Bytes>> {
+    arr_of(o, k)?
+        .iter()
+        .map(|s| s.as_str().ok_or_else(|| format!("{k}: not a string")).and_then(unhex))
+        .collect()
 }
 
 fn version(o: &Map<String, Value>) -> R<()> {
@@ -426,7 +433,7 @@ fn cap_parse(v: &Value) -> R<(CapKind, u64)> {
     Ok((k, u64_of(o, "limit")?))
 }
 
-/// The ledger (v2) and view name of an approval status.
+/// The ledger (from v2) and view name of an approval status.
 pub fn status_name(s: Status) -> &'static str {
     match s {
         Status::Held => "held",
@@ -437,9 +444,10 @@ pub fn status_name(s: Status) -> &'static str {
 }
 
 /// The current ledger document version. Version 1 kept `voided` and `mined`
-/// flags beside a held/released status; it is still read (and migrated), but
-/// only version 2 is written. The config document stays at version 1.
-pub const LEDGER_VERSION: u64 = 2;
+/// flags beside a held/released status, and versions 1 and 2 have no record of
+/// receive addresses given out. Both are still read (and migrated), but only
+/// version 3 is written. The config document stays at version 1.
+pub const LEDGER_VERSION: u64 = 3;
 
 /// An approval's status from a ledger of version `v`. Version 1's
 /// (status, voided, mined) triples map one to one onto the four statuses;
@@ -461,7 +469,7 @@ fn status_parse(o: &Map<String, Value>, v: u64) -> R<Status> {
         };
     }
     if o.contains_key("voided") || o.contains_key("mined") {
-        return Err("version 2 approvals have no voided or mined flags".into());
+        return Err("approvals after version 1 have no voided or mined flags".into());
     }
     match name {
         "held" => Ok(Status::Held),
@@ -685,7 +693,12 @@ fn extra_parse(v: &Value) -> R<Extra> {
     })
 }
 
-pub fn ledger_encode(approvals: &[ApprovalRecord], spent: &[Txid], extras: &[Extra]) -> Vec<u8> {
+pub fn ledger_encode(
+    approvals: &[ApprovalRecord],
+    spent: &[Txid],
+    given_out: &[Bytes],
+    extras: &[Extra],
+) -> Vec<u8> {
     json!({
         "v": LEDGER_VERSION,
         "approvals": approvals.iter().map(|a| {
@@ -693,20 +706,22 @@ pub fn ledger_encode(approvals: &[ApprovalRecord], spent: &[Txid], extras: &[Ext
             approval_json(a, blocked)
         }).collect::<Vec<_>>(),
         "spent": spent.iter().map(txid_display).collect::<Vec<_>>(),
+        "given_out": given_out.iter().map(|s| hex(s)).collect::<Vec<_>>(),
         "extras": extras.iter().map(extra_json).collect::<Vec<_>>(),
     })
     .to_string()
     .into_bytes()
 }
 
-/// Approvals, txids of forgotten voided or mined approvals, and extras.
-pub type Ledger = (Vec<ApprovalRecord>, Vec<Txid>, Vec<Extra>);
+/// Approvals, txids of forgotten voided or mined approvals, scripts given out
+/// for receiving (oldest first), and extras.
+pub type Ledger = (Vec<ApprovalRecord>, Vec<Txid>, Vec<Bytes>, Vec<Extra>);
 
 pub fn ledger_decode(b: &[u8]) -> R<Ledger> {
     let v: Value = serde_json::from_slice(b).map_err(|e| format!("ledger: {e}"))?;
     let o = obj(&v, "ledger")?;
     let ver = u64_of(o, "v")?;
-    if ver != 1 && ver != LEDGER_VERSION {
+    if !(1..=LEDGER_VERSION).contains(&ver) {
         return Err("unsupported document version".into());
     }
     let records = arr_of(o, "approvals")?;
@@ -743,7 +758,15 @@ pub fn ledger_decode(b: &[u8]) -> R<Ledger> {
             Ok(t)
         })
         .collect::<R<_>>()?;
-    Ok((approvals, spent, extras))
+    let given_out = match (ver, o.contains_key("given_out")) {
+        (1 | 2, false) => Vec::new(),
+        (1 | 2, true) => return Err("given_out needs ledger version 3".into()),
+        _ => scripts_of(o, "given_out")?,
+    };
+    if given_out.iter().collect::<std::collections::BTreeSet<_>>().len() != given_out.len() {
+        return Err("duplicate given_out script".into());
+    }
+    Ok((approvals, spent, given_out, extras))
 }
 
 // ---------------------------------------------------------------- Chain input
@@ -755,10 +778,11 @@ pub fn ledger_decode(b: &[u8]) -> R<Ledger> {
 ///  "highest_used": {"external": 1, "internal": null},
 ///  "used": ["0014…"], "utxos": [{"txid": "…", "vout": 0, "value": 1, "script": "…"}],
 ///  "confirmations": [{"txid": "…", "vout": 0, "n": 3}], "txs": ["0200…"],
-///  "spends": [{"txid": "…", "vout": 0, "by": "…", "n": 6}]}
+///  "spends": [{"txid": "…", "vout": 0, "by": "…", "n": 6}],
+///  "unconfirmed": ["0014…"]}
 /// ```
 ///
-/// Txids are in display order. `spends` may be omitted (no spends seen). `txs` are full transactions; each is used only
+/// Txids are in display order. `spends` and `unconfirmed` may be omitted (none seen). `txs` are full transactions; each is used only
 /// where it hashes to an input's previous txid (§5.5).
 #[derive(Clone, Debug)]
 pub struct ChainInput {
@@ -768,6 +792,10 @@ pub struct ChainInput {
     pub spends: Vec<(OutPoint, Txid, u64)>,
     pub highest_used: PerChain<Option<u32>>,
     pub txs: Vec<Tx>,
+    /// Owner scripts paid only by unconfirmed transactions, which are the
+    /// server's word alone. Only the Receive screen reads them, to skip such
+    /// an address (§4.4); no check does.
+    pub unconfirmed: Vec<Bytes>,
 }
 
 /// What a snapshot from the app's own chain source was made for. An imported
@@ -794,6 +822,7 @@ pub fn chain_encode(
     spends: &[(OutPoint, Txid, u64)],
     highest_used: PerChain<Option<u32>>,
     txs: &[&[u8]],
+    unconfirmed: &[&[u8]],
     origin: &ChainOrigin,
 ) -> Value {
     let with = |o: &OutPoint, more: Value| {
@@ -813,6 +842,7 @@ pub fn chain_encode(
         "confirmations": chain.confirmations.iter().map(|(o, n)| with(o, json!({"n": n}))).collect::<Vec<_>>(),
         "txs": txs.iter().map(|t| hex(t)).collect::<Vec<_>>(),
         "spends": spends.iter().map(|(o, by, n)| with(o, json!({"by": txid_display(by), "n": n}))).collect::<Vec<_>>(),
+        "unconfirmed": unconfirmed.iter().map(|s| hex(s)).collect::<Vec<_>>(),
         "origin": {
             "account": origin.account,
             "window": {"external": origin.window.external, "internal": origin.window.internal},
@@ -856,10 +886,7 @@ fn chain_value(v: &Value) -> R<ChainInput> {
                 .iter()
                 .map(|u| Ok((outpoint_parse(u)?, txout_parse(u)?)))
                 .collect::<R<_>>()?,
-            used: arr_of(o, "used")?
-                .iter()
-                .map(|s| s.as_str().ok_or("used: not a string".to_string()).and_then(unhex))
-                .collect::<R<_>>()?,
+            used: scripts_of(o, "used")?,
             reserved: Vec::new(),
             confirmations: arr_of(o, "confirmations")?
                 .iter()
@@ -889,5 +916,10 @@ fn chain_value(v: &Value) -> R<ChainInput> {
                 parse_tx(&b, true).map_err(|e| format!("txs: {e:?}"))
             })
             .collect::<R<_>>()?,
+        unconfirmed: if o.contains_key("unconfirmed") {
+            scripts_of(o, "unconfirmed")?
+        } else {
+            Vec::new()
+        },
     })
 }

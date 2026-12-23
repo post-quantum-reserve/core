@@ -186,6 +186,8 @@ The payment checks protect outgoing coins. A compromised computer can also show 
 
 The payer must get the address from the phone screen or its QR code. If the owner copies it to the computer, or sends it through an account the computer controls, the computer can replace it on the way, and Aegis cannot see that. The screen says so.
 
+In step 2, "not been paid" means that the phone knows of no payment, confirmed or not. An address reserved by an approval (§5.3) is skipped too. If no address is left even then, the screen shows none. It says that the server reports a payment to each one and suggests another server. A dishonest server can cause this by inventing an unconfirmed payment to every address, so it can withhold an address, but it cannot make the phone show one that is not the owner's.
+
 Giving out an address changes no rule in §5. It affects only which address the Receive screen and the payment builder (§3.5) pick next.
 
 ### 4.5 Backup check
@@ -461,6 +463,7 @@ Expected addresses and keys come from published BIP 32, 84 and 86 vectors or fro
 | Coin selection and move (§3.5, §4.6) | Spends every worthwhile coin on each chosen address; a move has one self output and passes the unchanged checker | A coin costing more than it is worth is left out; a fee-cap conflict shows the warning; a move is not offered when the fee would use up the coins |
 | Nonce comparison (§5.4) | Normal multi-input payments and a rescan of the same result pass, also when the known history holds an invalid signature with the same nonce | Fixed test keys that repeat a nonce within one transaction, across two transactions, and across two addresses of one account are REJECT without the §7 computer advice, for ECDSA and BIP 340 |
 | Report (§7.1) | Contents equal a reviewed expected file for each kind of refusal | With recognisable keys, names, paths and signatures planted in the input, none appears in the default report, including when they are what the failed rule compared (such as owner derivation data on a payee output), and no signature or witness appears in either form |
+| Receiving with no address left (§4.4) | With every new address given out, the oldest one with no known payment is shown and labelled as given out before | A server that reports an unconfirmed payment to every address in the window gets no address shown, with or without earlier given-out ones; a sync with an honest server offers one again |
 
 ## 12. Later options, out of scope here
 

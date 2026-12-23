@@ -8,7 +8,7 @@
 //! sealing them into one file and syncing it. A write that changes the config
 //! (enrollment, payee book, rules) is flagged, and the Android sink refuses it
 //! unless the owner has just authenticated (§4.2). A write that only changes
-//! the ledger (confirm, hold, release, cancel) needs no authentication, so
+//! the ledger (confirm, hold, release, cancel, receive) needs no authentication, so
 //! cancelling a held payment never needs an unlock (§5.6).
 
 use aegis_check::address::{address, decode_segwit, grouped, Network};
@@ -123,7 +123,7 @@ impl<S: Sink> Store for Commit<'_, S> {
             .filter(|e| s.approval(&e.txid).is_some())
             .cloned()
             .collect();
-        let ledger = ledger_encode(&s.approvals, &s.spent, &extras);
+        let ledger = ledger_encode(&s.approvals, &s.spent, &s.given_out, &extras);
         if unchanged {
             self.sink.write(self.saved_bytes, false, &ledger)?;
         } else {
@@ -157,6 +157,11 @@ fn state_err<E: core::fmt::Debug>(e: StateError<E>, n: Network) -> Value {
             "result": "error",
             "error": "NonStandardScript",
             "message": "Bitcoin has not activated this address type (only standard P2WPKH, P2WSH, P2TR, P2PKH and P2SH addresses are accepted), so anyone could take coins sent there and Aegis will not pay it.",
+        }),
+        StateError::NoReceiveAddress => json!({
+            "result": "error",
+            "error": "NoReceiveAddress",
+            "message": describe::NO_RECEIVE_ADDRESS,
         }),
         other => json!({"result": "error", "error": format!("{other:?}")}),
     }
@@ -406,9 +411,9 @@ impl App {
             },
         };
         let saved_bytes = config.map(<[u8]>::to_vec).unwrap_or_else(|| config_encode(&saved));
-        let (approvals, spent, extras) = match ledger {
+        let (approvals, spent, given_out, extras) = match ledger {
             Some(b) => ledger_decode(b)?,
-            None => (Vec::new(), Vec::new(), Vec::new()),
+            None => Default::default(),
         };
         let enrollment = saved
             .enroll
@@ -421,6 +426,7 @@ impl App {
         state.pending = saved.pending.clone();
         state.approvals = approvals;
         state.spent = spent;
+        state.given_out = given_out;
         Ok(App {
             enroll: saved.enroll.clone(),
             enrollment,
@@ -987,6 +993,60 @@ impl App {
             Ok(at) => json!({"result": "ok", "effective_at": at}),
             Err(e) => state_err(e, n),
         }
+    }
+
+    // ------------------------------------------------------------ Receiving (§4.4)
+
+    /// The address for the Receive screen. It is recorded as given out in the
+    /// ledger before this returns it, so call it only when the owner asks for
+    /// an address, not when a screen is redrawn. `chain` is `None` before the
+    /// first sync.
+    ///
+    /// The QR code holds `address` and nothing else. The screen shows every
+    /// note that is not null, and `signer_note` until the owner has confirmed
+    /// the comparison with the signer.
+    pub fn receive<S: Sink>(&mut self, sink: &mut S, chain: Option<&ChainInput>, now: u64) -> Value {
+        let n = self.network();
+        let none = PerChain { external: None, internal: None };
+        // Without a sync no loosening is settled: the rules' clock stays at 0.
+        let clocks = Clocks::new(now, chain.map_or(0, |c| c.chain.mtp));
+        let (account, path) = match (
+            self.account(chain.map_or(none, |c| c.highest_used), clocks),
+            &self.enrollment,
+        ) {
+            (Ok(a), Some(e)) => (a, e.account_path.clone()),
+            (Err(e), _) => return json!({"result": "error", "error": e}),
+            (_, None) => return json!({"result": "error", "error": "Enroll an account first."}),
+        };
+        let paid: Vec<Bytes> = chain
+            .map(|c| c.chain.used.iter().chain(&c.unconfirmed).cloned().collect())
+            .unwrap_or_default();
+        let extras = self.extras.clone();
+        let rule_now = now.min(chain.map_or(0, |c| c.chain.mtp));
+        let r = match self.with_store(sink, rule_now, extras, |st, c| st.give_out(c, &account, &paid, clocks)) {
+            Ok(r) => r,
+            Err(e) => return state_err(e, n),
+        };
+        let Some(a) = address(n, &r.script) else {
+            return json!({"result": "error", "error": "This account type has no receive address."});
+        };
+        let mut path = path.iter().fold("m".to_string(), |s, i| format!("{s}/{}'", i - H));
+        path.push_str(&format!("/0/{}", r.index));
+        let synced_at = chain.map(|c| c.chain.synced_at).filter(|t| *t != 0);
+        json!({
+            "result": "ok",
+            "network": network_name(n),
+            "index": r.index,
+            "address": a,
+            "address_grouped": grouped(&a),
+            "given_before": r.given_before,
+            "synced_at": synced_at,
+            "sync_note": describe::receive_sync_note(synced_at, now),
+            "given_before_note": r.given_before.then_some(describe::GIVEN_BEFORE_NOTE),
+            "signer_note": describe::receive_signer_note(r.index, &path),
+            "path": path,
+            "copy_note": describe::RECEIVE_COPY_NOTE,
+        })
     }
 
     // ------------------------------------------------------------ View
