@@ -846,8 +846,10 @@ class MainActivity : Activity() {
         }
     }
 
-    /** The owner has just read the summary again ([review]). */
+    /** The owner has just read the summary again ([review]). If the sync changed
+     * the decision, show that and ask for no unlock. */
     internal fun release(txid: String) = synced(RELEASE_FRESH, true) {
+        if (!releasable(Aegis.review(txid))) return@synced refreshed(txid)
         val generation = Aegis.generation()
         authenticate("Release held payment", null) {
             val r = Aegis.release(txid, generation)

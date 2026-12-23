@@ -682,6 +682,22 @@ fn the_summary_before_a_release_is_the_one_from_confirm_checked_again() {
     }
 }
 
+/// A cap tightened during a hold for a new payee is not covered by the hold:
+/// the summary names no release time, before it and after it.
+#[test]
+fn the_summary_names_a_release_time_only_if_the_hold_ends_there() {
+    let (mut app, _, _, id) = instructed_hold();
+    let t = NOW + 7200;
+    assert_eq!(app.review(&id, &chain(t), t)["release_at"], NOW + DAY);
+    let cap = parse_setting(r#"{"kind": "payment_cap", "value": 40000}"#).unwrap();
+    assert_eq!(app.set_rule(&mut Mem::authed(), cap, NOW + 3600, NOW)["result"], "ok");
+    for t in [NOW + 7200, NOW + 2 * DAY] {
+        let s = app.review(&id, &chain(t), t);
+        assert_eq!((&s["decision"], &s["release_at"]), (&Value::from("WAIT"), &Value::Null), "{s}");
+        assert_eq!(app.release(&mut Mem::default(), &id, &chain(t), t)["decision"], "WAIT");
+    }
+}
+
 fn instructed_hold() -> (App, Mem, Vec<u8>, String) {
     let (mut app, mut m) = enrolled();
     assert_eq!(
@@ -2471,6 +2487,12 @@ fn a_built_payment_refused_later_gives_no_evidence_against_the_computer() {
         let id = r["txid"].as_str().unwrap().to_string();
         let t = if hold { NOW + DAY + 3600 } else { NOW + 600 };
         let after = change_used(t, &funding);
+        if hold {
+            // The page before the release (§5.6) says the same.
+            let s = app.review(&id, &after, t);
+            assert_eq!((&s["decision"], &s["tampering"]), (&Value::from("REJECT"), &Value::from(true)), "{s}");
+            assert_eq!((s["built"] == true, s["proposal"].is_string()), (built, !built), "{s}");
+        }
         let r = if hold { app.release(&mut m, &id, &after, t) } else { app.redisplay(&mut m, &id, &after, t) };
         assert_eq!((&r["result"], &r["decision"]), (&Value::from("refused"), &Value::from("REJECT")), "{r}");
         assert_eq!((r["built"] == true, r["proposal"].is_string()), (built, !built), "{r}");

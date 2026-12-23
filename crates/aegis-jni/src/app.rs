@@ -1374,7 +1374,9 @@ impl App {
     /// instruction and the hold recorded at Confirm. Changes nothing. It is
     /// MATCH only when the release would go through. `built` says that the phone
     /// made the payment (§3.5); a §7 finding on any other brings its bytes as
-    /// `proposal`, for the evidence.
+    /// `proposal`, for the evidence. `release_at` is when a WAIT can be released,
+    /// or null if the hold does not cover a limit the payment is over now, such
+    /// as a cap tightened since: then the release time alone does not end it.
     pub fn review(&self, id: &str, chain: &ChainInput, now: u64) -> Value {
         let found = txid_parse(id).ok().and_then(|txid| {
             let a = self.state.approval(&txid).filter(|a| a.status == Status::Held && !self.state.spent.contains(&txid))?;
@@ -1388,6 +1390,14 @@ impl App {
         v["built"] = json!(built);
         if !built && v["tampering"] == true {
             v["proposal"] = json!(hex(&extra.psbt));
+        }
+        if v["decision"] == "WAIT" {
+            if let (Ok(p), Ok(ext)) = (decoded(&extra.psbt), self.external(chain, now, a.intended.clone())) {
+                v["release_at"] = match self.state.clone().release(&mut Preview, ext, &p) {
+                    Err(StateError::TooEarly { release_at }) => json!(release_at),
+                    _ => Value::Null,
+                };
+            }
         }
         v
     }
