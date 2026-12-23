@@ -1,5 +1,4 @@
-//! Differential tests against Bitcoin Core `v29.0.0` `decodepsbt` and
-//! `analyzepsbt` (`aegis/phone-verifier.md` §11 phase 1 exit & `aegis/roadmap.md`
+//! Differential tests against Bitcoin Core `decodepsbt` and `analyzepsbt` (`aegis/phone-verifier.md` §11 phase 1 exit & `aegis/roadmap.md`
 //! §1 piece 9).
 //!
 //! Replays recorded Bitcoin Core 29.0 oracle output (from
@@ -7,17 +6,21 @@
 //! whose binary SHA-256 is recorded in the corpus; Core is not re-run here)
 //! and compares the PSBT fields `aegis-check` decodes with it across P2WPKH
 //! (BIP 84) and P2TR key-path (BIP 86) PSBTs, all 32 P01 byte fixtures, and
-//! malformed PSBTs. The PSBT v2 test is a local v0 -> v2 round trip checked
-//! against Core's decoding of the v0 original: Core never sees the v2 bytes.
+//! malformed PSBTs.
+//!
+//! Core 29.0 cannot read PSBT v2, so a second corpus records Core 32.1, which
+//! can. It carries every key type the reader names, in PSBT v0 and v2.
+//! For both corpora the lists of keys found are compared as well as the values:
+//! the §5.1#7 allowlist reads those lists.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
 use aegis_check::address::{address, Network};
 use aegis_check::psbt::{decode, DecodeResult};
 use aegis_check::rules::{
-    nominal_vsize, Derivation, GlobalKey, InputKey, KeyOrigin, OutputKey, Psbt, ScriptKind, TxOut,
+    nominal_vsize, Derivation, GlobalKey, InputKey, OutputKey, Psbt, ScriptKind,
 };
 use aegis_check::tx;
 use aegis_cli::codec::{
@@ -25,11 +28,11 @@ use aegis_cli::codec::{
 };
 use serde_json::Value;
 
-fn load_corpus() -> Value {
+fn load_corpus(file: &str) -> Value {
     let p = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests")
         .join("data")
-        .join("core_29_0_differential.json");
+        .join(file);
     let raw = fs::read_to_string(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()));
     serde_json::from_str(&raw).expect("valid differential JSON")
 }
@@ -111,7 +114,7 @@ fn assert_derivations_match_core(
     }
     assert_eq!(
         got_std, core_std,
-        "{case_name} ({scope}): BIP32_DERIVATION mismatch with Bitcoin Core 29.0"
+        "{case_name} ({scope}): BIP32_DERIVATION mismatch with Bitcoin Core"
     );
 
     // 2. Taproot BIP 371 derivations (`tap == true` <-> Core `taproot_bip32_derivs`)
@@ -153,7 +156,7 @@ fn assert_derivations_match_core(
     }
     assert_eq!(
         got_tap, core_tap,
-        "{case_name} ({scope}): TAP_BIP32_DERIVATION mismatch with Bitcoin Core 29.0"
+        "{case_name} ({scope}): TAP_BIP32_DERIVATION mismatch with Bitcoin Core"
     );
 }
 
@@ -186,23 +189,177 @@ fn extract_tap_merkle_roots(raw_psbt: &[u8], n_inputs: usize) -> Vec<Option<[u8;
     roots
 }
 
+/// The key type of each entry in a Core `unknown` map: the CompactSize that
+/// starts the raw key.
+fn unknown_key_types(core_map: &Value) -> Vec<u64> {
+    let Some(unknown) = core_map.get("unknown") else {
+        return Vec::new();
+    };
+    unknown
+        .as_object()
+        .expect("unknown")
+        .keys()
+        .map(|k| {
+            let raw = hex_decode(k).expect("unknown key hex");
+            tx::Reader::new(&raw).compact().expect("key type")
+        })
+        .collect()
+}
+
+/// Core always prints its global xpub and proprietary lists, even when empty.
+fn is_empty(v: &Value) -> bool {
+    v.as_array().is_some_and(Vec::is_empty)
+}
+
+/// The global key types behind Core's `decodepsbt` output. A field this
+/// function does not know panics, so a new Core field cannot be missed.
+fn core_global_keys(dec: &Value) -> BTreeSet<GlobalKey> {
+    let mut keys = BTreeSet::new();
+    for (field, v) in dec.as_object().expect("decodepsbt") {
+        keys.insert(match field.as_str() {
+            "tx" => GlobalKey::UnsignedTx,
+            "global_xpubs" | "proprietary" if is_empty(v) => continue,
+            "global_xpubs" => GlobalKey::Xpub,
+            "proprietary" => GlobalKey::Proprietary,
+            "tx_version" => GlobalKey::TxVersion,
+            "fallback_locktime" => GlobalKey::FallbackLocktime,
+            "input_count" => GlobalKey::InputCount,
+            "output_count" => GlobalKey::OutputCount,
+            "inputs_modifiable" => {
+                let bit = |f: &str| u8::from(dec[f].as_bool().expect("modifiable flag"));
+                GlobalKey::TxModifiable(
+                    bit("inputs_modifiable")
+                        | bit("outputs_modifiable") << 1
+                        | bit("has_sighash_single") << 2,
+                )
+            }
+            "outputs_modifiable" | "has_sighash_single" => continue,
+            // Core prints 0 whether or not a v0 PSBT has the version record.
+            "psbt_version" if v.as_u64() == Some(0) => continue,
+            "psbt_version" => GlobalKey::Version,
+            "unknown" | "inputs" | "outputs" | "fee" => continue,
+            other => panic!("Bitcoin Core global field '{other}' is not compared"),
+        });
+    }
+    keys.extend(unknown_key_types(dec).into_iter().map(GlobalKey::Other));
+    keys
+}
+
+/// As [`core_global_keys`], for one input map.
+fn core_input_keys(core_in: &Value) -> BTreeSet<InputKey> {
+    let mut keys = BTreeSet::new();
+    for field in core_in.as_object().expect("input").keys() {
+        keys.insert(match field.as_str() {
+            "non_witness_utxo" => InputKey::NonWitnessUtxo,
+            "witness_utxo" => InputKey::WitnessUtxo,
+            "partial_signatures" => InputKey::PartialSig,
+            "sighash" => InputKey::SighashType,
+            "redeem_script" => InputKey::RedeemScript,
+            "witness_script" => InputKey::WitnessScript,
+            "bip32_derivs" => InputKey::Bip32Derivation,
+            "final_scriptSig" => InputKey::FinalScriptSig,
+            "final_scriptwitness" => InputKey::FinalScriptWitness,
+            // BIP 174 types that `aegis-check` does not name.
+            "ripemd160_preimages" => InputKey::Other(0x0a),
+            "sha256_preimages" => InputKey::Other(0x0b),
+            "hash160_preimages" => InputKey::Other(0x0c),
+            "hash256_preimages" => InputKey::Other(0x0d),
+            "previous_txid" => InputKey::PreviousTxid,
+            "previous_vout" => InputKey::OutputIndex,
+            "sequence" => InputKey::Sequence,
+            "time_locktime" => InputKey::RequiredTimeLocktime,
+            "height_locktime" => InputKey::RequiredHeightLocktime,
+            "taproot_key_path_sig" => InputKey::TapKeySig,
+            "taproot_script_path_sigs" => InputKey::TapScriptSig,
+            "taproot_scripts" => InputKey::TapLeafScript,
+            "taproot_bip32_derivs" => InputKey::TapBip32Derivation,
+            "taproot_internal_key" => InputKey::TapInternalKey,
+            "taproot_merkle_root" => InputKey::TapMerkleRoot,
+            // BIP 373.
+            "musig2_participant_pubkeys" => InputKey::Other(0x1a),
+            "musig2_pubnonces" => InputKey::Other(0x1b),
+            "musig2_partial_sigs" => InputKey::Other(0x1c),
+            "proprietary" => InputKey::Proprietary,
+            "unknown" => continue,
+            other => panic!("Bitcoin Core input field '{other}' is not compared"),
+        });
+    }
+    keys.extend(unknown_key_types(core_in).into_iter().map(InputKey::Other));
+    keys
+}
+
+/// As [`core_global_keys`], for one output map.
+fn core_output_keys(core_out: &Value) -> BTreeSet<OutputKey> {
+    let mut keys = BTreeSet::new();
+    for field in core_out.as_object().expect("output").keys() {
+        keys.insert(match field.as_str() {
+            "redeem_script" => OutputKey::RedeemScript,
+            "witness_script" => OutputKey::WitnessScript,
+            "bip32_derivs" => OutputKey::Bip32Derivation,
+            "amount" => OutputKey::Amount,
+            "script" => OutputKey::Script,
+            "taproot_internal_key" => OutputKey::TapInternalKey,
+            "taproot_tree" => OutputKey::TapTree,
+            "taproot_bip32_derivs" => OutputKey::TapBip32Derivation,
+            // BIP 373.
+            "musig2_participant_pubkeys" => OutputKey::Other(0x08),
+            "proprietary" => OutputKey::Proprietary,
+            "unknown" => continue,
+            other => panic!("Bitcoin Core output field '{other}' is not compared"),
+        });
+    }
+    keys.extend(unknown_key_types(core_out).into_iter().map(OutputKey::Other));
+    keys
+}
+
+/// The reader lists each key type once. Core's JSON does not keep the order.
+fn as_set<K: Ord + Copy>(case_name: &str, keys: &[K]) -> BTreeSet<K> {
+    let set: BTreeSet<K> = keys.iter().copied().collect();
+    assert_eq!(set.len(), keys.len(), "{case_name}: a key type is listed twice");
+    set
+}
+
+fn assert_key_lists_match_core(case_name: &str, p: &Psbt, core_dec: &Value) {
+    let mut global = as_set(case_name, &p.global_keys);
+    if p.psbt_version == 0 {
+        global.remove(&GlobalKey::Version);
+    }
+    assert_eq!(global, core_global_keys(core_dec), "{case_name}: global keys");
+    for (i, inp) in p.inputs.iter().enumerate() {
+        assert_eq!(
+            as_set(case_name, &inp.keys),
+            core_input_keys(&core_dec["inputs"][i]),
+            "{case_name} (input[{i}]): keys"
+        );
+    }
+    for (i, out) in p.outputs.iter().enumerate() {
+        assert_eq!(
+            as_set(case_name, &out.keys),
+            core_output_keys(&core_dec["outputs"][i]),
+            "{case_name} (output[{i}]): keys"
+        );
+    }
+}
+
+/// `core_tx` is Core's view of the unsigned transaction: `decodepsbt`'s `tx`
+/// for PSBT v0, and for PSBT v2, where `decodepsbt` shows none, the transaction
+/// Core extracted after signing (`core_unsigned_tx`).
 fn assert_psbt_agrees_with_core(
     case_name: &str,
     profile: Option<ScriptKind>,
     raw_psbt: &[u8],
     p: &Psbt,
+    core_tx: &Value,
     core_dec: &Value,
     core_ana: &Value,
 ) {
     // Global PSBT & unsigned transaction header fields
-    if p.psbt_version == 0 {
-        assert_eq!(
-            core_dec["psbt_version"].as_u64(),
-            Some(0),
-            "{case_name}: psbt_version"
-        );
-    }
-    let core_tx = &core_dec["tx"];
+    assert_eq!(
+        Some(p.psbt_version as u64),
+        core_dec["psbt_version"].as_u64(),
+        "{case_name}: psbt_version"
+    );
+    assert_key_lists_match_core(case_name, p, core_dec);
     assert_eq!(
         format_display_txid(&p.txid),
         core_tx["txid"].as_str().expect("tx.txid"),
@@ -429,7 +586,7 @@ fn assert_psbt_agrees_with_core(
         }
     }
 
-    // Virtual size parity (`nominal_vsize` vs Core 29.0 `analyzepsbt.estimated_vsize`):
+    // Virtual size parity (`nominal_vsize` vs Core `analyzepsbt.estimated_vsize`):
     // Core's `analyzepsbt` estimates 107 WU per unsigned P2WPKH input and 66 WU per
     // unsigned P2TR key-path input, matching `RulesSpec.lean`'s `nominalVsize`.
     if let (Some(kind), Some(est_vsize)) =
@@ -438,14 +595,14 @@ fn assert_psbt_agrees_with_core(
         assert_eq!(
             nominal_vsize(kind, p),
             est_vsize,
-            "{case_name}: nominal_vsize vs Bitcoin Core 29.0 analyzepsbt.estimated_vsize"
+            "{case_name}: nominal_vsize vs Bitcoin Core analyzepsbt.estimated_vsize"
         );
     }
 }
 
 #[test]
 fn core_29_0_decodepsbt_and_analyzepsbt_agree_on_every_valid_and_p01_case() {
-    let corpus = load_corpus();
+    let corpus = load_corpus("core_29_0_differential.json");
     assert!(
         corpus["provenance"]["bitcoind_version"]
             .as_str()
@@ -481,6 +638,7 @@ fn core_29_0_decodepsbt_and_analyzepsbt_agree_on_every_valid_and_p01_case() {
             Some(kind),
             &raw,
             &p,
+            &c["core_decodepsbt"]["tx"],
             &c["core_decodepsbt"],
             &c["core_analyzepsbt"],
         );
@@ -502,6 +660,7 @@ fn core_29_0_decodepsbt_and_analyzepsbt_agree_on_every_valid_and_p01_case() {
                 Some(ScriptKind::P2wpkh),
                 &raw,
                 &p,
+                &c["core_decodepsbt"]["tx"],
                 &c["core_decodepsbt"],
                 &c["core_analyzepsbt"],
             );
@@ -522,10 +681,168 @@ fn core_29_0_decodepsbt_and_analyzepsbt_agree_on_every_valid_and_p01_case() {
 
 #[test]
 fn core_29_0_and_aegis_check_both_reject_malformed_psbts() {
-    let corpus = load_corpus();
+    let corpus = load_corpus("core_29_0_differential.json");
     let malformed = corpus["malformed_cases"].as_array().expect("malformed_cases");
     assert_eq!(malformed.len(), 6);
 
+    assert_both_reject(malformed);
+}
+
+#[test]
+fn core_32_1_agrees_on_every_key_type_in_psbt_v0_and_v2() {
+    let corpus = load_corpus("core_32_1_psbt_fields.json");
+    let provenance = &corpus["provenance"];
+    assert!(provenance["bitcoind_version"]
+        .as_str()
+        .expect("version")
+        .contains("v32.1.0"));
+    assert_eq!(
+        provenance["bitcoind_sha256"].as_str(),
+        Some("424a8da90156996fead9284fc7c0e1e06736693da01c8b32389943564033d7ba")
+    );
+    assert_eq!(
+        provenance["bitcoin_cli_sha256"].as_str(),
+        Some("51ffaa65199f760b5838f87fd4a6e814908650d302effc0dd40c563018a9612b")
+    );
+
+    let cases = corpus["cases"].as_array().expect("cases");
+    assert_eq!(cases.len(), 31);
+    // Every key type seen, by account type and PSBT version.
+    type Seen = (BTreeSet<GlobalKey>, BTreeSet<InputKey>, BTreeSet<OutputKey>);
+    let mut seen: BTreeMap<(&str, u32), Seen> = BTreeMap::new();
+    for c in cases {
+        let name = c["name"].as_str().expect("name");
+        let profile = c["profile"].as_str().expect("profile");
+        let kind = match profile {
+            "p2wpkh" => ScriptKind::P2wpkh,
+            "p2tr" => ScriptKind::P2tr,
+            other => panic!("unknown profile {other}"),
+        };
+        let raw = base64_decode(c["psbt_base64"].as_str().expect("b64")).expect("decode b64");
+        let DecodeResult::Ok(p) = decode(&raw) else {
+            panic!("{name}: expected DecodeResult::Ok");
+        };
+        let core_dec = &c["core_decodepsbt"];
+        let core_tx = match p.psbt_version {
+            0 => &core_dec["tx"],
+            _ => &c["core_unsigned_tx"],
+        };
+        assert_psbt_agrees_with_core(
+            name,
+            Some(kind),
+            &raw,
+            &p,
+            core_tx,
+            core_dec,
+            &c["core_analyzepsbt"],
+        );
+        let s = seen.entry((profile, p.psbt_version)).or_default();
+        s.0.extend(&p.global_keys);
+        for i in &p.inputs {
+            s.1.extend(&i.keys);
+        }
+        for o in &p.outputs {
+            s.2.extend(&o.keys);
+        }
+    }
+
+    // Independent of Core's output: the corpus really holds every key type.
+    for profile in ["p2wpkh", "p2tr"] {
+        for version in [0, 2] {
+            let (global, input, output) = &seen[&(profile, version)];
+            assert_eq!(
+                *global,
+                every_global_key(version),
+                "{profile} v{version}: global key types covered"
+            );
+            assert_eq!(
+                *input,
+                every_input_key(version),
+                "{profile} v{version}: input key types covered"
+            );
+            assert_eq!(
+                *output,
+                every_output_key(version),
+                "{profile} v{version}: output key types covered"
+            );
+        }
+    }
+}
+
+fn every_global_key(version: u32) -> BTreeSet<GlobalKey> {
+    use GlobalKey::*;
+    let mut keys = BTreeSet::from([Xpub, Proprietary, Other(0x7c), Other(0x102)]);
+    if version == 0 {
+        keys.insert(UnsignedTx);
+    } else {
+        keys.extend([TxVersion, FallbackLocktime, InputCount, OutputCount, Version]);
+        keys.extend([0, 1, 2, 4, 7].map(TxModifiable));
+    }
+    keys
+}
+
+fn every_input_key(version: u32) -> BTreeSet<InputKey> {
+    use InputKey::*;
+    let mut keys = BTreeSet::from([
+        NonWitnessUtxo,
+        WitnessUtxo,
+        PartialSig,
+        SighashType,
+        RedeemScript,
+        WitnessScript,
+        Bip32Derivation,
+        FinalScriptSig,
+        FinalScriptWitness,
+        TapKeySig,
+        TapScriptSig,
+        TapLeafScript,
+        TapBip32Derivation,
+        TapInternalKey,
+        TapMerkleRoot,
+        Proprietary,
+    ]);
+    keys.extend([0x0a, 0x0b, 0x0c, 0x0d, 0x1a, 0x1b, 0x1c, 0x7a, 0x100].map(Other));
+    if version == 2 {
+        keys.extend([
+            PreviousTxid,
+            OutputIndex,
+            Sequence,
+            RequiredTimeLocktime,
+            RequiredHeightLocktime,
+        ]);
+    }
+    keys
+}
+
+fn every_output_key(version: u32) -> BTreeSet<OutputKey> {
+    use OutputKey::*;
+    let mut keys = BTreeSet::from([
+        RedeemScript,
+        WitnessScript,
+        Bip32Derivation,
+        TapInternalKey,
+        TapTree,
+        TapBip32Derivation,
+        Proprietary,
+        Other(0x08),
+        Other(0x7b),
+        Other(0x101),
+    ]);
+    if version == 2 {
+        keys.extend([Amount, Script]);
+    }
+    keys
+}
+
+#[test]
+fn core_32_1_and_aegis_check_both_reject_malformed_psbt_v2() {
+    let corpus = load_corpus("core_32_1_psbt_fields.json");
+    let malformed = corpus["malformed_cases"].as_array().expect("malformed_cases");
+    assert_eq!(malformed.len(), 9);
+    assert_both_reject(malformed);
+}
+
+fn assert_both_reject(malformed: &[Value]) {
     for c in malformed {
         let name = c["name"].as_str().expect("name");
         let raw = base64_decode(c["psbt_base64"].as_str().expect("b64")).expect("b64");
@@ -533,153 +850,12 @@ fn core_29_0_and_aegis_check_both_reject_malformed_psbts() {
             c["core_error"]
                 .as_str()
                 .is_some_and(|e| e.contains("TX decode failed")),
-            "{name}: recorded Bitcoin Core 29.0 decodepsbt must have rejected it"
+            "{name}: recorded Bitcoin Core decodepsbt must have rejected it"
         );
         match decode(&raw) {
             DecodeResult::Malformed(_) => {}
             other => panic!("{name}: expected DecodeResult::Malformed, got {other:?}"),
         }
-    }
-}
-
-fn write_kv(buf: &mut Vec<u8>, key_type: u64, key_data: &[u8], val: &[u8]) {
-    let mut k = Vec::new();
-    tx::write_compact(&mut k, key_type);
-    k.extend_from_slice(key_data);
-    tx::write_var_bytes(buf, &k);
-    tx::write_var_bytes(buf, val);
-}
-
-fn ser_origin(o: &KeyOrigin) -> Vec<u8> {
-    let mut v = o.fingerprint.to_vec();
-    for step in &o.path {
-        v.extend_from_slice(&step.to_le_bytes());
-    }
-    v
-}
-
-fn ser_tap_deriv(d: &Derivation) -> Vec<u8> {
-    let mut v = Vec::new();
-    tx::write_compact(&mut v, d.leaf_hashes.len() as u64);
-    for lh in &d.leaf_hashes {
-        v.extend_from_slice(lh);
-    }
-    v.extend(ser_origin(&d.origin));
-    v
-}
-
-fn ser_txout(t: &TxOut) -> Vec<u8> {
-    let mut v = Vec::new();
-    tx::write_txout(&mut v, t);
-    v
-}
-
-/// Re-encode a decoded PSBT v0 as a BIP 370 PSBT v2 (carrying the original raw
-/// `NON_WITNESS_UTXO` and `TAP_MERKLE_ROOT` bytes where present) so PSBT v2
-/// decoding is checked against Bitcoin Core 29.0's v0 oracle on the exact same
-/// transactions.
-fn encode_as_psbt_v2(p: &Psbt, raw_v0: &[u8]) -> Vec<u8> {
-    let nwu_txs = aegis_check::psbt::non_witness_utxos(raw_v0).expect("v0 nwu");
-    let merkle_roots = extract_tap_merkle_roots(raw_v0, p.inputs.len());
-    let mut out = b"psbt\xff".to_vec();
-
-    // Global v2 fields: TX_VERSION (0x02), FALLBACK_LOCKTIME (0x03),
-    // INPUT_COUNT (0x04), OUTPUT_COUNT (0x05), VERSION = 2 (0xfb)
-    write_kv(&mut out, 0x02, &[], &p.tx_version.to_le_bytes());
-    write_kv(&mut out, 0x03, &[], &p.locktime.to_le_bytes());
-    let mut in_cnt = Vec::new();
-    tx::write_compact(&mut in_cnt, p.inputs.len() as u64);
-    write_kv(&mut out, 0x04, &[], &in_cnt);
-    let mut out_cnt = Vec::new();
-    tx::write_compact(&mut out_cnt, p.outputs.len() as u64);
-    write_kv(&mut out, 0x05, &[], &out_cnt);
-    write_kv(&mut out, 0xfb, &[], &2u32.to_le_bytes());
-    out.push(0x00);
-
-    for ((inp, maybe_nwu), maybe_merkle) in p
-        .inputs
-        .iter()
-        .zip(nwu_txs.iter())
-        .zip(merkle_roots.iter())
-    {
-        if let Some(prev_tx) = maybe_nwu {
-            write_kv(&mut out, 0x00, &[], &prev_tx.serialize());
-        }
-        if let Some(wu) = &inp.witness_utxo {
-            write_kv(&mut out, 0x01, &[], &ser_txout(wu));
-        }
-        if let Some(sh) = inp.sighash {
-            write_kv(&mut out, 0x03, &[], &sh.to_le_bytes());
-        }
-        for d in inp.derivations.iter().filter(|d| !d.tap) {
-            write_kv(&mut out, 0x06, &d.origin.key, &ser_origin(&d.origin));
-        }
-        // Required BIP 370 input fields: PREVIOUS_TXID (0x0e), OUTPUT_INDEX (0x0f), SEQUENCE (0x10)
-        write_kv(&mut out, 0x0e, &[], &inp.prevout.txid);
-        write_kv(&mut out, 0x0f, &[], &inp.prevout.vout.to_le_bytes());
-        write_kv(&mut out, 0x10, &[], &inp.sequence.to_le_bytes());
-        for d in inp.derivations.iter().filter(|d| d.tap) {
-            write_kv(&mut out, 0x16, &d.origin.key, &ser_tap_deriv(d));
-        }
-        if let Some(ik) = &inp.tap_internal_key {
-            write_kv(&mut out, 0x17, &[], ik);
-        }
-        if inp.keys.contains(&InputKey::TapMerkleRoot) {
-            let mr = maybe_merkle.as_ref().expect("TAP_MERKLE_ROOT bytes");
-            write_kv(&mut out, 0x18, &[], mr);
-        }
-        out.push(0x00);
-    }
-
-    for o in &p.outputs {
-        for d in o.derivations.iter().filter(|d| !d.tap) {
-            write_kv(&mut out, 0x02, &d.origin.key, &ser_origin(&d.origin));
-        }
-        // Required BIP 370 output fields: AMOUNT (0x03), SCRIPT (0x04)
-        write_kv(&mut out, 0x03, &[], &o.txout.value.to_le_bytes());
-        write_kv(&mut out, 0x04, &[], &o.txout.script);
-        if let Some(ik) = &o.tap_internal_key {
-            write_kv(&mut out, 0x05, &[], ik);
-        }
-        for d in o.derivations.iter().filter(|d| d.tap) {
-            write_kv(&mut out, 0x07, &d.origin.key, &ser_tap_deriv(d));
-        }
-        out.push(0x00);
-    }
-    out
-}
-
-#[test]
-fn psbt_v2_round_trip_of_core_vectors_decodes_to_the_same_fields() {
-    let corpus = load_corpus();
-    for c in corpus["valid_cases"].as_array().expect("valid_cases") {
-        let name = c["name"].as_str().expect("name");
-        let kind = match c["profile"].as_str().expect("profile") {
-            "p2wpkh" => ScriptKind::P2wpkh,
-            "p2tr" => ScriptKind::P2tr,
-            other => panic!("unknown profile {other}"),
-        };
-        let raw_v0 = base64_decode(c["psbt_base64"].as_str().expect("b64")).expect("b64");
-        let DecodeResult::Ok(p_v0) = decode(&raw_v0) else {
-            panic!("{name}: decode v0");
-        };
-        let raw_v2 = encode_as_psbt_v2(&p_v0, &raw_v0);
-        let DecodeResult::Ok(p_v2) = decode(&raw_v2) else {
-            panic!("{name}: decode v2");
-        };
-        assert_eq!(p_v2.psbt_version, 2);
-        assert!(p_v2.global_keys.contains(&GlobalKey::Version));
-        assert!(p_v2.outputs[0].keys.contains(&OutputKey::Amount));
-        assert!(p_v2.outputs[0].keys.contains(&OutputKey::Script));
-
-        assert_psbt_agrees_with_core(
-            &format!("{name}_as_psbt_v2"),
-            Some(kind),
-            &raw_v2,
-            &p_v2,
-            &c["core_decodepsbt"],
-            &c["core_analyzepsbt"],
-        );
     }
 }
 

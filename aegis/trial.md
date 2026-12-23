@@ -2,7 +2,7 @@
 
 [Continuon Aegis v0.1](README.md) · Proposed acceptance trial · Synthetic data only
 
-> **On hold.** This trial belongs to the archived treasury continuity draft (#199). The active plan is the [phone verifier](phone-verifier.md).
+> **On hold.** This trial belongs to the archived treasury continuity draft (#199). The active plan is the [phone verifier](phone-verifier.md). Its five-person user trial is in [user-trial.md](user-trial.md).
 
 The outgoing operator has disappeared. A new operator sees a payment for 30,000 satoshis and an apparently sufficient budget. Ask them to decide whether the instruction is met, explain what could still leave and identify what they cannot know.
 
