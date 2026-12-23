@@ -1507,7 +1507,7 @@ impl App {
             Some(s) => check_signed_with_history(a, returned, &self.signed_nonces, Some(&s.earlier_spends())),
             None => check_signed_with_history(a, returned, &self.signed_nonces, None),
         };
-        let old = !history.is_some_and(|s| s.fresh(now) && now.saturating_sub(s.synced_at) <= HISTORY_FRESH);
+        let old = !history.is_some_and(|s| now.checked_sub(s.synced_at).is_some_and(|age| age <= HISTORY_FRESH));
         let had = (self.public_keys.len(), self.signed_nonces.len());
         for n in &c.nonces {
             if !self.signed_nonces.contains(n) {
