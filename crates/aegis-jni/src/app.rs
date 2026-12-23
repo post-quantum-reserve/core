@@ -1356,6 +1356,17 @@ impl App {
         }
     }
 
+    /// Whether [`App::set_rule`] would make this setting wait as a loosening.
+    /// It then has to be dated, so the caller needs a recent sync (§3.1).
+    pub fn loosens(&self, setting: &Setting, now: u64, mtp: u64) -> bool {
+        match self.state.clone().set(&mut Preview, setting.clone(), Clocks::new(now, mtp)) {
+            // A tightening takes effect at the phone clock, a loosening a day
+            // or more after it.
+            Ok(at) => at > now,
+            Err(e) => matches!(e, StateError::ClockAhead),
+        }
+    }
+
     // ------------------------------------------------------------ Receiving (§4.4)
 
     /// The address for the Receive screen. It is recorded as given out in the
