@@ -22,8 +22,8 @@ pub struct CheckReport {
     pub searched: usize,
 }
 
-/// Compares `miner` with the CPU on a few thousand hashes. Takes well under a second of hashing
-/// even on a CPU driver.
+/// Compares `miner` with the CPU on a fixed set of under 100,000 hashes, about a second of
+/// work even on a CPU driver.
 pub fn self_check(miner: &Miner) -> Result<CheckReport> {
     let mut digests = 0;
     // Bit patterns first, then counters around each carry: into the high word, and at 2^64.
@@ -176,7 +176,18 @@ fn check_search(miner: &Miner) -> Result<usize> {
         Err(e) => return Err(e),
         Ok(_) => return Err("search did not report hits beyond its capacity".into()),
     }
-    Ok(4 * COUNT as usize)
+
+    // Offsets of more than 16 bits, in a batch that is not a round number.
+    const WIDE: u32 = 70_001;
+    let mut target = [0xff; 32];
+    target[0] = 0x07; // one hash in 32
+    let want: Vec<u64> = (first..first + u64::from(WIDE))
+        .filter(|counter| pow_hash_at(&header, *counter) <= target)
+        .collect();
+    if want.is_empty() || miner.search(&header, &target, first, WIDE)? != want {
+        return Err(format!("search over {WIDE} counters returned the wrong hits").into());
+    }
+    Ok(4 * COUNT as usize + WIDE as usize)
 }
 
 fn hex(bytes: &[u8]) -> String {

@@ -3,7 +3,7 @@
 //!
 //!     cargo test -p pow-gpu -- --ignored
 //!
-//! They hash a few thousand headers in total and are safe on a hosted machine.
+//! They hash a fixed, small number of headers and are safe on a hosted machine.
 
 use pow_gpu::{bench, list_devices, self_check, CheckReport, Miner};
 use std::time::Duration;
@@ -23,7 +23,7 @@ fn every_device_matches_the_cpu() {
                     digests: 4096,
                     chain_spec_rows: 99,
                     byte_pairs: 65,
-                    searched: 8192,
+                    searched: 78_193,
                 },
                 "{device:?}, {header_bytes} bytes"
             );
@@ -59,4 +59,11 @@ fn bench_counts_one_fixed_run() {
     let report = bench(&miner, &target, 4096, Duration::ZERO).expect("the run is plausible");
     assert_eq!((report.hashes, report.run_size), (4096, 4096));
     assert!((128..=384).contains(&report.hits), "{} hits", report.hits);
+}
+
+#[test]
+#[ignore = "needs an OpenCL device"]
+fn a_batch_whose_size_overflows_is_refused() {
+    let miner = Miner::new(0, 144).expect("the kernel builds");
+    assert!(miner.digests(&[0; 144], 0, usize::MAX / 4 + 2).is_err());
 }

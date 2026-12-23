@@ -35,7 +35,7 @@ impl BenchReport {
 }
 
 /// Runs `search` for at least `duration`, starting with runs of `first_run` hashes and doubling
-/// them until one takes [`RUN_TIME`]. Those shorter runs are not counted.
+/// them until one takes [`RUN_TIME`]. Those warm-up runs are not counted.
 pub fn bench(
     miner: &Miner,
     target: &[u8; 32],
@@ -53,7 +53,12 @@ pub fn bench(
 
     let mut run_size = first_run;
     if !duration.is_zero() {
-        while run(run_size)?.0 < RUN_TIME && run_size <= MAX_RUN / 2 {
+        loop {
+            // A driver may compile at the first launch of a size, so only the second is timed.
+            run(run_size)?;
+            if run(run_size)?.0 >= RUN_TIME || run_size > MAX_RUN / 2 {
+                break;
+            }
             run_size *= 2;
         }
     }

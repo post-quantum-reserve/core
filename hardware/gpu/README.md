@@ -18,7 +18,7 @@ Run this on a machine you own or control, never on a hosted one ([`AGENTS.md`](.
 cargo run --release -p pow-gpu -- bench
 ```
 
-You need Rust and the normal driver of the card, but no OpenCL SDK. The command checks the card against the CPU, hashes for 30 seconds and prints GH/s. During the measurement it looks for hashes below 2²³², recomputes each one on the CPU, and fails if there are too few or too many for the work it claims. It refuses to run on a CPU driver, or when `CI`, `GITHUB_ACTIONS` or `CODESPACES` is set.
+You need Rust and a driver with OpenCL support for the card, but no OpenCL SDK. On Ubuntu, AMD and Intel cards may need a separate package (`mesa-opencl-icd` or `intel-opencl-icd`). The command checks the card against the CPU, hashes for 30 seconds and prints GH/s. During the measurement it looks for hashes below 2²³², recomputes each one on the CPU, and fails if there are too few or too many for the work it claims. It refuses to run on a CPU driver, or when `CI`, `GITHUB_ACTIONS` or `CODESPACES` is set.
 
 | Command | Effect |
 | --- | --- |
@@ -34,7 +34,7 @@ For GH/J, read the card's power while `bench` runs, for example with `nvidia-smi
 
 - 4,096 hashes, bit for bit, against the pinned `blake3` and `sha3` crates, including counters that carry into the high word and wrap at 2⁶⁴;
 - the kernel's comparison against all 99 `pow` rows of [`chain_vectors.json`](../../vectors/chain_vectors.json), which Lean exports from `ChainSpec`, and against 65 pairs that cover each byte of the number;
-- the hits of `search` against the CPU, with a target equal to one of the hashes and one below it, and with a full and an overflowing hit buffer.
+- the hits of `search` against the CPU, with a target equal to one of the hashes and one below it, with a full and an overflowing hit buffer, and over 70,001 counters in one batch.
 
 `ChainSpec` treats the hash as an unknown function, so its vectors test the comparison and not the hash. The CPU reference is tested against known answers from a separate Python program and against the second implementations in [`crypto-diff`](../../crates/crypto-diff).
 

@@ -6,6 +6,7 @@ use opencl3::context::Context;
 use opencl3::device::{
     get_all_devices, Device, CL_DEVICE_TYPE_ACCELERATOR, CL_DEVICE_TYPE_CPU, CL_DEVICE_TYPE_GPU,
 };
+use opencl3::event::Event;
 use opencl3::kernel::{ExecuteKernel, Kernel};
 use opencl3::memory::{Buffer, CL_MEM_COPY_HOST_PTR, CL_MEM_READ_ONLY, CL_MEM_READ_WRITE};
 use opencl3::program::Program;
@@ -101,18 +102,19 @@ impl Miner {
     /// The proof-of-work hashes for `count` counters from `first`, wrapping at 2^64.
     pub fn digests(&self, header: &[u8], first: u64, count: usize) -> Result<Vec<[u8; 32]>> {
         let header = self.input(&self.header_words(header)?)?;
-        let out = self.output(&vec![0u64; 4 * count])?;
+        let words = count.checked_mul(4).ok_or("too many hashes for one run")?;
+        let out = self.output(&vec![0u64; words])?;
         // SAFETY: the arguments match the kernel's signature, and `out` holds the four words
         // that each of the `count` work items writes.
-        unsafe {
+        let run = unsafe {
             ExecuteKernel::new(&self.digests)
                 .set_arg(&header)
                 .set_arg(&first)
                 .set_arg(&out)
                 .set_global_work_size(count)
-                .enqueue_nd_range(&self.queue)?;
-        }
-        let words = self.read(&out, 4 * count)?;
+                .enqueue_nd_range(&self.queue)?
+        };
+        let words = self.read(&out, words, &run)?;
         Ok(words.chunks_exact(4).map(from_words).collect())
     }
 
@@ -127,14 +129,14 @@ impl Miner {
         let out = self.output(&vec![u32::MAX; pairs.len()])?;
         // SAFETY: the arguments match the kernel's signature. Each work item reads its own eight
         // words of `input` and writes its own word of `out`.
-        unsafe {
+        let run = unsafe {
             ExecuteKernel::new(&self.compare)
                 .set_arg(&input)
                 .set_arg(&out)
                 .set_global_work_size(pairs.len())
-                .enqueue_nd_range(&self.queue)?;
-        }
-        self.read(&out, pairs.len())?
+                .enqueue_nd_range(&self.queue)?
+        };
+        self.read(&out, pairs.len(), &run)?
             .into_iter()
             .map(|word| match word {
                 0 => Ok(false),
@@ -163,7 +165,7 @@ impl Miner {
         let capacity = HIT_CAPACITY as u32;
         // SAFETY: the arguments match the kernel's signature, and the kernel writes at most
         // `capacity` words after the count in `hits`.
-        unsafe {
+        let run = unsafe {
             ExecuteKernel::new(&self.search)
                 .set_arg(&header)
                 .set_arg(&first)
@@ -171,9 +173,9 @@ impl Miner {
                 .set_arg(&hits)
                 .set_arg(&capacity)
                 .set_global_work_size(count as usize)
-                .enqueue_nd_range(&self.queue)?;
-        }
-        let words = self.read(&hits, 2 + HIT_CAPACITY)?;
+                .enqueue_nd_range(&self.queue)?
+        };
+        let words = self.read(&hits, 2 + HIT_CAPACITY, &run)?;
         if words[1 + HIT_CAPACITY] != u32::MAX {
             return Err("search wrote past the end of its hits".into());
         }
@@ -226,14 +228,24 @@ impl Miner {
         Ok(buffer)
     }
 
-    /// Reads `len` elements after everything queued so far has finished.
-    fn read<T: Copy + Default>(&self, buffer: &Buffer<T>, len: usize) -> Result<Vec<T>> {
+    /// Reads `len` elements after `run`, the kernel run that wrote them, and fails if it failed.
+    fn read<T: Copy + Default>(
+        &self,
+        buffer: &Buffer<T>,
+        len: usize,
+        run: &Event,
+    ) -> Result<Vec<T>> {
         let mut data = vec![T::default(); len];
         // SAFETY: the read blocks, so `data` outlives it, and every caller passes the length the
         // buffer was made with. The queue runs commands in order.
         unsafe {
             self.queue
                 .enqueue_read_buffer(buffer, CL_BLOCKING, 0, &mut data, &[])?;
+        }
+        // A run can fail after it was accepted. `out` then still holds its initial values.
+        let status = run.command_execution_status()?;
+        if status.0 < 0 {
+            return Err(format!("the kernel run failed with OpenCL error {}", status.0).into());
         }
         Ok(data)
     }
