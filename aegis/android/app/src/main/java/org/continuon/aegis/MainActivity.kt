@@ -986,8 +986,12 @@ class MainActivity : Activity() {
             }
         }
         val rbf = r.getBoolean("allow_rbf")
-        button(if (rbf) "Disallow replace-by-fee (needs unlock)" else "Allow replace-by-fee (needs unlock)") {
-            setRule(JSONObject().put("kind", "allow_rbf").put("value", !rbf))
+        val pending = v.getJSONArray("pending")
+        val waits = (0 until pending.length()).any { pending.getJSONObject(it).getJSONObject("setting").getString("kind") == "allow_rbf" }
+        // While allowing it waits, the button drops that. Asking again would start the 24 hours over.
+        val label = if (rbf) "Disallow replace-by-fee" else if (waits) "Keep replace-by-fee disallowed" else "Allow replace-by-fee"
+        button("$label (needs unlock)") {
+            setRule(JSONObject().put("kind", "allow_rbf").put("value", !rbf && !waits))
         }
         button("Address windows") { go { windows() } }
         text("Limits for one payee are in the payee book.", size = 13f)
@@ -995,17 +999,18 @@ class MainActivity : Activity() {
     }
 
     /** Only a loosening needs a sync: a tightening applies at once. [back] is
-     * the page it was set on, drawn again with the new value. */
-    internal fun setRule(setting: JSONObject, back: () -> Unit = { rules() }) {
+     * the page it was set on, drawn again with the new value, on the activity
+     * on screen then: the phone may be turned during the unlock. */
+    internal fun setRule(setting: JSONObject, back: MainActivity.() -> Unit = { rules() }) {
         if (Aegis.loosens(setting)) synced(Aegis.DATED, true) { saveRule(setting, back) } else saveRule(setting, back)
     }
 
-    private fun saveRule(setting: JSONObject, back: () -> Unit) {
+    private fun saveRule(setting: JSONObject, back: MainActivity.() -> Unit) {
         unlocked("Change a rule", { a -> Aegis.setRule(a, setting) }) { r ->
             if (r.optString("result") == "ok") {
                 val at = r.getLong("effective_at")
                 toast(if (at > Aegis.now()) "Takes effect ${Ui.time(at)}." else "Applied.")
-                show(back)
+                show { back() }
             } else {
                 toast(errorText(r))
             }
