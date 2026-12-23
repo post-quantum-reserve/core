@@ -578,6 +578,58 @@ theorem one_burn : OneBurnStmt := by
     simp [TxOut.isSpendable] at this
   · exact countP_le_one (runSpends_burns hrun t ht) hi hj rfl rfl
 
+theorem burnBytes_le (outs : List TxOut) :
+    (outs.map burnBytes).sum ≤ 80 * burnCount outs := by
+  induction outs with
+  | nil => simp
+  | cons o outs ih =>
+    cases o with
+    | spendable o => simpa [burnBytes, burnCount] using ih
+    | burnData b =>
+      have : b.payload.1.length ≤ 80 := b.payload.2.2
+      simp only [List.map_cons, List.sum_cons, burnBytes, burnCount, List.countP_cons, ite_true]
+        at ih ⊢
+      omega
+
+theorem runSpends_burnBytes {env : Env} {h : Nat} {txs : BlockTxs} {u u' : Utxo} {f : Nat}
+    (hr : runSpends env h u txs = some (u', f)) :
+    blockBurnBytes txs ≤ 80 * (txs.map fun t => t.witness.1.length).sum := by
+  induction txs generalizing u f with
+  | nil => simp [blockBurnBytes]
+  | cons t rest ih =>
+    obtain ⟨s, u₁, fee, fees, hb, h1, h2, _⟩ := runSpends_cons hr
+    obtain ⟨_, _, r, _⟩ := spend_accept h1
+    have h3 := ih h2
+    have h4 := burnBytes_le s.outputs.1
+    have h5 : burnCount s.outputs.1 ≤ 1 := r.one_burn
+    have h6 := s.inputs.2.1
+    have h7 := r.witness_count
+    simp only [blockBurnBytes, List.map_cons, List.sum_cons, hb, outputsOf] at h3 ⊢
+    omega
+
+theorem burn_bytes : BurnBytesStmt := by
+  intro env h u b u' hb
+  obtain ⟨t₀, rest, c, mid, fees, rfl, hc, _, _, hrun, _⟩ := (block_exact env h u b u').mp hb
+  have h1 := runSpends_burnBytes hrun
+  have h2 := c.outputsOk
+  simp only [coinbaseOutputsOk, Bool.and_eq_true, List.all_eq_true] at h2
+  have h3 : (c.outputs.1.map burnBytes).sum = 0 := by
+    have : ∀ outs : List TxOut, (∀ o ∈ outs, o.isSpendable = true) →
+        (outs.map burnBytes).sum = 0 := by
+      intro outs
+      induction outs with
+      | nil => simp
+      | cons o outs ih =>
+        intro ho
+        have h4 := ih fun o' h' => ho o' (List.mem_cons_of_mem _ h')
+        have h5 := ho o List.mem_cons_self
+        cases o with
+        | spendable o => simpa [burnBytes] using h4
+        | burnData b => simp [TxOut.isSpendable] at h5
+    exact this _ h2.1
+  simp only [blockBurnBytes, List.map_cons, List.sum_cons, hc, outputsOf] at h1 ⊢
+  omega
+
 /-! ## Coinbase maturity -/
 
 theorem lookup_unmarked (u : Utxo) (op : OutPoint) :

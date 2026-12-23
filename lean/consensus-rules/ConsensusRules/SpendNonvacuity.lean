@@ -106,6 +106,15 @@ theorem one_burn_nonvacuous : ¬ OneBurnFor lax := by
   exact absurd (h toyEnv H0 utxo0 [cbEmpty, txTwoBurns] _ rfl txTwoBurns (by simp) 0 1 _ _ rfl rfl)
     (by decide)
 
+/-- One signature, and two full payloads. -/
+def txTwoPayloads : Transaction :=
+  txOuts ⟨List.replicate 2 (.burnData ⟨⟨toU64 0, by decide⟩, ⟨List.replicate 80 0, by decide⟩⟩),
+    by decide⟩
+
+theorem burn_bytes_nonvacuous : ¬ BurnBytesFor lax := by
+  intro h
+  exact absurd (h toyEnv H0 utxo0 [cbEmpty, txTwoPayloads] _ rfl) (by decide +kernel)
+
 /-- The rules with a coinbase maturity of `n` blocks. -/
 def maturityOf (n : Nat) : Rules where
   spend env h u s wits :=

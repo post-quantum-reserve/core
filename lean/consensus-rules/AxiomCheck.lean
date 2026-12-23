@@ -60,6 +60,7 @@ import ConsensusRules
 #print axioms ConsensusRules.Spend.wrong_key_rejects
 #print axioms ConsensusRules.Spend.cross_scheme_rejects
 #print axioms ConsensusRules.Spend.one_burn
+#print axioms ConsensusRules.Spend.burn_bytes
 #print axioms ConsensusRules.Spend.maturity
 -- SpendSpec non-vacuity (L-261216-qzii)
 #print axioms ConsensusRules.Spend.vectors_expected
@@ -79,4 +80,5 @@ import ConsensusRules
 #print axioms ConsensusRules.Spend.wrong_key_rejects_nonvacuous
 #print axioms ConsensusRules.Spend.cross_scheme_rejects_nonvacuous
 #print axioms ConsensusRules.Spend.one_burn_nonvacuous
+#print axioms ConsensusRules.Spend.burn_bytes_nonvacuous
 #print axioms ConsensusRules.Spend.maturity_nonvacuous

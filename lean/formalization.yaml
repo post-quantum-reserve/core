@@ -1083,6 +1083,12 @@ packages:
         scope: spend
         vector_samples: [spend_blocks]
         status: verified
+      - id: spend_burn_bytes
+        symbol: ConsensusRules.Spend.burn_bytes
+        statement_def: ConsensusRules.Spend.BurnBytesStmt
+        scope: spend
+        vector_samples: [spend_blocks]
+        status: verified
       - id: spend_maturity
         symbol: ConsensusRules.Spend.maturity
         statement_def: ConsensusRules.Spend.MaturityStmt
@@ -1112,6 +1118,13 @@ packages:
         status: verified
       - id: spend_one_burn_nonvacuous
         symbol: ConsensusRules.Spend.one_burn_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_burn_bytes_nonvacuous
+        symbol: ConsensusRules.Spend.burn_bytes_nonvacuous
         source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
         spec_locked: false
         scope: spend_nonvacuity

@@ -384,6 +384,24 @@ def OneBurnFor (r : Rules) : Prop :=
 
 def OneBurnStmt : Prop := OneBurnFor rules
 
+/-- Payload bytes of an output that `Spendable` outputs do not have. -/
+def burnBytes : TxOut → Nat
+  | .spendable _ => 0
+  | .burnData b => b.payload.1.length
+
+def blockBurnBytes (b : BlockTxs) : Nat :=
+  (b.map fun t => ((outputsOf t.base).map burnBytes).sum).sum
+
+/-- A valid block holds at most 80 bytes of `BurnData` payload per input
+witness, so per 7,856-byte signature. No `Spend` escapes this by having no
+input, no signature or a tiny weight. With the limit of 264 inputs in
+`WeightSpec.lean` (#423) that is at most 21,120 bytes per block. -/
+def BurnBytesFor (r : Rules) : Prop :=
+  ∀ env h u b u', r.block env h u b = some u' →
+    blockBurnBytes b ≤ 80 * (b.map fun t => t.witness.1.length).sum
+
+def BurnBytesStmt : Prop := BurnBytesFor rules
+
 /-- The set with every coinbase mark removed. -/
 def unmarked (u : Utxo) : Utxo := u.map fun kv => (kv.1, { kv.2 with isCoinbase := false })
 
