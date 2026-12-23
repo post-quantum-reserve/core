@@ -15,8 +15,9 @@
 //! because spending them would cancel that payment. An address whose
 //! key is not public yet and on which any coin worth spending would stay
 //! behind, for whatever reason, comes after the others, and one whose coin
-//! would cancel a payment comes last. Either can still go first when a limit
-//! stops the others being spent whole. If the key is already public (always so
+//! would cancel a payment comes last, the more so if another coin would also
+//! stay behind on it. Either can still go first when a limit stops the others
+//! being spent whole. If the key is already public (always so
 //! for P2TR), spending from the address exposes nothing new, so a coin that
 //! stays behind does not move it back.
 //!
@@ -35,6 +36,10 @@
 //!
 //! The search is not exhaustive: close to a limit it can refuse a payment that
 //! some other mix of coins would allow. It never exceeds a limit to avoid that.
+//!
+//! **Moves.** [`build_move`] builds the other transaction the phone makes: the
+//! coins of one address whose key is already public, sent to one unused receive
+//! address of the same account (§4.6). It uses the same coins, limits and fee.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
@@ -262,6 +267,8 @@ enum Cost {
     LeavesCoin,
     /// An earlier payment can no longer confirm.
     CancelsPayment,
+    /// Both.
+    CancelsAndLeaves,
 }
 
 /// The coins a payment can draw on.
@@ -274,15 +281,15 @@ struct Usable<'a> {
     costs: BTreeMap<&'a [u8], Cost>,
 }
 
-/// `committed` holds the inputs of the approvals in force.
+/// The coins on the owner's addresses that `from` accepts. `committed` holds
+/// the inputs of the approvals in force.
 fn usable<'a>(
     snapshot: &'a Snapshot,
-    account: &Account,
+    from: impl Fn(&[u8]) -> bool,
     committed: &BTreeSet<OutPoint>,
     use_committed: bool,
     terms: &Terms,
 ) -> Usable<'a> {
-    let owned = owner_keys(account);
     let spent: BTreeSet<OutPoint> = snapshot
         .txs
         .iter()
@@ -307,10 +314,7 @@ fn usable<'a>(
         let prev_bytes = t.tx.serialize_no_witness().len() as u64;
         for (vout, out) in (0u32..).zip(&t.tx.outputs) {
             let outpoint = OutPoint { txid: t.txid, vout };
-            if !owned.contains_key(out.script.as_slice())
-                || spent.contains(&outpoint)
-                || !terms.worthwhile(out.value)
-            {
+            if !from(&out.script) || spent.contains(&outpoint) || !terms.worthwhile(out.value) {
                 continue;
             }
             if committed.contains(&outpoint) {
@@ -332,7 +336,10 @@ fn usable<'a>(
     let taken: BTreeSet<OutPoint> = found.coins.iter().map(|c| c.outpoint).collect();
     for (_, out) in coins_remaining(snapshot, &taken) {
         if terms.worthwhile(out.value) {
-            found.costs.entry(&out.script).or_insert(Cost::LeavesCoin);
+            let cost = found.costs.entry(&out.script).or_insert(Cost::LeavesCoin);
+            if *cost == Cost::CancelsPayment {
+                *cost = Cost::CancelsAndLeaves;
+            }
         }
     }
     found
@@ -382,10 +389,16 @@ fn select<'a>(
     let cost = |script: &[u8]| match costs.get(script) {
         // Spending from it exposes nothing new.
         Some(Cost::LeavesCoin) if public.contains(script) => Cost::Nothing,
+        Some(Cost::CancelsAndLeaves) if public.contains(script) => Cost::CancelsPayment,
         cost => cost.copied().unwrap_or(Cost::Nothing),
     };
     order.sort_by_key(|(script, s)| (cost(script), Reverse(s.value)));
-    for most in [Cost::Nothing, Cost::LeavesCoin, Cost::CancelsPayment] {
+    for most in [
+        Cost::Nothing,
+        Cost::LeavesCoin,
+        Cost::CancelsPayment,
+        Cost::CancelsAndLeaves,
+    ] {
         let candidates = &order[..order.partition_point(|(script, _)| cost(script) <= most)];
         // 1. One whole address.
         let single = candidates
@@ -478,6 +491,57 @@ fn fresh_change(snapshot: &Snapshot, account: &Account, state: &State) -> Option
         .map(|k| k.script.clone())
 }
 
+/// The phone's state as it stands at `now`, and the account with its windows.
+fn in_force(snapshot: &Snapshot, account: &Account, state: &State, now: u64) -> (State, Account) {
+    let state = state.settled(Clocks::new(now, snapshot.mtp));
+    let mut account = account.clone();
+    account.window = state.window;
+    (state, account)
+}
+
+/// The inputs of the approvals in force.
+fn committed(state: &State) -> BTreeSet<OutPoint> {
+    let in_force = state.approvals.iter().filter(|a| !a.status.settled());
+    in_force.flat_map(|a| a.inputs.iter().copied()).collect()
+}
+
+/// The PSBT described at [`build_payment`].
+fn write_unsigned(mut coins: Vec<Coin>, mut outputs: Vec<TxOut>, allow_rbf: bool) -> Vec<u8> {
+    // BIP 69 compares txids as displayed, which is the reverse byte order.
+    let displayed = |t: &Txid| {
+        let mut t = *t;
+        t.reverse();
+        t
+    };
+    coins.sort_by_key(|c| (displayed(&c.outpoint.txid), c.outpoint.vout));
+    outputs.sort_by(|a, b| (a.value, &a.script).cmp(&(b.value, &b.script)));
+    let sequence = if allow_rbf { 0xffff_fffd } else { 0xffff_fffe };
+    let tx = Tx {
+        version: 2,
+        inputs: coins
+            .iter()
+            .map(|c| TxIn {
+                prevout: c.outpoint,
+                script_sig: Vec::new(),
+                sequence,
+                witness: Vec::new(),
+            })
+            .collect(),
+        outputs,
+        locktime: 0,
+    };
+    let input_maps: Vec<_> = coins
+        .iter()
+        .map(|c| {
+            let mut witness_utxo = Vec::new();
+            write_txout(&mut witness_utxo, c.out);
+            alloc::vec![(alloc::vec![0x01], witness_utxo)]
+        })
+        .collect();
+    let output_maps = alloc::vec![Vec::new(); tx.outputs.len()];
+    write_psbt_v0(&tx, &input_maps, &output_maps)
+}
+
 /// Build the unsigned PSBT for `payment`.
 ///
 /// `account` is [`Snapshot::account`] for the state's windows, `state` the
@@ -498,9 +562,7 @@ pub fn build_payment(
     now: u64,
     payment: &Payment,
 ) -> Result<Vec<u8>, BuildError> {
-    let state = state.settled(Clocks::new(now, snapshot.mtp));
-    let mut account = account.clone();
-    account.window = state.window;
+    let (state, account) = in_force(snapshot, account, state, now);
     if !matches!(account.kind, ScriptKind::P2wpkh | ScriptKind::P2tr) {
         return Err(BuildError::UnsupportedAccount);
     }
@@ -527,16 +589,11 @@ pub fn build_payment(
         max_signer_bytes: payment.max_signer_bytes,
         rules: &state.rules,
     };
-    let committed: BTreeSet<OutPoint> = state
-        .approvals
-        .iter()
-        .filter(|a| !a.status.settled())
-        .flat_map(|a| a.inputs.iter().copied())
-        .collect();
+    let owned = owner_keys(&account);
     let usable = usable(
         snapshot,
-        &account,
-        &committed,
+        |script| owned.contains_key(script),
+        &committed(&state),
         payment.use_committed,
         &terms,
     );
@@ -546,7 +603,7 @@ pub fn build_payment(
         .filter(|a| a.key_is_public)
         .map(|a| a.script.as_slice())
         .collect();
-    let (mut coins, change) = select(&terms, usable, &public)?;
+    let (coins, change) = select(&terms, usable, &public)?;
 
     let mut outputs = alloc::vec![TxOut {
         value: payment.amount,
@@ -556,41 +613,144 @@ pub fn build_payment(
         let script = fresh_change(snapshot, &account, &state).ok_or(BuildError::NoFreshChange)?;
         outputs.push(TxOut { value, script });
     }
-    // BIP 69 compares txids as displayed, which is the reverse byte order.
-    let displayed = |t: &Txid| {
-        let mut t = *t;
-        t.reverse();
-        t
-    };
-    coins.sort_by_key(|c| (displayed(&c.outpoint.txid), c.outpoint.vout));
-    outputs.sort_by(|a, b| (a.value, &a.script).cmp(&(b.value, &b.script)));
-    let sequence = if state.rules.allow_rbf {
-        0xffff_fffd
-    } else {
-        0xffff_fffe
-    };
-    let tx = Tx {
-        version: 2,
-        inputs: coins
+    Ok(write_unsigned(coins, outputs, state.rules.allow_rbf))
+}
+
+/// What the owner chose for a move (§4.6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Move {
+    /// The script of the address to empty.
+    pub script: Bytes,
+    /// Fee rate in satoshis per 1,000 virtual bytes (1 sat/vB is 1,000).
+    pub sat_per_kvb: u64,
+    /// As [`Payment::use_committed`]: also move coins that an earlier approval
+    /// still in force would spend, which cancels that payment.
+    pub use_committed: bool,
+    /// As [`Payment::max_signer_bytes`].
+    pub max_signer_bytes: u64,
+}
+
+/// Why no move was built. The app offers none in any of these cases.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveError {
+    /// The account is not P2WPKH. A P2TR address shows its key from the start,
+    /// so a move would gain nothing.
+    UnsupportedAccount,
+    /// The phone does not know the address's key to be public, so a move would
+    /// only expose it.
+    KeyNotPublic,
+    /// A fee rate of zero.
+    NoFeeRate,
+    /// The fee rate is above the owner's fee-rate cap, in sat/vB.
+    FeeRateOverCap { cap: u64 },
+    /// The address has no usable coin worth its input cost, or the fee would
+    /// leave less than the dust limit. `committed` is what earlier approvals
+    /// hold back on this address.
+    NothingWorthMoving { committed: Amount },
+    /// No coin fits within the absolute fee cap and `max_signer_bytes`.
+    OverFeeOrSizeLimit,
+    /// Every receive address within the limit of §4.4 is paid, reserved or
+    /// given out.
+    NoFreshReceive,
+}
+
+/// Build the unsigned PSBT that moves the coins on one address, whose key is
+/// already public, to an unused receive address of the same account (§4.6).
+///
+/// It has one output, and the fee comes out of the amount moved. It spends
+/// every coin [`build_payment`] could use on that address. If a limit rules
+/// that out it spends the largest that fit, and the summary's leftover warning
+/// shows the rest, which another move can take. Coins of other addresses are
+/// never added, since that would show that one owner holds them all.
+///
+/// `recorded` is the phone's stored list of addresses whose key it has seen;
+/// the other arguments are as for [`build_payment`]. The caller checks the
+/// bytes like any other PSBT, with no intended payment. The new address is
+/// reserved only when the owner confirms, so if the Receive screen gives out an
+/// address between the build and Confirm, the caller must build again.
+pub fn build_move(
+    snapshot: &Snapshot,
+    account: &Account,
+    state: &State,
+    recorded: &[Bytes],
+    now: u64,
+    request: &Move,
+) -> Result<Vec<u8>, MoveError> {
+    let (state, account) = in_force(snapshot, account, state, now);
+    if account.kind != ScriptKind::P2wpkh {
+        return Err(MoveError::UnsupportedAccount);
+    }
+    if request.sat_per_kvb == 0 {
+        return Err(MoveError::NoFeeRate);
+    }
+    let cap = state.rules.fee_rate_cap;
+    if request.sat_per_kvb as Amount > cap as Amount * 1000 {
+        return Err(MoveError::FeeRateOverCap { cap });
+    }
+    let public = recorded.contains(&request.script)
+        || address_exposures(snapshot)
             .iter()
-            .map(|c| TxIn {
-                prevout: c.outpoint,
-                script_sig: Vec::new(),
-                sequence,
-                witness: Vec::new(),
-            })
-            .collect(),
-        outputs,
-        locktime: 0,
+            .any(|a| a.key_is_public && a.script == request.script);
+    if !public {
+        return Err(MoveError::KeyNotPublic);
+    }
+    let owned = owner_keys(&account);
+    let terms = Terms {
+        kind: account.kind,
+        payee_len: request.script.len() as u64,
+        amount: 0,
+        sat_per_kvb: request.sat_per_kvb,
+        max_signer_bytes: request.max_signer_bytes,
+        rules: &state.rules,
     };
-    let input_maps: Vec<_> = coins
-        .iter()
-        .map(|c| {
-            let mut witness_utxo = Vec::new();
-            write_txout(&mut witness_utxo, c.out);
-            alloc::vec![(alloc::vec![0x01], witness_utxo)]
-        })
+    let Usable {
+        mut coins,
+        held_back,
+        ..
+    } = usable(
+        snapshot,
+        |script| script == request.script && owned.contains_key(script),
+        &committed(&state),
+        request.use_committed,
+        &terms,
+    );
+    let nothing = MoveError::NothingWorthMoving {
+        committed: held_back,
+    };
+    if coins.is_empty() {
+        return Err(nothing);
+    }
+    // The largest first, passing over any that would break a limit.
+    coins.sort_by_key(|c| Reverse((c.out.value, c.outpoint)));
+    let mut total = Sum::default();
+    coins.retain(|c| {
+        let next = total.plus(c.sum());
+        let fits = terms.fits(next, false);
+        if fits {
+            total = next;
+        }
+        fits
+    });
+    if coins.is_empty() {
+        return Err(MoveError::OverFeeOrSizeLimit);
+    }
+    let value = total
+        .value
+        .checked_sub(terms.fee(total.count, false))
+        .and_then(|v| u64::try_from(v).ok())
+        .filter(|v| *v >= dust_limit(account.kind))
+        .ok_or(nothing)?;
+    // A payee entry may hold one of the owner's own addresses; the checker would
+    // read an output to it as a payment.
+    let payees = state.payees.iter().flat_map(|p| &p.addresses);
+    let taken: Vec<Bytes> = (snapshot.used.iter().map(|u| u.script.clone()))
+        .chain(payees.map(|a| a.script.clone()))
         .collect();
-    let output_maps = alloc::vec![Vec::new(); tx.outputs.len()];
-    Ok(write_psbt_v0(&tx, &input_maps, &output_maps))
+    let script = state
+        .fresh_receive(&account, &taken)
+        .ok_or(MoveError::NoFreshReceive)?
+        .script
+        .clone();
+    let outputs = alloc::vec![TxOut { value, script }];
+    Ok(write_unsigned(coins, outputs, state.rules.allow_rbf))
 }
