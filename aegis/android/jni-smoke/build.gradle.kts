@@ -36,6 +36,8 @@ application {
         "-Djava.library.path=" + rootDir.resolve("../../../target/debug").canonicalPath,
         // The regtest chain of aegis-chain's tests, and run.sh's throwaway certificates.
         "-Daegis.fixture=" + rootDir.resolve("../../../crates/aegis-chain/tests/data/regtest_server.json").canonicalPath,
+        // A payment and a software Trezor's replies, written by aegis-jni's Rust tests.
+        "-Daegis.trezor=" + rootDir.resolve("../../../crates/aegis-jni/tests/data/trezor_payment.json").canonicalPath,
         "-Daegis.tls=" + rootDir.resolve("build/tls").canonicalPath,
     )
 }

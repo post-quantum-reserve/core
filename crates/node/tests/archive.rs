@@ -685,3 +685,24 @@ fn refuses_a_mark_of_another_archive() {
     assert_eq!(disk.contents(), before);
     open(&disk, Some(mark)).unwrap();
 }
+
+/// A segment file of another archive is refused, even if it has the right length. The records
+/// after it, and an index, only vouch for what the next segment's header says of it.
+#[test]
+fn refuses_a_segment_of_another_archive() {
+    let blocks: Vec<_> = (0..6u8).map(|i| vec![i; 30]).collect();
+    let mut changed = blocks.clone();
+    changed[0][7] ^= 1;
+    let files = |blocks: &[Vec<u8>]| {
+        let disk = SimDisk::new(Fault::Never);
+        let mut archive = open(&disk, None).unwrap();
+        let marks: Vec<_> = blocks.iter().map(|b| archive.append(b).unwrap()).collect();
+        (disk.contents(), marks[marks.len() - 1])
+    };
+    let ((mut ours, mark), (theirs, _)) = (files(&blocks), files(&changed));
+    assert!(mark.start.segment > 0);
+    ours.insert("blk00000.dat".into(), theirs["blk00000.dat"].clone());
+    let ours: Vec<_> = ours.into_iter().collect();
+    assert_refused(&ours, None);
+    assert_refused(&ours, Some(mark));
+}

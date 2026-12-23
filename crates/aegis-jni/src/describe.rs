@@ -219,6 +219,15 @@ pub fn signed_advice(findings: &[SignedFinding]) -> &'static str {
     }
 }
 
+/// What the owner is told about a returned transaction, from a scan or over USB.
+pub fn signed_report(findings: &[SignedFinding]) -> serde_json::Value {
+    serde_json::json!({
+        "tampering": findings.iter().any(|f| f.is_tampering()),
+        "findings": findings.iter().map(signed).collect::<Vec<_>>(),
+        "advice": signed_advice(findings),
+    })
+}
+
 pub fn signed(f: &SignedFinding) -> String {
     use SignedFinding::*;
     match f {
