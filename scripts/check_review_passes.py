@@ -51,7 +51,6 @@ G1_GLOBS = [
     "lean/monetary-invariants/MonetaryInvariants/*Spec.lean",
     "lean/mersenne31/Mersenne31/*Spec.lean",
     "lean/domain-merkle/DomainMerkle/*Spec.lean",
-    "lean/wire-codec/WireCodec/*Spec.lean",
     # Package-wide, plus the lakefile: Lake decides which file supplies the module
     # AegisChecker.RulesSpec, so a srcDir change could otherwise swap in an unlocked copy.
     "lean/aegis-checker/*Spec.lean",
@@ -64,6 +63,10 @@ G1_GLOBS = [
     "lean/consensus-rules/*Spec.lean",
     "lean/consensus-rules/lakefile.lean",
     "lean/consensus-rules/Axioms.lean",
+    # And for the wire codec (lean/wire-codec, #87).
+    "lean/wire-codec/*Spec.lean",
+    "lean/wire-codec/lakefile.lean",
+    "lean/wire-codec/Axioms.lean",
 ]
 
 # Not G1-locked, but a PR that touches these needs a counted maintainer pass on its

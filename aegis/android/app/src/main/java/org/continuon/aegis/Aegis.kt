@@ -1,6 +1,7 @@
 package org.continuon.aegis
 
 import android.content.Context
+import android.os.SystemClock
 import android.util.AtomicFile
 import org.json.JSONObject
 import java.io.File
@@ -51,6 +52,53 @@ object Aegis {
 
     fun now(): Long = System.currentTimeMillis() / 1000
 
+    /** Seconds since the phone started, sleep included. Unlike [now], nobody
+     * can set it. The desktop smoke test replaces it. */
+    internal var uptime: () -> Long = { SystemClock.elapsedRealtime() / 1000 }
+
+    /** The oldest sync, in seconds of [uptime], that may date a record. */
+    const val DATED = 3600L
+
+    private const val NOT_DATED = "This needs a chain sync from the last hour. Sync the chain, then try again."
+
+    /** Seconds of [uptime] since this process synced the snapshot; [Long.MAX_VALUE] if it has not. */
+    @Synchronized
+    fun chainUptime(): Long = if (chainAge() == Long.MAX_VALUE) Long.MAX_VALUE else chain.uptime()
+
+    /**
+     * The snapshot, if it was synced in the last hour and so may date a record
+     * (an approval, a payee, a loosening). The phone clock cannot show that:
+     * set back to the time of an old snapshot, it makes that snapshot look new,
+     * and a record dated then has its waiting period already behind it (§3.1).
+     */
+    private fun datedChain(): String? = if (chainUptime() <= DATED) chain.get()?.takeIf(chain::stored) else null
+
+    private fun withDatedChain(op: (String) -> String): String =
+        datedChain()?.let(op) ?: JSONObject().put("result", "error").put("error", NOT_DATED).toString()
+
+    /** The owner pressed Confirm on the summary, which showed [shown]. */
+    @Synchronized
+    fun confirm(psbt: ByteArray, intended: String, shown: String): JSONObject =
+        ledger { h, s -> withDatedChain { c -> Native.appConfirm(h, s, psbt, c, now(), intended, shown) } }
+
+    @Synchronized
+    fun addPayee(authed: Signature, name: String, address: String, method: String, coolingOff: Long): JSONObject =
+        config(authed) { h, s -> withDatedChain { c -> Native.appAddPayee(h, s, name, address, method, coolingOff, now(), c) } }
+
+    /** Whether [setting] would loosen a rule: then it needs a sync from the
+     * last hour. A tightening never waits for one. */
+    @Synchronized
+    fun loosens(setting: JSONObject): Boolean =
+        ready() && Native.appLoosens(handle, setting.toString(), now(), chain.get() ?: "")
+
+    /** A snapshot of any age says which loosenings have taken effect; only one
+     * from the last hour may date a new loosening. */
+    @Synchronized
+    fun setRule(authed: Signature, setting: JSONObject): JSONObject = config(authed) { h, s ->
+        val dated = datedChain()
+        Native.appSetRule(h, s, setting.toString(), now(), dated ?: chain.get() ?: "", dated != null)
+    }
+
     fun signer(): Signature = vault.configSigner()
 
     @Synchronized
@@ -100,14 +148,23 @@ object Aegis {
     }
 
     @Synchronized
-    fun importChain(o: JSONObject): String? {
-        chain.put(o)?.let { return it }
+    fun importChain(o: JSONObject, began: Long = uptime()): String? {
+        recordStored()
+        chain.put(o, began)?.let { return it }
         // While frozen the ledger cannot be written: recover() records this
         // snapshot's spends before it reports success.
         if (!ready()) return null
         val raw = chain.get() ?: return "The stored chain state does not open."
         val r = ledger { h, s -> Native.appObserve(h, s, raw, now()) }
         return if (r.optString("result") == "ok") null else "Synced, but its spends were not recorded: " + r.optString("error")
+    }
+
+    /** Record from the stored snapshot before it goes, in case that failed when
+     * it was stored: only it may show an unconfirmed spend with its key (§4.6).
+     * Best effort, so that a phone that cannot save still takes fresh data.
+     * Nothing is written when there is nothing new. */
+    private fun recordStored() {
+        if (ready()) chain.get()?.let { raw -> ledger { h, s -> Native.appObserve(h, s, raw, now()) } }
     }
 
     /** The enrolled account's network, also while frozen; null if none. */
@@ -145,7 +202,10 @@ object Aegis {
     fun saveHeaders(b: ByteArray): Boolean = server.putHeaders(b)
 
     @Synchronized
-    fun forgetChain(): Boolean = chain.forget()
+    fun forgetChain(): Boolean {
+        recordStored()
+        return chain.forget()
+    }
 
     private fun hold(reason: String) = JSONObject().put("decision", "HOLD").put("result", "refused")
         .put("error", reason).put("findings", org.json.JSONArray().put(reason))
@@ -223,18 +283,54 @@ object Aegis {
         return decided(Native.appCheck(handle, psbt, c, now(), intended))
     }
 
+    /** The summary of the payment on hold [txid], as [check] gives it. */
+    @Synchronized
+    fun review(txid: String): JSONObject {
+        if (!ready()) return hold(RECOVERY)
+        val c = chain.get() ?: return hold("Sync the chain first, on the Chain and server screen.")
+        return decided(Native.appReview(handle, txid, c, now()))
+    }
+
     @Synchronized
     fun checkSigned(txid: String, returned: ByteArray): JSONObject =
-        if (ready()) decided(Native.appCheckSigned(handle, txid, returned)) else hold(RECOVERY)
+        ledger { h, s -> Native.appCheckSigned(h, s, txid, returned, chain.get() ?: "", now()) }
+            .let { if (it.has("decision")) it else hold(it.optString("error", "internal error")) }
 
     /** A receive address (§4.4), recorded as given out before it is returned.
      * Each call may use one up: call it only when the owner asks. */
     @Synchronized
     fun receive(): JSONObject = ledger { h, s -> Native.appReceive(h, s, chain.get() ?: "", now()) }
 
-    /** Forget a half-finished backup-check scan (§4.5). */
+    /** The coins behind already public keys (§4.6). */
     @Synchronized
-    fun backupReset() {
+    fun exposure(): JSONObject {
+        if (!ready()) return hold(RECOVERY)
+        val c = chain.get() ?: return JSONObject().put("result", "error").put("error", "Sync the chain first, on the Chain and server screen.")
+        return JSONObject(Native.appExposure(handle, c, now()))
+    }
+
+    /** The enrolled payee a scanned payment request names (§3.5). */
+    @Synchronized
+    fun payRequest(text: String): JSONObject = if (ready()) JSONObject(Native.appPayRequest(handle, text)) else hold(RECOVERY)
+
+    /** Build an unsigned payment on the phone (§3.5). It is not checked yet. */
+    @Synchronized
+    fun build(request: JSONObject): JSONObject {
+        if (!ready()) return hold(RECOVERY)
+        val c = chain.get() ?: return JSONObject().put("result", "error").put("error", "Sync the chain first, on the Chain and server screen.")
+        return JSONObject(Native.appBuild(handle, request.toString(), c, now()))
+    }
+
+    /** One frame of the account to enroll (§4.1); always answers with a "state". */
+    @Synchronized
+    fun enrollFrame(frame: String): JSONObject {
+        val r = if (ready()) JSONObject(Native.appEnrollFrame(handle, frame)) else hold(RECOVERY)
+        return if (r.has("state")) r else r.put("state", "error")
+    }
+
+    /** Forget a half-finished scan of an account (§4.1, §4.5). */
+    @Synchronized
+    fun accountScanReset() {
         if (handle != 0L) Native.appBackupReset(handle)
     }
 
@@ -242,8 +338,22 @@ object Aegis {
     @Synchronized
     fun backupFrame(frame: String): JSONObject {
         val r = ledger { h, s -> Native.appBackupFrame(h, s, frame, now()) }
-        return if (r.has("state")) r else r.put("state", "error")
+        if (!r.has("state")) return r.put("state", "error")
+        if (r.getString("state") != "complete") return r
+        // A write can land although it was reported as failed: ask the store.
+        val v = view()
+        val b = v.optJSONObject("backup")
+        val kept = b != null && b.getLong("at") == r.getLong("at") && b.getBoolean("passed") == r.getBoolean("passed")
+        r.put("saved", r.getBoolean("saved") || kept)
+        unsaved = if (r.getBoolean("saved")) null else r to v.optString("enroll")
+        return r
     }
+
+    /** The last backup check of the enrolled account, if it could not be
+     * saved: the stored record is then an older one. Lost with the process. */
+    @Synchronized
+    fun unsavedCheck(): JSONObject? = unsaved?.takeIf { it.second == view().optString("enroll") }?.first
+    private var unsaved: Pair<JSONObject, String>? = null
 
     @Synchronized
     fun recoveryCard(): JSONObject =
@@ -271,11 +381,27 @@ class ChainStore(context: Context, private val vault: Vault) {
     /** Drop the snapshot: every check holds until the next sync. False if the file is still there. */
     fun forget(): Boolean {
         AtomicFile(file).delete()
+        storedAt = null
+        digest = null
         head = null
         reimported = null
         unreadable = false
         return !file.exists()
     }
+
+    /** [Aegis.uptime] when this process last stored a snapshot. Kept in memory
+     * only: after a restart the next sync sets it. */
+    private var storedAt: Long? = null
+
+    /** SHA-256 of the snapshot [storedAt] is about: the file could since have
+     * been replaced with an older sealed copy. */
+    private var digest: String? = null
+
+    fun stored(json: String) = digest == sha256(json)
+
+    private fun sha256(s: String) = hex(java.security.MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)))
+
+    fun uptime(): Long = storedAt?.let { Aegis.uptime() - it }?.takeIf { it >= 0 } ?: Long.MAX_VALUE
 
     /** Recovery used the import; the next freeze needs a new one. */
     fun consumeReimport() {
@@ -303,7 +429,8 @@ class ChainStore(context: Context, private val vault: Vault) {
         e.message ?: "not JSON"
     }
 
-    fun put(o: JSONObject): String? = try {
+    /** [began]: [Aegis.uptime] before the sync's first request, so the age is never understated. */
+    fun put(o: JSONObject, began: Long = Aegis.uptime()): String? = try {
         for (k in listOf("tip", "mtp", "synced_at", "highest_used", "used", "utxos", "confirmations", "txs")) {
             require(o.has(k)) { "missing $k" }
         }
@@ -321,6 +448,8 @@ class ChainStore(context: Context, private val vault: Vault) {
             // snapshot imported before the freeze never counts as fresh.
             reimported = if (vault.ready()) null else json
             head = null
+            storedAt = began
+            digest = sha256(json)
         } catch (e: Exception) {
             a.failWrite(out)
             throw e

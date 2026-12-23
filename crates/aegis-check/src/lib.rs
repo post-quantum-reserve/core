@@ -5,6 +5,8 @@
 //!   the owner's context and returns MATCH, WAIT, HOLD or REJECT with its findings.
 //! * [`psbt`] is the byte-level reader: PSBT v0 (BIP 174) and v2 (BIP 370) into
 //!   the decoded form [`rules`] reads, with the txids it hashed itself.
+//! * [`intake`] drops the enrolled account's own `GLOBAL_XPUB` from a wallet's
+//!   PSBT before it is read (§5.1#7).
 //! * [`tx`] parses and serializes transactions and computes txids.
 //! * [`signed`] checks what the signer returns against the approved
 //!   transaction (§5.4), with the signature hashes of [`sighash`].
@@ -30,12 +32,26 @@
 //! a command-line tool or a small dedicated device. It forbids `unsafe`.
 #![no_std]
 #![forbid(unsafe_code)]
+// This crate reads bytes an attacker may have written, so nothing outside its tests may
+// panic on them: read a slice with `get`, a slice pattern or a fixed-size array.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::string_slice,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::float_arithmetic
+    )
+)]
 
 extern crate alloc;
 
 pub mod address;
 pub mod backup;
 pub mod bip32;
+pub mod intake;
 pub mod psbt;
 pub mod receive;
 pub mod relay;

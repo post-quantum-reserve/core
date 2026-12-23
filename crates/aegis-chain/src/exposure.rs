@@ -18,7 +18,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use aegis_check::bip32::p2wpkh_script;
-use aegis_check::rules::{script_kind, Amount, Bytes, Chain, OutPoint, ScriptKind};
+use aegis_check::rules::{script_kind, Amount, Bytes, Chain, OutPoint, ScriptKind, TxOut};
 
 use crate::wallet::Snapshot;
 
@@ -126,8 +126,10 @@ fn mark_witness_keys<'a>(
 ///   (`0x02` or `0x03` prefix) whose `HASH160` P2WPKH script equals the
 ///   address (catching a spend whose funding transaction the server omitted,
 ///   when the scan keeps that spend: it must also pay an owner address or
-///   spend a known coin).
-pub fn address_exposures(snapshot: &Snapshot) -> Vec<AddressExposure> {
+///   spend a known coin), or
+/// * the script is in `recorded`, the phone's stored list of addresses whose
+///   key it has seen before (see [`keys_to_record`]).
+pub fn address_exposures(snapshot: &Snapshot, recorded: &[Bytes]) -> Vec<AddressExposure> {
     let used_scripts: BTreeSet<&[u8]> = snapshot.used.iter().map(|u| u.script.as_slice()).collect();
 
     // Single pass over snapshot.txs:
@@ -138,7 +140,7 @@ pub fn address_exposures(snapshot: &Snapshot) -> Vec<AddressExposure> {
     //   address.
     let mut coins: Vec<(OutPoint, &[u8], u64, bool)> = Vec::new();
     let mut spends: BTreeMap<OutPoint, SpendState> = BTreeMap::new();
-    let mut public_by_script: BTreeSet<&[u8]> = BTreeSet::new();
+    let mut public_by_script: BTreeSet<&[u8]> = recorded.iter().map(Vec::as_slice).collect();
 
     for wtx in &snapshot.txs {
         let is_confirmed = wtx.height.is_some();
@@ -220,17 +222,83 @@ pub fn address_exposures(snapshot: &Snapshot) -> Vec<AddressExposure> {
         .collect()
 }
 
+/// The P2WPKH scripts in `snapshot.used` whose key is public for good, for the
+/// phone to store: a confirmed transaction spends a coin on the address, or an
+/// input of any known transaction, confirmed or not, carries a key that hashes
+/// to it. An unconfirmed spend without such a key is left out, because a server
+/// can invent one. In `snapshot.used` order, each script once.
+pub fn keys_to_record(snapshot: &Snapshot) -> Vec<Bytes> {
+    let mut left: BTreeSet<&[u8]> = snapshot
+        .used
+        .iter()
+        .map(|u| u.script.as_slice())
+        .filter(|s| script_kind(s) == ScriptKind::P2wpkh)
+        .collect();
+    let mut spent: BTreeSet<OutPoint> = BTreeSet::new();
+    let mut public: BTreeSet<&[u8]> = BTreeSet::new();
+    for wtx in &snapshot.txs {
+        for inp in &wtx.tx.inputs {
+            if wtx.height.is_some() {
+                spent.insert(inp.prevout);
+            }
+            mark_witness_keys(&inp.witness, &left, &mut public);
+        }
+    }
+    for wtx in &snapshot.txs {
+        for (vout, out) in wtx.tx.outputs.iter().enumerate() {
+            let Some(vout) = u32::try_from(vout).ok() else {
+                continue;
+            };
+            let txid = wtx.txid;
+            if let Some(&s) = left.get(out.script.as_slice()) {
+                if spent.contains(&OutPoint { txid, vout }) {
+                    public.insert(s);
+                }
+            }
+        }
+    }
+    left.retain(|s| public.contains(s));
+    snapshot
+        .used
+        .iter()
+        .filter(|u| left.remove(u.script.as_slice()))
+        .map(|u| u.script.clone())
+        .collect()
+}
+
+/// Every address no new coin should go to, as far as the chain tells: those a
+/// known transaction pays, those in `recorded` (see [`keys_to_record`]), and
+/// those whose key is in an input of a known transaction, which can be missing
+/// from both when the server left the payment to them out. That last part is
+/// for P2WPKH only: a Taproot key-path input carries a signature and no key
+/// (BIP 341), and a Taproot address shows its key anyway. Change, a move and
+/// the Receive screen all use this list, so they cannot disagree. It may hold
+/// addresses of other people, and some twice.
+pub fn addresses_to_avoid(snapshot: &Snapshot, recorded: &[Bytes]) -> Vec<Bytes> {
+    let inputs = snapshot.txs.iter().flat_map(|t| &t.tx.inputs);
+    let seen = inputs
+        .flat_map(|i| &i.witness)
+        .filter_map(|w| w.as_slice().try_into().ok())
+        .map(p2wpkh_script);
+    let used = snapshot.used.iter().map(|u| u.script.clone());
+    used.chain(recorded.iter().cloned()).chain(seen).collect()
+}
+
 /// Account-wide coin totals over `snapshot` for an enrolled account of script
-/// type `kind`.
+/// type `kind`. `recorded` is as for [`address_exposures`].
 ///
 /// Returns `None` if `kind` is neither [`ScriptKind::P2wpkh`] nor
 /// [`ScriptKind::P2tr`]. Only entries in `snapshot.used` whose script matches
 /// `kind` are counted, and each distinct script is counted at most once.
-pub fn account_exposure(snapshot: &Snapshot, kind: ScriptKind) -> Option<AccountExposure> {
+pub fn account_exposure(
+    snapshot: &Snapshot,
+    kind: ScriptKind,
+    recorded: &[Bytes],
+) -> Option<AccountExposure> {
     if !matches!(kind, ScriptKind::P2wpkh | ScriptKind::P2tr) {
         return None;
     }
-    let addrs = address_exposures(snapshot);
+    let addrs = address_exposures(snapshot, recorded);
     let mut seen: BTreeSet<&[u8]> = BTreeSet::new();
     match kind {
         ScriptKind::P2wpkh => {
@@ -305,32 +373,35 @@ where
         return Vec::new();
     }
 
-    let mut candidate_coins: Vec<(OutPoint, &[u8], u64)> = Vec::new();
-    // How many known transactions spend each outpoint, the planned one included.
-    let mut spenders: BTreeMap<OutPoint, usize> =
-        planned_outpoints.iter().map(|op| (*op, 1)).collect();
+    for (_, out) in coins_remaining(snapshot, &planned_outpoints) {
+        if let Some(sum) = remaining_by_script.get_mut(out.script.as_slice()) {
+            *sum = sum.saturating_add(out.value as Amount);
+        }
+    }
 
-    for wtx in &snapshot.txs {
-        let replaced = wtx.height.is_none()
-            && (wtx.tx.inputs.iter()).any(|i| planned_outpoints.contains(&i.prevout));
-        for (vout, out) in wtx.tx.outputs.iter().enumerate() {
-            if !replaced && remaining_by_script.contains_key(out.script.as_slice()) {
-                let Some(vout_u32) = u32::try_from(vout).ok() else {
-                    continue;
-                };
-                candidate_coins.push((
-                    OutPoint {
-                        txid: wtx.txid,
-                        vout: vout_u32,
-                    },
-                    out.script.as_slice(),
-                    out.value,
-                ));
+    let mut out = Vec::new();
+    for script in script_order {
+        if let Some(&amount) = remaining_by_script.get(&script) {
+            if amount > 0 {
+                out.push(LeftBehind { script, amount });
             }
         }
-        for inp in &wtx.tx.inputs {
-            *spenders.entry(inp.prevout).or_insert(0) += 1;
-        }
+    }
+    out
+}
+
+/// Every known coin, the owner's or not, that a payment spending `planned`
+/// would leave unspent, by the rules of [`coins_left_behind`]. Coin selection
+/// ranks addresses by the same list, so the two cannot disagree about a kind
+/// of coin.
+pub(crate) fn coins_remaining<'a>(
+    snapshot: &'a Snapshot,
+    planned: &BTreeSet<OutPoint>,
+) -> Vec<(OutPoint, &'a TxOut)> {
+    // How many known transactions spend each outpoint, the planned one included.
+    let mut spenders: BTreeMap<OutPoint, usize> = planned.iter().map(|op| (*op, 1)).collect();
+    for inp in snapshot.txs.iter().flat_map(|t| &t.tx.inputs) {
+        *spenders.entry(inp.prevout).or_insert(0) += 1;
     }
 
     let mut gone: BTreeSet<OutPoint> = BTreeSet::new();
@@ -344,22 +415,22 @@ where
         }
     }
 
-    for (op, script, value) in candidate_coins {
-        if planned_outpoints.contains(&op) || gone.contains(&op) {
+    let mut remaining = Vec::new();
+    for wtx in &snapshot.txs {
+        let replaced =
+            wtx.height.is_none() && (wtx.tx.inputs.iter()).any(|i| planned.contains(&i.prevout));
+        if replaced {
             continue;
         }
-        if let Some(sum) = remaining_by_script.get_mut(script) {
-            *sum = sum.saturating_add(value as Amount);
-        }
-    }
-
-    let mut out = Vec::new();
-    for script in script_order {
-        if let Some(&amount) = remaining_by_script.get(&script) {
-            if amount > 0 {
-                out.push(LeftBehind { script, amount });
+        for (vout, out) in (0u32..).zip(&wtx.tx.outputs) {
+            let op = OutPoint {
+                txid: wtx.txid,
+                vout,
+            };
+            if !planned.contains(&op) && !gone.contains(&op) {
+                remaining.push((op, out));
             }
         }
     }
-    out
+    remaining
 }

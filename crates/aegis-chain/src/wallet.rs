@@ -8,7 +8,8 @@ use alloc::vec::Vec;
 
 use aegis_check::bip32::{Enrollment, MAX_ACCOUNT_KEYS};
 use aegis_check::rules::{Account, Bytes, Chain, ChainState, OutPoint, PerChain, TxOut, Txid};
-use aegis_check::tx::{parse_tx, Tx};
+use aegis_check::signed::EarlierTx;
+use aegis_check::tx::{parse_tx, Tx, TxIn};
 use sha2::{Digest, Sha256};
 
 use crate::chain::{Checkpoint, HeaderChain};
@@ -39,6 +40,8 @@ pub struct Config {
     /// (regtest, where blocks are mined on demand).
     pub max_tip_age: Option<u64>,
     /// Most transaction bytes one sync downloads. More is `Error::TooMuchData`.
+    /// Here and in the next two, a transaction whose parsed form takes over
+    /// six times its size in memory counts for a sixth of that memory.
     pub max_sync_bytes: usize,
     /// Most raw transaction bytes the snapshot keeps (and `encode` stores),
     /// cached or new. More is `Error::TooMuchData`, so a server padding a
@@ -56,6 +59,31 @@ pub struct Config {
 /// Largest transaction accepted from a server: a standard transaction's
 /// weight limit (400,000 weight units) cannot exceed this many bytes.
 pub const MAX_TX_BYTES: usize = 400_000;
+
+/// What a transaction counts for against every limit on transaction bytes in
+/// [`Config`]: its size or, if larger, a sixth of the memory it takes with its
+/// parsed form. An ordinary transaction counts for its size. One made of
+/// empty outputs or empty witness items, a few bytes each, would otherwise
+/// take many times the limit once parsed. So `n` bytes of any limit hold
+/// transactions that take at most about `6 n` bytes of memory, their Merkle
+/// proofs aside. A sync can hold up to three such amounts at once: the old
+/// snapshot, the transactions kept so far and the ones downloaded.
+fn held_size(raw: &[u8], tx: &Tx) -> usize {
+    use core::mem::size_of;
+    // What an allocator may add to a small allocation of its own.
+    const EACH: usize = 16;
+    let items: usize = tx.inputs.iter().map(|i| i.witness.len()).sum();
+    // An entry in the lists by txid, or by script, that a scan builds.
+    const INDEXED: usize = 32;
+    // The raw bytes, and the scripts and witness items again in `tx`.
+    let memory = 2 * raw.len()
+        + size_of::<WalletTx>()
+        + 2 * INDEXED
+        + tx.inputs.len() * (size_of::<TxIn>() + EACH)
+        + tx.outputs.len() * (size_of::<TxOut>() + EACH + INDEXED)
+        + items * (size_of::<Vec<u8>>() + EACH);
+    raw.len().max(memory / 6)
+}
 
 impl Config {
     /// The limits `init` and `decode` both enforce.
@@ -290,6 +318,42 @@ impl Snapshot {
         out
     }
 
+    /// The transactions that spend a known coin of the owner, for the
+    /// comparison of signature nonces (§5.4 step 6,
+    /// `aegis_check::signed::check_signed_with_history`). Unconfirmed ones are
+    /// included and marked. A coin counts as the owner's when its transaction
+    /// is in this snapshot too, so its txid proves the output.
+    ///
+    /// This is what the server showed, not the whole history: it can leave a
+    /// transaction out, and it can alter a witness, which neither a txid nor
+    /// an inclusion proof covers.
+    pub fn earlier_spends(&self) -> Vec<EarlierTx<'_>> {
+        let used: BTreeSet<&[u8]> = self.used.iter().map(|u| u.script.as_slice()).collect();
+        let mut coins: BTreeMap<OutPoint, &TxOut> = BTreeMap::new();
+        for t in &self.txs {
+            for (vout, o) in t.tx.outputs.iter().enumerate() {
+                if used.contains(o.script.as_slice()) {
+                    let vout = vout as u32;
+                    coins.insert(OutPoint { txid: t.txid, vout }, o);
+                }
+            }
+        }
+        self.txs
+            .iter()
+            .map(|t| EarlierTx {
+                tx: &t.tx,
+                funding: t
+                    .tx
+                    .inputs
+                    .iter()
+                    .map(|i| coins.get(&i.prevout).copied())
+                    .collect(),
+                confirmed: t.height.is_some(),
+            })
+            .filter(|e| e.funding.iter().any(Option::is_some))
+            .collect()
+    }
+
     /// Full verified transactions held in this snapshot, for P2WPKH
     /// `NON_WITNESS_UTXO` reconstruction during Relay PSBT rebuilds
     /// (`aegis_check::relay::rebuild`).
@@ -445,8 +509,10 @@ pub struct ChainSource {
     enrollment: Enrollment,
     cfg: Config,
     chain: HeaderChain,
-    /// The snapshot's transactions double as the download cache (a txid
-    /// fixes the bytes, so they never go stale); no second copy is kept.
+    /// The snapshot's transactions double as the download cache; no second
+    /// copy is kept. A txid fixes everything but the scriptSigs' and
+    /// witnesses' signatures, so one that a server altered stays until the
+    /// store is dropped (see `Snapshot::earlier_spends`).
     snapshot: Snapshot,
     /// One past the highest index any sync found used on each chain. Every
     /// scan covers at least these, whatever the window. Never lowered, so
@@ -580,9 +646,9 @@ impl ChainSource {
         let mut budget = self.cfg.max_sync_bytes;
         let mut examined = self.cfg.max_examined_bytes;
         let mut kept_bytes: usize = 0;
-        // Kept transactions by txid, and whether a confirmed one pays a script.
+        // Kept transactions by txid, and the scripts a confirmed one pays.
         let mut kept: BTreeMap<Txid, usize> = BTreeMap::new();
-        let mut paid: BTreeMap<Bytes, bool> = BTreeMap::new();
+        let mut paid: BTreeSet<Bytes> = BTreeSet::new();
         // Verified this sync but not kept (yet): another script may need them.
         let mut spare: BTreeMap<Txid, (Vec<u8>, Tx)> = BTreeMap::new();
         let cache: BTreeMap<Txid, &WalletTx> =
@@ -612,18 +678,26 @@ impl ChainSource {
                     let (raw, tx) = if let Some(f) = spare.remove(&item.txid) {
                         f
                     } else if let Some(w) = cache.get(&item.txid) {
-                        // Verified when it was kept; a txid fixes the bytes.
+                        // Verified against its txid when it was kept.
                         (w.raw.clone(), w.tx.clone())
                     } else {
                         let r = src.transaction(&item.txid)?;
                         if r.len() > MAX_TX_BYTES {
                             return Err(Error::TooMuchData);
                         }
-                        budget = budget.checked_sub(r.len()).ok_or(Error::TooMuchData)?;
+                        // Before it is parsed, and again by its parsed size.
+                        if r.len() > budget {
+                            return Err(Error::TooMuchData);
+                        }
                         let tx = verified_tx(&item.txid, &r)?;
+                        budget = budget
+                            .checked_sub(held_size(&r, &tx))
+                            .ok_or(Error::TooMuchData)?;
                         (r, tx)
                     };
-                    examined = examined.checked_sub(raw.len()).ok_or(Error::TooMuchData)?;
+                    examined = examined
+                        .checked_sub(held_size(&raw, &tx))
+                        .ok_or(Error::TooMuchData)?;
                     fresh.push((item, raw, tx));
                 }
                 // Payers of this script, then spenders of an output paying it
@@ -689,11 +763,11 @@ impl ChainSource {
                         (None, None)
                     };
                     kept_bytes = kept_bytes
-                        .checked_add(raw.len())
+                        .checked_add(held_size(&raw, &tx))
                         .filter(|k| *k <= self.cfg.max_kept_bytes)
                         .ok_or(Error::TooMuchData)?;
-                    for o in &tx.outputs {
-                        *paid.entry(o.script.clone()).or_insert(false) |= height.is_some();
+                    if height.is_some() {
+                        paid.extend(tx.outputs.iter().map(|o| o.script.clone()));
                     }
                     kept.insert(item.txid, txs.len());
                     txs.push(WalletTx {
@@ -704,7 +778,7 @@ impl ChainSource {
                         proof,
                     });
                 }
-                if paid.get(&script) == Some(&true) {
+                if paid.contains(&script) {
                     h = Some(i as u32);
                 }
                 i += 1;
@@ -802,11 +876,11 @@ impl ChainSource {
                 return Err(bad("tx size"));
             }
             let raw = raw.to_vec();
+            let tx = parse_tx(&raw, true).map_err(|_| bad("tx"))?;
             kept_bytes = kept_bytes
-                .checked_add(raw.len())
+                .checked_add(held_size(&raw, &tx))
                 .filter(|k| *k <= cfg.max_kept_bytes)
                 .ok_or_else(|| bad("kept bytes"))?;
-            let tx = parse_tx(&raw, true).map_err(|_| bad("tx"))?;
             let txid = tx.txid();
             let (height, proof) = match r.take(1)?[0] {
                 0 => (None, None),

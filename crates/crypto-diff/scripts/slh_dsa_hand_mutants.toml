@@ -1,0 +1,21 @@
+# Hand-written mutants for scripts/slh_dsa_hand_mutants.py: each entry is
+# [file, text, replacement]. Where the text occurs more than once, the last
+# occurrence is replaced (in fips205's slh.rs, verification follows signing).
+[slh.hand]
+"hand: idx_tree not reduced" = ["vendor/slh-dsa/src/util.rs", "let idx_tree = u64::from_be_bytes(idx_tree_bytes) & mask;", "let idx_tree = u64::from_be_bytes(idx_tree_bytes);"]
+"hand: idx_tree kept in 32 bits" = ["vendor/slh-dsa/src/util.rs", "let idx_tree = u64::from_be_bytes(idx_tree_bytes) & mask;", "let idx_tree = u64::from_be_bytes(idx_tree_bytes) & mask & 0xffff_ffff;"]
+"hand: idx_leaf not reduced" = ["vendor/slh-dsa/src/util.rs", "let idx_leaf = u32::from_be_bytes(idx_leaf_bytes) & ((1 << P::HPrime::USIZE) - 1);", "let idx_leaf = u32::from_be_bytes(idx_leaf_bytes);"]
+"hand: context length wraps" = ["vendor/slh-dsa/src/verifying_key.rs", "let ctx_len = u8::try_from(ctx.len()).map_err(|_| Error::new())?;", "let ctx_len = ctx.len() as u8;"]
+"hand: root compared on its first byte" = ["vendor/slh-dsa/src/hypertree.rs", "&root == pk_root", "root[0] == pk_root[0]"]
+"hand: root compared on its first 15 bytes" = ["vendor/slh-dsa/src/hypertree.rs", "&root == pk_root", "root[..15] == pk_root[..15]"]
+"hand: longer signature accepted" = ["vendor/slh-dsa/src/signature_encoding.rs", "if bytes.len() != P::SigLen::USIZE {", "if bytes.len() < P::SigLen::USIZE {"]
+"hand: signature length not checked" = ["vendor/slh-dsa/src/signature_encoding.rs", "if bytes.len() != P::SigLen::USIZE {", "if false {"]
+
+[fips.hand]
+"hand: idx_tree not reduced" = ["vendor/fips205/src/slh.rs", "let idx_tree = helpers::to_int(tmp_idx_tree, (h32 - h32 / d32).div_ceil(8))\n        & (u64::MAX >> (64 - (h32 - h32 / d32)));", "let idx_tree = helpers::to_int(tmp_idx_tree, (h32 - h32 / d32).div_ceil(8));"]
+"hand: idx_tree kept in 32 bits" = ["vendor/fips205/src/slh.rs", "& (u64::MAX >> (64 - (h32 - h32 / d32)));", "& (u64::MAX >> (64 - (h32 - h32 / d32))) & 0xffff_ffff;"]
+"hand: idx_leaf not reduced" = ["vendor/fips205/src/slh.rs", "helpers::to_int(tmp_idx_leaf, h32.div_ceil(8 * d32)) & (u64::MAX >> (64 - h32 / d32));", "helpers::to_int(tmp_idx_leaf, h32.div_ceil(8 * d32));"]
+"hand: context length not checked" = ["vendor/fips205/src/lib.rs", "            fn verify(&self, m: &[u8], sig_bytes: &[u8; SIG_LEN], ctx: &[u8]) -> bool {\n                if ctx.len() > 255 {", "            fn verify(&self, m: &[u8], sig_bytes: &[u8; SIG_LEN], ctx: &[u8]) -> bool {\n                if false {"]
+"hand: root compared on its first byte" = ["vendor/fips205/src/hypertree.rs", "node == *pk_root", "node[0] == pk_root[0]"]
+"hand: root compared on its first 15 bytes" = ["vendor/fips205/src/hypertree.rs", "node == *pk_root", "node[..15] == pk_root[..15]"]
+"hand: wrapper reads the first 7,856 bytes" = ["crates/crypto-diff/src/slh_dsa.rs", "                if pk.len() != PK_LEN || sig.len() != SIG_LEN {\n                    return false;\n                }\n                let pk = fips205::$fips::PublicKey::try_from_bytes(pk.try_into().unwrap()).unwrap();\n                pk.verify(msg, sig.try_into().unwrap(), ctx)", "                if pk.len() != PK_LEN || sig.len() < SIG_LEN {\n                    return false;\n                }\n                let pk = fips205::$fips::PublicKey::try_from_bytes(pk.try_into().unwrap()).unwrap();\n                pk.verify(msg, sig[..SIG_LEN].try_into().unwrap(), ctx)"]

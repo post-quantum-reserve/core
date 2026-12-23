@@ -13,6 +13,12 @@ Generates and cross-verifies against a live bitcoind / bitcoin-cli daemon:
      Bitcoin Core 29.0 decodepsbt and analyzepsbt oracle outputs across P2WPKH,
      P2TR key-path, all P01 cases, and malformed PSBTs.
 
+With the argument `psbt-fields` it runs Bitcoin Core 32.1 instead and writes only
+  4. tests/data/core_32_1_psbt_fields.json
+     Bitcoin Core 32.1 decodepsbt and analyzepsbt output for PSBTs that carry
+     every key type, as PSBT v0 and v2, and for the PSBT v2 form of the valid
+     cases in 3 (read from the committed file).
+
 Stdlib Python 3.12 only; zero third-party packages.
 """
 
@@ -1792,25 +1798,435 @@ def build_differential_corpus(
             }
         )
 
+    return {
+        "schema_version": 1,
+        "provenance": core_provenance(core),
+        "valid_cases": valid_cases,
+        "p01_cases": p01_core_summary,
+        "malformed_cases": malformed_cases,
+    }
+
+
+# ---------------------------------------------------------------------------
+# 4. Bitcoin Core 32.1 PSBT field corpus: every key type, PSBT v0 and v2
+# ---------------------------------------------------------------------------
+#
+# Core reads PSBT v2 (BIP 370) since 32.1. This corpus is written by its own
+# command (`gen_core_fixtures.py psbt-fields`), so the 29.0 recordings above
+# stay as they are.
+
+Record = tuple[bytes, bytes]
+
+
+def ser_maps(global_map: list[Record], maps: list[list[Record]]) -> bytes:
+    buf = bytearray(b"psbt\xff")
+    for m in [global_map, *maps]:
+        for k, v in sorted(m, key=lambda kv: kv[0]):
+            buf.extend(var_bytes(k))
+            buf.extend(var_bytes(v))
+        buf.append(0x00)
+    return bytes(buf)
+
+
+class ByteReader:
+    def __init__(self, raw: bytes) -> None:
+        self.raw = raw
+        self.pos = 0
+
+    def take(self, n: int) -> bytes:
+        out = self.raw[self.pos : self.pos + n]
+        assert len(out) == n, "truncated"
+        self.pos += n
+        return out
+
+    def compact(self) -> int:
+        first = self.take(1)[0]
+        width = {0xFD: 2, 0xFE: 4, 0xFF: 8}.get(first)
+        return first if width is None else int.from_bytes(self.take(width), "little")
+
+    def var(self) -> bytes:
+        return self.take(self.compact())
+
+    def map(self) -> list[Record]:
+        out = []
+        while key := self.var():
+            out.append((key, self.var()))
+        return out
+
+
+class PsbtFields:
+    """An unsigned transaction and the PSBT records around it, written as v0 or v2.
+
+    `ins` holds (previous txid, vout, sequence, records), `outs` (amount, script,
+    records). `v2_global` and `v2_ins` hold records only the v2 form carries.
+    A sequence of None leaves PSBT_IN_SEQUENCE out of the v2 form.
+    """
+
+    def __init__(
+        self,
+        ins: list[tuple[bytes, int, int | None, list[Record]]],
+        outs: list[tuple[int, bytes, list[Record]]],
+        locktime: int = 0,
+        global_extra: list[Record] | None = None,
+        v2_global: list[Record] | None = None,
+        v2_ins: list[list[Record]] | None = None,
+    ) -> None:
+        self.ins = ins
+        self.outs = outs
+        self.locktime = locktime
+        self.global_extra = global_extra or []
+        self.v2_global = v2_global
+        self.v2_ins = v2_ins or [[] for _ in ins]
+
+    @staticmethod
+    def from_v0(raw: bytes) -> PsbtFields:
+        r = ByteReader(raw)
+        assert r.take(5) == b"psbt\xff"
+        gmap = dict(r.map())
+        t = ByteReader(gmap.pop(b"\x00"))
+        assert not gmap and t.take(4) == struct.pack("<I", 2)
+        vin = []
+        for _ in range(t.compact()):
+            txid, vout = t.take(32), int.from_bytes(t.take(4), "little")
+            assert t.var() == b""
+            vin.append((txid, vout, int.from_bytes(t.take(4), "little")))
+        vout_list = [(int.from_bytes(t.take(8), "little"), t.var()) for _ in range(t.compact())]
+        locktime = int.from_bytes(t.take(4), "little")
+        ins: list[tuple[bytes, int, int | None, list[Record]]] = [(*i, r.map()) for i in vin]
+        outs = [(*o, r.map()) for o in vout_list]
+        assert r.pos == len(raw)
+        return PsbtFields(ins, outs, locktime)
+
+    def v0(self) -> bytes:
+        utx = ser_tx_no_witness(
+            2,
+            [(txid, n, b"", 0xFFFFFFFF if seq is None else seq) for txid, n, seq, _ in self.ins],
+            [(val, spk) for val, spk, _ in self.outs],
+            self.locktime,
+        )
+        return ser_maps(
+            [(b"\x00", utx), *self.global_extra],
+            [recs for *_, recs in self.ins] + [recs for *_, recs in self.outs],
+        )
+
+    def v2(self) -> bytes:
+        # BIP 370: TX_VERSION 02, FALLBACK_LOCKTIME 03, INPUT_COUNT 04,
+        # OUTPUT_COUNT 05, VERSION fb; input PREVIOUS_TXID 0e, OUTPUT_INDEX 0f,
+        # SEQUENCE 10; output AMOUNT 03, SCRIPT 04.
+        v2_global = self.v2_global
+        if v2_global is None:
+            v2_global = [(b"\x03", struct.pack("<I", self.locktime))]
+        in_maps = []
+        for (txid, n, seq, recs), extra in zip(self.ins, self.v2_ins, strict=True):
+            m = [(b"\x0e", txid), (b"\x0f", struct.pack("<I", n)), *recs, *extra]
+            if seq is not None:
+                m.append((b"\x10", struct.pack("<I", seq)))
+            in_maps.append(m)
+        return ser_maps(
+            [
+                (b"\x02", struct.pack("<I", 2)),
+                (b"\x04", compact_size(len(self.ins))),
+                (b"\x05", compact_size(len(self.outs))),
+                (b"\xfb", struct.pack("<I", 2)),
+                *v2_global,
+                *self.global_extra,
+            ],
+            in_maps
+            + [
+                [(b"\x03", struct.pack("<Q", val)), (b"\x04", spk), *recs]
+                for val, spk, recs in self.outs
+            ],
+        )
+
+    def signable(self) -> PsbtFields:
+        """The same transaction with only the records Core needs to sign it."""
+        keep = (b"\x01", b"\x17")  # WITNESS_UTXO, TAP_INTERNAL_KEY
+        return PsbtFields(
+            [(t, n, s, [r for r in recs if r[0] in keep]) for t, n, s, recs in self.ins],
+            [(val, spk, []) for val, spk, _ in self.outs],
+            self.locktime,
+            None,
+            self.v2_global,
+            self.v2_ins,
+        )
+
+
+def every_input_record(party: ExtPrivKey) -> list[Record]:
+    """One well-formed record for each input key type that is neither a UTXO,
+    a sighash type, a derivation, an internal key nor v2-only."""
+    pk, pk2 = party.child(20).pub, party.child(21).pub
+    leaf = sha256(b"aegis-psbt-fields-leaf")
+    der_sig = bytes.fromhex("300602010102010101")
+    return [
+        (b"\x02" + pk, der_sig),  # PARTIAL_SIG
+        (b"\x04", b"\x51"),  # REDEEM_SCRIPT
+        (b"\x05", b"\x52"),  # WITNESS_SCRIPT
+        (b"\x07", b"\x01\x51"),  # FINAL_SCRIPTSIG
+        (b"\x08", b"\x01\x02\xab\xcd"),  # FINAL_SCRIPTWITNESS
+        (b"\x0a" + ripemd160(b"p"), b"p"),  # RIPEMD160
+        (b"\x0b" + sha256(b"p"), b"p"),  # SHA256
+        (b"\x0c" + hash160(b"p"), b"p"),  # HASH160
+        (b"\x0d" + sha256d(b"p"), b"p"),  # HASH256
+        (b"\x13", b"\x11" * 64),  # TAP_KEY_SIG
+        (b"\x14" + pk[1:] + leaf, b"\x22" * 64),  # TAP_SCRIPT_SIG
+        (b"\x15" + b"\xc0" + pk[1:], b"\x51\xc0"),  # TAP_LEAF_SCRIPT
+        (b"\x18", leaf),  # TAP_MERKLE_ROOT
+        (b"\x1a" + pk, pk + pk2),  # MUSIG2_PARTICIPANT_PUBKEYS
+        (b"\x1b" + pk + pk2, pk + pk2),  # MUSIG2_PUB_NONCE
+        (b"\x1c" + pk + pk2, b"\x33" * 32),  # MUSIG2_PARTIAL_SIG
+        (b"\x7a\x01", b"unknown"),
+        (b"\xfd\x00\x01\x02", b"three-byte key type 0x100"),
+        (b"\xfc\x05aegis\x00", b"proprietary"),
+    ]
+
+
+def every_output_record(party: ExtPrivKey) -> list[Record]:
+    pk, pk2 = party.child(22).pub, party.child(23).pub
+    return [
+        (b"\x00", b"\x51"),  # REDEEM_SCRIPT
+        (b"\x01", b"\x52"),  # WITNESS_SCRIPT
+        (b"\x06", b"\x00\xc0\x01\x51"),  # TAP_TREE
+        (b"\x08" + pk, pk + pk2),  # MUSIG2_PARTICIPANT_PUBKEYS
+        (b"\x7b", b"unknown"),
+        (b"\xfd\x01\x01", b"three-byte key type 0x101"),
+        (b"\xfc\x05aegis\x01", b"proprietary"),
+    ]
+
+
+def build_psbt_fields_corpus(core: CoreNode) -> dict[str, object]:
+    master = ExtPrivKey.from_seed(sha256(b"aegis-core29-differential-seed-v1"))
+    tap_rec = ExtPrivKey.from_seed(sha256(b"aegis-bip86-taproot-recording-seed-v1"))
+    party = ExtPrivKey.from_seed(sha256(b"aegis-core29-diff-recipients-v1"))
+    fp = master.fingerprint()
+    paths = {
+        "p2wpkh": [84 + HARDENED, 1 + HARDENED, HARDENED],
+        "p2tr": [86 + HARDENED, 1 + HARDENED, HARDENED],
+    }
+    accts = {kind: master.derive_path(path) for kind, path in paths.items()}
+
+    descriptors = []
+    for body in (
+        f"wpkh({accts['p2wpkh'].tprv()}/0/*)",
+        f"tr({accts['p2tr'].tprv()}/0/*)",
+        f"tr({tap_rec.derive_path(paths['p2tr']).tprv()}/0/*)",
+    ):
+        info = core.call_json("getdescriptorinfo", body)
+        assert isinstance(info, dict)
+        descriptors.append(f"{body}#{info['checksum']}")
+
+    def unsigned_tx(fields: PsbtFields) -> object:
+        """Core's own unsigned transaction for a v2 PSBT, which decodepsbt does
+        not show: Core signs the PSBT and extracts the transaction. The txid does
+        not cover the witnesses."""
+        res = core.call_json(
+            "descriptorprocesspsbt",
+            base64.b64encode(fields.signable().v2()).decode("ascii"),
+            json.dumps(descriptors),
+        )
+        assert isinstance(res, dict) and res["complete"] is True, res
+        tx = core.call_json("decoderawtransaction", res["hex"])
+        assert isinstance(tx, dict)
+        for vin in tx["vin"]:
+            del vin["txinwitness"]  # random signature nonces
+        return {k: tx[k] for k in ("txid", "version", "locktime", "vin", "vout")}
+
+    cases: list[dict[str, object]] = []
+
+    def record(name: str, profile: str, version: int, fields: PsbtFields) -> None:
+        b64 = base64.b64encode(fields.v2() if version == 2 else fields.v0()).decode("ascii")
+        case: dict[str, object] = {
+            "name": f"{name}_v{version}",
+            "profile": profile,
+            "psbt_base64": b64,
+            "core_decodepsbt": core.call_json("decodepsbt", b64),
+            "core_analyzepsbt": core.call_json("analyzepsbt", b64),
+        }
+        if version == 2:
+            case["core_unsigned_tx"] = unsigned_tx(fields)
+        cases.append(case)
+
+    # The nine 29.0 cases, rewritten as PSBT v2.
+    corpus29 = json.loads((DATA_DIR / "core_29_0_differential.json").read_text(encoding="utf-8"))
+    for c in corpus29["valid_cases"]:
+        raw = base64.b64decode(c["psbt_base64"])
+        fields = PsbtFields.from_v0(raw)
+        assert fields.v0() == raw, c["name"]
+        record(c["name"], c["profile"], 2, fields)
+
+    for kind, acct in accts.items():
+        taproot = kind == "p2tr"
+        keys = [acct.child(0).child(i) for i in (0, 1)]
+        change = acct.child(1).child(0)
+
+        def script(node: ExtPrivKey) -> bytes:
+            return p2tr_script(node.pub) if taproot else p2wpkh_script(node.pub)
+
+        def wpkh_deriv(tag: bytes, node: ExtPrivKey, tail: list[int]) -> Record:
+            return (tag + node.pub, bip32_origin_val(fp, paths[kind] + tail))
+
+        def tap_derivs(tag: bytes, ik: bytes, node: ExtPrivKey, tail: list[int]) -> list[Record]:
+            return [
+                (ik, node.pub[1:]),
+                (tag + node.pub[1:], tap_bip32_origin_val(fp, paths[kind] + tail)),
+            ]
+
+        funding = [make_funding_tx(51 + i, [(100_000, script(k))]) for i, k in enumerate(keys)]
+
+        def honest_in(i: int) -> list[Record]:
+            recs = [(b"\x00", funding[i][0]), (b"\x01", ser_txout(100_000, script(keys[i])))]
+            if taproot:
+                return recs + tap_derivs(b"\x16", b"\x17", keys[i], [0, i])
+            return [*recs, wpkh_deriv(b"\x06", keys[i], [0, i])]
+
+        honest_out = (
+            tap_derivs(b"\x07", b"\x05", change, [1, 0])
+            if taproot
+            else [wpkh_deriv(b"\x02", change, [1, 0])]
+        )
+        payee = p2wpkh_script(party.child(0).pub)
+
+        def payment(
+            seqs: tuple[int | None, int | None] = (0xFFFFFFFE, 0xFFFFFFFE),
+            extra_in: list[Record] | None = None,
+            extra_out: list[Record] | None = None,
+            **kw: object,
+        ) -> PsbtFields:
+            # Extra records go on the first input and the first output only, so a
+            # reader that mixes up maps is caught too.
+            return PsbtFields(
+                [
+                    (funding[0][1], 0, seqs[0], honest_in(0) + (extra_in or [])),
+                    (funding[1][1], 0, seqs[1], honest_in(1)),
+                ],
+                [(60_000, payee, extra_out or []), (139_000, script(change), honest_out)],
+                **kw,  # type: ignore[arg-type]
+            )
+
+        # Every key type at once. The other script type's derivations are included.
+        extra_in = [(b"\x03", struct.pack("<I", 1)), *every_input_record(party)]
+        extra_out = every_output_record(party)
+        if taproot:
+            extra_in.append(wpkh_deriv(b"\x06", keys[0], [0, 0]))
+            extra_out.append(wpkh_deriv(b"\x02", keys[1], [0, 1]))
+            extra_out += tap_derivs(b"\x07", b"\x05", keys[1], [0, 1])
+        else:
+            extra_in += tap_derivs(b"\x16", b"\x17", keys[0], [0, 0])
+            extra_out.append(wpkh_deriv(b"\x02", keys[1], [0, 1]))
+            extra_out += tap_derivs(b"\x07", b"\x05", keys[1], [0, 1])
+        global_extra = [
+            (
+                b"\x01"
+                + bytes.fromhex("043587cf")
+                + bytes([acct.depth])
+                + acct.parent_fp
+                + struct.pack(">I", acct.child_num)
+                + acct.chain_code
+                + acct.pub,
+                bip32_origin_val(fp, paths[kind]),
+            ),
+            (b"\x7c", b"unknown"),
+            (b"\xfd\x02\x01", b"three-byte key type 0x102"),
+            (b"\xfc\x05aegis\x02", b"proprietary"),
+        ]
+        height, later = struct.pack("<I", 210), struct.pack("<I", 1_799_990_000)
+        locks = [[(b"\x11", later), (b"\x12", height)], []]
+        record(
+            f"{kind}_every_key_type",
+            kind,
+            0,
+            payment(extra_in=extra_in, extra_out=extra_out, global_extra=global_extra),
+        )
+        record(
+            f"{kind}_every_key_type",
+            kind,
+            2,
+            payment(
+                extra_in=extra_in,
+                extra_out=extra_out,
+                global_extra=global_extra,
+                v2_global=[(b"\x03", struct.pack("<I", 7)), (b"\x06", b"\x07")],
+                v2_ins=locks,
+            ),
+        )
+
+        # PSBT v2 fields an honest payment can carry (BIP 370).
+        record(f"{kind}_no_optional_v2_field", kind, 2, payment((None, None), v2_global=[]))
+        record(
+            f"{kind}_tx_modifiable_zero",
+            kind,
+            2,
+            payment(v2_global=[(b"\x03", struct.pack("<I", 195)), (b"\x06", b"\x00")]),
+        )
+        for bit in (1, 2, 4):
+            record(
+                f"{kind}_tx_modifiable_{bit}",
+                kind,
+                2,
+                payment(v2_global=[(b"\x06", bytes([bit]))]),
+            )
+        # The required locktimes win over the fallback, and height over time
+        # when every input allows both.
+        t1, t2 = (struct.pack("<I", 1_799_990_000 + i) for i in (0, 5))
+        h1, h2 = (struct.pack("<I", 210 + i) for i in (0, 5))
+        fallback = [(b"\x03", struct.pack("<I", 7))]
+        for name, v2_ins in (
+            ("height", [[(b"\x12", h2)], [(b"\x12", h1)]]),
+            ("time", [[(b"\x11", t1)], [(b"\x11", t2)]]),
+            ("height_and_time", [[(b"\x11", t2), (b"\x12", h1)], [(b"\x11", t1), (b"\x12", h2)]]),
+            ("time_forced_by_one_input", [[(b"\x11", t1), (b"\x12", h1)], [(b"\x11", t2)]]),
+        ):
+            record(
+                f"{kind}_required_{name}", kind, 2, payment(v2_global=fallback, v2_ins=v2_ins)
+            )
+
+    # PSBT v2 bytes both readers must refuse.
+    good = payment()
+    txid = good.ins[0][0]
+    two = struct.pack("<I", 2)
+
+    def broken_in(records: list[Record]) -> bytes:
+        return ser_maps(
+            [(b"\x02", two), (b"\x04", b"\x01"), (b"\x05", b"\x00"), (b"\xfb", two)],
+            [records],
+        )
+
+    prev = [(b"\x0e", txid), (b"\x0f", b"\x00" * 4)]
+    malformed_cases = []
+    for name, bad in (
+        ("v2_missing_previous_txid", broken_in(prev[1:])),
+        ("v2_missing_output_index", broken_in(prev[:1])),
+        ("v2_previous_txid_31_bytes", broken_in([(b"\x0e", txid[1:]), prev[1]])),
+        ("v2_output_index_with_key_data", broken_in([prev[0], (b"\x0f\x00", b"\x00" * 4)])),
+        ("v2_duplicate_previous_txid", broken_in([prev[0], *prev])),
+        ("v2_time_locktime_is_a_height", broken_in([*prev, (b"\x11", height)])),
+        ("v2_height_locktime_is_a_time", broken_in([*prev, (b"\x12", later)])),
+        ("v2_truncated", good.v2()[:-1]),
+        ("v2_trailing_byte", good.v2() + b"\x00"),
+    ):
+        b64 = base64.b64encode(bad).decode("ascii")
+        ok, err = core.try_call_json("decodepsbt", b64)
+        assert not ok, f"expected Bitcoin Core to reject {name}"
+        malformed_cases.append({"name": name, "psbt_base64": b64, "core_error": str(err)})
+
+    return {
+        "schema_version": 1,
+        "provenance": core_provenance(core),
+        "cases": cases,
+        "malformed_cases": malformed_cases,
+    }
+
+
+def core_provenance(core: CoreNode) -> dict[str, str]:
     ver_line = subprocess.run(
         [str(core.bitcoind), "--version"],
         capture_output=True,
         text=True,
         check=True,
     ).stdout.splitlines()[0]
-    bitcoind_sha256 = sha256(core.bitcoind.read_bytes()).hex()
-    bitcoin_cli_sha256 = sha256(core.bitcoin_cli.read_bytes()).hex()
-
     return {
-        "schema_version": 1,
-        "provenance": {
-            "bitcoind_version": ver_line,
-            "bitcoind_sha256": bitcoind_sha256,
-            "bitcoin_cli_sha256": bitcoin_cli_sha256,
-        },
-        "valid_cases": valid_cases,
-        "p01_cases": p01_core_summary,
-        "malformed_cases": malformed_cases,
+        "bitcoind_version": ver_line,
+        "bitcoind_sha256": sha256(core.bitcoind.read_bytes()).hex(),
+        "bitcoin_cli_sha256": sha256(core.bitcoin_cli.read_bytes()).hex(),
     }
 
 
@@ -1833,7 +2249,25 @@ def main() -> int:
     assert ripemd160(b"abc").hex() == "8eb208f7e05d987a9b044a8e98c6b087f15a0bfc"
 
     core = CoreNode(bin_dir)
+    version = core_provenance(core)["bitcoind_version"]
+    fields_only = sys.argv[1:] == ["psbt-fields"]
+    if sys.argv[1:] and not fields_only:
+        sys.stderr.write("usage: gen_core_fixtures.py [psbt-fields]\n")
+        return 1
+    wanted = "v32.1.0" if fields_only else "v29.0.0"
+    if wanted not in version:
+        sys.stderr.write(f"error: need Bitcoin Core {wanted}, found: {version}\n")
+        return 1
+
     core.start()
+    if fields_only:
+        try:
+            fields_corpus = build_psbt_fields_corpus(core)
+        finally:
+            core.stop()
+        write_json(DATA_DIR / "core_32_1_psbt_fields.json", fields_corpus)
+        print(f"Generated {len(fields_corpus['cases'])} PSBT field cases")  # type: ignore[arg-type]
+        return 0
     try:
         p01_fixtures, p01_answer_key, p01_core_summary = build_p01_suite(core)
         taproot_rec = build_taproot_recording(core)

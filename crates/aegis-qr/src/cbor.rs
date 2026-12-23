@@ -118,6 +118,15 @@ impl<'a> Reader<'a> {
         Ok(b >> 5)
     }
 
+    /// The tag of the next item, without advancing.
+    pub(crate) fn peek_tag(&self) -> Result<u64, CborError> {
+        Reader {
+            data: self.data,
+            pos: self.pos,
+        }
+        .tag()
+    }
+
     fn take(&mut self, n: usize) -> Result<&'a [u8], CborError> {
         let end = self.pos.checked_add(n).ok_or(CborError::Truncated)?;
         if end > self.data.len() {

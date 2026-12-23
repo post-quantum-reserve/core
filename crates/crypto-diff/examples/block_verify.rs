@@ -1,10 +1,12 @@
-//! Worst-case 264-signature block verification benchmark for `ARCHITECTURE.md`
+//! 264-signature block verification benchmark for `ARCHITECTURE.md`
 //! section 5 gate 3 (issue #65).
 //!
 //! Measures pure-mode `SLH-DSA-SHA2-128s` and `SLH-DSA-SHAKE-128s` signature
 //! verification across both implementations wrapped by `crypto-diff`
 //! (RustCrypto `slh-dsa` and `integritychain/fips205`) on one thread and on all
-//! available cores (`std::thread` only). Key generation and signing happen
+//! available cores (`std::thread` only). The signatures are random, so they
+//! take about 56% of the worst case's hashing; `BENCHMARKS.md` says how to
+//! scale the times to it. Key generation and signing happen
 //! outside the timed region across all available cores.
 
 use std::collections::HashSet;
@@ -704,7 +706,7 @@ fn render_text_report(
     let mode_label = if quick {
         "quick smoke test (not valid for 264-signature gate evaluation)"
     } else {
-        "full worst-case block"
+        "full block of random signatures (scale to the worst case: BENCHMARKS.md)"
     };
     let cores_str = env_info
         .cores

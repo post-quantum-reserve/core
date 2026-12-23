@@ -1,5 +1,6 @@
 //! JNI bridge from the Aegis Android debug app (`aegis/android/`) to the
-//! checker (`aegis-check`) and the QR transport (`aegis-qr`).
+//! checker (`aegis-check`), the QR transport (`aegis-qr`) and a Trezor on USB
+//! (`aegis-trezor`).
 //!
 //! * [`app`] is the Rust layer the app drives: enrollment, check, confirm,
 //!   timed hold, release, cancel, the signer's return, the payee book and the
@@ -7,6 +8,8 @@
 //! * [`codec`] encodes the persisted config and ledger and the chain input.
 //! * [`sync`] runs one Electrum sync (`aegis-chain`) over the platform's
 //!   connection and returns the chain input the checker reads.
+//! * [`trezor`] runs one session with a Trezor on USB (`aegis-trezor`); the app
+//!   moves the packets.
 //! * [`describe`] turns findings into the text the screens show.
 //! * [`ffi`] is the hand-written JNI surface of `org.continuon.aegis.Native`.
 //!
@@ -18,3 +21,4 @@ pub mod codec;
 pub mod describe;
 pub mod ffi;
 pub mod sync;
+pub mod trezor;

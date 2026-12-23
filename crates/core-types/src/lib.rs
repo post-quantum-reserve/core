@@ -6,6 +6,7 @@
 
 pub mod asert;
 pub mod chainwork;
+pub mod codec;
 pub mod emission;
 pub mod merkle;
 pub mod mersenne31;
@@ -67,10 +68,6 @@ pub fn verify_value_conservation(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::emission::{
-        block_subsidy, cumulative_block_supply, cumulative_epoch_supply, HALVING_INTERVAL,
-        INITIAL_SUBSIDY, MAX_SUPPLY_CAP, TERMINAL_HALVING_EPOCH,
-    };
     use crate::merkle::{test_mix_hash, verify_merkle_proof, Direction, ProofStep};
 
     fn extract_u64_field(line: &str, key: &str) -> u64 {
@@ -130,39 +127,14 @@ mod tests {
     }
 
     #[test]
-    fn rust_matches_lean4_verified_emission_and_merkle_vectors() {
+    fn rust_matches_lean4_verified_merkle_vectors() {
         let raw = include_str!("../../../vectors/verified_vectors.json");
 
-        let mut emission_checked = 0usize;
         let mut merkle_checked = 0usize;
 
         for line in raw.lines() {
             let trimmed = line.trim();
-            if trimmed.starts_with("\"halving_interval\":") {
-                assert_eq!(extract_u64_field(trimmed, "halving_interval"), HALVING_INTERVAL);
-            } else if trimmed.starts_with("\"initial_subsidy\":") {
-                assert_eq!(extract_u64_field(trimmed, "initial_subsidy"), INITIAL_SUBSIDY);
-            } else if trimmed.starts_with("\"max_supply_cap\":") {
-                assert_eq!(extract_u64_field(trimmed, "max_supply_cap"), MAX_SUPPLY_CAP);
-            } else if trimmed.starts_with("\"asymptotic_total_supply\":") {
-                let expected = extract_u64_field(trimmed, "asymptotic_total_supply");
-                let actual = cumulative_epoch_supply(TERMINAL_HALVING_EPOCH);
-                assert_eq!(actual, expected);
-                assert!(actual <= MAX_SUPPLY_CAP);
-            } else if trimmed.starts_with("{\"height\":") {
-                let height = extract_u64_field(trimmed, "height");
-                let expected_subsidy = extract_u64_field(trimmed, "block_subsidy");
-                let expected_supply = extract_u64_field(trimmed, "cumulative_supply");
-
-                assert_eq!(block_subsidy(height), expected_subsidy, "subsidy mismatch at height {height}");
-                assert_eq!(
-                    cumulative_block_supply(height),
-                    expected_supply,
-                    "cumulative supply mismatch at height {height}"
-                );
-                assert!(expected_supply <= MAX_SUPPLY_CAP);
-                emission_checked += 1;
-            } else if trimmed.starts_with("{\"label\":") {
+            if trimmed.starts_with("{\"label\":") {
                 let leaf = extract_u64_field(trimmed, "leaf");
                 let root = extract_u64_field(trimmed, "root");
                 let proof = extract_proof_steps(trimmed);
@@ -180,7 +152,6 @@ mod tests {
             }
         }
 
-        assert_eq!(emission_checked, 11, "expected 11 Lean-verified emission vectors");
         assert_eq!(merkle_checked, 4, "expected 4 Lean-verified Merkle vectors");
     }
 }

@@ -8,3 +8,4 @@
 pub mod a1_rental;
 pub mod a2_partition;
 pub mod a3_starlink;
+pub mod report;

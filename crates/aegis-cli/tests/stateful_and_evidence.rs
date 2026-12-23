@@ -126,27 +126,26 @@ fn stateful_confirm_rolling_caps_reservations_cancel_and_timed_hold_release() {
     assert!(state_path.is_file(), "state.json must be durably written");
 
     // 2. A distinct transaction (`p01_21`, sequence 0xfffffffd so different txid!)
-    //    that reuses internal change address `1/0` reserved by Payment 1 MUST be
-    //    REJECTed (`unknown_output` because reserved change `1/0` is no longer fresh!).
+    //    that reuses internal change address `1/0` reserved by Payment 1 still has
+    //    valid change (`1/0` is unused on chain, §5.3): only the day cap counts
+    //    against it (51,000 + 51,000 = 102,000 > 90,000), so WAIT.
     let p_reuse_b64 = find_case("p01_21");
     let p_reuse_path = tmp.write("p_reuse.psbt.b64", p_reuse_b64.as_bytes());
     let p_reuse_s = p_reuse_path.to_str().expect("p_reuse");
 
     let (reuse_code, reuse_out, reuse_err) = run_bin(
-        &[
-            "confirm",
-            "--context",
-            ctx_s,
-            "--state",
-            st_s,
-            "--psbt",
-            p_reuse_s,
-        ],
+        &["check", "--context", ctx_s, "--state", st_s, "--psbt", p_reuse_s, "--json"],
         None,
     );
-    assert_eq!(reuse_code, 4, "reusing reserved change 1/0 must REJECT: {reuse_err}");
-    assert!(reuse_out.is_empty());
-    assert!(reuse_err.contains("unknown_output"));
+    assert_eq!(reuse_code, 2, "only the day cap may hold the reuse of 1/0: {reuse_err}");
+    let reuse: Value = serde_json::from_slice(&reuse_out).expect("json");
+    let tags: Vec<_> = reuse["findings"]
+        .as_array()
+        .expect("findings")
+        .iter()
+        .map(|f| f["tag"].as_str().expect("tag"))
+        .collect();
+    assert_eq!(tags, ["day_cap_exceeded"]);
 
     // 3. Payment 2 (`p01_05`: 199,000 sats to payee, no change output so no 1/0 collision,
     //    exceeds payee_cap 100k, payment_cap 150k, and day_cap 90k) -> WAIT (exit 2, empty stdout).
@@ -277,7 +276,7 @@ fn stateful_confirm_rolling_caps_reservations_cancel_and_timed_hold_release() {
     );
 
     // 6. `sync-spends`: if Payment 1's funding input is spent by a conflicting transaction with 6 confirmations,
-    //    Payment 1 is voided and its reserved change script `1/0` becomes available to `p01_21`!
+    //    Payment 1 is voided and `p01_21`, with the same change script `1/0`, MATCHes.
     let DecodeResult::Ok(p1_decoded) = decode(&base64_decode(&p1_b64).expect("p1")) else {
         panic!("decode p1");
     };
@@ -325,7 +324,7 @@ fn stateful_confirm_rolling_caps_reservations_cancel_and_timed_hold_release() {
     );
     assert_eq!(
         reuse_ok_code, 0,
-        "after 6-conf conflicting spend voids p1, change 1/0 reservation is released: {reuse_ok_err}"
+        "after 6-conf conflicting spend voids p1, p01_21 must MATCH: {reuse_ok_err}"
     );
     assert!(!reuse_ok_out.is_empty());
 }
@@ -826,14 +825,16 @@ fn release_of_a_held_payment_does_not_commit_when_the_relay_psbt_cannot_be_built
 
 #[test]
 fn concurrent_confirms_on_one_state_file_never_both_match() {
-    // p01_00 and p01_04 both send change to 1/0, so once one is confirmed the
-    // other must be refused (reserved change). Without a lock around the
-    // load-check-commit transaction both could MATCH and one approval be lost.
+    // Two debits of 51,000 against a day cap of 90,000: once one is confirmed the
+    // other must WAIT. Without a lock around the load-check-commit transaction
+    // both could MATCH and one approval be lost.
     let fixtures: Value = serde_json::from_str(&data_file("p01_fixtures.json")).expect("fixtures");
     let tmp = TempDir::new("concurrent_confirm");
-    let ctx = tmp.write("ctx.json", &serde_json::to_vec(&fixtures["context"]).expect("ctx"));
+    let mut ctx_doc = fixtures["context"].clone();
+    ctx_doc["rules"]["day_cap"] = json!(90_000);
+    let ctx = tmp.write("ctx.json", &serde_json::to_vec(&ctx_doc).expect("ctx"));
     let a = tmp.write("a.b64", p01_case(&fixtures, "p01_00").as_bytes());
-    let b = tmp.write("b.b64", p01_case(&fixtures, "p01_04").as_bytes());
+    let b = tmp.write("b.b64", p01_case(&fixtures, "p01_21").as_bytes());
     let exe = env!("CARGO_BIN_EXE_aegis-cli");
     for round in 0..8 {
         let st = tmp.path.join(format!("state_{round}.json"));
@@ -856,14 +857,12 @@ fn concurrent_confirms_on_one_state_file_never_both_match() {
         let (ca, cb) = (spawn(&a), spawn(&b));
         let ra = ca.wait_with_output().expect("wait");
         let rb = cb.wait_with_output().expect("wait");
-        let matched = [&ra, &rb]
-            .iter()
-            .filter(|o| o.status.code() == Some(0))
-            .count();
-        assert_eq!(matched, 1, "round {round}: exactly one confirm may MATCH");
+        let mut codes = [ra.status.code(), rb.status.code()];
+        codes.sort_unstable();
+        assert_eq!(codes, [Some(0), Some(2)], "round {round}: one MATCH and one WAIT");
         let doc: Value =
             serde_json::from_str(&fs::read_to_string(&st).expect("state")).expect("json");
-        assert_eq!(doc["approvals"].as_array().map(Vec::len), Some(1), "round {round}");
+        assert_eq!(doc["approvals"].as_array().map(Vec::len), Some(2), "round {round}");
     }
 }
 
@@ -904,6 +903,77 @@ fn release_refused_with_tampering_findings_shows_the_tampering_alert() {
     assert!(err.contains("TAMPERING ALERT:"), "{err}");
 }
 
+#[test]
+fn a_change_address_used_by_another_approved_payment_raises_no_alert() {
+    // p01_00 and p01_21 return change to 1/0 (§5.3). Once a payment to it is on
+    // chain, p01_00 is refused at release and by check. That is no
+    // tampering when p01_21 was approved too, and stays an alert when not.
+    let fixtures: Value = serde_json::from_str(&data_file("p01_fixtures.json")).expect("fixtures");
+    for both in [true, false] {
+        let tmp = TempDir::new("shared_change");
+        let mut ctx_doc = fixtures["context"].clone();
+        ctx_doc["rules"]["payment_cap"] = json!(40_000);
+        let ctx0 = tmp.write("ctx0.json", &serde_json::to_vec(&ctx_doc).expect("ctx"));
+        let a = tmp.write("a.b64", p01_case(&fixtures, "p01_00").as_bytes());
+        let b = tmp.write("b.b64", p01_case(&fixtures, "p01_21").as_bytes());
+        let st = tmp.path.join("state.json");
+        let ev = tmp.path.join("ev.json");
+        let run = |cmd: &str, ctx: &Path, psbt: &Path, more: &[&str]| {
+            let mut args = vec![cmd, "--context", ctx.to_str().expect("p"), "--state", st.to_str().expect("p")];
+            args.extend(["--psbt", psbt.to_str().expect("p")]);
+            args.extend(more);
+            let (code, out, err) = run_bin(&args, None);
+            (code, String::from_utf8_lossy(&out).into_owned() + &err)
+        };
+        assert_eq!(run("confirm", &ctx0, &a, &[]).0, 2);
+        if both {
+            assert_eq!(run("confirm", &ctx0, &b, &[]).0, 2);
+        }
+        let state: Value = serde_json::from_str(&fs::read_to_string(&st).expect("state")).expect("json");
+        let approvals = state["approvals"].as_array().expect("approvals");
+        let change = approvals.last().expect("approval")["reserved"][0].clone();
+        assert!(change.is_string(), "{state}");
+        let later = ctx_doc["now"].as_u64().expect("now") + 2 * 86_400;
+        ctx_doc["now"] = json!(later);
+        ctx_doc["chain"]["mtp"] = json!(later);
+        ctx_doc["chain"]["synced_at"] = json!(later - 60);
+        ctx_doc["chain"]["used"].as_array_mut().expect("used").push(change);
+        let ctx1 = tmp.write("ctx1.json", &serde_json::to_vec(&ctx_doc).expect("ctx"));
+        let evidence = ["--export-evidence", ev.to_str().expect("p")];
+        // A coin the chain values differently still raises the alert.
+        let mut doc = ctx_doc.clone();
+        doc["chain"]["utxos"] = json!([{"txid": "2f047451f648c337b051133e73aa308927a1fadf1f7ed4bae189168d08d3af22", "vout": 0, "txout": {"value": 199_999, "script": "001419fa09af4f6835acc28f7d139a3dcc4be47d5e22"}}]);
+        let ctx2 = tmp.write("ctx2.json", &serde_json::to_vec(&doc).expect("ctx"));
+        let (code, text) = run("check", &ctx2, &a, &evidence);
+        assert_eq!(code, 4, "{text}");
+        assert!(text.contains("TAMPERING ALERT:"), "{text}");
+        let doc: Value = serde_json::from_str(&fs::read_to_string(&ev).expect("evidence")).expect("json");
+        assert_eq!(doc["tampering_detected"], json!(true));
+        for (cmd, more) in [("release", &[][..]), ("check", &evidence[..])] {
+            let (code, text) = run(cmd, &ctx1, &a, more);
+            assert_eq!(code, 4, "{cmd}: {text}");
+            assert_eq!(text.contains("TAMPERING ALERT:"), !both, "{cmd}: {text}");
+            assert_eq!(text.contains("NOTE: Another approved payment"), both, "{cmd}: {text}");
+            if !more.is_empty() {
+                let doc: Value = serde_json::from_str(&fs::read_to_string(&ev).expect("evidence")).expect("json");
+                assert_eq!(doc["tampering_detected"], json!(!both), "{cmd}");
+            }
+        }
+        // Voided by a fee bump with six confirmations, it has no reservation
+        // left. Like the app, check says that it is settled.
+        let mut state: Value = serde_json::from_str(&fs::read_to_string(&st).expect("state")).expect("json");
+        for a in state["approvals"].as_array_mut().expect("approvals") {
+            if a["reserved"] == approvals[0]["reserved"] {
+                a["status"] = json!("voided");
+            }
+        }
+        fs::write(&st, state.to_string()).expect("write");
+        let (code, text) = run("check", &ctx1, &a, &[]);
+        assert_eq!((code, text.contains("already settled")), (3, true), "{text}");
+        assert!(!text.contains("TAMPERING ALERT:"), "{text}");
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_failed_stdout_write_exits_1_even_for_raw_output() {
@@ -935,4 +1005,14 @@ fn a_failed_stdout_write_exits_1_even_for_raw_output() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(err.contains("failed to write output"), "{err}");
+}
+
+/// The advice needs a signature from the signer that repeated a nonce.
+#[test]
+fn no_self_spend_advice_after_a_repeated_nonce() {
+    use aegis_check::signed::SignedFinding::{HighS, RepeatedNonce};
+    use aegis_cli::evidence::needs_emergency_self_spend;
+    assert!(needs_emergency_self_spend(&[HighS(1)]));
+    assert!(!needs_emergency_self_spend(&[HighS(1), RepeatedNonce(0)]));
+    assert!(!needs_emergency_self_spend(&[RepeatedNonce(0)]));
 }

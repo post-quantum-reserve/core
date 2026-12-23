@@ -2,12 +2,13 @@
 //! and the evidence (§5.6, §7). Amounts and addresses come from the finding
 //! itself; nothing is looked up from the wallet.
 
+use aegis_chain::payment::{BuildError, MoveError};
 use aegis_check::address::{address, grouped, Network};
 use aegis_check::backup::{path_text, Difference};
 use aegis_check::bip32::Enrollment;
 use aegis_check::psbt::Malformed;
 use aegis_check::rules::{Decision, Finding, OutPoint, ScriptKind, DAY};
-use aegis_check::signed::SignedFinding;
+use aegis_check::signed::{Earlier, SignedFinding};
 
 use crate::codec::txid_display;
 
@@ -30,13 +31,16 @@ pub const NO_RECEIVE_ADDRESS: &str = "There is no receive address to show. The s
 
 pub const NO_RECEIVE_WINDOW: &str = "There is no receive address to show, because the receive window is 0.";
 
+/// Also for an address still on screen a day after its sync.
+pub const DAY_OLD_SYNC: &str = "The last sync was more than 24 hours ago. This address may already have been used.";
+
 /// The warning when chain data is missing or more than 24 hours old (§4.4). A
 /// sync dated after `now` has no known age, so it warns too.
 pub fn receive_sync_note(synced_at: Option<u64>, now: u64) -> Option<&'static str> {
     match synced_at.map(|t| now.checked_sub(t)) {
         None => Some("The chain has not been synced for this account. This address may already have been used."),
         Some(Some(age)) if age <= DAY => None,
-        Some(Some(_)) => Some("The last sync was more than 24 hours ago. This address may already have been used."),
+        Some(Some(_)) => Some(DAY_OLD_SYNC),
         Some(None) => Some("The last sync is dated later than the phone's clock. This address may already have been used."),
     }
 }
@@ -107,16 +111,21 @@ pub fn finding(f: &Finding, n: Network) -> String {
     }
 }
 
-/// How the account a restored signer showed differs from the enrolled one
-/// (§4.5). Keys are not repeated.
-pub fn backup_difference(d: Difference, n: Network, enrolled: &Enrollment, restored: &Enrollment) -> String {
-    let kind = |e: &Enrollment| match e.kind {
+/// A single-key account's script type, for the owner.
+pub(crate) fn account_kind(k: ScriptKind) -> &'static str {
+    match k {
         ScriptKind::P2wpkh => "Native SegWit (BIP 84)",
         ScriptKind::P2tr => "Taproot (BIP 86)",
         ScriptKind::P2sh => "Nested SegWit (BIP 49)",
         ScriptKind::P2pkh => "Legacy (BIP 44)",
         _ => "unknown",
-    };
+    }
+}
+
+/// How the account a restored signer showed differs from the enrolled one
+/// (§4.5). Keys are not repeated.
+pub fn backup_difference(d: Difference, n: Network, enrolled: &Enrollment, restored: &Enrollment) -> String {
+    let kind = |e: &Enrollment| account_kind(e.kind);
     match d {
         Difference::Network if n == Network::Mainnet => {
             "Network: the scanned account is for a test network, the enrolled one for mainnet.".into()
@@ -143,6 +152,69 @@ pub fn backup_difference(d: Difference, n: Network, enrolled: &Enrollment, resto
     }
 }
 
+/// Why the phone built no payment (§3.5).
+pub fn build_error(e: &BuildError) -> String {
+    match e {
+        BuildError::UnsupportedAccount => "This account type cannot make payments on the phone.".into(),
+        BuildError::UnsupportedPayee => "Aegis cannot pay this address type.".into(),
+        BuildError::AmountBelowDust { minimum } => format!("The amount is too small for the network to relay. The least for this address is {minimum} sats."),
+        BuildError::NoFeeRate => "Enter a fee rate above zero.".into(),
+        BuildError::FeeRateOverCap { cap } => format!("The fee rate is above your cap of {cap} sat/vB."),
+        BuildError::Insufficient { short_by, committed: 0 } => format!("The confirmed coins the phone knows are {short_by} sats short of the amount and its fee."),
+        BuildError::Insufficient { short_by, committed } => format!("The free coins are {short_by} sats short of the amount and its fee. {committed} sats more are held back for payments you approved earlier."),
+        BuildError::OverFeeOrSizeLimit => "Your coins cover this payment, but not within your fee cap and the size a signer can take. Try a lower fee rate or a smaller amount.".into(),
+        BuildError::ChangeTooSmall => "What is left over is too small to return to you and too large to add to the fee. Change the amount a little, or lower the fee rate.".into(),
+        BuildError::NoFreshChange => "No unused change address is left. Sync again after your pending payments confirm, or use another server.".into(),
+    }
+}
+
+pub const NO_HISTORY: &str = "The wallet's history is not on the phone yet. Sync the chain first.";
+
+/// What key exposure means for the account's address type (§4.6).
+pub fn exposure(kind: ScriptKind) -> &'static str {
+    match kind {
+        ScriptKind::P2tr => "This is a Taproot account. Every Taproot address carries its public key from the start, so there is no split to show: the key of every address here is public.",
+        _ => "An address hides its public key until you first spend from it. Coins that stay on that address, or arrive later, no longer have that protection.",
+    }
+}
+
+/// Why the phone built no move (§4.6).
+pub fn move_error(e: &MoveError) -> String {
+    match e {
+        MoveError::UnsupportedAccount => "Only an account with addresses that hide their key can move coins this way.".into(),
+        MoveError::KeyNotPublic => "The phone does not know this address's key to be public. Moving its coins would only make it public.".into(),
+        MoveError::NoFeeRate => "Enter a fee rate above zero.".into(),
+        MoveError::FeeRateOverCap { cap } => format!("The fee rate is above your cap of {cap} sat/vB."),
+        MoveError::NothingWorthMoving { committed: 0 } => "No confirmed coin here is worth moving at this fee rate: the fee would use it up. Coins that are not confirmed yet cannot move.".into(),
+        MoveError::NothingWorthMoving { committed } => format!("Nothing here can move at this fee rate without coins that are held back: {committed} sats are for payments you approved earlier."),
+        MoveError::OverFeeOrSizeLimit => "These coins cannot move within your fee cap and the size a signer can take. Try a lower fee rate.".into(),
+        MoveError::NoFreshReceive => "The phone has no new receive address to move the coins to. Every one in reach is used, reserved or was given out before.".into(),
+    }
+}
+
+pub const MOVE_ADDRESS_TAKEN: &str = "The new address was given out for receiving, was paid, or its key became public after the phone built this move. Go back and build the move again.";
+/// A payment approved here is refused later because another one approved here,
+/// with the same change address, is on chain (§5.3).
+pub const CHANGE_USED_BY_ANOTHER: &str = "Another payment you confirmed on this phone returned change to the same address, and that address is now used on chain. If this payment is still held, cancel it, then make it again: it will get a new change address. If your signer already signed it, first check whether it reached the network.";
+pub const NOT_A_MOVE: &str = "This is not a move to one new address of yours. Go back and build the move again.";
+
+pub const SINGLE_WAY: &str = "Each address has a single way to spend, your account's key: the phone derived it with no script path.";
+
+/// A signed payment checked out, but the record of its keys (§4.6) was not saved.
+pub const KEYS_NOT_RECORDED: &str = "The phone could not save that this payment makes the keys of the addresses it spends from public. Until a sync shows the payment, the Exposed keys screen may count coins on them as not exposed, and a signer that repeats a signature nonce of this payment may go unnoticed.";
+
+pub const EXPOSURE_LIMITS: &str = "This covers only what your server showed the phone, which can be incomplete. The phone cannot know whether a computer wallet, a server or another person holds this account's extended public key, which exposes every address in it.";
+
+/// Next to the amount a payment leaves on an address it spends from (§4.6).
+pub fn left_behind(kind: Option<ScriptKind>) -> &'static str {
+    match kind {
+        Some(ScriptKind::P2tr) => "This does not change the decision.",
+        _ => "Spending from an address makes its public key public, and these coins stay behind it. This does not change the decision.",
+    }
+}
+
+pub const LEFT_BEHIND_UNKNOWN: &str = "Whether this payment leaves coins on an address it spends from is not known: the chain data does not hold the wallet's history.";
+
 /// What the owner must know next to a backup check's result (§4.5).
 pub fn backup_advice(passed: bool) -> &'static str {
     if passed {
@@ -154,6 +226,26 @@ pub fn backup_advice(passed: bool) -> &'static str {
 
 pub fn malformed(m: &Malformed) -> String {
     format!("The PSBT is malformed ({m:?}).")
+}
+
+/// What to do with a returned transaction that is not a MATCH. A repeated nonce
+/// means the signer itself is unsafe (§5.4 step 6), so it must not get the
+/// advice to sign another payment (§7 step 5).
+pub fn signed_advice(findings: &[SignedFinding]) -> &'static str {
+    if findings.iter().any(|f| matches!(f, SignedFinding::RepeatedNonce(_))) {
+        "Do not broadcast it."
+    } else {
+        "Do not broadcast it. If the signer returned a transaction other than the one you approved, spend the affected coins to one of your own addresses in a fresh, checked payment."
+    }
+}
+
+/// What the owner is told about a returned transaction, from a scan or over USB.
+pub fn signed_report(findings: &[SignedFinding]) -> serde_json::Value {
+    serde_json::json!({
+        "tampering": findings.iter().any(|f| f.is_tampering()),
+        "findings": findings.iter().map(signed).collect::<Vec<_>>(),
+        "advice": signed_advice(findings),
+    })
 }
 
 pub fn signed(f: &SignedFinding) -> String {
@@ -176,6 +268,43 @@ pub fn signed(f: &SignedFinding) -> String {
         KeyNotCompressed(i) => format!("Input {i} uses an uncompressed key."),
         KeyMismatch(i) => format!("Input {i} is signed with a key that does not own the coin."),
         BadSignature(i) => format!("Input {i} has an invalid signature."),
+        RepeatedNonce(i) => format!("Input {i} repeats a signature nonce. Stop using this signer and move your coins to a new seed on a different signer."),
         FeeOverCap { fee, cap } => format!("The fee of {fee} sats is above the cap of {cap} sats."),
+    }
+}
+
+/// How far the nonces were compared with earlier signatures (§5.4 step 6).
+/// `old`: the last sync is over ten minutes old or did not cover the account.
+pub fn earlier(e: Option<Earlier>, old: bool) -> String {
+    let Some(e) = e else {
+        return "The signature nonces were compared only with payments that this phone checked before, because it has no synced history of the account. A signer that repeats a nonce from any other earlier payment would not be noticed. Sync the chain, then scan the signer's result again, or sign on the Trezor again.".into();
+    };
+    let mut s = format!(
+        "The signature nonces were compared with {} earlier signature{} in the synced history and with the payments that this phone checked before. The server can leave payments out, so this does not prove that the signer never repeated one.",
+        e.compared,
+        if e.compared == 1 { "" } else { "s" },
+    );
+    if e.unverified > 0 {
+        s += &format!(
+            " Not compared: {} earlier spend{} of your coins without a signature that this phone can verify. That is normal for a Taproot payment made together with someone else. Otherwise the server may have changed the signature.",
+            e.unverified,
+            if e.unverified == 1 { "" } else { "s" },
+        );
+    }
+    if old {
+        s += " The history is out of date, so it may lack recent payments. Sync the chain, then scan the signer's result again, or sign on the Trezor again.";
+    }
+    s
+}
+
+/// Why a scanned payment request cannot be used.
+pub(crate) fn request_error(e: aegis_qr::bip21::Bip21Error) -> &'static str {
+    use aegis_qr::bip21::Bip21Error::*;
+    match e {
+        UnsupportedRequiredParam => "The request needs something Aegis does not support.",
+        DuplicateParam => "The request has more than one amount, or repeats another field.",
+        InvalidAmount | ZeroAmount | AmountOutOfRange => "The request's amount cannot be read.",
+        EmptyOrInvalidAddress => "Not a valid address in the request.",
+        Size | Syntax | PercentEncoding => "This payment request cannot be read.",
     }
 }

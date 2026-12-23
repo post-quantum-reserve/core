@@ -12,15 +12,16 @@
 use std::sync::OnceLock;
 
 use aegis_chain::exposure::coins_left_behind;
-use aegis_chain::payment::{build_payment, BuildError, Payment};
+use aegis_chain::payment::{build_move, build_payment, BuildError, Move, MoveError, Payment};
 use aegis_chain::wallet::{Snapshot, UsedScript, WalletTx};
 use aegis_chain::{from_hex, Network};
 use aegis_check::bip32::{Enrollment, Xpub};
 use aegis_check::relay::{rebuild_bytes, unsigned_tx, write_psbt_v0};
 use aegis_check::rules::*;
 use aegis_check::state::{
-    ApprovalRecord, External, Method, PayeeAddress, PayeeEntry, State, Status,
+    ApprovalRecord, External, Method, PayeeAddress, PayeeEntry, State, Status, Store,
 };
+use aegis_check::time::Clocks;
 use aegis_check::tx::{Tx, TxIn};
 use aegis_check::{check_bytes, decode, DecodeResult};
 
@@ -217,7 +218,7 @@ impl World {
     fn build_with(&self, p: &Payment) -> Result<Vec<u8>, BuildError> {
         let snap = self.snapshot();
         let account = self.account(&snap);
-        build_payment(&snap, &account, &self.state, NOW, p)
+        build_payment(&snap, &account, &self.state, NOW, p, &[])
     }
 
     fn build(&self, amount: u64, sat_per_kvb: u64) -> Result<Built, BuildError> {
@@ -590,18 +591,125 @@ fn addresses_with_a_promised_coin_come_last() {
     assert!(two.contains(&free));
 }
 
+/// Every reason a coin can stay behind a key that is not public yet: the other
+/// address pays, although it has the larger total. If the key is public, its
+/// address pays, because that exposes nothing new. Each case also shows that
+/// the leftover warning counts that coin.
 #[test]
-fn an_address_with_an_immature_coinbase_coin_comes_last() {
-    let mut w = World::new(ScriptKind::P2wpkh);
-    w.coin(E, 0, 80_000);
+fn an_address_where_any_coin_stays_comes_last() {
     let null = OutPoint {
         txid: [0; 32],
         vout: u32::MAX,
     };
-    w.add(Some(950), &[null], &[(312_500_000, w.script(E, 0))]);
-    let other = w.coin(E, 1, 90_000);
+    let big = 312_500_000;
+    type Setup = fn(&mut World, OutPoint, u64);
+    let cases: [(&str, bool, Setup); 4] = [
+        ("immature reward", false, |w, null, big| {
+            let s = w.script(E, 0);
+            w.add(Some(950), &[null], &[(big, s)]);
+        }),
+        ("unconfirmed", false, |w, _, big| {
+            let s = w.script(E, 0);
+            w.add(None, &[], &[(big, s)]);
+        }),
+        ("earlier payment", false, |w, _, big| {
+            let held = w.coin(E, 0, big);
+            w.approve(Status::Held, vec![held], vec![]);
+        }),
+        // Two listed transactions compete for a coin; the first also spends
+        // the big one, which comes back if the second confirms. That spend has
+        // shown the key.
+        ("replaced spend", true, |w, _, big| {
+            let contested = w.coin(E, 5, 10_000);
+            let coin = w.coin(E, 0, big);
+            w.add(None, &[contested, coin], &[(1, payee())]);
+            w.add(None, &[contested], &[(1, payee())]);
+        }),
+    ];
+    for (name, public, setup) in cases {
+        let mut w = World::new(ScriptKind::P2wpkh);
+        let beside = w.coin(E, 0, 80_000);
+        setup(&mut w, null, big);
+        let r = w.build(50_000, TEN).unwrap();
+        assert_eq!((r.inputs, r.left), (vec![beside], big.into()), "{name}");
+        let other = w.coin(E, 1, 90_000);
+        let r = w.build(50_000, TEN).unwrap();
+        let expected = if public {
+            (vec![beside], big.into())
+        } else {
+            (vec![other], 0)
+        };
+        assert_eq!((r.inputs, r.left), expected, "{name}");
+    }
+
+    // P2TR keys are always public: one input pays, not two.
+    let mut w = World::new(ScriptKind::P2tr);
+    let beside = w.coin(E, 0, 80_000);
+    let s = w.script(E, 0);
+    w.add(None, &[], &[(big, s)]);
+    w.coin(E, 1, 40_000);
+    w.coin(E, 2, 41_000);
     let r = w.build(50_000, TEN).unwrap();
-    assert_eq!((r.inputs, r.left), (vec![other], 0));
+    assert_eq!((r.inputs, r.left), (vec![beside], big.into()));
+
+    // A coin not worth its input costs does not count.
+    let mut w = World::new(ScriptKind::P2wpkh);
+    let beside = w.coin(E, 0, 80_000);
+    w.coin(E, 0, 677);
+    w.coin(E, 1, 90_000);
+    assert_eq!(w.build(50_000, TEN).unwrap().inputs, vec![beside]);
+}
+
+#[test]
+fn leaving_a_coin_goes_before_cancelling_a_payment() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    let beside = w.coin(E, 0, 30_000);
+    let null = OutPoint {
+        txid: [0; 32],
+        vout: u32::MAX,
+    };
+    let s = w.script(E, 0);
+    w.add(Some(950), &[null], &[(1_000_000, s)]);
+    let promised = [w.coin(E, 1, 100_000), w.coin(E, 2, 100_000)];
+    for c in promised {
+        w.approve(Status::Released, vec![c], vec![]);
+    }
+    let mut p = pay(120_000, TEN);
+    p.use_committed = true;
+    // One earlier payment is cancelled, not both.
+    let r = w.checked(w.build_with(&p).unwrap(), 120_000);
+    assert_eq!((r.inputs.len(), r.left), (2, 1_000_000));
+    assert!(r.inputs.contains(&beside));
+    // An address of both kinds is no better than one that only cancels.
+    let s = w.script(E, 1);
+    w.add(None, &[], &[(2_000_000, s)]);
+    // 0/0 now needs two inputs, so only the ranking puts it before 0/1 and 0/2.
+    let second = w.coin(E, 0, 1_000);
+    p.amount = 20_000;
+    let r = w.checked(w.build_with(&p).unwrap(), 20_000);
+    assert_eq!(sorted(r.inputs), sorted(vec![beside, second]));
+}
+
+#[test]
+fn an_address_that_turns_out_not_to_be_needed_is_dropped() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    let free = w.coin(E, 0, 40_000);
+    w.coin(E, 1, 3_000);
+    let null = OutPoint {
+        txid: [0; 32],
+        vout: u32::MAX,
+    };
+    let s = w.script(E, 1);
+    w.add(Some(950), &[null], &[(100_000_000, s)]);
+    let promised = w.coin(E, 2, 45_000);
+    w.approve(Status::Released, vec![promised], vec![]);
+    let mut p = pay(60_000, TEN);
+    assert!(w.build_with(&p).is_err());
+    p.use_committed = true;
+    // 40,000 and 45,000 are enough; 0/1 would leave its reward behind.
+    let r = w.checked(w.build_with(&p).unwrap(), 60_000);
+    assert_eq!(sorted(r.inputs), sorted(vec![free, promised]));
+    assert_eq!((r.fee, r.left), (2_080, 0));
 }
 
 #[test]
@@ -694,7 +802,7 @@ fn change_goes_to_the_lowest_fresh_internal_address() {
     let mut wide = w.account(&snap);
     wide.keys = keys(w.kind).to_vec();
     assert_eq!(
-        build_payment(&snap, &wide, &w.state, NOW, &pay(50_000, TEN)),
+        build_payment(&snap, &wide, &w.state, NOW, &pay(50_000, TEN), &[]),
         Err(BuildError::NoFreshChange)
     );
     w.state.window.internal = 3;
@@ -734,7 +842,7 @@ fn requests_that_cannot_be_paid_are_refused() {
     let mut account = w.account(&snap);
     account.kind = ScriptKind::P2pkh;
     assert_eq!(
-        build_payment(&snap, &account, &w.state, NOW, &pay(50_000, TEN)),
+        build_payment(&snap, &account, &w.state, NOW, &pay(50_000, TEN), &[]),
         Err(BuildError::UnsupportedAccount)
     );
 }
@@ -877,4 +985,469 @@ fn a_misbehaving_builder_is_refused() {
         }),
         Decision::Reject
     );
+}
+
+#[test]
+fn cancelling_does_not_also_leave_a_coin_needlessly() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    let null = OutPoint {
+        txid: [0; 32],
+        vout: u32::MAX,
+    };
+    let s = w.script(E, 0);
+    w.add(Some(950), &[null], &[(100_000_000, s)]);
+    let promised = [w.coin(E, 0, 80_000), w.coin(E, 1, 90_000)];
+    for c in promised {
+        w.approve(Status::Released, vec![c], vec![]);
+    }
+    let mut p = pay(50_000, TEN);
+    p.use_committed = true;
+    // Either coin cancels one payment; only 0/0 would leave its reward behind.
+    let r = w.checked(w.build_with(&p).unwrap(), 50_000);
+    assert_eq!((r.inputs, r.left), (vec![promised[1]], 0));
+}
+
+#[test]
+fn a_public_key_does_not_excuse_cancelling_a_payment() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    let old = w.coin(E, 0, 5_000);
+    w.add(Some(950), &[old], &[(4_000, payee())]);
+    let promised = w.coin(E, 0, 80_000);
+    w.approve(Status::Released, vec![promised], vec![]);
+    let free = w.coin(E, 1, 90_000);
+    let mut p = pay(50_000, TEN);
+    p.use_committed = true;
+    // 0/0 has the smaller total and a public key, but would cancel a payment.
+    let r = w.checked(w.build_with(&p).unwrap(), 50_000);
+    assert_eq!(r.inputs, vec![free]);
+}
+
+#[test]
+fn a_public_key_excuses_the_coin_left_beside_a_cancelled_payment() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    w.expose(E, 0);
+    let null = OutPoint {
+        txid: [0; 32],
+        vout: u32::MAX,
+    };
+    let s = w.script(E, 0);
+    w.add(Some(950), &[null], &[(100_000_000, s)]);
+    let promised = [w.coin(E, 0, 80_000), w.coin(E, 1, 90_000)];
+    for c in promised {
+        w.approve(Status::Released, vec![c], vec![]);
+    }
+    let mut p = pay(50_000, TEN);
+    p.use_committed = true;
+    // Each cancels one payment. The reward stays behind a key that is public
+    // already, while 0/1 would expose a new one.
+    let r = w.checked(w.build_with(&p).unwrap(), 50_000);
+    assert_eq!(r.inputs, vec![promised[0]]);
+}
+
+/// Only for tests that need `State::confirm` or `State::give_out`.
+struct Nowhere;
+
+impl Store for Nowhere {
+    type Error = ();
+    fn commit(&mut self, _: &State) -> Result<(), ()> {
+        Ok(())
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct Moved {
+    inputs: Vec<OutPoint>,
+    fee: u64,
+    value: u64,
+    to: Vec<u8>,
+    left: Amount,
+}
+
+impl World {
+    /// Make the key of `c/i` public: a coin on it that a confirmed transaction
+    /// has already spent.
+    fn expose(&mut self, c: Chain, i: u32) {
+        let spent = self.coin(c, i, 5_000);
+        self.add(Some(901), &[spent], &[(4_000, payee())]);
+    }
+
+    fn move_with(&self, recorded: &[Vec<u8>], m: &Move) -> Result<Vec<u8>, MoveError> {
+        let snap = self.snapshot();
+        build_move(&snap, &self.account(&snap), &self.state, recorded, NOW, m)
+    }
+
+    fn external(&self) -> External {
+        let snap = self.snapshot();
+        External {
+            now: NOW,
+            account: self.account(&snap),
+            chain: snap.chain_state(self.state.window, Vec::new()),
+            intended: None,
+        }
+    }
+
+    /// Build a move and check it with the unchanged checker: MATCH with no
+    /// intended payment, one output, and Relay can rebuild it for the signer.
+    fn moved(&self, m: &Move) -> Result<Moved, MoveError> {
+        let bytes = self.move_with(&[], m)?;
+        let snap = self.snapshot();
+        let p = psbt(&bytes);
+        let ctx = self.state.context(self.external(), &p);
+        assert_eq!(check_bytes(&ctx, &bytes), (Decision::Matched, vec![]));
+        let relay = rebuild_bytes(&ctx, &bytes, &snap.prev_txs()).expect("Relay rebuild");
+        assert!(relay.len() as u64 <= m.max_signer_bytes);
+        let funds = funding_outputs(&ctx, &p).unwrap();
+        assert!(funds.iter().all(|f| f.script == m.script));
+        let spends = p.inputs.iter().zip(&funds);
+        let left = coins_left_behind(&snap, spends.map(|(i, f)| (i.prevout, f.script.as_slice())));
+        let total: u64 = funds.iter().map(|f| f.value).sum();
+        let [out] = &p.outputs[..] else {
+            panic!("a move has one output");
+        };
+        Ok(Moved {
+            inputs: p.inputs.iter().map(|i| i.prevout).collect(),
+            fee: total - out.txout.value,
+            value: out.txout.value,
+            to: out.txout.script.clone(),
+            left: left.iter().map(|l| l.amount).sum(),
+        })
+    }
+
+    fn mv(&self, c: Chain, i: u32) -> Move {
+        Move {
+            script: self.script(c, i),
+            sat_per_kvb: TEN,
+            use_committed: false,
+            max_signer_bytes: 4 * 1024 * 1024,
+        }
+    }
+}
+
+const NOTHING: MoveError = MoveError::NothingWorthMoving { committed: 0 };
+
+#[test]
+fn a_move_empties_one_exposed_address() {
+    // An input costs 677.5 sats, so 678 is worth moving and 677 is not.
+    for (c, i) in [(E, 0), (I, 3)] {
+        let mut w = World::new(ScriptKind::P2wpkh);
+        w.expose(c, i);
+        let (a, b) = (w.coin(c, i, 30_000), w.coin(c, i, 678));
+        w.coin(c, i, 677);
+        w.coin(E, 1, 80_000); // another address, key not public
+        w.expose(E, 2);
+        w.coin(E, 2, 90_000); // another exposed address
+        let s = w.script(c, i);
+        w.add(None, &[], &[(7_000, s.clone())]); // unconfirmed
+        let pending = w.coin(c, i, 60_000);
+        w.add(None, &[pending], &[(59_000, payee())]); // already being spent
+                                                       // A coinbase output with 99 confirmations is one short.
+        let base = OutPoint {
+            txid: [0; 32],
+            vout: u32::MAX,
+        };
+        w.add(Some(TIP - 98), &[base], &[(9_000, s)]);
+        let m = w.moved(&w.mv(c, i)).unwrap();
+        assert_eq!(m.inputs.len(), 2);
+        assert_eq!(sorted(m.inputs), sorted(vec![a, b]));
+        // 708 weight units, 177 vB.
+        assert_eq!((m.fee, m.value), (1_770, 28_908));
+        // 0/0 to 0/2 are used in the first wallet, 0/1 and 0/2 in the second.
+        let fresh = if c == E { 3 } else { 0 };
+        assert_eq!(m.to, w.script(E, fresh));
+        assert_eq!(m.left, 677 + 7_000 + 9_000);
+    }
+}
+
+#[test]
+fn a_move_goes_to_an_address_nobody_was_given() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    w.expose(E, 0);
+    w.coin(E, 0, 50_000);
+    let s = |i| keys(ScriptKind::P2wpkh)[i as usize].script.clone();
+    assert_eq!(s(4), w.script(E, 4));
+    w.add(None, &[], &[(5_000, s(1))]); // paid, unconfirmed
+    w.approve(Status::Released, vec![], vec![s(2)]); // reserved
+    w.approve(Status::Voided, vec![], vec![s(5)]); // released again
+    w.state.given_out = vec![s(3)];
+    w.state.payees[0].addresses.push(PayeeAddress {
+        script: s(4),
+        added_at: NOW - 30 * DAY,
+        method: Method::Scanned,
+    });
+    let to = |w: &World| w.moved(&w.mv(E, 0)).map(|m| m.to);
+    assert_eq!(to(&w), Ok(s(5)));
+
+    // Never past 20 after the highest used index, 0/0, whatever the window;
+    // and never an address given out before, unlike the Receive screen.
+    w.state.window.external = 30;
+    w.state.given_out = (3..20).map(s).collect();
+    assert_eq!(to(&w), Ok(s(20)));
+    w.state.given_out.push(s(20));
+    assert_eq!(to(&w), Err(MoveError::NoFreshReceive));
+    // A narrower window ends sooner.
+    w.state.given_out = vec![s(3)];
+    w.state.window.external = 4;
+    assert_eq!(to(&w), Err(MoveError::NoFreshReceive));
+    w.state.window.external = 5;
+    assert_eq!(to(&w), Ok(s(5)));
+}
+
+#[test]
+fn a_move_never_goes_to_a_key_recorded_as_public() {
+    // 0/1's payment was spent while unconfirmed, so its key is public. The
+    // payer then replaced it, and the server lists neither transaction.
+    let mut w = World::new(ScriptKind::P2wpkh);
+    w.expose(E, 0);
+    w.coin(E, 0, 50_000);
+    let recorded = [w.script(E, 1)];
+    let p = psbt(&w.move_with(&recorded, &w.mv(E, 0)).unwrap());
+    assert_eq!(p.outputs[0].txout.script, w.script(E, 2));
+}
+
+#[test]
+fn no_coin_goes_to_a_key_seen_in_an_input() {
+    // 0/0, 0/1 and 1/0 were spent together, but the server lists no payment to
+    // 0/1 or 1/0.
+    let mut w = World::new(ScriptKind::P2wpkh);
+    let known = w.coin(E, 0, 5_000);
+    let left_out = |vout| OutPoint {
+        txid: [0xcc; 32],
+        vout,
+    };
+    let spends = [known, left_out(0), left_out(1)];
+    w.add(Some(901), &spends, &[(4_000, payee())]);
+    let key = |i: usize| {
+        let (c, index) = [(E, 0), (E, 1), (I, 0)][i];
+        let of = |k: &&DerivedKey| k.chain == c && k.index == index;
+        let k = keys(ScriptKind::P2wpkh).iter().find(of).unwrap();
+        k.origin.key.clone()
+    };
+    let tx = &mut w.txs.last_mut().unwrap().tx;
+    for (i, input) in tx.inputs.iter_mut().enumerate() {
+        input.witness = vec![vec![1; 71], key(i)];
+    }
+    w.coin(E, 0, 50_000);
+    assert_eq!(w.moved(&w.mv(E, 0)).unwrap().to, w.script(E, 2));
+    let change = w.build(20_000, TEN).unwrap().change.unwrap().1;
+    assert_eq!(change, w.script(I, 1));
+}
+
+#[test]
+fn a_move_follows_the_rbf_rule() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    w.expose(E, 0);
+    w.coin(E, 0, 50_000);
+    w.state.rules.allow_rbf = false;
+    // `moved` asserts MATCH; signalling replacement would be HOLD.
+    assert!(w.moved(&w.mv(E, 0)).is_ok());
+}
+
+#[test]
+fn a_confirmed_move_needs_no_hold_and_reserves_its_address() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    w.expose(E, 0);
+    let coin = w.coin(E, 0, 50_000);
+    // Self transfers count against no cap (§5.2).
+    w.state.rules.payment_cap = 1;
+    w.state.rules.day_cap = 1;
+    w.state.rules.month_cap = 1;
+    let m = w.moved(&w.mv(E, 0)).unwrap();
+    let p = psbt(&w.move_with(&[], &w.mv(E, 0)).unwrap());
+    w.state
+        .confirm(&mut Nowhere, w.external(), &p)
+        .expect("confirmed");
+    let a = &w.state.approvals[0];
+    assert_eq!((a.debit, a.hold.is_some()), (0, false));
+    assert_eq!(a.reserved, vec![m.to.clone()]);
+    // The Receive screen now passes over it.
+    let snap = w.snapshot();
+    let account = w.account(&snap);
+    let clocks = Clocks::new(NOW, snap.mtp);
+    let mut state = w.state.clone();
+    let r = state.give_out(&mut Nowhere, &account, &[], clocks).unwrap();
+    assert_ne!(r.script, m.to);
+    // The coin belongs to the first move until the owner says otherwise.
+    let committed = MoveError::NothingWorthMoving { committed: 50_000 };
+    assert_eq!(w.moved(&w.mv(E, 0)), Err(committed));
+    let mut again = w.mv(E, 0);
+    again.use_committed = true;
+    again.sat_per_kvb = 2 * TEN;
+    let second = w.moved(&again).unwrap();
+    assert_eq!((second.inputs, second.fee), (vec![coin], 2_200));
+    assert_ne!(second.to, m.to);
+}
+
+#[test]
+fn a_move_leaves_the_coins_of_other_approvals() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    w.expose(E, 0);
+    let (a, b) = (w.coin(E, 0, 30_000), w.coin(E, 0, 40_000));
+    let other = w.coin(E, 1, 70_000);
+    w.approve(Status::Released, vec![b, other], vec![]);
+    let m = w.moved(&w.mv(E, 0)).unwrap();
+    assert_eq!((m.inputs, m.left), (vec![a], 40_000));
+    let mut all = w.mv(E, 0);
+    all.use_committed = true;
+    assert_eq!(sorted(w.moved(&all).unwrap().inputs), sorted(vec![a, b]));
+    // Only what is held back on this address is reported.
+    w.state.approvals[0].inputs.push(a);
+    let committed = MoveError::NothingWorthMoving { committed: 70_000 };
+    assert_eq!(w.moved(&w.mv(E, 0)), Err(committed));
+}
+
+#[test]
+fn a_move_stays_within_the_limits() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    w.expose(E, 0);
+    let small = w.coin(E, 0, 10_000);
+    let large = w.coin(E, 0, 30_000);
+    let middle = w.coin(E, 0, 20_000);
+    // Fees for one, two and three inputs: 1,100, 1,770 and 2,450.
+    w.state.rules.fee_cap = 2_450;
+    assert_eq!(w.moved(&w.mv(E, 0)).unwrap().inputs.len(), 3);
+    w.state.rules.fee_cap = 2_449;
+    let m = w.moved(&w.mv(E, 0)).unwrap();
+    assert_eq!((m.fee, m.left), (1_770, 10_000));
+    assert_eq!(sorted(m.inputs), sorted(vec![large, middle]));
+    w.state.rules.fee_cap = 1_100;
+    assert_eq!(w.moved(&w.mv(E, 0)).unwrap().inputs, vec![large]);
+    w.state.rules.fee_cap = 1_099;
+    assert_eq!(w.moved(&w.mv(E, 0)), Err(MoveError::OverFeeOrSizeLimit));
+
+    // The largest coin came in a transaction too large for the signer.
+    w.state.rules.fee_cap = 20_000;
+    let mut pays = vec![(50_000, w.script(E, 0))];
+    pays.extend((0..400).map(|_| (1_000, payee())));
+    w.add(Some(900), &[], &pays);
+    let mut m = w.mv(E, 0);
+    assert_eq!(w.moved(&m).unwrap().inputs.len(), 4);
+    m.max_signer_bytes = 5_000;
+    let got = w.moved(&m).unwrap();
+    assert_eq!(sorted(got.inputs), sorted(vec![small, middle, large]));
+    assert_eq!(got.left, 50_000);
+}
+
+#[test]
+fn moves_that_make_no_sense_are_refused() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    w.coin(E, 0, 50_000);
+    let m = w.mv(E, 0);
+    // The key is not public: a move would be what exposes it.
+    assert_eq!(w.moved(&m), Err(MoveError::KeyNotPublic));
+    // The phone's own record is enough, after the server stops listing a spend.
+    assert!(w.move_with(std::slice::from_ref(&m.script), &m).is_ok());
+    // An address of someone else, public or not.
+    let mut foreign = m.clone();
+    foreign.script = payee();
+    assert_eq!(w.moved(&foreign), Err(MoveError::KeyNotPublic));
+    w.add(Some(900), &[], &[(50_000, payee())]);
+    assert_eq!(w.move_with(&[payee()], &foreign), Err(NOTHING));
+
+    w.expose(E, 1);
+    let mut m = w.mv(E, 1);
+    assert_eq!(w.moved(&m), Err(NOTHING));
+    // One input costs 1,100 sats, and the dust limit is 294.
+    w.coin(E, 1, 1_393);
+    assert_eq!(w.moved(&m), Err(NOTHING));
+    let mut enough = World::new(ScriptKind::P2wpkh);
+    enough.expose(E, 1);
+    enough.coin(E, 1, 1_394);
+    assert_eq!(enough.moved(&m).unwrap().value, 294);
+
+    m.sat_per_kvb = 0;
+    assert_eq!(w.moved(&m), Err(MoveError::NoFeeRate));
+    m.sat_per_kvb = 50_001;
+    assert_eq!(w.moved(&m), Err(MoveError::FeeRateOverCap { cap: 50 }));
+    w.coin(E, 1, 90_000);
+    m.sat_per_kvb = 50_000;
+    assert_eq!(w.moved(&m).unwrap().inputs.len(), 1);
+
+    let mut tr = World::new(ScriptKind::P2tr);
+    tr.expose(E, 0);
+    tr.coin(E, 0, 50_000);
+    assert_eq!(tr.moved(&tr.mv(E, 0)), Err(MoveError::UnsupportedAccount));
+}
+
+/// Many wallets: every move built MATCHes, spends exactly the coins of the
+/// address that a plain filter finds, and pays the chosen rate.
+#[test]
+fn generated_moves_match_and_take_every_worthwhile_coin() {
+    let mut seed: u64 = 11;
+    let mut rnd = |n: u64| {
+        // Knuth's MMIX constants; only variety matters here.
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) % n
+    };
+    let (mut built, mut limited) = (0, 0);
+    for _ in 0..300 {
+        let mut w = World::new(ScriptKind::P2wpkh);
+        w.expose(E, 0);
+        for _ in 0..1 + rnd(14) {
+            let value = [500, 3_000, 40_000, 900_000][rnd(4) as usize] + rnd(500);
+            w.coin([E, I][rnd(2) as usize], rnd(2) as u32, value);
+        }
+        w.state.rules.fee_cap = [2_500, 20_000][rnd(2) as usize];
+        let mut m = w.mv(E, 0);
+        m.sat_per_kvb = 1 + rnd(50_000);
+        let rate = m.sat_per_kvb;
+        // Nominal weights as at the top of this file, for up to 252 inputs.
+        let fee = |n: u64| (rate * (166 + 271 * n).div_ceil(4)).div_ceil(1_000);
+        let mut values: Vec<u64> = w.txs[2..]
+            .iter()
+            .map(|t| &t.tx.outputs[0])
+            .filter(|o| o.script == m.script && o.value * 4_000 > rate * 271)
+            .map(|o| o.value)
+            .collect();
+        let all = values.len();
+        values.sort_by(|a, b| b.cmp(a));
+        while !values.is_empty() && fee(values.len() as u64) > w.state.rules.fee_cap {
+            values.pop();
+        }
+        let total: u64 = values.iter().sum();
+        let want = match (all, values.len() as u64) {
+            (0, _) => Err(NOTHING),
+            (_, 0) => Err(MoveError::OverFeeOrSizeLimit),
+            (_, n) if total < fee(n) + 294 => Err(NOTHING),
+            (_, n) => Ok((n as usize, fee(n), total - fee(n))),
+        };
+        limited += usize::from(values.len() < all);
+        let got = w.moved(&m).map(|r| (r.inputs.len(), r.fee, r.value));
+        assert_eq!(got, want);
+        built += usize::from(got.is_ok());
+    }
+    // The run must reach both cases to mean anything.
+    assert!(
+        built > 100 && limited > 20,
+        "{built} built, {limited} limited"
+    );
+}
+
+/// The checker refuses a move that was changed after it was built.
+#[test]
+fn a_misbehaving_move_is_refused() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    w.expose(E, 0);
+    w.coin(E, 0, 100_000);
+    w.coin(E, 5, 10_000);
+    let good = unsigned_tx(&psbt(&w.move_with(&[], &w.mv(E, 0)).unwrap()));
+    let decide = |script: Vec<u8>, value: u64| {
+        let mut tx = good.clone();
+        tx.outputs[0] = TxOut { value, script };
+        let bytes = write_psbt_v0(&tx, &[Vec::new()], &[Vec::new()]);
+        let ctx = w.state.context(w.external(), &psbt(&bytes));
+        check_bytes(&ctx, &bytes).0
+    };
+    let TxOut { value, script } = good.outputs[0].clone();
+    assert_eq!(decide(script.clone(), value), Decision::Matched);
+    let far = enrollment(w.kind).derive(E, 999_999).unwrap().script;
+    let foreign = from_hex("00141111111111111111111111111111111111111111").unwrap();
+    // Its own address, a used one, one out of reach and someone else's.
+    for bad in [w.script(E, 0), w.script(E, 5), far, foreign] {
+        assert_eq!(decide(bad, value), Decision::Reject);
+    }
+    // 110 vB at the cap of 50 sat/vB.
+    assert_eq!(decide(script.clone(), 100_000 - 5_500), Decision::Matched);
+    assert_eq!(decide(script, 100_000 - 5_501), Decision::Reject);
 }

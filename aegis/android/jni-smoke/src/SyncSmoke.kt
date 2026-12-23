@@ -75,6 +75,8 @@ internal fun electrum(state: JSONObject, requests: AtomicInteger, drop: String? 
             }
             "blockchain.scripthash.get_history" -> state.getJSONObject("history").optJSONArray(p.getString(0)) ?: JSONArray()
             "blockchain.transaction.get" -> state.getJSONObject("txs").getString(p.getString(0))
+            // The txid of a transaction this server knows.
+            "blockchain.transaction.broadcast" -> state.getJSONObject("txs").let { t -> t.keys().asSequence().first { t.getString(it) == p.getString(0) } }
             "blockchain.transaction.get_merkle" -> state.getJSONObject("merkle").getJSONObject(p.getString(0))
             else -> error("unexpected request")
         }
@@ -131,6 +133,16 @@ fun syncSmoke() {
     check(sync(tcp, save = { false }).getString("code") == "store", "a store that cannot be saved is an error")
     check(sync(tcp, save = { throw IOException("disk") }).getString("code") == "store", "a throwing save is an error, no crash")
     check(sync(tcp, """{"network":"signet"}""").getString("code") == "settings", "a server saved for another network is refused")
+
+    // Sending a payment (§3.5) over the same kind of link.
+    val known = f.getJSONObject("servers").getJSONObject("A").getJSONObject("txs").let { unhex(it.getString(it.keys().next())) }
+    fun send(tx: ByteArray, set: String = settings): JSONObject {
+        val l = ElectrumLink.open(pinned) { false }
+        try { return JSONObject(Native.chainBroadcast(plan, set, tx, l)) } finally { l.close() }
+    }
+    check(send(known).getString("result") == "ok", "a payment sent over pinned TLS")
+    check(send(byteArrayOf(2)).getString("code") == "unsent", "bytes that are no transaction are not sent")
+    check(send(known, "{").getString("result") == "error", "bad settings are an error")
 
     // Certificates.
     val before = asked.get()
@@ -190,6 +202,10 @@ fun syncSmoke() {
     val hangup = ElectrumLink.open(Endpoint("127.0.0.1", Listener(null) {}.port, false)) { true }
     check(JSONObject(Native.chainSync(plan, settings, null, now, hangup)).getString("code") == "network", "a closed connection: ${hangup.error}")
     check(JSONObject(Native.chainSync("{", settings, null, now, hangup)).getString("result") == "error", "bad plan is an error")
+    // The exposed-keys view of the synced wallet: the never-spent addresses 0/2, 0/3, 0/6 and
+    // 0/13 (past the window of 5 in the Rust tests, inside the 20 here) and the change on 1/0.
+    val exposed = JSONObject(Native.appExposure(h, chain.toString(), now))
+    check(exposed.getString("result") == "ok" && exposed.getJSONObject("hidden").getString("confirmed") == "1839000", "exposed keys after a sync")
     // The account tag the app compares with a snapshot's origin.
     check(JSONObject(Native.appSyncPlan(h)).getString("account") == chain.getJSONObject("origin").getString("account"), "the plan names its snapshots' account")
     Native.appFree(h)

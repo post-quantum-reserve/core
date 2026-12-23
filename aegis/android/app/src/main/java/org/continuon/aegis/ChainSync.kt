@@ -166,6 +166,7 @@ object ChainSync {
         val job = Aegis.syncJob(startOver)
         // Taken before the first request, so the age is never understated.
         val now = Aegis.now()
+        val began = Aegis.uptime()
         var why: String? = null
         // Starting over, the new blocks are kept here until the sync succeeds.
         var fresh: ByteArray? = null
@@ -189,8 +190,27 @@ object ChainSync {
             return Result(false, r.optString("error", "Sync failed.") + more)
         }
         fresh?.let { if (!Aegis.saveHeaders(it)) return Result(false, "The synced headers could not be saved on this phone.") }
-        Aegis.importChain(r.getJSONObject("chain"))?.let { return Result(false, it) }
+        Aegis.importChain(r.getJSONObject("chain"), began)?.let { return Result(false, it) }
         return Result(true, "Synced to block ${r.getLong("tip")}.")
+    }
+
+    /** Send the signed transaction [tx] to the owner's server: the answer of
+     * [Native.chainBroadcast]. It takes its turn after a running sync. */
+    fun send(tx: ByteArray, main: Executor, done: (JSONObject) -> Unit) = worker.execute {
+        busy = true
+        val r = try {
+            val job = Aegis.syncJob(true)
+            val l = ElectrumLink.open(job.server.endpoint) { false }
+            try {
+                JSONObject(Native.chainBroadcast(job.plan, job.server.json().toString(), tx, l))
+            } finally {
+                l.close()
+            }
+        } catch (e: Exception) {
+            JSONObject().put("result", "error").put("code", "unsent").put("error", e.message ?: e.javaClass.simpleName)
+        }
+        busy = false
+        main.execute { done(r) }
     }
 
     private const val CANCELLED = "Cancelled."

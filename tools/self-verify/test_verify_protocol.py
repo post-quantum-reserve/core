@@ -151,8 +151,9 @@ class TestSelfVerifyProtocol(unittest.TestCase):
 
         def run(cmd, cwd):
             output = ""
-            if cmd[1:] == ["exe", "export-vectors"]:
-                path = dict(vp.VECTOR_EXPORTS)[cwd.relative_to(REPO_ROOT).as_posix()]
+            exports = {(pkg, exe): vec for pkg, exe, vec in vp.VECTOR_EXPORTS}
+            path = exports.get((cwd.relative_to(REPO_ROOT).as_posix(), cmd[-1]))
+            if path:
                 output = (REPO_ROOT / path).read_text(encoding="utf-8")
                 if path == target:
                     output += " "
@@ -193,7 +194,7 @@ class TestSelfVerifyProtocol(unittest.TestCase):
         self.assertEqual(parsed1["scope_and_limits"]["g1_spec_lock_checked"], False)
         self.assertEqual(
             parsed1["scope_and_limits"]["emission_target_alignment"],
-            "legacy_prototype_pending_relock",
+            "testnet_v0_schedule",
         )
         self.assertIn("total_ms", parsed1["timings_ms"])
         self.assertIn("python_version", parsed1["environment"])
