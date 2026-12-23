@@ -27,6 +27,13 @@ def locked_pairs(section):
     return pairs
 
 
+def vector_files(header):
+    """The package's vector files: `verified_vectors_file`, then any `extra_vector_files`."""
+    files = re.findall(r"(?m)^    verified_vectors_file: (\S+)$", header)
+    extra = re.search(r"(?m)^    extra_vector_files:\n((?:      - \S+\n)+)", header)
+    return files + (re.findall(r"- (\S+)", extra[1]) if extra else [])
+
+
 def axioms_pairs(path):
     code = re.sub(r"--[^\n]*", "", re.sub(r"/-.*?-/", "", read(path), flags=re.DOTALL))
     return code, re.findall(r"\(`([A-Za-z0-9_.]+),\s*`([A-Za-z0-9_.]+)\)", code)
@@ -106,7 +113,12 @@ class ProofInventoryTests(unittest.TestCase):
             header, *entries = package.split("\n      - id: ")
             self.assertTrue(entries)
             scopes = re.findall(r'^      (\w+): "', header.split("    scopes:\n")[1], re.M)
-            vectors = json.loads(read(re.search(r"verified_vectors_file: (\S+)", header)[1]))
+            vectors = {}
+            for path in vector_files(header):
+                document = json.loads(read(path))
+                arrays = {key: value for key, value in document.items() if isinstance(value, list)}
+                self.assertFalse(vectors.keys() & arrays.keys(), f"{path} repeats an array name")
+                vectors.update(arrays)
             locked = header.split("    locked_spec_files:\n")[1].split("    editable_proof_files:")[0]
             sources = [read(path) for path in re.findall(r"- (\S+Spec\.lean)", locked)]
             for entry in entries:
@@ -227,13 +239,21 @@ class ProofInventoryTests(unittest.TestCase):
             )
 
     def test_consensus_rules_locked_pairs_and_ci_vector_diff(self):
-        expected = locked_pairs(package_section("consensus-rules"))
-        self.assertEqual(len(expected), 13)
-        code, bound = axioms_pairs("lean/consensus-rules/Axioms.lean")
-        self.assertIn("def lockedSpecModule : Name := `ConsensusRules.AsertSpec", code)
+        section = package_section("consensus-rules")
+        expected = []
+        for symbol, statement in locked_pairs(section):
+            name = statement.split(".")[-1]
+            modules = [spec for spec in ("AsertSpec", "ChainSpec") if re.search(
+                rf"(?m)^def {name}\b", read(f"lean/consensus-rules/ConsensusRules/{spec}.lean"))]
+            self.assertEqual(len(modules), 1, statement)
+            expected.append((symbol, statement, f"ConsensusRules.{modules[0]}"))
+        self.assertEqual(len(expected), 13 + 18)
+        code, _ = axioms_pairs("lean/consensus-rules/Axioms.lean")
+        bound = re.findall(r"\(`([\w.]+),\s*`([\w.]+),\s*`([\w.]+)\)", code)
         self.assertEqual(bound, expected)
         workflow = read(".github/workflows/ci-gates.yml")
-        self.assertIn("diff -u vectors/asert_vectors.json", workflow)
+        for path in vector_files(section):
+            self.assertIn(f"diff -u {path}", workflow)
         self.assertIn("lean/consensus-rules/*Spec.lean|lean/consensus-rules/lakefile.lean|"
                       "lean/consensus-rules/Axioms.lean", workflow)
 

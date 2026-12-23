@@ -360,6 +360,14 @@ jobs:
             echo "::notice::lean/consensus-rules not present yet; ASERT vector diff skipped."
           fi
 
+          # ChainSpec vectors (#114): proof of work, chain work and fork choice.
+          (
+            cd lean/consensus-rules
+            lake exe export-chain-vectors > "$RUNNER_TEMP/lean_chain_vectors.json"
+          )
+          diff -u vectors/chain_vectors.json "$RUNNER_TEMP/lean_chain_vectors.json"
+          echo "Lean 4 -> Rust chain_vectors.json matches byte-for-byte."
+
           # Wire codec (#87). Allow staging this gate ahead of the package.
           if [ -e lean/wire-codec ] || [ -e vectors/codec_vectors.json ]; then
             if [ ! -d lean/wire-codec ] || [ ! -f vectors/codec_vectors.json ]; then

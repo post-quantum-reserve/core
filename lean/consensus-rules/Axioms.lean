@@ -14,26 +14,73 @@ open Lean
 
 def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
-/-- Each locked statement and the theorem that must prove it. The theorem's
-kernel type must be exactly the constant `stmt`, and `stmt` must be declared in
-the G1-locked module, so an edit to the unlocked proof file cannot weaken what
+/-- Each locked statement: the theorem that must prove it, the statement and the
+G1-locked module that must declare it. The theorem's kernel type must be exactly
+the constant `stmt`, so an edit to the unlocked proof file cannot weaken what
 is proved (`L-261216-7tvl`). -/
-def lockedSpecModule : Name := `ConsensusRules.AsertSpec
-
-def lockedPairs : List (Name × Name) := [
-  (`ConsensusRules.expand_canonical_range, `ConsensusRules.ExpandCanonicalRangeStmt),
-  (`ConsensusRules.canonical_injective, `ConsensusRules.CanonicalInjectiveStmt),
-  (`ConsensusRules.compress_canonical, `ConsensusRules.CompressCanonicalStmt),
-  (`ConsensusRules.compress_monotone, `ConsensusRules.CompressMonotoneStmt),
-  (`ConsensusRules.expected_nbits_canonical, `ConsensusRules.ExpectedNBitsCanonicalStmt),
-  (`ConsensusRules.asert_range, `ConsensusRules.AsertRangeStmt),
-  (`ConsensusRules.asert_schedule_fixed_point, `ConsensusRules.AsertScheduleFixedPointStmt),
-  (`ConsensusRules.asert_half_life, `ConsensusRules.AsertHalfLifeStmt),
-  (`ConsensusRules.asert_time_monotone, `ConsensusRules.AsertTimeMonotoneStmt),
-  (`ConsensusRules.asert_height_antitone, `ConsensusRules.AsertHeightAntitoneStmt),
-  (`ConsensusRules.timestamps_monotone, `ConsensusRules.TimestampsMonotoneStmt),
-  (`ConsensusRules.template_timestamp_valid, `ConsensusRules.TemplateTimestampValidStmt),
-  (`ConsensusRules.no_seven_equal_timestamps, `ConsensusRules.NoSevenEqualTimestampsStmt)]
+def lockedTriples : List (Name × Name × Name) := [
+  (`ConsensusRules.expand_canonical_range, `ConsensusRules.ExpandCanonicalRangeStmt,
+    `ConsensusRules.AsertSpec),
+  (`ConsensusRules.canonical_injective, `ConsensusRules.CanonicalInjectiveStmt,
+    `ConsensusRules.AsertSpec),
+  (`ConsensusRules.compress_canonical, `ConsensusRules.CompressCanonicalStmt,
+    `ConsensusRules.AsertSpec),
+  (`ConsensusRules.compress_monotone, `ConsensusRules.CompressMonotoneStmt,
+    `ConsensusRules.AsertSpec),
+  (`ConsensusRules.expected_nbits_canonical, `ConsensusRules.ExpectedNBitsCanonicalStmt,
+    `ConsensusRules.AsertSpec),
+  (`ConsensusRules.asert_range, `ConsensusRules.AsertRangeStmt,
+    `ConsensusRules.AsertSpec),
+  (`ConsensusRules.asert_schedule_fixed_point, `ConsensusRules.AsertScheduleFixedPointStmt,
+    `ConsensusRules.AsertSpec),
+  (`ConsensusRules.asert_half_life, `ConsensusRules.AsertHalfLifeStmt,
+    `ConsensusRules.AsertSpec),
+  (`ConsensusRules.asert_time_monotone, `ConsensusRules.AsertTimeMonotoneStmt,
+    `ConsensusRules.AsertSpec),
+  (`ConsensusRules.asert_height_antitone, `ConsensusRules.AsertHeightAntitoneStmt,
+    `ConsensusRules.AsertSpec),
+  (`ConsensusRules.timestamps_monotone, `ConsensusRules.TimestampsMonotoneStmt,
+    `ConsensusRules.AsertSpec),
+  (`ConsensusRules.template_timestamp_valid, `ConsensusRules.TemplateTimestampValidStmt,
+    `ConsensusRules.AsertSpec),
+  (`ConsensusRules.no_seven_equal_timestamps, `ConsensusRules.NoSevenEqualTimestampsStmt,
+    `ConsensusRules.AsertSpec),
+  (`ConsensusRules.digest_big_endian, `ConsensusRules.DigestBigEndianStmt,
+    `ConsensusRules.ChainSpec),
+  (`ConsensusRules.digest_bijection, `ConsensusRules.DigestBijectionStmt,
+    `ConsensusRules.ChainSpec),
+  (`ConsensusRules.chain_pow_iff, `ConsensusRules.ChainPowIffStmt,
+    `ConsensusRules.ChainSpec),
+  (`ConsensusRules.pow_target_monotone, `ConsensusRules.PowTargetMonotoneStmt,
+    `ConsensusRules.ChainSpec),
+  (`ConsensusRules.block_work_floor, `ConsensusRules.BlockWorkFloorStmt,
+    `ConsensusRules.ChainSpec),
+  (`ConsensusRules.block_work_complement, `ConsensusRules.BlockWorkComplementStmt,
+    `ConsensusRules.ChainSpec),
+  (`ConsensusRules.block_work_range, `ConsensusRules.BlockWorkRangeStmt,
+    `ConsensusRules.ChainSpec),
+  (`ConsensusRules.block_work_antitone, `ConsensusRules.BlockWorkAntitoneStmt,
+    `ConsensusRules.ChainSpec),
+  (`ConsensusRules.tip_work_sum, `ConsensusRules.TipWorkSumStmt,
+    `ConsensusRules.ChainSpec),
+  (`ConsensusRules.chain_work_prefix, `ConsensusRules.ChainWorkPrefixStmt,
+    `ConsensusRules.ChainSpec),
+  (`ConsensusRules.tip_work_extend, `ConsensusRules.TipWorkExtendStmt,
+    `ConsensusRules.ChainSpec),
+  (`ConsensusRules.tip_work_increases, `ConsensusRules.TipWorkIncreasesStmt,
+    `ConsensusRules.ChainSpec),
+  (`ConsensusRules.work_fits, `ConsensusRules.WorkFitsStmt,
+    `ConsensusRules.ChainSpec),
+  (`ConsensusRules.fork_choice_exists, `ConsensusRules.ForkChoiceExistsStmt,
+    `ConsensusRules.ChainSpec),
+  (`ConsensusRules.fork_choice_iff, `ConsensusRules.ForkChoiceIffStmt,
+    `ConsensusRules.ChainSpec),
+  (`ConsensusRules.fork_choice_agreement, `ConsensusRules.ForkChoiceAgreementStmt,
+    `ConsensusRules.ChainSpec),
+  (`ConsensusRules.fork_choice_step, `ConsensusRules.ForkChoiceStepStmt,
+    `ConsensusRules.ChainSpec),
+  (`ConsensusRules.fork_from_ancestor, `ConsensusRules.ForkFromAncestorStmt,
+    `ConsensusRules.ChainSpec)]
 
 /-- A pure environment-only monad, so `collectAxioms` runs without elaborating anything. -/
 abbrev EnvM := StateM Environment
@@ -70,17 +117,17 @@ def main : IO UInt32 := do
   let mut failed := false
   -- Every locked statement must be audited, and its theorem must have exactly
   -- the locked type.
-  for (thm, stmt) in lockedPairs do
+  for (thm, stmt, specModule) in lockedTriples do
     unless targets.contains thm do
       IO.eprintln s!"{thm}: proves locked {stmt} but is missing from AxiomCheck.lean"
       failed := true
     match env.find? stmt, env.getModuleIdxFor? stmt with
     | some (.defnInfo _), some idx =>
-      if env.header.moduleNames[idx.toNat]! != lockedSpecModule then
-        IO.eprintln s!"{stmt}: not declared in {lockedSpecModule}"
+      if env.header.moduleNames[idx.toNat]! != specModule then
+        IO.eprintln s!"{stmt}: not declared in {specModule}"
         failed := true
     | _, _ =>
-      IO.eprintln s!"{stmt}: not a definition imported from {lockedSpecModule}"
+      IO.eprintln s!"{stmt}: not a definition imported from {specModule}"
       failed := true
     match env.find? thm with
     | some (.thmInfo ti) =>
