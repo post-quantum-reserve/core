@@ -8,8 +8,9 @@
 //! 1. At approval, [`Approved::new`] records the unsigned transaction, every
 //!    input's established funding output and the §5.2 fee cap, and only when
 //!    the rules return MATCH for it.
-//! 2. When the signer's result comes back, [`check_signed`] builds the
-//!    transaction that would be broadcast and checks it:
+//! 2. When the signer's result comes back, [`check_signed`] (or
+//!    [`check_signed_with_history`]) builds the transaction that would be
+//!    broadcast and checks it:
 //!    * a finalized PSBT or a raw transaction is checked exactly as returned;
 //!    * an unfinalized PSBT is finalized here, only from exactly one
 //!      `PARTIAL_SIG` (P2WPKH) or `TAP_KEY_SIG` (P2TR) per input and no
@@ -21,11 +22,17 @@
 //!      BIP 143 or BIP 341: strict DER, low S and `SIGHASH_ALL` with a
 //!      compressed key for ECDSA; BIP 340, 64 bytes or 65 ending in 0x01 for
 //!      Schnorr (step 4);
+//!    * every verified signature's 32-byte nonce (`r` in ECDSA, `R` in
+//!      BIP 340) is compared with the other verified signatures in the
+//!      transaction and with any supplied earlier transactions of the account
+//!      (an identical txid, input index and signature is a rescan, not a
+//!      repeat);
 //!    * the fee is rechecked against the recorded cap (step 5).
 //!
 //! Step 3 (Gate mode without an approved PSBT) is not here: version 1 ships
 //! Relay only.
 
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use k256::ecdsa::signature::hazmat::PrehashVerifier;
 use k256::elliptic_curve::scalar::IsHigh;
@@ -33,7 +40,7 @@ use k256::elliptic_curve::scalar::IsHigh;
 use crate::bip32::hash160;
 use crate::psbt::{self, DecodeResult, Malformed};
 use crate::rules::{
-    self, script_kind, Amount, Context, Decision, OutPoint, Psbt, ScriptKind, TxOut,
+    self, script_kind, Amount, Context, Decision, OutPoint, Psbt, ScriptKind, TxOut, Txid,
 };
 use crate::sighash;
 use crate::tx::{self, ParseError, Reader, Tx, TxIn};
@@ -200,6 +207,9 @@ pub enum SignedFinding {
     KeyMismatch(usize),
     /// The signature does not verify.
     BadSignature(usize),
+    /// Signature nonce (`r` in ECDSA, `R` in BIP 340) repeats another input's
+    /// or an earlier signature of the account.
+    RepeatedNonce(usize),
     FeeOverCap {
         fee: Amount,
         cap: Amount,
@@ -208,6 +218,7 @@ pub enum SignedFinding {
 
 impl SignedFinding {
     /// §7 covers changed transactions and invalid or non-canonical signatures.
+    /// `RepeatedNonce` points at the signer rather than the host computer.
     pub fn is_tampering(&self) -> bool {
         use SignedFinding::*;
         // Exhaustive, no wildcard: a new variant does not compile until it is
@@ -230,6 +241,7 @@ impl SignedFinding {
             | PartlyFinalized
             | NotFinalizable { .. }
             | UnsupportedScript { .. }
+            | RepeatedNonce { .. }
             | FeeOverCap { .. } => false,
         }
     }
@@ -283,6 +295,18 @@ fn fail(f: SignedFinding) -> SignedCheck {
 /// **§5.4**: check what the signer returned (PSBT or raw transaction bytes,
 /// not base64) against the approval.
 pub fn check_signed(a: &Approved, returned: &[u8]) -> SignedCheck {
+    check_signed_with_history(a, returned, &[])
+}
+
+/// **§5.4**: [`check_signed`], also comparing every verified signature's nonce
+/// against earlier transactions of the account. Each entry in `history` is
+/// `(tx, funding)`, where `funding[i]` holds the funding output when input `i`
+/// belongs to the account and `None` when someone else signed it.
+pub fn check_signed_with_history(
+    a: &Approved,
+    returned: &[u8],
+    history: &[(Tx, Vec<Option<TxOut>>)],
+) -> SignedCheck {
     let final_tx = if returned.starts_with(b"psbt\xff") {
         match finalize(a, returned) {
             Ok(t) => t,
@@ -294,7 +318,7 @@ pub fn check_signed(a: &Approved, returned: &[u8]) -> SignedCheck {
             Err(e) => return fail(SignedFinding::MalformedTx(e)),
         }
     };
-    check_final(a, &final_tx)
+    check_final(a, &final_tx, history)
 }
 
 /// The signature fields of one returned input.
@@ -430,8 +454,74 @@ fn version_fields_ok(p: &Psbt) -> bool {
         .any(|k| matches!(k, O::Amount | O::Script))
 }
 
+type SigOrigin<'a> = (Txid, usize, &'a [u8]);
+
+#[derive(Clone, Copy)]
+enum Seen<'a> {
+    One(SigOrigin<'a>),
+    Many,
+}
+
+fn record_nonce<'a>(
+    seen: &mut BTreeMap<[u8; 32], Seen<'a>>,
+    nonce: [u8; 32],
+    origin: SigOrigin<'a>,
+) {
+    use alloc::collections::btree_map::Entry;
+    match seen.entry(nonce) {
+        Entry::Vacant(v) => {
+            v.insert(Seen::One(origin));
+        }
+        Entry::Occupied(mut o) => {
+            if let Seen::One(prev) = *o.get() {
+                if prev != origin {
+                    o.insert(Seen::Many);
+                }
+            }
+        }
+    }
+}
+
+fn is_repeat(seen: &BTreeMap<[u8; 32], Seen<'_>>, nonce: &[u8; 32], origin: SigOrigin<'_>) -> bool {
+    match seen.get(nonce) {
+        None => false,
+        Some(Seen::One(prev)) => *prev != origin,
+        Some(Seen::Many) => true,
+    }
+}
+
+fn record_history<'a>(
+    seen: &mut BTreeMap<[u8; 32], Seen<'a>>,
+    tx: &'a Tx,
+    funding: &[Option<TxOut>],
+) {
+    let has_p2tr = tx
+        .inputs
+        .iter()
+        .zip(funding)
+        .any(|(_, f)| matches!(f, Some(o) if script_kind(&o.script) == ScriptKind::P2tr));
+    let all_funding: Option<Vec<TxOut>> = (has_p2tr && funding.len() == tx.inputs.len())
+        .then(|| funding.iter().cloned().collect::<Option<Vec<TxOut>>>())
+        .flatten();
+    let mut txid = None;
+    for (n, (inp, opt_f)) in tx.inputs.iter().zip(funding).enumerate() {
+        let Some(f) = opt_f else {
+            continue;
+        };
+        let extracted = match script_kind(&f.script) {
+            ScriptKind::P2wpkh => history_p2wpkh(tx, n, f, &inp.witness),
+            ScriptKind::P2tr => history_p2tr(tx, n, f, all_funding.as_deref(), &inp.witness),
+            _ => None,
+        };
+        if let Some((nonce, sig)) = extracted {
+            let id = *txid.get_or_insert_with(|| tx.txid());
+            record_nonce(seen, nonce, (id, n, sig));
+        }
+    }
+}
+
 /// Steps 2, 4 and 5 on the transaction that would be broadcast.
-fn check_final(a: &Approved, t: &Tx) -> SignedCheck {
+fn check_final(a: &Approved, t: &Tx, history: &[(Tx, Vec<Option<TxOut>>)]) -> SignedCheck {
     // Compared with scriptSigs cleared, so a scriptSig is reported as such below.
     let mut stripped = t.clone();
     for i in stripped.inputs.iter_mut() {
@@ -443,6 +533,7 @@ fn check_final(a: &Approved, t: &Tx) -> SignedCheck {
         return fail(SignedFinding::NotApproved);
     }
     let mut fs = Vec::new();
+    let mut checked = Vec::with_capacity(t.inputs.len());
     for (n, (i, f)) in t.inputs.iter().zip(&a.funding).enumerate() {
         if !i.script_sig.is_empty() {
             fs.push(SignedFinding::ScriptSigNotEmpty(n));
@@ -452,8 +543,24 @@ fn check_final(a: &Approved, t: &Tx) -> SignedCheck {
             ScriptKind::P2tr => check_p2tr(t, n, &a.funding, &i.witness),
             _ => Err(SignedFinding::UnsupportedScript(n)),
         };
-        if let Err(e) = r {
-            fs.push(e);
+        match r {
+            Ok((nonce, sig)) => checked.push((n, nonce, sig)),
+            Err(e) => fs.push(e),
+        }
+    }
+    if !checked.is_empty() {
+        let mut seen = BTreeMap::new();
+        for (past_tx, past_funding) in history {
+            record_history(&mut seen, past_tx, past_funding);
+        }
+        let txid = t.txid();
+        for &(n, nonce, sig) in &checked {
+            record_nonce(&mut seen, nonce, (txid, n, sig));
+        }
+        for &(n, nonce, sig) in &checked {
+            if is_repeat(&seen, &nonce, (txid, n, sig)) {
+                fs.push(SignedFinding::RepeatedNonce(n));
+            }
         }
     }
     let funded: Amount = a.funding.iter().map(|o| o.value as Amount).sum();
@@ -516,14 +623,19 @@ fn scalar_bytes(b: &[u8]) -> Option<[u8; 32]> {
     Some(out)
 }
 
-fn check_p2wpkh(t: &Tx, n: usize, f: &TxOut, w: &[Vec<u8>]) -> Result<(), SignedFinding> {
-    let [sig, key] = w else {
+fn check_p2wpkh<'a>(
+    t: &Tx,
+    n: usize,
+    f: &TxOut,
+    w: &'a [Vec<u8>],
+) -> Result<([u8; 32], &'a [u8]), SignedFinding> {
+    let [sig_bytes, key] = w else {
         return Err(SignedFinding::WitnessShape(n));
     };
-    let Some((r, s)) = strict_der(sig) else {
+    let Some((r, s)) = strict_der(sig_bytes) else {
         return Err(SignedFinding::SignatureEncoding(n));
     };
-    if sig[sig.len() - 1] != 0x01 {
+    if sig_bytes[sig_bytes.len() - 1] != 0x01 {
         return Err(SignedFinding::SighashNotAll(n));
     }
     if key.len() != 33 || !matches!(key[0], 0x02 | 0x03) {
@@ -550,10 +662,16 @@ fn check_p2wpkh(t: &Tx, n: usize, f: &TxOut, w: &[Vec<u8>]) -> Result<(), Signed
         1,
     )
     .ok_or(bad.clone())?;
-    vk.verify_prehash(&digest, &sig).map_err(|_| bad)
+    vk.verify_prehash(&digest, &sig).map_err(|_| bad)?;
+    Ok((r, sig_bytes.as_slice()))
 }
 
-fn check_p2tr(t: &Tx, n: usize, funding: &[TxOut], w: &[Vec<u8>]) -> Result<(), SignedFinding> {
+fn check_p2tr<'a>(
+    t: &Tx,
+    n: usize,
+    funding: &[TxOut],
+    w: &'a [Vec<u8>],
+) -> Result<([u8; 32], &'a [u8]), SignedFinding> {
     let [sig] = w else {
         return Err(SignedFinding::WitnessShape(n));
     };
@@ -566,10 +684,74 @@ fn check_p2tr(t: &Tx, n: usize, funding: &[TxOut], w: &[Vec<u8>]) -> Result<(), 
     let bad = SignedFinding::BadSignature(n);
     let digest = sighash::bip341(t, n, funding, hash_type).ok_or(bad.clone())?;
     if schnorr_verify(&funding[n].script[2..34], &digest, &sig[..64]) {
-        Ok(())
+        let mut nonce = [0u8; 32];
+        nonce.copy_from_slice(&sig[..32]);
+        Ok((nonce, sig.as_slice()))
     } else {
         Err(bad)
     }
+}
+
+fn history_p2wpkh<'a>(
+    t: &Tx,
+    n: usize,
+    f: &TxOut,
+    w: &'a [Vec<u8>],
+) -> Option<([u8; 32], &'a [u8])> {
+    let [sig_bytes, key] = w else {
+        return None;
+    };
+    let (r_der, s_der) = strict_der(sig_bytes)?;
+    let hash_type = sig_bytes[sig_bytes.len() - 1];
+    if !matches!(hash_type, 0x01..=0x03 | 0x81..=0x83) {
+        return None;
+    }
+    if key.len() != 33 || !matches!(key[0], 0x02 | 0x03) || hash160(key)[..] != f.script[2..22] {
+        return None;
+    }
+    let (r, s) = (scalar_bytes(r_der)?, scalar_bytes(s_der)?);
+    let sig = k256::ecdsa::Signature::from_scalars(r, s).ok()?;
+    // Require low S so a server cannot negate S on an earlier witness of the
+    // same transaction to make a rescan look like a second signature.
+    if bool::from(sig.s().is_high()) {
+        return None;
+    }
+    let vk = k256::ecdsa::VerifyingKey::from_sec1_bytes(key).ok()?;
+    let digest = sighash::bip143(
+        t,
+        n,
+        &sighash::p2wpkh_script_code(&f.script[2..22]),
+        f.value,
+        hash_type as u32,
+    )?;
+    vk.verify_prehash(&digest, &sig).ok()?;
+    Some((r, sig_bytes.as_slice()))
+}
+
+fn history_p2tr<'a>(
+    t: &Tx,
+    n: usize,
+    f: &TxOut,
+    all_funding: Option<&[TxOut]>,
+    w: &'a [Vec<u8>],
+) -> Option<([u8; 32], &'a [u8])> {
+    let [sig] = w else {
+        return None;
+    };
+    let hash_type = match sig.len() {
+        64 => 0x00,
+        65 if matches!(sig[64], 0x01..=0x03 | 0x81..=0x83) => sig[64],
+        _ => return None,
+    };
+    if let Some(spent) = all_funding {
+        let digest = sighash::bip341(t, n, spent, hash_type)?;
+        if !schnorr_verify(&f.script[2..34], &digest, &sig[..64]) {
+            return None;
+        }
+    }
+    let mut nonce = [0u8; 32];
+    nonce.copy_from_slice(&sig[..32]);
+    Some((nonce, sig.as_slice()))
 }
 
 /// BIP 340 verification of a 64-byte signature over `msg` by x-only key `key`.
