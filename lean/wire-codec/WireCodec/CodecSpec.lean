@@ -938,10 +938,13 @@ structure Identifiers where
   txRoot : (Bytes → Hash32) → Vec Hash32 1 MAX_BLOCK_TXS → Hash32
   witnessRoot : (Bytes → Hash32) → Vec Hash32 1 MAX_BLOCK_TXS → Hash32
   message : (Bytes → Hash32) → SignedSpend → Hash32
+  txids : (Bytes → Hash32) → Block → Vec Hash32 1 MAX_BLOCK_TXS
+  wtxids : (Bytes → Hash32) → Block → Vec Hash32 1 MAX_BLOCK_TXS
+  rootsMatch : (Bytes → Hash32) → Block → Bool
 
 def identifiers : Identifiers :=
   ⟨blockId, txid, witnessHash, wtxid, singleSigLockingDigest, txMerkleRoot, witnessCommitmentRoot,
-    SignedSpend.message⟩
+    SignedSpend.message, Block.txids, Block.wtxids, Block.rootsMatch⟩
 
 /-- Which hash input each identifier uses, and which field goes where. With
 `HashLayoutStmt` this fixes the bytes that are hashed. -/
@@ -969,7 +972,15 @@ def IdentifiersFor (i : Identifiers) : Prop :=
         totalInputAtoms := x.totalInputAtoms
         feeAtoms := x.feeAtoms
         inputIndex := x.inputIndex
-        scheme := x.scheme }))
+        scheme := x.scheme })) ∧
+    (∀ b, (i.txids H b).1 = b.txs.1.map fun t => hashInput H (.txid t.base)) ∧
+    (∀ b, (i.wtxids H b).1 = b.txs.1.map fun t =>
+      hashInput H (.wtxid (hashInput H (.txid t.base)) (hashInput H (.witnessHash t.witness)))) ∧
+    (∀ (b : Block) (n : U64), n.1 = b.txs.1.length →
+      (i.rootsMatch H b = true ↔
+        b.header.txMerkleRoot = hashInput H (.txRoot n (domainRoot H (i.txids H b).1)) ∧
+        b.header.witnessCommitmentRoot =
+          hashInput H (.witnessRoot n (domainRoot H (i.wtxids H b).1))))
 
 def IdentifiersStmt : Prop := IdentifiersFor identifiers
 

@@ -699,12 +699,24 @@ theorem hash_layout_stmt : HashLayoutStmt := by
 
 theorem identifiers_stmt : IdentifiersStmt := by
   intro H
-  refine ⟨fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ _ => rfl, ?_, ?_⟩
+  refine ⟨fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ _ => rfl, ?_, ?_, fun _ => rfl,
+    fun _ => rfl, ?_⟩
   · intro ids n hn
     obtain rfl : n = ⟨ids.1.length, Nat.lt_of_le_of_lt ids.2.2 (by decide)⟩ := Subtype.ext hn
     exact ⟨rfl, rfl⟩
   · intro x spent hs
     obtain rfl : spent = x.spent.vec := Subtype.ext hs
+    rfl
+  · intro b n hn
+    have h1 : n.1 = (b.txids H).1.length := by simp [hn, Block.txids, Vec.map]
+    have h2 : n.1 = (b.wtxids H).1.length := by simp [hn, Block.wtxids, Vec.map]
+    have e1 : txMerkleRoot H (b.txids H) = hashInput H (.txRoot n (domainRoot H (b.txids H).1)) := by
+      rw [show n = ⟨_, h1 ▸ n.2⟩ from Subtype.ext h1]; rfl
+    have e2 : witnessCommitmentRoot H (b.wtxids H) =
+        hashInput H (.witnessRoot n (domainRoot H (b.wtxids H).1)) := by
+      rw [show n = ⟨_, h2 ▸ n.2⟩ from Subtype.ext h2]; rfl
+    show b.rootsMatch H = true ↔ _
+    rw [Block.rootsMatch, Bool.and_eq_true, decide_eq_true_eq, decide_eq_true_eq, e1, e2]
     rfl
 
 theorem merkle_tags_stmt : MerkleTagsStmt :=
