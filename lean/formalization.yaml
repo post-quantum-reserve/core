@@ -575,7 +575,7 @@ packages:
       asert: "Unbounded Nat/Int model of asert_next_target_u256 (section 3.3.1). Agreement with 256-bit saturating Rust arithmetic is sampled by vectors only, against the non-consensus adversary-sim prototype."
       nonvacuity: "Refutations of strengthened candidates and satisfiability witnesses for the locked statements (L-261216-qzii)."
       timestamps: "Section 3.2 rules over an ancestor timestamp list. No clock, deferral (section 3.4) or Rust node claim."
-      weight: "Section 4.5 rule over supplied serialized lengths. Transaction lengths come from the section 4.1 and 4.2 field widths; agreement with the wire codec is not proved (#87). Holds for every extra_sig_weight; attained limits use the Testnet v0 profile (0, 0). No verification-time claim (#65, #85)."
+      weight: "Section 4.5 rule over supplied serialized lengths. Transaction lengths come from the section 4.1 and 4.2 field widths; agreement with the wire codec is not proved (#87), nor that an accepted block meets the section 4.2 framing that the 264-input and 4,049-output limits assume. Holds for every extra_sig_weight; attained limits use the Testnet v0 profile (0, 0). No verification-time claim (#65, #85)."
       weight_nonvacuity: "Refutations of wrong weight functions and checks, and blocks that reach each limit (L-261216-qzii)."
     theorems:
       - id: asert_expand_canonical_range
@@ -900,13 +900,6 @@ packages:
         scope: weight
         vector_samples: [block_weights]
         status: verified
-      - id: weight_framed_loose_hypothesis
-        symbol: ConsensusRules.Weight.framed_loose_hypothesis
-        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
-        spec_locked: false
-        scope: weight
-        vector_samples: []
-        status: verified
       - id: weight_block_weight_exact_refutes
         symbol: ConsensusRules.Weight.block_weight_exact_refutes
         source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
@@ -944,13 +937,6 @@ packages:
         status: verified
       - id: weight_loose_spendable_bound_refutes
         symbol: ConsensusRules.Weight.loose_spendable_bound_refutes
-        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
-        spec_locked: false
-        scope: weight_nonvacuity
-        vector_samples: []
-        status: verified
-      - id: weight_loose_spendable_bound_needs_bytes
-        symbol: ConsensusRules.Weight.loose_spendable_bound_needs_bytes
         source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
         spec_locked: false
         scope: weight_nonvacuity

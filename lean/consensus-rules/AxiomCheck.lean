@@ -52,7 +52,6 @@ import ConsensusRules
 #print axioms ConsensusRules.Weight.spendable_bound
 #print axioms ConsensusRules.Weight.spendable_overflow
 #print axioms ConsensusRules.Weight.boundary_blocks
-#print axioms ConsensusRules.Weight.framed_loose_hypothesis
 -- WeightSpec non-vacuity (L-261216-qzii)
 #print axioms ConsensusRules.Weight.block_weight_exact_refutes
 #print axioms ConsensusRules.Weight.limit_is_reached
@@ -60,7 +59,6 @@ import ConsensusRules
 #print axioms ConsensusRules.Weight.wire_bound_refutes
 #print axioms ConsensusRules.Weight.sig_inputs_bound_refutes
 #print axioms ConsensusRules.Weight.loose_spendable_bound_refutes
-#print axioms ConsensusRules.Weight.loose_spendable_bound_needs_bytes
 #print axioms ConsensusRules.Weight.loose_spendable_bound_reached
 #print axioms ConsensusRules.Weight.spendable_bound_refutes
 #print axioms ConsensusRules.Weight.spendable_bound_needs_framing

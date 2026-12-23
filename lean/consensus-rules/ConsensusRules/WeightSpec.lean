@@ -15,12 +15,17 @@ Scope:
 
 * The rule is stated over a `TxMeasure`: the serialized length of a transaction
   in bytes, its input `scheme_id`s, and its number of `Spendable` outputs. It
-  takes that length as given. A caller must supply the length of the canonical
-  encoding.
+  takes all three as given. A caller must supply the length of the canonical
+  encoding, and the inputs and outputs of the same transaction.
 * `TxShape.wireBytes` gives the lengths of the §4.1 and §4.2 layouts, counted
   from the field widths. The block limits and the boundary vectors use it. That
   these numbers are the lengths the wire codec produces is NOT stated here. It
   needs `CodecSpec.lean` (#87).
+* The limits of 264 inputs and 4,049 outputs also assume `framedBlock`, the §4.2
+  framing. That an accepted block is framed is NOT stated here either. The limits
+  on inputs, outputs, tags and `tx_count` need `CodecSpec.lean`. One coinbase,
+  in first place, needs the block-structure rule in `SpendSpec.lean` (#114).
+  Without it, four coinbases with 4,095 outputs pass the weight check.
 * Signature bytes carry no discount: `BlockWeightExactFor` counts every wire
   byte once, whatever it holds. Most bytes of an SLH-DSA signature can be chosen
   by the signer (#65), so a discount on them would also be a discount on
@@ -256,12 +261,10 @@ def SigInputsBoundFor (valid : (SchemeId → Nat) → List TxMeasure → Bool) :
 
 def SigInputsBoundStmt : Prop := SigInputsBoundFor weightValid
 
-/-- The loose output bound, which uses no limit on outputs per transaction. The
-hypothesis says that the block holds 157 bytes (header, one-byte `tx_count` and
-an empty coinbase) besides 41 bytes for each `Spendable` output. -/
+/-- The loose output bound, for every `extra_sig_weight`. It holds for any list
+of transactions and does not assume `framedBlock`. -/
 def LooseSpendableBoundFor (valid : (SchemeId → Nat) → List TxMeasure → Bool) : Prop :=
-  ∀ extra txs, 157 + SPENDABLE_BYTES * blockSpendables txs ≤ blockWireBytes txs →
-    valid extra txs = true → blockSpendables txs ≤ 4095
+  ∀ extra txs, valid extra (measures txs) = true → blockSpendables (measures txs) ≤ 4095
 
 def LooseSpendableBoundStmt : Prop := LooseSpendableBoundFor weightValid
 

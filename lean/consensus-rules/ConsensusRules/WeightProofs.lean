@@ -50,13 +50,6 @@ theorem wire_bound : WireBoundStmt := by
   have := wire_le_weight extra txs
   omega
 
-theorem loose_spendable_bound : LooseSpendableBoundStmt := by
-  intro extra txs hmin h
-  have := (weight_valid_iff extra txs).mp h
-  have := wire_le_weight extra txs
-  simp only [S_OUT_WEIGHT, SPENDABLE_BYTES] at *
-  omega
-
 /-! ## Lengths of framed transactions -/
 
 theorem compactSize_ge (n : Nat) : 1 ≤ compactSizeBytes n := by
@@ -154,18 +147,46 @@ theorem framed_cons {txs : List TxShape} (h : framedBlock txs = true) :
     simp only [framedBlock, Bool.and_eq_true] at h
     exact ⟨cb, spends, rfl, h.1.1, h.1.2⟩
 
-/-- Every framed block meets the hypothesis of `LooseSpendableBoundStmt`. -/
-theorem framed_loose_hypothesis {txs : List TxShape} (h : framedBlock txs = true) :
-    157 + SPENDABLE_BYTES * blockSpendables (measures txs) ≤ blockWireBytes (measures txs) := by
-  obtain ⟨cb, spends, rfl, hc, hs⟩ := framed_cons h
-  obtain ⟨_, c2, _, _⟩ := coinbase_bounds hc
-  obtain ⟨_, s2, _⟩ := spends_bounds spends hs
-  have hn := compactSize_ge (measures (cb :: spends)).length
-  simp only [blockWireBytes, HEADER_BYTES, SPENDABLE_BYTES, measures, blockSpendables,
-    List.map_cons, List.sum_cons] at *
-  omega
+/-- Any transaction, framed or not, has 12 bytes besides its `Spendable` outputs. -/
+theorem shape_wire_ge (tx : TxShape) :
+    12 + 41 * tx.measure.spendables ≤ tx.measure.wireBytes := by
+  cases tx with
+  | coinbase tagLen outs =>
+    have := compactSize_ge tagLen
+    have := compactSize_ge outs
+    simp only [TxShape.measure, TxShape.wireBytes, SPENDABLE_BYTES]
+    omega
+  | spend ins outs =>
+    have := outputs_wire_ge outs
+    have : outs.countP OutShape.isSpendable ≤ outs.length := List.countP_le_length
+    have := compactSize_ge outs.length
+    simp only [TxShape.measure, TxShape.wireBytes]
+    omega
+
+theorem shapes_wire_ge (txs : List TxShape) :
+    41 * blockSpendables (measures txs) ≤ ((measures txs).map TxMeasure.wireBytes).sum := by
+  induction txs with
+  | nil => simp [measures, blockSpendables]
+  | cons t ts ih =>
+    have := shape_wire_ge t
+    simp only [measures, blockSpendables, List.map_cons, List.sum_cons] at ih ⊢
+    omega
 
 /-! ## Block limits -/
+
+theorem loose_spendable_bound : LooseSpendableBoundStmt := by
+  intro extra txs hv
+  have := (weight_valid_iff extra _).mp hv
+  have hw := wire_le_weight extra (measures txs)
+  cases txs with
+  | nil => exact Nat.zero_le _
+  | cons t ts =>
+    have := shape_wire_ge t
+    have := shapes_wire_ge ts
+    have := compactSize_ge (measures (t :: ts)).length
+    simp only [blockWireBytes, HEADER_BYTES, S_OUT_WEIGHT, measures, blockSpendables,
+      List.map_cons, List.sum_cons] at *
+    omega
 
 /-- 264 inputs in one `Spend` whose only output is an empty `BurnData`. -/
 def block264 : List TxShape :=
@@ -314,19 +335,11 @@ def blockManyOutputs : List TxShape :=
 
 theorem loose_spendable_bound_refutes : ¬ LooseSpendableBoundFor wireOnlyValid := by
   intro h
-  exact absurd (h testnetV0ExtraSigWeight (measures blockManyOutputs)) (by decide +kernel)
+  exact absurd (h testnetV0ExtraSigWeight blockManyOutputs) (by decide +kernel)
 
-/-- The loose bound needs its hypothesis: 41 bytes for each output. -/
-theorem loose_spendable_bound_needs_bytes :
-    ¬ ∀ extra txs, weightValid extra txs = true → blockSpendables txs ≤ 4095 := by
-  intro h
-  exact absurd (h testnetV0ExtraSigWeight [⟨0, [], 4096⟩]) (by decide +kernel)
-
-/-- The loose bound is attained under its own hypothesis. -/
+/-- The loose bound is attained, by a coinbase over the 1,024-output limit. -/
 theorem loose_spendable_bound_reached :
-    157 + SPENDABLE_BYTES * blockSpendables (measures [.coinbase 0 4095]) ≤
-        blockWireBytes (measures [.coinbase 0 4095]) ∧
-      weightValid testnetV0ExtraSigWeight (measures [.coinbase 0 4095]) = true ∧
+    weightValid testnetV0ExtraSigWeight (measures [.coinbase 0 4095]) = true ∧
       blockSpendables (measures [.coinbase 0 4095]) = 4095 := by
   decide +kernel
 
@@ -337,20 +350,29 @@ theorem spendable_bound_refutes :
   · obtain ⟨_, _, hv, _⟩ := h.2
     exact Bool.false_ne_true hv
 
-/-- The exact bound needs the 1,024-output limit. If one transaction may hold
-them all, 4,095 outputs fit, which is the loose bound. -/
+/-- Four coinbases, each within the 1,024-output limit. -/
+def fourCoinbases : List TxShape := .coinbase 0 1023 :: List.replicate 3 (.coinbase 0 1024)
+
+/-- The exact bound needs the coinbase rule of `framedBlock`: four well-formed
+coinbases create 4,095 outputs and pass the weight check. -/
 theorem spendable_bound_needs_framing :
-    ¬ ∀ txs, weightValid testnetV0ExtraSigWeight (measures txs) = true →
-      blockSpendables (measures txs) ≤ 4049 := by
-  intro h
-  exact absurd (h [.coinbase 0 4095]) (by decide +kernel)
+    fourCoinbases.all TxShape.framedCoinbase = true ∧ framedBlock fourCoinbases = false ∧
+      weightValid testnetV0ExtraSigWeight (measures fourCoinbases) = true ∧
+      blockSpendables (measures fourCoinbases) = 4095 := by
+  decide +kernel
 
 theorem spendable_overflow_refutes :
     ¬ SpendableOverflowFor (fun _ txs => blockWireBytes txs) ∧
-      ¬ SpendableOverflowFor skipCoinbaseWeight := by
-  refine ⟨fun h => ?_, fun h => ?_⟩
+      ¬ SpendableOverflowFor skipCoinbaseWeight ∧
+      ¬ SpendableOverflowFor (fun extra txs => blockWeight extra txs + 1) := by
+  refine ⟨fun h => ?_, fun h => ?_, fun h => ?_⟩
   · exact absurd (h.1 testnetV0ExtraSigWeight block4050) (by decide +kernel)
   · exact absurd (h.1 testnetV0ExtraSigWeight block4050) (by decide +kernel)
+  · -- Meets the lower bound, but misses the minimum by one.
+    obtain ⟨txs, hf, hs, hw⟩ := h.2
+    have := spendable_overflow.1 testnetV0ExtraSigWeight txs hf (by omega)
+    have hw : blockWeight testnetV0ExtraSigWeight (measures txs) + 1 = 2097603 := hw
+    omega
 
 theorem boundary_blocks_refutes :
     ¬ BoundaryBlocksFor skipCoinbaseWeight ∧ ¬ BoundaryBlocksFor discountedWeight := by
