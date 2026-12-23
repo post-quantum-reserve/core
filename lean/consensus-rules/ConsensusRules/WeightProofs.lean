@@ -14,6 +14,95 @@ import ConsensusRules.WeightSpec
 
 namespace ConsensusRules.Weight
 
+/-! ## The definitions the rule is built from -/
+
+theorem testnet_profile : TestnetProfileStmt := ⟨rfl, rfl⟩
+
+theorem compact_size : CompactSizeStmt := by
+  intro n
+  unfold compactSizeBytes
+  refine ⟨?_, ?_, ?_, ?_⟩ <;> intros <;> split <;> (try split) <;> (try split) <;> omega
+
+/-- `OutShape.wireBytes` is any function with the two spec lengths. -/
+theorem outputs_wire_eq (f : OutShape → Nat) (hs : f .spendable = 41)
+    (hb : ∀ n, f (.burnData n) = 10 + n) (outs : List OutShape) :
+    (outs.map f).sum = (outs.map OutShape.wireBytes).sum := by
+  congr 1
+  refine List.map_congr_left fun o _ => ?_
+  cases o with
+  | spendable => exact hs
+  | burnData n => exact hb n
+
+theorem tx_length : TxLengthStmt := by
+  refine ⟨?_, ?_⟩
+  · intro tag outs
+    simp only [TxShape.wireBytes, SPENDABLE_BYTES]
+    omega
+  · intro ins outs
+    rw [outputs_wire_eq _ rfl (fun _ => rfl)]
+    simp only [TxShape.wireBytes, TXIN_BYTES, INPUT_WITNESS_BYTES]
+    omega
+
+theorem countP_spendable (f : OutShape → Nat) (hs : f .spendable = 1)
+    (hb : ∀ n, f (.burnData n) = 0) (outs : List OutShape) :
+    (outs.map f).sum = outs.countP OutShape.isSpendable := by
+  induction outs with
+  | nil => rfl
+  | cons o os ih =>
+    rw [List.countP_cons, List.map_cons, List.sum_cons, ih]
+    cases o with
+    | spendable => rw [hs]; exact Nat.add_comm _ _
+    | burnData n => rw [hb]; exact Nat.zero_add _
+
+theorem tx_measure : TxMeasureStmt := by
+  refine ⟨fun _ _ => rfl, fun ins outs => ?_⟩
+  rw [countP_spendable _ rfl (fun _ => rfl)]
+  rfl
+
+theorem block_length : BlockLengthStmt := fun _ => rfl
+
+theorem framed_burn_iff (outs : List OutShape) :
+    outs.all OutShape.framed = true ↔ ∀ n, .burnData n ∈ outs → n ≤ 80 := by
+  rw [List.all_eq_true]
+  constructor
+  · intro h n hn
+    exact of_decide_eq_true (h _ hn)
+  · intro h o ho
+    cases o with
+    | spendable => rfl
+    | burnData n => exact decide_eq_true (h n ho)
+
+theorem framed_spend_iff (tx : TxShape) :
+    tx.framedSpend = true ↔ ∃ ins outs, tx = .spend ins outs ∧
+      1 ≤ ins.length ∧ ins.length ≤ 1024 ∧ 1 ≤ outs.length ∧ outs.length ≤ 1024 ∧
+      ∀ n, .burnData n ∈ outs → n ≤ 80 := by
+  constructor
+  · intro h
+    cases tx with
+    | coinbase _ _ => simp [TxShape.framedSpend] at h
+    | spend ins outs =>
+      simp only [TxShape.framedSpend, Bool.and_eq_true, decide_eq_true_eq] at h
+      exact ⟨ins, outs, rfl, h.1.1.1.1, h.1.1.1.2, h.1.1.2, h.1.2, (framed_burn_iff outs).mp h.2⟩
+  · rintro ⟨ins, outs, rfl, h1, h2, h3, h4, h5⟩
+    simp only [TxShape.framedSpend, Bool.and_eq_true, decide_eq_true_eq]
+    exact ⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, (framed_burn_iff outs).mpr h5⟩
+
+theorem framed_block : FramedBlockStmt := by
+  intro txs
+  constructor
+  · intro h
+    match txs, h with
+    | .coinbase tag outs :: spends, h =>
+      simp only [framedBlock, TxShape.framedCoinbase, Bool.and_eq_true, decide_eq_true_eq] at h
+      have hn : spends.length + 1 ≤ 4096 := h.2
+      exact ⟨tag, outs, spends, rfl, h.1.1.1, h.1.1.2, by omega,
+        fun tx ht => (framed_spend_iff tx).mp (List.all_eq_true.mp h.1.2 tx ht)⟩
+    | .spend _ _ :: _, h => simp [framedBlock, TxShape.framedCoinbase] at h
+  · rintro ⟨tag, outs, spends, rfl, h1, h2, h3, h4⟩
+    have hn : spends.length + 1 ≤ MAX_BLOCK_TXS := by unfold MAX_BLOCK_TXS; omega
+    simp only [framedBlock, TxShape.framedCoinbase, Bool.and_eq_true, decide_eq_true_eq]
+    exact ⟨⟨⟨h1, h2⟩, List.all_eq_true.mpr fun tx ht => (framed_spend_iff tx).mpr (h4 tx ht)⟩, hn⟩
+
 /-! ## The weight rule -/
 
 theorem sum_txWeight (extra : SchemeId → Nat) (txs : List TxMeasure) :
@@ -377,6 +466,95 @@ theorem spendable_overflow_refutes :
 theorem boundary_blocks_refutes :
     ¬ BoundaryBlocksFor skipCoinbaseWeight ∧ ¬ BoundaryBlocksFor discountedWeight := by
   unfold BoundaryBlocksFor
+  decide +kernel
+
+/-! ### Wrong definitions -/
+
+/-- One scheme is charged. -/
+def shakeCharged : SchemeId → Nat
+  | .slhDsaSha2_128s => 0
+  | .slhDsaShake_128s => 1
+
+theorem testnet_profile_refutes : ¬ TestnetProfileFor shakeCharged :=
+  fun h => absurd h.2 (by decide)
+
+/-- `compactSize` with each step one too early, and without the 9-byte form. -/
+theorem compact_size_refutes :
+    ¬ CompactSizeFor (fun n => if n < 252 then 1 else compactSizeBytes (max n 253)) ∧
+      ¬ CompactSizeFor (fun n => if n = 65535 then 5 else compactSizeBytes n) ∧
+      ¬ CompactSizeFor (fun n => if n = 4294967295 then 9 else compactSizeBytes n) ∧
+      ¬ CompactSizeFor (fun n => min 5 (compactSizeBytes n)) := by
+  refine ⟨fun h => ?_, fun h => ?_, fun h => ?_, fun h => ?_⟩
+  · exact absurd ((h 252).1 (by decide)) (by decide)
+  · exact absurd ((h 65535).2.1 (by decide) (by decide)) (by decide)
+  · exact absurd ((h 4294967295).2.2.1 (by decide) (by decide)) (by decide)
+  · exact absurd ((h 4294967296).2.2.2 (by decide)) (by decide)
+
+/-- A length that leaves out burn payloads. -/
+def noPayloadLength : TxShape → Nat
+  | .coinbase tag outs => (TxShape.coinbase tag outs).wireBytes
+  | .spend ins outs => (TxShape.spend ins (outs.map fun
+      | .spendable => .spendable
+      | .burnData _ => .burnData 0)).wireBytes
+
+theorem tx_length_refutes :
+    ¬ TxLengthFor noPayloadLength ∧ ¬ TxLengthFor (fun tx => tx.wireBytes + 1) := by
+  refine ⟨fun h => ?_, fun h => ?_⟩
+  · exact absurd (h.2 [.slhDsaSha2_128s] [.burnData 80]) (by decide)
+  · exact absurd (h.1 0 0) (by decide)
+
+/-- A measure that counts burn outputs as new `Spendable` outputs. -/
+def burnCountedMeasure : TxShape → TxMeasure
+  | .coinbase tag outs => (TxShape.coinbase tag outs).measure
+  | .spend ins outs => ⟨(TxShape.spend ins outs).wireBytes, ins, outs.length⟩
+
+/-- A measure that charges every input as `0x01`. -/
+def oneSchemeMeasure (tx : TxShape) : TxMeasure :=
+  { tx.measure with schemes := tx.measure.schemes.map fun _ => .slhDsaSha2_128s }
+
+theorem tx_measure_refutes :
+    ¬ TxMeasureFor burnCountedMeasure ∧ ¬ TxMeasureFor oneSchemeMeasure := by
+  refine ⟨fun h => ?_, fun h => ?_⟩
+  · have := congrArg TxMeasure.spendables (h.2 [.slhDsaSha2_128s] [.burnData 0])
+    exact absurd this (by decide)
+  · have := congrArg TxMeasure.schemes (h.2 [.slhDsaShake_128s] [.burnData 0])
+    exact absurd this (by decide)
+
+/-- `tx_count` always written in one byte. -/
+theorem block_length_refutes :
+    ¬ BlockLengthFor (fun txs => 145 + (txs.map TxMeasure.wireBytes).sum) := by
+  intro h
+  exact absurd (h (List.replicate 253 ⟨0, [], 0⟩)) (by decide +kernel)
+
+/-- A framing check that looks at the coinbase only. -/
+def coinbaseOnlyFramed : List TxShape → Bool
+  | [] => false
+  | cb :: _ => cb.framedCoinbase
+
+theorem framed_block_refutes :
+    ¬ FramedBlockFor coinbaseOnlyFramed ∧ ¬ FramedBlockFor (fun _ => false) := by
+  refine ⟨fun h => ?_, fun h => ?_⟩
+  · have := (framed_block _).mpr ((h fourCoinbases).mp (by decide +kernel))
+    exact absurd this (by decide +kernel)
+  · have := (h blockW1).mpr ((framed_block _).mp (by decide +kernel))
+    exact absurd this (by decide)
+
+/-- Each framing limit is reached, and one past it is refused. -/
+theorem framing_limits :
+    framedBlock [.coinbase 100 1024] = true ∧ framedBlock [.coinbase 101 0] = false ∧
+      framedBlock [.coinbase 0 1025] = false ∧
+      framedBlock [.coinbase 0 0, .spend (List.replicate 1024 .slhDsaSha2_128s)
+        (List.replicate 1024 (.burnData 80))] = true ∧
+      framedBlock [.coinbase 0 0, .spend (List.replicate 1025 .slhDsaSha2_128s)
+        [.spendable]] = false ∧
+      framedBlock [.coinbase 0 0, .spend [.slhDsaSha2_128s]
+        (List.replicate 1025 .spendable)] = false ∧
+      framedBlock [.coinbase 0 0, .spend [] [.spendable]] = false ∧
+      framedBlock [.coinbase 0 0, .spend [.slhDsaSha2_128s] []] = false ∧
+      framedBlock [.coinbase 0 0, .spend [.slhDsaSha2_128s] [.burnData 81]] = false ∧
+      framedBlock (.coinbase 0 0 :: List.replicate 4095 oneInOneOut) = true ∧
+      framedBlock (.coinbase 0 0 :: List.replicate 4096 oneInOneOut) = false ∧
+      framedBlock [] = false := by
   decide +kernel
 
 /-! ## Worked lengths (spec §4.5, ARCHITECTURE.md §4.3) -/

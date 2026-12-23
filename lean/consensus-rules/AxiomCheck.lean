@@ -44,6 +44,12 @@ import ConsensusRules
 #print axioms ConsensusRules.monotone_needs_validity
 #print axioms ConsensusRules.template_needs_ceiling
 -- WeightSpec (#114, #65)
+#print axioms ConsensusRules.Weight.testnet_profile
+#print axioms ConsensusRules.Weight.compact_size
+#print axioms ConsensusRules.Weight.tx_length
+#print axioms ConsensusRules.Weight.tx_measure
+#print axioms ConsensusRules.Weight.block_length
+#print axioms ConsensusRules.Weight.framed_block
 #print axioms ConsensusRules.Weight.block_weight_exact
 #print axioms ConsensusRules.Weight.weight_valid_iff
 #print axioms ConsensusRules.Weight.wire_bound
@@ -64,3 +70,10 @@ import ConsensusRules
 #print axioms ConsensusRules.Weight.spendable_bound_needs_framing
 #print axioms ConsensusRules.Weight.spendable_overflow_refutes
 #print axioms ConsensusRules.Weight.boundary_blocks_refutes
+#print axioms ConsensusRules.Weight.testnet_profile_refutes
+#print axioms ConsensusRules.Weight.compact_size_refutes
+#print axioms ConsensusRules.Weight.tx_length_refutes
+#print axioms ConsensusRules.Weight.tx_measure_refutes
+#print axioms ConsensusRules.Weight.block_length_refutes
+#print axioms ConsensusRules.Weight.framed_block_refutes
+#print axioms ConsensusRules.Weight.framing_limits

@@ -852,6 +852,42 @@ packages:
         scope: nonvacuity
         vector_samples: []
         status: verified
+      - id: weight_testnet_profile
+        symbol: ConsensusRules.Weight.testnet_profile
+        statement_def: ConsensusRules.Weight.TestnetProfileStmt
+        scope: weight
+        vector_samples: []
+        status: verified
+      - id: weight_compact_size
+        symbol: ConsensusRules.Weight.compact_size
+        statement_def: ConsensusRules.Weight.CompactSizeStmt
+        scope: weight
+        vector_samples: [compact_size]
+        status: verified
+      - id: weight_tx_length
+        symbol: ConsensusRules.Weight.tx_length
+        statement_def: ConsensusRules.Weight.TxLengthStmt
+        scope: weight
+        vector_samples: [block_weights]
+        status: verified
+      - id: weight_tx_measure
+        symbol: ConsensusRules.Weight.tx_measure
+        statement_def: ConsensusRules.Weight.TxMeasureStmt
+        scope: weight
+        vector_samples: [block_weights]
+        status: verified
+      - id: weight_block_length
+        symbol: ConsensusRules.Weight.block_length
+        statement_def: ConsensusRules.Weight.BlockLengthStmt
+        scope: weight
+        vector_samples: [block_weights]
+        status: verified
+      - id: weight_framed_block
+        symbol: ConsensusRules.Weight.framed_block
+        statement_def: ConsensusRules.Weight.FramedBlockStmt
+        scope: weight
+        vector_samples: []
+        status: verified
       - id: weight_block_weight_exact
         symbol: ConsensusRules.Weight.block_weight_exact
         statement_def: ConsensusRules.Weight.BlockWeightExactStmt
@@ -972,6 +1008,55 @@ packages:
         status: verified
       - id: weight_boundary_blocks_refutes
         symbol: ConsensusRules.Weight.boundary_blocks_refutes
+        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
+        spec_locked: false
+        scope: weight_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: weight_testnet_profile_refutes
+        symbol: ConsensusRules.Weight.testnet_profile_refutes
+        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
+        spec_locked: false
+        scope: weight_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: weight_compact_size_refutes
+        symbol: ConsensusRules.Weight.compact_size_refutes
+        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
+        spec_locked: false
+        scope: weight_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: weight_tx_length_refutes
+        symbol: ConsensusRules.Weight.tx_length_refutes
+        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
+        spec_locked: false
+        scope: weight_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: weight_tx_measure_refutes
+        symbol: ConsensusRules.Weight.tx_measure_refutes
+        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
+        spec_locked: false
+        scope: weight_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: weight_block_length_refutes
+        symbol: ConsensusRules.Weight.block_length_refutes
+        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
+        spec_locked: false
+        scope: weight_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: weight_framed_block_refutes
+        symbol: ConsensusRules.Weight.framed_block_refutes
+        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
+        spec_locked: false
+        scope: weight_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: weight_framing_limits
+        symbol: ConsensusRules.Weight.framing_limits
         source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
         spec_locked: false
         scope: weight_nonvacuity

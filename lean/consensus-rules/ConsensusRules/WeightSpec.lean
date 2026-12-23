@@ -232,6 +232,71 @@ def blockW3 : List TxShape :=
 
 /-! ## Locked statements -/
 
+/-! ### The definitions the rule is built from
+
+These pin every length and limit to the numbers in the spec, so that a slip in a
+definition above cannot pass unnoticed. -/
+
+/-- The Testnet v0 profile adds nothing for either scheme. -/
+def TestnetProfileFor (extra : SchemeId → Nat) : Prop :=
+  extra .slhDsaSha2_128s = 0 ∧ extra .slhDsaShake_128s = 0
+
+def TestnetProfileStmt : Prop := TestnetProfileFor testnetV0ExtraSigWeight
+
+/-- `compactSize` takes 1, 3, 5 or 9 bytes, with the steps after 252, 65,535 and
+4,294,967,295. -/
+def CompactSizeFor (len : Nat → Nat) : Prop :=
+  ∀ n, (n ≤ 252 → len n = 1) ∧ (253 ≤ n → n ≤ 65535 → len n = 3) ∧
+    (65536 ≤ n → n ≤ 4294967295 → len n = 5) ∧ (4294967296 ≤ n → len n = 9)
+
+def CompactSizeStmt : Prop := CompactSizeFor compactSizeBytes
+
+/-- Transaction lengths. A coinbase has 10 fixed bytes. A `Spend` has 13, and
+`40 + 7,890` for each input. A `Spendable` output takes 41 bytes and a
+`BurnData` output 10 and its payload. -/
+def TxLengthFor (len : TxShape → Nat) : Prop :=
+  (∀ tag outs, len (.coinbase tag outs) =
+    10 + compactSizeBytes tag + tag + compactSizeBytes outs + 41 * outs) ∧
+  ∀ ins outs, len (.spend ins outs) =
+    13 + 2 * compactSizeBytes ins.length + 7930 * ins.length + compactSizeBytes outs.length +
+      (outs.map fun | .spendable => 41 | .burnData n => 10 + n).sum
+
+def TxLengthStmt : Prop := TxLengthFor TxShape.wireBytes
+
+/-- A measure keeps the length, has one signature check for each input of a
+`Spend` under that input's scheme and none for a coinbase, and counts the
+`Spendable` outputs only. -/
+def TxMeasureFor (measure : TxShape → TxMeasure) : Prop :=
+  (∀ tag outs, measure (.coinbase tag outs) =
+    ⟨(TxShape.coinbase tag outs).wireBytes, [], outs⟩) ∧
+  ∀ ins outs, measure (.spend ins outs) =
+    ⟨(TxShape.spend ins outs).wireBytes, ins,
+      (outs.map fun | .spendable => 1 | .burnData _ => 0).sum⟩
+
+def TxMeasureStmt : Prop := TxMeasureFor TxShape.measure
+
+/-- Block length: 144 header bytes, `tx_count`, and every transaction. -/
+def BlockLengthFor (len : List TxMeasure → Nat) : Prop :=
+  ∀ txs, len txs =
+    144 + compactSizeBytes txs.length + (txs.map fun tx => tx.wireBytes).sum
+
+def BlockLengthStmt : Prop := BlockLengthFor blockWireBytes
+
+/-- A block body is framed exactly when it is one coinbase (`miner_tag` up to 100
+bytes, up to 1,024 outputs) and then up to 4,095 `Spend`s, each with 1 to 1,024
+inputs, 1 to 1,024 outputs and burn payloads up to 80 bytes. -/
+def FramedBlockFor (framed : List TxShape → Bool) : Prop :=
+  ∀ txs, framed txs = true ↔
+    ∃ tag cbOuts spends, txs = .coinbase tag cbOuts :: spends ∧
+      tag ≤ 100 ∧ cbOuts ≤ 1024 ∧ spends.length ≤ 4095 ∧
+      ∀ tx ∈ spends, ∃ ins outs, tx = .spend ins outs ∧
+        1 ≤ ins.length ∧ ins.length ≤ 1024 ∧ 1 ≤ outs.length ∧ outs.length ≤ 1024 ∧
+        ∀ n, .burnData n ∈ outs → n ≤ 80
+
+def FramedBlockStmt : Prop := FramedBlockFor framedBlock
+
+/-! ### The weight rule and the limits that follow from it -/
+
 /-- A block-weight function counts every wire byte exactly once, adds the
 signature surcharge of every input, and adds 471 for every `Spendable` output.
 Nothing is discounted and nothing is left out. -/
