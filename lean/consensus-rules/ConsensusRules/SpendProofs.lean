@@ -1,4 +1,5 @@
 import ConsensusRules.SpendSpec
+import MonetaryInvariants.EmissionProofs
 
 /-!
 Proofs of the statements locked in `SpendSpec.lean`, and the refutations that
@@ -552,11 +553,8 @@ theorem chain_induction {env : Env} {P : List BlockTxs → Utxo → Prop} (h0 : 
     rw [Nat.add_comm]; exact h2
 
 theorem scheduled_step (n : Nat) : MonetaryInvariants.scheduledSupplyAfter n +
-    MonetaryInvariants.subsidyAtHeight (n + 1) = MonetaryInvariants.scheduledSupplyAfter (n + 1) := by
-  sorry
-
-theorem scheduled_lt_cap (n : Nat) : MonetaryInvariants.scheduledSupplyAfter n < MAX_SUPPLY_ATOMS := by
-  sorry
+    MonetaryInvariants.subsidyAtHeight (n + 1) = MonetaryInvariants.scheduledSupplyAfter (n + 1) :=
+  Nat.add_sub_cancel' (MonetaryInvariants.supply_monotone n (n + 1) (Nat.le_succ n))
 
 theorem chain_supply : ChainSupplyStmt := by
   intro env bs u h
@@ -573,7 +571,7 @@ theorem chain_supply : ChainSupplyStmt := by
       simp only [List.map_append, List.sum_append, List.length_append, List.map_cons,
         List.map_nil, List.sum_cons, List.sum_nil, List.length_cons, List.length_nil, Nat.zero_add]
       omega
-  exact ⟨key, Nat.lt_of_le_of_lt key (scheduled_lt_cap _)⟩
+  exact ⟨key, Nat.lt_of_le_of_lt key (MonetaryInvariants.supply_strict_cap _)⟩
 
 /-! ## Where entries come from
 

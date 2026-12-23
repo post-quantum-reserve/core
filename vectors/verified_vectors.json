@@ -1,23 +1,6 @@
 {
-  "schema_version": "1.0.0",
+  "schema_version": "2.0.0",
   "generated_by": "lean/monetary-invariants (lake exe export-vectors)",
-  "halving_interval": 210000,
-  "initial_subsidy": 5000000000,
-  "max_supply_cap": 2100000000000000,
-  "asymptotic_total_supply": 2099999997690000,
-  "emission_vectors": [
-    {"height": 0, "epoch": 0, "block_subsidy": 5000000000, "cumulative_supply": 0},
-    {"height": 1, "epoch": 0, "block_subsidy": 5000000000, "cumulative_supply": 5000000000},
-    {"height": 209999, "epoch": 0, "block_subsidy": 5000000000, "cumulative_supply": 1049995000000000},
-    {"height": 210000, "epoch": 1, "block_subsidy": 2500000000, "cumulative_supply": 1050000000000000},
-    {"height": 210001, "epoch": 1, "block_subsidy": 2500000000, "cumulative_supply": 1050002500000000},
-    {"height": 419999, "epoch": 1, "block_subsidy": 2500000000, "cumulative_supply": 1574997500000000},
-    {"height": 420000, "epoch": 2, "block_subsidy": 1250000000, "cumulative_supply": 1575000000000000},
-    {"height": 630000, "epoch": 3, "block_subsidy": 625000000, "cumulative_supply": 1837500000000000},
-    {"height": 2100000, "epoch": 10, "block_subsidy": 4882812, "cumulative_supply": 2097949218750000},
-    {"height": 6930000, "epoch": 33, "block_subsidy": 0, "cumulative_supply": 2099999997690000},
-    {"height": 10000000, "epoch": 47, "block_subsidy": 0, "cumulative_supply": 2099999997690000}
-  ],
   "merkle_vectors": [
     {"label": "leaf_0", "leaf": 101, "root": 10057478170888094025, "valid": true, "proof": [{"dir": "left", "sibling": 202}, {"dir": "left", "sibling": 2424878320220477168}]},
     {"label": "leaf_1", "leaf": 202, "root": 10057478170888094025, "valid": true, "proof": [{"dir": "right", "sibling": 101}, {"dir": "left", "sibling": 2424878320220477168}]},

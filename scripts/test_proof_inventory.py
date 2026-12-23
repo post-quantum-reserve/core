@@ -6,6 +6,8 @@ import re
 import shutil
 import unittest
 
+import spec_manifest
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -96,22 +98,35 @@ class ProofInventoryTests(unittest.TestCase):
                 self.assertIn("scope: abstract_transition", entry)
                 self.assertIn("vector_samples: []", entry)
 
-    def test_legacy_emission_scope(self):
-        # When the re-lock lands this fixture and the published scope must change together.
-        vectors = json.loads(read("vectors/verified_vectors.json"))
-        self.assertEqual(vectors["halving_interval"], 210_000)
-        first = vectors["emission_vectors"][0]
-        self.assertEqual((first["height"], first["block_subsidy"]), (0, 5_000_000_000))
+    def test_emission_schedule_matches_the_specification(self):
+        # The exporter fixes only the heights. The specification table is the independent source.
+        anchors = spec_manifest.parse_emission_anchors(read(spec_manifest.WAVE2))
+        vectors = json.loads(read("vectors/emission_vectors.json"))
+        rows = [(row["h"], (row["subsidyAtHeight"], row["scheduledSupplyAfter"]))
+                for row in vectors["emission"]]
+        self.assertEqual(len(rows), 21)
+        self.assertEqual(rows, list(anchors.items()))
+        # The file must stay registrable: consensus values only (wave2 §6.1(e)).
+        self.assertEqual(set(vectors), {"schema", "spec", "max_supply_cap",
+                                        "frontier_period_blocks", "emission"})
+        self.assertNotIn("emission_vectors", json.loads(read("vectors/verified_vectors.json")))
         spec = read("lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean")
-        self.assertRegex(spec, r"def halvingInterval : Nat := 210000\b")
-        self.assertRegex(spec, r"def initialSubsidy : Nat := 5000000000\b")
-        self.assertIn("emission_target_alignment: legacy_prototype_pending_relock",
+        self.assertRegex(spec, r"(?m)^def MAX_SUPPLY_CAP : Nat := 2100000000000000$")
+        self.assertRegex(spec, r"(?m)^def FRONTIER_PERIOD_BLOCKS : Nat := 2629800$")
+        self.assertIn("diff -u vectors/emission_vectors.json",
+                      read(".github/workflows/ci-gates.yml"))
+
+    def test_published_emission_scope(self):
+        self.assertIn("emission_target_alignment: testnet_v0_schedule",
                       read("lean/formalization.yaml"))
         for path in ("README.md", "llms.txt"):
             with self.subTest(path=path):
                 intro = read(path).split("## Mandatory Reading")[0].split("## What CI verifies")[0]
-                self.assertIn("legacy", intro.lower())
+                self.assertNotIn("legacy", intro.lower())
                 self.assertIn("Testnet v0", intro)
+                # The proofs cover the model, not the Rust code or a node.
+                self.assertRegex(intro, r"(?i)no node")
+                self.assertRegex(intro, r"not prove[d]?|not proof")
                 self.assertNotIn("core rules machine-checked", intro)
 
     def test_sources_and_samples(self):
@@ -122,7 +137,8 @@ class ProofInventoryTests(unittest.TestCase):
             scopes = re.findall(r'^      (\w+): "', header.split("    scopes:\n")[1], re.M)
             self.assertEqual("extra_vector_files:" in header, len(vector_files(header)) > 1)
             vectors = {}
-            for path in vector_files(header):
+            emission = re.findall(r"(?m)^    emission_vectors_file: (\S+)$", header)
+            for path in vector_files(header) + emission:
                 arrays = {k: v for k, v in json.loads(read(path)).items() if isinstance(v, list)}
                 self.assertFalse(arrays.keys() & vectors.keys(), f"{path} repeats an array name")
                 vectors.update(arrays)
