@@ -1,8 +1,8 @@
 # SLH-DSA 264-Signature Block Verification Benchmark
 
-This document describes the worst-case full-block SLH-DSA signature verification benchmark (`crates/crypto-diff/examples/block_verify.rs`) for `ARCHITECTURE.md` §5 gate 3 (issue #65).
+This document describes the full-block SLH-DSA signature verification benchmark (`crates/crypto-diff/examples/block_verify.rs`) for `ARCHITECTURE.md` §5 gate 3 (issue #65).
 
-Mainnet signature weights remain unfrozen until worst-case 264-signature block verification is measured on real machines against the **500 ms** limit. No measurements have been run or recorded yet.
+Mainnet signature weights remain unfrozen until worst-case 264-signature block verification is measured on real machines against the **500 ms** limit. The gate rows of the results table are still empty. Two runs on a cloud VM are recorded under [Sandbox runs](#sandbox-runs-not-the-gate); they are not the gate.
 
 ## What Is Measured
 
@@ -55,6 +55,28 @@ In particular:
 1. **With SHA hardware support:** Run on a physical CPU that supports SHA-256 instructions (`CPU has SHA-256 instructions: yes`) with `+sha` (`x86_64`) or `+sha2` (`ARM64`) enabled in `RUSTFLAGS`.
 2. **Without SHA hardware support:** Passing `-C target-feature=-sha` or `-C target-feature=-sha2` alone on a SHA-capable CPU is **not** sufficient if a dependency dispatches on runtime `CPUID`/`hwcap`. Run on hardware without SHA-256 extensions (or a hardware-virtualized KVM/hypervisor guest with the SHA CPU feature masked off at the vCPU level—never software binary translation such as user-mode QEMU, which distorts timings) and confirm the banner prints `CPU has SHA-256 instructions: no`.
 
+## Random Signatures Are Not the Worst Case
+
+`block_verify` verifies random signatures. Verification is almost all hashing,
+and most of it is the WOTS+ chains: each of the 35 chains in each of the 7
+layers runs `15 - digit` steps, so the cost depends on the digits the signature
+happens to sign. A layer takes at most 510 steps and 267.12 on average.
+`tests/slh_dsa_work.rs` derives these figures, and the counts below, from the
+parameters, and checks the average against the chain steps of real signatures
+from both crates:
+
+| | Worst case | Random signature (mean) | Ratio |
+| --- | --- | --- | --- |
+| `SLH-DSA-SHA2-128s`, SHA-256 compressions | 3,893 | 2,193 | 1.775 |
+| `SLH-DSA-SHAKE-128s`, Keccak-f permutations | 3,854 | 2,154 | 1.789 |
+
+A signer cannot choose its digits, but one who grinds keys and randomizers can
+push them toward the worst case, so a block of such signatures is the bound to
+plan for. To estimate it, multiply a measured time by the ratio. That slightly
+overstates it, because the part of verification that is not hashing does not
+grow. The 264 signatures in a run hold 1,848 layers (64,680 chains), so the average holds
+closely for any one run.
+
 ## How to Read Results Against the 500 ms Limit
 
 `ARCHITECTURE.md` §5 gate 3 requires verifying a worst-case 264-signature block in **under 500 ms** on ordinary CPUs before Mainnet signature weights can be frozen:
@@ -80,3 +102,33 @@ Every row below is unpopulated until `block_verify` is executed on the correspon
 | `x86_64` | Without SHA (`-sha`, host `CPU has SHA-256 instructions: no`) | `RUSTFLAGS="-C target-feature=-sha" cargo run --release -p crypto-diff --example block_verify` | not yet run | not yet run | not yet run | not yet run | not yet run |
 | `ARM64` (`aarch64`) | With SHA (`+sha2`) | `RUSTFLAGS="-C target-feature=+sha2" cargo run --release -p crypto-diff --example block_verify` | not yet run | not yet run | not yet run | not yet run | not yet run |
 | `ARM64` (`aarch64`) | Without SHA (`-sha2`, host `CPU has SHA-256 instructions: no`) | `RUSTFLAGS="-C target-feature=-sha2" cargo run --release -p crypto-diff --example block_verify` | not yet run | not yet run | not yet run | not yet run | not yet run |
+
+## Sandbox Runs (Not the Gate)
+
+Two runs of `cargo run --release -p crypto-diff --example block_verify` on
+2026-12-23, at commit `b57f7ef` (#434), on a shared cloud VM: `Intel(R) Xeon(R)
+Processor @ 2.30GHz`, 4 vCPUs, `sha_ni` present, Ubuntu 24.04, rustc 1.97.0,
+default `RUSTFLAGS`. A VM shares its host, so its timings vary between runs; the
+two runs below were a few minutes apart on an otherwise idle guest. They are not
+the `x86_64` and `ARM64` gate rows above, which need machines we control.
+
+Median of 10 runs, in ms, for 264 random signatures, and that median times the
+ratio above as an estimate of a worst-case block:
+
+| Scheme / implementation | Threads | Run 1 | Run 2 | Worst-case estimate (run 1 / run 2) |
+| --- | --- | --- | --- | --- |
+| SHA2-128s / slh-dsa | 1 | 45.9 | 39.8 | 81 / 71 |
+| SHA2-128s / slh-dsa | 4 | 12.2 | 10.8 | 22 / 19 |
+| SHA2-128s / fips205 | 1 | 82.0 | 63.5 | 146 / 113 |
+| SHA2-128s / fips205 | 4 | 19.9 | 17.1 | 35 / 30 |
+| SHAKE-128s / slh-dsa | 1 | 196.7 | 194.3 | 352 / 348 |
+| SHAKE-128s / slh-dsa | 4 | 48.5 | 55.4 | 87 / 99 |
+| SHAKE-128s / fips205 | 1 | 415.0 (max 630.3) | 355.0 | 742 / 635 |
+| SHAKE-128s / fips205 | 4 | 140.8 | 91.0 | 252 / 163 |
+
+On this VM every configuration verifies a block of random signatures in under
+500 ms, but a worst-case block of SHAKE-128s signatures checked with fips205 on
+one thread would not: about 635 to 742 ms. slh-dsa stays under 500 ms on one
+thread for both schemes (at most about 352 ms), and every configuration does on
+four threads. The invalid last signature was rejected in every row of both runs.
+

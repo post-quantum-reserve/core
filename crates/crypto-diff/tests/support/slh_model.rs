@@ -496,6 +496,13 @@ pub fn verify_internal(set: Set, pk: &[u8], mprime: &[u8], sig: &[u8], fault: Fa
     verify_counting(set, pk, mprime, sig, fault).0
 }
 
+/// The verdict, and the WOTS+ chain steps that verifying a signature takes
+/// over all `d` layers (Algorithm 5 runs `w - 1 - digit` steps per chain).
+#[allow(dead_code)] // used by tests/slh_dsa_work.rs only
+pub fn wots_steps(set: Set, pk: &[u8], mprime: &[u8], sig: &[u8]) -> (bool, u32) {
+    verify_counting(set, pk, mprime, sig, Fault::None)
+}
+
 fn verify_counting(set: Set, pk: &[u8], mprime: &[u8], sig: &[u8], fault: Fault) -> (bool, u32) {
     let length_ok = if fault == Fault::NoLengthCheck {
         sig.len() >= SIG_LEN

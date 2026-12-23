@@ -1,0 +1,137 @@
+//! How much hashing SLH-DSA-128s verification takes, for the 264-signature
+//! block benchmark (#65, `BENCHMARKS.md`).
+//!
+//! Verification time is almost all hashing, and most of the hashing is the
+//! WOTS+ chains: Algorithm 5 runs `w - 1 - digit` steps on each of the 35
+//! chains of each of the 7 layers, so a layer whose digits are small costs the
+//! most. The other hash calls are the same for every signature. The benchmark
+//! verifies random signatures, which do far less than the worst case. These
+//! tests pin the worst case and the average from the parameters by hand-worked
+//! arithmetic, and check the average against the chain steps of real
+//! signatures from both crates, counted by the model in `support/slh_model.rs`.
+
+use crypto_diff::slh_dsa::{sha2_128s, shake_128s};
+
+#[path = "support/slh_model.rs"]
+#[allow(dead_code)] // the signing and fault parts serve tests/slh_dsa_one_check.rs
+mod model;
+use model::{Set, LEN1, LGW, W};
+
+/// The chain steps of the three checksum chains for a layer whose 32 message
+/// chains take `msg_steps` steps (FIPS 205 Algorithm 7 steps 1 to 7). The
+/// checksum is the sum of `w - 1 - digit`, which is `msg_steps` itself,
+/// shifted left by 4 bits and split into base-16 digits, of which the first
+/// three are signed.
+fn checksum_steps(msg_steps: u32) -> u32 {
+    let csum = msg_steps << ((8 - (3 * LGW) % 8) % 8);
+    [12, 8, 4]
+        .iter()
+        .map(|shift| W as u32 - 1 - ((csum >> shift) & 0xf))
+        .sum()
+}
+
+/// Every value of `msg_steps` from 0 to 32 * 15 occurs for some digest.
+fn max_layer_steps() -> u32 {
+    (0..=(LEN1 as u32 * 15))
+        .map(|s| s + checksum_steps(s))
+        .max()
+        .unwrap()
+}
+
+/// The mean chain steps of one layer when its 32 message digits are uniform
+/// and independent: the exact distribution of their sum, by convolution.
+fn mean_layer_steps() -> f64 {
+    let mut dist = vec![1.0f64];
+    for _ in 0..LEN1 {
+        let mut next = vec![0.0; dist.len() + 15];
+        for (s, p) in dist.iter().enumerate() {
+            for d in 0..16 {
+                next[s + d] += p / 16.0;
+            }
+        }
+        dist = next;
+    }
+    dist.iter()
+        .enumerate()
+        .map(|(s, p)| p * f64::from(s as u32 + checksum_steps(s as u32)))
+        .sum()
+}
+
+/// SHA-256 compressions to verify one SHA2-128s signature with a 32-byte
+/// message and empty context, with the `PK.seed` block precomputed (one
+/// compression per key, not counted). F and H fit one block after it: 22-byte
+/// address plus 16 or 32 bytes. T_len hashes 22 + 35 * 16 = 582 bytes (10
+/// blocks with padding), T_k 22 + 14 * 16 = 246 (4 blocks). H_msg is
+/// MGF1-SHA-256 of SHA-256(R || PK.seed || PK.root || M'): 2 compressions for
+/// the 82-byte inner input and 2 for the one MGF1 block (68 bytes).
+fn sha2_compressions(layer_steps: u32) -> u32 {
+    let h_msg = 2 + 2;
+    let fors = 14 + 14 * 12 + 4;
+    let layer = 10 + 9; // T_len, then 9 H up the XMSS tree
+    h_msg + fors + 7 * layer + layer_steps
+}
+
+/// Keccak-f permutations to verify one SHAKE-128s signature (rate 136 bytes,
+/// at least one padding byte). F and H: 16 + 32 + 16 or 32 bytes, 1 each.
+/// T_len: 16 + 32 + 560 = 608 bytes, 5. T_k: 16 + 32 + 224 = 272 bytes, 3.
+/// H_msg: 16 + 16 + 16 + 34 = 82 bytes in, 30 out, 1.
+fn shake_permutations(layer_steps: u32) -> u32 {
+    let h_msg = 1;
+    let fors = 14 + 14 * 12 + 3;
+    let layer = 5 + 9;
+    h_msg + fors + 7 * layer + layer_steps
+}
+
+#[test]
+fn worst_and_mean_work_from_the_parameters() {
+    // All 32 message digits 0 gives 480 steps, and its checksum 480 << 4 =
+    // 0x1E00 signs the digits 1, 14, 0: 14 + 1 + 15 = 30 more. No digest does
+    // more than 510 in a layer.
+    assert_eq!(checksum_steps(480), 30);
+    assert_eq!(max_layer_steps(), 510);
+    assert_eq!(sha2_compressions(7 * 510), 3893);
+    assert_eq!(shake_permutations(7 * 510), 3854);
+
+    let mean = mean_layer_steps();
+    assert!((mean - 267.12).abs() < 0.01, "mean {mean}");
+    let sha2_mean = f64::from(sha2_compressions(0)) + 7.0 * mean;
+    let shake_mean = f64::from(shake_permutations(0)) + 7.0 * mean;
+    // The figures BENCHMARKS.md scales the measured times by.
+    assert_eq!(format!("{sha2_mean:.0} {shake_mean:.0}"), "2193 2154");
+    assert_eq!(
+        format!("{:.3} {:.3}", 3893.0 / sha2_mean, 3854.0 / shake_mean),
+        "1.775 1.789"
+    );
+}
+
+#[test]
+fn real_signatures_do_about_the_mean_work() {
+    let count = 6u8;
+    for set in [Set::Sha2, Set::Shake] {
+        let mut total = 0u32;
+        for i in 0..count {
+            let seed = [i ^ set.scheme_id(); 16];
+            let msg = [0x5a ^ i; 32];
+            let mprime = [&[0u8, 0][..], &msg].concat();
+            let (pk, sig) = match set {
+                Set::Sha2 => {
+                    let (pk, sk) = sha2_128s::keygen(&seed, &[1; 16], &[2; 16]);
+                    (pk, sha2_128s::sign_slh(&sk, &msg, b"", None))
+                }
+                Set::Shake => {
+                    let (pk, sk) = shake_128s::keygen(&seed, &[1; 16], &[2; 16]);
+                    (pk, shake_128s::sign_slh(&sk, &msg, b"", None))
+                }
+            };
+            let (ok, steps) = model::wots_steps(set, &pk, &mprime, &sig);
+            assert!(ok, "the model rejects a crate signature");
+            assert!(steps <= 7 * max_layer_steps());
+            total += steps;
+        }
+        // 42 layers; one layer's steps have a standard deviation near 26, so
+        // the mean of 42 is within 25 of 267.12 except with odds far below
+        // one in a million. The signatures are deterministic, so the test is too.
+        let mean = f64::from(total) / f64::from(7 * u32::from(count));
+        assert!((mean - mean_layer_steps()).abs() < 25.0, "{set:?}: {mean}");
+    }
+}
