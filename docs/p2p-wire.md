@@ -209,7 +209,7 @@ A receiver of `block` SHOULD compute the `block_id` from the first 144 bytes and
 
 **First sync.** After section 7, a node requests blocks in height order from several peers at the same time. It stays within 1,024 blocks of the last connected one, so that one slow peer cannot make it store an unlimited gap. Bodies that arrive before their parent is connected wait on disk, outside the block archive (G28). If a block misses its deadline, the node disconnects that peer and asks another. A node whose first sync has ended but that is behind, for example after a day offline, follows the same rules until it has caught up.
 
-The *block time* is 2,097,152 bytes times the number of peers asked at once, divided by the measured download speed of the whole node. On a slow line, the node asks fewer peers at once, so that the block time is at most 47 s, half of the C3 deadline for a full block. It always asks at least one. Without this, ten full blocks at once would miss that deadline below 1.8 Mbit/s `[computed]`. If the total speed falls when it asks fewer peers, the line is not the limit, and it asks more again.
+The *block time* is 2,097,152 bytes times the number of peers asked at once, divided by the measured download speed of the whole node. The node measures the speed only while the stall rule is not waiting for a peer, so that a stall cannot lower it. On a slow line, the node asks fewer peers at once, so that the block time is at most 47 s, half of the C3 deadline for a full block. It does so only once more than half of the peers it asked have each needed more than 47 s for one block, so that small blocks or a few slow peers do not cause it. It always asks at least one. Without this, ten full blocks at once would miss that deadline below 1.8 Mbit/s `[computed]`. If the total speed falls when it asks fewer peers, the line is not the limit, and it asks more again.
 
 A node replaces an outbound peer that sets `FULL_HISTORY` and answers `notfound` for an old block, if it knows another address to try. That peer has probably reached G25.
 
@@ -230,7 +230,7 @@ In a model with ten peers that upload 20 Mbit/s each and a 100 Mbit/s link `[est
 | 5,000 | 844 to 846 s | 890 to 909 s | 6,664 to 10,143 s |
 | 720, one day offline | 126 to 130 s | 175 to 193 s | 1,070 to 3,179 s |
 
-With peers of similar speed, no honest peer was dropped in any case tried, on links from 0.5 to 100 Mbit/s. On lines of 1 to 5 Mbit/s, the second request at the end of a sync adds up to 12% to 300 blocks.
+The model knows the speed of the link. With peers of equal speed, it then dropped no honest peer in any case tried, on links from 0.5 to 100 Mbit/s. A real node has measured nothing at first and asks ten peers, so below 1.8 Mbit/s it can drop those ten, and more in a short sync: about 47 for 150 blocks at 1 Mbit/s, which then takes a quarter longer. On lines of 1 to 5 Mbit/s, the second request at the end of a sync adds up to 12% to 300 blocks.
 
 **New blocks.** Once a node has caught up, the stall rule no longer applies. If a requested block at the tip has not arrived after 20 s, the node also asks another peer, and again after each further 20 s.
 
