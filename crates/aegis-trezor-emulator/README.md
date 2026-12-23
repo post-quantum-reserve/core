@@ -59,4 +59,4 @@ Written on 23 December 2026 by Claude Code (Claude Opus 5.6) from the brief and 
 - When to turn a page and when to confirm (`Owner::act`). It follows `DebugUI._paginate_and_confirm`: turn all counted pages, then on the Safe 5 confirm a `PromptScreen` and swipe a `SwipeContent`.
 - Asking for the screen again after 5 seconds (`Emulator::screen`). It follows a comment and a time limit in `DebugLink._decision`, which say that a reply can get lost at the end of a workflow.
 
-No passage was copied. Because of that reading, **its author must not change `crates/aegis-trezor`**, and product code must not copy from this program. [PROVENANCE.md](../../aegis/trezor/PROVENANCE.md) has the rule.
+No passage was copied. Because of that reading, **its author must not change `crates/aegis-trezor`**, and product code must not copy from this program. [PROVENANCE.md](../../aegis/trezor/PROVENANCE.md) has the rule. The maintainer's licence determination for this program is in [DETERMINATION.md](DETERMINATION.md).
