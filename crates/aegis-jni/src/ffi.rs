@@ -66,7 +66,11 @@ macro_rules! take {
 }
 
 fn out(env: &mut JNIEnv, v: &Value) -> jstring {
-    env.new_string(v.to_string())
+    out_text(env, &v.to_string())
+}
+
+fn out_text(env: &mut JNIEnv, s: &str) -> jstring {
+    env.new_string(s)
         .map(|s| s.into_raw())
         .unwrap_or(std::ptr::null_mut())
 }
@@ -518,18 +522,51 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appSetRule<'l>(
     setting: JString<'l>,
     now: jlong,
     chain: JString<'l>,
+    dated: jboolean,
 ) -> jstring {
     let raw = take!(env, jstr(&mut env, &chain));
     let s = take!(env, jstr(&mut env, &setting));
     with_app(&mut env, h, |a, env| {
-        let mtp = match a.chain(&raw, now as u64) {
-            Ok(c) => c.chain.mtp,
-            Err(e) => return err(e),
-        };
+        let mtp = rule_mtp(a, &raw, now);
         match parse_setting(&s) {
+            // `dated`: the snapshot is recent enough to date a loosening (§3.1).
+            Ok(s) if dated == 0 && a.loosens(&s, now as u64, mtp) => {
+                err("Loosening a rule needs a chain sync from the last hour. Sync the chain, then try again.")
+            }
             Ok(s) => a.set_rule(&mut JniSink { env, obj: &sink }, s, now as u64, mtp),
             Err(e) => err(e),
         }
+    })
+}
+
+/// The snapshot's median time past, which with the phone clock says which
+/// loosenings have taken effect. Without a usable snapshot none has, so that
+/// tightening a rule never waits for a sync.
+fn rule_mtp(a: &App, chain: &str, now: jlong) -> u64 {
+    a.chain(chain, now as u64).map_or(0, |c| c.chain.mtp)
+}
+
+/// Whether `appSetRule` would loosen a rule, so that the app syncs first.
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_appLoosens<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    setting: JString<'l>,
+    now: jlong,
+    chain: JString<'l>,
+) -> jboolean {
+    let raw = jstr(&mut env, &chain).unwrap_or_default();
+    let s = jstr(&mut env, &setting).unwrap_or_default();
+    if h == 0 {
+        return 0;
+    }
+    guard(0, || {
+        // SAFETY: `h` is a live handle from `appOpen`; the Mutex serializes access.
+        let m = unsafe { &*(h as *const Mutex<App>) };
+        let app = m.lock().unwrap_or_else(|p| p.into_inner());
+        let mtp = rule_mtp(&app, &raw, now);
+        parse_setting(&s).is_ok_and(|s| app.loosens(&s, now as u64, mtp)) as jboolean
     })
 }
 
@@ -717,14 +754,14 @@ pub extern "system" fn Java_org_continuon_aegis_Native_chainSync<'l>(
     let p = take!(env, jstr(&mut env, &plan));
     let s = take!(env, jstr(&mut env, &settings));
     let b = take!(env, jbytes(&mut env, &store));
-    let v = guard(err("internal error"), || {
+    let v = guard(PANIC.to_string(), || {
         match (Plan::parse(&p), Settings::parse(&s), u64::try_from(now)) {
             (Ok(p), Ok(s), Ok(now)) => sync(&mut JniLink { env: &mut env, obj: &link }, &p, &s, b.as_deref(), now),
-            (Err(e), ..) | (_, Err(e), _) => err(e),
-            (.., Err(_)) => err("The phone clock is not set."),
+            (Err(e), ..) | (_, Err(e), _) => err(e).to_string(),
+            (.., Err(_)) => err("The phone clock is not set.").to_string(),
         }
     });
-    out(&mut env, &v)
+    out_text(&mut env, &v)
 }
 
 /// A debug recovery import must parse under exactly the same schema as a
