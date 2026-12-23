@@ -64,16 +64,22 @@ pub const MAX_TX_BYTES: usize = 400_000;
 /// parsed form. An ordinary transaction counts for its size. One made of
 /// empty outputs or empty witness items, a few bytes each, would otherwise
 /// take many times the limit once parsed. So `n` bytes of any limit hold
-/// transactions that take at most about `6 n` bytes of memory.
+/// transactions that take at most about `6 n` bytes of memory, their Merkle
+/// proofs aside. A sync can hold up to three such amounts at once: the old
+/// snapshot, the transactions kept so far and the ones downloaded.
 fn held_size(raw: &[u8], tx: &Tx) -> usize {
     use core::mem::size_of;
     // What an allocator may add to a small allocation of its own.
     const EACH: usize = 16;
     let items: usize = tx.inputs.iter().map(|i| i.witness.len()).sum();
+    // An entry in the lists by txid, or by script, that a scan builds.
+    const INDEXED: usize = 32;
     // The raw bytes, and the scripts and witness items again in `tx`.
     let memory = 2 * raw.len()
+        + size_of::<WalletTx>()
+        + 2 * INDEXED
         + tx.inputs.len() * (size_of::<TxIn>() + EACH)
-        + tx.outputs.len() * (size_of::<TxOut>() + EACH)
+        + tx.outputs.len() * (size_of::<TxOut>() + EACH + INDEXED)
         + items * (size_of::<Vec<u8>>() + EACH);
     raw.len().max(memory / 6)
 }
@@ -601,9 +607,9 @@ impl ChainSource {
         let mut budget = self.cfg.max_sync_bytes;
         let mut examined = self.cfg.max_examined_bytes;
         let mut kept_bytes: usize = 0;
-        // Kept transactions by txid, and whether a confirmed one pays a script.
+        // Kept transactions by txid, and the scripts a confirmed one pays.
         let mut kept: BTreeMap<Txid, usize> = BTreeMap::new();
-        let mut paid: BTreeMap<Bytes, bool> = BTreeMap::new();
+        let mut paid: BTreeSet<Bytes> = BTreeSet::new();
         // Verified this sync but not kept (yet): another script may need them.
         let mut spare: BTreeMap<Txid, (Vec<u8>, Tx)> = BTreeMap::new();
         let cache: BTreeMap<Txid, &WalletTx> =
@@ -721,8 +727,8 @@ impl ChainSource {
                         .checked_add(held_size(&raw, &tx))
                         .filter(|k| *k <= self.cfg.max_kept_bytes)
                         .ok_or(Error::TooMuchData)?;
-                    for o in &tx.outputs {
-                        *paid.entry(o.script.clone()).or_insert(false) |= height.is_some();
+                    if height.is_some() {
+                        paid.extend(tx.outputs.iter().map(|o| o.script.clone()));
                     }
                     kept.insert(item.txid, txs.len());
                     txs.push(WalletTx {
@@ -733,7 +739,7 @@ impl ChainSource {
                         proof,
                     });
                 }
-                if paid.get(&script) == Some(&true) {
+                if paid.contains(&script) {
                     h = Some(i as u32);
                 }
                 i += 1;

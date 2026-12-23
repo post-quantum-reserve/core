@@ -35,7 +35,7 @@ const MAX_NOTIFICATION: usize = 4096;
 pub const SMALL_REPLY: usize = 8192;
 /// Longest history reply by default: about 2,500 entries.
 pub const HISTORY_REPLY: usize = 256 * 1024;
-/// Fewest JSON values any reply may hold, more than any reply without a list needs.
+/// Fewest JSON values any reply may hold (some 340 KB at 633 bytes each), more than any reply without a list needs.
 const MIN_VALUES: usize = 512;
 
 /// The most JSON values accepted in a line of up to `max` bytes. A parsed
@@ -268,10 +268,11 @@ impl<T: Transport> Source for Electrum<T> {
     }
 
     fn headers(&mut self, start: u64, count: u32) -> Result<Vec<Header>, Error> {
-        let r = self.call_limited(
+        let r = self.request(
             "blockchain.block.headers",
             json!([start, count]),
             count as usize * 170 + 1024,
+            count as usize + MIN_VALUES,
         )?;
         let n = r
             .get("count")
@@ -394,6 +395,15 @@ mod tests {
             assert_eq!(count_values(line), marks, "{line}");
             assert!(count_values(line) >= values, "{line}");
         }
+    }
+
+    #[test]
+    fn a_long_line_is_refused_before_it_is_parsed() {
+        // Not JSON, so only a line that reaches the parser says so.
+        assert_eq!(parse_line("xxxx", 4, 9), Err(proto("JSON")));
+        assert_eq!(parse_line("xxxxx", 4, 9), Err(Error::TooMuchData));
+        assert_eq!(parse_line("[[]]", 4, 3), Ok(json!([[]])));
+        assert_eq!(parse_line("[[]]", 4, 2), Err(Error::TooMuchData));
     }
 
     #[test]

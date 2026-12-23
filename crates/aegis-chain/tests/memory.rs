@@ -16,7 +16,7 @@ use std::rc::Rc;
 use aegis_chain::electrum::{Electrum, HISTORY_REPLY, SMALL_REPLY};
 use aegis_chain::header::{check_pow, Header};
 use aegis_chain::merkle::merkle_root;
-use aegis_chain::source::{Error, HistoryItem, MerkleProof, Source};
+use aegis_chain::source::{Error, HistoryItem, Invalid, MerkleProof, Source};
 use aegis_chain::tcp::LineTransport;
 use aegis_chain::wallet::{ChainSource, Config, MAX_TX_BYTES};
 use aegis_chain::{from_hex, Checkpoint, Hash, Network};
@@ -175,31 +175,57 @@ fn a_dense_reply_cannot_take_many_times_its_size_once_parsed() {
 
 #[test]
 fn the_densest_reply_that_is_parsed_stays_small() {
-    // One value for every 16 bytes of the longest line, and at least 512. An
-    // object holding one value counts as two and takes a 632-byte map node
-    // plus 32 bytes in a list that may have doubled twice over: under 400
-    // bytes a value, so 25 times the line, plus the line buffer.
+    // Objects inside each other are the densest: each value is a map node of
+    // 632 bytes. Side by side, an object and what it holds share one, plus 32
+    // bytes in a list that doubles as it grows. So at most 670 bytes a value,
+    // plus the line buffer.
+    let nested: &'static str = format!("{}0{},", "{\"\":".repeat(100), "}".repeat(100)).leak();
     for (name, max, call) in CALLS {
-        let values = if name == "transaction" {
-            512
-        } else {
-            (max / 16).max(512)
+        // One value for every 16 bytes of a history, one a header, and 512.
+        let values = match name {
+            "history" => max / 16,
+            "headers" => 2016 + 512,
+            _ => 512,
         };
-        // Four more for the reply's own braces, commas and list.
-        let size = (values - 8) / 2 * 7;
-        let (peak, _, e) = flood(call, "{\"id\":1,\"result\":[", "{\"\":0},", size, "0]}\n");
-        assert!(matches!(e, Error::Protocol(_)), "{name}: {e:?}");
-        assert!(peak <= values * 400 + 3 * size + 16 * KIB, "{name}: {peak}");
-        assert!(
-            peak >= values * 200,
-            "{name}: {peak}, so the parser did run"
-        );
+        // Units of 2 and of 101 values, and room for the reply's own.
+        for (unit, each) in [("{\"\":0},", 2), (nested, 101)] {
+            let size = (values - 8) / each * unit.len() as u64;
+            let (peak, _, e) = flood(call, "{\"id\":1,\"result\":[", unit, size, "0]}\n");
+            assert!(matches!(e, Error::Protocol(_)), "{name}: {e:?}");
+            assert!(peak <= values * 670 + 3 * size + 16 * KIB, "{name}: {peak}");
+            assert!(
+                peak >= values * 200,
+                "{name}: {peak}, so the parser did run"
+            );
+        }
         // The limit to the value: `{`, the comma after the id and `[` begin
         // three, the line itself is one, and each `0,` begins one more.
         let zeros = |n: u64| flood(call, "{\"id\":1,\"result\":[", "0,", 2 * n, "0]}\n").2;
         assert!(matches!(zeros(values - 4), Error::Protocol(_)), "{name}");
         assert_eq!(zeros(values - 3), Error::TooMuchData, "{name}");
     }
+}
+
+/// `server.version`, the only request `CALLS` cannot make: it opens a session.
+#[test]
+fn the_first_reply_has_the_small_limit_too() {
+    let open = |pad: usize| {
+        let line = |n| format!("{{\"id\":0,\"result\":[\"{}\",\"1.4\"]}}\n", "x".repeat(n));
+        // The newline is not part of the line.
+        let head = line(pad - (line(0).len() - 1)).into_bytes();
+        let read = Rc::new(Cell::new(0));
+        let f = Flood {
+            head,
+            unit: b"x",
+            size: 0,
+            suffix: b"",
+            at: 0,
+            read,
+        };
+        Electrum::connect(LineTransport::new(f)).map(drop)
+    };
+    assert_eq!(open(SMALL_REPLY), Ok(()));
+    assert_eq!(open(SMALL_REPLY + 1), Err(Error::TooMuchData));
 }
 
 #[test]
@@ -490,6 +516,75 @@ fn most_scripts_and_history() {
     assert_eq!(sync_peak(cfg, &mut l).1, Err(Error::HistoryTooLong));
 }
 
+/// The old snapshot, the same transactions kept again and as much downloaded:
+/// three times the limit at once, for every shape and for many small ones.
+#[test]
+fn kept_and_downloaded_transactions_together_stay_bounded() {
+    let cfg = Config {
+        max_history: 20_000,
+        ..config()
+    };
+    let cp = Checkpoint::default_for(Network::Regtest);
+    // As many as the limit takes, by trying: `n` from `from`, `size` each.
+    let most = |shape, size, from: u32, pays| {
+        let all: Vec<Tx> = (0..(LIMIT / size) as u32)
+            .map(|n| made(from + n, shape, size, pays))
+            .collect();
+        let fits = |n: usize| {
+            let mut l = lists(&all[..n], false);
+            let mut cs =
+                ChainSource::init(&mut l, enrollment(), Network::Regtest, cp, cfg).unwrap();
+            cs.sync(&mut l, NOW).is_ok()
+        };
+        let (mut lo, mut hi) = (0, all.len() + 1);
+        while hi - lo > 1 {
+            let mid = (lo + hi) / 2;
+            if fits(mid) {
+                lo = mid
+            } else {
+                hi = mid
+            }
+        }
+        assert!(lo > 0, "{shape:?} {size}");
+        lists(&all[..lo], false)
+    };
+    let small = SHAPES.iter().map(|s| (*s, LIMIT / 32));
+    for (shape, size) in small.chain([(Shape::BareInputs, 125)]) {
+        let mut l = most(shape, size, 0, true);
+        let junk = most(shape, size, 10_000, false);
+        let mut cs = ChainSource::init(&mut l, enrollment(), Network::Regtest, cp, cfg).unwrap();
+        let (peak, r) = peak_memory(|| {
+            cs.sync(&mut l, NOW)?;
+            l.txs.extend(junk.txs);
+            l.first.extend(junk.first);
+            cs.sync(&mut l, NOW + 1).map(drop)
+        });
+        assert_eq!(r, Ok(()), "{shape:?} {size}");
+        let bound = 3 * PER_BYTE * LIMIT as u64 + FIXED;
+        assert!(peak <= bound, "{shape:?} {size}: {peak} > {bound}");
+    }
+}
+
+#[test]
+fn a_transaction_past_the_download_limit_is_not_parsed() {
+    // Not a transaction, so only one that reaches the parser says so.
+    let mut l = lists(&[made(0, Shape::Plain, 400, true)], false);
+    let id = l.first[0].txid;
+    l.txs.insert(id, vec![0xff; 400]);
+    let mut run = |max_sync_bytes| {
+        sync_peak(
+            Config {
+                max_sync_bytes,
+                ..config()
+            },
+            &mut l,
+        )
+        .1
+    };
+    assert_eq!(run(400), Err(Invalid::BadTransaction(id).into()));
+    assert_eq!(run(399), Err(Error::TooMuchData));
+}
+
 /// The limits count the bytes of an ordinary transaction, as they always did.
 #[test]
 fn ordinary_transactions_count_for_their_size() {
@@ -546,8 +641,9 @@ fn ordinary_transactions_count_for_their_size() {
 }
 
 /// Dense transactions counted by hand against each limit, on 64 bits:
-/// an input is 88 bytes and an output 32, each with 16 for the allocator, a
-/// witness item 24 with 16, and the raw bytes are held twice.
+/// a transaction is 160 bytes and 64 in lists by txid, an input 88 and 16 for
+/// the allocator, an output 32 and 16 and 32 in a list by script, a witness
+/// item 24 and 16, and the raw bytes are held twice.
 #[test]
 #[cfg(target_pointer_width = "64")]
 fn dense_transactions_count_for_a_sixth_of_their_memory() {
@@ -560,7 +656,7 @@ fn dense_transactions_count_for_a_sixth_of_their_memory() {
         assert_eq!((t.inputs.len(), t.outputs.len()), (inputs, outputs));
         assert_eq!(t.inputs[0].witness.len(), items);
         let size = t.serialize().len();
-        let n = (2 * size + inputs * 104 + outputs * 48 + items * 40) / 6;
+        let n = (2 * size + 224 + inputs * 104 + outputs * 80 + items * 40) / 6;
         assert!(n > size, "{shape:?} is dense");
         let mut l = lists(&[t], true);
         let mut run = |max_sync_bytes, max_kept_bytes, max_examined_bytes| {

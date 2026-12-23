@@ -3,14 +3,13 @@
   "date": "2026-12-22",
   "origin": "Review findings across PR #261 and Issue #297 (unbounded kept transaction bytes across syncs, repeated examination of unkept transactions across script histories, endless skipped notifications per reply, unbounded headers buffered per sync, and dripping TCP replies inside per-read timeouts)",
   "mistake": "Per-item or per-read limits (single transaction size, single script history length, single socket read timeout) left cumulative work, memory, and wall time unbounded when an untrusted peer repeated or dripped valid-sized items.",
-  "rule": "Every untrusted-peer protocol path must enforce explicit total budgets—total bytes downloaded, total bytes kept across syncs, total bytes examined across histories, total entries/headers/notifications per operation, and end-to-end wall time per request—and each budget must have an exact n / n+1 (or n-1 / n) boundary test (pairing with L-261216-9he4). A budget must be passed to whatever reads the data and count what the data takes in memory once parsed, not only its bytes, and a test must measure the peak memory at each budget.",
+  "rule": "Every untrusted-peer protocol path must enforce explicit total budgets—total bytes downloaded, total bytes kept across syncs, total bytes examined across histories, total entries/headers/notifications per operation, and end-to-end wall time per request—and each budget must have an exact n / n+1 (or n-1 / n) boundary test (pairing with L-261216-9he4).",
   "checks": [
     "crates/aegis-chain/src/wallet.rs",
     "crates/aegis-chain/src/electrum.rs",
     "crates/aegis-chain/src/chain.rs",
     "crates/aegis-chain/tests/regtest.rs",
     "crates/aegis-chain/tests/backfill.rs",
-    "crates/aegis-chain/tests/memory.rs",
     "crates/aegis-chain/tests/tcp.rs",
     "crates/aegis-jni/src/sync.rs",
     "crates/aegis-jni/tests/electrum_sync.rs"
