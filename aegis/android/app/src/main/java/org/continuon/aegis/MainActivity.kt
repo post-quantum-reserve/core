@@ -925,7 +925,7 @@ class MainActivity : Activity() {
             button("Start over from the checkpoint") {
                 ask(
                     "Start over from the checkpoint?",
-                    "Aegis deletes the blocks it stored and fetches them again from ${s.endpoint}. Do this if a server you used before may have been dishonest. Otherwise there is no need: the stored blocks also protect you from a server that shows fewer.",
+                    "Aegis fetches the blocks again from ${s.endpoint} and, if that works, replaces the ones it stored. Until then it holds every payment. Do this only if you trust this server more than the one before: the stored blocks protect you from a dishonest server that shows fewer.",
                     "Start over",
                 ) { ChainSync.cancel(); syncNow(startOver = true) }
             }

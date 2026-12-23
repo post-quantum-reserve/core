@@ -422,7 +422,8 @@ fn an_old_wallet_gets_its_older_blocks_and_a_refused_server_its_reason() {
     sync(&mut l, &p, &settings(), None, now(&f));
     let store = l.saved.pop().unwrap();
     let r = sync(&mut Fake::new(&f, "C"), &p, &settings(), Some(&store), now(&f));
-    assert!(r["error"].as_str().unwrap().contains("Start over from the checkpoint"), "{r}");
+    let why = r["error"].as_str().unwrap();
+    assert!(why.contains("dishonest") && why.contains("Start over from the checkpoint"), "{r}");
 }
 
 #[test]

@@ -186,9 +186,9 @@ fn explain(e: &Error) -> Value {
             let m: String = m.chars().filter(|c| !c.is_control()).take(200).collect();
             failed("server", format!("The server refused a request: {m}"))
         }
-        Error::Invalid(Invalid::NotMoreWork) => failed("server", "The server's blocks have less proof of work than the ones this phone already has. The server may be behind. If the server you used before may have been dishonest, choose Start over from the checkpoint on the Chain and server screen."),
+        Error::Invalid(Invalid::NotMoreWork) => failed("server", "The server's blocks have less proof of work than the ones this phone already has. It may be behind, or dishonest. Try again later or use another server. Only if you trust this server more than the one you used before, choose Start over from the checkpoint on the Chain and server screen."),
         Error::Invalid(i) => failed("server", format!("The server's data failed a check ({i:?}). Nothing from it was used. Check that it serves the right network, or use another server.")),
-        Error::HistoryTooLong | Error::TooMuchData => failed("server", "The server sent more data than this phone accepts. Use another server."),
+        Error::HistoryTooLong | Error::TooMuchData => failed("server", "The server sent more data than this phone accepts. Use another server. If every server gives this error, the wallet's history is too long for this build."),
         Error::TooManyHeaders => failed("history", "The wallet or the server is too many blocks away from the checkpoint. Set the block height at which the wallet was first used."),
         Error::TipTooOld { .. } => failed("server", "The server's newest block is more than three hours old. It may be behind, or this phone's clock may be wrong."),
         Error::ServerBehind { .. } => failed("server", "The server is behind the blocks this phone already knows. Try again later or use another server."),
