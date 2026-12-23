@@ -235,6 +235,14 @@ fn a_snapshot_is_bound_to_its_account_and_window() {
     for n in [Network::Signet, Network::Testnet] {
         assert!(app(n).chain(&import.to_string(), now(&f)).is_err(), "{n:?}");
     }
+    // The Receive screen works without a sync, so to it the same data is no
+    // sync at all. Data that does not parse is an error.
+    let other = app(Network::Signet);
+    for none in [&chain, &import.to_string(), ""] {
+        assert!(other.receive_chain(none, now(&f)).unwrap().is_none());
+    }
+    assert_eq!(a.receive_chain(&chain, now(&f)).unwrap().unwrap().highest_used, chain_parse(&chain).unwrap().highest_used);
+    assert!(a.receive_chain("{", now(&f)).is_err() && other.receive_chain("{", now(&f)).is_err());
 }
 
 /// A transaction of exactly `size` bytes (100 to 65,000 more than its

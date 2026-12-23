@@ -28,6 +28,8 @@ pub const GIVEN_BEFORE_NOTE: &str = "No new address is left, so this is one you 
 
 pub const NO_RECEIVE_ADDRESS: &str = "There is no receive address to show. The server reports a payment to each one within the limit, except any set aside for a payment you confirmed. If you do not expect those payments, the server may be wrong: use another one. Otherwise sync again after an incoming payment confirms.";
 
+pub const NO_RECEIVE_WINDOW: &str = "There is no receive address to show, because the receive window is 0.";
+
 /// The warning when chain data is missing or more than 24 hours old (§4.4). A
 /// sync dated after `now` has no known age, so it warns too.
 pub fn receive_sync_note(synced_at: Option<u64>, now: u64) -> Option<&'static str> {
@@ -174,6 +176,7 @@ pub fn signed(f: &SignedFinding) -> String {
         KeyNotCompressed(i) => format!("Input {i} uses an uncompressed key."),
         KeyMismatch(i) => format!("Input {i} is signed with a key that does not own the coin."),
         BadSignature(i) => format!("Input {i} has an invalid signature."),
+        RepeatedNonce(i) => format!("Input {i} repeats a signature nonce. Stop using this signer and move your coins to a new seed on a different signer."),
         FeeOverCap { fee, cap } => format!("The fee of {fee} sats is above the cap of {cap} sats."),
     }
 }

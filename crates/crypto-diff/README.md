@@ -222,7 +222,7 @@ which every valid vector catches. The vectors are:
 | `invalid-leaf-not-reduced` (bottom tree signed at the unreduced 16-bit leaf) | reject | skips `idx_leaf mod 2^9` |
 | `invalid-one-byte-long` | reject | reads only the first 7,856 bytes |
 | `invalid-context-256` (signed under the framing whose length byte wrapped to 0) | reject | takes the context length mod 256 |
-| `invalid-root-last-bit` (signed for a key whose `PK.root` has its last bit flipped) | reject | compares the root on fewer than all 16 bytes |
+| `invalid-root-last-bit` (signed for a key whose `PK.root` has its last bit flipped) | reject | leaves the last byte out of the comparison with `PK.root` |
 
 `tests/support/slh_model.rs` builds them. It is a FIPS 205 model of the two
 parameter sets, written from the standard, that signs from the FORS and
@@ -315,8 +315,9 @@ pure SLH-DSA-128s verifier accepts. They fall into these groups:
   and the context bound of fips205's `hash_verify`. Nothing in the L1 uses
   pre-hash signing;
 - equivalent mutants: masks applied twice, `(i - 1) / 2` against `i / 2` for odd
-  `i`, a loop bound of `<=` where the counter never equals the bound, and a
-  `return false` that cannot be reached;
+  `i`, a loop bound of `<=` where the counter never equals the bound, a length
+  check behind an earlier one (`fors.rs` line 55, `hypertree.rs` line 49), and
+  a `return false` that cannot be reached;
 - two that are equivalent only in release, where an unsigned subtraction wraps
   instead of panicking.
 

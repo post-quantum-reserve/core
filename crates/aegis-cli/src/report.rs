@@ -498,6 +498,7 @@ pub fn signed_finding_tag(f: &SignedFinding) -> &'static str {
         KeyNotCompressed(_) => "key_not_compressed",
         KeyMismatch(_) => "key_mismatch",
         BadSignature(_) => "bad_signature",
+        RepeatedNonce(_) => "repeated_nonce",
         FeeOverCap { .. } => "fee_over_cap",
     }
 }

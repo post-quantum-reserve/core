@@ -1,12 +1,13 @@
 # aegis-checker
 
-The phone verifier's checker rules ([aegis/phone-verifier.md](../../aegis/phone-verifier.md) §5) as one executable Lean definition, `Aegis.Checker.check`, with proofs of what a MATCH guarantees and hand-derived test vectors.
+The phone verifier's checker rules ([aegis/phone-verifier.md](../../aegis/phone-verifier.md) §5) as one executable Lean definition, `Aegis.Checker.check`, with proofs of what a MATCH guarantees and hand-derived test vectors. Around it, a model of the phone's state between checks (§4.2, §4.3, §5.2, §5.3, §5.6 and §8.3): approvals and timed holds, the two clocks, rule changes, stored documents and the sealed file.
 
 ```sh
 cd lean/aegis-checker
 lake build && lake exe axioms
 lake exe export-vectors   # prints vectors/aegis_checker_vectors.json
 lake exe export-inputs    # prints vectors/aegis_checker_inputs.json
+lake exe export-lifecycle-traces   # prints vectors/aegis_lifecycle_traces.json
 ```
 
 ## Files
@@ -18,6 +19,12 @@ lake exe export-inputs    # prints vectors/aegis_checker_inputs.json
 | [Vectors.lean](AegisChecker/Vectors.lean) | 32 P01 vectors (baseline plus 31 cases), 142 one-rule vectors and two nominal-size checks |
 | [ExportVectors.lean](ExportVectors.lean) | Writes each vector's name, expected decision and expected reasons as JSON |
 | [ExportInputs.lean](ExportInputs.lean) | Writes every vector in full (owner context, decoded PSBT, expected decision and findings as structured values) for the Rust checker in [crates/aegis-check](../../crates/aegis-check/README.md) |
+| [ApprovalSpec.lean](AegisChecker/ApprovalSpec.lean), [ApprovalProofs.lean](AegisChecker/ApprovalProofs.lean) | The two clocks and the approval transition table, their statements and proofs |
+| [AccountingSpec.lean](AegisChecker/AccountingSpec.lean), [AccountingProofs.lean](AegisChecker/AccountingProofs.lean) | The state between checks (payee book, rules, pending loosenings, approvals, tombstones) and every operation on it, with a store that can fail |
+| [PersistenceSpec.lean](AegisChecker/PersistenceSpec.lean), [PersistenceProofs.lean](AegisChecker/PersistenceProofs.lean) | Decoding the stored ledger, which writes need the owner, and the sealed file across crashes and rollbacks |
+| [TraceVectors.lean](AegisChecker/TraceVectors.lean) | 35 multi-step state traces, 48 stored-ledger cases, 15 owner-authentication cases and 8 vault traces, with hand-worked expectations |
+| [ExportLifecycleTraces.lean](ExportLifecycleTraces.lean) | Writes those traces for the Rust replays |
+| [ExportJson.lean](AegisChecker/ExportJson.lean) | JSON encoders shared by the two input exporters |
 
 ## What `check` covers
 
@@ -53,13 +60,53 @@ Proved in `RulesProofs.lean`, under the standard axioms only:
 - `match_silent_fields`: on MATCH version 2, an allowed locktime, any BIP 68 lock block-based and matured, allowed sighash types, at most one change output, and no RBF signal when the owner disallowed it.
 - `statements_nonvacuous` (lesson L-261216-qzii): each statement is stated for any checker (`MatchAmountsFor chk`, …) and applied to `check`. MATCH, WAIT, REJECT and a waiver are each reached on a fixture, and the accept-all checker (or always-true waiver) fails every statement, with the counterexample named in each `acceptAll_fails_*` theorem (an unknown output, a fee over the rate cap, version 1, a dust output). The conditional clauses (an intended payment, RBF turned off, a per-payee rolling cap) are each reached on MATCH and refute accept-all on their own.
 
+## The state between checks
+
+These statements are about the Lean model. The Rust code and the Kotlin vault are not proved.
+
+Proved in `ApprovalProofs.lean`:
+
+- `initial_gate`: MATCH starts a released approval, WAIT a held one, and HOLD or REJECT none.
+- `transition_safety`: only a held approval can be cancelled or released, a shown one is never dropped or put back on hold, a conflict on it gives `Voided`, a settled one stays settled, its own confirmation wins, and a held payment whose input was spent, or a settled one after 30 days, leaves a tombstone.
+- `clock_discipline`: a new record is dated by the later clock, and refused when the phone is more than two hours ahead. A delay counted from that date ends only once both clocks have passed it.
+
+Proved in `AccountingProofs.lean`:
+
+- `store_atomicity_and_invariants`: a failed write changes nothing, approves nothing new and is always reported. Every operation keeps txids unique, tombstones apart from live approvals, and a hold record on every held approval, and never forgets a tombstone.
+- `show_qr_soundness`: a QR is shown only on MATCH, for a txid that is not settled or tombstoned, with its debit, payee amounts and reserved addresses on record.
+- `wait_hold_and_precedence`: confirming a WAIT shows no QR. A release needs MATCH and both clocks past the release time, and a payment the rules now REJECT or HOLD is never answered with "too early".
+- `rolling_accounting_and_loosening`: confirming again never counts twice, spends with under six confirmations change no status, and a loosened rule is scheduled 24 hours after the later clock.
+- `operation_effects`: a refused operation changes nothing, and any other gives exactly the next state that `Effect` writes out. A new approval is dated by the later clock, records this transaction's inputs and lists the caps it exceeded; every earlier approval stays; Cancel removes only a held one; and rules, windows and payees change only as the operation says, apart from due changes settling. An approval made for one instruction is not shown for another. Cancel of a held approval, removing a payee, recording spends and an allowed change that loosens nothing are never refused while the store works.
+- `protections_hold`: what the functions shared by the model and these statements guarantee. A pending change takes effect only once due on both clocks. A setting counts as a loosening exactly when it leaves some limit looser, and a new setting always replaces a pending one for the same limit. The rules see every approval that was not voided, its reserved addresses, its hold record, and each payee's caps and cooling-off start. The recorded debit is what the inputs hold less what comes back to the owner. A hold over a cap lasts at least a day after Confirm, and an address enrolls only if it is a standard type and is neither the owner's nor enrolled already.
+
+Proved in `PersistenceProofs.lean`:
+
+- `ledger_decoding_strictness`: a ledger that decodes keeps every approval and tombstone in order, and gives consistent records: a held payment was never shown, a released or voided one was shown in full, and only one never shown can be limited to Cancel. Every stored amount, date, input, hold and status is unchanged, whether a payment was shown is read from its stored Relay PSBT and approved transaction, and an instruction that cannot be used limits the approval to Cancel instead of disappearing. A version 3 ledger keeps its list of receive scripts given out, without repeats, and an older one must not have it.
+- `unauthenticated_commit_prefix`: a write skips the owner's authentication only if the config is the saved one, possibly with some loosenings settled that are due at one of the checked times.
+- `two_phase_vault_crash_and_rollback`: a crash after creating the key is still a clean install, a file that landed before its commit marker is completed, and one that did not land leaves the old file in use. A file that does not match freezes the app, also beside a leftover marker, and only a marker for the next generation can replace the committed one. A frozen app is never opened or written, and only an authenticated recovery of the right file, with chain data imported while frozen, lifts that. `VaultEffect` gives the complete next state of every action.
+
+Each file ends with an audited `*_statements_nonvacuous` theorem: for every statement above, a broken variant (a store failure ignored, a QR shown on WAIT, a loosening due at once, tombstones or earlier approvals forgotten, a hold dated 0, a held payment read as never shown, an older file opened beside a leftover marker, no loosening ever recognised, a payee's caps dropped, a recovery without the owner) that fails it.
+
+`all_lifecycle_traces_pass` proves the model agrees with every trace in `TraceVectors.lean`. The Rust side replays the same traces:
+
+| Traces | Replayed by |
+| --- | --- |
+| State traces | [aegis-check](../../crates/aegis-check/tests/lifecycle_vectors.rs) step by step, and [aegis-jni](../../crates/aegis-jni/tests/lifecycle_vectors.rs) again through the app's stored documents |
+| Stored-ledger cases | [aegis-jni](../../crates/aegis-jni/tests/lifecycle_vectors.rs), all 48; [aegis-cli](../../crates/aegis-cli/tests/lifecycle_vectors.rs), the 14 its state file shares |
+| Owner-authentication cases | [aegis-jni](../../crates/aegis-jni/tests/lifecycle_vectors.rs), through a Cancel in `App` |
+| Vault traces | Nothing yet: `Vault.kt` has no replay |
+
+The smaller functions the statements are written with are not pinned by a statement of their own: `applySetting`, `payee?`, `updateFirstPayee` and the record types. They sit in the same G1-locked files, so changing one needs `spec-lock-approved`, and the traces compare them with Rust. Cancel-only is decided by the decoder but not read by `stepOp`: the app itself refuses to release such an approval.
+
+The model leaves out JSON, hex and PSBT parsing, the seal and the signature themselves, Keystore failures, and `u64` saturation (times and sums are `Nat`).
+
 ## Trust boundary
 
-`check` reads a decoded PSBT. The decoder owns byte parsing (§5.1#1; a defect there is `DecodeResult.malformed`, which is REJECT), the txid hashes, and the phone's BIP32 derivation in `Account.keys`. A key missing from that table fails safe (HOLD for an input, REJECT for an output). A wrong key is not caught here. Signed-transaction checks (§5.4), the summary (§6), state updates after an approval, writing the hold record, the reminders and Cancel, and the mismatch response (§7) are out of scope. The hold record and the rules are the phone's own durable state, and `ctx.rules` holds the rules in effect: a loosened rule reaches it only after its 24-hour cooling-off (§4.3), which the rule store enforces, not `check`.
+`check` reads a decoded PSBT. The decoder owns byte parsing (§5.1#1; a defect there is `DecodeResult.malformed`, which is REJECT), the txid hashes, and the phone's BIP32 derivation in `Account.keys`. A key missing from that table fails safe (HOLD for an input, REJECT for an output). A wrong key is not caught here. Signed-transaction checks (§5.4), the summary (§6), the reminders and the mismatch response (§7) are out of scope. State updates after an approval, writing the hold record and Cancel are outside `check` and modelled separately (above). The hold record and the rules are the phone's own durable state, and `ctx.rules` holds the rules in effect: a loosened rule reaches it only after its 24-hour cooling-off (§4.3), which the rule store enforces, not `check`.
 
 Amounts are `Nat` here. The rules add amounts before comparing the totals with `maxMoney`, so a `u64` implementation must use checked addition and treat an overflow as a total above `maxMoney` (REJECT). Subtraction must saturate at zero as `Nat` does: `partialAmountFindings` (`est - outSum`, `est - ownerReturn`) and `locktimeAllowed` (`tip - 100`) rely on it, and a wrapping `u64` subtraction would turn the HOLD of `r_taproot_mixed` into a REJECT.
 
-The vectors use toy scripts and keys with the P01 amounts, paths, sequences, locktimes and versions. `vectors/aegis_checker_vectors.json` is an expectation-only manifest: it records each vector's name, decision and required reasons (as Lean `repr` text), not its inputs. The reasons are a required subset: `check` may report further findings, so a differential test compares the decision exactly and the reasons as a subset. `vectors/aegis_checker_inputs.json` (from `export-inputs`) carries the full vectors. The phase-1 reference checker, [crates/aegis-check](../../crates/aegis-check/README.md), replays every one of them on the decoded PSBT and again as real PSBT bytes, with real txids substituted for the toy ones. Gate G1 locks `RulesSpec.lean` (any `*Spec.lean` in this package), `lakefile.lean`, which decides the file that supplies the module `AegisChecker.RulesSpec`, and `Axioms.lean`. `lake exe axioms` (from `Axioms.lean`) binds every locked theorem's kernel type to its `*Stmt` definition in `RulesSpec.lean`, and Gate G2 diffs both `vectors/aegis_checker_vectors.json` (`export-vectors`) and `vectors/aegis_checker_inputs.json` (`export-inputs`) byte-for-byte (Lean's `Json` object rendering decides the key order).
+The vectors use toy scripts and keys with the P01 amounts, paths, sequences, locktimes and versions. `vectors/aegis_checker_vectors.json` is an expectation-only manifest: it records each vector's name, decision and required reasons (as Lean `repr` text), not its inputs. The reasons are a required subset: `check` may report further findings, so a differential test compares the decision exactly and the reasons as a subset. `vectors/aegis_checker_inputs.json` (from `export-inputs`) carries the full vectors. The phase-1 reference checker, [crates/aegis-check](../../crates/aegis-check/README.md), replays every one of them on the decoded PSBT and again as real PSBT bytes, with real txids substituted for the toy ones. Gate G1 locks the four `*Spec.lean` files, `lakefile.lean`, which decides the files that supply those modules, and `Axioms.lean`. `lake exe axioms` (from `Axioms.lean`) binds every locked theorem's kernel type to its `*Stmt` definition in its own spec file, and Gate G2 diffs `vectors/aegis_checker_vectors.json` (`export-vectors`), `vectors/aegis_checker_inputs.json` (`export-inputs`) and `vectors/aegis_lifecycle_traces.json` (`export-lifecycle-traces`) byte-for-byte (Lean's `Json` object rendering decides the key order).
 
 ## Choices the spec leaves open
 
