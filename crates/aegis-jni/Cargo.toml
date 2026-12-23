@@ -17,3 +17,6 @@ aegis-check = { path = "../aegis-check" }
 aegis-qr = { path = "../aegis-qr" }
 jni = { version = "0.21", default-features = false }
 serde_json = "1"
+
+[dev-dependencies]
+work-harness = { path = "../work-harness" }

@@ -171,7 +171,7 @@ class MainActivity : Activity() {
      * nothing is synced, so [must] then stops, except on regtest (imports).
      */
     private fun synced(maxAge: Long, must: Boolean, startOver: Boolean = false, then: () -> Unit) {
-        if (Aegis.chainAge() <= maxAge) return then()
+        if (!startOver && Aegis.chainAge() <= maxAge) return then()
         if (Aegis.server() == null) {
             // Never set, or the stored settings no longer open.
             if (must && network() != "regtest") toast("Set the Electrum server first, on the Chain and server screen.")

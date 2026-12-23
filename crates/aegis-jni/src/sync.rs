@@ -86,6 +86,10 @@ pub const MAX_TX_DATA: usize = 4 * 1024 * 1024;
 /// 8 MiB as hex.
 pub const MAX_SNAPSHOT: usize = 10 * 1024 * 1024;
 
+/// The least JSON one output, confirmation or spend can take:
+/// `{"n":1,"txid":"<64 digits>","vout":0}`.
+const MIN_ENTRY: usize = 90;
+
 /// The account a sync is for, and the window it must scan.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Plan {
@@ -260,11 +264,17 @@ pub fn sync<L: Link>(
             account: account_tag(&plan.enroll),
             window: s.window,
         };
-        let chain = chain_encode(&s.chain_state(plan.window, Vec::new()), &s.spends(), s.highest_used, &txs, &origin);
+        let state = s.chain_state(plan.window, Vec::new());
+        let spends = s.spends();
+        // The JSON is at least this long. Building it takes several times its
+        // size in memory, so what cannot fit is refused first.
+        let entries = state.utxos.len() + state.confirmations.len() + spends.len();
+        let least = entries * MIN_ENTRY + 2 * txs.iter().map(|t| t.len()).sum::<usize>();
+        let chain = (least <= MAX_SNAPSHOT).then(|| chain_encode(&state, &spends, s.highest_used, &txs, &origin));
         // Before the store is kept, so another server can start without these blocks.
-        if chain.to_string().len() > MAX_SNAPSHOT {
+        let Some(chain) = chain.filter(|c| c.to_string().len() <= MAX_SNAPSHOT) else {
             return Err(explain(&Error::TooMuchData));
-        }
+        };
         save(&cs)?;
         Ok(json!({
             "result": "ok",

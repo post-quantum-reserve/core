@@ -137,7 +137,7 @@ object ChainSync {
             val r = try {
                 when {
                     stops.get() != at -> Result(false, CANCELLED)
-                    Aegis.chainAge() <= maxAge -> Result(true, "Up to date.")
+                    !startOver && Aegis.chainAge() <= maxAge -> Result(true, "Up to date.")
                     else -> {
                         if (startOver) Aegis.forgetHeaders()
                         run(at)

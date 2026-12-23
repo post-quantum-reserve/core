@@ -6,6 +6,8 @@
 #[path = "../../aegis-chain/tests/support/mod.rs"]
 mod support;
 
+work_harness::count_allocations!();
+
 use aegis_chain::electrum::{script_hash, Transport};
 use aegis_chain::header::{check_pow, Header};
 use aegis_check::address::Network;
@@ -383,6 +385,20 @@ fn many_tiny_confirmed_payments_cannot_fill_the_phone() {
     assert!(MAX_SNAPSHOT - r["chain"].to_string().len() < 2 && l.saved.len() == 1);
     let (r, l) = run(346_000 + room / 2 + 1);
     refused(&r, &l);
+}
+
+#[test]
+fn a_snapshot_far_over_the_limit_is_refused_before_it_is_built() {
+    let f = fixture();
+    let p = plan(&app(Network::Regtest));
+    // As many tiny payments as the transaction limit allows, about 133,000.
+    let txs: Vec<Tx> = (0..11).map(|i| made(i, &receive(0), 12_100, 380_000)).collect();
+    let mut l = mined(&f, 12, &txs);
+    let (bytes, _, r) = work_harness::allocations(|| sync(&mut l.0, &p, &settings(), None, now(&f)));
+    refused(&r, &l.0);
+    // Allocated over the whole run: 280 MB when this was written, and 1,150 MB
+    // when the JSON was built first.
+    assert!(bytes < 500_000_000, "{bytes}");
 }
 
 #[test]

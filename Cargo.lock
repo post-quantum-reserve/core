@@ -54,6 +54,7 @@ dependencies = [
  "aegis-qr",
  "jni",
  "serde_json",
+ "work-harness",
 ]
 
 [[package]]
