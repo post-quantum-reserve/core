@@ -26,7 +26,8 @@ pub enum StoreError {
     UnsupportedVersion { at: Position, version: u32 },
     /// The block is empty or longer than [`crate::archive::MAX_BLOCK_BYTES`].
     BlockSize { bytes: usize },
-    /// An earlier write failed, so what is on disk is unknown. Reopen the store to recover.
+    /// An earlier storage operation failed. After a failed write it is unknown what is on disk,
+    /// and the database refuses all work after a failed read too. Reopen the store to recover.
     NeedsReopen,
 }
 
@@ -45,7 +46,9 @@ impl fmt::Display for StoreError {
                 write!(f, "unsupported format version {version} at {at}")
             }
             StoreError::BlockSize { bytes } => write!(f, "cannot store a block of {bytes} bytes"),
-            StoreError::NeedsReopen => write!(f, "an earlier write failed; reopen the store"),
+            StoreError::NeedsReopen => {
+                write!(f, "an earlier storage operation failed; reopen the store")
+            }
         }
     }
 }

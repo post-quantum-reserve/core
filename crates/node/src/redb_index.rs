@@ -37,6 +37,10 @@ pub struct RedbIndex {
 impl RedbIndex {
     /// Opens or creates the file. `cache_bytes` bounds the database's page cache.
     ///
+    /// Opening reads the whole file to verify its checksums, because `redb` does not check them
+    /// when it reads a page later. Damage that happens while the file is open is therefore only
+    /// noticed the next time.
+    ///
     /// `redb` cannot open a file whose creation was interrupted. A new file is therefore made
     /// under another name, `path` with `.new` added, and renamed once it is complete.
     pub fn open(path: impl AsRef<Path>, cache_bytes: usize) -> Result<Self, StoreError> {
@@ -54,6 +58,7 @@ impl RedbIndex {
         }
         let db = Builder::new()
             .set_cache_size(cache_bytes)
+            .set_check_integrity_on_open(true)
             .open(path)
             .map_err(database)?;
         RedbIndex::with_database(db)
@@ -67,6 +72,7 @@ impl RedbIndex {
     ) -> Result<Self, StoreError> {
         let db = Builder::new()
             .set_cache_size(cache_bytes)
+            .set_check_integrity_on_open(true)
             .create_with_backend(backend)
             .map_err(database)?;
         RedbIndex::with_database(db)
@@ -216,7 +222,12 @@ fn begin_write(db: &Database) -> Result<redb::WriteTransaction, StoreError> {
 }
 
 fn database(e: impl Into<redb::Error>) -> StoreError {
-    StoreError::Database(Box::new(e.into()))
+    match e.into() {
+        redb::Error::Corrupted(_) => StoreError::IndexCorrupt("the database file is damaged"),
+        // `redb` refuses everything after an I/O error, even one of a read.
+        redb::Error::PreviousIo => StoreError::NeedsReopen,
+        e => StoreError::Database(Box::new(e)),
+    }
 }
 
 /// Copies `N` bytes from `at`. The callers' offsets are constants within fixed-size rows.

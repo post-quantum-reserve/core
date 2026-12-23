@@ -84,6 +84,8 @@ struct State {
     changes_made: usize,
     fault: Fault,
     skip: Skip,
+    /// The next read of this file fails.
+    failing_read: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -100,7 +102,12 @@ impl SimDisk {
             changes_made: 0,
             fault,
             skip,
+            failing_read: None,
         })))
+    }
+
+    pub fn fail_next_read(&self, name: &str) {
+        self.state().failing_read = Some(name.to_owned());
     }
 
     pub fn skipping(skip: Skip, fault: Fault) -> SimDisk {
@@ -303,8 +310,13 @@ impl ArchiveFs for SimDisk {
     }
 
     fn read_at(&self, name: &str, offset: u64, buf: &mut [u8]) -> io::Result<()> {
-        let state = self.state();
-        if state.is_off() {
+        let mut state = self.state();
+        if state.is_off()
+            || state
+                .failing_read
+                .take_if(|failing| failing == name)
+                .is_some()
+        {
             return Err(fault());
         }
         let file = state.files.get(name).ok_or(io::ErrorKind::NotFound)?;

@@ -35,7 +35,7 @@
 //! anywhere else is a hard error and the files are left alone.
 //!
 //! Damage to the last record looks the same as an interrupted write. The caller can rule that
-//! out by passing `open` the end position it last knew to be durable.
+//! out by telling `open` which record it last knew to be durable.
 //!
 //! The records are in arrival order and may belong to competing branches. The order says nothing
 //! about which chain is best.
@@ -44,6 +44,7 @@ use crate::crc32c::crc32c;
 use crate::error::StoreError;
 use crate::fs::ArchiveFs;
 use std::fmt;
+use std::ops::Range;
 
 /// Longest block the archive stores: the Testnet v0 `B_MAX`, which bounds a valid block's wire
 /// bytes (`rfcs/specs/wave2-tier1-consensus.md` §4.5).
@@ -116,10 +117,10 @@ pub struct BlockArchive<F> {
 impl<F: ArchiveFs> BlockArchive<F> {
     /// Opens the archive of the network with this genesis ID, creating it if `fs` holds none.
     ///
-    /// `durable_end` is the [`end`](Self::end) of an earlier session up to which the caller
-    /// relies on the archive, if it knows one. Damage or missing data before it is an error. The
-    /// last segment is only checked from there, and earlier segments are checked as they are
-    /// read.
+    /// `durable` is where the last record that the caller relies on starts and ends, if it knows
+    /// one. Opening fails and changes nothing unless a good record fills exactly that range, so
+    /// a position from another archive cannot make it cut off a good record. The last segment is
+    /// only checked from there, and everything else is checked as it is read.
     ///
     /// Everything before the returned archive's `end` is on disk, including a record that an
     /// earlier process wrote but did not live to sync.
@@ -127,7 +128,7 @@ impl<F: ArchiveFs> BlockArchive<F> {
         fs: F,
         genesis_id: [u8; 32],
         segment_bytes: u64,
-        durable_end: Option<Position>,
+        durable: Option<Range<Position>>,
     ) -> Result<Self, StoreError> {
         let mut archive = BlockArchive {
             fs,
@@ -137,29 +138,30 @@ impl<F: ArchiveFs> BlockArchive<F> {
             needs_reopen: false,
         };
         let count = archive.count_segments()?;
-        let floor = durable_end.unwrap_or(Position::START);
         let Some(last) = count.checked_sub(1) else {
-            if durable_end.is_some() {
-                return Err(corrupt(floor, "the archive is missing"));
+            if let Some(record) = durable {
+                return Err(corrupt(record.start, "the archive is missing"));
             }
             archive.create_segment(0, 0)?;
             return Ok(archive);
         };
         // This check comes first, so that nothing is changed if it fails.
-        if let Some(end) = durable_end {
-            if end.segment > last || archive.fs.len(&segment_name(end.segment))? < end.offset {
+        if let Some(record) = &durable {
+            if !archive.holds_record(record, last)? {
                 return Err(corrupt(
-                    end,
-                    "the archive ends before data known to be durable",
+                    record.start,
+                    "no good record fills the range known to be durable: \
+                     it is damaged, or the range is from another archive",
                 ));
             }
         }
+        let durable_end = durable.map(|record| record.end);
         for segment in 0..last {
             archive.check_segment_header(segment)?;
         }
         // A durable position in the last segment proves that its creation finished.
         let created = durable_end.is_some_and(|end| end.segment == last);
-        archive.recover_last_segment(last, created, floor)?;
+        archive.recover_last_segment(last, created, durable_end.unwrap_or(Position::START))?;
         Ok(archive)
     }
 
@@ -346,6 +348,21 @@ impl<F: ArchiveFs> BlockArchive<F> {
         self.fs.sync_file(&name)?;
         self.fs.sync_dir()?;
         Ok(())
+    }
+
+    /// Whether a good record fills exactly this range of an archive whose last segment is `last`.
+    fn holds_record(&self, range: &Range<Position>, last: u32) -> Result<bool, StoreError> {
+        let Range { start, end } = *range;
+        if start.segment != end.segment
+            || end.segment > last
+            || self.fs.len(&segment_name(end.segment))? < end.offset
+        {
+            return Ok(false);
+        }
+        let record = self.parse_record(start, end.offset)?;
+        Ok(record.is_ok_and(|block| {
+            start.offset + (RECORD_HEADER + block.len() + CHECKSUM) as u64 == end.offset
+        }))
     }
 
     /// Length of the segment before this one, or 0 for the first.

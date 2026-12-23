@@ -787,6 +787,135 @@ fn refuses_an_index_that_does_not_fit() {
     assert!(matches!(opened, Err(StoreError::Corrupt { .. })));
 }
 
+/// Damage inside the index file must never turn into a verdict on a block.
+#[test]
+fn a_damaged_index_file_is_never_trusted() {
+    let disk = SimDisk::new(Fault::Never);
+    let mut store = open_redb(&disk).unwrap();
+    store.add_block(&Block::new(1, 0, EASY).encode()).unwrap();
+    let expected = store.index().contents().unwrap();
+    drop(store);
+    let good = disk.contents();
+
+    let check = |damaged_at: &[usize]| {
+        let mut files = good.clone();
+        for &at in damaged_at {
+            files.get_mut("index.redb").unwrap()[at] ^= 1;
+        }
+        let files: Vec<_> = files.iter().map(|(name, b)| (&name[..], &b[..])).collect();
+        match open_redb(&SimDisk::holding(&files)) {
+            Ok(store) => {
+                // The damage was in unused space, or `redb` went back to its previous commit.
+                assert_eq!(store.index().contents().unwrap(), expected);
+                false
+            }
+            Err(_) => true,
+        }
+    };
+    // One bit of a stored coin's key, in every copy of it. The rules would miss the coin.
+    let index = &good["index.redb"];
+    let key = [&name(1)[..], &[0; 4]].concat();
+    let copies: Vec<_> = (0..index.len() - key.len())
+        .filter(|&at| index[at..].starts_with(&key))
+        .collect();
+    assert!(!copies.is_empty() && check(&copies));
+    // And one bit in many other places.
+    for at in (0..index.len()).step_by(1_009) {
+        check(&[at]);
+    }
+}
+
+/// The archive's files from one disk with the index from another.
+fn mixed(archive: &[Block], index: &[Block]) -> SimDisk {
+    let node_with = |blocks: &[Block]| {
+        let disk = SimDisk::new(Fault::Never);
+        let mut store = open_redb(&disk).unwrap();
+        for block in blocks {
+            store.add_block(&block.encode()).unwrap();
+        }
+        drop(store);
+        disk.contents()
+    };
+    let mut files = node_with(archive);
+    let other = node_with(index).remove("index.redb").unwrap();
+    files.insert("index.redb".into(), other);
+    let files: Vec<_> = files.iter().map(|(name, b)| (&name[..], &b[..])).collect();
+    SimDisk::holding(&files)
+}
+
+/// Another copy of the archive may hold the same blocks in another order. Its index must not cost
+/// this one a block, nor pass one block off as another.
+#[test]
+fn an_index_of_another_archive_is_refused() {
+    let small = |n, parent| Block::new(n, parent, EASY);
+    let large = |n: u32, parent| small(n, parent).spending(&[out(parent, 0)]);
+
+    // Its position is inside, or after, the last record here.
+    for (archive, index) in [
+        (
+            vec![small(1, 0), large(2, 1)],
+            vec![small(3, 0), small(4, 3)],
+        ),
+        (
+            vec![small(1, 0), small(2, 1)],
+            vec![small(3, 0), large(4, 3)],
+        ),
+        (vec![small(1, 0)], vec![small(1, 0), small(2, 1)]),
+    ] {
+        let disk = mixed(&archive, &index);
+        let before = disk.contents();
+        let opened = open_redb(&disk);
+        assert!(matches!(opened, Err(StoreError::Corrupt { .. })));
+        for (name, bytes) in disk.contents() {
+            assert!(!name.starts_with("blk") || bytes == before[&name], "{name}");
+        }
+    }
+
+    // The last block is at the same place, but another one.
+    let disk = mixed(&[small(1, 0), small(2, 0)], &[small(2, 0), small(1, 0)]);
+    assert!(matches!(open_redb(&disk), Err(StoreError::IndexCorrupt(_))));
+
+    // Only earlier blocks have changed places. The chain to 3 is active.
+    let (a, b, c) = (small(1, 0), small(2, 0), small(3, 2));
+    let disk = mixed(&[a.clone(), b.clone(), c.clone()], &[b, a.clone(), c]);
+    let mut store = open_redb(&disk).unwrap();
+    assert!(matches!(
+        store.block(&a.id),
+        Err(StoreError::IndexCorrupt(_))
+    ));
+    // Reading block 1 is needed to switch to its branch.
+    let heavier = Block::new(4, 1, HARD);
+    assert!(matches!(
+        store.add_block(&heavier.encode()),
+        Err(StoreError::IndexCorrupt(_))
+    ));
+    assert_eq!(store.tip(), name(3));
+}
+
+/// `redb` refuses all work after a failed read, so the store must say that it needs reopening.
+#[test]
+fn a_failed_database_read_asks_for_a_reopen() {
+    let disk = SimDisk::new(Fault::Never);
+    let blocks = two_branches();
+    // Without a page cache, so that every read reaches the disk.
+    let mut store = open(&disk, open_index(&disk, 0).unwrap()).unwrap();
+    disk.fail_next_read("index.redb");
+    assert!(matches!(
+        store.add_block(&blocks[0].encode()),
+        Err(StoreError::Database(_))
+    ));
+    for _ in 0..2 {
+        assert!(matches!(
+            store.add_block(&blocks[0].encode()),
+            Err(StoreError::NeedsReopen)
+        ));
+    }
+    assert_eq!(store.tip(), genesis().id);
+    drop(store);
+    let mut store = open_redb(&disk).unwrap();
+    assert_eq!(store.add_block(&blocks[0].encode()).unwrap(), Added::Active);
+}
+
 #[test]
 fn works_on_real_files() {
     let dir = std::env::temp_dir().join(format!("node-chain-{}", std::process::id()));

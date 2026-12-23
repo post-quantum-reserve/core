@@ -34,6 +34,10 @@ pub struct BlockLink {
 /// Every method must be deterministic, or a rebuilt index can differ from the one it replaces.
 /// The rules answer only for the block. A local failure, such as an error from [`Coins`], is
 /// returned as an error and never as "invalid".
+///
+/// Not settled yet: no method sees the ancestors' headers. The rules for `n_bits` and for the
+/// median time of the last 11 blocks need them, and must run before a block is archived. The
+/// slice that adds validation has to extend this interface (#86).
 pub trait ChainRules {
     /// Reads a block's ID and parent, or returns `None` if the bytes are not a block whose body
     /// matches its header. The ID of a block refused here is not remembered.
@@ -162,8 +166,12 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
                 found: state.genesis_id,
             });
         }
-        let durable_end = state.map(|state| state.archive_end);
-        let mut archive = BlockArchive::open(fs, genesis_id, segment_bytes, durable_end)?;
+        let durable = match (state, index.blocks()?.last()) {
+            (None, _) => None,
+            (Some(state), Some(last)) => Some(last.at..state.archive_end),
+            (Some(_), None) => return Err(StoreError::IndexCorrupt("it has no blocks")),
+        };
+        let mut archive = BlockArchive::open(fs, genesis_id, segment_bytes, durable)?;
         if archive.end() == Position::START {
             archive.append(genesis)?;
         }
@@ -182,8 +190,10 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
         };
         if let Some(state) = state {
             store.load_index(&state)?;
+            // An index of another copy of the archive most likely differs here.
+            store.read_block(store.nodes.len() - 1)?;
         }
-        store.read_archive(durable_end.unwrap_or(Position::START))?;
+        store.read_archive(state.map_or(Position::START, |state| state.archive_end))?;
         store.activate_best()?;
         Ok(store)
     }
@@ -217,7 +227,7 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
     ///
     /// The block is durable once this returns `Active` or `SideBranch`. After an error it may be
     /// stored or not, and may be offered again: errors are local failures and never a verdict on
-    /// the block.
+    /// the block. After [`StoreError::NeedsReopen`] that takes a reopened store.
     pub fn add_block(&mut self, block: &[u8]) -> Result<Added, StoreError> {
         if self.needs_reopen {
             return Err(StoreError::NeedsReopen);
@@ -263,7 +273,8 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
 
     /// Moves the active chain to the best valid one and records all archived blocks in the index.
     ///
-    /// `add_block` does this too. Call it to try again after a local failure.
+    /// `add_block` does this too. Call it to try again after a local failure other than
+    /// [`StoreError::NeedsReopen`].
     pub fn activate_best(&mut self) -> Result<(), StoreError> {
         if self.needs_reopen {
             return Err(StoreError::NeedsReopen);
@@ -510,6 +521,13 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
         let at = self.nodes[node].entry.at;
         let record = self.archive.read(at)?;
         let record = record.ok_or(StoreError::IndexCorrupt("a block is not in the archive"))?;
+        // The archive only vouches for the record, not for its being the one the index means.
+        let link = self.rules.link(&record.block);
+        if link.is_none_or(|link| link.id != self.nodes[node].entry.id) {
+            return Err(StoreError::IndexCorrupt(
+                "the archive holds another block at this position",
+            ));
+        }
         Ok(record.block)
     }
 }
