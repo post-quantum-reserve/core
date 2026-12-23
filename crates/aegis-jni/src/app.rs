@@ -153,6 +153,11 @@ fn state_err<E: core::fmt::Debug>(e: StateError<E>, n: Network) -> Value {
             "error": "ClockAhead",
             "message": "The phone clock is more than two hours ahead of the chain. Check the clock or sync the chain, then try again.",
         }),
+        StateError::NonStandardScript => json!({
+            "result": "error",
+            "error": "NonStandardScript",
+            "message": "Bitcoin has not activated this address type (only standard P2WPKH, P2WSH, P2TR, P2PKH and P2SH addresses are accepted), so anyone could take coins sent there and Aegis will not pay it.",
+        }),
         other => json!({"result": "error", "error": format!("{other:?}")}),
     }
 }
@@ -1013,6 +1018,7 @@ impl App {
                 "cap": e.cap, "day_cap": e.day_cap, "month_cap": e.month_cap,
                 "addresses": e.addresses.iter().map(|a| json!({
                     "address": address(n, &a.script).map(|x| grouped(&x)),
+                    "usable": script_kind(&a.script).standard(),
                     "added_at": a.added_at,
                     "cooling_until": a.added_at.saturating_add(e.cooling_off.max(aegis_check::rules::DAY)),
                     "method": match a.method { Method::Scanned => "scanned", Method::TypedAndConfirmed => "typed" },

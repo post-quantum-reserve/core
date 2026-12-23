@@ -1400,3 +1400,115 @@ fn review_regressions_settled_payee_view_window_tightening_and_exact_n_edges() {
     let doc: Value = serde_json::from_str(&out_json).expect("json");
     assert_eq!(doc["delayed"], json!(false));
 }
+
+#[test]
+fn add_payee_and_add_payee_address_enforce_standard_types_before_stale_chain() {
+    // Published BIP 84 mainnet account 0, plus BIP 173/350/13/Wiki standard and BIP 350 non-standard vectors.
+    const DESC: &str = "wpkh([73c5da0a/84'/0'/0']zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs/<0;1>/*)";
+    const P2WPKH: &str = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+    const P2WSH: &str = "bc1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3qccfmv3";
+    const P2TR: &str = "bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0";
+    const P2PKH: &str = "16UwLL9Risc3QfPqBUvKofHmBQ7wMtjvM";
+    const P2SH: &str = "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy";
+    const BC1Z: &str = "bc1zw508d6qejxtdg4y5r3zarvaryvaxxpcs";
+    const BC1Z_SCRIPT: &str = "5210751e76e8199196d454941c45d1b3a323";
+    const V16: &str = "BC1SW50QGDZ25J";
+    const V1_40B: &str = "bc1pw508d6qejxtdg4y5r3zarvary0c5xw7kw508d6qejxtdg4y5r3zarvary0c5xw7kt5nd6y";
+
+    let tmp = TempDir::new("payee_standard_types");
+    let t0 = 1_800_000_000u64;
+    let ctx_doc = json!({
+        "network": "mainnet", "now": t0,
+        "account": {
+            "descriptor": DESC,
+            "highest_used": { "external": null, "internal": null },
+            "window": { "external": 20, "internal": 20 }
+        },
+        "payees": [],
+        "rules": {
+            "fee_rate_cap": 25, "fee_cap": 20_000, "payment_cap": 150_000,
+            "day_cap": 300_000, "month_cap": 1_000_000, "allow_rbf": true
+        },
+        "history": [],
+        "chain": {
+            "tip": 850_000, "synced_at": t0, "mtp": t0,
+            "utxos": [], "used": [], "reserved": [], "confirmations": []
+        },
+        "intended": null, "hold": null
+    });
+    let ctx_path = tmp.write("ctx.json", serde_json::to_vec_pretty(&ctx_doc).unwrap().as_slice());
+    let state_path = tmp.path.join("state.json");
+    let (ctx_s, st_s) = (ctx_path.to_str().unwrap(), state_path.to_str().unwrap());
+    let (fresh, stale) = (t0.to_string(), (t0 + DAY + 1).to_string());
+
+    for bad in [BC1Z, V16, V1_40B] {
+        for now_v in [fresh.as_str(), stale.as_str()] {
+            let (code, out, _) = run_cli(&[
+                "add-payee", "--context", ctx_s, "--state", st_s, "--name", "bad",
+                "--address", bad, "--method", "scanned", "--now", now_v, "--json",
+            ]);
+            assert_eq!(code, 4);
+            let doc: Value = serde_json::from_str(&out).unwrap();
+            assert_eq!((doc["status"].as_str(), doc["reason"].as_str()), (Some("reject"), Some("non_standard_script")));
+            assert!(!state_path.exists());
+        }
+    }
+    let bip21_z = format!("bitcoin:{BC1Z}?amount=0.001");
+    let (code, _, err) = run_cli(&[
+        "add-payee", "--context", ctx_s, "--state", st_s, "--name", "z21",
+        "--address", &bip21_z, "--method", "scanned", "--now", &stale,
+    ]);
+    assert_eq!(code, 4, "{err}");
+    assert!(err.contains("REJECT:") && !state_path.exists());
+
+    for (name, addr, method) in [
+        ("p2wpkh", P2WPKH, "scanned"), ("p2wsh", P2WSH, "typed"), ("p2tr", P2TR, "scanned"),
+        ("p2pkh", P2PKH, "typed"), ("p2sh", P2SH, "scanned"),
+    ] {
+        let (code, _, err) = run_cli(&[
+            "add-payee", "--context", ctx_s, "--state", st_s, "--name", name, "--address", addr, "--method", method,
+        ]);
+        assert_eq!(code, 0, "{err}");
+    }
+    let st2 = tmp.path.join("multi.json");
+    let st2_s = st2.to_str().unwrap();
+    assert_eq!(run_cli(&["add-payee", "--context", ctx_s, "--state", st2_s, "--name", "m", "--address", P2WPKH, "--method", "scanned"]).0, 0);
+    for addr in [P2WSH, P2TR, P2PKH, P2SH] {
+        assert_eq!(run_cli(&["add-payee-address", "--context", ctx_s, "--state", st2_s, "--name", "m", "--address", addr, "--method", "typed"]).0, 0);
+    }
+
+    let saved = fs::read(&state_path).unwrap();
+    for bad in [BC1Z, V16, V1_40B] {
+        for now_v in [fresh.as_str(), stale.as_str()] {
+            let (code, out, _) = run_cli(&[
+                "add-payee", "--context", ctx_s, "--state", st_s, "--name", "p2wpkh",
+                "--address", bad, "--method", "typed", "--now", now_v, "--json",
+            ]);
+            assert_eq!(code, 4);
+            assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["reason"], "non_standard_script");
+            assert_eq!(fs::read(&state_path).unwrap(), saved);
+            for target in ["p2wpkh", "unknown"] {
+                let (code, out, _) = run_cli(&[
+                    "add-payee-address", "--context", ctx_s, "--state", st_s, "--name", target,
+                    "--address", bad, "--method", "scanned", "--now", now_v, "--json",
+                ]);
+                assert_eq!(code, 4);
+                assert_eq!(serde_json::from_str::<Value>(&out).unwrap()["reason"], "non_standard_script");
+                assert_eq!(fs::read(&state_path).unwrap(), saved);
+            }
+        }
+    }
+
+    let mut raw: Value = serde_json::from_slice(&saved).unwrap();
+    raw["payees"].as_array_mut().unwrap().push(json!({
+        "name": "legacy_bc1z",
+        "addresses": [{"script": BC1Z_SCRIPT, "added_at": t0 - 10 * DAY, "method": "scanned"}],
+        "cooling_off": DAY, "cap": null, "day_cap": null, "month_cap": null
+    }));
+    fs::write(&state_path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
+    let (code, show_out, show_err) = run_cli(&["show-state", "--state", st_s, "--network", "mainnet", "--json"]);
+    assert_eq!(code, 0, "{show_err}");
+    let shown: Value = serde_json::from_str(&show_out).unwrap();
+    let legacy = shown["payees"].as_array().unwrap().iter().find(|p| p["name"] == "legacy_bc1z").unwrap();
+    assert_eq!(legacy["addresses"][0]["address"], json!(BC1Z));
+}
