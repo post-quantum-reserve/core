@@ -1016,6 +1016,8 @@ fn a_replaced_spend_does_not_hide_a_coin_from_the_leftover_warning() {
     assert_eq!(leftover(&[with_change], coin(9)), 70_000);
     let mined: (u8, Option<u64>, &[OutPoint]) = (5, Some(13), &[a, b]);
     assert_eq!(leftover(&[mined], coin(9)), 70_000);
+    // Paying from A itself, C is still left on the address, as well as the change.
+    assert_eq!(leftover(&[mined], a), 70_000 + 5_000);
     // A payment of C while both are listed: the two conflict, so neither counts.
     assert_eq!(leftover(&[both, bump], coin(9)), 50_000 + 30_000);
     // A payment of C with no conflict: A and B are on their way out.
