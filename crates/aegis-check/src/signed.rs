@@ -106,7 +106,7 @@ impl Approved {
         }
         let mut seen: Vec<OutPoint> = tx.inputs.iter().map(|i| i.prevout).collect();
         seen.sort_unstable();
-        if seen.windows(2).any(|w| w[0] == w[1]) {
+        if seen.windows(2).any(|w| matches!(w, [a, b] if a == b)) {
             return Err(BadRecord::DuplicateInput);
         }
         if funding.len() != tx.inputs.len() {
@@ -410,7 +410,7 @@ fn finalize(a: &Approved, bytes: &[u8]) -> Result<Tx, SignedFinding> {
     }
     // The decoder has validated the whole structure; read the maps again for
     // the signature values it does not keep.
-    let mut r = Reader::new(&bytes[5..]);
+    let mut r = Reader::new(bytes.get(5..).unwrap_or_default());
     let malformed = SignedFinding::MalformedPsbt;
     psbt::read_map(&mut r).map_err(malformed)?;
     let mut sigs = Vec::with_capacity(p.inputs.len());
@@ -656,45 +656,43 @@ fn check_final(a: &Approved, t: &Tx, history: Option<&[EarlierTx]>) -> SignedChe
 /// BIP 66 `IsValidSignatureEncoding`, on the signature with its sighash byte.
 /// Returns the R and S integer bytes as encoded, including any 0x00 sign-padding byte.
 pub fn strict_der(sig: &[u8]) -> Option<(&[u8], &[u8])> {
-    let len = sig.len();
-    if !(9..=73).contains(&len) || sig[0] != 0x30 || sig[1] as usize != len - 3 {
+    if !(9..=73).contains(&sig.len()) {
         return None;
     }
-    let len_r = sig[3] as usize;
-    if 5 + len_r >= len {
+    // 0x30, length, 0x02, length of R, R, 0x02, length of S, S, sighash byte.
+    let (&[sequence, total, tag_r, len_r], rest) = sig.split_first_chunk::<4>()?;
+    let (r, rest) = rest.split_at_checked(len_r as usize)?;
+    let (&[tag_s, len_s], rest) = rest.split_first_chunk::<2>()?;
+    let (s, [_sighash]) = rest.split_at_checked(len_s as usize)? else {
         return None;
+    };
+    let ok = sequence == 0x30
+        && total as usize == sig.len() - 3
+        && tag_r == 0x02
+        && tag_s == 0x02
+        && positive_minimal(r)
+        && positive_minimal(s);
+    ok.then_some((r, s))
+}
+
+/// A DER integer body that is nonempty, not negative and has no needless 0x00 padding.
+fn positive_minimal(b: &[u8]) -> bool {
+    match b {
+        [] => false,
+        [0, next, ..] => next & 0x80 != 0,
+        [first, ..] => first & 0x80 == 0,
     }
-    let len_s = sig[5 + len_r] as usize;
-    if len_r + len_s + 7 != len {
-        return None;
-    }
-    if sig[2] != 0x02 || len_r == 0 || sig[4] & 0x80 != 0 {
-        return None;
-    }
-    if len_r > 1 && sig[4] == 0 && sig[5] & 0x80 == 0 {
-        return None;
-    }
-    if sig[len_r + 4] != 0x02 || len_s == 0 || sig[len_r + 6] & 0x80 != 0 {
-        return None;
-    }
-    if len_s > 1 && sig[len_r + 6] == 0 && sig[len_r + 7] & 0x80 == 0 {
-        return None;
-    }
-    Some((&sig[4..4 + len_r], &sig[6 + len_r..6 + len_r + len_s]))
 }
 
 /// A DER integer as 32 big-endian bytes, or `None` when it is wider.
 fn scalar_bytes(b: &[u8]) -> Option<[u8; 32]> {
-    let b = if b.len() > 32 && b[0] == 0 {
-        &b[1..]
-    } else {
-        b
+    let b = match b {
+        [0, rest @ ..] if b.len() > 32 => rest,
+        _ => b,
     };
-    if b.len() > 32 {
-        return None;
-    }
+    let pad = 32usize.checked_sub(b.len())?;
     let mut out = [0u8; 32];
-    out[32 - b.len()..].copy_from_slice(b);
+    out.get_mut(pad..)?.copy_from_slice(b);
     Some(out)
 }
 
@@ -710,13 +708,14 @@ fn check_p2wpkh(
     let Some((r, s)) = strict_der(sig_bytes) else {
         return Err(SignedFinding::SignatureEncoding(n));
     };
-    if sig_bytes[sig_bytes.len() - 1] != 0x01 {
+    if sig_bytes.last() != Some(&0x01) {
         return Err(SignedFinding::SighashNotAll(n));
     }
-    if key.len() != 33 || !matches!(key[0], 0x02 | 0x03) {
+    if key.len() != 33 || !matches!(key.first(), Some(0x02 | 0x03)) {
         return Err(SignedFinding::KeyNotCompressed(n));
     }
-    if hash160(key)[..] != f.script[2..22] {
+    let key_hash = hash160(key);
+    if f.script.get(2..22) != Some(&key_hash[..]) {
         return Err(SignedFinding::KeyMismatch(n));
     }
     let bad = SignedFinding::BadSignature(n);
@@ -729,14 +728,8 @@ fn check_p2wpkh(
         return Err(SignedFinding::HighS(n));
     }
     let vk = k256::ecdsa::VerifyingKey::from_sec1_bytes(key).map_err(|_| bad.clone())?;
-    let digest = sighash::bip143(
-        t,
-        n,
-        &sighash::p2wpkh_script_code(&f.script[2..22]),
-        f.value,
-        1,
-    )
-    .ok_or(bad.clone())?;
+    let digest = sighash::bip143(t, n, &sighash::p2wpkh_script_code(&key_hash), f.value, 1)
+        .ok_or(bad.clone())?;
     vk.verify_prehash(&digest, &sig).map_err(|_| bad)?;
     Ok((r, digest))
 }
@@ -750,17 +743,18 @@ fn check_p2tr(
     let [sig] = w else {
         return Err(SignedFinding::WitnessShape(n));
     };
-    let hash_type = match sig.len() {
-        64 => 0x00,
-        65 if sig[64] == 0x01 => 0x01,
-        65 => return Err(SignedFinding::SighashNotAll(n)),
+    let (rs, hash_type) = match sig.split_first_chunk::<64>() {
+        Some((rs, [])) => (rs, 0x00),
+        Some((rs, [0x01])) => (rs, 0x01),
+        Some((_, [_])) => return Err(SignedFinding::SighashNotAll(n)),
         _ => return Err(SignedFinding::SignatureEncoding(n)),
     };
     let bad = SignedFinding::BadSignature(n);
     let digest = sighash::bip341(t, n, funding, hash_type).ok_or(bad.clone())?;
-    if schnorr_verify(&funding[n].script[2..34], &digest, &sig[..64]) {
+    let key = funding.get(n).and_then(|f| f.script.get(2..34));
+    if key.is_some_and(|key| schnorr_verify(key, &digest, rs)) {
         let mut nonce = [0u8; 32];
-        nonce.copy_from_slice(&sig[..32]);
+        nonce.copy_from_slice(&rs[..32]);
         Ok((nonce, digest))
     } else {
         Err(bad)
@@ -772,11 +766,15 @@ fn history_p2wpkh(t: &Tx, n: usize, f: &TxOut, w: &[Vec<u8>]) -> Option<([u8; 32
         return None;
     };
     let (r_der, s_der) = strict_der(sig_bytes)?;
-    let hash_type = sig_bytes[sig_bytes.len() - 1];
+    let hash_type = *sig_bytes.last()?;
     if !matches!(hash_type, 0x01..=0x03 | 0x81..=0x83) {
         return None;
     }
-    if key.len() != 33 || !matches!(key[0], 0x02 | 0x03) || hash160(key)[..] != f.script[2..22] {
+    if key.len() != 33 || !matches!(key.first(), Some(0x02 | 0x03)) {
+        return None;
+    }
+    let key_hash = hash160(key);
+    if f.script.get(2..22) != Some(&key_hash[..]) {
         return None;
     }
     let (r, s) = (scalar_bytes(r_der)?, scalar_bytes(s_der)?);
@@ -787,7 +785,7 @@ fn history_p2wpkh(t: &Tx, n: usize, f: &TxOut, w: &[Vec<u8>]) -> Option<([u8; 32
     let digest = sighash::bip143(
         t,
         n,
-        &sighash::p2wpkh_script_code(&f.script[2..22]),
+        &sighash::p2wpkh_script_code(&key_hash),
         f.value,
         hash_type as u32,
     )?;
@@ -804,17 +802,17 @@ fn history_p2tr(
     let [sig] = w else {
         return None;
     };
-    let hash_type = match sig.len() {
-        64 => 0x00,
-        65 if matches!(sig[64], 0x01..=0x03 | 0x81..=0x83) => sig[64],
+    let (rs, hash_type) = match sig.split_first_chunk::<64>()? {
+        (rs, []) => (rs, 0x00),
+        (rs, &[t @ (0x01..=0x03 | 0x81..=0x83)]) => (rs, t),
         _ => return None,
     };
     let digest = sighash::bip341(t, n, funding, hash_type)?;
-    if !schnorr_verify(&funding[n].script[2..34], &digest, &sig[..64]) {
+    if !schnorr_verify(funding.get(n)?.script.get(2..34)?, &digest, rs) {
         return None;
     }
     let mut nonce = [0u8; 32];
-    nonce.copy_from_slice(&sig[..32]);
+    nonce.copy_from_slice(&rs[..32]);
     Some((nonce, digest))
 }
 
