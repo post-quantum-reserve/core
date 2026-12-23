@@ -470,6 +470,26 @@ class _CliTestMixin:
         path.write_text(json.dumps(data, indent=2), encoding="utf-8")
         return str(path)
 
+    def _write_valid_fixture(self, folder: Path) -> dict[str, str]:
+        """Write a baseline valid `ready` fixture (`H_btc = 839976`, `R_launch = 6925430`)."""
+        manifest = {
+            "genesis_time": 1713579654,
+            "freeze_time": 1712974854,
+            "btc_threshold": 1713558054,
+            "k_btc": 6,
+            "r_launch": 6925430,
+            "outage_deadline": 1713583254,
+            "chain_hash": "52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971",
+        }
+        node_6conf = _slice_mainnet(MAINNET_839965_839985, 839965, 839981)
+        return {
+            "manifest": self._write_json(folder, "m.json", manifest),
+            "node_a": self._write_json(folder, "a.json", node_6conf),
+            "node_b": self._write_json(folder, "b.json", node_6conf),
+            "node_c": self._write_json(folder, "c.json", node_6conf),
+            "drand": self._write_json(folder, "round.json", DRAND_ROUND_6925430),
+        }
+
 
 class TestPlanSubcommand(_CliTestMixin, unittest.TestCase):
     """Tests for `launch.py plan` derivation, manifest verification, and boundary limits."""
@@ -855,26 +875,6 @@ class TestMainnetHeadersAndMtp(_CliTestMixin, unittest.TestCase):
 
 class TestCheckLimitsAndRefusals(_CliTestMixin, unittest.TestCase):
     """Single-fault boundary and refusal tests for `launch.py check`."""
-
-    def _write_valid_fixture(self, folder: Path) -> dict[str, str]:
-        """Write a baseline valid `ready` fixture (`H_btc = 839976`, `R_launch = 6925430`)."""
-        manifest = {
-            "genesis_time": 1713579654,
-            "freeze_time": 1712974854,
-            "btc_threshold": 1713558054,
-            "k_btc": 6,
-            "r_launch": 6925430,
-            "outage_deadline": 1713583254,
-            "chain_hash": "52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971",
-        }
-        node_6conf = _slice_mainnet(MAINNET_839965_839985, 839965, 839981)
-        return {
-            "manifest": self._write_json(folder, "m.json", manifest),
-            "node_a": self._write_json(folder, "a.json", node_6conf),
-            "node_b": self._write_json(folder, "b.json", node_6conf),
-            "node_c": self._write_json(folder, "c.json", node_6conf),
-            "drand": self._write_json(folder, "round.json", DRAND_ROUND_6925430),
-        }
 
     def test_one_confirmation_too_few_and_deadline_second_vs_second_before(self) -> None:
         # Baseline: H_btc = 839,976, outage_deadline = 1713579654 + 3600 = 1713583254.
@@ -1285,8 +1285,8 @@ class TestCheckLimitsAndRefusals(_CliTestMixin, unittest.TestCase):
             self.assertEqual(stdout, "")
             self.assertIn("does not match SHA-256(signature)", stderr)
 
-            # 3. Signature fails BLS12-381 verification (negated/corrupted byte, with randomness
-            #    matching the corrupted bytes so the BLS verification check itself rejects it).
+            # 3. Corrupted signature byte, with randomness matching the corrupted bytes. The point
+            #    is on the curve but outside the prime-order subgroup, so decoding refuses it.
             sig_bytes = bytearray(bytes.fromhex(str(DRAND_ROUND_6925430["signature"])))
             sig_bytes[47] ^= 0x01
             bad_sig = {
@@ -1314,8 +1314,176 @@ class TestCheckLimitsAndRefusals(_CliTestMixin, unittest.TestCase):
             )
             self.assertNotEqual(code, 0)
             self.assertEqual(stdout, "")
-            self.assertIn("Error:", stderr)
-            self.assertNotIn("Traceback", stderr)
+            self.assertIn("G1 point is outside the prime-order subgroup", stderr)
+
+
+class TestSingleFaultsAgainstReadyFixture(_CliTestMixin, unittest.TestCase):
+    """One fault at a time in a `check` that is otherwise `ready`, with the reason asserted."""
+
+    def _check(
+        self, fx: dict[str, str], now: str = "1713579700", **changed: str
+    ) -> tuple[int, str, str]:
+        fx = {**fx, **changed}
+        return self._run_cli(
+            ["check", "--manifest", fx["manifest"], "--node", fx["node_a"], "--node", fx["node_b"]]
+            + ["--node", fx["node_c"], "--drand", fx["drand"], "--now", now]
+        )
+
+    def _assert_refused(self, result: tuple[int, str, str], reason: str) -> None:
+        code, stdout, stderr = result
+        self.assertEqual(code, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn(reason, stderr)
+
+    def test_check_refuses_every_differing_manifest_field(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            fx = self._write_valid_fixture(folder)
+            good = json.loads(Path(fx["manifest"]).read_text())
+            for field, wrong in (
+                ("freeze_time", 1712974855),
+                ("btc_threshold", 1713558053),  # would still select block 839,976
+                ("k_btc", 5),
+                ("r_launch", 6925431),
+                ("outage_deadline", 1713583255),
+                ("chain_hash", "00" * 32),
+            ):
+                with self.subTest(field=field):
+                    bad = self._write_json(folder, "bad_m.json", {**good, field: wrong})
+                    self._assert_refused(self._check(fx, manifest=bad), f"field(s): {field} (")
+
+    def test_real_signature_of_another_round_is_refused_by_the_pairing(self) -> None:
+        # A valid quicknet signature with its own correct randomness, relabelled as r_launch.
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            fx = self._write_valid_fixture(folder)
+            relabelled = self._write_json(
+                folder, "relabelled.json", {**DRAND_ROUND_6931971, "round": 6925430}
+            )
+            self._assert_refused(
+                self._check(fx, drand=relabelled),
+                "BLS signature verification failed for quicknet round 6925430",
+            )
+
+    def test_one_node_behind_h_btc_is_never_ready(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            fx = self._write_valid_fixture(folder)
+            behind = self._write_json(
+                folder, "behind.json", _slice_mainnet(MAINNET_839965_839985, 839965, 839975)
+            )
+            for now, status in (("1713583253", "wait"), ("1713583254", "abort")):
+                with self.subTest(now=now):
+                    code, stdout, stderr = self._check(fx, now=now, node_c=behind)
+                    self.assertEqual(code, 0, msg=stderr)
+                    result = json.loads(stdout)
+                    self.assertEqual(result["status"], status)
+                    self.assertNotIn("miner_tag", result)
+                    self.assertIsNone(result["h_btc"])
+                    self.assertIn("has not reached H_btc 839976 yet", result["reasons"][0])
+
+            # LAUNCH.md: complete, valid files stay `ready` after the deadline.
+            code, stdout, stderr = self._check(fx, now="1713583254")
+            self.assertEqual(json.loads(stdout)["status"], "ready", msg=stderr)
+
+    def test_node_at_h_btc_height_without_crossing_disagrees(self) -> None:
+        # Six of eleven stamps at 1713558100 cross at height 116; the third node stops at 116
+        # without crossing, so it holds a different block there.
+        crossed, _ = _build_regtest_chain(100, [1713558000] * 11 + [1713558100] * 11, branch_tag=1)
+        uncrossed, _ = _build_regtest_chain(100, [1713558000] * 17, branch_tag=4)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            fx = self._write_valid_fixture(folder)
+            self._write_json(folder, "a.json", crossed)
+            self._write_json(folder, "b.json", crossed)
+            self._write_json(folder, "c.json", uncrossed)
+            self._assert_refused(self._check(fx), "reached tip_height 116 without crossing")
+
+    def test_malformed_node_file_or_repeated_path_is_refused(self) -> None:
+        chain, _ = _build_regtest_chain(100, [1713558000] * 11 + [1713558100] * 11, branch_tag=1)
+        hdrs = [str(h) for h in chain["headers"]]  # type: ignore[attr-defined]
+        cases: tuple[tuple[dict[str, object], str], ...] = (
+            ({"start_height": -1, "tip_height": 20}, "start_height must not be negative, got -1"),
+            ({"start_height": 2**32 - 1, "tip_height": 2**32 + 20}, "must not exceed 4294967295"),
+            ({"start_height": True, "tip_height": 22}, "must be an integer, got bool"),
+            ({"headers": hdrs[:-1]}, "expected 22 headers for heights 100..121, got 21"),
+            ({"headers": "".join(hdrs)}, "'headers' must be a JSON list, got str"),
+            ({"headers": hdrs[:-1] + [hdrs[-1][:-2]]}, "exactly 160 hex characters"),
+            ({"headers": hdrs[:-1] + [hdrs[-1][:-1] + "g"]}, "exactly 160 hex characters"),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            fx = self._write_valid_fixture(folder)
+            for name in ("a.json", "b.json", "c.json"):
+                self._write_json(folder, name, chain)
+            code, stdout, stderr = self._check(fx)
+            self.assertEqual(json.loads(stdout)["status"], "ready", msg=stderr)
+            for change, reason in cases:
+                with self.subTest(reason=reason):
+                    self._write_json(folder, "c.json", {**chain, **change})
+                    self._assert_refused(self._check(fx), reason)
+            self._assert_refused(
+                self._check(fx, node_c=fx["node_a"]), "--node file is given more than once"
+            )
+
+    def test_huge_integers_and_deep_nesting_give_a_clear_error(self) -> None:
+        # Python refuses to convert more than 4,300 digits and to nest JSON without limit.
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            fx = self._write_valid_fixture(folder)
+            for key, number in (("manifest", "1712974854"), ("node_c", "839981"), ("drand", "6925430")):
+                good = Path(fx[key]).read_text()
+                self.assertEqual(good.count(number), 1)
+                bad = folder / "bad.json"
+                for text, reason in (
+                    (good.replace(number, "9" * 5000), "integer longer than 20 digits"),
+                    (good.replace(number, "-" + "9" * 5000), "integer longer than 20 digits"),
+                    (good.replace(number, "[" * 100_000), "is nested too deeply"),
+                ):
+                    with self.subTest(key=key, reason=reason):
+                        bad.write_text(text, encoding="utf-8")
+                        self._assert_refused(self._check(fx, **{key: str(bad)}), reason)
+
+    def test_nbits_decoding_matches_bitcoin_core_vectors(self) -> None:
+        # Bitcoin Core, src/test/arith_uint256_tests.cpp, bignum_SetCompact.
+        for nbits, target in (
+            (0x01123456, 0x12),
+            (0x02123456, 0x1234),
+            (0x03123456, 0x123456),
+            (0x04123456, 0x12345600),
+            (0x05009234, 0x92340000),
+            (0x20123456, 0x123456 << 232),
+        ):
+            self.assertEqual(launch.decode_bitcoin_nbits(nbits), target)
+        for nbits, reason in (
+            (0x04923456, "negative"),
+            (0x01003456, "zero target"),
+            (0x04000000, "zero target"),
+            (0xFF123456, "overflows"),
+        ):
+            with self.subTest(nbits=hex(nbits)):
+                with self.assertRaisesRegex(launch.LaunchError, reason):
+                    launch.decode_bitcoin_nbits(nbits)
+
+    def test_manifest_above_the_timestamp_ceiling_is_refused(self) -> None:
+        # Next round after 2^40: G = 2^40 + 2 = 1692803367 + 3 * 365939608137.
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self._write_json(
+                Path(tmp),
+                "late.json",
+                {
+                    "genesis_time": 1099511627778,
+                    "freeze_time": 1099511022978,
+                    "btc_threshold": 1099511606178,
+                    "k_btc": 6,
+                    "r_launch": 365939608138,
+                    "outage_deadline": 1099511631378,
+                    "chain_hash": "52db9ba70e0cc0f6eaf7803dd07447a1f5477735fd3f661792ba94600c84e971",
+                },
+            )
+            self._assert_refused(
+                self._run_cli(["plan", "--manifest", path]), "exceeds consensus timestamp ceiling"
+            )
 
 
 class TestInputValidationAndResourceLimits(_CliTestMixin, unittest.TestCase):
@@ -1412,6 +1580,14 @@ class TestInputValidationAndResourceLimits(_CliTestMixin, unittest.TestCase):
             self.assertIn("duplicate JSON key 'genesis_time'", stderr)
 
             # Booleans, floats, scientific notation, NaN, negative and huge JSON integers.
+            reasons = {
+                "bool_k_btc": "field 'k_btc' must be an integer, got bool",
+                "float_genesis": "contains floating-point number '1713579654.0'",
+                "sci_float": "contains floating-point number '1e9'",
+                "nan_const": "contains non-standard JSON constant 'NaN'",
+                "neg_freeze": "freeze_time (got -1,",
+                "huge_genesis": "contains an integer longer than 20 digits",
+            }
             bad_json_texts: tuple[tuple[str, str], ...] = (
                 (
                     "bool_k_btc",
@@ -1465,8 +1641,7 @@ class TestInputValidationAndResourceLimits(_CliTestMixin, unittest.TestCase):
                     code, stdout, stderr = self._run_cli(["plan", "--manifest", str(p)])
                     self.assertNotEqual(code, 0)
                     self.assertEqual(stdout, "")
-                    self.assertIn("Error:", stderr)
-                    self.assertNotIn("Traceback", stderr)
+                    self.assertIn(reasons[name], stderr)
 
             # Negative and huge node heights, plus < 3 `--node` files.
             valid_m = self._write_json(

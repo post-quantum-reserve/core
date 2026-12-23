@@ -724,6 +724,11 @@ class TestQuicknetVerificationAndRejections(unittest.TestCase):
                 self.assertEqual(stdout, "")
                 self.assertIn("invalid round number", stderr)
 
+        # 2^64 - 1 has 20 digits and is a valid round; a 21st digit is refused.
+        self.assertEqual(drand._parse_round_number("18446744073709551615"), 2**64 - 1)
+        with self.assertRaisesRegex(drand.DrandVerificationError, "1 to 20 base-10 digits"):
+            drand._parse_round_number("0" * 17 + "1000")
+
         # Confirm drand.py contains no network imports and no signing/keygen functions.
         src = (Path(__file__).resolve().parent / "drand.py").read_text(encoding="utf-8")
         for forbidden_mod in ("import socket", "import urllib", "import http", "import ssl"):

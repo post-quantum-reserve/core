@@ -36,8 +36,8 @@
 //!         dr = Fraction(anc, tgt)
 //!         dt = Fraction(T) * dr / frac
 //!         if t + dt > dur: break
-//!         t += dt; h += 1; w += dr
 //!         if rec is None and dt <= 132: rec = t / 3600
+//!         t += dt; h += 1; w += dr
 //!         tgt = next_target(anc, h, round_ties_away(t), lo, hi)
 //!     return h, w, rec
 //! ```
@@ -53,7 +53,7 @@
 //!   268,800 s`; the retarget factor is `241,920 / 268,800 = 9/10`, so epoch-2
 //!   blocks take `120 s` each, and block `2,016 + (604,800 - 268,800)/120 =
 //!   4,816` lands at exact `sim_time = 604,800 s`. Because `400.0 / 3.0` rounds
-//!   up by `+1/3 * 2^-46 s` in binary64, the 2,016-step running sum drifts
+//!   up by `+1/3 * 2^-45 s` in binary64, the 2,016-step running sum drifts
 //!   slightly above `268,800.0`, pushing block `4,816` past `604,800.0` so
 //!   `f64` counts `4,815` instead of `4,816` (the same happens at `drop_pct = 30,
 //!   k = 2,016`, where `dt = 1,200/7 s` lands block `4,176` at exact `604,800 s`
@@ -62,6 +62,10 @@
 //!   `(k = 1_650, drop = 50%)`, `(k = 1_800, drop = 50%)`, and
 //!   `(k = 2_016, drop = 84%)`) are chosen strictly away from the `604,800 s`
 //!   window boundary so block counts do not depend on boundary rounding.
+//! - Ten pinned rows do land exactly on `604,800 s`, because the job asks for them:
+//!   the four `drop = 0%` rows and `k = 1,008` and `2,016` at 40, 50 and 60%. Nine sum
+//!   to exactly `604_800.0` in binary64. `(k = 1,008, drop = 60%)` sums to `1.27e-8 s`
+//!   less, so it still counts block `2,772`; an error of the other sign would drop it.
 
 #![forbid(unsafe_code)]
 
@@ -740,21 +744,21 @@ fn asert_poly_and_next_target_clamps_half_lives_and_extreme_drifts() {
 fn simulate_asert_liveness_matches_independent_rational_arithmetic() {
     // Source: independent Python exact-int + fractions.Fraction simulation of `simulate_asert_fork`
     // over 7 days (604,800 s) with 30-day (2,592,000 s) recovery fallback:
-    // - 0% drop: remaining = 1, dt = 120 s (<= 132 s on block 1 -> 120/3600 = 1/30 h),
+    // - 0% drop: remaining = 1, dt = 120 s (<= 132 s from block 1, which starts at 0 h),
     //   604,800 / 120 = 5,040 blocks.
-    // - 25% drop (off-boundary): stall = 160 s, 4,502 blocks, recovers in 83.42581842568205 h.
-    // - 40% drop: stall = 200 s, 4,097 blocks, recovers in 131.38031634440884 h (within 7d).
-    // - 50% drop: stall = 240 s, 3,775 blocks, recovers in 159.43222604542618 h (within 7d).
-    // - 60% drop: stall = 300 s, 3,395 blocks, recovers in 187.51791668549055 h (> 168 h -> 30d fallback).
-    // - 98% drop: stall = 6,000 s, 388 blocks, recovers in 428.9489876907799 h (30d fallback).
+    // - 25% drop (off-boundary): stall = 160 s, 4,502 blocks, recovers in 83.38915195483546 h.
+    // - 40% drop: stall = 200 s, 4,097 blocks, recovers in 131.34364968893195 h (within 7d).
+    // - 50% drop: stall = 240 s, 3,775 blocks, recovers in 159.39556080540075 h (within 7d).
+    // - 60% drop: stall = 300 s, 3,395 blocks, recovers in 187.48125064544078 h (> 168 h -> 30d fallback).
+    // - 98% drop: stall = 6,000 s, 388 blocks, recovers in 428.9123218476625 h (30d fallback).
     // - 100% drop: remaining = 0 -> stall = +inf, 0 blocks, recovery = +inf (30d fallback returns None).
     let cases: &[(u32, f64, usize, f64)] = &[
-        (0, 120.0, 5_040, 1.0 / 30.0),
-        (25, 160.0, 4_502, 8.342_581_842_568_205e1),
-        (40, 200.0, 4_097, 1.313_803_163_444_088_4e2),
-        (50, 240.0, 3_775, 1.594_322_260_454_261_8e2),
-        (60, 300.0, 3_395, 1.875_179_166_854_905_5e2),
-        (98, 6_000.0, 388, 4.289_489_876_907_799e2),
+        (0, 120.0, 5_040, 0.0),
+        (25, 160.0, 4_502, 8.338_915_195_483_546e1),
+        (40, 200.0, 4_097, 1.313_436_496_889_319_5e2),
+        (50, 240.0, 3_775, 1.593_955_608_054_007_5e2),
+        (60, 300.0, 3_395, 1.874_812_506_454_407_8e2),
+        (98, 6_000.0, 388, 4.289_123_218_476_625e2),
         (100, f64::INFINITY, 0, f64::INFINITY),
     ];
 
@@ -814,6 +818,9 @@ fn simulate_epoch_2016_liveness_matches_independent_rational_arithmetic() {
         ("2016-Epoch (k=1 blk left)", 1, 0, 120.0, 5_040, 0.0),
         ("2016-Epoch (k=1008 blks left)", 1_008, 0, 120.0, 5_040, 0.0),
         ("2016-Epoch (k=2016 blks left)", 2_016, 0, 120.0, 5_040, 0.0),
+        // k = 0: the boundary has just been crossed, so a full epoch follows, as for k = 2,016.
+        ("boundary-k0-d40", 0, 40, 200.0, 3_696, 112.0),
+        ("boundary-k0-d60", 0, 60, 300.0, 2_016, 168.0),
         (
             "2016-Epoch (k=1 blk left)",
             1,
