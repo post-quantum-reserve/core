@@ -447,7 +447,7 @@ packages:
         status: verified
   - name: consensus-rules
     path: lean/consensus-rules
-    mapped_rust_crate: crates/adversary-sim
+    mapped_rust_crate: crates/core-types
     vector_export_exe: export-vectors
     verified_vectors_file: vectors/asert_vectors.json
     sparse_checkout_paths:
