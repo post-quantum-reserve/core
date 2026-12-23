@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 
 use crate::app::{parse_intended, parse_setting, App, Sink};
 use crate::sync::{sync, Link, Plan, Settings};
+use aegis_check::address::Network;
 use crate::codec::{self, chain_parse, hex, method_parse, network_parse};
 
 fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
@@ -327,6 +328,8 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appEnroll<'l>(
     let d = take!(env, jstr(&mut env, &descriptor));
     let n = take!(env, jstr(&mut env, &network));
     with_app(&mut env, h, |a, env| match network_parse(&n) {
+        // The screen refuses it too, and sync has no mainnet header rules.
+        Ok(Network::Mainnet) => err("This debug build is for test networks only."),
         Ok(n) => a.enroll(&mut JniSink { env, obj: &sink }, &d, n, now as u64),
         Err(e) => err(e),
     })

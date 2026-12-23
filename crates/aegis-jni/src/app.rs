@@ -27,7 +27,7 @@ use aegis_qr::bbqr::{is_bbqr, BbqrDecoder, BbqrError};
 use aegis_qr::ur::UrEncoder;
 use aegis_qr::MAX_MESSAGE_LEN;
 use aegis_check::rules::{
-    input_funding, script_kind, Account, Bytes, Chain, Decision, Finding, Intended, PerChain, Psbt, Rules, ScriptKind, Txid,
+    input_funding, script_kind, Account, Bytes, Chain, Decision, Finding, Intended, PerChain, Psbt, Rules, ScriptKind, Txid, DAY,
 };
 use aegis_check::signed::{check_signed, Approved};
 use aegis_check::state::{
@@ -488,6 +488,31 @@ fn brief(s: &Summary) -> Vec<BriefLine> {
         .collect()
 }
 
+/// Add the other approvals to a payee `p` pays that are not settled yet or are
+/// less than a day old, for the summary (§6). A wallet that asks for the same
+/// payment again from other coins gets a second payment, not a replacement, and
+/// both can confirm. One that spends a coin of `p` is left out: only one of the
+/// two can confirm. Information only: no decision reads it.
+fn with_earlier(mut v: Value, st: &State, p: &Psbt, now: u64) -> Value {
+    let pays = |name: &str| {
+        p.outputs.iter().any(|o| {
+            st.payees.iter().any(|e| e.name == name && e.addresses.iter().any(|a| a.script == o.txout.script))
+        })
+    };
+    v["earlier"] = st
+        .approvals
+        .iter()
+        .filter(|a| {
+            a.txid != p.txid
+                && (!a.status.settled() || a.status == Status::Mined && now < a.confirmed_at.saturating_add(DAY))
+                && !a.inputs.iter().any(|i| p.inputs.iter().any(|j| j.prevout == *i))
+        })
+        .flat_map(|a| a.paid.iter().filter(|(name, _)| pays(name)).map(move |(name, sats)| (a, name, sats)))
+        .map(|(a, name, sats)| json!({"name": name, "sats": sats, "confirmed_at": a.confirmed_at}))
+        .collect();
+    v
+}
+
 fn hold(reason: &str) -> Value {
     json!({"result": "refused", "decision": "HOLD", "findings": [reason], "tampering": false})
 }
@@ -915,7 +940,7 @@ impl App {
                          Check it without a new amount, or cancel it first.",
                     );
                 }
-                return left(&ctx, &s);
+                return with_earlier(left(&ctx, &s), &st, &p, now);
             }
         }
         // Confirm refuses a payment its spends already settled (Error::Spent):
@@ -931,7 +956,7 @@ impl App {
             .flatten();
         let mut v = left(&ctx, &s);
         v["relay_error"] = json!(relay_error);
-        v
+        with_earlier(v, &st, &p, now)
     }
 
     /// The coins `p` would leave on the addresses it spends from (§4.6), or
@@ -1319,10 +1344,18 @@ impl App {
             return json!({"result": "error", "error": "Give the payee a name."});
         }
         let extras = self.extras.clone();
-        let existing = self.state.payees.iter().any(|e| e.name == name);
+        let existing = self.state.payees.iter().find(|e| e.name == name).map(|e| e.cooling_off);
+        // The cooling-off is the payee's, not the address's: a longer one typed
+        // here would be dropped without a word.
+        if let Some(hours) = existing.filter(|e| cooling_off > *e).map(|e| e / 3600) {
+            return json!({"result": "error", "error": format!(
+                "{name} is already enrolled with a cooling-off of {hours} hours, which a new address uses too. \
+                 Enter {hours} hours, or use another name for a longer one."
+            )});
+        }
         let clocks = Clocks::new(now, mtp);
         let r = self.with_store(sink, now.min(mtp), extras, |st, c| {
-            if existing {
+            if existing.is_some() {
                 st.add_address(c, &account, &name, script.clone(), method, clocks)
             } else {
                 st.add_payee(c, &account, name.clone(), script.clone(), method, cooling_off, clocks)

@@ -587,6 +587,11 @@ class MainActivity : Activity() {
         if (!s.isNull("release_time")) {
             text("If you confirm, the payment is held until ${Ui.time(s.getLong("release_time"))}. You can cancel it any time before then.", color = Ui.AMBER)
         }
+        val earlier = s.optJSONArray("earlier") ?: JSONArray()
+        for (i in 0 until earlier.length()) {
+            val e = earlier.getJSONObject(i)
+            text("You already approved ${e.getLong("sats")} sats to ${e.getString("name")} on ${Ui.time(e.getLong("confirmed_at"))}. This is another payment: both can go through.", color = Ui.AMBER)
+        }
         leftBehind(s)
         if (!s.isNull("relay_error")) text(s.getString("relay_error"), color = Ui.RED)
         text("Inputs", bold = true)
@@ -885,6 +890,9 @@ class MainActivity : Activity() {
         text("A new payee or address can be paid only after a cooling-off period of at least 24 hours. Payments to it before then are held.", color = Ui.AMBER)
         val name = edit("Name (an existing name adds an address to that payee)")
         val addr = edit("Address", address)
+        // Only the typed path asks for the out-of-band check, so a scanned
+        // address cannot be changed here.
+        addr.isEnabled = method == "typed"
         val hours = edit("Cooling-off in hours (at least 24)", "24", number = true)
         val confirm = if (method == "typed") {
             text("Typed addresses: read the first and last eight characters to the payee by phone or in person, and tick when they match.", size = 13f)
