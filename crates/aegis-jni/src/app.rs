@@ -1322,8 +1322,14 @@ impl App {
         if !matches!(decoded(&psbt), Ok(p) if p.txid == txid) {
             return hold("Stored payment differs from the approval.");
         }
-        let mut result = self.submit(sink, &psbt, chain, now, a.intended.clone(), action);
-        if result["tampering"] == true {
+        let intended = a.intended.clone();
+        // Only a payment built on the phone (§3.5) names its exact script. No
+        // computer took part in it, so there is no evidence to keep.
+        let built = intended.as_ref().is_some_and(|i| i.script.is_some());
+        let mut result = self.submit(sink, &psbt, chain, now, intended, action);
+        if built && result["result"] == "refused" {
+            result["built"] = json!(true);
+        } else if result["tampering"] == true {
             // The activity has no copy of this proposal after restart. Return
             // only the rejected wallet bytes for local §7 evidence.
             result["proposal"] = json!(hex(&psbt));

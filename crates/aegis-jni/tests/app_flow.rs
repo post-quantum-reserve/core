@@ -2180,6 +2180,43 @@ fn a_payment_replaced_on_chain_holds_no_coins_back() {
     assert_eq!(r["result"], "ok", "{r}");
 }
 
+/// The chain once a transaction paid the change address 1/0 is known.
+fn change_used(now: u64, funding: &Tx) -> aegis_jni::codec::ChainInput {
+    let mut c = synced_wallet(now, funding);
+    c.chain.used.push(unhex(C0.1).unwrap());
+    c.highest_used.internal = Some(0);
+    c
+}
+
+/// A refusal after the build is no sign of a bad computer: the payment's own
+/// transaction makes its change address a used one. A wallet's payment still
+/// comes back as evidence.
+#[test]
+fn a_built_payment_refused_later_gives_no_evidence_against_the_computer() {
+    let funding = wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0).2;
+    let c = synced_wallet(NOW, &funding);
+    for (built, hold) in [(true, false), (true, true), (false, false), (false, true)] {
+        let (mut app, mut m) = enrolled();
+        let r = app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW - 3600, NOW - 7200, UNUSED);
+        assert_eq!(r["result"], "ok", "{r}");
+        let mut ask = request(30_000, "2", false, false);
+        if hold {
+            ask = ask.replace("Alice", "Bob").replace(ALICE_SCRIPT, BOB_SCRIPT);
+        }
+        let b = app.build(&ask, &c, NOW);
+        let intended = aegis_jni::app::parse_intended(&b["intended"].to_string()).unwrap().filter(|_| built);
+        let psbt = unhex(b["psbt"].as_str().unwrap()).unwrap();
+        let r = app.confirm_shown(&mut m, &psbt, &c, NOW, intended, Some(if hold { "WAIT" } else { "MATCH" }));
+        assert_eq!(r["result"], if hold { "held" } else { "show" }, "{r}");
+        let id = r["txid"].as_str().unwrap().to_string();
+        let t = if hold { NOW + DAY + 3600 } else { NOW + 600 };
+        let after = change_used(t, &funding);
+        let r = if hold { app.release(&mut m, &id, &after, t) } else { app.redisplay(&mut m, &id, &after, t) };
+        assert_eq!((&r["result"], &r["decision"]), (&Value::from("refused"), &Value::from("REJECT")), "{r}");
+        assert_eq!((r["built"] == true, r["proposal"].is_string()), (built, !built), "{r}");
+    }
+}
+
 /// Nothing is built on a chain that was never synced, or beyond what the
 /// signer's QR can carry (4 MiB).
 #[test]
