@@ -13,6 +13,7 @@ members = [
     "crates/aegis-cli",
     "crates/aegis-jni",
     "crates/aegis-trezor",
+    "crates/aegis-trezor-emulator",
     "crates/work-harness",
     "hardware/gpu",
 ]
