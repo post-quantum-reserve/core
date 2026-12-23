@@ -240,22 +240,31 @@ fn bip84_enrollment() -> Enrollment {
 /// `MAX_ACCOUNT_KEYS` (for example an inflated `highest_used` from a chain
 /// source) contributes no keys, which fails safe, rather than up to 2^32
 /// derivations, while the other chain is still derived. An unsupported kind
-/// gives no keys at all.
+/// gives no keys at all. The refusal is checked by allocation count, which is
+/// deterministic: the oversized chain may cost no more than deriving one key.
 #[test]
 fn account_table_is_bounded() {
     let e = bip84_enrollment();
-    let t = std::time::Instant::now();
-    let a = e.account(
-        PerChain {
-            external: None,
-            internal: None,
-        },
-        PerChain {
-            external: u32::MAX,
-            internal: 0,
-        },
-    );
+    let account = |external: u32| {
+        e.account(
+            PerChain {
+                external: None,
+                internal: None,
+            },
+            PerChain {
+                external,
+                internal: 0,
+            },
+        )
+    };
+    let (_, one_key, a) = work_harness::allocations(|| account(1));
+    assert_eq!(a.keys.len(), 1);
+    let (_, oversized, a) = work_harness::allocations(|| account(u32::MAX));
     assert!(a.keys.is_empty());
+    assert!(
+        oversized <= one_key,
+        "{oversized} allocations, more than the {one_key} for one key"
+    );
     let a = e.account(
         PerChain {
             external: Some(u32::MAX - 1),
@@ -296,7 +305,6 @@ fn account_table_is_bounded() {
         )
         .keys
         .is_empty());
-    assert!(t.elapsed().as_secs() < 2, "took {:?}", t.elapsed());
 }
 
 /// The enrolled xpub must sit at the end of the recorded account path: its
