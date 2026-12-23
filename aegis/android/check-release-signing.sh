@@ -14,7 +14,7 @@ trap 'rm -rf "$work"' EXIT
 
 keytool -genkeypair -alias throwaway -keystore "$work/throwaway.p12" -storetype PKCS12 \
   -storepass throwaway -keyalg EC -groupname secp256r1 -validity 1 -dname "CN=Throwaway CI key"
-"$apksigner" sign --alignment-preserved --v4-signing-enabled false \
+"$apksigner" sign --alignment-preserved --v1-signing-enabled false --v4-signing-enabled false \
   --ks "$work/throwaway.p12" --ks-pass pass:throwaway --out "$work/signed.apk" "$own"
 "$apksigner" verify --verbose --print-certs "$work/signed.apk"
 python3 -I "$verify" "$work/signed.apk" "$own"
@@ -28,7 +28,7 @@ info = zipfile.ZipFile(sys.argv[1]).getinfo("lib/arm64-v8a/libaegis_jni.so")
 data[data.index(b"\x7fELF", info.header_offset) + 9] ^= 1  # an ELF padding byte
 open(sys.argv[2], "wb").write(data)
 PY
-"$apksigner" sign --alignment-preserved --v4-signing-enabled false \
+"$apksigner" sign --alignment-preserved --v1-signing-enabled false --v4-signing-enabled false \
   --ks "$work/throwaway.p12" --ks-pass pass:throwaway --out "$work/changed-signed.apk" "$work/changed.apk"
 if python3 -I "$verify" "$work/changed-signed.apk" "$own"; then
   echo "verify_aegis_apk.py accepted a changed APK." >&2

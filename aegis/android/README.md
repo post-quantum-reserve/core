@@ -142,10 +142,10 @@ No release has been signed yet, and no key exists. The key never goes on a build
    ```
 3. Publishes the certificate's SHA-256 fingerprint in this file and in a second place.
 4. For each release: raises `versionCode` and `versionName`, tags the commit, builds it on their own computer, and checks that the SHA-256 matches the one in the workflow's summary for the same commit.
-5. Signs it with exactly these options. Without `--alignment-preserved`, apksigner may move the files inside the APK, and the check above fails.
+5. Signs it with exactly these options. Without `--alignment-preserved`, apksigner may move the files inside the APK. Without `--v1-signing-enabled false`, it adds three files of the old signature scheme, which Android 11 and later (our minimum) do not need. Either way the check above fails.
 
    ```bash
-   apksigner sign --alignment-preserved --v4-signing-enabled false --ks aegis-release.p12 --out aegis.apk app-release-unsigned.apk
+   apksigner sign --alignment-preserved --v1-signing-enabled false --v4-signing-enabled false --ks aegis-release.p12 --out aegis.apk app-release-unsigned.apk
    ```
 6. Runs `verify_aegis_apk.py` on the result, then publishes the APK, the commit and both SHA-256 values.
 
