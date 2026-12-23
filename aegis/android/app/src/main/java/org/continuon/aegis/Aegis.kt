@@ -144,7 +144,7 @@ object Aegis {
     fun saveHeaders(b: ByteArray): Boolean = server.putHeaders(b)
 
     @Synchronized
-    fun forgetHeaders() = server.forgetHeaders()
+    fun forgetChain() = chain.forget()
 
     private fun hold(reason: String) = JSONObject().put("decision", "HOLD").put("result", "refused")
         .put("error", reason).put("findings", org.json.JSONArray().put(reason))
@@ -242,6 +242,14 @@ class ChainStore(context: Context, private val vault: Vault) {
     private val file = File(context.filesDir, "chain.sealed")
     var reimported: String? = null
         private set
+
+    /** Drop the snapshot: every check holds until the next sync. */
+    fun forget() {
+        AtomicFile(file).delete()
+        head = null
+        reimported = null
+        unreadable = false
+    }
 
     /** Recovery used the import; the next freeze needs a new one. */
     fun consumeReimport() {

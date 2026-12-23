@@ -78,8 +78,6 @@ class ServerStore(context: Context, private val vault: Vault) {
 
     fun putHeaders(b: ByteArray): Boolean = runCatching { write(store, vault.sealFile(HEADERS, b)) }.isSuccess
 
-    fun forgetHeaders() = AtomicFile(store).delete()
-
     private fun write(f: File, b: ByteArray) {
         val a = AtomicFile(f)
         val out = a.startWrite()
@@ -128,8 +126,8 @@ object ChainSync {
         private set
 
     /** Sync unless the snapshot is at most [maxAge] seconds old; −1 always syncs.
-     * [startOver] first deletes the stored blocks, on the worker, so a sync that
-     * was running cannot save them again. */
+     * [startOver] syncs from the checkpoint. It drops the snapshot at once, so
+     * checks HOLD until a sync succeeds, and replaces the stored blocks only then. */
     fun start(maxAge: Long, main: Executor, startOver: Boolean = false, done: (Result) -> Unit) {
         val at = stops.get()
         worker.execute {
@@ -139,8 +137,8 @@ object ChainSync {
                     stops.get() != at -> Result(false, CANCELLED)
                     !startOver && Aegis.chainAge() <= maxAge -> Result(true, "Up to date.")
                     else -> {
-                        if (startOver) Aegis.forgetHeaders()
-                        run(at)
+                        if (startOver) Aegis.forgetChain()
+                        run(at, startOver)
                     }
                 }
             } catch (e: Exception) {
@@ -162,19 +160,23 @@ object ChainSync {
         link?.cancel()
     }
 
-    private fun run(at: Int): Result {
+    private fun run(at: Int, startOver: Boolean): Result {
         val job = Aegis.syncJob()
         // Taken before the first request, so the age is never understated.
         val now = Aegis.now()
         var why: String? = null
+        // Starting over, the new blocks are kept here until the sync succeeds.
+        var fresh: ByteArray? = null
         val started = { l: ElectrumLink ->
             link = l
             // cancel() counts first and then looks for a link, so one of the two sees the other.
             if (stops.get() != at) l.cancel()
         }
         val r = try {
-            val l = ElectrumLink.open(job.server.endpoint, started = started) { Aegis.saveHeaders(it) }
-            JSONObject(Native.chainSync(job.plan, job.server.json().toString(), job.headers, now, l))
+            val l = ElectrumLink.open(job.server.endpoint, started = started) {
+                if (startOver) { fresh = it; true } else Aegis.saveHeaders(it)
+            }
+            JSONObject(Native.chainSync(job.plan, job.server.json().toString(), if (startOver) null else job.headers, now, l))
         } finally {
             why = link?.error
             link?.close()
@@ -184,6 +186,7 @@ object ChainSync {
             val more = why?.takeIf { r.optString("code") == "network" }?.let { " $it" } ?: ""
             return Result(false, r.optString("error", "Sync failed.") + more)
         }
+        fresh?.let { if (!Aegis.saveHeaders(it)) return Result(false, "The synced headers could not be saved on this phone.") }
         Aegis.importChain(r.getJSONObject("chain"))?.let { return Result(false, it) }
         return Result(true, "Synced to block ${r.getLong("tip")}.")
     }
