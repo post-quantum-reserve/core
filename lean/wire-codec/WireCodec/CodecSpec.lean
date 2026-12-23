@@ -553,10 +553,6 @@ def HashInput.tag : HashInput → UInt8
   | .outputs _ => 0x25
   | .lock _ => 0x30
 
-/-- `0x05` for the #72 header commitment and `0x40..=0x4f` for off-consensus
-proof transcripts. No input above may use them. -/
-def reservedTag (t : UInt8) : Bool := t == 0x05 || (0x40 ≤ t && t ≤ 0x4f)
-
 /-- `u32le(count)`, then the elements (§4.4.1). -/
 def countedBytes {α : Type} (c : Codec α) (xs : List α) : Bytes :=
   leBytes 4 xs.length ++ listBytes c xs
@@ -730,6 +726,7 @@ def BijectionStmt : Prop := BijectionFor @Codec.decodeAll
 
 /-- The bytes of every encoding, field by field. -/
 def LayoutFor (cs : WireCodecs) : Prop :=
+  (∀ n : U64, cs.compactSize.encode n = compactSizeBytes n.1) ∧
   (∀ h : BlockHeader, cs.header.encode h =
     h.nonce.1 ++ h.prevHash.1 ++ h.txMerkleRoot.1 ++ h.witnessCommitmentRoot.1 ++
       leBytes 8 h.timestamp.1.1 ++ leBytes 4 h.nBits.1.1 ++ leBytes 4 1) ∧
@@ -792,61 +789,95 @@ def LengthsFor (cs : WireCodecs) : Prop :=
 
 def LengthsStmt : Prop := LengthsFor wireCodecs
 
-/-- Which field values some object has. A decoder returns only objects, so by
-`LawfulStmt` these are exactly the field values that can be decoded. -/
+/-- Which field values some object has, naming every field of the object. A
+decoder returns only objects, so by `LawfulStmt` these are exactly the field
+values that can be decoded. -/
 structure FieldValues where
-  timestamp : Nat → Prop
-  nBits : Nat → Prop
-  spendable : Nat → Prop
+  header : Bytes → Bytes → Bytes → Bytes → Nat → Nat → Prop
+  spendable : Nat → Bytes → Prop
   burn : Nat → Bytes → Prop
   coinbase : Nat → Bytes → List TxOut → Prop
+  txIn : Bytes → Nat → Nat → Prop
   spend : Nat → List TxIn → List TxOut → Prop
+  inputWitness : UInt8 → Bytes → Bytes → Prop
   txWitness : List InputWitness → Prop
   transaction : BaseTx → List InputWitness → Prop
-  block : List Transaction → Prop
+  block : BlockHeader → List Transaction → Prop
+  sighash : Bytes → Nat → List Bytes → Nat → Nat → Nat → UInt8 → Prop
 
 def fieldValues : FieldValues where
-  timestamp t := ∃ h : BlockHeader, h.timestamp.1.1 = t
-  nBits n := ∃ h : BlockHeader, h.nBits.1.1 = n
-  spendable a := ∃ o : Spendable, o.amount.1.1 = a
+  header a b c d t n := ∃ h : BlockHeader, h.nonce.1 = a ∧ h.prevHash.1 = b ∧
+    h.txMerkleRoot.1 = c ∧ h.witnessCommitmentRoot.1 = d ∧ h.timestamp.1.1 = t ∧ h.nBits.1.1 = n
+  spendable a d := ∃ o : Spendable, o.amount.1.1 = a ∧ o.lockingDigest.1 = d
   burn a p := ∃ b : Burn, b.amount.1.1 = a ∧ b.payload.1 = p
   coinbase h tag outs := ∃ c : Coinbase, c.blockHeight.1 = h ∧ c.minerTag.1 = tag ∧ c.outputs.1 = outs
+  txIn t v a := ∃ i : TxIn, i.prevout.txid.1 = t ∧ i.prevout.vout.1 = v ∧ i.minAge.1 = a
   spend h ins outs := ∃ s : Spend, s.minSpendHeight.1 = h ∧ s.inputs.1 = ins ∧ s.outputs.1 = outs
+  inputWitness s k g := ∃ w : InputWitness, w.scheme.byte = s ∧ w.pubkey.1 = k ∧ w.signature.1 = g
   txWitness w := ∃ x : TxWitness, x.1 = w
   transaction b w := ∃ t : Transaction, t.base = b ∧ t.witness.1 = w
-  block txs := ∃ b : Block, b.txs.1 = txs
+  block h txs := ∃ b : Block, b.header = h ∧ b.txs.1 = txs
+  sighash g h ds t f i s := ∃ p : SighashPreimage, p.genesisId.1 = g ∧ p.minSpendHeight.1 = h ∧
+    [p.digests.prevouts.1, p.digests.amounts.1, p.digests.lockingDigests.1, p.digests.inputAges.1,
+      p.digests.outputs.1] = ds ∧
+    p.totalInputAtoms.1 = t ∧ p.feeAtoms.1 = f ∧ p.inputIndex.1 = i ∧ p.scheme.byte = s
 
-/-- The limits of §2.1, §4.1 and §4.2 as literal numbers, in both directions:
-nothing above a limit is an object, and everything within the limits is. -/
+/-- The limits of §2.1, §4.1, §4.2 and §4.4 as literal numbers, in both directions:
+nothing outside a limit is an object, and everything within the limits is. The
+last three parts say that there are no other kinds of output, transaction or
+lock template. -/
 def LimitsFor (v : FieldValues) : Prop :=
-  (∀ t, v.timestamp t ↔ t ≤ 1099511627776) ∧
-  (∀ n, v.nBits n ↔ canonicalNBits n = true) ∧
-  (∀ a, v.spendable a ↔ 1 ≤ a ∧ a ≤ 2100000000000000) ∧
+  (∀ a b c d t n, v.header a b c d t n ↔
+    (a.length = 32 ∧ b.length = 32 ∧ c.length = 32 ∧ d.length = 32) ∧
+      t ≤ 1099511627776 ∧ canonicalNBits n = true) ∧
+  (∀ a d, v.spendable a d ↔ (1 ≤ a ∧ a ≤ 2100000000000000) ∧ d.length = 32) ∧
   (∀ a p, v.burn a p ↔ a ≤ 2100000000000000 ∧ p.length ≤ 80) ∧
   (∀ h tag outs, v.coinbase h tag outs ↔
     h < 18446744073709551616 ∧ tag.length ≤ 100 ∧ outs.length ≤ 1024 ∧
       (∀ o ∈ outs, ∃ x, o = .spendable x) ∧ (h = 0 → outs = [])) ∧
+  (∀ t w a, v.txIn t w a ↔ t.length = 32 ∧ w < 4294967296 ∧ a < 4294967296) ∧
   (∀ h ins outs, v.spend h ins outs ↔
     h < 18446744073709551616 ∧ (1 ≤ ins.length ∧ ins.length ≤ 1024) ∧
       (1 ≤ outs.length ∧ outs.length ≤ 1024)) ∧
+  (∀ s k g, v.inputWitness s k g ↔ (s = 0x01 ∨ s = 0x02) ∧ k.length = 32 ∧ g.length = 7856) ∧
   (∀ w, v.txWitness w ↔ w.length ≤ 1024) ∧
   (∀ c w, v.transaction (.coinbase c) w ↔ w = []) ∧
   (∀ s w, v.transaction (.spend s) w ↔ w.length = s.inputs.1.length) ∧
-  (∀ txs, v.block txs ↔ 1 ≤ txs.length ∧ txs.length ≤ 4096)
+  (∀ h txs, v.block h txs ↔ 1 ≤ txs.length ∧ txs.length ≤ 4096) ∧
+  (∀ g h ds t f i s, v.sighash g h ds t f i s ↔
+    g.length = 32 ∧ h < 18446744073709551616 ∧ (ds.length = 5 ∧ ∀ d ∈ ds, d.length = 32) ∧
+      t < 18446744073709551616 ∧ f < 18446744073709551616 ∧ i < 4294967296 ∧
+      (s = 0x01 ∨ s = 0x02)) ∧
+  (∀ o : TxOut, (∃ x, o = .spendable x) ∨ ∃ b, o = .burnData b) ∧
+  (∀ b : BaseTx, (∃ c, b = .coinbase c) ∨ ∃ s, b = .spend s) ∧
+  (∀ t : LockTemplate, ∃ s k, t = .singleSig s k)
 
 def LimitsStmt : Prop := LimitsFor fieldValues
 
-/-- §3.3: the smallest and largest canonical values, the rejected examples, and
-the range of every canonical target. `AsertSpec` proves that `expand` and
-`compress` are inverse on canonical values. -/
-def NBitsFor (canonical : Nat → Bool) : Prop :=
-  (canonical 0x01010000 = true ∧ expand 0x01010000 = 1) ∧
-  (canonical 0x20100000 = true ∧ expand 0x20100000 = MAX_TARGET) ∧
-  (∀ n ∈ [0x20100001, 0x207fffff, 0x01012345, 0x01000001, 0x20000000, 0x20800000, 0x00100000,
-    0x21010000], canonical n = false) ∧
-  (∀ n, canonical n = true → 1 ≤ expand n ∧ expand n ≤ MAX_TARGET)
+/-- The target of an encoding, and which encodings a header may carry. -/
+structure NBitsRules where
+  expand : Nat → Nat
+  canonical : Nat → Bool
 
-def NBitsStmt : Prop := NBitsFor canonicalNBits
+def nBitsRules : NBitsRules := ⟨expand, canonicalNBits⟩
+
+/-- §3.3 in literal numbers, for exponent byte `e` and three mantissa bytes `m`.
+The first part says exactly which encodings are canonical: the exponent is 1 to
+32, the mantissa has no sign bit and no spare leading byte, bytes that a short
+target drops are zero, and the target is at most `2 ^ 252`. The second part fixes
+the target of each. The rest are the specification's examples. -/
+def NBitsFor (r : NBitsRules) : Prop :=
+  (∀ e m, m < 2 ^ 24 → (r.canonical (m + 2 ^ 24 * e) = true ↔
+    (1 ≤ e ∧ e ≤ 32) ∧ (32768 ≤ m ∧ m < 8388608) ∧ (e = 1 → m % 65536 = 0) ∧
+      (e = 2 → m % 256 = 0) ∧ (e = 32 → m ≤ 1048576))) ∧
+  (∀ e m, m < 2 ^ 24 → r.canonical (m + 2 ^ 24 * e) = true →
+    r.expand (m + 2 ^ 24 * e) * 256 ^ 3 = m * 256 ^ e) ∧
+  (r.canonical 0x01010000 = true ∧ r.expand 0x01010000 = 1) ∧
+  (r.canonical 0x20100000 = true ∧ r.expand 0x20100000 = 2 ^ 252) ∧
+  (∀ n ∈ [0x20100001, 0x207fffff, 0x01012345, 0x01000001, 0x20000000, 0x20800000, 0x00100000,
+    0x21010000], r.canonical n = false)
+
+def NBitsStmt : Prop := NBitsFor nBitsRules
 
 /-- The hash inputs that `DomainMerkleSpec` builds are the three Merkle
 constructors of `HashInput`. -/
@@ -866,11 +897,13 @@ structure HashEncoding where
 
 def hashEncoding : HashEncoding := ⟨HashInput.tag, HashInput.bytes⟩
 
-/-- §2.3: every input starts with its tag, no input uses a reserved tag,
+/-- §2.3: every input starts with its tag, no input uses a reserved tag (`0x05`
+for the #72 header commitment, `0x40..=0x4f` for off-consensus proof transcripts),
 different kinds of input have different tags, and no two different inputs have
 the same bytes. So no input of one kind is a prefix of an input of another. -/
 def HashInputFor (e : HashEncoding) : Prop :=
-  (∀ x : HashInput, (e.bytes x).head? = some (e.tag x) ∧ reservedTag (e.tag x) = false) ∧
+  (∀ x : HashInput, (e.bytes x).head? = some (e.tag x) ∧ e.tag x ≠ 0x05 ∧
+    ¬ (0x40 ≤ e.tag x ∧ e.tag x ≤ 0x4f)) ∧
   (∀ x y : HashInput, e.tag x = e.tag y → x.ctorIdx = y.ctorIdx) ∧
   (∀ x y : HashInput, e.bytes x = e.bytes y → x = y)
 
@@ -930,6 +963,7 @@ def HashLayoutStmt : Prop := HashLayoutFor HashInput.bytes
 
 /-- Every identifier and commitment, as a function of the hash. -/
 structure Identifiers where
+  hashInput : (Bytes → Hash32) → HashInput → Hash32
   blockId : (Bytes → Hash32) → BlockHeader → Hash32
   txid : (Bytes → Hash32) → BaseTx → Hash32
   witnessHash : (Bytes → Hash32) → TxWitness → Hash32
@@ -943,13 +977,15 @@ structure Identifiers where
   rootsMatch : (Bytes → Hash32) → Block → Bool
 
 def identifiers : Identifiers :=
-  ⟨blockId, txid, witnessHash, wtxid, singleSigLockingDigest, txMerkleRoot, witnessCommitmentRoot,
-    SignedSpend.message, Block.txids, Block.wtxids, Block.rootsMatch⟩
+  ⟨hashInput, blockId, txid, witnessHash, wtxid, singleSigLockingDigest, txMerkleRoot,
+    witnessCommitmentRoot, SignedSpend.message, Block.txids, Block.wtxids, Block.rootsMatch⟩
 
-/-- Which hash input each identifier uses, and which field goes where. With
+/-- That a hash input is hashed as its exact bytes, which hash input each
+identifier uses, and which field goes where. With
 `HashLayoutStmt` this fixes the bytes that are hashed. -/
 def IdentifiersFor (i : Identifiers) : Prop :=
   ∀ H : Bytes → Hash32,
+    (∀ x, i.hashInput H x = H x.bytes) ∧
     (∀ h, i.blockId H h = hashInput H (.blockId h)) ∧
     (∀ b, i.txid H b = hashInput H (.txid b)) ∧
     (∀ w, i.witnessHash H w = hashInput H (.witnessHash w)) ∧

@@ -42,3 +42,4 @@ import WireCodec
 #print axioms WireCodec.big_endian_fails_primitives
 #print axioms WireCodec.moved_tag_fails_hash_layout
 #print axioms WireCodec.swapped_wtxid_fails_identifiers
+#print axioms WireCodec.double_hash_fails_identifiers

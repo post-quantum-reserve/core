@@ -1695,3 +1695,10 @@ packages:
         scope: nonvacuity
         vector_samples: []
         status: verified
+      - id: codec_double_hash_fails_identifiers
+        symbol: WireCodec.double_hash_fails_identifiers
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified

@@ -421,7 +421,7 @@ theorem flatMap_byte (xs : List UInt8) : xs.flatMap byteCodec.encode = xs := lis
 
 theorem layout_stmt : LayoutStmt := by
   simp only [LayoutStmt, LayoutFor]
-  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  refine ⟨fun _ => rfl, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro h
     simp only [headerCodec, isoCodec, suffixed, seqCodec, List.append_assoc]; rfl
   · intro o; rfl
@@ -468,62 +468,66 @@ theorem sum_const {α : Type} (k : Nat) (xs : List α) : (xs.map fun _ => k).sum
 theorem txOut_length (o : TxOut) : (txOutCodec.encode o).length = o.wireLength := by
   cases o with
   | spendable o =>
-    rw [layout_stmt.2.1]; simp [leBytes_length, o.lockingDigest.2, TxOut.wireLength]
+    rw [layout_stmt.2.2.1]; simp [leBytes_length, o.lockingDigest.2, TxOut.wireLength]
   | burnData b =>
-    rw [layout_stmt.2.2.1]; simp [leBytes_length, TxOut.wireLength]; omega
+    rw [layout_stmt.2.2.2.1]; simp [leBytes_length, TxOut.wireLength]; omega
 
 theorem txIn_length (i : TxIn) : (txInCodec.encode i).length = 40 := by
-  rw [layout_stmt.2.2.2.1]; simp [leBytes_length, i.prevout.txid.2]
+  rw [layout_stmt.2.2.2.2.1]; simp [leBytes_length, i.prevout.txid.2]
 
 theorem inputWitness_length (w : InputWitness) : (inputWitnessCodec.encode w).length = 7890 := by
-  rw [layout_stmt.2.2.2.2.2.2.1]; simp [w.pubkey.2, w.signature.2, SIGNATURE_BYTES]
+  rw [layout_stmt.2.2.2.2.2.2.2.1]; simp [w.pubkey.2, w.signature.2, SIGNATURE_BYTES]
 
 theorem header_length (h : BlockHeader) : (headerCodec.encode h).length = 144 := by
-  rw [layout_stmt.1]
+  rw [layout_stmt.2.1]
   simp [leBytes_length, h.nonce.2, h.prevHash.2, h.txMerkleRoot.2, h.witnessCommitmentRoot.2]
 
 theorem lengths_stmt : LengthsStmt := by
   refine ⟨fun n => compactSizeBytes_length n.1, header_length, txOut_length, txIn_length, ?_, ?_,
     inputWitness_length, ?_, ?_⟩
   · intro c
-    rw [layout_stmt.2.2.2.2.1]
+    rw [layout_stmt.2.2.2.2.2.1]
     simp only [List.length_cons, List.length_append, leBytes_length, compactSizeBytes_length,
       flatMap_length _ _ txOut_length]
     omega
   · intro s
-    rw [layout_stmt.2.2.2.2.2.1]
+    rw [layout_stmt.2.2.2.2.2.2.1]
     simp only [List.length_cons, List.length_append, leBytes_length, compactSizeBytes_length,
       flatMap_length _ _ txOut_length, flatMap_length _ _ txIn_length, sum_const]
     omega
   · intro w
-    rw [layout_stmt.2.2.2.2.2.2.2.1]
+    rw [layout_stmt.2.2.2.2.2.2.2.2.1]
     simp only [List.length_append, compactSizeBytes_length, flatMap_length _ _ inputWitness_length,
       sum_const]
   · intro p
-    rw [layout_stmt.2.2.2.2.2.2.2.2.2.2]
+    rw [layout_stmt.2.2.2.2.2.2.2.2.2.2.2]
     simp [leBytes_length, p.genesisId.2, p.digests.prevouts.2, p.digests.amounts.2,
       p.digests.lockingDigests.2, p.digests.inputAges.2, p.digests.outputs.2]
 
 /-! ## Limits -/
 
+theorem schemeByte_cases (s : SchemeId) : s.byte = 0x01 ∨ s.byte = 0x02 := by
+  cases s <;> simp [SchemeId.byte]
+
 theorem limits_stmt : LimitsStmt := by
   unfold LimitsStmt LimitsFor fieldValues
-  have z : Hash32 := ⟨List.replicate 32 0, by decide⟩
-  have t0 : Timestamp := ⟨⟨0, by decide⟩, by decide⟩
-  have n0 : NBits := ⟨⟨0x20100000, by decide⟩, by decide⟩
-  refine ⟨fun t => ⟨?_, fun h => ?_⟩, fun n => ⟨?_, fun h => ?_⟩, fun a => ⟨?_, fun h => ?_⟩,
+  refine ⟨fun a b c d t n => ⟨?_, fun h => ?_⟩, fun a d => ⟨?_, fun h => ?_⟩,
     fun a p => ⟨?_, fun h => ?_⟩, fun h tag outs => ⟨?_, fun k => ?_⟩,
-    fun h ins outs => ⟨?_, fun k => ?_⟩, fun w => ⟨?_, fun h => ?_⟩, fun c w => ⟨?_, fun h => ?_⟩,
-    fun s w => ⟨?_, fun h => ?_⟩, fun txs => ⟨?_, fun h => ?_⟩⟩
-  · rintro ⟨x, rfl⟩; exact of_decide_eq_true x.timestamp.2
-  · exact ⟨⟨z, z, z, z, ⟨⟨t, by omega⟩, decide_eq_true h⟩, n0⟩, rfl⟩
-  · rintro ⟨x, rfl⟩; exact x.nBits.2
-  · have h' : n < 256 ^ 4 := by
-      simp only [canonicalNBits, Bool.and_eq_true, decide_eq_true_eq] at h
+    fun t v a => ⟨?_, fun h => ?_⟩, fun h ins outs => ⟨?_, fun k => ?_⟩,
+    fun s k g => ⟨?_, fun h => ?_⟩, fun w => ⟨?_, fun h => ?_⟩, fun c w => ⟨?_, fun h => ?_⟩,
+    fun s w => ⟨?_, fun h => ?_⟩, fun hd txs => ⟨?_, fun h => ?_⟩,
+    fun g h ds t f i s => ⟨?_, fun k => ?_⟩, fun o => ?_, fun b => ?_, fun t => ?_⟩
+  · rintro ⟨x, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    exact ⟨⟨x.nonce.2, x.prevHash.2, x.txMerkleRoot.2, x.witnessCommitmentRoot.2⟩,
+      of_decide_eq_true x.timestamp.2, x.nBits.2⟩
+  · obtain ⟨⟨ha, hb, hc, hd⟩, ht, hn⟩ := h
+    have h' : n < 256 ^ 4 := by
+      simp only [canonicalNBits, Bool.and_eq_true, decide_eq_true_eq] at hn
       omega
-    exact ⟨⟨z, z, z, z, t0, ⟨⟨n, h'⟩, h⟩⟩, rfl⟩
-  · rintro ⟨x, rfl⟩; exact of_decide_eq_true x.amount.2
-  · exact ⟨⟨⟨⟨a, by omega⟩, decide_eq_true h⟩, z⟩, rfl⟩
+    exact ⟨⟨⟨a, ha⟩, ⟨b, hb⟩, ⟨c, hc⟩, ⟨d, hd⟩, ⟨⟨t, by omega⟩, decide_eq_true ht⟩, ⟨⟨n, h'⟩, hn⟩⟩,
+      rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · rintro ⟨x, rfl, rfl⟩; exact ⟨of_decide_eq_true x.amount.2, x.lockingDigest.2⟩
+  · exact ⟨⟨⟨⟨a, by omega⟩, decide_eq_true h.1⟩, ⟨d, h.2⟩⟩, rfl, rfl⟩
   · rintro ⟨x, rfl, rfl⟩; exact ⟨of_decide_eq_true x.amount.2, x.payload.2.2⟩
   · exact ⟨⟨⟨⟨a, by omega⟩, decide_eq_true h.1⟩, ⟨p, Nat.zero_le _, h.2⟩⟩, rfl, rfl⟩
   · rintro ⟨x, rfl, rfl, rfl⟩
@@ -545,8 +549,15 @@ theorem limits_stmt : LimitsStmt := by
     · rcases Nat.eq_zero_or_pos h with h0 | h0
       · exact .inr (k5 h0)
       · exact .inl (Nat.ne_of_gt h0)
+  · rintro ⟨x, rfl, rfl, rfl⟩; exact ⟨x.prevout.txid.2, x.prevout.vout.2, x.minAge.2⟩
+  · exact ⟨⟨⟨⟨t, h.1⟩, ⟨v, h.2.1⟩⟩, ⟨a, h.2.2⟩⟩, rfl, rfl, rfl⟩
   · rintro ⟨x, rfl, rfl, rfl⟩; exact ⟨x.minSpendHeight.2, x.inputs.2, x.outputs.2⟩
   · exact ⟨⟨⟨h, k.1⟩, ⟨ins, k.2.1⟩, ⟨outs, k.2.2⟩⟩, rfl, rfl, rfl⟩
+  · rintro ⟨x, rfl, rfl, rfl⟩; exact ⟨schemeByte_cases x.scheme, x.pubkey.2, x.signature.2⟩
+  · obtain ⟨hs, hk, hg⟩ := h
+    rcases hs with rfl | rfl
+    · exact ⟨⟨.sha2_128s, ⟨k, hk⟩, ⟨g, hg⟩⟩, rfl, rfl, rfl⟩
+    · exact ⟨⟨.shake_128s, ⟨k, hk⟩, ⟨g, hg⟩⟩, rfl, rfl, rfl⟩
   · rintro ⟨x, rfl⟩; exact x.2.2
   · exact ⟨⟨w, Nat.zero_le _, h⟩, rfl⟩
   · rintro ⟨t, hb, rfl⟩
@@ -559,26 +570,222 @@ theorem limits_stmt : LimitsStmt := by
     rw [hb] at ok
     exact eq_of_beq ok
   · exact ⟨⟨.spend s, ⟨w, Nat.zero_le _, h ▸ s.inputs.2.2⟩, beq_iff_eq.mpr h⟩, rfl, rfl⟩
-  · rintro ⟨x, rfl⟩; exact x.txs.2
-  · exact ⟨⟨⟨z, z, z, z, t0, n0⟩, ⟨txs, h⟩⟩, rfl⟩
+  · rintro ⟨x, rfl, rfl⟩; exact x.txs.2
+  · exact ⟨⟨hd, ⟨txs, h⟩⟩, rfl, rfl⟩
+  · rintro ⟨x, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+    refine ⟨x.genesisId.2, x.minSpendHeight.2, ⟨rfl, ?_⟩, x.totalInputAtoms.2, x.feeAtoms.2,
+      x.inputIndex.2, schemeByte_cases x.scheme⟩
+    simp only [List.mem_cons, List.not_mem_nil, or_false]
+    rintro d (rfl | rfl | rfl | rfl | rfl)
+    · exact x.digests.prevouts.2
+    · exact x.digests.amounts.2
+    · exact x.digests.lockingDigests.2
+    · exact x.digests.inputAges.2
+    · exact x.digests.outputs.2
+  · obtain ⟨hg, hh, ⟨hl, hd⟩, ht, hf, hi, hs⟩ := k
+    match ds, hl with
+    | [a, b, c, d, e], _ =>
+      have hd' : a.length = 32 ∧ b.length = 32 ∧ c.length = 32 ∧ d.length = 32 ∧ e.length = 32 := by
+        simpa using hd
+      obtain ⟨ha, hb, hc, hd1, he⟩ := hd'
+      rcases hs with rfl | rfl
+      · exact ⟨⟨⟨g, hg⟩, ⟨h, hh⟩, ⟨⟨a, ha⟩, ⟨b, hb⟩, ⟨c, hc⟩, ⟨d, hd1⟩, ⟨e, he⟩⟩, ⟨t, ht⟩, ⟨f, hf⟩,
+          ⟨i, hi⟩, .sha2_128s⟩, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+      · exact ⟨⟨⟨g, hg⟩, ⟨h, hh⟩, ⟨⟨a, ha⟩, ⟨b, hb⟩, ⟨c, hc⟩, ⟨d, hd1⟩, ⟨e, he⟩⟩, ⟨t, ht⟩, ⟨f, hf⟩,
+          ⟨i, hi⟩, .shake_128s⟩, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  · cases o with
+    | spendable x => exact .inl ⟨x, rfl⟩
+    | burnData b => exact .inr ⟨b, rfl⟩
+  · cases b with
+    | coinbase c => exact .inl ⟨c, rfl⟩
+    | spend s => exact .inr ⟨s, rfl⟩
+  · cases t with
+    | singleSig s k => exact ⟨s, k, rfl⟩
 
 /-! ## `n_bits` -/
 
-theorem expand_pos {n : Nat} (h : canonicalNBits n = true) : 1 ≤ expand n := by
-  simp only [canonicalNBits, Bool.and_eq_true, decide_eq_true_eq] at h
-  obtain ⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, hm⟩, hs⟩, hr⟩, _⟩ := h
-  rcases Nat.eq_zero_or_pos (expand n) with h0 | h0
-  · -- `compress 0 = 0`, whose mantissa is zero.
-    rw [h0] at hr
-    have : compress 0 = 0 := by decide
-    rw [this] at hr
-    exact absurd (by rw [← hr]; rfl) hm
-  · exact h0
+/- `nbits_iff` below needs the byte length of a target. These lemmas repeat
+`AsertProofs.lean`, which this package cannot import. -/
+
+theorem byteLenFuel_zero (f : Nat) : byteLenFuel f 0 = 0 := by
+  cases f <;> rfl
+
+theorem byteLenFuel_spec : ∀ f t, 0 < t → t ≤ f →
+    1 ≤ byteLenFuel f t ∧ 256 ^ (byteLenFuel f t - 1) ≤ t ∧ t < 256 ^ byteLenFuel f t
+  | 0, t, h0, hf => absurd hf (by omega)
+  | f + 1, t, h0, hf => by
+    have hne : t ≠ 0 := by omega
+    simp only [byteLenFuel, hne, ite_false]
+    by_cases hz : t / 256 = 0
+    · rw [hz, byteLenFuel_zero]
+      refine ⟨by omega, by simp; omega, by simp; omega⟩
+    · have ih := byteLenFuel_spec f (t / 256) (by omega) (by omega)
+      obtain ⟨hb1, hlo, hhi⟩ := ih
+      generalize byteLenFuel f (t / 256) = b at hb1 hlo hhi ⊢
+      refine ⟨by omega, ?_, ?_⟩
+      · rw [Nat.add_sub_cancel]
+        have : b = b - 1 + 1 := by omega
+        rw [this, Nat.pow_succ]
+        rw [Nat.le_div_iff_mul_le (by decide)] at hlo
+        exact hlo
+      · rw [Nat.pow_succ]
+        exact (Nat.div_lt_iff_lt_mul (by decide)).mp hhi
+
+theorem byteLen_spec {t : Nat} (h : 0 < t) :
+    1 ≤ byteLen t ∧ 256 ^ (byteLen t - 1) ≤ t ∧ t < 256 ^ byteLen t :=
+  byteLenFuel_spec t t h (Nat.le_refl t)
+
+theorem byteLen_unique {t k : Nat} (hk : 1 ≤ k) (hlo : 256 ^ (k - 1) ≤ t) (hhi : t < 256 ^ k) :
+    byteLen t = k := by
+  obtain ⟨hs, slo, shi⟩ := byteLen_spec (Nat.lt_of_lt_of_le (Nat.pow_pos (by decide)) hlo)
+  generalize byteLen t = s at *
+  by_cases hlt : s < k
+  · have := Nat.pow_le_pow_right (by decide : 0 < 256) (show s ≤ k - 1 by omega)
+    omega
+  · by_cases hgt : k < s
+    · have := Nat.pow_le_pow_right (by decide : 0 < 256) (show k ≤ s - 1 by omega)
+      omega
+    · omega
+
+theorem compress_eq {t k : Nat} (hk : 1 ≤ k) (hlo : 256 ^ (k - 1) ≤ t) (hhi : t < 256 ^ k) :
+    compress t =
+      (if (if k ≤ 3 then t * 256 ^ (3 - k) else t / 256 ^ (k - 3)) < 2 ^ 23 then
+        (if k ≤ 3 then t * 256 ^ (3 - k) else t / 256 ^ (k - 3)) + k * 2 ^ 24
+      else (if k ≤ 3 then t * 256 ^ (3 - k) else t / 256 ^ (k - 3)) / 256 + (k + 1) * 2 ^ 24) := by
+  unfold compress
+  rw [byteLen_unique hk hlo hhi]
+
+/-- The literal conditions on exponent `e` and mantissa `m`. -/
+def Shortest (e m : Nat) : Prop :=
+  (1 ≤ e ∧ e ≤ 32) ∧ (32768 ≤ m ∧ m < 8388608) ∧ (e = 1 → m % 65536 = 0) ∧ (e = 2 → m % 256 = 0) ∧
+    (e = 32 → m ≤ 1048576)
+
+theorem expand_large {e m : Nat} (he : 3 ≤ e) (hm : m < 2 ^ 23) :
+    expand (m + 2 ^ 24 * e) = m * 256 ^ (e - 3) := by
+  have h1 : nbitsExp (m + 2 ^ 24 * e) = e := by unfold nbitsExp; omega
+  have h2 : nbitsMant (m + 2 ^ 24 * e) % 2 ^ 23 = m := by unfold nbitsMant; omega
+  unfold expand
+  rw [h1, h2]
+  by_cases h : e ≤ 3
+  · obtain rfl : e = 3 := by omega
+    simp
+  · rw [ite_eq_right h]
+
+theorem expand_small {e m : Nat} (he : e ≤ 3) (hm : m < 2 ^ 23) :
+    expand (m + 2 ^ 24 * e) = m / 256 ^ (3 - e) := by
+  have h1 : nbitsExp (m + 2 ^ 24 * e) = e := by unfold nbitsExp; omega
+  have h2 : nbitsMant (m + 2 ^ 24 * e) % 2 ^ 23 = m := by unfold nbitsMant; omega
+  unfold expand
+  rw [h1, h2, ite_eq_left he]
+
+/-- For `e ≥ 3`: the round trip holds exactly when the mantissa has no spare byte. -/
+theorem roundtrip_large {e m : Nat} (he : 3 ≤ e) (h0 : 0 < m) (hm : m < 2 ^ 23) :
+    compress (m * 256 ^ (e - 3)) = m + 2 ^ 24 * e ↔ 32768 ≤ m := by
+  have hP : 0 < 256 ^ (e - 3) := Nat.pow_pos (by decide)
+  -- `m` has `j` bytes, so the target has `e - 3 + j`.
+  have key : ∀ j, 1 ≤ j → j ≤ 3 → 256 ^ (j - 1) ≤ m → m < 256 ^ j →
+      compress (m * 256 ^ (e - 3)) =
+        (if m * 256 ^ (3 - j) < 2 ^ 23 then m * 256 ^ (3 - j) + (e - 3 + j) * 2 ^ 24
+          else m * 256 ^ (3 - j) / 256 + (e - 3 + j + 1) * 2 ^ 24) := by
+    intro j j1 j3 lo hi
+    have hlo : 256 ^ (e - 3 + j - 1) ≤ m * 256 ^ (e - 3) := by
+      rw [show e - 3 + j - 1 = (j - 1) + (e - 3) by omega, Nat.pow_add]
+      exact Nat.mul_le_mul_right _ lo
+    have hhi : m * 256 ^ (e - 3) < 256 ^ (e - 3 + j) := by
+      rw [show e - 3 + j = j + (e - 3) by omega, Nat.pow_add]
+      exact Nat.mul_lt_mul_of_pos_right hi hP
+    have hc : (if e - 3 + j ≤ 3 then m * 256 ^ (e - 3) * 256 ^ (3 - (e - 3 + j))
+        else m * 256 ^ (e - 3) / 256 ^ (e - 3 + j - 3)) = m * 256 ^ (3 - j) := by
+      split
+      · rw [Nat.mul_assoc, ← Nat.pow_add]; congr 2; omega
+      · rw [show e - 3 = (3 - j) + (e - 3 + j - 3) by omega, Nat.pow_add, ← Nat.mul_assoc,
+          show 3 - j + (e - 3 + j - 3) + j - 3 = e - 3 + j - 3 by omega,
+          Nat.mul_div_cancel _ (Nat.pow_pos (by decide))]
+    rw [compress_eq (by omega) hlo hhi, hc]
+  by_cases h2 : 65536 ≤ m
+  · rw [key 3 (by decide) (by decide) (by simpa using h2) (by simp; omega)]
+    simp only [Nat.sub_self, Nat.pow_zero, Nat.mul_one]
+    rw [ite_eq_left hm]
+    omega
+  · by_cases h1 : 256 ≤ m
+    · rw [key 2 (by decide) (by decide) (by simpa using h1) (by simp; omega)]
+      split <;> omega
+    · rw [key 1 (by decide) (by decide) (by simp; omega) (by simp; omega)]
+      split <;> omega
+
+theorem roundtrip_two {m : Nat} (hm : m < 2 ^ 23) :
+    compress (m / 256) = m + 2 ^ 24 * 2 ↔ 32768 ≤ m ∧ m % 256 = 0 := by
+  by_cases h2 : 65536 ≤ m
+  · rw [compress_eq (k := 2) (by decide) (by simp; omega) (by simp; omega)]
+    simp only [show (2 : Nat) ≤ 3 by decide, ite_true]
+    split <;> omega
+  · by_cases h1 : 256 ≤ m
+    · rw [compress_eq (k := 1) (by decide) (by simp; omega) (by simp; omega)]
+      simp only [show (1 : Nat) ≤ 3 by decide, ite_true]
+      split <;> omega
+    · rw [show m / 256 = 0 by omega, show compress 0 = 0 by decide]
+      omega
+
+theorem roundtrip_one {m : Nat} (h0 : 0 < m) (hm : m < 2 ^ 23) :
+    compress (m / 65536) = m + 2 ^ 24 * 1 ↔ 32768 ≤ m ∧ m % 65536 = 0 := by
+  by_cases h2 : 65536 ≤ m
+  · rw [compress_eq (k := 1) (by decide) (by simp; omega) (by simp; omega)]
+    simp only [show (1 : Nat) ≤ 3 by decide, ite_true]
+    split <;> omega
+  · rw [show m / 65536 = 0 by omega, show compress 0 = 0 by decide]
+    omega
+
+theorem target_cap {e m : Nat} (he : 3 ≤ e) (he' : e ≤ 32) (hm : m < 2 ^ 23) :
+    m * 256 ^ (e - 3) ≤ MAX_TARGET ↔ (e = 32 → m ≤ 1048576) := by
+  by_cases h : e = 32
+  · subst h
+    rw [show MAX_TARGET = 1048576 * 256 ^ (32 - 3) by decide]
+    simp only [true_implies]
+    exact Nat.mul_le_mul_right_iff (Nat.pow_pos (by decide))
+  · have h1 : 256 ^ (e - 3) ≤ 256 ^ 28 := Nat.pow_le_pow_right (by decide) (by omega)
+    have h2 : m * 256 ^ (e - 3) ≤ 2 ^ 23 * 256 ^ 28 := Nat.mul_le_mul (Nat.le_of_lt hm) h1
+    have h3 : 2 ^ 23 * 256 ^ 28 ≤ MAX_TARGET := by decide
+    exact ⟨fun _ h' => absurd h' h, fun _ => Nat.le_trans h2 h3⟩
+
+theorem nbits_iff {e m : Nat} (hm : m < 2 ^ 24) :
+    canonicalNBits (m + 2 ^ 24 * e) = true ↔ Shortest e m := by
+  have h1 : nbitsExp (m + 2 ^ 24 * e) = e := by unfold nbitsExp; omega
+  have h2 : nbitsMant (m + 2 ^ 24 * e) = m := by unfold nbitsMant; omega
+  simp only [canonicalNBits, Shortest, h1, h2, Bool.and_eq_true, decide_eq_true_eq]
+  by_cases hs : m < 2 ^ 23
+  · by_cases h0 : 0 < m
+    · by_cases he : 3 ≤ e
+      · by_cases he' : e ≤ 32
+        · rw [expand_large he hs, roundtrip_large he h0 hs, target_cap he he' hs]
+          omega
+        · omega
+      · rw [expand_small (by omega) hs]
+        have hc : ∀ d, m / d ≤ MAX_TARGET := fun d =>
+          Nat.le_trans (Nat.div_le_self _ _) (Nat.le_trans (Nat.le_of_lt hs) (by decide))
+        simp only [hc, and_true]
+        by_cases e2 : e = 2
+        · subst e2; rw [show 256 ^ (3 - 2) = 256 by decide, roundtrip_two hs]; omega
+        · by_cases e1 : e = 1
+          · subst e1; rw [show 256 ^ (3 - 1) = 65536 by decide, roundtrip_one h0 hs]; omega
+          · omega
+    · omega
+  · omega
+
+/-- `target × 256³ = mantissa × 256^exponent`. -/
+theorem nbits_target {e m : Nat} (h : Shortest e m) :
+    expand (m + 2 ^ 24 * e) * 256 ^ 3 = m * 256 ^ e := by
+  obtain ⟨⟨h1, _⟩, ⟨_, hm⟩, d1, d2, _⟩ := h
+  by_cases he : 3 ≤ e
+  · rw [expand_large he hm, Nat.mul_assoc, ← Nat.pow_add, show e - 3 + 3 = e by omega]
+  · rw [expand_small (by omega) hm]
+    by_cases e2 : e = 2
+    · subst e2; have := d2 rfl; simp; omega
+    · obtain rfl : e = 1 := by omega
+      have := d1 rfl; simp; omega
 
 theorem nbits_stmt : NBitsStmt := by
-  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, fun n h => ⟨expand_pos h, ?_⟩⟩
-  simp only [canonicalNBits, Bool.and_eq_true, decide_eq_true_eq] at h
-  exact h.2
+  refine ⟨fun e m hm => nbits_iff hm, fun e m hm h => nbits_target ((nbits_iff hm).mp h), ?_⟩
+  exact ⟨by decide +kernel, by decide +kernel, by decide +kernel⟩
 
 /-! ## Hash inputs -/
 
@@ -603,7 +810,7 @@ theorem fixed_append_inj {n : Nat} {a b : FixedBytes n} {r s : Bytes}
     (h : a.1 ++ r = b.1 ++ s) : a = b ∧ r = s := Lawful.encode_inj (fixedCodec n) h
 
 theorem sighash_bytes (p : SighashPreimage) : ∃ r, sighashCodec.encode p = 0x20 :: r :=
-  ⟨_, layout_stmt.2.2.2.2.2.2.2.2.2.2 p⟩
+  ⟨_, layout_stmt.2.2.2.2.2.2.2.2.2.2.2 p⟩
 
 theorem hashInput_head (x : HashInput) : x.bytes.head? = some x.tag := by
   cases x with
@@ -656,7 +863,8 @@ theorem hashInput_tag_kind {x y : HashInput} (h : x.tag = y.tag) : x.ctorIdx = y
   cases x <;> cases y <;> first | rfl | (exfalso; revert h; simp [HashInput.tag])
 
 theorem hash_input_stmt : HashInputStmt :=
-  ⟨fun x => ⟨hashInput_head x, by cases x <;> rfl⟩, fun _ _ => hashInput_tag_kind,
+  ⟨fun x => ⟨hashInput_head x, by cases x <;> simp [hashEncoding, HashInput.tag],
+    by cases x <;> simp [hashEncoding, HashInput.tag]⟩, fun _ _ => hashInput_tag_kind,
     fun _ _ => hashInput_inj⟩
 
 /-! ## Merkle roots -/
@@ -699,8 +907,8 @@ theorem hash_layout_stmt : HashLayoutStmt := by
 
 theorem identifiers_stmt : IdentifiersStmt := by
   intro H
-  refine ⟨fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ _ => rfl, ?_, ?_, fun _ => rfl,
-    fun _ => rfl, ?_⟩
+  refine ⟨fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ _ => rfl,
+    ?_, ?_, fun _ => rfl, fun _ => rfl, ?_⟩
   · intro ids n hn
     obtain rfl : n = ⟨ids.1.length, Nat.lt_of_le_of_lt ids.2.2 (by decide)⟩ := Subtype.ext hn
     exact ⟨rfl, rfl⟩
@@ -999,7 +1207,7 @@ theorem swapped_txIn_fails_layout :
   refine ⟨?_, fun h => ?_⟩
   · unfold swappedTxIn
     exact lawful_iso _ (fun _ => rfl) (fun _ => rfl)
-  · exact absurd (h.2.2.2.1 ⟨⟨zero32, ⟨1, by decide⟩⟩, ⟨0, by decide⟩⟩) (by decide)
+  · exact absurd (h.2.2.2.2.1 ⟨⟨zero32, ⟨1, by decide⟩⟩, ⟨0, by decide⟩⟩) (by decide)
 
 /-- The 227-byte preimage of wave 2 `v5.4`, without `witness_form`. -/
 def oldSighash : Codec SighashPreimage :=
@@ -1017,21 +1225,21 @@ theorem old_sighash_fails_lengths : ¬ LengthsFor { wireCodecs with sighash := o
 theorem long_burn_fails_limits : ¬ LimitsFor { fieldValues with
     burn := fun a p => a ≤ MAX_SUPPLY_ATOMS ∧ p.length ≤ 81 } := by
   intro h
-  exact absurd ((h.2.2.2.1 0 (List.replicate 81 0)).mp (by decide)).2 (by decide)
+  exact absurd ((h.2.2.1 0 (List.replicate 81 0)).mp (by decide)).2 (by decide)
 
 /-- A transaction without the witness-count rule. -/
 theorem loose_witness_count_fails_limits : ¬ LimitsFor { fieldValues with
     transaction := fun _ w => w.length ≤ MAX_TX_INPUTS } := by
   intro h
-  have := (h.2.2.2.2.2.2.2.1 ⟨⟨0, by decide⟩, ⟨[], by decide⟩, ⟨[], by decide⟩, rfl⟩
+  have := (h.2.2.2.2.2.2.2.2.1 ⟨⟨0, by decide⟩, ⟨[], by decide⟩, ⟨[], by decide⟩, rfl⟩
     [⟨.sha2_128s, zero32, ⟨List.replicate SIGNATURE_BYTES 0, List.length_replicate⟩⟩]).mp (by decide)
   cases this
 
 /-- `canonicalNBits` without the `2 ^ 252` cap at its first value above it. -/
 theorem uncapped_nbits_fails :
-    ¬ NBitsFor (fun n => canonicalNBits n || n == 0x20100001) := by
+    ¬ NBitsFor { nBitsRules with canonical := fun n => canonicalNBits n || n == 0x20100001 } := by
   intro h
-  exact absurd (h.2.2.1 0x20100001 (by simp)) (by decide)
+  exact absurd ((h.1 0x20 0x100001 (by decide)).mp (by decide +kernel)).2.2.2.2 (by decide)
 
 /-- `HashInput.bytes` with the `inputAges` tag changed to the `prevouts` tag. -/
 def sharedTag : HashInput → UInt8
@@ -1072,13 +1280,19 @@ theorem moved_tag_fails_hash_layout :
   intro h
   exact absurd (h.2.2.2.2.2.2.1 zero32) (by decide)
 
+/-- Every hash input hashed twice. -/
+theorem double_hash_fails_identifiers :
+    ¬ IdentifiersFor { identifiers with hashInput := fun H x => H (H x.bytes).1 } := by
+  intro h
+  exact absurd ((h (byteH fun t => if t = 0x12 then 1 else 33)).1 (.wtxid zero32 zero32)) (by decide)
+
 /-- `wtxid` with its two hashes swapped. -/
 theorem swapped_wtxid_fails_identifiers :
     ¬ IdentifiersFor { identifiers with
       wtxid := fun H t => hashInput H (.wtxid (witnessHash H t.witness) (txid H t.base)) } := by
   intro h
   let pos : UInt8 → Nat := fun t => if t = 0x12 then 1 else 0
-  have := (h (byteH pos)).2.2.2.1 (emptyCoinbase ⟨0, by decide⟩)
+  have := (h (byteH pos)).2.2.2.2.1 (emptyCoinbase ⟨0, by decide⟩)
   exact absurd (byteH_inj (pos := pos) this) (by decide)
 
 /-- A root over the plain concatenation of the identifiers. -/
