@@ -217,6 +217,14 @@ fn a_snapshot_is_bound_to_its_account_and_window() {
         a.state.window = wider;
         assert_eq!(a.chain(&chain, now(&f)).unwrap().chain.synced_at, 0);
     }
+    // A snapshot of an older build did not record unconfirmed payments, so it
+    // is stale until the next sync (§4.4). An import may leave the field out.
+    a.state.window = PerChain { external: 5, internal: 5 };
+    let mut old = r["chain"].clone();
+    old.as_object_mut().unwrap().remove("unconfirmed");
+    assert_eq!(a.chain(&old.to_string(), now(&f)).unwrap().chain.synced_at, 0);
+    old.as_object_mut().unwrap().remove("origin");
+    assert_eq!(a.chain(&old.to_string(), now(&f)).unwrap().chain.synced_at, now(&f));
     // An import carries no origin and reads as before.
     let mut import = r["chain"].clone();
     import.as_object_mut().unwrap().remove("origin");

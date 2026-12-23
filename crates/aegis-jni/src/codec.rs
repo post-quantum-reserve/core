@@ -834,8 +834,9 @@ pub fn ledger_decode(b: &[u8]) -> R<Ledger> {
 ///  "unconfirmed": ["0014…"]}
 /// ```
 ///
-/// Txids are in display order. `spends` and `unconfirmed` may be omitted (none seen). `txs` are full transactions; each is used only
-/// where it hashes to an input's previous txid (§5.5).
+/// Txids are in display order. `spends` and `unconfirmed` may be omitted (none
+/// seen; but see [`chain_parse_origin`]). `txs` are full transactions; each is
+/// used only where it hashes to an input's previous txid (§5.5).
 #[derive(Clone, Debug)]
 pub struct ChainInput {
     pub chain: ChainState,
@@ -902,7 +903,10 @@ pub fn chain_encode(
     })
 }
 
-/// Parse chain JSON and, if the app's chain source made it, its origin.
+/// Parse chain JSON and, if the app's chain source made it, its origin. The
+/// chain source always writes `unconfirmed`, so a snapshot of its own without
+/// the field is from an older build that did not record such payments. It
+/// reads as never synced, or §4.4 could offer an address with a pending one.
 pub fn chain_parse_origin(b: &str) -> R<(ChainInput, Option<ChainOrigin>)> {
     let v: Value = serde_json::from_str(b).map_err(|e| format!("chain: {e}"))?;
     let origin = match obj(&v, "chain")?.get("origin") {
@@ -919,7 +923,11 @@ pub fn chain_parse_origin(b: &str) -> R<(ChainInput, Option<ChainOrigin>)> {
             })
         }
     };
-    Ok((chain_value(&v)?, origin))
+    let mut c = chain_value(&v)?;
+    if origin.is_some() && v.get("unconfirmed").is_none() {
+        c.chain.synced_at = 0;
+    }
+    Ok((c, origin))
 }
 
 pub fn chain_parse(b: &str) -> R<ChainInput> {
