@@ -64,6 +64,31 @@ A second private note was put into the context the same way at 05:31:51 UTC on 2
 
 **Determination.** This code has its own, [below](#android-trezor-code).
 
+### 3. A Failure in answer to Initialize (`crates/aegis-trezor`)
+
+A change to the library after its first version, to follow the brief's amended §§5 and 8, with the tests its §9 asks for.
+
+| | |
+| --- | --- |
+| Date | 23 December 2026 |
+| Starting commit | `f71d8d7` on `main`, brought up to `e4c7704` for the amended brief. The work is the commits of the pull request that adds this entry. |
+| Tool and model | Claude Code (Claude Opus 5.6) |
+| Session | `session_012Ev8jsjLfvQXPje1Jdsoeb`, a fresh session that wrote neither the brief nor any earlier Trezor code |
+
+**Read:** the brief and its changes since `c6eb767`; this record; `aegis-trezor`, its tests and README; the first 330 lines of `crates/aegis-jni/src/trezor.rs`, to see how the app uses the library; the lines of the [roadmap](../roadmap.md) that name Trezor; `AGENTS.md`, `CONSTITUTION.md`, `LESSONS.md` and one repository skill; the names of the files that #492 changes; and two private project notes, on working rules and on GitHub reviews.
+
+**Opened by mistake:** the whole of the regtest harness's own [provenance record](../payments/experiments/regtest/PROVENANCE.md), which entry 1 lists as not opened. A search for files named `PROVENANCE.md` printed both, before any code was written. What was printed: the history of the harness's Trezor code; descriptions of what `wire.py`, `adapter.py` and `emulator.py` do, with some function names and one error text; the message, field and enum numbers that they use for signing requests, keys, addresses and the emulator; and the maintainer's determinations for the harness. It holds no Trezor source text, and nothing about a Failure in answer to Initialize or about the backup check. The session used nothing from it.
+
+**Not opened or searched for:** Trezor's source code, `.proto` files, `trezorlib` or Trezor's protocol documentation; this repository's `wire.py`, `adapter.py` and `emulator.py` themselves; `crates/aegis-trezor-emulator`, its pull request #449 and its notes; and the pull request pages, reviews and comments of #449, #457, #487 and #501.
+
+**Seen without asking.** Three private project notes were put into this session's context automatically, before it wrote any code: one on the state of this library, one on the plan for Trezor support and one on the state of the emulator tests. The session had been told not to read the last two. All three hold status, decisions and review verdicts, among them that the emulator tests found one gap, which #487 covers. They hold no source text and no facts about how a Trezor behaves. The session said so before it wrote any code.
+
+**Questions.** The session asked about four cases that the brief left open or answered in two ways: code 19 after another Failure, Failure code 4 in a backup check, a malformed Failure, and a further Features while nothing is asked. It took the answers from the amended brief on `main` (`e4c7704`), not from a message. For the last one the code was changed to follow it.
+
+What entry 1 says about training data applies here too.
+
+**Determination.** The signed determination for `crates/aegis-trezor`, [below](#cratesaegis-trezor), covers later changes only if they follow the same process and are recorded here. This entry is that record. Whether the determination covers this change is the maintainer's decision.
+
 ## Third-party crates considered
 
 | Crate | Licence | Decision |

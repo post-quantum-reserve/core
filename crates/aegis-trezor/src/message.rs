@@ -153,7 +153,7 @@ impl core::fmt::Debug for Pin {
 /// The failures worth telling apart. The text is never interpreted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FailureKind {
-    /// Cancelled by the owner on the device.
+    /// Cancelled, usually by the owner on the device.
     Cancelled,
     PinCancelled,
     WrongPin,

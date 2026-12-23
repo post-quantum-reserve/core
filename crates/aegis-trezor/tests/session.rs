@@ -807,14 +807,39 @@ fn features_can_arrive_twice() {
     }
     refused(&give(&mut s, 17, &f));
 
-    // With no request open there is nothing to drop it for.
+    // Also while the owner compares and no request is open.
     let locked = set(&healthy(), 8, None);
     let mut s = compare(&w, &locked);
     let _ = s.address_on_screen().unwrap();
     feed(&mut s, 30, &b(1, address_of(&w, 0).as_bytes()));
+    // Four may come, one of them in several packets.
     let step = give(&mut s, 17, &f);
     assert!(matches!(step.events[..], [_, Event::AskOwner]));
+    quiet(&give(&mut s, 17, &[f.clone(), b(60, &[0; 300])].concat()));
+    for _ in 0..3 {
+        quiet(&give(&mut s, 17, &f));
+    }
     let step = give(&mut s, 17, &f);
+    assert_eq!(ended(&step).reason, Reason::Unexpected(17));
+
+    // The owner's answer still counts after one.
+    let owner = |features: &[(u64, V)]| {
+        let mut s = compare(&w, features);
+        let _ = s.address_on_screen().unwrap();
+        feed(&mut s, 30, &b(1, address_of(&w, 0).as_bytes()));
+        s
+    };
+    let mut s = owner(&locked);
+    feed(&mut s, 17, &f);
+    quiet(&give(&mut s, 17, &f));
+    let step = s.screens_matched(true).unwrap();
+    assert_eq!(step.events, [Event::Enrolled(w.enrollment.clone())]);
+    // Nothing else is dropped there.
+    let mut s = owner(&locked);
+    feed(&mut s, 17, &f);
+    assert_eq!(ended(&give(&mut s, 26, &[])).reason, Reason::Unexpected(26));
+    // Without that second reading the last message was the Address.
+    let step = give(&mut owner(&healthy()), 17, &f);
     assert_eq!(ended(&step).reason, Reason::Unexpected(17));
 }
 
@@ -949,8 +974,9 @@ fn backup_answers() {
     assert!(matches!(ended(&step).reason, Reason::BackupNotConfirmed(_)));
 
     assert_eq!(failure(Some(9)).after, After::Nothing);
+    // Cancelled, but not only by the owner: the check may still be open.
     let end = failure(Some(4));
-    assert_eq!(end.after, After::Nothing);
+    assert_eq!(end.after, After::BackupCheckMayBeOpen);
     assert!(matches!(end.reason, Reason::Device(f) if f.kind == FailureKind::Cancelled));
     for code in [None, Some(1), Some(6), Some(99)] {
         let end = failure(code);

@@ -11,15 +11,15 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::device::{BackupRefusal, Device, DeviceRefusal, Features, Model};
-use crate::message::{self, Failure, FailureKind, Pin};
+use crate::message::{self, Failure, Pin};
 use crate::packet::{announced, Assembler, Message, Packet, PacketError, PACKET_LEN};
 use crate::plan::{Answer, Plan, RequestError, Signing};
 use crate::wire::BodyError;
 
 /// Packets dropped while waiting for Features (§5).
 const MAX_STALE_PACKETS: u32 = 2_048;
-/// Further Features dropped while the first request after Features is
-/// unanswered (§5).
+/// Further Features dropped after the one that was used, until any other
+/// message arrives (§5).
 const MAX_LATE_FEATURES: u32 = 4;
 /// Messages dropped after Cancel (§5).
 const MAX_AFTER_CANCEL: u32 = 16;
@@ -405,7 +405,7 @@ impl Session {
                 // Features ends whatever was half read.
                 self.assembler = Assembler::default();
             }
-        } else if self.assembler.idle() && !self.listening() {
+        } else if self.assembler.idle() && !self.listening() && !self.late_features(p) {
             // Nothing was asked. Refuse now rather than let the message
             // complete once something has been.
             let kind = announced(p);
@@ -603,6 +603,13 @@ impl Session {
             || self.exchange.as_ref().is_some_and(|x| !x.pin_wanted)
     }
 
+    /// Whether `p` begins a further Features that is dropped (§5). It can come
+    /// while nothing is asked: after Features was read again for the
+    /// passphrase setting, the session waits for the owner.
+    fn late_features(&self, p: &[u8; PACKET_LEN]) -> bool {
+        self.late_features > 0 && announced(p) == Some(message::FEATURES)
+    }
+
     /// The one message type that answers the current request for good.
     /// TxRequest is not here: only its type 3 ends the exchange.
     fn final_answer(&self) -> Option<u16> {
@@ -710,21 +717,17 @@ impl Session {
     }
 
     fn failure(&mut self, f: Failure) -> Step {
-        let in_backup = matches!(self.stage, Stage::Backup);
-        let answer = match f.code {
-            // Two failures are answers to the backup check, so none is open.
-            Some(9) if in_backup => Some(Reason::BackupNotConfirmed(f.clone())),
-            _ if in_backup && f.kind == FailureKind::Cancelled => Some(Reason::Device(f.clone())),
-            _ => None,
-        };
-        match answer {
-            None => self.end(Reason::Device(f)),
-            Some(reason) => {
-                self.stage = Stage::Over;
-                let after = After::Nothing;
-                Step::event(Event::Ended(End { reason, after }))
-            }
+        if matches!(self.stage, Stage::Backup) && f.code == Some(9) {
+            // The one Failure that answers the backup check, so none is open.
+            // Code 4 does not: the device also sends it when something else,
+            // such as locking itself, interrupts the check (§8).
+            self.stage = Stage::Over;
+            return Step::event(Event::Ended(End {
+                reason: Reason::BackupNotConfirmed(f),
+                after: After::Nothing,
+            }));
         }
+        self.end(Reason::Device(f))
     }
 
     fn features(&mut self, body: &[u8]) -> Result<Step, BodyError> {
