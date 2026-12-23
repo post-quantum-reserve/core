@@ -321,12 +321,13 @@ impl Emulator {
         self.normal.send(&ps[0]).unwrap();
     }
 
-    /// Whether the device says nothing at all to these packets.
-    pub fn ignores(&self, ps: &[aegis_trezor::Packet]) -> bool {
+    /// Whether the device is running and says nothing at all to these packets.
+    pub fn ignores(&mut self, ps: &[aegis_trezor::Packet]) -> bool {
         for p in ps {
             self.normal.send(p.as_bytes()).unwrap();
         }
         read(&self.normal, Duration::from_secs(5)).is_none()
+            && self.child.try_wait().unwrap().is_none()
     }
 
     /// A test-only message that is not part of `aegis-trezor`, answered with
@@ -364,7 +365,8 @@ impl Emulator {
     }
 
     /// Run one session to its end, as the app would. Where the owner compares
-    /// an address, the device must have shown the very one the phone had.
+    /// an address, the device must have shown the very one the phone had, in
+    /// groups of four characters, as the phone was told.
     pub fn run(
         &mut self,
         session: (Session, Vec<aegis_trezor::Packet>),
@@ -373,10 +375,13 @@ impl Emulator {
         let o = self.run_comparing(session, owner, true);
         if o.events.contains(&Event::AskOwner) {
             let on_phone = o.events.iter().find_map(|e| match e {
-                Event::ReadyToCompare { address, .. } => Some(address),
+                Event::ReadyToCompare { address, grouped } => Some((address, *grouped)),
                 _ => None,
             });
-            let on_phone = on_phone.expect("an address to compare");
+            let (on_phone, grouped) = on_phone.expect("an address to compare");
+            // The first group of a regtest address, on its own.
+            let group = |s: &Screen| s.button.code == Some(ADDRESS) && s.has(r#""bcrt""#);
+            assert!(grouped && o.screens.iter().any(group), "{:?}", o.screens);
             assert!(o.shows(ADDRESS, on_phone), "{on_phone}: {:?}", o.screens);
         }
         o
@@ -493,6 +498,7 @@ impl Emulator {
                 Act::PhoneCancels => {
                     screens.push(screen);
                     reply = phone(In::Cancel);
+                    assert!(!reply.send.is_empty(), "the device is told to cancel");
                     continue;
                 }
                 Act::Drop => return screens,

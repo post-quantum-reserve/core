@@ -215,13 +215,17 @@ fn accounts(x: &Expected, port: u16) {
         let script = a.derive(Chain::External, 0).unwrap().script;
         assert_eq!(address(REGTEST, &script).unwrap(), first);
         assert!(o.shows(ADDRESS, first), "{:?}", o.screens);
+        // The owner finds that the two screens differ: nothing is enrolled.
+        let again = Session::enroll(REGTEST, kind, 0).unwrap();
+        let o = e.run_comparing(again, &mut { yes }, false);
+        ended(&o, &Reason::ScreensDiffer, After::Nothing);
 
         let check = |n| Session::check_address(&a, REGTEST, n).unwrap();
         let o = e.run(check(5), &mut { yes });
         assert_eq!(o.last(), Some(&Event::AddressMatched));
         assert!(o.shows(ADDRESS, sixth), "{:?}", o.screens);
 
-        // The owner finds that the two screens differ.
+        // The two screens differ here as well.
         let o = e.run_comparing(check(5), &mut { yes }, false);
         ended(&o, &Reason::ScreensDiffer, After::Nothing);
 
