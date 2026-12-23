@@ -85,7 +85,7 @@ A change to the library after its first version, to follow the brief's amended Â
 
 **Opened by mistake:** the whole of the regtest harness's own [provenance record](../payments/experiments/regtest/PROVENANCE.md), which entry 1 lists as not opened. A search for files named `PROVENANCE.md` printed both, before any code was written. The session printed the part with the numbers once more after the code was written, to check a review finding about this paragraph. The record holds:
 
-- the history of the harness's Trezor code, and descriptions of what `wire.py`, `adapter.py` and `emulator.py` do, with function names and one error text;
+- the history of the harness's Trezor code, and descriptions of what `wire.py`, `adapter.py` and `emulator.py` do, with function names and one error text. The history also names the functions of Trezor's Python client that the harness used to call, without their code;
 - message numbers: Initialize, Success, Failure, Features, ButtonRequest, ButtonAck, GetPublicKey, PublicKey, GetAddress, Address, SignTx, TxRequest, TxAck, LoadDevice and DebugLinkDecision;
 - field numbers for the last ten of these except ButtonAck, for five Features fields (2, 3, 4, 12 and 30) and for the parts of a TxAck;
 - Trezor's own names for some messages, script types and one debug button, with their values, and for the definition files they come from;
@@ -101,7 +101,7 @@ Initialize, Failure and Features are the messages that this change is about. Bri
 
 What entry 1 says about training data applies here too.
 
-**Determination.** The signed determination for `crates/aegis-trezor`, [below](#cratesaegis-trezor), covers later changes only if they follow the same process and are recorded here. This entry is that record. Whether the determination covers this change is the maintainer's decision.
+**Determination.** The signed determination for `crates/aegis-trezor`, [below](#cratesaegis-trezor), covers later changes only if they follow the same process and are recorded here. On 23 December 2026 at 10:51 UTC, @richardmentormatch decided that it covers this change. The question was put on a decision card in the project's chat: "Does your signed clean-room statement for the Trezor library also cover the update in PR 506?" The answer chosen was "Yes, it covers this". The card named the two departures recorded above: the harness record, printed twice by mistake, and the two rules that were in the code before the brief had them. The signed text below is unchanged.
 
 ## Third-party crates considered
 
