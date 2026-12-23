@@ -146,8 +146,6 @@ pub struct aegis_jni::codec::WalletPart
 pub aegis_jni::codec::WalletPart::heights: alloc::vec::Vec<u64>
 pub aegis_jni::codec::WalletPart::paths: alloc::vec::Vec<(aegis_check::rules::Chain, u32)>
 pub aegis_jni::codec::WalletPart::pending: alloc::vec::Vec<aegis_check::tx::Tx>
-impl aegis_jni::codec::WalletPart
-pub fn aegis_jni::codec::WalletPart::of(&aegis_chain::wallet::Snapshot) -> aegis_jni::codec::WalletPart
 impl core::clone::Clone for aegis_jni::codec::WalletPart
 pub fn aegis_jni::codec::WalletPart::clone(&self) -> Self
 impl core::cmp::Eq for aegis_jni::codec::WalletPart
@@ -161,7 +159,7 @@ impl core::marker::StructuralPartialEq for aegis_jni::codec::WalletPart
 pub const aegis_jni::codec::LEDGER_VERSION: u64
 pub fn aegis_jni::codec::account_tag(&aegis_jni::codec::EnrollRecord) -> alloc::string::String
 pub fn aegis_jni::codec::backup_json(&aegis_jni::codec::BackupRecord) -> serde_json::value::Value
-pub fn aegis_jni::codec::chain_encode(&aegis_check::rules::ChainState, &[(aegis_check::rules::OutPoint, aegis_check::rules::Txid, u64)], aegis_check::rules::PerChain<core::option::Option<u32>>, &[&[u8]], &[&[u8]], &aegis_jni::codec::WalletPart, &aegis_jni::codec::ChainOrigin) -> serde_json::value::Value
+pub fn aegis_jni::codec::chain_encode(&aegis_chain::wallet::Snapshot, &aegis_check::rules::ChainState, &[(aegis_check::rules::OutPoint, aegis_check::rules::Txid, u64)], &aegis_jni::codec::ChainOrigin, usize) -> core::option::Option<alloc::string::String>
 pub fn aegis_jni::codec::chain_parse(&str) -> aegis_jni::codec::R<aegis_jni::codec::ChainInput>
 pub fn aegis_jni::codec::chain_parse_origin(&str) -> aegis_jni::codec::R<(aegis_jni::codec::ChainInput, core::option::Option<aegis_jni::codec::ChainOrigin>)>
 pub fn aegis_jni::codec::config_decode(&[u8]) -> aegis_jni::codec::R<aegis_jni::codec::Config>
@@ -273,4 +271,4 @@ pub trait aegis_jni::sync::Link
 pub fn aegis_jni::sync::Link::read(&mut self, usize) -> core::option::Option<alloc::vec::Vec<u8>>
 pub fn aegis_jni::sync::Link::save(&mut self, &[u8]) -> bool
 pub fn aegis_jni::sync::Link::write(&mut self, &[u8]) -> bool
-pub fn aegis_jni::sync::sync<L: aegis_jni::sync::Link>(&mut L, &aegis_jni::sync::Plan, &aegis_jni::sync::Settings, core::option::Option<&[u8]>, u64) -> serde_json::value::Value
+pub fn aegis_jni::sync::sync<L: aegis_jni::sync::Link>(&mut L, &aegis_jni::sync::Plan, &aegis_jni::sync::Settings, core::option::Option<&[u8]>, u64) -> alloc::string::String
