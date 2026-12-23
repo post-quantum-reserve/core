@@ -901,7 +901,7 @@ fn check_signed_history_verifies_bip143_sighash_single_past_outputs_len() {
     past_tx.inputs[0].witness = vec![vec![0x00]];
     past_tx.inputs[1].witness = sign_ecdsa_with_nonce(&secret, &pubkey, &d_past_in1, 1, 0x03);
     past_tx.inputs[2].witness = sign_ecdsa_with_nonce(&secret, &pubkey, &d_past_in2, 2, 0x03);
-    let past_funding = vec![None, Some(funding_utxo.clone()), Some(funding_utxo.clone())];
+    let past_funding = [None, Some(funding_utxo.clone()), Some(funding_utxo.clone())];
 
     // New approved 1-input payment signed with `SIGHASH_ALL` (0x01):
     // - fresh nonce `k = 3` -> `Decision::Matched`;

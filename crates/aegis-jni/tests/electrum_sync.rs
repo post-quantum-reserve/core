@@ -155,6 +155,12 @@ fn synced_chain_matches_the_model_and_the_app_reads_it() {
         .collect();
     assert!(!confirmed.is_empty());
     assert_eq!(Value::Array(got), Value::Array(confirmed));
+    // The model's one confirmed spend: the 100,000 on receive address 0, by the
+    // transaction that paid the 39,000 of change.
+    let paid = |sats: u64| want["funding"].as_array().unwrap().iter().find(|v| v["value"] == sats).unwrap();
+    let id = |v: &Value| txid_parse(v["txid"].as_str().unwrap()).unwrap();
+    let spent = OutPoint { txid: id(paid(100_000)), vout: 0 };
+    assert_eq!(c.spends, [(spent, id(paid(39_000)), paid(39_000)["confirmations"].as_u64().unwrap())]);
     // Every full transaction the wallet needs for NON_WITNESS_UTXO is there.
     for (o, _) in &c.chain.utxos {
         assert!(c.txs.iter().any(|t| t.txid() == o.txid));
