@@ -999,7 +999,7 @@ packages:
         symbol: ConsensusRules.chain_pow_iff
         statement_def: ConsensusRules.ChainPowIffStmt
         scope: proof_of_work
-        vector_samples: [pow]
+        vector_samples: [pow, pow_chains]
         status: verified
       - id: chain_pow_target_monotone
         symbol: ConsensusRules.pow_target_monotone
