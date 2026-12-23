@@ -49,7 +49,12 @@ class MainActivity : Activity() {
     internal var kept: (MainActivity.() -> Unit)? = null
 
     /** Counts shown screens, so a sync that ends late never redraws another. */
-    private var epoch = 0
+    internal var epoch = 0
+        private set
+
+    /** False while another app is in front. */
+    internal var inFront = false
+        private set
     private var homeEpoch = -1
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -90,13 +95,16 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        inFront = false
         camera?.stop()
         // Never resume a cached QR. Showing it again requires a fresh check.
-        if (qr != null) resetHome()
+        // A turned phone draws its screen anew by itself.
+        if (qr != null && !isChangingConfigurations) resetHome()
     }
 
     override fun onResume() {
         super.onResume()
+        inFront = true
         camera?.start()
         if (epoch == homeEpoch) syncHome()
         // The address's sync may have become a day old meanwhile.
@@ -138,6 +146,7 @@ class MainActivity : Activity() {
 
     /** Back to a home screen with nothing under it, so Back leaves the app. */
     internal fun resetHome() {
+        TrezorDesk.left()
         stack.clear()
         go { home() }
     }
@@ -494,7 +503,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun onBackPressedCompat() {
+    internal fun onBackPressedCompat() {
         @Suppress("DEPRECATION")
         onBackPressed()
     }
@@ -697,7 +706,7 @@ class MainActivity : Activity() {
     }
 
     /** §7 step 4: keep the rejected bytes and the reason, for export. */
-    private fun saveEvidence(psbt: ByteArray, s: JSONObject, why: String) {
+    internal fun saveEvidence(psbt: ByteArray, s: JSONObject, why: String) {
         val f = File(Aegis.evidence, "${Aegis.now()}-$why.json")
         f.writeText(JSONObject().put("time", Aegis.now()).put("why", why).put("psbt", hex(psbt)).put("summary", s).toString(2))
     }
@@ -752,12 +761,17 @@ class MainActivity : Activity() {
         if (!d.showUr(psbt)) toast("Too large for a BC-UR QR. Try BBQr.")
         ui.button("Show as BBQr (Coldcard Q)") { if (!d.showBbqr(psbt, true)) toast("Too large for BBQr.") }
         ui.button("Show as BC-UR") { if (!d.showUr(psbt)) toast("Too large for a BC-UR QR.") }
+        ui.button("Sign with a Trezor (USB)") {
+            // Waiting for a Trezor can take long. Back must not find this QR then.
+            reset { approvals() }
+            trezorSign(txid)
+        }
         ui.button("Scan the signer's result") { reset { scan(Purpose.Signed(txid)) } }
         ui.button("Home") { resetHome() }
         setContentView(ui.scroll())
     }
 
-    private fun signedResult(txid: String, returned: ByteArray): Unit = page {
+    internal fun signedResult(txid: String, returned: ByteArray): Unit = page {
         val r = Aegis.checkSigned(txid, returned)
         val decision = r.getString("decision")
         title(if (decision == "MATCH") "Signed transaction checks out" else decision)
@@ -819,6 +833,7 @@ class MainActivity : Activity() {
                     else -> "Released to the signer"
                 }, size = 13f)
                 button("Show signing QR again", p.getBoolean("signable")) { reshow(txid) }
+                button("Sign with a Trezor (USB)", p.getBoolean("signable")) { trezorSign(txid) }
                 button("Scan the signer's result", p.getBoolean("signable")) { go { scan(Purpose.Signed(txid)) } }
             }
         }
@@ -848,9 +863,14 @@ class MainActivity : Activity() {
         val r = Aegis.ledger { h, s -> Native.appRedisplay(h, s, txid, chain, Aegis.now()) }
         when (r.optString("result")) {
             "show" -> go { relay(txid, unhex(r.getString("relay_psbt"))) }
-            "refused" -> { refused(r); refreshApprovals() }
-            else -> { toast(r.optString("error", r.toString())); refreshApprovals() }
+            else -> notShown(r)
         }
+    }
+
+    /** A released payment that no longer passes its checks. */
+    internal fun notShown(r: JSONObject) {
+        if (r.optString("result") == "refused") refused(r) else toast(r.optString("error", r.toString()))
+        refreshApprovals()
     }
 
     // ------------------------------------------------------------ Payee book (§4.2)
