@@ -72,6 +72,64 @@ impl<S: alloc::io::read::Read + core::io::write::Write> aegis_chain::electrum::T
 pub fn aegis_chain::tcp::LineTransport<S>::recv(&mut self) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
 pub fn aegis_chain::tcp::LineTransport<S>::send(&mut self, &str) -> core::result::Result<(), aegis_chain::source::Error>
 pub fn aegis_chain::electrum::script_hash(&[u8]) -> alloc::string::String
+pub mod aegis_chain::exposure
+pub enum aegis_chain::exposure::AccountExposure
+pub aegis_chain::exposure::AccountExposure::P2tr(aegis_chain::exposure::CoinAmounts)
+pub aegis_chain::exposure::AccountExposure::P2wpkh
+pub aegis_chain::exposure::AccountExposure::P2wpkh::exposed: aegis_chain::exposure::CoinAmounts
+pub aegis_chain::exposure::AccountExposure::P2wpkh::unexposed: aegis_chain::exposure::CoinAmounts
+impl core::clone::Clone for aegis_chain::exposure::AccountExposure
+pub fn aegis_chain::exposure::AccountExposure::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::exposure::AccountExposure
+impl core::cmp::PartialEq for aegis_chain::exposure::AccountExposure
+pub fn aegis_chain::exposure::AccountExposure::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::exposure::AccountExposure
+pub fn aegis_chain::exposure::AccountExposure::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::exposure::AccountExposure
+impl core::marker::StructuralPartialEq for aegis_chain::exposure::AccountExposure
+pub struct aegis_chain::exposure::AddressExposure
+pub aegis_chain::exposure::AddressExposure::amounts: aegis_chain::exposure::CoinAmounts
+pub aegis_chain::exposure::AddressExposure::chain: aegis_check::rules::Chain
+pub aegis_chain::exposure::AddressExposure::index: u32
+pub aegis_chain::exposure::AddressExposure::key_is_public: bool
+pub aegis_chain::exposure::AddressExposure::script: aegis_check::rules::Bytes
+impl core::clone::Clone for aegis_chain::exposure::AddressExposure
+pub fn aegis_chain::exposure::AddressExposure::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::exposure::AddressExposure
+impl core::cmp::PartialEq for aegis_chain::exposure::AddressExposure
+pub fn aegis_chain::exposure::AddressExposure::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::exposure::AddressExposure
+pub fn aegis_chain::exposure::AddressExposure::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::exposure::AddressExposure
+pub struct aegis_chain::exposure::CoinAmounts
+pub aegis_chain::exposure::CoinAmounts::confirmed_unspent: aegis_check::rules::Amount
+pub aegis_chain::exposure::CoinAmounts::pending_spend: aegis_check::rules::Amount
+pub aegis_chain::exposure::CoinAmounts::unconfirmed_incoming: aegis_check::rules::Amount
+impl core::clone::Clone for aegis_chain::exposure::CoinAmounts
+pub fn aegis_chain::exposure::CoinAmounts::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::exposure::CoinAmounts
+impl core::cmp::PartialEq for aegis_chain::exposure::CoinAmounts
+pub fn aegis_chain::exposure::CoinAmounts::eq(&self, &Self) -> bool
+impl core::default::Default for aegis_chain::exposure::CoinAmounts
+pub fn aegis_chain::exposure::CoinAmounts::default() -> Self
+impl core::fmt::Debug for aegis_chain::exposure::CoinAmounts
+pub fn aegis_chain::exposure::CoinAmounts::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::exposure::CoinAmounts
+impl core::marker::StructuralPartialEq for aegis_chain::exposure::CoinAmounts
+pub struct aegis_chain::exposure::LeftBehind
+pub aegis_chain::exposure::LeftBehind::amount: aegis_check::rules::Amount
+pub aegis_chain::exposure::LeftBehind::script: aegis_check::rules::Bytes
+impl core::clone::Clone for aegis_chain::exposure::LeftBehind
+pub fn aegis_chain::exposure::LeftBehind::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::exposure::LeftBehind
+impl core::cmp::PartialEq for aegis_chain::exposure::LeftBehind
+pub fn aegis_chain::exposure::LeftBehind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::exposure::LeftBehind
+pub fn aegis_chain::exposure::LeftBehind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::exposure::LeftBehind
+pub fn aegis_chain::exposure::account_exposure(&aegis_chain::wallet::Snapshot, aegis_check::rules::ScriptKind) -> core::option::Option<aegis_chain::exposure::AccountExposure>
+pub fn aegis_chain::exposure::address_exposures(&aegis_chain::wallet::Snapshot) -> alloc::vec::Vec<aegis_chain::exposure::AddressExposure>
+pub fn aegis_chain::exposure::coins_left_behind<'a, I>(&aegis_chain::wallet::Snapshot, I) -> alloc::vec::Vec<aegis_chain::exposure::LeftBehind> where I: core::iter::traits::collect::IntoIterator<Item = (aegis_check::rules::OutPoint, &'a [u8])>
 pub mod aegis_chain::header
 pub enum aegis_chain::header::HeaderError
 pub aegis_chain::header::HeaderError::BadBits
@@ -694,6 +752,64 @@ impl<S: alloc::io::read::Read + core::io::write::Write> aegis_chain::electrum::T
 pub fn aegis_chain::tcp::LineTransport<S>::recv(&mut self) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
 pub fn aegis_chain::tcp::LineTransport<S>::send(&mut self, &str) -> core::result::Result<(), aegis_chain::source::Error>
 pub fn aegis_chain::electrum::script_hash(&[u8]) -> alloc::string::String
+pub mod aegis_chain::exposure
+pub enum aegis_chain::exposure::AccountExposure
+pub aegis_chain::exposure::AccountExposure::P2tr(aegis_chain::exposure::CoinAmounts)
+pub aegis_chain::exposure::AccountExposure::P2wpkh
+pub aegis_chain::exposure::AccountExposure::P2wpkh::exposed: aegis_chain::exposure::CoinAmounts
+pub aegis_chain::exposure::AccountExposure::P2wpkh::unexposed: aegis_chain::exposure::CoinAmounts
+impl core::clone::Clone for aegis_chain::exposure::AccountExposure
+pub fn aegis_chain::exposure::AccountExposure::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::exposure::AccountExposure
+impl core::cmp::PartialEq for aegis_chain::exposure::AccountExposure
+pub fn aegis_chain::exposure::AccountExposure::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::exposure::AccountExposure
+pub fn aegis_chain::exposure::AccountExposure::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::exposure::AccountExposure
+impl core::marker::StructuralPartialEq for aegis_chain::exposure::AccountExposure
+pub struct aegis_chain::exposure::AddressExposure
+pub aegis_chain::exposure::AddressExposure::amounts: aegis_chain::exposure::CoinAmounts
+pub aegis_chain::exposure::AddressExposure::chain: aegis_check::rules::Chain
+pub aegis_chain::exposure::AddressExposure::index: u32
+pub aegis_chain::exposure::AddressExposure::key_is_public: bool
+pub aegis_chain::exposure::AddressExposure::script: aegis_check::rules::Bytes
+impl core::clone::Clone for aegis_chain::exposure::AddressExposure
+pub fn aegis_chain::exposure::AddressExposure::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::exposure::AddressExposure
+impl core::cmp::PartialEq for aegis_chain::exposure::AddressExposure
+pub fn aegis_chain::exposure::AddressExposure::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::exposure::AddressExposure
+pub fn aegis_chain::exposure::AddressExposure::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::exposure::AddressExposure
+pub struct aegis_chain::exposure::CoinAmounts
+pub aegis_chain::exposure::CoinAmounts::confirmed_unspent: aegis_check::rules::Amount
+pub aegis_chain::exposure::CoinAmounts::pending_spend: aegis_check::rules::Amount
+pub aegis_chain::exposure::CoinAmounts::unconfirmed_incoming: aegis_check::rules::Amount
+impl core::clone::Clone for aegis_chain::exposure::CoinAmounts
+pub fn aegis_chain::exposure::CoinAmounts::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::exposure::CoinAmounts
+impl core::cmp::PartialEq for aegis_chain::exposure::CoinAmounts
+pub fn aegis_chain::exposure::CoinAmounts::eq(&self, &Self) -> bool
+impl core::default::Default for aegis_chain::exposure::CoinAmounts
+pub fn aegis_chain::exposure::CoinAmounts::default() -> Self
+impl core::fmt::Debug for aegis_chain::exposure::CoinAmounts
+pub fn aegis_chain::exposure::CoinAmounts::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::exposure::CoinAmounts
+impl core::marker::StructuralPartialEq for aegis_chain::exposure::CoinAmounts
+pub struct aegis_chain::exposure::LeftBehind
+pub aegis_chain::exposure::LeftBehind::amount: aegis_check::rules::Amount
+pub aegis_chain::exposure::LeftBehind::script: aegis_check::rules::Bytes
+impl core::clone::Clone for aegis_chain::exposure::LeftBehind
+pub fn aegis_chain::exposure::LeftBehind::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::exposure::LeftBehind
+impl core::cmp::PartialEq for aegis_chain::exposure::LeftBehind
+pub fn aegis_chain::exposure::LeftBehind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::exposure::LeftBehind
+pub fn aegis_chain::exposure::LeftBehind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::exposure::LeftBehind
+pub fn aegis_chain::exposure::account_exposure(&aegis_chain::wallet::Snapshot, aegis_check::rules::ScriptKind) -> core::option::Option<aegis_chain::exposure::AccountExposure>
+pub fn aegis_chain::exposure::address_exposures(&aegis_chain::wallet::Snapshot) -> alloc::vec::Vec<aegis_chain::exposure::AddressExposure>
+pub fn aegis_chain::exposure::coins_left_behind<'a, I>(&aegis_chain::wallet::Snapshot, I) -> alloc::vec::Vec<aegis_chain::exposure::LeftBehind> where I: core::iter::traits::collect::IntoIterator<Item = (aegis_check::rules::OutPoint, &'a [u8])>
 pub mod aegis_chain::header
 pub enum aegis_chain::header::HeaderError
 pub aegis_chain::header::HeaderError::BadBits
@@ -1313,6 +1429,64 @@ pub trait aegis_chain::electrum::Transport
 pub fn aegis_chain::electrum::Transport::recv(&mut self) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
 pub fn aegis_chain::electrum::Transport::send(&mut self, &str) -> core::result::Result<(), aegis_chain::source::Error>
 pub fn aegis_chain::electrum::script_hash(&[u8]) -> alloc::string::String
+pub mod aegis_chain::exposure
+pub enum aegis_chain::exposure::AccountExposure
+pub aegis_chain::exposure::AccountExposure::P2tr(aegis_chain::exposure::CoinAmounts)
+pub aegis_chain::exposure::AccountExposure::P2wpkh
+pub aegis_chain::exposure::AccountExposure::P2wpkh::exposed: aegis_chain::exposure::CoinAmounts
+pub aegis_chain::exposure::AccountExposure::P2wpkh::unexposed: aegis_chain::exposure::CoinAmounts
+impl core::clone::Clone for aegis_chain::exposure::AccountExposure
+pub fn aegis_chain::exposure::AccountExposure::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::exposure::AccountExposure
+impl core::cmp::PartialEq for aegis_chain::exposure::AccountExposure
+pub fn aegis_chain::exposure::AccountExposure::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::exposure::AccountExposure
+pub fn aegis_chain::exposure::AccountExposure::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::exposure::AccountExposure
+impl core::marker::StructuralPartialEq for aegis_chain::exposure::AccountExposure
+pub struct aegis_chain::exposure::AddressExposure
+pub aegis_chain::exposure::AddressExposure::amounts: aegis_chain::exposure::CoinAmounts
+pub aegis_chain::exposure::AddressExposure::chain: aegis_check::rules::Chain
+pub aegis_chain::exposure::AddressExposure::index: u32
+pub aegis_chain::exposure::AddressExposure::key_is_public: bool
+pub aegis_chain::exposure::AddressExposure::script: aegis_check::rules::Bytes
+impl core::clone::Clone for aegis_chain::exposure::AddressExposure
+pub fn aegis_chain::exposure::AddressExposure::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::exposure::AddressExposure
+impl core::cmp::PartialEq for aegis_chain::exposure::AddressExposure
+pub fn aegis_chain::exposure::AddressExposure::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::exposure::AddressExposure
+pub fn aegis_chain::exposure::AddressExposure::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::exposure::AddressExposure
+pub struct aegis_chain::exposure::CoinAmounts
+pub aegis_chain::exposure::CoinAmounts::confirmed_unspent: aegis_check::rules::Amount
+pub aegis_chain::exposure::CoinAmounts::pending_spend: aegis_check::rules::Amount
+pub aegis_chain::exposure::CoinAmounts::unconfirmed_incoming: aegis_check::rules::Amount
+impl core::clone::Clone for aegis_chain::exposure::CoinAmounts
+pub fn aegis_chain::exposure::CoinAmounts::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::exposure::CoinAmounts
+impl core::cmp::PartialEq for aegis_chain::exposure::CoinAmounts
+pub fn aegis_chain::exposure::CoinAmounts::eq(&self, &Self) -> bool
+impl core::default::Default for aegis_chain::exposure::CoinAmounts
+pub fn aegis_chain::exposure::CoinAmounts::default() -> Self
+impl core::fmt::Debug for aegis_chain::exposure::CoinAmounts
+pub fn aegis_chain::exposure::CoinAmounts::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::exposure::CoinAmounts
+impl core::marker::StructuralPartialEq for aegis_chain::exposure::CoinAmounts
+pub struct aegis_chain::exposure::LeftBehind
+pub aegis_chain::exposure::LeftBehind::amount: aegis_check::rules::Amount
+pub aegis_chain::exposure::LeftBehind::script: aegis_check::rules::Bytes
+impl core::clone::Clone for aegis_chain::exposure::LeftBehind
+pub fn aegis_chain::exposure::LeftBehind::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::exposure::LeftBehind
+impl core::cmp::PartialEq for aegis_chain::exposure::LeftBehind
+pub fn aegis_chain::exposure::LeftBehind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::exposure::LeftBehind
+pub fn aegis_chain::exposure::LeftBehind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::exposure::LeftBehind
+pub fn aegis_chain::exposure::account_exposure(&aegis_chain::wallet::Snapshot, aegis_check::rules::ScriptKind) -> core::option::Option<aegis_chain::exposure::AccountExposure>
+pub fn aegis_chain::exposure::address_exposures(&aegis_chain::wallet::Snapshot) -> alloc::vec::Vec<aegis_chain::exposure::AddressExposure>
+pub fn aegis_chain::exposure::coins_left_behind<'a, I>(&aegis_chain::wallet::Snapshot, I) -> alloc::vec::Vec<aegis_chain::exposure::LeftBehind> where I: core::iter::traits::collect::IntoIterator<Item = (aegis_check::rules::OutPoint, &'a [u8])>
 pub mod aegis_chain::header
 pub enum aegis_chain::header::HeaderError
 pub aegis_chain::header::HeaderError::BadBits
