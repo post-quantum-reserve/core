@@ -6,7 +6,7 @@ This brief is the only description of Trezor's interface that the implementer ma
 
 **Rules for the implementer**
 
-- Work in a fresh session that has not opened Trezor source code, `trezorlib`, a `.proto` file, `wire.py`, `adapter.py` or `emulator.py`.
+- Work in a fresh session that has not opened Trezor source code, `trezorlib`, a `.proto` file, `wire.py`, `adapter.py`, `emulator.py` or anything in `crates/aegis-trezor-emulator`, whose author read parts of `trezorlib`.
 - If a fact is missing here, stop and ask for the brief to be amended in its own commit. Do not look it up in someone else's code.
 - Record the session, tool and model in [PROVENANCE.md](PROVENANCE.md).
 
@@ -19,6 +19,16 @@ Facts below are interface facts: numbers and formats a Trezor accepts or sends. 
 ## 2. USB
 
 For the Android layer, not the crate. Vendor ID `0x1209`, product ID `0x53C1`. Use interface 0, which is vendor-specific (class `0xFF`), with one interrupt endpoint in each direction and 64-byte packets. Take endpoint addresses from the device's descriptors. Model One firmware before 1.7.0 used a HID interface instead. **Policy:** refuse it and ask the owner to update.
+
+**Plugged in while locked.** The Safe 3, Safe 5 and Model T start their USB connection only after the owner has entered the PIN on the device. Until then the phone sees no USB device at all, so there is nothing to open and nothing to send to. The device shows its lock screen meanwhile. Once the PIN is right, it appears as a newly attached device, already unlocked. This happens each time it is plugged in. A device without a PIN appears shortly after it is plugged in. Model One appears at once, locked or not.
+
+**Policy:**
+
+- When the app looks for a Trezor and finds none, it says: "Connect your Trezor. If it is already connected, enter the PIN on the Trezor itself." It does not report a fault, and mentions the cable only as the next thing to try.
+- It then waits for a device to be attached, with no time limit and a way for the owner to stop, and goes on by itself when one appears. The owner may take as long as they like over the PIN.
+- Whenever the app asks the owner to unplug the Trezor and connect it again, it also says to enter the PIN on the Trezor.
+
+**Locked while connected.** A device that locks itself later stays visible on USB, and is handled by its messages (§5).
 
 ## 3. Packets (Codec v1)
 
@@ -77,15 +87,15 @@ A TxRequest of type 2 has no details field 1. One of type 3 has empty or missing
 
 - **Nested node** (PublicKey field 1): 1 depth, 2 parent fingerprint, 3 child number, 4 chain code (32 bytes), 6 public key (33 bytes).
 - **Fingerprints** (PublicKey field 3 and node field 2) are integers. Written as 4 bytes, most significant byte first, the integer is the BIP 32 fingerprint, in the order that an xpub, a descriptor and a PSBT show it. Example, from BIP 32 test vector 1: the master fingerprint `3442193e` arrives as the integer 876,747,070, so PublicKey field 3 is `18 BE B2 88 A2 03`. Depth and child number are integers too, and the child number includes the hardened bit.
-- **Integer sizes.** All integers are unsigned. Amounts have up to 64 bits. **Policy:** refuse a received integer over 32 bits in any other field this brief lists, and a depth over 255.
+- **Integer sizes.** All integers are unsigned. Amounts have up to 64 bits, but the device never sends one. **Policy:** refuse a received integer over 32 bits in any field this brief lists, and a depth over 255.
 - **Coin names:** `Bitcoin`, `Testnet`, `Regtest`. Signet uses `Testnet`, whose addresses have the same form.
 - **Input script types:** 3 = P2WPKH, 5 = P2TR key path. **Output script types:** 0 = an address, 4 = P2WPKH change, 6 = P2TR change.
 - **Paths:** hardened steps have the top bit set (`0x80000000`).
-- **Failure codes** worth telling apart: 4 cancelled by the owner, 6 PIN entry cancelled, 7 wrong PIN, 11 not set up, 15 busy. All others are a general failure. Text from the device is shown as plain text, with a length limit.
+- **Failure codes** worth telling apart: 4 cancelled by the owner, 6 PIN entry cancelled, 7 wrong PIN, 11 not set up, 15 busy, 19 busy with a wallet backup. All others are a general failure. Text from the device is shown as plain text, with a length limit.
 
 **Prompts.** In place of its answer the device may send ButtonRequest, PinMatrixRequest or PassphraseRequest. The host replies with the matching Ack and waits again.
 
-- ButtonRequest: reply ButtonAck at once and tell the owner to look at the device. There is no answer until the owner acts.
+- ButtonRequest: reply ButtonAck at once and tell the owner to look at the device. There is no answer until the owner acts. Code 10 is an address to compare and code 20 is PIN entry. **Policy:** the app may choose its words by these two codes, and shows the general text for every other code or none.
 - PinMatrixRequest (Model One only): the owner taps positions on a blank 3 × 3 grid. The grid is encoded like a numeric keypad: `7 8 9` on top, `4 5 6`, then `1 2 3`. **Policy:** accept only kind 1, never log the digits, and clear them after sending.
 - PassphraseRequest: reply with field 3 true. **Policy:** never send a passphrase from the phone. If Features lacks capability 17 (passphrase entry on the device), cancel and explain.
 
@@ -96,8 +106,13 @@ A TxRequest of type 2 has no details field 1. One of type 3 has empty or missing
 **Cancel and starting again.** After Cancel the device answers with a Failure, normally code 4. A reply may already be on its way when Cancel is sent.
 
 - **Policy, after Cancel:** read and drop messages until a Failure arrives, at most 16, then end the session. The Android layer sets a time limit and closes the connection if nothing comes.
-- **Policy, starting a session:** the previous session may have been cut off at any point. Send Initialize, which makes the device drop what it was doing. Until Features arrives, drop any other packets, including the rest of a half-read message, up to 2,048 packets. Outside these two rules, unexpected messages are refused, never dropped.
-- **When Features never comes.** If the last session stopped part-way through sending a message, the device can take the Initialize packet as the next piece of that message, because a first packet also has the form of a following one. It then keeps waiting. **Policy:** the Android layer sets a time limit on the wait for Features too. When it runs out, it closes the connection and asks the owner to unplug the Trezor and connect it again.
+- **Policy, starting a session:** the previous session may have been cut off at any point. Send Initialize, which makes the device drop what it was doing. Until Features arrives, drop any other packets, including the rest of a half-read message, up to 2,048 packets. Outside these rules and the next one, unexpected messages are refused, never dropped.
+- **When Initialize is answered with a Failure.** If the last session ended while the owner was entering words in a backup check (§8), the device answers the first Initialize with Failure code 4 only, and never sends Features for it. A second Initialize gets Features at once. A payment or address prompt left open does not cause this by itself: unless a check is open as well, one Initialize is enough there. Model One, which Aegis never asks for a backup check (§8), answers the first Initialize with Features at a payment, address, PIN or passphrase prompt. But a Failure can also be a late answer to the last session, and then Features still follows. The host cannot tell the two apart. **Policy:**
+  - When a whole Failure message arrives before Features, with any code but 19, send Initialize once more and keep waiting. Do this once for each wait. Drop any later Failure like other packets, so a device that never sends Features still runs into the time limit.
+  - From firmware 2.11.0, a Safe 3, Safe 5 or Model T that is making a wallet backup for another program answers every Initialize with Failure code 19, and Features never comes. End the session at once with that reason. The app tells the owner to finish what the Trezor shows and then try again. It does not suggest unplugging, which would interrupt the backup.
+  - Features may arrive twice: after a second Initialize, or when the last session stopped between sending Initialize and reading the answer. So this holds at every session start, with or without a Failure: use the first Features. While waiting for the answer to the first request after it, drop further Features messages, at most 4. Once any other message has arrived, a Features that was not asked for is refused.
+- **Locked while connected.** Every model answers Initialize at once, also while locked, with field 16 false. The one exception is the countdown after a wrong PIN: the device makes the owner wait before it checks the next PIN, and answers nothing meanwhile. The wait is 1 second after the first wrong PIN, then 3, 7, 15, 31 and so on. The next request that needs the seed, such as GetPublicKey, starts the PIN: the Safe 3, Safe 5 and Model T send ButtonRequest with code 20 and take the PIN on their own screen, and Model One sends PinMatrixRequest. After a wrong PIN, the Safe 3, Safe 5 and Model T ask again on the screen, perhaps with another ButtonRequest, and Model One sends Failure code 7. Once the PIN is right, the answer to the request follows. **Policy:** tell the owner to enter the PIN on the Trezor (on the phone's grid for Model One), and set no time limit.
+- **When Features never comes.** This is about a device that is already attached (§2), so a missing PIN is not the reason. A countdown after a wrong PIN can be. Otherwise, if the last session stopped part-way through sending a message, the device can take the Initialize packet as the next piece of that message, because a first packet also has the form of a following one. It then keeps waiting. **Policy:** the Android layer sets a time limit on the wait for Features too. When it runs out, it closes the connection and first asks whether the Trezor shows a countdown. If so, the owner lets it finish and the app tries again. If not, it asks the owner to unplug the Trezor, connect it again and enter its PIN.
 - A signature in a dropped message changes nothing: once SignTx was sent, the session has already been reported as "a signature may exist" (§7).
 
 ## 6. Device identity and enrollment
@@ -136,6 +151,21 @@ Features fields: 2, 3, 4 firmware version (major, minor, patch); 5 bootloader mo
 Any failure, or an owner who cancels or says no, stops enrollment and stores nothing.
 
 Steps 2 to 5 are one operation that works for any receive index, so the app can also use it to check a later receive address. Enrollment uses index 0. Outside enrollment, a failure ends that check and leaves the enrolled account unchanged.
+
+**An address on more than one page.** The Safe 3 has a small screen. From firmware 2.13.1 it shows a P2TR address on two pages. Up to 2.13.0 the address fits on one.
+
+| Safe 3, addresses in groups of four | Firmware 2.13.2 | Firmware 2.6.3 (`T2B1`), 2.8.3 (`T3B1`) |
+| --- | --- | --- |
+| P2TR, 64 characters (`bcrt1p…`) | two pages: 44 characters, then 20 | one page |
+| P2WPKH, 44 characters (`bcrt1q…`) | one page | one page |
+
+These were seen on emulators with regtest addresses. A mainnet P2TR address is 62 characters: calculated from the screen's size, it also takes two pages, 44 characters and then 18, but nobody has seen that. That the change came with 2.13.1 was read from source and the public changelog, not observed.
+
+- The break falls between two groups. A mark stands after the last group of the first page and before the first group of the second. Emulators report the mark as `...`; the screen draws a small symbol. It is not part of the address.
+- The right button turns to the next page. On 2.13.2 the confirm button appears only on the last page. The device cannot tell whether the owner compared the pages.
+- ButtonRequest is sent for the whole address, not for each page. On the Safe 3, its field 2 is the number of pages. The Safe 5 also counts its final confirmation screen, so an address on one page arrives there with 2. No message says which page is showing.
+
+**Policy:** show the whole address on the phone, in groups of four, for as long as the Trezor shows it. Say: "Compare every group, to the end. If a small symbol follows the last group on the Trezor, there is another page: press its right button to see the rest." Say this for every Safe 3 and every address type. Never state where the break falls. On the Safe 3 only, if field 2 is over 1, the app may add the number of pages. It is only a hint: if it is missing, 0 or 1, the text stays the same. Ask the owner whether **the whole** address matched. The same firmware screen shows the payee's address during signing, so give the same advice there.
 
 **Before signing:** send GetPublicKey again in the same session and require the same key and fingerprint as the enrolled account.
 
@@ -208,6 +238,8 @@ Refuse if any field in this table is missing or has a value it does not list. Th
 | Failure code 4 | cancelled by the owner |
 | Anything else, or a disconnect | no result; the check may still be open on the device |
 
+**A check left open.** If the phone sends Cancel while the owner is entering words, or goes silent, the check stays open on the device. Features field 29 then refuses a new check, by the table above. Payments still work meanwhile. Unplugging does not end the check. **Policy:** after a check that ended without Success or Failure code 9, tell the owner to look at the Trezor and to finish or cancel the check there if it is still open. Do not suggest unplugging for this.
+
 Never report a match for anything but Success, and never interpret the message text. No signature can result from this exchange, so the "a signature may exist" rule in §7 does not apply.
 
 **What a match does not show:** a passphrase is not part of the check, so an owner who uses one must keep it separately. The answer is the device's own claim, and a malicious device can lie.
@@ -219,15 +251,17 @@ Never report a match for anything but Success, and never interpret the message t
 - **Hostile device.** Cover each refusal in §§3 to 8 with a test that fails when the check is removed: oversized lengths, endless requests, a foreign transaction ID, a changed key before signing, an altered signature or transaction, and a disconnect after the first signature.
 - **Backup check.** Compare the sent body with the four bytes in §8, written by hand in the test. Cover every row of the Features table, each field missing, an unlisted value, a request for a word, and each answer. On the emulators, run a matching backup, a wrong one and a cancelled one.
 - **Encoding.** For every host message, compare the bytes with ones written by hand, including a zero locktime, a zero index, an empty scriptSig and a false flag. Test the fingerprint byte order with the example in §5.
-- **Prompts and restarts.** Cover each prompt limit, a Cancel answered by a late reply and then a Failure, and a new session that starts after a half-sent message.
+- **Prompts and restarts.** Cover each prompt limit, a Cancel answered by a late reply and then a Failure, and a new session that starts after a half-sent message. For §5's rule on a Failure before Features, cover: a Failure and then Features only after the second Initialize; a Failure followed by two Features; two Features without a Failure; a Failure with code 19, which must end the session with no second Initialize; a device that answers every Initialize with a Failure, which must get no third one; and a Features that arrives after another message, which must be refused.
 - **Enrollment.** Require that no shown-address request is sent before the silent one has matched and the app has reported the address on screen.
+- **Locked Trezor.** Test the app's text and wait with no device attached, and with one that appears later. On a device, plug in a locked Safe 3, wait longer than the Features time limit, and then enter the PIN: the app must go on by itself. An emulator cannot show this, because it has no USB. Also lock a connected device and require the PIN prompt.
+- **Two pages.** For a Safe 3, require the advice in §6 with ButtonRequest field 2 missing, 1 and 2. For a Safe 5 with field 2 = 2, require that no page count is shown.
 - **Emulators.** P2WPKH and P2TR payments with change, without change and to the owner's own receive address, on the emulator of every model listed. Emulators are GPL programs: run them as separate processes, and never link or commit them.
 
 ### Driving an emulator
 
 Test code only. None of the messages here may exist in the crate itself, not even behind a feature flag: they belong in a separate, unpublished test program.
 
-**Transport.** An emulator listens on UDP on `127.0.0.1`, port 21324 unless changed. The debug channel is the next port up. One datagram carries one 64-byte packet, in the same Codec v1 format on both ports. To see whether it is up, send the 8 bytes `PINGPING`; it answers `PONGPONG`.
+**Transport.** An emulator listens on UDP on `127.0.0.1`, port 21324 unless changed. The debug channel is the next port up. One datagram carries one 64-byte packet, in the same Codec v1 format on both ports. To see whether it is up, send the 8 bytes `PINGPING`; it answers `PONGPONG`. The Safe 3, Safe 5 and Model T emulators open both ports only after the PIN is entered, so one started with a PIN set does not answer before that, and a test cannot enter that PIN through the debug channel.
 
 **Starting one.** Each run uses a new empty directory, so the device starts without a seed.
 
@@ -254,4 +288,4 @@ These emulator facts were read from source and from this repository's own harnes
 
 ## Sources
 
-Read on 22 December 2026 from `trezor/trezor-firmware` at `b13e272`: `common/protob/protocol.md`, `messages.proto`, `messages-common.proto`, `messages-management.proto`, `messages-bitcoin.proto`, `docs/common/bitcoin-signing.md`, `docs/common/message-workflows.md`, `docs/common/protocol_v1/passphrase.md`, both firmware changelogs, and the USB descriptor constants in `legacy/firmware/usb.c`. For §8, also `core/src/apps/management/recovery_device/__init__.py` and `homescreen.py`, parts of `core/src/apps/base.py`, and the recovery handler in `legacy/firmware/fsm_msg_common.h`. Added on 23 December 2026 for missing fields, grouping, Cancel and emulators: more of `base.py` and `fsm_msg_common.h`, `messages-debug.proto`, `docs/core/emulator/index.md`, `core/emu.py`, `core/src/apps/debug/`, `core/embed/io/usb/unix/usb.c`, `legacy/emulator/`, `legacy/firmware/fsm_msg_debug.h`, parts of `python/src/trezorlib/debuglink.py` and of the device tests' input flows, and this repository's `emulator.py`. For fingerprints, also `crypto/bip32.c`, the public-key handlers of both firmwares and `core/src/apps/common/keychain.py`. The transaction-ID order, the early signature and the request counts were read from this repository's own recordings.
+Read on 22 December 2026 from `trezor/trezor-firmware` at `b13e272`: `common/protob/protocol.md`, `messages.proto`, `messages-common.proto`, `messages-management.proto`, `messages-bitcoin.proto`, `docs/common/bitcoin-signing.md`, `docs/common/message-workflows.md`, `docs/common/protocol_v1/passphrase.md`, both firmware changelogs, and the USB descriptor constants in `legacy/firmware/usb.c`. For §8, also `core/src/apps/management/recovery_device/__init__.py` and `homescreen.py`, parts of `core/src/apps/base.py`, and the recovery handler in `legacy/firmware/fsm_msg_common.h`. Added on 23 December 2026 for missing fields, grouping, Cancel and emulators: more of `base.py` and `fsm_msg_common.h`, `messages-debug.proto`, `docs/core/emulator/index.md`, `core/emu.py`, `core/src/apps/debug/`, `core/embed/io/usb/unix/usb.c`, `legacy/emulator/`, `legacy/firmware/fsm_msg_debug.h`, parts of `python/src/trezorlib/debuglink.py` and of the device tests' input flows, and this repository's `emulator.py`. For fingerprints, also `crypto/bip32.c`, the public-key handlers of both firmwares and `core/src/apps/common/keychain.py`. For a Trezor plugged in while locked, also `core/src/main.py`, `boot.py`, `session.py`, `workflow.py`, `core/src/apps/common/lock_manager.py` and `request_pin.py`, the USB start functions for devices and emulators, and `legacy/firmware/trezor.c` and `protect.c`, with `main.py` compared at firmware 2.6.3, 2.8.3 and 2.10.0. For addresses on two pages, also the Safe 3's address screen and text layout code, compared at 2.13.0 and 2.13.1. The Safe 5's page count comes from the review of #457, which read it at 2.7.2, 2.8.3 and 2.13.2. For the countdown, also `storage/storage.c`. For Initialize during a prompt on Model One, also `legacy/firmware/fsm.c`. Failure code 19 during a backup comes from the review of #487, which read it at 2.11.0 and `b13e272`. The page table and the later lock were observed on Trezor's emulators by the author of #449, whose eight locked emulators also gave no answer before the PIN. Nobody has yet checked the plugged-in case on a real Trezor. That a backup check stays open, and that the next Initialize gets only a Failure, was also observed by the author of #449, on eight emulator builds of the Safe 3, Safe 5 and Model T (firmware 2.6.3 to 2.13.2), and not on a real Trezor. The transaction-ID order, the early signature and the request counts were read from this repository's own recordings.

@@ -1,7 +1,7 @@
 schema_version: "2.1"
 # verified refers to the Lean theorem under its hypotheses.
 # vector_samples names related JSON arrays, never a proof of the Rust implementation.
-emission_target_alignment: legacy_prototype_pending_relock
+emission_target_alignment: testnet_v0_schedule
 emission_target: rfcs/specs/wave2-tier1-consensus.md
 rust_lean_equivalence: sample_vector_parity_only
 project: "post-quantum-reserve"
@@ -30,6 +30,8 @@ packages:
     mapped_rust_crate: crates/core-types
     vector_export_exe: export-vectors
     verified_vectors_file: vectors/verified_vectors.json
+    extra_vector_files:
+      - vectors/emission_vectors.json
     sparse_checkout_paths:
       - lean/CoreLemmas
       - lean/monetary-invariants
@@ -45,7 +47,8 @@ packages:
       - lean/monetary-invariants/MonetaryInvariants/MerkleProofs.lean
     scopes:
       abstract_transition: "Assumes valid transitions or spend batches over Nat. No node enforcement claim."
-      legacy_halving: "210000-block halvings, 50 PQR at height zero. Testnet v0 requires zero at genesis."
+      emission_schedule: "Wave 2 section 5 schedule for Testnet v0, over Nat. Mainnet parameters stay open (#126). Rust agrees on the 21 anchors; no proof about emission.rs (#113)."
+      emission_non_vacuity: "Nearby claims shown false, so each locked emission statement rules something out."
       joint_spending: "Off-chain research only. Exact maximum debit for supplied fixed offers and spent IDs. No proof of authority, record completeness, wallet behavior or Rust equivalence."
       abstract_merkle: "Binding assumes an injective compression function. Samples use testMixHash and do not establish Rust domain-separated leaf, node or padding behavior."
     theorems:
@@ -67,30 +70,156 @@ packages:
         scope: abstract_transition
         vector_samples: []
         status: verified
-      - id: epoch_subsidy_zero_after_33
-        symbol: MonetaryInvariants.epoch_subsidy_zero_after_33
-        statement_def: MonetaryInvariants.EpochSubsidyZeroAfter33Stmt
-        scope: legacy_halving
-        vector_samples: [emission_vectors]
+      - id: genesis_zero
+        symbol: MonetaryInvariants.genesis_zero
+        statement_def: MonetaryInvariants.GenesisZeroStmt
+        scope: emission_schedule
+        vector_samples: [emission]
         status: verified
-      - id: cumulative_epoch_supply_le_cap
-        symbol: MonetaryInvariants.cumulative_epoch_supply_le_cap
-        statement_def: MonetaryInvariants.CumulativeEpochSupplyLeCapStmt
-        scope: legacy_halving
-        vector_samples: [emission_vectors]
+      - id: supply_strict_cap
+        symbol: MonetaryInvariants.supply_strict_cap
+        statement_def: MonetaryInvariants.SupplyStrictCapStmt
+        scope: emission_schedule
+        vector_samples: [emission]
         status: verified
-      - id: cumulative_block_supply_eq_partial
-        symbol: MonetaryInvariants.cumulative_block_supply_eq_partial
+      - id: supply_monotone
+        symbol: MonetaryInvariants.supply_monotone
+        statement_def: MonetaryInvariants.SupplyMonotoneStmt
+        scope: emission_schedule
+        vector_samples: [emission]
+        status: verified
+      - id: supply_telescopes
+        symbol: MonetaryInvariants.supply_telescopes
+        statement_def: MonetaryInvariants.SupplyTelescopesStmt
+        scope: emission_schedule
+        vector_samples: [emission]
+        status: verified
+      - id: subsidy_almost_antitone
+        symbol: MonetaryInvariants.subsidy_almost_antitone
+        statement_def: MonetaryInvariants.SubsidyAlmostAntitoneStmt
+        scope: emission_schedule
+        vector_samples: [emission]
+        status: verified
+      - id: dyadic_milestones
+        symbol: MonetaryInvariants.dyadic_milestones
+        statement_def: MonetaryInvariants.DyadicMilestonesStmt
+        scope: emission_schedule
+        vector_samples: [emission]
+        status: verified
+      - id: u64_plateau
+        symbol: MonetaryInvariants.u64_plateau
+        statement_def: MonetaryInvariants.U64PlateauStmt
+        scope: emission_schedule
+        vector_samples: [emission]
+        status: verified
+      - id: final_plateau
+        symbol: MonetaryInvariants.final_plateau
+        statement_def: MonetaryInvariants.FinalPlateauStmt
+        scope: emission_schedule
+        vector_samples: [emission]
+        status: verified
+      - id: quotient_check
+        symbol: MonetaryInvariants.quotient_check
+        statement_def: MonetaryInvariants.QuotientCheckStmt
+        scope: emission_schedule
+        vector_samples: [emission]
+        status: verified
+      - id: intermediate_width
+        symbol: MonetaryInvariants.intermediate_width
+        statement_def: MonetaryInvariants.IntermediateWidthStmt
+        scope: emission_schedule
+        vector_samples: [emission]
+        status: verified
+      - id: shifted_schedule_pays_genesis
+        symbol: MonetaryInvariants.shifted_schedule_pays_genesis
         source: lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
         spec_locked: false
-        scope: legacy_halving
-        vector_samples: [emission_vectors]
+        scope: emission_non_vacuity
+        vector_samples: []
         status: verified
-      - id: cumulative_block_supply_le_cap
-        symbol: MonetaryInvariants.cumulative_block_supply_le_cap
-        statement_def: MonetaryInvariants.CumulativeBlockSupplyLeCapStmt
-        scope: legacy_halving
-        vector_samples: [emission_vectors]
+      - id: strict_cap_is_tight
+        symbol: MonetaryInvariants.strict_cap_is_tight
+        source: lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
+        spec_locked: false
+        scope: emission_non_vacuity
+        vector_samples: []
+        status: verified
+      - id: supply_not_strictly_monotone
+        symbol: MonetaryInvariants.supply_not_strictly_monotone
+        source: lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
+        spec_locked: false
+        scope: emission_non_vacuity
+        vector_samples: []
+        status: verified
+      - id: telescoping_needs_first_block
+        symbol: MonetaryInvariants.telescoping_needs_first_block
+        source: lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
+        spec_locked: false
+        scope: emission_non_vacuity
+        vector_samples: []
+        status: verified
+      - id: subsidy_not_antitone
+        symbol: MonetaryInvariants.subsidy_not_antitone
+        source: lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
+        spec_locked: false
+        scope: emission_non_vacuity
+        vector_samples: []
+        status: verified
+      - id: almost_antitone_needs_positive_height
+        symbol: MonetaryInvariants.almost_antitone_needs_positive_height
+        source: lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
+        spec_locked: false
+        scope: emission_non_vacuity
+        vector_samples: []
+        status: verified
+      - id: dyadic_fails_at_fifteen
+        symbol: MonetaryInvariants.dyadic_fails_at_fifteen
+        source: lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
+        spec_locked: false
+        scope: emission_non_vacuity
+        vector_samples: []
+        status: verified
+      - id: zero_subsidy_is_not_final
+        symbol: MonetaryInvariants.zero_subsidy_is_not_final
+        source: lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
+        spec_locked: false
+        scope: emission_non_vacuity
+        vector_samples: []
+        status: verified
+      - id: u64_plateau_starts_at_final_height
+        symbol: MonetaryInvariants.u64_plateau_starts_at_final_height
+        source: lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
+        spec_locked: false
+        scope: emission_non_vacuity
+        vector_samples: []
+        status: verified
+      - id: u64_plateau_needs_bound
+        symbol: MonetaryInvariants.u64_plateau_needs_bound
+        source: lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
+        spec_locked: false
+        scope: emission_non_vacuity
+        vector_samples: []
+        status: verified
+      - id: final_plateau_starts_at_final_height
+        symbol: MonetaryInvariants.final_plateau_starts_at_final_height
+        source: lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
+        spec_locked: false
+        scope: emission_non_vacuity
+        vector_samples: []
+        status: verified
+      - id: quotient_check_rejects_offset_schedule
+        symbol: MonetaryInvariants.quotient_check_rejects_offset_schedule
+        source: lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
+        spec_locked: false
+        scope: emission_non_vacuity
+        vector_samples: []
+        status: verified
+      - id: u64_intermediates_overflow
+        symbol: MonetaryInvariants.u64_intermediates_overflow
+        source: lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
+        spec_locked: false
+        scope: emission_non_vacuity
+        vector_samples: []
         status: verified
       - id: joint_maximum_exact
         symbol: JointSpend.maximum_exact

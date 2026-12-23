@@ -12,3 +12,9 @@ fn refuses_without_the_counting_allocator() {
 fn allocations_refuses_without_the_counting_allocator() {
     let _ = work_harness::allocations(|| vec![0u8; 10]);
 }
+
+#[test]
+#[should_panic(expected = "add work_harness::count_allocations!(); to this test file")]
+fn peak_memory_refuses_to_run_without_the_counting_allocator() {
+    let _ = work_harness::peak_memory(|| vec![0u8; 10]);
+}

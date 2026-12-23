@@ -1391,7 +1391,12 @@ fn examined_bytes_have_a_cap() {
     // One unkept transaction repeated across 3 scanned script histories is
     // downloaded once (`sync_total = honest_bytes + noise_len`) and examined
     // three times (`examined_total = honest_bytes + 3 * noise_len`).
-    let (noise_id, noise_raw) = spender(&[0xaa; 32], 0, 7);
+    // It has a signature's worth of bytes, so that it counts for its size.
+    let (_, unsigned) = spender(&[0xaa; 32], 0, 7);
+    let mut noise = aegis_check::tx::parse_tx(&unsigned, false).unwrap();
+    noise.inputs[0].script_sig = vec![0x30; 107];
+    let noise_id = hash_to_display_hex(&noise.txid());
+    let noise_raw = noise.serialize();
     let noise_len = noise_raw.len();
     let sync_total = honest_bytes + noise_len;
     let examined_total = honest_bytes + 3 * noise_len;
@@ -2112,7 +2117,7 @@ fn electrum_broadcast_verifies_raw_tx_boundaries_and_server_echoed_txid() {
             assert_eq!(v["method"], "blockchain.transaction.broadcast");
             Ok(())
         }
-        fn recv(&mut self) -> Result<String, Error> {
+        fn recv(&mut self, _max: usize) -> Result<String, Error> {
             if self.0.starts_with("V:") {
                 let rest = self.0.split_off(2);
                 self.0 = rest;

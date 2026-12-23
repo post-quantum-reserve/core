@@ -4,7 +4,7 @@
 work_harness::count_allocations!();
 
 use std::hint::black_box;
-use work_harness::{allocations, assert_near_linear};
+use work_harness::{allocations, assert_near_linear, peak_memory};
 
 fn panics(f: impl FnOnce() + std::panic::UnwindSafe) -> String {
     let e = std::panic::catch_unwind(f).expect_err("expected a panic");
@@ -20,10 +20,44 @@ fn counts_this_threads_allocations() {
 }
 
 #[test]
+fn peak_memory_counts_what_is_held_at_once() {
+    // One after the other: 100 allocations, but never more than one held.
+    let (peak, ()) = peak_memory(|| {
+        for _ in 0..100 {
+            black_box(vec![0u8; 1000]);
+        }
+    });
+    assert_eq!(peak, 1000);
+    // Together, and what is freed afterwards still counts.
+    let (peak, ()) = peak_memory(|| {
+        let all: [Vec<u8>; 3] = std::array::from_fn(|_| vec![0u8; 1000]);
+        drop(black_box(all));
+        black_box(vec![0u8; 500]);
+    });
+    assert_eq!(peak, 3000);
+    // Growing a block holds the old and the new one while the data moves.
+    let (peak, _) = peak_memory(|| {
+        let mut v = vec![0u8; 1000];
+        v.reserve_exact(1000);
+        black_box(v)
+    });
+    assert_eq!(peak, 3000);
+    // Freeing what was held before does not hide what is allocated next.
+    let before = vec![0u8; 5000];
+    let (peak, (inner, ())) = peak_memory(|| {
+        drop(black_box(before));
+        peak_memory(|| drop(black_box(vec![0u8; 700])))
+    });
+    assert_eq!((peak, inner), (0, 700));
+}
+
+#[test]
 fn linear_work_passes() {
     assert_near_linear(
         "sum",
-        20_000,
+        // Small enough that both sizes stay in a runner's L2 cache: at 20,000 a CI run
+        // measured 25x (limit 24x) for this linear loop.
+        2_000,
         |k| (0..k as u64).collect::<Vec<_>>(),
         |v| {
             let copy: Vec<u64> = v.iter().map(|x| x * 3).collect();

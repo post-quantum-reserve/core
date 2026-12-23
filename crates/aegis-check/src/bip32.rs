@@ -12,6 +12,7 @@ use ripemd::Ripemd160;
 use sha2::{Digest, Sha256, Sha512};
 
 use crate::rules::{Account, Chain, DerivedKey, KeyOrigin, PerChain, ScriptKind};
+use crate::tx::sha256d;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bip32Error {
@@ -88,6 +89,25 @@ pub(crate) fn tagged_hash(tag: &[u8], msg: &[u8]) -> [u8; 32] {
 }
 
 impl Xpub {
+    /// The fields of a 78-byte BIP 32 serialization, as `GLOBAL_XPUB` carries
+    /// it. Nothing is judged, not even that the key is a curve point.
+    pub(crate) fn from_bytes(body: &[u8]) -> Option<Xpub> {
+        let body: &[u8; 78] = body.try_into().ok()?;
+        let mut x = Xpub {
+            version: [0; 4],
+            depth: body[4],
+            parent_fingerprint: [0; 4],
+            child_number: u32::from_be_bytes([body[9], body[10], body[11], body[12]]),
+            chain_code: [0; 32],
+            key: [0; 33],
+        };
+        x.version.copy_from_slice(&body[..4]);
+        x.parent_fingerprint.copy_from_slice(&body[5..9]);
+        x.chain_code.copy_from_slice(&body[13..45]);
+        x.key.copy_from_slice(&body[45..78]);
+        Some(x)
+    }
+
     /// Parse a Base58Check extended public key (any network's version bytes:
     /// `xpub`, `tpub`, `zpub`, `vpub` and so on). The version is kept, not judged.
     pub fn parse(s: &str) -> Result<Xpub, Bip32Error> {
@@ -101,21 +121,10 @@ impl Xpub {
             return Err(Bip32Error::Length);
         }
         let (body, check) = raw.split_at(78);
-        if Sha256::digest(Sha256::digest(body))[..4] != *check {
+        if sha256d(body)[..4] != *check {
             return Err(Bip32Error::Checksum);
         }
-        let mut x = Xpub {
-            version: [0; 4],
-            depth: body[4],
-            parent_fingerprint: [0; 4],
-            child_number: u32::from_be_bytes([body[9], body[10], body[11], body[12]]),
-            chain_code: [0; 32],
-            key: [0; 33],
-        };
-        x.version.copy_from_slice(&body[..4]);
-        x.parent_fingerprint.copy_from_slice(&body[5..9]);
-        x.chain_code.copy_from_slice(&body[13..45]);
-        x.key.copy_from_slice(&body[45..78]);
+        let x = Xpub::from_bytes(body).ok_or(Bip32Error::Length)?;
         // BIP 32 test vector 5: a master key has no parent and no index.
         if x.depth == 0 && (x.parent_fingerprint != [0; 4] || x.child_number != 0) {
             return Err(Bip32Error::BadKey);
@@ -145,7 +154,7 @@ impl Xpub {
             Hmac::<Sha512>::new_from_slice(&self.chain_code).map_err(|_| Bip32Error::BadKey)?;
         mac.update(&self.key);
         mac.update(&i.to_be_bytes());
-        let out = mac.finalize().into_bytes();
+        let out: [u8; 64] = mac.finalize().into_bytes().into();
         let mut il = [0u8; 32];
         il.copy_from_slice(&out[..32]);
         let tweak: Scalar =
