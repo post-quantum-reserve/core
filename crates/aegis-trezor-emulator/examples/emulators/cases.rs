@@ -247,11 +247,17 @@ fn payments(x: &Expected, port: u16, kind: ScriptKind) {
     let yes = |s: &Screen| Owner::default().act(s);
     let a = account(&mut e, kind);
     let w = wallet(&a);
+    // The payee is shown in groups of four characters.
+    let grouped = |o: &Outcome| {
+        let group = |s: &Screen| s.button.code == Some(OUTPUT) && s.has(r#""bcrt""#);
+        assert!(o.screens.iter().any(group), "{:?}", o.screens);
+    };
     let payee = "bcrt1qqypqxpq9qcrsszg2pvxq6rs0zqg3yyc5phstwt";
 
     let p = with_change(&a);
     let o = sign(&mut e, &p, &mut { yes });
     signed(&o, &p);
+    grouped(&o);
     let change = address(REGTEST, &w.script(1, 3)).unwrap();
     assert!(o.shows(OUTPUT, payee), "{:?}", o.screens);
     assert!(o.text(OUTPUT).contains("0.0005REGTEST"), "{:?}", o.screens);
@@ -264,6 +270,7 @@ fn payments(x: &Expected, port: u16, kind: ScriptKind) {
     p.unsigned.outputs[0].value = 108_000;
     let o = sign(&mut e, &p, &mut { yes });
     signed(&o, &p);
+    grouped(&o);
     assert!(o.shows(OUTPUT, payee), "{:?}", o.screens);
     assert!(o.text(OUTPUT).contains("0.00108REGTEST"), "{:?}", o.screens);
 
@@ -271,6 +278,7 @@ fn payments(x: &Expected, port: u16, kind: ScriptKind) {
     let p = move_to_self(&w, 5);
     let o = sign(&mut e, &p, &mut { yes });
     signed(&o, &p);
+    grouped(&o);
     assert!(o.shows(OUTPUT, known(kind, false)[1]), "{:?}", o.screens);
 }
 
