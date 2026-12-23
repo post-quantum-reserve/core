@@ -104,6 +104,28 @@ Consensus code (anything in `crates/node/` or workspace dependencies deciding bl
 | **A5** | **Consensus implementation & encoding bugs** | Panics/DoS, integer overflow, debug/release divergence, non-canonical encodings, Merkle forgery (`crates/core-types/`, `crates/node/`) | Release-checked arithmetic and canonical decoders (`from_canonical`), domain-separated depth-checked Merkle, Lean specs/proofs (`G2`), debug + release tests (`G3`). |
 | **A6** | **Verification-gate, Lean-soundness & CI supply-chain attacker** | `G0`–`G3` bypass, `*Spec.lean` weakening/vacuity, GitHub Actions script injection / `pull_request_target` abuse, malicious `build.rs`/proc-macro/`lakefile`, candidate-controlled policy scripts, PR prompt injection | `G1` locked-path enforcement and `G2` Lake discovery/`lake exe axioms` (fail-closed against malicious PRs only when the enforcing workflow and checker execute from a trusted base ref treating the candidate tree strictly as data), `cargo deny` (`G0`), read-only `pull_request` permissions, `scripts/generate_leaderboard.py --check`. |
 
+### Named threat: one farm gets the first chips (exclusive first-batch chip capture)
+
+**What happens.** The first dedicated chips for `SHA3-256(0x07 ‖ BLAKE3(header_144B))` go to a single operator, because it designed them privately or bought the whole first batch. Everyone else still mines on GPUs and FPGAs. If the operator's hashrate exceeds everyone else's combined, it finds most blocks, collects most of the new coins, and can censor or reorganise the chain until enough competing hashrate arrives.
+
+**Why A1 does not cover it.** A1 is rented, general-purpose hardware with no sunk cost, used for hours. This operator owns single-purpose hardware and can hold its lead for months. Its sunk cost is a reason not to destroy the coin's value. It is no protection against concentrated issuance or censorship.
+
+**Why it is plausible.**
+
+- With the current inputs of [`a1_rental.rs`](../crates/adversary-sim/src/a1_rental.rs), a dedicated chip does at least 50 times the hashes per watt of a GPU and at least 6 times those of an FPGA `[estimate]`. An operator with `M` times the hashrate of all other miners finds about `M / (M + 1)` of the blocks if it mines honestly `[computed]`. Once `M > 1` it can ignore rival blocks and take all of them.
+- Tari is a recent parallel. Its mainnet [went live on 6 May 2025](https://github.com/tari-project/universe/blob/main/CHANGELOG.md), and one maker [announced the first dedicated chip](https://www.goldshell.com/goldshell-to-launch-the-first-asic-miner-for-tari-xtm) for its SHA3-based mining lane in September 2025. That machine cannot mine PQR, whose proof of work has a BLAKE3 step. The example shows how soon chips can follow a launch. It does not show that one farm captured them.
+
+**What limits it, and what does not.**
+
+| Measure | Effect on this threat |
+| --- | --- |
+| ASERT difficulty (`T = 120 s`, half-life 172,800 s) | Keeps total issuance near schedule: when an operator with `M` times everyone else's hashrate joins and stays, about `1,440 · log2(M + 1)` blocks are brought forward in total `[computed]`. It does not change the operator's share of blocks. |
+| Conservative `GENESIS_NBITS` (`F_safety ≥ 10`) | Limits early blocks at launch. No effect on share. |
+| `BLAKE3` step in the proof of work | Stops chips built for plain SHA3-256 coins from mining PQR. It does not stop a chip built for PQR. |
+| Open RTL, FPGA and GPU kernels before launch (#95) | The main mitigation, not yet built. It lowers the design cost for a second supplier and narrows the gap between private and public miners. It does not give anyone foundry capacity or an equal place in the queue. |
+
+**Residual risk.** Consensus cannot prevent this or reliably detect it, because an operator can spread its blocks over many `miner_tag` values and addresses. How many coins are exposed depends on how long the lead lasts and on the emission schedule (#126).
+
 ---
 
 ## 5. High-Priority Review Areas (What to Flag)
