@@ -702,16 +702,25 @@ theorem roundtrip_large {e m : Nat} (he : 3 ≤ e) (h0 : 0 < m) (hm : m < 2 ^ 23
           show 3 - j + (e - 3 + j - 3) + j - 3 = e - 3 + j - 3 by omega,
           Nat.mul_div_cancel _ (Nat.pow_pos (by decide))]
     rw [compress_eq (by omega) hlo hhi, hc]
+  -- Without the subtraction the arithmetic proofs stay small enough for every replay kernel.
+  obtain ⟨q, rfl⟩ : ∃ q, e = q + 3 := ⟨e - 3, by omega⟩
+  simp only [Nat.add_sub_cancel] at key ⊢
   by_cases h2 : 65536 ≤ m
   · rw [key 3 (by decide) (by decide) (by simpa using h2) (by simp; omega)]
     simp only [Nat.sub_self, Nat.pow_zero, Nat.mul_one]
     rw [ite_eq_left hm]
     omega
   · by_cases h1 : 256 ≤ m
-    · rw [key 2 (by decide) (by decide) (by simpa using h1) (by simp; omega)]
-      split <;> omega
-    · rw [key 1 (by decide) (by decide) (by simp; omega) (by simp; omega)]
-      split <;> omega
+    · rw [key 2 (by decide) (by decide) (by simpa using h1) (by simp; omega),
+        show 256 ^ (3 - 2) = 256 by decide]
+      by_cases hc : m * 256 < 2 ^ 23
+      · rw [ite_eq_left hc]; omega
+      · rw [ite_eq_right hc, Nat.mul_div_cancel _ (by decide)]; omega
+    · rw [key 1 (by decide) (by decide) (by simp; omega) (by simp; omega),
+        show 256 ^ (3 - 1) = 65536 by decide]
+      by_cases hc : m * 65536 < 2 ^ 23
+      · rw [ite_eq_left hc]; omega
+      · rw [ite_eq_right hc, show m * 65536 / 256 = m * 256 by omega]; omega
 
 theorem roundtrip_two {m : Nat} (hm : m < 2 ^ 23) :
     compress (m / 256) = m + 2 ^ 24 * 2 ↔ 32768 ≤ m ∧ m % 256 = 0 := by
