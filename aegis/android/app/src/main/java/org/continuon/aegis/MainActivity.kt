@@ -598,6 +598,8 @@ class MainActivity : Activity() {
 
     internal fun summary(psbt: ByteArray, intended: String): Unit = page {
         val s = Aegis.check(psbt, intended)
+        // What the payment had to be, for the evidence (§7 step 1).
+        if (intended.isNotEmpty()) s.put("intended", JSONObject(intended))
         val decision = s.getString("decision")
         title(decision)
         val findings = s.optJSONArray("findings") ?: JSONArray()
@@ -799,7 +801,8 @@ class MainActivity : Activity() {
         text(r.getString("history_note"), color = if (r.getBoolean("history_gap")) Ui.AMBER else Color.BLACK)
         if (!r.isNull("unsaved_note")) text(r.getString("unsaved_note"), color = Ui.RED)
         val tx = r.getString("tx")
-        text("Aegis does not broadcast. Hand the transaction back to your wallet to send it.")
+        if (r.optBoolean("built")) sendOffer(this, txid, returned)
+        else text("Aegis sends only payments it created. Hand the transaction back to your wallet to send it.")
         text(tx, mono = true, size = 10f)
         val img = ImageView(this@MainActivity)
         add(img, dp(360))

@@ -296,3 +296,15 @@ pub fn earlier(e: Option<Earlier>, old: bool) -> String {
     }
     s
 }
+
+/// Why a scanned payment request cannot be used.
+pub(crate) fn request_error(e: aegis_qr::bip21::Bip21Error) -> &'static str {
+    use aegis_qr::bip21::Bip21Error::*;
+    match e {
+        UnsupportedRequiredParam => "The request needs something Aegis does not support.",
+        DuplicateParam => "The request has more than one amount, or repeats another field.",
+        InvalidAmount | ZeroAmount | AmountOutOfRange => "The request's amount cannot be read.",
+        EmptyOrInvalidAddress => "Not a valid address in the request.",
+        Size | Syntax | PercentEncoding => "This payment request cannot be read.",
+    }
+}

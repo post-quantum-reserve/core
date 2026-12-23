@@ -252,6 +252,7 @@ pub mod aegis_jni::ffi
 #[no_mangle] pub system fn aegis_jni::ffi::Java_org_continuon_aegis_Native_appSyncPlan<'l>(jni::wrapper::jnienv::JNIEnv<'l>, jni::wrapper::objects::jclass::JClass<'l>, jni_sys::jlong) -> jni_sys::jstring
 #[no_mangle] pub system fn aegis_jni::ffi::Java_org_continuon_aegis_Native_appView<'l>(jni::wrapper::jnienv::JNIEnv<'l>, jni::wrapper::objects::jclass::JClass<'l>, jni_sys::jlong, jni_sys::jlong, jni_sys::jlong) -> jni_sys::jstring
 #[no_mangle] pub system fn aegis_jni::ffi::Java_org_continuon_aegis_Native_bbqrFrames<'l>(jni::wrapper::jnienv::JNIEnv<'l>, jni::wrapper::objects::jclass::JClass<'l>, jni::wrapper::objects::jprimitive_array::JByteArray<'l>, jni_sys::jboolean, jni_sys::jint) -> jni_sys::jstring
+#[no_mangle] pub system fn aegis_jni::ffi::Java_org_continuon_aegis_Native_chainBroadcast<'l>(jni::wrapper::jnienv::JNIEnv<'l>, jni::wrapper::objects::jclass::JClass<'l>, jni::wrapper::objects::jstring::JString<'l>, jni::wrapper::objects::jstring::JString<'l>, jni::wrapper::objects::jprimitive_array::JByteArray<'l>, jni::wrapper::objects::jobject::JObject<'l>) -> jni_sys::jstring
 #[no_mangle] pub system fn aegis_jni::ffi::Java_org_continuon_aegis_Native_chainSync<'l>(jni::wrapper::jnienv::JNIEnv<'l>, jni::wrapper::objects::jclass::JClass<'l>, jni::wrapper::objects::jstring::JString<'l>, jni::wrapper::objects::jstring::JString<'l>, jni::wrapper::objects::jprimitive_array::JByteArray<'l>, jni_sys::jlong, jni::wrapper::objects::jobject::JObject<'l>) -> jni_sys::jstring
 #[no_mangle] pub system fn aegis_jni::ffi::Java_org_continuon_aegis_Native_freshChain(jni::wrapper::jnienv::JNIEnv<'_>, jni::wrapper::objects::jclass::JClass<'_>, jni::wrapper::objects::jstring::JString<'_>, jni_sys::jlong) -> jni_sys::jboolean
 #[no_mangle] pub system fn aegis_jni::ffi::Java_org_continuon_aegis_Native_lastError<'l>(jni::wrapper::jnienv::JNIEnv<'l>, jni::wrapper::objects::jclass::JClass<'l>) -> jni_sys::jstring
@@ -307,6 +308,7 @@ pub trait aegis_jni::sync::Link
 pub fn aegis_jni::sync::Link::read(&mut self, usize) -> core::option::Option<alloc::vec::Vec<u8>>
 pub fn aegis_jni::sync::Link::save(&mut self, &[u8]) -> bool
 pub fn aegis_jni::sync::Link::write(&mut self, &[u8]) -> bool
+pub fn aegis_jni::sync::broadcast<L: aegis_jni::sync::Link>(&mut L, &aegis_jni::sync::Plan, &aegis_jni::sync::Settings, &[u8]) -> serde_json::value::Value
 pub fn aegis_jni::sync::sync<L: aegis_jni::sync::Link>(&mut L, &aegis_jni::sync::Plan, &aegis_jni::sync::Settings, core::option::Option<&[u8]>, u64) -> alloc::string::String
 pub mod aegis_jni::trezor
 pub struct aegis_jni::trezor::Trezor

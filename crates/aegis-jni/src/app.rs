@@ -26,6 +26,7 @@ use aegis_check::psbt::{decode, non_witness_utxos, DecodeResult};
 use aegis_check::relay::rebuild_bytes;
 use aegis_qr::account::{bare_key_script, base58check_encode, AccountProgress, AccountScanner, AccountScript, EnrolledAccount};
 use aegis_qr::bbqr::{is_bbqr, BbqrDecoder, BbqrError};
+use aegis_qr::bip21::{is_bip21, parse_bip21};
 use aegis_qr::ur::UrEncoder;
 use aegis_qr::MAX_MESSAGE_LEN;
 use aegis_check::rules::{
@@ -1095,8 +1096,8 @@ impl App {
                 let s = summarize(&ctx, &p, self.network());
                 if matches!(s.decision, Decision::Matched | Decision::Wait) {
                     return hold(
-                        "This payment was already confirmed with a different payee or amount. \
-                         Check it without a new amount, or cancel it first.",
+                        "This payment was already confirmed, but not against this payee, amount or request. \
+                         Check it without them, or cancel it first.",
                     );
                 }
                 return with_earlier(left(&ctx, &s), &st, &p, now);
@@ -1178,28 +1179,22 @@ impl App {
     pub fn pay_request(&self, text: &str) -> Value {
         let read = || -> R<Value> {
             let text = text.trim();
-            let (addr, query) = match text.split_once(':') {
-                Some((s, rest)) if s.eq_ignore_ascii_case("bitcoin") => rest.split_once('?').unwrap_or((rest, "")),
-                Some(_) => return Err("This is not a Bitcoin payment request.".into()),
-                None => (text, ""),
+            let (addr, sats) = if is_bip21(text) {
+                let r = parse_bip21(text).map_err(describe::request_error)?;
+                (r.address, r.amount_sats)
+            } else if text.contains(':') {
+                return Err("This is not a Bitcoin payment request.".into());
+            } else {
+                (text.to_string(), None)
             };
-            let mut sats = None;
-            for (k, v) in query.split('&').filter(|x| !x.is_empty()).map(|x| x.split_once('=').unwrap_or((x, ""))) {
-                let k = k.to_ascii_lowercase();
-                if k == "amount" {
-                    let n = decimal(v, 8).filter(|n| *n > 0).ok_or("The request's amount cannot be read.")?;
-                    if sats.replace(n).is_some() {
-                        return Err("The request has more than one amount.".into());
-                    }
-                } else if k.starts_with("req-") {
-                    // BIP 21: a wallet that does not know it must refuse.
-                    return Err("The request needs something Aegis does not support.".into());
-                }
-            }
-            let script = address_script(self.network(), addr)?;
-            let payee = self.state.payees.iter().find(|e| e.addresses.iter().any(|a| a.script == script)).ok_or(
-                "This address is not in your payee book. Add the payee first. A payment to a new payee waits at least 24 hours.",
-            )?;
+            let script = address_script(self.network(), &addr)?;
+            let Some(payee) = self.state.payees.iter().find(|e| e.addresses.iter().any(|a| a.script == script)) else {
+                return Ok(json!({
+                    "result": "not_enrolled",
+                    "error": "This address is not in your payee book. Add the payee first. A payment to a new payee waits at least 24 hours.",
+                    "address": address(self.network(), &script).map(|a| grouped(&a)),
+                }));
+            };
             Ok(json!({
                 "result": "ok",
                 "payee": payee.name,
@@ -1746,6 +1741,8 @@ impl App {
         r["history_gap"] = json!(old || c.earlier.is_none_or(|e| e.unverified > 0));
         // Not a reason to withhold a payment that checks out.
         r["saved"] = json!(saved);
+        // The app offers to send only what it built (§3.5).
+        r["built"] = json!(self.extras.iter().any(|e| e.txid == txid && e.built));
         r["unsaved_note"] = json!((!saved).then_some(describe::KEYS_NOT_RECORDED));
         r
     }

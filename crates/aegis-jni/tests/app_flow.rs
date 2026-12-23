@@ -2743,7 +2743,8 @@ fn a_move_to_an_address_another_approval_reserves_is_refused() {
     assert_eq!(app.confirm_as(&mut m, &first, &c, NOW, MOVE, "MATCH")["result"], "show");
     assert_eq!(app.check_as(&second, &c, NOW, MOVE)["decision"], "REJECT");
     let r = app.confirm_as(&mut m, &second, &c, NOW, MOVE, "MATCH");
-    assert_eq!((&r["result"], &r["decision"]), (&Value::from("refused"), &Value::from("REJECT")), "{r}");
+    // The page then blames no computer.
+    assert_eq!((&r["result"], &r["decision"], &r["built"]), (&Value::from("refused"), &Value::from("REJECT"), &Value::from(true)), "{r}");
     assert_eq!(app.state.approvals.len(), 1);
 }
 
@@ -2920,6 +2921,9 @@ fn payment_requests_find_an_enrolled_payee() {
         (format!("bitcoin:{BOB}"), "not in your payee book"),
         (format!("bitcoin:{ALICE}?amount=1&amount=2"), "more than one amount"),
         (format!("bitcoin:{ALICE}?req-somethingyoudontunderstand=50"), "does not support"),
+        // The same in percent-encoding, which another wallet may decode.
+        (format!("bitcoin:{ALICE}?%72eq-somethingyoudontunderstand=50"), "cannot be read"),
+        (format!("bitcoin:{ALICE}?amount=21000000.00000001"), "amount cannot be read"),
         (format!("bitcoin:{ALICE}?amount=0"), "amount cannot be read"),
         (format!("bitcoin:{ALICE}?amount=1,5"), "amount cannot be read"),
         (format!("bitcoin:{ALICE}?amount=0.000000001"), "amount cannot be read"),
@@ -2930,6 +2934,8 @@ fn payment_requests_find_an_enrolled_payee() {
     ] {
         let r = app.pay_request(&uri);
         assert!(r["error"].as_str().unwrap().contains(why), "{uri}: {r}");
+        // Only a request that was read, for an unknown address, is a REJECT (§5.2).
+        assert_eq!(r["result"] == "not_enrolled", why == "not in your payee book", "{uri}: {r}");
     }
 }
 
