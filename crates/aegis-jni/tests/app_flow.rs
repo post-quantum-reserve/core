@@ -1633,6 +1633,86 @@ fn tightening_below_a_settled_loosening_is_not_a_loosening() {
     assert_eq!(app.view(now, mtp)["rules"]["payment_cap"], 500_000);
 }
 
+/// What real signers and Sparrow show when asked for the account (recorded,
+/// see the file's `source`). All of them held the same test wallet, so every
+/// export must give the key that Coldcard writes out as a plain descriptor.
+#[test]
+fn accounts_shown_by_real_signers_can_be_enrolled() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../aegis-cli/tests/data/signer_accounts.json");
+    let doc: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let exports = doc["exports"].as_array().unwrap();
+    assert_eq!(exports.len(), 16);
+    // Coldcard's own text, without the branches and the checksum.
+    let written = |script: &str| {
+        let e = exports
+            .iter()
+            .find(|e| e["program"] == "Coldcard Q Edge 6.6.2X" && e["script"] == script && e["form"] == "multipath")
+            .unwrap();
+        let text = e["frames"][0].as_str().unwrap();
+        parse_descriptor(&text.split("/<0;1>").next().map(|t| format!("{t})")).unwrap(), Network::Regtest).unwrap()
+    };
+    for e in exports {
+        let what = format!("{} {} {}", e["program"], e["script"], e["form"]);
+        let mut app = App::open(None, None).unwrap();
+        let frames = e["frames"].as_array().unwrap();
+        let mut last = Value::Null;
+        for (i, f) in frames.iter().enumerate() {
+            last = app.enroll_frame(f.as_str().unwrap());
+            let state = if i + 1 == frames.len() { "complete" } else { "incomplete" };
+            assert_eq!(last["state"], state, "{what}, frame {i}: {last}");
+        }
+        let found = last["descriptors"].as_array().unwrap();
+        assert_eq!(found.len(), 1, "{what}");
+        let descriptor = found[0].as_str().unwrap();
+        let got = parse_descriptor(descriptor, Network::Regtest).unwrap();
+        let want = written(e["script"].as_str().unwrap());
+        assert_eq!((got.kind, got.fingerprint, &got.account_path), (want.kind, want.fingerprint, &want.account_path), "{what}");
+        assert_eq!((got.xpub.key, got.xpub.chain_code), (want.xpub.key, want.xpub.chain_code), "{what}");
+        assert_eq!(app.enroll(&mut Mem::authed(), descriptor, Network::Regtest, NOW)["result"], "ok", "{what}");
+    }
+}
+
+#[test]
+fn an_account_scan_changes_nothing_and_refuses_what_it_cannot_enroll() {
+    let mut app = App::open(None, None).unwrap();
+    // A bare key takes its script type from the purpose in its origin.
+    let key = &DESCRIPTOR["wpkh(".len()..DESCRIPTOR.len() - "/<0;1>/*)".len()];
+    let r = app.enroll_frame(key);
+    assert_eq!(r["descriptors"], serde_json::json!([format!("wpkh({key})")]), "{r}");
+    assert!(app.enroll.is_none());
+    // Other purposes, no origin, a wrong depth, words and a private key.
+    for bad in [
+        key.replace("/84h/", "/49h/"),
+        key.replace("/84h/", "/44h/"),
+        key.replace("/84h/", "/48h/"),
+        key.replace("/84h/", "/84/"),
+        key.split_once(']').unwrap().1.to_string(),
+        "abandon abandon about".into(),
+    ] {
+        let r = app.enroll_frame(&bad);
+        assert_eq!(r["state"], "error", "{bad}: {r}");
+        assert!(!r.to_string().contains(&bad), "repeats the scan: {r}");
+    }
+    // The origin's path must still be the key's own when it is saved.
+    let r = app.enroll(&mut Mem::authed(), &key.replace("/84h/0h/0h]", "/84h/0h/1h]"), Network::Mainnet, NOW);
+    assert_eq!(r["result"], "error", "{r}");
+    // A zpub names P2WPKH, so it is not a Taproot account whatever its path says.
+    assert_eq!(app.enroll_frame(&key.replace("/84h/", "/86h/"))["state"], "error");
+    // A key that is not at the path beside it: too long a path, another account.
+    for path in ["/84h/0h/0h/0h]", "/84h/0h]", "/84h/0h/1h]"] {
+        for d in [key.replace("/84h/0h/0h]", path), DESCRIPTOR.replace("/84h/0h/0h]", path)] {
+            assert_eq!(app.enroll_frame(&d)["state"], "error", "{d}");
+        }
+    }
+    // Digits only: Rust's number parsers would take a plus sign.
+    for (from, to) in [("73c5da0a", "73c5da+a"), ("/84h/", "/+84h/"), ("/0h/0h]", "/+0h/0h]")] {
+        assert_eq!(app.enroll_frame(&DESCRIPTOR.replace(from, to))["state"], "error", "{to}");
+    }
+    // Pasted, a bare key is kept with the script type it was read as.
+    assert_eq!(app.enroll(&mut Mem::authed(), key, Network::Mainnet, NOW)["result"], "ok");
+    assert_eq!(app.enroll.as_ref().unwrap().descriptor, format!("wpkh({key})"));
+}
+
 // ------------------------------------------------------------ Exposed keys (§4.6)
 
 /// A transaction that spends `from` (with `witness`) to `outputs`.

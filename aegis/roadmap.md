@@ -28,7 +28,7 @@ Aegis v1 is the phone verifier in Relay mode with QR signers and with Trezor dev
 | Broadcast path | The phone can broadcast payments it created, through the owner's chain source ([phone-verifier.md §3.5](phone-verifier.md#35-payments-created-on-the-phone)). Decide whether scanned payments can use the same path or only the QR or hex return to the desktop wallet (§3.1 step 4) | Decided for created payments, open for scanned ones. The command-line checker can broadcast (#324); the app cannot |
 | Device run | Full Relay flow on a real phone on regtest and testnet | Not started |
 | Robustness | Timed hold survives reboot, clock change and app kill | Process death is covered by the [restart test](android/restart-test/README.md) on an emulator; reboot and clock change are not tested on a device |
-| Real signers | Sparrow and two QR signers end to end, for P2WPKH and P2TR key path; check that each signer accepts the rebuilt P2TR PSBT, which carries `WITNESS_UTXO` and no `NON_WITNESS_UTXO` (§3.1) | Not started with real signer software. Bitcoin Core signs a `WITNESS_UTXO`-only P2TR PSBT in the regtest recording (#286) |
+| Real signers | Sparrow and two QR signers end to end, for P2WPKH and P2TR key path; check that each signer accepts the rebuilt P2TR PSBT, which carries `WITNESS_UTXO` and no `NON_WITNESS_UTXO` (§3.1) | Done with Sparrow and the simulators of SeedSigner, Krux and Coldcard Q; every one that signs P2TR accepts it ([real-signers.md](real-signers.md)). Not yet run on real devices |
 | Trezor brief | [trezor/BRIEF.md](trezor/BRIEF.md) and its [provenance record](trezor/PROVENANCE.md) merged before any codec code is written; the maintainer determination in the record signed before codec code merges | Brief merged (#375, amended in #394 and #407); determination signed 23 December 2026 |
 | Trezor codec and signing exchange | New crate `aegis-trezor` with no USB code: signs P2WPKH and P2TR payments on the Safe 3 emulator and refuses malformed, unexpected or endless replies | [Built](../crates/aegis-trezor/README.md) (#409), tested against the recordings and a software device; not yet run on an emulator |
 | Trezor on Android | USB transport, enrollment from the device with a mandatory address comparison, signing screen, unplug and wrong-wallet handling; a real Safe 3 completes a test-network payment | USB transport, enrollment and signing built for the Safe 3 (#445, [android/README.md](android/README.md#trezor-over-usb-34)), tested with software devices only; a real Safe 3 has not been tried |
@@ -47,7 +47,6 @@ Aegis v1 is the phone verifier in Relay mode with QR signers and with Trezor dev
 
 **Also needed for version 1, with no row above and not in the app:**
 
-- Enrollment from a signer's account export (`ur:crypto-account`, `ur:crypto-hdkey`, BBQr or two-line descriptors, §4.1). The app takes one line of descriptor text, although `aegis-qr` reads the UR forms and the command-line checker accepts them.
 - Scanning a BIP 21 request as the intended payment of a scanned PSBT (§5.2). The app scans one only to create a payment itself (§3.5, #458); for a PSBT from a wallet it takes a typed payee name and amount.
 - Per-payee caps and wider address windows in the app (§4.2, §5.3). The checker has both; the Rules screen sets neither.
 - Proposing caps from history (§5.2). The app starts from fixed defaults.
