@@ -123,6 +123,7 @@ Properties proved in `AsertSpec.lean` / `AsertProofs.lean`: `compress(t)` encode
 - `InputWitness` starts with `template_tag: u8`. Testnet v0 admits only `0x00 => SingleSig { scheme_id: SchemeId (0x01 | 0x02), pubkey: BytesFixed<32>, signature: BytesFixed<7856> }` (`7,890 B`).
 - `TxWitness = VecBounded<1024, InputWitness>`. In `Transaction = (BaseTx, TxWitness)`, a dependent `refine` enforces `Coinbase ⇒ witness.len() == 0` (encoded `[0x00]`) and `Spend ⇒ witness.len() == inputs.len()`. There is no special-case coinbase `wtxid`.
 - `Block = header_144B ‖ compactSize(tx_count) ‖ Transaction_0 ‖ … ‖ Transaction_{tx_count−1}` with `1 ≤ tx_count ≤ 4,096`. `txs[0]` is the `Coinbase`, with contextual check `coinbase.block_height == candidate_height`. `txs[1..]` are `Spend`s executed left to right, with intra-tx and intra-block `OutPoint` uniqueness.
+- **Created `OutPoint`s:** a transaction that would create an `OutPoint` which is still unspent invalidates the block, because overwriting the entry would destroy its value. `SpendSpec.lean` (`CreatedFreshStmt`) proves that no valid chain reaches this case unless two of its distinct transactions share a `txid`, which is a `SHA3-256` collision.
 
 ### 4.3 Value conservation and height locks (candidate height `h_spend ≥ 1`)
 
