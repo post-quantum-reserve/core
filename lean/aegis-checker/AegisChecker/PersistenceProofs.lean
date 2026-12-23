@@ -25,7 +25,7 @@ theorem zip_map_fst_snd {α β : Type} :
 /-- What `decodePair` guarantees about the record and extra it returns. -/
 structure PairOk (ver : Nat) (r : RawApprovalEntry) (x : RawExtraEntry) (a : ApprovalRecord) (e : DecodedExtra) :
     Prop where
-  flags : ver = 2 → r.voidedFlag = none ∧ r.minedFlag = none
+  flags : ver ≠ 1 → r.voidedFlag = none ∧ r.minedFlag = none
   txid : a.txid = r.txid
   extra : e.txid = r.txid
   held : a.status = .held → e.exposed = false ∧
@@ -34,9 +34,10 @@ structure PairOk (ver : Nat) (r : RawApprovalEntry) (x : RawExtraEntry) (a : App
   cancel : e.cancelOnly = true → e.exposed = false ∧ (a.status = .held ∨ a.status = .mined)
   stored : StoredPairDecodes ver r x a e
 
-theorem parseStatus_v2 {name : String} {vf mf : Option Bool} {st : Status}
-    (h : parseStatus 2 name vf mf = .ok st) : vf = none ∧ mf = none := by
-  cases vf <;> cases mf <;> simp [parseStatus] at h ⊢
+theorem parseStatus_noFlags {ver : Nat} {name : String} {vf mf : Option Bool} {st : Status}
+    (h : parseStatus ver name vf mf = .ok st) (hv : ver ≠ 1) : vf = none ∧ mf = none := by
+  cases vf <;> cases mf <;> simp [parseStatus, hv] at h ⊢
+  all_goals (split at h <;> cases h)
 
 theorem verifyExposure_ok {t : Txid} {st : Status} {hold : Option HoldRecord}
     {x : RawExtraEntry} {exp : Bool} (h : verifyExposure t st hold x = .ok exp) :
@@ -130,7 +131,7 @@ theorem decodePair_ok {ver : Nat} {r : RawApprovalEntry} {x : RawExtraEntry}
       obtain ⟨st, exp, i, co, hp, hv, hi, rfl, rfl⟩ := tail
       have hvx := verifyExposure_ok hv
       have hco := intentStep_ok hi
-      refine ⟨fun h2 => parseStatus_v2 (h2 ▸ hp), rfl, rfl, fun hst => ?_, fun hst => ?_, hco, ?_⟩
+      refine ⟨fun hv => parseStatus_noFlags hp hv, rfl, rfl, fun hst => ?_, fun hst => ?_, hco, ?_⟩
       · obtain ⟨hs, he⟩ := hvx.1 hst
         obtain ⟨q, hq⟩ := Option.isSome_iff_exists.mp hs
         exact ⟨he, q, hq, hid q hq⟩
@@ -209,6 +210,25 @@ theorem mem_zip_of_eq_len {α β : Type} :
     · obtain ⟨y', hy'⟩ := mem_zip_of_eq_len h x' hx''
       exact ⟨y', by simp [hy']⟩
 
+theorem decodeGivenOut_ok {ver : Nat} {listed : Option (List Bytes)} {out : List Bytes}
+    (h : decodeGivenOut ver listed = .ok out) :
+    ((ver = 3 ∧ listed = some out) ∨ (ver ≠ 3 ∧ listed = none ∧ out = [])) ∧ out.Nodup := by
+  unfold decodeGivenOut at h
+  split at h
+  · split at h
+    · cases h
+    rename_i hv
+    split at h
+    · cases h
+    rename_i hd
+    cases h
+    exact ⟨Or.inl ⟨by simpa using hv, rfl⟩, hasNoDupBytes_nodup (by simpa using hd)⟩
+  · split at h
+    · cases h
+    rename_i hv
+    cases h
+    exact ⟨Or.inr ⟨by simpa using hv, rfl, rfl⟩, List.nodup_nil⟩
+
 theorem ledger_decoding_strictness : LedgerDecodingStrictnessStmt := by
   intro doc out hdec
   simp only [decodeLedger, bind, Except.bind, pure, Except.pure, throw, throwThe,
@@ -231,13 +251,17 @@ theorem ledger_decoding_strictness : LedgerDecodingStrictnessStmt := by
   split at hdec
   · cases hdec
   rename_i hdisj
+  split at hdec
+  · cases hdec
+  rename_i hgiven
   simp only [Except.ok.injEq] at hdec
   subst hdec
   have hlen' : doc.approvals.length = doc.extras.length := by simpa using hlen
   obtain ⟨hids, hfwd, hbwd⟩ := mapM_except_ok (k := fun rx => rx.1.txid) (g := fun ae => ae.1.txid)
     (fun rx ae h => (decodePair_ok (a := ae.1) (e := ae.2) h).txid) hmap
   refine ⟨?_, ?_, ?_, rfl, hasNoDupBytes_nodup (by simpa using hnd),
-    hasNoDupBytes_nodup (by simpa using hsp), ?_, by simp, ?_, hlen', ?_⟩
+    hasNoDupBytes_nodup (by simpa using hsp), ?_, by simp, ?_, hlen', ?_,
+    (decodeGivenOut_ok hgiven).2, ?_⟩
   · simp only [Bool.and_eq_true, bne_iff_ne, ne_eq] at hver
     omega
   · intro h2 r hr
@@ -261,6 +285,7 @@ theorem ledger_decoding_strictness : LedgerDecodingStrictnessStmt := by
     obtain ⟨⟨r, x⟩, -, h⟩ := hbwd (a, e) hm
     have hp := decodePair_ok h
     exact ⟨hp.txid.trans hp.extra.symm, hp.held, hp.shown, hp.cancel⟩
+  · exact (decodeGivenOut_ok hgiven).1
   · rw [zip_map_fst_snd]
     intro q hq
     exact (decodePair_ok (mapM_except_zip hmap q hq)).stored
@@ -542,6 +567,9 @@ def validV2Doc : RawLedgerDoc :=
     extras := [{ txid := sampleTxid, psbtTxid := some sampleTxid,
                  relayTxid := none, approvedTxid := none, psbtOutputs := [] }] }
 
+/-- `validV2Doc` as version 3, with one receive script given out. -/
+def validV3Doc : RawLedgerDoc := { validV2Doc with version := 3, givenOut := some [[0x01]] }
+
 def decodeAllowTombstonedLive (_ : RawLedgerDoc) : Except String DecodedLedger :=
   .ok { approvals := [{ txid := sampleTxid, confirmedAt := 100, debit := 5000,
                         paid := [], reserved := [], inputs := [], status := .released,
@@ -583,6 +611,9 @@ def decodeZeroDebit (_ : RawLedgerDoc) : Except String DecodedLedger := .ok (hel
 /-- Reads an unreadable instruction as "no instruction". -/
 def decodeForgetInstruction (_ : RawLedgerDoc) : Except String DecodedLedger :=
   .ok (heldLedger 5000 false)
+/-- Forgets which receive scripts were given out, so one could be offered twice as new. -/
+def decodeForgetGivenOut (doc : RawLedgerDoc) : Except String DecodedLedger :=
+  (decodeLedger doc).map (fun out => { out with givenOut := [] })
 
 /-- Accepts any config while a loosening is pending. -/
 def unchangedWhilePending (saved : ConfigSnapshot) (enroll : Option EnrollRecord)
@@ -655,6 +686,7 @@ def vaultWriteWhileFrozen (v0 : VaultState) (act : VaultAction) : VaultState × 
   | _ => vaultStep v0 act
 
 theorem decode_valid_v2_reachable : (decodeLedger validV2Doc).isOk = true := by decide +kernel
+theorem decode_valid_v3_reachable : (decodeLedger validV3Doc).isOk = true := by decide +kernel
 
 theorem decode_tombstoned_live_refuted : ¬ LedgerDecodingStrictnessFor decodeAllowTombstonedLive := by
   intro h
@@ -681,22 +713,36 @@ theorem decode_drop_approvals_refuted : ¬ LedgerDecodingStrictnessFor decodeDro
 
 theorem decode_ignore_exposure_refuted : ¬ LedgerDecodingStrictnessFor decodeIgnoreExposure := by
   intro h
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, hp⟩ := h shownHeldDoc _ rfl
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, hp⟩ := h shownHeldDoc _ rfl
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, hx, -⟩ := hp _ List.mem_cons_self
   cases (hx rfl).1
 
 theorem decode_zero_debit_refuted : ¬ LedgerDecodingStrictnessFor decodeZeroDebit := by
   intro h
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, hp⟩ := h validV2Doc _ rfl
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, hp⟩ := h validV2Doc _ rfl
   obtain ⟨-, -, -, -, hd, -⟩ := hp _ List.mem_cons_self
   cases hd
 
 theorem decode_forget_instruction_refuted :
     ¬ LedgerDecodingStrictnessFor decodeForgetInstruction := by
   intro h
-  obtain ⟨-, -, -, -, -, -, -, -, -, -, hp⟩ := h validV2Doc _ rfl
+  obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, hp⟩ := h validV2Doc _ rfl
   obtain ⟨-, -, -, -, -, -, -, -, -, -, -, -, -, -, hn, -⟩ := hp _ List.mem_cons_self
   cases hn rfl rfl
+
+theorem decode_forget_given_out_refuted : ¬ LedgerDecodingStrictnessFor decodeForgetGivenOut := by
+  intro h
+  cases hd : decodeLedger validV3Doc with
+  | error e =>
+    have := decode_valid_v3_reachable
+    rw [hd] at this
+    cases this
+  | ok out =>
+    obtain ⟨-, -, -, -, -, -, -, -, -, -, hg, -⟩ :=
+      h validV3Doc { out with givenOut := [] } (by simp only [decodeForgetGivenOut, hd]; rfl)
+    rcases hg with ⟨-, hg⟩ | ⟨hv, -⟩
+    · cases hg
+    · exact hv rfl
 
 theorem unchanged_while_pending_refuted :
     ¬ UnauthenticatedCommitPrefixFor unchangedWhilePending := by
@@ -801,6 +847,7 @@ theorem vault_keep_early_import_refuted :
 
 theorem persistence_statements_nonvacuous :
     (decodeLedger validV2Doc).isOk = true ∧
+    (decodeLedger validV3Doc).isOk = true ∧
     ¬ LedgerDecodingStrictnessFor decodeAllowTombstonedLive ∧
     ¬ LedgerDecodingStrictnessFor decodeAllowExposedCancelOnly ∧
     ¬ UnauthenticatedCommitPrefixFor unchangedAllowAll ∧
@@ -812,18 +859,20 @@ theorem persistence_statements_nonvacuous :
     ¬ LedgerDecodingStrictnessFor decodeIgnoreExposure ∧
     ¬ LedgerDecodingStrictnessFor decodeZeroDebit ∧
     ¬ LedgerDecodingStrictnessFor decodeForgetInstruction ∧
+    ¬ LedgerDecodingStrictnessFor decodeForgetGivenOut ∧
     ¬ TwoPhaseVaultCrashAndRollbackFor vaultTrustLeftoverMarker ∧
     ¬ TwoPhaseVaultCrashAndRollbackFor vaultReopenOnMatch ∧
     ¬ TwoPhaseVaultCrashAndRollbackFor vaultWriteWhileFrozen ∧
     ¬ TwoPhaseVaultCrashAndRollbackFor vaultImportAdoptsFile ∧
     ¬ TwoPhaseVaultCrashAndRollbackFor vaultKeepEarlyImport ∧
     ¬ TwoPhaseVaultCrashAndRollbackFor vaultAdoptAnyGeneration :=
-  ⟨decode_valid_v2_reachable,
+  ⟨decode_valid_v2_reachable, decode_valid_v3_reachable,
    decode_tombstoned_live_refuted, decode_exposed_cancel_only_refuted,
    unchanged_allow_all_refuted, unchanged_exact_only_refuted,
    vault_brick_on_crash_refuted, vault_unauthed_recover_refuted,
    decode_drop_approvals_refuted, unchanged_while_pending_refuted,
    decode_ignore_exposure_refuted, decode_zero_debit_refuted, decode_forget_instruction_refuted,
+   decode_forget_given_out_refuted,
    vault_trust_leftover_marker_refuted, vault_reopen_on_match_refuted,
    vault_write_while_frozen_refuted, vault_import_adopts_file_refuted,
    vault_keep_early_import_refuted, vault_adopt_any_generation_refuted⟩

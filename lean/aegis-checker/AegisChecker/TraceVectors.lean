@@ -649,6 +649,11 @@ def t0_refusals : StateTrace :=
         out := .err .scriptInUse, post := base, reserved := [] },
       { op := .addPayee wAccount "bob" (wpkh (tag .external) 23) .scanned day (clk now)
         out := .err .ownScript, post := base, reserved := [] },
+      -- An OP_RETURN output is not a standard payment script, so no payee can have it.
+      { op := .addPayee wAccount "bob" [0x6a] .scanned day (clk now)
+        out := .err .nonStandardScript, post := base, reserved := [] },
+      { op := .addAddress wAccount "payee" [0x6a] .scanned (clk now)
+        out := .err .nonStandardScript, post := base, reserved := [] },
       { op := .addAddress wAccount "nobody" bobScript .scanned (clk now)
         out := .err .unknownPayee, post := base, reserved := [] },
       { op := .confirm (at' now) { baseline with txVersion := 1 }
@@ -670,8 +675,8 @@ def stateTraces : List StateTrace := [
 
 /-- `expect = none` means the ledger is refused. `shared` marks the cases decided by
 the version, the status, the flags or a repeated txid alone. The CLI's state file has
-those in common with the app's ledger. It has no exposure data, and does not check
-the hold record or a repeated tombstone. -/
+those in common with the app's ledger, up to version 2. It has no exposure data, and
+does not check the hold record, a repeated tombstone or a repeated given-out script. -/
 structure LedgerDecodeCase where
   name : String
   shared : Bool := false
@@ -710,6 +715,9 @@ def oneOut (a : ApprovalRecord) (exposed : Bool) (cancelOnly : Bool := false) :
     Option DecodedLedger :=
   some { approvals := [a], spent := [], extras := [⟨a.txid, exposed, cancelOnly⟩] }
 
+def v3 (givenOut : Option (List Bytes)) : RawLedgerDoc :=
+  { one (rawV2 txA "released") (shown txA) (v := 3) with givenOut }
+
 def withScript (s : Bytes) : Intended := { fifty with script := some s }
 
 def ledgerCases : List LedgerDecodeCase := [
@@ -736,8 +744,10 @@ def ledgerCases : List LedgerDecodeCase := [
         extras := [⟨txA, false, false⟩, ⟨txB, true, false⟩, ⟨txC, true, false⟩,
                    ⟨txD, true, false⟩] } },
   -- Version, status and flags.
-  { name := "v3_unsupported", shared := true
-    doc := one (rawV2 txA "released") (shown txA) (v := 3), expect := none },
+  { name := "v0_unsupported", shared := true
+    doc := one (rawV2 txA "released") (shown txA) (v := 0), expect := none },
+  { name := "v4_unsupported", shared := true
+    doc := one (rawV2 txA "released") (shown txA) (v := 4), expect := none },
   { name := "v1_held_and_voided", shared := true
     doc := one (rawV1 txA "held" true false) (hidden txA) (v := 1), expect := none },
   { name := "v1_held_and_mined", shared := true
@@ -755,6 +765,27 @@ def ledgerCases : List LedgerDecodeCase := [
     expect := none },
   { name := "v2_unknown_status", shared := true
     doc := one (rawV2 txA "cancelled") (shown txA), expect := none },
+  -- Receive scripts given out: version 3 has the list, older versions must not.
+  { name := "v3_given_out_kept"
+    doc := v3 (some [bobScript, payeeScript])
+    expect := some
+      { approvals := [decoded txA .released], spent := [], givenOut := [bobScript, payeeScript]
+        extras := [⟨txA, true, false⟩] } },
+  { name := "v3_nothing_given_out"
+    doc := v3 (some []), expect := oneOut (decoded txA .released) true },
+  { name := "v3_without_given_out"
+    doc := v3 none, expect := none },
+  { name := "v3_repeated_given_out"
+    doc := v3 (some [bobScript, payeeScript, bobScript]), expect := none },
+  { name := "v3_with_false_flags"
+    doc := { v3 (some []) with approvals := [rawV1 txA "released" false false] }
+    expect := none },
+  { name := "v2_with_given_out"
+    doc := { v3 (some []) with version := 2 }, expect := none },
+  { name := "v1_with_given_out"
+    doc := { one (rawV1 txA "released" false false) (shown txA) (v := 1) with
+             givenOut := some [bobScript] }
+    expect := none },
   -- Repeated txids and missing data.
   { name := "duplicate_approval", shared := true
     doc := { version := 2, approvals := [rawV2 txA "released", rawV2 txA "released"]
@@ -841,7 +872,8 @@ def ledgerCases : List LedgerDecodeCase := [
     expect := none }]
 
 def ledgerEq (a b : DecodedLedger) : Bool :=
-  listEqBy recordEq a.approvals b.approvals && a.spent == b.spent && a.extras == b.extras
+  listEqBy recordEq a.approvals b.approvals && a.spent == b.spent && a.givenOut == b.givenOut &&
+    a.extras == b.extras
 
 def LedgerDecodeCase.passes (c : LedgerDecodeCase) : Bool :=
   match decodeLedger c.doc, c.expect with

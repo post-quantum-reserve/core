@@ -148,6 +148,8 @@ pub fn state(v: &Value) -> State {
     st.pending = pending(&v["pending"]);
     st.approvals = list(&v["approvals"], record);
     st.spent = list(&v["spent"], arr32);
+    // Not in the model. Two scripts in every state show that no operation touches them.
+    st.given_out = vec![vec![0, 20, 1], vec![0, 20, 0]];
     st
 }
 
@@ -211,6 +213,7 @@ fn outcome(v: &Value) -> Outcome {
                 "duplicate_name" => Error::DuplicateName,
                 "script_in_use" => Error::ScriptInUse,
                 "own_script" => Error::OwnScript,
+                "non_standard_script" => Error::NonStandardScript,
                 "cooling_off_too_short" => Error::CoolingOffTooShort,
                 "window_too_large" => Error::WindowTooLarge,
                 "clock_ahead" => Error::ClockAhead,
@@ -233,6 +236,8 @@ fn failed<E>(e: Error<E>) -> Outcome {
         Error::DuplicateName => Error::DuplicateName,
         Error::ScriptInUse => Error::ScriptInUse,
         Error::OwnScript => Error::OwnScript,
+        Error::NonStandardScript => Error::NonStandardScript,
+        Error::NoReceiveAddress => unreachable!("only give_out, not in the model, returns it"),
         Error::CoolingOffTooShort => Error::CoolingOffTooShort,
         Error::WindowTooLarge => Error::WindowTooLarge,
         Error::ClockAhead => Error::ClockAhead,
@@ -374,9 +379,9 @@ pub fn replay_state_traces<S: TraceStore>(store: &mut S) -> usize {
             }
         }
     }
-    // Every outcome and every error of `State` occurs in some trace.
+    // Every outcome and every error of the modelled operations occurs in some trace.
     let all = "cancelled changed clock_ahead cooling_off_too_short duplicate_name \
-               effective_at error held not_approvable not_held ok own_script script_in_use \
+               effective_at error held non_standard_script not_approvable not_held ok own_script script_in_use \
                show_qr spent store too_early unknown_payee window_too_large";
     assert_eq!(
         seen.iter().map(String::as_str).collect::<Vec<_>>(),

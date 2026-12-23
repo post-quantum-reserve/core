@@ -7046,6 +7046,73 @@
       "approvals": []},
      "reserved": [],
      "outcome":
+     {"tag": "error", "args": [{"tag": "non_standard_script", "args": []}]},
+     "op":
+     {"script": "6a",
+      "op": "add_payee",
+      "name": "bob",
+      "method": "scanned",
+      "cooling_off": 86400,
+      "clocks": {"phone": 1800000000, "mtp": 1800000000},
+      "account": 0}},
+    {"store": "commit_ok",
+     "state":
+     {"window": {"internal": 20, "external": 20},
+      "spent": [],
+      "rules":
+      {"payment_cap": 150000,
+       "month_cap": 1000000,
+       "fee_rate_cap": 25,
+       "fee_cap": 20000,
+       "day_cap": 300000,
+       "allow_rbf": true},
+      "pending": [],
+      "payees":
+      [{"name": "payee",
+        "month_cap": null,
+        "day_cap": null,
+        "cooling_off": 86400,
+        "cap": 100000,
+        "addresses":
+        [{"script": "00145555555555555555555555555555555555555555",
+          "method": "scanned",
+          "added_at": 1797408000}]}],
+      "approvals": []},
+     "reserved": [],
+     "outcome":
+     {"tag": "error", "args": [{"tag": "non_standard_script", "args": []}]},
+     "op":
+     {"script": "6a",
+      "op": "add_address",
+      "name": "payee",
+      "method": "scanned",
+      "clocks": {"phone": 1800000000, "mtp": 1800000000},
+      "account": 0}},
+    {"store": "commit_ok",
+     "state":
+     {"window": {"internal": 20, "external": 20},
+      "spent": [],
+      "rules":
+      {"payment_cap": 150000,
+       "month_cap": 1000000,
+       "fee_rate_cap": 25,
+       "fee_cap": 20000,
+       "day_cap": 300000,
+       "allow_rbf": true},
+      "pending": [],
+      "payees":
+      [{"name": "payee",
+        "month_cap": null,
+        "day_cap": null,
+        "cooling_off": 86400,
+        "cap": 100000,
+        "addresses":
+        [{"script": "00145555555555555555555555555555555555555555",
+          "method": "scanned",
+          "added_at": 1797408000}]}],
+      "approvals": []},
+     "reserved": [],
+     "outcome":
      {"tag": "error", "args": [{"tag": "unknown_payee", "args": []}]},
      "op":
      {"script": "00147777777777777777777777777777777777777777",
@@ -7944,6 +8011,7 @@
     ["ee00000000000000000000000000000000000000000000000000000000000000"],
     "shared": true,
     "name": "v2_every_status",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -7998,6 +8066,7 @@
     "expect":
     {"spent":
      ["ee00000000000000000000000000000000000000000000000000000000000000"],
+     "given_out": [],
      "extras":
      [{"txid":
        "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -8151,6 +8220,7 @@
     "spent": [],
     "shared": true,
     "name": "v1_every_status",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -8204,6 +8274,7 @@
       "dd00000000000000000000000000000000000000000000000000000000000000"}],
     "expect":
     {"spent": [],
+     "given_out": [],
      "extras":
      [{"txid":
        "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -8353,10 +8424,48 @@
       "hold": null,
       "debit": 51000,
       "confirmed_at": 1800000000}]},
-   {"version": 3,
+   {"version": 0,
     "spent": [],
     "shared": true,
-    "name": "v3_unsupported",
+    "name": "v0_unsupported",
+    "given_out": null,
+    "extras":
+    [{"txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "relay_txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "psbt_txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "psbt_outputs":
+      [{"value": 50000,
+        "script": "00145555555555555555555555555555555555555555"},
+       {"value": 149000,
+        "script": "0014c100000000000000000000000000000000000000"}],
+      "approved_txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000"}],
+    "expect": null,
+    "approvals":
+    [{"voided": null,
+      "txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "status": "released",
+      "reserved": ["0014c100000000000000000000000000000000000000"],
+      "release_at": 1800086400,
+      "paid": [["payee", 50000]],
+      "mined": null,
+      "intended": null,
+      "inputs":
+      [{"vout": 0,
+        "txid":
+        "0100000000000000000000000000000000000000000000000000000000000000"}],
+      "hold": null,
+      "debit": 51000,
+      "confirmed_at": 1800000000}]},
+   {"version": 4,
+    "spent": [],
+    "shared": true,
+    "name": "v4_unsupported",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -8393,6 +8502,7 @@
     "spent": [],
     "shared": true,
     "name": "v1_held_and_voided",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -8432,6 +8542,7 @@
     "spent": [],
     "shared": true,
     "name": "v1_held_and_mined",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -8471,6 +8582,7 @@
     "spent": [],
     "shared": true,
     "name": "v1_voided_and_mined",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -8507,6 +8619,7 @@
     "spent": [],
     "shared": true,
     "name": "v1_with_a_v2_status",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -8543,6 +8656,7 @@
     "spent": [],
     "shared": true,
     "name": "v1_without_flags",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -8579,6 +8693,7 @@
     "spent": [],
     "shared": true,
     "name": "v2_with_false_flags",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -8615,6 +8730,7 @@
     "spent": [],
     "shared": true,
     "name": "v2_with_one_flag",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -8651,6 +8767,7 @@
     "spent": [],
     "shared": true,
     "name": "v2_unknown_status",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -8683,10 +8800,321 @@
       "hold": null,
       "debit": 51000,
       "confirmed_at": 1800000000}]},
+   {"version": 3,
+    "spent": [],
+    "shared": false,
+    "name": "v3_given_out_kept",
+    "given_out":
+    ["00147777777777777777777777777777777777777777",
+     "00145555555555555555555555555555555555555555"],
+    "extras":
+    [{"txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "relay_txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "psbt_txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "psbt_outputs":
+      [{"value": 50000,
+        "script": "00145555555555555555555555555555555555555555"},
+       {"value": 149000,
+        "script": "0014c100000000000000000000000000000000000000"}],
+      "approved_txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000"}],
+    "expect":
+    {"spent": [],
+     "given_out":
+     ["00147777777777777777777777777777777777777777",
+      "00145555555555555555555555555555555555555555"],
+     "extras":
+     [{"txid":
+       "aa00000000000000000000000000000000000000000000000000000000000000",
+       "exposed": true,
+       "cancel_only": false}],
+     "approvals":
+     [{"txid":
+       "aa00000000000000000000000000000000000000000000000000000000000000",
+       "status": "released",
+       "reserved": ["0014c100000000000000000000000000000000000000"],
+       "release_at": 1800086400,
+       "paid": [["payee", 50000]],
+       "intended": null,
+       "inputs":
+       [{"vout": 0,
+         "txid":
+         "0100000000000000000000000000000000000000000000000000000000000000"}],
+       "hold": null,
+       "debit": 51000,
+       "confirmed_at": 1800000000}]},
+    "approvals":
+    [{"voided": null,
+      "txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "status": "released",
+      "reserved": ["0014c100000000000000000000000000000000000000"],
+      "release_at": 1800086400,
+      "paid": [["payee", 50000]],
+      "mined": null,
+      "intended": null,
+      "inputs":
+      [{"vout": 0,
+        "txid":
+        "0100000000000000000000000000000000000000000000000000000000000000"}],
+      "hold": null,
+      "debit": 51000,
+      "confirmed_at": 1800000000}]},
+   {"version": 3,
+    "spent": [],
+    "shared": false,
+    "name": "v3_nothing_given_out",
+    "given_out": [],
+    "extras":
+    [{"txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "relay_txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "psbt_txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "psbt_outputs":
+      [{"value": 50000,
+        "script": "00145555555555555555555555555555555555555555"},
+       {"value": 149000,
+        "script": "0014c100000000000000000000000000000000000000"}],
+      "approved_txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000"}],
+    "expect":
+    {"spent": [],
+     "given_out": [],
+     "extras":
+     [{"txid":
+       "aa00000000000000000000000000000000000000000000000000000000000000",
+       "exposed": true,
+       "cancel_only": false}],
+     "approvals":
+     [{"txid":
+       "aa00000000000000000000000000000000000000000000000000000000000000",
+       "status": "released",
+       "reserved": ["0014c100000000000000000000000000000000000000"],
+       "release_at": 1800086400,
+       "paid": [["payee", 50000]],
+       "intended": null,
+       "inputs":
+       [{"vout": 0,
+         "txid":
+         "0100000000000000000000000000000000000000000000000000000000000000"}],
+       "hold": null,
+       "debit": 51000,
+       "confirmed_at": 1800000000}]},
+    "approvals":
+    [{"voided": null,
+      "txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "status": "released",
+      "reserved": ["0014c100000000000000000000000000000000000000"],
+      "release_at": 1800086400,
+      "paid": [["payee", 50000]],
+      "mined": null,
+      "intended": null,
+      "inputs":
+      [{"vout": 0,
+        "txid":
+        "0100000000000000000000000000000000000000000000000000000000000000"}],
+      "hold": null,
+      "debit": 51000,
+      "confirmed_at": 1800000000}]},
+   {"version": 3,
+    "spent": [],
+    "shared": false,
+    "name": "v3_without_given_out",
+    "given_out": null,
+    "extras":
+    [{"txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "relay_txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "psbt_txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "psbt_outputs":
+      [{"value": 50000,
+        "script": "00145555555555555555555555555555555555555555"},
+       {"value": 149000,
+        "script": "0014c100000000000000000000000000000000000000"}],
+      "approved_txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000"}],
+    "expect": null,
+    "approvals":
+    [{"voided": null,
+      "txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "status": "released",
+      "reserved": ["0014c100000000000000000000000000000000000000"],
+      "release_at": 1800086400,
+      "paid": [["payee", 50000]],
+      "mined": null,
+      "intended": null,
+      "inputs":
+      [{"vout": 0,
+        "txid":
+        "0100000000000000000000000000000000000000000000000000000000000000"}],
+      "hold": null,
+      "debit": 51000,
+      "confirmed_at": 1800000000}]},
+   {"version": 3,
+    "spent": [],
+    "shared": false,
+    "name": "v3_repeated_given_out",
+    "given_out":
+    ["00147777777777777777777777777777777777777777",
+     "00145555555555555555555555555555555555555555",
+     "00147777777777777777777777777777777777777777"],
+    "extras":
+    [{"txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "relay_txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "psbt_txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "psbt_outputs":
+      [{"value": 50000,
+        "script": "00145555555555555555555555555555555555555555"},
+       {"value": 149000,
+        "script": "0014c100000000000000000000000000000000000000"}],
+      "approved_txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000"}],
+    "expect": null,
+    "approvals":
+    [{"voided": null,
+      "txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "status": "released",
+      "reserved": ["0014c100000000000000000000000000000000000000"],
+      "release_at": 1800086400,
+      "paid": [["payee", 50000]],
+      "mined": null,
+      "intended": null,
+      "inputs":
+      [{"vout": 0,
+        "txid":
+        "0100000000000000000000000000000000000000000000000000000000000000"}],
+      "hold": null,
+      "debit": 51000,
+      "confirmed_at": 1800000000}]},
+   {"version": 3,
+    "spent": [],
+    "shared": false,
+    "name": "v3_with_false_flags",
+    "given_out": [],
+    "extras":
+    [{"txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "relay_txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "psbt_txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "psbt_outputs":
+      [{"value": 50000,
+        "script": "00145555555555555555555555555555555555555555"},
+       {"value": 149000,
+        "script": "0014c100000000000000000000000000000000000000"}],
+      "approved_txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000"}],
+    "expect": null,
+    "approvals":
+    [{"voided": false,
+      "txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "status": "released",
+      "reserved": ["0014c100000000000000000000000000000000000000"],
+      "release_at": 1800086400,
+      "paid": [["payee", 50000]],
+      "mined": false,
+      "intended": null,
+      "inputs":
+      [{"vout": 0,
+        "txid":
+        "0100000000000000000000000000000000000000000000000000000000000000"}],
+      "hold": null,
+      "debit": 51000,
+      "confirmed_at": 1800000000}]},
+   {"version": 2,
+    "spent": [],
+    "shared": false,
+    "name": "v2_with_given_out",
+    "given_out": [],
+    "extras":
+    [{"txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "relay_txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "psbt_txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "psbt_outputs":
+      [{"value": 50000,
+        "script": "00145555555555555555555555555555555555555555"},
+       {"value": 149000,
+        "script": "0014c100000000000000000000000000000000000000"}],
+      "approved_txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000"}],
+    "expect": null,
+    "approvals":
+    [{"voided": null,
+      "txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "status": "released",
+      "reserved": ["0014c100000000000000000000000000000000000000"],
+      "release_at": 1800086400,
+      "paid": [["payee", 50000]],
+      "mined": null,
+      "intended": null,
+      "inputs":
+      [{"vout": 0,
+        "txid":
+        "0100000000000000000000000000000000000000000000000000000000000000"}],
+      "hold": null,
+      "debit": 51000,
+      "confirmed_at": 1800000000}]},
+   {"version": 1,
+    "spent": [],
+    "shared": false,
+    "name": "v1_with_given_out",
+    "given_out": ["00147777777777777777777777777777777777777777"],
+    "extras":
+    [{"txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "relay_txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "psbt_txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "psbt_outputs":
+      [{"value": 50000,
+        "script": "00145555555555555555555555555555555555555555"},
+       {"value": 149000,
+        "script": "0014c100000000000000000000000000000000000000"}],
+      "approved_txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000"}],
+    "expect": null,
+    "approvals":
+    [{"voided": false,
+      "txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "status": "released",
+      "reserved": ["0014c100000000000000000000000000000000000000"],
+      "release_at": 1800086400,
+      "paid": [["payee", 50000]],
+      "mined": false,
+      "intended": null,
+      "inputs":
+      [{"vout": 0,
+        "txid":
+        "0100000000000000000000000000000000000000000000000000000000000000"}],
+      "hold": null,
+      "debit": 51000,
+      "confirmed_at": 1800000000}]},
    {"version": 2,
     "spent": [],
     "shared": true,
     "name": "duplicate_approval",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -8754,6 +9182,7 @@
      "aa00000000000000000000000000000000000000000000000000000000000000"],
     "shared": true,
     "name": "approval_also_spent",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -8792,6 +9221,7 @@
      "bb00000000000000000000000000000000000000000000000000000000000000"],
     "shared": false,
     "name": "duplicate_spent",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -8828,6 +9258,7 @@
     "spent": [],
     "shared": false,
     "name": "missing_extra",
+    "given_out": null,
     "extras": [],
     "expect": null,
     "approvals":
@@ -8851,6 +9282,7 @@
     "spent": [],
     "shared": false,
     "name": "extras_in_another_order",
+    "given_out": null,
     "extras":
     [{"txid":
       "bb00000000000000000000000000000000000000000000000000000000000000",
@@ -8916,6 +9348,7 @@
     "spent": [],
     "shared": false,
     "name": "stored_psbt_unreadable",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -8954,6 +9387,7 @@
     "spent": [],
     "shared": false,
     "name": "stored_psbt_of_another_payment",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -8993,6 +9427,7 @@
     "spent": [],
     "shared": false,
     "name": "held_without_hold_record",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9027,6 +9462,7 @@
     "spent": [],
     "shared": false,
     "name": "hold_record_of_another_txid",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9066,6 +9502,7 @@
     "spent": [],
     "shared": false,
     "name": "hold_record_backdated",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9105,6 +9542,7 @@
     "spent": [],
     "shared": false,
     "name": "released_hold_keeps_its_record",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9121,6 +9559,7 @@
       "aa00000000000000000000000000000000000000000000000000000000000000"}],
     "expect":
     {"spent": [],
+     "given_out": [],
      "extras":
      [{"txid":
        "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9172,6 +9611,7 @@
     "spent": [],
     "shared": false,
     "name": "held_but_shown",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9213,6 +9653,7 @@
     "spent": [],
     "shared": false,
     "name": "held_with_only_relay_bytes",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9253,6 +9694,7 @@
     "spent": [],
     "shared": false,
     "name": "released_never_shown",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9287,6 +9729,7 @@
     "spent": [],
     "shared": false,
     "name": "released_without_approved_transaction",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9322,6 +9765,7 @@
     "spent": [],
     "shared": false,
     "name": "released_with_relay_of_another_payment",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9358,6 +9802,7 @@
     "spent": [],
     "shared": false,
     "name": "voided_never_shown",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9392,6 +9837,7 @@
     "spent": [],
     "shared": false,
     "name": "mined_never_shown",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9406,6 +9852,7 @@
       "approved_txid": null}],
     "expect":
     {"spent": [],
+     "given_out": [],
      "extras":
      [{"txid":
        "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9447,6 +9894,7 @@
     "spent": [],
     "shared": false,
     "name": "mined_with_only_relay_bytes",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9482,6 +9930,7 @@
     "spent": [],
     "shared": false,
     "name": "held_with_matching_instruction",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9496,6 +9945,7 @@
       "approved_txid": null}],
     "expect":
     {"spent": [],
+     "given_out": [],
      "extras":
      [{"txid":
        "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9553,6 +10003,7 @@
     "spent": [],
     "shared": false,
     "name": "held_with_another_amount",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9567,6 +10018,7 @@
       "approved_txid": null}],
     "expect":
     {"spent": [],
+     "given_out": [],
      "extras":
      [{"txid":
        "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9618,6 +10070,7 @@
     "spent": [],
     "shared": false,
     "name": "held_with_a_script_not_paid",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9632,6 +10085,7 @@
       "approved_txid": null}],
     "expect":
     {"spent": [],
+     "given_out": [],
      "extras":
      [{"txid":
        "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9686,6 +10140,7 @@
     "spent": [],
     "shared": false,
     "name": "held_with_a_script_paid_another_amount",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9700,6 +10155,7 @@
       "approved_txid": null}],
     "expect":
     {"spent": [],
+     "given_out": [],
      "extras":
      [{"txid":
        "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9754,6 +10210,7 @@
     "spent": [],
     "shared": false,
     "name": "held_with_unreadable_instruction",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9768,6 +10225,7 @@
       "approved_txid": null}],
     "expect":
     {"spent": [],
+     "given_out": [],
      "extras":
      [{"txid":
        "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9819,6 +10277,7 @@
     "spent": [],
     "shared": false,
     "name": "mined_unseen_with_unreadable_instruction",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9833,6 +10292,7 @@
       "approved_txid": null}],
     "expect":
     {"spent": [],
+     "given_out": [],
      "extras":
      [{"txid":
        "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9874,6 +10334,7 @@
     "spent": [],
     "shared": false,
     "name": "released_with_matching_instruction",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9890,6 +10351,7 @@
       "aa00000000000000000000000000000000000000000000000000000000000000"}],
     "expect":
     {"spent": [],
+     "given_out": [],
      "extras":
      [{"txid":
        "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9931,6 +10393,7 @@
     "spent": [],
     "shared": false,
     "name": "released_with_another_amount",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -9967,6 +10430,7 @@
     "spent": [],
     "shared": false,
     "name": "released_with_unreadable_instruction",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",
@@ -10003,6 +10467,7 @@
     "spent": [],
     "shared": false,
     "name": "mined_and_shown_with_unreadable_instruction",
+    "given_out": null,
     "extras":
     [{"txid":
       "aa00000000000000000000000000000000000000000000000000000000000000",

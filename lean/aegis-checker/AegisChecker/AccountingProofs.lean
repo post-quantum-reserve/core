@@ -1748,9 +1748,14 @@ theorem releaseTime_le {st : State} (ctx : Context) {a : ApprovalRecord} (hwf : 
 
 theorem checkNewScript_none (st : State) (acc : Account) (script : Bytes) :
     checkNewScript st acc script = none ↔
+      (scriptKind script).standard = true ∧
       locate { acc with window := st.window.get } script = none ∧
       ∀ e ∈ st.payees, ∀ a ∈ e.addresses, a.script ≠ script := by
   simp only [checkNewScript]
+  cases (scriptKind script).standard with
+  | false => simp
+  | true =>
+  simp only [Bool.not_true, Bool.false_eq_true, ite_false, true_and]
   cases locate { acc with window := st.window.get } script with
   | some => simp
   | none =>
@@ -2176,7 +2181,7 @@ theorem remove_raises_cap_refuted : ¬ OperationEffectsFor runRemoveRaisesCap :=
 theorem backdate_payee_refuted : ¬ OperationEffectsFor runBackdatePayee := by
   intro h
   let clocks : Clocks := ⟨now, now⟩
-  let op : Op := .addPayee wAccount "new" [0xAA] .scanned day clocks
+  let op : Op := .addPayee wAccount "new" (0x00 :: 0x14 :: List.replicate 20 0xAA) .scanned day clocks
   have hout : (stepOp .commitOk (State.init rules) op).2 = .ok := by decide +kernel
   have hwf : (State.init rules).WF := by
     refine ⟨List.nodup_nil, List.nodup_nil, ?_, ?_⟩ <;> (intro a ha; cases ha)
@@ -2333,6 +2338,10 @@ def withoutDebit : Protections :=
   { protections with tally := fun ctx p => (tally ctx p).map (fun t => { t with debit := 0 }) }
 def withoutWait : Protections := { protections with releaseTime := fun _ _ _ => 0 }
 def withAnyScript : Protections := { protections with newScript := fun _ _ _ => none }
+/-- Enrolls a script that no payment may have. -/
+def withNonStandardScript : Protections :=
+  { protections with newScript := fun st acc s =>
+      if s = [0x6a] then none else checkNewScript st acc s }
 
 theorem without_loosening_refuted : ¬ ProtectionsFor withoutLoosening := by
   intro h
@@ -2425,8 +2434,12 @@ theorem without_wait_refuted : ¬ ProtectionsFor withoutWait := by
 
 theorem with_any_script_refuted : ¬ ProtectionsFor withAnyScript := by
   intro h
-  exact ((h.2.2.2.2.2.2.2 baseState wAccount payeeScript).mp rfl).2 _ List.mem_cons_self _
+  exact ((h.2.2.2.2.2.2.2 baseState wAccount payeeScript).mp rfl).2.2 _ List.mem_cons_self _
     List.mem_cons_self rfl
+
+theorem with_non_standard_script_refuted : ¬ ProtectionsFor withNonStandardScript := by
+  intro h
+  exact absurd ((h.2.2.2.2.2.2.2 baseState wAccount [0x6a]).mp rfl).1 (by decide +kernel)
 
 /-- Forgets the order in which payments ended. -/
 def runReverseTombstones : Runner := fun store st op =>
@@ -2479,7 +2492,8 @@ theorem accounting_statements_nonvacuous :
     ¬ ProtectionsFor withBackdatedHold ∧
     ¬ ProtectionsFor withoutDebit ∧
     ¬ ProtectionsFor withoutWait ∧
-    ¬ ProtectionsFor withAnyScript :=
+    ¬ ProtectionsFor withAnyScript ∧
+    ¬ ProtectionsFor withNonStandardScript :=
   ⟨confirm_match_reachable, confirm_wait_reachable,
    ignore_store_err_refuted, unchecked_show_refuted,
    show_on_wait_refuted, immediate_loosen_refuted,
@@ -2490,7 +2504,7 @@ theorem accounting_statements_nonvacuous :
    without_loosening_refuted, with_everything_due_refuted, without_replacing_refuted, without_cap_kinds_refuted,
    without_history_refuted, without_reservations_refuted, without_payee_caps_refuted,
    without_cooling_off_refuted, with_backdated_hold_refuted, without_debit_refuted,
-   without_wait_refuted, with_any_script_refuted⟩
+   without_wait_refuted, with_any_script_refuted, with_non_standard_script_refuted⟩
 
 end NonVacuity
 

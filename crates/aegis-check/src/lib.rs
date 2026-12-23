@@ -16,6 +16,8 @@
 //! * [`summary`] is the summary screen (§6) as data.
 //! * [`address`] encodes and decodes Bech32 and Bech32m addresses, and encodes
 //!   Base58Check ones (decoding them is not built yet).
+//! * [`backup`] compares a restored spare signer's account with the enrolled
+//!   one and writes the recovery card (§4.5).
 //! * [`time`] combines the phone clock and the synced tip's median time past
 //!   in the only two ways the rules and the state may: the earlier clock for
 //!   deadlines, the later (checked) clock for dating records.
@@ -32,8 +34,10 @@
 extern crate alloc;
 
 pub mod address;
+pub mod backup;
 pub mod bip32;
 pub mod psbt;
+pub mod receive;
 pub mod relay;
 pub mod rules;
 pub mod sighash;

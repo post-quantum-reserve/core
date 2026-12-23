@@ -3,6 +3,8 @@
 
 mod support;
 
+work_harness::count_allocations!();
+
 use aegis_check::bip32::{p2tr_keys, p2wpkh_script, Bip32Error, Enrollment, Xpub};
 use aegis_check::rules::{Chain, PerChain, ScriptKind};
 use support::{hex, to_hex};
@@ -238,22 +240,37 @@ fn bip84_enrollment() -> Enrollment {
 /// `MAX_ACCOUNT_KEYS` (for example an inflated `highest_used` from a chain
 /// source) contributes no keys, which fails safe, rather than up to 2^32
 /// derivations, while the other chain is still derived. An unsupported kind
-/// gives no keys at all.
+/// gives no keys at all. The refusal may cost no more than deriving one key:
+/// no more allocation bytes or calls (deterministic), and CPU time within a
+/// wide margin of one key's, so neither a large allocation nor 2^32 empty loop
+/// iterations pass.
 #[test]
 fn account_table_is_bounded() {
     let e = bip84_enrollment();
-    let t = std::time::Instant::now();
-    let a = e.account(
-        PerChain {
-            external: None,
-            internal: None,
-        },
-        PerChain {
-            external: u32::MAX,
-            internal: 0,
-        },
-    );
+    let account = |external: u32| {
+        e.account(
+            PerChain {
+                external: None,
+                internal: None,
+            },
+            PerChain {
+                external,
+                internal: 0,
+            },
+        )
+    };
+    let (one_bytes, one_calls, a) = work_harness::allocations(|| account(1));
+    assert_eq!(a.keys.len(), 1);
+    let (one_cpu, _) = work_harness::cpu_time(|| account(1));
+    let (bytes, calls, a) = work_harness::allocations(|| account(u32::MAX));
     assert!(a.keys.is_empty());
+    assert!(
+        bytes <= one_bytes && calls <= one_calls,
+        "{bytes} bytes in {calls} allocations, more than the {one_bytes} in {one_calls} for one key"
+    );
+    let (cpu, _) = work_harness::cpu_time(|| account(u32::MAX));
+    let limit = one_cpu.max(std::time::Duration::from_millis(1)) * 20;
+    assert!(cpu <= limit, "{cpu:?} of CPU time, more than {limit:?}");
     let a = e.account(
         PerChain {
             external: Some(u32::MAX - 1),
@@ -294,7 +311,6 @@ fn account_table_is_bounded() {
         )
         .keys
         .is_empty());
-    assert!(t.elapsed().as_secs() < 2, "took {:?}", t.elapsed());
 }
 
 /// The enrolled xpub must sit at the end of the recorded account path: its
@@ -313,13 +329,18 @@ fn enrollment_xpub_must_match_its_path() {
 }
 
 /// An over-long string is refused before any Base58 work: 82 bytes need at
-/// most 112 Base58 characters, so a 100,000-character string must fail fast.
+/// most 112 Base58 characters, so strings of 2,000 and 16,000 characters must
+/// fail in near-linear work (Base58 decoding is quadratic in the length).
 #[test]
-fn overlong_xpub_string_fails_fast() {
-    let s = "z".repeat(100_000);
-    let t = std::time::Instant::now();
-    assert_eq!(Xpub::parse(&s), Err(Bip32Error::Length));
-    assert!(t.elapsed().as_millis() < 100, "took {:?}", t.elapsed());
+fn overlong_xpub_string_fails_in_near_linear_work() {
+    work_harness::assert_near_linear(
+        "overlong xpub",
+        2_000,
+        |k| "z".repeat(k),
+        |s| {
+            assert_eq!(Xpub::parse(s), Err(Bip32Error::Length));
+        },
+    );
 }
 
 /// A window above 1,000 is the rules' `WindowTooLarge` (HOLD). The table is

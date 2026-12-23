@@ -60,7 +60,7 @@ fn shared_ledger_decode_cases_replay() {
         .iter()
         .filter(|c| c["shared"] == true)
         .collect();
-    assert_eq!(cases.len(), 13);
+    assert_eq!(cases.len(), 14);
     let mut accepted = 0;
     for case in cases {
         let name = &case["name"];

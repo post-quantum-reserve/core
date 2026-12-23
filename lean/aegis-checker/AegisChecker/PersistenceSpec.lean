@@ -18,6 +18,7 @@ These are proofs about this model. What it leaves out:
   are the fields after parsing, and a stored transaction is represented by its txid.
 * The seal and signature themselves. A digest stands for the whole sealed file,
   and `authed` for a verified signature from the owner-authenticated key.
+* The last backup check, which the ledger also stores.
 * Keystore failures, several leftover markers at once, and the in-process copy of
   the latest marker. The Kotlin code has no differential replay against this model.
 -/
@@ -27,7 +28,7 @@ open Aegis.Checker
 open Aegis.Approval
 open Aegis.Accounting
 
-/-! ## 1. Strict ledger v1/v2 decoding, exposure pairing, and `cancel_only` -/
+/-! ## 1. Strict ledger decoding (versions 1 to 3), exposure pairing, and `cancel_only` -/
 
 inductive StoredIntent where
   | none
@@ -62,6 +63,8 @@ structure RawLedgerDoc where
   version : Nat
   approvals : List RawApprovalEntry
   spent : List Txid
+  /-- Receive scripts given out, oldest first. Only version 3 has the field. -/
+  givenOut : Option (List Bytes) := none
   extras : List RawExtraEntry
 
 structure DecodedExtra where
@@ -73,6 +76,7 @@ structure DecodedExtra where
 structure DecodedLedger where
   approvals : List ApprovalRecord
   spent : List Txid
+  givenOut : List Bytes := []
   extras : List DecodedExtra
 
 def parseStatus (ver : Nat) (name : String)
@@ -84,16 +88,16 @@ def parseStatus (ver : Nat) (name : String)
     | "released", some true, some false => .ok .voided
     | "released", some false, some true => .ok .mined
     | _, _, _ => .error "invalid v1 status/flag combination"
-  else if ver == 2 then
+  else if ver == 2 || ver == 3 then
     if voidedFlag.isSome || minedFlag.isSome then
-      .error "v2 approvals forbid voided/mined flags"
+      .error "approvals after v1 forbid voided/mined flags"
     else
       match name with
       | "held" => .ok .held
       | "released" => .ok .released
       | "voided" => .ok .voided
       | "mined" => .ok .mined
-      | _ => .error "unknown v2 status"
+      | _ => .error "unknown status"
   else
     .error "unsupported ledger version"
 
@@ -156,13 +160,22 @@ def decodePair (ver : Nat) (r : RawApprovalEntry) (x : RawExtraEntry) :
   let extOut : DecodedExtra := { txid := r.txid, exposed := exposed, cancelOnly := cancelOnly }
   pure (recOut, extOut)
 
-def hasNoDupBytes : List Txid → Bool
+def hasNoDupBytes : List Bytes → Bool
   | [] => true
   | t :: ts => !ts.contains t && hasNoDupBytes ts
 
+/-- Version 3 must have the list of scripts given out, and older versions must not. -/
+def decodeGivenOut (ver : Nat) (listed : Option (List Bytes)) : Except String (List Bytes) :=
+  match listed with
+  | some l =>
+    if ver != 3 then .error "given_out needs ledger version 3"
+    else if !hasNoDupBytes l then .error "duplicate given_out script"
+    else .ok l
+  | none => if ver == 3 then .error "missing given_out" else .ok []
+
 /-- Pure mirror of `crates/aegis-jni/src/codec.rs::ledger_decode`. -/
 def decodeLedger (doc : RawLedgerDoc) : Except String DecodedLedger := do
-  if doc.version != 1 && doc.version != 2 then
+  if doc.version != 1 && doc.version != 2 && doc.version != 3 then
     throw "unsupported document version"
   if doc.approvals.length != doc.extras.length then
     throw "missing or extra approval data"
@@ -176,7 +189,8 @@ def decodeLedger (doc : RawLedgerDoc) : Except String DecodedLedger := do
     throw "duplicate spent txid"
   if doc.spent.any (fun t => liveIds.contains t) then
     throw "txid is both an approval and spent"
-  pure { approvals, spent := doc.spent, extras }
+  let givenOut ← decodeGivenOut doc.version doc.givenOut
+  pure { approvals, spent := doc.spent, givenOut, extras }
 
 /-! ## 2. Unauthenticated ledger-write config prefix (`Commit::commit`) -/
 
@@ -360,15 +374,16 @@ def StoredPairDecodes (ver : Nat) (r : RawApprovalEntry) (x : RawExtraEntry)
 /-- A ledger that decodes keeps every approval and tombstone of the document, in
 order, and gives a well-formed approval list (`State.WF`). A held record was
 never shown, a released or voided one was shown in full, and only a record that
-was never shown may fall back to cancel-only. The last clause ties each decoded
+was never shown may fall back to cancel-only. A version 3 ledger keeps its list of
+receive scripts given out, without repeats; an older one must not have it. The last clause ties each decoded
 pair to its stored one: every accounting field is unchanged, `exposed` says
 whether the Relay PSBT and approved transaction are both stored for this txid or
 both absent, and an instruction that cannot be used gives cancel-only, never "no
 instruction". -/
 def LedgerDecodingStrictnessFor (dec : RawLedgerDoc → Except String DecodedLedger) : Prop :=
   ∀ doc out, dec doc = .ok out →
-    (doc.version = 1 ∨ doc.version = 2) ∧
-    (doc.version = 2 → ∀ r ∈ doc.approvals, r.voidedFlag = none ∧ r.minedFlag = none) ∧
+    (doc.version = 1 ∨ doc.version = 2 ∨ doc.version = 3) ∧
+    (doc.version ≠ 1 → ∀ r ∈ doc.approvals, r.voidedFlag = none ∧ r.minedFlag = none) ∧
     out.approvals.map ApprovalRecord.txid = doc.approvals.map RawApprovalEntry.txid ∧
     out.spent = doc.spent ∧
     (out.approvals.map ApprovalRecord.txid).Nodup ∧
@@ -385,6 +400,9 @@ def LedgerDecodingStrictnessFor (dec : RawLedgerDoc → Except String DecodedLed
       (pair.2.cancelOnly = true →
         pair.2.exposed = false ∧ (pair.1.status = .held ∨ pair.1.status = .mined))) ∧
     doc.approvals.length = doc.extras.length ∧
+    ((doc.version = 3 ∧ doc.givenOut = some out.givenOut) ∨
+      (doc.version ≠ 3 ∧ doc.givenOut = none ∧ out.givenOut = [])) ∧
+    out.givenOut.Nodup ∧
     (∀ q ∈ (doc.approvals.zip doc.extras).zip (out.approvals.zip out.extras),
       StoredPairDecodes doc.version q.1.1 q.1.2 q.2.1 q.2.2)
 

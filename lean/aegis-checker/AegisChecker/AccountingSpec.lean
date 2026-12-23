@@ -10,7 +10,8 @@ Models `tally` (`crates/aegis-check/src/rules.rs`) and `State`
 These are proofs about this model, not about the Rust code. The replay of
 `vectors/aegis_lifecycle_traces.json` compares the two on the listed traces only.
 Known differences: Rust times are `u64` and stored sums saturate, where `Nat`
-is unbounded, and a store failure here carries no error value.
+is unbounded, and a store failure here carries no error value. Left out: the list
+of receive addresses given out (`State::give_out`), which no operation here reads.
 -/
 namespace Aegis.Accounting
 
@@ -362,6 +363,7 @@ inductive StateError where
   | duplicateName
   | scriptInUse
   | ownScript
+  | nonStandardScript
   | coolingOffTooShort
   | windowTooLarge
   | clockAhead
@@ -412,7 +414,9 @@ def sameTally (st : State) (ctx : Context) (p : Psbt) : Except StateError Unit :
 
 def checkNewScript (st : State) (account : Account) (script : Bytes) : Option StateError :=
   let acc : Account := { account with window := st.window.get }
-  if (locate acc script).isSome then
+  if !(scriptKind script).standard then
+    some .nonStandardScript
+  else if (locate acc script).isSome then
     some .ownScript
   else if st.payees.any (fun e => e.addresses.any (fun a => a.script == script)) then
     some .scriptInUse
@@ -995,6 +999,7 @@ def ProtectionsFor (f : Protections) : Prop :=
       ∀ e ∈ ctx.payees, (∃ v, (e.name, v) ∈ a.paid) →
         e.enrolledAt + max e.coolingOff day ≤ t) ∧
   (∀ (st : State) acc script, f.newScript st acc script = none ↔
+    (scriptKind script).standard = true ∧
     locate { acc with window := st.window.get } script = none ∧
     ∀ e ∈ st.payees, ∀ a ∈ e.addresses, a.script ≠ script)
 

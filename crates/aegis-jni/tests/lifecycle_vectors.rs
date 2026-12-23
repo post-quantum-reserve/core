@@ -154,8 +154,8 @@ impl Store for Sealed {
             .iter()
             .map(|a| extra(a, self.shown.contains(&a.txid)))
             .collect();
-        let (a, t, x) = ledger_decode(&ledger_encode(&approvals, &spent, &extras))?;
-        assert_eq!((a, t, x), (approvals, spent, extras));
+        let written = ledger_encode(&approvals, &spent, &s.given_out, &extras, None);
+        assert_eq!(ledger_decode(&written)?, (approvals, spent, s.given_out.clone(), extras));
         let config = Config::of(&None, s);
         assert_eq!(config_decode(&config_encode(&config))?, config);
         self.written = Some(s.clone());
@@ -257,17 +257,20 @@ fn stored_extra(x: &Value) -> Value {
 fn every_ledger_decode_case_replays() {
     let doc = document();
     let cases = array(&doc["persistence_traces"]["ledger_decode_cases"]);
-    assert_eq!(cases.len(), 40);
+    assert_eq!(cases.len(), 48);
     let mut accepted = 0;
     for case in cases {
         let name = &case["name"];
-        let ledger = json!({
+        let mut ledger = json!({
             "v": case["version"],
             "approvals": array(&case["approvals"]).iter().map(stored_approval).collect::<Vec<_>>(),
             "spent": array(&case["spent"]).iter()
                 .map(|t| txid_display(&real(&toy(t)))).collect::<Vec<_>>(),
             "extras": array(&case["extras"]).iter().map(stored_extra).collect::<Vec<_>>(),
         });
+        if !case["given_out"].is_null() {
+            ledger["given_out"] = case["given_out"].clone();
+        }
         let got = ledger_decode(ledger.to_string().as_bytes());
         let want = &case["expect"];
         if want.is_null() {
@@ -275,12 +278,14 @@ fn every_ledger_decode_case_replays() {
             continue;
         }
         accepted += 1;
-        let (approvals, spent, extras) = got.unwrap_or_else(|e| panic!("{name}: {e}"));
+        let (approvals, spent, given_out, extras) = got.unwrap_or_else(|e| panic!("{name}: {e}"));
         let records: Vec<_> =
             array(&want["approvals"]).iter().map(|a| with_real_txid(&record(a))).collect();
         assert_eq!(approvals, records, "{name}: approvals");
         let tombstones: Vec<_> = array(&want["spent"]).iter().map(|t| real(&toy(t))).collect();
         assert_eq!(spent, tombstones, "{name}: spent");
+        let given: Vec<_> = given_out.iter().map(|s| hex(s)).collect();
+        assert_eq!(json!(given), want["given_out"], "{name}: given_out");
         let shown: Vec<_> = array(&want["extras"])
             .iter()
             .map(|x| (real(&toy(&x["txid"])), x["exposed"] == true, x["cancel_only"] == true))
@@ -291,7 +296,7 @@ fn every_ledger_decode_case_replays() {
             .collect();
         assert_eq!(got, shown, "{name}: extras");
     }
-    assert_eq!(accepted, 11);
+    assert_eq!(accepted, 13);
 }
 
 // ------------------------------------------------------------ Owner authentication
@@ -327,7 +332,7 @@ fn every_commit_auth_case_replays() {
         .map(|c| record(&c["expect"]["approvals"][0]))
         .expect("a held record");
     assert_eq!(held.status, Status::Held);
-    let empty = ledger_encode(&[], &[], &[]);
+    let empty = ledger_encode(&[], &[], &[], &[], None);
     for case in cases {
         let name = &case["name"];
         assert_eq!(case["rule_now"], 0, "{name}");

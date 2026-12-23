@@ -27,9 +27,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::rules::{
-    cap_limit, findings, locate, tally, verdict, Account, Approval, Bytes, CapKind, Chain,
-    ChainState, Context, Decision, Finding, HoldRecord, Intended, OutPoint, Payee, PerChain, Psbt,
-    Rules, Txid, DAY,
+    cap_limit, findings, locate, script_kind, tally, verdict, Account, Approval, Bytes, CapKind,
+    Chain, ChainState, Context, Decision, Finding, HoldRecord, Intended, OutPoint, Payee, PerChain,
+    Psbt, Rules, Txid, DAY,
 };
 use crate::time::{ClockAhead, Clocks};
 
@@ -266,6 +266,11 @@ pub struct State {
     /// Txids of forgotten approvals that were voided or mined, kept for good
     /// (32 bytes each) so they can never be confirmed again.
     pub spent: Vec<Txid>,
+    /// Scripts the Receive screen has given out, oldest first (§4.4), kept for
+    /// good so none is offered to a second payer as new. Scripts, not indices,
+    /// so the record stays right when another account is enrolled. No rule
+    /// reads it.
+    pub given_out: Vec<Bytes>,
 }
 
 /// Durable storage for [`State`]. `commit` must return `Ok` only once the
@@ -336,8 +341,13 @@ pub enum Error<E> {
     ScriptInUse,
     /// The script is derived from the owner's own account (§4.2).
     OwnScript,
+    /// The script is not a standard output type [`crate::rules::ScriptKind::standard`]
+    /// allows in a payment (§4.2, §5.2).
+    NonStandardScript,
     CoolingOffTooShort,
     WindowTooLarge,
+    /// Every receive address within the limits is paid or reserved (§4.4).
+    NoReceiveAddress,
     /// The phone clock is more than [`MAX_CLOCK_AHEAD`] ahead of the synced
     /// tip's median time past; fix the clock or sync, then try again.
     ClockAhead,
@@ -374,10 +384,11 @@ impl State {
             pending: Vec::new(),
             approvals: Vec::new(),
             spent: Vec::new(),
+            given_out: Vec::new(),
         }
     }
 
-    fn commit<S: Store>(&mut self, store: &mut S, next: State) -> Result<(), Error<S::Error>> {
+    pub(crate) fn commit<S: Store>(&mut self, store: &mut S, next: State) -> Result<(), Error<S::Error>> {
         store.commit(&next).map_err(Error::Store)?;
         *self = next;
         Ok(())
@@ -531,6 +542,9 @@ impl State {
 
     /// Checked against `self`'s windows in force, as [`State::context`] uses.
     fn check_new_script<E>(&self, account: &Account, script: &[u8]) -> Result<(), Error<E>> {
+        if !script_kind(script).standard() {
+            return Err(Error::NonStandardScript);
+        }
         let mut account = account.clone();
         account.window = self.window;
         if locate(&account, script).is_some() {

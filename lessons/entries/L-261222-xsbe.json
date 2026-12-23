@@ -10,7 +10,9 @@
     "crates/aegis-chain/src/chain.rs",
     "crates/aegis-chain/tests/regtest.rs",
     "crates/aegis-chain/tests/backfill.rs",
-    "crates/aegis-chain/tests/tcp.rs"
+    "crates/aegis-chain/tests/tcp.rs",
+    "crates/aegis-jni/src/sync.rs",
+    "crates/aegis-jni/tests/electrum_sync.rs"
   ],
   "coverage": "component"
 }

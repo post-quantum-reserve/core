@@ -130,6 +130,7 @@ def errorJson : StateError → Json
   | .duplicateName => tagged "duplicate_name" []
   | .scriptInUse => tagged "script_in_use" []
   | .ownScript => tagged "own_script" []
+  | .nonStandardScript => tagged "non_standard_script" []
   | .coolingOffTooShort => tagged "cooling_off_too_short" []
   | .windowTooLarge => tagged "window_too_large" []
   | .clockAhead => tagged "clock_ahead" []
@@ -171,13 +172,15 @@ def rawExtraJson (x : RawExtraEntry) : Json :=
 
 def decodedJson (d : DecodedLedger) : Json :=
   Json.mkObj [("approvals", arr recordJson d.approvals), ("spent", arr hex d.spent),
+    ("given_out", arr hex d.givenOut),
     ("extras", arr (fun (x : DecodedExtra) => Json.mkObj [("txid", hex x.txid),
       ("exposed", Json.bool x.exposed), ("cancel_only", Json.bool x.cancelOnly)]) d.extras)]
 
 def ledgerCaseJson (c : LedgerDecodeCase) : Json :=
   Json.mkObj [("name", jstr c.name), ("shared", Json.bool c.shared),
     ("version", num c.doc.version), ("approvals", arr rawApprovalJson c.doc.approvals),
-    ("spent", arr hex c.doc.spent), ("extras", arr rawExtraJson c.doc.extras),
+    ("spent", arr hex c.doc.spent), ("given_out", opt (arr hex) c.doc.givenOut),
+    ("extras", arr rawExtraJson c.doc.extras),
     -- null: the ledger is refused.
     ("expect", opt decodedJson c.expect)]
 

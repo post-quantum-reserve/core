@@ -2,6 +2,8 @@
 
 Status as of 2026-12-19 (`main` at `ffc3d37`), from the open issues and pull requests. This page records state and order; the product is specified in [phone-verifier.md](phone-verifier.md). Aegis is separate from the L1, which has its own [roadmap](../docs/roadmap.md). PR heads move with each review round, so the tables give exit gates rather than commit hashes or test counts.
 
+**Scope change, 22 December 2026.** Version 1 now also covers Trezor devices connected to an Android phone by USB and payments created on the phone ([phone-verifier.md §3.4 and §3.5](phone-verifier.md#34-trezor-connected-to-the-phone)). It also gains receive addresses, a backup check, a view of exposed keys and a shareable report ([§§4.4–4.6](phone-verifier.md#44-receiving) and [§7.1](phone-verifier.md#71-shareable-report)). Their steps are in §2. The status paragraphs below predate this change.
+
 Aegis v1 is the phone verifier in Relay mode with QR signers, delivered as a Rust library and an Android debug app ([phone-verifier.md §11](phone-verifier.md#11-work-plan), phases 1 and 2). Twelve of its fifteen build pieces have code in open pull requests, and a thirteenth (piece 14) is partly built in #263. None has merged; #241, which the stack waits on, is ready to merge. Still unbuilt are the command-line P01 acceptance run, the Bitcoin Core differential tests, account-enrollment QR decoding, and the chain source wired into the app. v1 ships P2WPKH and P2TR key path with the same proof boundary: the §§5.1–5.3, 5.5 and 5.6 rules proved in the Lean model, shipped code tested, binary kernel proof in phase 5 (#268).
 
 ```mermaid
@@ -63,11 +65,21 @@ Five PRs (#257, #258, #260, #261, #263) are stacked on #250's branch, which is s
 | Step | Exit criterion | State |
 | --- | --- | --- |
 | Phase 1 exit | CLI gives the answer-key decision on all P01 cases and the regtest recordings, including at least one P2TR key-path regtest recording; Core differential agrees on every field the checker reads, for P2WPKH and P2TR | Pieces 8 and 9 not started |
-| Chain source in the app | An Android `SSLSocket` transport for `aegis-chain`, the `INTERNET` permission, a screen for the owner's Electrum server and checkpoint, and snapshot spends fed to `State::observe_spends` | Not started |
-| Broadcast path | Decide whether v1 adds `blockchain.transaction.broadcast` or keeps the QR or hex return to the desktop wallet as the only path (§3.1 step 4) | Open |
+| Chain source in the app | An Android `SSLSocket` transport for `aegis-chain`, the `INTERNET` permission, a screen for the owner's Electrum server and checkpoint, and snapshot spends fed to `State::observe_spends` | Built (2026-12-22), test networks only ([android/README.md](android/README.md#chain-source-55)); not yet run on a device |
+| Broadcast path | The phone can broadcast payments it created, through the owner's chain source ([phone-verifier.md §3.5](phone-verifier.md#35-payments-created-on-the-phone)). Decide whether scanned payments can use the same path or only the QR or hex return to the desktop wallet (§3.1 step 4) | Decided for created payments, open for scanned ones |
 | Device run | Full Relay flow on a real phone on regtest and testnet | Not started |
 | Robustness | Timed hold survives reboot, clock change and app kill | Not started |
 | Real signers | Sparrow and two QR signers end to end, for P2WPKH and P2TR key path; check that each signer accepts the rebuilt P2TR PSBT, which carries `WITNESS_UTXO` and no `NON_WITNESS_UTXO` (§3.1) | Not started |
+| Trezor brief | [trezor/BRIEF.md](trezor/BRIEF.md) and its [provenance record](trezor/PROVENANCE.md) merged before any codec code is written; the maintainer determination in the record signed before codec code merges | Brief merged (#375); determination pending |
+| Trezor codec and signing exchange | New crate `aegis-trezor` with no USB code: signs P2WPKH and P2TR payments on the Safe 3 emulator and refuses malformed, unexpected or endless replies | Not started |
+| Trezor on Android | USB transport, enrollment from the device with a mandatory address comparison, signing screen, unplug and wrong-wallet handling; a real Safe 3 completes a test-network payment | Not started |
+| Other Trezor models | Safe 5, Model T and Model One (PIN grid), then Safe 7 (encrypted protocol, pairing), each on its emulator; one real device for each model listed as supported | Not started |
+| Payments created on the phone | Coin selection, fee choice and change; every built payment passes the unchanged checker as an intended payment | Not started |
+| Address types and nonce comparison | Enrollment refuses types that no payment could use, such as `bc1z` ([§4.2](phone-verifier.md#42-payee-book)); a returned transaction that repeats a nonce is withheld ([§5.4](phone-verifier.md#54-signed-transaction-checks-relay-return-later-gate)). Comparing with the account's earlier signatures needs the app's chain sync (#365) | Address types done (#391); nonce comparison in review (#395) |
+| Receive screen | [§4.4](phone-verifier.md#44-receiving) tests in [§11.1](phone-verifier.md#111-acceptance-tests-for-phase-2d); the Trezor comparison needs the Android Trezor row | Address choice and stored record in review (#401); the app screen and the Trezor comparison are not started |
+| Exposed keys | View and leftover warning ([§4.6](phone-verifier.md#46-exposed-keys)); the move and whole-address coin selection need payments created on the phone | Calculation done (#390); the stored record of public keys, the screens and the move are not started |
+| Backup check | Spare signer and recovery card first; the check on the owner's Trezor needs the brief, the codec and the Android Trezor row ([§4.5](phone-verifier.md#45-backup-check)) | Spare signer and recovery card in review (#384) |
+| Shareable report | [§7.1](phone-verifier.md#71-shareable-report); completes piece 14 | Not started |
 | User trial | At least five people; record whether they read the summary and whether reminders lead to cancels in staged scams | Not started |
 | Backup posture | Settle [open question 5](phone-verifier.md#13-open-questions), even if v1 documents "no cross-phone restore: re-enroll from the signer QR and re-add payees with the 24 h cooling-off" | Open |
 | Release build | Gradle dependency checksum and licence verification; remove #264's bootstrap skip; reproducible release APK | Not started |
@@ -82,7 +94,7 @@ Five PRs (#257, #258, #260, #261, #263) are stacked on #250's branch, which is s
 | 4 | iOS app, same acceptance set as phase 2 | After phase 2 passes |
 | 5 | `PaymentGuaranteesSpec.lean` and the AArch64 kernel proof for P2WPKH and P2TR over the §5.2 policy table (#268) | Builds on the proof track (#219, #223, #225; [verification.md](verification.md) §3) and #252; includes type-checking `PaymentGuaranteesSpec.lean` in CI on Lean 4.36.0; measures the Lean x86-model route of verification.md §3 step 3 beside ProofLib, as an intermediate result that does not cover the AArch64 code |
 | 5 | A Lean model of the signed-transaction checks (§5.4) and of approval state | After v1; v1 tests both in Rust only (#258, #257) |
-| 6 | Phone-hosted signers: Trezor over USB OTG, Bluetooth Ledger | Transport and licence review per device family |
+| 6 | Ledger with the phone as host; Bluetooth for the Trezor Safe 7 | Transport and licence review per device family |
 | Later | Opt-in vault or policy co-signer; chain watcher with alerts; a dedicated offline verifier device running the same checker ([§12](phone-verifier.md#12-later-options-out-of-scope-here)) | Each needs its own specification |
 
 **Proof boundary.** v1 keeps P2TR key path. [phone-verifier.md §8.4 and §9](phone-verifier.md#84-what-the-proofs-add-and-what-they-do-not) state one boundary for both script types: the §§5.1–5.3, 5.5 and 5.6 decision rules, over a decoded PSBT, proved in the abstract Lean model (#241); §5.4, approval state, byte parsing, hashing and BIP 32 tested in Rust only; the shipped Rust checker tested against its vectors, official BIP vectors and Bitcoin Core, and the binary kernel proof deferred to phase 5 (#268).

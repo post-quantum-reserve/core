@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- No INTERNET permission: the debug app has no network. Chain state is
-         imported (README.md), and signed transactions go back to the wallet. -->
+    <!-- INTERNET: only to the Electrum server the owner sets (ElectrumLink.kt).
+         Signed transactions still go back to the wallet, not to the network. -->
+    <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />

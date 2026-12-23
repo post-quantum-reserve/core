@@ -1,0 +1,17 @@
+{
+  "id": "L-261222-ot7p",
+  "date": "2026-12-22",
+  "origin": "Review findings on #250 (quadratic duplicate-key scan, per-output payee and owner scans), #259 and #260 (key-list deduplication, preallocation from an untrusted count), and the refactor plan of 2026-12-20 (item 4): each fix shipped with a test that compared wall time against an absolute limit of 100 ms to 3 s",
+  "mistake": "Tests guarding against quadratic work on hostile input asserted an absolute wall-time limit, which passes a quadratic loop on a fast machine at the chosen size and can fail linear code on a slow CI runner, so the guard neither reliably caught a regression nor stayed quiet without one.",
+  "rule": "A test that claims hostile input cannot cause superlinear work uses work_harness::assert_near_linear: it builds the input at n and 8n, compares allocation bytes and calls (deterministic) and per-run time from interleaved, equal-length windows, and fails above 24x (linear is about 8x, quadratic 64x) when three attempts all exceed it, or at once when one exceeds twice that, so load on a shared runner does not fail clean code. Work too fast to time even in a batch is held to an absolute bound, which cannot tell linear from quadratic, so choose n so the work at n is measurable. The test file installs the counting allocator with work_harness::count_allocations!, and the run closure asserts its own result so a refusal path that skips the work cannot pass. Pick n so that a quadratic regression still finishes in seconds at 8n. A refusal that must happen before any per-item work (not growth) is compared with a known small workload on allocation bytes and calls (work_harness::allocations, which refuses to run without the counting allocator) and on CPU time with a wide margin (work_harness::cpu_time), so neither one large allocation nor a long empty loop passes.",
+  "checks": [
+    "crates/work-harness/src/lib.rs",
+    "crates/work-harness/tests/harness.rs",
+    "crates/aegis-check/tests/lean_vectors.rs",
+    "crates/aegis-check/tests/decoder.rs",
+    "crates/aegis-check/tests/derivation.rs",
+    "crates/work-harness/tests/not_installed.rs"
+  ],
+  "coverage": "one",
+  "gap": "Nothing stops a new test from asserting elapsed() against a constant: the harness only checks the tests that call it, and a repo_lint.py rule would need to tell real timeout tests (crates/aegis-chain/tests/tcp.rs) from work-bound claims. The listed files are the converted instances."
+}

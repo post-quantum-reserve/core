@@ -1,0 +1,725 @@
+//! Payments created on the phone (`aegis/phone-verifier.md` §3.5): which coins
+//! are spent, the fee and the change, and the unchanged checker's decision on
+//! every payment built.
+//!
+//! Accounts are the published BIP 84 and BIP 86 test accounts. Fees are worked
+//! by hand from BIP 141 sizes, with the §5.2 nominal witnesses. For P2WPKH in
+//! and out: 1 input and 1 output is 4·82 + 109 = 437 weight units, 110 vB; a
+//! second P2WPKH output adds 124 (561, 141 vB); each further input adds
+//! 4·41 + 107 = 271 (832, 208 vB; 1103, 276 vB). So at 10 sat/vB an input costs
+//! 677.5 sats.
+
+use std::sync::OnceLock;
+
+use aegis_chain::exposure::coins_left_behind;
+use aegis_chain::payment::{build_payment, BuildError, Payment};
+use aegis_chain::wallet::{Snapshot, UsedScript, WalletTx};
+use aegis_chain::{from_hex, Network};
+use aegis_check::bip32::{Enrollment, Xpub};
+use aegis_check::relay::{rebuild_bytes, unsigned_tx, write_psbt_v0};
+use aegis_check::rules::*;
+use aegis_check::state::{
+    ApprovalRecord, External, Method, PayeeAddress, PayeeEntry, State, Status,
+};
+use aegis_check::tx::{Tx, TxIn};
+use aegis_check::{check_bytes, decode, DecodeResult};
+
+const NOW: u64 = 1_800_000_000;
+const TIP: u64 = 1_000;
+const HARD: u32 = 0x8000_0000;
+/// 10 sat/vB.
+const TEN: u64 = 10_000;
+const E: Chain = Chain::External;
+const I: Chain = Chain::Internal;
+
+fn payee() -> Vec<u8> {
+    from_hex("00146666666666666666666666666666666666666666").unwrap()
+}
+
+fn enrollment(kind: ScriptKind) -> Enrollment {
+    let (xpub, purpose) = match kind {
+        ScriptKind::P2tr => ("xpub6BgBgsespWvERF3LHQu6CnqdvfEvtMcQjYrcRzx53QJjSxarj2afYWcLteoGVky7D3UKDP9QyrLprQ3VCECoY49yfdDEHGCtMMj92pReUsQ", 86),
+        _ => ("zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs", 84),
+    };
+    Enrollment {
+        kind,
+        xpub: Xpub::parse(xpub).unwrap(),
+        fingerprint: [0x73, 0xc5, 0xda, 0x0a],
+        account_path: vec![purpose + HARD, HARD, HARD],
+    }
+}
+
+/// Indices the tests derive on each chain.
+const KEYS: u32 = 40;
+
+/// Every key the tests use, derived once per account type (derivation is slow
+/// in debug builds, and the generated test builds hundreds of wallets).
+fn keys(kind: ScriptKind) -> &'static [DerivedKey] {
+    static WPKH: OnceLock<Vec<DerivedKey>> = OnceLock::new();
+    static TR: OnceLock<Vec<DerivedKey>> = OnceLock::new();
+    let cell = if kind == ScriptKind::P2tr { &TR } else { &WPKH };
+    cell.get_or_init(|| {
+        let none = PerChain {
+            external: None,
+            internal: None,
+        };
+        let window = PerChain {
+            external: KEYS,
+            internal: KEYS,
+        };
+        enrollment(kind).account(none, window).keys
+    })
+}
+
+/// A wallet history, the phone's state and the account.
+struct World {
+    kind: ScriptKind,
+    state: State,
+    txs: Vec<WalletTx>,
+}
+
+impl World {
+    fn new(kind: ScriptKind) -> World {
+        let mut state = State::new(Rules {
+            fee_rate_cap: 50,
+            fee_cap: 20_000,
+            payment_cap: 100_000_000,
+            day_cap: 100_000_000,
+            month_cap: 100_000_000,
+            allow_rbf: true,
+        });
+        state.payees.push(PayeeEntry {
+            name: "Alice".into(),
+            addresses: vec![PayeeAddress {
+                script: payee(),
+                added_at: NOW - 30 * DAY,
+                method: Method::Scanned,
+            }],
+            cooling_off: DAY,
+            cap: None,
+            day_cap: None,
+            month_cap: None,
+        });
+        World {
+            kind,
+            state,
+            txs: Vec::new(),
+        }
+    }
+
+    fn script(&self, c: Chain, i: u32) -> Vec<u8> {
+        let of = |k: &&DerivedKey| k.chain == c && k.index == i;
+        keys(self.kind).iter().find(of).unwrap().script.clone()
+    }
+
+    /// The account table for `snap`, as `Snapshot::account` derives it.
+    fn account(&self, snap: &Snapshot) -> Account {
+        let mut a = Account {
+            kind: self.kind,
+            fingerprint: enrollment(self.kind).fingerprint,
+            keys: Vec::new(),
+            highest_used: snap.highest_used,
+            window: self.state.window,
+        };
+        let inside = |k: &&DerivedKey| (k.index as u64) < bound(&a, k.chain);
+        a.keys = keys(self.kind).iter().filter(inside).cloned().collect();
+        a
+    }
+
+    /// Add a transaction, with a locktime that makes its txid unique.
+    fn add(&mut self, height: Option<u64>, spends: &[OutPoint], pays: &[(u64, Vec<u8>)]) -> Txid {
+        let foreign = [OutPoint {
+            txid: [0xee; 32],
+            vout: self.txs.len() as u32,
+        }];
+        let spends = if spends.is_empty() { &foreign } else { spends };
+        let tx = Tx {
+            version: 2,
+            inputs: spends
+                .iter()
+                .map(|o| TxIn {
+                    prevout: *o,
+                    script_sig: Vec::new(),
+                    sequence: u32::MAX,
+                    witness: Vec::new(),
+                })
+                .collect(),
+            outputs: pays
+                .iter()
+                .map(|(value, script)| TxOut {
+                    value: *value,
+                    script: script.clone(),
+                })
+                .collect(),
+            locktime: self.txs.len() as u32,
+        };
+        let txid = tx.txid();
+        self.txs.push(WalletTx {
+            txid,
+            raw: tx.serialize(),
+            tx,
+            height,
+            proof: None,
+        });
+        txid
+    }
+
+    /// A confirmed coin in a transaction of its own.
+    fn coin(&mut self, c: Chain, i: u32, value: u64) -> OutPoint {
+        let s = self.script(c, i);
+        OutPoint {
+            txid: self.add(Some(900), &[], &[(value, s)]),
+            vout: 0,
+        }
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        let mut used = Vec::new();
+        let mut highest = PerChain {
+            external: None,
+            internal: None,
+        };
+        for c in [E, I] {
+            for i in 0..KEYS {
+                let script = self.script(c, i);
+                let paid = |t: &&WalletTx| t.tx.outputs.iter().any(|o| o.script == script);
+                if !self.txs.iter().any(|t| paid(&t)) {
+                    continue;
+                }
+                let confirmed = self.txs.iter().filter(paid).any(|t| t.height.is_some());
+                if confirmed {
+                    match c {
+                        E => highest.external = Some(i),
+                        I => highest.internal = Some(i),
+                    }
+                }
+                used.push(UsedScript {
+                    chain: c,
+                    index: i,
+                    script,
+                    confirmed,
+                });
+            }
+        }
+        Snapshot {
+            network: Network::Regtest,
+            tip_height: TIP,
+            tip_hash: [0xaa; 32],
+            mtp: NOW - 3600,
+            synced_at: NOW - 60,
+            highest_used: highest,
+            window: self.state.window,
+            used,
+            txs: self.txs.clone(),
+        }
+    }
+
+    fn build_with(&self, p: &Payment) -> Result<Vec<u8>, BuildError> {
+        let snap = self.snapshot();
+        let account = self.account(&snap);
+        build_payment(&snap, &account, &self.state, NOW, p)
+    }
+
+    fn build(&self, amount: u64, sat_per_kvb: u64) -> Result<Built, BuildError> {
+        self.build_with(&pay(amount, sat_per_kvb))
+            .map(|bytes| self.checked(bytes, amount))
+    }
+
+    /// The unchanged checker's context for `bytes` as an intended payment.
+    fn context(&self, bytes: &[u8], amount: u64) -> Context {
+        let snap = self.snapshot();
+        let ext = External {
+            now: NOW,
+            account: self.account(&snap),
+            chain: snap.chain_state(self.state.window, Vec::new()),
+            intended: Some(Intended {
+                payee: "Alice".into(),
+                amount,
+                script: Some(payee()),
+            }),
+        };
+        self.state.context(ext, &psbt(bytes))
+    }
+
+    /// Check a built payment: MATCH, and Relay can rebuild it for the signer.
+    fn checked(&self, bytes: Vec<u8>, amount: u64) -> Built {
+        let snap = self.snapshot();
+        let ctx = self.context(&bytes, amount);
+        assert_eq!(check_bytes(&ctx, &bytes), (Decision::Matched, vec![]));
+        rebuild_bytes(&ctx, &bytes, &snap.prev_txs()).expect("Relay rebuild");
+        let p = psbt(&bytes);
+        let funds = funding_outputs(&ctx, &p).unwrap();
+        let left = coins_left_behind(
+            &snap,
+            p.inputs
+                .iter()
+                .zip(&funds)
+                .map(|(i, f)| (i.prevout, f.script.as_slice())),
+        );
+        let total: u64 = funds.iter().map(|f| f.value).sum();
+        let out: u64 = p.outputs.iter().map(|o| o.txout.value).sum();
+        Built {
+            inputs: p.inputs.iter().map(|i| i.prevout).collect(),
+            fee: total - out,
+            change: p
+                .outputs
+                .iter()
+                .find(|o| o.txout.script != payee())
+                .map(|o| (o.txout.value, o.txout.script.clone())),
+            left: left.iter().map(|l| l.amount).sum(),
+            nominal_vsize: nominal_vsize(self.kind, &p),
+            bytes,
+        }
+    }
+
+    fn approve(&mut self, status: Status, inputs: Vec<OutPoint>, reserved: Vec<Vec<u8>>) {
+        self.state.approvals.push(ApprovalRecord {
+            txid: [self.state.approvals.len() as u8 + 1; 32],
+            confirmed_at: NOW - 600,
+            debit: 0,
+            paid: Vec::new(),
+            reserved,
+            inputs,
+            status,
+            hold: None,
+            release_at: 0,
+            intended: None,
+        });
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct Built {
+    inputs: Vec<OutPoint>,
+    fee: u64,
+    change: Option<(u64, Vec<u8>)>,
+    left: Amount,
+    nominal_vsize: u64,
+    bytes: Vec<u8>,
+}
+
+fn pay(amount: u64, sat_per_kvb: u64) -> Payment {
+    Payment {
+        script: payee(),
+        amount,
+        sat_per_kvb,
+        use_committed: false,
+    }
+}
+
+fn psbt(bytes: &[u8]) -> Psbt {
+    match decode(bytes) {
+        DecodeResult::Ok(p) => p,
+        e => panic!("undecodable: {e:?}"),
+    }
+}
+
+fn sorted(mut v: Vec<OutPoint>) -> Vec<OutPoint> {
+    v.sort();
+    v
+}
+
+#[test]
+fn every_worthwhile_coin_on_the_address_is_spent() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    // An input costs 677.5 sats at 10 sat/vB: 678 is worth spending, 677 not.
+    let a = w.coin(E, 0, 100_000);
+    let b = w.coin(E, 0, 50_000);
+    let c = w.coin(E, 0, 678);
+    w.coin(E, 0, 677);
+    let r = w.build(60_000, TEN).unwrap();
+    assert_eq!(sorted(r.inputs), sorted(vec![a, b, c]));
+    assert_eq!(r.fee, 2_760);
+    // 100,000 + 50,000 + 678 − 60,000 − 2,760.
+    assert_eq!(r.change, Some((87_918, w.script(I, 0))));
+    assert_eq!(r.left, 677);
+}
+
+#[test]
+fn taproot_sizes_and_input_cost() {
+    let mut w = World::new(ScriptKind::P2tr);
+    // An input is 4·41 + 66 = 230 weight units: 575 sats at 10 sat/vB.
+    let a = w.coin(E, 0, 100_000);
+    let b = w.coin(E, 0, 576);
+    w.coin(E, 0, 575);
+    let r = w.build(60_000, TEN).unwrap();
+    assert_eq!(sorted(r.inputs), sorted(vec![a, b]));
+    // 4·(4+1+82+1+31+43+4) + 2 + 132 = 798 weight units, 200 vB.
+    assert_eq!(r.fee, 2_000);
+    assert_eq!(r.change, Some((38_576, w.script(I, 0))));
+}
+
+#[test]
+fn one_address_is_preferred_with_the_fewest_inputs() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    let big = w.coin(E, 0, 90_000);
+    let small = w.coin(E, 1, 80_000);
+    let pair = [w.coin(E, 2, 39_000), w.coin(E, 2, 38_000)];
+    // 77,000 is the smallest total that covers 50,000 but takes two inputs.
+    assert_eq!(w.build(50_000, TEN).unwrap().inputs, vec![small]);
+    // Two addresses are needed for 120,000: the two largest totals.
+    let r = w.build(120_000, TEN).unwrap();
+    assert_eq!(sorted(r.inputs), sorted(vec![big, small]));
+    assert_eq!((r.fee, r.left), (2_080, 0));
+    // All three for 200,000, with every coin of the pair.
+    let r = w.build(200_000, TEN).unwrap();
+    assert_eq!(sorted(r.inputs), sorted(vec![big, small, pair[0], pair[1]]));
+    // Once 0/0 has been spent from, its key is public already, so its coin
+    // goes before the smaller one on an address still hidden.
+    let old = w.coin(E, 0, 5_000);
+    w.add(Some(950), &[old], &[(4_000, payee())]);
+    assert_eq!(w.build(50_000, TEN).unwrap().inputs, vec![big]);
+}
+
+#[test]
+fn the_fee_cap_leaves_coins_and_the_warning_shows_them() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    let a = w.coin(E, 0, 100_000);
+    let b = w.coin(E, 0, 60_000);
+    w.coin(E, 0, 50_000);
+    // Two inputs cost 2,080, three 2,760.
+    w.state.rules.fee_cap = 2_080;
+    let r = w.build(110_000, TEN).unwrap();
+    assert_eq!(sorted(r.inputs), sorted(vec![a, b]));
+    assert_eq!((r.fee, r.left), (2_080, 50_000));
+    // One coin would cover 50,000; the second is swept because it fits.
+    let r = w.build(50_000, TEN).unwrap();
+    assert_eq!(sorted(r.inputs), sorted(vec![a, b]));
+    assert_eq!(r.left, 50_000);
+    // One satoshi less and the second input no longer fits.
+    w.state.rules.fee_cap = 2_079;
+    assert_eq!(w.build(50_000, TEN).unwrap().inputs, vec![a]);
+    assert_eq!(w.build(110_000, TEN), Err(BuildError::OverFeeOrSizeLimit));
+    // An address that can be spent whole goes first, and nothing is left.
+    let whole = w.coin(E, 1, 90_000);
+    let r = w.build(50_000, TEN).unwrap();
+    assert_eq!((r.inputs, r.left), (vec![whole], 0));
+}
+
+#[test]
+fn addresses_too_large_for_the_fee_cap_are_passed_over() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    for _ in 0..3 {
+        w.coin(E, 0, 60_000);
+    }
+    let b = w.coin(E, 1, 50_000);
+    let c = w.coin(E, 2, 40_000);
+    w.state.rules.fee_cap = 2_080;
+    // 0/0 has the largest total but needs three inputs; 0/1 and 0/2 fit whole.
+    let r = w.build(80_000, TEN).unwrap();
+    assert_eq!(sorted(r.inputs), sorted(vec![b, c]));
+    assert_eq!(r.left, 0);
+}
+
+#[test]
+fn standard_size_limits_the_inputs() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    let s = w.script(E, 0);
+    let many: Vec<_> = (0..1_500).map(|_| (1_000, s.clone())).collect();
+    w.add(Some(900), &[], &many);
+    w.state.rules.fee_cap = 1_000_000;
+    let r = w.build(100_000, 1_000).unwrap();
+    // With 72-byte signatures, the longest a signer may return,
+    // 4·(4+3+1+31+31+4) + 2 + 272·n ≤ 400,000 gives n ≤ 1,469.
+    assert_eq!(r.inputs.len(), 1_469);
+    // The fee still uses the nominal size: 298 + 271·1,469 = 398,397.
+    assert_eq!(r.fee, 99_600);
+    assert_eq!(r.left, 31_000);
+}
+
+#[test]
+fn change_at_dust_and_remainder_to_fee() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    w.coin(E, 0, 60_000);
+    // 60,000 − 1,410 − 294 = 58,296 leaves change of exactly the dust limit.
+    let r = w.build(58_296, TEN).unwrap();
+    assert_eq!((r.fee, r.change), (1_410, Some((294, w.script(I, 0)))));
+    let r = w.build(58_297, TEN).unwrap();
+    assert_eq!((r.fee, r.change), (1_703, None));
+    // At the fee-rate cap the remainder cannot go to the fee.
+    w.state.rules.fee_rate_cap = 10;
+    assert_eq!(w.build(58_297, TEN), Err(BuildError::ChangeTooSmall));
+    assert_eq!(w.build(58_899, TEN), Err(BuildError::ChangeTooSmall));
+    let r = w.build(58_900, TEN).unwrap();
+    assert_eq!((r.fee, r.change), (1_100, None));
+    assert_eq!(
+        w.build(58_901, TEN),
+        Err(BuildError::Insufficient {
+            short_by: 1,
+            committed: 0
+        })
+    );
+    // Another coin makes room for change.
+    w.coin(E, 1, 10_000);
+    let r = w.build(58_297, TEN).unwrap();
+    assert_eq!((r.inputs.len(), r.fee), (2, 2_080));
+}
+
+#[test]
+fn unusable_coins_are_left_out() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    let s = w.script(E, 0);
+    // Unconfirmed; spent and confirmed; spent, still unconfirmed.
+    w.add(None, &[], &[(1_000_000, s.clone())]);
+    let gone = w.coin(E, 1, 1_000_000);
+    w.add(Some(950), &[gone], &[(1, payee())]);
+    let pending = w.coin(E, 2, 1_000_000);
+    w.add(None, &[pending], &[(1, payee())]);
+    assert_eq!(
+        w.build(50_000, TEN),
+        Err(BuildError::Insufficient {
+            // Nothing usable: the amount and a transaction with no input,
+            // 4·41 + 2 = 166 weight units, 42 vB.
+            short_by: 50_420,
+            committed: 0
+        })
+    );
+    // A coinbase output matures at 100 confirmations: height 901 at tip 1000.
+    let base = [OutPoint {
+        txid: [0; 32],
+        vout: u32::MAX,
+    }];
+    w.add(Some(902), &base, &[(1_000_000, s.clone())]);
+    assert!(w.build(50_000, TEN).is_err());
+    let txid = w.add(Some(901), &base, &[(1_000_000, s)]);
+    assert_eq!(
+        w.build(50_000, TEN).unwrap().inputs,
+        vec![OutPoint { txid, vout: 0 }]
+    );
+    // Index 0xffffffff alone does not make a coinbase.
+    let mut w = World::new(ScriptKind::P2wpkh);
+    let s = w.script(E, 0);
+    let odd = [OutPoint {
+        txid: [1; 32],
+        vout: u32::MAX,
+    }];
+    w.add(Some(1_000), &odd, &[(1_000_000, s)]);
+    assert!(w.build(50_000, TEN).is_ok());
+}
+
+#[test]
+fn coins_of_approvals_in_force_wait_for_the_owner() {
+    for (status, held) in [
+        (Status::Held, true),
+        (Status::Released, true),
+        (Status::Voided, false),
+        (Status::Mined, false),
+    ] {
+        let mut w = World::new(ScriptKind::P2wpkh);
+        let a = w.coin(E, 0, 100_000);
+        w.approve(status, vec![a], vec![]);
+        if held {
+            assert_eq!(
+                w.build(50_000, TEN),
+                Err(BuildError::Insufficient {
+                    short_by: 50_420,
+                    committed: 100_000
+                }),
+                "{status:?}"
+            );
+            let mut p = pay(50_000, TEN);
+            p.use_committed = true;
+            let r = w.checked(w.build_with(&p).unwrap(), 50_000);
+            assert_eq!(r.inputs, vec![a]);
+        } else {
+            assert_eq!(w.build(50_000, TEN).unwrap().inputs, vec![a], "{status:?}");
+        }
+    }
+}
+
+#[test]
+fn change_goes_to_the_lowest_fresh_internal_address() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    w.coin(E, 0, 100_000);
+    w.coin(I, 0, 700); // used, confirmed
+    let s1 = w.script(I, 1);
+    w.add(None, &[], &[(5_000, s1)]); // paid, unconfirmed
+    let s2 = w.script(I, 2);
+    w.approve(Status::Released, vec![], vec![s2]); // reserved
+    let s3 = w.script(I, 3);
+    w.approve(Status::Voided, vec![], vec![s3.clone()]); // released again
+    let change = |w: &World| w.build(50_000, TEN).unwrap().change.unwrap().1;
+    assert_eq!(change(&w), s3);
+
+    // The window ends at H + window: with H = 0 and a window of 2, 1/2 is last.
+    w.state.window.internal = 2;
+    assert_eq!(w.build(50_000, TEN), Err(BuildError::NoFreshChange));
+    // Also when the account table was derived for a wider window.
+    let snap = w.snapshot();
+    let mut wide = w.account(&snap);
+    wide.keys = keys(w.kind).to_vec();
+    assert_eq!(
+        build_payment(&snap, &wide, &w.state, NOW, &pay(50_000, TEN)),
+        Err(BuildError::NoFreshChange)
+    );
+    w.state.window.internal = 3;
+    assert_eq!(change(&w), s3);
+}
+
+#[test]
+fn requests_that_cannot_be_paid_are_refused() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    w.coin(E, 0, 100_000);
+    assert_eq!(
+        w.build(293, TEN),
+        Err(BuildError::AmountBelowDust { minimum: 294 })
+    );
+    assert!(w.build(294, TEN).is_ok());
+    assert_eq!(w.build(50_000, 0), Err(BuildError::NoFeeRate));
+    assert_eq!(
+        w.build(50_000, 50_001),
+        Err(BuildError::FeeRateOverCap { cap: 50 })
+    );
+    assert!(w.build(50_000, 50_000).is_ok());
+    let mut p = pay(50_000, TEN);
+    p.script = vec![0x6a, 0x01, 0x00];
+    assert_eq!(w.build_with(&p), Err(BuildError::UnsupportedPayee));
+    assert!(matches!(
+        w.build(u64::MAX, TEN),
+        Err(BuildError::Insufficient { .. })
+    ));
+    // A pending loosening of the cap does not count before it takes effect.
+    w.state
+        .pending
+        .push((NOW - 3600 + 1, aegis_check::state::Setting::FeeRateCap(60)));
+    assert!(w.build(50_000, 50_001).is_err());
+    w.state.pending[0].0 = NOW - 3600; // the tip's median time past
+    assert!(w.build(50_000, 50_001).is_ok());
+    let snap = w.snapshot();
+    let mut account = w.account(&snap);
+    account.kind = ScriptKind::P2pkh;
+    assert_eq!(
+        build_payment(&snap, &account, &w.state, NOW, &pay(50_000, TEN)),
+        Err(BuildError::UnsupportedAccount)
+    );
+}
+
+#[test]
+fn transaction_fields() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    for _ in 0..8 {
+        w.coin(E, 0, 10_000);
+    }
+    for (allow_rbf, sequence) in [(true, 0xffff_fffd), (false, 0xffff_fffe)] {
+        w.state.rules.allow_rbf = allow_rbf;
+        // `checked` also sees that the no-RBF rule accepts the second one.
+        let p = psbt(&w.build(30_000, TEN).unwrap().bytes);
+        assert_eq!((p.tx_version, p.locktime), (2, 0));
+        assert!(p.inputs.iter().all(|i| i.sequence == sequence));
+        // BIP 69: txids as displayed, ascending; outputs by value.
+        let ids: Vec<Vec<u8>> = p
+            .inputs
+            .iter()
+            .map(|i| i.prevout.txid.iter().rev().copied().collect())
+            .collect();
+        assert!(ids.windows(2).all(|x| x[0] < x[1]));
+        assert!(p.outputs[0].txout.value < p.outputs[1].txout.value);
+    }
+}
+
+/// Many wallets of every shape: each payment built MATCHes, pays the chosen
+/// rate by the checker's own size, and leaves a worthwhile coin behind only
+/// when adding it would break the fee cap.
+#[test]
+fn generated_wallets_match_and_leave_nothing_worthwhile() {
+    let mut seed: u64 = 7;
+    let mut rnd = |n: u64| {
+        // Knuth's MMIX constants; only variety matters here.
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) % n
+    };
+    let (mut built, mut capped) = (0, 0);
+    for round in 0..700 {
+        let kind = [ScriptKind::P2wpkh, ScriptKind::P2tr][round % 2];
+        let mut w = World::new(kind);
+        for _ in 0..1 + rnd(14) {
+            let chain = [E, I][rnd(2) as usize];
+            let value = [500, 3_000, 40_000, 900_000][rnd(4) as usize] + rnd(500);
+            w.coin(chain, rnd(4) as u32, value);
+        }
+        w.state.rules.fee_cap = [2_500, 20_000][rnd(2) as usize];
+        let rate = 1 + rnd(50_000);
+        let size = [5_000, 100_000, 1_500_000][rnd(3) as usize];
+        let amount = 294 + rnd(size);
+        let Ok(r) = w.build(amount, rate) else {
+            continue;
+        };
+        built += 1;
+        let at_rate = (rate * r.nominal_vsize).div_ceil(1000);
+        match r.change {
+            Some(_) => assert_eq!(r.fee, at_rate),
+            None => assert!(r.fee >= at_rate),
+        }
+        let input = if kind == ScriptKind::P2tr { 230 } else { 271 };
+        let spent: Vec<_> = w
+            .txs
+            .iter()
+            .filter(|t| r.inputs.iter().any(|o| o.txid == t.txid))
+            .map(|t| t.tx.outputs[0].script.clone())
+            .collect();
+        let left_worthwhile = w.txs.iter().any(|t| {
+            let o = &t.tx.outputs[0];
+            spent.contains(&o.script)
+                && !r.inputs.iter().any(|i| i.txid == t.txid)
+                && o.value * 4_000 > rate * input
+        });
+        if left_worthwhile {
+            capped += 1;
+            // One more input, and change if there was none, breaks the cap.
+            assert!(at_rate + (rate * (input / 4 + 45)) / 1000 > w.state.rules.fee_cap);
+        }
+    }
+    // The run must reach both cases to mean anything.
+    assert!(built > 100 && capped > 5, "{built} built, {capped} capped");
+}
+
+/// §11 phase 2c: the checker refuses a builder that misbehaves.
+#[test]
+fn a_misbehaving_builder_is_refused() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    w.coin(E, 0, 100_000);
+    let r = w.build(50_000, TEN).unwrap();
+    let good = unsigned_tx(&psbt(&r.bytes));
+    let change = good
+        .outputs
+        .iter()
+        .position(|o| o.script != payee())
+        .unwrap();
+    let decide = |edit: &dyn Fn(&mut Tx)| {
+        let mut tx = good.clone();
+        edit(&mut tx);
+        let n = tx.outputs.len();
+        let bytes = write_psbt_v0(&tx, &[Vec::new()], &vec![Vec::new(); n]);
+        check_bytes(&w.context(&bytes, 50_000), &bytes).0
+    };
+    assert_eq!(decide(&|_| ()), Decision::Matched);
+    let far = enrollment(w.kind).derive(I, 999_999).unwrap().script;
+    let receive = w.script(E, 7);
+    let foreign = from_hex("00141111111111111111111111111111111111111111").unwrap();
+    for script in [receive, far, foreign] {
+        assert_eq!(
+            decide(&|t| t.outputs[change].script = script.clone()),
+            Decision::Reject
+        );
+    }
+    // A satoshi moved from the change to the payee, or most of it to the fee.
+    assert_eq!(
+        decide(&|t| {
+            t.outputs[change].value -= 1;
+            t.outputs[1 - change].value += 1;
+        }),
+        Decision::Reject
+    );
+    assert_eq!(
+        decide(&|t| t.outputs[change].value = 1_000),
+        Decision::Reject
+    );
+    assert_eq!(
+        decide(&|t| {
+            t.outputs.remove(change);
+        }),
+        Decision::Reject
+    );
+}

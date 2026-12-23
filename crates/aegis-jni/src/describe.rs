@@ -3,8 +3,10 @@
 //! itself; nothing is looked up from the wallet.
 
 use aegis_check::address::{address, grouped, Network};
+use aegis_check::backup::{path_text, Difference};
+use aegis_check::bip32::Enrollment;
 use aegis_check::psbt::Malformed;
-use aegis_check::rules::{Decision, Finding, OutPoint};
+use aegis_check::rules::{Decision, Finding, OutPoint, ScriptKind, DAY};
 use aegis_check::signed::SignedFinding;
 
 use crate::codec::txid_display;
@@ -16,6 +18,29 @@ pub fn decision_name(d: Decision) -> &'static str {
         Decision::Hold => "HOLD",
         Decision::Reject => "REJECT",
     }
+}
+
+/// Shown with every receive address: the phone cannot protect it once it
+/// passes through the computer (§4.4).
+pub const RECEIVE_COPY_NOTE: &str = "Give the payer this address from the phone's screen or its QR code. If you copy it to the computer, or send it through an account the computer controls, the computer can replace it on the way and Aegis cannot see that.";
+
+pub const GIVEN_BEFORE_NOTE: &str = "No new address is left, so this is one you gave out before. No payment to it is known. Two payers using one address can see each other's payments.";
+
+pub const NO_RECEIVE_ADDRESS: &str = "There is no receive address to show. The server reports a payment to each one within the limit, except any set aside for a payment you confirmed. If you do not expect those payments, the server may be wrong: use another one. Otherwise sync again after an incoming payment confirms.";
+
+/// The warning when chain data is missing or more than 24 hours old (§4.4). A
+/// sync dated after `now` has no known age, so it warns too.
+pub fn receive_sync_note(synced_at: Option<u64>, now: u64) -> Option<&'static str> {
+    match synced_at.map(|t| now.checked_sub(t)) {
+        None => Some("The chain has not been synced for this account. This address may already have been used."),
+        Some(Some(age)) if age <= DAY => None,
+        Some(Some(_)) => Some("The last sync was more than 24 hours ago. This address may already have been used."),
+        Some(None) => Some("The last sync is dated later than the phone's clock. This address may already have been used."),
+    }
+}
+
+pub fn receive_signer_note(index: u32, path: &str) -> String {
+    format!("Not checked on the signer. On the signer, show receive address {index} of this account ({path}) and compare the whole address with this screen.")
 }
 
 fn op(o: &OutPoint) -> String {
@@ -77,6 +102,51 @@ pub fn finding(f: &Finding, n: Network) -> String {
         UnintendedPayee(s) => format!("Output {} is not the payee you entered.", addr(n, s)),
         PayeeDayCapExceeded(p) => format!("Payments to {p} in the last 24 hours are above that payee's daily cap."),
         PayeeMonthCapExceeded(p) => format!("Payments to {p} in the last 30 days are above that payee's 30-day cap."),
+    }
+}
+
+/// How the account a restored signer showed differs from the enrolled one
+/// (§4.5). Keys are not repeated.
+pub fn backup_difference(d: Difference, n: Network, enrolled: &Enrollment, restored: &Enrollment) -> String {
+    let kind = |e: &Enrollment| match e.kind {
+        ScriptKind::P2wpkh => "Native SegWit (BIP 84)",
+        ScriptKind::P2tr => "Taproot (BIP 86)",
+        ScriptKind::P2sh => "Nested SegWit (BIP 49)",
+        ScriptKind::P2pkh => "Legacy (BIP 44)",
+        _ => "unknown",
+    };
+    match d {
+        Difference::Network if n == Network::Mainnet => {
+            "Network: the scanned account is for a test network, the enrolled one for mainnet.".into()
+        }
+        Difference::Network => {
+            "Network: the scanned account is for mainnet, the enrolled one for a test network.".into()
+        }
+        Difference::ScriptType => format!(
+            "Script type: the scanned account is {}, the enrolled one {}.",
+            kind(restored),
+            kind(enrolled)
+        ),
+        Difference::AccountPath => format!(
+            "Account path: the scanned account is at {}, the enrolled one at {}.",
+            path_text(&restored.account_path),
+            path_text(&enrolled.account_path)
+        ),
+        Difference::MasterFingerprint => format!(
+            "Master fingerprint: the scanned account has {}, the enrolled account {}.",
+            crate::codec::hex(&restored.fingerprint),
+            crate::codec::hex(&enrolled.fingerprint)
+        ),
+        Difference::AccountKey => "Account key: the scanned account has a different key.".into(),
+    }
+}
+
+/// What the owner must know next to a backup check's result (§4.5).
+pub fn backup_advice(passed: bool) -> &'static str {
+    if passed {
+        "The scanned code shows your enrolled account. This tests your backup only if the code came from a signer you restored from the written backup: the phone cannot tell which device showed it. It does not show that nobody else has a copy."
+    } else {
+        "Keep your working signer and do not erase it. The scanned code does not show your enrolled account."
     }
 }
 

@@ -276,6 +276,13 @@ fn map_state_error(
 ) -> Result<RunOutput, CliError> {
     match err {
         state::Error::Store(e) => Err(e),
+        state::Error::NonStandardScript => Ok(refusal_output(
+            Decision::Reject,
+            "non_standard_script",
+            "Bitcoin has not activated this address type, so anyone could take coins sent there (only P2WPKH, P2WSH, P2TR, P2PKH and P2SH are accepted; §4.2, §5.2)",
+            as_json,
+            warning,
+        )),
         state::Error::OwnScript => Ok(refusal_output(
             Decision::Reject,
             "own_script",
@@ -444,6 +451,13 @@ pub(crate) fn run_add_payee(args: &[String]) -> Result<RunOutput, CliError> {
             &chain_res.warning,
         );
     }
+    if !rules::script_kind(&script).standard() {
+        return map_state_error(
+            state::Error::NonStandardScript,
+            as_json,
+            &chain_res.warning,
+        );
+    }
     if rules::locate(&check_acct, &script).is_some() {
         return map_state_error(state::Error::OwnScript, as_json, &chain_res.warning);
     }
@@ -585,6 +599,13 @@ pub(crate) fn run_add_payee_address(args: &[String]) -> Result<RunOutput, CliErr
     let check_win = union_window(&loaded, &st, clocks, None);
     let check_acct = account_covering_window(&loaded, check_win)?;
 
+    if !rules::script_kind(&script).standard() {
+        return map_state_error(
+            state::Error::NonStandardScript,
+            as_json,
+            &chain_res.warning,
+        );
+    }
     if rules::locate(&check_acct, &script).is_some() {
         return map_state_error(state::Error::OwnScript, as_json, &chain_res.warning);
     }
@@ -1204,6 +1225,7 @@ pub(crate) fn run_show_state(args: &[String]) -> Result<RunOutput, CliError> {
                         json!({
                             "address": encode_script_address(net, &a.script),
                             "script": hex_encode(&a.script),
+                            "usable": rules::script_kind(&a.script).standard(),
                             "added_at": a.added_at,
                             "method": method_name(a.method),
                             "cooling_off_ends_at": a.added_at.saturating_add(p.cooling_off),
@@ -1299,6 +1321,13 @@ pub(crate) fn run_show_state(args: &[String]) -> Result<RunOutput, CliError> {
             p.day_cap,
             p.month_cap
         ));
+        for a in &p.addresses {
+            if !rules::script_kind(&a.script).standard() {
+                let shown = encode_script_address(net, &a.script)
+                    .unwrap_or_else(|| hex_encode(&a.script));
+                lines.push(format!("    unusable address type: {shown}"));
+            }
+        }
     }
     lines.push(format!("PENDING_LOOSENINGS: {}", st.pending.len()));
     for (at, s) in &st.pending {
