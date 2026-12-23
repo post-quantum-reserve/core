@@ -121,6 +121,17 @@ fn a_descriptor_shown_as_text_is_read_too() {
     }
     // A wrong checksum gives no result; another account fails.
     assert_eq!(app.backup_frame(&mut m, &format!("{OTHER}#aaaaaaaa"), NOW)["state"], "error");
+    // Nor does an unknown fingerprint, written as zeros, a key with version
+    // bytes Aegis does not know (NESTED's as `ypub`), or two lines of text.
+    let ypub = "sh(wpkh([37b5eed4/49'/0'/0']ypub6XigKNuynEwE6GiLmrSfVKCa4R5yJybnoJWjr5qsQVAGkPtHZeFUQMcAuBVnC8Qqu7tgXH92EGvqQvdW2XEwR7jsDhGnfRz5hUBcezhjqpL))";
+    let two_lines = format!("{}\n{}", OTHER.replace(')', "/0/*)"), OTHER.replace(')', "/1/*)"));
+    for text in [&OTHER.replace("73c5da0a", "00000000"), ypub, &two_lines] {
+        assert_eq!(
+            app.backup_frame(&mut m, text, NOW),
+            json!({"state": "error", "error": "Aegis could not read an account from this code."}),
+            "{text}"
+        );
+    }
     assert_eq!(app.backup, record(true, NOW));
     assert_eq!(app.backup_frame(&mut m, ACCOUNT, NOW)["passed"], false);
     // Enrollment itself still takes only the two supported types.

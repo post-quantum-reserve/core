@@ -12,7 +12,7 @@
 //! cancelling a held payment never needs an unlock (§5.6).
 
 use aegis_check::address::{address, decode_segwit, grouped, Network};
-use aegis_check::backup::{compare, Outcome, RecoveryCard};
+use aegis_check::backup::{compare, BackupError, Outcome, RecoveryCard};
 use aegis_check::bip32::{Enrollment, Xpub};
 use aegis_check::psbt::{decode, DecodeResult};
 use aegis_check::relay::rebuild_bytes;
@@ -648,8 +648,8 @@ impl App {
     /// when its record cannot be saved.
     ///
     /// It reads the account forms of §4.1: a UR account export, in one or many
-    /// frames, or an output descriptor as text. A descriptor in BBQr is not
-    /// read yet (#388). A seed, a private key or recovery words are refused,
+    /// frames, or an output descriptor as text. A descriptor in BBQr, or
+    /// one split into receive and change lines, is not read yet (#388). A seed, a private key or recovery words are refused,
     /// and nothing scanned is repeated in an error.
     pub fn backup_frame<S: Sink>(&mut self, sink: &mut S, frame: &str, now: u64) -> Value {
         let error = |e: String| json!({"state": "error", "error": e});
@@ -667,7 +667,12 @@ impl App {
                 Err(e) => return error(format!("{UNREAD} ({e:?}).")),
             }
         } else {
-            read_descriptor(frame).map(|e| vec![e])
+            // Wallets write a master fingerprint they do not know as zeros. As
+            // in a UR, that is a missing one, not a different one.
+            read_descriptor(frame).and_then(|e| match e.fingerprint {
+                [0, 0, 0, 0] => Err("No master fingerprint.".into()),
+                _ => Ok(vec![e]),
+            })
         };
         let Ok(restored) = restored else {
             return error(format!("{UNREAD}."));
@@ -681,7 +686,8 @@ impl App {
                 .iter()
                 .map(|d| describe::backup_difference(*d, n, &enrolled, &restored[closest]))
                 .collect(),
-            Err(e) => return error(format!("The accounts cannot be compared ({e:?}).")),
+            Err(BackupError::Restored) => return error(format!("{UNREAD}.")),
+            Err(BackupError::Enrolled) => return error("The enrolled account is damaged. Enroll it again.".into()),
         };
         let passed = differences.is_empty();
         let before = self.backup;
