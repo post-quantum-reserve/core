@@ -115,7 +115,7 @@ private fun MainActivity.notBuilt(ask: JSONObject, r: JSONObject): Unit = page {
     button("Use those coins too") { build(ask.with("use_committed")) }
 }
 
-private fun Ui.earlier(payments: JSONArray) {
+internal fun Ui.earlier(payments: JSONArray) {
     for (i in 0 until payments.length()) {
         val p = payments.getJSONObject(i)
         val paid = p.getJSONArray("brief")

@@ -17,7 +17,7 @@ Aegis never asks for your recovery words or private keys, and it cannot spend yo
 | Your account's public descriptor (extended public key, key fingerprint and path) | To recognise your own inputs, change and addresses |
 | Payee names and addresses, and your limits | To check who is paid and how much |
 | Approved, held and recent payments, including the unsigned or prepared transaction | Holds, limits, reminders and release |
-| Receive addresses shown to you, a record of which of your addresses already have a public key that others have seen, and the last backup check result | To avoid offering an address twice, to warn you about exposed keys and to show you these results |
+| Receive addresses shown to you, a record of which of your addresses already have a public key that others have seen, the last backup check result, and two numbers from each signature that passed the check (its public nonce and the hash it signed) | To avoid offering an address twice, to warn you about exposed keys, to show you these results, and to notice a signer that repeats a nonce |
 | Blockchain data for your addresses, and your server settings | To check payments |
 
 The app encrypts these files with keys held in Android's Keystore.
@@ -46,7 +46,7 @@ Files you open (a payment file, or a test-network chain file) are read only when
 
 ## Backup, retention and deletion
 
-The app turns off Android cloud backup and device transfer for its data. Cancelling a held payment removes its record. An approved payment is kept until the chain shows it confirmed or replaced; its details are then dropped once it is about 30 days old, keeping the transaction id. One that never reaches the chain is kept. Receive addresses you were shown, and the record of exposed addresses, are kept for as long as the app is installed, even if you add a different account. Uninstalling the app, or clearing its data in Android settings, deletes its data and keys from the phone. The publisher holds no copy, so there is nothing to request from us, and nothing we can recover for you. Data already seen by your Electrum server is governed by its operator.
+The app turns off Android cloud backup and device transfer for its data. Cancelling a held payment removes its record. An approved payment is kept until the chain shows it confirmed or replaced; its details are then dropped once it is about 30 days old, keeping the transaction id. One that never reaches the chain is kept. Receive addresses you were shown, the record of exposed addresses and the numbers from checked signatures are kept for as long as the app is installed, even if you add a different account. Uninstalling the app, or clearing its data in Android settings, deletes its data and keys from the phone. The publisher holds no copy, so there is nothing to request from us, and nothing we can recover for you. Data already seen by your Electrum server is governed by its operator.
 
 ## Others
 

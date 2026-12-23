@@ -17,9 +17,10 @@ use jni::sys::{jboolean, jint, jlong, jstring};
 use jni::JNIEnv;
 use serde_json::{json, Value};
 
-use crate::app::{parse_intended, parse_setting, App, Sink};
+use crate::app::{parse_setting, App, Sink};
 use crate::sync::{sync, Link, Plan, Settings};
 use crate::trezor::Trezor;
+use aegis_check::address::Network;
 use crate::codec::{self, chain_parse, hex, method_parse, network_parse};
 
 fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
@@ -319,6 +320,15 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appView<'l>(
     with_app(&mut env, h, |a, _| a.view(now as u64, mtp.max(0) as u64))
 }
 
+/// The network of a new account. The screens refuse mainnet too, and sync has no
+/// mainnet header rules.
+fn enroll_network(s: &str) -> Result<Network, String> {
+    match network_parse(s)? {
+        Network::Mainnet => Err("This debug build is for test networks only.".into()),
+        n => Ok(n),
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_org_continuon_aegis_Native_appEnroll<'l>(
     mut env: JNIEnv<'l>,
@@ -331,7 +341,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appEnroll<'l>(
 ) -> jstring {
     let d = take!(env, jstr(&mut env, &descriptor));
     let n = take!(env, jstr(&mut env, &network));
-    with_app(&mut env, h, |a, env| match network_parse(&n) {
+    with_app(&mut env, h, |a, env| match enroll_network(&n) {
         Ok(n) => a.enroll(&mut JniSink { env, obj: &sink }, &d, n, now as u64),
         Err(e) => err(e),
     })
@@ -351,9 +361,9 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appCheck<'l>(
     let c = take!(env, jstr(&mut env, &chain));
     let i = take!(env, jstr(&mut env, &intended));
     with_app(&mut env, h, |a, _| {
-        match (a.chain(&c, now as u64), parse_intended(&i)) {
-            (Ok(c), Ok(i)) => a.check(&p, &c, now as u64, i),
-            (Err(e), _) | (_, Err(e)) => json!({"decision": "HOLD", "findings": [e]}),
+        match a.chain(&c, now as u64) {
+            Ok(c) => a.check_as(&p, &c, now as u64, &i),
+            Err(e) => json!({"decision": "HOLD", "findings": [e]}),
         }
     })
 }
@@ -377,9 +387,9 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appConfirm<'l>(
     if d != "MATCH" && d != "WAIT" {
         return out(&mut env, &err("Confirm needs the MATCH or WAIT decision the summary showed."));
     }
-    with_app(&mut env, h, |a, env| match (a.chain(&c, now as u64), parse_intended(&i)) {
-        (Ok(c), Ok(i)) => a.confirm_shown(&mut JniSink { env, obj: &sink }, &p, &c, now as u64, i, Some(&d)),
-        (Err(e), _) | (_, Err(e)) => err(e),
+    with_app(&mut env, h, |a, env| match a.chain(&c, now as u64) {
+        Ok(c) => a.confirm_as(&mut JniSink { env, obj: &sink }, &p, &c, now as u64, &i, &d),
+        Err(e) => err(e),
     })
 }
 
@@ -422,10 +432,17 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appCheckSigned<'l>(
     sink: JObject<'l>,
     txid: JString<'l>,
     returned: JByteArray<'l>,
+    chain: JString<'l>,
+    now: jlong,
 ) -> jstring {
     let t = take!(env, jstr(&mut env, &txid));
     let r = take!(env, jbytes(&mut env, &returned)).unwrap_or_default();
-    with_app(&mut env, h, |a, env| a.check_signed(&mut JniSink { env, obj: &sink }, &t, &r))
+    let c = take!(env, jstr(&mut env, &chain));
+    // Without usable chain data the result says that nothing was compared.
+    with_app(&mut env, h, |a, env| {
+        let c = a.chain(&c, now as u64).ok();
+        a.check_signed(&mut JniSink { env, obj: &sink }, &t, &r, c.as_ref(), now as u64)
+    })
 }
 
 #[no_mangle]
@@ -589,6 +606,19 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appReceive<'l>(
     })
 }
 
+/// Feed one frame of the account to enroll (§4.1). Answers in the scanner's
+/// shape, see [`App::enroll_frame`]. Nothing is stored.
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_appEnrollFrame<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    frame: JString<'l>,
+) -> jstring {
+    let f = take!(env, jstr(&mut env, &frame), |m: String| json!({"state": "error", "error": m}));
+    with_app(&mut env, h, |a, _| a.enroll_frame(&f))
+}
+
 /// The coins behind already public keys (§4.6). Changes nothing.
 #[no_mangle]
 pub extern "system" fn Java_org_continuon_aegis_Native_appExposure<'l>(
@@ -635,7 +665,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appBuild<'l>(
     })
 }
 
-/// Drop a half-finished backup-check scan (§4.5).
+/// Drop a half-finished scan of an account (§4.1, §4.5).
 #[no_mangle]
 pub extern "system" fn Java_org_continuon_aegis_Native_appBackupReset<'l>(
     mut env: JNIEnv<'l>,
@@ -809,7 +839,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_trezorEnroll<'l>(
 ) -> jstring {
     let n = take!(env, jstr(&mut env, &network));
     let k = take!(env, jstr(&mut env, &kind));
-    with_trezor(&mut env, h, |t| match (network_parse(&n), u32::try_from(account)) {
+    with_trezor(&mut env, h, |t| match (enroll_network(&n), u32::try_from(account)) {
         (Ok(n), Ok(a)) => t.enroll(n, &k, a),
         (Err(e), _) => err(e),
         (_, Err(_)) => err("The account number is not valid."),
