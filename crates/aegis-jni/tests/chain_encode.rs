@@ -24,7 +24,7 @@ fn the_snapshot_text_is_as_worked_by_hand_and_stops_at_the_limit() {
     let s = Snapshot {
         network: aegis_chain::Network::Regtest,
         tip_height: 10,
-        tip_hash: [0; 32],
+        tip_hash: [[0xab; 31].as_slice(), &[0xcd]].concat().try_into().unwrap(),
         mtp: 77,
         synced_at: 88,
         // A real wallet would have 2 here. The writer copies it, so `None` shows
@@ -37,11 +37,11 @@ fn the_snapshot_text_is_as_worked_by_hand_and_stops_at_the_limit() {
     };
     let origin = ChainOrigin { account: "me".into(), window: s.window };
     let state = s.chain_state(s.window, Vec::new());
-    let write = |max| chain_encode(&s, &state, &s.spends(), &origin, max);
+    let write = |max| chain_encode(&s, &state, &s.spends(), &origin, 99, max);
     let (p, q) = (txid_display(&paid.txid()), txid_display(&spent.txid()));
     let raw = |t: &Tx| hex(&t.serialize());
     let want = [
-        format!(r#"{{"confirmations":[{{"n":6,"txid":"{p}","vout":0}},{{"n":4,"txid":"{q}","vout":0}}],"#),
+        format!(r#"{{"block":{{"hash":"cd{}","time":99}},"confirmations":[{{"n":6,"txid":"{p}","vout":0}},{{"n":4,"txid":"{q}","vout":0}}],"#, "ab".repeat(31)),
         r#""highest_used":{"external":0,"internal":null},"mtp":77,"#.into(),
         r#""origin":{"account":"me","window":{"external":5,"internal":6}},"#.into(),
         format!(r#""spends":[{{"by":"{q}","n":4,"txid":"{p}","vout":0}}],"synced_at":88,"tip":10,"#),

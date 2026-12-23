@@ -33,7 +33,7 @@ All monetary amounts are integers in satoshis, timestamps are Unix seconds, and 
 | `date` | integer | Caller-supplied Unix timestamp (seconds) |
 | `stage` | string | `"pre_sign"` or `"signed_return"` |
 | `decision` | string | `"REJECT"`, `"HOLD"` or `"WAIT"` (`MATCH` returns `Err(ReportError::NotRefused)`) |
-| `findings` | array | Ordered failed rules (`rule`, `severity`, `tampering`, plus target `input`/`outpoint`, `output`, or `payee`/`payee_outputs`, and `fields` or `expected`/`actual`). A `payee_outputs` list holds at most 256 indices, followed by `payee_outputs_omitted` |
+| `findings` | array | Ordered failed rules (`rule`, `severity`, `tampering`, plus target `input`/`outpoint`, `output`, or `payee`/`payee_outputs`, and `fields` or `expected`/`actual`). `tampering` is false for a change address that another payment approved on the phone has used since (§5.3), and the payment, day and month caps do not count that change as leaving the wallet. A `payee_outputs` list holds at most 256 indices, followed by `payee_outputs_omitted` |
 | `findings_omitted` | integer | Findings left out of `findings` (it lists at most `MAX_LISTED` = 256, always with the first finding of every failed rule) |
 | `txid` | string | Display txid of `unsigned_tx` |
 | `unsigned_tx` | string | Non-witness hex serialization of the unsigned transaction |

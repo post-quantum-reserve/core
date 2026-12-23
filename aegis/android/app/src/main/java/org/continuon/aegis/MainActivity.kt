@@ -20,7 +20,6 @@ import android.widget.ImageView
 import android.widget.Toast
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.File
 import java.security.Signature
 
 /**
@@ -350,6 +349,7 @@ class MainActivity : Activity() {
         button("Receive") { go { receive() } }
         button("Exposed keys") { exposed() }
         button("Payments and holds") { go { approvals() } }
+        button("Refused payments") { go { refusals() } }
         button("Payee book") { go { payees() } }
         button("Rules") { go { rules() } }
         button("Chain and server") { go { chain() } }
@@ -574,6 +574,7 @@ class MainActivity : Activity() {
         val uri = data?.data ?: return
         if (result != RESULT_OK) return
         if (code == REQ_SAVE_CARD) return saveCard(uri)
+        if (code == REQ_SAVE_REPORT) return saveReport(uri)
         val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return
         when (code) {
             REQ_OPEN_PSBT -> {
@@ -658,6 +659,7 @@ class MainActivity : Activity() {
                 else -> synced(Aegis.DATED, true) { confirm(psbt, intended, decision) }
             }
         }
+        if (!built) reportOffer(this@MainActivity, s)
         button("Not what I intended") { if (built) resetHome() else notIntended(psbt, s) }
     }
 
@@ -684,7 +686,10 @@ class MainActivity : Activity() {
                 Reminders.scheduleAll(this)
                 reset { held(txid) }
             }
-            "refused" -> if (built(intended)) replace { summary(psbt, intended) } else refused(r, psbt)
+            "refused" -> if (built(intended)) replace { summary(psbt, intended) } else {
+                if (intended.isNotEmpty()) r.put("intended", JSONObject(intended))
+                refused(r, psbt)
+            }
             else -> toast(errorText(r, "Not confirmed."))
         }
     }
@@ -698,7 +703,7 @@ class MainActivity : Activity() {
         } else if (r.optBoolean("tampering")) {
             saveEvidence(proposal ?: unhex(r.getString("proposal")), r, "tampering")
             AlertDialog.Builder(this).setTitle("Payment refused")
-                .setMessage("$TAMPERING\n$reasons").setPositiveButton("OK", null).show()
+                .setMessage("$TAMPERING\n$reasons\nA record is under \"Refused payments\" on the home screen.").setPositiveButton("OK", null).show()
         } else if (r.optBoolean("shared_change")) {
             // §5.3: another approved payment used the change address. Too long for a toast.
             AlertDialog.Builder(this).setTitle("Payment refused")
@@ -721,8 +726,8 @@ class MainActivity : Activity() {
 
     /** §7 step 4: keep the rejected bytes and the reason, for export. */
     internal fun saveEvidence(psbt: ByteArray, s: JSONObject, why: String) {
-        val f = File(Aegis.evidence, "${Aegis.now()}-$why.json")
-        f.writeText(JSONObject().put("time", Aegis.now()).put("why", why).put("psbt", hex(psbt)).put("summary", s).toString(2))
+        val kept = runCatching { Aegis.keep(why, JSONObject().put("why", why).put("psbt", hex(psbt)).put("summary", s)) }
+        if (kept.isFailure) toast("No record was kept: ${kept.exceptionOrNull()?.message}")
     }
 
     private fun held(txid: String): Unit = page {
@@ -796,6 +801,7 @@ class MainActivity : Activity() {
         }
         if (decision != "MATCH" || r.isNull("tx")) {
             text(r.optString("advice", "Do not broadcast it."), color = Ui.RED)
+            reportOffer(this@MainActivity, r)
             return@page
         }
         text(r.getString("history_note"), color = if (r.getBoolean("history_gap")) Ui.AMBER else Color.BLACK)
@@ -1171,5 +1177,6 @@ class MainActivity : Activity() {
         private const val REQ_OPEN_PSBT = 3
         private const val REQ_OPEN_CHAIN = 4
         internal const val REQ_SAVE_CARD = 5
+        internal const val REQ_SAVE_REPORT = 6
     }
 }
