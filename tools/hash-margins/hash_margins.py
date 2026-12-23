@@ -40,6 +40,13 @@ from typing import Any
 
 
 DECIMAL_PREC = 100
+CRYPTO_NOTES_COMMIT = "a9d52cd52f439085d5bcb306a8c318cd258878e9"
+NOTE_95_SCOPE = (
+    "These floors hold for a black-box random function only. Note 000095 (after its Table 2) "
+    "says they are not proved for SHA3-256 or BLAKE3 as built, even with an ideal permutation or "
+    "block cipher, because indifferentiability does not preserve memory bounds, so they cannot be "
+    "combined with section 3."
+)
 MAX_CONFIG_BYTES = 1_048_576  # 1 MiB safety cap on untrusted JSON config files
 
 # Protocol constants from rfcs/specs/wave2-tier1-consensus.md (v5.4)
@@ -616,6 +623,13 @@ def verify_note_000095_explicit_bounds() -> dict[str, Any]:
                     hi = mid
             return lo
 
+        def thm_10_1_prob(s_bits: int, lg_t: Decimal) -> Decimal:
+            s_val = Decimal(1 << s_bits)
+            t_val = (lg_t * ln2).exp()
+            lam = lambda_cap(t_val, s_val)
+            cube_rt = ((lam * lam * s_val * (t_val ** 8)).ln() / Decimal(3)).exp()
+            return Decimal(54) * cube_rt / n_val
+
         def thm_10_3_collision_prob_upper(
             s_bits: int,
             lg_t_str: str,
@@ -696,6 +710,7 @@ def verify_note_000095_explicit_bounds() -> dict[str, Any]:
         thm_10_1_s20 = thm_10_1_max_log2(20, Decimal("0.49"))
         thm_10_1_s40 = thm_10_1_max_log2(40, Decimal("0.49"))
         thm_10_1_s53 = thm_10_1_max_log2(53, Decimal("0.50"))
+        thm_10_1_p20 = thm_10_1_prob(20, Decimal(format_1dp(thm_10_1_s20, floor=True)))
 
         if not (p20_any < Decimal("0.5") and p40_any < Decimal("0.5")):
             raise AssertionError("Note 000095 Theorem 10.3 check failed p_col < 1/2")
@@ -712,6 +727,7 @@ def verify_note_000095_explicit_bounds() -> dict[str, Any]:
             "bht_curve_sqrt_n_over_s_log2_1dp": "118.0",
             "gain_over_cube_root_bits_1dp": format_1dp(Decimal("91.1") - cube_root_log2, floor=False),
             "verified_p_col_any_domain_upper": str(p20_any.quantize(Decimal("0.000001"))),
+            "thm_10_1_p_at_closed_log2": str(thm_10_1_p20.quantize(Decimal("0.001"))),
         },
         "s_2_40": {
             "memory_bits_log2": 40,
@@ -794,8 +810,8 @@ def analyze_two_parent_pow() -> dict[str, Any]:
             "generic_cost": {
                 "classical": "2^128 Block-0 compressions + W PoW hashes (W = 2^256 / (T + 1))",
                 "quantum_bht_unlimited_mem": "2^85.3 queries (with 2^85.3 memory) + (pi/4)*sqrt(W) Grover PoW steps",
-                "quantum_mem_2_20": "> 2^91.1 queries (Note 000095) + (pi/4)*sqrt(W)",
-                "quantum_mem_2_40": "> 2^87.3 queries (Note 000095) + (pi/4)*sqrt(W)",
+                "quantum_mem_2_20": "> 2^91.1 queries + (pi/4)*sqrt(W) [assumed: BLAKE3 compression modelled as a black-box random function; Note 000095 excludes an ideal keyed permutation]",
+                "quantum_mem_2_40": "> 2^87.3 queries + (pi/4)*sqrt(W) [assumed: BLAKE3 compression modelled as a black-box random function; Note 000095 excludes an ideal keyed permutation]",
             },
         },
         {
@@ -815,7 +831,7 @@ def analyze_two_parent_pow() -> dict[str, Any]:
             ],
             "generic_cost": {
                 "classical": "2^128 * sqrt(W_max) = 2^256 / sqrt(min(T_1, T_2) + 1) filtered birthday evaluations (>= 2^128)",
-                "quantum_bht_unlimited_mem": ">= 2^85.3 * W_max^(1/3) queries (with matching quantum/classical table memory)",
+                "quantum_bht_unlimited_mem": "~2^86.3 * W_max^(1/6) queries (an upper bound from BHT with a Grover-filtered table of 2^85.3 * W_max^(-1/3) entries; not a lower bound)",
             },
         },
         {
@@ -855,7 +871,7 @@ def analyze_two_parent_pow() -> dict[str, Any]:
             "generic_cost": {
                 "classical_joint_parents": "2^128 * W_P parent PoW trials (2^128 valid parents needed for a 0x06 birthday collision)",
                 "classical_honest_parent": "2^256 * W_{P_2} trials (2^256 for 0x06 second preimage alone)",
-                "quantum_unfiltered_0x06": ">= 2^85.3 (unlimited mem), > 2^91.1 (2^20 mem), > 2^87.3 (2^40 mem) for 0x06 collision alone before parent PoW",
+                "quantum_unfiltered_0x06": ">= 2^85.3 (unlimited mem, ideal-permutation model via Note 000094) for 0x06 collision alone before parent PoW; the 2^20 and 2^40 memory floors of Note 000095 are not proved for SHA3-256 as built",
             },
         },
     ]
@@ -944,7 +960,10 @@ def build_report(cfg: Config) -> dict[str, Any]:
             metric="Safe round upper bound M on all digests ever made",
             value=f"2^{cfg.target_bound_bits} ({q1['safe_upper_bound']:,})",
             log2_value=f"{cfg.target_bound_bits}.0",
-            classification="assumed (conservative upper bound, >2,088x consensus max)",
+            classification=(
+                "assumed (conservative upper bound, "
+                f">{int(q1['headroom_over_consensus_distinct']):,}x consensus max)"
+            ),
             citation="Section 1 choice (bounds forks, mempool, wire & SLH-DSA calls)",
         ),
         SummaryRow(
@@ -1191,7 +1210,7 @@ def format_markdown_report(report: dict[str, Any]) -> str:
     )
 
     lines: list[str] = []
-    lines.append("Continuon / PQR Layer-1 Hash Security Bounds (500-Year Horizon)")
+    lines.append(f"Continuon / PQR Layer-1 Hash Security Bounds ({q1['years']}-Year Horizon)")
     lines.append("===============================================================")
     lines.append("")
     lines.append("Summary Table (every figure marked as generic, proved + model, computed, or assumed)")
@@ -1204,7 +1223,7 @@ def format_markdown_report(report: dict[str, Any]) -> str:
         )
 
     lines.append("")
-    lines.append("1. Targets Over the Chain's Life (500 Nominal Julian Years)")
+    lines.append(f"1. Targets Over the Chain's Life ({q1['years']} Nominal Julian Years)")
     lines.append("-----------------------------------------------------------")
     lines.append(
         f"- Block spacing T = {q1['block_time_secs']} s (wave2 section 3.3.1), 1 Julian year = "
@@ -1313,7 +1332,8 @@ def format_markdown_report(report: dict[str, Any]) -> str:
     )
     lines.append(
         f"- Proved lower bounds for p_col >= 1/2 (Note 000095 Theorem 10.3, Proposition 6.18, Tables 2 & 3; "
-        f"quantum random-oracle black-box query model, counting qubits + classical bits as memory S):"
+        f"quantum random-oracle black-box query model, counting qubits + classical bits as memory S). "
+        f"{NOTE_95_SCOPE}"
     )
     lines.append(
         f"  * S = 2^20 bits (~1 Mibit): T > 2^{q4['s_2_20']['proved_queries_log2_1dp']} queries "

@@ -217,6 +217,41 @@ class TestHashMargins(unittest.TestCase):
 
         self.assertGreater(Decimal(q4["s_2_53_thm_10_1_log2"]), Decimal(256) / Decimal(3))
 
+    def test_note_000095_probabilities_match_published_bounds(self) -> None:
+        # Note 000095 code/bounds.out (commit a9d52cd): Theorem 10.3 gives p <= 0.453 at
+        # S = 2^20 (T = 2^91.1) and p <= 0.472 at S = 2^40 (T = 2^87.3); Theorem 10.1's
+        # closed formula gives 0.431 at S = 2^20, T = 2^89.2.
+        q4 = hm.verify_note_000095_explicit_bounds()
+        p20 = Decimal(q4["s_2_20"]["verified_p_col_any_domain_upper"])
+        p40 = Decimal(q4["s_2_40"]["verified_p_col_any_domain_upper"])
+        self.assertEqual(p20.quantize(Decimal("0.001")), Decimal("0.453"))
+        self.assertEqual(p40.quantize(Decimal("0.001")), Decimal("0.472"))
+        self.assertEqual(q4["s_2_20"]["thm_10_1_p_at_closed_log2"], "0.431")
+
+    def test_note_000095_scope_is_stated_where_used(self) -> None:
+        report = hm.build_report(hm.Config())
+        text = hm.format_markdown_report(report)
+        self.assertIn("not proved for SHA3-256 or BLAKE3 as built", text)
+        paths = {p["id"]: p for p in report["_raw"]["q5"]["failure_paths"]}
+        cost_2a = paths["path_2a_blake3_block0_claw"]["generic_cost"]
+        self.assertIn("assumed", cost_2a["quantum_mem_2_20"])
+        self.assertIn("assumed", cost_2a["quantum_mem_2_40"])
+        self.assertTrue(cost_2a["classical"].startswith("2^128 "))
+        cost_1 = paths["path_1_parent_block_id_collision"]["generic_cost"]
+        self.assertNotIn("> 2^91.1", cost_1["quantum_unfiltered_0x06"])
+        # Path 2b: BHT with a Grover-filtered table of K = 2^85.3 * W^(-1/3) entries costs
+        # K * sqrt(W) + sqrt(2^256 / K) = 2 * 2^85.3 * W^(1/6) ~ 2^86.3 * W^(1/6) (hand arithmetic).
+        cost_2b = paths["path_2b_full_blake3_or_outer_sha3_collision"]["generic_cost"]
+        self.assertIn("~2^86.3 * W_max^(1/6)", cost_2b["quantum_bht_unlimited_mem"])
+        self.assertNotIn(">=", cost_2b["quantum_bht_unlimited_mem"])
+
+    def test_labels_follow_the_config(self) -> None:
+        text = hm.format_markdown_report(hm.build_report(hm.Config(years=1000)))
+        self.assertIn("(1000-Year Horizon)", text)
+        self.assertIn("(1000 Nominal Julian Years)", text)
+        self.assertNotIn("500-Year", text)
+        self.assertNotIn(">2,088x", text)
+
     def test_blake3_header_block_layout_and_two_parent_pow(self) -> None:
         """Check exact byte-to-block layout of header_144B in BLAKE3 sections 2.1-2.4 & wave2 section 2.1."""
         q5 = hm.analyze_two_parent_pow()
