@@ -1528,7 +1528,9 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
     };
 
     let sc = match &chain_res.snapshot {
-        Some(s) => check_signed_with_history(&approved, &signed_bytes, &s.earlier_spends()),
+        Some(s) => {
+            check_signed_with_history(&approved, &signed_bytes, &[], Some(&s.earlier_spends()))
+        }
         None => check_signed(&approved, &signed_bytes),
     };
     let history_note = nonce_history_note(sc.earlier);

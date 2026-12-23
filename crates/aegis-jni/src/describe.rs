@@ -159,7 +159,7 @@ pub fn exposure(kind: ScriptKind) -> &'static str {
 pub const SINGLE_WAY: &str = "Each address has a single way to spend, your account's key: the phone derived it with no script path.";
 
 /// A signed payment checked out, but the record of its keys (§4.6) was not saved.
-pub const KEYS_NOT_RECORDED: &str = "The phone could not save that this payment makes the keys of the addresses it spends from public. Until a sync shows the payment, the Exposed keys screen may count coins on them as not exposed.";
+pub const KEYS_NOT_RECORDED: &str = "The phone could not save that this payment makes the keys of the addresses it spends from public. Until a sync shows the payment, the Exposed keys screen may count coins on them as not exposed, and a signer that repeats a signature nonce of this payment may go unnoticed.";
 
 pub const EXPOSURE_LIMITS: &str = "This covers only what your server showed the phone, which can be incomplete. The phone cannot know whether a computer wallet, a server or another person holds this account's extended public key, which exposes every address in it.";
 
@@ -215,16 +215,16 @@ pub fn signed(f: &SignedFinding) -> String {
 /// `old`: the last sync is over a day old or did not cover the account.
 pub fn earlier(e: Option<Earlier>, old: bool) -> String {
     let Some(e) = e else {
-        return "The signatures were not compared with your earlier payments, because this phone has no synced history of the account. A signer that repeats a signature nonce from an earlier payment would not be noticed. Sync the chain, then scan the signer's result again.".into();
+        return "The signature nonces were compared only with payments that this phone checked before, because it has no synced history of the account. A signer that repeats a nonce from any other earlier payment would not be noticed. Sync the chain, then scan the signer's result again.".into();
     };
     let mut s = format!(
-        "The signature nonces were compared with {} earlier signature{} in the synced history. The server can leave payments out, so this does not prove that the signer never repeated one.",
+        "The signature nonces were compared with {} earlier signature{} in the synced history and with the payments that this phone checked before. The server can leave payments out, so this does not prove that the signer never repeated one.",
         e.compared,
         if e.compared == 1 { "" } else { "s" },
     );
     if e.unverified > 0 {
         s += &format!(
-            " Not compared: {} earlier spend{} of your coins without a signature that this phone can verify. To load the history again, choose another server and Start over from the checkpoint.",
+            " Not compared: {} earlier spend{} of your coins without a signature that this phone can verify. That is normal for a Taproot payment made together with someone else. Otherwise the server may have changed the signature.",
             e.unverified,
             if e.unverified == 1 { "" } else { "s" },
         );

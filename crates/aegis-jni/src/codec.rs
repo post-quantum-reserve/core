@@ -21,7 +21,7 @@ use aegis_check::address::Network;
 use aegis_check::rules::{
     Amount, Bytes, CapKind, Chain, ChainState, HoldRecord, OutPoint, PerChain, Rules, TxOut, Txid,
 };
-use aegis_check::signed::Approved;
+use aegis_check::signed::{Approved, SignedNonce};
 use aegis_check::state::{
     ApprovalRecord, Method, PayeeAddress, PayeeEntry, Setting, State, Status,
 };
@@ -771,6 +771,31 @@ pub fn ledger_public_keys(b: &[u8]) -> R<Vec<Bytes>> {
     Ok(keys)
 }
 
+/// The ledger's list of signature nonces from earlier checks (§5.4 step 6),
+/// oldest first, each as nonce and signed digest. A ledger written before the
+/// list existed has no such field and reads as empty.
+pub fn ledger_signed_nonces(b: &[u8]) -> R<Vec<SignedNonce>> {
+    let v: Value = serde_json::from_slice(b).map_err(|e| format!("ledger: {e}"))?;
+    let o = obj(&v, "ledger")?;
+    if !o.contains_key("signed_nonces") {
+        return Ok(Vec::new());
+    }
+    let list = arr_of(o, "signed_nonces")?
+        .iter()
+        .map(|x| {
+            let b = unhex(x.as_str().ok_or("signed_nonces: not a string")?)?;
+            match (b.first_chunk::<32>(), b.last_chunk::<32>(), b.len()) {
+                (Some(&nonce), Some(&digest), 64) => Ok(SignedNonce { nonce, digest }),
+                _ => Err("signed_nonces: not 64 bytes".to_string()),
+            }
+        })
+        .collect::<R<Vec<_>>>()?;
+    if list.iter().collect::<std::collections::BTreeSet<_>>().len() != list.len() {
+        return Err("duplicate signed_nonces entry".into());
+    }
+    Ok(list)
+}
+
 pub fn ledger_encode(
     approvals: &[ApprovalRecord],
     spent: &[Txid],
@@ -778,6 +803,7 @@ pub fn ledger_encode(
     extras: &[Extra],
     backup: Option<&BackupRecord>,
     public_keys: &[Bytes],
+    signed_nonces: &[SignedNonce],
 ) -> Vec<u8> {
     json!({
         "v": LEDGER_VERSION,
@@ -790,6 +816,7 @@ pub fn ledger_encode(
         "extras": extras.iter().map(extra_json).collect::<Vec<_>>(),
         "backup": backup.map(backup_json),
         "public_keys": public_keys.iter().map(|s| hex(s)).collect::<Vec<_>>(),
+        "signed_nonces": signed_nonces.iter().map(|n| hex(&[n.nonce, n.digest].concat())).collect::<Vec<_>>(),
     })
     .to_string()
     .into_bytes()

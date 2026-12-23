@@ -29,7 +29,7 @@ use aegis_check::rules::{Chain, Decision, OutPoint, ScriptKind, TxOut};
 use aegis_check::sighash::{bip143, bip341, p2wpkh_script_code};
 use aegis_check::signed::{
     check_signed, check_signed_with_history, ecdsa_verify, schnorr_verify, strict_der, Approved,
-    Earlier, EarlierTx, SignedCheck, SignedFinding,
+    Earlier, EarlierTx, SignedCheck, SignedFinding, SignedNonce,
 };
 use aegis_check::tx::{self, Tx, TxIn};
 use k256::elliptic_curve::ops::Reduce;
@@ -462,8 +462,8 @@ fn earlier(history: &[Past], confirmed: bool) -> Vec<EarlierTx<'_>> {
 /// The check with `history` in blocks. It must find the same when the history
 /// is unconfirmed, except that nothing is then counted as compared.
 fn with_history(a: &Approved, returned: &[u8], history: &[Past]) -> SignedCheck {
-    let c = check_signed_with_history(a, returned, &earlier(history, true));
-    let u = check_signed_with_history(a, returned, &earlier(history, false));
+    let c = check_signed_with_history(a, returned, &[], Some(&earlier(history, true)));
+    let u = check_signed_with_history(a, returned, &[], Some(&earlier(history, false)));
     assert_eq!(
         (&c.decision, &c.findings, &c.tx),
         (&u.decision, &u.findings, &u.tx)
@@ -1301,7 +1301,7 @@ fn invented_transactions_do_not_slow_the_check() {
                 funding: vec![Some(&f[0]); tx.inputs.len()],
                 confirmed,
             });
-            let c = check_signed_with_history(&a, &raw, &history);
+            let c = check_signed_with_history(&a, &raw, &[], Some(&history));
             assert_matched(&c, &t, "invented history");
             assert_eq!(
                 c.earlier.unwrap().unverified,
@@ -1341,7 +1341,7 @@ fn the_limit_on_unconfirmed_signatures_is_exact() {
             funding: vec![Some(&f[0]); tx.inputs.len()],
             confirmed: false,
         });
-        check_signed_with_history(&a, &t.serialize(), &history)
+        check_signed_with_history(&a, &t.serialize(), &[], Some(&history))
     };
     let own = &t.inputs[0].witness;
     assert_repeated(&run(16, own), &[0], "the 17th is verified");
@@ -1351,4 +1351,40 @@ fn the_limit_on_unconfirmed_signatures_is_exact() {
     assert_eq!((earlier.compared, earlier.unverified), (0, 18));
     let other = keys[0].sign(&u, 0, &f[0], 2, 0x01);
     assert_repeated(&run(1_000, &other), &[0], "other nonces are free");
+}
+
+/// The nonces of an earlier check stand in for a payment no server lists.
+#[test]
+fn the_callers_own_record_is_compared_without_a_history() {
+    let (keys, _) = bip84_keys();
+    let f = spend_of(&[&keys[0].script, &keys[1].script]);
+    let (u, a) = unsigned_spend(0xb0, &f, &keys[2].script);
+    let mut t = u.clone();
+    t.inputs[0].witness = keys[0].sign(&u, 0, &f[0], 1, 0x01);
+    t.inputs[1].witness = keys[1].sign(&u, 1, &f[1], 2, 0x01);
+    let raw = t.serialize();
+    let run = |own: &[SignedNonce]| check_signed_with_history(&a, &raw, own, None);
+
+    let first = run(&[]);
+    assert_matched(&first, &t, "no record");
+    assert_eq!((first.earlier, first.nonces.len()), (None, 2));
+    assert_eq!(check_signed(&a, &raw).nonces, first.nonces);
+    // `r` of the nonces 1 and 2, and the digests BIP 143 gives.
+    for (n, k) in [(0, 1u64), (1, 2)] {
+        let r: [u8; 32] = (ProjectivePoint::GENERATOR * Scalar::from(k))
+            .to_affine()
+            .x()
+            .into();
+        let code = p2wpkh_script_code(&keys[n].script[2..22]);
+        let digest = bip143(&u, n, &code, f[n].value, 1).unwrap();
+        assert_eq!(first.nonces[n], SignedNonce { nonce: r, digest });
+    }
+    // The same return scanned again.
+    assert_matched(&run(&first.nonces), &t, "a rescan");
+    // One nonce, another message.
+    let mut other = first.nonces[1];
+    other.digest[0] ^= 1;
+    let c = run(&[first.nonces[0], other]);
+    assert_repeated(&c, &[1], "a repeat of a recorded nonce");
+    assert!(c.nonces.is_empty(), "a refused return records nothing");
 }

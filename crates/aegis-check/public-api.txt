@@ -860,6 +860,7 @@ pub struct aegis_check::signed::SignedCheck
 pub aegis_check::signed::SignedCheck::decision: aegis_check::rules::Decision
 pub aegis_check::signed::SignedCheck::earlier: core::option::Option<aegis_check::signed::Earlier>
 pub aegis_check::signed::SignedCheck::findings: alloc::vec::Vec<aegis_check::signed::SignedFinding>
+pub aegis_check::signed::SignedCheck::nonces: alloc::vec::Vec<aegis_check::signed::SignedNonce>
 pub aegis_check::signed::SignedCheck::tx: core::option::Option<alloc::vec::Vec<u8>>
 impl core::clone::Clone for aegis_check::signed::SignedCheck
 pub fn aegis_check::signed::SignedCheck::clone(&self) -> Self
@@ -869,8 +870,24 @@ pub fn aegis_check::signed::SignedCheck::eq(&self, &Self) -> bool
 impl core::fmt::Debug for aegis_check::signed::SignedCheck
 pub fn aegis_check::signed::SignedCheck::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for aegis_check::signed::SignedCheck
+pub struct aegis_check::signed::SignedNonce
+pub aegis_check::signed::SignedNonce::digest: [u8; 32]
+pub aegis_check::signed::SignedNonce::nonce: [u8; 32]
+impl core::clone::Clone for aegis_check::signed::SignedNonce
+pub fn aegis_check::signed::SignedNonce::clone(&self) -> Self
+impl core::cmp::Eq for aegis_check::signed::SignedNonce
+impl core::cmp::Ord for aegis_check::signed::SignedNonce
+pub fn aegis_check::signed::SignedNonce::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for aegis_check::signed::SignedNonce
+pub fn aegis_check::signed::SignedNonce::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for aegis_check::signed::SignedNonce
+pub fn aegis_check::signed::SignedNonce::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for aegis_check::signed::SignedNonce
+pub fn aegis_check::signed::SignedNonce::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_check::signed::SignedNonce
+impl core::marker::StructuralPartialEq for aegis_check::signed::SignedNonce
 pub fn aegis_check::signed::check_signed(&aegis_check::signed::Approved, &[u8]) -> aegis_check::signed::SignedCheck
-pub fn aegis_check::signed::check_signed_with_history(&aegis_check::signed::Approved, &[u8], &[aegis_check::signed::EarlierTx<'_>]) -> aegis_check::signed::SignedCheck
+pub fn aegis_check::signed::check_signed_with_history(&aegis_check::signed::Approved, &[u8], &[aegis_check::signed::SignedNonce], core::option::Option<&[aegis_check::signed::EarlierTx<'_>]>) -> aegis_check::signed::SignedCheck
 pub fn aegis_check::signed::ecdsa_verify(&[u8], &[u8; 32], &[u8]) -> bool
 pub fn aegis_check::signed::schnorr_verify(&[u8], &[u8], &[u8]) -> bool
 pub fn aegis_check::signed::strict_der(&[u8]) -> core::option::Option<(&[u8], &[u8])>
@@ -1457,6 +1474,7 @@ pub struct aegis_check::SignedCheck
 pub aegis_check::SignedCheck::decision: aegis_check::rules::Decision
 pub aegis_check::SignedCheck::earlier: core::option::Option<aegis_check::signed::Earlier>
 pub aegis_check::SignedCheck::findings: alloc::vec::Vec<aegis_check::signed::SignedFinding>
+pub aegis_check::SignedCheck::nonces: alloc::vec::Vec<aegis_check::signed::SignedNonce>
 pub aegis_check::SignedCheck::tx: core::option::Option<alloc::vec::Vec<u8>>
 impl core::clone::Clone for aegis_check::signed::SignedCheck
 pub fn aegis_check::signed::SignedCheck::clone(&self) -> Self

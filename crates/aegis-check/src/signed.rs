@@ -268,6 +268,16 @@ pub struct SignedCheck {
     /// means not at all, which the owner must be told: MATCH then covers only
     /// repeats inside this transaction.
     pub earlier: Option<Earlier>,
+    /// On MATCH, each signature's nonce, for the caller to keep and pass to
+    /// [`check_signed_with_history`] next time. Empty otherwise.
+    pub nonces: Vec<SignedNonce>,
+}
+
+/// The nonce of a signature that passed the check, and the digest it signed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SignedNonce {
+    pub nonce: [u8; 32],
+    pub digest: [u8; 32],
 }
 
 /// An earlier transaction that spends coins of the account (§5.4 step 6).
@@ -301,7 +311,12 @@ pub struct Earlier {
 /// or for a repeat. The limit keeps a false one from using up the phone's time.
 const EXTRA_UNCONFIRMED: usize = 16;
 
-fn done(findings: Vec<SignedFinding>, final_tx: &Tx, earlier: Option<Earlier>) -> SignedCheck {
+fn done(
+    findings: Vec<SignedFinding>,
+    final_tx: &Tx,
+    earlier: Option<Earlier>,
+    nonces: Vec<SignedNonce>,
+) -> SignedCheck {
     let decision = if findings.iter().any(|f| f.severity() == Decision::Reject) {
         Decision::Reject
     } else if findings.is_empty() {
@@ -313,6 +328,7 @@ fn done(findings: Vec<SignedFinding>, final_tx: &Tx, earlier: Option<Earlier>) -
     SignedCheck {
         decision,
         findings,
+        nonces: if tx.is_some() { nonces } else { Vec::new() },
         tx,
         earlier,
     }
@@ -325,6 +341,7 @@ fn fail(f: SignedFinding) -> SignedCheck {
         findings: alloc::vec![f],
         tx: None,
         earlier: None,
+        nonces: Vec::new(),
     }
 }
 
@@ -332,7 +349,7 @@ fn fail(f: SignedFinding) -> SignedCheck {
 /// not base64) against the approval. Nonces are compared only within the
 /// transaction ([`SignedCheck::earlier`] is `None`).
 pub fn check_signed(a: &Approved, returned: &[u8]) -> SignedCheck {
-    check_return(a, returned, None)
+    check_return(a, returned, &[], None)
 }
 
 /// **§5.4**: [`check_signed`], also comparing every verified signature's nonce
@@ -340,15 +357,25 @@ pub fn check_signed(a: &Approved, returned: &[u8]) -> SignedCheck {
 /// verify under the account's own coins are compared, so a server cannot cause
 /// a false alarm. A P2TR signature can be verified only when every funding
 /// output of its transaction is known.
+///
+/// `own` are the nonces of earlier checks ([`SignedCheck::nonces`]). They hold
+/// a payment that no server lists yet, and a server cannot hide them. Without
+/// a chain history, `history` is `None`.
 pub fn check_signed_with_history(
     a: &Approved,
     returned: &[u8],
-    history: &[EarlierTx],
+    own: &[SignedNonce],
+    history: Option<&[EarlierTx]>,
 ) -> SignedCheck {
-    check_return(a, returned, Some(history))
+    check_return(a, returned, own, history)
 }
 
-fn check_return(a: &Approved, returned: &[u8], history: Option<&[EarlierTx]>) -> SignedCheck {
+fn check_return(
+    a: &Approved,
+    returned: &[u8],
+    own: &[SignedNonce],
+    history: Option<&[EarlierTx]>,
+) -> SignedCheck {
     let final_tx = if returned.starts_with(b"psbt\xff") {
         match finalize(a, returned) {
             Ok(t) => t,
@@ -360,7 +387,7 @@ fn check_return(a: &Approved, returned: &[u8], history: Option<&[EarlierTx]>) ->
             Err(e) => return fail(SignedFinding::MalformedTx(e)),
         }
     };
-    check_final(a, &final_tx, history)
+    check_final(a, &final_tx, own, history)
 }
 
 /// The signature fields of one returned input.
@@ -601,7 +628,12 @@ fn claimed_nonce(script: &[u8], w: &[Vec<u8>]) -> Option<[u8; 32]> {
 }
 
 /// Steps 2, 4 and 5 on the transaction that would be broadcast.
-fn check_final(a: &Approved, t: &Tx, history: Option<&[EarlierTx]>) -> SignedCheck {
+fn check_final(
+    a: &Approved,
+    t: &Tx,
+    own: &[SignedNonce],
+    history: Option<&[EarlierTx]>,
+) -> SignedCheck {
     // Compared with scriptSigs cleared, so a scriptSig is reported as such below.
     let mut stripped = t.clone();
     for i in stripped.inputs.iter_mut() {
@@ -633,6 +665,11 @@ fn check_final(a: &Approved, t: &Tx, history: Option<&[EarlierTx]>) -> SignedChe
         record_nonce(&mut seen, nonce, digest);
     }
     let earlier = history.map(|h| compare_history(&mut seen, h));
+    for o in own {
+        if seen.contains_key(&o.nonce) {
+            record_nonce(&mut seen, o.nonce, o.digest);
+        }
+    }
     for &(n, nonce, digest) in &checked {
         if is_repeat(&seen, &nonce, digest) {
             fs.push(SignedFinding::RepeatedNonce(n));
@@ -650,7 +687,11 @@ fn check_final(a: &Approved, t: &Tx, history: Option<&[EarlierTx]>) -> SignedChe
             cap: a.fee_cap,
         });
     }
-    done(fs, t, earlier)
+    let nonces = checked
+        .iter()
+        .map(|&(_, nonce, digest)| SignedNonce { nonce, digest })
+        .collect();
+    done(fs, t, earlier, nonces)
 }
 
 /// BIP 66 `IsValidSignatureEncoding`, on the signature with its sighash byte.

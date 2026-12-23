@@ -454,7 +454,8 @@ class MainActivity : Activity() {
                         }
                         is Purpose.Signed -> {
                             stack.removeLast()
-                            go { signedResult(purpose.txid, bytes) }
+                            // Not required: this phone's own record of nonces needs no sync.
+                            synced(FRESH, false) { go { signedResult(purpose.txid, bytes) } }
                         }
                         else -> {}
                     }
@@ -734,8 +735,8 @@ class MainActivity : Activity() {
         }
         if (decision != "MATCH" || r.isNull("tx")) {
             text("Do not broadcast it.", color = Ui.RED)
-            // §7 step 5. Not after a repeated nonce: this signer must not sign again.
-            if (r.optBoolean("tampering")) text("If the signer returned a transaction other than the one you approved, spend the affected coins to one of your own addresses in a fresh, checked payment.", color = Ui.RED)
+            // §7 step 5; never after a repeated nonce.
+            if (r.optBoolean("self_payment_advice")) text("If the signer returned a transaction other than the one you approved, spend the affected coins to one of your own addresses in a fresh, checked payment.", color = Ui.RED)
             return@page
         }
         text(r.getString("history_note"), color = if (r.getBoolean("history_gap")) Ui.AMBER else Color.BLACK)

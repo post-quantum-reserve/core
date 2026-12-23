@@ -936,3 +936,13 @@ fn a_failed_stdout_write_exits_1_even_for_raw_output() {
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(err.contains("failed to write output"), "{err}");
 }
+
+/// The advice needs a signature from the signer that repeated a nonce.
+#[test]
+fn no_self_spend_advice_after_a_repeated_nonce() {
+    use aegis_check::signed::SignedFinding::{HighS, RepeatedNonce};
+    use aegis_cli::evidence::needs_emergency_self_spend;
+    assert!(needs_emergency_self_spend(&[HighS(1)]));
+    assert!(!needs_emergency_self_spend(&[HighS(1), RepeatedNonce(0)]));
+    assert!(!needs_emergency_self_spend(&[RepeatedNonce(0)]));
+}
