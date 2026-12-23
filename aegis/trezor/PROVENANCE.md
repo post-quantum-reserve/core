@@ -18,6 +18,7 @@ Constitution §3.1 allows only permissively licensed code and requires anything 
 | Fingerprint byte order and integer sizes (§5), same session, asked for by the implementation session | Claude Code (Claude Opus 5.6) | 2026-12-23 |
 | A Trezor plugged in while locked (§§2, 5) and addresses on two pages (§6), same session, for the Android app. The emulator observations come from the author of #449, who has read parts of `trezorlib`. | Claude Code (Claude Opus 5.6) | 2026-12-23 |
 | A Failure in answer to Initialize (§5), a backup check left open (§8) and the test program's directory in the list of files not to open, same session. Observed by the author of #449. | Claude Code (Claude Opus 5.6) | 2026-12-23 |
+| The same rule made exact (code 19 after another Failure, a malformed Failure, repeated Features), and what Failure code 4 says about a backup check (§§5, 8), same session, asked for by the implementation session | Claude Code (Claude Opus 5.6) | 2026-12-23 |
 
 The brief's author must not write the codec.
 
