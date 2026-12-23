@@ -13,7 +13,6 @@
 use crypto_diff::slh_dsa::{sha2_128s, shake_128s};
 
 #[path = "support/slh_model.rs"]
-#[allow(dead_code)] // the signing and fault parts serve tests/slh_dsa_one_check.rs
 mod model;
 use model::{Set, LEN1, LGW, W};
 
@@ -133,5 +132,48 @@ fn real_signatures_do_about_the_mean_work() {
         // one in a million. The signatures are deterministic, so the test is too.
         let mean = f64::from(total) / f64::from(7 * u32::from(count));
         assert!((mean - mean_layer_steps()).abs() < 25.0, "{set:?}: {mean}");
+    }
+}
+
+/// The smallest chain steps of the 7 layers of a signature, and their total.
+fn layer_steps(set: Set, pk: &[u8], mprime: &[u8], sig: &[u8]) -> (u32, u32) {
+    let (ok, total) = model::wots_steps(set, pk, mprime, sig);
+    assert!(ok, "the model rejects the signature");
+    let min = model::layer_steps(set, pk, mprime, sig)
+        .into_iter()
+        .min()
+        .unwrap();
+    (min, total)
+}
+
+#[test]
+fn a_key_holder_can_make_slow_signatures() {
+    // 2^12 tries per layer: the best of 4,096 layers is near 366 steps
+    // (BENCHMARKS.md has the distribution); a random layer averages 267.
+    let tries = 1 << 12;
+    for set in [Set::Sha2, Set::Shake] {
+        let b = set.scheme_id();
+        let signer = model::Signer::new(set, [0x11 ^ b; 16], [0x22 ^ b; 16]);
+        let top = signer.top_tree();
+        let pk = signer.pk();
+        for i in 0..3u8 {
+            let msg = [0xa5 ^ i; 32];
+            let mprime = [&[0u8, 0][..], &msg].concat();
+            let sig = signer.sign_slow(&mprime, &[i; 16], tries, &top);
+            let (slh, fips) = match set {
+                Set::Sha2 => (
+                    sha2_128s::verify_slh(&pk, &msg, b"", &sig),
+                    sha2_128s::verify_fips(&pk, &msg, b"", &sig),
+                ),
+                Set::Shake => (
+                    shake_128s::verify_slh(&pk, &msg, b"", &sig),
+                    shake_128s::verify_fips(&pk, &msg, b"", &sig),
+                ),
+            };
+            assert!(slh && fips, "{set:?}: a crate rejects a slow signature");
+            let (min, total) = layer_steps(set, &pk, &mprime, &sig);
+            assert!(min >= 330, "{set:?}: a layer took only {min} steps");
+            assert!(total >= 7 * 350, "{set:?}: {total} steps");
+        }
     }
 }

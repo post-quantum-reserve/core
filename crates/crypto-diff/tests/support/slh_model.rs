@@ -13,6 +13,10 @@
 //! The verifier takes a `Fault`, so a test can show which faulty port each
 //! vector catches. Algorithm and step numbers below are those of FIPS 205.
 
+// Each includer uses a different part: one-check vectors, work counts, slow
+// signatures for the benchmark.
+#![allow(dead_code)]
+
 pub const N: usize = 16;
 pub const H: usize = 63;
 pub const D: usize = 7;
@@ -359,6 +363,216 @@ impl Signer {
     }
 }
 
+/// The WOTS+ chain steps a verifier takes for a message: `w - 1 - digit`
+/// summed over the 35 chains.
+fn message_steps(msg: &[u8; N]) -> u32 {
+    wots_digits(msg).iter().map(|d| W as u32 - 1 - d).sum()
+}
+
+/// Of `tries` candidate siblings for the top of a tree path, the one whose
+/// top node, after `finish`, has the most WOTS+ chain steps; with that node.
+/// `adrs` is set for the top hash; `node_right` says which side `node` is on.
+fn grind_top(
+    hashes: &Hashes,
+    adrs: &Adrs,
+    node: &[u8; N],
+    node_right: bool,
+    tries: u32,
+    finish: impl Fn(&[u8; N]) -> [u8; N],
+) -> ([u8; N], [u8; N]) {
+    let mut best = ([0u8; N], [0u8; N], 0u32);
+    for t in 0..tries {
+        let mut sib = [0u8; N];
+        sib[N - 4..].copy_from_slice(&t.to_be_bytes());
+        let pair = if node_right {
+            [&sib[..], node].concat()
+        } else {
+            [&node[..], &sib].concat()
+        };
+        let msg = finish(&hashes.tweak(adrs, &pair));
+        let steps = message_steps(&msg);
+        if t == 0 || steps > best.2 {
+            best = (sib, msg, steps);
+        }
+    }
+    (best.0, best.1)
+}
+
+/// The layer `d - 1` XMSS tree, kept to sign many slow signatures under one
+/// key: `levels[z][i]` is node `i` at height `z`.
+pub struct TopTree {
+    levels: Vec<Vec<[u8; N]>>,
+}
+
+impl Signer {
+    /// Algorithm 9 for every node of the top tree at once.
+    pub fn top_tree(&self) -> TopTree {
+        let mut adrs = Adrs::default();
+        adrs.set_layer(D as u32 - 1);
+        let leaves = (0..1u32 << HP)
+            .map(|i| {
+                let mut a = adrs;
+                a.set_type_and_clear(WOTS_HASH);
+                a.set_key_pair(i);
+                self.wots_pk_gen(a)
+            })
+            .collect::<Vec<_>>();
+        let mut levels = vec![leaves];
+        for z in 1..=HP as u32 {
+            let below = &levels[z as usize - 1];
+            let level = (0..below.len() / 2)
+                .map(|i| {
+                    let mut a = adrs;
+                    a.set_type_and_clear(TREE);
+                    a.set_tree_height(z);
+                    a.set_tree_index(i as u32);
+                    self.hashes
+                        .tweak(&a, &[below[2 * i], below[2 * i + 1]].concat())
+                })
+                .collect();
+            levels.push(level);
+        }
+        assert_eq!(levels[HP][0], self.pk_root);
+        TopTree { levels }
+    }
+
+    /// A signature that every FIPS 205 verifier accepts but that takes far
+    /// more WOTS+ chain steps than a random one. Verification never checks
+    /// the roots of the trees below the top layer: each layer's WOTS+ key
+    /// signs whatever root the layer below climbs to. So a key holder can put
+    /// any bytes in the FORS part and in the authentication paths of layers 0
+    /// to `d - 2`, and choose, from `tries` values of the top sibling of each,
+    /// the one whose root gives the next layer the most chain steps. Only the
+    /// top layer's path must be honest, to reach `PK.root`. Grinding is
+    /// additive: about `d * tries` hashes, not `tries^d`.
+    pub fn sign_slow(&self, msg: &[u8], r: &[u8; N], tries: u32, top: &TopTree) -> Vec<u8> {
+        let digest = self.hashes.h_msg(r, &self.pk_root, msg);
+        let (md, idx_tree, idx_leaf) = split(&digest, Fault::None);
+        let indices = base_2b(md, A, K);
+
+        // FORS: zero secret values and siblings, except the top sibling of
+        // the last tree, which is ground for layer 0's message.
+        let mut adrs = Adrs::default();
+        adrs.set_tree(idx_tree);
+        adrs.set_type_and_clear(FORS_TREE);
+        adrs.set_key_pair(idx_leaf as u32);
+        let mut sig_fors = vec![0u8; K * (A + 1) * N];
+        let last = (K - 1) * (A + 1) * N;
+        let roots_with = |sig_fors: &[u8]| -> Vec<u8> {
+            // The K roots of Algorithm 17, recomputed from the stored part.
+            let mut roots = Vec::with_capacity(K * N);
+            let mut a = adrs;
+            for (i, &idx) in indices.iter().enumerate() {
+                let part = &sig_fors[i * (A + 1) * N..(i + 1) * (A + 1) * N];
+                a.set_tree_height(0);
+                a.set_tree_index(((i as u32) << A) + idx);
+                let mut node = self.hashes.tweak(&a, &part[..N]);
+                for j in 0..A {
+                    let auth = &part[(j + 1) * N..(j + 2) * N];
+                    a.set_tree_height(j as u32 + 1);
+                    a.set_tree_index(a.tree_index() / 2);
+                    node = if (idx >> j) & 1 == 0 {
+                        self.hashes.tweak(&a, &[&node[..], auth].concat())
+                    } else {
+                        self.hashes.tweak(&a, &[auth, &node[..]].concat())
+                    };
+                }
+                roots.extend(node);
+            }
+            roots
+        };
+        // The last tree's node one below its top, by the same climb.
+        let roots = roots_with(&sig_fors);
+        let idx = indices[K - 1];
+        let mut a = adrs;
+        a.set_tree_height(0);
+        a.set_tree_index((((K - 1) as u32) << A) + idx);
+        let mut node = self.hashes.tweak(&a, &sig_fors[last..last + N]);
+        for j in 0..A - 1 {
+            a.set_tree_height(j as u32 + 1);
+            a.set_tree_index(a.tree_index() / 2);
+            let zero = [0u8; N];
+            node = if (idx >> j) & 1 == 0 {
+                self.hashes.tweak(&a, &[&node[..], &zero].concat())
+            } else {
+                self.hashes.tweak(&a, &[&zero[..], &node].concat())
+            };
+        }
+        a.set_tree_height(A as u32);
+        a.set_tree_index(a.tree_index() / 2);
+        let mut pk_adrs = adrs;
+        pk_adrs.set_type_and_clear(FORS_ROOTS);
+        pk_adrs.set_key_pair(adrs.key_pair());
+        let (sib, mut msg_j) = grind_top(
+            &self.hashes,
+            &a,
+            &node,
+            (idx >> (A - 1)) & 1 == 1,
+            tries,
+            |root| {
+                let mut all = roots.clone();
+                all[(K - 1) * N..].copy_from_slice(root);
+                self.hashes.tweak(&pk_adrs, &all)
+            },
+        );
+        sig_fors[last + A * N..last + (A + 1) * N].copy_from_slice(&sib);
+        debug_assert_eq!(fors_pk_from_sig(&self.hashes, &sig_fors, md, adrs), msg_j);
+
+        let mut sig = [&r[..], &sig_fors].concat();
+        let (mut tree, mut leaf) = (idx_tree, idx_leaf as u32);
+        for j in 0..D as u32 {
+            if j > 0 {
+                leaf = (tree & ((1 << HP) - 1)) as u32;
+                tree >>= HP;
+            }
+            let mut adrs = Adrs::default();
+            adrs.set_layer(j);
+            adrs.set_tree(tree);
+            let mut w = adrs;
+            w.set_type_and_clear(WOTS_HASH);
+            w.set_key_pair(leaf);
+            let wots = self.wots_sign(&msg_j, w).concat();
+            if j == D as u32 - 1 {
+                sig.extend(wots);
+                for z in 0..HP {
+                    sig.extend(top.levels[z][((leaf >> z) ^ 1) as usize]);
+                }
+                break;
+            }
+            let mut node = wots_pk_from_sig(&self.hashes, &wots, &msg_j, w, &mut 0);
+            let mut t = adrs;
+            t.set_type_and_clear(TREE);
+            t.set_tree_index(leaf);
+            let zero = [0u8; N];
+            for k in 0..HP - 1 {
+                t.set_tree_height(k as u32 + 1);
+                t.set_tree_index(t.tree_index() / 2);
+                node = if (leaf >> k) & 1 == 0 {
+                    self.hashes.tweak(&t, &[&node[..], &zero].concat())
+                } else {
+                    self.hashes.tweak(&t, &[&zero[..], &node].concat())
+                };
+            }
+            t.set_tree_height(HP as u32);
+            t.set_tree_index(t.tree_index() / 2);
+            let (sib, root) = grind_top(
+                &self.hashes,
+                &t,
+                &node,
+                (leaf >> (HP - 1)) & 1 == 1,
+                tries,
+                |root| *root,
+            );
+            sig.extend(wots);
+            sig.extend(vec![0u8; (HP - 1) * N]);
+            sig.extend(sib);
+            msg_j = root;
+        }
+        assert_eq!(sig.len(), SIG_LEN);
+        sig
+    }
+}
+
 /// Faults that a port of the verifier could have. Each test vector is aimed
 /// at one of them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -498,12 +712,40 @@ pub fn verify_internal(set: Set, pk: &[u8], mprime: &[u8], sig: &[u8], fault: Fa
 
 /// The verdict, and the WOTS+ chain steps that verifying a signature takes
 /// over all `d` layers (Algorithm 5 runs `w - 1 - digit` steps per chain).
-#[allow(dead_code)] // used by tests/slh_dsa_work.rs only
 pub fn wots_steps(set: Set, pk: &[u8], mprime: &[u8], sig: &[u8]) -> (bool, u32) {
     verify_counting(set, pk, mprime, sig, Fault::None)
 }
 
+/// The WOTS+ chain steps of each of the `d` layers of a signature that
+/// verifies (empty if it does not).
+pub fn layer_steps(set: Set, pk: &[u8], mprime: &[u8], sig: &[u8]) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut before = 0;
+    let (ok, _) = verify_counting_with(set, pk, mprime, sig, Fault::None, &mut |total| {
+        out.push(total - before);
+        before = total;
+    });
+    if ok {
+        out
+    } else {
+        Vec::new()
+    }
+}
+
 fn verify_counting(set: Set, pk: &[u8], mprime: &[u8], sig: &[u8], fault: Fault) -> (bool, u32) {
+    verify_counting_with(set, pk, mprime, sig, fault, &mut |_| {})
+}
+
+/// Algorithm 20, counting chain steps; `layer_done` gets the running total
+/// after each layer.
+fn verify_counting_with(
+    set: Set,
+    pk: &[u8],
+    mprime: &[u8],
+    sig: &[u8],
+    fault: Fault,
+    layer_done: &mut dyn FnMut(u32),
+) -> (bool, u32) {
     let length_ok = if fault == Fault::NoLengthCheck {
         sig.len() >= SIG_LEN
     } else {
@@ -549,6 +791,7 @@ fn verify_counting(set: Set, pk: &[u8], mprime: &[u8], sig: &[u8], fault: Fault)
             adrs,
             &mut steps,
         );
+        layer_done(steps);
     }
     let compared = if fault == Fault::RootPrefix { N - 1 } else { N };
     (node[..compared] == pk_root[..compared], steps)
