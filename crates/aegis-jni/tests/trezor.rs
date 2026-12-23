@@ -265,6 +265,33 @@ fn endings_say_why() {
     assert!(ends(&mut start(), 17, &set(&healthy(), 5, Some(V::I(1)))).1.contains("bootloader"));
 }
 
+/// Brief §5, "When Features never comes" and the policy on Failure code 19.
+#[test]
+fn no_features_and_a_busy_trezor() {
+    let start = || {
+        let mut t = Trezor::new();
+        let _ = t.enroll(Network::Regtest, "p2wpkh", 0);
+        t
+    };
+    let message = |s: &Value| last(s)["message"].as_str().unwrap().to_string();
+    // The device goes silent, or sends packets without end but never Features.
+    let silent = message(&start().disconnected());
+    let mut t = start();
+    let mut s = Value::Null;
+    for _ in 0..=2048 {
+        assert_ne!(s["events"][0]["type"], "ended", "ended before the limit");
+        s = t.receive(&[0; 64]);
+    }
+    for m in [silent, message(&s)] {
+        let (countdown, unplug) = (m.find("countdown"), m.find("unplug"));
+        assert!(countdown.is_some() && countdown < unplug && m.contains("PIN"), "{m}");
+    }
+    // Unplugging would interrupt a wallet backup, so nothing suggests it.
+    let m = message(&give(&mut start(), 3, &encode(&[(1, V::I(19))])));
+    assert!(m.contains("Finish what its screen shows, then try again"), "{m}");
+    assert!(!m.contains("nplug") && !m.contains("close"), "{m}");
+}
+
 #[test]
 fn wrong_calls_change_nothing() {
     let mut t = Trezor::new();
