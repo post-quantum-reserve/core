@@ -33,7 +33,7 @@ private fun MainActivity.noAddress(why: String): Unit = page {
 
 /** Draws [r] again without asking for another address. */
 internal fun MainActivity.received(r: Receiving) {
-    receiving = r
+    kept = { received(r) }
     val a = r.address
     page {
         title("Receive address ${a.getInt("index")}")
@@ -43,7 +43,11 @@ internal fun MainActivity.received(r: Receiving) {
         val img = ImageView(this@received)
         img.setImageBitmap(QrDisplay.render(a.getString("address")))
         add(img, dp(300))
-        for (k in listOf("sync_note", "given_before_note")) if (!a.isNull(k)) text(a.getString(k), color = Ui.RED)
+        // The answer's note is from when it was given; this screen can stay longer.
+        val old = !a.isNull("synced_at") && Aegis.now() - a.getLong("synced_at") > 86_400
+        if (!a.isNull("sync_note")) text(a.getString("sync_note"), color = Ui.RED)
+        else if (old) text(a.getString("day_old_note"), color = Ui.RED)
+        if (!a.isNull("given_before_note")) text(a.getString("given_before_note"), color = Ui.RED)
         if (!a.isNull("synced_at")) text("Chain data synced ${Ui.time(a.getLong("synced_at"))}.", size = 13f)
         if (r.compared) {
             text("You compared this address with the signer.", color = Ui.GREEN)

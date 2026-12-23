@@ -7,7 +7,7 @@ Testnet v0 needs seven locked Lean specifications and a node that does not exist
 ```mermaid
 flowchart TD
     A["1. Admit consensus rules (ARCHITECTURE §8)<br/>Specified, not yet admitted: DomainMerkle, AsertSpec<br/>Done: BLAKE3 and SLH-DSA §8(b)<br/>Open PR: CodecSpec #116<br/>No spec on main: ChainSpec, WeightSpec, SpendSpec,<br/>emission re-lock"]
-    B["2. Build crates/node (#86) in slices N0–N4<br/>N0 done"]
+    B["2. Build crates/node (#86) in slices N0–N4<br/>N0 and N2 done"]
     G1{{"Testnet v0 launch"}}
     C["3. Close the pre-Mainnet gates<br/>Emission sign-off, templates, header MMR,<br/>264-signature benchmark, fuzzing, supply soundness,<br/>reproducible builds, genesis tool"]
     G2{{"Candidate freeze: manifest (#253)"}}
@@ -47,7 +47,7 @@ Proposed slices for #86, so work can start before every specification locks:
 | --- | --- | --- |
 | N0 | Workspace dependency firewall (Zone 1 / Zone 2 in CI); zero-dependency `U256`, ASERT, `n_bits`, timestamps and ≥ 320-bit chainwork in `core-types`, checked against the Lean vectors where a spec exists and against `ruint`; BLAKE3 §8(b) suite | Done (#335, #336, #343, #347, #355, #363, #370) |
 | N1 | Stateless block and transaction validation: codec, DomainMerkle, ChainSpec, WeightSpec, emission and SpendSpec, with the SLH-DSA adapter bound to `crypto-diff` | As each specification locks |
-| N2 | Storage: checksummed flat block archive plus disposable `redb` UTXO index, reindex by cumulative work, crash-injection tests, in-memory vs `redb` reorg equivalence | Alongside SpendSpec |
+| N2 | Done, with toy rules in the tests until the specifications lock. Storage: checksummed flat block archive plus disposable `redb` UTXO index, reindex by cumulative work, crash-injection tests, in-memory vs `redb` reorg equivalence | Alongside SpendSpec |
 | N3 | Validation cache and failure isolation (wave 2 §3.4), block-template RPC, local regtest, minimal CLI key generation and `0x00 SingleSig` signer (#96, #162) | After N1 |
 | N4 | Headers-first P2P sync, peer bucketing, concurrency benchmark (threads vs a minimal async runtime), compact relay, Testnet `GENESIS_NBITS` (`F_safety ≥ 10`, wave 2 §6.2) | After N2 and N3 |
 

@@ -8,13 +8,15 @@
 //!   every use.
 //! * the **ledger**: the approvals with their reservations and timed holds,
 //!   the bytes the app needs to release, re-show or check a payment later, and
-//!   the receive addresses given out (§4.4). It is sealed but needs no authentication, so a held payment can be
+//!   the receive addresses given out (§4.4) and the addresses whose key is
+//!   known to be public (§4.6). It is sealed but needs no authentication, so a held payment can be
 //!   cancelled without unlocking (§5.6).
 //!
 //! Decoding is strict: an unknown version, a missing field or a value of the
 //! wrong type is an error. An otherwise intact, unexposed hold may be
 //! opened for cancellation only when its instruction cannot be restored.
 
+use aegis_chain::wallet::{Snapshot, UsedScript, WalletTx};
 use aegis_check::address::Network;
 use aegis_check::rules::{
     Amount, Bytes, CapKind, Chain, ChainState, HoldRecord, OutPoint, PerChain, Rules, TxOut, Txid,
@@ -146,6 +148,16 @@ fn scripts_of(o: &Map<String, Value>, k: &str) -> R<Vec<Bytes>> {
     arr_of(o, k)?
         .iter()
         .map(|s| s.as_str().ok_or_else(|| format!("{k}: not a string")).and_then(unhex))
+        .collect()
+}
+
+fn txs_of(o: &Map<String, Value>, k: &str) -> R<Vec<Tx>> {
+    arr_of(o, k)?
+        .iter()
+        .map(|t| {
+            let b = unhex(t.as_str().ok_or_else(|| format!("{k}: not a string"))?)?;
+            parse_tx(&b, true).map_err(|e| format!("{k}: {e:?}"))
+        })
         .collect()
 }
 
@@ -743,12 +755,29 @@ pub fn ledger_backup(b: &[u8]) -> R<Option<BackupRecord>> {
     }
 }
 
+/// The ledger's list of addresses whose public key is known to be public
+/// (§4.6), oldest first. A ledger written before the list existed has no such
+/// field and reads as empty; the next sync fills it again.
+pub fn ledger_public_keys(b: &[u8]) -> R<Vec<Bytes>> {
+    let v: Value = serde_json::from_slice(b).map_err(|e| format!("ledger: {e}"))?;
+    let o = obj(&v, "ledger")?;
+    if !o.contains_key("public_keys") {
+        return Ok(Vec::new());
+    }
+    let keys = scripts_of(o, "public_keys")?;
+    if keys.iter().collect::<std::collections::BTreeSet<_>>().len() != keys.len() {
+        return Err("duplicate public_keys script".into());
+    }
+    Ok(keys)
+}
+
 pub fn ledger_encode(
     approvals: &[ApprovalRecord],
     spent: &[Txid],
     given_out: &[Bytes],
     extras: &[Extra],
     backup: Option<&BackupRecord>,
+    public_keys: &[Bytes],
 ) -> Vec<u8> {
     json!({
         "v": LEDGER_VERSION,
@@ -760,6 +789,7 @@ pub fn ledger_encode(
         "given_out": given_out.iter().map(|s| hex(s)).collect::<Vec<_>>(),
         "extras": extras.iter().map(extra_json).collect::<Vec<_>>(),
         "backup": backup.map(backup_json),
+        "public_keys": public_keys.iter().map(|s| hex(s)).collect::<Vec<_>>(),
     })
     .to_string()
     .into_bytes()
@@ -831,7 +861,8 @@ pub fn ledger_decode(b: &[u8]) -> R<Ledger> {
 ///  "used": ["0014…"], "utxos": [{"txid": "…", "vout": 0, "value": 1, "script": "…"}],
 ///  "confirmations": [{"txid": "…", "vout": 0, "n": 3}], "txs": ["0200…"],
 ///  "spends": [{"txid": "…", "vout": 0, "by": "…", "n": 6}],
-///  "unconfirmed": ["0014…"]}
+///  "unconfirmed": ["0014…"],
+///  "wallet": {"paths": [[0, 1]], "heights": [198], "pending": ["0200…"]}}
 /// ```
 ///
 /// Txids are in display order. `spends` and `unconfirmed` may be omitted (none
@@ -849,6 +880,102 @@ pub struct ChainInput {
     /// server's word alone. Only the Receive screen reads them, to skip such
     /// an address (§4.4); no check does.
     pub unconfirmed: Vec<Bytes>,
+    /// What else the wallet's history takes ([`ChainInput::snapshot`]). `None`
+    /// in an import without it and in a snapshot of an older build.
+    pub wallet: Option<WalletPart>,
+}
+
+/// The rest of the wallet's history as the last sync found it. No check reads
+/// it: it only says which keys are public and which coins stay behind (§4.6).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WalletPart {
+    /// Chain and index of each script in `used`, then of each in `unconfirmed`.
+    pub paths: Vec<(Chain, u32)>,
+    /// The block height of each transaction in `txs`.
+    pub heights: Vec<u64>,
+    /// Unconfirmed transactions, which are the server's word alone. Never
+    /// funding evidence.
+    pub pending: Vec<Tx>,
+}
+
+impl WalletPart {
+    pub fn of(s: &Snapshot) -> WalletPart {
+        let paths = |confirmed| s.used.iter().filter(move |u| u.confirmed == confirmed).map(|u| (u.chain, u.index));
+        WalletPart {
+            paths: paths(true).chain(paths(false)).collect(),
+            heights: s.txs.iter().filter_map(|t| t.height).collect(),
+            pending: s.txs.iter().filter(|t| t.height.is_none()).map(|t| t.tx.clone()).collect(),
+        }
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "paths": self.paths.iter().map(|(c, i)| json!([matches!(c, Chain::Internal) as u32, i])).collect::<Vec<_>>(),
+            "heights": self.heights,
+            "pending": self.pending.iter().map(|t| hex(&t.serialize())).collect::<Vec<_>>(),
+        })
+    }
+
+    fn parse(v: &Value) -> R<WalletPart> {
+        let o = obj(v, "wallet")?;
+        Ok(WalletPart {
+            paths: arr_of(o, "paths")?
+                .iter()
+                .map(|p| {
+                    let index = |i: &Value| i.as_u64().and_then(|i| u32::try_from(i).ok());
+                    match p.as_array().map(Vec::as_slice) {
+                        Some([c, i]) => match (c.as_u64(), index(i)) {
+                            (Some(0), Some(i)) => Ok((Chain::External, i)),
+                            (Some(1), Some(i)) => Ok((Chain::Internal, i)),
+                            _ => Err("paths: not a chain and an index".to_string()),
+                        },
+                        _ => Err("paths: not a pair".to_string()),
+                    }
+                })
+                .collect::<R<_>>()?,
+            heights: arr_of(o, "heights")?
+                .iter()
+                .map(|h| h.as_u64().ok_or_else(|| "heights: not a number".to_string()))
+                .collect::<R<_>>()?,
+            pending: txs_of(o, "pending")?,
+        })
+    }
+}
+
+impl ChainInput {
+    /// The wallet's history as `aegis-chain` reads it, without the block
+    /// hashes and proofs, which the sync has checked. `None` when the data
+    /// does not carry it.
+    pub fn snapshot(&self, network: Network) -> Option<Snapshot> {
+        let w = self.wallet.as_ref()?;
+        let tx = |t: &Tx, height| WalletTx { txid: t.txid(), raw: Vec::new(), tx: t.clone(), height, proof: None };
+        let scripts = self.chain.used.iter().map(|s| (s, true)).chain(self.unconfirmed.iter().map(|s| (s, false)));
+        Some(Snapshot {
+            network: match network {
+                Network::Mainnet => aegis_chain::Network::Mainnet,
+                Network::Testnet => aegis_chain::Network::Testnet4,
+                Network::Signet => aegis_chain::Network::Signet,
+                Network::Regtest => aegis_chain::Network::Regtest,
+            },
+            tip_height: self.chain.tip,
+            tip_hash: [0; 32],
+            mtp: self.chain.mtp,
+            synced_at: self.chain.synced_at,
+            highest_used: self.highest_used,
+            window: PerChain { external: 0, internal: 0 },
+            used: scripts
+                .zip(&w.paths)
+                .map(|((s, confirmed), &(chain, index))| UsedScript { chain, index, script: s.clone(), confirmed })
+                .collect(),
+            txs: self
+                .txs
+                .iter()
+                .zip(&w.heights)
+                .map(|(t, h)| tx(t, Some(*h)))
+                .chain(w.pending.iter().map(|t| tx(t, None)))
+                .collect(),
+        })
+    }
 }
 
 /// What a snapshot from the app's own chain source was made for. An imported
@@ -876,6 +1003,7 @@ pub fn chain_encode(
     highest_used: PerChain<Option<u32>>,
     txs: &[&[u8]],
     unconfirmed: &[&[u8]],
+    wallet: &WalletPart,
     origin: &ChainOrigin,
 ) -> Value {
     let with = |o: &OutPoint, more: Value| {
@@ -896,6 +1024,7 @@ pub fn chain_encode(
         "txs": txs.iter().map(|t| hex(t)).collect::<Vec<_>>(),
         "spends": spends.iter().map(|(o, by, n)| with(o, json!({"by": txid_display(by), "n": n}))).collect::<Vec<_>>(),
         "unconfirmed": unconfirmed.iter().map(|s| hex(s)).collect::<Vec<_>>(),
+        "wallet": wallet.to_json(),
         "origin": {
             "account": origin.account,
             "window": {"external": origin.window.external, "internal": origin.window.internal},
@@ -937,7 +1066,7 @@ pub fn chain_parse(b: &str) -> R<ChainInput> {
 fn chain_value(v: &Value) -> R<ChainInput> {
     let o = obj(v, "chain")?;
     let hu = obj(field(o, "highest_used")?, "highest_used")?;
-    Ok(ChainInput {
+    let c = ChainInput {
         chain: ChainState {
             tip: u64_of(o, "tip")?,
             synced_at: u64_of(o, "synced_at")?,
@@ -969,17 +1098,18 @@ fn chain_value(v: &Value) -> R<ChainInput> {
             external: opt_u32_of(hu, "external")?,
             internal: opt_u32_of(hu, "internal")?,
         },
-        txs: arr_of(o, "txs")?
-            .iter()
-            .map(|t| {
-                let b = unhex(t.as_str().ok_or("txs: not a string")?)?;
-                parse_tx(&b, true).map_err(|e| format!("txs: {e:?}"))
-            })
-            .collect::<R<_>>()?,
+        txs: txs_of(o, "txs")?,
         unconfirmed: if o.contains_key("unconfirmed") {
             scripts_of(o, "unconfirmed")?
         } else {
             Vec::new()
         },
-    })
+        wallet: o.get("wallet").map(WalletPart::parse).transpose()?,
+    };
+    if let Some(w) = &c.wallet {
+        if w.paths.len() != c.chain.used.len() + c.unconfirmed.len() || w.heights.len() != c.txs.len() {
+            return Err("wallet: does not match the chain data".into());
+        }
+    }
+    Ok(c)
 }

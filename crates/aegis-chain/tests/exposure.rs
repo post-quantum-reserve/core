@@ -7,8 +7,8 @@
 //! calling the functions under test.
 
 use aegis_chain::exposure::{
-    account_exposure, address_exposures, coins_left_behind, AccountExposure, AddressExposure,
-    CoinAmounts, LeftBehind,
+    account_exposure, address_exposures, coins_left_behind, keys_to_record, AccountExposure,
+    AddressExposure, CoinAmounts, LeftBehind,
 };
 use aegis_chain::wallet::{Snapshot, UsedScript, WalletTx};
 use aegis_chain::{from_hex, Network};
@@ -350,7 +350,7 @@ fn p2wpkh_histories_cover_every_address_state_and_account_split() {
     ];
 
     let snap = make_snapshot(used, txs);
-    let got = address_exposures(&snap);
+    let got = address_exposures(&snap, &[]);
 
     let want = vec![
         AddressExposure {
@@ -434,7 +434,7 @@ fn p2wpkh_histories_cover_every_address_state_and_account_split() {
 
     assert_eq!(got, want);
 
-    let totals = account_exposure(&snap, ScriptKind::P2wpkh);
+    let totals = account_exposure(&snap, ScriptKind::P2wpkh, &[]);
     assert_eq!(
         totals,
         Some(AccountExposure::P2wpkh {
@@ -451,7 +451,7 @@ fn p2wpkh_histories_cover_every_address_state_and_account_split() {
         })
     );
     // Unsupported script kinds return None.
-    assert_eq!(account_exposure(&snap, ScriptKind::P2pkh), None);
+    assert_eq!(account_exposure(&snap, ScriptKind::P2pkh, &[]), None);
 }
 
 #[test]
@@ -529,7 +529,7 @@ fn unconfirmed_incoming_spent_and_rbf_replaced_confirmed_spend() {
     ];
 
     let snap = make_snapshot(used, txs);
-    let addrs = address_exposures(&snap);
+    let addrs = address_exposures(&snap, &[]);
     assert_eq!(
         addrs,
         vec![
@@ -584,7 +584,7 @@ fn hidden_funding_spend_is_found_by_a_key_starting_with_02() {
         ],
     );
     assert_eq!(
-        address_exposures(&snap),
+        address_exposures(&snap, &[]),
         vec![AddressExposure {
             chain: Chain::External,
             index: 5,
@@ -682,7 +682,7 @@ fn p2tr_addresses_have_public_keys_from_start_and_return_single_total() {
     ];
 
     let snap = make_snapshot(used, txs);
-    let addrs = address_exposures(&snap);
+    let addrs = address_exposures(&snap, &[]);
     assert!(addrs.iter().all(|a| a.key_is_public));
     assert_eq!(
         addrs[0].amounts,
@@ -710,7 +710,7 @@ fn p2tr_addresses_have_public_keys_from_start_and_return_single_total() {
     );
 
     assert_eq!(
-        account_exposure(&snap, ScriptKind::P2tr),
+        account_exposure(&snap, ScriptKind::P2tr, &[]),
         Some(AccountExposure::P2tr(CoinAmounts {
             confirmed_unspent: 250_000,
             pending_spend: 120_000,
@@ -924,12 +924,12 @@ fn server_invented_u64_max_values_sum_without_overflow_or_panic() {
     }];
     let snap = make_snapshot(used, txs);
 
-    let addrs = address_exposures(&snap);
+    let addrs = address_exposures(&snap, &[]);
     assert_eq!(addrs.len(), 1);
     assert_eq!(addrs[0].amounts.unconfirmed_incoming, THREE_U64_MAX);
 
     assert_eq!(
-        account_exposure(&snap, ScriptKind::P2wpkh),
+        account_exposure(&snap, ScriptKind::P2wpkh, &[]),
         Some(AccountExposure::P2wpkh {
             exposed: CoinAmounts::default(),
             unexposed: CoinAmounts {
@@ -1016,6 +1016,8 @@ fn a_replaced_spend_does_not_hide_a_coin_from_the_leftover_warning() {
     assert_eq!(leftover(&[with_change], coin(9)), 70_000);
     let mined: (u8, Option<u64>, &[OutPoint]) = (5, Some(13), &[a, b]);
     assert_eq!(leftover(&[mined], coin(9)), 70_000);
+    // Paying from A itself, C is still left on the address, as well as the change.
+    assert_eq!(leftover(&[mined], a), 70_000 + 5_000);
     // A payment of C while both are listed: the two conflict, so neither counts.
     assert_eq!(leftover(&[both, bump], coin(9)), 50_000 + 30_000);
     // A payment of C with no conflict: A and B are on their way out.
@@ -1023,4 +1025,95 @@ fn a_replaced_spend_does_not_hide_a_coin_from_the_leftover_warning() {
     // The original confirmed after all: A and B are gone, whatever else is listed.
     let confirmed: (u8, Option<u64>, &[OutPoint]) = (3, Some(13), &[a, b]);
     assert_eq!(leftover(&[confirmed, bump], coin(9)), 0);
+}
+
+#[test]
+fn only_lasting_evidence_is_worth_recording() {
+    // Each address is paid once at height 10. `0/0` is then spent at height 11
+    // with an empty witness: the block is the evidence. `0/1` is spent by an
+    // unconfirmed transaction without a key: a server can invent that. `0/5` is
+    // spent by an unconfirmed one that carries its key: nobody else knows it.
+    let [e0, e1, e5] = [BIP84_E0_SCRIPT, BIP84_E1_SCRIPT, BIP84_E5_SCRIPT].map(hex);
+    let used = |index, script: &Vec<u8>| UsedScript {
+        chain: Chain::External,
+        index,
+        script: script.clone(),
+        confirmed: true,
+    };
+    let coin = |vout| OutPoint {
+        txid: txid_tag(1),
+        vout,
+    };
+    let to = || vec![(900, hex(FOREIGN_SCRIPT))];
+    let funding = make_wtx(
+        1,
+        Some(10),
+        vec![],
+        vec![
+            (1_000, e0.clone()),
+            (1_000, e1.clone()),
+            (1_000, e5.clone()),
+        ],
+    );
+    let all = vec![used(0, &e0), used(1, &e1), used(5, &e5)];
+    let snap = make_snapshot(
+        all.clone(),
+        vec![
+            funding.clone(),
+            make_wtx(2, Some(11), vec![(coin(0), vec![])], to()),
+            make_wtx(3, None, vec![(coin(1), vec![vec![0x30; 71]])], to()),
+            make_wtx(
+                4,
+                None,
+                vec![(coin(2), vec![vec![0x30; 71], hex(BIP84_E5_KEY)])],
+                to(),
+            ),
+        ],
+    );
+    assert_eq!(keys_to_record(&snap), [e0.clone(), e5.clone()]);
+    // All three count as public while listed, `0/1` only for that long.
+    let public = |s: &Snapshot, r: &[Vec<u8>]| -> Vec<bool> {
+        let a = address_exposures(s, r);
+        a.iter().map(|a| a.key_is_public).collect()
+    };
+    assert_eq!(public(&snap, &[]), [true, true, true]);
+    let later = make_snapshot(all, vec![funding]);
+    assert_eq!(public(&later, &[]), [false, false, false]);
+    assert_eq!(public(&later, &[e0, e5]), [true, false, true]);
+    // The two recorded coins move to the exposed side.
+    assert_eq!(
+        account_exposure(&later, ScriptKind::P2wpkh, &keys_to_record(&snap)),
+        Some(AccountExposure::P2wpkh {
+            exposed: CoinAmounts {
+                confirmed_unspent: 2_000,
+                ..CoinAmounts::default()
+            },
+            unexposed: CoinAmounts {
+                confirmed_unspent: 1_000,
+                ..CoinAmounts::default()
+            },
+        })
+    );
+}
+
+#[test]
+fn a_taproot_address_needs_no_record() {
+    let tr = hex(BIP86_E0_SCRIPT);
+    let coin = OutPoint {
+        txid: txid_tag(1),
+        vout: 0,
+    };
+    let snap = make_snapshot(
+        vec![UsedScript {
+            chain: Chain::External,
+            index: 0,
+            script: tr.clone(),
+            confirmed: true,
+        }],
+        vec![
+            make_wtx(1, Some(10), vec![], vec![(1_000, tr)]),
+            make_wtx(2, Some(11), vec![(coin, vec![vec![0x42; 64]])], vec![]),
+        ],
+    );
+    assert!(keys_to_record(&snap).is_empty());
 }
