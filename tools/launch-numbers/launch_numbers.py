@@ -70,6 +70,8 @@ DRIFT_FRACTIONS: tuple[Fraction, ...] = (
     Fraction(20, 100),
 )
 
+MAX_SIMULATED_HEIGHT = 200_000  # about 278 days of 120 s blocks
+MAX_INPUT_DIGITS = 100  # far above any real input, far below Python's 4,300-digit int limit
 MAX_CSV_BYTES = 10 * 1024 * 1024  # 10 MiB guard for untrusted CSV files
 DEFAULT_CSV_PATH = Path(__file__).resolve().parent / "bitcoin_periods_2026.csv"
 
@@ -98,6 +100,8 @@ def _parse_strict_decimal_int(raw: str, name: str) -> int:
         digits = digits[1:]
     if not digits or not digits.isascii() or not digits.isdigit():
         raise InputValidationError(f"{name} must be a base-10 integer, got {raw!r}")
+    if len(digits) > MAX_INPUT_DIGITS:
+        raise InputValidationError(f"{name} has more than {MAX_INPUT_DIGITS} digits")
     return sign * int(digits, 10)
 
 
@@ -105,6 +109,8 @@ def _parse_positive_rational(raw: str, name: str) -> Fraction:
     text = raw.strip()
     if not text:
         raise InputValidationError(f"{name} must not be empty")
+    if len(text) > MAX_INPUT_DIGITS:
+        raise InputValidationError(f"{name} has more than {MAX_INPUT_DIGITS} characters")
     if "/" in text:
         parts = text.split("/")
         if len(parts) != 2:
@@ -127,6 +133,8 @@ def _parse_target_int(raw: str, name: str) -> int:
     text = raw.strip()
     if text.startswith(("0x", "0X")):
         hex_digits = text[2:]
+        if len(hex_digits) > 64:
+            raise InputValidationError(f"{name} has more than 64 hex digits")
         if not hex_digits or any(ch not in "0123456789abcdefABCDEF" for ch in hex_digits):
             raise InputValidationError(f"{name} invalid hex integer: {raw!r}")
         val = int(hex_digits, 16)
@@ -695,6 +703,66 @@ def load_bitcoin_periods_csv(path: Path) -> list[dict[str, Any]]:
     return periods
 
 
+def _expected_blocks_between(periods: Sequence[dict[str, Any]], a: int, b: int) -> float:
+    """Expected Bitcoin blocks in [a, b), each period's own speed applying inside it."""
+    total = 0.0
+    for p in periods:
+        lo = max(a, p["start_timestamp"])
+        hi = min(b, p["end_timestamp"])
+        if hi > lo:
+            total += float(p["rate_per_sec"]) * (hi - lo)
+    return total
+
+
+def height_rule_abort_retargets(
+    periods: Sequence[dict[str, Any]],
+    freeze_lead_secs: int,
+    step_secs: int = 3 * 3_600,
+    k_btc: int = K_BTC_CONFIRMATIONS,
+) -> dict[str, Any]:
+    """Mean fixed-height abort share when the speed changes at each retarget in the freeze.
+
+    The freeze starts every `step_secs` from the first period's start, while the whole
+    window up to G + 1 h still lies inside the CSV. The Poisson model is the one of
+    `height_rule_abort_poisson`, with the expected block count of each interval summed
+    over the periods it crosses (independent increments keep the overlap term exact).
+    """
+    if not periods:
+        raise InputValidationError("periods list must not be empty")
+    dh = height_rule_block_delta(freeze_lead_secs)
+    t_open = freeze_lead_secs - MAX_BTC_LEAD_SECS
+    t_close = freeze_lead_secs + MAX_BEACON_WAIT_SECS
+    first = periods[0]["start_timestamp"]
+    last = periods[-1]["end_timestamp"]
+    early: list[float] = []
+    late: list[float] = []
+    totals: list[float] = []
+    t = first
+    while t + t_close <= last:
+        mu_open = _expected_blocks_between(periods, t, t + t_open)
+        mu_close = _expected_blocks_between(periods, t, t + t_close)
+        mu_window = mu_close - mu_open
+        p_early = poisson_sf(dh, mu_open)
+        p_late = poisson_cdf(dh + k_btc - 2, mu_close)
+        overlap = math.fsum(
+            poisson_pmf(dh + j, mu_open) * poisson_cdf(k_btc - 2 - j, mu_window)
+            for j in range(k_btc - 1)
+        )
+        early.append(p_early)
+        late.append(p_late)
+        totals.append(min(1.0, max(0.0, p_early + p_late - overlap)))
+        t += step_secs
+    if not totals:
+        raise InputValidationError("the periods CSV is shorter than one freeze window")
+    n = len(totals)
+    return {
+        "freeze_starts": n,
+        "mean_early": math.fsum(early) / n,
+        "mean_late": math.fsum(late) / n,
+        "mean_abort": math.fsum(totals) / n,
+    }
+
+
 def analyze_bitcoin_periods(
     periods: Sequence[dict[str, Any]],
     primary_lead_days: int = DEFAULT_FREEZE_LEAD_DAYS,
@@ -778,9 +846,13 @@ def analyze_bitcoin_periods(
     sample_sd = math.sqrt(sample_var)
 
     avg_blocks = math.fsum(p["blocks"] for p in periods) / n
-    chance_var_at_600 = (BTC_TARGET_SPACING_SECS**2) / avg_blocks
+    # A period's difficulty is set from the previous period's measured time, so the
+    # previous period's luck carries over: at constant hashrate a period's mean spacing
+    # has variance 2 * 600^2 / 2,016, not 600^2 / 2,016 (one period's own luck, plus the
+    # last period's luck copied into its difficulty).
+    chance_var_at_600 = 2 * (BTC_TARGET_SPACING_SECS**2) / avg_blocks
     chance_sd_at_600 = math.sqrt(chance_var_at_600)
-    chance_var_at_mean = (mean_spacing**2) / avg_blocks
+    chance_var_at_mean = 2 * (mean_spacing**2) / avg_blocks
     chance_sd_at_mean = math.sqrt(chance_var_at_mean)
 
     var_share_600 = (chance_var_at_600 / sample_var) if sample_var > 0 else 1.0
@@ -817,6 +889,12 @@ def analyze_bitcoin_periods(
         "height_14d_mean_abort": math.fsum(h14_totals) / n,
         "height_14d_min_abort": min(h14_totals),
         "height_14d_max_abort": max(h14_totals),
+        "height_7d_retarget_mean_abort": height_rule_abort_retargets(
+            periods, primary_lead_days * 86_400
+        )["mean_abort"],
+        "height_14d_retarget_mean_abort": height_rule_abort_retargets(
+            periods, extended_lead_days * 86_400
+        )["mean_abort"],
         "mtp_mean_unchosen": math.fsum(mtp_unchosen) / n,
         "mtp_mean_few_confs": math.fsum(mtp_few_confs) / n,
         "mtp_mean_abort": math.fsum(mtp_totals) / n,
@@ -970,6 +1048,11 @@ def simulate_cold_start(
         h = 0
         while True:
             h += 1
+            if h > MAX_SIMULATED_HEIGHT:
+                raise InputValidationError(
+                    f"cold-start simulation passed height {MAX_SIMULATED_HEIGHT:,} without its block "
+                    "time coming within 10 % of 120 s; the anchor is too far from the hashrate"
+                )
             parent_ts = timestamps[-1]
             expected_t = asert_next_target_u256(anchor, h - 1, parent_ts)
             header_nbits = compress_target(expected_t)
@@ -1162,7 +1245,9 @@ def build_report(
             "spec_value": "\"drift adds to this\" (unquantified)",
             "recomputed_value": (
                 f"{periods_summary['height_7d_mean_abort'] * 100:.2f} % ({lead_days}d height), "
-                f"{periods_summary['height_14d_mean_abort'] * 100:.2f} % (14d height), "
+                f"{periods_summary['height_14d_mean_abort'] * 100:.2f} % (14d height) if each period's speed lasts "
+                f"for the whole freeze; {periods_summary['height_7d_retarget_mean_abort'] * 100:.1f} % and "
+                f"{periods_summary['height_14d_retarget_mean_abort'] * 100:.1f} % if the speed changes at each retarget; "
                 f"{periods_summary['mtp_mean_abort'] * 100:.4f} % (BIP 113 MTP)"
             ),
             "agrees": True,
@@ -1209,11 +1294,13 @@ def build_report(
             ),
             "agrees": (
                 excess_10x["fast_blocks_ceil"] == 4_784
+                # The spec also says "in under 3 days"; the simulation must agree on that too.
+                and excess_10x["simulated_3d_excess_blocks"] >= excess_10x["fast_blocks_ceil"]
                 and excess_10x["scheduled_supply_at_fast_blocks_k_coins"] == "38.1"
                 and excess_10x["share_of_max_supply_pct_2dp"] == "0.18"
             ),
             "explaining_assumption": (
-                f"Exact S(4,784) matches; by t=3 d ASERT emits +{excess_10x['simulated_3d_excess_blocks']} "
+                f"The coins agree, but not \"in under 3 days\": by t=3 d ASERT emits +{excess_10x['simulated_3d_excess_blocks']} "
                 f"excess blocks (83.4 % of asymptote; total height {excess_10x['simulated_3d_total_height']} passes 4,784 at 1.66 d)."
             ),
         },
@@ -1227,11 +1314,12 @@ def build_report(
             ),
             "agrees": (
                 excess_1000x["fast_blocks_ceil"] == 14_351
+                and excess_1000x["simulated_3d_excess_blocks"] >= excess_1000x["fast_blocks_ceil"]
                 and excess_1000x["scheduled_supply_at_fast_blocks_k_coins"] == "114.0"
                 and excess_1000x["share_of_max_supply_pct_2dp"] == "0.54"
             ),
             "explaining_assumption": (
-                f"Exact S(14,351) matches; by t=3 d ASERT emits +{excess_1000x['simulated_3d_excess_blocks']} "
+                f"The coins agree, but not \"in under 3 days\": by t=3 d ASERT emits +{excess_1000x['simulated_3d_excess_blocks']} "
                 f"excess blocks (93.7 % of asymptote; total height {excess_1000x['simulated_3d_total_height']} passes 14,351 at 2.26 d)."
             ),
         },
@@ -1459,6 +1547,13 @@ def format_report_text(report: dict[str, Any]) -> str:
     )
     lines.append(_render_markdown_table(h_headers, h_rows))
     lines.append("")
+    lines.append(
+        "The 2026 row holds each period's speed for the whole freeze, an upper-end figure: "
+        f"about {p26['height_7d_retarget_mean_abort'] * 100:.1f} % ({lead_days}d) and "
+        f"{p26['height_14d_retarget_mean_abort'] * 100:.1f} % (14d) when the speed changes at each "
+        "retarget inside the freeze (freeze starts every 3 h across the same CSV)."
+    )
+    lines.append("")
 
     lines.append("### 2b. Alternative Rule: First Block with BIP 113 Median Time >= GENESIS_TIMESTAMP − 4 h")
     lines.append("")
@@ -1504,12 +1599,13 @@ def format_report_text(report: dict[str, Any]) -> str:
         f"- **2026 Bitcoin period spread vs Poisson chance:** Across {p26['period_count']} completed 2026 "
         f"difficulty periods (mean {p26['mean_block_secs']:.2f} s, min {p26['min_block_secs']:.2f} s, "
         f"max {p26['max_block_secs']:.2f} s), observed sample SD is {p26['observed_sample_sd_secs']:.2f} s "
-        f"(variance {p26['observed_sample_var_secs2']:.2f} s^2). Pure Poisson arrival chance at 600 s/block "
-        f"over 2,016 blocks gives SD {p26['poisson_chance_sd_at_600_secs']:.2f} s "
+        f"(variance {p26['observed_sample_var_secs2']:.2f} s^2). Poisson arrival chance at 600 s/block "
+        f"over 2,016 blocks, counting the previous period's luck that the retarget copies into "
+        f"the difficulty, gives SD {p26['poisson_chance_sd_at_600_secs']:.2f} s "
         f"(variance {p26['poisson_chance_var_at_600_secs2']:.2f} s^2), explaining "
         f"{p26['chance_share_of_variance_at_600'] * 100:.1f} % of the variance "
         f"({p26['chance_share_of_sd_at_600'] * 100:.1f} % of the SD); ~"
-        f"{(1.0 - p26['chance_share_of_variance_at_600']) * 100:.1f} % of the variance is real intra-epoch hashrate drift."
+        f"{(1.0 - p26['chance_share_of_variance_at_600']) * 100:.1f} % of the variance is hashrate drift between periods."
     )
     lines.append(f"- **Bitcoin 2,016-block retarget effect:** {report['section_6_1']['difficulty_adjustment_note']}")
     lines.append(

@@ -14,7 +14,6 @@ from __future__ import annotations
 
 from decimal import Decimal
 from fractions import Fraction
-import importlib.util
 import json
 import math
 from pathlib import Path
@@ -30,10 +29,8 @@ SCRIPT_PATH = TOOL_DIR / "launch_numbers.py"
 CSV_PATH = TOOL_DIR / "bitcoin_periods_2026.csv"
 ASERT_VECTORS_PATH = REPO_ROOT / "vectors" / "asert_vectors.json"
 
-_SPEC = importlib.util.spec_from_file_location("launch_numbers", SCRIPT_PATH)
-assert _SPEC is not None and _SPEC.loader is not None
-ln = importlib.util.module_from_spec(_SPEC)
-_SPEC.loader.exec_module(ln)
+sys.path.insert(0, str(TOOL_DIR))
+import launch_numbers as ln  # noqa: E402
 
 
 # Verbatim 21 anchor rows from rfcs/specs/wave2-tier1-consensus.md section 5 table (lines 216-236).
@@ -282,7 +279,7 @@ class TestSection61LaunchBeaconMath(unittest.TestCase):
             summary["mean_block_secs"], 30_425_813 / 50_400, places=10
         )
         self.assertAlmostEqual(
-            summary["poisson_chance_sd_at_600_secs"], 600.0 / math.sqrt(2_016.0), places=12
+            summary["poisson_chance_sd_at_600_secs"], 600.0 * math.sqrt(2.0 / 2_016.0), places=12
         )
         self.assertLess(summary["mtp_mean_abort"], 1e-4)
         self.assertGreater(summary["height_7d_mean_abort"], 0.20)
@@ -457,6 +454,100 @@ class TestCliAndUntrustedInputHandling(unittest.TestCase):
             ln.expand_nbits(False)  # type: ignore[arg-type]
         with self.assertRaises(ln.InputValidationError):
             ln.genesis_nbits(True, 10)  # type: ignore[arg-type]
+
+
+class TestDecisionTables(unittest.TestCase):
+    """Pin the tables the launch-rule decision rests on.
+
+    Expected values come from an independent recomputation of wave2 section 6.1 in the
+    Opus review of #507 (pullrequestreview-6476640756), not from this script, and from
+    hand arithmetic where noted.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.report = ln.build_report()
+        cls.rows = {r["drift_pct"]: r for r in cls.report["section_6_1"]["drift_sweep"]}
+        cls.p26 = cls.report["section_6_1"]["bitcoin_2026_periods"]
+        cls.text = ln.format_report_text(cls.report)
+
+    def _pct(self, got: float, want_pct: float, places: int = 5) -> None:
+        self.assertAlmostEqual(got * 100, want_pct, places=places)
+
+    def test_drift_rows_7d(self) -> None:
+        minus5 = self.rows[-5.0]["height_7d"]
+        self._pct(minus5["too_early"], 0.00441)
+        self._pct(minus5["unmined_at_deadline"], 18.54825)
+        self._pct(minus5["mined_few_confirmations"], 4.65590)
+        plus5 = self.rows[5.0]["height_7d"]
+        self._pct(plus5["too_early"], 17.35407)
+        self._pct(plus5["unmined_at_deadline"], 0.00269)
+        self._pct(plus5["mined_few_confirmations"], 0.00256)
+        # Faster blocks raise "too early", slower blocks raise "too late".
+        self.assertGreater(self.rows[10.0]["height_7d"]["too_early"], plus5["too_early"])
+        self.assertGreater(
+            self.rows[-10.0]["height_7d"]["unmined_at_deadline"], minus5["unmined_at_deadline"]
+        )
+
+    def test_drift_row_14d_uses_14_days(self) -> None:
+        zero14 = self.rows[0.0]["height_14d"]
+        self.assertEqual(zero14["block_delta"], 1_944)  # (14 d - 12 h) / 600 s
+        self._pct(zero14["too_early"], 4.98801)
+        self._pct(zero14["unmined_at_deadline"], 3.97590)
+        self._pct(zero14["mined_few_confirmations"], 1.06531)
+
+    def test_2026_means(self) -> None:
+        self._pct(self.p26["height_7d_mean_abort"], 26.74391)
+        self._pct(self.p26["height_7d_mean_early"], 10.34494)
+        self._pct(self.p26["height_14d_mean_abort"], 54.52301)
+        self._pct(self.p26["height_14d_mean_early"], 25.71597)
+        self.assertAlmostEqual(self.p26["mtp_mean_abort"] / 4.5223e-5, 1.0, places=4)
+        # Speed changing at each retarget: 22.0 % and 43.3 % in the review.
+        self.assertAlmostEqual(self.p26["height_7d_retarget_mean_abort"] * 100, 22.0, delta=0.05)
+        self.assertAlmostEqual(self.p26["height_14d_retarget_mean_abort"] * 100, 43.3, delta=0.05)
+
+    def test_chance_share_counts_the_copied_luck(self) -> None:
+        # Hand arithmetic: chance variance 2 * 600^2 / 2,016 = 357.142857 s^2; against the
+        # observed 1,383.75 s^2 that is 25.8 % (the review's simulation gives SD 18.9 s).
+        self.assertAlmostEqual(
+            self.p26["poisson_chance_var_at_600_secs2"], 2 * 600**2 / 2_016, places=6
+        )
+        self.assertAlmostEqual(self.p26["chance_share_of_variance_at_600"] * 100, 25.8, delta=0.05)
+
+    def test_printed_cells(self) -> None:
+        self.assertIn("| 17.354 %          | 0.003 %            | 0.003 %", self.text)
+        self.assertIn("| 4.988 %            | 3.976 %             | 1.065 %", self.text)
+        self.assertIn("26.744 %", self.text)
+        self.assertIn("54.523 %", self.text)
+        self.assertIn("| 0.00223 %", self.text)
+        self.assertIn("about 22.0 % (7d) and 43.3 % (14d)", self.text)
+        self.assertIn("25.8 % of the variance", self.text)
+
+    def test_agrees_flags(self) -> None:
+        flags = {c["figure"]: c["agrees"] for c in self.report["spec_comparison"]}
+        self.assertFalse(flags["Launch abort share (7d freeze, no drift)"])
+        # Coins agree, but the excess is not all issued within 3 days.
+        self.assertFalse(flags["10x underestimated hashrate: fast blocks & excess coins"])
+        self.assertFalse(flags["1,000x underestimated hashrate: fast blocks & excess coins"])
+        self.assertTrue(flags["Schedule lag H * log2(10) at 10x"])
+
+
+class TestInputLimits(unittest.TestCase):
+    def test_huge_numbers_are_refused_without_traceback(self) -> None:
+        for flag in ("--lead-days", "--hashrate"):
+            proc = subprocess.run(
+                [sys.executable, str(SCRIPT_PATH), flag, "9" * 5_000],
+                capture_output=True,
+                text=True,
+            )
+            with self.subTest(flag=flag):
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertNotIn("Traceback", proc.stderr)
+                self.assertIn("error:", proc.stderr)
+
+    def test_anchor_that_never_settles_stops(self) -> None:
+        with self.assertRaises(ln.InputValidationError):
+            ln.simulate_cold_start(Fraction(10, 1), anchor=1, horizon_secs=14 * 86_400)
 
 
 if __name__ == "__main__":
