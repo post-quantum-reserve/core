@@ -17,7 +17,7 @@ object Aegis {
     private lateinit var vault: Vault
     private lateinit var chain: ChainStore
     private lateinit var server: ServerStore
-    lateinit var evidence: File
+    internal lateinit var evidence: File
         private set
 
     /** Why opening failed, shown instead of any screen. */
@@ -358,6 +358,45 @@ object Aegis {
     @Synchronized
     fun recoveryCard(): JSONObject =
         if (ready()) JSONObject(Native.appRecoveryCard(handle)) else hold(RECOVERY)
+
+    /**
+     * Keep the record [o] of a refused payment (§7 step 4), for [record]. The
+     * same refusal again, as when its page is drawn again, keeps nothing new.
+     * Sealed like the chain data: a report in it names the account and payees.
+     */
+    @Synchronized
+    fun keep(why: String, o: JSONObject) {
+        val last = records().firstOrNull { it.endsWith("-$why$SEALED") }?.let(::record)
+        fun same(k: String) = last?.opt(k)?.toString() == o.opt(k)?.toString()
+        fun findings(r: JSONObject?) = r?.optJSONObject("summary")?.opt("findings")?.toString()
+        if (last != null && same("psbt") && findings(last) == findings(o)) return
+        // Two in one second must not share a file: the later one would replace the other.
+        val now = generateSequence(now()) { it + 1 }.first { !File(evidence, "$it-$why$SEALED").exists() }
+        val f = AtomicFile(File(evidence, "$now-$why$SEALED"))
+        val out = f.startWrite()
+        try {
+            out.write(vault.sealFile(EVIDENCE, o.put("time", now).toString().toByteArray(Charsets.UTF_8)))
+            f.finishWrite(out)
+        } catch (e: Exception) {
+            f.failWrite(out)
+            throw e
+        }
+    }
+
+    /** The names of the kept records, `<time>-<why>.…`, newest first. */
+    @Synchronized
+    fun records(): List<String> = evidence.list().orEmpty().filter { it.endsWith(SEALED) || it.endsWith(".json") }
+        .sortedByDescending { it.substringBefore('-').toLongOrNull() ?: 0 }
+
+    /** A kept record, or null if it does not open. An older build wrote plain JSON. */
+    @Synchronized
+    fun record(name: String): JSONObject? = runCatching {
+        val b = AtomicFile(File(evidence, name)).readFully()
+        JSONObject(String(if (name.endsWith(SEALED)) vault.openFile(EVIDENCE, b) else b, Charsets.UTF_8))
+    }.getOrNull()
+
+    private const val SEALED = ".sealed"
+    private const val EVIDENCE = "aegis evidence v1"
 
     /** A check result; an answer without a decision (an error) is a HOLD. */
     private fun decided(raw: String): JSONObject {

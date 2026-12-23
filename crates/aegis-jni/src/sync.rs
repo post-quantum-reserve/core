@@ -260,8 +260,10 @@ pub fn sync<L: Link>(
         };
         let state = s.chain_state(plan.window, Vec::new());
         let spends = s.spends();
+        // The snapshot's tip is the last header this sync verified.
+        let tip_time = cs.chain().tip().time.into();
         // Before the store is kept, so another server can start without these blocks.
-        let chain = chain_encode(s, &state, &spends, &origin, MAX_SNAPSHOT)
+        let chain = chain_encode(s, &state, &spends, &origin, tip_time, MAX_SNAPSHOT)
             .ok_or_else(|| explain(&Error::TooMuchData))?;
         save(&cs)?;
         // As text: parsed again, the snapshot would take many times its size.

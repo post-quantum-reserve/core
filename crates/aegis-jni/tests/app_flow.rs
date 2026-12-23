@@ -2427,6 +2427,102 @@ fn a_payment_replaced_on_chain_holds_no_coins_back() {
     assert_eq!(r["result"], "ok", "{r}");
 }
 
+/// The report of a refused payment (§7.1) comes with every refusal of a payment
+/// that could be read, for the block of the sync it was checked on.
+#[test]
+fn a_refused_payment_comes_with_its_report() {
+    let block = |c: &mut aegis_jni::codec::ChainInput, time| {
+        let mut hash = [7; 32];
+        hash[31] = 0;
+        c.block = Some((hash, time));
+    };
+    let forms = |v: &Value| -> Vec<Value> {
+        for k in ["default", "full"] {
+            let text = v["report"][k].as_str().unwrap_or_else(|| panic!("{v}"));
+            assert_eq!(text.contains("Alice") || text.contains("xpub") || text.contains("73c5da0a"), k == "full", "{text}");
+        }
+        ["default", "full"].map(|k| serde_json::from_str(v["report"][k].as_str().unwrap()).unwrap()).into()
+    };
+    let (mut app, mut m) = enrolled();
+    app.public_keys.push(unhex(R0.1).unwrap());
+    let mut c = synced_wallet(NOW, &wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0).2);
+    let b = app.build(&request(30_000, "2", false, false), &c, NOW);
+    let psbt = psbt_of(&b);
+    let other = r#"{"payee": "Alice", "sats": 30001}"#;
+
+    // Nothing to report on a MATCH or a hold; no block, no report.
+    assert!(app.check_as(&psbt, &c, NOW, "")["report"].is_null());
+    let v = app.check_as(&psbt, &c, NOW, other);
+    assert!(v["decision"] == "REJECT" && v["report"]["error"].as_str().unwrap().contains("Sync the chain"), "{v}");
+    block(&mut c, NOW - 300);
+    let id = app.confirm_as(&mut m, &psbt, &c, NOW, "", "MATCH")["txid"].as_str().unwrap().to_string();
+
+    // Refused at the check, at Confirm and when shown again.
+    let (mut fresh, mut m2) = enrolled();
+    let checked = fresh.check_as(&psbt, &c, NOW, other);
+    let confirmed = fresh.confirm_as(&mut m2, &psbt, &c, NOW, other, "REJECT");
+    assert_eq!((&checked["report"], &confirmed["result"]), (&confirmed["report"], &Value::from("refused")));
+    let mut later = change_used(NOW + 600, &wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0).2);
+    block(&mut later, NOW + 300);
+    let again = app.redisplay(&mut m, &id, &later, NOW + 600);
+    for (v, rule, date) in [(&checked, "intended_amount_mismatch", NOW), (&again, "unknown_output", NOW + 600)] {
+        for r in forms(v) {
+            assert_eq!((&r["decision"], &r["stage"], &r["txid"], &r["date"]), (&Value::from("REJECT"), &Value::from("pre_sign"), &Value::from(id.as_str()), &Value::from(date)));
+            assert!(r["findings"].as_array().unwrap().iter().any(|f| f["rule"] == rule), "{r}");
+            assert_eq!(r["chain_tip"], serde_json::json!({"height": 200, "hash": format!("00{}", "07".repeat(31)), "time": date - 300}));
+        }
+    }
+
+    // A changed signer's return: no signature in either form, and no report
+    // without the chain data that places the owner's addresses.
+    let (mut app, mut m, _, id) = instructed_hold();
+    let (id, t) = (id.as_str(), NOW + DAY + 3600);
+    let mut c = chain(t);
+    block(&mut c, t);
+    assert_eq!(app.release(&mut m, id, &c, t)["result"], "show");
+    let mut changed = signed_return();
+    let n = changed.len();
+    changed[n - 1] ^= 1;
+    let v = app.check_signed(&mut m, id, &changed, Some(&c), t);
+    assert_eq!(v["decision"], "REJECT", "{v}");
+    let tx = aegis_check::tx::parse_tx(&signed_return(), true).unwrap();
+    for (r, k) in forms(&v).iter().zip(["default", "full"]) {
+        assert_eq!((&r["stage"], &r["txid"]), (&Value::from("signed_return"), &Value::from(id)));
+        let text = v["report"][k].as_str().unwrap();
+        assert!(tx.inputs.iter().flat_map(|i| &i.witness).all(|w| !text.contains(&hex(w))));
+    }
+    assert!(app.check_signed(&mut m, id, &changed, None, t)["report"].is_null());
+    assert!(app.check_signed(&mut m, id, &signed_return(), Some(&c), t).get("report").is_none());
+}
+
+/// The owner reads the whole report before sharing it, so one that is too long
+/// to read says so instead.
+#[test]
+fn a_huge_payment_gets_no_report() {
+    let (app, _) = enrolled();
+    let mut c = synced_wallet(NOW, &wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0).2);
+    c.block = Some(([7; 32], NOW));
+    // Outputs of 9 bytes: 58,255 of them pass half the limit of 1 MiB.
+    for (n, short) in [(50_000u32, true), (58_255, false)] {
+        let mut tx = unhex("02000000").unwrap();
+        tx.extend(unhex("01").unwrap());
+        tx.extend([9; 36]);
+        tx.extend(unhex("00fdffffff").unwrap());
+        tx.push(0xfd);
+        tx.extend((n as u16).to_le_bytes());
+        tx.extend(vec![0; 9 * n as usize]);
+        tx.extend([0; 4]);
+        let mut psbt = b"psbt\xff\x01\x00\xfe".to_vec();
+        psbt.extend((tx.len() as u32).to_le_bytes());
+        psbt.extend(tx);
+        psbt.extend(vec![0; 2 + n as usize]);
+        let v = app.check(&psbt, &c, NOW, None);
+        assert_eq!(v["decision"], "REJECT", "{}", v["findings"][0]);
+        assert_eq!(v["report"]["default"].is_string(), short, "{:?}", v["report"]["error"]);
+        assert_eq!(v["report"]["error"].is_string(), !short);
+    }
+}
+
 /// The payee's own cap as the app's screen sets it: in force at once, and a
 /// removal waits a day on both clocks and is lost when the cap is saved again.
 #[test]
@@ -2964,9 +3060,13 @@ fn a_payment_whose_change_address_another_approved_payment_used_blames_no_comput
         let (_, _, f) = wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0);
         let by = r2["txid"].as_str().unwrap();
         c.spends = chain_with(t, "[]", "[]", &json!([{"txid": txid_display(&f.txid()), "vout": 1, "by": by, "n": 6}]).to_string()).spends;
+        c.block = Some(([7; 32], t));
         let r = if held { app.release(&mut m, &id, &c, t) } else { app.redisplay(&mut m, &id, &c, t) };
         assert_eq!((&r["result"], &r["decision"]), (&json!("refused"), &json!("REJECT")), "{r}");
         assert_eq!((r["tampering"] == true, r["proposal"].is_string()), (!shared, !shared), "{r}");
+        // Its report says the same (§7.1).
+        let report: Value = serde_json::from_str(r["report"]["default"].as_str().unwrap()).unwrap();
+        assert_eq!(report["findings"].as_array().unwrap().iter().any(|f| f["tampering"] == true), !shared, "{report}");
         if shared {
             assert_eq!(r["findings"], json!([aegis_jni::describe::CHANGE_USED_BY_ANOTHER]), "{r}");
         }

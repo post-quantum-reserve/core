@@ -53,11 +53,11 @@ use aegis_check::address::{address, Network};
 use aegis_check::backup::path_text;
 use aegis_check::psbt::{Malformed, Map};
 use aegis_check::rules::{
-    cooling_off_ends, dust_limit, input_funding, located_findings, output_roles, owner_keys,
-    payee_totals, release_time, script_kind, Amount, Chain, Context, Decision, Derivation,
-    DerivedKey, Finding, Funding, FundingSource, GlobalKey, Input, InputKey, OutPoint, Output,
-    OutputKey, OutputRole, Payee, PayeeTotals, Place, PrevTx, Psbt, Rules, ScriptKind, TxOut, DAY,
-    MAX_MONEY,
+    cooling_off_ends, dust_limit, input_funding, is_shared_change, located_findings, output_roles,
+    owner_keys, payee_totals, release_time, script_kind, Amount, Chain, Context, Decision,
+    Derivation, DerivedKey, Finding, Funding, FundingSource, GlobalKey, Input, InputKey, OutPoint,
+    Output, OutputKey, OutputRole, Payee, PayeeTotals, Place, PrevTx, Psbt, Rules, ScriptKind,
+    TxOut, DAY, MAX_MONEY,
 };
 use aegis_check::signed::{unsigned_tx, Approved, SignedFinding};
 use aegis_check::state::MAX_WINDOW;
@@ -1225,7 +1225,11 @@ fn render_psbt_finding(place: Place, finding: &Finding, lk: &PreSignLookups<'_>)
     let mut fields = vec![
         ("rule", Node::str(rule)),
         ("severity", Node::str(decision_name(finding.severity()))),
-        ("tampering", Node::Bool(finding.is_tampering())),
+        // Two payments approved here may share a change address (§5.3).
+        (
+            "tampering",
+            Node::Bool(finding.is_tampering() && !is_shared_change(ctx, psbt, finding)),
+        ),
     ];
 
     // Exhaustive match with no wildcard and no Debug output.
