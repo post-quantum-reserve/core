@@ -598,6 +598,8 @@ class MainActivity : Activity() {
 
     internal fun summary(psbt: ByteArray, intended: String): Unit = page {
         val s = Aegis.check(psbt, intended)
+        // What the payment had to be, for the evidence (§7 step 1).
+        if (intended.isNotEmpty()) s.put("intended", JSONObject(intended))
         val decision = s.getString("decision")
         title(decision)
         val findings = s.optJSONArray("findings") ?: JSONArray()
