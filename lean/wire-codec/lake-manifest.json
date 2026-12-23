@@ -1,0 +1,14 @@
+{"version": "1.3.0",
+ "packagesDir": ".lake/packages",
+ "packages":
+ [{"type": "path",
+   "scope": "",
+   "name": "«domain-merkle»",
+   "manifestFile": "lake-manifest.json",
+   "inherited": false,
+   "dir": "../domain-merkle",
+   "copy": false,
+   "configFile": "lakefile.lean"}],
+ "name": "«wire-codec»",
+ "lakeDir": ".lake",
+ "fixedToolchain": false}
