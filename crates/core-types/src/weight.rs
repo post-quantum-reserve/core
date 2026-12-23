@@ -63,7 +63,9 @@ impl ExtraSigWeight {
 pub struct TxMeasure {
     /// Length of the serialized transaction, witness included.
     pub wire_bytes: u64,
-    /// `scheme_id` of each input. Empty for a coinbase.
+    /// One `scheme_id` for each signature check, so empty for a coinbase. In Testnet v0 every
+    /// input has exactly one check. A template with several signatures in one input would need
+    /// one entry for each of them.
     pub schemes: Vec<SchemeId>,
     /// Number of `Spendable` outputs. `BurnData` outputs do not count.
     pub spendables: u64,

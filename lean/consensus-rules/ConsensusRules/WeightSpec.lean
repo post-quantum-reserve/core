@@ -104,7 +104,9 @@ def compactSizeBytes (n : Nat) : Nat :=
 structure TxMeasure where
   /-- Length of the serialized transaction, witness included. -/
   wireBytes : Nat
-  /-- `scheme_id` of each input. Empty for a coinbase. -/
+  /-- One `scheme_id` for each signature check, so empty for a coinbase. In
+  Testnet v0 every input has exactly one check. A template with several
+  signatures in one input would need one entry for each of them. -/
   schemes : List SchemeId
   /-- Number of `Spendable` outputs. `BurnData` outputs do not count. -/
   spendables : Nat
@@ -125,7 +127,8 @@ def blockWeight (extra : SchemeId → Nat) (txs : List TxMeasure) : Nat :=
 def weightValid (extra : SchemeId → Nat) (txs : List TxMeasure) : Bool :=
   decide (blockWeight extra txs ≤ W_MAX)
 
-/-- `scheme_id` of every input in the block: one signature check each. -/
+/-- `scheme_id` of every signature check in the block: one for each input in
+Testnet v0. -/
 def blockSchemes (txs : List TxMeasure) : List SchemeId := txs.flatMap TxMeasure.schemes
 
 /-- New `Spendable` outputs in the block. -/
