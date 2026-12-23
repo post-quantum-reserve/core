@@ -8,3 +8,5 @@ publish = false
 description = "Testnet v0 node prototype: block storage (#86)"
 
 [dependencies]
+core-types = { path = "../core-types" }
+redb = "=5.0.1"

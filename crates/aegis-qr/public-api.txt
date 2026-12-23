@@ -196,6 +196,7 @@ impl core::marker::Copy for aegis_qr::bbqr::Encoding
 impl core::marker::StructuralPartialEq for aegis_qr::bbqr::Encoding
 pub enum aegis_qr::bbqr::FileType
 pub aegis_qr::bbqr::FileType::Psbt
+pub aegis_qr::bbqr::FileType::Text
 pub aegis_qr::bbqr::FileType::Transaction
 impl core::clone::Clone for aegis_qr::bbqr::FileType
 pub fn aegis_qr::bbqr::FileType::clone(&self) -> Self
@@ -208,6 +209,7 @@ impl core::marker::Copy for aegis_qr::bbqr::FileType
 impl core::marker::StructuralPartialEq for aegis_qr::bbqr::FileType
 pub struct aegis_qr::bbqr::BbqrDecoder
 impl aegis_qr::bbqr::BbqrDecoder
+pub fn aegis_qr::bbqr::BbqrDecoder::for_text() -> Self
 pub fn aegis_qr::bbqr::BbqrDecoder::new() -> Self
 pub fn aegis_qr::bbqr::BbqrDecoder::progress(&self) -> core::option::Option<(usize, usize)>
 pub fn aegis_qr::bbqr::BbqrDecoder::receive(&mut self, &str) -> core::result::Result<(), aegis_qr::bbqr::BbqrError>
