@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 import copy
-import io
 import json
 from pathlib import Path
 import re
@@ -53,12 +52,12 @@ def make_populated_ledger() -> dict:
     1. ada_lovelace:    120 pts, $45.50, tx TX_HASH_A  (cents, payout #1)
     2. grace_hopper:     35 pts, $14.75, tx TX_HASH_A  (cents, payout #2, shared tx)
     3. alan_turing:     250 pts,  $0.00, tx None       (paid 0, explicit null hash)
-    4. edsger_dijkstra:  40 pts,  $0.09, tx TX_HASH_B  (cents < $1.00, payout #3, tx #2)
+    4. edsger_dijkstra:  40 pts,  $0.01, tx TX_HASH_B  (smallest payout, payout #3, tx #2)
     5. barbara_liskov:   10 pts,  $0.00, (no hash key) (paid 0, omitted hash)
 
     Hand totals:
     - total_credit_points   = 120 + 35 + 250 + 40 + 10 = 455
-    - total_usdc_paid       = 45.50 + 14.75 + 0.00 + 0.09 + 0.00 = "60.34"
+    - total_usdc_paid       = 45.50 + 14.75 + 0.00 + 0.01 + 0.00 = "60.26"
     - verified_entry_count  = 5
     - verified_payout_count = 3 (entries 1, 2, 4 have usdc_paid > 0.00)
     - verified_tx_count     = 2 ({TX_HASH_A, TX_HASH_B})
@@ -66,7 +65,7 @@ def make_populated_ledger() -> dict:
     return {
         "schema_version": "1.0.0",
         "totals": {
-            "total_usdc_paid": "60.34",
+            "total_usdc_paid": "60.26",
             "total_credit_points": 455,
             "verified_entry_count": 5,
             "verified_payout_count": 3,
@@ -105,7 +104,7 @@ def make_populated_ledger() -> dict:
                 "tier": "T1",
                 "contributor_github": "edsger_dijkstra",
                 "assisted_by": "Codex (GPT-5)",
-                "usdc_paid": "0.09",
+                "usdc_paid": "0.01",
                 "base_tx_hash": TX_HASH_B,
                 "credit_points": 40,
             },
@@ -165,8 +164,8 @@ class TestVerifyLedgerIntegrity(unittest.TestCase):
         cases = (
             ("total_credit_points", 454, "totals.total_credit_points=454 != recomputed 455"),
             ("total_credit_points", 456, "totals.total_credit_points=456 != recomputed 455"),
-            ("total_usdc_paid", "60.33", "totals.total_usdc_paid=60.33 != recomputed 60.34"),
-            ("total_usdc_paid", "60.35", "totals.total_usdc_paid=60.35 != recomputed 60.34"),
+            ("total_usdc_paid", "60.25", "totals.total_usdc_paid=60.25 != recomputed 60.26"),
+            ("total_usdc_paid", "60.27", "totals.total_usdc_paid=60.27 != recomputed 60.26"),
             ("verified_entry_count", 4, "totals.verified_entry_count=4 != recomputed 5"),
             ("verified_entry_count", 6, "totals.verified_entry_count=6 != recomputed 5"),
             ("verified_payout_count", 2, "totals.verified_payout_count=2 != recomputed 3"),
@@ -607,17 +606,25 @@ class TestMainInTempLayout(unittest.TestCase):
 
         return script_copy, ledger_path, leaderboard_path
 
+    @staticmethod
+    def _files(root: Path) -> dict[str, bytes]:
+        return {str(p.relative_to(root)): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
     def _run_main_in_temp(self, script_copy: Path, args: list[str]) -> tuple[int, str, str]:
-        out_buf = io.StringIO()
-        err_buf = io.StringIO()
-        with (
-            patch.object(gl, "__file__", str(script_copy)),
-            patch.object(sys, "argv", [str(script_copy), *args]),
-            patch.object(sys, "stdout", out_buf),
-            patch.object(sys, "stderr", err_buf),
-        ):
-            rc = gl.main()
-        return rc, out_buf.getvalue(), err_buf.getvalue()
+        # Run the copy the way CI does: this covers the exit status, and the
+        # copy cannot reach the real files however it works out its paths.
+        root = script_copy.parent.parent
+        before = self._files(root)
+        proc = subprocess.run(
+            [sys.executable, "-I", "-B", str(script_copy), *args],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if "--check" in args:
+            self.assertEqual(self._files(root), before, "--check wrote a file")
+        return proc.returncode, proc.stdout, proc.stderr
 
     def test_correct_files_pass_check_without_writing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -631,15 +638,6 @@ class TestMainInTempLayout(unittest.TestCase):
             self.assertEqual(stderr, "")
             self.assertEqual(out_path.read_text(encoding="utf-8"), HAND_MAIN_LEADERBOARD)
             self.assertEqual(out_path.stat().st_mtime_ns, before_stat.st_mtime_ns)
-
-            # Also verify CLI entrypoint (`if __name__ == "__main__"`) in the copied layout.
-            proc = subprocess.run(
-                [sys.executable, "-I", str(script_copy), "--check"],
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-            self.assertEqual(proc.returncode, 0, proc.stderr)
 
     def test_changed_leaderboard_fails_check_and_never_writes(self) -> None:
         stale_text = HAND_MAIN_LEADERBOARD.replace("**100 pts**", "**99 pts**")
@@ -670,16 +668,19 @@ class TestMainInTempLayout(unittest.TestCase):
     def test_wrong_totals_fail_check_and_write_mode_without_touching_output(self) -> None:
         bad_ledger = copy.deepcopy(HAND_MAIN_LEDGER)
         bad_ledger["totals"]["total_credit_points"] = 999
+        # This leaderboard matches the wrong total, so the total is the only fault.
+        matching = HAND_MAIN_LEADERBOARD.replace("Points:** `130`", "Points:** `999`")
+        self.assertNotEqual(matching, HAND_MAIN_LEADERBOARD)
         sentinel = "unchanged sentinel\n"
 
         with tempfile.TemporaryDirectory() as tmp:
-            script_copy, _, out_path = self._create_temp_layout(tmp, bad_ledger, sentinel)
+            script_copy, _, out_path = self._create_temp_layout(tmp, bad_ledger, matching)
             rc_check, _, err_check = self._run_main_in_temp(script_copy, ["--check"])
             self.assertEqual(rc_check, 1)
             self.assertIn("total_credit_points", err_check)
-            self.assertEqual(out_path.read_text(encoding="utf-8"), sentinel)
 
             # Even without --check, wrong totals must fail and not overwrite LEADERBOARD.md.
+            out_path.write_text(sentinel, encoding="utf-8")
             rc_write, _, err_write = self._run_main_in_temp(script_copy, [])
             self.assertEqual(rc_write, 1)
             self.assertIn("total_credit_points", err_write)

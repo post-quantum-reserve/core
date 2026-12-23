@@ -1060,8 +1060,8 @@ fn overrides_propagate_to_a1_and_a1b_in_exact_hand_arithmetic() {
     ));
 }
 
-/// Every JSON field and input equals the model value it is named after. The model values
-/// themselves are pinned by hand arithmetic in `model_checks.rs`.
+/// Every JSON field and input equals the model value it is named after. `model_checks.rs` pins
+/// the A1 and A3 model values by hand arithmetic; the A2 values are not pinned there.
 #[test]
 fn every_json_field_and_input_matches_the_model() {
     use adversary_sim::{a1_rental, a2_partition, a3_starlink};
@@ -1107,6 +1107,16 @@ fn every_json_field_and_input_matches_the_model() {
     let doc =
         StrictJsonParser::parse_document(&render_json(&run_simulation(&SimConfig::default())))
             .expect("valid JSON");
+    // A new table must be added here and compared below.
+    let JsonVal::Obj(top) = &doc else {
+        panic!("not an object")
+    };
+    let mut keys: Vec<&str> = top.iter().map(|(k, _)| k.as_str()).collect();
+    keys.sort_unstable();
+    let known = "a1_attack_cost a1b_algorithm_sharing a1c_combined_rental \
+                 a2a_single_side_liveness a2b_partition_rejoin a3a_differential_orphan \
+                 a3b_mempool_overlap_sweep evidence_status inputs schema";
+    assert_eq!(keys.join(" "), known);
     let table = |key: &str| doc.get(key).as_arr();
     let inputs = doc.get("inputs");
 
@@ -1151,6 +1161,24 @@ fn every_json_field_and_input_matches_the_model() {
         );
         fields!(case, r, target_network_mw, external_same_algo_mw);
         flags!(j, r, feasible_from_external_chain);
+    }
+    let rows = a1_rental::run_combined_rental(&a1_rental::reference_profiles(), 120.0);
+    assert_eq!(table("a1c_combined_rental").len(), rows.len());
+    for (j, r) in table("a1c_combined_rental").iter().zip(&rows) {
+        names!(j, r, regime);
+        assert_eq!(
+            j.get("feasibility").as_str(),
+            format!("{:?}", r.feasibility)
+        );
+        fields!(j, r, network_mw, honest_ph_per_sec, pool_ph_per_sec);
+        fields!(j, r, pool_matches_mw, six_block_opex_usd);
+        fields!(j, r, one_hour_opex_usd, day_opex_usd);
+        let units = j.get("rented_units").as_arr();
+        assert_eq!(units.len(), r.rented_units.len());
+        for (u, (profile, n)) in units.iter().zip(&r.rented_units) {
+            assert_eq!(u.get("profile").as_str(), *profile);
+            same(u, "units", *n);
+        }
     }
     let rows = a2_partition::run_a2_liveness_matrix();
     assert_eq!(table("a2a_single_side_liveness").len(), rows.len());
@@ -1237,6 +1265,7 @@ fn every_json_field_and_input_matches_the_model() {
             p.max_rentable_units.unwrap_or(f64::NAN),
         );
     }
+    assert_eq!(inputs.get("link_profiles").as_arr().len(), 3);
     for (j, l) in inputs
         .get("link_profiles")
         .as_arr()

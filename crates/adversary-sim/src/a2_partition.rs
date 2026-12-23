@@ -176,6 +176,7 @@ pub struct SingleSideLivenessRow {
     pub drop_pct: u32,
     pub initial_stall_block_secs: f64,
     pub blocks_produced_in_7_days: usize,
+    /// Hours from the drop to the start of the first block expected within `1.10 * T`.
     pub hours_to_within_10pct_of_target: f64,
 }
 
@@ -213,12 +214,12 @@ fn simulate_asert_fork(hashrate_frac: f64, duration_secs: f64) -> (usize, f64, O
         if sim_time + expected_dt > duration_secs {
             break;
         }
-        sim_time += expected_dt;
-        height += 1;
-        cum_work += diff_ratio;
         if recovered_hours.is_none() && expected_dt <= (TARGET_SPACING_SECS as f64) * 1.10 {
             recovered_hours = Some(sim_time / 3_600.0);
         }
+        sim_time += expected_dt;
+        height += 1;
+        cum_work += diff_ratio;
         target = asert_next_target_u256(anchor, height, sim_time.round() as i64, min_t, max_t);
     }
 
@@ -248,6 +249,7 @@ pub fn simulate_asert_liveness(drop_pct: u32) -> SingleSideLivenessRow {
 
 /// Exact window-based 2,016-block epoch retargeting starting with `k = blocks_remaining_in_epoch`
 /// left in the current epoch (so `2016 - k` blocks were already mined at full speed `T`).
+/// `k = 0` means a boundary has just been crossed, so it is the same as `k = 2016`.
 ///
 /// At every 2,016-block boundary, scales difficulty by `clamp(2016 * T / epoch_time, 0.25, 4.0)`.
 pub fn simulate_epoch_2016_liveness(
@@ -264,7 +266,7 @@ pub fn simulate_epoch_2016_liveness(
 
     let mut diff: f64 = 1.0;
     let mut sim_time: f64 = 0.0;
-    let mut blocks_in_window: usize = EPOCH - blocks_remaining_in_epoch;
+    let mut blocks_in_window: usize = (EPOCH - blocks_remaining_in_epoch) % EPOCH;
     let mut window_elapsed: f64 = (blocks_in_window as f64) * t;
     let mut blocks_7d: usize = 0;
     let mut recovered_hours: Option<f64> = None;

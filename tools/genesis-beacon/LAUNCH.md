@@ -83,6 +83,7 @@ Section 6.1 Step 5 aborts the launch window if either beacon input is still miss
 2. **Most-work chain membership:** From bounded header slices (`<= 2,016` headers per file), the tool cannot prove from Bitcoin height 0 that the headers belong to Bitcoin's global most-work chain. Operators must export header slices from at least three independent, fully validating Bitcoin nodes.
 3. **Final `expected_genesis_id`:** On `"ready"`, the tool outputs the verified 79-byte `miner_tag` in hex along with `h_btc`, `btc_hash`, and `r_launch`, but it does **not** encode the height-0 PQR genesis block or compute `expected_genesis_id = block_id(genesis)`, which depends on the wire codec (`#87`).
 4. **Wall-clock publication time vs. `--now`:** The tool opens no network connections and judges only the static files supplied alongside `--now N`. Neither Bitcoin header timestamps (chosen by miners within Bitcoin's tolerances) nor drand JSON files prove when a value first became publicly available; if complete, valid files are supplied with `N >= outage_deadline`, the tool reports `"ready"`. Whether `H_btc` (with 6 confirmations) and `R_launch` genuinely became public before the outage deadline is the operators' call.
+5. **Independence of the node files:** The tool refuses the same path given twice, but three copies of one node's answer look the same as three honest nodes that agree. Collecting each file from a different node is the operators' job.
 
 ## Running Tests
 
