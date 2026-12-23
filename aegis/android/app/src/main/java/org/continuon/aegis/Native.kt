@@ -62,12 +62,28 @@ object Native {
     /** Each call may use up an address (§4.4): call it only when the owner asks for one. */
     @JvmStatic external fun appReceive(h: Long, sink: Sink, chain: String, now: Long): String
     @JvmStatic external fun appExposure(h: Long, chain: String, now: Long): String
+    @JvmStatic external fun appPayRequest(h: Long, text: String): String
+    @JvmStatic external fun appBuild(h: Long, request: String, chain: String, now: Long): String
     @JvmStatic external fun appBackupReset(h: Long): String
     @JvmStatic external fun appBackupFrame(h: Long, sink: Sink, frame: String, now: Long): String
     @JvmStatic external fun appRecoveryCard(h: Long): String
     @JvmStatic external fun appSyncPlan(h: Long): String
     /** Blocks on the network: call it on a background thread only. */
     @JvmStatic external fun chainSync(plan: String, settings: String, store: ByteArray?, now: Long, link: Link): String
+
+    // One session with a Trezor on USB (aegis-trezor). Each call answers with
+    // a step (src/trezor.rs), which [TrezorRun] carries out.
+    @JvmStatic external fun trezorNew(): Long
+    @JvmStatic external fun trezorFree(t: Long)
+    @JvmStatic external fun trezorEnroll(t: Long, network: String, kind: String, account: Int): String
+    @JvmStatic external fun trezorReceive(t: Long, packet: ByteArray): String
+    @JvmStatic external fun trezorAddressOnScreen(t: Long): String
+    @JvmStatic external fun trezorScreensMatched(t: Long, yes: Boolean): String
+    @JvmStatic external fun trezorCancel(t: Long): String
+    @JvmStatic external fun trezorDisconnected(t: Long): String
+    /** Needs the owner's unlock, as [appEnroll] does. */
+    @JvmStatic external fun trezorSave(t: Long, h: Long, sink: Sink, now: Long): String
+
     @JvmStatic external fun freshChain(chain: String, now: Long): Boolean
     @JvmStatic external fun selfTest(): String
 }

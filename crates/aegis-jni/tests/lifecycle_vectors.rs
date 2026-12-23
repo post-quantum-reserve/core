@@ -257,7 +257,7 @@ fn stored_extra(x: &Value) -> Value {
 fn every_ledger_decode_case_replays() {
     let doc = document();
     let cases = array(&doc["persistence_traces"]["ledger_decode_cases"]);
-    assert_eq!(cases.len(), 48);
+    assert_eq!(cases.len(), 49);
     let mut accepted = 0;
     for case in cases {
         let name = &case["name"];
@@ -296,7 +296,7 @@ fn every_ledger_decode_case_replays() {
             .collect();
         assert_eq!(got, shown, "{name}: extras");
     }
-    assert_eq!(accepted, 13);
+    assert_eq!(accepted, 14);
 }
 
 // ------------------------------------------------------------ Owner authentication

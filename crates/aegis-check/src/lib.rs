@@ -5,6 +5,8 @@
 //!   the owner's context and returns MATCH, WAIT, HOLD or REJECT with its findings.
 //! * [`psbt`] is the byte-level reader: PSBT v0 (BIP 174) and v2 (BIP 370) into
 //!   the decoded form [`rules`] reads, with the txids it hashed itself.
+//! * [`intake`] drops the enrolled account's own `GLOBAL_XPUB` from a wallet's
+//!   PSBT before it is read (§5.1#7).
 //! * [`tx`] parses and serializes transactions and computes txids.
 //! * [`signed`] checks what the signer returns against the approved
 //!   transaction (§5.4), with the signature hashes of [`sighash`].
@@ -49,6 +51,7 @@ extern crate alloc;
 pub mod address;
 pub mod backup;
 pub mod bip32;
+pub mod intake;
 pub mod psbt;
 pub mod receive;
 pub mod relay;

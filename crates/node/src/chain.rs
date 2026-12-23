@@ -7,11 +7,15 @@
 //! position. For a new or deleted index that position is the start, so rebuilding the index is
 //! the same code as a normal start.
 //!
+//! The index names its last archived block with a [`RecordMark`], whose checksum covers the whole
+//! archive up to there. An index of another archive is therefore refused, even one that differs
+//! in a single early block.
+//!
 //! Status: Rust-only prototype. Validity, chain work and the comparison of two chains are not
 //! decided here but asked of [`ChainRules`]. No implementation of it may be used outside tests
 //! before its rules pass `ARCHITECTURE.md` §8(a).
 
-use crate::archive::{BlockArchive, Position};
+use crate::archive::{BlockArchive, Position, RecordMark};
 use crate::error::StoreError;
 use crate::fs::ArchiveFs;
 use crate::index::{BlockEntry, CoinChanges, IndexChange, IndexState, OutPoint, UtxoIndex};
@@ -130,8 +134,8 @@ pub struct ChainStore<F, I, R> {
     /// All archived blocks in archive order, which puts parents before children.
     nodes: Vec<Node>,
     by_id: HashMap<Hash32, usize>,
-    /// Where the archive's last record ends. The archive itself may end later, in an empty segment.
-    archived_to: Position,
+    /// The archive's last record, which is that of the last of `nodes`. `None` before genesis.
+    last_record: Option<RecordMark>,
     /// How many of `nodes` the index knows.
     indexed: usize,
     /// The chain the index describes, by height. Empty for a new index.
@@ -167,12 +171,8 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
                 found: state.genesis_id,
             });
         }
-        let durable = match (state, index.blocks()?.last()) {
-            (None, _) => None,
-            (Some(state), Some(last)) => Some(last.at..state.archive_end),
-            (Some(_), None) => return Err(StoreError::IndexCorrupt("it has no blocks")),
-        };
-        let mut archive = BlockArchive::open(fs, genesis_id, segment_bytes, durable)?;
+        let last_record = state.map(|state| state.last_record);
+        let mut archive = BlockArchive::open(fs, genesis_id, segment_bytes, last_record)?;
         if archive.end() == Position::START {
             archive.append(genesis)?;
         }
@@ -183,7 +183,7 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
             genesis_id,
             nodes: Vec::new(),
             by_id: HashMap::new(),
-            archived_to: Position::START,
+            last_record,
             indexed: 0,
             active: Vec::new(),
             best: 0,
@@ -191,19 +191,8 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
         };
         if let Some(state) = state {
             store.load_index(&state)?;
-            // An index of another copy of the archive most likely differs here.
-            store.read_block(store.nodes.len() - 1)?;
         }
-        let indexed = store.nodes.len();
-        let skipped =
-            store.read_archive(state.map_or(Position::START, |state| state.archive_end))?;
-        if skipped {
-            // The index may be the one that does not fit, so check all of it. This is slow, but
-            // rare: the next block stored moves the index's position past the skipped ones.
-            for node in 0..indexed {
-                store.read_block(node)?;
-            }
-        }
+        store.read_archive(last_record.map_or(Position::START, |record| record.end))?;
         store.activate_best()?;
         Ok(store)
     }
@@ -260,13 +249,13 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
                 let Some(work) = work else {
                     return Ok(Added::Invalid);
                 };
-                let at = self.archive.append(block)?;
-                self.archived_to = self.archive.end();
+                let record = self.archive.append(block)?;
+                self.last_record = Some(record);
                 let entry = BlockEntry {
                     id: link.id,
                     parent: link.parent,
                     work,
-                    at,
+                    at: record.start,
                 };
                 self.insert(entry, Some(parent))
             }
@@ -397,7 +386,8 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
         shared: usize,
         connected: &[usize],
     ) -> Result<(), StoreError> {
-        let Some(&tip) = connected.last().or(self.active[..shared].last()) else {
+        let tip = connected.last().or(self.active[..shared].last());
+        let (Some(&tip), Some(last_record)) = (tip, self.last_record) else {
             return Err(StoreError::IndexCorrupt(
                 "there is no active chain to commit",
             ));
@@ -410,7 +400,7 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
             state: IndexState {
                 genesis_id: self.genesis_id,
                 tip: self.nodes[tip].entry.id,
-                archive_end: self.archived_to,
+                last_record,
             },
             new_blocks: &new_blocks,
             coins,
@@ -435,7 +425,12 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
             self.insert(entry, parent);
         }
         self.indexed = self.nodes.len();
-        self.archived_to = state.archive_end;
+        let last = self.nodes.last().map(|node| node.entry.at);
+        if last != Some(state.last_record.start) {
+            return Err(StoreError::IndexCorrupt(
+                "its last block is not at its last record",
+            ));
+        }
         let Some(&tip) = self.by_id.get(&state.tip) else {
             return Err(StoreError::IndexCorrupt("its tip is not among its blocks"));
         };
@@ -449,12 +444,11 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
         Ok(())
     }
 
-    /// Adds the archived blocks from `at` on to the tree, except repeated and unconnected ones.
-    fn read_archive(&mut self, mut at: Position) -> Result<bool, StoreError> {
-        let mut skipped = false;
+    /// Adds the archived blocks from `at` on to the tree.
+    fn read_archive(&mut self, mut at: Position) -> Result<(), StoreError> {
         while let Some(record) = self.archive.read(at)? {
             let corrupt = |reason| StoreError::Corrupt {
-                at: record.at,
+                at: record.mark.start,
                 reason,
             };
             let link = self
@@ -466,14 +460,11 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
             if is_genesis && link.id != self.genesis_id {
                 return Err(corrupt("the first archived block is not the genesis block"));
             }
-            if !is_genesis && parent.is_none() || self.by_id.contains_key(&link.id) {
-                // Written while the index of another archive was in use, which cannot always be
-                // noticed. Failing here would make the archive useless for good. The block adds
-                // nothing to the tree, and can be stored again once its parent is known.
-                // `archived_to` stays: it has to be the end of the last block in the tree.
-                skipped = true;
-                at = record.next;
-                continue;
+            if !is_genesis && parent.is_none() {
+                return Err(corrupt("the archived block's parent is not before it"));
+            }
+            if self.by_id.contains_key(&link.id) {
+                return Err(corrupt("the block is archived twice"));
             }
             let parent_work = parent.map(|parent| &self.nodes[parent].entry.work);
             let work = self
@@ -484,13 +475,13 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
                 id: link.id,
                 parent: link.parent,
                 work,
-                at: record.at,
+                at: record.mark.start,
             };
             self.insert(entry, parent);
-            at = record.next;
-            self.archived_to = at;
+            self.last_record = Some(record.mark);
+            at = record.mark.end;
         }
-        Ok(skipped)
+        Ok(())
     }
 
     /// Adds a block to the tree. Without a parent it is the genesis block.

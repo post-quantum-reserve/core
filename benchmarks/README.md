@@ -15,7 +15,7 @@ Tasks in [`pqr-formal-bench.json`](./pqr-formal-bench.json) are organized into t
 | Suite | Scope | Tasks | Verification Layers |
 | --- | --- | --- | --- |
 | `starter-challenges` | Self-contained `T1` Lean 4 protocol lemmas (`lean/open-challenges`) | 4 | Lean 4 build + static anti-cheat scan |
-| `monetary-invariants` | Core UTXO conservation, 21M supply cap, halving emission, Merkle binding (`lean/monetary-invariants`; currently covers the legacy Bitcoin-style halving prototype pending Wave 2 `v5.3` re-lock tracked in `#126` / `#142`) | 9 | Lean 4 build + `lake exe axioms` + `vectors/verified_vectors.json` diff + Rust debug/release tests |
+| `monetary-invariants` | Core UTXO conservation, 21M supply cap, Testnet v0 emission schedule, Merkle binding (`lean/monetary-invariants`) | 15 | Lean 4 build + `lake exe axioms` + `vectors/verified_vectors.json` and `vectors/emission_vectors.json` diffs + Rust debug/release tests |
 | `mersenne31` | Field arithmetic laws and 62-bit / 64-bit `fastReduce` exactness (`lean/mersenne31`) | 10 | Lean 4 build + `lake exe axioms` + `vectors/mersenne31_vectors.json` diff + Rust debug/release tests |
 
 ## Quick Start

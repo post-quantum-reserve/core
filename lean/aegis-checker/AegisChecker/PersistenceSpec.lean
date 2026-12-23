@@ -18,7 +18,8 @@ These are proofs about this model. What it leaves out:
   are the fields after parsing, and a stored transaction is represented by its txid.
 * The seal and signature themselves. A digest stands for the whole sealed file,
   and `authed` for a verified signature from the owner-authenticated key.
-* The last backup check, which the ledger also stores.
+* The last backup check and the addresses whose key is known to be public (§4.6), which
+  the ledger also stores.
 * Keystore failures, several leftover markers at once, and the in-process copy of
   the latest marker. The Kotlin code has no differential replay against this model.
 -/

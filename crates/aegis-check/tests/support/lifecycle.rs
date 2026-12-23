@@ -344,7 +344,7 @@ pub fn replay_state_traces<S: TraceStore>(store: &mut S) -> usize {
         psbts: list(&doc["psbts"], psbt),
     };
     let traces = array(&doc["state_traces"]);
-    assert_eq!(traces.len(), 35, "traces in the export");
+    assert_eq!(traces.len(), 37, "traces in the export");
     let mut writes = 0;
     let mut seen = BTreeSet::new();
     for trace in traces {
