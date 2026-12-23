@@ -7,6 +7,8 @@ show each of them rules something out (`L-261216-qzii`).
 
 namespace ConsensusRules.Spend
 
+open WireCodec
+
 /-! ## Lookup, removal and creation -/
 
 theorem lookup_none_iff (u : Utxo) (op : OutPoint) :
@@ -90,7 +92,7 @@ theorem removeSpent_eq_self {u : Utxo} {op : OutPoint} (h : op ∉ u.map (·.1))
   simp [this]
 
 theorem value_remove_one {u : Utxo} {op : OutPoint} {e : UtxoEntry} (hn : (u.map (·.1)).Nodup)
-    (h : lookup u op = some e) : utxoValue (removeSpent u [op]) + e.amount = utxoValue u := by
+    (h : lookup u op = some e) : utxoValue (removeSpent u [op]) + e.atoms = utxoValue u := by
   induction u with
   | nil => simp [lookup] at h
   | cons kv rest ih =>
@@ -184,56 +186,80 @@ theorem value_removeSpent {u : Utxo} {ins : List TxIn} {prev : List UtxoEntry}
       omega
     · simp at h
 
-theorem mem_createdFrom {id : Bytes} {h : Nat} {cb : Bool} {n : Nat} {outs : List TxOut}
+theorem toU32_val {n : Nat} (h : n < 2 ^ 32) : (toU32 n).1 = n :=
+  Nat.mod_eq_of_lt (by simpa using h)
+
+theorem toU64_val {n : Nat} (h : n < 2 ^ 64) : (toU64 n).1 = n :=
+  Nat.mod_eq_of_lt (by simpa using h)
+
+theorem mem_createdFrom {id : Hash32} {h : Nat} {cb : Bool} {n : Nat} {outs : List TxOut}
     {kv : OutPoint × UtxoEntry} (hk : kv ∈ createdFrom id h cb n outs) :
-    ∃ j a d, kv = (⟨id, n + j⟩, ⟨a, d, h, cb⟩) ∧ outs[j]? = some (.spendable a d) := by
+    ∃ j o, kv = (⟨id, toU32 (n + j)⟩, ⟨o, h, cb⟩) ∧ outs[j]? = some (.spendable o) := by
   induction outs generalizing n with
   | nil => simp [createdFrom] at hk
   | cons o rest ih =>
     cases o with
-    | spendable a d =>
+    | spendable o =>
       simp only [createdFrom, List.mem_cons] at hk
       rcases hk with hk | hk
-      · exact ⟨0, a, d, hk, by simp⟩
-      · obtain ⟨j, a', d', h1, h2⟩ := ih hk
-        exact ⟨j + 1, a', d', by rw [h1]; simp [Nat.add_assoc, Nat.add_comm 1], by simpa using h2⟩
-    | burnData b p =>
-      obtain ⟨j, a', d', h1, h2⟩ := ih hk
-      exact ⟨j + 1, a', d', by rw [h1]; simp [Nat.add_assoc, Nat.add_comm 1], by simpa using h2⟩
+      · exact ⟨0, o, hk, by simp⟩
+      · obtain ⟨j, o', h1, h2⟩ := ih hk
+        exact ⟨j + 1, o', by rw [h1, Nat.add_assoc, Nat.add_comm 1], by simpa using h2⟩
+    | burnData b =>
+      obtain ⟨j, o', h1, h2⟩ := ih hk
+      exact ⟨j + 1, o', by rw [h1, Nat.add_assoc, Nat.add_comm 1], by simpa using h2⟩
 
-theorem createdFrom_nodup (id : Bytes) (h : Nat) (cb : Bool) (n : Nat) (outs : List TxOut) :
-    ((createdFrom id h cb n outs).map (·.1)).Nodup := by
+theorem createdFrom_nodup (id : Hash32) (h : Nat) (cb : Bool) (n : Nat) (outs : List TxOut)
+    (hb : n + outs.length ≤ 2 ^ 32) : ((createdFrom id h cb n outs).map (·.1)).Nodup := by
   induction outs generalizing n with
   | nil => simp [createdFrom]
   | cons o rest ih =>
+    simp only [List.length_cons] at hb
     cases o with
-    | spendable a d =>
+    | spendable o =>
       simp only [createdFrom, List.map_cons, List.nodup_cons]
-      refine ⟨?_, ih _⟩
+      refine ⟨?_, ih _ (by omega)⟩
       intro hm
       obtain ⟨kv, h1, h2⟩ := List.mem_map.mp hm
-      obtain ⟨j, a', d', h3, _⟩ := mem_createdFrom h1
+      obtain ⟨j, o', h3, h4⟩ := mem_createdFrom h1
+      have hj := (List.getElem?_eq_some_iff.mp h4).1
       rw [h3] at h2
-      simp at h2
+      have h5 := congrArg (fun op : OutPoint => op.vout.1) h2
+      simp only at h5
+      rw [toU32_val (by omega), toU32_val (by omega)] at h5
       omega
-    | burnData b p => exact ih _
+    | burnData b => exact ih _ (by omega)
 
-theorem createdFrom_value (id : Bytes) (h : Nat) (cb : Bool) (n : Nat) (outs : List TxOut) :
+theorem createdFrom_value (id : Hash32) (h : Nat) (cb : Bool) (n : Nat) (outs : List TxOut) :
     utxoValue (createdFrom id h cb n outs) + totalBurn outs = totalOut outs := by
   induction outs generalizing n with
   | nil => simp [createdFrom, utxoValue, totalBurn, totalOut]
   | cons o rest ih =>
-    cases o with
-    | spendable a d =>
-      have := ih (n + 1)
+    have := ih (n + 1)
+    cases o <;>
       simp only [utxoValue, totalBurn, totalOut, createdFrom, List.map_cons, List.sum_cons,
-        burnAtoms, outAtoms] at this ⊢
-      omega
-    | burnData b p =>
-      have := ih (n + 1)
-      simp only [utxoValue, totalBurn, totalOut, createdFrom, List.map_cons, List.sum_cons,
-        burnAtoms, outAtoms] at this ⊢
-      omega
+        burnAtoms, outAtoms, UtxoEntry.atoms] at this ⊢ <;> omega
+
+theorem outputsOf_length (b : BaseTx) : (outputsOf b).length ≤ 1024 := by
+  cases b with
+  | coinbase c => exact c.outputs.2.2
+  | spend s => exact s.outputs.2.2
+
+theorem mem_created {env : Env} {h : Nat} {b : BaseTx} {kv : OutPoint × UtxoEntry}
+    (hk : kv ∈ created env h b) : kv.1.txid = txid env.hash b ∧
+      (outputsOf b)[kv.1.vout.1]? = some (.spendable kv.2.output) ∧
+      kv.2.createHeight = h ∧ kv.2.isCoinbase = isCoinbaseTx b := by
+  obtain ⟨j, o, rfl, h2⟩ := mem_createdFrom hk
+  have h3 := (List.getElem?_eq_some_iff.mp h2).1
+  have h4 := outputsOf_length b
+  refine ⟨rfl, ?_, rfl, rfl⟩
+  simp only
+  rw [toU32_val (by omega), Nat.zero_add]
+  exact h2
+
+theorem created_nodup (env : Env) (h : Nat) (b : BaseTx) :
+    ((created env h b).map (·.1)).Nodup :=
+  createdFrom_nodup _ _ _ _ _ (by have := outputsOf_length b; omega)
 
 theorem allFresh_iff (u new : Utxo) :
     allFresh u new = true ↔ ∀ kv ∈ new, lookup u kv.1 = none := by
@@ -250,7 +276,7 @@ theorem keys_append_nodup {u new : Utxo} (hu : (u.map (·.1)).Nodup) (hn : (new.
 /-! ## Exactness -/
 
 theorem ageOk_iff (h : Nat) (i : TxIn) (e : UtxoEntry) :
-    ageOk h i e = true ↔ e.createHeight + i.minInputAge ≤ h ∧
+    ageOk h i e = true ↔ e.createHeight + i.minAge.1 ≤ h ∧
       (e.isCoinbase = true → e.createHeight + COINBASE_MATURITY ≤ h) := by
   cases he : e.isCoinbase <;> simp [ageOk, he]
 
@@ -279,62 +305,109 @@ theorem zipIdx_all_iff {α β} (l : List α) (m : List β) (p : α → β → Na
     rw [List.getElem?_zip_eq_some] at hi
     exact h x.2 x.1.1 x.1.2 hi.1 hi.2
 
-theorem spendRules_iff (env : Env) (h : Nat) (u : Utxo) (s : SpendBase)
+theorem totalIn_eq (prev : List UtxoEntry) :
+    ((prev.map (·.output)).map (·.amount.1.1)).sum = totalIn prev := by
+  simp only [List.map_map, totalIn]; rfl
+
+/-- The message of an input, when the sums and the index are in range. -/
+theorem inputMessage_iff {env : Env} {s : Spend} {prev : List UtxoEntry} {fee i : Nat}
+    {scheme : SchemeId} (hl : (prev.map (·.output)).length = s.inputs.1.length)
+    (hi : i < s.inputs.1.length) (hm : totalIn prev ≤ MAX_SUPPLY_ATOMS)
+    (hf : fee = totalIn prev - totalOut s.outputs.1) (p : Hash32 → Prop) :
+    (∃ x : SignedSpend, x.genesisId = env.genesisId ∧ x.spend = s ∧
+      x.spent.1 = prev.map (·.output) ∧ x.totalInputAtoms.1 = totalIn prev ∧
+      x.feeAtoms.1 = fee ∧ x.inputIndex.1 = i ∧ x.scheme = scheme ∧ p (x.message env.hash)) ↔
+      p (inputMessage env s ⟨_, hl⟩ i scheme) := by
+  have h1 := s.inputs.2.2
+  have h2 : MAX_TX_INPUTS = 1024 := rfl
+  have h3 : MAX_SUPPLY_ATOMS < 2 ^ 64 := by decide
+  have ht : (toU64 (totalIn prev)).1 = totalIn prev := toU64_val (by omega)
+  have hfe : (toU64 fee).1 = fee := toU64_val (by omega)
+  have hix : (toU32 i).1 = i := toU32_val (by omega)
+  simp only [inputMessage, totalIn_eq, ← hf]
+  constructor
+  · rintro ⟨⟨g, s', ⟨ps, hps⟩, t, f, ix, sc⟩, rfl, rfl, hp, e1, e2, e3, rfl, hx⟩
+    simp only at hp e1 e2 e3
+    subst hp
+    have e1' : t = toU64 (totalIn prev) := Subtype.ext (by rw [e1, ht])
+    have e2' : f = toU64 fee := Subtype.ext (by rw [e2, hfe])
+    have e3' : ix = toU32 i := Subtype.ext (by rw [e3, hix])
+    subst e1' e2' e3'
+    exact hx
+  · intro hx
+    exact ⟨_, rfl, rfl, rfl, ht, hfe, hix, rfl, hx⟩
+
+theorem spendOk_iff (env : Env) (h : Nat) (s : Spend) (wits : List InputWitness)
+    (prev : List UtxoEntry) : spendOk env h s wits prev = true ↔
+      wits.length = s.inputs.1.length ∧ (prevouts s).Nodup ∧ totalIn prev ≤ MAX_SUPPLY_ATOMS ∧
+      totalOut s.outputs.1 ≤ MAX_SUPPLY_ATOMS ∧ totalOut s.outputs.1 ≤ totalIn prev ∧
+      s.minSpendHeight.1 ≤ h ∧
+      (∀ (i : Nat) inp e, s.inputs.1[i]? = some inp → prev[i]? = some e → ageOk h inp e = true) ∧
+      ∃ hl : (prev.map (·.output)).length = s.inputs.1.length,
+        ∀ (i : Nat) e w, prev[i]? = some e → wits[i]? = some w →
+          authorized env s ⟨_, hl⟩ i e w = true := by
+  by_cases hl : (prev.map (·.output)).length = s.inputs.1.length
+  · have hz := zipIdx_all_iff prev wits (fun e w i => authorized env s ⟨_, hl⟩ i e w)
+    simp only [spendOk, Bool.and_eq_true, decide_eq_true_eq, zip_all_iff, dite_eq_left hl, hz,
+      and_assoc, exists_prop_of_true hl]
+  · constructor
+    · intro hh
+      simp only [spendOk, dite_eq_right hl, Bool.and_false] at hh
+      cases hh
+    · rintro ⟨_, _, _, _, _, _, _, hl', _⟩
+      exact absurd hl' hl
+
+theorem spendRules_iff (env : Env) (h : Nat) (u : Utxo) (s : Spend)
     (wits : List InputWitness) (prev : List UtxoEntry) (fee : Nat) :
     SpendRules env h u s wits prev fee ↔
-      resolve u s.inputs = some prev ∧ spendOk env h s wits prev = true ∧
+      resolve u s.inputs.1 = some prev ∧ spendOk env h s wits prev = true ∧
         allFresh (removeSpent u (prevouts s)) (created env h (.spend s)) = true ∧
-        fee = totalIn prev - totalOut s.outputs := by
-  have hz := zipIdx_all_iff prev wits (fun e w i => authorized env s prev i e w)
-  simp only [spendOk, Bool.and_eq_true, hz]
-  simp only [spendShape, Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true',
-    List.isEmpty_eq_false_iff, zip_all_iff, allFresh_iff, resolve_iff, ageOk_iff,
-    authorized]
-  simp only [List.all_eq_true, prevouts, lockingDigest]
+        fee = totalIn prev - totalOut s.outputs.1 := by
+  rw [spendOk_iff, allFresh_iff, resolve_iff]
   constructor
   · intro r
-    have hw : ∀ (i : Nat) (inp : TxIn), s.inputs[i]? = some inp → ∃ w, wits[i]? = some w := by
-      intro i inp hi
-      have := (List.getElem?_eq_some_iff.mp hi).1
-      exact ⟨wits[i]'(by rw [r.witness_count]; exact this), by simp⟩
-    have hs : ∀ (i : Nat) (e : UtxoEntry), prev[i]? = some e →
-        ∃ inp, s.inputs[i]? = some inp := by
-      intro i e hi
-      have := (List.getElem?_eq_some_iff.mp hi).1
-      exact ⟨s.inputs[i]'(by rw [← r.prev_count]; exact this), by simp⟩
-    refine ⟨⟨r.prev_count, ?_⟩, ?_, r.fresh, by have := r.conservation; omega⟩
+    have hfee : fee = totalIn prev - totalOut s.outputs.1 := by have := r.conservation; omega
+    have hw : ∀ (i : Nat), i < s.inputs.1.length → ∃ w, wits[i]? = some w := fun i hi =>
+      ⟨wits[i]'(by rw [r.witness_count]; exact hi), by simp⟩
+    refine ⟨⟨r.prev_count, ?_⟩, ⟨r.witness_count, r.distinct_inputs, r.max_in, r.max_out,
+      by have := r.conservation; omega, r.absolute_lock, ?_, by simp [r.prev_count], ?_⟩,
+      r.fresh, hfee⟩
     · intro i inp e hi he
-      obtain ⟨w, hw⟩ := hw i inp hi
+      obtain ⟨w, hw⟩ := hw i (List.getElem?_eq_some_iff.mp hi).1
       exact (r.inputs i inp e w hi he hw).unspent
-    · refine ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨r.inputs_nonempty, r.outputs_nonempty⟩, r.witness_count⟩, r.amounts⟩,
-        r.distinct_inputs⟩, r.max_in⟩, r.max_out⟩, by have := r.conservation; omega⟩,
-        r.absolute_lock⟩, ?_⟩, ?_⟩
-      · intro i inp e hi he
-        obtain ⟨w, hw⟩ := hw i inp hi
-        have := r.inputs i inp e w hi he hw
-        exact ⟨this.relative_lock, this.maturity⟩
-      · intro i e w he hw
-        obtain ⟨inp, hi⟩ := hs i e he
-        have := r.inputs i inp e w hi he hw
-        exact ⟨this.key_commitment, this.signature⟩
-  · rintro ⟨⟨hl, hr⟩, ⟨⟨⟨⟨⟨⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩, h7⟩, h8⟩, h9⟩, h10⟩, h11⟩, hf, hfee⟩
+    · intro i inp e hi he
+      obtain ⟨w, hw⟩ := hw i (List.getElem?_eq_some_iff.mp hi).1
+      have := r.inputs i inp e w hi he hw
+      exact (ageOk_iff ..).mpr ⟨this.relative_lock, this.maturity⟩
+    · intro i e w he hw
+      have hlt : i < s.inputs.1.length := by
+        rw [← r.prev_count]; exact (List.getElem?_eq_some_iff.mp he).1
+      have := r.inputs i s.inputs.1[i] e w (by simp) he hw
+      simp only [authorized, Bool.and_eq_true, decide_eq_true_eq]
+      exact ⟨this.key_commitment, (inputMessage_iff _ hlt r.max_in hfee
+        (fun m => env.verify w.scheme w.pubkey m w.signature = true)).mp this.signature⟩
+  · rintro ⟨⟨hl, hr⟩, ⟨h1, h2, h3, h4, h5, h6, h7, hl', h8⟩, hf, hfee⟩
     exact {
-      inputs_nonempty := h1, outputs_nonempty := h2, witness_count := h3, prev_count := hl
-      amounts := h4, distinct_inputs := h5, max_in := h6, max_out := h7
+      witness_count := h1, prev_count := hl, distinct_inputs := h2, max_in := h3, max_out := h4
       conservation := by omega
-      absolute_lock := h9
-      inputs := fun i inp e w hi he hw => {
-        unspent := hr i inp e hi he
-        relative_lock := (h10 i inp e hi he).1
-        maturity := (h10 i inp e hi he).2
-        key_commitment := (h11 i e w he hw).1
-        signature := (h11 i e w he hw).2 }
+      absolute_lock := h6
+      inputs := fun i inp e w hi he hw => by
+        have ha := (ageOk_iff ..).mp (h7 i inp e hi he)
+        have hk := h8 i e w he hw
+        simp only [authorized, Bool.and_eq_true, decide_eq_true_eq] at hk
+        exact {
+          unspent := hr i inp e hi he
+          relative_lock := ha.1
+          maturity := ha.2
+          key_commitment := hk.1
+          signature := (inputMessage_iff _ (List.getElem?_eq_some_iff.mp hi).1 h3 hfee
+            (fun m => env.verify w.scheme w.pubkey m w.signature = true)).mpr hk.2 }
       fresh := hf }
 
 theorem spend_exact : SpendExactStmt := by
   intro env h u s wits u' fee
   simp only [rules, applySpend, spendRules_iff]
-  cases hr : resolve u s.inputs with
+  cases hr : resolve u s.inputs.1 with
   | none => simp
   | some prev =>
     simp only [Option.some.injEq]
@@ -354,62 +427,60 @@ theorem block_exact : BlockExactStmt := by
   simp only [rules]
   constructor
   · intro hh
-    unfold connectBlock at hh
-    split at hh
-    · next c wits rest =>
+    cases b with
+    | nil => simp [connectBlock] at hh
+    | cons t rest =>
+      simp only [connectBlock] at hh
       split at hh
       · simp at hh
-      · next mid fees hrun =>
-        simp only at hh
+      · next c hc =>
         split at hh
-        · next hc =>
-          simp only [Bool.and_eq_true, decide_eq_true_eq, coinbaseShape, List.isEmpty_iff,
-            allFresh_iff, List.all_eq_true] at hc
-          obtain ⟨⟨⟨⟨⟨h1, h2⟩, h3, h4⟩, h5⟩, h6⟩, h7⟩ := hc
-          subst h3
-          exact ⟨c, rest, mid, fees, rfl, h1, h2, h4, hrun, h5, h6, h7, by simpa using hh.symm⟩
         · simp at hh
-    · simp at hh
-  · rintro ⟨c, rest, mid, fees, rfl, h1, h2, h4, hrun, h5, h6, h7, rfl⟩
-    have h4' : (c.outputs.all fun o => isSpendable o && outAmountOk o) = true := by
-      simpa [List.all_eq_true] using h4
-    simp [connectBlock, hrun, h1, h2, coinbaseShape, h4', h5, h6, (allFresh_iff _ _).mpr h7]
+        · next mid fees hrun =>
+          split at hh
+          · next hk =>
+            simp only [Bool.and_eq_true, decide_eq_true_eq, allFresh_iff] at hk
+            obtain ⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩ := hk
+            exact ⟨t, rest, c, mid, fees, rfl, hc, h1, h2, hrun, h3, h4, h5,
+              by simpa using hh.symm⟩
+          · simp at hh
+  · rintro ⟨t, rest, c, mid, fees, rfl, hc, h1, h2, hrun, h3, h4, h5, rfl⟩
+    simp [connectBlock, hc, hrun, h1, h2, h3, h4, (allFresh_iff _ _).mpr h5]
 
 /-! ## Conservation -/
 
-theorem spend_accept {env : Env} {h : Nat} {u u' : Utxo} {s : SpendBase}
+theorem spend_accept {env : Env} {h : Nat} {u u' : Utxo} {s : Spend}
     {wits : List InputWitness} {fee : Nat} (ha : applySpend env h u s wits = some (u', fee)) :
-    ∃ prev, resolve u s.inputs = some prev ∧ SpendRules env h u s wits prev fee ∧
+    ∃ prev, resolve u s.inputs.1 = some prev ∧ SpendRules env h u s wits prev fee ∧
       u' = removeSpent u (prevouts s) ++ created env h (.spend s) := by
   obtain ⟨prev, h1, h2⟩ := (spend_exact env h u s wits u' fee).mp ha
   exact ⟨prev, ((spendRules_iff ..).mp h1).1, h1, h2⟩
 
-theorem spend_step {env : Env} {h : Nat} {u u' : Utxo} {s : SpendBase}
+theorem spend_step {env : Env} {h : Nat} {u u' : Utxo} {s : Spend}
     {wits : List InputWitness} {fee : Nat} (hu : (u.map (·.1)).Nodup)
     (ha : applySpend env h u s wits = some (u', fee)) :
-    (u'.map (·.1)).Nodup ∧ utxoValue u' + totalBurn s.outputs + fee = utxoValue u := by
+    (u'.map (·.1)).Nodup ∧ utxoValue u' + totalBurn s.outputs.1 + fee = utxoValue u := by
   obtain ⟨prev, hr, r, rfl⟩ := spend_accept ha
-  refine ⟨keys_append_nodup (keys_removeSpent_nodup _ hu) (createdFrom_nodup ..) r.fresh, ?_⟩
+  refine ⟨keys_append_nodup (keys_removeSpent_nodup _ hu) (created_nodup ..) r.fresh, ?_⟩
   have h1 := value_removeSpent hu r.distinct_inputs hr
-  have h2 := createdFrom_value (env.txid (.spend s)) h false 0 s.outputs
+  have h2 := createdFrom_value (txid env.hash (.spend s)) h false 0 s.outputs.1
   have h3 := r.conservation
   rw [utxoValue_append]
-  simp only [prevouts, created, BaseTx.outputs, BaseTx.isCoinbase] at *
+  simp only [prevouts, created, outputsOf, isCoinbaseTx] at *
   omega
 
 theorem spend_conserves : SpendConservesStmt :=
   fun _ _ _ _ _ _ _ hu ha => (spend_step hu ha).2
 
 /-- Cases of a successful `runSpends` on a non-empty list. -/
-theorem runSpends_cons {env : Env} {h : Nat} {u u₂ : Utxo} {t : Tx} {rest : List Tx} {f : Nat}
-    (hr : runSpends env h u (t :: rest) = some (u₂, f)) :
-    ∃ s wits u₁ fee fees, t = ⟨.spend s, wits⟩ ∧ applySpend env h u s wits = some (u₁, fee) ∧
+theorem runSpends_cons {env : Env} {h : Nat} {u u₂ : Utxo} {t : Transaction} {rest : BlockTxs}
+    {f : Nat} (hr : runSpends env h u (t :: rest) = some (u₂, f)) :
+    ∃ s u₁ fee fees, t.base = .spend s ∧ applySpend env h u s t.witness.1 = some (u₁, fee) ∧
       runSpends env h u₁ rest = some (u₂, fees) ∧ f = fee + fees := by
-  obtain ⟨b, wits⟩ := t
-  cases b with
-  | coinbase c => simp [runSpends] at hr
-  | spend s =>
-    simp only [runSpends] at hr
+  simp only [runSpends] at hr
+  split at hr
+  · simp at hr
+  · next s hs =>
     split at hr
     · simp at hr
     · next u₁ fee h1 =>
@@ -417,37 +488,36 @@ theorem runSpends_cons {env : Env} {h : Nat} {u u₂ : Utxo} {t : Tx} {rest : Li
       · simp at hr
       · next u₃ fees h2 =>
         simp only [Option.some.injEq, Prod.mk.injEq] at hr
-        exact ⟨s, wits, u₁, fee, fees, rfl, h1, by rw [h2, hr.1], hr.2.symm⟩
+        exact ⟨s, u₁, fee, fees, hs, h1, by rw [h2, hr.1], hr.2.symm⟩
 
-theorem runSpends_step {env : Env} {h : Nat} {txs : List Tx} {u u' : Utxo} {f : Nat}
+theorem runSpends_step {env : Env} {h : Nat} {txs : BlockTxs} {u u' : Utxo} {f : Nat}
     (hu : (u.map (·.1)).Nodup) (hr : runSpends env h u txs = some (u', f)) :
     (u'.map (·.1)).Nodup ∧ utxoValue u' + blockBurn txs + f = utxoValue u := by
   induction txs generalizing u f with
   | nil => simp [runSpends] at hr; simp [← hr.1, ← hr.2, blockBurn, hu]
   | cons t rest ih =>
-    obtain ⟨s, wits, u₁, fee, fees, rfl, h1, h2, rfl⟩ := runSpends_cons hr
+    obtain ⟨s, u₁, fee, fees, hb, h1, h2, rfl⟩ := runSpends_cons hr
     have h3 := spend_step hu h1
     have h4 := ih h3.1 h2
     refine ⟨h4.1, ?_⟩
-    simp only [blockBurn, List.map_cons, List.sum_cons, BaseTx.outputs] at h4 ⊢
+    simp only [blockBurn, List.map_cons, List.sum_cons, hb, outputsOf] at h4 ⊢
     omega
 
 theorem block_conserves : BlockConservesStmt := by
   intro env h u b u' hu hb
-  obtain ⟨c, rest, mid, fees, rfl, _, _, _, hrun, _, hclaim, hf, rfl⟩ :=
+  obtain ⟨t, rest, c, mid, fees, rfl, hc, _, _, hrun, _, hclaim, hf, rfl⟩ :=
     (block_exact env h u b u').mp hb
   have h1 := runSpends_step hu hrun
-  have h2 := createdFrom_value (env.txid (.coinbase c)) h true 0 c.outputs
-  refine ⟨keys_append_nodup h1.1 (createdFrom_nodup ..) hf, ?_⟩
+  have h2 := createdFrom_value (txid env.hash (.coinbase c)) h true 0 c.outputs.1
+  refine ⟨keys_append_nodup h1.1 (created_nodup ..) hf, ?_⟩
   rw [utxoValue_append]
-  simp only [blockBurn, List.map_cons, List.sum_cons, BaseTx.outputs, created,
-    BaseTx.isCoinbase] at h1 ⊢
+  simp only [blockBurn, List.map_cons, List.sum_cons, hc, outputsOf, created, isCoinbaseTx] at h1 ⊢
   omega
 
 /-! ## Induction along a chain -/
 
-theorem connectFrom_append {r : Rules} {env : Env} {h : Nat} {u u' : Utxo} {xs : List Block}
-    {b : Block} : connectFrom r env h u (xs ++ [b]) = some u' ↔
+theorem connectFrom_append {r : Rules} {env : Env} {h : Nat} {u u' : Utxo} {xs : List BlockTxs}
+    {b : BlockTxs} : connectFrom r env h u (xs ++ [b]) = some u' ↔
       ∃ u₁, connectFrom r env h u xs = some u₁ ∧ r.block env (h + xs.length) u₁ b = some u' := by
   induction xs generalizing h u with
   | nil =>
@@ -461,7 +531,7 @@ theorem connectFrom_append {r : Rules} {env : Env} {h : Nat} {u u' : Utxo} {xs :
     | some v => simp only [ih]; rw [show h + 1 + xs.length = h + (xs.length + 1) by omega]
 
 /-- Prove a property of every valid chain by adding one block at a time. -/
-theorem chain_induction {env : Env} {P : List Block → Utxo → Prop} (h0 : P [] [])
+theorem chain_induction {env : Env} {P : List BlockTxs → Utxo → Prop} (h0 : P [] [])
     (step : ∀ bs u b u', connectChain rules env bs = some u → P bs u →
       connectBlock env (bs.length + 1) u b = some u' → P (bs ++ [b]) u') :
     ∀ bs u, connectChain rules env bs = some u → P bs u := by
@@ -481,54 +551,64 @@ theorem chain_induction {env : Env} {P : List Block → Utxo → Prop} (h0 : P [
     refine step _ u₁ _ u h1 (ih _ (by simp [hn]) u₁ h1) ?_
     rw [Nat.add_comm]; exact h2
 
+theorem scheduled_step (n : Nat) : MonetaryInvariants.scheduledSupplyAfter n +
+    MonetaryInvariants.subsidyAtHeight (n + 1) = MonetaryInvariants.scheduledSupplyAfter (n + 1) := by
+  sorry
+
+theorem scheduled_lt_cap (n : Nat) : MonetaryInvariants.scheduledSupplyAfter n < MAX_SUPPLY_ATOMS := by
+  sorry
+
 theorem chain_supply : ChainSupplyStmt := by
   intro env bs u h
-  refine (chain_induction (P := fun bs u => (u.map (·.1)).Nodup ∧
-    utxoValue u + (bs.map blockBurn).sum ≤ issued env bs.length) ?_ ?_ bs u h).2
-  · simp [utxoValue, issued]
-  · intro bs u b u' _ ⟨hn, hv⟩ hb
-    have := block_conserves env _ u b u' hn hb
-    refine ⟨this.1, ?_⟩
-    simp only [List.map_append, List.sum_append, List.length_append, List.map_cons, List.map_nil,
-      List.sum_cons, List.sum_nil, List.length_cons, List.length_nil, issued, Nat.zero_add]
-    omega
+  have key : utxoValue u + (bs.map blockBurn).sum ≤
+      MonetaryInvariants.scheduledSupplyAfter bs.length := by
+    refine (chain_induction (P := fun bs u => (u.map (·.1)).Nodup ∧
+      utxoValue u + (bs.map blockBurn).sum ≤
+        MonetaryInvariants.scheduledSupplyAfter bs.length) ?_ ?_ bs u h).2
+    · simp [utxoValue]
+    · intro bs u b u' _ ⟨hn, hv⟩ hb
+      have h1 := block_conserves env _ u b u' hn hb
+      have h2 := scheduled_step bs.length
+      refine ⟨h1.1, ?_⟩
+      simp only [List.map_append, List.sum_append, List.length_append, List.map_cons,
+        List.map_nil, List.sum_cons, List.sum_nil, List.length_cons, List.length_nil, Nat.zero_add]
+      omega
+  exact ⟨key, Nat.lt_of_le_of_lt key (scheduled_lt_cap _)⟩
 
 /-! ## Where entries come from
 
 `hist` is every transaction applied so far, with the height it was applied at.
 -/
 
-abbrev Hist := List (Nat × Tx)
+abbrev Hist := List (Nat × Transaction)
 
 /-- Invariant of the set after applying `hist`. -/
 structure Inv (env : Env) (hist : Hist) (u : Utxo) : Prop where
-  origin : ∀ kv ∈ u, ∃ p ∈ hist, kv.1.txid = env.txid p.2.base ∧
-    p.2.base.outputs[kv.1.vout]? = some (.spendable kv.2.amount kv.2.lockingDigest) ∧
-    kv.2.createHeight = p.1 ∧ kv.2.isCoinbase = p.2.base.isCoinbase
+  origin : ∀ kv ∈ u, ∃ p ∈ hist, kv.1.txid = txid env.hash p.2.base ∧
+    (outputsOf p.2.base)[kv.1.vout.1]? = some (.spendable kv.2.output) ∧
+    kv.2.createHeight = p.1 ∧ kv.2.isCoinbase = isCoinbaseTx p.2.base
 
 /-- The stronger invariant without a `txid` collision in `hist`. -/
 structure Uniq (env : Env) (hist : Hist) (u : Utxo) : Prop where
   distinct : (hist.map (·.2.base)).Nodup
-  spent_nodup : (hist.flatMap fun p => txSpent p.2).Nodup
-  spent_gone : ∀ op ∈ hist.flatMap fun p => txSpent p.2, lookup u op = none
-  spent_known : ∀ op ∈ hist.flatMap fun p => txSpent p.2, ∃ p ∈ hist, op.txid = env.txid p.2.base
-  nonempty : ∀ p ∈ hist, ∀ s, p.2.base = .spend s → s.inputs ≠ []
+  spent_nodup : (hist.flatMap fun p => txSpent p.2.base).Nodup
+  spent_gone : ∀ op ∈ hist.flatMap fun p => txSpent p.2.base, lookup u op = none
+  spent_known : ∀ op ∈ hist.flatMap fun p => txSpent p.2.base, ∃ p ∈ hist, op.txid = txid env.hash p.2.base
 
 theorem Inv.mono {env : Env} {hist : Hist} {u v : Utxo} (h : Inv env hist u) (hs : ∀ kv ∈ v, kv ∈ u) :
     Inv env hist v := ⟨fun kv hk => h.origin kv (hs kv hk)⟩
 
-theorem Inv.add {env : Env} {hist : Hist} {u : Utxo} (h : Inv env hist u) (ht : Nat) (t : Tx) :
+theorem Inv.add {env : Env} {hist : Hist} {u : Utxo} (h : Inv env hist u) (ht : Nat) (t : Transaction) :
     Inv env (hist ++ [(ht, t)]) (u ++ created env ht t.base) := by
   constructor
   intro kv hk
   rcases List.mem_append.mp hk with hk | hk
   · obtain ⟨p, hp, hh⟩ := h.origin kv hk
     exact ⟨p, List.mem_append_left _ hp, hh⟩
-  · obtain ⟨j, a, d, rfl, h2⟩ := mem_createdFrom hk
-    exact ⟨(ht, t), by simp, rfl, by simpa using h2, rfl, rfl⟩
+  · exact ⟨(ht, t), by simp, mem_created hk⟩
 
 theorem Inv.known {env : Env} {hist : Hist} {u : Utxo} (h : Inv env hist u) {op : OutPoint}
-    (hl : lookup u op ≠ none) : ∃ p ∈ hist, op.txid = env.txid p.2.base := by
+    (hl : lookup u op ≠ none) : ∃ p ∈ hist, op.txid = txid env.hash p.2.base := by
   cases he : lookup u op with
   | none => exact absurd he hl
   | some e =>
@@ -538,7 +618,7 @@ theorem Inv.known {env : Env} {hist : Hist} {u : Utxo} (h : Inv env hist u) {op 
 /-- A transaction not in `hist` creates only fresh `OutPoint`s, or collides. -/
 theorem fresh_or_collision {env : Env} {hist : Hist} {u : Utxo} (h : Inv env hist u)
     {b : BaseTx} (hb : b ∉ hist.map (·.2.base)) :
-    (∀ n, lookup u ⟨env.txid b, n⟩ = none) ∨
+    (∀ n, lookup u ⟨txid env.hash b, n⟩ = none) ∨
       TxidCollision env (hist.map (·.2.base) ++ [b]) := by
   by_cases hc : TxidCollision env (hist.map (·.2.base) ++ [b])
   · exact .inr hc
@@ -553,28 +633,27 @@ theorem TxidCollision.mono {env : Env} {l m : List BaseTx} (h : TxidCollision en
   exact ⟨a, hs a ha, b, hs b hb, h1, h2⟩
 
 /-- A spend whose inputs are unspent was not applied before. -/
-theorem Uniq.spend_new {env : Env} {hist : Hist} {u : Utxo} (h : Uniq env hist u) {s : SpendBase}
-    (hne : s.inputs ≠ []) (hl : ∀ i ∈ s.inputs, lookup u i.prevout ≠ none) :
+theorem Uniq.spend_new {env : Env} {hist : Hist} {u : Utxo} (h : Uniq env hist u) {s : Spend}
+    (hl : ∀ i ∈ s.inputs.1, lookup u i.prevout ≠ none) :
     .spend s ∉ hist.map (·.2.base) := by
   intro hm
   obtain ⟨p, hp, hb⟩ := List.mem_map.mp hm
-  obtain ⟨i, hi⟩ := List.exists_mem_of_ne_nil _ hne
+  obtain ⟨i, hi⟩ := List.exists_mem_of_length_pos s.inputs.2.1
   refine hl i hi (h.spent_gone _ (List.mem_flatMap.mpr ⟨p, hp, ?_⟩))
   simp only [txSpent, hb, prevouts]
   exact List.mem_map_of_mem hi
 
 /-- One applied transaction preserves the invariants, or collides. -/
 theorem Uniq.add {env : Env} {hist : Hist} {u : Utxo} (hi : Inv env hist u) (h : Uniq env hist u)
-    (ht : Nat) (t : Tx) (hnew : t.base ∉ hist.map (·.2.base))
-    (hun : ∀ op ∈ txSpent t, lookup u op ≠ none) (hnd : (txSpent t).Nodup)
-    (hne : ∀ s, t.base = .spend s → s.inputs ≠ []) :
-    Uniq env (hist ++ [(ht, t)]) (removeSpent u (txSpent t) ++ created env ht t.base) ∨
+    (ht : Nat) (t : Transaction) (hnew : t.base ∉ hist.map (·.2.base))
+    (hun : ∀ op ∈ txSpent t.base, lookup u op ≠ none) (hnd : (txSpent t.base).Nodup) :
+    Uniq env (hist ++ [(ht, t)]) (removeSpent u (txSpent t.base) ++ created env ht t.base) ∨
       TxidCollision env ((hist ++ [(ht, t)]).map (·.2.base)) := by
   by_cases hc : TxidCollision env ((hist ++ [(ht, t)]).map (·.2.base))
   · exact .inr hc
   refine .inl ?_
-  have hknown : ∀ op ∈ (hist ++ [(ht, t)]).flatMap (fun p => txSpent p.2),
-      ∃ p ∈ hist, op.txid = env.txid p.2.base := by
+  have hknown : ∀ op ∈ (hist ++ [(ht, t)]).flatMap (fun p => txSpent p.2.base),
+      ∃ p ∈ hist, op.txid = txid env.hash p.2.base := by
     intro op hop
     simp only [List.flatMap_append, List.flatMap_cons, List.flatMap_nil, List.append_nil,
       List.mem_append] at hop
@@ -593,7 +672,7 @@ theorem Uniq.add {env : Env} {hist : Hist} {u : Utxo} (hi : Inv env hist u) (h :
   · intro op hop
     obtain ⟨p, hp, hid⟩ := hknown op hop
     rw [lookup_append, lookup_removeSpent]
-    have h1 : (if op ∈ txSpent t then none else lookup u op) = none := by
+    have h1 : (if op ∈ txSpent t.base then none else lookup u op) = none := by
       split
       · rfl
       · next hno =>
@@ -603,25 +682,21 @@ theorem Uniq.add {env : Env} {hist : Hist} {u : Utxo} (hi : Inv env hist u) (h :
     rw [h1, Option.none_or, lookup_none_iff]
     intro hm
     obtain ⟨kv, hk, hkv⟩ := List.mem_map.mp hm
-    obtain ⟨j, a, d, rfl, _⟩ := mem_createdFrom hk
+    have hk1 := (mem_created hk).1
     have hm' : p.2.base ∈ hist.map (·.2.base) := List.mem_map_of_mem (f := fun p => p.2.base) hp
     refine hc ⟨t.base, by simp, p.2.base, ?_, fun he => hnew (he ▸ hm'), ?_⟩
     · rw [List.map_append]; exact List.mem_append_left _ hm'
-    · rw [← hid, ← hkv]
+    · rw [← hid, ← hkv, hk1]
   · intro op hop
     obtain ⟨p, hp, hid⟩ := hknown op hop
     exact ⟨p, List.mem_append_left _ hp, hid⟩
-  · intro p hp s hs
-    rcases List.mem_append.mp hp with hp | hp
-    · exact h.nonempty p hp s hs
-    · simp only [List.mem_singleton] at hp; subst hp; exact hne s hs
 
 /-- The transactions of a chain, with heights starting at `h`. -/
-def histFrom : Nat → List Block → Hist
+def histFrom : Nat → List BlockTxs → Hist
   | _, [] => []
   | h, b :: rest => b.map (fun t => (h, t)) ++ histFrom (h + 1) rest
 
-theorem histFrom_append (h : Nat) (xs : List Block) (b : Block) :
+theorem histFrom_append (h : Nat) (xs : List BlockTxs) (b : BlockTxs) :
     histFrom h (xs ++ [b]) = histFrom h xs ++ b.map fun t => (h + xs.length, t) := by
   induction xs generalizing h with
   | nil => simp [histFrom]
@@ -629,7 +704,7 @@ theorem histFrom_append (h : Nat) (xs : List Block) (b : Block) :
     simp only [List.cons_append, histFrom, ih, List.length_cons, List.append_assoc]
     rw [show h + 1 + xs.length = h + (xs.length + 1) by omega]
 
-theorem histFrom_bases (h : Nat) (xs : List Block) :
+theorem histFrom_bases (h : Nat) (xs : List BlockTxs) :
     (histFrom h xs).map (·.2.base) = basesOf xs := by
   induction xs generalizing h with
   | nil => rfl
@@ -637,15 +712,15 @@ theorem histFrom_bases (h : Nat) (xs : List Block) :
     simp only [histFrom, List.map_append, ih, List.map_map, basesOf, List.flatten_cons]
     rfl
 
-theorem histFrom_spent (h : Nat) (xs : List Block) :
-    ((histFrom h xs).flatMap fun p => txSpent p.2) = xs.flatMap blockSpent := by
+theorem histFrom_spent (h : Nat) (xs : List BlockTxs) :
+    ((histFrom h xs).flatMap fun p => txSpent p.2.base) = xs.flatMap blockSpent := by
   induction xs generalizing h with
   | nil => rfl
   | cons x xs ih =>
     simp only [histFrom, List.flatMap_append, ih, List.flatMap_cons, List.flatMap_map]
     rfl
 
-theorem mem_histFrom {h : Nat} {xs : List Block} {p : Nat × Tx} (hp : p ∈ histFrom h xs) :
+theorem mem_histFrom {h : Nat} {xs : List BlockTxs} {p : Nat × Transaction} (hp : p ∈ histFrom h xs) :
     ∃ m b, xs[m]? = some b ∧ p.2 ∈ b ∧ p.1 = h + m := by
   induction xs generalizing h with
   | nil => simp [histFrom] at hp
@@ -656,9 +731,9 @@ theorem mem_histFrom {h : Nat} {xs : List Block} {p : Nat × Tx} (hp : p ∈ his
     · obtain ⟨m, b, h1, h2, h3⟩ := ih hp
       exact ⟨m + 1, b, by simpa using h1, h2, by omega⟩
 
-theorem spend_unspent {env : Env} {h : Nat} {u u' : Utxo} {s : SpendBase}
+theorem spend_unspent {env : Env} {h : Nat} {u u' : Utxo} {s : Spend}
     {wits : List InputWitness} {fee : Nat} (ha : applySpend env h u s wits = some (u', fee)) :
-    ∀ i ∈ s.inputs, lookup u i.prevout ≠ none := by
+    ∀ i ∈ s.inputs.1, lookup u i.prevout ≠ none := by
   obtain ⟨prev, hr, r, _⟩ := spend_accept ha
   intro i hi
   obtain ⟨n, hn⟩ := List.getElem?_of_mem hi
@@ -668,30 +743,30 @@ theorem spend_unspent {env : Env} {h : Nat} {u u' : Utxo} {s : SpendBase}
   simp
 
 /-- What `InputProvenanceStmt` says about one applied transaction. -/
-def Sourced (env : Env) (hist : Hist) (h : Nat) (t : Tx) : Prop :=
-  ∀ s wits, t = ⟨.spend s, wits⟩ → ∀ (i : Nat) (inp : TxIn), s.inputs[i]? = some inp →
-    ∃ p ∈ hist, ∃ a d w, env.txid p.2.base = inp.prevout.txid ∧
-      p.2.base.outputs[inp.prevout.vout]? = some (.spendable a d) ∧
-      p.1 + inp.minInputAge ≤ h ∧ (p.2.base.isCoinbase = true → p.1 + COINBASE_MATURITY ≤ h) ∧
-      wits[i]? = some w ∧ env.hash (lockingPreimage w.scheme w.pubkey) = d
+def Sourced (env : Env) (hist : Hist) (h : Nat) (t : Transaction) : Prop :=
+  ∀ s, t.base = .spend s → ∀ (i : Nat) (inp : TxIn), s.inputs.1[i]? = some inp →
+    ∃ p ∈ hist, ∃ (o : Spendable) (w : InputWitness), txid env.hash p.2.base = inp.prevout.txid ∧
+      (outputsOf p.2.base)[inp.prevout.vout.1]? = some (.spendable o) ∧
+      p.1 + inp.minAge.1 ≤ h ∧ (isCoinbaseTx p.2.base = true → p.1 + COINBASE_MATURITY ≤ h) ∧
+      t.witness.1[i]? = some w ∧ singleSigLockingDigest env.hash w.scheme w.pubkey = o.lockingDigest
 
-theorem spend_sourced {env : Env} {hist : Hist} {h : Nat} {u u' : Utxo} {s : SpendBase}
-    {wits : List InputWitness} {fee : Nat} (hi : Inv env hist u)
-    (ha : applySpend env h u s wits = some (u', fee)) : Sourced env hist h ⟨.spend s, wits⟩ := by
+theorem spend_sourced {env : Env} {hist : Hist} {h : Nat} {u u' : Utxo} {t : Transaction}
+    {s : Spend} {fee : Nat} (hi : Inv env hist u) (hb : t.base = .spend s)
+    (ha : applySpend env h u s t.witness.1 = some (u', fee)) : Sourced env hist h t := by
   obtain ⟨prev, hr, r, _⟩ := spend_accept ha
-  intro s' wits' heq i inp hinp
-  cases heq
+  intro s' hb' i inp hinp
+  rw [hb] at hb'; cases hb'
   have hlt := (List.getElem?_eq_some_iff.mp hinp).1
   have he : prev[i]? = some (prev[i]'(by rw [r.prev_count]; exact hlt)) := by simp
-  have hw : wits[i]? = some (wits[i]'(by rw [r.witness_count]; exact hlt)) := by simp
+  have hw : t.witness.1[i]? = some (t.witness.1[i]'(by rw [r.witness_count]; exact hlt)) := by simp
   have ir := r.inputs i inp _ _ hinp he hw
   obtain ⟨p, hp, h1, h2, h3, h4⟩ := hi.origin _ (mem_of_lookup ir.unspent)
-  refine ⟨p, hp, _, _, _, h1.symm, h2, ?_, ?_, hw, ir.key_commitment⟩
+  refine ⟨p, hp, _, _, h1.symm, h2, ?_, ?_, hw, ir.key_commitment⟩
   · rw [← h3]; exact ir.relative_lock
   · intro hc; rw [← h3]; exact ir.maturity (by rw [h4]; exact hc)
 
 /-- Running spends preserves both invariants, and each spend is sourced. -/
-theorem runSpends_inv {env : Env} {h : Nat} {txs : List Tx} {hist : Hist} {u u' : Utxo} {f : Nat}
+theorem runSpends_inv {env : Env} {h : Nat} {txs : BlockTxs} {hist : Hist} {u u' : Utxo} {f : Nat}
     (hi : Inv env hist u) (hr : runSpends env h u txs = some (u', f)) :
     Inv env (hist ++ txs.map fun t => (h, t)) u' ∧
       (∀ t ∈ txs, Sourced env (hist ++ txs.map fun t => (h, t)) h t) ∧
@@ -700,32 +775,34 @@ theorem runSpends_inv {env : Env} {h : Nat} {txs : List Tx} {hist : Hist} {u u' 
   induction txs generalizing hist u f with
   | nil => simp [runSpends] at hr; simp [← hr.1, hi]; exact fun h => .inl h
   | cons t rest ih =>
-    obtain ⟨s, wits, u₁, fee, fees, rfl, h1, h2, rfl⟩ := runSpends_cons hr
+    obtain ⟨s, u₁, fee, fees, hb, h1, h2, rfl⟩ := runSpends_cons hr
     obtain ⟨prev, hres, r, hu1⟩ := spend_accept h1
-    have hi1 : Inv env (hist ++ [(h, ⟨.spend s, wits⟩)]) u₁ := by
-      rw [hu1]
-      exact (hi.mono (fun kv hk => (mem_removeSpent.mp hk).1)).add h ⟨.spend s, wits⟩
-    have hl : (hist ++ (⟨.spend s, wits⟩ :: rest).map fun t => (h, t)) =
-        (hist ++ [(h, ⟨.spend s, wits⟩)]) ++ rest.map fun t => (h, t) := by simp
+    have hsp : txSpent t.base = prevouts s := by rw [hb]; rfl
+    have hi1 : Inv env (hist ++ [(h, t)]) u₁ := by
+      rw [hu1, ← hb]
+      exact (hi.mono (fun kv hk => (mem_removeSpent.mp hk).1)).add h t
+    have hl : (hist ++ (t :: rest).map fun t => (h, t)) =
+        (hist ++ [(h, t)]) ++ rest.map fun t => (h, t) := by simp
     obtain ⟨g1, g2, g3⟩ := ih hi1 h2
     rw [hl]
     refine ⟨g1, ?_, ?_⟩
-    · intro t ht
+    · intro t' ht
       rcases List.mem_cons.mp ht with ht | ht
       · subst ht
-        intro s' w' heq i inp hinp
-        obtain ⟨p, hp, hh⟩ := spend_sourced hi h1 s' w' heq i inp hinp
+        intro s' hs' i inp hinp
+        obtain ⟨p, hp, hh⟩ := spend_sourced hi hb h1 s' hs' i inp hinp
         exact ⟨p, List.mem_append_left _ (List.mem_append_left _ hp), hh⟩
-      · exact g2 t ht
+      · exact g2 t' ht
     · intro hq
       have hun := spend_unspent h1
-      rcases hq.add hi h ⟨.spend s, wits⟩ (hq.spend_new r.inputs_nonempty hun)
+      rcases hq.add hi h t (by rw [hb]; exact hq.spend_new hun)
         (by
           intro op hop
-          obtain ⟨i, hi', rfl⟩ := List.mem_map.mp (show op ∈ prevouts s from hop)
+          rw [hsp] at hop
+          obtain ⟨i, hi', rfl⟩ := List.mem_map.mp hop
           exact hun i hi')
-        r.distinct_inputs (by intro s' hs'; cases hs'; exact r.inputs_nonempty) with hq1 | hc
-      · exact g3 (by rw [hu1]; exact hq1)
+        (by rw [hsp]; exact r.distinct_inputs) with hq1 | hc
+      · exact g3 (by rw [hu1, ← hsp, ← hb]; exact hq1)
       · refine .inr (hc.mono ?_)
         intro a ha
         rw [List.map_append]
@@ -733,10 +810,10 @@ theorem runSpends_inv {env : Env} {h : Nat} {txs : List Tx} {hist : Hist} {u u' 
 
 /-- Every `Coinbase` applied so far carries its height. -/
 def CbHeights (hist : Hist) : Prop :=
-  ∀ p ∈ hist, ∀ c, p.2.base = .coinbase c → c.blockHeight = p.1
+  ∀ p ∈ hist, ∀ c, p.2.base = .coinbase c → c.blockHeight.1 = p.1
 
 theorem coinbase_new {hist : Hist} {h : Nat} (hh : CbHeights hist) (hlt : ∀ p ∈ hist, ∀ c,
-    p.2.base = .coinbase c → p.1 < h) {c : Coinbase} (hc : c.blockHeight = h) :
+    p.2.base = .coinbase c → p.1 < h) {c : Coinbase} (hc : c.blockHeight.1 = h) :
     .coinbase c ∉ hist.map (·.2.base) := by
   intro hm
   obtain ⟨p, hp, hb⟩ := List.mem_map.mp hm
@@ -745,14 +822,14 @@ theorem coinbase_new {hist : Hist} {h : Nat} (hh : CbHeights hist) (hlt : ∀ p 
   omega
 
 /-- Everything known about a valid chain. -/
-structure ChainInv (env : Env) (bs : List Block) (u : Utxo) : Prop where
+structure ChainInv (env : Env) (bs : List BlockTxs) (u : Utxo) : Prop where
   inv : Inv env (histFrom 1 bs) u
   sourced : ∀ n b t, bs[n]? = some b → t ∈ b →
     ∃ hist, (∀ p ∈ hist, p ∈ histFrom 1 bs ∧ p.1 ≤ n + 1) ∧ Sourced env hist (n + 1) t
   heights : CbHeights (histFrom 1 bs)
   uniq : Uniq env (histFrom 1 bs) u ∨ TxidCollision env (basesOf bs)
 
-theorem hist_height_le {bs : List Block} : ∀ p ∈ histFrom 1 bs, p.1 ≤ bs.length := by
+theorem hist_height_le {bs : List BlockTxs} : ∀ p ∈ histFrom 1 bs, p.1 ≤ bs.length := by
   intro p hp
   obtain ⟨m, b, h1, _, h3⟩ := mem_histFrom hp
   have := (List.getElem?_eq_some_iff.mp h1).1
@@ -760,18 +837,18 @@ theorem hist_height_le {bs : List Block} : ∀ p ∈ histFrom 1 bs, p.1 ≤ bs.l
 
 /-- After the spends `pre` of the block at height `h`, no applied coinbase has
 height `h`. -/
-theorem no_coinbase_at {env : Env} {h : Nat} {txs : List Tx} {u u' : Utxo} {f : Nat}
+theorem no_coinbase_at {env : Env} {h : Nat} {txs : BlockTxs} {u u' : Utxo} {f : Nat}
     (hr : runSpends env h u txs = some (u', f)) : ∀ t ∈ txs, ∀ c, t.base ≠ .coinbase c := by
   induction txs generalizing u f with
   | nil => simp
   | cons t rest ih =>
-    obtain ⟨s, wits, u₁, fee, fees, rfl, _, h2, _⟩ := runSpends_cons hr
-    intro t ht c
+    obtain ⟨s, u₁, fee, fees, hb, _, h2, _⟩ := runSpends_cons hr
+    intro t' ht c
     rcases List.mem_cons.mp ht with ht | ht
-    · subst ht; simp
-    · exact ih h2 t ht c
+    · subst ht; simp [hb]
+    · exact ih h2 t' ht c
 
-theorem coinbase_facts {env : Env} {bs : List Block} {u mid : Utxo} {pre : List Tx} {f : Nat}
+theorem coinbase_facts {env : Env} {bs : List BlockTxs} {u mid : Utxo} {pre : BlockTxs} {f : Nat}
     (hh : CbHeights (histFrom 1 bs))
     (hr : runSpends env (bs.length + 1) u pre = some (mid, f)) :
     CbHeights (histFrom 1 bs ++ pre.map fun t => (bs.length + 1, t)) ∧
@@ -796,16 +873,16 @@ theorem chain_inv {env : Env} : ∀ bs u, connectChain rules env bs = some u →
   · exact {
       inv := ⟨by simp⟩, sourced := by simp, heights := by intro p hp; simp [histFrom] at hp
       uniq := .inl ⟨by simp [histFrom], by simp [histFrom], by simp [histFrom],
-        by simp [histFrom], by simp [histFrom]⟩ }
+        by simp [histFrom]⟩ }
   · intro bs u b u' _ ci hb
-    obtain ⟨c, rest, mid, fees, rfl, _, hch, _, hrun, _, _, _, rfl⟩ :=
+    obtain ⟨t₀, rest, c, mid, fees, rfl, hc₀, _, hch, hrun, _, _, _, rfl⟩ :=
       (block_exact env _ u b u').mp hb
     obtain ⟨g1, g2, g3⟩ := runSpends_inv ci.inv hrun
     obtain ⟨k1, k2⟩ := coinbase_facts ci.heights hrun
     -- The coinbase is written first in the block and applied last.
     have hperm : ∀ p, p ∈ (histFrom 1 bs ++ rest.map fun t => (bs.length + 1, t)) ++
-        [(bs.length + 1, (⟨.coinbase c, []⟩ : Tx))] ↔
-        p ∈ histFrom 1 (bs ++ [⟨.coinbase c, []⟩ :: rest]) := by
+        [(bs.length + 1, t₀)] ↔
+        p ∈ histFrom 1 (bs ++ [t₀ :: rest]) := by
       intro p
       rw [histFrom_append, Nat.add_comm 1]
       simp only [List.mem_append, List.map_cons, List.mem_cons, List.not_mem_nil, or_false]
@@ -818,7 +895,8 @@ theorem chain_inv {env : Env} : ∀ bs u, connectChain rules env bs = some u →
         · exact .inl (.inl h)
         · exact .inr h
         · exact .inl (.inr h)
-    have hi := g1.add (bs.length + 1) ⟨.coinbase c, []⟩
+    have hi := g1.add (bs.length + 1) t₀
+    rw [hc₀] at hi
     refine { inv := ⟨?_⟩, sourced := ?_, heights := ?_, uniq := ?_ }
     · intro kv hk
       obtain ⟨p, hp, hh⟩ := hi.origin kv hk
@@ -839,7 +917,7 @@ theorem chain_inv {env : Env} : ∀ bs u, connectChain rules env bs = some u →
         subst hn
         rcases List.mem_cons.mp ht with ht | ht
         · subst ht
-          exact ⟨[], by simp, by intro s w he; simp at he⟩
+          exact ⟨[], by simp, by intro s he; simp [hc₀] at he⟩
         · refine ⟨_, ?_, g2 t ht⟩
           intro p hp
           have hp' := (hperm p).mp (List.mem_append_left _ hp)
@@ -851,26 +929,26 @@ theorem chain_inv {env : Env} : ∀ bs u, connectChain rules env bs = some u →
       · exact k1 p hp c' hc'
       · simp only [List.mem_singleton] at hp
         subst hp
-        simp only [BaseTx.coinbase.injEq] at hc'
+        simp only [hc₀, BaseTx.coinbase.injEq] at hc'
         subst hc'; exact hch
     · have hbases : ∀ a, a ∈ ((histFrom 1 bs ++ rest.map fun t => (bs.length + 1, t)) ++
-          [(bs.length + 1, (⟨.coinbase c, []⟩ : Tx))]).map (·.2.base) →
-          a ∈ basesOf (bs ++ [⟨.coinbase c, []⟩ :: rest]) := by
+          [(bs.length + 1, t₀)]).map (·.2.base) →
+          a ∈ basesOf (bs ++ [t₀ :: rest]) := by
         intro a ha
         obtain ⟨p, hp, rfl⟩ := List.mem_map.mp ha
         rw [← histFrom_bases 1]
         exact List.mem_map_of_mem (f := fun p => p.2.base) ((hperm p).mp hp)
       rcases ci.uniq with hq | hc
       · rcases g3 hq with hq | hc
-        · rcases hq.add g1 (bs.length + 1) ⟨.coinbase c, []⟩ (coinbase_new k1 k2 hch)
-            (by simp [txSpent]) (by simp [txSpent]) (by simp) with hq | hc
+        · rcases hq.add g1 (bs.length + 1) t₀ (by rw [hc₀]; exact coinbase_new k1 k2 hch)
+            (by simp [hc₀, txSpent]) (by simp [hc₀, txSpent]) with hq | hc
           · refine .inl ?_
             have hp : ((histFrom 1 bs ++ rest.map fun t => (bs.length + 1, t)) ++
-                [(bs.length + 1, (⟨.coinbase c, []⟩ : Tx))]).Perm
-                (histFrom 1 (bs ++ [⟨.coinbase c, []⟩ :: rest])) := by
+                [(bs.length + 1, t₀)]).Perm
+                (histFrom 1 (bs ++ [t₀ :: rest])) := by
               rw [histFrom_append, Nat.add_comm 1, List.append_assoc]
               exact List.Perm.append_left _ (List.perm_append_singleton _ _)
-            simp only [txSpent, removeSpent_nil] at hq
+            simp only [hc₀, txSpent, removeSpent_nil] at hq
             exact {
               distinct := (hp.map _).nodup_iff.mp hq.distinct
               spent_nodup := (hp.flatMap_right _).nodup_iff.mp hq.spent_nodup
@@ -878,8 +956,7 @@ theorem chain_inv {env : Env} : ∀ bs u, connectChain rules env bs = some u →
                 hq.spent_gone op ((hp.flatMap_right _).mem_iff.mpr ho)
               spent_known := fun op ho => by
                 obtain ⟨p, h1, h2⟩ := hq.spent_known op ((hp.flatMap_right _).mem_iff.mpr ho)
-                exact ⟨p, hp.mem_iff.mp h1, h2⟩
-              nonempty := fun p h1 => hq.nonempty p (hp.mem_iff.mpr h1) }
+                exact ⟨p, hp.mem_iff.mp h1, h2⟩ }
           · exact .inr (hc.mono hbases)
         · refine .inr (hc.mono fun a ha => hbases a ?_)
           rw [List.map_append]; exact List.mem_append_left _ ha
@@ -896,12 +973,12 @@ theorem no_double_spend : NoDoubleSpendStmt := by
   · exact .inr hc
 
 theorem input_provenance : InputProvenanceStmt := by
-  intro env bs u h n b s wits hn ht i inp hi
-  obtain ⟨hist, h1, h2⟩ := (chain_inv bs u h).sourced n b _ hn ht
-  obtain ⟨p, hp, a, d, w, k1, k2, k3, k4, k5, k6⟩ := h2 s wits rfl i inp hi
+  intro env bs u h n b t s hn ht hs i inp hi
+  obtain ⟨hist, h1, h2⟩ := (chain_inv bs u h).sourced n b t hn ht
+  obtain ⟨p, hp, o, w, k1, k2, k3, k4, k5, k6⟩ := h2 s hs i inp hi
   obtain ⟨hp1, hp2⟩ := h1 p hp
   obtain ⟨m, b', j1, j2, j3⟩ := mem_histFrom hp1
-  refine ⟨m, b', p.2, a, d, w, by omega, j1, j2, k1, k2, by omega, ?_, k5, k6⟩
+  refine ⟨m, b', p.2, o, w, by omega, j1, j2, k1, k2, by omega, ?_, k5, k6⟩
   intro hc
   have := k4 hc
   omega
@@ -922,8 +999,8 @@ theorem created_fresh : CreatedFreshStmt := by
       apply fresh_or_collision g1
       cases b with
       | spend s =>
-        refine hq.spend_new hb.1 fun i hi hn => ?_
-        have := hb.2 i hi
+        refine hq.spend_new fun i hi hn => ?_
+        have := hb i hi
         rw [hn] at this; simp at this
       | coinbase c =>
         obtain ⟨k1, k2⟩ := coinbase_facts ci.heights hrun
@@ -933,51 +1010,46 @@ theorem created_fresh : CreatedFreshStmt := by
 
 /-! ## Key binding -/
 
-theorem lockingPreimage_inj {s₁ s₂ : SchemeId} {p₁ p₂ : Bytes}
-    (h : lockingPreimage s₁ p₁ = lockingPreimage s₂ p₂) : s₁ = s₂ ∧ p₁ = p₂ := by
-  simp only [lockingPreimage, List.cons.injEq, true_and] at h
-  refine ⟨?_, h.2⟩
-  cases s₁ <;> cases s₂ <;> simp_all [SchemeId.byte]
-
 theorem key_binding : KeyBindingStmt := by
   intro env h u s wits u' fee ha
   obtain ⟨prev, hr, r, _⟩ := spend_accept ha
-  refine ⟨prev, hr, fun i e scheme pubkey he hd => ?_⟩
-  have hlt := (List.getElem?_eq_some_iff.mp he).1
-  have hi : s.inputs[i]? = some (s.inputs[i]'(by rw [← r.prev_count]; exact hlt)) := by simp
-  have hw : wits[i]? = some (wits[i]'(by rw [r.witness_count, ← r.prev_count]; exact hlt)) := by
-    simp
-  have ir := r.inputs i _ e _ hi he hw
-  refine ⟨_, hw, ?_⟩
-  by_cases hp : lockingPreimage (wits[i]'(by rw [r.witness_count, ← r.prev_count]; exact hlt)).scheme
-      (wits[i]'(by rw [r.witness_count, ← r.prev_count]; exact hlt)).pubkey =
-      lockingPreimage scheme pubkey
-  · obtain ⟨h1, h2⟩ := lockingPreimage_inj hp
-    have := ir.signature
-    rw [h1, h2] at this
-    exact .inl ⟨h1, h2, this⟩
-  · exact .inr ⟨hp, by rw [ir.key_commitment, hd]; rfl⟩
+  have hfee := ((spendRules_iff ..).mp r).2.2.2
+  have hl : (prev.map (·.output)).length = s.inputs.1.length := by simp [r.prev_count]
+  refine ⟨prev, hr, hl, fun i e scheme pubkey he hd => ?_⟩
+  have hlt : i < s.inputs.1.length := by
+    rw [← r.prev_count]; exact (List.getElem?_eq_some_iff.mp he).1
+  obtain ⟨w, hw⟩ : ∃ w, wits[i]? = some w :=
+    ⟨wits[i]'(by rw [r.witness_count]; exact hlt), by simp⟩
+  have ir := r.inputs i s.inputs.1[i] e w (by simp) he hw
+  have hsig := (inputMessage_iff hl hlt r.max_in hfee
+    (fun m => env.verify w.scheme w.pubkey m w.signature = true)).mp ir.signature
+  refine ⟨w, hw, ?_⟩
+  by_cases hp : w.scheme = scheme ∧ w.pubkey = pubkey
+  · obtain ⟨rfl, rfl⟩ := hp
+    exact .inl ⟨rfl, rfl, hsig⟩
+  · refine .inr ⟨fun hc => hp (by simpa using hc), ?_⟩
+    exact ir.key_commitment.trans hd
 
-theorem mismatch_rejects {env : Env} {h : Nat} {u : Utxo} {s : SpendBase}
+theorem mismatch_rejects {env : Env} {h : Nat} {u : Utxo} {s : Spend}
     {wits : List InputWitness} {prev : List UtxoEntry} {i : Nat} {e : UtxoEntry} {w : InputWitness}
-    (hr : resolve u s.inputs = some prev) (he : prev[i]? = some e) (hw : wits[i]? = some w)
-    (hd : lockingDigest env w.scheme w.pubkey ≠ e.lockingDigest) :
+    (hr : resolve u s.inputs.1 = some prev) (he : prev[i]? = some e) (hw : wits[i]? = some w)
+    (hd : singleSigLockingDigest env.hash w.scheme w.pubkey ≠ e.output.lockingDigest) :
     applySpend env h u s wits = none := by
   cases ha : applySpend env h u s wits with
   | none => rfl
   | some x =>
     obtain ⟨prev', hr', r, _⟩ := spend_accept ha
     rw [hr] at hr'; cases hr'
-    have hlt := (List.getElem?_eq_some_iff.mp he).1
-    have hi : s.inputs[i]? = some (s.inputs[i]'(by rw [← r.prev_count]; exact hlt)) := by simp
-    exact absurd (r.inputs i _ e w hi he hw).key_commitment hd
+    have hlt : i < s.inputs.1.length := by
+      rw [← r.prev_count]; exact (List.getElem?_eq_some_iff.mp he).1
+    exact absurd (r.inputs i s.inputs.1[i] e w (by simp) he hw).key_commitment hd
 
 theorem wrong_key_rejects : WrongKeyRejectsStmt := by
-  intro env h u s wits prev i e w scheme pkA hr he hw hd hs _ hne _
-  exact mismatch_rejects hr he hw (by rw [hd, hs]; exact hne)
+  intro env h u s wits prev i e w pkA hr _ he hw hd _ hne _
+  exact mismatch_rejects hr he hw (by rw [hd]; exact hne)
 
 theorem cross_scheme_rejects : CrossSchemeRejectsStmt := by
-  intro env h u s wits prev i e w pk hr he hw hd hs hp hne _
-  exact mismatch_rejects hr he hw (by rw [hd, hs, hp]; exact hne)
+  intro env h u s wits prev i e w hr _ he hw hs hd hne _
+  exact mismatch_rejects hr he hw (by rw [hd, hs]; exact hne)
 
 end ConsensusRules.Spend

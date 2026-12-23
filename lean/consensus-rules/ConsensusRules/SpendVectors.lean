@@ -1,0 +1,226 @@
+import ConsensusRules.SpendSpec
+
+/-!
+Test blocks for the `SpendSpec.lean` rules, shared by `SpendProofs.lean`
+(kernel-checked expected results) and `ExportSpendVectors.lean`.
+
+`SHA3-256` and `SLH-DSA` are replaced by the toy functions below. They are not
+cryptographic. `vectors/spend_vectors.json` is therefore a rule harness and must
+never be registered as a consensus vector file (`wave2` §6.1(e)).
+-/
+
+namespace ConsensusRules.Spend.Vectors
+
+open WireCodec
+
+/-! ## Toy primitives -/
+
+/-- One 64-bit lane: `x ← (x + b + 1) × 0x100000001b3 mod 2⁶⁴` per byte. -/
+def toyLane (seed : Nat) (bs : Bytes) : Nat :=
+  bs.foldl (fun x b => (x + b.toNat + 1) * 0x100000001b3 % 2 ^ 64) seed
+
+theorem leBytes_length (k n : Nat) : (leBytes k n).length = k := by
+  induction k generalizing n with
+  | zero => rfl
+  | succ k ih => simp [leBytes, ih]
+
+/-- Four lanes with seeds 1 to 4, each written as `u64le`. -/
+def toyHash (bs : Bytes) : Hash32 :=
+  ⟨leBytes 8 (toyLane 1 bs) ++ leBytes 8 (toyLane 2 bs) ++ leBytes 8 (toyLane 3 bs) ++
+    leBytes 8 (toyLane 4 bs), by simp [leBytes_length]⟩
+
+/-- The toy tag `toyHash(0xff ‖ scheme_id ‖ pubkey ‖ message)`. -/
+def toyTag (scheme : SchemeId) (pk : FixedBytes 32) (m : Hash32) : Hash32 :=
+  toyHash (0xff :: scheme.byte :: (pk.1 ++ m.1))
+
+/-- A toy signature is the tag, then zero bytes. -/
+def toySign (scheme : SchemeId) (pk : FixedBytes 32) (m : Hash32) : FixedBytes SIGNATURE_BYTES :=
+  ⟨(toyTag scheme pk m).1 ++ List.replicate 7824 0, by
+    rw [List.length_append, List.length_replicate, (toyTag scheme pk m).2]; rfl⟩
+
+def toyVerify (scheme : SchemeId) (pk : FixedBytes 32) (m : Hash32)
+    (sig : FixedBytes SIGNATURE_BYTES) : Bool :=
+  sig.1.take 32 == (toyTag scheme pk m).1
+
+def fill32 (b : UInt8) : FixedBytes 32 := ⟨List.replicate 32 b, List.length_replicate⟩
+
+def toyEnv : Env := ⟨toyHash, toyVerify, fill32 0x99⟩
+
+/-! ## Builders -/
+
+/-- `n` coins of one atom, `1..=MAX_SUPPLY_ATOMS`. -/
+def amt (n : Nat) (h : decide (1 ≤ (toU64 n).1 ∧ (toU64 n).1 ≤ MAX_SUPPLY_ATOMS) = true := by decide) :
+    Amount := ⟨toU64 n, h⟩
+
+structure Key where
+  scheme : SchemeId
+  pubkey : FixedBytes 32
+
+def keyA : Key := ⟨.sha2_128s, fill32 0xaa⟩
+def keyB : Key := ⟨.shake_128s, fill32 0xbb⟩
+/-- `keyA`'s bytes under the other scheme. -/
+def keyAShake : Key := ⟨.shake_128s, fill32 0xaa⟩
+
+def payTo (k : Key) (a : Amount) : Spendable :=
+  ⟨a, singleSigLockingDigest toyHash k.scheme k.pubkey⟩
+
+def pay (k : Key) (a : Amount) : TxOut := .spendable (payTo k a)
+
+def burn (n : Nat) (h : decide ((toU64 n).1 ≤ MAX_SUPPLY_ATOMS) = true := by decide) : TxOut :=
+  .burnData ⟨⟨toU64 n, h⟩, ⟨[0x70, 0x71, 0x72], by decide⟩⟩
+
+def coin (b : UInt8) (v : Nat) : OutPoint := ⟨fill32 b, toU32 v⟩
+
+def input (op : OutPoint) (minAge : Nat := 0) : TxIn := ⟨op, toU32 minAge⟩
+
+def coinbaseTx (height : Nat) (outs : Vec TxOut 0 MAX_TX_OUTPUTS)
+    (ok : coinbaseOutputsOk (toU64 height) outs.1 = true) : Transaction :=
+  ⟨.coinbase ⟨toU64 height, ⟨[], by decide⟩, outs, ok⟩, ⟨[], by decide⟩, rfl⟩
+
+/-- The witness of input `i`: key `k` signs the message for `prev`. -/
+def sign (s : Spend) (prev : List Spendable) (i : Nat) (k : Key) : InputWitness :=
+  ⟨k.scheme, k.pubkey, toySign k.scheme k.pubkey
+    (if h : prev.length = s.inputs.1.length then inputMessage toyEnv s ⟨prev, h⟩ i k.scheme
+     else fill32 0)⟩
+
+/-- A spend whose input `i` is signed by `keys[i]` over the spent outputs `prev`. -/
+def spendTx (s : Spend) (prev : List Spendable) (keys : List Key)
+    (hk : keys.length = s.inputs.1.length := by rfl) : Transaction :=
+  ⟨.spend s, ⟨(keys.zipIdx).map fun (k, i) => sign s prev i k, by
+      rw [List.length_map, List.length_zipIdx, hk]; exact ⟨Nat.zero_le _, s.inputs.2.2⟩⟩, by
+    simp only [witnessCountOk, List.length_map, List.length_zipIdx, hk, beq_self_eq_true]⟩
+
+/-! ## The set before each block, and the spends -/
+
+/-- The candidate height of the test blocks, and its subsidy. -/
+def H0 : Nat := 1000
+def SUBSIDY : Nat := 797933162
+
+def coinA : Spendable := payTo keyA (amt 5000)
+def coinB : Spendable := payTo keyB (amt 7000)
+def coinMax : Spendable := payTo keyA (amt 2100000000000000)
+
+/-- `0x01:0` pays `keyA`, 100 blocks deep. `0x02:3` is a coinbase output to
+`keyB`, exactly 720 deep. `0x03:0` is one block younger. `0x04` and `0x05`
+hold the maximum amount each. -/
+def utxo0 : Utxo := [
+  (coin 0x01 0, ⟨coinA, 900, false⟩),
+  (coin 0x02 3, ⟨coinB, 280, true⟩),
+  (coin 0x03 0, ⟨coinB, 281, true⟩),
+  (coin 0x04 0, ⟨coinMax, 10, false⟩),
+  (coin 0x05 0, ⟨coinMax, 10, false⟩)]
+
+def mkSpend (inputs : Vec TxIn 1 MAX_TX_INPUTS) (outputs : Vec TxOut 1 MAX_TX_OUTPUTS)
+    (minHeight : Nat := 0) : Spend := ⟨toU64 minHeight, inputs, outputs⟩
+
+/-- 5,000 + 7,000 in; 9,000 out, 1,000 burned, fee 2,000. -/
+def sBoth : Spend := mkSpend ⟨[input (coin 0x01 0), input (coin 0x02 3)], by decide⟩
+  ⟨[pay keyB (amt 9000), burn 1000], by decide⟩
+def txBoth : Transaction := spendTx sBoth [coinA, coinB] [keyA, keyB]
+
+/-- Spends `0x01:0` alone, with the given locks and amount. Fee 1,000. -/
+def sA (minHeight : Nat := 0) (minAge : Nat := 0) (out : TxOut := pay keyA (amt 4000)) : Spend :=
+  mkSpend ⟨[input (coin 0x01 0) minAge], by simp [MAX_TX_INPUTS]⟩
+    ⟨[out], by simp [MAX_TX_OUTPUTS]⟩ minHeight
+def txA (minHeight : Nat := 0) (minAge : Nat := 0) (out : TxOut := pay keyA (amt 4000)) :
+    Transaction := spendTx (sA minHeight minAge out) [coinA] [keyA]
+
+/-- Spends output 0 of `txA`, whose output is 4,000. Fee 1,000. -/
+def sChild (minAge : Nat := 0) : Spend :=
+  mkSpend ⟨[input ⟨txid toyHash (txA).base, toU32 0⟩ minAge], by simp [MAX_TX_INPUTS]⟩
+    ⟨[pay keyB (amt 3000)], by decide⟩
+def txChild (minAge : Nat := 0) : Transaction :=
+  spendTx (sChild minAge) [payTo keyA (amt 4000)] [keyA]
+
+def sOne (op : OutPoint) (out : TxOut) : Spend :=
+  mkSpend ⟨[input op], by simp [MAX_TX_INPUTS]⟩ ⟨[out], by simp [MAX_TX_OUTPUTS]⟩
+
+/-- `txBoth` with the two signatures exchanged. -/
+def txSwapped : Transaction :=
+  ⟨.spend sBoth, ⟨[{ sign sBoth [coinA, coinB] 0 keyA with
+      signature := (sign sBoth [coinA, coinB] 1 keyA).signature },
+    sign sBoth [coinA, coinB] 1 keyB], by decide⟩, rfl⟩
+
+/-- `txA` carrying a signature for a spend with another output. -/
+def txAltered : Transaction :=
+  ⟨.spend sA, ⟨[sign (sA 0 0 (pay keyB (amt 4000))) [coinA] 0 keyA], by decide⟩, rfl⟩
+
+/-- `txA` signed as if the spent output held 6,000: a host that lies about an
+input amount. -/
+def txLiedAmount : Transaction :=
+  ⟨.spend sA, ⟨[sign sA [payTo keyA (amt 6000)] 0 keyA], by decide⟩, rfl⟩
+
+def cb (n : Nat) (h : decide (1 ≤ (toU64 n).1 ∧ (toU64 n).1 ≤ MAX_SUPPLY_ATOMS) = true := by decide) :
+    Transaction := coinbaseTx H0 ⟨[pay keyA (amt n h)], by simp [MAX_TX_OUTPUTS]⟩ rfl
+def cbEmpty (height : Nat := H0) : Transaction :=
+  coinbaseTx height ⟨[], by decide⟩ (by simp [coinbaseOutputsOk])
+
+structure Row where
+  name : String
+  height : Nat := H0
+  txs : BlockTxs
+  /-- Written by hand from the wave 2 text, not computed. -/
+  valid : Bool
+
+/-- Every case starts from `utxo0`. -/
+def rows : List Row := [
+  -- §4.3 coinbase bound
+  { name := "claim subsidy and fee", txs := [cb (SUBSIDY + 2000), txBoth], valid := true },
+  { name := "claim one atom too many", txs := [cb (SUBSIDY + 2001), txBoth], valid := false },
+  { name := "claim nothing", txs := [cbEmpty, txBoth], valid := true },
+  { name := "claim subsidy without spends", txs := [cb SUBSIDY], valid := true },
+  { name := "claim above subsidy without spends", txs := [cb (SUBSIDY + 1)], valid := false },
+  -- §4.2 block structure
+  { name := "coinbase height too low", txs := [cbEmpty 999], valid := false },
+  { name := "coinbase height too high", txs := [cbEmpty 1001], valid := false },
+  { name := "height zero", height := 0, txs := [cbEmpty 0], valid := false },
+  { name := "no transactions", txs := [], valid := false },
+  { name := "no coinbase", txs := [txBoth], valid := false },
+  { name := "coinbase after a spend", txs := [txBoth, cbEmpty], valid := false },
+  { name := "two coinbases", txs := [cbEmpty, cbEmpty], valid := false },
+  -- §4.2 OutPoint uniqueness and order
+  { name := "same input twice in one spend",
+    txs := [cbEmpty, spendTx (mkSpend ⟨[input (coin 0x01 0), input (coin 0x01 0)], by decide⟩
+      ⟨[pay keyA (amt 9000)], by decide⟩) [coinA, coinA] [keyA, keyA]], valid := false },
+  { name := "same input in two spends", txs := [cbEmpty, txA, txBoth], valid := false },
+  { name := "missing input", txs := [cbEmpty, spendTx (sOne (coin 0x01 1) (pay keyA (amt 4000)))
+      [coinA] [keyA]], valid := false },
+  { name := "spend an output of the same block", txs := [cbEmpty, txA, txChild], valid := true },
+  { name := "spend it before it is created", txs := [cbEmpty, txChild, txA], valid := false },
+  { name := "spend it with a one-block relative lock", txs := [cbEmpty, txA, txChild 1],
+    valid := false },
+  { name := "spend the coinbase of the same block",
+    txs := [cb 5000, spendTx (sOne ⟨txid toyHash (cb 5000).base, toU32 0⟩ (pay keyA (amt 4000)))
+      [coinA] [keyA]], valid := false },
+  -- §4.3 value
+  { name := "outputs equal inputs", txs := [cbEmpty, txA 0 0 (pay keyA (amt 5000))], valid := true },
+  { name := "outputs exceed inputs by one", txs := [cbEmpty, txA 0 0 (pay keyA (amt 5001))],
+    valid := false },
+  { name := "burn everything", txs := [cbEmpty, txA 0 0 (burn 5000)], valid := true },
+  { name := "burn one atom too many", txs := [cbEmpty, txA 0 0 (burn 5001)], valid := false },
+  { name := "inputs above the supply cap",
+    txs := [cbEmpty, spendTx (mkSpend ⟨[input (coin 0x04 0), input (coin 0x05 0)], by decide⟩
+      ⟨[pay keyA (amt 1)], by decide⟩) [coinMax, coinMax] [keyA, keyA]], valid := false },
+  -- §4.3 height locks
+  { name := "min_spend_height reached", txs := [cbEmpty, txA 1000], valid := true },
+  { name := "min_spend_height one above", txs := [cbEmpty, txA 1001], valid := false },
+  { name := "min_spend_height u64 max", txs := [cbEmpty, txA 18446744073709551615], valid := false },
+  { name := "min_input_age_blocks reached", txs := [cbEmpty, txA 0 100], valid := true },
+  { name := "min_input_age_blocks one above", txs := [cbEmpty, txA 0 101], valid := false },
+  { name := "min_input_age_blocks u32 max", txs := [cbEmpty, txA 0 4294967295], valid := false },
+  { name := "coinbase output at 720 blocks",
+    txs := [cbEmpty, spendTx (sOne (coin 0x02 3) (pay keyA (amt 7000))) [coinB] [keyB]],
+    valid := true },
+  { name := "coinbase output at 719 blocks",
+    txs := [cbEmpty, spendTx (sOne (coin 0x03 0) (pay keyA (amt 7000))) [coinB] [keyB]],
+    valid := false },
+  -- §4.4 authorization
+  { name := "negative vector: valid signature by another key",
+    txs := [cbEmpty, spendTx sA [coinA] [⟨.sha2_128s, fill32 0xbb⟩]], valid := false },
+  { name := "negative vector: scheme 0x02 over a 0x01 commitment",
+    txs := [cbEmpty, spendTx sA [coinA] [keyAShake]], valid := false },
+  { name := "signatures of two inputs exchanged", txs := [cbEmpty, txSwapped], valid := false },
+  { name := "signature for other outputs", txs := [cbEmpty, txAltered], valid := false },
+  { name := "signature for another input amount", txs := [cbEmpty, txLiedAmount], valid := false }]
+
+end ConsensusRules.Spend.Vectors

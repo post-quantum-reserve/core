@@ -2,3 +2,5 @@ import ConsensusRules.AsertSpec
 import ConsensusRules.AsertProofs
 import ConsensusRules.SpendSpec
 import ConsensusRules.SpendProofs
+import ConsensusRules.SpendVectors
+import ConsensusRules.SpendNonvacuity
