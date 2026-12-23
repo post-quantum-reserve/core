@@ -1714,6 +1714,7 @@ fn signed_finding_rule_tag(f: &SignedFinding) -> &'static str {
         SignedFinding::KeyNotCompressed(_) => "key_not_compressed",
         SignedFinding::KeyMismatch(_) => "key_mismatch",
         SignedFinding::BadSignature(_) => "bad_signature",
+        SignedFinding::RepeatedNonce(_) => "repeated_nonce",
         SignedFinding::FeeOverCap { .. } => "fee_over_cap",
     }
 }
@@ -1750,7 +1751,8 @@ fn render_signed_finding(
         SignedFinding::MalformedFinalWitness(i)
         | SignedFinding::SignatureEncoding(i)
         | SignedFinding::HighS(i)
-        | SignedFinding::BadSignature(i) => {
+        | SignedFinding::BadSignature(i)
+        | SignedFinding::RepeatedNonce(i) => {
             fields.push(("input", Node::U64(*i as u64)));
         }
         SignedFinding::FieldForOtherVersion => {

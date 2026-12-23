@@ -742,6 +742,7 @@ fn remaining_pre_sign_and_post_sign_findings_include_expected_and_actual() {
         SignedFinding::KeyNotCompressed(0),
         SignedFinding::KeyMismatch(0),
         SignedFinding::BadSignature(0),
+        SignedFinding::RepeatedNonce(0),
         SignedFinding::FeeOverCap {
             fee: 5_000,
             cap: 2_820,

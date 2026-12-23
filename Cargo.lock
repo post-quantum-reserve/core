@@ -54,6 +54,7 @@ dependencies = [
  "aegis-qr",
  "jni",
  "serde_json",
+ "sha2 0.10.9",
  "work-harness",
 ]
 
@@ -72,6 +73,18 @@ version = "0.1.0"
 dependencies = [
  "aegis-check",
  "serde_json",
+]
+
+[[package]]
+name = "aegis-trezor"
+version = "0.1.0"
+dependencies = [
+ "aegis-check",
+ "hmac 0.12.1",
+ "k256",
+ "serde_json",
+ "sha2 0.10.9",
+ "zeroize",
 ]
 
 [[package]]
@@ -843,6 +856,10 @@ checksum = "1fa76a2c86f704bdb222d66965fb3d63269ce38518b83cb0575fca855ebb6316"
 dependencies = [
  "adler2",
 ]
+
+[[package]]
+name = "node"
+version = "0.1.0"
 
 [[package]]
 name = "nom"
