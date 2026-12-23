@@ -45,7 +45,7 @@ STREAM_CHUNK_LEN = 65_536
 LOCK_FILE_NAME = "LOCK"
 
 # Canonical segment names: blk00000.dat .. blk99999.dat (and blk100000.dat+ if >= 100,000).
-_SEGMENT_NAME_RE = re.compile(r"^blk(\d{5}|[1-9]\d{5,9})\.dat$")
+_SEGMENT_NAME_RE = re.compile(r"blk([0-9]{5}|[1-9][0-9]{5,9})\.dat")
 
 # Reflected CRC-32C (Castagnoli) polynomial: bit-reversal of 0x1EDC6F41.
 _CRC32C_POLY_REFLECTED = 0x82F6_3B78
@@ -244,7 +244,7 @@ def _discover_segments(directory: Path) -> list[tuple[int, str, Path]]:
                 )
             continue
 
-        match = _SEGMENT_NAME_RE.match(name)
+        match = _SEGMENT_NAME_RE.fullmatch(name)
         if match is None:
             raise ArchiveCheckFailure(
                 ArchiveProblem(
@@ -311,6 +311,7 @@ def _check_segment_header(
     expected_genesis_id: bytes | None,
     prev_seg_len: int,
     prev_seg_last_crc: int,
+    could_be_unfinished: bool,
 ) -> tuple[bytes, int]:
     """Validate 60-byte segment header; return `(genesis_id, header_crc_u32)`."""
     if len(seg_hdr) < SEGMENT_HEADER_LEN:
@@ -322,7 +323,7 @@ def _check_segment_header(
                     f"truncated segment header: expected {SEGMENT_HEADER_LEN} bytes, "
                     f"got {len(seg_hdr)} bytes"
                 ),
-                interrupted_last_write=False,
+                interrupted_last_write=could_be_unfinished,
             )
         )
 
@@ -332,7 +333,7 @@ def _check_segment_header(
                 file=seg_name,
                 offset=0,
                 reason=f"bad segment magic {seg_hdr[0:8]!r} (expected {SEGMENT_MAGIC!r})",
-                interrupted_last_write=False,
+                interrupted_last_write=could_be_unfinished,
             )
         )
 
@@ -344,7 +345,7 @@ def _check_segment_header(
                 file=seg_name,
                 offset=8,
                 reason=f"unsupported segment format version {version}; expected {FORMAT_VERSION}{note}",
-                interrupted_last_write=False,
+                interrupted_last_write=could_be_unfinished,
             )
         )
 
@@ -358,7 +359,7 @@ def _check_segment_header(
                     f"segment header number {seg_num} does not match file segment "
                     f"number {expected_seg_num}"
                 ),
-                interrupted_last_write=False,
+                interrupted_last_write=could_be_unfinished,
             )
         )
 
@@ -372,7 +373,7 @@ def _check_segment_header(
                     f"segment genesis ID {genesis_id.hex()} does not match "
                     f"blk00000.dat genesis ID {expected_genesis_id.hex()}"
                 ),
-                interrupted_last_write=False,
+                interrupted_last_write=could_be_unfinished,
             )
         )
 
@@ -387,7 +388,7 @@ def _check_segment_header(
                     f"previous segment length {stored_prev_len} does not match "
                     f"expected {expected_prev_len}"
                 ),
-                interrupted_last_write=False,
+                interrupted_last_write=could_be_unfinished,
             )
         )
 
@@ -402,7 +403,7 @@ def _check_segment_header(
                     f"previous segment last checksum 0x{stored_prev_crc:08x} does not match "
                     f"expected 0x{expected_prev_crc:08x}"
                 ),
-                interrupted_last_write=False,
+                interrupted_last_write=could_be_unfinished,
             )
         )
 
@@ -417,7 +418,7 @@ def _check_segment_header(
                     f"segment header checksum mismatch: stored 0x{stored_hdr_crc:08x}, "
                     f"computed 0x{computed_hdr_crc:08x}"
                 ),
-                interrupted_last_write=False,
+                interrupted_last_write=could_be_unfinished,
             )
         )
 
@@ -549,6 +550,17 @@ def check_archive(directory: Path, include_blocks: bool = False) -> dict[str, ob
                     )
 
                 seg_hdr = _read_exact(fh, SEGMENT_HEADER_LEN)
+                # A new segment's header is written before its first record, so an interrupted
+                # write can also leave a last segment without records or a good header.
+                could_be_unfinished = (
+                    is_last_segment
+                    and file_len <= SEGMENT_HEADER_LEN
+                    and (
+                        len(seg_hdr) < SEGMENT_HEADER_LEN
+                        or seg_hdr[0:8] != SEGMENT_MAGIC
+                        or crc32c(seg_hdr[0:56]) != int.from_bytes(seg_hdr[56:60], "little")
+                    )
+                )
                 seg_genesis, seg_hdr_crc = _check_segment_header(
                     seg_hdr=seg_hdr,
                     seg_name=seg_name,
@@ -556,6 +568,7 @@ def check_archive(directory: Path, include_blocks: bool = False) -> dict[str, ob
                     expected_genesis_id=genesis_id,
                     prev_seg_len=prev_seg_len,
                     prev_seg_last_crc=prev_seg_last_crc,
+                    could_be_unfinished=could_be_unfinished,
                 )
                 if genesis_id is None:
                     genesis_id = seg_genesis

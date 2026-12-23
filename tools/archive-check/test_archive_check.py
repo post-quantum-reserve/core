@@ -344,11 +344,13 @@ class FormatRulesAndEdgeCasesTests(unittest.TestCase):
             self.assertEqual(ctx.exception.problem.exit_code, 1)
 
         # Malformed or unexpected filenames in directory.
-        for bad_name in ("blk0001.dat", "blk000000.dat", "blk00001.dat.tmp", "stray.txt"):
+        for bad_name in ("blk0001.dat", "blk000000.dat", "blk00001.dat.tmp", "stray.txt",
+                         "blk00001.dat\n", "blk0000\uff11.dat", "blk4294967296.dat"):
             with self.subTest(bad_name=bad_name), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 (root / "blk00000.dat").write_bytes(FIXED_BLK00000)
-                (root / bad_name).write_bytes(b"x")
+                # Good content, so that the name is the only fault.
+                (root / bad_name).write_bytes(FIXED_BLK00001)
                 with self.assertRaises(archive_check.ArchiveCheckFailure) as ctx:
                     archive_check.check_archive(root)
                 self.assertEqual(ctx.exception.problem.file, bad_name)
@@ -381,7 +383,6 @@ class FormatRulesAndEdgeCasesTests(unittest.TestCase):
     def test_segment_header_checks_with_valid_checksums(self) -> None:
         genesis = bytes(range(32))
         cases = [
-            ("bad_magic", _build_segment_header(magic=b"PQRBLOCX"), 0),
             ("version_1_refused", _build_segment_header(version=1), 8),
             ("version_3_refused", _build_segment_header(version=3), 8),
             ("wrong_seg_num", _build_segment_header(segment=1), 12),
@@ -487,16 +488,30 @@ class FormatRulesAndEdgeCasesTests(unittest.TestCase):
             self.assertEqual(res["end"]["offset"], 60 + 16 + archive_check.MAX_BLOCK_LEN + 4)
 
     def test_truncation_and_embedded_record_copy_classification(self) -> None:
-        # 1. Truncated segment header (e.g. 0, 7, 59 bytes) -> always damage (exit 1).
-        for cut_len in (0, 7, 59):
-            with self.subTest(seg_hdr_cut=cut_len), tempfile.TemporaryDirectory() as tmp:
+        # 1. A last segment without records or a good header: an interrupted write can leave it,
+        # because the header is written before the first record -> exit 2. The same header with
+        # a record after it, or in an earlier segment -> exit 1.
+        header, record = FIXED_BLK00001[:60], FIXED_BLK00001[60:]
+        unfinished = [header[:n] for n in (0, 1, 7, 59)]
+        unfinished += [bytes(60), header[:32] + bytes(28), b"X" + header[1:]]
+        for bad in unfinished:
+            for last, blk1 in ((True, bad), (False, bad.ljust(60, b"\0") + record)):
+                with self.subTest(bad=bad, last=last), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    (root / "blk00000.dat").write_bytes(FIXED_BLK00000)
+                    (root / "blk00001.dat").write_bytes(blk1)
+                    with self.assertRaises(archive_check.ArchiveCheckFailure) as ctx:
+                        archive_check.check_archive(root)
+                    self.assertEqual(ctx.exception.problem.file, "blk00001.dat")
+                    self.assertEqual(ctx.exception.problem.exit_code, 2 if last else 1)
+            with self.subTest(bad=bad, earlier=True), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
-                (root / "blk00000.dat").write_bytes(FIXED_BLK00000[:cut_len])
+                (root / "blk00000.dat").write_bytes(bad)
+                (root / "blk00001.dat").write_bytes(FIXED_BLK00001)
                 with self.assertRaises(archive_check.ArchiveCheckFailure) as ctx:
                     archive_check.check_archive(root)
-                prob = ctx.exception.problem
-                self.assertEqual(prob.offset, cut_len)
-                self.assertEqual(prob.exit_code, 1)
+                self.assertEqual(ctx.exception.problem.file, "blk00000.dat")
+                self.assertEqual(ctx.exception.problem.exit_code, 1)
 
         # 2. Truncated last record at every prefix length 61..91 of blk00001.dat -> exit 2.
         for cut_len in (61, 64, 75, 76, 85, 88, 91):
@@ -564,6 +579,41 @@ class FormatRulesAndEdgeCasesTests(unittest.TestCase):
             self.assertEqual(prob.offset, rec1_offset)
             self.assertFalse(prob.interrupted_last_write)
             self.assertEqual(prob.exit_code, 1)
+
+    def _verdict(self, blk0: bytes) -> tuple[int, str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "blk00000.dat").write_bytes(blk0)
+            try:
+                archive_check.check_archive(Path(tmp))
+            except archive_check.ArchiveCheckFailure as exc:
+                return exc.problem.exit_code, exc.problem.reason
+        return 0, ""
+
+    def test_limits_are_the_numbers_in_the_format_comment(self) -> None:
+        # Longest block 2,097,152 bytes, so longest record 16 + 2,097,152 + 4 = 2,097,172.
+        seg0 = _build_segment_header(segment=0)
+        for size, exit_code in ((2_097_152, 0), (2_097_153, 1)):
+            rec = _build_record(
+                segment=0, offset=60, prev_crc_bytes=seg0[56:60], block=b"\x5a" * size
+            )
+            self.assertEqual(self._verdict(seg0 + rec)[0], exit_code, size)
+        for tail, exit_code in ((2_097_172, 2), (2_097_173, 1)):
+            self.assertEqual(self._verdict(seg0 + bytes(tail))[0], exit_code, tail)
+
+    def test_later_header_is_found_anywhere(self) -> None:
+        # The search reads 65,536 bytes at a time, so put the later header on both sides of the
+        # first two joints. Its version and length do not matter: no block holds a header for
+        # its own offset.
+        seg0 = _build_segment_header(segment=0)
+        for joint in (65_536, 131_072):
+            for gap in range(joint - 18, joint + 3):
+                offset = 60 + gap
+                later = _build_record(
+                    segment=0, offset=offset, prev_crc_bytes=bytes(4), block=b"", version=3
+                )[:16]
+                tail = b"\0PQRBPQRB".ljust(gap, b"\x5a")
+                self.assertEqual(self._verdict(seg0 + tail + later)[0], 1, gap)
+                self.assertEqual(self._verdict(seg0 + tail + later[:15] + b"\0")[0], 2, gap)
 
     def test_holds_at_most_one_block_in_memory(self) -> None:
         """Peak memory across three 2 MiB blocks stays well below a single 2 MiB block."""
