@@ -841,6 +841,12 @@ fn run_a1_matrices_matches_exact_fraction_table() {
     //     day_opex = 80.0 * 24 = 1_920.0
     //     sunk_capex = 4_000_000.0, total_1h = 4_000_080.0
     let custom_rows = run_a1_matrices(300.0, 0.08);
+    // Row 0 (Cold-Start 1 MW GPU vs GPU, rented): 1h = 8_000/7, 6b = (8_000/7) * 1/2 = 4_000/7.
+    assert_rel_close(
+        custom_rows[0].six_block_opex_usd,
+        4000.0 / 7.0,
+        "a1_matrix custom (300s, $0.08/kWh)[0]: six_block_opex_usd",
+    );
     assert_attack_cost_row(
         &custom_rows[12],
         "a1_matrix custom (300s, $0.08/kWh)[12]",
@@ -1398,6 +1404,14 @@ fn evaluate_differential_orphan_all_fields_and_boundaries() {
         0.12571546300222575,
     );
 
+    // The majority delay follows `majority_link`: Orbital vs Starlink, Compact, 100% overlap, 2_048 KiB.
+    let r_maj = evaluate_differential_orphan(orbital, starlink, 0.01, true, 100.0, 120, 2_048);
+    assert_rel_close(
+        r_maj.majority_delay_secs,
+        90173.0 / 375000.0,
+        "starlink majority: majority_delay_secs",
+    );
+
     // 7) `alpha = 1.0` (100% hashrate miner: `1 - alpha = 0` => zero competing blocks):
     //    all three orphan percentages are exact `0.0`.
     let r_full_alpha = evaluate_differential_orphan(orbital, fiber, 1.0, true, 90.0, 120, 2_048);
@@ -1437,10 +1451,10 @@ fn run_a3_matrix_matches_exact_fraction_and_decimal_table() {
     //     maj%  = 100 * (1 - exp(-(99/100) * (6_121_519 / 62_500_000) / 15)) = 0.6443475269841807%
     //   - Sample Compact row [6] (Starlink, T=15, B=256 KiB, overlap=98% => miss_frac = 1/50):
     //     sketch = max(10_240 * 1/8, 2_048) = 2_048 B (2 KiB floor active!),
-    //     payload = 2_048 + 262_144/50 = 363_544/50 = 181_772/25 B,
+    //     payload = 2_048 + 262_144/50 = 364_544/50 = 182_272/25 B,
     //     verify  = 1/100 + (1/50)*(3/160) = 83/8_000 s
-    //     d_min = 9/40 + (181_772/25 * 8)/15_000_000 + 83/8_000 = 89_723_801 / 375_000_000 s
-    //     d_maj = 3/40 + (181_772/25 * 8)/500_000_000 + 83/8_000 = 267_161_419 / 3_125_000_000 s
+    //     d_min = 9/40 + (182_272/25 * 8)/15_000_000 + 83/8_000 = 89_723_801 / 375_000_000 s
+    //     d_maj = 3/40 + (182_272/25 * 8)/500_000_000 + 83/8_000 = 267_161_419 / 3_125_000_000 s
     let rows = run_a3_matrix();
     assert_eq!(rows.len(), 24);
 
