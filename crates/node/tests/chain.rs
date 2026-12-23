@@ -11,7 +11,7 @@ use core_types::asert::expand;
 use core_types::chainwork::{block_work, ChainWork};
 use core_types::Hash32;
 use node::archive::{BlockArchive, Position};
-use node::chain::{Added, BlockLink, ChainRules, ChainStore, Coins};
+use node::chain::{Added, Ancestors, BlockLink, ChainRules, ChainStore, Coins};
 use node::error::StoreError;
 use node::fs::DirFs;
 use node::index::{
@@ -19,7 +19,7 @@ use node::index::{
     UtxoIndex,
 };
 use node::redb_index::RedbIndex;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 const SEGMENT_BYTES: u64 = 1_000;
@@ -37,12 +37,13 @@ struct Tx {
     outputs: u32,
 }
 
-/// A block of the test's own format: ID, parent, `n_bits`, then the transactions.
+/// A block of the test's own format: ID, parent, `n_bits`, timestamp, then the transactions.
 #[derive(Debug, Clone)]
 struct Block {
     id: Hash32,
     parent: Hash32,
     difficulty: (u32, u64),
+    timestamp: u64,
     txs: Vec<Tx>,
 }
 
@@ -64,6 +65,7 @@ impl Block {
             id: name(n),
             parent: name(parent),
             difficulty,
+            timestamp: 1_000_000_000_000 + u64::from(n),
             txs: vec![coinbase],
         }
     }
@@ -83,6 +85,7 @@ impl Block {
     fn encode(&self) -> Vec<u8> {
         let mut out = [self.id, self.parent].concat();
         out.extend(self.difficulty.0.to_le_bytes());
+        out.extend(self.timestamp.to_le_bytes());
         for tx in &self.txs {
             out.extend(tx.txid);
             out.extend((tx.spends.len() as u32).to_le_bytes());
@@ -129,14 +132,16 @@ impl ChainRules for ToyRules {
         Some(BlockLink {
             id: reader.take()?,
             parent: reader.take()?,
+            n_bits: reader.u32()?,
+            timestamp: u64::from_le_bytes(reader.take()?),
         })
     }
 
-    fn chain_work(&self, parent: Option<&ChainWork>, block: &[u8]) -> Option<ChainWork> {
-        let target = expand(Reader(block.get(64..)?).u32()?)?;
-        match parent {
+    fn chain_work(&self, ancestors: Option<&Ancestors<'_>>, block: &[u8]) -> Option<ChainWork> {
+        let target = expand(self.link(block)?.n_bits)?;
+        match ancestors {
             None => Some(ChainWork::ZERO),
-            Some(work) => work.checked_add(&block_work(&target)?),
+            Some(chain) => chain.parent_work().checked_add(&block_work(&target)?),
         }
     }
 
@@ -150,7 +155,7 @@ impl ChainRules for ToyRules {
         height: u64,
         coins: &mut Coins<'_>,
     ) -> Result<bool, StoreError> {
-        let mut reader = Reader(&block[68..]);
+        let mut reader = Reader(&block[76..]);
         while let Some(txid) = reader.take() {
             for _ in 0..reader.u32().unwrap() {
                 let spend = OutPoint {
@@ -361,6 +366,153 @@ fn both_backends_match_the_model_across_random_reorganizations() {
 
 fn fresh_redb() -> RedbIndex {
     open_index(&SimDisk::new(Fault::Never), CACHE_BYTES).unwrap()
+}
+
+/// What [`Ancestors`] shows: height, parent's work, genesis and the recent ancestors.
+#[derive(Debug, Clone, PartialEq)]
+struct View {
+    height: u64,
+    parent_work: ChainWork,
+    genesis: BlockLink,
+    recent: Vec<BlockLink>,
+}
+
+/// [`ToyRules`], and a header must be later than the median time of the recent ancestors. Notes
+/// what each block was shown.
+#[derive(Default)]
+struct TimeRules {
+    views: RefCell<BTreeMap<Hash32, View>>,
+}
+
+impl ChainRules for &TimeRules {
+    fn link(&self, block: &[u8]) -> Option<BlockLink> {
+        ToyRules.link(block)
+    }
+    fn chain_work(&self, ancestors: Option<&Ancestors<'_>>, block: &[u8]) -> Option<ChainWork> {
+        if let Some(chain) = ancestors {
+            let link = self.link(block)?;
+            let view = View {
+                height: chain.height(),
+                parent_work: *chain.parent_work(),
+                genesis: chain.genesis(),
+                recent: chain.recent(),
+            };
+            let mut times: Vec<_> = view.recent.iter().map(|link| link.timestamp).collect();
+            times.sort_unstable();
+            self.views.borrow_mut().insert(link.id, view);
+            if link.timestamp <= times[times.len() / 2] {
+                return None;
+            }
+        }
+        ToyRules.chain_work(ancestors, block)
+    }
+    fn outworks(&self, a: &ChainWork, b: &ChainWork) -> bool {
+        ToyRules.outworks(a, b)
+    }
+    fn connect(
+        &self,
+        block: &[u8],
+        height: u64,
+        coins: &mut Coins<'_>,
+    ) -> Result<bool, StoreError> {
+        ToyRules.connect(block, height, coins)
+    }
+}
+
+/// Rules see the right ancestors on every branch, whether the store has just archived them, read
+/// them from the index after a restart, or read them from the archive to rebuild the index.
+#[test]
+fn rules_see_the_ancestors_on_every_branch_and_after_a_restart() {
+    let link = |block: &Block| BlockLink {
+        id: block.id,
+        parent: block.parent,
+        timestamp: block.timestamp,
+        n_bits: block.difficulty.0,
+    };
+    let (mut refused, mut switches) = (0, 0);
+    // How often a block was offered at each height.
+    let mut heights = [0; 60];
+    for seed in 0..8 {
+        let mut random = seed;
+        let genesis = genesis();
+        let bytes = genesis.encode();
+        let rules: [TimeRules; 4] = Default::default();
+        fn start<'a, I: UtxoIndex>(
+            disk: &SimDisk,
+            index: I,
+            rules: &'a TimeRules,
+            genesis: &[u8],
+        ) -> ChainStore<SimDisk, I, &'a TimeRules> {
+            let id = name(0);
+            ChainStore::open(disk.clone(), SEGMENT_BYTES, index, rules, id, genesis).unwrap()
+        }
+        let (disk_a, disk_b) = (SimDisk::new(Fault::Never), SimDisk::new(Fault::Never));
+        let mut running = start(&disk_a, MemoryIndex::default(), &rules[0], &bytes);
+        // Each known block with its chain from genesis, itself included, and that chain's work.
+        let mut known = vec![(vec![genesis.clone()], 0)];
+        let mut expected = BTreeMap::new();
+        for n in 1..60 {
+            // Mostly near the end, so that branches grow past the limit.
+            let back = if next(&mut random, 10) == 0 { 30 } else { 3 };
+            let parent = known.len() - 1 - next(&mut random, known.len().min(back));
+            let (chain, parent_work) = known[parent].clone();
+            let mut block = Block::new(n, 0, [EASY, MEDIUM][next(&mut random, 2)]);
+            block.parent = chain.last().unwrap().id;
+            // A block is about 10 later than its parent, give or take 40.
+            block.timestamp = chain.last().unwrap().timestamp + next(&mut random, 81) as u64 - 30;
+
+            // The definition, over the whole chain: at most 11 blocks, oldest first.
+            let recent = &chain[chain.len().saturating_sub(11)..];
+            let mut times: Vec<_> = recent.iter().map(|block| block.timestamp).collect();
+            times.sort_unstable();
+            let valid = block.timestamp > times[times.len() / 2];
+            let view = View {
+                height: chain.len() as u64,
+                parent_work: ChainWork([parent_work, 0, 0, 0, 0, 0]),
+                genesis: link(&genesis),
+                recent: recent.iter().map(link).collect(),
+            };
+            heights[chain.len()] += 1;
+
+            let old_tip = running.tip();
+            let added = running.add_block(&block.encode()).unwrap();
+            // This store restarts before every block, and one with an empty index follows below.
+            let index = open_index(&disk_b, CACHE_BYTES).unwrap();
+            let mut restarted = start(&disk_b, index, &rules[1], &bytes);
+            assert_eq!(restarted.add_block(&block.encode()).unwrap(), added);
+            for rules in &rules[..2] {
+                assert_eq!(rules.views.borrow()[&block.id], view, "seed {seed}");
+            }
+            assert_eq!(added != Added::Invalid, valid, "seed {seed}, block {n}");
+            // A refused header is not archived.
+            for stored in [running.block(&block.id), restarted.block(&block.id)] {
+                assert_eq!(stored.unwrap().is_some(), valid);
+            }
+            if valid {
+                switches += usize::from(added == Added::Active && block.parent != old_tip);
+                let work = parent_work + block.difficulty.1;
+                expected.insert(block.id, view);
+                known.push(([chain, vec![block]].concat(), work));
+            } else {
+                refused += 1;
+            }
+        }
+        let contents = running.index().contents().unwrap();
+        // Reading the index asks the rules nothing, and rebuilding it asks about every block.
+        let index = open_index(&disk_b, CACHE_BYTES).unwrap();
+        let restarted = start(&disk_b, index, &rules[2], &bytes);
+        assert_eq!(restarted.index().contents().unwrap(), contents);
+        assert!(rules[2].views.borrow().is_empty());
+        let rebuilt = start(&disk_a, MemoryIndex::default(), &rules[3], &bytes);
+        assert_eq!(rebuilt.index().contents().unwrap(), contents);
+        assert_eq!(*rules[3].views.borrow(), expected);
+    }
+    // Enough of each to mean something, and every height around the limit.
+    assert!(
+        refused > 20 && switches > 20,
+        "{refused} refused, {switches} switches"
+    );
+    assert!(heights[1..=20].iter().all(|&n| n > 0), "{heights:?}");
 }
 
 /// Two branches from genesis. The active chain is 1-2-3, then 11-12-13 overtakes it by one block,
@@ -609,8 +761,8 @@ impl ChainRules for CarelessRules {
     fn link(&self, block: &[u8]) -> Option<BlockLink> {
         ToyRules.link(block)
     }
-    fn chain_work(&self, parent: Option<&ChainWork>, block: &[u8]) -> Option<ChainWork> {
-        ToyRules.chain_work(parent, block)
+    fn chain_work(&self, ancestors: Option<&Ancestors<'_>>, block: &[u8]) -> Option<ChainWork> {
+        ToyRules.chain_work(ancestors, block)
     }
     fn outworks(&self, a: &ChainWork, b: &ChainWork) -> bool {
         ToyRules.outworks(a, b)
@@ -1075,18 +1227,28 @@ fn an_archive_that_is_not_a_tree_is_refused() {
     }
 }
 
-/// Version 1 had a shorter state row, which `redb` reports as another table type.
+/// Version 1 had a shorter state row and version 2 a shorter block row, which `redb` reports as
+/// another table type.
 #[test]
 fn an_index_file_of_the_old_format_is_refused() {
     let path = std::env::temp_dir().join(format!("node-old-index-{}", std::process::id()));
-    let _ = std::fs::remove_file(&path);
-    let db = redb::Database::create(&path).unwrap();
-    let txn = db.begin_write().unwrap();
-    txn.open_table(redb::TableDefinition::<(), &[u8; 80]>::new("state"))
-        .unwrap();
-    txn.commit().unwrap();
-    drop(db);
-    let opened = RedbIndex::open(&path, CACHE_BYTES);
-    assert!(matches!(opened, Err(StoreError::IndexCorrupt(_))));
+    for version in [1, 2] {
+        let _ = std::fs::remove_file(&path);
+        let db = redb::Database::create(&path).unwrap();
+        let txn = db.begin_write().unwrap();
+        if version == 1 {
+            txn.open_table(redb::TableDefinition::<(), &[u8; 80]>::new("state"))
+                .unwrap();
+        } else {
+            txn.open_table(redb::TableDefinition::<(u32, u64), &[u8; 112]>::new(
+                "blocks",
+            ))
+            .unwrap();
+        }
+        txn.commit().unwrap();
+        drop(db);
+        let opened = RedbIndex::open(&path, CACHE_BYTES);
+        assert!(matches!(opened, Err(StoreError::IndexCorrupt(_))));
+    }
     std::fs::remove_file(&path).unwrap();
 }

@@ -11,15 +11,15 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::{fs, io};
 
-const FORMAT_VERSION: u32 = 2;
+const FORMAT_VERSION: u32 = 3;
 
 const OUTPOINT_BYTES: usize = 36;
 const STATE_BYTES: usize = 92;
-const BLOCK_BYTES: usize = 112;
+const BLOCK_BYTES: usize = 124;
 
 /// Single row. Format version, genesis ID, tip, last archived record: segment, start, end, checksum.
 const STATE: TableDefinition<(), &[u8; STATE_BYTES]> = TableDefinition::new("state");
-/// By archive position. ID, parent, work.
+/// By archive position. ID, parent, work, timestamp, `n_bits`.
 const BLOCKS: TableDefinition<(u32, u64), &[u8; BLOCK_BYTES]> = TableDefinition::new("blocks");
 /// By transaction ID and output number.
 const COINS: TableDefinition<&[u8; OUTPOINT_BYTES], &[u8]> = TableDefinition::new("coins");
@@ -282,9 +282,11 @@ fn encode_block(block: &BlockEntry) -> [u8; BLOCK_BYTES] {
     let mut row = [0; BLOCK_BYTES];
     row[..32].copy_from_slice(&block.id);
     row[32..64].copy_from_slice(&block.parent);
-    for (bytes, limb) in row[64..].chunks_exact_mut(8).zip(block.work.0) {
+    for (bytes, limb) in row[64..112].chunks_exact_mut(8).zip(block.work.0) {
         bytes.copy_from_slice(&limb.to_le_bytes());
     }
+    row[112..120].copy_from_slice(&block.timestamp.to_le_bytes());
+    row[120..].copy_from_slice(&block.n_bits.to_le_bytes());
     row
 }
 
@@ -292,6 +294,8 @@ fn decode_block((segment, offset): (u32, u64), row: &[u8; BLOCK_BYTES]) -> Block
     BlockEntry {
         id: bytes(row, 0),
         parent: bytes(row, 32),
+        timestamp: u64::from_le_bytes(bytes(row, 112)),
+        n_bits: u32::from_le_bytes(bytes(row, 120)),
         work: ChainWork(std::array::from_fn(|i| {
             u64::from_le_bytes(bytes(row, 64 + 8 * i))
         })),
