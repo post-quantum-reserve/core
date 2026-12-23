@@ -7,7 +7,8 @@
 //!
 //! Encodings: `H` upper-case hex, `2` unpadded Base32, `Z` raw-deflate
 //! (zlib with `wbits = 10`, no header) then Base32. Receivers must accept all
-//! three. File types used here: `P` PSBT and `T` signed transaction.
+//! three. File types used here: `P` PSBT, `T` signed transaction and `U` UTF-8
+//! text.
 //!
 //! Every frame of a series must share the first six header characters, every
 //! frame but the last must have the same length, and each frame must decode to
@@ -58,6 +59,8 @@ pub enum FileType {
     Psbt,
     /// `T`: a signed, ready-to-send transaction.
     Transaction,
+    /// `U`: UTF-8 text.
+    Text,
 }
 
 impl FileType {
@@ -65,6 +68,7 @@ impl FileType {
         match self {
             FileType::Psbt => 'P',
             FileType::Transaction => 'T',
+            FileType::Text => 'U',
         }
     }
 }
@@ -76,7 +80,8 @@ pub enum BbqrError {
     Header,
     /// An encoding letter other than `H`, `2` or `Z`.
     UnsupportedEncoding,
-    /// A file type other than `P` or `T`.
+    /// A file type other than the ones this decoder accepts (`P` and `T`, or
+    /// `U`).
     UnsupportedFileType,
     /// Header, length or content disagrees with earlier frames.
     Mismatch,
@@ -118,7 +123,7 @@ struct Header {
     index: usize,
 }
 
-fn parse_header(t: &[u8]) -> Result<Header, BbqrError> {
+fn parse_header(t: &[u8], text_only: bool) -> Result<Header, BbqrError> {
     // A header with no data is never emitted by an encoder; refusing it
     // keeps an empty frame from starting (or ending) a series.
     if t.len() <= 8 || &t[..2] != b"B$" {
@@ -131,8 +136,9 @@ fn parse_header(t: &[u8]) -> Result<Header, BbqrError> {
         _ => return Err(BbqrError::UnsupportedEncoding),
     };
     let file_type = match t[3] {
-        b'P' => FileType::Psbt,
-        b'T' => FileType::Transaction,
+        b'P' if !text_only => FileType::Psbt,
+        b'T' if !text_only => FileType::Transaction,
+        b'U' if text_only => FileType::Text,
         _ => return Err(BbqrError::UnsupportedFileType),
     };
     let num = |a: u8, b: u8| Some(base36(a)? * 36 + base36(b)?);
@@ -190,6 +196,7 @@ fn decode_part(encoding: Encoding, data: &str) -> Result<Vec<u8>, BbqrError> {
 /// [`crate::Scanner::reset`]); the checker still judges whatever comes out.
 #[derive(Default)]
 pub struct BbqrDecoder {
+    text_only: bool,
     prefix: Option<[u8; 6]>,
     encoding: Option<Encoding>,
     file_type: Option<FileType>,
@@ -200,9 +207,17 @@ pub struct BbqrDecoder {
 }
 
 impl BbqrDecoder {
-    /// Empty decoder.
+    /// Empty decoder for `P` and `T` series.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Empty decoder for `U` (UTF-8 text) series.
+    pub fn for_text() -> Self {
+        Self {
+            text_only: true,
+            ..Self::default()
+        }
     }
 
     /// Feed one frame. A refused frame leaves earlier progress intact, except
@@ -212,7 +227,7 @@ impl BbqrDecoder {
             return Ok(());
         }
         let t = text.trim().as_bytes();
-        let h = parse_header(t)?;
+        let h = parse_header(t, self.text_only)?;
         let mut prefix = [0u8; 6];
         prefix.copy_from_slice(&t[..6]);
         let data = core::str::from_utf8(&t[8..]).map_err(|_| BbqrError::Header)?;
@@ -254,7 +269,10 @@ impl BbqrDecoder {
         if self.parts.len() == self.total {
             if let Err(e) = self.finish() {
                 // Start over: the stored frames cannot produce a valid file.
-                *self = Self::default();
+                *self = Self {
+                    text_only: self.text_only,
+                    ..Self::default()
+                };
                 return Err(e);
             }
         }

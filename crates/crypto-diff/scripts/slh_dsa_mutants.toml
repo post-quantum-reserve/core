@@ -1,0 +1,27 @@
+# Mutation-testing config for the two SLH-DSA verifiers, for tools/mutate/mutate.py
+# of anthropics/crypto-notes (note 000005, commit a9d52cd52f439085d5bcb306a8c318cd258878e9)
+# with cargo-mutants 27.1.0. See "Mutation testing" in crates/crypto-diff/README.md
+# for the workspace this expects (both crates vendored under vendor/ and patched in).
+[slh]
+mutate = ["vendor/slh-dsa/src/fors.rs","vendor/slh-dsa/src/wots.rs","vendor/slh-dsa/src/xmss.rs","vendor/slh-dsa/src/hypertree.rs","vendor/slh-dsa/src/address.rs","vendor/slh-dsa/src/util.rs","vendor/slh-dsa/src/verifying_key.rs","vendor/slh-dsa/src/signature_encoding.rs","vendor/slh-dsa/src/hashes/sha2.rs","vendor/slh-dsa/src/hashes/shake.rs"]
+files = ["Cargo.toml", "Cargo.lock", "crates", "vendor"]
+cargo = "."
+skip = '\b(fors_sign|xmss_sign|ht_sign|wots_sign|slh_sign\w*|try_sign\w*|sign_with\w*|hash_sign\w*|try_hash_sign\w*|keygen\w*|xmss_node|fors_node|wots_pkgen|wots_pk_gen|fors_sk_gen|prf_sk|prf_msg|new_from_sk|serialize|write_to|to_vec|fmt|into_bytes|sk_gen)\b|Sha2L35|cat_3_5|hmac_sha_512|DummyRng'
+repeat = false
+share = 0.35
+same = "sha256sum $(ls target/release/deps/slh_dsa-* | grep -v [.]d$)"
+memory = 6
+build = "cargo test --offline --release -p crypto-diff --test slh_dsa --no-run"
+test = { verify = "cargo test --offline --release -p crypto-diff --test slh_dsa -- acvp_sigver adversarial_bit malformed" }
+
+[fips]
+mutate = ["vendor/fips205/src/fors.rs","vendor/fips205/src/wots.rs","vendor/fips205/src/xmss.rs","vendor/fips205/src/hypertree.rs","vendor/fips205/src/helpers.rs","vendor/fips205/src/hashers.rs","vendor/fips205/src/types.rs","vendor/fips205/src/slh.rs","vendor/fips205/src/traits.rs","vendor/fips205/src/lib.rs"]
+files = ["Cargo.toml", "Cargo.lock", "crates", "vendor"]
+cargo = "."
+skip = '\b(fors_sign|xmss_sign|ht_sign|wots_sign|slh_sign\w*|try_sign\w*|sign_with\w*|hash_sign\w*|try_hash_sign\w*|keygen\w*|xmss_node|fors_node|wots_pkgen|wots_pk_gen|fors_sk_gen|prf_sk|prf_msg|new_from_sk|serialize|write_to|to_vec|fmt|into_bytes|sk_gen)\b|Sha2L35|cat_3_5|hmac_sha_512|DummyRng'
+repeat = false
+share = 0.35
+same = "sha256sum $(ls target/release/deps/slh_dsa-* | grep -v [.]d$)"
+memory = 6
+build = "cargo test --offline --release -p crypto-diff --test slh_dsa --no-run"
+test = { verify = "cargo test --offline --release -p crypto-diff --test slh_dsa -- acvp_sigver adversarial_bit malformed" }
