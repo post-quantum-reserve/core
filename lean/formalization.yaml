@@ -787,6 +787,39 @@ packages:
         scope: timestamps
         vector_samples: [timestamps]
         status: verified
+      - id: timestamps_iff
+        symbol: ConsensusRules.timestamps_iff
+        statement_def: ConsensusRules.TimestampsIffStmt
+        scope: timestamps
+        vector_samples: [histories]
+        status: verified
+      - id: template_timestamp_least
+        symbol: ConsensusRules.template_timestamp_least
+        statement_def: ConsensusRules.TemplateTimestampLeastStmt
+        scope: timestamps
+        vector_samples: [templates]
+        status: verified
+      - id: no_genesis_ceiling_fails_timestamps_iff
+        symbol: ConsensusRules.no_genesis_ceiling_fails_timestamps_iff
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: no_clock_fails_template_least
+        symbol: ConsensusRules.no_clock_fails_template_least
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: template_least_needs_clock
+        symbol: ConsensusRules.template_least_needs_clock
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
       - id: compress_needs_range_low
         symbol: ConsensusRules.compress_needs_range_low
         source: lean/consensus-rules/ConsensusRules/AsertProofs.lean

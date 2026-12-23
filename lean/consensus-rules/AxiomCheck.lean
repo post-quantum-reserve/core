@@ -13,6 +13,11 @@ import ConsensusRules
 #print axioms ConsensusRules.timestamps_monotone
 #print axioms ConsensusRules.template_timestamp_valid
 #print axioms ConsensusRules.no_seven_equal_timestamps
+#print axioms ConsensusRules.timestamps_iff
+#print axioms ConsensusRules.template_timestamp_least
+#print axioms ConsensusRules.no_genesis_ceiling_fails_timestamps_iff
+#print axioms ConsensusRules.no_clock_fails_template_least
+#print axioms ConsensusRules.template_least_needs_clock
 -- A wrong candidate fails each locked statement (required by Axioms.lean, L-261216-qzii)
 #print axioms ConsensusRules.any_u32_fails_expand_range
 #print axioms ConsensusRules.any_u32_fails_injective

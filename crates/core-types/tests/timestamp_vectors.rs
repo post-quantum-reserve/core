@@ -1,7 +1,7 @@
-//! Rust ↔ Lean differential vector replay for `timestamps` (#86,
-//! `vectors/asert_vectors.json` `"timestamps"` rows from `AsertSpec.lean`).
+//! Rust ↔ Lean differential vector replay for timestamps (#86,
+//! `vectors/asert_vectors.json` `"timestamps"`, `"histories"` and `"templates"` rows from `AsertSpec.lean`).
 
-use core_types::timestamps::{mtp11, timestamp_valid};
+use core_types::timestamps::{mtp11, template_timestamp, timestamp_valid, MAX_CONSENSUS_TIMESTAMP};
 
 const VECTORS_JSON: &str = include_str!("../../../vectors/asert_vectors.json");
 
@@ -108,4 +108,54 @@ fn replay_lean_asert_timestamp_vectors() {
         rows_checked, 15,
         "expected exactly 15 timestamp vector rows"
     );
+}
+
+/// Lines of one table, without its header and closing bracket.
+fn table_rows(name: &str) -> Vec<&'static str> {
+    let header = format!("\"{name}\": [");
+    VECTORS_JSON
+        .lines()
+        .map(str::trim)
+        .skip_while(|line| *line != header)
+        .skip(1)
+        .take_while(|line| !line.starts_with(']'))
+        .collect()
+}
+
+/// The whole-history rule built from the crate's per-block check. The crate has no such
+/// function yet; the node that adds one replays these rows too.
+fn history_valid(history: &[u64]) -> bool {
+    let Some(&genesis) = history.first() else {
+        return false;
+    };
+    genesis <= MAX_CONSENSUS_TIMESTAMP
+        && (1..history.len()).all(|h| timestamp_valid(&history[..h], history[h]))
+}
+
+#[test]
+fn replay_lean_timestamp_histories() {
+    let rows = table_rows("histories");
+    assert_eq!(rows.len(), 15, "expected exactly 15 history rows");
+    for line in rows {
+        assert_eq!(
+            history_valid(&extract_u64_list(line, "history")),
+            extract_bool(line, "valid"),
+            "history mismatch on {line}"
+        );
+    }
+}
+
+#[test]
+fn replay_lean_template_timestamps() {
+    let rows = table_rows("templates");
+    assert_eq!(rows.len(), 9, "expected exactly 9 template rows");
+    for line in rows {
+        let ancestors = extract_u64_list(line, "ancestors");
+        let local_clock = extract_u64(line, "local_clock");
+        assert_eq!(
+            template_timestamp(&ancestors, local_clock),
+            Some(extract_u64(line, "template")),
+            "template mismatch on {line}"
+        );
+    }
 }

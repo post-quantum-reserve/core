@@ -1,8 +1,9 @@
 //! Rust↔Lean differential vector replay for parent-anchored ASERT-2d and compact `n_bits`
 //! (`#86` section 3, `vectors/asert_vectors.json` emitted from `AsertSpec.lean`).
 //!
-//! Replays the `asert`, `nbits` and `compress` tables and asserts exact row counts (`560`, `22`,
-//! `22`). The `timestamps` table belongs to a separate task and is intentionally not replayed here.
+//! Replays the `asert`, `nbits` and `compress` tables and asserts exact row counts (`562`, `24`,
+//! `22`). The `timestamps`, `histories` and `templates` tables are
+//! replayed by `timestamp_vectors.rs`.
 
 use core_types::asert::{asert_next_target, compress, expand};
 use core_types::u256::U256;
@@ -223,7 +224,7 @@ fn lean_asert_and_nbits_vectors_match_rust() {
     assert_eq!(doc.get("schema").as_str(), "asert_vectors/v1");
 
     let asert_rows = doc.get("asert").as_arr();
-    assert_eq!(asert_rows.len(), 560, "expected exactly 560 asert rows");
+    assert_eq!(asert_rows.len(), 562, "expected exactly 562 asert rows");
     for (idx, row) in asert_rows.iter().enumerate() {
         let anchor = parse_u256_hex(row.get("anchor").as_str());
         let height_delta = row.get("height_delta").as_u64();
@@ -237,7 +238,7 @@ fn lean_asert_and_nbits_vectors_match_rust() {
     }
 
     let nbits_rows = doc.get("nbits").as_arr();
-    assert_eq!(nbits_rows.len(), 22, "expected exactly 22 nbits rows");
+    assert_eq!(nbits_rows.len(), 24, "expected exactly 24 nbits rows");
     for (idx, row) in nbits_rows.iter().enumerate() {
         let n_bits = row.get("n_bits").as_u32();
         let canonical = row.get("canonical").as_bool();

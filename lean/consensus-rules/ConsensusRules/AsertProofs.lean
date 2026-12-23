@@ -291,6 +291,46 @@ theorem no_seven_equal_timestamps : NoSevenEqualTimestampsStmt := by
   rw [hji, heq j hj, heq 6 (by omega)] at h
   exact Nat.lt_irrefl _ h
 
+theorem timestamps_iff : TimestampsIffStmt := by
+  intro ts
+  unfold timestampsValid
+  simp only [Bool.and_eq_true, List.all_eq_true, List.mem_range, decide_eq_true_eq,
+    Bool.or_eq_true, beq_iff_eq, Bool.not_eq_true', List.isEmpty_eq_false_iff]
+  constructor
+  · rintro ⟨⟨hne, h0⟩, hall⟩
+    refine ⟨hne, h0, fun i hi hlt => ?_⟩
+    have h := (hall i hlt).resolve_left (by omega)
+    unfold timestampValid parentTimestamp mtp11 at h
+    simp only [Bool.and_eq_true, decide_eq_true_eq, List.length_take,
+      Nat.min_eq_left (Nat.le_of_lt hlt)] at h
+    obtain ⟨⟨⟨_, h1⟩, h2⟩, h3⟩ := h
+    rw [getD_take_of_lt (by omega)] at h1 h2
+    exact ⟨h1, h2, h3⟩
+  · rintro ⟨hne, h0, hall⟩
+    refine ⟨⟨hne, h0⟩, fun i hlt => ?_⟩
+    by_cases hi : i = 0
+    · exact Or.inl hi
+    obtain ⟨h1, h2, h3⟩ := hall i (by omega) hlt
+    refine Or.inr ?_
+    unfold timestampValid parentTimestamp mtp11
+    simp only [Bool.and_eq_true, decide_eq_true_eq, List.length_take,
+      Nat.min_eq_left (Nat.le_of_lt hlt), Bool.not_eq_true', List.isEmpty_eq_false_iff]
+    rw [getD_take_of_lt (by omega), getD_take_of_lt (by omega)]
+    refine ⟨⟨⟨?_, h1⟩, h2⟩, h3⟩
+    intro hnil
+    have := congrArg List.length hnil
+    simp only [List.length_take, List.length_nil] at this
+    omega
+
+theorem template_timestamp_least : TemplateTimestampLeastStmt := by
+  intro ts lc
+  unfold templateTimestamp
+  refine ⟨by omega, fun t hlc ht => ?_⟩
+  unfold timestampValid at ht
+  simp only [Bool.and_eq_true, decide_eq_true_eq] at ht
+  obtain ⟨⟨⟨_, h1⟩, h2⟩, _⟩ := ht
+  omega
+
 /-! ## Compact encoding -/
 
 theorem byteLenFuel_zero (f : Nat) : byteLenFuel f 0 = 0 := by
@@ -760,6 +800,17 @@ example : templateTimestamp sixEqualHistory 0 = 12 ∧
     timestampValid sixEqualHistory (templateTimestamp sixEqualHistory 0) = true := by
   decide +kernel
 
+-- Genesis: the ceiling is inclusive, and the empty history is not one.
+example : timestampsValid [2 ^ 40] = true ∧ timestampsValid [2 ^ 40 + 1] = false ∧
+    timestampsValid [] = false := by decide +kernel
+
+/-- `TemplateTimestampLeastStmt` is about timestamps at or after the clock only:
+with the clock ahead, an earlier timestamp is valid too. -/
+theorem template_least_needs_clock :
+    ¬ ∀ ts localClock t, timestampValid ts t = true → templateTimestamp ts localClock ≤ t := by
+  intro h
+  exact absurd (h [0] 5 1 (by decide +kernel)) (by decide +kernel)
+
 /-! ### A wrong candidate fails each locked statement
 
 G2 (`Axioms.lean`) requires one `¬ XFor broken` per locked `XStmt`. Each `broken`
@@ -848,5 +899,19 @@ theorem no_mtp_fails_no_seven_equal :
       (List.range ts.length).all fun i => decide (ts.getD (i - 1) 0 ≤ ts.getD i 0)) := by
   intro h
   exact h (List.replicate 7 0) (by decide +kernel) 0 (by decide) (by decide)
+
+/-- Checking only the later timestamps lets genesis exceed the ceiling. -/
+theorem no_genesis_ceiling_fails_timestamps_iff :
+    ¬ TimestampsIffFor (fun ts => !ts.isEmpty &&
+      (List.range ts.length).all fun i =>
+        i == 0 || timestampValid (ts.take i) (ts.getD i 0)) := by
+  intro h
+  exact absurd ((h [2 ^ 40 + 1]).mp (by decide +kernel)).2.1 (by decide +kernel)
+
+/-- A template that ignores the local clock can be behind it. -/
+theorem no_clock_fails_template_least :
+    ¬ TemplateTimestampLeastFor (fun ts _ => max (parentTimestamp ts) (mtp11 ts + 1)) := by
+  intro h
+  exact absurd (h [0] 5).1 (by decide +kernel)
 
 end ConsensusRules

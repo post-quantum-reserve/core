@@ -33,6 +33,8 @@ def lockedTriples : List (Name × Name × Name) := [
   (`ConsensusRules.timestamps_monotone, `ConsensusRules.TimestampsMonotoneStmt, `ConsensusRules.AsertSpec),
   (`ConsensusRules.template_timestamp_valid, `ConsensusRules.TemplateTimestampValidStmt, `ConsensusRules.AsertSpec),
   (`ConsensusRules.no_seven_equal_timestamps, `ConsensusRules.NoSevenEqualTimestampsStmt, `ConsensusRules.AsertSpec),
+  (`ConsensusRules.timestamps_iff, `ConsensusRules.TimestampsIffStmt, `ConsensusRules.AsertSpec),
+  (`ConsensusRules.template_timestamp_least, `ConsensusRules.TemplateTimestampLeastStmt, `ConsensusRules.AsertSpec),
   (`ConsensusRules.digest_big_endian, `ConsensusRules.DigestBigEndianStmt, `ConsensusRules.ChainSpec),
   (`ConsensusRules.digest_bijection, `ConsensusRules.DigestBijectionStmt, `ConsensusRules.ChainSpec),
   (`ConsensusRules.chain_pow_iff, `ConsensusRules.ChainPowIffStmt, `ConsensusRules.ChainSpec),
