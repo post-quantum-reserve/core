@@ -47,9 +47,11 @@ pub mod evidence;
 pub mod report;
 pub mod state_store;
 
+use std::borrow::Cow;
 use std::fs;
 use std::path::Path;
 
+use aegis_check::intake::without_account_xpub;
 use aegis_check::psbt::{self, decode, DecodeResult};
 use aegis_check::relay;
 use aegis_check::rules::{self, Context, Decision, OutPoint, Psbt, Txid};
@@ -305,6 +307,16 @@ fn stateful_external(loaded: &LoadedContext, st: &state::State) -> Result<Extern
     })
 }
 
+/// The PSBT as the checker reads it: without the enrolled account's own
+/// `GLOBAL_XPUB` (§5.1#7). A `keys` account has no xpub to compare it with, so
+/// its PSBTs are read as they are. Evidence keeps the original bytes.
+fn intake<'a>(loaded: &LoadedContext, bytes: &'a [u8]) -> Cow<'a, [u8]> {
+    match &loaded.enrollment {
+        Some(e) => without_account_xpub(e, bytes),
+        None => Cow::Borrowed(bytes),
+    }
+}
+
 fn collect_prev_txs(psbt_bytes: &[u8], extra: &[Tx]) -> Vec<Tx> {
     let mut all = Vec::new();
     if let Some(in_psbt) = psbt::non_witness_utxos(psbt_bytes) {
@@ -490,7 +502,7 @@ fn run_check(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, C
         Err(e) => return Err(e),
     };
 
-    match decode(&psbt_bytes) {
+    match decode(&intake(&loaded, &psbt_bytes)) {
         DecodeResult::Ok(psbt) => {
             let eff_ctx = effective_context_for_psbt_with_spends(
                 &loaded,
@@ -670,7 +682,7 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
         Err(e) => return Err(e),
     };
 
-    let psbt = match decode(&psbt_bytes) {
+    let psbt = match decode(&intake(&loaded, &psbt_bytes)) {
         DecodeResult::Ok(p) => p,
         DecodeResult::Malformed(m) => {
             let detail = malformed_detail(&m);
@@ -962,7 +974,7 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
         Err(e) => return Err(e),
     };
 
-    let psbt = match decode(&psbt_bytes) {
+    let psbt = match decode(&intake(&loaded, &psbt_bytes)) {
         DecodeResult::Ok(p) => p,
         DecodeResult::Malformed(m) => {
             return Ok(RunOutput {
@@ -1412,7 +1424,7 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
         Err(e) => return Err(e),
     };
 
-    let approved_psbt = match decode(&approved_bytes) {
+    let approved_psbt = match decode(&intake(&loaded, &approved_bytes)) {
         DecodeResult::Ok(p) => p,
         DecodeResult::Malformed(m) => {
             return Ok(RunOutput {

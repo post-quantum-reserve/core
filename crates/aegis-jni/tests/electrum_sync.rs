@@ -16,7 +16,7 @@ use aegis_check::state::Setting;
 use aegis_check::tx::{sha256d, Tx, TxIn};
 use aegis_jni::app::{parse_descriptor, App, Sink};
 use aegis_jni::codec::{chain_parse, hex, txid_display, txid_parse, unhex};
-use aegis_jni::sync::{sync, Link, Plan, Settings, MAX_SNAPSHOT, MAX_TX_DATA};
+use aegis_jni::sync::{self, Link, Plan, Settings, MAX_SNAPSHOT, MAX_TX_DATA};
 use serde_json::{json, Map, Value};
 use support::FakeServer;
 
@@ -86,6 +86,25 @@ fn app(network: Network) -> App {
     assert_eq!(a.enroll(&mut Yes, DESCRIPTOR, network, 0)["result"], "ok");
     a.state.window = PerChain { external: 5, internal: 5 };
     a
+}
+
+/// The most memory a sync may hold at once, whatever the server sends. By
+/// hand: the transactions kept count for at most `MAX_TX_DATA`, at up to 6
+/// bytes each (`aegis-chain`), and are held again in the old snapshot; the
+/// lists the checks read take about as much again for the smallest payments;
+/// and the JSON is written into text that doubles as it grows (2 + 1 times),
+/// then copied once into the reply.
+const MOST_MEMORY: usize = 3 * 6 * MAX_TX_DATA + 4 * MAX_SNAPSHOT;
+
+/// The sync's reply, which must be written as `serde_json` would write it.
+/// Every test here also checks the memory it took.
+fn sync<L: Link>(l: &mut L, p: &Plan, s: &Settings, store: Option<&[u8]>, now: u64) -> Value {
+    let (peak, text) = work_harness::peak_memory(|| sync::sync(l, p, s, store, now));
+    assert!(peak <= MOST_MEMORY as u64, "{peak}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    let again = v.to_string();
+    assert!(again == text);
+    v
 }
 
 fn settings() -> Settings {
@@ -536,11 +555,9 @@ fn a_snapshot_far_over_the_limit_is_refused_before_it_is_built() {
     // As many tiny payments as the transaction limit allows, about 133,000.
     let txs: Vec<Tx> = (0..11).map(|i| made(i, &receive(0), 12_100, 380_000)).collect();
     let mut l = mined(&f, 12, &txs);
-    let (bytes, _, r) = work_harness::allocations(|| sync(&mut l.0, &p, &settings(), None, now(&f)));
+    // `sync` checks the memory.
+    let r = sync(&mut l.0, &p, &settings(), None, now(&f));
     refused(&r, &l.0);
-    // Allocated over the whole run: 280 MB when this was written, and 1,150 MB
-    // when the JSON was built first.
-    assert!(bytes < 500_000_000, "{bytes}");
 }
 
 #[test]

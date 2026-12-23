@@ -10,6 +10,8 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <uses-feature android:name="android.hardware.camera.any" android:required="true" />
+    <!-- Only for a Trezor on USB; QR signers need no USB. -->
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
 
     <!-- allowBackup off: the sealed state is bound to this phone's Keystore
          and must not be restored onto another (phone-verifier.md §13 Q5). -->

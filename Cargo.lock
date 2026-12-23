@@ -54,6 +54,8 @@ dependencies = [
  "aegis-chain",
  "aegis-check",
  "aegis-qr",
+ "aegis-trezor",
+ "hmac 0.12.1",
  "jni",
  "k256",
  "serde_json",

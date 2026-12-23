@@ -548,6 +548,23 @@ def t7_tally_held : StateTrace :=
       { op := .release (at' (now + day)) tampered, out := .err .changed
         post := heldA, reserved := resA }] }
 
+/-- The payee was removed and its address enrolled again under another name. -/
+def renamed : State := { afterA with payees := [{ payeeEntry with name := "renamed" }] }
+/-- The approval reserves another change address. -/
+def otherReserved : State := withApprovals base [{ released with reserved := [changeScript 2] }]
+
+/-- The debit is the recorded one, but the payee or the reserved address is not. -/
+def t7_tally_payee : StateTrace :=
+  { name := "changed_payee_same_txid", init := renamed
+    steps := [
+      { op := .confirm (at' now) baseline, out := .err .changed, post := renamed
+        reserved := resA }] }
+def t7_tally_reserved : StateTrace :=
+  { name := "changed_reservation_same_txid", init := otherReserved
+    steps := [
+      { op := .confirm (at' now) baseline, out := .err .changed, post := otherReserved
+        reserved := [(changeScript 2, txA)] }] }
+
 def fifty : Intended := { payee := "payee", amount := 50000, script := none }
 def notFifty : Intended := { payee := "payee", amount := 49999, script := none }
 
@@ -630,6 +647,78 @@ def t9_staggered : StateTrace :=
       { op := .observeSpends [] (clk t1), out := .ok, post := firstSettled, reserved := [] },
       { op := .observeSpends [] (clk t2), out := .ok, post := bothSettled, reserved := [] }] }
 
+/-! ### 10. Every setting -/
+
+/-- A payee with every limit set. -/
+def limited : PayeeEntry :=
+  { payeeEntry with coolingOff := 2 * day, dayCap := some 120000, monthCap := some 400000 }
+def e0 : State := { base with payees := [limited] }
+
+/-- One loosening of each setting, as pending from one day after `now`. -/
+def twelve : List (Nat × Setting) := [
+  (t1, .feeRateCap 26), (t1, .feeCap 20001), (t1, .paymentCap 150001), (t1, .dayCap 300001),
+  (t1, .monthCap 1000001), (t1, .allowRbf true), (t1, .window .external 21),
+  (t1, .window .internal 1000), (t1, .payeeCap "payee" (some 100001)),
+  (t1, .payeeDayCap "payee" none), (t1, .payeeMonthCap "payee" (some 400001)),
+  (t1, .coolingOff "payee" day)]
+/-- `rules` without RBF, so that allowing it is a loosening. -/
+def noRbf : State := { e0 with rules := { rules with allowRbf := false } }
+def waiting (n : Nat) : State := { noRbf with pending := twelve.take n }
+
+def looseRules : Rules :=
+  { feeRateCap := 26, feeCap := 20001, paymentCap := 150001, dayCap := 300001
+    monthCap := 1000001, allowRbf := true }
+def looseState : State :=
+  { base with
+    payees := [{ limited with
+      coolingOff := day, cap := some 100001, dayCap := none, monthCap := some 400001 }]
+    rules := looseRules, window := { external := 21, internal := 1000 } }
+
+def loosen (s : Setting) (n : Nat) : TraceStep :=
+  { op := .setRule s (clk now), out := .effectiveAt t1, post := waiting n, reserved := [] }
+
+/-- Each loosening waits a day, and all of them take effect together. -/
+def t10_loosen_all : StateTrace :=
+  { name := "every_setting_loosened", init := noRbf
+    steps := [
+      loosen (.feeRateCap 26) 1, loosen (.feeCap 20001) 2, loosen (.paymentCap 150001) 3,
+      loosen (.dayCap 300001) 4, loosen (.monthCap 1000001) 5, loosen (.allowRbf true) 6,
+      loosen (.window .external 21) 7, loosen (.window .internal 1000) 8,
+      loosen (.payeeCap "payee" (some 100001)) 9, loosen (.payeeDayCap "payee" none) 10,
+      loosen (.payeeMonthCap "payee" (some 400001)) 11, loosen (.coolingOff "payee" day) 12,
+      { op := .observeSpends [] (clk (t1 - 1)), out := .ok, post := waiting 12, reserved := [] },
+      { op := .observeSpends [] (clk t1), out := .ok, post := looseState, reserved := [] }] }
+
+def tightRules (r : Rules) : State := { e0 with rules := r }
+def r1 : Rules := { rules with feeRateCap := 24 }
+def r2 : Rules := { r1 with feeCap := 19999 }
+def r3 : Rules := { r2 with paymentCap := 149999 }
+def r4 : Rules := { r3 with dayCap := 299999 }
+def r5 : Rules := { r4 with monthCap := 999999 }
+def r6 : Rules := { r5 with allowRbf := false }
+def w7 : State := { tightRules r6 with window := { external := 19, internal := 20 } }
+def w8 : State := { tightRules r6 with window := { external := 19, internal := 19 } }
+def p9 : PayeeEntry := { limited with cap := some 99999 }
+def p10 : PayeeEntry := { p9 with dayCap := some 119999 }
+def p11 : PayeeEntry := { p10 with monthCap := some 399999 }
+def p12 : PayeeEntry := { p11 with coolingOff := 2 * day + 1 }
+
+def tighten (s : Setting) (post : State) : TraceStep :=
+  { op := .setRule s (clk now), out := .effectiveAt now, post, reserved := [] }
+
+/-- Each tightening is in force at once and changes nothing else. -/
+def t10_tighten_all : StateTrace :=
+  { name := "every_setting_tightened", init := e0
+    steps := [
+      tighten (.feeRateCap 24) (tightRules r1), tighten (.feeCap 19999) (tightRules r2),
+      tighten (.paymentCap 149999) (tightRules r3), tighten (.dayCap 299999) (tightRules r4),
+      tighten (.monthCap 999999) (tightRules r5), tighten (.allowRbf false) (tightRules r6),
+      tighten (.window .external 19) w7, tighten (.window .internal 19) w8,
+      tighten (.payeeCap "payee" (some 99999)) { w8 with payees := [p9] },
+      tighten (.payeeDayCap "payee" (some 119999)) { w8 with payees := [p10] },
+      tighten (.payeeMonthCap "payee" (some 399999)) { w8 with payees := [p11] },
+      tighten (.coolingOff "payee" (2 * day + 1)) { w8 with payees := [p12] }] }
+
 /-! ### Refusals that touch nothing -/
 
 def t0_refusals : StateTrace :=
@@ -668,8 +757,8 @@ def stateTraces : List StateTrace := [
   t5_depth, t5_void_frees, t5_mined_counts,
   t5_own_wins_together, t5_own_wins_after, t5_own_wins_before,
   t6_expiry, t6_order, t6_payee_cap,
-  t7_tally, t7_tally_held, t7_intent, t7_intent_release, t7_intent_added,
-  t8_self, t9_staggered, t0_refusals]
+  t7_tally, t7_tally_held, t7_tally_payee, t7_tally_reserved, t7_intent, t7_intent_release, t7_intent_added,
+  t8_self, t9_staggered, t10_loosen_all, t10_tighten_all, t0_refusals]
 
 /-! ## Stored ledgers -/
 
@@ -745,9 +834,9 @@ def ledgerCases : List LedgerDecodeCase := [
                    ⟨txD, true, false⟩] } },
   -- Version, status and flags.
   { name := "v0_unsupported", shared := true
-    doc := one (rawV2 txA "released") (shown txA) (v := 0), expect := none },
+    doc := { v3 (some []) with version := 0 }, expect := none },
   { name := "v4_unsupported", shared := true
-    doc := one (rawV2 txA "released") (shown txA) (v := 4), expect := none },
+    doc := { v3 (some []) with version := 4 }, expect := none },
   { name := "v1_held_and_voided", shared := true
     doc := one (rawV1 txA "held" true false) (hidden txA) (v := 1), expect := none },
   { name := "v1_held_and_mined", shared := true
@@ -771,6 +860,18 @@ def ledgerCases : List LedgerDecodeCase := [
     expect := some
       { approvals := [decoded txA .released], spent := [], givenOut := [bobScript, payeeScript]
         extras := [⟨txA, true, false⟩] } },
+  { name := "v3_every_status"
+    doc := { version := 3
+             approvals := [rawV2 txA "held", rawV2 txB "released", rawV2 txC "voided",
+                           rawV2 txD "mined"]
+             spent := [txOther], givenOut := some [bobScript]
+             extras := [hidden txA, shown txB, shown txC, shown txD] }
+    expect := some
+      { approvals := [decoded txA .held true, decoded txB .released, decoded txC .voided,
+                      decoded txD .mined]
+        spent := [txOther], givenOut := [bobScript]
+        extras := [⟨txA, false, false⟩, ⟨txB, true, false⟩, ⟨txC, true, false⟩,
+                   ⟨txD, true, false⟩] } },
   { name := "v3_nothing_given_out"
     doc := v3 (some []), expect := oneOut (decoded txA .released) true },
   { name := "v3_without_given_out"

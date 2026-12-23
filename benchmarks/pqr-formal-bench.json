@@ -23,7 +23,7 @@
     },
     {
       "id": "monetary-invariants",
-      "description": "Core Store-of-Value UTXO conservation, 21M cap, halving emission, and Merkle soundness proofs paired with Rust differential vectors."
+      "description": "Core Store-of-Value UTXO conservation, 21M cap, Testnet v0 emission schedule, and Merkle soundness proofs paired with Rust differential vectors."
     },
     {
       "id": "mersenne31",
@@ -170,14 +170,14 @@
       "description": "Prove duplicate UTXO inputs cannot be spent within a valid transaction."
     },
     {
-      "id": "monetary.epoch_subsidy_zero_after_33",
+      "id": "monetary.genesis_zero",
       "suite": "monetary-invariants",
       "tier": "T2",
       "est_tokens": 40000,
       "lean_package": "lean/monetary-invariants",
       "axioms_exe": "axioms",
-      "vector_export_exe": "export-vectors",
-      "verified_vectors_file": "vectors/verified_vectors.json",
+      "vector_export_exe": "export-emission-vectors",
+      "verified_vectors_file": "vectors/emission_vectors.json",
       "rust_crate": "crates/core-types",
       "locked_spec_files": [
         "lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean"
@@ -185,19 +185,79 @@
       "editable_proof_files": [
         "lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean"
       ],
-      "symbol": "MonetaryInvariants.epoch_subsidy_zero_after_33",
-      "statement_def": "MonetaryInvariants.EpochSubsidyZeroAfter33Stmt",
-      "description": "Prove block subsidy becomes identically zero after 33 halving epochs."
+      "symbol": "MonetaryInvariants.genesis_zero",
+      "statement_def": "MonetaryInvariants.GenesisZeroStmt",
+      "description": "Prove genesis has no supply and pays no subsidy."
     },
     {
-      "id": "monetary.cumulative_epoch_supply_le_cap",
+      "id": "monetary.supply_strict_cap",
+      "suite": "monetary-invariants",
+      "tier": "T2",
+      "est_tokens": 40000,
+      "lean_package": "lean/monetary-invariants",
+      "axioms_exe": "axioms",
+      "vector_export_exe": "export-emission-vectors",
+      "verified_vectors_file": "vectors/emission_vectors.json",
+      "rust_crate": "crates/core-types",
+      "locked_spec_files": [
+        "lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean"
+      ],
+      "editable_proof_files": [
+        "lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean"
+      ],
+      "symbol": "MonetaryInvariants.supply_strict_cap",
+      "statement_def": "MonetaryInvariants.SupplyStrictCapStmt",
+      "description": "Prove scheduled supply stays strictly below the 21M cap at every height."
+    },
+    {
+      "id": "monetary.supply_monotone",
+      "suite": "monetary-invariants",
+      "tier": "T2",
+      "est_tokens": 40000,
+      "lean_package": "lean/monetary-invariants",
+      "axioms_exe": "axioms",
+      "vector_export_exe": "export-emission-vectors",
+      "verified_vectors_file": "vectors/emission_vectors.json",
+      "rust_crate": "crates/core-types",
+      "locked_spec_files": [
+        "lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean"
+      ],
+      "editable_proof_files": [
+        "lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean"
+      ],
+      "symbol": "MonetaryInvariants.supply_monotone",
+      "statement_def": "MonetaryInvariants.SupplyMonotoneStmt",
+      "description": "Prove scheduled supply never decreases, so the subsidy subtraction cannot underflow."
+    },
+    {
+      "id": "monetary.supply_telescopes",
+      "suite": "monetary-invariants",
+      "tier": "T2",
+      "est_tokens": 40000,
+      "lean_package": "lean/monetary-invariants",
+      "axioms_exe": "axioms",
+      "vector_export_exe": "export-emission-vectors",
+      "verified_vectors_file": "vectors/emission_vectors.json",
+      "rust_crate": "crates/core-types",
+      "locked_spec_files": [
+        "lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean"
+      ],
+      "editable_proof_files": [
+        "lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean"
+      ],
+      "symbol": "MonetaryInvariants.supply_telescopes",
+      "statement_def": "MonetaryInvariants.SupplyTelescopesStmt",
+      "description": "Prove block subsidies add up to exactly the scheduled supply."
+    },
+    {
+      "id": "monetary.subsidy_almost_antitone",
       "suite": "monetary-invariants",
       "tier": "T2",
       "est_tokens": 50000,
       "lean_package": "lean/monetary-invariants",
       "axioms_exe": "axioms",
-      "vector_export_exe": "export-vectors",
-      "verified_vectors_file": "vectors/verified_vectors.json",
+      "vector_export_exe": "export-emission-vectors",
+      "verified_vectors_file": "vectors/emission_vectors.json",
       "rust_crate": "crates/core-types",
       "locked_spec_files": [
         "lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean"
@@ -205,19 +265,19 @@
       "editable_proof_files": [
         "lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean"
       ],
-      "symbol": "MonetaryInvariants.cumulative_epoch_supply_le_cap",
-      "statement_def": "MonetaryInvariants.CumulativeEpochSupplyLeCapStmt",
-      "description": "Prove cumulative epoch supply is bounded by the hard cap across all epochs."
+      "symbol": "MonetaryInvariants.subsidy_almost_antitone",
+      "statement_def": "MonetaryInvariants.SubsidyAlmostAntitoneStmt",
+      "description": "Prove a later subsidy exceeds an earlier one by at most one atom after genesis."
     },
     {
-      "id": "monetary.cumulative_block_supply_eq_partial",
+      "id": "monetary.dyadic_milestones",
       "suite": "monetary-invariants",
       "tier": "T2",
-      "est_tokens": 60000,
+      "est_tokens": 40000,
       "lean_package": "lean/monetary-invariants",
       "axioms_exe": "axioms",
-      "vector_export_exe": "export-vectors",
-      "verified_vectors_file": "vectors/verified_vectors.json",
+      "vector_export_exe": "export-emission-vectors",
+      "verified_vectors_file": "vectors/emission_vectors.json",
       "rust_crate": "crates/core-types",
       "locked_spec_files": [
         "lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean"
@@ -225,19 +285,19 @@
       "editable_proof_files": [
         "lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean"
       ],
-      "symbol": "MonetaryInvariants.cumulative_block_supply_eq_partial",
-      "statement_def": null,
-      "description": "Prove block-by-block cumulative supply equals the closed-form epoch plus partial-epoch formula."
+      "symbol": "MonetaryInvariants.dyadic_milestones",
+      "statement_def": "MonetaryInvariants.DyadicMilestonesStmt",
+      "description": "Prove the exact halfway milestones S(K(2^n - 1)) = C - C/2^n for n = 1..14."
     },
     {
-      "id": "monetary.cumulative_block_supply_le_cap",
+      "id": "monetary.u64_plateau",
       "suite": "monetary-invariants",
       "tier": "T2",
       "est_tokens": 50000,
       "lean_package": "lean/monetary-invariants",
       "axioms_exe": "axioms",
-      "vector_export_exe": "export-vectors",
-      "verified_vectors_file": "vectors/verified_vectors.json",
+      "vector_export_exe": "export-emission-vectors",
+      "verified_vectors_file": "vectors/emission_vectors.json",
       "rust_crate": "crates/core-types",
       "locked_spec_files": [
         "lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean"
@@ -245,9 +305,69 @@
       "editable_proof_files": [
         "lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean"
       ],
-      "symbol": "MonetaryInvariants.cumulative_block_supply_le_cap",
-      "statement_def": "MonetaryInvariants.CumulativeBlockSupplyLeCapStmt",
-      "description": "Prove cumulative block supply at any height never exceeds the hard cap."
+      "symbol": "MonetaryInvariants.u64_plateau",
+      "statement_def": "MonetaryInvariants.U64PlateauStmt",
+      "description": "Prove the last positive u64 subsidy and the zero plateau after it."
+    },
+    {
+      "id": "monetary.final_plateau",
+      "suite": "monetary-invariants",
+      "tier": "T2",
+      "est_tokens": 50000,
+      "lean_package": "lean/monetary-invariants",
+      "axioms_exe": "axioms",
+      "vector_export_exe": "export-emission-vectors",
+      "verified_vectors_file": "vectors/emission_vectors.json",
+      "rust_crate": "crates/core-types",
+      "locked_spec_files": [
+        "lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean"
+      ],
+      "editable_proof_files": [
+        "lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean"
+      ],
+      "symbol": "MonetaryInvariants.final_plateau",
+      "statement_def": "MonetaryInvariants.FinalPlateauStmt",
+      "description": "Prove the last positive subsidy over all heights and the zero plateau after it."
+    },
+    {
+      "id": "monetary.quotient_check",
+      "suite": "monetary-invariants",
+      "tier": "T2",
+      "est_tokens": 40000,
+      "lean_package": "lean/monetary-invariants",
+      "axioms_exe": "axioms",
+      "vector_export_exe": "export-emission-vectors",
+      "verified_vectors_file": "vectors/emission_vectors.json",
+      "rust_crate": "crates/core-types",
+      "locked_spec_files": [
+        "lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean"
+      ],
+      "editable_proof_files": [
+        "lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean"
+      ],
+      "symbol": "MonetaryInvariants.quotient_check",
+      "statement_def": "MonetaryInvariants.QuotientCheckStmt",
+      "description": "Prove the division-free inequality accepts exactly the scheduled supply."
+    },
+    {
+      "id": "monetary.intermediate_width",
+      "suite": "monetary-invariants",
+      "tier": "T2",
+      "est_tokens": 40000,
+      "lean_package": "lean/monetary-invariants",
+      "axioms_exe": "axioms",
+      "vector_export_exe": "export-emission-vectors",
+      "verified_vectors_file": "vectors/emission_vectors.json",
+      "rust_crate": "crates/core-types",
+      "locked_spec_files": [
+        "lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean"
+      ],
+      "editable_proof_files": [
+        "lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean"
+      ],
+      "symbol": "MonetaryInvariants.intermediate_width",
+      "statement_def": "MonetaryInvariants.IntermediateWidthStmt",
+      "description": "Prove the product and divisor fit 115 and 65 bits for every u64 height."
     },
     {
       "id": "monetary.merkle_completeness",

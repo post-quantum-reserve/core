@@ -1,7 +1,7 @@
 //! The append-only block archive: the lasting copy of every block, in plain files that need no
 //! database to read (#86 §2, RFC-006 §6.1).
 //!
-//! # Format, version 1
+//! # Format, version 2
 //!
 //! The archive is a directory of segments `blk00000.dat`, `blk00001.dat` and so on. All integers
 //! are little-endian and every checksum is CRC-32C.
@@ -12,7 +12,8 @@
 //!   8  format version, u32
 //!  12  segment number, u32
 //!  16  genesis ID of the network, 32 bytes
-//!  48  final length in bytes of the segment before this one, u64, 0 in the first segment
+//!  48  final length in bytes of the segment before this one, u32, 0 in the first segment
+//!  52  last checksum in the segment before this one, u32, 0 in the first segment
 //!  56  checksum of bytes 0..56
 //!
 //! record = record header (16 bytes), block, checksum (4 bytes)
@@ -21,12 +22,23 @@
 //!   8  block length n in bytes, u32, 1 to 2,097,152
 //!  12  header checksum, of: segment number u32, record offset u64, header bytes 0..12
 //!  16  the block, n bytes
-//!  16+n  checksum of bytes 0..16+n
+//!  16+n  checksum of: the 4 bytes before the record, bytes 0..16+n
 //! ```
 //!
 //! The header checksum covers the record's own position, which is not stored. Bytes inside a
 //! block therefore cannot pass for a record header unless they were made for the exact offset
 //! where they landed.
+//!
+//! # One checksum for the whole archive so far
+//!
+//! The 4 bytes before a record are themselves a checksum: that of the record before it, or of the
+//! segment header, which holds the last one of the previous segment. Each record's checksum thus
+//! depends on every record before it. Whoever keeps a [`RecordMark`] can tell later, from that one
+//! record, that all records up to it are still the same ones in the same order. Two archives that
+//! differ have the same checksum only by chance, about once in billions. It guards against mixed-up
+//! files, not against files changed on purpose.
+//!
+//! Version 1 had no such link. It was never deployed, and its archives are refused.
 //!
 //! # Interrupted writes and corruption
 //!
@@ -44,7 +56,6 @@ use crate::crc32c::crc32c;
 use crate::error::StoreError;
 use crate::fs::ArchiveFs;
 use std::fmt;
-use std::ops::Range;
 
 /// Longest block the archive stores: the Testnet v0 `B_MAX`, which bounds a valid block's wire
 /// bytes (`rfcs/specs/wave2-tier1-consensus.md` §4.5).
@@ -53,7 +64,7 @@ pub const MAX_BLOCK_BYTES: usize = 2_097_152;
 /// Segment size at which the archive starts a new file: 128 MiB.
 pub const DEFAULT_SEGMENT_BYTES: u64 = 128 * 1024 * 1024;
 
-const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 2;
 const SEGMENT_MAGIC: &[u8; 8] = b"PQRBLOCK";
 const SEGMENT_HEADER: usize = 60;
 const RECORD_MAGIC: &[u8; 4] = b"PQRB";
@@ -86,15 +97,21 @@ impl fmt::Display for Position {
     }
 }
 
+/// Names a record and, through its checksum, everything in the archive before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordMark {
+    pub start: Position,
+    /// Where the record after this one starts, or will start.
+    pub end: Position,
+    pub checksum: u32,
+}
+
 /// A block read back from the archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
-    /// Where the record starts. This differs from the position asked for when that was the end of
-    /// a segment.
-    pub at: Position,
+    /// Its start differs from the position asked for when that was the end of a segment.
+    pub mark: RecordMark,
     pub block: Vec<u8>,
-    /// Where the record after this one starts, or will start.
-    pub next: Position,
 }
 
 /// Why the bytes at some offset are not a complete record.
@@ -104,6 +121,27 @@ struct Damage {
     could_be_torn: bool,
 }
 
+/// What a segment's header repeats of the segment before it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SegmentEnd {
+    len: u32,
+    /// The last 4 bytes.
+    checksum: u32,
+}
+
+impl SegmentEnd {
+    /// For the first segment.
+    const NONE: SegmentEnd = SegmentEnd {
+        len: 0,
+        checksum: 0,
+    };
+
+    fn new(end: Position, checksum: u32) -> Result<SegmentEnd, StoreError> {
+        let len = u32::try_from(end.offset).map_err(|_| corrupt(end, "the segment is too long"))?;
+        Ok(SegmentEnd { len, checksum })
+    }
+}
+
 /// The block archive in one directory.
 #[derive(Debug)]
 pub struct BlockArchive<F> {
@@ -111,15 +149,17 @@ pub struct BlockArchive<F> {
     genesis_id: [u8; 32],
     segment_bytes: u64,
     end: Position,
+    /// The checksum in the 4 bytes before `end`.
+    last_checksum: u32,
     needs_reopen: bool,
 }
 
 impl<F: ArchiveFs> BlockArchive<F> {
     /// Opens the archive of the network with this genesis ID, creating it if `fs` holds none.
     ///
-    /// `durable` is where the last record that the caller relies on starts and ends, if it knows
-    /// one. Opening fails and changes nothing unless a good record fills exactly that range, so
-    /// a position from another archive cannot make it cut off a good record. The last segment is
+    /// `durable` is the last record that the caller relies on, if it knows one. Opening fails and
+    /// changes nothing unless that record is here with the same records before it, so whatever
+    /// the caller knows about another archive is never applied to this one. The last segment is
     /// only checked from there, and everything else is checked as it is read.
     ///
     /// Everything before the returned archive's `end` is on disk, including a record that an
@@ -128,13 +168,14 @@ impl<F: ArchiveFs> BlockArchive<F> {
         fs: F,
         genesis_id: [u8; 32],
         segment_bytes: u64,
-        durable: Option<Range<Position>>,
+        durable: Option<RecordMark>,
     ) -> Result<Self, StoreError> {
         let mut archive = BlockArchive {
             fs,
             genesis_id,
             segment_bytes,
             end: Position::START,
+            last_checksum: 0,
             needs_reopen: false,
         };
         let count = archive.count_segments()?;
@@ -142,18 +183,12 @@ impl<F: ArchiveFs> BlockArchive<F> {
             if let Some(record) = durable {
                 return Err(corrupt(record.start, "the archive is missing"));
             }
-            archive.create_segment(0, 0)?;
+            archive.create_segment(0, SegmentEnd::NONE)?;
             return Ok(archive);
         };
         // This check comes first, so that nothing is changed if it fails.
         if let Some(record) = &durable {
-            if !archive.holds_record(record, last)? {
-                return Err(corrupt(
-                    record.start,
-                    "no good record fills the range known to be durable: \
-                     it is damaged, or the range is from another archive",
-                ));
-            }
+            archive.check_durable(record, last)?;
         }
         let durable_end = durable.map(|record| record.end);
         for segment in 0..last {
@@ -170,12 +205,12 @@ impl<F: ArchiveFs> BlockArchive<F> {
         self.end
     }
 
-    /// Adds a block and returns the position of its record.
+    /// Adds a block and returns the mark of its record.
     ///
     /// The record is durable when this returns, so an index may refer to it from then on. After
     /// an I/O error the archive refuses more blocks until reopened, and may then turn out to hold
     /// this one after all.
-    pub fn append(&mut self, block: &[u8]) -> Result<Position, StoreError> {
+    pub fn append(&mut self, block: &[u8]) -> Result<RecordMark, StoreError> {
         if self.needs_reopen {
             return Err(StoreError::NeedsReopen);
         }
@@ -184,23 +219,32 @@ impl<F: ArchiveFs> BlockArchive<F> {
         }
         let bytes = (RECORD_HEADER + block.len() + CHECKSUM) as u64;
         let is_first = self.end.offset == SEGMENT_HEADER as u64;
-        if !is_first && self.end.offset + bytes > self.segment_bytes {
+        // The next segment's header has 32 bits for the length of this one.
+        let limit = self.segment_bytes.min(u32::MAX.into());
+        if !is_first && self.end.offset + bytes > limit {
             let segment = self.end.segment.checked_add(1).ok_or_else(|| {
                 StoreError::Io(std::io::Error::other(
                     "the archive has no segment numbers left",
                 ))
             })?;
-            self.create_segment(segment, self.end.offset)?;
+            let previous = SegmentEnd::new(self.end, self.last_checksum)?;
+            self.create_segment(segment, previous)?;
         }
-        let at = self.end;
-        self.write_durably(at, &encode_record(at, block))?;
+        let start = self.end;
+        let (record, checksum) = encode_record(start, self.last_checksum, block);
+        self.write_durably(start, &record)?;
         self.end.offset += bytes;
-        Ok(at)
+        self.last_checksum = checksum;
+        Ok(RecordMark {
+            start,
+            end: self.end,
+            checksum,
+        })
     }
 
     /// Reads the record at `at`, or returns `None` at the end of the archive.
     ///
-    /// Start at [`Position::START`] and follow [`Record::next`] to visit every block. `at` must be
+    /// Start at [`Position::START`] and follow [`RecordMark::end`] to visit every block. `at` must be
     /// a position this archive gave out.
     pub fn read(&self, at: Position) -> Result<Option<Record>, StoreError> {
         let mut at = at;
@@ -211,14 +255,7 @@ impl<F: ArchiveFs> BlockArchive<F> {
                 continue;
             }
             return match self.parse_record(at, len)? {
-                Ok(block) => {
-                    let bytes = (RECORD_HEADER + block.len() + CHECKSUM) as u64;
-                    let next = Position {
-                        offset: at.offset + bytes,
-                        ..at
-                    };
-                    Ok(Some(Record { at, block, next }))
-                }
+                Ok(record) => Ok(Some(record)),
                 Err(damage) => Err(corrupt(at, damage.reason)),
             };
         }
@@ -259,9 +296,9 @@ impl<F: ArchiveFs> BlockArchive<F> {
         Ok(count)
     }
 
-    /// Creates or resets a segment without records and makes it the last one. `previous_len` is
-    /// the length of the segment before it.
-    fn create_segment(&mut self, segment: u32, previous_len: u64) -> Result<(), StoreError> {
+    /// Creates or resets a segment without records and makes it the last one. `previous` is
+    /// the end of the segment before it.
+    fn create_segment(&mut self, segment: u32, previous: SegmentEnd) -> Result<(), StoreError> {
         let name = segment_name(segment);
         if !self.fs.list()?.contains(&name) {
             if let Err(e) = self.fs.create(&name) {
@@ -270,7 +307,7 @@ impl<F: ArchiveFs> BlockArchive<F> {
             }
         }
         let start = Position { segment, offset: 0 };
-        let header = encode_segment_header(segment, &self.genesis_id, previous_len);
+        let (header, checksum) = encode_segment_header(segment, &self.genesis_id, previous);
         self.write_durably(start, &header)?;
         // The file's name must be durable before any index refers to a record in it.
         if let Err(e) = self.fs.sync_dir() {
@@ -278,6 +315,7 @@ impl<F: ArchiveFs> BlockArchive<F> {
             return Err(e.into());
         }
         self.end = Position::first_in(segment);
+        self.last_checksum = checksum;
         Ok(())
     }
 
@@ -317,25 +355,28 @@ impl<F: ArchiveFs> BlockArchive<F> {
         // can be a segment whose creation was interrupted.
         if !created && len <= SEGMENT_HEADER as u64 && self.read_segment_header(segment)?.is_none()
         {
-            return self.create_segment(segment, self.previous_len(segment)?);
+            return self.create_segment(segment, self.end_before(segment)?);
         }
         self.check_segment_header(segment)?;
 
         self.end = floor.max(Position::first_in(segment));
+        self.last_checksum = self.checksum_before(self.end)?;
         let mut newest = None;
         while self.end.offset < len {
             match self.parse_record(self.end, len)? {
-                Ok(block) => {
-                    newest = Some((self.end, encode_record(self.end, &block)));
-                    self.end.offset += (RECORD_HEADER + block.len() + CHECKSUM) as u64;
+                Ok(Record { mark, block }) => {
+                    let (data, _) = encode_record(mark.start, self.last_checksum, &block);
+                    newest = Some((mark.start, data));
+                    self.end = mark.end;
+                    self.last_checksum = mark.checksum;
                 }
                 Err(damage) if damage.could_be_torn => break,
                 Err(damage) => return Err(corrupt(self.end, damage.reason)),
             }
         }
         if self.end == Position::first_in(segment) {
-            let previous_len = self.previous_len(segment)?;
-            let header = encode_segment_header(segment, &self.genesis_id, previous_len);
+            let previous = self.end_before(segment)?;
+            let (header, _) = encode_segment_header(segment, &self.genesis_id, previous);
             newest = Some((Position { segment, offset: 0 }, header));
         }
         // An earlier process may have stopped before it synced its newest write. A sync alone
@@ -350,27 +391,51 @@ impl<F: ArchiveFs> BlockArchive<F> {
         Ok(())
     }
 
-    /// Whether a good record fills exactly this range of an archive whose last segment is `last`.
-    fn holds_record(&self, range: &Range<Position>, last: u32) -> Result<bool, StoreError> {
-        let Range { start, end } = *range;
-        if start.segment != end.segment
-            || end.segment > last
-            || self.fs.len(&segment_name(end.segment))? < end.offset
-        {
-            return Ok(false);
+    /// Fails unless an archive whose last segment is `last` holds exactly this record.
+    fn check_durable(&self, mark: &RecordMark, last: u32) -> Result<(), StoreError> {
+        let RecordMark { start, end, .. } = *mark;
+        let in_range = start.segment == end.segment
+            && end.segment <= last
+            && self.fs.len(&segment_name(end.segment))? >= end.offset;
+        let found = if in_range {
+            self.parse_record(start, end.offset)?.ok()
+        } else {
+            None
+        };
+        match found {
+            Some(record) if record.mark == *mark => Ok(()),
+            // A good record in the same place, so nothing is damaged here.
+            Some(record) if record.mark.end == end => {
+                Err(StoreError::IndexCorrupt("it belongs to another archive"))
+            }
+            _ => Err(corrupt(
+                start,
+                "no good record fills the range known to be durable: \
+                 it is damaged, or the range is from another archive",
+            )),
         }
-        let record = self.parse_record(start, end.offset)?;
-        Ok(record.is_ok_and(|block| {
-            start.offset + (RECORD_HEADER + block.len() + CHECKSUM) as u64 == end.offset
-        }))
     }
 
-    /// Length of the segment before this one, or 0 for the first.
-    fn previous_len(&self, segment: u32) -> Result<u64, StoreError> {
-        match segment.checked_sub(1) {
-            Some(previous) => Ok(self.fs.len(&segment_name(previous))?),
-            None => Ok(0),
+    /// The end of the segment before this one.
+    fn end_before(&self, segment: u32) -> Result<SegmentEnd, StoreError> {
+        let Some(segment) = segment.checked_sub(1) else {
+            return Ok(SegmentEnd::NONE);
+        };
+        let offset = self.fs.len(&segment_name(segment))?;
+        let end = Position { segment, offset };
+        SegmentEnd::new(end, self.checksum_before(end)?)
+    }
+
+    /// The checksum that ends at `at`, which is where a record starts or a segment ends.
+    fn checksum_before(&self, at: Position) -> Result<u32, StoreError> {
+        if at.offset < SEGMENT_HEADER as u64 {
+            return Err(corrupt(at, "the segment header is cut short"));
         }
+        let mut checksum = [0; CHECKSUM];
+        let offset = at.offset - CHECKSUM as u64;
+        self.fs
+            .read_at(&segment_name(at.segment), offset, &mut checksum)?;
+        Ok(u32::from_le_bytes(checksum))
     }
 
     /// The segment's header, or `None` if it is cut short or damaged.
@@ -406,19 +471,18 @@ impl<F: ArchiveFs> BlockArchive<F> {
             found.copy_from_slice(&header[16..48]);
             return Err(StoreError::WrongNetwork { found });
         }
-        let mut previous_len = [0; 8];
-        previous_len.copy_from_slice(&header[48..56]);
-        if u64::from_le_bytes(previous_len) != self.previous_len(segment)? {
-            return Err(corrupt(
-                at,
-                "the segment before this one has changed its length",
-            ));
+        let previous = SegmentEnd {
+            len: read_u32(&header, 48),
+            checksum: read_u32(&header, 52),
+        };
+        if previous != self.end_before(segment)? {
+            return Err(corrupt(at, "the segment before this one has changed"));
         }
         Ok(())
     }
 
-    /// Reads the block at `at` in a segment of `len` bytes, or says what is wrong with it.
-    fn parse_record(&self, at: Position, len: u64) -> Result<Result<Vec<u8>, Damage>, StoreError> {
+    /// Reads the record at `at` in a segment of `len` bytes, or says what is wrong with it.
+    fn parse_record(&self, at: Position, len: u64) -> Result<Result<Record, Damage>, StoreError> {
         let damage = |reason, could_be_torn| {
             Ok(Err(Damage {
                 reason,
@@ -429,6 +493,9 @@ impl<F: ArchiveFs> BlockArchive<F> {
         let Some(left) = len.checked_sub(at.offset) else {
             return damage("position is past the end of the segment", false);
         };
+        if at.offset < SEGMENT_HEADER as u64 {
+            return damage("position is inside the segment header", false);
+        }
         if left < RECORD_HEADER as u64 {
             return damage("the record header is cut short", true);
         }
@@ -457,10 +524,19 @@ impl<F: ArchiveFs> BlockArchive<F> {
             .read_at(&name, at.offset + RECORD_HEADER as u64, &mut block)?;
         let checksum = read_u32(&block, block_len);
         block.truncate(block_len);
-        if checksum != crc32c(&[&header, &block]) {
+        if checksum != record_checksum(self.checksum_before(at)?, &header, &block) {
             return damage("the record does not match its checksum", record_len == left);
         }
-        Ok(Ok(block))
+        let end = Position {
+            offset: at.offset + record_len,
+            ..at
+        };
+        let mark = RecordMark {
+            start: at,
+            end,
+            checksum,
+        };
+        Ok(Ok(Record { mark, block }))
     }
 
     /// Whether a good record header starts anywhere in the `left` bytes after `at`.
@@ -496,15 +572,22 @@ fn read_u32(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(value)
 }
 
-fn encode_segment_header(segment: u32, genesis_id: &[u8; 32], previous_len: u64) -> Vec<u8> {
+/// Returns the header and its checksum, which is also its last 4 bytes.
+fn encode_segment_header(
+    segment: u32,
+    genesis_id: &[u8; 32],
+    previous: SegmentEnd,
+) -> (Vec<u8>, u32) {
     let mut out = Vec::with_capacity(SEGMENT_HEADER);
     out.extend_from_slice(SEGMENT_MAGIC);
     out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
     out.extend_from_slice(&segment.to_le_bytes());
     out.extend_from_slice(genesis_id);
-    out.extend_from_slice(&previous_len.to_le_bytes());
-    out.extend_from_slice(&crc32c(&[&out]).to_le_bytes());
-    out
+    out.extend_from_slice(&previous.len.to_le_bytes());
+    out.extend_from_slice(&previous.checksum.to_le_bytes());
+    let checksum = crc32c(&[&out]);
+    out.extend_from_slice(&checksum.to_le_bytes());
+    (out, checksum)
 }
 
 fn record_header_checksum(at: Position, first_12_bytes: &[u8]) -> u32 {
@@ -520,14 +603,20 @@ fn is_record_header(at: Position, header: &[u8]) -> bool {
         && read_u32(header, 12) == record_header_checksum(at, &header[..12])
 }
 
-/// The caller has checked the block's length.
-fn encode_record(at: Position, block: &[u8]) -> Vec<u8> {
+/// `previous` is the checksum just before the record.
+fn record_checksum(previous: u32, header: &[u8], block: &[u8]) -> u32 {
+    crc32c(&[&previous.to_le_bytes(), header, block])
+}
+
+/// Returns the record and its checksum. The caller has checked the block's length.
+fn encode_record(at: Position, previous: u32, block: &[u8]) -> (Vec<u8>, u32) {
     let mut out = Vec::with_capacity(RECORD_HEADER + block.len() + CHECKSUM);
     out.extend_from_slice(RECORD_MAGIC);
     out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
     out.extend_from_slice(&(block.len() as u32).to_le_bytes());
     out.extend_from_slice(&record_header_checksum(at, &out).to_le_bytes());
     out.extend_from_slice(block);
-    out.extend_from_slice(&crc32c(&[&out]).to_le_bytes());
-    out
+    let checksum = record_checksum(previous, &out[..RECORD_HEADER], block);
+    out.extend_from_slice(&checksum.to_le_bytes());
+    (out, checksum)
 }
