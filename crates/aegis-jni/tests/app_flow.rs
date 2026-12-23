@@ -2204,9 +2204,11 @@ fn a_built_payment_refused_later_gives_no_evidence_against_the_computer() {
             ask = ask.replace("Alice", "Bob").replace(ALICE_SCRIPT, BOB_SCRIPT);
         }
         let b = app.build(&ask, &c, NOW);
-        let intended = aegis_jni::app::parse_intended(&b["intended"].to_string()).unwrap().filter(|_| built);
+        // A scanned payment can have a typed payee and amount, but no exact address.
+        let mut intended = aegis_jni::app::parse_intended(&b["intended"].to_string()).unwrap().unwrap();
+        intended.script = intended.script.filter(|_| built);
         let psbt = unhex(b["psbt"].as_str().unwrap()).unwrap();
-        let r = app.confirm_shown(&mut m, &psbt, &c, NOW, intended, Some(if hold { "WAIT" } else { "MATCH" }));
+        let r = app.confirm_shown(&mut m, &psbt, &c, NOW, Some(intended), Some(if hold { "WAIT" } else { "MATCH" }));
         assert_eq!(r["result"], if hold { "held" } else { "show" }, "{r}");
         let id = r["txid"].as_str().unwrap().to_string();
         let t = if hold { NOW + DAY + 3600 } else { NOW + 600 };
