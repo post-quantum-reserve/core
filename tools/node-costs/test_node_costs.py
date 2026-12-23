@@ -332,7 +332,7 @@ class TestNodeStorageAndSyncFormulas(unittest.TestCase):
 
         expected_raw_total = 47_383_736_400 + 98_167_804_212 + 357_652_936 + 92
         self.assertEqual(st10["index_redb_total"]["raw_total_bytes"], expected_raw_total)
-        # ceil(145,909,193,640 * 154 / 100) = 224,700,158_206 B
+        # ceil(145,909,193,640 * 154 / 100) = 224,700,158,206 B
         self.assertEqual(st10["index_redb_total"]["redb_compacted_est_bytes"], 224_700_158_206)
 
         # Step 3 sync check on same 10-year horizon:
