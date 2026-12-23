@@ -92,6 +92,11 @@ fn quotient_check_holds_through_year_one_and_across_u64() {
         z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
         check_height((z ^ (z >> 31)) >> (i % 64));
     }
+
+    // `h + K` divides `C * K - 1` here, so the remainder is one below the divisor and adding even
+    // 1 to the numerator gives a wrong supply. No other `u64` height exposes an offset of 1.
+    check_height(94_333_737_591_958_793);
+    assert_eq!(scheduled_supply_after(94_333_737_591_958_793), 2_099_999_999_941_456);
 }
 
 /// The +128 variant from #142 agrees with all 21 anchors and pays one atom a block early at 6,253.

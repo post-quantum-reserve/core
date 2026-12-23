@@ -155,38 +155,65 @@ class ProofInventoryTests(unittest.TestCase):
         header, *entries = inventory.split("\n      - id: ")
         self.assertRegex(header, r"(?m)^    inputs_export_exe: export-inputs$")
         self.assertRegex(header, r"(?m)^    verified_inputs_file: vectors/aegis_checker_inputs\.json$")
+        self.assertRegex(header, r"(?m)^    lifecycle_traces_export_exe: export-lifecycle-traces$")
+        self.assertRegex(
+            header,
+            r"(?m)^    verified_lifecycle_traces_file: vectors/aegis_lifecycle_traces\.json$",
+        )
         inputs = json.loads(read("vectors/aegis_checker_inputs.json"))
         for key in ("p01_vectors", "rule_vectors"):
             self.assertIsInstance(inputs.get(key), list)
             self.assertTrue(inputs[key])
+        traces = json.loads(read("vectors/aegis_lifecycle_traces.json"))
+        self.assertTrue(traces["state_traces"])
+        for key in ("ledger_decode_cases", "commit_auth_cases", "vault_traces"):
+            self.assertTrue(traces["persistence_traces"][key])
 
-        expected_pairs = []
+        # Each statement must be declared in exactly one locked spec file.
+        locked = header.split("    locked_spec_files:\n")[1].split("    editable_proof_files:")[0]
+        spec_paths = re.findall(r"- (\S+Spec\.lean)", locked)
+        self.assertEqual(len(spec_paths), 4)
+        declared = {}
+        for path in spec_paths:
+            source = read(path)
+            namespace = re.search(r"(?m)^namespace (\S+)$", source)[1]
+            for name in re.findall(r"(?m)^def (\w+Stmt) : Prop :=", source):
+                self.assertNotIn(f"{namespace}.{name}", declared)
+                declared[f"{namespace}.{name}"] = f"AegisChecker.{Path(path).stem}"
+
+        expected_triples = []
         for entry in entries:
             fields = dict(line.strip().split(": ", 1) for line in entry.splitlines()[1:]
                           if line.startswith("        "))
             if fields.get("spec_locked") != "false":
-                expected_pairs.append((fields["symbol"], fields["statement_def"]))
-        self.assertTrue(expected_pairs)
+                stmt = fields["statement_def"]
+                expected_triples.append((fields["symbol"], stmt, declared[stmt]))
+        self.assertEqual(len(expected_triples), 20)
+        self.assertCountEqual([stmt for _, stmt, _ in expected_triples], declared)
 
         axioms_src = read("lean/aegis-checker/Axioms.lean")
         axioms_code = re.sub(r"--[^\n]*", "", re.sub(r"/-.*?-/", "", axioms_src, flags=re.DOTALL))
-        self.assertIn("def lockedSpecModule : Name := `AegisChecker.RulesSpec", axioms_code)
-        bound_pairs = re.findall(r"\(`([A-Za-z0-9_.]+),\s*`([A-Za-z0-9_.]+)\)", axioms_code)
-        self.assertEqual(bound_pairs, expected_pairs)
+        modules = axioms_code.split("def lockedSpecModules : List Name := [")[1].split("]")[0]
+        self.assertEqual(
+            re.findall(r"`([A-Za-z0-9_.]+)", modules),
+            [f"AegisChecker.{Path(path).stem}" for path in spec_paths],
+        )
+        triple = r"\(`([A-Za-z0-9_.]+),\s*`([A-Za-z0-9_.]+),\s*`([A-Za-z0-9_.]+)\)"
+        self.assertEqual(re.findall(triple, axioms_code), expected_triples)
         commented_sample = re.sub(
             r"--[^\n]*",
             "",
-            "-- (`Aegis.Checker.waiver, `Aegis.Checker.WaiverStmt)\n" + axioms_code,
+            "-- (`Aegis.Checker.waiver, `Aegis.Checker.WaiverStmt, `AegisChecker.RulesSpec)\n"
+            + axioms_code,
         )
-        self.assertEqual(
-            re.findall(r"\(`([A-Za-z0-9_.]+),\s*`([A-Za-z0-9_.]+)\)", commented_sample),
-            expected_pairs,
-        )
+        self.assertEqual(re.findall(triple, commented_sample), expected_triples)
+        self.assertIn("def exemptFromRefutation : List (Name × String) := []", axioms_code)
 
         workflow = read(".github/workflows/ci-gates.yml")
         for exe, vec_file in (
             ("export-vectors", "vectors/aegis_checker_vectors.json"),
             ("export-inputs", "vectors/aegis_checker_inputs.json"),
+            ("export-lifecycle-traces", "vectors/aegis_lifecycle_traces.json"),
         ):
             self.assertIn(f"lake exe {exe}", workflow)
             self.assertIn(f"diff -u {vec_file}", workflow)
@@ -318,11 +345,19 @@ class ProofInventoryTests(unittest.TestCase):
             self.assertEqual(control.returncode, 0, control.stderr)
             check = dst_pkg / "AxiomCheck.lean"
             original = check.read_text(encoding="utf-8")
-            target = "#print axioms Aegis.Checker.statements_nonvacuous\n"
-            self.assertIn(target, original)
+            stripped = original
+            for name in (
+                "Aegis.Checker.statements_nonvacuous",
+                "Aegis.Approval.approval_statements_nonvacuous",
+                "Aegis.Accounting.accounting_statements_nonvacuous",
+                "Aegis.Persistence.persistence_statements_nonvacuous",
+            ):
+                target = f"#print axioms {name}\n"
+                self.assertEqual(original.count(target), 1)
+                stripped = stripped.replace(target, "", 1)
             # The refutations still exist and still build, but nothing audited
             # states them, so the locked statements count as unrefuted.
-            check.write_text(original.replace(target, "", 1), encoding="utf-8")
+            check.write_text(stripped, encoding="utf-8")
             build = subprocess.run(
                 [lake, "build"], cwd=dst_pkg, capture_output=True, text=True, check=False
             )
@@ -332,20 +367,32 @@ class ProofInventoryTests(unittest.TestCase):
             )
             self.assertNotEqual(audit.returncode, 0, "lake exe axioms accepted unrefuted locked statements")
             # Every locked statement is reported, not only the first or one.
-            locked = {
-                "MatchIffNoFindingsStmt": "MatchIffNoFindingsFor",
-                "RejectDominatesStmt": "RejectDominatesFor",
-                "WaitOnlyStmt": "WaitOnlyFor",
-                "WaiverStmt": "WaiverFor",
-                "MatchOutputsStmt": "MatchOutputsFor",
-                "MatchAmountsStmt": "MatchAmountsFor",
-                "MatchSilentFieldsStmt": "MatchSilentFieldsFor",
-                "MatchPayeeAmountsStmt": "MatchPayeeAmountsFor",
-            }
-            for stmt, pred in locked.items():
+            locked = [
+                "Aegis.Checker.MatchIffNoFindings",
+                "Aegis.Checker.RejectDominates",
+                "Aegis.Checker.WaitOnly",
+                "Aegis.Checker.Waiver",
+                "Aegis.Checker.MatchOutputs",
+                "Aegis.Checker.MatchAmounts",
+                "Aegis.Checker.MatchSilentFields",
+                "Aegis.Checker.MatchPayeeAmounts",
+                "Aegis.Approval.InitialGate",
+                "Aegis.Approval.TransitionSafety",
+                "Aegis.Approval.ClockDiscipline",
+                "Aegis.Accounting.StoreAtomicityAndInvariants",
+                "Aegis.Accounting.ShowQrSoundness",
+                "Aegis.Accounting.WaitHoldAndPrecedence",
+                "Aegis.Accounting.RollingAccountingAndLoosening",
+                "Aegis.Accounting.OperationEffects",
+                "Aegis.Accounting.Protections",
+                "Aegis.Persistence.LedgerDecodingStrictness",
+                "Aegis.Persistence.UnauthenticatedCommitPrefix",
+                "Aegis.Persistence.TwoPhaseVaultCrashAndRollback",
+            ]
+            self.assertEqual(len(locked), 20)
+            for name in locked:
                 self.assertIn(
-                    f"Aegis.Checker.{stmt}: no audited theorem proves "
-                    f"¬ Aegis.Checker.{pred} for another candidate",
+                    f"{name}Stmt: no audited theorem proves ¬ {name}For for another candidate",
                     audit.stderr,
                 )
             self.assertEqual(audit.stderr.count("no audited theorem proves"), len(locked))

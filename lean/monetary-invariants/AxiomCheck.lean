@@ -16,7 +16,7 @@ import MonetaryInvariants
 -- Refutations of nearby false claims (L-261216-qzii)
 #print axioms MonetaryInvariants.shifted_schedule_pays_genesis
 #print axioms MonetaryInvariants.strict_cap_is_tight
-#print axioms MonetaryInvariants.supply_not_constant
+#print axioms MonetaryInvariants.supply_not_strictly_monotone
 #print axioms MonetaryInvariants.telescoping_needs_first_block
 #print axioms MonetaryInvariants.subsidy_not_antitone
 #print axioms MonetaryInvariants.almost_antitone_needs_positive_height

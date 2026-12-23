@@ -170,9 +170,10 @@ theorem shifted_schedule_pays_genesis : scheduledSupplyAfter (0 + 1) ≠ 0 := by
 theorem strict_cap_is_tight : ¬ ∀ h : Nat, scheduledSupplyAfter h < MAX_SUPPLY_CAP - 1 :=
   fun hAll => absurd (hAll FINAL_POSITIVE_HEIGHT) (by decide)
 
-/-- Supply does move: monotonicity is not satisfied by a constant. -/
-theorem supply_not_constant : ¬ ∀ h₁ h₂ : Nat, scheduledSupplyAfter h₁ = scheduledSupplyAfter h₂ :=
-  fun hAll => absurd (hAll 0 1) (by decide)
+/-- Supply can stand still: the schedule is not strictly increasing. -/
+theorem supply_not_strictly_monotone :
+    ¬ ∀ h₁ h₂ : Nat, h₁ < h₂ → scheduledSupplyAfter h₁ < scheduledSupplyAfter h₂ :=
+  fun hAll => absurd (hAll 74311696404 74311696405 (by decide)) (by decide)
 
 /-- A sum that skips block 1 misses the schedule. -/
 theorem telescoping_needs_first_block :

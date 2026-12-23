@@ -532,6 +532,62 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appSetRule<'l>(
     })
 }
 
+/// The Receive screen's address (§4.4). Each call may use up an address, so
+/// call it only when the owner asks. `chain` is empty before the first sync.
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_appReceive<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    sink: JObject<'l>,
+    chain: JString<'l>,
+    now: jlong,
+) -> jstring {
+    let c = take!(env, jstr(&mut env, &chain));
+    with_app(&mut env, h, |a, env| match a.receive_chain(&c, now as u64) {
+        Ok(c) => a.receive(&mut JniSink { env, obj: &sink }, c.as_ref(), now as u64),
+        Err(e) => err(e),
+    })
+}
+
+/// Drop a half-finished backup-check scan (§4.5).
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_appBackupReset<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+) -> jstring {
+    with_app(&mut env, h, |a, _| {
+        a.backup_reset();
+        json!({"result": "ok"})
+    })
+}
+
+/// Feed one frame of the spare signer's account to the backup check (§4.5).
+/// Answers in the scanner's shape, see [`App::backup_frame`].
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_appBackupFrame<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    sink: JObject<'l>,
+    frame: JString<'l>,
+    now: jlong,
+) -> jstring {
+    let f = take!(env, jstr(&mut env, &frame), |m: String| json!({"state": "error", "error": m}));
+    with_app(&mut env, h, |a, env| a.backup_frame(&mut JniSink { env, obj: &sink }, &f, now as u64))
+}
+
+/// The recovery card's text (§4.5).
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_appRecoveryCard<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+) -> jstring {
+    with_app(&mut env, h, |a, _| a.recovery_card())
+}
+
 /// The account, network and window the next sync must cover, as opaque JSON
 /// for [`Java_org_continuon_aegis_Native_chainSync`], under `"plan"`, and the
 /// tag its snapshots carry, under `"account"`.
