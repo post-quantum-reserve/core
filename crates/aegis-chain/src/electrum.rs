@@ -20,8 +20,11 @@ use crate::{from_hex, hash_from_display_hex, hash_to_display_hex, to_hex, Hash};
 pub trait Transport {
     /// Send one line (without the newline).
     fn send(&mut self, line: &str) -> Result<(), Error>;
-    /// Receive one line (without the newline).
-    fn recv(&mut self) -> Result<String, Error>;
+    /// Receive one line (without the newline) of at most `max` bytes. A
+    /// longer one is `Error::TooMuchData`, found without holding more than
+    /// about `max` bytes of it: the limit comes with the request, so an
+    /// implementation cannot read first and measure afterwards.
+    fn recv(&mut self, max: usize) -> Result<String, Error>;
 }
 
 /// Notifications skipped while waiting for one reply, and the longest
@@ -32,6 +35,49 @@ const MAX_NOTIFICATION: usize = 4096;
 pub const SMALL_REPLY: usize = 8192;
 /// Longest history reply by default: about 2,500 entries.
 pub const HISTORY_REPLY: usize = 256 * 1024;
+/// Fewest JSON values any reply may hold, more than any reply without a list needs.
+const MIN_VALUES: usize = 512;
+
+/// The most JSON values accepted in a line of up to `max` bytes. A parsed
+/// value takes far more memory than its text: `{"":0},` is 7 bytes and over
+/// 600 once parsed. The densest honest reply, a history, has 4 values in
+/// about 90 bytes.
+fn max_values(max: usize) -> usize {
+    (max / 16).max(MIN_VALUES)
+}
+
+/// An upper bound on the JSON values in `line`, counted without parsing it:
+/// every value but the first follows a `[`, `{` or `,` outside a string (an
+/// object's member is counted at the mark before its key).
+fn count_values(line: &str) -> usize {
+    let (mut n, mut text, mut escaped) = (1, false, false);
+    for b in line.bytes() {
+        if text {
+            match b {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'"' => text = false,
+                _ => {}
+            }
+        } else {
+            match b {
+                b'"' => text = true,
+                b'[' | b'{' | b',' => n += 1,
+                _ => {}
+            }
+        }
+    }
+    n
+}
+
+/// The only place a line from the server becomes JSON values: it is refused
+/// first if it is longer than `max` bytes or holds more than `values` values.
+fn parse_line(line: &str, max: usize, values: usize) -> Result<Value, Error> {
+    if line.len() > max || count_values(line) > values {
+        return Err(Error::TooMuchData);
+    }
+    serde_json::from_str(line).map_err(|_| proto("JSON"))
+}
 
 pub struct Electrum<T: Transport> {
     t: T,
@@ -84,26 +130,35 @@ impl<T: Transport> Electrum<T> {
     }
 
     /// One request and its reply, read only if its line is at most `max`
-    /// bytes, so every reply is bounded before it is parsed.
+    /// bytes with at most one JSON value for every 16 of them (or 512), so
+    /// every reply is bounded before it is parsed.
     pub fn call_limited(
         &mut self,
         method: &str,
         params: Value,
         max: usize,
     ) -> Result<Value, Error> {
+        self.request(method, params, max, max_values(max))
+    }
+
+    fn request(
+        &mut self,
+        method: &str,
+        params: Value,
+        max: usize,
+        values: usize,
+    ) -> Result<Value, Error> {
         let id = self.next_id;
         self.next_id += 1;
         let req = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         self.t.send(&req.to_string())?;
         for _ in 0..MAX_SKIPPED {
-            let line = self.t.recv()?;
-            if line.len() > max.max(MAX_NOTIFICATION) {
-                return Err(Error::TooMuchData);
-            }
-            let v: Value = serde_json::from_str(&line).map_err(|_| proto("JSON"))?;
-            let obj = v
-                .as_object()
-                .ok_or_else(|| proto("reply is not an object"))?;
+            // A notification may come first, whatever the reply's own limit.
+            let longest = max.max(MAX_NOTIFICATION);
+            let line = self.t.recv(longest)?;
+            let Value::Object(mut obj) = parse_line(&line, longest, values)? else {
+                return Err(proto("reply is not an object"));
+            };
             match obj.get("id") {
                 None | Some(Value::Null) if obj.contains_key("method") => {
                     if line.len() > MAX_NOTIFICATION {
@@ -126,7 +181,7 @@ impl<T: Transport> Electrum<T> {
                     .unwrap_or_else(|| err.to_string());
                 return Err(Error::Server(msg));
             }
-            return obj.get("result").cloned().ok_or_else(|| proto("no result"));
+            return obj.remove("result").ok_or_else(|| proto("no result"));
         }
         Err(proto("too many notifications"))
     }
@@ -278,10 +333,12 @@ impl<T: Transport> Source for Electrum<T> {
     }
 
     fn transaction(&mut self, txid: &Hash) -> Result<Vec<u8>, Error> {
-        let r = self.call_limited(
+        // Long, but a single string.
+        let r = self.request(
             "blockchain.transaction.get",
             json!([hash_to_display_hex(txid)]),
             2 * crate::wallet::MAX_TX_BYTES + 256,
+            MIN_VALUES,
         )?;
         r.as_str()
             .and_then(from_hex)
@@ -313,5 +370,36 @@ impl<T: Transport> Source for Electrum<T> {
             return Err(proto(&format!("merkle branch of {}", branch.len())));
         }
         Ok(MerkleProof { pos, branch })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn values_are_never_undercounted() {
+        // Counted by hand: (line, marks outside text plus one, values).
+        for (line, marks, values) in [
+            ("0", 1, 1),
+            ("[]", 2, 1),
+            ("[[],{}]", 5, 3),
+            (r#"{"a":1,"b":[2,3]}"#, 5, 5),
+            // Marks inside text do not count, also after an escaped quote.
+            (r#"{"a":"[,{","b":"\",[,"}"#, 3, 3),
+            (r#"["\"[,{",0]"#, 3, 3),
+            // An escaped backslash ends no text, but the quote after it does.
+            (r#"["\\",0,0]"#, 4, 4),
+        ] {
+            assert_eq!(count_values(line), marks, "{line}");
+            assert!(count_values(line) >= values, "{line}");
+        }
+    }
+
+    #[test]
+    fn the_least_and_the_proportional_value_limit() {
+        assert_eq!(max_values(0), 512);
+        assert_eq!(max_values(512 * 16), 512);
+        assert_eq!(max_values(513 * 16), 513);
     }
 }

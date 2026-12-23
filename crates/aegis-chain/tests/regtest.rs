@@ -2112,7 +2112,7 @@ fn electrum_broadcast_verifies_raw_tx_boundaries_and_server_echoed_txid() {
             assert_eq!(v["method"], "blockchain.transaction.broadcast");
             Ok(())
         }
-        fn recv(&mut self) -> Result<String, Error> {
+        fn recv(&mut self, _max: usize) -> Result<String, Error> {
             if self.0.starts_with("V:") {
                 let rest = self.0.split_off(2);
                 self.0 = rest;

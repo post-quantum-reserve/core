@@ -66,10 +66,10 @@ pub fn aegis_chain::electrum::Electrum<T>::transaction(&mut self, &aegis_chain::
 pub const aegis_chain::electrum::HISTORY_REPLY: usize
 pub const aegis_chain::electrum::SMALL_REPLY: usize
 pub trait aegis_chain::electrum::Transport
-pub fn aegis_chain::electrum::Transport::recv(&mut self) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Transport::recv(&mut self, usize) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
 pub fn aegis_chain::electrum::Transport::send(&mut self, &str) -> core::result::Result<(), aegis_chain::source::Error>
 impl<S: alloc::io::read::Read + core::io::write::Write> aegis_chain::electrum::Transport for aegis_chain::tcp::LineTransport<S>
-pub fn aegis_chain::tcp::LineTransport<S>::recv(&mut self) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
+pub fn aegis_chain::tcp::LineTransport<S>::recv(&mut self, usize) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
 pub fn aegis_chain::tcp::LineTransport<S>::send(&mut self, &str) -> core::result::Result<(), aegis_chain::source::Error>
 pub fn aegis_chain::electrum::script_hash(&[u8]) -> alloc::string::String
 pub mod aegis_chain::exposure
@@ -350,9 +350,8 @@ pub struct aegis_chain::tcp::LineTransport<S: alloc::io::read::Read + core::io::
 impl<S: alloc::io::read::Read + core::io::write::Write> aegis_chain::tcp::LineTransport<S>
 pub fn aegis_chain::tcp::LineTransport<S>::new(S) -> Self
 impl<S: alloc::io::read::Read + core::io::write::Write> aegis_chain::electrum::Transport for aegis_chain::tcp::LineTransport<S>
-pub fn aegis_chain::tcp::LineTransport<S>::recv(&mut self) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
+pub fn aegis_chain::tcp::LineTransport<S>::recv(&mut self, usize) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
 pub fn aegis_chain::tcp::LineTransport<S>::send(&mut self, &str) -> core::result::Result<(), aegis_chain::source::Error>
-pub const aegis_chain::tcp::MAX_LINE: usize
 pub fn aegis_chain::tcp::connect(&str, core::time::Duration) -> core::result::Result<aegis_chain::tcp::LineTransport<aegis_chain::tcp::DeadlineStream>, aegis_chain::source::Error>
 pub mod aegis_chain::u256
 pub struct aegis_chain::u256::U256(pub [u64; 4])
@@ -709,10 +708,10 @@ pub fn aegis_chain::electrum::Electrum<T>::merkle(&mut self, &aegis_chain::Hash,
 pub fn aegis_chain::electrum::Electrum<T>::tip(&mut self) -> core::result::Result<(u64, aegis_chain::header::Header), aegis_chain::source::Error>
 pub fn aegis_chain::electrum::Electrum<T>::transaction(&mut self, &aegis_chain::Hash) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::source::Error>
 pub trait aegis_chain::Transport
-pub fn aegis_chain::Transport::recv(&mut self) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
+pub fn aegis_chain::Transport::recv(&mut self, usize) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
 pub fn aegis_chain::Transport::send(&mut self, &str) -> core::result::Result<(), aegis_chain::source::Error>
 impl<S: alloc::io::read::Read + core::io::write::Write> aegis_chain::electrum::Transport for aegis_chain::tcp::LineTransport<S>
-pub fn aegis_chain::tcp::LineTransport<S>::recv(&mut self) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
+pub fn aegis_chain::tcp::LineTransport<S>::recv(&mut self, usize) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
 pub fn aegis_chain::tcp::LineTransport<S>::send(&mut self, &str) -> core::result::Result<(), aegis_chain::source::Error>
 pub fn aegis_chain::from_hex(&str) -> core::option::Option<alloc::vec::Vec<u8>>
 pub fn aegis_chain::hash_from_display_hex(&str) -> core::option::Option<aegis_chain::Hash>
@@ -787,10 +786,10 @@ pub fn aegis_chain::electrum::Electrum<T>::transaction(&mut self, &aegis_chain::
 pub const aegis_chain::electrum::HISTORY_REPLY: usize
 pub const aegis_chain::electrum::SMALL_REPLY: usize
 pub trait aegis_chain::electrum::Transport
-pub fn aegis_chain::electrum::Transport::recv(&mut self) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Transport::recv(&mut self, usize) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
 pub fn aegis_chain::electrum::Transport::send(&mut self, &str) -> core::result::Result<(), aegis_chain::source::Error>
 impl<S: alloc::io::read::Read + core::io::write::Write> aegis_chain::electrum::Transport for aegis_chain::tcp::LineTransport<S>
-pub fn aegis_chain::tcp::LineTransport<S>::recv(&mut self) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
+pub fn aegis_chain::tcp::LineTransport<S>::recv(&mut self, usize) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
 pub fn aegis_chain::tcp::LineTransport<S>::send(&mut self, &str) -> core::result::Result<(), aegis_chain::source::Error>
 pub fn aegis_chain::electrum::script_hash(&[u8]) -> alloc::string::String
 pub mod aegis_chain::exposure
@@ -1071,9 +1070,8 @@ pub struct aegis_chain::tcp::LineTransport<S: alloc::io::read::Read + core::io::
 impl<S: alloc::io::read::Read + core::io::write::Write> aegis_chain::tcp::LineTransport<S>
 pub fn aegis_chain::tcp::LineTransport<S>::new(S) -> Self
 impl<S: alloc::io::read::Read + core::io::write::Write> aegis_chain::electrum::Transport for aegis_chain::tcp::LineTransport<S>
-pub fn aegis_chain::tcp::LineTransport<S>::recv(&mut self) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
+pub fn aegis_chain::tcp::LineTransport<S>::recv(&mut self, usize) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
 pub fn aegis_chain::tcp::LineTransport<S>::send(&mut self, &str) -> core::result::Result<(), aegis_chain::source::Error>
-pub const aegis_chain::tcp::MAX_LINE: usize
 pub fn aegis_chain::tcp::connect(&str, core::time::Duration) -> core::result::Result<aegis_chain::tcp::LineTransport<aegis_chain::tcp::DeadlineStream>, aegis_chain::source::Error>
 pub mod aegis_chain::u256
 pub struct aegis_chain::u256::U256(pub [u64; 4])
@@ -1430,10 +1428,10 @@ pub fn aegis_chain::electrum::Electrum<T>::merkle(&mut self, &aegis_chain::Hash,
 pub fn aegis_chain::electrum::Electrum<T>::tip(&mut self) -> core::result::Result<(u64, aegis_chain::header::Header), aegis_chain::source::Error>
 pub fn aegis_chain::electrum::Electrum<T>::transaction(&mut self, &aegis_chain::Hash) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::source::Error>
 pub trait aegis_chain::Transport
-pub fn aegis_chain::Transport::recv(&mut self) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
+pub fn aegis_chain::Transport::recv(&mut self, usize) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
 pub fn aegis_chain::Transport::send(&mut self, &str) -> core::result::Result<(), aegis_chain::source::Error>
 impl<S: alloc::io::read::Read + core::io::write::Write> aegis_chain::electrum::Transport for aegis_chain::tcp::LineTransport<S>
-pub fn aegis_chain::tcp::LineTransport<S>::recv(&mut self) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
+pub fn aegis_chain::tcp::LineTransport<S>::recv(&mut self, usize) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
 pub fn aegis_chain::tcp::LineTransport<S>::send(&mut self, &str) -> core::result::Result<(), aegis_chain::source::Error>
 pub fn aegis_chain::from_hex(&str) -> core::option::Option<alloc::vec::Vec<u8>>
 pub fn aegis_chain::hash_from_display_hex(&str) -> core::option::Option<aegis_chain::Hash>
@@ -1508,7 +1506,7 @@ pub fn aegis_chain::electrum::Electrum<T>::transaction(&mut self, &aegis_chain::
 pub const aegis_chain::electrum::HISTORY_REPLY: usize
 pub const aegis_chain::electrum::SMALL_REPLY: usize
 pub trait aegis_chain::electrum::Transport
-pub fn aegis_chain::electrum::Transport::recv(&mut self) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
+pub fn aegis_chain::electrum::Transport::recv(&mut self, usize) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
 pub fn aegis_chain::electrum::Transport::send(&mut self, &str) -> core::result::Result<(), aegis_chain::source::Error>
 pub fn aegis_chain::electrum::script_hash(&[u8]) -> alloc::string::String
 pub mod aegis_chain::exposure
@@ -2133,7 +2131,7 @@ pub fn aegis_chain::electrum::Electrum<T>::merkle(&mut self, &aegis_chain::Hash,
 pub fn aegis_chain::electrum::Electrum<T>::tip(&mut self) -> core::result::Result<(u64, aegis_chain::header::Header), aegis_chain::source::Error>
 pub fn aegis_chain::electrum::Electrum<T>::transaction(&mut self, &aegis_chain::Hash) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::source::Error>
 pub trait aegis_chain::Transport
-pub fn aegis_chain::Transport::recv(&mut self) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
+pub fn aegis_chain::Transport::recv(&mut self, usize) -> core::result::Result<alloc::string::String, aegis_chain::source::Error>
 pub fn aegis_chain::Transport::send(&mut self, &str) -> core::result::Result<(), aegis_chain::source::Error>
 pub fn aegis_chain::from_hex(&str) -> core::option::Option<alloc::vec::Vec<u8>>
 pub fn aegis_chain::hash_from_display_hex(&str) -> core::option::Option<aegis_chain::Hash>

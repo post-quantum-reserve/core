@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 
 use aegis_check::bip32::{Enrollment, MAX_ACCOUNT_KEYS};
 use aegis_check::rules::{Account, Bytes, Chain, ChainState, OutPoint, PerChain, TxOut, Txid};
-use aegis_check::tx::{parse_tx, Tx};
+use aegis_check::tx::{parse_tx, Tx, TxIn};
 use sha2::{Digest, Sha256};
 
 use crate::chain::{Checkpoint, HeaderChain};
@@ -39,6 +39,8 @@ pub struct Config {
     /// (regtest, where blocks are mined on demand).
     pub max_tip_age: Option<u64>,
     /// Most transaction bytes one sync downloads. More is `Error::TooMuchData`.
+    /// Here and in the next two, a transaction whose parsed form takes over
+    /// six times its size in memory counts for a sixth of that memory.
     pub max_sync_bytes: usize,
     /// Most raw transaction bytes the snapshot keeps (and `encode` stores),
     /// cached or new. More is `Error::TooMuchData`, so a server padding a
@@ -56,6 +58,25 @@ pub struct Config {
 /// Largest transaction accepted from a server: a standard transaction's
 /// weight limit (400,000 weight units) cannot exceed this many bytes.
 pub const MAX_TX_BYTES: usize = 400_000;
+
+/// What a transaction counts for against every limit on transaction bytes in
+/// [`Config`]: its size or, if larger, a sixth of the memory it takes with its
+/// parsed form. An ordinary transaction counts for its size. One made of
+/// empty outputs or empty witness items, a few bytes each, would otherwise
+/// take many times the limit once parsed. So `n` bytes of any limit hold
+/// transactions that take at most about `6 n` bytes of memory.
+fn held_size(raw: &[u8], tx: &Tx) -> usize {
+    use core::mem::size_of;
+    // What an allocator may add to a small allocation of its own.
+    const EACH: usize = 16;
+    let items: usize = tx.inputs.iter().map(|i| i.witness.len()).sum();
+    // The raw bytes, and the scripts and witness items again in `tx`.
+    let memory = 2 * raw.len()
+        + tx.inputs.len() * (size_of::<TxIn>() + EACH)
+        + tx.outputs.len() * (size_of::<TxOut>() + EACH)
+        + items * (size_of::<Vec<u8>>() + EACH);
+    raw.len().max(memory / 6)
+}
 
 impl Config {
     /// The limits `init` and `decode` both enforce.
@@ -619,11 +640,19 @@ impl ChainSource {
                         if r.len() > MAX_TX_BYTES {
                             return Err(Error::TooMuchData);
                         }
-                        budget = budget.checked_sub(r.len()).ok_or(Error::TooMuchData)?;
+                        // Before it is parsed, and again by its parsed size.
+                        if r.len() > budget {
+                            return Err(Error::TooMuchData);
+                        }
                         let tx = verified_tx(&item.txid, &r)?;
+                        budget = budget
+                            .checked_sub(held_size(&r, &tx))
+                            .ok_or(Error::TooMuchData)?;
                         (r, tx)
                     };
-                    examined = examined.checked_sub(raw.len()).ok_or(Error::TooMuchData)?;
+                    examined = examined
+                        .checked_sub(held_size(&raw, &tx))
+                        .ok_or(Error::TooMuchData)?;
                     fresh.push((item, raw, tx));
                 }
                 // Payers of this script, then spenders of an output paying it
@@ -689,7 +718,7 @@ impl ChainSource {
                         (None, None)
                     };
                     kept_bytes = kept_bytes
-                        .checked_add(raw.len())
+                        .checked_add(held_size(&raw, &tx))
                         .filter(|k| *k <= self.cfg.max_kept_bytes)
                         .ok_or(Error::TooMuchData)?;
                     for o in &tx.outputs {
@@ -802,11 +831,11 @@ impl ChainSource {
                 return Err(bad("tx size"));
             }
             let raw = raw.to_vec();
+            let tx = parse_tx(&raw, true).map_err(|_| bad("tx"))?;
             kept_bytes = kept_bytes
-                .checked_add(raw.len())
+                .checked_add(held_size(&raw, &tx))
                 .filter(|k| *k <= cfg.max_kept_bytes)
                 .ok_or_else(|| bad("kept bytes"))?;
-            let tx = parse_tx(&raw, true).map_err(|_| bad("tx"))?;
             let txid = tx.txid();
             let (height, proof) = match r.take(1)?[0] {
                 0 => (None, None),

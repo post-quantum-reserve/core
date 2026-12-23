@@ -5,8 +5,10 @@ use std::net::TcpListener;
 use std::time::Duration;
 
 use aegis_chain::electrum::{Electrum, Transport};
-use aegis_chain::tcp::{connect, LineTransport, MAX_LINE};
+use aegis_chain::tcp::{connect, LineTransport};
 use aegis_chain::Error;
+
+const LIMIT: usize = 20_000;
 
 #[test]
 fn electrum_handshake_over_loopback() {
@@ -27,15 +29,21 @@ fn electrum_handshake_over_loopback() {
             req["id"]
         )
         .unwrap();
-        // Then a reply line longer than the limit.
-        let long = "x".repeat(MAX_LINE + 10);
-        writeln!(w, "{long}").unwrap();
+        // Then a line of exactly the limit, one a byte longer, and the rest
+        // of a line that never ends.
+        writeln!(w, "{}", "x".repeat(LIMIT)).unwrap();
+        writeln!(w, "{}", "y".repeat(LIMIT + 1)).unwrap();
+        write!(w, "z").unwrap();
     });
     let t = connect(&addr, Duration::from_secs(5)).unwrap();
     let e = Electrum::connect(t).unwrap();
     assert_eq!((e.server.as_str(), e.protocol.as_str()), ("Test 1", "1.4"));
     let mut t: LineTransport<_> = e.into_inner();
-    assert!(matches!(t.recv(), Err(Error::Transport(_))));
+    assert_eq!(t.recv(LIMIT).unwrap().len(), LIMIT);
+    assert_eq!(t.recv(LIMIT), Err(Error::TooMuchData));
+    // What was left of the long line, then a line cut off by the close.
+    assert_eq!(t.recv(LIMIT).as_deref(), Ok(""));
+    assert!(matches!(t.recv(LIMIT), Err(Error::Transport(_))));
     srv.join().unwrap();
 }
 
