@@ -15,6 +15,7 @@ REQUIRED_BOUND_PACKAGES = frozenset({
     "mersenne31",
     "domain-merkle",
     "aegis-checker",
+    "consensus-rules",
 })
 
 # Packages with locked statements whose binding lands in another PR. The entry
