@@ -250,6 +250,8 @@ class TestHashMargins(unittest.TestCase):
         self.assertIn("(1000-Year Horizon)", text)
         self.assertIn("(1000 Nominal Julian Years)", text)
         self.assertNotIn("500-Year", text)
+        self.assertNotIn("500-year", text)
+        self.assertIn("over the 1000-year consensus-valid", text)
         self.assertNotIn(">2,088x", text)
 
     def test_blake3_header_block_layout_and_two_parent_pow(self) -> None:
