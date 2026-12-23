@@ -16,6 +16,7 @@ Constitution §3.1 allows only permissively licensed code and requires anything 
 | Backup check (§8), same session | Claude Code (Claude Opus 5.6) | 2026-12-22 |
 | Missing fields, prompt limits, enrollment order, emulator facts, same session | Claude Code (Claude Opus 5.6) | 2026-12-23 |
 | Fingerprint byte order and integer sizes (§5), same session, asked for by the implementation session | Claude Code (Claude Opus 5.6) | 2026-12-23 |
+| A Trezor plugged in while locked (§§2, 5) and addresses on two pages (§6), same session, for the Android app. The emulator observations come from the author of #449, who has read parts of `trezorlib`. | Claude Code (Claude Opus 5.6) | 2026-12-23 |
 
 The brief's author must not write the codec.
 

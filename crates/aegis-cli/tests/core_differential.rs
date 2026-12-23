@@ -319,6 +319,62 @@ fn as_set<K: Ord + Copy>(case_name: &str, keys: &[K]) -> BTreeSet<K> {
     set
 }
 
+/// The values `decodepsbt` prints for a v2 PSBT itself. The locktime fields are
+/// not here: the reader keeps only the locktime they produce, which is compared
+/// with the transaction Core extracted.
+fn assert_v2_values_match_core(case_name: &str, p: &Psbt, core_dec: &Value) {
+    let count = |n: usize| Some(n as u64);
+    assert_eq!(
+        Some(p.tx_version as u64),
+        core_dec["tx_version"].as_u64(),
+        "{case_name}: PSBT v2 tx_version"
+    );
+    assert_eq!(
+        count(p.inputs.len()),
+        core_dec["input_count"].as_u64(),
+        "{case_name}: PSBT v2 input count"
+    );
+    assert_eq!(
+        count(p.outputs.len()),
+        core_dec["output_count"].as_u64(),
+        "{case_name}: PSBT v2 output count"
+    );
+    for (i, inp) in p.inputs.iter().enumerate() {
+        let core_in = &core_dec["inputs"][i];
+        assert_eq!(
+            Some(format_display_txid(&inp.prevout.txid).as_str()),
+            core_in["previous_txid"].as_str(),
+            "{case_name} (input[{i}]): PSBT v2 previous_txid"
+        );
+        assert_eq!(
+            Some(inp.prevout.vout as u64),
+            core_in["previous_vout"].as_u64(),
+            "{case_name} (input[{i}]): PSBT v2 previous_vout"
+        );
+        // BIP 370: an absent sequence means 0xffffffff.
+        let core_sequence = core_in
+            .get("sequence")
+            .map_or(0xffff_ffff, |v| v.as_u64().expect("sequence"));
+        assert_eq!(
+            inp.sequence as u64, core_sequence,
+            "{case_name} (input[{i}]): PSBT v2 sequence"
+        );
+    }
+    for (i, out) in p.outputs.iter().enumerate() {
+        let core_out = &core_dec["outputs"][i];
+        assert_eq!(
+            out.txout.value,
+            btc_val_to_sats(&core_out["amount"]),
+            "{case_name} (output[{i}]): PSBT v2 amount"
+        );
+        assert_eq!(
+            Some(hex_encode(&out.txout.script).as_str()),
+            core_out["script"]["hex"].as_str(),
+            "{case_name} (output[{i}]): PSBT v2 script"
+        );
+    }
+}
+
 fn assert_key_lists_match_core(case_name: &str, p: &Psbt, core_dec: &Value) {
     let mut global = as_set(case_name, &p.global_keys);
     if p.psbt_version == 0 {
@@ -341,9 +397,28 @@ fn assert_key_lists_match_core(case_name: &str, p: &Psbt, core_dec: &Value) {
     }
 }
 
+/// How many cases had each value that Core gives only for some PSBTs.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Compared {
+    decode_fee: usize,
+    analyze_fee: usize,
+    vsize: usize,
+}
+
+impl std::ops::AddAssign for Compared {
+    fn add_assign(&mut self, o: Self) {
+        self.decode_fee += o.decode_fee;
+        self.analyze_fee += o.analyze_fee;
+        self.vsize += o.vsize;
+    }
+}
+
 /// `core_tx` is Core's view of the unsigned transaction: `decodepsbt`'s `tx`
 /// for PSBT v0, and for PSBT v2, where `decodepsbt` shows none, the transaction
 /// Core extracted after signing (`core_unsigned_tx`).
+///
+/// Returns which of Core's optional values were there to compare, so that
+/// callers can assert how many comparisons ran.
 fn assert_psbt_agrees_with_core(
     case_name: &str,
     profile: Option<ScriptKind>,
@@ -352,7 +427,7 @@ fn assert_psbt_agrees_with_core(
     core_tx: &Value,
     core_dec: &Value,
     core_ana: &Value,
-) {
+) -> Compared {
     // Global PSBT & unsigned transaction header fields
     assert_eq!(
         Some(p.psbt_version as u64),
@@ -360,6 +435,9 @@ fn assert_psbt_agrees_with_core(
         "{case_name}: psbt_version"
     );
     assert_key_lists_match_core(case_name, p, core_dec);
+    if p.psbt_version == 2 {
+        assert_v2_values_match_core(case_name, p, core_dec);
+    }
     assert_eq!(
         format_display_txid(&p.txid),
         core_tx["txid"].as_str().expect("tx.txid"),
@@ -567,6 +645,8 @@ fn assert_psbt_agrees_with_core(
         assert_derivations_match_core(case_name, &scope, &out.derivations, cout);
     }
 
+    let mut compared = Compared::default();
+
     // Fee parity (when funding does not intentionally conflict like p01_23)
     if !funding_conflict {
         if let (Some(in_sats), Some(core_fee_val)) = (input_sum_sats, core_dec.get("fee")) {
@@ -576,12 +656,14 @@ fn assert_psbt_agrees_with_core(
                 btc_val_to_sats(core_fee_val),
                 "{case_name}: decodepsbt fee"
             );
+            compared.decode_fee = 1;
             if let Some(ana_fee) = core_ana.get("fee") {
                 assert_eq!(
                     expected_fee,
                     btc_val_to_sats(ana_fee),
                     "{case_name}: analyzepsbt fee"
                 );
+                compared.analyze_fee = 1;
             }
         }
     }
@@ -597,7 +679,9 @@ fn assert_psbt_agrees_with_core(
             est_vsize,
             "{case_name}: nominal_vsize vs Bitcoin Core analyzepsbt.estimated_vsize"
         );
+        compared.vsize = 1;
     }
+    compared
 }
 
 #[test]
@@ -620,6 +704,7 @@ fn core_29_0_decodepsbt_and_analyzepsbt_agree_on_every_valid_and_p01_case() {
         Some("58df490e9c98e802c8165a88e794c0abcd8f9dcc8439a2b46eac62b2875fecbe")
     );
 
+    let mut compared = Compared::default();
     let valid_cases = corpus["valid_cases"].as_array().expect("valid_cases");
     assert_eq!(valid_cases.len(), 9);
     for c in valid_cases {
@@ -633,7 +718,7 @@ fn core_29_0_decodepsbt_and_analyzepsbt_agree_on_every_valid_and_p01_case() {
         let DecodeResult::Ok(p) = decode(&raw) else {
             panic!("{name}: expected DecodeResult::Ok");
         };
-        assert_psbt_agrees_with_core(
+        compared += assert_psbt_agrees_with_core(
             name,
             Some(kind),
             &raw,
@@ -655,7 +740,7 @@ fn core_29_0_decodepsbt_and_analyzepsbt_agree_on_every_valid_and_p01_case() {
             let DecodeResult::Ok(p) = decode(&raw) else {
                 panic!("{id}: expected DecodeResult::Ok");
             };
-            assert_psbt_agrees_with_core(
+            compared += assert_psbt_agrees_with_core(
                 id,
                 Some(ScriptKind::P2wpkh),
                 &raw,
@@ -677,6 +762,12 @@ fn core_29_0_decodepsbt_and_analyzepsbt_agree_on_every_valid_and_p01_case() {
         }
     }
     assert_eq!(accepted_count, 31);
+    // 9 + 31 cases. p01_23's two funding records disagree, so it has no fee.
+    assert_eq!(
+        compared,
+        Compared { decode_fee: 39, analyze_fee: 39, vsize: 40 },
+        "values Core gave to compare"
+    );
 }
 
 #[test]
@@ -705,6 +796,7 @@ fn core_32_1_agrees_on_every_key_type_in_psbt_v0_and_v2() {
         Some("51ffaa65199f760b5838f87fd4a6e814908650d302effc0dd40c563018a9612b")
     );
 
+    let mut compared = Compared::default();
     let cases = corpus["cases"].as_array().expect("cases");
     assert_eq!(cases.len(), 31);
     // Every key type seen, by account type and PSBT version.
@@ -727,7 +819,7 @@ fn core_32_1_agrees_on_every_key_type_in_psbt_v0_and_v2() {
             0 => &core_dec["tx"],
             _ => &c["core_unsigned_tx"],
         };
-        assert_psbt_agrees_with_core(
+        compared += assert_psbt_agrees_with_core(
             name,
             Some(kind),
             &raw,
@@ -745,6 +837,14 @@ fn core_32_1_agrees_on_every_key_type_in_psbt_v0_and_v2() {
             s.2.extend(&o.keys);
         }
     }
+
+    // Core 32.1 gives no size for the four every-key-type cases, and none for
+    // the anyone-can-pay and mixed-sighash cases.
+    assert_eq!(
+        compared,
+        Compared { decode_fee: 31, analyze_fee: 31, vsize: 25 },
+        "values Core gave to compare"
+    );
 
     // Independent of Core's output: the corpus really holds every key type.
     for profile in ["p2wpkh", "p2tr"] {

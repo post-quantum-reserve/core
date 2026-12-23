@@ -995,3 +995,49 @@ fn a_damaged_index_file_on_a_real_disk_is_refused() {
     assert!(matches!(opened, Err(StoreError::IndexCorrupt(_))));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Reading an archive passes over a block without a parent, wherever it is. An index built that
+/// way must open again, and the block must count once its parent has come.
+#[test]
+fn a_skipped_block_costs_nothing_else() {
+    let small = |n, parent| Block::new(n, parent, EASY);
+    let (ours, theirs) = (small(8, 0), small(9, 0));
+    let (a, b) = (small(1, 0), small(2, 1));
+    let disk = mixed(&[ours, a.clone(), b.clone()], &[theirs.clone(), a, b]);
+    let orphan = small(10, 9);
+    let mut store = open_redb(&disk).unwrap();
+    store.add_block(&orphan.encode()).unwrap();
+    drop(store);
+    let mut files = disk.contents();
+    files.remove("index.redb");
+    let files: Vec<_> = files.iter().map(|(name, b)| (&name[..], &b[..])).collect();
+    let disk = SimDisk::holding(&files);
+
+    // The skipped block is the last one, then it is followed by others.
+    let mut store = open_redb(&disk).unwrap();
+    assert_eq!(store.block(&orphan.id).unwrap(), None);
+    for (block, added) in [
+        (&orphan, Added::UnknownParent),
+        (&theirs, Added::SideBranch),
+        (&orphan, Added::SideBranch),
+        (&small(11, 10), Added::Active),
+    ] {
+        drop(store);
+        store = open_redb(&disk).unwrap();
+        assert_eq!(store.add_block(&block.encode()).unwrap(), added);
+    }
+    assert_eq!(rebuilt(&disk), store.index().contents().unwrap());
+}
+
+/// The other node's index is older and knows another block 1, so every later block here lacks a
+/// parent. Opening must say that the index is wrong, not pass over the rest of the archive.
+#[test]
+fn an_index_that_hides_archived_blocks_is_refused() {
+    let small = |n, parent| Block::new(n, parent, EASY);
+    let stale = small(8, 0);
+    let disk = mixed(
+        &[small(1, 0), stale.clone(), small(2, 1), small(3, 2)],
+        &[small(9, 0), stale],
+    );
+    assert!(matches!(open_redb(&disk), Err(StoreError::IndexCorrupt(_))));
+}

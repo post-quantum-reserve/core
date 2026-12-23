@@ -19,6 +19,7 @@ dependencies = [
  "aegis-check",
  "serde_json",
  "sha2 0.10.9",
+ "work-harness",
 ]
 
 [[package]]
