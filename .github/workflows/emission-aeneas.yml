@@ -3,7 +3,10 @@ name: Emission code proof (Aeneas)
 # because Mathlib and Aeneas are compiled here instead of downloaded.
 on:
   pull_request:
-    paths:
+    paths: &paths
+      - 'Cargo.toml' # edition and build profile: overflow checks change the translation
+      - '.cargo/**'
+      - 'crates/core-types/build.rs'
       - 'crates/core-types/src/emission.rs'
       - 'crates/core-types/src/lib.rs'
       - 'crates/core-types/Cargo.toml'
@@ -11,6 +14,10 @@ on:
       - 'lean/monetary-invariants/**'
       - 'verification/emission-aeneas/**'
       - '.github/workflows/emission-aeneas.yml'
+  # A failed run does not block a merge, so also show the result on main.
+  push:
+    branches: [main]
+    paths: *paths
   workflow_dispatch:
 permissions:
   contents: read

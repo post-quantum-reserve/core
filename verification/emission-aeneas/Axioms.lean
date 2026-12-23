@@ -17,6 +17,10 @@ def stmt : Name := `EmissionAeneas.EmissionMatchesStmt
 def translated : List Name :=
   [`core_types.emission.scheduled_supply_after, `core_types.emission.subsidy_at_height]
 
+/-- The locked model that the statement must compare them with. -/
+def model : List Name :=
+  [`MonetaryInvariants.scheduledSupplyAfter, `MonetaryInvariants.subsidyAtHeight]
+
 abbrev EnvM := StateM Environment
 
 instance : MonadEnv EnvM where
@@ -34,10 +38,11 @@ def main : IO UInt32 := do
   | some (.thmInfo ti) =>
     if ti.type != mkConst stmt then errors := s!"{thm} does not prove {stmt}" :: errors
   | _ => errors := s!"{thm} is not a theorem" :: errors
-  -- The statement must be about the generated functions, not about copies defined elsewhere.
-  for n in translated do
-    if moduleOf? env n != some `EmissionAeneas.Generated then
-      errors := s!"{n} is not defined in Generated.lean" :: errors
+  -- The statement must compare the generated functions with the locked spec, not with copies.
+  for (n, mod) in translated.map (·, `EmissionAeneas.Generated) ++
+      model.map (·, `MonetaryInvariants.EmissionSpec) do
+    if moduleOf? env n != some mod then
+      errors := s!"{n} is not defined in {mod}" :: errors
     unless ((env.find? stmt).bind (·.value?)).any (·.getUsedConstants.contains n) do
       errors := s!"{stmt} does not mention {n}" :: errors
   let used := ((collectAxioms thm : EnvM (Array Name)).run' env).toList

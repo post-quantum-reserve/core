@@ -33,6 +33,10 @@ The G3 tests run `vectors/emission_vectors.json` on stable Rust, in debug and re
 
 It does not admit `emission.rs` to consensus use (`ARCHITECTURE.md` §8(a)).
 
+## What guards it
+
+The job is not a required check, so a failure does not block a merge. It also runs on `main` after a merge that touches these files. The theorem's statement and `Axioms.lean` are not under the G1 lock. `Axioms.lean` checks that the statement mentions both generated functions and both definitions in `EmissionSpec.lean`, but it cannot catch every way to weaken it, so review any change to `EmissionMatchesStmt`.
+
 ## Why it is not under `lean/`
 
 Gate G2 builds every package under `lean/` on every pull request. This one needs Mathlib and has its own workflow, `.github/workflows/emission-aeneas.yml`, which runs when the code, the spec or this folder changes. The dependency goes one way: nothing under `lean/` may import this package, so `EmissionSpec.lean` stays free of Mathlib, as the spec manifest requires.
@@ -41,4 +45,6 @@ The workflow does not cache compiled files. It runs only when one of its paths c
 
 ## Credit
 
-@georgeonweb3 pinned a working set of tool versions in #113 and built the first translate-and-compare check and proof there, for the old halving schedule. The Aeneas release, Rust nightly and Lean version here are the ones from that pull request. The scripts and the proof were written for the new schedule.
+This follows the approach @georgeonweb3 worked out in #113 for the old halving schedule. That pull request contained a working set of pinned tool versions, scripts and a workflow that translate the code and compare the result, the generated Lean, and equivalence proofs. The arithmetic part of those proofs compiles. The part about the translated functions was a draft that George could not compile at the time, as its README said.
+
+The Aeneas release, Rust nightly and Lean version used here are the ones pinned in #113. The scripts and the proof were written for the new schedule.
