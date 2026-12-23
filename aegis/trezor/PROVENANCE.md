@@ -57,7 +57,7 @@ This is not a change to `crates/aegis-trezor`. It is the code around it: `crates
 
 **Seen without asking.** The same private note on Trezor support that entry 1 describes, which this session was told not to read, was put into its context automatically. It holds a few protocol facts learned from Trezor's source, and no source text. The session used nothing from it. The device identifiers, the interface and the packet size in `TrezorUsb.kt` come from brief §2, and the messages in `SoftTrezor.kt` from the brief's tables. What entry 1 says about training data applies here too.
 
-A second private note was put into the context the same way after this code was written. It reports how Trezor emulators behaved with `crates/aegis-trezor`. It holds no source text, but its author had read Trezor's Python client. Nothing in this pull request comes from it.
+A second private note was put into the context the same way at 05:31:51 UTC on 23 December 2026. The last change to this code (`c1a1a7f`) was committed at 05:21:58, before that; only this record and a merge of `main` followed. The note reports how Trezor emulators behaved with `crates/aegis-trezor`. It holds no source text, but its author had read Trezor's Python client. Nothing in this pull request comes from it. The signed determination below mentions only the first note, because its text was written before the second one arrived. The Trezor facts were taken out of both notes at about 05:35.
 
 **Determination.** This code has its own, [below](#android-trezor-code).
 
