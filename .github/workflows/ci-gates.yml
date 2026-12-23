@@ -217,7 +217,7 @@ jobs:
     # Formatting drift and clippy errors reached main unnoticed three times (#405). Every
     # crates/aegis-* crate is checked, so a new one is covered from its first PR. The toolchain
     # is pinned so a new stable release cannot turn every open PR red; to move the pin, run
-    # both commands with the new version first.
+    # both commands with the new version first and update AGENTS.md §2 item 6.
     name: "G3e: Aegis Format & Clippy"
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -227,7 +227,8 @@ jobs:
       cancel-in-progress: true
     env:
       RUSTUP_TOOLCHAIN: "1.97.0"
-      # Not formatted yet. Format one and delete it here once no open PR changes it.
+      # Not formatted yet. Format one and delete it here once no open PR changes it,
+      # and from AGENTS.md §2 item 6.
       UNFORMATTED: " aegis-cli aegis-jni aegis-qr "
     steps:
       - name: Checkout repository
