@@ -213,6 +213,51 @@ jobs:
         if: steps.choose.outputs.skip != 'true'
         run: python3 -I "$CHECKER" --root pr
 
+  g3e-aegis-lint:
+    # Formatting drift and clippy errors reached main unnoticed three times (#405). Every
+    # crates/aegis-* crate is checked, so a new one is covered from its first PR. The toolchain
+    # is pinned so a new stable release cannot turn every open PR red; to move the pin, run
+    # both commands with the new version first.
+    name: "G3e: Aegis Format & Clippy"
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: g3e-aegis-lint-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    env:
+      RUSTUP_TOOLCHAIN: "1.97.0"
+      # Not formatted yet. Format one and delete it here once no open PR changes it.
+      UNFORMATTED: " aegis-cli aegis-jni aegis-qr "
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+
+      - name: Run cargo fmt --check
+        run: |
+          set -euo pipefail
+          packages=()
+          for dir in crates/aegis-*/ crates/work-harness/; do
+            crate=$(basename "$dir")
+            if [[ "$UNFORMATTED" != *" $crate "* ]]; then packages+=(-p "$crate"); fi
+          done
+          echo "cargo fmt ${packages[*]} --check"
+          cargo fmt "${packages[@]}" --check
+
+      - name: Run cargo clippy
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          packages=()
+          for dir in crates/aegis-*/ crates/work-harness/; do packages+=(-p "$(basename "$dir")"); done
+          echo "cargo clippy ${packages[*]} --all-targets --locked -- -D warnings"
+          cargo clippy "${packages[@]}" --all-targets --locked -- -D warnings
+
   g3b-kani:
     name: "G3b: Kani Bounded Model Checking (core-types)"
     if: github.event_name == 'pull_request'
