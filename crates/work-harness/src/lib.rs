@@ -123,11 +123,28 @@ macro_rules! count_allocations {
 }
 
 /// Bytes and calls allocated on this thread while `f` runs.
+///
+/// Panics when [`count_allocations!`] was not used in this binary, which
+/// would make both counts zero and any comparison of them pass.
 pub fn allocations<R>(f: impl FnOnce() -> R) -> (u64, u64, R) {
+    drop(std::hint::black_box(Box::new(0u8)));
+    assert!(
+        INSTALLED.load(Ordering::Relaxed),
+        "add work_harness::count_allocations!(); to this test file"
+    );
     let (b0, c0) = (BYTES.with(Cell::get), CALLS.with(Cell::get));
     let r = f();
     let (b1, c1) = (BYTES.with(Cell::get), CALLS.with(Cell::get));
     (b1 - b0, c1 - c0, r)
+}
+
+/// CPU time this thread spends while `f` runs (wall time where there is no
+/// per-thread clock). For comparing a refusal against a small baseline, not
+/// for an absolute limit.
+pub fn cpu_time<R>(f: impl FnOnce() -> R) -> (Duration, R) {
+    let t0 = thread_cpu_time();
+    let r = f();
+    (thread_cpu_time().saturating_sub(t0), r)
 }
 
 /// CPU time used by this thread so far. Time the thread spends preempted on a
