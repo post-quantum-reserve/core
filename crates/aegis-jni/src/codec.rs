@@ -400,7 +400,8 @@ pub struct Extra {
     pub brief: Vec<BriefLine>,
 }
 
-/// One payee output, for reminders: name, amount and grouped address.
+/// One output to a payee or to a receive address of the account, for the owner
+/// to compare: name, amount and grouped address.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BriefLine {
     pub name: String,

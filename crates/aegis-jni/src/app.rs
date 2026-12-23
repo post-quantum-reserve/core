@@ -487,16 +487,22 @@ fn summary_json(s: &Summary, relay_error: Option<String>) -> Value {
     })
 }
 
+/// The outputs a signer shows as an address, which the owner compares (§6):
+/// everything but change.
 fn brief(s: &Summary) -> Vec<BriefLine> {
     s.outputs
         .iter()
-        .filter_map(|o| match &o.role {
-            Role::Payee(n) => Some(BriefLine {
-                name: n.clone(),
+        .filter_map(|o| {
+            let name = match &o.role {
+                Role::Payee(n) => n.clone(),
+                Role::SelfOut(i) => format!("To yourself, receive address {i}"),
+                Role::Change(_) | Role::Unknown => return None,
+            };
+            Some(BriefLine {
+                name,
                 sats: o.sats,
                 address: o.address_grouped.clone().unwrap_or_default(),
-            }),
-            _ => None,
+            })
         })
         .collect()
 }
@@ -1521,18 +1527,15 @@ impl App {
             self.public_keys.truncate(had.0);
             self.signed_nonces.truncate(had.1);
         }
-        json!({
-            "decision": describe::decision_name(c.decision),
-            "tampering": c.findings.iter().any(|f| f.is_tampering()),
-            "findings": c.findings.iter().map(describe::signed).collect::<Vec<_>>(),
-            "advice": describe::signed_advice(&c.findings),
-            "tx": c.tx.as_ref().map(|t| hex(t)),
-            "history_note": describe::earlier(c.earlier, old),
-            "history_gap": old || c.earlier.is_none_or(|e| e.unverified > 0),
-            // Not a reason to withhold a payment that checks out.
-            "saved": saved,
-            "unsaved_note": (!saved).then_some(describe::KEYS_NOT_RECORDED),
-        })
+        let mut r = describe::signed_report(&c.findings);
+        r["decision"] = json!(describe::decision_name(c.decision));
+        r["tx"] = json!(c.tx.as_ref().map(|t| hex(t)));
+        r["history_note"] = json!(describe::earlier(c.earlier, old));
+        r["history_gap"] = json!(old || c.earlier.is_none_or(|e| e.unverified > 0));
+        // Not a reason to withhold a payment that checks out.
+        r["saved"] = json!(saved);
+        r["unsaved_note"] = json!((!saved).then_some(describe::KEYS_NOT_RECORDED));
+        r
     }
 
     // ------------------------------------------------------------ Payee book and rules

@@ -778,8 +778,7 @@ class MainActivity : Activity() {
         val r = Aegis.checkSigned(txid, returned)
         val decision = r.getString("decision")
         title(if (decision == "MATCH") "Signed transaction checks out" else decision)
-        val f = r.optJSONArray("findings") ?: JSONArray()
-        for (i in 0 until f.length()) text(f.getString(i), color = Ui.RED)
+        findings(r)
         if (r.optBoolean("tampering")) {
             text(TAMPERING, color = Ui.RED)
             saveEvidence(returned, r, "signed-return")

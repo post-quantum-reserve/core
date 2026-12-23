@@ -213,6 +213,7 @@ pub fn aegis_jni::describe::receive_signer_note(u32, &str) -> alloc::string::Str
 pub fn aegis_jni::describe::receive_sync_note(core::option::Option<u64>, u64) -> core::option::Option<&'static str>
 pub fn aegis_jni::describe::signed(&aegis_check::signed::SignedFinding) -> alloc::string::String
 pub fn aegis_jni::describe::signed_advice(&[aegis_check::signed::SignedFinding]) -> &'static str
+pub fn aegis_jni::describe::signed_report(&[aegis_check::signed::SignedFinding]) -> serde_json::value::Value
 pub mod aegis_jni::ffi
 #[no_mangle] pub system fn aegis_jni::ffi::Java_org_continuon_aegis_Native_appAddPayee<'l>(jni::wrapper::jnienv::JNIEnv<'l>, jni::wrapper::objects::jclass::JClass<'l>, jni_sys::jlong, jni::wrapper::objects::jobject::JObject<'l>, jni::wrapper::objects::jstring::JString<'l>, jni::wrapper::objects::jstring::JString<'l>, jni::wrapper::objects::jstring::JString<'l>, jni_sys::jlong, jni_sys::jlong, jni::wrapper::objects::jstring::JString<'l>) -> jni_sys::jstring
 #[no_mangle] pub system fn aegis_jni::ffi::Java_org_continuon_aegis_Native_appBackupFrame<'l>(jni::wrapper::jnienv::JNIEnv<'l>, jni::wrapper::objects::jclass::JClass<'l>, jni_sys::jlong, jni::wrapper::objects::jobject::JObject<'l>, jni::wrapper::objects::jstring::JString<'l>, jni_sys::jlong) -> jni_sys::jstring

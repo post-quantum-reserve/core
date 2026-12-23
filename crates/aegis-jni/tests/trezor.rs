@@ -324,6 +324,10 @@ fn descriptor(w: &support::Wallet) -> String {
 fn paid(kind: ScriptKind) -> Paid {
     let wallet = support::wallet(kind);
     let payment = support::payment(&wallet, &[(wallet.script(1, 4), 59_000)]);
+    confirmed(wallet, payment)
+}
+
+fn confirmed(wallet: support::Wallet, payment: support::Payment) -> Paid {
     let (_, ctx, p) = payment.confirm();
     let psbt = relay::rebuild(&ctx, &p, &payment.funding).unwrap();
     let chain_v = chain_json(&payment, NOW);
@@ -358,20 +362,33 @@ impl Paid {
     /// The bodies of the device's last requests, each with one signature,
     /// from a device that learned the payment only from the host's replies.
     fn replies(&mut self) -> (Vec<Vec<u8>>, Vec<(String, u64)>) {
+        let (bodies, shown, _) = self.replies_with(None);
+        (bodies, shown)
+    }
+
+    /// The same with these witnesses in place of the wallet's, and the whole
+    /// transaction that results.
+    #[allow(clippy::type_complexity)]
+    fn replies_with(&mut self, witnesses: Option<Vec<Vec<Vec<u8>>>>) -> (Vec<Vec<u8>>, Vec<(String, u64)>, Vec<u8>) {
         let id = self.txid.clone();
         let c = chain(&self.chain);
         let plan = self.app.trezor_plan(&mut Mem::default(), &id, &c, NOW + 60).unwrap_or_else(|v| panic!("{v}"));
         let (mut s, _) = Session::sign(plan);
         support::feed(&mut s, 17, &encode(&healthy()));
         let step = support::give(&mut s, 12, &encode(&public_key(&self.wallet.enrollment)));
-        let fake = support::learn(&mut s, &self.wallet, &fields(&support::one(&step).1), Network::Regtest);
+        let mut fake = support::learn(&mut s, &self.wallet, &fields(&support::one(&step).1), Network::Regtest);
+        fake.witnesses = witnesses.unwrap_or(fake.witnesses);
+        let mut full = fake.tx.clone();
+        for (i, w) in full.inputs.iter_mut().zip(&fake.witnesses) {
+            i.witness = w.clone();
+        }
         let pieces = fake.pieces();
         let last = pieces.len() - 1;
         let bodies = pieces.iter().enumerate().map(|(n, p)| match n == last {
             true => support::request(3, None, None, &fake.result(n, p)),
             false => support::request(0, Some(0), None, &fake.result(n, p)),
         });
-        (bodies.collect(), fake.shown)
+        (bodies.collect(), fake.shown, full.serialize())
     }
 }
 
@@ -482,6 +499,85 @@ fn a_held_payment_is_not_signed() {
     let mut t = Trezor::new();
     let r = t.sign(&mut app, &mut Mem::default(), &q.txid, &chain(&q.chain), NOW + 60);
     assert!(r["result"] != "ok" && t.receive(&[0; 64])["result"] == "error", "{r}");
+}
+
+/// Phone-verifier §3.4 step 5 and §6: every address the Trezor shows is on the
+/// phone too, with its amount, also when the owner pays themselves.
+#[test]
+fn the_phone_shows_what_the_trezor_shows() {
+    let w = support::wallet(ScriptKind::P2wpkh);
+    let own = support::move_to_self(&w, 3);
+    for (mut p, name) in [(paid(ScriptKind::P2wpkh), "Alice"), (confirmed(w, own), "To yourself, receive address 3")] {
+        let (_, shown) = p.replies();
+        let view = p.app.view(NOW + 60, NOW);
+        let phone: Vec<_> = view["approvals"][0]["brief"].as_array().unwrap().iter().map(|b| {
+            assert_eq!(b["name"], name);
+            (b["address"].as_str().unwrap().replace(' ', ""), b["sats"].as_u64().unwrap())
+        }).collect();
+        assert_eq!(phone, shown);
+        assert_eq!(shown.len(), 1);
+    }
+}
+
+/// A signer that uses one nonce for both inputs. The signatures are valid.
+fn same_nonce(p: &Paid) -> Vec<Vec<Vec<u8>>> {
+    use aegis_check::sighash::{bip143, p2wpkh_script_code};
+    use hmac::Mac as _;
+    use k256::elliptic_curve::{ops::Reduce, point::AffineCoordinates, sec1::ToEncodedPoint, PrimeField};
+    use k256::{ProjectivePoint, Scalar, U256};
+    let point = |k: &Scalar| (ProjectivePoint::GENERATOR * k).to_affine().to_encoded_point(true).as_bytes().to_vec();
+    let child = |key: Scalar, code: [u8; 32], i: u32| {
+        let mut m = hmac::Hmac::<sha2::Sha512>::new_from_slice(&code).unwrap();
+        m.update(&point(&key));
+        m.update(&i.to_be_bytes());
+        let o = m.finalize().into_bytes();
+        let il: [u8; 32] = o[..32].try_into().unwrap();
+        (key + Scalar::from_repr(il.into()).unwrap(), <[u8; 32]>::try_from(&o[32..]).unwrap())
+    };
+    let (w, tx, spent) = (&p.wallet, &p.payment.unsigned, p.payment.spent());
+    let k = Scalar::from(0xdead_beef_1234u64);
+    let r = <Scalar as Reduce<U256>>::reduce_bytes(&(ProjectivePoint::GENERATOR * k).to_affine().x());
+    let sign = |n: usize, chain: u32, index: u32| {
+        let (a, c) = child(w.key, w.code, chain);
+        let (d, _) = child(a, c, index);
+        let h = bip143(tx, n, &p2wpkh_script_code(&spent[n].script[2..]), spent[n].value, 1).unwrap();
+        let s = k.invert().unwrap() * (<Scalar as Reduce<U256>>::reduce_bytes(&h.into()) + r * d);
+        let sig = k256::ecdsa::Signature::from_scalars(r.to_bytes(), s.to_bytes()).unwrap();
+        let mut der = sig.normalize_s().unwrap_or(sig).to_der().as_bytes().to_vec();
+        der.push(1);
+        Vec::from([der, point(&d)])
+    };
+    Vec::from([sign(0, 0, 0), sign(1, 1, 1)])
+}
+
+/// §5.4 step 6: a refused transaction gets the same findings and advice over
+/// USB as from the scanner. A repeated nonce means "stop using this signer",
+/// never "sign another payment with it".
+#[test]
+fn a_refused_transaction_gets_the_scanners_advice() {
+    let mut p = paid(ScriptKind::P2wpkh);
+    let repeated = same_nonce(&p);
+    let mut broken = repeated.clone();
+    broken[0][0][40] ^= 1;
+    for (witnesses, tampering, says, never) in [
+        (repeated, false, "new seed on a different signer", "fresh, checked payment"),
+        (broken, true, "fresh, checked payment", "different signer"),
+    ] {
+        let (bodies, _, tx) = p.replies_with(Some(witnesses));
+        let mut t = p.open();
+        let mut s = Value::Null;
+        for b in &bodies {
+            s = give(&mut t, 21, b);
+        }
+        let end = last(&s);
+        assert_eq!((&end["reason"], &end["signature_may_exist"]), (&"bad_transaction".into(), &Value::Bool(true)));
+        let text = end.to_string();
+        assert!(end["report"]["tampering"] == tampering && text.contains(says) && !text.contains(never), "{text}");
+        let scanned = p.app.check_signed(&mut Mem::default(), &p.txid, &tx, None, 0);
+        for k in ["tampering", "findings", "advice"] {
+            assert_eq!(end["report"][k], scanned[k], "{k}");
+        }
+    }
 }
 
 /// The Kotlin tests replay this payment: they have no wallet of their own.

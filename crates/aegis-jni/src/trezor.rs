@@ -30,6 +30,7 @@ use serde_json::{json, Value};
 
 use crate::app::{parse_descriptor, App, Sink};
 use crate::codec::{hex, network_name, ChainInput};
+use crate::describe;
 
 /// The models the app accepts. The library speaks to more, but each is listed
 /// here only once it is ready to be tried on a real device (roadmap §2).
@@ -239,7 +240,12 @@ impl Trezor {
             Event::Stopping(e) => json!({"type": "stopping", "message": self.reason(&e)}),
             Event::Ended(e) => {
                 let message = self.reason(&e);
-                ended(reason_name(&e.reason), message, e.after)
+                let mut v = ended(reason_name(&e.reason), message, e.after);
+                if let Reason::BadTransaction(f) = &e.reason {
+                    // The words of the scanner's path (§5.4).
+                    v["report"] = describe::signed_report(f);
+                }
+                v
             }
         }
     }
@@ -347,9 +353,7 @@ fn reason(r: &Reason) -> String {
         Reason::Refused(d) => return refused(d),
         Reason::Backup(_) => "The Trezor is not ready for a backup check.",
         Reason::Request(_) => "The Trezor asked for something outside the approved payment.",
-        Reason::BadTransaction(_) => {
-            "The transaction the Trezor returned is not the approved payment. Do not broadcast it."
-        }
+        Reason::BadTransaction(_) => "Aegis refused the transaction the Trezor returned.",
         Reason::Packet(_) | Reason::Body(..) | Reason::Unexpected(_) => {
             return format!("The Trezor sent something Aegis does not understand ({r:?}).")
         }
