@@ -30,6 +30,7 @@ dependencies = [
  "ripemd",
  "serde_json",
  "sha2 0.10.9",
+ "work-harness",
 ]
 
 [[package]]
@@ -48,6 +49,7 @@ dependencies = [
 name = "aegis-jni"
 version = "0.1.0"
 dependencies = [
+ "aegis-chain",
  "aegis-check",
  "aegis-qr",
  "jni",
@@ -1463,6 +1465,13 @@ name = "windows_x86_64_msvc"
 version = "0.42.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9aec5da331524158c6d1a4ac0ab1541149c0b9505fde06423b02f5ef0106b9f0"
+
+[[package]]
+name = "work-harness"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "zerocopy"

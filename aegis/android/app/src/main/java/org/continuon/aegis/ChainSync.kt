@@ -1,0 +1,197 @@
+package org.continuon.aegis
+
+import android.content.Context
+import android.util.AtomicFile
+import android.util.Base64
+import org.json.JSONObject
+import java.io.File
+import java.security.Signature
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
+
+/**
+ * The owner's chain source (§5.5): the server, and the block everything is
+ * checked from. [checkpoint] is `height:hash`, or null for the block built
+ * into the app. [birthHeight] is set only for a wallet much older than that.
+ */
+class Server(
+    val endpoint: Endpoint,
+    val network: String,
+    val checkpoint: String? = null,
+    val birthHeight: Long? = null,
+) {
+    fun json(): JSONObject = JSONObject()
+        .put("endpoint", endpoint.toString())
+        .put("pin", endpoint.pin ?: JSONObject.NULL)
+        .put("network", network)
+        .put("checkpoint", checkpoint ?: JSONObject.NULL)
+        .put("birth_height", birthHeight ?: JSONObject.NULL)
+
+    companion object {
+        fun parse(o: JSONObject) = Server(
+            requireNotNull(
+                Endpoint.parse(o.getString("endpoint"), if (o.isNull("pin")) null else o.getString("pin"))
+            ) { "bad endpoint" },
+            o.getString("network"),
+            if (o.isNull("checkpoint")) null else o.getString("checkpoint"),
+            if (o.isNull("birth_height")) null else o.getLong("birth_height"),
+        )
+    }
+}
+
+/**
+ * The chain source's files. `server.sealed` holds the settings with the
+ * owner's signature (the config key, which needs an unlock for every use), so
+ * nobody can point the app at another server or checkpoint without one.
+ * `headers.sealed` holds the Rust header and transaction store, which Rust
+ * checks again on every load; without it the next sync starts over.
+ */
+class ServerStore(context: Context, private val vault: Vault) {
+    private val settings = File(context.filesDir, "server.sealed")
+    private val store = File(context.filesDir, "headers.sealed")
+
+    fun get(): Server? {
+        if (!settings.exists()) return null
+        return try {
+            val o = JSONObject(String(vault.openFile(SERVER, AtomicFile(settings).readFully()), Charsets.UTF_8))
+            val doc = Base64.decode(o.getString("doc"), Base64.NO_WRAP)
+            check(vault.serverSigned(doc, Base64.decode(o.getString("sig"), Base64.NO_WRAP)))
+            Server.parse(JSONObject(String(doc, Charsets.UTF_8)))
+        } catch (e: Exception) {
+            null // altered or foreign: the owner sets the server again
+        }
+    }
+
+    fun put(authed: Signature, s: Server) {
+        val doc = s.json().toString().toByteArray(Charsets.UTF_8)
+        val sig = vault.signServer(authed, doc)
+        val o = JSONObject()
+            .put("doc", Base64.encodeToString(doc, Base64.NO_WRAP))
+            .put("sig", Base64.encodeToString(sig, Base64.NO_WRAP))
+        write(settings, vault.sealFile(SERVER, o.toString().toByteArray(Charsets.UTF_8)))
+    }
+
+    fun headers(): ByteArray? =
+        if (!store.exists()) null
+        else runCatching { vault.openFile(HEADERS, AtomicFile(store).readFully()) }.getOrNull()
+
+    fun putHeaders(b: ByteArray): Boolean = runCatching { write(store, vault.sealFile(HEADERS, b)) }.isSuccess
+
+    fun forgetHeaders() = AtomicFile(store).delete()
+
+    private fun write(f: File, b: ByteArray) {
+        val a = AtomicFile(f)
+        val out = a.startWrite()
+        try {
+            out.write(b)
+            out.fd.sync()
+            a.finishWrite(out)
+        } catch (e: Exception) {
+            a.failWrite(out)
+            throw e
+        }
+    }
+
+    private companion object {
+        const val SERVER = "aegis server v1"
+        const val HEADERS = "aegis headers v1"
+    }
+}
+
+/**
+ * Runs syncs one at a time on a background thread. The network part holds no
+ * lock, so the owner can cancel a held payment while it runs. A failure
+ * changes nothing: the last snapshot stays, and its age makes checks HOLD.
+ */
+object ChainSync {
+    class Result(val ok: Boolean, val message: String)
+
+    private val worker = Executors.newSingleThreadExecutor { r -> Thread(r, "aegis-sync").apply { isDaemon = true } }
+
+    @Volatile private var link: ElectrumLink? = null
+
+    /** Counts [cancel] calls: a job stops once this moves past its own value. */
+    private val stops = AtomicInteger()
+
+    @Volatile
+    var busy = false
+        private set
+
+    /** When the last attempt ended (unix seconds) and why it failed, if it did. */
+    @Volatile
+    var lastAttempt = 0L
+        private set
+
+    @Volatile
+    var lastError: String? = null
+        private set
+
+    /** Sync unless the snapshot is at most [maxAge] seconds old; −1 always syncs. */
+    fun start(maxAge: Long, main: Executor, done: (Result) -> Unit) {
+        val at = stops.get()
+        worker.execute {
+            busy = true
+            val r = try {
+                when {
+                    stops.get() != at -> Result(false, CANCELLED)
+                    Aegis.chainAge() <= maxAge -> Result(true, "Up to date.")
+                    else -> run(at)
+                }
+            } catch (e: Exception) {
+                Result(false, e.message ?: e.javaClass.simpleName)
+            } catch (e: OutOfMemoryError) {
+                // A backstop for the limit in sync.rs: a failed sync, not a dead app.
+                Result(false, "The server sent more data than this phone can hold. Use another server.")
+            }
+            lastAttempt = Aegis.now()
+            lastError = if (r.ok) null else r.message
+            busy = false
+            main.execute { done(r) }
+        }
+    }
+
+    /** Stop the running sync, also while it connects, and any still waiting. */
+    fun cancel() {
+        stops.incrementAndGet()
+        link?.cancel()
+    }
+
+    private fun run(at: Int): Result {
+        val job = Aegis.syncJob()
+        // Taken before the first request, so the age is never understated.
+        val now = Aegis.now()
+        var why: String? = null
+        val started = { l: ElectrumLink ->
+            link = l
+            // cancel() counts first and then looks for a link, so one of the two sees the other.
+            if (stops.get() != at) l.cancel()
+        }
+        val r = try {
+            val l = ElectrumLink.open(job.server.endpoint, started = started) { Aegis.saveHeaders(it) }
+            JSONObject(Native.chainSync(job.plan, job.server.json().toString(), job.headers, now, l))
+        } finally {
+            why = link?.error
+            link?.close()
+            link = null
+        }
+        if (r.optString("result") != "ok") {
+            val more = why?.takeIf { r.optString("code") == "network" }?.let { " $it" } ?: ""
+            return Result(false, r.optString("error", "Sync failed.") + more)
+        }
+        Aegis.importChain(r.getJSONObject("chain"))?.let { return Result(false, it) }
+        return Result(true, "Synced to block ${r.getLong("tip")}.")
+    }
+
+    private const val CANCELLED = "Cancelled."
+
+    /** Connect as saving [e] would. The result is the fingerprint the owner
+     * must accept, null if none is needed, or an error. */
+    fun probe(e: Endpoint, main: Executor, done: (kotlin.Result<String?>) -> Unit) = worker.execute {
+        val r = runCatching {
+            if (e.tls) ElectrumLink.unknownCertificate(e)
+            else { ElectrumLink.open(e) { false }.close(); null }
+        }
+        main.execute { done(r) }
+    }
+}

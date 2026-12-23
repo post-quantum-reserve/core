@@ -12,6 +12,7 @@ description = "Hand-written JNI bridge from the Aegis Android debug app to aegis
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+aegis-chain = { path = "../aegis-chain" }
 aegis-check = { path = "../aegis-check" }
 aegis-qr = { path = "../aegis-qr" }
 jni = { version = "0.21", default-features = false }
