@@ -184,6 +184,135 @@ impl U256 {
     }
 }
 
+/// Kani harnesses (Gate G3b). A harness is for every input unless its comment says "Bounded".
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    fn any_u256() -> U256 {
+        U256(kani::any())
+    }
+
+    /// `(high, low)` 128-bit halves, so the checks use the compiler's own 128-bit arithmetic.
+    fn halves(x: &U256) -> (u128, u128) {
+        let [a, b, c, d] = x.0;
+        ((d as u128) << 64 | c as u128, (b as u128) << 64 | a as u128)
+    }
+
+    /// Bit `k` of `x`, with bit 0 the least significant.
+    fn bit(x: &U256, k: u32) -> bool {
+        (x.0[(k / 64) as usize] >> (k % 64)) & 1 == 1
+    }
+
+    #[kani::proof]
+    fn be_bytes_round_trip_and_position() {
+        let bytes: [u8; 32] = kani::any();
+        let value = U256::from_be_bytes(&bytes);
+        assert_eq!(value.to_be_bytes(), bytes);
+        // `bytes[31 - i]` holds bits 8i to 8i + 7.
+        let i: usize = kani::any();
+        kani::assume(i < 32);
+        assert_eq!((value.0[i / 8] >> (8 * (i % 8))) as u8, bytes[31 - i]);
+
+        let x = any_u256();
+        assert_eq!(U256::from_be_bytes(&x.to_be_bytes()), x);
+    }
+
+    #[kani::proof]
+    fn order_is_numeric() {
+        let (a, b) = (any_u256(), any_u256());
+        assert_eq!(a.cmp(&b), halves(&a).cmp(&halves(&b)));
+        assert_eq!(a.partial_cmp(&b), Some(a.cmp(&b)));
+    }
+
+    #[kani::proof]
+    fn checked_add_is_exact_and_sub_undoes_it() {
+        let (a, b) = (any_u256(), any_u256());
+        let ((ah, al), (bh, bl)) = (halves(&a), halves(&b));
+        let (low, carry) = al.overflowing_add(bl);
+        let high = ah
+            .checked_add(bh)
+            .and_then(|h| h.checked_add(carry as u128));
+        let sum = a.checked_add(&b);
+        assert_eq!(sum.map(|s| halves(&s)), high.map(|h| (h, low)));
+        if let Some(s) = sum {
+            assert_eq!(s.checked_sub(&b), Some(a));
+        }
+    }
+
+    #[kani::proof]
+    fn checked_sub_is_exact_and_add_undoes_it() {
+        let (a, b) = (any_u256(), any_u256());
+        let ((ah, al), (bh, bl)) = (halves(&a), halves(&b));
+        let (low, borrow) = al.overflowing_sub(bl);
+        let high = ah
+            .checked_sub(bh)
+            .and_then(|h| h.checked_sub(borrow as u128));
+        let difference = a.checked_sub(&b);
+        assert_eq!(difference.map(|d| halves(&d)), high.map(|h| (h, low)));
+        if let Some(d) = difference {
+            assert_eq!(d.checked_add(&b), Some(a));
+        }
+    }
+
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn shl_moves_every_bit() {
+        let x = any_u256();
+        let n: u32 = kani::any();
+        let k: u32 = kani::any();
+        kani::assume(k < 256);
+        assert_eq!(bit(&x.shl(n), k), k >= n && bit(&x, k - n));
+    }
+
+    #[kani::proof]
+    #[kani::unwind(5)]
+    fn shr_moves_every_bit() {
+        let x = any_u256();
+        let n: u32 = kani::any();
+        let k: u32 = kani::any();
+        kani::assume(k < 256);
+        assert_eq!(bit(&x.shr(n), k), n < 256 - k && bit(&x, k + n));
+    }
+
+    #[kani::proof]
+    #[kani::solver(kissat)]
+    fn mul_wide_never_overflows() {
+        let _ = any_u256().mul_wide(&any_u256());
+    }
+
+    /// Bounded: exact 512-bit products for any `x`, but only for the listed powers of two, which
+    /// put a factor bit at the bottom, inside and at the top of every limb.
+    #[kani::proof]
+    #[kani::unwind(33)]
+    fn mul_wide_by_power_of_two_is_a_shift() {
+        let x = any_u256();
+        for i in 0..4 {
+            for bit in [0, 1, 37, 63] {
+                let mut factor = U256::ZERO;
+                factor.0[i] = 1 << bit;
+                let shift = 64 * i as u32 + bit;
+                let (high, low) = x.mul_wide(&factor);
+                assert_eq!(low, x.shl(shift));
+                assert_eq!(high, x.shr(256 - shift));
+            }
+        }
+    }
+
+    /// No panic or overflow for any input, and `None` only for a zero divisor.
+    ///
+    /// This does not check the quotient or remainder: relating them to the inputs timed out.
+    /// `block_work_never_panics_and_is_bounded` bounds some quotients, and `crates/crypto-diff`
+    /// compares both results with `ruint`.
+    #[kani::proof]
+    #[kani::unwind(65)]
+    #[kani::solver(kissat)]
+    fn div_rem_never_panics() {
+        let (a, b) = (any_u256(), any_u256());
+        assert_eq!(a.div_rem(&b).is_none(), b == U256::ZERO);
+    }
+}
+
 /// Expected values below are worked by hand from powers of two. `crates/crypto-diff` compares
 /// the same operations with the independent `ruint` crate.
 #[cfg(test)]

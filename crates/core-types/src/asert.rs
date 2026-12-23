@@ -113,6 +113,105 @@ pub fn asert_next_target(anchor: &U256, height_delta: u64, time_delta: i64) -> O
     Some(shifted.clamp(MIN_TARGET, MAX_TARGET))
 }
 
+/// Kani harnesses (Gate G3b). A harness is for every input unless its comment says "Bounded".
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// Spec §3.3 `canonicalNBits`, written out per exponent instead of as a round trip.
+    #[kani::proof]
+    #[kani::unwind(36)]
+    fn expand_accepts_exactly_canonical_n_bits() {
+        let n_bits: u32 = kani::any();
+        let exp = n_bits >> 24;
+        let mant = n_bits & 0x00ff_ffff;
+        let lost_bits = match exp {
+            1 => 0xffff,
+            2 => 0xff,
+            _ => 0,
+        };
+        // Below 0x8000 a smaller exponent fits; from 0x80_0000 the sign bit is set.
+        let canonical = (1..=32).contains(&exp)
+            && (0x8000..0x80_0000).contains(&mant)
+            && mant & lost_bits == 0
+            && (exp < 32 || mant <= 0x10_0000);
+        let target = expand(n_bits);
+        assert_eq!(target.is_some(), canonical);
+        if let Some(t) = target {
+            // The target is `mant * 256^(exp - 3)`: byte `i` (0 = lowest) is mantissa byte
+            // `i + 3 - exp`.
+            let i: u32 = kani::any();
+            kani::assume(i < 32);
+            let byte = if i + 3 >= exp && i < exp {
+                (mant >> (8 * (i + 3 - exp))) as u8
+            } else {
+                0
+            };
+            assert_eq!(t.to_be_bytes()[31 - i as usize], byte);
+            assert_eq!(compress(&t), n_bits);
+        }
+    }
+
+    /// `compress` never panics, and in range it rounds down by less than one part in 2^15.
+    #[kani::proof]
+    #[kani::unwind(36)]
+    fn compress_rounds_down_to_a_canonical_target() {
+        let target = U256(kani::any());
+        let n_bits = compress(&target);
+        if target >= MIN_TARGET && target <= MAX_TARGET {
+            let lost = expand(n_bits).and_then(|rounded| target.checked_sub(&rounded));
+            assert!(matches!(lost, Some(lost) if lost <= target.shr(15)));
+        }
+    }
+
+    /// No panic or overflow for any anchor, height and time, and the result is always in range.
+    #[kani::proof]
+    #[kani::unwind(33)]
+    fn asert_never_panics_and_stays_in_range() {
+        let in_range = |t: &U256| *t >= MIN_TARGET && *t <= MAX_TARGET;
+        let anchor = U256(kani::any());
+        let next = asert_next_target(&anchor, kani::any(), kani::any());
+        assert_eq!(next.is_some(), in_range(&anchor));
+        if let Some(target) = next {
+            assert!(in_range(&target));
+        }
+    }
+
+    /// A parent exactly on schedule keeps the anchor. Bounded: heights below 2^32.
+    #[kani::proof]
+    #[kani::unwind(33)]
+    fn asert_on_schedule_keeps_the_target() {
+        let anchor = U256(kani::any());
+        kani::assume(anchor >= MIN_TARGET && anchor <= MAX_TARGET);
+        let height: u32 = kani::any();
+        let next = asert_next_target(&anchor, u64::from(height), 120 * i64::from(height));
+        assert_eq!(next, Some(anchor));
+    }
+
+    /// `n` half-lives late multiply the target by `2^n` and `n` early divide it, before clamping.
+    ///
+    /// Bounded: any anchor, but only the listed whole half-lives, where the cubic is exactly 1.
+    /// The cubic's values in between are checked by the Lean vectors, not here.
+    #[kani::proof]
+    #[kani::unwind(33)]
+    fn asert_whole_half_lives_are_shifts() {
+        let anchor = U256(kani::any());
+        kani::assume(anchor >= MIN_TARGET && anchor <= MAX_TARGET);
+        for n in [1u32, 64, 251, 252, 255, 256, 1_000] {
+            let late = if n >= 256 || anchor.shr(256 - n) != U256::ZERO {
+                MAX_TARGET
+            } else {
+                anchor.shl(n).min(MAX_TARGET)
+            };
+            let next = asert_next_target(&anchor, 0, 172_800 * i64::from(n));
+            assert_eq!(next, Some(late));
+            let early = anchor.shr(n).max(MIN_TARGET);
+            let next = asert_next_target(&anchor, 1_440 * u64::from(n), 0);
+            assert_eq!(next, Some(early));
+        }
+    }
+}
+
 /// Expected values below are worked by hand from `rfcs/specs/wave2-tier1-consensus.md`
 /// §§3.3 and 3.3.1 or taken from `AsertSpec.lean` / `vectors/asert_vectors.json` (each source
 /// noted inline).
