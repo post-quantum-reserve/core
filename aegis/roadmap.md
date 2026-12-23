@@ -65,7 +65,7 @@ Five PRs (#257, #258, #260, #261, #263) are stacked on #250's branch, which is s
 | Step | Exit criterion | State |
 | --- | --- | --- |
 | Phase 1 exit | CLI gives the answer-key decision on all P01 cases and the regtest recordings, including at least one P2TR key-path regtest recording; Core differential agrees on every field the checker reads, for P2WPKH and P2TR | Pieces 8 and 9 not started |
-| Chain source in the app | An Android `SSLSocket` transport for `aegis-chain`, the `INTERNET` permission, a screen for the owner's Electrum server and checkpoint, and snapshot spends fed to `State::observe_spends` | Not started |
+| Chain source in the app | An Android `SSLSocket` transport for `aegis-chain`, the `INTERNET` permission, a screen for the owner's Electrum server and checkpoint, and snapshot spends fed to `State::observe_spends` | Built (2026-12-22), test networks only ([android/README.md](android/README.md#chain-source-55)); not yet run on a device |
 | Broadcast path | The phone can broadcast payments it created, through the owner's chain source ([phone-verifier.md §3.5](phone-verifier.md#35-payments-created-on-the-phone)). Decide whether scanned payments can use the same path or only the QR or hex return to the desktop wallet (§3.1 step 4) | Decided for created payments, open for scanned ones |
 | Device run | Full Relay flow on a real phone on regtest and testnet | Not started |
 | Robustness | Timed hold survives reboot, clock change and app kill | Not started |

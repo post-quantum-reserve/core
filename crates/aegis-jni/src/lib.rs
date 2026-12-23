@@ -5,6 +5,8 @@
 //!   timed hold, release, cancel, the signer's return, the payee book and the
 //!   rules. It has no JNI types, so the host tests exercise it directly.
 //! * [`codec`] encodes the persisted config and ledger and the chain input.
+//! * [`sync`] runs one Electrum sync (`aegis-chain`) over the platform's
+//!   connection and returns the chain input the checker reads.
 //! * [`describe`] turns findings into the text the screens show.
 //! * [`ffi`] is the hand-written JNI surface of `org.continuon.aegis.Native`.
 //!
@@ -15,3 +17,4 @@ pub mod app;
 pub mod codec;
 pub mod describe;
 pub mod ffi;
+pub mod sync;

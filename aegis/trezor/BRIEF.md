@@ -94,7 +94,8 @@ A TxRequest of type 2 has no details field 1. One of type 3 has empty or missing
 **Cancel and starting again.** After Cancel the device answers with a Failure, normally code 4. A reply may already be on its way when Cancel is sent.
 
 - **Policy, after Cancel:** read and drop messages until a Failure arrives, at most 16, then end the session. The Android layer sets a time limit and closes the connection if nothing comes.
-- **Policy, starting a session:** the previous session may have been cut off at any point. Send Initialize, which makes the device drop what it was doing. Until Features arrives, drop any other packets, including the rest of a half-read message, up to 2,048 packets. This is the only place where unexpected messages are dropped instead of refused.
+- **Policy, starting a session:** the previous session may have been cut off at any point. Send Initialize, which makes the device drop what it was doing. Until Features arrives, drop any other packets, including the rest of a half-read message, up to 2,048 packets. Outside these two rules, unexpected messages are refused, never dropped.
+- **When Features never comes.** If the last session stopped part-way through sending a message, the device can take the Initialize packet as the next piece of that message, because a first packet also has the form of a following one. It then keeps waiting. **Policy:** the Android layer sets a time limit on the wait for Features too. When it runs out, it closes the connection and asks the owner to unplug the Trezor and connect it again.
 - A signature in a dropped message changes nothing: once SignTx was sent, the session has already been reported as "a signature may exist" (§7).
 
 ## 6. Device identity and enrollment
@@ -131,6 +132,8 @@ Features fields: 2, 3, 4 firmware version (major, minor, patch); 5 bootloader mo
 5. **Policy:** require the second reply to equal the phone's derivation too. Then the app asks the owner whether the two screens matched. The device's reply alone does not count as that answer.
 
 Any failure, or an owner who cancels or says no, stops enrollment and stores nothing.
+
+Steps 2 to 5 are one operation that works for any receive index, so the app can also use it to check a later receive address. Enrollment uses index 0. Outside enrollment, a failure ends that check and leaves the enrolled account unchanged.
 
 **Before signing:** send GetPublicKey again in the same session and require the same key and fingerprint as the enrolled account.
 
@@ -187,12 +190,12 @@ The device can check a written backup against its own seed. The owner enters the
 | --- | --- | --- |
 | 12 set up | false: no seed | refuse |
 | 16 unlocked | false: the other fields are missing | refuse |
-| 19 backup state | 1: backup not made yet | refuse, tell the owner to make one |
+| 19 backup state | 0: no backup is due; 1: backup not made yet; 2: unlocked for another backup | go on only for 0; for 1, tell the owner to make a backup |
 | 27 backup unfinished | true: an earlier backup was interrupted | refuse, explain |
 | 28 no backup | true: created without a backup | refuse, explain |
-| 29 recovery state | 1: a recovery or check is already under way; 2: the device is unlocked for another backup | refuse, tell the owner to finish or cancel it on the device |
+| 29 recovery state | 0: nothing under way; 1: a recovery or check is already under way; 2: the device is unlocked for another backup | go on only for 0; otherwise tell the owner to finish or cancel it on the device |
 
-Refuse too if field 29 is missing. That last row matters: a device with an operation under way continues that one, whatever the new message says.
+Refuse if any field in this table is missing or has a value it does not list. The last row matters: a device with an operation under way continues that one, whatever the new message says.
 
 **The exchange:** send type 45. The device sends ButtonRequests, each answered with ButtonAck, and asks for its PIN and the words on its own screen. It then sends Success or Failure. **Policy:** no time limit, since entering words is slow, but refuse the session after 1,000 ButtonRequests.
 
@@ -212,7 +215,7 @@ Never report a match for anything but Success, and never interpret the message t
 - **Recordings.** `one.json`, `fixture.json` and `three.json` in [the regtest harness](../payments/experiments/regtest/README.md) hold real packets from a Model T emulator (firmware 2.10.0, one, two and three inputs, 14, 25 and 38 TxRequests). Decode every device packet, and require each host reply to carry the same meaning. The bytes may differ: the recordings also send optional fields at their default values.
 - **Order.** Replay requests repeated and reordered. The replies must not change.
 - **Hostile device.** Cover each refusal in §§3 to 8 with a test that fails when the check is removed: oversized lengths, endless requests, a foreign transaction ID, a changed key before signing, an altered signature or transaction, and a disconnect after the first signature.
-- **Backup check.** Compare the sent body with the four bytes in §8, written by hand in the test. Cover every row of the Features table, a missing field 29, a request for a word, and each answer. On the emulators, run a matching backup, a wrong one and a cancelled one.
+- **Backup check.** Compare the sent body with the four bytes in §8, written by hand in the test. Cover every row of the Features table, each field missing, an unlisted value, a request for a word, and each answer. On the emulators, run a matching backup, a wrong one and a cancelled one.
 - **Encoding.** For every host message, compare the bytes with ones written by hand, including a zero locktime, a zero index, an empty scriptSig and a false flag.
 - **Prompts and restarts.** Cover each prompt limit, a Cancel answered by a late reply and then a Failure, and a new session that starts after a half-sent message.
 - **Enrollment.** Require that no shown-address request is sent before the silent one has matched and the app has reported the address on screen.
