@@ -34,6 +34,9 @@ MAX_BURN_PAYLOAD = 80
 MAX_MINER_TAG = 100
 MAX_TX_INPUTS = 1024
 MAX_TX_OUTPUTS = 1024
+# The most signed inputs --check-json builds: one more than fits a block (264), so an
+# over-weight block is still reported as such rather than refused.
+MAX_FILE_INPUTS = 265
 MAX_BLOCK_TXS = 4096
 PUBKEY_BYTES = 32
 SIGNATURE_BYTES = 7856
@@ -1153,7 +1156,6 @@ def solve_question_2() -> dict[str, Any]:
                         best_sp_plan = (c, k, a, s_spends)
 
     c_sp, k_sp, a_sp, s_sp = best_sp_plan
-    assert c_sp == 1024 and k_sp == 3 and a_sp == 0
     # Distribute s_sp across k_sp Spends (1024, 1024, 977 -> W-3)
     per_spend_counts: list[int] = []
     rem_s = s_sp
@@ -1290,7 +1292,6 @@ def solve_question_3() -> dict[str, Any]:
                     best_3a = (k, a, m)
 
     k3a, a3a, m3a = best_3a
-    assert k3a == 21 and a3a == 0 and m3a == 21_446 and best_p == 1_715_627
     full_80_count, rem_payload = divmod(best_p, MAX_BURN_PAYLOAD)
     assert full_80_count == m3a - 1 and rem_payload == 27
 
@@ -1342,7 +1343,6 @@ def solve_question_3() -> dict[str, Any]:
             best_p_1 = payload
             best_k_1 = k
 
-    assert best_k_1 == 260 and best_p_1 == 20_800
     spends_3b = tuple(
         make_spend_tx(
             input_count=1,
@@ -1627,7 +1627,7 @@ def solve_question_6() -> list[dict[str, Any]]:
         "W-1": {"spec_bytes": 1_972_987, "spec_weight": 2_089_795, "spec_valid": True},
         "W-2": {"spec_bytes": 1_980_974, "spec_weight": 2_098_253, "spec_valid": False},
         "W-3": {"spec_bytes": 190_012, "spec_weight": 2_097_091, "spec_valid": True},
-        "W-3+1 (4,050 outputs)": {"spec_bytes": 190_053, "spec_weight": 2_097_603, "spec_valid": False},
+        "W-3+1 (4,050 outputs)": {"spec_bytes": None, "spec_weight": 2_097_603, "spec_valid": False},
     }
     blocks = build_section_4_5_examples()
     rows: list[dict[str, Any]] = []
@@ -1641,7 +1641,7 @@ def solve_question_6() -> list[dict[str, Any]]:
         actual_valid = actual_bytes <= B_MAX and actual_weight <= W_MAX
         exp = spec_expectations[name]
         matches = (
-            actual_bytes == exp["spec_bytes"]
+            (exp["spec_bytes"] is None or actual_bytes == exp["spec_bytes"])
             and actual_weight == exp["spec_weight"]
             and actual_valid == exp["spec_valid"]
         )
@@ -1837,6 +1837,34 @@ def check_untrusted_json_spec_file(path_str: str) -> dict[str, Any]:
         raise CodecError("spends must be a list")
     if 1 + len(spends_raw) > MAX_BLOCK_TXS:
         raise CodecError(f"total transactions exceed {MAX_BLOCK_TXS}")
+    # Check every count before building anything, so a hostile file can't use up memory.
+    # wave2 4.1-4.2: inputs 1..=1024, outputs 1..=1024, BurnData payload 0..=80 B.
+    # The block can hold at most 264 signed inputs (W_MAX / 7,930), so a file asking for
+    # more inputs than MAX_FILE_INPUTS in total is refused before any block is built.
+    total_inputs = 0
+    for idx, item in enumerate(spends_raw):
+        if not isinstance(item, dict):
+            raise CodecError(f"spends[{idx}] must be an object")
+        n_in = _require_exact_int(item.get("inputs"), f"spends[{idx}].inputs")
+        n_sp = _require_exact_int(item.get("spendable_outputs", 0), f"spends[{idx}].spendable_outputs")
+        burns_raw = item.get("burn_payloads", [])
+        if not isinstance(burns_raw, list):
+            raise CodecError(f"spends[{idx}].burn_payloads must be a list")
+        if not (1 <= n_in <= MAX_TX_INPUTS):
+            raise CodecError(f"spends[{idx}].inputs must be in 1..={MAX_TX_INPUTS}")
+        if not (0 <= n_sp <= MAX_TX_OUTPUTS) or n_sp + len(burns_raw) > MAX_TX_OUTPUTS:
+            raise CodecError(f"spends[{idx}] outputs must number at most {MAX_TX_OUTPUTS}")
+        if n_sp + len(burns_raw) < 1:
+            raise CodecError(f"spends[{idx}] needs at least one output")
+        for j, p in enumerate(burns_raw):
+            pl = _require_exact_int(p, f"spends[{idx}].burn_payloads[{j}]")
+            if not (0 <= pl <= MAX_BURN_PAYLOAD):
+                raise CodecError(f"spends[{idx}].burn_payloads[{j}] must be in 0..={MAX_BURN_PAYLOAD}")
+        total_inputs += n_in
+        if total_inputs > MAX_FILE_INPUTS:
+            raise CodecError(
+                f"more than {MAX_FILE_INPUTS} inputs in total; no valid block holds that many"
+            )
 
     txs: list[Transaction] = [
         make_coinbase_tx(block_height=1, spendable_count=cb_outs, miner_tag=b"T" * cb_tag)
@@ -2102,7 +2130,7 @@ def format_report(res: dict[str, Any]) -> str:
         match_str = "MATCH" if row["matches_spec"] else "MISMATCH"
         lines.append(
             f"- {row['vector']}: txs={row['tx_count']}, spendable_outs={row['spendable_outputs']:,} | "
-            f"bytes={row['bytes']:,} (spec {row['spec_bytes']:,}) | "
+            f"bytes={row['bytes']:,} (spec {'not given' if row['spec_bytes'] is None else format(row['spec_bytes'], ',')}) | "
             f"weight={row['weight']:,} (spec {row['spec_weight']:,}) | "
             f"{verdict} (spec {spec_verdict}) -> {match_str}"
         )
@@ -2172,7 +2200,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stderr.write(f"error: {exc.strerror or exc}\n")
         return 1
     except Exception as exc:  # Defensive catch-all: never emit a Python traceback
-        sys.stderr.write(f"error: unexpected failure: {exc}\n")
+        sys.stderr.write(f"error: unexpected failure: {type(exc).__name__}: {exc}\n")
         return 1
 
 

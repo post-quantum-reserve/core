@@ -164,6 +164,11 @@ class TestPrimitivesAndVectors(unittest.TestCase):
             "381e9c52663f7459979e2ebf52f0690cdc267375a5b364bd2e8a61e67015e02f",
         )
         self.assertNotEqual(sc["s1_message_lean_228b_hex"], sc["s1_message_wave2_v54_227b_hex"])
+        # Published 228 B value: rfcs/specs/wave2-tier1-consensus.md §4.4.1 on PR #427.
+        self.assertEqual(
+            sc["s1_message_lean_228b_hex"],
+            "359b5ea82230ca8e58be341f4ef1255059bf0ba8c139824c90cb27c2bb549ae0",
+        )
 
     def test_wire_codec_rejections(self) -> None:
         # Spend with 0 inputs: tag 0x01 + version(1) + min_spend_height(0) + cs(0) + cs(1) + BurnData(0B)
@@ -469,6 +474,82 @@ class TestUntrustedCliInputs(unittest.TestCase):
                 self.assertNotEqual(rc, 0, f"expected non-zero exit for {argv}")
                 self.assertTrue(err.startswith("error:"), f"expected 'error:' prefix for {argv}, got {err!r}")
                 self.assertNotIn("Traceback", err)
+
+
+class TestUntrustedVerdicts(unittest.TestCase):
+    def _json(self, tmp: str, name: str, data: dict) -> str:
+        path = Path(tmp) / name
+        path.write_text(json.dumps(data), encoding="utf-8")
+        return str(path)
+
+    def test_counts_out_of_range_are_refused(self) -> None:
+        # wave2 4.1-4.2: inputs 1..=1024, outputs at most 1024, payload 0..=80.
+        bad = [
+            {"inputs": 0, "spendable_outputs": 1},
+            {"inputs": 1025, "spendable_outputs": 1},
+            {"inputs": 1, "spendable_outputs": -5, "burn_payloads": [0]},
+            {"inputs": 1, "spendable_outputs": 1025},
+            {"inputs": 1, "burn_payloads": [-3]},
+            {"inputs": 1, "burn_payloads": [81]},
+            {"inputs": 1},
+            {"inputs": 1000000000000},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            for i, spend in enumerate(bad):
+                path = self._json(tmp, f"{i}.json", {"spends": [spend]})
+                with self.subTest(spend=spend), self.assertRaises(bs.CodecError):
+                    bs.check_untrusted_json_spec_file(path)
+            # 266 one-input spends: more signed inputs than any block can hold (264).
+            many = self._json(
+                tmp, "many.json", {"spends": [{"inputs": 1, "spendable_outputs": 1}] * 266}
+            )
+            with self.assertRaises(bs.CodecError):
+                bs.check_untrusted_json_spec_file(many)
+
+    def test_json_verdicts_for_w1_and_w2(self) -> None:
+        # wave2 4.5: W-1 (1-output coinbase + 247 one-in/one-out spends) weighs
+        # 2,089,795 and is valid; W-2 (one more spend) weighs 2,098,253 and is not.
+        with tempfile.TemporaryDirectory() as tmp:
+            for n, weight, ok in ((247, 2_089_795, True), (248, 2_098_253, False)):
+                path = self._json(
+                    tmp,
+                    f"w{n}.json",
+                    {
+                        "coinbase_outputs": 1,
+                        "spends": [{"inputs": 1, "spendable_outputs": 1}] * n,
+                    },
+                )
+                got = bs.check_untrusted_json_spec_file(path)
+                self.assertEqual(got["block_weight"], weight)
+                self.assertIs(got["within_weight_limit"], ok)
+
+    def test_hex_verdicts_and_coinbase_first_rule(self) -> None:
+        # wave2 4.2: txs[0] is a Coinbase and every later transaction is a Spend.
+        cb = bs.make_coinbase_tx(1, 1, b"")
+        sp = bs.make_spend_tx(input_count=1, spendable_outputs=1, tx_seed=1)
+        cases = [
+            ((cb, sp), True),
+            ((sp,), False),
+            ((sp, cb), False),
+            ((cb, cb), False),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            for i, (txs, ok) in enumerate(cases):
+                # Built without make_block_with_roots, which itself refuses bad framing.
+                hdr = bs.make_block_with_roots((cb,)).header
+                blk = bs.Block(header=hdr, txs=txs)
+                path = Path(tmp) / f"{i}.hex"
+                path.write_text(bs.encode_block(blk).hex(), encoding="utf-8")
+                got = bs.check_untrusted_block_hex_file(str(path))
+                with self.subTest(case=i):
+                    self.assertIs(got["consensus_framing_ok"], ok)
+                    self.assertIs(got["within_weight_limit"], True)
+            w2 = bs.build_section_4_5_examples()["W-2"]
+            path = Path(tmp) / "w2.hex"
+            path.write_text(bs.encode_block(w2).hex(), encoding="utf-8")
+            got = bs.check_untrusted_block_hex_file(str(path))
+            self.assertEqual(got["block_weight"], 2_098_253)
+            self.assertIs(got["within_weight_limit"], False)
 
 
 if __name__ == "__main__":
