@@ -452,6 +452,34 @@ fn first_of_each_rule(tags: impl Iterator<Item = &'static str>) -> impl Iterator
         .filter_map(move |(i, tag)| seen.insert(tag).then_some(i))
 }
 
+/// Every finding, where the rules count change to an address that another
+/// approved payment has used since (§5.3) as leaving the wallet. The caps are
+/// judged as if that change were still the owner's, as the app shows them.
+fn findings_with_own_change(ctx: &Context, psbt: &Psbt) -> Vec<(Place, Finding)> {
+    let mut located = located_findings(ctx, psbt);
+    let shared = |s: &[u8]| is_shared_change(ctx, psbt, &Finding::UnknownOutput(s.to_vec()));
+    if !psbt.outputs.iter().any(|o| shared(&o.txout.script)) {
+        return located;
+    }
+    let is_cap = |f: &Finding| {
+        matches!(
+            f,
+            Finding::PaymentCapExceeded(_)
+                | Finding::DayCapExceeded(_)
+                | Finding::MonthCapExceeded(_)
+        )
+    };
+    let mut own = ctx.clone();
+    own.chain.used.retain(|s| !shared(s));
+    located.retain(|(_, f)| !is_cap(f));
+    located.extend(
+        located_findings(&own, psbt)
+            .into_iter()
+            .filter(|(_, f)| is_cap(f)),
+    );
+    located
+}
+
 /// Build a shareable JSON report for a payment refused before signing (§7.1).
 ///
 /// Build this report at the refusal, from the exact [`Context`] used for that
@@ -467,7 +495,7 @@ pub fn build_psbt_report(
     scope: ReportScope<'_>,
 ) -> Result<String, ReportError> {
     let summary = summarize(ctx, psbt, meta.network);
-    let located = located_findings(ctx, psbt);
+    let located = findings_with_own_change(ctx, psbt);
     if summary.decision == Decision::Matched || located.is_empty() {
         return Err(ReportError::NotRefused);
     }

@@ -2546,6 +2546,42 @@ fn a_huge_payment_gets_no_report() {
     }
 }
 
+/// Key entries of an output are only in the longer form, and whoever wrote the
+/// file chose them: they do not take the default form away.
+#[test]
+fn many_key_entries_leave_the_default_report() {
+    let (app, _) = enrolled();
+    let mut c = chain(NOW);
+    c.block = Some(([7; 32], NOW));
+    for (n, full) in [(1000u32, true), (5000, false)] {
+        let (_, mut tx, f) = wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0);
+        tx.outputs[1].script = unhex(&format!("0014{}", "aa".repeat(20))).unwrap();
+        let rec = |out: &mut Vec<u8>, k: &[u8], v: &[u8]| {
+            tx::write_var_bytes(out, k);
+            tx::write_var_bytes(out, v);
+        };
+        let mut psbt = b"psbt\xff".to_vec();
+        rec(&mut psbt, &[0], &tx.serialize_no_witness());
+        psbt.push(0);
+        for _ in 0..2 {
+            rec(&mut psbt, &[0], &f.serialize_no_witness());
+            psbt.push(0);
+        }
+        psbt.push(0);
+        for i in 0..n {
+            let mut key = vec![2, 2];
+            key.extend([0x11; 28]);
+            key.extend(i.to_be_bytes());
+            rec(&mut psbt, &key, &origin(1, 0));
+        }
+        psbt.push(0);
+        let v = app.check(&psbt, &c, NOW, None);
+        assert_eq!(v["decision"], "REJECT", "{}", v["findings"][0]);
+        assert!(v["report"]["default"].as_str().unwrap().len() < 10_000);
+        assert_eq!(v["report"].get("full").is_some(), full);
+    }
+}
+
 /// The payee's own cap as the app's screen sets it: in force at once, and a
 /// removal waits a day on both clocks and is lost when the cap is saved again.
 #[test]
@@ -3116,6 +3152,35 @@ fn a_payment_whose_change_address_another_approved_payment_used_blames_no_comput
             assert_eq!(app.set_rule(&mut m, set, t, t)["result"], "ok");
             let s = app.check(&first, &c, t, None);
             assert_eq!(s["findings"].to_string().contains("per-payment cap"), over, "{cap} {s}");
+        }
+    }
+}
+
+/// With a shared change address the page counts the change as the owner's in the
+/// caps. The report names the same caps with the same amounts. The payment pays
+/// 30,000 and the coin holds 60,000 sats.
+#[test]
+fn the_report_of_a_shared_change_address_counts_caps_as_the_page_does() {
+    for (cap, exceeded) in [(40_000u64, false), (31_000, true)] {
+        let (mut app, mut m) = enrolled();
+        let first = one_coin_to(ALICE_SCRIPT, 0, 0, 0);
+        assert_eq!(app.confirm(&mut m, &first, &chain(NOW), NOW, None)["result"], "show");
+        assert_eq!(app.confirm(&mut m, &one_coin(1, 0, 0), &chain(NOW + 600), NOW + 600, None)["result"], "show");
+        let t = NOW + 7200;
+        let set = parse_setting(&json!({"kind": "payment_cap", "value": cap}).to_string()).unwrap();
+        assert_eq!(app.set_rule(&mut m, set, t, t)["result"], "ok");
+        let mut c = chain(t);
+        c.block = Some(([7; 32], t));
+        c.chain.used.push(unhex(C0.1).unwrap());
+        c.highest_used.internal = Some(0);
+        let v = app.check(&first, &c, t, None);
+        assert_eq!((&v["shared_change"], &v["debit"]), (&json!(true), &json!(31_500)), "{v}");
+        assert_eq!(v["findings"].as_array().unwrap().len(), 1 + usize::from(exceeded), "{v}");
+        let report: Value = serde_json::from_str(v["report"]["default"].as_str().unwrap()).unwrap();
+        let caps: Vec<_> = report["findings"].as_array().unwrap().iter().filter(|f| f["rule"] == "payment_cap_exceeded").collect();
+        assert_eq!(caps.len(), usize::from(exceeded), "{report}");
+        if let [f] = caps[..] {
+            assert_eq!((&f["expected"], &f["actual"]), (&json!(cap), &json!(31_500)));
         }
     }
 }

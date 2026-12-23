@@ -1149,7 +1149,8 @@ impl App {
         Some(self.report(chain, now, a.tx(), |meta, scope| build_signed_report(&ctx, a, findings, meta, scope)))
     }
 
-    /// Both forms of a report, as `{"default", "full"}`, or `{"error"}`. It is
+    /// Both forms of a report, as `{"default", "full"}`, or `{"error"}`; no
+    /// `full` if only that one is too long. It is
     /// built with the refusal, from the same context: later, the classes of the
     /// outputs and the decision may differ. `full` holds the account details.
     fn report(&self, chain: &ChainInput, now: u64, tx: &Tx, build: impl Fn(&ReportMeta, ReportScope) -> Result<String, ReportError>) -> Value {
@@ -1173,6 +1174,8 @@ impl App {
         let forms = [ReportScope::Default, ReportScope::WithAccountDetails { account_descriptor: &e.descriptor }].map(|s| build(&meta, s));
         match forms {
             [Ok(d), Ok(f)] if d.len().max(f.len()) <= MAX_REPORT => json!({"default": d, "full": f}),
+            // Whoever wrote the file can make `full` long with key entries.
+            [Ok(d), Ok(_)] if d.len() <= MAX_REPORT => json!({"default": d}),
             [Ok(_), Ok(_)] => json!({"error": TOO_LONG}),
             [Err(e), _] | [_, Err(e)] => json!({"error": e.to_string()}),
         }

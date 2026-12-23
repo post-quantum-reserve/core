@@ -367,9 +367,13 @@ object Aegis {
     @Synchronized
     fun keep(why: String, o: JSONObject) {
         val last = records().firstOrNull { it.endsWith("-$why$SEALED") }?.let(::record)
-        fun same(k: String) = last?.opt(k)?.toString() == o.opt(k)?.toString()
-        fun findings(r: JSONObject?) = r?.optJSONObject("summary")?.opt("findings")?.toString()
-        if (last != null && same("psbt") && findings(last) == findings(o)) return
+        // A Trezor's result has no file, and its reasons are one level down.
+        fun what(r: JSONObject): List<String?> {
+            val s = r.optJSONObject("summary")
+            val report = s?.optJSONObject("report")
+            return listOf(r.opt("psbt"), s?.opt("txid"), s?.opt("intended"), s?.opt("findings"), report?.opt("findings"), report?.has("default")).map { it?.toString() }
+        }
+        if (last != null && what(last) == what(o)) return
         // Two in one second must not share a file: the later one would replace the other.
         val now = generateSequence(now()) { it + 1 }.first { !File(evidence, "$it-$why$SEALED").exists() }
         val f = AtomicFile(File(evidence, "$now-$why$SEALED"))

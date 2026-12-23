@@ -38,7 +38,9 @@ private fun MainActivity.report(r: JSONObject, full: Boolean): Unit = page {
         @Suppress("DEPRECATION")
         startActivityForResult(i.putExtra(Intent.EXTRA_TITLE, name), MainActivity.REQ_SAVE_REPORT)
     }
-    if (!full) button("Add my account details") { go { accountDetails(r) } }
+    if (full) return@page
+    if (r.has("full")) button("Add my account details") { go { accountDetails(r) } }
+    else text("The form with your account details is too long to show for this payment.", size = 13f)
 }
 
 /** The separate choice of §7.1, before the longer form is shown. */

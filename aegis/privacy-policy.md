@@ -23,7 +23,7 @@ Aegis never asks for your recovery words or private keys, and it cannot spend yo
 
 The app encrypts these files with keys held in Android's Keystore.
 
-**Warning records.** When a payment is rejected as possible tampering, or you tap "Not what I intended", the app saves a record with the time, the reason, the transaction and the on-screen summary. They hold the full payment file: addresses, amounts, payee names, public keys and, if your wallet included it, your account's extended public key, which reveals all your addresses. A record of a rejected signer reply also holds the signed transaction. They are not sent anywhere unless you share a report. **Refused payments** on the home screen lists them. The app has no button to delete them; uninstalling the app or clearing its data removes them. Records made by a test build before this version are not encrypted by the app.
+**Warning records.** When a payment is rejected as possible tampering, or you tap "Not what I intended", the app saves a record with the time, the reason, the transaction and the on-screen summary. They hold the full payment file with its addresses, amounts and public keys, and usually the report of the refusal in both forms. The longer form holds your account's public descriptor, whose extended public key reveals all your addresses, all your payees with their names, addresses and limits, and your rules. A record of a rejected signer reply also holds the signed transaction. They are not sent anywhere unless you share a report. **Refused payments** on the home screen lists them. The app has no button to delete them; uninstalling the app or clearing its data removes them. Records made by a test build before this version are not encrypted by the app.
 
 ## What leaves your phone
 
@@ -60,8 +60,8 @@ The app is not directed at children. If this policy changes, the new version wil
 Not part of the policy. Check these against the release build:
 
 - [ ] Publisher, contact, date and URL filled in.
-- [ ] Warning records: the text above matches the app. Better, the app encrypts them and can delete them, and the exception paragraph goes.
+- [ ] Warning records: the text above matches the app. The app encrypts them. Better, it can delete them too.
 - [ ] The retention sentences and the list of stored data still match the code.
-- [ ] Add Trezor over USB, payments created on the phone and the shareable refusal report if they ship.
+- [ ] Add Trezor over USB if it ships, and check the text on payments created on the phone and on the refusal report.
 - [ ] Permissions match the release manifest, including anything a library adds.
 - [ ] The store's data safety form says the same as this policy, including whether connecting to the user's chosen server counts as sharing.
