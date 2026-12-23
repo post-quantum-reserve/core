@@ -240,8 +240,10 @@ fn bip84_enrollment() -> Enrollment {
 /// `MAX_ACCOUNT_KEYS` (for example an inflated `highest_used` from a chain
 /// source) contributes no keys, which fails safe, rather than up to 2^32
 /// derivations, while the other chain is still derived. An unsupported kind
-/// gives no keys at all. The refusal is checked by allocation count, which is
-/// deterministic: the oversized chain may cost no more than deriving one key.
+/// gives no keys at all. The refusal may cost no more than deriving one key:
+/// no more allocation bytes or calls (deterministic), and CPU time within a
+/// wide margin of one key's, so neither a large allocation nor 2^32 empty loop
+/// iterations pass.
 #[test]
 fn account_table_is_bounded() {
     let e = bip84_enrollment();
@@ -257,14 +259,18 @@ fn account_table_is_bounded() {
             },
         )
     };
-    let (_, one_key, a) = work_harness::allocations(|| account(1));
+    let (one_bytes, one_calls, a) = work_harness::allocations(|| account(1));
     assert_eq!(a.keys.len(), 1);
-    let (_, oversized, a) = work_harness::allocations(|| account(u32::MAX));
+    let (one_cpu, _) = work_harness::cpu_time(|| account(1));
+    let (bytes, calls, a) = work_harness::allocations(|| account(u32::MAX));
     assert!(a.keys.is_empty());
     assert!(
-        oversized <= one_key,
-        "{oversized} allocations, more than the {one_key} for one key"
+        bytes <= one_bytes && calls <= one_calls,
+        "{bytes} bytes in {calls} allocations, more than the {one_bytes} in {one_calls} for one key"
     );
+    let (cpu, _) = work_harness::cpu_time(|| account(u32::MAX));
+    let limit = one_cpu.max(std::time::Duration::from_millis(1)) * 20;
+    assert!(cpu <= limit, "{cpu:?} of CPU time, more than {limit:?}");
     let a = e.account(
         PerChain {
             external: Some(u32::MAX - 1),

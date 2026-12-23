@@ -371,3 +371,49 @@ fn large_payee_book_many_payee_outputs_check_in_near_linear_work() {
         assert!(findings(ctx, p).contains(&Finding::PayeeCapExceeded(name.clone())));
     });
 }
+
+/// `tally`, `input_funding` and `funding_outputs` are read without the
+/// findings beside them, so each must itself refuse a `WITNESS_UTXO` that
+/// §5.1#2 does not accept.
+#[test]
+fn accessors_give_nothing_for_an_unaccepted_claim() {
+    use aegis_check::rules::{funding_outputs, input_funding, tally};
+    for name in ["r_wu_only_wpkh", "r_taproot_mixed"] {
+        let v = lean_vectors()
+            .into_iter()
+            .find(|v| v.name == name)
+            .expect(name);
+        assert!(v.psbt.inputs[0].witness_utxo.is_some(), "{name}");
+        assert_eq!(input_funding(&v.ctx, &v.psbt)[0], None, "{name}");
+        assert_eq!(funding_outputs(&v.ctx, &v.psbt), None, "{name}");
+        assert_eq!(tally(&v.ctx, &v.psbt), None, "{name}");
+    }
+}
+
+/// An input with no evidence is not known to be Taproot, so it withdraws the
+/// §5.1#2 exception from the other inputs too (Lean `allTaproot`, `none`).
+#[test]
+fn an_input_without_evidence_ends_the_taproot_exception() {
+    let v = lean_vectors()
+        .into_iter()
+        .find(|v| {
+            v.expect == Decision::Matched
+                && v.psbt.inputs[0].non_witness_utxo.is_none()
+                && v.psbt.inputs[0].witness_utxo.is_some()
+                && v.ctx.chain.utxos.is_empty()
+        })
+        .expect("a MATCH on a Taproot claim");
+    let mut p = v.psbt.clone();
+    let mut bare = p.inputs[0].clone();
+    bare.prevout.txid = [0x99; 32];
+    bare.witness_utxo = None;
+    p.inputs.push(bare);
+    let fs = findings(&v.ctx, &p);
+    for i in &p.inputs {
+        assert!(
+            fs.contains(&Finding::FundingMissing(i.prevout)),
+            "{}: {fs:?}",
+            v.name
+        );
+    }
+}
