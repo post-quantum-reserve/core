@@ -24,7 +24,8 @@ Scope:
   assumes collision resistance. The binding statements return the two distinct
   hash inputs that collide.
 * Wire rules only. A value that decodes may still break a contextual rule:
-  the coinbase position and height in a block, weight, amounts, height locks,
+  the coinbase position and height in a block, weight, amounts, the limit of one
+  `BurnData` output per transaction, height locks,
   signatures, proof of work and difficulty belong to `ChainSpec`,
   `WeightSpec`, `SpendSpec` and `AsertSpec` (#114). In particular a block whose
   first transaction is not a coinbase decodes here, because §3.4 treats bad

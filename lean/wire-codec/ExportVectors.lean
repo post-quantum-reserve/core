@@ -208,6 +208,7 @@ def emptyBase (h : U64) (tag : Vec UInt8 0 MAX_MINER_TAG) : BaseTx :=
   .coinbase ⟨h, tag, ⟨[], by decide⟩, by simp [coinbaseOutputsOk]⟩
 
 def spendA : Spend := ⟨⟨0x2122232425262728, by decide⟩, ⟨[inA], by decide⟩, ⟨[outA, burnA], by decide⟩⟩
+/-- Two burns: this decodes, but the spending rules (`SpendSpec`, #426) reject it. -/
 def spendB : Spend := ⟨⟨0, by decide⟩, ⟨[inA, inB], by decide⟩, ⟨[burnEmpty, outMin, burnFull], by decide⟩⟩
 
 def witA : InputWitness := ⟨.sha2_128s, ramp 0x30, signature 0x5a 0x5b 0x5c⟩
@@ -310,6 +311,7 @@ def txRow (n : String) (t : Transaction) :=
   validRow n "transaction" (transactionJson t) (transactionCodec.encode t)
 def blockRow (n : String) (b : Block) := validRow n "block" (blockJson b) (blockCodec.encode b)
 
+/-- Objects that decode. They need not pass the contextual rules. -/
 def validRows : List String :=
   [headerRow "sample" sampleHeader, headerRow "largest timestamp, smallest target" edgeHeader,
    outRow "spendable" outA, outRow "smallest amount" outMin, outRow "largest amount" outMax,
