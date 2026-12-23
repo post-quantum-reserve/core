@@ -17,8 +17,8 @@ def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 /-- Each locked statement, the theorem that must prove it, and the G1-locked
 module that must declare it: `(theorem, statement, spec module)`. The theorem's
 kernel type must be exactly the constant `statement`, so an edit to the unlocked
-proof file cannot weaken what is proved (`L-261216-7tvl`). Every `*Stmt` in a
-module named here must have an entry. -/
+proof file cannot weaken what is proved (`L-261216-7tvl`). Every statement in a
+`*Spec` module of this package must have an entry. -/
 def lockedTriples : List (Name × Name × Name) := [
   (`ConsensusRules.expand_canonical_range, `ConsensusRules.ExpandCanonicalRangeStmt, `ConsensusRules.AsertSpec),
   (`ConsensusRules.canonical_injective, `ConsensusRules.CanonicalInjectiveStmt, `ConsensusRules.AsertSpec),
@@ -158,7 +158,9 @@ def main : IO UInt32 := do
   initSearchPath (← findSysroot)
   let env ← importModules #[{ module := `ConsensusRules }] {} 0
   let mut failed := false
-  let specModules := (lockedTriples.map (·.2.2)).eraseDups
+  -- Every `*Spec` module that was built, so a new one cannot be left out of the table.
+  let specModules := (lockedTriples.map (·.2.2) ++ env.header.moduleNames.toList.filter fun m =>
+    m.getRoot == `ConsensusRules && m.toString.endsWith "Spec").eraseDups
   -- Every exemption names a locked statement and gives a reason.
   for (s, r) in exemptFromRefutation do
     unless lockedTriples.any (·.2.1 == s) do
@@ -167,12 +169,14 @@ def main : IO UInt32 := do
     if r.all Char.isWhitespace then
       IO.eprintln s!"{s}: exempt from refutation without a reason"
       failed := true
-  -- Every `*Stmt` in a locked module has an entry, so none can go unproved unnoticed.
+  -- Every closed proposition and every `*Stmt` in a locked module has an entry, so none
+  -- can go unproved unnoticed.
   for specMod in specModules do
     match env.getModuleIdx? specMod with
     | some idx =>
       for n in env.header.moduleData[idx.toNat]!.constNames do
-        if (n.components.getLastD .anonymous).toString.endsWith "Stmt"
+        let closedProp := (env.find? n).any fun c => c matches .defnInfo _ && c.type == .sort .zero
+        if (closedProp || (n.components.getLastD .anonymous).toString.endsWith "Stmt")
             && !lockedTriples.any (·.2.1 == n) then
           IO.eprintln s!"{n}: declared in {specMod} but missing from lockedTriples"
           failed := true

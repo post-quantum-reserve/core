@@ -393,14 +393,41 @@ class ProofInventoryTests(unittest.TestCase):
             self.assertEqual(result.stderr.count("no audited theorem proves"), len(locked), result.stderr)
             check.write_text(original, encoding="utf-8")
 
-            # A locked statement with no entry in Axioms.lean is reported, not ignored.
-            spec = pkg / "ConsensusRules/AsertSpec.lean"
-            text = spec.read_text(encoding="utf-8")
-            self.assertEqual(text.count("\nend ConsensusRules\n"), 1)
-            spec.write_text(text.replace("\nend ConsensusRules\n",
-                                         "\ndef UnlistedStmt : Prop := 1 = 2\n\nend ConsensusRules\n"),
-                            encoding="utf-8")
+            # One tree with four mistakes, each of which must be reported. The first three are
+            # locked statements with no entry in Axioms.lean: one in a new spec module, and two in
+            # a listed one, of which one is not named *Stmt. The last has an entry, but it is
+            # declared in the unlocked proof file, with an unlocked predicate.
+            def edit(path, *replacements):
+                file = pkg / path
+                text = file.read_text(encoding="utf-8")
+                for old, new in replacements:
+                    self.assertEqual(text.count(old), 1, old)
+                    text = text.replace(old, new)
+                file.write_text(text, encoding="utf-8")
+
+            end = "\nend ConsensusRules\n"
+            (pkg / "ConsensusRules/UnlistedSpec.lean").write_text(
+                "namespace ConsensusRules\ndef NewModuleStmt : Prop := 1 = 2\nend ConsensusRules\n",
+                encoding="utf-8")
+            edit("ConsensusRules.lean", ("import ConsensusRules.AsertSpec\n",
+                                         "import ConsensusRules.AsertSpec\nimport ConsensusRules.UnlistedSpec\n"))
+            edit("ConsensusRules/AsertSpec.lean",
+                 (end, "\ndef UnlistedStmt : Prop := 1 = 2\ndef UnlistedClaim : Prop := 1 = 2\n" + end))
+            edit("ConsensusRules/AsertProofs.lean",
+                 (end, "\ndef WeakFor (f : Nat → Nat) : Prop := f 0 = compress 0\n"
+                       "def WeakStmt : Prop := WeakFor compress\ntheorem weak : WeakStmt := rfl\n" + end))
+            edit("AxiomCheck.lean", ("import ConsensusRules\n",
+                                     "import ConsensusRules\n#print axioms ConsensusRules.weak\n"))
+            edit("Axioms.lean", ("def lockedTriples : List (Name × Name × Name) := [\n",
+                                 "def lockedTriples : List (Name × Name × Name) := [\n"
+                                 "  (`ConsensusRules.weak, `ConsensusRules.WeakStmt, `ConsensusRules.AsertSpec),\n"))
             result = audit()
-            self.assertNotEqual(result.returncode, 0, "accepted an unlisted locked statement")
-            self.assertIn("ConsensusRules.UnlistedStmt: declared in ConsensusRules.AsertSpec but missing "
-                          "from lockedTriples", result.stderr)
+            self.assertNotEqual(result.returncode, 0, "accepted unlisted or unlocked statements")
+            for message in (
+                "NewModuleStmt: declared in ConsensusRules.UnlistedSpec but missing from lockedTriples",
+                "UnlistedStmt: declared in ConsensusRules.AsertSpec but missing from lockedTriples",
+                "UnlistedClaim: declared in ConsensusRules.AsertSpec but missing from lockedTriples",
+                "WeakStmt: not declared in ConsensusRules.AsertSpec",
+                "WeakStmt: not a locked predicate applied to one locked definition",
+            ):
+                self.assertIn(f"ConsensusRules.{message}", result.stderr)
