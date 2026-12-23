@@ -56,6 +56,9 @@ release)
       ;;
     esac
   done
+  for file in "${CARGO_HOME:-$HOME/.cargo}"/config{,.toml} "${GRADLE_USER_HOME:-$HOME/.gradle}/gradle.properties"; do
+    [ ! -e "$file" ] || echo "Warning: your settings in $file can change this APK." >&2
+  done
   target_dir="$root/target/aegis-release"
   rm -rf "$target_dir" "$jni"
   tasks=(clean assembleRelease --no-build-cache)
@@ -74,12 +77,15 @@ api=30 # minSdk
 
 # Panic messages carry source paths. Map the three that depend on the machine
 # (checkout, cargo's registry, an installed rust-src) to fixed names.
-cargo_home=$(cd "${CARGO_HOME:-$HOME/.cargo}" && pwd -P)
+# cargo must see the same spelling of its home as the flag, so resolve links.
+mkdir -p "${CARGO_HOME:-$HOME/.cargo}"
+CARGO_HOME=$(cd "${CARGO_HOME:-$HOME/.cargo}" && pwd -P)
+export CARGO_HOME
 sysroot=$(rustc "${toolchain[@]}" --print sysroot)
 commit=$(rustc "${toolchain[@]}" -vV | sed -n 's/^commit-hash: //p')
 flags=(
   "--remap-path-prefix=$root=/aegis"
-  "--remap-path-prefix=$cargo_home=/cargo"
+  "--remap-path-prefix=$CARGO_HOME=/cargo"
   "--remap-path-prefix=$sysroot/lib/rustlib/src/rust=/rustc/$commit"
   # 16 KB page alignment, required for apps on Android 15+ devices with 16 KB pages.
   "-Clink-arg=-Wl,-z,max-page-size=16384"

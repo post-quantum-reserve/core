@@ -113,7 +113,7 @@ What keeps the bytes the same:
 
 * **Pinned tools.** [release-toolchain.env](release-toolchain.env) names the exact Rust and NDK versions, which the script installs if they are missing. Gradle is pinned by hash in [gradle.sh](gradle.sh), and every Maven artifact in `gradle/verification-metadata.xml`. The script accepts any JDK 17 release and any revision of platform 35, because Google serves only the newest revision; it prints both.
 * **No machine paths.** Rust panic messages carry source paths, so the checkout, cargo's home and an installed `rust-src` map to fixed names.
-* **A clean start.** The script removes earlier output, uses no Gradle build cache and drops environment settings that would change the compiled library.
+* **A clean start.** The script removes earlier output, uses no Gradle build cache and drops environment settings that would change the compiled library. Your own cargo and Gradle settings files can still change it, so the script warns if it finds one.
 * **Nothing extra in the APK.** No git revision, and no dependency list encrypted to Google.
 
 The [release workflow](../../.github/workflows/aegis-android-release.yml) builds the APK twice, on two OS images with different paths, home directories, time zones, locales and umasks, and fails if one byte differs.

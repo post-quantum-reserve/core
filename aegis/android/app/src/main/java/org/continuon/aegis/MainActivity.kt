@@ -192,13 +192,13 @@ class MainActivity : Activity() {
      * Run [then] once the chain data is at most [maxAge] seconds old. If the
      * sync fails, [then] still runs on the older data unless [must] is set:
      * the checker itself HOLDs when the data is too old. Without a server
-     * nothing is synced, so [must] then stops, except on regtest (imports).
+     * nothing is synced, so [must] then stops, except on regtest in the debug build (imports).
      */
     internal fun synced(maxAge: Long, must: Boolean, startOver: Boolean = false, then: () -> Unit) {
         if (!startOver && Aegis.chainAge() <= maxAge) return then()
         if (Aegis.server() == null) {
             // Never set, or the stored settings no longer open.
-            if (must && network() != "regtest") toast("Set the Electrum server first, on the Chain and server screen.")
+            if (must && !regtestImport()) toast("Set the Electrum server first, on the Chain and server screen.")
             else then()
             return
         }
@@ -276,8 +276,10 @@ class MainActivity : Activity() {
         syncHome()
     }
 
-    /** Only the debug build takes an imported regtest chain file. */
+    /** Only the debug build takes an imported regtest chain file ([regtestImport]). */
     private val debugBuild get() = applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0
+
+    private fun regtestImport() = debugBuild && network() == "regtest"
 
     private fun homePage(): Unit = page {
         val v = Aegis.view()
@@ -525,7 +527,7 @@ class MainActivity : Activity() {
                 }
                 if (psbt == null) toast("Not a PSBT file.") else synced(FRESH, false) { go { summary(psbt, "") } }
             }
-            REQ_OPEN_CHAIN -> {
+            REQ_OPEN_CHAIN -> if (regtestImport()) {
                 val err = Aegis.importChain(String(bytes))
                 toast(err ?: "Chain state imported.")
                 show { chain() }
@@ -980,7 +982,7 @@ class MainActivity : Activity() {
         }
         button(if (s == null) "Set a server" else "Change the server") { go { server(s) } }
         text("Aegis checks the proof of work of every block after its checkpoint, and that each confirmed payment is in a block. A server can still leave payments out, and it learns your addresses. Your own server avoids both.", size = 13f)
-        if (network() != "regtest" || !debugBuild) return@page
+        if (!regtestImport()) return@page
         gap()
         text("Regtest only", bold = true)
         text("Without a server, you can import a chain-state JSON (format in aegis/android/README.md). It is trusted as it is.", size = 13f)

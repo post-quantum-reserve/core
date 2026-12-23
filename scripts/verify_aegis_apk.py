@@ -9,7 +9,9 @@ Signature Scheme v2 and later) and moves the offset that points at that
 directory. This script allows exactly that and compares every other byte. A
 pass means the two APKs are the same but for the signature. It says nothing
 about who signed: `apksigner verify --print-certs` must print exactly one
-certificate, the one whose fingerprint the project publishes.
+certificate, the one whose fingerprint the project publishes. It also does not
+check that the signature is valid, which apksigner does, or look inside the v2
+and v3 signature blocks, whose extra data no app code reads.
 
 Standard library only; reads the files and runs nothing from them.
 """
