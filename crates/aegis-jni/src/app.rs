@@ -20,6 +20,7 @@ use aegis_chain::wallet::Snapshot;
 use aegis_check::address::{address, decode_segwit, grouped, Network};
 use aegis_check::backup::{compare, BackupError, Outcome, RecoveryCard};
 use aegis_check::bip32::{p2wpkh_script, Enrollment, Xpub};
+use aegis_check::intake::without_account_xpub;
 use aegis_check::psbt::{decode, DecodeResult};
 use aegis_check::relay::rebuild_bytes;
 use aegis_qr::account::{AccountProgress, AccountScanner, AccountScript, EnrolledAccount};
@@ -36,6 +37,8 @@ use aegis_check::state::{
 use aegis_check::summary::{summarize, Role, Summary};
 use aegis_check::time::Clocks;
 use aegis_check::tx::{parse_tx, sha256d};
+use std::borrow::Cow;
+
 use serde_json::{json, Value};
 
 use crate::codec::{
@@ -866,6 +869,15 @@ impl App {
 
     // ------------------------------------------------------------ Checks
 
+    /// The PSBT as it is checked and stored: without the enrolled account's
+    /// own `GLOBAL_XPUB` (§5.1#7).
+    fn intake<'a>(&self, psbt: &'a [u8]) -> Cow<'a, [u8]> {
+        match &self.enrollment {
+            Some(e) => without_account_xpub(e, psbt),
+            None => Cow::Borrowed(psbt),
+        }
+    }
+
     /// The summary of a scanned PSBT (§6). Changes nothing.
     pub fn check(
         &self,
@@ -874,6 +886,7 @@ impl App {
         now: u64,
         intended: Option<Intended>,
     ) -> Value {
+        let psbt = &*self.intake(psbt);
         let p = match decoded(psbt) {
             Ok(p) => p,
             Err(v) => return v,
@@ -1116,6 +1129,7 @@ impl App {
         action: Action<'_>,
     ) -> Value {
         let n = self.network();
+        let psbt = &*self.intake(psbt);
         let p = match decoded(psbt) {
             Ok(p) => p,
             Err(v) => return json!({"result": "refused", "decision": v["decision"], "findings": v["findings"]}),
