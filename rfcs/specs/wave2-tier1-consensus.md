@@ -36,7 +36,7 @@ Tags: `[computed]` reproduced by script by at least one reviewer · `[estimate]`
 
 - `block_id(header) = SHA3-256(0x06 ‖ header_144B)`. Used for `prev_hash`, `network.expected_genesis_id`, `SighashPreimage.genesis_hash`, P2P inventory and SPV linkage.
 - `pow_hash(header) = SHA3-256(0x07 ‖ BLAKE3(header_144B))`. The input is `33 B`, one Keccak-f[1600] permutation. `BLAKE3` over `144 B` is 3 compressions. `pow_hash` is compared only against `expand(header.n_bits)`, as an unsigned big-endian `U256`, for every `h ≥ 1`.
-- `BLAKE3` carries no collision-resistance weight: a `BLAKE3` collision cannot give two blocks one identity.
+- Block identity does not rest on `BLAKE3`: a `BLAKE3` collision cannot give two blocks one `block_id`. Proof of work does: two headers with the same `BLAKE3` digest have the same `pow_hash`, so only its collision resistance stops one proof of work from counting for two headers, such as two with different parents.
 
 ### 2.3 Global `SHA3-256` domain-tag registry (`CodecSpec.lean`)
 

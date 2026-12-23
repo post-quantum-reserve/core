@@ -583,7 +583,9 @@ theorem hashInput_inj {x y : HashInput} (h : x.bytes = y.bytes) : x = y := by
     rw [countedBytes_inj hashCodec (by decide) (List.cons.inj h).2]
   case inputAges.inputAges => rw [countedBytes_inj u32Codec (by decide) (List.cons.inj h).2]
   case outputs.outputs => rw [countedBytes_inj txOutCodec (by decide) (List.cons.inj h).2]
-  case singleSigLock.singleSigLock s k t l =>
+  case lock.lock a b =>
+    obtain ⟨s, k⟩ := a
+    obtain ⟨t, l⟩ := b
     have h2 := (List.cons.inj (List.cons.inj h).2).2
     have h3 := List.cons.inj h2
     rw [Subtype.ext h3.2]

@@ -500,6 +500,16 @@ def sighashCodec : Codec SighashPreimage :=
 
 /-! ## Every protocol `SHA3-256` input (§2.3) -/
 
+/-- What a `locking_digest` commits to: a template and its parameters.
+Testnet v0 has only `SingleSig`, template tag `0x00`. -/
+inductive LockTemplate where
+  | singleSig (scheme : SchemeId) (pubkey : FixedBytes 32)
+deriving DecidableEq
+
+/-- `template_tag ‖ params`. -/
+def LockTemplate.bytes : LockTemplate → Bytes
+  | .singleSig s k => 0x00 :: s.byte :: k.1
+
 /-- What Layer 1 hashes with `SHA3-256`, one constructor per registry tag. -/
 inductive HashInput where
   | merkleLeaf (leaf : Hash32)
@@ -519,8 +529,7 @@ inductive HashInput where
   | lockingDigests (xs : Vec Hash32 1 MAX_TX_INPUTS)
   | inputAges (xs : Vec U32 1 MAX_TX_INPUTS)
   | outputs (xs : Vec TxOut 1 MAX_TX_OUTPUTS)
-  /-- `SingleSig`: template tag `0x00`, then `scheme_id ‖ pubkey`. -/
-  | singleSigLock (scheme : SchemeId) (pubkey : FixedBytes 32)
+  | lock (template : LockTemplate)
 deriving DecidableEq
 
 /-- The domain tag of each input. -/
@@ -541,7 +550,7 @@ def HashInput.tag : HashInput → UInt8
   | .lockingDigests _ => 0x23
   | .inputAges _ => 0x24
   | .outputs _ => 0x25
-  | .singleSigLock _ _ => 0x30
+  | .lock _ => 0x30
 
 /-- `0x05` for the #72 header commitment and `0x40..=0x4f` for off-consensus
 proof transcripts. No input above may use them. -/
@@ -569,7 +578,7 @@ def HashInput.bytes : HashInput → Bytes
   | .lockingDigests xs => 0x23 :: countedBytes hashCodec xs.1
   | .inputAges xs => 0x24 :: countedBytes u32Codec xs.1
   | .outputs xs => 0x25 :: countedBytes txOutCodec xs.1
-  | .singleSigLock s k => 0x30 :: 0x00 :: s.byte :: k.1
+  | .lock t => 0x30 :: t.bytes
 
 /-! ## Identifiers and commitments
 
@@ -585,7 +594,7 @@ def txid (b : BaseTx) : Hash32 := hashInput H (.txid b)
 def witnessHash (w : TxWitness) : Hash32 := hashInput H (.witnessHash w)
 def wtxid (t : Transaction) : Hash32 := hashInput H (.wtxid (txid H t.base) (witnessHash H t.witness))
 def singleSigLockingDigest (s : SchemeId) (k : FixedBytes 32) : Hash32 :=
-  hashInput H (.singleSigLock s k)
+  hashInput H (.lock (.singleSig s k))
 
 /-- `H` as the tagged hash of `DomainMerkleSpec`. -/
 def merkleHash : UInt8 → Bytes → DomainMerkle.Digest := fun tag data => (H (tag :: data)).1

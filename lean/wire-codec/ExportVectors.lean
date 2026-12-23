@@ -504,7 +504,8 @@ def blockInputs (b : Block) : List HashInput :=
 def allInputs : List HashInput :=
   ([G0, G1, G2, orderA, orderB, threeTxBlock].flatMap blockInputs ++ idLists.flatMap rootInputs ++
     [S1, signedB].flatMap (SignedSpend.hashInputs H) ++
-    ([.powOuter (ramp 0x10), .singleSigLock .sha2_128s witA.pubkey, .singleSigLock .shake_128s witA.pubkey] : List HashInput)).eraseDups
+    ([.powOuter (ramp 0x10), .lock (.singleSig .sha2_128s witA.pubkey),
+      .lock (.singleSig .shake_128s witA.pubkey)] : List HashInput)).eraseDups
 
 def main : IO Unit := do
   let tables := [("compact_size", compactSizeRows), ("valid", validRows), ("boundary", boundaryRows),
