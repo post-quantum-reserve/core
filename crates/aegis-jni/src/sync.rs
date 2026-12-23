@@ -260,6 +260,7 @@ pub fn sync<L: Link>(
         // up, and a coin it funds needs its previous transaction in the PSBT
         // anyway (§5.1#2).
         let txs: Vec<&[u8]> = s.txs.iter().filter(|t| t.height.is_some()).map(|t| t.raw.as_slice()).collect();
+        let unconfirmed: Vec<&[u8]> = s.used.iter().filter(|u| !u.confirmed).map(|u| u.script.as_slice()).collect();
         let origin = ChainOrigin {
             account: account_tag(&plan.enroll),
             window: s.window,
@@ -270,7 +271,7 @@ pub fn sync<L: Link>(
         // size in memory, so what cannot fit is refused first.
         let entries = state.utxos.len() + state.confirmations.len() + spends.len();
         let least = entries * MIN_ENTRY + 2 * txs.iter().map(|t| t.len()).sum::<usize>();
-        let chain = (least <= MAX_SNAPSHOT).then(|| chain_encode(&state, &spends, s.highest_used, &txs, &origin));
+        let chain = (least <= MAX_SNAPSHOT).then(|| chain_encode(&state, &spends, s.highest_used, &txs, &unconfirmed, &origin));
         // Before the store is kept, so another server can start without these blocks.
         let Some(chain) = chain.filter(|c| c.to_string().len() <= MAX_SNAPSHOT) else {
             return Err(explain(&Error::TooMuchData));

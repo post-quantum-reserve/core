@@ -37,6 +37,7 @@ pub mod address;
 pub mod backup;
 pub mod bip32;
 pub mod psbt;
+pub mod receive;
 pub mod relay;
 pub mod rules;
 pub mod sighash;

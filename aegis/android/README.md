@@ -37,7 +37,7 @@ crates/aegis-chain       Electrum client, header, Merkle and transaction checks
 One file, `files/aegis.sealed`, AES-256-GCM under a Keystore key that needs no authentication (StrongBox where present), holds two documents:
 
 * the **config** (account, payee book, rules, pending loosenings), with an ECDSA P-256 signature from a second Keystore key that requires the biometric or device credential for every single signature;
-* the **ledger** (approvals with their original optional payment instruction, reservations, timed holds, and the PSBTs needed to release or re-show them).
+* the **ledger** (approvals with their original optional payment instruction, reservations, timed holds, the PSBTs needed to release or re-show them, and the receive addresses given out).
 
 Confirm stores the payee, amount and any exact script with the approval before a hold starts. An explicit null records the absence of an instruction. Release and redisplay use the saved instruction, including after restart. A verified unexposed hold with missing or inconsistent intent keeps its reservations. Only explicit Cancel can free that hold in the app. An incomplete exposure blocks opening the ledger.
 
@@ -47,7 +47,7 @@ Each sealed write first records the next generation and ciphertext digest as a p
 
 **Compatibility.** Pre-checkpoint debug files cannot establish continuity and have no automatic migration. Use separate test data. This build has no backup or way to reconstruct a missing latest snapshot.
 
-The Rust layer flags a write whose config changed. The Kotlin store signs it only with a `Signature` that a `BiometricPrompt` has just unlocked, and refuses otherwise. A ledger-only write (confirm, hold, release, cancel) reuses the stored signature, so cancelling never needs an unlock. A loosening that falls due is applied when read, not written back, so it never needs one either. On load, a config whose signature does not verify stops the app.
+The Rust layer flags a write whose config changed. The Kotlin store signs it only with a `Signature` that a `BiometricPrompt` has just unlocked, and refuses otherwise. A ledger-only write (confirm, hold, release, cancel, giving out a receive address) reuses the stored signature, so cancelling never needs an unlock. A loosening that falls due is applied when read, not written back, so it never needs one either. On load, a config whose signature does not verify stops the app.
 
 `allowBackup` is off and backup and device-transfer rules exclude everything.
 
@@ -78,11 +78,12 @@ The checker needs the tip height, the median time past, the time of the sync, th
   "utxos": [{"txid": "…", "vout": 0, "value": 60000, "script": "0014…"}],
   "confirmations": [{"txid": "…", "vout": 0, "n": 12}],
   "txs": ["02000000…"],
-  "spends": [{"txid": "…", "vout": 0, "by": "…", "n": 6}]
+  "spends": [{"txid": "…", "vout": 0, "by": "…", "n": 6}],
+  "unconfirmed": ["0014…"]
 }
 ```
 
-`txs` are full previous transactions, used only where they hash to an input's previous txid. A P2WPKH payment needs each input's previous transaction, from the wallet's PSBT or from `txs`, or the app shows no signing QR. The snapshot is sealed on the phone (`chain.sealed`, under a one-time key that a separate Keystore key wraps), so an edit to the stored copy fails to open and every check holds until the next sync. Replacing it with an older sealed copy is still possible for anything that can write the app's files. Its spends are recorded in the ledger as soon as a snapshot is stored (for one stored while the app is frozen, at recovery, before recovery reports success), and the ledger is rollback-protected, so an older copy cannot bring a replaced payment back; it can only make the data older, up to the 24-hour limit below. An imported file is trusted: the checker holds a payment when `synced_at` is more than 24 hours old (one hour for locktime checks), but cannot tell whether the file is true.
+`unconfirmed` lists the owner's scripts that only unconfirmed transactions pay; no check reads it, only the receive address choice (§4.4), which has no screen yet. `txs` are full previous transactions, used only where they hash to an input's previous txid. A P2WPKH payment needs each input's previous transaction, from the wallet's PSBT or from `txs`, or the app shows no signing QR. The snapshot is sealed on the phone (`chain.sealed`, under a one-time key that a separate Keystore key wraps), so an edit to the stored copy fails to open and every check holds until the next sync. Replacing it with an older sealed copy is still possible for anything that can write the app's files. Its spends are recorded in the ledger as soon as a snapshot is stored (for one stored while the app is frozen, at recovery, before recovery reports success), and the ledger is rollback-protected, so an older copy cannot bring a replaced payment back; it can only make the data older, up to the 24-hour limit below. An imported file is trusted: the checker holds a payment when `synced_at` is more than 24 hours old (one hour for locktime checks), but cannot tell whether the file is true.
 
 `spends` (optional) lists spends of the owner's coins: the coin, the spending txid and its confirmations. Before Confirm and Release the app passes them to the checker (§5.2, §5.3): a spend by another transaction with six confirmations voids the approval, so it cannot be shown again and its reservations end; a spend by the approved transaction marks it mined. Until then an approval keeps its debit reserved against the caps, even if it was replaced by fee bumping (RBF) and its change is spent by the replacement.
 
