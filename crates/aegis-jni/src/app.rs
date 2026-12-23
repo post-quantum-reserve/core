@@ -90,7 +90,7 @@ pub struct App {
     pub backup: Option<BackupRecord>,
     /// Addresses, by script, whose public key is known to be public (§4.6),
     /// oldest first and kept for good, also when another account is enrolled.
-    /// No check reads it.
+    /// Of the checks, only that of a move reads it.
     pub public_keys: Vec<Bytes>,
     /// The nonce of every signature that passed the check (§5.4 step 6),
     /// oldest first and kept for good, also when another account is enrolled.
