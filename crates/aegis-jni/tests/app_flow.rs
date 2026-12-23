@@ -2427,6 +2427,29 @@ fn a_payment_replaced_on_chain_holds_no_coins_back() {
     assert_eq!(r["result"], "ok", "{r}");
 }
 
+/// A signer's result that comes after the payment's coins were spent (§5.4):
+/// the answer says whether this payment spent them or another did.
+#[test]
+fn a_late_result_says_what_became_of_the_payment() {
+    let (psbt, unsigned) = wallet_psbt(ALICE_SCRIPT, 50_000, 151);
+    let prev = unsigned.inputs[0].prevout;
+    let own = unsigned.txid();
+    for (by, why, advice) in [
+        (own, "already confirmed on chain", "Do not send or create it again."),
+        ([9; 32], "can no longer confirm", "Do not broadcast it."),
+    ] {
+        let (mut app, mut m) = enrolled();
+        let id = txid_display(&own);
+        assert_eq!(app.confirm(&mut m, &psbt, &chain(NOW), NOW, None)["txid"], Value::from(id.as_str()));
+        let mut c = chain(NOW + 600);
+        c.spends = vec![(prev, by, 6)];
+        app.release(&mut m, &id, &c, NOW + 600);
+        let r = app.check_signed(&mut m, &id, &[], Some(&c), NOW + 600);
+        assert_eq!((&r["decision"], &r["advice"]), (&Value::from("HOLD"), &Value::from(advice)), "{r}");
+        assert!(r["findings"][0].as_str().unwrap().contains(why), "{r}");
+    }
+}
+
 /// The report of a refused payment (§7.1) comes with every refusal of a payment
 /// that could be read, for the block of the sync it was checked on.
 #[test]

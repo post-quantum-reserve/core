@@ -1767,7 +1767,15 @@ impl App {
             .approval(&txid)
             .is_some_and(|a| a.status == Status::Released && !self.state.spent.contains(&txid))
         {
-            return hold("No live released approval.");
+            // Also after a send whose answer was lost: say what became of it.
+            let (why, advice) = match self.state.approval(&txid).map(|a| a.status) {
+                Some(Status::Mined) => ("This payment is already confirmed on chain.", "Do not send or create it again."),
+                Some(Status::Voided) => ("Another payment spent this one's coins, so this one can no longer confirm.", "Do not broadcast it."),
+                _ => ("No live released approval.", "Do not broadcast it."),
+            };
+            let mut r = hold(why);
+            r["advice"] = json!(advice);
+            return r;
         }
         let Some(a) = self
             .extras

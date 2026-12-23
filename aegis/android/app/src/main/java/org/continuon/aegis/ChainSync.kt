@@ -198,16 +198,18 @@ object ChainSync {
      * [Native.chainBroadcast]. It takes its turn after a running sync. */
     fun send(tx: ByteArray, main: Executor, done: (JSONObject) -> Unit) = worker.execute {
         busy = true
+        var code = "unsent"
         val r = try {
             val job = Aegis.syncJob(true)
             val l = ElectrumLink.open(job.server.endpoint) { false }
+            code = "unknown"
             try {
                 JSONObject(Native.chainBroadcast(job.plan, job.server.json().toString(), tx, l))
             } finally {
                 l.close()
             }
         } catch (e: Exception) {
-            JSONObject().put("result", "error").put("code", "unsent").put("error", e.message ?: e.javaClass.simpleName)
+            JSONObject().put("result", "error").put("code", code).put("error", e.message ?: e.javaClass.simpleName)
         }
         busy = false
         main.execute { done(r) }

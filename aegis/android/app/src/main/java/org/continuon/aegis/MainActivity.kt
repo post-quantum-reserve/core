@@ -686,7 +686,10 @@ class MainActivity : Activity() {
                 Reminders.scheduleAll(this)
                 reset { held(txid) }
             }
-            "refused" -> if (built(intended)) replace { summary(psbt, intended) } else refused(r, psbt)
+            "refused" -> if (built(intended)) replace { summary(psbt, intended) } else {
+                if (intended.isNotEmpty()) r.put("intended", JSONObject(intended))
+                refused(r, psbt)
+            }
             else -> toast(errorText(r, "Not confirmed."))
         }
     }
