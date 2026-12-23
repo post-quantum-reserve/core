@@ -911,16 +911,17 @@ pub struct ChainInput {
     pub highest_used: PerChain<Option<u32>>,
     pub txs: Vec<Tx>,
     /// Owner scripts paid only by unconfirmed transactions, which are the
-    /// server's word alone. Only the Receive screen reads them, to skip such
-    /// an address (§4.4); no check does.
+    /// server's word alone. The Receive screen (§4.4) and the check of a move
+    /// (§4.6) read them, to avoid such an address; no other check does.
     pub unconfirmed: Vec<Bytes>,
     /// What else the wallet's history takes ([`ChainInput::snapshot`]). `None`
     /// in an import without it and in a snapshot of an older build.
     pub wallet: Option<WalletPart>,
 }
 
-/// The rest of the wallet's history as the last sync found it. No check reads
-/// it: it only says which keys are public and which coins stay behind (§4.6).
+/// The rest of the wallet's history as the last sync found it. It says which
+/// keys are public and which coins stay behind (§4.6). Two checks read it: that
+/// of a signed return (§5.4 step 6) and that a move goes to a new address.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WalletPart {
     /// Chain and index of each script in `used`, then of each in `unconfirmed`.

@@ -604,7 +604,7 @@ class MainActivity : Activity() {
         for (i in 0 until findings.length()) text(findings.getString(i), color = Ui.decisionColor(decision))
         val built = built(intended)
         if (built && decision == "REJECT") {
-            text("Something changed since this phone built the payment, such as a payee you removed or a change address your wallet used meanwhile. Build it again.", color = Ui.RED)
+            text("Something changed since this phone built the payment, such as a payee you removed or a new address of yours that your wallet used meanwhile. Build it again.", color = Ui.RED)
         } else if (s.optBoolean("tampering")) {
             text(TAMPERING, color = Ui.RED)
             saveEvidence(psbt, s, "tampering")
@@ -693,8 +693,9 @@ class MainActivity : Activity() {
     }
 
     /** Built on this phone (§3.5): the instruction is what the owner entered
-     * for it, and no computer took part. Another amount is another payment. */
-    private fun built(intended: String) = intended.isNotEmpty() && JSONObject(intended).has("script")
+     * for it, or says it is a move (§4.6), and no computer took part. Another
+     * amount is another payment. */
+    private fun built(intended: String) = intended.isNotEmpty() && JSONObject(intended).let { it.has("script") || it.has("move") }
 
     private fun intendedField(intended: String, k: String): String =
         if (intended.isEmpty()) "" else JSONObject(intended).opt(k)?.toString() ?: ""
@@ -784,7 +785,7 @@ class MainActivity : Activity() {
         if (!Aegis.ready()) return resetHome()
         val ui = Ui(this)
         ui.title("Scan this with your signer")
-        ui.text("Only this PSBT goes to the signer. Check the signer's screen shows the same payee address and amount.")
+        ui.text("Only this PSBT goes to the signer. Check the signer's screen shows the same address and amount.")
         val list = Aegis.view().optJSONArray("approvals") ?: JSONArray()
         val approval = (0 until list.length()).map { list.getJSONObject(it) }.find { it.getString("txid") == txid }
         ui.brief(approval?.optJSONArray("brief"))
@@ -854,7 +855,9 @@ class MainActivity : Activity() {
             val txid = p.getString("txid")
             gap()
             brief(p.optJSONArray("brief"))
-            text("Debit ${Ui.sats(p.getLong("debit"))} · confirmed ${Ui.time(p.getLong("confirmed_at"))}", size = 13f)
+            // A transfer to yourself records no debit, though its fee leaves the wallet.
+            val debit = p.getLong("debit").takeIf { it > 0 }?.let { "Debit ${Ui.sats(it)} · " } ?: ""
+            text("${debit}confirmed ${Ui.time(p.getLong("confirmed_at"))}", size = 13f)
             if (p.getString("status") == "held") {
                 val release = p.getLong("release_at")
                 text("On hold until ${Ui.time(release)}", color = Ui.AMBER)

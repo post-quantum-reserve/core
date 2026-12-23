@@ -14,7 +14,7 @@
 use std::collections::BTreeSet;
 
 use aegis_chain::exposure::{
-    account_exposure, address_exposures, coins_left_behind, keys_to_record, AccountExposure, CoinAmounts,
+    account_exposure, address_exposures, addresses_to_avoid, coins_left_behind, keys_to_record, AccountExposure, CoinAmounts,
 };
 use aegis_chain::payment::{build_payment, BuildError, Payment};
 use aegis_chain::wallet::Snapshot;
@@ -48,6 +48,8 @@ use crate::codec::{
     txid_display, txid_parse, BackupMethod, BackupRecord, BriefLine, ChainInput, Config, EnrollRecord, Extra, R,
 };
 use crate::describe;
+
+mod moves;
 
 const H: u32 = 0x8000_0000;
 
@@ -88,7 +90,7 @@ pub struct App {
     pub backup: Option<BackupRecord>,
     /// Addresses, by script, whose public key is known to be public (§4.6),
     /// oldest first and kept for good, also when another account is enrolled.
-    /// No check reads it.
+    /// Of the checks, only that of a move reads it.
     pub public_keys: Vec<Bytes>,
     /// The nonce of every signature that passed the check (§5.4 step 6),
     /// oldest first and kept for good, also when another account is enrolled.
@@ -1151,6 +1153,19 @@ impl App {
         read().unwrap_or_else(|e| json!({"result": "error", "error": e}))
     }
 
+    /// The history, account and state the builder works from.
+    fn for_builder(&self, chain: &ChainInput, now: u64) -> R<(Snapshot, Account, State)> {
+        let snapshot = self.snapshot(chain).filter(|s| s.synced_at != 0).ok_or(describe::NO_HISTORY)?;
+        let clocks = Clocks::new(now, chain.chain.mtp);
+        let account = self.account(chain.highest_used, clocks)?;
+        // Spends on chain can end an approval, as at a check.
+        let mut st = self.state.clone();
+        if st.observe_spends(&mut Preview, &chain.spends, clocks).is_err() {
+            return Err("The chain's spends cannot be applied.".into());
+        }
+        Ok((snapshot, account, st))
+    }
+
     /// Build an unsigned payment (§3.5) from `{"payee", "script", "sats",
     /// "fee_rate": "<sat/vB>", "use_committed", "again"}`. Changes nothing.
     ///
@@ -1161,7 +1176,12 @@ impl App {
     /// one that is this payment; or `{"result": "error", "error",
     /// "held_by"}`, where `held_by` lists the payments whose coins would help
     /// if the owner sets `use_committed`.
+    ///
+    /// A request with `move` is for a move (§4.6), see [`App::build_move`].
     pub fn build(&self, request: &str, chain: &ChainInput, now: u64) -> Value {
+        if moves::is_move(request) {
+            return self.build_move(request, chain, now);
+        }
         let error = |e: &str| json!({"result": "error", "error": e, "held_by": []});
         let read = || -> R<(Intended, u64, bool, bool)> {
             let v: Value = serde_json::from_str(request).map_err(|e| e.to_string())?;
@@ -1201,25 +1221,16 @@ impl App {
             }
             return json!({"result": "already", "payments": already});
         }
-        let Some(snapshot) = self.snapshot(chain).filter(|s| s.synced_at != 0) else {
-            return error(describe::NO_HISTORY);
-        };
-        let account = match self.account(chain.highest_used, Clocks::new(now, chain.chain.mtp)) {
-            Ok(a) => a,
+        let (snapshot, account, st) = match self.for_builder(chain, now) {
+            Ok(x) => x,
             Err(e) => return error(&e),
         };
-        // Spends on chain can end an approval, as at a check.
-        let mut st = self.state.clone();
-        if st.observe_spends(&mut Preview, &chain.spends, Clocks::new(now, chain.chain.mtp)).is_err() {
-            return error("The chain's spends cannot be applied.");
-        }
         let payment = Payment {
             script,
             amount: intended.amount,
             sat_per_kvb,
             use_committed,
-            // The limit `signing_qr` applies, less the CBOR head around the PSBT.
-            max_signer_bytes: MAX_MESSAGE_LEN as u64 - 5,
+            max_signer_bytes: MAX_SIGNER_BYTES,
         };
         match build_payment(&snapshot, &account, &st, now, &payment, &self.public_keys) {
             Ok(psbt) => json!({
@@ -1278,6 +1289,7 @@ impl App {
                 x["address"] = json!(address(n, &a.script).map(|a| grouped(&a)));
                 x["change"] = json!(a.chain == Chain::Internal);
                 x["index"] = json!(a.index);
+                x["script"] = json!(hex(&a.script));
                 x
             })
             .collect();
@@ -1724,6 +1736,7 @@ impl App {
         // server no longer lists that (§4.6).
         let mut paid = self.public_keys.clone();
         paid.extend(chain.iter().flat_map(|c| c.chain.used.iter().chain(&c.unconfirmed)).cloned());
+        paid.extend(chain.and_then(|c| self.snapshot(c)).iter().flat_map(|s| addresses_to_avoid(s, &[])));
         let extras = self.extras.clone();
         let rule_now = now.min(chain.map_or(0, |c| c.chain.mtp));
         let r = match self.with_store(sink, rule_now, extras, |st, c| st.give_out(c, &account, &paid, clocks)) {
@@ -1880,6 +1893,9 @@ fn signing_qr(ctx: &aegis_check::rules::Context, psbt: &[u8], txs: &[aegis_check
     })?;
     Ok(relay)
 }
+
+/// The limit [`signing_qr`] applies, less the CBOR head around the PSBT.
+const MAX_SIGNER_BYTES: u64 = MAX_MESSAGE_LEN as u64 - 5;
 
 /// A store for previews: the state it is given is thrown away.
 struct Preview;

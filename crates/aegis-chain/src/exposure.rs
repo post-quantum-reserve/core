@@ -266,6 +266,24 @@ pub fn keys_to_record(snapshot: &Snapshot) -> Vec<Bytes> {
         .collect()
 }
 
+/// Every address no new coin should go to, as far as the chain tells: those a
+/// known transaction pays, those in `recorded` (see [`keys_to_record`]), and
+/// those whose key is in an input of a known transaction, which can be missing
+/// from both when the server left the payment to them out. That last part is
+/// for P2WPKH only: a Taproot key-path input carries a signature and no key
+/// (BIP 341), and a Taproot address shows its key anyway. Change, a move and
+/// the Receive screen all use this list, so they cannot disagree. It may hold
+/// addresses of other people, and some twice.
+pub fn addresses_to_avoid(snapshot: &Snapshot, recorded: &[Bytes]) -> Vec<Bytes> {
+    let inputs = snapshot.txs.iter().flat_map(|t| &t.tx.inputs);
+    let seen = inputs
+        .flat_map(|i| &i.witness)
+        .filter_map(|w| w.as_slice().try_into().ok())
+        .map(p2wpkh_script);
+    let used = snapshot.used.iter().map(|u| u.script.clone());
+    used.chain(recorded.iter().cloned()).chain(seen).collect()
+}
+
 /// Account-wide coin totals over `snapshot` for an enrolled account of script
 /// type `kind`. `recorded` is as for [`address_exposures`].
 ///
