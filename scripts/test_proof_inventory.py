@@ -137,8 +137,7 @@ class ProofInventoryTests(unittest.TestCase):
             scopes = re.findall(r'^      (\w+): "', header.split("    scopes:\n")[1], re.M)
             self.assertEqual("extra_vector_files:" in header, len(vector_files(header)) > 1)
             vectors = {}
-            emission = re.findall(r"(?m)^    emission_vectors_file: (\S+)$", header)
-            for path in vector_files(header) + emission:
+            for path in vector_files(header):
                 arrays = {k: v for k, v in json.loads(read(path)).items() if isinstance(v, list)}
                 self.assertFalse(arrays.keys() & vectors.keys(), f"{path} repeats an array name")
                 vectors.update(arrays)

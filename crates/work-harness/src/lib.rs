@@ -27,6 +27,9 @@
 //! exception is work too fast to time even in a batch (see
 //! [`assert_near_linear`]), which is held to an absolute bound instead.
 //!
+//! [`peak_memory`] measures the other claim a hostile input can break, how
+//! much memory is held at once, for a comparison with a hand-worked bound.
+//!
 //! A test binary that uses the harness must install the allocator once with
 //! [`count_allocations!`]; the harness refuses to run without it, so a
 //! forgotten line cannot turn the allocation half into a silent pass.
@@ -75,10 +78,15 @@ static INSTALLED: AtomicBool = AtomicBool::new(false);
 thread_local! {
     static BYTES: Cell<u64> = const { Cell::new(0) };
     static CALLS: Cell<u64> = const { Cell::new(0) };
+    /// Bytes this thread holds (allocated less freed), and the most it has
+    /// held since [`peak_memory`] last reset it. Signed: a thread may free
+    /// what another allocated.
+    static LIVE: Cell<i64> = const { Cell::new(0) };
+    static PEAK: Cell<i64> = const { Cell::new(0) };
 }
 
 /// A global allocator that forwards to [`System`] and counts, per thread, the
-/// bytes and calls of every allocation and reallocation.
+/// bytes and calls of every allocation and reallocation, and the bytes held.
 pub struct CountingAlloc;
 
 fn note(bytes: usize) {
@@ -86,6 +94,14 @@ fn note(bytes: usize) {
     // `try_with`: allocations during thread teardown are forwarded uncounted.
     let _ = BYTES.try_with(|b| b.set(b.get().saturating_add(bytes as u64)));
     let _ = CALLS.try_with(|c| c.set(c.get().saturating_add(1)));
+    let _ = LIVE.try_with(|l| {
+        l.set(l.get() + bytes as i64);
+        let _ = PEAK.try_with(|p| p.set(p.get().max(l.get())));
+    });
+}
+
+fn note_freed(bytes: usize) {
+    let _ = LIVE.try_with(|l| l.set(l.get() - bytes as i64));
 }
 
 // SAFETY: every method forwards its arguments unchanged to `System`, which
@@ -103,11 +119,14 @@ unsafe impl GlobalAlloc for CountingAlloc {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        note_freed(layout.size());
         System.dealloc(ptr, layout)
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // The old and the new block count together, as when the data moves.
         note(new_size);
+        note_freed(layout.size());
         System.realloc(ptr, layout, new_size)
     }
 }
@@ -122,20 +141,40 @@ macro_rules! count_allocations {
     };
 }
 
-/// Bytes and calls allocated on this thread while `f` runs.
-///
-/// Panics when [`count_allocations!`] was not used in this binary, which
-/// would make both counts zero and any comparison of them pass.
-pub fn allocations<R>(f: impl FnOnce() -> R) -> (u64, u64, R) {
+fn require_installed() {
     drop(std::hint::black_box(Box::new(0u8)));
     assert!(
         INSTALLED.load(Ordering::Relaxed),
         "add work_harness::count_allocations!(); to this test file"
     );
+}
+
+/// Bytes and calls allocated on this thread while `f` runs.
+///
+/// Panics when [`count_allocations!`] was not used in this binary, which
+/// would make both counts zero and any comparison of them pass.
+pub fn allocations<R>(f: impl FnOnce() -> R) -> (u64, u64, R) {
+    require_installed();
     let (b0, c0) = (BYTES.with(Cell::get), CALLS.with(Cell::get));
     let r = f();
     let (b1, c1) = (BYTES.with(Cell::get), CALLS.with(Cell::get));
     (b1 - b0, c1 - c0, r)
+}
+
+/// The most bytes this thread held at once while `f` ran, above what it held
+/// before. For the claim "this input cannot fill the memory", which
+/// [`allocations`] can only bound from above, since it also counts what was
+/// freed again. Memory other threads hold is not counted.
+///
+/// Panics when [`count_allocations!`] was not used in this binary.
+pub fn peak_memory<R>(f: impl FnOnce() -> R) -> (u64, R) {
+    require_installed();
+    let base = LIVE.with(Cell::get);
+    let outer = PEAK.with(|p| p.replace(base));
+    let r = f();
+    let peak = PEAK.with(Cell::get);
+    PEAK.with(|p| p.set(outer.max(peak)));
+    ((peak - base).max(0) as u64, r)
 }
 
 /// CPU time this thread spends while `f` runs (wall time where there is no

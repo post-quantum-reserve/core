@@ -30,8 +30,8 @@ packages:
     mapped_rust_crate: crates/core-types
     vector_export_exe: export-vectors
     verified_vectors_file: vectors/verified_vectors.json
-    emission_export_exe: export-emission-vectors
-    emission_vectors_file: vectors/emission_vectors.json
+    extra_vector_files:
+      - vectors/emission_vectors.json
     sparse_checkout_paths:
       - lean/CoreLemmas
       - lean/monetary-invariants
@@ -144,8 +144,8 @@ packages:
         scope: emission_non_vacuity
         vector_samples: []
         status: verified
-      - id: supply_not_constant
-        symbol: MonetaryInvariants.supply_not_constant
+      - id: supply_not_strictly_monotone
+        symbol: MonetaryInvariants.supply_not_strictly_monotone
         source: lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
         spec_locked: false
         scope: emission_non_vacuity
