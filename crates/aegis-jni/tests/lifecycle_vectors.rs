@@ -106,10 +106,10 @@ fn extra(a: &ApprovalRecord, exposed: bool) -> Extra {
         txid: real(&a.txid),
         psbt: psbt_bytes(&a.txid),
         cancel_only: false,
+        built: exposed,
         relay: exposed.then(|| psbt_bytes(&a.txid)),
         approved: exposed.then(|| approved(&a.txid)),
         brief: vec![],
-        is_move: exposed,
     }
 }
 

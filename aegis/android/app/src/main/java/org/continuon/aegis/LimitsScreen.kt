@@ -59,7 +59,8 @@ internal fun MainActivity.windows(): Unit = page {
     }
     text("How many addresses past the last used one Aegis takes for yours. The usual number is ${WINDOW.first}. Raise it only if your wallet skipped more addresses than that.", size = 13f)
     text("A wider window also lets a computer send change further ahead, where another wallet may not find it after a restore. Your wallet's gap limit should be at least as large.", color = Ui.AMBER, size = 13f)
-    text("Raising a window needs a chain sync from the last hour and takes effect after 24 hours. Lowering it applies at once.", size = 13f)
+    text("Raising a window needs a chain sync from the last hour and takes effect after 24 hours. Lowering it applies at once, also to payments on hold: one whose change lies past the new limit is then refused as if the computer had changed it.", size = 13f)
+    text("Each sync asks your server for every address in the window, one at a time. With 1,000 on both, that is about 2,000 requests: minutes on a slow connection, and a sync stops after 10 minutes.", size = 13f)
     val now = view.getJSONObject("window")
     for ((chain, label) in WINDOWS) {
         text("$label (${WINDOW.first} to ${WINDOW.last} addresses)", bold = true)
