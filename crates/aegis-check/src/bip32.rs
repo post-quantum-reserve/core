@@ -124,6 +124,16 @@ impl Xpub {
         Ok(x)
     }
 
+    /// Whether the version bytes (BIP 32, or SLIP 132 for BIP 84) are for
+    /// mainnet or a test network; `None` if they are neither.
+    pub fn is_mainnet(&self) -> Option<bool> {
+        match self.version {
+            [0x04, 0x88, 0xb2, 0x1e] | [0x04, 0xb2, 0x47, 0x46] => Some(true),
+            [0x04, 0x35, 0x87, 0xcf] | [0x04, 0x5f, 0x1c, 0xf6] => Some(false),
+            _ => None,
+        }
+    }
+
     /// BIP32 `CKDpub` for a non-hardened index.
     pub fn child(&self, i: u32) -> Result<Xpub, Bip32Error> {
         if i >= 0x8000_0000 {

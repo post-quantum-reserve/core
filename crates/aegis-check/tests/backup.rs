@@ -84,6 +84,11 @@ fn the_closest_account_is_the_one_described() {
     use Difference::*;
     // Another seed: nothing else differs in its own BIP 84 account.
     assert_eq!(differences(&[other_seed()]), (0, vec![MasterFingerprint, AccountKey]));
+    // On a tie, the first: here one difference each.
+    let (mut path, mut kind) = (bip84(), bip84());
+    path.account_path[1] = 1 + H;
+    kind.kind = ScriptKind::P2sh;
+    assert_eq!(differences(&[other_seed(), path, kind]), (1, vec![AccountPath]));
     // The right seed, exporting only its Taproot account, beats another seed's.
     let mut far = other_seed();
     far.kind = ScriptKind::P2pkh;
@@ -105,6 +110,15 @@ fn a_test_network_account_needs_a_test_network_key() {
                 differences: vec![Difference::Network, Difference::AccountPath]
             })
         );
+        let card = RecoveryCard::new(n, &test).unwrap().to_string();
+        // BIP 173: `tb` on testnet and signet; `bcrt` on regtest.
+        let (name, hrp) = match n {
+            Network::Testnet => ("testnet", "tb1q"),
+            Network::Signet => ("signet", "tb1q"),
+            _ => ("regtest", "bcrt 1q"),
+        };
+        assert!(card.contains(&format!("Network: Bitcoin {name}\n")), "{card}");
+        assert!(card.contains(&format!("address: {hrp}")), "{card}");
         assert_eq!(compare(n, &bip84(), &[bip84()]), Err(BackupError::Enrolled));
         assert_eq!(RecoveryCard::new(n, &bip84()), None);
     }

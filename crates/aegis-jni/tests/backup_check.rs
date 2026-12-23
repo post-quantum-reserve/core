@@ -10,7 +10,7 @@ use aegis_check::backup::Difference;
 use aegis_jni::app::{parse_descriptor, App, Sink};
 use aegis_jni::codec::{BackupMethod, BackupRecord};
 use aegis_jni::describe::backup_difference;
-use aegis_qr::ur::{decode_single, UrEncoder};
+use aegis_qr::ur::{decode_single, encode_single, UrEncoder};
 use serde_json::{json, Value};
 
 const NOW: u64 = 1_800_000_000;
@@ -18,6 +18,12 @@ const SPARE_QR: &str = "ur:crypto-account/oeadcyemrewytyaolttaadeetaadmutaaddlox
 /// BCR-2020-015: the BIP 84 and BIP 86 accounts that QR carries.
 const ACCOUNT: &str = "wpkh([37b5eed4/84'/0'/0']xpub6BkU445MSEBXbPjD3g2c2ch6mn8yy1SXXQUM7EwjgYiq6Wt1NDwDZ45npqWcV8uQC5oi2gHuVukoCoZZyT4HKq8EpotPMqGqxdZRuapCQ23)";
 const TAPROOT: &str = "tr([37b5eed4/86'/0'/0']xpub6DAvL2L5bgGSpDygSQUDpjwE47saoMk2rSRtYhN7Dma7HvnFLTXNrcSC1AmEN8G2SCD958bUwgc6Bew4sAFa2kqYynF8Rmu6P5jMt2FDPtm)";
+/// The same vector's BIP 44 and BIP 49 accounts.
+const LEGACY: &str = "pkh([37b5eed4/44'/0'/0']xpub6CnQkivUEH9bSbWVWfDLCtigKKgnSWGaVSRyCbN2QNBJzuvHT1vUQpgSpY1NiVvoeNEuVwk748Cn9G3NtbQB1aGGsEL7aYEnjVWgjj9tefu)";
+const NESTED: &str = "sh(wpkh([37b5eed4/49'/0'/0']xpub6CtR1iF4dZPkEyXDwVf3HE74tSwXNMcHtBzX4gwz2UnPhJ54Jz5unHx2syYCCDkvVUmsmoYTmcaHXe1wJppvct4GMMaN5XAbRk7yGScRSte))";
+/// `OTHER`'s key re-encoded outside this code with test-network (`vpub`)
+/// version bytes, at the test-network path.
+const TEST_NET: &str = "wpkh([73c5da0a/84'/1'/0']vpub5YvMuJNjRSYon44z9QmCfdf8SqJRVNvz6m55Qy5iVjZQxDfUgtiQjnc7CC1fAbED2tAGCZRERUfvtn2DstZGU6HMns6dXXH2wujSc2wfi2x)";
 /// BIP 84 test vector, account 0.
 const OTHER: &str = "wpkh([73c5da0a/84h/0h/0h]zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs)";
 /// BCR-2020-007 test vector 1: a private master key.
@@ -76,12 +82,13 @@ fn the_same_account_passes_and_is_recorded_without_an_unlock() {
         assert_eq!(r["saved"], true);
         // The phone cannot see which device showed the QR, and says so.
         assert!(r["advice"].as_str().unwrap().contains("the phone cannot tell which device"));
+        assert!(r["advice"].as_str().unwrap().contains("nobody else has a copy"));
         assert_eq!(app.backup, record(true, NOW + 5));
         let app = reopen(&m);
         assert_eq!(app.backup, record(true, NOW + 5));
         assert_eq!(
             app.view(NOW, NOW)["backup"],
-            json!({"at": NOW + 5, "method": "spare_signer", "passed": true})
+            json!({"at": NOW + 5, "method": "spare_signer", "passed": true, "advice": r["advice"]})
         );
     }
 }
@@ -102,6 +109,68 @@ fn another_seed_fails_names_the_difference_and_is_recorded() {
     let advice = r["advice"].as_str().unwrap();
     assert!(advice.contains("Keep your working signer and do not erase it"));
     assert_eq!(reopen(&m).backup, record(false, NOW));
+}
+
+#[test]
+fn a_descriptor_shown_as_text_is_read_too() {
+    // The text that enrolled the account, with and without BIP 389's suffix.
+    let (mut app, mut m) = enrolled(OTHER);
+    let ranged = OTHER.replace(')', "/<0;1>/*)");
+    for text in [OTHER, &ranged] {
+        assert_eq!(app.backup_frame(&mut m, text, NOW)["passed"], true, "{text}");
+    }
+    // A wrong checksum gives no result; another account fails.
+    assert_eq!(app.backup_frame(&mut m, &format!("{OTHER}#aaaaaaaa"), NOW)["state"], "error");
+    assert_eq!(app.backup, record(true, NOW));
+    assert_eq!(app.backup_frame(&mut m, ACCOUNT, NOW)["passed"], false);
+    // Enrollment itself still takes only the two supported types.
+    for d in [LEGACY, NESTED] {
+        assert!(parse_descriptor(d, Network::Mainnet).is_err());
+    }
+}
+
+#[test]
+fn an_unsupported_script_type_is_named_from_a_ur_and_from_text() {
+    let (mut app, mut m) = enrolled(ACCOUNT);
+    // The account vector's first two descriptors, each as its own
+    // `crypto-output`: every one starts with CBOR tag 308 (d9 0134).
+    let cbor = decode_single(SPARE_QR).unwrap().cbor;
+    let at: Vec<usize> = (0..cbor.len()).filter(|&i| cbor[i..].starts_with(&[0xd9, 0x01, 0x34])).collect();
+    let ur = |i: usize| encode_single("crypto-output", &cbor[at[i]..at[i + 1]]);
+    for (frames, name, purpose) in [
+        ([ur(0), LEGACY.to_string()], "Legacy (BIP 44)", 44),
+        ([ur(1), NESTED.to_string()], "Nested SegWit (BIP 49)", 49),
+    ] {
+        for f in frames {
+            let r = app.backup_frame(&mut m, &f, NOW);
+            assert_eq!(
+                r["differences"],
+                json!([
+                    format!("Script type: the scanned account is {name}, the enrolled one Native SegWit (BIP 84)."),
+                    format!("Account path: the scanned account is at m/{purpose}'/0'/0', the enrolled one at m/84'/0'/0'."),
+                    "Account key: the scanned account has a different key.",
+                ]),
+                "{r}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_closest_account_of_an_export_is_described() {
+    let mut app = App::open(None, None).unwrap();
+    let mut m = Mem { auth: true, ..Mem::default() };
+    assert_eq!(app.enroll(&mut m, TEST_NET, Network::Signet, NOW)["result"], "ok");
+    // The export's BIP 84 account is its third.
+    assert_eq!(
+        app.backup_frame(&mut m, SPARE_QR, NOW)["differences"],
+        json!([
+            "Network: the scanned account is for mainnet, the enrolled one for a test network.",
+            "Account path: the scanned account is at m/84'/0'/0', the enrolled one at m/84'/1'/0'.",
+            "Master fingerprint: the scanned account has 37b5eed4, the enrolled account 73c5da0a.",
+            "Account key: the scanned account has a different key.",
+        ])
+    );
 }
 
 #[test]
@@ -150,7 +219,10 @@ fn words_seeds_and_private_keys_are_refused_and_not_repeated() {
     let secret = "oeadgdstaslplabghydrpfmkbggufgludprfgmaotpiecffltnlpqdenos";
     let seed_ur = format!("ur:crypto-seed/{secret}");
     let bip39_ur = format!("ur:crypto-bip39/{secret}");
-    for frame in [words, seed_qr, &seed_ur, &bip39_ur, PRIVATE_QR] {
+    // A descriptor holding BIP 84's private account key, and words in one.
+    let zprv = "wpkh([73c5da0a/84h/0h/0h]zprvAdG4iTXWBoARxkkzNpNh8r6Qag3irQB8PzEMkAFeTRXxHpbF9z4QgEvBRmfvqWvGp42t42nvgGpNgYSJA9iefm1yYNZKEm7z6qUWCroSQnE)";
+    let worded = "wpkh([73c5da0a/abandon/about]zpub)";
+    for frame in [words, seed_qr, &seed_ur, &bip39_ur, PRIVATE_QR, zprv, worded] {
         let r = app.backup_frame(&mut m, frame, NOW);
         assert_eq!(r["state"], "error", "{frame}");
         let body = frame.rsplit('/').next().unwrap();

@@ -170,6 +170,32 @@ fn state_err<E: core::fmt::Debug>(e: StateError<E>, n: Network) -> Value {
 /// a `/<0;1>/*` (or `/0/*`) suffix and a `#checksum`. The key must be an
 /// account-level extended key whose depth matches the path, on `network`.
 pub fn parse_descriptor(d: &str, network: Network) -> R<Enrollment> {
+    let e = read_descriptor(d)?;
+    let purpose = match e.kind {
+        ScriptKind::P2wpkh => 84,
+        ScriptKind::P2tr => 86,
+        _ => return Err("Only wpkh(...) and tr(...) descriptors are supported.".into()),
+    };
+    let coin = if network == Network::Mainnet { 0 } else { 1 };
+    let path = &e.account_path;
+    if path.len() != 3 || path[0] != purpose + H || path[1] != coin + H {
+        return Err(format!(
+            "Expected the path {purpose}'/{coin}'/account' for this script type and network."
+        ));
+    }
+    if e.xpub.is_mainnet() != Some(network == Network::Mainnet) {
+        return Err("The extended key is for another network.".into());
+    }
+    if e.xpub.depth != 3 || e.xpub.child_number != path[2] {
+        return Err("The extended key is not the account key at that path.".into());
+    }
+    Ok(e)
+}
+
+/// Read a single-key account descriptor of any script type and network, as
+/// [`parse_descriptor`] and as a restored signer may show it (§4.5). Its
+/// script type, path and network are not judged here.
+fn read_descriptor(d: &str) -> R<Enrollment> {
     let d = d.trim();
     // BIP 380: a `#checksum` is optional, but one that is present must match.
     let d = match d.rsplit_once('#') {
@@ -181,15 +207,19 @@ pub fn parse_descriptor(d: &str, network: Network) -> R<Enrollment> {
         }
         None => d,
     };
-    let (kind, inner) = if let Some(r) = d.strip_prefix("wpkh(") {
-        (ScriptKind::P2wpkh, r)
+    let (kind, inner, close) = if let Some(r) = d.strip_prefix("wpkh(") {
+        (ScriptKind::P2wpkh, r, ")")
     } else if let Some(r) = d.strip_prefix("tr(") {
-        (ScriptKind::P2tr, r)
+        (ScriptKind::P2tr, r, ")")
+    } else if let Some(r) = d.strip_prefix("sh(wpkh(") {
+        (ScriptKind::P2sh, r, "))")
+    } else if let Some(r) = d.strip_prefix("pkh(") {
+        (ScriptKind::P2pkh, r, ")")
     } else {
         return Err("Only wpkh(...) and tr(...) descriptors are supported.".into());
     };
     let inner = inner
-        .strip_suffix(')')
+        .strip_suffix(close)
         .ok_or("The descriptor is missing its closing bracket.")?;
     let inner = inner
         .strip_prefix('[')
@@ -216,29 +246,7 @@ pub fn parse_descriptor(d: &str, network: Network) -> R<Enrollment> {
         }
         path.push(n + H);
     }
-    let purpose = if kind == ScriptKind::P2tr { 86 } else { 84 };
-    let coin = if network == Network::Mainnet { 0 } else { 1 };
-    if path.len() != 3 || path[0] != purpose + H || path[1] != coin + H {
-        return Err(format!(
-            "Expected the path {purpose}'/{coin}'/account' for this script type and network."
-        ));
-    }
     let xpub = Xpub::parse(key).map_err(|e| format!("Bad extended key: {e:?}"))?;
-    let mainnet_key = matches!(
-        xpub.version,
-        [0x04, 0x88, 0xb2, 0x1e] | [0x04, 0xb2, 0x47, 0x46]
-    );
-    let test_key = matches!(
-        xpub.version,
-        [0x04, 0x35, 0x87, 0xcf] | [0x04, 0x5f, 0x1c, 0xf6]
-    );
-    if (network == Network::Mainnet && !mainnet_key) || (network != Network::Mainnet && !test_key)
-    {
-        return Err("The extended key is for another network.".into());
-    }
-    if xpub.depth != 3 || xpub.child_number != path[2] {
-        return Err("The extended key is not the account key at that path.".into());
-    }
     Ok(Enrollment {
         kind,
         xpub,
@@ -603,27 +611,34 @@ impl App {
     /// "passed", "differences", "advice", "saved"}`. A result is given even
     /// when its record cannot be saved.
     ///
-    /// The scanner takes public account exports only: a seed, a private key or
-    /// recovery words are refused, and never repeated in the answer.
+    /// It reads the account forms of §4.1: a UR account export, in one or many
+    /// frames, or an output descriptor as text. A descriptor in BBQr is not
+    /// read yet (#388). A seed, a private key or recovery words are refused,
+    /// and nothing scanned is repeated in an error.
     pub fn backup_frame<S: Sink>(&mut self, sink: &mut S, frame: &str, now: u64) -> Value {
         let error = |e: String| json!({"state": "error", "error": e});
         let Some(enrolled) = self.enrollment.clone() else {
             return error("Enroll an account first.".into());
         };
-        let account = match self.backup_scan.receive(frame) {
-            Ok(AccountProgress::Incomplete { received, expected }) => {
-                return json!({"state": "incomplete", "received": received, "expected": expected});
+        const UNREAD: &str = "Aegis could not read an account from this code";
+        let is_ur = frame.trim().get(..3).is_some_and(|p| p.eq_ignore_ascii_case("ur:"));
+        let restored = if is_ur {
+            match self.backup_scan.receive(frame) {
+                Ok(AccountProgress::Incomplete { received, expected }) => {
+                    return json!({"state": "incomplete", "received": received, "expected": expected});
+                }
+                Ok(AccountProgress::Complete(a)) => restored_accounts(&a),
+                Err(e) => return error(format!("{UNREAD} ({e:?}).")),
             }
-            Ok(AccountProgress::Complete(a)) => a,
-            Err(e) => return error(format!("This QR code is not a public account export ({e:?}).")),
+        } else {
+            read_descriptor(frame).map(|e| vec![e])
+        };
+        let Ok(restored) = restored else {
+            return error(format!("{UNREAD}."));
         };
         // The next frame starts a new check.
         self.backup_scan.reset();
         let n = self.network();
-        let restored = match restored_accounts(&account) {
-            Ok(r) => r,
-            Err(e) => return error(e),
-        };
         let differences = match compare(n, &enrolled, &restored) {
             Ok(Outcome::Pass) => Vec::new(),
             Ok(Outcome::Fail { closest, differences }) => differences
@@ -1073,7 +1088,11 @@ impl App {
                     .and_then(|k| address(n, &k.script))
                     .map(|a| grouped(&a)),
             })),
-            "backup": self.backup.as_ref().map(codec::backup_json),
+            "backup": self.backup.as_ref().map(|b| {
+                let mut v = codec::backup_json(b);
+                v["advice"] = json!(describe::backup_advice(b.passed));
+                v
+            }),
             "rules": codec::rules_json(&st.rules),
             "window": {"external": st.window.external, "internal": st.window.internal},
             "pending": st.pending.iter().map(|(at, s)| json!({"at": at, "setting": codec::setting_json(s)})).collect::<Vec<_>>(),

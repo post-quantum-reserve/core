@@ -15,7 +15,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use crate::address::{address, grouped, Network};
-use crate::bip32::{Enrollment, Xpub};
+use crate::bip32::Enrollment;
 use crate::rules::{Chain, ScriptKind};
 
 /// One way the restored account differs from the enrolled one.
@@ -56,18 +56,8 @@ pub enum BackupError {
     Restored,
 }
 
-/// Whether the key's version bytes (BIP 32, or SLIP 132 for BIP 84) are for
-/// mainnet; `None` if they are unknown.
-fn is_mainnet(x: &Xpub) -> Option<bool> {
-    match x.version {
-        [0x04, 0x88, 0xb2, 0x1e] | [0x04, 0xb2, 0x47, 0x46] => Some(true),
-        [0x04, 0x35, 0x87, 0xcf] | [0x04, 0x5f, 0x1c, 0xf6] => Some(false),
-        _ => None,
-    }
-}
-
 fn enrolled_ok(network: Network, e: &Enrollment) -> bool {
-    e.key_at_path() && is_mainnet(&e.xpub) == Some(network == Network::Mainnet)
+    e.key_at_path() && e.xpub.is_mainnet() == Some(network == Network::Mainnet)
 }
 
 /// Compare the accounts a restored signer exported with the enrolled one. It
@@ -84,7 +74,7 @@ pub fn compare(
     }
     let mut best: Option<(usize, Vec<Difference>)> = None;
     for (i, r) in restored.iter().enumerate() {
-        let mainnet = is_mainnet(&r.xpub).ok_or(BackupError::Restored)?;
+        let mainnet = r.xpub.is_mainnet().ok_or(BackupError::Restored)?;
         if !r.key_at_path() {
             return Err(BackupError::Restored);
         }

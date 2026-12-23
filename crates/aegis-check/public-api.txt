@@ -134,6 +134,7 @@ pub aegis_check::bip32::Xpub::parent_fingerprint: [u8; 4]
 pub aegis_check::bip32::Xpub::version: [u8; 4]
 impl aegis_check::bip32::Xpub
 pub fn aegis_check::bip32::Xpub::child(&self, u32) -> core::result::Result<aegis_check::bip32::Xpub, aegis_check::bip32::Bip32Error>
+pub fn aegis_check::bip32::Xpub::is_mainnet(&self) -> core::option::Option<bool>
 pub fn aegis_check::bip32::Xpub::parse(&str) -> core::result::Result<aegis_check::bip32::Xpub, aegis_check::bip32::Bip32Error>
 impl core::clone::Clone for aegis_check::bip32::Xpub
 pub fn aegis_check::bip32::Xpub::clone(&self) -> Self
