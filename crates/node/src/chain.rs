@@ -37,7 +37,8 @@ pub struct BlockLink {
 ///
 /// Not settled yet: no method sees the ancestors' headers. The rules for `n_bits` and for the
 /// median time of the last 11 blocks need them, and must run before a block is archived. The
-/// slice that adds validation has to extend this interface (#86).
+/// slice that adds validation has to extend this interface (#86). Headers remembered inside the rules
+/// would not do, because known blocks come from the index after a restart.
 pub trait ChainRules {
     /// Reads a block's ID and parent, or returns `None` if the bytes are not a block whose body
     /// matches its header. The ID of a block refused here is not remembered.
@@ -439,7 +440,7 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
         Ok(())
     }
 
-    /// Adds the archived blocks from `at` on to the tree.
+    /// Adds the archived blocks from `at` on to the tree, except repeated and unconnected ones.
     fn read_archive(&mut self, mut at: Position) -> Result<(), StoreError> {
         while let Some(record) = self.archive.read(at)? {
             let corrupt = |reason| StoreError::Corrupt {
@@ -455,11 +456,12 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
             if is_genesis && link.id != self.genesis_id {
                 return Err(corrupt("the first archived block is not the genesis block"));
             }
-            if !is_genesis && parent.is_none() {
-                return Err(corrupt("the archived block's parent is not before it"));
-            }
-            if self.by_id.contains_key(&link.id) {
-                return Err(corrupt("the block is archived twice"));
+            if !is_genesis && parent.is_none() || self.by_id.contains_key(&link.id) {
+                // Written while the index of another archive was in use, which cannot always be
+                // noticed. Failing here would make the archive useless for good. The block adds
+                // nothing to the tree, and can be stored again once its parent is known.
+                at = record.next;
+                continue;
             }
             let parent_work = parent.map(|parent| &self.nodes[parent].entry.work);
             let work = self

@@ -141,7 +141,8 @@ private fun MainActivity.drawTrezor() {
             }
             TrezorRun.Phase.ASK -> {
                 text("Did the Trezor's screen show exactly this address?", bold = true)
-                // Yes must not be where "Show it on the Trezor" was: a double tap could answer.
+                // Yes can overlap where "Show it on the Trezor" was. What stops a double tap
+                // from answering is the wait in [TrezorRun.screensMatched]; the order only helps.
                 button("No, or I did not see it") { r.screensMatched(false) }
                 button("Yes, the same address") { r.screensMatched(true) }
             }
