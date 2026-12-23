@@ -9,7 +9,8 @@
 //!
 //! A chain source can omit transactions (inclusion proofs show that a served
 //! transaction is real, not that the history is complete), so callers must
-//! describe exposed totals as "at least" what this module reports. All
+//! describe exposed totals as "at least" what this module reports. That covers
+//! transactions left out, not a spend the server invented. All
 //! calculations here are read-only information over [`Snapshot`] and never
 //! alter a payment decision.
 
@@ -276,7 +277,10 @@ pub fn account_exposure(snapshot: &Snapshot, kind: ScriptKind) -> Option<Account
 /// leftover total. A coin is gone when a confirmed transaction spends it, or an
 /// unconfirmed one that conflicts with no other known transaction. The planned
 /// payment counts as known, so a fee bump that drops an input still reports the
-/// coin the replaced transaction spent.
+/// coin the replaced transaction spent. Outputs of an unconfirmed transaction
+/// that conflicts with the planned payment are not counted, since they vanish
+/// with it. Only direct conflicts are followed, not payments that spend a
+/// replaced transaction's outputs.
 ///
 /// Addresses remain in the first-seen order of `planned_inputs`, and any
 /// address with zero satoshis left behind is omitted.
@@ -307,8 +311,10 @@ where
         planned_outpoints.iter().map(|op| (*op, 1)).collect();
 
     for wtx in &snapshot.txs {
+        let replaced = wtx.height.is_none()
+            && (wtx.tx.inputs.iter()).any(|i| planned_outpoints.contains(&i.prevout));
         for (vout, out) in wtx.tx.outputs.iter().enumerate() {
-            if remaining_by_script.contains_key(out.script.as_slice()) {
+            if !replaced && remaining_by_script.contains_key(out.script.as_slice()) {
                 let Some(vout_u32) = u32::try_from(vout).ok() else {
                     continue;
                 };

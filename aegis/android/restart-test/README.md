@@ -10,7 +10,7 @@ adb install -t aegis/android/restart-test/build/probe.apk
 adb logcat -s AegisRestart:I AndroidRuntime:E
 ```
 
-In a second terminal, run the following steps. Wait for the matching `PASS <step> token=- pid=…` before continuing (or run `run.sh`, which does all of this unattended). Enter the emulator credential when prompted at init, release and recover. Each force-stop must yield a new process. A failed assertion, a missing PASS or an authentication error fails the test. If a configuration change relaunches the probe within a step, the new instance logs `RELAUNCH ignored` and leaves the step to the first one, so the step never runs twice in a process. When `run.sh` fails, it prints the system's relaunch events and biometric service lines.
+In a second terminal, run the following steps. Wait for the matching `PASS <step> token=- pid=…` before continuing (or run `run.sh`, which does all of this unattended). Enter the emulator credential when prompted at init, release and recover. Each force-stop must yield a new process. A failed assertion, a missing PASS or an authentication error fails the test. If a configuration change relaunches the probe within a step, the new instance logs `RELAUNCH ignored` and leaves the step to the first one, so the step never runs twice in a process. A different step started in the same process fails at once (`FAIL stale process`). `run.sh` prints the system's relaunch events after a step that saw a relaunch, and also prints the biometric service lines when a step fails.
 
 ```sh
 package=org.continuon.aegis.restart

@@ -70,7 +70,7 @@ Five PRs (#257, #258, #260, #261, #263) are stacked on #250's branch, which is s
 | Device run | Full Relay flow on a real phone on regtest and testnet | Not started |
 | Robustness | Timed hold survives reboot, clock change and app kill | Not started |
 | Real signers | Sparrow and two QR signers end to end, for P2WPKH and P2TR key path; check that each signer accepts the rebuilt P2TR PSBT, which carries `WITNESS_UTXO` and no `NON_WITNESS_UTXO` (§3.1) | Not started |
-| Trezor brief | [trezor/BRIEF.md](trezor/BRIEF.md) and its [provenance record](trezor/PROVENANCE.md) merged, with the maintainer determination signed, before any codec code | Drafted |
+| Trezor brief | [trezor/BRIEF.md](trezor/BRIEF.md) and its [provenance record](trezor/PROVENANCE.md) merged before any codec code is written; the maintainer determination in the record signed before codec code merges | Brief merged (#375); determination pending |
 | Trezor codec and signing exchange | New crate `aegis-trezor` with no USB code: signs P2WPKH and P2TR payments on the Safe 3 emulator and refuses malformed, unexpected or endless replies | Not started |
 | Trezor on Android | USB transport, enrollment from the device with a mandatory address comparison, signing screen, unplug and wrong-wallet handling; a real Safe 3 completes a test-network payment | Not started |
 | Other Trezor models | Safe 5, Model T and Model One (PIN grid), then Safe 7 (encrypted protocol, pairing), each on its emulator; one real device for each model listed as supported | Not started |

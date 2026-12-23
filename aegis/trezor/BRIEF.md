@@ -188,11 +188,11 @@ The device can check a written backup against its own seed. The owner enters the
 
 | Features field | Meaning | **Policy** |
 | --- | --- | --- |
-| 12 set up | false: no seed | refuse |
-| 16 unlocked | false: the other fields are missing | refuse |
+| 12 set up | true: has a seed; false: no seed | go on only for true |
+| 16 unlocked | true: unlocked; false: the other fields are missing | go on only for true |
 | 19 backup state | 0: no backup is due; 1: backup not made yet; 2: unlocked for another backup | go on only for 0; for 1, tell the owner to make a backup |
-| 27 backup unfinished | true: an earlier backup was interrupted | refuse, explain |
-| 28 no backup | true: created without a backup | refuse, explain |
+| 27 backup unfinished | false: no; true: an earlier backup was interrupted | go on only for false; otherwise explain |
+| 28 no backup | false: no; true: created without a backup | go on only for false; otherwise explain |
 | 29 recovery state | 0: nothing under way; 1: a recovery or check is already under way; 2: the device is unlocked for another backup | go on only for 0; otherwise tell the owner to finish or cancel it on the device |
 
 Refuse if any field in this table is missing or has a value it does not list. The last row matters: a device with an operation under way continues that one, whatever the new message says.

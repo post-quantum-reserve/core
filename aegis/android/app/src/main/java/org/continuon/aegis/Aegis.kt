@@ -63,8 +63,15 @@ object Aegis {
         return JSONObject(Native.appView(handle, now(), (mtp ?: 0L).coerceAtLeast(0L)))
     }
 
+    // Synchronized: reading an AtomicFile deletes a write still under way.
+    @Synchronized
     fun chainJson(): String? = chain.get()
 
+    /** The snapshot's tip and age, for the owner. */
+    @Synchronized
+    fun chainSummary(): String = chain.summary(now())
+
+    /** For the restart probe, which runs no sync; the app uses the methods here. */
     fun chainStore(): ChainStore = chain
 
     /** Seconds since the last sync for the enrolled account; [Long.MAX_VALUE]

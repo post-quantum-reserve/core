@@ -127,16 +127,21 @@ object ChainSync {
     var lastError: String? = null
         private set
 
-    /** Sync unless the snapshot is at most [maxAge] seconds old; −1 always syncs. */
-    fun start(maxAge: Long, main: Executor, done: (Result) -> Unit) {
+    /** Sync unless the snapshot is at most [maxAge] seconds old; −1 always syncs.
+     * [startOver] first deletes the stored blocks, on the worker, so a sync that
+     * was running cannot save them again. */
+    fun start(maxAge: Long, main: Executor, startOver: Boolean = false, done: (Result) -> Unit) {
         val at = stops.get()
         worker.execute {
             busy = true
             val r = try {
                 when {
                     stops.get() != at -> Result(false, CANCELLED)
-                    Aegis.chainAge() <= maxAge -> Result(true, "Up to date.")
-                    else -> run(at)
+                    !startOver && Aegis.chainAge() <= maxAge -> Result(true, "Up to date.")
+                    else -> {
+                        if (startOver) Aegis.forgetHeaders()
+                        run(at)
+                    }
                 }
             } catch (e: Exception) {
                 Result(false, e.message ?: e.javaClass.simpleName)
