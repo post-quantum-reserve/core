@@ -359,15 +359,25 @@ packages:
     verified_vectors_file: vectors/aegis_checker_vectors.json
     inputs_export_exe: export-inputs
     verified_inputs_file: vectors/aegis_checker_inputs.json
+    lifecycle_traces_export_exe: export-lifecycle-traces
+    verified_lifecycle_traces_file: vectors/aegis_lifecycle_traces.json
     sparse_checkout_paths:
       - lean/aegis-checker
     locked_spec_files:
       - lean/aegis-checker/AegisChecker/RulesSpec.lean
+      - lean/aegis-checker/AegisChecker/ApprovalSpec.lean
+      - lean/aegis-checker/AegisChecker/AccountingSpec.lean
+      - lean/aegis-checker/AegisChecker/PersistenceSpec.lean
     editable_proof_files:
       - lean/aegis-checker/AegisChecker/RulesProofs.lean
+      - lean/aegis-checker/AegisChecker/ApprovalProofs.lean
+      - lean/aegis-checker/AegisChecker/AccountingProofs.lean
+      - lean/aegis-checker/AegisChecker/PersistenceProofs.lean
+      - lean/aegis-checker/AegisChecker/TraceVectors.lean
     scopes:
       decoded_psbt: "Rules over an already decoded PSBT and the phone's own derived keys. Byte parsing, hashing, BIP32 derivation, signatures (§5.4) and the summary screen are outside."
       vectors: "Hand-derived expectations for the 31 P01 cases, the honest baseline and one-rule cases, on toy scripts and keys. vectors/aegis_checker_vectors.json is the expectation-only manifest (name, decision, reasons); export-inputs writes the full vectors to vectors/aegis_checker_inputs.json, which crates/aegis-check replays decoded and as real PSBT bytes."
+      lifecycle: "A Lean model of the approval states, the two clocks, rolling caps, timed holds, rule changes, stored-ledger decoding, the owner-authentication boundary and the sealed-file crash protocol. The proofs are about the model. vectors/aegis_lifecycle_traces.json compares it with crates/aegis-check, crates/aegis-cli and crates/aegis-jni on the listed traces only; the Kotlin vault has no replay. JSON, PSBT and hex parsing, sealing and signatures are outside."
     theorems:
       - id: aegis_match_iff_no_findings
         symbol: Aegis.Checker.match_iff_no_findings
@@ -444,6 +454,106 @@ packages:
         spec_locked: false
         scope: vectors
         vector_samples: [p01_vectors, rule_vectors]
+        status: verified
+      - id: aegis_initial_gate
+        symbol: Aegis.Approval.initial_gate
+        statement_def: Aegis.Approval.InitialGateStmt
+        scope: lifecycle
+        vector_samples: []
+        status: verified
+      - id: aegis_transition_safety
+        symbol: Aegis.Approval.transition_safety
+        statement_def: Aegis.Approval.TransitionSafetyStmt
+        scope: lifecycle
+        vector_samples: []
+        status: verified
+      - id: aegis_clock_discipline
+        symbol: Aegis.Approval.clock_discipline
+        statement_def: Aegis.Approval.ClockDisciplineStmt
+        scope: lifecycle
+        vector_samples: []
+        status: verified
+      - id: aegis_approval_statements_nonvacuous
+        symbol: Aegis.Approval.approval_statements_nonvacuous
+        source: lean/aegis-checker/AegisChecker/ApprovalProofs.lean
+        spec_locked: false
+        scope: lifecycle
+        vector_samples: []
+        status: verified
+      - id: aegis_store_atomicity_and_invariants
+        symbol: Aegis.Accounting.store_atomicity_and_invariants
+        statement_def: Aegis.Accounting.StoreAtomicityAndInvariantsStmt
+        scope: lifecycle
+        vector_samples: []
+        status: verified
+      - id: aegis_show_qr_soundness
+        symbol: Aegis.Accounting.show_qr_soundness
+        statement_def: Aegis.Accounting.ShowQrSoundnessStmt
+        scope: lifecycle
+        vector_samples: []
+        status: verified
+      - id: aegis_wait_hold_and_precedence
+        symbol: Aegis.Accounting.wait_hold_and_precedence
+        statement_def: Aegis.Accounting.WaitHoldAndPrecedenceStmt
+        scope: lifecycle
+        vector_samples: []
+        status: verified
+      - id: aegis_rolling_accounting_and_loosening
+        symbol: Aegis.Accounting.rolling_accounting_and_loosening
+        statement_def: Aegis.Accounting.RollingAccountingAndLooseningStmt
+        scope: lifecycle
+        vector_samples: []
+        status: verified
+      - id: aegis_operation_effects
+        symbol: Aegis.Accounting.operation_effects
+        statement_def: Aegis.Accounting.OperationEffectsStmt
+        scope: lifecycle
+        vector_samples: []
+        status: verified
+      - id: aegis_protections_hold
+        symbol: Aegis.Accounting.protections_hold
+        statement_def: Aegis.Accounting.ProtectionsStmt
+        scope: lifecycle
+        vector_samples: []
+        status: verified
+      - id: aegis_accounting_statements_nonvacuous
+        symbol: Aegis.Accounting.accounting_statements_nonvacuous
+        source: lean/aegis-checker/AegisChecker/AccountingProofs.lean
+        spec_locked: false
+        scope: lifecycle
+        vector_samples: []
+        status: verified
+      - id: aegis_ledger_decoding_strictness
+        symbol: Aegis.Persistence.ledger_decoding_strictness
+        statement_def: Aegis.Persistence.LedgerDecodingStrictnessStmt
+        scope: lifecycle
+        vector_samples: []
+        status: verified
+      - id: aegis_unauthenticated_commit_prefix
+        symbol: Aegis.Persistence.unauthenticated_commit_prefix
+        statement_def: Aegis.Persistence.UnauthenticatedCommitPrefixStmt
+        scope: lifecycle
+        vector_samples: []
+        status: verified
+      - id: aegis_two_phase_vault_crash_and_rollback
+        symbol: Aegis.Persistence.two_phase_vault_crash_and_rollback
+        statement_def: Aegis.Persistence.TwoPhaseVaultCrashAndRollbackStmt
+        scope: lifecycle
+        vector_samples: []
+        status: verified
+      - id: aegis_persistence_statements_nonvacuous
+        symbol: Aegis.Persistence.persistence_statements_nonvacuous
+        source: lean/aegis-checker/AegisChecker/PersistenceProofs.lean
+        spec_locked: false
+        scope: lifecycle
+        vector_samples: []
+        status: verified
+      - id: aegis_all_lifecycle_traces_pass
+        symbol: Aegis.Checker.TraceVectors.all_lifecycle_traces_pass
+        source: lean/aegis-checker/AegisChecker/TraceVectors.lean
+        spec_locked: false
+        scope: lifecycle
+        vector_samples: []
         status: verified
   - name: consensus-rules
     path: lean/consensus-rules

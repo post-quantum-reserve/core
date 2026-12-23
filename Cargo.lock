@@ -54,6 +54,7 @@ dependencies = [
  "aegis-qr",
  "jni",
  "serde_json",
+ "sha2 0.10.9",
  "work-harness",
 ]
 
@@ -64,6 +65,18 @@ dependencies = [
  "k256",
  "miniz_oxide",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "aegis-trezor"
+version = "0.1.0"
+dependencies = [
+ "aegis-check",
+ "hmac 0.12.1",
+ "k256",
+ "serde_json",
+ "sha2 0.10.9",
+ "zeroize",
 ]
 
 [[package]]

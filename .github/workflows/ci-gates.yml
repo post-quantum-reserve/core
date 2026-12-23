@@ -389,11 +389,14 @@ jobs:
             cd lean/aegis-checker
             lake exe export-vectors > "$RUNNER_TEMP/lean_aegis_checker_vectors.json"
             lake exe export-inputs > "$RUNNER_TEMP/lean_aegis_checker_inputs.json"
+            lake exe export-lifecycle-traces > "$RUNNER_TEMP/lean_aegis_lifecycle_traces.json"
           )
           diff -u vectors/aegis_checker_vectors.json "$RUNNER_TEMP/lean_aegis_checker_vectors.json"
           echo "Lean 4 -> Rust aegis_checker_vectors.json matches byte-for-byte."
           diff -u vectors/aegis_checker_inputs.json "$RUNNER_TEMP/lean_aegis_checker_inputs.json"
           echo "Lean 4 -> Rust aegis_checker_inputs.json matches byte-for-byte."
+          diff -u vectors/aegis_lifecycle_traces.json "$RUNNER_TEMP/lean_aegis_lifecycle_traces.json"
+          echo "Lean 4 -> Rust aegis_lifecycle_traces.json matches byte-for-byte."
 
       # Lake-backed negative tests (e.g. a weakened locked theorem must fail `lake exe axioms`).
       # docs-and-manifests has no Lean, so they would only ever skip there.

@@ -2,6 +2,8 @@
 //! decoded PSBT back into PSBT bytes.
 #![allow(dead_code)]
 
+pub mod lifecycle;
+
 use std::collections::HashMap;
 
 use aegis_check::rules::*;
