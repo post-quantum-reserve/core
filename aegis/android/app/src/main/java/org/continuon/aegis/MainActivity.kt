@@ -194,30 +194,35 @@ class MainActivity : Activity() {
      * sync fails, [then] still runs on the older data unless [must] is set:
      * the checker itself HOLDs when the data is too old. Without a server
      * nothing is synced, so [must] then stops, except on regtest (imports).
-     * With [uptime], which [must] implies, the age is not read from the phone
-     * clock, which anyone holding the phone can set.
+     * With [must] the age is not read from the phone clock, which anyone
+     * holding the phone can set.
      */
-    internal fun synced(maxAge: Long, must: Boolean, startOver: Boolean = false, uptime: Boolean = must, then: () -> Unit) {
-        if (!startOver && (if (uptime) Aegis.chainUptime() else Aegis.chainAge()) <= maxAge) return then()
+    internal fun synced(maxAge: Long, must: Boolean, startOver: Boolean = false, then: () -> Unit) {
+        if (!startOver && (if (must) Aegis.chainUptime() else Aegis.chainAge()) <= maxAge) return then()
         if (Aegis.server() == null) {
             // Never set, or the stored settings no longer open.
             if (must && network() != "regtest") toast("Set the Electrum server first, on the Chain and server screen.")
             else then()
             return
         }
+        val undone = if (must && maxAge >= 0) "\nNothing was done: this needs a new chain sync." else ""
         go {
             page {
                 title("Syncing the chain")
                 text("Asking your Electrum server for the newest blocks and checking them.")
-                button("Stop") { ChainSync.cancel(); onBackPressedCompat() }
+                button("Stop") {
+                    ChainSync.cancel()
+                    onBackPressedCompat()
+                    if (undone.isNotEmpty()) toast("Stopped.$undone")
+                }
             }
         }
         val at = epoch
-        ChainSync.start(if (uptime) -1 else maxAge, mainExecutor, startOver) { r ->
+        ChainSync.start(if (must) -1 else maxAge, mainExecutor, startOver) { r ->
             if (isDestroyed || epoch != at) return@start
             stack.removeLast()
             show(stack.last())
-            if (!r.ok) toast(r.message)
+            if (!r.ok) toast(r.message + undone)
             if (r.ok || !must) then()
         }
     }
@@ -259,7 +264,11 @@ class MainActivity : Activity() {
     }
 
     /** Run a config write behind a fresh authentication. */
-    private fun withAuth(title: String, op: (Long, Native.Sink) -> String, done: (JSONObject) -> Unit) {
+    private fun withAuth(title: String, op: (Long, Native.Sink) -> String, done: (JSONObject) -> Unit) =
+        unlocked(title, { a -> Aegis.config(a, op) }, done)
+
+    /** [withAuth] for a write that `Aegis` wraps itself. */
+    private fun unlocked(title: String, op: (Signature) -> JSONObject, done: (JSONObject) -> Unit) {
         val signer = try {
             Aegis.signer()
         } catch (e: Exception) {
@@ -267,7 +276,7 @@ class MainActivity : Activity() {
             return
         }
         authenticate(title, signer) { s ->
-            if (s == null) toast("Authentication did not unlock the key.") else done(Aegis.config(s, op))
+            if (s == null) toast("Authentication did not unlock the key.") else done(op(s))
         }
     }
 
@@ -626,9 +635,7 @@ class MainActivity : Activity() {
         if (intended.isEmpty()) "" else JSONObject(intended).opt(k)?.toString() ?: ""
 
     private fun confirm(psbt: ByteArray, intended: String, shown: String) {
-        val r = Aegis.ledger { h, sink ->
-            Aegis.withDatedChain { chain -> Native.appConfirm(h, sink, psbt, chain, Aegis.now(), intended, shown) }
-        }
+        val r = Aegis.confirm(psbt, intended, shown)
         when (r.optString("result")) {
             "changed" -> {
                 toast(errorText(r))
@@ -894,9 +901,7 @@ class MainActivity : Activity() {
             val h = (hours.text.toString().toLongOrNull() ?: 0L).coerceAtLeast(24L)
             val n = name.text.toString()
             val a = addr.text.toString()
-            withAuth("Add payee $n", { hd, s ->
-                Aegis.withDatedChain { chain -> Native.appAddPayee(hd, s, n, a, method, h * 3600, Aegis.now(), chain) }
-            }) { r ->
+            unlocked("Add payee $n", { s -> Aegis.addPayee(s, n, a, method, h * 3600) }) { r ->
                 if (r.optString("result") == "ok") reset { payees() } else toast(errorText(r))
             }
         }
@@ -940,9 +945,13 @@ class MainActivity : Activity() {
         }
     }
 
-    /** Goes on after a failed sync: tightening a rule needs none. */
-    private fun setRule(setting: JSONObject) = synced(Aegis.DATED, false, uptime = true) {
-        withAuth("Change a rule", { h, s -> Native.appSetRule(h, s, setting.toString(), Aegis.now(), Aegis.datedChainOrNone()) }) { r ->
+    /** Only a loosening needs a sync: a tightening applies at once. */
+    private fun setRule(setting: JSONObject) {
+        if (Aegis.loosens(setting)) synced(Aegis.DATED, true) { saveRule(setting) } else saveRule(setting)
+    }
+
+    private fun saveRule(setting: JSONObject) {
+        unlocked("Change a rule", { a -> Aegis.setRule(a, setting) }) { r ->
             if (r.optString("result") == "ok") {
                 val at = r.getLong("effective_at")
                 toast(if (at > Aegis.now()) "Takes effect ${Ui.time(at)}." else "Applied.")

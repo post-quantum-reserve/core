@@ -61,26 +61,43 @@ object Aegis {
 
     private const val NOT_DATED = "This needs a chain sync from the last hour. Sync the chain, then try again."
 
-    /** Seconds of [uptime] since this process stored a snapshot; [Long.MAX_VALUE] if it has not. */
+    /** Seconds of [uptime] since this process synced the snapshot; [Long.MAX_VALUE] if it has not. */
     @Synchronized
     fun chainUptime(): Long = if (chainAge() == Long.MAX_VALUE) Long.MAX_VALUE else chain.uptime()
 
     /**
-     * Run [op], which dates a record (an approval, a payee, a loosening), on a
-     * snapshot synced in the last hour. The phone clock cannot show that: set
-     * back to the time of an old snapshot, it makes that snapshot look new, and
-     * a record dated then has its waiting period already behind it (§3.1).
+     * The snapshot, if it was synced in the last hour and so may date a record
+     * (an approval, a payee, a loosening). The phone clock cannot show that:
+     * set back to the time of an old snapshot, it makes that snapshot look new,
+     * and a record dated then has its waiting period already behind it (§3.1).
      */
-    @Synchronized
-    fun withDatedChain(op: (String) -> String): String {
-        val c = if (chainUptime() <= DATED) chain.get() else null
-        return if (c != null) op(c) else JSONObject().put("result", "error").put("error", NOT_DATED).toString()
-    }
+    private fun datedChain(): String? = if (chainUptime() <= DATED) chain.get()?.takeIf(chain::stored) else null
 
-    /** The snapshot to date a rule change with; empty if it is too old, which
-     * the bridge accepts for a tightening only. */
+    private fun withDatedChain(op: (String) -> String): String =
+        datedChain()?.let(op) ?: JSONObject().put("result", "error").put("error", NOT_DATED).toString()
+
+    /** The owner pressed Confirm on the summary, which showed [shown]. */
     @Synchronized
-    fun datedChainOrNone(): String = (if (chainUptime() <= DATED) chain.get() else null) ?: ""
+    fun confirm(psbt: ByteArray, intended: String, shown: String): JSONObject =
+        ledger { h, s -> withDatedChain { c -> Native.appConfirm(h, s, psbt, c, now(), intended, shown) } }
+
+    @Synchronized
+    fun addPayee(authed: Signature, name: String, address: String, method: String, coolingOff: Long): JSONObject =
+        config(authed) { h, s -> withDatedChain { c -> Native.appAddPayee(h, s, name, address, method, coolingOff, now(), c) } }
+
+    /** Whether [setting] would loosen a rule: then it needs a sync from the
+     * last hour. A tightening never waits for one. */
+    @Synchronized
+    fun loosens(setting: JSONObject): Boolean =
+        ready() && Native.appLoosens(handle, setting.toString(), now(), chain.get() ?: "")
+
+    /** A snapshot of any age says which loosenings have taken effect; only one
+     * from the last hour may date a new loosening. */
+    @Synchronized
+    fun setRule(authed: Signature, setting: JSONObject): JSONObject = config(authed) { h, s ->
+        val dated = datedChain()
+        Native.appSetRule(h, s, setting.toString(), now(), dated ?: chain.get() ?: "", dated != null)
+    }
 
     fun signer(): Signature = vault.configSigner()
 
@@ -131,8 +148,8 @@ object Aegis {
     }
 
     @Synchronized
-    fun importChain(o: JSONObject): String? {
-        chain.put(o)?.let { return it }
+    fun importChain(o: JSONObject, began: Long = uptime()): String? {
+        chain.put(o, began)?.let { return it }
         // While frozen the ledger cannot be written: recover() records this
         // snapshot's spends before it reports success.
         if (!ready()) return null
@@ -303,6 +320,7 @@ class ChainStore(context: Context, private val vault: Vault) {
     fun forget(): Boolean {
         AtomicFile(file).delete()
         storedAt = null
+        digest = null
         head = null
         reimported = null
         unreadable = false
@@ -312,6 +330,14 @@ class ChainStore(context: Context, private val vault: Vault) {
     /** [Aegis.uptime] when this process last stored a snapshot. Kept in memory
      * only: after a restart the next sync sets it. */
     private var storedAt: Long? = null
+
+    /** SHA-256 of the snapshot [storedAt] is about: the file could since have
+     * been replaced with an older sealed copy. */
+    private var digest: String? = null
+
+    fun stored(json: String) = digest == sha256(json)
+
+    private fun sha256(s: String) = hex(java.security.MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)))
 
     fun uptime(): Long = storedAt?.let { Aegis.uptime() - it }?.takeIf { it >= 0 } ?: Long.MAX_VALUE
 
@@ -341,7 +367,8 @@ class ChainStore(context: Context, private val vault: Vault) {
         e.message ?: "not JSON"
     }
 
-    fun put(o: JSONObject): String? = try {
+    /** [began]: [Aegis.uptime] before the sync's first request, so the age is never understated. */
+    fun put(o: JSONObject, began: Long = Aegis.uptime()): String? = try {
         for (k in listOf("tip", "mtp", "synced_at", "highest_used", "used", "utxos", "confirmations", "txs")) {
             require(o.has(k)) { "missing $k" }
         }
@@ -359,7 +386,8 @@ class ChainStore(context: Context, private val vault: Vault) {
             // snapshot imported before the freeze never counts as fresh.
             reimported = if (vault.ready()) null else json
             head = null
-            storedAt = Aegis.uptime()
+            storedAt = began
+            digest = sha256(json)
         } catch (e: Exception) {
             a.failWrite(out)
             throw e

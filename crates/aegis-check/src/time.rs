@@ -12,7 +12,7 @@
 //!   before the synced tip ([`Clocks::date`]). That tip may itself be old, and
 //!   nothing here can tell, because a clock set back to the time of the sync
 //!   agrees with it. The caller must pass a tip synced recently by a clock
-//!   nobody can set, as the app's `Aegis.withDatedChain` does. Dating is
+//!   nobody can set, as the app's `Aegis.datedChain` does. Dating is
 //!   refused while the phone clock runs more than [`MAX_CLOCK_AHEAD`] ahead of
 //!   the MTP, since a record dated into the future would stay counted, or keep
 //!   a delay running, for the whole skew.

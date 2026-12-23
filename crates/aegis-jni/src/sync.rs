@@ -12,6 +12,7 @@ use std::cell::RefCell;
 use std::io::{self, Read, Write};
 
 use aegis_chain::electrum::Electrum;
+use aegis_chain::header::HeaderError;
 use aegis_chain::tcp::LineTransport;
 use aegis_chain::{ChainSource, Checkpoint, Config, Error, Invalid};
 use aegis_check::address::Network;
@@ -187,6 +188,7 @@ fn explain(e: &Error) -> Value {
             failed("server", format!("The server refused a request: {m}"))
         }
         Error::Invalid(Invalid::NotMoreWork) => failed("server", "The server's blocks have less proof of work than the ones this phone already has. It may be behind, or dishonest. Try again later or use another server. Only if you trust this server more than the one you used before, choose Start over from the checkpoint on the Chain and server screen."),
+        Error::Invalid(Invalid::Header(_, HeaderError::TimeTooNew)) => failed("server", "The server's newest block is dated more than two hours ahead of this phone's clock. Check the phone's date and time first. If they are right, use another server."),
         Error::Invalid(i) => failed("server", format!("The server's data failed a check ({i:?}). Nothing from it was used. Check that it serves the right network, or use another server.")),
         Error::HistoryTooLong | Error::TooMuchData => failed("server", "The server sent more data than this phone accepts. Use another server. If every server gives this error, the wallet's history is too long for this build."),
         Error::TooManyHeaders => failed("history", "The wallet or the server is too many blocks away from the checkpoint. Set the block height at which the wallet was first used."),

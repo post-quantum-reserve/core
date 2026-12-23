@@ -57,7 +57,8 @@ object Native {
     @JvmStatic external fun appObserve(h: Long, sink: Sink, chain: String, now: Long): String
     @JvmStatic external fun appAddPayee(h: Long, sink: Sink, name: String, address: String, method: String, coolingOff: Long, now: Long, chain: String): String
     @JvmStatic external fun appRemovePayee(h: Long, sink: Sink, name: String, now: Long): String
-    @JvmStatic external fun appSetRule(h: Long, sink: Sink, setting: String, now: Long, chain: String): String
+    @JvmStatic external fun appSetRule(h: Long, sink: Sink, setting: String, now: Long, chain: String, dated: Boolean): String
+    @JvmStatic external fun appLoosens(h: Long, setting: String, now: Long, chain: String): Boolean
     /** Each call may use up an address (§4.4): call it only when the owner asks for one. */
     @JvmStatic external fun appReceive(h: Long, sink: Sink, chain: String, now: Long): String
     @JvmStatic external fun appBackupReset(h: Long): String
