@@ -685,7 +685,62 @@ fn extra_parse(v: &Value) -> R<Extra> {
     })
 }
 
-pub fn ledger_encode(approvals: &[ApprovalRecord], spent: &[Txid], extras: &[Extra]) -> Vec<u8> {
+/// How a backup check was made (§4.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackupMethod {
+    /// The backup was restored on a second signer, whose account was scanned.
+    SpareSigner,
+}
+
+impl BackupMethod {
+    pub fn name(self) -> &'static str {
+        match self {
+            BackupMethod::SpareSigner => "spare_signer",
+        }
+    }
+}
+
+/// The last completed backup check of the enrolled account (§4.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BackupRecord {
+    /// Phone clock, Unix seconds.
+    pub at: u64,
+    pub method: BackupMethod,
+    pub passed: bool,
+}
+
+pub fn backup_json(b: &BackupRecord) -> Value {
+    json!({"at": b.at, "method": b.method.name(), "passed": b.passed})
+}
+
+fn backup_parse(v: &Value) -> R<BackupRecord> {
+    let o = obj(v, "backup")?;
+    Ok(BackupRecord {
+        at: u64_of(o, "at")?,
+        method: match str_of(o, "method")? {
+            "spare_signer" => BackupMethod::SpareSigner,
+            m => return Err(format!("unknown backup check method {m}")),
+        },
+        passed: bool_of(o, "passed")?,
+    })
+}
+
+/// The ledger's backup-check record. A ledger written before the check
+/// existed has no such field and reads as never checked.
+pub fn ledger_backup(b: &[u8]) -> R<Option<BackupRecord>> {
+    let v: Value = serde_json::from_slice(b).map_err(|e| format!("ledger: {e}"))?;
+    match obj(&v, "ledger")?.get("backup") {
+        None | Some(Value::Null) => Ok(None),
+        Some(b) => backup_parse(b).map(Some),
+    }
+}
+
+pub fn ledger_encode(
+    approvals: &[ApprovalRecord],
+    spent: &[Txid],
+    extras: &[Extra],
+    backup: Option<&BackupRecord>,
+) -> Vec<u8> {
     json!({
         "v": LEDGER_VERSION,
         "approvals": approvals.iter().map(|a| {
@@ -694,6 +749,7 @@ pub fn ledger_encode(approvals: &[ApprovalRecord], spent: &[Txid], extras: &[Ext
         }).collect::<Vec<_>>(),
         "spent": spent.iter().map(txid_display).collect::<Vec<_>>(),
         "extras": extras.iter().map(extra_json).collect::<Vec<_>>(),
+        "backup": backup.map(backup_json),
     })
     .to_string()
     .into_bytes()
@@ -770,9 +826,82 @@ pub struct ChainInput {
     pub txs: Vec<Tx>,
 }
 
-pub fn chain_parse(b: &str) -> R<ChainInput> {
+/// What a snapshot from the app's own chain source was made for. An imported
+/// file carries none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChainOrigin {
+    /// [`account_tag`] of the account that was scanned.
+    pub account: String,
+    /// The window that was scanned past the highest used index.
+    pub window: PerChain<u32>,
+}
+
+/// Names an account and its network in a snapshot, so a snapshot of one
+/// account is never read for another (§4.1).
+pub fn account_tag(e: &EnrollRecord) -> String {
+    let t = format!("aegis account\n{}\n{}", network_name(e.network), e.descriptor);
+    hex(&aegis_check::tx::sha256d(t.as_bytes()))
+}
+
+/// The chain JSON of [`chain_parse`] for a snapshot of the app's chain source.
+/// `txs` are raw full transactions.
+pub fn chain_encode(
+    chain: &ChainState,
+    spends: &[(OutPoint, Txid, u64)],
+    highest_used: PerChain<Option<u32>>,
+    txs: &[&[u8]],
+    origin: &ChainOrigin,
+) -> Value {
+    let with = |o: &OutPoint, more: Value| {
+        let mut v = outpoint_json(o);
+        if let (Some(v), Value::Object(m)) = (v.as_object_mut(), more) {
+            v.extend(m);
+        }
+        v
+    };
+    json!({
+        "tip": chain.tip,
+        "mtp": chain.mtp,
+        "synced_at": chain.synced_at,
+        "highest_used": {"external": highest_used.external, "internal": highest_used.internal},
+        "used": chain.used.iter().map(|s| hex(s)).collect::<Vec<_>>(),
+        "utxos": chain.utxos.iter().map(|(o, t)| with(o, txout_json(t))).collect::<Vec<_>>(),
+        "confirmations": chain.confirmations.iter().map(|(o, n)| with(o, json!({"n": n}))).collect::<Vec<_>>(),
+        "txs": txs.iter().map(|t| hex(t)).collect::<Vec<_>>(),
+        "spends": spends.iter().map(|(o, by, n)| with(o, json!({"by": txid_display(by), "n": n}))).collect::<Vec<_>>(),
+        "origin": {
+            "account": origin.account,
+            "window": {"external": origin.window.external, "internal": origin.window.internal},
+        },
+    })
+}
+
+/// Parse chain JSON and, if the app's chain source made it, its origin.
+pub fn chain_parse_origin(b: &str) -> R<(ChainInput, Option<ChainOrigin>)> {
     let v: Value = serde_json::from_str(b).map_err(|e| format!("chain: {e}"))?;
-    let o = obj(&v, "chain")?;
+    let origin = match obj(&v, "chain")?.get("origin") {
+        None => None,
+        Some(x) => {
+            let o = obj(x, "origin")?;
+            let w = obj(field(o, "window")?, "window")?;
+            Some(ChainOrigin {
+                account: str_of(o, "account")?.to_string(),
+                window: PerChain {
+                    external: u32_of(w, "external")?,
+                    internal: u32_of(w, "internal")?,
+                },
+            })
+        }
+    };
+    Ok((chain_value(&v)?, origin))
+}
+
+pub fn chain_parse(b: &str) -> R<ChainInput> {
+    chain_parse_origin(b).map(|(c, _)| c)
+}
+
+fn chain_value(v: &Value) -> R<ChainInput> {
+    let o = obj(v, "chain")?;
     let hu = obj(field(o, "highest_used")?, "highest_used")?;
     Ok(ChainInput {
         chain: ChainState {

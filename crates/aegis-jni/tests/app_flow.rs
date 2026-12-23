@@ -446,6 +446,17 @@ fn descriptors() {
     assert!(parse_descriptor(&DESCRIPTOR.replace("wpkh(", "tr("), Network::Mainnet).is_err());
     assert!(parse_descriptor(&DESCRIPTOR.replace("[73c5da0a/84h/0h/0h]", ""), Network::Mainnet).is_err());
     assert!(parse_descriptor(&DESCRIPTOR.replace("/0h]", "/1h]"), Network::Mainnet).is_err());
+    // Wrong in one way only: the coin type, the key's network (the same key
+    // re-encoded as `tpub`), the key's depth (re-encoded as depth 4).
+    let refusal = |path: &str, key: &str| {
+        parse_descriptor(&format!("wpkh([73c5da0a/{path}]{key})"), Network::Mainnet).unwrap_err()
+    };
+    let zpub = "zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs";
+    assert!(refusal("84h/1h/0h", zpub).starts_with("Expected the path 84'/0'/account'"));
+    let tpub = "tpubDCxX2sYFS5bDkSe5GKKYHjBW7tgyN1R3UchpLJvdbf54ohxeGRtd8MbDUe1cguVHe4vnK68DsuD5MXjxi9EXx16rb9EnNsaF5KT99CinaJz";
+    assert_eq!(refusal("84h/0h/0h", tpub), "The extended key is for another network.");
+    let deep = "zpub6t8YykaREUPj31TvWqNTp7oUvvo9xb1Rq7HMvQXvghRqbXsCjot11ipG2b7quAFMc94dqXmBXAJC7Pxnd2yciT7hLsiFZVrBrYKUDP8VDKU";
+    assert_eq!(refusal("84h/0h/0h", deep), "The extended key is not the account key at that path.");
 }
 
 #[test]
@@ -1285,4 +1296,81 @@ fn a_rescanned_settled_payment_holds_instead_of_matching() {
     let r = app.check(&psbt, &chain(NOW + 60), NOW + 60, typed);
     assert_eq!(r["decision"], "REJECT", "{r}");
     assert_eq!(r["tampering"], true, "{r}");
+}
+
+#[test]
+fn payee_address_types_and_stored_unusable_entries() {
+    // Published vectors: ALICE/BOB (BIP 173 P2WPKH/P2WSH), BIP 350 P2TR, Bitcoin Wiki P2PKH
+    // and P2SH; non-standard BIP 350 vectors: v2 (`bc1z`), v16 (`BC1S`), 40-byte v1.
+    const P2TR: &str = "bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0";
+    const P2PKH: &str = "16UwLL9Risc3QfPqBUvKofHmBQ7wMtjvM";
+    const P2SH: &str = "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy";
+    const BC1Z: (&str, &str) = (
+        "bc1zw508d6qejxtdg4y5r3zarvaryvaxxpcs",
+        "5210751e76e8199196d454941c45d1b3a323",
+    );
+    const V16: (&str, &str) = ("BC1SW50QGDZ25J", "6002751e");
+    const V1_40B: (&str, &str) = (
+        "bc1pw508d6qejxtdg4y5r3zarvary0c5xw7kw508d6qejxtdg4y5r3zarvary0c5xw7kt5nd6y",
+        "5128751e76e8199196d454941c45d1b3a323f1433bd6751e76e8199196d454941c45d1b3a323f1433bd6",
+    );
+
+    for (addr, script_hex) in [BC1Z, V16, V1_40B] {
+        assert_eq!(hex(&address_script(Network::Mainnet, addr).unwrap()), script_hex);
+    }
+
+    let (mut app, mut m) = enrolled();
+    for (name, addr, method) in [
+        ("Bob", BOB, Method::Scanned),
+        ("Carol", P2TR, Method::TypedAndConfirmed),
+        ("Dave", P2PKH, Method::Scanned),
+        ("Erin", P2SH, Method::TypedAndConfirmed),
+    ] {
+        assert_eq!(app.add_payee(&mut m, name, addr, method, DAY, NOW, NOW - 3600, UNUSED)["result"], "ok");
+    }
+    let payees = app.view(NOW, NOW)["payees"].as_array().unwrap().clone();
+    assert_eq!(payees.len(), 5);
+    assert!(payees.iter().all(|p| p["addresses"][0]["usable"] == true));
+
+    let (mut multi, mut mm) = enrolled();
+    for addr in [BOB, P2TR, P2PKH, P2SH] {
+        assert_eq!(multi.add_payee(&mut mm, "Alice", addr, Method::Scanned, DAY, NOW, NOW - 3600, UNUSED)["result"], "ok");
+    }
+    let addrs = multi.view(NOW, NOW)["payees"][0]["addresses"].as_array().unwrap().clone();
+    assert_eq!(addrs.len(), 5);
+    assert!(addrs.iter().all(|a| a["usable"] == true));
+
+    let (before_state, before_writes) = (app.state.clone(), m.writes.len());
+    for (bad, _) in [BC1Z, V16, V1_40B] {
+        for target in ["UnactivatedNew", "Alice"] {
+            let r = app.add_payee(&mut m, target, bad, Method::Scanned, DAY, NOW, NOW - 3600, UNUSED);
+            assert_eq!(r["result"], "error");
+            assert_eq!(r["error"], "NonStandardScript");
+            let msg = r["message"].as_str().expect("owner message");
+            assert!(msg.contains("not activated") && msg.contains("anyone could take coins"), "{msg}");
+            assert_eq!(app.state, before_state);
+            assert_eq!(m.writes.len(), before_writes);
+        }
+    }
+
+    let (cfg_bytes, _, ledger_bytes) = m.last().clone();
+    let mut cfg_doc: Value = serde_json::from_slice(&cfg_bytes).unwrap();
+    cfg_doc["payees"].as_array_mut().unwrap().push(serde_json::json!({
+        "name": "LegacyZ",
+        "cooling_off": DAY,
+        "cap": null, "day_cap": null, "month_cap": null,
+        "addresses": [{"script": BC1Z.1, "added_at": NOW - 30 * DAY, "method": "scanned"}]
+    }));
+    let mut loaded = App::open(Some(&serde_json::to_vec(&cfg_doc).unwrap()), Some(&ledger_bytes)).unwrap();
+    let v = loaded.view(NOW, NOW);
+    let legacy = v["payees"].as_array().unwrap().iter().find(|p| p["name"] == "LegacyZ").unwrap();
+    assert_eq!(legacy["addresses"][0]["usable"], false);
+    assert_eq!(legacy["addresses"][0]["address"], aegis_check::address::grouped(BC1Z.0));
+
+    let (z_psbt, _) = wallet_psbt(BC1Z.1, 50_000, 175);
+    assert_eq!(loaded.check(&z_psbt, &chain(NOW), NOW, None)["decision"], "REJECT");
+    let mut sink = Mem::default();
+    let c = loaded.confirm(&mut sink, &z_psbt, &chain(NOW), NOW, None);
+    assert_eq!((c["result"].as_str(), c["decision"].as_str()), (Some("refused"), Some("REJECT")));
+    assert!(sink.writes.is_empty());
 }

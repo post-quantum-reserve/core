@@ -57,9 +57,17 @@ crashed() {
     { grep -A3 "FATAL EXCEPTION" <<<"$1" | grep -F "Process: $package" ||
         grep -E "Fatal signal|JNI DETECTED ERROR" <<<"$1" | grep -F "aegis.restart"; } >/dev/null
 }
+# A relaunch event names the configuration change that caused it.
+relaunches() {
+    a logcat -d -b events -v brief wm_relaunch_activity:I wm_relaunch_resume_activity:I '*:S' >&2 || true
+}
 fail() {
     echo "FAIL $step: $1" >&2
     echo "$log" >&2
+    # The system's own view: relaunches, and the biometric services say who
+    # canceled a prompt.
+    relaunches
+    a logcat -d -v brief AuthService:V BiometricService:V BiometricService/AuthSession:V '*:S' >&2 || true
     a logcat -d -v threadtime >>"$log_file" || true
     exit 1
 }
@@ -69,6 +77,9 @@ for step in init missing cancel release again rollback recover final; do
     token="$step-$RANDOM$RANDOM-$(date +%s%N)"
     a shell am force-stop "$package"
     a logcat -c
+    # Plain -c leaves the events buffer, so relaunches from earlier steps
+    # would show under this one.
+    a logcat -b events -c || true
     a shell am start -n "$package/org.continuon.aegis.RestartProbe" --es step "$step" --es token "$token" >/dev/null
     start=$SECONDS
     next_pin=$((SECONDS + 5))
@@ -90,6 +101,8 @@ for step in init missing cancel release again rollback recover final; do
             if grep -q "AegisRestart.*FAIL" <<<"$log"; then fail "the probe reported a failure"; fi
             if crashed "$log"; then fail "the probe crashed"; fi
             echo "PASS $step pid=$pid ($((SECONDS - start)) s)"
+            # A green run still shows a relaunch the probe ignored, and its cause.
+            if grep -F "RELAUNCH ignored" <<<"$log" >&2; then relaunches; fi
             a logcat -d -v threadtime >>"$log_file" || true
             break
         fi

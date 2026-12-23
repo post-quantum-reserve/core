@@ -36,6 +36,62 @@ pub fn aegis_check::address::decode_address(aegis_check::address::Network, &str)
 pub fn aegis_check::address::decode_base58check(aegis_check::address::Network, &str) -> core::option::Option<alloc::vec::Vec<u8>>
 pub fn aegis_check::address::decode_segwit(&str, &str) -> core::option::Option<alloc::vec::Vec<u8>>
 pub fn aegis_check::address::grouped(&str) -> alloc::string::String
+pub mod aegis_check::backup
+pub enum aegis_check::backup::BackupError
+pub aegis_check::backup::BackupError::Enrolled
+pub aegis_check::backup::BackupError::Restored
+impl core::clone::Clone for aegis_check::backup::BackupError
+pub fn aegis_check::backup::BackupError::clone(&self) -> Self
+impl core::cmp::Eq for aegis_check::backup::BackupError
+impl core::cmp::PartialEq for aegis_check::backup::BackupError
+pub fn aegis_check::backup::BackupError::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_check::backup::BackupError
+pub fn aegis_check::backup::BackupError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_check::backup::BackupError
+impl core::marker::StructuralPartialEq for aegis_check::backup::BackupError
+pub enum aegis_check::backup::Difference
+pub aegis_check::backup::Difference::AccountKey
+pub aegis_check::backup::Difference::AccountPath
+pub aegis_check::backup::Difference::MasterFingerprint
+pub aegis_check::backup::Difference::Network
+pub aegis_check::backup::Difference::ScriptType
+impl core::clone::Clone for aegis_check::backup::Difference
+pub fn aegis_check::backup::Difference::clone(&self) -> Self
+impl core::cmp::Eq for aegis_check::backup::Difference
+impl core::cmp::PartialEq for aegis_check::backup::Difference
+pub fn aegis_check::backup::Difference::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_check::backup::Difference
+pub fn aegis_check::backup::Difference::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_check::backup::Difference
+impl core::marker::StructuralPartialEq for aegis_check::backup::Difference
+pub enum aegis_check::backup::Outcome
+pub aegis_check::backup::Outcome::Fail
+pub aegis_check::backup::Outcome::Fail::closest: usize
+pub aegis_check::backup::Outcome::Fail::differences: alloc::vec::Vec<aegis_check::backup::Difference>
+pub aegis_check::backup::Outcome::Pass
+impl core::clone::Clone for aegis_check::backup::Outcome
+pub fn aegis_check::backup::Outcome::clone(&self) -> Self
+impl core::cmp::Eq for aegis_check::backup::Outcome
+impl core::cmp::PartialEq for aegis_check::backup::Outcome
+pub fn aegis_check::backup::Outcome::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_check::backup::Outcome
+pub fn aegis_check::backup::Outcome::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_check::backup::Outcome
+pub struct aegis_check::backup::RecoveryCard
+impl aegis_check::backup::RecoveryCard
+pub fn aegis_check::backup::RecoveryCard::new(aegis_check::address::Network, &aegis_check::bip32::Enrollment) -> core::option::Option<aegis_check::backup::RecoveryCard>
+impl core::clone::Clone for aegis_check::backup::RecoveryCard
+pub fn aegis_check::backup::RecoveryCard::clone(&self) -> Self
+impl core::cmp::Eq for aegis_check::backup::RecoveryCard
+impl core::cmp::PartialEq for aegis_check::backup::RecoveryCard
+pub fn aegis_check::backup::RecoveryCard::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_check::backup::RecoveryCard
+pub fn aegis_check::backup::RecoveryCard::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for aegis_check::backup::RecoveryCard
+pub fn aegis_check::backup::RecoveryCard::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_check::backup::RecoveryCard
+pub fn aegis_check::backup::compare(aegis_check::address::Network, &aegis_check::bip32::Enrollment, &[aegis_check::bip32::Enrollment]) -> core::result::Result<aegis_check::backup::Outcome, aegis_check::backup::BackupError>
+pub fn aegis_check::backup::path_text(&[u32]) -> alloc::string::String
 pub mod aegis_check::bip32
 pub enum aegis_check::bip32::Bip32Error
 pub aegis_check::bip32::Bip32Error::BadKey
@@ -78,6 +134,7 @@ pub aegis_check::bip32::Xpub::parent_fingerprint: [u8; 4]
 pub aegis_check::bip32::Xpub::version: [u8; 4]
 impl aegis_check::bip32::Xpub
 pub fn aegis_check::bip32::Xpub::child(&self, u32) -> core::result::Result<aegis_check::bip32::Xpub, aegis_check::bip32::Bip32Error>
+pub fn aegis_check::bip32::Xpub::is_mainnet(&self) -> core::option::Option<bool>
 pub fn aegis_check::bip32::Xpub::parse(&str) -> core::result::Result<aegis_check::bip32::Xpub, aegis_check::bip32::Bip32Error>
 impl core::clone::Clone for aegis_check::bip32::Xpub
 pub fn aegis_check::bip32::Xpub::clone(&self) -> Self
@@ -811,6 +868,7 @@ pub aegis_check::state::Error::Changed
 pub aegis_check::state::Error::ClockAhead
 pub aegis_check::state::Error::CoolingOffTooShort
 pub aegis_check::state::Error::DuplicateName
+pub aegis_check::state::Error::NonStandardScript
 pub aegis_check::state::Error::NotApprovable(aegis_check::rules::Decision, alloc::vec::Vec<aegis_check::rules::Finding>)
 pub aegis_check::state::Error::NotHeld
 pub aegis_check::state::Error::OwnScript

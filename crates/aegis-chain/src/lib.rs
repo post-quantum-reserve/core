@@ -20,14 +20,18 @@
 //!   converts to the checker's [`aegis_check::rules::ChainState`]. A failed
 //!   sync keeps the old snapshot, whose age makes the checker HOLD after one
 //!   hour (locks) or 24 hours (everything else).
+//! * [`exposure`] computes read-only coin totals behind exposed vs. unexposed
+//!   keys and warns when a planned payment leaves coins behind on an address
+//!   it spends from (§4.6).
 //!
 //! What a single server can still do: omit transactions (inclusion proofs show
 //! a transaction is real, not that the list is complete) and withhold new
 //! blocks within the tip-age limit. Omission can make a coin unknown (the
-//! checker HOLDs) or a used address look unused. The phone's reservations
-//! cover change and self addresses of its own approvals while they are kept;
-//! older or outside reuse of an address is caught only with the owner's own
-//! server or by comparing servers. See the crate README.
+//! checker HOLDs), make a used address look unused, or understate exposed
+//! coins. The phone's reservations cover change and self addresses of its own
+//! approvals while they are kept; older or outside reuse of an address is
+//! caught only with the owner's own server or by comparing servers. See the
+//! crate README.
 //!
 //! The crate is `no_std` with `alloc`; the `std` feature adds a TCP transport.
 #![no_std]
@@ -40,6 +44,7 @@ use alloc::vec::Vec;
 
 pub mod chain;
 pub mod electrum;
+pub mod exposure;
 pub mod header;
 pub mod merkle;
 pub mod source;
