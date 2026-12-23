@@ -859,8 +859,8 @@ fn bip340_repeats_across_transactions_addresses_partial_funding_and_filters() {
 
     // Earlier transaction B (partial funding: input 0 is ours with nonce k = 246,
     // input 1 is foreign `None` with nonce k = 3): input 1 is skipped; input 0
-    // cannot run BIP 341 verification without input 1's TxOut, so its signature
-    // is used unverified.
+    // cannot run BIP 341 verification without input 1's TxOut, so it is skipped
+    // too, even though its signature is valid.
     let past_mixed_real = vec![
         TxOut {
             value: 85_000,
@@ -875,13 +875,8 @@ fn bip340_repeats_across_transactions_addresses_partial_funding_and_filters() {
     let mut past_mixed_tx = past_mixed_u.clone();
     past_mixed_tx.inputs[0].witness = keys[0].sign(&past_mixed_u, 0, &past_mixed_real, 246, 0x00);
     past_mixed_tx.inputs[1].witness = foreign.sign(&past_mixed_u, 1, &past_mixed_real, 3, 0x00);
-    // Flip a byte in `s` (bytes 32..64) on a copy of `past_mixed_tx` to confirm
-    // that when not all funding is known, input 0's nonce `R` is still taken
-    // unverified (while input 1 with `None` funding is still skipped).
-    let mut past_mixed_unverified = past_mixed_tx.clone();
-    past_mixed_unverified.inputs[0].witness[0][63] ^= 0x01;
     let partial_entry = (
-        past_mixed_unverified,
+        past_mixed_tx.clone(),
         vec![Some(past_mixed_real[0].clone()), None],
     );
 
@@ -938,17 +933,29 @@ fn bip340_repeats_across_transactions_addresses_partial_funding_and_filters() {
         "bip340 repeat across two transactions and two addresses",
     );
 
-    // 4. Repeat caught from partial-funding P2TR history (unverified, k = 246).
+    // 4. The valid signature with k = 246 is skipped while input 1's funding is
+    //    unknown, and is a repeat once every funding output is known. Input 1
+    //    (k = 3) then counts as the account's too and matches input 0.
     let mut partial_repeat = clean.clone();
     partial_repeat.inputs[1].witness = keys[2].sign(&cur_u, 1, &cur_funding, 246, 0x00);
-    assert_repeated(
+    assert_matched(
         &check_signed_with_history(
             &cur_a,
             &partial_repeat.serialize(),
             core::slice::from_ref(&partial_entry),
         ),
-        &[1],
-        "bip340 repeat against unverified partial-funding history",
+        &partial_repeat,
+        "bip340 history signature with an unknown funding output must be skipped",
+    );
+    let mixed_known: Vec<Option<TxOut>> = past_mixed_real.iter().cloned().map(Some).collect();
+    assert_repeated(
+        &check_signed_with_history(
+            &cur_a,
+            &partial_repeat.serialize(),
+            &[(past_mixed_tx.clone(), mixed_known.clone())],
+        ),
+        &[0, 1],
+        "bip340 repeat once every funding output is known",
     );
 
     // 5. Rescan of `clean` (raw, TAP_KEY_SIG PSBT, finalized PSBT).
@@ -995,6 +1002,8 @@ fn bip340_repeats_across_transactions_addresses_partial_funding_and_filters() {
 
     // 8. Empty and odd P2TR witnesses (0 items, 2 items/annex, 63 bytes,
     //    65 bytes with invalid sighash 0x00 or 0x04) never panic and are skipped.
+    //    Input 1's witness is emptied so that only input 0 could match.
+    past_mixed_tx.inputs[1].witness.clear();
     let mut empty_w = past_mixed_tx.clone();
     empty_w.inputs[0].witness.clear();
 
@@ -1015,14 +1024,11 @@ fn bip340_repeats_across_transactions_addresses_partial_funding_and_filters() {
             corrupted_full,
             past_full_funding.iter().cloned().map(Some).collect(),
         ),
-        (
-            empty_w.clone(),
-            vec![Some(past_mixed_real[0].clone()), None],
-        ),
-        (two_items_w, vec![Some(past_mixed_real[0].clone()), None]),
-        (len63_w, vec![Some(past_mixed_real[0].clone()), None]),
-        (ht00_w, vec![Some(past_mixed_real[0].clone()), None]),
-        (ht04_w, vec![Some(past_mixed_real[0].clone()), None]),
+        (empty_w.clone(), mixed_known.clone()),
+        (two_items_w, mixed_known.clone()),
+        (len63_w, mixed_known.clone()),
+        (ht00_w, mixed_known.clone()),
+        (ht04_w, mixed_known.clone()),
         (empty_w, Vec::new()),
     ];
     assert_matched(
@@ -1033,6 +1039,6 @@ fn bip340_repeats_across_transactions_addresses_partial_funding_and_filters() {
     assert_matched(
         &check_signed_with_history(&cur_a, &partial_repeat.serialize(), &bad_history),
         &partial_repeat,
-        "bip340 malformed witnesses in partial-funding history must be skipped",
+        "bip340 malformed witnesses in history must be skipped",
     );
 }

@@ -301,7 +301,9 @@ pub fn check_signed(a: &Approved, returned: &[u8]) -> SignedCheck {
 /// **§5.4**: [`check_signed`], also comparing every verified signature's nonce
 /// against earlier transactions of the account. Each entry in `history` is
 /// `(tx, funding)`, where `funding[i]` holds the funding output when input `i`
-/// belongs to the account and `None` when someone else signed it.
+/// belongs to the account and `None` when someone else signed it. Only
+/// signatures that verify are compared, so a P2TR input is skipped unless
+/// every funding output of its transaction is known.
 pub fn check_signed_with_history(
     a: &Approved,
     returned: &[u8],
@@ -510,7 +512,12 @@ fn record_history<'a>(
         };
         let extracted = match script_kind(&f.script) {
             ScriptKind::P2wpkh => history_p2wpkh(tx, n, f, &inp.witness),
-            ScriptKind::P2tr => history_p2tr(tx, n, f, all_funding.as_deref(), &inp.witness),
+            // BIP 341 signs every input's funding output, so one unknown
+            // output leaves the signature unverifiable: skip it. A server
+            // could invent one to make the owner abandon a good signer.
+            ScriptKind::P2tr => all_funding
+                .as_deref()
+                .and_then(|spent| history_p2tr(tx, n, spent, &inp.witness)),
             _ => None,
         };
         if let Some((nonce, sig)) = extracted {
@@ -731,8 +738,7 @@ fn history_p2wpkh<'a>(
 fn history_p2tr<'a>(
     t: &Tx,
     n: usize,
-    f: &TxOut,
-    all_funding: Option<&[TxOut]>,
+    funding: &[TxOut],
     w: &'a [Vec<u8>],
 ) -> Option<([u8; 32], &'a [u8])> {
     let [sig] = w else {
@@ -743,11 +749,9 @@ fn history_p2tr<'a>(
         65 if matches!(sig[64], 0x01..=0x03 | 0x81..=0x83) => sig[64],
         _ => return None,
     };
-    if let Some(spent) = all_funding {
-        let digest = sighash::bip341(t, n, spent, hash_type)?;
-        if !schnorr_verify(&f.script[2..34], &digest, &sig[..64]) {
-            return None;
-        }
+    let digest = sighash::bip341(t, n, funding, hash_type)?;
+    if !schnorr_verify(&funding[n].script[2..34], &digest, &sig[..64]) {
+        return None;
     }
     let mut nonce = [0u8; 32];
     nonce.copy_from_slice(&sig[..32]);
