@@ -2201,6 +2201,7 @@ fn a_move_offers_only_coins_that_would_move_too() {
     let mut c = synced_wallet(NOW, &funding);
     let psbt = psbt_of(&app.build(&request(50_000, "2", false, false), &c, NOW));
     let first = app.confirm_shown(&mut m, &psbt, &c, NOW, None, Some("MATCH"))["txid"].clone();
+    assert_eq!(app.view(NOW, NOW - 3600)["approvals"][0]["to_self"], serde_json::json!([]), "a payment has its payees instead");
     let more = moving(OutPoint { txid: [8; 32], vout: 0 }, vec![], &[(30_000, R0.1)]);
     let h = history(NOW, &[&funding, &more], &[]);
     (c.txs, c.wallet) = (h.txs, h.wallet);
