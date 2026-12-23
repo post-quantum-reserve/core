@@ -134,6 +134,7 @@ private theorem mul_mod_right_of_lt {x y : Nat} (hx : x < P) :
 /-- Verified Theorem 4: Closure of `add`, `sub`, `neg`, and `mul` on `< P`. -/
 theorem field_closure : FieldClosureStmt := by
   intro a b ha hb
+  dsimp only [fieldOps]
   refine ⟨?_, sub_closure ha hb, neg_closure ha, ?_⟩
   · rw [add_eq_mod ha hb]; exact Nat.mod_lt _ p_pos
   · rw [mul_eq_mod ha hb]; exact Nat.mod_lt _ p_pos
@@ -141,6 +142,7 @@ theorem field_closure : FieldClosureStmt := by
 /-- Verified Theorem 5: Commutativity of `add` and `mul`. -/
 theorem field_comm : FieldCommStmt := by
   intro a b ha hb
+  dsimp only [fieldOps]
   refine ⟨?_, ?_⟩
   · rw [add_eq_mod ha hb, add_eq_mod hb ha, Nat.add_comm]
   · rw [mul_eq_mod ha hb, mul_eq_mod hb ha, Nat.mul_comm]
@@ -148,6 +150,7 @@ theorem field_comm : FieldCommStmt := by
 /-- Verified Theorem 6: Associativity of `add` and `mul`. -/
 theorem field_assoc : FieldAssocStmt := by
   intro a b c ha hb hc
+  dsimp only [fieldOps]
   have hab_add : add a b < P := (field_closure a b ha hb).1
   have hbc_add : add b c < P := (field_closure b c hb hc).1
   have hab_mul : mul a b < P := (field_closure a b ha hb).2.2.2
@@ -163,6 +166,7 @@ theorem field_assoc : FieldAssocStmt := by
 /-- Verified Theorem 7: Left and right distributivity of `mul` over `add`. -/
 theorem field_distrib : FieldDistribStmt := by
   intro a b c ha hb hc
+  dsimp only [fieldOps]
   have hbc_add : add b c < P := (field_closure b c hb hc).1
   have hab_add : add a b < P := (field_closure a b ha hb).1
   have hab_mul : mul a b < P := (field_closure a b ha hb).2.2.2
@@ -179,6 +183,7 @@ theorem field_distrib : FieldDistribStmt := by
 /-- Verified Theorem 8: Additive/multiplicative identities, negation inverse, and subtraction laws. -/
 theorem field_identity_inverse : FieldIdentityInverseStmt := by
   intro a b ha hb
+  dsimp only [fieldOps]
   have h1 : 1 < P := by decide
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · unfold add; dsimp only; rw [Nat.add_zero, ite_eq_right (by omega)]
@@ -205,5 +210,53 @@ theorem field_identity_inverse : FieldIdentityInverseStmt := by
       rw [hEq, ite_eq_right (by omega)]
     · rw [ite_eq_right hLe]; dsimp only
       rw [ite_eq_left (by omega)]; omega
+
+/-! ### A wrong candidate fails each locked statement
+
+G2 (`Axioms.lean`) requires one `¬ XFor broken` per locked `XStmt`
+(`L-261216-qzii`). -/
+
+/-- Dropping the high bits is not a reduction. -/
+theorem low_bits_fail_reduce_step : ¬ ReduceStepModFor (fun x => x &&& P) := by
+  intro h
+  exact absurd (h (2 ^ 31)) (by decide +kernel)
+
+/-- Two folds without the final conditional subtraction leave `P` itself. -/
+theorem no_final_sub_fails_eq_mod :
+    ¬ FastReduceEqModFor (fun x => reduceStep (reduceStep x)) := by
+  intro h
+  exact absurd (h P (by decide)) (by decide +kernel)
+
+theorem no_final_sub_fails_closure :
+    ¬ FastReduceClosureFor (fun x => reduceStep (reduceStep x)) := by
+  intro h
+  exact absurd (h P (by decide)) (by decide +kernel)
+
+/-- Unreduced addition leaves the field. -/
+theorem raw_add_fails_closure : ¬ FieldClosureFor { fieldOps with add := Nat.add } := by
+  intro h
+  exact absurd (h (P - 1) 1 (by decide) (by decide)).1 (by decide +kernel)
+
+/-- Each half of the ring laws rules something out: subtraction in place of
+addition, then in place of multiplication. -/
+theorem sub_fails_comm : ¬ FieldCommFor { fieldOps with add := sub } ∧
+    ¬ FieldCommFor { fieldOps with mul := sub } :=
+  ⟨fun h => absurd (h 0 1 (by decide) (by decide)).1 (by decide +kernel),
+   fun h => absurd (h 0 1 (by decide) (by decide)).2 (by decide +kernel)⟩
+
+theorem sub_fails_assoc : ¬ FieldAssocFor { fieldOps with add := sub } ∧
+    ¬ FieldAssocFor { fieldOps with mul := sub } :=
+  ⟨fun h => absurd (h 0 0 1 (by decide) (by decide) (by decide)).1 (by decide +kernel),
+   fun h => absurd (h 0 0 1 (by decide) (by decide) (by decide)).2 (by decide +kernel)⟩
+
+/-- Addition in place of multiplication does not distribute. -/
+theorem add_for_mul_fails_distrib : ¬ FieldDistribFor { fieldOps with mul := add } := by
+  intro h
+  exact absurd (h 1 0 0 (by decide) (by decide) (by decide)).1 (by decide +kernel)
+
+/-- `neg a = a` is not an additive inverse. -/
+theorem identity_neg_fails_inverse : ¬ FieldIdentityInverseFor { fieldOps with neg := id } := by
+  intro h
+  exact absurd (h 1 0 (by decide) (by decide)).2.2.2.2.1 (by decide +kernel)
 
 end Mersenne31

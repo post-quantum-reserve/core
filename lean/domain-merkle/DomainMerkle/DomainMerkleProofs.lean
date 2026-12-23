@@ -404,8 +404,8 @@ theorem completeness (hlen : ∀ t data, (H t data).length = 32)
 
 /-- The completeness statement (`CompletenessStmt`, stated in
 `DomainMerkleSpec.lean` so the G1 spec-lock covers it) holds. -/
-theorem completeness_stmt : CompletenessStmt H :=
-  fun hlen leaves i hi => completeness hlen leaves i hi
+theorem completeness_stmt : CompletenessStmt :=
+  fun _ hlen leaves i hi => completeness hlen leaves i hi
 
 /-! ## Soundness by collision extraction -/
 
@@ -606,8 +606,8 @@ theorem binding (hlen : ∀ t data, (H t data).length = 32)
 /-- The binding statement (`BindingStmt`, stated in
 `DomainMerkleSpec.lean` so the G1 spec-lock covers it) holds, by
 `bindingExtract`. -/
-theorem binding_stmt : BindingStmt H :=
-  fun hlen leaves i b₁ π₁ b₂ π₂ h₁ h₂ hne =>
+theorem binding_stmt : BindingStmt :=
+  fun _ hlen leaves i b₁ π₁ b₂ π₂ h₁ h₂ hne =>
     binding hlen leaves i b₁ π₁ b₂ π₂ h₁ h₂ hne
 
 /-- Soundness as a proposition: acceptance implies membership or a
@@ -624,8 +624,8 @@ theorem soundness (hlen : ∀ t data, (H t data).length = 32)
 /-- The soundness statement (`SoundnessStmt`, stated in
 `DomainMerkleSpec.lean` so the G1 spec-lock covers it) holds, by
 `soundnessExtract`. -/
-theorem soundness_stmt : SoundnessStmt H :=
-  fun hlen leaves bytes i π h => soundness hlen leaves bytes i π h
+theorem soundness_stmt : SoundnessStmt :=
+  fun _ hlen leaves bytes i π h => soundness hlen leaves bytes i π h
 
 /-! ## Padding -/
 
@@ -704,8 +704,8 @@ theorem padding_soundness_full (hlen : ∀ t data, (H t data).length = 32)
 /-- The padding statement (`PaddingStmt`, same-depth form, stated in
 `DomainMerkleSpec.lean` so the G1 spec-lock covers it) holds, by
 `paddingExtract`. -/
-theorem padding_stmt : PaddingStmt H :=
-  fun hlen leaves bytes i n' π h hdepth hi =>
+theorem padding_stmt : PaddingStmt :=
+  fun _ hlen leaves bytes i n' π h hdepth hi =>
     padding_soundness hlen leaves bytes i n' π h hdepth hi
 
 /-- A collision elsewhere cannot discharge a singleton opening. Both
@@ -880,8 +880,8 @@ def crossDepthExtract (hlen : ∀ t data, (H t data).length = 32)
 /-- The cross-depth statement (`CrossDepthSoundnessStmt`, stated in
 `DomainMerkleSpec.lean` so the G1 spec-lock covers it) holds, by
 `crossDepthExtract`. -/
-theorem cross_depth_soundness_stmt : CrossDepthSoundnessStmt H :=
-  fun hlen leaves bytes i n' π h hdepth =>
+theorem cross_depth_soundness_stmt : CrossDepthSoundnessStmt :=
+  fun _ hlen leaves bytes i n' π h hdepth =>
     ⟨crossDepthExtract hlen leaves bytes i n' π h hdepth⟩
 
 /-! ### Non-vacuity (`L-261216-qzii`)
@@ -918,20 +918,25 @@ theorem retagged_nodeTag (t : UInt8) : retagged nodeTag t = t := by
   · rfl
 
 /-- With the real node tag, the retagged statement is the locked one. -/
-theorem retaggedStmt_nodeTag_iff : RetaggedStmt nodeTag H ↔ CrossDepthSoundnessStmt H := by
-  have hH : retag nodeTag H = H := by
+theorem retaggedStmt_nodeTag_iff : (∀ H, RetaggedStmt nodeTag H) ↔ CrossDepthSoundnessStmt := by
+  have hH : ∀ H, retag nodeTag H = H := by
+    intro H
     funext t data
     unfold retag
     rw [retagged_nodeTag]
-  unfold RetaggedStmt CrossDepthSoundnessStmt
-  rw [hH]
-  simp only [retagged_nodeTag]
   constructor
-  · intro h hlen leaves bytes i n' π hv hd
+  · intro h H hlen leaves bytes i n' π hv hd
+    have h := h H
+    unfold RetaggedStmt at h
+    rw [hH] at h
     obtain ⟨w, hw, _⟩ := h hlen leaves bytes i n' π hv hd
     exact ⟨⟨w, hw⟩⟩
-  · intro h hlen leaves bytes i n' π hv hd
-    obtain ⟨w, hw⟩ := h hlen leaves bytes i n' π hv hd
+  · intro h H
+    unfold RetaggedStmt
+    rw [hH]
+    simp only [retagged_nodeTag]
+    intro hlen leaves bytes i n' π hv hd
+    obtain ⟨w, hw⟩ := h H hlen leaves bytes i n' π hv hd
     exact ⟨w, hw, w.ne⟩
 
 theorem depth_two : depth 2 = 1 := depth_pow2 1
@@ -1041,5 +1046,91 @@ theorem cross_depth_hypotheses_reachable :
     simp only [List.length_cons, List.length_nil, Nat.zero_add]
     rw [depth_one, decide_eq_true_eq]
     exact ⟨by omega, depth_two.symm, by simp, rfl⟩
+
+/-! ### A wrong verifier fails each locked statement
+
+G2 (`Axioms.lean`) requires one `¬ XFor broken` per locked `XStmt`. Collisions
+are the statements' other way out, so the refutations use a hash with none on
+the inputs involved. -/
+
+/-- A 32-byte hash that keeps the tag and the first data byte, so calls that
+differ there do not collide. -/
+def tagByteHash (t : UInt8) (data : List UInt8) : Digest :=
+  t :: data.headD 0 :: List.replicate 30 0
+
+theorem tagByteHash_length : ∀ t data, (tagByteHash t data).length = 32 := by
+  intro t data
+  simp [tagByteHash]
+
+/-- Accepts every opening. -/
+def acceptAll : Verifier := fun _ _ _ _ _ _ => true
+
+/-- `verify` with an off-by-one index check. -/
+def offByOneVerify : Verifier := fun H bytes i n π r =>
+  decide (i + 1 < n) && verify H bytes i n π r
+
+/-- `verify` without the check that the proof has the claimed depth. -/
+def noDepthVerify : Verifier := fun H bytes i n π r =>
+  decide (i < n ∧ (∀ s ∈ π, s.length = 32) ∧ foldProof H (leafDigest H bytes) i π = r)
+
+/-- With no siblings, an opening collision is one with the leaf call at `i`. -/
+theorem openingHit_nil {leaves : List (List UInt8)} {bytes : List UInt8} {i : Nat}
+    {w : CollisionWitness H} (h : OpeningHit H leaves bytes i [] w) :
+    H leafTag bytes = if i < leaves.length then H leafTag (nthOr [] i leaves)
+      else H paddingTag [] := by
+  rcases h with h | h
+  · split
+    · next hi =>
+      rw [ite_eq_left hi] at h
+      obtain ⟨h1, h2, h3, h4⟩ := h
+      have he := w.eq
+      rwa [h1, h2, h3, h4] at he
+    · next hi =>
+      rw [ite_eq_right hi] at h
+      obtain ⟨h1, h2, h3, h4⟩ := h
+      have he := w.eq
+      rwa [h1, h2, h3, h4] at he
+  · exact h.elim
+
+/-- An off-by-one index check rejects the only leaf of a one-leaf tree. -/
+theorem off_by_one_fails_completeness : ¬ CompletenessFor offByOneVerify := by
+  intro h
+  have := h tagByteHash tagByteHash_length [[0]] 0 (by decide)
+  simp [offByOneVerify] at this
+
+/-- Opens the one-leaf tree `[[0]]` to `[1]`. -/
+theorem accept_all_fails_soundness : ¬ SoundnessFor acceptAll := by
+  intro h
+  rcases h tagByteHash tagByteHash_length [[0]] [1] 0 [] rfl with ⟨h, _⟩ | ⟨w, hw⟩
+  · exact absurd h (by decide)
+  · exact absurd (openingHit_nil hw) (by decide)
+
+/-- Opens the one leaf to two different values. -/
+theorem accept_all_fails_binding : ¬ BindingFor acceptAll := by
+  intro h
+  obtain ⟨w, hw⟩ := h tagByteHash tagByteHash_length [[0]] 0 [2] [] [1] [] rfl rfl (by decide)
+  rcases hw with hw | hw
+  · exact absurd (openingHit_nil hw) (by decide)
+  · exact absurd (openingHit_nil hw) (by decide)
+
+/-- Opens the padding position after the only leaf. -/
+theorem accept_all_fails_padding : ¬ PaddingFor acceptAll := by
+  intro h
+  obtain ⟨w, hw⟩ := h tagByteHash tagByteHash_length [[0]] [1] 1 1 [] rfl rfl (by decide)
+  exact absurd (openingHit_nil hw) (by decide)
+
+/-- Without the depth check, the honest one-leaf opening is accepted under a
+claimed count of 2, with no collision anywhere. -/
+theorem no_depth_check_fails_cross_depth : ¬ CrossDepthSoundnessFor noDepthVerify := by
+  intro h
+  have hr : root tagByteHash [[0]] = leafDigest tagByteHash [0] := by
+    unfold root paddedLeaves
+    rw [show depth [[(0 : UInt8)]].length = 0 from depth_one]
+    rfl
+  obtain ⟨w, hw⟩ := h tagByteHash tagByteHash_length [[0]] [0] 0 2 []
+    (by rw [hr]; decide) (by show depth 2 ≠ depth 1; rw [depth_one, depth_two]; decide)
+  unfold CrossDepthHit at hw
+  rw [show depth [[(0 : UInt8)]].length = 0 from depth_one] at hw
+  simp at hw
 
 end DomainMerkle

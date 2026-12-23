@@ -393,7 +393,10 @@ jobs:
         if: hashFiles('lean/**/lakefile.toml', 'lean/**/lakefile.lean') != ''
         env:
           LEAN_CHECK_REQUIRE_LAKE: "1"
-        run: python3 -m unittest discover -s scripts -p test_proof_inventory.py -v
+        run: |
+          set -euo pipefail
+          python3 -m unittest discover -s scripts -p test_proof_inventory.py -v
+          python3 -m unittest discover -s scripts -p test_g2_stmt_binding.py -v
 
   g2-lake-packages:
     name: "G2 replay: list Lake packages"
@@ -475,8 +478,6 @@ jobs:
           echo "::warning::G2 replay failed for $PKG (non-blocking); see the step logs above"
           echo "**G2 replay failed for \`$PKG\` (non-blocking).**" >> "$GITHUB_STEP_SUMMARY"
 
-  # Extending package-wide *Spec.lean, lakefile.lean, and Axioms.lean G1 locks
-  # to the older G2 packages is tracked on #266.
   g1-spec-lock:
     name: "G1: Spec-Lock Integrity Check"
     runs-on: ubuntu-latest
@@ -531,7 +532,7 @@ jobs:
           violations=()
           while IFS= read -r -d '' file; do
             case "$file" in
-              CONSTITUTION.md|deny.toml|LEDGER.json|INCENTIVES.md|lean/consensus-registry.yaml|.github/workflows/*|lean/monetary-invariants/MonetaryInvariants/*Spec.lean|lean/mersenne31/Mersenne31/*Spec.lean|lean/domain-merkle/DomainMerkle/*Spec.lean|lean/wire-codec/WireCodec/*Spec.lean|lean/aegis-checker/*Spec.lean|lean/aegis-checker/lakefile.lean|lean/aegis-checker/Axioms.lean|lean/consensus-rules/*Spec.lean|lean/consensus-rules/lakefile.lean|lean/consensus-rules/Axioms.lean)
+              CONSTITUTION.md|deny.toml|LEDGER.json|INCENTIVES.md|lean/consensus-registry.yaml|.github/workflows/*|lean/monetary-invariants/*Spec.lean|lean/monetary-invariants/lakefile.lean|lean/monetary-invariants/Axioms.lean|lean/mersenne31/*Spec.lean|lean/mersenne31/lakefile.lean|lean/mersenne31/Axioms.lean|lean/domain-merkle/*Spec.lean|lean/domain-merkle/lakefile.lean|lean/domain-merkle/Axioms.lean|lean/wire-codec/*Spec.lean|lean/wire-codec/lakefile.lean|lean/wire-codec/Axioms.lean|lean/aegis-checker/*Spec.lean|lean/aegis-checker/lakefile.lean|lean/aegis-checker/Axioms.lean|lean/consensus-rules/*Spec.lean|lean/consensus-rules/lakefile.lean|lean/consensus-rules/Axioms.lean)
                 violations+=("$file")
                 ;;
             esac

@@ -8,6 +8,8 @@ import subprocess
 import tempfile
 import unittest
 
+import check_review_passes
+
 ROOT = Path(__file__).resolve().parents[1]
 
 REQUIRED_BOUND_PACKAGES = frozenset({
@@ -134,6 +136,33 @@ class G2StmtBindingTests(unittest.TestCase):
                 checked.add(pkg_name)
         self.assertTrue(REQUIRED_BOUND_PACKAGES.issubset(checked))
 
+    def test_packages_share_one_refutation_check(self) -> None:
+        """The Lean packages are isolated, so each carries a copy of the check. The copies may
+        differ only in names, so a fix to one cannot miss the others."""
+        def shared(pkg: str, lib: str) -> str:
+            code = strip_lean_comments(read_text(f"lean/{pkg}/Axioms.lean"))
+            table = code.index("def lockedTriples")
+            code = code[:table] + code[code.index("]\n", table):]
+            return code.replace(pkg, "PKG").replace(lib, "LIB")
+
+        reference = shared("consensus-rules", "ConsensusRules")
+        self.assertIn("refutationErrors inSpec exemptFromRefutation", reference)
+        for pkg, lib in (("domain-merkle", "DomainMerkle"), ("mersenne31", "Mersenne31")):
+            with self.subTest(package=pkg):
+                self.assertEqual(shared(pkg, lib), reference)
+
+    def test_every_package_with_locked_statements_is_g1_locked(self) -> None:
+        # Unlocked, the lakefile can point a locked module at another file, and Axioms.lean
+        # can drop the binding it enforces (#266).
+        workflow = read_text(".github/workflows/ci-gates.yml")
+        case = re.search(r'case "\$file" in\n\s+(\S+)\)\n', workflow)
+        self.assertIsNotNone(case)
+        locked = set(case[1].split("|"))
+        self.assertEqual(locked, set(check_review_passes.G1_GLOBS))
+        for pkg in REQUIRED_BOUND_PACKAGES:
+            for name in ("*Spec.lean", "lakefile.lean", "Axioms.lean"):
+                self.assertIn(f"lean/{pkg}/{name}", locked)
+
     def test_weakened_proof_theorems_fail_g2_axioms(self) -> None:
         lake = shutil.which("lake")
         if lake is None:
@@ -145,8 +174,8 @@ class G2StmtBindingTests(unittest.TestCase):
         # break the test: the locked theorem is renamed to a private `_orig`
         # and a weakened theorem takes its name. Each case is a list of
         # (old, new) replacements applied to the package's original proof file.
-        dm_header = "theorem padding_stmt : PaddingStmt H :="
-        dm_orig = "private theorem padding_stmt_orig : PaddingStmt H :="
+        dm_header = "theorem padding_stmt : PaddingStmt :="
+        dm_orig = "private theorem padding_stmt_orig : PaddingStmt :="
         dm_end = "\nend DomainMerkle"
         dm_err = "is not the locked DomainMerkle.PaddingStmt"
         cases = (
@@ -172,8 +201,7 @@ class G2StmtBindingTests(unittest.TestCase):
                 "Mersenne31.field_identity_inverse: type True is not the locked "
                 "Mersenne31.FieldIdentityInverseStmt",
             ),
-            # domain-merkle's PaddingStmt takes the hash as a parameter, so it is
-            # checked by matchesLockedStmt; exercise its parameter-specific cases.
+            # Also a statement about another verifier, and one with a false hypothesis.
             (
                 "domain-merkle",
                 "DomainMerkle/DomainMerkleProofs.lean",
@@ -187,8 +215,8 @@ class G2StmtBindingTests(unittest.TestCase):
                     (dm_header, dm_orig),
                     (
                         dm_end,
-                        "\ntheorem padding_stmt (_ : UInt8 → List UInt8 → Digest) :\n"
-                        "    PaddingStmt (fun _ _ => []) := padding_stmt_orig\n" + dm_end,
+                        "\ntheorem padding_stmt : PaddingFor (fun _ _ _ _ _ _ => false) :=\n"
+                        "  fun _ _ _ _ _ _ _ h => nomatch h\n" + dm_end,
                     ),
                 ],
                 dm_err,
@@ -200,7 +228,7 @@ class G2StmtBindingTests(unittest.TestCase):
                     (dm_header, dm_orig),
                     (
                         dm_end,
-                        "\ntheorem padding_stmt (_ : False) : PaddingStmt H := padding_stmt_orig\n"
+                        "\ntheorem padding_stmt (_ : False) : PaddingStmt := padding_stmt_orig\n"
                         + dm_end,
                     ),
                 ],

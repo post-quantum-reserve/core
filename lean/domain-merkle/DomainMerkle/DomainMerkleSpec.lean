@@ -139,6 +139,10 @@ def verify (H : UInt8 → List UInt8 → Digest) (leafBytes : List UInt8)
     (∀ s ∈ π, s.length = 32) ∧
     foldProof H (leafDigest H leafBytes) leafIndex π = expectedRoot)
 
+/-- The type of `verify`: a hash, then the leaf bytes, index, count, proof and root. -/
+abbrev Verifier :=
+  (UInt8 → List UInt8 → Digest) → List UInt8 → Nat → Nat → List Digest → Digest → Bool
+
 /-- An explicit collision of `H`: two distinct `(tag, data)` inputs with
 equal outputs. -/
 structure CollisionWitness (H : UInt8 → List UInt8 → Digest) where
@@ -195,53 +199,72 @@ are the normative claims of this specification. They live in this file — the f
 covers — so that weakening any of them trips the lock; only their
 proofs live in `DomainMerkleProofs.lean` (`completeness_stmt`,
 `soundness_stmt`, `binding_stmt`, `padding_stmt`,
-`cross_depth_soundness_stmt`). Each statement
-takes the hash contract `(∀ t data, (H t data).length = 32)` as an
+`cross_depth_soundness_stmt`). Each `XStmt` is
+a one-argument predicate `XFor` applied to `verify`, and G2 (`Axioms.lean`)
+requires an audited theorem `¬ XFor broken` for another verifier, so no
+statement here can hold for every verifier (`L-261216-qzii`). Each one holds
+for every hash `H` and takes the hash contract `(∀ t data, (H t data).length = 32)` as an
 explicit hypothesis; collision resistance is never assumed —
 soundness, binding and padding are stated as extraction of an
 explicit `CollisionWitness` tied to this opening and committed path. -/
 
 /-- **Completeness.** Every committed leaf verifies against the root
 with its honest proof. -/
-def CompletenessStmt (H : UInt8 → List UInt8 → Digest) : Prop :=
-  ∀ (_hlen : ∀ t data, (H t data).length = 32) (leaves : List (List UInt8))
+def CompletenessFor (verifier : Verifier) : Prop :=
+  ∀ (H : UInt8 → List UInt8 → Digest)
+    (_hlen : ∀ t data, (H t data).length = 32) (leaves : List (List UInt8))
     (i : Nat), i < leaves.length →
-    verify H (nthOr [] i leaves) i leaves.length (proof H leaves i)
+    verifier H (nthOr [] i leaves) i leaves.length (proof H leaves i)
       (root H leaves) = true
+
+/-- `CompletenessFor` holds for `verify`. -/
+def CompletenessStmt : Prop := CompletenessFor verify
 
 /-- **Soundness.** Acceptance against the committed root implies
 membership (the presented bytes are the committed leaf at that index)
 or an explicit collision of `H`. -/
-def SoundnessStmt (H : UInt8 → List UInt8 → Digest) : Prop :=
-  ∀ (_hlen : ∀ t data, (H t data).length = 32) (leaves : List (List UInt8))
+def SoundnessFor (verifier : Verifier) : Prop :=
+  ∀ (H : UInt8 → List UInt8 → Digest)
+    (_hlen : ∀ t data, (H t data).length = 32) (leaves : List (List UInt8))
     (bytes : List UInt8) (i : Nat) (π : List Digest),
-    verify H bytes i leaves.length π (root H leaves) = true →
+    verifier H bytes i leaves.length π (root H leaves) = true →
     (bytes = nthOr [] i leaves ∧ i < leaves.length) ∨
       Nonempty (OpeningCollision H leaves bytes i π)
+
+/-- `SoundnessFor` holds for `verify`. -/
+def SoundnessStmt : Prop := SoundnessFor verify
 
 /-- **Binding.** Two accepted openings of different leaves at the same
 index against the same root yield a collision of `H`. The two proofs
 are quantified independently — no assumption that the two folds take
 the same steps. -/
-def BindingStmt (H : UInt8 → List UInt8 → Digest) : Prop :=
-  ∀ (_hlen : ∀ t data, (H t data).length = 32) (leaves : List (List UInt8))
+def BindingFor (verifier : Verifier) : Prop :=
+  ∀ (H : UInt8 → List UInt8 → Digest)
+    (_hlen : ∀ t data, (H t data).length = 32) (leaves : List (List UInt8))
     (i : Nat) (b₁ : List UInt8) (π₁ : List Digest) (b₂ : List UInt8)
     (π₂ : List Digest),
-    verify H b₁ i leaves.length π₁ (root H leaves) = true →
-    verify H b₂ i leaves.length π₂ (root H leaves) = true →
+    verifier H b₁ i leaves.length π₁ (root H leaves) = true →
+    verifier H b₂ i leaves.length π₂ (root H leaves) = true →
     b₁ ≠ b₂ → Nonempty (BindingCollision H leaves i b₁ π₁ b₂ π₂)
+
+/-- `BindingFor` holds for `verify`. -/
+def BindingStmt : Prop := BindingFor verify
 
 /-- **Padding (same-depth form).** Acceptance at a padding index
 `i ≥ leaves.length` against the true root, under any claimed
 `leaf_count` of the same depth as the true count, yields a collision
 of `H` — in the extraction's base case, a collision of the claimed
 leaf digest with the padding sentinel `H 0x02 []`. -/
-def PaddingStmt (H : UInt8 → List UInt8 → Digest) : Prop :=
-  ∀ (_hlen : ∀ t data, (H t data).length = 32) (leaves : List (List UInt8))
+def PaddingFor (verifier : Verifier) : Prop :=
+  ∀ (H : UInt8 → List UInt8 → Digest)
+    (_hlen : ∀ t data, (H t data).length = 32) (leaves : List (List UInt8))
     (bytes : List UInt8) (i n' : Nat) (π : List Digest),
-    verify H bytes i n' π (root H leaves) = true →
+    verifier H bytes i n' π (root H leaves) = true →
     depth n' = depth leaves.length →
     leaves.length ≤ i → Nonempty (OpeningCollision H leaves bytes i π)
+
+/-- `PaddingFor` holds for `verify`. -/
+def PaddingStmt : Prop := PaddingFor verify
 
 /-! ## Cross-depth openings
 
@@ -312,11 +335,15 @@ opening's path. Membership is no alternative here: even a committed leaf
 cannot be opened at the wrong depth without one. This is the statement that
 needs `leafTag ≠ nodeTag`; it fails if the two are equal
 (`cross_depth_fails_if_node_tag_is_leaf_tag`). -/
-def CrossDepthSoundnessStmt (H : UInt8 → List UInt8 → Digest) : Prop :=
-  ∀ (_hlen : ∀ t data, (H t data).length = 32) (leaves : List (List UInt8))
+def CrossDepthSoundnessFor (verifier : Verifier) : Prop :=
+  ∀ (H : UInt8 → List UInt8 → Digest)
+    (_hlen : ∀ t data, (H t data).length = 32) (leaves : List (List UInt8))
     (bytes : List UInt8) (i n' : Nat) (π : List Digest),
-    verify H bytes i n' π (root H leaves) = true →
+    verifier H bytes i n' π (root H leaves) = true →
     depth n' ≠ depth leaves.length →
     Nonempty (CrossDepthCollision H leaves bytes i π)
+
+/-- `CrossDepthSoundnessFor` holds for `verify`. -/
+def CrossDepthSoundnessStmt : Prop := CrossDepthSoundnessFor verify
 
 end DomainMerkle

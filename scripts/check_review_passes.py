@@ -43,15 +43,23 @@ CATEGORY_GLOBS = [
 CATEGORY_LABEL = "multi-pass-review"
 
 # G1-locked paths (must match the G1 job in .github/workflows/ci-gates.yml).
-# Extending package-wide *Spec.lean, lakefile.lean, and Axioms.lean G1 locks
-# to the older G2 packages is tracked on #266.
+# Every Lean package with locked statements needs its *Spec.lean files, lakefile.lean and
+# Axioms.lean here, package-wide (test_g2_stmt_binding.py checks this).
 G1_GLOBS = [
     "CONSTITUTION.md", "deny.toml", "LEDGER.json", "INCENTIVES.md", "lean/consensus-registry.yaml",
     ".github/workflows/*",
-    "lean/monetary-invariants/MonetaryInvariants/*Spec.lean",
-    "lean/mersenne31/Mersenne31/*Spec.lean",
-    "lean/domain-merkle/DomainMerkle/*Spec.lean",
-    "lean/wire-codec/WireCodec/*Spec.lean",
+    "lean/monetary-invariants/*Spec.lean",
+    "lean/monetary-invariants/lakefile.lean",
+    "lean/monetary-invariants/Axioms.lean",
+    "lean/mersenne31/*Spec.lean",
+    "lean/mersenne31/lakefile.lean",
+    "lean/mersenne31/Axioms.lean",
+    "lean/domain-merkle/*Spec.lean",
+    "lean/domain-merkle/lakefile.lean",
+    "lean/domain-merkle/Axioms.lean",
+    "lean/wire-codec/*Spec.lean",
+    "lean/wire-codec/lakefile.lean",
+    "lean/wire-codec/Axioms.lean",
     # Package-wide, plus the lakefile: Lake decides which file supplies the module
     # AegisChecker.RulesSpec, so a srcDir change could otherwise swap in an unlocked copy.
     "lean/aegis-checker/*Spec.lean",
