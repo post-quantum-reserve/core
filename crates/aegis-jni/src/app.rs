@@ -572,6 +572,20 @@ impl App {
         Ok(c)
     }
 
+    /// The chain data [`App::receive`] takes, from the app's snapshot or an
+    /// empty string. The Receive screen works without a sync and warns, so a
+    /// snapshot that is not this account's reads as none. Unreadable data is an
+    /// error.
+    pub fn receive_chain(&self, json: &str, now: u64) -> R<Option<ChainInput>> {
+        if json.is_empty() {
+            return Ok(None);
+        }
+        match self.chain(json, now) {
+            Ok(c) => Ok(Some(c)),
+            Err(_) => codec::chain_parse(json).map(|_| None),
+        }
+    }
+
     /// The account and window a sync must cover: the active window, and any
     /// wider one that is waiting to take effect.
     pub fn sync_plan(&self) -> R<crate::sync::Plan> {

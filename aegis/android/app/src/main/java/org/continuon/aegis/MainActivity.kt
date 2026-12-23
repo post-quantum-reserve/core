@@ -42,6 +42,10 @@ class MainActivity : Activity() {
     private var qr: QrDisplay? = null
     private var scanner = 0L
 
+    /** The receive address on screen, so that turning the phone does not use
+     * up another one. */
+    internal var receiving: Receiving? = null
+
     /** Counts shown screens, so a sync that ends late never redraws another. */
     private var epoch = 0
     private var homeEpoch = -1
@@ -57,6 +61,20 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
         }
         start()
+        savedInstanceState?.getString(RECEIVING)?.let { s ->
+            if (Aegis.ready()) go { received(Receiving(JSONObject(s), savedInstanceState.getBoolean(COMPARED))) }
+        }
+    }
+
+    /** Only for a turned phone or similar: an address kept for longer may
+     * have been paid since. */
+    override fun onSaveInstanceState(out: Bundle) {
+        super.onSaveInstanceState(out)
+        if (!isChangingConfigurations) return
+        receiving?.let {
+            out.putString(RECEIVING, it.address.toString())
+            out.putBoolean(COMPARED, it.compared)
+        }
     }
 
     /** Open the stored state and show home, or say why it cannot open. */
@@ -102,26 +120,33 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------ Navigation
 
-    private fun go(screen: () -> Unit) {
+    internal fun go(screen: () -> Unit) {
         stack.addLast(screen)
         show(screen)
     }
 
     /** Replace the whole stack, for results that must not be backed into. */
-    private fun reset(screen: () -> Unit) {
+    internal fun reset(screen: () -> Unit) {
         stack.clear()
         stack.addLast { home() }
         go(screen)
     }
 
     /** Back to a home screen with nothing under it, so Back leaves the app. */
-    private fun resetHome() {
+    internal fun resetHome() {
         stack.clear()
         go { home() }
     }
 
+    /** Show [screen] in place of the current one. */
+    internal fun replace(screen: () -> Unit) {
+        stack.removeLast()
+        go(screen)
+    }
+
     private fun show(screen: () -> Unit) {
         stopMedia()
+        receiving = null
         epoch++
         screen()
     }
@@ -135,17 +160,17 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun page(build: Ui.() -> Unit) {
+    internal fun page(build: Ui.() -> Unit) {
         val ui = Ui(this)
         ui.build()
         setContentView(ui.scroll())
     }
 
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+    internal fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
     /** The owner-facing text of a bridge error: its explanation when it has one
      * (ClockAhead), else the error itself. */
-    private fun errorText(r: JSONObject, fallback: String = "Refused."): String = when {
+    internal fun errorText(r: JSONObject, fallback: String = "Refused."): String = when {
         r.has("message") && !r.isNull("message") -> r.getString("message")
         r.has("error") && !r.isNull("error") -> r.getString("error")
         else -> fallback
@@ -170,7 +195,7 @@ class MainActivity : Activity() {
      * the checker itself HOLDs when the data is too old. Without a server
      * nothing is synced, so [must] then stops, except on regtest (imports).
      */
-    private fun synced(maxAge: Long, must: Boolean, startOver: Boolean = false, then: () -> Unit) {
+    internal fun synced(maxAge: Long, must: Boolean, startOver: Boolean = false, then: () -> Unit) {
         if (!startOver && Aegis.chainAge() <= maxAge) return then()
         if (Aegis.server() == null) {
             // Never set, or the stored settings no longer open.
@@ -285,7 +310,6 @@ class MainActivity : Activity() {
         }
         val net = enroll.getString("network")
         text("Account: ${enroll.getString("kind").uppercase()} on $net", bold = true, color = if (net == "mainnet") Color.BLACK else Ui.AMBER)
-        text("Receive 0: ${enroll.optString("receive0")}", mono = true, size = 13f)
         text(Aegis.chainSummary())
         ChainSync.lastError?.let { text("Last sync failed: $it", color = Ui.RED, size = 13f) }
         val held = (0 until v.getJSONArray("approvals").length()).count {
@@ -295,11 +319,13 @@ class MainActivity : Activity() {
         gap()
         button("Scan payment from wallet") { go { scan(Purpose.Psbt) } }
         button("Paste or open a PSBT") { go { paste() } }
+        button("Receive") { go { receive() } }
         button("Payments and holds") { go { approvals() } }
         button("Payee book") { go { payees() } }
         button("Rules") { go { rules() } }
         button("Chain and server") { go { chain() } }
         button("Account details") { go { enroll() } }
+        button("Backup check") { go { backup() } }
         button("About these checks") { go { about() } }
     }
 
@@ -335,6 +361,8 @@ class MainActivity : Activity() {
         v.optJSONObject("enroll")?.let {
             text("Enrolled: ${it.getString("network")}", bold = true)
             text(it.getString("descriptor"), mono = true, size = 12f)
+            text("Receive address 0, only to compare with the signer: ${it.optString("receive0")}", mono = true, size = 13f)
+            text("To be paid, use an address from the Receive screen.", size = 13f)
             text("Re-enrolling needs an empty payee book and no approvals.")
         }
         text("Paste or scan the account descriptor from your signer, with its key origin, for example wpkh([fingerprint/84h/0h/0h]xpub…).")
@@ -356,13 +384,15 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------ Scanning
 
-    private sealed class Purpose {
+    internal sealed class Purpose {
         object Psbt : Purpose()
         class Signed(val txid: String) : Purpose()
+        /** The account a restored spare signer shows (§4.5). */
+        object Backup : Purpose()
         class Text(val got: (String) -> Unit) : Purpose()
     }
 
-    private fun scan(purpose: Purpose) {
+    internal fun scan(purpose: Purpose) {
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
             pendingScan = purpose
             requestPermissions(arrayOf(Manifest.permission.CAMERA), REQ_CAMERA)
@@ -374,18 +404,24 @@ class MainActivity : Activity() {
             when (purpose) {
                 is Purpose.Psbt -> "Scan the wallet's PSBT"
                 is Purpose.Signed -> "Scan the signer's result"
+                is Purpose.Backup -> "Scan the spare signer's account"
                 is Purpose.Text -> "Scan a QR code"
             }
         )
         val status = ui.text("Point the camera at the QR code.")
         val tex = TextureView(this)
         ui.add(tex, ui.dp(420))
-        if (purpose !is Purpose.Text) scanner = Native.scannerNew()
+        when (purpose) {
+            is Purpose.Psbt, is Purpose.Signed -> scanner = Native.scannerNew()
+            is Purpose.Backup -> Aegis.backupReset()
+            is Purpose.Text -> {}
+        }
         ui.button("Start again") {
             if (scanner != 0L) {
                 Native.scannerFree(scanner)
                 scanner = Native.scannerNew()
             }
+            if (purpose is Purpose.Backup) Aegis.backupReset()
             camera?.resetLast()
             // A completed scan of the wrong kind stopped the camera.
             camera?.let { if (!it.running()) it.start() }
@@ -399,13 +435,15 @@ class MainActivity : Activity() {
                 return@CameraScanner
             }
             // A frame queued before the screen closed the scanner is dropped.
-            if (scanner == 0L) return@CameraScanner
-            val r = JSONObject(Native.scannerReceive(scanner, frame))
+            if (purpose !is Purpose.Backup && scanner == 0L) return@CameraScanner
+            val r = if (purpose is Purpose.Backup) Aegis.backupFrame(frame) else JSONObject(Native.scannerReceive(scanner, frame))
             when (r.getString("state")) {
                 "incomplete" -> status.text = "Received ${r.getInt("received")}" +
                     (if (r.isNull("expected")) "" else " of ${r.getInt("expected")}") + " parts…"
                 "error" -> status.text = "Frame refused: ${r.getString("error")}. Keep scanning, or start again."
-                "complete" -> {
+                "complete" -> if (purpose is Purpose.Backup) {
+                    replace { backupResult(r) }
+                } else {
                     val bytes = unhex(r.getString("hex"))
                     camera?.stop()
                     when (purpose) {
@@ -471,6 +509,7 @@ class MainActivity : Activity() {
         super.onActivityResult(code, result, data)
         val uri = data?.data ?: return
         if (result != RESULT_OK) return
+        if (code == REQ_SAVE_CARD) return saveCard(uri)
         val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return
         when (code) {
             REQ_OPEN_PSBT -> {
@@ -802,7 +841,11 @@ class MainActivity : Activity() {
             val addrs = e.getJSONArray("addresses")
             for (j in 0 until addrs.length()) {
                 val a = addrs.getJSONObject(j)
-                text(a.optString("address"), mono = true, size = 13f)
+                text(if (a.isNull("address")) "(no address)" else a.getString("address"), mono = true, size = 13f)
+                if (!a.getBoolean("usable")) {
+                    text("Unusable: Bitcoin has not activated this address type, so anyone could take coins sent there. Aegis refuses every payment to it. Ask $name for another address.", color = Ui.RED, size = 13f)
+                    continue
+                }
                 val until = a.getLong("cooling_until")
                 if (until > now) text("New: payments wait until ${Ui.time(until)}", color = Ui.AMBER, size = 13f)
             }
@@ -1035,12 +1078,15 @@ class MainActivity : Activity() {
         private val CHECKPOINT = Regex("[0-9]{1,9}:[0-9a-f]{64}")
         /** Sync again before a check when the data is older than this (§5.5
          * allows an hour for locktimes and a day otherwise). */
-        private const val FRESH = 600L
+        internal const val FRESH = 600L
         /** §5.6: a release checks against a chain synced for it. */
         private const val RELEASE_FRESH = 60L
         private const val REQ_CAMERA = 1
         private const val REQ_NOTIFY = 2
         private const val REQ_OPEN_PSBT = 3
         private const val REQ_OPEN_CHAIN = 4
+        internal const val REQ_SAVE_CARD = 5
+        private const val RECEIVING = "receiving"
+        private const val COMPARED = "compared"
     }
 }

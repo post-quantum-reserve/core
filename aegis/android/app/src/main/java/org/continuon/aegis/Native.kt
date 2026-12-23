@@ -58,6 +58,11 @@ object Native {
     @JvmStatic external fun appAddPayee(h: Long, sink: Sink, name: String, address: String, method: String, coolingOff: Long, now: Long, chain: String): String
     @JvmStatic external fun appRemovePayee(h: Long, sink: Sink, name: String, now: Long): String
     @JvmStatic external fun appSetRule(h: Long, sink: Sink, setting: String, now: Long, chain: String): String
+    /** Each call may use up an address (§4.4): call it only when the owner asks for one. */
+    @JvmStatic external fun appReceive(h: Long, sink: Sink, chain: String, now: Long): String
+    @JvmStatic external fun appBackupReset(h: Long): String
+    @JvmStatic external fun appBackupFrame(h: Long, sink: Sink, frame: String, now: Long): String
+    @JvmStatic external fun appRecoveryCard(h: Long): String
     @JvmStatic external fun appSyncPlan(h: Long): String
     /** Blocks on the network: call it on a background thread only. */
     @JvmStatic external fun chainSync(plan: String, settings: String, store: ByteArray?, now: Long, link: Link): String
