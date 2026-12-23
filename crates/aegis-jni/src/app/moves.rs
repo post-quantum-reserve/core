@@ -14,7 +14,8 @@ use super::{decimal, parse_intended, App, Sink, MAX_SIGNER_BYTES, R};
 use crate::codec::{hex, unhex, ChainInput};
 use crate::describe;
 
-/// Whether a build request, or the instruction of a check, is for a move.
+/// Whether a build request, or the instruction of a check, is for a move. The
+/// request's `move` is the address's script and the instruction's is `true`.
 pub(super) fn is_move(text: &str) -> bool {
     serde_json::from_str::<Value>(text).is_ok_and(|v| v.get("move").is_some())
 }
@@ -109,6 +110,8 @@ impl App {
         self.confirm_shown(sink, psbt, chain, now, None, Some(shown))
     }
 
+    /// What the checker cannot know. An address that another approval reserves
+    /// never gets here: the checker answers REJECT for it (§5.3).
     fn still_a_move(&self, psbt: &[u8], chain: &ChainInput, summary: &Value) -> Result<(), &'static str> {
         let one_self = summary["outputs"].as_array().is_some_and(|o| matches!(&o[..], [o] if o["role"] == "self"));
         let DecodeResult::Ok(p) = decode(psbt) else {
@@ -122,8 +125,8 @@ impl App {
         }
         let to = &to.txout.script;
         // Without the wallet's history nothing shows that the address is new.
-        let seen = addresses_to_avoid(&self.snapshot(chain).ok_or(describe::NO_HISTORY)?, &[]);
-        if self.state.given_out.contains(to) || self.public_keys.contains(to) || seen.contains(to) {
+        let seen = addresses_to_avoid(&self.snapshot(chain).ok_or(describe::NO_HISTORY)?, &self.public_keys);
+        if self.state.given_out.contains(to) || seen.contains(to) {
             return Err(describe::MOVE_ADDRESS_TAKEN);
         }
         Ok(())

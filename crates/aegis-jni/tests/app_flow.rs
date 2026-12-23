@@ -2439,6 +2439,25 @@ fn a_move_whose_new_address_a_sync_shows_in_use_is_built_again() {
     }
 }
 
+/// Two moves are built to 0/2 before either is confirmed. The first Confirm
+/// reserves it, so the second move is refused.
+#[test]
+fn a_move_to_an_address_another_approval_reserves_is_refused() {
+    let (mut app, mut m) = enrolled();
+    let c = synced_wallet(NOW, &wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0).2);
+    app.public_keys.extend([R0, R1].map(|r| unhex(r.1).unwrap()));
+    let [first, second] = [R0, R1].map(|r| psbt_of(&app.build(&move_request(r.1, "2", false), &c, NOW)));
+    for p in [&first, &second] {
+        let s = app.check_as(p, &c, NOW, MOVE);
+        assert_eq!((&s["decision"], &s["outputs"][0]["index"]), (&Value::from("MATCH"), &Value::from(2)));
+    }
+    assert_eq!(app.confirm_as(&mut m, &first, &c, NOW, MOVE, "MATCH")["result"], "show");
+    assert_eq!(app.check_as(&second, &c, NOW, MOVE)["decision"], "REJECT");
+    let r = app.confirm_as(&mut m, &second, &c, NOW, MOVE, "MATCH");
+    assert_eq!((&r["result"], &r["decision"]), (&Value::from("refused"), &Value::from("REJECT")), "{r}");
+    assert_eq!(app.state.approvals.len(), 1);
+}
+
 /// The move was built to 0/2. Then a file without the wallet's history is
 /// imported, which cannot show whether 0/2 is still new.
 #[test]
