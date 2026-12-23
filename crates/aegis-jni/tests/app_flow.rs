@@ -1811,9 +1811,10 @@ fn a_nonce_repeated_from_an_earlier_payment_is_withheld() {
     let (r, note) = check(Some(&c), t);
     assert_eq!((&r["decision"], &r["history_gap"]), (&Value::from("MATCH"), &Value::from(false)), "{r}");
     assert!(note.contains("with 1 earlier signature in") && note.contains("can leave payments out"), "{note}");
-    // Old history is still compared, and the owner is told its age.
-    for (age, old) in [(600, false), (601, true), (DAY + 1, true)] {
-        let (r, note) = check(Some(&c), t + age);
+    // Old history is still compared, and the owner is told its age. A sync
+    // that lies in the future (the clock was set back) has no known age.
+    for (at, old) in [(t + 600, false), (t + 601, true), (t + DAY + 1, true), (t - 1, true), (t - 7_200, true)] {
+        let (r, note) = check(Some(&c), at);
         assert!(r["decision"] == "MATCH" && r["history_gap"] == old && note.contains("out of date") == old, "{r}");
     }
     let (r, _) = check(Some(&history(t, &[&funding, &same], &[])), t + 9 * DAY);

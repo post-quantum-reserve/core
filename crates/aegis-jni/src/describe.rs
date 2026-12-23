@@ -252,7 +252,7 @@ pub fn signed(f: &SignedFinding) -> String {
 /// `old`: the last sync is over ten minutes old or did not cover the account.
 pub fn earlier(e: Option<Earlier>, old: bool) -> String {
     let Some(e) = e else {
-        return "The signature nonces were compared only with payments that this phone checked before, because it has no synced history of the account. A signer that repeats a nonce from any other earlier payment would not be noticed. Sync the chain, then scan the signer's result again.".into();
+        return "The signature nonces were compared only with payments that this phone checked before, because it has no synced history of the account. A signer that repeats a nonce from any other earlier payment would not be noticed. Sync the chain, then scan the signer's result again, or sign on the Trezor again.".into();
     };
     let mut s = format!(
         "The signature nonces were compared with {} earlier signature{} in the synced history and with the payments that this phone checked before. The server can leave payments out, so this does not prove that the signer never repeated one.",
@@ -267,7 +267,7 @@ pub fn earlier(e: Option<Earlier>, old: bool) -> String {
         );
     }
     if old {
-        s += " The history is out of date, so it may lack recent payments. Sync the chain, then scan the signer's result again.";
+        s += " The history is out of date, so it may lack recent payments. Sync the chain, then scan the signer's result again, or sign on the Trezor again.";
     }
     s
 }
