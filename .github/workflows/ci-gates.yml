@@ -279,11 +279,13 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
+          # Without a base, git would compare HEAD with itself and find no change.
+          : "${BASE_SHA:?no base commit}"
           status=0
           git diff --quiet "$BASE_SHA"...HEAD -- crates/core-types Cargo.toml Cargo.lock \
             'rust-toolchain*' .cargo .github/workflows/ci-gates.yml || status=$?
           case "$status" in
-            0) echo "No change to the proofs' inputs; skipping Kani." ;;
+            0) echo "::notice::Kani proofs not run: the PR changes none of their inputs." ;;
             1) echo "run=true" >> "$GITHUB_OUTPUT" ;;
             *) echo "::error::git diff failed with status $status."; exit 1 ;;
           esac
