@@ -5,6 +5,8 @@ namespace OpenChallenges
 /--
 Challenge 02 (Tier T1 — Est. ~20k tokens):
 Prove that `MonetaryInvariants.cumulativeBlockSupply` is monotonically non-decreasing with block height.
+The definition now sums the Testnet v0 schedule (#126). It summed a 210,000-block halving when this
+was solved in #15; the signature and proof are unchanged.
 Do NOT modify the theorem signature; replace `sorry` with a complete proof using only standard axioms.
 -/
 theorem cumulative_block_supply_mono (h1 h2 : Nat) (hLe : h1 ≤ h2) :

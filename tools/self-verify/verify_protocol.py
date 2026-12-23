@@ -37,10 +37,11 @@ ALLOWED_PERMISSIVE_SPDX = {
 
 AXIOMS_EXEMPT_PACKAGES = {"lean/open-challenges"}
 
-VECTOR_EXPORTS: list[tuple[str, str]] = [
-    ("lean/monetary-invariants", "vectors/verified_vectors.json"),
-    ("lean/mersenne31", "vectors/mersenne31_vectors.json"),
-    ("lean/domain-merkle", "vectors/domain_merkle_vectors.json"),
+VECTOR_EXPORTS: list[tuple[str, str, str]] = [
+    ("lean/monetary-invariants", "export-vectors", "vectors/verified_vectors.json"),
+    ("lean/monetary-invariants", "export-emission-vectors", "vectors/emission_vectors.json"),
+    ("lean/mersenne31", "export-vectors", "vectors/mersenne31_vectors.json"),
+    ("lean/domain-merkle", "export-vectors", "vectors/domain_merkle_vectors.json"),
 ]
 
 REQUIRED_GATES = ("g0_licenses", "g2_lean4_axioms", "g3_rust_tests")
@@ -345,14 +346,14 @@ def verify_g2_lean(
         pkg_results[rel_pkg] = entry
 
     vector_results: dict[str, Any] = {}
-    for rel_pkg, rel_vec in VECTOR_EXPORTS:
+    for rel_pkg, exe, rel_vec in VECTOR_EXPORTS:
         pkg_dir = repo_root / rel_pkg
         vec_file = repo_root / rel_vec
         if not pkg_dir.is_dir() or not vec_file.is_file():
             vector_results[rel_vec] = {"status": "fail", "detail": "missing package or vector file"}
             all_ok = False
             continue
-        exp = _run_cmd([lake_bin, "exe", "export-vectors"], cwd=pkg_dir)
+        exp = _run_cmd([lake_bin, "exe", exe], cwd=pkg_dir)
         if exp.returncode != 0:
             vector_results[rel_vec] = {
                 "status": "fail",
@@ -365,7 +366,7 @@ def verify_g2_lean(
         else:
             vector_results[rel_vec] = {
                 "status": "fail",
-                "detail": "Lean export-vectors output differs from committed vector file",
+                "detail": f"Lean {exe} output differs from committed vector file",
             }
             all_ok = False
 
@@ -436,7 +437,15 @@ def inspect_target_alignment(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
     )
     rs_legacy = bool(re.search(r"\bHALVING_INTERVAL\b[^;\n]*210_000\b", rs_text))
 
-    alignment = "legacy_prototype_pending_relock" if (spec_legacy or rs_legacy) else "unknown"
+    spec_current = bool(re.search(r"^def FRONTIER_PERIOD_BLOCKS : Nat := 2629800$", spec_text, re.M))
+    rs_current = bool(re.search(r"^pub const FRONTIER_PERIOD_BLOCKS: u64 = 2_629_800;$", rs_text, re.M))
+
+    if spec_legacy or rs_legacy:
+        alignment = "legacy_prototype_pending_relock"
+    elif spec_current and rs_current:
+        alignment = "testnet_v0_schedule"
+    else:
+        alignment = "unknown"
 
     return {
         "g1_spec_lock_checked": False,
@@ -447,7 +456,7 @@ def inspect_target_alignment(repo_root: Path = REPO_ROOT) -> dict[str, Any]:
             "Gate G1 (Spec-Lock integrity) requires comparison against a trusted git base ref and is not verified here.",
             "Merkle binding soundness models hash collision resistance via explicit collision extraction rather than concrete SHA3-256 assumptions.",
             "Differential vector exports verify parity on committed sample inputs only, not full Rust-to-Lean semantic equivalence.",
-            "Checked-in emission invariants reflect the legacy halving prototype unless target alignment explicitly proves ratified Wave 2 v5.3 schedules.",
+            "emission_target_alignment compares declared constants only; it does not prove that emission.rs computes the schedule in EmissionSpec.lean.",
         ],
     }
 
