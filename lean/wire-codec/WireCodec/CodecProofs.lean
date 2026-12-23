@@ -1,0 +1,852 @@
+/-
+CodecProofs.lean
+
+Proofs of the statements locked in `CodecSpec.lean`. The primitive and
+combinator lemmas follow the structure of #116 by @georgeonweb3.
+-/
+import WireCodec.CodecSpec
+import DomainMerkle.DomainMerkleProofs
+
+namespace WireCodec
+
+/-! ## Little-endian integers -/
+
+theorem leBytes_length (k n : Nat) : (leBytes k n).length = k := by
+  induction k generalizing n with
+  | zero => rfl
+  | succ k ih => simp [leBytes, ih]
+
+theorem leValue_leBytes (k n : Nat) (h : n < 256 ^ k) : leValue (leBytes k n) = n := by
+  induction k generalizing n with
+  | zero => simp at h; simp [leBytes, leValue, h]
+  | succ k ih =>
+    have : n / 256 < 256 ^ k := by rw [Nat.pow_succ] at h; omega
+    simp only [leBytes, leValue, ih _ this, UInt8.toNat_ofNat']
+    omega
+
+theorem leBytes_leValue (bs : Bytes) : leBytes bs.length (leValue bs) = bs := by
+  induction bs with
+  | nil => rfl
+  | cons b bs ih =>
+    have hb := b.toNat_lt
+    have h1 : (b.toNat + 256 * leValue bs) / 256 = leValue bs := by omega
+    have h2 : UInt8.ofNat (b.toNat + 256 * leValue bs) = b := by
+      apply UInt8.toNat_inj.mp
+      rw [UInt8.toNat_ofNat']
+      omega
+    simp only [List.length_cons, leBytes, leValue, h1, h2, ih]
+
+theorem take_append_eq {α : Type} {a b : List α} {k : Nat} (h : a.length = k) :
+    (a ++ b).take k = a := by rw [← h, List.take_left']; rfl
+
+theorem drop_append_eq {α : Type} {a b : List α} {k : Nat} (h : a.length = k) :
+    (a ++ b).drop k = b := by rw [← h, List.drop_left']; rfl
+
+/-! ## Primitives -/
+
+instance lawful_uint (k : Nat) : Lawful (uintCodec k) where
+  decode_encode n rest := by
+    have hl := leBytes_length k n.1
+    have hv := leValue_leBytes k n.1 n.2
+    simp [uintCodec, take_append_eq hl, drop_append_eq hl, hv, n.2, hl]
+  encode_decode bs n rest h := by
+    simp only [uintCodec] at h ⊢
+    split at h
+    · next hk =>
+      cases h
+      have : (bs.take k).length = k := by simp [hk.1]
+      have e := leBytes_leValue (bs.take k)
+      rw [this] at e
+      rw [e, List.take_append_drop]
+    · cases h
+
+instance : Lawful u32Codec := lawful_uint 4
+instance : Lawful u64Codec := lawful_uint 8
+
+instance : Lawful byteCodec where
+  decode_encode _ _ := rfl
+  encode_decode bs a rest h := by
+    cases bs with
+    | nil => cases h
+    | cons b bs => cases h; rfl
+
+instance lawful_fixed (n : Nat) : Lawful (fixedCodec n) where
+  decode_encode b rest := by
+    simp [fixedCodec, take_append_eq b.2, drop_append_eq b.2, b.2]
+  encode_decode bs a rest h := by
+    simp only [fixedCodec] at h ⊢
+    split at h
+    · cases h; exact List.take_append_drop _ _
+    · cases h
+
+instance : Lawful hashCodec := lawful_fixed 32
+
+theorem compactSizeTail_some {k least : Nat} {bs rest : Bytes} {n : U64}
+    (h : compactSizeTail k least bs = some (n, rest)) :
+    least ≤ n.1 ∧ n.1 < 256 ^ k ∧ leBytes k n.1 ++ rest = bs := by
+  unfold compactSizeTail at h
+  split at h
+  · next v r hd =>
+    split at h
+    · next hv =>
+      cases h
+      exact ⟨hv.1, v.2, (lawful_uint k).encode_decode _ _ _ hd⟩
+    · cases h
+  · cases h
+
+theorem compactSizeBytes_2 {n : Nat} (l : 0xfd ≤ n) (u : n < 2 ^ 16) :
+    compactSizeBytes n = 0xfd :: leBytes 2 n := by
+  rw [compactSizeBytes, ite_eq_right (by omega), ite_eq_left u]
+
+theorem compactSizeBytes_4 {n : Nat} (l : 2 ^ 16 ≤ n) (u : n < 2 ^ 32) :
+    compactSizeBytes n = 0xfe :: leBytes 4 n := by
+  rw [compactSizeBytes, ite_eq_right (by omega), ite_eq_right (by omega), ite_eq_left u]
+
+theorem compactSizeBytes_8 {n : Nat} (l : 2 ^ 32 ≤ n) :
+    compactSizeBytes n = 0xff :: leBytes 8 n := by
+  rw [compactSizeBytes, ite_eq_right (by omega), ite_eq_right (by omega),
+    ite_eq_right (by omega)]
+
+theorem compactSize_decode_2 (r : Bytes) :
+    compactSizeCodec.decode (0xfd :: r) = compactSizeTail 2 0xfd r := rfl
+
+theorem compactSize_decode_4 (r : Bytes) :
+    compactSizeCodec.decode (0xfe :: r) = compactSizeTail 4 (2 ^ 16) r := rfl
+
+theorem compactSize_decode_8 (r : Bytes) :
+    compactSizeCodec.decode (0xff :: r) = compactSizeTail 8 (2 ^ 32) r := rfl
+
+theorem compactSizeTail_leBytes {k least : Nat} {n : U64} (rest : Bytes)
+    (hl : least ≤ n.1) (hk : n.1 < 256 ^ k) :
+    compactSizeTail k least (leBytes k n.1 ++ rest) = some (n, rest) := by
+  have := (lawful_uint k).decode_encode ⟨n.1, hk⟩ rest
+  simp only [uintCodec] at this
+  simp only [compactSizeTail, uintCodec, this]
+  rw [dite_eq_left ⟨hl, n.2⟩]
+
+instance lawful_compactSize : Lawful compactSizeCodec where
+  decode_encode n rest := by
+    have hn := n.2
+    show compactSizeCodec.decode (compactSizeBytes n.1 ++ rest) = _
+    by_cases h1 : n.1 < 0xfd
+    · have hb : (UInt8.ofNat n.1).toNat = n.1 := by rw [UInt8.toNat_ofNat']; omega
+      have ne : ∀ c : UInt8, 0xfd ≤ c.toNat → UInt8.ofNat n.1 ≠ c := by
+        intro c hc e; rw [← e, hb] at hc; omega
+      rw [compactSizeBytes, ite_eq_left h1]
+      simp only [compactSizeCodec, List.cons_append, List.nil_append]
+      rw [ite_eq_right (ne _ (by decide)), ite_eq_right (ne _ (by decide)),
+        ite_eq_right (ne _ (by decide))]
+      exact congrArg some (Prod.ext (Subtype.ext hb) rfl)
+    · by_cases h2 : n.1 < 2 ^ 16
+      · rw [compactSizeBytes_2 (Nat.not_lt.mp h1) h2, List.cons_append, compactSize_decode_2]
+        exact compactSizeTail_leBytes rest (Nat.not_lt.mp h1)
+          (Nat.lt_of_lt_of_le h2 (by decide))
+      · by_cases h3 : n.1 < 2 ^ 32
+        · rw [compactSizeBytes_4 (Nat.not_lt.mp h2) h3, List.cons_append, compactSize_decode_4]
+          exact compactSizeTail_leBytes rest (Nat.not_lt.mp h2)
+            (Nat.lt_of_lt_of_le h3 (by decide))
+        · rw [compactSizeBytes_8 (Nat.not_lt.mp h3), List.cons_append, compactSize_decode_8]
+          exact compactSizeTail_leBytes rest (Nat.not_lt.mp h3) hn
+  encode_decode bs n rest h := by
+    show compactSizeBytes n.1 ++ rest = bs
+    cases bs with
+    | nil => cases h
+    | cons b bs =>
+      simp only [compactSizeCodec] at h
+      by_cases h1 : b = 0xfd
+      · rw [ite_eq_left h1] at h
+        have t := compactSizeTail_some h
+        rw [compactSizeBytes_2 t.1 (Nat.lt_of_lt_of_le t.2.1 (by decide)), h1, List.cons_append,
+          t.2.2]
+      rw [ite_eq_right h1] at h
+      by_cases h2 : b = 0xfe
+      · rw [ite_eq_left h2] at h
+        have t := compactSizeTail_some h
+        rw [compactSizeBytes_4 t.1 (Nat.lt_of_lt_of_le t.2.1 (by decide)), h2, List.cons_append,
+          t.2.2]
+      rw [ite_eq_right h2] at h
+      by_cases h3 : b = 0xff
+      · rw [ite_eq_left h3] at h
+        have t := compactSizeTail_some h
+        rw [compactSizeBytes_8 t.1, h3, List.cons_append, t.2.2]
+      rw [ite_eq_right h3] at h
+      injection h with h
+      injection h with hn hr
+      have e : ∀ c : UInt8, b ≠ c → b.toNat ≠ c.toNat := fun c h' e => h' (UInt8.toNat_inj.mp e)
+      have hb := b.toNat_lt
+      have e1 : b.toNat ≠ 253 := e _ h1
+      have e2 : b.toNat ≠ 254 := e _ h2
+      have e3 : b.toNat ≠ 255 := e _ h3
+      have hv : n.1 = b.toNat := by rw [← hn]
+      rw [hv, compactSizeBytes, ite_eq_left (by omega), ← hr]
+      simp
+
+/-! ## Combinators -/
+
+section
+variable {α β : Type}
+
+instance lawful_seq (c : Codec α) (d : Codec β) [hc : Lawful c] [hd : Lawful d] :
+    Lawful (c ⋄ d) where
+  decode_encode p rest := by
+    simp [seqCodec, List.append_assoc, hc.decode_encode, hd.decode_encode]
+  encode_decode bs p rest h := by
+    simp only [seqCodec] at h ⊢
+    split at h
+    · next a r ha =>
+      split at h
+      · next b r' hb =>
+        cases h
+        rw [List.append_assoc, hd.encode_decode _ _ _ hb, hc.encode_decode _ _ _ ha]
+      · cases h
+    · cases h
+
+instance lawful_prefixed (l : Bytes) (c : Codec α) [hc : Lawful c] : Lawful (prefixed l c) where
+  decode_encode a rest := by
+    simp [prefixed, List.append_assoc, hc.decode_encode]
+  encode_decode bs a rest h := by
+    simp only [prefixed] at h ⊢
+    split at h
+    · next hl =>
+      rw [List.append_assoc, hc.encode_decode _ _ _ h]
+      conv => lhs; lhs; rw [← hl]
+      exact List.take_append_drop _ _
+    · cases h
+
+instance lawful_suffixed (c : Codec α) (l : Bytes) [hc : Lawful c] : Lawful (suffixed c l) where
+  decode_encode a rest := by
+    simp [suffixed, List.append_assoc, hc.decode_encode]
+  encode_decode bs a rest h := by
+    simp only [suffixed] at h ⊢
+    split at h
+    · next a' r ha =>
+      split at h
+      · next hl =>
+        cases h
+        rw [← hc.encode_decode _ _ _ ha, List.append_assoc]
+        congr 1
+        conv => lhs; lhs; rw [← hl]
+        exact List.take_append_drop _ _
+      · cases h
+    · cases h
+
+theorem lawful_iso {f : α → β} {g : β → α} (c : Codec α) [hc : Lawful c]
+    (fg : ∀ b, f (g b) = b) (gf : ∀ a, g (f a) = a) : Lawful (isoCodec f g c) where
+  decode_encode b rest := by simp [isoCodec, hc.decode_encode, fg]
+  encode_decode bs b rest h := by
+    simp only [isoCodec] at h ⊢
+    split at h
+    · next a r ha => cases h; rw [gf]; exact hc.encode_decode _ _ _ ha
+    · cases h
+
+instance lawful_refine (p : α → Bool) (c : Codec α) [hc : Lawful c] :
+    Lawful (refineCodec p c) where
+  decode_encode a rest := by simp [refineCodec, hc.decode_encode, a.2]
+  encode_decode bs a rest h := by
+    simp only [refineCodec] at h ⊢
+    split at h
+    · next a' r ha =>
+      split at h
+      · cases h; exact hc.encode_decode _ _ _ ha
+      · cases h
+    · cases h
+
+theorem lawful_sum {s t : UInt8} (hst : t ≠ s) (c : Codec α) (d : Codec β)
+    [hc : Lawful c] [hd : Lawful d] : Lawful (sumCodec s t c d) where
+  decode_encode x rest := by
+    cases x with
+    | inl a => simp [sumCodec, hc.decode_encode]
+    | inr b => simp [sumCodec, hd.decode_encode, hst]
+  encode_decode bs x rest h := by
+    cases bs with
+    | nil => cases h
+    | cons y bs =>
+      simp only [sumCodec] at h ⊢
+      split at h
+      · next hy =>
+        split at h
+        · next a r ha =>
+          cases h
+          simp [hy, hc.encode_decode _ _ _ ha]
+        · cases h
+      · split at h
+        · next hy =>
+          split at h
+          · next b r hb =>
+            cases h
+            simp [hy, hd.encode_decode _ _ _ hb]
+          · cases h
+        · cases h
+
+theorem decodeN_listBytes (c : Codec α) [hc : Lawful c] (xs : List α) (rest : Bytes) :
+    decodeN c xs.length (listBytes c xs ++ rest) = some (xs, rest) := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih =>
+    simp only [listBytes] at ih
+    simp [decodeN, listBytes, List.append_assoc, hc.decode_encode, ih]
+
+theorem decodeN_some (c : Codec α) [hc : Lawful c] {n : Nat} {bs rest : Bytes} {xs : List α}
+    (h : decodeN c n bs = some (xs, rest)) : xs.length = n ∧ listBytes c xs ++ rest = bs := by
+  induction n generalizing bs xs with
+  | zero => cases h; exact ⟨rfl, rfl⟩
+  | succ n ih =>
+    simp only [decodeN] at h
+    split at h
+    · next a r ha =>
+      split at h
+      · next as r' has =>
+        cases h
+        obtain ⟨h1, h2⟩ := ih has
+        refine ⟨by simp [h1], ?_⟩
+        simp only [listBytes, List.flatMap_cons, List.append_assoc] at h2 ⊢
+        rw [h2, hc.encode_decode _ _ _ ha]
+      · cases h
+    · cases h
+
+theorem lawful_vec {lo hi : Nat} (hh : hi < 256 ^ 8) (c : Codec α) [Lawful c] :
+    Lawful (vecCodec lo hi c) where
+  decode_encode xs rest := by
+    have hx : xs.1.length < 256 ^ 8 := Nat.lt_of_le_of_lt xs.2.2 hh
+    have e := lawful_compactSize.decode_encode ⟨_, hx⟩
+      (listBytes c xs.1 ++ rest)
+    have e' : compactSizeCodec.decode (compactSizeBytes xs.1.length ++ (listBytes c xs.1 ++ rest))
+      = some (⟨_, hx⟩, listBytes c xs.1 ++ rest) := e
+    simp only [vecCodec, List.append_assoc, e', ite_eq_left xs.2, decodeN_listBytes, dite_eq_left xs.2]
+  encode_decode bs xs rest h := by
+    simp only [vecCodec] at h ⊢
+    split at h
+    · next n r hn =>
+      split at h
+      · split at h
+        · next as r' has =>
+          split at h
+          · cases h
+            obtain ⟨h1, h2⟩ := decodeN_some c has
+            have := lawful_compactSize.encode_decode _ _ _ hn
+            rw [List.append_assoc, h2, ← this]
+            simp only [compactSizeCodec, h1]
+          · cases h
+        · cases h
+      · cases h
+    · cases h
+
+end
+
+/-! ## Payload codecs -/
+
+instance : Lawful timestampCodec := lawful_refine _ _
+instance : Lawful nBitsCodec := lawful_refine _ _
+instance : Lawful headerCodec := lawful_iso _ (fun _ => rfl) (fun _ => rfl)
+instance : Lawful amountCodec := lawful_refine _ _
+instance : Lawful burnAmountCodec := lawful_refine _ _
+instance : Lawful spendableCodec := lawful_iso _ (fun _ => rfl) (fun _ => rfl)
+instance : Lawful (vecCodec 0 MAX_BURN_PAYLOAD byteCodec) := lawful_vec (by decide) _
+instance : Lawful (vecCodec 0 MAX_MINER_TAG byteCodec) := lawful_vec (by decide) _
+instance : Lawful burnCodec := lawful_iso _ (fun _ => rfl) (fun _ => rfl)
+instance : Lawful (sumCodec 0x00 0x01 spendableCodec burnCodec) := lawful_sum (by decide) _ _
+instance : Lawful txOutCodec :=
+  lawful_iso _ (fun x => by cases x <;> rfl) (fun x => by cases x <;> rfl)
+instance : Lawful outPointCodec := lawful_iso _ (fun _ => rfl) (fun _ => rfl)
+instance : Lawful txInCodec := lawful_iso _ (fun _ => rfl) (fun _ => rfl)
+instance : Lawful (vecCodec 0 MAX_TX_OUTPUTS txOutCodec) := lawful_vec (by decide) _
+instance : Lawful (vecCodec 1 MAX_TX_OUTPUTS txOutCodec) := lawful_vec (by decide) _
+instance : Lawful (vecCodec 1 MAX_TX_INPUTS txInCodec) := lawful_vec (by decide) _
+instance : Lawful coinbaseCodec := lawful_iso _ (fun _ => rfl) (fun _ => rfl)
+instance : Lawful spendCodec := lawful_iso _ (fun _ => rfl) (fun _ => rfl)
+instance : Lawful (sumCodec 0x00 0x01 coinbaseCodec spendCodec) := lawful_sum (by decide) _ _
+instance : Lawful baseTxCodec :=
+  lawful_iso _ (fun x => by cases x <;> rfl) (fun x => by cases x <;> rfl)
+
+instance : Lawful schemeCodec where
+  decode_encode s rest := by cases s <;> simp [schemeCodec, SchemeId.byte]
+  encode_decode bs s rest h := by
+    cases bs with
+    | nil => cases h
+    | cons b bs =>
+      simp only [schemeCodec] at h ⊢
+      split at h
+      · next hb => cases h; rw [hb]; rfl
+      · split at h
+        · next hb => cases h; rw [hb]; rfl
+        · cases h
+
+instance : Lawful inputWitnessCodec := lawful_iso _ (fun _ => rfl) (fun _ => rfl)
+instance : Lawful txWitnessCodec := lawful_vec (by decide) _
+instance : Lawful transactionCodec := lawful_iso _ (fun _ => rfl) (fun _ => rfl)
+instance : Lawful (vecCodec 1 MAX_BLOCK_TXS transactionCodec) := lawful_vec (by decide) _
+instance : Lawful blockCodec := lawful_iso _ (fun _ => rfl) (fun _ => rfl)
+instance : Lawful spendDigestsCodec := lawful_iso _ (fun _ => rfl) (fun _ => rfl)
+instance : Lawful sighashCodec := lawful_iso _ (fun _ => rfl) (fun _ => rfl)
+
+theorem lawful_stmt : LawfulStmt :=
+  ⟨inferInstance, inferInstance, inferInstance, inferInstance, inferInstance, inferInstance,
+    inferInstance, inferInstance, inferInstance, inferInstance⟩
+
+theorem bijection_stmt : BijectionStmt := by
+  intro α c hc bs a
+  unfold Codec.decodeAll
+  constructor
+  · intro h
+    split at h
+    · next a' ha => cases h; simpa using (hc.encode_decode _ _ _ ha).symm
+    · cases h
+  · rintro rfl
+    have := hc.decode_encode a []
+    rw [List.append_nil] at this
+    rw [this]
+
+theorem Lawful.encode_inj {α : Type} (c : Codec α) [hc : Lawful c] {a b : α} {r s : Bytes}
+    (h : c.encode a ++ r = c.encode b ++ s) : a = b ∧ r = s := by
+  have h1 := hc.decode_encode a r
+  rw [h, hc.decode_encode] at h1
+  cases h1; exact ⟨rfl, rfl⟩
+
+theorem Lawful.encode_inj' {α : Type} (c : Codec α) [Lawful c] {a b : α}
+    (h : c.encode a = c.encode b) : a = b :=
+  (Lawful.encode_inj c (r := []) (s := []) (by simpa using h)).1
+
+/-! ## Layout and lengths -/
+
+theorem compactSizeBytes_small {n : Nat} (h : n < 0xfd) : compactSizeBytes n = [UInt8.ofNat n] := by
+  rw [compactSizeBytes, ite_eq_left h]
+
+theorem listBytes_byte (xs : List UInt8) : listBytes byteCodec xs = xs := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih => simp [listBytes, byteCodec]
+
+theorem flatMap_byte (xs : List UInt8) : xs.flatMap byteCodec.encode = xs := listBytes_byte xs
+
+theorem layout_stmt : LayoutStmt := by
+  refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+  · intro h
+    simp only [headerCodec, isoCodec, suffixed, seqCodec, List.append_assoc]; rfl
+  · intro o; rfl
+  · intro b
+    have := b.payload.2.2
+    have h : b.payload.1.length < 0xfd := Nat.lt_of_le_of_lt this (by decide)
+    simp only [txOutCodec, isoCodec, sumCodec, burnCodec, seqCodec, vecCodec,
+      compactSizeBytes_small h, listBytes_byte]; rfl
+  · intro i
+    simp only [txInCodec, outPointCodec, isoCodec, seqCodec]; rfl
+  · intro c
+    have h : c.minerTag.1.length < 0xfd := Nat.lt_of_le_of_lt c.minerTag.2.2 (by decide)
+    simp only [baseTxCodec, coinbaseCodec, refineCodec, isoCodec, sumCodec, seqCodec, vecCodec,
+      compactSizeBytes_small h, List.append_assoc, listBytes, flatMap_byte]; rfl
+  · intro s
+    simp only [baseTxCodec, spendCodec, prefixed, isoCodec, sumCodec, seqCodec, vecCodec,
+      List.append_assoc, listBytes]; rfl
+  · intro w
+    simp only [inputWitnessCodec, prefixed, isoCodec, seqCodec]; rfl
+  · intro w; rfl
+  · intro t; rfl
+  · intro b
+    simp only [blockCodec, isoCodec, seqCodec, vecCodec, List.append_assoc]; rfl
+  · intro p
+    simp only [sighashCodec, spendDigestsCodec, prefixed, suffixed, isoCodec, seqCodec,
+      List.append_assoc]; rfl
+
+theorem compactSizeBytes_length (n : Nat) : (compactSizeBytes n).length = compactSizeLength n := by
+  unfold compactSizeBytes compactSizeLength
+  repeat' split
+  all_goals simp [leBytes_length]
+
+theorem flatMap_length {α : Type} (f : α → Bytes) (g : α → Nat) (h : ∀ a, (f a).length = g a)
+    (xs : List α) : (xs.flatMap f).length = (xs.map g).sum := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih => simp [h, ih]
+
+theorem sum_const {α : Type} (k : Nat) (xs : List α) : (xs.map fun _ => k).sum = k * xs.length := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih => simp [ih, Nat.mul_add]; omega
+
+theorem txOut_length (o : TxOut) : (txOutCodec.encode o).length = o.wireLength := by
+  cases o with
+  | spendable o =>
+    rw [layout_stmt.2.1]; simp [leBytes_length, o.lockingDigest.2, TxOut.wireLength]
+  | burnData b =>
+    rw [layout_stmt.2.2.1]; simp [leBytes_length, TxOut.wireLength]; omega
+
+theorem txIn_length (i : TxIn) : (txInCodec.encode i).length = 40 := by
+  rw [layout_stmt.2.2.2.1]; simp [leBytes_length, i.prevout.txid.2]
+
+theorem inputWitness_length (w : InputWitness) : (inputWitnessCodec.encode w).length = 7890 := by
+  rw [layout_stmt.2.2.2.2.2.2.1]; simp [w.pubkey.2, w.signature.2, SIGNATURE_BYTES]
+
+theorem header_length (h : BlockHeader) : (headerCodec.encode h).length = 144 := by
+  rw [layout_stmt.1]
+  simp [leBytes_length, h.nonce.2, h.prevHash.2, h.txMerkleRoot.2, h.witnessCommitmentRoot.2]
+
+theorem lengths_stmt : LengthsStmt := by
+  refine ⟨compactSizeBytes_length, header_length, txOut_length, txIn_length, ?_, ?_,
+    inputWitness_length, ?_, ?_⟩
+  · intro c
+    rw [layout_stmt.2.2.2.2.1]
+    simp only [List.length_cons, List.length_append, leBytes_length, compactSizeBytes_length,
+      flatMap_length _ _ txOut_length]
+    omega
+  · intro s
+    rw [layout_stmt.2.2.2.2.2.1]
+    simp only [List.length_cons, List.length_append, leBytes_length, compactSizeBytes_length,
+      flatMap_length _ _ txOut_length, flatMap_length _ _ txIn_length, sum_const]
+    omega
+  · intro w
+    rw [layout_stmt.2.2.2.2.2.2.2.1]
+    simp only [List.length_append, compactSizeBytes_length, flatMap_length _ _ inputWitness_length,
+      sum_const]
+  · intro p
+    rw [layout_stmt.2.2.2.2.2.2.2.2.2.2]
+    simp [leBytes_length, p.genesisId.2, p.digests.prevouts.2, p.digests.amounts.2,
+      p.digests.lockingDigests.2, p.digests.inputAges.2, p.digests.outputs.2]
+
+/-! ## `n_bits` -/
+
+theorem expand_pos {n : Nat} (h : canonicalNBits n = true) : 1 ≤ expand n := by
+  simp only [canonicalNBits, Bool.and_eq_true, decide_eq_true_eq] at h
+  obtain ⟨⟨⟨⟨⟨⟨_, _⟩, _⟩, hm⟩, hs⟩, hr⟩, _⟩ := h
+  rcases Nat.eq_zero_or_pos (expand n) with h0 | h0
+  · -- `compress 0 = 0`, whose mantissa is zero.
+    rw [h0] at hr
+    have : compress 0 = 0 := by decide
+    rw [this] at hr
+    exact absurd (by rw [← hr]; rfl) hm
+  · exact h0
+
+theorem nbits_stmt : NBitsStmt := by
+  refine ⟨by decide +kernel, by decide +kernel, by decide +kernel, fun n h => ⟨expand_pos h, ?_⟩⟩
+  simp only [canonicalNBits, Bool.and_eq_true, decide_eq_true_eq] at h
+  exact h.2
+
+/-! ## Hash inputs -/
+
+theorem leBytes_inj {k : Nat} {a b : Nat} (ha : a < 256 ^ k) (hb : b < 256 ^ k) {r s : Bytes}
+    (h : leBytes k a ++ r = leBytes k b ++ s) : a = b ∧ r = s := by
+  have := Lawful.encode_inj (uintCodec k) (a := ⟨a, ha⟩) (b := ⟨b, hb⟩) h
+  exact ⟨congrArg Subtype.val this.1, this.2⟩
+
+theorem listBytes_inj {α : Type} (c : Codec α) [hc : Lawful c] {xs ys : List α}
+    (hl : xs.length = ys.length) (h : listBytes c xs = listBytes c ys) : xs = ys := by
+  have h1 := decodeN_listBytes c xs []
+  have h2 := decodeN_listBytes c ys []
+  rw [hl, h, h2] at h1
+  cases h1; rfl
+
+theorem countedBytes_inj {α : Type} (c : Codec α) [Lawful c] {hi : Nat} (hh : hi < 256 ^ 4)
+    {xs ys : Vec α 1 hi} (h : countedBytes c xs.1 = countedBytes c ys.1) : xs = ys := by
+  have := leBytes_inj (Nat.lt_of_le_of_lt xs.2.2 hh) (Nat.lt_of_le_of_lt ys.2.2 hh) h
+  exact Subtype.ext (listBytes_inj c this.1 this.2)
+
+theorem fixed_append_inj {n : Nat} {a b : FixedBytes n} {r s : Bytes}
+    (h : a.1 ++ r = b.1 ++ s) : a = b ∧ r = s := Lawful.encode_inj (fixedCodec n) h
+
+theorem sighash_bytes (p : SighashPreimage) : ∃ r, sighashCodec.encode p = 0x20 :: r :=
+  ⟨_, layout_stmt.2.2.2.2.2.2.2.2.2.2 p⟩
+
+theorem hashInput_head (x : HashInput) : x.bytes.head? = some x.tag := by
+  cases x with
+  | sighash p =>
+    obtain ⟨r, hr⟩ := sighash_bytes p
+    simp only [HashInput.bytes, hr]; rfl
+  | _ => rfl
+
+theorem hashInput_inj {x y : HashInput} (h : x.bytes = y.bytes) : x = y := by
+  have ht : x.tag = y.tag := by
+    have := congrArg List.head? h
+    rw [hashInput_head, hashInput_head] at this
+    exact Option.some.inj this
+  cases x <;> cases y <;> first | (exfalso; revert ht; simp [HashInput.tag]; done) | skip
+  case merkleLeaf.merkleLeaf => exact congrArg _ (Subtype.ext (List.cons.inj h).2)
+  case merkleNode.merkleNode =>
+    obtain ⟨h1, h2⟩ := fixed_append_inj (List.cons.inj h).2
+    rw [h1, Subtype.ext h2]
+  case merklePadding.merklePadding => rfl
+  case txRoot.txRoot n r m s =>
+    obtain ⟨h1, h2⟩ := leBytes_inj n.2 m.2 (List.cons.inj h).2
+    rw [Subtype.ext h1, Subtype.ext h2]
+  case witnessRoot.witnessRoot n r m s =>
+    obtain ⟨h1, h2⟩ := leBytes_inj n.2 m.2 (List.cons.inj h).2
+    rw [Subtype.ext h1, Subtype.ext h2]
+  case blockId.blockId => rw [Lawful.encode_inj' headerCodec (List.cons.inj h).2]
+  case powOuter.powOuter => exact congrArg _ (Subtype.ext (List.cons.inj h).2)
+  case txid.txid => rw [Lawful.encode_inj' baseTxCodec (List.cons.inj h).2]
+  case witnessHash.witnessHash => rw [Lawful.encode_inj' txWitnessCodec (List.cons.inj h).2]
+  case wtxid.wtxid =>
+    obtain ⟨h1, h2⟩ := fixed_append_inj (List.cons.inj h).2
+    rw [h1, Subtype.ext h2]
+  case sighash.sighash => rw [Lawful.encode_inj' sighashCodec h]
+  case prevouts.prevouts => rw [countedBytes_inj outPointCodec (by decide) (List.cons.inj h).2]
+  case amounts.amounts => rw [countedBytes_inj amountCodec (by decide) (List.cons.inj h).2]
+  case lockingDigests.lockingDigests =>
+    rw [countedBytes_inj hashCodec (by decide) (List.cons.inj h).2]
+  case inputAges.inputAges => rw [countedBytes_inj u32Codec (by decide) (List.cons.inj h).2]
+  case outputs.outputs => rw [countedBytes_inj txOutCodec (by decide) (List.cons.inj h).2]
+  case singleSigLock.singleSigLock s k t l =>
+    have h2 := (List.cons.inj (List.cons.inj h).2).2
+    have h3 := List.cons.inj h2
+    rw [Subtype.ext h3.2]
+    have : s = t := by cases s <;> cases t <;> first | rfl | exact absurd h3.1 (by decide)
+    rw [this]
+
+theorem hash_input_stmt : HashInputStmt :=
+  ⟨fun x => ⟨hashInput_head x, by cases x <;> rfl⟩, fun _ _ => hashInput_inj⟩
+
+/-! ## Merkle roots -/
+
+theorem merkle_tags_stmt : MerkleTagsStmt :=
+  fun _ => ⟨fun _ => rfl, fun _ _ => rfl, rfl⟩
+
+theorem merkleHash_length (H : Bytes → Hash32) (t : UInt8) (d : Bytes) :
+    (merkleHash H t d).length = 32 := (H (t :: d)).2
+
+theorem rootFrom_length (H : Bytes → Hash32) (d : Nat) (L : List DomainMerkle.Digest)
+    (hL : ∀ x ∈ L, x.length = 32) : (DomainMerkle.rootFrom (merkleHash H) d L).length = 32 := by
+  induction d generalizing L with
+  | zero =>
+    exact DomainMerkle.nthOr_length32 (merkleHash_length H) hL 0
+  | succ d ih => exact ih _ (DomainMerkle.nextLevel_length32 (merkleHash_length H) L)
+
+theorem domain_root_stmt : DomainRootStmt := by
+  intro H ids
+  have : (DomainMerkle.root (merkleHash H) (ids.map (·.1))).length = 32 :=
+    rootFrom_length H _ _ (DomainMerkle.paddedLeaves_length32 (merkleHash_length H) _)
+  simp only [domainRoot, dite_eq_left this]
+
+/-! ## What the identifiers and the signed message bind -/
+
+section Binding
+variable {H : Bytes → Hash32}
+
+/-- Equal hashes give equal inputs or a collision. -/
+theorem eq_or_collides {x y : HashInput} (h : hashInput H x = hashInput H y) :
+    x = y ∨ x ≠ y ∧ hashInput H x = hashInput H y := by
+  by_cases e : x = y
+  · exact .inl e
+  · exact .inr ⟨e, h⟩
+
+end Binding
+
+theorem wtxid_binds_stmt : WtxidBindsStmt := by
+  intro H t₁ t₂ h
+  rcases eq_or_collides (H := H) h with e | c
+  · injection e with e1 e2
+    rcases eq_or_collides (H := H) e1 with e1 | c
+    · rcases eq_or_collides (H := H) e2 with e2 | c
+      · injection e1 with e1
+        injection e2 with e2
+        left; cases t₁; cases t₂; cases e1; cases e2; rfl
+      · exact .inr ⟨(_, _), by simp [wtxidInputs], c⟩
+    · exact .inr ⟨(_, _), by simp [wtxidInputs], c⟩
+  · exact .inr ⟨(_, _), by simp [wtxidInputs], c⟩
+
+theorem map_pair_inj {α β γ : Type} {f : α → β} {g : α → γ}
+    (hfg : ∀ a b, f a = f b → g a = g b → a = b) :
+    ∀ {xs ys : List α}, xs.map f = ys.map f → xs.map g = ys.map g → xs = ys
+  | [], [], _, _ => rfl
+  | [], _ :: _, h, _ => by cases h
+  | _ :: _, [], h, _ => by cases h
+  | x :: xs, y :: ys, h1, h2 => by
+    simp only [List.map_cons, List.cons.injEq] at h1 h2
+    rw [hfg _ _ h1.1 h2.1, map_pair_inj hfg h1.2 h2.2]
+
+theorem message_binds_stmt : MessageBindsStmt := by
+  intro H x y h
+  rcases eq_or_collides (H := H) h with e | c
+  · injection e with e
+    have e0 := congrArg SighashPreimage.genesisId e
+    have e1 := congrArg SighashPreimage.minSpendHeight e
+    have ed := congrArg SighashPreimage.digests e
+    have e2 := congrArg SighashPreimage.totalInputAtoms e
+    have e3 := congrArg SighashPreimage.feeAtoms e
+    have e4 := congrArg SighashPreimage.inputIndex e
+    have e5 := congrArg SighashPreimage.scheme e
+    have d1 := congrArg SpendDigests.prevouts ed
+    have d2 := congrArg SpendDigests.amounts ed
+    have d3 := congrArg SpendDigests.lockingDigests ed
+    have d4 := congrArg SpendDigests.inputAges ed
+    have d5 := congrArg SpendDigests.outputs ed
+    rcases eq_or_collides (H := H) d1 with d1 | c
+    · rcases eq_or_collides (H := H) d2 with d2 | c
+      · rcases eq_or_collides (H := H) d3 with d3 | c
+        · rcases eq_or_collides (H := H) d4 with d4 | c
+          · rcases eq_or_collides (H := H) d5 with d5 | c
+            · left
+              injection d1 with d1
+              injection d2 with d2
+              injection d3 with d3
+              injection d4 with d4
+              injection d5 with d5
+              have hi : x.spend.inputs = y.spend.inputs :=
+                Subtype.ext (map_pair_inj (f := TxIn.prevout) (g := TxIn.minAge)
+                  (fun a b h1 h2 => by cases a; cases b; cases h1; cases h2; rfl)
+                  (congrArg Subtype.val d1) (congrArg Subtype.val d4))
+              have hp : x.spent.1 = y.spent.1 :=
+                map_pair_inj (f := Spendable.amount) (g := Spendable.lockingDigest)
+                  (fun a b h1 h2 => by cases a; cases b; cases h1; cases h2; rfl)
+                  (congrArg Subtype.val d2) (congrArg Subtype.val d3)
+              have ho : x.spend.outputs = y.spend.outputs := d5
+              obtain ⟨xg, ⟨xh, xi, xo⟩, ⟨xp, xq⟩, xt, xf, xn, xs⟩ := x
+              obtain ⟨yg, ⟨yh, yi, yo⟩, ⟨yp, yq⟩, yt, yf, yn, ys⟩ := y
+              simp only [SignedSpend.preimage] at e0 e1 e2 e3 e4 e5 hi hp ho ⊢
+              subst e0 e1 e2 e3 e4 e5 hi hp ho
+              rfl
+            · exact .inr ⟨(_, _), by simp [SignedSpend.hashInputs, digestInputs], c⟩
+          · exact .inr ⟨(_, _), by simp [SignedSpend.hashInputs, digestInputs], c⟩
+        · exact .inr ⟨(_, _), by simp [SignedSpend.hashInputs, digestInputs], c⟩
+      · exact .inr ⟨(_, _), by simp [SignedSpend.hashInputs, digestInputs], c⟩
+    · exact .inr ⟨(_, _), by simp [SignedSpend.hashInputs, digestInputs], c⟩
+  · exact .inr ⟨(_, _), by simp [SignedSpend.hashInputs, digestInputs], c⟩
+
+theorem nthOr_ids (ids : List Hash32) (i : Nat) (h : i < ids.length) :
+    DomainMerkle.nthOr [] i (ids.map (·.1)) = (ids[i]).1 := by
+  induction ids generalizing i with
+  | nil => simp at h
+  | cons x xs ih =>
+    cases i with
+    | zero => rfl
+    | succ i => exact ih i (by simpa using h)
+
+/-- Equal tree roots over equally many identifiers. -/
+theorem domainRoot_binds (H : Bytes → Hash32) {xs ys : List Hash32} (hl : xs.length = ys.length)
+    (h : domainRoot H xs = domainRoot H ys) :
+    xs = ys ∨ ∃ (i : Nat) (h : i < xs.length),
+      Nonempty (DomainMerkle.OpeningCollision (merkleHash H) (ys.map (·.1)) (xs[i]).1 i
+        (DomainMerkle.proof (merkleHash H) (xs.map (·.1)) i)) := by
+  by_cases e : ∃ (i : Nat) (h : i < xs.length),
+      Nonempty (DomainMerkle.OpeningCollision (merkleHash H) (ys.map (·.1)) (xs[i]).1 i
+        (DomainMerkle.proof (merkleHash H) (xs.map (·.1)) i))
+  · exact .inr e
+  · left
+    have hr : DomainMerkle.root (merkleHash H) (xs.map (·.1)) =
+        DomainMerkle.root (merkleHash H) (ys.map (·.1)) := by
+      rw [← domain_root_stmt, ← domain_root_stmt, h]
+    refine List.ext_getElem hl fun i h1 h2 => ?_
+    have c := DomainMerkle.completeness (merkleHash_length H) (xs.map (·.1)) i (by simpa using h1)
+    rw [nthOr_ids xs i h1, hr, List.length_map, hl, ← List.length_map (as := ys) (·.1)] at c
+    rcases DomainMerkle.soundness (merkleHash_length H) _ _ _ _ c with m | w
+    · rw [nthOr_ids ys i h2] at m; exact Subtype.ext m.1
+    · exact absurd ⟨i, h1, w⟩ e
+
+theorem root_binds (wrap : (Bytes → Hash32) → Vec Hash32 1 MAX_BLOCK_TXS → Hash32)
+    (input : U64 → Hash32 → HashInput)
+    (hw : ∀ H ids (n : U64), n.1 = ids.1.length →
+      wrap H ids = hashInput H (input n (domainRoot H ids.1)))
+    (hi : ∀ n m r s, input n r = input m s → n = m ∧ r = s) : RootBinds wrap input := by
+  intro H xs ys n m hn hm h
+  rw [hw H xs n hn, hw H ys m hm] at h
+  rcases eq_or_collides h with e | c
+  · obtain ⟨e1, e2⟩ := hi _ _ _ _ e
+    rcases domainRoot_binds H (by rw [← hn, ← hm, e1]) e2 with e | w
+    · exact .inl (Subtype.ext e)
+    · exact .inr (.inr w)
+  · exact .inr (.inl ⟨(_, _), by simp, c⟩)
+
+theorem roots_bind_stmt : RootsBindStmt := by
+  refine ⟨root_binds _ _ ?_ ?_, root_binds _ _ ?_ ?_⟩
+  · intro H ids n hn
+    have : n = ⟨ids.1.length, Nat.lt_of_le_of_lt ids.2.2 (by decide)⟩ := Subtype.ext hn
+    rw [this]; rfl
+  · intro n m r s h; injection h with h1 h2; exact ⟨h1, h2⟩
+  · intro H ids n hn
+    have : n = ⟨ids.1.length, Nat.lt_of_le_of_lt ids.2.2 (by decide)⟩ := Subtype.ext hn
+    rw [this]; rfl
+  · intro n m r s h; injection h with h1 h2; exact ⟨h1, h2⟩
+
+/-! ## The statements are not vacuous
+
+Each binding statement fails without its collision case, equal inputs never
+count as a collision, and the unlawful codecs that reviews worry about are
+really excluded by `Lawful`. -/
+
+def zero32 : Hash32 := ⟨List.replicate 32 0, by decide⟩
+def constH : Bytes → Hash32 := fun _ => zero32
+
+theorem hashInput_constH (x y : HashInput) : hashInput constH x = hashInput constH y := rfl
+
+theorem collision_irrefl (H : Bytes → Hash32) (xs : List HashInput) : ¬ CollisionIn H xs xs := by
+  rintro ⟨p, hp, hne, -⟩
+  apply hne
+  induction xs with
+  | nil => cases hp
+  | cons x xs ih =>
+    rcases List.mem_cons.mp hp with rfl | h
+    · rfl
+    · exact ih h
+
+def emptyCoinbase (h : U64) : Transaction where
+  base := .coinbase ⟨h, ⟨[], by decide⟩, ⟨[], by decide⟩, by simp [coinbaseOutputsOk]⟩
+  witness := ⟨[], by decide⟩
+  countOk := rfl
+
+theorem wtxid_needs_collision :
+    ¬ ∀ (H : Bytes → Hash32) t₁ t₂, wtxid H t₁ = wtxid H t₂ → t₁ = t₂ := by
+  intro h
+  have := h constH (emptyCoinbase ⟨0, by decide⟩) (emptyCoinbase ⟨1, by decide⟩) rfl
+  injection this with this
+  injection this with this
+  injection this with this
+  exact absurd (congrArg Subtype.val this) (by decide)
+
+def oneAtom : Amount := ⟨⟨1, by decide⟩, by decide⟩
+
+def sampleSigned (i : U32) : SignedSpend where
+  genesisId := zero32
+  spend := ⟨⟨0, by decide⟩, ⟨[⟨⟨zero32, ⟨0, by decide⟩⟩, ⟨0, by decide⟩⟩], by decide⟩,
+    ⟨[.spendable ⟨oneAtom, zero32⟩], by decide⟩⟩
+  spent := ⟨[⟨oneAtom, zero32⟩], rfl⟩
+  totalInputAtoms := ⟨1, by decide⟩
+  feeAtoms := ⟨0, by decide⟩
+  inputIndex := i
+  scheme := .sha2_128s
+
+theorem message_needs_collision :
+    ¬ ∀ (H : Bytes → Hash32) (x y : SignedSpend), x.message H = y.message H → x = y := by
+  intro h
+  have e := h constH (sampleSigned ⟨0, by decide⟩) (sampleSigned ⟨1, by decide⟩)
+    (hashInput_constH _ _)
+  have : (⟨0, by decide⟩ : U32) = ⟨1, by decide⟩ := congrArg SignedSpend.inputIndex e
+  exact absurd (congrArg Subtype.val this) (by decide)
+
+theorem roots_need_collision :
+    ¬ ∀ (H : Bytes → Hash32) xs ys, txMerkleRoot H xs = txMerkleRoot H ys → xs = ys := by
+  intro h
+  have := h constH ⟨[zero32], by decide⟩ ⟨[zero32, zero32], by decide⟩ rfl
+  exact absurd (congrArg (fun x => x.1.length) this) (by decide)
+
+/-- `compactSize` without the shortest-form rule. -/
+def looseCompactSize : Codec U64 where
+  encode n := compactSizeBytes n.1
+  decode
+    | [] => none
+    | b :: rest =>
+      if b = 0xfd then compactSizeTail 2 0 rest
+      else if b = 0xfe then compactSizeTail 4 0 rest
+      else if b = 0xff then compactSizeTail 8 0 rest
+      else some (⟨b.toNat, Nat.lt_of_lt_of_le b.toNat_lt (by decide)⟩, rest)
+
+theorem loose_compactSize_not_lawful : ¬ Lawful looseCompactSize := by
+  intro h
+  exact absurd (h.encode_decode [0xfd, 0, 0] ⟨0, by decide⟩ [] rfl) (by decide)
+
+/-- A decoder that ignores a scheme byte would accept two encodings. -/
+def looseScheme : Codec SchemeId where
+  encode s := [s.byte]
+  decode
+    | [] => none
+    | b :: rest => if b = 0x02 then some (.shake_128s, rest) else some (.sha2_128s, rest)
+
+theorem loose_scheme_not_lawful : ¬ Lawful looseScheme := by
+  intro h
+  exact absurd (h.encode_decode [0x03] .sha2_128s [] rfl) (by decide)
+
+theorem bijection_needs_lawful :
+    ¬ ∀ {α : Type} (c : Codec α) bs a, c.decodeAll bs = some a ↔ bs = c.encode a := by
+  intro h
+  exact absurd ((h looseScheme [0x03] .sha2_128s).mp rfl) (by decide)
+
+theorem nbits_range_needs_canonical : ¬ ∀ n, 1 ≤ expand n ∧ expand n ≤ MAX_TARGET :=
+  fun h => absurd (h 0).1 (by decide)
+
+end WireCodec
