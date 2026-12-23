@@ -43,3 +43,31 @@ import ConsensusRules
 #print axioms ConsensusRules.six_equal_possible
 #print axioms ConsensusRules.monotone_needs_validity
 #print axioms ConsensusRules.template_needs_ceiling
+-- SpendSpec
+#print axioms ConsensusRules.Spend.spend_exact
+#print axioms ConsensusRules.Spend.block_exact
+#print axioms ConsensusRules.Spend.spend_conserves
+#print axioms ConsensusRules.Spend.block_conserves
+#print axioms ConsensusRules.Spend.chain_supply
+#print axioms ConsensusRules.Spend.no_double_spend
+#print axioms ConsensusRules.Spend.input_provenance
+#print axioms ConsensusRules.Spend.created_fresh
+#print axioms ConsensusRules.Spend.key_binding
+#print axioms ConsensusRules.Spend.wrong_key_rejects
+#print axioms ConsensusRules.Spend.cross_scheme_rejects
+-- SpendSpec non-vacuity (L-261216-qzii)
+#print axioms ConsensusRules.Spend.vectors_expected
+#print axioms ConsensusRules.Spend.maturity_reached
+#print axioms ConsensusRules.Spend.txA_accepted
+#print axioms ConsensusRules.Spend.cbEmpty_accepted
+#print axioms ConsensusRules.Spend.spend_exact_nonvacuous
+#print axioms ConsensusRules.Spend.block_exact_nonvacuous
+#print axioms ConsensusRules.Spend.spend_conserves_nonvacuous
+#print axioms ConsensusRules.Spend.block_conserves_nonvacuous
+#print axioms ConsensusRules.Spend.chain_supply_nonvacuous
+#print axioms ConsensusRules.Spend.no_double_spend_nonvacuous
+#print axioms ConsensusRules.Spend.input_provenance_nonvacuous
+#print axioms ConsensusRules.Spend.created_fresh_nonvacuous
+#print axioms ConsensusRules.Spend.key_binding_nonvacuous
+#print axioms ConsensusRules.Spend.wrong_key_rejects_nonvacuous
+#print axioms ConsensusRules.Spend.cross_scheme_rejects_nonvacuous

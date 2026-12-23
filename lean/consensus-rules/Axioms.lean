@@ -32,7 +32,18 @@ def lockedTriples : List (Name × Name × Name) := [
   (`ConsensusRules.asert_height_antitone, `ConsensusRules.AsertHeightAntitoneStmt, `ConsensusRules.AsertSpec),
   (`ConsensusRules.timestamps_monotone, `ConsensusRules.TimestampsMonotoneStmt, `ConsensusRules.AsertSpec),
   (`ConsensusRules.template_timestamp_valid, `ConsensusRules.TemplateTimestampValidStmt, `ConsensusRules.AsertSpec),
-  (`ConsensusRules.no_seven_equal_timestamps, `ConsensusRules.NoSevenEqualTimestampsStmt, `ConsensusRules.AsertSpec)]
+  (`ConsensusRules.no_seven_equal_timestamps, `ConsensusRules.NoSevenEqualTimestampsStmt, `ConsensusRules.AsertSpec),
+  (`ConsensusRules.Spend.spend_exact, `ConsensusRules.Spend.SpendExactStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.block_exact, `ConsensusRules.Spend.BlockExactStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.spend_conserves, `ConsensusRules.Spend.SpendConservesStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.block_conserves, `ConsensusRules.Spend.BlockConservesStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.chain_supply, `ConsensusRules.Spend.ChainSupplyStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.no_double_spend, `ConsensusRules.Spend.NoDoubleSpendStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.input_provenance, `ConsensusRules.Spend.InputProvenanceStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.created_fresh, `ConsensusRules.Spend.CreatedFreshStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.key_binding, `ConsensusRules.Spend.KeyBindingStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.wrong_key_rejects, `ConsensusRules.Spend.WrongKeyRejectsStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.cross_scheme_rejects, `ConsensusRules.Spend.CrossSchemeRejectsStmt, `ConsensusRules.SpendSpec)]
 
 /-- Locked statements that are not a locked predicate applied to one locked
 definition (`AsertRangeFor asertNextTarget`), each with the reason it needs no
