@@ -434,6 +434,17 @@ class TestQuicknetVerificationAndRejections(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         self.assertEqual(json.loads(proc.stdout)["randomness"], expected_randomness)
 
+        # A launch script sees only the exit code, so check it on a failure too.
+        proc = subprocess.run(
+            [sys.executable, str(script_path), "--round", str(round_num + 1), "--signature", sig_hex],
+            text=True,
+            capture_output=True,
+            check=False,
+            env=env,
+        )
+        self.assertEqual(proc.returncode, 1)
+        self.assertEqual(proc.stdout, "")
+
     def test_flipped_bits_in_signature_fail(self) -> None:
         round_num, sig_hex, _ = REAL_QUICKNET_ROUNDS[2]  # round 1000
         sig_bytes = bytes.fromhex(sig_hex)
@@ -563,6 +574,19 @@ class TestQuicknetVerificationAndRejections(unittest.TestCase):
                 self.assertNotEqual(code, 0)
                 self.assertIn("Error:", stderr)
 
+        # Round 1,000,000 has S_bit == 0, so clearing C_bit leaves the same point. Accepting it
+        # would give one signature a second encoding, and so a second randomness.
+        r1m_round, r1m_sig_hex, _ = REAL_QUICKNET_ROUNDS[4]
+        r1m_bytes = bytes.fromhex(r1m_sig_hex)
+        self.assertEqual(r1m_bytes[0] & 0xE0, 0x80)
+        no_c_bit = bytes([r1m_bytes[0] & 0x1F]) + r1m_bytes[1:]
+        code, stdout, stderr = self._run_cli(
+            ["--round", str(r1m_round), "--signature", no_c_bit.hex()]
+        )
+        self.assertNotEqual(code, 0)
+        self.assertEqual(stdout, "")
+        self.assertIn("compression flag", stderr)
+
         # `0xE0` with all-zero body and `0xC0` (infinity flag) with non-zero coordinate bits:
         for bad_inf_g1 in (
             bytes([0xE0]) + b"\x00" * 47,
@@ -688,6 +712,17 @@ class TestQuicknetVerificationAndRejections(unittest.TestCase):
                 self.assertEqual(stdout, "")
                 self.assertIn("Error:", stderr)
                 self.assertNotIn("Traceback", stderr)
+
+        # Spellings of 1000 with round 1000's own signature: only the round parser can refuse them.
+        sig_1000 = REAL_QUICKNET_ROUNDS[2][1]
+        for bad_round in ("1_000", "+1000", " 1000", "1000\n", "0" * 5000 + "1000", "9" * 5000):
+            with self.subTest(bad_round=bad_round[:10]):
+                code, stdout, stderr = self._run_cli(
+                    ["--round", bad_round, "--signature", sig_1000]
+                )
+                self.assertNotEqual(code, 0)
+                self.assertEqual(stdout, "")
+                self.assertIn("invalid round number", stderr)
 
         # Confirm drand.py contains no network imports and no signing/keygen functions.
         src = (Path(__file__).resolve().parent / "drand.py").read_text(encoding="utf-8")

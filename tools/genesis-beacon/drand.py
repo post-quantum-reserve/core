@@ -963,7 +963,8 @@ def core_verify_min_sig(
     return c1 == c2
 
 
-_STRICT_UINT_RE = re.compile(r"^[0-9]+$")
+# 2^64 - 1 has 20 digits. The bound also keeps `int()` below its own digit limit.
+_STRICT_UINT_RE = re.compile(r"^[0-9]{1,20}$")
 _STRICT_HEX_RE = re.compile(r"^[0-9a-fA-F]+$")
 
 
@@ -976,7 +977,7 @@ def _parse_round_number(raw_round: str | int) -> int:
         round_num = raw_round
     elif isinstance(raw_round, str):
         if not _STRICT_UINT_RE.fullmatch(raw_round):
-            raise DrandVerificationError(f"invalid round number {raw_round!r}: expected base-10 digits")
+            raise DrandVerificationError(f"invalid round number {raw_round!r}: expected 1 to 20 base-10 digits")
         round_num = int(raw_round, 10)
     else:
         raise DrandVerificationError("round must be an integer or base-10 digit string")

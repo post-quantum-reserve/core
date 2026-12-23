@@ -1255,7 +1255,7 @@ def format_markdown_report(report: dict[str, Any]) -> str:
     lines.append(
         f"- Chosen safe round upper bound: M = 2^{q1['safe_upper_bound_bits']} "
         f"({q1['safe_upper_bound']:,}) [assumed]. Why: clean even power of two giving "
-        f"{format_1dp(headroom_cons_dec)}x headroom over the 500-year consensus-valid L1 digest max "
+        f"{format_1dp(headroom_cons_dec)}x headroom over the {q1['years']}-year consensus-valid L1 digest max "
         f"(covering orphaned forks, mempool relay, off-consensus 0x40..0x4F transcripts, and "
         f"multi-millennium life), {format_1dp(headroom_wire_dec)}x over the 4,096-tx wire ceiling "
         f"({q1['l1_wire_ceiling_distinct_total']:,}), and {format_1dp(headroom_slh_dec)}x even when "

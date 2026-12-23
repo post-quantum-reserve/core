@@ -488,6 +488,7 @@ class TestUntrustedVerdicts(unittest.TestCase):
             {"inputs": 0, "spendable_outputs": 1},
             {"inputs": 1025, "spendable_outputs": 1},
             {"inputs": 1, "spendable_outputs": -5, "burn_payloads": [0]},
+            {"inputs": 1, "spendable_outputs": -1, "burn_payloads": [0, 0]},
             {"inputs": 1, "spendable_outputs": 1025},
             {"inputs": 1, "burn_payloads": [-3]},
             {"inputs": 1, "burn_payloads": [81]},
