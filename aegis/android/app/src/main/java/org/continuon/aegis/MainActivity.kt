@@ -335,6 +335,7 @@ class MainActivity : Activity() {
         gap()
         button("Scan payment from wallet") { go { scan(Purpose.Psbt) } }
         button("Paste or open a PSBT") { go { paste() } }
+        button("Create a payment") { go { pay() } }
         button("Receive") { go { receive() } }
         button("Exposed keys") { exposed() }
         button("Payments and holds") { go { approvals() } }
@@ -550,13 +551,16 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------ Summary (§6)
 
-    private fun summary(psbt: ByteArray, intended: String): Unit = page {
+    internal fun summary(psbt: ByteArray, intended: String): Unit = page {
         val s = Aegis.check(psbt, intended)
         val decision = s.getString("decision")
         title(decision)
         val findings = s.optJSONArray("findings") ?: JSONArray()
         for (i in 0 until findings.length()) text(findings.getString(i), color = Ui.decisionColor(decision))
-        if (s.optBoolean("tampering")) {
+        val built = built(intended)
+        if (built && decision == "REJECT") {
+            text("Something changed since this phone built the payment, such as a payee you removed or a change address your wallet used meanwhile. Build it again.", color = Ui.RED)
+        } else if (s.optBoolean("tampering")) {
             text(TAMPERING, color = Ui.RED)
             saveEvidence(psbt, s, "tampering")
         }
@@ -595,6 +599,7 @@ class MainActivity : Activity() {
         if (!s.isNull("release_time")) {
             text("If you confirm, the payment is held until ${Ui.time(s.getLong("release_time"))}. You can cancel it any time before then.", color = Ui.AMBER)
         }
+        conflicts(s)
         leftBehind(s)
         if (!s.isNull("relay_error")) text(s.getString("relay_error"), color = Ui.RED)
         text("Inputs", bold = true)
@@ -605,23 +610,26 @@ class MainActivity : Activity() {
         }
         text("txid ${s.getString("txid")}", mono = true, size = 11f)
         gap()
-        text("Optional: the payment you meant to make. A different amount or payee is then REJECT.", size = 13f)
-        val payee = edit("Payee name", intendedField(intended, "payee"))
-        val amount = edit("Amount in sats", intendedField(intended, "sats"), number = true)
         // The intent as typed now, or null with the reason it is not usable.
-        fun typed(): Pair<String?, String?> {
-            val name = payee.text.toString().trim()
-            val sats = amount.text.toString().trim()
-            if (name.isEmpty() && sats.isEmpty()) return "" to null
-            val n = sats.toLongOrNull()
-            if (name.isEmpty() || n == null || n <= 0) return null to "Give both a payee name and a whole, positive amount in sats, or clear both."
-            return JSONObject().put("payee", name).put("sats", n).toString() to null
-        }
-        button("Check against this amount") {
-            val (i, why) = typed()
-            if (i == null) return@button toast(why!!)
-            stack.removeLast()
-            go { summary(psbt, i) }
+        var typed: () -> Pair<String?, String?> = { intended to null }
+        if (!built) {
+            text("Optional: the payment you meant to make. A different amount or payee is then REJECT.", size = 13f)
+            val payee = edit("Payee name", intendedField(intended, "payee"))
+            val amount = edit("Amount in sats", intendedField(intended, "sats"), number = true)
+            typed = typed@{
+                val name = payee.text.toString().trim()
+                val sats = amount.text.toString().trim()
+                if (name.isEmpty() && sats.isEmpty()) return@typed "" to null
+                val n = sats.toLongOrNull()
+                if (name.isEmpty() || n == null || n <= 0) return@typed null to "Give both a payee name and a whole, positive amount in sats, or clear both."
+                JSONObject().put("payee", name).put("sats", n).toString() to null
+            }
+            button("Check against this amount") {
+                val (i, why) = typed()
+                if (i == null) return@button toast(why!!)
+                stack.removeLast()
+                go { summary(psbt, i) }
+            }
         }
         gap()
         val canConfirm = (decision == "MATCH" || decision == "WAIT") && s.isNull("relay_error")
@@ -636,8 +644,12 @@ class MainActivity : Activity() {
                 else -> synced(Aegis.DATED, true) { confirm(psbt, intended, decision) }
             }
         }
-        button("Not what I intended") { notIntended(psbt, s) }
+        button("Not what I intended") { if (built) resetHome() else notIntended(psbt, s) }
     }
+
+    /** Built on this phone (§3.5): the instruction is what the owner entered
+     * for it, and no computer took part. Another amount is another payment. */
+    private fun built(intended: String) = intended.isNotEmpty() && JSONObject(intended).has("script")
 
     private fun intendedField(intended: String, k: String): String =
         if (intended.isEmpty()) "" else JSONObject(intended).opt(k)?.toString() ?: ""
@@ -657,7 +669,7 @@ class MainActivity : Activity() {
                 Reminders.scheduleAll(this)
                 reset { held(txid) }
             }
-            "refused" -> refused(r, psbt)
+            "refused" -> if (built(intended)) replace { summary(psbt, intended) } else refused(r, psbt)
             else -> toast(errorText(r, "Not confirmed."))
         }
     }
@@ -728,6 +740,11 @@ class MainActivity : Activity() {
         val ui = Ui(this)
         ui.title("Scan this with your signer")
         ui.text("Only this PSBT goes to the signer. Check the signer's screen shows the same payee address and amount.")
+        val list = Aegis.view().optJSONArray("approvals") ?: JSONArray()
+        val approval = (0 until list.length()).map { list.getJSONObject(it) }.find { it.getString("txid") == txid }
+        ui.brief(approval?.optJSONArray("brief"))
+        // A transfer to yourself records no debit.
+        approval?.getLong("debit")?.takeIf { it > 0 }?.let { ui.text("Total leaving the wallet, with the fee: ${Ui.sats(it)}") }
         val img = ImageView(this)
         ui.add(img, ui.dp(360))
         val d = QrDisplay(img)
@@ -751,7 +768,7 @@ class MainActivity : Activity() {
             saveEvidence(returned, r, "signed-return")
         }
         if (decision != "MATCH" || r.isNull("tx")) {
-            text("Do not broadcast it. If the signer returned a transaction other than the one you approved, spend the affected coins to one of your own addresses in a fresh, checked payment.", color = Ui.RED)
+            text(r.optString("advice", "Do not broadcast it."), color = Ui.RED)
             return@page
         }
         if (!r.isNull("unsaved_note")) text(r.getString("unsaved_note"), color = Ui.RED)
@@ -772,7 +789,7 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------ Payments and holds (§5.6)
 
-    private fun approvals(): Unit = page {
+    internal fun approvals(): Unit = page {
         val now = Aegis.now()
         title("Payments and holds")
         val view = Aegis.view()
@@ -785,13 +802,8 @@ class MainActivity : Activity() {
         for (i in 0 until a.length()) {
             val p = a.getJSONObject(i)
             val txid = p.getString("txid")
-            val brief = p.optJSONArray("brief") ?: JSONArray()
             gap()
-            for (j in 0 until brief.length()) {
-                val b = brief.getJSONObject(j)
-                text("${b.getString("name")}: ${Ui.sats(b.getLong("sats"))}", bold = true)
-                text(b.getString("address"), mono = true, size = 13f)
-            }
+            brief(p.optJSONArray("brief"))
             text("Debit ${Ui.sats(p.getLong("debit"))} · confirmed ${Ui.time(p.getLong("confirmed_at"))}", size = 13f)
             if (p.getString("status") == "held") {
                 val release = p.getLong("release_at")
@@ -829,7 +841,7 @@ class MainActivity : Activity() {
     }
 
     /** Recheck a previously exposed approval against current rules and chain. */
-    private fun reshow(txid: String) = synced(FRESH, false) { showAgain(txid) }
+    internal fun reshow(txid: String) = synced(FRESH, false) { showAgain(txid) }
 
     private fun showAgain(txid: String) {
         val chain = Aegis.chainJson() ?: return toast("Sync the chain first.")
