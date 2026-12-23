@@ -329,7 +329,6 @@ fn default_report_leaks_no_keys_fingerprints_paths_or_payee_names_and_neither_le
                 cooling_off: DAY,
                 cap: Some(90_000),
                 day_cap: None,
-                day_cap: None,
                 month_cap: None,
             },
         ],
