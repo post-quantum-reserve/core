@@ -8,26 +8,37 @@ import javax.crypto.spec.SecretKeySpec
 
 /**
  * Stands in for the app's Vault.kt, which needs the Android Keystore: the
- * same members with plain files, a software key and no owner's unlock.
+ * same members with plain files, a software key and no owner's unlock. [fault]
+ * makes writes fail: "refused" stores nothing, "landed" stores the bytes but
+ * reports a failure, and ready() finds them, as the real one does.
  */
 class Vault(context: Context) {
+    companion object { var fault: String? = null }
     class Loaded(val config: ByteArray?, val ledger: ByteArray?)
 
     private val config = File(context.filesDir, "config")
     private val ledger = File(context.filesDir, "ledger")
     private val key = SecretKeySpec(ByteArray(32) { 7 }, "AES")
     private var generation = 0L
+    private var landed = false
 
     fun load() = if (config.exists()) Loaded(config.readBytes(), ledger.readBytes()) else Loaded(null, null)
     fun currentGeneration() = generation
-    fun ready() = true
+    fun ready(): Boolean {
+        if (landed) generation++
+        landed = false
+        return true
+    }
     fun recover(signer: Signature, chain: String, reopened: () -> Boolean): Unit = error("not used here")
 
     inner class Writer(@Suppress("UNUSED_PARAMETER") authed: Signature?) : Native.Sink {
         val error: String? = null
         override fun write(config: ByteArray, configChanged: Boolean, ledger: ByteArray): Boolean {
+            if (fault == "refused") return false
             this@Vault.config.writeBytes(config)
             this@Vault.ledger.writeBytes(ledger)
+            landed = fault == "landed"
+            if (landed) return false
             generation++
             return true
         }
