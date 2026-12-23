@@ -109,6 +109,7 @@ fn extra(a: &ApprovalRecord, exposed: bool) -> Extra {
         relay: exposed.then(|| psbt_bytes(&a.txid)),
         approved: exposed.then(|| approved(&a.txid)),
         brief: vec![],
+        is_move: exposed,
     }
 }
 

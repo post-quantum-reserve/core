@@ -402,6 +402,9 @@ pub struct Extra {
     pub relay: Option<Vec<u8>>,
     pub approved: Option<Approved>,
     pub brief: Vec<BriefLine>,
+    /// A move built on this phone (§4.6). Written only when set, so an older
+    /// record reads as not one.
+    pub is_move: bool,
 }
 
 /// One output to a payee or to a receive address of the account, for the owner
@@ -656,7 +659,7 @@ fn txout_parse(v: &Value) -> R<TxOut> {
 }
 
 fn extra_json(e: &Extra) -> Value {
-    json!({
+    let mut v = json!({
         "txid": txid_display(&e.txid),
         "psbt": hex(&e.psbt),
         "relay": e.relay.as_ref().map(|r| hex(r)),
@@ -666,7 +669,11 @@ fn extra_json(e: &Extra) -> Value {
             "fee_cap": a.fee_cap().to_string(),
         })),
         "brief": e.brief.iter().map(|b| json!({"name": b.name, "sats": b.sats, "address": b.address})).collect::<Vec<_>>(),
-    })
+    });
+    if e.is_move {
+        v["move"] = json!(true);
+    }
+    v
 }
 
 fn extra_parse(v: &Value) -> R<Extra> {
@@ -709,6 +716,10 @@ fn extra_parse(v: &Value) -> R<Extra> {
                 })
             })
             .collect::<R<_>>()?,
+        is_move: match o.get("move") {
+            None => false,
+            Some(m) => m.as_bool().ok_or("move: not a boolean")?,
+        },
     })
 }
 

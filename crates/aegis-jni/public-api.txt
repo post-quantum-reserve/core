@@ -141,6 +141,7 @@ pub struct aegis_jni::codec::Extra
 pub aegis_jni::codec::Extra::approved: core::option::Option<aegis_check::signed::Approved>
 pub aegis_jni::codec::Extra::brief: alloc::vec::Vec<aegis_jni::codec::BriefLine>
 pub aegis_jni::codec::Extra::cancel_only: bool
+pub aegis_jni::codec::Extra::is_move: bool
 pub aegis_jni::codec::Extra::psbt: alloc::vec::Vec<u8>
 pub aegis_jni::codec::Extra::relay: core::option::Option<alloc::vec::Vec<u8>>
 pub aegis_jni::codec::Extra::txid: aegis_check::rules::Txid

@@ -722,7 +722,11 @@ class MainActivity : Activity() {
 
     private fun refused(r: JSONObject, proposal: ByteArray? = null) {
         val reasons = r.optJSONArray("findings")?.join(" ") ?: errorText(r)
-        if (r.optBoolean("tampering")) {
+        if (r.optBoolean("built") && r.optBoolean("tampering")) {
+            // §3.5: no computer took part. It may have reached the network already.
+            AlertDialog.Builder(this).setTitle("Payment refused")
+                .setMessage("Something changed since this phone built the payment, such as a payee you removed or a new address of yours that your wallet used since. If your signer already signed it, check whether it reached the network before you pay again.\n$reasons").setPositiveButton("OK", null).show()
+        } else if (r.optBoolean("tampering")) {
             saveEvidence(proposal ?: unhex(r.getString("proposal")), r, "tampering")
             AlertDialog.Builder(this).setTitle("Payment refused")
                 .setMessage("$TAMPERING\n$reasons").setPositiveButton("OK", null).show()

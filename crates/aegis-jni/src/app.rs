@@ -579,7 +579,7 @@ fn hold(reason: &str) -> Value {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action<'a> {
     /// With the decision the owner was shown, if known.
-    Confirm(Option<&'a str>),
+    Confirm { shown: Option<&'a str>, is_move: bool },
     Release,
     Redisplay,
 }
@@ -1329,7 +1329,7 @@ impl App {
         if let Err(v) = self.observe(sink, chain, now) {
             return v;
         }
-        self.submit(sink, psbt, chain, now, intended, Action::Confirm(shown))
+        self.submit(sink, psbt, chain, now, intended, Action::Confirm { shown, is_move: false })
     }
 
     fn cancel_only(&self, txid: &Txid) -> bool {
@@ -1421,8 +1421,15 @@ impl App {
         if !matches!(decoded(&psbt), Ok(p) if p.txid == txid) {
             return hold("Stored payment differs from the approval.");
         }
-        let mut result = self.submit(sink, &psbt, chain, now, a.intended.clone(), action);
-        if result["tampering"] == true {
+        let intended = a.intended.clone();
+        // Of the payments, only one built on the phone (§3.5) names its exact
+        // script. No computer took part in it or in a move (§4.6), so there is
+        // no evidence to keep.
+        let built = extra.is_move || intended.as_ref().is_some_and(|i| i.script.is_some());
+        let mut result = self.submit(sink, &psbt, chain, now, intended, action);
+        if built && result["result"] == "refused" {
+            result["built"] = json!(true);
+        } else if result["tampering"] == true {
             // The activity has no copy of this proposal after restart. Return
             // only the rejected wallet bytes for local §7 evidence.
             result["proposal"] = json!(hex(&psbt));
@@ -1460,7 +1467,7 @@ impl App {
         let existing = self.state.approval(&p.txid);
         // A HOLD or REJECT is refused below as usual; this catches a
         // confirmable decision that is not the one the owner saw.
-        if let Action::Confirm(Some(shown)) = action {
+        if let Action::Confirm { shown: Some(shown), .. } = action {
             if matches!(s.decision, Decision::Matched | Decision::Wait)
                 && shown != describe::decision_name(s.decision)
             {
@@ -1475,7 +1482,7 @@ impl App {
             }
         }
         if existing.is_none() {
-            if !matches!(action, Action::Confirm(_)) {
+            if !matches!(action, Action::Confirm { .. }) {
                 return hold("Missing approval.");
             }
             extras.push(Extra {
@@ -1485,6 +1492,7 @@ impl App {
                 relay: None,
                 approved: None,
                 brief: brief(&s),
+                is_move: matches!(action, Action::Confirm { is_move: true, .. }),
             });
         }
         let Some(extra) = extras.iter_mut().find(|e| e.txid == p.txid) else {
@@ -1495,7 +1503,7 @@ impl App {
         }
         let already_held = existing.is_some_and(|a| a.status == Status::Held);
         let prepared =
-            if s.decision == Decision::Matched && !(already_held && matches!(action, Action::Confirm(_))) {
+            if s.decision == Decision::Matched && !(already_held && matches!(action, Action::Confirm { .. })) {
                 let relay = match signing_qr(&ctx, psbt, &chain.txs) {
                     Ok(r) => r,
                     Err(e) => return json!({"result": "error", "error": e}),
@@ -1525,7 +1533,7 @@ impl App {
             Action::Release => st.release(c, ext, &p).map(Confirmed::Show),
             // State::confirm rechecks existing released approvals without
             // committing or reserving them again.
-            Action::Confirm(_) | Action::Redisplay => st.confirm(c, ext, &p),
+            Action::Confirm { .. } | Action::Redisplay => st.confirm(c, ext, &p),
         });
         match result {
             Ok(Confirmed::Held { txid, release_at }) => json!({

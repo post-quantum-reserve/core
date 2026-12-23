@@ -2261,6 +2261,45 @@ fn a_payment_replaced_on_chain_holds_no_coins_back() {
     assert_eq!(r["result"], "ok", "{r}");
 }
 
+/// The chain once a transaction paid the change address 1/0 is known.
+fn change_used(now: u64, funding: &Tx) -> aegis_jni::codec::ChainInput {
+    let mut c = synced_wallet(now, funding);
+    c.chain.used.push(unhex(C0.1).unwrap());
+    c.highest_used.internal = Some(0);
+    c
+}
+
+/// A refusal after the build is no sign of a bad computer: the payment's own
+/// transaction makes its change address a used one. A wallet's payment still
+/// comes back as evidence.
+#[test]
+fn a_built_payment_refused_later_gives_no_evidence_against_the_computer() {
+    let funding = wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0).2;
+    let c = synced_wallet(NOW, &funding);
+    for (built, hold) in [(true, false), (true, true), (false, false), (false, true)] {
+        let (mut app, mut m) = enrolled();
+        let r = app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW - 3600, NOW - 7200, UNUSED);
+        assert_eq!(r["result"], "ok", "{r}");
+        let mut ask = request(30_000, "2", false, false);
+        if hold {
+            ask = ask.replace("Alice", "Bob").replace(ALICE_SCRIPT, BOB_SCRIPT);
+        }
+        let b = app.build(&ask, &c, NOW);
+        // A scanned payment can have a typed payee and amount, but no exact address.
+        let mut intended = aegis_jni::app::parse_intended(&b["intended"].to_string()).unwrap().unwrap();
+        intended.script = intended.script.filter(|_| built);
+        let psbt = unhex(b["psbt"].as_str().unwrap()).unwrap();
+        let r = app.confirm_shown(&mut m, &psbt, &c, NOW, Some(intended), Some(if hold { "WAIT" } else { "MATCH" }));
+        assert_eq!(r["result"], if hold { "held" } else { "show" }, "{r}");
+        let id = r["txid"].as_str().unwrap().to_string();
+        let t = if hold { NOW + DAY + 3600 } else { NOW + 600 };
+        let after = change_used(t, &funding);
+        let r = if hold { app.release(&mut m, &id, &after, t) } else { app.redisplay(&mut m, &id, &after, t) };
+        assert_eq!((&r["result"], &r["decision"]), (&Value::from("refused"), &Value::from("REJECT")), "{r}");
+        assert_eq!((r["built"] == true, r["proposal"].is_string()), (built, !built), "{r}");
+    }
+}
+
 /// Nothing is built on a chain that was never synced, or beyond what the
 /// signer's QR can carry (4 MiB).
 #[test]
@@ -2491,6 +2530,32 @@ fn a_refused_move_keeps_the_checks_warning() {
     later.wallet.as_mut().unwrap().paths.push((Chain::External, 2));
     let r = app.confirm_as(&mut m, &psbt, &later, NOW, MOVE, "MATCH");
     assert_eq!((&r["result"], &r["decision"], &r["tampering"]), (&Value::from("refused"), &Value::from("REJECT"), &Value::from(true)), "{r}");
+}
+
+/// A released move, sent and then seen at 0/2 by a sync, is refused when its QR
+/// is shown again, also after a restart. No computer took part, so nothing is
+/// kept as evidence. The same transfer scanned from a wallet still is.
+#[test]
+fn a_released_move_refused_later_gives_no_evidence_against_the_computer() {
+    for (how, built) in [(MOVE, true), ("", false)] {
+        let (mut app, mut m) = enrolled();
+        let c = synced_wallet(NOW, &wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0).2);
+        app.public_keys.push(unhex(R0.1).unwrap());
+        let psbt = psbt_of(&app.build(&move_request(R0.1, "2", false), &c, NOW));
+        let r = app.confirm_as(&mut m, &psbt, &c, NOW, how, "MATCH");
+        assert_eq!(r["result"], "show", "{r}");
+        let id = r["txid"].as_str().unwrap().to_string();
+        let mut later = c.clone();
+        let to = parse_descriptor(DESCRIPTOR, Network::Mainnet).unwrap().derive(Chain::External, 2).unwrap();
+        later.chain.used.push(to.script);
+        later.wallet.as_mut().unwrap().paths.push((Chain::External, 2));
+        for _ in 0..2 {
+            let r = app.redisplay(&mut m, &id, &later, NOW);
+            assert_eq!((&r["result"], &r["decision"], &r["tampering"]), (&Value::from("refused"), &Value::from("REJECT"), &Value::from(true)), "{r}");
+            assert_eq!((r["built"] == true, r["proposal"].is_string()), (built, !built), "{r}");
+            app = reopen(&m);
+        }
+    }
 }
 
 #[test]

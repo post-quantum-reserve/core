@@ -10,7 +10,7 @@ use aegis_check::psbt::{decode, DecodeResult};
 use aegis_check::rules::OutPoint;
 use serde_json::{json, Value};
 
-use super::{decimal, parse_intended, App, Sink, MAX_SIGNER_BYTES, R};
+use super::{decimal, parse_intended, Action, App, Sink, MAX_SIGNER_BYTES, R};
 use crate::codec::{hex, unhex, ChainInput};
 use crate::describe;
 
@@ -107,7 +107,10 @@ impl App {
         if v["decision"] != "MATCH" {
             return json!({"result": "refused", "decision": v["decision"], "findings": v["findings"], "tampering": v["tampering"] == true});
         }
-        self.confirm_shown(sink, psbt, chain, now, None, Some(shown))
+        if let Err(v) = self.observe(sink, chain, now) {
+            return v;
+        }
+        self.submit(sink, psbt, chain, now, None, Action::Confirm { shown: Some(shown), is_move: true })
     }
 
     /// What the checker cannot know. An address that another approval reserves
