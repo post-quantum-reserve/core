@@ -104,10 +104,10 @@ pub fn bech32_encode(hrp: &str, data: &[u8], variant: Variant) -> Option<String>
     s.push_str(hrp);
     s.push('1');
     for d in data {
-        s.push(CHARSET[*d as usize] as char);
+        s.push(*CHARSET.get(*d as usize)? as char);
     }
     for i in 0..6 {
-        s.push(CHARSET[((pm >> (5 * (5 - i))) & 31) as usize] as char);
+        s.push(*CHARSET.get(((pm >> (5 * (5 - i))) & 31) as usize)? as char);
     }
     Some(s)
 }
@@ -130,7 +130,7 @@ pub fn bech32_decode(s: &str) -> Option<(String, Vec<u8>, Variant)> {
     if sep == 0 || sep + 7 > b.len() {
         return None;
     }
-    let (hrp, rest) = (&b[..sep], &b[sep + 1..]);
+    let (hrp, rest) = (b.get(..sep)?, b.get(sep + 1..)?);
     let mut data = Vec::with_capacity(rest.len());
     for c in rest {
         data.push(CHARSET.iter().position(|x| x == c)? as u8);
@@ -185,7 +185,7 @@ fn witness_program(script: &[u8]) -> Option<(u8, &[u8])> {
     {
         return None;
     }
-    Some((version, &script[2..]))
+    Some((version, script.get(2..)?))
 }
 
 fn segwit_address(hrp: &str, version: u8, program: &[u8]) -> Option<String> {
@@ -253,6 +253,7 @@ fn base58check(version: u8, payload: &[u8]) -> String {
         s.push('1');
     }
     for d in digits.iter().rev() {
+        #[allow(clippy::indexing_slicing, reason = "every digit is a remainder mod 58")]
         s.push(B58[*d as usize] as char);
     }
     s
@@ -304,7 +305,8 @@ pub fn base58check_decode(s: &str) -> Option<(u8, Vec<u8>)> {
     if sha256d(body)[..4] != *check {
         return None;
     }
-    Some((body[0], body[1..].to_vec()))
+    let (version, payload) = body.split_first()?;
+    Some((*version, payload.to_vec()))
 }
 
 /// Decode a Base58Check P2PKH or P2SH address for `network` into its output
@@ -358,8 +360,8 @@ pub fn decode_address(network: Network, addr: &str) -> Option<Vec<u8>> {
 pub fn address(network: Network, script: &[u8]) -> Option<String> {
     let (pkh, sh) = network.base58_versions();
     match script_kind(script) {
-        ScriptKind::P2pkh => Some(base58check(pkh, &script[3..23])),
-        ScriptKind::P2sh => Some(base58check(sh, &script[2..22])),
+        ScriptKind::P2pkh => script.get(3..23).map(|h| base58check(pkh, h)),
+        ScriptKind::P2sh => script.get(2..22).map(|h| base58check(sh, h)),
         _ => witness_program(script).and_then(|(v, p)| segwit_address(network.hrp(), v, p)),
     }
 }

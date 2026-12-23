@@ -90,5 +90,8 @@ class Ui(private val ctx: Context) {
         }
 
         fun sats(v: Long): String = "%,d sats (%s BTC)".format(v, "%d.%08d".format(v / 100_000_000, v % 100_000_000))
+
+        /** An amount from Rust as decimal digits: a server's made-up ones can be past a Long. */
+        fun sats(v: String): String = v.toLongOrNull()?.let { sats(it) } ?: "$v sats"
     }
 }

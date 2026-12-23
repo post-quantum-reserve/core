@@ -280,13 +280,19 @@ fn derivation_faults_on_second_identical_payee_or_change_output_report_output_on
 ///   outputs pay 50,000 sats to `payee_s` and 149,000 sats to `change0`
 ///   (`out_sum = 199_000`, `fee = 1_000` sats <= `fee_limit = min(20 * 209, 50_000) = 4_180`,
 ///   `debit = 200_000 - 149_000 = 51_000` sats <= 500,000).
-/// - `duplicate_findings` runs before `input_findings` and emits `DuplicateInput(op)`
-///   at `Input(0)` and `Input(1)`; `input_findings` emits `SighashNotAllowed(op)`
-///   at `Input(1)` only.
+/// - The owner intended 49,999 sats, so `IntendedAmountMismatch` is raised at `Payment`.
+/// - Lean's `findings` lists `intendedFindings`, then `duplicateFindings`, then each input's
+///   `inputFindings`: `DuplicateInput(op)` at `Input(0)` and `Input(1)`, then
+///   `SighashNotAllowed(op)` at `Input(1)` only.
 #[test]
 fn duplicate_outpoint_with_bad_sighash_on_second_input_only() {
     let payee_s = p2wpkh_script(0xac, 0);
-    let ctx = base_context(vec![enrolled_payee("Alice", payee_s.clone())]);
+    let mut ctx = base_context(vec![enrolled_payee("Alice", payee_s.clone())]);
+    ctx.intended = Some(Intended {
+        payee: "Alice".into(),
+        amount: 49_999,
+        script: None,
+    });
     let ext0 = derived_key(Chain::External, 0);
     let change0 = derived_key(Chain::Internal, 0);
 
@@ -311,6 +317,10 @@ fn duplicate_outpoint_with_bad_sighash_on_second_input_only() {
     assert_eq!(
         located_findings(&ctx, &p),
         vec![
+            (
+                Place::Payment,
+                Finding::IntendedAmountMismatch("Alice".into()),
+            ),
             (Place::Input(0), Finding::DuplicateInput(op)),
             (Place::Input(1), Finding::DuplicateInput(op)),
             (Place::Input(1), Finding::SighashNotAllowed(op)),
@@ -359,8 +369,8 @@ fn two_forbidden_keys_on_output_zero_and_none_on_identical_output_one() {
 /// Hand arithmetic (`clock = min(now, mtp) = 5_000_000`, `DAY = 86_400`,
 /// `30 * DAY = 2_592_000`):
 /// - Payee book has three entries:
-///   - `payees[0]` ("Shop", `shop_s0`): `cap = 100_000`, `day_cap = 60_000`, `month_cap = 500_000`
-///   - `payees[1]` ("Shop", `shop_s1`): `cap = 40_000`,  `day_cap = 200_000`, `month_cap = 110_000`
+///   - `payees[0]` ("Shop", `shop_s0`): `cap = 100_000`, `day_cap = 60_000`, `month_cap = 120_000`
+///   - `payees[1]` ("Shop", `shop_s1`): `cap = 40_000`,  `day_cap = 70_000`, `month_cap = 110_000`
 ///   - `payees[2]` ("Other", `other_s`): `cap = 10_000`, `day_cap = 1_000`,   `month_cap = 1_000`
 /// - Payment `p` (`txid = [0xa6; 32]`) pays `50_000` sats to `shop_s0` and `49_500`
 ///   sats change (`fee = 500` sats). `paidTo` sums by name, so both "Shop" entries
@@ -377,7 +387,8 @@ fn two_forbidden_keys_on_output_zero_and_none_on_identical_output_one() {
 ///    - "Shop" entries 0 & 1: `payment = 50_000, day = 25_000 + 50_000 = 75_000, month = 75_000`
 ///    - "Other" entry 2:      `payment = 0, day = 7_000, month = 7_000` (unpaid in `p`, so no cap finding)
 ///    - Exceeded: entry 1 `cap` (`40_000 < 50_000`) -> `Payee(1)`,
-///      entry 0 `day_cap` (`60_000 < 75_000`) -> `Payee(0)`.
+///      `day_cap` of entry 0 (`60_000 < 75_000`) -> `Payee(0)` and of entry 1
+///      (`70_000 < 75_000`) -> `Payee(1)`.
 /// 3. 30d-only approval `h_month` at exact 24h expiry `time = 4_913_600`
 ///    (`4_913_600 + 86_400 = 5_000_000 <= 5_000_000`, excluded from 24h;
 ///    `4_913_600 + 2_592_000 = 7_505_600 > 5_000_000`, counted in 30d) paying
@@ -386,11 +397,13 @@ fn two_forbidden_keys_on_output_zero_and_none_on_identical_output_one() {
 ///    - "Shop" entries 0 & 1: `payment = 50_000, day = 50_000, month = 65_000 + 50_000 = 115_000`
 ///    - Exceeded: entry 1 `cap` (`40_000 < 50_000`) -> `Payee(1)`,
 ///      entry 1 `month_cap` (`110_000 < 115_000`) -> `Payee(1)`.
-/// 4. Both `h_day` (`25_000`) and a 30d-only approval (`45_000` at `time = 4_913_600`):
+/// 4. Both `h_day` (`25_000`) and an approval of `45_000` in its last counted second of
+///    the 30d window (`time = 2_408_001`, `2_408_001 + 2_592_000 = 5_000_001 > 5_000_000`):
 ///    - "Shop" entries 0 & 1: `payment = 50_000`, `day = 25_000 + 50_000 = 75_000`,
 ///      `month = 25_000 + 45_000 + 50_000 = 120_000`.
 ///    - Exceeded in rule order: `PayeeCapExceeded` at `Payee(1)`,
-///      `PayeeDayCapExceeded` at `Payee(0)`, `PayeeMonthCapExceeded` at `Payee(1)`.
+///      `PayeeDayCapExceeded` at `Payee(0)` and `Payee(1)`, `PayeeMonthCapExceeded` at
+///      `Payee(1)` only (entry 0's total equals its cap: `120_000 < 120_000` is false).
 #[test]
 fn two_payee_entries_with_one_name_report_exact_payee_index_and_totals() {
     let shop_s0 = p2wpkh_script(0xb0, 0);
@@ -401,12 +414,12 @@ fn two_payee_entries_with_one_name_report_exact_payee_index_and_totals() {
         Payee {
             cap: Some(100_000),
             day_cap: Some(60_000),
-            month_cap: Some(500_000),
+            month_cap: Some(120_000),
             ..enrolled_payee("Shop", shop_s0.clone())
         },
         Payee {
             cap: Some(40_000),
-            day_cap: Some(200_000),
+            day_cap: Some(70_000),
             month_cap: Some(110_000),
             ..enrolled_payee("Shop", shop_s1)
         },
@@ -507,6 +520,7 @@ fn two_payee_entries_with_one_name_report_exact_payee_index_and_totals() {
         vec![
             (Place::Payee(1), Finding::PayeeCapExceeded("Shop".into())),
             (Place::Payee(0), Finding::PayeeDayCapExceeded("Shop".into())),
+            (Place::Payee(1), Finding::PayeeDayCapExceeded("Shop".into())),
         ]
     );
 
@@ -543,12 +557,12 @@ fn two_payee_entries_with_one_name_report_exact_payee_index_and_totals() {
         ]
     );
 
-    // 4. Separate approvals in both 24h (`25_000`) and 30d-only (`45_000`) windows.
+    // 4. Separate approvals in both 24h (`25_000`) and 30d-only (`45_000`, last counted second) windows.
     ctx.history = vec![
         h_day,
         Approval {
             txid: [0xc5; 32],
-            time: 4_913_600,
+            time: 2_408_001,
             debit: 45_000,
             voided: false,
             paid: vec![("Shop".into(), 45_000)],
@@ -568,6 +582,7 @@ fn two_payee_entries_with_one_name_report_exact_payee_index_and_totals() {
         vec![
             (Place::Payee(1), Finding::PayeeCapExceeded("Shop".into())),
             (Place::Payee(0), Finding::PayeeDayCapExceeded("Shop".into())),
+            (Place::Payee(1), Finding::PayeeDayCapExceeded("Shop".into())),
             (
                 Place::Payee(1),
                 Finding::PayeeMonthCapExceeded("Shop".into()),
@@ -581,15 +596,17 @@ fn two_payee_entries_with_one_name_report_exact_payee_index_and_totals() {
 ///   -> `cooling_end = 1_000_000 + 172_800 = 1_172_800`.
 /// - "Bob" (`bob_s`): `enrolled_at = 1_000_000`, `cooling_off = 3_600` (< 86,400 s floor)
 ///   -> `cooling_end = 1_000_000 + 86_400 = 1_086_400`.
+/// - "Carol" lists `alice_s` too, with `cooling_end = 1_100_000 + 86_400 = 1_186_400`.
+///   `payeeOf` takes the first entry in book order, so `alice_s` stays Alice's.
 /// - Payment outputs: output 0 is `change0` (`None`), output 1 pays `alice_s`
 ///   (`Some(1_172_800)`).
 /// - At `min(now, mtp) = 1_172_799` (`end - 1`, via either `now` or `mtp`),
 ///   `PayeeCoolingOff("Alice")` is raised at `Place::Output(1)`.
 /// - At `now = mtp = 1_172_800` (`end`) and `1_172_801` (`end + 1`), no finding
 ///   is raised, while `cooling_off_ends` still returns `[None, Some(1_172_800)]`.
-/// - With `Intended { payee: "Alice", amount: 30_000, script: None }` and a third
-///   output paying "Bob" (20,000 sats), `UnintendedPayee(bob_s)` is located at
-///   `Place::Output(2)`.
+/// - With `Intended { payee: "Alice", amount: 30_000, script: None }` and two more
+///   outputs paying "Bob" (10,000 sats each, one script), `UnintendedPayee(bob_s)` is
+///   located at `Place::Output(2)` and `Place::Output(3)`.
 #[test]
 fn cooling_off_ends_on_each_side_of_boundary_and_unintended_payee_place() {
     let alice_s = p2wpkh_script(0xd0, 0);
@@ -604,8 +621,12 @@ fn cooling_off_ends_on_each_side_of_boundary_and_unintended_payee_place() {
         cooling_off: 3_600,
         ..enrolled_payee("Bob", bob_s.clone())
     };
+    let carol = Payee {
+        enrolled_at: 1_100_000,
+        ..enrolled_payee("Carol", alice_s.clone())
+    };
 
-    let mut ctx = base_context(vec![alice, bob]);
+    let mut ctx = base_context(vec![alice, bob, carol]);
     let ext0 = derived_key(Chain::External, 0);
     let change0 = derived_key(Chain::Internal, 0);
     let p = psbt_v0(
@@ -685,18 +706,20 @@ fn cooling_off_ends_on_each_side_of_boundary_and_unintended_payee_place() {
         vec![
             plain_output(49_500, change0.script),
             plain_output(30_000, alice_s),
-            plain_output(20_000, bob_s.clone()),
+            plain_output(10_000, bob_s.clone()),
+            plain_output(10_000, bob_s.clone()),
         ],
     );
     assert_eq!(
         cooling_off_ends(&ctx, &p_unintended),
-        vec![None, Some(1_172_800), Some(1_086_400)]
+        vec![None, Some(1_172_800), Some(1_086_400), Some(1_086_400)]
     );
     assert_eq!(
         located_findings(&ctx, &p_unintended),
         vec![
             (Place::Payment, Finding::IntendedOutputCount("Alice".into()),),
-            (Place::Output(2), Finding::UnintendedPayee(bob_s)),
+            (Place::Output(2), Finding::UnintendedPayee(bob_s.clone())),
+            (Place::Output(3), Finding::UnintendedPayee(bob_s)),
         ]
     );
 }

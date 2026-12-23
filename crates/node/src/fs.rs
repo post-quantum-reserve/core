@@ -53,8 +53,15 @@ impl DirFs {
             match sync_directory(parent) {
                 // Someone else made the directory, in a place this user may not read.
                 Err(e) if existed && e.kind() == io::ErrorKind::PermissionDenied => {}
+                Err(e) => {
+                    if !existed {
+                        // Otherwise the next call would take the directory for someone else's.
+                        let _ = fs::remove_dir(&dir);
+                    }
+                    return Err(e);
+                }
                 // Also when it existed, since an earlier run may have stopped before this sync.
-                result => result?,
+                Ok(()) => {}
             }
         }
         let lock = OpenOptions::new()
