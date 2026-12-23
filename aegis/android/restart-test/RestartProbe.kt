@@ -56,8 +56,22 @@ class RestartProbe : Activity() {
         else prompt.authenticate(BiometricPrompt.CryptoObject(signer), CancellationSignal(), mainExecutor, callback)
     }
 
+    companion object {
+        // Per process: run.sh force-stops the app before each step.
+        private var started = false
+    }
+
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        // A configuration change that configChanges doesn't cover relaunches
+        // this activity in the same process. Running the step again would
+        // repeat its checks and call authenticate() a second time, which
+        // cancels the first prompt (code 5). The first instance owns the step.
+        if (started) {
+            Log.i("AegisRestart", "RELAUNCH ignored pid=${Process.myPid()}")
+            return
+        }
+        started = true
         check(packageName == "org.continuon.aegis.restart")
         val step = intent.getStringExtra("step")
         val earlier = File(filesDir, "held.test")
