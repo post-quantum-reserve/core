@@ -27,9 +27,9 @@ private fun use(checkpoint: String, talk: (Socket) -> Unit) {
     Aegis.setServer(Aegis.signer(), Server(e, "regtest", checkpoint, 0))
 }
 
-private fun sync(startOver: Boolean, during: () -> Unit = {}): ChainSync.Result {
+private fun sync(startOver: Boolean, maxAge: Long = -1, during: () -> Unit = {}): ChainSync.Result {
     val q = LinkedBlockingQueue<ChainSync.Result>()
-    ChainSync.start(-1, here, startOver) { q.put(it) }
+    ChainSync.start(maxAge, here, startOver) { q.put(it) }
     during()
     return q.poll(30, TimeUnit.SECONDS) ?: error("the sync did not end")
 }
@@ -95,5 +95,26 @@ fun startOverSmoke() {
     check(!r.ok && r.message == "Cancelled." && held() && blocks.readBytes().contentEquals(before), "a start over stopped before its turn: ${r.message}")
 
     check(sync(true).ok && !held() && !blocks.readBytes().contentEquals(before), "a start over that works replaces the blocks")
+
+    // A snapshot from a build that did not record unconfirmed payments: checks
+    // wait for a sync, so the app must not call it up to date.
+    check(Aegis.chainStore().put(JSONObject(Aegis.chainJson()!!).apply { remove("unconfirmed") }) == null, "an older build's snapshot")
+    check(Aegis.chainAge() == Long.MAX_VALUE && Aegis.chainSummary().startsWith("Chain data out of date"), "an older build's snapshot reads as never synced")
+    check(sync(false, 600).let { it.ok && it.message == "Synced to block 170." }, "and the app syncs without being asked")
+    check(sync(false, 600).message == "Up to date.", "once")
+
+    // Stored: 170 blocks. A server with 165 is refused, unless starting over.
+    use(checkpoint, electrum(JSONObject().put("headers", JSONArray(headers.take(166))).put("history", JSONObject()), AtomicInteger()))
+    check(!sync(false).ok, "a server with less work is refused")
+    check(sync(true).let { it.ok && it.message == "Synced to block 165." }, "a start over takes it")
+
+    // An ordinary sync that ends after the tap must not bring a snapshot back.
+    val gate = java.util.concurrent.CountDownLatch(1)
+    val first = java.util.concurrent.atomic.AtomicBoolean(true)
+    val ends = LinkedBlockingQueue<ChainSync.Result>()
+    use(checkpoint) { c -> if (first.getAndSet(false)) { gate.await(); good(c) } }
+    ChainSync.start(-1, here) { ends.put(it) }
+    val late = sync(true) { gate.countDown() }
+    check(ends.poll()!!.ok && !late.ok && held(), "a sync that ends after the tap leaves no snapshot")
     dir.deleteRecursively()
 }

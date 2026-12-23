@@ -1534,3 +1534,13 @@ fn an_unsynced_receive_brings_no_loosening_in_early() {
         assert_eq!(app.state.rules.payment_cap, cap);
     }
 }
+
+/// With a receive window of 0 there is nothing to offer, and no server to blame.
+#[test]
+fn a_receive_window_of_zero_blames_no_server() {
+    let (mut app, mut m) = enrolled();
+    app.state.window.external = 0;
+    let r = app.receive(&mut m, None, NOW);
+    assert_eq!(r["error"], "NoReceiveAddress");
+    assert_eq!(r["message"], "There is no receive address to show, because the receive window is 0.");
+}

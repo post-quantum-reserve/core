@@ -801,6 +801,7 @@ pub aegis_check::signed::SignedFinding::MalformedTx(aegis_check::tx::ParseError)
 pub aegis_check::signed::SignedFinding::NotApproved
 pub aegis_check::signed::SignedFinding::NotFinalizable(usize)
 pub aegis_check::signed::SignedFinding::PartlyFinalized
+pub aegis_check::signed::SignedFinding::RepeatedNonce(usize)
 pub aegis_check::signed::SignedFinding::ScriptSigNotEmpty(usize)
 pub aegis_check::signed::SignedFinding::SighashNotAll(usize)
 pub aegis_check::signed::SignedFinding::SignatureEncoding(usize)
@@ -846,6 +847,7 @@ impl core::fmt::Debug for aegis_check::signed::SignedCheck
 pub fn aegis_check::signed::SignedCheck::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for aegis_check::signed::SignedCheck
 pub fn aegis_check::signed::check_signed(&aegis_check::signed::Approved, &[u8]) -> aegis_check::signed::SignedCheck
+pub fn aegis_check::signed::check_signed_with_history(&aegis_check::signed::Approved, &[u8], &[(aegis_check::tx::Tx, alloc::vec::Vec<core::option::Option<aegis_check::rules::TxOut>>)]) -> aegis_check::signed::SignedCheck
 pub fn aegis_check::signed::ecdsa_verify(&[u8], &[u8; 32], &[u8]) -> bool
 pub fn aegis_check::signed::schnorr_verify(&[u8], &[u8], &[u8]) -> bool
 pub fn aegis_check::signed::strict_der(&[u8]) -> core::option::Option<(&[u8], &[u8])>
@@ -1362,6 +1364,7 @@ pub aegis_check::SignedFinding::MalformedTx(aegis_check::tx::ParseError)
 pub aegis_check::SignedFinding::NotApproved
 pub aegis_check::SignedFinding::NotFinalizable(usize)
 pub aegis_check::SignedFinding::PartlyFinalized
+pub aegis_check::SignedFinding::RepeatedNonce(usize)
 pub aegis_check::SignedFinding::ScriptSigNotEmpty(usize)
 pub aegis_check::SignedFinding::SighashNotAll(usize)
 pub aegis_check::SignedFinding::SignatureEncoding(usize)

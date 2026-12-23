@@ -1,3 +1,10 @@
 import AegisChecker.RulesSpec
 import AegisChecker.RulesProofs
 import AegisChecker.Vectors
+import AegisChecker.ApprovalSpec
+import AegisChecker.ApprovalProofs
+import AegisChecker.AccountingSpec
+import AegisChecker.AccountingProofs
+import AegisChecker.PersistenceSpec
+import AegisChecker.PersistenceProofs
+import AegisChecker.TraceVectors
