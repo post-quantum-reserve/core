@@ -46,6 +46,10 @@ pub fn unhex(s: &str) -> R<Vec<u8>> {
     if !s.len().is_multiple_of(2) {
         return Err("odd hex length".into());
     }
+    // `from_str_radix` alone would also take a plus sign.
+    if !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("bad hex".into());
+    }
     (0..s.len())
         .step_by(2)
         .map(|i| {
@@ -398,6 +402,9 @@ pub struct Extra {
     pub relay: Option<Vec<u8>>,
     pub approved: Option<Approved>,
     pub brief: Vec<BriefLine>,
+    /// A move built on this phone (§4.6). Written only when set, so an older
+    /// record reads as not one.
+    pub is_move: bool,
 }
 
 /// One output to a payee or to a receive address of the account, for the owner
@@ -652,7 +659,7 @@ fn txout_parse(v: &Value) -> R<TxOut> {
 }
 
 fn extra_json(e: &Extra) -> Value {
-    json!({
+    let mut v = json!({
         "txid": txid_display(&e.txid),
         "psbt": hex(&e.psbt),
         "relay": e.relay.as_ref().map(|r| hex(r)),
@@ -662,7 +669,11 @@ fn extra_json(e: &Extra) -> Value {
             "fee_cap": a.fee_cap().to_string(),
         })),
         "brief": e.brief.iter().map(|b| json!({"name": b.name, "sats": b.sats, "address": b.address})).collect::<Vec<_>>(),
-    })
+    });
+    if e.is_move {
+        v["move"] = json!(true);
+    }
+    v
 }
 
 fn extra_parse(v: &Value) -> R<Extra> {
@@ -705,6 +716,10 @@ fn extra_parse(v: &Value) -> R<Extra> {
                 })
             })
             .collect::<R<_>>()?,
+        is_move: match o.get("move") {
+            None => false,
+            Some(m) => m.as_bool().ok_or("move: not a boolean")?,
+        },
     })
 }
 
@@ -907,16 +922,17 @@ pub struct ChainInput {
     pub highest_used: PerChain<Option<u32>>,
     pub txs: Vec<Tx>,
     /// Owner scripts paid only by unconfirmed transactions, which are the
-    /// server's word alone. Only the Receive screen reads them, to skip such
-    /// an address (§4.4); no check does.
+    /// server's word alone. The Receive screen (§4.4) and the check of a move
+    /// (§4.6) read them, to avoid such an address; no other check does.
     pub unconfirmed: Vec<Bytes>,
     /// What else the wallet's history takes ([`ChainInput::snapshot`]). `None`
     /// in an import without it and in a snapshot of an older build.
     pub wallet: Option<WalletPart>,
 }
 
-/// The rest of the wallet's history as the last sync found it. No check reads
-/// it: it only says which keys are public and which coins stay behind (§4.6).
+/// The rest of the wallet's history as the last sync found it. It says which
+/// keys are public and which coins stay behind (§4.6). Two checks read it: that
+/// of a signed return (§5.4 step 6) and that a move goes to a new address.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WalletPart {
     /// Chain and index of each script in `used`, then of each in `unconfirmed`.

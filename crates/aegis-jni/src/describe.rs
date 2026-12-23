@@ -2,7 +2,7 @@
 //! and the evidence (§5.6, §7). Amounts and addresses come from the finding
 //! itself; nothing is looked up from the wallet.
 
-use aegis_chain::payment::BuildError;
+use aegis_chain::payment::{BuildError, MoveError};
 use aegis_check::address::{address, grouped, Network};
 use aegis_check::backup::{path_text, Difference};
 use aegis_check::bip32::Enrollment;
@@ -111,16 +111,21 @@ pub fn finding(f: &Finding, n: Network) -> String {
     }
 }
 
-/// How the account a restored signer showed differs from the enrolled one
-/// (§4.5). Keys are not repeated.
-pub fn backup_difference(d: Difference, n: Network, enrolled: &Enrollment, restored: &Enrollment) -> String {
-    let kind = |e: &Enrollment| match e.kind {
+/// A single-key account's script type, for the owner.
+pub(crate) fn account_kind(k: ScriptKind) -> &'static str {
+    match k {
         ScriptKind::P2wpkh => "Native SegWit (BIP 84)",
         ScriptKind::P2tr => "Taproot (BIP 86)",
         ScriptKind::P2sh => "Nested SegWit (BIP 49)",
         ScriptKind::P2pkh => "Legacy (BIP 44)",
         _ => "unknown",
-    };
+    }
+}
+
+/// How the account a restored signer showed differs from the enrolled one
+/// (§4.5). Keys are not repeated.
+pub fn backup_difference(d: Difference, n: Network, enrolled: &Enrollment, restored: &Enrollment) -> String {
+    let kind = |e: &Enrollment| account_kind(e.kind);
     match d {
         Difference::Network if n == Network::Mainnet => {
             "Network: the scanned account is for a test network, the enrolled one for mainnet.".into()
@@ -172,6 +177,23 @@ pub fn exposure(kind: ScriptKind) -> &'static str {
         _ => "An address hides its public key until you first spend from it. Coins that stay on that address, or arrive later, no longer have that protection.",
     }
 }
+
+/// Why the phone built no move (§4.6).
+pub fn move_error(e: &MoveError) -> String {
+    match e {
+        MoveError::UnsupportedAccount => "Only an account with addresses that hide their key can move coins this way.".into(),
+        MoveError::KeyNotPublic => "The phone does not know this address's key to be public. Moving its coins would only make it public.".into(),
+        MoveError::NoFeeRate => "Enter a fee rate above zero.".into(),
+        MoveError::FeeRateOverCap { cap } => format!("The fee rate is above your cap of {cap} sat/vB."),
+        MoveError::NothingWorthMoving { committed: 0 } => "No confirmed coin here is worth moving at this fee rate: the fee would use it up. Coins that are not confirmed yet cannot move.".into(),
+        MoveError::NothingWorthMoving { committed } => format!("Nothing here can move at this fee rate without coins that are held back: {committed} sats are for payments you approved earlier."),
+        MoveError::OverFeeOrSizeLimit => "These coins cannot move within your fee cap and the size a signer can take. Try a lower fee rate.".into(),
+        MoveError::NoFreshReceive => "The phone has no new receive address to move the coins to. Every one in reach is used, reserved or was given out before.".into(),
+    }
+}
+
+pub const MOVE_ADDRESS_TAKEN: &str = "The new address was given out for receiving, was paid, or its key became public after the phone built this move. Go back and build the move again.";
+pub const NOT_A_MOVE: &str = "This is not a move to one new address of yours. Go back and build the move again.";
 
 pub const SINGLE_WAY: &str = "Each address has a single way to spend, your account's key: the phone derived it with no script path.";
 
@@ -252,7 +274,7 @@ pub fn signed(f: &SignedFinding) -> String {
 /// `old`: the last sync is over ten minutes old or did not cover the account.
 pub fn earlier(e: Option<Earlier>, old: bool) -> String {
     let Some(e) = e else {
-        return "The signature nonces were compared only with payments that this phone checked before, because it has no synced history of the account. A signer that repeats a nonce from any other earlier payment would not be noticed. Sync the chain, then scan the signer's result again.".into();
+        return "The signature nonces were compared only with payments that this phone checked before, because it has no synced history of the account. A signer that repeats a nonce from any other earlier payment would not be noticed. Sync the chain, then scan the signer's result again, or sign on the Trezor again.".into();
     };
     let mut s = format!(
         "The signature nonces were compared with {} earlier signature{} in the synced history and with the payments that this phone checked before. The server can leave payments out, so this does not prove that the signer never repeated one.",
@@ -267,7 +289,7 @@ pub fn earlier(e: Option<Earlier>, old: bool) -> String {
         );
     }
     if old {
-        s += " The history is out of date, so it may lack recent payments. Sync the chain, then scan the signer's result again.";
+        s += " The history is out of date, so it may lack recent payments. Sync the chain, then scan the signer's result again, or sign on the Trezor again.";
     }
     s
 }

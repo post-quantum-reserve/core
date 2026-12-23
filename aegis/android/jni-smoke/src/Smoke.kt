@@ -80,9 +80,13 @@ fun main() {
     // Payments created on the phone.
     check(JSONObject(Native.appPayRequest(h, "bitcoin:nonsense")).getString("result") == "error", "a bad payment request is an error")
     check(JSONObject(Native.appBuild(h, "{}", chain, 1_800_000_000)).getString("result") == "error", "an empty payment is not built")
+    val move = """{"move":"0014751e76e8199196d454941c45d1b3a323f1433bd6","fee_rate":"2","use_committed":false}"""
+    check(JSONObject(Native.appBuild(h, move, chain, 1_800_000_000)).getString("error").contains("Sync the chain"), "no move without a history")
     // Exposed keys: only with the wallet's history, which this chain data lacks.
     check(JSONObject(Native.appExposure(h, chain, 1_800_000_000)).getString("error").contains("Sync the chain"), "no exposed-keys view without a history")
     // The backup check and the recovery card.
+    val scanned = JSONObject(Native.appEnrollFrame(h, desc))
+    check(scanned.getString("state") == "complete" && scanned.getJSONArray("descriptors").length() == 1, "account scan")
     check(JSONObject(Native.appBackupReset(h)).getString("result") == "ok", "backup reset")
     check(JSONObject(Native.appBackupFrame(h, auth, "abandon abandon about", 1_800_000_000)).getString("state") == "error", "words are refused")
     val b = JSONObject(Native.appBackupFrame(h, Mem(false), desc, 1_800_000_000))

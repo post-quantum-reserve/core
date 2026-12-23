@@ -1,0 +1,12 @@
+{
+  "id": "L-261223-xupx",
+  "date": "2026-12-23",
+  "origin": "Review findings on PRs #440, #458 and #500 (a move, change, the Receive screen and the last check before Confirm each decided whether an address is new from its own, shorter list)",
+  "mistake": "Several places that need an unused address of the owner's each kept their own idea of used, so one of them missed a payment or a public key that another already knew about.",
+  "rule": "Every place that picks or rechecks a new address of the owner's must use addresses_to_avoid in crates/aegis-chain/src/exposure.rs together with the stored record of public keys, and has a test in which the server shows the address's key in an input but lists no payment to it.",
+  "checks": [
+    "crates/aegis-chain/tests/payment.rs",
+    "crates/aegis-jni/tests/app_flow.rs"
+  ],
+  "coverage": "component"
+}

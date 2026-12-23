@@ -141,9 +141,10 @@ internal fun MainActivity.trezorEnroll(): Unit = page {
 /**
  * Sign a payment the owner confirmed and the phone released. Rust checks it
  * again first, and sends the Trezor nothing about it before the Trezor has
- * proved to hold the enrolled account.
+ * proved to hold the enrolled account. The chain data is at most a minute old
+ * at the start, so that it is still current for the check after signing.
  */
-internal fun MainActivity.trezorSign(txid: String) = synced(MainActivity.FRESH, false) {
+internal fun MainActivity.trezorSign(txid: String) = synced(60, false) {
     if (Aegis.chainJson() == null) return@synced toast("Sync the chain first.")
     var first = JSONObject()
     TrezorDesk.connect(this, txid, { t ->

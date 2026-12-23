@@ -395,13 +395,11 @@ class MainActivity : Activity() {
             text("Re-enrolling needs an empty payee book and no approvals.")
         }
         button("Read it from a Trezor (USB)") { go { trezorEnroll() } }
-        text("Or paste or scan the account descriptor from your signer, with its key origin, for example wpkh([fingerprint/84h/0h/0h]xpub…).")
+        text("Or scan the account from your signer (its xpub export), or paste its descriptor with the key origin, for example wpkh([fingerprint/84h/0h/0h]xpub…).")
         val desc = edit("wpkh([…/84h/0h/0h]xpub…)", initial, lines = 3)
         // Debug build: no real funds.
         val net = edit("Network: testnet, signet or regtest (no mainnet in this debug build)", "regtest")
-        button("Scan descriptor QR") {
-            go { scan(Purpose.Text { s -> stack.removeLast(); show { enroll(s) } }) }
-        }
+        button("Scan account QR") { go { scan(Purpose.Account) } }
         button("Save (needs unlock)") {
             val d = desc.text.toString()
             val n = net.text.toString().trim()
@@ -412,11 +410,27 @@ class MainActivity : Activity() {
         }
     }
 
+    /** A signer that shows several accounts in one code: the owner picks. */
+    private fun chooseAccount(found: List<String>, others: List<String>): Unit = page {
+        title("Which account?")
+        text("The signer showed more than one account. Pick the one your wallet uses.")
+        for (d in found) {
+            button(if (d.startsWith("tr(")) "Taproot (P2TR)" else "Native SegWit (P2WPKH)") {
+                stack.removeLast()
+                replace { enroll(d) }
+            }
+            text(d, mono = true, size = 12f)
+        }
+        if (others.isNotEmpty()) text("Also in this code, but not supported by Aegis: ${others.joinToString(", ")}.")
+    }
+
     // ------------------------------------------------------------ Scanning
 
     internal sealed class Purpose {
         object Psbt : Purpose()
         class Signed(val txid: String) : Purpose()
+        /** The account to enroll (§4.1). */
+        object Account : Purpose()
         /** The account a restored spare signer shows (§4.5). */
         object Backup : Purpose()
         class Text(val got: (String) -> Unit) : Purpose()
@@ -434,16 +448,18 @@ class MainActivity : Activity() {
             when (purpose) {
                 is Purpose.Psbt -> "Scan the wallet's PSBT"
                 is Purpose.Signed -> "Scan the signer's result"
+                is Purpose.Account -> "Scan the signer's account"
                 is Purpose.Backup -> "Scan the spare signer's account"
                 is Purpose.Text -> "Scan a QR code"
             }
         )
+        val account = purpose is Purpose.Account || purpose is Purpose.Backup
         val status = ui.text("Point the camera at the QR code.")
         val tex = TextureView(this)
         ui.add(tex, ui.dp(420))
         when (purpose) {
             is Purpose.Psbt, is Purpose.Signed -> scanner = Native.scannerNew()
-            is Purpose.Backup -> Aegis.backupReset()
+            is Purpose.Account, is Purpose.Backup -> Aegis.accountScanReset()
             is Purpose.Text -> {}
         }
         ui.button("Start again") {
@@ -451,7 +467,7 @@ class MainActivity : Activity() {
                 Native.scannerFree(scanner)
                 scanner = Native.scannerNew()
             }
-            if (purpose is Purpose.Backup) Aegis.backupReset()
+            if (account) Aegis.accountScanReset()
             camera?.resetLast()
             // A completed scan of the wrong kind stopped the camera.
             camera?.let { if (!it.running()) it.start() }
@@ -465,14 +481,31 @@ class MainActivity : Activity() {
                 return@CameraScanner
             }
             // A frame queued before the screen closed the scanner is dropped.
-            if (purpose !is Purpose.Backup && scanner == 0L) return@CameraScanner
-            val r = if (purpose is Purpose.Backup) Aegis.backupFrame(frame) else JSONObject(Native.scannerReceive(scanner, frame))
+            if (!account && scanner == 0L) return@CameraScanner
+            val r = when (purpose) {
+                is Purpose.Account -> Aegis.enrollFrame(frame)
+                is Purpose.Backup -> Aegis.backupFrame(frame)
+                else -> JSONObject(Native.scannerReceive(scanner, frame))
+            }
             when (r.getString("state")) {
                 "incomplete" -> status.text = "Received ${r.getInt("received")}" +
                     (if (r.isNull("expected")) "" else " of ${r.getInt("expected")}") + " parts…"
-                "error" -> status.text = "Frame refused: ${r.getString("error")}. Keep scanning, or start again."
+                "error" -> status.text = "Frame refused: ${r.getString("error").trimEnd('.')}. Keep scanning, or start again."
                 "complete" -> if (purpose is Purpose.Backup) {
                     replace { backupResult(r) }
+                } else if (purpose is Purpose.Account) {
+                    camera?.stop()
+                    val found = r.getJSONArray("descriptors")
+                    val others = r.getJSONArray("unsupported").let { o -> List(o.length()) { o.getString(it) } }
+                    if (found.length() == 0) {
+                        status.text = "Aegis does not support this account type: ${others.joinToString(", ")}. " +
+                            "Show the Native SegWit (84h) or Taproot (86h) account on the signer, then start again."
+                    } else if (found.length() == 1 && others.isEmpty()) {
+                        stack.removeLast()
+                        replace { enroll(found.getString(0)) }
+                    } else {
+                        replace { chooseAccount(List(found.length()) { found.getString(it) }, others) }
+                    }
                 } else {
                     val bytes = unhex(r.getString("hex"))
                     camera?.stop()
@@ -571,7 +604,7 @@ class MainActivity : Activity() {
         for (i in 0 until findings.length()) text(findings.getString(i), color = Ui.decisionColor(decision))
         val built = built(intended)
         if (built && decision == "REJECT") {
-            text("Something changed since this phone built the payment, such as a payee you removed or a change address your wallet used meanwhile. Build it again.", color = Ui.RED)
+            text("Something changed since this phone built the payment, such as a payee you removed or a new address of yours that your wallet used meanwhile. Build it again.", color = Ui.RED)
         } else if (s.optBoolean("tampering")) {
             text(TAMPERING, color = Ui.RED)
             saveEvidence(psbt, s, "tampering")
@@ -660,8 +693,9 @@ class MainActivity : Activity() {
     }
 
     /** Built on this phone (§3.5): the instruction is what the owner entered
-     * for it, and no computer took part. Another amount is another payment. */
-    private fun built(intended: String) = intended.isNotEmpty() && JSONObject(intended).has("script")
+     * for it, or says it is a move (§4.6), and no computer took part. Another
+     * amount is another payment. */
+    private fun built(intended: String) = intended.isNotEmpty() && JSONObject(intended).let { it.has("script") || it.has("move") }
 
     private fun intendedField(intended: String, k: String): String =
         if (intended.isEmpty()) "" else JSONObject(intended).opt(k)?.toString() ?: ""
@@ -691,7 +725,7 @@ class MainActivity : Activity() {
         if (r.optBoolean("built") && r.optBoolean("tampering")) {
             // §3.5: no computer took part. It may have reached the network already.
             AlertDialog.Builder(this).setTitle("Payment refused")
-                .setMessage("Something changed since this phone built the payment, such as a payee you removed or a change address your wallet used since. If your signer already signed it, check whether it reached the network before you pay again.\n$reasons").setPositiveButton("OK", null).show()
+                .setMessage("Something changed since this phone built the payment, such as a payee you removed or a new address of yours that your wallet used since. If your signer already signed it, check whether it reached the network before you pay again.\n$reasons").setPositiveButton("OK", null).show()
         } else if (r.optBoolean("tampering")) {
             saveEvidence(proposal ?: unhex(r.getString("proposal")), r, "tampering")
             AlertDialog.Builder(this).setTitle("Payment refused")
@@ -755,7 +789,7 @@ class MainActivity : Activity() {
         if (!Aegis.ready()) return resetHome()
         val ui = Ui(this)
         ui.title("Scan this with your signer")
-        ui.text("Only this PSBT goes to the signer. Check the signer's screen shows the same payee address and amount.")
+        ui.text("Only this PSBT goes to the signer. Check the signer's screen shows the same address and amount.")
         val list = Aegis.view().optJSONArray("approvals") ?: JSONArray()
         val approval = (0 until list.length()).map { list.getJSONObject(it) }.find { it.getString("txid") == txid }
         ui.brief(approval?.optJSONArray("brief"))
@@ -825,7 +859,9 @@ class MainActivity : Activity() {
             val txid = p.getString("txid")
             gap()
             brief(p.optJSONArray("brief"))
-            text("Debit ${Ui.sats(p.getLong("debit"))} · confirmed ${Ui.time(p.getLong("confirmed_at"))}", size = 13f)
+            // A transfer to yourself records no debit, though its fee leaves the wallet.
+            val debit = p.getLong("debit").takeIf { it > 0 }?.let { "Debit ${Ui.sats(it)} · " } ?: ""
+            text("${debit}confirmed ${Ui.time(p.getLong("confirmed_at"))}", size = 13f)
             if (p.getString("status") == "held") {
                 val release = p.getLong("release_at")
                 text("On hold until ${Ui.time(release)}", color = Ui.AMBER)
