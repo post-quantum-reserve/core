@@ -821,3 +821,54 @@ fn wallet_server_and_signer_lying_together_pay_nobody_else() {
     println!("synced {synced} (lying {lied}) shown {shown} refused {refused_payments}");
     assert!(lied > 10 && shown > 30 && refused_payments > 100);
 }
+
+/// Sending a signed payment (§3.5). Only the server's echo of the right txid
+/// is a receipt; after the request went out, anything else but a refusal
+/// leaves it open whether the payment was sent.
+#[test]
+fn a_payment_counts_as_sent_only_on_the_servers_receipt() {
+    let f = fixture();
+    let p = plan(&app(Network::Regtest));
+    let raw = made(1, &receive(0), 1, 400).serialize_no_witness();
+    let send = |l: &mut Fake, p: &Plan, s: &Settings, raw: &[u8]| {
+        let r = sync::broadcast(l, p, s, raw);
+        assert!((r["result"] == "ok") != r["error"].is_string(), "{r}");
+        (r["code"].as_str().unwrap_or("ok").to_string(), l.server.calls.iter().filter(|(m, _)| m == "blockchain.transaction.broadcast").count())
+    };
+    let with = |k: &str, v: Value| {
+        let mut state = f["servers"]["A"].clone();
+        state[k] = v;
+        let mut l = Fake::new(&f, "A");
+        l.server = FakeServer::new(&state);
+        l
+    };
+    let code = |c: &str, n: usize| (c.to_string(), n);
+    let mut l = Fake::new(&f, "A");
+    assert_eq!(send(&mut l, &p, &settings(), &raw), code("ok", 1));
+    assert_eq!(l.server.calls.last().unwrap().1, json!([hex(&raw)]));
+    assert!(l.saved.is_empty());
+    assert_eq!(send(&mut with("broadcast_error", json!("txn-mempool-conflict")), &p, &settings(), &raw), code("refused", 1));
+    let mut l = Fake::new(&f, "A");
+    l.server = FakeServer::new(&f["servers"]["A"]).with_hook(|m, _, r| {
+        if m == "blockchain.transaction.broadcast" {
+            *r = json!("00".repeat(32));
+        }
+    });
+    assert_eq!(send(&mut l, &p, &settings(), &raw), code("unknown", 1));
+
+    // Nothing goes out for bytes that are no transaction, another network than
+    // the server's, mainnet, or a server that does not answer the greeting.
+    assert_eq!(send(&mut Fake::new(&f, "A"), &p, &settings(), &raw[..raw.len() - 1]), code("unsent", 0));
+    let signet = plan(&app(Network::Signet));
+    assert_eq!(send(&mut Fake::new(&f, "A"), &signet, &settings(), &raw), code("unsent", 0));
+    let mut main = p.clone();
+    main.enroll.network = Network::Mainnet;
+    assert_eq!(send(&mut Fake::new(&f, "A"), &main, &Settings::parse(r#"{"network": "mainnet"}"#).unwrap(), &raw), code("unsent", 0));
+    let mut l = Fake::new(&f, "A");
+    l.server = FakeServer::new(&f["servers"]["A"]).with_hook(|m, _, r| {
+        if m == "server.version" {
+            *r = Value::Null;
+        }
+    });
+    assert_eq!(send(&mut l, &p, &settings(), &raw), code("unsent", 0));
+}

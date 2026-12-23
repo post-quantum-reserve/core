@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- INTERNET: only to the Electrum server the owner sets (ElectrumLink.kt).
-         Signed transactions still go back to the wallet, not to the network. -->
+    <!-- INTERNET: only to the Electrum server the owner sets (ElectrumLink.kt),
+         which also gets the signed payments the phone built, if the owner says
+         so. Any other signed transaction goes back to the wallet. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />

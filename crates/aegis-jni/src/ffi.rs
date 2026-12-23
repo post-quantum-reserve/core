@@ -18,7 +18,7 @@ use jni::JNIEnv;
 use serde_json::{json, Value};
 
 use crate::app::{parse_setting, App, Sink};
-use crate::sync::{sync, Link, Plan, Settings};
+use crate::sync::{broadcast, sync, Link, Plan, Settings};
 use crate::trezor::Trezor;
 use aegis_check::address::Network;
 use crate::codec::{self, chain_parse, hex, method_parse, network_parse};
@@ -811,6 +811,27 @@ pub extern "system" fn Java_org_continuon_aegis_Native_chainSync<'l>(
         }
     });
     out_text(&mut env, &v)
+}
+
+/// Send a signed transaction over `link`, on the calling (background) thread.
+/// See [`crate::sync::broadcast`].
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_chainBroadcast<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    plan: JString<'l>,
+    settings: JString<'l>,
+    tx: JByteArray<'l>,
+    link: JObject<'l>,
+) -> jstring {
+    let p = take!(env, jstr(&mut env, &plan));
+    let s = take!(env, jstr(&mut env, &settings));
+    let t = take!(env, jbytes(&mut env, &tx)).unwrap_or_default();
+    let v = guard(err(PANIC), || match (Plan::parse(&p), Settings::parse(&s)) {
+        (Ok(p), Ok(s)) => broadcast(&mut JniLink { env: &mut env, obj: &link }, &p, &s, &t),
+        (Err(e), _) | (_, Err(e)) => err(e),
+    });
+    out(&mut env, &v)
 }
 
 // ---------------------------------------------------------------- Trezor on USB (§3.4)

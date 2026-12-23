@@ -73,6 +73,8 @@ object Native {
     @JvmStatic external fun appSyncPlan(h: Long): String
     /** Blocks on the network: call it on a background thread only. */
     @JvmStatic external fun chainSync(plan: String, settings: String, store: ByteArray?, now: Long, link: Link): String
+    /** The same, to send a signed transaction the phone built (§3.5). */
+    @JvmStatic external fun chainBroadcast(plan: String, settings: String, tx: ByteArray, link: Link): String
 
     // One session with a Trezor on USB (aegis-trezor). Each call answers with
     // a step (src/trezor.rs), which [TrezorRun] carries out.

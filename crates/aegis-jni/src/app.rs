@@ -1711,6 +1711,8 @@ impl App {
         r["history_gap"] = json!(old || c.earlier.is_none_or(|e| e.unverified > 0));
         // Not a reason to withhold a payment that checks out.
         r["saved"] = json!(saved);
+        // The app offers to send only what it built (§3.5).
+        r["built"] = json!(self.extras.iter().any(|e| e.txid == txid && e.built));
         r["unsaved_note"] = json!((!saved).then_some(describe::KEYS_NOT_RECORDED));
         r
     }
