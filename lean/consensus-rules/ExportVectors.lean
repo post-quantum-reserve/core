@@ -101,12 +101,35 @@ def templateInputs : List (List Nat × Nat) :=
    (inc ++ List.replicate 6 11, 0), (inc ++ List.replicate 6 11, 13),
    ([0, 1, 2], MAX_CONSENSUS_TIMESTAMP)]
 
+/-- `(genesis n_bits, genesis timestamp, parent timestamp, height, n_bits)`. The
+genesis target is `0xffff × 256²⁶`; its double is `0x1d01fffe` and its half is
+`0x1c7fff80`, both worked out by hand. -/
+def headerInputs : List (Nat × Nat × Nat × Nat × Nat) :=
+  let g := 0x1d00ffff
+  let t0 := 1800000000
+  let day := t0 + 1440 * 120
+  [-- on schedule: the genesis `n_bits`, at the right height only
+   (g, t0, t0, 1, g), (g, t0, day, 1441, g), (g, t0, day, 1440, g), (g, t0, day, 1442, g),
+   (g, t0, t0, 0, g),
+   -- one half-life late, then early
+   (g, t0, t0 + 172800, 1, 0x1d01fffe), (g, t0, t0 + 172800, 1, g),
+   (g, t0, t0, 1441, 0x1c7fff80), (g, t0, t0, 1441, g),
+   -- one step harder, one step easier, and the easiest `n_bits`
+   (g, t0, t0, 1, 0x1d00fffe), (g, t0, t0, 1, 0x1d010000), (g, t0, t0, 1, MAX_NBITS),
+   (g, t0, t0, 1, MIN_NBITS)]
+
 def listJson (ts : List Nat) : String := "[" ++ joinWith "," (ts.map toString) ++ "]"
 
 def timestampJson : (List Nat × Nat) → String
   | (ts, t) =>
     lbrace ++ "\"ancestors\":" ++ listJson ts ++ ",\"candidate\":" ++ toString t ++
     ",\"mtp11\":" ++ toString (mtp11 ts) ++ ",\"valid\":" ++ boolStr (timestampValid ts t) ++ rbrace
+
+def headerJson : (Nat × Nat × Nat × Nat × Nat) → String
+  | (g, t0, tp, h, n) =>
+    lbrace ++ "\"genesis_n_bits\":" ++ toString g ++ ",\"genesis_timestamp\":" ++ toString t0 ++
+    ",\"parent_timestamp\":" ++ toString tp ++ ",\"height\":" ++ toString h ++
+    ",\"n_bits\":" ++ toString n ++ ",\"valid\":" ++ boolStr (nBitsValid g t0 tp h n) ++ rbrace
 
 def historyJson (ts : List Nat) : String :=
   lbrace ++ "\"history\":" ++ listJson ts ++ ",\"valid\":" ++ boolStr (timestampsValid ts) ++ rbrace
@@ -132,4 +155,5 @@ def main : IO Unit := do
     jsonSection "compress" (compressInputs.map compressJson) ++ ",\n" ++
     jsonSection "timestamps" (timestampInputs.map timestampJson) ++ ",\n" ++
     jsonSection "histories" (historyInputs.map historyJson) ++ ",\n" ++
-    jsonSection "templates" (templateInputs.map templateJson) ++ "\n" ++ rbrace)
+    jsonSection "templates" (templateInputs.map templateJson) ++ ",\n" ++
+    jsonSection "header_nbits" (headerInputs.map headerJson) ++ "\n" ++ rbrace)

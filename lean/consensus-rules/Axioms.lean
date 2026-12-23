@@ -25,6 +25,7 @@ def lockedTriples : List (Name × Name × Name) := [
   (`ConsensusRules.compress_canonical, `ConsensusRules.CompressCanonicalStmt, `ConsensusRules.AsertSpec),
   (`ConsensusRules.compress_monotone, `ConsensusRules.CompressMonotoneStmt, `ConsensusRules.AsertSpec),
   (`ConsensusRules.expected_nbits_canonical, `ConsensusRules.ExpectedNBitsCanonicalStmt, `ConsensusRules.AsertSpec),
+  (`ConsensusRules.nbits_valid, `ConsensusRules.NBitsValidStmt, `ConsensusRules.AsertSpec),
   (`ConsensusRules.asert_range, `ConsensusRules.AsertRangeStmt, `ConsensusRules.AsertSpec),
   (`ConsensusRules.asert_schedule_fixed_point, `ConsensusRules.AsertScheduleFixedPointStmt, `ConsensusRules.AsertSpec),
   (`ConsensusRules.asert_half_life, `ConsensusRules.AsertHalfLifeStmt, `ConsensusRules.AsertSpec),

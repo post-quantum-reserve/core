@@ -1,8 +1,8 @@
 //! Rust↔Lean differential vector replay for parent-anchored ASERT-2d and compact `n_bits`
 //! (`#86` section 3, `vectors/asert_vectors.json` emitted from `AsertSpec.lean`).
 //!
-//! Replays the `asert`, `nbits` and `compress` tables and asserts exact row counts (`562`, `24`,
-//! `22`). The `timestamps`, `histories` and `templates` tables are
+//! Replays the `asert`, `nbits`, `compress` and `header_nbits` tables and asserts exact row counts
+//! (`562`, `24`, `22`, `13`). The `timestamps`, `histories` and `templates` tables are
 //! replayed by `timestamp_vectors.rs`.
 
 use core_types::asert::{asert_next_target, compress, expand};
@@ -275,4 +275,26 @@ fn lean_asert_and_nbits_vectors_match_rust() {
             "compress->expand row {idx} mismatch for n_bits {actual_nbits:#010x}"
         );
     }
+
+    let header_rows = doc.get("header_nbits").as_arr();
+    assert_eq!(header_rows.len(), 13, "expected exactly 13 header rows");
+    for (idx, row) in header_rows.iter().enumerate() {
+        assert_eq!(
+            header_nbits_valid(row),
+            row.get("valid").as_bool(),
+            "header_nbits row {idx} mismatch: {row:?}"
+        );
+    }
+}
+
+/// The spec section 3.3 header rule, built from the crate's ASERT functions. The crate has no
+/// such function yet; the node that adds one replays these rows too.
+fn header_nbits_valid(row: &Json) -> bool {
+    let Some(height_delta) = row.get("height").as_u64().checked_sub(1) else {
+        return false;
+    };
+    let anchor = expand(row.get("genesis_n_bits").as_u32()).expect("canonical genesis n_bits");
+    let time_delta = row.get("parent_timestamp").as_i64() - row.get("genesis_timestamp").as_i64();
+    let target = asert_next_target(&anchor, height_delta, time_delta).expect("anchor in range");
+    compress(&target) == row.get("n_bits").as_u32()
 }
