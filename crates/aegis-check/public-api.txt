@@ -447,6 +447,20 @@ pub fn aegis_check::rules::OutputRole::eq(&self, &Self) -> bool
 impl core::fmt::Debug for aegis_check::rules::OutputRole
 pub fn aegis_check::rules::OutputRole::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for aegis_check::rules::OutputRole
+pub enum aegis_check::rules::Place
+pub aegis_check::rules::Place::Input(usize)
+pub aegis_check::rules::Place::Output(usize)
+pub aegis_check::rules::Place::Payee(usize)
+pub aegis_check::rules::Place::Payment
+impl core::clone::Clone for aegis_check::rules::Place
+pub fn aegis_check::rules::Place::clone(&self) -> Self
+impl core::cmp::Eq for aegis_check::rules::Place
+impl core::cmp::PartialEq for aegis_check::rules::Place
+pub fn aegis_check::rules::Place::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_check::rules::Place
+pub fn aegis_check::rules::Place::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_check::rules::Place
+impl core::marker::StructuralPartialEq for aegis_check::rules::Place
 pub enum aegis_check::rules::ScriptKind
 pub aegis_check::rules::ScriptKind::OpReturn
 pub aegis_check::rules::ScriptKind::Other
@@ -662,6 +676,19 @@ pub fn aegis_check::rules::Payee::eq(&self, &Self) -> bool
 impl core::fmt::Debug for aegis_check::rules::Payee
 pub fn aegis_check::rules::Payee::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for aegis_check::rules::Payee
+pub struct aegis_check::rules::PayeeTotals
+pub aegis_check::rules::PayeeTotals::day: aegis_check::rules::Amount
+pub aegis_check::rules::PayeeTotals::month: aegis_check::rules::Amount
+pub aegis_check::rules::PayeeTotals::payment: aegis_check::rules::Amount
+impl core::clone::Clone for aegis_check::rules::PayeeTotals
+pub fn aegis_check::rules::PayeeTotals::clone(&self) -> Self
+impl core::cmp::Eq for aegis_check::rules::PayeeTotals
+impl core::cmp::PartialEq for aegis_check::rules::PayeeTotals
+pub fn aegis_check::rules::PayeeTotals::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_check::rules::PayeeTotals
+pub fn aegis_check::rules::PayeeTotals::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_check::rules::PayeeTotals
+impl core::marker::StructuralPartialEq for aegis_check::rules::PayeeTotals
 pub struct aegis_check::rules::PerChain<T>
 pub aegis_check::rules::PerChain::external: T
 pub aegis_check::rules::PerChain::internal: T
@@ -746,6 +773,7 @@ pub const aegis_check::rules::MAX_MONEY: aegis_check::rules::Amount
 pub fn aegis_check::rules::bound(&aegis_check::rules::Account, aegis_check::rules::Chain) -> u64
 pub fn aegis_check::rules::cap_limit(&aegis_check::rules::Context, &aegis_check::rules::CapKind) -> core::option::Option<u64>
 pub fn aegis_check::rules::check(&aegis_check::rules::Context, &aegis_check::rules::Psbt) -> aegis_check::rules::Decision
+pub fn aegis_check::rules::cooling_off_ends(&aegis_check::rules::Context, &aegis_check::rules::Psbt) -> alloc::vec::Vec<core::option::Option<u128>>
 pub fn aegis_check::rules::dust_limit(aegis_check::rules::ScriptKind) -> u64
 pub fn aegis_check::rules::fee_limit(&aegis_check::rules::Context, &aegis_check::rules::Psbt) -> aegis_check::rules::Amount
 pub fn aegis_check::rules::findings(&aegis_check::rules::Context, &aegis_check::rules::Psbt) -> alloc::vec::Vec<aegis_check::rules::Finding>
@@ -754,10 +782,12 @@ pub fn aegis_check::rules::global_key_allowed(u32, aegis_check::rules::GlobalKey
 pub fn aegis_check::rules::input_funding(&aegis_check::rules::Context, &aegis_check::rules::Psbt) -> alloc::vec::Vec<core::option::Option<aegis_check::rules::Funding>>
 pub fn aegis_check::rules::input_key_allowed(&aegis_check::rules::Account, u32, aegis_check::rules::InputKey) -> bool
 pub fn aegis_check::rules::locate<'a>(&'a aegis_check::rules::Account, &[u8]) -> core::option::Option<&'a aegis_check::rules::DerivedKey>
+pub fn aegis_check::rules::located_findings(&aegis_check::rules::Context, &aegis_check::rules::Psbt) -> alloc::vec::Vec<(aegis_check::rules::Place, aegis_check::rules::Finding)>
 pub fn aegis_check::rules::nominal_vsize(aegis_check::rules::ScriptKind, &aegis_check::rules::Psbt) -> u64
 pub fn aegis_check::rules::output_key_allowed(&aegis_check::rules::Account, u32, bool, aegis_check::rules::OutputKey) -> bool
 pub fn aegis_check::rules::output_roles(&aegis_check::rules::Context, &aegis_check::rules::Psbt) -> alloc::vec::Vec<aegis_check::rules::OutputRole>
 pub fn aegis_check::rules::owner_keys(&aegis_check::rules::Account) -> alloc::collections::btree::map::BTreeMap<&[u8], &aegis_check::rules::DerivedKey>
+pub fn aegis_check::rules::payee_totals(&aegis_check::rules::Context, &aegis_check::rules::Psbt) -> alloc::vec::Vec<aegis_check::rules::PayeeTotals>
 pub fn aegis_check::rules::release_time(&aegis_check::rules::Context, &aegis_check::rules::Psbt, &[aegis_check::rules::Finding]) -> core::option::Option<u128>
 pub fn aegis_check::rules::script_kind(&[u8]) -> aegis_check::rules::ScriptKind
 pub fn aegis_check::rules::tally(&aegis_check::rules::Context, &aegis_check::rules::Psbt) -> core::option::Option<aegis_check::rules::Tally>
@@ -1055,6 +1085,7 @@ pub fn aegis_check::state::State::remove_payee<S: aegis_check::state::Store>(&mu
 pub fn aegis_check::state::State::set<S: aegis_check::state::Store>(&mut self, &mut S, aegis_check::state::Setting, aegis_check::time::Clocks) -> core::result::Result<u64, aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
 pub fn aegis_check::state::State::settled(&self, aegis_check::time::Clocks) -> aegis_check::state::State
 impl aegis_check::state::State
+pub fn aegis_check::state::State::fresh_receive<'a>(&self, &'a aegis_check::rules::Account, &[aegis_check::rules::Bytes]) -> core::option::Option<&'a aegis_check::rules::DerivedKey>
 pub fn aegis_check::state::State::give_out<S: aegis_check::state::Store>(&mut self, &mut S, &aegis_check::rules::Account, &[aegis_check::rules::Bytes], aegis_check::time::Clocks) -> core::result::Result<aegis_check::receive::Receive, aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
 impl core::clone::Clone for aegis_check::state::State
 pub fn aegis_check::state::State::clone(&self) -> Self
