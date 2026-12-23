@@ -42,6 +42,10 @@ class MainActivity : Activity() {
     private var qr: QrDisplay? = null
     private var scanner = 0L
 
+    /** Counts shown screens, so a sync that ends late never redraws another. */
+    private var epoch = 0
+    private var homeEpoch = -1
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         // Keep the summary and the signing QR out of screenshots and the
@@ -77,6 +81,7 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         camera?.start()
+        if (epoch == homeEpoch) syncHome()
     }
 
     override fun onDestroy() {
@@ -117,6 +122,7 @@ class MainActivity : Activity() {
 
     private fun show(screen: () -> Unit) {
         stopMedia()
+        epoch++
         screen()
     }
 
@@ -154,6 +160,47 @@ class MainActivity : Activity() {
         // the chain import and authenticated recovery.
         text("If the sealed file was missing or rolled back, put the latest copy back, then try again.")
         button("Try again") { start() }
+    }
+
+    // ------------------------------------------------------------ Chain sync (§5.5)
+
+    /**
+     * Run [then] once the chain data is at most [maxAge] seconds old. If the
+     * sync fails, [then] still runs on the older data unless [must] is set:
+     * the checker itself HOLDs when the data is too old. Without a server
+     * nothing is synced, so [must] then stops, except on regtest (imports).
+     */
+    private fun synced(maxAge: Long, must: Boolean, then: () -> Unit) {
+        if (Aegis.chainAge() <= maxAge) return then()
+        if (Aegis.server() == null) {
+            // Never set, or the stored settings no longer open.
+            if (must && network() != "regtest") toast("Set the Electrum server first, on the Chain and server screen.")
+            else then()
+            return
+        }
+        go {
+            page {
+                title("Syncing the chain")
+                text("Asking your Electrum server for the newest blocks and checking them.")
+                button("Stop") { ChainSync.cancel(); onBackPressedCompat() }
+            }
+        }
+        val at = epoch
+        ChainSync.start(maxAge, mainExecutor) { r ->
+            if (isDestroyed || epoch != at) return@start
+            stack.removeLast()
+            show(stack.last())
+            if (!r.ok) toast(r.message)
+            if (r.ok || !must) then()
+        }
+    }
+
+    /** Keep the home screen's chain data fresh. After a failure, wait a
+     * minute before trying again by itself. */
+    private fun syncHome() {
+        if (ChainSync.busy || !Aegis.ready() || Aegis.server() == null || Aegis.chainAge() <= FRESH) return
+        if (ChainSync.lastError != null && Aegis.now() - ChainSync.lastAttempt in 0..60) return
+        ChainSync.start(FRESH, mainExecutor) { if (!isDestroyed && epoch == homeEpoch) resetHome() }
     }
 
     // ------------------------------------------------------------ Authentication (§4.2)
@@ -199,14 +246,20 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------ Home
 
-    private fun home(): Unit = page {
+    private fun home() {
+        homePage()
+        homeEpoch = epoch
+        syncHome()
+    }
+
+    private fun homePage(): Unit = page {
         val v = Aegis.view()
         val now = Aegis.now()
         title("Aegis (debug build)")
-        text("Debug build: imported chain state, no network. Not for real funds.", color = Ui.AMBER)
+        text("Debug build for test networks. Not for real funds.", color = Ui.AMBER)
         if (!Aegis.ready()) {
-            text("HOLD. No signing QR can be released. Recovery requires the latest intact ledger, a fresh chain import and owner authentication.", color = Ui.RED)
-            button("Import chain state") { go { chain() } }
+            text("HOLD. No signing QR can be released. Recovery requires the latest intact ledger, a chain sync made now and owner authentication.", color = Ui.RED)
+            button("Sync the chain") { go { chain() } }
             button("Authenticate recovery") {
                 runCatching {
                     authenticate("Recover the latest ledger", Aegis.signer()) { signer ->
@@ -234,6 +287,7 @@ class MainActivity : Activity() {
         text("Account: ${enroll.getString("kind").uppercase()} on $net", bold = true, color = if (net == "mainnet") Color.BLACK else Ui.AMBER)
         text("Receive 0: ${enroll.optString("receive0")}", mono = true, size = 13f)
         text(Aegis.chainStore().summary(now))
+        ChainSync.lastError?.let { text("Last sync failed: $it", color = Ui.RED, size = 13f) }
         val held = (0 until v.getJSONArray("approvals").length()).count {
             v.getJSONArray("approvals").getJSONObject(it).getString("status") == "held"
         }
@@ -244,7 +298,7 @@ class MainActivity : Activity() {
         button("Payments and holds") { go { approvals() } }
         button("Payee book") { go { payees() } }
         button("Rules") { go { rules() } }
-        button("Chain state (debug import)") { go { chain() } }
+        button("Chain and server") { go { chain() } }
         button("Account details") { go { enroll() } }
         button("About these checks") { go { about() } }
     }
@@ -264,13 +318,13 @@ class MainActivity : Activity() {
         text("The decision rules (which payment gets MATCH, WAIT, HOLD or REJECT, from its outputs, amounts, fee, caps, chain data and waiting periods) are proved in an abstract Lean model of the checker, for a PSBT that has already been read correctly.")
         gap()
         text("Tested only", bold = true)
-        text("These are tested, with no proof: reading the PSBT's bytes, hashing, deriving your addresses (BIP 32), the check of the signer's signed transaction, and the app's record of approvals, spending caps, reservations and holds.")
+        text("These are tested, with no proof: reading the PSBT's bytes, hashing, deriving your addresses (BIP 32), checking the blocks and transactions your Electrum server sends, the check of the signer's signed transaction, and the app's record of approvals, spending caps, reservations and holds.")
         gap()
         text("The code in this app", bold = true)
         text("The checker this app runs is Rust code, tested against the model's vectors and the official BIP test vectors; tests against Bitcoin Core come before the first release. It is not proved equal to the model, in source or as compiled for this phone. A proof of the compiled decision kernel is planned for after version 1.")
         gap()
         text("Not covered", bold = true)
-        text("Neither the proofs nor the tests cover the camera, the QR decoder, this screen, your comparison of addresses, the signer or the phone's operating system. Always compare the address and amount on your signer's screen.")
+        text("Neither the proofs nor the tests cover the camera, the QR decoder, this screen, your comparison of addresses, the signer or the phone's operating system. An Electrum server cannot fake a confirmed payment without doing the mining work, but it can leave one out; your own server is the best protection. Always compare the address and amount on your signer's screen.")
     }
 
     // ------------------------------------------------------------ Enrollment (§4.1)
@@ -285,7 +339,7 @@ class MainActivity : Activity() {
         }
         text("Paste or scan the account descriptor from your signer, with its key origin, for example wpkh([fingerprint/84h/0h/0h]xpub…).")
         val desc = edit("wpkh([…/84h/0h/0h]xpub…)", initial, lines = 3)
-        // Debug build: chain state is a trusted import, so no real funds.
+        // Debug build: no real funds.
         val net = edit("Network: testnet, signet or regtest (no mainnet in this debug build)", "regtest")
         button("Scan descriptor QR") {
             go { scan(Purpose.Text { s -> stack.removeLast(); show { enroll(s) } }) }
@@ -357,7 +411,7 @@ class MainActivity : Activity() {
                     when (purpose) {
                         is Purpose.Psbt -> if (r.getString("kind") == "psbt") {
                             stack.removeLast()
-                            go { summary(bytes, "") }
+                            synced(FRESH, false) { go { summary(bytes, "") } }
                         } else {
                             status.text = "That is not a PSBT. Scan the unsigned PSBT from the wallet."
                         }
@@ -397,7 +451,8 @@ class MainActivity : Activity() {
             val r = JSONObject(Native.scannerReceive(s, e.text.toString().trim()))
             Native.scannerFree(s)
             if (r.optString("state") == "complete" && r.getString("kind") == "psbt") {
-                go { summary(unhex(r.getString("hex")), "") }
+                val psbt = unhex(r.getString("hex"))
+                synced(FRESH, false) { go { summary(psbt, "") } }
             } else {
                 toast("Not a PSBT: ${r.optString("error", r.optString("state"))}")
             }
@@ -426,7 +481,7 @@ class MainActivity : Activity() {
                     Native.scannerFree(s)
                     if (r.optString("state") == "complete" && r.optString("kind") == "psbt") unhex(r.getString("hex")) else null
                 }
-                if (psbt == null) toast("Not a PSBT file.") else go { summary(psbt, "") }
+                if (psbt == null) toast("Not a PSBT file.") else synced(FRESH, false) { go { summary(psbt, "") } }
             }
             REQ_OPEN_CHAIN -> {
                 val err = Aegis.importChain(String(bytes))
@@ -530,7 +585,7 @@ class MainActivity : Activity() {
         if (intended.isEmpty()) "" else JSONObject(intended).opt(k)?.toString() ?: ""
 
     private fun confirm(psbt: ByteArray, intended: String, shown: String) {
-        val chain = Aegis.chainJson() ?: return toast("Import chain state first.")
+        val chain = Aegis.chainJson() ?: return toast("Sync the chain first.")
         val r = Aegis.ledger { h, sink -> Native.appConfirm(h, sink, psbt, chain, Aegis.now(), intended, shown) }
         when (r.optString("result")) {
             "changed" -> {
@@ -643,7 +698,7 @@ class MainActivity : Activity() {
             return@page
         }
         val tx = r.getString("tx")
-        text("This build has no network. Hand the transaction back to your wallet to broadcast it.")
+        text("Aegis does not broadcast. Hand the transaction back to your wallet to send it.")
         text(tx, mono = true, size = 10f)
         val img = ImageView(this@MainActivity)
         add(img, dp(360))
@@ -699,7 +754,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun release(txid: String) {
+    private fun release(txid: String) = synced(RELEASE_FRESH, true) {
         val generation = Aegis.generation()
         authenticate("Release held payment", null) {
             val r = Aegis.release(txid, generation)
@@ -716,8 +771,10 @@ class MainActivity : Activity() {
     }
 
     /** Recheck a previously exposed approval against current rules and chain. */
-    private fun reshow(txid: String) {
-        val chain = Aegis.chainJson() ?: return toast("Import fresh chain state first.")
+    private fun reshow(txid: String) = synced(FRESH, false) { showAgain(txid) }
+
+    private fun showAgain(txid: String) {
+        val chain = Aegis.chainJson() ?: return toast("Sync the chain first.")
         val r = Aegis.ledger { h, s -> Native.appRedisplay(h, s, txid, chain, Aegis.now()) }
         when (r.optString("result")) {
             "show" -> go { relay(txid, unhex(r.getString("relay_psbt"))) }
@@ -791,7 +848,7 @@ class MainActivity : Activity() {
             val h = (hours.text.toString().toLongOrNull() ?: 0L).coerceAtLeast(24L)
             val n = name.text.toString()
             val a = addr.text.toString()
-            val chain = Aegis.chainJson() ?: return@button toast("Import chain state first.")
+            val chain = Aegis.chainJson() ?: return@button toast("Sync the chain first.")
             withAuth("Add payee $n", { hd, s -> Native.appAddPayee(hd, s, n, a, method, h * 3600, Aegis.now(), chain) }) { r ->
                 if (r.optString("result") == "ok") reset { payees() } else toast(errorText(r))
             }
@@ -837,7 +894,7 @@ class MainActivity : Activity() {
     }
 
     private fun setRule(setting: JSONObject) {
-        val chain = Aegis.chainJson() ?: return toast("Import chain state first.")
+        val chain = Aegis.chainJson() ?: return toast("Sync the chain first.")
         withAuth("Change a rule", { h, s -> Native.appSetRule(h, s, setting.toString(), Aegis.now(), chain) }) { r ->
             if (r.optString("result") == "ok") {
                 val at = r.getLong("effective_at")
@@ -849,13 +906,36 @@ class MainActivity : Activity() {
         }
     }
 
-    // ------------------------------------------------------------ Chain state (debug)
+    // ------------------------------------------------------------ Chain source (§5.5)
+
+    private fun network(): String? = Aegis.enrolledNetwork()
 
     private fun chain(): Unit = page {
-        title("Chain state (debug)")
+        title("Chain and server")
         text(Aegis.chainStore().summary(Aegis.now()))
-        text("This build has no network. Import a chain-state JSON produced from your own node or the regtest harness (format in aegis/android/README.md). The checker holds any payment whose data is too old.", size = 13f)
-        val e = edit("{\"tip\": …}", Aegis.chainJson() ?: "", lines = 6)
+        ChainSync.lastError?.let { text("Last sync failed: $it", color = Ui.RED) }
+        val s = Aegis.server()
+        if (s == null) {
+            text("No server set. Aegis needs an Electrum server to know the newest blocks and which of your addresses are used.")
+        } else {
+            text("Server: ${s.endpoint} (${s.network})", mono = true, size = 13f)
+            s.endpoint.pin?.let { text("Accepted certificate: ${it.chunked(4).joinToString(" ")}", mono = true, size = 11f) }
+            s.checkpoint?.let { text("Checkpoint: $it", mono = true, size = 11f) }
+            button("Sync now") { syncNow() }
+        }
+        button(if (s == null) "Set a server" else "Change the server") { go { server(s) } }
+        text("Aegis checks the proof of work of every block after its checkpoint, and that each confirmed payment is in a block. A server can still leave payments out, and it learns your addresses. Your own server avoids both.", size = 13f)
+        if (network() != "regtest") return@page
+        gap()
+        text("Regtest only", bold = true)
+        if (s != null) {
+            button("Start over from the checkpoint") {
+                Aegis.forgetHeaders()
+                toast("The stored blocks are gone. Sync again.")
+            }
+        }
+        text("Without a server, you can import a chain-state JSON (format in aegis/android/README.md). It is trusted as it is.", size = 13f)
+        val e = edit("{\"tip\": …}", lines = 6)
         button("Save") {
             val err = Aegis.importChain(e.text.toString())
             toast(err ?: "Saved.")
@@ -869,8 +949,93 @@ class MainActivity : Activity() {
         }
     }
 
+    /** Always syncs, also while frozen: recovery needs a sync made since. */
+    private fun syncNow() = synced(-1, true) {
+        toast("Synced.")
+        // Home is where recovery continues; otherwise stay on this screen.
+        if (!Aegis.ready()) resetHome()
+    }
+
+    private fun server(old: Server?): Unit = page {
+        title("Electrum server")
+        val net = network()
+        if (net == null) {
+            text("Enroll an account first.")
+            return@page
+        }
+        text("For your $net account. Best is a server you run. A public one works too, but it learns your addresses.")
+        val addr = edit("ssl://host:port", old?.endpoint?.toString() ?: "")
+        text("Use ssl:// for an encrypted connection. tcp:// is not encrypted: use it only for a server on this phone, your own network or a VPN.", size = 13f)
+        text("Optional", bold = true)
+        val cp = edit("Checkpoint as height:blockhash (empty: built in)", old?.checkpoint ?: "")
+        text("Aegis believes the block you name here. Take it only from a node you run.", size = 13f)
+        val birth = edit("Block height of the wallet's first use (only for an old wallet)", old?.birthHeight?.toString() ?: "", number = true)
+        button("Connect and save (needs unlock)") {
+            val e = Endpoint.parse(addr.text.toString())
+                ?: return@button toast("Give the server as ssl://host:port or tcp://host:port.")
+            val c = cp.text.toString().trim().lowercase().ifEmpty { null }
+            if (c != null && !CHECKPOINT.matches(c)) return@button toast("The checkpoint must be a height, a colon and a 64-character block hash.")
+            val b = birth.text.toString().trim()
+            val height = b.toLongOrNull()
+            if (b.isNotEmpty() && height == null) return@button toast("The block height must be a number.")
+            toast("Connecting…")
+            val at = epoch
+            ChainSync.probe(e, mainExecutor) { r ->
+                if (isDestroyed || epoch != at) return@probe
+                r.onFailure { toast("No connection: ${it.message ?: it.javaClass.simpleName}") }
+                r.onSuccess { unknown ->
+                    fun save(x: Endpoint) = saveServer(Server(x, net, c, height))
+                    when {
+                        unknown != null -> ask(
+                            "Is this your server's certificate?",
+                            "No authority this phone knows vouches for ${e.host}. That is normal for a server you run. Compare this SHA-256 fingerprint with the one on your server, and accept only if they are the same:\n\n" +
+                                unknown.chunked(4).joinToString(" "),
+                            "Same, accept it",
+                        ) { save(e.copy(pin = unknown)) }
+                        !e.tls -> ask(
+                            "Not encrypted",
+                            "Anyone on the way to ${e.host} can see which addresses you own, and can hold back new blocks. Use this only on your own network or a VPN.",
+                            "Use it anyway",
+                        ) { save(e) }
+                        else -> save(e)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun ask(title: String, message: String, yes: String, ok: () -> Unit) {
+        AlertDialog.Builder(this).setTitle(title).setMessage(message)
+            .setPositiveButton(yes) { _, _ -> ok() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun saveServer(s: Server) {
+        val signer = try {
+            Aegis.signer()
+        } catch (e: Exception) {
+            return toast("Set a screen lock first: ${e.message}")
+        }
+        authenticate("Set the Electrum server", signer) { a ->
+            if (a == null) return@authenticate toast("Authentication did not unlock the key.")
+            runCatching { Aegis.setServer(a, s) }
+                .onFailure { toast("Not saved: ${it.message}") }
+                .onSuccess {
+                    reset { chain() }
+                    syncNow()
+                }
+        }
+    }
+
     companion object {
         private const val TAMPERING = "Do not approve this payment on the signer. Treat the computer as compromised."
+        private val CHECKPOINT = Regex("[0-9]{1,9}:[0-9a-f]{64}")
+        /** Sync again before a check when the data is older than this (§5.5
+         * allows an hour for locktimes and a day otherwise). */
+        private const val FRESH = 600L
+        /** §5.6: a release checks against a chain synced for it. */
+        private const val RELEASE_FRESH = 60L
         private const val REQ_CAMERA = 1
         private const val REQ_NOTIFY = 2
         private const val REQ_OPEN_PSBT = 3

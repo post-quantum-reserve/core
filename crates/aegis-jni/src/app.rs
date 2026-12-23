@@ -18,7 +18,7 @@ use aegis_check::relay::rebuild_bytes;
 use aegis_qr::ur::UrEncoder;
 use aegis_qr::MAX_MESSAGE_LEN;
 use aegis_check::rules::{
-    script_kind, Account, Bytes, Decision, Finding, Intended, PerChain, Psbt, Rules, ScriptKind, Txid,
+    script_kind, Account, Bytes, Chain, Decision, Finding, Intended, PerChain, Psbt, Rules, ScriptKind, Txid,
 };
 use aegis_check::signed::{check_signed, Approved};
 use aegis_check::state::{
@@ -498,6 +498,42 @@ impl App {
         let extras = self.extras.clone();
         self.with_store(sink, now.min(chain.chain.mtp), extras, |st, c| st.observe_spends(c, &chain.spends, Clocks::new(now, chain.chain.mtp)))
             .map_err(|e| state_err(e, n))
+    }
+
+    /// Read chain JSON for this account. A snapshot the app's chain source
+    /// made for another account or network is refused, and one that did not
+    /// scan the whole active window reads as never synced, so checks HOLD
+    /// until the next sync (§5.3, §5.5). An imported file has no origin and
+    /// is trusted as it is, so signet and testnet accounts, which sync, refuse it.
+    pub fn chain(&self, json: &str, now: u64) -> R<ChainInput> {
+        let (mut c, origin) = codec::chain_parse_origin(json)?;
+        if let Some(o) = origin {
+            if self.enroll.as_ref().map(codec::account_tag) != Some(o.account) {
+                return Err("The chain data is for another account. Sync again.".into());
+            }
+            let w = self.state.settled(Clocks::new(now, c.chain.mtp)).window;
+            if w.external > o.window.external || w.internal > o.window.internal {
+                c.chain.synced_at = 0;
+            }
+        } else if self.enroll.as_ref().is_some_and(|e| matches!(e.network, Network::Signet | Network::Testnet)) {
+            return Err("The chain data was not synced for this account. Sync again.".into());
+        }
+        Ok(c)
+    }
+
+    /// The account and window a sync must cover: the active window, and any
+    /// wider one that is waiting to take effect.
+    pub fn sync_plan(&self) -> R<crate::sync::Plan> {
+        let e = self.enroll.as_ref().ok_or("Enroll an account first.")?;
+        let mut window = self.state.window;
+        for (_, s) in &self.state.pending {
+            match s {
+                Setting::Window(Chain::External, w) => window.external = window.external.max(*w),
+                Setting::Window(Chain::Internal, w) => window.internal = window.internal.max(*w),
+                _ => {}
+            }
+        }
+        Ok(crate::sync::Plan { enroll: e.clone(), window })
     }
 
     fn external(&self, chain: &ChainInput, now: u64, intended: Option<Intended>) -> R<External> {
