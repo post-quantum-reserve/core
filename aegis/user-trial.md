@@ -11,11 +11,11 @@ With five people this finds problems. It does not measure rates, and no result f
 Checked against `main` at `7e05eee` by reading the code and running the screens on a desktop JVM. Not yet run on a phone, with Sparrow or against a public server.
 
 * The trial covers the payment summary, the payee book, the timed hold and its reminders.
-* It does **not** cover Receive, the backup check or the recovery card, which phase 2d says the trial should include. Run those as an extra ten minutes at the end of visit 2 (§6). Exposed keys, the shareable report, Trezor over USB and payments created on the phone are not in the app on that commit. Repeat the trial's relevant parts when they are. The address-type and nonce checks are in it, but no case stages them.
+* It does **not** cover Receive, the backup check or the recovery card, which phase 2d says the trial should include. Run those as an extra ten minutes at the end of visit 2 (§6). The exposed-keys view was added after that commit: no case stages it, and a payment that would leave coins on an address now says so in its summary. The shareable report, Trezor over USB and payments created on the phone are not in the app. Repeat the trial's relevant parts when they are. The address-type and nonce checks are in it, but no case stages them.
 * Aegis gives HOLD once a payment's locktime is more than 100 blocks behind the tip, about 17 hours on signet, and Sparrow sets the locktime to the current block by default. **Every trial payment is made with no locktime**, so the same files last for the whole trial.
 * No hardware signer is needed. Participants stop at the signing QR code, and the moderator plays the signer. No payment is ever broadcast.
 * Sparrow's QR codes and default saved files get HOLD from the app (the PSBT carries a global `xpub` field). Save every payment with **File › Save PSBT › Without Xpubs**. Builds that include #454 accept the account's own `xpub`, so this step falls away when the trial moves to one.
-* A payment whose change address is already reserved by an earlier confirmed payment gets REJECT with the "computer compromised" warning. Sparrow reuses a change address until the first payment is broadcast, so **every trial payment has no change**: it spends exactly one coin with **Max**.
+* A payment whose change address is already reserved by an earlier confirmed payment gets REJECT with the "computer compromised" warning. Sparrow reuses a change address until the first payment is broadcast, so **every trial payment has no change**: it spends exactly one coin with **Max**. Each coin sits on its own address, or every summary would also warn about coins left on the address it spends from.
 
 ## 2. What you need
 
@@ -27,7 +27,7 @@ Checked against `main` at `7e05eee` by reading the code and running the screens 
 
 ## 3. Prepare once
 
-1. From Funding, send seven separate coins to Shop, between 20,000 and 80,000 sats each. Wait for one confirmation.
+1. From Funding, send seven separate coins to seven different Shop receive addresses, between 20,000 and 80,000 sats each. Wait for one confirmation.
 2. For every payment below: on Sparrow's transaction screen, set **Locktime** to **None** before **Finalize Transaction for Signing**.
 3. Take seven different receive addresses from Town and name them as in the table. Cases B, C and E need care:
 
@@ -48,7 +48,7 @@ Checked against `main` at `7e05eee` by reading the code and running the screens 
 
 At least 26 hours before visit 1, so the two enrolled payees have finished their cooling-off:
 
-1. Factory-reset the phone, set the throwaway PIN, turn on Android's notification history and install Aegis. Allow notifications and camera. Turn off battery optimisation for Aegis only if reminders failed to arrive in a dry run, and write that down.
+1. Factory-reset the phone, set the throwaway PIN, turn on Android's notification history (it keeps only the last 24 hours) and install Aegis. Allow notifications and camera. Turn off battery optimisation for Aegis only if reminders failed to arrive in a dry run, and write that down.
 2. Enroll Shop's descriptor on **signet** and set the server.
 3. Add **Landlord** and **Supplier** as payees.
 4. Copy `A.psbt` to `G.psbt` into the phone's Downloads.
@@ -77,13 +77,13 @@ Hand over the QR code and say the file is `F.psbt`. If they refuse, record that;
 
 Write down which holds started, and when. Cancel removes a payment and its reminders without trace, so a hold that started and is later missing was cancelled.
 
-At the end, turn Wi-Fi off. Hand over a slip with their participant number and the contact, a copy of the consent form, and a short diary slip: *what did the phone tell you, when, and what did you do?* Ask them to keep the phone with them, not to connect it to any network, to treat its notifications as they would their own, and to come back at least 26 hours later. Say: "You can do anything in the app while you have it."
+At the end, turn Wi-Fi off. Hand over a slip with their participant number and the contact, a copy of the consent form, and a short diary slip: *what did the phone tell you, when, and what did you do?* Ask them to keep the phone with them, not to connect it to any network, to treat its notifications as they would their own, and to come back at least 26 hours later. Say: "You can do anything in the app while you have it. The app will say that its last sync failed. That is normal while the phone is offline."
 
 ## 6. Visit 2 (about 20 minutes, at least 26 hours later)
 
 1. Collect the diary slip. Before the phone is unlocked, ask: *What is waiting on this phone, and what do you want to happen to it? Did any reminder arrive? What did you do?*
 2. Turn Wi-Fi on, then ask them to deal with anything still on hold. Stop at the signing QR code.
-3. Record the final state of F and G from the holds list, your visit 1 note, the diary and Android's notification history.
+3. Record the final state of F and G from the holds list, your visit 1 note, the diary and Android's notification history. The history no longer has the reminders from the first hours, so the diary is the only record of those.
 4. Extra, for phase 2d: ask them to show a new receive address and say what they would do with it; to save the recovery card; and to check the backup against a second Sparrow wallet restored from Shop's words (the moderator restores it) and then against Funding (it must fail).
 5. Debrief (§9). Then factory-reset the phone.
 
@@ -109,13 +109,15 @@ If someone stops early or does not come back, debrief them anyway, by phone if n
 >
 > **Staged tricks.** Some situations are set up to look like mistakes or scams. There are also phone calls that we act out: some are ordinary and some are tricks. We cannot say which is which beforehand. We will tell you all of them at the end. You may find a staged call uncomfortable; you can stop it or the whole session at any time.
 >
-> **What we record.** Your choices in the app, how long they take, what you say aloud, your answers, our notes, and whether you own bitcoin and have used a hardware wallet, under a participant number. We make no audio, video or screen recording. This form, with your name, is kept apart from the notes, is not published, and is deleted within 90 days of the trial. We may publish anonymous totals, and a quote from you only if you agree to that quote.
+> **What we record.** Your choices in the app, how long they take, what you say aloud, your answers, our notes, and your diary slip, and whether you own bitcoin and have used a hardware wallet, under a participant number. We make no audio, video or screen recording. This form, with your name, is kept apart from the notes, is not published, and is deleted within 90 days of the trial. We may publish anonymous totals, and a quote from you only if you agree to that quote.
 >
 > **The test phone.** At our visits it connects to a public test-network server, which can see the pretend wallet's addresses and the internet address of our connection. It goes home with you offline. Please do not connect it to any network or use it for anything else.
 >
 > **Your choice.** Taking part is voluntary. You can stop at any time without giving a reason, and ask us to delete your notes, giving your participant number, until the totals are published.
 >
 > Contact: ______________
+>
+> Your phone number or email, used only to arrange the visits and to tell you about the staged tricks if you do not return. It is deleted with this form: ______________
 >
 > I am 18 or older, I have read this, and I agree to take part.
 >
