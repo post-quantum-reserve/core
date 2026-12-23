@@ -328,6 +328,22 @@ impl Emulator {
         read(&self.normal, Duration::from_secs(5)).is_none()
     }
 
+    /// Send an empty message of this type, and collect all that the device
+    /// answers in the next seconds.
+    pub fn answers(&self, kind: u16) -> Vec<(u16, Vec<u8>)> {
+        for p in packets(kind, &[]) {
+            self.normal.send(&p).unwrap();
+        }
+        let start = Instant::now();
+        let (mut inbox, mut out) = (Inbox::default(), vec![]);
+        while start.elapsed() < Duration::from_secs(5) {
+            if let Some(p) = read(&self.normal, Duration::from_millis(500)) {
+                out.extend(inbox.push(p));
+            }
+        }
+        out
+    }
+
     /// A test-only message that is not part of `aegis-trezor`, answered with
     /// Success once the owner has said yes.
     fn tell(&mut self, kind: u16, body: &[u8]) {

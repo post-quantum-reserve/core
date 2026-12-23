@@ -450,6 +450,14 @@ fn backup_left_open(x: &Expected, port: u16) {
                 "{:?}",
                 o.last()
             );
+            // The first Initialize only ends the screen: a Failure (3) with
+            // code 4 comes, and no Features. `aegis-trezor` drops that Failure
+            // and keeps waiting, so here a raw Initialize takes its place.
+            let got = e.answers(0);
+            assert!(
+                matches!(&got[..], [(3, body)] if body.starts_with(&i(1, 4))),
+                "{got:?}"
+            );
         }
 
         let o = e.run(check(), &mut |_| panic!("nothing to confirm"));
@@ -458,6 +466,10 @@ fn backup_left_open(x: &Expected, port: u16) {
         let p = with_change(&a);
         let o = sign(&mut e, &p, &mut |s| Owner::default().act(s));
         signed(&o, &p);
+        // Unplugging it does not end the check.
+        assert!(e.replug(Duration::from_secs(60)));
+        let o = e.run(check(), &mut |_| panic!("nothing to confirm"));
+        ended(&o, &Reason::Backup(BackupRefusal::Busy), After::Nothing);
     }
 }
 

@@ -33,7 +33,9 @@ The Model One is not covered yet: it takes its PIN on the phone and describes it
 
 ## What it showed
 
-What the app must do about the device's behaviour is in [the brief](../../aegis/trezor/BRIEF.md): §2 for a Trezor plugged in while locked, §5 for one that locks later, §6 for an address on two pages, §8 for a backup check left open. The tests here show the closed ports of an emulator started while locked, the page split, and that an open check makes the device refuse the next one while payments still work.
+What the app must do about the device's behaviour is in [the brief](../../aegis/trezor/BRIEF.md): §2 for a Trezor plugged in while locked, §5 for one that locks later, §6 for an address on two pages, §8 for a backup check left open. The tests here show the closed ports of an emulator started while locked, the page split, and that an open check makes the device refuse the next one, also after unplugging, while payments still work.
+
+**One gap found.** If the app dies while the owner is entering the words of a backup check, the device answers the next Initialize with Failure code 4 and sends no Features. A second Initialize works. The brief (§5) expects Features after the first, so `aegis-trezor` drops the Failure and waits until the app's time limit runs out. No signature is at risk, and trying again works. The fix belongs in the brief first, then in `aegis-trezor`. The case "backup check that the phone leaves" asserts the device's side of this with a raw Initialize.
 
 ## Running it
 
