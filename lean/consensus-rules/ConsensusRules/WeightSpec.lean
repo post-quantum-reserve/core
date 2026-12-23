@@ -24,7 +24,9 @@ Scope:
 * The limits of 264 inputs and 4,049 outputs also assume `framedBlock`, the §4.2
   framing. That an accepted block is framed is NOT stated here either. The limits
   on inputs, outputs, tags and `tx_count` need `CodecSpec.lean`. One coinbase,
-  in first place, needs the block-structure rule in `SpendSpec.lean` (#114).
+  in first place, and at most one `BurnData` output per transaction need the
+  block rules in `SpendSpec.lean` (#114). The upper limits below do not depend
+  on the `BurnData` one.
   Without it, four coinbases with 4,095 outputs pass the weight check.
 * Signature bytes carry no discount: `BlockWeightExactFor` counts every wire
   byte once, whatever it holds. Most bytes of an SLH-DSA signature can be chosen
@@ -71,6 +73,9 @@ def INPUT_WITNESS_BYTES : Nat := 7890
 
 /-- Largest `BurnData` payload. -/
 def MAX_BURN_PAYLOAD : Nat := 80
+
+/-- Most `BurnData` outputs in one transaction. -/
+def MAX_TX_BURNS : Nat := 1
 
 /-- Largest `miner_tag`. -/
 def MAX_MINER_TAG : Nat := 100
@@ -194,12 +199,14 @@ def TxShape.framedCoinbase : TxShape → Bool
   | .coinbase tagLen outs => decide (tagLen ≤ MAX_MINER_TAG) && decide (outs ≤ MAX_TX_ITEMS)
   | .spend _ _ => false
 
-/-- §4.2 framing of a `Spend`: 1 to 1,024 inputs and 1 to 1,024 outputs. -/
+/-- §4.2 framing of a `Spend`: 1 to 1,024 inputs, and 1 to 1,024 outputs of which
+at most one is `BurnData`. -/
 def TxShape.framedSpend : TxShape → Bool
   | .coinbase _ _ => false
   | .spend ins outs =>
     decide (1 ≤ ins.length) && decide (ins.length ≤ MAX_TX_ITEMS) &&
-      decide (1 ≤ outs.length) && decide (outs.length ≤ MAX_TX_ITEMS) && outs.all OutShape.framed
+      decide (1 ≤ outs.length) && decide (outs.length ≤ MAX_TX_ITEMS) && outs.all OutShape.framed &&
+      decide (outs.countP (fun o => !o.isSpendable) ≤ MAX_TX_BURNS)
 
 /-- §4.2 framing of a block body: a coinbase, then only `Spend`s, with
 `1 ≤ tx_count ≤ 4,096`. -/
@@ -284,14 +291,16 @@ def BlockLengthStmt : Prop := BlockLengthFor blockWireBytes
 
 /-- A block body is framed exactly when it is one coinbase (`miner_tag` up to 100
 bytes, up to 1,024 outputs) and then up to 4,095 `Spend`s, each with 1 to 1,024
-inputs, 1 to 1,024 outputs and burn payloads up to 80 bytes. -/
+inputs and 1 to 1,024 outputs. At most one of the outputs is `BurnData`, with a
+payload up to 80 bytes. -/
 def FramedBlockFor (framed : List TxShape → Bool) : Prop :=
   ∀ txs, framed txs = true ↔
     ∃ tag cbOuts spends, txs = .coinbase tag cbOuts :: spends ∧
       tag ≤ 100 ∧ cbOuts ≤ 1024 ∧ spends.length ≤ 4095 ∧
       ∀ tx ∈ spends, ∃ ins outs, tx = .spend ins outs ∧
         1 ≤ ins.length ∧ ins.length ≤ 1024 ∧ 1 ≤ outs.length ∧ outs.length ≤ 1024 ∧
-        ∀ n, .burnData n ∈ outs → n ≤ 80
+        (∀ n, .burnData n ∈ outs → n ≤ 80) ∧
+        (outs.map fun | .spendable => 0 | .burnData _ => 1).sum ≤ 1
 
 def FramedBlockStmt : Prop := FramedBlockFor framedBlock
 

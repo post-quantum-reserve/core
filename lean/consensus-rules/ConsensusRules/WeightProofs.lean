@@ -72,20 +72,36 @@ theorem framed_burn_iff (outs : List OutShape) :
     | spendable => rfl
     | burnData n => exact decide_eq_true (h n ho)
 
+theorem countP_burn (f : OutShape → Nat) (hs : f .spendable = 0)
+    (hb : ∀ n, f (.burnData n) = 1) (outs : List OutShape) :
+    (outs.map f).sum = outs.countP (fun o => !o.isSpendable) := by
+  induction outs with
+  | nil => rfl
+  | cons o os ih =>
+    rw [List.countP_cons, List.map_cons, List.sum_cons, ih]
+    cases o with
+    | spendable => rw [hs]; exact Nat.zero_add _
+    | burnData n => rw [hb]; exact Nat.add_comm _ _
+
 theorem framed_spend_iff (tx : TxShape) :
     tx.framedSpend = true ↔ ∃ ins outs, tx = .spend ins outs ∧
       1 ≤ ins.length ∧ ins.length ≤ 1024 ∧ 1 ≤ outs.length ∧ outs.length ≤ 1024 ∧
-      ∀ n, .burnData n ∈ outs → n ≤ 80 := by
+      (∀ n, .burnData n ∈ outs → n ≤ 80) ∧
+      (outs.map fun | .spendable => 0 | .burnData _ => 1).sum ≤ 1 := by
   constructor
   · intro h
     cases tx with
     | coinbase _ _ => simp [TxShape.framedSpend] at h
     | spend ins outs =>
       simp only [TxShape.framedSpend, Bool.and_eq_true, decide_eq_true_eq] at h
-      exact ⟨ins, outs, rfl, h.1.1.1.1, h.1.1.1.2, h.1.1.2, h.1.2, (framed_burn_iff outs).mp h.2⟩
-  · rintro ⟨ins, outs, rfl, h1, h2, h3, h4, h5⟩
+      obtain ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩ := h
+      refine ⟨ins, outs, rfl, h1, h2, h3, h4, (framed_burn_iff outs).mp h5, ?_⟩
+      rw [countP_burn _ rfl (fun _ => rfl)]
+      exact h6
+  · rintro ⟨ins, outs, rfl, h1, h2, h3, h4, h5, h6⟩
+    rw [countP_burn _ rfl (fun _ => rfl)] at h6
     simp only [TxShape.framedSpend, Bool.and_eq_true, decide_eq_true_eq]
-    exact ⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, (framed_burn_iff outs).mpr h5⟩
+    exact ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, (framed_burn_iff outs).mpr h5⟩, h6⟩
 
 theorem framed_block : FramedBlockStmt := by
   intro txs
@@ -177,7 +193,7 @@ theorem spend_bounds {tx : TxShape} (h : tx.framedSpend = true) :
   | coinbase _ _ => simp [TxShape.framedSpend] at h
   | spend ins outs =>
     simp only [TxShape.framedSpend, Bool.and_eq_true, decide_eq_true_eq] at h
-    obtain ⟨⟨⟨⟨h1, _⟩, h3⟩, h4⟩, _⟩ := h
+    obtain ⟨⟨⟨⟨⟨h1, _⟩, h3⟩, h4⟩, _⟩, _⟩ := h
     have h4 : outs.length ≤ 1024 := h4
     have hs : outs.countP OutShape.isSpendable ≤ outs.length := List.countP_le_length
     have hw := outputs_wire_ge outs
@@ -544,7 +560,9 @@ theorem framing_limits :
     framedBlock [.coinbase 100 1024] = true ∧ framedBlock [.coinbase 101 0] = false ∧
       framedBlock [.coinbase 0 1025] = false ∧
       framedBlock [.coinbase 0 0, .spend (List.replicate 1024 .slhDsaSha2_128s)
-        (List.replicate 1024 (.burnData 80))] = true ∧
+        (.burnData 80 :: List.replicate 1023 .spendable)] = true ∧
+      framedBlock [.coinbase 0 0, .spend [.slhDsaSha2_128s]
+        [.burnData 0, .burnData 0]] = false ∧
       framedBlock [.coinbase 0 0, .spend (List.replicate 1025 .slhDsaSha2_128s)
         [.spendable]] = false ∧
       framedBlock [.coinbase 0 0, .spend [.slhDsaSha2_128s]

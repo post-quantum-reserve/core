@@ -78,7 +78,7 @@ def rows : List Row := [
   -- burn outputs pay for their bytes only
   { name := "empty burn", runs := [.coinbase 1 0 0, .spend 1 1 0 0 1 0] },
   { name := "largest burn", runs := [.coinbase 1 0 0, .spend 1 1 0 0 1 80] },
-  { name := "burn and payment", runs := [.coinbase 1 0 0, .spend 1 1 0 1 2 7] },
+  { name := "burn and payment", runs := [.coinbase 1 0 0, .spend 1 1 0 1 1 7] },
   -- input count at the compactSize step, and the most inputs that fit
   { name := "252 inputs", runs := [.coinbase 1 0 0, .spend 1 252 0 0 1 0] },
   { name := "253 inputs", runs := [.coinbase 1 0 0, .spend 1 126 127 0 1 0] },
