@@ -19,9 +19,10 @@
 //! * Every session ends in one final event. If it ends early, [`End::after`]
 //!   says what may still exist or be open, such as a signature.
 //!
-//! What the caller must do: set a time limit on the wait for the first
-//! [`Event::Connected`] and on the wait after [`Event::Stopping`], and call
-//! [`Session::disconnected`] when either runs out or the cable is unplugged.
+//! What the caller must do: set a time limit on each wait for
+//! [`Event::Connected`] (from the start, and from [`Event::WaitingForDevice`])
+//! and on the wait after [`Event::Stopping`], and call
+//! [`Session::disconnected`] when one runs out or the cable is unplugged.
 #![no_std]
 #![forbid(unsafe_code)]
 

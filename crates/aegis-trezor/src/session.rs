@@ -69,6 +69,10 @@ pub enum Event {
     /// A supported device answered. It can come a second time in a session,
     /// once the device is unlocked and says whether it uses a passphrase.
     Connected(Device),
+    /// The device was asked who it is once more, now that it is unlocked. Set
+    /// the same time limit as on the first [`Event::Connected`]: it answers
+    /// without the owner, and [`Event::Connected`] comes again.
+    WaitingForDevice,
     /// Tell the owner to look at the device. Already acknowledged; there is
     /// no time limit on the owner.
     LookAtDevice(ButtonRequest),
@@ -519,7 +523,7 @@ impl Session {
             first: false,
             dropped: 0,
         };
-        Step::send(message::initialize())
+        Step::send(message::initialize()).and(Event::WaitingForDevice)
     }
 
     fn ask_account_key(&mut self) -> Step {

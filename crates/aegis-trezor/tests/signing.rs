@@ -538,6 +538,14 @@ fn plans_need_the_owners_confirm_and_verified_evidence() {
         Some(PlanError::NotConfirmed)
     );
 
+    // The confirmed txid on a transaction that pays 500 sat more in fees.
+    let (permit, ctx, mut psbt) = p.confirm();
+    psbt.outputs[1].txout.value -= 500;
+    assert_eq!(
+        plan(permit, &ctx, &psbt, e, reg),
+        Some(PlanError::NotConfirmed)
+    );
+
     // The same transaction, no longer a MATCH.
     let (permit, mut ctx, psbt) = p.confirm();
     ctx.rules.payment_cap = 1;

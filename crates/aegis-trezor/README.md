@@ -30,7 +30,7 @@ loop {
 
 ## What the caller must do
 
-- Set a time limit on the wait for the first `Event::Connected` and on the wait after `Event::Stopping`. When either runs out, or the cable is unplugged, call `disconnected` and close the connection. If `Connected` never came, ask the owner to unplug the Trezor and connect it again.
+- Set a time limit on each wait for `Event::Connected`, from the start of the session and again from `Event::WaitingForDevice`, and on the wait after `Event::Stopping`. When one runs out, or the cable is unplugged, call `disconnected` and close the connection. If `Connected` never came, ask the owner to unplug the Trezor and connect it again.
 - Set no time limit on the owner.
 - Show `ReadyToCompare`'s address before calling `address_on_screen`, and keep it there until the owner has answered.
 - Read `End::after`. `SignatureMayExist` must never be shown as "not signed".

@@ -322,7 +322,7 @@ fn enrollment_reads_an_unknown_passphrase_setting_again() {
         let _ = s.address_on_screen().unwrap();
         let step = give(&mut s, 30, &b(1, address_of(&w, 0).as_bytes()));
         assert_eq!(sent(&step.send), [(0, vec![])]);
-        assert!(step.events.is_empty());
+        assert_eq!(step.events, [Event::WaitingForDevice]);
         let step = give(&mut s, 17, &encode(&then));
         let [Event::Connected(d), Event::AskOwner] = &step.events[..] else {
             panic!("{step:?}")
@@ -442,6 +442,11 @@ fn passphrases_stay_on_the_device() {
 
     let mut s = enroll();
     feed(&mut s, 17, &encode(&set(&healthy(), 30, None)));
+    let step = give(&mut s, 41, &[]);
+    assert_eq!(stopping(&step).reason, Reason::PassphraseOnHost);
+    // Having some capability is not enough: a Model One lists others.
+    let mut s = enroll();
+    feed(&mut s, 17, &encode(&model_one()));
     let step = give(&mut s, 41, &[]);
     assert_eq!(stopping(&step).reason, Reason::PassphraseOnHost);
 
@@ -640,6 +645,7 @@ fn backup(second: &[(u64, V)]) -> (Session, Step) {
     assert_eq!(one(&give(&mut s, 17, &encode(&locked))).0, 11);
     let step = give(&mut s, 12, &encode(&public_key(&w.enrollment)));
     assert_eq!(sent(&step.send), [(0, vec![])], "Features is read again");
+    assert_eq!(step.events, [Event::WaitingForDevice]);
     let step = give(&mut s, 17, &encode(second));
     (s, step)
 }

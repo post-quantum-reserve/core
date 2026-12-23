@@ -89,6 +89,7 @@ pub aegis_trezor::Event::ReadyToCompare::address: alloc::string::String
 pub aegis_trezor::Event::ReadyToCompare::grouped: bool
 pub aegis_trezor::Event::Signed(alloc::vec::Vec<u8>)
 pub aegis_trezor::Event::Stopping(aegis_trezor::End)
+pub aegis_trezor::Event::WaitingForDevice
 impl core::clone::Clone for aegis_trezor::Event
 pub fn aegis_trezor::Event::clone(&self) -> Self
 impl core::cmp::Eq for aegis_trezor::Event
