@@ -1,0 +1,10 @@
+[package]
+name = "node"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Testnet v0 node prototype: block storage (#86)"
+
+[dependencies]

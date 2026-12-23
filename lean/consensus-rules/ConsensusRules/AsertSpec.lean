@@ -161,84 +161,131 @@ def expectedTarget (genesisNBits genesisTs parentTs h : Nat) : Nat :=
 def nBitsValid (genesisNBits genesisTs parentTs h nBits : Nat) : Bool :=
   decide (1 ≤ h) && decide (nBits = compress (expectedTarget genesisNBits genesisTs parentTs h))
 
-/-! ## Locked statements -/
+/-! ## Locked statements
+
+Each locked statement `XStmt` is a one-argument predicate `XFor` applied to the
+definition it constrains. G2 (`Axioms.lean`) requires an audited theorem
+`¬ XFor broken` for some other candidate, so no statement here can hold for
+every definition (`L-261216-qzii`). -/
+
+/-- Every accepted `n_bits` expands to a target in `[1, 2²⁵²]`. -/
+def ExpandCanonicalRangeFor (canonical : Nat → Bool) : Prop :=
+  ∀ n, canonical n = true → MIN_TARGET ≤ expand n ∧ expand n ≤ MAX_TARGET
 
 /-- Every canonical `n_bits` expands to a target in `[1, 2²⁵²]`. -/
-def ExpandCanonicalRangeStmt : Prop :=
-  ∀ n, canonicalNBits n = true → MIN_TARGET ≤ expand n ∧ expand n ≤ MAX_TARGET
+def ExpandCanonicalRangeStmt : Prop := ExpandCanonicalRangeFor canonicalNBits
+
+/-- `expand` is injective on accepted encodings. -/
+def CanonicalInjectiveFor (canonical : Nat → Bool) : Prop :=
+  ∀ n₁ n₂, canonical n₁ = true → canonical n₂ = true →
+    expand n₁ = expand n₂ → n₁ = n₂
 
 /-- `expand` is injective on canonical encodings, so canonical `n_bits` and
 their targets are in bijection. -/
-def CanonicalInjectiveStmt : Prop :=
-  ∀ n₁ n₂, canonicalNBits n₁ = true → canonicalNBits n₂ = true →
-    expand n₁ = expand n₂ → n₁ = n₂
+def CanonicalInjectiveStmt : Prop := CanonicalInjectiveFor canonicalNBits
+
+/-- `enc` maps every target in `[1, 2²⁵²]` to a canonical `n_bits` whose
+expansion is the greatest canonical target not above it. -/
+def CompressCanonicalFor (enc : Nat → Nat) : Prop :=
+  ∀ t, MIN_TARGET ≤ t → t ≤ MAX_TARGET →
+    canonicalNBits (enc t) = true ∧ expand (enc t) ≤ t ∧
+      ∀ n, canonicalNBits n = true → expand n ≤ t → expand n ≤ expand (enc t)
 
 /-- Every target in `[1, 2²⁵²]` compresses to a canonical `n_bits` whose
 expansion is the greatest canonical target not above it: truncation only
 rounds down, and to the nearest canonical value. With `CanonicalInjectiveStmt`
 this pins `compress` uniquely on `[1, 2²⁵²]`. -/
-def CompressCanonicalStmt : Prop :=
-  ∀ t, MIN_TARGET ≤ t → t ≤ MAX_TARGET →
-    canonicalNBits (compress t) = true ∧ expand (compress t) ≤ t ∧
-      ∀ n, canonicalNBits n = true → expand n ≤ t → expand n ≤ expand (compress t)
+def CompressCanonicalStmt : Prop := CompressCanonicalFor compress
+
+/-- `expand ∘ enc` is monotone on `[1, 2²⁵²]`. -/
+def CompressMonotoneFor (enc : Nat → Nat) : Prop :=
+  ∀ t₁ t₂, MIN_TARGET ≤ t₁ → t₁ ≤ t₂ → t₂ ≤ MAX_TARGET →
+    expand (enc t₁) ≤ expand (enc t₂)
 
 /-- `expand ∘ compress` is monotone on `[1, 2²⁵²]`, so the ASERT monotonicity
 statements carry over to `expand(header.n_bits)`. -/
-def CompressMonotoneStmt : Prop :=
-  ∀ t₁ t₂, MIN_TARGET ≤ t₁ → t₁ ≤ t₂ → t₂ ≤ MAX_TARGET →
-    expand (compress t₁) ≤ expand (compress t₂)
+def CompressMonotoneStmt : Prop := CompressMonotoneFor compress
+
+/-- The compressed target `target genesisNBits genesisTs parentTs h` is always
+a canonical `n_bits`. -/
+def ExpectedNBitsCanonicalFor (target : Nat → Nat → Nat → Nat → Nat) : Prop :=
+  ∀ genesisNBits genesisTs parentTs h,
+    canonicalNBits (compress (target genesisNBits genesisTs parentTs h)) = true
 
 /-- The required `n_bits` of every candidate at `h ≥ 1` is canonical, so an
 honest header can always pass wire decode. -/
-def ExpectedNBitsCanonicalStmt : Prop :=
-  ∀ genesisNBits genesisTs parentTs h,
-    canonicalNBits (compress (expectedTarget genesisNBits genesisTs parentTs h)) = true
+def ExpectedNBitsCanonicalStmt : Prop := ExpectedNBitsCanonicalFor expectedTarget
+
+/-- `next anchor heightDelta timeDelta` always lies in `[1, 2²⁵²]`. -/
+def AsertRangeFor (next : Nat → Nat → Int → Nat) : Prop :=
+  ∀ anchor heightDelta timeDelta,
+    MIN_TARGET ≤ next anchor heightDelta timeDelta ∧
+      next anchor heightDelta timeDelta ≤ MAX_TARGET
 
 /-- The ASERT result always lies in `[1, 2²⁵²]`. -/
-def AsertRangeStmt : Prop :=
-  ∀ anchor heightDelta timeDelta,
-    MIN_TARGET ≤ asertNextTarget anchor heightDelta timeDelta ∧
-      asertNextTarget anchor heightDelta timeDelta ≤ MAX_TARGET
+def AsertRangeStmt : Prop := AsertRangeFor asertNextTarget
 
-/-- On schedule (`time_delta = 120 × height_delta`) the target equals the anchor. -/
-def AsertScheduleFixedPointStmt : Prop :=
+/-- `next` returns the anchor when `time_delta = 120 × height_delta`. -/
+def AsertScheduleFixedPointFor (next : Nat → Nat → Int → Nat) : Prop :=
   ∀ anchor heightDelta, MIN_TARGET ≤ anchor → anchor ≤ MAX_TARGET →
-    asertNextTarget anchor heightDelta ((heightDelta : Int) * (TARGET_SPACING_SECS : Int)) =
+    next anchor heightDelta ((heightDelta : Int) * (TARGET_SPACING_SECS : Int)) =
       anchor
 
-/-- Each half-life of drift doubles or halves the target exactly, up to the clamp. -/
-def AsertHalfLifeStmt : Prop :=
+/-- On schedule (`time_delta = 120 × height_delta`) the target equals the anchor. -/
+def AsertScheduleFixedPointStmt : Prop := AsertScheduleFixedPointFor asertNextTarget
+
+/-- `next` doubles or halves the target exactly per half-life, up to the clamp. -/
+def AsertHalfLifeFor (next : Nat → Nat → Int → Nat) : Prop :=
   ∀ anchor heightDelta (j : Nat),
-    asertNextTarget anchor heightDelta
+    next anchor heightDelta
         ((heightDelta : Int) * (TARGET_SPACING_SECS : Int) + (j : Int) * (ASERT_HALF_LIFE_SECS : Int)) =
       clampTarget (anchor * 2 ^ j) ∧
-    asertNextTarget anchor heightDelta
+    next anchor heightDelta
         ((heightDelta : Int) * (TARGET_SPACING_SECS : Int) - (j : Int) * (ASERT_HALF_LIFE_SECS : Int)) =
       clampTarget (anchor / 2 ^ j)
 
-/-- More elapsed time never makes the target harder (no #41-style inversion). -/
-def AsertTimeMonotoneStmt : Prop :=
+/-- Each half-life of drift doubles or halves the target exactly, up to the clamp. -/
+def AsertHalfLifeStmt : Prop := AsertHalfLifeFor asertNextTarget
+
+/-- `next` is monotone in the elapsed time. -/
+def AsertTimeMonotoneFor (next : Nat → Nat → Int → Nat) : Prop :=
   ∀ anchor heightDelta (t₁ t₂ : Int), t₁ ≤ t₂ →
-    asertNextTarget anchor heightDelta t₁ ≤ asertNextTarget anchor heightDelta t₂
+    next anchor heightDelta t₁ ≤ next anchor heightDelta t₂
+
+/-- More elapsed time never makes the target harder (no #41-style inversion). -/
+def AsertTimeMonotoneStmt : Prop := AsertTimeMonotoneFor asertNextTarget
+
+/-- `next` is antitone in the number of blocks. -/
+def AsertHeightAntitoneFor (next : Nat → Nat → Int → Nat) : Prop :=
+  ∀ anchor (h₁ h₂ : Nat) timeDelta, h₁ ≤ h₂ →
+    next anchor h₂ timeDelta ≤ next anchor h₁ timeDelta
 
 /-- More blocks over the same elapsed time never make the target easier. -/
-def AsertHeightAntitoneStmt : Prop :=
-  ∀ anchor (h₁ h₂ : Nat) timeDelta, h₁ ≤ h₂ →
-    asertNextTarget anchor h₂ timeDelta ≤ asertNextTarget anchor h₁ timeDelta
+def AsertHeightAntitoneStmt : Prop := AsertHeightAntitoneFor asertNextTarget
+
+/-- Accepted timestamp histories are non-decreasing. -/
+def TimestampsMonotoneFor (valid : List Nat → Bool) : Prop :=
+  ∀ ts, valid ts = true → ∀ i j, i ≤ j → j < ts.length → ts.getD i 0 ≤ ts.getD j 0
 
 /-- Valid timestamp histories are non-decreasing. -/
-def TimestampsMonotoneStmt : Prop :=
-  ∀ ts, timestampsValid ts = true → ∀ i j, i ≤ j → j < ts.length → ts.getD i 0 ≤ ts.getD j 0
+def TimestampsMonotoneStmt : Prop := TimestampsMonotoneFor timestampsValid
+
+/-- The timestamp `template ts localClock` is valid whenever it is within the
+ceiling. -/
+def TemplateTimestampValidFor (template : List Nat → Nat → Nat) : Prop :=
+  ∀ ts localClock, ts ≠ [] → template ts localClock ≤ MAX_CONSENSUS_TIMESTAMP →
+    timestampValid ts (template ts localClock) = true
 
 /-- The miner template timestamp is valid whenever it is within the ceiling. -/
-def TemplateTimestampValidStmt : Prop :=
-  ∀ ts localClock, ts ≠ [] → templateTimestamp ts localClock ≤ MAX_CONSENSUS_TIMESTAMP →
-    timestampValid ts (templateTimestamp ts localClock) = true
+def TemplateTimestampValidStmt : Prop := TemplateTimestampValidFor templateTimestamp
+
+/-- No accepted history has seven consecutive equal timestamps. -/
+def NoSevenEqualTimestampsFor (valid : List Nat → Bool) : Prop :=
+  ∀ ts, valid ts = true → ∀ i, i + 7 ≤ ts.length →
+    ¬ ∀ j, j < 7 → ts.getD (i + j) 0 = ts.getD i 0
 
 /-- No valid history has seven consecutive equal timestamps (spec: "up to 6
 consecutive blocks may share one second"). -/
-def NoSevenEqualTimestampsStmt : Prop :=
-  ∀ ts, timestampsValid ts = true → ∀ i, i + 7 ≤ ts.length →
-    ¬ ∀ j, j < 7 → ts.getD (i + j) 0 = ts.getD i 0
+def NoSevenEqualTimestampsStmt : Prop := NoSevenEqualTimestampsFor timestampsValid
 
 end ConsensusRules
