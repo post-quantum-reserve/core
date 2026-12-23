@@ -260,8 +260,8 @@ The cases, with the verdicts `tests/slh_dsa.rs` requires of both Rust crates:
 
 - all 24 cases of the trimmed ACVP subset: 4 keyGen, 8 sigGen (the Lean code
   signs them and must reproduce the bytes) and 12 sigVer, pure and pre-hash;
-- 28 adversarial cases from `tests/slh_dsa.rs` that need no new signature: the
-  eight bit flips, a changed `PK.root` and message, a signature one byte short
+- 28 adversarial cases from `tests/slh_dsa.rs` that need no new signature, 14
+  per set: the unchanged signature as a control, the eight bit flips, a changed `PK.root` and message, a signature one byte short
   and one byte long, and each set's signature checked under the other set;
 - the 20 vectors of `tests/fixtures/slh_dsa_one_check.vec`.
 
