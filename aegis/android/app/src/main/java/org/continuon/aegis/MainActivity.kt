@@ -170,8 +170,8 @@ class MainActivity : Activity() {
      * the checker itself HOLDs when the data is too old. Without a server
      * nothing is synced, so [must] then stops, except on regtest (imports).
      */
-    private fun synced(maxAge: Long, must: Boolean, then: () -> Unit) {
-        if (Aegis.chainAge() <= maxAge) return then()
+    private fun synced(maxAge: Long, must: Boolean, startOver: Boolean = false, then: () -> Unit) {
+        if (!startOver && Aegis.chainAge() <= maxAge) return then()
         if (Aegis.server() == null) {
             // Never set, or the stored settings no longer open.
             if (must && network() != "regtest") toast("Set the Electrum server first, on the Chain and server screen.")
@@ -186,7 +186,7 @@ class MainActivity : Activity() {
             }
         }
         val at = epoch
-        ChainSync.start(maxAge, mainExecutor) { r ->
+        ChainSync.start(maxAge, mainExecutor, startOver) { r ->
             if (isDestroyed || epoch != at) return@start
             stack.removeLast()
             show(stack.last())
@@ -286,7 +286,7 @@ class MainActivity : Activity() {
         val net = enroll.getString("network")
         text("Account: ${enroll.getString("kind").uppercase()} on $net", bold = true, color = if (net == "mainnet") Color.BLACK else Ui.AMBER)
         text("Receive 0: ${enroll.optString("receive0")}", mono = true, size = 13f)
-        text(Aegis.chainStore().summary(now))
+        text(Aegis.chainSummary())
         ChainSync.lastError?.let { text("Last sync failed: $it", color = Ui.RED, size = 13f) }
         val held = (0 until v.getJSONArray("approvals").length()).count {
             v.getJSONArray("approvals").getJSONObject(it).getString("status") == "held"
@@ -912,7 +912,7 @@ class MainActivity : Activity() {
 
     private fun chain(): Unit = page {
         title("Chain and server")
-        text(Aegis.chainStore().summary(Aegis.now()))
+        text(Aegis.chainSummary())
         ChainSync.lastError?.let { text("Last sync failed: $it", color = Ui.RED) }
         val s = Aegis.server()
         if (s == null) {
@@ -922,18 +922,19 @@ class MainActivity : Activity() {
             s.endpoint.pin?.let { text("Accepted certificate: ${it.chunked(4).joinToString(" ")}", mono = true, size = 11f) }
             s.checkpoint?.let { text("Checkpoint: $it", mono = true, size = 11f) }
             button("Sync now") { syncNow() }
+            button("Start over from the checkpoint") {
+                ask(
+                    "Start over from the checkpoint?",
+                    "Aegis deletes the blocks it stored and fetches them again from ${s.endpoint}. Do this if a server you used before may have been dishonest. Otherwise there is no need: the stored blocks also protect you from a server that shows fewer.",
+                    "Start over",
+                ) { ChainSync.cancel(); syncNow(startOver = true) }
+            }
         }
         button(if (s == null) "Set a server" else "Change the server") { go { server(s) } }
         text("Aegis checks the proof of work of every block after its checkpoint, and that each confirmed payment is in a block. A server can still leave payments out, and it learns your addresses. Your own server avoids both.", size = 13f)
         if (network() != "regtest") return@page
         gap()
         text("Regtest only", bold = true)
-        if (s != null) {
-            button("Start over from the checkpoint") {
-                Aegis.forgetHeaders()
-                toast("The stored blocks are gone. Sync again.")
-            }
-        }
         text("Without a server, you can import a chain-state JSON (format in aegis/android/README.md). It is trusted as it is.", size = 13f)
         val e = edit("{\"tip\": …}", lines = 6)
         button("Save") {
@@ -950,7 +951,7 @@ class MainActivity : Activity() {
     }
 
     /** Always syncs, also while frozen: recovery needs a sync made since. */
-    private fun syncNow() = synced(-1, true) {
+    private fun syncNow(startOver: Boolean = false) = synced(-1, true, startOver) {
         toast("Synced.")
         // Home is where recovery continues; otherwise stay on this screen.
         if (!Aegis.ready()) resetHome()
@@ -979,6 +980,7 @@ class MainActivity : Activity() {
             val height = b.toLongOrNull()
             if (b.isNotEmpty() && height == null) return@button toast("The block height must be a number.")
             toast("Connecting…")
+            ChainSync.cancel() // a sync with the old server must not hold this up
             val at = epoch
             ChainSync.probe(e, mainExecutor) { r ->
                 if (isDestroyed || epoch != at) return@probe
