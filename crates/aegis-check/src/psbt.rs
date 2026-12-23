@@ -136,16 +136,17 @@ fn no_key_data(rec: &Record, m: Map) -> Result<(), Malformed> {
 /// `<fingerprint> <path element>*`, as in `BIP32_DERIVATION` and after the leaf
 /// hashes of `TAP_BIP32_DERIVATION`.
 fn key_origin(key: &[u8], v: &[u8], m: Map, t: u64) -> Result<KeyOrigin, Malformed> {
-    if v.len() < 4 || !v.len().is_multiple_of(4) {
-        return Err(Malformed::BadField(m, t));
-    }
+    let bad = Malformed::BadField(m, t);
+    let Some((fingerprint, path)) = v.split_first_chunk::<4>() else {
+        return Err(bad);
+    };
+    let (path, []) = path.as_chunks::<4>() else {
+        return Err(bad);
+    };
     Ok(KeyOrigin {
         key: key.to_vec(),
-        fingerprint: exact::<4>(&v[..4], m, t)?,
-        path: v[4..]
-            .chunks(4)
-            .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-            .collect(),
+        fingerprint: *fingerprint,
+        path: path.iter().map(|c| u32::from_le_bytes(*c)).collect(),
     })
 }
 

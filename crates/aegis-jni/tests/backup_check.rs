@@ -121,11 +121,12 @@ fn a_descriptor_shown_as_text_is_read_too() {
     }
     // A wrong checksum gives no result; another account fails.
     assert_eq!(app.backup_frame(&mut m, &format!("{OTHER}#aaaaaaaa"), NOW)["state"], "error");
-    // Nor does an unknown fingerprint, written as zeros, a key with version
-    // bytes Aegis does not know (NESTED's as `ypub`), or two lines of text.
-    let ypub = "sh(wpkh([37b5eed4/49'/0'/0']ypub6XigKNuynEwE6GiLmrSfVKCa4R5yJybnoJWjr5qsQVAGkPtHZeFUQMcAuBVnC8Qqu7tgXH92EGvqQvdW2XEwR7jsDhGnfRz5hUBcezhjqpL))";
     let two_lines = format!("{}\n{}", OTHER.replace(')', "/0/*)"), OTHER.replace(')', "/1/*)"));
-    for text in [&OTHER.replace("73c5da0a", "00000000"), ypub, &two_lines] {
+    assert_eq!(app.backup_frame(&mut m, &two_lines, NOW)["passed"], true, "{two_lines}");
+    // Nor does an unknown fingerprint, written as zeros, or a key with version
+    // bytes Aegis does not know (NESTED's as `ypub`).
+    let ypub = "sh(wpkh([37b5eed4/49'/0'/0']ypub6XigKNuynEwE6GiLmrSfVKCa4R5yJybnoJWjr5qsQVAGkPtHZeFUQMcAuBVnC8Qqu7tgXH92EGvqQvdW2XEwR7jsDhGnfRz5hUBcezhjqpL))";
+    for text in [&OTHER.replace("73c5da0a", "00000000"), ypub] {
         assert_eq!(
             app.backup_frame(&mut m, text, NOW),
             json!({"state": "error", "error": "Aegis could not read an account from this code."}),
@@ -326,4 +327,337 @@ fn the_record_and_the_addresses_given_out_are_kept_together() {
     assert_eq!(app.receive(&mut m, None, NOW)["index"], 1);
     let app = reopen(&m);
     assert_eq!((app.backup, app.state.given_out.len()), (record(true, NOW), 2));
+}
+
+// ---------------------------------------------------------------- Coldcard BBQr & two-line exports (#388)
+//
+// Published examples from Coldcard's descriptor documentation (fingerprint
+// 0f056943). Separate /0/* and /1/* checksums (`zl0q84rp`, `nt2p6qne`) were
+// recomputed independently with BIP 380's Python reference `descsum_create`.
+//
+// BBQr frames below were made with Python's `zlib` (`wbits = -10`) and
+// `base64.b32encode`:
+//
+//     import zlib
+//     from base64 import b32encode
+//     b36 = lambda n: (chr(48 + n // 36) if n // 36 < 10 else chr(55 + n // 36)) + (
+//         chr(48 + n % 36) if n % 36 < 10 else chr(55 + n % 36))
+//     def frames(raw, enc, per, ftype="U"):
+//         if enc == "H":
+//             data, mod = raw.hex().upper(), 2
+//         else:
+//             if enc == "Z":
+//                 z = zlib.compressobj(9, zlib.DEFLATED, -10)
+//                 raw = z.compress(raw) + z.flush()
+//             data, mod = b32encode(raw).decode().rstrip("="), 8
+//         per -= per % mod
+//         cs = [data[i:i + per] for i in range(0, len(data), per)]
+//         return [f"B${enc}{ftype}{b36(len(cs))}{b36(i)}{c}" for i, c in enumerate(cs)]
+
+const CC_WPKH: &str = "wpkh([0f056943/84h/0h/0h]xpub6CaWStGvcXqM8BH3Grg4Ae1SrRhXPN67Sr3HJoEZLmz51QaR9a7wSD5gRBVtTSH7mKsfoAEScB8jRPsWX1VBayBFYKUNwG7JqhWczbq4U99/<0;1>/*)#l07d6h6y";
+const CC_WPKH_0: &str = "wpkh([0f056943/84h/0h/0h]xpub6CaWStGvcXqM8BH3Grg4Ae1SrRhXPN67Sr3HJoEZLmz51QaR9a7wSD5gRBVtTSH7mKsfoAEScB8jRPsWX1VBayBFYKUNwG7JqhWczbq4U99/0/*)#zl0q84rp";
+const CC_WPKH_1: &str = "wpkh([0f056943/84h/0h/0h]xpub6CaWStGvcXqM8BH3Grg4Ae1SrRhXPN67Sr3HJoEZLmz51QaR9a7wSD5gRBVtTSH7mKsfoAEScB8jRPsWX1VBayBFYKUNwG7JqhWczbq4U99/1/*)#nt2p6qne";
+const CC_SH_0: &str = "sh(wpkh([0f056943/49h/0h/999h]xpub6DDm8WzH5aAWChymztgky27UsxvetpdQaGRiPgt8crNFTuf8ZTUhKsugcTyYVWzHHrHUYp7pzD9zAbogN5k5ogPtmSuWyDSxTxQPxYUYHf1/0/*))#23qvw4f0";
+const CC_SH_1: &str = "sh(wpkh([0f056943/49h/0h/999h]xpub6DDm8WzH5aAWChymztgky27UsxvetpdQaGRiPgt8crNFTuf8ZTUhKsugcTyYVWzHHrHUYp7pzD9zAbogN5k5ogPtmSuWyDSxTxQPxYUYHf1/1/*))#vjgf4czm";
+
+const CC_WPKH_H_1: &[&str] = &[
+    "B$HU010077706B68285B30663035363934332F3834682F30682F30685D7870756236436157537447766358714D38424833477267344165315372526858504E3637537233484A6F455A4C6D7A3531516152396137775344356752425674545348376D4B73666F4145536342386A525073575831564261794246594B554E7747374A716857637A6271345539392F3C303B313E2F2A29236C30376436683679",
+];
+const CC_WPKH_2_3: &[&str] = &[
+    "B$2U0300O5YGW2BILMYGMMBVGY4TIMZPHA2GQLZQNAXTA2C5PBYHKYRWINQVOU3UI53GGWDRJU4EESBTI5ZGONCBMUYVG4SSNBMFATRWG5JXEM2I",
+    "B$2U0301JJXUKWSMNV5DKMKRMFJDSYJXO5JUINLHKJBFM5CUKNEDO3KLONTG6QKFKNRUEODKKJIHGV2YGFLEEYLZIJDFSS2VJZ3UON2KOFUFOY32",
+    "B$2U0302MJYTIVJZHEXTYMB3GE7C6KRJENWDAN3EGZUDM6I",
+];
+const CC_WPKH_Z_1: &[&str] = &[
+    "B$ZU0100CXBNWCUCGAAABUEP5GSXU4KD3UOELYGKCQW3CLJPCU62RJNDCKXWL6XV2HQ7JVKTJQXSAAZKEKFCY2MKSDAP75K3XUJ3JDSD32MZ6NFK64NLKZFTZEK72DTZYNCOJOII6NDLN3GSHDXYUUMFQ6MJCGHXPSR6NDAG3WIVXODQ3KWNIDM6KLW4DPBWRRQEBY4BNZHY537WE23GWENGMNJCWPRB2IJCZYCKTLHSML4AN5EKBYIH",
+];
+const CC_TWO_H_3: &[&str] = &[
+    "B$HU030077706B68285B30663035363934332F3834682F30682F30685D7870756236436157537447766358714D38424833477267344165315372526858504E3637537233484A6F455A4C6D7A3531516152396137775344356752425674545348376D4B73666F4145536342386A525073575831564261794246594B55",
+    "B$HU03014E7747374A716857637A6271345539392F302F2A29237A6C3071383472700A77706B68285B30663035363934332F3834682F30682F30685D7870756236436157537447766358714D38424833477267344165315372526858504E3637537233484A6F455A4C6D7A3531516152396137775344356752425674",
+    "B$HU0302545348376D4B73666F4145536342386A525073575831564261794246594B554E7747374A716857637A6271345539392F312F2A29236E74327036716E65",
+];
+const CC_TWO_2_1: &[&str] = &[
+    "B$2U0100O5YGW2BILMYGMMBVGY4TIMZPHA2GQLZQNAXTA2C5PBYHKYRWINQVOU3UI53GGWDRJU4EESBTI5ZGONCBMUYVG4SSNBMFATRWG5JXEM2IJJXUKWSMNV5DKMKRMFJDSYJXO5JUINLHKJBFM5CUKNEDO3KLONTG6QKFKNRUEODKKJIHGV2YGFLEEYLZIJDFSS2VJZ3UON2KOFUFOY32MJYTIVJZHEXTALZKFERXU3BQOE4DI4TQBJ3XA23IFBNTAZRQGU3DSNBTF44DI2BPGBUC6MDILV4HA5LCGZBWCV2TORDXMY2YOFGTQQSIGNDXEZZUIFSTCU3SKJUFQUCOGY3VG4RTJBFG6RK2JRWXUNJRKFQVEOLBG53VGRBVM5JEEVTUKRJUQN3NJNZWM32BIVJWGQRYNJJFA42XLAYVMQTBPFBEMWKLKVHHORZXJJYWQV3DPJRHCNCVHE4S6MJPFIUSG3TUGJYDM4LOMU",
+];
+const CC_TWO_Z_3: &[&str] = &[
+    "B$ZU0300ZXHESDUCGAAABQF337YKEXTIUUWD2USFBAUMCVQWGUPIBMCEMUU2AKFPG76MEZA6GBB7GKAWK6IACSOGJAKFIVAIMBZPWNFP",
+    "B$ZU0301LDPEIAPLRV3RF4UDJJGNC2DTUSSZBNNUBBOUOVSYFONFNLK763SSRQLDIRY2IDDMFPSZJ6H5RGMUU2LXLGW6SLBB5KO3UXIQ",
+    "B$ZU0302IKPUIX5SHPNZ4MYYRLCYWIAZMOHDZDAFECWJN47RBG4IVWTGG36EWC2OVWVF6NZSV7JB6",
+];
+const CC_SH_Z_2: &[&str] = &[
+    "B$ZU0200ZXHM2CUCGAAABYD3V7ISLO3M7252GJBFASROSEULBZVG2KYRS7ZWP3XJROPKEB7Y4AJWYM7TQZW25ECA3NAZMCJMYQAGIABBYRXJFD4VCMCK3F5L2AXP27GHSZLA3NCZBQLQWOJ5AZ7E7SWD5EM5HQNL7NUJ7DOE",
+    "B$ZU0201XNSJQHOFJDVWYKOOL4L7MIJOXDFVLAEUL52TJMQ3XOR7DUFGMO7AJKOMMQJMWAQXEHIQCBC3JVNRXZT3TIWQEV7CV5ZPULZXXUULC2WVPYAA",
+];
+const NON_UTF8_2_1: &str = "B$2U0100777IBAI";
+const JSON_J_H_1: &str = "B$HJ01007B22786670223A223046303536393433227D";
+const PSBT_P_H_2: &[&str] = &[
+    "B$HP020070736274FF01000A0200",
+    "B$HP02010000000000000000",
+];
+const WORDS_U_Z_1: &str = "B$ZU0100JNGEVTCLZHHVGSFEHKOV6WQCAA";
+const SEEDQR_U_H_1: &str = "B$HU0100303030303030303030303030303030303030303030303030303030303030303030303030303030303030303030303033";
+const ZPRV_U_2_1: &str = "B$2U0100O5YGW2BILM3TGYZVMRQTAYJPHA2GQLZQNAXTA2C5PJYHE5SBMRDTI2KULBLUE32BKJ4GW232JZYE42BYOI3FCYLHGNUXEUKCHBIHURKNNNAUMZKUKJMHQSDQMJDDS6RUKFTUK5SCKJWWM5TRK53EO4BUGJ2DIMTOOZTUO4COM5MVGSSBHFUWKZTNGF4VSTS2JNCW2N32GZYVKV2DOJXVGULOIUUQ";
+
+#[test]
+fn coldcard_published_exports_pass_or_describe_differences_as_text_and_bbqr() {
+    let (mut app, mut m) = enrolled(CC_WPKH);
+
+    // Combined `<0;1>/*` export as BBQr (`H`, `2` multi-frame, `Z`, and trimmed).
+    for series in [CC_WPKH_H_1, CC_WPKH_2_3, CC_WPKH_Z_1] {
+        for (i, &f) in series.iter().enumerate() {
+            let padded = format!("  {f}\n");
+            let r = app.backup_frame(&mut m, &padded, NOW + 1);
+            if i + 1 < series.len() {
+                assert_eq!(
+                    r,
+                    json!({"state": "incomplete", "received": i + 1, "expected": series.len()})
+                );
+            } else {
+                assert_eq!(r["passed"], true, "{r}");
+            }
+        }
+    }
+
+    // Two-line form (`zl0q84rp` for `/0/*`, `nt2p6qne` for `/1/*`) as plain text:
+    // both orders, `\n` and `\r\n`, with and without a trailing line end.
+    for plain in [
+        format!("{CC_WPKH_0}\n{CC_WPKH_1}"),
+        format!("{CC_WPKH_0}\n{CC_WPKH_1}\n"),
+        format!("{CC_WPKH_1}\r\n{CC_WPKH_0}"),
+        format!("{CC_WPKH_1}\r\n{CC_WPKH_0}\r\n"),
+    ] {
+        let r = app.backup_frame(&mut m, &plain, NOW + 2);
+        assert_eq!(r["passed"], true, "{plain}: {r}");
+    }
+
+    // Same two-line form as BBQr (`H` 3-frame, `2` 1-frame, `Z` 3-frame out of order).
+    for series in [CC_TWO_H_3, CC_TWO_2_1] {
+        for &f in &series[..series.len() - 1] {
+            assert_eq!(app.backup_frame(&mut m, f, NOW + 3)["state"], "incomplete");
+        }
+        assert_eq!(
+            app.backup_frame(&mut m, series[series.len() - 1], NOW + 3)["passed"],
+            true
+        );
+    }
+    assert_eq!(
+        app.backup_frame(&mut m, CC_TWO_Z_3[2], NOW + 4),
+        json!({"state": "incomplete", "received": 1, "expected": 3})
+    );
+    assert_eq!(
+        app.backup_frame(&mut m, CC_TWO_Z_3[0], NOW + 4),
+        json!({"state": "incomplete", "received": 2, "expected": 3})
+    );
+    assert_eq!(app.backup_frame(&mut m, CC_TWO_Z_3[1], NOW + 4)["passed"], true);
+
+    // Published `sh(wpkh(...))` pair for account 999: read as plain text and as
+    // BBQr, fails against account 0, and names script type, path and key.
+    let expected_diffs = json!([
+        "Script type: the scanned account is Nested SegWit (BIP 49), the enrolled one Native SegWit (BIP 84).",
+        "Account path: the scanned account is at m/49'/0'/999', the enrolled one at m/84'/0'/0'.",
+        "Account key: the scanned account has a different key.",
+    ]);
+    let sh_plain = format!("{CC_SH_0}\n{CC_SH_1}\n");
+    let r_plain = app.backup_frame(&mut m, &sh_plain, NOW + 5);
+    assert_eq!(r_plain["passed"], false);
+    assert_eq!(r_plain["differences"], expected_diffs);
+
+    assert_eq!(app.backup_frame(&mut m, CC_SH_Z_2[1], NOW + 6)["state"], "incomplete");
+    let r_bbqr = app.backup_frame(&mut m, CC_SH_Z_2[0], NOW + 6);
+    assert_eq!(r_bbqr["passed"], false);
+    assert_eq!(r_bbqr["differences"], expected_diffs);
+}
+
+#[test]
+fn two_line_and_enrollment_refusals_give_could_not_read_and_record_nothing() {
+    let (mut app, mut m) = enrolled(CC_WPKH);
+    let unread = json!({"state": "error", "error": "Aegis could not read an account from this code."});
+
+    // Enrollment still takes one line only, and refuses a single `/1/*` line.
+    let valid_two = format!("{CC_WPKH_0}\n{CC_WPKH_1}");
+    assert!(parse_descriptor(&valid_two, Network::Mainnet).is_err());
+    assert!(parse_descriptor(CC_WPKH_1, Network::Mainnet).is_err());
+
+    let diff_key_1 = format!("{}/1/*)", &OTHER[..OTHER.len() - 1]);
+    let diff_fp_1 = CC_WPKH_1
+        .split_once('#')
+        .unwrap()
+        .0
+        .replace("0f056943", "37b5eed4");
+    let diff_path_1 = CC_WPKH_1
+        .split_once('#')
+        .unwrap()
+        .0
+        .replace("84h/0h/0h", "84h/0h/1h");
+    let diff_script_1 = format!("{}/1/*)", &TAPROOT[..TAPROOT.len() - 1]);
+    let bad_sum_1 = format!("{}#zl0q84rp", CC_WPKH_1.split_once('#').unwrap().0);
+    let no_sum_0 = CC_WPKH_0.split_once('#').unwrap().0;
+
+    for bad in [
+        // Single `/1/*` line alone stays refused.
+        CC_WPKH_1.to_string(),
+        // Two `/0/*` lines and two `/1/*` lines.
+        format!("{CC_WPKH_0}\n{CC_WPKH_0}"),
+        format!("{CC_WPKH_1}\n{CC_WPKH_1}"),
+        // `<0;1>/*` paired with `/1/*`.
+        format!("{CC_WPKH}\n{CC_WPKH_1}"),
+        // Three lines, blank middle line, or extra trailing blank line.
+        format!("{CC_WPKH_0}\n{CC_WPKH_1}\n{CC_WPKH_0}"),
+        format!("{CC_WPKH_0}\n\n{CC_WPKH_1}"),
+        format!("{CC_WPKH_0}\n{CC_WPKH_1}\n\n"),
+        // Bare `\r` line separator or trailing bare `\r`.
+        format!("{CC_WPKH_0}\r{CC_WPKH_1}"),
+        format!("{CC_WPKH_0}\n{CC_WPKH_1}\r"),
+        // Different keys, fingerprints, paths, or script types across the two lines.
+        format!("{no_sum_0}\n{diff_key_1}"),
+        format!("{no_sum_0}\n{diff_fp_1}"),
+        format!("{no_sum_0}\n{diff_path_1}"),
+        format!("{no_sum_0}\n{diff_script_1}"),
+        // Only the key, then only the script type, differs.
+        format!("{no_sum_0}\n{}", diff_key_1.replace("73c5da0a", "0f056943")),
+        format!("{no_sum_0}\n{}", CC_WPKH_1.split_once('#').unwrap().0.replace("wpkh(", "tr(")),
+        // One wrong checksum (second line carries first line's checksum).
+        format!("{CC_WPKH_0}\n{bad_sum_1}"),
+    ] {
+        assert_eq!(app.backup_frame(&mut m, &bad, NOW), unread, "{bad}");
+        // Same malformed payload inside BBQr `U` also gives `unread` and drops the scan.
+        let bbqr_frames = aegis_qr::bbqr::split(
+            bad.as_bytes(),
+            aegis_qr::bbqr::FileType::Text,
+            aegis_qr::bbqr::Encoding::Hex,
+            120,
+        )
+        .unwrap();
+        for f in &bbqr_frames[..bbqr_frames.len() - 1] {
+            assert_eq!(app.backup_frame(&mut m, f, NOW)["state"], "incomplete");
+        }
+        assert_eq!(
+            app.backup_frame(&mut m, bbqr_frames.last().unwrap(), NOW),
+            unread,
+            "BBQr: {bad}"
+        );
+    }
+    assert_eq!(app.backup, None);
+}
+
+#[test]
+fn bbqr_non_utf8_wrong_file_types_secrets_and_payment_scanner_isolation() {
+    let (mut app, mut m) = enrolled(CC_WPKH);
+
+    // Bytes that aren't UTF-8 inside a `U` series.
+    assert_eq!(
+        app.backup_frame(&mut m, NON_UTF8_2_1, NOW),
+        json!({"state": "error", "error": "Aegis could not read an account from this code."})
+    );
+
+    // The unreadable series is gone: the next one is read without a reset.
+    assert_eq!(app.backup_frame(&mut m, CC_TWO_2_1[0], NOW)["passed"], true);
+    app.backup = None;
+
+    // A `J` series and a payment PSBT series (BBQr `P` and UR `crypto-psbt`) sent to backup_frame.
+    let psbt_ur = aegis_qr::ur::encode_single(
+        "crypto-psbt",
+        &aegis_qr::cbor::encode_bytes(b"psbt\xff\x01\x00"),
+    );
+    for f in [JSON_J_H_1, PSBT_P_H_2[0], PSBT_P_H_2[1], &psbt_ur] {
+        assert_eq!(app.backup_frame(&mut m, f, NOW)["state"], "error", "{f}");
+    }
+
+    // Seed words, a SeedQR, and a private key inside a BBQr `U` series are refused
+    // without repeating the secret text in the error.
+    for f in [WORDS_U_Z_1, SEEDQR_U_H_1, ZPRV_U_2_1] {
+        let r = app.backup_frame(&mut m, f, NOW);
+        assert_eq!(r["state"], "error", "{f}");
+        let s = r.to_string();
+        for leaked in ["abandon", "00000003", "zprv", "73c5da0a"] {
+            assert!(!s.contains(leaked), "leaked {leaked} in {s}");
+        }
+    }
+    assert_eq!(app.backup, None);
+
+    // A `U` series sent to `Scanner` is refused on the first frame.
+    let mut payment_scanner = aegis_qr::Scanner::new();
+    assert_eq!(
+        payment_scanner.receive(CC_TWO_H_3[0]),
+        Err(aegis_qr::ScanError::Bbqr(
+            aegis_qr::bbqr::BbqrError::UnsupportedFileType
+        ))
+    );
+
+    // A text decoder resets itself on an unreadable finished `Z` series and still accepts `U`.
+    let mut td = aegis_qr::bbqr::BbqrDecoder::for_text();
+    assert_eq!(
+        td.receive("B$ZU0100777Q"),
+        Err(aegis_qr::bbqr::BbqrError::Inflate)
+    );
+    assert_eq!(
+        td.receive(PSBT_P_H_2[0]),
+        Err(aegis_qr::bbqr::BbqrError::UnsupportedFileType)
+    );
+    td.receive(CC_WPKH_Z_1[0]).unwrap();
+    assert_eq!(
+        td.result().unwrap(),
+        &(aegis_qr::bbqr::FileType::Text, CC_WPKH.as_bytes().to_vec())
+    );
+}
+
+#[test]
+fn switching_formats_mismatch_reset_and_unfinished_bbqr_scan_keep_last_result() {
+    let (mut app, mut m) = enrolled(CC_WPKH);
+    let ur_frames = frames();
+    assert!(ur_frames.len() > 2);
+
+    // Record an initial pass so we can check unfinished scans leave it untouched.
+    assert_eq!(app.backup_frame(&mut m, CC_WPKH, NOW)["passed"], true);
+    assert_eq!(app.backup, record(true, NOW));
+
+    // Unfinished BBQr scan leaves the last recorded result alone (in memory and on disk).
+    assert_eq!(
+        app.backup_frame(&mut m, CC_TWO_H_3[0], NOW + 10),
+        json!({"state": "incomplete", "received": 1, "expected": 3})
+    );
+    assert_eq!(app.backup, record(true, NOW));
+    assert_eq!(reopen(&m).backup, record(true, NOW));
+
+    // Switching from BBQr to `ur:` halfway drops the unfinished BBQr scan,
+    // and switching back from `ur:` to BBQr drops the unfinished `ur:` scan.
+    assert_eq!(
+        app.backup_frame(&mut m, &ur_frames[0], NOW + 11),
+        json!({"state": "incomplete", "received": 1, "expected": ur_frames.len()})
+    );
+    assert_eq!(
+        app.backup_frame(&mut m, CC_TWO_H_3[1], NOW + 12),
+        json!({"state": "incomplete", "received": 1, "expected": 3})
+    );
+    assert_eq!(
+        app.backup_frame(&mut m, &ur_frames[1], NOW + 13),
+        json!({"state": "incomplete", "received": 1, "expected": ur_frames.len()})
+    );
+
+    // Plain-QR frame also drops an unfinished BBQr scan.
+    assert_eq!(app.backup_frame(&mut m, CC_TWO_H_3[0], NOW + 14)["received"], 1);
+    assert_eq!(app.backup_frame(&mut m, "not a descriptor", NOW + 14)["state"], "error");
+    assert_eq!(app.backup_frame(&mut m, CC_TWO_H_3[1], NOW + 14)["received"], 1);
+
+    // `BbqrError::Mismatch` drops the unfinished BBQr text scan.
+    app.backup_reset();
+    assert_eq!(app.backup_frame(&mut m, CC_TWO_H_3[0], NOW + 15)["received"], 1);
+    assert_eq!(app.backup_frame(&mut m, CC_WPKH_2_3[1], NOW + 15)["state"], "error");
+    assert_eq!(app.backup_frame(&mut m, CC_TWO_H_3[1], NOW + 15)["received"], 1);
+
+    // `backup_reset` and `enroll` clear an unfinished BBQr text scan.
+    app.backup_reset();
+    assert_eq!(app.backup_frame(&mut m, CC_TWO_H_3[1], NOW + 16)["received"], 1);
+    m.auth = true;
+    assert_eq!(app.enroll(&mut m, OTHER, Network::Mainnet, NOW + 17)["result"], "ok");
+    assert_eq!(app.backup, None);
+    assert_eq!(app.backup_frame(&mut m, CC_TWO_H_3[2], NOW + 18)["received"], 1);
+}
+
+#[test]
+fn blank_lines_around_one_descriptor_are_ignored() {
+    let (mut app, mut m) = enrolled(CC_WPKH);
+    for text in [format!("{CC_WPKH}\n\n"), format!("\n{CC_WPKH}"), format!("{CC_WPKH}\r\n\r\n")] {
+        assert_eq!(app.backup_frame(&mut m, &text, NOW)["passed"], true, "{text:?}");
+    }
 }

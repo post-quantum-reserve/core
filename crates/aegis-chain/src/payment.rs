@@ -12,10 +12,13 @@
 //! that are worth more than their own input costs at the chosen fee rate.
 //! Coinbase outputs need 100 confirmations. Coins that an earlier approval
 //! still in force would spend are left alone unless the owner asks for them,
-//! because spending them would cancel that payment. An address on which
-//! any coin worth spending would stay behind, for whatever reason, comes after
-//! the others, and one whose coin would cancel a payment comes last. Either can
-//! still go first when a limit stops the others being spent whole.
+//! because spending them would cancel that payment. An address whose
+//! key is not public yet and on which any coin worth spending would stay
+//! behind, for whatever reason, comes after the others, and one whose coin
+//! would cancel a payment comes last. Either can still go first when a limit
+//! stops the others being spent whole. If the key is already public (always so
+//! for P2TR), spending from the address exposes nothing new, so a coin that
+//! stays behind does not move it back.
 //!
 //! **How many.** Every such coin on an address or none, so that none stays
 //! behind a key this payment exposes (§4.6):
@@ -376,7 +379,11 @@ fn select<'a>(
     // Steps 1 and 2 with the addresses that cost nothing, then adding those that
     // leave a coin, then those that cancel a payment.
     let mut order: Vec<(&[u8], Sum)> = by_address.into_iter().collect();
-    let cost = |script: &[u8]| costs.get(script).copied().unwrap_or(Cost::Nothing);
+    let cost = |script: &[u8]| match costs.get(script) {
+        // Spending from it exposes nothing new.
+        Some(Cost::LeavesCoin) if public.contains(script) => Cost::Nothing,
+        cost => cost.copied().unwrap_or(Cost::Nothing),
+    };
     order.sort_by_key(|(script, s)| (cost(script), Reverse(s.value)));
     for most in [Cost::Nothing, Cost::LeavesCoin, Cost::CancelsPayment] {
         let candidates = &order[..order.partition_point(|(script, _)| cost(script) <= most)];
@@ -399,7 +406,19 @@ fn select<'a>(
             }
             total = next;
             chosen.insert(script);
-            if let Ok(change) = terms.settle(total) {
+            if let Ok(mut change) = terms.settle(total) {
+                // Drop addresses that cost something and are not needed after
+                // all, the worst first.
+                for (script, _) in candidates.iter().rev() {
+                    if cost(script) == Cost::Nothing || !chosen.remove(script) {
+                        continue;
+                    }
+                    let kept = candidates.iter().filter(|(s, _)| chosen.contains(s));
+                    match terms.settle(kept.fold(Sum::default(), |t, (_, s)| t.plus(*s))) {
+                        Ok(settled) => change = settled,
+                        Err(_) => _ = chosen.insert(script),
+                    }
+                }
                 return whole(&chosen, change, coins);
             }
         }
@@ -521,7 +540,7 @@ pub fn build_payment(
         payment.use_committed,
         &terms,
     );
-    let exposures = address_exposures(snapshot);
+    let exposures = address_exposures(snapshot, &[]);
     let public: BTreeSet<&[u8]> = exposures
         .iter()
         .filter(|a| a.key_is_public)
