@@ -373,7 +373,7 @@ fn removing_a_payee_cancels_its_holds() {
     assert_eq!(app.remove_payee(&mut noauth, "Bob", NOW + 1)["result"], "error");
     let r = app.remove_payee(&mut m, "Bob", NOW + 1);
     assert_eq!(r["cancelled"][0], txid.as_str(), "{r}");
-    let (_, _, l) = ledger_decode(&m.last().2).unwrap();
+    let (_, _, _, l) = ledger_decode(&m.last().2).unwrap();
     assert!(l.is_empty(), "extras of cancelled payments are dropped");
 }
 
@@ -418,8 +418,8 @@ fn documents_are_strict() {
     let (c, _, l) = m.last();
     assert!(App::open(Some(c), Some(l)).is_ok());
     // An unknown version of either document is refused, with the other valid.
-    // The config is version 1 only; the ledger is read at versions 1 and 2.
-    for (which, ver) in [(0, 0), (0, 2), (1, 0), (1, 3)] {
+    // The config is version 1 only; the ledger is read at versions 1 to 3.
+    for (which, ver) in [(0, 0), (0, 2), (1, 0), (1, 4)] {
         let mut docs: [Value; 2] = [serde_json::from_slice(c).unwrap(), serde_json::from_slice(l).unwrap()];
         docs[which]["v"] = Value::from(ver);
         let [cv, lv] = docs.map(|d| d.to_string());
@@ -1116,8 +1116,12 @@ fn version_1_ledger_flags_become_statuses_and_bad_combinations_fail() {
         let (_, m, _, _) = one_approval(held);
         let (c, _, l) = m.last();
         let c: Value = serde_json::from_slice(c).unwrap();
-        let v2: Value = serde_json::from_slice(l).unwrap();
-        assert_eq!(v2["v"], 2, "only version 2 is written");
+        let mut v2: Value = serde_json::from_slice(l).unwrap();
+        assert_eq!(v2["v"], 3, "only version 3 is written");
+        // Version 2 is the same but for the addresses given out.
+        v2["v"] = Value::from(2);
+        assert_eq!(v2.as_object_mut().unwrap().remove("given_out"), Some(serde_json::json!([])));
+        assert!(open_docs(&c, &v2).is_ok());
         assert!(v2["approvals"][0].get("voided").is_none() && v2["approvals"][0].get("mined").is_none());
         let base = if held { "held" } else { "released" };
         let v1 = |status: &str, voided: bool, mined: bool| {
@@ -1152,13 +1156,13 @@ fn version_1_ledger_flags_become_statuses_and_bad_combinations_fail() {
             d["approvals"][0][k] = Value::from(false);
             assert!(open_docs(&c, &d).is_err(), "legacy {k} in v2");
         }
-        // A migrated ledger is written back as version 2.
+        // A migrated ledger is written back as version 3.
         let mut app = open_docs(&c, &v1(base, false, false)).unwrap();
         let mut w = Mem::default();
         let (_, unsigned) = wallet_psbt(ALICE_SCRIPT, 5_000, if held { 160 } else { 161 });
         observe(&mut app, &mut w, &unsigned.inputs[0].prevout, &other, NOW + 60);
         let back: Value = serde_json::from_slice(&w.last().2).unwrap();
-        assert_eq!(back["v"], 2);
+        assert_eq!(back["v"], 3);
     }
 }
 
@@ -1373,4 +1377,160 @@ fn payee_address_types_and_stored_unusable_entries() {
     let c = loaded.confirm(&mut sink, &z_psbt, &chain(NOW), NOW, None);
     assert_eq!((c["result"].as_str(), c["decision"].as_str()), (Some("refused"), Some("REJECT")));
     assert!(sink.writes.is_empty());
+}
+
+// ------------------------------------------------------------ Receiving (§4.4)
+
+/// The same wallet's BIP 84 receive addresses 0/2 to 0/4 and BIP 86 0/0, from
+/// embit 0.8.0 (an unrelated library) and, for 0/1 and BIP 86, the BIPs' own
+/// test vectors.
+const RECEIVE: [&str; 5] = [
+    RECEIVE0,
+    "bc1qnjg0jd8228aq7egyzacy8cys3knf9xvrerkf9g",
+    "bc1qp59yckz4ae5c4efgw2s5wfyvrz0ala7rgvuz8z",
+    "bc1qgl5vlg0zdl7yvprgxj9fevsc6q6x5dmcyk3cn3",
+    "bc1qm97vqzgj934vnaq9s53ynkyf9dgr05rargr04n",
+];
+const TR_DESCRIPTOR: &str = "tr([73c5da0a/86h/0h/0h]xpub6BgBgsespWvERF3LHQu6CnqdvfEvtMcQjYrcRzx53QJjSxarj2afYWcLteoGVky7D3UKDP9QyrLprQ3VCECoY49yfdDEHGCtMMj92pReUsQ/<0;1>/*)";
+const TR_RECEIVE0: &str = "bc1p5cyxnuxmeuwuvkwfem96lqzszd02n6xdcjrs20cac6yqjjwudpxqkedrcr";
+
+#[test]
+fn receive_addresses_match_the_vectors_and_survive_a_kill() {
+    let (_, m) = enrolled();
+    let mut app = reopen(&m);
+    let mut m = Mem::default(); // no authentication
+    // Never synced: the first address, with a warning.
+    let r = app.receive(&mut m, None, NOW);
+    assert_eq!(r["result"], "ok", "{r}");
+    assert_eq!(r["address"], RECEIVE[0]);
+    assert_eq!(r["address_grouped"], "bc1q cr8t e4kr 609g cawu tmrz a0j4 xv80 jy8z 306f yu");
+    assert_eq!((&r["index"], &r["path"], &r["network"]), (&Value::from(0), &Value::from("m/84'/0'/0'/0/0"), &Value::from("mainnet")));
+    assert_eq!(r["given_before"], false);
+    assert!(r["given_before_note"].is_null() && r["synced_at"].is_null());
+    assert!(r["sync_note"].as_str().unwrap().contains("not been synced"));
+    assert!(r["signer_note"].as_str().unwrap().starts_with("Not checked on the signer."));
+    assert!(r["signer_note"].as_str().unwrap().contains("receive address 0 of this account (m/84'/0'/0'/0/0)"));
+    assert!(r["copy_note"].as_str().unwrap().contains("the computer can replace it"));
+    // Killed as soon as it was shown: only what was written is left.
+    let mut app = reopen(&m);
+    let r = app.receive(&mut m, None, NOW);
+    assert_eq!((&r["address"], &r["index"]), (&Value::from(RECEIVE[1]), &Value::from(1)));
+    assert!(m.writes.iter().all(|w| !w.1), "the config is never written");
+    // Synced, with 0/0 and 0/1 paid: the next is 0/2, and no warning.
+    let r = app.receive(&mut m, Some(&chain(NOW)), NOW);
+    assert_eq!((&r["address"], &r["synced_at"]), (&Value::from(RECEIVE[2]), &Value::from(NOW)));
+    assert!(r["sync_note"].is_null(), "{r}");
+    // An unconfirmed payment to 0/3 (script from the address) skips it.
+    let mut c = chain(NOW);
+    c.unconfirmed = vec![address_script(Network::Mainnet, RECEIVE[3]).unwrap()];
+    assert_eq!(app.receive(&mut m, Some(&c), NOW)["address"], RECEIVE[4]);
+    // Not enrolled: no address.
+    let r = App::open(None, None).unwrap().receive(&mut Mem::default(), None, NOW);
+    assert_eq!(r["result"], "error", "{r}");
+}
+
+#[test]
+fn an_unsaved_receive_address_is_not_shown() {
+    let (mut app, m) = enrolled();
+    let r = app.receive(&mut Mem { fail: true, ..Mem::default() }, None, NOW);
+    assert_eq!(r["result"], "error", "{r}");
+    assert!(!r.to_string().contains(RECEIVE0), "{r}");
+    assert_eq!(app.receive(&mut Mem::default(), None, NOW)["address"], RECEIVE0);
+    // The same after a restart: the failed write left nothing behind.
+    assert_eq!(reopen(&m).receive(&mut Mem::default(), None, NOW)["address"], RECEIVE0);
+}
+
+#[test]
+fn a_sync_older_than_a_day_or_from_the_future_warns() {
+    let (app, m) = enrolled();
+    drop(app);
+    let note = |synced_at: u64| {
+        let mut c = chain(NOW);
+        c.chain.synced_at = synced_at;
+        reopen(&m).receive(&mut Mem::default(), Some(&c), NOW)["sync_note"].clone()
+    };
+    assert!(note(NOW).is_null() && note(NOW - DAY).is_null());
+    assert!(note(NOW - DAY - 1).as_str().unwrap().contains("more than 24 hours"));
+    assert!(note(NOW + 1).as_str().unwrap().contains("later than the phone's clock"));
+    // How a snapshot that did not scan the whole window reads (App::chain).
+    assert!(note(0).as_str().unwrap().contains("not been synced"));
+}
+
+#[test]
+fn with_no_new_address_left_the_oldest_unpaid_one_is_shown_and_labelled() {
+    let (mut app, mut m) = enrolled();
+    assert_eq!(
+        app.set_rule(&mut m, parse_setting(r#"{"kind": "window", "chain": "external", "value": 1}"#).unwrap(), NOW, NOW)["result"],
+        "ok"
+    );
+    // Highest paid index 1 plus a window of 1: only 0/2 is new.
+    assert_eq!(app.receive(&mut m, Some(&chain(NOW)), NOW)["given_before"], false);
+    let writes = m.writes.len();
+    let r = app.receive(&mut m, Some(&chain(NOW)), NOW);
+    assert_eq!((&r["address"], &r["given_before"]), (&Value::from(RECEIVE[2]), &Value::from(true)));
+    assert!(r["given_before_note"].as_str().unwrap().contains("gave out before"));
+    assert_eq!(m.writes.len(), writes);
+    let mut c = chain(NOW);
+    c.unconfirmed = vec![address_script(Network::Mainnet, RECEIVE[2]).unwrap()];
+    let r = app.receive(&mut m, Some(&c), NOW);
+    assert_eq!(r["error"], "NoReceiveAddress", "{r}");
+    assert!(r["message"].is_string() && r.get("address").is_none());
+}
+
+#[test]
+fn given_out_addresses_outlive_a_change_of_account_and_change_no_check() {
+    let mut app = App::open(None, None).unwrap();
+    let mut m = Mem::authed();
+    app.enroll(&mut m, DESCRIPTOR, Network::Mainnet, NOW);
+    assert_eq!(app.receive(&mut m, None, NOW)["address"], RECEIVE0);
+    app.enroll(&mut m, TR_DESCRIPTOR, Network::Mainnet, NOW);
+    let r = app.receive(&mut m, None, NOW);
+    assert_eq!((&r["address"], &r["path"]), (&Value::from(TR_RECEIVE0), &Value::from("m/86'/0'/0'/0/0")));
+    app.enroll(&mut m, DESCRIPTOR, Network::Mainnet, NOW);
+    assert_eq!(app.receive(&mut m, None, NOW)["address"], RECEIVE[1]);
+    // A payment is checked the same with and without the record.
+    let (mut app, _) = enrolled();
+    let (psbt, _) = wallet_psbt(ALICE_SCRIPT, 50_000, 150);
+    let before = app.check(&psbt, &chain(NOW), NOW, None);
+    app.receive(&mut Mem::default(), Some(&chain(NOW)), NOW);
+    assert_eq!(app.check(&psbt, &chain(NOW), NOW, None), before);
+}
+
+#[test]
+fn the_given_out_record_is_read_strictly() {
+    let (mut app, mut m) = enrolled();
+    app.receive(&mut m, None, NOW);
+    let (c, _, l) = m.last();
+    let c: Value = serde_json::from_slice(c).unwrap();
+    let l: Value = serde_json::from_slice(l).unwrap();
+    assert_eq!(l["given_out"], serde_json::json!([R0.1]));
+    assert_eq!(open_docs(&c, &l).unwrap().state.given_out, app.state.given_out);
+    for bad in [serde_json::json!([R0.1, R0.1]), serde_json::json!(["0g"]), serde_json::json!([1]), Value::Null] {
+        let mut d = l.clone();
+        d["given_out"] = bad;
+        assert!(open_docs(&c, &d).is_err(), "{d}");
+    }
+    let mut missing = l.clone();
+    missing.as_object_mut().unwrap().remove("given_out");
+    assert!(open_docs(&c, &missing).is_err(), "version 3 needs the record");
+    // Dropping it in silence would offer the address again.
+    let mut old = l;
+    old["v"] = Value::from(2);
+    assert!(open_docs(&c, &old).is_err(), "version 2 has none");
+}
+
+/// `receive` commits the settled state, so it also decides when a pending
+/// loosening takes effect. Without a sync, or with a lagging median time past,
+/// the phone clock alone brings none in (§4.3).
+#[test]
+fn an_unsynced_receive_brings_no_loosening_in_early() {
+    let (mut app, mut m) = enrolled();
+    let cap = app.state.rules.payment_cap;
+    let s = format!(r#"{{"kind": "payment_cap", "value": {}}}"#, cap * 2);
+    assert_eq!(app.set_rule(&mut m, parse_setting(&s).unwrap(), NOW, NOW)["result"], "ok");
+    for c in [None, Some(chain(NOW))] {
+        let r = app.receive(&mut Mem::default(), c.as_ref(), NOW + 365 * DAY);
+        assert_eq!(r["result"], "ok", "{r}");
+        assert_eq!(app.state.rules.payment_cap, cap);
+    }
 }

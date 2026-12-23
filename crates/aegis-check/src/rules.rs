@@ -13,10 +13,11 @@
 //! for the summary (§6) and the Relay rebuild (§3.1). `clocks` and
 //! `synced_within` (before `clock`) name the clock comparisons the Lean rules
 //! write inline; [`crate::time`] holds the only two ways to combine the clocks.
-//! The funding evidence functions (`trusted`, `claimed`, `funding`) sit in a
-//! private module and return the types `Evidence` and `Established` in place
-//! of Lean's bare `TxOut`, so input amounts are read only from funding the
-//! rules accept; the values are the same.
+//! The funding evidence functions (`trusted`, `claimed`, `allTaproot`,
+//! `funding`) sit in a private module. `funding` returns `Established` in
+//! place of Lean's bare `TxOut` and takes `allTaproot` as `AllTaproot`, so
+//! input amounts are read only from funding the rules accept; the values are
+//! the same.
 //!
 //! Differences forced by machine integers, all chosen so the result equals the
 //! Lean result on every input this crate can represent:
@@ -675,13 +676,14 @@ pub fn owner_keys(a: &Account) -> BTreeMap<&[u8], &DerivedKey> {
 
 // ---------------------------------------------------------------- Funding evidence (§5.1#2)
 
-use evidence::{funding, funding_findings, Established};
+use evidence::{all_taproot, funding, funding_findings, Established};
 
-/// The only code that reads an input's funding evidence. Outside this module
-/// an input amount exists only as an [`Established`], which only [`funding`]
-/// makes, so a total, fee, debit or cap is never taken from an unchecked
-/// `WITNESS_UTXO` that §5.1#2 does not accept, and an `Evidence` that is
-/// merely claimed exposes its script but no amount.
+/// The only rules code that reads an input's funding evidence. Outside this
+/// module an input amount exists only as an [`Established`], which only
+/// [`funding`] makes, and `funding` accepts a claim only with an `AllTaproot`
+/// that only [`all_taproot`] makes. So a total, fee, debit or cap is never
+/// taken from an unchecked `WITNESS_UTXO` that §5.1#2 does not accept. The
+/// `Input` fields themselves stay public to the crate.
 mod evidence {
     use super::*;
 
@@ -709,7 +711,7 @@ mod evidence {
     /// Funding as any evidence claims it: trusted evidence when there is some,
     /// otherwise an unchecked `WITNESS_UTXO`.
     #[derive(Clone, Copy)]
-    pub(crate) enum Evidence<'a> {
+    enum Evidence<'a> {
         Verified(&'a TxOut),
         Claimed(&'a TxOut),
     }
@@ -717,7 +719,7 @@ mod evidence {
     impl<'a> Evidence<'a> {
         /// The script, which is all a claim may be used for before §5.1#2
         /// accepts it (`allTaproot` reads only the script kind).
-        pub(crate) fn script(&self) -> &'a [u8] {
+        fn script(&self) -> &'a [u8] {
             match self {
                 Evidence::Verified(t) | Evidence::Claimed(t) => &t.script,
             }
@@ -726,11 +728,22 @@ mod evidence {
 
     /// `claimed`: funding as any evidence claims it, including an unchecked
     /// `WITNESS_UTXO`.
-    pub(crate) fn claimed<'a>(ctx: &'a Context, i: &'a Input) -> Option<Evidence<'a>> {
+    fn claimed<'a>(ctx: &'a Context, i: &'a Input) -> Option<Evidence<'a>> {
         match trusted(ctx, i) {
             Some(t) => Some(Evidence::Verified(t)),
             None => i.witness_utxo.as_ref().map(Evidence::Claimed),
         }
+    }
+
+    /// Whether every input is Taproot. Only [`all_taproot`] makes one.
+    #[derive(Clone, Copy)]
+    pub(crate) struct AllTaproot(bool);
+
+    pub(crate) fn all_taproot(ctx: &Context, p: &Psbt) -> AllTaproot {
+        AllTaproot(p.inputs.iter().all(|i| match claimed(ctx, i) {
+            Some(e) => script_kind(e.script()) == ScriptKind::P2tr,
+            None => false,
+        }))
     }
 
     /// An input's funding output that §5.1#2 accepts, with its source. Only
@@ -760,7 +773,7 @@ mod evidence {
     /// `taproot` is `all_taproot(ctx, p)`, computed once per PSBT.
     pub(crate) fn funding<'a>(
         ctx: &'a Context,
-        taproot: bool,
+        taproot: AllTaproot,
         i: &'a Input,
     ) -> Option<Established<'a>> {
         match claimed(ctx, i)? {
@@ -768,7 +781,7 @@ mod evidence {
                 txout,
                 source: FundingSource::Verified,
             }),
-            Evidence::Claimed(txout) if taproot => Some(Established {
+            Evidence::Claimed(txout) if taproot.0 => Some(Established {
                 txout,
                 source: FundingSource::TaprootClaim,
             }),
@@ -798,13 +811,6 @@ mod evidence {
     }
 }
 
-fn all_taproot(ctx: &Context, p: &Psbt) -> bool {
-    p.inputs.iter().all(|i| match evidence::claimed(ctx, i) {
-        Some(e) => script_kind(e.script()) == ScriptKind::P2tr,
-        None => false,
-    })
-}
-
 /// The input total: the sum of established funding amounts, in `u128`.
 fn in_total<'a>(l: impl IntoIterator<Item = &'a Established<'a>>) -> Amount {
     l.into_iter().map(|t| t.value()).sum()
@@ -814,7 +820,7 @@ fn in_total<'a>(l: impl IntoIterator<Item = &'a Established<'a>>) -> Amount {
 struct View<'a> {
     ctx: &'a Context,
     p: &'a Psbt,
-    taproot: bool,
+    taproot: evidence::AllTaproot,
     /// Scripts this transaction spends, from established funding only (`spentScripts`).
     spent: BTreeSet<&'a [u8]>,
     /// `locate` as a map: each script's first in-bound key, in table order.

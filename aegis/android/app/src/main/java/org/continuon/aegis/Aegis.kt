@@ -130,21 +130,22 @@ object Aegis {
     /** What a sync needs, read together: the account, the server and the headers. */
     class SyncJob(val plan: String, val server: Server, val headers: ByteArray?)
 
-    /** Throws with the reason when there is nothing to sync. */
+    /** Throws with the reason when there is nothing to sync. Starting over
+     * leaves the stored headers unread. */
     @Synchronized
-    fun syncJob(): SyncJob {
+    fun syncJob(startOver: Boolean): SyncJob {
         check(handle != 0L) { openError ?: "Aegis is not open." }
         val s = checkNotNull(server.get()) { "Set an Electrum server on the Chain screen first." }
         val p = JSONObject(Native.appSyncPlan(handle))
         check(p.optString("result") == "ok") { p.optString("error") }
-        return SyncJob(p.getString("plan"), s, server.headers())
+        return SyncJob(p.getString("plan"), s, if (startOver) null else server.headers())
     }
 
     @Synchronized
     fun saveHeaders(b: ByteArray): Boolean = server.putHeaders(b)
 
     @Synchronized
-    fun forgetHeaders() = server.forgetHeaders()
+    fun forgetChain(): Boolean = chain.forget()
 
     private fun hold(reason: String) = JSONObject().put("decision", "HOLD").put("result", "refused")
         .put("error", reason).put("findings", org.json.JSONArray().put(reason))
@@ -243,6 +244,15 @@ class ChainStore(context: Context, private val vault: Vault) {
     var reimported: String? = null
         private set
 
+    /** Drop the snapshot: every check holds until the next sync. False if the file is still there. */
+    fun forget(): Boolean {
+        AtomicFile(file).delete()
+        head = null
+        reimported = null
+        unreadable = false
+        return !file.exists()
+    }
+
     /** Recovery used the import; the next freeze needs a new one. */
     fun consumeReimport() {
         reimported = null
@@ -297,7 +307,9 @@ class ChainStore(context: Context, private val vault: Vault) {
     }
 
     /** What the screens need of the snapshot, kept in memory so that they do
-     * not open and parse the whole file each time. Checks never use it. */
+     * not open and parse the whole file each time. Checks never use it.
+     * [syncedAt] is 0 for a snapshot that an older build synced without
+     * recording unconfirmed payments: the bridge reads it as never synced. */
     class Head(val tip: Long, val mtp: Long, val syncedAt: Long, val account: String?)
 
     private var head: Pair<List<Long>, Head>? = null
@@ -310,7 +322,9 @@ class ChainStore(context: Context, private val vault: Vault) {
         head = null
         val o = get()?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
         return runCatching {
-            Head(o.getLong("tip"), o.getLong("mtp"), o.getLong("synced_at"), o.optJSONObject("origin")?.getString("account"))
+            val origin = o.optJSONObject("origin")
+            val synced = if (origin != null && !o.has("unconfirmed")) 0L else o.getLong("synced_at")
+            Head(o.getLong("tip"), o.getLong("mtp"), synced, origin?.getString("account"))
         }.getOrNull()?.also { head = stamp to it }
     }
 
@@ -319,6 +333,7 @@ class ChainStore(context: Context, private val vault: Vault) {
 
     fun summary(now: Long): String {
         val h = head() ?: return if (unreadable || file.exists()) "Chain state unreadable or altered. Sync again." else "Chain not synced yet."
+        if (h.syncedAt <= 0L) return "Chain data out of date. Sync again."
         return "Tip ${h.tip}, synced ${(now - h.syncedAt) / 60} min ago"
     }
 

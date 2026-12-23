@@ -79,10 +79,19 @@ pub fn compare(
             return Err(BackupError::Restored);
         }
         let differences: Vec<Difference> = [
-            (mainnet != (network == Network::Mainnet), Difference::Network),
+            (
+                mainnet != (network == Network::Mainnet),
+                Difference::Network,
+            ),
             (r.kind != enrolled.kind, Difference::ScriptType),
-            (r.account_path != enrolled.account_path, Difference::AccountPath),
-            (r.fingerprint != enrolled.fingerprint, Difference::MasterFingerprint),
+            (
+                r.account_path != enrolled.account_path,
+                Difference::AccountPath,
+            ),
+            (
+                r.fingerprint != enrolled.fingerprint,
+                Difference::MasterFingerprint,
+            ),
             (
                 r.xpub.key != enrolled.xpub.key || r.xpub.chain_code != enrolled.xpub.chain_code,
                 Difference::AccountKey,
@@ -91,7 +100,10 @@ pub fn compare(
         .into_iter()
         .filter_map(|(differs, d)| differs.then_some(d))
         .collect();
-        if best.as_ref().is_none_or(|(_, b)| differences.len() < b.len()) {
+        if best
+            .as_ref()
+            .is_none_or(|(_, b)| differences.len() < b.len())
+        {
             best = Some((i, differences));
         }
     }

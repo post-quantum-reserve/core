@@ -199,6 +199,20 @@ pub fn aegis_check::psbt::check_bytes(&aegis_check::rules::Context, &[u8]) -> (a
 pub fn aegis_check::psbt::check_decoded(&aegis_check::rules::Context, &aegis_check::psbt::DecodeResult) -> aegis_check::rules::Decision
 pub fn aegis_check::psbt::decode(&[u8]) -> aegis_check::psbt::DecodeResult
 pub fn aegis_check::psbt::non_witness_utxos(&[u8]) -> core::option::Option<alloc::vec::Vec<core::option::Option<aegis_check::tx::Tx>>>
+pub mod aegis_check::receive
+#[non_exhaustive] pub struct aegis_check::receive::Receive
+pub aegis_check::receive::Receive::given_before: bool
+pub aegis_check::receive::Receive::index: u32
+pub aegis_check::receive::Receive::script: aegis_check::rules::Bytes
+impl core::clone::Clone for aegis_check::receive::Receive
+pub fn aegis_check::receive::Receive::clone(&self) -> Self
+impl core::cmp::Eq for aegis_check::receive::Receive
+impl core::cmp::PartialEq for aegis_check::receive::Receive
+pub fn aegis_check::receive::Receive::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_check::receive::Receive
+pub fn aegis_check::receive::Receive::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_check::receive::Receive
+pub const aegis_check::receive::MAX_RECEIVE_GAP: u32
 pub mod aegis_check::relay
 pub enum aegis_check::relay::RebuildError
 pub aegis_check::relay::RebuildError::FundingUnavailable(aegis_check::rules::OutPoint)
@@ -868,6 +882,7 @@ pub aegis_check::state::Error::Changed
 pub aegis_check::state::Error::ClockAhead
 pub aegis_check::state::Error::CoolingOffTooShort
 pub aegis_check::state::Error::DuplicateName
+pub aegis_check::state::Error::NoReceiveAddress
 pub aegis_check::state::Error::NonStandardScript
 pub aegis_check::state::Error::NotApprovable(aegis_check::rules::Decision, alloc::vec::Vec<aegis_check::rules::Finding>)
 pub aegis_check::state::Error::NotHeld
@@ -1018,6 +1033,7 @@ pub fn aegis_check::state::ShowQr::fmt(&self, &mut core::fmt::Formatter<'_>) -> 
 impl core::marker::StructuralPartialEq for aegis_check::state::ShowQr
 pub struct aegis_check::state::State
 pub aegis_check::state::State::approvals: alloc::vec::Vec<aegis_check::state::ApprovalRecord>
+pub aegis_check::state::State::given_out: alloc::vec::Vec<aegis_check::rules::Bytes>
 pub aegis_check::state::State::payees: alloc::vec::Vec<aegis_check::state::PayeeEntry>
 pub aegis_check::state::State::pending: alloc::vec::Vec<(u64, aegis_check::state::Setting)>
 pub aegis_check::state::State::rules: aegis_check::rules::Rules
@@ -1036,6 +1052,8 @@ pub fn aegis_check::state::State::release<S: aegis_check::state::Store>(&mut sel
 pub fn aegis_check::state::State::remove_payee<S: aegis_check::state::Store>(&mut self, &mut S, &str) -> core::result::Result<alloc::vec::Vec<aegis_check::rules::Txid>, aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
 pub fn aegis_check::state::State::set<S: aegis_check::state::Store>(&mut self, &mut S, aegis_check::state::Setting, aegis_check::time::Clocks) -> core::result::Result<u64, aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
 pub fn aegis_check::state::State::settled(&self, aegis_check::time::Clocks) -> aegis_check::state::State
+impl aegis_check::state::State
+pub fn aegis_check::state::State::give_out<S: aegis_check::state::Store>(&mut self, &mut S, &aegis_check::rules::Account, &[aegis_check::rules::Bytes], aegis_check::time::Clocks) -> core::result::Result<aegis_check::receive::Receive, aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
 impl core::clone::Clone for aegis_check::state::State
 pub fn aegis_check::state::State::clone(&self) -> Self
 impl core::cmp::Eq for aegis_check::state::State

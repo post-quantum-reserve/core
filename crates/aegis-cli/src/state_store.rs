@@ -270,6 +270,7 @@ pub fn seed_state_from_context(ctx: &Context) -> State {
         pending: Vec::new(),
         approvals,
         spent: Vec::new(),
+        given_out: Vec::new(),
     }
 }
 
@@ -471,6 +472,7 @@ pub(crate) fn encode_state_json_with_network(st: &State, network: Option<Network
         .collect();
 
     let spent: Vec<String> = st.spent.iter().map(format_display_txid).collect();
+    let given_out: Vec<String> = st.given_out.iter().map(|s| hex_encode(s)).collect();
 
     let mut doc = json!({
         "schema_version": SCHEMA_VERSION,
@@ -490,6 +492,7 @@ pub(crate) fn encode_state_json_with_network(st: &State, network: Option<Network
         "pending": pending,
         "approvals": approvals,
         "spent": spent,
+        "given_out": given_out,
     });
     if let (Some(net), Some(obj)) = (network, doc.as_object_mut()) {
         obj.insert("network".into(), Value::String(network_name(net).into()));
@@ -833,6 +836,20 @@ pub(crate) fn decode_state_json_with_network(
         }
     }
 
+    // Absent from files written before §4.4: nothing was given out.
+    let mut given_out = Vec::new();
+    if let Some(v) = root.get("given_out") {
+        for s in v
+            .as_array()
+            .ok_or_else(|| CliError::Config("state 'given_out' must be an array".into()))?
+        {
+            let h = s
+                .as_str()
+                .ok_or_else(|| CliError::Config("given_out script must be hex".into()))?;
+            given_out.push(hex_decode(h)?);
+        }
+    }
+
     Ok((
         State {
             payees,
@@ -841,6 +858,7 @@ pub(crate) fn decode_state_json_with_network(
             pending,
             approvals,
             spent,
+            given_out,
         },
         network,
     ))
@@ -908,6 +926,15 @@ mod tests {
         .collect();
         let raw = encode_state_json(&st).to_string();
         assert_eq!(decode_state_json(&raw).expect("decode"), st);
+        // Receive addresses given out are kept; older files have none.
+        let mut given = st.clone();
+        given.given_out = vec![vec![0, 20, 1], vec![0, 20, 0]];
+        let mut v = encode_state_json(&given);
+        assert_eq!(decode_state_json(&v.to_string()).expect("decode"), given);
+        v["given_out"] = json!("0014");
+        assert!(decode_state_json(&v.to_string()).is_err());
+        v.as_object_mut().expect("object").remove("given_out");
+        assert_eq!(decode_state_json(&v.to_string()).expect("decode"), st);
         // Two records for one txid, or a record for a spent txid, are refused.
         let mut spent = st.clone();
         spent.spent.push([2; 32]);

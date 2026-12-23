@@ -217,6 +217,14 @@ fn a_snapshot_is_bound_to_its_account_and_window() {
         a.state.window = wider;
         assert_eq!(a.chain(&chain, now(&f)).unwrap().chain.synced_at, 0);
     }
+    // A snapshot of an older build did not record unconfirmed payments, so it
+    // is stale until the next sync (§4.4). An import may leave the field out.
+    a.state.window = PerChain { external: 5, internal: 5 };
+    let mut old = r["chain"].clone();
+    old.as_object_mut().unwrap().remove("unconfirmed");
+    assert_eq!(a.chain(&old.to_string(), now(&f)).unwrap().chain.synced_at, 0);
+    old.as_object_mut().unwrap().remove("origin");
+    assert_eq!(a.chain(&old.to_string(), now(&f)).unwrap().chain.synced_at, now(&f));
     // An import carries no origin and reads as before.
     let mut import = r["chain"].clone();
     import.as_object_mut().unwrap().remove("origin");
@@ -283,6 +291,49 @@ fn refused(r: &Value, l: &Fake) {
     assert!(l.saved.is_empty() && r.get("chain").is_none());
 }
 
+fn scripts(of: &[(Chain, u32)]) -> Value {
+    let e = parse_descriptor(DESCRIPTOR, Network::Regtest).unwrap();
+    of.iter().map(|&(c, i)| hex(&e.derive(c, i).unwrap().script)).collect()
+}
+
+/// §4.4 over a real sync. In the model's server A, external 0, 2, 3 and 6 have
+/// confirmed payments and 11 an unconfirmed one. The window is 5, so the
+/// limit is 6 + 5 = 11.
+#[test]
+fn receive_skips_paid_addresses_and_a_lying_server_can_only_withhold_them() {
+    let f = fixture();
+    let mut a = app(Network::Regtest);
+    let t = now(&f);
+    let read = |a: &App, l: &mut Fake| {
+        let r = sync(l, &plan(a), &settings(), None, t);
+        a.chain(&r["chain"].to_string(), t).unwrap()
+    };
+    let honest = read(&a, &mut Fake::new(&f, "A"));
+    // From the model, not from the lying server below.
+    assert_eq!(honest.unconfirmed.iter().map(|s| hex(s)).collect::<Value>(), scripts(&[(Chain::External, 11), (Chain::Internal, 1)]));
+    // A payment to each of 0 to 11, invented: no address, on a phone that has
+    // given none out and on one that has.
+    let mut t0 = made(0, &receive(0), 1, 1_000);
+    t0.outputs.extend((1..12).map(|i| TxOut { value: 546, script: receive(i) }));
+    let id = txid_display(&t0.txid());
+    let mut state = f["servers"]["A"].clone();
+    state["txs"][&id] = json!(hex(&t0.serialize_no_witness()));
+    state["history"][script_hash(&receive(0))].as_array_mut().unwrap().push(json!({"tx_hash": id, "height": 0}));
+    let mut l = Fake::new(&f, "A");
+    l.server = FakeServer::new(&state);
+    let lying = read(&a, &mut l);
+    assert_eq!(lying.highest_used.external, Some(6), "invented payments move no limit");
+    let mut next = |c| a.receive(&mut Yes, Some(c), t);
+    assert_eq!(next(&lying)["error"], "NoReceiveAddress");
+    let got: Vec<u64> = (0..7).map(|_| next(&honest)["index"].as_u64().unwrap()).collect();
+    assert_eq!(got, [1, 4, 5, 7, 8, 9, 10]);
+    let r = next(&lying);
+    assert_eq!(r["error"], "NoReceiveAddress", "{r}");
+    assert!(r["message"].as_str().unwrap().contains("use another one") && r.get("address").is_none());
+    let r = next(&honest);
+    assert_eq!((&r["index"], &r["given_before"]), (&json!(1), &json!(true)));
+}
+
 #[test]
 fn made_up_unconfirmed_transactions_cannot_fill_the_phone() {
     let f = fixture();
@@ -290,10 +341,14 @@ fn made_up_unconfirmed_transactions_cannot_fill_the_phone() {
     let run = |l: &mut Fake, store: Option<&[u8]>| sync(l, &p, &settings(), store, now(&f));
     let clean = run(&mut serving(&f, &[]), None);
     assert_eq!(clean["result"], "ok");
+    assert_eq!(clean["chain"]["unconfirmed"], json!([]));
     // Kept, but left out of the snapshot, up to the limit exactly.
     let mut l = serving(&f, &filling(0, &receive(0), MAX_TX_DATA));
-    let r = run(&mut l, None);
-    assert_eq!(r["chain"], clean["chain"], "{}", r["error"]);
+    let mut r = run(&mut l, None);
+    // All that reaches it is that receive address 0 has a payment (§4.4).
+    assert_eq!(r["chain"]["unconfirmed"], scripts(&[(Chain::External, 0)]), "{}", r["error"]);
+    r["chain"]["unconfirmed"] = json!([]);
+    assert_eq!(r["chain"], clean["chain"]);
     let store = l.saved.pop().unwrap();
     let mut l = serving(&f, &filling(0, &receive(0), MAX_TX_DATA + 1));
     refused(&run(&mut l, None), &l);
@@ -422,7 +477,8 @@ fn an_old_wallet_gets_its_older_blocks_and_a_refused_server_its_reason() {
     sync(&mut l, &p, &settings(), None, now(&f));
     let store = l.saved.pop().unwrap();
     let r = sync(&mut Fake::new(&f, "C"), &p, &settings(), Some(&store), now(&f));
-    assert!(r["error"].as_str().unwrap().contains("Start over from the checkpoint"), "{r}");
+    let why = r["error"].as_str().unwrap();
+    assert!(why.contains("dishonest") && why.contains("Start over from the checkpoint"), "{r}");
 }
 
 #[test]

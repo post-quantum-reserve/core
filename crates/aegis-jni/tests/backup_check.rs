@@ -312,3 +312,18 @@ fn a_ledger_from_before_the_check_opens_and_a_bad_record_does_not() {
         assert!(open(&bad).is_err(), "missing {k}");
     }
 }
+
+#[test]
+fn the_record_and_the_addresses_given_out_are_kept_together() {
+    // Both live in the ledger, and each write stores the other unchanged.
+    let (mut app, mut m) = enrolled(ACCOUNT);
+    assert_eq!(app.receive(&mut m, None, NOW)["index"], 0);
+    for f in frames() {
+        app.backup_frame(&mut m, &f, NOW);
+    }
+    let mut app = reopen(&m);
+    assert_eq!(app.backup, record(true, NOW));
+    assert_eq!(app.receive(&mut m, None, NOW)["index"], 1);
+    let app = reopen(&m);
+    assert_eq!((app.backup, app.state.given_out.len()), (record(true, NOW), 2));
+}

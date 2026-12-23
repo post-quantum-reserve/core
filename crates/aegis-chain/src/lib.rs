@@ -23,6 +23,9 @@
 //! * [`exposure`] computes read-only coin totals behind exposed vs. unexposed
 //!   keys and warns when a planned payment leaves coins behind on an address
 //!   it spends from (§4.6).
+//! * [`payment`] builds the unsigned PSBT of a payment created on the phone:
+//!   coin selection, fee and change (§3.5). The checker judges it like any
+//!   other PSBT.
 //!
 //! What a single server can still do: omit transactions (inclusion proofs show
 //! a transaction is real, not that the list is complete) and withhold new
@@ -47,6 +50,7 @@ pub mod electrum;
 pub mod exposure;
 pub mod header;
 pub mod merkle;
+pub mod payment;
 pub mod source;
 #[cfg(feature = "std")]
 pub mod tcp;

@@ -266,6 +266,11 @@ pub struct State {
     /// Txids of forgotten approvals that were voided or mined, kept for good
     /// (32 bytes each) so they can never be confirmed again.
     pub spent: Vec<Txid>,
+    /// Scripts the Receive screen has given out, oldest first (§4.4), kept for
+    /// good so none is offered to a second payer as new. Scripts, not indices,
+    /// so the record stays right when another account is enrolled. No rule
+    /// reads it.
+    pub given_out: Vec<Bytes>,
 }
 
 /// Durable storage for [`State`]. `commit` must return `Ok` only once the
@@ -341,6 +346,8 @@ pub enum Error<E> {
     NonStandardScript,
     CoolingOffTooShort,
     WindowTooLarge,
+    /// Every receive address within the limits is paid or reserved (§4.4).
+    NoReceiveAddress,
     /// The phone clock is more than [`MAX_CLOCK_AHEAD`] ahead of the synced
     /// tip's median time past; fix the clock or sync, then try again.
     ClockAhead,
@@ -377,10 +384,11 @@ impl State {
             pending: Vec::new(),
             approvals: Vec::new(),
             spent: Vec::new(),
+            given_out: Vec::new(),
         }
     }
 
-    fn commit<S: Store>(&mut self, store: &mut S, next: State) -> Result<(), Error<S::Error>> {
+    pub(crate) fn commit<S: Store>(&mut self, store: &mut S, next: State) -> Result<(), Error<S::Error>> {
         store.commit(&next).map_err(Error::Store)?;
         *self = next;
         Ok(())

@@ -219,6 +219,47 @@ pub fn aegis_chain::header::median_time_past<A: aegis_chain::header::Ancestors +
 pub fn aegis_chain::header::next_work_required<A: aegis_chain::header::Ancestors + ?core::marker::Sized>(&A, u64, u32, &aegis_chain::header::Params) -> core::result::Result<u32, aegis_chain::header::HeaderError>
 pub mod aegis_chain::merkle
 pub fn aegis_chain::merkle::merkle_root(&aegis_chain::Hash, u32, &[aegis_chain::Hash]) -> core::option::Option<aegis_chain::Hash>
+pub mod aegis_chain::payment
+pub enum aegis_chain::payment::BuildError
+pub aegis_chain::payment::BuildError::AmountBelowDust
+pub aegis_chain::payment::BuildError::AmountBelowDust::minimum: u64
+pub aegis_chain::payment::BuildError::ChangeTooSmall
+pub aegis_chain::payment::BuildError::FeeRateOverCap
+pub aegis_chain::payment::BuildError::FeeRateOverCap::cap: u64
+pub aegis_chain::payment::BuildError::Insufficient
+pub aegis_chain::payment::BuildError::Insufficient::committed: aegis_check::rules::Amount
+pub aegis_chain::payment::BuildError::Insufficient::short_by: aegis_check::rules::Amount
+pub aegis_chain::payment::BuildError::NoFeeRate
+pub aegis_chain::payment::BuildError::NoFreshChange
+pub aegis_chain::payment::BuildError::OverFeeOrSizeLimit
+pub aegis_chain::payment::BuildError::UnsupportedAccount
+pub aegis_chain::payment::BuildError::UnsupportedPayee
+impl core::clone::Clone for aegis_chain::payment::BuildError
+pub fn aegis_chain::payment::BuildError::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::payment::BuildError
+impl core::cmp::PartialEq for aegis_chain::payment::BuildError
+pub fn aegis_chain::payment::BuildError::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::payment::BuildError
+pub fn aegis_chain::payment::BuildError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::payment::BuildError
+impl core::marker::StructuralPartialEq for aegis_chain::payment::BuildError
+pub struct aegis_chain::payment::Payment
+pub aegis_chain::payment::Payment::amount: u64
+pub aegis_chain::payment::Payment::max_signer_bytes: u64
+pub aegis_chain::payment::Payment::sat_per_kvb: u64
+pub aegis_chain::payment::Payment::script: aegis_check::rules::Bytes
+pub aegis_chain::payment::Payment::use_committed: bool
+impl core::clone::Clone for aegis_chain::payment::Payment
+pub fn aegis_chain::payment::Payment::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::payment::Payment
+impl core::cmp::PartialEq for aegis_chain::payment::Payment
+pub fn aegis_chain::payment::Payment::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::payment::Payment
+pub fn aegis_chain::payment::Payment::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::payment::Payment
+pub const aegis_chain::payment::COINBASE_MATURITY: u64
+pub const aegis_chain::payment::MAX_WEIGHT: u64
+pub fn aegis_chain::payment::build_payment(&aegis_chain::wallet::Snapshot, &aegis_check::rules::Account, &aegis_check::state::State, u64, &aegis_chain::payment::Payment) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::payment::BuildError>
 pub mod aegis_chain::source
 pub enum aegis_chain::source::Error
 pub aegis_chain::source::Error::HistoryTooLong
@@ -899,6 +940,47 @@ pub fn aegis_chain::header::median_time_past<A: aegis_chain::header::Ancestors +
 pub fn aegis_chain::header::next_work_required<A: aegis_chain::header::Ancestors + ?core::marker::Sized>(&A, u64, u32, &aegis_chain::header::Params) -> core::result::Result<u32, aegis_chain::header::HeaderError>
 pub mod aegis_chain::merkle
 pub fn aegis_chain::merkle::merkle_root(&aegis_chain::Hash, u32, &[aegis_chain::Hash]) -> core::option::Option<aegis_chain::Hash>
+pub mod aegis_chain::payment
+pub enum aegis_chain::payment::BuildError
+pub aegis_chain::payment::BuildError::AmountBelowDust
+pub aegis_chain::payment::BuildError::AmountBelowDust::minimum: u64
+pub aegis_chain::payment::BuildError::ChangeTooSmall
+pub aegis_chain::payment::BuildError::FeeRateOverCap
+pub aegis_chain::payment::BuildError::FeeRateOverCap::cap: u64
+pub aegis_chain::payment::BuildError::Insufficient
+pub aegis_chain::payment::BuildError::Insufficient::committed: aegis_check::rules::Amount
+pub aegis_chain::payment::BuildError::Insufficient::short_by: aegis_check::rules::Amount
+pub aegis_chain::payment::BuildError::NoFeeRate
+pub aegis_chain::payment::BuildError::NoFreshChange
+pub aegis_chain::payment::BuildError::OverFeeOrSizeLimit
+pub aegis_chain::payment::BuildError::UnsupportedAccount
+pub aegis_chain::payment::BuildError::UnsupportedPayee
+impl core::clone::Clone for aegis_chain::payment::BuildError
+pub fn aegis_chain::payment::BuildError::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::payment::BuildError
+impl core::cmp::PartialEq for aegis_chain::payment::BuildError
+pub fn aegis_chain::payment::BuildError::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::payment::BuildError
+pub fn aegis_chain::payment::BuildError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::payment::BuildError
+impl core::marker::StructuralPartialEq for aegis_chain::payment::BuildError
+pub struct aegis_chain::payment::Payment
+pub aegis_chain::payment::Payment::amount: u64
+pub aegis_chain::payment::Payment::max_signer_bytes: u64
+pub aegis_chain::payment::Payment::sat_per_kvb: u64
+pub aegis_chain::payment::Payment::script: aegis_check::rules::Bytes
+pub aegis_chain::payment::Payment::use_committed: bool
+impl core::clone::Clone for aegis_chain::payment::Payment
+pub fn aegis_chain::payment::Payment::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::payment::Payment
+impl core::cmp::PartialEq for aegis_chain::payment::Payment
+pub fn aegis_chain::payment::Payment::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::payment::Payment
+pub fn aegis_chain::payment::Payment::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::payment::Payment
+pub const aegis_chain::payment::COINBASE_MATURITY: u64
+pub const aegis_chain::payment::MAX_WEIGHT: u64
+pub fn aegis_chain::payment::build_payment(&aegis_chain::wallet::Snapshot, &aegis_check::rules::Account, &aegis_check::state::State, u64, &aegis_chain::payment::Payment) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::payment::BuildError>
 pub mod aegis_chain::source
 pub enum aegis_chain::source::Error
 pub aegis_chain::source::Error::HistoryTooLong
@@ -1576,6 +1658,47 @@ pub fn aegis_chain::header::median_time_past<A: aegis_chain::header::Ancestors +
 pub fn aegis_chain::header::next_work_required<A: aegis_chain::header::Ancestors + ?core::marker::Sized>(&A, u64, u32, &aegis_chain::header::Params) -> core::result::Result<u32, aegis_chain::header::HeaderError>
 pub mod aegis_chain::merkle
 pub fn aegis_chain::merkle::merkle_root(&aegis_chain::Hash, u32, &[aegis_chain::Hash]) -> core::option::Option<aegis_chain::Hash>
+pub mod aegis_chain::payment
+pub enum aegis_chain::payment::BuildError
+pub aegis_chain::payment::BuildError::AmountBelowDust
+pub aegis_chain::payment::BuildError::AmountBelowDust::minimum: u64
+pub aegis_chain::payment::BuildError::ChangeTooSmall
+pub aegis_chain::payment::BuildError::FeeRateOverCap
+pub aegis_chain::payment::BuildError::FeeRateOverCap::cap: u64
+pub aegis_chain::payment::BuildError::Insufficient
+pub aegis_chain::payment::BuildError::Insufficient::committed: aegis_check::rules::Amount
+pub aegis_chain::payment::BuildError::Insufficient::short_by: aegis_check::rules::Amount
+pub aegis_chain::payment::BuildError::NoFeeRate
+pub aegis_chain::payment::BuildError::NoFreshChange
+pub aegis_chain::payment::BuildError::OverFeeOrSizeLimit
+pub aegis_chain::payment::BuildError::UnsupportedAccount
+pub aegis_chain::payment::BuildError::UnsupportedPayee
+impl core::clone::Clone for aegis_chain::payment::BuildError
+pub fn aegis_chain::payment::BuildError::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::payment::BuildError
+impl core::cmp::PartialEq for aegis_chain::payment::BuildError
+pub fn aegis_chain::payment::BuildError::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::payment::BuildError
+pub fn aegis_chain::payment::BuildError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_chain::payment::BuildError
+impl core::marker::StructuralPartialEq for aegis_chain::payment::BuildError
+pub struct aegis_chain::payment::Payment
+pub aegis_chain::payment::Payment::amount: u64
+pub aegis_chain::payment::Payment::max_signer_bytes: u64
+pub aegis_chain::payment::Payment::sat_per_kvb: u64
+pub aegis_chain::payment::Payment::script: aegis_check::rules::Bytes
+pub aegis_chain::payment::Payment::use_committed: bool
+impl core::clone::Clone for aegis_chain::payment::Payment
+pub fn aegis_chain::payment::Payment::clone(&self) -> Self
+impl core::cmp::Eq for aegis_chain::payment::Payment
+impl core::cmp::PartialEq for aegis_chain::payment::Payment
+pub fn aegis_chain::payment::Payment::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_chain::payment::Payment
+pub fn aegis_chain::payment::Payment::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_chain::payment::Payment
+pub const aegis_chain::payment::COINBASE_MATURITY: u64
+pub const aegis_chain::payment::MAX_WEIGHT: u64
+pub fn aegis_chain::payment::build_payment(&aegis_chain::wallet::Snapshot, &aegis_check::rules::Account, &aegis_check::state::State, u64, &aegis_chain::payment::Payment) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::payment::BuildError>
 pub mod aegis_chain::source
 pub enum aegis_chain::source::Error
 pub aegis_chain::source::Error::HistoryTooLong

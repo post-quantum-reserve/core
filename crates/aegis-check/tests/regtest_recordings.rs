@@ -710,6 +710,20 @@ fn tampered_signed_returns_do_not_match() {
         b.splice(5 + global_len..5 + global_len, extra);
         rejects(&a, &b, "two partial sigs", SignedFinding::NotFinalizable(0));
 
+        // A Taproot signature field beside the good PARTIAL_SIG.
+        for (kind, key) in [(0x13, &[][..]), (0x14, &[3; 64][..])] {
+            let mut b = signed_psbt(&r.unsigned, &signed, false);
+            let mut extra = Vec::new();
+            record(&mut extra, kind, key, &[1u8; 64]);
+            b.splice(5 + global_len..5 + global_len, extra);
+            rejects(
+                &a,
+                &b,
+                "Taproot signature beside a partial sig",
+                SignedFinding::NotFinalizable(0),
+            );
+        }
+
         let mut tap = b"psbt\xff".to_vec();
         record(&mut tap, 0x00, &[], &r.unsigned.serialize_no_witness());
         tap.push(0);
