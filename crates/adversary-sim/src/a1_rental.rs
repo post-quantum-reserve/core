@@ -9,13 +9,15 @@
 //!    vs. a unique two-family hash `SHA3-256(BLAKE3)` with zero external ASIC overhang)
 //!
 //! All hardware figures below are explicitly tagged `[estimate]`. The ASIC row is derived from vendor
-//! figures for other chips (see [`reference_profiles`]); the rental rows are not sourced yet.
+//! figures for other chips (see [`reference_profiles`]); the rental rows are not sourced yet
+//! and were not re-derived for one full PoW hash.
 
-/// Hardware class parameters for SHA3-256 / Keccak-f[1600] PoW mining (`[estimate]`).
+/// Hardware class parameters for mining `SHA3-256(0x07 ‖ BLAKE3(header_144B))` (`[estimate]`).
 #[derive(Debug, Clone, Copy)]
 pub struct HardwareProfile {
     pub name: &'static str,
-    /// Sustained SHA3-256 hashrate per unit in GH/s (`[estimate]`).
+    /// Sustained rate of full PoW hashes per unit in GH/s (`[estimate]`): 3 BLAKE3 compressions and
+    /// 1 Keccak-f\[1600\] each.
     pub gh_per_sec: f64,
     /// Wall power draw per unit in Watts (`[estimate]`).
     pub watts: f64,
@@ -92,16 +94,19 @@ pub struct AlgoSharingRow {
 /// energy of its two parts, taken from vendor figures for miners of other coins (read 2026-12-23):
 /// - Keccak-f\[1600\]: Goldshell XT-BOX, 580 GH/s at 400 W. Tari's SHA3x is three chained `SHA3-256`
 ///   calls, so this is `580 * 3 / 400 = 4.35` G permutations per joule.
-///   <https://www.goldshell.com/product/goldshell-xt-box>
 /// - BLAKE3: Goldshell AL-BOX, 360 GH/s at 180 W. Alephium hashes a 326-byte header twice
 ///   (6 + 1 compressions), so this is `360 * 7 / 180 = 14` G compressions per joule.
-///   <https://whattomine.com/coins/349-alph-blake3/asics>
+///
+/// Both boxes: <https://goldshellhelp.zendesk.com/hc/en-us/articles/17466093334809-BOX-Series-Miner-Specifications>
 ///
 /// One PoW hash is 3 BLAKE3 compressions and 1 permutation: `1 / (3/14 + 1/4.35) = 2.25` GH/J, or
-/// 900 GH/s in a 400 W box. The box is priced like the XT-BOX, which has the same power ($1,431, the
-/// vendor's lowest list price). Both sources are the vendor's first miner for that hash. With the
-/// later Bitmain AL1 (15.6 TH/s at 3,510 W) for the BLAKE3 part the result is 3.06 GH/J, so 2.25 is
-/// the low end of this method. Adding two whole machines ignores any saving from sharing one chip.
+/// 900 GH/s in a 400 W box. The box is priced like the XT-BOX, which has the same power: $1,431, the
+/// vendor's lowest list price (<https://www.goldshell.com/product/goldshell-xt-box>). Resellers now
+/// ask less, about $800 to $1,000, so the capex columns are upper figures.
+///
+/// Both boxes are the vendor's first miner for that hash. With the later Bitmain AL1 (15.6 TH/s at
+/// 3,510 W) for the BLAKE3 part the result is 3.06 GH/J, so 2.25 is the low end of this method.
+/// Adding two whole machines ignores any saving from sharing one chip.
 pub fn reference_profiles() -> [HardwareProfile; 4] {
     [
         HardwareProfile {
