@@ -49,7 +49,7 @@ impl Fake {
 impl Link for Fake {
     fn read(&mut self, max: usize) -> Option<Vec<u8>> {
         if self.pending.is_empty() {
-            let line = self.server.recv().ok()?;
+            let line = self.server.recv(max).ok()?;
             self.pending = (line + "\n").into_bytes();
         }
         let n = self.pending.len().min(max).min(self.chunk);

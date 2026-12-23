@@ -56,11 +56,7 @@ impl RedbIndex {
             RedbIndex::with_database(db)?.close()?;
             fs::rename(&new, path)?;
         }
-        let db = Builder::new()
-            .set_cache_size(cache_bytes)
-            .set_check_integrity_on_open(true)
-            .open(path)
-            .map_err(database)?;
+        let db = builder(cache_bytes).open(path).map_err(database)?;
         RedbIndex::with_database(db)
     }
 
@@ -70,9 +66,7 @@ impl RedbIndex {
         backend: impl StorageBackend,
         cache_bytes: usize,
     ) -> Result<Self, StoreError> {
-        let db = Builder::new()
-            .set_cache_size(cache_bytes)
-            .set_check_integrity_on_open(true)
+        let db = builder(cache_bytes)
             .create_with_backend(backend)
             .map_err(database)?;
         RedbIndex::with_database(db)
@@ -209,6 +203,14 @@ impl UtxoIndex for RedbIndex {
             undo,
         })
     }
+}
+
+fn builder(cache_bytes: usize) -> Builder {
+    let mut builder = Builder::new();
+    builder
+        .set_cache_size(cache_bytes)
+        .set_check_integrity_on_open(true);
+    builder
 }
 
 /// Starts a transaction that commits in two phases and leaves nothing to repair.

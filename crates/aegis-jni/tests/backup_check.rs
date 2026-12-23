@@ -513,6 +513,9 @@ fn two_line_and_enrollment_refusals_give_could_not_read_and_record_nothing() {
         format!("{no_sum_0}\n{diff_fp_1}"),
         format!("{no_sum_0}\n{diff_path_1}"),
         format!("{no_sum_0}\n{diff_script_1}"),
+        // Only the key, then only the script type, differs.
+        format!("{no_sum_0}\n{}", diff_key_1.replace("73c5da0a", "0f056943")),
+        format!("{no_sum_0}\n{}", CC_WPKH_1.split_once('#').unwrap().0.replace("wpkh(", "tr(")),
         // One wrong checksum (second line carries first line's checksum).
         format!("{CC_WPKH_0}\n{bad_sum_1}"),
     ] {
@@ -546,6 +549,10 @@ fn bbqr_non_utf8_wrong_file_types_secrets_and_payment_scanner_isolation() {
         app.backup_frame(&mut m, NON_UTF8_2_1, NOW),
         json!({"state": "error", "error": "Aegis could not read an account from this code."})
     );
+
+    // The unreadable series is gone: the next one is read without a reset.
+    assert_eq!(app.backup_frame(&mut m, CC_TWO_2_1[0], NOW)["passed"], true);
+    app.backup = None;
 
     // A `J` series and a payment PSBT series (BBQr `P` and UR `crypto-psbt`) sent to backup_frame.
     let psbt_ur = aegis_qr::ur::encode_single(
@@ -645,4 +652,12 @@ fn switching_formats_mismatch_reset_and_unfinished_bbqr_scan_keep_last_result() 
     assert_eq!(app.enroll(&mut m, OTHER, Network::Mainnet, NOW + 17)["result"], "ok");
     assert_eq!(app.backup, None);
     assert_eq!(app.backup_frame(&mut m, CC_TWO_H_3[2], NOW + 18)["received"], 1);
+}
+
+#[test]
+fn blank_lines_around_one_descriptor_are_ignored() {
+    let (mut app, mut m) = enrolled(CC_WPKH);
+    for text in [format!("{CC_WPKH}\n\n"), format!("\n{CC_WPKH}"), format!("{CC_WPKH}\r\n\r\n")] {
+        assert_eq!(app.backup_frame(&mut m, &text, NOW)["passed"], true, "{text:?}");
+    }
 }

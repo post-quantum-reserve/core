@@ -380,7 +380,9 @@ fn malformed_lengths_rejected_without_panic() {
         // Both verifiers receive identical inputs in each step.
         let mut long_sig = sig.clone();
         long_sig.push(0);
-        for bad_sig in [&sig[..SIG_LEN - 1], &long_sig[..]] {
+        // The two shortest end inside the randomizer, where a parser that
+        // splits before it checks the length would panic.
+        for bad_sig in [&sig[..0], &sig[..15], &sig[..SIG_LEN - 1], &long_sig[..]] {
             match sid {
                 0x01 => sha2_128s::parse_sig_rejects(bad_sig),
                 _ => shake_128s::parse_sig_rejects(bad_sig),
