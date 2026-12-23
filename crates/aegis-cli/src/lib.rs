@@ -243,9 +243,9 @@ fn effective_context_for_psbt_with_spends(
     allow_rbf_override: Option<bool>,
     synced_spends: Option<&SyncedSpends>,
     psbt: &Psbt,
-) -> Result<Context, CliError> {
+) -> Result<(Context, bool), CliError> {
     let Some(sp) = state_path else {
-        return Ok(loaded.ctx.clone());
+        return Ok((loaded.ctx.clone(), false));
     };
     let store = JsonStateStore::new(sp, loaded.network);
     let mut st = store.load_or_seed(&loaded.ctx)?;
@@ -264,7 +264,14 @@ fn effective_context_for_psbt_with_spends(
         st.rules.allow_rbf = rbf;
     }
     let ext = stateful_external(loaded, &st)?;
-    Ok(st.context(ext, psbt))
+    // A typed instruction that differs from the recorded one is still checked.
+    let settled = st.spent.contains(&psbt.txid)
+        || st.approval(&psbt.txid).is_some_and(|a| a.status.settled());
+    let same = match (&ext.intended, st.approval(&psbt.txid)) {
+        (Some(t), Some(a)) => a.intended.as_ref() == Some(t),
+        _ => true,
+    };
+    Ok((st.context(ext, psbt), settled && same))
 }
 
 fn effective_context_for_psbt(
@@ -274,6 +281,7 @@ fn effective_context_for_psbt(
     psbt: &Psbt,
 ) -> Result<Context, CliError> {
     effective_context_for_psbt_with_spends(loaded, state_path, allow_rbf_override, None, psbt)
+        .map(|(ctx, _)| ctx)
 }
 
 /// The context's external inputs for a command that reads `st`. In
@@ -504,13 +512,29 @@ fn run_check(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, C
 
     match decode(&intake(&loaded, &psbt_bytes)) {
         DecodeResult::Ok(psbt) => {
-            let eff_ctx = effective_context_for_psbt_with_spends(
+            let (eff_ctx, settled) = effective_context_for_psbt_with_spends(
                 &loaded,
                 state_path,
                 overrides.allow_rbf,
                 chain_res.synced_spends.as_ref(),
                 &psbt,
             )?;
+            // Confirm refuses it too, so say so rather than judge it as new:
+            // its reservations may be gone. The app does the same.
+            if settled {
+                let text = render_undecoded(
+                    Decision::Hold,
+                    loaded.network,
+                    "already_settled",
+                    "This payment is already settled or invalidated on chain. It cannot be confirmed again.",
+                    as_json,
+                );
+                return Ok(RunOutput {
+                    exit_code: EXIT_HOLD,
+                    stdout: text.into_bytes(),
+                    stderr: chain_res.warning,
+                });
+            }
             let mut summary = summarize(&eff_ctx, &psbt, loaded.network);
             if chain_res.unsynced {
                 ensure_stale_finding(&mut summary.findings);

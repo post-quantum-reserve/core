@@ -514,15 +514,32 @@ fn decoded(bytes: &[u8]) -> Result<Psbt, Value> {
 }
 
 /// Replace the findings that only say that another payment approved here used
-/// this one's change address (§5.3): that is no sign of a bad computer.
+/// this one's change address (§5.3): that is no sign of a bad computer. The
+/// rules count that change as leaving the wallet, so the total and the caps are
+/// shown as they would be with the change still the owner's.
 fn explain_shared_change(mut v: Value, ctx: &aegis_check::rules::Context, p: &Psbt, fs: &[Finding], n: Network) -> Value {
     let rest: Vec<_> = fs.iter().filter(|f| !is_shared_change(ctx, p, f)).collect();
-    if rest.len() < fs.len() {
-        v["shared_change"] = json!(true);
-        v["tampering"] = json!(rest.iter().any(|f| f.is_tampering()));
-        v["findings"] = core::iter::once(describe::CHANGE_USED_BY_ANOTHER.to_string())
-            .chain(rest.iter().map(|f| describe::finding(f, n)))
-            .collect();
+    if rest.len() == fs.len() {
+        return v;
+    }
+    let taken = |s: &Bytes| is_shared_change(ctx, p, &Finding::UnknownOutput(s.clone()));
+    let mut unused = ctx.clone();
+    unused.chain.used.retain(|s| !taken(s));
+    let own = summarize(&unused, p, n);
+    let cap = |f: &Finding| matches!(f, Finding::PaymentCapExceeded(_) | Finding::DayCapExceeded(_) | Finding::MonthCapExceeded(_));
+    v["shared_change"] = json!(true);
+    v["tampering"] = json!(rest.iter().any(|f| f.is_tampering()));
+    v["findings"] = core::iter::once(describe::CHANGE_USED_BY_ANOTHER.to_string())
+        .chain(rest.iter().filter(|f| !cap(f)).map(|f| describe::finding(f, n)))
+        .chain(own.findings.iter().filter(|f| cap(f)).map(|f| describe::finding(f, n)))
+        .collect();
+    if let Some(outs) = v["outputs"].as_array_mut() {
+        for (o, x) in outs.iter_mut().zip(&p.outputs) {
+            if taken(&x.txout.script) {
+                o["role"] = json!("used_change");
+            }
+        }
+        v["debit"] = json!(own.debit);
     }
     v
 }
