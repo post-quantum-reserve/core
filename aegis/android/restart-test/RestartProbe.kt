@@ -173,6 +173,9 @@ class RestartProbe : Activity() {
                 val signed = fixture("signed")
                 val good = Aegis.checkSigned(id, signed)
                 check(good.getString("decision") == "MATCH" && good.getString("tx") == hex(signed))
+                // The key it carries is recorded as public (§4.6): a newer file.
+                check(good.getBoolean("saved") && Aegis.generation() == gen + 1)
+                sealedFile.copyTo(latest, overwrite = true)
                 signed[signed.lastIndex] = 1 // different locktime
                 val changed = Aegis.checkSigned(id, signed)
                 check(changed.getString("decision") == "REJECT" && changed.getBoolean("tampering"))
