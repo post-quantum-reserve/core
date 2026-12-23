@@ -1,6 +1,6 @@
 # Wave 2 Tier-1 Consensus Specification (Testnet v0 Baseline)
 
-- **Version:** `v5.4` (consolidates the #92 `v4` blueprint and its `v5` addendum into one file; `v5.1` replaces the frozen Bitcoin literal in §6.1 with a future Bitcoin block hash so the launch beacon does not rest on BLS alone; `v5.2` settles the two open items from #114: `canonicalNBits` caps the target at `2²⁵²` (§3.3), and the `0x21..0x25` sighash sub-digest element encodings are fixed (§4.4.1); `v5.3` replaces the 64-sub-epoch smooth halving schedule in §5 with Direct `u128` Expanding Frontier (`K = 2,629,800` blocks = 10 nominal years) for Testnet v0 and Mainnet candidate under #126, updates §6.2 cold-start excess-coin figures to match, and records the Mainnet emission ratification gate in §7; a `v5.3` §5 erratum from #142 corrects the tail wording and adds three boundary anchors, with no change to the formula, constants or Testnet economics; a `v5.3` §6.1 launch-procedure note from #191 adds the Constitution §1.7 specification manifest to the `T_freeze` release manifest as a launch gate, with no wire-format, PoW, weight or emission change, so references to `v5.3` elsewhere still pin the same consensus rules; `v5.4` pins `asert_next_target_u256` in new §3.3.1, which earlier versions named without defining, using the `aserti3-2d` polynomial already in `crates/adversary-sim` (#114); a `v5.4` §5 and §6.1 note from the `EmissionSpec.lean` re-lock (#126) names `vectors/emission_vectors.json` as the anchor file, with no rule change)
+- **Version:** `v5.5` (consolidates the #92 `v4` blueprint and its `v5` addendum into one file; `v5.1` replaces the frozen Bitcoin literal in §6.1 with a future Bitcoin block hash so the launch beacon does not rest on BLS alone; `v5.2` settles the two open items from #114: `canonicalNBits` caps the target at `2²⁵²` (§3.3), and the `0x21..0x25` sighash sub-digest element encodings are fixed (§4.4.1); `v5.3` replaces the 64-sub-epoch smooth halving schedule in §5 with Direct `u128` Expanding Frontier (`K = 2,629,800` blocks = 10 nominal years) for Testnet v0 and Mainnet candidate under #126, updates §6.2 cold-start excess-coin figures to match, and records the Mainnet emission ratification gate in §7; a `v5.3` §5 erratum from #142 corrects the tail wording and adds three boundary anchors, with no change to the formula, constants or Testnet economics; a `v5.3` §6.1 launch-procedure note from #191 adds the Constitution §1.7 specification manifest to the `T_freeze` release manifest as a launch gate, with no wire-format, PoW, weight or emission change, so references to `v5.3` elsewhere still pin the same consensus rules; `v5.4` pins `asert_next_target_u256` in new §3.3.1, which earlier versions named without defining, using the `aserti3-2d` polynomial already in `crates/adversary-sim` (#114); a `v5.4` §5 and §6.1 note from the `EmissionSpec.lean` re-lock (#126) names `vectors/emission_vectors.json` as the anchor file, with no rule change; `v5.5` adds the `witness_form` byte at the end of the sighash preimage, which grows from `227 B` to `228 B`, and recomputes the `S-1` message (§4.4, #87))
 - **Status:** Ratified as the Testnet v0 Tier-1 target specification (`#92`, `#126`; synchronized with [`ARCHITECTURE.md`](../../ARCHITECTURE.md) and `RFC-001`–`RFC-004`). Admission into live consensus code still requires [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §8(a), and pre-Mainnet items in §7 remain deferred until Mainnet freeze. This file is the single text that `#87` (`lean/wire-codec`), `#86` (`crates/node`), `#65` (weight), `#95` (calibration) and the `AsertSpec` / `SpendSpec` / `EmissionSpec` Lean packages lock against.
 - **Source:** Issue #92: [`v4`](https://github.com/post-quantum-reserve/core/issues/92#issuecomment-7626013785) and [`v5` addendum](https://github.com/post-quantum-reserve/core/issues/92#issuecomment-7626858486), plus Issue [#126](https://github.com/post-quantum-reserve/core/issues/126) (Expanding Frontier, `scripts/compare_emission.py`) for §5. Neither #92 addendum changes the other's wire codec, tag registry, ASERT equations, weight formula, spend predicates or emission schedule.
 - **Governance:** [`CONSTITUTION.md`](../../CONSTITUTION.md) wins on any conflict. Implementing any rule below in consensus code still requires [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §8(a) admission (G1-locked `*Spec.lean`, G2 proofs, Rust ↔ Lean vectors).
@@ -19,7 +19,7 @@ Tags: `[computed]` reproduced by script by at least one reviewer · `[estimate]`
 | **W2-B(1)** Fork choice | Flat cumulative target work `W(T) = ⌊2²⁵⁶ / (T + 1)⌋` over `T = expand(header.n_bits)`, summed in a `≥ 320-bit` accumulator (`U384` / `U512` / Lean `Nat`). `chain_work(0) = 0`; `chain_work(h) = chain_work(h − 1) + W(expand(header_h.n_bits))` for `h ≥ 1`. PoEM permanently rejected. Equal-work tie-breaking is off-consensus node policy. |
 | **W2-B(2)** Hash | `SHA3-256` for all Merkle trees, tx/witness IDs, sighashes, locking digests and `block_id`. `BLAKE3` appears only inside `pow_hash`. |
 | **W2-C(1)** HBM boundary | 100 % off-consensus HBM coprocessor plane (`#104` Easy Wins A–E). `s = 0` L1 subsidy split (`#100`). `#103` Stage 2 (L1 STARK verifier) permanently rejected. |
-| **W2-C(2)** Spend templates | Testnet v0 admits only `template_tag = 0x00 SingleSig` and `spend_branch_tag = 0x00`. `locking_digest`, the `template_tag`-prefixed `InputWitness` and the `227 B` `SighashPreimage` are frozen now. See §7 for pre-Mainnet template admission. |
+| **W2-C(2)** Spend templates | Testnet v0 admits only `template_tag = 0x00 SingleSig`, `spend_branch_tag = 0x00` and `witness_form = 0x00`. `locking_digest`, the `template_tag`-prefixed `InputWitness` and the `228 B` `SighashPreimage` are frozen now. See §7 for pre-Mainnet template admission. |
 
 ---
 
@@ -37,7 +37,7 @@ Tags: `[computed]` reproduced by script by at least one reviewer · `[estimate]`
 
 - `block_id(header) = SHA3-256(0x06 ‖ header_144B)`. Used for `prev_hash`, `network.expected_genesis_id`, `SighashPreimage.genesis_hash`, P2P inventory and SPV linkage.
 - `pow_hash(header) = SHA3-256(0x07 ‖ BLAKE3(header_144B))`. The input is `33 B`, one Keccak-f[1600] permutation. `BLAKE3` over `144 B` is 3 compressions. `pow_hash` is compared only against `expand(header.n_bits)`, as an unsigned big-endian `U256`, for every `h ≥ 1`.
-- `BLAKE3` carries no collision-resistance weight: a `BLAKE3` collision cannot give two blocks one identity.
+- Block identity does not rest on `BLAKE3`: a `BLAKE3` collision cannot give two blocks one `block_id`. Proof of work does: two headers with the same `BLAKE3` digest have the same `pow_hash`, so only its collision resistance stops one proof of work from counting for two headers, such as two with different parents.
 
 ### 2.3 Global `SHA3-256` domain-tag registry (`CodecSpec.lean`)
 
@@ -56,7 +56,7 @@ Every protocol `SHA3-256` input is non-empty and starts with a unique tag byte. 
 | `0x10` | `txid` | `0x10 ‖ encode(BaseTx)` |
 | `0x11` | `witness_hash` | `0x11 ‖ encode(TxWitness)` |
 | `0x12` | `wtxid` | `0x12 ‖ txid ‖ witness_hash` |
-| `0x20` | `SighashPreimage` | `227 B` (§4.4) |
+| `0x20` | `SighashPreimage` | `228 B` (§4.4) |
 | `0x21..0x25` | Sighash sub-digests | `tag ‖ u32le count ‖ elements` (§4.4.1) |
 | `0x30` | `locking_digest` | `0x30 ‖ template_tag ‖ params` |
 | `0x40..0x4F` | *Reserved* for off-consensus proof transcripts (`#103` Stage 1, `#104` vouchers) | — |
@@ -138,11 +138,11 @@ Properties proved in `AsertSpec.lean` / `AsertProofs.lean`: `compress(t)` encode
 For every `Spend` input `i` spending `prevout_i` (`Spendable`) with witness `wit_i`:
 
 1. **Key and template commitment:** `SHA3-256(0x30 ‖ wit_i.template_tag ‖ template_commitment_bytes(wit_i)) == prevout_i.locking_digest`. In Testnet v0 this is `SHA3-256(0x30 ‖ 0x00 ‖ wit_i.scheme_id ‖ wit_i.pubkey) == prevout_i.locking_digest` (`35 B` preimage).
-2. **Signature under the same `(scheme_id, pubkey)`:** build the `227 B` preimage
+2. **Signature under the same `(scheme_id, pubkey)`:** build the `228 B` preimage
 
-   `0x20 ‖ network.expected_genesis_id(32) ‖ tx_version(4) ‖ min_spend_height(8) ‖ prevouts_digest(32) ‖ amounts_digest(32) ‖ locking_digests_digest(32) ‖ input_ages_digest(32) ‖ outputs_digest(32) ‖ total_input_atoms(8) ‖ fee_atoms(8) ‖ input_index_u32le(4) ‖ wit_i.scheme_id(1) ‖ spend_branch_tag(1)`
+   `0x20 ‖ network.expected_genesis_id(32) ‖ tx_version(4) ‖ min_spend_height(8) ‖ prevouts_digest(32) ‖ amounts_digest(32) ‖ locking_digests_digest(32) ‖ input_ages_digest(32) ‖ outputs_digest(32) ‖ total_input_atoms(8) ‖ fee_atoms(8) ‖ input_index_u32le(4) ‖ wit_i.scheme_id(1) ‖ spend_branch_tag(1) ‖ witness_form(1)`
 
-   with `spend_branch_tag == 0x00` in v0. The sub-digests `0x21..0x25` are defined in §4.4.1. `0x25` covers every encoded `TxOut`, including `BurnData`. Then require pure FIPS 205 `SLH-DSA.Verify(wit_i.pubkey, M = SHA3-256(SighashPreimage_227B), wit_i.signature, ctx = b"") == true` under the parameter set selected by `wit_i.scheme_id`.
+   with `spend_branch_tag == 0x00` and `witness_form == 0x00` in v0. `witness_form`, the last byte (offset `227`), says how the signature reaches the input. `0x00` means that the input's own `InputWitness` carries it. Every other value is reserved and rejected, and reserving the byte does not admit any other form. The sub-digests `0x21..0x25` are defined in §4.4.1. `0x25` covers every encoded `TxOut`, including `BurnData`. Then require pure FIPS 205 `SLH-DSA.Verify(wit_i.pubkey, M = SHA3-256(SighashPreimage_228B), wit_i.signature, ctx = b"") == true` under the parameter set selected by `wit_i.scheme_id`.
 3. **Mandatory negative vectors (`SpendSpec.lean` / `core-types`):** a valid signature over the exact preimage by a different key `pk_B ≠ pk_A` MUST reject. So MUST a signature under `scheme_id = 0x02` when the prevout committed `0x01` over the same `32 B` key.
 
 #### 4.4.1 Sighash sub-digests (`CodecSpec.lean`)
@@ -172,7 +172,7 @@ Each sub-digest is computed once per `Spend` and shared by all of its inputs; `i
   - `locking_digests_digest = 8faa6342bb8b5962bcac62bf1b8d89df95a7fa14be5037551355ed4e6c6ebc6a`
   - `input_ages_digest = 0701f2173be5948b201798c3f2c0cb3ed7ea2f0a5027b92607f561d6c191eec8`
   - `outputs_digest = aad76dd42281c5f9352a12b0e4d0bc0d1db93caea70dd527d468078a00b62ce8`
-  - Signature message for `input_index = 1`, `scheme_id = 0x01`, `spend_branch_tag = 0x00` and `network.expected_genesis_id = block_id(G-0)` (§8): `M = SHA3-256(SighashPreimage_227B) = 381e9c52663f7459979e2ebf52f0690cdc267375a5b364bd2e8a61e67015e02f`.
+  - Signature message for `input_index = 1`, `scheme_id = 0x01`, `spend_branch_tag = 0x00`, `witness_form = 0x00` and `network.expected_genesis_id = block_id(G-0)` (§8): `M = SHA3-256(SighashPreimage_228B) = 359b5ea82230ca8e58be341f4ef1255059bf0ba8c139824c90cb27c2bb549ae0`.
 
 ### 4.5 Block weight (`WeightSpec.lean`, `#65`)
 
@@ -312,6 +312,7 @@ Except where a bullet explicitly states a Testnet v0 §8(a) admission prerequisi
 
 - **Mainnet emission ratification (`#126`, `#113`, `#84`):** Testnet v0 adopts Direct `u128` Expanding Frontier (`K = 10 y`) in §5 as its target specification and working Mainnet candidate. Per `ARCHITECTURE.md` §8(a) and the Governance line above, **before Testnet v0 consensus admission of `emission.rs`**, the §5 invariants (genesis, strict cap, cumulative monotonicity, telescoping, 1-atom almost-monotonicity, and dyadic milestones `n = 1..=14`) MUST be G1-locked in `EmissionSpec.lean`, G2-proved under standard axioms, and checked against all 21 anchor vectors in CI (`emission.rs` remains prototype-only until then). **Deferred to Mainnet freeze:** full-`u64` mechanical Charon/Aeneas `U128` extraction (`#113`), scoped AWS Kani harnesses (`#84`), and final `#126` Mainnet economic sign-off (explicitly accepting Years 10–30 dilution vs. Years 50–150 PoW runway under the strict `21 M` hard cap with zero tail emission).
 - **Templates:** `0x01 ThresholdMultisig` (`1 ≤ k ≤ n ≤ MAX_MULTISIG_KEYS`, strictly increasing `key_digest[0] < … < key_digest[n−1]` and strictly increasing signer indices, so `2-of-2(K, K)` is impossible), `0x03 HashTimeLock` (preimage exactly `32 B`) and `0x02 DelayedVault`. Each is admitted only with independent G1/G2 proofs and vectors.
+- **`witness_form`:** any value other than `0x00` in the last sighash byte (§4.4).
 - **`#72`** `chain_mmr_root` (tag `0x05`, header option ii).
 - **`#65` / `#85`** commodity-CPU verification benchmark, before `extra_sig_weight` is frozen for Mainnet.
 
@@ -335,4 +336,4 @@ All use `timestamp = 0`, `n_bits = 0x2010_0000`, `version = 1`, `nonce = prev_ha
 
 ---
 
-*Assisted-by: Antigravity (Gemini) for the #92 `v4` / `v5` source text; Claude Code (Anthropic) for consolidation into this file; Antigravity (Gemini) for v5.3 Direct u128 Expanding Frontier update; Claude Code (Claude Opus 5.5) for the v5.4 §3.3.1 ASERT definition.*
+*Assisted-by: Antigravity (Gemini) for the #92 `v4` / `v5` source text; Claude Code (Anthropic) for consolidation into this file; Antigravity (Gemini) for v5.3 Direct u128 Expanding Frontier update; Claude Code (Claude Opus 5.5) for the v5.4 §3.3.1 ASERT definition; Claude Code (Claude Opus 5.6) for the v5.5 `witness_form` byte.*
