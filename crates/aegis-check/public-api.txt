@@ -1053,6 +1053,7 @@ pub fn aegis_check::state::State::remove_payee<S: aegis_check::state::Store>(&mu
 pub fn aegis_check::state::State::set<S: aegis_check::state::Store>(&mut self, &mut S, aegis_check::state::Setting, aegis_check::time::Clocks) -> core::result::Result<u64, aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
 pub fn aegis_check::state::State::settled(&self, aegis_check::time::Clocks) -> aegis_check::state::State
 impl aegis_check::state::State
+pub fn aegis_check::state::State::fresh_receive<'a>(&self, &'a aegis_check::rules::Account, &[aegis_check::rules::Bytes]) -> core::option::Option<&'a aegis_check::rules::DerivedKey>
 pub fn aegis_check::state::State::give_out<S: aegis_check::state::Store>(&mut self, &mut S, &aegis_check::rules::Account, &[aegis_check::rules::Bytes], aegis_check::time::Clocks) -> core::result::Result<aegis_check::receive::Receive, aegis_check::state::Error<<S as aegis_check::state::Store>::Error>>
 impl core::clone::Clone for aegis_check::state::State
 pub fn aegis_check::state::State::clone(&self) -> Self
