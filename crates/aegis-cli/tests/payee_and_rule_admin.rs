@@ -1403,7 +1403,7 @@ fn review_regressions_settled_payee_view_window_tightening_and_exact_n_edges() {
 
 #[test]
 fn add_payee_and_add_payee_address_enforce_standard_types_before_stale_chain() {
-    // Published BIP 84 mainnet account 0, plus BIP 173/350/13/Wiki standard and BIP 350 non-standard vectors.
+    // Published BIP 84 mainnet account 0, plus BIP 173/350 and Bitcoin Wiki standard and BIP 350 non-standard vectors.
     const DESC: &str = "wpkh([73c5da0a/84'/0'/0']zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs/<0;1>/*)";
     const P2WPKH: &str = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
     const P2WSH: &str = "bc1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3qccfmv3";
@@ -1460,6 +1460,7 @@ fn add_payee_and_add_payee_address_enforce_standard_types_before_stale_chain() {
     ]);
     assert_eq!(code, 4, "{err}");
     assert!(err.contains("REJECT:") && !state_path.exists());
+    assert!(err.contains("Bitcoin has not activated this address type"), "{err}");
 
     for (name, addr, method) in [
         ("p2wpkh", P2WPKH, "scanned"), ("p2wsh", P2WSH, "typed"), ("p2tr", P2TR, "scanned"),
@@ -1511,4 +1512,11 @@ fn add_payee_and_add_payee_address_enforce_standard_types_before_stale_chain() {
     let shown: Value = serde_json::from_str(&show_out).unwrap();
     let legacy = shown["payees"].as_array().unwrap().iter().find(|p| p["name"] == "legacy_bc1z").unwrap();
     assert_eq!(legacy["addresses"][0]["address"], json!(BC1Z));
+    assert_eq!(legacy["addresses"][0]["usable"], json!(false));
+    let ok = shown["payees"].as_array().unwrap().iter().find(|p| p["name"] == "p2wpkh").unwrap();
+    assert_eq!(ok["addresses"][0]["usable"], json!(true));
+    let (code, text, _) = run_cli(&["show-state", "--state", st_s, "--network", "mainnet"]);
+    assert_eq!(code, 0);
+    assert_eq!(text.matches("unusable address type:").count(), 1, "{text}");
+    assert!(text.contains(&format!("unusable address type: {BC1Z}")), "{text}");
 }

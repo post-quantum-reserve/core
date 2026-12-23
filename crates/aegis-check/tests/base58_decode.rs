@@ -48,7 +48,7 @@ const PUBLISHED_BASE58_VECTORS: &[(Network, &str, &str)] = &[
         "1QLbz7JHiBTspS962RLKV8GndWFwi5j6Qr",
         "76a914ffffffffffffffffffffffffffffffffffffffff88ac",
     ),
-    // Published Mainnet P2SH (BIP 13 / Bitcoin Core key_io_valid).
+    // Published Mainnet P2SH (Bitcoin Wiki).
     (
         Network::Mainnet,
         "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy",
