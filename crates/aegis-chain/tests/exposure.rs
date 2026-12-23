@@ -958,3 +958,56 @@ fn server_invented_u64_max_values_sum_without_overflow_or_panic() {
         }]
     );
 }
+
+#[test]
+fn a_replaced_spend_does_not_hide_a_coin_from_the_leftover_warning() {
+    // `0/1` holds coin A (tx 1, 50_000 sats) and coin B (tx 2, 30_000 sats), both
+    // confirmed. Unconfirmed tx 3 spends A and B. Its fee bump, tx 4, spends only A.
+    let e1 = hex(BIP84_E1_SCRIPT);
+    let foreign = hex(FOREIGN_SCRIPT);
+    let coin = |tag| OutPoint {
+        txid: txid_tag(tag),
+        vout: 0,
+    };
+    let (a, b) = (coin(1), coin(2));
+    let leftover = |spends: &[(u8, Option<u64>, &[OutPoint])], planned: OutPoint| {
+        let mut txs = vec![
+            make_wtx(1, Some(10), vec![], vec![(50_000, e1.clone())]),
+            make_wtx(2, Some(11), vec![], vec![(30_000, e1.clone())]),
+            // Coin C (5_000 sats), for a payment unrelated to A and B.
+            make_wtx(9, Some(12), vec![], vec![(5_000, e1.clone())]),
+        ];
+        for (tag, height, inputs) in spends {
+            let inputs = inputs.iter().map(|op| (*op, vec![])).collect();
+            txs.push(make_wtx(
+                *tag,
+                *height,
+                inputs,
+                vec![(1_000, foreign.clone())],
+            ));
+        }
+        let used = vec![UsedScript {
+            chain: Chain::External,
+            index: 1,
+            script: e1.clone(),
+            confirmed: true,
+        }];
+        let left = coins_left_behind(&make_snapshot(used, txs), [(planned, e1.as_slice())]);
+        left.iter().map(|l| l.amount).sum::<Amount>()
+    };
+    let both: (u8, Option<u64>, &[OutPoint]) = (3, None, &[a, b]);
+    let bump: (u8, Option<u64>, &[OutPoint]) = (4, None, &[a]);
+
+    // Checking the bump before it is sent: B stays behind, and so does C.
+    assert_eq!(leftover(&[both], a), 30_000 + 5_000);
+    // Checking it again when the server lists both, in either order.
+    assert_eq!(leftover(&[both, bump], a), 30_000 + 5_000);
+    assert_eq!(leftover(&[bump, both], a), 30_000 + 5_000);
+    // A payment of C while both are listed: the two conflict, so neither counts.
+    assert_eq!(leftover(&[both, bump], coin(9)), 50_000 + 30_000);
+    // A payment of C with no conflict: A and B are on their way out.
+    assert_eq!(leftover(&[both], coin(9)), 0);
+    // The original confirmed after all: A and B are gone, whatever else is listed.
+    let confirmed: (u8, Option<u64>, &[OutPoint]) = (3, Some(13), &[a, b]);
+    assert_eq!(leftover(&[confirmed, bump], coin(9)), 0);
+}

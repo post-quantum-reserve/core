@@ -272,8 +272,11 @@ pub fn account_exposure(snapshot: &Snapshot, kind: ScriptKind) -> Option<Account
 ///
 /// Each element of `planned_inputs` is `(outpoint, funding_script)`. Every
 /// output in `snapshot.txs` paying one of those funding scripts that is not in
-/// `planned_inputs` and is not spent by any transaction in `snapshot.txs`
-/// (confirmed or unconfirmed) is summed into that address's leftover total.
+/// `planned_inputs` and is not already gone is summed into that address's
+/// leftover total. A coin is gone when a confirmed transaction spends it, or an
+/// unconfirmed one that conflicts with no other known transaction. The planned
+/// payment counts as known, so a fee bump that drops an input still reports the
+/// coin the replaced transaction spent.
 ///
 /// Addresses remain in the first-seen order of `planned_inputs`, and any
 /// address with zero satoshis left behind is omitted.
@@ -299,7 +302,9 @@ where
     }
 
     let mut candidate_coins: Vec<(OutPoint, &[u8], u64)> = Vec::new();
-    let mut known_spends: BTreeSet<OutPoint> = BTreeSet::new();
+    // How many known transactions spend each outpoint, the planned one included.
+    let mut spenders: BTreeMap<OutPoint, usize> =
+        planned_outpoints.iter().map(|op| (*op, 1)).collect();
 
     for wtx in &snapshot.txs {
         for (vout, out) in wtx.tx.outputs.iter().enumerate() {
@@ -318,12 +323,23 @@ where
             }
         }
         for inp in &wtx.tx.inputs {
-            known_spends.insert(inp.prevout);
+            *spenders.entry(inp.prevout).or_insert(0) += 1;
+        }
+    }
+
+    let mut gone: BTreeSet<OutPoint> = BTreeSet::new();
+    for wtx in &snapshot.txs {
+        let conflicts = || {
+            let mut inputs = wtx.tx.inputs.iter();
+            inputs.any(|i| spenders.get(&i.prevout).is_some_and(|n| *n > 1))
+        };
+        if wtx.height.is_some() || !conflicts() {
+            gone.extend(wtx.tx.inputs.iter().map(|i| i.prevout));
         }
     }
 
     for (op, script, value) in candidate_coins {
-        if planned_outpoints.contains(&op) || known_spends.contains(&op) {
+        if planned_outpoints.contains(&op) || gone.contains(&op) {
             continue;
         }
         if let Some(sum) = remaining_by_script.get_mut(script) {
