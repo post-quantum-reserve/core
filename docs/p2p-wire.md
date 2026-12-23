@@ -151,7 +151,7 @@ The IDs are the locator. They run from the newest block on the sender's chain ba
 
 `headers`: `request_id: u32 ‖ count: u16 ‖ Header × count`
 
-- With a nonzero `request_id`, it answers that `getheaders`, with `0..=2,000` headers. Exactly 2,000 means there may be more. An ID that is not outstanding disconnects.
+- With a nonzero `request_id`, it answers that `getheaders`, with `0..=2,000` headers. Exactly 2,000 means there may be more. An ID that is not outstanding disconnects, and so does an answer whose first header does not follow one of the locator's IDs.
 - With `request_id = 0`, it announces new blocks, with `1..=8` headers.
 - Each header's `prev_hash` must be the `block_id` of the one before it, else the message is malformed.
 - A node has at most one `getheaders` outstanding per peer.
@@ -160,22 +160,22 @@ The IDs are the locator. They run from the newest block on the sender's chain ba
 
 ### 7.1 Cheap false chains
 
-Checking proof of work is not enough to make stored headers expensive. Difficulty follows the parent's timestamp, so a false chain can start at genesis, jump forward in time in its first block and then mine at the easiest target. With a genesis target of 2²⁰⁰ and a chain one year old, 188,100 further headers stay at the 2²⁵² cap, about 16 hashes each, or 27 MB of headers for almost no work `[computed]`.
+Checking proof of work is not enough to make stored headers expensive. Difficulty follows the parent's timestamp, so a false chain can start at genesis, jump forward in time in its first block and then mine at the easiest target. With a genesis target of 2²⁰⁰ and a chain one year old, 188,100 further headers stay at the 2²⁵² cap, about 16 hashes each, or 27 MB of headers `[computed]`. The first false header costs a real proof of work at the genesis target, about 2⁵⁶ hashes in this example. It is paid once and can then be used against every node.
 
 So a node MUST NOT store headers from a peer, beyond the fixed state below, until the chain they form has at least this much cumulative work:
 
 `max(MIN_CHAIN_WORK, work(best tip) − 720 × W(target of best tip))`, not below 0.
 
-**OPEN-3: `MIN_CHAIN_WORK`,** a constant that a release may carry to protect a node syncing for the first time. Working default: 0 on test networks. It only filters what a node downloads. A stale value in old software is still safe, and it must never be set above the work of the real chain.
+**OPEN-3: `MIN_CHAIN_WORK`,** a constant that a release may carry to protect a node syncing for the first time. Working default: 0 on test networks. With 0, the threshold of a new node is 0 too, so this rule does not protect it: it stores a false chain up to the height bound below, and replaces it when another peer shows more work. It only filters what a node downloads. A stale value in old software is still safe, and it must never be set above the work of the real chain.
 
 A node can meet the rule with two passes over the same messages. The method is its own choice, since the wire is the same:
 
-1. **First pass.** Request headers from the fork point and check every header rule, but store none. The rules need only the genesis header, the parent, the last eleven timestamps, the height and the running work. Keep the `block_id` of the last header of each answer. If the peer runs out of headers below the threshold, forget everything.
-2. **Second pass.** Once the threshold is reached, request the same ranges again and store them. The last header of each answer must have the kept ID. Because each header commits to its parent, a match covers the whole answer.
+1. **First pass.** Request headers from the fork point and check every header rule, but store none. The rules need only the genesis header, the parent, the last eleven timestamps, the height and the running work. Keep the `block_id` of the last header of each answer. If the peer runs out of headers below the threshold, the sync has failed: forget everything and count it in C22.
+2. **Second pass.** Once the threshold is reached, request the same ranges again, each with its kept ID as `stop_id`, and store them. The last header of each answer must have the kept ID. Because each header commits to its parent, a match covers the whole answer. If it does not match, the sync has failed, and the headers stored by this pass are forgotten unless they reach the threshold on their own. An honest peer can cause this by reorganizing between the passes, so it is not disconnected.
 
 The kept IDs have a hard bound. A header at a height above `1 + ⌊(t − genesis time) / 120⌋ + 362,880`, where `t` is its parent's timestamp, needs a target of 1, which nobody can mine (362,880 = 252 halvings of 1,440 blocks each) `[computed]`. A node disconnects a peer that offers a height above that bound with `t = now + 900`. After 50 years it allows 6,756 answers, or 216 KB of IDs per sync `[computed]`.
 
-A hostile peer can also be slow on purpose. While the node syncs from one peer, it starts a second sync after 10 minutes. From then on, every 10 minutes, it drops the slower of the two, measured in headers over those 10 minutes, if another peer is available. So slow peers cannot hold both places.
+A hostile peer can also be slow on purpose. While the node syncs from one peer, it starts a second sync after 10 minutes. From then on, every 10 minutes, it drops the one that added less cumulative work in those 10 minutes, if another peer is available. Headers are the wrong measure, because a false chain has many cheap ones. One of the two places is only for peers that the node chose itself, so inbound peers can never hold both.
 
 ### 7.2 Headers from the future
 
@@ -191,22 +191,30 @@ A node MUST NOT adjust its clock from what peers say.
 
 ## 8. Blocks
 
-A node requests a block body only if its header passed every header rule, is not deferred, and belongs to a chain with more work than the current best chain.
+A node requests a block body only if its header passed every header rule, is not deferred, and belongs to a chain with more work than the current best chain. A new node first asks all its outbound peers for headers (section 12), and only then requests bodies on the chain with the most work.
 
 `getblock`: `form: u8 ‖ count: u8 ‖ block_id × count`
 
-- Form `0` asks for full blocks, with `count` in `1..=16`. The answer is one `block` or `notfound` per ID, in order.
-- Form `1` asks for one compact block, with `count = 1`. The answer is `cmpctblock`, `block` if the sender prefers, or `notfound`.
+- Form `0` asks for full blocks, with `count` in `1..=16`. The answer is one `block` or `notfound` per ID, in order. A node sends a `block` only after it has fully validated it.
+- Form `1` asks for one compact block, with `count = 1`. The answer is `cmpctblock` for one of the sender's last 10 blocks, `block` for an older one, or `notfound`. Here too the sender has fully validated the block.
 
 A receiver of `block` SHOULD compute the `block_id` from the first 144 bytes and disconnect at once if it did not request that block, before it reads the rest.
 
 **First sync.** After section 7, a node requests blocks in height order from several peers at the same time. It stays within 1,024 blocks of the last connected one, so that one slow peer cannot make it store an unlimited gap. If a block misses its deadline, the node disconnects that peer and asks another.
 
-**New blocks.** If a requested block at the tip has not arrived after 20 s, the node also asks a second peer, and after another 20 s a third.
+The deadline alone is too weak: a peer that holds 16 blocks may take 1,054 s `[computed]`, and the window cannot move past the lowest missing block. So when G6 or G7 prevents the next request, the node:
+
+1. asks another peer for the lowest missing block at once, even if this exceeds G6 by one;
+2. gives the peer that held it only one block at a time, until it has delivered everything it owes;
+3. disconnects that peer if it delivers no requested block within the stall time.
+
+The stall time starts at 2 s, doubles with each such disconnect up to 64 s, and falls by 15% with each connected block, down to 2 s. Slow but honest peers therefore get more time when the whole connection is slow. A block that has arrived from any peer no longer counts in G6. In a simple model with 4 of 10 peers silent, a sync that took 20 times as long without this rule takes about 3 times as long with it `[estimate]`.
+
+**New blocks.** If a requested block at the tip has not arrived after 20 s, the node also asks another peer, and again after each further 20 s.
 
 ### 8.1 Compact blocks
 
-This follows the idea of Bitcoin's [BIP 152](https://bitcoin.org/bip/152), with our IDs and fixed-width counts. A full Testnet v0 block of one coinbase and 264 single-input spends needs 1,795 bytes when the receiver already has every spend `[computed]`.
+This follows the idea of Bitcoin's [BIP 152](https://bitcoin.org/bip/152), with our IDs and fixed-width counts. A full Testnet v0 block of one coinbase and 247 spends, each with one input and one output (wave 2 vector `W-1`), needs 1,693 bytes when the receiver already has every spend `[computed]`.
 
 `cmpctblock`: `Header ‖ nonce: u64 ‖ tx_count: u16 ‖ full_count: u16 ‖ (index: u16 ‖ Transaction) × full_count ‖ short_id × (tx_count − full_count)`
 
@@ -227,9 +235,18 @@ The receiver:
 3. requests what is missing with one `getblocktxn`;
 4. rebuilds the block and checks both header roots. If they do not match, it requests the full block with form `0`. A short-ID collision can cause this, so it does not disconnect the peer. The full block then settles it.
 
-A sender answers `getblocktxn` for its last 10 blocks, which it keeps in memory, and otherwise sends `notfound` of kind `2`. The limit stops a small request from causing a large disk read.
+A sender answers `getblocktxn` for its last 10 blocks, which it keeps in memory (G26), and otherwise sends `notfound` of kind `2`. The limit stops a small request from causing a large disk read.
 
-**Pushing.** `setrelay` with mode `1` asks a peer to push `cmpctblock` for each new block without announcing it first. A node selects at most three peers, normally those that recently delivered new blocks first. Mode `0`, the state of a new connection, undoes it, and a push that crosses with it is still accepted for 60 s. A push that repeats a block, or whose chain does not have more work than the best one, is dropped and charged to C6, so old blocks cannot be pushed without end. A sender may push before it has fully validated the block, but only after it has checked every header rule, holds the whole body and has checked that both roots match. A peer is therefore not disconnected for pushing a block that later turns out to be invalid. It is disconnected if the header is invalid.
+**Pushing.** `setrelay` with mode `1` asks a peer to push `cmpctblock` for each new block without announcing it first. Mode `0`, the state of a new connection, undoes it, and a push that crosses with it is still accepted for 60 s.
+
+The receiver:
+
+- selects at most three peers, normally those that recently delivered new blocks first. At least one is a peer it chose itself (outbound);
+- uses each push of a block it does not have yet, up to three peers at once (G9). The first peer to push gets no exclusive right to deliver, because it could then delay the block by staying silent;
+- drops a push, and charges it to C6, if it already has the block, if the same peer already pushed it, or if its chain does not have more work than the best one;
+- deselects a peer whose push did not rebuild, or whose `blocktxn` took more than 20 s.
+
+The sender may push before it has fully validated the block, but only if it has fully validated the parent, checked every header rule, holds the whole body, and checked that both roots match. A peer is therefore not disconnected for pushing a block that later turns out to be invalid. It is disconnected if the header is invalid.
 
 **OPEN-5: sending likely-missing transactions early.** When nodes hold different transactions, as in a fee spike, a compact block needs an extra round trip. A sender could include more full transactions, or erasure-coded repair data. The [comment on #86](https://github.com/post-quantum-reserve/core/issues/86) asks for a comparison after [#504](https://github.com/post-quantum-reserve/core/issues/504). Working default: include only the coinbase, and accept what fits the 262,144-byte limit.
 
@@ -241,8 +258,8 @@ Wave 2 §3.4 fixes when an ID may be cached as invalid. This table adds only wha
 | --- | --- | --- |
 | Header breaks a rule that does not depend on the clock | Permanently invalid | Disconnect |
 | Body does not decode, or does not match the roots, in `block` | Not cached. Ask another peer | Disconnect |
-| Compact block does not rebuild to the roots | Not cached. Request the full block | Keep |
-| Body matches both roots and breaks a consensus rule, in `block` | Permanently invalid, with descendants | Disconnect |
+| Compact block does not rebuild to the roots | Not cached. Request the full block | Keep, but deselect |
+| Body matches both roots and breaks a consensus rule, in `block` or in a compact block requested with form `1` | Permanently invalid, with descendants | Disconnect |
 | The same, from a pushed compact block | Permanently invalid, with descendants | Keep |
 | Timestamp more than 900 s ahead | Deferred (section 7.2) | Keep |
 | Local disk, memory or worker failure | Retry later | Keep |
@@ -256,13 +273,14 @@ The invalid cache needs an entry only for a header that passed proof of work. A 
 - The answer is one `tx` per ID, in order, or `notfound`. A node serves only transactions that it announced on that connection. Otherwise `gettx` would reveal what is in its mempool.
 - `feefilter` asks the peer not to announce transactions below a fee rate, counted over the weight of wave 2 §4.5. It is a request, and a transaction below it is no offence.
 
-The receiver checks in this order, so that the expensive step comes last: size, decoding, whether the inputs exist and are mature, fee, the sender's verification budget, then signatures.
+The receiver checks in this order, so that the expensive step comes last: size, decoding, whether the inputs exist and are mature, fee, whether each witness key matches its coin (wave 2 §4.4 step 1, one hash per input), the verification budgets C16 and G16, then signatures. Without the key check before the budget, anyone could spend the budget on coins that are not theirs.
 
 | Result | Action |
 | --- | --- |
-| Does not decode, or a signature is invalid | Disconnect |
+| Does not decode, or a key or signature is invalid | Disconnect |
 | Input unknown | Keep in the orphan pool within its limits |
 | Input already spent, below the fee floor, not yet mature, or over a policy limit | Drop |
+| A verification budget is used up | Drop, and do not remember it in G18, so that it can be requested again |
 
 Two transactions can share a `txid` and differ in their signatures. The mempool holds one per `txid`, so a node must not treat a second `wtxid` as proof of misbehaviour.
 
@@ -292,7 +310,8 @@ A wrong `len` for a known `net` is malformed. An entry with an unknown `net` is 
 Rules:
 
 - `getaddr` may be sent once per connection, by the side that opened it. The answer is one `addr` with a random sample of at most 1,000 known addresses. A node reuses the same sample for 24 h, so that repeated requests do not map its whole table.
-- A node may send its own address in an `addr` with one entry. A receiver passes an `addr` of at most 10 entries on to two other peers, and larger ones to nobody.
+- A node may send its own address in an `addr` with one entry. It does so at most once in 24 h per connection.
+- A receiver looks only at an `addr` of at most 10 entries for passing on. It passes an entry on to two other peers if the address is new to its table, or if `last_seen` is at least 20 h later than the value it holds, and if it has not passed that address on in the last 20 h (G27). Without this stopping rule, one announcement doubles at each hop until every link has used up C8.
 - `last_seen` is a claim. A receiver limits it to its own current time and never treats it as proof.
 - Addresses that cannot be public (loopback, private, link-local, multicast) are dropped on public networks.
 
@@ -311,7 +330,13 @@ An attacker who controls all of a node's connections can hide the real chain fro
 
 ## 11. Limits for untrusted peers
 
-These follow lesson [`L-261222-xsbe`](../lessons/entries/L-261222-xsbe.json): a limit per message is not enough, because a peer can repeat valid messages forever or send them one byte at a time. Every path below has a total for bytes, memory, entries and time.
+These follow lesson [`L-261222-xsbe`](../lessons/entries/L-261222-xsbe.json): a limit per message is not enough, because a peer can repeat valid messages forever or send them one byte at a time. Three kinds of limit are used:
+
+- **Memory and entries** have a hard total for every path, per connection and for the node.
+- **Traffic that brings nothing useful** has a rate, and a node-wide total for inbound peers, so that reconnecting does not reset it.
+- **Useful data has no lifetime total:** blocks and headers on a chain with enough work, and transactions that enter the mempool. The first two cost their sender proof of work and the last a fee.
+
+A limit shared by several peers can itself be a weapon, if hostile peers use it up and honest ones wait. So every shared limit either reserves a part for peers the node chose itself, or says who is replaced when it is full.
 
 **What counts.** A memory limit counts what the data occupies once parsed, including container overhead, not its length on the wire. The budget is passed to the code that reads the data, which checks it before allocating.
 
@@ -336,15 +361,18 @@ These follow lesson [`L-261222-xsbe`](../lessons/entries/L-261222-xsbe.json): a 
 | C11 | Time for one sync through section 7.1, both passes | 10 min + `deadline(2 × 144 × most headers the height bound allows)` | Drop its state and use another peer |
 | C12 | Full blocks requested and not yet received | 16 | Do not send |
 | C13 | Time for a set of outstanding requests | `deadline(sum of their maximum answers)` | Disconnect |
-| C14 | Transactions requested and not yet received | 100 | Do not send |
+| C14 | Transactions requested and not yet received | 16 | Do not send |
 | C15 | Announced transactions remembered but not yet requested | 2,000 | Ignore the extra IDs |
-| C16 | Signatures verified for unconfirmed transactions from this peer | 64 burst, then 8 per second | Drop the transaction, no other penalty |
+| C16 | Signatures verified for unconfirmed transactions from this peer | 64 burst, then 8 per second. A new connection starts with 8 | Drop the transaction, no other penalty |
 | C17 | IDs remembered as known to this peer | 4,096 | Forget the oldest |
 | C18 | Requests from this peer waiting for an answer | 16 | Stop reading until one is answered |
 | C19 | Answer bytes waiting to be sent | 256 KiB. Large answers are read from disk in parts | Stop producing until the peer reads |
 | C20 | Deferred future headers from this peer | 32 | Evict that peer's latest timestamp |
+| C21 | Bytes of `tx` answers that did not enter the mempool | 4 MiB burst, then 16 KiB per second | Request no transactions from this peer until the budget refills |
+| C22 | Header syncs with this peer that failed (section 7.1) | 1 per 10 min | Send it no `getheaders` until then |
+| C23 | Answer bytes sent to this peer | 32 MiB burst, then 2 MiB per second | Wait before sending more |
 
-C6 and C7 do not count a `block`, `blocktxn`, `cmpctblock`, `headers` or `tx` that answers a request, or the first push of a new best block. C10 to C14 and G5 bound those. A charge made after reading may take a budget below zero, and reading then stops until it is positive again. A burst of 64 in C16 lets the largest relayed transaction through.
+C6 and C7 do not count a `block`, `blocktxn`, `cmpctblock`, `headers` or `tx` that answers a request, or a push that the node uses. C10 to C14, C21, C22 and G5 bound those. In C21 a requested transaction counts as 262,144 bytes until it arrives, and an orphan counts until it enters the mempool. A charge made after reading may take a budget below zero, and reading then stops until it is positive again. The burst of 64 in C16 lets the largest relayed transaction through.
 
 ### 11.2 The whole node
 
@@ -352,32 +380,39 @@ C6 and C7 do not count a `block`, `blocktxn`, `cmpctblock`, `headers` or `tx` th
 | --- | --- | --- | --- |
 | G1 | Inbound connections | 112 | Evict as in section 10.1, else refuse |
 | G2 | Outbound connections | 11: eight full, two block-only, one temporary | Do not open |
-| G3 | Unfinished handshakes | 16 | Close the oldest |
+| G3 | Unfinished inbound handshakes. Outbound ones count only in G2 | 16 | Close the oldest from the address group with the most |
 | G4 | Memory for frames up to 65,536 bytes | 8 MiB | Wait |
 | G5 | Memory for larger frames | 64 MiB, of which 6 MiB only for blocks at the tip | Wait |
-| G6 | Blocks requested and not yet received, all peers | 64 | Do not send |
-| G7 | How far ahead of the last connected block bodies are fetched | 1,024 blocks | Do not send |
+| G6 | Blocks requested and not yet received, all peers | 64 | Do not send. Apply the stall rule of section 8 |
+| G7 | How far ahead of the last connected block bodies are fetched | 1,024 blocks | Do not send. Apply the stall rule of section 8 |
 | G8 | Compact blocks being rebuilt | 16 blocks and 32 MiB | Drop the one with the least work, then the oldest |
-| G9 | Peers asked at once for one block | 3 | Do not send |
-| G10 | Peers selected to push compact blocks | 3 | Do not select |
-| G11 | Syncs in progress through section 7.1 | 2 | Replace the slower, as in section 7.1 |
+| G9 | Peers asked for one block in the last 20 s and still silent | 3 | Do not send |
+| G10 | Peers selected to push compact blocks | 3, of which at least 1 outbound | Do not select |
+| G11 | Syncs in progress through section 7.1 | 2, of which at most 1 with an inbound peer | Replace one, as in section 7.1 |
 | G12 | Deferred future headers | 1,024 | Evict the latest timestamp |
 | G13 | How far ahead a deferred header may be | 7,200 s | Drop |
 | G14 | Invalid block IDs remembered | 4,096 | Forget the oldest |
-| G15 | Transactions waiting for checks | 16 MiB | Wait |
-| G16 | Signatures verified for unconfirmed transactions | 64 burst, then 64 per second | Drop the transaction |
+| G15 | Transactions waiting for checks | 16 MiB, of which 8 MiB only for outbound peers | Wait |
+| G16 | Signatures verified for unconfirmed transactions | 64 burst, then 64 per second, for inbound peers. The same again for outbound peers | Drop the transaction |
 | G17 | Orphan transactions | 100 entries, 4 MiB, 5 min each | Drop the oldest |
 | G18 | Rejected `wtxid`s remembered, cleared when the best block changes | 16,384 | Forget the oldest |
 | G19 | Mempool | 256 MiB | Evict by policy (OPEN-7) |
 | G20 | Address table | 81,920 entries and 16 MiB | Replace within the same slot |
 | G21 | Stored headers that are on neither the best chain nor a sync in progress | 100,000 | Forget the branch with the least work |
-| G22 | All memory for peers, without the mempool and the header index | 256 MiB | Refuse new connections, then evict inbound peers |
+| G22 | All memory for peers, without the mempool and the header index | 320 MiB | Refuse new connections, then evict inbound peers |
+| G23 | Bytes as in C21, all inbound peers together | 16 MiB burst, then 256 KiB per second | Request transactions only from outbound peers until the budget refills |
+| G24 | Header syncs with inbound peers that failed | 6 per hour | Sync only with outbound peers until then |
+| G25 | Answer bytes sent to inbound peers | 256 GiB per 24 h | Above 192 GiB, answer `notfound` for blocks older than the last 10,080. Above 256 GiB, disconnect an inbound peer that asks for more than the last 10 blocks |
+| G26 | Recent blocks kept in memory for compact relay | 10 blocks and 40 MiB | Drop the oldest, and answer `getblocktxn` for it with `notfound` |
+| G27 | Addresses remembered as passed on, for 20 h | 20,000 | Pass nothing on |
 
-G22 leaves room for the other memory rows at the same time: G4, G5, G8, G15, G17 and G20 add up to 140 MiB, and C15, C17 and C19 to about 54 MiB for 123 peers at 32 bytes per ID, before container overhead `[computed]`.
+G22 leaves room for the other memory rows at the same time: G4, G5, G8, G15, G17, G20 and G26 add up to 180 MiB, and C15, C17 and C19 to about 54 MiB for 123 peers at 32 bytes per ID, before container overhead `[computed]`.
+
+G25 leaves the last 10 blocks unlimited in total, because new blocks have to spread. C23 bounds their rate. The value of G25, about 3 MiB per second on average, is the operator's to change.
 
 G16 is well above need: a full block confirms at most 264 inputs every 120 s, or 2.2 per second. Checking blocks always has priority over checking unconfirmed transactions, and G16 never applies to blocks.
 
-Bodies for blocks are stored on disk only for chains with more work than the best one (section 8), so filling the disk costs real proof of work.
+Bodies for blocks are stored on disk only for chains with more work than the best one (section 8). For a node that has synced, filling the disk therefore costs real proof of work. A new node with a threshold of 0 lacks that protection until it knows the real chain (OPEN-3), which is why it asks all outbound peers for headers first.
 
 **Bans.** Version 1 has no permanent ban and no points system. A node MAY avoid the address of a peer that it disconnected for a broken rule for 24 h, in a table of at most 4,096 entries. Addresses are shared by many users and easy to change, so this only saves work and is not a defence.
 
@@ -385,7 +420,7 @@ Bodies for blocks are stored on disk only for chains with more work than the bes
 
 1. Take addresses from the operator, the release list and the address table. Open outbound connections (section 10.1).
 2. Shake hands. Send `getaddr` to outbound peers.
-3. Sync headers from one peer, and after 10 minutes from a second (section 7.1). Check afterwards with `getheaders` whether any other peer has a chain with more work.
+3. Sync headers from one peer, and after 10 minutes from a second (section 7.1). Then ask every other outbound peer with `getheaders` whether it has a chain with more work.
 4. Download and fully validate blocks in height order from several peers.
 5. Once at the tip, select up to three peers with `setrelay`, relay transactions, and accept inbound connections if reachable.
 
