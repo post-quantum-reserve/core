@@ -53,6 +53,7 @@ pub fn aegis_report::ReportMeta<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -
 impl<'a> core::marker::StructuralPartialEq for aegis_report::ReportMeta<'a>
 pub const aegis_report::FORMAT: &str
 pub const aegis_report::FORMAT_VERSION: u64
+pub const aegis_report::MAX_LISTED: usize
 pub const aegis_report::NOTICE: &str
 pub fn aegis_report::build_psbt_report(&aegis_check::rules::Context, &aegis_check::rules::Psbt, &aegis_report::ReportMeta<'_>, aegis_report::ReportScope<'_>) -> core::result::Result<alloc::string::String, aegis_report::ReportError>
 pub fn aegis_report::build_signed_report(&aegis_check::rules::Context, &aegis_check::signed::Approved, &[aegis_check::signed::SignedFinding], &aegis_report::ReportMeta<'_>, aegis_report::ReportScope<'_>) -> core::result::Result<alloc::string::String, aegis_report::ReportError>

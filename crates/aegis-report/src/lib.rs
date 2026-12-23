@@ -420,6 +420,16 @@ fn address_or_script(network: Network, script: &[u8]) -> String {
 
 // ---------------------------------------------------------------- Entry points
 
+/// The most findings, inputs, outputs and payee output indices one report lists.
+///
+/// A hostile payment can hold hundreds of thousands of outputs or unknown keys,
+/// and the app builds the report at the refusal, so the report must stay small
+/// whatever the payment. Each list keeps its first `MAX_LISTED` entries and the
+/// report gives the number left out (`findings_omitted`, `inputs_omitted`,
+/// `outputs_omitted`, and `payee_outputs_omitted` in a finding). `unsigned_tx`
+/// still holds every input and output.
+pub const MAX_LISTED: usize = 256;
+
 /// Build a shareable JSON report for a payment refused before signing (§7.1).
 ///
 /// Build this report at the refusal, from the exact [`Context`] used for that
@@ -471,6 +481,7 @@ pub fn build_psbt_report(
 
     let findings_nodes: Vec<Node> = located
         .iter()
+        .take(MAX_LISTED)
         .map(|(place, f)| render_psbt_finding(*place, f, &precomputed))
         .collect();
 
@@ -479,6 +490,7 @@ pub fn build_psbt_report(
         .iter()
         .zip(&established)
         .enumerate()
+        .take(MAX_LISTED)
         .map(|(idx, (inp, est))| {
             let (txout, verified) = resolve_psbt_input(&chain_utxos, inp, est.as_ref());
             build_input_node(idx, &inp.prevout, txout, verified, &owned, with_account)
@@ -489,6 +501,7 @@ pub fn build_psbt_report(
         .outputs
         .iter()
         .enumerate()
+        .take(MAX_LISTED)
         .map(|(idx, out)| {
             build_output_node(
                 idx,
@@ -506,7 +519,7 @@ pub fn build_psbt_report(
         meta,
         "pre_sign",
         summary.decision,
-        findings_nodes,
+        (findings_nodes, located.len()),
         &utx,
         inputs_nodes,
         outputs_nodes,
@@ -557,6 +570,7 @@ pub fn build_signed_report(
         .iter()
         .zip(funding)
         .enumerate()
+        .take(MAX_LISTED)
         .map(|(idx, (txin, txout))| {
             let verified = match chain_utxos.get(&txin.prevout).copied() {
                 Some(chain_out) => chain_out == txout,
@@ -579,6 +593,7 @@ pub fn build_signed_report(
         .iter()
         .zip(roles)
         .enumerate()
+        .take(MAX_LISTED)
         .map(|(idx, (out, role))| {
             let addr = address(meta.network, &out.script);
             build_output_node(
@@ -595,6 +610,7 @@ pub fn build_signed_report(
 
     let findings_nodes: Vec<Node> = findings
         .iter()
+        .take(MAX_LISTED)
         .map(|f| render_signed_finding(f, approved, &owned, with_account))
         .collect();
 
@@ -602,7 +618,7 @@ pub fn build_signed_report(
         meta,
         "signed_return",
         decision,
-        findings_nodes,
+        (findings_nodes, findings.len()),
         utx,
         inputs_nodes,
         outputs_nodes,
@@ -616,7 +632,7 @@ fn render_report_document(
     meta: &ReportMeta<'_>,
     stage: &'static str,
     decision: Decision,
-    findings: Vec<Node>,
+    (findings, findings_total): (Vec<Node>, usize),
     utx: &Tx,
     inputs: Vec<Node>,
     outputs: Vec<Node>,
@@ -625,6 +641,10 @@ fn render_report_document(
 ) -> String {
     let tx_bytes = utx.serialize_no_witness();
     let txid = utx.txid();
+    let omitted = |listed: usize, total: usize| Node::U64(total.saturating_sub(listed) as u64);
+    let findings_omitted = omitted(findings.len(), findings_total);
+    let inputs_omitted = omitted(inputs.len(), utx.inputs.len());
+    let outputs_omitted = omitted(outputs.len(), utx.outputs.len());
     let mut fields = vec![
         ("format", Node::str(FORMAT)),
         ("format_version", Node::U64(FORMAT_VERSION)),
@@ -635,10 +655,13 @@ fn render_report_document(
         ("stage", Node::str(stage)),
         ("decision", Node::str(decision_name(decision))),
         ("findings", Node::Array(findings)),
+        ("findings_omitted", findings_omitted),
         ("txid", Node::Str(display_hash(&txid))),
         ("unsigned_tx", Node::Str(hex(&tx_bytes))),
         ("inputs", Node::Array(inputs)),
+        ("inputs_omitted", inputs_omitted),
         ("outputs", Node::Array(outputs)),
+        ("outputs_omitted", outputs_omitted),
         (
             "chain_tip",
             Node::Object(vec![
@@ -999,7 +1022,17 @@ fn push_payee_target(
     fields.push(("payee", payee_label(name, with_account)));
     fields.push((
         "payee_outputs",
-        Node::Array(payee_outputs.iter().map(|&i| Node::U64(i as u64)).collect()),
+        Node::Array(
+            payee_outputs
+                .iter()
+                .take(MAX_LISTED)
+                .map(|&i| Node::U64(i as u64))
+                .collect(),
+        ),
+    ));
+    fields.push((
+        "payee_outputs_omitted",
+        Node::U64(payee_outputs.len().saturating_sub(MAX_LISTED) as u64),
     ));
 }
 
@@ -1615,6 +1648,7 @@ fn render_psbt_finding(place: Place, finding: &Finding, lk: &PreSignLookups<'_>)
             let actual_addrs = lk
                 .payee_outputs
                 .iter()
+                .take(MAX_LISTED)
                 .filter_map(|&i| psbt.outputs.get(i))
                 .map(|o| Node::Str(address_or_script(lk.network, &o.txout.script)))
                 .collect();

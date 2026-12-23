@@ -21,6 +21,7 @@
       "actual": "unknown"
     }
   ],
+  "findings_omitted": 0,
   "txid": "40fe8baaf41c45889ef86ef792bd8033d3de54f2c71f6b271f3a218cf08c2096",
   "unsigned_tx": "0200000001c8bec6c33e28f86b84380e72264ef236525369ed7ef1224823e132d692fcb54d0000000000feffffff02409c0000000000002200201863143c14c5166804bd19203356da136c985678cd4d27a1b8c632960490326278e60000000000001600143e34985dca6fddc9fb369940e4c7d8e2873f529c00000000",
   "inputs": [
@@ -33,6 +34,7 @@
       "verified": true
     }
   ],
+  "inputs_omitted": 0,
   "outputs": [
     {
       "index": 0,
@@ -49,6 +51,7 @@
       "class": "change"
     }
   ],
+  "outputs_omitted": 0,
   "chain_tip": {
     "height": 413567,
     "hash": "0000000000000000025aff8be8a55df8f89c77296db6198f272d6577325d4069",

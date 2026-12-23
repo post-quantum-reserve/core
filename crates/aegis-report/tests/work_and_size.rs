@@ -9,7 +9,9 @@ use aegis_check::rules::{
 };
 use aegis_check::signed::{Approved, SignedFinding};
 use aegis_check::tx::{Tx, TxIn};
-use aegis_report::{build_psbt_report, build_signed_report, ChainTip, ReportMeta, ReportScope};
+use aegis_report::{
+    build_psbt_report, build_signed_report, ChainTip, ReportMeta, ReportScope, MAX_LISTED,
+};
 use serde_json::Value;
 
 work_harness::count_allocations!();
@@ -176,7 +178,7 @@ fn psbt_report_is_near_linear_for_many_cooling_off_payee_outputs() {
             assert!(report.contains("\"decision\": \"WAIT\""));
             assert!(report.contains("\"rule\": \"payee_cooling_off\""));
             assert!(!report.contains("\"payee_outputs\""));
-            assert!(report.len() > p.outputs.len() * 150);
+            assert!(report.len() > p.outputs.len().min(MAX_LISTED) * 150);
         },
     );
 }
@@ -197,7 +199,7 @@ fn psbt_report_is_near_linear_for_many_unknown_outputs() {
         let report = build_psbt_report(&ctx, p, &meta, ReportScope::Default).unwrap();
         assert!(report.contains("\"decision\": \"REJECT\""));
         assert!(report.contains("\"rule\": \"unknown_output\""));
-        assert!(report.len() > p.outputs.len() * 150);
+        assert!(report.len() > p.outputs.len().min(MAX_LISTED) * 150);
     });
 }
 
@@ -240,7 +242,7 @@ fn psbt_report_is_near_linear_for_many_inputs() {
         let report = build_psbt_report(&ctx, p, &meta, ReportScope::Default).unwrap();
         assert!(report.contains("\"rule\": \"funding_missing\""));
         assert!(report.contains("\"rule\": \"duplicate_input\""));
-        assert!(report.len() > p.inputs.len() * 150);
+        assert!(report.len() > p.inputs.len().min(MAX_LISTED) * 150);
     });
 }
 
@@ -260,16 +262,21 @@ fn four_thousand_cooling_off_payee_outputs_report_is_under_5_mb() {
     );
     let parsed: Value = serde_json::from_str(&default_report).unwrap();
     let findings = parsed["findings"].as_array().unwrap();
-    assert_eq!(findings.len(), 4_000);
+    // Only the first MAX_LISTED (256) findings and outputs are listed; the rest are counted.
+    assert_eq!(findings.len(), 256);
+    assert_eq!(parsed["findings_omitted"], 4_000 - 256);
+    assert_eq!(parsed["outputs"].as_array().unwrap().len(), 256);
+    assert_eq!(parsed["outputs_omitted"], 4_000 - 256);
+    assert_eq!(parsed["inputs_omitted"], 0);
     assert_eq!(findings[0]["rule"], "payee_cooling_off");
     assert_eq!(findings[0]["output"], 0);
     assert!(!findings[0]
         .as_object()
         .unwrap()
         .contains_key("payee_outputs"));
-    assert_eq!(findings[3_999]["rule"], "payee_cooling_off");
-    assert_eq!(findings[3_999]["output"], 3_999);
-    assert!(!findings[3_999]
+    assert_eq!(findings[255]["rule"], "payee_cooling_off");
+    assert_eq!(findings[255]["output"], 255);
+    assert!(!findings[255]
         .as_object()
         .unwrap()
         .contains_key("payee_outputs"));
@@ -335,7 +342,7 @@ fn signed_report_is_near_linear_for_many_cooling_off_payee_outputs() {
                     .unwrap();
             assert!(report.contains("\"stage\": \"signed_return\""));
             assert!(report.contains("\"class\": \"payee\""));
-            assert!(report.len() > approved.tx().outputs.len() * 150);
+            assert!(report.len() > approved.tx().outputs.len().min(MAX_LISTED) * 150);
         },
     );
 }
@@ -383,7 +390,7 @@ fn signed_report_is_near_linear_for_many_unknown_outputs() {
                     .unwrap();
             assert!(report.contains("\"stage\": \"signed_return\""));
             assert!(report.contains("\"class\": \"unknown\""));
-            assert!(report.len() > approved.tx().outputs.len() * 150);
+            assert!(report.len() > approved.tx().outputs.len().min(MAX_LISTED) * 150);
         },
     );
 }
@@ -442,7 +449,38 @@ fn signed_report_is_near_linear_for_many_inputs() {
             )
             .unwrap();
             assert!(report.contains("\"rule\": \"bad_signature\""));
-            assert!(report.len() > approved.tx().inputs.len() * 150);
+            assert!(report.len() > approved.tx().inputs.len().min(MAX_LISTED) * 150);
         },
     );
+}
+
+// ---------------------------------------------------------------- absolute size at the scanner's limit
+
+/// `aegis_qr::Scanner` accepts messages up to 4 MiB (`MAX_MESSAGE_LEN`). A PSBT of that
+/// size with empty outputs holds about 419,000 of them (9 bytes each in the transaction
+/// and 1 byte for each output map). Growth checks alone pass a report many times the
+/// size of its input, so this checks the absolute size: the listed part stays under
+/// 1 MB, and `unsigned_tx` adds its hex (twice the transaction's bytes).
+#[test]
+fn report_at_the_scanner_limit_stays_small() {
+    const SCANNER_LIMIT: usize = 4 * 1024 * 1024;
+    let n = SCANNER_LIMIT / 10;
+    let ctx = cooling_context();
+    let meta = meta();
+    let input = verified_owner_input([0x23; 32], 0, 100_000_000);
+    let psbt = psbt_with(vec![input], vec![plain_output(0, Vec::new()); n]);
+    let tx_hex_len = 2 * (10 + 41 + 9 * n + 4);
+
+    let report = build_psbt_report(&ctx, &psbt, &meta, ReportScope::Default).unwrap();
+    assert!(
+        report.len() < tx_hex_len + 1_000_000,
+        "report at the scanner limit was {} bytes",
+        report.len()
+    );
+    let parsed: Value = serde_json::from_str(&report).unwrap();
+    assert_eq!(parsed["outputs"].as_array().unwrap().len(), MAX_LISTED);
+    assert_eq!(parsed["outputs_omitted"], (n - MAX_LISTED) as u64);
+    let findings = parsed["findings"].as_array().unwrap().len();
+    assert_eq!(findings, MAX_LISTED);
+    assert!(parsed["findings_omitted"].as_u64().unwrap() > 0);
 }

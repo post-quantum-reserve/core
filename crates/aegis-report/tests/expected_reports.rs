@@ -48,7 +48,9 @@ use aegis_check::rules::{
     Intended, KeyOrigin, OutPoint, Output, OutputKey, Payee, PerChain, PrevTx, Psbt, Rules,
     ScriptKind, TxOut, DAY, MAX_MONEY,
 };
-use aegis_check::signed::{check_signed, check_signed_with_history, Approved, SignedFinding};
+use aegis_check::signed::{
+    check_signed, check_signed_with_history, Approved, EarlierTx, SignedFinding,
+};
 use aegis_check::tx::{write_txout, ParseError, Tx, TxIn};
 use aegis_report::{
     build_psbt_report, build_signed_report, ChainTip, ReportError, ReportMeta, ReportScope, FORMAT,
@@ -1357,8 +1359,18 @@ fn every_post_sign_finding_variant_reports_hand_worked_position_expected_and_act
         unhex("304402205cbdf0646e5db4eaa398f365f2ea7a0e3d419b7e0330e39ce92bddedcac4f9bc0220102cd53ff7f6d6d9e2d35e89ceb4b4491a0e08f4ac9367891e334a2d1b4819ea01"),
         unhex(PUBKEY_0_0),
     ];
-    let history = vec![(past_tx, vec![Some(tx_out_hex(60_000, SCRIPT_0_0))])];
-    let sc = check_signed_with_history(&approved_nonce, &signed_cur.serialize(), &history);
+    let past_funding = tx_out_hex(60_000, SCRIPT_0_0);
+    let history = [EarlierTx {
+        tx: &past_tx,
+        funding: vec![Some(&past_funding)],
+        confirmed: true,
+    }];
+    let sc = check_signed_with_history(
+        &approved_nonce,
+        &signed_cur.serialize(),
+        &[],
+        Some(&history),
+    );
     assert_eq!(sc.findings, vec![SignedFinding::RepeatedNonce(1)]);
 
     let nonce_rep: Value = serde_json::from_str(
@@ -1412,4 +1424,29 @@ fn account_form_records_non_null_highest_used_and_mtp_while_default_omits_them()
         json!({ "external": 7, "internal": 3 })
     );
     assert_eq!(acc_v["mtp"], 1_464_304_000u64);
+}
+
+/// One payee-level finding lists at most MAX_LISTED (256) payee output indices and
+/// counts the rest, so payees times outputs can't make the report grow.
+#[test]
+fn payee_outputs_list_is_capped() {
+    let ctx = base_context(Some(40_000));
+    let funding = prev_tx();
+    let outs: Vec<(u64, &str)> = vec![(100, PAYEE_SCRIPT); 1_000];
+    let (_, psbt) = single_funded_tx_and_psbt(&funding, &outs);
+    let got = build_psbt_report(&ctx, &psbt, &mainnet_meta(), ReportScope::Default).unwrap();
+    let parsed: Value = serde_json::from_str(&got).unwrap();
+    let with_list: Vec<&Value> = parsed["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f.get("payee_outputs").is_some())
+        .collect();
+    assert!(!with_list.is_empty());
+    for f in with_list {
+        assert_eq!(f["payee_outputs"].as_array().unwrap().len(), 256);
+        assert_eq!(f["payee_outputs"][255], 255);
+        assert_eq!(f["payee_outputs_omitted"], 1_000 - 256);
+    }
+    assert_eq!(parsed["outputs_omitted"], 1_000 - 256);
 }
