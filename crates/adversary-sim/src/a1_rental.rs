@@ -3,17 +3,21 @@
 //! Models an attacker matching the **honest network's hashrate** (`GH/s`), NOT its wattage,
 //! separating:
 //! 1. **Cold-start matrix** (honest fleet = GPU/FPGA, before dedicated ASICs exist)
-//! 2. **Mature matrix** (honest fleet = dedicated 7nm Keccak ASICs)
-//! 3. **Algorithm-sharing scenario** (borrowing hashrate from a larger chain sharing single `SHA3-256`
+//! 2. **Mature matrix** (honest fleet = dedicated `SHA3-256(BLAKE3)` ASICs)
+//! 3. **Combined rental** (one attacker renting GPUs, H100s and FPGAs together, cheapest hash first)
+//! 4. **Algorithm-sharing scenario** (borrowing hashrate from a larger chain sharing single `SHA3-256`
 //!    vs. a unique two-family hash `SHA3-256(BLAKE3)` with zero external ASIC overhang)
 //!
-//! All hardware figures below are explicitly tagged `[estimate]` parameters pending sourced quotes.
+//! All hardware figures below are explicitly tagged `[estimate]`. The ASIC row is derived from vendor
+//! figures for other chips (see [`reference_profiles`]); the rental rows are not sourced yet
+//! and were not re-derived for one full PoW hash.
 
-/// Hardware class parameters for SHA3-256 / Keccak-f[1600] PoW mining (`[estimate]`).
+/// Hardware class parameters for mining `SHA3-256(0x07 ‖ BLAKE3(header_144B))` (`[estimate]`).
 #[derive(Debug, Clone, Copy)]
 pub struct HardwareProfile {
     pub name: &'static str,
-    /// Sustained SHA3-256 hashrate per unit in GH/s (`[estimate]`).
+    /// Sustained rate of full PoW hashes per unit in GH/s (`[estimate]`): 3 BLAKE3 compressions and
+    /// 1 Keccak-f\[1600\] each.
     pub gh_per_sec: f64,
     /// Wall power draw per unit in Watts (`[estimate]`).
     pub watts: f64,
@@ -51,6 +55,28 @@ pub struct AttackCostRow {
     pub total_1h_at_risk_usd: f64,
 }
 
+/// Outcome for one attacker renting from every rentable class at once.
+///
+/// [`AttackCostRow`] tests one class at a time, so it can report every class as too small although
+/// the classes together are large enough.
+#[derive(Debug, Clone)]
+pub struct CombinedRentalRow {
+    pub regime: &'static str,
+    pub network_mw: f64,
+    pub honest_ph_per_sec: f64,
+    /// Hashrate of all rentable units of all classes together.
+    pub pool_ph_per_sec: f64,
+    /// Largest honest network (MW, same honest hardware) that the whole pool can match.
+    pub pool_matches_mw: f64,
+    /// Units rented per class, cheapest hash first. The whole pool if it is too small.
+    pub rented_units: Vec<(&'static str, f64)>,
+    pub feasibility: SpotFeasibility,
+    /// Rental costs; infinite when the pool is too small.
+    pub six_block_opex_usd: f64,
+    pub one_hour_opex_usd: f64,
+    pub day_opex_usd: f64,
+}
+
 /// Algorithm-sharing attack scenario (borrowing hashrate from a larger chain sharing the same PoW).
 #[derive(Debug, Clone)]
 pub struct AlgoSharingRow {
@@ -63,6 +89,24 @@ pub struct AlgoSharingRow {
 }
 
 /// Reference 2026 hardware profiles (`[estimate]` — unverified parameter inputs for modeling).
+///
+/// **ASIC row.** No chip for `SHA3-256(0x07 ‖ BLAKE3(header_144B))` exists. The row adds up the wall
+/// energy of its two parts, taken from vendor figures for miners of other coins (read 2026-12-23):
+/// - Keccak-f\[1600\]: Goldshell XT-BOX, 580 GH/s at 400 W. Tari's SHA3x is three chained `SHA3-256`
+///   calls, so this is `580 * 3 / 400 = 4.35` G permutations per joule.
+/// - BLAKE3: Goldshell AL-BOX, 360 GH/s at 180 W. Alephium hashes a 326-byte header twice
+///   (6 + 1 compressions), so this is `360 * 7 / 180 = 14` G compressions per joule.
+///
+/// Both boxes: <https://goldshellhelp.zendesk.com/hc/en-us/articles/17466093334809-BOX-Series-Miner-Specifications>
+///
+/// One PoW hash is 3 BLAKE3 compressions and 1 permutation: `1 / (3/14 + 1/4.35) = 2.25` GH/J, or
+/// 900 GH/s in a 400 W box. The box is priced like the XT-BOX, which has the same power: $1,431, the
+/// vendor's lowest list price (<https://www.goldshell.com/product/goldshell-xt-box>). Resellers now
+/// ask less, about $800 to $1,000, so the capex columns are upper figures.
+///
+/// Both boxes are the vendor's first miner for that hash. With the later Bitmain AL1 (15.6 TH/s at
+/// 3,510 W) for the BLAKE3 part the result is 3.06 GH/J, so 2.25 is the low end of this method.
+/// Adding two whole machines ignores any saving from sharing one chip.
 pub fn reference_profiles() -> [HardwareProfile; 4] {
     [
         HardwareProfile {
@@ -93,12 +137,12 @@ pub fn reference_profiles() -> [HardwareProfile; 4] {
             sunk_capex: false,
         },
         HardwareProfile {
-            name: "Dedicated 7nm Keccak ASIC [est]",
-            gh_per_sec: 150.0,
-            watts: 300.0,
+            name: "Dedicated SHA3-256(BLAKE3) ASIC [est]",
+            gh_per_sec: 900.0,
+            watts: 400.0,
             spot_rental_usd_per_hr: None,
             max_rentable_units: None,
-            unit_capex_usd: 1_200.0,
+            unit_capex_usd: 1_431.0,
             sunk_capex: true,
         },
     ]
@@ -184,6 +228,87 @@ pub fn run_a1_matrices(block_time_secs: f64, industrial_usd_per_kwh: f64) -> Vec
                 attacker,
                 block_time_secs,
                 industrial_usd_per_kwh,
+            ));
+        }
+    }
+    rows
+}
+
+/// Evaluates an attacker who matches `honest` by renting from all `rentable` classes together,
+/// taking the cheapest hashrate first. Classes without a rental price are skipped; a class without
+/// a unit cap is unlimited.
+pub fn evaluate_combined_rental(
+    regime: &'static str,
+    network_mw: f64,
+    honest: HardwareProfile,
+    rentable: &[HardwareProfile],
+    block_time_secs: f64,
+) -> CombinedRentalRow {
+    let honest_gh_per_sec = (network_mw * 1_000_000.0) / honest.watts * honest.gh_per_sec;
+
+    let mut classes: Vec<(HardwareProfile, f64, f64)> = rentable
+        .iter()
+        .filter_map(|p| {
+            p.spot_rental_usd_per_hr
+                .map(|usd| (*p, usd, p.max_rentable_units.unwrap_or(f64::INFINITY)))
+        })
+        .collect();
+    classes.sort_by(|(a, a_usd, _), (b, b_usd, _)| {
+        (a_usd / a.gh_per_sec).total_cmp(&(b_usd / b.gh_per_sec))
+    });
+
+    let pool_gh_per_sec: f64 = classes.iter().map(|(p, _, cap)| p.gh_per_sec * cap).sum();
+    let feasible = honest_gh_per_sec <= pool_gh_per_sec;
+
+    let mut missing_gh_per_sec = honest_gh_per_sec;
+    let mut one_hour_opex_usd = 0.0;
+    let mut rented_units = Vec::with_capacity(classes.len());
+    for (p, usd_per_hr, cap) in &classes {
+        let units = (missing_gh_per_sec / p.gh_per_sec).min(*cap);
+        missing_gh_per_sec = (missing_gh_per_sec - units * p.gh_per_sec).max(0.0);
+        one_hour_opex_usd += units * usd_per_hr;
+        rented_units.push((p.name, units));
+    }
+    if !feasible {
+        one_hour_opex_usd = f64::INFINITY;
+    }
+
+    CombinedRentalRow {
+        regime,
+        network_mw,
+        honest_ph_per_sec: honest_gh_per_sec / 1_000_000.0,
+        pool_ph_per_sec: pool_gh_per_sec / 1_000_000.0,
+        pool_matches_mw: network_mw * pool_gh_per_sec / honest_gh_per_sec,
+        rented_units,
+        feasibility: if feasible {
+            SpotFeasibility::Feasible
+        } else {
+            SpotFeasibility::ExceedsSpotLiquidity
+        },
+        six_block_opex_usd: one_hour_opex_usd * (6.0 * block_time_secs) / 3_600.0,
+        one_hour_opex_usd,
+        day_opex_usd: one_hour_opex_usd * 24.0,
+    }
+}
+
+/// Runs [`evaluate_combined_rental`] over both regimes at 1, 10 and 100 MW. `profiles` is in
+/// [`reference_profiles`] order: honest GPU first, honest ASIC last.
+pub fn run_combined_rental(
+    profiles: &[HardwareProfile; 4],
+    block_time_secs: f64,
+) -> Vec<CombinedRentalRow> {
+    let mut rows = Vec::new();
+    for (regime, honest) in [
+        ("Cold-Start (Honest=GPU)", profiles[0]),
+        ("Mature (Honest=ASIC)", profiles[3]),
+    ] {
+        for mw in [1.0, 10.0, 100.0] {
+            rows.push(evaluate_combined_rental(
+                regime,
+                mw,
+                honest,
+                &profiles[0..3],
+                block_time_secs,
             ));
         }
     }

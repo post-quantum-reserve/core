@@ -6,7 +6,9 @@
 use core::fmt::Write as _;
 
 use crate::{
-    a1_rental::{self, AlgoSharingRow, AttackCostRow, HardwareProfile, SpotFeasibility},
+    a1_rental::{
+        self, AlgoSharingRow, AttackCostRow, CombinedRentalRow, HardwareProfile, SpotFeasibility,
+    },
     a2_partition::{self, PartitionRejoinRow, SingleSideLivenessRow},
     a3_starlink::{self, DifferentialOrphanRow, LinkProfile},
 };
@@ -145,7 +147,7 @@ impl SimConfig {
     }
 }
 
-/// Complete simulation data across all six tables (`A1`, `A1b`, `A2a`, `A2b`, `A3a`, `A3b`).
+/// Complete simulation data across all seven tables (`A1`, `A1b`, `A1c`, `A2a`, `A2b`, `A3a`, `A3b`).
 #[derive(Debug, Clone)]
 pub struct SimulationReport {
     pub block_time_secs: f64,
@@ -155,6 +157,7 @@ pub struct SimulationReport {
     pub link_profiles: [LinkProfile; 3],
     pub a1_attack_cost: Vec<AttackCostRow>,
     pub a1b_algorithm_sharing: Vec<AlgoSharingRow>,
+    pub a1c_combined_rental: Vec<CombinedRentalRow>,
     pub a2a_single_side_liveness: Vec<SingleSideLivenessRow>,
     pub a2b_partition_rejoin: Vec<PartitionRejoinRow>,
     pub a3a_differential_orphan: Vec<DifferentialOrphanRow>,
@@ -429,6 +432,9 @@ pub fn run_simulation(config: &SimConfig) -> SimulationReport {
         config.industrial_usd_per_kwh,
     );
 
+    let a1c_combined_rental =
+        a1_rental::run_combined_rental(&hardware_profiles, config.block_time_secs);
+
     let a2a_single_side_liveness = a2_partition::run_a2_liveness_matrix();
     let a2b_partition_rejoin = a2_partition::run_a2_rejoin_matrix();
 
@@ -445,6 +451,7 @@ pub fn run_simulation(config: &SimConfig) -> SimulationReport {
         link_profiles,
         a1_attack_cost,
         a1b_algorithm_sharing,
+        a1c_combined_rental,
         a2a_single_side_liveness,
         a2b_partition_rejoin,
         a3a_differential_orphan,
@@ -453,8 +460,6 @@ pub fn run_simulation(config: &SimConfig) -> SimulationReport {
 }
 
 /// Renders the Markdown simulation report.
-///
-/// With default inputs (no CLI overrides), the output is byte-for-byte identical to `main`.
 pub fn render_markdown(report: &SimulationReport) -> String {
     let mut out = String::with_capacity(11_000);
 
@@ -556,6 +561,55 @@ pub fn render_markdown(report: &SimulationReport) -> String {
             } else {
                 "NO"
             }
+        );
+    }
+
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "### A1c: Combined Rental (One Attacker Renting All Classes, Cheapest Hash First)"
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "| Regime | Network | Honest PH/s | All Rentals PH/s | Rentals Match Up To | Units Rented | Feasibility | 6-Block OPEX | 1h OPEX |"
+    );
+    let _ = writeln!(
+        out,
+        "| --- | ---: | ---: | ---: | ---: | --- | --- | ---: | ---: |"
+    );
+    for r in &report.a1c_combined_rental {
+        let (units, feasibility, six_block, one_hour) = match r.feasibility {
+            SpotFeasibility::Feasible => (
+                r.rented_units
+                    .iter()
+                    .filter(|(_, units)| *units > 0.0)
+                    .map(|(name, units)| format!("{units:.0} × {name}"))
+                    .collect::<Vec<_>>()
+                    .join(" + "),
+                "Feasible",
+                format!("${:.0}", r.six_block_opex_usd),
+                format!("${:.0}", r.one_hour_opex_usd),
+            ),
+            SpotFeasibility::ExceedsSpotLiquidity => (
+                "—".to_string(),
+                "INFEASIBLE (exceeds all rentals)",
+                "—".to_string(),
+                "—".to_string(),
+            ),
+        };
+        let _ = writeln!(
+            out,
+            "| {} | {:.0} MW | {:.3} | {:.3} | {:.2} MW | {} | {} | {} | {} |",
+            r.regime,
+            r.network_mw,
+            r.honest_ph_per_sec,
+            r.pool_ph_per_sec,
+            r.pool_matches_mw,
+            units,
+            feasibility,
+            six_block,
+            one_hour
         );
     }
 
@@ -884,7 +938,7 @@ fn push_orphan_row_json(buf: &mut String, r: &DifferentialOrphanRow, is_last: bo
 /// - `evidence_status`: string noting `[estimate]` inputs
 /// - `inputs`: every input parameter used, each explicitly tagged with `"status": "estimate"`
 /// - one array per table: `a1_attack_cost`, `a1b_algorithm_sharing`,
-///   `a2a_single_side_liveness`, `a2b_partition_rejoin`,
+///   `a1c_combined_rental`, `a2a_single_side_liveness`, `a2b_partition_rejoin`,
 ///   `a3a_differential_orphan`, and `a3b_mempool_overlap_sweep`.
 pub fn render_json(report: &SimulationReport) -> String {
     let mut out = String::with_capacity(48_000);
@@ -1201,7 +1255,56 @@ pub fn render_json(report: &SimulationReport) -> String {
     }
     out.push_str("  ],\n");
 
-    // Table 3: A2a
+    // Table 3: A1c (costs are `null` when the rental pool is too small)
+    out.push_str("  \"a1c_combined_rental\": [\n");
+    for (idx, r) in report.a1c_combined_rental.iter().enumerate() {
+        out.push_str("    {\n");
+        out.push_str("      \"regime\": ");
+        push_json_str(&mut out, r.regime);
+        out.push_str(",\n");
+        for (key, value) in [
+            ("network_mw", r.network_mw),
+            ("honest_ph_per_sec", r.honest_ph_per_sec),
+            ("pool_ph_per_sec", r.pool_ph_per_sec),
+            ("pool_matches_mw", r.pool_matches_mw),
+            ("six_block_opex_usd", r.six_block_opex_usd),
+            ("one_hour_opex_usd", r.one_hour_opex_usd),
+            ("day_opex_usd", r.day_opex_usd),
+        ] {
+            let _ = write!(out, "      \"{key}\": ");
+            push_json_f64(&mut out, value);
+            out.push_str(",\n");
+        }
+        let _ = writeln!(
+            out,
+            "      \"feasibility\": \"{}\",",
+            match r.feasibility {
+                SpotFeasibility::Feasible => "Feasible",
+                SpotFeasibility::ExceedsSpotLiquidity => "ExceedsSpotLiquidity",
+            }
+        );
+        out.push_str("      \"rented_units\": [\n");
+        for (i, (name, units)) in r.rented_units.iter().enumerate() {
+            out.push_str("        { \"profile\": ");
+            push_json_str(&mut out, name);
+            out.push_str(", \"units\": ");
+            push_json_f64(&mut out, *units);
+            out.push_str(if i + 1 == r.rented_units.len() {
+                " }\n"
+            } else {
+                " },\n"
+            });
+        }
+        out.push_str("      ]\n");
+        out.push_str(if idx + 1 == report.a1c_combined_rental.len() {
+            "    }\n"
+        } else {
+            "    },\n"
+        });
+    }
+    out.push_str("  ],\n");
+
+    // Table 4: A2a
     out.push_str("  \"a2a_single_side_liveness\": [\n");
     for (idx, r) in report.a2a_single_side_liveness.iter().enumerate() {
         out.push_str("    {\n");
@@ -1228,7 +1331,7 @@ pub fn render_json(report: &SimulationReport) -> String {
     }
     out.push_str("  ],\n");
 
-    // Table 4: A2b
+    // Table 5: A2b
     out.push_str("  \"a2b_partition_rejoin\": [\n");
     for (idx, r) in report.a2b_partition_rejoin.iter().enumerate() {
         out.push_str("    {\n");
@@ -1261,14 +1364,14 @@ pub fn render_json(report: &SimulationReport) -> String {
     }
     out.push_str("  ],\n");
 
-    // Table 5: A3a
+    // Table 6: A3a
     out.push_str("  \"a3a_differential_orphan\": [\n");
     for (idx, r) in report.a3a_differential_orphan.iter().enumerate() {
         push_orphan_row_json(&mut out, r, idx + 1 == report.a3a_differential_orphan.len());
     }
     out.push_str("  ],\n");
 
-    // Table 6: A3b
+    // Table 7: A3b
     out.push_str("  \"a3b_mempool_overlap_sweep\": [\n");
     for (idx, r) in report.a3b_mempool_overlap_sweep.iter().enumerate() {
         push_orphan_row_json(
