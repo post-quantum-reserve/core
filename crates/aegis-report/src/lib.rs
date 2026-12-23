@@ -43,7 +43,7 @@
 
 extern crate alloc;
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::{String, ToString};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -424,11 +424,33 @@ fn address_or_script(network: Network, script: &[u8]) -> String {
 ///
 /// A hostile payment can hold hundreds of thousands of outputs or unknown keys,
 /// and the app builds the report at the refusal, so the report must stay small
-/// whatever the payment. Each list keeps its first `MAX_LISTED` entries and the
+/// whatever the payment. `findings` keeps the first finding of every failed rule,
+/// and `inputs` and `outputs` keep those a listed finding names. The earliest
+/// others fill each list up to `MAX_LISTED`. Otherwise a payment could fill the
+/// lists with harmless entries and push out the reason it was refused. The
 /// report gives the number left out (`findings_omitted`, `inputs_omitted`,
 /// `outputs_omitted`, and `payee_outputs_omitted` in a finding). `unsigned_tx`
 /// still holds every input and output.
 pub const MAX_LISTED: usize = 256;
+
+/// The indices a list of `total` entries shows: `wanted`, then the earliest others.
+fn listed(total: usize, wanted: impl Iterator<Item = usize>) -> BTreeSet<usize> {
+    let mut shown: BTreeSet<usize> = wanted.take(MAX_LISTED).collect();
+    for i in 0..total {
+        if shown.len() >= MAX_LISTED {
+            break;
+        }
+        shown.insert(i);
+    }
+    shown
+}
+
+/// The index of the first finding of each failed rule.
+fn first_of_each_rule(tags: impl Iterator<Item = &'static str>) -> impl Iterator<Item = usize> {
+    let mut seen = BTreeSet::new();
+    tags.enumerate()
+        .filter_map(move |(i, tag)| seen.insert(tag).then_some(i))
+}
 
 /// Build a shareable JSON report for a payment refused before signing (§7.1).
 ///
@@ -479,9 +501,27 @@ pub fn build_psbt_report(
         with_account,
     };
 
-    let findings_nodes: Vec<Node> = located
-        .iter()
-        .take(MAX_LISTED)
+    let shown = listed(
+        located.len(),
+        first_of_each_rule(located.iter().map(|(_, f)| finding_rule_tag(f))),
+    );
+    let shown_findings = || shown.iter().filter_map(|&i| located.get(i));
+    let shown_inputs = listed(
+        psbt.inputs.len(),
+        shown_findings().filter_map(|(place, _)| match place {
+            Place::Input(i) => Some(*i),
+            Place::Payment | Place::Output(_) | Place::Payee(_) => None,
+        }),
+    );
+    let shown_outputs = listed(
+        psbt.outputs.len(),
+        shown_findings().filter_map(|(place, _)| match place {
+            Place::Output(i) => Some(*i),
+            Place::Payment | Place::Input(_) | Place::Payee(_) => None,
+        }),
+    );
+
+    let findings_nodes: Vec<Node> = shown_findings()
         .map(|(place, f)| render_psbt_finding(*place, f, &precomputed))
         .collect();
 
@@ -490,7 +530,7 @@ pub fn build_psbt_report(
         .iter()
         .zip(&established)
         .enumerate()
-        .take(MAX_LISTED)
+        .filter(|(idx, _)| shown_inputs.contains(idx))
         .map(|(idx, (inp, est))| {
             let (txout, verified) = resolve_psbt_input(&chain_utxos, inp, est.as_ref());
             build_input_node(idx, &inp.prevout, txout, verified, &owned, with_account)
@@ -501,7 +541,7 @@ pub fn build_psbt_report(
         .outputs
         .iter()
         .enumerate()
-        .take(MAX_LISTED)
+        .filter(|(idx, _)| shown_outputs.contains(idx))
         .map(|(idx, out)| {
             build_output_node(
                 idx,
@@ -565,12 +605,22 @@ pub fn build_signed_report(
         .iter()
         .all(|o| script_kind(&o.script) == ScriptKind::P2tr);
 
+    let shown = listed(
+        findings.len(),
+        first_of_each_rule(findings.iter().map(signed_finding_rule_tag)),
+    );
+    let shown_findings = || shown.iter().filter_map(|&i| findings.get(i));
+    let shown_inputs = listed(
+        utx.inputs.len(),
+        shown_findings().filter_map(signed_finding_input),
+    );
+
     let inputs_nodes: Vec<Node> = utx
         .inputs
         .iter()
         .zip(funding)
         .enumerate()
-        .take(MAX_LISTED)
+        .filter(|(idx, _)| shown_inputs.contains(idx))
         .map(|(idx, (txin, txout))| {
             let verified = match chain_utxos.get(&txin.prevout).copied() {
                 Some(chain_out) => chain_out == txout,
@@ -608,9 +658,7 @@ pub fn build_signed_report(
         })
         .collect();
 
-    let findings_nodes: Vec<Node> = findings
-        .iter()
-        .take(MAX_LISTED)
+    let findings_nodes: Vec<Node> = shown_findings()
         .map(|f| render_signed_finding(f, approved, &owned, with_account))
         .collect();
 
@@ -1680,6 +1728,31 @@ fn txout_summary_node(o: &TxOut) -> Node {
         ("amount", Node::U64(o.value)),
         ("script", Node::Str(hex(&o.script))),
     ])
+}
+
+/// The input a finding names.
+fn signed_finding_input(f: &SignedFinding) -> Option<usize> {
+    match f {
+        SignedFinding::MalformedFinalWitness(i)
+        | SignedFinding::NotFinalizable(i)
+        | SignedFinding::UnsupportedScript(i)
+        | SignedFinding::ScriptSigNotEmpty(i)
+        | SignedFinding::WitnessShape(i)
+        | SignedFinding::SignatureEncoding(i)
+        | SignedFinding::HighS(i)
+        | SignedFinding::SighashNotAll(i)
+        | SignedFinding::KeyNotCompressed(i)
+        | SignedFinding::KeyMismatch(i)
+        | SignedFinding::BadSignature(i)
+        | SignedFinding::RepeatedNonce(i) => Some(*i),
+        SignedFinding::UnsupportedPsbtVersion(_)
+        | SignedFinding::MalformedPsbt(_)
+        | SignedFinding::MalformedTx(_)
+        | SignedFinding::FieldForOtherVersion
+        | SignedFinding::PartlyFinalized
+        | SignedFinding::NotApproved
+        | SignedFinding::FeeOverCap { .. } => None,
+    }
 }
 
 fn signed_finding_rule_tag(f: &SignedFinding) -> &'static str {

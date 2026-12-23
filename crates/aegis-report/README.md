@@ -34,12 +34,12 @@ All monetary amounts are integers in satoshis, timestamps are Unix seconds, and 
 | `stage` | string | `"pre_sign"` or `"signed_return"` |
 | `decision` | string | `"REJECT"`, `"HOLD"` or `"WAIT"` (`MATCH` returns `Err(ReportError::NotRefused)`) |
 | `findings` | array | Ordered failed rules (`rule`, `severity`, `tampering`, plus target `input`/`outpoint`, `output`, or `payee`/`payee_outputs`, and `fields` or `expected`/`actual`). A `payee_outputs` list holds at most 256 indices, followed by `payee_outputs_omitted` |
-| `findings_omitted` | integer | Findings left out of `findings` (it lists at most `MAX_LISTED` = 256) |
+| `findings_omitted` | integer | Findings left out of `findings` (it lists at most `MAX_LISTED` = 256, always with the first finding of every failed rule) |
 | `txid` | string | Display txid of `unsigned_tx` |
 | `unsigned_tx` | string | Non-witness hex serialization of the unsigned transaction |
 | `inputs` | array | Ordered inputs: `index`, `txid`, `vout`, `amount` (integer sats or `null`), `script` (hex or `null`), `verified` (`true` only when hash-checked or confirmed by the phone's chain source; `false` for unverified `WITNESS_UTXO` claims or missing funding) |
 | `outputs` | array | Ordered outputs: `index`, `amount` (integer sats), `address` (encoded address or `null` for `OP_RETURN`/non-standard), `script` (hex), `class` (`"payee"`, `"change"`, `"self"` or `"unknown"`) |
-| `inputs_omitted`, `outputs_omitted` | integer | Inputs and outputs left out of `inputs` and `outputs` (each lists at most 256; `unsigned_tx` still holds them all) |
+| `inputs_omitted`, `outputs_omitted` | integer | Inputs and outputs left out of `inputs` and `outputs` (each lists at most 256, always with those a listed finding names; `unsigned_tx` still holds them all) |
 | `chain_tip` | object | `height` (integer), `hash` (display hex), `time` (Unix seconds) |
 
 ### Additional fields in `ReportScope::WithAccountDetails`

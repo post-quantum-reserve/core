@@ -484,3 +484,112 @@ fn report_at_the_scanner_limit_stays_small() {
     assert_eq!(findings, MAX_LISTED);
     assert!(parsed["findings_omitted"].as_u64().unwrap() > 0);
 }
+
+/// A payment must not be able to fill the lists with one rule and push out another.
+/// Here 300 outputs pay a payee that is cooling off (WAIT) and output 300 pays a stranger.
+#[test]
+fn a_refused_output_past_the_cap_is_still_listed() {
+    let ctx = cooling_context();
+    let mut outputs: Vec<Output> = (0..300)
+        .map(|_| plain_output(1_000, PAYEE_SCRIPT.to_vec()))
+        .collect();
+    outputs.push(plain_output(90_000_000, unknown_p2wpkh(7)));
+    let psbt = psbt_with(
+        Vec::from([verified_owner_input([0x23; 32], 0, 100_000_000)]),
+        outputs,
+    );
+    let report = build_psbt_report(&ctx, &psbt, &meta(), ReportScope::Default).unwrap();
+    let v: Value = serde_json::from_str(&report).unwrap();
+    let findings = v["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), MAX_LISTED);
+    assert!(findings
+        .iter()
+        .any(|f| f["rule"] == "unknown_output" && f["output"] == 300));
+    let outputs = v["outputs"].as_array().unwrap();
+    assert_eq!(outputs.len(), MAX_LISTED);
+    assert!(outputs
+        .iter()
+        .any(|o| o["index"] == 300 && o["amount"] == 90_000_000 && o["class"] == "unknown"));
+    assert_eq!(v["outputs_omitted"], 301 - 256);
+}
+
+/// The same for a signer's return: 300 inputs with a high S, and input 299 also has a bad
+/// signature. This also checks the caps of the signed report.
+#[test]
+fn a_bad_signature_past_the_cap_is_still_listed() {
+    let ctx = cooling_context();
+    let inputs = (0..300u32).map(|vout| TxIn {
+        prevout: OutPoint {
+            txid: [0x22; 32],
+            vout,
+        },
+        script_sig: Vec::new(),
+        sequence: 0xffff_fffe,
+        witness: Vec::new(),
+    });
+    let own = TxOut {
+        value: 100_000,
+        script: OWNER_0_0_SCRIPT.to_vec(),
+    };
+    let tx = Tx {
+        version: 2,
+        inputs: inputs.collect(),
+        outputs: (0..300)
+            .map(|i| TxOut {
+                value: 1_000,
+                script: unknown_p2wpkh(i),
+            })
+            .collect(),
+        locktime: 0,
+    };
+    let funding = (0..300).map(|_| own.clone()).collect();
+    let approved = Approved::from_parts(tx, funding, 50_000_000).unwrap();
+    let mut findings: Vec<SignedFinding> = (0..300).map(SignedFinding::HighS).collect();
+    findings.push(SignedFinding::BadSignature(299));
+    let report =
+        build_signed_report(&ctx, &approved, &findings, &meta(), ReportScope::Default).unwrap();
+    let v: Value = serde_json::from_str(&report).unwrap();
+    for (list, omitted, total) in [
+        ("findings", "findings_omitted", 301),
+        ("inputs", "inputs_omitted", 300),
+        ("outputs", "outputs_omitted", 300),
+    ] {
+        assert_eq!(v[list].as_array().unwrap().len(), MAX_LISTED, "{list}");
+        assert_eq!(v[omitted], total - 256, "{omitted}");
+    }
+    assert!(v["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["rule"] == "bad_signature" && f["input"] == 299));
+    assert!(v["inputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|i| i["index"] == 299));
+}
+
+/// The same for inputs: 300 owner inputs, and the last one asks for another sighash type.
+#[test]
+fn a_refused_input_past_the_cap_is_still_listed() {
+    let ctx = cooling_context();
+    let mut inputs: Vec<Input> = (0..300)
+        .map(|vout| verified_owner_input([0x23; 32], vout, 100_000))
+        .collect();
+    inputs[299].sighash = Some(3);
+    let psbt = psbt_with(
+        inputs,
+        Vec::from([plain_output(1_000, PAYEE_SCRIPT.to_vec())]),
+    );
+    let report = build_psbt_report(&ctx, &psbt, &meta(), ReportScope::Default).unwrap();
+    let v: Value = serde_json::from_str(&report).unwrap();
+    assert!(v["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["input"] == 299));
+    let inputs = v["inputs"].as_array().unwrap();
+    assert_eq!(inputs.len(), MAX_LISTED);
+    assert!(inputs.iter().any(|i| i["index"] == 299));
+    assert_eq!(v["inputs_omitted"], 300 - 256);
+}
