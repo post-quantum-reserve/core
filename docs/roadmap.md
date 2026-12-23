@@ -6,7 +6,7 @@ Testnet v0 needs seven locked Lean specifications and a node that does not exist
 
 ```mermaid
 flowchart TD
-    A["1. Admit consensus rules (ARCHITECTURE §8)<br/>Specified, not yet admitted: DomainMerkle, AsertSpec<br/>Done: BLAKE3 and SLH-DSA §8(b)<br/>Open PR: CodecSpec #116<br/>No spec on main: ChainSpec, WeightSpec, SpendSpec,<br/>emission re-lock"]
+    A["1. Admit consensus rules (ARCHITECTURE §8)<br/>Admitted: DomainMerkle, AsertSpec<br/>Done: BLAKE3 and SLH-DSA §8(b)<br/>Open PR: CodecSpec #116<br/>No spec on main: ChainSpec, WeightSpec, SpendSpec,<br/>emission re-lock"]
     B["2. Build crates/node (#86) in slices N0–N4<br/>N0 done"]
     G1{{"Testnet v0 launch"}}
     C["3. Close the pre-Mainnet gates<br/>Emission sign-off, templates, header MMR,<br/>264-signature benchmark, fuzzing, supply soundness,<br/>reproducible builds, genesis tool"]
@@ -21,13 +21,13 @@ No phase has a date yet, because `crates/node` has no estimate.
 
 ## 1. Testnet v0 consensus admission
 
-[`ARCHITECTURE.md`](../ARCHITECTURE.md) §8 admits a rule into `crates/node` through (a) a G1-locked `*Spec.lean`, G2 proofs under the standard axioms, Rust ↔ Lean vectors in CI and an entry in [`lean/consensus-registry.yaml`](../lean/consensus-registry.yaml), or (b) for a standardized primitive, pinned G0 code, official test vectors and a two-implementation differential suite. The registry's lists are empty, so no §8(a) rule is admitted yet. External implementation work is closed until launch ([`INCENTIVES.md`](../INCENTIVES.md#no-new-external-implementation-work-before-launch)); existing PRs, active claims and agreed work are honoured.
+[`ARCHITECTURE.md`](../ARCHITECTURE.md) §8 admits a rule into `crates/node` through (a) a G1-locked `*Spec.lean`, G2 proofs under the standard axioms, Rust ↔ Lean vectors in CI and an entry in [`lean/consensus-registry.yaml`](../lean/consensus-registry.yaml), or (b) for a standardized primitive, pinned G0 code, official test vectors and a two-implementation differential suite. The registry holds `DomainMerkleSpec` and `AsertSpec`; no other §8(a) rule is admitted yet. External implementation work is closed until launch ([`INCENTIVES.md`](../INCENTIVES.md#no-new-external-implementation-work-before-launch)); existing PRs, active claims and agreed work are honoured.
 
 | Rule | Issue | PR | State | Exit gate | Blocked by |
 | --- | --- | --- | --- | --- | --- |
-| DomainMerkleSpec (Merkle, tags `0x00`–`0x04`) | #56 | #185, #334 (merged) | Specified, proved (including claimed counts of another depth), vectors in CI. Not yet admitted | Registry entry (§8(a) condition 4) | — |
+| DomainMerkleSpec (Merkle, tags `0x00`–`0x02`) | #56 | #185, #334 (merged) | Specified, proved (including claimed counts of another depth), vectors in CI. Admitted. The `0x03` and `0x04` root wrappers belong to CodecSpec | — | — |
 | CodecSpec (header, transaction, `n_bits`, 227 B sighash, `0x00`–`0x4F` tags) | #87 | #116 | Open, conflicts with `main`; the latest recorded review, at `c985153`, requests changes | Rebase on `main` with `lean-toolchain` at v4.36.0 (L007); `main`'s environment-based `Axioms.lean` with statement type binding (#193, #288); import `DomainMerkle.root`; G3c fixes; `Learning:` line; `spec-lock-approved` | — (critical path) |
-| AsertSpec (timestamps, MTP-11, ASERT-2d, canonical `n_bits`) | #114 (1 of 4) | #254 (merged) | Locked and proved (13 statements with non-vacuity refutations). `core-types` replays all four vector tables (#347, #355). Not yet admitted | Registry entry (§8(a) condition 4) | — |
+| AsertSpec (timestamps, MTP-11, ASERT-2d, canonical `n_bits`) | #114 (1 of 4) | #254 (merged) | Locked and proved (13 statements with non-vacuity refutations). `core-types` replays all four vector tables (#347, #355). Admitted, except the header rule that combines them (`nBitsValid`), which has no Rust version yet | Rust version of `nBitsValid` | — |
 | ChainSpec (`W(T)` chainwork, `pow_hash ≤ expand`, genesis) | #114 (2 of 4) | — | No spec on `main`. The Rust chainwork kernel is in `core-types` (#336) | Locked, proved, vectors in CI | Genesis needs CodecSpec |
 | WeightSpec (1-D block weight, #65) | #114 (3 of 4) | — | No spec on `main`; Testnet v0 uses `extra_sig_weight = (0, 0)` | Locked, proved, vectors in CI | CodecSpec |
 | SpendSpec: all of wave 2 §§4.2–4.4 | #114 (4 of 4) | — | No spec on `main`. Covers coinbase height, `OutPoint` uniqueness, value conservation with `BurnData`, coinbase ≤ subsidy + fees, height locks and 720-block coinbase maturity, and `0x00 SingleSig` key binding with the 227 B sighash. Today's `MonetarySpec.lean` is an abstract prototype without these | Locked, proved, both mandatory negative vectors | CodecSpec; emission re-lock (`subsidyAtHeight`) |
@@ -71,7 +71,7 @@ After Mainnet there is no later ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §1), s
 | Release-mode fuzzing of every consensus decoder | ARCHITECTURE §8 | Not started |
 | Reproducible release builds verified by several operators | #71, #99 | Not started; needed before the red-team window, whose draft terms in [`INCENTIVES.md`](../INCENTIVES.md#draft-red-team-window-and-bug-bounty) assume a reproducible release |
 | Off-node dual-beacon genesis tool: checks `H_btc` across independent Bitcoin nodes, verifies the drand `quicknet` signature, outputs `expected_genesis_id`; keeps Bitcoin and BLS code out of `crates/node` | wave 2 §6.1 | Not started |
-| Specification manifest generator | #253 | Generator merged (#337). It fails while the consensus registry is empty; two reviewers still run it on the launch commit |
+| Specification manifest generator | #253 | Generator merged (#337). It covers the two specs admitted so far; two reviewers still run it on the launch commit |
 
 ## 4. Freeze, red-team window and Mainnet
 

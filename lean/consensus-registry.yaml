@@ -3,7 +3,7 @@
 # manifest (rfcs/specs/wave2-tier1-consensus.md §6.1). Each §8(a) admission PR
 # adds its *Spec.lean path here, and a vector file only when it holds concrete
 # Mainnet consensus values (condition 4); toy-hash CI harnesses are never listed.
-# The manifest generator (#253) fails while consensus_spec_files is empty. This file is G1-locked: any edit needs
+# The manifest generator (#253) fails if consensus_spec_files is empty. This file is G1-locked: any edit needs
 # spec-lock-approved and a maintainer pass (AGENTS.md §1.7).
 consensus_spec_files:
   - lean/consensus-rules/ConsensusRules/AsertSpec.lean
