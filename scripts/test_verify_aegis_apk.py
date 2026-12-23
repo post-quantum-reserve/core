@@ -71,6 +71,8 @@ class VerifyApk(unittest.TestCase):
         self.refused(signed(own, pairs=((V2, b"sig"), (PAD, b"hidden"))), own, "padding is not zero")
         self.refused(signed(own, pairs=((V2, b"sig"), (GOOGLE, b"x"))), own, "0x504b4453")
         self.refused(signed(own, pairs=((V2, b"sig"), (V2, b"sig"))), own, "repeated")
+        # A v3.1 block names another signer for Android 13 and later.
+        self.refused(signed(own, pairs=((V2, b"sig"), (V3, b"sig"), (0x1B93AD61, b"sig"))), own, "0x1b93ad61")
         self.refused(signed(own) + b"x", own, "end record")
         self.refused(signed(own)[:-2] + b"\1\0x", own, "end record")
 

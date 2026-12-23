@@ -118,15 +118,15 @@ The [release workflow](../../.github/workflows/aegis-android-release.yml) builds
 
 ### Check a published APK
 
-1. Check out the commit that the release names and run `aegis/android/build.sh release`.
-2. Compare the published APK with your build:
+1. Check that the commit the release names is on `main`: `git fetch origin && git merge-base --is-ancestor COMMIT origin/main && echo yes`. GitHub also serves commits that exist only in a pull request. Then check it out and run `aegis/android/build.sh release`.
+2. Check out `main` again, which keeps the build output, and compare the published APK with your build:
 
    ```bash
    python3 scripts/verify_aegis_apk.py published.apk aegis/android/app/build/outputs/apk/release/app-release-unsigned.apk
    ```
 
    `SAME` means that the published APK is your build plus a signature. [verify_aegis_apk.py](../../scripts/verify_aegis_apk.py) allows only the signing block, the zero padding before it and the one offset that they move. `DIFFERENT` lists the files that differ.
-3. Check who signed it: `apksigner verify --print-certs published.apk` must show the certificate fingerprint that the project publishes.
+3. Check who signed it: `apksigner verify --print-certs published.apk` must print exactly one certificate, and its SHA-256 fingerprint must be the one that the project publishes.
 
 A match shows that the APK comes from this source. It does not show that the source is right, or that the pinned compilers and build tools are honest: both builds use the same ones.
 
@@ -175,7 +175,7 @@ To change a Gradle dependency: regenerate the metadata where Google's Maven repo
 | `cargo test -p aegis-jni` ([backup_check.rs](../../crates/aegis-jni/tests/backup_check.rs)) | The backup check by spare signer (§4.5): the BCR-2020-015 account QR, or an account descriptor as text, passes against its own account and fails against another, naming the differences (a descriptor in BBQr, or split into receive and change lines, is not read yet, #388); an unfinished scan records nothing; words, a SeedQR, seed URs and a private key are refused and not repeated; the last result is stored without an unlock and cleared when another account is enrolled; the recovery card's text. |
 | [jni-smoke/run.sh](jni-smoke/run.sh) | The app's own `Native.kt` against the host build of `libaegis_jni.so` on a desktop JVM: every export's name and signature (run.sh fails if Smoke.kt leaves one uncalled), an animated UR and a BBQr round trip through the Rust encoder and scanner, the store callback refusing, throwing and succeeding, receive addresses with and without a sync, a backup check, and reopening from the written bytes. [SyncSmoke.kt](jni-smoke/src/SyncSmoke.kt) runs the app's own `ElectrumLink.kt` and the Rust sync over real sockets against `aegis-chain`'s regtest chain: TLS with an accepted certificate, an unknown one, another one and one for the wrong host; plain TCP; silent, dripping and closing servers; cancel, also while connecting; and a store that cannot be saved. It also runs the app's own `SealedFile.kt`: altered, cut, swapped and mislabelled files do not open. [StartOverSmoke.kt](jni-smoke/src/StartOverSmoke.kt) runs the app's own `Aegis.kt` and `ChainSync.kt`, with plain files and a software key in place of `Vault.kt`: starting over drops the snapshot at once, also when stopped, and replaces the stored blocks only when it succeeds. |
 | `cargo test -p aegis-jni` ([electrum_sync.rs](../../crates/aegis-jni/tests/electrum_sync.rs)) | The sync itself against that chain's independent Python model: used indices, funding, confirmations and times; reuse of the kept store; a false Merkle proof and a silent server give no chain data; made-up unconfirmed transactions stay out of the snapshot; the exact limits on downloaded and kept transactions and on the snapshot; the backfill to a first-use height; binding to account, network and window; checkpoint and settings checks. |
-| [test_verify_aegis_apk.py](../../scripts/test_verify_aegis_apk.py) | The published-APK check accepts a signature and refuses a change to any other byte, hidden data in the signing block or its padding, and malformed blocks. |
+| [test_verify_aegis_apk.py](../../scripts/test_verify_aegis_apk.py) | The published-APK check accepts a signature and refuses a change to any byte outside the signing block, an added v3.1 signer, unknown blocks, non-zero padding and malformed blocks. It does not look inside the v2 and v3 signature blocks; `apksigner` does that. |
 | [Android process restart test](restart-test/README.md) | A separate test APK uses the production Kotlin, Keystore and JNI code. Eight processes exercise persisted intent, Cancel, release, signed return, rollback and recovery with a synthetic fixture. |
 
 This test drives the storage and payment APIs directly. Phase 2 still needs the full UI, Sparrow, two physical QR signers, P01 cases, device reboot and clock-change tests.

@@ -8,8 +8,8 @@ Signing an APK adds one block of bytes before the zip's central directory (APK
 Signature Scheme v2 and later) and moves the offset that points at that
 directory. This script allows exactly that and compares every other byte. A
 pass means the two APKs are the same but for the signature. It says nothing
-about who signed: compare `apksigner verify --print-certs` with the
-fingerprint the project publishes.
+about who signed: `apksigner verify --print-certs` must print exactly one
+certificate, the one whose fingerprint the project publishes.
 
 Standard library only; reads the files and runs nothing from them.
 """
@@ -23,9 +23,11 @@ EOCD = struct.Struct("<4s4H2LH")
 MAGIC = b"APK Sig Block 42"
 PADDING_ID = 0x42726577
 # What the signing block may hold. Anything else is content the source does
-# not explain, such as 0x504b4453, a dependency list encrypted to Google.
+# not explain, such as 0x504b4453, a dependency list encrypted to Google, or
+# 0x1b93ad61, a v3.1 block: it names another signer for Android 13 and later,
+# and anyone can add one without our key. Allow it only if the key is rotated.
 BLOCK_IDS = {0x7109871A: "v2 signature", 0xF05368C0: "v3 signature",
-             0x1B93AD61: "v3.1 signature", PADDING_ID: "padding"}
+             PADDING_ID: "padding"}
 # apksigner pads the entries, and the block, to a multiple of this.
 PAGE = 4096
 
@@ -125,7 +127,7 @@ def main(argv: list[str]) -> int:
           f"({', '.join(BLOCK_IDS[i] for i in ids)}).")
     print(f"published sha256 {hashlib.sha256(published).hexdigest()}")
     print(f"own build sha256 {hashlib.sha256(own).hexdigest()}")
-    print("Now check the signer: apksigner verify --print-certs, against the published fingerprint.")
+    print("Now check the signer: apksigner verify --print-certs must print one certificate, with the published fingerprint.")
     return 0
 
 

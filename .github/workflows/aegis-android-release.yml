@@ -1,9 +1,10 @@
 name: Aegis Android release APK
 
 # Builds the unsigned release APK twice and fails unless both are the same
-# byte for byte. The two builds share nothing: separate machines with
-# different OS images, and different checkout paths, home directories, time
-# zones, locales and umasks. The build logic lives in aegis/android/build.sh,
+# byte for byte. They run on separate machines with different OS images,
+# checkout paths, home directories, time zones, locales and umasks. They share
+# the pinned compilers and the JDK release, so a match says nothing about
+# those. The build logic lives in aegis/android/build.sh,
 # outside this G1-locked file.
 #
 # No release key is used or needed. The first build is signed with a key made
