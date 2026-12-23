@@ -57,7 +57,9 @@ This is not a change to `crates/aegis-trezor`. It is the code around it: `crates
 
 **Seen without asking.** The same private note on Trezor support that entry 1 describes, which this session was told not to read, was put into its context automatically. It holds a few protocol facts learned from Trezor's source, and no source text. The session used nothing from it. The device identifiers, the interface and the packet size in `TrezorUsb.kt` come from brief §2, and the messages in `SoftTrezor.kt` from the brief's tables. What entry 1 says about training data applies here too.
 
-**Determination.** The one below names only `crates/aegis-trezor` as first merged. Whether this code needs its own is for the maintainer to decide.
+A second private note was put into the context the same way after this code was written. It reports how Trezor emulators behaved with `crates/aegis-trezor`. It holds no source text, but its author had read Trezor's Python client. Nothing in this pull request comes from it.
+
+**Determination.** This code has its own, [below](#android-trezor-code).
 
 ## Third-party crates considered
 
@@ -67,7 +69,9 @@ This is not a change to `crates/aegis-trezor`. It is the code around it: `crates
 | `trezor-connect-rs` 10.0.1 | MIT | Not used. Bundles Trezor's message definition files and depends on `bitcoin` (CC0-1.0, not in [deny.toml](../../deny.toml)). |
 | `trezor-thp` 0.1.1 | MIT or Apache-2.0 | Candidate for the Safe 7 only. It depends on `trezor-noise-protocol` 0.2.1, whose licence (Unlicense) is not in deny.toml. To be settled before the Safe 7 brief. |
 
-## Maintainer determination
+## Maintainer determinations
+
+### `crates/aegis-trezor`
 
 **Signed.** Made by @richardmentormatch on 2026-12-23, by approving this exact text on a decision card in the project's planning thread. Drafted by Claude Code (Claude Opus 5.6). It covers product code only. The harness determination of 16 December 2026 is separate.
 
@@ -77,5 +81,18 @@ This is not a change to `crates/aegis-trezor`. It is the code around it: `crates
 > 2. **How it was written.** One session read Trezor's LGPL and GPL files and wrote `BRIEF.md` in its own words. A different session, which did not open those files, wrote the library from that brief.
 > 3. **What I accept as disclosed.** Both sessions used the same AI model, and its training data may include public Trezor code. Two private project notes were loaded into the writing session before it wrote any code. They contain some facts learned from Trezor's source and some details of how its firmware works inside, but no source text and no list of message fields.
 > 4. **Limits.** Later changes are covered only if they follow the same process and are recorded here. The Safe 7 protocol needs its own brief and statement. If copied copyleft text is found, this determination lapses, and the affected code must be removed or rebuilt.
+>
+> Signed: @richardmentormatch, 2026-12-23
+
+### Android Trezor code
+
+**Signed.** Made by @richardmentormatch on 2026-12-23, by approving this exact text on a decision card in the project thread that wrote the code. Drafted by Claude Code (Claude Opus 5.6).
+
+> As maintainer, I determine that the Android Trezor code, as first merged from #445, complies with Constitution §3.1. This code is `crates/aegis-jni/src/trezor.rs`, the app's `TrezorUsb.kt`, `TrezorRun.kt` and `TrezorScreen.kt`, and the test files `SoftTrezor.kt`, `TrezorSmoke.kt` and `crates/aegis-jni/tests/trezor.rs`.
+>
+> 1. **What it uses.** The code finds a Trezor over USB, carries packets for `crates/aegis-trezor`, and shows the session to the owner. The device identifiers and packet size, and the message numbers and fields in the test device, are facts needed for the two devices to talk to each other. No Trezor source text is known to have been copied.
+> 2. **How it was written.** The session that wrote it worked from `BRIEF.md`, the library and Android's own documentation. It wrote neither the brief nor the library, and it did not open Trezor's source.
+> 3. **What I accept as disclosed.** It used the same AI model as the earlier sessions, and that model's training data may include public Trezor code. A private project note was loaded into the session automatically. It contains some facts learned from Trezor's source, but no source text.
+> 4. **Limits.** Later changes, including signing with the Trezor, are covered only if they follow the same process and are recorded in this file. If copied copyleft text is found, this determination lapses, and the affected code must be removed or rebuilt.
 >
 > Signed: @richardmentormatch, 2026-12-23
