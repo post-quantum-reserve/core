@@ -476,6 +476,24 @@ fn retarget_clamp_pow_limit_and_testnet4_walkback_boundaries() {
 }
 
 #[test]
+fn network_rules_match_bitcoin_core_chainparams() {
+    // Bitcoin Core src/kernel/chainparams.cpp: fPowAllowMinDifficultyBlocks, enforce_BIP94
+    // (regtest without -test=bip94), fPowNoRetargeting, and timespan / spacing.
+    for (net, min_difficulty, bip94, no_retargeting, interval) in [
+        (Network::Mainnet, false, false, false, 2016),
+        (Network::Testnet4, true, true, false, 2016),
+        (Network::Signet, false, false, false, 2016),
+        (Network::Regtest, true, false, true, 144),
+    ] {
+        let p = net.params();
+        assert_eq!(p.allow_min_difficulty, min_difficulty, "{net:?}");
+        assert_eq!(p.enforce_bip94, bip94, "{net:?}");
+        assert_eq!(p.no_retargeting, no_retargeting, "{net:?}");
+        assert_eq!(p.interval(), interval, "{net:?}");
+    }
+}
+
+#[test]
 fn check_header_mtp_future_and_bip94_timewarp_boundaries() {
     // Regtest PoW with BIP 94 enabled (Bitcoin Core `-test=bip94`) exercises every rule in
     // check_header: link, bits, PoW, BIP 113 strict MTP floor, BIP 94 600 s timewarp at
@@ -941,6 +959,24 @@ fn sync_and_backfill_limits_tip_mismatch_and_nonzero_base_reorg() {
         assert_eq!(synced, before);
     }
 
+    // The early cap also holds from a tip above the checkpoint, where looking for the fork
+    // would ask for a header: tip 203, srv_height = 208, delta = 5 > max = 4.
+    let mut far = ChainVec::new(branch_a[..=208].to_vec());
+    assert_eq!(
+        synced.sync_at_most(&mut far, now, 4),
+        Err(Error::TooManyHeaders)
+    );
+    assert_eq!(far.header_calls, 0);
+
+    // One-block reorg (fork = tip - 1 = 202): equal work (2 == 2) keeps the held header.
+    let one_block = fork_regtest(&branch_a, 202, 203, 0x77);
+    let before = synced.clone();
+    assert_eq!(
+        synced.sync(&mut ChainVec::new(one_block), now),
+        Err(Error::Invalid(Invalid::NotMoreWork))
+    );
+    assert_eq!(synced, before);
+
     // 4. Reorg work comparison and truncation with non-zero self.base = 144:
     //    Held chain `synced` is at tip 203 (2 blocks above fork = 201, each regtest block has
     //    work 2, so replaced suffix 202..=203 has total work 4).
@@ -1197,22 +1233,30 @@ fn encode_and_decode_all_networks_framing_and_checkpoint_limits() {
             Err(Error::Store(_))
         ));
 
-        // Tampered header BELOW cp.height (broken pre-checkpoint hash link):
-        let mut bad_pre_headers = hs[need..=cp_h].to_vec();
-        bad_pre_headers[0].nonce ^= 1;
-        let bad_pre_body: Vec<u8> = bad_pre_headers.iter().flat_map(Header::serialize).collect();
-        let bad_pre = raw_store_bytes(
-            b"AEGISHC1",
-            3,
-            cp,
-            need as u64,
-            bad_pre_headers.len() as u64,
-            &bad_pre_body,
-        );
-        assert!(matches!(
-            HeaderChain::decode(&bad_pre, Network::Regtest, cp),
-            Err(Error::Store(_))
-        ));
+        // Tampered header BELOW cp.height (broken pre-checkpoint hash link), at every height
+        // from the lowest held to the checkpoint's parent:
+        for i in 0..cp_h - need {
+            let mut bad_pre_headers = hs[need..=cp_h].to_vec();
+            bad_pre_headers[i].nonce ^= 1;
+            let bad_pre_body: Vec<u8> =
+                bad_pre_headers.iter().flat_map(Header::serialize).collect();
+            let bad_pre = raw_store_bytes(
+                b"AEGISHC1",
+                3,
+                cp,
+                need as u64,
+                bad_pre_headers.len() as u64,
+                &bad_pre_body,
+            );
+            assert!(
+                matches!(
+                    HeaderChain::decode(&bad_pre, Network::Regtest, cp),
+                    Err(Error::Store(_))
+                ),
+                "cp_h={cp_h}, tampered height {}",
+                need + i
+            );
+        }
 
         // Tampered header ABOVE cp.height (fails post-checkpoint check_header rule):
         let mut bad_post_bits = c_synced.encode();
