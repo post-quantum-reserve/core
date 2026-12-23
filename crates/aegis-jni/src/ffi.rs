@@ -823,6 +823,35 @@ pub extern "system" fn Java_org_continuon_aegis_Native_trezorEnroll<'l>(
     })
 }
 
+/// Sign the released payment `txid`. Like `appRedisplay`, this checks it again
+/// and may record what the chain shows.
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_trezorSign<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    app: jlong,
+    sink: JObject<'l>,
+    txid: JString<'l>,
+    chain: JString<'l>,
+    now: jlong,
+) -> jstring {
+    let t = take!(env, jstr(&mut env, &txid));
+    let c = take!(env, jstr(&mut env, &chain));
+    if h == 0 {
+        return out(&mut env, &err("Trezor session closed"));
+    }
+    with_app(&mut env, app, |a, env| match a.chain(&c, now as u64) {
+        Ok(c) => {
+            // SAFETY: `h` is a live handle from `trezorNew`; the Mutex serializes access.
+            let m = unsafe { &*(h as *const Mutex<Trezor>) };
+            let mut s = m.lock().unwrap_or_else(|p| p.into_inner());
+            s.sign(a, &mut JniSink { env, obj: &sink }, &t, &c, now as u64)
+        }
+        Err(e) => err(e),
+    })
+}
+
 #[no_mangle]
 pub extern "system" fn Java_org_continuon_aegis_Native_trezorReceive<'l>(
     mut env: JNIEnv<'l>,

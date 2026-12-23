@@ -49,6 +49,8 @@ class TrezorRun(
         STOPPING,
         /** Over. The owner confirmed the account: [save] it. */
         ENROLLED,
+        /** Over, with [State.signed]. */
+        SIGNED,
         /** Over, with [State.end]. */
         ENDED,
     }
@@ -60,12 +62,18 @@ class TrezorRun(
         val address: String? = null,
         /** The device shows the address in groups of four, as the phone does. */
         val grouped: Boolean = true,
+        /** What LOOK is about: "address", "pin" or "screen" for anything else. */
+        val look: String = "screen",
+        /** Pages the address takes on the Trezor, if it says more than one. Only a hint. */
+        val pages: Int? = null,
         /** Why the session is stopping. */
         val stopping: String? = null,
         val enrolled: JSONObject? = null,
+        /** The signed transaction, in hex. Rust has checked it against the approved one. */
+        val signed: String? = null,
         val end: JSONObject? = null,
     ) {
-        val over get() = phase == Phase.ENROLLED || phase == Phase.ENDED
+        val over get() = phase == Phase.ENROLLED || phase == Phase.SIGNED || phase == Phase.ENDED
     }
 
     @Volatile
@@ -86,16 +94,17 @@ class TrezorRun(
     /** Set while the device must answer by itself: when its time is up. */
     private var deadline: Long? = null
 
-    /** Start. [changed] is called on the session's thread after every change
+    /** Start. The session begins on this thread. [changed] is called on the session's thread after every change
      * of [state], and once more when the connection is closed. */
     fun start(changed: () -> Unit) {
         synchronized(lock) {
             check(!working && !closed && !state.over) { "a session runs once" }
             working = true
         }
+        val first = runCatching { begin(handle) }
         thread(name = "trezor", isDaemon = true) {
             try {
-                work(changed)
+                work(first.getOrThrow(), changed)
             } catch (e: Throwable) {
                 // Nothing here is expected to throw. Whatever it was, the
                 // owner must not be left waiting.
@@ -110,10 +119,10 @@ class TrezorRun(
         }
     }
 
-    private fun work(changed: () -> Unit) {
+    private fun work(first: String, changed: () -> Unit) {
         val h = synchronized(lock) { handle }
         try {
-            carryOut(begin(h), changed)
+            carryOut(first, changed)
             while (!state.over) {
                 val ask = asked.poll()
                 if (ask != null) {
@@ -164,12 +173,13 @@ class TrezorRun(
         state = when (e.getString("type")) {
             "connected" -> s.copy(phase = Phase.WORKING, device = e)
             "waiting" -> s.copy(phase = Phase.WORKING)
-            "look" -> s.copy(phase = Phase.LOOK)
+            "look" -> s.copy(phase = Phase.LOOK, look = e.getString("what"), pages = if (e.isNull("pages")) null else e.getInt("pages"))
             "passphrase" -> s.copy(phase = Phase.PASSPHRASE)
             "compare" -> s.copy(phase = Phase.COMPARE, address = e.getString("address_grouped"), grouped = e.getBoolean("device_groups"))
             "ask" -> s.copy(phase = Phase.ASK).also { askedAt = System.nanoTime() }
             "stopping" -> s.copy(phase = Phase.STOPPING, stopping = e.getString("message"))
             "enrolled" -> s.copy(phase = Phase.ENROLLED, address = null, enrolled = e)
+            "signed" -> s.copy(phase = Phase.SIGNED, signed = e.getString("tx"))
             "ended" -> s.copy(phase = Phase.ENDED, address = null, end = e)
             // Nothing this app starts leads to another event.
             else -> s.also { cancel() }
