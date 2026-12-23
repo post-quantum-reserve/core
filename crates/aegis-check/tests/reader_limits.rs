@@ -685,6 +685,9 @@ fn reader_count_bounds_by_min_item_division() {
     assert_eq!(r.count(41), Err(ParseError::Truncated));
 }
 
+/// A CompactSize tier boundary: value, canonical wire encoding, non-minimal encoding.
+type Tier<'a> = (u64, &'a [u8], Option<&'a [u8]>);
+
 /// Also verify `parse_tx` around Bitcoin's transaction wire rules (BIP 141 / BIP 144):
 /// - non-witness marker `0x00` with `allow_witness = false` reads `0` inputs (BIP 174
 ///   unsigned-tx rule), whereas with `allow_witness = true`, marker `0x00` requires flag
@@ -696,7 +699,7 @@ fn reader_count_bounds_by_min_item_division() {
 #[test]
 fn transaction_compact_size_and_segwit_framing_limits() {
     // CompactSize exact tier boundaries: (value, canonical wire encoding, non-minimal encoding).
-    let tiers: &[(u64, &[u8], Option<&[u8]>)] = &[
+    let tiers: &[Tier] = &[
         (0, &[0x00], Some(&[0xfd, 0x00, 0x00])),
         (252, &[0xfc], Some(&[0xfd, 0xfc, 0x00])),
         (
