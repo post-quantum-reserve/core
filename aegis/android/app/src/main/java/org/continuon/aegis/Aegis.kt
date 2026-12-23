@@ -307,7 +307,9 @@ class ChainStore(context: Context, private val vault: Vault) {
     }
 
     /** What the screens need of the snapshot, kept in memory so that they do
-     * not open and parse the whole file each time. Checks never use it. */
+     * not open and parse the whole file each time. Checks never use it.
+     * [syncedAt] is 0 for a snapshot that an older build synced without
+     * recording unconfirmed payments: the bridge reads it as never synced. */
     class Head(val tip: Long, val mtp: Long, val syncedAt: Long, val account: String?)
 
     private var head: Pair<List<Long>, Head>? = null
@@ -320,7 +322,9 @@ class ChainStore(context: Context, private val vault: Vault) {
         head = null
         val o = get()?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
         return runCatching {
-            Head(o.getLong("tip"), o.getLong("mtp"), o.getLong("synced_at"), o.optJSONObject("origin")?.getString("account"))
+            val origin = o.optJSONObject("origin")
+            val synced = if (origin != null && !o.has("unconfirmed")) 0L else o.getLong("synced_at")
+            Head(o.getLong("tip"), o.getLong("mtp"), synced, origin?.getString("account"))
         }.getOrNull()?.also { head = stamp to it }
     }
 
@@ -329,6 +333,7 @@ class ChainStore(context: Context, private val vault: Vault) {
 
     fun summary(now: Long): String {
         val h = head() ?: return if (unreadable || file.exists()) "Chain state unreadable or altered. Sync again." else "Chain not synced yet."
+        if (h.syncedAt <= 0L) return "Chain data out of date. Sync again."
         return "Tip ${h.tip}, synced ${(now - h.syncedAt) / 60} min ago"
     }
 
