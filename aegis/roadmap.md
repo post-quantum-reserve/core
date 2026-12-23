@@ -82,9 +82,9 @@ Five PRs (#257, #258, #260, #261, #263) are stacked on #250's branch, which is s
 | Shareable report | [§7.1](phone-verifier.md#71-shareable-report); completes piece 14 | Not started |
 | User trial | At least five people; record whether they read the summary and whether reminders lead to cancels in staged scams | Not started |
 | Backup posture | Settle [open question 5](phone-verifier.md#13-open-questions), even if v1 documents "no cross-phone restore: re-enroll from the signer QR and re-add payees with the 24 h cooling-off" | Open |
-| Release build | Gradle dependency checksum and licence verification; remove #264's bootstrap skip; reproducible release APK | Not started |
+| Release build | Gradle dependency checksum and licence verification; remove #264's bootstrap skip; reproducible release APK | Done: licence and checksum gate (#263, #338), skip removed, and CI builds the [unsigned release APK](android/README.md#release-build) twice and compares every byte. Signing is in the store release row |
 | Proof disclosure | About or help text in the app states, for both script types, that the §§5.1–5.3, 5.5 and 5.6 rules are proved in the Lean model and the shipped code is tested, not proved, and that §5.4, approval state, byte parsing, hashing and BIP 32 are tested only; the §6 summary screen carries no verification badge | Partial: #263 drafts an "About these checks" screen |
-| Store release | Developer account, release signing key, privacy policy, store review | Not started |
+| Store release | Developer account, release signing key, privacy policy, store review; decide whether to publish the APK directly, since one that Google Play builds and signs [cannot be checked against the source](android/README.md#signing-a-release-maintainer) | Not started |
 
 ## 3. After v1
 
