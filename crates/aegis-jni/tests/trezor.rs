@@ -411,7 +411,7 @@ fn a_trezor_signs_the_approved_payment() {
         let parsed: Tx = aegis_check::tx::parse_tx(&tx, true).unwrap();
         assert_eq!(parsed.txid(), p.payment.unsigned.txid());
         // The app checks it once more, with what it knows about the account.
-        let r = p.app.check_signed(&mut Mem::default(), &p.txid, &tx);
+        let r = p.app.check_signed(&mut Mem::default(), &p.txid, &tx, None, 0);
         assert_eq!((&r["decision"], &r["tx"]), (&"MATCH".into(), &s["events"][0]["tx"]), "{r}");
     }
 }
@@ -573,7 +573,7 @@ fn a_refused_transaction_gets_the_scanners_advice() {
         assert_eq!((&end["reason"], &end["signature_may_exist"]), (&"bad_transaction".into(), &Value::Bool(true)));
         let text = end.to_string();
         assert!(end["report"]["tampering"] == tampering && text.contains(says) && !text.contains(never), "{text}");
-        let scanned = p.app.check_signed(&mut Mem::default(), &p.txid, &tx);
+        let scanned = p.app.check_signed(&mut Mem::default(), &p.txid, &tx, None, 0);
         for k in ["tampering", "findings", "advice"] {
             assert_eq!(end["report"][k], scanned[k], "{k}");
         }
