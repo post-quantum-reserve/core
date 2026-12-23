@@ -139,7 +139,7 @@ impl Transport for FakeServer {
         Ok(())
     }
 
-    fn recv(&mut self) -> Result<String, Error> {
+    fn recv(&mut self, _max: usize) -> Result<String, Error> {
         self.out
             .pop_front()
             .ok_or_else(|| Error::Transport("no reply".into()))
