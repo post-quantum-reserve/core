@@ -140,6 +140,16 @@ fn a_second_xpub_beside_the_own_one_stays() {
     }
 }
 
+/// The same key under two spellings is more than any wallet writes: one is
+/// dropped, the other stays and holds.
+#[test]
+fn a_second_spelling_beside_the_own_one_stays() {
+    let mut x = hex(OWN);
+    x[5..9].copy_from_slice(&[0; 4]);
+    let b = psbt(&[own(true), (false, xpub_key(&x), hex(ORIGIN))]);
+    assert!(keys(&without_account_xpub(&enrolled(), &b)).contains(&GlobalKey::Xpub));
+}
+
 /// The reader's refusals stay refusals: a repeated or misplaced record is
 /// not tidied away.
 #[test]

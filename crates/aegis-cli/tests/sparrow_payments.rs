@@ -1,6 +1,6 @@
 //! Payments built in the real Sparrow Wallet, read from its QR window and
-//! recorded in `tests/data/sparrow_payments.json`, through `check` and
-//! `confirm`. Sparrow puts the account's own `GLOBAL_XPUB` in every one.
+//! recorded in `tests/data/sparrow_payments.json`, through `check`,
+//! `confirm`, `release` and `check-signed`. Sparrow puts the account's own `GLOBAL_XPUB` in every one.
 
 use std::fs;
 use std::io::Write;
@@ -124,6 +124,74 @@ fn a_real_sparrow_payment_matches_and_is_rebuilt_without_the_account_key() {
         };
         assert_eq!(q.global_keys, [GlobalKey::UnsignedTx], "{name}");
         assert_eq!(q.txid, p.txid, "{name}");
+    }
+}
+
+/// The file Sparrow gave is read again at `release`, a day after a new payee's
+/// hold began, and as the approved PSBT at `check-signed`.
+#[test]
+fn a_held_sparrow_payment_is_released_and_its_signed_transaction_matches() {
+    let recs = recordings();
+    let signed: Vec<_> = recs.iter().filter(|r| r["signed"].is_string()).collect();
+    assert_eq!(signed.len(), 2, "P2WPKH and P2TR");
+    for rec in signed {
+        let name = rec["name"].as_str().expect("name");
+        let tmp = TempDir::new(&format!("held_{name}"));
+        let (ctx, state, psbt) = (
+            tmp.file("ctx.json"),
+            tmp.file("state.json"),
+            tmp.file("payment.txt"),
+        );
+        fs::write(&psbt, frames(rec)).expect("psbt");
+        // The payee was enrolled an hour ago and cools off for a day.
+        let mut c = rec["context"].clone();
+        let now = c["now"].as_u64().expect("now");
+        assert_eq!(c["payees"][0]["cooling_off"], 86_400, "{name}");
+        c["payees"][0]["enrolled_at"] = (now - 3_600).into();
+        fs::write(&ctx, c.to_string()).expect("ctx");
+        let step = |cmd: &str| {
+            let args = [
+                cmd,
+                "--context",
+                &ctx,
+                "--state",
+                &state,
+                "--psbt",
+                &psbt,
+                "--format",
+                "raw",
+            ];
+            run(&args, "")
+        };
+        let (code, out, err) = step("confirm");
+        assert_eq!(code, Some(2), "{name}: {err}");
+        assert!(out.is_empty(), "{name}: no PSBT before the hold ends");
+
+        for t in ["/now", "/chain/synced_at", "/chain/mtp"] {
+            let v = c.pointer_mut(t).expect("time");
+            *v = (v.as_u64().expect("seconds") + 2 * 86_400).into();
+        }
+        fs::write(&ctx, c.to_string()).expect("ctx");
+        let (code, relay, err) = step("release");
+        assert_eq!(code, Some(0), "{name}: {err}");
+        let DecodeResult::Ok(q) = decode(&relay) else {
+            panic!("{name}: Relay PSBT unreadable");
+        };
+        assert_eq!(q.global_keys, [GlobalKey::UnsignedTx], "{name}");
+
+        let args = [
+            "check-signed",
+            "--context",
+            &ctx,
+            "--state",
+            &state,
+            "--approved-psbt",
+            &psbt,
+            "--signed",
+            "-",
+        ];
+        let (code, _, err) = run(&args, rec["signed"].as_str().expect("signed"));
+        assert_eq!(code, Some(0), "{name}: {err}");
     }
 }
 

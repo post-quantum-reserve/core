@@ -14,7 +14,7 @@ Checked against `main` at `7e05eee` by reading the code and running the screens 
 * It does **not** cover Receive, the backup check or the recovery card, which phase 2d says the trial should include. Run those as an extra ten minutes at the end of visit 2 (§6). Exposed keys, the shareable report, Trezor over USB and payments created on the phone are not in the app on that commit. Repeat the trial's relevant parts when they are. The address-type and nonce checks are in it, but no case stages them.
 * Aegis gives HOLD once a payment's locktime is more than 100 blocks behind the tip, about 17 hours on signet, and Sparrow sets the locktime to the current block by default. **Every trial payment is made with no locktime**, so the same files last for the whole trial.
 * No hardware signer is needed. Participants stop at the signing QR code, and the moderator plays the signer. No payment is ever broadcast.
-* Sparrow's QR codes and default saved files get HOLD from the app (the PSBT carries a global `xpub` field). Save every payment with **File › Save PSBT › Without Xpubs**.
+* Sparrow's QR codes and default saved files get HOLD from the app (the PSBT carries a global `xpub` field). Save every payment with **File › Save PSBT › Without Xpubs**. Builds that include #454 accept the account's own `xpub`, so this step falls away when the trial moves to one.
 * A payment whose change address is already reserved by an earlier confirmed payment gets REJECT with the "computer compromised" warning. Sparrow reuses a change address until the first payment is broadcast, so **every trial payment has no change**: it spends exactly one coin with **Max**.
 
 ## 2. What you need
