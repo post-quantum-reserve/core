@@ -33,7 +33,9 @@ use aegis_check::address::{
 use aegis_check::bip32::p2wpkh_script;
 use aegis_check::rules::{Decision, OutPoint, TxOut};
 use aegis_check::sighash::{bip143, bip341, bip341_message, p2wpkh_script_code};
-use aegis_check::signed::{check_signed_with_history, ecdsa_verify, Approved, SignedFinding};
+use aegis_check::signed::{
+    check_signed_with_history, ecdsa_verify, Approved, EarlierTx, SignedFinding,
+};
 use aegis_check::tx::{parse_tx, Tx, TxIn};
 use k256::elliptic_curve::ops::Reduce;
 use k256::elliptic_curve::point::AffineCoordinates;
@@ -924,20 +926,17 @@ fn check_signed_history_verifies_bip143_sighash_single_past_outputs_len() {
 
     let mut fresh_signed = unsigned_new.clone();
     fresh_signed.inputs[0].witness = sign_ecdsa_with_nonce(&secret, &pubkey, &d_new, 3, 0x01);
-    let ok = check_signed_with_history(
-        &approved,
-        &fresh_signed.serialize(),
-        &[(past_tx.clone(), past_funding.clone())],
-    );
+    let past = [EarlierTx {
+        tx: &past_tx,
+        funding: past_funding.iter().map(Option::as_ref).collect(),
+        confirmed: true,
+    }];
+    let ok = check_signed_with_history(&approved, &fresh_signed.serialize(), &[], Some(&past));
     assert_eq!(ok.decision, Decision::Matched, "{:?}", ok.findings);
 
     let mut repeat_signed = unsigned_new;
     repeat_signed.inputs[0].witness = sign_ecdsa_with_nonce(&secret, &pubkey, &d_new, 2, 0x01);
-    let bad = check_signed_with_history(
-        &approved,
-        &repeat_signed.serialize(),
-        &[(past_tx, past_funding)],
-    );
+    let bad = check_signed_with_history(&approved, &repeat_signed.serialize(), &[], Some(&past));
     assert_eq!(bad.decision, Decision::Reject);
     assert_eq!(bad.findings, vec![SignedFinding::RepeatedNonce(0)]);
 }

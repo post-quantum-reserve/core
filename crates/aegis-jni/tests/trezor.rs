@@ -394,7 +394,7 @@ fn a_trezor_signs_the_approved_payment() {
         let parsed: Tx = aegis_check::tx::parse_tx(&tx, true).unwrap();
         assert_eq!(parsed.txid(), p.payment.unsigned.txid());
         // The app checks it once more, with what it knows about the account.
-        let r = p.app.check_signed(&mut Mem::default(), &p.txid, &tx);
+        let r = p.app.check_signed(&mut Mem::default(), &p.txid, &tx, None, 0);
         assert_eq!((&r["decision"], &r["tx"]), (&"MATCH".into(), &s["events"][0]["tx"]), "{r}");
     }
 }

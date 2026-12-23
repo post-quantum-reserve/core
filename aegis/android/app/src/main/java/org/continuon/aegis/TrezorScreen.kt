@@ -286,6 +286,7 @@ private fun Ui.failed(a: MainActivity, end: JSONObject, txid: String?) {
             text("Spend the affected coins to one of your own addresses in a fresh, checked payment. The phone or the Trezor may have been tampered with.", color = Ui.RED)
             a.saveEvidence(ByteArray(0), JSONObject(end.toString()).put("txid", txid), "signed-return")
         }
+        "repeated_nonce" -> a.saveEvidence(ByteArray(0), JSONObject(end.toString()).put("txid", txid), "signed-return")
         "wrong_wallet" -> text("Nothing about the payment was sent to it. Connect the Trezor this account was enrolled from. If it uses a passphrase, enter the same one.")
         "address_differs" -> text("Do not use this account. The phone, the cable or the Trezor may have been tampered with. Nothing was stored.", color = Ui.RED)
         else -> if (txid == null) text("Nothing was stored.")
@@ -296,7 +297,7 @@ private fun Ui.failed(a: MainActivity, end: JSONObject, txid: String?) {
         else text("The Trezor signed nothing. The payment stays approved.")
     }
     val again = TrezorDesk.again
-    if (again != null && end.getString("reason") !in listOf("bad_transaction", "address_differs", "unsupported")) {
+    if (again != null && end.getString("reason") !in listOf("bad_transaction", "repeated_nonce", "address_differs", "unsupported")) {
         button("Try again") { TrezorDesk.close(); a.onBackPressedCompat(); if (txid != null) a.trezorSign(txid) else a.again() }
     }
     button("Home") { TrezorDesk.close(); a.resetHome() }
