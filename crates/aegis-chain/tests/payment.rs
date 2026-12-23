@@ -590,6 +590,86 @@ fn addresses_with_a_promised_coin_come_last() {
     assert!(two.contains(&free));
 }
 
+/// Every reason a coin can stay behind: the other address pays, although it
+/// has the larger total. Each case also shows that the leftover warning counts
+/// that coin.
+#[test]
+fn an_address_where_any_coin_stays_comes_last() {
+    let null = OutPoint {
+        txid: [0; 32],
+        vout: u32::MAX,
+    };
+    let big = 312_500_000;
+    type Setup = fn(&mut World, OutPoint, u64);
+    let cases: [(&str, Setup); 4] = [
+        ("immature reward", |w, null, big| {
+            let s = w.script(E, 0);
+            w.add(Some(950), &[null], &[(big, s)]);
+        }),
+        ("unconfirmed", |w, _, big| {
+            let s = w.script(E, 0);
+            w.add(None, &[], &[(big, s)]);
+        }),
+        ("earlier payment", |w, _, big| {
+            let held = w.coin(E, 0, big);
+            w.approve(Status::Held, vec![held], vec![]);
+        }),
+        // Two listed transactions compete for a coin; the first also spends
+        // the big one, which comes back if the second confirms.
+        ("replaced spend", |w, _, big| {
+            let contested = w.coin(E, 5, 10_000);
+            let coin = w.coin(E, 0, big);
+            w.add(None, &[contested, coin], &[(1, payee())]);
+            w.add(None, &[contested], &[(1, payee())]);
+        }),
+    ];
+    for (name, setup) in cases {
+        let mut w = World::new(ScriptKind::P2wpkh);
+        let beside = w.coin(E, 0, 80_000);
+        setup(&mut w, null, big);
+        let r = w.build(50_000, TEN).unwrap();
+        assert_eq!((r.inputs, r.left), (vec![beside], big.into()), "{name}");
+        let other = w.coin(E, 1, 90_000);
+        let r = w.build(50_000, TEN).unwrap();
+        assert_eq!((r.inputs, r.left), (vec![other], 0), "{name}");
+    }
+
+    // A coin not worth its input costs does not count.
+    let mut w = World::new(ScriptKind::P2wpkh);
+    let beside = w.coin(E, 0, 80_000);
+    w.coin(E, 0, 677);
+    w.coin(E, 1, 90_000);
+    assert_eq!(w.build(50_000, TEN).unwrap().inputs, vec![beside]);
+}
+
+#[test]
+fn leaving_a_coin_goes_before_cancelling_a_payment() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    let beside = w.coin(E, 0, 30_000);
+    let null = OutPoint {
+        txid: [0; 32],
+        vout: u32::MAX,
+    };
+    let s = w.script(E, 0);
+    w.add(Some(950), &[null], &[(1_000_000, s)]);
+    let promised = [w.coin(E, 1, 100_000), w.coin(E, 2, 100_000)];
+    for c in promised {
+        w.approve(Status::Released, vec![c], vec![]);
+    }
+    let mut p = pay(120_000, TEN);
+    p.use_committed = true;
+    // One earlier payment is cancelled, not both.
+    let r = w.checked(w.build_with(&p).unwrap(), 120_000);
+    assert_eq!((r.inputs.len(), r.left), (2, 1_000_000));
+    assert!(r.inputs.contains(&beside));
+    // An address of both kinds is no better than one that only cancels.
+    let s = w.script(E, 1);
+    w.add(None, &[], &[(2_000_000, s)]);
+    p.amount = 20_000;
+    let r = w.checked(w.build_with(&p).unwrap(), 20_000);
+    assert_eq!(r.inputs, vec![beside]);
+}
+
 #[test]
 fn the_signer_can_receive_the_payment() {
     let build = |w: &World, amount, max_signer_bytes| {

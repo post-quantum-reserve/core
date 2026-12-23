@@ -18,7 +18,7 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 
 use aegis_check::bip32::p2wpkh_script;
-use aegis_check::rules::{script_kind, Amount, Bytes, Chain, OutPoint, ScriptKind};
+use aegis_check::rules::{script_kind, Amount, Bytes, Chain, OutPoint, ScriptKind, TxOut};
 
 use crate::wallet::Snapshot;
 
@@ -305,32 +305,35 @@ where
         return Vec::new();
     }
 
-    let mut candidate_coins: Vec<(OutPoint, &[u8], u64)> = Vec::new();
-    // How many known transactions spend each outpoint, the planned one included.
-    let mut spenders: BTreeMap<OutPoint, usize> =
-        planned_outpoints.iter().map(|op| (*op, 1)).collect();
+    for (_, out) in coins_remaining(snapshot, &planned_outpoints) {
+        if let Some(sum) = remaining_by_script.get_mut(out.script.as_slice()) {
+            *sum = sum.saturating_add(out.value as Amount);
+        }
+    }
 
-    for wtx in &snapshot.txs {
-        let replaced = wtx.height.is_none()
-            && (wtx.tx.inputs.iter()).any(|i| planned_outpoints.contains(&i.prevout));
-        for (vout, out) in wtx.tx.outputs.iter().enumerate() {
-            if !replaced && remaining_by_script.contains_key(out.script.as_slice()) {
-                let Some(vout_u32) = u32::try_from(vout).ok() else {
-                    continue;
-                };
-                candidate_coins.push((
-                    OutPoint {
-                        txid: wtx.txid,
-                        vout: vout_u32,
-                    },
-                    out.script.as_slice(),
-                    out.value,
-                ));
+    let mut out = Vec::new();
+    for script in script_order {
+        if let Some(&amount) = remaining_by_script.get(&script) {
+            if amount > 0 {
+                out.push(LeftBehind { script, amount });
             }
         }
-        for inp in &wtx.tx.inputs {
-            *spenders.entry(inp.prevout).or_insert(0) += 1;
-        }
+    }
+    out
+}
+
+/// Every known coin, the owner's or not, that a payment spending `planned`
+/// would leave unspent, by the rules of [`coins_left_behind`]. Coin selection
+/// ranks addresses by the same list, so the two cannot disagree about a kind
+/// of coin.
+pub(crate) fn coins_remaining<'a>(
+    snapshot: &'a Snapshot,
+    planned: &BTreeSet<OutPoint>,
+) -> Vec<(OutPoint, &'a TxOut)> {
+    // How many known transactions spend each outpoint, the planned one included.
+    let mut spenders: BTreeMap<OutPoint, usize> = planned.iter().map(|op| (*op, 1)).collect();
+    for inp in snapshot.txs.iter().flat_map(|t| &t.tx.inputs) {
+        *spenders.entry(inp.prevout).or_insert(0) += 1;
     }
 
     let mut gone: BTreeSet<OutPoint> = BTreeSet::new();
@@ -344,22 +347,22 @@ where
         }
     }
 
-    for (op, script, value) in candidate_coins {
-        if planned_outpoints.contains(&op) || gone.contains(&op) {
+    let mut remaining = Vec::new();
+    for wtx in &snapshot.txs {
+        let replaced =
+            wtx.height.is_none() && (wtx.tx.inputs.iter()).any(|i| planned.contains(&i.prevout));
+        if replaced {
             continue;
         }
-        if let Some(sum) = remaining_by_script.get_mut(script) {
-            *sum = sum.saturating_add(value as Amount);
-        }
-    }
-
-    let mut out = Vec::new();
-    for script in script_order {
-        if let Some(&amount) = remaining_by_script.get(&script) {
-            if amount > 0 {
-                out.push(LeftBehind { script, amount });
+        for (vout, out) in (0u32..).zip(&wtx.tx.outputs) {
+            let op = OutPoint {
+                txid: wtx.txid,
+                vout,
+            };
+            if !planned.contains(&op) && !gone.contains(&op) {
+                remaining.push((op, out));
             }
         }
     }
-    out
+    remaining
 }

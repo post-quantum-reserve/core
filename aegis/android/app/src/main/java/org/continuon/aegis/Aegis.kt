@@ -204,7 +204,9 @@ object Aegis {
         // A commit followed by an error (a spend recorded, then a refusal;
         // or a write JNI could not acknowledge) may leave this handle behind
         // disk. Reload from the sealed file instead of using stale memory.
-        if (r.optString("result") == "error" && before != generation()) {
+        // A backup check gives its result even when the record was not saved.
+        val failed = r.optString("result") == "error" || !r.optBoolean("saved", true)
+        if (failed && before != generation()) {
             if (!reload()) return hold(RECOVERY)
         }
         if (!ready()) return hold(RECOVERY)
@@ -224,6 +226,28 @@ object Aegis {
     @Synchronized
     fun checkSigned(txid: String, returned: ByteArray): JSONObject =
         if (ready()) decided(Native.appCheckSigned(handle, txid, returned)) else hold(RECOVERY)
+
+    /** A receive address (§4.4), recorded as given out before it is returned.
+     * Each call may use one up: call it only when the owner asks. */
+    @Synchronized
+    fun receive(): JSONObject = ledger { h, s -> Native.appReceive(h, s, chain.get() ?: "", now()) }
+
+    /** Forget a half-finished backup-check scan (§4.5). */
+    @Synchronized
+    fun backupReset() {
+        if (handle != 0L) Native.appBackupReset(handle)
+    }
+
+    /** One frame of the spare signer's account; always answers with a "state". */
+    @Synchronized
+    fun backupFrame(frame: String): JSONObject {
+        val r = ledger { h, s -> Native.appBackupFrame(h, s, frame, now()) }
+        return if (r.has("state")) r else r.put("state", "error")
+    }
+
+    @Synchronized
+    fun recoveryCard(): JSONObject =
+        if (ready()) JSONObject(Native.appRecoveryCard(handle)) else hold(RECOVERY)
 
     /** A check result; an answer without a decision (an error) is a HOLD. */
     private fun decided(raw: String): JSONObject {
@@ -329,7 +353,7 @@ class ChainStore(context: Context, private val vault: Vault) {
     }
 
     /** Seconds since the snapshot was synced; [Long.MAX_VALUE] if there is none. */
-    fun age(now: Long): Long = head()?.let { now - it.syncedAt }?.takeIf { it >= 0 } ?: Long.MAX_VALUE
+    fun age(now: Long): Long = head()?.takeIf { it.syncedAt > 0 }?.let { now - it.syncedAt }?.takeIf { it >= 0 } ?: Long.MAX_VALUE
 
     fun summary(now: Long): String {
         val h = head() ?: return if (unreadable || file.exists()) "Chain state unreadable or altered. Sync again." else "Chain not synced yet."

@@ -14,21 +14,38 @@ open Lean
 
 def allowedAxioms : List Name := [``propext, ``Classical.choice, ``Quot.sound]
 
-/-- Each locked statement and the theorem that must prove it. The theorem's
-kernel type must be exactly the constant `stmt`, and `stmt` must be declared in
-the G1-locked module, so an edit to the unlocked proof file cannot weaken what
-is proved (`L-261216-7tvl`). -/
-def lockedSpecModule : Name := `AegisChecker.RulesSpec
+/-- The G1-locked modules a statement may be declared in. -/
+def lockedSpecModules : List Name := [
+  `AegisChecker.RulesSpec,
+  `AegisChecker.ApprovalSpec,
+  `AegisChecker.AccountingSpec,
+  `AegisChecker.PersistenceSpec]
 
-def lockedPairs : List (Name × Name) := [
-  (`Aegis.Checker.match_iff_no_findings, `Aegis.Checker.MatchIffNoFindingsStmt),
-  (`Aegis.Checker.reject_dominates, `Aegis.Checker.RejectDominatesStmt),
-  (`Aegis.Checker.wait_only, `Aegis.Checker.WaitOnlyStmt),
-  (`Aegis.Checker.waiver, `Aegis.Checker.WaiverStmt),
-  (`Aegis.Checker.match_outputs, `Aegis.Checker.MatchOutputsStmt),
-  (`Aegis.Checker.match_amounts, `Aegis.Checker.MatchAmountsStmt),
-  (`Aegis.Checker.match_silent_fields, `Aegis.Checker.MatchSilentFieldsStmt),
-  (`Aegis.Checker.match_payee_amounts, `Aegis.Checker.MatchPayeeAmountsStmt)]
+/-- Each locked statement, the theorem that must prove it and the G1-locked module
+that must declare it. The theorem's kernel type must be exactly the constant
+`stmt`, so an edit to the unlocked proof file cannot weaken what is proved
+(`L-261216-7tvl`). -/
+def lockedTriples : List (Name × Name × Name) := [
+  (`Aegis.Checker.match_iff_no_findings, `Aegis.Checker.MatchIffNoFindingsStmt, `AegisChecker.RulesSpec),
+  (`Aegis.Checker.reject_dominates, `Aegis.Checker.RejectDominatesStmt, `AegisChecker.RulesSpec),
+  (`Aegis.Checker.wait_only, `Aegis.Checker.WaitOnlyStmt, `AegisChecker.RulesSpec),
+  (`Aegis.Checker.waiver, `Aegis.Checker.WaiverStmt, `AegisChecker.RulesSpec),
+  (`Aegis.Checker.match_outputs, `Aegis.Checker.MatchOutputsStmt, `AegisChecker.RulesSpec),
+  (`Aegis.Checker.match_amounts, `Aegis.Checker.MatchAmountsStmt, `AegisChecker.RulesSpec),
+  (`Aegis.Checker.match_silent_fields, `Aegis.Checker.MatchSilentFieldsStmt, `AegisChecker.RulesSpec),
+  (`Aegis.Checker.match_payee_amounts, `Aegis.Checker.MatchPayeeAmountsStmt, `AegisChecker.RulesSpec),
+  (`Aegis.Approval.initial_gate, `Aegis.Approval.InitialGateStmt, `AegisChecker.ApprovalSpec),
+  (`Aegis.Approval.transition_safety, `Aegis.Approval.TransitionSafetyStmt, `AegisChecker.ApprovalSpec),
+  (`Aegis.Approval.clock_discipline, `Aegis.Approval.ClockDisciplineStmt, `AegisChecker.ApprovalSpec),
+  (`Aegis.Accounting.store_atomicity_and_invariants, `Aegis.Accounting.StoreAtomicityAndInvariantsStmt, `AegisChecker.AccountingSpec),
+  (`Aegis.Accounting.show_qr_soundness, `Aegis.Accounting.ShowQrSoundnessStmt, `AegisChecker.AccountingSpec),
+  (`Aegis.Accounting.wait_hold_and_precedence, `Aegis.Accounting.WaitHoldAndPrecedenceStmt, `AegisChecker.AccountingSpec),
+  (`Aegis.Accounting.rolling_accounting_and_loosening, `Aegis.Accounting.RollingAccountingAndLooseningStmt, `AegisChecker.AccountingSpec),
+  (`Aegis.Accounting.operation_effects, `Aegis.Accounting.OperationEffectsStmt, `AegisChecker.AccountingSpec),
+  (`Aegis.Accounting.protections_hold, `Aegis.Accounting.ProtectionsStmt, `AegisChecker.AccountingSpec),
+  (`Aegis.Persistence.ledger_decoding_strictness, `Aegis.Persistence.LedgerDecodingStrictnessStmt, `AegisChecker.PersistenceSpec),
+  (`Aegis.Persistence.unauthenticated_commit_prefix, `Aegis.Persistence.UnauthenticatedCommitPrefixStmt, `AegisChecker.PersistenceSpec),
+  (`Aegis.Persistence.two_phase_vault_crash_and_rollback, `Aegis.Persistence.TwoPhaseVaultCrashAndRollbackStmt, `AegisChecker.PersistenceSpec)]
 
 /-- Locked statements whose body is not a locked predicate applied to a
 checker (`MatchAmountsFor check`), each with the reason it needs no refutation.
@@ -36,7 +53,11 @@ Empty: every locked statement here is parameterised by the checker. -/
 def exemptFromRefutation : List (Name × String) := []
 
 /-- The checkers a locked statement may be parameterised by. -/
-def lockedCandidates : List Name := [`Aegis.Checker.check, `Aegis.Checker.waived]
+def lockedCandidates : List Name := [
+  `Aegis.Checker.check, `Aegis.Checker.waived,
+  `Aegis.Approval.initial, `Aegis.Approval.step, `Aegis.Approval.Clocks.date?,
+  `Aegis.Accounting.stepOp, `Aegis.Accounting.protections,
+  `Aegis.Persistence.decodeLedger, `Aegis.Persistence.configUnchanged, `Aegis.Persistence.vaultStep]
 
 /-- The predicate, its universe levels and its one argument, for `P c`. Only a
 single explicit argument counts: with more, a refutation could vary another
@@ -46,7 +67,7 @@ def unaryPredApp? (e : Expr) : Option (Name × List Level × Expr) :=
   | .app (.const p us) cand => some (p, us, cand)
   | _ => none
 
-/-- A locked statement body `P c`: `P` is declared in the locked module and `c`
+/-- A locked statement body `P c`: `P` is declared in a locked module and `c`
 is one of `lockedCandidates`. Connectives and relations (`∧`, `=`, `∃`, `¬`,
 `↔`, a `Bool` coerced to `Prop`) are not declared there, so they do not match
 and must be listed in `exemptFromRefutation` instead. -/
@@ -158,7 +179,7 @@ def main : IO UInt32 := do
   let mut failed := false
   -- Every exemption names a locked statement and gives a reason.
   for (s, r) in exemptFromRefutation do
-    unless lockedPairs.any (·.2 == s) do
+    unless lockedTriples.any (·.2.1 == s) do
       IO.eprintln s!"{s}: listed in exemptFromRefutation but not a locked statement"
       failed := true
     if r.all Char.isWhitespace then
@@ -166,17 +187,17 @@ def main : IO UInt32 := do
       failed := true
   -- Every locked statement must be audited, and its theorem must have exactly
   -- the locked type.
-  for (thm, stmt) in lockedPairs do
+  for (thm, stmt, specMod) in lockedTriples do
     unless targets.contains thm do
       IO.eprintln s!"{thm}: proves locked {stmt} but is missing from AxiomCheck.lean"
       failed := true
     match env.find? stmt, env.getModuleIdxFor? stmt with
     | some (.defnInfo _), some idx =>
-      if env.header.moduleNames[idx.toNat]! != lockedSpecModule then
-        IO.eprintln s!"{stmt}: not declared in {lockedSpecModule}"
+      if env.header.moduleNames[idx.toNat]! != specMod then
+        IO.eprintln s!"{stmt}: not declared in {specMod}"
         failed := true
     | _, _ =>
-      IO.eprintln s!"{stmt}: not a definition imported from {lockedSpecModule}"
+      IO.eprintln s!"{stmt}: not a definition imported from {specMod}"
       failed := true
     match env.find? thm with
     | some (.thmInfo ti) =>
@@ -185,7 +206,7 @@ def main : IO UInt32 := do
         failed := true
     | _ => pure ()
   -- Non-vacuity: each locked statement of the form `P checker` (`P` declared in
-  -- the locked module, applied to one listed checker) needs an
+  -- a locked module, applied to one listed checker) needs an
   -- audited theorem with a conjunct `¬ P candidate` for another candidate.
   -- This checks the refutation exists and is kernel-checked; whether the
   -- candidate is the right permissive one is still for review.
@@ -196,9 +217,9 @@ def main : IO UInt32 := do
   let facts := audited.flatMap conjuncts
   let inSpec (n : Name) : Bool :=
     match env.getModuleIdxFor? n with
-    | some idx => env.header.moduleNames[idx.toNat]? == some lockedSpecModule
+    | some idx => lockedSpecModules.any (env.header.moduleNames[idx.toNat]? == some ·)
     | none => false
-  let bodies := lockedPairs.map fun (_, stmt) =>
+  let bodies := lockedTriples.map fun (_, stmt, _) =>
     (stmt, match env.find? stmt with
       | some (.defnInfo di) => some di.value
       | _ => none)

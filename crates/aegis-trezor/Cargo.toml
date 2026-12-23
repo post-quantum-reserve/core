@@ -1,0 +1,18 @@
+[package]
+name = "aegis-trezor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Aegis phone verifier: Trezor Codec v1 framing, enrollment, signing exchange and backup check (aegis/trezor/BRIEF.md), no_std and without any USB code"
+
+[dependencies]
+aegis-check = { path = "../aegis-check" }
+# Clears PIN entries. Already in the lock file through k256.
+zeroize = { version = "1", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+serde_json = "1"
+k256 = { version = "0.13", default-features = false, features = ["arithmetic", "ecdsa", "schnorr"] }
+sha2 = { version = "0.10", default-features = false }
+hmac = { version = "0.12", default-features = false }
