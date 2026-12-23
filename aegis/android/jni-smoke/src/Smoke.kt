@@ -64,7 +64,7 @@ fun main() {
     check(JSONObject(Native.appRelease(h, noAuth, "00".repeat(32), chain, 1_800_000_000)).getString("decision") == "HOLD", "unknown release holds")
     check(JSONObject(Native.appObserve(h, noAuth, chain, 1_800_000_000)).getString("result") == "ok", "observe")
     check(JSONObject(Native.appRedisplay(h, noAuth, "00".repeat(32), chain, 1_800_000_000)).getString("decision") == "HOLD", "unknown redisplay holds")
-    check(JSONObject(Native.appCheckSigned(h, noAuth, "00".repeat(32), psbt)).getString("decision") == "HOLD", "signed return for unknown txid holds")
+    check(JSONObject(Native.appCheckSigned(h, noAuth, "00".repeat(32), psbt, "", 1_800_000_000)).getString("decision") == "HOLD", "signed return for unknown txid holds")
     val rule = """{"kind":"payment_cap","value":100000}"""
     check(!Native.appLoosens(h, rule, 1_800_000_000, chain) && Native.appLoosens(h, """{"kind":"payment_cap","value":2000000000000}""", 1_800_000_000, chain), "which change is a loosening")
     check(!Native.appLoosens(0L, rule, 1_800_000_000, chain), "no answer from a closed app")
