@@ -1165,6 +1165,10 @@ impl App {
         let rule_now = now.min(chain.map_or(0, |c| c.chain.mtp));
         let r = match self.with_store(sink, rule_now, extras, |st, c| st.give_out(c, &account, &paid, clocks)) {
             Ok(r) => r,
+            // No server has a part in this one.
+            Err(StateError::NoReceiveAddress) if account.window.external == 0 => {
+                return json!({"result": "error", "error": "NoReceiveAddress", "message": describe::NO_RECEIVE_WINDOW})
+            }
             Err(e) => return state_err(e, n),
         };
         let Some(a) = address(n, &r.script) else {

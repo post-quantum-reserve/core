@@ -166,6 +166,7 @@ pub type aegis_jni::codec::R<T> = core::result::Result<T, alloc::string::String>
 pub mod aegis_jni::describe
 pub const aegis_jni::describe::GIVEN_BEFORE_NOTE: &str
 pub const aegis_jni::describe::NO_RECEIVE_ADDRESS: &str
+pub const aegis_jni::describe::NO_RECEIVE_WINDOW: &str
 pub const aegis_jni::describe::RECEIVE_COPY_NOTE: &str
 pub fn aegis_jni::describe::backup_advice(bool) -> &'static str
 pub fn aegis_jni::describe::backup_difference(aegis_check::backup::Difference, aegis_check::address::Network, &aegis_check::bip32::Enrollment, &aegis_check::bip32::Enrollment) -> alloc::string::String
