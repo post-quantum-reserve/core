@@ -154,7 +154,7 @@ impl Store for Sealed {
             .iter()
             .map(|a| extra(a, self.shown.contains(&a.txid)))
             .collect();
-        let written = ledger_encode(&approvals, &spent, &s.given_out, &extras, None, &[]);
+        let written = ledger_encode(&approvals, &spent, &s.given_out, &extras, None, &[], &[]);
         assert_eq!(ledger_decode(&written)?, (approvals, spent, s.given_out.clone(), extras));
         let config = Config::of(&None, s);
         assert_eq!(config_decode(&config_encode(&config))?, config);
@@ -257,7 +257,7 @@ fn stored_extra(x: &Value) -> Value {
 fn every_ledger_decode_case_replays() {
     let doc = document();
     let cases = array(&doc["persistence_traces"]["ledger_decode_cases"]);
-    assert_eq!(cases.len(), 48);
+    assert_eq!(cases.len(), 49);
     let mut accepted = 0;
     for case in cases {
         let name = &case["name"];
@@ -296,7 +296,7 @@ fn every_ledger_decode_case_replays() {
             .collect();
         assert_eq!(got, shown, "{name}: extras");
     }
-    assert_eq!(accepted, 13);
+    assert_eq!(accepted, 14);
 }
 
 // ------------------------------------------------------------ Owner authentication
@@ -332,7 +332,7 @@ fn every_commit_auth_case_replays() {
         .map(|c| record(&c["expect"]["approvals"][0]))
         .expect("a held record");
     assert_eq!(held.status, Status::Held);
-    let empty = ledger_encode(&[], &[], &[], &[], None, &[]);
+    let empty = ledger_encode(&[], &[], &[], &[], None, &[], &[]);
     for case in cases {
         let name = &case["name"];
         assert_eq!(case["rule_now"], 0, "{name}");

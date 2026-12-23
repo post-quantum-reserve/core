@@ -218,7 +218,7 @@ impl World {
     fn build_with(&self, p: &Payment) -> Result<Vec<u8>, BuildError> {
         let snap = self.snapshot();
         let account = self.account(&snap);
-        build_payment(&snap, &account, &self.state, NOW, p)
+        build_payment(&snap, &account, &self.state, NOW, p, &[])
     }
 
     fn build(&self, amount: u64, sat_per_kvb: u64) -> Result<Built, BuildError> {
@@ -802,7 +802,7 @@ fn change_goes_to_the_lowest_fresh_internal_address() {
     let mut wide = w.account(&snap);
     wide.keys = keys(w.kind).to_vec();
     assert_eq!(
-        build_payment(&snap, &wide, &w.state, NOW, &pay(50_000, TEN)),
+        build_payment(&snap, &wide, &w.state, NOW, &pay(50_000, TEN), &[]),
         Err(BuildError::NoFreshChange)
     );
     w.state.window.internal = 3;
@@ -842,7 +842,7 @@ fn requests_that_cannot_be_paid_are_refused() {
     let mut account = w.account(&snap);
     account.kind = ScriptKind::P2pkh;
     assert_eq!(
-        build_payment(&snap, &account, &w.state, NOW, &pay(50_000, TEN)),
+        build_payment(&snap, &account, &w.state, NOW, &pay(50_000, TEN), &[]),
         Err(BuildError::UnsupportedAccount)
     );
 }

@@ -2,12 +2,13 @@
 //! and the evidence (§5.6, §7). Amounts and addresses come from the finding
 //! itself; nothing is looked up from the wallet.
 
+use aegis_chain::payment::BuildError;
 use aegis_check::address::{address, grouped, Network};
 use aegis_check::backup::{path_text, Difference};
 use aegis_check::bip32::Enrollment;
 use aegis_check::psbt::Malformed;
 use aegis_check::rules::{Decision, Finding, OutPoint, ScriptKind, DAY};
-use aegis_check::signed::SignedFinding;
+use aegis_check::signed::{Earlier, SignedFinding};
 
 use crate::codec::txid_display;
 
@@ -146,6 +147,22 @@ pub fn backup_difference(d: Difference, n: Network, enrolled: &Enrollment, resto
     }
 }
 
+/// Why the phone built no payment (§3.5).
+pub fn build_error(e: &BuildError) -> String {
+    match e {
+        BuildError::UnsupportedAccount => "This account type cannot make payments on the phone.".into(),
+        BuildError::UnsupportedPayee => "Aegis cannot pay this address type.".into(),
+        BuildError::AmountBelowDust { minimum } => format!("The amount is too small for the network to relay. The least for this address is {minimum} sats."),
+        BuildError::NoFeeRate => "Enter a fee rate above zero.".into(),
+        BuildError::FeeRateOverCap { cap } => format!("The fee rate is above your cap of {cap} sat/vB."),
+        BuildError::Insufficient { short_by, committed: 0 } => format!("The confirmed coins the phone knows are {short_by} sats short of the amount and its fee."),
+        BuildError::Insufficient { short_by, committed } => format!("The free coins are {short_by} sats short of the amount and its fee. {committed} sats more are held back for payments you approved earlier."),
+        BuildError::OverFeeOrSizeLimit => "Your coins cover this payment, but not within your fee cap and the size a signer can take. Try a lower fee rate or a smaller amount.".into(),
+        BuildError::ChangeTooSmall => "What is left over is too small to return to you and too large to add to the fee. Change the amount a little, or lower the fee rate.".into(),
+        BuildError::NoFreshChange => "No unused change address is left. Sync again after your pending payments confirm, or use another server.".into(),
+    }
+}
+
 pub const NO_HISTORY: &str = "The wallet's history is not on the phone yet. Sync the chain first.";
 
 /// What key exposure means for the account's address type (§4.6).
@@ -159,7 +176,7 @@ pub fn exposure(kind: ScriptKind) -> &'static str {
 pub const SINGLE_WAY: &str = "Each address has a single way to spend, your account's key: the phone derived it with no script path.";
 
 /// A signed payment checked out, but the record of its keys (§4.6) was not saved.
-pub const KEYS_NOT_RECORDED: &str = "The phone could not save that this payment makes the keys of the addresses it spends from public. Until a sync shows the payment, the Exposed keys screen may count coins on them as not exposed.";
+pub const KEYS_NOT_RECORDED: &str = "The phone could not save that this payment makes the keys of the addresses it spends from public. Until a sync shows the payment, the Exposed keys screen may count coins on them as not exposed, and a signer that repeats a signature nonce of this payment may go unnoticed.";
 
 pub const EXPOSURE_LIMITS: &str = "This covers only what your server showed the phone, which can be incomplete. The phone cannot know whether a computer wallet, a server or another person holds this account's extended public key, which exposes every address in it.";
 
@@ -186,6 +203,26 @@ pub fn malformed(m: &Malformed) -> String {
     format!("The PSBT is malformed ({m:?}).")
 }
 
+/// What to do with a returned transaction that is not a MATCH. A repeated nonce
+/// means the signer itself is unsafe (§5.4 step 6), so it must not get the
+/// advice to sign another payment (§7 step 5).
+pub fn signed_advice(findings: &[SignedFinding]) -> &'static str {
+    if findings.iter().any(|f| matches!(f, SignedFinding::RepeatedNonce(_))) {
+        "Do not broadcast it."
+    } else {
+        "Do not broadcast it. If the signer returned a transaction other than the one you approved, spend the affected coins to one of your own addresses in a fresh, checked payment."
+    }
+}
+
+/// What the owner is told about a returned transaction, from a scan or over USB.
+pub fn signed_report(findings: &[SignedFinding]) -> serde_json::Value {
+    serde_json::json!({
+        "tampering": findings.iter().any(|f| f.is_tampering()),
+        "findings": findings.iter().map(signed).collect::<Vec<_>>(),
+        "advice": signed_advice(findings),
+    })
+}
+
 pub fn signed(f: &SignedFinding) -> String {
     use SignedFinding::*;
     match f {
@@ -209,4 +246,28 @@ pub fn signed(f: &SignedFinding) -> String {
         RepeatedNonce(i) => format!("Input {i} repeats a signature nonce. Stop using this signer and move your coins to a new seed on a different signer."),
         FeeOverCap { fee, cap } => format!("The fee of {fee} sats is above the cap of {cap} sats."),
     }
+}
+
+/// How far the nonces were compared with earlier signatures (§5.4 step 6).
+/// `old`: the last sync is over ten minutes old or did not cover the account.
+pub fn earlier(e: Option<Earlier>, old: bool) -> String {
+    let Some(e) = e else {
+        return "The signature nonces were compared only with payments that this phone checked before, because it has no synced history of the account. A signer that repeats a nonce from any other earlier payment would not be noticed. Sync the chain, then scan the signer's result again.".into();
+    };
+    let mut s = format!(
+        "The signature nonces were compared with {} earlier signature{} in the synced history and with the payments that this phone checked before. The server can leave payments out, so this does not prove that the signer never repeated one.",
+        e.compared,
+        if e.compared == 1 { "" } else { "s" },
+    );
+    if e.unverified > 0 {
+        s += &format!(
+            " Not compared: {} earlier spend{} of your coins without a signature that this phone can verify. That is normal for a Taproot payment made together with someone else. Otherwise the server may have changed the signature.",
+            e.unverified,
+            if e.unverified == 1 { "" } else { "s" },
+        );
+    }
+    if old {
+        s += " The history is out of date, so it may lack recent payments. Sync the chain, then scan the signer's result again.";
+    }
+    s
 }

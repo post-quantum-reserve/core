@@ -285,7 +285,7 @@ object Aegis {
 
     @Synchronized
     fun checkSigned(txid: String, returned: ByteArray): JSONObject =
-        ledger { h, s -> Native.appCheckSigned(h, s, txid, returned) }
+        ledger { h, s -> Native.appCheckSigned(h, s, txid, returned, chain.get() ?: "", now()) }
             .let { if (it.has("decision")) it else hold(it.optString("error", "internal error")) }
 
     /** A receive address (§4.4), recorded as given out before it is returned.
@@ -299,6 +299,18 @@ object Aegis {
         if (!ready()) return hold(RECOVERY)
         val c = chain.get() ?: return JSONObject().put("result", "error").put("error", "Sync the chain first, on the Chain and server screen.")
         return JSONObject(Native.appExposure(handle, c, now()))
+    }
+
+    /** The enrolled payee a scanned payment request names (§3.5). */
+    @Synchronized
+    fun payRequest(text: String): JSONObject = if (ready()) JSONObject(Native.appPayRequest(handle, text)) else hold(RECOVERY)
+
+    /** Build an unsigned payment on the phone (§3.5). It is not checked yet. */
+    @Synchronized
+    fun build(request: JSONObject): JSONObject {
+        if (!ready()) return hold(RECOVERY)
+        val c = chain.get() ?: return JSONObject().put("result", "error").put("error", "Sync the chain first, on the Chain and server screen.")
+        return JSONObject(Native.appBuild(handle, request.toString(), c, now()))
     }
 
     /** Forget a half-finished backup-check scan (§4.5). */

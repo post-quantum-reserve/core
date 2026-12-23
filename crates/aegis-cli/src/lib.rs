@@ -47,13 +47,15 @@ pub mod evidence;
 pub mod report;
 pub mod state_store;
 
+use std::borrow::Cow;
 use std::fs;
 use std::path::Path;
 
+use aegis_check::intake::without_account_xpub;
 use aegis_check::psbt::{self, decode, DecodeResult};
 use aegis_check::relay;
 use aegis_check::rules::{self, Context, Decision, OutPoint, Psbt, Txid};
-use aegis_check::signed::{check_signed, Approved};
+use aegis_check::signed::{check_signed, check_signed_with_history, Approved, Earlier};
 use aegis_check::state::{self, Confirmed, External};
 use aegis_check::summary::summarize;
 use aegis_check::tx::Tx;
@@ -305,6 +307,16 @@ fn stateful_external(loaded: &LoadedContext, st: &state::State) -> Result<Extern
     })
 }
 
+/// The PSBT as the checker reads it: without the enrolled account's own
+/// `GLOBAL_XPUB` (§5.1#7). A `keys` account has no xpub to compare it with, so
+/// its PSBTs are read as they are. Evidence keeps the original bytes.
+fn intake<'a>(loaded: &LoadedContext, bytes: &'a [u8]) -> Cow<'a, [u8]> {
+    match &loaded.enrollment {
+        Some(e) => without_account_xpub(e, bytes),
+        None => Cow::Borrowed(bytes),
+    }
+}
+
 fn collect_prev_txs(psbt_bytes: &[u8], extra: &[Tx]) -> Vec<Tx> {
     let mut all = Vec::new();
     if let Some(in_psbt) = psbt::non_witness_utxos(psbt_bytes) {
@@ -490,7 +502,7 @@ fn run_check(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, C
         Err(e) => return Err(e),
     };
 
-    match decode(&psbt_bytes) {
+    match decode(&intake(&loaded, &psbt_bytes)) {
         DecodeResult::Ok(psbt) => {
             let eff_ctx = effective_context_for_psbt_with_spends(
                 &loaded,
@@ -670,7 +682,7 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
         Err(e) => return Err(e),
     };
 
-    let psbt = match decode(&psbt_bytes) {
+    let psbt = match decode(&intake(&loaded, &psbt_bytes)) {
         DecodeResult::Ok(p) => p,
         DecodeResult::Malformed(m) => {
             let detail = malformed_detail(&m);
@@ -962,7 +974,7 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
         Err(e) => return Err(e),
     };
 
-    let psbt = match decode(&psbt_bytes) {
+    let psbt = match decode(&intake(&loaded, &psbt_bytes)) {
         DecodeResult::Ok(p) => p,
         DecodeResult::Malformed(m) => {
             return Ok(RunOutput {
@@ -1288,6 +1300,17 @@ fn run_sync_spends(args: &[String]) -> Result<RunOutput, CliError> {
     })
 }
 
+/// What a MATCH says about nonces repeated from earlier payments (§5.4 step 6).
+fn nonce_history_note(earlier: Option<Earlier>) -> String {
+    match earlier {
+        None => "note: signature nonces not compared with earlier payments (needs --electrum or --chain-cache)\n".into(),
+        Some(e) => format!(
+            "note: signature nonces compared with earlier payments the server showed ({} signatures compared, {} spends not comparable)\n",
+            e.compared, e.unverified
+        ),
+    }
+}
+
 fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, CliError> {
     let mut ev_warn = String::new();
     let mut context_path: Option<&str> = None;
@@ -1401,7 +1424,7 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
         Err(e) => return Err(e),
     };
 
-    let approved_psbt = match decode(&approved_bytes) {
+    let approved_psbt = match decode(&intake(&loaded, &approved_bytes)) {
         DecodeResult::Ok(p) => p,
         DecodeResult::Malformed(m) => {
             return Ok(RunOutput {
@@ -1516,7 +1539,13 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
         Err(e) => return Err(e),
     };
 
-    let sc = check_signed(&approved, &signed_bytes);
+    let sc = match &chain_res.snapshot {
+        Some(s) => {
+            check_signed_with_history(&approved, &signed_bytes, &[], Some(&s.earlier_spends()))
+        }
+        None => check_signed(&approved, &signed_bytes),
+    };
+    let history_note = nonce_history_note(sc.earlier);
     if sc.decision == Decision::Reject {
         if let Some(ev_path) = evidence_path {
             ev_warn = evidence_warning(export_postsign_evidence(
@@ -1570,14 +1599,14 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
                             Ok(RunOutput {
                                 exit_code: EXIT_MATCH,
                                 stdout: text.into_bytes(),
-                                stderr: format!("{}{ev_warn}", chain_res.warning),
+                                stderr: format!("{}{history_note}{ev_warn}", chain_res.warning),
                             })
                         } else {
                             Ok(RunOutput {
                                 exit_code: EXIT_MATCH,
                                 stdout: format!("{}\n", hex_encode(tx_bytes)).into_bytes(),
                                 stderr: format!(
-                                    "{}BROADCAST: {}\n",
+                                    "{}{history_note}BROADCAST: {}\n",
                                     chain_res.warning,
                                     format_display_txid(&txid)
                                 ),
@@ -1648,10 +1677,11 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
     if as_json {
         let txid = (sc.decision == Decision::Matched).then(|| approved.tx().txid());
         let text = render_signed_json(&sc, txid);
+        let note = txid.map_or("", |_| &history_note);
         return Ok(RunOutput {
             exit_code,
             stdout: text.into_bytes(),
-            stderr: format!("{}{ev_warn}", chain_res.warning),
+            stderr: format!("{}{note}{ev_warn}", chain_res.warning),
         });
     }
 
@@ -1659,7 +1689,7 @@ fn run_check_signed(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOu
         (Decision::Matched, Some(tx_bytes)) => Ok(RunOutput {
             exit_code: EXIT_MATCH,
             stdout: format!("{}\n", hex_encode(tx_bytes)).into_bytes(),
-            stderr: chain_res.warning,
+            stderr: chain_res.warning + &history_note,
         }),
         (d, _) => {
             let reasons: Vec<&str> = sc.findings.iter().map(signed_finding_tag).collect();

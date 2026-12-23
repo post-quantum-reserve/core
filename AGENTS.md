@@ -90,6 +90,12 @@ Maintainers do not review PRs with failing CI. Before opening a PR or marking it
    python3 scripts/public_api.py
    ```
    A difference fails CI. If the API change is intended, run it with `--bless`, commit the updated `public-api.txt` and say why in the PR description. A new `crates/aegis-*` library crate needs its snapshot in the same PR; a binary-only one is skipped and keeps none. CI runs main's copy of the checker on the PR tree. A PR that changes the checker or its pins needs a maintainer's `public-api-checker-approved` label for its own copy to run, and a counted maintainer pass on its head.
+6. **Gate G3e — Aegis Format & Clippy:** when touching `crates/aegis-*` or `crates/work-harness`, for each crate you changed:
+   ```bash
+   cargo +1.97.0 fmt -p <crate> --check
+   cargo +1.97.0 clippy -p <crate> --all-targets --locked -- -D warnings
+   ```
+   CI runs both with the Rust version pinned in the job's `RUSTUP_TOOLCHAIN` (install it with `rustup toolchain install 1.97.0 -c rustfmt,clippy`); a newer one can report other errors. `aegis-cli`, `aegis-jni` and `aegis-qr` are not formatted yet, so skip `cargo fmt` for them.
 
 ---
 

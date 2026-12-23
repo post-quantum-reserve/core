@@ -155,6 +155,12 @@ fn synced_chain_matches_the_model_and_the_app_reads_it() {
         .collect();
     assert!(!confirmed.is_empty());
     assert_eq!(Value::Array(got), Value::Array(confirmed));
+    // The model's one confirmed spend: the 100,000 on receive address 0, by the
+    // transaction that paid the 39,000 of change.
+    let paid = |sats: u64| want["funding"].as_array().unwrap().iter().find(|v| v["value"] == sats).unwrap();
+    let id = |v: &Value| txid_parse(v["txid"].as_str().unwrap()).unwrap();
+    let spent = OutPoint { txid: id(paid(100_000)), vout: 0 };
+    assert_eq!(c.spends, [(spent, id(paid(39_000)), paid(39_000)["confirmations"].as_u64().unwrap())]);
     // Every full transaction the wallet needs for NON_WITNESS_UTXO is there.
     for (o, _) in &c.chain.utxos {
         assert!(c.txs.iter().any(|t| t.txid() == o.txid));
@@ -375,6 +381,9 @@ fn exposed_keys_after_a_sync_match_the_hand_worked_history() {
     let t = now(&f);
     let r = sync(&mut Fake::new(&f, "A"), &plan(&a), &settings(), None, t);
     let c = a.chain(&r["chain"].to_string(), t).unwrap();
+    let s = c.snapshot(Network::Regtest).unwrap();
+    let spends = s.earlier_spends();
+    assert!(spends.len() == 1 && spends[0].confirmed, "the one spend, for §5.4 step 6");
     let v = a.exposure(&c, t);
     assert_eq!(v["exposed"], json!({"confirmed": "0", "leaving": "0", "arriving": "0"}), "{v}");
     assert_eq!(v["hidden"], json!({"confirmed": "1339000", "leaving": "0", "arriving": "1100000"}));

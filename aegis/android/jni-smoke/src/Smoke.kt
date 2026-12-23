@@ -64,7 +64,7 @@ fun main() {
     check(JSONObject(Native.appRelease(h, noAuth, "00".repeat(32), chain, 1_800_000_000)).getString("decision") == "HOLD", "unknown release holds")
     check(JSONObject(Native.appObserve(h, noAuth, chain, 1_800_000_000)).getString("result") == "ok", "observe")
     check(JSONObject(Native.appRedisplay(h, noAuth, "00".repeat(32), chain, 1_800_000_000)).getString("decision") == "HOLD", "unknown redisplay holds")
-    check(JSONObject(Native.appCheckSigned(h, noAuth, "00".repeat(32), psbt)).getString("decision") == "HOLD", "signed return for unknown txid holds")
+    check(JSONObject(Native.appCheckSigned(h, noAuth, "00".repeat(32), psbt, "", 1_800_000_000)).getString("decision") == "HOLD", "signed return for unknown txid holds")
     val rule = """{"kind":"payment_cap","value":100000}"""
     check(!Native.appLoosens(h, rule, 1_800_000_000, chain) && Native.appLoosens(h, """{"kind":"payment_cap","value":2000000000000}""", 1_800_000_000, chain), "which change is a loosening")
     check(!Native.appLoosens(0L, rule, 1_800_000_000, chain), "no answer from a closed app")
@@ -77,6 +77,9 @@ fun main() {
     check(first.getString("address") == "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu" && !first.isNull("sync_note"), "receive before a sync")
     check(JSONObject(Native.appReceive(h, auth, chain, 1_800_000_000)).getInt("index") == 1, "the next receive address")
     check(JSONObject(Native.appReceive(h, auth, "{bad json", 1_800_000_000)).getString("result") == "error", "bad chain JSON gives no address")
+    // Payments created on the phone.
+    check(JSONObject(Native.appPayRequest(h, "bitcoin:nonsense")).getString("result") == "error", "a bad payment request is an error")
+    check(JSONObject(Native.appBuild(h, "{}", chain, 1_800_000_000)).getString("result") == "error", "an empty payment is not built")
     // Exposed keys: only with the wallet's history, which this chain data lacks.
     check(JSONObject(Native.appExposure(h, chain, 1_800_000_000)).getString("error").contains("Sync the chain"), "no exposed-keys view without a history")
     // The backup check and the recovery card.
@@ -94,6 +97,7 @@ fun main() {
     check(JSONObject(Native.appView(h2, 1_800_000_000, 1_800_000_000)).getJSONArray("payees").length() == 0, "view shows payee removed")
     Native.appFree(h2)
     check(Native.appOpen("{\"v\":9}".toByteArray(), null) == 0L && Native.lastError().isNotEmpty(), "bad config refused: ${Native.lastError()}")
+    trezorSmoke()
     syncSmoke()
     println("ALL OK")
 }

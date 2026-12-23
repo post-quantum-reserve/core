@@ -22,7 +22,7 @@ Post-Quantum Reserve (PQR) is designed for long-term saving. The design uses has
 | **Signatures** | Hash-based `SLH-DSA-128s` across two hash families (SHA-2 and Keccak). No elliptic curves anywhere in consensus. |
 | **Blocks** | One block every 2 minutes, 2 MiB weight limit, ≈2 transactions/s `[estimate]`. The base layer is for settlement, not payments at scale. |
 | **Mining** | `SHA3-256` over `BLAKE3` of the block header ([`RFC-002`](./rfcs/002-proof-of-work.md)). |
-| **Verification** | Lean checks a legacy halving model. The [Testnet v0 schedule](./rfcs/specs/wave2-tier1-consensus.md) starts with zero subsidy at genesis and still needs its own proofs. See the [proof inventory](./lean/formalization.yaml). |
+| **Verification** | Lean proves the [Testnet v0 schedule](./rfcs/specs/wave2-tier1-consensus.md): nothing at genesis, and supply always below the cap. The Rust code is tested against that model, not proved. No node exists yet. See the [proof inventory](./lean/formalization.yaml). |
 | **After launch** | Frozen base layer: no admin keys, no governance, no upgrades by vote. |
 
 ## What It Is Not
@@ -61,7 +61,7 @@ Only the [Constitution](./CONSTITUTION.md) is fixed. Everything else is proposed
 
 | Package | Evidence and limits | Rust or benchmark checks |
 | --- | --- | --- |
-| [Monetary invariants](./lean/monetary-invariants) | Eight of nine statements are G1-locked. [`cumulative_block_supply_eq_partial`](./lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean) is outside the lock. The legacy model halves every 210,000 blocks and pays 50 PQR at height zero. The [abstract transition lemmas](./lean/monetary-invariants/MonetaryInvariants/MonetarySpec.lean) assume valid transitions or spend batches. They do not prove node enforcement. Merkle binding assumes an injective compression function. The toy samples do not verify [Rust’s leaf, node and padding tags](./crates/core-types/src/merkle.rs) (`0x00`, `0x01`, `0x02`). | [Rust](./crates/core-types/src/lib.rs) checks [legacy emission and toy Merkle samples](./vectors/verified_vectors.json). The three abstract transition lemmas have no corresponding differential vectors. |
+| [Monetary invariants](./lean/monetary-invariants) | [Ten G1-locked statements](./lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean) cover the Testnet v0 emission schedule over natural numbers. No theorem covers the Rust implementation. The [abstract transition lemmas](./lean/monetary-invariants/MonetaryInvariants/MonetarySpec.lean) assume valid transitions or spend batches. They do not prove node enforcement. Merkle binding assumes an injective compression function. The toy samples do not verify [Rust’s leaf, node and padding tags](./crates/core-types/src/merkle.rs) (`0x00`, `0x01`, `0x02`). | [Rust](./crates/core-types/tests/emission_vectors.rs) checks the [21 emission anchors](./vectors/emission_vectors.json) and a division-free form of the formula at more heights. [Rust](./crates/core-types/src/lib.rs) also checks [toy Merkle samples](./vectors/verified_vectors.json). The three abstract transition lemmas have no corresponding differential vectors. |
 | [Mersenne31](./lean/mersenne31) | Eight results with locked statements cover reduction below 2⁶² and ring laws including additive inverse. Multiplicative inversion is unproved. [Two further results](./lean/mersenne31/Mersenne31/FastReduce64.lean) cover three-fold reduction below 2⁶⁴ and agreement below 2⁶². Those two statements are outside the G1 lock. | [Rust](./crates/core-types/src/mersenne31.rs) checks [field operations and reduction samples](./vectors/mersenne31_vectors.json). The exported reduction inputs are below 2⁶². |
 | [Domain Merkle](./lean/domain-merkle) | Completeness, soundness and binding for the domain-separated verifier (`0x00`, `0x01`, `0x02` tags), with soundness and binding extracting a hash collision. G1-locked; not yet admitted to consensus. | [Rust](./crates/core-types/src/merkle.rs) replays [vectors](./vectors/domain_merkle_vectors.json) built with a toy hash. |
 | [Consensus rules](./lean/consensus-rules) | `AsertSpec`: timestamp, `n_bits` and ASERT difficulty statements over unbounded integers. G1-locked; not yet admitted to consensus. | [Rust](./crates/core-types/src/asert.rs) replays [sample vectors](./vectors/asert_vectors.json). |
@@ -106,7 +106,7 @@ cargo run --release -p pq-bench
 
 # Gate G2 — Lean 4 kernel builds, standard-axiom audits & Lean -> Rust vector diffs
 (cd lean/CoreLemmas && lake build && lake exe axioms)
-(cd lean/monetary-invariants && lake build && lake exe axioms && lake exe export-vectors | diff -u ../../vectors/verified_vectors.json -)
+(cd lean/monetary-invariants && lake build && lake exe axioms && lake exe export-vectors | diff -u ../../vectors/verified_vectors.json - && lake exe export-emission-vectors | diff -u ../../vectors/emission_vectors.json -)
 (cd lean/mersenne31 && lake build && lake exe axioms && lake exe export-vectors | diff -u ../../vectors/mersenne31_vectors.json -)
 (cd lean/open-challenges && lake build)
 ```

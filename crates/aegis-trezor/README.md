@@ -40,6 +40,6 @@ loop {
 
 - **A plan needs a permit.** `Plan::new` takes the `ShowQr` that `aegis-check` makes only after a MATCH and the owner's Confirm are durably recorded, so the approval counts as exposed before the device hears of the payment. It checks the MATCH again, derives every input and change path itself, and checks each previous transaction by hash.
 - **Replies depend on the plan and the request only.** Requests outside the plan, unlisted types and too many requests end the session.
-- **Only checked transactions come out.** `Event::Signed` carries the bytes that passed `aegis_check::signed::check_signed`.
+- **Only checked transactions come out.** `Event::Signed` carries the bytes that passed `aegis_check::signed::check_signed`. That compares signature nonces only inside the transaction. A caller that has the account's history should also run `check_signed_with_history` on the bytes, as the app does.
 - **The backup check cannot become a recovery.** The function that builds message 45 takes no arguments and has a constant body.
 - **No recovery word or passphrase passes through the phone.** PIN entries are cleared after use and never printed.

@@ -15,6 +15,34 @@ Clean-room, zero-dependency Rust simulation crate (`#![forbid(unsafe_code)]`) pr
 cargo test -p adversary-sim --locked
 cargo test -p adversary-sim --locked --release
 
-# Generate all A1/A2/A3 Markdown tables
+# Generate all A1/A2/A3 Markdown tables (default inputs)
 cargo run --release --locked -p adversary-sim
+
+# Emit all tables and [estimate]-tagged inputs as a single JSON document
+cargo run --release --locked -p adversary-sim -- --json
+
+# Re-run A1/A1b with input overrides
+cargo run --release --locked -p adversary-sim -- \
+  --json \
+  --block-time-secs 90 \
+  --usd-per-kwh 0.08 \
+  --gpu-usd-per-hr rtx4090=0.50 \
+  --gpu-usd-per-hr h100=2.50 \
+  --fpga-usd-per-hr vu13p=1.75
 ```
+
+## Command-Line Flags
+
+With no arguments, `adversary-sim` prints the Markdown tables using the built-in `[estimate]` parameters (`T = 120 s`, `$0.05/kWh`, and the reference 2026 hardware and link profiles).
+
+- `--json` — Print a single RFC 8259 JSON document containing `"schema": 1`, `"evidence_status"`, `"inputs"` (every parameter explicitly tagged `"status": "estimate"`), and one array per table (`a1_attack_cost`, `a1b_algorithm_sharing`, `a2a_single_side_liveness`, `a2b_partition_rejoin`, `a3a_differential_orphan`, `a3b_mempool_overlap_sweep`). Non-finite numbers (such as the `0 MW` peer ratios in `A1b`) are serialized as `null`, never `Infinity` or `NaN`.
+- `--block-time-secs <SECS>` (or `--block-time-secs=<SECS>`) — Override the block interval in seconds passed to the `A1` and `A1b` 6-block cost calculations. (`A2` uses `a2_partition::TARGET_SPACING_SECS = 120` internally, and `A3` sweeps fixed proportional `(T, B_max)` envelopes.)
+- `--usd-per-kwh <USD>` (or `--usd-per-kwh=<USD>`) — Override the industrial electricity price in USD/kWh passed to `A1` (owned-ASIC OPEX) and `A1b` (`2x` electricity hashprice proxy).
+- `--gpu-usd-per-hr <PROFILE>=<USD>` (also `<PROFILE> <USD>` or `<USD>`) — Override the hourly spot-rental price in USD/hour for a named GPU profile in `A1`:
+  - `rtx4090` (or `consumer-gpu`, or `"Consumer GPU (RTX 4090 spot) [est]"` — default when `<PROFILE>` is omitted)
+  - `h100` (or `datacenter-gpu`, or `"AI Datacenter GPU (H100/B200 spot) [est]"`)
+  May be passed more than once to override both GPU profiles.
+- `--fpga-usd-per-hr <PROFILE>=<USD>` (also `<PROFILE> <USD>` or `<USD>`) — Override the hourly spot-rental price in USD/hour for the named FPGA profile in `A1`:
+  - `vu13p` (or `fpga`, or `"FPGA (VU13P-class spot) [est]"` — default when `<PROFILE>` is omitted)
+
+All numeric overrides must be finite numbers strictly greater than `0`. Zero, negative, `NaN`, infinite, or unparsable values—as well as unknown profile names or unknown flags—are rejected with an error message on `stderr` and exit code `1`.
