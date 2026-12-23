@@ -98,7 +98,7 @@ Version 1 does not serve Suite and Live users who sign over USB with the compute
 
 ### 3.4 Trezor connected to the phone
 
-In version 1 the phone can be the Trezor's host: the owner plugs the Trezor into an Android phone with a USB cable. The phone sends the device only the approved transaction, which gives Relay-mode guarantees without a QR signer. Nothing here is built yet.
+In version 1 the phone can be the Trezor's host: the owner plugs the Trezor into an Android phone with a USB cable. The phone sends the device only the approved transaction, which gives Relay-mode guarantees without a QR signer. The library for this ([`aegis-trezor`](../crates/aegis-trezor/README.md)) is built but has not run against an emulator or a real Trezor. The Android part is not built.
 
 **Models.** All Trezor models can connect by USB. They differ in the protocol they speak.
 
