@@ -13,7 +13,7 @@ java { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaV
 // The app's own files, copied as-is so this test compiles what ships. Vault.kt
 // needs the Android Keystore, so src/Vault.kt stands in for it.
 val nativeKt = tasks.register<Sync>("nativeKt") {
-    from("../app/src/main/java/org/continuon/aegis") { include("Native.kt", "ElectrumLink.kt", "SealedFile.kt", "Aegis.kt", "ChainSync.kt") }
+    from("../app/src/main/java/org/continuon/aegis") { include("Native.kt", "ElectrumLink.kt", "SealedFile.kt", "Aegis.kt", "ChainSync.kt", "TrezorRun.kt") }
     into(layout.buildDirectory.dir("native"))
 }
 

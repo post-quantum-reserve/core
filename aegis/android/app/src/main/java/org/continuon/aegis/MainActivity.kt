@@ -61,6 +61,8 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
         }
         start()
+        // A session with a Trezor outlives a turned phone.
+        if (TrezorDesk.run != null && Aegis.ready()) go { trezor() }
         savedInstanceState?.getString(RECEIVING)?.let { s ->
             if (Aegis.ready()) go { received(Receiving(JSONObject(s), savedInstanceState.getBoolean(COMPARED))) }
         }
@@ -104,11 +106,13 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         stopMedia()
+        if (isFinishing) TrezorDesk.close()
         super.onDestroy()
     }
 
     @Deprecated("Screen stack predates OnBackInvokedCallback; fine for the debug app.")
     override fun onBackPressed() {
+        if (TrezorDesk.back()) return
         if (stack.size > 1) {
             stack.removeLast()
             show(stack.last())
@@ -257,7 +261,7 @@ class MainActivity : Activity() {
     }
 
     /** Run a config write behind a fresh authentication. */
-    private fun withAuth(title: String, op: (Long, Native.Sink) -> String, done: (JSONObject) -> Unit) {
+    internal fun withAuth(title: String, op: (Long, Native.Sink) -> String, done: (JSONObject) -> Unit) {
         val signer = try {
             Aegis.signer()
         } catch (e: Exception) {
@@ -365,7 +369,8 @@ class MainActivity : Activity() {
             text("To be paid, use an address from the Receive screen.", size = 13f)
             text("Re-enrolling needs an empty payee book and no approvals.")
         }
-        text("Paste or scan the account descriptor from your signer, with its key origin, for example wpkh([fingerprint/84h/0h/0h]xpub…).")
+        button("Read it from a Trezor (USB)") { go { trezorEnroll() } }
+        text("Or paste or scan the account descriptor from your signer, with its key origin, for example wpkh([fingerprint/84h/0h/0h]xpub…).")
         val desc = edit("wpkh([…/84h/0h/0h]xpub…)", initial, lines = 3)
         // Debug build: no real funds.
         val net = edit("Network: testnet, signet or regtest (no mainnet in this debug build)", "regtest")
@@ -951,7 +956,7 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------ Chain source (§5.5)
 
-    private fun network(): String? = Aegis.enrolledNetwork()
+    internal fun network(): String? = Aegis.enrolledNetwork()
 
     private fun chain(): Unit = page {
         title("Chain and server")

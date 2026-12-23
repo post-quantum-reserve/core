@@ -32,13 +32,32 @@ Each entry records the date, commit, tool, exact model, session ID and everythin
 | Tool and model | Claude Code (Claude Opus 5.6) |
 | Session | `session_012Ev8jssNd9t2XjY6m8UHF5`, a fresh session that did not write the brief |
 
-**Read:** the brief and this record; `one.json`, `fixture.json` and `three.json`, decoded with a throwaway script written from the brief; the [regtest harness README](../payments/experiments/regtest/README.md); parts of the [phone-verifier specification](../phone-verifier.md) and the [roadmap](../roadmap.md); `AGENTS.md`, `CONSTITUTION.md`, parts of `LESSONS.md` and its entries, and one repository skill; source and tests of `aegis-check`; the README of `aegis-qr`; and the project's private notes on working rules.
+**Read:** the brief and this record; `one.json`, `fixture.json` and `three.json`, decoded with a throwaway script written from the brief; the [regtest harness README](../payments/experiments/regtest/README.md); parts of the [phone-verifier specification](../phone-verifier.md) and the [roadmap](../roadmap.md); `AGENTS.md`, `CONSTITUTION.md`, parts of `LESSONS.md` and its entries, and one repository skill; source and tests of `aegis-check`; the README of `aegis-qr`; two reviews of #409 ([one](https://github.com/post-quantum-reserve/core/pull/409#pullrequestreview-6472408497) before `a88303b`, [one](https://github.com/post-quantum-reserve/core/pull/409#pullrequestreview-6472775906) of the final head); and the project's private notes on working rules.
 
 **Not opened or searched for:** Trezor's source code, `.proto` files, `trezorlib`, or any library or article that reproduces them; this repository's `wire.py`, `adapter.py` and `emulator.py`; and the harness's own provenance record.
 
 **Seen without asking.** Two private project notes that this session was told not to read were put into its context automatically, after it had read the brief and before it wrote any code. One is the plan for Trezor support in version 1: product decisions, licence findings, the state of this work, and a few protocol facts learned from Trezor's source. The other describes an experiment with Aegis code inside Trezor's GPL firmware: results, memory sizes, and some details of how that firmware works inside. Neither contains copied source code. The session used nothing from them in the crate.
 
 **What this cannot show.** The model's training data may include public Trezor code, and a session cannot inspect or rule that out. What can be checked is that each interface fact in the crate has a source in the brief. One was missing at first, the byte order of the master fingerprint. The session asked for it, wrote a guess marked as an assumption, and settled it from the amended brief (`36f4056`), not from a message.
+
+### 2. USB transport and enrollment in the Android app
+
+This is not a change to `crates/aegis-trezor`. It is the code around it: `crates/aegis-jni/src/trezor.rs`, the app's `TrezorUsb.kt`, `TrezorRun.kt` and `TrezorScreen.kt`, and a software Trezor for the tests (`SoftTrezor.kt`).
+
+| | |
+| --- | --- |
+| Date | 23 December 2026 |
+| Starting commit | `7e05eee` on `main`, brought up to `0c185ba`. The work is the commits of the pull request that adds this entry. |
+| Tool and model | Claude Code (Claude Opus 5.6) |
+| Session | `session_012Ev8jv6d9Cre91yDsdPCeY`, a fresh session that wrote neither the brief nor the crate |
+
+**Read:** the brief and this record; `aegis-trezor`, its tests and README; the phone-verifier specification and the roadmap; the app, its bridge and their tests; Android's own documentation of its USB host API; and the project's private notes on working rules.
+
+**Not opened or searched for:** Trezor's source code, `.proto` files or `trezorlib`; this repository's `wire.py`, `adapter.py` and `emulator.py`.
+
+**Seen without asking.** The same private note on Trezor support that entry 1 describes, which this session was told not to read, was put into its context automatically. It holds a few protocol facts learned from Trezor's source, and no source text. The session used nothing from it. The device identifiers, the interface and the packet size in `TrezorUsb.kt` come from brief §2, and the messages in `SoftTrezor.kt` from the brief's tables. What entry 1 says about training data applies here too.
+
+**Determination.** The one below names only `crates/aegis-trezor` as first merged. Whether this code needs its own is for the maintainer to decide.
 
 ## Third-party crates considered
 
