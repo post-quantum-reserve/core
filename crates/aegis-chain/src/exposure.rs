@@ -30,8 +30,9 @@ use crate::wallet::Snapshot;
 pub struct CoinAmounts {
     /// Confirmed coins that no known transaction spends.
     pub confirmed_unspent: Amount,
-    /// Confirmed coins spent only by an unconfirmed transaction, which remain
-    /// at risk until a spend confirms.
+    /// Coins spent only by an unconfirmed transaction, which remain at risk
+    /// until a spend confirms. Includes coins that are themselves unconfirmed,
+    /// which are only the server's word.
     pub pending_spend: Amount,
     /// Unconfirmed incoming coins that no known transaction spends (only the
     /// server's word).
@@ -122,7 +123,9 @@ fn mark_witness_keys<'a>(
 ///   the address, or
 /// * any input's witness in `snapshot.txs` holds a 33-byte compressed key
 ///   (`0x02` or `0x03` prefix) whose `HASH160` P2WPKH script equals the
-///   address (catching spends whose funding transaction the server omitted).
+///   address (catching a spend whose funding transaction the server omitted,
+///   when the scan keeps that spend: it must also pay an owner address or
+///   spend a known coin).
 pub fn address_exposures(snapshot: &Snapshot) -> Vec<AddressExposure> {
     let used_scripts: BTreeSet<&[u8]> = snapshot.used.iter().map(|u| u.script.as_slice()).collect();
 
@@ -188,14 +191,13 @@ pub fn address_exposures(snapshot: &Snapshot) -> Vec<AddressExposure> {
             (true, None) => {
                 entry.confirmed_unspent = entry.confirmed_unspent.saturating_add(val);
             }
-            (true, Some(SpendState::Unconfirmed)) => {
+            (_, Some(SpendState::Unconfirmed)) => {
                 entry.pending_spend = entry.pending_spend.saturating_add(val);
             }
-            (true, Some(SpendState::Confirmed)) => {}
+            (_, Some(SpendState::Confirmed)) => {}
             (false, None) => {
                 entry.unconfirmed_incoming = entry.unconfirmed_incoming.saturating_add(val);
             }
-            (false, Some(_)) => {}
         }
     }
 

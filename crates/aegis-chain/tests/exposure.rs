@@ -1,8 +1,10 @@
 //! Hand-worked exposure and leftover-coin calculations (`aegis/phone-verifier.md` §4.6).
 //!
-//! Expected keys and output scripts come from the published BIP 84 and BIP 86
-//! test vectors (2-clause BSD licence), and every coin total is worked out by
-//! hand in the test comments without calling the functions under test.
+//! Keys and output scripts `0/0`, `0/1` and `1/0` are the published BIP 84
+//! (CC0-1.0) and BIP 86 test vectors. The other BIP 84 account keys were derived
+//! from the same test mnemonic with a separate standard-library Python BIP 32
+//! script. Every coin total is worked out by hand in the test comments without
+//! calling the functions under test.
 
 use aegis_chain::exposure::{
     account_exposure, address_exposures, coins_left_behind, AccountExposure, AddressExposure,
@@ -74,7 +76,7 @@ fn make_snapshot(used: Vec<UsedScript>, txs: Vec<WalletTx>) -> Snapshot {
     }
 }
 
-// Published BIP 84 account 0 (`m/84'/0'/0'`, mnemonic "abandon ... about")
+// BIP 84 account 0 (`m/84'/0'/0'`, mnemonic "abandon ... about")
 // compressed keys and P2WPKH scripts (`0x0014 || HASH160(pubkey)`):
 // - 0/0 (`bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu`):
 //   pubkey = 0330d54fd0dd420a6e5f8d3624f5f3482cae350f79d5f0753bf5beef9c2d91af3c
@@ -91,6 +93,9 @@ fn make_snapshot(used: Vec<UsedScript>, txs: Vec<WalletTx>) -> Snapshot {
 // - 0/4:
 //   pubkey = 03995137c8eb3b223c904259e9b571a8939a0ec99b0717684c3936407ca8538c1b
 //   script = 0014d97cc009122c6ac9f405852249d8892b5037d07d
+// - 0/5:
+//   pubkey = 0284ae0efbe5cb35b24036d48d49d3c55a84fa75552bd162fc3a2a55e2997dd459
+//   script = 0014984420485959d0da23e7fe902bf315814cc7b64b
 // - 1/0 (`bc1q8c6fshw2dlwun7ekn9qwf37cu2rn755upcp6el`):
 //   pubkey = 03025324888e429ab8e3dbaf1f7802648b9cd01e9b418485c5fa4c1b9b5700e1a6
 //   script = 00143e34985dca6fddc9fb369940e4c7d8e2873f529c
@@ -106,6 +111,8 @@ const BIP84_E3_KEY: &str = "03de7490bcca92a2fb57d782c3fd60548ce3a842cad6f3a8d4e7
 const BIP84_E3_SCRIPT: &str = "001447e8cfa1e26ffc460468348a9cb218d0346a3778";
 const BIP84_E4_KEY: &str = "03995137c8eb3b223c904259e9b571a8939a0ec99b0717684c3936407ca8538c1b";
 const BIP84_E4_SCRIPT: &str = "0014d97cc009122c6ac9f405852249d8892b5037d07d";
+const BIP84_E5_KEY: &str = "0284ae0efbe5cb35b24036d48d49d3c55a84fa75552bd162fc3a2a55e2997dd459";
+const BIP84_E5_SCRIPT: &str = "0014984420485959d0da23e7fe902bf315814cc7b64b";
 const BIP84_I0_KEY: &str = "03025324888e429ab8e3dbaf1f7802648b9cd01e9b418485c5fa4c1b9b5700e1a6";
 const BIP84_I0_SCRIPT: &str = "00143e34985dca6fddc9fb369940e4c7d8e2873f529c";
 const BIP84_I1_SCRIPT: &str = "00144227d834f1aae95273f0c87495f4ff0cb3665452";
@@ -452,9 +459,9 @@ fn unconfirmed_incoming_spent_and_rbf_replaced_confirmed_spend() {
     // Additional edge cases worked out by hand:
     // - `0/0` receives an unconfirmed incoming coin (tx 1, 45_000 sats), and an
     //   unconfirmed child (tx 2) already spends (tx 1, vout 0).
-    //   -> `0/0`'s key is now public (spent by unconfirmed tx 2), and because
-    //      (tx 1, vout 0) is spent by a known tx, `unconfirmed_incoming` is 0
-    //      (and `pending_spend` is 0 because tx 1 was never confirmed).
+    //   -> `0/0`'s key is now public (spent by unconfirmed tx 2), and the coin is
+    //      at risk until tx 2 confirms: `pending_spend = 45_000`,
+    //      `unconfirmed_incoming = 0`.
     // - `0/1` receives a confirmed coin (tx 3, height 10, 65_000 sats) that is
     //   referenced by both an unconfirmed RBF attempt (tx 4) and a confirmed
     //   replacement (tx 5, height 11), in either order in `snapshot.txs`.
@@ -531,7 +538,11 @@ fn unconfirmed_incoming_spent_and_rbf_replaced_confirmed_spend() {
                 index: 0,
                 script: e0,
                 key_is_public: true,
-                amounts: CoinAmounts::default(),
+                amounts: CoinAmounts {
+                    confirmed_unspent: 0,
+                    pending_spend: 45_000,
+                    unconfirmed_incoming: 0,
+                },
             },
             AddressExposure {
                 chain: Chain::External,
@@ -541,6 +552,50 @@ fn unconfirmed_incoming_spent_and_rbf_replaced_confirmed_spend() {
                 amounts: CoinAmounts::default(),
             },
         ]
+    );
+}
+
+#[test]
+fn hidden_funding_spend_is_found_by_a_key_starting_with_02() {
+    // The server left out the transaction that paid `0/5` before. Tx 1 (height 10)
+    // pays `0/5` 20_000 sats. Tx 2 (height 11) spends the missing coin with 0/5's
+    // key, which starts with 0x02, in its witness.
+    // -> the key is public and 20_000 sats sit behind it.
+    let e5 = hex(BIP84_E5_SCRIPT);
+    let missing = OutPoint {
+        txid: txid_tag(0xfe),
+        vout: 0,
+    };
+    let snap = make_snapshot(
+        vec![UsedScript {
+            chain: Chain::External,
+            index: 5,
+            script: e5.clone(),
+            confirmed: true,
+        }],
+        vec![
+            make_wtx(1, Some(10), vec![], vec![(20_000, e5.clone())]),
+            make_wtx(
+                2,
+                Some(11),
+                vec![(missing, vec![vec![0x30; 71], hex(BIP84_E5_KEY)])],
+                vec![(9_000, hex(FOREIGN_SCRIPT))],
+            ),
+        ],
+    );
+    assert_eq!(
+        address_exposures(&snap),
+        vec![AddressExposure {
+            chain: Chain::External,
+            index: 5,
+            script: e5,
+            key_is_public: true,
+            amounts: CoinAmounts {
+                confirmed_unspent: 20_000,
+                pending_spend: 0,
+                unconfirmed_incoming: 0,
+            },
+        }]
     );
 }
 
