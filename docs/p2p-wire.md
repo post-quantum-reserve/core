@@ -341,7 +341,7 @@ Rules:
 
 - The list has at least five seeds, in different address groups (section 10.1) and run by different operators who expect to keep their addresses. Each entry holds the IP address, the port, the seed's operator and its network number (ASN). The list carries its date.
 - During its first sync, a node keeps outbound connections to listed seeds of at least three different operators. Three address groups are not enough, because one bad seed can hand out addresses in many groups. After the first sync it may replace these connections, so that seeds keep free slots.
-- For its other outbound connections, a node first picks a source at random, each with the same chance: the list, or a peer that the node chose itself and that sent it addresses. Then it picks an address from that source. An address that came only from inbound peers goes into the address table (section 10.1), but those peers are not a source of their own. Otherwise an attacker could buy chances by opening connections.
+- For its other outbound connections, a node first picks a source at random, each with the same chance: the list, the address table (section 10.1), or a connected peer that the node chose itself and that sent it addresses. Then it picks an address from that source. An address from an inbound peer can be picked only through the table, which limits how much one group of senders can fill. Otherwise an attacker could buy chances by opening connections.
 - A node never drops the entries of its list. When no new block arrives for 30 minutes, it tries them again before any other address (section 10.1).
 
 These connections are not authenticated. Someone who controls all of a node's traffic can pretend to be every seed, which is why section 10.2 has warnings.
@@ -385,7 +385,7 @@ So once its first sync has ended, a node warns its operator while any of these i
 
 - Blocks are slow in the first days, so the age warning fires honestly, about 4 times in the simulated launch. Gaps of more than 2 hours are normal then too, in 8% of launches at the expected hashrate and in 88% at half of it. The gap warning skips those heights, and never fired in 200 launches each at a tenth of the expected hashrate or more `[estimate]`.
 - With a start 10 times too hard, the difficulty warning cannot fire on any chain before day 12.6, because a target at most doubles every two days `[computed]`. Until then, and until the gap warning starts, a node has little protection against a hidden chain.
-- If the real hashrate is an eighth of the expected one or less, an honest chain sets off the difficulty warning for good, from about day 25 at an eighth and day 17 at a tenth `[estimate]`. A release with a later reference block ends that.
+- If the real hashrate is an eighth of the expected one or less, an honest chain sets off the difficulty warning: at an eighth it is on about half of the time from about day 25, and at a tenth it stays on from about day 17 `[estimate]`. A release with a later reference block ends that.
 
 A warning never rejects or delays a block, never disconnects a peer and never changes which chain is best. A node exposes the active warnings as one status value, so that wallets and exchanges can pause payments. It always shows the height, ID, timestamp and total work of its newest block, so that people can compare them over another route. On a test network, nothing pauses by default.
 
@@ -396,7 +396,7 @@ A warning never rejects or delays a block, never disconnects a peer and never ch
 | Without the gap warning | 1.0 | 1.6 | 4.6 | 13 | 77 | At most about 260 |
 | With it | 1.0 | 5.6 | 20 | 35 | 101 | At most about 300 |
 
-Such a chain can hide at most about 6 days of blocks. The first false block always costs one real block, so the warnings do not replace waiting for an amount of work that fits the payment.
+If the real difficulty has risen in the last week, these costs fall, to about half for 100 false blocks after a fourfold rise `[computed]`. Such a chain can hide at most about 6 days of blocks. The first false block always costs one real block, so the warnings do not replace waiting for an amount of work that fits the payment.
 
 **False alarms.** Simulated for 60 days after the hashrate of an honest chain falls and stays down, 400 runs each `[estimate]`:
 
@@ -410,7 +410,7 @@ Such a chain can hide at most about 6 days of blocks. The first false block alwa
 
 On a small testnet, one large miner leaving can cause the last two rows. The gap warning then stays on until 10,080 more blocks have passed, about 14 days at normal spacing, and the difficulty warning until the hashrate recovers or a release has a later reference block.
 
-**Limits.** When the lowest target is 2²⁴⁹ or more, the difficulty warning can never fire, because no target exceeds 2²⁵². The warnings also do not stop an attacker who cuts a node off and has a good part of the real hashrate. An attacker with 10% who starts at the real tip sets off the age warning after about 5 hours. If they first hide 2 to 4 days of blocks, which takes 6 to 9 hours of their own mining without a long gap, they stay silent for 5 to 8 days. With 20% from the real tip, nothing fired in a typical run of 120 days `[estimate]`.
+**Limits.** When the lowest target is 2²⁴⁹ or more, the difficulty warning can never fire, because no target exceeds 2²⁵². The warnings also do not stop an attacker who cuts a node off and has a good part of the real hashrate. An attacker with 10% who starts at the real tip sets off the age warning after about 5 hours, or 12 hours if they date every block 900 s ahead, as wave 2 §3.4 allows. If they first hide 2 to 4 days of blocks, which takes 6 to 9 hours of their own mining without a long gap, they stay silent for 5 to 8 days. With 20% from the real tip, nothing fired in a typical run of 120 days `[estimate]`.
 
 ## 11. Limits for untrusted peers
 
