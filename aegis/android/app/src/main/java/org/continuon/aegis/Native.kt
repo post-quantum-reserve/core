@@ -61,6 +61,7 @@ object Native {
     @JvmStatic external fun appLoosens(h: Long, setting: String, now: Long, chain: String): Boolean
     /** Each call may use up an address (§4.4): call it only when the owner asks for one. */
     @JvmStatic external fun appReceive(h: Long, sink: Sink, chain: String, now: Long): String
+    @JvmStatic external fun appEnrollFrame(h: Long, frame: String): String
     @JvmStatic external fun appExposure(h: Long, chain: String, now: Long): String
     @JvmStatic external fun appPayRequest(h: Long, text: String): String
     @JvmStatic external fun appBuild(h: Long, request: String, chain: String, now: Long): String

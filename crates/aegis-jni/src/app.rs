@@ -24,7 +24,7 @@ use aegis_check::bip32::{p2wpkh_script, Enrollment, Xpub};
 use aegis_check::intake::without_account_xpub;
 use aegis_check::psbt::{decode, DecodeResult};
 use aegis_check::relay::rebuild_bytes;
-use aegis_qr::account::{AccountProgress, AccountScanner, AccountScript, EnrolledAccount};
+use aegis_qr::account::{bare_key_script, base58check_encode, AccountProgress, AccountScanner, AccountScript, EnrolledAccount};
 use aegis_qr::bbqr::{is_bbqr, BbqrDecoder, BbqrError};
 use aegis_qr::ur::UrEncoder;
 use aegis_qr::MAX_MESSAGE_LEN;
@@ -85,7 +85,8 @@ pub struct App {
     /// oldest first and kept for good, also when another account is enrolled.
     /// No check reads it.
     pub public_keys: Vec<Bytes>,
-    /// The spare signer's account QR, as far as it has been scanned.
+    /// The account QR being scanned, for enrollment or the backup check, as
+    /// far as it has been read.
     backup_scan: AccountScanner,
     backup_text: BbqrDecoder,
     /// The config exactly as last written, and its bytes. A write whose config
@@ -241,7 +242,10 @@ fn read_descriptor_tail(d: &str) -> R<(Enrollment, Tail)> {
         }
         None => d,
     };
-    let (kind, inner, close) = if let Some(r) = d.strip_prefix("wpkh(") {
+    let (kind, inner, close) = if let Some(script) = bare_key_script(d) {
+        // A bare key expression, as SeedSigner and Krux show an account.
+        (script_kind_of(script), d, "")
+    } else if let Some(r) = d.strip_prefix("wpkh(") {
         (ScriptKind::P2wpkh, r, ")")
     } else if let Some(r) = d.strip_prefix("tr(") {
         (ScriptKind::P2tr, r, ")")
@@ -339,6 +343,61 @@ fn read_backup_text(text: &str) -> R<Vec<Enrollment>> {
     Ok(vec![e])
 }
 
+fn script_kind_of(s: AccountScript) -> ScriptKind {
+    match s {
+        AccountScript::P2wpkh => ScriptKind::P2wpkh,
+        AccountScript::P2tr => ScriptKind::P2tr,
+        AccountScript::P2shP2wpkh => ScriptKind::P2sh,
+        AccountScript::P2pkh => ScriptKind::P2pkh,
+    }
+}
+
+/// The account as one descriptor line for the Account screen, or `None` for a
+/// script type version 1 does not support. Saving it checks the rest.
+fn enrollable(e: &Enrollment) -> Option<String> {
+    let wrap = match e.kind {
+        ScriptKind::P2wpkh => "wpkh",
+        ScriptKind::P2tr => "tr",
+        _ => return None,
+    };
+    let x = &e.xpub;
+    let mut raw = x.version.to_vec();
+    raw.push(x.depth);
+    raw.extend_from_slice(&x.parent_fingerprint);
+    raw.extend_from_slice(&x.child_number.to_be_bytes());
+    raw.extend_from_slice(&x.chain_code);
+    raw.extend_from_slice(&x.key);
+    let mut origin = hex(&e.fingerprint);
+    for step in &e.account_path {
+        // Both readers accept hardened steps only.
+        origin.push_str(&format!("/{}h", step & !H));
+    }
+    Some(format!("{wrap}([{origin}]{})", base58check_encode(&raw)))
+}
+
+/// One frame of an account shown by a signer or wallet.
+enum AccountFrame {
+    Incomplete { received: usize, expected: Option<usize> },
+    /// Not an account this app reads, with a reason that repeats nothing scanned.
+    Unread(Option<String>),
+    Accounts(Vec<Enrollment>),
+}
+
+impl AccountFrame {
+    /// The scanner's answer to a frame that gave no account yet.
+    fn answer(self) -> Value {
+        match self {
+            AccountFrame::Incomplete { received, expected } => {
+                json!({"state": "incomplete", "received": received, "expected": expected})
+            }
+            AccountFrame::Unread(Some(e)) => json!({"state": "error", "error": format!("{UNREAD} ({e}).")}),
+            _ => json!({"state": "error", "error": format!("{UNREAD}.")}),
+        }
+    }
+}
+
+const UNREAD: &str = "Aegis could not read an account from this code";
+
 /// Every account in a signer's export, supported by version 1 or not, so a
 /// restore of another script type is named instead of refused (§4.5).
 fn restored_accounts(a: &EnrolledAccount) -> R<Vec<Enrollment>> {
@@ -346,12 +405,7 @@ fn restored_accounts(a: &EnrolledAccount) -> R<Vec<Enrollment>> {
         .iter()
         .map(|d| {
             Ok(Enrollment {
-                kind: match d.script {
-                    AccountScript::P2wpkh => ScriptKind::P2wpkh,
-                    AccountScript::P2tr => ScriptKind::P2tr,
-                    AccountScript::P2shP2wpkh => ScriptKind::P2sh,
-                    AccountScript::P2pkh => ScriptKind::P2pkh,
-                },
+                kind: script_kind_of(d.script),
                 xpub: Xpub::parse(&d.xpub).map_err(|e| format!("Bad extended key: {e:?}"))?,
                 fingerprint: d.master_fingerprint,
                 account_path: d.account_path.clone(),
@@ -770,6 +824,72 @@ impl App {
         self.backup_text = BbqrDecoder::for_text();
     }
 
+    /// Read one QR frame of an account: a UR export in one or many frames, or
+    /// descriptor text (one line, or separate `/0/*` and `/1/*` lines) from a
+    /// plain QR or a BBQr `U` series. After a complete one the next frame
+    /// starts a new scan.
+    fn account_frame(&mut self, frame: &str) -> AccountFrame {
+        let trimmed = frame.trim();
+        let is_ur = trimmed.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("ur:"));
+        let read = if is_ur {
+            self.backup_text = BbqrDecoder::for_text();
+            match self.backup_scan.receive(frame) {
+                Ok(AccountProgress::Incomplete { received, expected }) => {
+                    return AccountFrame::Incomplete { received, expected };
+                }
+                Ok(AccountProgress::Complete(a)) => restored_accounts(&a),
+                Err(e) => return AccountFrame::Unread(Some(format!("{e:?}"))),
+            }
+        } else if is_bbqr(trimmed) {
+            self.backup_scan.reset();
+            match self.backup_text.receive(trimmed) {
+                Ok(()) => match self.backup_text.result() {
+                    None => {
+                        let (received, expected) = match self.backup_text.progress() {
+                            Some((r, e)) => (r, Some(e)),
+                            None => (0, None),
+                        };
+                        return AccountFrame::Incomplete { received, expected };
+                    }
+                    Some((_, bytes)) => core::str::from_utf8(bytes)
+                        .map_err(|_| "Not UTF-8.".into())
+                        .and_then(read_backup_text),
+                },
+                Err(e) => {
+                    if e == BbqrError::Mismatch {
+                        self.backup_text = BbqrDecoder::for_text();
+                    }
+                    return AccountFrame::Unread(Some(format!("{e:?}")));
+                }
+            }
+        } else {
+            read_backup_text(frame)
+        };
+        self.backup_reset();
+        match read {
+            Ok(a) => AccountFrame::Accounts(a),
+            // The readers' own errors can quote the text, so they are dropped.
+            Err(_) => AccountFrame::Unread(None),
+        }
+    }
+
+    /// Feed one QR frame of the account to enroll (§4.1). Answers in the
+    /// scanner's shape: `{"state": "incomplete", "received", "expected"}`,
+    /// `{"state": "error", "error"}`, or `{"state": "complete",
+    /// "descriptors": […]}` with one line per account version 1 supports.
+    /// Changes nothing: the owner picks one and saves it with an unlock.
+    pub fn enroll_frame(&mut self, frame: &str) -> Value {
+        let accounts = match self.account_frame(frame) {
+            AccountFrame::Accounts(a) => a,
+            other => return other.answer(),
+        };
+        let descriptors: Vec<String> = accounts.iter().filter_map(enrollable).collect();
+        if descriptors.is_empty() {
+            return json!({"state": "error", "error": "This account's address type is not supported. Show the Native SegWit (84h) or Taproot (86h) account"});
+        }
+        json!({"state": "complete", "descriptors": descriptors})
+    }
+
     /// Feed one QR frame of the account that the owner's spare signer shows
     /// after restoring the backup on it. Answers in the scanner's shape:
     /// `{"state": "incomplete", "received", "expected"}`, `{"state": "error",
@@ -786,56 +906,10 @@ impl App {
         let Some(enrolled) = self.enrollment.clone() else {
             return error("Enroll an account first.".into());
         };
-        const UNREAD: &str = "Aegis could not read an account from this code";
-        let trimmed = frame.trim();
-        let is_ur = trimmed.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("ur:"));
-        let restored = if is_ur {
-            self.backup_text = BbqrDecoder::for_text();
-            match self.backup_scan.receive(frame) {
-                Ok(AccountProgress::Incomplete { received, expected }) => {
-                    return json!({"state": "incomplete", "received": received, "expected": expected});
-                }
-                Ok(AccountProgress::Complete(a)) => {
-                    self.backup_scan.reset();
-                    restored_accounts(&a)
-                }
-                Err(e) => return error(format!("{UNREAD} ({e:?}).")),
-            }
-        } else if is_bbqr(trimmed) {
-            self.backup_scan.reset();
-            match self.backup_text.receive(trimmed) {
-                Ok(()) => match self.backup_text.result() {
-                    None => {
-                        let (received, expected) = match self.backup_text.progress() {
-                            Some((r, e)) => (r, Some(e)),
-                            None => (0, None),
-                        };
-                        return json!({"state": "incomplete", "received": received, "expected": expected});
-                    }
-                    Some((_, bytes)) => {
-                        let bytes = bytes.clone();
-                        self.backup_text = BbqrDecoder::for_text();
-                        core::str::from_utf8(&bytes)
-                            .map_err(|_| "Not UTF-8.".into())
-                            .and_then(read_backup_text)
-                    }
-                },
-                Err(e) => {
-                    if e == BbqrError::Mismatch {
-                        self.backup_text = BbqrDecoder::for_text();
-                    }
-                    return error(format!("{UNREAD} ({e:?})."));
-                }
-            }
-        } else {
-            self.backup_reset();
-            read_backup_text(frame)
+        let restored = match self.account_frame(frame) {
+            AccountFrame::Accounts(a) => a,
+            other => return other.answer(),
         };
-        let Ok(restored) = restored else {
-            return error(format!("{UNREAD}."));
-        };
-        // The next frame starts a new check.
-        self.backup_reset();
         let n = self.network();
         let differences = match compare(n, &enrolled, &restored) {
             Ok(Outcome::Pass) => Vec::new(),

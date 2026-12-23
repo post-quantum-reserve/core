@@ -384,13 +384,11 @@ class MainActivity : Activity() {
             text("Re-enrolling needs an empty payee book and no approvals.")
         }
         button("Read it from a Trezor (USB)") { go { trezorEnroll() } }
-        text("Or paste or scan the account descriptor from your signer, with its key origin, for example wpkh([fingerprint/84h/0h/0h]xpub…).")
+        text("Or scan the account from your signer (its xpub export), or paste its descriptor with the key origin, for example wpkh([fingerprint/84h/0h/0h]xpub…).")
         val desc = edit("wpkh([…/84h/0h/0h]xpub…)", initial, lines = 3)
         // Debug build: no real funds.
         val net = edit("Network: testnet, signet or regtest (no mainnet in this debug build)", "regtest")
-        button("Scan descriptor QR") {
-            go { scan(Purpose.Text { s -> stack.removeLast(); show { enroll(s) } }) }
-        }
+        button("Scan account QR") { go { scan(Purpose.Account) } }
         button("Save (needs unlock)") {
             val d = desc.text.toString()
             val n = net.text.toString().trim()
@@ -401,11 +399,26 @@ class MainActivity : Activity() {
         }
     }
 
+    /** A signer that shows several accounts in one code: the owner picks. */
+    private fun chooseAccount(found: List<String>): Unit = page {
+        title("Which account?")
+        text("The signer showed more than one account. Pick the one your wallet uses.")
+        for (d in found) {
+            button(if (d.startsWith("tr(")) "Taproot (P2TR)" else "Native SegWit (P2WPKH)") {
+                stack.removeLast()
+                replace { enroll(d) }
+            }
+            text(d, mono = true, size = 12f)
+        }
+    }
+
     // ------------------------------------------------------------ Scanning
 
     internal sealed class Purpose {
         object Psbt : Purpose()
         class Signed(val txid: String) : Purpose()
+        /** The account to enroll (§4.1). */
+        object Account : Purpose()
         /** The account a restored spare signer shows (§4.5). */
         object Backup : Purpose()
         class Text(val got: (String) -> Unit) : Purpose()
@@ -423,16 +436,18 @@ class MainActivity : Activity() {
             when (purpose) {
                 is Purpose.Psbt -> "Scan the wallet's PSBT"
                 is Purpose.Signed -> "Scan the signer's result"
+                is Purpose.Account -> "Scan the signer's account"
                 is Purpose.Backup -> "Scan the spare signer's account"
                 is Purpose.Text -> "Scan a QR code"
             }
         )
+        val account = purpose is Purpose.Account || purpose is Purpose.Backup
         val status = ui.text("Point the camera at the QR code.")
         val tex = TextureView(this)
         ui.add(tex, ui.dp(420))
         when (purpose) {
             is Purpose.Psbt, is Purpose.Signed -> scanner = Native.scannerNew()
-            is Purpose.Backup -> Aegis.backupReset()
+            is Purpose.Account, is Purpose.Backup -> Aegis.accountScanReset()
             is Purpose.Text -> {}
         }
         ui.button("Start again") {
@@ -440,7 +455,7 @@ class MainActivity : Activity() {
                 Native.scannerFree(scanner)
                 scanner = Native.scannerNew()
             }
-            if (purpose is Purpose.Backup) Aegis.backupReset()
+            if (account) Aegis.accountScanReset()
             camera?.resetLast()
             // A completed scan of the wrong kind stopped the camera.
             camera?.let { if (!it.running()) it.start() }
@@ -454,14 +469,27 @@ class MainActivity : Activity() {
                 return@CameraScanner
             }
             // A frame queued before the screen closed the scanner is dropped.
-            if (purpose !is Purpose.Backup && scanner == 0L) return@CameraScanner
-            val r = if (purpose is Purpose.Backup) Aegis.backupFrame(frame) else JSONObject(Native.scannerReceive(scanner, frame))
+            if (!account && scanner == 0L) return@CameraScanner
+            val r = when (purpose) {
+                is Purpose.Account -> Aegis.enrollFrame(frame)
+                is Purpose.Backup -> Aegis.backupFrame(frame)
+                else -> JSONObject(Native.scannerReceive(scanner, frame))
+            }
             when (r.getString("state")) {
                 "incomplete" -> status.text = "Received ${r.getInt("received")}" +
                     (if (r.isNull("expected")) "" else " of ${r.getInt("expected")}") + " parts…"
-                "error" -> status.text = "Frame refused: ${r.getString("error")}. Keep scanning, or start again."
+                "error" -> status.text = "Frame refused: ${r.getString("error").trimEnd('.')}. Keep scanning, or start again."
                 "complete" -> if (purpose is Purpose.Backup) {
                     replace { backupResult(r) }
+                } else if (purpose is Purpose.Account) {
+                    camera?.stop()
+                    val found = r.getJSONArray("descriptors")
+                    if (found.length() == 1) {
+                        stack.removeLast()
+                        replace { enroll(found.getString(0)) }
+                    } else {
+                        replace { chooseAccount(List(found.length()) { found.getString(it) }) }
+                    }
                 } else {
                     val bytes = unhex(r.getString("hex"))
                     camera?.stop()

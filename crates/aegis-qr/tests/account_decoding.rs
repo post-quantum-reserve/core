@@ -1883,19 +1883,27 @@ fn v2_descriptors_account_bundles_and_children_templates_enforce_strict_invarian
         Err(AccountError::UnsupportedDescriptor)
     );
 
-    let mut v1_missing_308 = Vec::new();
-    write_map_head(&mut v1_missing_308, 2);
-    write_uint(&mut v1_missing_308, 1);
-    write_uint(&mut v1_missing_308, 0x37b5_eed4);
-    write_uint(&mut v1_missing_308, 2);
-    write_array_head(&mut v1_missing_308, 1);
-    write_tag(&mut v1_missing_308, 404);
-    write_tag(&mut v1_missing_308, 303);
-    v1_missing_308.extend_from_slice(&hd_84);
-    assert_eq!(
-        decode_single_account(&ur::encode_single("crypto-account", &v1_missing_308)),
-        Err(AccountError::UnexpectedTag)
-    );
+    // SeedSigner leaves out the tag 308 that BCR-2020-015 puts around each
+    // output. Both forms give the same account; a repeated tag is refused.
+    let v1_account = |tags_308: usize| {
+        let mut b = Vec::new();
+        write_map_head(&mut b, 2);
+        write_uint(&mut b, 1);
+        write_uint(&mut b, 0x37b5_eed4);
+        write_uint(&mut b, 2);
+        write_array_head(&mut b, 1);
+        for _ in 0..tags_308 {
+            write_tag(&mut b, 308);
+        }
+        write_tag(&mut b, 404);
+        write_tag(&mut b, 303);
+        b.extend_from_slice(&hd_84);
+        decode_single_account(&ur::encode_single("crypto-account", &b))
+    };
+    let tagged = v1_account(1).expect("BCR-2020-015 form");
+    assert_eq!(tagged.descriptors[0].script, AccountScript::P2wpkh);
+    assert_eq!(v1_account(0), Ok(tagged));
+    assert_eq!(v1_account(2), Err(AccountError::UnexpectedTag));
 
     // Every single-field deviation from `[0,1]/*` or `<0;1>/*` in `hdkey.children` is refused.
     let pubkey = sec2_generator_compressed(0x02);

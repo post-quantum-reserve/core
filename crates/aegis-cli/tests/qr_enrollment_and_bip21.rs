@@ -908,3 +908,43 @@ fn cli_base58check_and_segwit_decoding_matches_aegis_check_kats() {
         expected_v1
     );
 }
+
+/// Exports read from the screens of real signers and Sparrow (recorded, see
+/// the file's `source`), as a context's account. The CLI takes a UR or one
+/// descriptor line; two-line and BBQr exports are read by the app only.
+#[test]
+fn real_signer_exports_enroll_the_same_account() {
+    let doc: Value = serde_json::from_str(&data_file("signer_accounts.json")).expect("json");
+    let sparrow: Value = serde_json::from_str(&data_file("sparrow_payments.json")).expect("json");
+    let mut read = 0;
+    for e in doc["exports"].as_array().expect("exports") {
+        let frames = e["frames"].as_array().expect("frames");
+        let first = frames[0].as_str().expect("frame");
+        let account = if first.starts_with("UR:") {
+            json!({ "ur": frames })
+        } else if first.contains('\n') || first.starts_with("B$") {
+            continue;
+        } else {
+            json!({ "descriptor": first })
+        };
+        let script = e["script"].as_str().expect("script");
+        let mut ctx = sparrow["recordings"]
+            .as_array()
+            .expect("recordings")
+            .iter()
+            .find(|r| r["name"].as_str().is_some_and(|n| n.starts_with(script)))
+            .expect("context")["context"]
+            .clone();
+        // The descriptor that Sparrow's payments were checked with.
+        let want = parse_context_json(&ctx.to_string()).expect("context").ctx.account;
+        for (k, v) in account.as_object().expect("account") {
+            ctx["account"].as_object_mut().expect("account").remove("descriptor");
+            ctx["account"][k] = v.clone();
+        }
+        let got = parse_context_json(&ctx.to_string());
+        let got = got.unwrap_or_else(|x| panic!("{} {}: {x:?}", e["program"], e["form"]));
+        assert_eq!(got.ctx.account, want, "{} {}", e["program"], e["form"]);
+        read += 1;
+    }
+    assert_eq!(read, 11);
+}
