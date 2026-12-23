@@ -872,9 +872,8 @@ theorem hashInput_tag_kind {x y : HashInput} (h : x.tag = y.tag) : x.ctorIdx = y
   cases x <;> cases y <;> first | rfl | (exfalso; revert h; simp [HashInput.tag])
 
 theorem hash_input_stmt : HashInputStmt :=
-  ⟨fun x => ⟨hashInput_head x, by cases x <;> simp [hashEncoding, HashInput.tag],
-    by cases x <;> simp [hashEncoding, HashInput.tag]⟩, fun _ _ => hashInput_tag_kind,
-    fun _ _ => hashInput_inj⟩
+  ⟨fun x => ⟨hashInput_head x, by cases x <;> simp [hashEncoding, HashInput.tag]⟩,
+    fun _ _ => hashInput_tag_kind, fun _ _ => hashInput_inj⟩
 
 /-! ## Merkle roots -/
 
