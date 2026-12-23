@@ -1803,6 +1803,8 @@ fn a_payment_built_on_the_phone_is_checked_like_any_other() {
     assert_eq!(r["error"], "The free coins are 10220 sats short of the amount and its fee. 60000 sats more are held back for payments you approved earlier.");
     assert_eq!((r["held_by"].as_array().unwrap().len(), &r["held_by"][0]["txid"]), (1, &first));
     assert_eq!(r["held_by"][0]["paid"], serde_json::json!([{"name": "Alice", "sats": 50_000}]));
+    // An amount below the dust limit fails whichever coins are used.
+    assert_eq!(app.build(&request(293, "2", false, false), &c, NOW)["held_by"], serde_json::json!([]));
     // With its coin, and the summary names the payment that would cancel.
     let b = app.build(&request(50_000, "2", true, true), &c, NOW);
     assert_eq!(b["result"], "ok", "{b}");
@@ -1874,6 +1876,24 @@ fn an_earlier_payment_counts_only_while_in_force_and_for_its_payee() {
     c.spends = (0..2).map(|vout| (OutPoint { txid: funding.txid(), vout }, by, 6)).collect();
     assert_eq!(app.observe_chain(&mut m, &c, NOW)["result"], "ok");
     assert_ne!(app.build(&request(30_000, "2", false, false), &c, NOW)["result"], "already");
+}
+
+/// A spend the chain shows ends an approval before the ledger is next
+/// written, so the approval's other coin is free again.
+#[test]
+fn a_payment_replaced_on_chain_holds_no_coins_back() {
+    let (mut app, mut m) = enrolled();
+    let funding = wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0).2;
+    let mut c = synced_wallet(NOW, &funding);
+    let b = app.build(&request(90_000, "2", false, false), &c, NOW);
+    let r = app.confirm_shown(&mut m, &unhex(b["psbt"].as_str().unwrap()).unwrap(), &c, NOW, None, Some("MATCH"));
+    assert_eq!(r["result"], "show", "{r}");
+    assert_eq!(app.build(&request(30_000, "2", false, false), &c, NOW)["result"], "error");
+    let gone = OutPoint { txid: funding.txid(), vout: 0 };
+    c.chain.utxos.retain(|(at, _)| *at != gone);
+    c.spends = vec![(gone, [9; 32], 6)];
+    let r = app.build(&request(30_000, "2", false, false), &c, NOW);
+    assert_eq!(r["result"], "ok", "{r}");
 }
 
 /// Nothing is built on a chain that was never synced, or beyond what the
