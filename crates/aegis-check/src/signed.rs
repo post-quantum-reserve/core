@@ -25,8 +25,7 @@
 //!    * every verified signature's 32-byte nonce (`r` in ECDSA, `R` in
 //!      BIP 340) is compared with the other verified signatures in the
 //!      transaction and with any supplied earlier transactions of the account
-//!      (an identical txid, input index and signature is a rescan, not a
-//!      repeat);
+//!      (a signature over the same message is a rescan, not a repeat);
 //!    * the fee is rechecked against the recorded cap (step 5).
 //!
 //! Step 3 (Gate mode without an approved PSBT) is not here: version 1 ships
@@ -40,7 +39,7 @@ use k256::elliptic_curve::scalar::IsHigh;
 use crate::bip32::hash160;
 use crate::psbt::{self, DecodeResult, Malformed};
 use crate::rules::{
-    self, script_kind, Amount, Context, Decision, OutPoint, Psbt, ScriptKind, TxOut, Txid,
+    self, script_kind, Amount, Context, Decision, OutPoint, Psbt, ScriptKind, TxOut,
 };
 use crate::sighash;
 use crate::tx::{self, ParseError, Reader, Tx, TxIn};
@@ -456,19 +455,19 @@ fn version_fields_ok(p: &Psbt) -> bool {
         .any(|k| matches!(k, O::Amount | O::Script))
 }
 
-type SigOrigin<'a> = (Txid, usize, &'a [u8]);
+/// The BIP 143 or BIP 341 digest a signature signs. It commits to the key, the
+/// input and everything in the transaction but the scriptSigs, which a server
+/// could invent. Two signatures with one nonce and one digest are the same
+/// signature (a rescan); with two digests they are a repeat.
+type Digest32 = [u8; 32];
 
 #[derive(Clone, Copy)]
-enum Seen<'a> {
-    One(SigOrigin<'a>),
+enum Seen {
+    One(Digest32),
     Many,
 }
 
-fn record_nonce<'a>(
-    seen: &mut BTreeMap<[u8; 32], Seen<'a>>,
-    nonce: [u8; 32],
-    origin: SigOrigin<'a>,
-) {
+fn record_nonce(seen: &mut BTreeMap<[u8; 32], Seen>, nonce: [u8; 32], origin: Digest32) {
     use alloc::collections::btree_map::Entry;
     match seen.entry(nonce) {
         Entry::Vacant(v) => {
@@ -484,7 +483,7 @@ fn record_nonce<'a>(
     }
 }
 
-fn is_repeat(seen: &BTreeMap<[u8; 32], Seen<'_>>, nonce: &[u8; 32], origin: SigOrigin<'_>) -> bool {
+fn is_repeat(seen: &BTreeMap<[u8; 32], Seen>, nonce: &[u8; 32], origin: Digest32) -> bool {
     match seen.get(nonce) {
         None => false,
         Some(Seen::One(prev)) => *prev != origin,
@@ -492,11 +491,7 @@ fn is_repeat(seen: &BTreeMap<[u8; 32], Seen<'_>>, nonce: &[u8; 32], origin: SigO
     }
 }
 
-fn record_history<'a>(
-    seen: &mut BTreeMap<[u8; 32], Seen<'a>>,
-    tx: &'a Tx,
-    funding: &[Option<TxOut>],
-) {
+fn record_history(seen: &mut BTreeMap<[u8; 32], Seen>, tx: &Tx, funding: &[Option<TxOut>]) {
     let has_p2tr = tx
         .inputs
         .iter()
@@ -505,7 +500,6 @@ fn record_history<'a>(
     let all_funding: Option<Vec<TxOut>> = (has_p2tr && funding.len() == tx.inputs.len())
         .then(|| funding.iter().cloned().collect::<Option<Vec<TxOut>>>())
         .flatten();
-    let mut txid = None;
     for (n, (inp, opt_f)) in tx.inputs.iter().zip(funding).enumerate() {
         let Some(f) = opt_f else {
             continue;
@@ -520,9 +514,8 @@ fn record_history<'a>(
                 .and_then(|spent| history_p2tr(tx, n, spent, &inp.witness)),
             _ => None,
         };
-        if let Some((nonce, sig)) = extracted {
-            let id = *txid.get_or_insert_with(|| tx.txid());
-            record_nonce(seen, nonce, (id, n, sig));
+        if let Some((nonce, digest)) = extracted {
+            record_nonce(seen, nonce, digest);
         }
     }
 }
@@ -551,7 +544,7 @@ fn check_final(a: &Approved, t: &Tx, history: &[(Tx, Vec<Option<TxOut>>)]) -> Si
             _ => Err(SignedFinding::UnsupportedScript(n)),
         };
         match r {
-            Ok((nonce, sig)) => checked.push((n, nonce, sig)),
+            Ok((nonce, digest)) => checked.push((n, nonce, digest)),
             Err(e) => fs.push(e),
         }
     }
@@ -560,12 +553,11 @@ fn check_final(a: &Approved, t: &Tx, history: &[(Tx, Vec<Option<TxOut>>)]) -> Si
         for (past_tx, past_funding) in history {
             record_history(&mut seen, past_tx, past_funding);
         }
-        let txid = t.txid();
-        for &(n, nonce, sig) in &checked {
-            record_nonce(&mut seen, nonce, (txid, n, sig));
+        for &(_, nonce, digest) in &checked {
+            record_nonce(&mut seen, nonce, digest);
         }
-        for &(n, nonce, sig) in &checked {
-            if is_repeat(&seen, &nonce, (txid, n, sig)) {
+        for &(n, nonce, digest) in &checked {
+            if is_repeat(&seen, &nonce, digest) {
                 fs.push(SignedFinding::RepeatedNonce(n));
             }
         }
@@ -630,12 +622,12 @@ fn scalar_bytes(b: &[u8]) -> Option<[u8; 32]> {
     Some(out)
 }
 
-fn check_p2wpkh<'a>(
+fn check_p2wpkh(
     t: &Tx,
     n: usize,
     f: &TxOut,
-    w: &'a [Vec<u8>],
-) -> Result<([u8; 32], &'a [u8]), SignedFinding> {
+    w: &[Vec<u8>],
+) -> Result<([u8; 32], Digest32), SignedFinding> {
     let [sig_bytes, key] = w else {
         return Err(SignedFinding::WitnessShape(n));
     };
@@ -670,15 +662,15 @@ fn check_p2wpkh<'a>(
     )
     .ok_or(bad.clone())?;
     vk.verify_prehash(&digest, &sig).map_err(|_| bad)?;
-    Ok((r, sig_bytes.as_slice()))
+    Ok((r, digest))
 }
 
-fn check_p2tr<'a>(
+fn check_p2tr(
     t: &Tx,
     n: usize,
     funding: &[TxOut],
-    w: &'a [Vec<u8>],
-) -> Result<([u8; 32], &'a [u8]), SignedFinding> {
+    w: &[Vec<u8>],
+) -> Result<([u8; 32], Digest32), SignedFinding> {
     let [sig] = w else {
         return Err(SignedFinding::WitnessShape(n));
     };
@@ -693,18 +685,13 @@ fn check_p2tr<'a>(
     if schnorr_verify(&funding[n].script[2..34], &digest, &sig[..64]) {
         let mut nonce = [0u8; 32];
         nonce.copy_from_slice(&sig[..32]);
-        Ok((nonce, sig.as_slice()))
+        Ok((nonce, digest))
     } else {
         Err(bad)
     }
 }
 
-fn history_p2wpkh<'a>(
-    t: &Tx,
-    n: usize,
-    f: &TxOut,
-    w: &'a [Vec<u8>],
-) -> Option<([u8; 32], &'a [u8])> {
+fn history_p2wpkh(t: &Tx, n: usize, f: &TxOut, w: &[Vec<u8>]) -> Option<([u8; 32], Digest32)> {
     let [sig_bytes, key] = w else {
         return None;
     };
@@ -718,11 +705,8 @@ fn history_p2wpkh<'a>(
     }
     let (r, s) = (scalar_bytes(r_der)?, scalar_bytes(s_der)?);
     let sig = k256::ecdsa::Signature::from_scalars(r, s).ok()?;
-    // Require low S so a server cannot negate S on an earlier witness of the
-    // same transaction to make a rescan look like a second signature.
-    if bool::from(sig.s().is_high()) {
-        return None;
-    }
+    // High S is valid in a block, and k256 verifies only low S.
+    let sig = sig.normalize_s().unwrap_or(sig);
     let vk = k256::ecdsa::VerifyingKey::from_sec1_bytes(key).ok()?;
     let digest = sighash::bip143(
         t,
@@ -732,15 +716,15 @@ fn history_p2wpkh<'a>(
         hash_type as u32,
     )?;
     vk.verify_prehash(&digest, &sig).ok()?;
-    Some((r, sig_bytes.as_slice()))
+    Some((r, digest))
 }
 
-fn history_p2tr<'a>(
+fn history_p2tr(
     t: &Tx,
     n: usize,
     funding: &[TxOut],
-    w: &'a [Vec<u8>],
-) -> Option<([u8; 32], &'a [u8])> {
+    w: &[Vec<u8>],
+) -> Option<([u8; 32], Digest32)> {
     let [sig] = w else {
         return None;
     };
@@ -755,7 +739,7 @@ fn history_p2tr<'a>(
     }
     let mut nonce = [0u8; 32];
     nonce.copy_from_slice(&sig[..32]);
-    Some((nonce, sig.as_slice()))
+    Some((nonce, digest))
 }
 
 /// BIP 340 verification of a 64-byte signature over `msg` by x-only key `key`.

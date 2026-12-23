@@ -1042,3 +1042,107 @@ fn bip340_repeats_across_transactions_addresses_partial_funding_and_filters() {
         "bip340 malformed witnesses in history must be skipped",
     );
 }
+
+fn known(funding: &[TxOut]) -> Vec<Option<TxOut>> {
+    funding.iter().cloned().map(Some).collect()
+}
+
+fn spend_of(keys: &[&[u8]]) -> Vec<TxOut> {
+    keys.iter()
+        .map(|k| TxOut {
+            value: 100_000,
+            script: k.to_vec(),
+        })
+        .collect()
+}
+
+/// No signature hash covers a scriptSig, so a server can add one to a copy of
+/// the returned transaction: the txid changes and the signatures still verify.
+/// The copy can't be mined (BIP 141), and it is the same signature, so it must
+/// not be called a repeat.
+#[test]
+fn a_rescan_with_an_invented_script_sig_is_not_a_repeat() {
+    let (ek, _) = bip84_keys();
+    let f = spend_of(&[&ek[0].script, &ek[1].script]);
+    let (u, a) = unsigned_spend(0x90, &f, &ek[2].script);
+    let mut t = u.clone();
+    t.inputs[0].witness = ek[0].sign(&u, 0, &f[0], 1, 0x01);
+    t.inputs[1].witness = ek[1].sign(&u, 1, &f[1], 2, 0x01);
+    let mut copy = t.clone();
+    copy.inputs[1].script_sig = vec![0x51];
+    assert_ne!(copy.txid(), t.txid());
+    for funding in [known(&f), vec![Some(f[0].clone()), None]] {
+        assert_matched(
+            &check_signed_with_history(&a, &t.serialize(), &[(copy.clone(), funding)]),
+            &t,
+            "ecdsa invented scriptSig",
+        );
+    }
+
+    let (sk, _) = bip86_keys();
+    let f = spend_of(&[&sk[0].script, &sk[1].script]);
+    let (u, a) = unsigned_spend(0x90, &f, &sk[2].script);
+    let mut t = u.clone();
+    t.inputs[0].witness = sk[0].sign(&u, 0, &f, 1, 0x00);
+    t.inputs[1].witness = sk[1].sign(&u, 1, &f, 2, 0x00);
+    let mut copy = t.clone();
+    copy.inputs[1].script_sig = vec![0x51];
+    assert_matched(
+        &check_signed_with_history(&a, &t.serialize(), &[(copy, known(&f))]),
+        &t,
+        "bip340 invented scriptSig",
+    );
+}
+
+/// Low S is relay policy (BIP 146), not consensus, so a mined high-S signature
+/// is a real one and its nonce counts.
+#[test]
+fn an_earlier_high_s_signature_counts() {
+    let (keys, _) = bip84_keys();
+    let pf = spend_of(&[&keys[0].script]);
+    let (pu, _) = unsigned_spend(0xa0, &pf, &keys[2].script);
+    let mut past = pu.clone();
+    past.inputs[0].witness = keys[0].sign(&pu, 0, &pf[0], 2, 0x01);
+    past.inputs[0].witness[0] = high_s_der(&past.inputs[0].witness[0]);
+    let f = spend_of(&[&keys[1].script]);
+    let (u, a) = unsigned_spend(0xb0, &f, &keys[2].script);
+    let mut t = u.clone();
+    t.inputs[0].witness = keys[1].sign(&u, 0, &f[0], 2, 0x01);
+    assert_repeated(
+        &check_signed_with_history(&a, &t.serialize(), &[(past, known(&pf))]),
+        &[0],
+        "high-S earlier signature",
+    );
+}
+
+/// Anyone can find a public key under which a chosen `r` verifies for an
+/// invented transaction. It isn't the account's key, so it must be ignored.
+#[test]
+fn an_invented_signature_under_another_key_is_ignored() {
+    let (keys, _) = bip84_keys();
+    let f = spend_of(&[&keys[0].script]);
+    let (u, a) = unsigned_spend(0xb0, &f, &keys[2].script);
+    let mut t = u.clone();
+    t.inputs[0].witness = keys[0].sign(&u, 0, &f[0], 1, 0x01);
+
+    let pf = spend_of(&[&keys[1].script]);
+    let (mut past, _) = unsigned_spend(0xa0, &pf, &keys[2].script);
+    let code = p2wpkh_script_code(&pf[0].script[2..22]);
+    let digest = bip143(&past, 0, &code, pf[0].value, 1).unwrap();
+    let r: [u8; 32] = hex(GX_1).try_into().unwrap();
+    let mut s = [0u8; 32];
+    s[31] = 9;
+    let sig = k256::ecdsa::Signature::from_scalars(r, s).unwrap();
+    let id = k256::ecdsa::RecoveryId::from_byte(0).unwrap();
+    let key = k256::ecdsa::VerifyingKey::recover_from_prehash(&digest, &sig, id).unwrap();
+    let key = key.to_encoded_point(true).as_bytes().to_vec();
+    let mut der = sig.to_der().as_bytes().to_vec();
+    assert!(ecdsa_verify(&key, &digest, &der));
+    der.push(0x01);
+    past.inputs[0].witness = vec![der, key];
+    assert_matched(
+        &check_signed_with_history(&a, &t.serialize(), &[(past, known(&pf))]),
+        &t,
+        "signature under a recovered key",
+    );
+}
