@@ -16,12 +16,14 @@
 //! wrong type is an error. An otherwise intact, unexposed hold may be
 //! opened for cancellation only when its instruction cannot be restored.
 
+use std::fmt::{self, Write};
+
 use aegis_chain::wallet::{Snapshot, UsedScript, WalletTx};
 use aegis_check::address::Network;
 use aegis_check::rules::{
     Amount, Bytes, CapKind, Chain, ChainState, HoldRecord, OutPoint, PerChain, Rules, TxOut, Txid,
 };
-use aegis_check::signed::Approved;
+use aegis_check::signed::{Approved, SignedNonce};
 use aegis_check::state::{
     ApprovalRecord, Method, PayeeAddress, PayeeEntry, Setting, State, Status,
 };
@@ -43,6 +45,10 @@ pub fn hex(b: &[u8]) -> String {
 pub fn unhex(s: &str) -> R<Vec<u8>> {
     if !s.len().is_multiple_of(2) {
         return Err("odd hex length".into());
+    }
+    // `from_str_radix` alone would also take a plus sign.
+    if !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("bad hex".into());
     }
     (0..s.len())
         .step_by(2)
@@ -398,7 +404,8 @@ pub struct Extra {
     pub brief: Vec<BriefLine>,
 }
 
-/// One payee output, for reminders: name, amount and grouped address.
+/// One output to a payee or to a receive address of the account, for the owner
+/// to compare: name, amount and grouped address.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BriefLine {
     pub name: String,
@@ -771,6 +778,31 @@ pub fn ledger_public_keys(b: &[u8]) -> R<Vec<Bytes>> {
     Ok(keys)
 }
 
+/// The ledger's list of signature nonces from earlier checks (§5.4 step 6),
+/// oldest first, each as nonce and signed digest. A ledger written before the
+/// list existed has no such field and reads as empty.
+pub fn ledger_signed_nonces(b: &[u8]) -> R<Vec<SignedNonce>> {
+    let v: Value = serde_json::from_slice(b).map_err(|e| format!("ledger: {e}"))?;
+    let o = obj(&v, "ledger")?;
+    if !o.contains_key("signed_nonces") {
+        return Ok(Vec::new());
+    }
+    let list = arr_of(o, "signed_nonces")?
+        .iter()
+        .map(|x| {
+            let b = unhex(x.as_str().ok_or("signed_nonces: not a string")?)?;
+            match (b.first_chunk::<32>(), b.last_chunk::<32>(), b.len()) {
+                (Some(&nonce), Some(&digest), 64) => Ok(SignedNonce { nonce, digest }),
+                _ => Err("signed_nonces: not 64 bytes".to_string()),
+            }
+        })
+        .collect::<R<Vec<_>>>()?;
+    if list.iter().collect::<std::collections::BTreeSet<_>>().len() != list.len() {
+        return Err("duplicate signed_nonces entry".into());
+    }
+    Ok(list)
+}
+
 pub fn ledger_encode(
     approvals: &[ApprovalRecord],
     spent: &[Txid],
@@ -778,6 +810,7 @@ pub fn ledger_encode(
     extras: &[Extra],
     backup: Option<&BackupRecord>,
     public_keys: &[Bytes],
+    signed_nonces: &[SignedNonce],
 ) -> Vec<u8> {
     json!({
         "v": LEDGER_VERSION,
@@ -790,6 +823,7 @@ pub fn ledger_encode(
         "extras": extras.iter().map(extra_json).collect::<Vec<_>>(),
         "backup": backup.map(backup_json),
         "public_keys": public_keys.iter().map(|s| hex(s)).collect::<Vec<_>>(),
+        "signed_nonces": signed_nonces.iter().map(|n| hex(&[n.nonce, n.digest].concat())).collect::<Vec<_>>(),
     })
     .to_string()
     .into_bytes()
@@ -877,16 +911,17 @@ pub struct ChainInput {
     pub highest_used: PerChain<Option<u32>>,
     pub txs: Vec<Tx>,
     /// Owner scripts paid only by unconfirmed transactions, which are the
-    /// server's word alone. Only the Receive screen reads them, to skip such
-    /// an address (§4.4); no check does.
+    /// server's word alone. The Receive screen (§4.4) and the check of a move
+    /// (§4.6) read them, to avoid such an address; no other check does.
     pub unconfirmed: Vec<Bytes>,
     /// What else the wallet's history takes ([`ChainInput::snapshot`]). `None`
     /// in an import without it and in a snapshot of an older build.
     pub wallet: Option<WalletPart>,
 }
 
-/// The rest of the wallet's history as the last sync found it. No check reads
-/// it: it only says which keys are public and which coins stay behind (§4.6).
+/// The rest of the wallet's history as the last sync found it. It says which
+/// keys are public and which coins stay behind (§4.6). Two checks read it: that
+/// of a signed return (§5.4 step 6) and that a move goes to a new address.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WalletPart {
     /// Chain and index of each script in `used`, then of each in `unconfirmed`.
@@ -899,23 +934,6 @@ pub struct WalletPart {
 }
 
 impl WalletPart {
-    pub fn of(s: &Snapshot) -> WalletPart {
-        let paths = |confirmed| s.used.iter().filter(move |u| u.confirmed == confirmed).map(|u| (u.chain, u.index));
-        WalletPart {
-            paths: paths(true).chain(paths(false)).collect(),
-            heights: s.txs.iter().filter_map(|t| t.height).collect(),
-            pending: s.txs.iter().filter(|t| t.height.is_none()).map(|t| t.tx.clone()).collect(),
-        }
-    }
-
-    fn to_json(&self) -> Value {
-        json!({
-            "paths": self.paths.iter().map(|(c, i)| json!([matches!(c, Chain::Internal) as u32, i])).collect::<Vec<_>>(),
-            "heights": self.heights,
-            "pending": self.pending.iter().map(|t| hex(&t.serialize())).collect::<Vec<_>>(),
-        })
-    }
-
     fn parse(v: &Value) -> R<WalletPart> {
         let o = obj(v, "wallet")?;
         Ok(WalletPart {
@@ -995,41 +1013,108 @@ pub fn account_tag(e: &EnrollRecord) -> String {
     hex(&aegis_check::tx::sha256d(t.as_bytes()))
 }
 
-/// The chain JSON of [`chain_parse`] for a snapshot of the app's chain source.
-/// `txs` are raw full transactions.
+/// Text that refuses to grow past `max` bytes, so whatever writes into it stops
+/// there. A length measured afterwards would come once the memory is taken.
+struct Capped {
+    text: String,
+    max: usize,
+}
+
+impl Write for Capped {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        if s.len() > self.max - self.text.len() {
+            return Err(fmt::Error);
+        }
+        self.text.push_str(s);
+        Ok(())
+    }
+}
+
+/// `[…]`, one item after the other.
+fn list<W: Write, T>(
+    w: &mut W,
+    items: impl IntoIterator<Item = T>,
+    mut item: impl FnMut(&mut W, T) -> fmt::Result,
+) -> fmt::Result {
+    w.write_char('[')?;
+    for (i, x) in items.into_iter().enumerate() {
+        if i > 0 {
+            w.write_char(',')?;
+        }
+        item(w, x)?;
+    }
+    w.write_char(']')
+}
+
+/// `"…"` with `b` in hex, a piece at a time.
+fn hex_text(w: &mut impl Write, b: &[u8]) -> fmt::Result {
+    w.write_char('"')?;
+    for piece in b.chunks(64) {
+        w.write_str(&hex(piece))?;
+    }
+    w.write_char('"')
+}
+
+/// The chain JSON of [`chain_parse`] for a snapshot of the app's chain source,
+/// with what the checks read from it (`chain`, `spends`). `None` if it would be
+/// longer than `max` bytes, found without holding more than that of it. Keys
+/// are in the order `serde_json` writes them.
 pub fn chain_encode(
+    s: &Snapshot,
     chain: &ChainState,
     spends: &[(OutPoint, Txid, u64)],
-    highest_used: PerChain<Option<u32>>,
-    txs: &[&[u8]],
-    unconfirmed: &[&[u8]],
-    wallet: &WalletPart,
     origin: &ChainOrigin,
-) -> Value {
-    let with = |o: &OutPoint, more: Value| {
-        let mut v = outpoint_json(o);
-        if let (Some(v), Value::Object(m)) = (v.as_object_mut(), more) {
-            v.extend(m);
-        }
-        v
-    };
-    json!({
-        "tip": chain.tip,
-        "mtp": chain.mtp,
-        "synced_at": chain.synced_at,
-        "highest_used": {"external": highest_used.external, "internal": highest_used.internal},
-        "used": chain.used.iter().map(|s| hex(s)).collect::<Vec<_>>(),
-        "utxos": chain.utxos.iter().map(|(o, t)| with(o, txout_json(t))).collect::<Vec<_>>(),
-        "confirmations": chain.confirmations.iter().map(|(o, n)| with(o, json!({"n": n}))).collect::<Vec<_>>(),
-        "txs": txs.iter().map(|t| hex(t)).collect::<Vec<_>>(),
-        "spends": spends.iter().map(|(o, by, n)| with(o, json!({"by": txid_display(by), "n": n}))).collect::<Vec<_>>(),
-        "unconfirmed": unconfirmed.iter().map(|s| hex(s)).collect::<Vec<_>>(),
-        "wallet": wallet.to_json(),
-        "origin": {
-            "account": origin.account,
-            "window": {"external": origin.window.external, "internal": origin.window.internal},
-        },
-    })
+    max: usize,
+) -> Option<String> {
+    let mut w = Capped { text: String::new(), max };
+    chain_write(&mut w, s, chain, spends, origin).ok()?;
+    Some(w.text)
+}
+
+fn chain_write(
+    w: &mut Capped,
+    s: &Snapshot,
+    chain: &ChainState,
+    spends: &[(OutPoint, Txid, u64)],
+    origin: &ChainOrigin,
+) -> fmt::Result {
+    // Confirmed ones only, for the checks: an unconfirmed one costs a server
+    // nothing to make up, and a coin it funds needs its previous transaction in
+    // the PSBT anyway (§5.1#2). `wallet` has the others, for §4.6.
+    let txs = |confirmed| s.txs.iter().filter(move |t| t.height.is_some() == confirmed);
+    let used = |confirmed| s.used.iter().filter(move |u| u.confirmed == confirmed);
+    let point = |o: &OutPoint| format!(r#""txid":"{}","vout":{}"#, txid_display(&o.txid), o.vout);
+    let index = |i: Option<u32>| i.map_or("null".to_string(), |i| i.to_string());
+
+    w.write_str(r#"{"confirmations":"#)?;
+    list(w, &chain.confirmations, |w, (o, n)| write!(w, r#"{{"n":{n},{}}}"#, point(o)))?;
+    let h = s.highest_used;
+    write!(w, r#","highest_used":{{"external":{},"internal":{}}}"#, index(h.external), index(h.internal))?;
+    write!(w, r#","mtp":{},"origin":{{"account":{},"window":"#, chain.mtp, json!(origin.account))?;
+    write!(w, r#"{{"external":{},"internal":{}}}}}"#, origin.window.external, origin.window.internal)?;
+    w.write_str(r#","spends":"#)?;
+    list(w, spends, |w, (o, by, n)| write!(w, r#"{{"by":"{}","n":{n},{}}}"#, txid_display(by), point(o)))?;
+    write!(w, r#","synced_at":{},"tip":{},"txs":"#, chain.synced_at, chain.tip)?;
+    list(w, txs(true), |w, t| hex_text(w, &t.raw))?;
+    w.write_str(r#","unconfirmed":"#)?;
+    list(w, used(false), |w, u| hex_text(w, &u.script))?;
+    w.write_str(r#","used":"#)?;
+    list(w, &chain.used, |w, x| hex_text(w, x))?;
+    w.write_str(r#","utxos":"#)?;
+    list(w, &chain.utxos, |w, (o, t)| {
+        w.write_str(r#"{"script":"#)?;
+        hex_text(w, &t.script)?;
+        write!(w, r#","txid":"{}","value":{},"vout":{}}}"#, txid_display(&o.txid), t.value, o.vout)
+    })?;
+    w.write_str(r#","wallet":{"heights":"#)?;
+    list(w, txs(true).filter_map(|t| t.height), |w, h| write!(w, "{h}"))?;
+    w.write_str(r#","paths":"#)?;
+    list(w, used(true).chain(used(false)), |w, u| {
+        write!(w, "[{},{}]", matches!(u.chain, Chain::Internal) as u32, u.index)
+    })?;
+    w.write_str(r#","pending":"#)?;
+    list(w, txs(false), |w, t| hex_text(w, &t.raw))?;
+    w.write_str("}}")
 }
 
 /// Parse chain JSON and, if the app's chain source made it, its origin. The

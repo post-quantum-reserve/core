@@ -1,0 +1,12 @@
+{
+  "id": "L-261223-1ae8",
+  "date": "2026-12-23",
+  "origin": "#263, #372 and #384 each merged unformatted code or clippy errors in crates/aegis-*; fixed for aegis-check in #404, tracked in #405",
+  "mistake": "AGENTS.md and the review rubric treated rustfmt and clippy as covered by CI, but no workflow ran either, so formatting drift and clippy errors reached main in three PRs.",
+  "rule": "CI runs cargo fmt --check and cargo clippy --all-targets -D warnings with a pinned toolchain on every crates/aegis-* crate, listed from the directory so a new crate is covered from its first PR.",
+  "checks": [
+    ".github/workflows/ci-gates.yml"
+  ],
+  "coverage": "one",
+  "gap": "G3e skips cargo fmt on aegis-cli, aegis-jni and aegis-qr until they are formatted, and does not run on core-types, pq-bench, crypto-diff, node or adversary-sim. It is not a required check, so the merge queue accepts a PR whose G3e is red."
+}

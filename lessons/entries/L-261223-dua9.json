@@ -1,0 +1,13 @@
+{
+  "id": "L-261223-dua9",
+  "date": "2026-12-23",
+  "origin": "Review findings on #432, #453 and #462 (an index of another block archive was accepted because its position or last block happened to fit), fixed by the archive format of #470 (issue #465)",
+  "mistake": "The node matched its coin index to a block archive by position and last block only, so an index built from another archive could pass and hide or cut off blocks, and each fix covered one more case.",
+  "rule": "Data derived from a store names it by a checksum over everything it was derived from, and is refused before use if that does not match.",
+  "checks": [
+    "crates/node/src/archive.rs",
+    "crates/node/tests/archive.rs",
+    "crates/node/tests/chain.rs"
+  ],
+  "coverage": "component"
+}
