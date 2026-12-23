@@ -105,7 +105,7 @@ impl App {
         }
         let v = self.check_as(psbt, chain, now, instruction);
         if v["decision"] != "MATCH" {
-            return json!({"result": "refused", "decision": v["decision"], "findings": v["findings"], "tampering": false});
+            return json!({"result": "refused", "decision": v["decision"], "findings": v["findings"], "tampering": v["tampering"] == true});
         }
         self.confirm_shown(sink, psbt, chain, now, None, Some(shown))
     }
@@ -122,7 +122,8 @@ impl App {
             return Err(describe::NOT_A_MOVE);
         }
         let to = &to.txout.script;
-        let seen = self.snapshot(chain).map(|s| addresses_to_avoid(&s, &[])).unwrap_or_default();
+        // Without the wallet's history nothing shows that the address is new.
+        let seen = addresses_to_avoid(&self.snapshot(chain).ok_or(describe::NO_HISTORY)?, &[]);
         if self.state.given_out.contains(to) || self.public_keys.contains(to) || seen.contains(to) {
             return Err(describe::MOVE_ADDRESS_TAKEN);
         }

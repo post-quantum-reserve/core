@@ -2201,6 +2201,41 @@ fn a_move_whose_new_address_a_sync_shows_in_use_is_built_again() {
     }
 }
 
+/// The move was built to 0/2. Then a file without the wallet's history is
+/// imported, which cannot show whether 0/2 is still new.
+#[test]
+fn a_move_is_not_confirmed_without_a_history() {
+    let (mut app, mut m) = enrolled();
+    let funding = wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0).2;
+    let c = synced_wallet(NOW, &funding);
+    app.public_keys.push(unhex(R0.1).unwrap());
+    let psbt = psbt_of(&app.build(&move_request(R0.1, "2", false), &c, NOW));
+    let mut bare = c.clone();
+    bare.wallet = None;
+    let to = parse_descriptor(DESCRIPTOR, Network::Mainnet).unwrap().derive(Chain::External, 2).unwrap();
+    bare.unconfirmed.push(to.script);
+    let r = app.confirm_as(&mut m, &psbt, &bare, NOW, MOVE, "MATCH");
+    assert_eq!((&r["result"], &r["decision"]), (&Value::from("refused"), &Value::from("HOLD")), "{r}");
+    assert!(r["findings"][0].as_str().unwrap().contains("Sync the chain"), "{r}");
+    assert!(app.state.approvals.is_empty());
+}
+
+/// The wallet used 0/2 since the build, so the output is no longer to a known
+/// new address. Confirm reports that as the check does.
+#[test]
+fn a_refused_move_keeps_the_checks_warning() {
+    let (mut app, mut m) = enrolled();
+    let c = synced_wallet(NOW, &wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0).2);
+    app.public_keys.push(unhex(R0.1).unwrap());
+    let psbt = psbt_of(&app.build(&move_request(R0.1, "2", false), &c, NOW));
+    let mut later = c.clone();
+    let to = parse_descriptor(DESCRIPTOR, Network::Mainnet).unwrap().derive(Chain::External, 2).unwrap();
+    later.chain.used.push(to.script);
+    later.wallet.as_mut().unwrap().paths.push((Chain::External, 2));
+    let r = app.confirm_as(&mut m, &psbt, &later, NOW, MOVE, "MATCH");
+    assert_eq!((&r["result"], &r["decision"], &r["tampering"]), (&Value::from("refused"), &Value::from("REJECT"), &Value::from(true)), "{r}");
+}
+
 #[test]
 fn only_a_transfer_to_one_new_address_passes_as_a_move() {
     let (mut app, mut m) = enrolled();
