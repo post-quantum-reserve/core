@@ -27,6 +27,8 @@ fn the_snapshot_text_is_as_worked_by_hand_and_stops_at_the_limit() {
         tip_hash: [0; 32],
         mtp: 77,
         synced_at: 88,
+        // A real wallet would have 2 here. The writer copies it, so `None` shows
+        // how a chain with nothing used is written.
         highest_used: PerChain { external: Some(0), internal: None },
         window: PerChain { external: 5, internal: 6 },
         // Found in this order: confirmed ones go first.
