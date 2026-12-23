@@ -63,6 +63,11 @@ fn mean_layer_steps() -> f64 {
 /// blocks with padding), T_k 22 + 14 * 16 = 246 (4 blocks). H_msg is
 /// MGF1-SHA-256 of SHA-256(R || PK.seed || PK.root || M'): 2 compressions for
 /// the 82-byte inner input and 2 for the one MGF1 block (68 bytes).
+///
+/// fips205 0.5.0 does not precompute that block: it hashes `PK.seed` again in
+/// every F, H and T_l call, so each of the 253 calls outside the chains and
+/// each chain step costs one compression more (7,716 in the worst case, 4,316
+/// on average, ratio 1.788). slh-dsa 0.2.0 precomputes it.
 fn sha2_compressions(layer_steps: u32) -> u32 {
     let h_msg = 2 + 2;
     let fors = 14 + 14 * 12 + 4;
@@ -122,10 +127,23 @@ fn real_signatures_do_about_the_mean_work() {
                     (pk, shake_128s::sign_slh(&sk, &msg, b"", None))
                 }
             };
-            let (ok, steps) = model::wots_steps(set, &pk, &mprime, &sig);
+            let ((ok, steps), work) =
+                model::hash_work(|| model::wots_steps(set, &pk, &mprime, &sig));
             assert!(ok, "the model rejects a crate signature");
-            assert!(steps <= 7 * max_layer_steps());
             total += steps;
+            // The model counts the steps as its chains run, and the hash work
+            // from the lengths of the inputs it hashes. Each layer's steps
+            // must split as the checksum rule says, and the work must be what
+            // the hand count above gives for those steps.
+            for layer in model::layer_steps(set, &pk, &mprime, &sig) {
+                assert_eq!(layer.chain, layer.message + checksum_steps(layer.message));
+                assert!(layer.chain <= max_layer_steps());
+            }
+            let expected = match set {
+                Set::Sha2 => sha2_compressions(steps),
+                Set::Shake => shake_permutations(steps),
+            };
+            assert_eq!(work, u64::from(expected), "{set:?}");
         }
         // 42 layers; one layer's steps have a standard deviation near 26, so
         // the mean of 42 is within 25 of 267.12 except with odds far below
@@ -141,6 +159,7 @@ fn layer_steps(set: Set, pk: &[u8], mprime: &[u8], sig: &[u8]) -> (u32, u32) {
     assert!(ok, "the model rejects the signature");
     let min = model::layer_steps(set, pk, mprime, sig)
         .into_iter()
+        .map(|l| l.chain)
         .min()
         .unwrap();
     (min, total)

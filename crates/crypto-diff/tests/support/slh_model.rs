@@ -121,6 +121,38 @@ pub struct Hashes {
     pub pk_seed: [u8; N],
 }
 
+thread_local! {
+    /// SHA-256 compressions or Keccak-f permutations of the hash calls made
+    /// on this thread, from the lengths of their inputs (see `hash_work`).
+    static WORK: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+fn add_work(n: usize) {
+    WORK.with(|w| w.set(w.get() + n as u64));
+}
+
+/// SHA-256 compressions for an input of `len` bytes (FIPS 180-4 padding: a
+/// 1 bit and a 64-bit length, so at least 9 more bytes).
+fn sha256_blocks(len: usize) -> usize {
+    (len + 9).div_ceil(64)
+}
+
+/// Keccak-f permutations to absorb `len` bytes at SHAKE256's rate of 136
+/// (at least one padding byte); outputs here never need another.
+fn shake_blocks(len: usize) -> usize {
+    (len + 1).div_ceil(136)
+}
+
+/// Runs `f` and counts the hash work its hash calls take: SHA-256
+/// compressions with the `PK.seed` block of `F`, `H` and `T_l` precomputed
+/// once per key (as slh-dsa 0.2.0 does; fips205 0.5.0 does not), or
+/// Keccak-f permutations.
+pub fn hash_work<T>(f: impl FnOnce() -> T) -> (T, u64) {
+    WORK.with(|w| w.set(0));
+    let out = f();
+    (out, WORK.with(|w| w.get()))
+}
+
 fn sha256(parts: &[&[u8]]) -> [u8; 32] {
     libcrux_sha2::sha256(&parts.concat())
 }
@@ -133,8 +165,12 @@ impl Hashes {
     /// `F`, `H` and `T_l` share one form; `PRF` too, with SK.seed as the input.
     fn tweak(&self, adrs: &Adrs, input: &[u8]) -> [u8; N] {
         match self.set {
-            Set::Shake => shake::<N>(&[&self.pk_seed, &adrs.0, input]),
+            Set::Shake => {
+                add_work(shake_blocks(N + 32 + input.len()));
+                shake::<N>(&[&self.pk_seed, &adrs.0, input])
+            }
             Set::Sha2 => {
+                add_work(sha256_blocks(64 + 22 + input.len()) - 1);
                 let full = sha256(&[&self.pk_seed, &[0u8; 64 - N], &adrs.compressed(), input]);
                 full[..N].try_into().unwrap()
             }
@@ -143,8 +179,12 @@ impl Hashes {
 
     pub fn h_msg(&self, r: &[u8; N], pk_root: &[u8; N], msg: &[u8]) -> [u8; M] {
         match self.set {
-            Set::Shake => shake::<M>(&[r, &self.pk_seed, pk_root, msg]),
+            Set::Shake => {
+                add_work(shake_blocks(3 * N + msg.len()));
+                shake::<M>(&[r, &self.pk_seed, pk_root, msg])
+            }
             Set::Sha2 => {
+                add_work(sha256_blocks(3 * N + msg.len()) + sha256_blocks(2 * N + 32 + 4));
                 // MGF1-SHA-256(R || PK.seed || SHA-256(R || PK.seed || PK.root || M), m)
                 let inner = sha256(&[r, &self.pk_seed, pk_root, msg]);
                 let seed = [&r[..], &self.pk_seed, &inner].concat();
@@ -355,7 +395,14 @@ impl Signer {
                 adrs.set_tree(tree);
             }
             let sig_xmss = self.xmss_sign(&root, leaf, adrs);
-            root = xmss_pk_from_sig(&self.hashes, leaf, &sig_xmss, &root, adrs, &mut 0);
+            root = xmss_pk_from_sig(
+                &self.hashes,
+                leaf,
+                &sig_xmss,
+                &root,
+                adrs,
+                &mut Steps::default(),
+            );
             sig.extend(sig_xmss);
         }
         assert_eq!(sig.len(), SIG_LEN);
@@ -539,7 +586,7 @@ impl Signer {
                 }
                 break;
             }
-            let mut node = wots_pk_from_sig(&self.hashes, &wots, &msg_j, w, &mut 0);
+            let mut node = wots_pk_from_sig(&self.hashes, &wots, &msg_j, w, &mut Steps::default());
             let mut t = adrs;
             t.set_type_and_clear(TREE);
             t.set_tree_index(leaf);
@@ -612,16 +659,24 @@ pub fn split(digest: &[u8; M], fault: Fault) -> (&[u8], u64, u64) {
     (md, tree, leaf)
 }
 
-/// Algorithm 8. Adds the number of chain steps it takes to `steps`.
+/// WOTS+ chain steps taken in verification, counted as they run.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Steps {
+    /// All chain steps.
+    pub chain: u32,
+    /// The steps of the 32 message chains, without the 3 checksum chains.
+    pub message: u32,
+}
+
+/// Algorithm 8. Adds the chain steps it takes to `steps`.
 fn wots_pk_from_sig(
     hashes: &Hashes,
     sig: &[u8],
     msg: &[u8; N],
     mut adrs: Adrs,
-    steps: &mut u32,
+    steps: &mut Steps,
 ) -> [u8; N] {
     let digits = wots_digits(msg);
-    *steps += digits.iter().map(|d| W as u32 - 1 - d).sum::<u32>();
     let tops: Vec<[u8; N]> = (0..LEN)
         .map(|i| {
             adrs.set_chain(i as u32);
@@ -629,6 +684,10 @@ fn wots_pk_from_sig(
             for j in digits[i]..W as u32 - 1 {
                 adrs.set_hash(j);
                 x = hashes.tweak(&adrs, &x);
+                steps.chain += 1;
+                if i < LEN1 {
+                    steps.message += 1;
+                }
             }
             x
         })
@@ -647,7 +706,7 @@ fn xmss_pk_from_sig(
     sig: &[u8],
     msg: &[u8; N],
     mut adrs: Adrs,
-    steps: &mut u32,
+    steps: &mut Steps,
 ) -> [u8; N] {
     adrs.set_type_and_clear(WOTS_HASH);
     adrs.set_key_pair(idx);
@@ -718,11 +777,14 @@ pub fn wots_steps(set: Set, pk: &[u8], mprime: &[u8], sig: &[u8]) -> (bool, u32)
 
 /// The WOTS+ chain steps of each of the `d` layers of a signature that
 /// verifies (empty if it does not).
-pub fn layer_steps(set: Set, pk: &[u8], mprime: &[u8], sig: &[u8]) -> Vec<u32> {
+pub fn layer_steps(set: Set, pk: &[u8], mprime: &[u8], sig: &[u8]) -> Vec<Steps> {
     let mut out = Vec::new();
-    let mut before = 0;
+    let mut before = Steps::default();
     let (ok, _) = verify_counting_with(set, pk, mprime, sig, Fault::None, &mut |total| {
-        out.push(total - before);
+        out.push(Steps {
+            chain: total.chain - before.chain,
+            message: total.message - before.message,
+        });
         before = total;
     });
     if ok {
@@ -744,7 +806,7 @@ fn verify_counting_with(
     mprime: &[u8],
     sig: &[u8],
     fault: Fault,
-    layer_done: &mut dyn FnMut(u32),
+    layer_done: &mut dyn FnMut(Steps),
 ) -> (bool, u32) {
     let length_ok = if fault == Fault::NoLengthCheck {
         sig.len() >= SIG_LEN
@@ -774,7 +836,7 @@ fn verify_counting_with(
     let mut adrs = Adrs::default();
     adrs.set_tree(idx_tree);
     let (mut tree, mut leaf) = (idx_tree, idx_leaf as u32);
-    let mut steps = 0;
+    let mut steps = Steps::default();
     for j in 0..D {
         if j > 0 {
             leaf = (tree & ((1 << HP) - 1)) as u32;
@@ -794,5 +856,5 @@ fn verify_counting_with(
         layer_done(steps);
     }
     let compared = if fault == Fault::RootPrefix { N - 1 } else { N };
-    (node[..compared] == pk_root[..compared], steps)
+    (node[..compared] == pk_root[..compared], steps.chain)
 }
