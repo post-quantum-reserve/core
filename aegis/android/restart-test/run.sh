@@ -60,43 +60,24 @@ crashed() {
 fail() {
     echo "FAIL $step: $1" >&2
     echo "$log" >&2
+    # The system's own view: a relaunch names its configuration change, and
+    # the biometric services say who canceled a prompt.
+    a logcat -d -b events -v brief wm_relaunch_activity:I wm_relaunch_resume_activity:I '*:S' >&2 || true
+    a logcat -d -v brief AuthService:V BiometricService:V BiometricService/AuthSession:V '*:S' >&2 || true
     a logcat -d -v threadtime >>"$log_file" || true
     exit 1
 }
 
 declare -A seen_pid=()
 for step in init missing cancel release again rollback recover final; do
-  attempt=1
-  while :; do
     token="$step-$RANDOM$RANDOM-$(date +%s%N)"
     a shell am force-stop "$package"
-    # A system dialog (such as "System UI isn't responding" on a fresh
-    # emulator) takes focus, and the system then cancels the credential prompt.
-    a shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null || true
     a logcat -c
     a shell am start -n "$package/org.continuon.aegis.RestartProbe" --es step "$step" --es token "$token" >/dev/null
     start=$SECONDS
     next_pin=$((SECONDS + 5))
-    retry=
     while :; do
         log=$(probe_log)
-        # Code 5 (ERROR_CANCELED) comes from the system, not from the person or
-        # the probe, and is raised before the step changes anything, so the
-        # step starts again in a new process. A cause in the app itself would
-        # recur on every attempt and still fail.
-        # Only a bare system cancel: a crash or any other FAIL in the same poll
-        # still fails at once (Codex on #369).
-        # No -q after a pipe: under pipefail an early exit would SIGPIPE the
-        # first grep and invert the test (DeepSeek on #369).
-        other_fail=$(grep "AegisRestart.*FAIL" <<<"$log" | grep -v "FAIL 5 " || true)
-        if grep -q "AegisRestart.*FAIL 5 " <<<"$log" && (( attempt < 3 )) &&
-            ! crashed "$log" && [[ -z "$other_fail" ]]; then
-            echo "RETRY $step: the system canceled the credential prompt (attempt $attempt)" >&2
-            a shell dumpsys window | grep -E "mCurrentFocus|mFocusedApp" >&2 || true
-            a logcat -d -v threadtime >>"$log_file" || true
-            retry=1
-            break
-        fi
         # A FAIL or crash wins over a PASS logged in the same poll.
         if grep -q "AegisRestart.*FAIL" <<<"$log"; then fail "the probe reported a failure"; fi
         if crashed "$log"; then fail "the probe crashed"; fi
@@ -132,8 +113,5 @@ for step in init missing cancel release again rollback recover final; do
         esac
         sleep 2
     done
-    [[ -n "$retry" ]] || break
-    attempt=$((attempt + 1))
-  done
 done
 echo "Restart probe: all steps passed."
