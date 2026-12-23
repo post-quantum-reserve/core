@@ -1,2 +1,4 @@
 import ConsensusRules.AsertSpec
 import ConsensusRules.AsertProofs
+import ConsensusRules.SpendSpec
+import ConsensusRules.SpendProofs
