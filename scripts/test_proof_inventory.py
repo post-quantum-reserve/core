@@ -27,16 +27,17 @@ def locked_pairs(section):
     return pairs
 
 
+def axioms_triples(path):
+    """The `(theorem, statement, spec module)` entries of an Axioms.lean, comments removed."""
+    code = re.sub(r"--[^\n]*", "", re.sub(r"/-.*?-/", "", read(path), flags=re.DOTALL))
+    return re.findall(r"\(`([A-Za-z0-9_.]+),\s*`([A-Za-z0-9_.]+),\s*`([A-Za-z0-9_.]+)\)", code)
+
+
 def vector_files(header):
-    """The package's vector files: `verified_vectors_file`, then any `extra_vector_files`."""
-    files = re.findall(r"(?m)^    verified_vectors_file: (\S+)$", header)
+    """A package's vector files: `verified_vectors_file`, then any `extra_vector_files`."""
+    files = [re.search(r"(?m)^    verified_vectors_file: (\S+)$", header)[1]]
     extra = re.search(r"(?m)^    extra_vector_files:\n((?:      - \S+\n)+)", header)
     return files + (re.findall(r"- (\S+)", extra[1]) if extra else [])
-
-
-def axioms_pairs(path):
-    code = re.sub(r"--[^\n]*", "", re.sub(r"/-.*?-/", "", read(path), flags=re.DOTALL))
-    return code, re.findall(r"\(`([A-Za-z0-9_.]+),\s*`([A-Za-z0-9_.]+)\)", code)
 
 
 class ProofInventoryTests(unittest.TestCase):
@@ -113,11 +114,11 @@ class ProofInventoryTests(unittest.TestCase):
             header, *entries = package.split("\n      - id: ")
             self.assertTrue(entries)
             scopes = re.findall(r'^      (\w+): "', header.split("    scopes:\n")[1], re.M)
+            self.assertEqual("extra_vector_files:" in header, len(vector_files(header)) > 1)
             vectors = {}
             for path in vector_files(header):
-                document = json.loads(read(path))
-                arrays = {key: value for key, value in document.items() if isinstance(value, list)}
-                self.assertFalse(vectors.keys() & arrays.keys(), f"{path} repeats an array name")
+                arrays = {k: v for k, v in json.loads(read(path)).items() if isinstance(v, list)}
+                self.assertFalse(arrays.keys() & vectors.keys(), f"{path} repeats an array name")
                 vectors.update(arrays)
             locked = header.split("    locked_spec_files:\n")[1].split("    editable_proof_files:")[0]
             sources = [read(path) for path in re.findall(r"- (\S+Spec\.lean)", locked)]
@@ -265,19 +266,21 @@ class ProofInventoryTests(unittest.TestCase):
                 audit.stderr,
             )
 
-    def test_consensus_rules_locked_pairs_and_ci_vector_diff(self):
+    def test_vector_files_reads_the_extra_list(self):
+        header = "    verified_vectors_file: vectors/a.json\n"
+        self.assertEqual(vector_files(header), ["vectors/a.json"])
+        header += "    extra_vector_files:\n      - vectors/b.json\n      - vectors/c.json\n    scopes:\n"
+        self.assertEqual(vector_files(header), ["vectors/a.json", "vectors/b.json", "vectors/c.json"])
+
+    def test_consensus_rules_locked_triples_and_ci_vector_diff(self):
+        # test_g2_stmt_binding.py checks that each statement is bound to the file that declares it.
         section = package_section("consensus-rules")
-        expected = []
-        for symbol, statement in locked_pairs(section):
-            name = statement.split(".")[-1]
-            modules = [spec for spec in ("AsertSpec", "ChainSpec") if re.search(
-                rf"(?m)^def {name}\b", read(f"lean/consensus-rules/ConsensusRules/{spec}.lean"))]
-            self.assertEqual(len(modules), 1, statement)
-            expected.append((symbol, statement, f"ConsensusRules.{modules[0]}"))
-        self.assertEqual(len(expected), 13 + 18)
-        code, _ = axioms_pairs("lean/consensus-rules/Axioms.lean")
-        bound = re.findall(r"\(`([\w.]+),\s*`([\w.]+),\s*`([\w.]+)\)", code)
-        self.assertEqual(bound, expected)
+        expected = locked_pairs(section)
+        self.assertTrue(expected)
+        bound = axioms_triples("lean/consensus-rules/Axioms.lean")
+        self.assertEqual([(thm, stmt) for thm, stmt, _ in bound], expected)
+        specs = re.findall(r"- lean/consensus-rules/(\S+Spec)\.lean", section)
+        self.assertEqual({module for _, _, module in bound}, {path.replace("/", ".") for path in specs})
         workflow = read(".github/workflows/ci-gates.yml")
         for path in vector_files(section):
             self.assertIn(f"diff -u {path}", workflow)
@@ -400,3 +403,51 @@ class ProofInventoryTests(unittest.TestCase):
                     audit.stderr,
                 )
             self.assertEqual(audit.stderr.count("no audited theorem proves"), len(locked))
+
+    def test_consensus_rules_axioms_requires_refutations_and_entries(self):
+        import shutil
+        import subprocess
+        import tempfile
+
+        lake = shutil.which("lake")
+        if lake is None:
+            if os.environ.get("LEAN_CHECK_REQUIRE_LAKE") == "1":
+                self.fail("LEAN_CHECK_REQUIRE_LAKE=1 but lake is not on PATH")
+            self.skipTest("lake not on PATH")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp) / "consensus-rules"
+            shutil.copytree(ROOT / "lean/consensus-rules", pkg, ignore=shutil.ignore_patterns(".lake"))
+
+            def audit():
+                build = subprocess.run([lake, "build"], cwd=pkg, capture_output=True, text=True, check=False)
+                self.assertEqual(build.returncode, 0, f"lake build failed: {build.stderr}\n{build.stdout}")
+                return subprocess.run([lake, "exe", "axioms"], cwd=pkg, capture_output=True, text=True,
+                                      check=False)
+
+            # Control: the unmodified copy passes.
+            control = audit()
+            self.assertEqual(control.returncode, 0, control.stderr)
+
+            # Each refutation is needed: with none audited, every locked statement is reported.
+            check = pkg / "AxiomCheck.lean"
+            original = check.read_text(encoding="utf-8")
+            locked = [thm for thm, _, _ in axioms_triples("lean/consensus-rules/Axioms.lean")]
+            check.write_text("import ConsensusRules\n" + "".join(f"#print axioms {thm}\n" for thm in locked),
+                             encoding="utf-8")
+            result = audit()
+            self.assertNotEqual(result.returncode, 0, "accepted unrefuted locked statements")
+            self.assertEqual(result.stderr.count("no audited theorem proves"), len(locked), result.stderr)
+            check.write_text(original, encoding="utf-8")
+
+            # A locked statement with no entry in Axioms.lean is reported, not ignored.
+            spec = pkg / "ConsensusRules/AsertSpec.lean"
+            text = spec.read_text(encoding="utf-8")
+            self.assertEqual(text.count("\nend ConsensusRules\n"), 1)
+            spec.write_text(text.replace("\nend ConsensusRules\n",
+                                         "\ndef UnlistedStmt : Prop := 1 = 2\n\nend ConsensusRules\n"),
+                            encoding="utf-8")
+            result = audit()
+            self.assertNotEqual(result.returncode, 0, "accepted an unlisted locked statement")
+            self.assertIn("ConsensusRules.UnlistedStmt: declared in ConsensusRules.AsertSpec but missing "
+                          "from lockedTriples", result.stderr)
