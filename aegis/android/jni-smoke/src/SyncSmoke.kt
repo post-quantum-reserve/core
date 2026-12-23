@@ -39,7 +39,7 @@ private fun trusting(name: String): SSLContext {
 private fun fingerprint(name: String) = hex(MessageDigest.getInstance("SHA-256").digest(keys(name).getCertificate("s").encoded))
 
 /** A server on 127.0.0.1; [talk] handles each connection on its own thread. */
-private class Listener(tls: SSLContext?, talk: (Socket) -> Unit) {
+internal class Listener(tls: SSLContext?, talk: (Socket) -> Unit) {
     private val s: ServerSocket =
         if (tls == null) ServerSocket(0, 5, java.net.InetAddress.getByName("127.0.0.1"))
         else tls.serverSocketFactory.createServerSocket(0, 5, java.net.InetAddress.getByName("127.0.0.1"))
@@ -55,13 +55,14 @@ private class Listener(tls: SSLContext?, talk: (Socket) -> Unit) {
     }
 }
 
-/** Answers Electrum requests from one server state of the fixture. */
-private fun electrum(state: JSONObject, requests: AtomicInteger): (Socket) -> Unit = { c ->
+/** Answers Electrum requests from one server state of the fixture, and hangs up when asked for [drop]. */
+internal fun electrum(state: JSONObject, requests: AtomicInteger, drop: String? = null): (Socket) -> Unit = { c ->
     val headers = state.getJSONArray("headers")
     val out = c.getOutputStream()
     c.getInputStream().bufferedReader().forEachLine { line ->
         val q = JSONObject(line)
         requests.incrementAndGet()
+        if (q.getString("method") == drop) return@forEachLine c.close()
         val p = q.getJSONArray("params")
         val a: Any = when (q.getString("method")) {
             "server.version" -> JSONArray().put("Smoke 1.0").put("1.4")
@@ -193,6 +194,7 @@ fun syncSmoke() {
     check(JSONObject(Native.appSyncPlan(h)).getString("account") == chain.getJSONObject("origin").getString("account"), "the plan names its snapshots' account")
     Native.appFree(h)
     sealedSmoke()
+    startOverSmoke()
 }
 
 /** The app's SealedFile.kt, with a plain AES key in place of the Keystore one. */

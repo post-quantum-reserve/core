@@ -1,0 +1,119 @@
+import android.content.Context
+import android.content.ContextWrapper
+import org.continuon.aegis.Aegis
+import org.continuon.aegis.ChainSync
+import org.continuon.aegis.Endpoint
+import org.continuon.aegis.Native
+import org.continuon.aegis.Server
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.file.Files
+import java.security.MessageDigest
+import java.util.concurrent.Executor
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+
+// "Start over from the checkpoint" in the app's own Aegis.kt and ChainSync.kt.
+
+private val here = Executor { it.run() }
+
+private fun use(checkpoint: String, talk: (Socket) -> Unit) {
+    val e = Endpoint("127.0.0.1", Listener(null, talk).port, false)
+    Aegis.setServer(Aegis.signer(), Server(e, "regtest", checkpoint, 0))
+}
+
+private fun sync(startOver: Boolean, during: () -> Unit = {}): ChainSync.Result {
+    val q = LinkedBlockingQueue<ChainSync.Result>()
+    ChainSync.start(-1, here, startOver) { q.put(it) }
+    during()
+    return q.poll(30, TimeUnit.SECONDS) ?: error("the sync did not end")
+}
+
+private fun hash(b: ByteArray) = MessageDigest.getInstance("SHA-256").run { digest(digest(b)) }
+
+/** [genesis] and [n] empty blocks on it, at regtest's difficulty (about two tries each). */
+private fun longer(genesis: String, n: Int): List<String> {
+    val chain = mutableListOf(unhex(genesis))
+    repeat(n) {
+        val prev = chain.last()
+        val h = ByteBuffer.wrap(prev.copyOf()).order(ByteOrder.LITTLE_ENDIAN)
+        h.position(4)
+        h.put(hash(prev))
+        h.putInt(68, h.getInt(68) + 600)
+        var nonce = 0
+        do h.putInt(76, nonce++) while (hash(h.array())[31] < 0) // regtest's target is 7fffff…
+        chain += h.array()
+    }
+    return chain.map(::hex)
+}
+
+fun startOverSmoke() {
+    val dir = Files.createTempDirectory("aegis-smoke").toFile()
+    check(Aegis.init(object : ContextWrapper(null) {
+        override fun getFilesDir(): File = dir
+        override fun getApplicationContext(): Context = this
+    }), "the app's Aegis.kt opens")
+    val desc = "wpkh([73c5da0a/84h/1h/0h]tpubDCxX2sYFS5bDkSe5GKKYHjBW7tgyN1R3UchpLJvdbf54ohxeGRtd8MbDUe1cguVHe4vnK68DsuD5MXjxi9EXx16rb9EnNsaF5KT99CinaJz)"
+    check(Aegis.config(Aegis.signer()) { h, s -> Native.appEnroll(h, s, desc, "regtest", Aegis.now()) }.getString("result") == "ok", "enroll")
+
+    val f = JSONObject(File(System.getProperty("aegis.fixture")).readText())
+    // The wallet is older than the checkpoint, so Rust saves the older blocks
+    // before it asks for the tip. That takes a longer chain than the fixture's.
+    val headers = longer(f.getJSONObject("servers").getJSONObject("A").getJSONArray("headers").getString(0), 170)
+    val state = JSONObject().put("headers", JSONArray(headers)).put("history", JSONObject())
+    val checkpoint = "160:" + hex(hash(unhex(headers[160])).reversedArray())
+    val good = electrum(state, AtomicInteger())
+    val blocks = File(dir, "headers.sealed")
+    fun held() = Aegis.chainJson() == null && Aegis.chainAge() == Long.MAX_VALUE &&
+        Aegis.check(ByteArray(1), "").getJSONArray("findings").getString(0).startsWith("No chain state")
+
+    use(checkpoint, good)
+    check(sync(false).ok && !held(), "a first sync")
+    val stored = blocks.readBytes()
+
+    use(checkpoint) { }
+    check(!sync(false).ok && !held() && blocks.readBytes().contentEquals(stored), "a failed sync changes nothing")
+    use(checkpoint, electrum(state, AtomicInteger(), drop = "blockchain.headers.subscribe"))
+    check(!sync(true).ok && held() && blocks.readBytes().contentEquals(stored), "a failed start over holds payments and keeps the blocks")
+
+    use(checkpoint, good)
+    check(sync(false).ok && !held(), "an ordinary sync works after it")
+    val before = blocks.readBytes()
+
+    // A connection test to a silent server keeps the worker busy.
+    val silent = Listener(null) { Thread.sleep(60_000) }
+    ChainSync.probe(Endpoint("127.0.0.1", silent.port, true), here) {}
+    val r = sync(true) {
+        check(held(), "a start over still waiting its turn holds payments")
+        ChainSync.cancel()
+    }
+    check(!r.ok && r.message == "Cancelled." && held() && blocks.readBytes().contentEquals(before), "a start over stopped before its turn: ${r.message}")
+
+    check(sync(true).ok && !held() && !blocks.readBytes().contentEquals(before), "a start over that works replaces the blocks")
+
+    // The bridge reads a snapshot of an older build as never synced, so the
+    // app must not call it fresh and skip the sync.
+    val old = JSONObject(Aegis.chainJson()!!)
+    check(Aegis.chainAge() < 60 && old.remove("unconfirmed") != null, "a snapshot of this build is fresh")
+    check(Aegis.importChain(old) == null && Aegis.chainAge() == Long.MAX_VALUE, "one of an older build is not")
+
+    // Stored: 170 blocks. A server with 165 is refused, unless starting over.
+    use(checkpoint, electrum(JSONObject().put("headers", JSONArray(headers.take(166))).put("history", JSONObject()), AtomicInteger()))
+    check(!sync(false).ok, "a server with less work is refused")
+    check(sync(true).let { it.ok && it.message == "Synced to block 165." }, "a start over takes it")
+
+    // An ordinary sync that ends after the tap must not bring a snapshot back.
+    val gate = java.util.concurrent.CountDownLatch(1)
+    val first = java.util.concurrent.atomic.AtomicBoolean(true)
+    val ends = LinkedBlockingQueue<ChainSync.Result>()
+    use(checkpoint) { c -> if (first.getAndSet(false)) { gate.await(); good(c) } }
+    ChainSync.start(-1, here) { ends.put(it) }
+    val late = sync(true) { gate.countDown() }
+    check(ends.poll()!!.ok && !late.ok && held(), "a sync that ends after the tap leaves no snapshot")
+    dir.deleteRecursively()
+}

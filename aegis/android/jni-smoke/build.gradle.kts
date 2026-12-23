@@ -10,10 +10,10 @@ plugins {
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 java { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
 
-// The app's Native.kt, ElectrumLink.kt and SealedFile.kt, copied as-is so this test compiles
-// the shipped files.
+// The app's own files, copied as-is so this test compiles what ships. Vault.kt
+// needs the Android Keystore, so src/Vault.kt stands in for it.
 val nativeKt = tasks.register<Sync>("nativeKt") {
-    from("../app/src/main/java/org/continuon/aegis") { include("Native.kt", "ElectrumLink.kt", "SealedFile.kt") }
+    from("../app/src/main/java/org/continuon/aegis") { include("Native.kt", "ElectrumLink.kt", "SealedFile.kt", "Aegis.kt", "ChainSync.kt") }
     into(layout.buildDirectory.dir("native"))
 }
 

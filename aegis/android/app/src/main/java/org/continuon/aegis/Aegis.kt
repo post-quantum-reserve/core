@@ -82,6 +82,8 @@ object Aegis {
         if (p?.optString("result") == "ok") {
             val from = chain.head()?.account
             if (from != p.getString("account") && (from != null || synced(p))) return Long.MAX_VALUE
+            // Synced by an older build, without what the bridge needs of it.
+            if (from != null && chain.head()?.complete != true) return Long.MAX_VALUE
         }
         return chain.age(now())
     }
@@ -130,21 +132,22 @@ object Aegis {
     /** What a sync needs, read together: the account, the server and the headers. */
     class SyncJob(val plan: String, val server: Server, val headers: ByteArray?)
 
-    /** Throws with the reason when there is nothing to sync. */
+    /** Throws with the reason when there is nothing to sync. Starting over
+     * leaves the stored headers unread. */
     @Synchronized
-    fun syncJob(): SyncJob {
+    fun syncJob(startOver: Boolean): SyncJob {
         check(handle != 0L) { openError ?: "Aegis is not open." }
         val s = checkNotNull(server.get()) { "Set an Electrum server on the Chain screen first." }
         val p = JSONObject(Native.appSyncPlan(handle))
         check(p.optString("result") == "ok") { p.optString("error") }
-        return SyncJob(p.getString("plan"), s, server.headers())
+        return SyncJob(p.getString("plan"), s, if (startOver) null else server.headers())
     }
 
     @Synchronized
     fun saveHeaders(b: ByteArray): Boolean = server.putHeaders(b)
 
     @Synchronized
-    fun forgetChain() = chain.forget()
+    fun forgetChain(): Boolean = chain.forget()
 
     private fun hold(reason: String) = JSONObject().put("decision", "HOLD").put("result", "refused")
         .put("error", reason).put("findings", org.json.JSONArray().put(reason))
@@ -267,12 +270,13 @@ class ChainStore(context: Context, private val vault: Vault) {
     var reimported: String? = null
         private set
 
-    /** Drop the snapshot: every check holds until the next sync. */
-    fun forget() {
+    /** Drop the snapshot: every check holds until the next sync. False if the file is still there. */
+    fun forget(): Boolean {
         AtomicFile(file).delete()
         head = null
         reimported = null
         unreadable = false
+        return !file.exists()
     }
 
     /** Recovery used the import; the next freeze needs a new one. */
@@ -330,7 +334,7 @@ class ChainStore(context: Context, private val vault: Vault) {
 
     /** What the screens need of the snapshot, kept in memory so that they do
      * not open and parse the whole file each time. Checks never use it. */
-    class Head(val tip: Long, val mtp: Long, val syncedAt: Long, val account: String?)
+    class Head(val tip: Long, val mtp: Long, val syncedAt: Long, val account: String?, val complete: Boolean)
 
     private var head: Pair<List<Long>, Head>? = null
 
@@ -342,7 +346,7 @@ class ChainStore(context: Context, private val vault: Vault) {
         head = null
         val o = get()?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
         return runCatching {
-            Head(o.getLong("tip"), o.getLong("mtp"), o.getLong("synced_at"), o.optJSONObject("origin")?.getString("account"))
+            Head(o.getLong("tip"), o.getLong("mtp"), o.getLong("synced_at"), o.optJSONObject("origin")?.getString("account"), o.has("unconfirmed"))
         }.getOrNull()?.also { head = stamp to it }
     }
 
