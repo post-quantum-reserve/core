@@ -22,7 +22,7 @@ use aegis_check::address::{address, decode_segwit, grouped, Network};
 use aegis_check::backup::{compare, BackupError, Outcome, RecoveryCard};
 use aegis_check::bip32::{p2wpkh_script, Enrollment, Xpub};
 use aegis_check::intake::without_account_xpub;
-use aegis_check::psbt::{decode, DecodeResult};
+use aegis_check::psbt::{decode, non_witness_utxos, DecodeResult};
 use aegis_check::relay::rebuild_bytes;
 use aegis_qr::account::{AccountProgress, AccountScanner, AccountScript, EnrolledAccount};
 use aegis_qr::bbqr::{is_bbqr, BbqrDecoder, BbqrError};
@@ -38,6 +38,7 @@ use aegis_check::state::{
 use aegis_check::summary::{summarize, Role, Summary};
 use aegis_check::time::Clocks;
 use aegis_check::tx::{parse_tx, sha256d};
+use aegis_trezor::Plan;
 use std::borrow::Cow;
 
 use serde_json::{json, Value};
@@ -478,16 +479,22 @@ fn summary_json(s: &Summary, relay_error: Option<String>) -> Value {
     })
 }
 
+/// The outputs a signer shows as an address, which the owner compares (§6):
+/// everything but change.
 fn brief(s: &Summary) -> Vec<BriefLine> {
     s.outputs
         .iter()
-        .filter_map(|o| match &o.role {
-            Role::Payee(n) => Some(BriefLine {
-                name: n.clone(),
+        .filter_map(|o| {
+            let name = match &o.role {
+                Role::Payee(n) => n.clone(),
+                Role::SelfOut(i) => format!("To yourself, receive address {i}"),
+                Role::Change(_) | Role::Unknown => return None,
+            };
+            Some(BriefLine {
+                name,
                 sats: o.sats,
                 address: o.address_grouped.clone().unwrap_or_default(),
-            }),
-            _ => None,
+            })
         })
         .collect()
 }
@@ -1241,6 +1248,36 @@ impl App {
         self.resume(sink, txid, chain, now, Action::Redisplay)
     }
 
+    /// What a Trezor may ask for while it signs the released payment `id`
+    /// (§3.4), after the checks of [`App::redisplay`]. The approval was
+    /// recorded as exposed when it was released, before this can succeed. The
+    /// error is the answer `redisplay` gives.
+    pub fn trezor_plan<S: Sink>(&mut self, sink: &mut S, id: &str, chain: &ChainInput, now: u64) -> Result<Plan, Value> {
+        let shown = self.redisplay(sink, id, chain, now);
+        if shown["result"] != "show" {
+            return Err(shown);
+        }
+        let txid = txid_parse(id).map_err(|_| hold("Invalid payment ID."))?;
+        let (Some(e), Some(psbt), Some(a)) = (
+            &self.enrollment,
+            self.extras.iter().find(|e| e.txid == txid).map(|e| &e.psbt),
+            self.state.approval(&txid),
+        ) else {
+            return Err(hold("Missing approval data."));
+        };
+        let p = decoded(psbt)?;
+        let ext = self.external(chain, now, a.intended.clone()).map_err(|e| hold(&e))?;
+        // The permission itself, on a copy: `redisplay` returns its bytes only.
+        let permit = match self.state.clone().confirm(&mut Preview, ext.clone(), &p) {
+            Ok(Confirmed::Show(q)) => q,
+            _ => return Err(hold("Payment no longer eligible for this action.")),
+        };
+        let mut previous: Vec<_> = non_witness_utxos(psbt).into_iter().flatten().flatten().collect();
+        previous.extend_from_slice(&chain.txs);
+        Plan::new(permit, &self.state.context(ext, &p), &p, e, self.network(), &previous)
+            .map_err(|e| hold(&format!("This payment cannot be signed with a Trezor: {e:?}")))
+    }
+
     fn resume<S: Sink>(
         &mut self,
         sink: &mut S,
@@ -1464,16 +1501,13 @@ impl App {
         if !saved {
             self.public_keys.truncate(had);
         }
-        json!({
-            "decision": describe::decision_name(c.decision),
-            "tampering": c.findings.iter().any(|f| f.is_tampering()),
-            "findings": c.findings.iter().map(describe::signed).collect::<Vec<_>>(),
-            "advice": describe::signed_advice(&c.findings),
-            "tx": c.tx.as_ref().map(|t| hex(t)),
-            // Not a reason to withhold a payment that checks out.
-            "saved": saved,
-            "unsaved_note": (!saved).then_some(describe::KEYS_NOT_RECORDED),
-        })
+        let mut r = describe::signed_report(&c.findings);
+        r["decision"] = json!(describe::decision_name(c.decision));
+        r["tx"] = json!(c.tx.as_ref().map(|t| hex(t)));
+        // Not a reason to withhold a payment that checks out.
+        r["saved"] = json!(saved);
+        r["unsaved_note"] = json!((!saved).then_some(describe::KEYS_NOT_RECORDED));
+        r
     }
 
     // ------------------------------------------------------------ Payee book and rules

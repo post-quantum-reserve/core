@@ -841,6 +841,10 @@ fn features_can_arrive_twice() {
     // Without that second reading the last message was the Address.
     let step = give(&mut owner(&healthy()), 17, &f);
     assert_eq!(ended(&step).reason, Reason::Unexpected(17));
+    // Refused at its first packet, so the owner's yes cannot overtake it.
+    let long = [f.clone(), b(60, &[0; 300])].concat();
+    let step = owner(&healthy()).receive(&packets(17, &long)[0]).unwrap();
+    assert_eq!(ended(&step).reason, Reason::Unexpected(17));
 }
 
 /// A locked device asks for its PIN when the first request needs the seed.

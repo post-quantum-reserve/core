@@ -76,6 +76,8 @@ object Native {
     @JvmStatic external fun trezorNew(): Long
     @JvmStatic external fun trezorFree(t: Long)
     @JvmStatic external fun trezorEnroll(t: Long, network: String, kind: String, account: Int): String
+    /** Sign the released payment [txid] of [h] (from [appOpen]). It is checked again first, as in [appRedisplay]. */
+    @JvmStatic external fun trezorSign(t: Long, h: Long, sink: Sink, txid: String, chain: String, now: Long): String
     @JvmStatic external fun trezorReceive(t: Long, packet: ByteArray): String
     @JvmStatic external fun trezorAddressOnScreen(t: Long): String
     @JvmStatic external fun trezorScreensMatched(t: Long, yes: Boolean): String

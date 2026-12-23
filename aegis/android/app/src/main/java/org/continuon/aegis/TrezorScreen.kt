@@ -19,34 +19,46 @@ internal object TrezorDesk {
     var run: TrezorRun? = null
         private set
 
+    /** The payment [run] signs, or null when it enrolls an account. */
+    var paying: String? = null
+        private set
+
     /** Draws the state again, on the screen that is up now. */
     var redraw: () -> Unit = {}
 
     private var asking = false
     private val main = Handler(Looper.getMainLooper())
 
+    /** Starts the same operation again, on the activity given. */
+    var again: (MainActivity.() -> Unit)? = null
+        private set
+
     /**
-     * Find the Trezor, get the owner's permission to use it and start a
-     * session with [begin]. [failed] gets the reason if that does not work,
-     * [started] is called once there is a [run].
+     * Find the Trezor, wait for it if there is none, get the owner's
+     * permission to use it and start a session with [begin]. If that does not
+     * work the owner reads why. [started] is called once there is a [run].
+     * [txid] is the payment to sign, if any.
      */
-    fun connect(a: MainActivity, begin: (Long) -> String, failed: (String) -> Unit, started: () -> Unit) {
+    fun connect(a: MainActivity, txid: String?, begin: (Long) -> String, started: MainActivity.() -> Unit) {
         if (run != null || asking) return
-        if (!TrezorUsb.possible(a)) return failed("This phone cannot be connected to USB devices.")
+        if (!TrezorUsb.possible(a)) return a.toast("This phone cannot be connected to USB devices.")
         val found = TrezorUsb.devices(a)
-        if (found.isEmpty()) return failed("No Trezor found. Connect it with a USB cable that carries data, not only power.")
-        if (found.size > 1) return failed("More than one Trezor is connected. Leave only the one to use.")
+        if (found.isEmpty()) return a.go { a.trezorWait { connect(this, txid, begin, started) } }
+        if (found.size > 1) return a.toast("More than one Trezor is connected. Leave only the one to use.")
         asking = true
         TrezorUsb.permit(a, found[0]) { granted ->
             asking = false
             when {
                 a.isDestroyed || run != null -> {}
-                !granted -> failed("Without your permission Aegis cannot use the Trezor.")
+                !granted -> a.toast("Without your permission Aegis cannot use the Trezor.")
                 else -> try {
-                    start(a, found[0], TrezorUsb.open(a, found[0]), begin)
-                    started()
+                    val pipe = TrezorUsb.open(a, found[0])
+                    paying = txid
+                    again = { connect(this, txid, begin, started) }
+                    start(a, found[0], pipe, begin)
+                    a.started()
                 } catch (e: IOException) {
-                    failed(e.message ?: "No connection.")
+                    a.toast(e.message ?: "No connection.")
                 }
             }
         }
@@ -75,10 +87,26 @@ internal object TrezorDesk {
         return true
     }
 
+    private var recorded = false
+
+    /** Run [save] once for a session, however often its end is drawn. */
+    fun record(save: () -> Unit) {
+        if (!recorded) save()
+        recorded = true
+    }
+
+    /** The owner is on another screen: a session that is over is done with. */
+    fun left() {
+        if (run?.state?.over == true) close()
+    }
+
     fun close() {
         redraw = {}
         run?.close()
         run = null
+        paying = null
+        again = null
+        recorded = false
     }
 }
 
@@ -103,11 +131,68 @@ internal fun MainActivity.trezorEnroll(): Unit = page {
         val n = net.text.toString().trim()
         if (n !in listOf("testnet", "signet", "regtest")) return toast("Give testnet, signet or regtest.")
         val account = number.text.toString().toIntOrNull()?.takeIf { it >= 1 } ?: return toast("The account number starts at 1.")
-        TrezorDesk.connect(this@trezorEnroll, { Native.trezorEnroll(it, n, kind, account - 1) }, ::toast) { go { trezor() } }
+        TrezorDesk.connect(this@trezorEnroll, null, { Native.trezorEnroll(it, n, kind, account - 1) }) { go { trezor() } }
     }
-    text("Connect the Trezor with a USB cable, then choose the account type.")
+    text("Connect the Trezor with a USB cable and enter its PIN on the Trezor, then choose the account type.")
     button("Native SegWit (P2WPKH, addresses with …1q)") { read("p2wpkh") }
     button("Taproot (P2TR, addresses with …1p)") { read("p2tr") }
+}
+
+/**
+ * Sign a payment the owner confirmed and the phone released. Rust checks it
+ * again first, and sends the Trezor nothing about it before the Trezor has
+ * proved to hold the enrolled account.
+ */
+internal fun MainActivity.trezorSign(txid: String) = synced(MainActivity.FRESH, false) {
+    if (Aegis.chainJson() == null) return@synced toast("Sync the chain first.")
+    var first = JSONObject()
+    TrezorDesk.connect(this, txid, { t ->
+        first = Aegis.ledger { h, sink -> Native.trezorSign(t, h, sink, txid, Aegis.chainJson() ?: "", Aegis.now()) }
+        first.toString()
+    }) {
+        if (first.optString("result") == "ok") {
+            reset { trezor() }
+        } else {
+            TrezorDesk.close()
+            notShown(first)
+        }
+    }
+}
+
+/**
+ * No Trezor is attached. One that is locked shows itself to the phone only
+ * once its PIN is entered (brief §2), so wait as long as the owner needs and
+ * then go on with [found] by itself.
+ */
+internal fun MainActivity.trezorWait(found: MainActivity.() -> Unit) {
+    kept = { trezorWait(found) }
+    page {
+        title("Trezor")
+        text("Connect your Trezor. If it is already connected, enter the PIN on the Trezor itself.", bold = true)
+        text("Aegis goes on by itself once the Trezor is ready.")
+        text("If nothing happens after that, try another USB cable. Some carry only power.", size = 13f)
+        button("Stop") { onBackPressedCompat() }
+    }
+    val at = epoch
+    val main = Handler(Looper.getMainLooper())
+    val look = object : Runnable {
+        override fun run() {
+            if (isDestroyed || epoch != at) return
+            if (!inFront || TrezorUsb.devices(this@trezorWait).isEmpty()) {
+                main.postDelayed(this, 500)
+            } else {
+                onBackPressedCompat()
+                found()
+            }
+        }
+    }
+    main.postDelayed(look, 500)
+}
+
+/** Brief §6. Aegis cannot tell which page of the address the Trezor shows. */
+private fun Ui.compareAdvice(pages: Int?) {
+    text("Compare every group, to the end. If a small symbol follows the last group on the Trezor, there is another page: press its right button to see the rest.")
+    if (pages != null) text("The Trezor says that it shows this address on $pages pages.", size = 13f)
 }
 
 /** The running or finished session, drawn from its state. */
@@ -119,9 +204,16 @@ internal fun MainActivity.trezor() {
 private fun MainActivity.drawTrezor() {
     val r = TrezorDesk.run ?: return resetHome()
     val s = r.state
+    val txid = TrezorDesk.paying
+    if (s.phase == TrezorRun.Phase.SIGNED) {
+        // The session changes once more, when its connection closes. The page is final.
+        TrezorDesk.redraw = {}
+        return signedResult(txid!!, unhex(s.signed!!))
+    }
     page {
         title("Trezor")
         s.device?.let { text("${it.getString("model")}, firmware ${it.getString("firmware")}", size = 13f) }
+        if (txid != null && !s.over) payment(txid)
         // On screen from before the Trezor shows it until the owner has answered.
         s.address?.let {
             text("Receive address 0, worked out by this phone:")
@@ -131,16 +223,20 @@ private fun MainActivity.drawTrezor() {
         when (s.phase) {
             TrezorRun.Phase.WORKING -> text("Waiting for the Trezor…")
             TrezorRun.Phase.LOOK -> {
-                text("Follow the Trezor's screen.", bold = true)
-                if (s.address != null) text("Compare the address there with this one now, group by group, before you confirm on the Trezor.")
+                text(if (s.look == "pin") "Enter the PIN on the Trezor." else "Follow the Trezor's screen.", bold = true)
+                if (s.address != null && s.look != "pin") {
+                    text("Compare the address there with this one now, before you confirm on the Trezor.")
+                    compareAdvice(s.pages)
+                }
             }
             TrezorRun.Phase.PASSPHRASE -> text("Enter your passphrase on the Trezor, never on a phone or a computer.", bold = true)
             TrezorRun.Phase.COMPARE -> {
-                text("Next, the Trezor shows the same address on its own screen. Compare every group.")
+                text("Next, the Trezor shows the same address on its own screen.")
+                compareAdvice(null)
                 button("Show it on the Trezor") { r.addressOnScreen() }
             }
             TrezorRun.Phase.ASK -> {
-                text("Did the Trezor's screen show exactly this address?", bold = true)
+                text("Did the Trezor show exactly this address, the whole of it?", bold = true)
                 // Yes can overlap where "Show it on the Trezor" was. What stops a double tap
                 // from answering is the wait in [TrezorRun.screensMatched]; the order only helps.
                 button("No, or I did not see it") { r.screensMatched(false) }
@@ -148,12 +244,27 @@ private fun MainActivity.drawTrezor() {
             }
             TrezorRun.Phase.STOPPING -> text("${s.stopping} Waiting for the Trezor to stop…")
             TrezorRun.Phase.ENROLLED -> confirmed(this@drawTrezor, r, s)
-            TrezorRun.Phase.ENDED -> failed(this@drawTrezor, s.end!!)
+            TrezorRun.Phase.SIGNED -> {}
+            TrezorRun.Phase.ENDED -> failed(this@drawTrezor, s.end!!, txid)
         }
         // The owner is reading the other screen.
         if (!s.over) add(View(this@drawTrezor).apply { keepScreenOn = true }, 1)
         if (!s.over && s.phase != TrezorRun.Phase.STOPPING) button("Cancel") { r.cancel() }
     }
+}
+
+/** What the owner compares with the Trezor's screen (§3.4 step 5). */
+private fun Ui.payment(txid: String) {
+    val a = Reminders.findApproval(txid) ?: return
+    val paid = a.optJSONArray("brief")
+    brief(paid)
+    if (paid == null || paid.length() == 0) {
+        // Only change, or approved by an older build that did not record a transfer to yourself.
+        text("This phone has no address to compare for this payment. If the Trezor shows one, reject the payment there.", bold = true)
+        return
+    }
+    text("Approve on the Trezor only if it shows the same address and amount.")
+    compareAdvice(null)
 }
 
 private fun Ui.confirmed(a: MainActivity, r: TrezorRun, s: TrezorRun.State) {
@@ -180,11 +291,37 @@ private fun Ui.confirmed(a: MainActivity, r: TrezorRun, s: TrezorRun.State) {
     }
 }
 
-private fun Ui.failed(a: MainActivity, end: JSONObject) {
+/** Why a returned transaction was refused (§5.4). */
+internal fun Ui.findings(r: JSONObject) {
+    val f = r.optJSONArray("findings") ?: return
+    for (i in 0 until f.length()) text(f.getString(i), color = Ui.RED)
+}
+
+private fun Ui.failed(a: MainActivity, end: JSONObject, txid: String?) {
     text(end.getString("message"), bold = true, color = Ui.RED)
+    val signed = end.getBoolean("signature_may_exist")
     when (end.getString("reason")) {
+        "bad_transaction" -> {
+            val r = end.getJSONObject("report")
+            findings(r)
+            if (r.getBoolean("tampering")) {
+                text("The phone, the cable or the Trezor may have been tampered with.", color = Ui.RED)
+                TrezorDesk.record { a.saveEvidence(ByteArray(0), JSONObject(end.toString()).put("txid", txid), "signed-return") }
+            }
+            text(r.getString("advice"), color = Ui.RED)
+        }
+        "wrong_wallet" -> text("Nothing about the payment was sent to it. Connect the Trezor this account was enrolled from. If it uses a passphrase, enter the same one.")
         "address_differs" -> text("Do not use this account. The phone, the cable or the Trezor may have been tampered with. Nothing was stored.", color = Ui.RED)
-        else -> text("Nothing was stored.")
+        else -> if (txid == null) text("Nothing was stored.")
+    }
+    if (txid != null) {
+        // Never "not signed" once the Trezor has heard of the payment (§3.4).
+        if (signed) text("The Trezor may already have signed this payment. Treat it as sent: its amounts stay reserved.", color = Ui.AMBER)
+        else text("The Trezor signed nothing. The payment stays approved.")
+    }
+    val again = TrezorDesk.again
+    if (again != null && end.getString("reason") !in listOf("bad_transaction", "address_differs", "unsupported")) {
+        button("Try again") { TrezorDesk.close(); a.onBackPressedCompat(); if (txid != null) a.trezorSign(txid) else a.again() }
     }
     button("Home") { TrezorDesk.close(); a.resetHome() }
 }

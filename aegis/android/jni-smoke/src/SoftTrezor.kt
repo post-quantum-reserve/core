@@ -17,6 +17,9 @@ class SoftTrezor(private val answer: SoftTrezor.(Int, ByteArray) -> Unit) : Trez
     private var type = 0
     private var length = -1
 
+    private var replies = listOf<ByteArray>()
+    fun next() { signing(replies.first()); replies = replies.drop(1) }
+
     @Volatile var gone = false
     @Volatile var closed = false
 
@@ -64,8 +67,12 @@ class SoftTrezor(private val answer: SoftTrezor.(Int, ByteArray) -> Unit) : Trez
     )
 
     fun address(a: String = FIRST) = send(30, bytes(1, a.toByteArray()))
-    fun button() = send(26, int(1, 1))
+    fun button(code: Long = 1, pages: Long = 1) = send(26, int(1, code) + int(2, pages))
     fun failure(code: Long) = send(3, int(1, code))
+
+    /** Another account's key, as the whole message body. */
+    fun key(body: ByteArray) = send(12, body)
+    fun signing(body: ByteArray) = send(21, body)
 
     /** The value of GetAddress field 3, "show on the device". */
     fun shows(body: ByteArray): Boolean {
@@ -90,6 +97,23 @@ class SoftTrezor(private val answer: SoftTrezor.(Int, ByteArray) -> Unit) : Trez
     }
 
     companion object {
+        /**
+         * Signs the payment of trezor_payment.json: SignTx makes the owner look,
+         * and each TxAck gets the next stored request. [owner] answers for the
+         * owner after ButtonAck; by default the owner approves.
+         */
+        fun signer(fixture: org.json.JSONObject, owner: SoftTrezor.() -> Unit = { next() }) = SoftTrezor { t, _ ->
+            when (t) {
+                0 -> features()
+                11 -> key(unhex(fixture.getString("public_key")))
+                15 -> { replies = fixture.getJSONArray("signing").let { a -> List(a.length()) { unhex(a.getString(it)) } }; button() }
+                27 -> owner()
+                22 -> next()
+                20 -> failure(4)
+                else -> error("message $t")
+            }
+        }
+
         const val TPUB = "tpubDC8msFGeGuwnKG9Upg7DM2b4DaRqg3CUZa5g8v2SRQ6K4NSkxUgd7HsL2XVWbVm39yBA4LAxysQAm397zwQSQoQgewGiYZqrA9DsP4zbQ1M"
         const val FIRST = "bcrt1q6rz28mcfaxtmd6v789l9rrlrusdprr9pz3cppk"
         const val PARENT = 250917295L

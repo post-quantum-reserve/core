@@ -75,10 +75,10 @@ object TrezorUsb {
     fun open(c: Context, d: UsbDevice): TrezorPipe {
         val p = port(d) ?: throw IOException("This Trezor does not offer the connection Aegis needs. Update its firmware first.")
         val connection = runCatching { manager(c)?.openDevice(d) }.getOrNull()
-            ?: throw IOException("Android could not open the Trezor. Unplug it and connect it again.")
+            ?: throw IOException("Android could not open the Trezor. Unplug it, connect it again and enter its PIN on the Trezor.")
         if (!connection.claimInterface(p.iface, true)) {
             connection.close()
-            throw IOException("Another app is using the Trezor. Close it, then connect the Trezor again.")
+            throw IOException("Another app is using the Trezor. Close it, unplug the Trezor, connect it again and enter its PIN on the Trezor.")
         }
         return try {
             UsbPipe(connection, p)
@@ -130,7 +130,7 @@ class UsbPipe(private val connection: UsbDeviceConnection, private val port: Tre
         if (!reader.initialize(connection, port.input) || !writer.initialize(connection, port.output)) {
             reader.close()
             writer.close()
-            throw IOException("Android could not open the Trezor. Unplug it and connect it again.")
+            throw IOException("Android could not open the Trezor. Unplug it, connect it again and enter its PIN on the Trezor.")
         }
     }
 
