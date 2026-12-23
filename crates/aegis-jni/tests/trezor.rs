@@ -12,10 +12,17 @@ mod support;
 use aegis_check::address::Network;
 use aegis_check::bip32::{Enrollment, Xpub};
 use aegis_check::rules::ScriptKind;
+use aegis_check::address::address;
+use aegis_check::psbt::{decode, DecodeResult};
+use aegis_check::relay;
+use aegis_check::state::Method;
+use aegis_check::tx::Tx;
 use aegis_jni::app::{App, Sink};
+use aegis_jni::codec::{chain_parse, hex as to_hex, txid_display, ChainInput};
 use aegis_jni::trezor::Trezor;
-use serde_json::Value;
-use support::{encode, healthy, hex, messages, packets, public_key, set, H, V};
+use aegis_trezor::Session;
+use serde_json::{json, Value};
+use support::{encode, fields, healthy, hex, messages, packets, public_key, set, H, V};
 
 const NOW: u64 = 1_800_000_000;
 const TPUB: &str = "tpubDC8msFGeGuwnKG9Upg7DM2b4DaRqg3CUZa5g8v2SRQ6K4NSkxUgd7HsL2XVWbVm39yBA4LAxysQAm397zwQSQoQgewGiYZqrA9DsP4zbQ1M";
@@ -177,7 +184,7 @@ fn time_limits() {
     // Left over from an earlier session: dropped, and the limit still runs.
     assert_eq!(t.receive(&packets(27, &[])[0])["limited"], true);
     let s = t.disconnected();
-    assert!(last(&s)["message"].as_str().unwrap().contains("Unplug it"), "{s}");
+    assert!(last(&s)["message"].as_str().unwrap().contains("countdown"), "{s}");
 
     // A locked device does not say whether it uses a passphrase, and is asked
     // again once it is unlocked.
@@ -198,6 +205,35 @@ fn time_limits() {
     assert_eq!((sent(&s), kinds(&s), &s["limited"]), (vec![(20, vec![])], vec!["stopping"], &Value::Bool(true)));
     let s = t.disconnected();
     assert_eq!(last(&s)["reason"], "cancelled");
+}
+
+/// Brief §5 and §6: the PIN and an address on two pages. The page count is
+/// only a hint, and anything else is a plain "look at the Trezor".
+#[test]
+fn what_the_owner_looks_at() {
+    let look = |f: &[(u64, V)]| {
+        let mut t = Trezor::new();
+        compare(&mut t, &healthy());
+        let _ = t.address_on_screen();
+        let s = give(&mut t, 26, &encode(f));
+        assert_eq!((kinds(&s), &s["limited"]), (vec!["look"], &Value::Bool(false)));
+        (s["events"][0]["what"].clone(), s["events"][0]["pages"].clone())
+    };
+    let address = |pages: Option<u64>| look(&[vec![(1, V::I(10))], pages.map(|n| (2, V::I(n))).into_iter().collect()].concat());
+    assert_eq!(address(Some(2)), ("address".into(), 2.into()));
+    for n in [None, Some(0), Some(1)] {
+        assert_eq!(address(n), ("address".into(), Value::Null));
+    }
+    assert_eq!(look(&[(1, V::I(8)), (2, V::I(2))]), ("screen".into(), Value::Null));
+    assert_eq!(look(&[]).0, "screen");
+    // A device that locked itself while connected asks for its PIN when the
+    // key is read, and the owner has all the time they need.
+    let mut t = Trezor::new();
+    let _ = t.enroll(Network::Regtest, "p2wpkh", 0);
+    let _ = give(&mut t, 17, &encode(&set(&set(&healthy(), 8, None), 16, Some(V::I(0)))));
+    let s = give(&mut t, 26, &encode(&[(1, V::I(20))]));
+    assert_eq!((&s["events"][0]["what"], &s["limited"]), (&"pin".into(), &Value::Bool(false)));
+    assert_eq!(sent(&give(&mut t, 12, &encode(&public_key(&account()))))[0].0, 29);
 }
 
 #[test]
@@ -242,4 +278,330 @@ fn wrong_calls_change_nothing() {
     assert_eq!(t.screens_matched(true)["result"], "error", "not asked yet");
     asked(&mut t);
     assert_eq!(kinds(&t.screens_matched(true)), ["enrolled"]);
+}
+
+// ---------------------------------------------------------------- Signing
+
+const DAY: u64 = 86_400;
+
+/// A payment by the test support's software wallet, confirmed in the app.
+struct Paid {
+    app: App,
+    wallet: support::Wallet,
+    payment: support::Payment,
+    psbt: Vec<u8>,
+    chain: Value,
+    txid: String,
+}
+
+fn chain_json(p: &support::Payment, now: u64) -> Value {
+    let inputs = &p.unsigned.inputs;
+    json!({
+        "tip": 200, "mtp": now - 3600, "synced_at": now,
+        "highest_used": {"external": 0, "internal": 1},
+        "used": p.spent().iter().map(|o| to_hex(&o.script)).collect::<Vec<_>>(),
+        "utxos": inputs.iter().zip(p.spent()).map(|(i, o)| json!({
+            "txid": txid_display(&i.prevout.txid), "vout": i.prevout.vout, "value": o.value, "script": to_hex(&o.script),
+        })).collect::<Vec<_>>(),
+        "confirmations": inputs.iter().map(|i| json!({
+            "txid": txid_display(&i.prevout.txid), "vout": i.prevout.vout, "n": 6,
+        })).collect::<Vec<_>>(),
+        "txs": p.funding.iter().map(|t| to_hex(&t.serialize())).collect::<Vec<_>>(),
+        "spends": [],
+    })
+}
+
+fn chain(v: &Value) -> ChainInput {
+    chain_parse(&v.to_string()).unwrap()
+}
+
+fn descriptor(w: &support::Wallet) -> String {
+    let (name, purpose) = if w.enrollment.kind == ScriptKind::P2tr { ("tr", 86) } else { ("wpkh", 84) };
+    format!("{name}([a50e915c/{purpose}h/1h/0h]{}/<0;1>/*)", support::xpub_text(&w.enrollment.xpub))
+}
+
+/// Two inputs, 50,000 sats to the payee and 59,000 back as change.
+fn paid(kind: ScriptKind) -> Paid {
+    let wallet = support::wallet(kind);
+    let payment = support::payment(&wallet, &[(wallet.script(1, 4), 59_000)]);
+    confirmed(wallet, payment)
+}
+
+fn confirmed(wallet: support::Wallet, payment: support::Payment) -> Paid {
+    let (_, ctx, p) = payment.confirm();
+    let psbt = relay::rebuild(&ctx, &p, &payment.funding).unwrap();
+    let chain_v = chain_json(&payment, NOW);
+    let mut app = App::open(None, None).unwrap();
+    let mut owner = Mem { auth: true, writes: 0 };
+    assert_eq!(app.enroll(&mut owner, &descriptor(&wallet), Network::Regtest, NOW - 40 * DAY)["result"], "ok");
+    let payee = address(Network::Regtest, &support::payee_script()).unwrap();
+    let r = app.add_payee(&mut owner, "Alice", &payee, Method::Scanned, DAY, NOW - 10 * DAY, NOW - 10 * DAY, chain(&chain_v).highest_used);
+    assert_eq!(r["result"], "ok", "{r}");
+    let r = app.confirm(&mut Mem::default(), &psbt, &chain(&chain_v), NOW, None);
+    assert_eq!(r["result"], "show", "{r}");
+    let txid = r["txid"].as_str().unwrap().to_string();
+    Paid { app, wallet, payment, psbt, chain: chain_v, txid }
+}
+
+impl Paid {
+    fn sign(&mut self, t: &mut Trezor) -> Value {
+        t.sign(&mut self.app, &mut Mem::default(), &self.txid, &chain(&self.chain), NOW + 60)
+    }
+
+    /// Up to SignTx, which is the first the device hears of the payment.
+    fn open(&mut self) -> Trezor {
+        let mut t = Trezor::new();
+        let s = self.sign(&mut t);
+        assert_eq!((sent(&s), &s["limited"]), (vec![(0, vec![])], &Value::Bool(true)));
+        assert_eq!(sent(&give(&mut t, 17, &encode(&healthy())))[0].0, 11);
+        let s = give(&mut t, 12, &encode(&public_key(&self.wallet.enrollment)));
+        assert_eq!((sent(&s)[0].0, kinds(&s).len()), (15, 0));
+        t
+    }
+
+    /// The bodies of the device's last requests, each with one signature,
+    /// from a device that learned the payment only from the host's replies.
+    fn replies(&mut self) -> (Vec<Vec<u8>>, Vec<(String, u64)>) {
+        let (bodies, shown, _) = self.replies_with(None);
+        (bodies, shown)
+    }
+
+    /// The same with these witnesses in place of the wallet's, and the whole
+    /// transaction that results.
+    #[allow(clippy::type_complexity)]
+    fn replies_with(&mut self, witnesses: Option<Vec<Vec<Vec<u8>>>>) -> (Vec<Vec<u8>>, Vec<(String, u64)>, Vec<u8>) {
+        let id = self.txid.clone();
+        let c = chain(&self.chain);
+        let plan = self.app.trezor_plan(&mut Mem::default(), &id, &c, NOW + 60).unwrap_or_else(|v| panic!("{v}"));
+        let (mut s, _) = Session::sign(plan);
+        support::feed(&mut s, 17, &encode(&healthy()));
+        let step = support::give(&mut s, 12, &encode(&public_key(&self.wallet.enrollment)));
+        let mut fake = support::learn(&mut s, &self.wallet, &fields(&support::one(&step).1), Network::Regtest);
+        fake.witnesses = witnesses.unwrap_or(fake.witnesses);
+        let mut full = fake.tx.clone();
+        for (i, w) in full.inputs.iter_mut().zip(&fake.witnesses) {
+            i.witness = w.clone();
+        }
+        let pieces = fake.pieces();
+        let last = pieces.len() - 1;
+        let bodies = pieces.iter().enumerate().map(|(n, p)| match n == last {
+            true => support::request(3, None, None, &fake.result(n, p)),
+            false => support::request(0, Some(0), None, &fake.result(n, p)),
+        });
+        (bodies.collect(), fake.shown, full.serialize())
+    }
+}
+
+#[test]
+fn a_trezor_signs_the_approved_payment() {
+    for kind in [ScriptKind::P2wpkh, ScriptKind::P2tr] {
+        let mut p = paid(kind);
+        let (bodies, shown) = p.replies();
+        let payee = address(Network::Regtest, &support::payee_script()).unwrap();
+        assert_eq!(shown, [(payee, 50_000)], "the change is not shown as a payment");
+        let mut t = p.open();
+        let s = give(&mut t, 26, &encode(&[(1, V::I(8))]));
+        assert_eq!(kinds(&s), ["look"]);
+        let mut s = Value::Null;
+        for b in &bodies {
+            s = give(&mut t, 21, b);
+        }
+        assert_eq!((kinds(&s), &s["limited"]), (vec!["signed"], &Value::Bool(false)));
+        let tx = hex(s["events"][0]["tx"].as_str().unwrap());
+        let parsed: Tx = aegis_check::tx::parse_tx(&tx, true).unwrap();
+        assert_eq!(parsed.txid(), p.payment.unsigned.txid());
+        // The app checks it once more, with what it knows about the account.
+        let r = p.app.check_signed(&mut Mem::default(), &p.txid, &tx);
+        assert_eq!((&r["decision"], &r["tx"]), (&"MATCH".into(), &s["events"][0]["tx"]), "{r}");
+    }
+}
+
+#[test]
+fn another_wallet_hears_nothing_of_the_payment() {
+    let mut p = paid(ScriptKind::P2wpkh);
+    let mut t = Trezor::new();
+    let _ = p.sign(&mut t);
+    let _ = give(&mut t, 17, &encode(&healthy()));
+    // The first test's account, on another seed.
+    let s = give(&mut t, 12, &encode(&public_key(&account())));
+    let e = last(&s);
+    assert!(sent(&s).is_empty());
+    assert_eq!((&e["reason"], &e["signature_may_exist"]), (&"wrong_wallet".into(), &Value::Bool(false)));
+}
+
+/// Once SignTx is out, no ending says that nothing was signed.
+#[test]
+fn an_early_end_says_a_signature_may_exist() {
+    let mut p = paid(ScriptKind::P2wpkh);
+    let s = p.open().disconnected();
+    assert_eq!((&last(&s)["reason"], &last(&s)["signature_may_exist"]), (&"disconnected".into(), &Value::Bool(true)));
+    let s = give(&mut p.open(), 3, &encode(&[(1, V::I(4))]));
+    assert_eq!((&last(&s)["reason"], &last(&s)["signature_may_exist"]), (&"declined".into(), &Value::Bool(true)));
+    // The payment stays approved, and can be signed again.
+    let _ = p.open();
+
+    // A transaction with a broken signature is never handed over.
+    let (mut bodies, _) = p.replies();
+    let n = bodies.len() - 1;
+    let at = bodies[n].len() - 10;
+    let mut t = p.open();
+    bodies[n][at] ^= 1;
+    let mut s = Value::Null;
+    for b in &bodies {
+        s = give(&mut t, 21, b);
+    }
+    assert!(!s.to_string().contains("signed\""));
+    assert_eq!((&last(&s)["reason"], &last(&s)["signature_may_exist"]), (&"bad_transaction".into(), &Value::Bool(true)));
+}
+
+#[test]
+fn only_a_released_payment_that_still_passes_is_signed() {
+    let refused = |p: &mut Paid, now: u64| {
+        let mut t = Trezor::new();
+        let c = chain(&p.chain);
+        let id = p.txid.clone();
+        let r = t.sign(&mut p.app, &mut Mem::default(), &id, &c, now);
+        assert_ne!(r["result"], "ok", "{r}");
+        assert_eq!(t.receive(&[0; 64])["result"], "error", "no session was started");
+        r
+    };
+    // Unknown, and never confirmed.
+    let mut p = paid(ScriptKind::P2wpkh);
+    let id = std::mem::replace(&mut p.txid, "00".repeat(32));
+    refused(&mut p, NOW + 60);
+    p.txid = id;
+    // Chain data over a day old: HOLD, as for the signing QR.
+    assert_eq!(refused(&mut p, NOW + 2 * DAY)["decision"], "HOLD");
+    // Its coins were spent by another payment, six blocks deep.
+    let i = &p.payment.unsigned.inputs[0].prevout;
+    p.chain["spends"] = json!([{"txid": txid_display(&i.txid), "vout": i.vout, "by": "11".repeat(32), "n": 6}]);
+    refused(&mut p, NOW + 60);
+    // No account.
+    let mut t = Trezor::new();
+    let p = paid(ScriptKind::P2wpkh);
+    let r = t.sign(&mut App::open(None, None).unwrap(), &mut Mem::default(), &p.txid, &chain(&p.chain), NOW);
+    assert_eq!(r["result"], "error");
+}
+
+/// A hold that has not been released reaches no Trezor.
+#[test]
+fn a_held_payment_is_not_signed() {
+    let wallet = support::wallet(ScriptKind::P2wpkh);
+    let q = paid(ScriptKind::P2wpkh);
+    let mut app = App::open(None, None).unwrap();
+    let mut owner = Mem { auth: true, writes: 0 };
+    app.enroll(&mut owner, &descriptor(&wallet), Network::Regtest, NOW - 40 * DAY);
+    let payee = address(Network::Regtest, &support::payee_script()).unwrap();
+    // Added an hour ago: still cooling off.
+    app.add_payee(&mut owner, "Alice", &payee, Method::Scanned, DAY, NOW - 3600, NOW - 3600, chain(&q.chain).highest_used);
+    let r = app.confirm(&mut Mem::default(), &q.psbt, &chain(&q.chain), NOW, None);
+    assert_eq!(r["result"], "held", "{r}");
+    let mut t = Trezor::new();
+    let r = t.sign(&mut app, &mut Mem::default(), &q.txid, &chain(&q.chain), NOW + 60);
+    assert!(r["result"] != "ok" && t.receive(&[0; 64])["result"] == "error", "{r}");
+}
+
+/// Phone-verifier §3.4 step 5 and §6: every address the Trezor shows is on the
+/// phone too, with its amount, also when the owner pays themselves.
+#[test]
+fn the_phone_shows_what_the_trezor_shows() {
+    let w = support::wallet(ScriptKind::P2wpkh);
+    let own = support::move_to_self(&w, 3);
+    for (mut p, name) in [(paid(ScriptKind::P2wpkh), "Alice"), (confirmed(w, own), "To yourself, receive address 3")] {
+        let (_, shown) = p.replies();
+        let view = p.app.view(NOW + 60, NOW);
+        let phone: Vec<_> = view["approvals"][0]["brief"].as_array().unwrap().iter().map(|b| {
+            assert_eq!(b["name"], name);
+            (b["address"].as_str().unwrap().replace(' ', ""), b["sats"].as_u64().unwrap())
+        }).collect();
+        assert_eq!(phone, shown);
+        assert_eq!(shown.len(), 1);
+    }
+}
+
+/// A signer that uses one nonce for both inputs. The signatures are valid.
+fn same_nonce(p: &Paid) -> Vec<Vec<Vec<u8>>> {
+    use aegis_check::sighash::{bip143, p2wpkh_script_code};
+    use hmac::Mac as _;
+    use k256::elliptic_curve::{ops::Reduce, point::AffineCoordinates, sec1::ToEncodedPoint, PrimeField};
+    use k256::{ProjectivePoint, Scalar, U256};
+    let point = |k: &Scalar| (ProjectivePoint::GENERATOR * k).to_affine().to_encoded_point(true).as_bytes().to_vec();
+    let child = |key: Scalar, code: [u8; 32], i: u32| {
+        let mut m = hmac::Hmac::<sha2::Sha512>::new_from_slice(&code).unwrap();
+        m.update(&point(&key));
+        m.update(&i.to_be_bytes());
+        let o = m.finalize().into_bytes();
+        let il: [u8; 32] = o[..32].try_into().unwrap();
+        (key + Scalar::from_repr(il.into()).unwrap(), <[u8; 32]>::try_from(&o[32..]).unwrap())
+    };
+    let (w, tx, spent) = (&p.wallet, &p.payment.unsigned, p.payment.spent());
+    let k = Scalar::from(0xdead_beef_1234u64);
+    let r = <Scalar as Reduce<U256>>::reduce_bytes(&(ProjectivePoint::GENERATOR * k).to_affine().x());
+    let sign = |n: usize, chain: u32, index: u32| {
+        let (a, c) = child(w.key, w.code, chain);
+        let (d, _) = child(a, c, index);
+        let h = bip143(tx, n, &p2wpkh_script_code(&spent[n].script[2..]), spent[n].value, 1).unwrap();
+        let s = k.invert().unwrap() * (<Scalar as Reduce<U256>>::reduce_bytes(&h.into()) + r * d);
+        let sig = k256::ecdsa::Signature::from_scalars(r.to_bytes(), s.to_bytes()).unwrap();
+        let mut der = sig.normalize_s().unwrap_or(sig).to_der().as_bytes().to_vec();
+        der.push(1);
+        Vec::from([der, point(&d)])
+    };
+    Vec::from([sign(0, 0, 0), sign(1, 1, 1)])
+}
+
+/// §5.4 step 6: a refused transaction gets the same findings and advice over
+/// USB as from the scanner. A repeated nonce means "stop using this signer",
+/// never "sign another payment with it".
+#[test]
+fn a_refused_transaction_gets_the_scanners_advice() {
+    let mut p = paid(ScriptKind::P2wpkh);
+    let repeated = same_nonce(&p);
+    let mut broken = repeated.clone();
+    broken[0][0][40] ^= 1;
+    for (witnesses, tampering, says, never) in [
+        (repeated, false, "new seed on a different signer", "fresh, checked payment"),
+        (broken, true, "fresh, checked payment", "different signer"),
+    ] {
+        let (bodies, _, tx) = p.replies_with(Some(witnesses));
+        let mut t = p.open();
+        let mut s = Value::Null;
+        for b in &bodies {
+            s = give(&mut t, 21, b);
+        }
+        let end = last(&s);
+        assert_eq!((&end["reason"], &end["signature_may_exist"]), (&"bad_transaction".into(), &Value::Bool(true)));
+        let text = end.to_string();
+        assert!(end["report"]["tampering"] == tampering && text.contains(says) && !text.contains(never), "{text}");
+        let scanned = p.app.check_signed(&mut Mem::default(), &p.txid, &tx);
+        for k in ["tampering", "findings", "advice"] {
+            assert_eq!(end["report"][k], scanned[k], "{k}");
+        }
+    }
+}
+
+/// The Kotlin tests replay this payment: they have no wallet of their own.
+/// `TREZOR_FIXTURE=write` writes the file anew.
+#[test]
+fn the_kotlin_fixture_is_this_payment() {
+    let mut p = paid(ScriptKind::P2wpkh);
+    assert!(matches!(decode(&p.psbt), DecodeResult::Ok(_)));
+    let (bodies, _) = p.replies();
+    let fixture = json!({
+        "about": "Written by crates/aegis-jni/tests/trezor.rs: a payment, and what a software Trezor sends to sign it.",
+        "now": NOW,
+        "descriptor": descriptor(&p.wallet),
+        "payee": address(Network::Regtest, &support::payee_script()),
+        "psbt": to_hex(&p.psbt),
+        "chain": p.chain,
+        "txid": p.txid,
+        "public_key": to_hex(&encode(&public_key(&p.wallet.enrollment))),
+        "signing": bodies.iter().map(|b| to_hex(b)).collect::<Vec<_>>(),
+    });
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/trezor_payment.json");
+    if std::env::var("TREZOR_FIXTURE").as_deref() == Ok("write") {
+        std::fs::write(path, format!("{fixture:#}\n")).unwrap();
+    }
+    let stored: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(stored, fixture);
 }

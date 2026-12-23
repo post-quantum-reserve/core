@@ -45,6 +45,7 @@ private class Session(val device: SoftTrezor, patience: Long = 10_000, settle: L
 
 fun trezorSmoke() {
     closedHandles()
+    signing()
 
     var s = Session(SoftTrezor(honest))
     var st = s.until(Phase.COMPARE)
@@ -84,6 +85,16 @@ fun trezorSmoke() {
     s = Session(SoftTrezor { t, b -> if (t == 27) failure(4) else honest(t, b) })
     s.until(Phase.COMPARE); s.run.addressOnScreen()
     s.ended("declined", "declined on the Trezor")
+
+    // A Trezor that locked itself asks for its PIN, then shows the address on two pages.
+    s = Session(SoftTrezor { t, b -> if (t == 11) button(20) else if (t == 29 && shows(b)) button(10, 2) else if (t != 27) honest(t, b) }, patience = 300)
+    s.until(Phase.LOOK); Thread.sleep(500)
+    check(s.run.state.look == "pin" && s.run.state.pages == null, "asks for the PIN, without a time limit")
+    s.device.publicKey()
+    s.until(Phase.COMPARE); s.run.addressOnScreen()
+    st = s.until(Phase.LOOK)
+    check(st.look == "address" && st.pages == 2, "an address on two pages: $st")
+    s.device.address(); s.until(Phase.ASK); s.run.close()
 
     // Unplugged while the owner looks at the device: noticed by the read, and by Android's broadcast alone.
     val waiting: SoftTrezor.(Int, ByteArray) -> Unit = { t, b -> if (t != 27) honest(t, b) }
@@ -131,6 +142,63 @@ fun trezorSmoke() {
     s.ended("failed", "an unexpected exception")
 }
 
+/** Signing a payment the app confirmed (§3.4). */
+private fun signing() {
+    val fx = JSONObject(java.io.File(System.getProperty("aegis.trezor")).readText())
+    val (chain, txid, now) = Triple(fx.getJSONObject("chain").toString(), fx.getString("txid"), fx.getLong("now"))
+    val h = Native.appOpen(null, null)
+    // The payee was added ten days ago, by both clocks.
+    val added = now - 10 * 86_400
+    val then = fx.getJSONObject("chain").let { JSONObject(it.toString()).put("mtp", added).put("synced_at", added).toString() }
+    fun ok(r: String, what: String, want: String = "ok") = check(JSONObject(r).getString("result") == want, "$what: $r".take(200))
+    ok(Native.appEnroll(h, Mem(true), fx.getString("descriptor"), "regtest", now - 40 * 86_400), "enroll")
+    ok(Native.appAddPayee(h, Mem(true), "Alice", fx.getString("payee"), "scanned", 86_400, added, then), "payee")
+
+    fun start(device: SoftTrezor): Pair<TrezorRun, SoftTrezor> =
+        TrezorRun(device, 300) { Native.trezorSign(it, h, Mem(false), txid, chain, now) }.also { it.start {} } to device
+    fun TrezorRun.until(p: Phase): TrezorRun.State {
+        val stop = System.nanoTime() + 5_000_000_000
+        while (state.phase != p) {
+            if (state.over || System.nanoTime() > stop) check(false, "phase $p, but it is $state")
+            Thread.sleep(2)
+        }
+        return state
+    }
+    fun ended(run: TrezorRun, reason: String, signature: Boolean, what: String) {
+        val e = run.until(Phase.ENDED).end!!
+        check(e.getString("reason") == reason && e.getBoolean("signature_may_exist") == signature, "$what: $e")
+        run.close()
+    }
+
+    val early = start(SoftTrezor.signer(fx))
+    check(early.first.until(Phase.ENDED).end!!.getString("reason") == "failed" && early.second.got.isEmpty(), "nothing is signed before Confirm")
+    early.first.close()
+    ok(Native.appConfirm(h, Mem(false), unhex(fx.getString("psbt")), chain, now, "", "MATCH"), "confirm", "show")
+
+    var (r, d) = start(SoftTrezor.signer(fx))
+    val tx = r.until(Phase.SIGNED).signed!!
+    check(d.got == listOf(0, 11, 15, 27, 22), "the messages of a payment: ${d.got}")
+    check(JSONObject(Native.appCheckSigned(h, Mem(false), txid, unhex(tx))).getString("decision") == "MATCH", "the signed payment checks out")
+    r.close()
+
+    // The owner takes their time, then the cable is pulled, or they decline or cancel.
+    start(SoftTrezor.signer(fx) {}).let { (r, d) ->
+        r.until(Phase.LOOK); Thread.sleep(700)
+        check(r.state.phase == Phase.LOOK, "no time limit on the owner")
+        d.gone = true
+        ended(r, "disconnected", true, "unplugged while signing")
+    }
+    ended(start(SoftTrezor.signer(fx) { failure(4) }).first, "declined", true, "declined on the Trezor while signing")
+    start(SoftTrezor.signer(fx) {}).let { (r, _) -> r.until(Phase.LOOK); r.cancel(); ended(r, "cancelled", true, "cancelled while signing") }
+
+    // Another wallet, or none that answers, hears nothing of the payment.
+    val other = SoftTrezor { t, _ -> if (t == 0) features() else publicKey() }
+    ended(start(other).first, "wrong_wallet", false, "another wallet")
+    check(other.got == listOf(0, 11), "another wallet hears nothing of the payment")
+    ended(start(SoftTrezor { _, _ -> }).first, "disconnected", false, "no answer before signing")
+    Native.appFree(h)
+}
+
 /** Every export answers, and none crashes, on a closed handle. */
 private fun closedHandles() {
     val t = Native.trezorNew()
@@ -139,6 +207,6 @@ private fun closedHandles() {
     Native.trezorFree(t)
     for (r in listOf(
         Native.trezorEnroll(0L, "regtest", "p2wpkh", 0), Native.trezorReceive(0L, ByteArray(64)), Native.trezorAddressOnScreen(0L),
-        Native.trezorScreensMatched(0L, true), Native.trezorCancel(0L), Native.trezorDisconnected(0L), Native.trezorSave(0L, 0L, Mem(true), 0),
+        Native.trezorScreensMatched(0L, true), Native.trezorCancel(0L), Native.trezorDisconnected(0L), Native.trezorSign(0L, 0L, Mem(true), "", "", 0), Native.trezorSave(0L, 0L, Mem(true), 0),
     )) check(JSONObject(r).getString("result") == "error", "closed Trezor handle is an error")
 }
