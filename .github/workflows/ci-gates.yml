@@ -525,11 +525,13 @@ jobs:
           # which diffs the real squashed entry, is the final check.
           # NUL-separated (-z): without it Git quotes a path with non-ASCII bytes, '"' or '\',
           # and the quoted name matches no pattern below. Written to a file so a failed diff
-          # stops the step.
+          # stops the step. LC_ALL=C: in a UTF-8 locale, bash 5.2's `read -d ''` drops the
+          # path after a name ending in an incomplete UTF-8 sequence (#387). Tested by
+          # scripts/test_g1_spec_lock.py.
           changed="$RUNNER_TEMP/g1-changed"
           git diff -z --name-only --no-renames "$BASE_SHA"..."$HEAD_SHA" > "$changed"
           violations=()
-          while IFS= read -r -d '' file; do
+          while IFS= LC_ALL=C read -r -d '' file; do
             case "$file" in
               CONSTITUTION.md|deny.toml|LEDGER.json|INCENTIVES.md|lean/consensus-registry.yaml|.github/workflows/*|lean/monetary-invariants/MonetaryInvariants/*Spec.lean|lean/mersenne31/Mersenne31/*Spec.lean|lean/domain-merkle/DomainMerkle/*Spec.lean|lean/wire-codec/WireCodec/*Spec.lean|lean/aegis-checker/*Spec.lean|lean/aegis-checker/lakefile.lean|lean/aegis-checker/Axioms.lean|lean/consensus-rules/*Spec.lean|lean/consensus-rules/lakefile.lean|lean/consensus-rules/Axioms.lean)
                 violations+=("$file")
