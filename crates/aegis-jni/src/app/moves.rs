@@ -4,6 +4,7 @@
 
 use std::collections::BTreeSet;
 
+use aegis_chain::exposure::addresses_to_avoid;
 use aegis_chain::payment::{build_move, Move};
 use aegis_check::address::{address, grouped};
 use aegis_check::psbt::{decode, DecodeResult};
@@ -67,7 +68,8 @@ impl App {
     /// [`App::check`] with the instruction as the app holds it: empty, an
     /// intended payment, or `{"move": true}` for a move built on this phone. A
     /// move must have one output, to an address of the owner's that is still
-    /// new (§3.5): the Receive screen may have given it out since the build.
+    /// new (§3.5): since the build, the Receive screen may have given it out or a
+    /// sync may have shown that it is paid or that its key is public.
     pub fn check_as(&self, psbt: &[u8], chain: &ChainInput, now: u64, instruction: &str) -> Value {
         if !is_move(instruction) {
             return match parse_intended(instruction) {
@@ -77,7 +79,7 @@ impl App {
         }
         let mut v = self.check(psbt, chain, now, None);
         if v["decision"] == "MATCH" {
-            if let Err(why) = self.still_a_move(psbt, &v) {
+            if let Err(why) = self.still_a_move(psbt, chain, &v) {
                 v["decision"] = json!("HOLD");
                 v["findings"] = json!([why]);
             }
@@ -108,7 +110,7 @@ impl App {
         self.confirm_shown(sink, psbt, chain, now, None, Some(shown))
     }
 
-    fn still_a_move(&self, psbt: &[u8], summary: &Value) -> Result<(), &'static str> {
+    fn still_a_move(&self, psbt: &[u8], chain: &ChainInput, summary: &Value) -> Result<(), &'static str> {
         let one_self = summary["outputs"].as_array().is_some_and(|o| matches!(&o[..], [o] if o["role"] == "self"));
         let DecodeResult::Ok(p) = decode(psbt) else {
             return Err(describe::NOT_A_MOVE);
@@ -120,7 +122,8 @@ impl App {
             return Err(describe::NOT_A_MOVE);
         }
         let to = &to.txout.script;
-        if self.state.given_out.contains(to) || self.public_keys.contains(to) {
+        let seen = self.snapshot(chain).map(|s| addresses_to_avoid(&s, &[])).unwrap_or_default();
+        if self.state.given_out.contains(to) || self.public_keys.contains(to) || seen.contains(to) {
             return Err(describe::MOVE_ADDRESS_TAKEN);
         }
         Ok(())

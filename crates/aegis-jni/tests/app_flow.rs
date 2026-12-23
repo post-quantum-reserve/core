@@ -2173,6 +2173,34 @@ fn a_move_whose_new_address_was_given_out_meanwhile_is_built_again() {
     assert_eq!(app.check_as(&psbt_of(&b), &c, NOW, MOVE)["decision"], "HOLD");
 }
 
+/// The move was built to 0/2. A later sync shows an unconfirmed payment to 0/2,
+/// or a spend that carries its key while the server lists no payment to it.
+#[test]
+fn a_move_whose_new_address_a_sync_shows_in_use_is_built_again() {
+    let (mut app, mut m) = enrolled();
+    let funding = wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0).2;
+    let c = synced_wallet(NOW, &funding);
+    app.public_keys.push(unhex(R0.1).unwrap());
+    let psbt = psbt_of(&app.build(&move_request(R0.1, "2", false), &c, NOW));
+    let to = parse_descriptor(DESCRIPTOR, Network::Mainnet).unwrap().derive(Chain::External, 2).unwrap();
+    let elsewhere = OutPoint { txid: [9; 32], vout: 0 };
+    let (mut paid, mut seen) = (c.clone(), c.clone());
+    paid.unconfirmed.push(to.script.clone());
+    let w = paid.wallet.as_mut().unwrap();
+    w.paths.push((Chain::External, 2));
+    w.pending.push(moving(elsewhere, Vec::new(), &[(4_000, &hex(&to.script))]));
+    let witness = Vec::from([Vec::from([0x30; 71]), to.origin.key.to_vec()]);
+    seen.wallet.as_mut().unwrap().pending.push(moving(elsewhere, witness, &[(4_000, ALICE_SCRIPT)]));
+    for later in [paid, seen] {
+        assert_eq!(app.observe_chain(&mut m, &later, NOW)["result"], "ok");
+        let r = app.confirm_as(&mut m, &psbt, &later, NOW, MOVE, "MATCH");
+        assert_eq!((&r["result"], &r["decision"]), (&Value::from("refused"), &Value::from("HOLD")), "{r}");
+        assert!(app.state.approvals.is_empty());
+        let b = app.build(&move_request(R0.1, "2", false), &later, NOW);
+        assert_eq!(app.check_as(&psbt_of(&b), &later, NOW, MOVE)["outputs"][0]["index"], 3);
+    }
+}
+
 #[test]
 fn only_a_transfer_to_one_new_address_passes_as_a_move() {
     let (mut app, mut m) = enrolled();

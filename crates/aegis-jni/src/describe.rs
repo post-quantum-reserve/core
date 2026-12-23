@@ -187,7 +187,7 @@ pub fn move_error(e: &MoveError) -> String {
     }
 }
 
-pub const MOVE_ADDRESS_TAKEN: &str = "The new address was given out for receiving, or its key became public, after the phone built this move. Go back and build the move again.";
+pub const MOVE_ADDRESS_TAKEN: &str = "The new address was given out for receiving, was paid, or its key became public after the phone built this move. Go back and build the move again.";
 pub const NOT_A_MOVE: &str = "This is not a move to one new address of yours. Go back and build the move again.";
 
 pub const SINGLE_WAY: &str = "Each address has a single way to spend, your account's key: the phone derived it with no script path.";

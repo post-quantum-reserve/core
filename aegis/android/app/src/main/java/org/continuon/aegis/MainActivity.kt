@@ -807,7 +807,9 @@ class MainActivity : Activity() {
             gap()
             brief(p.optJSONArray("brief"))
             toSelf(p)
-            text("Debit ${Ui.sats(p.getLong("debit"))} · confirmed ${Ui.time(p.getLong("confirmed_at"))}", size = 13f)
+            // A transfer to yourself records no debit, though its fee leaves the wallet.
+            val debit = p.getLong("debit").takeIf { it > 0 }?.let { "Debit ${Ui.sats(it)} · " } ?: ""
+            text("${debit}confirmed ${Ui.time(p.getLong("confirmed_at"))}", size = 13f)
             if (p.getString("status") == "held") {
                 val release = p.getLong("release_at")
                 text("On hold until ${Ui.time(release)}", color = Ui.AMBER)
