@@ -982,6 +982,7 @@ impl App {
                     "confirmed_at": a.confirmed_at,
                     "signable": a.status == Status::Released && x.is_some_and(|x| x.approved.is_some()),
                     "paid": a.paid.iter().map(|(name, sats)| json!({"name": name, "sats": sats})).collect::<Vec<_>>(),
+                    "addresses": x.map(|x| x.brief.iter().map(|b| b.address.clone()).collect::<Vec<_>>()).unwrap_or_default(),
                 })
             })
             .collect()
@@ -1032,7 +1033,8 @@ impl App {
     /// The answer is `{"result": "ok", "psbt", "intended"}`, to be checked like
     /// a scanned one with that instruction; or `{"result": "already",
     /// "payments"}` when an approval in force already pays the payee this
-    /// amount and `again` is not set; or `{"result": "error", "error",
+    /// amount and `again` is not set, with `same_address` false for one that
+    /// pays another of the payee's addresses; or `{"result": "error", "error",
     /// "held_by"}`, where `held_by` lists the payments whose coins would help
     /// if the owner sets `use_committed`.
     pub fn build(&self, request: &str, chain: &ChainInput, now: u64) -> Value {
@@ -1056,8 +1058,14 @@ impl App {
             return error("This address is not in your payee book.");
         };
         let same = (intended.payee.clone(), intended.amount);
-        let already = self.in_force(|a| a.paid.contains(&same));
+        let mut already = self.in_force(|a| a.paid.contains(&same));
         if !already.is_empty() && !again {
+            // A payee can have several addresses, and the owner may have given
+            // up the one that was paid before: that is not this payment.
+            let to = address(self.network(), &script).map(|a| grouped(&a));
+            for p in &mut already {
+                p["same_address"] = json!(p["addresses"].as_array().is_some_and(|l| l.iter().any(|a| a.as_str() == to.as_deref())));
+            }
             return json!({"result": "already", "payments": already});
         }
         let Some(snapshot) = self.snapshot(chain).filter(|s| s.synced_at != 0) else {
@@ -1091,7 +1099,9 @@ impl App {
             Err(e) => {
                 let mut v = error(&describe::build_error(&e));
                 if matches!(e, BuildError::Insufficient { committed, .. } if committed > 0) {
-                    v["held_by"] = json!(self.in_force(|_| true));
+                    // Not a payment whose coins a known transaction already spends.
+                    let gone: BTreeSet<_> = snapshot.txs.iter().flat_map(|t| t.tx.inputs.iter().map(|i| i.prevout)).collect();
+                    v["held_by"] = json!(self.in_force(|a| a.inputs.iter().any(|i| !gone.contains(i))));
                 }
                 v
             }

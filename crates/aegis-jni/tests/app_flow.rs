@@ -1812,6 +1812,108 @@ fn a_payment_built_on_the_phone_is_checked_like_any_other() {
     assert_eq!((s["conflicts"].as_array().unwrap().len(), &s["conflicts"][0]["txid"]), (1, &first));
 }
 
+/// The instruction names the exact address: the same amount to the payee's
+/// other address is another payment, at the check and when the phone points to
+/// an earlier one.
+#[test]
+fn a_payment_to_the_payees_other_address_is_another_payment() {
+    let (mut app, mut m) = enrolled();
+    let r = app.add_payee(&mut m, "Alice", BOB, Method::Scanned, DAY, NOW - 29 * DAY, NOW - 29 * DAY - 3600, UNUSED);
+    assert_eq!(r["result"], "ok", "{r}");
+    let c = synced_wallet(NOW, &wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0).2);
+    let b = app.build(&request(30_000, "2", false, false), &c, NOW);
+    assert_eq!(b["intended"], serde_json::json!({"payee": "Alice", "sats": 30_000, "script": ALICE_SCRIPT}));
+    let psbt = unhex(b["psbt"].as_str().unwrap()).unwrap();
+    let other = b["intended"].to_string().replace(ALICE_SCRIPT, BOB_SCRIPT);
+    let s = app.check(&psbt, &c, NOW, aegis_jni::app::parse_intended(&other).unwrap());
+    assert_eq!(s["decision"], "REJECT", "{s}");
+    let r = app.confirm_shown(&mut m, &psbt, &c, NOW, aegis_jni::app::parse_intended(&b["intended"].to_string()).unwrap(), Some("MATCH"));
+    assert_eq!(r["result"], "show", "{r}");
+    // BIP 173's addresses, in groups of four.
+    let first = "bc1q w508 d6qe jxtd g4y5 r3za rvar y0c5 xw7k v8f3 t4";
+    let r = app.build(&request(30_000, "2", false, false), &c, NOW);
+    assert_eq!((&r["result"], &r["payments"][0]["same_address"], &r["payments"][0]["addresses"]), (&Value::from("already"), &Value::from(true), &serde_json::json!([first])));
+    let r = app.build(&request(30_000, "2", false, false).replace(ALICE_SCRIPT, BOB_SCRIPT), &c, NOW);
+    assert_eq!((&r["result"], &r["payments"][0]["same_address"], &r["payments"][0]["addresses"]), (&Value::from("already"), &Value::from(false), &serde_json::json!([first])));
+}
+
+/// Which address counts, and which earlier payments are in force: only this
+/// payee's own address is paid, another payee's payment of the same amount is
+/// not this one, a held payment has no QR to show, and a settled one is over.
+#[test]
+fn an_earlier_payment_counts_only_while_in_force_and_for_its_payee() {
+    let (mut app, mut m) = enrolled();
+    // Bob is new, so a payment to him is held for a day.
+    let r = app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW - 3600, NOW - 7200, UNUSED);
+    assert_eq!(r["result"], "ok", "{r}");
+    let funding = wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0).2;
+    let mut c = synced_wallet(NOW, &funding);
+    let bob = request(30_000, "2", false, false).replace("Alice", "Bob").replace(ALICE_SCRIPT, BOB_SCRIPT);
+    // An address enrolled for Bob is not Alice's.
+    let r = app.build(&bob.replace("Bob", "Alice"), &c, NOW);
+    assert!(r["error"].as_str().unwrap().contains("not in your payee book"), "{r}");
+
+    let b = app.build(&bob, &c, NOW);
+    let psbt = unhex(b["psbt"].as_str().unwrap()).unwrap();
+    let r = app.confirm_shown(&mut m, &psbt, &c, NOW, None, Some("WAIT"));
+    assert_eq!(r["result"], "held", "{r}");
+    let r = app.build(&bob, &c, NOW);
+    assert_eq!((&r["result"], &r["payments"][0]["status"], &r["payments"][0]["signable"]), (&Value::from("already"), &Value::from("held"), &Value::from(false)));
+    // The payment itself is no conflict with itself.
+    assert_eq!(app.check(&psbt, &c, NOW, None)["conflicts"], serde_json::json!([]));
+    // Bob's 30,000 is not Alice's.
+    let b = app.build(&request(30_000, "2", false, false), &c, NOW);
+    assert_eq!(b["result"], "ok", "{b}");
+
+    // Alice's payment is released and then mined: paying her again is new.
+    let psbt = unhex(b["psbt"].as_str().unwrap()).unwrap();
+    let r = app.confirm_shown(&mut m, &psbt, &c, NOW, None, Some("MATCH"));
+    assert_eq!(r["result"], "show", "{r}");
+    assert_eq!(app.build(&request(30_000, "2", false, false), &c, NOW)["result"], "already");
+    let by = aegis_jni::codec::txid_parse(r["txid"].as_str().unwrap()).unwrap();
+    c.spends = (0..2).map(|vout| (OutPoint { txid: funding.txid(), vout }, by, 6)).collect();
+    assert_eq!(app.observe_chain(&mut m, &c, NOW)["result"], "ok");
+    assert_ne!(app.build(&request(30_000, "2", false, false), &c, NOW)["result"], "already");
+}
+
+/// Nothing is built on a chain that was never synced, or beyond what the
+/// signer's QR can carry (4 MiB).
+#[test]
+fn a_payment_is_not_built_unsynced_or_too_large_for_the_signer() {
+    let (app, _) = enrolled();
+    let mut c = synced_wallet(NOW, &wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0).2);
+    c.chain.synced_at = 0;
+    let r = app.build(&request(50_000, "2", false, false), &c, NOW);
+    assert!(r["error"].as_str().unwrap().contains("Sync the chain"), "{r}");
+    for (pad, ok) in [(4_000_000, true), (4 << 20, false)] {
+        let c = synced_wallet(NOW, &wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, pad).2);
+        let r = app.build(&request(50_000, "2", false, false), &c, NOW);
+        assert_eq!(r["result"] == "ok", ok, "{pad}: {}", r["error"]);
+    }
+}
+
+/// A payment the network already has holds nothing back: only the one whose
+/// coins would help is named.
+#[test]
+fn only_payments_whose_coins_would_help_are_named() {
+    let (mut app, mut m) = enrolled();
+    let funding = wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0).2;
+    let mut c = synced_wallet(NOW, &funding);
+    let mut ids = Vec::new();
+    for sats in [20_000, 45_000] {
+        let b = app.build(&request(sats, "2", false, false), &c, NOW);
+        let psbt = unhex(b["psbt"].as_str().unwrap()).unwrap();
+        let r = app.confirm_shown(&mut m, &psbt, &c, NOW, None, Some("MATCH"));
+        assert_eq!(r["result"], "show", "{r}");
+        ids.push(r["txid"].clone());
+    }
+    // The first one, from the 40,000 coin, reached the network.
+    c.wallet.as_mut().unwrap().pending.push(moving(OutPoint { txid: funding.txid(), vout: 1 }, vec![], &[(20_000, ALICE_SCRIPT)]));
+    let r = app.build(&request(30_000, "2", false, false), &c, NOW);
+    let named: Vec<&Value> = r["held_by"].as_array().unwrap().iter().map(|p| &p["txid"]).collect();
+    assert_eq!(named, [&ids[1]], "{r}");
+}
+
 /// 5,000 on their way to 0/0 would stay behind there, so 0/1 pays, until the
 /// ledger's record says that 0/0's key is public anyway (§4.6).
 #[test]

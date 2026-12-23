@@ -6,8 +6,12 @@ import org.json.JSONObject
 // Create a payment on the phone (phone-verifier.md §3.5). Rust builds the PSBT;
 // it then goes to the same summary, Confirm and hold as a scanned one.
 
-/** An enrolled address to pay, and the amount a scanned request asked for. */
-private class Pay(val payee: String, val script: String, val address: String, val sats: Long?)
+/** An enrolled address to pay, and the amount a scanned request asked for.
+ * [amount] and [rate] keep what the owner typed, for Back. */
+private class Pay(val payee: String, val script: String, val address: String, val sats: Long?) {
+    var amount = sats?.toString() ?: ""
+    var rate = ""
+}
 
 internal fun MainActivity.pay(): Unit = page {
     title("Create a payment")
@@ -21,9 +25,10 @@ internal fun MainActivity.pay(): Unit = page {
         go {
             scan(MainActivity.Purpose.Text { s ->
                 val r = Aegis.payRequest(s)
-                replace {
-                    if (r.optString("result") != "ok") refusedRequest(errorText(r))
-                    else amount(Pay(r.getString("payee"), r.getString("script"), r.getString("address"), if (r.isNull("sats")) null else r.getLong("sats")))
+                if (r.optString("result") != "ok") replace { refusedRequest(errorText(r)) }
+                else {
+                    val to = Pay(r.getString("payee"), r.getString("script"), r.getString("address"), if (r.isNull("sats")) null else r.getLong("sats"))
+                    replace { amount(to) }
                 }
             })
         }
@@ -56,10 +61,12 @@ private fun MainActivity.amount(to: Pay): Unit = page {
     title("Pay ${to.payee}")
     text(to.address, mono = true, bold = true)
     if (to.sats != null) text("The request asks for ${Ui.sats(to.sats)}. Check that this is what you mean to pay.", color = Ui.AMBER)
-    val sats = edit("Amount in sats", to.sats?.toString() ?: "", number = true)
-    val rate = edit("Fee rate in sat/vB")
+    val sats = edit("Amount in sats", to.amount, number = true)
+    val rate = edit("Fee rate in sat/vB", to.rate)
     text("Aegis does not estimate fees yet. Look up the current rate. Your fee cap applies to whatever you enter.", size = 13f)
     button("Build the payment") {
+        to.amount = sats.text.toString()
+        to.rate = rate.text.toString()
         val n = sats.text.toString().trim().toLongOrNull()
         if (n == null || n <= 0) return@button toast("Enter a whole, positive amount in sats.")
         build(
@@ -82,16 +89,18 @@ private fun JSONObject.with(k: String) = JSONObject(toString()).put(k, true)
 
 /** §3.5: an approval in force already pays this payee this amount. */
 private fun MainActivity.already(ask: JSONObject, payments: JSONArray): Unit = page {
-    title("You already approved this payment")
-    text("${ask.getString("payee")}, ${Ui.sats(ask.getLong("sats"))}. If it never reached the network, continue with it instead of paying twice.", color = Ui.AMBER)
+    val same = (0 until payments.length()).any { payments.getJSONObject(it).getBoolean("same_address") }
+    title(if (same) "You already approved this payment" else "You already approved this amount to another address of ${ask.getString("payee")}")
+    text("${ask.getString("payee")}, ${Ui.sats(ask.getLong("sats"))}. " + (if (same) "If it never reached the network, continue with it instead of paying twice." else "If that payment reached the network, this one pays a second time."), color = Ui.AMBER)
     earlier(payments)
     for (i in 0 until payments.length()) {
         val p = payments.getJSONObject(i)
-        if (p.getBoolean("signable")) button("Show the signing QR from ${Ui.time(p.getLong("confirmed_at"))} again") { reshow(p.getString("txid")) }
+        // One to another address stays under Payments and holds, which shows it.
+        if (p.getBoolean("signable") && p.getBoolean("same_address")) button("Show the signing QR from ${Ui.time(p.getLong("confirmed_at"))} again") { reshow(p.getString("txid")) }
     }
     button("Payments and holds") { go { approvals() } }
     gap()
-    button("Pay a second time") { build(ask.with("again")) }
+    button(if (same) "Pay a second time" else "Pay the address I chose") { build(ask.with("again")) }
 }
 
 private fun MainActivity.notBuilt(ask: JSONObject, r: JSONObject): Unit = page {
@@ -112,6 +121,8 @@ private fun Ui.earlier(payments: JSONArray) {
         val paid = p.getJSONArray("paid")
         val to = (0 until paid.length()).joinToString { paid.getJSONObject(it).run { "${getString("name")} ${Ui.sats(getLong("sats"))}" } }
         text("${to.ifEmpty { "A transfer to yourself" }}, ${if (p.getString("status") == "held") "on hold" else "released"}, confirmed by you ${Ui.time(p.getLong("confirmed_at"))}")
+        val at = p.getJSONArray("addresses")
+        for (j in 0 until at.length()) text(at.getString(j), mono = true, size = 13f)
     }
 }
 

@@ -588,25 +588,29 @@ class MainActivity : Activity() {
         }
         text("txid ${s.getString("txid")}", mono = true, size = 11f)
         gap()
-        text("Optional: the payment you meant to make. A different amount or payee is then REJECT.", size = 13f)
-        val payee = edit("Payee name", intendedField(intended, "payee"))
-        val amount = edit("Amount in sats", intendedField(intended, "sats"), number = true)
+        // Built on this phone (§3.5): the instruction is what the owner entered
+        // for it, and no computer took part. Another amount is another payment.
+        val built = intended.isNotEmpty() && JSONObject(intended).has("script")
         // The intent as typed now, or null with the reason it is not usable.
-        fun typed(): Pair<String?, String?> {
-            val name = payee.text.toString().trim()
-            val sats = amount.text.toString().trim()
-            if (name.isEmpty() && sats.isEmpty()) return "" to null
-            val n = sats.toLongOrNull()
-            if (name.isEmpty() || n == null || n <= 0) return null to "Give both a payee name and a whole, positive amount in sats, or clear both."
-            // Unchanged: keep the exact instruction, with the address of a payment built here.
-            if (name == intendedField(intended, "payee") && sats == intendedField(intended, "sats")) return intended to null
-            return JSONObject().put("payee", name).put("sats", n).toString() to null
-        }
-        button("Check against this amount") {
-            val (i, why) = typed()
-            if (i == null) return@button toast(why!!)
-            stack.removeLast()
-            go { summary(psbt, i) }
+        var typed: () -> Pair<String?, String?> = { intended to null }
+        if (!built) {
+            text("Optional: the payment you meant to make. A different amount or payee is then REJECT.", size = 13f)
+            val payee = edit("Payee name", intendedField(intended, "payee"))
+            val amount = edit("Amount in sats", intendedField(intended, "sats"), number = true)
+            typed = typed@{
+                val name = payee.text.toString().trim()
+                val sats = amount.text.toString().trim()
+                if (name.isEmpty() && sats.isEmpty()) return@typed "" to null
+                val n = sats.toLongOrNull()
+                if (name.isEmpty() || n == null || n <= 0) return@typed null to "Give both a payee name and a whole, positive amount in sats, or clear both."
+                JSONObject().put("payee", name).put("sats", n).toString() to null
+            }
+            button("Check against this amount") {
+                val (i, why) = typed()
+                if (i == null) return@button toast(why!!)
+                stack.removeLast()
+                go { summary(psbt, i) }
+            }
         }
         gap()
         val canConfirm = (decision == "MATCH" || decision == "WAIT") && s.isNull("relay_error")
@@ -621,7 +625,7 @@ class MainActivity : Activity() {
                 else -> confirm(psbt, intended, decision)
             }
         }
-        button("Not what I intended") { notIntended(psbt, s) }
+        button("Not what I intended") { if (built) resetHome() else notIntended(psbt, s) }
     }
 
     private fun intendedField(intended: String, k: String): String =
@@ -714,6 +718,9 @@ class MainActivity : Activity() {
         val ui = Ui(this)
         ui.title("Scan this with your signer")
         ui.text("Only this PSBT goes to the signer. Check the signer's screen shows the same payee address and amount.")
+        val list = Aegis.view().optJSONArray("approvals") ?: JSONArray()
+        val approval = (0 until list.length()).map { list.getJSONObject(it) }.find { it.getString("txid") == txid }
+        ui.brief(approval?.optJSONArray("brief"))
         val img = ImageView(this)
         ui.add(img, ui.dp(360))
         val d = QrDisplay(img)
@@ -758,6 +765,15 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------ Payments and holds (§5.6)
 
+    /** The payees a payment was approved for, with address and amount. */
+    private fun Ui.brief(paid: JSONArray?) {
+        for (j in 0 until (paid?.length() ?: 0)) {
+            val b = paid!!.getJSONObject(j)
+            text("${b.getString("name")}: ${Ui.sats(b.getLong("sats"))}", bold = true)
+            text(b.getString("address"), mono = true, size = 13f)
+        }
+    }
+
     internal fun approvals(): Unit = page {
         val now = Aegis.now()
         title("Payments and holds")
@@ -771,13 +787,8 @@ class MainActivity : Activity() {
         for (i in 0 until a.length()) {
             val p = a.getJSONObject(i)
             val txid = p.getString("txid")
-            val brief = p.optJSONArray("brief") ?: JSONArray()
             gap()
-            for (j in 0 until brief.length()) {
-                val b = brief.getJSONObject(j)
-                text("${b.getString("name")}: ${Ui.sats(b.getLong("sats"))}", bold = true)
-                text(b.getString("address"), mono = true, size = 13f)
-            }
+            brief(p.optJSONArray("brief"))
             text("Debit ${Ui.sats(p.getLong("debit"))} · confirmed ${Ui.time(p.getLong("confirmed_at"))}", size = 13f)
             if (p.getString("status") == "held") {
                 val release = p.getLong("release_at")
