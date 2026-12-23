@@ -54,6 +54,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        shown = this
         // Keep the summary and the signing QR out of screenshots and the
         // recent-apps thumbnail.
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
@@ -66,6 +67,8 @@ class MainActivity : Activity() {
         @Suppress("DEPRECATION", "UNCHECKED_CAST")
         val turned = lastNonConfigurationInstance as (MainActivity.() -> Unit)?
         if (turned != null && Aegis.ready()) go { turned() }
+        // A session with a Trezor outlives a turned phone.
+        if (TrezorDesk.run != null && Aegis.ready()) go { trezor() }
     }
 
     /** Unlike the saved state, this is also asked for when the phone was
@@ -102,11 +105,14 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         stopMedia()
+        if (isFinishing) TrezorDesk.close()
+        if (shown === this) shown = null
         super.onDestroy()
     }
 
     @Deprecated("Screen stack predates OnBackInvokedCallback; fine for the debug app.")
     override fun onBackPressed() {
+        if (TrezorDesk.back()) return
         if (stack.size > 1) {
             stack.removeLast()
             show(stack.last())
@@ -238,16 +244,17 @@ class MainActivity : Activity() {
     /**
      * Ask for the owner's biometric or device credential. With [signer] the
      * prompt unlocks that Signature for exactly one config write; without it
-     * the prompt only checks presence (releasing a hold, §5.6).
+     * the prompt only checks presence (releasing a hold, §5.6). The prompt
+     * outlives a turned phone, so [ok] runs on the activity on screen then.
      */
-    private fun authenticate(title: String, signer: Signature?, ok: (Signature?) -> Unit) {
+    private fun authenticate(title: String, signer: Signature?, ok: MainActivity.(Signature?) -> Unit) {
         val p = BiometricPrompt.Builder(this)
             .setTitle(title)
             .setAllowedAuthenticators(BIOMETRIC_STRONG or DEVICE_CREDENTIAL)
             .build()
         val cb = object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(r: BiometricPrompt.AuthenticationResult) {
-                ok(r.cryptoObject?.signature)
+                (shown ?: this@MainActivity).ok(r.cryptoObject?.signature)
             }
 
             override fun onAuthenticationError(code: Int, msg: CharSequence) {
@@ -262,11 +269,11 @@ class MainActivity : Activity() {
     }
 
     /** Run a config write behind a fresh authentication. */
-    private fun withAuth(title: String, op: (Long, Native.Sink) -> String, done: (JSONObject) -> Unit) =
+    internal fun withAuth(title: String, op: (Long, Native.Sink) -> String, done: MainActivity.(JSONObject) -> Unit) =
         unlocked(title, { a -> Aegis.config(a, op) }, done)
 
     /** [withAuth] for a write that `Aegis` wraps itself. */
-    private fun unlocked(title: String, op: (Signature) -> JSONObject, done: (JSONObject) -> Unit) {
+    private fun unlocked(title: String, op: (Signature) -> JSONObject, done: MainActivity.(JSONObject) -> Unit) {
         val signer = try {
             Aegis.signer()
         } catch (e: Exception) {
@@ -375,7 +382,8 @@ class MainActivity : Activity() {
             text("To be paid, use an address from the Receive screen.", size = 13f)
             text("Re-enrolling needs an empty payee book and no approvals.")
         }
-        text("Paste or scan the account descriptor from your signer, with its key origin, for example wpkh([fingerprint/84h/0h/0h]xpub…).")
+        button("Read it from a Trezor (USB)") { go { trezorEnroll() } }
+        text("Or paste or scan the account descriptor from your signer, with its key origin, for example wpkh([fingerprint/84h/0h/0h]xpub…).")
         val desc = edit("wpkh([…/84h/0h/0h]xpub…)", initial, lines = 3)
         // Debug build: no real funds.
         val net = edit("Network: testnet, signet or regtest (no mainnet in this debug build)", "regtest")
@@ -965,7 +973,7 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------ Chain source (§5.5)
 
-    private fun network(): String? = Aegis.enrolledNetwork()
+    internal fun network(): String? = Aegis.enrolledNetwork()
 
     private fun chain(): Unit = page {
         title("Chain and server")
@@ -1088,6 +1096,8 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        /** The activity the owner sees: a new one after the phone is turned. */
+        private var shown: MainActivity? = null
         private const val TAMPERING = "Do not approve this payment on the signer. Treat the computer as compromised."
         private val CHECKPOINT = Regex("[0-9]{1,9}:[0-9a-f]{64}")
         /** Sync again before a check when the data is older than this (§5.5

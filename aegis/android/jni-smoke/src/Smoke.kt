@@ -94,6 +94,7 @@ fun main() {
     check(JSONObject(Native.appView(h2, 1_800_000_000, 1_800_000_000)).getJSONArray("payees").length() == 0, "view shows payee removed")
     Native.appFree(h2)
     check(Native.appOpen("{\"v\":9}".toByteArray(), null) == 0L && Native.lastError().isNotEmpty(), "bad config refused: ${Native.lastError()}")
+    trezorSmoke()
     syncSmoke()
     println("ALL OK")
 }
