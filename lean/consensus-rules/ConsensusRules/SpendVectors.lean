@@ -96,19 +96,25 @@ def spendTx (s : Spend) (prev : List Spendable) (keys : List Key)
 def H0 : Nat := 1000
 def SUBSIDY : Nat := 797933162
 
+/-- The largest `u64` height. Its subsidy is 0. -/
+def HMAX : Nat := 18446744073709551615
+
 def coinA : Spendable := payTo keyA (amt 5000)
 def coinB : Spendable := payTo keyB (amt 7000)
 def coinMax : Spendable := payTo keyA (amt 2100000000000000)
 
 /-- `0x01:0` pays `keyA`, 100 blocks deep. `0x02:3` is a coinbase output to
 `keyB`, exactly 720 deep. `0x03:0` is one block younger. `0x04` and `0x05`
-hold the maximum amount each. -/
+hold the maximum amount each. `0x06:0` (a coinbase output) and `0x07:0` are
+created 99 blocks below the largest `u64` height. -/
 def utxo0 : Utxo := [
   (coin 0x01 0, ⟨coinA, 900, false⟩),
   (coin 0x02 3, ⟨coinB, 280, true⟩),
   (coin 0x03 0, ⟨coinB, 281, true⟩),
   (coin 0x04 0, ⟨coinMax, 10, false⟩),
-  (coin 0x05 0, ⟨coinMax, 10, false⟩)]
+  (coin 0x05 0, ⟨coinMax, 10, false⟩),
+  (coin 0x06 0, ⟨coinB, HMAX - 99, true⟩),
+  (coin 0x07 0, ⟨coinB, HMAX - 99, false⟩)]
 
 def mkSpend (inputs : Vec TxIn 1 MAX_TX_INPUTS) (outputs : Vec TxOut 1 MAX_TX_OUTPUTS)
     (minHeight : Nat := 0) : Spend := ⟨toU64 minHeight, inputs, outputs⟩
@@ -135,8 +141,23 @@ def txChild (minAge : Nat := 0) : Transaction :=
 def sOne (op : OutPoint) (out : TxOut) : Spend :=
   mkSpend ⟨[input op], by simp [MAX_TX_INPUTS]⟩ ⟨[out], by simp [MAX_TX_OUTPUTS]⟩
 
-/-- `txBoth` with the two signatures exchanged. -/
-def txSwapped : Transaction :=
+/-- Spends one 7,000-atom output of `keyB` with a relative lock. -/
+def txAged (op : OutPoint) (minAge : Nat) : Transaction :=
+  spendTx (mkSpend ⟨[input op minAge], by simp [MAX_TX_INPUTS]⟩ ⟨[pay keyA (amt 7000)], by decide⟩)
+    [coinB] [keyB]
+
+/-- Burns 1,000 in output 0 and pays 3,000 in output 1. Fee 1,000. -/
+def txBurnFirst : Transaction :=
+  spendTx (mkSpend ⟨[input (coin 0x01 0)], by decide⟩
+    ⟨[burn 1000, pay keyA (amt 3000)], by decide⟩) [coinA] [keyA]
+
+/-- Spends output `vout` of `txBurnFirst`. -/
+def txAfterBurn (vout : Nat) : Transaction :=
+  spendTx (sOne ⟨txid toyHash txBurnFirst.base, toU32 vout⟩ (pay keyB (amt 3000)))
+    [payTo keyA (amt 3000)] [keyA]
+
+/-- `txBoth` whose input 0 carries `keyA`'s signature for input 1. -/
+def txWrongIndex : Transaction :=
   ⟨.spend sBoth, ⟨[{ sign sBoth [coinA, coinB] 0 keyA with
       signature := (sign sBoth [coinA, coinB] 1 keyA).signature },
     sign sBoth [coinA, coinB] 1 keyB], by decide⟩, rfl⟩
@@ -170,6 +191,10 @@ def rows : List Row := [
   { name := "claim nothing", txs := [cbEmpty, txBoth], valid := true },
   { name := "claim subsidy without spends", txs := [cb SUBSIDY], valid := true },
   { name := "claim above subsidy without spends", txs := [cb (SUBSIDY + 1)], valid := false },
+  { name := "claim the fees of two spends", txs := [cb (SUBSIDY + 2000), txA, txChild],
+    valid := true },
+  { name := "claim one atom above two fees", txs := [cb (SUBSIDY + 2001), txA, txChild],
+    valid := false },
   -- §4.2 block structure
   { name := "coinbase height too low", txs := [cbEmpty 999], valid := false },
   { name := "coinbase height too high", txs := [cbEmpty 1001], valid := false },
@@ -192,6 +217,10 @@ def rows : List Row := [
   { name := "spend the coinbase of the same block",
     txs := [cb 5000, spendTx (sOne ⟨txid toyHash (cb 5000).base, toU32 0⟩ (pay keyA (amt 4000)))
       [coinA] [keyA]], valid := false },
+  { name := "spend output 1 after a burn in output 0", txs := [cbEmpty, txBurnFirst, txAfterBurn 1],
+    valid := true },
+  { name := "spend the burn in output 0", txs := [cbEmpty, txBurnFirst, txAfterBurn 0],
+    valid := false },
   -- §4.3 value
   { name := "outputs equal inputs", txs := [cbEmpty, txA 0 0 (pay keyA (amt 5000))], valid := true },
   { name := "outputs exceed inputs by one", txs := [cbEmpty, txA 0 0 (pay keyA (amt 5001))],
@@ -201,6 +230,13 @@ def rows : List Row := [
   { name := "inputs above the supply cap",
     txs := [cbEmpty, spendTx (mkSpend ⟨[input (coin 0x04 0), input (coin 0x05 0)], by decide⟩
       ⟨[pay keyA (amt 1)], by decide⟩) [coinMax, coinMax] [keyA, keyA]], valid := false },
+  { name := "inputs and outputs at the supply cap",
+    txs := [cbEmpty, spendTx (sOne (coin 0x04 0) (pay keyA (amt 2100000000000000))) [coinMax] [keyA]],
+    valid := true },
+  { name := "outputs above the supply cap",
+    txs := [cbEmpty, spendTx (mkSpend ⟨[input (coin 0x04 0)], by decide⟩
+      ⟨[pay keyA (amt 2100000000000000), pay keyA (amt 1)], by decide⟩) [coinMax] [keyA]],
+    valid := false },
   -- §4.3 height locks
   { name := "min_spend_height reached", txs := [cbEmpty, txA 1000], valid := true },
   { name := "min_spend_height one above", txs := [cbEmpty, txA 1001], valid := false },
@@ -214,12 +250,23 @@ def rows : List Row := [
   { name := "coinbase output at 719 blocks",
     txs := [cbEmpty, spendTx (sOne (coin 0x03 0) (pay keyA (amt 7000))) [coinB] [keyB]],
     valid := false },
+  { name := "coinbase output with a met relative lock", txs := [cbEmpty, txAged (coin 0x02 3) 720],
+    valid := true },
+  { name := "coinbase output with an unmet relative lock",
+    txs := [cbEmpty, txAged (coin 0x02 3) 721], valid := false },
+  -- §4.3 the same sums at the largest height, where `u64` addition would wrap
+  { name := "min_input_age_blocks reached at u64 max", height := HMAX,
+    txs := [cbEmpty HMAX, txAged (coin 0x07 0) 99], valid := true },
+  { name := "min_input_age_blocks one above at u64 max", height := HMAX,
+    txs := [cbEmpty HMAX, txAged (coin 0x07 0) 100], valid := false },
+  { name := "immature coinbase output at u64 max", height := HMAX,
+    txs := [cbEmpty HMAX, txAged (coin 0x06 0) 0], valid := false },
   -- §4.4 authorization
   { name := "negative vector: valid signature by another key",
     txs := [cbEmpty, spendTx sA [coinA] [⟨.sha2_128s, fill32 0xbb⟩]], valid := false },
   { name := "negative vector: scheme 0x02 over a 0x01 commitment",
     txs := [cbEmpty, spendTx sA [coinA] [keyAShake]], valid := false },
-  { name := "signatures of two inputs exchanged", txs := [cbEmpty, txSwapped], valid := false },
+  { name := "signature for another input index", txs := [cbEmpty, txWrongIndex], valid := false },
   { name := "signature for other outputs", txs := [cbEmpty, txAltered], valid := false },
   { name := "signature for another input amount", txs := [cbEmpty, txLiedAmount], valid := false }]
 

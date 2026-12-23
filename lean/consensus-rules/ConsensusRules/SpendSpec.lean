@@ -2,7 +2,7 @@
 SpendSpec.lean
 
 Spec-locked statements for the Wave 2 contextual spending rules in
-`rfcs/specs/wave2-tier1-consensus.md` (`v5.5`), for a candidate block at
+`rfcs/specs/wave2-tier1-consensus.md` (`v5.6`), for a candidate block at
 height `h ≥ 1`:
 
 * §4.2 `coinbase.block_height == candidate_height`, the coinbase first and
@@ -276,6 +276,9 @@ def basesOf (blocks : List BlockTxs) : List BaseTx := blocks.flatten.map (·.bas
 
 def blockBurn (b : BlockTxs) : Nat := (b.map fun t => totalBurn (outputsOf t.base)).sum
 
+/-- Atoms claimed by the first transaction of a block, its `Coinbase`. -/
+def blockClaim (b : BlockTxs) : Nat := ((b.take 1).map fun t => totalOut (outputsOf t.base)).sum
+
 /-- Two distinct transactions of `l` share a `txid`: a concrete `SHA3-256`
 collision among the transactions at hand. -/
 def TxidCollision (env : Env) (l : List BaseTx) : Prop :=
@@ -344,12 +347,15 @@ def SpendConservesFor (r : Rules) : Prop :=
 
 def SpendConservesStmt : Prop := SpendConservesFor rules
 
-/-- One block adds at most its subsidy, and keeps `OutPoint`s unique in the
-set. The gap is what the miner left unclaimed. -/
+/-- One block adds exactly its subsidy, less the burns and what the miner left
+unclaimed of `subsidy + fees`. It also keeps `OutPoint`s unique in the set. -/
 def BlockConservesFor (r : Rules) : Prop :=
   ∀ env h u b u', (u.map (·.1)).Nodup → r.block env h u b = some u' →
     (u'.map (·.1)).Nodup ∧
-      utxoValue u' + blockBurn b ≤ utxoValue u + MonetaryInvariants.subsidyAtHeight h
+      ∃ mid fees unclaimed, runSpends env h u b.tail = some (mid, fees) ∧
+        blockClaim b + unclaimed = MonetaryInvariants.subsidyAtHeight h + fees ∧
+        utxoValue u' + blockBurn b + unclaimed =
+          utxoValue u + MonetaryInvariants.subsidyAtHeight h
 
 def BlockConservesStmt : Prop := BlockConservesFor rules
 
@@ -376,18 +382,20 @@ def NoDoubleSpendFor (r : Rules) : Prop :=
 def NoDoubleSpendStmt : Prop := NoDoubleSpendFor rules
 
 /-- Every input on a valid chain spends a real `Spendable` output of a
-transaction already in the chain, at the height the locks are measured from,
-with that output's key. For the block at index `n` (height `n + 1`) and a
-`Spend` `s` in it, some block at index `m ≤ n` holds a transaction whose `txid`
-and output index are the input's `OutPoint`; the relative lock holds against
-height `m + 1`, a coinbase output is at least 720 blocks old, and the witness
-key hashes to that output's `locking_digest`. -/
+transaction that comes earlier in the chain, at the height the relative locks
+are measured from, with that output's key. For the `Spend` at position `k` of
+the block at index `n` (height `n + 1`), an earlier block, or an earlier
+position of the same block, holds a transaction whose `txid` and output index
+are the input's `OutPoint`. The relative lock holds against that block's height
+`m + 1`, a coinbase output is at least 720 blocks old, and the witness key
+hashes to that output's `locking_digest`. -/
 def InputProvenanceFor (r : Rules) : Prop :=
   ∀ env blocks u, connectChain r env blocks = some u →
-    ∀ n b t s, blocks[n]? = some b → t ∈ b → t.base = .spend s →
+    ∀ n b k t s, blocks[n]? = some b → b[k]? = some t → t.base = .spend s →
       ∀ (i : Nat) (inp : TxIn), s.inputs.1[i]? = some inp →
-        ∃ (m : Nat) (b' : BlockTxs) (t' : Transaction) (o : Spendable) (w : InputWitness),
-          m ≤ n ∧ blocks[m]? = some b' ∧ t' ∈ b' ∧
+        ∃ (m : Nat) (b' : BlockTxs) (k' : Nat) (t' : Transaction) (o : Spendable)
+          (w : InputWitness),
+          blocks[m]? = some b' ∧ b'[k']? = some t' ∧ (m < n ∨ m = n ∧ k' < k) ∧
           txid env.hash t'.base = inp.prevout.txid ∧
           (outputsOf t'.base)[inp.prevout.vout.1]? = some (.spendable o) ∧
           m + 1 + inp.minAge.1 ≤ n + 1 ∧

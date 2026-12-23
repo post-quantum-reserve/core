@@ -66,7 +66,7 @@ def main : IO UInt32 := do
       IO.eprintln s!"spend vector '{r.name}' does not have its hand-written verdict"
       return 1
   IO.println (lbrace ++ "\n  \"schema\": \"spend_vectors/v1\",\n  \"spec\": " ++
-    "\"rfcs/specs/wave2-tier1-consensus.md v5.5 section 4.2, 4.3, 4.4\",\n" ++
+    "\"rfcs/specs/wave2-tier1-consensus.md v5.6 section 4.2, 4.3, 4.4\",\n" ++
     "  \"primitives\": \"toy hash and signature, see lean/consensus-rules/ConsensusRules/SpendVectors.lean\",\n" ++
     "  \"genesis_id\": " ++ hex toyEnv.genesisId.1 ++ ",\n" ++
     "  \"subsidy_at_1000\": " ++ num SUBSIDY ++ ",\n" ++

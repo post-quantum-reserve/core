@@ -1091,6 +1091,13 @@ packages:
         scope: spend_nonvacuity
         vector_samples: []
         status: verified
+      - id: spend_coinbase_checked_last
+        symbol: ConsensusRules.Spend.coinbase_checked_last
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
       - id: spend_txA_accepted
         symbol: ConsensusRules.Spend.txA_accepted
         source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean

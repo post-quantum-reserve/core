@@ -78,10 +78,28 @@ theorem spend_conserves_nonvacuous : ¬ SpendConservesFor lax := by
 /-- A coinbase that claims one atom more than its subsidy. -/
 def cbOver : Transaction := cb (SUBSIDY + 1)
 
-theorem block_conserves_nonvacuous : ¬ BlockConservesFor lax := by
-  intro h
-  have := (h toyEnv H0 utxo0 [cbOver] _ (by decide +kernel) rfl).2
-  exact absurd this (by decide +kernel)
+/-- The rules, but every block destroys the whole unspent set. -/
+def confiscate : Rules := ⟨applySpend, fun env h u b => (connectBlock env h u b).map fun _ => []⟩
+
+theorem block_conserves_nonvacuous :
+    ¬ BlockConservesFor lax ∧ ¬ BlockConservesFor confiscate := by
+  constructor
+  · intro h
+    obtain ⟨_, _, fees, unclaimed, h1, h2, _⟩ :=
+      h toyEnv H0 utxo0 [cbOver] _ (by decide +kernel) rfl
+    simp only [List.tail_cons, runSpends, Option.some.injEq, Prod.mk.injEq] at h1
+    have h3 : blockClaim [cbOver] = MonetaryInvariants.subsidyAtHeight H0 + 1 := by decide +kernel
+    omega
+  · intro h
+    obtain ⟨u', h0⟩ := Option.isSome_iff_exists.mp cbEmpty_accepted
+    obtain ⟨_, _, fees, unclaimed, h1, h2, h3⟩ :=
+      h toyEnv H0 utxo0 [cbEmpty] [] (by decide +kernel) (by simp [confiscate, h0])
+    simp only [List.tail_cons, runSpends, Option.some.injEq, Prod.mk.injEq] at h1
+    have h4 : 0 < utxoValue utxo0 := by decide +kernel
+    have h5 : utxoValue [] = 0 := rfl
+    have h6 : blockBurn [cbEmpty] = 0 := by decide +kernel
+    have h7 : blockClaim [cbEmpty] = 0 := by decide +kernel
+    omega
 
 /-- Height 1 pays at most 798,539,509 atoms. -/
 theorem chain_supply_nonvacuous : ¬ ChainSupplyFor lax := by
@@ -102,17 +120,6 @@ theorem no_double_spend_nonvacuous : ¬ NoDoubleSpendFor lax := by
   rcases h toyEnv [[txA], [txBoth]] _ rfl with h | h
   · exact absurd h.1 (by decide +kernel)
   · exact absurd h (by decide +kernel)
-
-theorem input_provenance_nonvacuous : ¬ InputProvenanceFor lax := by
-  intro h
-  obtain ⟨m, b', t', o, w, h1, h2, h3, h4, _⟩ :=
-    h toyEnv [[txA]] _ rfl 0 [txA] txA sA rfl (by simp) rfl 0 (input (coin 0x01 0)) rfl
-  obtain rfl : m = 0 := by omega
-  simp only [List.getElem?_cons_zero, Option.some.injEq] at h2
-  subst h2
-  simp only [List.mem_singleton] at h3
-  subst h3
-  exact absurd h4 (by decide +kernel)
 
 /-- Under `lax` the inputs of `txChild` stay unspent, so it could be applied
 twice, and the second time it creates an `OutPoint` that is still unspent. -/
@@ -178,6 +185,70 @@ def matureChain (n : Nat) : List BlockTxs :=
 theorem maturity_reached :
     (connectChain rules toyEnv (matureChain 721)).isSome = true ∧
       (connectChain rules toyEnv (matureChain 720)).isSome = false := by
+  decide +kernel
+
+/-! ### Order inside a block -/
+
+/-- The rules, but the `Spend`s of a block run from the last to the first. -/
+def backwards : Rules := ⟨applySpend, fun env h u b =>
+  connectBlock env h u (b.take 1 ++ (b.drop 1).reverse)⟩
+
+/-- Spends output 0 of `txMature`. -/
+def txLate : Transaction :=
+  spendTx (sOne ⟨txid toyHash txMature.base, toU32 0⟩ (pay keyA (amt 3000)))
+    [payTo keyB (amt 4000)] [keyB]
+
+/-- 721 blocks. In the last one `txLate` comes before the transaction it spends. -/
+def lateChain : List BlockTxs :=
+  [cbFirst] :: (List.range 719).map (fun i => [cbEmpty (i + 2)]) ++ [[cbEmpty 721, txLate, txMature]]
+
+theorem mem_before {blocks : List BlockTxs} {n k m k' : Nat} {b b' : BlockTxs} {t' : Transaction}
+    (hn : blocks[n]? = some b) (hm : blocks[m]? = some b') (hk : b'[k']? = some t')
+    (h : m < n ∨ m = n ∧ k' < k) : t' ∈ (blocks.take n).flatten ++ b.take k := by
+  rcases h with h | ⟨rfl, h⟩
+  · refine List.mem_append_left _ (List.mem_flatten.mpr ⟨b', ?_, List.mem_of_getElem? hk⟩)
+    exact List.mem_of_getElem? (i := m) (by rw [List.getElem?_take, ite_eq_left h]; exact hm)
+  · obtain rfl : b = b' := by rw [hn] at hm; exact Option.some.inj hm
+    exact List.mem_append_right _
+      (List.mem_of_getElem? (i := k') (by rw [List.getElem?_take, ite_eq_left h]; exact hk))
+
+/-- `lax` accepts an input that no transaction created. `backwards` accepts one
+that only a later transaction of the block creates. -/
+theorem input_provenance_nonvacuous :
+    ¬ InputProvenanceFor lax ∧ ¬ InputProvenanceFor backwards := by
+  constructor
+  · intro h
+    obtain ⟨m, b', k', t', o, w, h1, h2, h3, h4, _⟩ :=
+      h toyEnv [[txA]] _ rfl 0 [txA] 0 txA sA rfl rfl rfl 0 (input (coin 0x01 0)) rfl
+    omega
+  · intro h
+    have hc : (connectChain backwards toyEnv lateChain).isSome = true := by decide +kernel
+    obtain ⟨u, hu⟩ := Option.isSome_iff_exists.mp hc
+    have hn : lateChain[720]? = some [cbEmpty 721, txLate, txMature] := by
+      simp [lateChain]
+    obtain ⟨m, b', k', t', o, w, h1, h2, h3, h4, _⟩ :=
+      h toyEnv lateChain u hu 720 _ 1 txLate _ hn rfl rfl 0 _ rfl
+    have h5 := mem_before hn h1 h2 h3
+    have h6 : ∀ t ∈ (lateChain.take 720).flatten ++ [cbEmpty 721, txLate, txMature].take 1,
+        txid toyHash t.base ≠ txid toyHash txMature.base := by decide +kernel
+    exact h6 t' h5 h4
+
+/-! ## When the check for an unspent `OutPoint` runs -/
+
+/-- Every hash collides and every signature verifies. -/
+def flatEnv : Env := ⟨fun _ => fill32 0, fun _ _ _ _ => true, fill32 0⟩
+
+/-- One output, at the only `OutPoint` that a one-output transaction creates here. -/
+def flatUtxo : Utxo := [(⟨fill32 0, toU32 0⟩, ⟨⟨amt 5, fill32 0⟩, 900, false⟩)]
+
+def flatSpend : Transaction := spendTx (sOne ⟨fill32 0, toU32 0⟩ (burn 5)) [⟨amt 5, fill32 0⟩] [keyA]
+
+/-- The coinbase outputs are checked after the `Spend`s of the block: the same
+coinbase is rejected while the `OutPoint` is unspent, and accepted in a block
+that spends it. -/
+theorem coinbase_checked_last :
+    (connectBlock flatEnv H0 flatUtxo [cb 1]).isSome = false ∧
+      (connectBlock flatEnv H0 flatUtxo [cb 1, flatSpend]).isSome = true := by
   decide +kernel
 
 end ConsensusRules.Spend

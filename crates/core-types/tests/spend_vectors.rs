@@ -83,24 +83,28 @@ fn transaction(j: &Json) -> Transaction {
 fn reason(name: &str) -> SpendError {
     use SpendError::*;
     match name {
-        "claim one atom too many" | "claim above subsidy without spends" => CoinbaseAboveLimit,
+        "claim one atom too many"
+        | "claim above subsidy without spends"
+        | "claim one atom above two fees" => CoinbaseAboveLimit,
         "coinbase height too low" | "coinbase height too high" => CoinbaseHeightMismatch,
         "height zero" => GenesisHeight,
         "no transactions" | "no coinbase" | "coinbase after a spend" => MissingCoinbase,
         "two coinbases" => ExtraCoinbase,
         "same input twice in one spend" | "same input in two spends" => DuplicateInput,
         "missing input" | "spend it before it is created" => MissingInput,
-        "spend the coinbase of the same block" => MissingInput,
+        "spend the coinbase of the same block" | "spend the burn in output 0" => MissingInput,
         "outputs exceed inputs by one" | "burn one atom too many" => OutputsExceedInputs,
-        "inputs above the supply cap" => SupplyCapExceeded,
+        "inputs above the supply cap" | "outputs above the supply cap" => SupplyCapExceeded,
         "min_spend_height one above" | "min_spend_height u64 max" => AbsoluteLock,
         "spend it with a one-block relative lock"
         | "min_input_age_blocks one above"
+        | "min_input_age_blocks one above at u64 max"
+        | "coinbase output with an unmet relative lock"
         | "min_input_age_blocks u32 max" => RelativeLock,
-        "coinbase output at 719 blocks" => ImmatureCoinbase,
+        "coinbase output at 719 blocks" | "immature coinbase output at u64 max" => ImmatureCoinbase,
         "negative vector: valid signature by another key"
         | "negative vector: scheme 0x02 over a 0x01 commitment" => KeyMismatch,
-        "signatures of two inputs exchanged"
+        "signature for another input index"
         | "signature for other outputs"
         | "signature for another input amount" => InvalidSignature,
         other => panic!("no reason for the invalid row {other}"),
@@ -123,7 +127,7 @@ fn spend_blocks_match_lean() {
     let parent = utxo(vectors.get("spend_utxo"));
 
     let rows = vectors.get("spend_blocks").arr();
-    assert_eq!(rows.len(), 37);
+    assert_eq!(rows.len(), 48);
     for row in rows {
         let name = row.get("name").str();
         let txs: Vec<_> = row.get("txs").arr().iter().map(transaction).collect();
@@ -147,4 +151,58 @@ fn spend_blocks_match_lean() {
             assert_eq!(got, Err(SpendError::OutPointExists), "{name}");
         }
     }
+}
+
+/// Lean `coinbase_checked_last`: with a hash that always collides, a coinbase may create the
+/// `OutPoint` that a spend of the same block consumed, but not one that is still unspent.
+#[test]
+fn coinbase_outputs_are_checked_last() {
+    let env = Env {
+        hash: |_: u8, _: &[u8]| [0; 32],
+        verify: |_: SchemeId, _: &[u8; 32], _: &Hash32, _: &[u8; SIGNATURE_BYTES]| true,
+        genesis_id: [0; 32],
+    };
+    let output = |atoms| Spendable {
+        amount: Amount::new(atoms).unwrap(),
+        locking_digest: [0; 32],
+    };
+    let prevout = OutPoint {
+        txid: [0; 32],
+        vout: 0,
+    };
+    let entry = UtxoEntry {
+        output: output(5),
+        create_height: 900,
+        is_coinbase: false,
+    };
+    let parent = Utxo::from([(prevout, entry)]);
+
+    let outputs = BoundedVec::new(vec![TxOut::Spendable(output(1))]).unwrap();
+    let coinbase = Coinbase::new(1000, BoundedVec::new(vec![]).unwrap(), outputs).unwrap();
+    let coinbase =
+        Transaction::new(BaseTx::Coinbase(coinbase), BoundedVec::new(vec![]).unwrap()).unwrap();
+    let burn = Burn {
+        amount: BurnAmount::new(5).unwrap(),
+        payload: BoundedVec::new(vec![]).unwrap(),
+    };
+    let input = TxIn {
+        prevout,
+        min_input_age_blocks: 0,
+    };
+    let spend = Spend {
+        min_spend_height: 0,
+        inputs: BoundedVec::new(vec![input]).unwrap(),
+        outputs: BoundedVec::new(vec![TxOut::BurnData(burn)]).unwrap(),
+    };
+    let witness = InputWitness {
+        scheme: SchemeId::Sha2_128s,
+        pubkey: [0; 32],
+        signature: Box::new([0; SIGNATURE_BYTES]),
+    };
+    let witness = BoundedVec::new(vec![witness]).unwrap();
+    let spend = Transaction::new(BaseTx::Spend(spend), witness).unwrap();
+
+    let alone = connect_block(&env, 1000, &parent, std::slice::from_ref(&coinbase));
+    assert_eq!(alone, Err(SpendError::OutPointExists));
+    assert!(connect_block(&env, 1000, &parent, &[coinbase, spend]).is_ok());
 }

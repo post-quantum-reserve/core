@@ -510,10 +510,15 @@ theorem block_conserves : BlockConservesStmt := by
     (block_exact env h u b u').mp hb
   have h1 := runSpends_step hu hrun
   have h2 := createdFrom_value (txid env.hash (.coinbase c)) h true 0 c.outputs.1
-  refine ⟨keys_append_nodup h1.1 (created_nodup ..) hf, ?_⟩
-  rw [utxoValue_append]
-  simp only [blockBurn, List.map_cons, List.sum_cons, hc, outputsOf, created, isCoinbaseTx] at h1 ⊢
-  omega
+  refine ⟨keys_append_nodup h1.1 (created_nodup ..) hf, mid, fees,
+    MonetaryInvariants.subsidyAtHeight h + fees - totalOut c.outputs.1, hrun, ?_, ?_⟩
+  · simp only [blockClaim, List.take_succ_cons, List.take_zero, List.map_cons, List.map_nil,
+      List.sum_cons, List.sum_nil, hc, outputsOf]
+    omega
+  · rw [utxoValue_append]
+    simp only [blockBurn, List.map_cons, List.sum_cons, hc, outputsOf, created, isCoinbaseTx]
+      at h1 ⊢
+    omega
 
 /-! ## Induction along a chain -/
 
@@ -565,9 +570,9 @@ theorem chain_supply : ChainSupplyStmt := by
         MonetaryInvariants.scheduledSupplyAfter bs.length) ?_ ?_ bs u h).2
     · simp [utxoValue]
     · intro bs u b u' _ ⟨hn, hv⟩ hb
-      have h1 := block_conserves env _ u b u' hn hb
+      obtain ⟨hn', _, _, _, _, _, h1⟩ := block_conserves env _ u b u' hn hb
       have h2 := scheduled_step bs.length
-      refine ⟨h1.1, ?_⟩
+      refine ⟨hn', ?_⟩
       simp only [List.map_append, List.sum_append, List.length_append, List.map_cons,
         List.map_nil, List.sum_cons, List.sum_nil, List.length_cons, List.length_nil, Nat.zero_add]
       omega
@@ -767,7 +772,7 @@ theorem spend_sourced {env : Env} {hist : Hist} {h : Nat} {u u' : Utxo} {t : Tra
 theorem runSpends_inv {env : Env} {h : Nat} {txs : BlockTxs} {hist : Hist} {u u' : Utxo} {f : Nat}
     (hi : Inv env hist u) (hr : runSpends env h u txs = some (u', f)) :
     Inv env (hist ++ txs.map fun t => (h, t)) u' ∧
-      (∀ t ∈ txs, Sourced env (hist ++ txs.map fun t => (h, t)) h t) ∧
+      (∀ k t, txs[k]? = some t → Sourced env (hist ++ (txs.take k).map fun t => (h, t)) h t) ∧
       (Uniq env hist u → Uniq env (hist ++ txs.map fun t => (h, t)) u' ∨
         TxidCollision env ((hist ++ txs.map fun t => (h, t)).map (·.2.base))) := by
   induction txs generalizing hist u f with
@@ -784,13 +789,15 @@ theorem runSpends_inv {env : Env} {h : Nat} {txs : BlockTxs} {hist : Hist} {u u'
     obtain ⟨g1, g2, g3⟩ := ih hi1 h2
     rw [hl]
     refine ⟨g1, ?_, ?_⟩
-    · intro t' ht
-      rcases List.mem_cons.mp ht with ht | ht
-      · subst ht
-        intro s' hs' i inp hinp
-        obtain ⟨p, hp, hh⟩ := spend_sourced hi hb h1 s' hs' i inp hinp
-        exact ⟨p, List.mem_append_left _ (List.mem_append_left _ hp), hh⟩
-      · exact g2 t' ht
+    · intro k t' ht
+      cases k with
+      | zero =>
+        simp only [List.getElem?_cons_zero, Option.some.injEq] at ht
+        subst ht
+        simpa using spend_sourced hi hb h1
+      | succ k =>
+        have := g2 k t' (by simpa using ht)
+        simpa using this
     · intro hq
       have hun := spend_unspent h1
       rcases hq.add hi h t (by rw [hb]; exact hq.spend_new hun)
@@ -819,11 +826,15 @@ theorem coinbase_new {hist : Hist} {h : Nat} (hh : CbHeights hist) (hlt : ∀ p 
   have h2 := hlt p hp c hb
   omega
 
+/-- `p` was applied before position `k` of the block at index `n`. -/
+def Before (bs : List BlockTxs) (n k : Nat) (p : Nat × Transaction) : Prop :=
+  ∃ m b' k', bs[m]? = some b' ∧ b'[k']? = some p.2 ∧ p.1 = m + 1 ∧ (m < n ∨ m = n ∧ k' < k)
+
 /-- Everything known about a valid chain. -/
 structure ChainInv (env : Env) (bs : List BlockTxs) (u : Utxo) : Prop where
   inv : Inv env (histFrom 1 bs) u
-  sourced : ∀ n b t, bs[n]? = some b → t ∈ b →
-    ∃ hist, (∀ p ∈ hist, p ∈ histFrom 1 bs ∧ p.1 ≤ n + 1) ∧ Sourced env hist (n + 1) t
+  sourced : ∀ n b k t, bs[n]? = some b → b[k]? = some t →
+    ∃ hist, (∀ p ∈ hist, Before bs n k p) ∧ Sourced env hist (n + 1) t
   heights : CbHeights (histFrom 1 bs)
   uniq : Uniq env (histFrom 1 bs) u ∨ TxidCollision env (basesOf bs)
 
@@ -899,13 +910,14 @@ theorem chain_inv {env : Env} : ∀ bs u, connectChain rules env bs = some u →
     · intro kv hk
       obtain ⟨p, hp, hh⟩ := hi.origin kv hk
       exact ⟨p, (hperm p).mp hp, hh⟩
-    · intro n b t hn ht
+    · intro n b k t hn ht
       by_cases hlt : n < bs.length
       · rw [List.getElem?_append_left hlt] at hn
-        obtain ⟨hist, h1, h2⟩ := ci.sourced n b t hn ht
-        refine ⟨hist, fun p hp => ⟨?_, (h1 p hp).2⟩, h2⟩
-        rw [histFrom_append]
-        exact List.mem_append_left _ (h1 p hp).1
+        obtain ⟨hist, h1, h2⟩ := ci.sourced n b k t hn ht
+        refine ⟨hist, fun p hp => ?_, h2⟩
+        obtain ⟨m, b', k', j1, j2⟩ := h1 p hp
+        have := (List.getElem?_eq_some_iff.mp j1).1
+        exact ⟨m, b', k', by rw [List.getElem?_append_left this]; exact j1, j2⟩
       · rw [List.getElem?_append_right (by omega)] at hn
         have hn0 : n = bs.length := by
           have := (List.getElem?_eq_some_iff.mp hn).1
@@ -913,15 +925,28 @@ theorem chain_inv {env : Env} : ∀ bs u, connectChain rules env bs = some u →
         subst hn0
         simp at hn
         subst hn
-        rcases List.mem_cons.mp ht with ht | ht
-        · subst ht
+        cases k with
+        | zero =>
+          simp only [List.getElem?_cons_zero, Option.some.injEq] at ht
+          subst ht
           exact ⟨[], by simp, by intro s he; simp [hc₀] at he⟩
-        · refine ⟨_, ?_, g2 t ht⟩
+        | succ k =>
+          refine ⟨_, ?_, g2 k t (by simpa using ht)⟩
           intro p hp
-          have hp' := (hperm p).mp (List.mem_append_left _ hp)
-          refine ⟨hp', ?_⟩
-          have := hist_height_le p hp'
-          simpa using this
+          rcases List.mem_append.mp hp with hp | hp
+          · obtain ⟨m, b', j1, j2, j3⟩ := mem_histFrom hp
+            obtain ⟨k', hk'⟩ := List.getElem?_of_mem j2
+            have hm := (List.getElem?_eq_some_iff.mp j1).1
+            exact ⟨m, b', k', by rw [List.getElem?_append_left hm]; exact j1, hk', by omega,
+              .inl hm⟩
+          · obtain ⟨t', ht', rfl⟩ := List.mem_map.mp hp
+            obtain ⟨k', hk'⟩ := List.getElem?_of_mem ht'
+            rw [List.getElem?_take] at hk'
+            split at hk'
+            · next hlt' =>
+              exact ⟨bs.length, t₀ :: rest, k' + 1, by simp, by simpa using hk', rfl,
+                .inr ⟨rfl, by omega⟩⟩
+            · simp at hk'
     · intro p hp c' hc'
       rcases List.mem_append.mp ((hperm p).mpr hp) with hp | hp
       · exact k1 p hp c' hc'
@@ -971,12 +996,11 @@ theorem no_double_spend : NoDoubleSpendStmt := by
   · exact .inr hc
 
 theorem input_provenance : InputProvenanceStmt := by
-  intro env bs u h n b t s hn ht hs i inp hi
-  obtain ⟨hist, h1, h2⟩ := (chain_inv bs u h).sourced n b t hn ht
+  intro env bs u h n b k t s hn ht hs i inp hi
+  obtain ⟨hist, h1, h2⟩ := (chain_inv bs u h).sourced n b k t hn ht
   obtain ⟨p, hp, o, w, k1, k2, k3, k4, k5, k6⟩ := h2 s hs i inp hi
-  obtain ⟨hp1, hp2⟩ := h1 p hp
-  obtain ⟨m, b', j1, j2, j3⟩ := mem_histFrom hp1
-  refine ⟨m, b', p.2, o, w, by omega, j1, j2, k1, k2, by omega, ?_, k5, k6⟩
+  obtain ⟨m, b', k', j1, j2, j3, j4⟩ := h1 p hp
+  refine ⟨m, b', k', p.2, o, w, j1, j2, j4, k1, k2, by omega, ?_, k5, k6⟩
   intro hc
   have := k4 hc
   omega

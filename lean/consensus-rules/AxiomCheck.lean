@@ -62,6 +62,7 @@ import ConsensusRules
 -- SpendSpec non-vacuity (L-261216-qzii)
 #print axioms ConsensusRules.Spend.vectors_expected
 #print axioms ConsensusRules.Spend.maturity_reached
+#print axioms ConsensusRules.Spend.coinbase_checked_last
 #print axioms ConsensusRules.Spend.txA_accepted
 #print axioms ConsensusRules.Spend.cbEmpty_accepted
 #print axioms ConsensusRules.Spend.spend_exact_nonvacuous
