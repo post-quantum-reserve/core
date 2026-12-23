@@ -126,27 +126,26 @@ fn stateful_confirm_rolling_caps_reservations_cancel_and_timed_hold_release() {
     assert!(state_path.is_file(), "state.json must be durably written");
 
     // 2. A distinct transaction (`p01_21`, sequence 0xfffffffd so different txid!)
-    //    that reuses internal change address `1/0` reserved by Payment 1 MUST be
-    //    REJECTed (`unknown_output` because reserved change `1/0` is no longer fresh!).
+    //    that reuses internal change address `1/0` reserved by Payment 1 still has
+    //    valid change (`1/0` is unused on chain, §5.3): only the day cap counts
+    //    against it (51,000 + 51,000 = 102,000 > 90,000), so WAIT.
     let p_reuse_b64 = find_case("p01_21");
     let p_reuse_path = tmp.write("p_reuse.psbt.b64", p_reuse_b64.as_bytes());
     let p_reuse_s = p_reuse_path.to_str().expect("p_reuse");
 
     let (reuse_code, reuse_out, reuse_err) = run_bin(
-        &[
-            "confirm",
-            "--context",
-            ctx_s,
-            "--state",
-            st_s,
-            "--psbt",
-            p_reuse_s,
-        ],
+        &["check", "--context", ctx_s, "--state", st_s, "--psbt", p_reuse_s, "--json"],
         None,
     );
-    assert_eq!(reuse_code, 4, "reusing reserved change 1/0 must REJECT: {reuse_err}");
-    assert!(reuse_out.is_empty());
-    assert!(reuse_err.contains("unknown_output"));
+    assert_eq!(reuse_code, 2, "only the day cap may hold the reuse of 1/0: {reuse_err}");
+    let reuse: Value = serde_json::from_slice(&reuse_out).expect("json");
+    let tags: Vec<_> = reuse["findings"]
+        .as_array()
+        .expect("findings")
+        .iter()
+        .map(|f| f["tag"].as_str().expect("tag"))
+        .collect();
+    assert_eq!(tags, ["day_cap_exceeded"]);
 
     // 3. Payment 2 (`p01_05`: 199,000 sats to payee, no change output so no 1/0 collision,
     //    exceeds payee_cap 100k, payment_cap 150k, and day_cap 90k) -> WAIT (exit 2, empty stdout).
@@ -277,7 +276,7 @@ fn stateful_confirm_rolling_caps_reservations_cancel_and_timed_hold_release() {
     );
 
     // 6. `sync-spends`: if Payment 1's funding input is spent by a conflicting transaction with 6 confirmations,
-    //    Payment 1 is voided and its reserved change script `1/0` becomes available to `p01_21`!
+    //    Payment 1 is voided and `p01_21`, with the same change script `1/0`, MATCHes.
     let DecodeResult::Ok(p1_decoded) = decode(&base64_decode(&p1_b64).expect("p1")) else {
         panic!("decode p1");
     };
@@ -325,7 +324,7 @@ fn stateful_confirm_rolling_caps_reservations_cancel_and_timed_hold_release() {
     );
     assert_eq!(
         reuse_ok_code, 0,
-        "after 6-conf conflicting spend voids p1, change 1/0 reservation is released: {reuse_ok_err}"
+        "after 6-conf conflicting spend voids p1, p01_21 must MATCH: {reuse_ok_err}"
     );
     assert!(!reuse_ok_out.is_empty());
 }
@@ -826,14 +825,16 @@ fn release_of_a_held_payment_does_not_commit_when_the_relay_psbt_cannot_be_built
 
 #[test]
 fn concurrent_confirms_on_one_state_file_never_both_match() {
-    // p01_00 and p01_04 both send change to 1/0, so once one is confirmed the
-    // other must be refused (reserved change). Without a lock around the
-    // load-check-commit transaction both could MATCH and one approval be lost.
+    // Two debits of 51,000 against a day cap of 90,000: once one is confirmed the
+    // other must WAIT. Without a lock around the load-check-commit transaction
+    // both could MATCH and one approval be lost.
     let fixtures: Value = serde_json::from_str(&data_file("p01_fixtures.json")).expect("fixtures");
     let tmp = TempDir::new("concurrent_confirm");
-    let ctx = tmp.write("ctx.json", &serde_json::to_vec(&fixtures["context"]).expect("ctx"));
+    let mut ctx_doc = fixtures["context"].clone();
+    ctx_doc["rules"]["day_cap"] = json!(90_000);
+    let ctx = tmp.write("ctx.json", &serde_json::to_vec(&ctx_doc).expect("ctx"));
     let a = tmp.write("a.b64", p01_case(&fixtures, "p01_00").as_bytes());
-    let b = tmp.write("b.b64", p01_case(&fixtures, "p01_04").as_bytes());
+    let b = tmp.write("b.b64", p01_case(&fixtures, "p01_21").as_bytes());
     let exe = env!("CARGO_BIN_EXE_aegis-cli");
     for round in 0..8 {
         let st = tmp.path.join(format!("state_{round}.json"));
@@ -856,14 +857,12 @@ fn concurrent_confirms_on_one_state_file_never_both_match() {
         let (ca, cb) = (spawn(&a), spawn(&b));
         let ra = ca.wait_with_output().expect("wait");
         let rb = cb.wait_with_output().expect("wait");
-        let matched = [&ra, &rb]
-            .iter()
-            .filter(|o| o.status.code() == Some(0))
-            .count();
-        assert_eq!(matched, 1, "round {round}: exactly one confirm may MATCH");
+        let mut codes = [ra.status.code(), rb.status.code()];
+        codes.sort_unstable();
+        assert_eq!(codes, [Some(0), Some(2)], "round {round}: one MATCH and one WAIT");
         let doc: Value =
             serde_json::from_str(&fs::read_to_string(&st).expect("state")).expect("json");
-        assert_eq!(doc["approvals"].as_array().map(Vec::len), Some(1), "round {round}");
+        assert_eq!(doc["approvals"].as_array().map(Vec::len), Some(2), "round {round}");
     }
 }
 

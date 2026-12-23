@@ -566,12 +566,22 @@ def r_payee_day_cap_at : Vector := ⟨ctxPayeeWindow (some 130000) none 7200, ba
 def r_payee_month_cap : Vector := ⟨ctxPayeeWindow (some 120000) (some 120000) (2 * day), baseline,
   .wait, [.payeeMonthCapExceeded "payee"]⟩
 
-/-- §5.3 reservations: change reserved by another approval is not fresh; one
-reserved by this same unsigned txid still is. -/
+/-- §5.3 reservations: change may return to an address another approval reserved
+that is unused on chain, not to one used on chain; a self output may not. One
+reserved by this same unsigned txid counts as unused for both. -/
 def ctxReserved (id : Bytes) : Context :=
   { ctx with chain := { chainState with reserved := [((wkey .internal 0).script, id)] } }
-def r_change_reserved_elsewhere : Vector := ⟨ctxReserved (txid 0xBB), baseline, .reject,
-  [.unknownOutput (wkey .internal 0).script]⟩
+def r_change_reserved_elsewhere : Vector := ⟨ctxReserved (txid 0xBB), baseline, .matched, []⟩
+def r_change_reserved_and_used : Vector := ⟨{ ctxReserved (txid 0xBB) with
+    chain := { (ctxReserved (txid 0xBB)).chain with
+      used := (wkey .internal 0).script :: chainState.used } },
+  baseline, .reject, [.unknownOutput (wkey .internal 0).script]⟩
+def ctxSelfReserved (id : Bytes) : Context :=
+  { ctx with chain := { chainState with reserved := [((wkey .external 10).script, id)] } }
+def r_self_reserved_elsewhere : Vector := ⟨ctxSelfReserved (txid 0xBB), r_self_transfer.psbt,
+  .reject, [.unknownOutput (wkey .external 10).script]⟩
+def r_self_reserved_same_tx : Vector := ⟨ctxSelfReserved (txid 0xAA), r_self_transfer.psbt,
+  .matched, []⟩
 def r_change_reserved_same_tx : Vector := ⟨ctxReserved (txid 0xAA), baseline, .matched, []⟩
 
 /-- §5.2 relative locks: a block-based lock up to the input's 10 verified
@@ -960,6 +970,9 @@ theorem r_payee_paid_repeated_ok : r_payee_paid_repeated.passes = true := by dec
 theorem r_payee_day_cap_at_ok : r_payee_day_cap_at.passes = true := by decide +kernel
 theorem r_payee_month_cap_ok : r_payee_month_cap.passes = true := by decide +kernel
 theorem r_change_reserved_elsewhere_ok : r_change_reserved_elsewhere.passes = true := by decide +kernel
+theorem r_change_reserved_and_used_ok : r_change_reserved_and_used.passes = true := by decide +kernel
+theorem r_self_reserved_elsewhere_ok : r_self_reserved_elsewhere.passes = true := by decide +kernel
+theorem r_self_reserved_same_tx_ok : r_self_reserved_same_tx.passes = true := by decide +kernel
 theorem r_change_reserved_same_tx_ok : r_change_reserved_same_tx.passes = true := by decide +kernel
 theorem r_relative_lock_matured_ok : r_relative_lock_matured.passes = true := by decide +kernel
 theorem r_relative_lock_unmatured_ok : r_relative_lock_unmatured.passes = true := by decide +kernel
@@ -1143,6 +1156,9 @@ def ruleVectors : List (String × Vector) := [
   ("r_payee_day_cap_at", r_payee_day_cap_at),
   ("r_payee_month_cap", r_payee_month_cap),
   ("r_change_reserved_elsewhere", r_change_reserved_elsewhere),
+  ("r_change_reserved_and_used", r_change_reserved_and_used),
+  ("r_self_reserved_elsewhere", r_self_reserved_elsewhere),
+  ("r_self_reserved_same_tx", r_self_reserved_same_tx),
   ("r_change_reserved_same_tx", r_change_reserved_same_tx),
   ("r_relative_lock_matured", r_relative_lock_matured),
   ("r_relative_lock_unmatured", r_relative_lock_unmatured),

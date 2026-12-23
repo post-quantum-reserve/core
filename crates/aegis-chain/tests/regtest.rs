@@ -1734,23 +1734,28 @@ fn unconfirmed_server_claims_do_not_poison_checker_chain_state() {
     assert_eq!(findings(&ctx, &emergency_sweep), vec![]);
     assert_eq!(check(&ctx, &emergency_sweep), Decision::Matched);
 
-    // 5. Phone-approved in-flight change remains protected against reuse by
-    // `ChainState.reserved` (§5.3): reusing `i1` for another txid classifies
-    // the output as unknown, rejecting both the script and its owner path claim.
-    let st_reserved = s.chain_state(w, vec![(i1.script.clone(), [0x99; 32])]);
-    let ctx_reserved = mk_ctx(st_reserved);
-    assert_eq!(
-        findings(&ctx_reserved, &pay_i1),
+    // 5. An address that another approval reserved (`ChainState.reserved`, §5.3)
+    // still takes change while the chain shows it unused, but a payment to the
+    // owner's own receive address must be to a fresh one.
+    let st_reserved = s.chain_state(
+        w,
         vec![
-            Finding::UnknownOutput(i1.script.clone()),
-            Finding::OutputClaimsOwner(i1.script.clone()),
-            Finding::OutputKeyNotAllowed(i1.script.clone(), OutputKey::Bip32Derivation),
+            (i1.script.clone(), [0x99; 32]),
+            (e7.script.clone(), [0x99; 32]),
+        ],
+    );
+    let ctx_reserved = mk_ctx(st_reserved);
+    assert_eq!(findings(&ctx_reserved, &pay_i1), vec![]);
+    assert_eq!(check(&ctx_reserved, &pay_i1), Decision::Matched);
+    assert_eq!(
+        findings(&ctx_reserved, &emergency_sweep),
+        vec![
+            Finding::UnknownOutput(e7.script.clone()),
+            Finding::OutputClaimsOwner(e7.script.clone()),
+            Finding::OutputKeyNotAllowed(e7.script.clone(), OutputKey::Bip32Derivation),
         ]
     );
-    assert_eq!(check(&ctx_reserved, &pay_i1), Decision::Reject);
-    let i2 = e.derive(Chain::Internal, 2).unwrap();
-    let pay_i2 = mk_payment(&i2, 0x44);
-    assert_eq!(check(&ctx_reserved, &pay_i2), Decision::Matched);
+    assert_eq!(check(&ctx_reserved, &emergency_sweep), Decision::Reject);
 }
 
 #[test]

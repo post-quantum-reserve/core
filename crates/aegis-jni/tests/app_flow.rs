@@ -923,12 +923,14 @@ fn export_android_restart_fixtures() {
 #[test]
 fn the_summary_applies_the_chain_spends_that_confirm_applies() {
     let (mut app, mut m) = enrolled();
+    app.set_rule(&mut m, parse_setting(r#"{"kind": "day_cap", "value": 55000}"#).unwrap(), NOW, NOW - 3600);
     let (first, unsigned) = wallet_psbt(ALICE_SCRIPT, 50_000, 151);
     assert_eq!(app.confirm(&mut m, &first, &chain(NOW), NOW, None)["result"], "show");
-    // A second payment from the same coins reuses the change script the
-    // first approval reserved: without spends, it is refused.
+    // A second payment from the same coins, to the change address the first
+    // approval reserved, is over the day cap together with the first.
     let (second, _) = wallet_psbt(ALICE_SCRIPT, 5_000, 152);
-    assert_eq!(app.check(&second, &chain(NOW + 60), NOW + 60, None)["decision"], "REJECT");
+    let s = app.check(&second, &chain(NOW + 60), NOW + 60, None);
+    assert_eq!((&s["decision"], &s["tampering"]), (&Value::from("WAIT"), &Value::from(false)), "{s}");
     // The chain reports the first payment's input spent by another transaction
     // with six confirmations: Confirm voids the first approval before
     // deciding, and the summary must already show that outcome.

@@ -1063,11 +1063,15 @@ enum OutputClass<'a> {
     Unknown,
 }
 
-/// Unused: absent from chain history, other approvals' reservations and the
-/// scripts this transaction spends. A reservation made for this same unsigned
-/// txid still counts as unused (§5.3).
-fn fresh(v: &View, s: &[u8]) -> bool {
-    !v.used.contains(s) && !v.reserved_elsewhere.contains(s) && !v.spent.contains(s)
+/// Unused: absent from chain history and from the scripts this transaction
+/// spends and, for a self output (external chain), not reserved by another
+/// approval. Change may return to an address another approval reserved: a wallet
+/// keeps offering the same change address until a payment to it is broadcast
+/// (§5.3).
+fn fresh(v: &View, chain: Chain, s: &[u8]) -> bool {
+    !v.used.contains(s)
+        && (chain == Chain::Internal || !v.reserved_elsewhere.contains(s))
+        && !v.spent.contains(s)
 }
 
 fn classify<'a>(v: &View<'a>, o: &Output) -> OutputClass<'a> {
@@ -1076,7 +1080,7 @@ fn classify<'a>(v: &View<'a>, o: &Output) -> OutputClass<'a> {
         return OutputClass::Payee(e);
     }
     match v.locate(s) {
-        Some(k) if fresh(v, s) => match k.chain {
+        Some(k) if fresh(v, k.chain, s) => match k.chain {
             Chain::Internal => OutputClass::Change(k),
             Chain::External => OutputClass::SelfOut(k),
         },
