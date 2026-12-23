@@ -4,7 +4,7 @@
 - **Not consensus.** This document is not part of the consensus definition and is never listed in `SPEC-MANIFEST.sha256`. It may change after launch without changing the coin: a node that speaks another peer protocol, or none, is on the same chain if it applies the same consensus rules. No message, limit or time in this file can make a block valid or invalid.
 - **Precedence:** [`CONSTITUTION.md`](../CONSTITUTION.md) and the frozen specification win over this file. Today that specification is the [wave 2 specification](../rfcs/specs/wave2-tier1-consensus.md) ("wave 2" below) and the locked Lean statements.
 - **Goal:** a team that has only this file and the frozen specification can write a node that talks to ours.
-- **Open choices:** items marked **OPEN-n** are undecided and listed in [section 13](#13-open-choices). Where a node needs some answer to work at all, the text gives a *working default*. A default is a placeholder, not a decision.
+- **Open choices:** items marked **OPEN-n** are undecided and listed in [section 13](#13-open-choices). Where a node needs some answer to work at all, the text gives a *working default*. A default is a placeholder, not a decision. Two items, OPEN-1 and OPEN-11, are [decided for the first testnet](https://github.com/post-quantum-reserve/core/issues/86) and open only for Mainnet.
 
 "MUST", "SHOULD" and "MAY" describe what a version 1 node does. Numbers tagged `[computed]` were recomputed by script, and `[estimate]` marks analysis with no measurement behind it. The limits in section 11 are starting values that no test or benchmark has checked yet.
 
@@ -34,7 +34,7 @@ Below, `Header`, `Transaction` and `Block` mean exactly those encodings. A heade
 
 ## 3. Transport
 
-**OPEN-1: encryption.** The working default is plain TCP. Everyone on the network path can then read, block, delay or change the traffic, and can recognize it as ours. Block validity does not depend on the transport, because every header, block and transaction is checked on arrival. Privacy and resistance to filtering do depend on it.
+**OPEN-1: encryption.** Decided for the first testnet: none, so nodes use plain TCP. Mainnet is open. Everyone on the network path can then read, block, delay or change the traffic, and can recognize it as ours. Block validity does not depend on the transport, because every header, block and transaction is checked on arrival. Privacy and resistance to filtering do depend on it.
 
 [#86](https://github.com/post-quantum-reserve/core/issues/86) rules out elliptic curves and lattices in the node, which excludes the usual key exchanges (X25519, secp256k1, ML-KEM). The candidates that remain:
 
@@ -42,12 +42,12 @@ Below, `Header`, `Transaction` and `Block` mean exactly those encodings. A heade
 | --- | --- | --- |
 | Plain TCP | Nothing to break or maintain | No privacy, easy to filter |
 | HQC, a code-based key exchange, plus a symmetric cipher | HQC-1 costs 2,241 + 4,433 bytes per handshake ([October 2026 specification](https://pqc-hqc.org/doc/hqc_specifications_2026_10_12.pdf)) | NIST selected it in 2025 but has published no draft standard as of December 2026. Young code |
-| Classic McEliece plus a symmetric cipher | Oldest and most studied code-based scheme, [ISO standard since June 2026](https://classic.mceliece.org/iso.html) | Public keys of roughly 0.5 MB and up, a cost and a denial-of-service risk per handshake |
+| Classic McEliece plus a symmetric cipher | Oldest and most studied code-based scheme, [ISO standard since June 2026](https://classic.mceliece.org/iso.html) | Public keys of roughly 0.5 MB and up, a cost and a denial-of-service risk per handshake. After new attacks were published in 2026, the German BSI [advises against it for new developments](https://www.bsi.bund.de/SharedDocs/Downloads/EN/BSI/Crypto/Notes_Classic_McEliece.pdf?__blob=publicationFile&v=2) (29 September 2026), although none is practical at the sizes it had recommended |
 | Symmetric key shared in advance | Hash and cipher assumptions only | Works only between operators who already know each other |
 
 An encryption layer without authentication hides traffic from a passive listener only. How a node would authenticate a peer is part of the same open choice.
 
-An encrypted transport can be added later without breaking version 1: a node that accepts both reads the first four bytes of a connection, and anything other than the plain magic of section 4 selects the other transport.
+An encrypted transport can be added later without breaking version 1: a node that accepts both reads the first four bytes of a connection, and anything other than the plain magic of section 4 selects the other transport. Someone in the middle could still force both sides back to plain TCP. So a release that adds encryption must mark, for each first peer, whether the node may only reach it encrypted.
 
 **Ports.** No default port is assigned. Every address carries its port.
 
@@ -209,7 +209,7 @@ A receiver of `block` SHOULD compute the `block_id` from the first 144 bytes and
 
 **First sync.** After section 7, a node requests blocks in height order from several peers at the same time. It stays within 1,024 blocks of the last connected one, so that one slow peer cannot make it store an unlimited gap. Bodies that arrive before their parent is connected wait on disk, outside the block archive (G28). If a block misses its deadline, the node disconnects that peer and asks another. A node whose first sync has ended but that is behind, for example after a day offline, follows the same rules until it has caught up.
 
-The *block time* is 2,097,152 bytes times the number of peers asked at once, divided by the measured download speed of the whole node. The node measures the speed only while the stall rule is not waiting for a peer, so that a stall cannot lower it. On a slow line, the node asks fewer peers at once, so that the block time is at most 47 s, half of the C3 deadline for a full block. It does so only once more than half of the peers it asked have each needed more than 47 s for one block, so that small blocks or a few slow peers do not cause it. It always asks at least one. Without this, ten full blocks at once would miss that deadline below 1.8 Mbit/s `[computed]`. If the total speed falls when it asks fewer peers, the line is not the limit, and it asks more again.
+The *block time* is 2,097,152 bytes times the number of peers asked at once, divided by the measured download speed of the whole node. The node measures the speed only while the stall rule is not waiting for a peer, so that a stall cannot lower it. In a catch-up of up to 160 blocks, the stall rule waits from the start. Until the node has measured for at least 1 s, the stall time is therefore 94 s, the C3 deadline for a full block, and the node does not ask fewer peers. On a slow line, the node asks fewer peers at once, so that the block time is at most 47 s, half of the C3 deadline for a full block. It does so only once more than half of the peers it asked have each needed more than 47 s for one block, so that small blocks or a few slow peers do not cause it. It always asks at least one. Without this, ten full blocks at once would miss that deadline below 1.8 Mbit/s `[computed]`. If the total speed falls when it asks fewer peers, the line is not the limit, and it asks more again.
 
 A node replaces an outbound peer that sets `FULL_HISTORY` and answers `notfound` for an old block, if it knows another address to try. That peer has probably reached G25.
 
@@ -230,7 +230,7 @@ In a model with ten peers that upload 20 Mbit/s each and a 100 Mbit/s link `[est
 | 5,000 | 844 to 846 s | 890 to 909 s | 6,664 to 10,143 s |
 | 720, one day offline | 126 to 130 s | 175 to 193 s | 1,070 to 3,179 s |
 
-The model knows the speed of the link. With peers of equal speed, it then dropped no honest peer in any case tried, on links from 0.5 to 100 Mbit/s. A real node has measured nothing at first and asks ten peers, so below 1.8 Mbit/s it can drop those ten, and more in a short sync: about 47 for 150 blocks at 1 Mbit/s, which then takes a quarter longer. On lines of 1 to 5 Mbit/s, the second request at the end of a sync adds up to 12% to 300 blocks.
+The model knows the speed of the link. With peers of equal speed, it then dropped honest peers only on links below about 3.6 Mbit/s, where the node asks fewer than ten peers and the second request adds one more. A real node has measured nothing at first and asks ten peers, so below 1.8 Mbit/s it can drop those ten, or twenty in a short sync. For 150 blocks at 1 Mbit/s that takes 2% to 8% longer. On lines of 1 to 5 Mbit/s, the second request at the end of a sync adds up to 12% to 300 blocks.
 
 **New blocks.** Once a node has caught up, the stall rule no longer applies. If a requested block at the tip has not arrived after 20 s, the node also asks another peer, and again after each further 20 s.
 
@@ -337,7 +337,16 @@ Rules:
 - `last_seen` is a claim. A receiver limits it to its own current time and never treats it as proof.
 - Addresses that cannot be public (loopback, private, link-local, multicast) are dropped on public networks.
 
-**OPEN-11: the first peers.** A new node needs some address from outside the protocol. Working default: a list in the release plus addresses the operator types in. DNS seeds are an alternative. Any list gives its maintainers influence over new nodes, and any list goes stale, so an operator must always be able to replace it.
+**The first peers.** A new node needs some address from outside the protocol. Decided for the first testnet: each release carries a list of *seeds*, and the operator of a node can replace it. There are no DNS seeds by default. Any list gives its maintainers influence over new nodes, and any list goes stale.
+
+- The list has at least five seeds, in different address groups (section 10.1) and run by different operators who expect to keep their addresses. Each entry holds the IP address, the port, the seed's operator and its network number (ASN). The list carries its date.
+- During its first sync, a node keeps outbound connections to listed seeds of at least three different operators. Three address groups are not enough, because one bad seed can hand out addresses in many groups. After the first sync it may replace these connections, so that seeds keep free slots.
+- For its other outbound connections, a node first picks a source at random, each with the same chance: the list, or one of the peers that sent it addresses. Then it picks an address from that source.
+- A node never drops the entries of its list, and tries them again when no new block has arrived for 30 minutes.
+
+These connections are not authenticated. Someone who controls all of a node's traffic can pretend to be every seed, which is why section 10.2 has warnings.
+
+**OPEN-11: authenticating the first peers before Mainnet.** The first testnet uses no signing keys. Old releases stay in use for years, and someone else can rent a cloud address that a seed operator gave up. Two answers are possible: each operator signs a seed list offline, with an expiry date and a key that the release carries, or every operator promises to keep the seed's address for the long term. A signed list fits in a new message after the handshake, and does not fit in `hello` or `feature`. A release that is already out never gains this protection.
 
 ### 10.1 Choosing connections
 
@@ -349,6 +358,35 @@ An attacker who controls all of a node's connections can hide the real chain fro
 - The two block-only peers are saved at shutdown and tried first at the next start.
 - When inbound slots are full, a node first protects a few peers each by recent useful blocks, recent useful transactions, lowest ping, and longest connection. It then drops the newest peer from the group with the most connections.
 - If no new block arrives for 30 minutes, the node opens one extra outbound connection to a new address and compares chains. With honest mining on schedule this happens by chance about 3 times in 10 million blocks `[computed]`.
+
+### 10.2 Warnings about a hidden chain
+
+An attacker who controls all of a node's connections can show it the real chain up to some block, let the timestamps jump forward, and then mine easy blocks. On a release 30 days old, a false chain that ends today costs this much, in real blocks at the difficulty of the release day `[estimate]`:
+
+| Days of blocks missing | 30 (all) | 20 | 10 | 6 | 0 |
+| --- | --- | --- | --- | --- | --- |
+| Cost in blocks | 1.0 | 3.0 | 66 | 261 | 2,081 |
+
+If the network has grown since the release, the attack is cheaper by the same factor. Hiding only the newest blocks costs nothing.
+
+So once its first sync has ended, a node warns its operator while any of these is true:
+
+| Warning | True when |
+| --- | --- |
+| Difficulty | The target of the newest block is more than 8 times the lowest target since the release's reference block, that block included |
+| Age | The timestamp of the newest block is more than 3,600 s behind the local clock |
+| Seeds | Seeds of fewer than three different operators completed the handshake and answered a `getheaders` during the first sync |
+| Old list | The date of the seed list is more than 12 months ago |
+
+"Newest block" means the tip of the best chain. The release carries the height and `n_bits` of its reference block, a recent block on the real chain. The lowest target is taken over that `n_bits` and all later heights on the node's best chain. If the operator replaced the list, the last two warnings use the operators and the date in the new one. If it names none, the node says so once and drops both warnings.
+
+**Launch.** The genesis target is too hard on purpose ([wave 2 §6.2](../rfcs/specs/wave2-tier1-consensus.md)), so an honest chain would soon set off the difficulty warning if genesis were the reference. A release from before height 10,080 therefore names that height as its reference, with the `n_bits` expected once the difficulty has settled. At constant hashrate and a start 10 times too hard, block spacing is within 1% of 120 s by then `[computed]`. The age warning can fire honestly in the first days, while blocks take longer.
+
+A warning never rejects or delays a block, never disconnects a peer and never changes which chain is best. A node exposes the active warnings as one status value, so that wallets and exchanges can pause payments. It always shows the height, ID, timestamp and total work of its newest block, so that people can compare them over another route. On a test network, nothing pauses by default.
+
+- **What they buy:** a false chain that avoids the first two warnings costs about 261 blocks, or 8.7 hours of the whole network at release-day strength `[estimate]`.
+- **False alarms:** in simulations of 60 days after a lasting fall in hashrate, a fall to 40% caused none. A fall to a fifth caused one age warning in about one run of five. A fall to a tenth always caused both, the difficulty warning after about 10 days `[estimate]`. On a small testnet, one large miner leaving can do that.
+- **Limits:** when the lowest target is 2²⁴⁹ or more, the difficulty warning can never fire, because no target exceeds 2²⁵². The warnings also do not stop an attacker who cuts a node off and has a good part of the real hashrate. With 10%, the age warning fires after about 3 hours. With 20%, neither of the first two fired in a typical run of 120 days `[estimate]`.
 
 ## 11. Limits for untrusted peers
 
@@ -449,11 +487,12 @@ Bodies for blocks are stored on disk only for chains with more work than the bes
 
 ## 12. How a new node joins
 
-1. Take addresses from the operator, the release list and the address table. Open outbound connections (section 10.1).
+1. Take addresses from the seed list and the address table. Open outbound connections, at least three of them to seeds of different operators (sections 10 and 10.1).
 2. Shake hands. Send `getaddr` to outbound peers.
 3. Sync headers from one peer, and after 10 minutes from a second (section 7.1). Then ask every other outbound peer whether it has a chain with more work, and wait at most 60 s (section 8).
 4. Download and fully validate blocks in height order from several peers.
-5. Once at the tip, select up to three peers with `setrelay`, relay transactions, and accept inbound connections if reachable.
+5. Check the warnings of section 10.2.
+6. Once at the tip, select up to three peers with `setrelay`, relay transactions, and accept inbound connections if reachable.
 
 At step 4 the node checks everything itself. No step trusts a peer's height, service bits or clock.
 
@@ -461,7 +500,7 @@ At step 4 the node checks everything itself. No step trusts a peer's height, ser
 
 | ID | Choice | Working default | What would settle it |
 | --- | --- | --- | --- |
-| OPEN-1 | Encrypted transport (section 3) | Plain TCP | A maintainer decision, after a review of permissively licensed code-based implementations |
+| OPEN-1 | Encrypted transport for Mainnet (section 3) | Plain TCP, decided for the first testnet | A maintainer decision before Mainnet, after a review of permissively licensed code-based implementations |
 | OPEN-2 | How long old versions are supported | Version 1 forever | A maintainer decision before Mainnet |
 | OPEN-3 | `MIN_CHAIN_WORK` | 0 on test networks | A maintainer decision before Mainnet on who sets it and how it is checked |
 | OPEN-4 | Short-ID function | SHA3-256 | A benchmark with a full mempool |
@@ -471,7 +510,7 @@ At step 4 the node checks everything itself. No step trusts a peer's height, ser
 | OPEN-8 | Set reconciliation | None | Measured testnet traffic |
 | OPEN-9 | Transaction origin privacy | Random delays | A privacy comparison on a simulator |
 | OPEN-10 | Tor and I2P addresses | Not supported | A maintainer decision |
-| OPEN-11 | First peers | Release list plus operator input | A maintainer decision before Testnet v0 |
+| OPEN-11 | How first peers are authenticated on Mainnet (section 10) | No signing keys, decided for the first testnet | A maintainer decision before Mainnet: signed seed lists, or operators who promise to keep their addresses |
 | OPEN-12 | Address groups by operator | /16 and /32 | Whether a map can be maintained without a trusted publisher |
 | OPEN-13 | Limits in section 11 | As listed | Measurements in slice N4 |
 | OPEN-14 | Messages for light clients: Merkle proofs, filters, history proofs | None. A light client can already sync headers | [#96](https://github.com/post-quantum-reserve/core/issues/96) and #72 |
