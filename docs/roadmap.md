@@ -35,7 +35,7 @@ No phase has a date yet, because `crates/node` has no estimate.
 | BLAKE3 inner PoW hash, §8(b) | #86 | #327, #335 (merged) | Done: pinned pure-Rust `blake3`, the designers' vectors, and differential tests against a second implementation, including exact 144 B headers. The `0x07` PoW wrapper is separate §8(a) logic | — | — |
 | SLH-DSA-SHA2-128s and SHAKE-128s, §8(b) | #85 (closed) | #135 (merged) | Meets the conditions: pinned `slh-dsa` and `fips205`, NIST ACVP demo vectors, and differential tests on valid and malformed inputs. `scheme_id` dispatch and message encoding are separate §8(a) logic | — | — |
 
-Supporting gate work on `main`: locked theorem types are bound to their statements in the G2 packages (#288), `lean/aegis-checker` also fails on a statement with no audited refutation (#320), and the Lean multi-checker replay (#265, #83) runs as an advisory job. Still open: the refutation check for the other packages (#294), the package-wide G1 locks on the older packages (#266), and making the replay blocking with trusted-base scripts (#83, L009).
+Supporting gate work on `main`: locked theorem types are bound to their statements in the G2 packages (#288), `lean/aegis-checker` (#320), `lean/consensus-rules`, `lean/domain-merkle` and `lean/mersenne31` (#294) also fail on a statement with no audited refutation, the lakefile and `Axioms.lean` of every package with locked statements are G1-locked (#266), and the Lean multi-checker replay (#265, #83) runs as an advisory job. Still open: the refutation check for `lean/monetary-invariants` (#294), and making the replay blocking with trusted-base scripts (#83, L009).
 
 ## 2. Node, genesis and Testnet v0 launch
 
