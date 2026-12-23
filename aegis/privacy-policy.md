@@ -22,11 +22,11 @@ Aegis never asks for your recovery words or private keys, and it cannot spend yo
 
 The app encrypts these files with keys held in Android's Keystore.
 
-**One exception: warning records.** When a payment is rejected as possible tampering, or you tap "Not what I intended", the app saves a record with the time, the reason, the transaction and the on-screen summary. These records are stored in the app's private folder **without the app's own encryption**. They can include addresses, payee names and amounts. They are not sent anywhere. In this version the app has no button to view, export or delete them; uninstalling the app or clearing its data removes them.
+**One exception: warning records.** When a payment is rejected as possible tampering, or you tap "Not what I intended", the app saves a record with the time, the reason, the transaction and the on-screen summary. These records are stored in the app's private folder **without the app's own encryption**. They hold the full payment file: addresses, amounts, payee names, public keys and, if your wallet included it, your account's extended public key, which reveals all your addresses. A record of a rejected signer reply also holds the signed transaction. They are not sent anywhere. In this version the app has no button to view, export or delete them; uninstalling the app or clearing its data removes them.
 
 ## What leaves your phone
 
-**Your Electrum server.** To check payments the app asks the server about your wallet's addresses (as script hashes) and the related transactions. The server operator can learn which addresses belong together, your IP address and when you use the app. A public server is run by someone else under their own policy. A `tcp://` server connection is not encrypted, so others on the network can also see these requests; the app warns you before using one. You can use your own server, and a VPN or Tor app.
+**Your Electrum server.** To check payments the app asks the server about your wallet's addresses (as script hashes) and the related transactions. The server operator can learn which addresses belong together, their balances and history, your IP address and when you use the app. The app tells the server that it is Aegis's chain client (`aegis-chain`). A public server is run by someone else under their own policy. A `tcp://` server connection is not encrypted, so others on the network can also see these requests; the app warns you before using one. You can use your own server, and a VPN or Tor app.
 
 The app does not broadcast transactions.
 
@@ -39,14 +39,14 @@ The app does not broadcast transactions.
 | Camera | Scanning QR codes. Images are processed on the phone and are not saved or sent. |
 | Internet | Connecting to your Electrum server |
 | Biometrics or screen lock | Approving changes. Android does the check; the app never receives your fingerprint, face or PIN. |
-| Notifications | Reminders for held payments. They show the payee name, address and amount; Android hides the content on a locked screen according to your settings. |
+| Notifications | Reminders for held payments. They show the payee name, address and amount; Android hides the content on a locked screen according to your settings. Android can also copy them to a paired watch, and apps you have given notification access can read them. |
 | Run at startup | Restoring reminders after a restart |
 
 Files you open (a payment file, or a test-network chain file) are read only when you pick them.
 
 ## Backup, retention and deletion
 
-The app turns off Android cloud backup and device transfer for its data. Cancelling a held payment removes its record. An approved payment is kept until the chain shows it confirmed or replaced; its details are then dropped once it is about 30 days old, keeping the transaction id. One that never reaches the chain is kept. Uninstalling the app, or clearing its data in Android settings, deletes its data and keys from the phone. The publisher holds no copy, so there is nothing to request from us, and nothing we can recover for you. Data already seen by your Electrum server is governed by its operator.
+The app turns off Android cloud backup and device transfer for its data. Cancelling a held payment removes its record. An approved payment is kept until the chain shows it confirmed or replaced; its details are then dropped once it is about 30 days old, keeping the transaction id. One that never reaches the chain is kept. Receive addresses you were shown are kept for as long as the app is installed, even if you add a different account. Uninstalling the app, or clearing its data in Android settings, deletes its data and keys from the phone. The publisher holds no copy, so there is nothing to request from us, and nothing we can recover for you. Data already seen by your Electrum server is governed by its operator.
 
 ## Others
 
