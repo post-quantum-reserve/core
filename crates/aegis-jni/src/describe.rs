@@ -111,16 +111,21 @@ pub fn finding(f: &Finding, n: Network) -> String {
     }
 }
 
-/// How the account a restored signer showed differs from the enrolled one
-/// (§4.5). Keys are not repeated.
-pub fn backup_difference(d: Difference, n: Network, enrolled: &Enrollment, restored: &Enrollment) -> String {
-    let kind = |e: &Enrollment| match e.kind {
+/// A single-key account's script type, for the owner.
+pub(crate) fn account_kind(k: ScriptKind) -> &'static str {
+    match k {
         ScriptKind::P2wpkh => "Native SegWit (BIP 84)",
         ScriptKind::P2tr => "Taproot (BIP 86)",
         ScriptKind::P2sh => "Nested SegWit (BIP 49)",
         ScriptKind::P2pkh => "Legacy (BIP 44)",
         _ => "unknown",
-    };
+    }
+}
+
+/// How the account a restored signer showed differs from the enrolled one
+/// (§4.5). Keys are not repeated.
+pub fn backup_difference(d: Difference, n: Network, enrolled: &Enrollment, restored: &Enrollment) -> String {
+    let kind = |e: &Enrollment| account_kind(e.kind);
     match d {
         Difference::Network if n == Network::Mainnet => {
             "Network: the scanned account is for a test network, the enrolled one for mainnet.".into()

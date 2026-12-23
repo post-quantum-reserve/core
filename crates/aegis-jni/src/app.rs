@@ -283,13 +283,18 @@ fn read_descriptor_tail(d: &str) -> R<(Enrollment, Tail)> {
             Some(n) => (n, true),
             None => (p, false),
         };
-        let n: u32 = n.parse().map_err(|_| format!("Bad path step {p}."))?;
+        // `parse` alone would also take a plus sign.
+        let digits = n.bytes().all(|b| b.is_ascii_digit());
+        let n: u32 = n.parse().ok().filter(|_| digits).ok_or_else(|| format!("Bad path step {p}."))?;
         if n >= H || !hard {
             return Err("The account path must be hardened.".into());
         }
         path.push(n + H);
     }
     let xpub = Xpub::parse(key).map_err(|e| format!("Bad extended key: {e:?}"))?;
+    if path.len() != usize::from(xpub.depth) || path.last().copied().unwrap_or(0) != xpub.child_number {
+        return Err("The extended key is not the account key at that path.".into());
+    }
     Ok((
         Enrollment {
             kind,
@@ -796,8 +801,12 @@ impl App {
             return json!({"result": "error", "error": "Remove every payee and approval before enrolling another account."});
         }
         let before = (self.enroll.clone(), self.enrollment.clone(), self.backup);
+        // A bare key is kept as the descriptor it stands for, so that the
+        // Account screen names its script type.
+        let typed = descriptor.trim();
+        let line = enrollable(&e).filter(|_| typed.starts_with('['));
         self.enroll = Some(EnrollRecord {
-            descriptor: descriptor.trim().to_string(),
+            descriptor: line.unwrap_or_else(|| typed.to_string()),
             network,
         });
         self.enrollment = Some(e);
@@ -876,18 +885,22 @@ impl App {
     /// Feed one QR frame of the account to enroll (§4.1). Answers in the
     /// scanner's shape: `{"state": "incomplete", "received", "expected"}`,
     /// `{"state": "error", "error"}`, or `{"state": "complete",
-    /// "descriptors": […]}` with one line per account version 1 supports.
-    /// Changes nothing: the owner picks one and saves it with an unlock.
+    /// "descriptors": […], "unsupported": […]}` with one line per account
+    /// version 1 supports, and the types of the others so that the screen can
+    /// name them. "descriptors" may be empty. Changes nothing: the owner picks
+    /// one and saves it with an unlock.
     pub fn enroll_frame(&mut self, frame: &str) -> Value {
         let accounts = match self.account_frame(frame) {
             AccountFrame::Accounts(a) => a,
             other => return other.answer(),
         };
         let descriptors: Vec<String> = accounts.iter().filter_map(enrollable).collect();
-        if descriptors.is_empty() {
-            return json!({"state": "error", "error": "This account's address type is not supported. Show the Native SegWit (84h) or Taproot (86h) account"});
-        }
-        json!({"state": "complete", "descriptors": descriptors})
+        let unsupported: Vec<_> = accounts
+            .iter()
+            .filter(|e| enrollable(e).is_none())
+            .map(|e| describe::account_kind(e.kind))
+            .collect();
+        json!({"state": "complete", "descriptors": descriptors, "unsupported": unsupported})
     }
 
     /// Feed one QR frame of the account that the owner's spare signer shows

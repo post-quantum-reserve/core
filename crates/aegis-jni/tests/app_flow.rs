@@ -1682,9 +1682,21 @@ fn an_account_scan_changes_nothing_and_refuses_what_it_cannot_enroll() {
     // The origin's path must still be the key's own when it is saved.
     let r = app.enroll(&mut Mem::authed(), &key.replace("/84h/0h/0h]", "/84h/0h/1h]"), Network::Mainnet, NOW);
     assert_eq!(r["result"], "error", "{r}");
-    // Taproot's purpose never wraps a key in wpkh.
-    let r = app.enroll_frame(&key.replace("/84h/", "/86h/"));
-    assert!(r["descriptors"][0].as_str().unwrap().starts_with("tr("), "{r}");
+    // A zpub names P2WPKH, so it is not a Taproot account whatever its path says.
+    assert_eq!(app.enroll_frame(&key.replace("/84h/", "/86h/"))["state"], "error");
+    // A key that is not at the path beside it: too long a path, another account.
+    for path in ["/84h/0h/0h/0h]", "/84h/0h]", "/84h/0h/1h]"] {
+        for d in [key.replace("/84h/0h/0h]", path), DESCRIPTOR.replace("/84h/0h/0h]", path)] {
+            assert_eq!(app.enroll_frame(&d)["state"], "error", "{d}");
+        }
+    }
+    // Digits only: Rust's number parsers would take a plus sign.
+    for (from, to) in [("73c5da0a", "73c5da+a"), ("/84h/", "/+84h/"), ("/0h/0h]", "/+0h/0h]")] {
+        assert_eq!(app.enroll_frame(&DESCRIPTOR.replace(from, to))["state"], "error", "{to}");
+    }
+    // Pasted, a bare key is kept with the script type it was read as.
+    assert_eq!(app.enroll(&mut Mem::authed(), key, Network::Mainnet, NOW)["result"], "ok");
+    assert_eq!(app.enroll.as_ref().unwrap().descriptor, format!("wpkh({key})"));
 }
 
 // ------------------------------------------------------------ Exposed keys (§4.6)

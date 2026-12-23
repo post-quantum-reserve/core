@@ -1996,3 +1996,31 @@ fn v2_descriptors_account_bundles_and_children_templates_enforce_strict_invarian
         Err(AccountError::Ur(UrError::Syntax))
     );
 }
+
+/// SLIP 132 registers `zpub`/`vpub` for P2WPKH and `ypub`/`upub` for P2WPKH in
+/// P2SH; `xpub`/`tpub` leave the type to the path (BIP 44, 49, 84, 86).
+#[test]
+fn a_bare_key_needs_its_path_and_prefix_to_agree() {
+    use AccountScript::{P2pkh, P2shP2wpkh, P2tr, P2wpkh};
+    let read = |purpose: u32, prefix: &str| {
+        aegis_qr::account::bare_key_script(&format!("[73c5da0a/{purpose}'/0'/0']{prefix}6rest"))
+    };
+    for p in ["xpub", "tpub"] {
+        assert_eq!(read(44, p), Some(P2pkh), "{p}");
+        assert_eq!(read(49, p), Some(P2shP2wpkh), "{p}");
+        assert_eq!(read(84, p), Some(P2wpkh), "{p}");
+        assert_eq!(read(86, p), Some(P2tr), "{p}");
+        assert_eq!(read(48, p), None, "{p}");
+    }
+    for (prefixes, own, script) in [(["zpub", "vpub"], 84, P2wpkh), (["ypub", "upub"], 49, P2shP2wpkh)] {
+        for p in prefixes {
+            for purpose in [44, 49, 84, 86] {
+                assert_eq!(read(purpose, p), (purpose == own).then_some(script), "{purpose} {p}");
+            }
+        }
+    }
+    // Multisig prefixes, private keys, a cut key and a character across the cut.
+    for p in ["Zpub", "Ypub", "Vpub", "Upub", "xprv", "zprv", "xp", "xpü"] {
+        assert_eq!(read(84, p), None, "{p}");
+    }
+}

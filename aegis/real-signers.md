@@ -27,7 +27,7 @@ What each program shows when asked for the account, and whether the app reads it
 | Program | Export | Before | Now |
 | --- | --- | --- | --- |
 | SeedSigner | UR `crypto-account`, seven frames | Refused: no tag 308 around the output, and the app read no UR | Read |
-| SeedSigner, Krux | Bare key, `[fingerprint/path]xpub…` | Refused: no `wpkh(…)` or `tr(…)` | Read; script type from the path |
+| SeedSigner, Krux | Bare key, `[fingerprint/path]xpub…` | Refused: no `wpkh(…)` or `tr(…)` | Read; script type from the path, which a `zpub` or `vpub` prefix must agree with |
 | Sparrow | UR `crypto-output` | `aegis-cli` only | Read |
 | Sparrow | Descriptor in BBQr | Refused | Read |
 | Coldcard Q | Descriptor, one line | Read | Read |

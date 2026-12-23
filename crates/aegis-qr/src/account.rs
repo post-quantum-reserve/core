@@ -1331,20 +1331,28 @@ fn decode_crypto_account_cbor(data: &[u8], v2: bool) -> Result<EnrolledAccount, 
 /// The script type of a bare BIP 380 key expression, `[fingerprint/84'/…]xpub…`,
 /// from the BIP 44, 49, 84 or 86 purpose in its key origin, as for a
 /// `crypto-hdkey`. SeedSigner and Krux show an account this way, with no
-/// `wpkh(…)` or `tr(…)` around it. `None` for any other text or purpose.
+/// `wpkh(…)` or `tr(…)` around it. A SLIP 132 prefix (`zpub`, `ypub`, …) names
+/// a script type too, and must agree. `None` for any other text or purpose.
 pub fn bare_key_script(expr: &str) -> Option<AccountScript> {
-    let (origin, _) = expr.strip_prefix('[')?.split_once(']')?;
+    let (origin, key) = expr.strip_prefix('[')?.split_once(']')?;
     let purpose = origin.split('/').nth(1)?;
-    match purpose
+    let script = match purpose
         .strip_suffix('\'')
         .or_else(|| purpose.strip_suffix('h'))?
     {
-        "84" => Some(AccountScript::P2wpkh),
-        "86" => Some(AccountScript::P2tr),
-        "49" => Some(AccountScript::P2shP2wpkh),
-        "44" => Some(AccountScript::P2pkh),
-        _ => None,
-    }
+        "84" => AccountScript::P2wpkh,
+        "86" => AccountScript::P2tr,
+        "49" => AccountScript::P2shP2wpkh,
+        "44" => AccountScript::P2pkh,
+        _ => return None,
+    };
+    let agrees = match key.get(..4)? {
+        "xpub" | "tpub" => true,
+        "zpub" | "vpub" => script == AccountScript::P2wpkh,
+        "ypub" | "upub" => script == AccountScript::P2shP2wpkh,
+        _ => false,
+    };
+    agrees.then_some(script)
 }
 
 fn infer_script_from_origin(hdkey: &HdKey) -> Result<AccountScript, AccountError> {

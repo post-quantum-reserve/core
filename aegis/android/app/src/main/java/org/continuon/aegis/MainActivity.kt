@@ -400,7 +400,7 @@ class MainActivity : Activity() {
     }
 
     /** A signer that shows several accounts in one code: the owner picks. */
-    private fun chooseAccount(found: List<String>): Unit = page {
+    private fun chooseAccount(found: List<String>, others: List<String>): Unit = page {
         title("Which account?")
         text("The signer showed more than one account. Pick the one your wallet uses.")
         for (d in found) {
@@ -410,6 +410,7 @@ class MainActivity : Activity() {
             }
             text(d, mono = true, size = 12f)
         }
+        if (others.isNotEmpty()) text("Also in this code, but not supported by Aegis: ${others.joinToString(", ")}.")
     }
 
     // ------------------------------------------------------------ Scanning
@@ -484,11 +485,15 @@ class MainActivity : Activity() {
                 } else if (purpose is Purpose.Account) {
                     camera?.stop()
                     val found = r.getJSONArray("descriptors")
-                    if (found.length() == 1) {
+                    val others = r.getJSONArray("unsupported").let { o -> List(o.length()) { o.getString(it) } }
+                    if (found.length() == 0) {
+                        status.text = "Aegis does not support this account type: ${others.joinToString(", ")}. " +
+                            "Show the Native SegWit (84h) or Taproot (86h) account on the signer, then start again."
+                    } else if (found.length() == 1 && others.isEmpty()) {
                         stack.removeLast()
                         replace { enroll(found.getString(0)) }
                     } else {
-                        replace { chooseAccount(List(found.length()) { found.getString(it) }) }
+                        replace { chooseAccount(List(found.length()) { found.getString(it) }, others) }
                     }
                 } else {
                     val bytes = unhex(r.getString("hex"))
