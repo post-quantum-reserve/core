@@ -144,6 +144,26 @@ fn build_tx_of_len(target_len: usize) -> Vec<u8> {
     panic!("cannot construct canonical SegWit tx of length {target_len}");
 }
 
+/// A transaction of 64 bytes without witness data (CVE-2017-12842):
+/// version (4) + vin_count=1 (1) + prevout (36) + scriptSig len=0 (1) + seq (4)
+/// + vout_count=1 (1) + value (8) + script len=4 (1) + script (4) + locktime (4) = 64 bytes!
+fn tx_of_64_bytes() -> Vec<u8> {
+    let mut tx64 = Vec::with_capacity(64);
+    tx64.extend_from_slice(&2u32.to_le_bytes());
+    tx64.push(1);
+    tx64.extend_from_slice(&[0xcc; 32]);
+    tx64.extend_from_slice(&0u32.to_le_bytes());
+    tx64.push(0);
+    tx64.extend_from_slice(&0xffff_ffffu32.to_le_bytes());
+    tx64.push(1);
+    tx64.extend_from_slice(&1_000u64.to_le_bytes());
+    tx64.push(4);
+    tx64.extend_from_slice(&[0x6a, 0x02, 0xaa, 0xbb]);
+    tx64.extend_from_slice(&0u32.to_le_bytes());
+    assert_eq!(tx64.len(), 64);
+    tx64
+}
+
 /// Deterministic scripted transport returning queued raw reply lines with no network I/O.
 struct ScriptedTransport {
     sent: Vec<String>,
@@ -484,6 +504,9 @@ fn electrum_call_limited_enforces_small_max_even_below_notification_cap() {
     // skipped, whereas a reply for `id = 1` is tested against `max` at 199 (n-1), 200 (n),
     // and 201 (n+1 -> TooMuchData).
     let base_reply = json!({"jsonrpc": "2.0", "id": 1, "result": 7}).to_string();
+    let note = pad_json_object(json!({"jsonrpc": "2.0", "method": "x"}).to_string(), 4096);
+    let mut e = ScriptedTransport::connected([note, base_reply.clone()]);
+    assert_eq!(e.call_limited("custom.ping", json!([]), 200), Ok(json!(7)));
     for ok_len in [199usize, 200] {
         let mut e = ScriptedTransport::connected([pad_json_object(base_reply.clone(), ok_len)]);
         assert_eq!(
@@ -514,6 +537,21 @@ fn electrum_call_limited_enforces_small_max_even_below_notification_cap() {
     assert_eq!(
         srv_err.call_limited("custom.ping", json!([]), 200),
         Err(Error::Server("denied".to_string()))
+    );
+    // An error without a message still says what the server sent.
+    let mut no_msg = ScriptedTransport::connected([
+        json!({"jsonrpc": "2.0", "id": 1, "error": {"code": -32000}}).to_string(),
+    ]);
+    assert!(matches!(
+        no_msg.call_limited("custom.ping", json!([]), 200),
+        Err(Error::Server(m)) if m.contains("-32000")
+    ));
+    // JSON-RPC 1.0 servers send `"error": null` with every result.
+    let mut null_err =
+        ScriptedTransport::connected([json!({"id": 1, "result": 7, "error": null}).to_string()]);
+    assert_eq!(
+        null_err.call_limited("custom.ping", json!([]), 200),
+        Ok(json!(7))
     );
     let mut no_res = ScriptedTransport::connected([json!({"jsonrpc": "2.0", "id": 1}).to_string()]);
     assert_eq!(
@@ -671,8 +709,18 @@ fn electrum_history_default_reply_limit_at_n_minus_1_n_and_n_plus_1() {
             "default history reply of {ok_len} bytes must succeed"
         );
     }
-    let mut e = ScriptedTransport::connected([pad_json_object(base, 262_145)]);
+    let mut e = ScriptedTransport::connected([pad_json_object(base.clone(), 262_145)]);
     assert_eq!(e.history(&script), Err(Error::TooMuchData));
+    // A caller's own limit replaces the default.
+    for (len, want) in [
+        (4999, Ok(vec![])),
+        (5000, Ok(vec![])),
+        (5001, Err(Error::TooMuchData)),
+    ] {
+        let mut e = ScriptedTransport::connected([pad_json_object(base.clone(), len)]);
+        e.history_reply_limit = 5000;
+        assert_eq!(e.history(&script), want, "{len} bytes with a limit of 5000");
+    }
 }
 
 #[test]
@@ -756,6 +804,60 @@ fn electrum_merkle_branch_depth_limit_at_31_32_and_33() {
     .to_string();
     let mut e = ScriptedTransport::connected([bad_pos]);
     assert_eq!(e.merkle(&id, 7), Err(Error::Protocol("pos".to_string())));
+}
+
+#[test]
+fn small_reply_calls_stop_at_8191_8192_and_8193_bytes() {
+    // README, "What is checked": 8 KiB for the version, tip and Merkle replies. `broadcast`
+    // reads the same kind of short reply. Every call has its own limit argument.
+    type Call = fn(ScriptedTransport) -> Result<(), Error>;
+    fn session(t: ScriptedTransport) -> Electrum<ScriptedTransport> {
+        let hello = json!({"jsonrpc": "2.0", "id": 0, "result": ["TestElectrum", "1.4"]});
+        let replies = std::iter::once(hello.to_string()).chain(t.replies);
+        Electrum::connect(ScriptedTransport::new(replies)).unwrap()
+    }
+    let calls: [(&str, Value, Call); 4] = [
+        (
+            "version",
+            json!({"id": 0, "result": ["TestElectrum", "1.4"]}),
+            |t| Electrum::connect(t).map(drop),
+        ),
+        (
+            "tip",
+            json!({"id": 1, "result": {"height": 0, "hex": REGTEST_GENESIS_HEX}}),
+            |t| session(t).tip().map(drop),
+        ),
+        (
+            "merkle",
+            json!({"id": 1, "result": {"block_height": 7, "pos": 0, "merkle": []}}),
+            |t| session(t).merkle(&synth_txid(), 7).map(drop),
+        ),
+        (
+            "broadcast",
+            json!({"id": 1, "result": SYNTH_TXID_DISPLAY}),
+            |t| session(t).broadcast(&build_tx_of_len(120)).map(drop),
+        ),
+    ];
+    for (name, reply, call) in calls {
+        for (len, want) in [
+            (8191, Ok(())),
+            (8192, Ok(())),
+            (8193, Err(Error::TooMuchData)),
+        ] {
+            let line = pad_json_object(reply.to_string(), len);
+            assert_eq!(
+                call(ScriptedTransport::new([line])),
+                want,
+                "{name}, {len} bytes"
+            );
+        }
+        // The length is checked before the line is parsed: this is not JSON at all.
+        assert_eq!(
+            call(ScriptedTransport::new(["{".repeat(8193)])),
+            Err(Error::TooMuchData),
+            "{name} must not parse an oversized line"
+        );
+    }
 }
 
 // ============================================================================
@@ -934,7 +1036,6 @@ fn set_window_resets_synced_at_only_when_either_chain_widens() {
     // - Widening internal alone (`(10, 11)` or `(10, 12)`) resets `synced_at` to `0`
     //   (catches `||` -> `&&` and `>` -> `<`).
     // - Window above 1000 (`(1001, 10)`) fails validation and leaves `ChainSource` untouched.
-    let mut src = MockSource::genesis_only();
     let cfg10 = Config {
         window: PerChain {
             external: 10,
@@ -985,20 +1086,15 @@ fn set_window_resets_synced_at_only_when_either_chain_widens() {
         );
     }
 
-    let mut cs = ChainSource::init(
-        &mut src,
-        bip84_enrollment(),
-        Network::Regtest,
-        Checkpoint::default_for(Network::Regtest),
-        cfg10,
-    )
-    .unwrap();
+    let mut cs = synced_cs();
+    let before = cs.clone();
     assert!(cs
         .set_window(PerChain {
             external: 1001,
             internal: 10,
         })
         .is_err());
+    assert_eq!(cs, before, "a refused window must change nothing");
 }
 
 #[test]
@@ -1523,8 +1619,50 @@ fn decode_enforces_stored_window_found_and_freshness_coverage_limits() {
         Err(Error::Store("trailing".to_string()))
     );
 
-    // Duplicate transaction in store is rejected.
+    // The tip height sits after the 32-byte enrollment id, two windows, two found counts and
+    // `synced_at`; the record count follows it, and it ends an empty store.
+    let tip_at = store_10_10.len() - 16;
+    let mut bad_tip = store_10_10.clone();
+    bad_tip[tip_at] = 1;
+    assert_eq!(
+        ChainSource::decode(&bad_tip, Network::Regtest, cp, enr.clone(), base_cfg),
+        Err(Error::Store("tip".to_string()))
+    );
     let raw120 = build_tx_of_len(120);
+    let w10 = base_cfg.window;
+    let none = PerChain {
+        external: 0,
+        internal: 0,
+    };
+    let one = |proof| {
+        let headers = [regtest_genesis(), regtest_h1()];
+        hand_encode_store(&headers, &eid, w10, none, 9_999, &[(&raw120, proof)])
+    };
+    let decode = |b: &[u8]| ChainSource::decode(b, Network::Regtest, cp, enr.clone(), base_cfg);
+    // The record's proof tag is the last byte of an unconfirmed record: 0, or 1 with a proof.
+    let mut bad_tag = one(None);
+    assert!(decode(&bad_tag).is_ok());
+    *bad_tag.last_mut().unwrap() = 2;
+    assert_eq!(decode(&bad_tag), Err(Error::Store("tag".to_string())));
+    // A 64-byte transaction is refused on load too.
+    let tx64 = tx_of_64_bytes();
+    let with_64 = hand_encode_store(
+        &[regtest_genesis()],
+        &eid,
+        w10,
+        none,
+        9_999,
+        &[(&tx64, None)],
+    );
+    assert_eq!(decode(&with_64), Err(Error::Store("tx".to_string())));
+    // A proof for the tip (height 1) is read back; one height above it is refused.
+    assert!(decode(&one(Some((1, 0, &[])))).is_ok());
+    assert_eq!(
+        decode(&one(Some((2, 0, &[])))),
+        Err(Error::Store("proof height".to_string()))
+    );
+
+    // Duplicate transaction in store is rejected.
     let dup_store = hand_encode_store(
         &[regtest_genesis()],
         &eid,
@@ -1573,22 +1711,7 @@ fn broadcast_refuses_oversized_malformed_64_byte_and_mismatched_txid() {
         Err(Error::Invalid(Invalid::BadTransaction([0; 32])))
     );
 
-    // 64-byte witness-stripped transaction:
-    // version (4) + vin_count=1 (1) + prevout (36) + scriptSig len=0 (1) + seq (4)
-    // + vout_count=1 (1) + value (8) + script len=4 (1) + script (4) + locktime (4) = 64 bytes!
-    let mut tx64 = Vec::with_capacity(64);
-    tx64.extend_from_slice(&2u32.to_le_bytes());
-    tx64.push(1);
-    tx64.extend_from_slice(&[0xcc; 32]);
-    tx64.extend_from_slice(&0u32.to_le_bytes());
-    tx64.push(0);
-    tx64.extend_from_slice(&0xffff_ffffu32.to_le_bytes());
-    tx64.push(1);
-    tx64.extend_from_slice(&1_000u64.to_le_bytes());
-    tx64.push(4);
-    tx64.extend_from_slice(&[0x6a, 0x02, 0xaa, 0xbb]);
-    tx64.extend_from_slice(&0u32.to_le_bytes());
-    assert_eq!(tx64.len(), 64);
+    let tx64 = tx_of_64_bytes();
     let tx64_id = parse_tx(&tx64, true).unwrap().txid();
     let mut e = ScriptedTransport::connected([]);
     assert_eq!(

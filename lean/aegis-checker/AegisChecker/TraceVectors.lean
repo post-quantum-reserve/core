@@ -548,6 +548,23 @@ def t7_tally_held : StateTrace :=
       { op := .release (at' (now + day)) tampered, out := .err .changed
         post := heldA, reserved := resA }] }
 
+/-- The payee was removed and its address enrolled again under another name. -/
+def renamed : State := { afterA with payees := [{ payeeEntry with name := "renamed" }] }
+/-- The approval reserves another change address. -/
+def otherReserved : State := withApprovals base [{ released with reserved := [changeScript 2] }]
+
+/-- The debit is the recorded one, but the payee or the reserved address is not. -/
+def t7_tally_payee : StateTrace :=
+  { name := "changed_payee_same_txid", init := renamed
+    steps := [
+      { op := .confirm (at' now) baseline, out := .err .changed, post := renamed
+        reserved := resA }] }
+def t7_tally_reserved : StateTrace :=
+  { name := "changed_reservation_same_txid", init := otherReserved
+    steps := [
+      { op := .confirm (at' now) baseline, out := .err .changed, post := otherReserved
+        reserved := [(changeScript 2, txA)] }] }
+
 def fifty : Intended := { payee := "payee", amount := 50000, script := none }
 def notFifty : Intended := { payee := "payee", amount := 49999, script := none }
 
@@ -740,7 +757,7 @@ def stateTraces : List StateTrace := [
   t5_depth, t5_void_frees, t5_mined_counts,
   t5_own_wins_together, t5_own_wins_after, t5_own_wins_before,
   t6_expiry, t6_order, t6_payee_cap,
-  t7_tally, t7_tally_held, t7_intent, t7_intent_release, t7_intent_added,
+  t7_tally, t7_tally_held, t7_tally_payee, t7_tally_reserved, t7_intent, t7_intent_release, t7_intent_added,
   t8_self, t9_staggered, t10_loosen_all, t10_tighten_all, t0_refusals]
 
 /-! ## Stored ledgers -/

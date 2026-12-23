@@ -5944,6 +5944,212 @@
        "allow_rbf": true},
       "pending": [],
       "payees":
+      [{"name": "renamed",
+        "month_cap": null,
+        "day_cap": null,
+        "cooling_off": 86400,
+        "cap": 100000,
+        "addresses":
+        [{"script": "00145555555555555555555555555555555555555555",
+          "method": "scanned",
+          "added_at": 1797408000}]}],
+      "approvals":
+      [{"txid":
+        "aa00000000000000000000000000000000000000000000000000000000000000",
+        "status": "released",
+        "reserved": ["0014c100000000000000000000000000000000000000"],
+        "release_at": 1797494400,
+        "paid": [["payee", 50000]],
+        "intended": null,
+        "inputs":
+        [{"vout": 0,
+          "txid":
+          "0100000000000000000000000000000000000000000000000000000000000000"}],
+        "hold": null,
+        "debit": 51000,
+        "confirmed_at": 1800000000}]},
+     "reserved":
+     [{"txid":
+       "aa00000000000000000000000000000000000000000000000000000000000000",
+       "script": "0014c100000000000000000000000000000000000000"}],
+     "outcome": {"tag": "error", "args": [{"tag": "changed", "args": []}]},
+     "op":
+     {"psbt": 0,
+      "op": "confirm",
+      "now": 1800000000,
+      "intended": null,
+      "chain":
+      {"utxos": [],
+       "used":
+       ["0014e000000000000000000000000000000000000000",
+        "0014e000000100000000000000000000000000000000",
+        "0014e000000200000000000000000000000000000000",
+        "0014e000000300000000000000000000000000000000"],
+       "tip": 200,
+       "synced_at": 1799999400,
+       "reserved": [],
+       "mtp": 1800000000,
+       "confirmations":
+       [{"outpoint":
+         {"vout": 0,
+          "txid":
+          "0100000000000000000000000000000000000000000000000000000000000000"},
+         "count": 10}]},
+      "account": 0}}],
+   "name": "changed_payee_same_txid",
+   "initial":
+   {"window": {"internal": 20, "external": 20},
+    "spent": [],
+    "rules":
+    {"payment_cap": 150000,
+     "month_cap": 1000000,
+     "fee_rate_cap": 25,
+     "fee_cap": 20000,
+     "day_cap": 300000,
+     "allow_rbf": true},
+    "pending": [],
+    "payees":
+    [{"name": "renamed",
+      "month_cap": null,
+      "day_cap": null,
+      "cooling_off": 86400,
+      "cap": 100000,
+      "addresses":
+      [{"script": "00145555555555555555555555555555555555555555",
+        "method": "scanned",
+        "added_at": 1797408000}]}],
+    "approvals":
+    [{"txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "status": "released",
+      "reserved": ["0014c100000000000000000000000000000000000000"],
+      "release_at": 1797494400,
+      "paid": [["payee", 50000]],
+      "intended": null,
+      "inputs":
+      [{"vout": 0,
+        "txid":
+        "0100000000000000000000000000000000000000000000000000000000000000"}],
+      "hold": null,
+      "debit": 51000,
+      "confirmed_at": 1800000000}]}},
+  {"steps":
+   [{"store": "commit_ok",
+     "state":
+     {"window": {"internal": 20, "external": 20},
+      "spent": [],
+      "rules":
+      {"payment_cap": 150000,
+       "month_cap": 1000000,
+       "fee_rate_cap": 25,
+       "fee_cap": 20000,
+       "day_cap": 300000,
+       "allow_rbf": true},
+      "pending": [],
+      "payees":
+      [{"name": "payee",
+        "month_cap": null,
+        "day_cap": null,
+        "cooling_off": 86400,
+        "cap": 100000,
+        "addresses":
+        [{"script": "00145555555555555555555555555555555555555555",
+          "method": "scanned",
+          "added_at": 1797408000}]}],
+      "approvals":
+      [{"txid":
+        "aa00000000000000000000000000000000000000000000000000000000000000",
+        "status": "released",
+        "reserved": ["0014c100000200000000000000000000000000000000"],
+        "release_at": 1797494400,
+        "paid": [["payee", 50000]],
+        "intended": null,
+        "inputs":
+        [{"vout": 0,
+          "txid":
+          "0100000000000000000000000000000000000000000000000000000000000000"}],
+        "hold": null,
+        "debit": 51000,
+        "confirmed_at": 1800000000}]},
+     "reserved":
+     [{"txid":
+       "aa00000000000000000000000000000000000000000000000000000000000000",
+       "script": "0014c100000200000000000000000000000000000000"}],
+     "outcome": {"tag": "error", "args": [{"tag": "changed", "args": []}]},
+     "op":
+     {"psbt": 0,
+      "op": "confirm",
+      "now": 1800000000,
+      "intended": null,
+      "chain":
+      {"utxos": [],
+       "used":
+       ["0014e000000000000000000000000000000000000000",
+        "0014e000000100000000000000000000000000000000",
+        "0014e000000200000000000000000000000000000000",
+        "0014e000000300000000000000000000000000000000"],
+       "tip": 200,
+       "synced_at": 1799999400,
+       "reserved": [],
+       "mtp": 1800000000,
+       "confirmations":
+       [{"outpoint":
+         {"vout": 0,
+          "txid":
+          "0100000000000000000000000000000000000000000000000000000000000000"},
+         "count": 10}]},
+      "account": 0}}],
+   "name": "changed_reservation_same_txid",
+   "initial":
+   {"window": {"internal": 20, "external": 20},
+    "spent": [],
+    "rules":
+    {"payment_cap": 150000,
+     "month_cap": 1000000,
+     "fee_rate_cap": 25,
+     "fee_cap": 20000,
+     "day_cap": 300000,
+     "allow_rbf": true},
+    "pending": [],
+    "payees":
+    [{"name": "payee",
+      "month_cap": null,
+      "day_cap": null,
+      "cooling_off": 86400,
+      "cap": 100000,
+      "addresses":
+      [{"script": "00145555555555555555555555555555555555555555",
+        "method": "scanned",
+        "added_at": 1797408000}]}],
+    "approvals":
+    [{"txid":
+      "aa00000000000000000000000000000000000000000000000000000000000000",
+      "status": "released",
+      "reserved": ["0014c100000200000000000000000000000000000000"],
+      "release_at": 1797494400,
+      "paid": [["payee", 50000]],
+      "intended": null,
+      "inputs":
+      [{"vout": 0,
+        "txid":
+        "0100000000000000000000000000000000000000000000000000000000000000"}],
+      "hold": null,
+      "debit": 51000,
+      "confirmed_at": 1800000000}]}},
+  {"steps":
+   [{"store": "commit_ok",
+     "state":
+     {"window": {"internal": 20, "external": 20},
+      "spent": [],
+      "rules":
+      {"payment_cap": 150000,
+       "month_cap": 1000000,
+       "fee_rate_cap": 25,
+       "fee_cap": 20000,
+       "day_cap": 300000,
+       "allow_rbf": true},
+      "pending": [],
+      "payees":
       [{"name": "payee",
         "month_cap": null,
         "day_cap": null,
