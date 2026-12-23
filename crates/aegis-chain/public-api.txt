@@ -245,6 +245,7 @@ impl core::marker::Copy for aegis_chain::payment::BuildError
 impl core::marker::StructuralPartialEq for aegis_chain::payment::BuildError
 pub struct aegis_chain::payment::Payment
 pub aegis_chain::payment::Payment::amount: u64
+pub aegis_chain::payment::Payment::max_signer_bytes: u64
 pub aegis_chain::payment::Payment::sat_per_kvb: u64
 pub aegis_chain::payment::Payment::script: aegis_check::rules::Bytes
 pub aegis_chain::payment::Payment::use_committed: bool
@@ -965,6 +966,7 @@ impl core::marker::Copy for aegis_chain::payment::BuildError
 impl core::marker::StructuralPartialEq for aegis_chain::payment::BuildError
 pub struct aegis_chain::payment::Payment
 pub aegis_chain::payment::Payment::amount: u64
+pub aegis_chain::payment::Payment::max_signer_bytes: u64
 pub aegis_chain::payment::Payment::sat_per_kvb: u64
 pub aegis_chain::payment::Payment::script: aegis_check::rules::Bytes
 pub aegis_chain::payment::Payment::use_committed: bool
@@ -1682,6 +1684,7 @@ impl core::marker::Copy for aegis_chain::payment::BuildError
 impl core::marker::StructuralPartialEq for aegis_chain::payment::BuildError
 pub struct aegis_chain::payment::Payment
 pub aegis_chain::payment::Payment::amount: u64
+pub aegis_chain::payment::Payment::max_signer_bytes: u64
 pub aegis_chain::payment::Payment::sat_per_kvb: u64
 pub aegis_chain::payment::Payment::script: aegis_check::rules::Bytes
 pub aegis_chain::payment::Payment::use_committed: bool

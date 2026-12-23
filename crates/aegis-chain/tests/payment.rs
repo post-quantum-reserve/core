@@ -246,7 +246,7 @@ impl World {
         let snap = self.snapshot();
         let ctx = self.context(&bytes, amount);
         assert_eq!(check_bytes(&ctx, &bytes), (Decision::Matched, vec![]));
-        rebuild_bytes(&ctx, &bytes, &snap.prev_txs()).expect("Relay rebuild");
+        let relay = rebuild_bytes(&ctx, &bytes, &snap.prev_txs()).expect("Relay rebuild");
         let p = psbt(&bytes);
         let funds = funding_outputs(&ctx, &p).unwrap();
         let left = coins_left_behind(
@@ -256,6 +256,16 @@ impl World {
                 .zip(&funds)
                 .map(|(i, f)| (i.prevout, f.script.as_slice())),
         );
+        // The builder's bound on what the signer receives holds.
+        let previous = |i: &Input| {
+            let t = snap.txs.iter().find(|t| t.txid == i.prevout.txid).unwrap();
+            t.tx.serialize_no_witness().len()
+        };
+        let sent: usize = match self.kind {
+            ScriptKind::P2tr => 0,
+            _ => p.inputs.iter().map(previous).sum(),
+        };
+        assert!(relay.len() <= 300 + 200 * p.inputs.len() + sent);
         let total: u64 = funds.iter().map(|f| f.value).sum();
         let out: u64 = p.outputs.iter().map(|o| o.txout.value).sum();
         Built {
@@ -268,6 +278,7 @@ impl World {
                 .map(|o| (o.txout.value, o.txout.script.clone())),
             left: left.iter().map(|l| l.amount).sum(),
             nominal_vsize: nominal_vsize(self.kind, &p),
+            relay_len: relay.len() as u64,
             bytes,
         }
     }
@@ -295,6 +306,7 @@ struct Built {
     change: Option<(u64, Vec<u8>)>,
     left: Amount,
     nominal_vsize: u64,
+    relay_len: u64,
     bytes: Vec<u8>,
 }
 
@@ -304,6 +316,7 @@ fn pay(amount: u64, sat_per_kvb: u64) -> Payment {
         amount,
         sat_per_kvb,
         use_committed: false,
+        max_signer_bytes: 4 * 1024 * 1024,
     }
 }
 
@@ -418,7 +431,10 @@ fn standard_size_limits_the_inputs() {
     let many: Vec<_> = (0..1_500).map(|_| (1_000, s.clone())).collect();
     w.add(Some(900), &[], &many);
     w.state.rules.fee_cap = 1_000_000;
-    let r = w.build(100_000, 1_000).unwrap();
+    // Every input repeats the 46 kB previous transaction; lift that limit.
+    let mut p = pay(100_000, 1_000);
+    p.max_signer_bytes = u64::MAX;
+    let r = w.checked(w.build_with(&p).unwrap(), 100_000);
     // With 72-byte signatures, the longest a signer may return,
     // 4·(4+3+1+31+31+4) + 2 + 272·n ≤ 400,000 gives n ≤ 1,469.
     assert_eq!(r.inputs.len(), 1_469);
@@ -528,6 +544,100 @@ fn coins_of_approvals_in_force_wait_for_the_owner() {
 }
 
 #[test]
+fn addresses_with_a_promised_coin_come_last() {
+    // 0/0 holds a coin of a held payment; using its other coin would leave
+    // that one behind an exposed key, although 0/1 can pay.
+    let mut w = World::new(ScriptKind::P2wpkh);
+    let held = w.coin(E, 0, 1_000_000);
+    let beside = w.coin(E, 0, 80_000);
+    let free = w.coin(E, 1, 90_000);
+    let more = w.coin(E, 2, 60_000);
+    w.approve(Status::Held, vec![held], vec![]);
+    assert_eq!(w.build(50_000, TEN).unwrap().inputs, vec![more]);
+    assert_eq!(w.build(70_000, TEN).unwrap().inputs, vec![free]);
+    // Two addresses: 0/1 and 0/2, not the larger 0/0 pair.
+    let r = w.build(120_000, TEN).unwrap();
+    assert_eq!(sorted(r.inputs), sorted(vec![free, more]));
+    // Only when it is needed, and then the warning shows the held coin.
+    let r = w.build(200_000, TEN).unwrap();
+    assert_eq!(sorted(r.inputs), sorted(vec![beside, free, more]));
+    assert_eq!(r.left, 1_000_000);
+
+    // With `use_committed`, no more earlier payments are cancelled than needed.
+    let mut w = World::new(ScriptKind::P2wpkh);
+    let free = w.coin(E, 0, 60_000);
+    let promised = [w.coin(E, 1, 100_000), w.coin(E, 2, 100_000)];
+    for c in promised {
+        w.approve(Status::Released, vec![c], vec![]);
+    }
+    let build = |amount| {
+        let mut p = pay(amount, TEN);
+        p.use_committed = true;
+        w.checked(w.build_with(&p).unwrap(), amount).inputs
+    };
+    assert_eq!(build(50_000), vec![free]);
+    let two = build(120_000);
+    assert_eq!(two.len(), 2);
+    assert!(two.contains(&free));
+}
+
+#[test]
+fn the_signer_can_receive_the_payment() {
+    let build = |w: &World, amount, max_signer_bytes| {
+        let mut p = pay(amount, TEN);
+        p.max_signer_bytes = max_signer_bytes;
+        w.build_with(&p).map(|b| w.checked(b, amount))
+    };
+    for kind in [ScriptKind::P2wpkh, ScriptKind::P2tr] {
+        let mut w = World::new(kind);
+        // Two coins paid by batches of 1,000 outputs, 31 bytes each, and a
+        // small one of their own.
+        for value in [100_000, 90_000] {
+            let mut pays = vec![(value, w.script(E, 0))];
+            pays.resize(1_000, (1_000, payee()));
+            w.add(Some(900), &[], &pays);
+        }
+        let small = w.coin(E, 0, 80_000);
+        let all = build(&w, 60_000, u64::MAX).unwrap();
+        assert_eq!((all.inputs.len(), all.left), (3, 0));
+        if kind == ScriptKind::P2tr {
+            // No previous transactions are sent, so batches do not matter.
+            assert!(all.relay_len < 1_000);
+            // 300 bytes and 200 an input.
+            assert_eq!(build(&w, 60_000, 900).unwrap().inputs.len(), 3);
+            assert_eq!(build(&w, 60_000, 899).unwrap().inputs.len(), 2);
+            assert_eq!(build(&w, 60_000, 499), Err(BuildError::OverFeeOrSizeLimit));
+            continue;
+        }
+        assert!(all.relay_len > 62_000);
+        // One batch fits beside the small coin; the other stays, with a warning.
+        let r = build(&w, 60_000, 40_000).unwrap();
+        assert!(r.relay_len <= 40_000);
+        assert_eq!((r.inputs.len(), r.left), (2, 90_000));
+        // Neither batch fits: the largest coins are passed over.
+        let r = build(&w, 60_000, 2_000).unwrap();
+        assert_eq!((r.inputs, r.left), (vec![small], 190_000));
+        assert_eq!(
+            build(&w, 90_000, 2_000),
+            Err(BuildError::OverFeeOrSizeLimit)
+        );
+    }
+}
+
+#[test]
+fn input_count_length_changes_at_253() {
+    // 4·(4 + c + 1 + 31 + 31 + 4) + 2 + 271·n, with c = 1 up to 252 inputs
+    // and 3 from 253: 68,582 / 4 = 17,146 at 252, 68,861 / 4 = 17,216 at 253.
+    for (n, fee) in [(252, 17_146), (253, 17_216)] {
+        let mut w = World::new(ScriptKind::P2wpkh);
+        let s = w.script(E, 0);
+        w.add(Some(900), &[], &vec![(1_000, s); n]);
+        let r = w.build(100_000, 1_000).unwrap();
+        assert_eq!((r.inputs.len(), r.fee), (n, fee));
+    }
+}
+
+#[test]
 fn change_goes_to_the_lowest_fresh_internal_address() {
     let mut w = World::new(ScriptKind::P2wpkh);
     w.coin(E, 0, 100_000);
@@ -540,6 +650,18 @@ fn change_goes_to_the_lowest_fresh_internal_address() {
     w.approve(Status::Voided, vec![], vec![s3.clone()]); // released again
     let change = |w: &World| w.build(50_000, TEN).unwrap().change.unwrap().1;
     assert_eq!(change(&w), s3);
+
+    // A mined approval keeps its reservation; a payee's address is not change.
+    let mut other = World::new(ScriptKind::P2wpkh);
+    other.coin(E, 0, 100_000);
+    let (s0, s1) = (other.script(I, 0), other.script(I, 1));
+    other.approve(Status::Mined, vec![], vec![s0]);
+    other.state.payees[0].addresses.push(PayeeAddress {
+        script: s1,
+        added_at: NOW - 30 * DAY,
+        method: Method::Scanned,
+    });
+    assert_eq!(change(&other), other.script(I, 2));
 
     // The window ends at H + window: with H = 0 and a window of 2, 1/2 is last.
     w.state.window.internal = 2;
@@ -673,6 +795,16 @@ fn generated_wallets_match_and_leave_nothing_worthwhile() {
     }
     // The run must reach both cases to mean anything.
     assert!(built > 100 && capped > 5, "{built} built, {capped} capped");
+}
+
+#[test]
+fn the_smallest_single_coin_wins_whatever_the_script_order() {
+    for order in [[90_000, 80_000], [80_000, 90_000]] {
+        let mut w = World::new(ScriptKind::P2wpkh);
+        let coins = [w.coin(E, 0, order[0]), w.coin(E, 1, order[1])];
+        let smallest = coins[usize::from(order[1] < order[0])];
+        assert_eq!(w.build(50_000, TEN).unwrap().inputs, vec![smallest]);
+    }
 }
 
 /// §11 phase 2c: the checker refuses a builder that misbehaves.
