@@ -23,6 +23,11 @@ internal fun Ui.paid(s: JSONObject) {
                 text(addr, mono = true, bold = true)
             }
             "change" -> text("Change: $amount, returns to your wallet, internal address ${o.getInt("index")}")
+            // §5.3: another approved payment's change is on this address already.
+            "used_change" -> {
+                text("Change: $amount, to an address of yours that is already used", color = Ui.AMBER)
+                text(addr, mono = true)
+            }
             "self" -> {
                 text("To yourself: $amount, receive address ${o.getInt("index")}")
                 text(addr, mono = true)

@@ -2948,11 +2948,16 @@ fn a_payment_whose_change_address_another_approved_payment_used_blames_no_comput
         assert_eq!(r["result"], if held { "held" } else { "show" }, "{r}");
         let id = r["txid"].as_str().unwrap().to_string();
         let second = one_coin(1, if shared { 0 } else { 1 }, 0);
-        assert_eq!(app.confirm(&mut m, &second, &chain(NOW + 600), NOW + 600, None)["result"], "show");
+        let r2 = app.confirm(&mut m, &second, &chain(NOW + 600), NOW + 600, None);
+        assert_eq!(r2["result"], "show", "{r2}");
         let t = NOW + DAY + 3600;
         let mut c = chain(t);
         c.chain.used.push(unhex(C0.1).unwrap());
         c.highest_used.internal = Some(0);
+        // The sync also shows what spent the second coin.
+        let (_, _, f) = wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0);
+        let by = r2["txid"].as_str().unwrap();
+        c.spends = chain_with(t, "[]", "[]", &json!([{"txid": txid_display(&f.txid()), "vout": 1, "by": by, "n": 6}]).to_string()).spends;
         let r = if held { app.release(&mut m, &id, &c, t) } else { app.redisplay(&mut m, &id, &c, t) };
         assert_eq!((&r["result"], &r["decision"]), (&json!("refused"), &json!("REJECT")), "{r}");
         assert_eq!((r["tampering"] == true, r["proposal"].is_string()), (!shared, !shared), "{r}");
@@ -2962,9 +2967,27 @@ fn a_payment_whose_change_address_another_approved_payment_used_blames_no_comput
         // The same when the wallet's file is scanned again.
         let s = app.check(&first, &c, t, None);
         assert_eq!((&s["decision"], s["tampering"] == true), (&json!("REJECT"), !shared), "{s}");
+        // 30,000 to the payee and a fee of 1,500; the change is not leaving.
+        let (role, debit) = if shared { ("used_change", 31_500) } else { ("unknown", 60_000) };
+        assert_eq!((&s["outputs"][1]["role"], &s["debit"]), (&json!(role), &json!(debit)), "{s}");
+        // A wrong amount in the same file still blames the computer.
+        let typed = aegis_check::rules::Intended { payee: if held { "Bob" } else { "Alice" }.into(), amount: 1, script: None };
+        let s = app.check(&first, &c, t, Some(typed));
+        assert_eq!((&s["decision"], &s["tampering"]), (&json!("REJECT"), &json!(true)), "{s}");
+        if shared {
+            let f = s["findings"].as_array().unwrap();
+            assert_eq!((f.len(), &f[0]), (2, &json!(aegis_jni::describe::CHANGE_USED_BY_ANOTHER)), "{s}");
+        }
         // Another payment, never approved, gets no such excuse.
         let s = app.check(&one_coin(1, 0, 1), &c, t, None);
         assert_eq!((&s["decision"], &s["tampering"]), (&json!("REJECT"), &json!(true)), "{s}");
+        // A cap between the two is not reported as exceeded, one below both is.
+        for (cap, over) in [(40_000, !shared), (31_499, true)] {
+            let set = parse_setting(&format!(r#"{{"kind": "payment_cap", "value": {cap}}}"#)).unwrap();
+            assert_eq!(app.set_rule(&mut m, set, t, t)["result"], "ok");
+            let s = app.check(&first, &c, t, None);
+            assert_eq!(s["findings"].to_string().contains("per-payment cap"), over, "{cap} {s}");
+        }
     }
 }
 

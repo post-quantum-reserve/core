@@ -940,6 +940,15 @@ fn a_change_address_used_by_another_approved_payment_raises_no_alert() {
         ctx_doc["chain"]["used"].as_array_mut().expect("used").push(change);
         let ctx1 = tmp.write("ctx1.json", &serde_json::to_vec(&ctx_doc).expect("ctx"));
         let evidence = ["--export-evidence", ev.to_str().expect("p")];
+        // A coin the chain values differently still raises the alert.
+        let mut doc = ctx_doc.clone();
+        doc["chain"]["utxos"] = json!([{"txid": "2f047451f648c337b051133e73aa308927a1fadf1f7ed4bae189168d08d3af22", "vout": 0, "txout": {"value": 199_999, "script": "001419fa09af4f6835acc28f7d139a3dcc4be47d5e22"}}]);
+        let ctx2 = tmp.write("ctx2.json", &serde_json::to_vec(&doc).expect("ctx"));
+        let (code, text) = run("check", &ctx2, &a, &evidence);
+        assert_eq!(code, 4, "{text}");
+        assert!(text.contains("TAMPERING ALERT:"), "{text}");
+        let doc: Value = serde_json::from_str(&fs::read_to_string(&ev).expect("evidence")).expect("json");
+        assert_eq!(doc["tampering_detected"], json!(true));
         for (cmd, more) in [("release", &[][..]), ("check", &evidence[..])] {
             let (code, text) = run(cmd, &ctx1, &a, more);
             assert_eq!(code, 4, "{cmd}: {text}");
@@ -950,6 +959,18 @@ fn a_change_address_used_by_another_approved_payment_raises_no_alert() {
                 assert_eq!(doc["tampering_detected"], json!(!both), "{cmd}");
             }
         }
+        // Voided by a fee bump with six confirmations, it has no reservation
+        // left. Like the app, check says that it is settled.
+        let mut state: Value = serde_json::from_str(&fs::read_to_string(&st).expect("state")).expect("json");
+        for a in state["approvals"].as_array_mut().expect("approvals") {
+            if a["reserved"] == approvals[0]["reserved"] {
+                a["status"] = json!("voided");
+            }
+        }
+        fs::write(&st, state.to_string()).expect("write");
+        let (code, text) = run("check", &ctx1, &a, &[]);
+        assert_eq!((code, text.contains("already settled")), (3, true), "{text}");
+        assert!(!text.contains("TAMPERING ALERT:"), "{text}");
     }
 }
 
