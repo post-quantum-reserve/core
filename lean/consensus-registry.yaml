@@ -5,5 +5,8 @@
 # Mainnet consensus values (condition 4); toy-hash CI harnesses are never listed.
 # The manifest generator (#253) fails while consensus_spec_files is empty. This file is G1-locked: any edit needs
 # spec-lock-approved and a maintainer pass (AGENTS.md §1.7).
-consensus_spec_files: []
-consensus_vector_files: []
+consensus_spec_files:
+  - lean/consensus-rules/ConsensusRules/AsertSpec.lean
+  - lean/domain-merkle/DomainMerkle/DomainMerkleSpec.lean
+consensus_vector_files:
+  - vectors/asert_vectors.json

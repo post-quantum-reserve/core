@@ -3,8 +3,10 @@
 //!
 //! All arithmetic is total, integer-only and identical in debug and release builds.
 //!
-//! Status: this is a Rust-only prototype that consensus code must not call until it passes
-//! `ARCHITECTURE.md` section 8(a).
+//! Status: admitted under `ARCHITECTURE.md` section 8(a) (`lean/consensus-registry.yaml`).
+//! `AsertSpec.lean` specifies and proves a Lean model of these functions; CI compares the two on
+//! test vectors only. The header rule that combines them (`nBitsValid`: height, genesis anchor and
+//! parent timestamp) has no Rust version yet, and needs its own vectors when one is written.
 
 use crate::u256::U256;
 

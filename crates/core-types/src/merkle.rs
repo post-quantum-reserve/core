@@ -32,7 +32,7 @@ where
 ///
 /// **WARNING:** This abstract verifier mirrors `MerkleSpec.lean` (for differential vector tests
 /// only) and performs neither leaf/node domain separation nor tree-depth checks. Consensus code
-/// MUST NOT use it. Use [`verify_domain_merkle_proof`] once it is admitted (ARCHITECTURE.md §8(a)).
+/// MUST NOT use it. Use [`verify_domain_merkle_proof`].
 pub fn verify_merkle_proof<F>(hash: F, leaf: u64, proof: &[ProofStep], expected_root: u64) -> bool
 where
     F: Fn(u64, u64) -> u64,
@@ -135,9 +135,10 @@ where
 /// (e.g. 5 and 8) accept the same proofs. Consensus callers MUST take `leaf_count` from committed
 /// data (e.g. a header or transaction field covered by the signature or PoW), never from the prover.
 ///
-/// Status: prototype, not admitted to consensus. `DomainMerkleSpec.lean` specifies and proves a Lean
-/// model of this function; CI compares the two on test vectors only. Do not call from consensus code
-/// until it is admitted under ARCHITECTURE.md §8(a) (registry entry in `lean/consensus-registry.yaml`).
+/// Status: admitted under ARCHITECTURE.md §8(a) (`lean/consensus-registry.yaml`).
+/// `DomainMerkleSpec.lean` specifies and proves a Lean model of this function; CI compares the two on
+/// test vectors only, which use a toy hash. The `0x03` / `0x04` root wrappers around the tree are
+/// separate §8(a) logic (`CodecSpec`, #87).
 pub fn verify_domain_merkle_proof<H>(
     hash_domain: H,
     leaf_bytes: &[u8],
@@ -197,7 +198,7 @@ where
 
 /// Reference builder: the domain-separated root of `leaves` (`None` for an empty tree).
 ///
-/// Status: prototype, not admitted to consensus (see [`verify_domain_merkle_proof`]).
+/// Status: admitted under ARCHITECTURE.md §8(a) (see [`verify_domain_merkle_proof`]).
 pub fn domain_merkle_root<H, L>(hash_domain: H, leaves: &[L]) -> Option<[u8; 32]>
 where
     H: Fn(u8, &[u8]) -> [u8; 32],
@@ -213,7 +214,7 @@ where
 /// Reference builder: the inclusion proof for `leaves[leaf_index]`
 /// (`None` if `leaf_index >= leaves.len()`).
 ///
-/// Status: prototype, not admitted to consensus (see [`verify_domain_merkle_proof`]).
+/// Status: admitted under ARCHITECTURE.md §8(a) (see [`verify_domain_merkle_proof`]).
 pub fn domain_merkle_proof<H, L>(hash_domain: H, leaves: &[L], leaf_index: usize) -> Option<Vec<[u8; 32]>>
 where
     H: Fn(u8, &[u8]) -> [u8; 32],
