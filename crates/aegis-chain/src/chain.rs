@@ -15,7 +15,8 @@ use crate::{hash_from_display_hex, Hash};
 /// Headers asked for in one request: one retarget period, the minimum
 /// Electrum servers are recommended to serve.
 pub const CHUNK: u32 = 2016;
-/// Most headers one sync or backfill adds (about two years of blocks, 8.4 MB).
+/// Most headers one sync or backfill adds (about two years of blocks: 8.4 MB on
+/// the wire, and a sync holds up to about 30 MB in memory for them).
 /// A server cannot make the phone buffer more than this, and headers are
 /// checked chunk by chunk as they arrive, so junk is refused at its first chunk.
 pub const MAX_NEW_HEADERS: u64 = 105_120;
