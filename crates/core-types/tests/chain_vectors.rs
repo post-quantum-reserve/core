@@ -1,9 +1,9 @@
 //! Rust↔Lean differential vector replay for proof of work, chain work and fork choice
 //! (`#114`, `vectors/chain_vectors.json` emitted from `ChainSpec.lean`).
 //!
-//! `block_work` and `chains` replay `core_types::chainwork`. There is no Rust proof-of-work or
-//! fork-choice function yet, so the other two tables cover only the parts such functions would
-//! use: `pow` checks big-endian `U256` reading, its order and `expand`, with the comparison
+//! `block_work` and `chains` replay `core_types::chainwork`. This crate has no proof-of-work or
+//! fork-choice function, and `crates/node` leaves both to its `ChainRules` interface, which only
+//! tests implement. The other two tables therefore cover only the parts such rules would use: `pow` checks big-endian `U256` reading, its order and `expand`, with the comparison
 //! written in this test, and `forks` checks that the order of `ChainWork` picks the chains Lean
 //! allows.
 
