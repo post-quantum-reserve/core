@@ -1,6 +1,7 @@
 package org.continuon.aegis
 
 import org.json.JSONArray
+import org.json.JSONObject
 
 // A payment on hold, read again in full (phone-verifier.md §5.6). Rust checks
 // the stored bytes again with the hold and the instruction from Confirm.
@@ -12,7 +13,7 @@ private fun MainActivity.held(txid: String): Unit = page {
     val a = Reminders.findApproval(txid)
     if (a == null || a.getString("status") != "held") {
         title("Payment on hold")
-        text("This payment is no longer on hold.")
+        text(if (Aegis.ready()) "This payment is no longer on hold." else "HOLD. Aegis could not read its state. The payment may still be on hold.")
         button("Payments and holds") { reset { approvals() } }
         return@page
     }
@@ -31,7 +32,11 @@ private fun MainActivity.held(txid: String): Unit = page {
     }
     text("You confirmed this payment ${Ui.time(a.getLong("confirmed_at"))}. Nothing has been shown to the signer.")
     if (decision == "WAIT") {
-        text("On hold until ${Ui.time(a.getLong("release_at"))}. Both the phone clock and the chain must pass it.", color = Ui.AMBER)
+        text(
+            if (s.isNull("release_at")) "This hold does not cover the limit above, so the end of the hold does not release the payment. Cancel it and confirm it again, or wait until it is within the limit."
+            else "On hold until ${Ui.time(s.getLong("release_at"))}. Both the phone clock and the chain must pass it.",
+            color = Ui.AMBER,
+        )
     }
     if (s.has("outputs")) {
         paid(s)
@@ -40,6 +45,12 @@ private fun MainActivity.held(txid: String): Unit = page {
     gap()
     text("Scammers often push for urgent payments. If anyone is rushing you, cancel.", color = Ui.AMBER)
     // The unlock comes last, so a page left open releases nothing.
-    button("Release (needs unlock)", decision == "MATCH" && s.isNull("relay_error")) { release(txid) }
+    button("Release (needs unlock)", releasable(s)) { release(txid) }
     button("Cancel payment") { cancel(txid) }
 }
+
+/** Whether the summary [s] of a held payment allows its release. */
+internal fun releasable(s: JSONObject) = s.getString("decision") == "MATCH" && s.isNull("relay_error")
+
+/** Draw the page of [txid] again, checked now. */
+internal fun MainActivity.refreshed(txid: String) = replace { held(txid) }

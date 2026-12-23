@@ -48,7 +48,6 @@ Aegis v1 is the phone verifier in Relay mode with QR signers and with Trezor dev
 **Also needed for version 1, with no row above and not in the app:**
 
 - Scanning a BIP 21 request as the intended payment of a scanned PSBT (§5.2). The app scans one only to create a payment itself (§3.5, #458); for a PSBT from a wallet it takes a typed payee name and amount.
-- Per-payee caps and wider address windows in the app (§4.2, §5.3). The checker has both; the Rules screen sets neither.
 - Proposing caps from history (§5.2). The app starts from fixed defaults.
 - The P01 cases run through the app, an exit criterion for phases 2 and 2b ([§11](phone-verifier.md#11-work-plan)).
 - Mainnet in the app: enrollment and sync refuse it, and the regtest chain import must not ship.

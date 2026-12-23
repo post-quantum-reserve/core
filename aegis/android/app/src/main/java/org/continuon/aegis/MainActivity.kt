@@ -846,8 +846,10 @@ class MainActivity : Activity() {
         }
     }
 
-    /** The owner has just read the summary again ([review]). */
+    /** The owner has just read the summary again ([review]). If the sync changed
+     * the decision, show that and ask for no unlock. */
     internal fun release(txid: String) = synced(RELEASE_FRESH, true) {
+        if (!releasable(Aegis.review(txid))) return@synced refreshed(txid)
         val generation = Aegis.generation()
         authenticate("Release held payment", null) {
             val r = Aegis.release(txid, generation)
@@ -908,6 +910,8 @@ class MainActivity : Activity() {
                 val until = a.getLong("cooling_until")
                 if (until > now) text("New: payments wait until ${Ui.time(until)}", color = Ui.AMBER, size = 13f)
             }
+            text(payeeCaps(e), size = 13f)
+            button("Limits for $name") { go { payeeLimits(name) } }
             button("Remove $name (needs unlock)") {
                 withAuth("Remove $name", { h, s -> Native.appRemovePayee(h, s, name, Aegis.now()) }) { r ->
                     if (r.optString("result") == "ok") {
@@ -970,13 +974,7 @@ class MainActivity : Activity() {
         val r = v.getJSONObject("rules")
         title("Rules")
         text("Tightening applies at once. Loosening needs a chain sync from the last hour and takes effect after 24 hours.", size = 13f)
-        for ((k, label) in listOf(
-            "fee_rate_cap" to "Fee rate cap (sat/vB)",
-            "fee_cap" to "Fee cap (sats)",
-            "payment_cap" to "Per-payment cap (sats)",
-            "day_cap" to "24-hour cap (sats)",
-            "month_cap" to "30-day cap (sats)",
-        )) {
+        for ((k, label) in CAPS) {
             text(label, bold = true)
             val e = edit(label, r.getLong(k).toString(), number = true)
             button("Save $label (needs unlock)") {
@@ -988,26 +986,23 @@ class MainActivity : Activity() {
         button(if (rbf) "Disallow replace-by-fee (needs unlock)" else "Allow replace-by-fee (needs unlock)") {
             setRule(JSONObject().put("kind", "allow_rbf").put("value", !rbf))
         }
-        val pending = v.getJSONArray("pending")
-        if (pending.length() > 0) text("Waiting to take effect", bold = true)
-        for (i in 0 until pending.length()) {
-            val p = pending.getJSONObject(i)
-            val s = p.getJSONObject("setting")
-            text("${s.getString("kind")} → ${s.opt("value")} at ${Ui.time(p.getLong("at"))}", size = 13f)
-        }
+        button("Address windows") { go { windows() } }
+        text("Limits for one payee are in the payee book.", size = 13f)
+        waiting(v)
     }
 
-    /** Only a loosening needs a sync: a tightening applies at once. */
-    private fun setRule(setting: JSONObject) {
-        if (Aegis.loosens(setting)) synced(Aegis.DATED, true) { saveRule(setting) } else saveRule(setting)
+    /** Only a loosening needs a sync: a tightening applies at once. [back] is
+     * the page it was set on, drawn again with the new value. */
+    internal fun setRule(setting: JSONObject, back: () -> Unit = { rules() }) {
+        if (Aegis.loosens(setting)) synced(Aegis.DATED, true) { saveRule(setting, back) } else saveRule(setting, back)
     }
 
-    private fun saveRule(setting: JSONObject) {
+    private fun saveRule(setting: JSONObject, back: () -> Unit) {
         unlocked("Change a rule", { a -> Aegis.setRule(a, setting) }) { r ->
             if (r.optString("result") == "ok") {
                 val at = r.getLong("effective_at")
                 toast(if (at > Aegis.now()) "Takes effect ${Ui.time(at)}." else "Applied.")
-                show { rules() }
+                show(back)
             } else {
                 toast(errorText(r))
             }
@@ -1142,6 +1137,14 @@ class MainActivity : Activity() {
         /** The activity the owner sees: a new one after the phone is turned. */
         private var shown: MainActivity? = null
         internal const val TAMPERING = "Do not approve this payment on the signer. Treat the computer as compromised."
+        /** The wallet-wide caps of the Rules screen: setting and label. */
+        internal val CAPS = listOf(
+            "fee_rate_cap" to "Fee rate cap (sat/vB)",
+            "fee_cap" to "Fee cap (sats)",
+            "payment_cap" to "Per-payment cap (sats)",
+            "day_cap" to "24-hour cap (sats)",
+            "month_cap" to "30-day cap (sats)",
+        )
         private val CHECKPOINT = Regex("[0-9]{1,9}:[0-9a-f]{64}")
         /** Sync again before a check when the data is older than this (§5.5
          * allows an hour for locktimes and a day otherwise). */

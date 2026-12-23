@@ -682,6 +682,22 @@ fn the_summary_before_a_release_is_the_one_from_confirm_checked_again() {
     }
 }
 
+/// A cap tightened during a hold for a new payee is not covered by the hold:
+/// the summary names no release time, before it and after it.
+#[test]
+fn the_summary_names_a_release_time_only_if_the_hold_ends_there() {
+    let (mut app, _, _, id) = instructed_hold();
+    let t = NOW + 7200;
+    assert_eq!(app.review(&id, &chain(t), t)["release_at"], NOW + DAY);
+    let cap = parse_setting(r#"{"kind": "payment_cap", "value": 40000}"#).unwrap();
+    assert_eq!(app.set_rule(&mut Mem::authed(), cap, NOW + 3600, NOW)["result"], "ok");
+    for t in [NOW + 7200, NOW + 2 * DAY] {
+        let s = app.review(&id, &chain(t), t);
+        assert_eq!((&s["decision"], &s["release_at"]), (&Value::from("WAIT"), &Value::Null), "{s}");
+        assert_eq!(app.release(&mut Mem::default(), &id, &chain(t), t)["decision"], "WAIT");
+    }
+}
+
 fn instructed_hold() -> (App, Mem, Vec<u8>, String) {
     let (mut app, mut m) = enrolled();
     assert_eq!(
@@ -2409,6 +2425,35 @@ fn a_payment_replaced_on_chain_holds_no_coins_back() {
     assert_eq!(r["result"], "ok", "{r}");
 }
 
+/// The payee's own cap as the app's screen sets it: in force at once, and a
+/// removal waits a day on both clocks and is lost when the cap is saved again.
+#[test]
+fn a_payee_cap_applies_at_once_and_its_removal_waits_a_day() {
+    let (mut app, mut m) = enrolled();
+    let funding = wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0).2;
+    let set = |app: &mut App, m: &mut Mem, v: &str, t: u64| {
+        let r = app.set_rule(m, parse_setting(&format!(r#"{{"kind": "payee_cap", "payee": "Alice", "value": {v}}}"#)).unwrap(), t, t);
+        assert_eq!(r["result"], "ok", "{r}");
+        r["effective_at"].as_u64().unwrap()
+    };
+    let decision = |app: &App, t: u64| {
+        let c = synced_wallet(t, &funding);
+        let b = app.build(&request(30_000, "2", false, false), &c, t);
+        app.check_as(&unhex(b["psbt"].as_str().unwrap()).unwrap(), &c, t, &b["intended"].to_string())["decision"].clone()
+    };
+    let first = decision(&app, NOW);
+    assert_eq!(set(&mut app, &mut m, "29999", NOW), NOW);
+    let capped = decision(&app, NOW);
+    assert_eq!((first, capped), (Value::from("MATCH"), Value::from("WAIT")));
+    assert_eq!(set(&mut app, &mut m, "null", NOW), NOW + DAY);
+    assert_eq!(set(&mut app, &mut m, "29999", NOW), NOW);
+    assert_eq!(app.view(NOW, NOW)["pending"], serde_json::json!([]));
+    assert_eq!(set(&mut app, &mut m, "null", NOW), NOW + DAY);
+    let v = app.view(NOW + DAY - 1, NOW + DAY);
+    assert_eq!((&v["payees"][0]["cap"], &v["pending"][0]["setting"]["payee"]), (&Value::from(29_999), &Value::from("Alice")));
+    assert!(app.view(NOW + DAY, NOW + DAY)["payees"][0]["cap"].is_null());
+}
+
 /// The chain once a transaction paid the change address 1/0 is known.
 fn change_used(now: u64, funding: &Tx) -> aegis_jni::codec::ChainInput {
     let mut c = synced_wallet(now, funding);
@@ -2442,6 +2487,12 @@ fn a_built_payment_refused_later_gives_no_evidence_against_the_computer() {
         let id = r["txid"].as_str().unwrap().to_string();
         let t = if hold { NOW + DAY + 3600 } else { NOW + 600 };
         let after = change_used(t, &funding);
+        if hold {
+            // The page before the release (§5.6) says the same.
+            let s = app.review(&id, &after, t);
+            assert_eq!((&s["decision"], &s["tampering"]), (&Value::from("REJECT"), &Value::from(true)), "{s}");
+            assert_eq!((s["built"] == true, s["proposal"].is_string()), (built, !built), "{s}");
+        }
         let r = if hold { app.release(&mut m, &id, &after, t) } else { app.redisplay(&mut m, &id, &after, t) };
         assert_eq!((&r["result"], &r["decision"]), (&Value::from("refused"), &Value::from("REJECT")), "{r}");
         assert_eq!((r["built"] == true, r["proposal"].is_string()), (built, !built), "{r}");
