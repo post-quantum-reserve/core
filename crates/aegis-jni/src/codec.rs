@@ -399,12 +399,12 @@ pub struct Extra {
     pub psbt: Vec<u8>,
     /// Never normalize unreadable intent to an intentional absence on rewrite.
     pub cancel_only: bool,
+    /// This phone built the payment (§3.5), or the move (§4.6): no computer
+    /// took part. Fixed at Confirm.
+    pub built: bool,
     pub relay: Option<Vec<u8>>,
     pub approved: Option<Approved>,
     pub brief: Vec<BriefLine>,
-    /// A move built on this phone (§4.6). Written only when set, so an older
-    /// record reads as not one.
-    pub is_move: bool,
 }
 
 /// One output to a payee or to a receive address of the account, for the owner
@@ -659,9 +659,10 @@ fn txout_parse(v: &Value) -> R<TxOut> {
 }
 
 fn extra_json(e: &Extra) -> Value {
-    let mut v = json!({
+    json!({
         "txid": txid_display(&e.txid),
         "psbt": hex(&e.psbt),
+        "built": e.built,
         "relay": e.relay.as_ref().map(|r| hex(r)),
         "approved": e.approved.as_ref().map(|a| json!({
             "tx": hex(&a.tx().serialize_no_witness()),
@@ -669,11 +670,7 @@ fn extra_json(e: &Extra) -> Value {
             "fee_cap": a.fee_cap().to_string(),
         })),
         "brief": e.brief.iter().map(|b| json!({"name": b.name, "sats": b.sats, "address": b.address})).collect::<Vec<_>>(),
-    });
-    if e.is_move {
-        v["move"] = json!(true);
-    }
-    v
+    })
 }
 
 fn extra_parse(v: &Value) -> R<Extra> {
@@ -682,6 +679,7 @@ fn extra_parse(v: &Value) -> R<Extra> {
         txid: txid_parse(str_of(o, "txid")?)?,
         psbt: hex_of(o, "psbt")?,
         cancel_only: false,
+        built: o.contains_key("built") && bool_of(o, "built")?,
         relay: match field(o, "relay")? {
             Value::Null => None,
             r => Some(unhex(r.as_str().ok_or("relay: not a string")?)?),
@@ -716,10 +714,6 @@ fn extra_parse(v: &Value) -> R<Extra> {
                 })
             })
             .collect::<R<_>>()?,
-        is_move: match o.get("move") {
-            None => false,
-            Some(m) => m.as_bool().ok_or("move: not a boolean")?,
-        },
     })
 }
 
@@ -863,11 +857,18 @@ pub fn ledger_decode(b: &[u8]) -> R<Ledger> {
     let approvals = records
         .iter()
         .zip(&mut extras)
-        .map(|(v, x)| {
+        .zip(arr_of(o, "extras")?)
+        .map(|((v, x), raw)| {
             if !seen.insert(x.txid) {
                 return Err("duplicate approval".into());
             }
-            approval_parse(v, x, ver)
+            let a = approval_parse(v, x, ver)?;
+            // Before `built` was kept, a move said so, and of the payments only
+            // one built on the phone named its script.
+            if raw.get("built").is_none() {
+                x.built = raw.get("move").is_some_and(|m| *m == true) || a.intended.as_ref().is_some_and(|i| i.script.is_some());
+            }
+            Ok(a)
         })
         .collect::<R<_>>()?;
     // A tombstone is a forgotten approval: never also a live one, never twice.

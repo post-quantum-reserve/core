@@ -598,21 +598,15 @@ fn brief_json(b: &[BriefLine]) -> Vec<Value> {
     b.iter().map(|b| json!({"name": b.name, "sats": b.sats, "address": b.address})).collect()
 }
 
-/// Whether this phone built the payment (§3.5) or the move (§4.6). Of the
-/// payments, only one built here names its exact script. No computer took part
-/// in either, so a later refusal leaves no evidence to keep.
-fn built_here(extra: &Extra, intended: Option<&Intended>) -> bool {
-    extra.is_move || intended.is_some_and(|i| i.script.is_some())
-}
-
 fn hold(reason: &str) -> Value {
     json!({"result": "refused", "decision": "HOLD", "findings": [reason], "tampering": false})
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action<'a> {
-    /// With the decision the owner was shown, if known.
-    Confirm { shown: Option<&'a str>, is_move: bool },
+    /// With the decision the owner was shown, if known, and whether this phone
+    /// built the payment (§3.5).
+    Confirm { shown: Option<&'a str>, built: bool },
     Release,
     Redisplay,
 }
@@ -1270,7 +1264,7 @@ impl App {
                 "result": "ok",
                 "psbt": hex(&psbt),
                 "intended": {
-                    "payee": intended.payee, "sats": intended.amount, "script": hex(&payment.script),
+                    "payee": intended.payee, "sats": intended.amount, "script": hex(&payment.script), "built": true,
                 },
             }),
             Err(e) => {
@@ -1359,10 +1353,22 @@ impl App {
         intended: Option<Intended>,
         shown: Option<&str>,
     ) -> Value {
+        self.confirm_from(sink, psbt, chain, now, intended, Action::Confirm { shown, built: false })
+    }
+
+    fn confirm_from<S: Sink>(
+        &mut self,
+        sink: &mut S,
+        psbt: &[u8],
+        chain: &ChainInput,
+        now: u64,
+        intended: Option<Intended>,
+        action: Action<'_>,
+    ) -> Value {
         if let Err(v) = self.observe(sink, chain, now) {
             return v;
         }
-        self.submit(sink, psbt, chain, now, intended, Action::Confirm { shown, is_move: false })
+        self.submit(sink, psbt, chain, now, intended, action)
     }
 
     fn cancel_only(&self, txid: &Txid) -> bool {
@@ -1386,9 +1392,8 @@ impl App {
             return hold("This payment is no longer on hold.");
         };
         let mut v = self.check(&extra.psbt, chain, now, a.intended.clone());
-        let built = built_here(extra, a.intended.as_ref());
-        v["built"] = json!(built);
-        if !built && v["tampering"] == true {
+        v["built"] = json!(extra.built);
+        if !extra.built && v["tampering"] == true {
             v["proposal"] = json!(hex(&extra.psbt));
         }
         if v["decision"] == "WAIT" {
@@ -1488,7 +1493,9 @@ impl App {
             return hold("Stored payment differs from the approval.");
         }
         let intended = a.intended.clone();
-        let built = built_here(extra, intended.as_ref());
+        // No computer took part in a payment built on the phone (§3.5), so
+        // there is no evidence to keep.
+        let built = extra.built;
         let mut result = self.submit(sink, &psbt, chain, now, intended, action);
         if built && result["result"] == "refused" {
             result["built"] = json!(true);
@@ -1545,17 +1552,17 @@ impl App {
             }
         }
         if existing.is_none() {
-            if !matches!(action, Action::Confirm { .. }) {
+            let Action::Confirm { built, .. } = action else {
                 return hold("Missing approval.");
-            }
+            };
             extras.push(Extra {
                 txid: p.txid,
                 psbt: psbt.to_vec(),
                 cancel_only: false,
+                built,
                 relay: None,
                 approved: None,
                 brief: brief(&s),
-                is_move: matches!(action, Action::Confirm { is_move: true, .. }),
             });
         }
         let Some(extra) = extras.iter_mut().find(|e| e.txid == p.txid) else {
@@ -1937,6 +1944,13 @@ fn decimal(s: &str, places: usize) -> Option<u64> {
 pub fn parse_setting(s: &str) -> R<Setting> {
     let v: Value = serde_json::from_str(s).map_err(|e| e.to_string())?;
     codec::setting_parse(&v)
+}
+
+/// Whether the instruction is for a payment this phone built (§3.5), or a move.
+/// A scanned request checked against a wallet's payment also has a `script`,
+/// but no `built`.
+pub(crate) fn is_built(s: &str) -> bool {
+    moves::is_move(s) || serde_json::from_str::<Value>(s).is_ok_and(|v| v["built"] == true)
 }
 
 /// Parse an intended payment (payee, sats, optional exact script hex), or `None` for an

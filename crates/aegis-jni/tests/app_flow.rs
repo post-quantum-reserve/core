@@ -2289,7 +2289,7 @@ fn a_payment_to_the_payees_other_address_is_another_payment() {
     assert_eq!(r["result"], "ok", "{r}");
     let c = synced_wallet(NOW, &wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0).2);
     let b = app.build(&request(30_000, "2", false, false), &c, NOW);
-    assert_eq!(b["intended"], serde_json::json!({"payee": "Alice", "sats": 30_000, "script": ALICE_SCRIPT}));
+    assert_eq!(b["intended"], serde_json::json!({"payee": "Alice", "sats": 30_000, "script": ALICE_SCRIPT, "built": true}));
     let psbt = unhex(b["psbt"].as_str().unwrap()).unwrap();
     let other = b["intended"].to_string().replace(ALICE_SCRIPT, BOB_SCRIPT);
     let s = app.check(&psbt, &c, NOW, aegis_jni::app::parse_intended(&other).unwrap());
@@ -2464,12 +2464,13 @@ fn change_used(now: u64, funding: &Tx) -> aegis_jni::codec::ChainInput {
 
 /// A refusal after the build is no sign of a bad computer: the payment's own
 /// transaction makes its change address a used one. A wallet's payment still
-/// comes back as evidence.
+/// comes back as evidence, also one checked against a scanned request, which
+/// names the exact address like a built one.
 #[test]
 fn a_built_payment_refused_later_gives_no_evidence_against_the_computer() {
     let funding = wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0).2;
     let c = synced_wallet(NOW, &funding);
-    for (built, hold) in [(true, false), (true, true), (false, false), (false, true)] {
+    for (from, hold) in ["phone", "wallet", "wallet, with a request"].into_iter().flat_map(|f| [(f, false), (f, true)]) {
         let (mut app, mut m) = enrolled();
         let r = app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW - 3600, NOW - 7200, UNUSED);
         assert_eq!(r["result"], "ok", "{r}");
@@ -2478,25 +2479,73 @@ fn a_built_payment_refused_later_gives_no_evidence_against_the_computer() {
             ask = ask.replace("Alice", "Bob").replace(ALICE_SCRIPT, BOB_SCRIPT);
         }
         let b = app.build(&ask, &c, NOW);
-        // A scanned payment can have a typed payee and amount, but no exact address.
-        let mut intended = aegis_jni::app::parse_intended(&b["intended"].to_string()).unwrap().unwrap();
-        intended.script = intended.script.filter(|_| built);
-        let psbt = unhex(b["psbt"].as_str().unwrap()).unwrap();
-        let r = app.confirm_shown(&mut m, &psbt, &c, NOW, Some(intended), Some(if hold { "WAIT" } else { "MATCH" }));
+        let mut instruction = b["intended"].clone();
+        if from != "phone" {
+            instruction.as_object_mut().unwrap().remove("built");
+        }
+        let instruction = if from == "wallet" { String::new() } else { instruction.to_string() };
+        let r = app.confirm_as(&mut m, &psbt_of(&b), &c, NOW, &instruction, if hold { "WAIT" } else { "MATCH" });
         assert_eq!(r["result"], if hold { "held" } else { "show" }, "{r}");
         let id = r["txid"].as_str().unwrap().to_string();
         let t = if hold { NOW + DAY + 3600 } else { NOW + 600 };
         let after = change_used(t, &funding);
+        // What Confirm recorded, as read back from the ledger.
+        let mut app = reopen(&m);
         if hold {
             // The page before the release (§5.6) says the same.
             let s = app.review(&id, &after, t);
             assert_eq!((&s["decision"], &s["tampering"]), (&Value::from("REJECT"), &Value::from(true)), "{s}");
-            assert_eq!((s["built"] == true, s["proposal"].is_string()), (built, !built), "{s}");
+            assert_eq!((s["built"] == true, s["proposal"].is_string()), (from == "phone", from != "phone"), "{s}");
         }
         let r = if hold { app.release(&mut m, &id, &after, t) } else { app.redisplay(&mut m, &id, &after, t) };
         assert_eq!((&r["result"], &r["decision"]), (&Value::from("refused"), &Value::from("REJECT")), "{r}");
-        assert_eq!((r["built"] == true, r["proposal"].is_string()), (built, !built), "{r}");
+        assert_eq!((r["built"] == true, r["proposal"].is_string()), (from == "phone", from != "phone"), "{r}");
     }
+}
+
+/// A ledger from before `built` was kept: only a payment built on the phone
+/// named its address then, and a move had a mark of its own.
+#[test]
+fn an_older_ledger_shows_which_payments_the_phone_built() {
+    let c = synced_wallet(NOW, &wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0).2);
+    for what in ["built", "typed", "move"] {
+        let (mut app, mut m) = enrolled();
+        app.public_keys.push(unhex(R0.1).unwrap());
+        let b = app.build(&if what == "move" { move_request(R0.1, "2", false) } else { request(30_000, "2", false, false) }, &c, NOW);
+        let instruction = if what == "typed" { r#"{"payee": "Alice", "sats": 30000}"#.into() } else { b["intended"].to_string() };
+        assert_eq!(app.confirm_as(&mut m, &psbt_of(&b), &c, NOW, &instruction, "MATCH")["result"], "show");
+        let (config, _, ledger) = m.last();
+        let mut v: Value = serde_json::from_slice(ledger).unwrap();
+        let x = v["extras"][0].as_object_mut().unwrap();
+        assert_eq!(x.remove("built"), Some(Value::from(what != "typed")), "{what}");
+        if what == "move" {
+            x.insert("move".into(), true.into());
+        }
+        assert_eq!(App::open(Some(config), Some(v.to_string().as_bytes())).unwrap().extras[0].built, what != "typed", "{what}");
+    }
+}
+
+/// Confirm records what the chain shows of earlier payments first, whether the
+/// new one was built here or is a move.
+#[test]
+fn confirm_records_a_replaced_payment_first() {
+    let funding = wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0).2;
+    let mut c = synced_wallet(NOW, &funding);
+    let (mut app, mut m) = enrolled();
+    app.public_keys.push(unhex(R0.1).unwrap());
+    let first = app.build(&request(30_000, "2", false, false), &c, NOW);
+    let r = app.confirm_as(&mut m, &psbt_of(&first), &c, NOW, &first["intended"].to_string(), "MATCH");
+    let id = aegis_jni::codec::txid_parse(r["txid"].as_str().unwrap()).unwrap();
+    let DecodeResult::Ok(p) = decode(&psbt_of(&first)) else { panic!("{first}") };
+    // Another transaction with six confirmations spent its one coin.
+    assert_eq!(p.inputs.len(), 1);
+    c.spends = vec![(p.inputs[0].prevout, [7; 32], 6)];
+    let from = if p.inputs[0].prevout.vout == 0 { R1.1 } else { R0.1 };
+    app.public_keys.push(unhex(from).unwrap());
+    let b = app.build(&move_request(from, "2", false), &c, NOW);
+    let r = app.confirm_as(&mut m, &psbt_of(&b), &c, NOW, MOVE, "MATCH");
+    assert_eq!(r["result"], "show", "{r}");
+    assert_eq!(reopen(&m).state.approval(&id).unwrap().status, aegis_check::state::Status::Voided);
 }
 
 /// Nothing is built on a chain that was never synced, or beyond what the

@@ -152,8 +152,8 @@ class MainActivity : Activity() {
     }
 
     /** Show [screen] in place of the current one. */
-    internal fun replace(screen: () -> Unit) {
-        stack.removeLast()
+    internal fun replace(pages: Int = 1, screen: () -> Unit) {
+        repeat(pages) { stack.removeLast() }
         go(screen)
     }
 
@@ -621,7 +621,9 @@ class MainActivity : Activity() {
         gap()
         // The intent as typed now, or null with the reason it is not usable.
         var typed: () -> Pair<String?, String?> = { intended to null }
-        if (!built) {
+        val request = if (built || intended.isEmpty()) null else JSONObject(intended).takeIf { it.has("script") }
+        if (request != null) requested(this, psbt, request)
+        else if (!built) {
             text("Optional: the payment you meant to make. A different amount or payee is then REJECT.", size = 13f)
             val payee = edit("Payee name", intendedField(intended, "payee"))
             val amount = edit("Amount in sats", intendedField(intended, "sats"), number = true)
@@ -639,6 +641,7 @@ class MainActivity : Activity() {
                 stack.removeLast()
                 go { summary(psbt, i) }
             }
+            button("Scan the payment request instead") { scanRequest(psbt) }
         }
         gap()
         val canConfirm = (decision == "MATCH" || decision == "WAIT") && s.isNull("relay_error")
@@ -656,10 +659,10 @@ class MainActivity : Activity() {
         button("Not what I intended") { if (built) resetHome() else notIntended(psbt, s) }
     }
 
-    /** Built on this phone (§3.5): the instruction is what the owner entered
-     * for it, or says it is a move (§4.6), and no computer took part. Another
+    /** Built on this phone (§3.5): the instruction came with the payment from
+     * Rust, or says it is a move (§4.6), and no computer took part. Another
      * amount is another payment. */
-    private fun built(intended: String) = intended.isNotEmpty() && JSONObject(intended).let { it.has("script") || it.has("move") }
+    private fun built(intended: String) = intended.isNotEmpty() && JSONObject(intended).let { it.optBoolean("built") || it.has("move") }
 
     private fun intendedField(intended: String, k: String): String =
         if (intended.isEmpty()) "" else JSONObject(intended).opt(k)?.toString() ?: ""
