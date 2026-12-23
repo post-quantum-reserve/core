@@ -797,7 +797,7 @@ class MainActivity : Activity() {
         findings(r)
         if (r.optBoolean("tampering")) {
             text(TAMPERING, color = Ui.RED)
-            saveEvidence(returned, r, "signed-return")
+            saveEvidence(returned, r.put("txid", txid), "signed-return")
         }
         if (decision != "MATCH" || r.isNull("tx")) {
             text(r.optString("advice", "Do not broadcast it."), color = Ui.RED)
