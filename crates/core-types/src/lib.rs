@@ -6,6 +6,7 @@
 
 pub mod asert;
 pub mod chainwork;
+pub mod codec;
 pub mod emission;
 pub mod merkle;
 pub mod mersenne31;
