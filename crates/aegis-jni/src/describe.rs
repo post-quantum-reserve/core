@@ -2,6 +2,7 @@
 //! and the evidence (§5.6, §7). Amounts and addresses come from the finding
 //! itself; nothing is looked up from the wallet.
 
+use aegis_chain::payment::BuildError;
 use aegis_check::address::{address, grouped, Network};
 use aegis_check::backup::{path_text, Difference};
 use aegis_check::bip32::Enrollment;
@@ -146,6 +147,22 @@ pub fn backup_difference(d: Difference, n: Network, enrolled: &Enrollment, resto
     }
 }
 
+/// Why the phone built no payment (§3.5).
+pub fn build_error(e: &BuildError) -> String {
+    match e {
+        BuildError::UnsupportedAccount => "This account type cannot make payments on the phone.".into(),
+        BuildError::UnsupportedPayee => "Aegis cannot pay this address type.".into(),
+        BuildError::AmountBelowDust { minimum } => format!("The amount is too small for the network to relay. The least for this address is {minimum} sats."),
+        BuildError::NoFeeRate => "Enter a fee rate above zero.".into(),
+        BuildError::FeeRateOverCap { cap } => format!("The fee rate is above your cap of {cap} sat/vB."),
+        BuildError::Insufficient { short_by, committed: 0 } => format!("The confirmed coins the phone knows are {short_by} sats short of the amount and its fee."),
+        BuildError::Insufficient { short_by, committed } => format!("The free coins are {short_by} sats short of the amount and its fee. {committed} sats more are held back for payments you approved earlier."),
+        BuildError::OverFeeOrSizeLimit => "Your coins cover this payment, but not within your fee cap and the size a signer can take. Try a lower fee rate or a smaller amount.".into(),
+        BuildError::ChangeTooSmall => "What is left over is too small to return to you and too large to add to the fee. Change the amount a little, or lower the fee rate.".into(),
+        BuildError::NoFreshChange => "No unused change address is left. Sync again after your pending payments confirm, or use another server.".into(),
+    }
+}
+
 pub const NO_HISTORY: &str = "The wallet's history is not on the phone yet. Sync the chain first.";
 
 /// What key exposure means for the account's address type (§4.6).
@@ -184,6 +201,26 @@ pub fn backup_advice(passed: bool) -> &'static str {
 
 pub fn malformed(m: &Malformed) -> String {
     format!("The PSBT is malformed ({m:?}).")
+}
+
+/// What to do with a returned transaction that is not a MATCH. A repeated nonce
+/// means the signer itself is unsafe (§5.4 step 6), so it must not get the
+/// advice to sign another payment (§7 step 5).
+pub fn signed_advice(findings: &[SignedFinding]) -> &'static str {
+    if findings.iter().any(|f| matches!(f, SignedFinding::RepeatedNonce(_))) {
+        "Do not broadcast it."
+    } else {
+        "Do not broadcast it. If the signer returned a transaction other than the one you approved, spend the affected coins to one of your own addresses in a fresh, checked payment."
+    }
+}
+
+/// What the owner is told about a returned transaction, from a scan or over USB.
+pub fn signed_report(findings: &[SignedFinding]) -> serde_json::Value {
+    serde_json::json!({
+        "tampering": findings.iter().any(|f| f.is_tampering()),
+        "findings": findings.iter().map(signed).collect::<Vec<_>>(),
+        "advice": signed_advice(findings),
+    })
 }
 
 pub fn signed(f: &SignedFinding) -> String {

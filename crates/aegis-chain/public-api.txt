@@ -293,7 +293,7 @@ impl core::marker::StructuralPartialEq for aegis_chain::payment::Payment
 pub const aegis_chain::payment::COINBASE_MATURITY: u64
 pub const aegis_chain::payment::MAX_WEIGHT: u64
 pub fn aegis_chain::payment::build_move(&aegis_chain::wallet::Snapshot, &aegis_check::rules::Account, &aegis_check::state::State, &[aegis_check::rules::Bytes], u64, &aegis_chain::payment::Move) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::payment::MoveError>
-pub fn aegis_chain::payment::build_payment(&aegis_chain::wallet::Snapshot, &aegis_check::rules::Account, &aegis_check::state::State, u64, &aegis_chain::payment::Payment) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::payment::BuildError>
+pub fn aegis_chain::payment::build_payment(&aegis_chain::wallet::Snapshot, &aegis_check::rules::Account, &aegis_check::state::State, u64, &aegis_chain::payment::Payment, &[aegis_check::rules::Bytes]) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::payment::BuildError>
 pub mod aegis_chain::source
 pub enum aegis_chain::source::Error
 pub aegis_chain::source::Error::HistoryTooLong
@@ -1047,7 +1047,7 @@ impl core::marker::StructuralPartialEq for aegis_chain::payment::Payment
 pub const aegis_chain::payment::COINBASE_MATURITY: u64
 pub const aegis_chain::payment::MAX_WEIGHT: u64
 pub fn aegis_chain::payment::build_move(&aegis_chain::wallet::Snapshot, &aegis_check::rules::Account, &aegis_check::state::State, &[aegis_check::rules::Bytes], u64, &aegis_chain::payment::Move) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::payment::MoveError>
-pub fn aegis_chain::payment::build_payment(&aegis_chain::wallet::Snapshot, &aegis_check::rules::Account, &aegis_check::state::State, u64, &aegis_chain::payment::Payment) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::payment::BuildError>
+pub fn aegis_chain::payment::build_payment(&aegis_chain::wallet::Snapshot, &aegis_check::rules::Account, &aegis_check::state::State, u64, &aegis_chain::payment::Payment, &[aegis_check::rules::Bytes]) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::payment::BuildError>
 pub mod aegis_chain::source
 pub enum aegis_chain::source::Error
 pub aegis_chain::source::Error::HistoryTooLong
@@ -1798,7 +1798,7 @@ impl core::marker::StructuralPartialEq for aegis_chain::payment::Payment
 pub const aegis_chain::payment::COINBASE_MATURITY: u64
 pub const aegis_chain::payment::MAX_WEIGHT: u64
 pub fn aegis_chain::payment::build_move(&aegis_chain::wallet::Snapshot, &aegis_check::rules::Account, &aegis_check::state::State, &[aegis_check::rules::Bytes], u64, &aegis_chain::payment::Move) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::payment::MoveError>
-pub fn aegis_chain::payment::build_payment(&aegis_chain::wallet::Snapshot, &aegis_check::rules::Account, &aegis_check::state::State, u64, &aegis_chain::payment::Payment) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::payment::BuildError>
+pub fn aegis_chain::payment::build_payment(&aegis_chain::wallet::Snapshot, &aegis_check::rules::Account, &aegis_check::state::State, u64, &aegis_chain::payment::Payment, &[aegis_check::rules::Bytes]) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::payment::BuildError>
 pub mod aegis_chain::source
 pub enum aegis_chain::source::Error
 pub aegis_chain::source::Error::HistoryTooLong

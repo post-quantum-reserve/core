@@ -149,6 +149,8 @@ pub fn aegis_check::bip32::hash160(&[u8]) -> [u8; 20]
 pub fn aegis_check::bip32::p2tr_keys(&[u8; 33]) -> core::result::Result<([u8; 32], [u8; 32]), aegis_check::bip32::Bip32Error>
 pub fn aegis_check::bip32::p2tr_script(&[u8; 33]) -> core::result::Result<alloc::vec::Vec<u8>, aegis_check::bip32::Bip32Error>
 pub fn aegis_check::bip32::p2wpkh_script(&[u8; 33]) -> alloc::vec::Vec<u8>
+pub mod aegis_check::intake
+pub fn aegis_check::intake::without_account_xpub<'a>(&aegis_check::bip32::Enrollment, &'a [u8]) -> alloc::borrow::Cow<'a, [u8]>
 pub mod aegis_check::psbt
 pub enum aegis_check::psbt::DecodeResult
 pub aegis_check::psbt::DecodeResult::Malformed(aegis_check::psbt::Malformed)

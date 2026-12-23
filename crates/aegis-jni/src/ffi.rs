@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 
 use crate::app::{parse_intended, parse_setting, App, Sink};
 use crate::sync::{sync, Link, Plan, Settings};
+use crate::trezor::Trezor;
 use crate::codec::{self, chain_parse, hex, method_parse, network_parse};
 
 fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
@@ -604,6 +605,36 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appExposure<'l>(
     })
 }
 
+/// Find the payee of a scanned payment request (§3.5). Changes nothing.
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_appPayRequest<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    text: JString<'l>,
+) -> jstring {
+    let t = take!(env, jstr(&mut env, &text));
+    with_app(&mut env, h, |a, _| a.pay_request(&t))
+}
+
+/// Build an unsigned payment on the phone (§3.5). Changes nothing.
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_appBuild<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    request: JString<'l>,
+    chain: JString<'l>,
+    now: jlong,
+) -> jstring {
+    let r = take!(env, jstr(&mut env, &request));
+    let c = take!(env, jstr(&mut env, &chain));
+    with_app(&mut env, h, |a, _| match a.chain(&c, now as u64) {
+        Ok(c) => a.build(&r, &c, now as u64),
+        Err(e) => err(e),
+    })
+}
+
 /// Drop a half-finished backup-check scan (§4.5).
 #[no_mangle]
 pub extern "system" fn Java_org_continuon_aegis_Native_appBackupReset<'l>(
@@ -732,6 +763,144 @@ pub extern "system" fn Java_org_continuon_aegis_Native_chainSync<'l>(
         }
     });
     out_text(&mut env, &v)
+}
+
+// ---------------------------------------------------------------- Trezor on USB (§3.4)
+
+/// Run one call on a session's handle. Every call answers with a step, see
+/// [`crate::trezor`].
+fn with_trezor(env: &mut JNIEnv, h: jlong, f: impl FnOnce(&mut Trezor) -> Value) -> jstring {
+    if h == 0 {
+        return out(env, &err("Trezor session closed"));
+    }
+    let r = guard(None, || {
+        // SAFETY: `h` is a live handle from `trezorNew`; the Mutex serializes access.
+        let m = unsafe { &*(h as *const Mutex<Trezor>) };
+        let mut t = m.lock().unwrap_or_else(|p| p.into_inner());
+        Some(f(&mut t))
+    });
+    match r {
+        Some(v) => out(env, &v),
+        None => panic_out(env),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_trezorNew(_: JNIEnv, _: JClass) -> jlong {
+    guard(0, || Box::into_raw(Box::new(Mutex::new(Trezor::new()))) as jlong)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_trezorFree(_: JNIEnv, _: JClass, h: jlong) {
+    if h != 0 {
+        // SAFETY: `h` came from `trezorNew` and the Kotlin wrapper frees it once.
+        drop(unsafe { Box::from_raw(h as *mut Mutex<Trezor>) });
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_trezorEnroll<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    network: JString<'l>,
+    kind: JString<'l>,
+    account: jint,
+) -> jstring {
+    let n = take!(env, jstr(&mut env, &network));
+    let k = take!(env, jstr(&mut env, &kind));
+    with_trezor(&mut env, h, |t| match (network_parse(&n), u32::try_from(account)) {
+        (Ok(n), Ok(a)) => t.enroll(n, &k, a),
+        (Err(e), _) => err(e),
+        (_, Err(_)) => err("The account number is not valid."),
+    })
+}
+
+/// Sign the released payment `txid`. Like `appRedisplay`, this checks it again
+/// and may record what the chain shows.
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_trezorSign<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    app: jlong,
+    sink: JObject<'l>,
+    txid: JString<'l>,
+    chain: JString<'l>,
+    now: jlong,
+) -> jstring {
+    let t = take!(env, jstr(&mut env, &txid));
+    let c = take!(env, jstr(&mut env, &chain));
+    if h == 0 {
+        return out(&mut env, &err("Trezor session closed"));
+    }
+    with_app(&mut env, app, |a, env| match a.chain(&c, now as u64) {
+        Ok(c) => {
+            // SAFETY: `h` is a live handle from `trezorNew`; the Mutex serializes access.
+            let m = unsafe { &*(h as *const Mutex<Trezor>) };
+            let mut s = m.lock().unwrap_or_else(|p| p.into_inner());
+            s.sign(a, &mut JniSink { env, obj: &sink }, &t, &c, now as u64)
+        }
+        Err(e) => err(e),
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_trezorReceive<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    packet: JByteArray<'l>,
+) -> jstring {
+    let p = take!(env, jbytes(&mut env, &packet)).unwrap_or_default();
+    with_trezor(&mut env, h, |t| t.receive(&p))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_trezorAddressOnScreen(mut env: JNIEnv, _: JClass, h: jlong) -> jstring {
+    with_trezor(&mut env, h, Trezor::address_on_screen)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_trezorScreensMatched(
+    mut env: JNIEnv,
+    _: JClass,
+    h: jlong,
+    yes: jboolean,
+) -> jstring {
+    with_trezor(&mut env, h, |t| t.screens_matched(yes != 0))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_trezorCancel(mut env: JNIEnv, _: JClass, h: jlong) -> jstring {
+    with_trezor(&mut env, h, Trezor::cancel)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_trezorDisconnected(mut env: JNIEnv, _: JClass, h: jlong) -> jstring {
+    with_trezor(&mut env, h, Trezor::disconnected)
+}
+
+/// Store the account a finished enrollment confirmed. `app` is the handle from
+/// `appOpen`; the write needs the owner's authentication.
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_trezorSave<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    app: jlong,
+    sink: JObject<'l>,
+    now: jlong,
+) -> jstring {
+    if h == 0 {
+        return out(&mut env, &err("Trezor session closed"));
+    }
+    with_app(&mut env, app, |a, env| {
+        // SAFETY: as in `with_trezor`.
+        let m = unsafe { &*(h as *const Mutex<Trezor>) };
+        let mut t = m.lock().unwrap_or_else(|p| p.into_inner());
+        t.save(a, &mut JniSink { env, obj: &sink }, now as u64)
+    })
 }
 
 /// A debug recovery import must parse under exactly the same schema as a

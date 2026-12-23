@@ -16,11 +16,13 @@ use std::collections::BTreeSet;
 use aegis_chain::exposure::{
     account_exposure, address_exposures, coins_left_behind, keys_to_record, AccountExposure, CoinAmounts,
 };
+use aegis_chain::payment::{build_payment, BuildError, Payment};
 use aegis_chain::wallet::Snapshot;
 use aegis_check::address::{address, decode_segwit, grouped, Network};
 use aegis_check::backup::{compare, BackupError, Outcome, RecoveryCard};
 use aegis_check::bip32::{p2wpkh_script, Enrollment, Xpub};
-use aegis_check::psbt::{decode, DecodeResult};
+use aegis_check::intake::without_account_xpub;
+use aegis_check::psbt::{decode, non_witness_utxos, DecodeResult};
 use aegis_check::relay::rebuild_bytes;
 use aegis_qr::account::{AccountProgress, AccountScanner, AccountScript, EnrolledAccount};
 use aegis_qr::bbqr::{is_bbqr, BbqrDecoder, BbqrError};
@@ -31,11 +33,14 @@ use aegis_check::rules::{
 };
 use aegis_check::signed::{check_signed, Approved};
 use aegis_check::state::{
-    Confirmed, Error as StateError, External, Method, Setting, State, Status, Store,
+    ApprovalRecord, Confirmed, Error as StateError, External, Method, Setting, State, Status, Store,
 };
 use aegis_check::summary::{summarize, Role, Summary};
 use aegis_check::time::Clocks;
 use aegis_check::tx::{parse_tx, sha256d};
+use aegis_trezor::Plan;
+use std::borrow::Cow;
+
 use serde_json::{json, Value};
 
 use crate::codec::{
@@ -474,18 +479,28 @@ fn summary_json(s: &Summary, relay_error: Option<String>) -> Value {
     })
 }
 
+/// The outputs a signer shows as an address, which the owner compares (§6):
+/// everything but change.
 fn brief(s: &Summary) -> Vec<BriefLine> {
     s.outputs
         .iter()
-        .filter_map(|o| match &o.role {
-            Role::Payee(n) => Some(BriefLine {
-                name: n.clone(),
+        .filter_map(|o| {
+            let name = match &o.role {
+                Role::Payee(n) => n.clone(),
+                Role::SelfOut(i) => format!("To yourself, receive address {i}"),
+                Role::Change(_) | Role::Unknown => return None,
+            };
+            Some(BriefLine {
+                name,
                 sats: o.sats,
                 address: o.address_grouped.clone().unwrap_or_default(),
-            }),
-            _ => None,
+            })
         })
         .collect()
+}
+
+fn brief_json(b: &[BriefLine]) -> Vec<Value> {
+    b.iter().map(|b| json!({"name": b.name, "sats": b.sats, "address": b.address})).collect()
 }
 
 fn hold(reason: &str) -> Value {
@@ -866,6 +881,15 @@ impl App {
 
     // ------------------------------------------------------------ Checks
 
+    /// The PSBT as it is checked and stored: without the enrolled account's
+    /// own `GLOBAL_XPUB` (§5.1#7).
+    fn intake<'a>(&self, psbt: &'a [u8]) -> Cow<'a, [u8]> {
+        match &self.enrollment {
+            Some(e) => without_account_xpub(e, psbt),
+            None => Cow::Borrowed(psbt),
+        }
+    }
+
     /// The summary of a scanned PSBT (§6). Changes nothing.
     pub fn check(
         &self,
@@ -874,6 +898,7 @@ impl App {
         now: u64,
         intended: Option<Intended>,
     ) -> Value {
+        let psbt = &*self.intake(psbt);
         let p = match decoded(psbt) {
             Ok(p) => p,
             Err(v) => return v,
@@ -881,6 +906,7 @@ impl App {
         let left = |ctx: &aegis_check::rules::Context, s: &Summary| {
             let mut v = summary_json(s, None);
             v["left_behind"] = self.left_behind(chain, ctx, &p);
+            v["conflicts"] = json!(self.conflicts(&p));
             v
         };
         let typed = intended.clone();
@@ -955,6 +981,166 @@ impl App {
             })).collect::<Vec<_>>(),
             "note": describe::left_behind(self.enrollment.as_ref().map(|e| e.kind)),
         })
+    }
+
+    // ------------------------------------------------------------ Payments created on the phone (§3.5)
+
+    /// Approvals in force, other than `p`'s own, that spend a coin `p` spends:
+    /// only one of them and `p` can confirm. Information only, as the checker
+    /// decides on `p` alone.
+    fn conflicts(&self, p: &Psbt) -> Vec<Value> {
+        let coins: BTreeSet<_> = p.inputs.iter().map(|i| i.prevout).collect();
+        self.in_force(|a| a.txid != p.txid && a.inputs.iter().any(|i| coins.contains(i)))
+    }
+
+    /// The held and released approvals that `which` picks, as the app lists them.
+    fn in_force(&self, which: impl Fn(&ApprovalRecord) -> bool) -> Vec<Value> {
+        let st = &self.state;
+        let picked = st.approvals.iter().filter(|a| !a.status.settled() && !st.spent.contains(&a.txid) && which(a));
+        picked
+            .map(|a| {
+                let x = self.extras.iter().find(|e| e.txid == a.txid);
+                let paid = a.paid.iter().fold(0u64, |t, (_, sats)| t.saturating_add(*sats));
+                json!({
+                    "txid": txid_display(&a.txid),
+                    "status": codec::status_name(a.status),
+                    "confirmed_at": a.confirmed_at,
+                    "signable": a.status == Status::Released && x.is_some_and(|x| x.approved.is_some()),
+                    "brief": x.map(|x| brief_json(&x.brief)).unwrap_or_default(),
+                    // A transfer to yourself records no debit, so its fee is not known here.
+                    "fee": (paid > 0).then(|| a.debit.saturating_sub(paid)),
+                })
+            })
+            .collect()
+    }
+
+    /// Read a scanned payment request, a BIP 21 URI or a bare address, and find
+    /// its payee. Only an enrolled address can be paid. The amount it asks for
+    /// is a proposal: the owner still enters or confirms it.
+    pub fn pay_request(&self, text: &str) -> Value {
+        let read = || -> R<Value> {
+            let text = text.trim();
+            let (addr, query) = match text.split_once(':') {
+                Some((s, rest)) if s.eq_ignore_ascii_case("bitcoin") => rest.split_once('?').unwrap_or((rest, "")),
+                Some(_) => return Err("This is not a Bitcoin payment request.".into()),
+                None => (text, ""),
+            };
+            let mut sats = None;
+            for (k, v) in query.split('&').filter(|x| !x.is_empty()).map(|x| x.split_once('=').unwrap_or((x, ""))) {
+                let k = k.to_ascii_lowercase();
+                if k == "amount" {
+                    let n = decimal(v, 8).filter(|n| *n > 0).ok_or("The request's amount cannot be read.")?;
+                    if sats.replace(n).is_some() {
+                        return Err("The request has more than one amount.".into());
+                    }
+                } else if k.starts_with("req-") {
+                    // BIP 21: a wallet that does not know it must refuse.
+                    return Err("The request needs something Aegis does not support.".into());
+                }
+            }
+            let script = address_script(self.network(), addr)?;
+            let payee = self.state.payees.iter().find(|e| e.addresses.iter().any(|a| a.script == script)).ok_or(
+                "This address is not in your payee book. Add the payee first. A payment to a new payee waits at least 24 hours.",
+            )?;
+            Ok(json!({
+                "result": "ok",
+                "payee": payee.name,
+                "script": hex(&script),
+                "address": address(self.network(), &script).map(|a| grouped(&a)),
+                "sats": sats,
+            }))
+        };
+        read().unwrap_or_else(|e| json!({"result": "error", "error": e}))
+    }
+
+    /// Build an unsigned payment (§3.5) from `{"payee", "script", "sats",
+    /// "fee_rate": "<sat/vB>", "use_committed", "again"}`. Changes nothing.
+    ///
+    /// The answer is `{"result": "ok", "psbt", "intended"}`, to be checked like
+    /// a scanned one with that instruction; or `{"result": "already",
+    /// "payments"}` when an approval in force already pays the payee or the
+    /// address this amount and `again` is not set, with `same` true only for
+    /// one that is this payment; or `{"result": "error", "error",
+    /// "held_by"}`, where `held_by` lists the payments whose coins would help
+    /// if the owner sets `use_committed`.
+    pub fn build(&self, request: &str, chain: &ChainInput, now: u64) -> Value {
+        let error = |e: &str| json!({"result": "error", "error": e, "held_by": []});
+        let read = || -> R<(Intended, u64, bool, bool)> {
+            let v: Value = serde_json::from_str(request).map_err(|e| e.to_string())?;
+            let flag = |k: &str| v.get(k).and_then(Value::as_bool).ok_or(format!("{k}: not a boolean"));
+            let i = parse_intended(request)?.ok_or("No payment was entered.")?;
+            let rate = v.get("fee_rate").and_then(Value::as_str).and_then(|r| decimal(r, 3)).filter(|r| *r > 0);
+            Ok((i, rate.ok_or("Enter a fee rate in sat/vB, with at most three decimals.")?, flag("use_committed")?, flag("again")?))
+        };
+        let (intended, sat_per_kvb, use_committed, again) = match read() {
+            Ok(x) => x,
+            Err(e) => return error(&e),
+        };
+        let enrolled = |s: &Bytes| {
+            let payee = self.state.payees.iter().find(|e| e.name == intended.payee);
+            payee.is_some_and(|e| e.addresses.iter().any(|a| a.script == *s))
+        };
+        let Some(script) = intended.script.clone().filter(enrolled) else {
+            return error("This address is not in your payee book.");
+        };
+        let same = (intended.payee.clone(), intended.amount);
+        let this = [BriefLine {
+            name: intended.payee.clone(),
+            sats: intended.amount,
+            address: address(self.network(), &script).map(|a| grouped(&a)).unwrap_or_default(),
+        }];
+        // `paid` is a total per name. The address can also have been paid under
+        // another name, or together with the payee's other addresses.
+        let pays = |b: &BriefLine| (b.sats, &b.address) == (this[0].sats, &this[0].address);
+        let mut already = self.in_force(|a| {
+            a.paid.contains(&same) || self.extras.iter().any(|x| x.txid == a.txid && x.brief.iter().any(pays))
+        });
+        if !already.is_empty() && !again {
+            // It is this payment only if it pays this address this amount and
+            // nobody else: the owner may have given up the payee's other one.
+            for p in &mut already {
+                p["same"] = json!(p["brief"] == json!(brief_json(&this)));
+            }
+            return json!({"result": "already", "payments": already});
+        }
+        let Some(snapshot) = self.snapshot(chain).filter(|s| s.synced_at != 0) else {
+            return error(describe::NO_HISTORY);
+        };
+        let account = match self.account(chain.highest_used, Clocks::new(now, chain.chain.mtp)) {
+            Ok(a) => a,
+            Err(e) => return error(&e),
+        };
+        // Spends on chain can end an approval, as at a check.
+        let mut st = self.state.clone();
+        if st.observe_spends(&mut Preview, &chain.spends, Clocks::new(now, chain.chain.mtp)).is_err() {
+            return error("The chain's spends cannot be applied.");
+        }
+        let payment = Payment {
+            script,
+            amount: intended.amount,
+            sat_per_kvb,
+            use_committed,
+            // The limit `signing_qr` applies, less the CBOR head around the PSBT.
+            max_signer_bytes: MAX_MESSAGE_LEN as u64 - 5,
+        };
+        match build_payment(&snapshot, &account, &st, now, &payment, &self.public_keys) {
+            Ok(psbt) => json!({
+                "result": "ok",
+                "psbt": hex(&psbt),
+                "intended": {
+                    "payee": intended.payee, "sats": intended.amount, "script": hex(&payment.script),
+                },
+            }),
+            Err(e) => {
+                let mut v = error(&describe::build_error(&e));
+                if matches!(e, BuildError::Insufficient { committed, .. } if committed > 0) {
+                    // Not a payment whose coins a known transaction already spends.
+                    let gone: BTreeSet<_> = snapshot.txs.iter().flat_map(|t| t.tx.inputs.iter().map(|i| i.prevout)).collect();
+                    v["held_by"] = json!(self.in_force(|a| a.inputs.iter().any(|i| !gone.contains(i))));
+                }
+                v
+            }
+        }
     }
 
     // ------------------------------------------------------------ Exposed keys (§4.6)
@@ -1062,6 +1248,36 @@ impl App {
         self.resume(sink, txid, chain, now, Action::Redisplay)
     }
 
+    /// What a Trezor may ask for while it signs the released payment `id`
+    /// (§3.4), after the checks of [`App::redisplay`]. The approval was
+    /// recorded as exposed when it was released, before this can succeed. The
+    /// error is the answer `redisplay` gives.
+    pub fn trezor_plan<S: Sink>(&mut self, sink: &mut S, id: &str, chain: &ChainInput, now: u64) -> Result<Plan, Value> {
+        let shown = self.redisplay(sink, id, chain, now);
+        if shown["result"] != "show" {
+            return Err(shown);
+        }
+        let txid = txid_parse(id).map_err(|_| hold("Invalid payment ID."))?;
+        let (Some(e), Some(psbt), Some(a)) = (
+            &self.enrollment,
+            self.extras.iter().find(|e| e.txid == txid).map(|e| &e.psbt),
+            self.state.approval(&txid),
+        ) else {
+            return Err(hold("Missing approval data."));
+        };
+        let p = decoded(psbt)?;
+        let ext = self.external(chain, now, a.intended.clone()).map_err(|e| hold(&e))?;
+        // The permission itself, on a copy: `redisplay` returns its bytes only.
+        let permit = match self.state.clone().confirm(&mut Preview, ext.clone(), &p) {
+            Ok(Confirmed::Show(q)) => q,
+            _ => return Err(hold("Payment no longer eligible for this action.")),
+        };
+        let mut previous: Vec<_> = non_witness_utxos(psbt).into_iter().flatten().flatten().collect();
+        previous.extend_from_slice(&chain.txs);
+        Plan::new(permit, &self.state.context(ext, &p), &p, e, self.network(), &previous)
+            .map_err(|e| hold(&format!("This payment cannot be signed with a Trezor: {e:?}")))
+    }
+
     fn resume<S: Sink>(
         &mut self,
         sink: &mut S,
@@ -1116,6 +1332,7 @@ impl App {
         action: Action<'_>,
     ) -> Value {
         let n = self.network();
+        let psbt = &*self.intake(psbt);
         let p = match decoded(psbt) {
             Ok(p) => p,
             Err(v) => return json!({"result": "refused", "decision": v["decision"], "findings": v["findings"]}),
@@ -1284,15 +1501,13 @@ impl App {
         if !saved {
             self.public_keys.truncate(had);
         }
-        json!({
-            "decision": describe::decision_name(c.decision),
-            "tampering": c.findings.iter().any(|f| f.is_tampering()),
-            "findings": c.findings.iter().map(describe::signed).collect::<Vec<_>>(),
-            "tx": c.tx.as_ref().map(|t| hex(t)),
-            // Not a reason to withhold a payment that checks out.
-            "saved": saved,
-            "unsaved_note": (!saved).then_some(describe::KEYS_NOT_RECORDED),
-        })
+        let mut r = describe::signed_report(&c.findings);
+        r["decision"] = json!(describe::decision_name(c.decision));
+        r["tx"] = json!(c.tx.as_ref().map(|t| hex(t)));
+        // Not a reason to withhold a payment that checks out.
+        r["saved"] = json!(saved);
+        r["unsaved_note"] = json!((!saved).then_some(describe::KEYS_NOT_RECORDED));
+        r
     }
 
     // ------------------------------------------------------------ Payee book and rules
@@ -1390,9 +1605,10 @@ impl App {
             (Err(e), _) => return json!({"result": "error", "error": e}),
             (_, None) => return json!({"result": "error", "error": "Enroll an account first."}),
         };
-        let paid: Vec<Bytes> = chain
-            .map(|c| c.chain.used.iter().chain(&c.unconfirmed).cloned().collect())
-            .unwrap_or_default();
+        // An address whose key is on record as public was used, also when the
+        // server no longer lists that (§4.6).
+        let mut paid = self.public_keys.clone();
+        paid.extend(chain.iter().flat_map(|c| c.chain.used.iter().chain(&c.unconfirmed)).cloned());
         let extras = self.extras.clone();
         let rule_now = now.min(chain.map_or(0, |c| c.chain.mtp));
         let r = match self.with_store(sink, rule_now, extras, |st, c| st.give_out(c, &account, &paid, clocks)) {
@@ -1460,6 +1676,7 @@ impl App {
                 "cap": e.cap, "day_cap": e.day_cap, "month_cap": e.month_cap,
                 "addresses": e.addresses.iter().map(|a| json!({
                     "address": address(n, &a.script).map(|x| grouped(&x)),
+                    "script": hex(&a.script),
                     "usable": script_kind(&a.script).standard(),
                     "added_at": a.added_at,
                     "cooling_until": a.added_at.saturating_add(e.cooling_off.max(aegis_check::rules::DAY)),
@@ -1479,7 +1696,7 @@ impl App {
                     "signable": a.status == Status::Released
                         && !st.spent.contains(&a.txid)
                         && x.and_then(|x| x.approved.as_ref()).is_some(),
-                    "brief": x.map(|x| x.brief.iter().map(|b| json!({"name": b.name, "sats": b.sats, "address": b.address})).collect::<Vec<_>>()),
+                    "brief": x.map(|x| brief_json(&x.brief)),
                 })
             }).collect::<Vec<_>>(),
         })
@@ -1497,6 +1714,16 @@ impl App {
             ScriptKind::Other => "other",
         }
     }
+}
+
+/// An unsigned decimal with at most `places` decimals, times 10^`places`.
+fn decimal(s: &str, places: usize) -> Option<u64> {
+    let (whole, part) = s.split_once('.').unwrap_or((s, ""));
+    let digits = |x: &str| x.bytes().all(|b| b.is_ascii_digit());
+    if whole.len() + part.len() == 0 || part.len() > places || !digits(whole) || !digits(part) {
+        return None;
+    }
+    format!("{whole}{part:0<places$}").parse().ok()
 }
 
 /// Parse the app's rule-change JSON.

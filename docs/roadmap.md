@@ -6,7 +6,7 @@ Testnet v0 needs seven locked Lean specifications and a node that does not exist
 
 ```mermaid
 flowchart TD
-    A["1. Admit consensus rules (ARCHITECTURE §8)<br/>Specified, not yet admitted: DomainMerkle, AsertSpec, EmissionSpec<br/>Done: BLAKE3 and SLH-DSA §8(b)<br/>Open PR: CodecSpec #427<br/>No spec on main: ChainSpec, WeightSpec, SpendSpec"]
+    A["1. Admit consensus rules (ARCHITECTURE §8)<br/>Specified, not yet admitted: DomainMerkle, AsertSpec, EmissionSpec, ChainSpec (no genesis)<br/>Done: BLAKE3 and SLH-DSA §8(b)<br/>Open PR: CodecSpec #427<br/>No spec on main: WeightSpec, SpendSpec"]
     B["2. Build crates/node (#86) in slices N0–N4<br/>N0 and N2 done"]
     G1{{"Testnet v0 launch"}}
     C["3. Close the pre-Mainnet gates<br/>Emission sign-off, templates, header MMR,<br/>264-signature benchmark, fuzzing, supply soundness,<br/>reproducible builds, genesis tool"]
@@ -28,7 +28,7 @@ No phase has a date yet, because `crates/node` has no estimate.
 | DomainMerkleSpec (Merkle, tags `0x00`–`0x04`) | #56 | #185, #334 (merged) | Specified, proved (including claimed counts of another depth), vectors in CI. Not yet admitted | Registry entry (§8(a) condition 4) | — |
 | CodecSpec (header, transaction, `n_bits`, 228 B sighash, `0x00`–`0x4F` tags) | #87 | #427, building on #116 | Locked and proved in #427 (15 statements). A prototype codec in `core-types` replays the vectors. Not yet admitted | Merge #427, which needs `spec-lock-approved`; then the registry entry (§8(a) condition 4) | — (critical path) |
 | AsertSpec (timestamps, MTP-11, ASERT-2d, canonical `n_bits`) | #114 (1 of 4) | #254 (merged) | Locked and proved (13 statements with non-vacuity refutations). `core-types` replays all four vector tables (#347, #355). Not yet admitted | Registry entry (§8(a) condition 4) | — |
-| ChainSpec (`W(T)` chainwork, `pow_hash ≤ expand`, genesis) | #114 (2 of 4) | — | No spec on `main`. The Rust chainwork kernel is in `core-types` (#336) | Locked, proved, vectors in CI | Genesis needs CodecSpec |
+| ChainSpec (`W(T)` chainwork, `pow_hash ≤ expand`, fork choice, genesis) | #114 (2 of 4) | #420 | 18 locked statements proved, each with a refuted wrong rule; vectors in CI, replayed against the chainwork kernel in `core-types` (#336). Genesis identity and `prev_hash` linkage are not stated yet. Not yet admitted | Genesis statements; `consensus_spec_files` entry (§8(a) condition 4) | Genesis needs CodecSpec |
 | WeightSpec (1-D block weight, #65) | #114 (3 of 4) | — | No spec on `main`; Testnet v0 uses `extra_sig_weight = (0, 0)` | Locked, proved, vectors in CI | CodecSpec |
 | SpendSpec: all of wave 2 §§4.2–4.4 | #114 (4 of 4) | — | No spec on `main`. Covers coinbase height, `OutPoint` uniqueness, value conservation with `BurnData`, coinbase ≤ subsidy + fees, height locks and 720-block coinbase maturity, and `0x00 SingleSig` key binding with the 228 B sighash. Today's `MonetarySpec.lean` is an abstract prototype without these | Locked, proved, both mandatory negative vectors | CodecSpec |
 | EmissionSpec (`K = 10 y` schedule) | #126, #142 | #422 | Locked and proved (10 statements with refutations). `core-types` replays the 21 anchors in `vectors/emission_vectors.json` and applies a division-free check. Not yet admitted | Registry entries for the spec and the vector file (§8(a) condition 4) | — |
