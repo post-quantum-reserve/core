@@ -237,15 +237,38 @@ pub(crate) fn load_context_with_overrides_and_chain(
     Ok((loaded, chain_res))
 }
 
+/// The approved payment `id` is itself in a block of this sync. Its own change
+/// then counts as used and would read as an unknown output, although nothing is
+/// wrong. Its approval is settled only at six confirmations.
+fn mined(st: &state::State, spends: Option<&SyncedSpends>, id: &Txid) -> bool {
+    st.approval(id).is_some() && spends.is_some_and(|s| s.spends.iter().any(|(_, by, _)| by == id))
+}
+
+const ON_CHAIN: &str = "This payment is already on chain. There is nothing left to sign or confirm.";
+
+fn hold_mined(warning: &str) -> RunOutput {
+    RunOutput {
+        exit_code: EXIT_HOLD,
+        stdout: Vec::new(),
+        stderr: format!("{warning}HOLD: {ON_CHAIN}\n"),
+    }
+}
+
+/// The status word and the sentence of a HOLD that needs no check.
+type Note = (&'static str, &'static str);
+
+/// The context to check `psbt` in. Then, for a payment approved before: why it
+/// needs no check any more, and whether the typed instruction differs from the
+/// recorded one.
 fn effective_context_for_psbt_with_spends(
     loaded: &LoadedContext,
     state_path: Option<&str>,
     allow_rbf_override: Option<bool>,
     synced_spends: Option<&SyncedSpends>,
     psbt: &Psbt,
-) -> Result<(Context, bool), CliError> {
+) -> Result<(Context, Option<Note>, bool), CliError> {
     let Some(sp) = state_path else {
-        return Ok((loaded.ctx.clone(), false));
+        return Ok((loaded.ctx.clone(), None, false));
     };
     let store = JsonStateStore::new(sp, loaded.network);
     let mut st = store.load_or_seed(&loaded.ctx)?;
@@ -264,14 +287,23 @@ fn effective_context_for_psbt_with_spends(
         st.rules.allow_rbf = rbf;
     }
     let ext = stateful_external(loaded, &st)?;
-    // A typed instruction that differs from the recorded one is still checked.
-    let settled = st.spent.contains(&psbt.txid)
-        || st.approval(&psbt.txid).is_some_and(|a| a.status.settled());
-    let same = match (&ext.intended, st.approval(&psbt.txid)) {
-        (Some(t), Some(a)) => a.intended.as_ref() == Some(t),
-        _ => true,
+    let approval = st.approval(&psbt.txid);
+    let done = if st.spent.contains(&psbt.txid) || approval.is_some_and(|a| a.status.settled()) {
+        Some(("already_settled", "This payment is already settled or invalidated on chain. It cannot be confirmed again."))
+    } else if mined(&st, synced_spends, &psbt.txid) {
+        Some(("already_on_chain", ON_CHAIN))
+    } else {
+        None
     };
-    Ok((st.context(ext, psbt), settled && same))
+    // `context` takes the instruction recorded at Confirm. A typed one that
+    // differs is checked instead, as in the app.
+    let typed = ext.intended.clone().filter(|t| approval.is_some_and(|a| a.intended.as_ref() != Some(t)));
+    let differs = typed.is_some();
+    let mut ctx = st.context(ext, psbt);
+    if differs {
+        ctx.intended = typed;
+    }
+    Ok((ctx, done, differs))
 }
 
 fn effective_context_for_psbt(
@@ -281,7 +313,7 @@ fn effective_context_for_psbt(
     psbt: &Psbt,
 ) -> Result<Context, CliError> {
     effective_context_for_psbt_with_spends(loaded, state_path, allow_rbf_override, None, psbt)
-        .map(|(ctx, _)| ctx)
+        .map(|(ctx, ..)| ctx)
 }
 
 /// The context's external inputs for a command that reads `st`. In
@@ -512,30 +544,30 @@ fn run_check(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, C
 
     match decode(&intake(&loaded, &psbt_bytes)) {
         DecodeResult::Ok(psbt) => {
-            let (eff_ctx, settled) = effective_context_for_psbt_with_spends(
+            let (eff_ctx, done, differs) = effective_context_for_psbt_with_spends(
                 &loaded,
                 state_path,
                 overrides.allow_rbf,
                 chain_res.synced_spends.as_ref(),
                 &psbt,
             )?;
-            // Confirm refuses it too, so say so rather than judge it as new:
-            // its reservations may be gone. The app does the same.
-            if settled {
-                let text = render_undecoded(
-                    Decision::Hold,
-                    loaded.network,
-                    "already_settled",
-                    "This payment is already settled or invalidated on chain. It cannot be confirmed again.",
-                    as_json,
-                );
+            let mut summary = summarize(&eff_ctx, &psbt, loaded.network);
+            // Confirm refuses both, so say so rather than judge the payment as
+            // new: its reservations may be gone. The app does the same.
+            let refused = if differs && matches!(summary.decision, Decision::Matched | Decision::Wait) {
+                Some(("already_confirmed", "This payment was already confirmed with a different payee or amount. Check it without --intended, or cancel it first."))
+            } else if differs {
+                None
+            } else {
+                done
+            };
+            if let Some((status, detail)) = refused {
                 return Ok(RunOutput {
                     exit_code: EXIT_HOLD,
-                    stdout: text.into_bytes(),
+                    stdout: render_undecoded(Decision::Hold, loaded.network, status, detail, as_json).into_bytes(),
                     stderr: chain_res.warning,
                 });
             }
-            let mut summary = summarize(&eff_ctx, &psbt, loaded.network);
             if chain_res.unsynced {
                 ensure_stale_finding(&mut summary.findings);
                 summary.decision = rules::verdict(&summary.findings);
@@ -764,6 +796,11 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
     }
 
     let ext = stateful_external(&loaded, &st)?;
+    // Not when something else is typed now: that is still refused.
+    let same = st.approval(&psbt.txid).is_some_and(|a| ext.intended.is_none() || ext.intended == a.intended);
+    if same && mined(&st, chain_res.synced_spends.as_ref(), &psbt.txid) {
+        return Ok(hold_mined(&chain_res.warning));
+    }
 
     // Atomic exposure check: if the payment is an immediate MATCH, ensure the
     // canonical Relay PSBT v0 can actually be rebuilt BEFORE committing debits
@@ -1037,6 +1074,10 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
             state::Error::Store(ce) => ce,
             other => CliError::Config(format!("observe_spends error: {other:?}")),
         })?;
+    }
+
+    if mined(&st, chain_res.synced_spends.as_ref(), &psbt.txid) {
+        return Ok(hold_mined(&chain_res.warning));
     }
 
     let ext = stateful_external(&loaded, &st)?;

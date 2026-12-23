@@ -1423,6 +1423,38 @@ fn a_rescanned_settled_payment_holds_instead_of_matching() {
     assert_eq!(r["tampering"], true, "{r}");
 }
 
+/// From one to five confirmations a payment is not settled yet, but its own
+/// change address is used. That is no sign of a bad computer. An address of a
+/// payment that is not on chain keeps the warning, and so does a wrong amount.
+#[test]
+fn a_mined_payment_scanned_or_shown_again_blames_no_computer() {
+    let (mut app, mut m) = enrolled();
+    let first = one_coin_to(ALICE_SCRIPT, 0, 0, 0);
+    let r = app.confirm(&mut m, &first, &chain(NOW), NOW, None);
+    assert_eq!(r["result"], "show", "{r}");
+    let id = r["txid"].as_str().unwrap().to_string();
+    let DecodeResult::Ok(p) = decode(&first) else { panic!() };
+    let t = NOW + 600;
+    for by in [&id, &txid_display(&[9; 32])] {
+        let coin = p.inputs[0].prevout;
+        let mut c = chain_with(t, "[]", "[]", &json!([{"txid": txid_display(&coin.txid), "vout": coin.vout, "by": by, "n": 1}]).to_string());
+        c.chain.used.push(p.outputs[1].txout.script.clone());
+        let mined = *by == id;
+        let s = app.check(&first, &c, t, None);
+        let want = if mined { json!("HOLD") } else { json!("REJECT") };
+        assert_eq!((&s["decision"], s["tampering"] == true), (&want, !mined), "{s}");
+        assert_eq!(s["findings"].to_string().contains("already on chain"), mined, "{s}");
+        for r in [app.redisplay(&mut m, &id, &c, t), app.confirm(&mut m, &first, &c, t, None)] {
+            assert_eq!((r["result"] == "show", r["tampering"] == true), (false, !mined), "{r}");
+            assert_eq!(r.to_string().contains("already on chain"), mined, "{r}");
+        }
+        let typed = || aegis_jni::app::parse_intended(r#"{"payee":"Alice","sats":40000}"#).unwrap();
+        assert_eq!(app.check(&first, &c, t, typed())["tampering"], true);
+        let r = app.confirm(&mut m, &first, &c, t, typed());
+        assert!(!r.to_string().contains("already on chain"), "{r}");
+    }
+}
+
 #[test]
 fn payee_address_types_and_stored_unusable_entries() {
     // Published vectors: ALICE/BOB (BIP 173 P2WPKH/P2WSH), BIP 350 P2TR, Bitcoin Wiki P2PKH
@@ -2987,12 +3019,26 @@ fn a_payment_whose_change_address_another_approved_payment_used_blames_no_comput
         // Another payment, never approved, gets no such excuse.
         let s = app.check(&one_coin(1, 0, 1), &c, t, None);
         assert_eq!((&s["decision"], &s["tampering"]), (&json!("REJECT"), &json!(true)), "{s}");
+        // Key data for another change address is shown, also when shared.
+        let h = hex(&first);
+        let (right, wrong) = (hex(&origin(1, 0)), hex(&origin(1, 7)));
+        let at = h.rfind(&right).unwrap();
+        let altered = unhex(&format!("{}{wrong}{}", &h[..at], &h[at + right.len()..])).unwrap();
+        let s = app.check(&altered, &c, t, None);
+        assert_eq!((&s["decision"], s["findings"].to_string().contains("does not match your account")), (&json!("REJECT"), shared), "{s}");
         // A cap between the two is not reported as exceeded, one below both is.
-        for (cap, over) in [(40_000, !shared), (31_499, true)] {
-            let set = parse_setting(&format!(r#"{{"kind": "payment_cap", "value": {cap}}}"#)).unwrap();
-            assert_eq!(app.set_rule(&mut m, set, t, t)["result"], "ok");
-            let s = app.check(&first, &c, t, None);
-            assert_eq!(s["findings"].to_string().contains("per-payment cap"), over, "{cap} {s}");
+        // The second payment, 31,500 with its fee, counts for the day and the month.
+        for (kind, text, between, below) in [
+            ("payment_cap", "per-payment cap", 40_000, 31_499),
+            ("day_cap", "your daily cap", 70_000, 62_999),
+            ("month_cap", "your 30-day cap", 70_000, 62_999),
+        ] {
+            for (cap, over) in [(between, !shared), (below, true)] {
+                let set = parse_setting(&format!(r#"{{"kind": "{kind}", "value": {cap}}}"#)).unwrap();
+                assert_eq!(app.set_rule(&mut m, set, t, t)["result"], "ok");
+                let s = app.check(&first, &c, t, None);
+                assert_eq!(s["findings"].to_string().contains(text), over, "{kind} {cap} {s}");
+            }
         }
     }
 }

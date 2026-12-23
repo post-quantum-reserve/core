@@ -1325,6 +1325,19 @@ fn live_observe_spends_reconciles_5_vs_6_confirmations_across_sync_chain_confirm
         .expect("state at 7 confs");
     assert_eq!(st_at_7.approvals[0].status, Status::Voided);
     assert_eq!(st_at_7.approvals[1].status, Status::Released);
+
+    // Payment 2 is mined, one confirmation deep. Its own change is now used on
+    // chain, which is no sign of a bad computer.
+    let mut mined = p2_tx.clone();
+    mined.inputs[0].witness = vec![vec![0x30; 71], vec![0x02; 33]];
+    srv.mine_block(t_base + 800, vec![mined.serialize_no_witness()]);
+    for cmd in ["check", "confirm"] {
+        let args = [cmd, "--context", ctx_s, "--state", state_s, "--electrum", &srv.addr, "--chain-cache", cache_s, "--psbt", p2_s];
+        let (code, out, err) = run_bin(&args, None);
+        let text = format!("{}{err}", String::from_utf8_lossy(&out));
+        assert_eq!((code, text.contains("already on chain")), (3, true), "{cmd}: {text}");
+        assert!(!text.contains("TAMPERING"), "{cmd}: {text}");
+    }
 }
 
 #[test]

@@ -960,17 +960,26 @@ fn a_change_address_used_by_another_approved_payment_raises_no_alert() {
             }
         }
         // Voided by a fee bump with six confirmations, it has no reservation
-        // left. Like the app, check says that it is settled.
+        // left. Like the app, check says that it is settled, also when it was
+        // mined itself. A wrong amount typed for it is still tampering.
         let mut state: Value = serde_json::from_str(&fs::read_to_string(&st).expect("state")).expect("json");
-        for a in state["approvals"].as_array_mut().expect("approvals") {
-            if a["reserved"] == approvals[0]["reserved"] {
-                a["status"] = json!("voided");
-            }
+        for status in ["voided", "mined"] {
+            state["approvals"][0]["status"] = json!(status);
+            fs::write(&st, state.to_string()).expect("write");
+            let (code, text) = run("check", &ctx1, &a, &[]);
+            assert_eq!((code, text.contains("already settled")), (3, true), "{text}");
+            assert!(!text.contains("TAMPERING ALERT:"), "{text}");
+            let (code, text) = run("check", &ctx0, &a, &["--intended", "payee:1"]);
+            assert_eq!((code, text.contains("TAMPERING ALERT:")), (4, true), "{text}");
+            let (code, text) = run("check", &ctx0, &a, &["--intended", "payee:50000"]);
+            assert_eq!((code, text.contains("different payee or amount")), (3, true), "{text}");
         }
+        // Its record gone, the txid stays settled.
+        let id = state["approvals"].as_array_mut().expect("approvals").remove(0)["txid"].clone();
+        state["spent"] = json!([id]);
         fs::write(&st, state.to_string()).expect("write");
         let (code, text) = run("check", &ctx1, &a, &[]);
         assert_eq!((code, text.contains("already settled")), (3, true), "{text}");
-        assert!(!text.contains("TAMPERING ALERT:"), "{text}");
     }
 }
 
