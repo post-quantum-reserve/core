@@ -1,6 +1,7 @@
 //! One emulator process, its two UDP ports, and the owner who reads its screen
 //! and presses its buttons.
 
+use std::io::ErrorKind;
 use std::net::UdpSocket;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -247,6 +248,17 @@ impl Emulator {
         self.debug_in = Inbox::default();
         self.asked = None;
         self.comes_up(limit)
+    }
+
+    /// Whether it runs but has opened neither of its ports. To a phone, a real
+    /// one like that is not attached at all.
+    pub fn is_absent(&mut self) -> bool {
+        let refused = |s: &UdpSocket| {
+            let _ = s.send(b"PINGPING");
+            s.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+            matches!(s.recv(&mut [0; 64]), Err(e) if e.kind() == ErrorKind::ConnectionRefused)
+        };
+        self.child.try_wait().unwrap().is_none() && refused(&self.normal) && refused(&self.debug)
     }
 
     fn comes_up(&mut self, limit: Duration) -> bool {

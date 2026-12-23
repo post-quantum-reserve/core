@@ -19,7 +19,7 @@ The Model One is not covered yet: it takes its PIN on the phone and describes it
 - **Payments**, P2WPKH and P2TR: with change, without change, and to the owner's own receive address. The device shows the right payee and amount and does not show the change. The transaction that comes back is the approved one, with signatures that `aegis-check` accepts.
 - **Stopping a payment** at every prompt, by the owner, by the phone, and by an app that dies. The next payment works each time.
 - **An app that dies while sending.** The device then ignores everything until it is plugged in again, as the brief says.
-- **PIN**: a locked device, a wrong PIN, a cancelled PIN entry.
+- **PIN**: a locked device, a wrong PIN, a cancelled PIN entry, and a device plugged in while locked.
 - **Passphrase** typed on the device: the right one, and a wrong one, which is caught before SignTx.
 - **Backup check**: a match (also locked, and with a passphrase wallet), a valid backup of another seed, one wrong word, a cancel on either side, an interrupted check, and devices whose backup is missing, unfinished or was never made.
 
@@ -33,7 +33,7 @@ The Model One is not covered yet: it takes its PIN on the phone and describes it
 
 Seen on every emulator above, except the last point:
 
-- **Plugged in while locked, it answers nobody** until its PIN is entered on its own screen. The wait for `Event::Connected` then runs out, although nothing is wrong. The app should first ask the owner to unlock the Trezor, and only then to unplug it.
+- **Plugged in while locked, it is not there yet.** The emulator runs, but its ports stay closed until the PIN is entered on its own screen. The test shows only the closed ports: it cannot enter the PIN in that state, and there is no USB here. On a phone, expect no device to be attached yet, so the app should ask the owner to unlock the Trezor. A Trezor that locks later stays reachable and asks for its PIN when needed.
 - **An interrupted backup check stays open on the device**, also after the phone sent Cancel. Another check is refused as `Busy` until the owner ends it there. Payments still work meanwhile.
 - **A P2TR address can take two pages.** Firmware 2.13.2 on the Safe 3 shows most of it, then `...`, and the rest on the next page. The phone should tell the owner to compare both pages.
 

@@ -343,11 +343,10 @@ fn pin(x: &Expected, port: u16) {
     let o = sign(&mut e, &p, &mut |_| Act::No);
     failed(&o, FailureKind::PinCancelled, After::Nothing);
 
-    // Just plugged in, it answers nobody until its PIN is entered.
-    println!(
-        "answers when plugged in locked: {}",
-        e.replug(Duration::from_secs(20))
-    );
+    // Plugged in while locked, it is not there until its PIN is entered. That
+    // can't be done here: its debug port is closed too.
+    assert!(!e.replug(Duration::from_secs(20)));
+    assert!(e.is_absent());
 }
 
 fn passphrase(x: &Expected, port: u16) {
