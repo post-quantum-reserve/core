@@ -75,7 +75,7 @@ fail() {
 declare -A seen_pid=()
 for step in init missing cancel release again rollback recover final; do
     token="$step-$RANDOM$RANDOM-$(date +%s%N)"
-    a shell am force-stop "$package"
+    [[ $step == missing ]] || a shell am force-stop "$package"
     a logcat -c
     # Plain -c leaves the events buffer, so relaunches from earlier steps
     # would show under this one.
