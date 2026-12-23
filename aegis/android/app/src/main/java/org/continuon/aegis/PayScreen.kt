@@ -87,20 +87,20 @@ private fun MainActivity.build(ask: JSONObject): Unit = synced(MainActivity.FRES
 
 private fun JSONObject.with(k: String) = JSONObject(toString()).put(k, true)
 
-/** §3.5: an approval in force already pays this payee this amount. */
+/** §3.5: an approval in force already pays this payee, or this address, this amount. */
 private fun MainActivity.already(ask: JSONObject, payments: JSONArray): Unit = page {
-    val same = (0 until payments.length()).any { payments.getJSONObject(it).getBoolean("same_address") }
-    title(if (same) "You already approved this payment" else "You already approved this amount to another address of ${ask.getString("payee")}")
+    val same = (0 until payments.length()).any { payments.getJSONObject(it).getBoolean("same") }
+    title(if (same) "You already approved this payment" else "You already approved a payment like this one")
     text("${ask.getString("payee")}, ${Ui.sats(ask.getLong("sats"))}. " + (if (same) "If it never reached the network, continue with it instead of paying twice." else "If that payment reached the network, this one pays a second time."), color = Ui.AMBER)
     earlier(payments)
     for (i in 0 until payments.length()) {
         val p = payments.getJSONObject(i)
-        // One to another address stays under Payments and holds, which shows it.
-        if (p.getBoolean("signable") && p.getBoolean("same_address")) button("Show the signing QR from ${Ui.time(p.getLong("confirmed_at"))} again") { reshow(p.getString("txid")) }
+        // Any other payment stays under Payments and holds, which shows it.
+        if (p.getBoolean("signable") && p.getBoolean("same")) button("Show the signing QR from ${Ui.time(p.getLong("confirmed_at"))} again") { reshow(p.getString("txid")) }
     }
     button("Payments and holds") { go { approvals() } }
     gap()
-    button(if (same) "Pay a second time" else "Pay the address I chose") { build(ask.with("again")) }
+    button(if (same) "Pay a second time" else "Make the payment I entered") { build(ask.with("again")) }
 }
 
 private fun MainActivity.notBuilt(ask: JSONObject, r: JSONObject): Unit = page {
@@ -118,11 +118,20 @@ private fun MainActivity.notBuilt(ask: JSONObject, r: JSONObject): Unit = page {
 private fun Ui.earlier(payments: JSONArray) {
     for (i in 0 until payments.length()) {
         val p = payments.getJSONObject(i)
-        val paid = p.getJSONArray("paid")
-        val to = (0 until paid.length()).joinToString { paid.getJSONObject(it).run { "${getString("name")} ${Ui.sats(getLong("sats"))}" } }
-        text("${to.ifEmpty { "A transfer to yourself" }}, ${if (p.getString("status") == "held") "on hold" else "released"}, confirmed by you ${Ui.time(p.getLong("confirmed_at"))}")
-        val at = p.getJSONArray("addresses")
-        for (j in 0 until at.length()) text(at.getString(j), mono = true, size = 13f)
+        val paid = p.getJSONArray("brief")
+        if (paid.length() == 0) text("A transfer to yourself", bold = true)
+        brief(paid)
+        val fee = if (p.isNull("fee")) "" else "Fee ${Ui.sats(p.getLong("fee"))}, "
+        text("$fee${if (p.getString("status") == "held") "on hold" else "released"}, confirmed by you ${Ui.time(p.getLong("confirmed_at"))}")
+    }
+}
+
+/** The payees a payment was approved for, with address and amount. */
+internal fun Ui.brief(paid: JSONArray?) {
+    for (j in 0 until (paid?.length() ?: 0)) {
+        val b = paid!!.getJSONObject(j)
+        text("${b.getString("name")}: ${Ui.sats(b.getLong("sats"))}", bold = true)
+        text(b.getString("address"), mono = true, size = 13f)
     }
 }
 

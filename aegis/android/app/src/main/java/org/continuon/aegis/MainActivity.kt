@@ -538,7 +538,10 @@ class MainActivity : Activity() {
         title(decision)
         val findings = s.optJSONArray("findings") ?: JSONArray()
         for (i in 0 until findings.length()) text(findings.getString(i), color = Ui.decisionColor(decision))
-        if (s.optBoolean("tampering")) {
+        val built = built(intended)
+        if (built && decision == "REJECT") {
+            text("Something changed since this phone built the payment, such as a payee you removed or a change address your wallet used meanwhile. Build it again.", color = Ui.RED)
+        } else if (s.optBoolean("tampering")) {
             text(TAMPERING, color = Ui.RED)
             saveEvidence(psbt, s, "tampering")
         }
@@ -588,9 +591,6 @@ class MainActivity : Activity() {
         }
         text("txid ${s.getString("txid")}", mono = true, size = 11f)
         gap()
-        // Built on this phone (§3.5): the instruction is what the owner entered
-        // for it, and no computer took part. Another amount is another payment.
-        val built = intended.isNotEmpty() && JSONObject(intended).has("script")
         // The intent as typed now, or null with the reason it is not usable.
         var typed: () -> Pair<String?, String?> = { intended to null }
         if (!built) {
@@ -628,6 +628,10 @@ class MainActivity : Activity() {
         button("Not what I intended") { if (built) resetHome() else notIntended(psbt, s) }
     }
 
+    /** Built on this phone (§3.5): the instruction is what the owner entered
+     * for it, and no computer took part. Another amount is another payment. */
+    private fun built(intended: String) = intended.isNotEmpty() && JSONObject(intended).has("script")
+
     private fun intendedField(intended: String, k: String): String =
         if (intended.isEmpty()) "" else JSONObject(intended).opt(k)?.toString() ?: ""
 
@@ -647,7 +651,7 @@ class MainActivity : Activity() {
                 Reminders.scheduleAll(this)
                 reset { held(txid) }
             }
-            "refused" -> refused(r, psbt)
+            "refused" -> if (built(intended)) replace { summary(psbt, intended) } else refused(r, psbt)
             else -> toast(errorText(r, "Not confirmed."))
         }
     }
@@ -721,6 +725,8 @@ class MainActivity : Activity() {
         val list = Aegis.view().optJSONArray("approvals") ?: JSONArray()
         val approval = (0 until list.length()).map { list.getJSONObject(it) }.find { it.getString("txid") == txid }
         ui.brief(approval?.optJSONArray("brief"))
+        // A transfer to yourself records no debit.
+        approval?.getLong("debit")?.takeIf { it > 0 }?.let { ui.text("Total leaving the wallet, with the fee: ${Ui.sats(it)}") }
         val img = ImageView(this)
         ui.add(img, ui.dp(360))
         val d = QrDisplay(img)
@@ -764,15 +770,6 @@ class MainActivity : Activity() {
     }
 
     // ------------------------------------------------------------ Payments and holds (§5.6)
-
-    /** The payees a payment was approved for, with address and amount. */
-    private fun Ui.brief(paid: JSONArray?) {
-        for (j in 0 until (paid?.length() ?: 0)) {
-            val b = paid!!.getJSONObject(j)
-            text("${b.getString("name")}: ${Ui.sats(b.getLong("sats"))}", bold = true)
-            text(b.getString("address"), mono = true, size = 13f)
-        }
-    }
 
     internal fun approvals(): Unit = page {
         val now = Aegis.now()

@@ -1802,7 +1802,9 @@ fn a_payment_built_on_the_phone_is_checked_like_any_other() {
     let r = app.build(&request(50_000, "2", false, true), &c, NOW);
     assert_eq!(r["error"], "The free coins are 10220 sats short of the amount and its fee. 60000 sats more are held back for payments you approved earlier.");
     assert_eq!((r["held_by"].as_array().unwrap().len(), &r["held_by"][0]["txid"]), (1, &first));
-    assert_eq!(r["held_by"][0]["paid"], serde_json::json!([{"name": "Alice", "sats": 50_000}]));
+    // The first payment's fee is the 282 worked out above.
+    let shown = serde_json::json!([{"name": "Alice", "sats": 50_000, "address": "bc1q w508 d6qe jxtd g4y5 r3za rvar y0c5 xw7k v8f3 t4"}]);
+    assert_eq!((&r["held_by"][0]["brief"], &r["held_by"][0]["fee"]), (&shown, &Value::from(282)));
     // An amount below the dust limit fails whichever coins are used.
     assert_eq!(app.build(&request(293, "2", false, false), &c, NOW)["held_by"], serde_json::json!([]));
     // With its coin, and the summary names the payment that would cancel.
@@ -1832,11 +1834,75 @@ fn a_payment_to_the_payees_other_address_is_another_payment() {
     let r = app.confirm_shown(&mut m, &psbt, &c, NOW, aegis_jni::app::parse_intended(&b["intended"].to_string()).unwrap(), Some("MATCH"));
     assert_eq!(r["result"], "show", "{r}");
     // BIP 173's addresses, in groups of four.
-    let first = "bc1q w508 d6qe jxtd g4y5 r3za rvar y0c5 xw7k v8f3 t4";
+    let first = serde_json::json!([{"name": "Alice", "sats": 30_000, "address": "bc1q w508 d6qe jxtd g4y5 r3za rvar y0c5 xw7k v8f3 t4"}]);
     let r = app.build(&request(30_000, "2", false, false), &c, NOW);
-    assert_eq!((&r["result"], &r["payments"][0]["same_address"], &r["payments"][0]["addresses"]), (&Value::from("already"), &Value::from(true), &serde_json::json!([first])));
+    assert_eq!((&r["result"], &r["payments"][0]["same"], &r["payments"][0]["brief"]), (&Value::from("already"), &Value::from(true), &first));
     let r = app.build(&request(30_000, "2", false, false).replace(ALICE_SCRIPT, BOB_SCRIPT), &c, NOW);
-    assert_eq!((&r["result"], &r["payments"][0]["same_address"], &r["payments"][0]["addresses"]), (&Value::from("already"), &Value::from(false), &serde_json::json!([first])));
+    assert_eq!((&r["result"], &r["payments"][0]["same"], &r["payments"][0]["brief"]), (&Value::from("already"), &Value::from(false), &first));
+}
+
+/// A wallet's PSBT over both coins with these payee outputs, 2,000 of fee and
+/// the rest as change to 1/0.
+fn wallet_pays(funding: &Tx, pays: &[(u64, &str)]) -> Vec<u8> {
+    let out = |(value, script): &(u64, &str)| TxOut { value: *value, script: unhex(script).unwrap() };
+    let change = 98_000 - pays.iter().map(|p| p.0).sum::<u64>();
+    let mut t = moving(OutPoint { txid: funding.txid(), vout: 0 }, Vec::new(), &[]);
+    t.inputs.push(TxIn { prevout: OutPoint { txid: funding.txid(), vout: 1 }, ..t.inputs[0].clone() });
+    t.outputs = pays.iter().chain(&[(change, C0.1)]).map(out).collect();
+    let mut p = b"psbt\xff".to_vec();
+    let rec = |p: &mut Vec<u8>, k: &[u8], v: &[u8]| {
+        tx::write_var_bytes(p, k);
+        tx::write_var_bytes(p, v);
+    };
+    rec(&mut p, &[0], &t.serialize_no_witness());
+    p.push(0);
+    for (n, key) in [R0.0, R1.0].iter().enumerate() {
+        let mut coin = Vec::new();
+        tx::write_txout(&mut coin, &funding.outputs[n]);
+        rec(&mut p, &[1], &coin);
+        let (k, v) = bip32(key, 0, n as u32);
+        rec(&mut p, &k, &v);
+        p.push(0);
+    }
+    p.extend(pays.iter().map(|_| 0));
+    let (k, v) = bip32(C0.0, 1, 0);
+    rec(&mut p, &[&[2u8][..], &k[1..]].concat(), &v);
+    p.push(0);
+    p
+}
+
+/// An earlier payment is pointed to when it pays the payee this much in total,
+/// or this address this much. It is this payment only if it pays that address
+/// that amount, under that name, and nobody else.
+#[test]
+fn an_earlier_payment_is_this_one_only_if_it_pays_the_same_and_nothing_else() {
+    let funding = wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0).2;
+    let c = synced_wallet(NOW, &funding);
+    for (pays, answer) in [
+        (&[(30_000, ALICE_SCRIPT)][..], Some(true)),
+        // 30,000 in total, over both of Alice's addresses.
+        (&[(10_000, ALICE_SCRIPT), (20_000, BOB_SCRIPT)], Some(false)),
+        // 30,000 to this address, and more to her other one.
+        (&[(30_000, ALICE_SCRIPT), (5_000, BOB_SCRIPT)], Some(false)),
+        (&[(30_000, BOB_SCRIPT)], Some(false)),
+        (&[(10_000, ALICE_SCRIPT)], None),
+    ] {
+        let (mut app, mut m) = enrolled();
+        app.add_payee(&mut m, "Alice", BOB, Method::Scanned, DAY, NOW - 29 * DAY, NOW - 29 * DAY - 3600, UNUSED);
+        let r = app.confirm_shown(&mut m, &wallet_pays(&funding, pays), &c, NOW, None, Some("MATCH"));
+        assert_eq!(r["result"], "show", "{r}");
+        let r = app.build(&request(30_000, "2", false, false), &c, NOW);
+        assert_eq!(r["payments"][0]["same"].as_bool(), answer, "{pays:?}: {r}");
+        assert!(answer.is_none() || r["payments"][0]["fee"] == 2_000, "{r}");
+    }
+    // The address was enrolled again under another name after it was paid.
+    let (mut app, mut m) = enrolled();
+    let r = app.confirm_shown(&mut m, &wallet_pays(&funding, &[(30_000, ALICE_SCRIPT)]), &c, NOW, None, Some("MATCH"));
+    assert_eq!(r["result"], "show", "{r}");
+    app.remove_payee(&mut m, "Alice", NOW);
+    app.add_payee(&mut m, "Alice Smith", ALICE, Method::Scanned, DAY, NOW, NOW - 3600, UNUSED);
+    let r = app.build(&request(30_000, "2", false, false).replace("Alice", "Alice Smith"), &c, NOW);
+    assert_eq!((&r["result"], &r["payments"][0]["same"]), (&Value::from("already"), &Value::from(false)), "{r}");
 }
 
 /// Which address counts, and which earlier payments are in force: only this

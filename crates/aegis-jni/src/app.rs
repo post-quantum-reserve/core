@@ -489,6 +489,10 @@ fn brief(s: &Summary) -> Vec<BriefLine> {
         .collect()
 }
 
+fn brief_json(b: &[BriefLine]) -> Vec<Value> {
+    b.iter().map(|b| json!({"name": b.name, "sats": b.sats, "address": b.address})).collect()
+}
+
 fn hold(reason: &str) -> Value {
     json!({"result": "refused", "decision": "HOLD", "findings": [reason], "tampering": false})
 }
@@ -976,13 +980,15 @@ impl App {
         picked
             .map(|a| {
                 let x = self.extras.iter().find(|e| e.txid == a.txid);
+                let paid = a.paid.iter().fold(0u64, |t, (_, sats)| t.saturating_add(*sats));
                 json!({
                     "txid": txid_display(&a.txid),
                     "status": codec::status_name(a.status),
                     "confirmed_at": a.confirmed_at,
                     "signable": a.status == Status::Released && x.is_some_and(|x| x.approved.is_some()),
-                    "paid": a.paid.iter().map(|(name, sats)| json!({"name": name, "sats": sats})).collect::<Vec<_>>(),
-                    "addresses": x.map(|x| x.brief.iter().map(|b| b.address.clone()).collect::<Vec<_>>()).unwrap_or_default(),
+                    "brief": x.map(|x| brief_json(&x.brief)).unwrap_or_default(),
+                    // A transfer to yourself records no debit, so its fee is not known here.
+                    "fee": (paid > 0).then(|| a.debit.saturating_sub(paid)),
                 })
             })
             .collect()
@@ -1032,9 +1038,9 @@ impl App {
     ///
     /// The answer is `{"result": "ok", "psbt", "intended"}`, to be checked like
     /// a scanned one with that instruction; or `{"result": "already",
-    /// "payments"}` when an approval in force already pays the payee this
-    /// amount and `again` is not set, with `same_address` false for one that
-    /// pays another of the payee's addresses; or `{"result": "error", "error",
+    /// "payments"}` when an approval in force already pays the payee or the
+    /// address this amount and `again` is not set, with `same` true only for
+    /// one that is this payment; or `{"result": "error", "error",
     /// "held_by"}`, where `held_by` lists the payments whose coins would help
     /// if the owner sets `use_committed`.
     pub fn build(&self, request: &str, chain: &ChainInput, now: u64) -> Value {
@@ -1058,13 +1064,22 @@ impl App {
             return error("This address is not in your payee book.");
         };
         let same = (intended.payee.clone(), intended.amount);
-        let mut already = self.in_force(|a| a.paid.contains(&same));
+        let this = [BriefLine {
+            name: intended.payee.clone(),
+            sats: intended.amount,
+            address: address(self.network(), &script).map(|a| grouped(&a)).unwrap_or_default(),
+        }];
+        // `paid` is a total per name. The address can also have been paid under
+        // another name, or together with the payee's other addresses.
+        let pays = |b: &BriefLine| (b.sats, &b.address) == (this[0].sats, &this[0].address);
+        let mut already = self.in_force(|a| {
+            a.paid.contains(&same) || self.extras.iter().any(|x| x.txid == a.txid && x.brief.iter().any(pays))
+        });
         if !already.is_empty() && !again {
-            // A payee can have several addresses, and the owner may have given
-            // up the one that was paid before: that is not this payment.
-            let to = address(self.network(), &script).map(|a| grouped(&a));
+            // It is this payment only if it pays this address this amount and
+            // nobody else: the owner may have given up the payee's other one.
             for p in &mut already {
-                p["same_address"] = json!(p["addresses"].as_array().is_some_and(|l| l.iter().any(|a| a.as_str() == to.as_deref())));
+                p["same"] = json!(p["brief"] == json!(brief_json(&this)));
             }
             return json!({"result": "already", "payments": already});
         }
@@ -1622,7 +1637,7 @@ impl App {
                     "signable": a.status == Status::Released
                         && !st.spent.contains(&a.txid)
                         && x.and_then(|x| x.approved.as_ref()).is_some(),
-                    "brief": x.map(|x| x.brief.iter().map(|b| json!({"name": b.name, "sats": b.sats, "address": b.address})).collect::<Vec<_>>()),
+                    "brief": x.map(|x| brief_json(&x.brief)),
                 })
             }).collect::<Vec<_>>(),
         })
