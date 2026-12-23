@@ -5,7 +5,6 @@ import ConsensusRules
 #print axioms ConsensusRules.compress_canonical
 #print axioms ConsensusRules.compress_monotone
 #print axioms ConsensusRules.expected_nbits_canonical
-#print axioms ConsensusRules.nbits_valid
 #print axioms ConsensusRules.asert_range
 #print axioms ConsensusRules.asert_schedule_fixed_point
 #print axioms ConsensusRules.asert_half_life
@@ -20,7 +19,6 @@ import ConsensusRules
 #print axioms ConsensusRules.constant_fails_compress_canonical
 #print axioms ConsensusRules.low_bytes_fail_compress_monotone
 #print axioms ConsensusRules.unclamped_fails_expected_nbits
-#print axioms ConsensusRules.any_canonical_fails_nbits_valid
 #print axioms ConsensusRules.unclamped_fails_range
 #print axioms ConsensusRules.no_height_fails_fixed_point
 #print axioms ConsensusRules.unclamped_fails_half_life

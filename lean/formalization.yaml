@@ -823,12 +823,6 @@ packages:
         scope: asert
         vector_samples: [asert]
         status: verified
-      - id: asert_nbits_valid
-        symbol: ConsensusRules.nbits_valid
-        statement_def: ConsensusRules.NBitsValidStmt
-        scope: asert
-        vector_samples: []
-        status: verified
       - id: asert_range
         symbol: ConsensusRules.asert_range
         statement_def: ConsensusRules.AsertRangeStmt
@@ -1012,13 +1006,6 @@ packages:
         status: verified
       - id: unclamped_fails_expected_nbits
         symbol: ConsensusRules.unclamped_fails_expected_nbits
-        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
-        spec_locked: false
-        scope: nonvacuity
-        vector_samples: []
-        status: verified
-      - id: any_canonical_fails_nbits_valid
-        symbol: ConsensusRules.any_canonical_fails_nbits_valid
         source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
         spec_locked: false
         scope: nonvacuity

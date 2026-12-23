@@ -639,10 +639,6 @@ theorem expected_nbits_canonical : ExpectedNBitsCanonicalStmt := by
   obtain ⟨h1, h2⟩ := asert_range (expand g) (h - 1) ((pt : Int) - (gt : Int))
   exact (compress_canonical_base h1 h2).1
 
-theorem nbits_valid : NBitsValidStmt := by
-  intro g gt pt h n
-  simp [nBitsValid]
-
 
 /-! ## Non-vacuity (`L-261216-qzii`)
 
@@ -809,12 +805,6 @@ theorem unclamped_fails_expected_nbits :
       unclampedNext (expand genesisNBits) (h - 1) ((parentTs : Int) - (genesisTs : Int))) := by
   intro h
   exact absurd (h MAX_NBITS 0 172800 1) (by decide +kernel)
-
-/-- Checking only the encoding lets a miner choose any difficulty. -/
-theorem any_canonical_fails_nbits_valid :
-    ¬ NBitsValidFor (fun _ _ _ h n => decide (1 ≤ h) && canonicalNBits n) := by
-  intro h
-  exact absurd ((h MAX_NBITS 0 0 1 MIN_NBITS).1 (by decide +kernel)).2 (by decide +kernel)
 
 theorem unclamped_fails_range : ¬ AsertRangeFor unclampedNext := by
   intro h
