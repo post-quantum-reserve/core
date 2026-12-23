@@ -2409,6 +2409,35 @@ fn a_payment_replaced_on_chain_holds_no_coins_back() {
     assert_eq!(r["result"], "ok", "{r}");
 }
 
+/// The payee's own cap as the app's screen sets it: in force at once, and a
+/// removal waits a day on both clocks and is lost when the cap is saved again.
+#[test]
+fn a_payee_cap_applies_at_once_and_its_removal_waits_a_day() {
+    let (mut app, mut m) = enrolled();
+    let funding = wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0).2;
+    let set = |app: &mut App, m: &mut Mem, v: &str, t: u64| {
+        let r = app.set_rule(m, parse_setting(&format!(r#"{{"kind": "payee_cap", "payee": "Alice", "value": {v}}}"#)).unwrap(), t, t);
+        assert_eq!(r["result"], "ok", "{r}");
+        r["effective_at"].as_u64().unwrap()
+    };
+    let decision = |app: &App, t: u64| {
+        let c = synced_wallet(t, &funding);
+        let b = app.build(&request(30_000, "2", false, false), &c, t);
+        app.check_as(&unhex(b["psbt"].as_str().unwrap()).unwrap(), &c, t, &b["intended"].to_string())["decision"].clone()
+    };
+    let first = decision(&app, NOW);
+    assert_eq!(set(&mut app, &mut m, "29999", NOW), NOW);
+    let capped = decision(&app, NOW);
+    assert_eq!((first, capped), (Value::from("MATCH"), Value::from("WAIT")));
+    assert_eq!(set(&mut app, &mut m, "null", NOW), NOW + DAY);
+    assert_eq!(set(&mut app, &mut m, "29999", NOW), NOW);
+    assert_eq!(app.view(NOW, NOW)["pending"], serde_json::json!([]));
+    assert_eq!(set(&mut app, &mut m, "null", NOW), NOW + DAY);
+    let v = app.view(NOW + DAY - 1, NOW + DAY);
+    assert_eq!((&v["payees"][0]["cap"], &v["pending"][0]["setting"]["payee"]), (&Value::from(29_999), &Value::from("Alice")));
+    assert!(app.view(NOW + DAY, NOW + DAY)["payees"][0]["cap"].is_null());
+}
+
 /// The chain once a transaction paid the change address 1/0 is known.
 fn change_used(now: u64, funding: &Tx) -> aegis_jni::codec::ChainInput {
     let mut c = synced_wallet(now, funding);
