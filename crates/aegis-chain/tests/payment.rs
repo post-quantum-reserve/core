@@ -590,18 +590,125 @@ fn addresses_with_a_promised_coin_come_last() {
     assert!(two.contains(&free));
 }
 
+/// Every reason a coin can stay behind a key that is not public yet: the other
+/// address pays, although it has the larger total. If the key is public, its
+/// address pays, because that exposes nothing new. Each case also shows that
+/// the leftover warning counts that coin.
 #[test]
-fn an_address_with_an_immature_coinbase_coin_comes_last() {
-    let mut w = World::new(ScriptKind::P2wpkh);
-    w.coin(E, 0, 80_000);
+fn an_address_where_any_coin_stays_comes_last() {
     let null = OutPoint {
         txid: [0; 32],
         vout: u32::MAX,
     };
-    w.add(Some(950), &[null], &[(312_500_000, w.script(E, 0))]);
-    let other = w.coin(E, 1, 90_000);
+    let big = 312_500_000;
+    type Setup = fn(&mut World, OutPoint, u64);
+    let cases: [(&str, bool, Setup); 4] = [
+        ("immature reward", false, |w, null, big| {
+            let s = w.script(E, 0);
+            w.add(Some(950), &[null], &[(big, s)]);
+        }),
+        ("unconfirmed", false, |w, _, big| {
+            let s = w.script(E, 0);
+            w.add(None, &[], &[(big, s)]);
+        }),
+        ("earlier payment", false, |w, _, big| {
+            let held = w.coin(E, 0, big);
+            w.approve(Status::Held, vec![held], vec![]);
+        }),
+        // Two listed transactions compete for a coin; the first also spends
+        // the big one, which comes back if the second confirms. That spend has
+        // shown the key.
+        ("replaced spend", true, |w, _, big| {
+            let contested = w.coin(E, 5, 10_000);
+            let coin = w.coin(E, 0, big);
+            w.add(None, &[contested, coin], &[(1, payee())]);
+            w.add(None, &[contested], &[(1, payee())]);
+        }),
+    ];
+    for (name, public, setup) in cases {
+        let mut w = World::new(ScriptKind::P2wpkh);
+        let beside = w.coin(E, 0, 80_000);
+        setup(&mut w, null, big);
+        let r = w.build(50_000, TEN).unwrap();
+        assert_eq!((r.inputs, r.left), (vec![beside], big.into()), "{name}");
+        let other = w.coin(E, 1, 90_000);
+        let r = w.build(50_000, TEN).unwrap();
+        let expected = if public {
+            (vec![beside], big.into())
+        } else {
+            (vec![other], 0)
+        };
+        assert_eq!((r.inputs, r.left), expected, "{name}");
+    }
+
+    // P2TR keys are always public: one input pays, not two.
+    let mut w = World::new(ScriptKind::P2tr);
+    let beside = w.coin(E, 0, 80_000);
+    let s = w.script(E, 0);
+    w.add(None, &[], &[(big, s)]);
+    w.coin(E, 1, 40_000);
+    w.coin(E, 2, 41_000);
     let r = w.build(50_000, TEN).unwrap();
-    assert_eq!((r.inputs, r.left), (vec![other], 0));
+    assert_eq!((r.inputs, r.left), (vec![beside], big.into()));
+
+    // A coin not worth its input costs does not count.
+    let mut w = World::new(ScriptKind::P2wpkh);
+    let beside = w.coin(E, 0, 80_000);
+    w.coin(E, 0, 677);
+    w.coin(E, 1, 90_000);
+    assert_eq!(w.build(50_000, TEN).unwrap().inputs, vec![beside]);
+}
+
+#[test]
+fn leaving_a_coin_goes_before_cancelling_a_payment() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    let beside = w.coin(E, 0, 30_000);
+    let null = OutPoint {
+        txid: [0; 32],
+        vout: u32::MAX,
+    };
+    let s = w.script(E, 0);
+    w.add(Some(950), &[null], &[(1_000_000, s)]);
+    let promised = [w.coin(E, 1, 100_000), w.coin(E, 2, 100_000)];
+    for c in promised {
+        w.approve(Status::Released, vec![c], vec![]);
+    }
+    let mut p = pay(120_000, TEN);
+    p.use_committed = true;
+    // One earlier payment is cancelled, not both.
+    let r = w.checked(w.build_with(&p).unwrap(), 120_000);
+    assert_eq!((r.inputs.len(), r.left), (2, 1_000_000));
+    assert!(r.inputs.contains(&beside));
+    // An address of both kinds is no better than one that only cancels.
+    let s = w.script(E, 1);
+    w.add(None, &[], &[(2_000_000, s)]);
+    // 0/0 now needs two inputs, so only the ranking puts it before 0/1 and 0/2.
+    let second = w.coin(E, 0, 1_000);
+    p.amount = 20_000;
+    let r = w.checked(w.build_with(&p).unwrap(), 20_000);
+    assert_eq!(sorted(r.inputs), sorted(vec![beside, second]));
+}
+
+#[test]
+fn an_address_that_turns_out_not_to_be_needed_is_dropped() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    let free = w.coin(E, 0, 40_000);
+    w.coin(E, 1, 3_000);
+    let null = OutPoint {
+        txid: [0; 32],
+        vout: u32::MAX,
+    };
+    let s = w.script(E, 1);
+    w.add(Some(950), &[null], &[(100_000_000, s)]);
+    let promised = w.coin(E, 2, 45_000);
+    w.approve(Status::Released, vec![promised], vec![]);
+    let mut p = pay(60_000, TEN);
+    assert!(w.build_with(&p).is_err());
+    p.use_committed = true;
+    // 40,000 and 45,000 are enough; 0/1 would leave its reward behind.
+    let r = w.checked(w.build_with(&p).unwrap(), 60_000);
+    assert_eq!(sorted(r.inputs), sorted(vec![free, promised]));
+    assert_eq!((r.fee, r.left), (2_080, 0));
 }
 
 #[test]

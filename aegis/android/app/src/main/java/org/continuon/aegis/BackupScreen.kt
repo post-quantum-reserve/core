@@ -17,12 +17,14 @@ internal fun MainActivity.backup(): Unit = page {
     text("Does your written backup restore this account? Test it on a second signer.")
     text("Never type your recovery words into this phone or any other. Aegis never asks for them. Anyone who does is a scammer.", bold = true, color = Ui.RED)
     text("Never erase your only working signer for this test.", bold = true, color = Ui.RED)
-    val last = v.optJSONObject("backup")
+    val unsaved = Aegis.unsavedCheck()
+    val last = unsaved ?: v.optJSONObject("backup")
     if (last == null) {
         text("Last check: none for this account.")
     } else {
         val passed = last.getBoolean("passed")
         text("Last check: ${if (passed) "passed" else "failed"}, ${Ui.time(last.getLong("at"))}, with a spare signer.", bold = true, color = if (passed) Ui.GREEN else Ui.RED)
+        if (unsaved != null) text(UNSAVED, color = Ui.RED)
         text(last.getString("advice"), size = 13f)
     }
     gap()
@@ -33,14 +35,19 @@ internal fun MainActivity.backup(): Unit = page {
     button("Recovery card") { go { card() } }
 }
 
-internal fun MainActivity.backupResult(r: JSONObject): Unit = page {
+private const val UNSAVED = "This result could not be saved on the phone."
+
+internal fun MainActivity.backupResult(r: JSONObject) {
+    kept = { backupResult(r) }
     val passed = r.getBoolean("passed")
-    title(if (passed) "The accounts match" else "The accounts do not match")
-    val d = r.getJSONArray("differences")
-    for (i in 0 until d.length()) text(d.getString(i), color = Ui.RED)
-    text(r.getString("advice"), color = if (passed) Ui.AMBER else Ui.RED)
-    if (!r.getBoolean("saved")) text("This result could not be saved on the phone.", color = Ui.RED)
-    button("Home") { resetHome() }
+    page {
+        title(if (passed) "The accounts match" else "The accounts do not match")
+        val d = r.getJSONArray("differences")
+        for (i in 0 until d.length()) text(d.getString(i), color = Ui.RED)
+        text(r.getString("advice"), color = if (passed) Ui.AMBER else Ui.RED)
+        if (!r.getBoolean("saved")) text(UNSAVED, color = Ui.RED)
+        button("Home") { resetHome() }
+    }
 }
 
 private fun MainActivity.card(): Unit = page {

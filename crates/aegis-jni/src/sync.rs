@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use crate::app::parse_descriptor;
 use crate::codec::{
     account_tag, chain_encode, network_name, network_parse, str_of, u64_of, ChainOrigin,
-    EnrollRecord, R,
+    EnrollRecord, WalletPart, R,
 };
 
 /// What the platform side provides for one sync.
@@ -256,9 +256,9 @@ pub fn sync<L: Link>(
         }
         cs.sync(&mut srv, now).map_err(|e| explain(&e))?;
         let s = cs.snapshot();
-        // Confirmed ones only: an unconfirmed one costs a server nothing to make
+        // Confirmed ones only, for the checks: an unconfirmed one costs a server nothing to make
         // up, and a coin it funds needs its previous transaction in the PSBT
-        // anyway (§5.1#2).
+        // anyway (§5.1#2). `wallet` has the others, for §4.6.
         let txs: Vec<&[u8]> = s.txs.iter().filter(|t| t.height.is_some()).map(|t| t.raw.as_slice()).collect();
         let unconfirmed: Vec<&[u8]> = s.used.iter().filter(|u| !u.confirmed).map(|u| u.script.as_slice()).collect();
         let origin = ChainOrigin {
@@ -269,9 +269,10 @@ pub fn sync<L: Link>(
         let spends = s.spends();
         // The JSON is at least this long. Building it takes several times its
         // size in memory, so what cannot fit is refused first.
+        let wallet = WalletPart::of(s);
         let entries = state.utxos.len() + state.confirmations.len() + spends.len();
-        let least = entries * MIN_ENTRY + 2 * txs.iter().map(|t| t.len()).sum::<usize>();
-        let chain = (least <= MAX_SNAPSHOT).then(|| chain_encode(&state, &spends, s.highest_used, &txs, &unconfirmed, &origin));
+        let least = entries * MIN_ENTRY + 2 * s.txs.iter().map(|t| t.raw.len()).sum::<usize>();
+        let chain = (least <= MAX_SNAPSHOT).then(|| chain_encode(&state, &spends, s.highest_used, &txs, &unconfirmed, &wallet, &origin));
         // Before the store is kept, so another server can start without these blocks.
         let Some(chain) = chain.filter(|c| c.to_string().len() <= MAX_SNAPSHOT) else {
             return Err(explain(&Error::TooMuchData));

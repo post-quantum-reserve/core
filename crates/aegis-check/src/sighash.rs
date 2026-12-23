@@ -60,8 +60,8 @@ pub fn bip143(
     };
     let hash_outputs = if base != SINGLE && base != NONE {
         sha256d(&outputs(&tx.outputs))
-    } else if base == SINGLE && index < tx.outputs.len() {
-        sha256d(&outputs(&tx.outputs[index..index + 1]))
+    } else if let (SINGLE, Some(o)) = (base, tx.outputs.get(index)) {
+        sha256d(&outputs(core::slice::from_ref(o)))
     } else {
         zero
     };
@@ -127,7 +127,7 @@ pub fn bip341_message(tx: &Tx, index: usize, spent: &[TxOut], hash_type: u8) -> 
     if acp {
         m.extend_from_slice(&input.prevout.txid);
         m.extend_from_slice(&input.prevout.vout.to_le_bytes());
-        write_txout(&mut m, &spent[index]);
+        write_txout(&mut m, spent.get(index)?);
         m.extend_from_slice(&input.sequence.to_le_bytes());
     } else {
         m.extend_from_slice(&(index as u32).to_le_bytes());

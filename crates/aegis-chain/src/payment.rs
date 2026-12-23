@@ -12,9 +12,13 @@
 //! that are worth more than their own input costs at the chosen fee rate.
 //! Coinbase outputs need 100 confirmations. Coins that an earlier approval
 //! still in force would spend are left alone unless the owner asks for them,
-//! because spending them would cancel that payment. An address holding such a
-//! coin, or a coinbase coin that cannot be spent yet, comes after the others.
-//! It can still go first when a limit stops the others being spent whole.
+//! because spending them would cancel that payment. An address whose
+//! key is not public yet and on which any coin worth spending would stay
+//! behind, for whatever reason, comes after the others, and one whose coin
+//! would cancel a payment comes last. Either can still go first when a limit
+//! stops the others being spent whole. If the key is already public (always so
+//! for P2TR), spending from the address exposes nothing new, so a coin that
+//! stays behind does not move it back.
 //!
 //! **How many.** Every such coin on an address or none, so that none stays
 //! behind a key this payment exposes (§4.6):
@@ -27,7 +31,7 @@
 //!    the payment, plus as many others on the same addresses as fit.
 //!
 //! Coins left on an address by step 3, by an earlier approval or because they
-//! cannot be spent yet are shown in the summary.
+//! cannot be spent yet (unconfirmed or immature) are shown in the summary.
 //!
 //! The search is not exhaustive: close to a limit it can refuse a payment that
 //! some other mix of coins would allow. It never exceeds a limit to avoid that.
@@ -45,7 +49,7 @@ use aegis_check::state::State;
 use aegis_check::time::Clocks;
 use aegis_check::tx::{write_txout, Tx, TxIn};
 
-use crate::exposure::address_exposures;
+use crate::exposure::{address_exposures, coins_remaining};
 use crate::wallet::Snapshot;
 
 /// Confirmations a coinbase output needs before the next block can spend it.
@@ -249,15 +253,25 @@ impl Terms<'_> {
     }
 }
 
+/// What spending an address's usable coins would cost besides the fee, best
+/// first.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Cost {
+    Nothing,
+    /// A coin worth spending stays behind the key this exposes.
+    LeavesCoin,
+    /// An earlier payment can no longer confirm.
+    CancelsPayment,
+}
+
 /// The coins a payment can draw on.
 struct Usable<'a> {
     /// Confirmed, unspent and worth their input costs.
     coins: Vec<Coin<'a>>,
     /// Value left out because an earlier approval would spend it.
     held_back: Amount,
-    /// Addresses with a coin that an earlier approval would spend, whether
-    /// left out or not, or with a coinbase coin that cannot be spent yet.
-    promised: BTreeSet<&'a [u8]>,
+    /// Addresses that cost more than [`Cost::Nothing`].
+    costs: BTreeMap<&'a [u8], Cost>,
 }
 
 /// `committed` holds the inputs of the approvals in force.
@@ -277,7 +291,7 @@ fn usable<'a>(
     let mut found = Usable {
         coins: Vec::new(),
         held_back: 0,
-        promised: BTreeSet::new(),
+        costs: BTreeMap::new(),
     };
     for t in &snapshot.txs {
         // Unconfirmed: the server's word only (§5.5).
@@ -287,7 +301,9 @@ fn usable<'a>(
             t.tx.inputs
                 .iter()
                 .any(|i| i.prevout.txid == [0; 32] && i.prevout.vout == u32::MAX);
-        let immature = coinbase && confirmations < COINBASE_MATURITY;
+        if coinbase && confirmations < COINBASE_MATURITY {
+            continue;
+        }
         let prev_bytes = t.tx.serialize_no_witness().len() as u64;
         for (vout, out) in (0u32..).zip(&t.tx.outputs) {
             let outpoint = OutPoint { txid: t.txid, vout };
@@ -297,22 +313,26 @@ fn usable<'a>(
             {
                 continue;
             }
-            if immature {
-                found.promised.insert(&out.script);
-                continue;
-            }
             if committed.contains(&outpoint) {
-                found.promised.insert(&out.script);
                 if !use_committed {
                     found.held_back += out.value as Amount;
                     continue;
                 }
+                found.costs.insert(&out.script, Cost::CancelsPayment);
             }
             found.coins.push(Coin {
                 outpoint,
                 out,
                 prev_bytes,
             });
+        }
+    }
+    // Whatever the reason a coin above was skipped, the leftover warning would
+    // show it: rank its address by the same list.
+    let taken: BTreeSet<OutPoint> = found.coins.iter().map(|c| c.outpoint).collect();
+    for (_, out) in coins_remaining(snapshot, &taken) {
+        if terms.worthwhile(out.value) {
+            found.costs.entry(&out.script).or_insert(Cost::LeavesCoin);
         }
     }
     found
@@ -327,7 +347,7 @@ fn select<'a>(
     let Usable {
         mut coins,
         held_back,
-        promised,
+        costs,
     } = usable;
     // Every coin here adds more than it costs, so if all of them fall short,
     // no selection can pay. (Rounding and a longer input count can make that
@@ -356,11 +376,17 @@ fn select<'a>(
         Ok((kept, change))
     };
 
-    // Steps 1 and 2 without the addresses that hold a promised coin, then with.
+    // Steps 1 and 2 with the addresses that cost nothing, then adding those that
+    // leave a coin, then those that cancel a payment.
     let mut order: Vec<(&[u8], Sum)> = by_address.into_iter().collect();
-    order.sort_by_key(|(script, s)| (promised.contains(script), Reverse(s.value)));
-    let free = order.partition_point(|(script, _)| !promised.contains(script));
-    for candidates in [&order[..free], &order[..]] {
+    let cost = |script: &[u8]| match costs.get(script) {
+        // Spending from it exposes nothing new.
+        Some(Cost::LeavesCoin) if public.contains(script) => Cost::Nothing,
+        cost => cost.copied().unwrap_or(Cost::Nothing),
+    };
+    order.sort_by_key(|(script, s)| (cost(script), Reverse(s.value)));
+    for most in [Cost::Nothing, Cost::LeavesCoin, Cost::CancelsPayment] {
+        let candidates = &order[..order.partition_point(|(script, _)| cost(script) <= most)];
         // 1. One whole address.
         let single = candidates
             .iter()
@@ -380,7 +406,19 @@ fn select<'a>(
             }
             total = next;
             chosen.insert(script);
-            if let Ok(change) = terms.settle(total) {
+            if let Ok(mut change) = terms.settle(total) {
+                // Drop addresses that cost something and are not needed after
+                // all, the worst first.
+                for (script, _) in candidates.iter().rev() {
+                    if cost(script) == Cost::Nothing || !chosen.remove(script) {
+                        continue;
+                    }
+                    let kept = candidates.iter().filter(|(s, _)| chosen.contains(s));
+                    match terms.settle(kept.fold(Sum::default(), |t, (_, s)| t.plus(*s))) {
+                        Ok(settled) => change = settled,
+                        Err(_) => _ = chosen.insert(script),
+                    }
+                }
                 return whole(&chosen, change, coins);
             }
         }
@@ -502,7 +540,7 @@ pub fn build_payment(
         payment.use_committed,
         &terms,
     );
-    let exposures = address_exposures(snapshot);
+    let exposures = address_exposures(snapshot, &[]);
     let public: BTreeSet<&[u8]> = exposures
         .iter()
         .filter(|a| a.key_is_public)

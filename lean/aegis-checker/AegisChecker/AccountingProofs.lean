@@ -2127,24 +2127,35 @@ def runSetAnything : Runner := fun store st op =>
   match op with
   | .setRule s clocks => finishSetRule store st s clocks
   | _ => stepOp store st op
-/-- Says that an address was added to a payee nobody enrolled. -/
-def runAddToNobody : Runner := fun store st op =>
+/-- Adds an address without looking for the payee. -/
+def runAddUnchecked : Runner := fun store st op =>
   match op with
-  | .addAddress _ _ _ _ clocks => (st.settled clocks, .ok)
+  | .addAddress acc name script _ clocks =>
+    if (st.settled clocks).payees.any (fun e => e.name == name) then stepOp store st op
+    else match checkNewScript (st.settled clocks) acc script, clocks.date? with
+      | none, some _ => commitWith store st (st.settled clocks) .ok
+      | _, _ => (st, .err .unknownPayee)
   | _ => stepOp store st op
-/-- Says that a payee nobody enrolled was removed. -/
-def runRemoveNobody : Runner := fun store st op =>
+/-- Removes a payee without looking for it first. -/
+def runRemoveUnchecked : Runner := fun store st op =>
   match op with
   | .removePayee name =>
-    if st.payees.any (fun e => e.name == name) then stepOp store st op else (st, .cancelled [])
+    if st.payees.any (fun e => e.name == name) then stepOp store st op
+    else
+      let ends (a : ApprovalRecord) : Bool :=
+        a.status == .held && a.paid.any (fun q => q.1 == name)
+      commitWith store st
+        { st with pending := st.pending.filter (fun q => q.2.payee? != some name)
+                  approvals := st.approvals.filter (fun a => !ends a) }
+        (.cancelled ((st.approvals.filter ends).map ApprovalRecord.txid))
   | _ => stepOp store st op
 /-- Says that a held payment is still held without comparing its amounts. -/
-def runKeepChangedHold : Runner := fun store st op =>
+def runKeepUnchecked : Runner := fun store st op =>
   match op with
   | .confirm ext p =>
     match st.approval? p.txid with
     | some a =>
-      if a.status == .held then
+      if a.status == .held && sameIntent st p.txid ext.intended then
         (st, .held p.txid (st.releaseTime (st.context ext p) p.txid))
       else stepOp store st op
     | none => stepOp store st op
@@ -2315,7 +2326,7 @@ theorem set_anything_refuted : ¬ OperationEffectsFor runSetAnything := by
     cases hout.symm.trans he
   · exact absurd (hw _ _ rfl) (by decide)
 
-theorem add_to_nobody_refuted : ¬ OperationEffectsFor runAddToNobody := by
+theorem add_to_nobody_refuted : ¬ OperationEffectsFor runAddUnchecked := by
   intro h
   rcases h.1 (State.init rules)
       (.addAddress wAccount "nobody" (0x00 :: 0x14 :: List.replicate 20 0xAA) .scanned ⟨now, now⟩)
@@ -2324,7 +2335,7 @@ theorem add_to_nobody_refuted : ¬ OperationEffectsFor runAddToNobody := by
   · cases he
   · cases he
 
-theorem remove_nobody_refuted : ¬ OperationEffectsFor runRemoveNobody := by
+theorem remove_nobody_refuted : ¬ OperationEffectsFor runRemoveUnchecked := by
   intro h
   rcases h.1 (State.init rules) (.removePayee "nobody") _ _
       (by refine ⟨List.nodup_nil, List.nodup_nil, ?_, ?_⟩ <;> (intro a ha; cases ha)) rfl with
@@ -2332,7 +2343,7 @@ theorem remove_nobody_refuted : ¬ OperationEffectsFor runRemoveNobody := by
   · cases he
   · cases he
 
-theorem keep_changed_hold_refuted : ¬ OperationEffectsFor runKeepChangedHold := by
+theorem keep_changed_hold_refuted : ¬ OperationEffectsFor runKeepUnchecked := by
   intro h
   let a : ApprovalRecord :=
     { heldRecord with
@@ -2345,9 +2356,9 @@ theorem keep_changed_hold_refuted : ¬ OperationEffectsFor runKeepChangedHold :=
     · exact List.not_mem_nil
     · rw [List.mem_singleton.mp hb]; exact fun _ => ⟨_, rfl, rfl, rfl⟩
   have hex : st.approval? baseline.txid = some a := by simp [st, a, State.approval?]
-  have hrun : runKeepChangedHold .commitOk st (.confirm baseExt baseline) =
+  have hrun : runKeepUnchecked .commitOk st (.confirm baseExt baseline) =
       (st, .held baseline.txid (st.releaseTime (st.context baseExt baseline) baseline.txid)) := by
-    simp only [runKeepChangedHold, hex]; rfl
+    simp only [runKeepUnchecked, hex, sameIntent]; rfl
   rcases h.1 st (.confirm baseExt baseline) _ _ hwf hrun with ⟨e, he, -⟩ | h
   · cases he
   · simp only [Effect, hex] at h
@@ -2591,9 +2602,9 @@ theorem accounting_statements_nonvacuous :
     ¬ OperationEffectsFor runIgnoreInstruction ∧
     ¬ OperationEffectsFor runReverseTombstones ∧
     ¬ OperationEffectsFor runSetAnything ∧
-    ¬ OperationEffectsFor runAddToNobody ∧
-    ¬ OperationEffectsFor runRemoveNobody ∧
-    ¬ OperationEffectsFor runKeepChangedHold ∧
+    ¬ OperationEffectsFor runAddUnchecked ∧
+    ¬ OperationEffectsFor runRemoveUnchecked ∧
+    ¬ OperationEffectsFor runKeepUnchecked ∧
     ¬ ProtectionsFor withoutLoosening ∧
     ¬ ProtectionsFor withEverythingDue ∧
     ¬ ProtectionsFor withoutReplacing ∧

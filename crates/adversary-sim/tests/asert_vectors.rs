@@ -4,8 +4,9 @@
 //! spec-locked `AsertSpec.lean` (`asertNextTarget`, wave2 spec v5.4 §3.3.1).
 //! This checks sample parity with the non-consensus prototype
 //! `adversary_sim::a2_partition::asert_next_target_u256`. It is not a proof of
-//! equivalence, and the consensus mirror (`crates/core-types`, #86) still has
-//! to replay the same file.
+//! equivalence. The consensus mirror (`core_types::asert` and
+//! `core_types::timestamps`, #86) replays the same file in
+//! `crates/core-types/tests/`.
 
 use adversary_sim::a2_partition::{asert_next_target_u256, U256};
 
