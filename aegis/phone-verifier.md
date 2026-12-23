@@ -131,7 +131,7 @@ The phone refuses a model it does not know and firmware below the minimum set fo
 
 ### 3.5 Payments created on the phone
 
-We have found no documented way to export an unsigned payment from Trezor Suite. So version 1 also lets the owner create a payment on the phone, with either kind of signer. Nothing here is built yet.
+We have found no documented way to export an unsigned payment from Trezor Suite. So version 1 also lets the owner create a payment on the phone, with either kind of signer. The builder in step 2 exists as a library ([payment.rs](../crates/aegis-chain/src/payment.rs)); the screens and the broadcast step are not built yet.
 
 1. The owner picks an enrolled payee, or scans a BIP 21 request whose address is enrolled, and enters the amount. This is always an **intended payment** (§5.2): the transaction must pay exactly that payee exactly that amount. The one other thing the phone builds, a move (§4.6), pays no payee, so it carries no intended payment. It must have exactly one output, a self output.
 2. The builder selects coins, sets the fee and picks a fresh change address. It uses only confirmed coins whose previous transaction and inclusion proof the phone has verified (§5.5). When it spends from an address it spends every such coin on that address that is worth more than its own input costs at the chosen fee rate, so that none stays behind an exposed key (§4.6). If the fee cap prevents that, it spends fewer and the summary shows the warning in §4.6. It never picks an address the owner has given out for receiving (§4.4) as a destination.
