@@ -352,32 +352,33 @@ fn select<'a>(
         Ok((kept, change))
     };
 
-    // 1. One whole address.
-    let single = by_address
-        .iter()
-        .filter_map(|(script, s)| terms.settle(*s).ok().map(|change| (*script, *s, change)))
-        .min_by_key(|(script, s, _)| {
-            let promised = promised.contains(script);
-            (promised, s.count, !public.contains(script), s.value)
-        });
-    if let Some((script, _, change)) = single {
-        return whole(&BTreeSet::from([script]), change, coins);
-    }
-
-    // 2. Whole addresses, largest first, passing over any that would not fit.
+    // Steps 1 and 2 without the addresses that hold a promised coin, then with.
     let mut order: Vec<(&[u8], Sum)> = by_address.into_iter().collect();
     order.sort_by_key(|(script, s)| (promised.contains(script), Reverse(s.value)));
-    let mut chosen: BTreeSet<&[u8]> = BTreeSet::new();
-    let mut total = Sum::default();
-    for (script, s) in order {
-        let next = total.plus(s);
-        if !terms.fits(next, false) {
-            continue;
+    let free = order.partition_point(|(script, _)| !promised.contains(script));
+    for candidates in [&order[..free], &order[..]] {
+        // 1. One whole address.
+        let single = candidates
+            .iter()
+            .filter_map(|(script, s)| terms.settle(*s).ok().map(|change| (*script, *s, change)))
+            .min_by_key(|(script, s, _)| (s.count, !public.contains(script), s.value));
+        if let Some((script, _, change)) = single {
+            return whole(&BTreeSet::from([script]), change, coins);
         }
-        total = next;
-        chosen.insert(script);
-        if let Ok(change) = terms.settle(total) {
-            return whole(&chosen, change, coins);
+
+        // 2. Whole addresses, largest first, passing over any that would not fit.
+        let mut chosen: BTreeSet<&[u8]> = BTreeSet::new();
+        let mut total = Sum::default();
+        for (script, s) in candidates {
+            let next = total.plus(*s);
+            if !terms.fits(next, false) {
+                continue;
+            }
+            total = next;
+            chosen.insert(script);
+            if let Ok(change) = terms.settle(total) {
+                return whole(&chosen, change, coins);
+            }
         }
     }
 

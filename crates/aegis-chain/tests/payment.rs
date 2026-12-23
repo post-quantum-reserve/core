@@ -563,6 +563,15 @@ fn addresses_with_a_promised_coin_come_last() {
     assert_eq!(sorted(r.inputs), sorted(vec![beside, free, more]));
     assert_eq!(r.left, 1_000_000);
 
+    // Also when 0/0 could pay alone and the others only together (Codex, #411).
+    let mut w = World::new(ScriptKind::P2wpkh);
+    let held = w.coin(E, 0, 1_000_000);
+    w.coin(E, 0, 150_000);
+    let pair = vec![w.coin(E, 1, 80_000), w.coin(E, 2, 80_000)];
+    w.approve(Status::Held, vec![held], vec![]);
+    let r = w.build(120_000, TEN).unwrap();
+    assert_eq!((sorted(r.inputs), r.fee, r.left), (sorted(pair), 2_080, 0));
+
     // With `use_committed`, no more earlier payments are cancelled than needed.
     let mut w = World::new(ScriptKind::P2wpkh);
     let free = w.coin(E, 0, 60_000);
