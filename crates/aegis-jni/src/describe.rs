@@ -2,7 +2,7 @@
 //! and the evidence (§5.6, §7). Amounts and addresses come from the finding
 //! itself; nothing is looked up from the wallet.
 
-use aegis_chain::payment::BuildError;
+use aegis_chain::payment::{BuildError, MoveError};
 use aegis_check::address::{address, grouped, Network};
 use aegis_check::backup::{path_text, Difference};
 use aegis_check::bip32::Enrollment;
@@ -172,6 +172,23 @@ pub fn exposure(kind: ScriptKind) -> &'static str {
         _ => "An address hides its public key until you first spend from it. Coins that stay on that address, or arrive later, no longer have that protection.",
     }
 }
+
+/// Why the phone built no move (§4.6).
+pub fn move_error(e: &MoveError) -> String {
+    match e {
+        MoveError::UnsupportedAccount => "Only an account with addresses that hide their key can move coins this way.".into(),
+        MoveError::KeyNotPublic => "The phone does not know this address's key to be public. Moving its coins would only make it public.".into(),
+        MoveError::NoFeeRate => "Enter a fee rate above zero.".into(),
+        MoveError::FeeRateOverCap { cap } => format!("The fee rate is above your cap of {cap} sat/vB."),
+        MoveError::NothingWorthMoving { committed: 0 } => "No confirmed coin here is worth moving at this fee rate: the fee would use it up. Coins that are not confirmed yet cannot move.".into(),
+        MoveError::NothingWorthMoving { committed } => format!("Nothing here can move at this fee rate without coins that are held back: {committed} sats are for payments you approved earlier."),
+        MoveError::OverFeeOrSizeLimit => "These coins cannot move within your fee cap and the size a signer can take. Try a lower fee rate.".into(),
+        MoveError::NoFreshReceive => "The phone has no new receive address to move the coins to. Every one in reach is used, reserved or was given out before.".into(),
+    }
+}
+
+pub const MOVE_ADDRESS_TAKEN: &str = "The new address was given out for receiving, or its key became public, after the phone built this move. Go back and build the move again.";
+pub const NOT_A_MOVE: &str = "This is not a move to one new address of yours. Go back and build the move again.";
 
 pub const SINGLE_WAY: &str = "Each address has a single way to spend, your account's key: the phone derived it with no script path.";
 
