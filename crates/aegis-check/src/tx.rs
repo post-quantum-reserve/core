@@ -63,26 +63,25 @@ impl<'a> Reader<'a> {
         Ok(s)
     }
 
+    fn array<const N: usize>(&mut self) -> Result<[u8; N], ParseError> {
+        self.take(N)?.try_into().map_err(|_| ParseError::Truncated)
+    }
+
     pub fn u8(&mut self) -> Result<u8, ParseError> {
-        Ok(self.take(1)?[0])
+        let [b] = self.array()?;
+        Ok(b)
     }
 
     pub fn u32(&mut self) -> Result<u32, ParseError> {
-        let b = self.take(4)?;
-        Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        Ok(u32::from_le_bytes(self.array()?))
     }
 
     pub fn u64(&mut self) -> Result<u64, ParseError> {
-        let b = self.take(8)?;
-        let mut a = [0u8; 8];
-        a.copy_from_slice(b);
-        Ok(u64::from_le_bytes(a))
+        Ok(u64::from_le_bytes(self.array()?))
     }
 
     pub fn array32(&mut self) -> Result<[u8; 32], ParseError> {
-        let mut a = [0u8; 32];
-        a.copy_from_slice(self.take(32)?);
-        Ok(a)
+        self.array()
     }
 
     /// A minimally encoded CompactSize.
@@ -216,19 +215,23 @@ impl Tx {
     pub fn serialize_no_witness(&self) -> Vec<u8> {
         let mut out = Vec::new();
         out.extend_from_slice(&self.version.to_le_bytes());
-        write_compact(&mut out, self.inputs.len() as u64);
+        self.write_inputs_and_outputs(&mut out);
+        out.extend_from_slice(&self.locktime.to_le_bytes());
+        out
+    }
+
+    fn write_inputs_and_outputs(&self, out: &mut Vec<u8>) {
+        write_compact(out, self.inputs.len() as u64);
         for i in &self.inputs {
             out.extend_from_slice(&i.prevout.txid);
             out.extend_from_slice(&i.prevout.vout.to_le_bytes());
-            write_var_bytes(&mut out, &i.script_sig);
+            write_var_bytes(out, &i.script_sig);
             out.extend_from_slice(&i.sequence.to_le_bytes());
         }
-        write_compact(&mut out, self.outputs.len() as u64);
+        write_compact(out, self.outputs.len() as u64);
         for o in &self.outputs {
-            write_txout(&mut out, o);
+            write_txout(out, o);
         }
-        out.extend_from_slice(&self.locktime.to_le_bytes());
-        out
     }
 
     /// The network serialization: BIP 144 witness form when any input has a
@@ -237,18 +240,17 @@ impl Tx {
         if !self.has_witness() {
             return self.serialize_no_witness();
         }
-        let base = self.serialize_no_witness();
-        let mut out = Vec::with_capacity(base.len() + 2);
-        out.extend_from_slice(&base[..4]);
+        let mut out = Vec::new();
+        out.extend_from_slice(&self.version.to_le_bytes());
         out.extend_from_slice(&[0x00, 0x01]);
-        out.extend_from_slice(&base[4..base.len() - 4]);
+        self.write_inputs_and_outputs(&mut out);
         for i in &self.inputs {
             write_compact(&mut out, i.witness.len() as u64);
             for item in &i.witness {
                 write_var_bytes(&mut out, item);
             }
         }
-        out.extend_from_slice(&base[base.len() - 4..]);
+        out.extend_from_slice(&self.locktime.to_le_bytes());
         out
     }
 
