@@ -1544,3 +1544,40 @@ fn a_receive_window_of_zero_blames_no_server() {
     assert_eq!(r["error"], "NoReceiveAddress");
     assert_eq!(r["message"], "There is no receive address to show, because the receive window is 0.");
 }
+
+/// Sparrow adds the account's own `GLOBAL_XPUB` to every PSBT. The app drops
+/// it before the check and stores the PSBT without it; a foreign one holds.
+#[test]
+fn the_accounts_own_global_xpub_does_not_stop_a_payment() {
+    // The 78-byte payload of DESCRIPTOR's zpub, then its origin.
+    let mut key = unhex("0104b24746037ef32bdb800000004a53a0ab21b9dc95869c4e92a161194e03c0ef3ff5014ac692f433c4765490fc02707a62fdacc26ea9b63b1c197906f56ee0180d0bcf1966e1a2da34f5f3a09a9b").unwrap();
+    let value = unhex("73c5da0a540000800000008000000080").unwrap();
+    let (plain, _) = wallet_psbt(ALICE_SCRIPT, 50_000, 150);
+    let with = |key: &[u8]| {
+        let mut b = plain[..5].to_vec();
+        tx::write_var_bytes(&mut b, key);
+        tx::write_var_bytes(&mut b, &value);
+        b.extend_from_slice(&plain[5..]);
+        b
+    };
+    let (mut app, _) = enrolled();
+    let own = with(&key);
+    assert_eq!(app.check(&own, &chain(NOW), NOW, None)["decision"], "MATCH");
+    let mut m = Mem::default();
+    let r = app.confirm(&mut m, &own, &chain(NOW), NOW, None);
+    assert_eq!(r["result"], "show", "{r}");
+    assert_eq!(app.extras[0].psbt, plain);
+    // Shown again after a restart, and confirmed again from a new scan.
+    let mut app = reopen(&m);
+    let r = app.redisplay(&mut m, r["txid"].as_str().unwrap(), &chain(NOW), NOW);
+    assert_eq!(r["result"], "show", "{r}");
+    let r = app.confirm(&mut m, &own, &chain(NOW), NOW, None);
+    assert_eq!(r["result"], "show", "{r}");
+
+    key[78] ^= 1;
+    let (mut app, _) = enrolled();
+    let foreign = with(&key);
+    assert_eq!(app.check(&foreign, &chain(NOW), NOW, None)["decision"], "HOLD");
+    let r = app.confirm(&mut Mem::default(), &foreign, &chain(NOW), NOW, None);
+    assert_eq!(r["result"], "refused", "{r}");
+}

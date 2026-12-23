@@ -243,7 +243,11 @@ All amounts are integer satoshis with checked arithmetic. The input is the exact
    | Input, P2TR key path | `WITNESS_UTXO`, `NON_WITNESS_UTXO`, `SIGHASH_TYPE` (DEFAULT or ALL), `TAP_BIP32_DERIVATION`, `TAP_INTERNAL_KEY`; v2 adds the same three |
    | Output | `BIP32_DERIVATION` or `TAP_BIP32_DERIVATION` and `TAP_INTERNAL_KEY` (change and self only); v2 adds `AMOUNT`, `SCRIPT` |
 
-   Signatures, final scripts, `GLOBAL_XPUB`, `WITNESS_SCRIPT`, Tapscript fields (`TAP_KEY_SIG`, `TAP_SCRIPT_SIG`, `TAP_LEAF_SCRIPT`, `TAP_MERKLE_ROOT`, `TAP_TREE`), per-input required locktimes, MuSig2 and silent-payment fields are outside the list and HOLD. Later profiles (P2SH-P2WPKH, P2PKH) extend it explicitly.
+   Signatures, final scripts, any `GLOBAL_XPUB` the phone has not dropped, `WITNESS_SCRIPT`, Tapscript fields (`TAP_KEY_SIG`, `TAP_SCRIPT_SIG`, `TAP_LEAF_SCRIPT`, `TAP_MERKLE_ROOT`, `TAP_TREE`), per-input required locktimes, MuSig2 and silent-payment fields are outside the list and HOLD.
+
+   Sparrow adds the account's own `GLOBAL_XPUB` to every PSBT it shows as a QR code (seen in 2.5.7). Before these checks run, the phone drops a `GLOBAL_XPUB` that exactly repeats the enrolled account: the same key, chain code, depth, account number and network, and the same master fingerprint and path. Such a record tells the phone nothing new. The phone takes no value from it, never passes it to the signer, and does not present it to the owner as something it checked. Any other `GLOBAL_XPUB` stays and is a HOLD, even beside the account's own.
+
+   Later profiles (P2SH-P2WPKH, P2PKH) extend the list explicitly.
 
 ### 5.2 Policy checks
 
