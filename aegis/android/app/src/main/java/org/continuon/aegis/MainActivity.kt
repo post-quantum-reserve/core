@@ -42,9 +42,11 @@ class MainActivity : Activity() {
     private var qr: QrDisplay? = null
     private var scanner = 0L
 
-    /** The receive address on screen, so that turning the phone does not use
-     * up another one. */
-    internal var receiving: Receiving? = null
+    /** Draws the current screen again after the phone is turned, for one that
+     * cannot be asked for twice: a receive address or a backup check's result.
+     * Never written to disk: an address kept for longer may have been paid
+     * since. */
+    internal var kept: (MainActivity.() -> Unit)? = null
 
     /** Counts shown screens, so a sync that ends late never redraws another. */
     private var epoch = 0
@@ -61,21 +63,15 @@ class MainActivity : Activity() {
             requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFY)
         }
         start()
-        savedInstanceState?.getString(RECEIVING)?.let { s ->
-            if (Aegis.ready()) go { received(Receiving(JSONObject(s), savedInstanceState.getBoolean(COMPARED))) }
-        }
+        @Suppress("DEPRECATION", "UNCHECKED_CAST")
+        val turned = lastNonConfigurationInstance as (MainActivity.() -> Unit)?
+        if (turned != null && Aegis.ready()) go { turned() }
     }
 
-    /** Only for a turned phone or similar: an address kept for longer may
-     * have been paid since. */
-    override fun onSaveInstanceState(out: Bundle) {
-        super.onSaveInstanceState(out)
-        if (!isChangingConfigurations) return
-        receiving?.let {
-            out.putString(RECEIVING, it.address.toString())
-            out.putBoolean(COMPARED, it.compared)
-        }
-    }
+    /** Unlike the saved state, this is also asked for when the phone was
+     * turned while the app was in the background. */
+    @Deprecated("The replacement, ViewModel, needs androidx.")
+    override fun onRetainNonConfigurationInstance(): Any? = kept
 
     /** Open the stored state and show home, or say why it cannot open. */
     private fun start() {
@@ -100,6 +96,8 @@ class MainActivity : Activity() {
         super.onResume()
         camera?.start()
         if (epoch == homeEpoch) syncHome()
+        // The address's sync may have become a day old meanwhile.
+        if (kept != null) show(stack.last())
     }
 
     override fun onDestroy() {
@@ -146,7 +144,7 @@ class MainActivity : Activity() {
 
     private fun show(screen: () -> Unit) {
         stopMedia()
-        receiving = null
+        kept = null
         epoch++
         screen()
     }
@@ -331,6 +329,7 @@ class MainActivity : Activity() {
         button("Scan payment from wallet") { go { scan(Purpose.Psbt) } }
         button("Paste or open a PSBT") { go { paste() } }
         button("Receive") { go { receive() } }
+        button("Exposed keys") { exposed() }
         button("Payments and holds") { go { approvals() } }
         button("Payee book") { go { payees() } }
         button("Rules") { go { rules() } }
@@ -588,6 +587,7 @@ class MainActivity : Activity() {
         if (!s.isNull("release_time")) {
             text("If you confirm, the payment is held until ${Ui.time(s.getLong("release_time"))}. You can cancel it any time before then.", color = Ui.AMBER)
         }
+        leftBehind(s)
         if (!s.isNull("relay_error")) text(s.getString("relay_error"), color = Ui.RED)
         text("Inputs", bold = true)
         val ins = s.getJSONArray("inputs")
@@ -746,6 +746,7 @@ class MainActivity : Activity() {
             text("Do not broadcast it. If the signer returned a transaction other than the one you approved, spend the affected coins to one of your own addresses in a fresh, checked payment.", color = Ui.RED)
             return@page
         }
+        if (!r.isNull("unsaved_note")) text(r.getString("unsaved_note"), color = Ui.RED)
         val tx = r.getString("tx")
         text("Aegis does not broadcast. Hand the transaction back to your wallet to send it.")
         text(tx, mono = true, size = 10f)
@@ -1099,7 +1100,5 @@ class MainActivity : Activity() {
         private const val REQ_OPEN_PSBT = 3
         private const val REQ_OPEN_CHAIN = 4
         internal const val REQ_SAVE_CARD = 5
-        private const val RECEIVING = "receiving"
-        private const val COMPARED = "compared"
     }
 }
