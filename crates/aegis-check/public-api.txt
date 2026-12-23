@@ -139,7 +139,7 @@ pub fn aegis_check::psbt::Map::fmt(&self, &mut core::fmt::Formatter<'_>) -> core
 impl core::marker::Copy for aegis_check::psbt::Map
 impl core::marker::StructuralPartialEq for aegis_check::psbt::Map
 pub fn aegis_check::psbt::check_bytes(&aegis_check::rules::Context, &[u8]) -> (aegis_check::rules::Decision, alloc::vec::Vec<aegis_check::rules::Finding>)
-pub fn aegis_check::psbt::check_decoded(&aegis_check::rules::Context, &aegis_check::rules::Psbt) -> aegis_check::rules::Decision
+pub fn aegis_check::psbt::check_decoded(&aegis_check::rules::Context, &aegis_check::psbt::DecodeResult) -> aegis_check::rules::Decision
 pub fn aegis_check::psbt::decode(&[u8]) -> aegis_check::psbt::DecodeResult
 pub fn aegis_check::psbt::non_witness_utxos(&[u8]) -> core::option::Option<alloc::vec::Vec<core::option::Option<aegis_check::tx::Tx>>>
 pub mod aegis_check::relay
