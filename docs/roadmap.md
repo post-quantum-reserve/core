@@ -6,7 +6,7 @@ Testnet v0 needs seven locked Lean specifications and a node that does not exist
 
 ```mermaid
 flowchart TD
-    A["1. Admit consensus rules (ARCHITECTURE §8)<br/>Specified, not yet admitted: DomainMerkle, AsertSpec, EmissionSpec<br/>Done: BLAKE3 and SLH-DSA §8(b)<br/>Open PR: CodecSpec #116<br/>No spec on main: ChainSpec, WeightSpec, SpendSpec"]
+    A["1. Admit consensus rules (ARCHITECTURE §8)<br/>Specified, not yet admitted: DomainMerkle, AsertSpec, EmissionSpec, ChainSpec (no genesis)<br/>Done: BLAKE3 and SLH-DSA §8(b)<br/>Open PR: CodecSpec #116<br/>No spec on main: WeightSpec, SpendSpec"]
     B["2. Build crates/node (#86) in slices N0–N4<br/>N0 and N2 done"]
     G1{{"Testnet v0 launch"}}
     C["3. Close the pre-Mainnet gates<br/>Emission sign-off, templates, header MMR,<br/>264-signature benchmark, fuzzing, supply soundness,<br/>reproducible builds, genesis tool"]
@@ -28,7 +28,7 @@ No phase has a date yet, because `crates/node` has no estimate.
 | DomainMerkleSpec (Merkle, tags `0x00`–`0x04`) | #56 | #185, #334 (merged) | Specified, proved (including claimed counts of another depth), vectors in CI. Not yet admitted | Registry entry (§8(a) condition 4) | — |
 | CodecSpec (header, transaction, `n_bits`, 227 B sighash, `0x00`–`0x4F` tags) | #87 | #116 | Open, conflicts with `main`; the latest recorded review, at `c985153`, requests changes | Rebase on `main` with `lean-toolchain` at v4.36.0 (L007); `main`'s environment-based `Axioms.lean` with statement type binding (#193, #288); import `DomainMerkle.root`; G3c fixes; `Learning:` line; `spec-lock-approved` | — (critical path) |
 | AsertSpec (timestamps, MTP-11, ASERT-2d, canonical `n_bits`) | #114 (1 of 4) | #254 (merged) | Locked and proved (13 statements with non-vacuity refutations). `core-types` replays all four vector tables (#347, #355). Not yet admitted | Registry entry (§8(a) condition 4) | — |
-| ChainSpec (`W(T)` chainwork, `pow_hash ≤ expand`, genesis) | #114 (2 of 4) | — | No spec on `main`. The Rust chainwork kernel is in `core-types` (#336) | Locked, proved, vectors in CI | Genesis needs CodecSpec |
+| ChainSpec (`W(T)` chainwork, `pow_hash ≤ expand`, fork choice, genesis) | #114 (2 of 4) | #420 | 18 locked statements proved, each with a refuted wrong rule; vectors in CI, replayed against the chainwork kernel in `core-types` (#336). Genesis identity and `prev_hash` linkage are not stated yet. Not yet admitted | Genesis statements; `consensus_spec_files` entry (§8(a) condition 4) | Genesis needs CodecSpec |
 | WeightSpec (1-D block weight, #65) | #114 (3 of 4) | — | No spec on `main`; Testnet v0 uses `extra_sig_weight = (0, 0)` | Locked, proved, vectors in CI | CodecSpec |
 | SpendSpec: all of wave 2 §§4.2–4.4 | #114 (4 of 4) | — | No spec on `main`. Covers coinbase height, `OutPoint` uniqueness, value conservation with `BurnData`, coinbase ≤ subsidy + fees, height locks and 720-block coinbase maturity, and `0x00 SingleSig` key binding with the 227 B sighash. Today's `MonetarySpec.lean` is an abstract prototype without these | Locked, proved, both mandatory negative vectors | CodecSpec |
 | EmissionSpec (`K = 10 y` schedule) | #126, #142 | #422 | Locked and proved (10 statements with refutations). `core-types` replays the 21 anchors in `vectors/emission_vectors.json` and applies a division-free check. Not yet admitted | Registry entries for the spec and the vector file (§8(a) condition 4) | — |
@@ -70,7 +70,7 @@ After Mainnet there is no later ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §1), s
 | Supply soundness across blocks and reorgs (`issued_supply ≤ scheduledSupplyAfter(tip)`), plus any admitted templates. Single-block conservation is SpendSpec's, before Testnet v0 | ARCHITECTURE §8 | Not started |
 | Release-mode fuzzing of every consensus decoder | ARCHITECTURE §8 | Not started |
 | Reproducible release builds verified by several operators | #71, #99 | Not started; needed before the red-team window, whose draft terms in [`INCENTIVES.md`](../INCENTIVES.md#draft-red-team-window-and-bug-bounty) assume a reproducible release |
-| Off-node dual-beacon genesis tool: checks `H_btc` across independent Bitcoin nodes, verifies the drand `quicknet` signature, outputs `expected_genesis_id`; keeps Bitcoin and BLS code out of `crates/node` | wave 2 §6.1 | Not started |
+| Off-node dual-beacon genesis tool: selects `H_btc` by median time past and checks it across independent Bitcoin nodes, verifies the drand `quicknet` signature, outputs `expected_genesis_id`; keeps Bitcoin and BLS code out of `crates/node` | wave 2 §6.1 | drand signature check merged (#498, [`tools/genesis-beacon/`](../tools/genesis-beacon/DRAND.md)). The Bitcoin part (#471) and `expected_genesis_id` are not started |
 | Specification manifest generator | #253 | Generator merged (#337). It fails while the consensus registry is empty; two reviewers still run it on the launch commit |
 
 ## 4. Freeze, red-team window and Mainnet
@@ -78,8 +78,8 @@ After Mainnet there is no later ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §1), s
 1. **Candidate freeze.** Generate the manifest (#253): `CONSTITUTION.md`, the wave 2 specification, RFC-001 to RFC-003, the locked Lean statements with their build closure, and consensus-only vector files, each by path and hash (Constitution §1.7).
 2. **Public testnet on the frozen rules**, from a reproducible release, so outside reviewers attack what will launch.
 3. **Red-team window and bug bounty.** Draft terms are in [`INCENTIVES.md`](../INCENTIVES.md#draft-red-team-window-and-bug-bounty) (not in effect; amounts and funding open). External implementation work stays closed through launch; what would open is red-team bounty work before Mainnet and a standing bounty after it. `T4` credit in `LEDGER.json` stays open for executable security breaks on `main`.
-4. **T_freeze.** At least 7 days before `GENESIS_TIMESTAMP`, publish the release manifest with `H_btc`, `R_launch` and `GENESIS_NBITS` (wave 2 §6.1).
-5. **Mainnet genesis** from the Bitcoin and drand beacon. If either source is late, the launch aborts and re-pins with 48 h notice.
+4. **T_freeze.** At least 7 days before `GENESIS_TIMESTAMP`, publish the release manifest with `GENESIS_TIMESTAMP`, `R_launch` and `GENESIS_NBITS` (wave 2 §6.1).
+5. **Mainnet genesis** from the Bitcoin and drand beacon. The Bitcoin block is the first whose median time past is at or after 6 h before launch. If either source is late, the launch aborts and re-pins with 48 h notice.
 
 Open: the length of the red-team window and its restart rule. One proposal from review: at least 30–45 days on frozen rules; any consensus, wire, crypto-profile or `*Spec.lean` change regenerates the manifest and restarts the window; off-consensus P2P and RPC fixes need a 14-day soak before T_freeze.
 

@@ -22,12 +22,14 @@
 
 mod support;
 
+work_harness::count_allocations!();
+
 use aegis_check::bip32::{p2wpkh_script, Enrollment, Xpub};
 use aegis_check::rules::{Chain, Decision, OutPoint, ScriptKind, TxOut};
 use aegis_check::sighash::{bip143, bip341, p2wpkh_script_code};
 use aegis_check::signed::{
     check_signed, check_signed_with_history, ecdsa_verify, schnorr_verify, strict_der, Approved,
-    SignedCheck, SignedFinding,
+    Earlier, EarlierTx, SignedCheck, SignedFinding, SignedNonce,
 };
 use aegis_check::tx::{self, Tx, TxIn};
 use k256::elliptic_curve::ops::Reduce;
@@ -443,6 +445,33 @@ fn psbt_rec(out: &mut Vec<u8>, k: &[u8], v: &[u8]) {
     tx::write_var_bytes(out, v);
 }
 
+/// An earlier transaction and the account's coins that it spends.
+type Past = (Tx, Vec<Option<TxOut>>);
+
+fn earlier(history: &[Past], confirmed: bool) -> Vec<EarlierTx<'_>> {
+    history
+        .iter()
+        .map(|(tx, f)| EarlierTx {
+            tx,
+            funding: f.iter().map(Option::as_ref).collect(),
+            confirmed,
+        })
+        .collect()
+}
+
+/// The check with `history` in blocks. It must find the same when the history
+/// is unconfirmed, except that nothing is then counted as compared.
+fn with_history(a: &Approved, returned: &[u8], history: &[Past]) -> SignedCheck {
+    let c = check_signed_with_history(a, returned, &[], Some(&earlier(history, true)));
+    let u = check_signed_with_history(a, returned, &[], Some(&earlier(history, false)));
+    assert_eq!(
+        (&c.decision, &c.findings, &c.tx),
+        (&u.decision, &u.findings, &u.tx)
+    );
+    assert_eq!(u.earlier.map(|e| e.compared), c.earlier.map(|_| 0));
+    c
+}
+
 fn high_s_der(sig_with_type: &[u8]) -> Vec<u8> {
     let (r, s) = strict_der(sig_with_type).unwrap();
     let s = if s.len() == 33 { &s[1..] } else { s };
@@ -629,7 +658,7 @@ fn ecdsa_repeats_across_transactions_addresses_rescan_and_history_filters() {
     uses_foreign_nonce.inputs[0].witness = keys[0].sign(&cur_u, 0, &cur_funding[0], 1, 0x01);
     uses_foreign_nonce.inputs[1].witness = keys[1].sign(&cur_u, 1, &cur_funding[1], 3, 0x01);
     assert_matched(
-        &check_signed_with_history(
+        &with_history(
             &cur_a,
             &uses_foreign_nonce.serialize(),
             core::slice::from_ref(&history_entry),
@@ -643,7 +672,7 @@ fn ecdsa_repeats_across_transactions_addresses_rescan_and_history_filters() {
     same_addr_tx2.inputs[0].witness = keys[0].sign(&cur_u, 0, &cur_funding[0], 246, 0x01);
     same_addr_tx2.inputs[1].witness = keys[1].sign(&cur_u, 1, &cur_funding[1], 2, 0x01);
     assert_repeated(
-        &check_signed_with_history(
+        &with_history(
             &cur_a,
             &same_addr_tx2.serialize(),
             core::slice::from_ref(&history_entry),
@@ -657,7 +686,7 @@ fn ecdsa_repeats_across_transactions_addresses_rescan_and_history_filters() {
     cross_addr_tx2.inputs[0].witness = keys[0].sign(&cur_u, 0, &cur_funding[0], 1, 0x01);
     cross_addr_tx2.inputs[1].witness = keys[1].sign(&cur_u, 1, &cur_funding[1], 246, 0x01);
     assert_repeated(
-        &check_signed_with_history(
+        &with_history(
             &cur_a,
             &cross_addr_tx2.serialize(),
             core::slice::from_ref(&history_entry),
@@ -683,7 +712,7 @@ fn ecdsa_repeats_across_transactions_addresses_rescan_and_history_filters() {
         ("finalized", psbt_finalized(&cur_u, &uses_foreign_nonce)),
     ] {
         assert_matched(
-            &check_signed_with_history(&cur_a, &bytes, &rescan_history),
+            &with_history(&cur_a, &bytes, &rescan_history),
             &uses_foreign_nonce,
             &format!("ecdsa rescan {label}"),
         );
@@ -699,7 +728,7 @@ fn ecdsa_repeats_across_transactions_addresses_rescan_and_history_filters() {
         ),
     ];
     assert_repeated(
-        &check_signed_with_history(&cur_a, &cross_addr_tx2.serialize(), &both_in_history),
+        &with_history(&cur_a, &cross_addr_tx2.serialize(), &both_in_history),
         &[1],
         "ecdsa rescan must not mask earlier collision",
     );
@@ -711,7 +740,7 @@ fn ecdsa_repeats_across_transactions_addresses_rescan_and_history_filters() {
     acp_same_tx.inputs[0].witness = keys[0].sign(&cur_u, 0, &cur_funding[0], 1, 0x81);
     let acp_history = vec![(acp_same_tx, cur_funding.iter().cloned().map(Some).collect())];
     assert_repeated(
-        &check_signed_with_history(&cur_a, &uses_foreign_nonce.serialize(), &acp_history),
+        &with_history(&cur_a, &uses_foreign_nonce.serialize(), &acp_history),
         &[0],
         "ecdsa same txid and input with different sighash signature bytes",
     );
@@ -762,12 +791,12 @@ fn ecdsa_repeats_across_transactions_addresses_rescan_and_history_filters() {
         (empty_w, Vec::new()),
     ];
     assert_matched(
-        &check_signed_with_history(&cur_a, &same_addr_tx2.serialize(), &bad_history),
+        &with_history(&cur_a, &same_addr_tx2.serialize(), &bad_history),
         &same_addr_tx2,
         "ecdsa invalid and malformed history witnesses must be ignored",
     );
     assert_matched(
-        &check_signed_with_history(&cur_a, &uses_foreign_nonce.serialize(), &bad_history),
+        &with_history(&cur_a, &uses_foreign_nonce.serialize(), &bad_history),
         &uses_foreign_nonce,
         "ecdsa high-S server malleation on rescan must be ignored",
     );
@@ -898,7 +927,7 @@ fn bip340_repeats_across_transactions_addresses_partial_funding_and_filters() {
     clean.inputs[0].witness = keys[0].sign(&cur_u, 0, &cur_funding, 3, 0x00);
     clean.inputs[1].witness = keys[2].sign(&cur_u, 1, &cur_funding, 4, 0x00);
     assert_matched(
-        &check_signed_with_history(
+        &with_history(
             &cur_a,
             &clean.serialize(),
             &[full_entry.clone(), partial_entry.clone()],
@@ -911,7 +940,7 @@ fn bip340_repeats_across_transactions_addresses_partial_funding_and_filters() {
     let mut same_addr = clean.clone();
     same_addr.inputs[0].witness = keys[0].sign(&cur_u, 0, &cur_funding, 1, 0x00);
     assert_repeated(
-        &check_signed_with_history(
+        &with_history(
             &cur_a,
             &same_addr.serialize(),
             core::slice::from_ref(&full_entry),
@@ -924,7 +953,7 @@ fn bip340_repeats_across_transactions_addresses_partial_funding_and_filters() {
     let mut cross_addr = clean.clone();
     cross_addr.inputs[1].witness = keys[2].sign(&cur_u, 1, &cur_funding, 2, 0x00);
     assert_repeated(
-        &check_signed_with_history(
+        &with_history(
             &cur_a,
             &cross_addr.serialize(),
             core::slice::from_ref(&full_entry),
@@ -939,7 +968,7 @@ fn bip340_repeats_across_transactions_addresses_partial_funding_and_filters() {
     let mut partial_repeat = clean.clone();
     partial_repeat.inputs[1].witness = keys[2].sign(&cur_u, 1, &cur_funding, 246, 0x00);
     assert_matched(
-        &check_signed_with_history(
+        &with_history(
             &cur_a,
             &partial_repeat.serialize(),
             core::slice::from_ref(&partial_entry),
@@ -949,7 +978,7 @@ fn bip340_repeats_across_transactions_addresses_partial_funding_and_filters() {
     );
     let mixed_known: Vec<Option<TxOut>> = past_mixed_real.iter().cloned().map(Some).collect();
     assert_repeated(
-        &check_signed_with_history(
+        &with_history(
             &cur_a,
             &partial_repeat.serialize(),
             &[(past_mixed_tx.clone(), mixed_known.clone())],
@@ -973,7 +1002,7 @@ fn bip340_repeats_across_transactions_addresses_partial_funding_and_filters() {
         ("finalized", psbt_finalized(&cur_u, &clean)),
     ] {
         assert_matched(
-            &check_signed_with_history(&cur_a, &bytes, &rescan_history),
+            &with_history(&cur_a, &bytes, &rescan_history),
             &clean,
             &format!("bip340 rescan {label}"),
         );
@@ -989,7 +1018,7 @@ fn bip340_repeats_across_transactions_addresses_partial_funding_and_filters() {
         cur_funding.iter().cloned().map(Some).collect(),
     )];
     assert_repeated(
-        &check_signed_with_history(&cur_a, &clean.serialize(), &diff_sig_history),
+        &with_history(&cur_a, &clean.serialize(), &diff_sig_history),
         &[0],
         "bip340 same txid and input with DEFAULT vs ALL signature bytes",
     );
@@ -1032,12 +1061,12 @@ fn bip340_repeats_across_transactions_addresses_partial_funding_and_filters() {
         (empty_w, Vec::new()),
     ];
     assert_matched(
-        &check_signed_with_history(&cur_a, &same_addr.serialize(), &bad_history),
+        &with_history(&cur_a, &same_addr.serialize(), &bad_history),
         &same_addr,
         "bip340 corrupted verified signature in history must be ignored",
     );
     assert_matched(
-        &check_signed_with_history(&cur_a, &partial_repeat.serialize(), &bad_history),
+        &with_history(&cur_a, &partial_repeat.serialize(), &bad_history),
         &partial_repeat,
         "bip340 malformed witnesses in history must be skipped",
     );
@@ -1073,7 +1102,7 @@ fn a_rescan_with_an_invented_script_sig_is_not_a_repeat() {
     assert_ne!(copy.txid(), t.txid());
     for funding in [known(&f), vec![Some(f[0].clone()), None]] {
         assert_matched(
-            &check_signed_with_history(&a, &t.serialize(), &[(copy.clone(), funding)]),
+            &with_history(&a, &t.serialize(), &[(copy.clone(), funding)]),
             &t,
             "ecdsa invented scriptSig",
         );
@@ -1088,7 +1117,7 @@ fn a_rescan_with_an_invented_script_sig_is_not_a_repeat() {
     let mut copy = t.clone();
     copy.inputs[1].script_sig = vec![0x51];
     assert_matched(
-        &check_signed_with_history(&a, &t.serialize(), &[(copy, known(&f))]),
+        &with_history(&a, &t.serialize(), &[(copy, known(&f))]),
         &t,
         "bip340 invented scriptSig",
     );
@@ -1109,7 +1138,7 @@ fn an_earlier_high_s_signature_counts() {
     let mut t = u.clone();
     t.inputs[0].witness = keys[1].sign(&u, 0, &f[0], 2, 0x01);
     assert_repeated(
-        &check_signed_with_history(&a, &t.serialize(), &[(past, known(&pf))]),
+        &with_history(&a, &t.serialize(), &[(past, known(&pf))]),
         &[0],
         "high-S earlier signature",
     );
@@ -1141,8 +1170,221 @@ fn an_invented_signature_under_another_key_is_ignored() {
     der.push(0x01);
     past.inputs[0].witness = vec![der, key];
     assert_matched(
-        &check_signed_with_history(&a, &t.serialize(), &[(past, known(&pf))]),
+        &with_history(&a, &t.serialize(), &[(past, known(&pf))]),
         &t,
         "signature under a recovered key",
     );
+}
+
+/// Earlier Taproot signatures count whatever they sign: all seven sighash
+/// types of BIP 341. The same signature on a copy of the payment is a rescan.
+#[test]
+fn an_earlier_p2tr_signature_counts_with_every_sighash_type() {
+    let (keys, _) = bip86_keys();
+    let pf = spend_of(&[&keys[1].script, &keys[0].script]);
+    let (past_u, _) = unsigned_spend(0xc0, &pf, &keys[2].script);
+    let f = spend_of(&[&keys[0].script]);
+    let (u, a) = unsigned_spend(0xd0, &f, &keys[2].script);
+    let mut t = u.clone();
+    t.inputs[0].witness = keys[0].sign(&u, 0, &f, 1, 0x00);
+    for hash_type in [0x00, 0x01, 0x02, 0x03, 0x81, 0x82, 0x83] {
+        // Input 0, because SIGHASH_SINGLE needs an output with its index.
+        let mut past = past_u.clone();
+        past.inputs[0].witness = keys[1].sign(&past_u, 0, &pf, 1, hash_type);
+        past.inputs[1].witness = keys[0].sign(&past_u, 1, &pf, 2, 0x00);
+        let c = with_history(&a, &t.serialize(), &[(past.clone(), known(&pf))]);
+        assert_repeated(&c, &[0], &format!("sighash type {hash_type:#04x}"));
+
+        // The type byte is signed, so another one leaves nothing to compare.
+        let sig = &mut past.inputs[0].witness[0];
+        sig.truncate(64);
+        sig.push(if hash_type == 0x81 { 0x82 } else { 0x81 });
+        let c = with_history(&a, &t.serialize(), &[(past, known(&pf))]);
+        assert_matched(&c, &t, "changed sighash type");
+        let want = Earlier {
+            compared: 1,
+            unverified: 1,
+        };
+        assert_eq!(c.earlier, Some(want));
+    }
+}
+
+/// What was not compared is counted, never passed over in silence.
+#[test]
+fn the_result_says_what_was_compared() {
+    let (keys, foreign) = bip84_keys();
+    let f = spend_of(&[&keys[0].script]);
+    let (u, a) = unsigned_spend(0xb0, &f, &keys[2].script);
+    let mut t = u.clone();
+    t.inputs[0].witness = keys[0].sign(&u, 0, &f[0], 1, 0x01);
+    let count = |history: &[Past]| {
+        let c = with_history(&a, &t.serialize(), history);
+        assert_matched(&c, &t, "no repeat");
+        let e = c.earlier.expect("compared");
+        (e.compared, e.unverified)
+    };
+    assert_eq!(check_signed(&a, &t.serialize()).earlier, None);
+    assert_eq!(count(&[]), (0, 0));
+
+    // Two inputs of the account and one of someone else.
+    let pf = spend_of(&[&keys[0].script, &keys[1].script, &foreign.script]);
+    let (past_u, _) = unsigned_spend(0xa0, &pf, &keys[2].script);
+    let mut past = past_u.clone();
+    past.inputs[0].witness = keys[0].sign(&past_u, 0, &pf[0], 2, 0x01);
+    past.inputs[1].witness = keys[1].sign(&past_u, 1, &pf[1], 3, 0x01);
+    let mut mine = known(&pf);
+    mine[2] = None;
+    assert_eq!(count(&[(past.clone(), mine.clone())]), (2, 0));
+    // A witness that the server changed or left out.
+    past.inputs[1].witness[0][40] ^= 1;
+    assert_eq!(count(&[(past.clone(), mine.clone())]), (1, 1));
+    past.inputs[0].witness.clear();
+    assert_eq!(count(&[(past, mine)]), (0, 2));
+
+    // No block can hold a payment that spends one coin twice, whoever says so
+    // and however well both inputs are signed.
+    let pf = spend_of(&[&keys[0].script, &keys[0].script]);
+    let (mut twice, _) = unsigned_spend(0xa0, &pf, &keys[2].script);
+    twice.inputs[1].prevout = twice.inputs[0].prevout;
+    let past_u = twice.clone();
+    for (n, i) in twice.inputs.iter_mut().enumerate() {
+        i.witness = keys[0].sign(&past_u, n, &pf[n], 2, 0x01);
+    }
+    assert_eq!(count(&[(twice, known(&pf))]), (0, 2));
+
+    // Taproot signs every input's coin, so one unknown coin hides both.
+    let (tr, _) = bip86_keys();
+    let pf = spend_of(&[&tr[0].script, &tr[1].script, &foreign.script]);
+    let (past_u, _) = unsigned_spend(0xa0, &pf, &keys[2].script);
+    let mut past = past_u.clone();
+    past.inputs[0].witness = tr[0].sign(&past_u, 0, &pf, 2, 0x00);
+    past.inputs[1].witness = tr[1].sign(&past_u, 1, &pf, 3, 0x00);
+    let mut mine = known(&pf);
+    mine[2] = None;
+    assert_eq!(count(&[(past, mine)]), (0, 2));
+}
+
+/// A server that knows the payment's nonce (it is public after a broadcast)
+/// invents transactions whose inputs all carry the payment's own signature,
+/// which verifies for none of them. Each check hashes the whole transaction,
+/// so checking every input would be quadratic.
+#[test]
+fn invented_transactions_do_not_slow_the_check() {
+    let (keys, _) = bip84_keys();
+    let f = spend_of(&[&keys[0].script]);
+    let (u, a) = unsigned_spend(0xb0, &f, &keys[2].script);
+    let mut t = u.clone();
+    t.inputs[0].witness = keys[0].sign(&u, 0, &f[0], 1, 0x01);
+    let raw = t.serialize();
+    let invented = |inputs: usize, distinct: bool| {
+        let mut big = u.clone();
+        big.inputs = (0..inputs as u32)
+            .map(|n| {
+                let mut i = t.inputs[0].clone();
+                i.prevout = OutPoint {
+                    txid: [0xee; 32],
+                    vout: if distinct { n } else { 0 },
+                };
+                i
+            })
+            .collect();
+        big
+    };
+    // One that a mempool could hold, and one that no block can.
+    work_harness::assert_near_linear(
+        "check_signed_with_history on invented transactions",
+        300,
+        |n| (invented(n, true), invented(n, false)),
+        |(big, twice)| {
+            let history = [(big, false), (twice, true)].map(|(tx, confirmed)| EarlierTx {
+                tx,
+                funding: vec![Some(&f[0]); tx.inputs.len()],
+                confirmed,
+            });
+            let c = check_signed_with_history(&a, &raw, &[], Some(&history));
+            assert_matched(&c, &t, "invented history");
+            assert_eq!(
+                c.earlier.unwrap().unverified,
+                big.inputs.len() + twice.inputs.len()
+            );
+        },
+    );
+}
+
+/// A payment with one signature has 17 unconfirmed signatures verified: its
+/// own nonce count plus 16. Only signatures that claim its nonce are counted
+/// against that, and one that is left out is reported.
+#[test]
+fn the_limit_on_unconfirmed_signatures_is_exact() {
+    let (keys, _) = bip84_keys();
+    let f = spend_of(&[&keys[0].script]);
+    let (u, a) = unsigned_spend(0xb0, &f, &keys[2].script);
+    let mut t = u.clone();
+    t.inputs[0].witness = keys[0].sign(&u, 0, &f[0], 1, 0x01);
+    let (mut repeat, _) = unsigned_spend(0xa0, &f, &keys[2].script);
+    repeat.inputs[0].witness = keys[0].sign(&repeat, 0, &f[0], 1, 0x01);
+    let run = |junk: usize, witness: &Vec<Vec<u8>>| {
+        let mut big = u.clone();
+        big.inputs = (0..junk as u32)
+            .map(|vout| {
+                let mut i = u.inputs[0].clone();
+                i.prevout = OutPoint {
+                    txid: [0xee; 32],
+                    vout,
+                };
+                i.witness = witness.clone();
+                i
+            })
+            .collect();
+        let history = [&big, &repeat].map(|tx| EarlierTx {
+            tx,
+            funding: vec![Some(&f[0]); tx.inputs.len()],
+            confirmed: false,
+        });
+        check_signed_with_history(&a, &t.serialize(), &[], Some(&history))
+    };
+    let own = &t.inputs[0].witness;
+    assert_repeated(&run(16, own), &[0], "the 17th is verified");
+    let c = run(17, own);
+    assert_matched(&c, &t, "the 18th is not");
+    let earlier = c.earlier.unwrap();
+    assert_eq!((earlier.compared, earlier.unverified), (0, 18));
+    let other = keys[0].sign(&u, 0, &f[0], 2, 0x01);
+    assert_repeated(&run(1_000, &other), &[0], "other nonces are free");
+}
+
+/// The nonces of an earlier check stand in for a payment no server lists.
+#[test]
+fn the_callers_own_record_is_compared_without_a_history() {
+    let (keys, _) = bip84_keys();
+    let f = spend_of(&[&keys[0].script, &keys[1].script]);
+    let (u, a) = unsigned_spend(0xb0, &f, &keys[2].script);
+    let mut t = u.clone();
+    t.inputs[0].witness = keys[0].sign(&u, 0, &f[0], 1, 0x01);
+    t.inputs[1].witness = keys[1].sign(&u, 1, &f[1], 2, 0x01);
+    let raw = t.serialize();
+    let run = |own: &[SignedNonce]| check_signed_with_history(&a, &raw, own, None);
+
+    let first = run(&[]);
+    assert_matched(&first, &t, "no record");
+    assert_eq!((first.earlier, first.nonces.len()), (None, 2));
+    assert_eq!(check_signed(&a, &raw).nonces, first.nonces);
+    // `r` of the nonces 1 and 2, and the digests BIP 143 gives.
+    for (n, k) in [(0, 1u64), (1, 2)] {
+        let r: [u8; 32] = (ProjectivePoint::GENERATOR * Scalar::from(k))
+            .to_affine()
+            .x()
+            .into();
+        let code = p2wpkh_script_code(&keys[n].script[2..22]);
+        let digest = bip143(&u, n, &code, f[n].value, 1).unwrap();
+        assert_eq!(first.nonces[n], SignedNonce { nonce: r, digest });
+    }
+    // The same return scanned again.
+    assert_matched(&run(&first.nonces), &t, "a rescan");
+    // One nonce, another message.
+    let mut other = first.nonces[1];
+    other.digest[0] ^= 1;
+    let c = run(&[first.nonces[0], other]);
+    assert_repeated(&c, &[1], "a repeat of a recorded nonce");
+    assert!(c.nonces.is_empty(), "a refused return records nothing");
 }

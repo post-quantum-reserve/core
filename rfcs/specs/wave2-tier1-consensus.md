@@ -4,6 +4,7 @@
 - **Status:** Ratified as the Testnet v0 Tier-1 target specification (`#92`, `#126`; synchronized with [`ARCHITECTURE.md`](../../ARCHITECTURE.md) and `RFC-001`–`RFC-004`). Admission into live consensus code still requires [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §8(a), and pre-Mainnet items in §7 remain deferred until Mainnet freeze. This file is the single text that `#87` (`lean/wire-codec`), `#86` (`crates/node`), `#65` (weight), `#95` (calibration) and the `AsertSpec` / `SpendSpec` / `EmissionSpec` Lean packages lock against.
 - **Source:** Issue #92: [`v4`](https://github.com/post-quantum-reserve/core/issues/92#issuecomment-7626013785) and [`v5` addendum](https://github.com/post-quantum-reserve/core/issues/92#issuecomment-7626858486), plus Issue [#126](https://github.com/post-quantum-reserve/core/issues/126) (Expanding Frontier, `scripts/compare_emission.py`) for §5. Neither #92 addendum changes the other's wire codec, tag registry, ASERT equations, weight formula, spend predicates or emission schedule.
 - **Governance:** [`CONSTITUTION.md`](../../CONSTITUTION.md) wins on any conflict. Implementing any rule below in consensus code still requires [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §8(a) admission (G1-locked `*Spec.lean`, G2 proofs, Rust ↔ Lean vectors).
+- **Launch procedure note (§6, #95):** the Bitcoin block for the genesis beacon is now chosen by median time past, 6 h before launch, instead of by a height fixed at `T_freeze`, and §6.2 corrects how long the excess issuance takes. No wire format, PoW, weight, emission or other block-validity rule changes, so the version stays the same.
 - **Scope:** Testnet v0 consensus bytes and rules. Items deferred to the pre-Mainnet gate are listed in §7.
 
 Tags: `[computed]` reproduced by script by at least one reviewer · `[estimate]` model output, not a measurement.
@@ -245,7 +246,7 @@ Genesis randomness mixes two independent future sources. The genesis is unpredic
 
 1. **At `T_freeze` (≥ 7 days before `GENESIS_TIMESTAMP`)**, publish a release manifest freezing:
    - source code, `GENESIS_TIMESTAMP` and `GENESIS_NBITS` (§6.2);
-   - the future Bitcoin height `H_btc` and confirmation depth `K_BTC = 6`;
+   - the Bitcoin threshold `BTC_THRESHOLD = GENESIS_TIMESTAMP − 21,600` (6 h before launch) and confirmation depth `K_BTC = 6`;
    - the drand round `R_launch`;
    - the `miner_tag` template below;
    - the specification manifest that [`CONSTITUTION.md`](../../CONSTITUTION.md) §1.7 makes the definition of Mainnet consensus rules, committed as `SPEC-MANIFEST.sha256` in the tree of the launch commit. The **launch commit** is the commit this release manifest names. Mainnet rules do not exist until genesis, so a change to a listed file between `T_freeze` and `GENESIS_TIMESTAMP` is not a §1.7 rule change: it aborts this launch window, and another starts only with a new `T_freeze` release manifest under this step 1, at least 7 days before its own `GENESIS_TIMESTAMP`. This 7-day notice also applies when step 5 aborts the same window: the longer notice wins. After genesis, §1.7 applies. Membership follows path classes, not judgment:
@@ -256,12 +257,14 @@ Genesis randomness mixes two independent future sources. The genesis is unpredic
      (e) the differential-vector files in the registry's `consensus_vector_files` list: only files of concrete Mainnet consensus values and bytes, which a §8(a) admission adds where one exists. Off-consensus files (such as `vectors/mersenne31_vectors.json`) and toy-hash harnesses that instantiate an abstract primitive with a test function (such as `test_domain_hash32` in `vectors/domain_merkle_vectors.json`, or `test_mix_hash` in the `merkle_vectors` array of `vectors/verified_vectors.json`) are never listed, and a listed file must hold only consensus vectors. The generator cannot tell a consensus vector from a harness, so this rule is a §8(a) admission requirement that review checks when the registry is edited (a G1 change), not one of the generator conditions below. So the §5 emission anchors live in `vectors/emission_vectors.json`, apart from the `merkle_vectors` in `vectors/verified_vectors.json`, and the `EmissionSpec.lean` admission registers that file. The generator fails if `consensus_spec_files` lists `EmissionSpec.lean` but no file in `consensus_vector_files` holds the §5 emission anchors. Otherwise `consensus_vector_files` may stay empty while no admitted spec has concrete consensus vectors.
      `ARCHITECTURE.md`, explainers under `docs/` and RFCs not named in (c) are excluded. `lean/formalization.yaml` and `.github/workflows/ci-gates.yml` are generator inputs for the checks below, not manifest members, so changing them is not a §1.7 rule change. The generator fails if such a package has no Lake configuration file or more than one, or has no `lean-toolchain`, or if any class above other than (e) resolves to no file. The generator rejects any listed entry that is not a regular file in the Git tree (mode `100644` or `100755`; symlinks and submodules fail), any path containing a byte below `0x20` or `0x7f`, and duplicate paths. Each line is the lowercase hex `SHA-256` of the file's Git blob at the launch commit (`git cat-file blob <commit>:<path> | sha256sum`), two spaces, then the path. Lines are sorted bytewise (`LC_ALL=C`) by path, not by hash, and end in LF. These are the generator's complete fail-closed conditions; [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §5 gate 6 refers to them and does not restate them. Generation and verification read Git objects, never a working tree, so line-ending conversion cannot change the result. The release manifest records the specification manifest's own `SHA-256`. The launch does not proceed without it.
 
-   `H_btc` is the Bitcoin tip height at `T_freeze` plus `⌊(GENESIS_TIMESTAMP − 12 h − T_freeze) / 600 s⌋`, so its expected mining time is 12 h before launch.
-   - **Disclosure window:** the header timestamp of block `H_btc` must fall in `[GENESIS_TIMESTAMP − MAX_BTC_LEAD_SECS, GENESIS_TIMESTAMP + MAX_BEACON_WAIT_SECS]`, with `MAX_BTC_LEAD_SECS = 86,400` (24 h). Outside this window the launch aborts (step 5).
-   - **Abort odds `[estimate]`:** with a 7-day lead (≈ 1,008 Bitcoin blocks, σ ≈ 5.3 h at constant hashrate), the window aborts ≈ 2.3 % of launches. Bitcoin hashrate drift adds to this.
+   **Bitcoin block selection:** `H_btc` is the height of the first block on the Bitcoin most-work chain with `mtp_btc ≥ BTC_THRESHOLD`.
+   - `mtp_btc(B)` is Bitcoin's own median time past at `B`: the median of the 11 header timestamps of `B` and its 10 predecessors, reported as `mediantime` by `getblockheader`. `B`'s own timestamp is one of the 11, but reaching the threshold with that timestamp alone is not enough.
+   - Bitcoin requires every timestamp to exceed the median time past of the parent, so `mtp_btc` never decreases along a chain. `H_btc` is therefore unique, and the headers of `H_btc` and its 11 predecessors show it: `mtp_btc ≥ BTC_THRESHOLD` at `H_btc`, and `< BTC_THRESHOLD` at its parent.
+   - **Expected timing `[estimate]`:** six blocks stamped at or after the threshold are needed, so `H_btc` is mined about 1 h after it, 5 h before launch, and has 6 confirmations about 50 min later.
+   - **Abort odds `[estimate]`:** with honest miners, `H_btc` misses the step 5 deadline only if Bitcoin mines fewer than 11 blocks (6 to select it, 5 more to confirm it) in the 7 h from the threshold to the deadline: about `4 × 10⁻⁹` at 6 blocks per hour, and `2 × 10⁻⁶` at 20 % fewer blocks per hour (4.8). The odds do not depend on how long before launch `T_freeze` is. Step 8 covers a miner who wants an abort.
 2. **`Coinbase.miner_tag` (exactly `79 B`):** `b"PQR-MAINNET-V1:"` `[0..15]` ‖ `btc_hash_be(H_btc)` `[15..47]` ‖ `drand_randomness_32B` `[47..79]`.
 3. **Bitcoin input `[15..47]`:**
-   - **Value:** the hash of the block at height `H_btc` on the Bitcoin most-work chain, once that block has `≥ K_BTC` confirmations (the tip is at `≥ H_btc + K_BTC − 1`).
+   - **Value:** the hash of the block at height `H_btc` on the Bitcoin most-work chain, once that block has `≥ K_BTC` confirmations (the tip is at `≥ H_btc + K_BTC − 1`). Until then a reorg can change which block is selected, and the selection is made again on the new most-work chain.
    - **Byte order:** the 64-hex RPC display hash (`getblockhash`) decoded big-endian, so the leading `00` bytes sit at `miner_tag[15..]`, not internal header byte order.
    - **Verification:** off-node launch tooling checks it against several independent Bitcoin nodes.
    - **Residual assumption, stated explicitly:** no Bitcoin reorg deeper than `K_BTC − 1` at `H_btc` during the launch window. Operators publish and cross-check the resulting `expected_genesis_id` before it is pinned in a node release.
@@ -269,24 +272,37 @@ Genesis randomness mixes two independent future sources. The genesis is unpredic
    - Off-node launch tooling verifies the `48 B` G1 signature over `SHA-256(R_launch.to_be_bytes())` against the pinned `96 B` G2 group key (also in the manifest), and sets `drand_randomness_32B = SHA-256(signature_48B)`, matching drand's `randomness` field decoded big-endian.
    - `crates/node` contains no elliptic-curve or Bitcoin code. It only checks `expected_genesis_id`.
 5. **Outage rule:** the launch window aborts, with no discretionary substitution, if within `MAX_BEACON_WAIT_SECS = 3,600` after `GENESIS_TIMESTAMP` either:
-   - round `R_launch` is not public, or
-   - block `H_btc` does not have `≥ K_BTC` confirmations; or
-   - block `H_btc`'s header timestamp is earlier than `GENESIS_TIMESTAMP − MAX_BTC_LEAD_SECS` (Bitcoin beacon disclosed too early).
+   - round `R_launch` is not public; or
+   - no block has `mtp_btc ≥ BTC_THRESHOLD` yet, or block `H_btc` has fewer than `K_BTC` confirmations.
 
-   A new manifest (`≥ 48 h` notice, or the 7 days of step 1 if a listed file also changed after `T_freeze`) then pins a new `(H_btc′, R_launch′, GENESIS_TIMESTAMP′)`.
+   This is the only deadline for the Bitcoin input. A header timestamp never aborts the launch by itself. No "too early" check is needed, because the timestamp of `H_btc` is always `≥ BTC_THRESHOLD`.
+
+   A new manifest (`≥ 48 h` notice, or the 7 days of step 1 if a listed file also changed after `T_freeze`) then pins a new `(GENESIS_TIMESTAMP′, R_launch′)`, and `BTC_THRESHOLD′` follows from it.
 6. Because height 0 fixes `nonce = [0u8; 32]` and `outputs = []`, every participant computes the same genesis block and `expected_genesis_id = block_id(genesis)`, which is pinned into `NetworkConfig::MAINNET`. There is no height-0 nonce race.
 7. **Head-start bound:** before `GENESIS_TIMESTAMP`, nobody can know the genesis unless they can predict **both** inputs.
-   - An attacker who breaks or controls drand learns the genesis only once `H_btc` is public. The disclosure window bounds that to `MAX_BTC_LEAD_SECS` plus Bitcoin's header-timestamp slack (≈ 2 h), so at most ≈ 26 h before launch, instead of 7 days.
+   - An attacker who breaks or controls drand learns the genesis only once `H_btc` is public. That is typically 5 h before launch `[estimate]`. Bitcoin nodes reject timestamps more than 2 h ahead of their clock, so it is at most 8 h, unless a miner wins with a secret fork of 6 or more blocks.
    - The miner of `H_btc` sees its hash about one Bitcoin block earlier than everyone else, and still cannot predict the drand round.
+8. **What a Bitcoin miner can influence:** only whether and when the launch happens, not who gains from it.
+   - Every genesis value is equally hard to mine on, so changing the selected block (by timestamps, or by withholding a block) gives no advantage in PQR mining. It moves the time the hash is known, within the bounds of step 7.
+   - A miner can try to force an abort with old timestamps, withheld blocks and secret forks. That takes no coins and only delays the launch, by at least the step 5 notice, but it can be tried again at the next launch.
+   - **Odds of a forced abort per launch `[estimate]`**, for the best strategy found by an optimal-strategy calculation that treats block propagation as instant. The range covers how often honest miners build on the attacker's block in a tie (never to half the time), and whether the attacker prepared a lead. The calculation is described in the [review of #507](https://github.com/post-quantum-reserve/core/pull/507#pullrequestreview-6476640756), and a second solver with the same model agreed in the [review of #513](https://github.com/post-quantum-reserve/core/pull/513#pullrequestreview-6478075666). The programs are not in the repository yet (#95):
+
+     | Share of Bitcoin hashrate | Abort odds |
+     | --- | --- |
+     | 10 % | < 0.01 % |
+     | 20 % | 0.2–0.7 % |
+     | 30 % | 4–12 % |
+
+     Each attempt costs the attacker about 1 to 3 Bitcoin blocks. A miner with most of Bitcoin's hashrate could abort every launch.
 
 ### 6.2 `GENESIS_NBITS` calibration (hard side, no consensus slow-start)
 
 - **Rule:** `GENESIS_NBITS = compress(clamp(⌊2²⁵⁶ / (H_expected · F_safety · 120)⌋ − 1, 1, 2²⁵²))`. `H_expected` is `#95`'s published open-hardware reference throughput times the estimated launch fleet, and `F_safety ≥ 10`.
-- **Why hard-side:** underestimating launch hashrate by `F` costs ≈ `1,440 · log₂(F)` fast blocks — cumulative excess issuance `≈ scheduledSupplyAfter(⌈1,440 · log₂(F)⌉)` under §5 — which cannot be undone: `≈ 38.1 k` coins (`0.18 %`, `S(4,784)`) at `10×`, `≈ 114.0 k` (`0.54 %`, `S(14,351)`) at `1,000×`, in under 3 days `[estimate]`. Overestimating by `F` costs time and emits zero excess coins.
+- **Why hard-side:** underestimating launch hashrate by `F` costs ≈ `1,440 · log₂(F)` fast blocks — cumulative excess issuance `≈ scheduledSupplyAfter(⌈1,440 · log₂(F)⌉)` under §5 — which cannot be undone: `≈ 38.1 k` coins (`0.18 %`, `S(4,784)`) at `10×`, `≈ 114.0 k` (`0.54 %`, `S(14,351)`) at `1,000×` `[estimate]`. Most of it comes early: 83 % (`10×`) and 94 % (`1,000×`) of the excess blocks arrive within 3 days, and 99 % within ≈ 10.6 and ≈ 7.8 days (constant-hashrate model). Overestimating by `F` costs time and emits zero excess coins.
 - **What `#95` must report** `[estimate]` model curves beside `[measured]` hardware throughput. `H · log₂(F) ≈ 6.64 d` at `10×` is the *schedule lag* needed to relax the target, not the wall time to 120 s blocks:
   1. Expected wait for the first block: `120 s × F_over` (20.0 min at `10×` hard-side).
   2. Wall time and height until expected spacing is `≤ 132 s` (+10 %): ≈ 12.98 d / height 4,762 at `10×` hard-side (constant-hashrate model, anchor `2²⁰⁰`).
-  3. Issuance versus the nominal 120 s schedule at fixed horizons, e.g. at `t = 14 d`: −4,642 blocks, 0 excess coins at `10×` hard-side, versus +4,784 blocks (`≈ +37.8 k` coins) at `10×` too-easy.
+  3. Issuance versus the nominal 120 s schedule at fixed horizons, e.g. at `t = 14 d`: −4,642 blocks, 0 excess coins at `10×` hard-side, versus +4,769 blocks (`≈ +37.7 k` coins) at `10×` too-easy.
 
 ---
 

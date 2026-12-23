@@ -30,7 +30,10 @@ loop {
 
 ## What the caller must do
 
-- Set a time limit on each wait for `Event::Connected`, from the start of the session and again from `Event::WaitingForDevice`, and on the wait after `Event::Stopping`. When one runs out, or the cable is unplugged, call `disconnected` and close the connection. If `Connected` never came, ask the owner to unplug the Trezor and connect it again.
+- Set a time limit on each wait for `Event::Connected`, from the start of the session and again from `Event::WaitingForDevice`, and on the wait after `Event::Stopping`. When one runs out, or the cable is unplugged, call `disconnected` and close the connection. If `Connected` never came, first ask whether the Trezor shows a countdown after a wrong PIN. If so, let it finish and try again. If not, ask the owner to unplug the Trezor, connect it again and enter its PIN.
+- While waiting for `Connected`, write what a step says to send, even when it has no events: the library may send Initialize a second time. Do not restart the time limit for it.
+- On a Failure with code 19, tell the owner to finish what the Trezor shows and try again. It is making a wallet backup for another program, so do not suggest unplugging it.
+- On `BackupCheckMayBeOpen`, tell the owner to look at the Trezor and finish or cancel the check there if it is still open. Unplugging does not end it.
 - Set no time limit on the owner.
 - Show `ReadyToCompare`'s address before calling `address_on_screen`, and keep it there until the owner has answered.
 - Read `End::after`. `SignatureMayExist` must never be shown as "not signed".
@@ -40,6 +43,6 @@ loop {
 
 - **A plan needs a permit.** `Plan::new` takes the `ShowQr` that `aegis-check` makes only after a MATCH and the owner's Confirm are durably recorded, so the approval counts as exposed before the device hears of the payment. It checks the MATCH again, derives every input and change path itself, and checks each previous transaction by hash.
 - **Replies depend on the plan and the request only.** Requests outside the plan, unlisted types and too many requests end the session.
-- **Only checked transactions come out.** `Event::Signed` carries the bytes that passed `aegis_check::signed::check_signed`.
+- **Only checked transactions come out.** `Event::Signed` carries the bytes that passed `aegis_check::signed::check_signed`. That compares signature nonces only inside the transaction. A caller that has the account's history should also run `check_signed_with_history` on the bytes, as the app does.
 - **The backup check cannot become a recovery.** The function that builds message 45 takes no arguments and has a constant body.
 - **No recovery word or passphrase passes through the phone.** PIN entries are cleared after use and never printed.

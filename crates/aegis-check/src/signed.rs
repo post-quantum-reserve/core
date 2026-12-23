@@ -31,7 +31,7 @@
 //! Step 3 (Gate mode without an approved PSBT) is not here: version 1 ships
 //! Relay only.
 
-use alloc::collections::BTreeMap;
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
 use k256::ecdsa::signature::hazmat::PrehashVerifier;
 use k256::elliptic_curve::scalar::IsHigh;
@@ -264,9 +264,59 @@ pub struct SignedCheck {
     pub decision: Decision,
     pub findings: Vec<SignedFinding>,
     pub tx: Option<Vec<u8>>,
+    /// How far the nonces were compared with earlier transactions. `None`
+    /// means not at all, which the owner must be told: MATCH then covers only
+    /// repeats inside this transaction.
+    pub earlier: Option<Earlier>,
+    /// On MATCH, each signature's nonce, for the caller to keep and pass to
+    /// [`check_signed_with_history`] next time. Empty otherwise.
+    pub nonces: Vec<SignedNonce>,
 }
 
-fn done(findings: Vec<SignedFinding>, final_tx: &Tx) -> SignedCheck {
+/// The nonce of a signature that passed the check, and the digest it signed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct SignedNonce {
+    pub nonce: [u8; 32],
+    pub digest: [u8; 32],
+}
+
+/// An earlier transaction that spends coins of the account (§5.4 step 6).
+#[derive(Clone, Debug)]
+pub struct EarlierTx<'a> {
+    pub tx: &'a Tx,
+    /// For each input, the output it spends when that output belongs to the
+    /// account, and `None` for any other or unknown one.
+    pub funding: Vec<Option<&'a TxOut>>,
+    /// Whether an inclusion proof shows the transaction in a block. If not, it
+    /// is the server's word alone.
+    pub confirmed: bool,
+}
+
+/// What [`check_signed_with_history`] found in the transactions it was given.
+/// It cannot count what a server left out.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Earlier {
+    /// Signatures of the account in confirmed transactions that verified and
+    /// were compared.
+    pub compared: usize,
+    /// Spends of the account's coins in confirmed transactions without a
+    /// signature that verifies here, so not compared, and unconfirmed ones that
+    /// claim a nonce of this payment but do not verify or are too many. No proof covers a witness, so a server can alter one.
+    /// A P2TR input also counts when its transaction spends anyone else's coin.
+    pub unverified: usize,
+}
+
+/// Unconfirmed signatures checked beyond one for each input of the payment. An
+/// honest server lists one with the same nonce only for a copy of the payment
+/// or for a repeat. The limit keeps a false one from using up the phone's time.
+const EXTRA_UNCONFIRMED: usize = 16;
+
+fn done(
+    findings: Vec<SignedFinding>,
+    final_tx: &Tx,
+    earlier: Option<Earlier>,
+    nonces: Vec<SignedNonce>,
+) -> SignedCheck {
     let decision = if findings.iter().any(|f| f.severity() == Decision::Reject) {
         Decision::Reject
     } else if findings.is_empty() {
@@ -278,7 +328,9 @@ fn done(findings: Vec<SignedFinding>, final_tx: &Tx) -> SignedCheck {
     SignedCheck {
         decision,
         findings,
+        nonces: if tx.is_some() { nonces } else { Vec::new() },
         tx,
+        earlier,
     }
 }
 
@@ -288,25 +340,41 @@ fn fail(f: SignedFinding) -> SignedCheck {
         decision,
         findings: alloc::vec![f],
         tx: None,
+        earlier: None,
+        nonces: Vec::new(),
     }
 }
 
 /// **§5.4**: check what the signer returned (PSBT or raw transaction bytes,
-/// not base64) against the approval.
+/// not base64) against the approval. Nonces are compared only within the
+/// transaction ([`SignedCheck::earlier`] is `None`).
 pub fn check_signed(a: &Approved, returned: &[u8]) -> SignedCheck {
-    check_signed_with_history(a, returned, &[])
+    check_return(a, returned, &[], None)
 }
 
 /// **§5.4**: [`check_signed`], also comparing every verified signature's nonce
-/// against earlier transactions of the account. Each entry in `history` is
-/// `(tx, funding)`, where `funding[i]` holds the funding output when input `i`
-/// belongs to the account and `None` when someone else signed it. Only
-/// signatures that verify are compared, so a P2TR input is skipped unless
-/// every funding output of its transaction is known.
+/// with those of the account's earlier transactions. Only signatures that
+/// verify under the account's own coins are compared, so a server cannot cause
+/// a false alarm. A P2TR signature can be verified only when every funding
+/// output of its transaction is known.
+///
+/// `own` are the nonces of earlier checks ([`SignedCheck::nonces`]). They hold
+/// a payment that no server lists yet, and a server cannot hide them. Without
+/// a chain history, `history` is `None`.
 pub fn check_signed_with_history(
     a: &Approved,
     returned: &[u8],
-    history: &[(Tx, Vec<Option<TxOut>>)],
+    own: &[SignedNonce],
+    history: Option<&[EarlierTx]>,
+) -> SignedCheck {
+    check_return(a, returned, own, history)
+}
+
+fn check_return(
+    a: &Approved,
+    returned: &[u8],
+    own: &[SignedNonce],
+    history: Option<&[EarlierTx]>,
 ) -> SignedCheck {
     let final_tx = if returned.starts_with(b"psbt\xff") {
         match finalize(a, returned) {
@@ -319,7 +387,7 @@ pub fn check_signed_with_history(
             Err(e) => return fail(SignedFinding::MalformedTx(e)),
         }
     };
-    check_final(a, &final_tx, history)
+    check_final(a, &final_tx, own, history)
 }
 
 /// The signature fields of one returned input.
@@ -491,37 +559,81 @@ fn is_repeat(seen: &BTreeMap<[u8; 32], Seen>, nonce: &[u8; 32], origin: Digest32
     }
 }
 
-fn record_history(seen: &mut BTreeMap<[u8; 32], Seen>, tx: &Tx, funding: &[Option<TxOut>]) {
-    let has_p2tr = tx
-        .inputs
-        .iter()
-        .zip(funding)
-        .any(|(_, f)| matches!(f, Some(o) if script_kind(&o.script) == ScriptKind::P2tr));
-    let all_funding: Option<Vec<TxOut>> = (has_p2tr && funding.len() == tx.inputs.len())
-        .then(|| funding.iter().cloned().collect::<Option<Vec<TxOut>>>())
-        .flatten();
-    for (n, (inp, opt_f)) in tx.inputs.iter().zip(funding).enumerate() {
-        let Some(f) = opt_f else {
-            continue;
-        };
-        let extracted = match script_kind(&f.script) {
-            ScriptKind::P2wpkh => history_p2wpkh(tx, n, f, &inp.witness),
-            // BIP 341 signs every input's funding output, so one unknown
-            // output leaves the signature unverifiable: skip it. A server
-            // could invent one to make the owner abandon a good signer.
-            ScriptKind::P2tr => all_funding
-                .as_deref()
-                .and_then(|spent| history_p2tr(tx, n, spent, &inp.witness)),
-            _ => None,
-        };
-        if let Some((nonce, digest)) = extracted {
-            record_nonce(seen, nonce, digest);
+/// Compare `history` with the payment's own nonces, which `seen` holds.
+/// Other nonces are not kept: a repeat between two earlier signatures says
+/// nothing about this payment.
+fn compare_history(seen: &mut BTreeMap<[u8; 32], Seen>, history: &[EarlierTx]) -> Earlier {
+    let mut found = Earlier::default();
+    let mut unconfirmed_left = seen.len() + EXTRA_UNCONFIRMED;
+    for past in history {
+        let mut spent = BTreeSet::new();
+        // No block can hold a transaction that spends an output twice.
+        let possible = past.tx.inputs.iter().all(|i| spent.insert(i.prevout));
+        // BIP 341 signs every input's funding output, so one unknown output
+        // leaves a P2TR signature unverifiable.
+        let p2tr = |f: &&TxOut| script_kind(&f.script) == ScriptKind::P2tr;
+        let all: Option<Vec<TxOut>> = (possible && past.funding.iter().flatten().any(p2tr))
+            .then(|| past.funding.iter().map(|f| f.cloned()).collect())
+            .flatten();
+        for (n, (inp, f)) in past.tx.inputs.iter().zip(&past.funding).enumerate() {
+            let Some(f) = f else {
+                continue;
+            };
+            if !past.confirmed {
+                // Hashing and verifying are the slow part, and a server can
+                // invent any number of these: only a nonce of this payment
+                // is worth it, and only so many times.
+                let same =
+                    claimed_nonce(&f.script, &inp.witness).is_some_and(|r| seen.contains_key(&r));
+                if !same {
+                    continue;
+                }
+                if !possible || unconfirmed_left == 0 {
+                    found.unverified += 1;
+                    continue;
+                }
+                unconfirmed_left -= 1;
+            }
+            let verified = match script_kind(&f.script) {
+                _ if !possible => None,
+                ScriptKind::P2wpkh => history_p2wpkh(past.tx, n, f, &inp.witness),
+                ScriptKind::P2tr => all
+                    .as_deref()
+                    .and_then(|spent| history_p2tr(past.tx, n, spent, &inp.witness)),
+                _ => None,
+            };
+            match verified {
+                Some(_) if past.confirmed => found.compared += 1,
+                Some(_) => {}
+                None => found.unverified += 1,
+            }
+            if let Some((nonce, digest)) = verified {
+                if seen.contains_key(&nonce) {
+                    record_nonce(seen, nonce, digest);
+                }
+            }
         }
+    }
+    found
+}
+
+/// The nonce a witness claims, before anything is verified.
+fn claimed_nonce(script: &[u8], w: &[Vec<u8>]) -> Option<[u8; 32]> {
+    let sig = w.first()?;
+    match script_kind(script) {
+        ScriptKind::P2wpkh => scalar_bytes(strict_der(sig)?.0),
+        ScriptKind::P2tr => sig.first_chunk::<32>().copied(),
+        _ => None,
     }
 }
 
 /// Steps 2, 4 and 5 on the transaction that would be broadcast.
-fn check_final(a: &Approved, t: &Tx, history: &[(Tx, Vec<Option<TxOut>>)]) -> SignedCheck {
+fn check_final(
+    a: &Approved,
+    t: &Tx,
+    own: &[SignedNonce],
+    history: Option<&[EarlierTx]>,
+) -> SignedCheck {
     // Compared with scriptSigs cleared, so a scriptSig is reported as such below.
     let mut stripped = t.clone();
     for i in stripped.inputs.iter_mut() {
@@ -548,18 +660,19 @@ fn check_final(a: &Approved, t: &Tx, history: &[(Tx, Vec<Option<TxOut>>)]) -> Si
             Err(e) => fs.push(e),
         }
     }
-    if !checked.is_empty() {
-        let mut seen = BTreeMap::new();
-        for (past_tx, past_funding) in history {
-            record_history(&mut seen, past_tx, past_funding);
+    let mut seen = BTreeMap::new();
+    for &(_, nonce, digest) in &checked {
+        record_nonce(&mut seen, nonce, digest);
+    }
+    let earlier = history.map(|h| compare_history(&mut seen, h));
+    for o in own {
+        if seen.contains_key(&o.nonce) {
+            record_nonce(&mut seen, o.nonce, o.digest);
         }
-        for &(_, nonce, digest) in &checked {
-            record_nonce(&mut seen, nonce, digest);
-        }
-        for &(n, nonce, digest) in &checked {
-            if is_repeat(&seen, &nonce, digest) {
-                fs.push(SignedFinding::RepeatedNonce(n));
-            }
+    }
+    for &(n, nonce, digest) in &checked {
+        if is_repeat(&seen, &nonce, digest) {
+            fs.push(SignedFinding::RepeatedNonce(n));
         }
     }
     let funded: Amount = a.funding.iter().map(|o| o.value as Amount).sum();
@@ -574,7 +687,11 @@ fn check_final(a: &Approved, t: &Tx, history: &[(Tx, Vec<Option<TxOut>>)]) -> Si
             cap: a.fee_cap,
         });
     }
-    done(fs, t)
+    let nonces = checked
+        .iter()
+        .map(|&(_, nonce, digest)| SignedNonce { nonce, digest })
+        .collect();
+    done(fs, t, earlier, nonces)
 }
 
 /// BIP 66 `IsValidSignatureEncoding`, on the signature with its sighash byte.

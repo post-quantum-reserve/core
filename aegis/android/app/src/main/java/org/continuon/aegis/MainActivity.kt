@@ -49,7 +49,12 @@ class MainActivity : Activity() {
     internal var kept: (MainActivity.() -> Unit)? = null
 
     /** Counts shown screens, so a sync that ends late never redraws another. */
-    private var epoch = 0
+    internal var epoch = 0
+        private set
+
+    /** False while another app is in front. */
+    internal var inFront = false
+        private set
     private var homeEpoch = -1
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -90,13 +95,16 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        inFront = false
         camera?.stop()
         // Never resume a cached QR. Showing it again requires a fresh check.
-        if (qr != null) resetHome()
+        // A turned phone draws its screen anew by itself.
+        if (qr != null && !isChangingConfigurations) resetHome()
     }
 
     override fun onResume() {
         super.onResume()
+        inFront = true
         camera?.start()
         if (epoch == homeEpoch) syncHome()
         // The address's sync may have become a day old meanwhile.
@@ -138,6 +146,7 @@ class MainActivity : Activity() {
 
     /** Back to a home screen with nothing under it, so Back leaves the app. */
     internal fun resetHome() {
+        TrezorDesk.left()
         stack.clear()
         go { home() }
     }
@@ -214,6 +223,8 @@ class MainActivity : Activity() {
             page {
                 title("Syncing the chain")
                 text("Asking your Electrum server for the newest blocks and checking them.")
+                // The stopped sync's callback below runs [then].
+                if (!must) button("Go on without it") { ChainSync.cancel() }
                 button("Stop") {
                     ChainSync.cancel()
                     onBackPressedCompat()
@@ -384,13 +395,11 @@ class MainActivity : Activity() {
             text("Re-enrolling needs an empty payee book and no approvals.")
         }
         button("Read it from a Trezor (USB)") { go { trezorEnroll() } }
-        text("Or paste or scan the account descriptor from your signer, with its key origin, for example wpkh([fingerprint/84h/0h/0h]xpub…).")
+        text("Or scan the account from your signer (its xpub export), or paste its descriptor with the key origin, for example wpkh([fingerprint/84h/0h/0h]xpub…).")
         val desc = edit("wpkh([…/84h/0h/0h]xpub…)", initial, lines = 3)
         // Debug build: no real funds.
         val net = edit("Network: testnet, signet or regtest (no mainnet in this debug build)", "regtest")
-        button("Scan descriptor QR") {
-            go { scan(Purpose.Text { s -> stack.removeLast(); show { enroll(s) } }) }
-        }
+        button("Scan account QR") { go { scan(Purpose.Account) } }
         button("Save (needs unlock)") {
             val d = desc.text.toString()
             val n = net.text.toString().trim()
@@ -401,11 +410,27 @@ class MainActivity : Activity() {
         }
     }
 
+    /** A signer that shows several accounts in one code: the owner picks. */
+    private fun chooseAccount(found: List<String>, others: List<String>): Unit = page {
+        title("Which account?")
+        text("The signer showed more than one account. Pick the one your wallet uses.")
+        for (d in found) {
+            button(if (d.startsWith("tr(")) "Taproot (P2TR)" else "Native SegWit (P2WPKH)") {
+                stack.removeLast()
+                replace { enroll(d) }
+            }
+            text(d, mono = true, size = 12f)
+        }
+        if (others.isNotEmpty()) text("Also in this code, but not supported by Aegis: ${others.joinToString(", ")}.")
+    }
+
     // ------------------------------------------------------------ Scanning
 
     internal sealed class Purpose {
         object Psbt : Purpose()
         class Signed(val txid: String) : Purpose()
+        /** The account to enroll (§4.1). */
+        object Account : Purpose()
         /** The account a restored spare signer shows (§4.5). */
         object Backup : Purpose()
         class Text(val got: (String) -> Unit) : Purpose()
@@ -423,16 +448,18 @@ class MainActivity : Activity() {
             when (purpose) {
                 is Purpose.Psbt -> "Scan the wallet's PSBT"
                 is Purpose.Signed -> "Scan the signer's result"
+                is Purpose.Account -> "Scan the signer's account"
                 is Purpose.Backup -> "Scan the spare signer's account"
                 is Purpose.Text -> "Scan a QR code"
             }
         )
+        val account = purpose is Purpose.Account || purpose is Purpose.Backup
         val status = ui.text("Point the camera at the QR code.")
         val tex = TextureView(this)
         ui.add(tex, ui.dp(420))
         when (purpose) {
             is Purpose.Psbt, is Purpose.Signed -> scanner = Native.scannerNew()
-            is Purpose.Backup -> Aegis.backupReset()
+            is Purpose.Account, is Purpose.Backup -> Aegis.accountScanReset()
             is Purpose.Text -> {}
         }
         ui.button("Start again") {
@@ -440,7 +467,7 @@ class MainActivity : Activity() {
                 Native.scannerFree(scanner)
                 scanner = Native.scannerNew()
             }
-            if (purpose is Purpose.Backup) Aegis.backupReset()
+            if (account) Aegis.accountScanReset()
             camera?.resetLast()
             // A completed scan of the wrong kind stopped the camera.
             camera?.let { if (!it.running()) it.start() }
@@ -454,14 +481,31 @@ class MainActivity : Activity() {
                 return@CameraScanner
             }
             // A frame queued before the screen closed the scanner is dropped.
-            if (purpose !is Purpose.Backup && scanner == 0L) return@CameraScanner
-            val r = if (purpose is Purpose.Backup) Aegis.backupFrame(frame) else JSONObject(Native.scannerReceive(scanner, frame))
+            if (!account && scanner == 0L) return@CameraScanner
+            val r = when (purpose) {
+                is Purpose.Account -> Aegis.enrollFrame(frame)
+                is Purpose.Backup -> Aegis.backupFrame(frame)
+                else -> JSONObject(Native.scannerReceive(scanner, frame))
+            }
             when (r.getString("state")) {
                 "incomplete" -> status.text = "Received ${r.getInt("received")}" +
                     (if (r.isNull("expected")) "" else " of ${r.getInt("expected")}") + " parts…"
-                "error" -> status.text = "Frame refused: ${r.getString("error")}. Keep scanning, or start again."
+                "error" -> status.text = "Frame refused: ${r.getString("error").trimEnd('.')}. Keep scanning, or start again."
                 "complete" -> if (purpose is Purpose.Backup) {
                     replace { backupResult(r) }
+                } else if (purpose is Purpose.Account) {
+                    camera?.stop()
+                    val found = r.getJSONArray("descriptors")
+                    val others = r.getJSONArray("unsupported").let { o -> List(o.length()) { o.getString(it) } }
+                    if (found.length() == 0) {
+                        status.text = "Aegis does not support this account type: ${others.joinToString(", ")}. " +
+                            "Show the Native SegWit (84h) or Taproot (86h) account on the signer, then start again."
+                    } else if (found.length() == 1 && others.isEmpty()) {
+                        stack.removeLast()
+                        replace { enroll(found.getString(0)) }
+                    } else {
+                        replace { chooseAccount(List(found.length()) { found.getString(it) }, others) }
+                    }
                 } else {
                     val bytes = unhex(r.getString("hex"))
                     camera?.stop()
@@ -474,7 +518,8 @@ class MainActivity : Activity() {
                         }
                         is Purpose.Signed -> {
                             stack.removeLast()
-                            go { signedResult(purpose.txid, bytes) }
+                            // Not required: this phone's own record of nonces needs no sync.
+                            synced(FRESH, false) { go { signedResult(purpose.txid, bytes) } }
                         }
                         else -> {}
                     }
@@ -494,7 +539,7 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun onBackPressedCompat() {
+    internal fun onBackPressedCompat() {
         @Suppress("DEPRECATION")
         onBackPressed()
     }
@@ -559,7 +604,7 @@ class MainActivity : Activity() {
         for (i in 0 until findings.length()) text(findings.getString(i), color = Ui.decisionColor(decision))
         val built = built(intended)
         if (built && decision == "REJECT") {
-            text("Something changed since this phone built the payment, such as a payee you removed or a change address your wallet used meanwhile. Build it again.", color = Ui.RED)
+            text("Something changed since this phone built the payment, such as a payee you removed or a new address of yours that your wallet used meanwhile. Build it again.", color = Ui.RED)
         } else if (s.optBoolean("tampering")) {
             text(TAMPERING, color = Ui.RED)
             saveEvidence(psbt, s, "tampering")
@@ -568,47 +613,11 @@ class MainActivity : Activity() {
             button("Back") { onBackPressedCompat() }
             return@page
         }
-        val net = s.getString("network")
-        text("Network: $net", bold = true, color = if (net == "mainnet") Color.BLACK else Ui.AMBER)
-        val outs = s.getJSONArray("outputs")
-        for (i in 0 until outs.length()) {
-            val o = outs.getJSONObject(i)
-            val amount = Ui.sats(o.getLong("sats"))
-            // optString turns a JSON null (an output with no address) into "null".
-            val addr = if (o.isNull("address_grouped")) "(no address)" else o.getString("address_grouped")
-            when (o.getString("role")) {
-                "payee" -> {
-                    text("Pay ${o.getString("name")}: $amount", bold = true)
-                    text(addr, mono = true, bold = true)
-                }
-                "change" -> text("Change: $amount, returns to your wallet, internal address ${o.getInt("index")}")
-                "self" -> {
-                    text("To yourself: $amount, receive address ${o.getInt("index")}")
-                    text(addr, mono = true)
-                }
-                else -> {
-                    text("UNKNOWN RECIPIENT: $amount", bold = true, color = Ui.RED)
-                    text(addr, mono = true, bold = true, color = Ui.RED)
-                }
-            }
-        }
-        val fee = if (s.isNull("fee")) "unknown" else "${s.getLong("fee")} sats" +
-            (if (s.isNull("fee_rate")) "" else " (${s.getString("fee_rate")} sat/vB)")
-        text("Fee: $fee")
-        text("Total leaving the wallet: " + if (s.isNull("debit")) "unknown" else Ui.sats(s.getLong("debit")), bold = true)
+        paid(s)
         if (!s.isNull("release_time")) {
             text("If you confirm, the payment is held until ${Ui.time(s.getLong("release_time"))}. You can cancel it any time before then.", color = Ui.AMBER)
         }
-        conflicts(s)
-        leftBehind(s)
-        if (!s.isNull("relay_error")) text(s.getString("relay_error"), color = Ui.RED)
-        text("Inputs", bold = true)
-        val ins = s.getJSONArray("inputs")
-        for (i in 0 until ins.length()) {
-            val n = ins.getJSONObject(i)
-            text("${n.getString("outpoint")} · " + if (n.isNull("sats")) "amount unknown" else "${n.getLong("sats")} sats", mono = true, size = 11f)
-        }
-        text("txid ${s.getString("txid")}", mono = true, size = 11f)
+        details(s)
         gap()
         // The intent as typed now, or null with the reason it is not usable.
         var typed: () -> Pair<String?, String?> = { intended to null }
@@ -648,8 +657,9 @@ class MainActivity : Activity() {
     }
 
     /** Built on this phone (§3.5): the instruction is what the owner entered
-     * for it, and no computer took part. Another amount is another payment. */
-    private fun built(intended: String) = intended.isNotEmpty() && JSONObject(intended).has("script")
+     * for it, or says it is a move (§4.6), and no computer took part. Another
+     * amount is another payment. */
+    private fun built(intended: String) = intended.isNotEmpty() && JSONObject(intended).let { it.has("script") || it.has("move") }
 
     private fun intendedField(intended: String, k: String): String =
         if (intended.isEmpty()) "" else JSONObject(intended).opt(k)?.toString() ?: ""
@@ -676,7 +686,11 @@ class MainActivity : Activity() {
 
     private fun refused(r: JSONObject, proposal: ByteArray? = null) {
         val reasons = r.optJSONArray("findings")?.join(" ") ?: errorText(r)
-        if (r.optBoolean("tampering")) {
+        if (r.optBoolean("built") && r.optBoolean("tampering")) {
+            // §3.5: no computer took part. It may have reached the network already.
+            AlertDialog.Builder(this).setTitle("Payment refused")
+                .setMessage("Something changed since this phone built the payment, such as a payee you removed or a new address of yours that your wallet used since. If your signer already signed it, check whether it reached the network before you pay again.\n$reasons").setPositiveButton("OK", null).show()
+        } else if (r.optBoolean("tampering")) {
             saveEvidence(proposal ?: unhex(r.getString("proposal")), r, "tampering")
             AlertDialog.Builder(this).setTitle("Payment refused")
                 .setMessage("$TAMPERING\n$reasons").setPositiveButton("OK", null).show()
@@ -697,7 +711,7 @@ class MainActivity : Activity() {
     }
 
     /** §7 step 4: keep the rejected bytes and the reason, for export. */
-    private fun saveEvidence(psbt: ByteArray, s: JSONObject, why: String) {
+    internal fun saveEvidence(psbt: ByteArray, s: JSONObject, why: String) {
         val f = File(Aegis.evidence, "${Aegis.now()}-$why.json")
         f.writeText(JSONObject().put("time", Aegis.now()).put("why", why).put("psbt", hex(psbt)).put("summary", s).toString(2))
     }
@@ -715,7 +729,7 @@ class MainActivity : Activity() {
         button("Home") { resetHome() }
     }
 
-    private fun cancel(txid: String) {
+    internal fun cancel(txid: String) {
         val r = Aegis.ledger { h, s -> Native.appCancel(h, s, txid, Aegis.now()) }
         if (r.optString("result") == "ok") {
             Reminders.dismiss(this, txid)
@@ -739,7 +753,7 @@ class MainActivity : Activity() {
         if (!Aegis.ready()) return resetHome()
         val ui = Ui(this)
         ui.title("Scan this with your signer")
-        ui.text("Only this PSBT goes to the signer. Check the signer's screen shows the same payee address and amount.")
+        ui.text("Only this PSBT goes to the signer. Check the signer's screen shows the same address and amount.")
         val list = Aegis.view().optJSONArray("approvals") ?: JSONArray()
         val approval = (0 until list.length()).map { list.getJSONObject(it) }.find { it.getString("txid") == txid }
         ui.brief(approval?.optJSONArray("brief"))
@@ -752,17 +766,21 @@ class MainActivity : Activity() {
         if (!d.showUr(psbt)) toast("Too large for a BC-UR QR. Try BBQr.")
         ui.button("Show as BBQr (Coldcard Q)") { if (!d.showBbqr(psbt, true)) toast("Too large for BBQr.") }
         ui.button("Show as BC-UR") { if (!d.showUr(psbt)) toast("Too large for a BC-UR QR.") }
+        ui.button("Sign with a Trezor (USB)") {
+            // Waiting for a Trezor can take long. Back must not find this QR then.
+            reset { approvals() }
+            trezorSign(txid)
+        }
         ui.button("Scan the signer's result") { reset { scan(Purpose.Signed(txid)) } }
         ui.button("Home") { resetHome() }
         setContentView(ui.scroll())
     }
 
-    private fun signedResult(txid: String, returned: ByteArray): Unit = page {
+    internal fun signedResult(txid: String, returned: ByteArray): Unit = page {
         val r = Aegis.checkSigned(txid, returned)
         val decision = r.getString("decision")
         title(if (decision == "MATCH") "Signed transaction checks out" else decision)
-        val f = r.optJSONArray("findings") ?: JSONArray()
-        for (i in 0 until f.length()) text(f.getString(i), color = Ui.RED)
+        findings(r)
         if (r.optBoolean("tampering")) {
             text(TAMPERING, color = Ui.RED)
             saveEvidence(returned, r, "signed-return")
@@ -771,6 +789,7 @@ class MainActivity : Activity() {
             text(r.optString("advice", "Do not broadcast it."), color = Ui.RED)
             return@page
         }
+        text(r.getString("history_note"), color = if (r.getBoolean("history_gap")) Ui.AMBER else Color.BLACK)
         if (!r.isNull("unsaved_note")) text(r.getString("unsaved_note"), color = Ui.RED)
         val tx = r.getString("tx")
         text("Aegis does not broadcast. Hand the transaction back to your wallet to send it.")
@@ -804,14 +823,16 @@ class MainActivity : Activity() {
             val txid = p.getString("txid")
             gap()
             brief(p.optJSONArray("brief"))
-            text("Debit ${Ui.sats(p.getLong("debit"))} · confirmed ${Ui.time(p.getLong("confirmed_at"))}", size = 13f)
+            // A transfer to yourself records no debit, though its fee leaves the wallet.
+            val debit = p.getLong("debit").takeIf { it > 0 }?.let { "Debit ${Ui.sats(it)} · " } ?: ""
+            text("${debit}confirmed ${Ui.time(p.getLong("confirmed_at"))}", size = 13f)
             if (p.getString("status") == "held") {
                 val release = p.getLong("release_at")
                 text("On hold until ${Ui.time(release)}", color = Ui.AMBER)
                 button("Cancel payment") { cancel(txid) }
                 val blocked = p.optBoolean("cancel_only")
                 if (blocked) text("Instruction unavailable. Cancel this hold to free its reservation.", color = Ui.RED)
-                button("Release (needs unlock)", !blocked && now >= release) { release(txid) }
+                button(if (now >= release) "Review and release" else "Show the full summary", !blocked) { review(txid) }
             } else {
                 text(when (p.getString("status")) {
                     "voided" -> "Released, then replaced on chain"
@@ -819,12 +840,16 @@ class MainActivity : Activity() {
                     else -> "Released to the signer"
                 }, size = 13f)
                 button("Show signing QR again", p.getBoolean("signable")) { reshow(txid) }
+                button("Sign with a Trezor (USB)", p.getBoolean("signable")) { trezorSign(txid) }
                 button("Scan the signer's result", p.getBoolean("signable")) { go { scan(Purpose.Signed(txid)) } }
             }
         }
     }
 
-    private fun release(txid: String) = synced(RELEASE_FRESH, true) {
+    /** The owner has just read the summary again ([review]). If the sync changed
+     * the decision, show that and ask for no unlock. */
+    internal fun release(txid: String) = synced(RELEASE_FRESH, true) {
+        if (!releasable(Aegis.review(txid))) return@synced refreshed(txid)
         val generation = Aegis.generation()
         authenticate("Release held payment", null) {
             val r = Aegis.release(txid, generation)
@@ -848,9 +873,14 @@ class MainActivity : Activity() {
         val r = Aegis.ledger { h, s -> Native.appRedisplay(h, s, txid, chain, Aegis.now()) }
         when (r.optString("result")) {
             "show" -> go { relay(txid, unhex(r.getString("relay_psbt"))) }
-            "refused" -> { refused(r); refreshApprovals() }
-            else -> { toast(r.optString("error", r.toString())); refreshApprovals() }
+            else -> notShown(r)
         }
+    }
+
+    /** A released payment that no longer passes its checks. */
+    internal fun notShown(r: JSONObject) {
+        if (r.optString("result") == "refused") refused(r) else toast(r.optString("error", r.toString()))
+        refreshApprovals()
     }
 
     // ------------------------------------------------------------ Payee book (§4.2)
@@ -880,6 +910,8 @@ class MainActivity : Activity() {
                 val until = a.getLong("cooling_until")
                 if (until > now) text("New: payments wait until ${Ui.time(until)}", color = Ui.AMBER, size = 13f)
             }
+            text(payeeCaps(e), size = 13f)
+            button("Limits for $name") { go { payeeLimits(name) } }
             button("Remove $name (needs unlock)") {
                 withAuth("Remove $name", { h, s -> Native.appRemovePayee(h, s, name, Aegis.now()) }) { r ->
                     if (r.optString("result") == "ok") {
@@ -905,6 +937,9 @@ class MainActivity : Activity() {
         text("A new payee or address can be paid only after a cooling-off period of at least 24 hours. Payments to it before then are held.", color = Ui.AMBER)
         val name = edit("Name (an existing name adds an address to that payee)")
         val addr = edit("Address", address)
+        // Only the typed path asks for the out-of-band check, so a scanned
+        // address cannot be changed here.
+        addr.isEnabled = method == "typed"
         val hours = edit("Cooling-off in hours (at least 24)", "24", number = true)
         val confirm = if (method == "typed") {
             text("Typed addresses: read the first and last eight characters to the payee by phone or in person, and tick when they match.", size = 13f)
@@ -939,13 +974,7 @@ class MainActivity : Activity() {
         val r = v.getJSONObject("rules")
         title("Rules")
         text("Tightening applies at once. Loosening needs a chain sync from the last hour and takes effect after 24 hours.", size = 13f)
-        for ((k, label) in listOf(
-            "fee_rate_cap" to "Fee rate cap (sat/vB)",
-            "fee_cap" to "Fee cap (sats)",
-            "payment_cap" to "Per-payment cap (sats)",
-            "day_cap" to "24-hour cap (sats)",
-            "month_cap" to "30-day cap (sats)",
-        )) {
+        for ((k, label) in CAPS) {
             text(label, bold = true)
             val e = edit(label, r.getLong(k).toString(), number = true)
             button("Save $label (needs unlock)") {
@@ -957,26 +986,23 @@ class MainActivity : Activity() {
         button(if (rbf) "Disallow replace-by-fee (needs unlock)" else "Allow replace-by-fee (needs unlock)") {
             setRule(JSONObject().put("kind", "allow_rbf").put("value", !rbf))
         }
-        val pending = v.getJSONArray("pending")
-        if (pending.length() > 0) text("Waiting to take effect", bold = true)
-        for (i in 0 until pending.length()) {
-            val p = pending.getJSONObject(i)
-            val s = p.getJSONObject("setting")
-            text("${s.getString("kind")} → ${s.opt("value")} at ${Ui.time(p.getLong("at"))}", size = 13f)
-        }
+        button("Address windows") { go { windows() } }
+        text("Limits for one payee are in the payee book.", size = 13f)
+        waiting(v)
     }
 
-    /** Only a loosening needs a sync: a tightening applies at once. */
-    private fun setRule(setting: JSONObject) {
-        if (Aegis.loosens(setting)) synced(Aegis.DATED, true) { saveRule(setting) } else saveRule(setting)
+    /** Only a loosening needs a sync: a tightening applies at once. [back] is
+     * the page it was set on, drawn again with the new value. */
+    internal fun setRule(setting: JSONObject, back: () -> Unit = { rules() }) {
+        if (Aegis.loosens(setting)) synced(Aegis.DATED, true) { saveRule(setting, back) } else saveRule(setting, back)
     }
 
-    private fun saveRule(setting: JSONObject) {
+    private fun saveRule(setting: JSONObject, back: () -> Unit) {
         unlocked("Change a rule", { a -> Aegis.setRule(a, setting) }) { r ->
             if (r.optString("result") == "ok") {
                 val at = r.getLong("effective_at")
                 toast(if (at > Aegis.now()) "Takes effect ${Ui.time(at)}." else "Applied.")
-                show { rules() }
+                show(back)
             } else {
                 toast(errorText(r))
             }
@@ -1110,13 +1136,21 @@ class MainActivity : Activity() {
     companion object {
         /** The activity the owner sees: a new one after the phone is turned. */
         private var shown: MainActivity? = null
-        private const val TAMPERING = "Do not approve this payment on the signer. Treat the computer as compromised."
+        internal const val TAMPERING = "Do not approve this payment on the signer. Treat the computer as compromised."
+        /** The wallet-wide caps of the Rules screen: setting and label. */
+        internal val CAPS = listOf(
+            "fee_rate_cap" to "Fee rate cap (sat/vB)",
+            "fee_cap" to "Fee cap (sats)",
+            "payment_cap" to "Per-payment cap (sats)",
+            "day_cap" to "24-hour cap (sats)",
+            "month_cap" to "30-day cap (sats)",
+        )
         private val CHECKPOINT = Regex("[0-9]{1,9}:[0-9a-f]{64}")
         /** Sync again before a check when the data is older than this (§5.5
          * allows an hour for locktimes and a day otherwise). */
         internal const val FRESH = 600L
         /** §5.6: a release checks against a chain synced for it. */
-        private const val RELEASE_FRESH = 60L
+        internal const val RELEASE_FRESH = 60L
         private const val REQ_CAMERA = 1
         private const val REQ_NOTIFY = 2
         private const val REQ_OPEN_PSBT = 3

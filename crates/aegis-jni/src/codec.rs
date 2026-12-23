@@ -23,7 +23,7 @@ use aegis_check::address::Network;
 use aegis_check::rules::{
     Amount, Bytes, CapKind, Chain, ChainState, HoldRecord, OutPoint, PerChain, Rules, TxOut, Txid,
 };
-use aegis_check::signed::Approved;
+use aegis_check::signed::{Approved, SignedNonce};
 use aegis_check::state::{
     ApprovalRecord, Method, PayeeAddress, PayeeEntry, Setting, State, Status,
 };
@@ -45,6 +45,10 @@ pub fn hex(b: &[u8]) -> String {
 pub fn unhex(s: &str) -> R<Vec<u8>> {
     if !s.len().is_multiple_of(2) {
         return Err("odd hex length".into());
+    }
+    // `from_str_radix` alone would also take a plus sign.
+    if !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("bad hex".into());
     }
     (0..s.len())
         .step_by(2)
@@ -398,9 +402,13 @@ pub struct Extra {
     pub relay: Option<Vec<u8>>,
     pub approved: Option<Approved>,
     pub brief: Vec<BriefLine>,
+    /// A move built on this phone (§4.6). Written only when set, so an older
+    /// record reads as not one.
+    pub is_move: bool,
 }
 
-/// One payee output, for reminders: name, amount and grouped address.
+/// One output to a payee or to a receive address of the account, for the owner
+/// to compare: name, amount and grouped address.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BriefLine {
     pub name: String,
@@ -651,7 +659,7 @@ fn txout_parse(v: &Value) -> R<TxOut> {
 }
 
 fn extra_json(e: &Extra) -> Value {
-    json!({
+    let mut v = json!({
         "txid": txid_display(&e.txid),
         "psbt": hex(&e.psbt),
         "relay": e.relay.as_ref().map(|r| hex(r)),
@@ -661,7 +669,11 @@ fn extra_json(e: &Extra) -> Value {
             "fee_cap": a.fee_cap().to_string(),
         })),
         "brief": e.brief.iter().map(|b| json!({"name": b.name, "sats": b.sats, "address": b.address})).collect::<Vec<_>>(),
-    })
+    });
+    if e.is_move {
+        v["move"] = json!(true);
+    }
+    v
 }
 
 fn extra_parse(v: &Value) -> R<Extra> {
@@ -704,6 +716,10 @@ fn extra_parse(v: &Value) -> R<Extra> {
                 })
             })
             .collect::<R<_>>()?,
+        is_move: match o.get("move") {
+            None => false,
+            Some(m) => m.as_bool().ok_or("move: not a boolean")?,
+        },
     })
 }
 
@@ -773,6 +789,31 @@ pub fn ledger_public_keys(b: &[u8]) -> R<Vec<Bytes>> {
     Ok(keys)
 }
 
+/// The ledger's list of signature nonces from earlier checks (§5.4 step 6),
+/// oldest first, each as nonce and signed digest. A ledger written before the
+/// list existed has no such field and reads as empty.
+pub fn ledger_signed_nonces(b: &[u8]) -> R<Vec<SignedNonce>> {
+    let v: Value = serde_json::from_slice(b).map_err(|e| format!("ledger: {e}"))?;
+    let o = obj(&v, "ledger")?;
+    if !o.contains_key("signed_nonces") {
+        return Ok(Vec::new());
+    }
+    let list = arr_of(o, "signed_nonces")?
+        .iter()
+        .map(|x| {
+            let b = unhex(x.as_str().ok_or("signed_nonces: not a string")?)?;
+            match (b.first_chunk::<32>(), b.last_chunk::<32>(), b.len()) {
+                (Some(&nonce), Some(&digest), 64) => Ok(SignedNonce { nonce, digest }),
+                _ => Err("signed_nonces: not 64 bytes".to_string()),
+            }
+        })
+        .collect::<R<Vec<_>>>()?;
+    if list.iter().collect::<std::collections::BTreeSet<_>>().len() != list.len() {
+        return Err("duplicate signed_nonces entry".into());
+    }
+    Ok(list)
+}
+
 pub fn ledger_encode(
     approvals: &[ApprovalRecord],
     spent: &[Txid],
@@ -780,6 +821,7 @@ pub fn ledger_encode(
     extras: &[Extra],
     backup: Option<&BackupRecord>,
     public_keys: &[Bytes],
+    signed_nonces: &[SignedNonce],
 ) -> Vec<u8> {
     json!({
         "v": LEDGER_VERSION,
@@ -792,6 +834,7 @@ pub fn ledger_encode(
         "extras": extras.iter().map(extra_json).collect::<Vec<_>>(),
         "backup": backup.map(backup_json),
         "public_keys": public_keys.iter().map(|s| hex(s)).collect::<Vec<_>>(),
+        "signed_nonces": signed_nonces.iter().map(|n| hex(&[n.nonce, n.digest].concat())).collect::<Vec<_>>(),
     })
     .to_string()
     .into_bytes()
@@ -879,16 +922,17 @@ pub struct ChainInput {
     pub highest_used: PerChain<Option<u32>>,
     pub txs: Vec<Tx>,
     /// Owner scripts paid only by unconfirmed transactions, which are the
-    /// server's word alone. Only the Receive screen reads them, to skip such
-    /// an address (§4.4); no check does.
+    /// server's word alone. The Receive screen (§4.4) and the check of a move
+    /// (§4.6) read them, to avoid such an address; no other check does.
     pub unconfirmed: Vec<Bytes>,
     /// What else the wallet's history takes ([`ChainInput::snapshot`]). `None`
     /// in an import without it and in a snapshot of an older build.
     pub wallet: Option<WalletPart>,
 }
 
-/// The rest of the wallet's history as the last sync found it. No check reads
-/// it: it only says which keys are public and which coins stay behind (§4.6).
+/// The rest of the wallet's history as the last sync found it. It says which
+/// keys are public and which coins stay behind (§4.6). Two checks read it: that
+/// of a signed return (§5.4 step 6) and that a move goes to a new address.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct WalletPart {
     /// Chain and index of each script in `used`, then of each in `unconfirmed`.

@@ -87,6 +87,11 @@ impl Assembler {
         self.partial.is_none()
     }
 
+    /// The type of the message that has begun and is not whole yet.
+    pub fn begun(&self) -> Option<u16> {
+        self.partial.as_ref().map(|(m, _)| m.kind)
+    }
+
     pub fn push(&mut self, p: &[u8; PACKET_LEN]) -> Result<Option<Message>, PacketError> {
         let (mut m, len, data) = match self.partial.take() {
             None => {

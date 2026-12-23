@@ -22,7 +22,9 @@
 //! What the caller must do: set a time limit on each wait for
 //! [`Event::Connected`] (from the start, and from [`Event::WaitingForDevice`])
 //! and on the wait after [`Event::Stopping`], and call
-//! [`Session::disconnected`] when one runs out or the cable is unplugged.
+//! [`Session::disconnected`] when one runs out or the cable is unplugged. A
+//! step can hold packets and no event, also during those waits: write them,
+//! and let the time limit run on.
 #![no_std]
 #![forbid(unsafe_code)]
 
