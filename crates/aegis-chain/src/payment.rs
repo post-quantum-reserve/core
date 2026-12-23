@@ -12,7 +12,8 @@
 //! that are worth more than their own input costs at the chosen fee rate.
 //! Coinbase outputs need 100 confirmations. Coins that an earlier approval
 //! still in force would spend are left alone unless the owner asks for them,
-//! because spending them would cancel that payment.
+//! because spending them would cancel that payment. An address holding such a
+//! coin comes after every other, so it is used only when it is needed.
 //!
 //! **How many.** Every such coin on an address or none, so that none stays
 //! behind a key this payment exposes (§4.6):
@@ -20,9 +21,12 @@
 //! 1. one address that covers the payment, taking the fewest inputs, then one
 //!    whose key is already public, then the smallest total;
 //! 2. otherwise addresses added from the largest total down;
-//! 3. only when the fee cap or the standard transaction size rules both out,
-//!    the largest coins that cover the payment, plus as many others on the same
-//!    addresses as fit. The summary then shows what stays behind.
+//! 3. only when a limit (the fee cap, the standard transaction size or what the
+//!    signer can receive) rules both out, the largest coins that fit and cover
+//!    the payment, plus as many others on the same addresses as fit.
+//!
+//! Coins that step 3 or an earlier approval leaves on an address are shown in
+//! the summary.
 //!
 //! The search is not exhaustive: close to a limit it can refuse a payment that
 //! some other mix of coins would allow. It never exceeds a limit to avoid that.
@@ -60,6 +64,10 @@ pub struct Payment {
     /// Also use coins that an earlier approval still in force would spend.
     /// If this payment confirms, that one no longer can.
     pub use_committed: bool,
+    /// The most bytes the PSBT shown to the signer may take. For P2WPKH it
+    /// carries the whole previous transaction of every input (§3.1), so coins
+    /// paid by large transactions can make it too big for a QR.
+    pub max_signer_bytes: u64,
 }
 
 /// Why no payment was built.
@@ -78,8 +86,8 @@ pub enum BuildError {
     /// All usable coins together are `short_by` satoshis short of the amount
     /// and fee. `committed` is what earlier approvals hold back.
     Insufficient { short_by: Amount, committed: Amount },
-    /// The coins cover the payment, but not within the absolute fee cap and the
-    /// standard transaction size.
+    /// The coins cover the payment, but not within the absolute fee cap, the
+    /// standard transaction size and `max_signer_bytes`.
     OverFeeOrSizeLimit,
     /// The remainder is too small for a change output and too large to add to
     /// the fee under the fee caps. A slightly different amount or a lower fee
@@ -92,13 +100,17 @@ pub enum BuildError {
 struct Coin<'a> {
     outpoint: OutPoint,
     out: &'a TxOut,
+    /// Size of its previous transaction without witnesses, as Relay sends it.
+    prev_bytes: u64,
 }
 
-/// A running selection: how many inputs, and their total value.
+/// A running selection: how many inputs, their total value, and the size of
+/// their previous transactions.
 #[derive(Clone, Copy, Default)]
 struct Sum {
     count: u64,
     value: Amount,
+    prev_bytes: u64,
 }
 
 impl Sum {
@@ -106,14 +118,18 @@ impl Sum {
         Sum {
             count: self.count + o.count,
             value: self.value + o.value,
+            prev_bytes: self.prev_bytes + o.prev_bytes,
         }
     }
 }
 
-fn sum(coins: &[Coin]) -> Sum {
-    Sum {
-        count: coins.len() as u64,
-        value: coins.iter().map(|c| c.out.value as Amount).sum(),
+impl Coin<'_> {
+    fn sum(&self) -> Sum {
+        Sum {
+            count: 1,
+            value: self.out.value as Amount,
+            prev_bytes: self.prev_bytes,
+        }
     }
 }
 
@@ -131,6 +147,7 @@ struct Terms<'a> {
     payee_len: u64,
     amount: Amount,
     sat_per_kvb: u64,
+    max_signer_bytes: u64,
     rules: &'a Rules,
 }
 
@@ -173,9 +190,22 @@ impl Terms<'_> {
     /// Within the absolute fee cap, and standard whatever the signer returns:
     /// §5.4 accepts a signature one byte longer than the nominal one (72 bytes
     /// for ECDSA with a high R, 65 for Schnorr with an explicit sighash type).
-    fn fits(&self, inputs: u64, change: bool) -> bool {
-        self.fee(inputs, change) <= self.rules.fee_cap as Amount
-            && self.weight(inputs, change) + inputs <= MAX_WEIGHT
+    fn fits(&self, s: Sum, change: bool) -> bool {
+        self.fee(s.count, change) <= self.rules.fee_cap as Amount
+            && self.weight(s.count, change) + s.count <= MAX_WEIGHT
+            && self.signer_bytes(s) <= self.max_signer_bytes
+    }
+
+    /// An upper bound on the PSBT that Relay writes for the signer. Besides the
+    /// previous transaction, an input takes at most 184 bytes (P2TR: 41 in the
+    /// transaction, 46 of `WITNESS_UTXO`, 96 of key data, a separator), and the
+    /// rest of the PSBT, with two outputs, under 300.
+    fn signer_bytes(&self, s: Sum) -> u64 {
+        let prev = match self.kind {
+            ScriptKind::P2tr => 0,
+            _ => s.prev_bytes,
+        };
+        300 + 200 * s.count + prev
     }
 
     /// Worth more than its own input costs at the chosen fee rate.
@@ -190,13 +220,13 @@ impl Terms<'_> {
         if s.value < need {
             return Err(Misfit::Short(need - s.value));
         }
-        if !self.fits(s.count, false) {
+        if !self.fits(s, false) {
             return Err(Misfit::OverLimit);
         }
         let rest = s.value - self.amount;
         if let Some(change) = rest.checked_sub(self.fee(s.count, true)) {
             if change >= dust_limit(self.kind) as Amount {
-                return if self.fits(s.count, true) {
+                return if self.fits(s, true) {
                     u64::try_from(change)
                         .map(Some)
                         .map_err(|_| Misfit::OverLimit)
@@ -217,22 +247,36 @@ impl Terms<'_> {
     }
 }
 
-/// Every usable coin worth its input costs, and the value of those left out
-/// because an earlier approval would spend them.
+/// The coins a payment can draw on.
+struct Usable<'a> {
+    /// Confirmed, unspent and worth their input costs.
+    coins: Vec<Coin<'a>>,
+    /// Value left out because an earlier approval would spend it.
+    held_back: Amount,
+    /// Addresses with a coin that an earlier approval would spend, whether
+    /// left out or not.
+    promised: BTreeSet<&'a [u8]>,
+}
+
+/// `committed` holds the inputs of the approvals in force.
 fn usable<'a>(
     snapshot: &'a Snapshot,
     account: &Account,
     committed: &BTreeSet<OutPoint>,
+    use_committed: bool,
     terms: &Terms,
-) -> (Vec<Coin<'a>>, Amount) {
+) -> Usable<'a> {
     let owned = owner_keys(account);
     let spent: BTreeSet<OutPoint> = snapshot
         .txs
         .iter()
         .flat_map(|t| t.tx.inputs.iter().map(|i| i.prevout))
         .collect();
-    let mut coins = Vec::new();
-    let mut held_back: Amount = 0;
+    let mut found = Usable {
+        coins: Vec::new(),
+        held_back: 0,
+        promised: BTreeSet::new(),
+    };
     for t in &snapshot.txs {
         // Unconfirmed: the server's word only (§5.5).
         let Some(height) = t.height else { continue };
@@ -244,6 +288,7 @@ fn usable<'a>(
         if coinbase && confirmations < COINBASE_MATURITY {
             continue;
         }
+        let prev_bytes = t.tx.serialize_no_witness().len() as u64;
         for (vout, out) in (0u32..).zip(&t.tx.outputs) {
             let outpoint = OutPoint { txid: t.txid, vout };
             if !owned.contains_key(out.script.as_slice())
@@ -253,28 +298,41 @@ fn usable<'a>(
                 continue;
             }
             if committed.contains(&outpoint) {
-                held_back += out.value as Amount;
-            } else {
-                coins.push(Coin { outpoint, out });
+                found.promised.insert(&out.script);
+                if !use_committed {
+                    found.held_back += out.value as Amount;
+                    continue;
+                }
             }
+            found.coins.push(Coin {
+                outpoint,
+                out,
+                prev_bytes,
+            });
         }
     }
-    (coins, held_back)
+    found
 }
 
 /// The coins to spend and the change they return (see the module notes).
 fn select<'a>(
     terms: &Terms,
-    mut coins: Vec<Coin<'a>>,
+    usable: Usable<'a>,
     public: &BTreeSet<&[u8]>,
-    committed: Amount,
 ) -> Result<(Vec<Coin<'a>>, Option<u64>), BuildError> {
+    let Usable {
+        mut coins,
+        held_back,
+        promised,
+    } = usable;
     // Every coin here adds more than it costs, so if all of them fall short,
-    // no selection can pay.
-    if let Err(Misfit::Short(short_by)) = terms.settle(sum(&coins)) {
+    // no selection can pay. (Rounding and a longer input count can make that
+    // wrong by the fee of 3 vB at most.)
+    let all = coins.iter().fold(Sum::default(), |s, c| s.plus(c.sum()));
+    if let Err(Misfit::Short(short_by)) = terms.settle(all) {
         return Err(BuildError::Insufficient {
             short_by,
-            committed,
+            committed: held_back,
         });
     }
     // Largest first; the outpoint makes the order total, so the same wallet
@@ -284,10 +342,7 @@ fn select<'a>(
     let mut by_address: BTreeMap<&[u8], Sum> = BTreeMap::new();
     for c in &coins {
         let s = by_address.entry(c.out.script.as_slice()).or_default();
-        *s = s.plus(Sum {
-            count: 1,
-            value: c.out.value as Amount,
-        });
+        *s = s.plus(c.sum());
     }
     let whole = |chosen: &BTreeSet<&[u8]>, change, coins: Vec<Coin<'a>>| {
         let kept = coins
@@ -297,62 +352,69 @@ fn select<'a>(
         Ok((kept, change))
     };
 
-    // 1. One whole address.
-    let single = by_address
-        .iter()
-        .filter_map(|(script, s)| terms.settle(*s).ok().map(|change| (*script, *s, change)))
-        .min_by_key(|(script, s, _)| (s.count, !public.contains(script), s.value));
-    if let Some((script, _, change)) = single {
-        return whole(&BTreeSet::from([script]), change, coins);
+    // Steps 1 and 2 without the addresses that hold a promised coin, then with.
+    let mut order: Vec<(&[u8], Sum)> = by_address.into_iter().collect();
+    order.sort_by_key(|(script, s)| (promised.contains(script), Reverse(s.value)));
+    let free = order.partition_point(|(script, _)| !promised.contains(script));
+    for candidates in [&order[..free], &order[..]] {
+        // 1. One whole address.
+        let single = candidates
+            .iter()
+            .filter_map(|(script, s)| terms.settle(*s).ok().map(|change| (*script, *s, change)))
+            .min_by_key(|(script, s, _)| (s.count, !public.contains(script), s.value));
+        if let Some((script, _, change)) = single {
+            return whole(&BTreeSet::from([script]), change, coins);
+        }
+
+        // 2. Whole addresses, largest first, passing over any that would not fit.
+        let mut chosen: BTreeSet<&[u8]> = BTreeSet::new();
+        let mut total = Sum::default();
+        for (script, s) in candidates {
+            let next = total.plus(*s);
+            if !terms.fits(next, false) {
+                continue;
+            }
+            total = next;
+            chosen.insert(script);
+            if let Ok(change) = terms.settle(total) {
+                return whole(&chosen, change, coins);
+            }
+        }
     }
 
-    // 2. Whole addresses, largest first, passing over any that would not fit.
-    let mut order: Vec<(&[u8], Sum)> = by_address.into_iter().collect();
-    order.sort_by_key(|(_, s)| Reverse(s.value));
-    let mut chosen: BTreeSet<&[u8]> = BTreeSet::new();
+    // 3. The largest coins that fit, then the rest of their addresses.
+    let mut why = BuildError::OverFeeOrSizeLimit;
     let mut total = Sum::default();
-    for (script, s) in order {
-        let next = total.plus(s);
-        if !terms.fits(next.count, false) {
+    let mut change = None;
+    let mut chosen: Vec<Coin> = Vec::new();
+    let mut rest: Vec<Coin> = Vec::new();
+    for c in coins {
+        let next = total.plus(c.sum());
+        if change.is_some() || !terms.fits(next, false) {
+            rest.push(c);
             continue;
         }
         total = next;
-        chosen.insert(script);
-        if let Ok(change) = terms.settle(total) {
-            return whole(&chosen, change, coins);
-        }
-    }
-
-    // 3. The largest coins, then the rest of their addresses while they fit.
-    let mut why = BuildError::OverFeeOrSizeLimit;
-    let mut total = Sum::default();
-    let mut found = None;
-    for (n, c) in coins.iter().enumerate() {
-        total = total.plus(sum(core::slice::from_ref(c)));
+        chosen.push(c);
         match terms.settle(total) {
-            Ok(change) => {
-                found = Some((n + 1, change));
-                break;
-            }
-            Err(Misfit::OverLimit) => break,
+            Ok(settled) => change = Some(settled),
             Err(Misfit::ChangeTooSmall) => why = BuildError::ChangeTooSmall,
-            Err(Misfit::Short(_)) => {}
+            Err(_) => {}
         }
     }
-    let (n, mut change) = found.ok_or(why)?;
-    let rest = coins.split_off(n);
-    let touched: BTreeSet<&[u8]> = coins.iter().map(|c| c.out.script.as_slice()).collect();
+    let mut change = change.ok_or(why)?;
+    let touched: BTreeSet<&[u8]> = chosen.iter().map(|c| c.out.script.as_slice()).collect();
     for c in rest {
         if !touched.contains(c.out.script.as_slice()) {
             continue;
         }
-        let next = total.plus(sum(core::slice::from_ref(&c)));
-        if let Ok(ch) = terms.settle(next) {
-            (total, change) = (next, ch);
-            coins.push(c);
+        let next = total.plus(c.sum());
+        if let Ok(settled) = terms.settle(next) {
+            (total, change) = (next, settled);
+            chosen.push(c);
         }
     }
-    Ok((coins, change))
+    Ok((chosen, change))
 }
 
 /// The lowest internal address in the change window that no known transaction
@@ -420,22 +482,29 @@ pub fn build_payment(
         payee_len: payment.script.len() as u64,
         amount: payment.amount as Amount,
         sat_per_kvb: payment.sat_per_kvb,
+        max_signer_bytes: payment.max_signer_bytes,
         rules: &state.rules,
     };
     let committed: BTreeSet<OutPoint> = state
         .approvals
         .iter()
-        .filter(|a| !payment.use_committed && !a.status.settled())
+        .filter(|a| !a.status.settled())
         .flat_map(|a| a.inputs.iter().copied())
         .collect();
-    let (coins, held_back) = usable(snapshot, &account, &committed, &terms);
+    let usable = usable(
+        snapshot,
+        &account,
+        &committed,
+        payment.use_committed,
+        &terms,
+    );
     let exposures = address_exposures(snapshot);
     let public: BTreeSet<&[u8]> = exposures
         .iter()
         .filter(|a| a.key_is_public)
         .map(|a| a.script.as_slice())
         .collect();
-    let (mut coins, change) = select(&terms, coins, &public, held_back)?;
+    let (mut coins, change) = select(&terms, usable, &public)?;
 
     let mut outputs = alloc::vec![TxOut {
         value: payment.amount,
