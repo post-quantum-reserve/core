@@ -1546,6 +1546,30 @@ fn a_receive_window_of_zero_blames_no_server() {
     assert_eq!(r["message"], "There is no receive address to show, because the receive window is 0.");
 }
 
+/// An offline owner can always tighten: what counts as tighter is judged against
+/// the loosenings that the last snapshot shows to be in force, not against the
+/// rule before them.
+#[test]
+fn tightening_below_a_settled_loosening_is_not_a_loosening() {
+    let (mut app, mut m) = enrolled();
+    let cap = |v: u64| parse_setting(&format!(r#"{{"kind": "payment_cap", "value": {v}}}"#)).unwrap();
+    app.set_rule(&mut m, cap(100_000), NOW, NOW - 3600);
+    let before = app.state.clone();
+    assert!(app.loosens(&cap(1_000_000), NOW, NOW - 3600));
+    assert!(!app.loosens(&cap(99_999), NOW, NOW - 3600));
+    assert_eq!(app.state, before, "asking changes nothing");
+    assert_eq!(app.set_rule(&mut m, cap(1_000_000), NOW, NOW - 3600)["effective_at"], NOW + DAY);
+    // A snapshot from 26 hours later, read another five hours on: the chain
+    // clock is too old to date a loosening, but shows the first one in force.
+    let (mtp, now) = (NOW + 26 * 3600, NOW + 31 * 3600);
+    assert!(!app.loosens(&cap(500_000), now, mtp));
+    assert!(app.loosens(&cap(1_000_001), now, mtp));
+    // A phone clock set forward alone does not bring it in early.
+    assert!(app.loosens(&cap(500_000), now, NOW));
+    assert_eq!(app.set_rule(&mut m, cap(500_000), now, mtp)["result"], "ok");
+    assert_eq!(app.view(now, mtp)["rules"]["payment_cap"], 500_000);
+}
+
 // ------------------------------------------------------------ Exposed keys (§4.6)
 
 /// A transaction that spends `from` (with `witness`) to `outputs`.
