@@ -693,11 +693,62 @@ fn extra_parse(v: &Value) -> R<Extra> {
     })
 }
 
+/// How a backup check was made (§4.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BackupMethod {
+    /// The backup was restored on a second signer, whose account was scanned.
+    SpareSigner,
+}
+
+impl BackupMethod {
+    pub fn name(self) -> &'static str {
+        match self {
+            BackupMethod::SpareSigner => "spare_signer",
+        }
+    }
+}
+
+/// The last completed backup check of the enrolled account (§4.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BackupRecord {
+    /// Phone clock, Unix seconds.
+    pub at: u64,
+    pub method: BackupMethod,
+    pub passed: bool,
+}
+
+pub fn backup_json(b: &BackupRecord) -> Value {
+    json!({"at": b.at, "method": b.method.name(), "passed": b.passed})
+}
+
+fn backup_parse(v: &Value) -> R<BackupRecord> {
+    let o = obj(v, "backup")?;
+    Ok(BackupRecord {
+        at: u64_of(o, "at")?,
+        method: match str_of(o, "method")? {
+            "spare_signer" => BackupMethod::SpareSigner,
+            m => return Err(format!("unknown backup check method {m}")),
+        },
+        passed: bool_of(o, "passed")?,
+    })
+}
+
+/// The ledger's backup-check record. A ledger written before the check
+/// existed has no such field and reads as never checked.
+pub fn ledger_backup(b: &[u8]) -> R<Option<BackupRecord>> {
+    let v: Value = serde_json::from_slice(b).map_err(|e| format!("ledger: {e}"))?;
+    match obj(&v, "ledger")?.get("backup") {
+        None | Some(Value::Null) => Ok(None),
+        Some(b) => backup_parse(b).map(Some),
+    }
+}
+
 pub fn ledger_encode(
     approvals: &[ApprovalRecord],
     spent: &[Txid],
     given_out: &[Bytes],
     extras: &[Extra],
+    backup: Option<&BackupRecord>,
 ) -> Vec<u8> {
     json!({
         "v": LEDGER_VERSION,
@@ -708,6 +759,7 @@ pub fn ledger_encode(
         "spent": spent.iter().map(txid_display).collect::<Vec<_>>(),
         "given_out": given_out.iter().map(|s| hex(s)).collect::<Vec<_>>(),
         "extras": extras.iter().map(extra_json).collect::<Vec<_>>(),
+        "backup": backup.map(backup_json),
     })
     .to_string()
     .into_bytes()
