@@ -15,6 +15,7 @@ Constitution §3.1 allows only permissively licensed code and requires anything 
 | Brief, first version | Claude Code (Claude Opus 5.6) | 2026-12-22 |
 | Backup check (§8), same session | Claude Code (Claude Opus 5.6) | 2026-12-22 |
 | Missing fields, prompt limits, enrollment order, emulator facts, same session | Claude Code (Claude Opus 5.6) | 2026-12-23 |
+| Fingerprint byte order and integer sizes (§5), same session, asked for by the implementation session | Claude Code (Claude Opus 5.6) | 2026-12-23 |
 
 The brief's author must not write the codec.
 
