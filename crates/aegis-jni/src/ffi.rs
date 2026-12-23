@@ -393,6 +393,24 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appConfirm<'l>(
     })
 }
 
+/// The summary of a payment on hold, read again before its release (§5.6).
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_appReview<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    txid: JString<'l>,
+    chain: JString<'l>,
+    now: jlong,
+) -> jstring {
+    let t = take!(env, jstr(&mut env, &txid));
+    let c = take!(env, jstr(&mut env, &chain));
+    with_app(&mut env, h, |a, _| match a.chain(&c, now as u64) {
+        Ok(c) => a.review(&t, &c, now as u64),
+        Err(e) => json!({"decision": "HOLD", "findings": [e]}),
+    })
+}
+
 #[no_mangle]
 pub extern "system" fn Java_org_continuon_aegis_Native_appRelease<'l>(
     mut env: JNIEnv<'l>,

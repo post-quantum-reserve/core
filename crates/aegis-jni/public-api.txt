@@ -31,6 +31,7 @@ pub fn aegis_jni::app::App::recovery_card(&self) -> serde_json::value::Value
 pub fn aegis_jni::app::App::redisplay<S: aegis_jni::app::Sink>(&mut self, &mut S, &str, &aegis_jni::codec::ChainInput, u64) -> serde_json::value::Value
 pub fn aegis_jni::app::App::release<S: aegis_jni::app::Sink>(&mut self, &mut S, &str, &aegis_jni::codec::ChainInput, u64) -> serde_json::value::Value
 pub fn aegis_jni::app::App::remove_payee<S: aegis_jni::app::Sink>(&mut self, &mut S, &str, u64) -> serde_json::value::Value
+pub fn aegis_jni::app::App::review(&self, &str, &aegis_jni::codec::ChainInput, u64) -> serde_json::value::Value
 pub fn aegis_jni::app::App::script_kind_name(&[u8]) -> &'static str
 pub fn aegis_jni::app::App::set_rule<S: aegis_jni::app::Sink>(&mut self, &mut S, aegis_check::state::Setting, u64, u64) -> serde_json::value::Value
 pub fn aegis_jni::app::App::sync_plan(&self) -> aegis_jni::codec::R<aegis_jni::sync::Plan>
@@ -245,6 +246,7 @@ pub mod aegis_jni::ffi
 #[no_mangle] pub system fn aegis_jni::ffi::Java_org_continuon_aegis_Native_appRedisplay<'l>(jni::wrapper::jnienv::JNIEnv<'l>, jni::wrapper::objects::jclass::JClass<'l>, jni_sys::jlong, jni::wrapper::objects::jobject::JObject<'l>, jni::wrapper::objects::jstring::JString<'l>, jni::wrapper::objects::jstring::JString<'l>, jni_sys::jlong) -> jni_sys::jstring
 #[no_mangle] pub system fn aegis_jni::ffi::Java_org_continuon_aegis_Native_appRelease<'l>(jni::wrapper::jnienv::JNIEnv<'l>, jni::wrapper::objects::jclass::JClass<'l>, jni_sys::jlong, jni::wrapper::objects::jobject::JObject<'l>, jni::wrapper::objects::jstring::JString<'l>, jni::wrapper::objects::jstring::JString<'l>, jni_sys::jlong) -> jni_sys::jstring
 #[no_mangle] pub system fn aegis_jni::ffi::Java_org_continuon_aegis_Native_appRemovePayee<'l>(jni::wrapper::jnienv::JNIEnv<'l>, jni::wrapper::objects::jclass::JClass<'l>, jni_sys::jlong, jni::wrapper::objects::jobject::JObject<'l>, jni::wrapper::objects::jstring::JString<'l>, jni_sys::jlong) -> jni_sys::jstring
+#[no_mangle] pub system fn aegis_jni::ffi::Java_org_continuon_aegis_Native_appReview<'l>(jni::wrapper::jnienv::JNIEnv<'l>, jni::wrapper::objects::jclass::JClass<'l>, jni_sys::jlong, jni::wrapper::objects::jstring::JString<'l>, jni::wrapper::objects::jstring::JString<'l>, jni_sys::jlong) -> jni_sys::jstring
 #[no_mangle] pub system fn aegis_jni::ffi::Java_org_continuon_aegis_Native_appSetRule<'l>(jni::wrapper::jnienv::JNIEnv<'l>, jni::wrapper::objects::jclass::JClass<'l>, jni_sys::jlong, jni::wrapper::objects::jobject::JObject<'l>, jni::wrapper::objects::jstring::JString<'l>, jni_sys::jlong, jni::wrapper::objects::jstring::JString<'l>, jni_sys::jboolean) -> jni_sys::jstring
 #[no_mangle] pub system fn aegis_jni::ffi::Java_org_continuon_aegis_Native_appSyncPlan<'l>(jni::wrapper::jnienv::JNIEnv<'l>, jni::wrapper::objects::jclass::JClass<'l>, jni_sys::jlong) -> jni_sys::jstring
 #[no_mangle] pub system fn aegis_jni::ffi::Java_org_continuon_aegis_Native_appView<'l>(jni::wrapper::jnienv::JNIEnv<'l>, jni::wrapper::objects::jclass::JClass<'l>, jni_sys::jlong, jni_sys::jlong, jni_sys::jlong) -> jni_sys::jstring

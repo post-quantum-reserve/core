@@ -613,52 +613,11 @@ class MainActivity : Activity() {
             button("Back") { onBackPressedCompat() }
             return@page
         }
-        val net = s.getString("network")
-        text("Network: $net", bold = true, color = if (net == "mainnet") Color.BLACK else Ui.AMBER)
-        val outs = s.getJSONArray("outputs")
-        for (i in 0 until outs.length()) {
-            val o = outs.getJSONObject(i)
-            val amount = Ui.sats(o.getLong("sats"))
-            // optString turns a JSON null (an output with no address) into "null".
-            val addr = if (o.isNull("address_grouped")) "(no address)" else o.getString("address_grouped")
-            when (o.getString("role")) {
-                "payee" -> {
-                    text("Pay ${o.getString("name")}: $amount", bold = true)
-                    text(addr, mono = true, bold = true)
-                }
-                "change" -> text("Change: $amount, returns to your wallet, internal address ${o.getInt("index")}")
-                "self" -> {
-                    text("To yourself: $amount, receive address ${o.getInt("index")}")
-                    text(addr, mono = true)
-                }
-                else -> {
-                    text("UNKNOWN RECIPIENT: $amount", bold = true, color = Ui.RED)
-                    text(addr, mono = true, bold = true, color = Ui.RED)
-                }
-            }
-        }
-        val fee = if (s.isNull("fee")) "unknown" else "${s.getLong("fee")} sats" +
-            (if (s.isNull("fee_rate")) "" else " (${s.getString("fee_rate")} sat/vB)")
-        text("Fee: $fee")
-        text("Total leaving the wallet: " + if (s.isNull("debit")) "unknown" else Ui.sats(s.getLong("debit")), bold = true)
+        paid(s)
         if (!s.isNull("release_time")) {
             text("If you confirm, the payment is held until ${Ui.time(s.getLong("release_time"))}. You can cancel it any time before then.", color = Ui.AMBER)
         }
-        val earlier = s.optJSONArray("earlier") ?: JSONArray()
-        for (i in 0 until earlier.length()) {
-            val e = earlier.getJSONObject(i)
-            text("You already approved ${e.getLong("sats")} sats to ${e.getString("name")} on ${Ui.time(e.getLong("confirmed_at"))}. This is another payment: both can go through.", color = Ui.AMBER)
-        }
-        conflicts(s)
-        leftBehind(s)
-        if (!s.isNull("relay_error")) text(s.getString("relay_error"), color = Ui.RED)
-        text("Inputs", bold = true)
-        val ins = s.getJSONArray("inputs")
-        for (i in 0 until ins.length()) {
-            val n = ins.getJSONObject(i)
-            text("${n.getString("outpoint")} · " + if (n.isNull("sats")) "amount unknown" else "${n.getLong("sats")} sats", mono = true, size = 11f)
-        }
-        text("txid ${s.getString("txid")}", mono = true, size = 11f)
+        details(s)
         gap()
         // The intent as typed now, or null with the reason it is not usable.
         var typed: () -> Pair<String?, String?> = { intended to null }
@@ -770,7 +729,7 @@ class MainActivity : Activity() {
         button("Home") { resetHome() }
     }
 
-    private fun cancel(txid: String) {
+    internal fun cancel(txid: String) {
         val r = Aegis.ledger { h, s -> Native.appCancel(h, s, txid, Aegis.now()) }
         if (r.optString("result") == "ok") {
             Reminders.dismiss(this, txid)
@@ -873,7 +832,7 @@ class MainActivity : Activity() {
                 button("Cancel payment") { cancel(txid) }
                 val blocked = p.optBoolean("cancel_only")
                 if (blocked) text("Instruction unavailable. Cancel this hold to free its reservation.", color = Ui.RED)
-                button("Release (needs unlock)", !blocked && now >= release) { release(txid) }
+                button(if (now >= release) "Review and release" else "Show the full summary", !blocked) { review(txid) }
             } else {
                 text(when (p.getString("status")) {
                     "voided" -> "Released, then replaced on chain"
@@ -887,7 +846,8 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun release(txid: String) = synced(RELEASE_FRESH, true) {
+    /** The owner has just read the summary again ([review]). */
+    internal fun release(txid: String) = synced(RELEASE_FRESH, true) {
         val generation = Aegis.generation()
         authenticate("Release held payment", null) {
             val r = Aegis.release(txid, generation)
@@ -1181,13 +1141,13 @@ class MainActivity : Activity() {
     companion object {
         /** The activity the owner sees: a new one after the phone is turned. */
         private var shown: MainActivity? = null
-        private const val TAMPERING = "Do not approve this payment on the signer. Treat the computer as compromised."
+        internal const val TAMPERING = "Do not approve this payment on the signer. Treat the computer as compromised."
         private val CHECKPOINT = Regex("[0-9]{1,9}:[0-9a-f]{64}")
         /** Sync again before a check when the data is older than this (§5.5
          * allows an hour for locktimes and a day otherwise). */
         internal const val FRESH = 600L
         /** §5.6: a release checks against a chain synced for it. */
-        private const val RELEASE_FRESH = 60L
+        internal const val RELEASE_FRESH = 60L
         private const val REQ_CAMERA = 1
         private const val REQ_NOTIFY = 2
         private const val REQ_OPEN_PSBT = 3

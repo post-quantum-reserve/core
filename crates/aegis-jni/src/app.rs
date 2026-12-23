@@ -598,6 +598,13 @@ fn brief_json(b: &[BriefLine]) -> Vec<Value> {
     b.iter().map(|b| json!({"name": b.name, "sats": b.sats, "address": b.address})).collect()
 }
 
+/// Whether this phone built the payment (§3.5) or the move (§4.6). Of the
+/// payments, only one built here names its exact script. No computer took part
+/// in either, so a later refusal leaves no evidence to keep.
+fn built_here(extra: &Extra, intended: Option<&Intended>) -> bool {
+    extra.is_move || intended.is_some_and(|i| i.script.is_some())
+}
+
 fn hold(reason: &str) -> Value {
     json!({"result": "refused", "decision": "HOLD", "findings": [reason], "tampering": false})
 }
@@ -1362,6 +1369,29 @@ impl App {
         self.extras.iter().any(|e| e.txid == *txid && e.cancel_only)
     }
 
+    /// The summary of the payment on hold `id`, for the owner to read again
+    /// before the release (§5.6): [`App::check`] on the stored bytes, with the
+    /// instruction and the hold recorded at Confirm. Changes nothing. It is
+    /// MATCH only when the release would go through. `built` says that the phone
+    /// made the payment (§3.5); a §7 finding on any other brings its bytes as
+    /// `proposal`, for the evidence.
+    pub fn review(&self, id: &str, chain: &ChainInput, now: u64) -> Value {
+        let found = txid_parse(id).ok().and_then(|txid| {
+            let a = self.state.approval(&txid).filter(|a| a.status == Status::Held && !self.state.spent.contains(&txid))?;
+            Some((a, self.extras.iter().find(|e| e.txid == txid)?))
+        });
+        let Some((a, extra)) = found else {
+            return hold("This payment is no longer on hold.");
+        };
+        let mut v = self.check(&extra.psbt, chain, now, a.intended.clone());
+        let built = built_here(extra, a.intended.as_ref());
+        v["built"] = json!(built);
+        if !built && v["tampering"] == true {
+            v["proposal"] = json!(hex(&extra.psbt));
+        }
+        v
+    }
+
     /// Release requires a live hold even if the UI began unlocking earlier.
     /// A cancelled or superseded record is never a fresh Confirm.
     pub fn release<S: Sink>(
@@ -1448,10 +1478,7 @@ impl App {
             return hold("Stored payment differs from the approval.");
         }
         let intended = a.intended.clone();
-        // Of the payments, only one built on the phone (§3.5) names its exact
-        // script. No computer took part in it or in a move (§4.6), so there is
-        // no evidence to keep.
-        let built = extra.is_move || intended.as_ref().is_some_and(|i| i.script.is_some());
+        let built = built_here(extra, intended.as_ref());
         let mut result = self.submit(sink, &psbt, chain, now, intended, action);
         if built && result["result"] == "refused" {
             result["built"] = json!(true);
