@@ -60,6 +60,10 @@ crashed() {
 fail() {
     echo "FAIL $step: $1" >&2
     echo "$log" >&2
+    # The system's own view: a relaunch names its configuration change, and
+    # the biometric services say who canceled a prompt.
+    a logcat -d -b events -v brief wm_relaunch_activity:I wm_relaunch_resume_activity:I '*:S' >&2 || true
+    a logcat -d -v brief AuthService:V BiometricService:V BiometricService/AuthSession:V '*:S' >&2 || true
     a logcat -d -v threadtime >>"$log_file" || true
     exit 1
 }
