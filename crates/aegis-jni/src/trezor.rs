@@ -21,7 +21,6 @@ use aegis_check::address::{grouped, Network};
 use aegis_check::backup::path_text;
 use aegis_check::bip32::Enrollment;
 use aegis_check::rules::ScriptKind;
-use aegis_check::signed::SignedFinding;
 use aegis_qr::account::base58check_encode;
 use aegis_trezor::{
     After, BadAccount, ButtonRequest, Device, DeviceRefusal, End, Event, Failure, FailureKind, Misuse, Model, Packet, Reason, Session,
@@ -31,7 +30,6 @@ use serde_json::{json, Value};
 
 use crate::app::{parse_descriptor, App, Sink};
 use crate::codec::{hex, network_name, ChainInput};
-use crate::describe;
 
 /// The models the app accepts. The library speaks to more, but each is listed
 /// here only once it is ready to be tried on a real device (roadmap §2).
@@ -296,10 +294,6 @@ fn descriptor(e: &Enrollment) -> Option<String> {
     Some(format!("{name}([{}{path}]{}/<0;1>/*)", hex(&e.fingerprint), base58check_encode(&key)))
 }
 
-fn repeated(f: &[SignedFinding]) -> Option<&SignedFinding> {
-    f.iter().find(|f| matches!(f, SignedFinding::RepeatedNonce(_)))
-}
-
 /// How many pages an address takes on a Safe 3, if it says more than one. On a
 /// Safe 5 the same number counts another screen (brief §6). Only a hint.
 fn pages(m: Option<Model>, b: &ButtonRequest) -> Option<u32> {
@@ -322,9 +316,6 @@ fn reason_name(r: &Reason) -> &'static str {
         Reason::Disconnected => "disconnected",
         Reason::ScreensDiffer | Reason::AddressMismatch => "address_differs",
         Reason::AccountChanged => "wrong_wallet",
-        // The signer itself is unsafe, so the app must not advise another
-        // payment from it (§5.4 step 6).
-        Reason::BadTransaction(f) if repeated(f).is_some() => "repeated_nonce",
         Reason::BadTransaction(_) => "bad_transaction",
         Reason::Device(Failure { kind: FailureKind::Cancelled, .. }) => "declined",
         _ => "failed",
@@ -356,9 +347,6 @@ fn reason(r: &Reason) -> String {
         Reason::Refused(d) => return refused(d),
         Reason::Backup(_) => "The Trezor is not ready for a backup check.",
         Reason::Request(_) => "The Trezor asked for something outside the approved payment.",
-        Reason::BadTransaction(f) if repeated(f).is_some() => {
-            return format!("{} Do not broadcast the transaction.", repeated(f).map(describe::signed).unwrap_or_default());
-        }
         Reason::BadTransaction(_) => {
             "The transaction the Trezor returned is not the approved payment. Do not broadcast it."
         }
@@ -406,17 +394,6 @@ fn refused(d: &DeviceRefusal) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_repeated_nonce_is_not_called_a_changed_payment() {
-        use SignedFinding::{HighS, RepeatedNonce};
-        for f in [vec![RepeatedNonce(0)], vec![HighS(1), RepeatedNonce(0)]] {
-            let r = Reason::BadTransaction(f);
-            assert_eq!(reason_name(&r), "repeated_nonce");
-            assert!(reason(&r).starts_with("Input 0 repeats a signature nonce. Stop using this signer"));
-        }
-        assert_eq!(reason_name(&Reason::BadTransaction(vec![HighS(1)])), "bad_transaction");
-    }
 
     #[test]
     fn only_a_safe_3_counts_pages() {
