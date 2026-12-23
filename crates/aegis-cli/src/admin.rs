@@ -279,7 +279,7 @@ fn map_state_error(
         state::Error::NonStandardScript => Ok(refusal_output(
             Decision::Reject,
             "non_standard_script",
-            "address type is not a standard payment output type (only P2WPKH, P2WSH, P2TR, P2PKH and P2SH are accepted; §4.2, §5.2)",
+            "Bitcoin has not activated this address type, so anyone could take coins sent there (only P2WPKH, P2WSH, P2TR, P2PKH and P2SH are accepted; §4.2, §5.2)",
             as_json,
             warning,
         )),
@@ -1225,6 +1225,7 @@ pub(crate) fn run_show_state(args: &[String]) -> Result<RunOutput, CliError> {
                         json!({
                             "address": encode_script_address(net, &a.script),
                             "script": hex_encode(&a.script),
+                            "usable": rules::script_kind(&a.script).standard(),
                             "added_at": a.added_at,
                             "method": method_name(a.method),
                             "cooling_off_ends_at": a.added_at.saturating_add(p.cooling_off),
@@ -1320,6 +1321,13 @@ pub(crate) fn run_show_state(args: &[String]) -> Result<RunOutput, CliError> {
             p.day_cap,
             p.month_cap
         ));
+        for a in &p.addresses {
+            if !rules::script_kind(&a.script).standard() {
+                let shown = encode_script_address(net, &a.script)
+                    .unwrap_or_else(|| hex_encode(&a.script));
+                lines.push(format!("    unusable address type: {shown}"));
+            }
+        }
     }
     lines.push(format!("PENDING_LOOSENINGS: {}", st.pending.len()));
     for (at, s) in &st.pending {

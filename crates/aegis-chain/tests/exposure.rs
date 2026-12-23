@@ -962,7 +962,8 @@ fn server_invented_u64_max_values_sum_without_overflow_or_panic() {
 #[test]
 fn a_replaced_spend_does_not_hide_a_coin_from_the_leftover_warning() {
     // `0/1` holds coin A (tx 1, 50_000 sats) and coin B (tx 2, 30_000 sats), both
-    // confirmed. Unconfirmed tx 3 spends A and B. Its fee bump, tx 4, spends only A.
+    // confirmed. Unconfirmed tx 3 spends A and B, and tx 5 also does, with 70_000
+    // sats of change back to `0/1`. The fee bump, tx 4, spends only A.
     let e1 = hex(BIP84_E1_SCRIPT);
     let foreign = hex(FOREIGN_SCRIPT);
     let coin = |tag| OutPoint {
@@ -983,7 +984,11 @@ fn a_replaced_spend_does_not_hide_a_coin_from_the_leftover_warning() {
                 *tag,
                 *height,
                 inputs,
-                vec![(1_000, foreign.clone())],
+                if *tag == 5 {
+                    vec![(70_000, e1.clone())]
+                } else {
+                    vec![(1_000, foreign.clone())]
+                },
             ));
         }
         let used = vec![UsedScript {
@@ -1003,6 +1008,14 @@ fn a_replaced_spend_does_not_hide_a_coin_from_the_leftover_warning() {
     // Checking it again when the server lists both, in either order.
     assert_eq!(leftover(&[both, bump], a), 30_000 + 5_000);
     assert_eq!(leftover(&[bump, both], a), 30_000 + 5_000);
+    // Change of the payment being replaced disappears with it.
+    let with_change: (u8, Option<u64>, &[OutPoint]) = (5, None, &[a, b]);
+    assert_eq!(leftover(&[with_change], a), 30_000 + 5_000);
+    // It still counts for an unrelated payment of C, where A and B are on their way out,
+    // and once it has confirmed.
+    assert_eq!(leftover(&[with_change], coin(9)), 70_000);
+    let mined: (u8, Option<u64>, &[OutPoint]) = (5, Some(13), &[a, b]);
+    assert_eq!(leftover(&[mined], coin(9)), 70_000);
     // A payment of C while both are listed: the two conflict, so neither counts.
     assert_eq!(leftover(&[both, bump], coin(9)), 50_000 + 30_000);
     // A payment of C with no conflict: A and B are on their way out.

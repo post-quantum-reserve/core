@@ -875,7 +875,7 @@ fn cli_base58check_and_segwit_decoding_matches_aegis_check_kats() {
     assert!(decode_address(Network::Testnet, genesis_p2pkh).is_err());
     assert!(decode_address(Network::Regtest, genesis_p2pkh).is_err());
 
-    // 2. Mainnet BIP 13 P2SH (`3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy`, hash160 = b472a266...).
+    // 2. Mainnet P2SH from the Bitcoin Wiki (`3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy`, hash160 = b472a266...).
     let mainnet_p2sh = "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy";
     let expected_p2sh =
         hex_decode("a914b472a266d0bd89c13706a4132ccfb16f7c3b9fcb87").expect("hex");

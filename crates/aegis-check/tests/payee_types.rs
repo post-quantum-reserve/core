@@ -1,8 +1,8 @@
 //! Payee address-type enrollment rules (`aegis/phone-verifier.md` §4.2, §5.2).
 //!
 //! Expected addresses and locking scripts come from published vectors:
-//! BIP 350 (`SEGWIT_VALID`), BIP 173, BIP 13 / Bitcoin Core `key_io_valid`, and
-//! the Bitcoin Wiki version-1 P2PKH example.
+//! BIP 350 (`SEGWIT_VALID`), BIP 173, and the Bitcoin Wiki's version-1 P2PKH and
+//! P2SH examples.
 
 mod support;
 
@@ -18,7 +18,7 @@ use aegis_check::time::{Clocks, MAX_CLOCK_AHEAD};
 const NOW: u64 = 1_800_000_000;
 
 // Published standard vectors: BIP 350 / BIP 173 P2WPKH, BIP 350 P2WSH, BIP 350 P2TR,
-// Bitcoin Wiki version-1 P2PKH, and BIP 13 / Bitcoin Core `key_io_valid` P2SH.
+// and the Bitcoin Wiki's version-1 P2PKH and P2SH examples.
 const P2WPKH: (&str, &str) = (
     "BC1QW508D6QEJXTDG4Y5R3ZARVARY0C5XW7KV8F3T4",
     "0014751e76e8199196d454941c45d1b3a323f1433bd6",

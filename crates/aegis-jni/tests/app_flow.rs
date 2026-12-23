@@ -1289,8 +1289,8 @@ fn a_rescanned_settled_payment_holds_instead_of_matching() {
 
 #[test]
 fn payee_address_types_and_stored_unusable_entries() {
-    // Published vectors: ALICE/BOB (BIP 173 P2WPKH/P2WSH), BIP 350 P2TR, Bitcoin Wiki P2PKH,
-    // BIP 13 P2SH; non-standard BIP 350 vectors: v2 (`bc1z`), v16 (`BC1S`), 40-byte v1.
+    // Published vectors: ALICE/BOB (BIP 173 P2WPKH/P2WSH), BIP 350 P2TR, Bitcoin Wiki P2PKH
+    // and P2SH; non-standard BIP 350 vectors: v2 (`bc1z`), v16 (`BC1S`), 40-byte v1.
     const P2TR: &str = "bc1p0xlxvlhemja6c4dqv22uapctqupfhlxm9h8z3k2e72q4k9hcz7vqzk5jj0";
     const P2PKH: &str = "16UwLL9Risc3QfPqBUvKofHmBQ7wMtjvM";
     const P2SH: &str = "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy";
