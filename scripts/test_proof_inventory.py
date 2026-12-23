@@ -5,6 +5,8 @@ from pathlib import Path
 import re
 import unittest
 
+import spec_manifest
+
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -27,9 +29,17 @@ def locked_pairs(section):
     return pairs
 
 
-def axioms_pairs(path):
+def axioms_triples(path):
+    """The `(theorem, statement, spec module)` entries of an Axioms.lean, comments removed."""
     code = re.sub(r"--[^\n]*", "", re.sub(r"/-.*?-/", "", read(path), flags=re.DOTALL))
-    return code, re.findall(r"\(`([A-Za-z0-9_.]+),\s*`([A-Za-z0-9_.]+)\)", code)
+    return re.findall(r"\(`([A-Za-z0-9_.]+),\s*`([A-Za-z0-9_.]+),\s*`([A-Za-z0-9_.]+)\)", code)
+
+
+def vector_files(header):
+    """A package's vector files: `verified_vectors_file`, then any `extra_vector_files`."""
+    files = [re.search(r"(?m)^    verified_vectors_file: (\S+)$", header)[1]]
+    extra = re.search(r"(?m)^    extra_vector_files:\n((?:      - \S+\n)+)", header)
+    return files + (re.findall(r"- (\S+)", extra[1]) if extra else [])
 
 
 class ProofInventoryTests(unittest.TestCase):
@@ -82,22 +92,35 @@ class ProofInventoryTests(unittest.TestCase):
                 self.assertIn("scope: abstract_transition", entry)
                 self.assertIn("vector_samples: []", entry)
 
-    def test_legacy_emission_scope(self):
-        # When the re-lock lands this fixture and the published scope must change together.
-        vectors = json.loads(read("vectors/verified_vectors.json"))
-        self.assertEqual(vectors["halving_interval"], 210_000)
-        first = vectors["emission_vectors"][0]
-        self.assertEqual((first["height"], first["block_subsidy"]), (0, 5_000_000_000))
+    def test_emission_schedule_matches_the_specification(self):
+        # The exporter fixes only the heights. The specification table is the independent source.
+        anchors = spec_manifest.parse_emission_anchors(read(spec_manifest.WAVE2))
+        vectors = json.loads(read("vectors/emission_vectors.json"))
+        rows = [(row["h"], (row["subsidyAtHeight"], row["scheduledSupplyAfter"]))
+                for row in vectors["emission"]]
+        self.assertEqual(len(rows), 21)
+        self.assertEqual(rows, list(anchors.items()))
+        # The file must stay registrable: consensus values only (wave2 §6.1(e)).
+        self.assertEqual(set(vectors), {"schema", "spec", "max_supply_cap",
+                                        "frontier_period_blocks", "emission"})
+        self.assertNotIn("emission_vectors", json.loads(read("vectors/verified_vectors.json")))
         spec = read("lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean")
-        self.assertRegex(spec, r"def halvingInterval : Nat := 210000\b")
-        self.assertRegex(spec, r"def initialSubsidy : Nat := 5000000000\b")
-        self.assertIn("emission_target_alignment: legacy_prototype_pending_relock",
+        self.assertRegex(spec, r"(?m)^def MAX_SUPPLY_CAP : Nat := 2100000000000000$")
+        self.assertRegex(spec, r"(?m)^def FRONTIER_PERIOD_BLOCKS : Nat := 2629800$")
+        self.assertIn("diff -u vectors/emission_vectors.json",
+                      read(".github/workflows/ci-gates.yml"))
+
+    def test_published_emission_scope(self):
+        self.assertIn("emission_target_alignment: testnet_v0_schedule",
                       read("lean/formalization.yaml"))
         for path in ("README.md", "llms.txt"):
             with self.subTest(path=path):
                 intro = read(path).split("## Mandatory Reading")[0].split("## What CI verifies")[0]
-                self.assertIn("legacy", intro.lower())
+                self.assertNotIn("legacy", intro.lower())
                 self.assertIn("Testnet v0", intro)
+                # The proofs cover the model, not the Rust code or a node.
+                self.assertRegex(intro, r"(?i)no node")
+                self.assertRegex(intro, r"not prove[d]?|not proof")
                 self.assertNotIn("core rules machine-checked", intro)
 
     def test_sources_and_samples(self):
@@ -106,7 +129,12 @@ class ProofInventoryTests(unittest.TestCase):
             header, *entries = package.split("\n      - id: ")
             self.assertTrue(entries)
             scopes = re.findall(r'^      (\w+): "', header.split("    scopes:\n")[1], re.M)
-            vectors = json.loads(read(re.search(r"verified_vectors_file: (\S+)", header)[1]))
+            self.assertEqual("extra_vector_files:" in header, len(vector_files(header)) > 1)
+            vectors = {}
+            for path in vector_files(header):
+                arrays = {k: v for k, v in json.loads(read(path)).items() if isinstance(v, list)}
+                self.assertFalse(arrays.keys() & vectors.keys(), f"{path} repeats an array name")
+                vectors.update(arrays)
             locked = header.split("    locked_spec_files:\n")[1].split("    editable_proof_files:")[0]
             sources = [read(path) for path in re.findall(r"- (\S+Spec\.lean)", locked)]
             for entry in entries:
@@ -253,25 +281,37 @@ class ProofInventoryTests(unittest.TestCase):
                 audit.stderr,
             )
 
-    def test_consensus_rules_locked_pairs_and_ci_vector_diff(self):
-        expected = locked_pairs(package_section("consensus-rules"))
-        self.assertEqual(len(expected), 13)
-        code, bound = axioms_pairs("lean/consensus-rules/Axioms.lean")
-        self.assertIn("def lockedSpecModule : Name := `ConsensusRules.AsertSpec", code)
-        self.assertEqual(bound, expected)
+    def test_vector_files_reads_the_extra_list(self):
+        header = "    verified_vectors_file: vectors/a.json\n"
+        self.assertEqual(vector_files(header), ["vectors/a.json"])
+        header += "    extra_vector_files:\n      - vectors/b.json\n      - vectors/c.json\n    scopes:\n"
+        self.assertEqual(vector_files(header), ["vectors/a.json", "vectors/b.json", "vectors/c.json"])
+
+    def test_consensus_rules_locked_triples_and_ci_vector_diff(self):
+        # test_g2_stmt_binding.py checks that each statement is bound to the file that declares it.
+        section = package_section("consensus-rules")
+        expected = locked_pairs(section)
+        self.assertTrue(expected)
+        bound = axioms_triples("lean/consensus-rules/Axioms.lean")
+        self.assertEqual([(thm, stmt) for thm, stmt, _ in bound], expected)
+        specs = re.findall(r"- lean/consensus-rules/(\S+Spec)\.lean", section)
+        self.assertEqual({module for _, _, module in bound}, {path.replace("/", ".") for path in specs})
         workflow = read(".github/workflows/ci-gates.yml")
-        self.assertIn("diff -u vectors/asert_vectors.json", workflow)
+        for path in vector_files(section):
+            self.assertIn(f"diff -u {path}", workflow)
         self.assertIn("lean/consensus-rules/*Spec.lean|lean/consensus-rules/lakefile.lean|"
                       "lean/consensus-rules/Axioms.lean", workflow)
 
-    def test_wire_codec_locked_pairs_and_ci_vector_diff(self):
-        expected = locked_pairs(package_section("wire-codec"))
-        self.assertEqual(len(expected), 11)
-        code, bound = axioms_pairs("lean/wire-codec/Axioms.lean")
-        self.assertIn("def lockedSpecModule : Name := `WireCodec.CodecSpec", code)
-        self.assertEqual(bound, expected)
+    def test_wire_codec_locked_triples_and_ci_vector_diff(self):
+        section = package_section("wire-codec")
+        expected = locked_pairs(section)
+        self.assertEqual(len(expected), 12)
+        bound = axioms_triples("lean/wire-codec/Axioms.lean")
+        self.assertEqual([(thm, stmt) for thm, stmt, _ in bound], expected)
+        self.assertEqual({module for _, _, module in bound}, {"WireCodec.CodecSpec"})
         workflow = read(".github/workflows/ci-gates.yml")
-        self.assertIn("diff -u vectors/codec_vectors.json", workflow)
+        for path in vector_files(section):
+            self.assertIn(f"diff -u {path}", workflow)
         self.assertIn("lean/wire-codec/*Spec.lean|lean/wire-codec/lakefile.lean|"
                       "lean/wire-codec/Axioms.lean", workflow)
 
@@ -391,3 +431,51 @@ class ProofInventoryTests(unittest.TestCase):
                     audit.stderr,
                 )
             self.assertEqual(audit.stderr.count("no audited theorem proves"), len(locked))
+
+    def test_consensus_rules_axioms_requires_refutations_and_entries(self):
+        import shutil
+        import subprocess
+        import tempfile
+
+        lake = shutil.which("lake")
+        if lake is None:
+            if os.environ.get("LEAN_CHECK_REQUIRE_LAKE") == "1":
+                self.fail("LEAN_CHECK_REQUIRE_LAKE=1 but lake is not on PATH")
+            self.skipTest("lake not on PATH")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            pkg = Path(tmp) / "consensus-rules"
+            shutil.copytree(ROOT / "lean/consensus-rules", pkg, ignore=shutil.ignore_patterns(".lake"))
+
+            def audit():
+                build = subprocess.run([lake, "build"], cwd=pkg, capture_output=True, text=True, check=False)
+                self.assertEqual(build.returncode, 0, f"lake build failed: {build.stderr}\n{build.stdout}")
+                return subprocess.run([lake, "exe", "axioms"], cwd=pkg, capture_output=True, text=True,
+                                      check=False)
+
+            # Control: the unmodified copy passes.
+            control = audit()
+            self.assertEqual(control.returncode, 0, control.stderr)
+
+            # Each refutation is needed: with none audited, every locked statement is reported.
+            check = pkg / "AxiomCheck.lean"
+            original = check.read_text(encoding="utf-8")
+            locked = [thm for thm, _, _ in axioms_triples("lean/consensus-rules/Axioms.lean")]
+            check.write_text("import ConsensusRules\n" + "".join(f"#print axioms {thm}\n" for thm in locked),
+                             encoding="utf-8")
+            result = audit()
+            self.assertNotEqual(result.returncode, 0, "accepted unrefuted locked statements")
+            self.assertEqual(result.stderr.count("no audited theorem proves"), len(locked), result.stderr)
+            check.write_text(original, encoding="utf-8")
+
+            # A locked statement with no entry in Axioms.lean is reported, not ignored.
+            spec = pkg / "ConsensusRules/AsertSpec.lean"
+            text = spec.read_text(encoding="utf-8")
+            self.assertEqual(text.count("\nend ConsensusRules\n"), 1)
+            spec.write_text(text.replace("\nend ConsensusRules\n",
+                                         "\ndef UnlistedStmt : Prop := 1 = 2\n\nend ConsensusRules\n"),
+                            encoding="utf-8")
+            result = audit()
+            self.assertNotEqual(result.returncode, 0, "accepted an unlisted locked statement")
+            self.assertIn("ConsensusRules.UnlistedStmt: declared in ConsensusRules.AsertSpec but missing "
+                          "from lockedTriples", result.stderr)

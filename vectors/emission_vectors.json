@@ -1,0 +1,29 @@
+{
+  "schema": "emission_vectors/v1",
+  "spec": "rfcs/specs/wave2-tier1-consensus.md section 5",
+  "max_supply_cap": "2100000000000000",
+  "frontier_period_blocks": "2629800",
+  "emission": [
+    {"h": "0", "subsidyAtHeight": "0", "scheduledSupplyAfter": "0"},
+    {"h": "1", "subsidyAtHeight": "798539509", "scheduledSupplyAfter": "798539509"},
+    {"h": "2", "subsidyAtHeight": "798538902", "scheduledSupplyAfter": "1597078411"},
+    {"h": "1314900", "subsidyAtHeight": "354906674", "scheduledSupplyAfter": "700000000000000"},
+    {"h": "2629800", "subsidyAtHeight": "199634992", "scheduledSupplyAfter": "1050000000000000"},
+    {"h": "2629801", "subsidyAtHeight": "199634915", "scheduledSupplyAfter": "1050000199634915"},
+    {"h": "7889400", "subsidyAtHeight": "49908744", "scheduledSupplyAfter": "1575000000000000"},
+    {"h": "18408600", "subsidyAtHeight": "12477186", "scheduledSupplyAfter": "1837500000000000"},
+    {"h": "19736006", "subsidyAtHeight": "11040097", "scheduledSupplyAfter": "1853079321174474"},
+    {"h": "19736007", "subsidyAtHeight": "11040098", "scheduledSupplyAfter": "1853079332214572"},
+    {"h": "39447000", "subsidyAtHeight": "3119297", "scheduledSupplyAfter": "1968750000000000"},
+    {"h": "81523800", "subsidyAtHeight": "779825", "scheduledSupplyAfter": "2034375000000000"},
+    {"h": "165677400", "subsidyAtHeight": "194957", "scheduledSupplyAfter": "2067187500000000"},
+    {"h": "43084013400", "subsidyAtHeight": "3", "scheduledSupplyAfter": "2099871826171875"},
+    {"h": "74311696404", "subsidyAtHeight": "1", "scheduledSupplyAfter": "2099925686199659"},
+    {"h": "74311696405", "subsidyAtHeight": "0", "scheduledSupplyAfter": "2099925686199659"},
+    {"h": "74311696406", "subsidyAtHeight": "1", "scheduledSupplyAfter": "2099925686199660"},
+    {"h": "18408599999997370199", "subsidyAtHeight": "0", "scheduledSupplyAfter": "2099999999999699"},
+    {"h": "18408599999997370200", "subsidyAtHeight": "1", "scheduledSupplyAfter": "2099999999999700"},
+    {"h": "18408599999997370201", "subsidyAtHeight": "0", "scheduledSupplyAfter": "2099999999999700"},
+    {"h": "18446744073709551615", "subsidyAtHeight": "0", "scheduledSupplyAfter": "2099999999999700"}
+  ]
+}

@@ -14,9 +14,6 @@ use std::time::{Duration, Instant};
 use crate::electrum::Transport;
 use crate::source::Error;
 
-/// Longest reply line accepted (a 2016-header chunk is about 323 KB of hex).
-pub const MAX_LINE: usize = 4 * 1024 * 1024;
-
 /// Newline-delimited JSON over any byte stream.
 pub struct LineTransport<S: Read + Write> {
     r: BufReader<S>,
@@ -39,17 +36,20 @@ impl<S: Read + Write> Transport for LineTransport<S> {
             .map_err(|e| Error::Transport(e.to_string()))
     }
 
-    fn recv(&mut self) -> Result<String, Error> {
+    fn recv(&mut self, max: usize) -> Result<String, Error> {
         let mut buf = std::vec::Vec::new();
         let n = (&mut self.r)
-            .take(MAX_LINE as u64 + 1)
+            .take((max as u64).saturating_add(1))
             .read_until(b'\n', &mut buf)
             .map_err(|e| Error::Transport(e.to_string()))?;
         if n == 0 {
             return Err(Error::Transport("closed".to_string()));
         }
         if buf.last() != Some(&b'\n') {
-            return Err(Error::Transport("line too long or truncated".to_string()));
+            if n > max {
+                return Err(Error::TooMuchData);
+            }
+            return Err(Error::Transport("line truncated".to_string()));
         }
         buf.pop();
         String::from_utf8(buf).map_err(|_| Error::Protocol("not UTF-8".to_string()))

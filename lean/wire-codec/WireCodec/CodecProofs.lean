@@ -379,8 +379,9 @@ instance : Lawful blockCodec := lawful_iso _ (fun _ => rfl) (fun _ => rfl)
 instance : Lawful spendDigestsCodec := lawful_iso _ (fun _ => rfl) (fun _ => rfl)
 instance : Lawful sighashCodec := lawful_iso _ (fun _ => rfl) (fun _ => rfl)
 
-theorem lawful_stmt : LawfulStmt :=
-  ⟨inferInstance, inferInstance, inferInstance, inferInstance, inferInstance, inferInstance,
+theorem lawful_stmt : LawfulStmt := by
+  unfold LawfulStmt LawfulFor
+  exact ⟨inferInstance, inferInstance, inferInstance, inferInstance, inferInstance, inferInstance,
     inferInstance, inferInstance, inferInstance, inferInstance⟩
 
 theorem bijection_stmt : BijectionStmt := by
@@ -419,6 +420,7 @@ theorem listBytes_byte (xs : List UInt8) : listBytes byteCodec xs = xs := by
 theorem flatMap_byte (xs : List UInt8) : xs.flatMap byteCodec.encode = xs := listBytes_byte xs
 
 theorem layout_stmt : LayoutStmt := by
+  simp only [LayoutStmt, LayoutFor]
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   · intro h
     simp only [headerCodec, isoCodec, suffixed, seqCodec, List.append_assoc]; rfl
@@ -481,7 +483,7 @@ theorem header_length (h : BlockHeader) : (headerCodec.encode h).length = 144 :=
   simp [leBytes_length, h.nonce.2, h.prevHash.2, h.txMerkleRoot.2, h.witnessCommitmentRoot.2]
 
 theorem lengths_stmt : LengthsStmt := by
-  refine ⟨compactSizeBytes_length, header_length, txOut_length, txIn_length, ?_, ?_,
+  refine ⟨fun n => compactSizeBytes_length n.1, header_length, txOut_length, txIn_length, ?_, ?_,
     inputWitness_length, ?_, ?_⟩
   · intro c
     rw [layout_stmt.2.2.2.2.1]
@@ -501,6 +503,64 @@ theorem lengths_stmt : LengthsStmt := by
     rw [layout_stmt.2.2.2.2.2.2.2.2.2.2]
     simp [leBytes_length, p.genesisId.2, p.digests.prevouts.2, p.digests.amounts.2,
       p.digests.lockingDigests.2, p.digests.inputAges.2, p.digests.outputs.2]
+
+/-! ## Limits -/
+
+theorem limits_stmt : LimitsStmt := by
+  unfold LimitsStmt LimitsFor fieldValues
+  have z : Hash32 := ⟨List.replicate 32 0, by decide⟩
+  have t0 : Timestamp := ⟨⟨0, by decide⟩, by decide⟩
+  have n0 : NBits := ⟨⟨0x20100000, by decide⟩, by decide⟩
+  refine ⟨fun t => ⟨?_, fun h => ?_⟩, fun n => ⟨?_, fun h => ?_⟩, fun a => ⟨?_, fun h => ?_⟩,
+    fun a p => ⟨?_, fun h => ?_⟩, fun h tag outs => ⟨?_, fun k => ?_⟩,
+    fun h ins outs => ⟨?_, fun k => ?_⟩, fun w => ⟨?_, fun h => ?_⟩, fun c w => ⟨?_, fun h => ?_⟩,
+    fun s w => ⟨?_, fun h => ?_⟩, fun txs => ⟨?_, fun h => ?_⟩⟩
+  · rintro ⟨x, rfl⟩; exact of_decide_eq_true x.timestamp.2
+  · exact ⟨⟨z, z, z, z, ⟨⟨t, by omega⟩, decide_eq_true h⟩, n0⟩, rfl⟩
+  · rintro ⟨x, rfl⟩; exact x.nBits.2
+  · have h' : n < 256 ^ 4 := by
+      simp only [canonicalNBits, Bool.and_eq_true, decide_eq_true_eq] at h
+      omega
+    exact ⟨⟨z, z, z, z, t0, ⟨⟨n, h'⟩, h⟩⟩, rfl⟩
+  · rintro ⟨x, rfl⟩; exact of_decide_eq_true x.amount.2
+  · exact ⟨⟨⟨⟨a, by omega⟩, decide_eq_true h⟩, z⟩, rfl⟩
+  · rintro ⟨x, rfl, rfl⟩; exact ⟨of_decide_eq_true x.amount.2, x.payload.2.2⟩
+  · exact ⟨⟨⟨⟨a, by omega⟩, decide_eq_true h.1⟩, ⟨p, Nat.zero_le _, h.2⟩⟩, rfl, rfl⟩
+  · rintro ⟨x, rfl, rfl, rfl⟩
+    have ok := x.outputsOk
+    simp only [coinbaseOutputsOk, Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true, bne_iff_ne,
+      List.isEmpty_iff] at ok
+    refine ⟨x.blockHeight.2, x.minerTag.2.2, x.outputs.2.2, fun o ho => ?_, fun h0 => ?_⟩
+    · have := ok.1 o ho
+      cases o with
+      | spendable y => exact ⟨y, rfl⟩
+      | burnData _ => cases this
+    · exact ok.2.resolve_left (fun hn => hn h0)
+  · obtain ⟨k1, k2, k3, k4, k5⟩ := k
+    refine ⟨⟨⟨h, k1⟩, ⟨tag, Nat.zero_le _, k2⟩, ⟨outs, Nat.zero_le _, k3⟩, ?_⟩, rfl, rfl, rfl⟩
+    simp only [coinbaseOutputsOk, Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true, bne_iff_ne,
+      List.isEmpty_iff]
+    refine ⟨fun o ho => ?_, ?_⟩
+    · obtain ⟨y, rfl⟩ := k4 o ho; rfl
+    · rcases Nat.eq_zero_or_pos h with h0 | h0
+      · exact .inr (k5 h0)
+      · exact .inl (Nat.ne_of_gt h0)
+  · rintro ⟨x, rfl, rfl, rfl⟩; exact ⟨x.minSpendHeight.2, x.inputs.2, x.outputs.2⟩
+  · exact ⟨⟨⟨h, k.1⟩, ⟨ins, k.2.1⟩, ⟨outs, k.2.2⟩⟩, rfl, rfl, rfl⟩
+  · rintro ⟨x, rfl⟩; exact x.2.2
+  · exact ⟨⟨w, Nat.zero_le _, h⟩, rfl⟩
+  · rintro ⟨t, hb, rfl⟩
+    have ok := t.countOk
+    rw [hb] at ok
+    exact List.eq_nil_of_length_eq_zero (eq_of_beq ok)
+  · subst h; exact ⟨⟨.coinbase c, ⟨[], by decide⟩, rfl⟩, rfl, rfl⟩
+  · rintro ⟨t, hb, rfl⟩
+    have ok := t.countOk
+    rw [hb] at ok
+    exact eq_of_beq ok
+  · exact ⟨⟨.spend s, ⟨w, Nat.zero_le _, h ▸ s.inputs.2.2⟩, beq_iff_eq.mpr h⟩, rfl, rfl⟩
+  · rintro ⟨x, rfl⟩; exact x.txs.2
+  · exact ⟨⟨⟨z, z, z, z, t0, n0⟩, ⟨txs, h⟩⟩, rfl⟩
 
 /-! ## `n_bits` -/
 
@@ -787,16 +847,6 @@ theorem hash_input_needs_tag :
   intro h
   exact absurd (h (.merkleLeaf zero32) (.powOuter zero32) rfl) (by decide)
 
-/-- `HashInput.tag` with the `inputAges` tag changed to the `prevouts` tag. -/
-def sharedTag : HashInput → UInt8
-  | .inputAges _ => 0x21
-  | x => x.tag
-
-theorem shared_tag_rejected : ¬ ∀ x y : HashInput, sharedTag x = sharedTag y → x.ctorIdx = y.ctorIdx := by
-  intro h
-  exact absurd (h (.inputAges ⟨[⟨0, by decide⟩], by decide⟩)
-    (.prevouts ⟨[⟨zero32, ⟨0, by decide⟩⟩], by decide⟩) rfl) (by decide)
-
 def emptyCoinbase (h : U64) : Transaction where
   base := .coinbase ⟨h, ⟨[], by decide⟩, ⟨[], by decide⟩, by simp [coinbaseOutputsOk]⟩
   witness := ⟨[], by decide⟩
@@ -867,6 +917,164 @@ theorem bijection_needs_lawful :
     ¬ ∀ {α : Type} (c : Codec α) bs a, c.decodeAll bs = some a ↔ bs = c.encode a := by
   intro h
   exact absurd ((h looseScheme [0x03] .sha2_128s).mp rfl) (by decide)
+
+/-! ### A plausible wrong definition fails each locked statement -/
+
+theorem loose_compactSize_fails_lawful :
+    ¬ LawfulFor { wireCodecs with compactSize := looseCompactSize } :=
+  fun h => loose_compactSize_not_lawful h.1
+
+/-- A decoder that ignores trailing bytes. -/
+theorem trailing_bytes_fail_bijection :
+    ¬ BijectionFor (fun c bs => (c.decode bs).map (·.1)) := by
+  intro h
+  exact absurd ((h byteCodec inferInstance [0, 0] 0).mp rfl) (by decide)
+
+/-- `TxIn` with its two integers swapped. -/
+def swappedTxIn : Codec TxIn :=
+  isoCodec (fun (t, a, v) => ⟨⟨t, v⟩, a⟩) (fun i => (i.prevout.txid, i.minAge, i.prevout.vout))
+    (hashCodec ⋄ u32Codec ⋄ u32Codec)
+
+/-- The swapped codec is lawful and has the right length, so only the layout rules it out. -/
+theorem swapped_txIn_fails_layout :
+    Lawful swappedTxIn ∧ ¬ LayoutFor { wireCodecs with txIn := swappedTxIn } := by
+  refine ⟨?_, fun h => ?_⟩
+  · unfold swappedTxIn
+    exact lawful_iso _ (fun _ => rfl) (fun _ => rfl)
+  · exact absurd (h.2.2.2.1 ⟨⟨zero32, ⟨1, by decide⟩⟩, ⟨0, by decide⟩⟩) (by decide)
+
+/-- The 227-byte preimage of wave 2 `v5.4`, without `witness_form`. -/
+def oldSighash : Codec SighashPreimage :=
+  { sighashCodec with encode := fun p => (sighashCodec.encode p).take 227 }
+
+theorem old_sighash_fails_lengths : ¬ LengthsFor { wireCodecs with sighash := oldSighash } := by
+  intro h
+  have h1 := h.2.2.2.2.2.2.2.2 ((sampleSigned ⟨0, by decide⟩).preimage constH)
+  have h2 : (oldSighash.encode ((sampleSigned ⟨0, by decide⟩).preimage constH)).length ≤ 227 :=
+    List.length_take_le _ _
+  have h3 : (oldSighash.encode ((sampleSigned ⟨0, by decide⟩).preimage constH)).length = 228 := h1
+  omega
+
+/-- One more payload byte than the limit. -/
+theorem long_burn_fails_limits : ¬ LimitsFor { fieldValues with
+    burn := fun a p => a ≤ MAX_SUPPLY_ATOMS ∧ p.length ≤ 81 } := by
+  intro h
+  exact absurd ((h.2.2.2.1 0 (List.replicate 81 0)).mp (by decide)).2 (by decide)
+
+/-- A transaction without the witness-count rule. -/
+theorem loose_witness_count_fails_limits : ¬ LimitsFor { fieldValues with
+    transaction := fun _ w => w.length ≤ MAX_TX_INPUTS } := by
+  intro h
+  have := (h.2.2.2.2.2.2.2.1 ⟨⟨0, by decide⟩, ⟨[], by decide⟩, ⟨[], by decide⟩, rfl⟩
+    [⟨.sha2_128s, zero32, ⟨List.replicate SIGNATURE_BYTES 0, List.length_replicate⟩⟩]).mp (by decide)
+  cases this
+
+/-- `canonicalNBits` without the `2 ^ 252` cap at its first value above it. -/
+theorem uncapped_nbits_fails :
+    ¬ NBitsFor (fun n => canonicalNBits n || n == 0x20100001) := by
+  intro h
+  exact absurd (h.2.2.1 0x20100001 (by simp)) (by decide)
+
+/-- `HashInput.bytes` with the `inputAges` tag changed to the `prevouts` tag. -/
+def sharedTag : HashInput → UInt8
+  | .inputAges _ => 0x21
+  | x => x.tag
+
+theorem shared_tag_fails_hash_input :
+    ¬ HashInputFor ⟨sharedTag, fun x => sharedTag x :: x.bytes.tail⟩ := by
+  intro h
+  exact absurd (h.2.1 (.inputAges ⟨[⟨0, by decide⟩], by decide⟩)
+    (.prevouts ⟨[⟨zero32, ⟨0, by decide⟩⟩], by decide⟩) rfl) (by decide)
+
+/-- A hash that returns one chosen byte of its input, 32 times. -/
+def byteH (pos : UInt8 → Nat) : Bytes → Hash32 := fun bs =>
+  ⟨List.replicate 32 (bs.getD (pos (bs.headD 0)) 0xff), by simp⟩
+
+theorem byteH_inj {pos : UInt8 → Nat} {xs ys : Bytes} (h : byteH pos xs = byteH pos ys) :
+    xs.getD (pos (xs.headD 0)) 0xff = ys.getD (pos (ys.headD 0)) 0xff := by
+  have := congrArg (fun x : Hash32 => x.1.headD 0) h
+  simpa [byteH, List.replicate] using this
+
+/-- Leaves hashed with the node tag, which would let a node pass as a leaf. -/
+theorem leaf_as_node_fails_merkle_tags :
+    ¬ MerkleTagsFor (fun | .merkleLeaf x => 0x01 :: x.1 | x => x.bytes) := by
+  intro h
+  have := (h (byteH fun _ => 0)).1 zero32
+  exact absurd (byteH_inj (Subtype.ext this)) (by decide)
+
+/-- A root over the plain concatenation of the identifiers. -/
+theorem flat_root_fails_domain_root :
+    ¬ DomainRootFor (fun H ids => H (ids.flatMap (·.1))) := by
+  intro h
+  have := h (byteH fun _ => 0) [⟨List.replicate 32 7, by decide⟩]
+  exact absurd (congrArg (fun x : Bytes => x.headD 0) this) (by decide +kernel)
+
+theorem not_collisionIn_cons {H : Bytes → Hash32} {x y : HashInput} {xs ys : List HashInput}
+    (h : hashInput H x ≠ hashInput H y ∨ x = y) (t : ¬ CollisionIn H xs ys) :
+    ¬ CollisionIn H (x :: xs) (y :: ys) := by
+  rintro ⟨p, hp, hn, he⟩
+  rcases List.mem_cons.mp hp with rfl | hp
+  · rcases h with h | h
+    · exact h he
+    · exact hn h
+  · exact t ⟨p, hp, hn, he⟩
+
+theorem not_collisionIn_nil {H : Bytes → Hash32} : ¬ CollisionIn H [] [] := by
+  rintro ⟨p, hp, _⟩; cases hp
+
+/-- Reads the first hash in a `wtxid` input and the height in a coinbase `txid` input. -/
+def wtxidPos (t : UInt8) : Nat := if t = 0x12 then 1 else 2
+
+/-- A `wtxid` that covers only the witness. -/
+theorem witness_only_fails_wtxid :
+    ¬ WtxidBindsFor (fun H t => witnessHash H t.witness) := by
+  intro h
+  rcases h (byteH wtxidPos) (emptyCoinbase ⟨0, by decide⟩) (emptyCoinbase ⟨1, by decide⟩) rfl with e | c
+  · have := congrArg (fun t => baseTxCodec.encode t.base) e
+    exact absurd this (by decide)
+  · refine not_collisionIn_cons (.inl ?_) (not_collisionIn_cons (.inl ?_)
+      (not_collisionIn_cons (.inr rfl) not_collisionIn_nil)) c
+    · intro e; exact absurd (byteH_inj (pos := wtxidPos) e) (by decide)
+    · intro e; exact absurd (byteH_inj (pos := wtxidPos) e) (by decide)
+
+/-- A message that leaves out the input index, so one signature would serve every input. -/
+theorem no_index_fails_message :
+    ¬ MessageBindsFor (fun H x =>
+      hashInput H (.sighash { x.preimage H with inputIndex := ⟨0, by decide⟩ })) := by
+  intro h
+  rcases h (byteH fun _ => 221) (sampleSigned ⟨0, by decide⟩) (sampleSigned ⟨1, by decide⟩) rfl
+    with e | c
+  · have : (⟨0, by decide⟩ : U32) = ⟨1, by decide⟩ := congrArg SignedSpend.inputIndex e
+    exact absurd (congrArg Subtype.val this) (by decide)
+  · refine not_collisionIn_cons (.inl ?_) (collision_irrefl _ _) c
+    intro e; exact absurd (byteH_inj e) (by decide)
+
+/-- Reads the Merkle root in a wrapper input and the first content byte in any other. -/
+def rootPos (t : UInt8) : Nat := if t = 0x03 then 9 else 1
+
+/-- A transaction root that commits to the transaction count only. -/
+theorem count_only_fails_roots :
+    ¬ RootsBindFor { headerRoots with
+      tx := fun H ids => hashInput H (.txRoot ⟨ids.1.length,
+        Nat.lt_of_le_of_lt ids.2.2 (by decide)⟩ zero32) } := by
+  intro h
+  let one32 : Hash32 := ⟨List.replicate 32 1, by decide⟩
+  rcases h.1 (byteH rootPos) ⟨[zero32], by decide⟩ ⟨[one32], by decide⟩ ⟨1, by decide⟩ ⟨1, by decide⟩
+    rfl rfl rfl with e | c | ⟨i, hi, ⟨w, hw⟩⟩
+  · exact absurd (congrArg (fun x => x.1.map (·.1)) e) (by decide)
+  · refine not_collisionIn_cons (.inl ?_) not_collisionIn_nil c
+    intro e; exact absurd (byteH_inj (pos := rootPos) e) (by decide +kernel)
+  · obtain rfl : i = 0 := by simpa using hi
+    have he := w.eq
+    rcases hw with hw | hw
+    · obtain ⟨h1, h2, h3, h4⟩ := (show DomainMerkle.WitnessAt w 0 zero32.1 0 one32.1 from hw)
+      rw [h1, h2, h3, h4] at he
+      exact absurd (byteH_inj (pos := rootPos) (Subtype.ext he)) (by decide)
+    · have hp : DomainMerkle.proof (merkleHash (byteH rootPos)) [zero32.1] 0 = [] := by
+        have : DomainMerkle.depth 1 = 0 := by unfold DomainMerkle.depth; rfl
+        simp only [DomainMerkle.proof, List.length_singleton, this, DomainMerkle.proofFrom]
+      simp only [List.map_cons, List.map_nil, hp] at hw
+      exact hw
 
 theorem nbits_range_needs_canonical : ¬ ∀ n, 1 ≤ expand n ∧ expand n ≤ MAX_TARGET :=
   fun h => absurd (h 0).1 (by decide)

@@ -1,7 +1,7 @@
 schema_version: "2.1"
 # verified refers to the Lean theorem under its hypotheses.
 # vector_samples names related JSON arrays, never a proof of the Rust implementation.
-emission_target_alignment: legacy_prototype_pending_relock
+emission_target_alignment: testnet_v0_schedule
 emission_target: rfcs/specs/wave2-tier1-consensus.md
 rust_lean_equivalence: sample_vector_parity_only
 project: "post-quantum-reserve"
@@ -30,6 +30,8 @@ packages:
     mapped_rust_crate: crates/core-types
     vector_export_exe: export-vectors
     verified_vectors_file: vectors/verified_vectors.json
+    extra_vector_files:
+      - vectors/emission_vectors.json
     sparse_checkout_paths:
       - lean/CoreLemmas
       - lean/monetary-invariants
@@ -45,7 +47,8 @@ packages:
       - lean/monetary-invariants/MonetaryInvariants/MerkleProofs.lean
     scopes:
       abstract_transition: "Assumes valid transitions or spend batches over Nat. No node enforcement claim."
-      legacy_halving: "210000-block halvings, 50 PQR at height zero. Testnet v0 requires zero at genesis."
+      emission_schedule: "Wave 2 section 5 schedule for Testnet v0, over Nat. Mainnet parameters stay open (#126). Rust agrees on the 21 anchors; no proof about emission.rs (#113)."
+      emission_non_vacuity: "Nearby claims shown false, so each locked emission statement rules something out."
       joint_spending: "Off-chain research only. Exact maximum debit for supplied fixed offers and spent IDs. No proof of authority, record completeness, wallet behavior or Rust equivalence."
       abstract_merkle: "Binding assumes an injective compression function. Samples use testMixHash and do not establish Rust domain-separated leaf, node or padding behavior."
     theorems:
@@ -67,30 +70,156 @@ packages:
         scope: abstract_transition
         vector_samples: []
         status: verified
-      - id: epoch_subsidy_zero_after_33
-        symbol: MonetaryInvariants.epoch_subsidy_zero_after_33
-        statement_def: MonetaryInvariants.EpochSubsidyZeroAfter33Stmt
-        scope: legacy_halving
-        vector_samples: [emission_vectors]
+      - id: genesis_zero
+        symbol: MonetaryInvariants.genesis_zero
+        statement_def: MonetaryInvariants.GenesisZeroStmt
+        scope: emission_schedule
+        vector_samples: [emission]
         status: verified
-      - id: cumulative_epoch_supply_le_cap
-        symbol: MonetaryInvariants.cumulative_epoch_supply_le_cap
-        statement_def: MonetaryInvariants.CumulativeEpochSupplyLeCapStmt
-        scope: legacy_halving
-        vector_samples: [emission_vectors]
+      - id: supply_strict_cap
+        symbol: MonetaryInvariants.supply_strict_cap
+        statement_def: MonetaryInvariants.SupplyStrictCapStmt
+        scope: emission_schedule
+        vector_samples: [emission]
         status: verified
-      - id: cumulative_block_supply_eq_partial
-        symbol: MonetaryInvariants.cumulative_block_supply_eq_partial
+      - id: supply_monotone
+        symbol: MonetaryInvariants.supply_monotone
+        statement_def: MonetaryInvariants.SupplyMonotoneStmt
+        scope: emission_schedule
+        vector_samples: [emission]
+        status: verified
+      - id: supply_telescopes
+        symbol: MonetaryInvariants.supply_telescopes
+        statement_def: MonetaryInvariants.SupplyTelescopesStmt
+        scope: emission_schedule
+        vector_samples: [emission]
+        status: verified
+      - id: subsidy_almost_antitone
+        symbol: MonetaryInvariants.subsidy_almost_antitone
+        statement_def: MonetaryInvariants.SubsidyAlmostAntitoneStmt
+        scope: emission_schedule
+        vector_samples: [emission]
+        status: verified
+      - id: dyadic_milestones
+        symbol: MonetaryInvariants.dyadic_milestones
+        statement_def: MonetaryInvariants.DyadicMilestonesStmt
+        scope: emission_schedule
+        vector_samples: [emission]
+        status: verified
+      - id: u64_plateau
+        symbol: MonetaryInvariants.u64_plateau
+        statement_def: MonetaryInvariants.U64PlateauStmt
+        scope: emission_schedule
+        vector_samples: [emission]
+        status: verified
+      - id: final_plateau
+        symbol: MonetaryInvariants.final_plateau
+        statement_def: MonetaryInvariants.FinalPlateauStmt
+        scope: emission_schedule
+        vector_samples: [emission]
+        status: verified
+      - id: quotient_check
+        symbol: MonetaryInvariants.quotient_check
+        statement_def: MonetaryInvariants.QuotientCheckStmt
+        scope: emission_schedule
+        vector_samples: [emission]
+        status: verified
+      - id: intermediate_width
+        symbol: MonetaryInvariants.intermediate_width
+        statement_def: MonetaryInvariants.IntermediateWidthStmt
+        scope: emission_schedule
+        vector_samples: [emission]
+        status: verified
+      - id: shifted_schedule_pays_genesis
+        symbol: MonetaryInvariants.shifted_schedule_pays_genesis
         source: lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
         spec_locked: false
-        scope: legacy_halving
-        vector_samples: [emission_vectors]
+        scope: emission_non_vacuity
+        vector_samples: []
         status: verified
-      - id: cumulative_block_supply_le_cap
-        symbol: MonetaryInvariants.cumulative_block_supply_le_cap
-        statement_def: MonetaryInvariants.CumulativeBlockSupplyLeCapStmt
-        scope: legacy_halving
-        vector_samples: [emission_vectors]
+      - id: strict_cap_is_tight
+        symbol: MonetaryInvariants.strict_cap_is_tight
+        source: lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
+        spec_locked: false
+        scope: emission_non_vacuity
+        vector_samples: []
+        status: verified
+      - id: supply_not_strictly_monotone
+        symbol: MonetaryInvariants.supply_not_strictly_monotone
+        source: lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
+        spec_locked: false
+        scope: emission_non_vacuity
+        vector_samples: []
+        status: verified
+      - id: telescoping_needs_first_block
+        symbol: MonetaryInvariants.telescoping_needs_first_block
+        source: lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
+        spec_locked: false
+        scope: emission_non_vacuity
+        vector_samples: []
+        status: verified
+      - id: subsidy_not_antitone
+        symbol: MonetaryInvariants.subsidy_not_antitone
+        source: lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
+        spec_locked: false
+        scope: emission_non_vacuity
+        vector_samples: []
+        status: verified
+      - id: almost_antitone_needs_positive_height
+        symbol: MonetaryInvariants.almost_antitone_needs_positive_height
+        source: lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
+        spec_locked: false
+        scope: emission_non_vacuity
+        vector_samples: []
+        status: verified
+      - id: dyadic_fails_at_fifteen
+        symbol: MonetaryInvariants.dyadic_fails_at_fifteen
+        source: lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
+        spec_locked: false
+        scope: emission_non_vacuity
+        vector_samples: []
+        status: verified
+      - id: zero_subsidy_is_not_final
+        symbol: MonetaryInvariants.zero_subsidy_is_not_final
+        source: lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
+        spec_locked: false
+        scope: emission_non_vacuity
+        vector_samples: []
+        status: verified
+      - id: u64_plateau_starts_at_final_height
+        symbol: MonetaryInvariants.u64_plateau_starts_at_final_height
+        source: lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
+        spec_locked: false
+        scope: emission_non_vacuity
+        vector_samples: []
+        status: verified
+      - id: u64_plateau_needs_bound
+        symbol: MonetaryInvariants.u64_plateau_needs_bound
+        source: lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
+        spec_locked: false
+        scope: emission_non_vacuity
+        vector_samples: []
+        status: verified
+      - id: final_plateau_starts_at_final_height
+        symbol: MonetaryInvariants.final_plateau_starts_at_final_height
+        source: lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
+        spec_locked: false
+        scope: emission_non_vacuity
+        vector_samples: []
+        status: verified
+      - id: quotient_check_rejects_offset_schedule
+        symbol: MonetaryInvariants.quotient_check_rejects_offset_schedule
+        source: lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
+        spec_locked: false
+        scope: emission_non_vacuity
+        vector_samples: []
+        status: verified
+      - id: u64_intermediates_overflow
+        symbol: MonetaryInvariants.u64_intermediates_overflow
+        source: lean/monetary-invariants/MonetaryInvariants/EmissionProofs.lean
+        spec_locked: false
+        scope: emission_non_vacuity
+        vector_samples: []
         status: verified
       - id: joint_maximum_exact
         symbol: JointSpend.maximum_exact
@@ -650,20 +779,6 @@ packages:
         scope: timestamps
         vector_samples: [timestamps]
         status: verified
-      - id: expand_range_needs_canonical
-        symbol: ConsensusRules.expand_range_needs_canonical
-        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
-        spec_locked: false
-        scope: nonvacuity
-        vector_samples: []
-        status: verified
-      - id: injective_needs_canonical
-        symbol: ConsensusRules.injective_needs_canonical
-        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
-        spec_locked: false
-        scope: nonvacuity
-        vector_samples: []
-        status: verified
       - id: compress_needs_range_low
         symbol: ConsensusRules.compress_needs_range_low
         source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
@@ -769,6 +884,97 @@ packages:
         scope: nonvacuity
         vector_samples: []
         status: verified
+      - id: any_u32_fails_expand_range
+        symbol: ConsensusRules.any_u32_fails_expand_range
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: any_u32_fails_injective
+        symbol: ConsensusRules.any_u32_fails_injective
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: constant_fails_compress_canonical
+        symbol: ConsensusRules.constant_fails_compress_canonical
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: low_bytes_fail_compress_monotone
+        symbol: ConsensusRules.low_bytes_fail_compress_monotone
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: unclamped_fails_expected_nbits
+        symbol: ConsensusRules.unclamped_fails_expected_nbits
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: unclamped_fails_range
+        symbol: ConsensusRules.unclamped_fails_range
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: no_height_fails_fixed_point
+        symbol: ConsensusRules.no_height_fails_fixed_point
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: unclamped_fails_half_life
+        symbol: ConsensusRules.unclamped_fails_half_life
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: negated_time_fails_time_monotone
+        symbol: ConsensusRules.negated_time_fails_time_monotone
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: added_height_fails_height_antitone
+        symbol: ConsensusRules.added_height_fails_height_antitone
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: any_history_fails_timestamps_monotone
+        symbol: ConsensusRules.any_history_fails_timestamps_monotone
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: local_clock_fails_template
+        symbol: ConsensusRules.local_clock_fails_template
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: no_mtp_fails_no_seven_equal
+        symbol: ConsensusRules.no_mtp_fails_no_seven_equal
+        source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
   - name: wire-codec
     path: lean/wire-codec
     mapped_rust_crate: crates/core-types
@@ -784,7 +990,7 @@ packages:
     scopes:
       codec: "Encodings of wave2 v5.5 sections 2.1 and 4.1 to 4.4 over byte lists. Contextual rules (coinbase position and height, value, maturity, signatures) belong to the #114 specifications. The Rust mirror is a prototype sampled by vectors."
       hashing: "SHA3-256 is an arbitrary function H. Binding statements return a named collision of H and never assume that H has none. The SHA3-256 in ExportVectors.lean only produces vectors."
-      nonvacuity: "Refutations of the binding statements without their collision case, and of looser codecs (L-261216-qzii)."
+      nonvacuity: "Each locked predicate fails for a wrong definition, and the binding statements fail without their collision case (L-261216-qzii)."
     theorems:
       - id: codec_lawful
         symbol: WireCodec.lawful_stmt
@@ -809,6 +1015,12 @@ packages:
         statement_def: WireCodec.LengthsStmt
         scope: codec
         vector_samples: [valid]
+        status: verified
+      - id: codec_limits
+        symbol: WireCodec.limits_stmt
+        statement_def: WireCodec.LimitsStmt
+        scope: codec
+        vector_samples: [boundary]
         status: verified
       - id: codec_nbits
         symbol: WireCodec.nbits_stmt
@@ -866,13 +1078,6 @@ packages:
         scope: nonvacuity
         vector_samples: []
         status: verified
-      - id: codec_shared_tag_rejected
-        symbol: WireCodec.shared_tag_rejected
-        source: lean/wire-codec/WireCodec/CodecProofs.lean
-        spec_locked: false
-        scope: nonvacuity
-        vector_samples: []
-        status: verified
       - id: codec_wtxid_needs_collision
         symbol: WireCodec.wtxid_needs_collision
         source: lean/wire-codec/WireCodec/CodecProofs.lean
@@ -917,6 +1122,97 @@ packages:
         status: verified
       - id: codec_nbits_range_needs_canonical
         symbol: WireCodec.nbits_range_needs_canonical
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_loose_compactSize_fails_lawful
+        symbol: WireCodec.loose_compactSize_fails_lawful
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_trailing_bytes_fail_bijection
+        symbol: WireCodec.trailing_bytes_fail_bijection
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_swapped_txIn_fails_layout
+        symbol: WireCodec.swapped_txIn_fails_layout
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_old_sighash_fails_lengths
+        symbol: WireCodec.old_sighash_fails_lengths
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_long_burn_fails_limits
+        symbol: WireCodec.long_burn_fails_limits
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_loose_witness_count_fails_limits
+        symbol: WireCodec.loose_witness_count_fails_limits
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_uncapped_nbits_fails
+        symbol: WireCodec.uncapped_nbits_fails
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_leaf_as_node_fails_merkle_tags
+        symbol: WireCodec.leaf_as_node_fails_merkle_tags
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_shared_tag_fails_hash_input
+        symbol: WireCodec.shared_tag_fails_hash_input
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_flat_root_fails_domain_root
+        symbol: WireCodec.flat_root_fails_domain_root
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_witness_only_fails_wtxid
+        symbol: WireCodec.witness_only_fails_wtxid
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_no_index_fails_message
+        symbol: WireCodec.no_index_fails_message
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_count_only_fails_roots
+        symbol: WireCodec.count_only_fails_roots
         source: lean/wire-codec/WireCodec/CodecProofs.lean
         spec_locked: false
         scope: nonvacuity
