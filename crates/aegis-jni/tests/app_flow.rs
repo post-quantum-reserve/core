@@ -13,7 +13,7 @@ use aegis_check::tx::{self, Tx, TxIn};
 use aegis_jni::app::{address_script, parse_descriptor, parse_setting, App, Sink};
 use aegis_jni::codec::{config_decode, hex, ledger_decode, txid_display, unhex};
 use aegis_check::address::Network;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 #[path = "../../aegis-check/tests/support/ecdsa.rs"]
 mod ecdsa;
@@ -1965,6 +1965,115 @@ fn a_history_that_does_not_fit_the_chain_data_is_refused() {
     ] {
         assert!(parse(bad).is_err(), "{bad}");
     }
+}
+
+/// A payment of 30,000 sats to Alice from one coin of the funding transaction,
+/// with change to internal address `ch`.
+fn one_coin(vout: u32, change: u32, locktime: u32) -> Vec<u8> {
+    one_coin_to(ALICE_SCRIPT, vout, change, locktime)
+}
+
+fn one_coin_to(payee: &str, vout: u32, change: u32, locktime: u32) -> Vec<u8> {
+    let (_, _, f) = wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0);
+    // Derived by the checker's own BIP 32 code, which has its own vectors.
+    let e = parse_descriptor(DESCRIPTOR, Network::Mainnet).unwrap();
+    let ch = e.derive(Chain::Internal, change).unwrap();
+    let ch_key = hex(&e.xpub.child(1).unwrap().child(change).unwrap().key);
+    let coin = &f.outputs[vout as usize];
+    let u = Tx {
+        version: 2,
+        inputs: vec![TxIn {
+            prevout: OutPoint { txid: f.txid(), vout },
+            script_sig: vec![],
+            sequence: 0xffff_fffd,
+            witness: vec![],
+        }],
+        outputs: vec![
+            TxOut { value: 30_000, script: unhex(payee).unwrap() },
+            TxOut { value: coin.value - 31_500, script: ch.script.clone() },
+        ],
+        locktime,
+    };
+    let rec = |out: &mut Vec<u8>, k: &[u8], v: &[u8]| {
+        tx::write_var_bytes(out, k);
+        tx::write_var_bytes(out, v);
+    };
+    let mut out = b"psbt\xff".to_vec();
+    rec(&mut out, &[0], &u.serialize_no_witness());
+    out.push(0);
+    rec(&mut out, &[0], &f.serialize_no_witness());
+    let mut wu = vec![];
+    tx::write_txout(&mut wu, coin);
+    rec(&mut out, &[1], &wu);
+    let (k, v) = bip32([R0.0, R1.0][vout as usize], 0, vout);
+    rec(&mut out, &k, &v);
+    out.push(0);
+    out.push(0);
+    let (k, v) = bip32(&ch_key, 1, change);
+    rec(&mut out, &[&[2u8][..], &k[1..]].concat(), &v);
+    out.push(0);
+    out
+}
+
+/// A wallet says the first payment failed and asks for it again from another
+/// coin. Both can confirm, so the summary of the second names the first.
+#[test]
+fn a_repeated_payment_names_the_earlier_one() {
+    let (mut app, mut m) = enrolled();
+    let (first, second) = (one_coin(0, 0, 150), one_coin(1, 1, 150));
+    let s = app.check(&first, &chain(NOW), NOW, None);
+    assert_eq!((&s["decision"], &s["earlier"]), (&json!("MATCH"), &json!([])));
+    assert_eq!(app.confirm(&mut m, &first, &chain(NOW), NOW, None)["result"], "show");
+    // The payment itself, scanned again, is not another one.
+    assert_eq!(app.check(&first, &chain(NOW), NOW, None)["earlier"], json!([]));
+    let s = app.check(&second, &chain(NOW), NOW, None);
+    assert_eq!(s["decision"], "MATCH");
+    assert_eq!(s["earlier"], json!([{"name": "Alice", "sats": 30_000, "confirmed_at": NOW}]));
+    // Nor is a replacement: it spends the same coin, so only one can confirm.
+    let s = app.check(&one_coin(0, 1, 151), &chain(NOW), NOW, None);
+    assert_eq!((&s["decision"], &s["earlier"]), (&json!("MATCH"), &json!([])));
+}
+
+/// A held payment is named while it waits. It goes out a day after its Confirm,
+/// so its day counts from the release time: it is still named once it has
+/// confirmed. One that another transaction replaced is not, nor is a payment
+/// to someone else.
+#[test]
+fn a_held_payment_is_named_until_a_day_after_its_release() {
+    let (mut app, mut m) = enrolled();
+    assert_eq!(app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW - 9 * DAY, NOW - 9 * DAY, UNUSED)["result"], "ok");
+    let cap = parse_setting(r#"{"kind": "payment_cap", "value": 10000}"#).unwrap();
+    assert_eq!(app.set_rule(&mut m, cap, NOW, NOW - 3600)["result"], "ok");
+    let r = app.confirm(&mut m, &one_coin(0, 0, 150), &chain(NOW), NOW, None);
+    assert_eq!(r["result"], "held", "{r}");
+    let (id, t) = (r["txid"].as_str().unwrap(), NOW + DAY + 3600);
+    let (_, _, f) = wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0);
+    let named = |app: &App, to: &str, t: u64, by: &str| {
+        let spends = json!([{"txid": txid_display(&f.txid()), "vout": 0, "by": by, "n": 6}]).to_string();
+        let spends = if by.is_empty() { "[]" } else { &spends };
+        app.check(&one_coin_to(to, 1, 1, 150), &chain_with(t, "[]", "[]", spends), t, None)["earlier"].clone()
+    };
+    let line = json!([{"name": "Alice", "sats": 30_000, "confirmed_at": NOW}]);
+    assert_eq!(named(&app, ALICE_SCRIPT, NOW + 60, ""), line);
+    assert_eq!(named(&app, BOB_SCRIPT, NOW + 60, ""), json!([]));
+    assert_eq!(app.release(&mut m, id, &chain(t), t)["result"], "show");
+    assert_eq!(named(&app, ALICE_SCRIPT, t + 3600, id), line);
+    assert_eq!(named(&app, ALICE_SCRIPT, t + 3600, &"09".repeat(32)), json!([]));
+    assert_eq!(named(&app, ALICE_SCRIPT, NOW + 2 * DAY, id), json!([]));
+}
+
+/// The cooling-off belongs to the payee: a longer one typed with a second
+/// address is refused, not dropped.
+#[test]
+fn a_longer_cooling_off_for_a_known_payee_is_refused() {
+    let (mut app, mut m) = enrolled();
+    let writes = m.writes.len();
+    let r = app.add_payee(&mut m, "Alice", BOB, Method::Scanned, 7 * DAY, NOW, NOW - 3600, UNUSED);
+    assert_eq!(r["result"], "error");
+    assert!(r["error"].as_str().unwrap().contains("24 hours"), "{r}");
+    assert_eq!(m.writes.len(), writes);
+    let r = app.add_payee(&mut m, "Alice", BOB, Method::Scanned, DAY, NOW, NOW - 3600, UNUSED);
+    assert_eq!(r["result"], "ok");
 }
 
 /// The private key of R1 (published by BIP 84).

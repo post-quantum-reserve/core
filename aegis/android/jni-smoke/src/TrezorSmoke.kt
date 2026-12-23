@@ -203,6 +203,7 @@ private fun signing() {
 private fun closedHandles() {
     val t = Native.trezorNew()
     check(JSONObject(Native.trezorEnroll(t, "nowhere", "p2wpkh", 0)).getString("result") == "error", "unknown network")
+    check(JSONObject(Native.trezorEnroll(t, "mainnet", "p2wpkh", 0)).getString("error").contains("test networks"), "mainnet refused")
     check(JSONObject(Native.trezorSave(t, 0L, Mem(true), 0)).getString("result") == "error", "save with a closed app")
     Native.trezorFree(t)
     for (r in listOf(

@@ -20,6 +20,7 @@ use serde_json::{json, Value};
 use crate::app::{parse_setting, App, Sink};
 use crate::sync::{sync, Link, Plan, Settings};
 use crate::trezor::Trezor;
+use aegis_check::address::Network;
 use crate::codec::{self, chain_parse, hex, method_parse, network_parse};
 
 fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
@@ -319,6 +320,15 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appView<'l>(
     with_app(&mut env, h, |a, _| a.view(now as u64, mtp.max(0) as u64))
 }
 
+/// The network of a new account. The screens refuse mainnet too, and sync has no
+/// mainnet header rules.
+fn enroll_network(s: &str) -> Result<Network, String> {
+    match network_parse(s)? {
+        Network::Mainnet => Err("This debug build is for test networks only.".into()),
+        n => Ok(n),
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_org_continuon_aegis_Native_appEnroll<'l>(
     mut env: JNIEnv<'l>,
@@ -331,7 +341,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appEnroll<'l>(
 ) -> jstring {
     let d = take!(env, jstr(&mut env, &descriptor));
     let n = take!(env, jstr(&mut env, &network));
-    with_app(&mut env, h, |a, env| match network_parse(&n) {
+    with_app(&mut env, h, |a, env| match enroll_network(&n) {
         Ok(n) => a.enroll(&mut JniSink { env, obj: &sink }, &d, n, now as u64),
         Err(e) => err(e),
     })
@@ -829,7 +839,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_trezorEnroll<'l>(
 ) -> jstring {
     let n = take!(env, jstr(&mut env, &network));
     let k = take!(env, jstr(&mut env, &kind));
-    with_trezor(&mut env, h, |t| match (network_parse(&n), u32::try_from(account)) {
+    with_trezor(&mut env, h, |t| match (enroll_network(&n), u32::try_from(account)) {
         (Ok(n), Ok(a)) => t.enroll(n, &k, a),
         (Err(e), _) => err(e),
         (_, Err(_)) => err("The account number is not valid."),
