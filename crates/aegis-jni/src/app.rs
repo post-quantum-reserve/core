@@ -11,9 +11,15 @@
 //! the ledger (confirm, hold, release, cancel, receive) needs no authentication, so
 //! cancelling a held payment never needs an unlock (§5.6).
 
+use std::collections::BTreeSet;
+
+use aegis_chain::exposure::{
+    account_exposure, address_exposures, coins_left_behind, keys_to_record, AccountExposure, CoinAmounts,
+};
+use aegis_chain::wallet::Snapshot;
 use aegis_check::address::{address, decode_segwit, grouped, Network};
 use aegis_check::backup::{compare, BackupError, Outcome, RecoveryCard};
-use aegis_check::bip32::{Enrollment, Xpub};
+use aegis_check::bip32::{p2wpkh_script, Enrollment, Xpub};
 use aegis_check::intake::without_account_xpub;
 use aegis_check::psbt::{decode, DecodeResult};
 use aegis_check::relay::rebuild_bytes;
@@ -22,7 +28,7 @@ use aegis_qr::bbqr::{is_bbqr, BbqrDecoder, BbqrError};
 use aegis_qr::ur::UrEncoder;
 use aegis_qr::MAX_MESSAGE_LEN;
 use aegis_check::rules::{
-    script_kind, Account, Bytes, Chain, Decision, Finding, Intended, PerChain, Psbt, Rules, ScriptKind, Txid,
+    input_funding, script_kind, Account, Bytes, Chain, Decision, Finding, Intended, PerChain, Psbt, Rules, ScriptKind, Txid,
 };
 use aegis_check::signed::{check_signed, Approved};
 use aegis_check::state::{
@@ -30,13 +36,13 @@ use aegis_check::state::{
 };
 use aegis_check::summary::{summarize, Role, Summary};
 use aegis_check::time::Clocks;
-use aegis_check::tx::sha256d;
+use aegis_check::tx::{parse_tx, sha256d};
 use std::borrow::Cow;
 
 use serde_json::{json, Value};
 
 use crate::codec::{
-    self, config_decode, config_encode, hex, ledger_backup, ledger_decode, ledger_encode, network_name,
+    self, config_decode, config_encode, hex, ledger_backup, ledger_decode, ledger_encode, ledger_public_keys, network_name,
     txid_display, txid_parse, BackupMethod, BackupRecord, BriefLine, ChainInput, Config, EnrollRecord, Extra, R,
 };
 use crate::describe;
@@ -74,6 +80,10 @@ pub struct App {
     pub extras: Vec<Extra>,
     /// The last completed backup check of the enrolled account (§4.5).
     pub backup: Option<BackupRecord>,
+    /// Addresses, by script, whose public key is known to be public (§4.6),
+    /// oldest first and kept for good, also when another account is enrolled.
+    /// No check reads it.
+    pub public_keys: Vec<Bytes>,
     /// The spare signer's account QR, as far as it has been scanned.
     backup_scan: AccountScanner,
     backup_text: BbqrDecoder,
@@ -90,6 +100,7 @@ struct Commit<'a, S: Sink> {
     enroll: &'a Option<EnrollRecord>,
     extras: &'a [Extra],
     backup: Option<BackupRecord>,
+    public_keys: &'a [Bytes],
     saved: &'a Config,
     saved_bytes: &'a [u8],
     /// The rules' clock of this write, `min(now, mtp)`; 0 for a write made
@@ -135,7 +146,7 @@ impl<S: Sink> Store for Commit<'_, S> {
             .filter(|e| s.approval(&e.txid).is_some())
             .cloned()
             .collect();
-        let ledger = ledger_encode(&s.approvals, &s.spent, &s.given_out, &extras, self.backup.as_ref());
+        let ledger = ledger_encode(&s.approvals, &s.spent, &s.given_out, &extras, self.backup.as_ref(), self.public_keys);
         if unchanged {
             self.sink.write(self.saved_bytes, false, &ledger)?;
         } else {
@@ -512,6 +523,7 @@ impl App {
             None => Default::default(),
         };
         let backup = ledger.map(ledger_backup).transpose()?.flatten();
+        let public_keys = ledger.map(ledger_public_keys).transpose()?.unwrap_or_default();
         let enrollment = saved
             .enroll
             .as_ref()
@@ -530,6 +542,7 @@ impl App {
             state,
             extras,
             backup,
+            public_keys,
             backup_scan: AccountScanner::new(),
             backup_text: BbqrDecoder::for_text(),
             saved,
@@ -559,6 +572,7 @@ impl App {
             enroll: &self.enroll,
             extras: &extras,
             backup: self.backup,
+            public_keys: &self.public_keys,
             saved: &self.saved,
             saved_bytes: &self.saved_bytes,
             rule_now,
@@ -602,14 +616,31 @@ impl App {
 
     /// Record the chain's spends of approved inputs (§5.5) before acting on
     /// approvals, so a payment replaced or mined on chain cannot be shown again.
+    /// Record the keys it shows to be public (§4.6) as well.
     fn observe<S: Sink>(&mut self, sink: &mut S, chain: &ChainInput, now: u64) -> Result<(), Value> {
-        if chain.spends.is_empty() {
+        let n = self.network();
+        let had = self.public_keys.len();
+        let known: BTreeSet<Bytes> = self.public_keys.iter().cloned().collect();
+        let seen = self.snapshot(chain).iter().flat_map(keys_to_record).filter(|s| !known.contains(s)).collect::<Vec<_>>();
+        self.public_keys.extend(seen);
+        let keys = self.public_keys.len() > had;
+        if chain.spends.is_empty() && !keys {
             return Ok(());
         }
-        let n = self.network();
         let extras = self.extras.clone();
-        self.with_store(sink, now.min(chain.chain.mtp), extras, |st, c| st.observe_spends(c, &chain.spends, Clocks::new(now, chain.chain.mtp)))
-            .map_err(|e| state_err(e, n))
+        let (clocks, clock) = (Clocks::new(now, chain.chain.mtp), now.min(chain.chain.mtp));
+        // One write for both, also when no spend is new to the state.
+        let r = self.with_store(sink, clock, extras, |st, c| {
+            st.observe_spends(c, &chain.spends, clocks)?;
+            if keys && !c.ok {
+                c.commit(st).map_err(StateError::Store)?;
+            }
+            Ok(())
+        });
+        if r.is_err() {
+            self.public_keys.truncate(had);
+        }
+        r.map_err(|e| state_err(e, n))
     }
 
     /// Read chain JSON for this account. A snapshot the app's chain source
@@ -660,6 +691,11 @@ impl App {
             }
         }
         Ok(crate::sync::Plan { enroll: e.clone(), window })
+    }
+
+    /// The wallet's history in `chain`, for §4.6; `None` without one.
+    fn snapshot(&self, chain: &ChainInput) -> Option<Snapshot> {
+        chain.snapshot(self.network())
     }
 
     fn external(&self, chain: &ChainInput, now: u64, intended: Option<Intended>) -> R<External> {
@@ -817,6 +853,7 @@ impl App {
             "differences": differences,
             "advice": describe::backup_advice(passed),
             "saved": saved,
+            "at": now,
         })
     }
 
@@ -852,6 +889,11 @@ impl App {
             Ok(p) => p,
             Err(v) => return v,
         };
+        let left = |ctx: &aegis_check::rules::Context, s: &Summary| {
+            let mut v = summary_json(s, None);
+            v["left_behind"] = self.left_behind(chain, ctx, &p);
+            v
+        };
         let typed = intended.clone();
         let ext = match self.external(chain, now, intended) {
             Ok(e) => e,
@@ -884,7 +926,7 @@ impl App {
                          Check it without a new amount, or cancel it first.",
                     );
                 }
-                return summary_json(&s, None);
+                return left(&ctx, &s);
             }
         }
         // Confirm refuses a payment its spends already settled (Error::Spent):
@@ -898,7 +940,80 @@ impl App {
         let relay_error = (s.decision == Decision::Matched)
             .then(|| signing_qr(&ctx, psbt, &chain.txs).err())
             .flatten();
-        summary_json(&s, relay_error)
+        let mut v = left(&ctx, &s);
+        v["relay_error"] = json!(relay_error);
+        v
+    }
+
+    /// The coins `p` would leave on the addresses it spends from (§4.6), or
+    /// `null` when there are none. Information only: no decision reads it.
+    fn left_behind(&self, chain: &ChainInput, ctx: &aegis_check::rules::Context, p: &Psbt) -> Value {
+        let Some(s) = self.snapshot(chain) else {
+            return json!({"note": describe::LEFT_BEHIND_UNKNOWN});
+        };
+        let funding = input_funding(ctx, p);
+        let inputs = p.inputs.iter().zip(&funding).filter_map(|(i, f)| Some((i.prevout, f.as_ref()?.txout.script.as_slice())));
+        let left = coins_left_behind(&s, inputs);
+        if left.is_empty() {
+            return Value::Null;
+        }
+        let n = self.network();
+        json!({
+            "sats": left.iter().map(|l| l.amount).fold(0u128, u128::saturating_add).to_string(),
+            "addresses": left.iter().map(|l| json!({
+                "address": address(n, &l.script).map(|a| grouped(&a)),
+                "sats": l.amount.to_string(),
+            })).collect::<Vec<_>>(),
+            "note": describe::left_behind(self.enrollment.as_ref().map(|e| e.kind)),
+        })
+    }
+
+    // ------------------------------------------------------------ Exposed keys (§4.6)
+
+    /// The coins on addresses whose key is already public and the coins on the
+    /// others, from the last sync. Amounts are decimal strings: a server can
+    /// invent unconfirmed amounts that no integer type of the app holds.
+    pub fn exposure(&self, chain: &ChainInput, now: u64) -> Value {
+        let Some(e) = &self.enrollment else {
+            return json!({"result": "error", "error": "Enroll an account first."});
+        };
+        let Some(s) = self.snapshot(chain).filter(|s| s.synced_at != 0) else {
+            return json!({"result": "error", "error": describe::NO_HISTORY});
+        };
+        let Some(total) = account_exposure(&s, e.kind, &self.public_keys) else {
+            return json!({"result": "error", "error": "This account type is not supported."});
+        };
+        let n = self.network();
+        let amounts = |a: &CoinAmounts| json!({
+            "confirmed": a.confirmed_unspent.to_string(),
+            "leaving": a.pending_spend.to_string(),
+            "arriving": a.unconfirmed_incoming.to_string(),
+        });
+        let mut v = match &total {
+            AccountExposure::P2wpkh { exposed, unexposed } => json!({
+                "kind": "p2wpkh", "exposed": amounts(exposed), "hidden": amounts(unexposed),
+            }),
+            AccountExposure::P2tr(t) => json!({"kind": "p2tr", "total": amounts(t)}),
+        };
+        // Which addresses, for a P2WPKH account: the owner can stop using them.
+        let list = address_exposures(&s, &self.public_keys);
+        v["addresses"] = list
+            .iter()
+            .filter(|a| e.kind == ScriptKind::P2wpkh && a.key_is_public && a.amounts != CoinAmounts::default())
+            .map(|a| {
+                let mut x = amounts(&a.amounts);
+                x["address"] = json!(address(n, &a.script).map(|a| grouped(&a)));
+                x["change"] = json!(a.chain == Chain::Internal);
+                x["index"] = json!(a.index);
+                x
+            })
+            .collect();
+        v["result"] = json!("ok");
+        v["old"] = json!(now.checked_sub(s.synced_at).is_none_or(|age| age > aegis_check::rules::DAY));
+        v["about"] = json!(describe::exposure(e.kind));
+        v["single_way"] = json!(describe::SINGLE_WAY);
+        v["limits"] = json!(describe::EXPOSURE_LIMITS);
+        v
     }
 
     /// The owner pressed Confirm on the summary of `psbt`.
@@ -1145,7 +1260,9 @@ impl App {
     }
 
     /// The signer's return (§5.4), against the stored approval of `txid`.
-    pub fn check_signed(&self, txid: &str, returned: &[u8]) -> Value {
+    /// A MATCH also records the keys its witnesses carry as public (§4.6): the
+    /// phone knows the transaction from here on, even if no server lists it.
+    pub fn check_signed<S: Sink>(&mut self, sink: &mut S, txid: &str, returned: &[u8]) -> Value {
         let txid = match txid_parse(txid) {
             Ok(t) => t,
             Err(e) => return json!({"decision": "HOLD", "findings": [e]}),
@@ -1166,11 +1283,27 @@ impl App {
             return json!({"decision": "HOLD", "findings": ["No approved payment with that txid."]});
         };
         let c = check_signed(a, returned);
+        let had = self.public_keys.len();
+        let tx = c.tx.as_deref().and_then(|t| parse_tx(t, true).ok());
+        for key in tx.iter().flat_map(|t| &t.inputs).filter_map(|i| i.witness.last()?.as_slice().try_into().ok()) {
+            let script = p2wpkh_script(key);
+            if !self.public_keys.contains(&script) {
+                self.public_keys.push(script);
+            }
+        }
+        let extras = self.extras.clone();
+        let saved = self.public_keys.len() == had || self.rewrite(sink, extras).is_ok();
+        if !saved {
+            self.public_keys.truncate(had);
+        }
         json!({
             "decision": describe::decision_name(c.decision),
             "tampering": c.findings.iter().any(|f| f.is_tampering()),
             "findings": c.findings.iter().map(describe::signed).collect::<Vec<_>>(),
             "tx": c.tx.as_ref().map(|t| hex(t)),
+            // Not a reason to withhold a payment that checks out.
+            "saved": saved,
+            "unsaved_note": (!saved).then_some(describe::KEYS_NOT_RECORDED),
         })
     }
 
@@ -1286,6 +1419,7 @@ impl App {
             "given_before": r.given_before,
             "synced_at": synced_at,
             "sync_note": describe::receive_sync_note(synced_at, now),
+            "day_old_note": describe::DAY_OLD_SYNC,
             "given_before_note": r.given_before.then_some(describe::GIVEN_BEFORE_NOTE),
             "signer_note": describe::receive_signer_note(r.index, &path),
             "path": path,
