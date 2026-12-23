@@ -315,7 +315,7 @@ The summary is what the owner compares with the hardware wallet screen, so it mu
 - Change: amount and "returns to your wallet, internal address N".
 - Self outputs: amount, "returns to your wallet, receive address N" and the full address in groups of four, so the owner can compare it with the device screen.
 - Any unknown output, in red, with its full address.
-- Each other payment to the same payee that the owner approved and that is not settled on chain yet, or was approved in the last day, unless it spends a coin of this one (then only one can confirm). A wallet that says the first payment failed and asks for it again from other coins gets a second payment. It does not change the decision.
+- Each other payment to the same payee that the owner approved and that is not settled on chain yet, or whose approval or earliest release time was in the last day, unless it spends a coin of this one (then only one can confirm). A wallet that says the first payment failed and asks for it again from other coins gets a second payment. It does not change the decision.
 - When coins would stay on an address the payment spends from, the amount left there (§4.6). It does not change the decision.
 - A details section with every input in order (txid:vout and verified amount).
 - For WAIT, the reason, the release time and a **Cancel payment** button (§5.6).

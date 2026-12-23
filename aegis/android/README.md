@@ -8,7 +8,7 @@ This is the first Android build of the phone verifier: Relay mode with QR signer
 
 | Spec | In the app |
 | --- | --- |
-| §4.1 Account | Enroll a `wpkh([fp/84'/c'/a']xpub…)` or `tr([fp/86'/c'/a']xpub…)` descriptor by paste or QR. The key must be the account key at that path, on the chosen network. The enrollment screen refuses mainnet in this debug build (the Rust bridge itself accepts it, for its test vectors). |
+| §4.1 Account | Enroll a `wpkh([fp/84'/c'/a']xpub…)` or `tr([fp/86'/c'/a']xpub…)` descriptor by paste or QR. The key must be the account key at that path, on the chosen network. The enrollment screen and the bridge both refuse mainnet in this debug build. |
 | §4.2 Payee book | Add a payee by scanning their QR, or by typing with an out-of-band check of the first and last eight characters. Each address starts a cooling-off of at least 24 h. The owner's own addresses and types that Bitcoin has not activated are refused; a stored entry of such a type is marked unusable. Every change needs the biometric or device credential. |
 | §4.3 Rules | Fee rate, fee, per-payment, 24 h and 30-day caps, and RBF. Tightening applies at once, loosening after 24 h. Every change needs authentication. |
 | §4.4 Receiving | Only a tap on **Show a new address** takes one, after a sync if the data is over 10 minutes old. The address is recorded before it is shown, in groups of four and as a QR code of the address alone. Until the owner says that the signer shows the same address, the screen says that it was not checked. It warns when the chain was never synced or the last sync is over a day old, and when it repeats an earlier address. Turning the phone keeps the same address, also while the app is in the background. |

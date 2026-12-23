@@ -1766,6 +1766,10 @@ fn a_history_that_does_not_fit_the_chain_data_is_refused() {
 /// A payment of 30,000 sats to Alice from one coin of the funding transaction,
 /// with change to internal address `ch`.
 fn one_coin(vout: u32, change: u32, locktime: u32) -> Vec<u8> {
+    one_coin_to(ALICE_SCRIPT, vout, change, locktime)
+}
+
+fn one_coin_to(payee: &str, vout: u32, change: u32, locktime: u32) -> Vec<u8> {
     let (_, _, f) = wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0);
     // Derived by the checker's own BIP 32 code, which has its own vectors.
     let e = parse_descriptor(DESCRIPTOR, Network::Mainnet).unwrap();
@@ -1781,7 +1785,7 @@ fn one_coin(vout: u32, change: u32, locktime: u32) -> Vec<u8> {
             witness: vec![],
         }],
         outputs: vec![
-            TxOut { value: 30_000, script: unhex(ALICE_SCRIPT).unwrap() },
+            TxOut { value: 30_000, script: unhex(payee).unwrap() },
             TxOut { value: coin.value - 31_500, script: ch.script.clone() },
         ],
         locktime,
@@ -1824,6 +1828,34 @@ fn a_repeated_payment_names_the_earlier_one() {
     // Nor is a replacement: it spends the same coin, so only one can confirm.
     let s = app.check(&one_coin(0, 1, 151), &chain(NOW), NOW, None);
     assert_eq!((&s["decision"], &s["earlier"]), (&json!("MATCH"), &json!([])));
+}
+
+/// A held payment is named while it waits. It goes out a day after its Confirm,
+/// so its day counts from the release time: it is still named once it has
+/// confirmed. One that another transaction replaced is not, nor is a payment
+/// to someone else.
+#[test]
+fn a_held_payment_is_named_until_a_day_after_its_release() {
+    let (mut app, mut m) = enrolled();
+    assert_eq!(app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW - 9 * DAY, NOW - 9 * DAY, UNUSED)["result"], "ok");
+    let cap = parse_setting(r#"{"kind": "payment_cap", "value": 10000}"#).unwrap();
+    assert_eq!(app.set_rule(&mut m, cap, NOW, NOW - 3600)["result"], "ok");
+    let r = app.confirm(&mut m, &one_coin(0, 0, 150), &chain(NOW), NOW, None);
+    assert_eq!(r["result"], "held", "{r}");
+    let (id, t) = (r["txid"].as_str().unwrap(), NOW + DAY + 3600);
+    let (_, _, f) = wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0);
+    let named = |app: &App, to: &str, t: u64, by: &str| {
+        let spends = json!([{"txid": txid_display(&f.txid()), "vout": 0, "by": by, "n": 6}]).to_string();
+        let spends = if by.is_empty() { "[]" } else { &spends };
+        app.check(&one_coin_to(to, 1, 1, 150), &chain_with(t, "[]", "[]", spends), t, None)["earlier"].clone()
+    };
+    let line = json!([{"name": "Alice", "sats": 30_000, "confirmed_at": NOW}]);
+    assert_eq!(named(&app, ALICE_SCRIPT, NOW + 60, ""), line);
+    assert_eq!(named(&app, BOB_SCRIPT, NOW + 60, ""), json!([]));
+    assert_eq!(app.release(&mut m, id, &chain(t), t)["result"], "show");
+    assert_eq!(named(&app, ALICE_SCRIPT, t + 3600, id), line);
+    assert_eq!(named(&app, ALICE_SCRIPT, t + 3600, &"09".repeat(32)), json!([]));
+    assert_eq!(named(&app, ALICE_SCRIPT, NOW + 2 * DAY, id), json!([]));
 }
 
 /// The cooling-off belongs to the payee: a longer one typed with a second

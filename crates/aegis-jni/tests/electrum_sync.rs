@@ -628,6 +628,10 @@ fn wallet_server_and_signer_lying_together_pay_nobody_else() {
             (OutPoint { txid: tx.txid(), vout }, tx, o)
         })
         .collect();
+    // The keys behind them, for a signer's return.
+    let owned: Vec<_> = (0..20)
+        .flat_map(|i| [Chain::External, Chain::Internal].map(|c| e.derive(c, i).unwrap()))
+        .collect();
     let mut seed = 0x9e37_79b9_7f4a_7c15u64;
     let mut r = move |n: u64| {
         seed ^= seed << 13;
@@ -763,23 +767,28 @@ fn wallet_server_and_signer_lying_together_pay_nobody_else() {
             assert_eq!((s["fee"].as_u64(), s["debit"].as_u64()), (Some(fee), Some(pay + fee)), "{s}");
             assert_eq!(tx.outputs[0].script, alice);
             assert_eq!((&s["outputs"][0]["name"], s["outputs"][0]["sats"].as_u64()), (&json!("Alice"), Some(pay)));
+            assert_eq!(s["outputs"][0]["address"], json!(addr));
             // Change: the owner's internal chain, no further than the model's
             // highest used index (0) and the window (5).
             assert_eq!(tx.outputs[1].script, change.script);
             assert_eq!((change.chain, change.index <= 5), (Chain::Internal, true));
-            // The signer returns another payment, or this one without a valid
-            // signature: nothing to broadcast.
+            // The signer returns another payment, or this one with the right key
+            // and a well-formed but wrong signature: nothing to broadcast. Each
+            // is refused for its own reason, so neither check hides the other.
             let id = c["txid"].as_str().unwrap();
-            for swap in [false, true] {
+            let sig = unhex("300602010102010101").unwrap();
+            for (swap, why) in [(false, "signature"), (true, "not the one you approved")] {
                 let mut back = tx.clone();
                 if swap {
                     back.outputs[0].script = thief.clone();
                 }
-                for i in &mut back.inputs {
-                    i.witness = vec![vec![0x30; 71], change.origin.key.clone()];
+                for (i, c) in back.inputs.iter_mut().zip(&used) {
+                    let k = owned.iter().find(|k| k.script == c.2.script).unwrap();
+                    i.witness = vec![sig.clone(), k.origin.key.clone()];
                 }
                 let done = a.check_signed(&mut Yes, id, &back.serialize());
                 assert!(done["decision"] == "REJECT" && done["tx"].is_null(), "{done}");
+                assert!(done["findings"][0].as_str().unwrap().contains(why), "{done}");
             }
         }
     }

@@ -489,10 +489,11 @@ fn brief(s: &Summary) -> Vec<BriefLine> {
 }
 
 /// Add the other approvals to a payee `p` pays that are not settled yet or are
-/// less than a day old, for the summary (§6). A wallet that asks for the same
-/// payment again from other coins gets a second payment, not a replacement, and
-/// both can confirm. One that spends a coin of `p` is left out: only one of the
-/// two can confirm. Information only: no decision reads it.
+/// less than a day old, counted from the release time for a held one, for the
+/// summary (§6). A wallet that asks for the same payment again from other coins
+/// gets a second payment, not a replacement, and both can confirm. One that
+/// spends a coin of `p` is left out: only one of the two can confirm.
+/// Information only: no decision reads it.
 fn with_earlier(mut v: Value, st: &State, p: &Psbt, now: u64) -> Value {
     let pays = |name: &str| {
         p.outputs.iter().any(|o| {
@@ -504,7 +505,7 @@ fn with_earlier(mut v: Value, st: &State, p: &Psbt, now: u64) -> Value {
         .iter()
         .filter(|a| {
             a.txid != p.txid
-                && (!a.status.settled() || a.status == Status::Mined && now < a.confirmed_at.saturating_add(DAY))
+                && (!a.status.settled() || a.status == Status::Mined && now < a.confirmed_at.max(a.release_at).saturating_add(DAY))
                 && !a.inputs.iter().any(|i| p.inputs.iter().any(|j| j.prevout == *i))
         })
         .flat_map(|a| a.paid.iter().filter(|(name, _)| pays(name)).map(move |(name, sats)| (a, name, sats)))
