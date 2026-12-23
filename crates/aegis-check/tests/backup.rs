@@ -45,7 +45,10 @@ fn other_seed() -> Enrollment {
 
 fn differences(restored: &[Enrollment]) -> (usize, Vec<Difference>) {
     match compare(Network::Mainnet, &bip84(), restored).unwrap() {
-        Outcome::Fail { closest, differences } => (closest, differences),
+        Outcome::Fail {
+            closest,
+            differences,
+        } => (closest, differences),
         Outcome::Pass => panic!("passed"),
     }
 }
@@ -54,7 +57,10 @@ fn differences(restored: &[Enrollment]) -> (usize, Vec<Difference>) {
 fn the_same_account_passes_alone_or_among_others() {
     let pass = Ok(Outcome::Pass);
     assert_eq!(compare(Network::Mainnet, &bip84(), &[bip84()]), pass);
-    assert_eq!(compare(Network::Mainnet, &bip86(), &[bip84(), bip86()]), pass);
+    assert_eq!(
+        compare(Network::Mainnet, &bip86(), &[bip84(), bip86()]),
+        pass
+    );
     // A signer that writes the key as `xpub` and leaves out the parent
     // fingerprint still restored the same account.
     let mut plain = bip84();
@@ -83,17 +89,26 @@ fn each_single_difference_fails_and_is_named() {
 fn the_closest_account_is_the_one_described() {
     use Difference::*;
     // Another seed: nothing else differs in its own BIP 84 account.
-    assert_eq!(differences(&[other_seed()]), (0, vec![MasterFingerprint, AccountKey]));
+    assert_eq!(
+        differences(&[other_seed()]),
+        (0, vec![MasterFingerprint, AccountKey])
+    );
     // On a tie, the first: here one difference each.
     let (mut path, mut kind) = (bip84(), bip84());
     path.account_path[1] = 1 + H;
     kind.kind = ScriptKind::P2sh;
-    assert_eq!(differences(&[other_seed(), path, kind]), (1, vec![AccountPath]));
+    assert_eq!(
+        differences(&[other_seed(), path, kind]),
+        (1, vec![AccountPath])
+    );
     // The right seed, exporting only its Taproot account, beats another seed's.
     let mut far = other_seed();
     far.kind = ScriptKind::P2pkh;
     far.account_path[0] = 44 + H;
-    assert_eq!(differences(&[far, bip86()]), (1, vec![ScriptType, AccountPath, AccountKey]));
+    assert_eq!(
+        differences(&[far, bip86()]),
+        (1, vec![ScriptType, AccountPath, AccountKey])
+    );
 }
 
 #[test]
@@ -117,7 +132,10 @@ fn a_test_network_account_needs_a_test_network_key() {
             Network::Signet => ("signet", "tb1q"),
             _ => ("regtest", "bcrt 1q"),
         };
-        assert!(card.contains(&format!("Network: Bitcoin {name}\n")), "{card}");
+        assert!(
+            card.contains(&format!("Network: Bitcoin {name}\n")),
+            "{card}"
+        );
         assert!(card.contains(&format!("address: {hrp}")), "{card}");
         assert_eq!(compare(n, &bip84(), &[bip84()]), Err(BackupError::Enrolled));
         assert_eq!(RecoveryCard::new(n, &bip84()), None);
@@ -126,7 +144,10 @@ fn a_test_network_account_needs_a_test_network_key() {
 
 #[test]
 fn nothing_comparable_is_neither_pass_nor_fail() {
-    assert_eq!(compare(Network::Mainnet, &bip84(), &[]), Err(BackupError::Restored));
+    assert_eq!(
+        compare(Network::Mainnet, &bip84(), &[]),
+        Err(BackupError::Restored)
+    );
     let breaks: [fn(&mut Enrollment); 3] = [
         |e| e.xpub.depth = 2,
         |e| e.xpub.child_number = 1 + H,
@@ -140,7 +161,10 @@ fn nothing_comparable_is_neither_pass_nor_fail() {
             compare(Network::Mainnet, &bip84(), &[bip84(), e.clone()]),
             Err(BackupError::Restored)
         );
-        assert_eq!(compare(Network::Mainnet, &e, &[bip84()]), Err(BackupError::Enrolled));
+        assert_eq!(
+            compare(Network::Mainnet, &e, &[bip84()]),
+            Err(BackupError::Enrolled)
+        );
         assert_eq!(RecoveryCard::new(Network::Mainnet, &e), None);
     }
 }
@@ -173,7 +197,9 @@ fn the_card_holds_no_key() {
     for e in [bip84(), bip86()] {
         let text = RecoveryCard::new(Network::Mainnet, &e).unwrap().to_string();
         let packed: String = text.split_whitespace().collect::<String>().to_lowercase();
-        for prefix in ["xpub", "ypub", "zpub", "tpub", "upub", "vpub", "xprv", "zprv", "tprv"] {
+        for prefix in [
+            "xpub", "ypub", "zpub", "tpub", "upub", "vpub", "xprv", "zprv", "tprv",
+        ] {
             assert!(!packed.contains(prefix), "{prefix}");
         }
         // Neither the account key, its chain code, nor BIP 86's internal key
