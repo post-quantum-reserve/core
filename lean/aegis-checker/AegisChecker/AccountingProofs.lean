@@ -336,11 +336,6 @@ theorem quiet_of_not_authorizing (store : StoreResult) (st : State) (op : Op)
     · exact .write _ _ (fun h => foldl_cancel_wf _ h) (fun _ h => foldl_cancel_spent_sub _ h)
         (fun _ => by simp) (fun _ _ => by simp)
 
-/-- `a` records exactly what `p` pays and reserves under `ctx`. -/
-def Records (ctx : Context) (p : Psbt) (a : ApprovalRecord) : Prop :=
-  ∃ t, tally ctx p = some t ∧
-    a.debit = t.debit ∧ a.paid = t.paid ∧ a.reserved = t.ownerScripts
-
 theorem sameTally_ok {st : State} {ctx : Context} {p : Psbt} {a : ApprovalRecord}
     (hex : st.approval? p.txid = some a) (h : sameTally st ctx p = .ok ()) :
     Records ctx p a := by
@@ -1270,13 +1265,15 @@ theorem confirm_effect (st : State) (ext : External) (p : Psbt) :
         split
         · rename_i hh
           split
-          · exact Or.inr ⟨rfl, hint, Or.inl ⟨by simpa using hh, rfl⟩⟩
+          · rename_i htal
+            exact Or.inr ⟨rfl, sameTally_ok hex htal, hint, Or.inl ⟨by simpa using hh, rfl⟩⟩
           · exact Or.inl ⟨_, rfl⟩
         · rename_i hh
           split
           · exact Or.inl ⟨_, rfl⟩
           · split
-            · exact Or.inr ⟨rfl, hint, Or.inr
+            · rename_i htal
+              exact Or.inr ⟨rfl, sameTally_ok hex htal, hint, Or.inr
                 ⟨released_of_unsettled_not_held hnsp.2 (by simpa using hh), rfl⟩⟩
             · exact Or.inl ⟨_, rfl⟩
   | none =>
@@ -1313,10 +1310,10 @@ theorem release_effect {st : State} (hwf : st.WF) (ext : External) (p : Psbt) :
   generalize stepOp .commitOk st (.release ext p) = res at hq ⊢
   cases hq with
   | refuse e => exact Or.inl ⟨e, rfl⟩
-  | «show» a hex hst _ _ _ hint =>
+  | «show» a hex hst _ _ hrec hint =>
     obtain ⟨hm, ht⟩ := approval?_some_mem hex
     have huniq := status_of_approval hwf hex
-    refine Or.inr ⟨rfl, ⟨a, hm, ht, hst, hint⟩, ?_⟩
+    refine Or.inr ⟨rfl, ⟨a, hm, ht, hst, hrec, hint⟩, ?_⟩
     simp only [commitWith]
     have hspent : ((st.settled ext.clocks).applyEvent p.txid .release).1.spent =
         (st.settled ext.clocks).spent := by
@@ -1401,9 +1398,11 @@ theorem removePayee_effect {st : State} (hwf : st.WF) (name : String) :
   simp only [stepOp]
   split
   · exact Or.inl ⟨_, rfl⟩
-  · have hstep : ∀ a : ApprovalRecord, (step a.status .cancel).isSome = (a.status == .held) := by
+  · rename_i hlen
+    have hstep : ∀ a : ApprovalRecord, (step a.status .cancel).isSome = (a.status == .held) := by
       intro a; cases a.status <;> rfl
-    refine Or.inr ⟨by simp only [commitWith, hstep], ?_⟩
+    have hmem : ∃ e ∈ st.payees, e.name = name := by simpa using hlen
+    refine Or.inr ⟨hmem, by simp only [commitWith, hstep], ?_⟩
     simp only [commitWith, hstep]
     rw [foldl_cancel_eq]
     congr 1
@@ -1424,7 +1423,7 @@ theorem removePayee_effect {st : State} (hwf : st.WF) (name : String) :
       · intro hp
         exact List.mem_map.mpr ⟨a, List.mem_filter.mpr ⟨ha, by simp [hs, hp]⟩, rfl⟩
 
-theorem finishSetRule_effect (st : State) (s : Setting) (clocks : Clocks) :
+theorem finishSetRule_effect (st : State) (s : Setting) (clocks : Clocks) (hs : s.Allowed st) :
     (∃ e, finishSetRule .commitOk st s clocks = (st, .err e)) ∨
     Effect st (.setRule s clocks) (finishSetRule .commitOk st s clocks).1
       (finishSetRule .commitOk st s clocks).2 := by
@@ -1432,11 +1431,11 @@ theorem finishSetRule_effect (st : State) (s : Setting) (clocks : Clocks) :
       (st.settled clocks).looser s := fun _ => rfl
   simp only [finishSetRule, Effect, hl]
   cases (st.settled clocks).looser s with
-  | false => exact Or.inr ⟨rfl, rfl⟩
+  | false => exact Or.inr ⟨hs, rfl, rfl⟩
   | true =>
     cases hd : clocks.date? with
     | none => exact Or.inl ⟨_, rfl⟩
-    | some d => exact Or.inr ⟨d, rfl, rfl, rfl⟩
+    | some d => exact Or.inr ⟨hs, d, rfl, rfl, rfl⟩
 
 theorem addPayee_effect (st : State) (acc : Account) (name : String) (script : Bytes)
     (m : Method) (cool : Nat) (clocks : Clocks) :
@@ -1468,10 +1467,11 @@ theorem addAddress_effect (st : State) (acc : Account) (name : String) (script :
   · rename_i hs
     split
     · exact Or.inl ⟨_, rfl⟩
-    · split
+    · rename_i hn
+      split
       · exact Or.inl ⟨_, rfl⟩
       · rename_i d hd
-        exact Or.inr ⟨rfl, hs, d, hd, rfl⟩
+        exact Or.inr ⟨rfl, by simpa using hn, hs, d, hd, rfl⟩
 
 theorem applyEventRecords_applied_of_held {t : Txid} {a : ApprovalRecord}
     (hat : a.txid = t) (hst : a.status = .held) :
@@ -1500,6 +1500,35 @@ theorem setRule_allowed {st : State} {s : Setting} {clocks : Clocks} (h : s.Allo
   | payeeDayCap n v => simp [stepOp, Setting.payee?, hany n rfl]
   | payeeMonthCap n v => simp [stepOp, Setting.payee?, hany n rfl]
   | _ => rfl
+
+/-- `setRule` refuses every setting that is not allowed. -/
+theorem setRule_refused_or_allowed (st : State) (s : Setting) (clocks : Clocks) :
+    (∃ e, stepOp .commitOk st (.setRule s clocks) = (st, .err e)) ∨ s.Allowed st := by
+  by_cases hp : ∀ n, s.payee? = some n → ∃ e ∈ st.payees, e.name = n
+  · cases s with
+    | coolingOff n v =>
+      by_cases hv : v < day
+      · obtain ⟨e, he, hen⟩ := hp n rfl
+        have hany : st.payees.any (fun e => e.name == n) = true :=
+          List.any_eq_true.mpr ⟨e, he, by simp [hen]⟩
+        exact Or.inl ⟨.coolingOffTooShort, by simp [stepOp, Setting.payee?, hany, hv]⟩
+      · refine Or.inr ⟨hp, fun n' v' h => ?_, fun _ _ h => by cases h⟩
+        cases h; exact Nat.le_of_not_lt hv
+    | window c v =>
+      by_cases hv : maxWindow < v
+      · exact Or.inl ⟨.windowTooLarge, by simp [stepOp, Setting.payee?, hv]⟩
+      · refine Or.inr ⟨hp, fun _ _ h => (by cases h), fun c' v' h => ?_⟩
+        cases h; exact Nat.le_of_not_lt hv
+    | _ => exact Or.inr ⟨hp, fun _ _ h => (by cases h), fun _ _ h => (by cases h)⟩
+  · refine Or.inl ⟨.unknownPayee, ?_⟩
+    simp only [Classical.not_forall] at hp
+    obtain ⟨n, hn, hno⟩ := hp
+    have hany : st.payees.any (fun e => e.name == n) = false := by
+      rw [Bool.eq_false_iff]
+      intro h
+      obtain ⟨e, he, hen⟩ := List.any_eq_true.mp h
+      exact hno ⟨e, he, by simpa using hen⟩
+    simp only [stepOp, hn, hany, Bool.not_false, ite_true]
 
 theorem operation_effects : OperationEffectsStmt := by
   refine ⟨?_, ?_, ?_, ?_, ?_⟩
@@ -1532,9 +1561,9 @@ theorem operation_effects : OperationEffectsStmt := by
     | cancel t => exact cancel_effect hwf t
     | observeSpends spends clocks => exact Or.inr (observeSpends_effect hwf spends clocks)
     | setRule s clocks =>
-      rcases setRule_cases .commitOk st s clocks with ⟨e, h⟩ | h
+      rcases setRule_refused_or_allowed st s clocks with ⟨e, h⟩ | h
       · exact Or.inl ⟨e, h⟩
-      · rw [h]; exact finishSetRule_effect st s clocks
+      · rw [setRule_allowed h]; exact finishSetRule_effect st s clocks h
     | addPayee acc name script m cool clocks => exact addPayee_effect st acc name script m cool clocks
     | addAddress acc name script m clocks => exact addAddress_effect st acc name script m clocks
     | removePayee name => exact removePayee_effect hwf name
@@ -2093,6 +2122,34 @@ def runIgnoreInstruction : Runner := fun store st op =>
     else stepOp store st op
   | _ => stepOp store st op
 
+/-- Changes a rule without checking the payee or the limits. -/
+def runSetAnything : Runner := fun store st op =>
+  match op with
+  | .setRule s clocks => finishSetRule store st s clocks
+  | _ => stepOp store st op
+/-- Says that an address was added to a payee nobody enrolled. -/
+def runAddToNobody : Runner := fun store st op =>
+  match op with
+  | .addAddress _ _ _ _ clocks => (st.settled clocks, .ok)
+  | _ => stepOp store st op
+/-- Says that a payee nobody enrolled was removed. -/
+def runRemoveNobody : Runner := fun store st op =>
+  match op with
+  | .removePayee name =>
+    if st.payees.any (fun e => e.name == name) then stepOp store st op else (st, .cancelled [])
+  | _ => stepOp store st op
+/-- Says that a held payment is still held without comparing its amounts. -/
+def runKeepChangedHold : Runner := fun store st op =>
+  match op with
+  | .confirm ext p =>
+    match st.approval? p.txid with
+    | some a =>
+      if a.status == .held then
+        (st, .held p.txid (st.releaseTime (st.context ext p) p.txid))
+      else stepOp store st op
+    | none => stepOp store st op
+  | _ => stepOp store st op
+
 /-- An approval of another transaction that was shown an hour ago. -/
 def earlierApproval : ApprovalRecord :=
   { txid := txid 0x99, confirmedAt := now - 3600, debit := 700000, paid := [], reserved := []
@@ -2173,7 +2230,7 @@ theorem remove_raises_cap_refuted : ¬ OperationEffectsFor runRemoveRaisesCap :=
   intro h
   have hout : (runRemoveRaisesCap .commitOk baseState (.removePayee "payee")).2 =
       .cancelled [] := by decide +kernel
-  rcases h.1 baseState (.removePayee "payee") _ _ baseState_wf rfl with ⟨e, he, -⟩ | ⟨-, hs⟩
+  rcases h.1 baseState (.removePayee "payee") _ _ baseState_wf rfl with ⟨e, he, -⟩ | ⟨-, -, hs⟩
   · cases hout.symm.trans he
   · have hr := congrArg (fun s : State => s.rules.paymentCap) hs
     exact absurd hr (by decide +kernel)
@@ -2246,7 +2303,59 @@ theorem ignore_instruction_refuted : ¬ OperationEffectsFor runIgnoreInstruction
       simp only [Effect, ha] at h
       have hn : a.intended = none := by simpa using hi
       rw [hn] at h
-      rcases h.2.1 with h | h <;> cases h
+      rcases h.2.2.1 with h | h <;> cases h
+
+theorem set_anything_refuted : ¬ OperationEffectsFor runSetAnything := by
+  intro h
+  rcases h.1 baseState (.setRule (.window .internal 1001) ⟨now, now⟩) _ _ baseState_wf rfl with
+    ⟨e, he, -⟩ | ⟨⟨-, -, hw⟩, -⟩
+  · have hout : (runSetAnything .commitOk baseState
+        (.setRule (.window .internal 1001) ⟨now, now⟩)).2 = .effectiveAt (now + day) := by
+      decide +kernel
+    cases hout.symm.trans he
+  · exact absurd (hw _ _ rfl) (by decide)
+
+theorem add_to_nobody_refuted : ¬ OperationEffectsFor runAddToNobody := by
+  intro h
+  rcases h.1 (State.init rules)
+      (.addAddress wAccount "nobody" (0x00 :: 0x14 :: List.replicate 20 0xAA) .scanned ⟨now, now⟩)
+      _ _ (by refine ⟨List.nodup_nil, List.nodup_nil, ?_, ?_⟩ <;> (intro a ha; cases ha)) rfl with
+    ⟨e, he, -⟩ | ⟨-, ⟨e, he, -⟩, -⟩
+  · cases he
+  · cases he
+
+theorem remove_nobody_refuted : ¬ OperationEffectsFor runRemoveNobody := by
+  intro h
+  rcases h.1 (State.init rules) (.removePayee "nobody") _ _
+      (by refine ⟨List.nodup_nil, List.nodup_nil, ?_, ?_⟩ <;> (intro a ha; cases ha)) rfl with
+    ⟨e, he, -⟩ | ⟨⟨e, he, -⟩, -⟩
+  · cases he
+  · cases he
+
+theorem keep_changed_hold_refuted : ¬ OperationEffectsFor runKeepChangedHold := by
+  intro h
+  let a : ApprovalRecord :=
+    { heldRecord with
+      txid := baseline.txid
+      hold := some { txid := baseline.txid, confirmedAt := now - 3600, tipAtConfirm := 0
+                     caps := [] } }
+  let st : State := { baseState with approvals := [a] }
+  have hwf : st.WF := by
+    refine ⟨by simp [st], List.nodup_nil, ?_, ?_⟩ <;> intro b hb
+    · exact List.not_mem_nil
+    · rw [List.mem_singleton.mp hb]; exact fun _ => ⟨_, rfl, rfl, rfl⟩
+  have hex : st.approval? baseline.txid = some a := by simp [st, a, State.approval?]
+  have hrun : runKeepChangedHold .commitOk st (.confirm baseExt baseline) =
+      (st, .held baseline.txid (st.releaseTime (st.context baseExt baseline) baseline.txid)) := by
+    simp only [runKeepChangedHold, hex]; rfl
+  rcases h.1 st (.confirm baseExt baseline) _ _ hwf hrun with ⟨e, he, -⟩ | h
+  · cases he
+  · simp only [Effect, hex] at h
+    obtain ⟨-, ⟨t, ht, hd, -⟩, -⟩ := h
+    have hs : (tally (st.context baseExt baseline) baseline).map Tally.debit = some 51000 := by
+      decide +kernel
+    rw [ht] at hs
+    exact absurd (hd.trans (Option.some.inj hs)) (by decide +kernel)
 
 theorem ignore_store_err_refuted : ¬ StoreAtomicityAndInvariantsFor runIgnoreStoreErr := by
   intro h
@@ -2481,6 +2590,10 @@ theorem accounting_statements_nonvacuous :
     ¬ OperationEffectsFor runRefuseCancel ∧
     ¬ OperationEffectsFor runIgnoreInstruction ∧
     ¬ OperationEffectsFor runReverseTombstones ∧
+    ¬ OperationEffectsFor runSetAnything ∧
+    ¬ OperationEffectsFor runAddToNobody ∧
+    ¬ OperationEffectsFor runRemoveNobody ∧
+    ¬ OperationEffectsFor runKeepChangedHold ∧
     ¬ ProtectionsFor withoutLoosening ∧
     ¬ ProtectionsFor withEverythingDue ∧
     ¬ ProtectionsFor withoutReplacing ∧
@@ -2501,6 +2614,7 @@ theorem accounting_statements_nonvacuous :
    forget_history_refuted, backdate_hold_refuted, forget_inputs_refuted, cancel_any_refuted,
    remove_raises_cap_refuted, backdate_payee_refuted, hide_failed_cancel_refuted,
    refuse_cancel_refuted, ignore_instruction_refuted, reverse_tombstones_refuted,
+   set_anything_refuted, add_to_nobody_refuted, remove_nobody_refuted, keep_changed_hold_refuted,
    without_loosening_refuted, with_everything_due_refuted, without_replacing_refuted, without_cap_kinds_refuted,
    without_history_refuted, without_reservations_refuted, without_payee_caps_refuted,
    without_cooling_off_refuted, with_backdated_hold_refuted, without_debit_refuted,
