@@ -48,3 +48,10 @@ opt-level = 3
 
 [profile.dev.package.keccak]
 opt-level = 3
+
+# The FIPS 205 model in tests/support/slh_model.rs hashes with libcrux.
+[profile.dev.package.libcrux-sha2]
+opt-level = 3
+
+[profile.dev.package.libcrux-sha3]
+opt-level = 3

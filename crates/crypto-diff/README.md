@@ -195,3 +195,157 @@ section 8(b) coverage.
   pure vs HashSLH-DSA domain separation isolated to the single
   domain byte, and cross-`scheme_id` (`0x01` vs `0x02`) mismatch.
   Every rejection must happen identically in both implementations.
+
+### Vectors that fail exactly one check
+
+`tests/slh_dsa_one_check.rs` adds 20 vectors, ten per parameter set, stored in
+`tests/fixtures/slh_dsa_one_check.vec`. A corrupted signature fails several
+checks at once, so it cannot show that a verifier makes any one of them. Each of
+these vectors is right in every way but one, or sits at an edge that a verifier
+must accept. The idea comes from note 000011, chapter 14, of
+[anthropics/crypto-notes](https://github.com/anthropics/crypto-notes/tree/a9d52cd52f439085d5bcb306a8c318cd258878e9)
+(unreviewed research), which built such vectors for SHRINCS. These were built
+here for FIPS 205 and come from no other source.
+
+FIPS 205 verification is mostly recomputation. Its own checks are the signature
+length, the context length, the reductions `idx_tree mod 2^54` and
+`idx_leaf mod 2^9` (Algorithm 20 steps 12 and 13) and the final comparison with
+`PK.root`. A port that gets the recomputation wrong rejects valid signatures,
+which every valid vector catches. The vectors are:
+
+| Vector | Verdict | Catches a verifier that |
+|---|---|---|
+| `valid-tree-above-32-bits` | accept | keeps `idx_tree` in 32 bits |
+| `valid-dropped-bits-set` (the 9 bits the reductions drop are all 1) | accept | skips either reduction |
+| `valid-leaf-first`, `valid-leaf-last` (`idx_leaf` 0 and 511) | accept | mishandles the first or last leaf of the bottom tree |
+| `valid-fors-first`, `valid-fors-last` (FORS tree 0 leaf 0, tree 13 leaf 4095) | accept | mishandles the first or last FORS leaf |
+| `invalid-leaf-not-reduced` (bottom tree signed at the unreduced 16-bit leaf) | reject | skips `idx_leaf mod 2^9` |
+| `invalid-one-byte-long` | reject | reads only the first 7,856 bytes |
+| `invalid-context-256` (signed under the framing whose length byte wrapped to 0) | reject | takes the context length mod 256 |
+| `invalid-root-last-bit` (signed for a key whose `PK.root` has its last bit flipped) | reject | compares the root on fewer than all 16 bytes |
+
+`tests/support/slh_model.rs` builds them. It is a FIPS 205 model of the two
+parameter sets, written from the standard, that signs from the FORS and
+hypertree components (neither crate exposes them) and hashes with `libcrux`,
+which neither crate uses. It is not trusted as a reference:
+
+- its honest signatures must equal both crates' deterministic signatures byte
+  for byte (`model_signs_like_both_crates`);
+- every vector must get its expected verdict from both crates and from the
+  model, and the opposite verdict from the faulty verifier it names, which the
+  model simulates (`vectors_get_the_same_verdict_everywhere`);
+- the digest fields each vector claims (the leaf, the FORS index, the dropped
+  bits) are recomputed from the stored signature, and the fixture is rebuilt and
+  compared byte for byte on every run (`vectors_reach_the_edges_they_name`,
+  `fixture_matches_the_model`). `SLH_DSA_ONE_CHECK_WRITE=1` rewrites it.
+
+The valid edges were reached by choosing the randomizer `R`, which a verifier
+cannot check. Edges that would need a chosen hash output, such as WOTS+ digits
+that are all 0, are out of reach and are not covered.
+
+### Third reference: executable FIPS 205 in Lean (#373)
+
+`scripts/lean_fips205.sh` runs the SLH-DSA cases through the executable FIPS 205
+of note 000014 of anthropics/crypto-notes, pinned at commit
+`a9d52cd52f439085d5bcb306a8c318cd258878e9` (MIT or CC0). It is a clause-by-clause
+transcription of the standard into Lean core, with a faster twin of each hash
+function that is proved equal to its definition. The note is signed "By Claude",
+so it was written by a model of the same family that wrote this change: it is
+an independent transcription, not an independent author. The script fetches the pinned
+commit, builds the note's own vector runner, writes the cases with
+`scripts/slh_dsa_lean_vectors.py` and fails unless every line passes. No code or
+vector from crypto-notes is copied into this repository.
+
+The cases, with the verdicts `tests/slh_dsa.rs` requires of both Rust crates:
+
+- all 24 cases of the trimmed ACVP subset: 4 keyGen, 8 sigGen (the Lean code
+  signs them and must reproduce the bytes) and 12 sigVer, pure and pre-hash;
+- 28 adversarial cases from `tests/slh_dsa.rs` that need no new signature: the
+  eight bit flips, a changed `PK.root` and message, a signature one byte short
+  and one byte long, and each set's signature checked under the other set;
+- the 20 vectors of `tests/fixtures/slh_dsa_one_check.vec`.
+
+Recorded run, 2026-12-23: Lean 4.36.0 (the note pins 4.34.1; a `lake` binary on
+`PATH` without elan builds with the Lean that runs it), on a 4-core x86_64 cloud
+VM. All 70 lines passed, so the Lean code agrees with both crates on every
+case. That run had 18 one-check vectors; the two `invalid-root-last-bit`
+vectors were added after review and the same runner passes all 20. The script took 2 minutes 24 seconds from a fresh fetch, most of it
+building; the 70 lines take about 20 seconds, mostly the eight signatures.
+
+Limits: the note is unreviewed research, not maintained software, and its
+FIPS 205 module has no proof of equality with another specification. The
+verification algorithms used here (Algorithms 4, 5, 8, 11, 13, 17, 20, 24 and
+25, and the hash functions of sections 11.1 and 11.2.1) were read against
+FIPS 205 step by step for this change; the rest of its
+clause table (`lean/Standards/Fips205/clauses.tsv` in the note) was not. The
+Lean reference does not run in CI: adding it would change
+`.github/workflows/ci-gates.yml`, a G1-locked file. The note's extra vectors
+from Botan, BoringSSL and CIRCL are not used; taking them from their original
+sources needs a licence determination first.
+
+### Mutation testing of both verifiers
+
+Run 2026-12-23 on the same 4-core x86_64 VM, with `tools/mutate/mutate.py` of
+anthropics/crypto-notes (note 000005, same commit) on cargo-mutants 27.1.0.
+Both crates were vendored into a scratch copy of this workspace, added to its
+`[workspace] members` and patched in with `[patch.crates-io]`; the config is
+`scripts/slh_dsa_mutants.toml`. They must be workspace members, or `mutate.py`
+lists far fewer mutants.
+Signing, key generation and the 192/256-bit hash code were skipped, and about a
+third of the remaining mutants were sampled. The kill test was the quick subset
+of `tests/slh_dsa.rs` (ACVP sigVer, bit flips, malformed inputs), in release.
+
+| Crate | Mutants | Killed | Same binary | Did not compile | Survived |
+|---|---|---|---|---|---|
+| slh-dsa 0.2.0 | 246 | 115 | 77 | 19 | 35 |
+| fips205 0.5.0 | 360 | 170 | 65 | 20 | 104 (and 1 timeout) |
+
+Every survivor was read. One was a real gap: deleting the length check in
+slh-dsa's `Signature::try_from` (`signature_encoding.rs` line 84) makes any
+signature shorter than 2,928 bytes (the randomizer plus the FORS part) panic in
+`split_at` instead of being rejected. The malformed-length test now also feeds
+0- and 15-byte signatures, which kills it. None of the others changes what the
+pure SLH-DSA-128s verifier accepts. They fall into these groups:
+
+- code that verification never runs: equality, encoding and hashing of key
+  types, private-key parsing, key generation, PRFs and HMAC, `zeroize`, the
+  parameter constants of other sets, and the `Verifier` trait, which the
+  wrappers do not call;
+- HashSLH-DSA only: the pre-hash OID table, digest lengths, `check_pre_hash`
+  and the context bound of fips205's `hash_verify`. Nothing in the L1 uses
+  pre-hash signing;
+- equivalent mutants: masks applied twice, `(i - 1) / 2` against `i / 2` for odd
+  `i`, a loop bound of `<=` where the counter never equals the bound, and a
+  `return false` that cannot be reached;
+- two that are equivalent only in release, where an unsigned subtraction wraps
+  instead of panicking.
+
+Fifteen hand-written mutants (`scripts/slh_dsa_hand_mutants.toml`, run with
+`scripts/slh_dsa_hand_mutants.py`) plant the faults the one-check vectors name.
+Results after the short-signature cases and the root vectors were added:
+
+| Fault | Quick subset | All of `tests/slh_dsa.rs` | One-check vectors alone |
+|---|---|---|---|
+| `idx_tree` not reduced, both crates | killed | killed | killed |
+| `idx_tree` kept in 32 bits, both crates | killed | killed | killed |
+| `idx_leaf` not reduced, both crates | killed | killed | killed |
+| context length wraps (slh-dsa) or is not checked (fips205) | survived | killed | killed |
+| `PK.root` compared on its first byte only, both crates | survived | killed | killed |
+| `PK.root` compared on its first 15 bytes, both crates | survived | survived | killed |
+| slh-dsa signature length not checked | killed | killed | survived |
+| slh-dsa accepts a longer signature | survived | survived | survived |
+| the fips205 wrapper reads the first 7,856 bytes | killed | killed | killed |
+
+Random signatures set the dropped index bits often enough that the existing
+suite already kills the index faults. The root compared on 15 bytes is the one
+fault only the one-check vectors catch: a bit flip almost never leaves the
+first 15 bytes of the root unchanged. The `invalid-root-last-bit` vectors are
+signed for a key whose `PK.root` has its last bit flipped; `PK.root` is also an
+input of `H_msg`, so every step of the recomputation is right for that key and
+only the comparison's last byte differs. The vectors are a small deterministic
+set that catches each named fault on its own, and another implementation, such
+as the node's, can run them without either crate. The slh-dsa longer-signature
+mutant is equivalent: `HypertreeSig::try_from` checks the length again. The
+unchecked length is a panic, not a wrong verdict, so the vectors (which only
+hold well-formed lengths besides one byte long) leave it to the malformed-length
+test.
