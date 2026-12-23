@@ -540,7 +540,7 @@ pub fn build_payment(
         payment.use_committed,
         &terms,
     );
-    let exposures = address_exposures(snapshot);
+    let exposures = address_exposures(snapshot, &[]);
     let public: BTreeSet<&[u8]> = exposures
         .iter()
         .filter(|a| a.key_is_public)
