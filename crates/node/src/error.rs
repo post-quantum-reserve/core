@@ -15,8 +15,13 @@ pub enum StoreError {
     Io(io::Error),
     /// Stored data is damaged in a way an interrupted write cannot explain. Nothing was changed.
     Corrupt { at: Position, reason: &'static str },
-    /// The archive belongs to a network with another genesis ID.
+    /// The archive or index belongs to a network with another genesis ID.
     WrongNetwork { found: [u8; 32] },
+    /// The index contradicts itself or the archive. Delete it, and opening rebuilds it.
+    IndexCorrupt(&'static str),
+    /// The database behind the index failed. Its own error type stays hidden, because nothing
+    /// outside the adapter may depend on it.
+    Database(Box<dyn std::error::Error + Send + Sync>),
     /// The data was written in a format this version does not read.
     UnsupportedVersion { at: Position, version: u32 },
     /// The block is empty or longer than [`crate::archive::MAX_BLOCK_BYTES`].
@@ -30,8 +35,10 @@ impl fmt::Display for StoreError {
         match self {
             StoreError::Io(e) => write!(f, "storage I/O error: {e}"),
             StoreError::Corrupt { at, reason } => write!(f, "corrupt storage at {at}: {reason}"),
+            StoreError::IndexCorrupt(reason) => write!(f, "corrupt index: {reason}"),
+            StoreError::Database(e) => write!(f, "index database error: {e}"),
             StoreError::WrongNetwork { found } => {
-                write!(f, "the archive belongs to the network with genesis ID ")?;
+                write!(f, "the store belongs to the network with genesis ID ")?;
                 found.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
             }
             StoreError::UnsupportedVersion { at, version } => {
@@ -47,6 +54,7 @@ impl std::error::Error for StoreError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             StoreError::Io(e) => Some(e),
+            StoreError::Database(e) => Some(e.as_ref()),
             _ => None,
         }
     }

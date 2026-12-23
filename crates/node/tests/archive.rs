@@ -57,6 +57,7 @@ fn write_blocks(disk: &SimDisk) -> Progress {
     };
     for block in blocks() {
         if archive.append(&block).is_err() {
+            assert!(matches!(archive.append(b"x"), Err(StoreError::NeedsReopen)));
             progress.in_flight = Some(block);
             break;
         }

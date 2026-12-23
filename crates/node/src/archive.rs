@@ -88,6 +88,9 @@ impl fmt::Display for Position {
 /// A block read back from the archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
+    /// Where the record starts. This differs from the position asked for when that was the end of
+    /// a segment.
+    pub at: Position,
     pub block: Vec<u8>,
     /// Where the record after this one starts, or will start.
     pub next: Position,
@@ -168,7 +171,8 @@ impl<F: ArchiveFs> BlockArchive<F> {
     /// Adds a block and returns the position of its record.
     ///
     /// The record is durable when this returns, so an index may refer to it from then on. After
-    /// an I/O error the block is not stored, and the archive refuses more blocks until reopened.
+    /// an I/O error the archive refuses more blocks until reopened, and may then turn out to hold
+    /// this one after all.
     pub fn append(&mut self, block: &[u8]) -> Result<Position, StoreError> {
         if self.needs_reopen {
             return Err(StoreError::NeedsReopen);
@@ -211,7 +215,7 @@ impl<F: ArchiveFs> BlockArchive<F> {
                         offset: at.offset + bytes,
                         ..at
                     };
-                    Ok(Some(Record { block, next }))
+                    Ok(Some(Record { at, block, next }))
                 }
                 Err(damage) => Err(corrupt(at, damage.reason)),
             };

@@ -1,6 +1,10 @@
 //! A simulated disk that can lose power, or fail, at any single operation.
+#![allow(dead_code)] // each test binary uses a part
 
+use node::error::StoreError;
 use node::fs::ArchiveFs;
+use node::redb_index::RedbIndex;
+use redb::{BackendError, StorageBackend};
 use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -55,6 +59,8 @@ pub enum Skip {
     Nothing,
     FileSyncs,
     DirSyncs,
+    /// Only the archive's, so that the index can get ahead of it.
+    BlockFileSyncs,
 }
 
 #[derive(Debug, Clone)]
@@ -336,7 +342,11 @@ impl ArchiveFs for SimDisk {
         let mut state = self.state();
         let fails = state.step();
         let powered_off = matches!(state.fault, Fault::PowerOff(_));
-        let skipped = state.skip == Skip::FileSyncs;
+        let skipped = match state.skip {
+            Skip::FileSyncs => true,
+            Skip::BlockFileSyncs => name.starts_with("blk"),
+            Skip::Nothing | Skip::DirSyncs => false,
+        };
         let file = state.files.get_mut(name).ok_or(io::ErrorKind::NotFound)?;
         if fails {
             if !powered_off {
@@ -364,5 +374,74 @@ impl ArchiveFs for SimDisk {
                 .for_each(|file| file.name_is_durable = true);
         }
         Ok(())
+    }
+}
+
+/// One file of a simulated disk, as storage for a `redb` database.
+#[derive(Debug)]
+struct SimBackend(SimDisk, &'static str);
+
+/// Opens the index on `disk`. It creates a new one the way `RedbIndex::open` does on real files.
+pub fn open_index(disk: &SimDisk, cache_bytes: usize) -> Result<RedbIndex, StoreError> {
+    let (path, new) = ("index.redb", "index.redb.new");
+    let mut disk = disk.clone();
+    let names = disk.list()?;
+    if !names.iter().any(|name| name == path) {
+        if names.iter().any(|name| name == new) {
+            disk.remove(new)?;
+        }
+        disk.create(new)?;
+        RedbIndex::with_backend(SimBackend(disk.clone(), new), cache_bytes)?.close()?;
+        disk.rename(new, path)?;
+    }
+    RedbIndex::with_backend(SimBackend(disk, path), cache_bytes)
+}
+
+impl SimDisk {
+    fn remove(&mut self, name: &str) -> io::Result<()> {
+        let mut state = self.state();
+        if state.step() {
+            return Err(fault());
+        }
+        state
+            .files
+            .remove(name)
+            .map(drop)
+            .ok_or(io::ErrorKind::NotFound.into())
+    }
+
+    /// Until the directory is synced, a power cut may lose the file under both names. That is
+    /// harsher than a real disk, which keeps the old name.
+    fn rename(&mut self, from: &str, to: &str) -> io::Result<()> {
+        let mut state = self.state();
+        if state.step() {
+            return Err(fault());
+        }
+        let mut file = state.files.remove(from).ok_or(io::ErrorKind::NotFound)?;
+        file.name_is_durable = false;
+        state.files.insert(to.to_owned(), file);
+        Ok(())
+    }
+}
+
+impl StorageBackend for SimBackend {
+    fn len(&self) -> Result<u64, BackendError> {
+        Ok(ArchiveFs::len(&self.0, self.1)?)
+    }
+
+    fn read(&self, offset: u64, out: &mut [u8]) -> Result<(), BackendError> {
+        Ok(self.0.read_at(self.1, offset, out)?)
+    }
+
+    fn set_len(&self, len: u64) -> Result<(), BackendError> {
+        Ok(ArchiveFs::set_len(&mut self.0.clone(), self.1, len)?)
+    }
+
+    fn sync_data(&self) -> Result<(), BackendError> {
+        Ok(self.0.clone().sync_file(self.1)?)
+    }
+
+    fn write(&self, offset: u64, data: &[u8]) -> Result<(), BackendError> {
+        Ok(self.0.clone().write_at(self.1, offset, data)?)
     }
 }
