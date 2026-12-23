@@ -31,6 +31,20 @@ fn strict_der_boundaries_of_s() {
 }
 
 #[test]
+fn strict_der_boundaries_of_r_and_the_lengths() {
+    assert!(strict_der(&der(&[], &[1, 1])).is_none());
+    assert!(strict_der(&der(&[0, 0x7f], &[1])).is_none());
+    assert!(strict_der(&der(&[0, 0x80], &[1])).is_some());
+    // R fills the rest, so the S length would be read past the end.
+    assert!(strict_der(&[0x30, 6, 2, 4, 1, 1, 1, 1, 1]).is_none());
+    // A spare byte after S, with the outer length corrected for it.
+    assert!(strict_der(&[0x30, 7, 2, 1, 1, 2, 1, 1, 0, 1]).is_none());
+    // 73 bytes is the longest signature BIP 66 accepts.
+    assert!(strict_der(&der(&[1; 33], &[1; 33])).is_some());
+    assert!(strict_der(&der(&[1; 33], &[1; 34])).is_none());
+}
+
+#[test]
 fn eight_byte_compact_size() {
     let mut b = vec![0xff, 0, 0, 0, 0, 1, 0, 0, 0];
     assert_eq!(Reader::new(&b).compact().unwrap(), 1 << 32);
@@ -149,14 +163,30 @@ fn psbt_return_records() {
     // A byte after the final witness.
     let c = run(&[(vec![8], [&wit[..], &[0]].concat())]);
     assert_eq!(c.findings, [SignedFinding::MalformedFinalWitness(0)]);
-    // A final scriptSig beside a good final witness: not the approved transaction.
+    // A final scriptSig beside a good final witness.
     let c = run(&[(vec![7], vec![0x51]), (vec![8], wit)]);
-    assert_eq!(c.decision, Decision::Reject, "{:?}", c.findings);
+    assert_eq!(c.findings, [SignedFinding::ScriptSigNotEmpty(0)]);
     // A script-path signature beside the key-path one.
     let key = (vec![0x13], s.sig.clone());
     assert_eq!(run(std::slice::from_ref(&key)).decision, Decision::Matched);
-    let c = run(&[key, ([&[0x14][..], &[3; 64]].concat(), s.sig.clone())]);
+    let c = run(&[
+        key.clone(),
+        ([&[0x14][..], &[3; 64]].concat(), s.sig.clone()),
+    ]);
     assert_eq!(c.findings, [SignedFinding::NotFinalizable(0)]);
+    // An ECDSA signature beside the key-path one.
+    let c = run(&[([&[2][..], &[2; 33]].concat(), vec![1; 71]), key.clone()]);
+    assert_eq!(c.findings, [SignedFinding::NotFinalizable(0)]);
+    // A final scriptSig alone still counts as finalized: the key-path
+    // signature beside it is not used.
+    let c = run(&[(vec![7], vec![0x51]), key]);
+    assert_eq!(
+        c.findings,
+        [
+            SignedFinding::ScriptSigNotEmpty(0),
+            SignedFinding::WitnessShape(0)
+        ]
+    );
     // Ten empty items are well formed, but not a key-path witness.
     let c = run(&[(vec![8], [&[10][..], &[0; 10]].concat())]);
     assert_eq!(c.findings, [SignedFinding::WitnessShape(0)]);
