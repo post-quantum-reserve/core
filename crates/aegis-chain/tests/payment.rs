@@ -1022,6 +1022,28 @@ fn a_public_key_does_not_excuse_cancelling_a_payment() {
     assert_eq!(r.inputs, vec![free]);
 }
 
+#[test]
+fn a_public_key_excuses_the_coin_left_beside_a_cancelled_payment() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    w.expose(E, 0);
+    let null = OutPoint {
+        txid: [0; 32],
+        vout: u32::MAX,
+    };
+    let s = w.script(E, 0);
+    w.add(Some(950), &[null], &[(100_000_000, s)]);
+    let promised = [w.coin(E, 0, 80_000), w.coin(E, 1, 90_000)];
+    for c in promised {
+        w.approve(Status::Released, vec![c], vec![]);
+    }
+    let mut p = pay(50_000, TEN);
+    p.use_committed = true;
+    // Each cancels one payment. The reward stays behind a key that is public
+    // already, while 0/1 would expose a new one.
+    let r = w.checked(w.build_with(&p).unwrap(), 50_000);
+    assert_eq!(r.inputs, vec![promised[0]]);
+}
+
 /// Only for tests that need `State::confirm` or `State::give_out`.
 struct Nowhere;
 
@@ -1168,6 +1190,28 @@ fn a_move_goes_to_an_address_nobody_was_given() {
     assert_eq!(to(&w), Err(MoveError::NoFreshReceive));
     w.state.window.external = 5;
     assert_eq!(to(&w), Ok(s(5)));
+}
+
+#[test]
+fn a_move_never_goes_to_a_key_recorded_as_public() {
+    // 0/1's payment was spent while unconfirmed, so its key is public. The
+    // payer then replaced it, and the server lists neither transaction.
+    let mut w = World::new(ScriptKind::P2wpkh);
+    w.expose(E, 0);
+    w.coin(E, 0, 50_000);
+    let recorded = [w.script(E, 1)];
+    let p = psbt(&w.move_with(&recorded, &w.mv(E, 0)).unwrap());
+    assert_eq!(p.outputs[0].txout.script, w.script(E, 2));
+}
+
+#[test]
+fn a_move_follows_the_rbf_rule() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    w.expose(E, 0);
+    w.coin(E, 0, 50_000);
+    w.state.rules.allow_rbf = false;
+    // `moved` asserts MATCH; signalling replacement would be HOLD.
+    assert!(w.moved(&w.mv(E, 0)).is_ok());
 }
 
 #[test]

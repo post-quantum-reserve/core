@@ -624,7 +624,8 @@ pub struct Move {
     /// Fee rate in satoshis per 1,000 virtual bytes (1 sat/vB is 1,000).
     pub sat_per_kvb: u64,
     /// As [`Payment::use_committed`]: also move coins that an earlier approval
-    /// still in force would spend, which cancels that payment.
+    /// still in force would spend. If the move confirms, that payment no longer
+    /// can.
     pub use_committed: bool,
     /// As [`Payment::max_signer_bytes`].
     pub max_signer_bytes: u64,
@@ -742,9 +743,12 @@ pub fn build_move(
         .ok_or(nothing)?;
     // A payee entry may hold one of the owner's own addresses; the checker would
     // read an output to it as a payment.
+    // An address the server no longer lists may still be on the phone's record of
+    // public keys; moving there would gain nothing.
     let payees = state.payees.iter().flat_map(|p| &p.addresses);
     let taken: Vec<Bytes> = (snapshot.used.iter().map(|u| u.script.clone()))
         .chain(payees.map(|a| a.script.clone()))
+        .chain(recorded.iter().cloned())
         .collect();
     let script = state
         .fresh_receive(&account, &taken)
