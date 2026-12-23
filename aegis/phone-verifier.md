@@ -1,10 +1,10 @@
 # Aegis phone verifier
 
-[Continuon Aegis](README.md) · Draft product specification · v0.4 · 22 December 2026
+[Continuon Aegis](README.md) · Draft product specification · v0.5 · 22 December 2026
 
 **Direction.** Aegis is a phone app that checks a Bitcoin payment against the owner's own payee book and rules before the hardware wallet signs it. It works with the wallet and the signing device the owner already has. Coins stay on the owner's existing single-key addresses. Nothing moves to a vault, a multisig or a new script.
 
-**Version 1 scope.** Version 1 is Relay mode (§3.1) only, with QR signers and with Trezor devices connected to an Android phone by USB (§3.4): the phone is the only path from the wallet to the signer and releases a transaction only after it passes the checks and, for a new payee or an amount over a cap, a 24-hour timed hold (§5.6). Compare and Gate (§3.2, §3.3) stay in this document as later, advisory extras that make no security claim against a malicious computer. The payment can come from a computer wallet or be created on the phone (§3.5), so a Trezor Suite user needs no second wallet. Trezor owners get Relay's protection only while the Trezor is used with the phone and not with a computer (§3.4). Ledger devices, Bluetooth and iPhone come later.
+**Version 1 scope.** Version 1 is Relay mode (§3.1) only, with QR signers and with Trezor devices connected to an Android phone by USB (§3.4): the phone is the only path from the wallet to the signer and releases a transaction only after it passes the checks and, for a new payee or an amount over a cap, a 24-hour timed hold (§5.6). Compare and Gate (§3.2, §3.3) stay in this document as later, advisory extras that make no security claim against a malicious computer. The payment can come from a computer wallet or be created on the phone (§3.5), so a Trezor Suite user needs no second wallet. Trezor owners get Relay's protection only while the Trezor is used with the phone and not with a computer (§3.4). Ledger devices, Bluetooth and iPhone come later. Version 1 also shows safe receive addresses (§4.4), tests the owner's backup (§4.5), shows which coins sit behind an already public key (§4.6) and exports a shareable report of a refused payment (§7.1).
 
 This document replaces the earlier plan in which an Aegis desktop app replaced Trezor Suite as the host for a Trezor. That desktop work now serves as the reference builder and test bed (§10). The [treasury continuity draft](README.md#archived-treasury-continuity-draft-v01) (v0.1, issue #199) stays on hold.
 
@@ -31,10 +31,11 @@ Aegis targets the person who keeps their existing addresses. It adds an independ
 - G3. Detect a tampering computer, tell the owner with evidence, and restrict further payments from it.
 - G4. Put formal proof where it changes a decision: the small decision kernel that returns MATCH, HOLD or REJECT on the exact transaction bytes (§9).
 - G5. Ship the checker as a library that other wallets can embed.
+- G6. Cover the rest of the owner's risk that a keyless phone can check: addresses for incoming coins, whether the written backup restores the account, and coins left behind an exposed key.
 
 **Non-goals for this version**
 
-- Moving coins into a vault, multisig, co-signer or timelocked script. These remain a later opt-in (§12).
+- Moving coins into a vault, multisig, co-signer or timelocked script. These remain a later opt-in (§12). The optional move in §4.6 pays a fresh address of the same account, so the script type, keys and backup do not change.
 - Watching the chain and broadcasting a pre-signed rescue transaction. Deferred (§12).
 - Protecting against a compromised hardware wallet, a stolen seed or a person who approves a payment they were tricked into wanting (for example, an invoice from a scammer the person enrolled as a payee).
 - Holding keys. The phone never holds a seed or a private key, and never signs a Bitcoin transaction.
@@ -132,8 +133,8 @@ The phone refuses a model it does not know and firmware below the minimum set fo
 
 We have found no documented way to export an unsigned payment from Trezor Suite. So version 1 also lets the owner create a payment on the phone, with either kind of signer. Nothing here is built yet.
 
-1. The owner picks an enrolled payee, or scans a BIP 21 request whose address is enrolled, and enters the amount. This is always an **intended payment** (§5.2): the transaction must pay exactly that payee exactly that amount.
-2. The builder selects coins, sets the fee and picks a fresh change address. It uses only confirmed coins whose previous transaction and inclusion proof the phone has verified (§5.5).
+1. The owner picks an enrolled payee, or scans a BIP 21 request whose address is enrolled, and enters the amount. This is always an **intended payment** (§5.2): the transaction must pay exactly that payee exactly that amount. The one other thing the phone builds, a move (§4.6), pays no payee, so it carries no intended payment. It must have exactly one output, a self output.
+2. The builder selects coins, sets the fee and picks a fresh change address. It uses only confirmed coins whose previous transaction and inclusion proof the phone has verified (§5.5). When it spends from an address it spends every such coin on that address that is worth more than its own input costs at the chosen fee rate, so that none stays behind an exposed key (§4.6). If the fee cap prevents that, it spends fewer and the summary shows the warning in §4.6. It never picks an address the owner has given out for receiving (§4.4) as a destination.
 3. The builder's output is an ordinary unsigned PSBT. It goes through the same checks, summary, Confirm, caps and timed hold as a PSBT scanned from a wallet. The checker gets no hint that the phone built it, and the builder cannot skip or relax a rule.
 4. After signing and the §5.4 checks, the phone can broadcast the transaction through the owner's chain source. A server's reply is only a receipt. The payment counts as confirmed when a later sync proves it.
 
@@ -168,9 +169,54 @@ An address derived from the owner's own enrolled account cannot be enrolled as a
 
 The payee book and rules are stored encrypted under a key held in the phone's hardware keystore (Android Keystore, StrongBox where present; iOS Secure Enclave), with user authentication required for every write. This stops another app or a copied backup from quietly adding a payee. It does not stop malware with full control of the phone (§8).
 
+**Address types.** Enrollment accepts only the output types that §5.2 allows as standard: P2WPKH, P2WSH, P2TR, P2PKH and P2SH. It refuses every other type and says why. In particular, a `bc1z` (witness version 2) address is refused with a message that Bitcoin has not activated this type, so anyone could take coins sent there. This stays until a later version of this document adds the type after activation. An entry of a refused type that is already stored stays visible and is marked unusable. The payment rules keep rejecting such outputs whatever the payee book holds.
+
 ### 4.3 Rules
 
 The owner sets rules once, on the phone, behind device unlock. Loosening a rule (raising a cap, turning RBF on, widening a window) takes effect only after the same 24-hour cooling-off as a new payee, with no waiver, so raising a cap is not a way around the hold on an over-cap payment. Tightening a rule applies at once, including to payments already waiting.
+
+### 4.4 Receiving
+
+The payment checks protect outgoing coins. A compromised computer can also show the owner the attacker's address as the owner's own receive address. The app therefore has a Receive screen.
+
+1. The phone derives the lowest external address of the enrolled account that is unused (§5.3), is not reserved and has not been given out before. It stays inside the receive window and within 20 addresses of the highest used one, even if the owner has raised the window (§5.3), because other wallets commonly stop looking after 20 unused addresses.
+2. It records the address as given out in durable storage before it shows it, then shows the network, the full address in groups of four and a QR code. If no address is left within that limit, it offers the oldest given-out address that has not been paid, and says so. It never widens the window by itself.
+3. With a Trezor connected, the device shows the same address and the owner compares the two. With a QR signer, the app says how to show receive address N on the signer. Until the owner confirms the comparison, the screen says the address was not checked on the signer.
+4. The screen says when chain data was last synced. With no completed sync, or one more than 24 hours old, it warns that the address may already have been used.
+
+The payer must get the address from the phone screen or its QR code. If the owner copies it to the computer, or sends it through an account the computer controls, the computer can replace it on the way, and Aegis cannot see that. The screen says so.
+
+Giving out an address changes no rule in §5. It affects only which address the Receive screen and the payment builder (§3.5) pick next.
+
+### 4.5 Backup check
+
+The check answers one question: does the owner's written backup restore the enrolled account? It never needs the recovery words or the passphrase on the phone. **No Aegis screen accepts a recovery word**, and the app says that anyone asking for words on a phone is a scammer.
+
+**On the owner's Trezor (Safe 3, Safe 5 and Model T).** Trezor firmware can compare a backup typed on the device with the seed it holds, without erasing anything.
+
+1. The phone reads the account key and master fingerprint and stops if they differ from the enrolled account.
+2. The phone starts the device's own backup check. The owner enters the words on the Trezor. Only the device's success reply counts as a match. The device uses one failure code both for a mismatch and for some checks it could not finish, so on failure the app points to the device's screen and does not say that the backup is wrong. The phone reads the device's state first and does not start the check when the device has no finished backup, or when a recovery or check is already under way, because the device would continue the earlier operation instead.
+3. The device's check covers the words, not the passphrase, and the app says so. The phone therefore starts a new session and reads the account key and fingerprint again. A wallet with a passphrase makes the device ask for it, and the owner types it from the written copy. The backup check passes only when step 2 succeeded and this account equals the enrolled one.
+
+The phone must be unable to send a request that wipes a device or starts a normal recovery. Model One is left out of version 1, because its recovery entry involves the host and needs its own review. The Safe 7 follows its own brief. The messages are in [trezor/BRIEF.md](trezor/BRIEF.md).
+
+**On a spare signer (any supported signer).** The owner restores the backup on a second signer. The phone reads or scans its account and requires the same network class (mainnet or test network, which is all an account export can tell apart), script type, path, master fingerprint and account key. The app tells the owner never to erase their only working signer for this test. This is the stronger check, because it does not rely on the original device's word.
+
+**Result.** The app records the date, the method and pass or fail of the last completed check for the enrolled account, keeps no history, and clears the record when another account is enrolled. Where the phone itself compared accounts, a failure says what differed. Every failure tells the owner to keep the working signer and not to erase it. An interrupted check is neither a pass nor a fail. If the cable comes out, the check may stay open on the Trezor, and the app tells the owner to finish or cancel it there.
+
+**Recovery card.** The owner can save or print a card with the network, script type, account path, master fingerprint and first receive address. It holds no extended public key, recovery word or passphrase, and no public key beyond the one a P2TR address contains. After a restore, the owner compares it with what the signer and the phone show.
+
+**Limits.** A pass shows that the backup restored this account on that day. It does not show that nobody else has a copy, that the seed was generated well, or, with the Trezor method, that the device reported honestly. With the spare-signer method the phone cannot tell which device showed the account: the original signer, or a computer wallet's export of the same account, would pass without any restore. The app says this next to a pass. The backup covers the coins, not the payee book or rules (§13 Q5).
+
+### 4.6 Exposed keys
+
+A P2WPKH address hides its public key behind a hash until the owner first spends from it. Coins that stay on, or later arrive at, such an address have lost that layer. Address reuse also gives a faulty signer more signatures under one key to leak from. A P2TR address carries its key from the start.
+
+- **View.** For each account the app shows the coins on addresses whose key is already public and the coins on addresses whose key is not. It treats a key as public once the phone knows of any transaction, confirmed or not, that spends from the address. It keeps that fact in durable storage, because a key stays public even if the transaction is later replaced and the server stops listing it. One line says that each address has a single way to spend, the account's key, because the phone derived it with no script path. A P2TR account gets a plain statement instead of a split.
+- **Warning.** When a payment would leave a known coin on an address it spends from, the summary (§6) shows the amount left. A coin counts as gone only if a confirmed transaction spends it, or an unconfirmed one that conflicts with no other known transaction. After a fee bump that drops an input, that input's coin therefore still counts. This is information. It never changes the decision in §5.6.
+- **Move.** For one P2WPKH address at a time, the owner can ask the phone to build a payment of all its coins worth spending to a fresh receive address of the same account, with the fee taken from the amount. It is a self transfer (§5.1), so it needs no payee or timed hold, and it goes through the same checks, summary, Confirm and signer as any payment. The app shows the fee and never starts a move by itself. It does not offer one whose fee would use up the coins.
+
+**Limits.** The chain source can leave transactions out, so the app says "at least" for exposed coins. The view covers what the phone knows from the chain. It cannot know whether a computer wallet, a server or another person already holds the account's extended public key, which exposes every address in it. A key is visible again while a move waits to confirm. The app must not describe any of this as quantum-safe.
 
 ## 5. Checks
 
@@ -232,6 +278,7 @@ The window defaults to 20 on both chains (the receive gap limit and the change w
 3. Without one (the later Gate mode with Suite or Live): run every check in §5.1 and §5.2 on the signed transaction itself, using funding outputs from the phone's own chain source.
 4. On every path, with or without an approved PSBT: every native SegWit input must have an empty scriptSig. Verify every input signature against its funding output (script and amount). Each witness must have the canonical item count for its type (two for P2WPKH, one for P2TR key path, no annex). Each ECDSA signature must be strict DER (BIP 66) with low S (BIP 146) and end in `SIGHASH_ALL` (0x01), and its key must be a 33-byte compressed key. Each Schnorr signature must verify (BIP 340) against the output key in the funding script. It must be 64 bytes (`SIGHASH_DEFAULT`) or 65 bytes ending in 0x01. Any other sighash flag is REJECT, since it would let a later party change outputs. Reject any invalid or missing witness.
 5. Recheck the fee cap against the nominal vsize from §5.2. The fee itself is fixed by the inputs and outputs.
+6. Compare the nonce point of every signature (`r` in ECDSA, `R` in BIP 340) with the others in the transaction and with every earlier signature of the account that the phone knows. Compare only signatures that verify under the account's own keys, so that a chain server cannot cause a false alarm with an invented one. The same value in two signatures over different messages or under different keys can reveal the private key: keys of one account differ by amounts that anyone with the extended public key can compute. A repeat is REJECT. It points to the signer, not the computer, so it does not start the mismatch response (§7). The phone withholds the transaction, tells the owner to stop using that signer, and explains that the coins need a new seed on a different signer. An identical signature for the same input and transaction is a rescan, not a repeat. This finds only exact repeats. It does not find biased or deliberately chosen nonces (§8.1).
 
 ### 5.5 Chain state
 
@@ -266,6 +313,7 @@ The summary is what the owner compares with the hardware wallet screen, so it mu
 - Change: amount and "returns to your wallet, internal address N".
 - Self outputs: amount, "returns to your wallet, receive address N" and the full address in groups of four, so the owner can compare it with the device screen.
 - Any unknown output, in red, with its full address.
+- When coins would stay on an address the payment spends from, the amount left there (§4.6). It does not change the decision.
 - A details section with every input in order (txid:vout and verified amount).
 - For WAIT, the reason, the release time and a **Cancel payment** button (§5.6).
 - In the later Mode C, a comparison prompt that walks the owner through the device screens in order.
@@ -280,8 +328,24 @@ These REJECT findings point to a compromised or broken computer: an unknown outp
 1. Refuses, says what differed and shows the expected and actual values.
 2. Tells the owner not to approve anything on the hardware wallet for this payment, and to treat the computer as compromised.
 3. Locks payments in the later Compare and Gate modes for the enrolled account, because a wallet's own identifiers come from the computer and can be forged. Until the owner re-verifies the computer on the phone, payments need Relay mode (where the signer only sees what the phone rebuilds), or the owner may allow known payees only under a reduced cap. Self-only transfers stay allowed in every mode throughout, exempt from the debit caps and bounded only by the fee cap (§5.2), so the step 5 emergency spend always works.
-4. Keeps a local record of the rejected bytes and the reason, which the owner can export as evidence.
+4. Keeps a local record of the rejected bytes and the reason, which the owner can export as a report (§7.1).
 5. If a signature already exists (the later Gate mode, or a signer that returns a transaction other than the approved one), advises the owner to spend the affected inputs promptly in a fresh, checked payment to one of their own addresses (a **self** output, §5.1), so the leaked transaction becomes invalid. Self payments need no payee enrollment, so the cooling-off delay does not apply.
+
+### 7.1 Shareable report
+
+The report lets someone else, such as a wallet maker, an exchange or an investigator, read what was refused and check part of it. It is written from a fixed list of fields, never by copying the PSBT and removing parts:
+
+- report format and app versions, network, date, and the decision with each rule that failed, including the expected and actual values. For a rule about keys, derivation paths, fingerprints or payee names, the default report names the rule, the input or output and the field that differed, without the values;
+- the unsigned transaction and its txid;
+- each input's amount and script, and whether the phone verified it;
+- each output's amount, address and class (payee, change, self or unknown);
+- the height, hash and time of the chain tip used.
+
+**Left out by default:** extended public keys, public keys, derivation paths, fingerprints, payee names and labels. The owner sees the exact contents before sharing. A separate choice, with a warning, adds those values and the account details that a full recheck with the command-line checker needs.
+
+**Always left out:** signatures, witnesses and any signed transaction. A valid signed transaction in a report could be broadcast by whoever reads it. The phone's local record follows the same rule for anything it exports.
+
+The addresses in a report still link the owner's coins, and a P2TR address contains its key. The screen says so. A reader can recompute the txid and addresses, look up the inputs and check the block. A reader cannot confirm the owner's payee book or rules, or that the report is honest, because the phone's owner could have written anything. The report is a record, not a certificate, and must not be described as proof that a payment was checked.
 
 ## 8. Threat model and claims
 
@@ -296,8 +360,11 @@ These REJECT findings point to a compromised or broken computer: an unknown outp
 | Compromise of both phone and computer | No. |
 | A compromised, counterfeit or faulty hardware wallet, including one that leaks its seed through the signatures it makes | No. The phone checks that a signature is valid. It cannot see how the signer chose its secret numbers (§3.4). |
 | A payee the owner enrolled who turns out to be a scammer | Partly. Aegis checks the payment matches the owner's intent, not that the intent is wise. The timed hold gives a deceived owner a day to notice before the first payment to a new payee, or one over a cap, can be signed (§5.6). |
+| Malware on the computer that shows a false receive address | Yes, when the payer gets the address from the phone (§4.4). No when the address travels through the computer. |
+| A chain source that hides transactions | Partly. Headers and inclusion are checked, but omission is not detected. It can make a used address look unused (§4.4) or understate exposed coins (§4.6). |
+| Someone who can derive private keys from public keys | No. The app shows which keys are exposed and helps the owner reduce that (§4.6). It makes no claim to stop such an attacker. |
 | An owner who decides to bypass the phone, or who plugs the Trezor into a computer | No. The signer can be fed directly (§3.1, §3.4). |
-| Theft of the seed backup | No. |
+| Theft of the seed backup | No. The backup check (§4.5) shows that a backup works, not that it is secret. |
 
 ### 8.2 Claims, against a fully compromised computer
 
@@ -312,6 +379,7 @@ These claims are for Relay mode, version 1's only mode, with a QR signer or a Tr
 | Device-silent fields (change index, timelocks, version, RBF) match the rules in the signed transaction | Yes |
 | A bad signed transaction is never broadcast | Yes, if the phone or a trusted path broadcasts |
 | Tampering is detected and reported | Yes |
+| An address on the Receive screen belongs to the enrolled account | Yes, as shown on the phone. Not after it passes through the computer (§4.4) |
 
 The timed hold delays; it does not refuse. A person who confirms and then waits out the hold gets the payment. Every hold can be cancelled, and the reminders exist to make that likely.
 
@@ -326,11 +394,11 @@ The later Compare and Gate modes make no security claim against a malicious comp
 
 ### 8.4 What the proofs add, and what they do not
 
-**Version 1 proof boundary, the same for P2WPKH and P2TR.** This is the target for version 1; none of it is on `main` yet. For both P2WPKH (BIP 84) and P2TR key-path (BIP 86) spends, the decision rules of §§5.1–5.3, 5.5 and 5.6, over a decoded PSBT, are to be proved in the abstract Lean model (`lean/aegis-checker`, open PR #241). The signed-transaction checks (§5.4, open PR #258), approval state (open PR #257), byte parsing, hashing and BIP 32 derivation are tested in Rust only in version 1; a Lean model of §5.4 and of state comes after version 1. For both, the Rust checker that ships (`crates/aegis-check`, open PR #250 and the PRs stacked on it) is to be tested against that model's exported vectors and official BIP vectors, and, before the phase 1 exit, against Bitcoin Core in differential tests. It will not be proved equivalent to the model at Rust source or AArch64 binary level. The binary kernel proof below is phase 5 work (#268), after version 1, for both profiles.
+**Version 1 proof boundary, the same for P2WPKH and P2TR.** The Lean model and the Rust checker are on `main`; the app that uses them is not released. For both P2WPKH (BIP 84) and P2TR key-path (BIP 86) spends, the decision rules of §§5.1–5.3, 5.5 and 5.6, over a decoded PSBT, are proved in the abstract Lean model (`lean/aegis-checker`, #241). The signed-transaction checks (§5.4, #258), approval state (#257), byte parsing, hashing and BIP 32 derivation are tested in Rust only in version 1; a Lean model of §5.4 and of state comes after version 1. The features in §§4.4–4.6 and 7.1 and the nonce comparison in §5.4 change none of the modelled rules and are tested only. For both, the Rust checker that ships (`crates/aegis-check`, #250 and later PRs) is to be tested against that model's exported vectors and official BIP vectors, and, before the phase 1 exit, against Bitcoin Core in differential tests. It will not be proved equivalent to the model at Rust source or AArch64 binary level. The binary kernel proof below is phase 5 work (#268), after version 1, for both profiles.
 
 The summary screen (§6) carries no verification badge. The difference between model-proved rules and implementation-tested code is stated here, in §9 and in the [roadmap](roadmap.md), and must be stated in the app's About or help text, for both script types, before release.
 
-The kernel proof (§9, phase 5) will say: on every input, the pinned AArch64 kernel returns MATCH only for bytes that satisfy the frozen rules relative to the `Instruction` and `Evidence` it is given. It rules out a bug in the kernel's own transaction decoding or arithmetic turning an attacker's transaction into MATCH. It does not show that the signer reads the same bytes the same way: a proof about our parser says nothing about the signer's parser. The canonical rebuild in Relay (§3.1) narrows that gap, because the signer parses a PSBT the phone wrote around the exact matched transaction, but it does not close it. It does not rule out a bug in the code outside the kernel that parses the PSBT, derives addresses or binds funding evidence: a wrong amount or script passed in would be judged correctly against the wrong facts. That code is checked at source level and by differential tests (§9), and the theorem states the decoded-input assumption. The Lean specification of the rules (open PR #241) is to prove properties of a Lean model of the checker, not of the shipped code. The Rust reference checker (open PR #250) is to be tested against that model's exported vectors, not proven equal to it ([verification.md §3 step 4](verification.md#3-active-payment-verification-plan)). It says nothing about the screen, the camera, the QR decoder, the person's comparison, the hardware wallet or the phone OS. Those are covered by testing and by the threat model above.
+The kernel proof (§9, phase 5) will say: on every input, the pinned AArch64 kernel returns MATCH only for bytes that satisfy the frozen rules relative to the `Instruction` and `Evidence` it is given. It rules out a bug in the kernel's own transaction decoding or arithmetic turning an attacker's transaction into MATCH. It does not show that the signer reads the same bytes the same way: a proof about our parser says nothing about the signer's parser. The canonical rebuild in Relay (§3.1) narrows that gap, because the signer parses a PSBT the phone wrote around the exact matched transaction, but it does not close it. It does not rule out a bug in the code outside the kernel that parses the PSBT, derives addresses or binds funding evidence: a wrong amount or script passed in would be judged correctly against the wrong facts. That code is checked at source level and by differential tests (§9), and the theorem states the decoded-input assumption. The Lean specification of the rules (#241) proves properties of a Lean model of the checker, not of the shipped code. The Rust reference checker (#250) is tested against that model's exported vectors, not proven equal to it ([verification.md §3 step 4](verification.md#3-active-payment-verification-plan)). It says nothing about the screen, the camera, the QR decoder, the person's comparison, the hardware wallet or the phone OS. Those are covered by testing and by the threat model above.
 
 ## 9. Verification
 
@@ -370,12 +438,29 @@ The Aegis desktop app is now optional: a reference builder for people who want e
 | 2 | Android prototype (version 1): QR scan (BC-UR, BBQr), file and paste input, payee book, rules, summary, timed hold, Relay with QR signers on testnet and regtest | Sparrow + two QR signers run end to end; every P01 case gives the answer-key decision; the timed hold survives reboot, clock change and app kill; a user trial with at least five people records whether they read the summary and whether reminders lead to cancels in staged scam scenarios |
 | 2b | Trezor over USB on Android (version 1, §3.4): Safe 3 first, then Safe 5, Model T and Model One, then Safe 7 | The [brief](trezor/BRIEF.md) is merged before any codec code; each model signs P2WPKH and P2TR payments on its emulator; a real Safe 3 completes a test-network payment; every P01 case gives the answer-key decision with a Trezor as signer; each model listed as supported has signed on at least one real device |
 | 2c | Payments created on the phone (version 1, §3.5) | Every payment the builder makes passes the unchanged checker, and a builder made to misbehave in tests is refused by it |
+| 2d | Receiving, backup check, exposed keys and shareable report (version 1, §§4.4–4.6, 7.1), the address-type check (§4.2) and the nonce comparison (§5.4) | Every acceptance test in §11.1 passes; the user trial in phase 2 includes these screens |
 | 3 | Later advisory modes: Compare for PSBT-exporting desktop wallets, Gate for Trezor Suite (installed and web) and a Ledger route | Confirm the current Suite and Live behaviour on real releases first; document exactly what each wallet holds back; label both modes advisory in the app |
 | 4 | iOS app | Same acceptance set as phase 2 |
 | 5 | `PaymentGuaranteesSpec.lean` and the AArch64 kernel proof for P2WPKH and P2TR over the policy table in §5.2 (#268) | Checked proof or a published obstruction, replayed independently |
 | 6 | Ledger with the phone as host, and Bluetooth for the Trezor Safe 7 | Transport and licence review per device family |
 
-Phases 1, 2, 2b and 2c are the critical path for version 1. Phase 5 may start alongside them, but it exits after version 1.
+Phases 1, 2, 2b, 2c and 2d are the critical path for version 1. Phase 5 may start alongside them, but it exits after version 1.
+
+### 11.1 Acceptance tests for phase 2d
+
+Expected addresses and keys come from published BIP 32, 84 and 86 vectors or from Bitcoin Core, never from the code under test.
+
+| Feature | Must pass | Must refuse or warn |
+| --- | --- | --- |
+| Address types (§4.2) | The five standard types enroll on their own network | A `bc1z` address, another unknown witness version, and a version 1 address whose program is not 32 bytes are refused with a reason, whether scanned or typed. An entry of such a type already in stored state loads, stays visible and is marked unusable |
+| Receiving (§4.4) | The first address of an empty account, and the next one after a gap, match the vectors; the same address is not offered twice, including after the app is killed as soon as it is shown | No address outside the window, or more than 20 past the highest used one when the window is raised; a stale or missing sync shows the warning; a Trezor that returns a different address stops the screen |
+| Backup check, Trezor (§4.5) | On the Safe 3 emulator and a real Safe 3: correct words pass, with and without a passphrase | One wrong word, a valid backup of another seed, a wrong passphrase, a different device at step 1 or 3, a cancel and an unplugged cable never pass; a device with no finished backup, or with a recovery or check already under way, or that does not report that state, is refused before the check is sent; the message encoder has no way to express a wipe or a normal recovery |
+| Backup check, spare signer (§4.5) | The same account scanned from a second signer passes | A different key, fingerprint, path or script type, or mainnet against a test network, fails and names the difference; every pass carries the note that the phone cannot tell which device showed the account |
+| Recovery card (§4.5) | Holds exactly the listed fields | A scan of the output finds no extended key, no recovery word and no public key outside the address itself (a P2TR address encodes one) |
+| Exposed keys (§4.6) | Totals match hand-worked histories: never spent, spent and emptied, spent then paid again, partly spent, spend still unconfirmed, a spend replaced by one that drops an input (with both listed, and after the first is no longer listed), P2TR | The leftover warning never changes the decision of any existing vector |
+| Coin selection and move (§3.5, §4.6) | Spends every worthwhile coin on each chosen address; a move has one self output and passes the unchanged checker | A coin costing more than it is worth is left out; a fee-cap conflict shows the warning; a move is not offered when the fee would use up the coins |
+| Nonce comparison (§5.4) | Normal multi-input payments and a rescan of the same result pass, also when the known history holds an invalid signature with the same nonce | Fixed test keys that repeat a nonce within one transaction, across two transactions, and across two addresses of one account are REJECT without the §7 computer advice, for ECDSA and BIP 340 |
+| Report (§7.1) | Contents equal a reviewed expected file for each kind of refusal | With recognisable keys, names, paths and signatures planted in the input, none appears in the default report, including when they are what the failed rule compared (such as owner derivation data on a payee output), and no signature or witness appears in either form |
 
 ## 12. Later options, out of scope here
 
