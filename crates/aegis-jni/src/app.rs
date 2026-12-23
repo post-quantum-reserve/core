@@ -69,6 +69,10 @@ pub trait Sink {
     fn write(&mut self, config: &[u8], config_changed: bool, ledger: &[u8]) -> Result<(), String>;
 }
 
+/// The age in seconds from which a signed return's result calls the history out
+/// of date: `FRESH` in MainActivity.kt, after which the app syncs before the check.
+const HISTORY_FRESH: u64 = 600;
+
 /// The phone's whole state as the app sees it.
 pub struct App {
     pub enroll: Option<EnrollRecord>,
@@ -1287,7 +1291,7 @@ impl App {
             Some(s) => check_signed_with_history(a, returned, &self.signed_nonces, Some(&s.earlier_spends())),
             None => check_signed_with_history(a, returned, &self.signed_nonces, None),
         };
-        let old = !history.is_some_and(|s| s.fresh(now));
+        let old = !history.is_some_and(|s| s.fresh(now) && now.saturating_sub(s.synced_at) <= HISTORY_FRESH);
         let had = (self.public_keys.len(), self.signed_nonces.len());
         for n in &c.nonces {
             if !self.signed_nonces.contains(n) {
@@ -1382,6 +1386,17 @@ impl App {
         match self.with_store(sink, now.min(mtp), extras, |st, c| st.set(c, setting, Clocks::new(now, mtp))) {
             Ok(at) => json!({"result": "ok", "effective_at": at}),
             Err(e) => state_err(e, n),
+        }
+    }
+
+    /// Whether [`App::set_rule`] would make this setting wait as a loosening.
+    /// It then has to be dated, so the caller needs a recent sync (§3.1).
+    pub fn loosens(&self, setting: &Setting, now: u64, mtp: u64) -> bool {
+        match self.state.clone().set(&mut Preview, setting.clone(), Clocks::new(now, mtp)) {
+            // A tightening takes effect at the phone clock, a loosening a day
+            // or more after it.
+            Ok(at) => at > now,
+            Err(e) => matches!(e, StateError::ClockAhead),
         }
     }
 

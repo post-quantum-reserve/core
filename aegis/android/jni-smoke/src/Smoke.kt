@@ -66,9 +66,11 @@ fun main() {
     check(JSONObject(Native.appRedisplay(h, noAuth, "00".repeat(32), chain, 1_800_000_000)).getString("decision") == "HOLD", "unknown redisplay holds")
     check(JSONObject(Native.appCheckSigned(h, noAuth, "00".repeat(32), psbt, "", 1_800_000_000)).getString("decision") == "HOLD", "signed return for unknown txid holds")
     val rule = """{"kind":"payment_cap","value":100000}"""
-    check(JSONObject(Native.appSetRule(h, noAuth, rule, 1_800_000_000, chain)).getString("result") == "error", "rule change refused without auth")
-    check(JSONObject(Native.appSetRule(h, auth, rule, 1_800_000_000, chain)).getString("result") == "ok", "rule change with auth")
-    check(JSONObject(Native.appSetRule(h, auth, "{\"kind\":\"nope\"}", 1_800_000_000, chain)).getString("result") == "error", "unknown rule is an error")
+    check(!Native.appLoosens(h, rule, 1_800_000_000, chain) && Native.appLoosens(h, """{"kind":"payment_cap","value":2000000000000}""", 1_800_000_000, chain), "which change is a loosening")
+    check(!Native.appLoosens(0L, rule, 1_800_000_000, chain), "no answer from a closed app")
+    check(JSONObject(Native.appSetRule(h, noAuth, rule, 1_800_000_000, chain, true)).getString("result") == "error", "rule change refused without auth")
+    check(JSONObject(Native.appSetRule(h, auth, rule, 1_800_000_000, chain, true)).getString("result") == "ok", "rule change with auth")
+    check(JSONObject(Native.appSetRule(h, auth, "{\"kind\":\"nope\"}", 1_800_000_000, chain, true)).getString("result") == "error", "unknown rule is an error")
     // The Receive screen: works without a sync, and each call takes the next address.
     check(JSONObject(Native.appReceive(h, Mem(false, boom = true), "", 1_800_000_000)).getString("result") == "error", "an unsaved receive address is an error")
     val first = JSONObject(Native.appReceive(h, auth, "", 1_800_000_000))

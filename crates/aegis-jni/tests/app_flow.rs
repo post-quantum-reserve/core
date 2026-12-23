@@ -1560,6 +1560,30 @@ fn a_receive_window_of_zero_blames_no_server() {
     assert_eq!(r["message"], "There is no receive address to show, because the receive window is 0.");
 }
 
+/// An offline owner can always tighten: what counts as tighter is judged against
+/// the loosenings that the last snapshot shows to be in force, not against the
+/// rule before them.
+#[test]
+fn tightening_below_a_settled_loosening_is_not_a_loosening() {
+    let (mut app, mut m) = enrolled();
+    let cap = |v: u64| parse_setting(&format!(r#"{{"kind": "payment_cap", "value": {v}}}"#)).unwrap();
+    app.set_rule(&mut m, cap(100_000), NOW, NOW - 3600);
+    let before = app.state.clone();
+    assert!(app.loosens(&cap(1_000_000), NOW, NOW - 3600));
+    assert!(!app.loosens(&cap(99_999), NOW, NOW - 3600));
+    assert_eq!(app.state, before, "asking changes nothing");
+    assert_eq!(app.set_rule(&mut m, cap(1_000_000), NOW, NOW - 3600)["effective_at"], NOW + DAY);
+    // A snapshot from 26 hours later, read another five hours on: the chain
+    // clock is too old to date a loosening, but shows the first one in force.
+    let (mtp, now) = (NOW + 26 * 3600, NOW + 31 * 3600);
+    assert!(!app.loosens(&cap(500_000), now, mtp));
+    assert!(app.loosens(&cap(1_000_001), now, mtp));
+    // A phone clock set forward alone does not bring it in early.
+    assert!(app.loosens(&cap(500_000), now, NOW));
+    assert_eq!(app.set_rule(&mut m, cap(500_000), now, mtp)["result"], "ok");
+    assert_eq!(app.view(now, mtp)["rules"]["payment_cap"], 500_000);
+}
+
 // ------------------------------------------------------------ Exposed keys (§4.6)
 
 /// A transaction that spends `from` (with `witness`) to `outputs`.
@@ -1739,8 +1763,10 @@ fn a_nonce_repeated_from_an_earlier_payment_is_withheld() {
     assert_eq!((&r["decision"], &r["history_gap"]), (&Value::from("MATCH"), &Value::from(false)), "{r}");
     assert!(note.contains("with 1 earlier signature in") && note.contains("can leave payments out"), "{note}");
     // Old history is still compared, and the owner is told its age.
-    let (r, note) = check(Some(&c), t + DAY + 1);
-    assert!(r["decision"] == "MATCH" && r["history_gap"] == true && note.contains("out of date"), "{r}");
+    for (age, old) in [(600, false), (601, true), (DAY + 1, true)] {
+        let (r, note) = check(Some(&c), t + age);
+        assert!(r["decision"] == "MATCH" && r["history_gap"] == old && note.contains("out of date") == old, "{r}");
+    }
     let (r, _) = check(Some(&history(t, &[&funding, &same], &[])), t + 9 * DAY);
     assert_eq!(r["decision"], "REJECT");
 
@@ -1858,6 +1884,20 @@ fn a_nonce_repeated_from_a_payment_this_phone_checked_is_withheld() {
         assert_eq!((&r["decision"], &r["tampering"]), (&Value::from("REJECT"), &Value::from(false)), "{r}");
         assert!(r["findings"].as_array().unwrap().len() == 1 && r["findings"][0].as_str().unwrap().starts_with("Input 0 repeats a signature nonce."), "{r}");
         assert_eq!(app.signed_nonces.len(), 2, "a refused return records nothing");
+    }
+}
+
+/// A later payment from the same addresses brings new nonces but no new key.
+#[test]
+fn nonces_are_saved_also_when_no_key_is_new() {
+    let k = |n: u32| k256::Scalar::from(n);
+    let (mut app, mut m) = enrolled();
+    let c = history(NOW, &[], &[]);
+    for (pad, pay, k, total) in [(0, 50_000, [k(5), k(6)], 2), (10, 40_000, [k(7), k(8)], 4)] {
+        let (id, signed, _) = pay_and_sign(&mut app, &mut m, &c, pad, pay, k, NOW);
+        assert_eq!(app.check_signed(&mut m, &id, &signed.serialize(), Some(&c), NOW)["decision"], "MATCH");
+        let stored = reopen(&m);
+        assert_eq!((stored.public_keys.len(), stored.signed_nonces.len()), (2, total));
     }
 }
 
