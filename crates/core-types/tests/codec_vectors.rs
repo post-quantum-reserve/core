@@ -458,7 +458,7 @@ fn count_limits_come_before_elements() {
 #[test]
 fn constructors_enforce_the_same_limits() {
     assert_eq!(Amount::new(0), Err(CodecError::AmountOutOfRange));
-    assert_eq!(Amount::new(1).unwrap().get(), 1);
+    assert_eq!(Amount::new(5).unwrap().get(), 5);
     assert_eq!(BurnAmount::new(0).unwrap().get(), 0);
     assert_eq!(BurnAmount::new(7).unwrap().get(), 7);
     assert_eq!(

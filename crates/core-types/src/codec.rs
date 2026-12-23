@@ -120,7 +120,7 @@ impl<'a> Reader<'a> {
     }
 
     /// Accepts only the given bytes.
-    fn expect(&mut self, want: &[u8]) -> Result<(), CodecError> {
+    fn literal(&mut self, want: &[u8]) -> Result<(), CodecError> {
         if self.take(want.len())? == want {
             Ok(())
         } else {
@@ -406,7 +406,7 @@ impl Wire for BlockHeader {
             timestamp: Wire::read(r)?,
             n_bits: Wire::read(r)?,
         };
-        r.expect(&VERSION_ONE)?;
+        r.literal(&VERSION_ONE)?;
         Ok(header)
     }
 }
@@ -561,7 +561,7 @@ impl Wire for BaseTx {
                 Coinbase::new(Wire::read(r)?, Wire::read(r)?, Wire::read(r)?).map(BaseTx::Coinbase)
             }
             0x01 => {
-                r.expect(&VERSION_ONE)?;
+                r.literal(&VERSION_ONE)?;
                 Ok(BaseTx::Spend(Spend {
                     min_spend_height: Wire::read(r)?,
                     inputs: Wire::read(r)?,
@@ -623,7 +623,7 @@ impl Wire for InputWitness {
     }
 
     fn read(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        r.expect(&[0x00])?;
+        r.literal(&[0x00])?;
         Ok(InputWitness {
             scheme: Wire::read(r)?,
             pubkey: Wire::read(r)?,
@@ -732,9 +732,9 @@ impl Wire for SighashPreimage {
     }
 
     fn read(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        r.expect(&[tag::SIGHASH])?;
+        r.literal(&[tag::SIGHASH])?;
         let genesis_id = Wire::read(r)?;
-        r.expect(&VERSION_ONE)?;
+        r.literal(&VERSION_ONE)?;
         let preimage = SighashPreimage {
             genesis_id,
             min_spend_height: Wire::read(r)?,
@@ -744,7 +744,7 @@ impl Wire for SighashPreimage {
             input_index: Wire::read(r)?,
             scheme: Wire::read(r)?,
         };
-        r.expect(&[0x00, 0x00])?;
+        r.literal(&[0x00, 0x00])?;
         Ok(preimage)
     }
 }
