@@ -13,6 +13,8 @@ import WireCodec
 #print axioms WireCodec.roots_bind_stmt
 -- Non-vacuity refutations (L-261216-qzii)
 #print axioms WireCodec.collision_irrefl
+#print axioms WireCodec.hash_input_needs_tag
+#print axioms WireCodec.shared_tag_rejected
 #print axioms WireCodec.wtxid_needs_collision
 #print axioms WireCodec.message_needs_collision
 #print axioms WireCodec.roots_need_collision

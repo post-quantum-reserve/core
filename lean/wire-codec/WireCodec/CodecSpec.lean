@@ -764,10 +764,12 @@ def MerkleTagsStmt : Prop :=
       (hashInput H (.merkleNode l r)).1) ∧
     DomainMerkle.paddingDigest (merkleHash H) = (hashInput H .merklePadding).1
 
-/-- §2.3: every input starts with its tag, no input uses a reserved tag, and no
-two different inputs, of the same kind or not, have the same bytes. -/
+/-- §2.3: every input starts with its tag, no input uses a reserved tag,
+different kinds of input have different tags, and no two different inputs have
+the same bytes. So no input of one kind is a prefix of an input of another. -/
 def HashInputStmt : Prop :=
   (∀ x : HashInput, x.bytes.head? = some x.tag ∧ reservedTag x.tag = false) ∧
+  (∀ x y : HashInput, x.tag = y.tag → x.ctorIdx = y.ctorIdx) ∧
   (∀ x y : HashInput, x.bytes = y.bytes → x = y)
 
 /-- `domainRoot` is the root of `DomainMerkleSpec`. -/

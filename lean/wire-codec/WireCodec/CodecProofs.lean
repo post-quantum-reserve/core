@@ -590,8 +590,12 @@ theorem hashInput_inj {x y : HashInput} (h : x.bytes = y.bytes) : x = y := by
     have : s = t := by cases s <;> cases t <;> first | rfl | exact absurd h3.1 (by decide)
     rw [this]
 
+theorem hashInput_tag_kind {x y : HashInput} (h : x.tag = y.tag) : x.ctorIdx = y.ctorIdx := by
+  cases x <;> cases y <;> first | rfl | (exfalso; revert h; simp [HashInput.tag])
+
 theorem hash_input_stmt : HashInputStmt :=
-  ⟨fun x => ⟨hashInput_head x, by cases x <;> rfl⟩, fun _ _ => hashInput_inj⟩
+  ⟨fun x => ⟨hashInput_head x, by cases x <;> rfl⟩, fun _ _ => hashInput_tag_kind,
+    fun _ _ => hashInput_inj⟩
 
 /-! ## Merkle roots -/
 
@@ -774,6 +778,22 @@ theorem collision_irrefl (H : Bytes → Hash32) (xs : List HashInput) : ¬ Colli
     rcases List.mem_cons.mp hp with rfl | h
     · rfl
     · exact ih h
+
+/-- Without the tag byte, inputs of different kinds have the same bytes. -/
+theorem hash_input_needs_tag :
+    ¬ ∀ x y : HashInput, x.bytes.tail = y.bytes.tail → x.ctorIdx = y.ctorIdx := by
+  intro h
+  exact absurd (h (.merkleLeaf zero32) (.powOuter zero32) rfl) (by decide)
+
+/-- `HashInput.tag` with the `inputAges` tag changed to the `prevouts` tag. -/
+def sharedTag : HashInput → UInt8
+  | .inputAges _ => 0x21
+  | x => x.tag
+
+theorem shared_tag_rejected : ¬ ∀ x y : HashInput, sharedTag x = sharedTag y → x.ctorIdx = y.ctorIdx := by
+  intro h
+  exact absurd (h (.inputAges ⟨[⟨0, by decide⟩], by decide⟩)
+    (.prevouts ⟨[⟨zero32, ⟨0, by decide⟩⟩], by decide⟩) rfl) (by decide)
 
 def emptyCoinbase (h : U64) : Transaction where
   base := .coinbase ⟨h, ⟨[], by decide⟩, ⟨[], by decide⟩, by simp [coinbaseOutputsOk]⟩

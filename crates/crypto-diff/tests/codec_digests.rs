@@ -21,7 +21,8 @@ fn lean_digests_are_sha3_256() {
     }
 }
 
-/// The values published in `rfcs/specs/wave2-tier1-consensus.md` §8 (G-0, G-2, byte order).
+/// The values published in `rfcs/specs/wave2-tier1-consensus.md` §8 (G-0, G-1, G-2, byte order)
+/// and §4.4.1 (S-1).
 #[test]
 fn published_genesis_values() {
     let vectors = Json::vectors();
@@ -43,6 +44,10 @@ fn published_genesis_values() {
         hex(&g0.get("wtxids").arr()[0]),
         "4528fd00b40545848e92ca7a9e9ae482239cce618b6d5f878f2865643c7ce0db"
     );
+    assert_eq!(
+        hex(block("G-1").get("block_id")),
+        "e897aaa604754099809389f76229a130cdbd810e49a79e90b172481b39abf3b0"
+    );
     let g2 = block("G-2");
     assert_eq!(
         hex(g2.get("block_id")),
@@ -56,4 +61,20 @@ fn published_genesis_values() {
     );
     assert!(hex(block("btc_hash_be ascending").get("block_id")).starts_with("7c3c2c6b"));
     assert!(hex(block("btc_hash_be descending").get("block_id")).starts_with("45689bad"));
+
+    let mut signed = vectors.get("signed").arr().iter();
+    let s1 = signed.find(|r| r.get("name").str() == "S-1").unwrap();
+    // The five sub-digests follow the tag, the genesis id, tx_version and min_spend_height.
+    assert_eq!(
+        &hex(s1.get("preimage"))[90..410],
+        "bf696494ea2da8b66705380c73e684aecb2ba744a2868e7addc614f16367d53c\
+         1732e98c027c1ab3bbc4065a319cd7c309c33916aa9f48eefae1d1503c9f2b9c\
+         8faa6342bb8b5962bcac62bf1b8d89df95a7fa14be5037551355ed4e6c6ebc6a\
+         0701f2173be5948b201798c3f2c0cb3ed7ea2f0a5027b92607f561d6c191eec8\
+         aad76dd42281c5f9352a12b0e4d0bc0d1db93caea70dd527d468078a00b62ce8"
+    );
+    assert_eq!(
+        hex(s1.get("message")),
+        "359b5ea82230ca8e58be341f4ef1255059bf0ba8c139824c90cb27c2bb549ae0"
+    );
 }
