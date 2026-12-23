@@ -12,11 +12,11 @@ A single-command, zero-dependency Python 3 verification runner and local artifac
    - Parses `deny.toml` structurally with `tomllib` against the constitutional SPDX allowlist (`MIT`, `Apache-2.0`, `ISC`, `BSD-2-Clause`, `BSD-3-Clause`, `Zlib`, `Unicode-3.0`) and verifies `Cargo.toml` declares `MIT OR Apache-2.0`.
    - Runs `cargo deny check licenses` when `cargo-deny` is installed.
 3. **Gate `G2` — Lean 4 Kernel Proofs, Standard Axioms & Vector Export Parity:**
-   - Auto-discovers `lean/<pkg>/` Lake packages (matching `.github/workflows/ci-gates.yml`), runs `lake build`, `lake exe axioms`, and checks byte-for-byte parity between `lake exe export-vectors` and `vectors/*.json`.
+   - Auto-discovers `lean/<pkg>/` Lake packages (matching `.github/workflows/ci-gates.yml`), runs `lake build`, `lake exe axioms`, and checks byte-for-byte parity between the Lean exporters and `vectors/*.json`.
 4. **Gate `G3` — Rust Workspace Verification (Debug + Release):**
    - Runs `cargo test --workspace --locked` in both debug and `--release` profiles, verifying Rust↔Lean differential test vectors and release-mode consensus bounds (`ARCHITECTURE.md` A5).
 5. **Scope, Target Alignment & Descriptive Environment (`scope_and_limits`, `timings_ms`, `environment`):**
-   - Keeps gate execution separate from formal target alignment (`g1_spec_lock_checked: false`, `emission_target_alignment: "legacy_prototype_pending_relock"` while legacy halving code/specs are present, `rust_lean_equivalence: "sample_vector_parity_only"`, and `lean/formalization.yaml` digest) plus descriptive per-gate `timings_ms` and tool paths (zero performance gates).
+   - Keeps gate execution separate from formal target alignment (`g1_spec_lock_checked: false`, `emission_target_alignment: "testnet_v0_schedule"` when both the Lean spec and `emission.rs` declare the wave 2 §5 period and no legacy halving, `rust_lean_equivalence: "sample_vector_parity_only"`, and `lean/formalization.yaml` digest) plus descriptive per-gate `timings_ms` and tool paths (zero performance gates).
 
 ## Usage
 

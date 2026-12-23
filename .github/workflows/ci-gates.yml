@@ -316,9 +316,12 @@ jobs:
           (
             cd lean/monetary-invariants
             lake exe export-vectors > /tmp/lean_verified_vectors.json
+            lake exe export-emission-vectors > "$RUNNER_TEMP/lean_emission_vectors.json"
           )
           diff -u vectors/verified_vectors.json /tmp/lean_verified_vectors.json
           echo "Lean 4 -> Rust verified_vectors.json matches byte-for-byte."
+          diff -u vectors/emission_vectors.json "$RUNNER_TEMP/lean_emission_vectors.json"
+          echo "Lean 4 -> Rust emission_vectors.json matches byte-for-byte."
 
           (
             cd lean/mersenne31

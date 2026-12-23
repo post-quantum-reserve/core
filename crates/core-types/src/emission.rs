@@ -1,51 +1,37 @@
-//! Exact integer-halving emission schedule mirroring `lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean`.
+//! Emission schedule of `rfcs/specs/wave2-tier1-consensus.md` §5, following
+//! `lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean`.
+//!
+//! Prototype until its `ARCHITECTURE.md` §8(a) admission PR registers the spec in
+//! `lean/consensus-registry.yaml`: no consensus code may call it before then. CI compares it with
+//! the Lean definitions on `vectors/emission_vectors.json`. That is agreement on samples, not a
+//! proof about this code.
 
 use crate::{Amount, BlockHeight};
 
-/// Bitcoin-style halving interval (210,000 blocks per halving epoch).
-pub const HALVING_INTERVAL: u64 = 210_000;
-
-/// Initial block subsidy in atomic base units (50 * 10^8).
-pub const INITIAL_SUBSIDY: Amount = 5_000_000_000;
-
-/// Hard monetary supply cap in atomic base units (21,000,000 * 10^8).
+/// `C`: hard supply cap in atoms (21,000,000 * 10^8).
 pub const MAX_SUPPLY_CAP: Amount = 2_100_000_000_000_000;
 
-/// Halving epoch index after which `epoch_subsidy` is identically zero (`2^33 > INITIAL_SUBSIDY`).
-pub const TERMINAL_HALVING_EPOCH: u64 = 33;
+/// `K`: ten nominal years of blocks at 120 s. Half the cap is scheduled by this height.
+pub const FRONTIER_PERIOD_BLOCKS: u64 = 2_629_800;
 
-/// Deterministic integer-halving subsidy for halving epoch `epoch` (`INITIAL_SUBSIDY >> epoch`).
-pub const fn epoch_subsidy(epoch: u64) -> Amount {
-    if epoch >= TERMINAL_HALVING_EPOCH {
-        0
-    } else {
-        INITIAL_SUBSIDY >> epoch
+/// Total atoms scheduled by blocks `0..=height`: `floor(C * h / (h + K))`.
+///
+/// Every operand is widened before the arithmetic: `C * h` needs 115 bits and `h + K` needs 65
+/// (Lean `IntermediateWidthStmt`). The quotient is below `C`, so the final cast is lossless.
+pub const fn scheduled_supply_after(height: BlockHeight) -> Amount {
+    let h = height as u128;
+    (MAX_SUPPLY_CAP as u128 * h / (h + FRONTIER_PERIOD_BLOCKS as u128)) as Amount
+}
+
+/// Atoms block `height` may create. Genesis pays nothing.
+///
+/// The subtraction cannot underflow because the scheduled supply never decreases
+/// (Lean `SupplyMonotoneStmt`).
+pub const fn subsidy_at_height(height: BlockHeight) -> Amount {
+    match height.checked_sub(1) {
+        None => 0,
+        Some(parent) => scheduled_supply_after(height) - scheduled_supply_after(parent),
     }
-}
-
-/// Block subsidy at 0-indexed `height`.
-pub const fn block_subsidy(height: BlockHeight) -> Amount {
-    epoch_subsidy(height / HALVING_INTERVAL)
-}
-
-/// Cumulative supply emitted across the first `epochs` complete halving epochs.
-pub fn cumulative_epoch_supply(epochs: u64) -> Amount {
-    let capped_epochs = epochs.min(TERMINAL_HALVING_EPOCH);
-    let mut total: Amount = 0;
-    let mut e = 0;
-    while e < capped_epochs {
-        total += HALVING_INTERVAL * epoch_subsidy(e);
-        e += 1;
-    }
-    total
-}
-
-/// Cumulative supply emitted across the first `height` blocks (heights `0 .. height - 1`).
-/// Proven equivalent to iterative summation by `MonetaryInvariants.cumulative_block_supply_eq_partial`.
-pub fn cumulative_block_supply(height: BlockHeight) -> Amount {
-    let full_epochs = height / HALVING_INTERVAL;
-    let rem_blocks = height % HALVING_INTERVAL;
-    cumulative_epoch_supply(full_epochs) + rem_blocks * epoch_subsidy(full_epochs)
 }
 
 #[cfg(kani)]
@@ -53,79 +39,43 @@ mod kani_proofs {
     use super::*;
 
     #[kani::proof]
-    fn epoch_and_block_subsidy_bounded() {
-        let epoch: u64 = kani::any();
-        let height: u64 = kani::any();
-        assert!(epoch_subsidy(epoch) <= INITIAL_SUBSIDY);
-        assert!(block_subsidy(height) <= INITIAL_SUBSIDY);
-        if epoch >= TERMINAL_HALVING_EPOCH {
-            assert_eq!(epoch_subsidy(epoch), 0);
+    fn intermediates_fit_u128_for_every_height() {
+        let h = kani::any::<u64>() as u128;
+        let product = (MAX_SUPPLY_CAP as u128).checked_mul(h);
+        let divisor = h.checked_add(FRONTIER_PERIOD_BLOCKS as u128);
+        assert!(matches!(product, Some(p) if p < 1 << 115));
+        assert!(matches!(divisor, Some(d) if d > 0 && d < 1 << 65));
+    }
+
+    /// Checks the quotient without dividing, plus the cap and the subsidy subtraction, at every
+    /// height within 10 blocks of `center`. A symbolic 128-bit division over all of `u64` is out
+    /// of CBMC's reach; `EmissionProofs.lean` proves these properties of the model for all heights.
+    fn check_window(center: u64) {
+        let mut h = center.saturating_sub(10);
+        let end = center.saturating_add(10);
+        loop {
+            let q = scheduled_supply_after(h) as u128;
+            let divisor = h as u128 + FRONTIER_PERIOD_BLOCKS as u128;
+            let product = MAX_SUPPLY_CAP as u128 * h as u128;
+            assert!(q * divisor <= product && product < (q + 1) * divisor);
+            assert!(q < MAX_SUPPLY_CAP as u128);
+            let parent = if h == 0 { 0 } else { scheduled_supply_after(h - 1) };
+            assert_eq!(parent + subsidy_at_height(h), q as u64);
+            if h == end {
+                break;
+            }
+            h += 1;
         }
     }
 
     #[kani::proof]
-    #[kani::unwind(40)]
-    fn cumulative_epoch_supply_capped() {
-        let epochs: u64 = kani::any();
-        assert!(cumulative_epoch_supply(epochs) <= MAX_SUPPLY_CAP);
-    }
-
-    // Block-level monotonicity and the single-step recurrence
-    // `cumulative_block_supply(h + 1) == cumulative_block_supply(h) + block_subsidy(h)`
-    // are proven in decomposed form. Stated directly over a symbolic `u64`
-    // height, each needs two symbolic divisions by `HALVING_INTERVAL` plus
-    // two unwound epoch loops in one SAT instance, which did not finish
-    // within the 30-minute CI job budget. The epoch-level step and
-    // monotonicity harnesses below, together with the definition of
-    // `cumulative_block_supply`, imply both block-level properties: inside
-    // an epoch only the remainder term grows, by exactly `block_subsidy(h)`,
-    // and at an epoch boundary the step harness gives the same increment.
-    #[kani::proof]
-    #[kani::unwind(40)]
-    fn cumulative_epoch_supply_step() {
-        let e: u64 = kani::any();
-        if e < TERMINAL_HALVING_EPOCH {
-            assert_eq!(
-                cumulative_epoch_supply(e + 1),
-                cumulative_epoch_supply(e) + HALVING_INTERVAL * epoch_subsidy(e)
-            );
-        } else {
-            assert_eq!(
-                cumulative_epoch_supply(e),
-                cumulative_epoch_supply(TERMINAL_HALVING_EPOCH)
-            );
-        }
-    }
-
-    #[kani::proof]
-    #[kani::unwind(40)]
-    fn cumulative_epoch_supply_monotone() {
-        let e1: u64 = kani::any();
-        let e2: u64 = kani::any();
-        if e1 <= e2 {
-            assert!(cumulative_epoch_supply(e1) <= cumulative_epoch_supply(e2));
-        }
-    }
-
-    #[kani::proof]
-    #[kani::unwind(40)]
-    fn cumulative_block_supply_capped() {
-        let h: u64 = kani::any();
-        assert!(cumulative_block_supply(h) <= MAX_SUPPLY_CAP);
-    }
-
-    // Halving-boundary recurrence: heights are pinned to the last block of
-    // each epoch, so the `/` and `%` glue in `cumulative_block_supply` is
-    // checked across every epoch transition without symbolic division.
-    #[kani::proof]
-    #[kani::unwind(40)]
-    fn cumulative_block_supply_halving_boundary_recurrence() {
-        let e: u64 = kani::any();
-        kani::assume(e <= TERMINAL_HALVING_EPOCH + 1);
-        let h = e * HALVING_INTERVAL + (HALVING_INTERVAL - 1);
-        assert_eq!(
-            cumulative_block_supply(h + 1),
-            cumulative_block_supply(h) + block_subsidy(h)
-        );
+    #[kani::unwind(22)]
+    fn schedule_holds_around_boundaries() {
+        check_window(0);
+        check_window(FRONTIER_PERIOD_BLOCKS);
+        check_window(19_736_007);
+        check_window(74_311_696_405);
+        check_window(18_408_599_999_997_370_200);
+        check_window(u64::MAX);
     }
 }
