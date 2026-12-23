@@ -136,6 +136,7 @@ theorem sum_txWeight (extra : SchemeId → Nat) (txs : List TxMeasure) :
 
 theorem block_weight_exact : BlockWeightExactStmt := by
   intro extra txs
+  refine ⟨?_, rfl⟩
   unfold blockWeight blockWireBytes
   rw [sum_txWeight]
   omega
@@ -146,7 +147,7 @@ theorem weight_valid_iff : WeightValidIffStmt := by
 
 theorem wire_le_weight (extra : SchemeId → Nat) (txs : List TxMeasure) :
     blockWireBytes txs + S_OUT_WEIGHT * blockSpendables txs ≤ blockWeight extra txs := by
-  rw [block_weight_exact extra txs]
+  rw [(block_weight_exact extra txs).1]
   omega
 
 theorem wire_bound : WireBoundStmt := by
@@ -391,10 +392,10 @@ theorem block_weight_exact_refutes :
       ¬ BlockWeightExactFor (fun _ txs => blockWireBytes txs) ∧
       ¬ BlockWeightExactFor (fun _ txs => blockWeight testnetV0ExtraSigWeight txs) := by
   refine ⟨fun h => ?_, fun h => ?_, fun h => ?_, fun h => ?_⟩
-  · exact absurd (h testnetV0ExtraSigWeight (measures blockW1)) (by decide +kernel)
-  · exact absurd (h testnetV0ExtraSigWeight (measures blockW1)) (by decide +kernel)
-  · exact absurd (h testnetV0ExtraSigWeight (measures blockW1)) (by decide +kernel)
-  · exact absurd (h (fun _ => 1) (measures blockW1)) (by decide +kernel)
+  · exact absurd (h testnetV0ExtraSigWeight (measures blockW1)).1 (by decide +kernel)
+  · exact absurd (h testnetV0ExtraSigWeight (measures blockW1)).1 (by decide +kernel)
+  · exact absurd (h testnetV0ExtraSigWeight (measures blockW1)).1 (by decide +kernel)
+  · exact absurd (h (fun _ => 1) (measures blockW1)).1 (by decide +kernel)
 
 /-- A block of exactly `2,097,152`: `W-3` with a 61-byte `miner_tag`. -/
 def blockAtLimit : List TxShape := .coinbase 61 1024 :: blockW3.tail

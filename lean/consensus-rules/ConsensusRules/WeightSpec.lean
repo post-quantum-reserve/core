@@ -21,13 +21,14 @@ Scope:
   from the field widths. The block limits and the boundary vectors use it. That
   these numbers are the lengths the wire codec produces is NOT stated here. It
   needs `CodecSpec.lean` (#87).
-* The limits of 264 inputs and 4,049 outputs also assume `framedBlock`, the §4.2
-  framing. That an accepted block is framed is NOT stated here either. The limits
+* The limits of 264 inputs and 4,049 outputs also assume `framedBlock`: the §4.2
+  framing, and at most one `BurnData` output per transaction. The v5.5 text of
+  §4.2 does not contain that last rule; `SpendSpec.lean` will add it. That an accepted block is framed is NOT stated here either. The limits
   on inputs, outputs, tags and `tx_count` need `CodecSpec.lean`. One coinbase,
-  in first place, and at most one `BurnData` output per transaction need the
-  block rules in `SpendSpec.lean` (#114). The upper limits below do not depend
-  on the `BurnData` one.
-  Without it, four coinbases with 4,095 outputs pass the weight check.
+  in first place, and the `BurnData` rule need the block rules in
+  `SpendSpec.lean` (#114). The upper limits do not depend on the `BurnData`
+  rule. The 4,049 limit does depend on the coinbase rule: without that rule,
+  four coinbases with 4,095 outputs pass the weight check.
 * Signature bytes carry no discount: `BlockWeightExactFor` counts every wire
   byte once, whatever it holds. Most bytes of an SLH-DSA signature can be chosen
   by the signer (#65), so a discount on them would also be a discount on
@@ -74,7 +75,8 @@ def INPUT_WITNESS_BYTES : Nat := 7890
 /-- Largest `BurnData` payload. -/
 def MAX_BURN_PAYLOAD : Nat := 80
 
-/-- Most `BurnData` outputs in one transaction. -/
+/-- Most `BurnData` outputs in one transaction. Not in the v5.5 text of §4.2: it
+is a block rule that `SpendSpec.lean` will add. -/
 def MAX_TX_BURNS : Nat := 1
 
 /-- Largest `miner_tag`. -/
@@ -199,8 +201,8 @@ def TxShape.framedCoinbase : TxShape → Bool
   | .coinbase tagLen outs => decide (tagLen ≤ MAX_MINER_TAG) && decide (outs ≤ MAX_TX_ITEMS)
   | .spend _ _ => false
 
-/-- §4.2 framing of a `Spend`: 1 to 1,024 inputs, and 1 to 1,024 outputs of which
-at most one is `BurnData`. -/
+/-- §4.2 framing of a `Spend`, 1 to 1,024 inputs and 1 to 1,024 outputs, with at
+most `MAX_TX_BURNS` outputs of kind `BurnData`. -/
 def TxShape.framedSpend : TxShape → Bool
   | .coinbase _ _ => false
   | .spend ins outs =>
@@ -209,7 +211,7 @@ def TxShape.framedSpend : TxShape → Bool
       decide (outs.countP (fun o => !o.isSpendable) ≤ MAX_TX_BURNS)
 
 /-- §4.2 framing of a block body: a coinbase, then only `Spend`s, with
-`1 ≤ tx_count ≤ 4,096`. -/
+`1 ≤ tx_count ≤ 4,096`. Each `Spend` also meets the `BurnData` rule. -/
 def framedBlock : List TxShape → Bool
   | [] => false
   | cb :: spends =>
@@ -308,10 +310,14 @@ def FramedBlockStmt : Prop := FramedBlockFor framedBlock
 
 /-- A block-weight function counts every wire byte exactly once, adds the
 signature surcharge of every input, and adds 471 for every `Spendable` output.
-Nothing is discounted and nothing is left out. -/
+Nothing is discounted and nothing is left out. The second equation writes out
+the §4.5 sum without `blockSchemes` or `blockSpendables`, so that a mistake in
+those cannot hide the same mistake in the weight. -/
 def BlockWeightExactFor (weight : (SchemeId → Nat) → List TxMeasure → Nat) : Prop :=
   ∀ extra txs, weight extra txs =
-    blockWireBytes txs + ((blockSchemes txs).map extra).sum + S_OUT_WEIGHT * blockSpendables txs
+    blockWireBytes txs + ((blockSchemes txs).map extra).sum + S_OUT_WEIGHT * blockSpendables txs ∧
+    weight extra txs = 144 + compactSizeBytes txs.length +
+      (txs.map fun tx => tx.wireBytes + (tx.schemes.map extra).sum + 471 * tx.spendables).sum
 
 def BlockWeightExactStmt : Prop := BlockWeightExactFor blockWeight
 
