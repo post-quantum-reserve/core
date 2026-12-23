@@ -3,6 +3,7 @@ package org.continuon.aegis
 import android.hardware.usb.UsbDevice
 import android.os.Handler
 import android.os.Looper
+import org.json.JSONObject
 import java.io.IOException
 
 // A Trezor connected by USB (phone-verifier.md §3.4). Rust decides what is
@@ -141,7 +142,7 @@ private fun MainActivity.drawTrezor() {
             }
             TrezorRun.Phase.STOPPING -> text("${s.stopping} Waiting for the Trezor to stop…")
             TrezorRun.Phase.ENROLLED -> confirmed(this@drawTrezor, r, s)
-            TrezorRun.Phase.ENDED -> failed(this@drawTrezor, s)
+            TrezorRun.Phase.ENDED -> failed(this@drawTrezor, s.end!!)
         }
         if (!s.over && s.phase != TrezorRun.Phase.STOPPING) button("Cancel") { r.cancel() }
     }
@@ -170,16 +171,11 @@ private fun Ui.confirmed(a: MainActivity, r: TrezorRun, s: TrezorRun.State) {
     }
 }
 
-private fun Ui.failed(a: MainActivity, s: TrezorRun.State) {
-    val end = s.end!!
+private fun Ui.failed(a: MainActivity, end: JSONObject) {
     text(end.getString("message"), bold = true, color = Ui.RED)
     when (end.getString("reason")) {
         "address_differs" -> text("Do not use this account. The phone, the cable or the Trezor may have been tampered with. Nothing was stored.", color = Ui.RED)
-        else -> {
-            // It never answered, perhaps because it still waits in an earlier session.
-            if (s.device == null && end.getString("reason") == "disconnected") text("Unplug the Trezor, connect it again and try once more.")
-            text("Nothing was stored.")
-        }
+        else -> text("Nothing was stored.")
     }
     button("Home") { TrezorDesk.close(); a.resetHome() }
 }
