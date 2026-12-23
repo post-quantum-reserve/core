@@ -1455,6 +1455,25 @@ fn a_mined_payment_scanned_or_shown_again_blames_no_computer() {
     }
 }
 
+/// The amount recorded at Confirm may be left out later (`External::intended`).
+/// A payment never approved here keeps the warning, also when it is on chain.
+#[test]
+fn a_mined_payment_confirmed_again_without_its_amount_blames_no_computer() {
+    let (mut app, mut m) = enrolled();
+    let first = one_coin_to(ALICE_SCRIPT, 0, 0, 0);
+    let DecodeResult::Ok(p) = decode(&first) else { panic!() };
+    let (coin, t) = (p.inputs[0].prevout, NOW + 600);
+    let spend = json!([{"txid": txid_display(&coin.txid), "vout": coin.vout, "by": txid_display(&p.txid), "n": 1}]);
+    let mut c = chain_with(t, "[]", "[]", &spend.to_string());
+    c.chain.used.push(p.outputs[1].txout.script.clone());
+    assert_eq!(app.check(&first, &c, t, None)["tampering"], true);
+    let typed = aegis_jni::app::parse_intended(r#"{"payee":"Alice","sats":30000}"#).unwrap();
+    let r = app.confirm(&mut m, &first, &chain(NOW), NOW, typed);
+    assert_eq!(r["result"], "show", "{r}");
+    let r = app.confirm(&mut m, &first, &c, t, None);
+    assert_eq!((&r["decision"], &r["tampering"]), (&json!("HOLD"), &json!(false)), "{r}");
+}
+
 #[test]
 fn payee_address_types_and_stored_unusable_entries() {
     // Published vectors: ALICE/BOB (BIP 173 P2WPKH/P2WSH), BIP 350 P2TR, Bitcoin Wiki P2PKH

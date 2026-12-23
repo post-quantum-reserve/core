@@ -1242,6 +1242,9 @@ fn live_observe_spends_reconciles_5_vs_6_confirmations_across_sync_chain_confirm
         st_at_5.approvals[0].status == Status::Released,
         "5 confirmations must not void Payment 1"
     );
+    // Another transaction that spends its coin does not put Payment 1 on chain.
+    let (_, out, _) = run_bin(&["check", "--context", ctx_s, "--state", state_s, "--chain-cache", cache_s, "--psbt", p1_s], None);
+    assert!(!String::from_utf8_lossy(&out).contains("already on chain"));
 
     // Mine 1 more block -> `conflict_tx` now has 6 confirmations (`RELEASE_CONFIRMATIONS`)!
     srv.mine_block(t_base + 600, Vec::new());
@@ -1338,6 +1341,43 @@ fn live_observe_spends_reconciles_5_vs_6_confirmations_across_sync_chain_confirm
         assert_eq!((code, text.contains("already on chain")), (3, true), "{cmd}: {text}");
         assert!(!text.contains("TAMPERING"), "{cmd}: {text}");
     }
+}
+
+/// A payment on hold here that is on chain anyway, seen live and from the cache
+/// alone. A wrong amount is still refused.
+#[test]
+fn a_held_payment_that_is_on_chain_raises_no_alert_live_or_from_the_cache() {
+    let mut fx = load_one_fixture();
+    fx.ctx_no_chain["rules"]["payment_cap"] = json!(1);
+    let srv = LoopbackServer::start(seed_chain_with_funding(&fx));
+    let tmp = TempDir::new("mined_while_held");
+    let ctx = tmp.write("ctx.json", fx.ctx_no_chain.to_string().as_bytes());
+    let psbt = tmp.write("p.b64", base64_encode(&fx.psbt_witness_utxo_only).as_bytes());
+    let (state, cache) = (tmp.path.join("state.json"), tmp.path.join("chain.bin"));
+    let run = |cmd: &str, more: &[&str]| {
+        let mut args = Vec::from([cmd]);
+        for (flag, path) in [("--context", &ctx), ("--psbt", &psbt), ("--state", &state), ("--chain-cache", &cache)] {
+            args.extend([flag, path.to_str().expect("path")]);
+        }
+        args.extend(more);
+        let (code, out, err) = run_bin(&args, None);
+        (code, String::from_utf8_lossy(&out).into_owned() + &err)
+    };
+    let live = ["--electrum", srv.addr.as_str()];
+    assert_eq!(run("confirm", &live).0, 2);
+    srv.mine_block(fx.now as u32, Vec::from([fx.unsigned_tx.serialize_no_witness()]));
+    for cmd in ["check", "confirm", "release"] {
+        for chain in [&live[..], &[]] {
+            let (code, text) = run(cmd, chain);
+            assert_eq!((code, text.contains("signed another way"), text.contains("TAMPERING")), (3, true, false), "{cmd} {chain:?}: {text}");
+        }
+        let (code, text) = run(cmd, &["--intended", "recipient:1"]);
+        assert_eq!((code, text.contains("already on chain")), (4, false), "{cmd}: {text}");
+    }
+    // Never approved here, the same payment keeps the alert.
+    fs::remove_file(&state).expect("remove");
+    let (code, text) = run("check", &live);
+    assert_eq!((code, text.contains("TAMPERING")), (4, true), "{text}");
 }
 
 #[test]

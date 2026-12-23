@@ -514,15 +514,6 @@ fn decoded(bytes: &[u8]) -> Result<Psbt, Value> {
     }
 }
 
-/// The approved payment `id` is itself in a block of the last sync. Its own
-/// change then counts as used and would read as an unknown output, although
-/// nothing is wrong. Its approval is settled only at six confirmations.
-fn mined(chain: &ChainInput, id: &Txid) -> bool {
-    chain.spends.iter().any(|(_, by, _)| by == id)
-}
-
-const ON_CHAIN: &str = "This payment is already on chain. There is nothing left to sign or confirm.";
-
 /// Replace the findings that only say that another payment approved here used
 /// this one's change address (§5.3): that is no sign of a bad computer. The
 /// rest is shown as it would be with that change still the owner's.
@@ -1115,8 +1106,8 @@ impl App {
         if st.spent.contains(&p.txid) || st.approval(&p.txid).is_some_and(|a| a.status.settled()) {
             return hold("This payment is already settled or invalidated on chain. It cannot be confirmed again.");
         }
-        if st.approval(&p.txid).is_some() && mined(chain, &p.txid) {
-            return hold(ON_CHAIN);
+        if let Some(why) = st.already_on_chain(&chain.spends, &p.txid, typed.as_ref()) {
+            return hold(why);
         }
         let s = summarize(&ctx, &p, self.network());
         let relay_error = (s.decision == Decision::Matched)
@@ -1565,9 +1556,8 @@ impl App {
             Ok(e) => e,
             Err(e) => return hold(&e),
         };
-        // Not when the owner now typed something else: that is still refused.
-        if mined(chain, &p.txid) && self.state.approval(&p.txid).is_some_and(|a| a.intended == ext.intended) {
-            return hold(ON_CHAIN);
+        if let Some(why) = self.state.already_on_chain(&chain.spends, &p.txid, ext.intended.as_ref()) {
+            return hold(why);
         }
         let ctx = self.state.context(ext.clone(), &p);
         let s = summarize(&ctx, &p, n);
