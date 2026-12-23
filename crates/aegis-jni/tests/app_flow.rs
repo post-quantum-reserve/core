@@ -2133,10 +2133,10 @@ fn a_move_goes_through_the_usual_check_and_confirm() {
     assert!(s["left_behind"].is_null());
     let r = app.confirm_as(&mut m, &psbt, &c, NOW, &how, "MATCH");
     assert_eq!(r["result"], "show", "{r}");
-    // The signing page shows where it goes; a payment's page does not have it.
-    let a = &app.view(NOW, NOW - 3600)["approvals"][0];
-    assert_eq!((&a["to_self"][0]["sats"], &a["brief"]), (&Value::from(59_780), &serde_json::json!([])));
-    assert_eq!(a["to_self"][0]["address"].as_str().unwrap().replace(' ', ""), RECEIVE[2]);
+    // The signing page shows where it goes.
+    let a = &app.view(NOW, NOW - 3600)["approvals"][0]["brief"];
+    assert_eq!((&a[0]["sats"], a.as_array().unwrap().len()), (&Value::from(59_780), 1));
+    assert_eq!(a[0]["address"].as_str().unwrap().replace(' ', ""), RECEIVE[2]);
     // The Receive screen passes over the reserved address.
     assert_eq!(app.receive(&mut m, Some(&c), NOW)["index"], 3);
     // The first move holds the coin; the owner can take it back for another.
@@ -2264,7 +2264,6 @@ fn a_move_offers_only_coins_that_would_move_too() {
     let mut c = synced_wallet(NOW, &funding);
     let psbt = psbt_of(&app.build(&request(50_000, "2", false, false), &c, NOW));
     let first = app.confirm_shown(&mut m, &psbt, &c, NOW, None, Some("MATCH"))["txid"].clone();
-    assert_eq!(app.view(NOW, NOW - 3600)["approvals"][0]["to_self"], serde_json::json!([]), "a payment has its payees instead");
     let more = moving(OutPoint { txid: [8; 32], vout: 0 }, vec![], &[(30_000, R0.1)]);
     let h = history(NOW, &[&funding, &more], &[]);
     (c.txs, c.wallet) = (h.txs, h.wallet);

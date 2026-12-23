@@ -1710,7 +1710,6 @@ impl App {
                         && !st.spent.contains(&a.txid)
                         && x.and_then(|x| x.approved.as_ref()).is_some(),
                     "brief": x.map(|x| brief_json(&x.brief)),
-                    "to_self": x.map(|x| self.to_self(x)),
                 })
             }).collect::<Vec<_>>(),
         })

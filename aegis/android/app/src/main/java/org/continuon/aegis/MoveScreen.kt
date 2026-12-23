@@ -65,14 +65,3 @@ private fun MainActivity.heldBack(from: From, why: String?, held: JSONArray, rev
     button("Move those coins too") { build(from, true) }
     button("Payments and holds") { go { approvals() } }
 }
-
-/** Where an approved transfer to the owner's own wallet goes, to compare with
- * the signer's screen. A payment has none; [brief] shows its payees. */
-internal fun Ui.toSelf(approval: JSONObject?) {
-    val a = approval?.optJSONArray("to_self") ?: return
-    for (i in 0 until a.length()) {
-        val o = a.getJSONObject(i)
-        text("To yourself: ${Ui.sats(o.getLong("sats"))}", bold = true)
-        if (!o.isNull("address")) text(o.getString("address"), mono = true, size = 13f)
-    }
-}

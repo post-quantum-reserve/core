@@ -753,7 +753,6 @@ class MainActivity : Activity() {
         val list = Aegis.view().optJSONArray("approvals") ?: JSONArray()
         val approval = (0 until list.length()).map { list.getJSONObject(it) }.find { it.getString("txid") == txid }
         ui.brief(approval?.optJSONArray("brief"))
-        ui.toSelf(approval)
         // A transfer to yourself records no debit.
         approval?.getLong("debit")?.takeIf { it > 0 }?.let { ui.text("Total leaving the wallet, with the fee: ${Ui.sats(it)}") }
         val img = ImageView(this)
@@ -819,7 +818,6 @@ class MainActivity : Activity() {
             val txid = p.getString("txid")
             gap()
             brief(p.optJSONArray("brief"))
-            toSelf(p)
             // A transfer to yourself records no debit, though its fee leaves the wallet.
             val debit = p.getLong("debit").takeIf { it > 0 }?.let { "Debit ${Ui.sats(it)} · " } ?: ""
             text("${debit}confirmed ${Ui.time(p.getLong("confirmed_at"))}", size = 13f)

@@ -6,13 +6,12 @@ use std::collections::BTreeSet;
 
 use aegis_chain::exposure::addresses_to_avoid;
 use aegis_chain::payment::{build_move, Move};
-use aegis_check::address::{address, grouped};
 use aegis_check::psbt::{decode, DecodeResult};
 use aegis_check::rules::OutPoint;
 use serde_json::{json, Value};
 
 use super::{decimal, parse_intended, App, Sink, MAX_SIGNER_BYTES, R};
-use crate::codec::{hex, unhex, ChainInput, Extra};
+use crate::codec::{hex, unhex, ChainInput};
 use crate::describe;
 
 /// Whether a build request, or the instruction of a check, is for a move.
@@ -128,18 +127,5 @@ impl App {
             return Err(describe::MOVE_ADDRESS_TAKEN);
         }
         Ok(())
-    }
-
-    /// Where an approved transfer to yourself goes, for the owner to compare
-    /// with the signer's screen. Empty for a payment, whose payees
-    /// `Extra::brief` has.
-    pub(super) fn to_self(&self, x: &Extra) -> Vec<Value> {
-        let (true, DecodeResult::Ok(p)) = (x.brief.is_empty(), decode(&x.psbt)) else {
-            return Vec::new();
-        };
-        let line = |o: &aegis_check::rules::TxOut| {
-            json!({"sats": o.value, "address": address(self.network(), &o.script).map(|a| grouped(&a))})
-        };
-        p.outputs.iter().map(|o| line(&o.txout)).collect()
     }
 }
