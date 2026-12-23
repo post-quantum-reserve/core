@@ -140,17 +140,31 @@ impl U256 {
         }
         let mut quotient = U256::ZERO;
         let mut remainder = U256::ZERO;
-        for i in (0..4).rev() {
-            for bit in (0..64).rev() {
-                remainder = remainder.shl(1);
-                remainder.0[0] += (self.0[i] >> bit) & 1;
-                if let Some(reduced) = remainder.checked_sub(divisor) {
-                    remainder = reduced;
-                    quotient.0[i] += 1u64 << bit;
-                }
-            }
+        for k in (0..256).rev() {
+            (quotient, remainder) = self.div_step(divisor, k, quotient, remainder);
         }
         Some((quotient, remainder))
+    }
+
+    /// One pass of the long division in [`U256::div_rem`], for bit `k < 256` of `self`: appends
+    /// that bit to the remainder, and subtracts the divisor and sets quotient bit `k` if it fits.
+    ///
+    /// A function of its own so that Kani can prove it for every input (`div_step_is_exact`).
+    fn div_step(
+        &self,
+        divisor: &U256,
+        k: usize,
+        mut quotient: U256,
+        mut remainder: U256,
+    ) -> (U256, U256) {
+        let (limb, bit) = (k / 64, k % 64);
+        remainder = remainder.shl(1);
+        remainder.0[0] += (self.0[limb] >> bit) & 1;
+        if let Some(reduced) = remainder.checked_sub(divisor) {
+            remainder = reduced;
+            quotient.0[limb] += 1u64 << bit;
+        }
+        (quotient, remainder)
     }
 
     /// `self · 2^n mod 2^256`: bits shifted past the top are dropped, and `n >= 256` gives zero.
@@ -299,13 +313,45 @@ mod kani_proofs {
         }
     }
 
-    /// No panic or overflow for any input, and `None` only for a zero divisor.
+    /// One pass of the division loop is exact, for every input the loop can give it.
     ///
-    /// This does not check the quotient or remainder: relating them to the inputs timed out.
-    /// `block_work_never_panics_and_is_bounded` bounds some quotients, and `crates/crypto-diff`
-    /// compares both results with `ruint`.
+    /// Before the pass for bit `k`, with `m = k + 1` and `c` the quotient bit the pass sets:
+    /// - `read = floor(n / 2^m)` is the part of `n` read so far, and `read = P + r` with `r < d`;
+    /// - bits `k` and below of the quotient are zero, so it is `Q·2^m`.
+    ///
+    /// Proved here: the pass changes only bit `k` of the quotient, and afterwards
+    /// `2·read + (bit k of n) = (2P + c·d) + r'` with `r' < d`, and nothing overflows.
+    ///
+    /// By hand, not by Kani: `div_rem` starts with `read = P = Q = r = 0` and runs the pass for
+    /// `k = 255` down to 0, each on the last one's output. `P = Q·d` stays true, because
+    /// `2Q·d + c·d = (2Q + c)·d`, and `2·read + (bit k of n)` is `floor(n / 2^k)`. So it ends
+    /// with `n = q·d + r` and `r < d`, which only the true quotient and remainder satisfy.
     #[kani::proof]
-    #[kani::unwind(65)]
+    #[kani::unwind(33)]
+    fn div_step_is_exact() {
+        let (n, d, q, r) = (any_u256(), any_u256(), any_u256(), any_u256());
+        let k: u32 = kani::any();
+        kani::assume(k < 256 && !bit(&q, k));
+        // `read` stands for `floor(n / 2^m)`. It is below 2^255, because `m >= 1`.
+        let (read, p) = (any_u256(), any_u256());
+        kani::assume(!bit(&read, 255) && r < d && p.checked_add(&r) == Some(read));
+
+        let (q_next, r_next) = n.div_step(&d, k as usize, q, r);
+
+        let c = bit(&q_next, k);
+        let p_next = p.shl(1).checked_add(if c { &d } else { &U256::ZERO });
+        let sum = p_next.and_then(|p_next| p_next.checked_add(&r_next));
+        let mut read_next = read.shl(1);
+        read_next.0[0] |= bit(&n, k) as u64;
+        let mut q_expected = q;
+        q_expected.0[(k / 64) as usize] |= (c as u64) << (k % 64);
+        assert!(sum == Some(read_next) && r_next < d && q_next == q_expected);
+    }
+
+    /// No panic or overflow in the whole division for any input, and `None` only for a zero
+    /// divisor. For the result, see `div_step_is_exact`.
+    #[kani::proof]
+    #[kani::unwind(257)]
     #[kani::solver(kissat)]
     fn div_rem_never_panics() {
         let (a, b) = (any_u256(), any_u256());

@@ -97,10 +97,11 @@ mod kani_proofs {
 
     /// No panic for any target, and `None` only for zero.
     ///
-    /// Bounded: the exact value is checked only for `T >= 2^255`, where it is 1, and as "at
-    /// least 15" up to the easiest consensus target.
+    /// Bounded: this checks the value only for `T >= 2^255`, where it is 1, and as "at least 15"
+    /// up to the easiest consensus target. The exact value follows by hand from the exact
+    /// division (`div_step_is_exact` in `u256.rs`) and the formula at [`block_work`].
     #[kani::proof]
-    #[kani::unwind(65)]
+    #[kani::unwind(257)]
     #[kani::solver(kissat)]
     fn block_work_never_panics_and_is_bounded() {
         let target = U256(kani::any());

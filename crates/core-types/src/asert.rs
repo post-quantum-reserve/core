@@ -152,16 +152,25 @@ mod kani_proofs {
         }
     }
 
-    /// `compress` never panics, and in range it rounds down by less than one part in 2^15.
     #[kani::proof]
     #[kani::unwind(36)]
-    fn compress_rounds_down_to_a_canonical_target() {
+    fn compress_never_panics() {
+        let _ = compress(&U256(kani::any()));
+    }
+
+    /// `CompressCanonicalStmt` of `AsertSpec.lean`: in range, `compress` gives the greatest
+    /// canonical target that is not above its input.
+    #[kani::proof]
+    #[kani::unwind(36)]
+    fn compress_is_the_greatest_canonical_target_not_above() {
         let target = U256(kani::any());
-        let n_bits = compress(&target);
-        if target >= MIN_TARGET && target <= MAX_TARGET {
-            let lost = expand(n_bits).and_then(|rounded| target.checked_sub(&rounded));
-            assert!(matches!(lost, Some(lost) if lost <= target.shr(15)));
-        }
+        kani::assume(target >= MIN_TARGET && target <= MAX_TARGET);
+        let other: u32 = kani::any();
+        assert!(match (expand(compress(&target)), expand(other)) {
+            (Some(best), Some(other)) => best <= target && (other > target || other <= best),
+            (Some(best), None) => best <= target,
+            (None, _) => false,
+        });
     }
 
     /// No panic or overflow for any anchor, height and time, and the result is always in range.
@@ -191,7 +200,7 @@ mod kani_proofs {
     /// `n` half-lives late multiply the target by `2^n` and `n` early divide it, before clamping.
     ///
     /// Bounded: any anchor, but only the listed whole half-lives, where the cubic is exactly 1.
-    /// The cubic's values in between are checked by the Lean vectors, not here.
+    /// In between, the rounding and the cubic are checked only by the Lean vectors and `ruint`.
     #[kani::proof]
     #[kani::unwind(33)]
     fn asert_whole_half_lives_are_shifts() {
