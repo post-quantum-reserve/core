@@ -15,6 +15,7 @@ object Aegis {
     private var handle = 0L
     private lateinit var vault: Vault
     private lateinit var chain: ChainStore
+    private lateinit var server: ServerStore
     lateinit var evidence: File
         private set
 
@@ -28,6 +29,7 @@ object Aegis {
         val app = context.applicationContext
         vault = Vault(app)
         chain = ChainStore(app, vault)
+        server = ServerStore(app, vault)
         evidence = File(app.filesDir, "evidence").apply { mkdirs() }
         return reload()
     }
@@ -57,7 +59,7 @@ object Aegis {
         // After a freeze the in-memory state may not match the file: show nothing from it.
         if (!vault.ready()) return JSONObject().put("result", "error").put("error", RECOVERY)
         // Pending rule changes take effect only after both clocks pass.
-        val mtp = chain.get()?.let { runCatching { JSONObject(it).getLong("mtp") }.getOrNull() }
+        val mtp = chain.head()?.mtp
         return JSONObject(Native.appView(handle, now(), (mtp ?: 0L).coerceAtLeast(0L)))
     }
 
@@ -65,19 +67,77 @@ object Aegis {
 
     fun chainStore(): ChainStore = chain
 
-    /** Store an imported snapshot, then record its spends in the ledger at
+    /** Seconds since the last sync for the enrolled account; [Long.MAX_VALUE]
+     * if never. The bridge refuses a snapshot this calls never synced. */
+    @Synchronized
+    fun chainAge(): Long {
+        val p = if (handle == 0L) null else JSONObject(Native.appSyncPlan(handle))
+        if (p?.optString("result") == "ok") {
+            val from = chain.head()?.account
+            if (from != p.getString("account") && (from != null || synced(p))) return Long.MAX_VALUE
+        }
+        return chain.age(now())
+    }
+
+    /** Whether the plan's network takes only synced snapshots, no imports. */
+    private fun synced(p: JSONObject) = JSONObject(p.getString("plan")).getString("network") in listOf("signet", "testnet")
+
+    /** Store a synced (or, on regtest, imported) snapshot, then record its spends in the ledger at
      * once: the ledger is rollback-protected, the chain file is not, so an
      * older sealed chain copy put back later cannot hide them. */
     @Synchronized
-    fun importChain(json: String): String? {
-        chain.put(json)?.let { return it }
+    fun importChain(json: String): String? = try {
+        importChain(JSONObject(json))
+    } catch (e: org.json.JSONException) {
+        e.message ?: "not JSON"
+    }
+
+    @Synchronized
+    fun importChain(o: JSONObject): String? {
+        chain.put(o)?.let { return it }
         // While frozen the ledger cannot be written: recover() records this
         // snapshot's spends before it reports success.
         if (!ready()) return null
-        val raw = chain.get() ?: return "The imported chain state does not open."
+        val raw = chain.get() ?: return "The stored chain state does not open."
         val r = ledger { h, s -> Native.appObserve(h, s, raw, now()) }
-        return if (r.optString("result") == "ok") null else "Imported, but its spends were not recorded: " + r.optString("error")
+        return if (r.optString("result") == "ok") null else "Synced, but its spends were not recorded: " + r.optString("error")
     }
+
+    /** The enrolled account's network, also while frozen; null if none. */
+    @Synchronized
+    fun enrolledNetwork(): String? {
+        if (handle == 0L) return null
+        val p = JSONObject(Native.appSyncPlan(handle))
+        return if (p.optString("result") == "ok") JSONObject(p.getString("plan")).getString("network") else null
+    }
+
+    /** The owner's chain-source settings, or null when none (valid) are saved. */
+    @Synchronized
+    fun server(): Server? = server.get()
+
+    /** Save the chain source. Needs the owner's unlock, like any setting that
+     * decides what the phone believes (§4). */
+    @Synchronized
+    fun setServer(authed: Signature, s: Server) = server.put(authed, s)
+
+    /** What a sync needs, read together: the account, the server and the headers. */
+    class SyncJob(val plan: String, val server: Server, val headers: ByteArray?)
+
+    /** Throws with the reason when there is nothing to sync. */
+    @Synchronized
+    fun syncJob(): SyncJob {
+        check(handle != 0L) { openError ?: "Aegis is not open." }
+        val s = checkNotNull(server.get()) { "Set an Electrum server on the Chain screen first." }
+        val p = JSONObject(Native.appSyncPlan(handle))
+        check(p.optString("result") == "ok") { p.optString("error") }
+        return SyncJob(p.getString("plan"), s, server.headers())
+    }
+
+    @Synchronized
+    fun saveHeaders(b: ByteArray): Boolean = server.putHeaders(b)
+
+    @Synchronized
+    fun forgetHeaders() = server.forgetHeaders()
 
     private fun hold(reason: String) = JSONObject().put("decision", "HOLD").put("result", "refused")
         .put("error", reason).put("findings", org.json.JSONArray().put(reason))
@@ -96,14 +156,14 @@ object Aegis {
     fun release(txid: String, expected: Long): JSONObject {
         if (!ready()) return hold(RECOVERY)
         if (generation() != expected) return hold("The payment state changed. Review it again.")
-        val c = chain.get() ?: return hold("Import fresh chain state first.")
+        val c = chain.get() ?: return hold("Sync the chain first.")
         return ledger { h, s -> Native.appRelease(h, s, txid, c, now()) }
     }
 
     @Synchronized
     fun recover(authed: Signature) {
-        val raw = checkNotNull(chain.reimported) { "Import fresh chain state first." }
-        check(raw == chain.get() && Native.freshChain(raw, now())) { "Import a fresh, valid chain snapshot." }
+        val raw = checkNotNull(chain.reimported) { "Sync the chain first." }
+        check(raw == chain.get() && Native.freshChain(raw, now())) { "Sync the chain again: fresh, valid chain data is needed." }
         // The restored file may be ahead of this process's memory. Reopen
         // from it before the freeze is lifted, and keep the import until then.
         vault.recover(authed, raw) { reload() }
@@ -113,7 +173,7 @@ object Aegis {
         // put back later must not be able to hide them.
         val r = ledger { h, s -> Native.appObserve(h, s, raw, now()) }
         check(r.optString("result") == "ok") {
-            "Recovered, but the imported spends were not recorded (" + r.optString("error") + "). Import the chain state again."
+            "Recovered, but the chain's spends were not recorded (" + r.optString("error") + "). Sync the chain again."
         }
     }
 
@@ -148,8 +208,8 @@ object Aegis {
     fun check(psbt: ByteArray, intended: String): JSONObject {
         if (!ready()) return hold(RECOVERY)
         val c = chain.get() ?: return JSONObject().put("decision", "HOLD").put("findings", org.json.JSONArray().put(
-            if (chain.unreadable) "Chain state unreadable or altered. Import it again on the Chain screen."
-            else "No chain state yet. Import one on the Chain screen."))
+            if (chain.unreadable) "Chain state unreadable or altered. Sync again on the Chain screen."
+            else "No chain state yet. Sync it on the Chain screen."))
         return decided(Native.appCheck(handle, psbt, c, now(), intended))
     }
 
@@ -166,14 +226,12 @@ object Aegis {
 }
 
 /**
- * Chain state for the checker (§5.5). The debug app has no network: the
- * owner imports a chain-state JSON (see README.md for its format) produced
- * from their own node or the regtest harness. A real chain source with header
- * and Merkle checks is separate work and replaces this store.
+ * The last chain snapshot for the checker (§5.5), from the owner's Electrum
+ * server ([ChainSync]) or, on regtest, an imported JSON file (README.md).
  */
 class ChainStore(context: Context, private val vault: Vault) {
     // Sealed (see Vault.sealChain): a file-only edit fails to open and reads
-    // as no chain state, so every check holds until the owner imports again.
+    // as no chain state, so every check holds until the next sync.
     private val file = File(context.filesDir, "chain.sealed")
     var reimported: String? = null
         private set
@@ -190,7 +248,7 @@ class ChainStore(context: Context, private val vault: Vault) {
     fun get(): String? {
         if (!file.exists()) return null
         return try {
-            String(vault.openChain(AtomicFile(file).readFully()), Charsets.UTF_8).also { unreadable = false }
+            String(vault.openFile(WHAT, AtomicFile(file).readFully()), Charsets.UTF_8).also { unreadable = false }
         } catch (e: Exception) {
             unreadable = true
             null
@@ -199,40 +257,66 @@ class ChainStore(context: Context, private val vault: Vault) {
 
     /** Validate the shape, then store. Returns an error message or null. */
     fun put(json: String): String? = try {
-        val o = JSONObject(json)
+        put(JSONObject(json))
+    } catch (e: Exception) {
+        e.message ?: "not JSON"
+    }
+
+    fun put(o: JSONObject): String? = try {
         for (k in listOf("tip", "mtp", "synced_at", "highest_used", "used", "utxos", "confirmations", "txs")) {
             require(o.has(k)) { "missing $k" }
         }
         // A sync time in the future would never age out of the 24-hour limit.
         require(o.getLong("synced_at") <= Aegis.now()) { "synced_at is in the future" }
+        val json = o.toString()
         // Atomic, like the sealed file: a kill mid-write keeps the old copy.
         val a = AtomicFile(file)
         val out = a.startWrite()
         try {
-            out.write(vault.sealChain(o.toString().toByteArray(Charsets.UTF_8)))
+            out.write(vault.sealFile(WHAT, json.toByteArray(Charsets.UTF_8)))
             out.fd.sync()
             a.finishWrite(out)
             // Only an import made while frozen can authorise recovery, so a
             // snapshot imported before the freeze never counts as fresh.
-            reimported = if (vault.ready()) null else o.toString()
+            reimported = if (vault.ready()) null else json
+            head = null
         } catch (e: Exception) {
             a.failWrite(out)
             throw e
         }
         null
     } catch (e: Exception) {
-        e.message ?: "not JSON"
+        e.message ?: "not a chain snapshot"
     }
 
+    /** What the screens need of the snapshot, kept in memory so that they do
+     * not open and parse the whole file each time. Checks never use it. */
+    class Head(val tip: Long, val mtp: Long, val syncedAt: Long, val account: String?)
+
+    private var head: Pair<List<Long>, Head>? = null
+
+    /** The stored snapshot's [Head]; null if there is none or it does not open. */
+    fun head(): Head? {
+        // Reread when the file was replaced behind the app's back.
+        val stamp = listOf(file.lastModified(), file.length())
+        head?.takeIf { it.first == stamp && !unreadable }?.let { return it.second }
+        head = null
+        val o = get()?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
+        return runCatching {
+            Head(o.getLong("tip"), o.getLong("mtp"), o.getLong("synced_at"), o.optJSONObject("origin")?.getString("account"))
+        }.getOrNull()?.also { head = stamp to it }
+    }
+
+    /** Seconds since the snapshot was synced; [Long.MAX_VALUE] if there is none. */
+    fun age(now: Long): Long = head()?.let { now - it.syncedAt }?.takeIf { it >= 0 } ?: Long.MAX_VALUE
+
     fun summary(now: Long): String {
-        val j = get() ?: return if (unreadable) "Chain state unreadable or altered. Import it again." else "No chain state imported."
-        return try {
-            val o = JSONObject(j)
-            val age = now - o.getLong("synced_at")
-            "Tip ${o.getLong("tip")}, synced ${age / 60} min ago"
-        } catch (e: Exception) {
-            "Chain state unreadable. Import it again."
-        }
+        val h = head() ?: return if (unreadable || file.exists()) "Chain state unreadable or altered. Sync again." else "Chain not synced yet."
+        return "Tip ${h.tip}, synced ${(now - h.syncedAt) / 60} min ago"
+    }
+
+    private companion object {
+        const val WHAT = "aegis chain v2"
     }
 }
 

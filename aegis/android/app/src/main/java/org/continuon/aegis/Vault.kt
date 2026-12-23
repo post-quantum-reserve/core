@@ -247,27 +247,32 @@ class Vault(context: Context) {
     }
 
     /**
-     * Seal the imported chain file under its own Keystore key (no
-     * authentication), so an edit to the file on disk is refused rather than
-     * read: injected spends could otherwise void reservations (§5.2).
+     * Seal a chain-source file (the snapshot, the header store or the server
+     * settings; [what] keeps them apart) without authentication, so an edit
+     * to the file on disk is refused rather than read: injected spends could
+     * otherwise void reservations (§5.2).
+     *
+     * See [SealedFile] for the format.
      */
-    fun sealChain(plain: ByteArray): ByteArray {
-        val key = (ks.getKey(CHAIN_ALIAS, null) as? SecretKey) ?: generateKey(CHAIN_ALIAS)
-        val c = Cipher.getInstance(AES_MODE)
-        c.init(Cipher.ENCRYPT_MODE, key)
-        c.updateAAD(CHAIN_AAD)
-        check(c.iv.size == IV_LEN)
-        return c.iv + c.doFinal(plain)
+    fun sealFile(what: String, plain: ByteArray): ByteArray =
+        SealedFile.seal((ks.getKey(CHAIN_ALIAS, null) as? SecretKey) ?: generateKey(CHAIN_ALIAS), what, plain)
+
+    /** The contents of a [sealFile] file, or an exception if it was altered. */
+    fun openFile(what: String, raw: ByteArray): ByteArray =
+        SealedFile.open(checkNotNull(ks.getKey(CHAIN_ALIAS, null) as? SecretKey) { "chain key missing" }, what, raw)
+
+    /** Sign the chain-source settings with a Signature a BiometricPrompt just
+     * unlocked. The prefix keeps this apart from a config or a recovery. */
+    fun signServer(authed: Signature, doc: ByteArray): ByteArray {
+        authed.update(SERVER_TAG + doc)
+        return authed.sign()
     }
 
-    /** The chain file's contents, or an exception if it was altered. */
-    fun openChain(raw: ByteArray): ByteArray {
-        val key = checkNotNull(ks.getKey(CHAIN_ALIAS, null) as? SecretKey) { "chain key missing" }
-        require(raw.size > IV_LEN) { "chain file truncated" }
-        val c = Cipher.getInstance(AES_MODE)
-        c.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, raw, 0, IV_LEN))
-        c.updateAAD(CHAIN_AAD)
-        return c.doFinal(raw, IV_LEN, raw.size - IV_LEN)
+    fun serverSigned(doc: ByteArray, sig: ByteArray): Boolean {
+        val v = Signature.getInstance(SIG_ALG)
+        v.initVerify((ks.getCertificate(CONFIG_ALIAS) ?: return false).publicKey)
+        v.update(SERVER_TAG + doc)
+        return v.verify(sig)
     }
 
     /** A Signature for the config key, to be unlocked by a BiometricPrompt. */
@@ -333,7 +338,7 @@ class Vault(context: Context) {
         private const val FROZEN = "aegis.recovery.v1"
         private const val CONFIG_ALIAS = "aegis.config.v1"
         private const val CHAIN_ALIAS = "aegis.chain.v1"
-        private val CHAIN_AAD = "aegis chain v1".toByteArray()
+        private val SERVER_TAG = "Aegis chain server\n".toByteArray()
         private const val AES_MODE = "AES/GCM/NoPadding"
         private const val SIG_ALG = "SHA256withECDSA"
         private const val IV_LEN = 12

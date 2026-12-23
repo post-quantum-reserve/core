@@ -9,7 +9,7 @@ android {
 
     defaultConfig {
         // Debug app only: a separate application id so it never replaces a
-        // release build, and no INTERNET permission (see AndroidManifest.xml).
+        // release build.
         applicationId = "org.continuon.aegis.debug"
         minSdk = 30
         targetSdk = 35
