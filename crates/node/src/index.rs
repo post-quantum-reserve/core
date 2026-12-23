@@ -2,7 +2,7 @@
 //!
 //! An index is disposable. Everything in it can be rebuilt from the archive.
 
-use crate::archive::Position;
+use crate::archive::{Position, RecordMark};
 use crate::error::StoreError;
 use core_types::chainwork::ChainWork;
 use core_types::Hash32;
@@ -35,9 +35,9 @@ pub struct IndexState {
     pub genesis_id: Hash32,
     /// The active block that the coins belong to.
     pub tip: Hash32,
-    /// End of the last archived block that the index knows. It knows all before it too, except
-    /// repeated and unconnected ones.
-    pub archive_end: Position,
+    /// The last archived block that the index knows. It knows all before it too, and the checksum
+    /// ties it to the one archive that holds exactly these.
+    pub last_record: RecordMark,
 }
 
 /// One atomic update.
