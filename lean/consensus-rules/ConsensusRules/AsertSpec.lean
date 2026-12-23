@@ -216,6 +216,16 @@ def ExpectedNBitsCanonicalFor (target : Nat → Nat → Nat → Nat → Nat) : P
 honest header can always pass wire decode. -/
 def ExpectedNBitsCanonicalStmt : Prop := ExpectedNBitsCanonicalFor expectedTarget
 
+/-- `rule genesisNBits genesisTs parentTs h n` accepts exactly one `n_bits` per
+height `h ≥ 1`, the compressed expected target, and nothing at height 0. -/
+def NBitsValidFor (rule : Nat → Nat → Nat → Nat → Nat → Bool) : Prop :=
+  ∀ genesisNBits genesisTs parentTs h n,
+    rule genesisNBits genesisTs parentTs h n = true ↔
+      1 ≤ h ∧ n = compress (expectedTarget genesisNBits genesisTs parentTs h)
+
+/-- The §3.3 header rule accepts the required `n_bits` and no other. -/
+def NBitsValidStmt : Prop := NBitsValidFor nBitsValid
+
 /-- `next anchor heightDelta timeDelta` always lies in `[1, 2²⁵²]`. -/
 def AsertRangeFor (next : Nat → Nat → Int → Nat) : Prop :=
   ∀ anchor heightDelta timeDelta,

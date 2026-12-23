@@ -1,7 +1,9 @@
 import Lake
 open Lake DSL
 
-package «aegis-checker»
+package «aegis-checker» where
+  -- A misspelt type in a signature is an error, not a new implicit variable.
+  leanOptions := #[⟨`autoImplicit, false⟩]
 
 @[default_target]
 lean_lib AegisChecker

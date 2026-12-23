@@ -406,7 +406,7 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
 
     def test_prose_g1_lists_match_the_checker(self) -> None:
         # #191 added a G1 path to five hand-kept lists; prose lists had no parity check (Muse on f0e336c).
-        per_pkg_suffixes = ("*Spec.lean", "/lakefile.lean", "/Axioms.lean")
+        per_pkg_suffixes = ("*Spec.lean", "/lakefile.lean", "/lake-manifest.json", "/Axioms.lean")
         expected: set[str] = set()
         for g in check_review_passes.G1_GLOBS:
             for suf in per_pkg_suffixes:

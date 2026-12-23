@@ -25,6 +25,7 @@ def lockedTriples : List (Name × Name × Name) := [
   (`ConsensusRules.compress_canonical, `ConsensusRules.CompressCanonicalStmt, `ConsensusRules.AsertSpec),
   (`ConsensusRules.compress_monotone, `ConsensusRules.CompressMonotoneStmt, `ConsensusRules.AsertSpec),
   (`ConsensusRules.expected_nbits_canonical, `ConsensusRules.ExpectedNBitsCanonicalStmt, `ConsensusRules.AsertSpec),
+  (`ConsensusRules.nbits_valid, `ConsensusRules.NBitsValidStmt, `ConsensusRules.AsertSpec),
   (`ConsensusRules.asert_range, `ConsensusRules.AsertRangeStmt, `ConsensusRules.AsertSpec),
   (`ConsensusRules.asert_schedule_fixed_point, `ConsensusRules.AsertScheduleFixedPointStmt, `ConsensusRules.AsertSpec),
   (`ConsensusRules.asert_half_life, `ConsensusRules.AsertHalfLifeStmt, `ConsensusRules.AsertSpec),
@@ -38,6 +39,12 @@ def lockedTriples : List (Name × Name × Name) := [
 definition (`AsertRangeFor asertNextTarget`), each with the reason it needs no
 refutation. Empty: every locked statement here has that shape. -/
 def exemptFromRefutation : List (Name × String) := []
+
+/-- Definitions in a locked module that no locked statement mentions, directly or
+through other definitions, each with a reason. Nothing is proved about them. -/
+def unclaimedDefinitions : List (Name × String) := [
+  (`ConsensusRules.MIN_NBITS, "encodes MIN_TARGET; used by the proofs and vectors only"),
+  (`ConsensusRules.MAX_NBITS, "encodes MAX_TARGET; used by the proofs and vectors only")]
 
 /-- The predicate, its universe levels and its one argument, for `P c`. Only a
 single explicit argument counts: with more, a refutation could vary another
@@ -125,6 +132,32 @@ private def stmts : List (Name × Option Expr) :=
   [mkNot (mkApp (cP `P) (cP `broken))]).length == 2
 end SelfTest
 
+/-- Every constant that the constants in `todo` mention, directly or not. -/
+partial def reachable (env : Environment) : List Name → NameSet → NameSet
+  | [], seen => seen
+  | n :: todo, seen =>
+    if seen.contains n then reachable env todo seen
+    else
+      let used := match env.find? n with
+        | some (.inductInfo i) => i.type.getUsedConstants.toList ++ i.ctors
+        | some c => c.type.getUsedConstants.toList ++
+            (c.value? (allowOpaque := true)).elim [] (·.getUsedConstants.toList)
+        | none => []
+      reachable env (used ++ todo) (seen.insert n)
+
+/-- Whether Lean generated `n`: a projection, a recursor or helper of an inductive
+type, an unnamed instance, or a `notation`. -/
+def isGenerated (env : Environment) (c : ConstantInfo) : Bool :=
+  let n := c.name
+  let last := (n.components.getLastD .anonymous).toString
+  let ofInductive := match env.find? n.getPrefix with
+    | some (.inductInfo _) | some (.ctorInfo _) => true
+    | _ => false
+  n.isInternal || env.isProjectionFn n || n.components.any (·.toString.startsWith "inst") ||
+    c.type.isConstOf ``ParserDescr || c.type.isConstOf ``TrailingParserDescr ||
+    (ofInductive && ["casesOn", "recOn", "below", "brecOn", "noConfusion", "noConfusionType",
+      "ctorIdx", "toCtorIdx", "ofNat", "ctorElim", "ctorElimType", "elim"].contains last)
+
 /-- A pure environment-only monad, so `collectAxioms` runs without elaborating anything. -/
 abbrev EnvM := StateM Environment
 
@@ -161,6 +194,32 @@ def main : IO UInt32 := do
   -- Every `*Spec` module that was built, so a new one cannot be left out of the table.
   let specModules := (lockedTriples.map (·.2.2) ++ env.header.moduleNames.toList.filter fun m =>
     m.getRoot == `ConsensusRules && m.toString.endsWith "Spec").eraseDups
+  -- What a spec module may declare: nothing the kernel cannot unfold (`opaque`, `partial`)
+  -- and nothing that runs as other code (`unsafe`, `@[extern]`, `@[implemented_by]`), because
+  -- the proofs or the exported vectors would then be about something else. And every
+  -- definition is mentioned by some locked statement, or listed with a reason.
+  let claimed := reachable env (lockedTriples.map (·.2.1)) {}
+  let mut unclaimed := []
+  for specMod in specModules do
+    let some idx := env.getModuleIdx? specMod | continue
+    for n in env.header.moduleData[idx.toNat]!.constNames do
+      let some c := env.find? n | continue
+      if c matches .thmInfo _ | .ctorInfo _ | .recInfo _ then continue
+      let generatedCtorIdx := n.components.any (·.toString == "ctorIdx")
+      if !generatedCtorIdx && (c matches .opaqueInfo _ || c.isUnsafe || isExtern env n
+          || (Compiler.getImplementedBy? env n).isSome) then
+        IO.eprintln s!"{n}: a spec module cannot use opaque, partial, unsafe, @[extern] or @[implemented_by]"
+        failed := true
+      else if !claimed.contains n && !isGenerated env c then
+        unclaimed := n :: unclaimed
+  for n in unclaimed do
+    unless unclaimedDefinitions.any (·.1 == n) do
+      IO.eprintln s!"{n}: no locked statement mentions it; add one or list it in unclaimedDefinitions with a reason"
+      failed := true
+  for (n, r) in unclaimedDefinitions do
+    unless unclaimed.contains n && !r.all Char.isWhitespace do
+      IO.eprintln s!"{n}: listed in unclaimedDefinitions without a reason, or a locked statement mentions it"
+      failed := true
   -- Every exemption names a locked statement and gives a reason.
   for (s, r) in exemptFromRefutation do
     unless lockedTriples.any (·.2.1 == s) do
@@ -175,7 +234,7 @@ def main : IO UInt32 := do
     match env.getModuleIdx? specMod with
     | some idx =>
       for n in env.header.moduleData[idx.toNat]!.constNames do
-        let closedProp := (env.find? n).any fun c => c matches .defnInfo _ && c.type == .sort .zero
+        let closedProp := (env.find? n).any fun c => !(c matches .thmInfo _) && c.type == .sort .zero
         if (closedProp || (n.components.getLastD .anonymous).toString.endsWith "Stmt")
             && !lockedTriples.any (·.2.1 == n) then
           IO.eprintln s!"{n}: declared in {specMod} but missing from lockedTriples"

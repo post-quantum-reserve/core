@@ -38,7 +38,8 @@ CATEGORY_GLOBS = [
     "scripts/lesson_id.py", "scripts/check_review_passes.py", "scripts/check_learning_rollout.py",
     "scripts/review_package.py", "scripts/openrouter_review.py", "scripts/public_api.py",
     "scripts/check_gradle_licences.py", "aegis/android/gradle-licences.json", "rfcs/*",
-    "*Spec.lean", "lean/*/Axiom*.lean", "lean/*/lakefile.lean", "lean/consensus-registry.yaml",
+    "*Spec.lean", "lean/*/Axiom*.lean", "lean/*/lakefile.lean",
+    "lean/*/lake-manifest.json", "lean/consensus-registry.yaml",
 ]
 CATEGORY_LABEL = "multi-pass-review"
 
@@ -50,20 +51,25 @@ G1_GLOBS = [
     ".github/workflows/*",
     "lean/monetary-invariants/*Spec.lean",
     "lean/monetary-invariants/lakefile.lean",
+    "lean/monetary-invariants/lake-manifest.json",
     "lean/monetary-invariants/Axioms.lean",
     "lean/mersenne31/*Spec.lean",
     "lean/mersenne31/lakefile.lean",
+    "lean/mersenne31/lake-manifest.json",
     "lean/mersenne31/Axioms.lean",
     "lean/domain-merkle/*Spec.lean",
     "lean/domain-merkle/lakefile.lean",
+    "lean/domain-merkle/lake-manifest.json",
     "lean/domain-merkle/Axioms.lean",
     "lean/wire-codec/*Spec.lean",
     "lean/wire-codec/lakefile.lean",
+    "lean/wire-codec/lake-manifest.json",
     "lean/wire-codec/Axioms.lean",
     # Package-wide, plus the lakefile: Lake decides which file supplies the module
     # AegisChecker.RulesSpec, so a srcDir change could otherwise swap in an unlocked copy.
     "lean/aegis-checker/*Spec.lean",
     "lean/aegis-checker/lakefile.lean",
+    "lean/aegis-checker/lake-manifest.json",
     # Axioms.lean is what binds each locked theorem's type to its *Stmt; unlocked, it could
     # be weakened together with RulesProofs.lean. AxiomCheck.lean stays editable: Axioms.lean
     # itself requires every locked theorem to be listed there.
@@ -71,6 +77,7 @@ G1_GLOBS = [
     # Same package-wide lock for the #114 consensus-rule specs (lean/consensus-rules).
     "lean/consensus-rules/*Spec.lean",
     "lean/consensus-rules/lakefile.lean",
+    "lean/consensus-rules/lake-manifest.json",
     "lean/consensus-rules/Axioms.lean",
 ]
 

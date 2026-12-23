@@ -27,6 +27,13 @@ REQUIRED_BOUND_PACKAGES = frozenset({
 # test.
 PENDING_BOUND_PACKAGES: frozenset[str] = frozenset()
 
+# Packages with locked statements that do not carry the shared copy of the refutation check,
+# each with the reason. Every other one must.
+OWN_REFUTATION_CHECK = {
+    "aegis-checker": "has an older copy that also lists the allowed definitions (#320)",
+    "monetary-invariants": "no refutation check yet (#294)",
+}
+
 
 def strip_lean_comments(src: str) -> str:
     no_blocks = re.sub(r"/-.*?-/", "", src, flags=re.DOTALL)
@@ -102,6 +109,17 @@ def parse_axioms_triples(axioms_src: str) -> list[tuple[str, str, str]]:
     return [(thm, stmt, spec_mod) for thm, stmt in pairs]
 
 
+def locked_spec_files() -> dict[str, list[str]]:
+    """The locked spec files of each package that has any, from formalization.yaml."""
+    inventory = read_text("lean/formalization.yaml").split("\npackages:\n", 1)[1]
+    found = {}
+    for block in inventory.split("  - name: ")[1:]:
+        section = re.search(r"(?m)^    locked_spec_files:\n((?:      - \S+\n)+)", block)
+        if section:
+            found[block.splitlines()[0].strip()] = re.findall(r"- (\S+)", section[1])
+    return found
+
+
 class G2StmtBindingTests(unittest.TestCase):
     def test_formalization_locked_statements_match_axioms_bindings(self) -> None:
         inventory = read_text("lean/formalization.yaml").split("\npackages:\n", 1)[1]
@@ -141,26 +159,51 @@ class G2StmtBindingTests(unittest.TestCase):
         differ only in names, so a fix to one cannot miss the others."""
         def shared(pkg: str, lib: str) -> str:
             code = strip_lean_comments(read_text(f"lean/{pkg}/Axioms.lean"))
-            table = code.index("def lockedTriples")
-            code = code[:table] + code[code.index("]\n", table):]
+            for table in ("lockedTriples", "exemptFromRefutation", "unclaimedDefinitions"):
+                code, found = re.subn(rf"(?s)(def {table} : [^\n]*? := )\[.*?\]\n", r"\1[]\n", code)
+                self.assertEqual(found, 1, f"{pkg}: {table}")
             return code.replace(pkg, "PKG").replace(lib, "LIB")
 
         reference = shared("consensus-rules", "ConsensusRules")
         self.assertIn("refutationErrors inSpec exemptFromRefutation", reference)
-        for pkg, lib in (("domain-merkle", "DomainMerkle"), ("mersenne31", "Mersenne31")):
+        packages = locked_spec_files()
+        self.assertLessEqual(set(OWN_REFUTATION_CHECK), set(packages))
+        for pkg in sorted(set(packages) - set(OWN_REFUTATION_CHECK)):
             with self.subTest(package=pkg):
+                lib = packages[pkg][0].removeprefix(f"lean/{pkg}/").split("/")[0]
                 self.assertEqual(shared(pkg, lib), reference)
 
+    def test_every_spec_file_is_locked_and_bound(self) -> None:
+        """G2 sees only what the library root imports, so compare the files on disk too."""
+        packages = locked_spec_files()
+        self.assertLessEqual(REQUIRED_BOUND_PACKAGES, set(packages))
+        for folder in sorted((ROOT / "lean").iterdir()):
+            files = {path.relative_to(ROOT).as_posix() for path in folder.rglob("*Spec.lean")
+                     if ".lake" not in path.parts}
+            with self.subTest(package=folder.name):
+                self.assertEqual(files, set(packages.get(folder.name, [])))
+                if files:
+                    bound = {module for _, _, module in
+                             parse_axioms_triples(read_text(f"lean/{folder.name}/Axioms.lean"))}
+                    self.assertEqual({spec_module_for_file(f"lean/{folder.name}", f) for f in files}, bound)
+
+    def test_auto_implicit_is_off(self) -> None:
+        # Lean's default turns a misspelt type in a signature into a new implicit variable.
+        for lakefile in sorted((ROOT / "lean").glob("*/lakefile.lean")):
+            with self.subTest(package=lakefile.parent.name):
+                self.assertIn("leanOptions := #[⟨`autoImplicit, false⟩]",
+                              strip_lean_comments(lakefile.read_text(encoding="utf-8")))
+
     def test_every_package_with_locked_statements_is_g1_locked(self) -> None:
-        # Unlocked, the lakefile can point a locked module at another file, and Axioms.lean
-        # can drop the binding it enforces (#266).
+        # Unlocked, the lakefile or the manifest can point a locked module at another file, and
+        # Axioms.lean can drop the binding it enforces (#266).
         workflow = read_text(".github/workflows/ci-gates.yml")
         case = re.search(r'case "\$file" in\n\s+(\S+)\)\n', workflow)
         self.assertIsNotNone(case)
         locked = set(case[1].split("|"))
         self.assertEqual(locked, set(check_review_passes.G1_GLOBS))
-        for pkg in REQUIRED_BOUND_PACKAGES:
-            for name in ("*Spec.lean", "lakefile.lean", "Axioms.lean"):
+        for pkg in locked_spec_files():
+            for name in ("*Spec.lean", "lakefile.lean", "lake-manifest.json", "Axioms.lean"):
                 self.assertIn(f"lean/{pkg}/{name}", locked)
 
     def test_weakened_proof_theorems_fail_g2_axioms(self) -> None:

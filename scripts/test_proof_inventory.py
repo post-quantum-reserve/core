@@ -229,7 +229,7 @@ class ProofInventoryTests(unittest.TestCase):
         ):
             self.assertIn(f"lake exe {exe}", workflow)
             self.assertIn(f"diff -u {vec_file}", workflow)
-        self.assertIn("lean/aegis-checker/*Spec.lean|lean/aegis-checker/lakefile.lean|lean/aegis-checker/Axioms.lean", workflow)
+        self.assertIn("lean/aegis-checker/*Spec.lean|lean/aegis-checker/lakefile.lean|lean/aegis-checker/lake-manifest.json|lean/aegis-checker/Axioms.lean", workflow)
 
     def test_aegis_checker_axioms_rejects_weakened_theorem_type(self):
         import shutil
@@ -300,7 +300,7 @@ class ProofInventoryTests(unittest.TestCase):
         for path in vector_files(section):
             self.assertIn(f"diff -u {path}", workflow)
         self.assertIn("lean/consensus-rules/*Spec.lean|lean/consensus-rules/lakefile.lean|"
-                      "lean/consensus-rules/Axioms.lean", workflow)
+                      "lean/consensus-rules/lake-manifest.json|lean/consensus-rules/Axioms.lean", workflow)
 
     def test_consensus_rules_axioms_rejects_weakened_theorem_type(self):
         import shutil
@@ -455,7 +455,7 @@ class ProofInventoryTests(unittest.TestCase):
             self.assertEqual(result.stderr.count("no audited theorem proves"), len(locked), result.stderr)
             check.write_text(original, encoding="utf-8")
 
-            # One tree with four mistakes, each of which must be reported. The first three are
+            # One tree with several mistakes, each of which must be reported. The first three are
             # locked statements with no entry in Axioms.lean: one in a new spec module, and two in
             # a listed one, of which one is not named *Stmt. The last has an entry, but it is
             # declared in the unlocked proof file, with an unlocked predicate.
@@ -474,7 +474,12 @@ class ProofInventoryTests(unittest.TestCase):
             edit("ConsensusRules.lean", ("import ConsensusRules.AsertSpec\n",
                                          "import ConsensusRules.AsertSpec\nimport ConsensusRules.UnlistedSpec\n"))
             edit("ConsensusRules/AsertSpec.lean",
-                 (end, "\ndef UnlistedStmt : Prop := 1 = 2\ndef UnlistedClaim : Prop := 1 = 2\n" + end))
+                 (end, "\ndef UnlistedStmt : Prop := 1 = 2\ndef UnlistedClaim : Prop := 1 = 2\n"
+                       "structure UnlistedStructure : Prop where\n  wrong : 1 = 2\n"
+                       "def unclaimed : Nat := 1\nopaque hidden : Nat\n"
+                       "partial def looping (n : Nat) : Nat := looping n\n"
+                       "@[extern \"other\"] def foreign (n : Nat) : Nat := n\n"
+                       "@[implemented_by unclaimed] def replaced : Nat := 2\n" + end))
             edit("ConsensusRules/AsertProofs.lean",
                  (end, "\ndef WeakFor (f : Nat → Nat) : Prop := f 0 = compress 0\n"
                        "def WeakStmt : Prop := WeakFor compress\ntheorem weak : WeakStmt := rfl\n" + end))
@@ -489,6 +494,12 @@ class ProofInventoryTests(unittest.TestCase):
                 "NewModuleStmt: declared in ConsensusRules.UnlistedSpec but missing from lockedTriples",
                 "UnlistedStmt: declared in ConsensusRules.AsertSpec but missing from lockedTriples",
                 "UnlistedClaim: declared in ConsensusRules.AsertSpec but missing from lockedTriples",
+                "UnlistedStructure: declared in ConsensusRules.AsertSpec but missing from lockedTriples",
+                "unclaimed: no locked statement mentions it",
+                "hidden: a spec module cannot use",
+                "looping: a spec module cannot use",
+                "foreign: a spec module cannot use",
+                "replaced: a spec module cannot use",
                 "WeakStmt: not declared in ConsensusRules.AsertSpec",
                 "WeakStmt: not a locked predicate applied to one locked definition",
             ):
