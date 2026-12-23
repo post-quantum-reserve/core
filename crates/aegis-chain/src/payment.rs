@@ -13,7 +13,8 @@
 //! Coinbase outputs need 100 confirmations. Coins that an earlier approval
 //! still in force would spend are left alone unless the owner asks for them,
 //! because spending them would cancel that payment. An address holding such a
-//! coin comes after every other, so it is used only when it is needed.
+//! coin, or a coinbase coin that cannot be spent yet, comes after the others.
+//! It can still go first when a limit stops the others being spent whole.
 //!
 //! **How many.** Every such coin on an address or none, so that none stays
 //! behind a key this payment exposes (§4.6):
@@ -25,8 +26,8 @@
 //!    signer can receive) rules both out, the largest coins that fit and cover
 //!    the payment, plus as many others on the same addresses as fit.
 //!
-//! Coins that step 3 or an earlier approval leaves on an address are shown in
-//! the summary.
+//! Coins left on an address by step 3, by an earlier approval or because they
+//! cannot be spent yet are shown in the summary.
 //!
 //! The search is not exhaustive: close to a limit it can refuse a payment that
 //! some other mix of coins would allow. It never exceeds a limit to avoid that.
@@ -62,7 +63,8 @@ pub struct Payment {
     /// Fee rate in satoshis per 1,000 virtual bytes (1 sat/vB is 1,000).
     pub sat_per_kvb: u64,
     /// Also use coins that an earlier approval still in force would spend.
-    /// If this payment confirms, that one no longer can.
+    /// If this payment confirms, that one no longer can. Set it only after a
+    /// build without it fails, or it may cancel a payment needlessly.
     pub use_committed: bool,
     /// The most bytes the PSBT shown to the signer may take. For P2WPKH it
     /// carries the whole previous transaction of every input (§3.1), so coins
@@ -254,7 +256,7 @@ struct Usable<'a> {
     /// Value left out because an earlier approval would spend it.
     held_back: Amount,
     /// Addresses with a coin that an earlier approval would spend, whether
-    /// left out or not.
+    /// left out or not, or with a coinbase coin that cannot be spent yet.
     promised: BTreeSet<&'a [u8]>,
 }
 
@@ -285,9 +287,7 @@ fn usable<'a>(
             t.tx.inputs
                 .iter()
                 .any(|i| i.prevout.txid == [0; 32] && i.prevout.vout == u32::MAX);
-        if coinbase && confirmations < COINBASE_MATURITY {
-            continue;
-        }
+        let immature = coinbase && confirmations < COINBASE_MATURITY;
         let prev_bytes = t.tx.serialize_no_witness().len() as u64;
         for (vout, out) in (0u32..).zip(&t.tx.outputs) {
             let outpoint = OutPoint { txid: t.txid, vout };
@@ -295,6 +295,10 @@ fn usable<'a>(
                 || spent.contains(&outpoint)
                 || !terms.worthwhile(out.value)
             {
+                continue;
+            }
+            if immature {
+                found.promised.insert(&out.script);
                 continue;
             }
             if committed.contains(&outpoint) {

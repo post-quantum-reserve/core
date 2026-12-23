@@ -171,6 +171,18 @@ class G2StmtBindingTests(unittest.TestCase):
                 "Mersenne31.field_identity_inverse: type True is not the locked "
                 "Mersenne31.FieldIdentityInverseStmt",
             ),
+            # A statement outside RulesSpec: the audit covers all four locked modules.
+            (
+                "aegis-checker",
+                "AegisChecker/ApprovalProofs.lean",
+                [(
+                    "theorem transition_safety : TransitionSafetyStmt := by",
+                    "theorem transition_safety : True := trivial\n"
+                    "private theorem transition_safety_orig : TransitionSafetyStmt := by",
+                )],
+                "Aegis.Approval.transition_safety: type True is not the locked "
+                "Aegis.Approval.TransitionSafetyStmt",
+            ),
             # domain-merkle's PaddingStmt takes the hash as a parameter, so it is
             # checked by matchesLockedStmt; exercise its parameter-specific cases.
             (
@@ -210,7 +222,9 @@ class G2StmtBindingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             tmp_lean = Path(tmp) / "lean"
             tmp_lean.mkdir()
-            for dep in ("CoreLemmas", "monetary-invariants", "mersenne31", "domain-merkle"):
+            for dep in (
+                "CoreLemmas", "monetary-invariants", "mersenne31", "domain-merkle", "aegis-checker",
+            ):
                 shutil.copytree(
                     ROOT / "lean" / dep,
                     tmp_lean / dep,
