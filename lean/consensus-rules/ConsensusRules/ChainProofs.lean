@@ -213,48 +213,48 @@ theorem work_fits : WorkFitsStmt := by
 /-! ## Fork choice -/
 
 theorem fork_choice_iff : ForkChoiceIffStmt := by
-  intro candidates c
+  intro Header _ nBits candidates c
   simp [forkChoiceAllows, outworks]
 
 theorem fork_choice_step : ForkChoiceStepStmt := by
-  intro known c d hc
-  obtain ⟨hm, hmax⟩ := (fork_choice_iff known c).mp hc
+  intro Header _ nBits known c d hc
+  obtain ⟨hm, hmax⟩ := (fork_choice_iff Header nBits known c).mp hc
   constructor
   · intro ho
-    have hlt : tipWork c < tipWork d := by simpa [outworks] using ho
+    have hlt : tipWork (c.map nBits) < tipWork (d.map nBits) := by simpa [outworks] using ho
     constructor
-    · refine (fork_choice_iff _ _).mpr ⟨by simp, fun e he => ?_⟩
+    · refine (fork_choice_iff _ _ _ _).mpr ⟨by simp, fun e he => ?_⟩
       rcases List.mem_cons.mp he with rfl | he
       · exact Nat.le_refl _
       · exact Nat.le_trans (hmax e he) (Nat.le_of_lt hlt)
     · refine Bool.eq_false_iff.mpr fun h => ?_
-      exact absurd (((fork_choice_iff _ _).mp h).2 d (by simp)) (Nat.not_le.mpr hlt)
+      exact absurd (((fork_choice_iff _ _ _ _).mp h).2 d (by simp)) (Nat.not_le.mpr hlt)
   · intro ho
-    have hle : tipWork d ≤ tipWork c := by simpa [outworks] using ho
-    refine (fork_choice_iff _ _).mpr ⟨by simp [hm], fun e he => ?_⟩
+    have hle : tipWork (d.map nBits) ≤ tipWork (c.map nBits) := by simpa [outworks] using ho
+    refine (fork_choice_iff _ _ _ _).mpr ⟨by simp [hm], fun e he => ?_⟩
     rcases List.mem_cons.mp he with rfl | he
     · exact hle
     · exact hmax e he
 
 theorem fork_choice_exists : ForkChoiceExistsStmt := by
-  intro candidates
+  intro Header _ nBits candidates
   induction candidates with
   | nil => intro h; exact absurd rfl h
   | cons d known ih =>
     intro _
     by_cases hk : known = []
     · subst hk
-      exact ⟨d, (fork_choice_iff _ _).mpr ⟨by simp, by simp⟩⟩
+      exact ⟨d, (fork_choice_iff _ _ _ _).mpr ⟨by simp, by simp⟩⟩
     · obtain ⟨c, hc⟩ := ih hk
-      have hs := fork_choice_step known c d hc
-      cases ho : outworks d c with
+      have hs := fork_choice_step Header nBits known c d hc
+      cases ho : outworks (d.map nBits) (c.map nBits) with
       | true => exact ⟨d, (hs.1 ho).1⟩
       | false => exact ⟨c, hs.2 ho⟩
 
 theorem fork_choice_agreement : ForkChoiceAgreementStmt := by
-  intro k₁ k₂ c₁ c₂ hk h₁ h₂
-  obtain ⟨m₁, b₁⟩ := (fork_choice_iff _ _).mp h₁
-  obtain ⟨m₂, b₂⟩ := (fork_choice_iff _ _).mp h₂
+  intro Header _ nBits k₁ k₂ c₁ c₂ hk h₁ h₂
+  obtain ⟨m₁, b₁⟩ := (fork_choice_iff _ _ _ _).mp h₁
+  obtain ⟨m₂, b₂⟩ := (fork_choice_iff _ _ _ _).mp h₂
   exact Nat.le_antisymm (b₂ _ ((hk _).mp m₁)) (b₁ _ ((hk _).mpr m₂))
 
 theorem fork_from_ancestor : ForkFromAncestorStmt := by
@@ -369,12 +369,13 @@ theorem work_fits_refutes : ¬ WorkFitsFor segmentWork := by
 
 /-- Allows only a candidate that beats every other listed one, so a tie leaves
 no choice. -/
-def allowsStrictOnly (candidates : List (List Nat)) (c : List Nat) : Bool :=
-  candidates.contains c && candidates.all fun d => d == c || outworks c d
+def allowsStrictOnly (Header : Type) [DecidableEq Header] (nBits : Header → Nat)
+    (candidates : List (List Header)) (c : List Header) : Bool :=
+  candidates.contains c && candidates.all fun d => d == c || outworks (c.map nBits) (d.map nBits)
 
 theorem fork_choice_exists_refutes : ¬ ForkChoiceExistsFor allowsStrictOnly := by
   intro h
-  obtain ⟨c, hc⟩ := h [[MAX_NBITS, MIN_NBITS, MAX_NBITS], [MAX_NBITS, MAX_NBITS, MIN_NBITS]]
+  obtain ⟨c, hc⟩ := h Nat id [[MAX_NBITS, MIN_NBITS, MAX_NBITS], [MAX_NBITS, MAX_NBITS, MIN_NBITS]]
     (by decide)
   have hm : c = [MAX_NBITS, MIN_NBITS, MAX_NBITS] ∨ c = [MAX_NBITS, MAX_NBITS, MIN_NBITS] := by
     simp only [allowsStrictOnly, Bool.and_eq_true, List.contains_iff_mem] at hc
@@ -384,23 +385,36 @@ theorem fork_choice_exists_refutes : ¬ ForkChoiceExistsFor allowsStrictOnly := 
   · exact absurd hc (by decide +kernel)
 
 /-- Longest chain instead of most work. -/
-def allowsLongest (candidates : List (List Nat)) (c : List Nat) : Bool :=
+def allowsLongest (Header : Type) [DecidableEq Header] (_ : Header → Nat)
+    (candidates : List (List Header)) (c : List Header) : Bool :=
   candidates.contains c && candidates.all fun d => decide (d.length ≤ c.length)
 
 theorem fork_choice_iff_refutes : ¬ ForkChoiceIffFor allowsLongest := by
   intro h
-  exact absurd ((h [[MAX_NBITS, MAX_NBITS], [MAX_NBITS, MIN_NBITS]] [MAX_NBITS, MAX_NBITS]).mp
+  exact absurd ((h Nat id [[MAX_NBITS, MAX_NBITS], [MAX_NBITS, MIN_NBITS]] [MAX_NBITS, MAX_NBITS]).mp
     (by decide +kernel)).2 (by decide +kernel)
+
+/-- Identifies a chain by its `n_bits` list. -/
+def allowsByNBits (Header : Type) [DecidableEq Header] (nBits : Header → Nat)
+    (candidates : List (List Header)) (c : List Header) : Bool :=
+  forkChoiceAllows Nat id (candidates.map (·.map nBits)) (c.map nBits)
+
+/-- That rule allows a sibling the node has never seen. Headers here are
+`(n_bits, id)`. -/
+theorem fork_choice_by_nbits_refutes : ¬ ForkChoiceIffFor allowsByNBits := by
+  intro h
+  exact absurd ((h (Nat × Nat) Prod.fst [[(MAX_NBITS, 0), (MAX_NBITS, 1)]]
+    [(MAX_NBITS, 0), (MAX_NBITS, 2)]).mp (by decide +kernel)).1 (by decide)
 
 theorem fork_choice_agreement_refutes : ¬ ForkChoiceAgreementFor allowsLongest := by
   intro h
-  exact absurd (h [[MAX_NBITS, MAX_NBITS], [MAX_NBITS, MIN_NBITS]] _ [MAX_NBITS, MAX_NBITS]
+  exact absurd (h Nat id [[MAX_NBITS, MAX_NBITS], [MAX_NBITS, MIN_NBITS]] _ [MAX_NBITS, MAX_NBITS]
     [MAX_NBITS, MIN_NBITS] (fun _ => Iff.rfl) (by decide +kernel) (by decide +kernel))
     (by decide +kernel)
 
 theorem fork_choice_step_refutes : ¬ ForkChoiceStepFor allowsLongest := by
   intro h
-  exact absurd ((h [[MAX_NBITS, MAX_NBITS, MAX_NBITS]] [MAX_NBITS, MAX_NBITS, MAX_NBITS]
+  exact absurd ((h Nat id [[MAX_NBITS, MAX_NBITS, MAX_NBITS]] [MAX_NBITS, MAX_NBITS, MAX_NBITS]
     [MAX_NBITS, MIN_NBITS] (by decide +kernel)).1 (by decide +kernel)).1 (by decide +kernel)
 
 /-- The longer chain wins. -/
@@ -553,31 +567,51 @@ theorem work_fits_needs_canonical :
   exact absurd this (by decide +kernel)
 
 /-- `ForkChoiceExistsStmt` needs a candidate. -/
-theorem fork_choice_needs_candidate : ¬ ∃ c, forkChoiceAllows [] c = true := by
+theorem fork_choice_needs_candidate : ¬ ∃ c, forkChoiceAllows Nat id [] c = true := by
   rintro ⟨c, h⟩
   simp [forkChoiceAllows] at h
 
-/-- Fork choice is by work, not length: one block at target `2²⁴⁸` beats two at
-`2²⁵²`. Both chains share genesis. -/
+/-- A chain of `(n_bits, timestamp)` headers that passes every rule of
+`AsertSpec.lean`, so the two witnesses below are about reachable chains. -/
+def asertChainValid (hs : List (Nat × Nat)) : Bool :=
+  let ts := hs.map Prod.snd
+  let genesis := hs.headD (0, 0)
+  hs.all (fun hdr => canonicalNBits hdr.1) && timestampsValid ts &&
+    (List.range hs.length).all fun h =>
+      h == 0 || nBitsValid genesis.1 genesis.2 (parentTimestamp (ts.take h)) h (hs.getD h (0, 0)).1
+
+/-- Fork choice is by work, not length. Both chains share genesis at target
+`2²⁵¹`. The long one's blocks come a half-life apart, so its later targets are
+`2²⁵²`: three blocks worth `31 + 15 + 15` lose to two worth `31 + 31`. -/
 theorem heaviest_is_not_longest :
-    let long := [MAX_NBITS, MAX_NBITS, MAX_NBITS]
-    let short := [MAX_NBITS, 0x20010000]
-    canonicalNBits 0x20010000 = true ∧ forkChoiceAllows [long, short] short = true ∧
-      forkChoiceAllows [long, short] long = false := by
+    let g := (0x20080000, 0)
+    let long := [g, (0x20080000, 172920), (MAX_NBITS, 345840), (MAX_NBITS, 345960)]
+    let short := [g, (0x20080000, 120), (0x20080000, 240)]
+    asertChainValid long = true ∧ asertChainValid short = true ∧
+      forkChoiceAllows _ Prod.fst [long, short] short = true ∧
+      forkChoiceAllows _ Prod.fst [long, short] long = false := by
   decide +kernel
 
-/-- Ties between different chains happen, and either is allowed, so agreement
+/-- Two valid children of one parent tie, and either is allowed, so agreement
 is on work and not on the chain itself. -/
 theorem fork_choice_tie :
-    let a := [MAX_NBITS, MAX_NBITS, 0x20010000]
-    let b := [MAX_NBITS, 0x20010000, MAX_NBITS]
-    a ≠ b ∧ forkChoiceAllows [a, b] a = true ∧ forkChoiceAllows [a, b] b = true := by
+    let a := [(MAX_NBITS, 0), (MAX_NBITS, 120)]
+    let b := [(MAX_NBITS, 0), (MAX_NBITS, 121)]
+    a ≠ b ∧ asertChainValid a = true ∧ asertChainValid b = true ∧
+      forkChoiceAllows _ Prod.fst [a, b] a = true ∧
+      forkChoiceAllows _ Prod.fst [a, b] b = true := by
+  decide +kernel
+
+/-- Proof of work relies on canonical `n_bits`: with exponent byte 34 the target
+is above `2²⁵⁶` and the largest digest passes. -/
+theorem pow_needs_canonical :
+    canonicalNBits 0x227fffff = false ∧ powValid (List.replicate 32 255) 0x227fffff = true := by
   decide +kernel
 
 /-- `ForkChoiceAgreementStmt` needs the nodes to know the same chains. -/
 theorem agreement_needs_same_chains :
-    ¬ ∀ known₁ known₂ c₁ c₂, forkChoiceAllows known₁ c₁ = true →
-      forkChoiceAllows known₂ c₂ = true → tipWork c₁ = tipWork c₂ := by
+    ¬ ∀ known₁ known₂ c₁ c₂, forkChoiceAllows Nat id known₁ c₁ = true →
+      forkChoiceAllows Nat id known₂ c₂ = true → tipWork c₁ = tipWork c₂ := by
   intro h
   exact absurd (h [[MAX_NBITS]] [[MAX_NBITS, MAX_NBITS]] [MAX_NBITS] [MAX_NBITS, MAX_NBITS]
     (by decide +kernel) (by decide +kernel)) (by decide +kernel)
@@ -585,7 +619,8 @@ theorem agreement_needs_same_chains :
 /-- `ForkChoiceStepStmt` needs `c` to have been allowed before: a chain that was
 already beaten stays beaten when a lighter one arrives. -/
 theorem step_needs_allowed :
-    ¬ ∀ known c d, outworks d c = false → forkChoiceAllows (d :: known) c = true := by
+    ¬ ∀ known c d, outworks d c = false →
+      forkChoiceAllows Nat id (d :: known) c = true := by
   intro h
   exact absurd (h [[MAX_NBITS, MIN_NBITS], [MAX_NBITS, MAX_NBITS]] [MAX_NBITS, MAX_NBITS]
     [MAX_NBITS] (by decide +kernel)) (by decide +kernel)

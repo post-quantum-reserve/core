@@ -1,9 +1,11 @@
 //! Rust↔Lean differential vector replay for proof of work, chain work and fork choice
 //! (`#114`, `vectors/chain_vectors.json` emitted from `ChainSpec.lean`).
 //!
-//! `block_work` and `chains` replay `core_types::chainwork`. `pow` replays the big-endian
-//! `U256` comparison against `expand(n_bits)`. There is no Rust fork-choice function yet, so
-//! `forks` checks that the numeric order of `ChainWork` picks the chains Lean allows.
+//! `block_work` and `chains` replay `core_types::chainwork`. There is no Rust proof-of-work or
+//! fork-choice function yet, so the other two tables cover only the parts such functions would
+//! use: `pow` checks big-endian `U256` reading, its order and `expand`, with the comparison
+//! written in this test, and `forks` checks that the order of `ChainWork` picks the chains Lean
+//! allows.
 
 use core_types::asert::expand;
 use core_types::chainwork::{block_work, ChainWork};
@@ -306,7 +308,7 @@ fn lean_chain_work_vectors_match_rust() {
 fn lean_fork_vectors_match_rust_work_order() {
     let doc = document();
     let rows = doc.get("forks").as_arr();
-    assert_eq!(rows.len(), 10, "expected exactly 10 forks rows");
+    assert_eq!(rows.len(), 12, "expected exactly 12 forks rows");
     for (idx, row) in rows.iter().enumerate() {
         let tips: Vec<ChainWork> = row
             .get("candidates")

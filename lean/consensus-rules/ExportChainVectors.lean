@@ -78,7 +78,9 @@ def chainJson (ns : List Nat) : String :=
   arrayJson ((List.range ns.length).map fun h => hexNat (chainWork ns h)) ++ rbrace
 
 /-- Candidate sets that share genesis: one chain, long against heavy, a tie, a
-one-unit difference, and work on both sides of `2²⁵⁶`. -/
+one-unit difference, and work on both sides of `2²⁵⁶`. Headers are bare `n_bits`
+here, so siblings show up as equal lists. The last two rows are the n_bits of the
+ASERT-valid witnesses in `ChainProofs.lean`. -/
 def forkInputs : List (List (List Nat)) :=
   let g := MAX_NBITS
   [[[g]],
@@ -91,11 +93,13 @@ def forkInputs : List (List (List Nat)) :=
    [[g, g], [g, 0x200fffff]],
    [[g, MIN_NBITS], [g, MIN_NBITS, MIN_NBITS], [g, MIN_NBITS, 0x01020000, g]],
    [[g, MIN_NBITS, MIN_NBITS, g], [g, MIN_NBITS, MIN_NBITS], [g, g, MIN_NBITS, MIN_NBITS]],
-   [[g, 0x1d00ffff, 0x1d00ffff], [g, 0x1b0404cb], [g, 0x1d00ffff, 0x1f7fffff, 0x1f7fffff]]]
+   [[g, 0x1d00ffff, 0x1d00ffff], [g, 0x1b0404cb], [g, 0x1d00ffff, 0x1f7fffff, 0x1f7fffff]],
+   [[g, g], [g, g]],
+   [[0x20080000, 0x20080000, g, g], [0x20080000, 0x20080000, 0x20080000]]]
 
 def forkJson (cs : List (List Nat)) : String :=
   lbrace ++ "\"candidates\":" ++ arrayJson (cs.map fun c => arrayJson (c.map toString)) ++
-  ",\"allowed\":" ++ arrayJson (cs.map fun c => boolStr (forkChoiceAllows cs c)) ++ rbrace
+  ",\"allowed\":" ++ arrayJson (cs.map fun c => boolStr (forkChoiceAllows Nat id cs c)) ++ rbrace
 
 def jsonSection (name : String) (rows : List String) : String :=
   "  \"" ++ name ++ "\": [\n    " ++ joinWith ",\n    " rows ++ "\n  ]"

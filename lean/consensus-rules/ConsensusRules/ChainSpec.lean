@@ -17,11 +17,17 @@ Scope:
 * `pow_hash` is an opaque function from headers to 32-byte digests. Nothing is
   assumed or claimed about `SHA3-256`, `BLAKE3`, the `0x07` tag or the header
   bytes.
-* A chain is its list of header `n_bits`, `ns = [chain[0].n_bits, …,
-  chain[h].n_bits]`. Fork choice is over chains that already passed every other
-  rule and share `chain[0]`. This file does not check that: the ASERT `n_bits`
-  rule is in `AsertSpec.lean`; genesis identity (§3.1) and `prev_hash` linkage
-  need the wire codec (#87) and are not stated here.
+* Every rule here is meant for headers whose `n_bits` already passed
+  `canonicalNBits` (wire decode) and `nBitsValid` (ASERT), both in
+  `AsertSpec.lean`. This file does not check that. It matters: a non-canonical
+  `n_bits` can expand past `2²⁵⁶`, and then every digest passes.
+* Chain work is over the list of header `n_bits`, `ns = [chain[0].n_bits, …,
+  chain[h].n_bits]`. Proof of work and fork choice are over lists of headers of
+  any type, read through an `n_bits` function: two blocks with the same parent
+  always have the same `n_bits`, so `n_bits` alone cannot tell chains apart.
+* Fork choice is over chains that already passed every other rule and share
+  `chain[0]`. This file does not check that either: genesis identity (§3.1) and
+  `prev_hash` linkage need the wire codec (#87) and are not stated here.
 * Chain work reads `n_bits` only. A digest far below its target adds nothing
   extra, which is what rejecting PoEM means.
 * All arithmetic is unbounded `Nat`. The Rust mirror
@@ -75,13 +81,14 @@ def segmentWork (ns : List Nat) : Nat := (ns.map fun n => blockWork (expand n)).
 
 /-! ## Fork choice (§1 W2-B(1)) -/
 
-/-- Chain `a` has strictly more work than chain `b`. -/
+/-- The chain with `n_bits` list `a` has strictly more work than the one with `b`. -/
 def outworks (a b : List Nat) : Bool := decide (tipWork b < tipWork a)
 
-/-- `c` is an allowed fork choice among the candidate chains: it is one of
-them and none has strictly more work. When several tie, all are allowed. -/
-def forkChoiceAllows (candidates : List (List Nat)) (c : List Nat) : Bool :=
-  candidates.contains c && candidates.all fun d => !outworks d c
+/-- `c` is an allowed fork choice among the candidate chains of headers: it is
+one of them and none has strictly more work. When several tie, all are allowed. -/
+def forkChoiceAllows (Header : Type) [DecidableEq Header] (nBits : Header → Nat)
+    (candidates : List (List Header)) (c : List Header) : Bool :=
+  candidates.contains c && candidates.all fun d => !outworks (d.map nBits) (c.map nBits)
 
 /-! ## Locked statements
 
@@ -109,7 +116,8 @@ def DigestBijectionFor (be : List UInt8 → Nat) : Prop :=
 def DigestBijectionStmt : Prop := DigestBijectionFor beNat
 
 /-- A chain passes proof of work exactly when it has a genesis header and every
-header at height `i ≥ 1` has a 32-byte digest at or below its own target. -/
+header at height `i ≥ 1` has a 32-byte digest at or below its own target. This
+bounds the digest only for headers whose `n_bits` passed `canonicalNBits`. -/
 def ChainPowIffFor
     (check : (Header : Type) → (Header → Nat) → (Header → List UInt8) → List Header → Bool) :
     Prop :=
@@ -202,26 +210,39 @@ def WorkFitsStmt : Prop := WorkFitsFor tipWork
 /-! ### Fork choice -/
 
 /-- There is always an allowed choice. -/
-def ForkChoiceExistsFor (allows : List (List Nat) → List Nat → Bool) : Prop :=
-  ∀ candidates, candidates ≠ [] → ∃ c, allows candidates c = true
+def ForkChoiceExistsFor
+    (allows : (Header : Type) → [DecidableEq Header] → (Header → Nat) →
+      List (List Header) → List Header → Bool) :
+    Prop :=
+  ∀ (Header : Type) [DecidableEq Header] (nBits : Header → Nat) (candidates : List (List Header)),
+    candidates ≠ [] → ∃ c, allows Header nBits candidates c = true
 
 /-- `ForkChoiceExistsFor` holds of `forkChoiceAllows`. -/
 def ForkChoiceExistsStmt : Prop := ForkChoiceExistsFor forkChoiceAllows
 
 /-- The allowed choices are exactly the candidates with the most work. -/
-def ForkChoiceIffFor (allows : List (List Nat) → List Nat → Bool) : Prop :=
-  ∀ candidates c, allows candidates c = true ↔
-    c ∈ candidates ∧ ∀ d ∈ candidates, tipWork d ≤ tipWork c
+def ForkChoiceIffFor
+    (allows : (Header : Type) → [DecidableEq Header] → (Header → Nat) →
+      List (List Header) → List Header → Bool) :
+    Prop :=
+  ∀ (Header : Type) [DecidableEq Header] (nBits : Header → Nat) (candidates : List (List Header))
+    (c : List Header),
+    allows Header nBits candidates c = true ↔
+      c ∈ candidates ∧ ∀ d ∈ candidates, tipWork (d.map nBits) ≤ tipWork (c.map nBits)
 
 /-- `ForkChoiceIffFor` holds of `forkChoiceAllows`. -/
 def ForkChoiceIffStmt : Prop := ForkChoiceIffFor forkChoiceAllows
 
 /-- Two nodes that know the same chains, in any order, can only disagree
 between chains of equal work. -/
-def ForkChoiceAgreementFor (allows : List (List Nat) → List Nat → Bool) : Prop :=
-  ∀ known₁ known₂ c₁ c₂, (∀ d, d ∈ known₁ ↔ d ∈ known₂) →
-    allows known₁ c₁ = true → allows known₂ c₂ = true →
-      tipWork c₁ = tipWork c₂
+def ForkChoiceAgreementFor
+    (allows : (Header : Type) → [DecidableEq Header] → (Header → Nat) →
+      List (List Header) → List Header → Bool) :
+    Prop :=
+  ∀ (Header : Type) [DecidableEq Header] (nBits : Header → Nat) (known₁ known₂ : List (List Header))
+    (c₁ c₂ : List Header), (∀ d, d ∈ known₁ ↔ d ∈ known₂) →
+    allows Header nBits known₁ c₁ = true → allows Header nBits known₂ c₂ = true →
+      tipWork (c₁.map nBits) = tipWork (c₂.map nBits)
 
 /-- `ForkChoiceAgreementFor` holds of `forkChoiceAllows`. -/
 def ForkChoiceAgreementStmt : Prop := ForkChoiceAgreementFor forkChoiceAllows
@@ -229,11 +250,15 @@ def ForkChoiceAgreementStmt : Prop := ForkChoiceAgreementFor forkChoiceAllows
 /-- Processing chains one at a time is enough. When a new chain `d` arrives and
 `c` was allowed: if `d` has strictly more work the node must leave `c`, and `d`
 is allowed; otherwise `c` is still allowed. -/
-def ForkChoiceStepFor (allows : List (List Nat) → List Nat → Bool) : Prop :=
-  ∀ known c d, allows known c = true →
-    (outworks d c = true →
-      allows (d :: known) d = true ∧ allows (d :: known) c = false) ∧
-    (outworks d c = false → allows (d :: known) c = true)
+def ForkChoiceStepFor
+    (allows : (Header : Type) → [DecidableEq Header] → (Header → Nat) →
+      List (List Header) → List Header → Bool) :
+    Prop :=
+  ∀ (Header : Type) [DecidableEq Header] (nBits : Header → Nat) (known : List (List Header))
+    (c d : List Header), allows Header nBits known c = true →
+    (outworks (d.map nBits) (c.map nBits) = true →
+      allows Header nBits (d :: known) d = true ∧ allows Header nBits (d :: known) c = false) ∧
+    (outworks (d.map nBits) (c.map nBits) = false → allows Header nBits (d :: known) c = true)
 
 /-- `ForkChoiceStepFor` holds of `forkChoiceAllows`. -/
 def ForkChoiceStepStmt : Prop := ForkChoiceStepFor forkChoiceAllows

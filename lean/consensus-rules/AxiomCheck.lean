@@ -66,6 +66,7 @@ import ConsensusRules
 #print axioms ConsensusRules.work_fits_refutes
 #print axioms ConsensusRules.fork_choice_exists_refutes
 #print axioms ConsensusRules.fork_choice_iff_refutes
+#print axioms ConsensusRules.fork_choice_by_nbits_refutes
 #print axioms ConsensusRules.fork_choice_agreement_refutes
 #print axioms ConsensusRules.fork_choice_step_refutes
 #print axioms ConsensusRules.fork_from_ancestor_refutes
@@ -92,6 +93,7 @@ import ConsensusRules
 #print axioms ConsensusRules.fork_choice_needs_candidate
 #print axioms ConsensusRules.heaviest_is_not_longest
 #print axioms ConsensusRules.fork_choice_tie
+#print axioms ConsensusRules.pow_needs_canonical
 #print axioms ConsensusRules.agreement_needs_same_chains
 #print axioms ConsensusRules.step_needs_allowed
 #print axioms ConsensusRules.ancestor_needs_genesis

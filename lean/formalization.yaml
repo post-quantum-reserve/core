@@ -990,6 +990,13 @@ packages:
         scope: nonvacuity
         vector_samples: []
         status: verified
+      - id: chain_fork_choice_by_nbits_refutes
+        symbol: ConsensusRules.fork_choice_by_nbits_refutes
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
       - id: chain_fork_choice_agreement_refutes
         symbol: ConsensusRules.fork_choice_agreement_refutes
         source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
@@ -1167,6 +1174,13 @@ packages:
         status: verified
       - id: chain_fork_choice_tie
         symbol: ConsensusRules.fork_choice_tie
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_pow_needs_canonical
+        symbol: ConsensusRules.pow_needs_canonical
         source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
         spec_locked: false
         scope: nonvacuity
