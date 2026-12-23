@@ -202,6 +202,12 @@ fun startOverSmoke() {
     check(!sync(false).ok, "a server with less work is refused")
     check(sync(true).let { it.ok && it.message == "Synced to block 165." }, "a start over takes it")
 
+    // The age counts from before the first request: here the server answers an hour later.
+    var boot = 0L
+    Aegis.uptime = { boot }
+    use(checkpoint) { c -> boot += 3601; good(c) }
+    check(sync(false).ok && Aegis.chainUptime() == 3601L, "a sync that slept for an hour is an hour old")
+
     clockSetBack(dir)
 
     // An ordinary sync that ends after the tap must not bring a snapshot back.
