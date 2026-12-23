@@ -15,7 +15,7 @@ Aegis v1 is the phone verifier in Relay mode with QR signers and with Trezor dev
 | 10 | Chain source: Electrum client with header and Merkle checks | [aegis-chain](../crates/aegis-chain/README.md) | #261, in the app #365 |
 | 11–13 | Android app: enrollment, payee book, rules, scanning, summary, timed hold, Electrum sync, receive addresses, spare-signer backup check | [android](android/README.md), [aegis-jni](../crates/aegis-jni) | #263, #365, #412 |
 | 14 | Mismatch response | The app warns and keeps the evidence, with no export. The command-line checker exports it | #263, #286 |
-| 15 | Debug APK in CI, with the Gradle licence and checksum gate | [aegis-android.yml](../.github/workflows/aegis-android.yml) | #264, #338 |
+| 15 | Debug APK in CI, with the Gradle licence and checksum gate | [aegis-android.yml](../.github/workflows/aegis-android.yml) | #264, #263, #338 |
 | — | Trezor signing library, without USB code | [aegis-trezor](../crates/aegis-trezor/README.md) | #409 |
 | — | Coin selection, receive addresses, backup check, exposed-key calculation | `aegis-chain`, `aegis-check` | #399, #401, #384, #390 |
 
@@ -23,9 +23,9 @@ Aegis v1 is the phone verifier in Relay mode with QR signers and with Trezor dev
 
 | Step | Exit criterion | State |
 | --- | --- | --- |
-| Phase 1 exit | CLI gives the answer-key decision on all P01 cases and the regtest recordings, including at least one P2TR key-path regtest recording; Core differential agrees on every field the checker reads, for P2WPKH and P2TR | Tests for both halves of the criterion are on `main` and run in CI (#286). The phase checkpoint in [AGENTS.md §3.6](../AGENTS.md#36-when-to-refactor) has not been run |
+| Phase 1 exit | CLI gives the answer-key decision on all P01 cases and the regtest recordings, including at least one P2TR key-path regtest recording; Core differential agrees on every field the checker reads, for P2WPKH and P2TR | Not yet shown in full. The CLI half runs in CI (#286). The Core differential covers the PSBT v0 values listed in the [aegis-cli README](../crates/aegis-cli/README.md), not the key lists (apart from `TAP_MERKLE_ROOT`) or PSBT v2. Extend it or narrow the criterion before marking the phase complete, then run the [AGENTS.md §3.6](../AGENTS.md#36-when-to-refactor) checkpoint |
 | Chain source in the app | An Android `SSLSocket` transport for `aegis-chain`, the `INTERNET` permission, a screen for the owner's Electrum server and checkpoint, and snapshot spends fed to `State::observe_spends` | Built (#365), test networks only ([android/README.md](android/README.md#chain-source-55)); not yet run on a device |
-| Broadcast path | The phone can broadcast payments it created, through the owner's chain source ([phone-verifier.md §3.5](phone-verifier.md#35-payments-created-on-the-phone)). Decide whether scanned payments can use the same path or only the QR or hex return to the desktop wallet (§3.1 step 4) | Decided for created payments, open for scanned ones. The command-line checker can broadcast (#286); the app cannot |
+| Broadcast path | The phone can broadcast payments it created, through the owner's chain source ([phone-verifier.md §3.5](phone-verifier.md#35-payments-created-on-the-phone)). Decide whether scanned payments can use the same path or only the QR or hex return to the desktop wallet (§3.1 step 4) | Decided for created payments, open for scanned ones. The command-line checker can broadcast (#324); the app cannot |
 | Device run | Full Relay flow on a real phone on regtest and testnet | Not started |
 | Robustness | Timed hold survives reboot, clock change and app kill | Process death is covered by the [restart test](android/restart-test/README.md) on an emulator; reboot and clock change are not tested on a device |
 | Real signers | Sparrow and two QR signers end to end, for P2WPKH and P2TR key path; check that each signer accepts the rebuilt P2TR PSBT, which carries `WITNESS_UTXO` and no `NON_WITNESS_UTXO` (§3.1) | Not started with real signer software. Bitcoin Core signs a `WITNESS_UTXO`-only P2TR PSBT in the regtest recording (#286) |
@@ -33,26 +33,26 @@ Aegis v1 is the phone verifier in Relay mode with QR signers and with Trezor dev
 | Trezor codec and signing exchange | New crate `aegis-trezor` with no USB code: signs P2WPKH and P2TR payments on the Safe 3 emulator and refuses malformed, unexpected or endless replies | [Built](../crates/aegis-trezor/README.md) (#409), tested against the recordings and a software device; not yet run on an emulator |
 | Trezor on Android | USB transport, enrollment from the device with a mandatory address comparison, signing screen, unplug and wrong-wallet handling; a real Safe 3 completes a test-network payment | Not on `main` |
 | Other Trezor models | Safe 5, Model T and Model One (PIN grid), then Safe 7 (encrypted protocol, pairing), each on its emulator; one real device for each model listed as supported | The library covers Safe 3, Safe 5, Model T and Model One, none yet on an emulator or device. The Safe 7 has no brief yet |
-| Payments created on the phone | Coin selection, fee choice and change; every built payment passes the unchanged checker as an intended payment | Rust coin selection done (#399, #411, #414, #429); the screens and broadcasting are not on `main` |
+| Payments created on the phone | Coin selection, fee choice and change; every built payment passes the unchanged checker as an intended payment | The Rust builder is done: coin selection, fee, change and the unsigned PSBT (#399, #411, #414, #419, #429). The screens and broadcasting are not on `main` |
 | Address types and nonce comparison | Enrollment refuses types that no payment could use, such as `bc1z` ([§4.2](phone-verifier.md#42-payee-book)); a returned transaction that repeats a nonce is withheld ([§5.4](phone-verifier.md#54-signed-transaction-checks-relay-return-later-gate)). Comparing with the account's earlier signatures needs the app's chain sync (#365) | Address types done (#391). Repeated-nonce check done within a returned transaction (#395); the app does not yet pass it the account's earlier signatures |
 | Receive screen | [§4.4](phone-verifier.md#44-receiving) tests in [§11.1](phone-verifier.md#111-acceptance-tests-for-phase-2d); the Trezor comparison needs the Android Trezor row | Address choice, stored record (#401) and the app screen (#412) done, not yet run on a device; the Trezor comparison is not on `main` |
 | Exposed keys | View and leftover warning ([§4.6](phone-verifier.md#46-exposed-keys)); the move and whole-address coin selection need payments created on the phone | Calculation done (#390); the stored record of public keys, the screens and the move are not on `main` |
 | Backup check | Spare signer and recovery card first; the check on the owner's Trezor needs the brief, the codec and the Android Trezor row ([§4.5](phone-verifier.md#45-backup-check)) | Spare signer and recovery card done with their app screens (#384, #412), not yet run on a device; Coldcard's other export formats are open (#388); the check on the owner's Trezor is not in the app |
-| Shareable report | [§7.1](phone-verifier.md#71-shareable-report); completes piece 14 | Not on `main` |
+| Shareable report | [§7.1](phone-verifier.md#71-shareable-report); completes piece 14 | Not on `main`, so the app cannot export mismatch evidence (§7 step 4) |
 | User trial | At least five people; record whether they read the summary and whether reminders lead to cancels in staged scams | Not started |
 | Backup posture | Settle [open question 5](phone-verifier.md#13-open-questions), even if v1 documents "no cross-phone restore: re-enroll from the signer QR and re-add payees with the 24 h cooling-off" | Open |
-| Release build | Gradle dependency checksum and licence verification; remove #264's bootstrap skip; reproducible release APK | Gradle dependency checksums and licences are checked (#338). The app is a debug build: no mainnet, no release signing, reproducibility not shown |
+| Release build | Gradle dependency checksum and licence verification; remove #264's bootstrap skip; reproducible release APK | Gradle dependency checksums and licences are checked (#263, run from `main`'s copy since #338) and the bootstrap skip is removed (#264). The app is a debug build: no mainnet, no release signing, reproducibility not shown |
 | Proof disclosure | About or help text in the app states, for both script types, that the §§5.1–5.3, 5.5 and 5.6 rules are proved in the Lean model and the shipped code is tested, not proved, and that §5.4, approval state, byte parsing, hashing and BIP 32 are tested only; the §6 summary screen carries no verification badge | Done in the app's **About these checks** screen (#263) |
 | Store release | Developer account, release signing key, privacy policy, store review | Not started |
 
-**Also needed for version 1, with no row above and nothing on `main`:**
+**Also needed for version 1, with no row above and not in the app:**
 
 - Enrollment from a signer's account export (`ur:crypto-account`, `ur:crypto-hdkey`, BBQr or two-line descriptors, §4.1). The app takes one line of descriptor text, although `aegis-qr` reads the UR forms and the command-line checker accepts them.
 - Scanning a BIP 21 request as the intended payment (§5.2, §3.5). `aegis-qr` parses it; the app takes a typed payee name and amount only.
 - Per-payee caps and wider address windows in the app (§4.2, §5.3). The checker has both; the Rules screen sets neither.
 - Proposing caps from history (§5.2). The app starts from fixed defaults.
 - Showing the full summary again at release (§5.6, [Android open point 7](android/README.md#open-points)).
-- Exporting mismatch evidence (§7 step 4, open point 8).
+- The P01 cases run through the app, an exit criterion for phases 2 and 2b ([§11](phone-verifier.md#11-work-plan)).
 - Mainnet in the app: enrollment and sync refuse it, and the regtest chain import must not ship.
 
 ## 3. After v1
@@ -77,7 +77,7 @@ Aegis v1 is the phone verifier in Relay mode with QR signers and with Trezor dev
 | 3 | User trial | Find at least five people | v1 release |
 | 4 | Store | Developer account, release signing key, privacy policy | v1 release |
 
-Open follow-ups on GitHub: #392 (apply limits on server data before memory is used), #252 and #268 (the phase 5 proof track, not a v1 gate).
+Open follow-ups on GitHub include #392 (apply limits on server data before memory is used), #400 and #405 (mutation tests, fmt and clippy in CI), and #252 and #268 (the phase 5 proof track, not a v1 gate). #262, #270 and #284 are still open and may only need closing.
 
 ## 5. Earlier Aegis issues and PRs
 
