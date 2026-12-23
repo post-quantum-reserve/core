@@ -27,9 +27,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use crate::rules::{
-    cap_limit, findings, locate, tally, verdict, Account, Approval, Bytes, CapKind, Chain,
-    ChainState, Context, Decision, Finding, HoldRecord, Intended, OutPoint, Payee, PerChain, Psbt,
-    Rules, Txid, DAY,
+    cap_limit, findings, locate, script_kind, tally, verdict, Account, Approval, Bytes, CapKind,
+    Chain, ChainState, Context, Decision, Finding, HoldRecord, Intended, OutPoint, Payee, PerChain,
+    Psbt, Rules, Txid, DAY,
 };
 use crate::time::{ClockAhead, Clocks};
 
@@ -336,6 +336,9 @@ pub enum Error<E> {
     ScriptInUse,
     /// The script is derived from the owner's own account (§4.2).
     OwnScript,
+    /// The script is not a standard output type [`crate::rules::ScriptKind::standard`]
+    /// allows in a payment (§4.2, §5.2).
+    NonStandardScript,
     CoolingOffTooShort,
     WindowTooLarge,
     /// The phone clock is more than [`MAX_CLOCK_AHEAD`] ahead of the synced
@@ -531,6 +534,9 @@ impl State {
 
     /// Checked against `self`'s windows in force, as [`State::context`] uses.
     fn check_new_script<E>(&self, account: &Account, script: &[u8]) -> Result<(), Error<E>> {
+        if !script_kind(script).standard() {
+            return Err(Error::NonStandardScript);
+        }
         let mut account = account.clone();
         account.window = self.window;
         if locate(&account, script).is_some() {
