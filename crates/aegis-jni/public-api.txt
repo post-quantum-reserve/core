@@ -1,11 +1,14 @@
 pub mod aegis_jni
 pub mod aegis_jni::app
 pub struct aegis_jni::app::App
+pub aegis_jni::app::App::backup: core::option::Option<aegis_jni::codec::BackupRecord>
 pub aegis_jni::app::App::enroll: core::option::Option<aegis_jni::codec::EnrollRecord>
 pub aegis_jni::app::App::extras: alloc::vec::Vec<aegis_jni::codec::Extra>
 pub aegis_jni::app::App::state: aegis_check::state::State
 impl aegis_jni::app::App
 pub fn aegis_jni::app::App::add_payee<S: aegis_jni::app::Sink>(&mut self, &mut S, &str, &str, aegis_check::state::Method, u64, u64, u64, aegis_check::rules::PerChain<core::option::Option<u32>>) -> serde_json::value::Value
+pub fn aegis_jni::app::App::backup_frame<S: aegis_jni::app::Sink>(&mut self, &mut S, &str, u64) -> serde_json::value::Value
+pub fn aegis_jni::app::App::backup_reset(&mut self)
 pub fn aegis_jni::app::App::cancel<S: aegis_jni::app::Sink>(&mut self, &mut S, &str, u64) -> serde_json::value::Value
 pub fn aegis_jni::app::App::chain(&self, &str, u64) -> aegis_jni::codec::R<aegis_jni::codec::ChainInput>
 pub fn aegis_jni::app::App::check(&self, &[u8], &aegis_jni::codec::ChainInput, u64, core::option::Option<aegis_check::rules::Intended>) -> serde_json::value::Value
@@ -15,6 +18,7 @@ pub fn aegis_jni::app::App::confirm_shown<S: aegis_jni::app::Sink>(&mut self, &m
 pub fn aegis_jni::app::App::enroll<S: aegis_jni::app::Sink>(&mut self, &mut S, &str, aegis_check::address::Network, u64) -> serde_json::value::Value
 pub fn aegis_jni::app::App::observe_chain<S: aegis_jni::app::Sink>(&mut self, &mut S, &aegis_jni::codec::ChainInput, u64) -> serde_json::value::Value
 pub fn aegis_jni::app::App::open(core::option::Option<&[u8]>, core::option::Option<&[u8]>) -> aegis_jni::codec::R<aegis_jni::app::App>
+pub fn aegis_jni::app::App::recovery_card(&self) -> serde_json::value::Value
 pub fn aegis_jni::app::App::redisplay<S: aegis_jni::app::Sink>(&mut self, &mut S, &str, &aegis_jni::codec::ChainInput, u64) -> serde_json::value::Value
 pub fn aegis_jni::app::App::release<S: aegis_jni::app::Sink>(&mut self, &mut S, &str, &aegis_jni::codec::ChainInput, u64) -> serde_json::value::Value
 pub fn aegis_jni::app::App::remove_payee<S: aegis_jni::app::Sink>(&mut self, &mut S, &str, u64) -> serde_json::value::Value
@@ -30,6 +34,32 @@ pub fn aegis_jni::app::parse_descriptor(&str, aegis_check::address::Network) -> 
 pub fn aegis_jni::app::parse_intended(&str) -> aegis_jni::codec::R<core::option::Option<aegis_check::rules::Intended>>
 pub fn aegis_jni::app::parse_setting(&str) -> aegis_jni::codec::R<aegis_check::state::Setting>
 pub mod aegis_jni::codec
+pub enum aegis_jni::codec::BackupMethod
+pub aegis_jni::codec::BackupMethod::SpareSigner
+impl aegis_jni::codec::BackupMethod
+pub fn aegis_jni::codec::BackupMethod::name(self) -> &'static str
+impl core::clone::Clone for aegis_jni::codec::BackupMethod
+pub fn aegis_jni::codec::BackupMethod::clone(&self) -> Self
+impl core::cmp::Eq for aegis_jni::codec::BackupMethod
+impl core::cmp::PartialEq for aegis_jni::codec::BackupMethod
+pub fn aegis_jni::codec::BackupMethod::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_jni::codec::BackupMethod
+pub fn aegis_jni::codec::BackupMethod::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_jni::codec::BackupMethod
+impl core::marker::StructuralPartialEq for aegis_jni::codec::BackupMethod
+pub struct aegis_jni::codec::BackupRecord
+pub aegis_jni::codec::BackupRecord::at: u64
+pub aegis_jni::codec::BackupRecord::method: aegis_jni::codec::BackupMethod
+pub aegis_jni::codec::BackupRecord::passed: bool
+impl core::clone::Clone for aegis_jni::codec::BackupRecord
+pub fn aegis_jni::codec::BackupRecord::clone(&self) -> Self
+impl core::cmp::Eq for aegis_jni::codec::BackupRecord
+impl core::cmp::PartialEq for aegis_jni::codec::BackupRecord
+pub fn aegis_jni::codec::BackupRecord::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_jni::codec::BackupRecord
+pub fn aegis_jni::codec::BackupRecord::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_jni::codec::BackupRecord
+impl core::marker::StructuralPartialEq for aegis_jni::codec::BackupRecord
 pub struct aegis_jni::codec::BriefLine
 pub aegis_jni::codec::BriefLine::address: alloc::string::String
 pub aegis_jni::codec::BriefLine::name: alloc::string::String
@@ -106,14 +136,16 @@ pub fn aegis_jni::codec::Extra::fmt(&self, &mut core::fmt::Formatter<'_>) -> cor
 impl core::marker::StructuralPartialEq for aegis_jni::codec::Extra
 pub const aegis_jni::codec::LEDGER_VERSION: u64
 pub fn aegis_jni::codec::account_tag(&aegis_jni::codec::EnrollRecord) -> alloc::string::String
+pub fn aegis_jni::codec::backup_json(&aegis_jni::codec::BackupRecord) -> serde_json::value::Value
 pub fn aegis_jni::codec::chain_encode(&aegis_check::rules::ChainState, &[(aegis_check::rules::OutPoint, aegis_check::rules::Txid, u64)], aegis_check::rules::PerChain<core::option::Option<u32>>, &[&[u8]], &aegis_jni::codec::ChainOrigin) -> serde_json::value::Value
 pub fn aegis_jni::codec::chain_parse(&str) -> aegis_jni::codec::R<aegis_jni::codec::ChainInput>
 pub fn aegis_jni::codec::chain_parse_origin(&str) -> aegis_jni::codec::R<(aegis_jni::codec::ChainInput, core::option::Option<aegis_jni::codec::ChainOrigin>)>
 pub fn aegis_jni::codec::config_decode(&[u8]) -> aegis_jni::codec::R<aegis_jni::codec::Config>
 pub fn aegis_jni::codec::config_encode(&aegis_jni::codec::Config) -> alloc::vec::Vec<u8>
 pub fn aegis_jni::codec::hex(&[u8]) -> alloc::string::String
+pub fn aegis_jni::codec::ledger_backup(&[u8]) -> aegis_jni::codec::R<core::option::Option<aegis_jni::codec::BackupRecord>>
 pub fn aegis_jni::codec::ledger_decode(&[u8]) -> aegis_jni::codec::R<aegis_jni::codec::Ledger>
-pub fn aegis_jni::codec::ledger_encode(&[aegis_check::state::ApprovalRecord], &[aegis_check::rules::Txid], &[aegis_jni::codec::Extra]) -> alloc::vec::Vec<u8>
+pub fn aegis_jni::codec::ledger_encode(&[aegis_check::state::ApprovalRecord], &[aegis_check::rules::Txid], &[aegis_jni::codec::Extra], core::option::Option<&aegis_jni::codec::BackupRecord>) -> alloc::vec::Vec<u8>
 pub fn aegis_jni::codec::method_parse(&str) -> aegis_jni::codec::R<aegis_check::state::Method>
 pub fn aegis_jni::codec::network_name(aegis_check::address::Network) -> &'static str
 pub fn aegis_jni::codec::network_parse(&str) -> aegis_jni::codec::R<aegis_check::address::Network>
@@ -129,6 +161,8 @@ pub fn aegis_jni::codec::unhex(&str) -> aegis_jni::codec::R<alloc::vec::Vec<u8>>
 pub type aegis_jni::codec::Ledger = (alloc::vec::Vec<aegis_check::state::ApprovalRecord>, alloc::vec::Vec<aegis_check::rules::Txid>, alloc::vec::Vec<aegis_jni::codec::Extra>)
 pub type aegis_jni::codec::R<T> = core::result::Result<T, alloc::string::String>
 pub mod aegis_jni::describe
+pub fn aegis_jni::describe::backup_advice(bool) -> &'static str
+pub fn aegis_jni::describe::backup_difference(aegis_check::backup::Difference, aegis_check::address::Network, &aegis_check::bip32::Enrollment, &aegis_check::bip32::Enrollment) -> alloc::string::String
 pub fn aegis_jni::describe::decision_name(aegis_check::rules::Decision) -> &'static str
 pub fn aegis_jni::describe::finding(&aegis_check::rules::Finding, aegis_check::address::Network) -> alloc::string::String
 pub fn aegis_jni::describe::malformed(&aegis_check::psbt::Malformed) -> alloc::string::String

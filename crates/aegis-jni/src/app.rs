@@ -12,9 +12,11 @@
 //! cancelling a held payment never needs an unlock (§5.6).
 
 use aegis_check::address::{address, decode_segwit, grouped, Network};
+use aegis_check::backup::{compare, BackupError, Outcome, RecoveryCard};
 use aegis_check::bip32::{Enrollment, Xpub};
 use aegis_check::psbt::{decode, DecodeResult};
 use aegis_check::relay::rebuild_bytes;
+use aegis_qr::account::{AccountProgress, AccountScanner, AccountScript, EnrolledAccount};
 use aegis_qr::ur::UrEncoder;
 use aegis_qr::MAX_MESSAGE_LEN;
 use aegis_check::rules::{
@@ -30,8 +32,8 @@ use aegis_check::tx::sha256d;
 use serde_json::{json, Value};
 
 use crate::codec::{
-    self, config_decode, config_encode, hex, ledger_decode, ledger_encode, network_name,
-    txid_display, txid_parse, BriefLine, ChainInput, Config, EnrollRecord, Extra, R,
+    self, config_decode, config_encode, hex, ledger_backup, ledger_decode, ledger_encode, network_name,
+    txid_display, txid_parse, BackupMethod, BackupRecord, BriefLine, ChainInput, Config, EnrollRecord, Extra, R,
 };
 use crate::describe;
 
@@ -66,6 +68,10 @@ pub struct App {
     enrollment: Option<Enrollment>,
     pub state: State,
     pub extras: Vec<Extra>,
+    /// The last completed backup check of the enrolled account (§4.5).
+    pub backup: Option<BackupRecord>,
+    /// The spare signer's account QR, as far as it has been scanned.
+    backup_scan: AccountScanner,
     /// The config exactly as last written, and its bytes. A write whose config
     /// equals this one with its due loosenings applied keeps these bytes, so
     /// settling a loosening on time never counts as an owner write.
@@ -78,6 +84,7 @@ struct Commit<'a, S: Sink> {
     sink: &'a mut S,
     enroll: &'a Option<EnrollRecord>,
     extras: &'a [Extra],
+    backup: Option<BackupRecord>,
     saved: &'a Config,
     saved_bytes: &'a [u8],
     /// The rules' clock of this write, `min(now, mtp)`; 0 for a write made
@@ -123,7 +130,7 @@ impl<S: Sink> Store for Commit<'_, S> {
             .filter(|e| s.approval(&e.txid).is_some())
             .cloned()
             .collect();
-        let ledger = ledger_encode(&s.approvals, &s.spent, &extras);
+        let ledger = ledger_encode(&s.approvals, &s.spent, &extras, self.backup.as_ref());
         if unchanged {
             self.sink.write(self.saved_bytes, false, &ledger)?;
         } else {
@@ -168,6 +175,32 @@ fn state_err<E: core::fmt::Debug>(e: StateError<E>, n: Network) -> Value {
 /// a `/<0;1>/*` (or `/0/*`) suffix and a `#checksum`. The key must be an
 /// account-level extended key whose depth matches the path, on `network`.
 pub fn parse_descriptor(d: &str, network: Network) -> R<Enrollment> {
+    let e = read_descriptor(d)?;
+    let purpose = match e.kind {
+        ScriptKind::P2wpkh => 84,
+        ScriptKind::P2tr => 86,
+        _ => return Err("Only wpkh(...) and tr(...) descriptors are supported.".into()),
+    };
+    let coin = if network == Network::Mainnet { 0 } else { 1 };
+    let path = &e.account_path;
+    if path.len() != 3 || path[0] != purpose + H || path[1] != coin + H {
+        return Err(format!(
+            "Expected the path {purpose}'/{coin}'/account' for this script type and network."
+        ));
+    }
+    if e.xpub.is_mainnet() != Some(network == Network::Mainnet) {
+        return Err("The extended key is for another network.".into());
+    }
+    if e.xpub.depth != 3 || e.xpub.child_number != path[2] {
+        return Err("The extended key is not the account key at that path.".into());
+    }
+    Ok(e)
+}
+
+/// Read a single-key account descriptor of any script type and network, as
+/// [`parse_descriptor`] and as a restored signer may show it (§4.5). Its
+/// script type, path and network are not judged here.
+fn read_descriptor(d: &str) -> R<Enrollment> {
     let d = d.trim();
     // BIP 380: a `#checksum` is optional, but one that is present must match.
     let d = match d.rsplit_once('#') {
@@ -179,15 +212,19 @@ pub fn parse_descriptor(d: &str, network: Network) -> R<Enrollment> {
         }
         None => d,
     };
-    let (kind, inner) = if let Some(r) = d.strip_prefix("wpkh(") {
-        (ScriptKind::P2wpkh, r)
+    let (kind, inner, close) = if let Some(r) = d.strip_prefix("wpkh(") {
+        (ScriptKind::P2wpkh, r, ")")
     } else if let Some(r) = d.strip_prefix("tr(") {
-        (ScriptKind::P2tr, r)
+        (ScriptKind::P2tr, r, ")")
+    } else if let Some(r) = d.strip_prefix("sh(wpkh(") {
+        (ScriptKind::P2sh, r, "))")
+    } else if let Some(r) = d.strip_prefix("pkh(") {
+        (ScriptKind::P2pkh, r, ")")
     } else {
         return Err("Only wpkh(...) and tr(...) descriptors are supported.".into());
     };
     let inner = inner
-        .strip_suffix(')')
+        .strip_suffix(close)
         .ok_or("The descriptor is missing its closing bracket.")?;
     let inner = inner
         .strip_prefix('[')
@@ -214,35 +251,34 @@ pub fn parse_descriptor(d: &str, network: Network) -> R<Enrollment> {
         }
         path.push(n + H);
     }
-    let purpose = if kind == ScriptKind::P2tr { 86 } else { 84 };
-    let coin = if network == Network::Mainnet { 0 } else { 1 };
-    if path.len() != 3 || path[0] != purpose + H || path[1] != coin + H {
-        return Err(format!(
-            "Expected the path {purpose}'/{coin}'/account' for this script type and network."
-        ));
-    }
     let xpub = Xpub::parse(key).map_err(|e| format!("Bad extended key: {e:?}"))?;
-    let mainnet_key = matches!(
-        xpub.version,
-        [0x04, 0x88, 0xb2, 0x1e] | [0x04, 0xb2, 0x47, 0x46]
-    );
-    let test_key = matches!(
-        xpub.version,
-        [0x04, 0x35, 0x87, 0xcf] | [0x04, 0x5f, 0x1c, 0xf6]
-    );
-    if (network == Network::Mainnet && !mainnet_key) || (network != Network::Mainnet && !test_key)
-    {
-        return Err("The extended key is for another network.".into());
-    }
-    if xpub.depth != 3 || xpub.child_number != path[2] {
-        return Err("The extended key is not the account key at that path.".into());
-    }
     Ok(Enrollment {
         kind,
         xpub,
         fingerprint,
         account_path: path,
     })
+}
+
+/// Every account in a signer's export, supported by version 1 or not, so a
+/// restore of another script type is named instead of refused (§4.5).
+fn restored_accounts(a: &EnrolledAccount) -> R<Vec<Enrollment>> {
+    a.descriptors
+        .iter()
+        .map(|d| {
+            Ok(Enrollment {
+                kind: match d.script {
+                    AccountScript::P2wpkh => ScriptKind::P2wpkh,
+                    AccountScript::P2tr => ScriptKind::P2tr,
+                    AccountScript::P2shP2wpkh => ScriptKind::P2sh,
+                    AccountScript::P2pkh => ScriptKind::P2pkh,
+                },
+                xpub: Xpub::parse(&d.xpub).map_err(|e| format!("Bad extended key: {e:?}"))?,
+                fingerprint: d.master_fingerprint,
+                account_path: d.account_path.clone(),
+            })
+        })
+        .collect()
 }
 
 // ---------------------------------------------------------------- Addresses
@@ -410,6 +446,7 @@ impl App {
             Some(b) => ledger_decode(b)?,
             None => (Vec::new(), Vec::new(), Vec::new()),
         };
+        let backup = ledger.map(ledger_backup).transpose()?.flatten();
         let enrollment = saved
             .enroll
             .as_ref()
@@ -426,6 +463,8 @@ impl App {
             enrollment,
             state,
             extras,
+            backup,
+            backup_scan: AccountScanner::new(),
             saved,
             saved_bytes,
         })
@@ -452,6 +491,7 @@ impl App {
             sink,
             enroll: &self.enroll,
             extras: &extras,
+            backup: self.backup,
             saved: &self.saved,
             saved_bytes: &self.saved_bytes,
             rule_now,
@@ -577,19 +617,105 @@ impl App {
         if !self.state.approvals.is_empty() || !self.state.payees.is_empty() {
             return json!({"result": "error", "error": "Remove every payee and approval before enrolling another account."});
         }
-        let before = (self.enroll.clone(), self.enrollment.clone());
+        let before = (self.enroll.clone(), self.enrollment.clone(), self.backup);
         self.enroll = Some(EnrollRecord {
             descriptor: descriptor.trim().to_string(),
             network,
         });
         self.enrollment = Some(e);
+        // A backup check, or a scan for one, is about the account it was
+        // started for.
+        self.backup = None;
+        self.backup_scan.reset();
         let extras = self.extras.clone();
         match self.rewrite(sink, extras) {
             Ok(()) => json!({"result": "ok"}),
             Err(err) => {
-                (self.enroll, self.enrollment) = before;
+                (self.enroll, self.enrollment, self.backup) = before;
                 json!({"result": "error", "error": format!("Not saved: {err}")})
             }
+        }
+    }
+
+    // ------------------------------------------------------------ Backup check (§4.5)
+
+    /// Start the backup check's scan again. A scan left unfinished is neither
+    /// a pass nor a fail, and records nothing.
+    pub fn backup_reset(&mut self) {
+        self.backup_scan.reset();
+    }
+
+    /// Feed one QR frame of the account that the owner's spare signer shows
+    /// after restoring the backup on it. Answers in the scanner's shape:
+    /// `{"state": "incomplete", "received", "expected"}`, `{"state": "error",
+    /// "error"}` (no result, nothing recorded), or `{"state": "complete",
+    /// "passed", "differences", "advice", "saved"}`. A result is given even
+    /// when its record cannot be saved.
+    ///
+    /// It reads the account forms of §4.1: a UR account export, in one or many
+    /// frames, or an output descriptor as text. A descriptor in BBQr, or
+    /// one split into receive and change lines, is not read yet (#388). A seed, a private key or recovery words are refused,
+    /// and nothing scanned is repeated in an error.
+    pub fn backup_frame<S: Sink>(&mut self, sink: &mut S, frame: &str, now: u64) -> Value {
+        let error = |e: String| json!({"state": "error", "error": e});
+        let Some(enrolled) = self.enrollment.clone() else {
+            return error("Enroll an account first.".into());
+        };
+        const UNREAD: &str = "Aegis could not read an account from this code";
+        let is_ur = frame.trim().get(..3).is_some_and(|p| p.eq_ignore_ascii_case("ur:"));
+        let restored = if is_ur {
+            match self.backup_scan.receive(frame) {
+                Ok(AccountProgress::Incomplete { received, expected }) => {
+                    return json!({"state": "incomplete", "received": received, "expected": expected});
+                }
+                Ok(AccountProgress::Complete(a)) => restored_accounts(&a),
+                Err(e) => return error(format!("{UNREAD} ({e:?}).")),
+            }
+        } else {
+            // Wallets write a master fingerprint they do not know as zeros. As
+            // in a UR, that is a missing one, not a different one.
+            read_descriptor(frame).and_then(|e| match e.fingerprint {
+                [0, 0, 0, 0] => Err("No master fingerprint.".into()),
+                _ => Ok(vec![e]),
+            })
+        };
+        let Ok(restored) = restored else {
+            return error(format!("{UNREAD}."));
+        };
+        // The next frame starts a new check.
+        self.backup_scan.reset();
+        let n = self.network();
+        let differences = match compare(n, &enrolled, &restored) {
+            Ok(Outcome::Pass) => Vec::new(),
+            Ok(Outcome::Fail { closest, differences }) => differences
+                .iter()
+                .map(|d| describe::backup_difference(*d, n, &enrolled, &restored[closest]))
+                .collect(),
+            Err(BackupError::Restored) => return error(format!("{UNREAD}.")),
+            Err(BackupError::Enrolled) => return error("The enrolled account is damaged. Enroll it again.".into()),
+        };
+        let passed = differences.is_empty();
+        let before = self.backup;
+        self.backup = Some(BackupRecord { at: now, method: BackupMethod::SpareSigner, passed });
+        let extras = self.extras.clone();
+        let saved = self.rewrite(sink, extras).is_ok();
+        if !saved {
+            self.backup = before;
+        }
+        json!({
+            "state": "complete",
+            "passed": passed,
+            "differences": differences,
+            "advice": describe::backup_advice(passed),
+            "saved": saved,
+        })
+    }
+
+    /// The recovery card's text, to save or print.
+    pub fn recovery_card(&self) -> Value {
+        match self.enrollment.as_ref().and_then(|e| RecoveryCard::new(self.network(), e)) {
+            Some(c) => json!({"result": "ok", "card": c.to_string()}),
+            None => json!({"result": "error", "error": "Enroll an account first."}),
         }
     }
 
@@ -1009,6 +1135,11 @@ impl App {
                     .and_then(|k| address(n, &k.script))
                     .map(|a| grouped(&a)),
             })),
+            "backup": self.backup.as_ref().map(|b| {
+                let mut v = codec::backup_json(b);
+                v["advice"] = json!(describe::backup_advice(b.passed));
+                v
+            }),
             "rules": codec::rules_json(&st.rules),
             "window": {"external": st.window.external, "internal": st.window.internal},
             "pending": st.pending.iter().map(|(at, s)| json!({"at": at, "setting": codec::setting_json(s)})).collect::<Vec<_>>(),

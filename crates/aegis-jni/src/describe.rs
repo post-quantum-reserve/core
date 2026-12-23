@@ -3,8 +3,10 @@
 //! itself; nothing is looked up from the wallet.
 
 use aegis_check::address::{address, grouped, Network};
+use aegis_check::backup::{path_text, Difference};
+use aegis_check::bip32::Enrollment;
 use aegis_check::psbt::Malformed;
-use aegis_check::rules::{Decision, Finding, OutPoint};
+use aegis_check::rules::{Decision, Finding, OutPoint, ScriptKind};
 use aegis_check::signed::SignedFinding;
 
 use crate::codec::txid_display;
@@ -77,6 +79,51 @@ pub fn finding(f: &Finding, n: Network) -> String {
         UnintendedPayee(s) => format!("Output {} is not the payee you entered.", addr(n, s)),
         PayeeDayCapExceeded(p) => format!("Payments to {p} in the last 24 hours are above that payee's daily cap."),
         PayeeMonthCapExceeded(p) => format!("Payments to {p} in the last 30 days are above that payee's 30-day cap."),
+    }
+}
+
+/// How the account a restored signer showed differs from the enrolled one
+/// (§4.5). Keys are not repeated.
+pub fn backup_difference(d: Difference, n: Network, enrolled: &Enrollment, restored: &Enrollment) -> String {
+    let kind = |e: &Enrollment| match e.kind {
+        ScriptKind::P2wpkh => "Native SegWit (BIP 84)",
+        ScriptKind::P2tr => "Taproot (BIP 86)",
+        ScriptKind::P2sh => "Nested SegWit (BIP 49)",
+        ScriptKind::P2pkh => "Legacy (BIP 44)",
+        _ => "unknown",
+    };
+    match d {
+        Difference::Network if n == Network::Mainnet => {
+            "Network: the scanned account is for a test network, the enrolled one for mainnet.".into()
+        }
+        Difference::Network => {
+            "Network: the scanned account is for mainnet, the enrolled one for a test network.".into()
+        }
+        Difference::ScriptType => format!(
+            "Script type: the scanned account is {}, the enrolled one {}.",
+            kind(restored),
+            kind(enrolled)
+        ),
+        Difference::AccountPath => format!(
+            "Account path: the scanned account is at {}, the enrolled one at {}.",
+            path_text(&restored.account_path),
+            path_text(&enrolled.account_path)
+        ),
+        Difference::MasterFingerprint => format!(
+            "Master fingerprint: the scanned account has {}, the enrolled account {}.",
+            crate::codec::hex(&restored.fingerprint),
+            crate::codec::hex(&enrolled.fingerprint)
+        ),
+        Difference::AccountKey => "Account key: the scanned account has a different key.".into(),
+    }
+}
+
+/// What the owner must know next to a backup check's result (§4.5).
+pub fn backup_advice(passed: bool) -> &'static str {
+    if passed {
+        "The scanned code shows your enrolled account. This tests your backup only if the code came from a signer you restored from the written backup: the phone cannot tell which device showed it. It does not show that nobody else has a copy."
+    } else {
+        "Keep your working signer and do not erase it. The scanned code does not show your enrolled account."
     }
 }
 

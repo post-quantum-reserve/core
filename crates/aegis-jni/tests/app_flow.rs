@@ -446,6 +446,17 @@ fn descriptors() {
     assert!(parse_descriptor(&DESCRIPTOR.replace("wpkh(", "tr("), Network::Mainnet).is_err());
     assert!(parse_descriptor(&DESCRIPTOR.replace("[73c5da0a/84h/0h/0h]", ""), Network::Mainnet).is_err());
     assert!(parse_descriptor(&DESCRIPTOR.replace("/0h]", "/1h]"), Network::Mainnet).is_err());
+    // Wrong in one way only: the coin type, the key's network (the same key
+    // re-encoded as `tpub`), the key's depth (re-encoded as depth 4).
+    let refusal = |path: &str, key: &str| {
+        parse_descriptor(&format!("wpkh([73c5da0a/{path}]{key})"), Network::Mainnet).unwrap_err()
+    };
+    let zpub = "zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs";
+    assert!(refusal("84h/1h/0h", zpub).starts_with("Expected the path 84'/0'/account'"));
+    let tpub = "tpubDCxX2sYFS5bDkSe5GKKYHjBW7tgyN1R3UchpLJvdbf54ohxeGRtd8MbDUe1cguVHe4vnK68DsuD5MXjxi9EXx16rb9EnNsaF5KT99CinaJz";
+    assert_eq!(refusal("84h/0h/0h", tpub), "The extended key is for another network.");
+    let deep = "zpub6t8YykaREUPj31TvWqNTp7oUvvo9xb1Rq7HMvQXvghRqbXsCjot11ipG2b7quAFMc94dqXmBXAJC7Pxnd2yciT7hLsiFZVrBrYKUDP8VDKU";
+    assert_eq!(refusal("84h/0h/0h", deep), "The extended key is not the account key at that path.");
 }
 
 #[test]
