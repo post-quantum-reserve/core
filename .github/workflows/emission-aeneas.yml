@@ -1,5 +1,5 @@
 name: Emission code proof (Aeneas)
-# Not a required check: it runs only when one of these paths changes. It is slow (about 15 minutes)
+# Not a required check: it runs only when one of these paths changes. It is slow (about 18 minutes)
 # because Mathlib and Aeneas are compiled here instead of downloaded.
 on:
   pull_request:

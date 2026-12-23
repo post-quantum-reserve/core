@@ -23,13 +23,21 @@ After any change to `emission.rs`, including comments that move lines, run `./ch
 
 ## What this does not show
 
-The proof is about the Lean text that Aeneas writes. It trusts Charon, Aeneas, Aeneas's Lean model of Rust integers, and the compiler that builds the real binary. Charon reads the code with its own Rust nightly, not with the toolchain that builds the node. The Kani harnesses and `vectors/emission_vectors.json` do not depend on Charon or Aeneas, so keep them.
+The proof is about the Lean text that Aeneas writes. It trusts:
+
+- Charon, Aeneas and Aeneas's Lean model of Rust integers.
+- **That two Rust compilers agree.** Charon reads the code through the nightly compiler pinned in `install.sh`. Gate G3 tests it, and users build it, with stable Rust. Nothing here proves that both give `emission.rs` the same meaning.
+- The compiler that turns the code into the real binary.
+
+The G3 tests run `vectors/emission_vectors.json` on stable Rust, in debug and release, and the Kani harnesses do not use Charon or Aeneas. They check samples and small ranges of heights, but they cover part of that gap, so keep them.
 
 It does not admit `emission.rs` to consensus use (`ARCHITECTURE.md` §8(a)).
 
 ## Why it is not under `lean/`
 
-Gate G2 builds every package under `lean/` on every pull request. This one needs Mathlib and has its own workflow, `.github/workflows/emission-aeneas.yml`, which runs when the code, the spec or this folder changes.
+Gate G2 builds every package under `lean/` on every pull request. This one needs Mathlib and has its own workflow, `.github/workflows/emission-aeneas.yml`, which runs when the code, the spec or this folder changes. The dependency goes one way: nothing under `lean/` may import this package, so `EmissionSpec.lean` stays free of Mathlib, as the spec manifest requires.
+
+The workflow does not cache compiled files. It runs only when one of its paths changes, which is when a full rebuild is wanted. A pull request could also fill its own cache with altered files that a later run would trust.
 
 ## Credit
 
