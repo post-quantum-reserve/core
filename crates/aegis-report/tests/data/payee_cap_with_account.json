@@ -1,0 +1,98 @@
+{
+  "format": "aegis-refusal-report",
+  "format_version": 1,
+  "notice": "This report is a record made by the phone's owner. It does not prove that a payment was checked.",
+  "app_version": "0.1.0",
+  "network": "mainnet",
+  "date": 1464307200,
+  "stage": "pre_sign",
+  "decision": "WAIT",
+  "findings": [
+    {
+      "rule": "payee_cap_exceeded",
+      "severity": "WAIT",
+      "tampering": false,
+      "payee": "River Tea House",
+      "payee_outputs": [
+        0
+      ],
+      "expected": 40000,
+      "actual": 50000
+    }
+  ],
+  "txid": "2a8d0aabbb545a0040abbb014cd605adb62185df123c0f0259725db6ef99ff29",
+  "unsigned_tx": "0200000001c8bec6c33e28f86b84380e72264ef236525369ed7ef1224823e132d692fcb54d0000000000feffffff0250c3000000000000160014751e76e8199196d454941c45d1b3a323f1433bd668bf0000000000001600143e34985dca6fddc9fb369940e4c7d8e2873f529c00000000",
+  "inputs": [
+    {
+      "index": 0,
+      "txid": "4db5fc92d632e1234822f17eed69535236f24e26720e38846bf8283ec3c6bec8",
+      "vout": 0,
+      "amount": 100000,
+      "script": "0014c0cebcd6c3d3ca8c75dc5ec62ebe55330ef910e2",
+      "verified": true,
+      "derivation": {
+        "chain": "external",
+        "index": 0
+      }
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "amount": 50000,
+      "address": "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
+      "script": "0014751e76e8199196d454941c45d1b3a323f1433bd6",
+      "class": "payee",
+      "payee": "River Tea House",
+      "derivation": null
+    },
+    {
+      "index": 1,
+      "amount": 49000,
+      "address": "bc1q8c6fshw2dlwun7ekn9qwf37cu2rn755upcp6el",
+      "script": "00143e34985dca6fddc9fb369940e4c7d8e2873f529c",
+      "class": "change",
+      "payee": null,
+      "derivation": {
+        "chain": "internal",
+        "index": 0
+      }
+    }
+  ],
+  "chain_tip": {
+    "height": 413567,
+    "hash": "0000000000000000025aff8be8a55df8f89c77296db6198f272d6577325d4069",
+    "time": 1464307123
+  },
+  "account_descriptor": "wpkh([73c5da0a/84'/0'/0']xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V/<0;1>/*)",
+  "rules": {
+    "fee_rate_cap": 20,
+    "fee_cap": 10000,
+    "payment_cap": 200000,
+    "day_cap": 500000,
+    "month_cap": 2000000,
+    "allow_rbf": true
+  },
+  "window": {
+    "external": 20,
+    "internal": 20
+  },
+  "highest_used": {
+    "external": null,
+    "internal": null
+  },
+  "mtp": 1464307123,
+  "payees": [
+    {
+      "name": "River Tea House",
+      "addresses": [
+        "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4"
+      ],
+      "enrolled_at": 1460000000,
+      "cooling_off": 86400,
+      "cap": 40000,
+      "day_cap": 150000,
+      "month_cap": 600000
+    }
+  ]
+}

@@ -69,6 +69,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aegis-report"
+version = "0.1.0"
+dependencies = [
+ "aegis-check",
+ "serde_json",
+ "work-harness",
+]
+
+[[package]]
 name = "aegis-trezor"
 version = "0.1.0"
 dependencies = [
