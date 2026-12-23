@@ -94,8 +94,13 @@ fn check_recovery(disk: &SimDisk, progress: &Progress) -> Result<(), String> {
         let reopened = open(&disk, Some(archive.end())).map_err(|e| format!("reopen: {e}"))?;
         let mut expected = found;
         expected.push(b"after recovery".to_vec());
-        if try_read_all(&reopened).ok() != Some(expected) {
+        if try_read_all(&reopened).ok().as_ref() != Some(&expected) {
             return Err("wrong blocks after recovery and append".into());
+        }
+        let after = disk.after_power_cut(Cut::Nothing, false, Fault::Never);
+        let after = open(&after, Some(archive.end())).map_err(|e| format!("last open: {e}"))?;
+        if try_read_all(&after).ok() != Some(expected) {
+            return Err("lost blocks in a power cut after recovery and append".into());
         }
     }
     Ok(())
@@ -126,7 +131,7 @@ fn cut_power_everywhere(skip: Skip) -> Result<usize, String> {
 fn survives_a_power_cut_at_every_operation() {
     let operations = cut_power_everywhere(Skip::Nothing).unwrap();
     // 8 appends of 2 operations, and 5 segments of 4. Records take 20 bytes more than their block,
-    // so with 52-byte headers the segments hold 60 + 21, 116, 37 + 84, 53 + 28 and 92 bytes.
+    // so with 60-byte headers the segments hold 60 + 21, 116, 37 + 84, 53 + 28 and 92 bytes.
     assert_eq!(operations, 8 * 2 + 5 * 4);
 }
 
@@ -183,6 +188,36 @@ fn recovers_from_an_io_error_at_every_operation() {
     }
 }
 
+/// The kernel can drop data after a failed sync and still show it to the next `open`.
+#[test]
+fn recovers_from_an_io_error_during_recovery() {
+    let total = {
+        let disk = SimDisk::new(Fault::Never);
+        write_blocks(&disk);
+        disk.changes_made()
+    };
+    for first in 0..total {
+        let disk = SimDisk::new(Fault::PowerOff(first));
+        let progress = write_blocks(&disk);
+        for cut in [None].into_iter().chain(CUTS.map(Some)) {
+            for second in 0.. {
+                let fault = Fault::Once(second);
+                let recovering = match cut {
+                    None => disk.after_kill(fault),
+                    Some(cut) => disk.after_power_cut(cut, true, fault),
+                };
+                let finished = open(&recovering, progress.end).is_ok();
+                check_recovery(&recovering, &progress).unwrap_or_else(|e| {
+                    panic!("operation {first}, {cut:?}, recovery operation {second}: {e}")
+                });
+                if finished {
+                    break;
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn refuses_appends_after_an_error_until_reopened() {
     // Opening takes 4 operations, so number 5 is the sync of the first append.
@@ -212,24 +247,24 @@ fn format_matches_fixed_bytes() {
     let genesis_id: [u8; 32] = std::array::from_fn(|i| i as u8);
     let first = hex(concat!(
         "505152424c4f434b0100000000000000000102030405060708090a0b0c0d0e0f",
-        "101112131415161718191a1b1c1d1e1fdfa08261",
-        "50515242010000000b000000dcf4dad1666972737420626c6f636b5d981e89",
-        "505152420100000001000000f346e60500aac4cde2",
+        "101112131415161718191a1b1c1d1e1f0000000000000000bfcd6485",
+        "50515242010000000b000000c53f296e666972737420626c6f636bb45fc682",
+        "505152420100000001000000ea8d15ba00b3ee8796",
     ));
     let second = hex(concat!(
         "505152424c4f434b0100000001000000000102030405060708090a0b0c0d0e0f",
-        "101112131415161718191a1b1c1d1e1f631b4e52",
-        "50515242010000000c000000988e95726e657874207365676d656e749e8ae368",
+        "101112131415161718191a1b1c1d1e1f70000000000000009f4e4376",
+        "50515242010000000c000000814566cd6e657874207365676d656e748f216af3",
     ));
     let blocks: [&[u8]; 3] = [b"first block", b"\0", b"next segment"];
 
-    // Two records end at byte 104, so a limit of 104 puts the third in a new segment.
+    // Two records end at byte 112, so a limit of 112 puts the third in a new segment.
     let disk = SimDisk::new(Fault::Never);
-    let mut archive = BlockArchive::open(disk.clone(), genesis_id, 104, None).unwrap();
+    let mut archive = BlockArchive::open(disk.clone(), genesis_id, 112, None).unwrap();
     let positions = blocks.map(|block| archive.append(block).unwrap());
     assert_eq!(
         positions.map(|p| (p.segment, p.offset)),
-        [(0, 52), (0, 83), (1, 52)]
+        [(0, 60), (0, 91), (1, 60)]
     );
     let files: Vec<_> = disk.contents().into_iter().collect();
     assert_eq!(
@@ -241,7 +276,7 @@ fn format_matches_fixed_bytes() {
     );
 
     let disk = SimDisk::holding(&[("blk00000.dat", &first), ("blk00001.dat", &second)]);
-    let archive = BlockArchive::open(disk, genesis_id, 104, None).unwrap();
+    let archive = BlockArchive::open(disk, genesis_id, 112, None).unwrap();
     assert_eq!(read_all(&archive), blocks);
     assert_eq!(archive.read(positions[1]).unwrap().unwrap().block, b"\0");
 }
@@ -328,10 +363,10 @@ fn check_every_damaged_byte(segment_bytes: u64) {
 fn reports_impossible_lengths() {
     let (files, ..) = finished(10_000);
     for length in [0, MAX_BLOCK_BYTES as u32 + 1] {
-        let mut bytes = files[0].1[..52].to_vec();
+        let mut bytes = files[0].1[..60].to_vec();
         let mut header = b"PQRB\x01\0\0\0".to_vec();
         header.extend_from_slice(&length.to_le_bytes());
-        let position = [&0u32.to_le_bytes()[..], &52u64.to_le_bytes()];
+        let position = [&0u32.to_le_bytes()[..], &60u64.to_le_bytes()];
         let checksum = node::crc32c::crc32c(&[position[0], position[1], &header]);
         header.extend_from_slice(&checksum.to_le_bytes());
         bytes.extend_from_slice(&header);
@@ -344,28 +379,59 @@ fn reports_impossible_lengths() {
     }
 }
 
-/// Every way of cutting the end off the archive is noticed when the durable end is known.
+/// Checks that `open` reports corruption and changes nothing.
+fn assert_refused(files: &[(String, Vec<u8>)], durable_end: Option<Position>) {
+    let disk = disk_with(files);
+    let opened = open(&disk, durable_end);
+    assert!(
+        matches!(opened, Err(StoreError::Corrupt { .. })),
+        "{opened:?}"
+    );
+    assert_eq!(disk.contents().into_iter().collect::<Vec<_>>(), files);
+}
+
+/// Every way of cutting the end off the archive is noticed when the durable end is known, for
+/// archives of every number of blocks.
 #[test]
 fn reports_lost_data_before_the_durable_end() {
-    let (files, _, end) = finished(SEGMENT_BYTES);
-    let (name, bytes) = files.last().unwrap();
-    for len in 0..bytes.len() {
-        let mut cut = files.clone();
-        *cut.last_mut().unwrap() = (name.clone(), bytes[..len].to_vec());
-        assert!(matches!(
-            open(&disk_with(&cut), Some(end)),
-            Err(StoreError::Corrupt { .. })
-        ));
+    for count in 1..=blocks().len() {
+        let disk = SimDisk::new(Fault::Never);
+        let mut archive = open(&disk, None).unwrap();
+        for block in &blocks()[..count] {
+            archive.append(block).unwrap();
+        }
+        let end = Some(archive.end());
+        let files: Vec<_> = disk.contents().into_iter().collect();
+        for len in 0..files.last().unwrap().1.len() {
+            let mut cut = files.clone();
+            cut.last_mut().unwrap().1.truncate(len);
+            assert_refused(&cut, end);
+        }
+        for left in 0..files.len() {
+            assert_refused(&files[..left], end);
+        }
+        open(&disk_with(&files), end).unwrap();
     }
-    assert!(matches!(
-        open(&disk_with(&files[..files.len() - 1]), Some(end)),
-        Err(StoreError::Corrupt { .. })
-    ));
-    assert!(matches!(
-        open(&disk_with(&[]), Some(end)),
-        Err(StoreError::Corrupt { .. })
-    ));
-    open(&disk_with(&files), Some(end)).unwrap();
+}
+
+/// An earlier segment cut short is noticed even without a durable end, also where the cut falls
+/// between two records and when the last segment holds none.
+#[test]
+fn reports_an_earlier_segment_cut_short() {
+    let (files, ..) = finished(SEGMENT_BYTES);
+    for last in 1..files.len() {
+        let mut files = files[..=last].to_vec();
+        for last_len in [files[last].1.len(), 60] {
+            files[last].1.truncate(last_len);
+            for segment in 0..last {
+                for len in 0..files[segment].1.len() {
+                    let mut cut = files.clone();
+                    cut[segment].1.truncate(len);
+                    assert_refused(&cut, None);
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -386,7 +452,7 @@ fn reports_a_missing_segment() {
 #[test]
 fn a_record_inside_a_block_is_not_mistaken_for_one() {
     let (files, ..) = finished(SEGMENT_BYTES);
-    let record = files[0].1[52..112].to_vec(); // the first record: 16 + 40 + 4 bytes
+    let record = files[0].1[60..120].to_vec(); // the first record: 16 + 40 + 4 bytes
     let disk = SimDisk::new(Fault::Never);
     let mut archive = open(&disk, None).unwrap();
     let kept = archive.append(b"kept").unwrap();
@@ -410,8 +476,8 @@ fn refuses_another_network_and_a_newer_format() {
     // Version 2, with the header's checksum made good again.
     let (name, mut bytes) = disk.contents().into_iter().next().unwrap();
     bytes[8] = 2;
-    let checksum = node::crc32c::crc32c(&[&bytes[..48]]);
-    bytes[48..52].copy_from_slice(&checksum.to_le_bytes());
+    let checksum = node::crc32c::crc32c(&[&bytes[..56]]);
+    bytes[56..60].copy_from_slice(&checksum.to_le_bytes());
     let newer = open(&SimDisk::holding(&[(&name, &bytes)]), None);
     assert!(matches!(
         newer,
@@ -448,7 +514,7 @@ fn reads_only_positions_it_gave_out() {
         },
         Position {
             segment: 1,
-            offset: 52,
+            offset: 60,
         },
     ] {
         assert!(

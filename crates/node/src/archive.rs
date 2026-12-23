@@ -7,12 +7,13 @@
 //! are little-endian and every checksum is CRC-32C.
 //!
 //! ```text
-//! segment = segment header (52 bytes), then records back to back
+//! segment = segment header (60 bytes), then records back to back
 //!   0  magic "PQRBLOCK"
 //!   8  format version, u32
 //!  12  segment number, u32
 //!  16  genesis ID of the network, 32 bytes
-//!  48  checksum of bytes 0..48
+//!  48  final length in bytes of the segment before this one, u64, 0 in the first segment
+//!  56  checksum of bytes 0..56
 //!
 //! record = record header (16 bytes), block, checksum (4 bytes)
 //!   0  magic "PQRB"
@@ -53,7 +54,7 @@ pub const DEFAULT_SEGMENT_BYTES: u64 = 128 * 1024 * 1024;
 
 const FORMAT_VERSION: u32 = 1;
 const SEGMENT_MAGIC: &[u8; 8] = b"PQRBLOCK";
-const SEGMENT_HEADER: usize = 52;
+const SEGMENT_HEADER: usize = 60;
 const RECORD_MAGIC: &[u8; 4] = b"PQRB";
 const RECORD_HEADER: usize = 16;
 const CHECKSUM: usize = 4;
@@ -138,21 +139,24 @@ impl<F: ArchiveFs> BlockArchive<F> {
             if durable_end.is_some() {
                 return Err(corrupt(floor, "the archive is missing"));
             }
-            archive.create_segment(0)?;
+            archive.create_segment(0, 0)?;
             return Ok(archive);
         };
+        // This check comes first, so that nothing is changed if it fails.
+        if let Some(end) = durable_end {
+            if end.segment > last || archive.fs.len(&segment_name(end.segment))? < end.offset {
+                return Err(corrupt(
+                    end,
+                    "the archive ends before data known to be durable",
+                ));
+            }
+        }
         for segment in 0..last {
             archive.check_segment_header(segment)?;
         }
         // A durable position in the last segment proves that its creation finished.
-        let created = durable_end.is_some_and(|end| end.segment >= last);
+        let created = durable_end.is_some_and(|end| end.segment == last);
         archive.recover_last_segment(last, created, floor)?;
-        if archive.end < floor || archive.segment_len(floor.segment)? < floor.offset {
-            return Err(corrupt(
-                floor,
-                "the archive ends before data known to be durable",
-            ));
-        }
         Ok(archive)
     }
 
@@ -180,7 +184,7 @@ impl<F: ArchiveFs> BlockArchive<F> {
                     "the archive has no segment numbers left",
                 ))
             })?;
-            self.create_segment(segment)?;
+            self.create_segment(segment, self.end.offset)?;
         }
         let at = self.end;
         self.write_durably(at, &encode_record(at, block))?;
@@ -249,8 +253,9 @@ impl<F: ArchiveFs> BlockArchive<F> {
         Ok(count)
     }
 
-    /// Creates or resets a segment without records and makes it the last one.
-    fn create_segment(&mut self, segment: u32) -> Result<(), StoreError> {
+    /// Creates or resets a segment without records and makes it the last one. `previous_len` is
+    /// the length of the segment before it.
+    fn create_segment(&mut self, segment: u32, previous_len: u64) -> Result<(), StoreError> {
         let name = segment_name(segment);
         if !self.fs.list()?.contains(&name) {
             if let Err(e) = self.fs.create(&name) {
@@ -259,7 +264,8 @@ impl<F: ArchiveFs> BlockArchive<F> {
             }
         }
         let start = Position { segment, offset: 0 };
-        self.write_durably(start, &encode_segment_header(segment, &self.genesis_id))?;
+        let header = encode_segment_header(segment, &self.genesis_id, previous_len);
+        self.write_durably(start, &header)?;
         // The file's name must be durable before any index refers to a record in it.
         if let Err(e) = self.fs.sync_dir() {
             self.needs_reopen = true;
@@ -291,7 +297,8 @@ impl<F: ArchiveFs> BlockArchive<F> {
         Ok(())
     }
 
-    /// Checks the last segment, cuts off an interrupted write and makes the rest durable.
+    /// Checks the last segment from `floor` on, cuts off an interrupted write and makes the rest
+    /// durable.
     fn recover_last_segment(
         &mut self,
         segment: u32,
@@ -300,49 +307,72 @@ impl<F: ArchiveFs> BlockArchive<F> {
     ) -> Result<(), StoreError> {
         let name = segment_name(segment);
         let len = self.fs.len(&name)?;
-        match self.check_segment_header(segment) {
-            // The header is synced before the first record is written, so only a file without
-            // records can be a segment whose creation was interrupted.
-            Err(StoreError::Corrupt { .. }) if !created && len <= SEGMENT_HEADER as u64 => {
-                return self.create_segment(segment);
-            }
-            checked => checked?,
+        // The header is synced before the first record is written, so only a file without records
+        // can be a segment whose creation was interrupted.
+        if !created && len <= SEGMENT_HEADER as u64 && self.read_segment_header(segment)?.is_none()
+        {
+            return self.create_segment(segment, self.previous_len(segment)?);
         }
+        self.check_segment_header(segment)?;
 
-        let start = floor.max(Position::first_in(segment));
-        self.end = Position {
-            segment,
-            offset: start.offset.min(len),
-        };
+        self.end = floor.max(Position::first_in(segment));
+        let mut newest = None;
         while self.end.offset < len {
             match self.parse_record(self.end, len)? {
                 Ok(block) => {
+                    newest = Some((self.end, encode_record(self.end, &block)));
                     self.end.offset += (RECORD_HEADER + block.len() + CHECKSUM) as u64;
                 }
-                Err(damage) if damage.could_be_torn => {
-                    self.fs.set_len(&name, self.end.offset)?;
-                    break;
-                }
+                Err(damage) if damage.could_be_torn => break,
                 Err(damage) => return Err(corrupt(self.end, damage.reason)),
             }
         }
-        // An earlier process may have stopped between writing and syncing.
+        if self.end == Position::first_in(segment) {
+            let previous_len = self.previous_len(segment)?;
+            let header = encode_segment_header(segment, &self.genesis_id, previous_len);
+            newest = Some((Position { segment, offset: 0 }, header));
+        }
+        // An earlier process may have stopped before it synced its newest write. A sync alone
+        // would not do: if one failed before, the kernel may have dropped the data while it still
+        // shows it to us, and would not try again. So make the same changes once more.
+        if let Some((at, data)) = newest {
+            self.fs.write_at(&name, at.offset, &data)?;
+        }
+        self.fs.set_len(&name, self.end.offset)?;
         self.fs.sync_file(&name)?;
         self.fs.sync_dir()?;
         Ok(())
     }
 
-    fn check_segment_header(&self, segment: u32) -> Result<(), StoreError> {
-        let at = Position { segment, offset: 0 };
+    /// Length of the segment before this one, or 0 for the first.
+    fn previous_len(&self, segment: u32) -> Result<u64, StoreError> {
+        match segment.checked_sub(1) {
+            Some(previous) => Ok(self.fs.len(&segment_name(previous))?),
+            None => Ok(0),
+        }
+    }
+
+    /// The segment's header, or `None` if it is cut short or damaged.
+    fn read_segment_header(
+        &self,
+        segment: u32,
+    ) -> Result<Option<[u8; SEGMENT_HEADER]>, StoreError> {
         let name = segment_name(segment);
         if self.fs.len(&name)? < SEGMENT_HEADER as u64 {
-            return Err(corrupt(at, "the segment header is cut short"));
+            return Ok(None);
         }
         let mut header = [0; SEGMENT_HEADER];
         self.fs.read_at(&name, 0, &mut header)?;
-        if &header[..8] != SEGMENT_MAGIC || read_u32(&header, 48) != crc32c(&[&header[..48]]) {
-            return Err(corrupt(at, "the segment header is damaged"));
-        }
+        let good =
+            &header[..8] == SEGMENT_MAGIC && read_u32(&header, 56) == crc32c(&[&header[..56]]);
+        Ok(good.then_some(header))
+    }
+
+    fn check_segment_header(&self, segment: u32) -> Result<(), StoreError> {
+        let at = Position { segment, offset: 0 };
+        let header = self
+            .read_segment_header(segment)?
+            .ok_or(corrupt(at, "the segment header is damaged"))?;
         let version = read_u32(&header, 8);
         if version != FORMAT_VERSION {
             return Err(StoreError::UnsupportedVersion { at, version });
@@ -354,6 +384,14 @@ impl<F: ArchiveFs> BlockArchive<F> {
             let mut found = [0; 32];
             found.copy_from_slice(&header[16..48]);
             return Err(StoreError::WrongNetwork { found });
+        }
+        let mut previous_len = [0; 8];
+        previous_len.copy_from_slice(&header[48..56]);
+        if u64::from_le_bytes(previous_len) != self.previous_len(segment)? {
+            return Err(corrupt(
+                at,
+                "the segment before this one has changed its length",
+            ));
         }
         Ok(())
     }
@@ -437,12 +475,13 @@ fn read_u32(bytes: &[u8], at: usize) -> u32 {
     u32::from_le_bytes(value)
 }
 
-fn encode_segment_header(segment: u32, genesis_id: &[u8; 32]) -> Vec<u8> {
+fn encode_segment_header(segment: u32, genesis_id: &[u8; 32], previous_len: u64) -> Vec<u8> {
     let mut out = Vec::with_capacity(SEGMENT_HEADER);
     out.extend_from_slice(SEGMENT_MAGIC);
     out.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
     out.extend_from_slice(&segment.to_le_bytes());
     out.extend_from_slice(genesis_id);
+    out.extend_from_slice(&previous_len.to_le_bytes());
     out.extend_from_slice(&crc32c(&[&out]).to_le_bytes());
     out
 }

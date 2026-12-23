@@ -44,14 +44,18 @@ impl DirFs {
     /// then vanish in a power cut.
     pub fn open(dir: impl Into<PathBuf>) -> io::Result<DirFs> {
         let dir = dir.into();
-        match fs::create_dir(&dir) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        let existed = match fs::create_dir(&dir) {
+            Ok(()) => false,
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => true,
             Err(e) => return Err(e),
-        }
-        // Also when it existed: an earlier run may have stopped before this sync.
+        };
         if let Some(parent) = dir.canonicalize()?.parent() {
-            sync_directory(parent)?;
+            match sync_directory(parent) {
+                // Someone else made the directory, in a place this user may not read.
+                Err(e) if existed && e.kind() == io::ErrorKind::PermissionDenied => {}
+                // Also when it existed, since an earlier run may have stopped before this sync.
+                result => result?,
+            }
         }
         let lock = OpenOptions::new()
             .create(true)
