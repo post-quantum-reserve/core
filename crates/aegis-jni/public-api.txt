@@ -197,6 +197,7 @@ pub fn aegis_jni::codec::unhex(&str) -> aegis_jni::codec::R<alloc::vec::Vec<u8>>
 pub type aegis_jni::codec::Ledger = (alloc::vec::Vec<aegis_check::state::ApprovalRecord>, alloc::vec::Vec<aegis_check::rules::Txid>, alloc::vec::Vec<aegis_check::rules::Bytes>, alloc::vec::Vec<aegis_jni::codec::Extra>)
 pub type aegis_jni::codec::R<T> = core::result::Result<T, alloc::string::String>
 pub mod aegis_jni::describe
+pub const aegis_jni::describe::CHANGE_USED_BY_ANOTHER: &str
 pub const aegis_jni::describe::DAY_OLD_SYNC: &str
 pub const aegis_jni::describe::EXPOSURE_LIMITS: &str
 pub const aegis_jni::describe::GIVEN_BEFORE_NOTE: &str

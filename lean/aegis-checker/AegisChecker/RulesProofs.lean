@@ -114,17 +114,17 @@ theorem isPayee_false {ctx : Context} {p : Psbt} {o : Output} (h : isPayee ctx p
   | none => rfl
   | some e => simp [hp] at h
 
-theorem fresh_true {ctx : Context} {p : Psbt} {s : Bytes} (h : fresh ctx p s = true) :
-    s ∉ ctx.chain.used ∧ reservedElsewhere ctx p s = false ∧ s ∉ spentScripts ctx p := by
+theorem fresh_true {ctx : Context} {p : Psbt} {c : Chain} {s : Bytes} (h : fresh ctx p c s = true) :
+    s ∉ ctx.chain.used ∧ (c = .internal ∨ reservedElsewhere ctx p s = false) ∧ s ∉ spentScripts ctx p := by
   simp [fresh] at h
   exact ⟨h.1.1, h.1.2, h.2⟩
 
 theorem classify_cases (ctx : Context) (p : Psbt) (o : Output) :
     (∃ e, classify ctx p o = .payee e ∧ payeeOf ctx o.txout.script = some e) ∨
     (∃ k, classify ctx p o = .change k ∧ locate ctx.account o.txout.script = some k ∧
-      fresh ctx p o.txout.script = true ∧ k.chain = .internal) ∨
+      fresh ctx p k.chain o.txout.script = true ∧ k.chain = .internal) ∨
     (∃ k, classify ctx p o = .self k ∧ locate ctx.account o.txout.script = some k ∧
-      fresh ctx p o.txout.script = true ∧ k.chain = .external) ∨
+      fresh ctx p k.chain o.txout.script = true ∧ k.chain = .external) ∨
     classify ctx p o = .unknown := by
   unfold classify
   split

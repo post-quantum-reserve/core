@@ -1173,9 +1173,9 @@ fn live_observe_spends_reconciles_5_vs_6_confirmations_across_sync_chain_confirm
     let p2_path = tmp.write("p2.b64", base64_encode(&p2_psbt).as_bytes());
     let p2_s = p2_path.to_str().expect("p2");
 
-    // While Payment 1 is active, reusing its reserved change script is classified
-    // as non-fresh (`UnknownOutput`) -> `REJECT` (exit 4, §5.3).
-    let (p2_hold_code, p2_hold_out, _) = run_bin(
+    // While Payment 1 is active, its reserved change script is still change for
+    // Payment 2, because it is unused on chain (§5.3).
+    let (p2_code, p2_out, _) = run_bin(
         &[
             "check",
             "--context",
@@ -1190,16 +1190,9 @@ fn live_observe_spends_reconciles_5_vs_6_confirmations_across_sync_chain_confirm
         ],
         None,
     );
-    assert_eq!(p2_hold_code, 4);
-    let p2_hold_rep: Value = serde_json::from_slice(&p2_hold_out).expect("json");
-    assert!(
-        p2_hold_rep["findings"]
-            .as_array()
-            .expect("findings")
-            .iter()
-            .any(|f| f["tag"].as_str() == Some("unknown_output")),
-        "expected unknown_output on reserved change reuse: {p2_hold_rep}"
-    );
+    assert_eq!(p2_code, 0);
+    let p2_rep: Value = serde_json::from_slice(&p2_out).expect("json");
+    assert_eq!(p2_rep["findings"], json!([]), "{p2_rep}");
 
     // Mine a conflicting spend of Payment 1's first input with 5 confirmations (< 6).
     let conflict_tx = Tx {
@@ -1305,7 +1298,7 @@ fn live_observe_spends_reconciles_5_vs_6_confirmations_across_sync_chain_confirm
     );
     assert_eq!(
         cf2_code, 0,
-        "Payment 2 must MATCH once Payment 1's reservation is released at 6 confirmations: {cf2_err}"
+        "Payment 2 must MATCH once Payment 1 is voided at 6 confirmations: {cf2_err}"
     );
     assert!(!cf2_out.is_empty());
 

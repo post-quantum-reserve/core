@@ -5,7 +5,7 @@ use std::io::Write;
 use std::path::Path;
 
 use aegis_check::address::Network;
-use aegis_check::rules::{Decision, Finding, Txid};
+use aegis_check::rules::{is_shared_change, Context, Decision, Finding, Psbt, Txid};
 use aegis_check::signed::SignedFinding;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -17,6 +17,11 @@ use crate::report::{decision_name, finding_to_json, signed_finding_tag};
 /// Advisory shown on any §7 tampering finding.
 pub const COMPROMISE_ADVISORY: &str =
     "Do not approve anything on the hardware wallet for this payment. Treat the desktop computer as compromised.";
+
+/// Shown instead of [`COMPROMISE_ADVISORY`] when two approved payments share a
+/// change address and one of them is on chain (§5.3).
+pub const SHARED_CHANGE_NOTE: &str =
+    "Another approved payment returned change to the same address, and that address is now used on chain. If this payment is still held, cancel it, then make it again with a new change address. If it was already signed, first check whether it reached the network.";
 
 /// Additional §7 step 5 advisory shown when a signature already exists or a
 /// signed return differs from the approved transaction.
@@ -50,9 +55,24 @@ pub fn is_presign_tampering(f: &Finding) -> bool {
     )
 }
 
-/// True when any pre-sign finding triggers §7 tampering response.
-pub fn has_presign_tampering(fs: &[Finding]) -> bool {
-    fs.iter().any(is_presign_tampering)
+/// True when any pre-sign finding triggers §7 tampering response. One that only
+/// says that another payment approved here used this one's change address does
+/// not (§5.3).
+pub fn has_presign_tampering(ctx: &Context, p: &Psbt, fs: &[Finding]) -> bool {
+    fs.iter()
+        .any(|f| is_presign_tampering(f) && !is_shared_change(ctx, p, f))
+}
+
+/// What to tell the owner below a refusal: the §7 alert, or what happened to a
+/// change address that two approved payments share.
+pub fn refusal_note(ctx: &Context, p: &Psbt, fs: &[Finding]) -> String {
+    if has_presign_tampering(ctx, p, fs) {
+        format!("TAMPERING ALERT: {COMPROMISE_ADVISORY}\n")
+    } else if fs.iter().any(|f| is_shared_change(ctx, p, f)) {
+        format!("NOTE: {SHARED_CHANGE_NOTE}\n")
+    } else {
+        String::new()
+    }
 }
 
 /// True when a post-sign [`SignedFinding`] (§5.4) indicates tampering with the
@@ -146,12 +166,14 @@ pub struct PreSignEvidence<'a> {
     pub txid: Option<Txid>,
     pub raw_bytes: &'a [u8],
     pub findings: &'a [Finding],
+    /// [`has_presign_tampering`] of `findings`.
+    pub tampering: bool,
     pub malformed_reason: Option<&'a str>,
 }
 
 /// Export a §7 pre-sign rejection / tampering evidence record as JSON.
 pub fn export_presign_evidence(path: &str, ev: &PreSignEvidence<'_>) -> Result<(), CliError> {
-    let tampering = has_presign_tampering(ev.findings);
+    let tampering = ev.tampering;
     let findings_json: Vec<Value> = ev.findings.iter().map(finding_to_json).collect();
     let doc = json!({
         "schema_version": 1,

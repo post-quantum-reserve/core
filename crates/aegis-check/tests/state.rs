@@ -180,19 +180,27 @@ fn the_same_txid_is_counted_once() {
 }
 
 #[test]
-fn reserved_change_is_unknown_to_another_transaction() {
+fn reserved_change_unused_on_chain_is_change_for_another_transaction() {
     let mut b = base();
     let mut store = Mem::default();
     let p = b.psbt.clone();
     shown(b.state.confirm(&mut store, b.ext(NOW), &p));
     let reuse = b.tx(0xb1, 0, &b.payee_script());
-    let (d, fs) = b.check(NOW, &reuse);
-    assert_eq!(d, Decision::Reject);
-    assert!(fs.contains(&Finding::UnknownOutput(p.outputs[1].txout.script.clone())));
+    let change = p.outputs[1].txout.script.clone();
+    // Once a payment to it is on chain the address is used, for both (§5.3).
+    let mut ext = b.ext(NOW);
+    ext.chain.used.push(change.clone());
     assert!(matches!(
-        b.state.confirm(&mut store, b.ext(NOW), &reuse),
-        Err(Error::NotApprovable(Decision::Reject, _))
+        b.state.confirm(&mut store, ext, &reuse),
+        Err(Error::NotApprovable(Decision::Reject, fs)) if fs.contains(&Finding::UnknownOutput(change.clone()))
     ));
+    assert_eq!(b.check(NOW, &reuse).0, Decision::Matched);
+    shown(b.state.confirm(&mut store, b.ext(NOW), &reuse));
+    // Each approval holds its own reservation and its own debit.
+    for q in [&p, &reuse] {
+        let a = b.state.approval(&q.txid).unwrap();
+        assert_eq!((a.debit, &a.reserved), (51_000, &vec![change.clone()]));
+    }
     let fresh = b.tx(0xb2, 1, &b.payee_script());
     assert_eq!(b.check(NOW, &fresh).0, Decision::Matched);
 }
@@ -456,10 +464,14 @@ fn loosening_any_rule_is_deferred() {
 }
 
 #[test]
-fn cancel_needs_no_unlock_and_frees_the_reservation() {
+fn cancel_needs_no_unlock_and_frees_the_caps() {
     let (mut b, mut store, q) = held_on_month_cap();
     let reuse = b.tx(0xc2, 1, &b.payee_script());
-    assert_eq!(b.check(NOW + 700, &reuse).0, Decision::Reject);
+    // The held payment counts: 51,000 three times.
+    assert_eq!(
+        b.check(NOW + 700, &reuse).1,
+        vec![Finding::MonthCapExceeded(153_000)]
+    );
     b.state.cancel(&mut store, &q.txid).unwrap();
     assert_eq!(b.state.approval(&q.txid), None);
     // Nothing was shown, so no tombstone: the same txid can be confirmed
@@ -473,7 +485,7 @@ fn cancel_needs_no_unlock_and_frees_the_reservation() {
         matches!(again, Ok(Confirmed::Held { txid, .. }) if txid == q.txid),
         "{again:?}"
     );
-    // Change index 1 is free again, and the 30-day total is back to 51,000 + 51,000
+    // The 30-day total is back to 51,000 + 51,000
     // for the new transaction, still over the 100,000 cap.
     assert_eq!(
         b.check(NOW + 700, &reuse).1,

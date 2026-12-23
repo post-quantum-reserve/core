@@ -77,7 +77,7 @@ use crate::context::{
 use crate::error::CliError;
 use crate::evidence::{
     export_postsign_evidence, export_presign_evidence, has_presign_tampering,
-    is_postsign_tampering, needs_emergency_self_spend, PreSignEvidence, COMPROMISE_ADVISORY,
+    is_postsign_tampering, needs_emergency_self_spend, refusal_note, PreSignEvidence, COMPROMISE_ADVISORY,
     EMERGENCY_SELF_SPEND_ADVISORY,
 };
 use crate::report::{
@@ -530,6 +530,7 @@ fn run_check(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, C
                             txid: Some(psbt.txid),
                             raw_bytes: &psbt_bytes,
                             findings: &summary.findings,
+                            tampering: has_presign_tampering(&eff_ctx, &psbt, &summary.findings),
                             malformed_reason: None,
                         },
                     ));
@@ -541,8 +542,8 @@ fn run_check(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, C
             } else {
                 render_summary_human(&summary)
             };
-            if !as_json && has_presign_tampering(&summary.findings) {
-                text.push_str(&format!("TAMPERING ALERT: {COMPROMISE_ADVISORY}\n"));
+            if !as_json {
+                text.push_str(&refusal_note(&eff_ctx, &psbt, &summary.findings));
             }
             Ok(RunOutput {
                 exit_code,
@@ -562,6 +563,7 @@ fn run_check(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput, C
                         txid: None,
                         raw_bytes: &psbt_bytes,
                         findings: &[],
+                        tampering: false,
                         malformed_reason: Some(&detail),
                     },
                 ));
@@ -696,6 +698,7 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
                         txid: None,
                         raw_bytes: &psbt_bytes,
                         findings: &[],
+                        tampering: false,
                         malformed_reason: Some(&detail),
                     },
                 ));
@@ -770,6 +773,7 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
                         txid: Some(psbt.txid),
                         raw_bytes: &psbt_bytes,
                         findings: &preview_fs,
+                        tampering: has_presign_tampering(&preview_ctx, &psbt, &preview_fs),
                         malformed_reason: None,
                     },
                 ));
@@ -782,9 +786,7 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
             decision_name(d),
             reasons.join(", ")
         );
-        if has_presign_tampering(&preview_fs) {
-            msg.push_str(&format!("TAMPERING ALERT: {COMPROMISE_ADVISORY}\n"));
-        }
+        msg.push_str(&refusal_note(&preview_ctx, &psbt, &preview_fs));
         msg.push_str(&ev_warn);
         return Ok(RunOutput {
             exit_code: decision_exit_code(d),
@@ -856,6 +858,7 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
                             txid: Some(psbt.txid),
                             raw_bytes: &psbt_bytes,
                             findings: &fs,
+                            tampering: has_presign_tampering(&preview_ctx, &psbt, &fs),
                             malformed_reason: None,
                         },
                     ));
@@ -868,9 +871,7 @@ fn run_confirm(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
                 decision_name(d),
                 reasons.join(", ")
             );
-            if has_presign_tampering(&fs) {
-                msg.push_str(&format!("TAMPERING ALERT: {COMPROMISE_ADVISORY}\n"));
-            }
+            msg.push_str(&refusal_note(&preview_ctx, &psbt, &fs));
             msg.push_str(&ev_warn);
             Ok(RunOutput {
                 exit_code: decision_exit_code(d),
@@ -1059,9 +1060,7 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
             decision_name(d),
             reasons.join(", ")
         );
-        if has_presign_tampering(&fs) {
-            msg.push_str(&format!("TAMPERING ALERT: {COMPROMISE_ADVISORY}\n"));
-        }
+        msg.push_str(&refusal_note(&preview_ctx, &psbt, &fs));
         return Ok(RunOutput {
             exit_code: decision_exit_code(d),
             stdout: Vec::new(),
@@ -1123,9 +1122,7 @@ fn run_release(args: &[String], stdin_bytes: Option<&[u8]>) -> Result<RunOutput,
                 decision_name(d),
                 reasons.join(", ")
             );
-            if has_presign_tampering(&fs) {
-                msg.push_str(&format!("TAMPERING ALERT: {COMPROMISE_ADVISORY}\n"));
-            }
+            msg.push_str(&refusal_note(&preview_ctx, &psbt, &fs));
             Ok(RunOutput {
                 exit_code: decision_exit_code(d),
                 stdout: Vec::new(),

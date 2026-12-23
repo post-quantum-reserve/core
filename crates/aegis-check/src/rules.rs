@@ -1063,11 +1063,36 @@ enum OutputClass<'a> {
     Unknown,
 }
 
-/// Unused: absent from chain history, other approvals' reservations and the
-/// scripts this transaction spends. A reservation made for this same unsigned
-/// txid still counts as unused (§5.3).
-fn fresh(v: &View, s: &[u8]) -> bool {
-    !v.used.contains(s) && !v.reserved_elsewhere.contains(s) && !v.spent.contains(s)
+/// Unused: absent from chain history and from the scripts this transaction
+/// spends and, for a self output (external chain), not reserved by another
+/// approval. Change may return to an address another approval reserved: a wallet
+/// keeps offering the same change address until a payment to it is broadcast
+/// (§5.3).
+fn fresh(v: &View, chain: Chain, s: &[u8]) -> bool {
+    !v.used.contains(s)
+        && (chain == Chain::Internal || !v.reserved_elsewhere.contains(s))
+        && !v.spent.contains(s)
+}
+
+/// `f` only says that a change address of this approved payment is now used on
+/// chain, and another approval reserved the same address. Both payments were
+/// approved here, and once one is on chain the other is refused. The REJECT
+/// stands, but it is no sign of a bad computer (§5.3, §7). Not in Lean: no
+/// decision reads it.
+pub fn is_shared_change(ctx: &Context, p: &Psbt, f: &Finding) -> bool {
+    let (Finding::UnknownOutput(s)
+    | Finding::OutputClaimsOwner(s)
+    | Finding::OutputKeyNotAllowed(s, _)) = f
+    else {
+        return false;
+    };
+    let reserved = |own: bool| {
+        ctx.chain
+            .reserved
+            .iter()
+            .any(|(r, t)| r == s && (*t == p.txid) == own)
+    };
+    ctx.chain.used.contains(s) && reserved(true) && reserved(false)
 }
 
 fn classify<'a>(v: &View<'a>, o: &Output) -> OutputClass<'a> {
@@ -1076,7 +1101,7 @@ fn classify<'a>(v: &View<'a>, o: &Output) -> OutputClass<'a> {
         return OutputClass::Payee(e);
     }
     match v.locate(s) {
-        Some(k) if fresh(v, s) => match k.chain {
+        Some(k) if fresh(v, k.chain, s) => match k.chain {
             Chain::Internal => OutputClass::Change(k),
             Chain::External => OutputClass::SelfOut(k),
         },

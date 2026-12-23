@@ -697,6 +697,10 @@ class MainActivity : Activity() {
             saveEvidence(proposal ?: unhex(r.getString("proposal")), r, "tampering")
             AlertDialog.Builder(this).setTitle("Payment refused")
                 .setMessage("$TAMPERING\n$reasons").setPositiveButton("OK", null).show()
+        } else if (r.optBoolean("shared_change")) {
+            // §5.3: another approved payment used the change address. Too long for a toast.
+            AlertDialog.Builder(this).setTitle("Payment refused")
+                .setMessage(reasons).setPositiveButton("OK", null).show()
         } else {
             toast("${r.optString("decision")}: $reasons")
         }
