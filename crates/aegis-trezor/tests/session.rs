@@ -492,6 +492,7 @@ fn device_text_is_cleaned_and_cut() {
         (Some(6), FailureKind::PinCancelled),
         (Some(11), FailureKind::NotSetUp),
         (Some(15), FailureKind::Busy),
+        (Some(19), FailureKind::Busy),
         (Some(9), FailureKind::General),
         (None, FailureKind::General),
     ] {
@@ -511,7 +512,8 @@ fn device_text_is_cleaned_and_cut() {
 
 #[test]
 fn unlisted_and_misplaced_messages_are_refused() {
-    for kind in [0, 2, 17, 21, 22, 30, 45, 47, 100, 9200, 65_535] {
+    // Features, 17, has its own rule: `features_can_arrive_twice`.
+    for kind in [0, 2, 21, 22, 30, 45, 47, 100, 9200, 65_535] {
         let mut s = enroll();
         feed(&mut s, 17, &encode(&healthy()));
         let step = give(&mut s, kind, &[]);
@@ -588,7 +590,9 @@ fn a_session_starts_over_what_the_last_one_left() {
     // The rest of a half-read message, whole messages, and rubbish.
     let mut stale: Vec<[u8; 64]> = packets(12, &[0x23; 300]).split_off(1);
     stale.extend(packets(21, &[1; 200]));
-    stale.extend(packets(3, &i(1, 4)));
+    // A Failure that broke off has no answer; a whole one has its own tests.
+    stale.push(packets(3, &b(2, &[b'x'; 90]))[0]);
+    stale.extend(packets(26, &[]));
     stale.push([0; 64]);
     let mut s = enroll();
     for p in &stale {
@@ -629,6 +633,218 @@ fn a_session_starts_over_what_the_last_one_left() {
         (end.reason, end.after),
         (Reason::Disconnected, After::Nothing)
     );
+}
+
+/// One that reads Features a second time, before a backup check.
+fn waiting_again() -> Session {
+    let w = wallet(ScriptKind::P2wpkh);
+    let (mut s, _) = Session::check_backup(&w.enrollment, N).unwrap();
+    feed(&mut s, 17, &encode(&healthy()));
+    let step = give(&mut s, 12, &encode(&public_key(&w.enrollment)));
+    assert_eq!(step.events, [Event::WaitingForDevice]);
+    s
+}
+
+fn quiet(step: &Step) {
+    assert!(step.send.is_empty() && step.events.is_empty(), "{step:?}");
+}
+
+/// Features was used, and the first request after it is `kind`.
+fn greeted(step: &Step, kind: u16) {
+    assert!(matches!(step.events[..], [Event::Connected(_)]), "{step:?}");
+    assert_eq!(one(step).0, kind);
+}
+
+/// Brief §5: a check left open makes the device answer the first Initialize
+/// with Failure code 4 and nothing else.
+#[test]
+fn a_failure_before_features_repeats_initialize_once() {
+    let long = [i(1, 4), b(2, &[b'x'; 200])].concat();
+    for (start, request) in [(enroll as fn() -> Session, 11), (waiting_again, 45)] {
+        // With code 4, with another, with none, and in several packets.
+        for body in [&i(1, 4)[..], &i(1, 99), &[], &long] {
+            let mut s = start();
+            let step = give(&mut s, 3, body);
+            assert_eq!(sent(&step.send), [(0, vec![])]);
+            assert!(step.events.is_empty());
+            // A device that answers every Initialize so gets no third one.
+            for _ in 0..20 {
+                quiet(&give(&mut s, 3, body));
+            }
+            greeted(&give(&mut s, 17, &encode(&healthy())), request);
+        }
+        // Without Features it is the app's time limit that ends the wait.
+        let mut s = start();
+        for _ in 0..3 {
+            feed(&mut s, 3, &i(1, 4));
+        }
+        let end = s.disconnected().unwrap();
+        assert_eq!(
+            (end.reason, end.after),
+            (Reason::Disconnected, After::Nothing)
+        );
+    }
+
+    // Each wait has its own second Initialize.
+    let w = wallet(ScriptKind::P2wpkh);
+    let (mut s, _) = Session::check_backup(&w.enrollment, N).unwrap();
+    for request in [11, 45] {
+        assert_eq!(one(&give(&mut s, 3, &i(1, 4))).0, 0);
+        greeted(&give(&mut s, 17, &encode(&healthy())), request);
+        if request == 11 {
+            feed(&mut s, 12, &encode(&public_key(&w.enrollment)));
+        }
+    }
+
+    // The packets of a Failure count towards the limit too.
+    let mut s = enroll();
+    for _ in 0..2_048 {
+        feed(&mut s, 3, &i(1, 4));
+    }
+    let step = give(&mut s, 3, &i(1, 4));
+    assert_eq!(ended(&step).reason, Reason::NoFeatures);
+}
+
+/// A Failure cut short by the next message is not a whole one, and takes
+/// nothing of that message with it.
+#[test]
+fn a_half_failure_before_features_is_dropped() {
+    let half = packets(3, &[i(1, 4), b(2, &[b'x'; 90])].concat());
+    assert_eq!(half.len(), 2);
+    let mut s = enroll();
+    quiet(&s.receive(&half[0]).unwrap());
+    greeted(&give(&mut s, 17, &encode(&healthy())), 11);
+
+    // Another message ends it as well, so its rest completes nothing.
+    let mut s = enroll();
+    for p in [half[0], packets(26, &[])[0], half[1]] {
+        quiet(&s.receive(&p).unwrap());
+    }
+    // Then a whole Failure still counts.
+    assert_eq!(one(&give(&mut s, 3, &i(1, 4))).0, 0);
+
+    // A broken marker, a length over the limit and a malformed body.
+    let mut long = half[0];
+    long[5..9].copy_from_slice(&65_537u32.to_be_bytes());
+    let malformed = packets(3, &[0x08])[0];
+    for ps in [&[half[0], [0; 64], half[1]][..], &[long], &[malformed]] {
+        let mut s = enroll();
+        for p in ps {
+            quiet(&s.receive(p).unwrap());
+        }
+        greeted(&give(&mut s, 17, &encode(&healthy())), 11);
+    }
+}
+
+/// A device making a wallet backup for another program answers every
+/// Initialize with code 19.
+#[test]
+fn a_backup_for_another_program_ends_the_session() {
+    let busy = [i(1, 19), b(2, b"Backup")].concat();
+    let check = |step: &Step| {
+        // `ended` requires that nothing was sent: no Initialize, no Cancel.
+        let end = ended(step);
+        assert_eq!(end.after, After::Nothing);
+        let (kind, code) = (FailureKind::Busy, Some(19));
+        let text = "Backup".into();
+        assert_eq!(end.reason, Reason::Device(Failure { kind, code, text }));
+    };
+    for start in [enroll, waiting_again] {
+        let mut s = start();
+        check(&give(&mut s, 3, &busy));
+        assert_eq!(s.receive(&[0; 64]).unwrap_err(), Misuse::Over);
+        // Also behind a late answer to the last session.
+        let mut s = start();
+        feed(&mut s, 3, &i(1, 4));
+        check(&give(&mut s, 3, &busy));
+    }
+}
+
+/// Two Initialize messages get two Features. The first is used, and the rest
+/// may come until the device says anything else.
+#[test]
+fn features_can_arrive_twice() {
+    let w = wallet(ScriptKind::P2wpkh);
+    let f = encode(&healthy());
+    let other = encode(&set(&healthy(), 8, Some(V::I(1))));
+    let key = encode(&public_key(&w.enrollment));
+    let refused = |step: &Step| assert_eq!(stopping(step).reason, Reason::Unexpected(17));
+
+    // After a late Failure, and when the last session never read its answer.
+    for failure in [true, false] {
+        let mut s = enroll();
+        if failure {
+            assert_eq!(one(&give(&mut s, 3, &i(1, 4))).0, 0);
+        }
+        greeted(&give(&mut s, 17, &f), 11);
+        // Not read: it changes nothing, whatever it says.
+        quiet(&give(&mut s, 17, &other));
+        assert_eq!(one(&give(&mut s, 12, &key)).0, 29);
+        // The PublicKey was another message.
+        refused(&give(&mut s, 17, &f));
+    }
+
+    // Four at most.
+    let mut s = enroll();
+    feed(&mut s, 17, &f);
+    for _ in 0..4 {
+        quiet(&give(&mut s, 17, &f));
+    }
+    refused(&give(&mut s, 17, &f));
+
+    // A prompt is another message too, though the request is still open.
+    let mut s = enroll();
+    feed(&mut s, 17, &f);
+    quiet(&give(&mut s, 17, &f));
+    assert_eq!(one(&give(&mut s, 26, &[])).0, 27);
+    refused(&give(&mut s, 17, &f));
+
+    // The same after Features is read again, here before a backup check.
+    let mut s = waiting_again();
+    greeted(&give(&mut s, 17, &f), 45);
+    for _ in 0..4 {
+        quiet(&give(&mut s, 17, &f));
+    }
+    refused(&give(&mut s, 17, &f));
+
+    // With no request open there is nothing to drop it for.
+    let locked = set(&healthy(), 8, None);
+    let mut s = compare(&w, &locked);
+    let _ = s.address_on_screen().unwrap();
+    feed(&mut s, 30, &b(1, address_of(&w, 0).as_bytes()));
+    let step = give(&mut s, 17, &f);
+    assert!(matches!(step.events[..], [_, Event::AskOwner]));
+    let step = give(&mut s, 17, &f);
+    assert_eq!(ended(&step).reason, Reason::Unexpected(17));
+}
+
+/// A locked device asks for its PIN when the first request needs the seed.
+#[test]
+fn a_locked_device_asks_for_its_pin() {
+    let w = wallet(ScriptKind::P2wpkh);
+    let key = encode(&public_key(&w.enrollment));
+    let lock = |f: &[(u64, V)]| encode(&set(&set(f, 16, Some(V::I(0))), 8, None));
+
+    // On its own screen, and once more after a wrong PIN.
+    let mut s = enroll();
+    greeted(&give(&mut s, 17, &lock(&healthy())), 11);
+    for _ in 0..2 {
+        let step = give(&mut s, 26, &i(1, 20));
+        assert_eq!(sent(&step.send), [(27, vec![])]);
+        let [Event::LookAtDevice(b)] = &step.events[..] else {
+            panic!("{step:?}")
+        };
+        assert_eq!(b.code, Some(20));
+    }
+    assert_eq!(one(&give(&mut s, 12, &key)).0, 29);
+
+    // The Model One asks the phone, and ends the request after a wrong one.
+    let mut s = enroll();
+    greeted(&give(&mut s, 17, &lock(&model_one())), 11);
+    assert_eq!(give(&mut s, 18, &i(1, 1)).events, [Event::PinNeeded]);
+    let _ = s.enter_pin(Pin::new(b"1").unwrap()).unwrap();
+    let step = give(&mut s, 3, &i(1, 7));
+    assert!(matches!(&ended(&step).reason, Reason::Device(f) if f.kind == FailureKind::WrongPin));
 }
 
 // ---------------------------------------------------------------- Backup check

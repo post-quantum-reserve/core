@@ -30,7 +30,10 @@ loop {
 
 ## What the caller must do
 
-- Set a time limit on each wait for `Event::Connected`, from the start of the session and again from `Event::WaitingForDevice`, and on the wait after `Event::Stopping`. When one runs out, or the cable is unplugged, call `disconnected` and close the connection. If `Connected` never came, ask the owner to unplug the Trezor and connect it again.
+- Set a time limit on each wait for `Event::Connected`, from the start of the session and again from `Event::WaitingForDevice`, and on the wait after `Event::Stopping`. When one runs out, or the cable is unplugged, call `disconnected` and close the connection. If `Connected` never came, first ask whether the Trezor shows a countdown after a wrong PIN. If so, let it finish and try again. If not, ask the owner to unplug the Trezor, connect it again and enter its PIN.
+- While waiting for `Connected`, write what a step says to send, even when it has no events: the library may send Initialize a second time. Do not restart the time limit for it.
+- On a Failure with code 19, tell the owner to finish what the Trezor shows and try again. It is making a wallet backup for another program, so do not suggest unplugging it.
+- On `BackupCheckMayBeOpen`, tell the owner to look at the Trezor and finish or cancel the check there if it is still open. Unplugging does not end it.
 - Set no time limit on the owner.
 - Show `ReadyToCompare`'s address before calling `address_on_screen`, and keep it there until the owner has answered.
 - Read `End::after`. `SignatureMayExist` must never be shown as "not signed".
