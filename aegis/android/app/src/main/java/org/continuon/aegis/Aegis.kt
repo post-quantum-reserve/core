@@ -313,9 +313,16 @@ object Aegis {
         return JSONObject(Native.appBuild(handle, request.toString(), c, now()))
     }
 
-    /** Forget a half-finished backup-check scan (§4.5). */
+    /** One frame of the account to enroll (§4.1); always answers with a "state". */
     @Synchronized
-    fun backupReset() {
+    fun enrollFrame(frame: String): JSONObject {
+        val r = if (ready()) JSONObject(Native.appEnrollFrame(handle, frame)) else hold(RECOVERY)
+        return if (r.has("state")) r else r.put("state", "error")
+    }
+
+    /** Forget a half-finished scan of an account (§4.1, §4.5). */
+    @Synchronized
+    fun accountScanReset() {
         if (handle != 0L) Native.appBackupReset(handle)
     }
 

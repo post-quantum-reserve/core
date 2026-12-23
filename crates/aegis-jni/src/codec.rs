@@ -46,6 +46,10 @@ pub fn unhex(s: &str) -> R<Vec<u8>> {
     if !s.len().is_multiple_of(2) {
         return Err("odd hex length".into());
     }
+    // `from_str_radix` alone would also take a plus sign.
+    if !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("bad hex".into());
+    }
     (0..s.len())
         .step_by(2)
         .map(|i| {

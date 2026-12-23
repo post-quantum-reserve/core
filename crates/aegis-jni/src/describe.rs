@@ -111,16 +111,21 @@ pub fn finding(f: &Finding, n: Network) -> String {
     }
 }
 
-/// How the account a restored signer showed differs from the enrolled one
-/// (§4.5). Keys are not repeated.
-pub fn backup_difference(d: Difference, n: Network, enrolled: &Enrollment, restored: &Enrollment) -> String {
-    let kind = |e: &Enrollment| match e.kind {
+/// A single-key account's script type, for the owner.
+pub(crate) fn account_kind(k: ScriptKind) -> &'static str {
+    match k {
         ScriptKind::P2wpkh => "Native SegWit (BIP 84)",
         ScriptKind::P2tr => "Taproot (BIP 86)",
         ScriptKind::P2sh => "Nested SegWit (BIP 49)",
         ScriptKind::P2pkh => "Legacy (BIP 44)",
         _ => "unknown",
-    };
+    }
+}
+
+/// How the account a restored signer showed differs from the enrolled one
+/// (§4.5). Keys are not repeated.
+pub fn backup_difference(d: Difference, n: Network, enrolled: &Enrollment, restored: &Enrollment) -> String {
+    let kind = |e: &Enrollment| account_kind(e.kind);
     match d {
         Difference::Network if n == Network::Mainnet => {
             "Network: the scanned account is for a test network, the enrolled one for mainnet.".into()
@@ -269,7 +274,7 @@ pub fn signed(f: &SignedFinding) -> String {
 /// `old`: the last sync is over ten minutes old or did not cover the account.
 pub fn earlier(e: Option<Earlier>, old: bool) -> String {
     let Some(e) = e else {
-        return "The signature nonces were compared only with payments that this phone checked before, because it has no synced history of the account. A signer that repeats a nonce from any other earlier payment would not be noticed. Sync the chain, then scan the signer's result again.".into();
+        return "The signature nonces were compared only with payments that this phone checked before, because it has no synced history of the account. A signer that repeats a nonce from any other earlier payment would not be noticed. Sync the chain, then scan the signer's result again, or sign on the Trezor again.".into();
     };
     let mut s = format!(
         "The signature nonces were compared with {} earlier signature{} in the synced history and with the payments that this phone checked before. The server can leave payments out, so this does not prove that the signer never repeated one.",
@@ -284,7 +289,7 @@ pub fn earlier(e: Option<Earlier>, old: bool) -> String {
         );
     }
     if old {
-        s += " The history is out of date, so it may lack recent payments. Sync the chain, then scan the signer's result again.";
+        s += " The history is out of date, so it may lack recent payments. Sync the chain, then scan the signer's result again, or sign on the Trezor again.";
     }
     s
 }

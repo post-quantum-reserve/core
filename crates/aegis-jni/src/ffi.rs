@@ -596,6 +596,19 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appReceive<'l>(
     })
 }
 
+/// Feed one frame of the account to enroll (§4.1). Answers in the scanner's
+/// shape, see [`App::enroll_frame`]. Nothing is stored.
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_appEnrollFrame<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    frame: JString<'l>,
+) -> jstring {
+    let f = take!(env, jstr(&mut env, &frame), |m: String| json!({"state": "error", "error": m}));
+    with_app(&mut env, h, |a, _| a.enroll_frame(&f))
+}
+
 /// The coins behind already public keys (§4.6). Changes nothing.
 #[no_mangle]
 pub extern "system" fn Java_org_continuon_aegis_Native_appExposure<'l>(
@@ -642,7 +655,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appBuild<'l>(
     })
 }
 
-/// Drop a half-finished backup-check scan (§4.5).
+/// Drop a half-finished scan of an account (§4.1, §4.5).
 #[no_mangle]
 pub extern "system" fn Java_org_continuon_aegis_Native_appBackupReset<'l>(
     mut env: JNIEnv<'l>,
