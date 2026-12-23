@@ -7,8 +7,8 @@ test resolve Gradle plugins and Maven artifacts, which this script checks:
 1. Each Gradle project under aegis/android has gradle/verification-metadata.xml
    (SHA-256 for every artifact, so Gradle's strict verification refuses any
    artifact that is not listed) and sets strict verification. The projects
-   are named in PROJECTS; a settings file anywhere else under aegis/android
-   fails, since nothing here would check that build.
+   are named in PROJECTS; a settings file or a buildSrc anywhere else under
+   aegis/android fails, since nothing here would check that build.
 2. Every component listed there has an entry in aegis/android/gradle-licences.json
    whose SPDX expression the deny.toml allowlist satisfies, or a named
    build-tool exception with a reason (a component that runs only inside the
@@ -234,11 +234,13 @@ def unchecked_projects(android: Path = ANDROID, projects=PROJECTS) -> list[str]:
     """Errors unless the Gradle builds under `android` are exactly `projects`.
 
     A settings file is what makes a directory a build of its own: without one
-    Gradle uses the nearest parent's build and refuses a project not in it. A
-    build with no metadata file verifies nothing, even in strict mode (both
-    seen with Gradle 8.14.3).
+    Gradle uses the nearest parent's build and refuses a project not in it.
+    buildSrc is the exception: run directly, it is a build with no settings
+    file. A build with no metadata file verifies nothing, even in strict mode
+    (all seen with Gradle 8.14.3).
     """
-    found = {Path(d) for d, _, files in os.walk(android) for f in files if f.startswith("settings.gradle")}
+    found = {Path(d) for d, _, files in os.walk(android)
+             if Path(d).name == "buildSrc" or any(f.startswith("settings.gradle") for f in files)}
     return ([f"{p}: a Gradle project this checker does not cover; add it to PROJECTS"
              for p in sorted(found - set(projects))]
             + [f"{p}: listed in PROJECTS but has no settings.gradle file" for p in sorted(set(projects) - found)])

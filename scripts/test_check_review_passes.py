@@ -301,8 +301,7 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
                 git(ws, "commit", "-qm", "base")
                 git(ws, "branch", "-M", "main")
                 git(tmp, "clone", "-q", "--bare", str(ws), "origin.git")
-                # file://, because git ignores --depth for a plain local path.
-                git(ws, "remote", "add", "origin", Path(tmp, "origin.git").as_uri())
+                git(ws, "remote", "add", "origin", str(Path(tmp, "origin.git")))
                 git(ws, "checkout", "-qb", "pr")
                 if earlier:  # a change in an earlier commit of the branch
                     earlier(ws)

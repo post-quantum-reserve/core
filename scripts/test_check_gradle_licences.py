@@ -225,6 +225,9 @@ class Check(unittest.TestCase):
                     self.assertEqual(len(errors), 1, errors)
                     self.assertIn(f"{extra}: a Gradle project this checker does not cover", errors[0])
                     shutil.rmtree(root / "tools")
+            (root / "tools" / "buildSrc").mkdir(parents=True)  # a build without a settings file
+            self.assertEqual(len(g.unchecked_projects(root, [root, smoke])), 1)
+            shutil.rmtree(root / "tools")
             (smoke / "settings.gradle.kts").unlink()
             self.assertIn("has no settings.gradle file", g.unchecked_projects(root, [root, smoke])[0])
 
