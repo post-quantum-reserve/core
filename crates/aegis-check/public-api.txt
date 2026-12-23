@@ -318,7 +318,7 @@ pub aegis_check::rules::Finding::SelfInPayment(aegis_check::rules::Bytes)
 pub aegis_check::rules::Finding::SighashNotAllowed(aegis_check::rules::OutPoint)
 pub aegis_check::rules::Finding::SplitChange
 pub aegis_check::rules::Finding::StaleChainData
-pub aegis_check::rules::StaleTip
+pub aegis_check::rules::Finding::StaleTip
 pub aegis_check::rules::Finding::UnintendedPayee(aegis_check::rules::Bytes)
 pub aegis_check::rules::Finding::UnknownOutput(aegis_check::rules::Bytes)
 pub aegis_check::rules::Finding::UnsupportedAccount
@@ -1304,10 +1304,10 @@ pub fn aegis_check::rules::Decision::clone(&self) -> Self
 impl core::cmp::Eq for aegis_check::rules::Decision
 impl core::cmp::PartialEq for aegis_check::rules::Decision
 pub fn aegis_check::rules::Decision::eq(&self, &Self) -> bool
-impl core::fmt::Debug for aegis_check::Decision
+impl core::fmt::Debug for aegis_check::rules::Decision
 pub fn aegis_check::rules::Decision::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::Copy for aegis_check::Decision
-impl core::marker::StructuralPartialEq for aegis_check::Decision
+impl core::marker::Copy for aegis_check::rules::Decision
+impl core::marker::StructuralPartialEq for aegis_check::rules::Decision
 pub enum aegis_check::DecodeResult
 pub aegis_check::DecodeResult::Malformed(aegis_check::psbt::Malformed)
 pub aegis_check::DecodeResult::Ok(aegis_check::rules::Psbt)
@@ -1317,9 +1317,9 @@ pub fn aegis_check::psbt::DecodeResult::clone(&self) -> Self
 impl core::cmp::Eq for aegis_check::psbt::DecodeResult
 impl core::cmp::PartialEq for aegis_check::psbt::DecodeResult
 pub fn aegis_check::psbt::DecodeResult::eq(&self, &Self) -> bool
-impl core::fmt::Debug for aegis_check::DecodeResult
+impl core::fmt::Debug for aegis_check::psbt::DecodeResult
 pub fn aegis_check::psbt::DecodeResult::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for aegis_check::DecodeResult
+impl core::marker::StructuralPartialEq for aegis_check::psbt::DecodeResult
 pub enum aegis_check::Finding
 pub aegis_check::Finding::AmountOutOfRange
 pub aegis_check::Finding::DayCapExceeded(aegis_check::rules::Amount)
@@ -1373,12 +1373,12 @@ pub fn aegis_check::rules::Finding::is_tampering(&self) -> bool
 pub fn aegis_check::rules::Finding::severity(&self) -> aegis_check::rules::Decision
 impl core::clone::Clone for aegis_check::rules::Finding
 pub fn aegis_check::rules::Finding::clone(&self) -> Self
-impl core::cmp::Eq for aegis_check::Finding
-impl core::cmp::PartialEq for aegis_check::Finding
+impl core::cmp::Eq for aegis_check::rules::Finding
+impl core::cmp::PartialEq for aegis_check::rules::Finding
 pub fn aegis_check::rules::Finding::eq(&self, &Self) -> bool
-impl core::fmt::Debug for aegis_check::Finding
+impl core::fmt::Debug for aegis_check::rules::Finding
 pub fn aegis_check::rules::Finding::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for aegis_check::Finding
+impl core::marker::StructuralPartialEq for aegis_check::rules::Finding
 pub enum aegis_check::SignedFinding
 pub aegis_check::SignedFinding::BadSignature(usize)
 pub aegis_check::SignedFinding::FeeOverCap
@@ -1406,12 +1406,12 @@ pub fn aegis_check::signed::SignedFinding::is_tampering(&self) -> bool
 pub fn aegis_check::signed::SignedFinding::severity(&self) -> aegis_check::rules::Decision
 impl core::clone::Clone for aegis_check::signed::SignedFinding
 pub fn aegis_check::signed::SignedFinding::clone(&self) -> Self
-impl core::cmp::Eq for aegis_check::SignedFinding
-impl core::cmp::PartialEq for aegis_check::SignedFinding
+impl core::cmp::Eq for aegis_check::signed::SignedFinding
+impl core::cmp::PartialEq for aegis_check::signed::SignedFinding
 pub fn aegis_check::signed::SignedFinding::eq(&self, &Self) -> bool
-impl core::fmt::Debug for aegis_check::SignedFinding
+impl core::fmt::Debug for aegis_check::signed::SignedFinding
 pub fn aegis_check::signed::SignedFinding::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for aegis_check::SignedFinding
+impl core::marker::StructuralPartialEq for aegis_check::signed::SignedFinding
 pub struct aegis_check::Approved
 impl aegis_check::signed::Approved
 pub fn aegis_check::signed::Approved::fee_cap(&self) -> aegis_check::rules::Amount
@@ -1421,12 +1421,12 @@ pub fn aegis_check::signed::Approved::new(&aegis_check::rules::Context, &aegis_c
 pub fn aegis_check::signed::Approved::tx(&self) -> &aegis_check::tx::Tx
 impl core::clone::Clone for aegis_check::signed::Approved
 pub fn aegis_check::signed::Approved::clone(&self) -> Self
-impl core::cmp::Eq for aegis_check::Approved
-impl core::cmp::PartialEq for aegis_check::Approved
+impl core::cmp::Eq for aegis_check::signed::Approved
+impl core::cmp::PartialEq for aegis_check::signed::Approved
 pub fn aegis_check::signed::Approved::eq(&self, &Self) -> bool
-impl core::fmt::Debug for aegis_check::Approved
+impl core::fmt::Debug for aegis_check::signed::Approved
 pub fn aegis_check::signed::Approved::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for aegis_check::Approved
+impl core::marker::StructuralPartialEq for aegis_check::signed::Approved
 pub struct aegis_check::Context
 pub aegis_check::Context::account: aegis_check::rules::Account
 pub aegis_check::Context::chain: aegis_check::rules::ChainState
@@ -1438,12 +1438,12 @@ pub aegis_check::Context::payees: alloc::vec::Vec<aegis_check::rules::Payee>
 pub aegis_check::Context::rules: aegis_check::rules::Rules
 impl core::clone::Clone for aegis_check::rules::Context
 pub fn aegis_check::rules::Context::clone(&self) -> Self
-impl core::cmp::Eq for aegis_check::Context
-impl core::cmp::PartialEq for aegis_check::Context
+impl core::cmp::Eq for aegis_check::rules::Context
+impl core::cmp::PartialEq for aegis_check::rules::Context
 pub fn aegis_check::rules::Context::eq(&self, &Self) -> bool
-impl core::fmt::Debug for aegis_check::Context
+impl core::fmt::Debug for aegis_check::rules::Context
 pub fn aegis_check::rules::Context::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for aegis_check::Context
+impl core::marker::StructuralPartialEq for aegis_check::rules::Context
 pub struct aegis_check::Psbt
 pub aegis_check::Psbt::global_keys: alloc::vec::Vec<aegis_check::rules::GlobalKey>
 pub aegis_check::Psbt::inputs: alloc::vec::Vec<aegis_check::rules::Input>
@@ -1454,24 +1454,24 @@ pub aegis_check::Psbt::tx_version: u32
 pub aegis_check::Psbt::txid: aegis_check::rules::Txid
 impl core::clone::Clone for aegis_check::rules::Psbt
 pub fn aegis_check::rules::Psbt::clone(&self) -> Self
-impl core::cmp::Eq for aegis_check::Psbt
-impl core::cmp::PartialEq for aegis_check::Psbt
+impl core::cmp::Eq for aegis_check::rules::Psbt
+impl core::cmp::PartialEq for aegis_check::rules::Psbt
 pub fn aegis_check::rules::Psbt::eq(&self, &Self) -> bool
-impl core::fmt::Debug for aegis_check::Psbt
+impl core::fmt::Debug for aegis_check::rules::Psbt
 pub fn aegis_check::rules::Psbt::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for aegis_check::Psbt
+impl core::marker::StructuralPartialEq for aegis_check::rules::Psbt
 pub struct aegis_check::SignedCheck
 pub aegis_check::SignedCheck::decision: aegis_check::rules::Decision
 pub aegis_check::SignedCheck::findings: alloc::vec::Vec<aegis_check::signed::SignedFinding>
 pub aegis_check::SignedCheck::tx: core::option::Option<alloc::vec::Vec<u8>>
 impl core::clone::Clone for aegis_check::signed::SignedCheck
 pub fn aegis_check::signed::SignedCheck::clone(&self) -> Self
-impl core::cmp::Eq for aegis_check::SignedCheck
-impl core::cmp::PartialEq for aegis_check::SignedCheck
+impl core::cmp::Eq for aegis_check::signed::SignedCheck
+impl core::cmp::PartialEq for aegis_check::signed::SignedCheck
 pub fn aegis_check::signed::SignedCheck::eq(&self, &Self) -> bool
-impl core::fmt::Debug for aegis_check::SignedCheck
+impl core::fmt::Debug for aegis_check::signed::SignedCheck
 pub fn aegis_check::signed::SignedCheck::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::marker::StructuralPartialEq for aegis_check::SignedCheck
+impl core::marker::StructuralPartialEq for aegis_check::signed::SignedCheck
 pub fn aegis_check::check(&aegis_check::rules::Context, &aegis_check::rules::Psbt) -> aegis_check::rules::Decision
 pub fn aegis_check::check_bytes(&aegis_check::rules::Context, &[u8]) -> (aegis_check::rules::Decision, alloc::vec::Vec<aegis_check::rules::Finding>)
 pub fn aegis_check::check_signed(&aegis_check::signed::Approved, &[u8]) -> aegis_check::signed::SignedCheck
