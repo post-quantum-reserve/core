@@ -1,6 +1,6 @@
 # Aegis roadmap: v1 phone verifier and later modes
 
-Status as of 23 December 2026 (`main` at `ded1372`). This page records state and order and describes only what is on `main`; the product is specified in [phone-verifier.md](phone-verifier.md). Aegis is separate from the L1, which has its own [roadmap](../docs/roadmap.md).
+Status as of 23 December 2026 (`main` at `7e8c731`). This page records state and order and describes only what is on `main`; the product is specified in [phone-verifier.md](phone-verifier.md). Aegis is separate from the L1, which has its own [roadmap](../docs/roadmap.md).
 
 Aegis v1 is the phone verifier in Relay mode with QR signers and with Trezor devices connected to an Android phone by USB, delivered as a Rust library and an Android app ([phone-verifier.md §11](phone-verifier.md#11-work-plan), phases 1 to 2d). The checker, the command-line checker and an Android debug app for QR signers are on `main`. The app works on test networks only, has not run on a real phone and cannot yet use a Trezor or create a payment. Nothing is released.
 
@@ -11,7 +11,7 @@ Aegis v1 is the phone verifier in Relay mode with QR signers and with Trezor dev
 | 1 | Lean checker rules and vectors (`RulesSpec.lean` is G1-locked), lifecycle specs, proofs and traces | [lean/aegis-checker](../lean/aegis-checker/README.md) | #241, #280, #356 |
 | 2–6 | Rust checker: PSBT reader, BIP 32/84/86, rules, signed-transaction check, Relay rebuild, summary, approvals, caps and timed hold | [aegis-check](../crates/aegis-check/README.md) | #250, #258, #260, #257 |
 | 7 | QR codec: BC-UR and BBQr | [aegis-qr](../crates/aegis-qr/README.md) | #259, #269 |
-| 8, 9 | Command-line checker, P01 byte fixtures and answer key, differential tests against recorded Bitcoin Core 29.0 output for P2WPKH and P2TR | [aegis-cli](../crates/aegis-cli/README.md) | #286 |
+| 8, 9 | Command-line checker, P01 byte fixtures and answer key, differential tests against recorded Bitcoin Core 29.0 and 32.1 output for P2WPKH and P2TR | [aegis-cli](../crates/aegis-cli/README.md) | #286, #446 |
 | 10 | Chain source: Electrum client with header and Merkle checks | [aegis-chain](../crates/aegis-chain/README.md) | #261, in the app #365 |
 | 11–13 | Android app: enrollment, payee book, rules, scanning, summary, timed hold, Electrum sync, receive addresses, spare-signer backup check, exposed-keys view | [android](android/README.md), [aegis-jni](../crates/aegis-jni) | #263, #365, #412, #425 |
 | 14 | Mismatch response | The app warns and keeps the evidence, with no export. The command-line checker exports it | #263, #286 |
@@ -23,7 +23,7 @@ Aegis v1 is the phone verifier in Relay mode with QR signers and with Trezor dev
 
 | Step | Exit criterion | State |
 | --- | --- | --- |
-| Phase 1 exit | CLI gives the answer-key decision on all P01 cases and the regtest recordings, including at least one P2TR key-path regtest recording; Core differential agrees on every field the checker reads, for P2WPKH and P2TR | Not yet shown in full. The CLI half runs in CI (#286). The Core differential covers the PSBT v0 values listed in the [aegis-cli README](../crates/aegis-cli/README.md), not the key lists (apart from `TAP_MERKLE_ROOT`) or PSBT v2. Extend it or narrow the criterion before marking the phase complete, then run the [AGENTS.md §3.6](../AGENTS.md#36-when-to-refactor) checkpoint |
+| Phase 1 exit | CLI gives the answer-key decision on all P01 cases and the regtest recordings, including at least one P2TR key-path regtest recording; Core differential agrees on every field the checker reads, for P2WPKH and P2TR | The CLI half and the Core differential run in CI (#286). The differential now compares values and key lists for PSBT v0 and v2 (#446, scope in the [aegis-cli README](../crates/aegis-cli/README.md)); #446 notes that some values Core prints twice for v2 are not yet compared. The phase is not marked complete: the [AGENTS.md §3.6](../AGENTS.md#36-when-to-refactor) checkpoint has not been run |
 | Chain source in the app | An Android `SSLSocket` transport for `aegis-chain`, the `INTERNET` permission, a screen for the owner's Electrum server and checkpoint, and snapshot spends fed to `State::observe_spends` | Built (#365), test networks only ([android/README.md](android/README.md#chain-source-55)); not yet run on a device |
 | Broadcast path | The phone can broadcast payments it created, through the owner's chain source ([phone-verifier.md §3.5](phone-verifier.md#35-payments-created-on-the-phone)). Decide whether scanned payments can use the same path or only the QR or hex return to the desktop wallet (§3.1 step 4) | Decided for created payments, open for scanned ones. The command-line checker can broadcast (#324); the app cannot |
 | Device run | Full Relay flow on a real phone on regtest and testnet | Not started |
