@@ -17,6 +17,7 @@ const LIMIT: Duration = Duration::from_secs(90);
 /// The published binaries name a loader that only their build system has.
 const LOADER: &str = "/lib64/ld-linux-x86-64.so.2";
 
+// ButtonRequest codes, from trezorlib (see the README).
 const PIN_ENTRY: u32 = 20;
 const PASSPHRASE_ENTRY: u32 = 19;
 

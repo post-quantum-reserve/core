@@ -24,7 +24,7 @@ const KINDS: [ScriptKind; 2] = [P2wpkh, P2tr];
 const PASSPHRASE: &str = "abc";
 const PIN: &str = "1234";
 
-// ButtonRequest codes.
+// ButtonRequest codes, from trezorlib (see the README).
 const OUTPUT: u32 = 3;
 const ADDRESS: u32 = 10;
 const WORD_COUNT: u32 = 12;
@@ -110,6 +110,7 @@ pub const ALL: &[(&str, Case)] = &[
     ("PIN", pin),
     ("passphrase", passphrase),
     ("backup check", backup),
+    ("backup check that the phone leaves", backup_left_open),
     ("backup check with one wrong word", backup_wrong_word),
     ("backup check that must not start", backup_refused),
 ];
@@ -222,7 +223,8 @@ fn accounts(x: &Expected, port: u16) {
         let o = e.run(check(5), &mut |_| Act::PhoneCancels);
         ended(&o, &Reason::Cancelled, After::Nothing);
         // The app is killed with the address on screen, then starts again.
-        e.run(check(5), &mut |_| Act::Drop);
+        let o = e.run(check(5), &mut |_| Act::Drop);
+        assert!(matches!(o.last(), Some(Event::LookAtDevice(_))));
         let o = e.run(check(0), &mut { yes });
         assert_eq!(o.last(), Some(&Event::AddressMatched));
         assert!(o.shows(ADDRESS, first), "{:?}", o.screens);
@@ -287,14 +289,16 @@ fn stopped(x: &Expected, port: u16) {
                     yes(s)
                 }
             });
+            assert!(seen >= stop, "prompt {stop} was reached");
             match act {
                 Act::No => failed(&o, FailureKind::Cancelled, After::SignatureMayExist),
                 Act::PhoneCancels => ended(&o, &Reason::Cancelled, After::SignatureMayExist),
                 _ => assert!(matches!(o.last(), Some(Event::LookAtDevice(_)))),
             }
+            // The next payment goes through.
+            signed(&sign(&mut e, &p, &mut { yes }), &p);
         }
     }
-    signed(&sign(&mut e, &p, &mut { yes }), &p);
 
     // The app died while it was sending. The device takes the next packets as
     // the rest of that message and says nothing (brief §5), until it is
@@ -417,26 +421,43 @@ fn backup(x: &Expected, port: u16) {
 
     let o = e.run(check(), &mut |_| Act::No);
     failed(&o, FailureKind::Cancelled, After::Nothing);
+}
 
-    // The phone cancels, or dies, half-way through the words.
-    for act in [Act::PhoneCancels, Act::Drop] {
+/// The phone cancels, or its app dies, half-way through the words. Each on a
+/// device of its own: the check stays open and would hide the next one.
+fn backup_left_open(x: &Expected, port: u16) {
+    for (n, act) in [Act::PhoneCancels, Act::Drop].into_iter().enumerate() {
+        let mut e = x.loaded(port + 2 * n as u16, &[]);
+        let a = account(&mut e, P2wpkh);
+        let check = || Session::check_backup(&a, REGTEST).unwrap();
         let words = all();
-        let mut enter = enters(&words, owner.clone());
+        let mut enter = enters(&words, Owner::default());
+        let mut left = 0;
         let o = e.run(check(), &mut |s| {
             if s.button.code == Some(WORDS) && s.acted == 3 {
+                left += 1;
                 act.clone()
             } else {
                 enter(s)
             }
         });
+        assert_eq!(left, 1, "left once, among the words");
         if act == Act::PhoneCancels {
             ended(&o, &Reason::Cancelled, After::BackupCheckMayBeOpen);
+        } else {
+            assert!(
+                matches!(o.last(), Some(Event::LookAtDevice(b)) if b.code == Some(WORDS)),
+                "{:?}",
+                o.last()
+            );
         }
-        let o = e.run(check(), &mut enters(&all(), owner.clone()));
+
+        let o = e.run(check(), &mut |_| panic!("nothing to confirm"));
         ended(&o, &Reason::Backup(BackupRefusal::Busy), After::Nothing);
         // Payments still work meanwhile.
         let p = with_change(&a);
-        signed(&sign(&mut e, &p, &mut |s| owner.act(s)), &p);
+        let o = sign(&mut e, &p, &mut |s| Owner::default().act(s));
+        signed(&o, &p);
     }
 }
 

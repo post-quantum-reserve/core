@@ -1,5 +1,7 @@
 # aegis-trezor-emulator
 
+> **Do not open this directory if you write `crates/aegis-trezor` or the Android Trezor code.** It is not clean-room work (see [Provenance](#provenance)). Everything those sessions need is in [the brief](../../aegis/trezor/BRIEF.md); if something is missing there, ask for the brief to be amended.
+
 A test program, never shipped. It runs [`aegis-trezor`](../aegis-trezor/README.md) against Trezor's own emulators: a small loop stands in for the phone app, and a scripted owner reads the emulator's screen and presses its buttons. It is the emulator part of [the brief's §9](../../aegis/trezor/BRIEF.md#9-tests).
 
 CI runs it in [`aegis-trezor-emulator.yml`](../../.github/workflows/aegis-trezor-emulator.yml), on the newest published emulator of each model and on the oldest one we found that `aegis-trezor` accepts:
@@ -17,11 +19,11 @@ The Model One is not covered yet: it takes its PIN on the phone and describes it
 
 - **Enrollment and address checks**, P2WPKH and P2TR. The addresses and fingerprints were computed with embit 0.8.0 from published test words, and must also be on the device's screen.
 - **Payments**, P2WPKH and P2TR: with change, without change, and to the owner's own receive address. The device shows the right payee and amount and does not show the change. The transaction that comes back is the approved one, with signatures that `aegis-check` accepts.
-- **Stopping a payment** at every prompt, by the owner, by the phone, and by an app that dies. The next payment works each time.
+- **Stopping a payment** at every prompt, by the owner, by the phone, and by an app that dies. After each stop, the next payment is completed.
 - **An app that dies while sending.** The device then ignores everything until it is plugged in again, as the brief says.
 - **PIN**: a locked device, a wrong PIN, a cancelled PIN entry, and a device plugged in while locked.
 - **Passphrase** typed on the device: the right one, and a wrong one, which is caught before SignTx.
-- **Backup check**: a match (also locked, and with a passphrase wallet), a valid backup of another seed, one wrong word, a cancel on either side, an interrupted check, and devices whose backup is missing, unfinished or was never made.
+- **Backup check**: a match (also locked, and with a passphrase wallet), a valid backup of another seed, one wrong word, a cancel on either side, an app that dies among the words, and devices whose backup is missing, unfinished or was never made.
 
 ## What it cannot show
 
@@ -29,13 +31,9 @@ The Model One is not covered yet: it takes its PIN on the phone and describes it
 - The funding transactions are made up, so no node has accepted these payments. The device checks funding only against the previous transactions it is given.
 - "Unfinished backup" is skipped on firmware that LoadDevice cannot put in that state. The log says so.
 
-## Behaviour the app must expect
+## What it showed
 
-Seen on every emulator above, except the last point:
-
-- **Plugged in while locked, it is not there yet.** The emulator runs, but its ports stay closed until the PIN is entered on its own screen. The test shows only the closed ports: it cannot enter the PIN in that state, and there is no USB here. On a phone, expect no device to be attached yet, so the app should ask the owner to unlock the Trezor. A Trezor that locks later stays reachable and asks for its PIN when needed.
-- **An interrupted backup check stays open on the device**, also after the phone sent Cancel. Another check is refused as `Busy` until the owner ends it there. Payments still work meanwhile.
-- **A P2TR address can take two pages.** Firmware 2.13.2 on the Safe 3 shows most of it, then `...`, and the rest on the next page. The phone should tell the owner to compare both pages.
+What the app must do about the device's behaviour is in [the brief](../../aegis/trezor/BRIEF.md): §2 for a Trezor plugged in while locked, §5 for one that locks later, §6 for an address on two pages, §8 for a backup check left open. The tests here show the closed ports of an emulator started while locked, the page split, and that an open check makes the device refuse the next one while payments still work.
 
 ## Running it
 
@@ -51,4 +49,14 @@ To add a version, add its pin and its line in the workflow.
 
 ## Provenance
 
-Written on 23 December 2026 by Claude Code (Claude Opus 5.6) from the brief and from the emulators' behaviour. The author also read parts of Trezor's Python client (`trezorlib` 0.20.2, LGPL-3.0: `debuglink.py`, `_internal/emulator.py` and field tables in `messages.py`) for interface facts the brief lacks: message 24 (LockDevice), field 2 of DebugLinkDecision (0 turns the page), field 3 of DebugLinkGetState by firmware version, the two animation variables, and that the Safe 5 is paged by swiping. No text was copied. Because of that reading, **its author must not change `crates/aegis-trezor`**, and product code must not copy from this program. [PROVENANCE.md](../../aegis/trezor/PROVENANCE.md) has the rule.
+Written on 23 December 2026 by Claude Code (Claude Opus 5.6) from the brief and from the emulators' behaviour. **This is not clean-room work.** Before writing it, the author read parts of Trezor's Python client, `trezorlib` 0.20.2 (LGPL-3.0): `debuglink.py`, `_internal/emulator.py`, and in `messages.py` the ButtonRequest codes and the tables of the messages used here. These things come from there:
+
+- Message 24 (LockDevice).
+- Field 2 of DebugLinkDecision, where 0 turns the page.
+- Which value field 3 of DebugLinkGetState needs, by firmware version.
+- The environment variables `TREZOR_DISABLE_ANIMATION` and `TREZOR_DISABLE_FADE`.
+- The six ButtonRequest codes in `cases.rs` and `emulator.rs`: 3, 10, 12, 13, 19 and 20. They were read there first, and the emulators then sent them as expected.
+- When to turn a page and when to confirm (`Owner::act`). It follows `DebugUI._paginate_and_confirm`: turn all counted pages, then on the Safe 5 confirm a `PromptScreen` and swipe a `SwipeContent`.
+- Asking for the screen again after 5 seconds (`Emulator::screen`). It follows a comment and a time limit in `DebugLink._decision`, which say that a reply can get lost at the end of a workflow.
+
+No passage was copied. Because of that reading, **its author must not change `crates/aegis-trezor`**, and product code must not copy from this program. [PROVENANCE.md](../../aegis/trezor/PROVENANCE.md) has the rule.

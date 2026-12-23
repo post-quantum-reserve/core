@@ -19,6 +19,11 @@ on:
 permissions:
   contents: read
 
+# A newer push cancels the older run.
+concurrency:
+  group: aegis-trezor-emulator-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   emulator:
     name: ${{ matrix.model }} ${{ matrix.firmware }}
