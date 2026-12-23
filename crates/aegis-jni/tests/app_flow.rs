@@ -259,7 +259,8 @@ fn a_match_is_confirmed_without_authentication_and_shows_the_relay_psbt() {
     let txid = v["approvals"][0]["txid"].as_str().unwrap().to_string();
     assert_eq!(stored_relay(&app2, &txid), Some(relay.clone()));
     // An unsigned PSBT back from the signer is not a signed transaction.
-    let c = app2.check_signed(&txid, &relay);
+    let mut app2 = app2;
+    let c = app2.check_signed(&mut m, &txid, &relay);
     assert_ne!(c["decision"], "MATCH", "{c}");
     assert!(c["tx"].is_null());
 }
@@ -819,15 +820,15 @@ fn signed_return_stays_bound_after_reopening() {
     let (mut app, mut disk, _, id) = instructed_hold();
     let t = NOW + DAY + 3600;
     let mut tx = signed_return();
-    assert_eq!(app.check_signed(&id, &tx)["decision"], "HOLD");
+    assert_eq!(app.check_signed(&mut disk, &id, &tx)["decision"], "HOLD");
     assert_eq!(app.release(&mut disk, &id, &chain(t), t)["result"], "show");
-    let restored = reopen(&disk);
-    let good = restored.check_signed(&id, &tx);
+    let mut restored = reopen(&disk);
+    let good = restored.check_signed(&mut disk, &id, &tx);
     assert_eq!(good["decision"], "MATCH", "{good}");
     assert_eq!(good["tx"], hex(&tx));
     assert_eq!(good["tampering"], false);
     *tx.last_mut().unwrap() ^= 1; // different locktime
-    let changed = restored.check_signed(&id, &tx);
+    let changed = restored.check_signed(&mut disk, &id, &tx);
     assert_eq!(changed["decision"], "REJECT");
     assert_eq!(changed["tampering"], true);
     assert!(changed["tx"].is_null());
@@ -1654,6 +1655,52 @@ fn a_key_is_recorded_as_public_only_on_lasting_evidence() {
     assert_eq!(app.public_keys, [unhex(R0.1).unwrap()]);
     // Without the wallet's history there is no view and nothing to record.
     assert!(app.exposure(&chain(NOW), NOW)["error"].as_str().unwrap().contains("Sync the chain"));
+}
+
+/// A signed payment that checks out carries its keys, also when no server ever
+/// lists it. A record that cannot be saved does not withhold the payment.
+#[test]
+fn a_checked_signed_payment_makes_its_keys_public() {
+    let (mut app, mut m, _, id) = instructed_hold();
+    let t = NOW + DAY + 3600;
+    let funding = wallet_psbt_with(BOB_SCRIPT, 50_000, 151, true, 0).2;
+    let c = history(t, &[&funding], &[]);
+    assert_eq!(app.release(&mut m, &id, &c, t)["result"], "show");
+    let mut changed = signed_return();
+    *changed.last_mut().unwrap() ^= 1;
+    assert_eq!(app.check_signed(&mut m, &id, &changed)["decision"], "REJECT");
+    assert!(app.public_keys.is_empty(), "a refused return proves nothing");
+    m.fail = true;
+    let r = app.check_signed(&mut m, &id, &signed_return());
+    assert_eq!((&r["decision"], &r["saved"]), (&Value::from("MATCH"), &Value::from(false)));
+    assert!(r["tx"].is_string() && r["unsaved_note"].is_string() && app.public_keys.is_empty());
+    m.fail = false;
+    let r = app.check_signed(&mut m, &id, &signed_return());
+    assert!(r["saved"] == true && r["unsaved_note"].is_null(), "{r}");
+    let mut app = reopen(&m);
+    assert_eq!(app.public_keys, [unhex(R0.1).unwrap(), unhex(R1.1).unwrap()]);
+    let v = app.exposure(&c, t);
+    assert_eq!((&v["exposed"]["confirmed"], &v["hidden"]["confirmed"]), (&Value::from("100000"), &Value::from("0")));
+    let writes = m.writes.len();
+    app.check_signed(&mut m, &id, &signed_return());
+    assert_eq!(m.writes.len(), writes, "nothing new to write");
+}
+
+/// The record is about scripts, so another account neither loses nor uses it.
+#[test]
+fn the_public_key_record_outlives_a_change_of_account() {
+    let (mut app, mut m) = enrolled();
+    let funding = wallet_psbt_with(ALICE_SCRIPT, 50_000, 0, true, 0).2;
+    let spent = moving(OutPoint { txid: funding.txid(), vout: 0 }, vec![], &[(59_000, ALICE_SCRIPT)]);
+    app.observe_chain(&mut m, &history(NOW, &[&funding, &spent], &[]), NOW);
+    app.remove_payee(&mut m, "Alice", NOW);
+    let tr = "tr([73c5da0a/86h/0h/0h]xpub6BgBgsespWvERF3LHQu6CnqdvfEvtMcQjYrcRzx53QJjSxarj2afYWcLteoGVky7D3UKDP9QyrLprQ3VCECoY49yfdDEHGCtMMj92pReUsQ/<0;1>/*)";
+    for descriptor in [tr, DESCRIPTOR] {
+        assert_eq!(app.enroll(&mut m, descriptor, Network::Mainnet, NOW)["result"], "ok");
+        app = reopen(&m);
+        assert_eq!(app.public_keys, [unhex(R0.1).unwrap()]);
+    }
+    assert_eq!(app.exposure(&history(NOW, &[&funding], &[]), NOW)["exposed"]["confirmed"], "60000");
 }
 
 #[test]

@@ -736,6 +736,7 @@ class MainActivity : Activity() {
             text("Do not broadcast it. If the signer returned a transaction other than the one you approved, spend the affected coins to one of your own addresses in a fresh, checked payment.", color = Ui.RED)
             return@page
         }
+        if (!r.isNull("unsaved_note")) text(r.getString("unsaved_note"), color = Ui.RED)
         val tx = r.getString("tx")
         text("Aegis does not broadcast. Hand the transaction back to your wallet to send it.")
         text(tx, mono = true, size = 10f)

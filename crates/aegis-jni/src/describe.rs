@@ -158,6 +158,9 @@ pub fn exposure(kind: ScriptKind) -> &'static str {
 
 pub const SINGLE_WAY: &str = "Each address has a single way to spend, your account's key: the phone derived it with no script path.";
 
+/// A signed payment checked out, but the record of its keys (§4.6) was not saved.
+pub const KEYS_NOT_RECORDED: &str = "The phone could not save that this payment makes the keys of the addresses it spends from public. Until a sync shows the payment, the Exposed keys screen may count coins on them as not exposed.";
+
 pub const EXPOSURE_LIMITS: &str = "This covers only what your server showed the phone, which can be incomplete. The phone cannot know whether a computer wallet, a server or another person holds this account's extended public key, which exposes every address in it.";
 
 /// Next to the amount a payment leaves on an address it spends from (§4.6).

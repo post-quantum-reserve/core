@@ -70,6 +70,35 @@ private fun backupFaults(desc: String) {
     }
 }
 
+/** An unconfirmed spend that carries its key, imported while the ledger cannot
+ * be written, is still recorded before the next snapshot, without it, replaces
+ * it (§4.6). */
+private fun lostRecord() {
+    fun le(v: Long, n: Int) = (0 until n).joinToString("") { "%02x".format((v shr (8 * it)) and 255) }
+    // Receive address 0 of the BIP 84 test account, and its key.
+    val script = "0014c0cebcd6c3d3ca8c75dc5ec62ebe55330ef910e2"
+    val key = "0330d54fd0dd420a6e5f8d3624f5f3482cae350f79d5f0753bf5beef9c2d91af3c"
+    fun outputs(sats: Long) = "01" + le(sats, 8) + "16" + script
+    val funding = le(2, 4) + "01" + "11".repeat(32) + le(0, 4) + "00" + "fdffffff" + outputs(60_000) + le(0, 4)
+    val txid = hex(hash(unhex(funding)))
+    val spend = le(2, 4) + "0001" + "01" + txid + le(0, 4) + "00" + "fdffffff" + outputs(59_000) + "020130" + "21" + key + le(0, 4)
+    fun chain(pending: List<String>) = JSONObject().put("tip", 200).put("mtp", Aegis.now() - 3600).put("synced_at", Aegis.now())
+        .put("highest_used", JSONObject().put("external", 0).put("internal", JSONObject.NULL))
+        .put("used", JSONArray().put(script)).put("utxos", JSONArray()).put("confirmations", JSONArray()).put("spends", JSONArray())
+        .put("txs", JSONArray().put(funding))
+        .put("wallet", JSONObject().put("paths", JSONArray("[[0,0]]")).put("heights", JSONArray("[190]")).put("pending", JSONArray(pending)))
+    fun exposed() = Aegis.exposure().getJSONObject("exposed").getString("confirmed")
+    try {
+        check(Aegis.importChain(chain(emptyList())) == null && exposed() == "0", "no key is public yet")
+        Vault.fault = "refused"
+        check(Aegis.importChain(chain(listOf(spend))) != null, "a refused record is reported")
+    } finally {
+        Vault.fault = null
+    }
+    check(Aegis.importChain(chain(emptyList())) == null && exposed() == "60000", "and made before the next snapshot replaces it")
+    check(Aegis.forgetChain(), "forget")
+}
+
 fun startOverSmoke() {
     val dir = Files.createTempDirectory("aegis-smoke").toFile()
     check(Aegis.init(object : ContextWrapper(null) {
@@ -80,6 +109,7 @@ fun startOverSmoke() {
     check(Aegis.config(Aegis.signer()) { h, s -> Native.appEnroll(h, s, desc, "regtest", Aegis.now()) }.getString("result") == "ok", "enroll")
 
     backupFaults(desc)
+    lostRecord()
 
     val f = JSONObject(File(System.getProperty("aegis.fixture")).readText())
     // The wallet is older than the checkpoint, so Rust saves the older blocks

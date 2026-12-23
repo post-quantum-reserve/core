@@ -101,6 +101,7 @@ object Aegis {
 
     @Synchronized
     fun importChain(o: JSONObject): String? {
+        recordStored()
         chain.put(o)?.let { return it }
         // While frozen the ledger cannot be written: recover() records this
         // snapshot's spends before it reports success.
@@ -108,6 +109,14 @@ object Aegis {
         val raw = chain.get() ?: return "The stored chain state does not open."
         val r = ledger { h, s -> Native.appObserve(h, s, raw, now()) }
         return if (r.optString("result") == "ok") null else "Synced, but its spends were not recorded: " + r.optString("error")
+    }
+
+    /** Record from the stored snapshot before it goes, in case that failed when
+     * it was stored: only it may show an unconfirmed spend with its key (§4.6).
+     * Best effort, so that a phone that cannot save still takes fresh data.
+     * Nothing is written when there is nothing new. */
+    private fun recordStored() {
+        if (ready()) chain.get()?.let { raw -> ledger { h, s -> Native.appObserve(h, s, raw, now()) } }
     }
 
     /** The enrolled account's network, also while frozen; null if none. */
@@ -145,7 +154,10 @@ object Aegis {
     fun saveHeaders(b: ByteArray): Boolean = server.putHeaders(b)
 
     @Synchronized
-    fun forgetChain(): Boolean = chain.forget()
+    fun forgetChain(): Boolean {
+        recordStored()
+        return chain.forget()
+    }
 
     private fun hold(reason: String) = JSONObject().put("decision", "HOLD").put("result", "refused")
         .put("error", reason).put("findings", org.json.JSONArray().put(reason))
@@ -225,7 +237,8 @@ object Aegis {
 
     @Synchronized
     fun checkSigned(txid: String, returned: ByteArray): JSONObject =
-        if (ready()) decided(Native.appCheckSigned(handle, txid, returned)) else hold(RECOVERY)
+        ledger { h, s -> Native.appCheckSigned(h, s, txid, returned) }
+            .let { if (it.has("decision")) it else hold(it.optString("error", "internal error")) }
 
     /** A receive address (§4.4), recorded as given out before it is returned.
      * Each call may use one up: call it only when the owner asks. */

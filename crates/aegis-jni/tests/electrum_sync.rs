@@ -15,7 +15,7 @@ use aegis_check::rules::{Chain, OutPoint, PerChain, TxOut};
 use aegis_check::state::Setting;
 use aegis_check::tx::{sha256d, Tx, TxIn};
 use aegis_jni::app::{parse_descriptor, App, Sink};
-use aegis_jni::codec::{chain_parse, hex, txid_display, unhex};
+use aegis_jni::codec::{chain_parse, hex, txid_display, txid_parse, unhex};
 use aegis_jni::sync::{sync, Link, Plan, Settings, MAX_SNAPSHOT, MAX_TX_DATA};
 use serde_json::{json, Map, Value};
 use support::FakeServer;
@@ -365,6 +365,46 @@ fn exposed_keys_after_a_sync_match_the_hand_worked_history() {
     assert!(a.public_keys.is_empty());
     assert_eq!(a.observe_chain(&mut Yes, &c, t)["result"], "ok");
     assert_eq!(a.public_keys, [receive(0)]);
+}
+
+/// Server A, plus an unconfirmed spend of the 200,000 on receive address 2 that
+/// carries its key. A later sync no longer lists it.
+#[test]
+fn a_pending_spend_with_its_key_is_recorded_from_a_sync() {
+    let f = fixture();
+    let mut a = app(Network::Regtest);
+    let t = now(&f);
+    let e = parse_descriptor(DESCRIPTOR, Network::Regtest).unwrap();
+    let fund = f["expected"]["A"]["funding"].as_array().unwrap().iter().find(|v| v["value"] == 200_000).unwrap();
+    let prevout = OutPoint { txid: txid_parse(fund["txid"].as_str().unwrap()).unwrap(), vout: fund["vout"].as_u64().unwrap() as u32 };
+    let key = e.derive(Chain::External, 2).unwrap().origin.key;
+    let spend = Tx {
+        version: 2,
+        locktime: 0,
+        inputs: vec![TxIn { prevout, script_sig: vec![], sequence: 0xffff_fffd, witness: vec![vec![0x30; 71], key] }],
+        outputs: vec![TxOut { value: 199_000, script: vec![0x51] }],
+    };
+    let mut state = f["servers"]["A"].clone();
+    let id = txid_display(&spend.txid());
+    state["txs"][&id] = json!(hex(&spend.serialize()));
+    state["history"][&script_hash(&receive(2))].as_array_mut().unwrap().push(json!({"tx_hash": id, "height": 0}));
+    let mut l = Fake::new(&f, "A");
+    l.server = FakeServer::new(&state);
+    l.chunk = 1 << 16;
+    let r = sync(&mut l, &plan(&a), &settings(), None, t);
+    assert_eq!(r["result"], "ok", "{r}");
+    let c = a.chain(&r["chain"].to_string(), t).unwrap();
+    // Each path names the address its script belongs to.
+    let paths = &c.wallet.as_ref().unwrap().paths;
+    let scripts: Vec<_> = c.chain.used.iter().chain(&c.unconfirmed).cloned().collect();
+    let derived: Vec<_> = paths.iter().map(|(ch, i)| e.derive(*ch, *i).unwrap().script).collect();
+    assert!(!c.unconfirmed.is_empty());
+    assert_eq!(scripts, derived);
+    a.observe_chain(&mut Yes, &c, t);
+    assert!(a.public_keys.contains(&receive(2)));
+    let r = sync(&mut Fake::new(&f, "A"), &plan(&a), &settings(), None, t);
+    let v = a.exposure(&a.chain(&r["chain"].to_string(), t).unwrap(), t);
+    assert_eq!(v["exposed"]["confirmed"], "200000", "also after the server drops it");
 }
 
 #[test]

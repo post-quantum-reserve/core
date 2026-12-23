@@ -19,7 +19,7 @@ use aegis_chain::exposure::{
 use aegis_chain::wallet::Snapshot;
 use aegis_check::address::{address, decode_segwit, grouped, Network};
 use aegis_check::backup::{compare, BackupError, Outcome, RecoveryCard};
-use aegis_check::bip32::{Enrollment, Xpub};
+use aegis_check::bip32::{p2wpkh_script, Enrollment, Xpub};
 use aegis_check::psbt::{decode, DecodeResult};
 use aegis_check::relay::rebuild_bytes;
 use aegis_qr::account::{AccountProgress, AccountScanner, AccountScript, EnrolledAccount};
@@ -34,7 +34,7 @@ use aegis_check::state::{
 };
 use aegis_check::summary::{summarize, Role, Summary};
 use aegis_check::time::Clocks;
-use aegis_check::tx::sha256d;
+use aegis_check::tx::{parse_tx, sha256d};
 use serde_json::{json, Value};
 
 use crate::codec::{
@@ -1160,7 +1160,9 @@ impl App {
     }
 
     /// The signer's return (§5.4), against the stored approval of `txid`.
-    pub fn check_signed(&self, txid: &str, returned: &[u8]) -> Value {
+    /// A MATCH also records the keys its witnesses carry as public (§4.6): the
+    /// phone knows the transaction from here on, even if no server lists it.
+    pub fn check_signed<S: Sink>(&mut self, sink: &mut S, txid: &str, returned: &[u8]) -> Value {
         let txid = match txid_parse(txid) {
             Ok(t) => t,
             Err(e) => return json!({"decision": "HOLD", "findings": [e]}),
@@ -1181,11 +1183,27 @@ impl App {
             return json!({"decision": "HOLD", "findings": ["No approved payment with that txid."]});
         };
         let c = check_signed(a, returned);
+        let had = self.public_keys.len();
+        let tx = c.tx.as_deref().and_then(|t| parse_tx(t, true).ok());
+        for key in tx.iter().flat_map(|t| &t.inputs).filter_map(|i| i.witness.last()?.as_slice().try_into().ok()) {
+            let script = p2wpkh_script(key);
+            if !self.public_keys.contains(&script) {
+                self.public_keys.push(script);
+            }
+        }
+        let extras = self.extras.clone();
+        let saved = self.public_keys.len() == had || self.rewrite(sink, extras).is_ok();
+        if !saved {
+            self.public_keys.truncate(had);
+        }
         json!({
             "decision": describe::decision_name(c.decision),
             "tampering": c.findings.iter().any(|f| f.is_tampering()),
             "findings": c.findings.iter().map(describe::signed).collect::<Vec<_>>(),
             "tx": c.tx.as_ref().map(|t| hex(t)),
+            // Not a reason to withhold a payment that checks out.
+            "saved": saved,
+            "unsaved_note": (!saved).then_some(describe::KEYS_NOT_RECORDED),
         })
     }
 
