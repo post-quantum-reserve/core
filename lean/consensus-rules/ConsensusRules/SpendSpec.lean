@@ -291,6 +291,14 @@ def basesOf (blocks : List BlockTxs) : List BaseTx := blocks.flatten.map (·.bas
 
 def blockBurn (b : BlockTxs) : Nat := (b.map fun t => totalBurn (outputsOf t.base)).sum
 
+/-- `BurnData` payload bytes of an output. -/
+def burnBytes : TxOut → Nat
+  | .spendable _ => 0
+  | .burnData b => b.payload.1.length
+
+def blockBurnBytes (b : BlockTxs) : Nat :=
+  (b.map fun t => ((outputsOf t.base).map burnBytes).sum).sum
+
 /-- Atoms claimed by the first transaction of a block, its `Coinbase`. -/
 def blockClaim (b : BlockTxs) : Nat := ((b.take 1).map fun t => totalOut (outputsOf t.base)).sum
 
@@ -299,7 +307,124 @@ collision among the transactions at hand. -/
 def TxidCollision (env : Env) (l : List BaseTx) : Prop :=
   ∃ a ∈ l, ∃ b ∈ l, a ≠ b ∧ txid env.hash a = txid env.hash b
 
-/-! ## Locked statements -/
+/-! ## Locked statements
+
+The rules and the statements share the definitions above, so a wrong one could
+change both sides at once: with `isCoinbaseTx := fun _ => false` no output would
+ever count as a coinbase output, in the rules or in a statement that asks
+`isCoinbaseTx`. `MeasuresStmt`, `SetOpsStmt` and `ReplayStmt` fix each shared
+definition by its cases, in terms of the fields of the decoded transaction.
+
+Not fixed separately: `resolve`, `ageOk`, `authorized`, `spendOk`, `allFresh`,
+`prevouts`, `inputMessage`, `toU32` and `toU64` only build `applySpend`,
+`created` and `connectBlock`, whose results `SpendExactStmt`, `SetOpsStmt` and
+`BlockExactStmt` spell out. -/
+
+/-- What a transaction, a block or the set adds up to. -/
+structure Measures where
+  outputsOf : BaseTx → List TxOut
+  isCoinbaseTx : BaseTx → Bool
+  txSpent : BaseTx → List OutPoint
+  totalOut : List TxOut → Nat
+  totalBurn : List TxOut → Nat
+  burnCount : List TxOut → Nat
+  totalIn : List UtxoEntry → Nat
+  utxoValue : Utxo → Nat
+  blockSpent : BlockTxs → List OutPoint
+  blockBurn : BlockTxs → Nat
+  blockBurnBytes : BlockTxs → Nat
+  blockClaim : BlockTxs → Nat
+  basesOf : List BlockTxs → List BaseTx
+  TxidCollision : Env → List BaseTx → Prop
+
+def measures : Measures := {
+  outputsOf, isCoinbaseTx, txSpent, totalOut, totalBurn, burnCount, totalIn, utxoValue
+  blockSpent, blockBurn, blockBurnBytes, blockClaim, basesOf, TxidCollision }
+
+/-- Each measure, by cases. -/
+structure MeasuresFor (m : Measures) : Prop where
+  outputs_coinbase : ∀ c, m.outputsOf (.coinbase c) = c.outputs.1
+  outputs_spend : ∀ s, m.outputsOf (.spend s) = s.outputs.1
+  is_coinbase : ∀ c, m.isCoinbaseTx (.coinbase c) = true
+  is_spend : ∀ s, m.isCoinbaseTx (.spend s) = false
+  spent_coinbase : ∀ c, m.txSpent (.coinbase c) = []
+  spent_spend : ∀ s, m.txSpent (.spend s) = s.inputs.1.map (·.prevout)
+  out_nil : m.totalOut [] = 0
+  out_spendable : ∀ o l, m.totalOut (.spendable o :: l) = o.amount.1.1 + m.totalOut l
+  out_burn : ∀ b l, m.totalOut (.burnData b :: l) = b.amount.1.1 + m.totalOut l
+  burn_nil : m.totalBurn [] = 0
+  burn_spendable : ∀ o l, m.totalBurn (.spendable o :: l) = m.totalBurn l
+  burn_burn : ∀ b l, m.totalBurn (.burnData b :: l) = b.amount.1.1 + m.totalBurn l
+  count_nil : m.burnCount [] = 0
+  count_spendable : ∀ o l, m.burnCount (.spendable o :: l) = m.burnCount l
+  count_burn : ∀ b l, m.burnCount (.burnData b :: l) = m.burnCount l + 1
+  in_nil : m.totalIn [] = 0
+  in_cons : ∀ e l, m.totalIn (e :: l) = e.output.amount.1.1 + m.totalIn l
+  value_nil : m.utxoValue [] = 0
+  value_cons : ∀ op e u, m.utxoValue ((op, e) :: u) = e.output.amount.1.1 + m.utxoValue u
+  block_spent_nil : m.blockSpent [] = []
+  block_spent_cons : ∀ t b, m.blockSpent (t :: b) = m.txSpent t.base ++ m.blockSpent b
+  block_burn_nil : m.blockBurn [] = 0
+  block_burn_cons : ∀ t b, m.blockBurn (t :: b) = m.totalBurn (m.outputsOf t.base) + m.blockBurn b
+  block_bytes_nil : m.blockBurnBytes [] = 0
+  block_bytes_cons : ∀ t b, m.blockBurnBytes (t :: b) =
+    ((m.outputsOf t.base).map fun
+      | .spendable _ => 0
+      | .burnData x => x.payload.1.length).sum + m.blockBurnBytes b
+  claim_nil : m.blockClaim [] = 0
+  claim_cons : ∀ t b, m.blockClaim (t :: b) = m.totalOut (m.outputsOf t.base)
+  bases_nil : m.basesOf [] = []
+  bases_cons : ∀ b l, m.basesOf (b :: l) = b.map (·.base) ++ m.basesOf l
+  collision_iff : ∀ env l, m.TxidCollision env l ↔
+    ∃ a b, a ∈ l ∧ b ∈ l ∧ a ≠ b ∧ txid env.hash a = txid env.hash b
+
+def MeasuresStmt : Prop := MeasuresFor measures
+
+/-- The operations on the unspent output set. -/
+structure SetOps where
+  lookup : Utxo → OutPoint → Option UtxoEntry
+  removeSpent : Utxo → List OutPoint → Utxo
+  unmarked : Utxo → Utxo
+  created : Env → Nat → BaseTx → Utxo
+
+/-- The set with every coinbase mark removed. -/
+def unmarked (u : Utxo) : Utxo := u.map fun kv => (kv.1, { kv.2 with isCoinbase := false })
+
+def setOps : SetOps := { lookup, removeSpent, unmarked, created }
+
+/-- Each operation, by the entries of its result. `created` numbers every
+output, `BurnData` included, and has an entry only for the `Spendable` ones. -/
+structure SetOpsFor (o : SetOps) : Prop where
+  lookup_iff : ∀ u op e, (u.map (·.1)).Nodup → (o.lookup u op = some e ↔ (op, e) ∈ u)
+  remove_iff : ∀ u ops kv, kv ∈ o.removeSpent u ops ↔ kv ∈ u ∧ kv.1 ∉ ops
+  unmarked_iff : ∀ u op e, (op, e) ∈ o.unmarked u ↔
+    e.isCoinbase = false ∧ ∃ cb, (op, { e with isCoinbase := cb }) ∈ u
+  created_iff : ∀ env h b op e, (op, e) ∈ o.created env h b ↔
+    op.txid = txid env.hash b ∧ (outputsOf b)[op.vout.1]? = some (.spendable e.output) ∧
+      e.createHeight = h ∧ e.isCoinbase = isCoinbaseTx b
+
+def SetOpsStmt : Prop := SetOpsFor setOps
+
+/-- How blocks and chains apply the rules one step at a time. -/
+structure Replay where
+  spends : Env → Nat → Utxo → BlockTxs → Option (Utxo × Nat)
+  chain : Env → List BlockTxs → Option Utxo
+
+def replay : Replay := ⟨runSpends, connectChain rules⟩
+
+/-- The `Spend`s of a block run in order, each on the set that the previous one
+left, and their fees add up. A chain starts at height 1 with an empty set, and
+each block runs on the set that the previous one left. -/
+structure ReplayFor (r : Replay) : Prop where
+  spends_nil : ∀ env h u, r.spends env h u [] = some (u, 0)
+  spends_cons : ∀ env h u t b u' fees, r.spends env h u (t :: b) = some (u', fees) ↔
+    ∃ s u₁ f₁ f₂, t.base = .spend s ∧ applySpend env h u s t.witness.1 = some (u₁, f₁) ∧
+      r.spends env h u₁ b = some (u', f₂) ∧ fees = f₁ + f₂
+  chain_nil : ∀ env, r.chain env [] = some []
+  chain_snoc : ∀ env blocks b u', r.chain env (blocks ++ [b]) = some u' ↔
+    ∃ u, r.chain env blocks = some u ∧ connectBlock env (blocks.length + 1) u b = some u'
+
+def ReplayStmt : Prop := ReplayFor replay
 
 /-- What §4.2–§4.4 require of input `i` of a `Spend` at height `h`. The signed
 message is spelled out: `x` is the one `SignedSpend` with these fields. -/
@@ -307,7 +432,7 @@ structure InputRules (env : Env) (h : Nat) (u : Utxo) (s : Spend) (prev : List U
     (fee i : Nat) (inp : TxIn) (e : UtxoEntry) (w : InputWitness) : Prop where
   unspent : lookup u inp.prevout = some e
   relative_lock : h ≥ e.createHeight + inp.minAge.1
-  maturity : e.isCoinbase = true → h ≥ e.createHeight + COINBASE_MATURITY
+  maturity : e.isCoinbase = true → h ≥ e.createHeight + 720
   key_commitment : singleSigLockingDigest env.hash w.scheme w.pubkey = e.output.lockingDigest
   signature : ∃ x : SignedSpend, x.genesisId = env.genesisId ∧ x.spend = s ∧
     x.spent.1 = prev.map (·.output) ∧ x.totalInputAtoms.1 = totalIn prev ∧ x.feeAtoms.1 = fee ∧
@@ -325,7 +450,7 @@ structure SpendRules (env : Env) (h : Nat) (u : Utxo) (s : Spend) (wits : List I
   max_out : totalOut s.outputs.1 ≤ MAX_SUPPLY_ATOMS
   conservation : totalIn prev = totalOut s.outputs.1 + fee
   absolute_lock : h ≥ s.minSpendHeight.1
-  one_burn : burnCount s.outputs.1 ≤ MAX_BURN_OUTPUTS
+  one_burn : burnCount s.outputs.1 ≤ 1
   inputs : ∀ (i : Nat) inp e w, s.inputs.1[i]? = some inp → prev[i]? = some e →
     wits[i]? = some w → InputRules env h u s prev fee i inp e w
   fresh : ∀ kv ∈ created env h (.spend s), lookup (removeSpent u (prevouts s)) kv.1 = none
@@ -384,14 +509,6 @@ def OneBurnFor (r : Rules) : Prop :=
 
 def OneBurnStmt : Prop := OneBurnFor rules
 
-/-- Payload bytes of an output that `Spendable` outputs do not have. -/
-def burnBytes : TxOut → Nat
-  | .spendable _ => 0
-  | .burnData b => b.payload.1.length
-
-def blockBurnBytes (b : BlockTxs) : Nat :=
-  (b.map fun t => ((outputsOf t.base).map burnBytes).sum).sum
-
 /-- A valid block holds at most 80 bytes of `BurnData` payload per input
 witness, so per 7,856-byte signature. No `Spend` escapes this by having no
 input, no signature or a tiny weight. With the limit of 264 inputs in
@@ -401,9 +518,6 @@ def BurnBytesFor (r : Rules) : Prop :=
     blockBurnBytes b ≤ 80 * (b.map fun t => t.witness.1.length).sum
 
 def BurnBytesStmt : Prop := BurnBytesFor rules
-
-/-- The set with every coinbase mark removed. -/
-def unmarked (u : Utxo) : Utxo := u.map fun kv => (kv.1, { kv.2 with isCoinbase := false })
 
 /-- Coinbase maturity is exactly 720 blocks (§4.3). A `Spend` is valid exactly
 when it would be valid with no output marked as a coinbase output, and every
@@ -457,7 +571,7 @@ def InputProvenanceFor (r : Rules) : Prop :=
           txid env.hash t'.base = inp.prevout.txid ∧
           (outputsOf t'.base)[inp.prevout.vout.1]? = some (.spendable o) ∧
           m + 1 + inp.minAge.1 ≤ n + 1 ∧
-          (isCoinbaseTx t'.base = true → m + 1 + COINBASE_MATURITY ≤ n + 1) ∧
+          ((∃ c, t'.base = .coinbase c) → m + 1 + 720 ≤ n + 1) ∧
           t.witness.1[i]? = some w ∧
           singleSigLockingDigest env.hash w.scheme w.pubkey = o.lockingDigest
 

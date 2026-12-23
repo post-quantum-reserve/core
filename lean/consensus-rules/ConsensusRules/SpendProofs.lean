@@ -521,6 +521,100 @@ theorem block_conserves : BlockConservesStmt := by
       at h1 ⊢
     omega
 
+/-! ## The shared definitions -/
+
+theorem measures_exact : MeasuresStmt where
+  outputs_coinbase _ := rfl
+  outputs_spend _ := rfl
+  is_coinbase _ := rfl
+  is_spend _ := rfl
+  spent_coinbase _ := rfl
+  spent_spend _ := rfl
+  out_nil := rfl
+  out_spendable _ _ := List.sum_cons
+  out_burn _ _ := List.sum_cons
+  burn_nil := rfl
+  burn_spendable _ _ := List.sum_cons.trans (Nat.zero_add _)
+  burn_burn _ _ := List.sum_cons
+  count_nil := rfl
+  count_spendable _ _ := by simp [measures, burnCount]
+  count_burn _ _ := by simp [measures, burnCount]
+  in_nil := rfl
+  in_cons _ _ := List.sum_cons
+  value_nil := rfl
+  value_cons _ _ _ := List.sum_cons
+  block_spent_nil := rfl
+  block_spent_cons _ _ := by simp [measures, blockSpent]
+  block_burn_nil := rfl
+  block_burn_cons _ _ := List.sum_cons
+  block_bytes_nil := rfl
+  block_bytes_cons t b := by
+    simp only [measures, blockBurnBytes, List.map_cons, List.sum_cons]
+    congr 2
+  claim_nil := rfl
+  claim_cons t b := by simp [measures, blockClaim]
+  bases_nil := rfl
+  bases_cons b l := by simp [measures, basesOf]
+  collision_iff _ _ := by simp only [measures, TxidCollision]; grind
+
+theorem lookup_of_mem {u : Utxo} {op : OutPoint} {e : UtxoEntry} (hn : (u.map (·.1)).Nodup)
+    (h : (op, e) ∈ u) : lookup u op = some e := by
+  induction u with
+  | nil => simp at h
+  | cons kv rest ih =>
+    obtain ⟨k, e'⟩ := kv
+    simp only [List.map_cons, List.nodup_cons] at hn
+    rcases List.mem_cons.mp h with h | h
+    · cases h; simp [lookup]
+    · have : k ≠ op := fun hk => hn.1 (hk ▸ List.mem_map_of_mem (f := (·.1)) h)
+      simp only [lookup, ite_eq_right this]
+      exact ih hn.2 h
+
+theorem createdFrom_mem {id : Hash32} {h : Nat} {cb : Bool} {n j : Nat} {outs : List TxOut}
+    {o : Spendable} (hj : outs[j]? = some (.spendable o)) :
+    (⟨id, toU32 (n + j)⟩, ⟨o, h, cb⟩) ∈ createdFrom id h cb n outs := by
+  induction outs generalizing n j with
+  | nil => simp at hj
+  | cons x rest ih =>
+    cases j with
+    | zero =>
+      simp only [List.getElem?_cons_zero, Option.some.injEq] at hj
+      subst hj
+      simp [createdFrom]
+    | succ j =>
+      have := ih (n := n + 1) (j := j) (by simpa using hj)
+      rw [show n + 1 + j = n + (j + 1) by omega] at this
+      cases x with
+      | spendable x => exact List.mem_cons_of_mem _ this
+      | burnData b => exact this
+
+theorem set_ops : SetOpsStmt where
+  lookup_iff _ _ _ hn := ⟨mem_of_lookup, lookup_of_mem hn⟩
+  remove_iff _ _ _ := mem_removeSpent
+  unmarked_iff u op e := by
+    simp only [setOps, unmarked, List.mem_map, Prod.mk.injEq]
+    constructor
+    · rintro ⟨⟨k, e'⟩, h, rfl, rfl⟩
+      exact ⟨rfl, e'.isCoinbase, h⟩
+    · rintro ⟨h1, cb, h2⟩
+      refine ⟨_, h2, rfl, ?_⟩
+      cases e; simp_all
+  created_iff env h b op e := by
+    constructor
+    · exact mem_created
+    · rintro ⟨h1, h2, h3, h4⟩
+      have h5 := createdFrom_mem (id := txid env.hash b) (h := h) (cb := isCoinbaseTx b) (n := 0) h2
+      have h6 : toU32 (0 + op.vout.1) = op.vout := by
+        apply Subtype.ext
+        rw [Nat.zero_add]
+        exact toU32_val (by simpa using op.vout.2)
+      rw [h6] at h5
+      obtain ⟨id, v⟩ := op
+      obtain ⟨o, ht, cb⟩ := e
+      simp only at h1 h3 h4 h5
+      subst h1 h3 h4
+      exact h5
+
 /-! ## One `BurnData` output -/
 
 theorem countP_le_one {α} {p : α → Bool} {l : List α} (h : l.countP p ≤ 1) {i j : Nat} {a b : α}
@@ -760,6 +854,20 @@ theorem chain_induction {env : Env} {P : List BlockTxs → Utxo → Prop} (h0 : 
     obtain ⟨u₁, h1, h2⟩ := connectFrom_append.mp h
     refine step _ u₁ _ u h1 (ih _ (by simp [hn]) u₁ h1) ?_
     rw [Nat.add_comm]; exact h2
+
+theorem replay_steps : ReplayStmt where
+  spends_nil _ _ _ := rfl
+  spends_cons env h u t b u' fees := by
+    constructor
+    · exact runSpends_cons
+    · rintro ⟨s, u₁, f₁, f₂, h1, h2, h3, rfl⟩
+      simp only [replay] at h3 ⊢
+      simp [runSpends, h1, h2, h3]
+  chain_nil _ := rfl
+  chain_snoc env blocks b u' := by
+    simp only [replay, connectChain, connectFrom_append]
+    rw [Nat.add_comm 1]
+    rfl
 
 theorem scheduled_step (n : Nat) : MonetaryInvariants.scheduledSupplyAfter n +
     MonetaryInvariants.subsidyAtHeight (n + 1) = MonetaryInvariants.scheduledSupplyAfter (n + 1) :=
@@ -1205,8 +1313,9 @@ theorem input_provenance : InputProvenanceStmt := by
   obtain ⟨p, hp, o, w, k1, k2, k3, k4, k5, k6⟩ := h2 s hs i inp hi
   obtain ⟨m, b', k', j1, j2, j3, j4⟩ := h1 p hp
   refine ⟨m, b', k', p.2, o, w, j1, j2, j4, k1, k2, by omega, ?_, k5, k6⟩
-  intro hc
-  have := k4 hc
+  rintro ⟨c, hc⟩
+  have := k4 (by rw [hc]; rfl)
+  simp only [COINBASE_MATURITY] at this
   omega
 
 theorem created_fresh : CreatedFreshStmt := by

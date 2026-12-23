@@ -19,6 +19,25 @@ theorem vectors_expected :
     ∀ r ∈ rows, (connectBlock toyEnv r.height utxo0 r.txs).isSome = r.valid := by
   decide +kernel
 
+/-! ## Wrong shared definitions
+
+Each one would leave the rules and most statements in agreement. -/
+
+/-- No output would count as a coinbase output. -/
+theorem measures_exact_nonvacuous : ¬ MeasuresFor { measures with isCoinbaseTx := fun _ => false } :=
+  fun h => Bool.noConfusion (h.is_coinbase ⟨toU64 0, ⟨[], by decide⟩, ⟨[], by decide⟩, rfl⟩)
+
+/-- Nothing could be spent. -/
+theorem set_ops_nonvacuous : ¬ SetOpsFor { setOps with lookup := fun _ _ => none } := by
+  intro h
+  have := (h.lookup_iff [(coin 0x01 0, ⟨coinA, 900, false⟩)] (coin 0x01 0) ⟨coinA, 900, false⟩
+    (by simp)).mpr (by simp)
+  exact absurd (show (none : Option UtxoEntry) = some _ from this) (by simp)
+
+/-- No chain would be valid, so every statement about chains would hold. -/
+theorem replay_steps_nonvacuous : ¬ ReplayFor { replay with chain := fun _ _ => none } := fun h =>
+  absurd (show (none : Option Utxo) = some [] from h.chain_nil toyEnv) (by simp)
+
 /-! ## Wrong implementations -/
 
 /-- Checks nothing: it skips missing inputs, never removes a spent entry and

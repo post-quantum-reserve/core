@@ -59,6 +59,9 @@ import ConsensusRules
 #print axioms ConsensusRules.Spend.key_binding
 #print axioms ConsensusRules.Spend.wrong_key_rejects
 #print axioms ConsensusRules.Spend.cross_scheme_rejects
+#print axioms ConsensusRules.Spend.measures_exact
+#print axioms ConsensusRules.Spend.set_ops
+#print axioms ConsensusRules.Spend.replay_steps
 #print axioms ConsensusRules.Spend.one_burn
 #print axioms ConsensusRules.Spend.burn_bytes
 #print axioms ConsensusRules.Spend.maturity
@@ -79,6 +82,9 @@ import ConsensusRules
 #print axioms ConsensusRules.Spend.key_binding_nonvacuous
 #print axioms ConsensusRules.Spend.wrong_key_rejects_nonvacuous
 #print axioms ConsensusRules.Spend.cross_scheme_rejects_nonvacuous
+#print axioms ConsensusRules.Spend.measures_exact_nonvacuous
+#print axioms ConsensusRules.Spend.set_ops_nonvacuous
+#print axioms ConsensusRules.Spend.replay_steps_nonvacuous
 #print axioms ConsensusRules.Spend.one_burn_nonvacuous
 #print axioms ConsensusRules.Spend.burn_bytes_nonvacuous
 #print axioms ConsensusRules.Spend.maturity_nonvacuous

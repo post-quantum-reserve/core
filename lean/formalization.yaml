@@ -1077,6 +1077,24 @@ packages:
         scope: spend_auth
         vector_samples: [spend_blocks]
         status: verified
+      - id: spend_measures_exact
+        symbol: ConsensusRules.Spend.measures_exact
+        statement_def: ConsensusRules.Spend.MeasuresStmt
+        scope: spend
+        vector_samples: [spend_blocks]
+        status: verified
+      - id: spend_set_ops
+        symbol: ConsensusRules.Spend.set_ops
+        statement_def: ConsensusRules.Spend.SetOpsStmt
+        scope: spend
+        vector_samples: [spend_blocks]
+        status: verified
+      - id: spend_replay_steps
+        symbol: ConsensusRules.Spend.replay_steps
+        statement_def: ConsensusRules.Spend.ReplayStmt
+        scope: spend
+        vector_samples: [spend_blocks]
+        status: verified
       - id: spend_one_burn
         symbol: ConsensusRules.Spend.one_burn
         statement_def: ConsensusRules.Spend.OneBurnStmt
@@ -1111,6 +1129,27 @@ packages:
         status: verified
       - id: spend_coinbase_checked_last
         symbol: ConsensusRules.Spend.coinbase_checked_last
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_measures_exact_nonvacuous
+        symbol: ConsensusRules.Spend.measures_exact_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_set_ops_nonvacuous
+        symbol: ConsensusRules.Spend.set_ops_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_replay_steps_nonvacuous
+        symbol: ConsensusRules.Spend.replay_steps_nonvacuous
         source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
         spec_locked: false
         scope: spend_nonvacuity
