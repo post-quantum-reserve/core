@@ -643,6 +643,45 @@ fn held_intent_survives_restart_and_is_rechecked_without_new_input() {
     assert_eq!(approvals[0].intended.as_ref().unwrap().amount, 50_000);
 }
 
+/// Before a release the owner reads the whole summary again (§5.6). It is MATCH
+/// exactly when the release goes through, and reading it changes nothing.
+#[test]
+fn the_summary_before_a_release_is_the_one_from_confirm_checked_again() {
+    let (mut app, m, psbt, id) = instructed_hold();
+    let (writes, before) = (m.writes.len(), app.state.clone());
+    let first = app.review(&id, &chain(NOW), NOW);
+    assert_eq!((&first["decision"], &first["release_time"]), (&Value::from("WAIT"), &Value::from(NOW + DAY)), "{first}");
+    assert_eq!((&first["outputs"][0]["name"], &first["outputs"][0]["sats"]), (&Value::from("Bob"), &Value::from(50_000)));
+
+    // At the hour the phone clock has passed the release time and the chain has not.
+    for (t, decision, result) in [(NOW + DAY, "WAIT", "too_early"), (NOW + DAY + 3600, "MATCH", "show")] {
+        let s = app.review(&id, &chain(t), t);
+        assert_eq!((&s["decision"], &s["built"]), (&Value::from(decision), &Value::from(false)), "{s}");
+        for k in ["network", "txid", "outputs", "inputs", "fee", "vsize", "fee_rate", "debit"] {
+            assert_eq!(s[k], first[k], "{k}");
+        }
+        let mut other = reopen(&m);
+        assert_eq!(other.release(&mut Mem::default(), &id, &chain(t), t)["result"], result);
+        // Nothing is left to review once it was released.
+        assert_eq!(other.review(&id, &chain(t), t)["decision"], if result == "show" { "HOLD" } else { "WAIT" });
+    }
+
+    // The change address was used during the hold. The wallet's bytes come back as evidence.
+    let t = NOW + DAY + 3600;
+    let mut used = chain(t);
+    used.chain.used.push(unhex(C0.1).unwrap());
+    used.highest_used.internal = Some(0);
+    let s = app.review(&id, &used, t);
+    assert_eq!((&s["decision"], &s["tampering"], &s["proposal"]), (&Value::from("REJECT"), &Value::from(true), &Value::from(hex(&psbt))), "{s}");
+    assert_eq!((m.writes.len(), &app.state), (writes, &before));
+
+    let mut m = Mem::default();
+    assert_eq!(app.cancel(&mut m, &id, NOW)["result"], "ok");
+    for gone in [id.as_str(), &"00".repeat(32), "x"] {
+        assert_eq!(app.review(gone, &chain(t), t)["decision"], "HOLD");
+    }
+}
+
 fn instructed_hold() -> (App, Mem, Vec<u8>, String) {
     let (mut app, mut m) = enrolled();
     assert_eq!(

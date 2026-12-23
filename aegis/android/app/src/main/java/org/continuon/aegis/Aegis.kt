@@ -283,6 +283,14 @@ object Aegis {
         return decided(Native.appCheck(handle, psbt, c, now(), intended))
     }
 
+    /** The summary of the payment on hold [txid], as [check] gives it. */
+    @Synchronized
+    fun review(txid: String): JSONObject {
+        if (!ready()) return hold(RECOVERY)
+        val c = chain.get() ?: return hold("Sync the chain first, on the Chain and server screen.")
+        return decided(Native.appReview(handle, txid, c, now()))
+    }
+
     @Synchronized
     fun checkSigned(txid: String, returned: ByteArray): JSONObject =
         ledger { h, s -> Native.appCheckSigned(h, s, txid, returned, chain.get() ?: "", now()) }
