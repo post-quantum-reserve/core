@@ -21,7 +21,6 @@ class QrDisplay(private val view: ImageView) {
     private var encoder = 0L
     private var frames: List<String> = emptyList()
     private var index = 0
-    private val writer = QRCodeWriter()
 
     private val tick = object : Runnable {
         override fun run() {
@@ -66,22 +65,23 @@ class QrDisplay(private val view: ImageView) {
         frames = emptyList()
     }
 
-    private fun render(text: String): Bitmap {
-        val m = writer.encode(
-            text,
-            BarcodeFormat.QR_CODE,
-            SIZE,
-            SIZE,
-            mapOf(EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.L, EncodeHintType.MARGIN to 2),
-        )
-        val px = IntArray(m.width * m.height) { i -> if (m.get(i % m.width, i / m.width)) Color.BLACK else Color.WHITE }
-        return Bitmap.createBitmap(px, m.width, m.height, Bitmap.Config.ARGB_8888)
-    }
-
     companion object {
         private const val FRAME_MS = 250L
         private const val UR_FRAGMENT = 250
         private const val BBQR_CHARS = 500
         private const val SIZE = 720
+        private val writer = QRCodeWriter()
+
+        fun render(text: String): Bitmap {
+            val m = writer.encode(
+                text,
+                BarcodeFormat.QR_CODE,
+                SIZE,
+                SIZE,
+                mapOf(EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.L, EncodeHintType.MARGIN to 2),
+            )
+            val px = IntArray(m.width * m.height) { i -> if (m.get(i % m.width, i / m.width)) Color.BLACK else Color.WHITE }
+            return Bitmap.createBitmap(px, m.width, m.height, Bitmap.Config.ARGB_8888)
+        }
     }
 }
