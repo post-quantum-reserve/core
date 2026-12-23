@@ -87,6 +87,14 @@ internal object TrezorDesk {
         return true
     }
 
+    private var recorded = false
+
+    /** Run [save] once for a session, however often its end is drawn. */
+    fun record(save: () -> Unit) {
+        if (!recorded) save()
+        recorded = true
+    }
+
     /** The owner is on another screen: a session that is over is done with. */
     fun left() {
         if (run?.state?.over == true) close()
@@ -98,6 +106,7 @@ internal object TrezorDesk {
         run = null
         paying = null
         again = null
+        recorded = false
     }
 }
 
@@ -196,7 +205,11 @@ private fun MainActivity.drawTrezor() {
     val r = TrezorDesk.run ?: return resetHome()
     val s = r.state
     val txid = TrezorDesk.paying
-    if (s.phase == TrezorRun.Phase.SIGNED) return signedResult(txid!!, unhex(s.signed!!))
+    if (s.phase == TrezorRun.Phase.SIGNED) {
+        // The session changes once more, when its connection closes. The page is final.
+        TrezorDesk.redraw = {}
+        return signedResult(txid!!, unhex(s.signed!!))
+    }
     page {
         title("Trezor")
         s.device?.let { text("${it.getString("model")}, firmware ${it.getString("firmware")}", size = 13f) }
@@ -243,13 +256,13 @@ private fun MainActivity.drawTrezor() {
 /** What the owner compares with the Trezor's screen (§3.4 step 5). */
 private fun Ui.payment(txid: String) {
     val a = Reminders.findApproval(txid) ?: return
-    val brief = a.optJSONArray("brief")
-    for (i in 0 until (brief?.length() ?: 0)) {
-        val b = brief!!.getJSONObject(i)
-        text("${b.getString("name")}: ${Ui.sats(b.getLong("sats"))}", bold = true)
-        text(b.getString("address"), mono = true)
+    val paid = a.optJSONArray("brief")
+    brief(paid)
+    if (paid == null || paid.length() == 0) {
+        // Only change, or approved by an older build that did not record a transfer to yourself.
+        text("This phone has no address to compare for this payment. If the Trezor shows one, reject the payment there.", bold = true)
+        return
     }
-    if ((brief?.length() ?: 0) == 0) text("This payment goes to your own address.")
     text("Approve on the Trezor only if it shows the same address and amount.")
     compareAdvice(null)
 }
@@ -278,13 +291,24 @@ private fun Ui.confirmed(a: MainActivity, r: TrezorRun, s: TrezorRun.State) {
     }
 }
 
+/** Why a returned transaction was refused (§5.4). */
+internal fun Ui.findings(r: JSONObject) {
+    val f = r.optJSONArray("findings") ?: return
+    for (i in 0 until f.length()) text(f.getString(i), color = Ui.RED)
+}
+
 private fun Ui.failed(a: MainActivity, end: JSONObject, txid: String?) {
     text(end.getString("message"), bold = true, color = Ui.RED)
     val signed = end.getBoolean("signature_may_exist")
     when (end.getString("reason")) {
         "bad_transaction" -> {
-            text("Spend the affected coins to one of your own addresses in a fresh, checked payment. The phone or the Trezor may have been tampered with.", color = Ui.RED)
-            a.saveEvidence(ByteArray(0), JSONObject(end.toString()).put("txid", txid), "signed-return")
+            val r = end.getJSONObject("report")
+            findings(r)
+            if (r.getBoolean("tampering")) {
+                text("The phone, the cable or the Trezor may have been tampered with.", color = Ui.RED)
+                TrezorDesk.record { a.saveEvidence(ByteArray(0), JSONObject(end.toString()).put("txid", txid), "signed-return") }
+            }
+            text(r.getString("advice"), color = Ui.RED)
         }
         "wrong_wallet" -> text("Nothing about the payment was sent to it. Connect the Trezor this account was enrolled from. If it uses a passphrase, enter the same one.")
         "address_differs" -> text("Do not use this account. The phone, the cable or the Trezor may have been tampered with. Nothing was stored.", color = Ui.RED)
