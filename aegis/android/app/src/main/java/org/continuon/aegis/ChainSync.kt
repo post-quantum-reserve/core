@@ -100,7 +100,8 @@ class ServerStore(context: Context, private val vault: Vault) {
 /**
  * Runs syncs one at a time on a background thread. The network part holds no
  * lock, so the owner can cancel a held payment while it runs. A failure
- * changes nothing: the last snapshot stays, and its age makes checks HOLD.
+ * changes nothing, except when starting over: the last snapshot stays, and
+ * its age makes checks HOLD.
  */
 object ChainSync {
     class Result(val ok: Boolean, val message: String)
@@ -130,16 +131,17 @@ object ChainSync {
      * checks HOLD until a sync succeeds, and replaces the stored blocks only then. */
     fun start(maxAge: Long, main: Executor, startOver: Boolean = false, done: (Result) -> Unit) {
         val at = stops.get()
+        // Before the job waits its turn, so that Stop cannot keep the old snapshot.
+        if (startOver) Aegis.forgetChain()
         worker.execute {
             busy = true
             val r = try {
+                // Again: a sync that was still running may have stored one since.
+                if (startOver) check(Aegis.forgetChain()) { "The old chain state could not be deleted." }
                 when {
                     stops.get() != at -> Result(false, CANCELLED)
                     !startOver && Aegis.chainAge() <= maxAge -> Result(true, "Up to date.")
-                    else -> {
-                        if (startOver) Aegis.forgetChain()
-                        run(at, startOver)
-                    }
+                    else -> run(at, startOver)
                 }
             } catch (e: Exception) {
                 Result(false, e.message ?: e.javaClass.simpleName)
@@ -161,7 +163,7 @@ object ChainSync {
     }
 
     private fun run(at: Int, startOver: Boolean): Result {
-        val job = Aegis.syncJob()
+        val job = Aegis.syncJob(startOver)
         // Taken before the first request, so the age is never understated.
         val now = Aegis.now()
         var why: String? = null
@@ -176,7 +178,7 @@ object ChainSync {
             val l = ElectrumLink.open(job.server.endpoint, started = started) {
                 if (startOver) { fresh = it; true } else Aegis.saveHeaders(it)
             }
-            JSONObject(Native.chainSync(job.plan, job.server.json().toString(), if (startOver) null else job.headers, now, l))
+            JSONObject(Native.chainSync(job.plan, job.server.json().toString(), job.headers, now, l))
         } finally {
             why = link?.error
             link?.close()
