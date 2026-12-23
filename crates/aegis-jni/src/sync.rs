@@ -13,7 +13,7 @@ use std::io::{self, Read, Write};
 
 use aegis_chain::electrum::Electrum;
 use aegis_chain::tcp::LineTransport;
-use aegis_chain::{ChainSource, Checkpoint, Config, Error};
+use aegis_chain::{ChainSource, Checkpoint, Config, Error, Invalid};
 use aegis_check::address::Network;
 use aegis_check::rules::PerChain;
 use serde_json::{json, Value};
@@ -79,6 +79,12 @@ impl<L: Link> Write for Stream<'_, L> {
 /// several copies of the data in an app heap of a few hundred MiB. A wallet of
 /// a few thousand ordinary transactions fits.
 pub const MAX_TX_DATA: usize = 4 * 1024 * 1024;
+
+/// How long the snapshot's JSON may be. The transactions' own limit does not
+/// bound it: every payment to the wallet adds an entry about ten times the
+/// size of the output that made it. The most transaction data allowed takes
+/// 8 MiB as hex.
+pub const MAX_SNAPSHOT: usize = 10 * 1024 * 1024;
 
 /// The account a sync is for, and the window it must scan.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -176,6 +182,7 @@ fn explain(e: &Error) -> Value {
             let m: String = m.chars().filter(|c| !c.is_control()).take(200).collect();
             failed("server", format!("The server refused a request: {m}"))
         }
+        Error::Invalid(Invalid::NotMoreWork) => failed("server", "The server's blocks have less proof of work than the ones this phone already has. The server may be behind. If the server you used before may have been dishonest, choose Start over from the checkpoint on the Chain and server screen."),
         Error::Invalid(i) => failed("server", format!("The server's data failed a check ({i:?}). Nothing from it was used. Check that it serves the right network, or use another server.")),
         Error::HistoryTooLong | Error::TooMuchData => failed("server", "The server sent more data than this phone accepts. Use another server."),
         Error::TooManyHeaders => failed("history", "The wallet or the server is too many blocks away from the checkpoint. Set the block height at which the wallet was first used."),
@@ -244,7 +251,6 @@ pub fn sync<L: Link>(
             }
         }
         cs.sync(&mut srv, now).map_err(|e| explain(&e))?;
-        save(&cs)?;
         let s = cs.snapshot();
         // Confirmed ones only: an unconfirmed one costs a server nothing to make
         // up, and a coin it funds needs its previous transaction in the PSBT
@@ -254,9 +260,15 @@ pub fn sync<L: Link>(
             account: account_tag(&plan.enroll),
             window: s.window,
         };
+        let chain = chain_encode(&s.chain_state(plan.window, Vec::new()), &s.spends(), s.highest_used, &txs, &origin);
+        // Before the store is kept, so another server can start without these blocks.
+        if chain.to_string().len() > MAX_SNAPSHOT {
+            return Err(explain(&Error::TooMuchData));
+        }
+        save(&cs)?;
         Ok(json!({
             "result": "ok",
-            "chain": chain_encode(&s.chain_state(plan.window, Vec::new()), &s.spends(), s.highest_used, &txs, &origin),
+            "chain": chain,
             "tip": s.tip_height,
         }))
     };

@@ -189,6 +189,7 @@ pub fn aegis_jni::sync::Settings::eq(&self, &Self) -> bool
 impl core::fmt::Debug for aegis_jni::sync::Settings
 pub fn aegis_jni::sync::Settings::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for aegis_jni::sync::Settings
+pub const aegis_jni::sync::MAX_SNAPSHOT: usize
 pub const aegis_jni::sync::MAX_TX_DATA: usize
 pub trait aegis_jni::sync::Link
 pub fn aegis_jni::sync::Link::read(&mut self, usize) -> core::option::Option<alloc::vec::Vec<u8>>
