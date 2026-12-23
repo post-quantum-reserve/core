@@ -104,12 +104,12 @@ In version 1 the phone can be the Trezor's host: the owner plugs the Trezor into
 | Models | Protocol over USB | Extra work |
 | --- | --- | --- |
 | Safe 3, Safe 5, Model T | Codec v1, unencrypted | None. PIN and passphrase are entered on the device. |
-| Model One | Codec v1, unencrypted | The phone shows a blank PIN grid whose positions the device screen explains. |
+| Model One | Codec v1, unencrypted | The phone shows a blank PIN grid whose positions the device screen explains. The device shows addresses without grouping, so the phone must say so when it asks for a comparison. |
 | Safe 7 | Trezor-Host Protocol, encrypted | Handshake, one-time code pairing and a pairing key kept in the phone's keystore. |
 
 The phone refuses a model it does not know and firmware below the minimum set for that model. Bluetooth and iPhone are not in version 1.
 
-**Enrollment.** The phone asks the Trezor for the account key and the master fingerprint. It then asks the device to show receive address 0/0, and the owner must confirm that it equals the address the phone derived itself. There is no way to skip this comparison.
+**Enrollment.** The phone asks the Trezor for the account key and the master fingerprint. It asks for receive address 0/0 without showing it and checks it against its own derivation. It then shows its own address and asks the device to show the same one, and the owner must confirm that the two screens match. There is no way to skip this comparison.
 
 **Signing.**
 
@@ -292,7 +292,7 @@ These REJECT findings point to a compromised or broken computer: an unknown outp
 | Malware with full control of the computer, including the wallet app and the USB link | Yes. The main case. |
 | A tampered wallet web page (Suite web) | Later, advisory only (§3.3). Version 1 does not serve Suite. |
 | Malware on the phone without root or system privileges | Partly. Hardware-keystore sealing (§4.2) and OS sandboxing apply. |
-| Full compromise of the phone OS | No. It can change what the screen shows and what the app stores. Covered only when the computer is not also compromised. |
+| Full compromise of the phone OS | No. It can change what the screen shows and what the app stores. The recipient and amount on the signer's own screen are the only check left, and an honest computer does not add one for a payment created on the phone (§3.5). |
 | Compromise of both phone and computer | No. |
 | A compromised, counterfeit or faulty hardware wallet, including one that leaks its seed through the signatures it makes | No. The phone checks that a signature is valid. It cannot see how the signer chose its secret numbers (§3.4). |
 | A payee the owner enrolled who turns out to be a scammer | Partly. Aegis checks the payment matches the owner's intent, not that the intent is wise. The timed hold gives a deceived owner a day to notice before the first payment to a new payee, or one over a cap, can be signed (§5.6). |
@@ -321,7 +321,7 @@ The later Compare and Gate modes make no security claim against a malicious comp
 
 - **Android.** The checker runs as native code inside the app sandbox. The payee book and rules are sealed under a Keystore key bound to user authentication (StrongBox where present). Android's Virtualization Framework (protected VMs) would isolate the checker from a compromised Android, but as of Android 16 and 17 its API is a system API: only apps signed with the platform key or preinstalled apps may create protected VMs, so a normal app cannot use it ([AVF API README](https://android.googlesource.com/platform/packages/modules/Virtualization/+/refs/heads/android17-release/libs/framework-virtualization)). Aegis will not claim pVM isolation unless that changes or a device maker ships the checker.
 - **iOS.** No equivalent isolated environment is open to app developers. The checker runs in the app sandbox. The payee book is sealed under a Secure Enclave key with user presence required.
-- **Both.** The normal OS draws the screen. A fully compromised phone can display MATCH for anything. This is why Aegis claims protection only while the phone and the computer are not both compromised.
+- **Both.** The normal OS draws the screen. A fully compromised phone can display MATCH for anything. This is why Aegis makes no claim once the phone is fully compromised. The recipient and amount on the signer's own screen are then the only check left.
 - **Dedicated device.** If an owner wants the verifier isolated from a general-purpose OS, the same library can run on a small dedicated device with its own screen and camera. That is a later option, not part of this version.
 
 ### 8.4 What the proofs add, and what they do not
