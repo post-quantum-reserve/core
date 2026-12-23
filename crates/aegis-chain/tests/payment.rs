@@ -591,6 +591,20 @@ fn addresses_with_a_promised_coin_come_last() {
 }
 
 #[test]
+fn an_address_with_an_immature_coinbase_coin_comes_last() {
+    let mut w = World::new(ScriptKind::P2wpkh);
+    w.coin(E, 0, 80_000);
+    let null = OutPoint {
+        txid: [0; 32],
+        vout: u32::MAX,
+    };
+    w.add(Some(950), &[null], &[(312_500_000, w.script(E, 0))]);
+    let other = w.coin(E, 1, 90_000);
+    let r = w.build(50_000, TEN).unwrap();
+    assert_eq!((r.inputs, r.left), (vec![other], 0));
+}
+
+#[test]
 fn the_signer_can_receive_the_payment() {
     let build = |w: &World, amount, max_signer_bytes| {
         let mut p = pay(amount, TEN);
