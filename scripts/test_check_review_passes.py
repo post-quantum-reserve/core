@@ -185,9 +185,17 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
                 self.assertEqual(result["touches_g1"], locked)
 
     def test_wire_codec_spec_requires_g1_maintainer_review(self) -> None:
-        for name, locked in (("CodecSpec.lean", True), ("CodecProofs.lean", False)):
+        for name, locked in (
+            ("WireCodec/CodecSpec.lean", True),
+            ("WireCodec/CodecProofs.lean", False),
+            ("src/WireCodec/CodecSpec.lean", True),
+            ("ExportVectors.lean", False),
+            ("lakefile.lean", True),
+            ("Axioms.lean", True),
+            ("AxiomCheck.lean", False),
+        ):
             with self.subTest(name=name):
-                path = f"lean/wire-codec/WireCodec/{name}"
+                path = f"lean/wire-codec/{name}"
                 result = check_review_passes.evaluate(_FakeGitHub([path]), "post-quantum-reserve/core", 1)
                 self.assertEqual(result["touches_g1"], locked)
 
