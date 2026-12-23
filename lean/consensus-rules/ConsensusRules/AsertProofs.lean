@@ -657,22 +657,6 @@ example : canonicalNBits 0x207fffff = false := by decide +kernel
 example : canonicalNBits 0x01012345 = false := by decide +kernel
 example : compress 1 = MIN_NBITS ∧ compress MAX_TARGET = MAX_NBITS := by decide +kernel
 
-/-- `ExpandCanonicalRangeStmt` needs `canonicalNBits`: a `u32` alone does not
-bound the target (`0x207f_ffff` expands above `2²⁵²`). -/
-theorem expand_range_needs_canonical :
-    ¬ ∀ n, n < 2 ^ 32 → MIN_TARGET ≤ expand n ∧ expand n ≤ MAX_TARGET := by
-  intro h
-  have := (h 0x207fffff (by decide)).2
-  exact absurd this (by decide +kernel)
-
-/-- `CanonicalInjectiveStmt` needs `canonicalNBits`: `0x0101_2345` and
-`0x0101_0000` both expand to `1`. -/
-theorem injective_needs_canonical :
-    ¬ ∀ n₁ n₂, n₁ < 2 ^ 32 → n₂ < 2 ^ 32 → expand n₁ = expand n₂ → n₁ = n₂ := by
-  intro h
-  exact absurd (h 0x01012345 0x01010000 (by decide) (by decide) (by decide +kernel))
-    (by decide)
-
 /-- Truncation is reached: `2²⁴ + 1` compresses to an encoding of `2²⁴`. -/
 example : canonicalNBits (compress (2 ^ 24 + 1)) = true ∧
     expand (compress (2 ^ 24 + 1)) = 2 ^ 24 := by decide +kernel
@@ -775,5 +759,94 @@ theorem template_needs_ceiling :
 example : templateTimestamp sixEqualHistory 0 = 12 ∧
     timestampValid sixEqualHistory (templateTimestamp sixEqualHistory 0) = true := by
   decide +kernel
+
+/-! ### A wrong candidate fails each locked statement
+
+G2 (`Axioms.lean`) requires one `¬ XFor broken` per locked `XStmt`. Each `broken`
+is a plausible bug: a missing check, a missing clamp or the wrong sign. -/
+
+/-- ASERT without the final clamp. -/
+def unclampedNext (anchor heightDelta : Nat) (timeDelta : Int) : Nat :=
+  asertRaw anchor (timeDelta - (heightDelta : Int) * (TARGET_SPACING_SECS : Int))
+
+/-- A bare `u32` check in place of `canonicalNBits`. -/
+def anyU32 (n : Nat) : Bool := decide (n < 2 ^ 32)
+
+/-- A history check that only refuses the empty list. -/
+def anyHistory (ts : List Nat) : Bool := !ts.isEmpty
+
+/-- A `u32` alone does not bound the target: `0x207f_ffff` expands above `2²⁵²`. -/
+theorem any_u32_fails_expand_range : ¬ ExpandCanonicalRangeFor anyU32 := by
+  intro h
+  exact absurd (h 0x207fffff (by decide)).2 (by decide +kernel)
+
+/-- `0x0101_2345` and `0x0101_0000` both expand to `1`. -/
+theorem any_u32_fails_injective : ¬ CanonicalInjectiveFor anyU32 := by
+  intro h
+  exact absurd (h 0x01012345 0x01010000 (by decide) (by decide) (by decide +kernel))
+    (by decide)
+
+/-- Always encoding `1` is canonical and never rounds up, but it is not the
+greatest canonical target. -/
+theorem constant_fails_compress_canonical : ¬ CompressCanonicalFor (fun _ => MIN_NBITS) := by
+  intro h
+  exact absurd ((h MAX_TARGET (by decide) (by decide)).2.2 MAX_NBITS (by decide +kernel)
+    (by decide +kernel)) (by decide +kernel)
+
+/-- Keeping the low three bytes instead of the top three is not monotone. -/
+theorem low_bytes_fail_compress_monotone :
+    ¬ CompressMonotoneFor (fun t => compress (t % 2 ^ 24)) := by
+  intro h
+  exact absurd (h 1 (2 ^ 24) (by decide) (by decide) (by decide)) (by decide +kernel)
+
+/-- Without the clamp a long gap needs a target with no canonical encoding. -/
+theorem unclamped_fails_expected_nbits :
+    ¬ ExpectedNBitsCanonicalFor (fun genesisNBits genesisTs parentTs h =>
+      unclampedNext (expand genesisNBits) (h - 1) ((parentTs : Int) - (genesisTs : Int))) := by
+  intro h
+  exact absurd (h MAX_NBITS 0 172800 1) (by decide +kernel)
+
+theorem unclamped_fails_range : ¬ AsertRangeFor unclampedNext := by
+  intro h
+  exact absurd (h MAX_TARGET 0 172800).2 (by decide +kernel)
+
+/-- Ignoring the height delta moves the target on schedule. -/
+theorem no_height_fails_fixed_point :
+    ¬ AsertScheduleFixedPointFor (fun anchor _ td => asertNextTarget anchor 0 td) := by
+  intro h
+  exact absurd (h (2 ^ 200) 1440 (by decide) (by decide)) (by decide +kernel)
+
+theorem unclamped_fails_half_life : ¬ AsertHalfLifeFor unclampedNext := by
+  intro h
+  exact absurd (h MAX_TARGET 0 1).1 (by decide +kernel)
+
+/-- The wrong sign on the elapsed time inverts the adjustment (#41). -/
+theorem negated_time_fails_time_monotone :
+    ¬ AsertTimeMonotoneFor (fun anchor hd td => asertNextTarget anchor hd (-td)) := by
+  intro h
+  exact absurd (h (2 ^ 200) 0 0 172800 (by decide)) (by decide +kernel)
+
+/-- The wrong sign on the scheduled time makes extra blocks easier. -/
+theorem added_height_fails_height_antitone :
+    ¬ AsertHeightAntitoneFor (fun anchor hd td =>
+      asertNextTarget anchor 0 (td + (hd : Int) * (TARGET_SPACING_SECS : Int))) := by
+  intro h
+  exact absurd (h (2 ^ 200) 0 1440 0 (by decide)) (by decide +kernel)
+
+theorem any_history_fails_timestamps_monotone : ¬ TimestampsMonotoneFor anyHistory := by
+  intro h
+  exact absurd (h [1, 0] (by decide) 0 1 (by decide) (by decide)) (by decide)
+
+/-- Using the local clock alone ignores the ancestors. -/
+theorem local_clock_fails_template : ¬ TemplateTimestampValidFor (fun _ clock => clock) := by
+  intro h
+  exact absurd (h [5] 0 (by simp) (by decide)) (by decide +kernel)
+
+/-- Without the `mtp11` rule a history may repeat one timestamp for ever. -/
+theorem no_mtp_fails_no_seven_equal :
+    ¬ NoSevenEqualTimestampsFor (fun ts => !ts.isEmpty &&
+      (List.range ts.length).all fun i => decide (ts.getD (i - 1) 0 ≤ ts.getD i 0)) := by
+  intro h
+  exact h (List.replicate 7 0) (by decide +kernel) 0 (by decide) (by decide)
 
 end ConsensusRules
