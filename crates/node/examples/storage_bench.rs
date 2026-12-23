@@ -13,7 +13,7 @@ use core_types::chainwork::ChainWork;
 use core_types::u256::U256;
 use core_types::Hash32;
 use node::archive::DEFAULT_SEGMENT_BYTES;
-use node::chain::{BlockLink, ChainRules, ChainStore, Coins};
+use node::chain::{Ancestors, BlockLink, ChainRules, ChainStore, Coins};
 use node::error::StoreError;
 use node::fs::DirFs;
 use node::index::{OutPoint, UtxoIndex};
@@ -64,11 +64,15 @@ impl ChainRules for BenchRules {
         Some(BlockLink {
             id: *id,
             parent: *rest.first_chunk()?,
+            timestamp: 0,
+            n_bits: 0,
         })
     }
 
-    fn chain_work(&self, parent: Option<&ChainWork>, _: &[u8]) -> Option<ChainWork> {
-        parent.map_or(Some(ChainWork::ZERO), |work| work.checked_add(&U256::ONE))
+    fn chain_work(&self, ancestors: Option<&Ancestors<'_>>, _: &[u8]) -> Option<ChainWork> {
+        ancestors.map_or(Some(ChainWork::ZERO), |ancestors| {
+            ancestors.parent_work().checked_add(&U256::ONE)
+        })
     }
 
     fn outworks(&self, a: &ChainWork, b: &ChainWork) -> bool {
@@ -148,7 +152,7 @@ fn report_size(when: &str, dir: &Path, index: &RedbIndex) {
         .flat_map(|undo| undo.values())
         .map(|coin| 37 + coin.as_ref().map_or(0, |coin| 8 + coin.len()))
         .sum();
-    let blocks = contents.blocks.len() * 124;
+    let blocks = contents.blocks.len() * 136;
     let data = coins + undo + blocks;
     let file = std::fs::metadata(dir.join("index.redb")).unwrap().len();
     println!(

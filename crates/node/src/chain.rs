@@ -26,11 +26,18 @@ use std::collections::{BTreeMap, HashMap};
 /// Changed coins held in memory before they are committed, unless a reorganization needs more.
 const COINS_PER_COMMIT: usize = 100_000;
 
-/// How a block links into the tree of blocks.
+/// How many of the blocks before a new one the rules can see, besides genesis: the median time
+/// rule needs 11 (`rfcs/specs/wave2-tier1-consensus.md` §3.2).
+pub const RECENT_ANCESTORS: usize = 11;
+
+/// How a block links into the tree of blocks, and the header fields that the rules for later
+/// blocks need.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockLink {
     pub id: Hash32,
     pub parent: Hash32,
+    pub timestamp: u64,
+    pub n_bits: u32,
 }
 
 /// The consensus rules that storage depends on.
@@ -39,18 +46,19 @@ pub struct BlockLink {
 /// The rules answer only for the block. A local failure, such as an error from [`Coins`], is
 /// returned as an error and never as "invalid".
 ///
-/// Not settled yet: no method sees the ancestors' headers. The rules for `n_bits` and for the
-/// median time of the last 11 blocks need them, and must run before a block is archived. The
-/// slice that adds validation has to extend this interface (#86). Headers remembered inside the rules
-/// would not do, because known blocks come from the index after a restart.
+/// The rules must not remember blocks themselves: after a restart the store does not show them the
+/// known ones again. What they need of earlier headers is in [`Ancestors`].
 pub trait ChainRules {
-    /// Reads a block's ID and parent, or returns `None` if the bytes are not a block whose body
+    /// Reads a block's [`BlockLink`], or returns `None` if the bytes are not a block whose body
     /// matches its header. The ID of a block refused here is not remembered.
     fn link(&self, block: &[u8]) -> Option<BlockLink>;
 
-    /// Work of the chain that ends in `block`, given its parent's. `None` for the parent means
-    /// that `block` is the genesis block. Returns `None` if the header is invalid.
-    fn chain_work(&self, parent: Option<&ChainWork>, block: &[u8]) -> Option<ChainWork>;
+    /// Checks the header of `block` against the chain it extends and returns the work of the chain
+    /// that ends in it, or `None` if the header is invalid. Without ancestors, `block` is the
+    /// genesis block.
+    ///
+    /// This runs before a block is archived. A block refused here is not remembered.
+    fn chain_work(&self, ancestors: Option<&Ancestors<'_>>, block: &[u8]) -> Option<ChainWork>;
 
     /// Whether a chain with work `a` is strictly better than one with work `b`.
     fn outworks(&self, a: &ChainWork, b: &ChainWork) -> bool;
@@ -59,6 +67,44 @@ pub trait ChainRules {
     /// valid. The changes made for an invalid block are dropped.
     fn connect(&self, block: &[u8], height: u64, coins: &mut Coins<'_>)
         -> Result<bool, StoreError>;
+}
+
+/// The chain that a block extends, on whichever branch that is. It is never empty.
+///
+/// It is read from memory, so nothing here can fail and a local fault cannot look like an invalid
+/// header.
+pub struct Ancestors<'a> {
+    nodes: &'a [Node],
+    parent: usize,
+}
+
+impl Ancestors<'_> {
+    /// Height of the new block, which is the number of its ancestors.
+    pub fn height(&self) -> u64 {
+        self.nodes[self.parent].height as u64 + 1
+    }
+
+    /// Work of the chain that ends in the parent.
+    pub fn parent_work(&self) -> &ChainWork {
+        &self.nodes[self.parent].entry.work
+    }
+
+    pub fn genesis(&self) -> BlockLink {
+        self.nodes[0].entry.link()
+    }
+
+    /// The last [`RECENT_ANCESTORS`] ancestors, or all of them if there are fewer. The oldest comes
+    /// first and the parent last.
+    pub fn recent(&self) -> Vec<BlockLink> {
+        let count = RECENT_ANCESTORS.min(self.nodes[self.parent].height + 1);
+        let parent_of = |&node: &usize| Some(self.nodes[node].parent);
+        let mut recent: Vec<_> = std::iter::successors(Some(self.parent), parent_of)
+            .take(count)
+            .map(|node| self.nodes[node].entry.link())
+            .collect();
+        recent.reverse();
+        recent
+    }
 }
 
 /// The unspent outputs as a block sees them.
@@ -243,20 +289,12 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
                 if self.nodes[parent].invalid {
                     return Ok(Added::Invalid);
                 }
-                let work = self
-                    .rules
-                    .chain_work(Some(&self.nodes[parent].entry.work), block);
-                let Some(work) = work else {
+                let Some(work) = self.chain_work(Some(parent), block) else {
                     return Ok(Added::Invalid);
                 };
                 let record = self.archive.append(block)?;
                 self.last_record = Some(record);
-                let entry = BlockEntry {
-                    id: link.id,
-                    parent: link.parent,
-                    work,
-                    at: record.start,
-                };
+                let entry = BlockEntry::new(link, work, record.start);
                 self.insert(entry, Some(parent))
             }
         };
@@ -466,22 +504,24 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
             if self.by_id.contains_key(&link.id) {
                 return Err(corrupt("the block is archived twice"));
             }
-            let parent_work = parent.map(|parent| &self.nodes[parent].entry.work);
             let work = self
-                .rules
-                .chain_work(parent_work, &record.block)
+                .chain_work(parent, &record.block)
                 .ok_or(corrupt("the archived block's header is invalid"))?;
-            let entry = BlockEntry {
-                id: link.id,
-                parent: link.parent,
-                work,
-                at: record.mark.start,
-            };
+            let entry = BlockEntry::new(link, work, record.mark.start);
             self.insert(entry, parent);
             self.last_record = Some(record.mark);
             at = record.mark.end;
         }
         Ok(())
+    }
+
+    /// Asks the rules about a block that is not in the tree yet. Without a parent it is genesis.
+    fn chain_work(&self, parent: Option<usize>, block: &[u8]) -> Option<ChainWork> {
+        let ancestors = parent.map(|parent| Ancestors {
+            nodes: &self.nodes,
+            parent,
+        });
+        self.rules.chain_work(ancestors.as_ref(), block)
     }
 
     /// Adds a block to the tree. Without a parent it is the genesis block.

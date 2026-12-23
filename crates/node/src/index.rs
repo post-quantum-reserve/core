@@ -3,6 +3,7 @@
 //! An index is disposable. Everything in it can be rebuilt from the archive.
 
 use crate::archive::{Position, RecordMark};
+use crate::chain::BlockLink;
 use crate::error::StoreError;
 use core_types::chainwork::ChainWork;
 use core_types::Hash32;
@@ -24,9 +25,33 @@ pub type CoinChanges = BTreeMap<OutPoint, Option<Vec<u8>>>;
 pub struct BlockEntry {
     pub id: Hash32,
     pub parent: Hash32,
+    pub timestamp: u64,
+    pub n_bits: u32,
     /// Work of the chain that ends in this block.
     pub work: ChainWork,
     pub at: Position,
+}
+
+impl BlockEntry {
+    pub fn new(link: BlockLink, work: ChainWork, at: Position) -> BlockEntry {
+        BlockEntry {
+            id: link.id,
+            parent: link.parent,
+            timestamp: link.timestamp,
+            n_bits: link.n_bits,
+            work,
+            at,
+        }
+    }
+
+    pub fn link(&self) -> BlockLink {
+        BlockLink {
+            id: self.id,
+            parent: self.parent,
+            timestamp: self.timestamp,
+            n_bits: self.n_bits,
+        }
+    }
 }
 
 /// What the index as a whole describes.
