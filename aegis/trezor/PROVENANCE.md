@@ -50,4 +50,13 @@ Each entry records the date, commit, tool, exact model, session ID and everythin
 
 ## Maintainer determination
 
-**Pending.** A maintainer must state here, before codec code is merged, whether restating these interface facts and implementing from this brief complies with Constitution §3.1. The harness determination of 16 December 2026 does not extend to product code.
+**Signed.** Made by @richardmentormatch on 2026-12-23, by approving this exact text on a decision card in the project's planning thread. Drafted by Claude Code (Claude Opus 5.6). It covers product code only. The harness determination of 16 December 2026 is separate.
+
+> As maintainer, I determine that `crates/aegis-trezor`, as first merged from #409, complies with Constitution §3.1.
+>
+> 1. **What it uses.** The library speaks Trezor's published device interface: message numbers, field numbers, values and packet format. These are facts needed for the two devices to talk to each other. No Trezor source text is known to have been copied.
+> 2. **How it was written.** One session read Trezor's LGPL and GPL files and wrote `BRIEF.md` in its own words. A different session, which did not open those files, wrote the library from that brief.
+> 3. **What I accept as disclosed.** Both sessions used the same AI model, and its training data may include public Trezor code. Two private project notes were loaded into the writing session before it wrote any code. They contain some facts learned from Trezor's source and some details of how its firmware works inside, but no source text and no list of message fields.
+> 4. **Limits.** Later changes are covered only if they follow the same process and are recorded here. The Safe 7 protocol needs its own brief and statement. If copied copyleft text is found, this determination lapses, and the affected code must be removed or rebuilt.
+>
+> Signed: @richardmentormatch, 2026-12-23
