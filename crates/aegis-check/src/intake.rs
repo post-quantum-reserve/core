@@ -39,8 +39,8 @@ fn strip(enrolled: &Enrollment, bytes: &[u8]) -> Option<Vec<u8>> {
     let (start, end) = own_record(enrolled, body).ok()??;
     let mut out = Vec::with_capacity(bytes.len());
     out.extend_from_slice(MAGIC);
-    out.extend_from_slice(&body[..start]);
-    out.extend_from_slice(&body[end..]);
+    out.extend_from_slice(body.get(..start)?);
+    out.extend_from_slice(body.get(end..)?);
     Some(out)
 }
 
