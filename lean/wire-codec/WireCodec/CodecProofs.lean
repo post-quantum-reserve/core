@@ -754,4 +754,99 @@ theorem roots_bind_stmt : RootsBindStmt := by
     rw [this]; rfl
   · intro n m r s h; injection h with h1 h2; exact ⟨h1, h2⟩
 
+/-! ## The statements are not vacuous
+
+Each binding statement fails without its collision case, equal inputs never
+count as a collision, and the unlawful codecs that reviews worry about are
+really excluded by `Lawful`. -/
+
+def zero32 : Hash32 := ⟨List.replicate 32 0, by decide⟩
+def constH : Bytes → Hash32 := fun _ => zero32
+
+theorem hashInput_constH (x y : HashInput) : hashInput constH x = hashInput constH y := rfl
+
+theorem collision_irrefl (H : Bytes → Hash32) (xs : List HashInput) : ¬ CollisionIn H xs xs := by
+  rintro ⟨p, hp, hne, -⟩
+  apply hne
+  induction xs with
+  | nil => cases hp
+  | cons x xs ih =>
+    rcases List.mem_cons.mp hp with rfl | h
+    · rfl
+    · exact ih h
+
+def emptyCoinbase (h : U64) : Transaction where
+  base := .coinbase ⟨h, ⟨[], by decide⟩, ⟨[], by decide⟩, by simp [coinbaseOutputsOk]⟩
+  witness := ⟨[], by decide⟩
+  countOk := rfl
+
+theorem wtxid_needs_collision :
+    ¬ ∀ (H : Bytes → Hash32) t₁ t₂, wtxid H t₁ = wtxid H t₂ → t₁ = t₂ := by
+  intro h
+  have := h constH (emptyCoinbase ⟨0, by decide⟩) (emptyCoinbase ⟨1, by decide⟩) rfl
+  injection this with this
+  injection this with this
+  injection this with this
+  exact absurd (congrArg Subtype.val this) (by decide)
+
+def oneAtom : Amount := ⟨⟨1, by decide⟩, by decide⟩
+
+def sampleSigned (i : U32) : SignedSpend where
+  genesisId := zero32
+  spend := ⟨⟨0, by decide⟩, ⟨[⟨⟨zero32, ⟨0, by decide⟩⟩, ⟨0, by decide⟩⟩], by decide⟩,
+    ⟨[.spendable ⟨oneAtom, zero32⟩], by decide⟩⟩
+  spent := ⟨[⟨oneAtom, zero32⟩], rfl⟩
+  totalInputAtoms := ⟨1, by decide⟩
+  feeAtoms := ⟨0, by decide⟩
+  inputIndex := i
+  scheme := .sha2_128s
+
+theorem message_needs_collision :
+    ¬ ∀ (H : Bytes → Hash32) (x y : SignedSpend), x.message H = y.message H → x = y := by
+  intro h
+  have e := h constH (sampleSigned ⟨0, by decide⟩) (sampleSigned ⟨1, by decide⟩)
+    (hashInput_constH _ _)
+  have : (⟨0, by decide⟩ : U32) = ⟨1, by decide⟩ := congrArg SignedSpend.inputIndex e
+  exact absurd (congrArg Subtype.val this) (by decide)
+
+theorem roots_need_collision :
+    ¬ ∀ (H : Bytes → Hash32) xs ys, txMerkleRoot H xs = txMerkleRoot H ys → xs = ys := by
+  intro h
+  have := h constH ⟨[zero32], by decide⟩ ⟨[zero32, zero32], by decide⟩ rfl
+  exact absurd (congrArg (fun x => x.1.length) this) (by decide)
+
+/-- `compactSize` without the shortest-form rule. -/
+def looseCompactSize : Codec U64 where
+  encode n := compactSizeBytes n.1
+  decode
+    | [] => none
+    | b :: rest =>
+      if b = 0xfd then compactSizeTail 2 0 rest
+      else if b = 0xfe then compactSizeTail 4 0 rest
+      else if b = 0xff then compactSizeTail 8 0 rest
+      else some (⟨b.toNat, Nat.lt_of_lt_of_le b.toNat_lt (by decide)⟩, rest)
+
+theorem loose_compactSize_not_lawful : ¬ Lawful looseCompactSize := by
+  intro h
+  exact absurd (h.encode_decode [0xfd, 0, 0] ⟨0, by decide⟩ [] rfl) (by decide)
+
+/-- A decoder that ignores a scheme byte would accept two encodings. -/
+def looseScheme : Codec SchemeId where
+  encode s := [s.byte]
+  decode
+    | [] => none
+    | b :: rest => if b = 0x02 then some (.shake_128s, rest) else some (.sha2_128s, rest)
+
+theorem loose_scheme_not_lawful : ¬ Lawful looseScheme := by
+  intro h
+  exact absurd (h.encode_decode [0x03] .sha2_128s [] rfl) (by decide)
+
+theorem bijection_needs_lawful :
+    ¬ ∀ {α : Type} (c : Codec α) bs a, c.decodeAll bs = some a ↔ bs = c.encode a := by
+  intro h
+  exact absurd ((h looseScheme [0x03] .sha2_128s).mp rfl) (by decide)
+
+theorem nbits_range_needs_canonical : ¬ ∀ n, 1 ≤ expand n ∧ expand n ≤ MAX_TARGET :=
+  fun h => absurd (h 0).1 (by decide)
+
 end WireCodec
