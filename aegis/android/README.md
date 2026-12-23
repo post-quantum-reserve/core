@@ -141,7 +141,7 @@ No release has been signed yet, and no key exists. The key never goes on a build
    keytool -genkeypair -alias aegis -keystore aegis-release.p12 -storetype PKCS12 -keyalg RSA -keysize 4096 -validity 10000
    ```
 3. Publishes the certificate's SHA-256 fingerprint in this file and in a second place.
-4. For each release: raises `versionCode` and `versionName`, tags the commit, builds it on their own computer, and checks that the SHA-256 matches the one in the workflow's summary for the same commit.
+4. For each release: raises `versionCode` and `versionName`, tags the commit, builds it on their own computer, and runs the release workflow by hand on the tag, and checks that both give the same SHA-256. (A pull request's run builds the merge with `main`, not the commit itself.)
 5. Signs it with exactly these options. Without `--alignment-preserved`, apksigner may move the files inside the APK. Without `--v1-signing-enabled false`, it adds three files of the old signature scheme, which Android 11 and later (our minimum) do not need. Either way the check above fails.
 
    ```bash
