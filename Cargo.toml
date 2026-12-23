@@ -8,6 +8,7 @@ members = [
     "crates/aegis-check",
     "crates/aegis-chain",
     "crates/aegis-qr",
+    "crates/aegis-report",
     "crates/aegis-cli",
     "crates/aegis-jni",
     "crates/work-harness",
