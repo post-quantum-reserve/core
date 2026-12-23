@@ -186,7 +186,7 @@ The payment checks protect outgoing coins. A compromised computer can also show 
 
 The payer must get the address from the phone screen or its QR code. If the owner copies it to the computer, or sends it through an account the computer controls, the computer can replace it on the way, and Aegis cannot see that. The screen says so.
 
-In step 2, "not been paid" means that the phone knows of no payment, confirmed or not. An address reserved by an approval (§5.3) is skipped too. If no address is left even then, the screen shows none. It says that the server reports a payment to each one and suggests another server. A dishonest server can cause this by inventing an unconfirmed payment to every address, so it can withhold an address. A server that also hides real payments can influence which address is shown, including one that was already paid (§8.1). Neither can make the phone show an address that is not the owner's.
+In step 2, "not been paid" means that the phone knows of no payment, confirmed or not. An address reserved by an approval (§5.3) is skipped too. If no address is left even then, the screen shows none. It says that the server reports a payment to each one and suggests another server. A dishonest server can cause this by inventing an unconfirmed payment to every address, so it can withhold an address. A server that hides real payments can influence which address is shown, including one that was already paid (§8.1). Neither can make the phone show an address that is not the owner's.
 
 Giving out an address changes no rule in §5. It affects only which address the Receive screen and the payment builder (§3.5) pick next.
 
