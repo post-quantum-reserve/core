@@ -176,6 +176,7 @@ pub fn signed(f: &SignedFinding) -> String {
         KeyNotCompressed(i) => format!("Input {i} uses an uncompressed key."),
         KeyMismatch(i) => format!("Input {i} is signed with a key that does not own the coin."),
         BadSignature(i) => format!("Input {i} has an invalid signature."),
+        RepeatedNonce(i) => format!("Input {i} repeats a signature nonce. Stop using this signer and move your coins to a new seed on a different signer."),
         FeeOverCap { fee, cap } => format!("The fee of {fee} sats is above the cap of {cap} sats."),
     }
 }
