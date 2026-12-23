@@ -388,7 +388,11 @@ impl State {
         }
     }
 
-    pub(crate) fn commit<S: Store>(&mut self, store: &mut S, next: State) -> Result<(), Error<S::Error>> {
+    pub(crate) fn commit<S: Store>(
+        &mut self,
+        store: &mut S,
+        next: State,
+    ) -> Result<(), Error<S::Error>> {
         store.commit(&next).map_err(Error::Store)?;
         *self = next;
         Ok(())
@@ -404,15 +408,15 @@ impl State {
         // Every record with this txid moves, so a duplicate (from a store
         // that allowed one) cannot keep counting after the event.
         let (mut applied, mut tomb, mut i) = (false, false, 0);
-        while i < self.approvals.len() {
-            if self.approvals[i].txid != *txid {
+        while let Some(a) = self.approvals.get_mut(i) {
+            if a.txid != *txid {
                 i += 1;
                 continue;
             }
-            match step(self.approvals[i].status, ev) {
+            match step(a.status, ev) {
                 None => i += 1,
                 Some(After::Stay(s)) => {
-                    self.approvals[i].status = s;
+                    a.status = s;
                     applied = true;
                     i += 1;
                 }
