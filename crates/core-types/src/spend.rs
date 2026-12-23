@@ -19,6 +19,9 @@ use std::collections::{HashMap, HashSet};
 /// Blocks before a coinbase output can be spent (§4.3).
 pub const COINBASE_MATURITY: u64 = 720;
 
+/// `BurnData` outputs that one transaction may carry (§4.2).
+pub const MAX_BURN_OUTPUTS: usize = 1;
+
 /// An unspent output, with the height of the block that created it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UtxoEntry {
@@ -55,6 +58,8 @@ pub enum SpendError {
     /// An input names an output that is not in the set.
     MissingInput,
     WitnessCountMismatch,
+    /// More than [`MAX_BURN_OUTPUTS`] outputs are `BurnData`.
+    TooManyBurns,
     SupplyCapExceeded,
     OutputsExceedInputs,
     /// `min_spend_height` is above the block height.
@@ -123,6 +128,10 @@ where
     }
     if spend.min_spend_height > height {
         return Err(SpendError::AbsoluteLock);
+    }
+    let is_burn = |o: &&TxOut| matches!(o, TxOut::BurnData(_));
+    if spend.outputs.as_slice().iter().filter(is_burn).count() > MAX_BURN_OUTPUTS {
+        return Err(SpendError::TooManyBurns);
     }
 
     let mut spent = Vec::with_capacity(inputs.len());

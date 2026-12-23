@@ -142,9 +142,17 @@ def sOne (op : OutPoint) (out : TxOut) : Spend :=
   mkSpend ⟨[input op], by simp [MAX_TX_INPUTS]⟩ ⟨[out], by simp [MAX_TX_OUTPUTS]⟩
 
 /-- Spends one 7,000-atom output of `keyB` with a relative lock. -/
-def txAged (op : OutPoint) (minAge : Nat) : Transaction :=
-  spendTx (mkSpend ⟨[input op minAge], by simp [MAX_TX_INPUTS]⟩ ⟨[pay keyA (amt 7000)], by decide⟩)
-    [coinB] [keyB]
+def sAged (op : OutPoint) (minAge : Nat) : Spend :=
+  mkSpend ⟨[input op minAge], by simp [MAX_TX_INPUTS]⟩ ⟨[pay keyA (amt 7000)], by decide⟩
+def txAged (op : OutPoint) (minAge : Nat) : Transaction := spendTx (sAged op minAge) [coinB] [keyB]
+
+/-- Spends `0x01:0` into the given outputs. -/
+def txOuts (outs : Vec TxOut 1 MAX_TX_OUTPUTS) : Transaction :=
+  spendTx (mkSpend ⟨[input (coin 0x01 0)], by decide⟩ outs) [coinA] [keyA]
+
+/-- Two burns and a payment. -/
+def txTwoBurns : Transaction :=
+  txOuts ⟨[burn 1000, burn 1000, pay keyA (amt 2000)], by decide⟩
 
 /-- Burns 1,000 in output 0 and pays 3,000 in output 1. Fee 1,000. -/
 def txBurnFirst : Transaction :=
@@ -221,6 +229,15 @@ def rows : List Row := [
     valid := true },
   { name := "spend the burn in output 0", txs := [cbEmpty, txBurnFirst, txAfterBurn 0],
     valid := false },
+  -- §4.2 at most one `BurnData` output per transaction
+  { name := "one burn and a payment",
+    txs := [cbEmpty, txOuts ⟨[burn 2000, pay keyA (amt 2000)], by decide⟩], valid := true },
+  { name := "two burns and a payment", txs := [cbEmpty, txTwoBurns], valid := false },
+  { name := "two burns of zero atoms",
+    txs := [cbEmpty, txOuts ⟨[burn 0, pay keyA (amt 4000), burn 0], by decide⟩], valid := false },
+  { name := "one burn in each of two spends",
+    txs := [cbEmpty, txA 0 0 (burn 5000), spendTx (sOne (coin 0x02 3) (burn 7000)) [coinB] [keyB]],
+    valid := true },
   -- §4.3 value
   { name := "outputs equal inputs", txs := [cbEmpty, txA 0 0 (pay keyA (amt 5000))], valid := true },
   { name := "outputs exceed inputs by one", txs := [cbEmpty, txA 0 0 (pay keyA (amt 5001))],

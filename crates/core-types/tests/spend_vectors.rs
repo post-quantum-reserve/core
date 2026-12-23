@@ -94,6 +94,7 @@ fn reason(name: &str) -> SpendError {
         "missing input" | "spend it before it is created" => MissingInput,
         "spend the coinbase of the same block" | "spend the burn in output 0" => MissingInput,
         "outputs exceed inputs by one" | "burn one atom too many" => OutputsExceedInputs,
+        "two burns and a payment" | "two burns of zero atoms" => TooManyBurns,
         "inputs above the supply cap" | "outputs above the supply cap" => SupplyCapExceeded,
         "min_spend_height one above" | "min_spend_height u64 max" => AbsoluteLock,
         "spend it with a one-block relative lock"
@@ -127,7 +128,7 @@ fn spend_blocks_match_lean() {
     let parent = utxo(vectors.get("spend_utxo"));
 
     let rows = vectors.get("spend_blocks").arr();
-    assert_eq!(rows.len(), 48);
+    assert_eq!(rows.len(), 52);
     for row in rows {
         let name = row.get("name").str();
         let txs: Vec<_> = row.get("txs").arr().iter().map(transaction).collect();

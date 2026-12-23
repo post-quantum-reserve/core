@@ -43,7 +43,9 @@ def lockedTriples : List (Name × Name × Name) := [
   (`ConsensusRules.Spend.created_fresh, `ConsensusRules.Spend.CreatedFreshStmt, `ConsensusRules.SpendSpec),
   (`ConsensusRules.Spend.key_binding, `ConsensusRules.Spend.KeyBindingStmt, `ConsensusRules.SpendSpec),
   (`ConsensusRules.Spend.wrong_key_rejects, `ConsensusRules.Spend.WrongKeyRejectsStmt, `ConsensusRules.SpendSpec),
-  (`ConsensusRules.Spend.cross_scheme_rejects, `ConsensusRules.Spend.CrossSchemeRejectsStmt, `ConsensusRules.SpendSpec)]
+  (`ConsensusRules.Spend.cross_scheme_rejects, `ConsensusRules.Spend.CrossSchemeRejectsStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.one_burn, `ConsensusRules.Spend.OneBurnStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.maturity, `ConsensusRules.Spend.MaturityStmt, `ConsensusRules.SpendSpec)]
 
 /-- Locked statements that are not a locked predicate applied to one locked
 definition (`AsertRangeFor asertNextTarget`), each with the reason it needs no

@@ -342,7 +342,7 @@ theorem spendOk_iff (env : Env) (h : Nat) (s : Spend) (wits : List InputWitness)
     (prev : List UtxoEntry) : spendOk env h s wits prev = true ↔
       wits.length = s.inputs.1.length ∧ (prevouts s).Nodup ∧ totalIn prev ≤ MAX_SUPPLY_ATOMS ∧
       totalOut s.outputs.1 ≤ MAX_SUPPLY_ATOMS ∧ totalOut s.outputs.1 ≤ totalIn prev ∧
-      s.minSpendHeight.1 ≤ h ∧
+      s.minSpendHeight.1 ≤ h ∧ burnCount s.outputs.1 ≤ MAX_BURN_OUTPUTS ∧
       (∀ (i : Nat) inp e, s.inputs.1[i]? = some inp → prev[i]? = some e → ageOk h inp e = true) ∧
       ∃ hl : (prev.map (·.output)).length = s.inputs.1.length,
         ∀ (i : Nat) e w, prev[i]? = some e → wits[i]? = some w →
@@ -355,7 +355,7 @@ theorem spendOk_iff (env : Env) (h : Nat) (s : Spend) (wits : List InputWitness)
     · intro hh
       simp only [spendOk, dite_eq_right hl, Bool.and_false] at hh
       cases hh
-    · rintro ⟨_, _, _, _, _, _, _, hl', _⟩
+    · rintro ⟨_, _, _, _, _, _, _, _, hl', _⟩
       exact absurd hl' hl
 
 theorem spendRules_iff (env : Env) (h : Nat) (u : Utxo) (s : Spend)
@@ -371,7 +371,7 @@ theorem spendRules_iff (env : Env) (h : Nat) (u : Utxo) (s : Spend)
     have hw : ∀ (i : Nat), i < s.inputs.1.length → ∃ w, wits[i]? = some w := fun i hi =>
       ⟨wits[i]'(by rw [r.witness_count]; exact hi), by simp⟩
     refine ⟨⟨r.prev_count, ?_⟩, ⟨r.witness_count, r.distinct_inputs, r.max_in, r.max_out,
-      by have := r.conservation; omega, r.absolute_lock, ?_, by simp [r.prev_count], ?_⟩,
+      by have := r.conservation; omega, r.absolute_lock, r.one_burn, ?_, by simp [r.prev_count], ?_⟩,
       r.fresh, hfee⟩
     · intro i inp e hi he
       obtain ⟨w, hw⟩ := hw i (List.getElem?_eq_some_iff.mp hi).1
@@ -387,11 +387,12 @@ theorem spendRules_iff (env : Env) (h : Nat) (u : Utxo) (s : Spend)
       simp only [authorized, Bool.and_eq_true, decide_eq_true_eq]
       exact ⟨this.key_commitment, (inputMessage_iff _ hlt r.max_in hfee
         (fun m => env.verify w.scheme w.pubkey m w.signature = true)).mp this.signature⟩
-  · rintro ⟨⟨hl, hr⟩, ⟨h1, h2, h3, h4, h5, h6, h7, hl', h8⟩, hf, hfee⟩
+  · rintro ⟨⟨hl, hr⟩, ⟨h1, h2, h3, h4, h5, h6, hb, h7, hl', h8⟩, hf, hfee⟩
     exact {
       witness_count := h1, prev_count := hl, distinct_inputs := h2, max_in := h3, max_out := h4
       conservation := by omega
       absolute_lock := h6
+      one_burn := hb
       inputs := fun i inp e w hi he hw => by
         have ha := (ageOk_iff ..).mp (h7 i inp e hi he)
         have hk := h8 i e w he hw
@@ -519,6 +520,157 @@ theorem block_conserves : BlockConservesStmt := by
     simp only [blockBurn, List.map_cons, List.sum_cons, hc, outputsOf, created, isCoinbaseTx]
       at h1 ⊢
     omega
+
+/-! ## One `BurnData` output -/
+
+theorem countP_le_one {α} {p : α → Bool} {l : List α} (h : l.countP p ≤ 1) {i j : Nat} {a b : α}
+    (hi : l[i]? = some a) (hj : l[j]? = some b) (ha : p a = true) (hb : p b = true) : i = j := by
+  induction l generalizing i j with
+  | nil => simp at hi
+  | cons x l ih =>
+    have pos : ∀ {k : Nat} {c : α}, l[k]? = some c → p c = true → 0 < l.countP p :=
+      fun hk hc => List.countP_pos_iff.mpr ⟨_, List.mem_of_getElem? hk, hc⟩
+    rw [List.countP_cons] at h
+    cases i with
+    | zero =>
+      cases j with
+      | zero => rfl
+      | succ j =>
+        simp only [List.getElem?_cons_zero, Option.some.injEq, List.getElem?_cons_succ] at hi hj
+        subst hi
+        have := pos hj hb
+        simp only [ha, ite_true] at h
+        omega
+    | succ i =>
+      cases j with
+      | zero =>
+        simp only [List.getElem?_cons_zero, Option.some.injEq, List.getElem?_cons_succ] at hi hj
+        subst hj
+        have := pos hi ha
+        simp only [hb, ite_true] at h
+        omega
+      | succ j =>
+        simp only [List.getElem?_cons_succ] at hi hj
+        rw [ih (by omega) hi hj]
+
+theorem runSpends_burns {env : Env} {h : Nat} {txs : BlockTxs} {u u' : Utxo} {f : Nat}
+    (hr : runSpends env h u txs = some (u', f)) :
+    ∀ t ∈ txs, burnCount (outputsOf t.base) ≤ 1 := by
+  induction txs generalizing u f with
+  | nil => simp
+  | cons t rest ih =>
+    obtain ⟨s, u₁, fee, fees, hb, h1, h2, _⟩ := runSpends_cons hr
+    obtain ⟨_, _, r, _⟩ := spend_accept h1
+    intro t' ht
+    rcases List.mem_cons.mp ht with ht | ht
+    · subst ht; rw [hb]; exact r.one_burn
+    · exact ih h2 t' ht
+
+theorem one_burn : OneBurnStmt := by
+  intro env h u b u' hb t ht i j x y hi hj
+  obtain ⟨t₀, rest, c, mid, fees, rfl, hc, _, _, hrun, _⟩ := (block_exact env h u b u').mp hb
+  rcases List.mem_cons.mp ht with ht | ht
+  · subst ht
+    rw [hc] at hi
+    have := c.outputsOk
+    simp only [coinbaseOutputsOk, Bool.and_eq_true, List.all_eq_true] at this
+    have := this.1 _ (List.mem_of_getElem? hi)
+    simp [TxOut.isSpendable] at this
+  · exact countP_le_one (runSpends_burns hrun t ht) hi hj rfl rfl
+
+/-! ## Coinbase maturity -/
+
+theorem lookup_unmarked (u : Utxo) (op : OutPoint) :
+    lookup (unmarked u) op = (lookup u op).map fun e => { e with isCoinbase := false } := by
+  induction u with
+  | nil => rfl
+  | cons kv u ih =>
+    obtain ⟨k, e⟩ := kv
+    simp only [unmarked, List.map_cons, lookup] at ih ⊢
+    split
+    · rfl
+    · exact ih
+
+theorem resolve_unmarked (u : Utxo) (ins : List TxIn) :
+    resolve (unmarked u) ins =
+      (resolve u ins).map (List.map fun e => { e with isCoinbase := false }) := by
+  induction ins with
+  | nil => rfl
+  | cons i ins ih =>
+    simp only [resolve, lookup_unmarked, ih]
+    cases lookup u i.prevout <;> cases resolve u ins <;> rfl
+
+theorem fresh_unmarked (u : Utxo) (ops : List OutPoint) (op : OutPoint) :
+    lookup (removeSpent (unmarked u) ops) op = none ↔ lookup (removeSpent u ops) op = none := by
+  rw [lookup_removeSpent, lookup_removeSpent, lookup_unmarked]
+  split <;> simp
+
+theorem maturity : MaturityStmt := by
+  intro env h u s wits
+  have some_iff : ∀ v, ((rules.spend env h v s wits).isSome = true ↔
+      ∃ prev fee, SpendRules env h v s wits prev fee) := by
+    intro v
+    rw [Option.isSome_iff_exists]
+    constructor
+    · rintro ⟨⟨u', fee⟩, hr⟩
+      obtain ⟨prev, h1, _⟩ := (spend_exact env h v s wits u' fee).mp hr
+      exact ⟨prev, fee, h1⟩
+    · rintro ⟨prev, fee, h1⟩
+      exact ⟨_, (spend_exact env h v s wits _ fee).mpr ⟨prev, h1, rfl⟩⟩
+  have hout : ∀ prev : List UtxoEntry,
+      (prev.map fun e => { e with isCoinbase := false }).map (·.output) = prev.map (·.output) := by
+    intro prev; rw [List.map_map]; rfl
+  have hin : ∀ prev : List UtxoEntry,
+      totalIn (prev.map fun e => { e with isCoinbase := false }) = totalIn prev := by
+    intro prev; rw [totalIn, List.map_map]; rfl
+  rw [some_iff, some_iff]
+  constructor
+  · rintro ⟨prev, fee, r⟩
+    refine ⟨⟨prev.map fun e => { e with isCoinbase := false }, fee, ?_⟩, ?_⟩
+    · exact {
+        witness_count := r.witness_count, prev_count := by rw [List.length_map]; exact r.prev_count
+        distinct_inputs := r.distinct_inputs, max_in := by rw [hin]; exact r.max_in
+        max_out := r.max_out, conservation := by rw [hin]; exact r.conservation
+        absolute_lock := r.absolute_lock, one_burn := r.one_burn
+        inputs := fun i inp e w hi he hw => by
+          rw [List.getElem?_map, Option.map_eq_some_iff] at he
+          obtain ⟨e₀, he, rfl⟩ := he
+          have q := r.inputs i inp e₀ w hi he hw
+          exact {
+            unspent := by rw [lookup_unmarked, q.unspent]; rfl
+            relative_lock := q.relative_lock
+            maturity := by simp
+            key_commitment := q.key_commitment
+            signature := by rw [hout, hin]; exact q.signature }
+        fresh := fun kv hk => (fresh_unmarked ..).mpr (r.fresh kv hk) }
+    · intro inp hi e he hcb
+      obtain ⟨i, hi⟩ := List.getElem?_of_mem hi
+      have hlt := (List.getElem?_eq_some_iff.mp hi).1
+      have q := r.inputs i inp (prev[i]'(by rw [r.prev_count]; exact hlt))
+        (wits[i]'(by rw [r.witness_count]; exact hlt)) hi (by simp) (by simp)
+      obtain rfl := Option.some.inj (he.symm.trans q.unspent)
+      exact q.maturity hcb
+  · rintro ⟨⟨prev', fee, r⟩, hm⟩
+    have hres := ((spendRules_iff ..).mp r).1
+    rw [resolve_unmarked, Option.map_eq_some_iff] at hres
+    obtain ⟨prev, hres, rfl⟩ := hres
+    refine ⟨prev, fee, ?_⟩
+    exact {
+      witness_count := r.witness_count, prev_count := resolve_length hres
+      distinct_inputs := r.distinct_inputs, max_in := by rw [← hin]; exact r.max_in
+      max_out := r.max_out, conservation := by rw [← hin]; exact r.conservation
+      absolute_lock := r.absolute_lock, one_burn := r.one_burn
+      inputs := fun i inp e w hi he hw => by
+        have q := r.inputs i inp { e with isCoinbase := false } w hi
+          (by rw [List.getElem?_map, he]; rfl) hw
+        have hu := (resolve_iff.mp hres).2 i inp e hi he
+        exact {
+          unspent := hu
+          relative_lock := q.relative_lock
+          maturity := fun hc => hm inp (List.mem_of_getElem? hi) e hu hc
+          key_commitment := q.key_commitment
+          signature := by have := q.signature; rw [hout, hin] at this; exact this }
+      fresh := fun kv hk => (fresh_unmarked ..).mp (r.fresh kv hk) }
 
 /-! ## Induction along a chain -/
 

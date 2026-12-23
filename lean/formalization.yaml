@@ -1077,6 +1077,18 @@ packages:
         scope: spend_auth
         vector_samples: [spend_blocks]
         status: verified
+      - id: spend_one_burn
+        symbol: ConsensusRules.Spend.one_burn
+        statement_def: ConsensusRules.Spend.OneBurnStmt
+        scope: spend
+        vector_samples: [spend_blocks]
+        status: verified
+      - id: spend_maturity
+        symbol: ConsensusRules.Spend.maturity
+        statement_def: ConsensusRules.Spend.MaturityStmt
+        scope: spend
+        vector_samples: [spend_blocks]
+        status: verified
       - id: spend_vectors_expected
         symbol: ConsensusRules.Spend.vectors_expected
         source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
@@ -1093,6 +1105,20 @@ packages:
         status: verified
       - id: spend_coinbase_checked_last
         symbol: ConsensusRules.Spend.coinbase_checked_last
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_one_burn_nonvacuous
+        symbol: ConsensusRules.Spend.one_burn_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_maturity_nonvacuous
+        symbol: ConsensusRules.Spend.maturity_nonvacuous
         source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
         spec_locked: false
         scope: spend_nonvacuity

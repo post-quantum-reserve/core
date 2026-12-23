@@ -101,6 +101,31 @@ theorem block_conserves_nonvacuous :
     have h7 : blockClaim [cbEmpty] = 0 := by decide +kernel
     omega
 
+theorem one_burn_nonvacuous : ¬ OneBurnFor lax := by
+  intro h
+  exact absurd (h toyEnv H0 utxo0 [cbEmpty, txTwoBurns] _ rfl txTwoBurns (by simp) 0 1 _ _ rfl rfl)
+    (by decide)
+
+/-- The rules with a coinbase maturity of `n` blocks. -/
+def maturityOf (n : Nat) : Rules where
+  spend env h u s wits :=
+    if s.inputs.1.all (fun i => match lookup u i.prevout with
+      | some e => !e.isCoinbase || decide (e.createHeight + n ≤ h)
+      | none => true) then applySpend env h (unmarked u) s wits else none
+  block := connectBlock
+
+/-- A maturity one block shorter or longer fails, on outputs 719 and 720 blocks old. -/
+theorem maturity_nonvacuous : ¬ MaturityFor (maturityOf 719) ∧ ¬ MaturityFor (maturityOf 721) := by
+  constructor
+  · intro h
+    have h1 := ((h toyEnv H0 utxo0 (sAged (coin 0x03 0) 0) (txAged (coin 0x03 0) 0).witness.1).mp
+      (by decide +kernel)).2 _ (List.mem_singleton.mpr rfl) ⟨coinB, 281, true⟩ (by decide +kernel) rfl
+    exact absurd h1 (by decide)
+  · intro h
+    have h1 := (h toyEnv H0 utxo0 (sAged (coin 0x02 3) 0) (txAged (coin 0x02 3) 0).witness.1).mpr
+      ⟨by decide +kernel, by decide +kernel⟩
+    exact absurd h1 (by decide +kernel)
+
 /-- Height 1 pays at most 798,539,509 atoms. -/
 theorem chain_supply_nonvacuous : ¬ ChainSupplyFor lax := by
   intro h

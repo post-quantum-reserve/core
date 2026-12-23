@@ -45,6 +45,9 @@ open WireCodec
 /-- `COINBASE_MATURITY = 720` blocks (§4.3). -/
 def COINBASE_MATURITY : Nat := 720
 
+/-- `BurnData` outputs one transaction may carry (§4.2). -/
+def MAX_BURN_OUTPUTS : Nat := 1
+
 /-- The two §8(b) primitives and the network. -/
 structure Env where
   /-- `SHA3-256`. -/
@@ -93,6 +96,10 @@ def burnAtoms : TxOut → Nat
 def totalOut (outs : List TxOut) : Nat := (outs.map outAtoms).sum
 
 def totalBurn (outs : List TxOut) : Nat := (outs.map burnAtoms).sum
+
+/-- The number of `BurnData` outputs, whatever they burn. -/
+def burnCount (outs : List TxOut) : Nat :=
+  outs.countP fun | .burnData _ => true | .spendable _ => false
 
 /-- `total_input_atoms` (§4.3). -/
 def totalIn (prev : List UtxoEntry) : Nat := (prev.map (·.atoms)).sum
@@ -171,12 +178,20 @@ def ageOk (h : Nat) (i : TxIn) (e : UtxoEntry) : Bool :=
   decide (e.createHeight + i.minAge.1 ≤ h) &&
     (!e.isCoinbase || decide (e.createHeight + COINBASE_MATURITY ≤ h))
 
-/-- Every check on a `Spend` whose inputs resolved to `prev`. -/
+/-- Every check on a `Spend` whose inputs resolved to `prev`. Three of them
+cannot be the only failing check of a block, so removing one changes no test
+block:
+* `wits.length`: a decoded `Transaction` always has one witness per input;
+* `(prevouts s).Nodup`: `connectBlock` checks the same over the whole block;
+* `totalOut ≤ MAX_SUPPLY_ATOMS`: follows from `totalOut ≤ totalIn` and the
+  bound on `totalIn`.
+They stay because §4.2 and §4.3 list them for a transaction on its own. -/
 def spendOk (env : Env) (h : Nat) (s : Spend) (wits : List InputWitness)
     (prev : List UtxoEntry) : Bool :=
   decide (wits.length = s.inputs.1.length) && decide (prevouts s).Nodup &&
     decide (totalIn prev ≤ MAX_SUPPLY_ATOMS) && decide (totalOut s.outputs.1 ≤ MAX_SUPPLY_ATOMS) &&
     decide (totalOut s.outputs.1 ≤ totalIn prev) && decide (s.minSpendHeight.1 ≤ h) &&
+    decide (burnCount s.outputs.1 ≤ MAX_BURN_OUTPUTS) &&
     ((s.inputs.1.zip prev).all fun (i, e) => ageOk h i e) &&
     if hl : (prev.map (·.output)).length = s.inputs.1.length then
       (prev.zip wits).zipIdx.all fun ((e, w), i) => authorized env s ⟨_, hl⟩ i e w
@@ -310,6 +325,7 @@ structure SpendRules (env : Env) (h : Nat) (u : Utxo) (s : Spend) (wits : List I
   max_out : totalOut s.outputs.1 ≤ MAX_SUPPLY_ATOMS
   conservation : totalIn prev = totalOut s.outputs.1 + fee
   absolute_lock : h ≥ s.minSpendHeight.1
+  one_burn : burnCount s.outputs.1 ≤ MAX_BURN_OUTPUTS
   inputs : ∀ (i : Nat) inp e w, s.inputs.1[i]? = some inp → prev[i]? = some e →
     wits[i]? = some w → InputRules env h u s prev fee i inp e w
   fresh : ∀ kv ∈ created env h (.spend s), lookup (removeSpent u (prevouts s)) kv.1 = none
@@ -358,6 +374,30 @@ def BlockConservesFor (r : Rules) : Prop :=
           utxoValue u + MonetaryInvariants.subsidyAtHeight h
 
 def BlockConservesStmt : Prop := BlockConservesFor rules
+
+/-- No transaction of a valid block has two `BurnData` outputs (§4.2): two
+positions that both hold one are the same position. -/
+def OneBurnFor (r : Rules) : Prop :=
+  ∀ env h u b u', r.block env h u b = some u' →
+    ∀ t ∈ b, ∀ (i j : Nat) x y, (outputsOf t.base)[i]? = some (.burnData x) →
+      (outputsOf t.base)[j]? = some (.burnData y) → i = j
+
+def OneBurnStmt : Prop := OneBurnFor rules
+
+/-- The set with every coinbase mark removed. -/
+def unmarked (u : Utxo) : Utxo := u.map fun kv => (kv.1, { kv.2 with isCoinbase := false })
+
+/-- Coinbase maturity is exactly 720 blocks (§4.3). A `Spend` is valid exactly
+when it would be valid with no output marked as a coinbase output, and every
+coinbase output it spends is at least 720 blocks old. -/
+def MaturityFor (r : Rules) : Prop :=
+  ∀ env h u s wits,
+    (r.spend env h u s wits).isSome = true ↔
+      (r.spend env h (unmarked u) s wits).isSome = true ∧
+        ∀ inp ∈ s.inputs.1, ∀ e, lookup u inp.prevout = some e → e.isCoinbase = true →
+          h ≥ e.createHeight + 720
+
+def MaturityStmt : Prop := MaturityFor rules
 
 /-- On every valid chain from genesis, unspent value plus everything ever
 burned never exceeds the scheduled supply at the tip, which is below 21 M
