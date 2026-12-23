@@ -112,7 +112,7 @@ Consensus code (anything in `crates/node/` or workspace dependencies deciding bl
 
 **Why it is plausible.**
 
-- With the current inputs of [`a1_rental.rs`](../crates/adversary-sim/src/a1_rental.rs), a dedicated chip does at least 50 times the hashes per watt of a GPU and at least 6 times those of an FPGA `[estimate]`. An operator with `M` times the hashrate of all other miners finds about `M / (M + 1)` of the blocks if it mines honestly `[computed]`. Once `M > 1` it can ignore rival blocks and take all of them.
+- With the current inputs of [`a1_rental.rs`](../crates/adversary-sim/src/a1_rental.rs), a dedicated chip does about 315 times the hashes per watt of an RTX 4090 GPU and about 28 times those of an FPGA `[estimate]`. None of these rates is measured on our proof of work yet: the GPU and FPGA rows have no source, and the chip row is derived from miners for other coins. Measuring the GPU rate is part of #95. An operator with `M` times the hashrate of all other miners finds about `M / (M + 1)` of the blocks if it mines honestly `[computed]`. Once `M > 1` it can ignore rival blocks and take all of them.
 - Tari is a recent parallel. Its mainnet [went live on 6 May 2025](https://github.com/tari-project/universe/blob/main/CHANGELOG.md), and one maker [announced the first dedicated chip](https://www.goldshell.com/goldshell-to-launch-the-first-asic-miner-for-tari-xtm) for its SHA3-based mining lane in September 2025. That machine cannot mine PQR, whose proof of work has a BLAKE3 step. The example shows how soon chips can follow a launch. It does not show that one farm captured them.
 
 **What limits it, and what does not.**
