@@ -944,3 +944,54 @@ fn works_on_real_files() {
     assert_eq!(open().index().contents().unwrap(), contents);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Two nodes know the same chain and one stale block each. All blocks have one size, so the index
+/// of one fits the end of the other's archive. Whatever happens then, the archive must stay good.
+#[test]
+fn an_archive_survives_the_index_of_another() {
+    let small = |n, parent| Block::new(n, parent, EASY);
+    let (ours, theirs) = (small(8, 0), small(9, 0));
+    let (a, b) = (small(1, 0), small(2, 1));
+    // A block this archive has already, or one whose parent only the other archive has.
+    for next in [ours.clone(), small(10, 9)] {
+        let disk = mixed(
+            &[ours.clone(), a.clone(), b.clone()],
+            &[theirs.clone(), a.clone(), b.clone()],
+        );
+        let Ok(mut store) = open_redb(&disk) else {
+            continue; // refusing the index is fine too
+        };
+        let _ = store.add_block(&next.encode());
+        drop(store);
+        // `IndexCorrupt` says to delete the index and open again.
+        open(&disk, MemoryIndex::default()).unwrap();
+    }
+}
+
+/// The tests above use `RedbIndex::with_backend`. The node will use `RedbIndex::open`.
+#[test]
+fn a_damaged_index_file_on_a_real_disk_is_refused() {
+    let dir = std::env::temp_dir().join(format!("node-damaged-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("index.redb");
+    let bytes = genesis().encode();
+    let open = |index| {
+        let fs = DirFs::open(dir.join("blocks")).unwrap();
+        ChainStore::open(fs, SEGMENT_BYTES, index, ToyRules, genesis().id, &bytes)
+    };
+    drop(open(RedbIndex::open(&path, CACHE_BYTES).unwrap()).unwrap());
+    let mut file = std::fs::read(&path).unwrap();
+    let id = genesis().id;
+    let copies: Vec<_> = (0..file.len() - 32)
+        .filter(|&at| file[at..].starts_with(&id))
+        .collect();
+    assert!(!copies.is_empty());
+    for at in copies {
+        file[at + 31] ^= 1;
+    }
+    std::fs::write(&path, file).unwrap();
+    let opened = RedbIndex::open(&path, CACHE_BYTES);
+    assert!(matches!(opened, Err(StoreError::IndexCorrupt(_))));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

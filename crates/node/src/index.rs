@@ -35,7 +35,8 @@ pub struct IndexState {
     pub genesis_id: Hash32,
     /// The active block that the coins belong to.
     pub tip: Hash32,
-    /// The index knows every archived block before this position, and none after it.
+    /// End of the last archived block that the index knows. It knows all before it too, except
+    /// repeated and unconnected ones.
     pub archive_end: Position,
 }
 

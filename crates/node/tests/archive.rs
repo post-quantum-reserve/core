@@ -587,3 +587,18 @@ fn works_on_a_real_directory() {
     drop(archive);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// A range that starts at a good record but ends inside the next one would cut that one off.
+#[test]
+fn refuses_a_durable_range_that_ends_inside_a_record() {
+    let disk = SimDisk::new(Fault::Never);
+    let mut archive = open(&disk, None).unwrap();
+    let start = archive.append(b"first").unwrap();
+    let end = Position {
+        offset: archive.end().offset + 5,
+        ..start
+    };
+    archive.append(b"second").unwrap();
+    let files: Vec<_> = disk.contents().into_iter().collect();
+    assert_refused(&files, Some(start..end));
+}
