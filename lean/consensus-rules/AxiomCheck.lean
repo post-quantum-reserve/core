@@ -43,3 +43,26 @@ import ConsensusRules
 #print axioms ConsensusRules.six_equal_possible
 #print axioms ConsensusRules.monotone_needs_validity
 #print axioms ConsensusRules.template_needs_ceiling
+-- WeightSpec (#114, #65)
+#print axioms ConsensusRules.Weight.block_weight_exact
+#print axioms ConsensusRules.Weight.weight_valid_iff
+#print axioms ConsensusRules.Weight.wire_bound
+#print axioms ConsensusRules.Weight.sig_inputs_bound
+#print axioms ConsensusRules.Weight.loose_spendable_bound
+#print axioms ConsensusRules.Weight.spendable_bound
+#print axioms ConsensusRules.Weight.spendable_overflow
+#print axioms ConsensusRules.Weight.boundary_blocks
+#print axioms ConsensusRules.Weight.framed_loose_hypothesis
+-- WeightSpec non-vacuity (L-261216-qzii)
+#print axioms ConsensusRules.Weight.block_weight_exact_refutes
+#print axioms ConsensusRules.Weight.limit_is_reached
+#print axioms ConsensusRules.Weight.weight_valid_iff_refutes
+#print axioms ConsensusRules.Weight.wire_bound_refutes
+#print axioms ConsensusRules.Weight.sig_inputs_bound_refutes
+#print axioms ConsensusRules.Weight.loose_spendable_bound_refutes
+#print axioms ConsensusRules.Weight.loose_spendable_bound_needs_bytes
+#print axioms ConsensusRules.Weight.loose_spendable_bound_reached
+#print axioms ConsensusRules.Weight.spendable_bound_refutes
+#print axioms ConsensusRules.Weight.spendable_bound_needs_framing
+#print axioms ConsensusRules.Weight.spendable_overflow_refutes
+#print axioms ConsensusRules.Weight.boundary_blocks_refutes

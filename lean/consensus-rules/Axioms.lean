@@ -32,7 +32,15 @@ def lockedTriples : List (Name × Name × Name) := [
   (`ConsensusRules.asert_height_antitone, `ConsensusRules.AsertHeightAntitoneStmt, `ConsensusRules.AsertSpec),
   (`ConsensusRules.timestamps_monotone, `ConsensusRules.TimestampsMonotoneStmt, `ConsensusRules.AsertSpec),
   (`ConsensusRules.template_timestamp_valid, `ConsensusRules.TemplateTimestampValidStmt, `ConsensusRules.AsertSpec),
-  (`ConsensusRules.no_seven_equal_timestamps, `ConsensusRules.NoSevenEqualTimestampsStmt, `ConsensusRules.AsertSpec)]
+  (`ConsensusRules.no_seven_equal_timestamps, `ConsensusRules.NoSevenEqualTimestampsStmt, `ConsensusRules.AsertSpec),
+  (`ConsensusRules.Weight.block_weight_exact, `ConsensusRules.Weight.BlockWeightExactStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.weight_valid_iff, `ConsensusRules.Weight.WeightValidIffStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.wire_bound, `ConsensusRules.Weight.WireBoundStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.sig_inputs_bound, `ConsensusRules.Weight.SigInputsBoundStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.loose_spendable_bound, `ConsensusRules.Weight.LooseSpendableBoundStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.spendable_bound, `ConsensusRules.Weight.SpendableBoundStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.spendable_overflow, `ConsensusRules.Weight.SpendableOverflowStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.boundary_blocks, `ConsensusRules.Weight.BoundaryBlocksStmt, `ConsensusRules.WeightSpec)]
 
 /-- Locked statements that are not a locked predicate applied to one locked
 definition (`AsertRangeFor asertNextTarget`), each with the reason it needs no
