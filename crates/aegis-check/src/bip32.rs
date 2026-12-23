@@ -12,6 +12,7 @@ use ripemd::Ripemd160;
 use sha2::{Digest, Sha256, Sha512};
 
 use crate::rules::{Account, Chain, DerivedKey, KeyOrigin, PerChain, ScriptKind};
+use crate::tx::sha256d;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bip32Error {
@@ -120,7 +121,7 @@ impl Xpub {
             return Err(Bip32Error::Length);
         }
         let (body, check) = raw.split_at(78);
-        if Sha256::digest(Sha256::digest(body))[..4] != *check {
+        if sha256d(body)[..4] != *check {
             return Err(Bip32Error::Checksum);
         }
         let x = Xpub::from_bytes(body).ok_or(Bip32Error::Length)?;
@@ -153,7 +154,7 @@ impl Xpub {
             Hmac::<Sha512>::new_from_slice(&self.chain_code).map_err(|_| Bip32Error::BadKey)?;
         mac.update(&self.key);
         mac.update(&i.to_be_bytes());
-        let out = mac.finalize().into_bytes();
+        let out: [u8; 64] = mac.finalize().into_bytes().into();
         let mut il = [0u8; 32];
         il.copy_from_slice(&out[..32]);
         let tweak: Scalar =

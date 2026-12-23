@@ -58,15 +58,15 @@ pub enum ScriptKind {
 
 /// Output script templates (`scriptKind`).
 pub fn script_kind(s: &[u8]) -> ScriptKind {
-    if s.len() == 22 && s[..2] == [0x00, 0x14] {
+    if s.len() == 22 && s.starts_with(&[0x00, 0x14]) {
         ScriptKind::P2wpkh
-    } else if s.len() == 34 && s[..2] == [0x00, 0x20] {
+    } else if s.len() == 34 && s.starts_with(&[0x00, 0x20]) {
         ScriptKind::P2wsh
-    } else if s.len() == 34 && s[..2] == [0x51, 0x20] {
+    } else if s.len() == 34 && s.starts_with(&[0x51, 0x20]) {
         ScriptKind::P2tr
-    } else if s.len() == 25 && s[..3] == [0x76, 0xa9, 0x14] && s[23..] == [0x88, 0xac] {
+    } else if s.len() == 25 && s.starts_with(&[0x76, 0xa9, 0x14]) && s.ends_with(&[0x88, 0xac]) {
         ScriptKind::P2pkh
-    } else if s.len() == 23 && s[..2] == [0xa9, 0x14] && s[22..] == [0x87] {
+    } else if s.len() == 23 && s.starts_with(&[0xa9, 0x14]) && s.ends_with(&[0x87]) {
         ScriptKind::P2sh
     } else if s.first() == Some(&0x6a) {
         ScriptKind::OpReturn
@@ -1574,7 +1574,7 @@ fn duplicate_findings(p: &Psbt) -> Vec<Finding> {
     p.inputs
         .iter()
         .map(|i| i.prevout)
-        .filter(|o| count[o] > 1)
+        .filter(|o| count.get(o).is_some_and(|&c| c > 1))
         .map(Finding::DuplicateInput)
         .collect()
 }

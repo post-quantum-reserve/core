@@ -32,6 +32,19 @@
 //! a command-line tool or a small dedicated device. It forbids `unsafe`.
 #![no_std]
 #![forbid(unsafe_code)]
+// This crate reads bytes an attacker may have written, so nothing outside its tests may
+// panic on them: read a slice with `get`, a slice pattern or a fixed-size array.
+#![cfg_attr(
+    not(test),
+    deny(
+        clippy::indexing_slicing,
+        clippy::string_slice,
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::float_arithmetic
+    )
+)]
 
 extern crate alloc;
 
