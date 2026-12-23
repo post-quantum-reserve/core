@@ -194,7 +194,16 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
             // An index of another copy of the archive most likely differs here.
             store.read_block(store.nodes.len() - 1)?;
         }
-        store.read_archive(state.map_or(Position::START, |state| state.archive_end))?;
+        let indexed = store.nodes.len();
+        let skipped =
+            store.read_archive(state.map_or(Position::START, |state| state.archive_end))?;
+        if skipped {
+            // The index may be the one that does not fit, so check all of it. This is slow, but
+            // rare: the next block stored moves the index's position past the skipped ones.
+            for node in 0..indexed {
+                store.read_block(node)?;
+            }
+        }
         store.activate_best()?;
         Ok(store)
     }
@@ -441,7 +450,8 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
     }
 
     /// Adds the archived blocks from `at` on to the tree, except repeated and unconnected ones.
-    fn read_archive(&mut self, mut at: Position) -> Result<(), StoreError> {
+    fn read_archive(&mut self, mut at: Position) -> Result<bool, StoreError> {
+        let mut skipped = false;
         while let Some(record) = self.archive.read(at)? {
             let corrupt = |reason| StoreError::Corrupt {
                 at: record.at,
@@ -460,6 +470,8 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
                 // Written while the index of another archive was in use, which cannot always be
                 // noticed. Failing here would make the archive useless for good. The block adds
                 // nothing to the tree, and can be stored again once its parent is known.
+                // `archived_to` stays: it has to be the end of the last block in the tree.
+                skipped = true;
                 at = record.next;
                 continue;
             }
@@ -478,7 +490,7 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
             at = record.next;
             self.archived_to = at;
         }
-        Ok(())
+        Ok(skipped)
     }
 
     /// Adds a block to the tree. Without a parent it is the genesis block.
