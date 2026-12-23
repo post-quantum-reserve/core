@@ -311,7 +311,9 @@ fn read_backup_text(text: &str) -> R<Vec<Enrollment>> {
         .strip_suffix("\r\n")
         .or_else(|| text.strip_suffix('\n'))
         .unwrap_or(text);
-    let e = if let Some((first, second)) = stripped.split_once('\n') {
+    // Blank lines around one descriptor don't make it a two-line export.
+    let two = stripped.split_once('\n').filter(|_| text.trim().contains('\n'));
+    let e = if let Some((first, second)) = two {
         let first = first.strip_suffix('\r').unwrap_or(first);
         let (a, ta) = read_descriptor_tail(first)?;
         let (b, tb) = read_descriptor_tail(second)?;
