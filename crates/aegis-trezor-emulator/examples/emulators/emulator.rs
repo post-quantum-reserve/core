@@ -18,6 +18,7 @@ const LIMIT: Duration = Duration::from_secs(90);
 const LOADER: &str = "/lib64/ld-linux-x86-64.so.2";
 
 // ButtonRequest codes, from trezorlib (see the README).
+pub const ADDRESS: u32 = 10;
 const PIN_ENTRY: u32 = 20;
 const PASSPHRASE_ENTRY: u32 = 19;
 
@@ -328,22 +329,6 @@ impl Emulator {
         read(&self.normal, Duration::from_secs(5)).is_none()
     }
 
-    /// Send an empty message of this type, and collect all that the device
-    /// answers in the next seconds.
-    pub fn answers(&self, kind: u16) -> Vec<(u16, Vec<u8>)> {
-        for p in packets(kind, &[]) {
-            self.normal.send(&p).unwrap();
-        }
-        let start = Instant::now();
-        let (mut inbox, mut out) = (Inbox::default(), vec![]);
-        while start.elapsed() < Duration::from_secs(5) {
-            if let Some(p) = read(&self.normal, Duration::from_millis(500)) {
-                out.extend(inbox.push(p));
-            }
-        }
-        out
-    }
-
     /// A test-only message that is not part of `aegis-trezor`, answered with
     /// Success once the owner has said yes.
     fn tell(&mut self, kind: u16, body: &[u8]) {
@@ -378,11 +363,31 @@ impl Emulator {
         assert_eq!(result, Some(2), "message {kind}");
     }
 
-    /// Run one session to its end, as the app would.
+    /// Run one session to its end, as the app would. Where the owner compares
+    /// an address, the device must have shown the very one the phone had.
     pub fn run(
+        &mut self,
+        session: (Session, Vec<aegis_trezor::Packet>),
+        owner: &mut dyn FnMut(&Screen) -> Act,
+    ) -> Outcome {
+        let o = self.run_comparing(session, owner, true);
+        if o.events.contains(&Event::AskOwner) {
+            let on_phone = o.events.iter().find_map(|e| match e {
+                Event::ReadyToCompare { address, .. } => Some(address),
+                _ => None,
+            });
+            let on_phone = on_phone.expect("an address to compare");
+            assert!(o.shows(ADDRESS, on_phone), "{on_phone}: {:?}", o.screens);
+        }
+        o
+    }
+
+    /// The same, where the owner says whether the two screens match.
+    pub fn run_comparing(
         &mut self,
         (mut s, first): (Session, Vec<aegis_trezor::Packet>),
         owner: &mut dyn FnMut(&Screen) -> Act,
+        same: bool,
     ) -> Outcome {
         let raw =
             |ps: &[aegis_trezor::Packet]| ps.iter().map(|p| *p.as_bytes()).collect::<Vec<_>>();
@@ -405,7 +410,7 @@ impl Emulator {
                     match &e {
                         Event::LookAtDevice(b) => r.prompt = Some(b.clone()),
                         Event::ReadyToCompare { .. } => queue.push(s.address_on_screen().unwrap()),
-                        Event::AskOwner => queue.push(s.screens_matched(true).unwrap()),
+                        Event::AskOwner => queue.push(s.screens_matched(same).unwrap()),
                         Event::Enrolled(_)
                         | Event::AddressMatched
                         | Event::Signed(_)

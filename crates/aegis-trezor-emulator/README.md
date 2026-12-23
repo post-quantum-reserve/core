@@ -17,8 +17,8 @@ The Model One is not covered yet: it takes its PIN on the phone and describes it
 
 ## What it checks
 
-- **Enrollment and address checks**, P2WPKH and P2TR. The addresses and fingerprints were computed with embit 0.8.0 from published test words, and must also be on the device's screen.
-- **Payments**, P2WPKH and P2TR: with change, without change, and to the owner's own receive address. The device shows the right payee and amount and does not show the change. The transaction that comes back is the approved one, with signatures that `aegis-check` accepts.
+- **Enrollment and address checks**, P2WPKH and P2TR. The addresses and fingerprints were computed with embit 0.8.0 from published test words. The device must show the very address the phone shows, and an owner who says that they differ ends it.
+- **Payments**, P2WPKH and P2TR: with change, without change, and to the owner's own receive address. The device shows the right payee and amount and does not show the change. The transaction that comes back is the approved one, with signatures that `aegis-check` accepts when this program asks it again.
 - **Stopping a payment** at every prompt, by the owner, by the phone, and by an app that dies. After each stop, the next payment is completed.
 - **An app that dies while sending.** The device then ignores everything until it is plugged in again, as the brief says.
 - **PIN**: a locked device, a wrong PIN, a cancelled PIN entry, and a device plugged in while locked.
@@ -29,13 +29,13 @@ The Model One is not covered yet: it takes its PIN on the phone and describes it
 
 - An emulator is not a Trezor. There is no USB, no secure chip and no real button here.
 - The funding transactions are made up, so no node has accepted these payments. The device checks funding only against the previous transactions it is given.
-- "Unfinished backup" is skipped on firmware that LoadDevice cannot put in that state. The log says so.
+- "Unfinished backup" is skipped on firmware that LoadDevice cannot put in that state. The log says so, and the newest firmware may not skip it.
 
 ## What it showed
 
 What the app must do about the device's behaviour is in [the brief](../../aegis/trezor/BRIEF.md): §2 for a Trezor plugged in while locked, §5 for one that locks later, §6 for an address on two pages, §8 for a backup check left open. The tests here show the closed ports of an emulator started while locked, the page split, and that an open check makes the device refuse the next one, also after unplugging, while payments still work.
 
-**One gap found.** If the app dies while the owner is entering the words of a backup check, the device answers the next Initialize with Failure code 4 and sends no Features. A second Initialize works. The brief (§5) expects Features after the first, so `aegis-trezor` drops the Failure and waits until the app's time limit runs out. No signature is at risk, and trying again works. The fix belongs in the brief first, then in `aegis-trezor`. The case "backup check that the phone leaves" asserts the device's side of this with a raw Initialize.
+**One gap found, now fixed.** If the app dies while the owner is entering the words of a backup check, the device answers the next Initialize with a Failure and sends no Features. `aegis-trezor` used to wait there until the app's time limit ran out. The brief (#487, §5) and the library (#506) now send Initialize once more, and the case "backup check that the phone leaves" runs through that.
 
 ## Running it
 

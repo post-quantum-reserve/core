@@ -8,15 +8,16 @@ use std::time::Duration;
 
 use aegis_check::address::{address, Network};
 use aegis_check::bip32::Enrollment;
-use aegis_check::rules::Chain;
 use aegis_check::rules::ScriptKind::{self, P2tr, P2wpkh};
+use aegis_check::rules::{Chain, Decision};
+use aegis_check::signed::{check_signed, Approved};
 use aegis_check::tx::parse_tx;
 use aegis_trezor::{
     After, BackupRefusal, Device, DeviceRefusal, Event, FailureKind, Firmware, Model, Reason,
     Session,
 };
 
-use crate::emulator::{Act, Emulator, Outcome, Owner, Screen};
+use crate::emulator::{Act, Emulator, Outcome, Owner, Screen, ADDRESS};
 use crate::support::{b, i, move_to_self, payment, Payment, Wallet};
 
 const REGTEST: Network = Network::Regtest;
@@ -26,7 +27,6 @@ const PIN: &str = "1234";
 
 // ButtonRequest codes, from trezorlib (see the README).
 const OUTPUT: u32 = 3;
-const ADDRESS: u32 = 10;
 const WORD_COUNT: u32 = 12;
 const WORDS: u32 = 13;
 
@@ -177,8 +177,8 @@ fn failed(o: &Outcome, kind: FailureKind, after: After) {
     }
 }
 
-/// The transaction came back complete, and it is the approved one. The library
-/// has already checked every signature (`aegis_check::signed`).
+/// The transaction came back complete, it is the approved one, and every signature
+/// is good. The library checks that too, but it is what is under test here.
 #[track_caller]
 fn signed(o: &Outcome, p: &Payment) {
     let Some(Event::Signed(bytes)) = o.last() else {
@@ -188,6 +188,9 @@ fn signed(o: &Outcome, p: &Payment) {
     assert!(t.inputs.iter().all(|i| !i.witness.is_empty()));
     t.inputs.iter_mut().for_each(|i| i.witness.clear());
     assert_eq!(t, p.unsigned);
+    let (_, ctx, psbt) = p.confirm();
+    let approved = Approved::new(&ctx, &psbt).unwrap();
+    assert_eq!(check_signed(&approved, bytes).decision, Decision::Matched);
 }
 
 fn no_seed(x: &Expected, port: u16) {
@@ -217,6 +220,10 @@ fn accounts(x: &Expected, port: u16) {
         let o = e.run(check(5), &mut { yes });
         assert_eq!(o.last(), Some(&Event::AddressMatched));
         assert!(o.shows(ADDRESS, sixth), "{:?}", o.screens);
+
+        // The owner finds that the two screens differ.
+        let o = e.run_comparing(check(5), &mut { yes }, false);
+        ended(&o, &Reason::ScreensDiffer, After::Nothing);
 
         let o = e.run(check(5), &mut no);
         failed(&o, FailureKind::Cancelled, After::Nothing);
@@ -420,7 +427,7 @@ fn backup(x: &Expected, port: u16) {
     assert_eq!(end.after, After::Nothing);
 
     let o = e.run(check(), &mut |_| Act::No);
-    failed(&o, FailureKind::Cancelled, After::Nothing);
+    failed(&o, FailureKind::Cancelled, After::BackupCheckMayBeOpen);
 }
 
 /// The phone cancels, or its app dies, half-way through the words. Each on a
@@ -450,16 +457,10 @@ fn backup_left_open(x: &Expected, port: u16) {
                 "{:?}",
                 o.last()
             );
-            // The first Initialize only ends the screen: a Failure (3) with
-            // code 4 comes, and no Features. `aegis-trezor` drops that Failure
-            // and keeps waiting, so here a raw Initialize takes its place.
-            let got = e.answers(0);
-            assert!(
-                matches!(&got[..], [(3, body)] if body.starts_with(&i(1, 4))),
-                "{got:?}"
-            );
         }
 
+        // The next session gets through, although the device answers its first
+        // Initialize with a Failure where the app died (brief §5).
         let o = e.run(check(), &mut |_| panic!("nothing to confirm"));
         ended(&o, &Reason::Backup(BackupRefusal::Busy), After::Nothing);
         // Payments still work meanwhile.
@@ -511,6 +512,7 @@ fn backup_refused(x: &Expected, port: u16) {
         let mut e = x.loaded(port + 2 * n as u16, &[i(field, 1)]);
         // Older firmware cannot be put in this state by LoadDevice.
         if field == 11 && e.feature(27) != Some(1) {
+            assert!(x.firmware < Firmware(2, 13, 2), "the newest must run it");
             println!("    skipped: an unfinished backup");
             continue;
         }
