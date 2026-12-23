@@ -781,6 +781,7 @@ pub fn aegis_check::rules::funding_outputs(&aegis_check::rules::Context, &aegis_
 pub fn aegis_check::rules::global_key_allowed(u32, aegis_check::rules::GlobalKey) -> bool
 pub fn aegis_check::rules::input_funding(&aegis_check::rules::Context, &aegis_check::rules::Psbt) -> alloc::vec::Vec<core::option::Option<aegis_check::rules::Funding>>
 pub fn aegis_check::rules::input_key_allowed(&aegis_check::rules::Account, u32, aegis_check::rules::InputKey) -> bool
+pub fn aegis_check::rules::is_shared_change(&aegis_check::rules::Context, &aegis_check::rules::Psbt, &aegis_check::rules::Finding) -> bool
 pub fn aegis_check::rules::locate<'a>(&'a aegis_check::rules::Account, &[u8]) -> core::option::Option<&'a aegis_check::rules::DerivedKey>
 pub fn aegis_check::rules::located_findings(&aegis_check::rules::Context, &aegis_check::rules::Psbt) -> alloc::vec::Vec<(aegis_check::rules::Place, aegis_check::rules::Finding)>
 pub fn aegis_check::rules::nominal_vsize(aegis_check::rules::ScriptKind, &aegis_check::rules::Psbt) -> u64

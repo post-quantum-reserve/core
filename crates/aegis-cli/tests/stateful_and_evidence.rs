@@ -903,6 +903,56 @@ fn release_refused_with_tampering_findings_shows_the_tampering_alert() {
     assert!(err.contains("TAMPERING ALERT:"), "{err}");
 }
 
+#[test]
+fn a_change_address_used_by_another_approved_payment_raises_no_alert() {
+    // p01_00 and p01_21 return change to 1/0 (§5.3). Once a payment to it is on
+    // chain, p01_00 is refused at release and by check. That is no
+    // tampering when p01_21 was approved too, and stays an alert when not.
+    let fixtures: Value = serde_json::from_str(&data_file("p01_fixtures.json")).expect("fixtures");
+    for both in [true, false] {
+        let tmp = TempDir::new("shared_change");
+        let mut ctx_doc = fixtures["context"].clone();
+        ctx_doc["rules"]["payment_cap"] = json!(40_000);
+        let ctx0 = tmp.write("ctx0.json", &serde_json::to_vec(&ctx_doc).expect("ctx"));
+        let a = tmp.write("a.b64", p01_case(&fixtures, "p01_00").as_bytes());
+        let b = tmp.write("b.b64", p01_case(&fixtures, "p01_21").as_bytes());
+        let st = tmp.path.join("state.json");
+        let ev = tmp.path.join("ev.json");
+        let run = |cmd: &str, ctx: &Path, psbt: &Path, more: &[&str]| {
+            let mut args = vec![cmd, "--context", ctx.to_str().expect("p"), "--state", st.to_str().expect("p")];
+            args.extend(["--psbt", psbt.to_str().expect("p")]);
+            args.extend(more);
+            let (code, out, err) = run_bin(&args, None);
+            (code, String::from_utf8_lossy(&out).into_owned() + &err)
+        };
+        assert_eq!(run("confirm", &ctx0, &a, &[]).0, 2);
+        if both {
+            assert_eq!(run("confirm", &ctx0, &b, &[]).0, 2);
+        }
+        let state: Value = serde_json::from_str(&fs::read_to_string(&st).expect("state")).expect("json");
+        let approvals = state["approvals"].as_array().expect("approvals");
+        let change = approvals.last().expect("approval")["reserved"][0].clone();
+        assert!(change.is_string(), "{state}");
+        let later = ctx_doc["now"].as_u64().expect("now") + 2 * 86_400;
+        ctx_doc["now"] = json!(later);
+        ctx_doc["chain"]["mtp"] = json!(later);
+        ctx_doc["chain"]["synced_at"] = json!(later - 60);
+        ctx_doc["chain"]["used"].as_array_mut().expect("used").push(change);
+        let ctx1 = tmp.write("ctx1.json", &serde_json::to_vec(&ctx_doc).expect("ctx"));
+        let evidence = ["--export-evidence", ev.to_str().expect("p")];
+        for (cmd, more) in [("release", &[][..]), ("check", &evidence[..])] {
+            let (code, text) = run(cmd, &ctx1, &a, more);
+            assert_eq!(code, 4, "{cmd}: {text}");
+            assert_eq!(text.contains("TAMPERING ALERT:"), !both, "{cmd}: {text}");
+            assert_eq!(text.contains("NOTE: Another approved payment"), both, "{cmd}: {text}");
+            if !more.is_empty() {
+                let doc: Value = serde_json::from_str(&fs::read_to_string(&ev).expect("evidence")).expect("json");
+                assert_eq!(doc["tampering_detected"], json!(!both), "{cmd}");
+            }
+        }
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn a_failed_stdout_write_exits_1_even_for_raw_output() {

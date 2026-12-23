@@ -220,6 +220,10 @@
    "decision": "REJECT",
    "because":
    ["Aegis.Checker.Finding.unknownOutput [0, 20, 193, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]"]},
+  {"name": "r_change_reserved_and_spent",
+   "decision": "REJECT",
+   "because":
+   ["Aegis.Checker.Finding.unknownOutput [0, 20, 193, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]"]},
   {"name": "r_self_reserved_elsewhere",
    "decision": "REJECT",
    "because":

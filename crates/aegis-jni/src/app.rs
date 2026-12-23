@@ -29,7 +29,7 @@ use aegis_qr::bbqr::{is_bbqr, BbqrDecoder, BbqrError};
 use aegis_qr::ur::UrEncoder;
 use aegis_qr::MAX_MESSAGE_LEN;
 use aegis_check::rules::{
-    input_funding, script_kind, Account, Bytes, Chain, Decision, Finding, Intended, PerChain, Psbt, Rules, ScriptKind, Txid, DAY,
+    input_funding, is_shared_change, script_kind, Account, Bytes, Chain, Decision, Finding, Intended, PerChain, Psbt, Rules, ScriptKind, Txid, DAY,
 };
 use aegis_check::signed::{check_signed_with_history, Approved, SignedNonce};
 use aegis_check::state::{
@@ -511,6 +511,20 @@ fn decoded(bytes: &[u8]) -> Result<Psbt, Value> {
             "findings": [format!("PSBT version {v} is not supported.")],
         })),
     }
+}
+
+/// Replace the findings that only say that another payment approved here used
+/// this one's change address (§5.3): that is no sign of a bad computer.
+fn explain_shared_change(mut v: Value, ctx: &aegis_check::rules::Context, p: &Psbt, fs: &[Finding], n: Network) -> Value {
+    let rest: Vec<_> = fs.iter().filter(|f| !is_shared_change(ctx, p, f)).collect();
+    if rest.len() < fs.len() {
+        v["shared_change"] = json!(true);
+        v["tampering"] = json!(rest.iter().any(|f| f.is_tampering()));
+        v["findings"] = core::iter::once(describe::CHANGE_USED_BY_ANOTHER.to_string())
+            .chain(rest.iter().map(|f| describe::finding(f, n)))
+            .collect();
+    }
+    v
 }
 
 fn summary_json(s: &Summary, relay_error: Option<String>) -> Value {
@@ -1030,7 +1044,7 @@ impl App {
             Err(v) => return v,
         };
         let left = |ctx: &aegis_check::rules::Context, s: &Summary| {
-            let mut v = summary_json(s, None);
+            let mut v = explain_shared_change(summary_json(s, None), ctx, &p, &s.findings, s.network);
             v["left_behind"] = self.left_behind(chain, ctx, &p);
             v["conflicts"] = json!(self.conflicts(&p));
             v
@@ -1571,6 +1585,10 @@ impl App {
                 }),
                 _ => hold("No matching exposure."),
             },
+            Err(StateError::NotApprovable(d, fs)) => {
+                let v = state_err::<String>(StateError::NotApprovable(d, fs.clone()), n);
+                explain_shared_change(v, &ctx, &p, &fs, n)
+            }
             Err(e) => state_err(e, n),
         }
     }

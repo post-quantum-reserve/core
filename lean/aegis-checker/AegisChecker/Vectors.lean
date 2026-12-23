@@ -576,6 +576,11 @@ def r_change_reserved_and_used : Vector := ⟨{ ctxReserved (txid 0xBB) with
     chain := { (ctxReserved (txid 0xBB)).chain with
       used := (wkey .internal 0).script :: chainState.used } },
   baseline, .reject, [.unknownOutput (wkey .internal 0).script]⟩
+/-- The address is still reserved by another approval, and this transaction
+spends a coin on it. -/
+def r_change_reserved_and_spent : Vector := ⟨ctxReserved (txid 0xBB),
+  psbt [inp (wkey .internal 0) (fund 1 (wkey .internal 0) 200000)] [pay 50000, change0],
+  .reject, [.unknownOutput (wkey .internal 0).script]⟩
 def ctxSelfReserved (id : Bytes) : Context :=
   { ctx with chain := { chainState with reserved := [((wkey .external 10).script, id)] } }
 def r_self_reserved_elsewhere : Vector := ⟨ctxSelfReserved (txid 0xBB), r_self_transfer.psbt,
@@ -971,6 +976,7 @@ theorem r_payee_day_cap_at_ok : r_payee_day_cap_at.passes = true := by decide +k
 theorem r_payee_month_cap_ok : r_payee_month_cap.passes = true := by decide +kernel
 theorem r_change_reserved_elsewhere_ok : r_change_reserved_elsewhere.passes = true := by decide +kernel
 theorem r_change_reserved_and_used_ok : r_change_reserved_and_used.passes = true := by decide +kernel
+theorem r_change_reserved_and_spent_ok : r_change_reserved_and_spent.passes = true := by decide +kernel
 theorem r_self_reserved_elsewhere_ok : r_self_reserved_elsewhere.passes = true := by decide +kernel
 theorem r_self_reserved_same_tx_ok : r_self_reserved_same_tx.passes = true := by decide +kernel
 theorem r_change_reserved_same_tx_ok : r_change_reserved_same_tx.passes = true := by decide +kernel
@@ -1157,6 +1163,7 @@ def ruleVectors : List (String × Vector) := [
   ("r_payee_month_cap", r_payee_month_cap),
   ("r_change_reserved_elsewhere", r_change_reserved_elsewhere),
   ("r_change_reserved_and_used", r_change_reserved_and_used),
+  ("r_change_reserved_and_spent", r_change_reserved_and_spent),
   ("r_self_reserved_elsewhere", r_self_reserved_elsewhere),
   ("r_self_reserved_same_tx", r_self_reserved_same_tx),
   ("r_change_reserved_same_tx", r_change_reserved_same_tx),

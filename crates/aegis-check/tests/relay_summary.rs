@@ -572,9 +572,9 @@ fn lean_vectors_rebuild_only_on_match() {
         }
     }
     // The counts the crate README states: 46 of the 47 MATCH vectors rebuild,
-    // one has chain-source-only P2WPKH funding, and the 130 others are refused
+    // one has chain-source-only P2WPKH funding, and the 131 others are refused
     // (2 of them because their bytes do not decode).
-    assert_eq!((rebuilt, missing, refused, undecodable), (46, 1, 128, 2));
+    assert_eq!((rebuilt, missing, refused, undecodable), (46, 1, 129, 2));
 }
 
 // ------------------------------------------------------------ Summary

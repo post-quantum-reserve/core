@@ -2793,3 +2793,54 @@ fn payment_requests_find_an_enrolled_payee() {
         assert!(r["error"].as_str().unwrap().contains(why), "{uri}: {r}");
     }
 }
+
+/// Two payments may share a change address that is unused on chain (§5.3). Once
+/// the second is mined, the first is refused, at Release and when its signing QR
+/// is shown again, and that is no sign of a bad computer. A payment that no
+/// other approval explains keeps the warning.
+#[test]
+fn a_payment_whose_change_address_another_approved_payment_used_blames_no_computer() {
+    for (held, shared) in [(true, true), (false, true), (true, false), (false, false)] {
+        let (mut app, mut m) = enrolled();
+        let r = app.add_payee(&mut m, "Bob", BOB, Method::Scanned, DAY, NOW - 3600, NOW - 7200, UNUSED);
+        assert_eq!(r["result"], "ok", "{r}");
+        let first = one_coin_to(if held { BOB_SCRIPT } else { ALICE_SCRIPT }, 0, 0, 0);
+        let r = app.confirm(&mut m, &first, &chain(NOW), NOW, None);
+        assert_eq!(r["result"], if held { "held" } else { "show" }, "{r}");
+        let id = r["txid"].as_str().unwrap().to_string();
+        let second = one_coin(1, if shared { 0 } else { 1 }, 0);
+        assert_eq!(app.confirm(&mut m, &second, &chain(NOW + 600), NOW + 600, None)["result"], "show");
+        let t = NOW + DAY + 3600;
+        let mut c = chain(t);
+        c.chain.used.push(unhex(C0.1).unwrap());
+        c.highest_used.internal = Some(0);
+        let r = if held { app.release(&mut m, &id, &c, t) } else { app.redisplay(&mut m, &id, &c, t) };
+        assert_eq!((&r["result"], &r["decision"]), (&json!("refused"), &json!("REJECT")), "{r}");
+        assert_eq!((r["tampering"] == true, r["proposal"].is_string()), (!shared, !shared), "{r}");
+        if shared {
+            assert_eq!(r["findings"], json!([aegis_jni::describe::CHANGE_USED_BY_ANOTHER]), "{r}");
+        }
+        // The same when the wallet's file is scanned again.
+        let s = app.check(&first, &c, t, None);
+        assert_eq!((&s["decision"], s["tampering"] == true), (&json!("REJECT"), !shared), "{s}");
+        // Another payment, never approved, gets no such excuse.
+        let s = app.check(&one_coin(1, 0, 1), &c, t, None);
+        assert_eq!((&s["decision"], &s["tampering"]), (&json!("REJECT"), &json!(true)), "{s}");
+    }
+}
+
+/// Sharing explains a refusal only once the address is used on chain. Here the
+/// owner turned the change window down, and the address is out of reach.
+#[test]
+fn a_shared_change_address_that_is_not_used_explains_nothing() {
+    let (mut app, mut m) = enrolled();
+    let first = one_coin(0, 0, 0);
+    let r = app.confirm(&mut m, &first, &chain(NOW), NOW, None);
+    assert_eq!(r["result"], "show", "{r}");
+    assert_eq!(app.confirm(&mut m, &one_coin(1, 0, 0), &chain(NOW), NOW, None)["result"], "show");
+    let window = parse_setting(r#"{"kind": "window", "chain": "internal", "value": 0}"#).unwrap();
+    assert_eq!(app.set_rule(&mut m, window, NOW, NOW)["result"], "ok");
+    let r = app.redisplay(&mut m, r["txid"].as_str().unwrap(), &chain(NOW), NOW);
+    assert_eq!((&r["decision"], &r["shared_change"]), (&json!("REJECT"), &Value::Null), "{r}");
+    assert_eq!(r["tampering"], true, "{r}");
+}
