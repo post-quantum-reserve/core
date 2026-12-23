@@ -411,7 +411,7 @@ fn made(n: u32, shape: Shape, size: usize, pays: bool) -> Tx {
         Shape::EmptyWitness => t.inputs[0].witness = vec![vec![]; room],
         Shape::BareInputs => t
             .inputs
-            .extend((0..room / 41).map(|i| input(1_000_000 * (n + 1) + i as u32))),
+            .extend((0..room / 41).map(|i| input(1_000_000_000 + i as u32))),
     }
     assert!(t.serialize().len() <= size);
     t
