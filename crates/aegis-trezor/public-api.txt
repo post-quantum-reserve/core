@@ -1,0 +1,324 @@
+pub mod aegis_trezor
+pub enum aegis_trezor::After
+pub aegis_trezor::After::BackupCheckMayBeOpen
+pub aegis_trezor::After::Nothing
+pub aegis_trezor::After::SignatureMayExist
+impl core::clone::Clone for aegis_trezor::After
+pub fn aegis_trezor::After::clone(&self) -> Self
+impl core::cmp::Eq for aegis_trezor::After
+impl core::cmp::PartialEq for aegis_trezor::After
+pub fn aegis_trezor::After::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_trezor::After
+pub fn aegis_trezor::After::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_trezor::After
+impl core::marker::StructuralPartialEq for aegis_trezor::After
+pub enum aegis_trezor::BackupRefusal
+pub aegis_trezor::BackupRefusal::Busy
+pub aegis_trezor::BackupRefusal::Locked
+pub aegis_trezor::BackupRefusal::NoBackup
+pub aegis_trezor::BackupRefusal::NotBackedUp
+pub aegis_trezor::BackupRefusal::Unclear
+pub aegis_trezor::BackupRefusal::Unfinished
+impl core::clone::Clone for aegis_trezor::BackupRefusal
+pub fn aegis_trezor::BackupRefusal::clone(&self) -> Self
+impl core::cmp::Eq for aegis_trezor::BackupRefusal
+impl core::cmp::PartialEq for aegis_trezor::BackupRefusal
+pub fn aegis_trezor::BackupRefusal::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_trezor::BackupRefusal
+pub fn aegis_trezor::BackupRefusal::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_trezor::BackupRefusal
+impl core::marker::StructuralPartialEq for aegis_trezor::BackupRefusal
+pub enum aegis_trezor::BadAccount
+pub aegis_trezor::BadAccount::Index
+pub aegis_trezor::BadAccount::Kind
+pub aegis_trezor::BadAccount::Path
+impl core::clone::Clone for aegis_trezor::BadAccount
+pub fn aegis_trezor::BadAccount::clone(&self) -> Self
+impl core::cmp::Eq for aegis_trezor::BadAccount
+impl core::cmp::PartialEq for aegis_trezor::BadAccount
+pub fn aegis_trezor::BadAccount::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_trezor::BadAccount
+pub fn aegis_trezor::BadAccount::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_trezor::BadAccount
+impl core::marker::StructuralPartialEq for aegis_trezor::BadAccount
+pub enum aegis_trezor::BodyError
+pub aegis_trezor::BodyError::FieldNumber
+pub aegis_trezor::BodyError::Missing(u32)
+pub aegis_trezor::BodyError::Range(u32)
+pub aegis_trezor::BodyError::Repeated(u32)
+pub aegis_trezor::BodyError::Truncated
+pub aegis_trezor::BodyError::Varint
+pub aegis_trezor::BodyError::WireType
+impl core::clone::Clone for aegis_trezor::BodyError
+pub fn aegis_trezor::BodyError::clone(&self) -> Self
+impl core::cmp::Eq for aegis_trezor::BodyError
+impl core::cmp::PartialEq for aegis_trezor::BodyError
+pub fn aegis_trezor::BodyError::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_trezor::BodyError
+pub fn aegis_trezor::BodyError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_trezor::BodyError
+impl core::marker::StructuralPartialEq for aegis_trezor::BodyError
+pub enum aegis_trezor::DeviceRefusal
+pub aegis_trezor::DeviceRefusal::Bootloader
+pub aegis_trezor::DeviceRefusal::Changed
+pub aegis_trezor::DeviceRefusal::FirmwareTooOld(aegis_trezor::Model, aegis_trezor::Firmware)
+pub aegis_trezor::DeviceRefusal::NoBackupCheck
+pub aegis_trezor::DeviceRefusal::NotSetUp
+pub aegis_trezor::DeviceRefusal::UnknownModel
+impl core::clone::Clone for aegis_trezor::DeviceRefusal
+pub fn aegis_trezor::DeviceRefusal::clone(&self) -> Self
+impl core::cmp::Eq for aegis_trezor::DeviceRefusal
+impl core::cmp::PartialEq for aegis_trezor::DeviceRefusal
+pub fn aegis_trezor::DeviceRefusal::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_trezor::DeviceRefusal
+pub fn aegis_trezor::DeviceRefusal::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_trezor::DeviceRefusal
+impl core::marker::StructuralPartialEq for aegis_trezor::DeviceRefusal
+pub enum aegis_trezor::Event
+pub aegis_trezor::Event::AddressMatched
+pub aegis_trezor::Event::AskOwner
+pub aegis_trezor::Event::BackupMatches
+pub aegis_trezor::Event::Connected(aegis_trezor::Device)
+pub aegis_trezor::Event::Ended(aegis_trezor::End)
+pub aegis_trezor::Event::Enrolled(aegis_check::bip32::Enrollment)
+pub aegis_trezor::Event::LookAtDevice(aegis_trezor::ButtonRequest)
+pub aegis_trezor::Event::PassphraseOnDevice
+pub aegis_trezor::Event::PinNeeded
+pub aegis_trezor::Event::ReadyToCompare
+pub aegis_trezor::Event::ReadyToCompare::address: alloc::string::String
+pub aegis_trezor::Event::ReadyToCompare::grouped: bool
+pub aegis_trezor::Event::Signed(alloc::vec::Vec<u8>)
+pub aegis_trezor::Event::Stopping(aegis_trezor::End)
+impl core::clone::Clone for aegis_trezor::Event
+pub fn aegis_trezor::Event::clone(&self) -> Self
+impl core::cmp::Eq for aegis_trezor::Event
+impl core::cmp::PartialEq for aegis_trezor::Event
+pub fn aegis_trezor::Event::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_trezor::Event
+pub fn aegis_trezor::Event::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_trezor::Event
+pub enum aegis_trezor::FailureKind
+pub aegis_trezor::FailureKind::Busy
+pub aegis_trezor::FailureKind::Cancelled
+pub aegis_trezor::FailureKind::General
+pub aegis_trezor::FailureKind::NotSetUp
+pub aegis_trezor::FailureKind::PinCancelled
+pub aegis_trezor::FailureKind::WrongPin
+impl core::clone::Clone for aegis_trezor::FailureKind
+pub fn aegis_trezor::FailureKind::clone(&self) -> Self
+impl core::cmp::Eq for aegis_trezor::FailureKind
+impl core::cmp::PartialEq for aegis_trezor::FailureKind
+pub fn aegis_trezor::FailureKind::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_trezor::FailureKind
+pub fn aegis_trezor::FailureKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_trezor::FailureKind
+impl core::marker::StructuralPartialEq for aegis_trezor::FailureKind
+pub enum aegis_trezor::Misuse
+pub aegis_trezor::Misuse::NotNow
+pub aegis_trezor::Misuse::Over
+impl core::clone::Clone for aegis_trezor::Misuse
+pub fn aegis_trezor::Misuse::clone(&self) -> Self
+impl core::cmp::Eq for aegis_trezor::Misuse
+impl core::cmp::PartialEq for aegis_trezor::Misuse
+pub fn aegis_trezor::Misuse::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_trezor::Misuse
+pub fn aegis_trezor::Misuse::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_trezor::Misuse
+impl core::marker::StructuralPartialEq for aegis_trezor::Misuse
+pub enum aegis_trezor::Model
+pub aegis_trezor::Model::One
+pub aegis_trezor::Model::Safe3
+pub aegis_trezor::Model::Safe5
+pub aegis_trezor::Model::T
+impl aegis_trezor::Model
+pub fn aegis_trezor::Model::groups_addresses(self) -> bool
+pub fn aegis_trezor::Model::oldest_firmware(self) -> aegis_trezor::Firmware
+impl core::clone::Clone for aegis_trezor::Model
+pub fn aegis_trezor::Model::clone(&self) -> Self
+impl core::cmp::Eq for aegis_trezor::Model
+impl core::cmp::PartialEq for aegis_trezor::Model
+pub fn aegis_trezor::Model::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_trezor::Model
+pub fn aegis_trezor::Model::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_trezor::Model
+impl core::marker::StructuralPartialEq for aegis_trezor::Model
+pub enum aegis_trezor::PacketError
+pub aegis_trezor::PacketError::Marker
+pub aegis_trezor::PacketError::Size
+pub aegis_trezor::PacketError::TooLong
+impl core::clone::Clone for aegis_trezor::PacketError
+pub fn aegis_trezor::PacketError::clone(&self) -> Self
+impl core::cmp::Eq for aegis_trezor::PacketError
+impl core::cmp::PartialEq for aegis_trezor::PacketError
+pub fn aegis_trezor::PacketError::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_trezor::PacketError
+pub fn aegis_trezor::PacketError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_trezor::PacketError
+impl core::marker::StructuralPartialEq for aegis_trezor::PacketError
+pub enum aegis_trezor::PlanError
+pub aegis_trezor::PlanError::Account(aegis_trezor::BadAccount)
+pub aegis_trezor::PlanError::FundingMismatch(aegis_check::rules::OutPoint)
+pub aegis_trezor::PlanError::MissingPrevTx(aegis_check::rules::OutPoint)
+pub aegis_trezor::PlanError::NoAddress(usize)
+pub aegis_trezor::PlanError::NotConfirmed
+pub aegis_trezor::PlanError::NotDerived
+pub aegis_trezor::PlanError::NotMatched(aegis_check::rules::Decision)
+pub aegis_trezor::PlanError::TooLarge
+impl core::clone::Clone for aegis_trezor::PlanError
+pub fn aegis_trezor::PlanError::clone(&self) -> Self
+impl core::cmp::Eq for aegis_trezor::PlanError
+impl core::cmp::PartialEq for aegis_trezor::PlanError
+pub fn aegis_trezor::PlanError::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_trezor::PlanError
+pub fn aegis_trezor::PlanError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_trezor::PlanError
+pub enum aegis_trezor::Reason
+pub aegis_trezor::Reason::AccountChanged
+pub aegis_trezor::Reason::AddressMismatch
+pub aegis_trezor::Reason::AskedForWords
+pub aegis_trezor::Reason::Backup(aegis_trezor::BackupRefusal)
+pub aegis_trezor::Reason::BackupNotConfirmed(aegis_trezor::Failure)
+pub aegis_trezor::Reason::BadAccountKey
+pub aegis_trezor::Reason::BadTransaction(alloc::vec::Vec<aegis_check::signed::SignedFinding>)
+pub aegis_trezor::Reason::Body(u16, aegis_trezor::BodyError)
+pub aegis_trezor::Reason::Cancelled
+pub aegis_trezor::Reason::Device(aegis_trezor::Failure)
+pub aegis_trezor::Reason::Disconnected
+pub aegis_trezor::Reason::NoFeatures
+pub aegis_trezor::Reason::Packet(aegis_trezor::PacketError)
+pub aegis_trezor::Reason::PassphraseOnHost
+pub aegis_trezor::Reason::PinRequest
+pub aegis_trezor::Reason::Refused(aegis_trezor::DeviceRefusal)
+pub aegis_trezor::Reason::Request(aegis_trezor::RequestError)
+pub aegis_trezor::Reason::ScreensDiffer
+pub aegis_trezor::Reason::TooManyPrompts
+pub aegis_trezor::Reason::Unexpected(u16)
+impl core::clone::Clone for aegis_trezor::Reason
+pub fn aegis_trezor::Reason::clone(&self) -> Self
+impl core::cmp::Eq for aegis_trezor::Reason
+impl core::cmp::PartialEq for aegis_trezor::Reason
+pub fn aegis_trezor::Reason::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_trezor::Reason
+pub fn aegis_trezor::Reason::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_trezor::Reason
+pub enum aegis_trezor::RequestError
+pub aegis_trezor::RequestError::ForeignTx
+pub aegis_trezor::RequestError::Incomplete
+pub aegis_trezor::RequestError::Index(u32)
+pub aegis_trezor::RequestError::Signature(u32)
+pub aegis_trezor::RequestError::TooMany
+pub aegis_trezor::RequestError::TxTooLong
+pub aegis_trezor::RequestError::Type(u32)
+pub aegis_trezor::RequestError::Unsigned
+impl core::clone::Clone for aegis_trezor::RequestError
+pub fn aegis_trezor::RequestError::clone(&self) -> Self
+impl core::cmp::Eq for aegis_trezor::RequestError
+impl core::cmp::PartialEq for aegis_trezor::RequestError
+pub fn aegis_trezor::RequestError::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_trezor::RequestError
+pub fn aegis_trezor::RequestError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_trezor::RequestError
+impl core::marker::StructuralPartialEq for aegis_trezor::RequestError
+pub struct aegis_trezor::ButtonRequest
+pub aegis_trezor::ButtonRequest::code: core::option::Option<u32>
+pub aegis_trezor::ButtonRequest::pages: core::option::Option<u32>
+pub aegis_trezor::ButtonRequest::screen: alloc::string::String
+impl core::clone::Clone for aegis_trezor::ButtonRequest
+pub fn aegis_trezor::ButtonRequest::clone(&self) -> Self
+impl core::cmp::Eq for aegis_trezor::ButtonRequest
+impl core::cmp::PartialEq for aegis_trezor::ButtonRequest
+pub fn aegis_trezor::ButtonRequest::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_trezor::ButtonRequest
+pub fn aegis_trezor::ButtonRequest::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_trezor::ButtonRequest
+pub struct aegis_trezor::Device
+pub aegis_trezor::Device::firmware: aegis_trezor::Firmware
+pub aegis_trezor::Device::model: aegis_trezor::Model
+pub aegis_trezor::Device::passphrase: core::option::Option<bool>
+impl core::clone::Clone for aegis_trezor::Device
+pub fn aegis_trezor::Device::clone(&self) -> Self
+impl core::cmp::Eq for aegis_trezor::Device
+impl core::cmp::PartialEq for aegis_trezor::Device
+pub fn aegis_trezor::Device::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_trezor::Device
+pub fn aegis_trezor::Device::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_trezor::Device
+impl core::marker::StructuralPartialEq for aegis_trezor::Device
+pub struct aegis_trezor::End
+pub aegis_trezor::End::after: aegis_trezor::After
+pub aegis_trezor::End::reason: aegis_trezor::Reason
+impl core::clone::Clone for aegis_trezor::End
+pub fn aegis_trezor::End::clone(&self) -> Self
+impl core::cmp::Eq for aegis_trezor::End
+impl core::cmp::PartialEq for aegis_trezor::End
+pub fn aegis_trezor::End::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_trezor::End
+pub fn aegis_trezor::End::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_trezor::End
+pub struct aegis_trezor::Failure
+pub aegis_trezor::Failure::code: core::option::Option<u32>
+pub aegis_trezor::Failure::kind: aegis_trezor::FailureKind
+pub aegis_trezor::Failure::text: alloc::string::String
+impl core::clone::Clone for aegis_trezor::Failure
+pub fn aegis_trezor::Failure::clone(&self) -> Self
+impl core::cmp::Eq for aegis_trezor::Failure
+impl core::cmp::PartialEq for aegis_trezor::Failure
+pub fn aegis_trezor::Failure::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_trezor::Failure
+pub fn aegis_trezor::Failure::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_trezor::Failure
+pub struct aegis_trezor::Firmware(pub u32, pub u32, pub u32)
+impl core::clone::Clone for aegis_trezor::Firmware
+pub fn aegis_trezor::Firmware::clone(&self) -> Self
+impl core::cmp::Eq for aegis_trezor::Firmware
+impl core::cmp::Ord for aegis_trezor::Firmware
+pub fn aegis_trezor::Firmware::cmp(&self, &Self) -> core::cmp::Ordering
+impl core::cmp::PartialEq for aegis_trezor::Firmware
+pub fn aegis_trezor::Firmware::eq(&self, &Self) -> bool
+impl core::cmp::PartialOrd for aegis_trezor::Firmware
+pub fn aegis_trezor::Firmware::partial_cmp(&self, &Self) -> core::option::Option<core::cmp::Ordering>
+impl core::fmt::Debug for aegis_trezor::Firmware
+pub fn aegis_trezor::Firmware::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_trezor::Firmware
+impl core::marker::StructuralPartialEq for aegis_trezor::Firmware
+pub struct aegis_trezor::Packet(_)
+impl aegis_trezor::Packet
+pub fn aegis_trezor::Packet::as_bytes(&self) -> &[u8; 64]
+impl core::cmp::Eq for aegis_trezor::Packet
+impl core::cmp::PartialEq for aegis_trezor::Packet
+pub fn aegis_trezor::Packet::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_trezor::Packet
+pub fn aegis_trezor::Packet::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::StructuralPartialEq for aegis_trezor::Packet
+impl core::ops::drop::Drop for aegis_trezor::Packet
+pub fn aegis_trezor::Packet::drop(&mut self)
+pub struct aegis_trezor::Pin(_)
+impl aegis_trezor::Pin
+pub const aegis_trezor::Pin::MAX: usize
+pub fn aegis_trezor::Pin::new(&[u8]) -> core::option::Option<aegis_trezor::Pin>
+impl core::fmt::Debug for aegis_trezor::Pin
+pub fn aegis_trezor::Pin::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct aegis_trezor::Plan
+impl aegis_trezor::Plan
+pub fn aegis_trezor::Plan::new(aegis_check::state::ShowQr, &aegis_check::rules::Context, &aegis_check::rules::Psbt, &aegis_check::bip32::Enrollment, aegis_check::address::Network, &[aegis_check::tx::Tx]) -> core::result::Result<aegis_trezor::Plan, aegis_trezor::PlanError>
+pub struct aegis_trezor::Session
+impl aegis_trezor::Session
+pub fn aegis_trezor::Session::address_on_screen(&mut self) -> core::result::Result<aegis_trezor::Step, aegis_trezor::Misuse>
+pub fn aegis_trezor::Session::cancel(&mut self) -> core::result::Result<aegis_trezor::Step, aegis_trezor::Misuse>
+pub fn aegis_trezor::Session::check_address(&aegis_check::bip32::Enrollment, aegis_check::address::Network, u32) -> core::result::Result<(aegis_trezor::Session, alloc::vec::Vec<aegis_trezor::Packet>), aegis_trezor::BadAccount>
+pub fn aegis_trezor::Session::check_backup(&aegis_check::bip32::Enrollment, aegis_check::address::Network) -> core::result::Result<(aegis_trezor::Session, alloc::vec::Vec<aegis_trezor::Packet>), aegis_trezor::BadAccount>
+pub fn aegis_trezor::Session::disconnected(&mut self) -> core::result::Result<aegis_trezor::End, aegis_trezor::Misuse>
+pub fn aegis_trezor::Session::enroll(aegis_check::address::Network, aegis_check::rules::ScriptKind, u32) -> core::result::Result<(aegis_trezor::Session, alloc::vec::Vec<aegis_trezor::Packet>), aegis_trezor::BadAccount>
+pub fn aegis_trezor::Session::enter_pin(&mut self, aegis_trezor::Pin) -> core::result::Result<aegis_trezor::Step, aegis_trezor::Misuse>
+pub fn aegis_trezor::Session::receive(&mut self, &[u8]) -> core::result::Result<aegis_trezor::Step, aegis_trezor::Misuse>
+pub fn aegis_trezor::Session::screens_matched(&mut self, bool) -> core::result::Result<aegis_trezor::Step, aegis_trezor::Misuse>
+pub fn aegis_trezor::Session::sign(aegis_trezor::Plan) -> (aegis_trezor::Session, alloc::vec::Vec<aegis_trezor::Packet>)
+pub struct aegis_trezor::Step
+pub aegis_trezor::Step::events: alloc::vec::Vec<aegis_trezor::Event>
+pub aegis_trezor::Step::send: alloc::vec::Vec<aegis_trezor::Packet>
+impl core::default::Default for aegis_trezor::Step
+pub fn aegis_trezor::Step::default() -> Self
+impl core::fmt::Debug for aegis_trezor::Step
+pub fn aegis_trezor::Step::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub const aegis_trezor::MAX_BODY: usize
+pub const aegis_trezor::PACKET_LEN: usize

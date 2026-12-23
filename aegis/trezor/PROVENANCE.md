@@ -21,7 +21,24 @@ The brief's author must not write the codec.
 
 ## Implementation sessions
 
-None yet. Each entry records the date, commit, tool, exact model, session ID and everything the session was given to read.
+Each entry records the date, commit, tool, exact model, session ID and everything the session was given to read.
+
+### 1. First version of `crates/aegis-trezor`
+
+| | |
+| --- | --- |
+| Date | 23 December 2026 |
+| Starting commit | `6fb7e43` on `main`, brought up to `36f4056` for the amended brief. The work is the commits of the pull request that adds this entry. |
+| Tool and model | Claude Code (Claude Opus 5.6) |
+| Session | `session_012Ev8jssNd9t2XjY6m8UHF5`, a fresh session that did not write the brief |
+
+**Read:** the brief and this record; `one.json`, `fixture.json` and `three.json`, decoded with a throwaway script written from the brief; the [regtest harness README](../payments/experiments/regtest/README.md); parts of the [phone-verifier specification](../phone-verifier.md) and the [roadmap](../roadmap.md); `AGENTS.md`, `CONSTITUTION.md`, parts of `LESSONS.md` and its entries, and one repository skill; source and tests of `aegis-check`; the README of `aegis-qr`; and the project's private notes on working rules.
+
+**Not opened or searched for:** Trezor's source code, `.proto` files, `trezorlib`, or any library or article that reproduces them; this repository's `wire.py`, `adapter.py` and `emulator.py`; and the harness's own provenance record.
+
+**Seen without asking.** Two private project notes that this session was told not to read were put into its context automatically, after it had read the brief and before it wrote any code. One is the plan for Trezor support in version 1: product decisions, which models use which protocol, firmware minimums, licence findings and the state of this work. The other describes an experiment with Aegis code inside Trezor's firmware: results, memory sizes, and the numbers and names of three messages that experiment added itself. Neither quotes Trezor source or lists Trezor's message fields. Nothing in the crate comes from them.
+
+**What this cannot show.** The model's training data may include public Trezor code, and a session cannot inspect or rule that out. What can be checked is that each interface fact in the crate has a source in the brief. One was missing at first, the byte order of the master fingerprint. The session asked for it, wrote a guess marked as an assumption, and settled it from the amended brief (`36f4056`), not from a message.
 
 ## Third-party crates considered
 
