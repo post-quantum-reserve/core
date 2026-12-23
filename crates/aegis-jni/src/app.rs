@@ -17,6 +17,7 @@ use aegis_check::bip32::{Enrollment, Xpub};
 use aegis_check::psbt::{decode, DecodeResult};
 use aegis_check::relay::rebuild_bytes;
 use aegis_qr::account::{AccountProgress, AccountScanner, AccountScript, EnrolledAccount};
+use aegis_qr::bbqr::{is_bbqr, BbqrDecoder, BbqrError};
 use aegis_qr::ur::UrEncoder;
 use aegis_qr::MAX_MESSAGE_LEN;
 use aegis_check::rules::{
@@ -72,6 +73,7 @@ pub struct App {
     pub backup: Option<BackupRecord>,
     /// The spare signer's account QR, as far as it has been scanned.
     backup_scan: AccountScanner,
+    backup_text: BbqrDecoder,
     /// The config exactly as last written, and its bytes. A write whose config
     /// equals this one with its due loosenings applied keeps these bytes, so
     /// settling a loosening on time never counts as an owner write.
@@ -202,11 +204,18 @@ pub fn parse_descriptor(d: &str, network: Network) -> R<Enrollment> {
     Ok(e)
 }
 
-/// Read a single-key account descriptor of any script type and network, as
-/// [`parse_descriptor`] and as a restored signer may show it (§4.5). Its
-/// script type, path and network are not judged here.
-fn read_descriptor(d: &str) -> R<Enrollment> {
-    let d = d.trim();
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tail {
+    Bare,
+    Multipath,
+    Receive,
+    Change,
+}
+
+fn read_descriptor_tail(d: &str) -> R<(Enrollment, Tail)> {
+    if d.contains(['\n', '\r']) {
+        return Err("A descriptor must be one line.".into());
+    }
     // BIP 380: a `#checksum` is optional, but one that is present must match.
     let d = match d.rsplit_once('#') {
         Some((body, sum)) => {
@@ -235,10 +244,15 @@ fn read_descriptor(d: &str) -> R<Enrollment> {
         .strip_prefix('[')
         .ok_or("The descriptor needs its key origin: [fingerprint/path].")?;
     let (origin, key) = inner.split_once(']').ok_or("Unclosed key origin.")?;
-    let key = ["/<0;1>/*", "/0/*"]
-        .iter()
-        .find_map(|s| key.strip_suffix(s))
-        .unwrap_or(key);
+    let (key, tail) = if let Some(k) = key.strip_suffix("/<0;1>/*") {
+        (k, Tail::Multipath)
+    } else if let Some(k) = key.strip_suffix("/0/*") {
+        (k, Tail::Receive)
+    } else if let Some(k) = key.strip_suffix("/1/*") {
+        (k, Tail::Change)
+    } else {
+        (key, Tail::Bare)
+    };
     let mut parts = origin.split('/');
     let fp = codec::unhex(parts.next().unwrap_or(""))?;
     let fingerprint: [u8; 4] = fp
@@ -257,12 +271,55 @@ fn read_descriptor(d: &str) -> R<Enrollment> {
         path.push(n + H);
     }
     let xpub = Xpub::parse(key).map_err(|e| format!("Bad extended key: {e:?}"))?;
-    Ok(Enrollment {
-        kind,
-        xpub,
-        fingerprint,
-        account_path: path,
-    })
+    Ok((
+        Enrollment {
+            kind,
+            xpub,
+            fingerprint,
+            account_path: path,
+        },
+        tail,
+    ))
+}
+
+/// Read a single-key account descriptor of any script type and network, as
+/// [`parse_descriptor`] and as a restored signer may show it (§4.5). Its
+/// script type, path and network are not judged here.
+fn read_descriptor(d: &str) -> R<Enrollment> {
+    let (e, tail) = read_descriptor_tail(d.trim())?;
+    if tail == Tail::Change {
+        return Err("A change-only descriptor does not name the receive branch.".into());
+    }
+    Ok(e)
+}
+
+/// Read descriptor text from a backup check QR or BBQr `U` series: either one
+/// line, or separate `/0/*` and `/1/*` lines naming the same account.
+fn read_backup_text(text: &str) -> R<Vec<Enrollment>> {
+    let stripped = text
+        .strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+        .unwrap_or(text);
+    let e = if let Some((first, second)) = stripped.split_once('\n') {
+        let first = first.strip_suffix('\r').unwrap_or(first);
+        let (a, ta) = read_descriptor_tail(first)?;
+        let (b, tb) = read_descriptor_tail(second)?;
+        if !matches!((ta, tb), (Tail::Receive, Tail::Change) | (Tail::Change, Tail::Receive)) {
+            return Err("Two-line export must have one /0/* line and one /1/* line.".into());
+        }
+        if a != b {
+            return Err("Receive and change lines do not name the same account.".into());
+        }
+        a
+    } else {
+        read_descriptor(text)?
+    };
+    // Wallets write a master fingerprint they do not know as zeros. As in a
+    // UR, that is a missing one, not a different one.
+    if e.fingerprint == [0, 0, 0, 0] {
+        return Err("No master fingerprint.".into());
+    }
+    Ok(vec![e])
 }
 
 /// Every account in a signer's export, supported by version 1 or not, so a
@@ -471,6 +528,7 @@ impl App {
             extras,
             backup,
             backup_scan: AccountScanner::new(),
+            backup_text: BbqrDecoder::for_text(),
             saved,
             saved_bytes,
         })
@@ -632,7 +690,7 @@ impl App {
         // A backup check, or a scan for one, is about the account it was
         // started for.
         self.backup = None;
-        self.backup_scan.reset();
+        self.backup_reset();
         let extras = self.extras.clone();
         match self.rewrite(sink, extras) {
             Ok(()) => json!({"result": "ok"}),
@@ -649,6 +707,7 @@ impl App {
     /// a pass nor a fail, and records nothing.
     pub fn backup_reset(&mut self) {
         self.backup_scan.reset();
+        self.backup_text = BbqrDecoder::for_text();
     }
 
     /// Feed one QR frame of the account that the owner's spare signer shows
@@ -658,9 +717,9 @@ impl App {
     /// "passed", "differences", "advice", "saved"}`. A result is given even
     /// when its record cannot be saved.
     ///
-    /// It reads the account forms of §4.1: a UR account export, in one or many
-    /// frames, or an output descriptor as text. A descriptor in BBQr, or
-    /// one split into receive and change lines, is not read yet (#388). A seed, a private key or recovery words are refused,
+    /// It reads a UR account export in one or many frames, or descriptor text
+    /// (one line, or separate `/0/*` and `/1/*` lines) from a plain QR or a
+    /// BBQr `U` series. A seed, a private key or recovery words are refused,
     /// and nothing scanned is repeated in an error.
     pub fn backup_frame<S: Sink>(&mut self, sink: &mut S, frame: &str, now: u64) -> Value {
         let error = |e: String| json!({"state": "error", "error": e});
@@ -668,28 +727,55 @@ impl App {
             return error("Enroll an account first.".into());
         };
         const UNREAD: &str = "Aegis could not read an account from this code";
-        let is_ur = frame.trim().get(..3).is_some_and(|p| p.eq_ignore_ascii_case("ur:"));
+        let trimmed = frame.trim();
+        let is_ur = trimmed.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("ur:"));
         let restored = if is_ur {
+            self.backup_text = BbqrDecoder::for_text();
             match self.backup_scan.receive(frame) {
                 Ok(AccountProgress::Incomplete { received, expected }) => {
                     return json!({"state": "incomplete", "received": received, "expected": expected});
                 }
-                Ok(AccountProgress::Complete(a)) => restored_accounts(&a),
+                Ok(AccountProgress::Complete(a)) => {
+                    self.backup_scan.reset();
+                    restored_accounts(&a)
+                }
                 Err(e) => return error(format!("{UNREAD} ({e:?}).")),
             }
+        } else if is_bbqr(trimmed) {
+            self.backup_scan.reset();
+            match self.backup_text.receive(trimmed) {
+                Ok(()) => match self.backup_text.result() {
+                    None => {
+                        let (received, expected) = match self.backup_text.progress() {
+                            Some((r, e)) => (r, Some(e)),
+                            None => (0, None),
+                        };
+                        return json!({"state": "incomplete", "received": received, "expected": expected});
+                    }
+                    Some((_, bytes)) => {
+                        let bytes = bytes.clone();
+                        self.backup_text = BbqrDecoder::for_text();
+                        core::str::from_utf8(&bytes)
+                            .map_err(|_| "Not UTF-8.".into())
+                            .and_then(read_backup_text)
+                    }
+                },
+                Err(e) => {
+                    if e == BbqrError::Mismatch {
+                        self.backup_text = BbqrDecoder::for_text();
+                    }
+                    return error(format!("{UNREAD} ({e:?})."));
+                }
+            }
         } else {
-            // Wallets write a master fingerprint they do not know as zeros. As
-            // in a UR, that is a missing one, not a different one.
-            read_descriptor(frame).and_then(|e| match e.fingerprint {
-                [0, 0, 0, 0] => Err("No master fingerprint.".into()),
-                _ => Ok(vec![e]),
-            })
+            self.backup_reset();
+            read_backup_text(frame)
         };
         let Ok(restored) = restored else {
             return error(format!("{UNREAD}."));
         };
         // The next frame starts a new check.
-        self.backup_scan.reset();
+        self.backup_reset();
         let n = self.network();
         let differences = match compare(n, &enrolled, &restored) {
             Ok(Outcome::Pass) => Vec::new(),
