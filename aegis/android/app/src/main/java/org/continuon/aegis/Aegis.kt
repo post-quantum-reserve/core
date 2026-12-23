@@ -232,6 +232,14 @@ object Aegis {
     @Synchronized
     fun receive(): JSONObject = ledger { h, s -> Native.appReceive(h, s, chain.get() ?: "", now()) }
 
+    /** The coins behind already public keys (§4.6). */
+    @Synchronized
+    fun exposure(): JSONObject {
+        if (!ready()) return hold(RECOVERY)
+        val c = chain.get() ?: return JSONObject().put("result", "error").put("error", "Sync the chain first, on the Chain and server screen.")
+        return JSONObject(Native.appExposure(handle, c, now()))
+    }
+
     /** Forget a half-finished backup-check scan (§4.5). */
     @Synchronized
     fun backupReset() {
@@ -242,8 +250,22 @@ object Aegis {
     @Synchronized
     fun backupFrame(frame: String): JSONObject {
         val r = ledger { h, s -> Native.appBackupFrame(h, s, frame, now()) }
-        return if (r.has("state")) r else r.put("state", "error")
+        if (!r.has("state")) return r.put("state", "error")
+        if (r.getString("state") != "complete") return r
+        // A write can land although it was reported as failed: ask the store.
+        val v = view()
+        val b = v.optJSONObject("backup")
+        val kept = b != null && b.getLong("at") == r.getLong("at") && b.getBoolean("passed") == r.getBoolean("passed")
+        r.put("saved", r.getBoolean("saved") || kept)
+        unsaved = if (r.getBoolean("saved")) null else r to v.optString("enroll")
+        return r
     }
+
+    /** The last backup check of the enrolled account, if it could not be
+     * saved: the stored record is then an older one. Lost with the process. */
+    @Synchronized
+    fun unsavedCheck(): JSONObject? = unsaved?.takeIf { it.second == view().optString("enroll") }?.first
+    private var unsaved: Pair<JSONObject, String>? = null
 
     @Synchronized
     fun recoveryCard(): JSONObject =

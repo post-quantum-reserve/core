@@ -550,6 +550,22 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appReceive<'l>(
     })
 }
 
+/// The coins behind already public keys (§4.6). Changes nothing.
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_appExposure<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    chain: JString<'l>,
+    now: jlong,
+) -> jstring {
+    let c = take!(env, jstr(&mut env, &chain));
+    with_app(&mut env, h, |a, _| match a.chain(&c, now as u64) {
+        Ok(c) => a.exposure(&c, now as u64),
+        Err(e) => err(e),
+    })
+}
+
 /// Drop a half-finished backup-check scan (§4.5).
 #[no_mangle]
 pub extern "system" fn Java_org_continuon_aegis_Native_appBackupReset<'l>(

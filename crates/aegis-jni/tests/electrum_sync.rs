@@ -219,9 +219,12 @@ fn a_snapshot_is_bound_to_its_account_and_window() {
     }
     // A snapshot of an older build did not record unconfirmed payments, so it
     // is stale until the next sync (§4.4). An import may leave the field out.
+    // Neither has the wallet's history, which would then not match.
     a.state.window = PerChain { external: 5, internal: 5 };
     let mut old = r["chain"].clone();
     old.as_object_mut().unwrap().remove("unconfirmed");
+    assert!(a.chain(&old.to_string(), now(&f)).is_err());
+    old.as_object_mut().unwrap().remove("wallet");
     assert_eq!(a.chain(&old.to_string(), now(&f)).unwrap().chain.synced_at, 0);
     old.as_object_mut().unwrap().remove("origin");
     assert_eq!(a.chain(&old.to_string(), now(&f)).unwrap().chain.synced_at, now(&f));
@@ -342,6 +345,28 @@ fn receive_skips_paid_addresses_and_a_lying_server_can_only_withhold_them() {
     assert_eq!((&r["index"], &r["given_before"]), (&json!(1), &json!(true)));
 }
 
+/// §4.6 over a real sync, worked by hand from gen_regtest.py's history of
+/// server A. Confirmed: 100,000 to external 0, spent at height 9 with 39,000
+/// change to internal 0; 200,000 to 2, 300,000 to 6 and 800,000 to 3, never
+/// spent. Unconfirmed: 400,000 to external 11 and 700,000 to internal 1.
+#[test]
+fn exposed_keys_after_a_sync_match_the_hand_worked_history() {
+    let f = fixture();
+    let mut a = app(Network::Regtest);
+    let t = now(&f);
+    let r = sync(&mut Fake::new(&f, "A"), &plan(&a), &settings(), None, t);
+    let c = a.chain(&r["chain"].to_string(), t).unwrap();
+    let v = a.exposure(&c, t);
+    assert_eq!(v["exposed"], json!({"confirmed": "0", "leaving": "0", "arriving": "0"}), "{v}");
+    assert_eq!(v["hidden"], json!({"confirmed": "1339000", "leaving": "0", "arriving": "1100000"}));
+    assert_eq!((&v["kind"], &v["old"], &v["addresses"]), (&json!("p2wpkh"), &json!(false), &json!([])));
+    assert_eq!(a.exposure(&c, t + 86_401)["old"], json!(true));
+    // Only external 0 was spent from. The sync's record says so for good.
+    assert!(a.public_keys.is_empty());
+    assert_eq!(a.observe_chain(&mut Yes, &c, t)["result"], "ok");
+    assert_eq!(a.public_keys, [receive(0)]);
+}
+
 #[test]
 fn made_up_unconfirmed_transactions_cannot_fill_the_phone() {
     let f = fixture();
@@ -350,10 +375,21 @@ fn made_up_unconfirmed_transactions_cannot_fill_the_phone() {
     let clean = run(&mut serving(&f, &[]), None);
     assert_eq!(clean["result"], "ok");
     assert_eq!(clean["chain"]["unconfirmed"], json!([]));
-    // Kept, but left out of the snapshot, up to the limit exactly.
-    let mut l = serving(&f, &filling(0, &receive(0), MAX_TX_DATA));
+    // Kept, but left out of what the checks read, up to the limit exactly.
+    let made_up = filling(0, &receive(0), MAX_TX_DATA);
+    let mut l = serving(&f, &made_up);
     let mut r = run(&mut l, None);
-    // All that reaches it is that receive address 0 has a payment (§4.4).
+    // The snapshot's own limit holds without refusing them, and they are only
+    // in the wallet's history (§4.6).
+    assert!(r["chain"].to_string().len() < MAX_SNAPSHOT);
+    let mut got: Vec<String> = r["chain"]["wallet"]["pending"].as_array().unwrap().iter().map(|t| t.as_str().unwrap().into()).collect();
+    let mut want: Vec<String> = made_up.iter().map(|t| hex(&t.serialize_no_witness())).collect();
+    got.sort();
+    want.sort();
+    assert!(got == want);
+    assert_eq!(r["chain"]["wallet"]["paths"], json!([[0, 0]]));
+    r["chain"]["wallet"] = clean["chain"]["wallet"].clone();
+    // All else that reaches it is that receive address 0 has a payment (§4.4).
     assert_eq!(r["chain"]["unconfirmed"], scripts(&[(Chain::External, 0)]), "{}", r["error"]);
     r["chain"]["unconfirmed"] = json!([]);
     assert_eq!(r["chain"], clean["chain"]);

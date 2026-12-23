@@ -60,6 +60,7 @@ object Native {
     @JvmStatic external fun appSetRule(h: Long, sink: Sink, setting: String, now: Long, chain: String): String
     /** Each call may use up an address (§4.4): call it only when the owner asks for one. */
     @JvmStatic external fun appReceive(h: Long, sink: Sink, chain: String, now: Long): String
+    @JvmStatic external fun appExposure(h: Long, chain: String, now: Long): String
     @JvmStatic external fun appBackupReset(h: Long): String
     @JvmStatic external fun appBackupFrame(h: Long, sink: Sink, frame: String, now: Long): String
     @JvmStatic external fun appRecoveryCard(h: Long): String
