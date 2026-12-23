@@ -52,6 +52,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        shown = this
         // Keep the summary and the signing QR out of screenshots and the
         // recent-apps thumbnail.
         window.setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE)
@@ -107,6 +108,7 @@ class MainActivity : Activity() {
     override fun onDestroy() {
         stopMedia()
         if (isFinishing) TrezorDesk.close()
+        if (shown === this) shown = null
         super.onDestroy()
     }
 
@@ -237,16 +239,17 @@ class MainActivity : Activity() {
     /**
      * Ask for the owner's biometric or device credential. With [signer] the
      * prompt unlocks that Signature for exactly one config write; without it
-     * the prompt only checks presence (releasing a hold, §5.6).
+     * the prompt only checks presence (releasing a hold, §5.6). The prompt
+     * outlives a turned phone, so [ok] runs on the activity on screen then.
      */
-    private fun authenticate(title: String, signer: Signature?, ok: (Signature?) -> Unit) {
+    private fun authenticate(title: String, signer: Signature?, ok: MainActivity.(Signature?) -> Unit) {
         val p = BiometricPrompt.Builder(this)
             .setTitle(title)
             .setAllowedAuthenticators(BIOMETRIC_STRONG or DEVICE_CREDENTIAL)
             .build()
         val cb = object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(r: BiometricPrompt.AuthenticationResult) {
-                ok(r.cryptoObject?.signature)
+                (shown ?: this@MainActivity).ok(r.cryptoObject?.signature)
             }
 
             override fun onAuthenticationError(code: Int, msg: CharSequence) {
@@ -261,7 +264,7 @@ class MainActivity : Activity() {
     }
 
     /** Run a config write behind a fresh authentication. */
-    internal fun withAuth(title: String, op: (Long, Native.Sink) -> String, done: (JSONObject) -> Unit) {
+    internal fun withAuth(title: String, op: (Long, Native.Sink) -> String, done: MainActivity.(JSONObject) -> Unit) {
         val signer = try {
             Aegis.signer()
         } catch (e: Exception) {
@@ -1079,6 +1082,8 @@ class MainActivity : Activity() {
     }
 
     companion object {
+        /** The activity the owner sees: a new one after the phone is turned. */
+        private var shown: MainActivity? = null
         private const val TAMPERING = "Do not approve this payment on the signer. Treat the computer as compromised."
         private val CHECKPOINT = Regex("[0-9]{1,9}:[0-9a-f]{64}")
         /** Sync again before a check when the data is older than this (§5.5

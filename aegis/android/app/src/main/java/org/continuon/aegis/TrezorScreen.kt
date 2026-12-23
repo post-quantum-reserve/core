@@ -3,6 +3,7 @@ package org.continuon.aegis
 import android.hardware.usb.UsbDevice
 import android.os.Handler
 import android.os.Looper
+import android.view.View
 import org.json.JSONObject
 import java.io.IOException
 
@@ -129,7 +130,10 @@ private fun MainActivity.drawTrezor() {
         }
         when (s.phase) {
             TrezorRun.Phase.WORKING -> text("Waiting for the Trezor…")
-            TrezorRun.Phase.LOOK -> text("Follow the Trezor's screen.", bold = true)
+            TrezorRun.Phase.LOOK -> {
+                text("Follow the Trezor's screen.", bold = true)
+                if (s.address != null) text("Compare the address there with this one now, group by group, before you confirm on the Trezor.")
+            }
             TrezorRun.Phase.PASSPHRASE -> text("Enter your passphrase on the Trezor, never on a phone or a computer.", bold = true)
             TrezorRun.Phase.COMPARE -> {
                 text("Next, the Trezor shows the same address on its own screen. Compare every group.")
@@ -137,20 +141,23 @@ private fun MainActivity.drawTrezor() {
             }
             TrezorRun.Phase.ASK -> {
                 text("Did the Trezor's screen show exactly this address?", bold = true)
-                button("Yes, the same address") { r.screensMatched(true) }
+                // Yes must not be where "Show it on the Trezor" was: a double tap could answer.
                 button("No, or I did not see it") { r.screensMatched(false) }
+                button("Yes, the same address") { r.screensMatched(true) }
             }
             TrezorRun.Phase.STOPPING -> text("${s.stopping} Waiting for the Trezor to stop…")
             TrezorRun.Phase.ENROLLED -> confirmed(this@drawTrezor, r, s)
             TrezorRun.Phase.ENDED -> failed(this@drawTrezor, s.end!!)
         }
+        // The owner is reading the other screen.
+        if (!s.over) add(View(this@drawTrezor).apply { keepScreenOn = true }, 1)
         if (!s.over && s.phase != TrezorRun.Phase.STOPPING) button("Cancel") { r.cancel() }
     }
 }
 
 private fun Ui.confirmed(a: MainActivity, r: TrezorRun, s: TrezorRun.State) {
     val e = s.enrolled!!
-    text("The two screens match", bold = true, color = Ui.GREEN)
+    text("You confirmed that both screens show the same address", bold = true, color = Ui.GREEN)
     text("${e.getString("kind").uppercase()} on ${e.getString("network")}, account ${e.getString("path")}, master fingerprint ${e.getString("fingerprint")}", size = 13f)
     when {
         s.device?.isNull("passphrase") != false -> text("The Trezor did not say whether it uses a passphrase. If you entered one, only that passphrase opens this wallet.", color = Ui.AMBER)
@@ -160,7 +167,8 @@ private fun Ui.confirmed(a: MainActivity, r: TrezorRun, s: TrezorRun.State) {
     text("Nothing is stored yet.")
     a.run {
         button("Save this account (needs unlock)") {
-            withAuth("Enroll account", { h, sink -> r.save { Native.trezorSave(it, h, sink, Aegis.now()) } }) { v ->
+            withAuth("Enroll account", { h, sink -> r.save { Native.trezorSave(it, h, sink, Aegis.now()) }
+                ?: """{"result": "error", "error": "This account is no longer waiting to be saved."}""" }) { v ->
                 if (v.optString("result") == "ok") {
                     TrezorDesk.close()
                     resetHome()

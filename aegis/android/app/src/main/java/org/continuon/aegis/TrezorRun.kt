@@ -29,6 +29,8 @@ class TrezorRun(
     private val pipe: TrezorPipe,
     /** Milliseconds the device has for an answer it can give without the owner. */
     private val patience: Long = 10_000,
+    /** Milliseconds after ASK in which a Yes does not count: nobody has read the question yet. */
+    private val settle: Long = 1_000,
     /** Starts the session on its handle, and answers with the first step. */
     private val begin: (Long) -> String,
 ) {
@@ -154,6 +156,9 @@ class TrezorRun(
 
     private var begun = false
 
+    @Volatile
+    private var askedAt = 0L
+
     private fun act(e: JSONObject) {
         val s = state
         state = when (e.getString("type")) {
@@ -162,7 +167,7 @@ class TrezorRun(
             "look" -> s.copy(phase = Phase.LOOK)
             "passphrase" -> s.copy(phase = Phase.PASSPHRASE)
             "compare" -> s.copy(phase = Phase.COMPARE, address = e.getString("address_grouped"), grouped = e.getBoolean("device_groups"))
-            "ask" -> s.copy(phase = Phase.ASK)
+            "ask" -> s.copy(phase = Phase.ASK).also { askedAt = System.nanoTime() }
             "stopping" -> s.copy(phase = Phase.STOPPING, stopping = e.getString("message"))
             "enrolled" -> s.copy(phase = Phase.ENROLLED, address = null, enrolled = e)
             "ended" -> s.copy(phase = Phase.ENDED, address = null, end = e)
@@ -185,8 +190,11 @@ class TrezorRun(
     /** The address of COMPARE is on this phone's screen: show it on the Trezor. */
     fun addressOnScreen() = ask(Native::trezorAddressOnScreen)
 
-    /** The owner's own comparison, after ASK. */
-    fun screensMatched(yes: Boolean) = ask { Native.trezorScreensMatched(it, yes) }
+    /** The owner's own comparison, after ASK. A Yes that comes at once is dropped. */
+    fun screensMatched(yes: Boolean) {
+        if (yes && System.nanoTime() - askedAt < settle * 1_000_000) return
+        ask { Native.trezorScreensMatched(it, yes) }
+    }
 
     fun cancel() = ask(Native::trezorCancel)
 
@@ -199,10 +207,10 @@ class TrezorRun(
         gone = true
     }
 
-    /** Run [op] on the finished session's handle, to store the account. */
-    fun <T> save(op: (Long) -> T): T = synchronized(lock) {
-        check(state.phase == Phase.ENROLLED && !closed) { "no confirmed account" }
-        op(handle)
+    /** Run [op] on the finished session's handle, to store the account. Null
+     * if there is none to store, as after an earlier save. */
+    fun <T> save(op: (Long) -> T): T? = synchronized(lock) {
+        if (state.phase == Phase.ENROLLED && !closed) op(handle) else null
     }
 
     /** Done with the session. One that still runs is cancelled first. */

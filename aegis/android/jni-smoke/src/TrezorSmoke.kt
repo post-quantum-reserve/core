@@ -19,8 +19,8 @@ private val honest: SoftTrezor.(Int, ByteArray) -> Unit = { type, body ->
     }
 }
 
-private class Session(val device: SoftTrezor, patience: Long = 10_000) {
-    val run = TrezorRun(device, patience) { Native.trezorEnroll(it, "regtest", "p2wpkh", 0) }
+private class Session(val device: SoftTrezor, patience: Long = 10_000, settle: Long = 0) {
+    val run = TrezorRun(device, patience, settle) { Native.trezorEnroll(it, "regtest", "p2wpkh", 0) }
     init { run.start {} }
 
     /** Wait for this phase, or fail after five seconds. */
@@ -51,7 +51,7 @@ fun trezorSmoke() {
     check(st.address == GROUPED && st.grouped, "the phone's own address: ${st.address}")
     Thread.sleep(250)
     check(s.device.got == listOf(0, 11, 29), "the Trezor shows nothing before the phone does: ${s.device.got}")
-    check(runCatching { s.run.save { } }.isFailure, "nothing to save yet")
+    check(s.run.save { } == null, "nothing to save yet")
     s.run.addressOnScreen()
     s.run.addressOnScreen() // a second tap
     st = s.until(Phase.ASK)
@@ -61,16 +61,22 @@ fun trezorSmoke() {
     st = s.until(Phase.ENROLLED)
     check(st.enrolled!!.getString("path") == "m/84'/1'/0'" && s.device.got == listOf(0, 11, 29, 29, 27), "enrolled")
     val h = Native.appOpen(null, null)
-    val save = { sink: Mem -> JSONObject(s.run.save { Native.trezorSave(it, h, sink, 1_800_000_000) }) }
+    val save = { sink: Mem -> JSONObject(s.run.save { Native.trezorSave(it, h, sink, 1_800_000_000) }!!) }
     check(save(Mem(false)).getString("result") == "error", "not stored without the owner's unlock")
     check(save(Mem(true)).getString("result") == "ok", "stored after it")
     check(JSONObject(Native.appView(h, 1_800_000_000, 0)).getJSONObject("enroll").getString("receive0") == GROUPED, "the app holds the account")
     Native.appFree(h)
     s.run.close()
     s.run.close()
-    check(runCatching { s.run.save { } }.isFailure, "closed")
+    check(s.run.save { } == null, "closed")
 
-    s = Session(SoftTrezor(honest))
+    // A device that answers at once: a double tap must not say Yes.
+    s = Session(SoftTrezor { t, b -> if (t == 29) address() else honest(t, b) }, settle = 600)
+    s.until(Phase.COMPARE); s.run.addressOnScreen(); s.until(Phase.ASK); s.run.screensMatched(true); Thread.sleep(250)
+    check(s.run.state.phase == Phase.ASK, "a Yes at once is not an answer")
+    Thread.sleep(500); s.run.screensMatched(true); s.until(Phase.ENROLLED); s.run.close()
+
+    s = Session(SoftTrezor(honest), settle = 60_000)
     s.until(Phase.COMPARE); s.run.addressOnScreen(); s.until(Phase.ASK); s.run.screensMatched(false)
     s.ended("address_differs", "a No")
 

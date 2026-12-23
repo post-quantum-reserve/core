@@ -51,7 +51,7 @@ This is not a change to `crates/aegis-trezor`. It is the code around it: `crates
 | Tool and model | Claude Code (Claude Opus 5.6) |
 | Session | `session_012Ev8jv6d9Cre91yDsdPCeY`, a fresh session that wrote neither the brief nor the crate |
 
-**Read:** the brief and this record; `aegis-trezor`, its tests and README; the phone-verifier specification and the roadmap; the app, its bridge and their tests; Android's own documentation of its USB host API; and the project's private notes on working rules.
+**Read:** the brief and this record; `aegis-trezor`, its tests and README; the phone-verifier specification and the roadmap; the app, its bridge and their tests; Android's own documentation of its USB host API; one [review](https://github.com/post-quantum-reserve/core/pull/445#pullrequestreview-6473692047) of #445, before the commit that answers it; and the project's private notes on working rules.
 
 **Not opened or searched for:** Trezor's source code, `.proto` files or `trezorlib`; this repository's `wire.py`, `adapter.py` and `emulator.py`.
 

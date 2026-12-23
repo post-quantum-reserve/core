@@ -337,7 +337,7 @@ fn refused(d: &DeviceRefusal) -> String {
     let s = match d {
         DeviceRefusal::UnknownModel => "This Trezor model is not supported.",
         DeviceRefusal::Bootloader => {
-            "The Trezor is in bootloader mode. Unplug it and connect it again without pressing a button."
+            "The Trezor is in bootloader mode. Unplug it and connect it again."
         }
         DeviceRefusal::NotSetUp => "This Trezor has no wallet yet. Set it up first.",
         DeviceRefusal::FirmwareTooOld(m, f) => {
