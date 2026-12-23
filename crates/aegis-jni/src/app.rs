@@ -523,23 +523,19 @@ fn decoded(bytes: &[u8]) -> Result<Psbt, Value> {
 
 /// Replace the findings that only say that another payment approved here used
 /// this one's change address (§5.3): that is no sign of a bad computer. The
-/// rules count that change as leaving the wallet, so the total and the caps are
-/// shown as they would be with the change still the owner's.
+/// rest is shown as it would be with that change still the owner's.
 fn explain_shared_change(mut v: Value, ctx: &aegis_check::rules::Context, p: &Psbt, fs: &[Finding], n: Network) -> Value {
-    let rest: Vec<_> = fs.iter().filter(|f| !is_shared_change(ctx, p, f)).collect();
-    if rest.len() == fs.len() {
+    if !fs.iter().any(|f| is_shared_change(ctx, p, f)) {
         return v;
     }
     let taken = |s: &Bytes| is_shared_change(ctx, p, &Finding::UnknownOutput(s.clone()));
     let mut unused = ctx.clone();
     unused.chain.used.retain(|s| !taken(s));
     let own = summarize(&unused, p, n);
-    let cap = |f: &Finding| matches!(f, Finding::PaymentCapExceeded(_) | Finding::DayCapExceeded(_) | Finding::MonthCapExceeded(_));
     v["shared_change"] = json!(true);
-    v["tampering"] = json!(rest.iter().any(|f| f.is_tampering()));
+    v["tampering"] = json!(own.findings.iter().any(Finding::is_tampering));
     v["findings"] = core::iter::once(describe::CHANGE_USED_BY_ANOTHER.to_string())
-        .chain(rest.iter().filter(|f| !cap(f)).map(|f| describe::finding(f, n)))
-        .chain(own.findings.iter().filter(|f| cap(f)).map(|f| describe::finding(f, n)))
+        .chain(own.findings.iter().map(|f| describe::finding(f, n)))
         .collect();
     if let Some(outs) = v["outputs"].as_array_mut() {
         for (o, x) in outs.iter_mut().zip(&p.outputs) {
@@ -1119,6 +1115,9 @@ impl App {
         if st.spent.contains(&p.txid) || st.approval(&p.txid).is_some_and(|a| a.status.settled()) {
             return hold("This payment is already settled or invalidated on chain. It cannot be confirmed again.");
         }
+        if let Some(why) = st.already_on_chain(&chain.spends, &p.txid, typed.as_ref()) {
+            return hold(why);
+        }
         let s = summarize(&ctx, &p, self.network());
         let relay_error = (s.decision == Decision::Matched)
             .then(|| signing_qr(&ctx, psbt, &chain.txs).err())
@@ -1619,6 +1618,9 @@ impl App {
             Ok(e) => e,
             Err(e) => return hold(&e),
         };
+        if let Some(why) = self.state.already_on_chain(&chain.spends, &p.txid, ext.intended.as_ref()) {
+            return hold(why);
+        }
         let ctx = self.state.context(ext.clone(), &p);
         let s = summarize(&ctx, &p, n);
         let mut extras = self.extras.clone();

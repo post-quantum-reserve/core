@@ -888,6 +888,32 @@ impl State {
         self.commit(store, next)
     }
 
+    /// What to tell the owner when the approved payment `txid` is itself in a
+    /// block, by `spends` as in [`State::observe_spends`]. Its own change then
+    /// counts as used and the rules would read it as an unknown output,
+    /// although nothing is wrong; it is settled only at
+    /// [`RELEASE_CONFIRMATIONS`]. `None` when another instruction than the
+    /// recorded one is `typed` now: the rules must refuse that. Not in Lean: it
+    /// only replaces a decision by a HOLD.
+    pub fn already_on_chain(
+        &self,
+        spends: &[(OutPoint, Txid, u64)],
+        txid: &Txid,
+        typed: Option<&Intended>,
+    ) -> Option<&'static str> {
+        let a = self.approval(txid)?;
+        if typed.is_some_and(|t| a.intended.as_ref() != Some(t))
+            || !spends.iter().any(|(_, by, _)| by == txid)
+        {
+            return None;
+        }
+        Some(if a.status == Status::Held {
+            "This payment is already on chain, although it is still on hold here. Aegis never showed it to your signer, so it was signed another way."
+        } else {
+            "This payment is already on chain. There is nothing left to sign or confirm."
+        })
+    }
+
     /// Record spends of approved inputs from the chain source: `(outpoint,
     /// spending txid, confirmations)`. A spend by a different transaction with
     /// at least [`RELEASE_CONFIRMATIONS`] voids the approval and releases its
