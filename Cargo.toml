@@ -5,6 +5,7 @@ members = [
     "crates/pq-bench",
     "crates/crypto-diff",
     "crates/adversary-sim",
+    "crates/node",
     "crates/aegis-check",
     "crates/aegis-chain",
     "crates/aegis-qr",
