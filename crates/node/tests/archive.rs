@@ -6,6 +6,7 @@ use common::{Cut, Fault, SimDisk, Skip, CUTS};
 use node::archive::{BlockArchive, Position, MAX_BLOCK_BYTES};
 use node::error::StoreError;
 use node::fs::{ArchiveFs, DirFs};
+use std::ops::Range;
 
 const GENESIS_ID: [u8; 32] = [7; 32];
 /// Small enough that the blocks of [`blocks`] fill several segments.
@@ -13,8 +14,8 @@ const SEGMENT_BYTES: u64 = 200;
 
 type Archive = BlockArchive<SimDisk>;
 
-fn open(disk: &SimDisk, durable_end: Option<Position>) -> Result<Archive, StoreError> {
-    BlockArchive::open(disk.clone(), GENESIS_ID, SEGMENT_BYTES, durable_end)
+fn open(disk: &SimDisk, durable: Option<Range<Position>>) -> Result<Archive, StoreError> {
+    BlockArchive::open(disk.clone(), GENESIS_ID, SEGMENT_BYTES, durable)
 }
 
 /// Distinct blocks of 1 to 96 bytes.
@@ -44,8 +45,8 @@ fn read_all<F: ArchiveFs>(archive: &BlockArchive<F>) -> Vec<Vec<u8>> {
 #[derive(Debug, Default)]
 struct Progress {
     acknowledged: Vec<Vec<u8>>,
-    /// End of the archive after the last acknowledged block.
-    end: Option<Position>,
+    /// The record of the last acknowledged block.
+    last: Option<Range<Position>>,
     in_flight: Option<Vec<u8>>,
 }
 
@@ -56,12 +57,13 @@ fn write_blocks(disk: &SimDisk) -> Progress {
         return progress;
     };
     for block in blocks() {
-        if archive.append(&block).is_err() {
+        let Ok(at) = archive.append(&block) else {
+            assert!(matches!(archive.append(b"x"), Err(StoreError::NeedsReopen)));
             progress.in_flight = Some(block);
             break;
-        }
+        };
         progress.acknowledged.push(block);
-        progress.end = Some(archive.end());
+        progress.last = Some(at..archive.end());
     }
     progress
 }
@@ -69,9 +71,9 @@ fn write_blocks(disk: &SimDisk) -> Progress {
 /// Checks a disk left by an interrupted [`write_blocks`]: every acknowledged block is there, at
 /// most the unfinished one follows, what is reported is durable, and appending works.
 fn check_recovery(disk: &SimDisk, progress: &Progress) -> Result<(), String> {
-    for durable_end in [None, progress.end] {
+    for durable in [None, progress.last.clone()] {
         let disk = disk.after_kill(Fault::Never);
-        let mut archive = open(&disk, durable_end).map_err(|e| format!("open: {e}"))?;
+        let mut archive = open(&disk, durable).map_err(|e| format!("open: {e}"))?;
         let found = try_read_all(&archive).map_err(|e| format!("read: {e}"))?;
         let mut with_last = progress.acknowledged.clone();
         with_last.extend(progress.in_flight.clone());
@@ -88,17 +90,18 @@ fn check_recovery(disk: &SimDisk, progress: &Progress) -> Result<(), String> {
             return Err("reported a block that was not durable".into());
         }
 
-        archive
+        let at = archive
             .append(b"after recovery")
             .map_err(|e| format!("append: {e}"))?;
-        let reopened = open(&disk, Some(archive.end())).map_err(|e| format!("reopen: {e}"))?;
+        let last = Some(at..archive.end());
+        let reopened = open(&disk, last.clone()).map_err(|e| format!("reopen: {e}"))?;
         let mut expected = found;
         expected.push(b"after recovery".to_vec());
         if try_read_all(&reopened).ok().as_ref() != Some(&expected) {
             return Err("wrong blocks after recovery and append".into());
         }
         let after = disk.after_power_cut(Cut::Nothing, false, Fault::Never);
-        let after = open(&after, Some(archive.end())).map_err(|e| format!("last open: {e}"))?;
+        let after = open(&after, last).map_err(|e| format!("last open: {e}"))?;
         if try_read_all(&after).ok() != Some(expected) {
             return Err("lost blocks in a power cut after recovery and append".into());
         }
@@ -155,7 +158,7 @@ fn survives_a_second_power_cut_during_recovery() {
         for cut in CUTS {
             for second in 0.. {
                 let recovering = disk.after_power_cut(cut, true, Fault::PowerOff(second));
-                let finished = open(&recovering, progress.end).is_ok();
+                let finished = open(&recovering, progress.last.clone()).is_ok();
                 for cut in CUTS {
                     let after = recovering.after_power_cut(cut, false, Fault::Never);
                     check_recovery(&after, &progress).unwrap();
@@ -206,7 +209,7 @@ fn recovers_from_an_io_error_during_recovery() {
                     None => disk.after_kill(fault),
                     Some(cut) => disk.after_power_cut(cut, true, fault),
                 };
-                let finished = open(&recovering, progress.end).is_ok();
+                let finished = open(&recovering, progress.last.clone()).is_ok();
                 check_recovery(&recovering, &progress).unwrap_or_else(|e| {
                     panic!("operation {first}, {cut:?}, recovery operation {second}: {e}")
                 });
@@ -329,7 +332,7 @@ fn check_every_damaged_byte(segment_bytes: u64) {
                 offset: offset as u64,
             };
 
-            let read = open(&disk_with(&damaged), Some(Position::START)).and_then(|archive| {
+            let read = open(&disk_with(&damaged), None).and_then(|archive| {
                 let blocks = try_read_all(&archive)?;
                 Ok((archive.end(), blocks))
             });
@@ -350,11 +353,12 @@ fn check_every_damaged_byte(segment_bytes: u64) {
         }
     }
 
-    // If the end was known to be durable, reading reports the last record too.
-    let mut damaged = files.clone();
-    *damaged.last_mut().unwrap().1.last_mut().unwrap() ^= 1;
-    let archive = open(&disk_with(&damaged), Some(end)).unwrap();
-    assert!(matches!(archive.read(last), Err(StoreError::Corrupt { at, .. }) if at == last));
+    // If the last record was known to be durable, damage to it is reported too.
+    for offset in last.offset..end.offset {
+        let mut damaged = files.clone();
+        damaged.last_mut().unwrap().1[offset as usize] ^= 0x10;
+        assert_refused(&damaged, Some(last..end));
+    }
 }
 
 /// A length outside the limits is an error even in the last record, because its header checksum
@@ -380,9 +384,9 @@ fn reports_impossible_lengths() {
 }
 
 /// Checks that `open` reports corruption and changes nothing.
-fn assert_refused(files: &[(String, Vec<u8>)], durable_end: Option<Position>) {
+fn assert_refused(files: &[(String, Vec<u8>)], durable: Option<Range<Position>>) {
     let disk = disk_with(files);
-    let opened = open(&disk, durable_end);
+    let opened = open(&disk, durable);
     assert!(
         matches!(opened, Err(StoreError::Corrupt { .. })),
         "{opened:?}"
@@ -397,21 +401,48 @@ fn reports_lost_data_before_the_durable_end() {
     for count in 1..=blocks().len() {
         let disk = SimDisk::new(Fault::Never);
         let mut archive = open(&disk, None).unwrap();
+        let mut last = Position::START;
         for block in &blocks()[..count] {
-            archive.append(block).unwrap();
+            last = archive.append(block).unwrap();
         }
-        let end = Some(archive.end());
+        let last = last..archive.end();
         let files: Vec<_> = disk.contents().into_iter().collect();
         for len in 0..files.last().unwrap().1.len() {
             let mut cut = files.clone();
             cut.last_mut().unwrap().1.truncate(len);
-            assert_refused(&cut, end);
+            assert_refused(&cut, Some(last.clone()));
         }
         for left in 0..files.len() {
-            assert_refused(&files[..left], end);
+            assert_refused(&files[..left], Some(last.clone()));
         }
-        open(&disk_with(&files), end).unwrap();
+        open(&disk_with(&files), Some(last)).unwrap();
     }
+}
+
+/// A range that is not exactly one record cannot come from this archive. Trusting its end could
+/// cut a good record off.
+#[test]
+fn refuses_a_durable_range_that_is_not_a_record() {
+    let (files, positions, end) = finished(SEGMENT_BYTES);
+    let last = *positions.last().unwrap();
+    let after = |at: Position, bytes| Position {
+        offset: at.offset + bytes,
+        ..at
+    };
+    for (start, end) in [
+        (last, after(last, 50)),
+        (last, after(end, 1)),
+        (after(last, 1), end),
+        (positions[0], positions[2]),
+        (positions[1], end),
+        (end, end),
+        (end, last),
+    ] {
+        assert_refused(&files, Some(start..end));
+    }
+    // One that is, though not the last, is fine.
+    let archive = open(&disk_with(&files), Some(positions[0]..positions[1])).unwrap();
+    assert_eq!((archive.end(), read_all(&archive)), (end, blocks()));
 }
 
 /// An earlier segment cut short is noticed even without a durable end, also where the cut falls
@@ -531,9 +562,10 @@ fn works_on_a_real_directory() {
     let open = |end| BlockArchive::open(DirFs::open(&dir).unwrap(), GENESIS_ID, SEGMENT_BYTES, end);
 
     let mut archive = open(None).unwrap();
-    for block in blocks() {
-        archive.append(&block).unwrap();
-    }
+    let positions = blocks()
+        .into_iter()
+        .map(|block| archive.append(&block).unwrap());
+    let start = positions.last().unwrap();
     let end = archive.end();
     let in_use = DirFs::open(&dir).unwrap_err();
     assert_eq!(in_use.kind(), std::io::ErrorKind::WouldBlock);
@@ -545,7 +577,7 @@ fn works_on_a_real_directory() {
     bytes.extend_from_slice(&[0; 20]);
     std::fs::write(&last, &bytes).unwrap();
 
-    let mut archive = open(Some(end)).unwrap();
+    let mut archive = open(Some(start..end)).unwrap();
     assert_eq!(archive.end(), end);
     assert_eq!(std::fs::metadata(&last).unwrap().len(), end.offset);
     archive.append(b"more").unwrap();
