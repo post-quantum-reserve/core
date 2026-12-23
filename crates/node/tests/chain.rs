@@ -10,7 +10,7 @@ use common::{open_index, Cut, Fault, SimDisk, Skip, CUTS};
 use core_types::asert::expand;
 use core_types::chainwork::{block_work, ChainWork};
 use core_types::Hash32;
-use node::archive::{BlockArchive, Position};
+use node::archive::{BlockArchive, Position, RecordMark};
 use node::chain::{Added, Ancestors, BlockLink, ChainRules, ChainStore, Coins};
 use node::error::StoreError;
 use node::fs::DirFs;
@@ -1251,4 +1251,37 @@ fn an_index_file_of_the_old_format_is_refused() {
         assert!(matches!(opened, Err(StoreError::IndexCorrupt(_))));
     }
     std::fs::remove_file(&path).unwrap();
+}
+
+/// The toy difficulties never give work above 64 bits, so no other test here would notice if the
+/// upper parts were lost.
+#[test]
+fn a_block_entry_survives_the_index_file_in_full() {
+    let at = Position::START;
+    let entry = BlockEntry {
+        id: name(1),
+        parent: name(2),
+        timestamp: 0x0102_0304_0506_0708,
+        n_bits: 0x1112_1314,
+        work: ChainWork([1, 2, 3, 4, 5, 6].map(|limb| limb * 0x0101_0101_0101_0101)),
+        at,
+    };
+    let state = IndexState {
+        genesis_id: entry.id,
+        tip: entry.id,
+        last_record: RecordMark {
+            start: at,
+            end: at,
+            checksum: 0,
+        },
+    };
+    let mut index = fresh_redb();
+    let change = IndexChange {
+        state,
+        new_blocks: std::slice::from_ref(&entry),
+        coins: &CoinChanges::new(),
+        undo: &BTreeMap::new(),
+    };
+    index.commit(change).unwrap();
+    assert_eq!(index.blocks().unwrap(), [entry]);
 }
