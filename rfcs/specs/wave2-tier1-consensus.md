@@ -258,10 +258,10 @@ Genesis randomness mixes two independent future sources. The genesis is unpredic
      `ARCHITECTURE.md`, explainers under `docs/` and RFCs not named in (c) are excluded. `lean/formalization.yaml` and `.github/workflows/ci-gates.yml` are generator inputs for the checks below, not manifest members, so changing them is not a §1.7 rule change. The generator fails if such a package has no Lake configuration file or more than one, or has no `lean-toolchain`, or if any class above other than (e) resolves to no file. The generator rejects any listed entry that is not a regular file in the Git tree (mode `100644` or `100755`; symlinks and submodules fail), any path containing a byte below `0x20` or `0x7f`, and duplicate paths. Each line is the lowercase hex `SHA-256` of the file's Git blob at the launch commit (`git cat-file blob <commit>:<path> | sha256sum`), two spaces, then the path. Lines are sorted bytewise (`LC_ALL=C`) by path, not by hash, and end in LF. These are the generator's complete fail-closed conditions; [`ARCHITECTURE.md`](../../ARCHITECTURE.md) §5 gate 6 refers to them and does not restate them. Generation and verification read Git objects, never a working tree, so line-ending conversion cannot change the result. The release manifest records the specification manifest's own `SHA-256`. The launch does not proceed without it.
 
    **Bitcoin block selection:** `H_btc` is the height of the first block on the Bitcoin most-work chain with `mtp_btc ≥ BTC_THRESHOLD`.
-   - `mtp_btc(B)` is Bitcoin's own median time past at `B`: the median of the 11 header timestamps of `B` and its 10 predecessors, reported as `mediantime` by `getblockheader`. The timestamp of `B` alone does not count.
+   - `mtp_btc(B)` is Bitcoin's own median time past at `B`: the median of the 11 header timestamps of `B` and its 10 predecessors, reported as `mediantime` by `getblockheader`. `B`'s own timestamp is one of the 11, but reaching the threshold with that timestamp alone is not enough.
    - Bitcoin requires every timestamp to exceed the median time past of the parent, so `mtp_btc` never decreases along a chain. `H_btc` is therefore unique, and the headers of `H_btc` and its 11 predecessors show it: `mtp_btc ≥ BTC_THRESHOLD` at `H_btc`, and `< BTC_THRESHOLD` at its parent.
    - **Expected timing `[estimate]`:** six blocks stamped at or after the threshold are needed, so `H_btc` is mined about 1 h after it, 5 h before launch, and has 6 confirmations about 50 min later.
-   - **Abort odds `[estimate]`:** with honest miners, `H_btc` misses the step 5 deadline only if Bitcoin mines fewer than 11 blocks in 7 h: about `4 × 10⁻⁹` at 10 min per block and `2 × 10⁻⁶` if Bitcoin runs 20 % slower. The odds do not depend on how long before launch `T_freeze` is. Step 8 covers a miner who wants an abort.
+   - **Abort odds `[estimate]`:** with honest miners, `H_btc` misses the step 5 deadline only if Bitcoin mines fewer than 11 blocks (6 to select it, 5 more to confirm it) in the 7 h from the threshold to the deadline: about `4 × 10⁻⁹` at 6 blocks per hour, and `2 × 10⁻⁶` at 20 % fewer blocks per hour (4.8). The odds do not depend on how long before launch `T_freeze` is. Step 8 covers a miner who wants an abort.
 2. **`Coinbase.miner_tag` (exactly `79 B`):** `b"PQR-MAINNET-V1:"` `[0..15]` ‖ `btc_hash_be(H_btc)` `[15..47]` ‖ `drand_randomness_32B` `[47..79]`.
 3. **Bitcoin input `[15..47]`:**
    - **Value:** the hash of the block at height `H_btc` on the Bitcoin most-work chain, once that block has `≥ K_BTC` confirmations (the tip is at `≥ H_btc + K_BTC − 1`). Until then a reorg can change which block is selected, and the selection is made again on the new most-work chain.
@@ -273,7 +273,7 @@ Genesis randomness mixes two independent future sources. The genesis is unpredic
    - `crates/node` contains no elliptic-curve or Bitcoin code. It only checks `expected_genesis_id`.
 5. **Outage rule:** the launch window aborts, with no discretionary substitution, if within `MAX_BEACON_WAIT_SECS = 3,600` after `GENESIS_TIMESTAMP` either:
    - round `R_launch` is not public; or
-   - no block has reached `BTC_THRESHOLD`, or block `H_btc` does not have `≥ K_BTC` confirmations.
+   - no block has `mtp_btc ≥ BTC_THRESHOLD` yet, or block `H_btc` has fewer than `K_BTC` confirmations.
 
    This is the only deadline for the Bitcoin input. A header timestamp never aborts the launch by itself. No "too early" check is needed, because the timestamp of `H_btc` is always `≥ BTC_THRESHOLD`.
 
@@ -285,7 +285,7 @@ Genesis randomness mixes two independent future sources. The genesis is unpredic
 8. **What a Bitcoin miner can influence:** only whether and when the launch happens, not who gains from it.
    - Every genesis value is equally hard to mine on, so changing the selected block (by timestamps, or by withholding a block) gives no advantage in PQR mining. It moves the time the hash is known, within the bounds of step 7.
    - A miner can try to force an abort with old timestamps, withheld blocks and secret forks. That takes no coins and only delays the launch, by at least the step 5 notice, but it can be tried again at the next launch.
-   - **Odds of a forced abort per launch `[estimate]`**, for the best strategy found by an optimal-strategy calculation that treats block propagation as instant. The range covers how often honest miners build on the attacker's block in a tie (never to half the time), and whether the attacker prepared a lead:
+   - **Odds of a forced abort per launch `[estimate]`**, for the best strategy found by an optimal-strategy calculation that treats block propagation as instant. The range covers how often honest miners build on the attacker's block in a tie (never to half the time), and whether the attacker prepared a lead. The calculation is described in the [review of #507](https://github.com/post-quantum-reserve/core/pull/507#pullrequestreview-6476640756), and a second solver with the same model agreed in the [review of #513](https://github.com/post-quantum-reserve/core/pull/513#pullrequestreview-6478075666). The programs are not in the repository yet (#95):
 
      | Share of Bitcoin hashrate | Abort odds |
      | --- | --- |
@@ -302,7 +302,7 @@ Genesis randomness mixes two independent future sources. The genesis is unpredic
 - **What `#95` must report** `[estimate]` model curves beside `[measured]` hardware throughput. `H · log₂(F) ≈ 6.64 d` at `10×` is the *schedule lag* needed to relax the target, not the wall time to 120 s blocks:
   1. Expected wait for the first block: `120 s × F_over` (20.0 min at `10×` hard-side).
   2. Wall time and height until expected spacing is `≤ 132 s` (+10 %): ≈ 12.98 d / height 4,762 at `10×` hard-side (constant-hashrate model, anchor `2²⁰⁰`).
-  3. Issuance versus the nominal 120 s schedule at fixed horizons, e.g. at `t = 14 d`: −4,642 blocks, 0 excess coins at `10×` hard-side, versus +4,784 blocks (`≈ +37.8 k` coins) at `10×` too-easy.
+  3. Issuance versus the nominal 120 s schedule at fixed horizons, e.g. at `t = 14 d`: −4,642 blocks, 0 excess coins at `10×` hard-side, versus +4,769 blocks (`≈ +37.7 k` coins) at `10×` too-easy.
 
 ---
 
