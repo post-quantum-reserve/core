@@ -661,6 +661,52 @@ theorem hash_input_stmt : HashInputStmt :=
 
 /-! ## Merkle roots -/
 
+theorem ofNat_low (a : UInt8) (m : Nat) : UInt8.ofNat (a.toNat + 256 * m) = a := by
+  apply UInt8.toNat_inj.mp
+  have := a.toNat_lt
+  simp only [UInt8.toNat_ofNat']
+  omega
+
+theorem leBytes_cons (k : Nat) (a : UInt8) (m : Nat) :
+    leBytes (k + 1) (a.toNat + 256 * m) = a :: leBytes k m := by
+  have := a.toNat_lt
+  rw [leBytes, ofNat_low, show (a.toNat + 256 * m) / 256 = m by omega]
+
+theorem primitives_stmt : PrimitivesStmt := by
+  unfold PrimitivesStmt PrimitivesFor primitives
+  refine ⟨fun a b => ?_, fun a b c d => ?_, fun a b c d e f g h => ?_, fun n h => ?_,
+    fun n h h' => ?_, fun n h h' => ?_, fun n h => ?_, rfl, rfl⟩
+  · rw [show a.toNat + 2 ^ 8 * b.toNat = a.toNat + 256 * (b.toNat + 256 * 0) by omega]
+    simp only [leBytes_cons]; rfl
+  · rw [show a.toNat + 2 ^ 8 * b.toNat + 2 ^ 16 * c.toNat + 2 ^ 24 * d.toNat =
+      a.toNat + 256 * (b.toNat + 256 * (c.toNat + 256 * (d.toNat + 256 * 0))) by omega]
+    simp only [leBytes_cons]; rfl
+  · rw [show a.toNat + 2 ^ 8 * b.toNat + 2 ^ 16 * c.toNat + 2 ^ 24 * d.toNat + 2 ^ 32 * e.toNat +
+        2 ^ 40 * f.toNat + 2 ^ 48 * g.toNat + 2 ^ 56 * h.toNat =
+      a.toNat + 256 * (b.toNat + 256 * (c.toNat + 256 * (d.toNat + 256 * (e.toNat +
+        256 * (f.toNat + 256 * (g.toNat + 256 * (h.toNat + 256 * 0))))))) by omega]
+    simp only [leBytes_cons]; rfl
+  all_goals
+    show compactSizeBytes n = _
+    unfold compactSizeBytes
+    repeat' split
+    all_goals first | rfl | omega
+
+theorem hash_layout_stmt : HashLayoutStmt := by
+  refine ⟨fun _ => rfl, fun _ _ => rfl, rfl, fun _ _ => rfl, fun _ _ => rfl, fun _ => rfl,
+    fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ _ => rfl, fun _ => rfl, fun _ => rfl,
+    fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ _ => rfl⟩
+
+theorem identifiers_stmt : IdentifiersStmt := by
+  intro H
+  refine ⟨fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ => rfl, fun _ _ => rfl, ?_, ?_⟩
+  · intro ids n hn
+    obtain rfl : n = ⟨ids.1.length, Nat.lt_of_le_of_lt ids.2.2 (by decide)⟩ := Subtype.ext hn
+    exact ⟨rfl, rfl⟩
+  · intro x spent hs
+    obtain rfl : spent = x.spent.vec := Subtype.ext hs
+    rfl
+
 theorem merkle_tags_stmt : MerkleTagsStmt :=
   fun _ => ⟨fun _ => rfl, fun _ _ => rfl, rfl⟩
 
@@ -1001,6 +1047,27 @@ theorem leaf_as_node_fails_merkle_tags :
   intro h
   have := (h (byteH fun _ => 0)).1 zero32
   exact absurd (byteH_inj (Subtype.ext this)) (by decide)
+
+/-- Big-endian integers. -/
+theorem big_endian_fails_primitives :
+    ¬ PrimitivesFor { primitives with le := fun k n => (leBytes k n).reverse } := by
+  intro h
+  exact absurd (h.1 1 0) (by decide)
+
+/-- The outer proof-of-work hash with an unassigned tag. Its inputs still differ from all others. -/
+theorem moved_tag_fails_hash_layout :
+    ¬ HashLayoutFor (fun | .powOuter d => 0x08 :: d.1 | x => x.bytes) := by
+  intro h
+  exact absurd (h.2.2.2.2.2.2.1 zero32) (by decide)
+
+/-- `wtxid` with its two hashes swapped. -/
+theorem swapped_wtxid_fails_identifiers :
+    ¬ IdentifiersFor { identifiers with
+      wtxid := fun H t => hashInput H (.wtxid (witnessHash H t.witness) (txid H t.base)) } := by
+  intro h
+  let pos : UInt8 → Nat := fun t => if t = 0x12 then 1 else 0
+  have := (h (byteH pos)).2.2.2.1 (emptyCoinbase ⟨0, by decide⟩)
+  exact absurd (byteH_inj (pos := pos) this) (by decide)
 
 /-- A root over the plain concatenation of the identifiers. -/
 theorem flat_root_fails_domain_root :

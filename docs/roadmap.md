@@ -26,7 +26,7 @@ No phase has a date yet, because `crates/node` has no estimate.
 | Rule | Issue | PR | State | Exit gate | Blocked by |
 | --- | --- | --- | --- | --- | --- |
 | DomainMerkleSpec (Merkle, tags `0x00`–`0x04`) | #56 | #185, #334 (merged) | Specified, proved (including claimed counts of another depth), vectors in CI. Not yet admitted | Registry entry (§8(a) condition 4) | — |
-| CodecSpec (header, transaction, `n_bits`, 228 B sighash, `0x00`–`0x4F` tags) | #87 | #427, building on #116 | Locked and proved in #427 (12 statements). A prototype codec in `core-types` replays the vectors. Not yet admitted | Merge #427, which needs `spec-lock-approved`; then the registry entry (§8(a) condition 4) | — (critical path) |
+| CodecSpec (header, transaction, `n_bits`, 228 B sighash, `0x00`–`0x4F` tags) | #87 | #427, building on #116 | Locked and proved in #427 (15 statements). A prototype codec in `core-types` replays the vectors. Not yet admitted | Merge #427, which needs `spec-lock-approved`; then the registry entry (§8(a) condition 4) | — (critical path) |
 | AsertSpec (timestamps, MTP-11, ASERT-2d, canonical `n_bits`) | #114 (1 of 4) | #254 (merged) | Locked and proved (13 statements with non-vacuity refutations). `core-types` replays all four vector tables (#347, #355). Not yet admitted | Registry entry (§8(a) condition 4) | — |
 | ChainSpec (`W(T)` chainwork, `pow_hash ≤ expand`, genesis) | #114 (2 of 4) | — | No spec on `main`. The Rust chainwork kernel is in `core-types` (#336) | Locked, proved, vectors in CI | Genesis needs CodecSpec |
 | WeightSpec (1-D block weight, #65) | #114 (3 of 4) | — | No spec on `main`; Testnet v0 uses `extra_sig_weight = (0, 0)` | Locked, proved, vectors in CI | CodecSpec |

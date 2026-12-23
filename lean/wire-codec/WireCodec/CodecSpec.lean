@@ -876,6 +876,103 @@ def HashInputFor (e : HashEncoding) : Prop :=
 
 def HashInputStmt : Prop := HashInputFor hashEncoding
 
+/-- The byte order, the `compactSize` forms and the `scheme_id` bytes that the
+layouts are written with. -/
+structure Primitives where
+  le : Nat → Nat → Bytes
+  compactSize : Nat → Bytes
+  scheme : SchemeId → UInt8
+
+def primitives : Primitives := ⟨leBytes, compactSizeBytes, SchemeId.byte⟩
+
+def PrimitivesFor (p : Primitives) : Prop :=
+  (∀ a b : UInt8, p.le 2 (a.toNat + 2 ^ 8 * b.toNat) = [a, b]) ∧
+  (∀ a b c d : UInt8, p.le 4 (a.toNat + 2 ^ 8 * b.toNat + 2 ^ 16 * c.toNat + 2 ^ 24 * d.toNat) =
+    [a, b, c, d]) ∧
+  (∀ a b c d e f g h : UInt8,
+    p.le 8 (a.toNat + 2 ^ 8 * b.toNat + 2 ^ 16 * c.toNat + 2 ^ 24 * d.toNat +
+      2 ^ 32 * e.toNat + 2 ^ 40 * f.toNat + 2 ^ 48 * g.toNat + 2 ^ 56 * h.toNat) =
+    [a, b, c, d, e, f, g, h]) ∧
+  (∀ n, n ≤ 252 → p.compactSize n = [UInt8.ofNat n]) ∧
+  (∀ n, 253 ≤ n → n ≤ 65535 → p.compactSize n = 0xfd :: p.le 2 n) ∧
+  (∀ n, 65536 ≤ n → n ≤ 4294967295 → p.compactSize n = 0xfe :: p.le 4 n) ∧
+  (∀ n, 4294967296 ≤ n → p.compactSize n = 0xff :: p.le 8 n) ∧
+  p.scheme .sha2_128s = 0x01 ∧ p.scheme .shake_128s = 0x02
+
+def PrimitivesStmt : Prop := PrimitivesFor primitives
+
+/-- The §2.3 registry: the tag and the bytes of every hash input, field by field. -/
+def HashLayoutFor (bytes : HashInput → Bytes) : Prop :=
+  (∀ x, bytes (.merkleLeaf x) = 0x00 :: x.1) ∧
+  (∀ l r, bytes (.merkleNode l r) = 0x01 :: (l.1 ++ r.1)) ∧
+  bytes .merklePadding = [0x02] ∧
+  (∀ n r, bytes (.txRoot n r) = 0x03 :: (leBytes 8 n.1 ++ r.1)) ∧
+  (∀ n r, bytes (.witnessRoot n r) = 0x04 :: (leBytes 8 n.1 ++ r.1)) ∧
+  (∀ h, bytes (.blockId h) = 0x06 :: headerCodec.encode h) ∧
+  (∀ d, bytes (.powOuter d) = 0x07 :: d.1) ∧
+  (∀ b, bytes (.txid b) = 0x10 :: baseTxCodec.encode b) ∧
+  (∀ w, bytes (.witnessHash w) = 0x11 :: txWitnessCodec.encode w) ∧
+  (∀ t w, bytes (.wtxid t w) = 0x12 :: (t.1 ++ w.1)) ∧
+  (∀ p, bytes (.sighash p) = sighashCodec.encode p) ∧
+  (∀ xs, bytes (.prevouts xs) =
+    0x21 :: (leBytes 4 xs.1.length ++ xs.1.flatMap fun o => o.txid.1 ++ leBytes 4 o.vout.1)) ∧
+  (∀ xs, bytes (.amounts xs) =
+    0x22 :: (leBytes 4 xs.1.length ++ xs.1.flatMap fun a => leBytes 8 a.1.1)) ∧
+  (∀ xs, bytes (.lockingDigests xs) =
+    0x23 :: (leBytes 4 xs.1.length ++ xs.1.flatMap fun d => d.1)) ∧
+  (∀ xs, bytes (.inputAges xs) =
+    0x24 :: (leBytes 4 xs.1.length ++ xs.1.flatMap fun a => leBytes 4 a.1)) ∧
+  (∀ xs, bytes (.outputs xs) =
+    0x25 :: (leBytes 4 xs.1.length ++ xs.1.flatMap txOutCodec.encode)) ∧
+  (∀ s k, bytes (.lock (.singleSig s k)) = 0x30 :: 0x00 :: s.byte :: k.1)
+
+def HashLayoutStmt : Prop := HashLayoutFor HashInput.bytes
+
+/-- Every identifier and commitment, as a function of the hash. -/
+structure Identifiers where
+  blockId : (Bytes → Hash32) → BlockHeader → Hash32
+  txid : (Bytes → Hash32) → BaseTx → Hash32
+  witnessHash : (Bytes → Hash32) → TxWitness → Hash32
+  wtxid : (Bytes → Hash32) → Transaction → Hash32
+  lockingDigest : (Bytes → Hash32) → SchemeId → FixedBytes 32 → Hash32
+  txRoot : (Bytes → Hash32) → Vec Hash32 1 MAX_BLOCK_TXS → Hash32
+  witnessRoot : (Bytes → Hash32) → Vec Hash32 1 MAX_BLOCK_TXS → Hash32
+  message : (Bytes → Hash32) → SignedSpend → Hash32
+
+def identifiers : Identifiers :=
+  ⟨blockId, txid, witnessHash, wtxid, singleSigLockingDigest, txMerkleRoot, witnessCommitmentRoot,
+    SignedSpend.message⟩
+
+/-- Which hash input each identifier uses, and which field goes where. With
+`HashLayoutStmt` this fixes the bytes that are hashed. -/
+def IdentifiersFor (i : Identifiers) : Prop :=
+  ∀ H : Bytes → Hash32,
+    (∀ h, i.blockId H h = hashInput H (.blockId h)) ∧
+    (∀ b, i.txid H b = hashInput H (.txid b)) ∧
+    (∀ w, i.witnessHash H w = hashInput H (.witnessHash w)) ∧
+    (∀ t, i.wtxid H t =
+      hashInput H (.wtxid (hashInput H (.txid t.base)) (hashInput H (.witnessHash t.witness)))) ∧
+    (∀ s k, i.lockingDigest H s k = hashInput H (.lock (.singleSig s k))) ∧
+    (∀ (ids : Vec Hash32 1 MAX_BLOCK_TXS) (n : U64), n.1 = ids.1.length →
+      i.txRoot H ids = hashInput H (.txRoot n (domainRoot H ids.1)) ∧
+      i.witnessRoot H ids = hashInput H (.witnessRoot n (domainRoot H ids.1))) ∧
+    (∀ (x : SignedSpend) (spent : Vec Spendable 1 MAX_TX_INPUTS), spent.1 = x.spent.1 →
+      i.message H x = hashInput H (.sighash {
+        genesisId := x.genesisId
+        minSpendHeight := x.spend.minSpendHeight
+        digests := {
+          prevouts := hashInput H (.prevouts (x.spend.inputs.map TxIn.prevout))
+          amounts := hashInput H (.amounts (spent.map Spendable.amount))
+          lockingDigests := hashInput H (.lockingDigests (spent.map Spendable.lockingDigest))
+          inputAges := hashInput H (.inputAges (x.spend.inputs.map TxIn.minAge))
+          outputs := hashInput H (.outputs x.spend.outputs) }
+        totalInputAtoms := x.totalInputAtoms
+        feeAtoms := x.feeAtoms
+        inputIndex := x.inputIndex
+        scheme := x.scheme }))
+
+def IdentifiersStmt : Prop := IdentifiersFor identifiers
+
 /-- `domainRoot` is the root of `DomainMerkleSpec`. -/
 def DomainRootFor (domainRoot : (Bytes → Hash32) → List Hash32 → Hash32) : Prop :=
   ∀ (H : Bytes → Hash32) ids,

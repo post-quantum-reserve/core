@@ -8,6 +8,9 @@ import WireCodec
 #print axioms WireCodec.nbits_stmt
 #print axioms WireCodec.merkle_tags_stmt
 #print axioms WireCodec.hash_input_stmt
+#print axioms WireCodec.primitives_stmt
+#print axioms WireCodec.hash_layout_stmt
+#print axioms WireCodec.identifiers_stmt
 #print axioms WireCodec.domain_root_stmt
 #print axioms WireCodec.wtxid_binds_stmt
 #print axioms WireCodec.message_binds_stmt
@@ -36,3 +39,6 @@ import WireCodec
 #print axioms WireCodec.witness_only_fails_wtxid
 #print axioms WireCodec.no_index_fails_message
 #print axioms WireCodec.count_only_fails_roots
+#print axioms WireCodec.big_endian_fails_primitives
+#print axioms WireCodec.moved_tag_fails_hash_layout
+#print axioms WireCodec.swapped_wtxid_fails_identifiers
