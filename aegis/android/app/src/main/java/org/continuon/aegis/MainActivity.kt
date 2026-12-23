@@ -317,6 +317,7 @@ class MainActivity : Activity() {
         gap()
         button("Scan payment from wallet") { go { scan(Purpose.Psbt) } }
         button("Paste or open a PSBT") { go { paste() } }
+        button("Create a payment") { go { pay() } }
         button("Receive") { go { receive() } }
         button("Exposed keys") { exposed() }
         button("Payments and holds") { go { approvals() } }
@@ -531,7 +532,7 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------ Summary (§6)
 
-    private fun summary(psbt: ByteArray, intended: String): Unit = page {
+    internal fun summary(psbt: ByteArray, intended: String): Unit = page {
         val s = Aegis.check(psbt, intended)
         val decision = s.getString("decision")
         title(decision)
@@ -576,6 +577,7 @@ class MainActivity : Activity() {
         if (!s.isNull("release_time")) {
             text("If you confirm, the payment is held until ${Ui.time(s.getLong("release_time"))}. You can cancel it any time before then.", color = Ui.AMBER)
         }
+        conflicts(s)
         leftBehind(s)
         if (!s.isNull("relay_error")) text(s.getString("relay_error"), color = Ui.RED)
         text("Inputs", bold = true)
@@ -596,6 +598,8 @@ class MainActivity : Activity() {
             if (name.isEmpty() && sats.isEmpty()) return "" to null
             val n = sats.toLongOrNull()
             if (name.isEmpty() || n == null || n <= 0) return null to "Give both a payee name and a whole, positive amount in sats, or clear both."
+            // Unchanged: keep the exact instruction, with the address of a payment built here.
+            if (name == intendedField(intended, "payee") && sats == intendedField(intended, "sats")) return intended to null
             return JSONObject().put("payee", name).put("sats", n).toString() to null
         }
         button("Check against this amount") {
@@ -733,7 +737,7 @@ class MainActivity : Activity() {
             saveEvidence(returned, r, "signed-return")
         }
         if (decision != "MATCH" || r.isNull("tx")) {
-            text("Do not broadcast it. If the signer returned a transaction other than the one you approved, spend the affected coins to one of your own addresses in a fresh, checked payment.", color = Ui.RED)
+            text(r.optString("advice", "Do not broadcast it."), color = Ui.RED)
             return@page
         }
         if (!r.isNull("unsaved_note")) text(r.getString("unsaved_note"), color = Ui.RED)
@@ -754,7 +758,7 @@ class MainActivity : Activity() {
 
     // ------------------------------------------------------------ Payments and holds (§5.6)
 
-    private fun approvals(): Unit = page {
+    internal fun approvals(): Unit = page {
         val now = Aegis.now()
         title("Payments and holds")
         val view = Aegis.view()
@@ -811,7 +815,7 @@ class MainActivity : Activity() {
     }
 
     /** Recheck a previously exposed approval against current rules and chain. */
-    private fun reshow(txid: String) = synced(FRESH, false) { showAgain(txid) }
+    internal fun reshow(txid: String) = synced(FRESH, false) { showAgain(txid) }
 
     private fun showAgain(txid: String) {
         val chain = Aegis.chainJson() ?: return toast("Sync the chain first.")

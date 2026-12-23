@@ -460,9 +460,17 @@ fn select<'a>(
 }
 
 /// The lowest internal address in the change window that no known transaction
-/// pays, no approval in force reserves and no payee entry holds (§5.3).
-fn fresh_change(snapshot: &Snapshot, account: &Account, state: &State) -> Option<Bytes> {
+/// pays, no approval in force reserves and no payee entry holds (§5.3), and
+/// whose key the phone has not `recorded` as public (§4.6): a server can stop
+/// listing an address that was used.
+fn fresh_change(
+    snapshot: &Snapshot,
+    account: &Account,
+    state: &State,
+    recorded: &[Bytes],
+) -> Option<Bytes> {
     let mut taken: BTreeSet<&[u8]> = snapshot.used.iter().map(|u| u.script.as_slice()).collect();
+    taken.extend(recorded.iter().map(|s| s.as_slice()));
     for a in state.approvals.iter().filter(|a| a.status.counted()) {
         taken.extend(a.reserved.iter().map(|s| s.as_slice()));
     }
@@ -482,7 +490,8 @@ fn fresh_change(snapshot: &Snapshot, account: &Account, state: &State) -> Option
 ///
 /// `account` is [`Snapshot::account`] for the state's windows, `state` the
 /// phone's own state and `now` its clock. The owner's fee caps, approvals and
-/// payee book are read from `state` as they stand at `now`. The caller then
+/// payee book are read from `state` as they stand at `now`. `recorded` is the
+/// phone's stored list of addresses whose key is public (§4.6). The caller then
 /// checks the bytes as an intended payment, like any other PSBT.
 ///
 /// The PSBT is version 0 with `WITNESS_UTXO` on every input. It carries no
@@ -497,6 +506,7 @@ pub fn build_payment(
     state: &State,
     now: u64,
     payment: &Payment,
+    recorded: &[Bytes],
 ) -> Result<Vec<u8>, BuildError> {
     let state = state.settled(Clocks::new(now, snapshot.mtp));
     let mut account = account.clone();
@@ -540,7 +550,7 @@ pub fn build_payment(
         payment.use_committed,
         &terms,
     );
-    let exposures = address_exposures(snapshot, &[]);
+    let exposures = address_exposures(snapshot, recorded);
     let public: BTreeSet<&[u8]> = exposures
         .iter()
         .filter(|a| a.key_is_public)
@@ -553,7 +563,8 @@ pub fn build_payment(
         script: payment.script.clone(),
     }];
     if let Some(value) = change {
-        let script = fresh_change(snapshot, &account, &state).ok_or(BuildError::NoFreshChange)?;
+        let script = fresh_change(snapshot, &account, &state, recorded)
+            .ok_or(BuildError::NoFreshChange)?;
         outputs.push(TxOut { value, script });
     }
     // BIP 69 compares txids as displayed, which is the reverse byte order.

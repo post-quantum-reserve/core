@@ -567,6 +567,36 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appExposure<'l>(
     })
 }
 
+/// Find the payee of a scanned payment request (§3.5). Changes nothing.
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_appPayRequest<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    text: JString<'l>,
+) -> jstring {
+    let t = take!(env, jstr(&mut env, &text));
+    with_app(&mut env, h, |a, _| a.pay_request(&t))
+}
+
+/// Build an unsigned payment on the phone (§3.5). Changes nothing.
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_appBuild<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    request: JString<'l>,
+    chain: JString<'l>,
+    now: jlong,
+) -> jstring {
+    let r = take!(env, jstr(&mut env, &request));
+    let c = take!(env, jstr(&mut env, &chain));
+    with_app(&mut env, h, |a, _| match a.chain(&c, now as u64) {
+        Ok(c) => a.build(&r, &c, now as u64),
+        Err(e) => err(e),
+    })
+}
+
 /// Drop a half-finished backup-check scan (§4.5).
 #[no_mangle]
 pub extern "system" fn Java_org_continuon_aegis_Native_appBackupReset<'l>(
