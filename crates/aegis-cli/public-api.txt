@@ -1,6 +1,7 @@
 pub mod aegis_cli
 pub mod aegis_cli::chain_sync
 pub struct aegis_cli::chain_sync::ChainOverlayResult
+pub aegis_cli::chain_sync::ChainOverlayResult::snapshot: core::option::Option<aegis_chain::wallet::Snapshot>
 pub aegis_cli::chain_sync::ChainOverlayResult::synced_spends: core::option::Option<aegis_cli::chain_sync::SyncedSpends>
 pub aegis_cli::chain_sync::ChainOverlayResult::unsynced: bool
 pub aegis_cli::chain_sync::ChainOverlayResult::used_chain_source: bool

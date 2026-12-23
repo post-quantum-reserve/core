@@ -834,8 +834,31 @@ pub fn aegis_check::signed::Approved::eq(&self, &Self) -> bool
 impl core::fmt::Debug for aegis_check::signed::Approved
 pub fn aegis_check::signed::Approved::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for aegis_check::signed::Approved
+pub struct aegis_check::signed::Earlier
+pub aegis_check::signed::Earlier::compared: usize
+pub aegis_check::signed::Earlier::unverified: usize
+impl core::clone::Clone for aegis_check::signed::Earlier
+pub fn aegis_check::signed::Earlier::clone(&self) -> Self
+impl core::cmp::Eq for aegis_check::signed::Earlier
+impl core::cmp::PartialEq for aegis_check::signed::Earlier
+pub fn aegis_check::signed::Earlier::eq(&self, &Self) -> bool
+impl core::default::Default for aegis_check::signed::Earlier
+pub fn aegis_check::signed::Earlier::default() -> Self
+impl core::fmt::Debug for aegis_check::signed::Earlier
+pub fn aegis_check::signed::Earlier::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_check::signed::Earlier
+impl core::marker::StructuralPartialEq for aegis_check::signed::Earlier
+pub struct aegis_check::signed::EarlierTx<'a>
+pub aegis_check::signed::EarlierTx::confirmed: bool
+pub aegis_check::signed::EarlierTx::funding: alloc::vec::Vec<core::option::Option<&'a aegis_check::rules::TxOut>>
+pub aegis_check::signed::EarlierTx::tx: &'a aegis_check::tx::Tx
+impl<'a> core::clone::Clone for aegis_check::signed::EarlierTx<'a>
+pub fn aegis_check::signed::EarlierTx<'a>::clone(&self) -> Self
+impl<'a> core::fmt::Debug for aegis_check::signed::EarlierTx<'a>
+pub fn aegis_check::signed::EarlierTx<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct aegis_check::signed::SignedCheck
 pub aegis_check::signed::SignedCheck::decision: aegis_check::rules::Decision
+pub aegis_check::signed::SignedCheck::earlier: core::option::Option<aegis_check::signed::Earlier>
 pub aegis_check::signed::SignedCheck::findings: alloc::vec::Vec<aegis_check::signed::SignedFinding>
 pub aegis_check::signed::SignedCheck::tx: core::option::Option<alloc::vec::Vec<u8>>
 impl core::clone::Clone for aegis_check::signed::SignedCheck
@@ -847,7 +870,7 @@ impl core::fmt::Debug for aegis_check::signed::SignedCheck
 pub fn aegis_check::signed::SignedCheck::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for aegis_check::signed::SignedCheck
 pub fn aegis_check::signed::check_signed(&aegis_check::signed::Approved, &[u8]) -> aegis_check::signed::SignedCheck
-pub fn aegis_check::signed::check_signed_with_history(&aegis_check::signed::Approved, &[u8], &[(aegis_check::tx::Tx, alloc::vec::Vec<core::option::Option<aegis_check::rules::TxOut>>)]) -> aegis_check::signed::SignedCheck
+pub fn aegis_check::signed::check_signed_with_history(&aegis_check::signed::Approved, &[u8], &[aegis_check::signed::EarlierTx<'_>]) -> aegis_check::signed::SignedCheck
 pub fn aegis_check::signed::ecdsa_verify(&[u8], &[u8; 32], &[u8]) -> bool
 pub fn aegis_check::signed::schnorr_verify(&[u8], &[u8], &[u8]) -> bool
 pub fn aegis_check::signed::strict_der(&[u8]) -> core::option::Option<(&[u8], &[u8])>
@@ -1432,6 +1455,7 @@ pub fn aegis_check::rules::Psbt::fmt(&self, &mut core::fmt::Formatter<'_>) -> co
 impl core::marker::StructuralPartialEq for aegis_check::rules::Psbt
 pub struct aegis_check::SignedCheck
 pub aegis_check::SignedCheck::decision: aegis_check::rules::Decision
+pub aegis_check::SignedCheck::earlier: core::option::Option<aegis_check::signed::Earlier>
 pub aegis_check::SignedCheck::findings: alloc::vec::Vec<aegis_check::signed::SignedFinding>
 pub aegis_check::SignedCheck::tx: core::option::Option<alloc::vec::Vec<u8>>
 impl core::clone::Clone for aegis_check::signed::SignedCheck

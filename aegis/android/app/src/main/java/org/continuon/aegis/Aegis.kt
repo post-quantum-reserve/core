@@ -237,7 +237,7 @@ object Aegis {
 
     @Synchronized
     fun checkSigned(txid: String, returned: ByteArray): JSONObject =
-        ledger { h, s -> Native.appCheckSigned(h, s, txid, returned) }
+        ledger { h, s -> Native.appCheckSigned(h, s, txid, returned, chain.get() ?: "", now()) }
             .let { if (it.has("decision")) it else hold(it.optString("error", "internal error")) }
 
     /** A receive address (§4.4), recorded as given out before it is returned.

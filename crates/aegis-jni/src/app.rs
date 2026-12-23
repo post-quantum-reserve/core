@@ -29,7 +29,7 @@ use aegis_qr::MAX_MESSAGE_LEN;
 use aegis_check::rules::{
     input_funding, script_kind, Account, Bytes, Chain, Decision, Finding, Intended, PerChain, Psbt, Rules, ScriptKind, Txid,
 };
-use aegis_check::signed::{check_signed, Approved};
+use aegis_check::signed::{check_signed, check_signed_with_history, Approved};
 use aegis_check::state::{
     Confirmed, Error as StateError, External, Method, Setting, State, Status, Store,
 };
@@ -1248,7 +1248,11 @@ impl App {
     /// The signer's return (§5.4), against the stored approval of `txid`.
     /// A MATCH also records the keys its witnesses carry as public (§4.6): the
     /// phone knows the transaction from here on, even if no server lists it.
-    pub fn check_signed<S: Sink>(&mut self, sink: &mut S, txid: &str, returned: &[u8]) -> Value {
+    ///
+    /// Nonces are also compared with the account's earlier signatures in
+    /// `chain` (§5.4 step 6), whatever its age. What was not compared never
+    /// changes the decision; `history_note` tells the owner.
+    pub fn check_signed<S: Sink>(&mut self, sink: &mut S, txid: &str, returned: &[u8], chain: Option<&ChainInput>, now: u64) -> Value {
         let txid = match txid_parse(txid) {
             Ok(t) => t,
             Err(e) => return json!({"decision": "HOLD", "findings": [e]}),
@@ -1268,7 +1272,12 @@ impl App {
         else {
             return json!({"decision": "HOLD", "findings": ["No approved payment with that txid."]});
         };
-        let c = check_signed(a, returned);
+        let history = chain.and_then(|c| c.snapshot(self.network()));
+        let c = match &history {
+            Some(s) => check_signed_with_history(a, returned, &s.earlier_spends()),
+            None => check_signed(a, returned),
+        };
+        let old = !history.is_some_and(|s| s.fresh(now));
         let had = self.public_keys.len();
         let tx = c.tx.as_deref().and_then(|t| parse_tx(t, true).ok());
         for key in tx.iter().flat_map(|t| &t.inputs).filter_map(|i| i.witness.last()?.as_slice().try_into().ok()) {
@@ -1287,6 +1296,8 @@ impl App {
             "tampering": c.findings.iter().any(|f| f.is_tampering()),
             "findings": c.findings.iter().map(describe::signed).collect::<Vec<_>>(),
             "tx": c.tx.as_ref().map(|t| hex(t)),
+            "history_note": describe::earlier(c.earlier, old),
+            "history_gap": old || c.earlier.is_none_or(|e| e.unverified > 0),
             // Not a reason to withhold a payment that checks out.
             "saved": saved,
             "unsaved_note": (!saved).then_some(describe::KEYS_NOT_RECORDED),

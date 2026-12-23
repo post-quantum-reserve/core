@@ -73,6 +73,9 @@ pub struct ChainOverlayResult {
     /// Non-fatal `stderr` warning when live `--electrum` failed and fell back
     /// to cached or unsynced offline state (§5.5, §5.6).
     pub warning: String,
+    /// The snapshot in use, for comparing signature nonces with the account's
+    /// earlier transactions (§5.4 step 6). `None` without a chain source.
+    pub snapshot: Option<Snapshot>,
 }
 
 /// Parse `--checkpoint <height>:<block_hash_display_hex>`.
@@ -490,6 +493,7 @@ pub fn apply_chain_options(
             unsynced: loaded.ctx.chain.synced_at == 0,
             synced_spends: None,
             warning: String::new(),
+            snapshot: Some(snap.clone()),
         });
     };
 
@@ -528,6 +532,7 @@ pub fn apply_chain_options(
                 unsynced: loaded.ctx.chain.synced_at == 0,
                 synced_spends: Some(SyncedSpends { spends, mtp }),
                 warning: String::new(),
+                snapshot: Some(snap.clone()),
             })
         }
         Err(LiveSyncError::CacheWrite(ce)) => Err(ce),
@@ -563,6 +568,7 @@ pub fn apply_chain_options(
                     unsynced,
                     synced_spends: None,
                     warning,
+                    snapshot: Some(snap.clone()),
                 })
             } else {
                 // No prior synced snapshot: work offline from an empty unsynced
@@ -586,6 +592,7 @@ pub fn apply_chain_options(
                     warning: format!(
                         "warning: electrum sync failed ({err:?}); no cached chain snapshot available\n"
                     ),
+                    snapshot: None,
                 })
             }
         }

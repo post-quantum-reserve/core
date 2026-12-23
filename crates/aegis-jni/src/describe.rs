@@ -7,7 +7,7 @@ use aegis_check::backup::{path_text, Difference};
 use aegis_check::bip32::Enrollment;
 use aegis_check::psbt::Malformed;
 use aegis_check::rules::{Decision, Finding, OutPoint, ScriptKind, DAY};
-use aegis_check::signed::SignedFinding;
+use aegis_check::signed::{Earlier, SignedFinding};
 
 use crate::codec::txid_display;
 
@@ -209,4 +209,28 @@ pub fn signed(f: &SignedFinding) -> String {
         RepeatedNonce(i) => format!("Input {i} repeats a signature nonce. Stop using this signer and move your coins to a new seed on a different signer."),
         FeeOverCap { fee, cap } => format!("The fee of {fee} sats is above the cap of {cap} sats."),
     }
+}
+
+/// How far the nonces were compared with earlier signatures (§5.4 step 6).
+/// `old`: the last sync is over a day old or did not cover the account.
+pub fn earlier(e: Option<Earlier>, old: bool) -> String {
+    let Some(e) = e else {
+        return "The signatures were not compared with your earlier payments, because this phone has no synced history of the account. A signer that repeats a signature nonce from an earlier payment would not be noticed. Sync the chain, then scan the signer's result again.".into();
+    };
+    let mut s = format!(
+        "The signature nonces were compared with {} earlier signature{} in the synced history. The server can leave payments out, so this does not prove that the signer never repeated one.",
+        e.compared,
+        if e.compared == 1 { "" } else { "s" },
+    );
+    if e.unverified > 0 {
+        s += &format!(
+            " Not compared: {} earlier spend{} of your coins without a signature that this phone can verify. To load the history again, choose another server and Start over from the checkpoint.",
+            e.unverified,
+            if e.unverified == 1 { "" } else { "s" },
+        );
+    }
+    if old {
+        s += " The history is out of date. Sync the chain, then scan the signer's result again.";
+    }
+    s
 }

@@ -15,6 +15,9 @@ use aegis_jni::codec::{config_decode, hex, ledger_decode, txid_display, unhex};
 use aegis_check::address::Network;
 use serde_json::Value;
 
+#[path = "../../aegis-check/tests/support/ecdsa.rs"]
+mod ecdsa;
+
 const NOW: u64 = 1_800_000_000;
 const DAY: u64 = 86_400;
 const DESCRIPTOR: &str = "wpkh([73c5da0a/84h/0h/0h]zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs/<0;1>/*)";
@@ -260,7 +263,7 @@ fn a_match_is_confirmed_without_authentication_and_shows_the_relay_psbt() {
     assert_eq!(stored_relay(&app2, &txid), Some(relay.clone()));
     // An unsigned PSBT back from the signer is not a signed transaction.
     let mut app2 = app2;
-    let c = app2.check_signed(&mut m, &txid, &relay);
+    let c = app2.check_signed(&mut m, &txid, &relay, None, NOW);
     assert_ne!(c["decision"], "MATCH", "{c}");
     assert!(c["tx"].is_null());
 }
@@ -820,15 +823,15 @@ fn signed_return_stays_bound_after_reopening() {
     let (mut app, mut disk, _, id) = instructed_hold();
     let t = NOW + DAY + 3600;
     let mut tx = signed_return();
-    assert_eq!(app.check_signed(&mut disk, &id, &tx)["decision"], "HOLD");
+    assert_eq!(app.check_signed(&mut disk, &id, &tx, None, NOW)["decision"], "HOLD");
     assert_eq!(app.release(&mut disk, &id, &chain(t), t)["result"], "show");
     let mut restored = reopen(&disk);
-    let good = restored.check_signed(&mut disk, &id, &tx);
+    let good = restored.check_signed(&mut disk, &id, &tx, None, NOW);
     assert_eq!(good["decision"], "MATCH", "{good}");
     assert_eq!(good["tx"], hex(&tx));
     assert_eq!(good["tampering"], false);
     *tx.last_mut().unwrap() ^= 1; // different locktime
-    let changed = restored.check_signed(&mut disk, &id, &tx);
+    let changed = restored.check_signed(&mut disk, &id, &tx, None, NOW);
     assert_eq!(changed["decision"], "REJECT");
     assert_eq!(changed["tampering"], true);
     assert!(changed["tx"].is_null());
@@ -1668,22 +1671,80 @@ fn a_checked_signed_payment_makes_its_keys_public() {
     assert_eq!(app.release(&mut m, &id, &c, t)["result"], "show");
     let mut changed = signed_return();
     *changed.last_mut().unwrap() ^= 1;
-    assert_eq!(app.check_signed(&mut m, &id, &changed)["decision"], "REJECT");
+    assert_eq!(app.check_signed(&mut m, &id, &changed, None, NOW)["decision"], "REJECT");
     assert!(app.public_keys.is_empty(), "a refused return proves nothing");
     m.fail = true;
-    let r = app.check_signed(&mut m, &id, &signed_return());
+    let r = app.check_signed(&mut m, &id, &signed_return(), None, NOW);
     assert_eq!((&r["decision"], &r["saved"]), (&Value::from("MATCH"), &Value::from(false)));
     assert!(r["tx"].is_string() && r["unsaved_note"].is_string() && app.public_keys.is_empty());
     m.fail = false;
-    let r = app.check_signed(&mut m, &id, &signed_return());
+    let r = app.check_signed(&mut m, &id, &signed_return(), None, NOW);
     assert!(r["saved"] == true && r["unsaved_note"].is_null(), "{r}");
     let mut app = reopen(&m);
     assert_eq!(app.public_keys, [unhex(R0.1).unwrap(), unhex(R1.1).unwrap()]);
     let v = app.exposure(&c, t);
     assert_eq!((&v["exposed"]["confirmed"], &v["hidden"]["confirmed"]), (&Value::from("100000"), &Value::from("0")));
     let writes = m.writes.len();
-    app.check_signed(&mut m, &id, &signed_return());
+    app.check_signed(&mut m, &id, &signed_return(), None, NOW);
     assert_eq!(m.writes.len(), writes, "nothing new to write");
+}
+
+/// §5.4 step 6 against the synced history. The earlier payment is signed here
+/// with the published key of 0/0, once with the nonce that the signer used for
+/// the payment under check and once with another.
+#[test]
+fn a_nonce_repeated_from_an_earlier_payment_is_withheld() {
+    use ecdsa::{nonce, sign, BIP84_KEY0};
+    let (mut app, mut m, _, id) = instructed_hold();
+    let t = NOW + DAY + 3600;
+    assert_eq!(app.release(&mut m, &id, &chain(t), t)["result"], "show");
+    let returned = tx::parse_tx(&signed_return(), true).unwrap();
+    let k = nonce(&BIP84_KEY0, &returned, 0, &TxOut { value: 60_000, script: unhex(R0.1).unwrap() });
+
+    let funding = moving(OutPoint { txid: [8; 32], vout: 0 }, vec![], &[(25_000, R0.1)]);
+    let earlier = |k| {
+        let mut p = moving(OutPoint { txid: funding.txid(), vout: 0 }, vec![], &[(24_000, ALICE_SCRIPT)]);
+        p.inputs[0].witness = sign(&BIP84_KEY0, &p, 0, &funding.outputs[0], k);
+        p
+    };
+    let mut check = |c: Option<&_>, now| {
+        let r = app.check_signed(&mut m, &id, &signed_return(), c, now);
+        let note = r["history_note"].as_str().unwrap().to_owned();
+        (r, note)
+    };
+
+    let same = earlier(k);
+    for c in [history(t, &[&funding, &same], &[]), history(t, &[&funding], &[&same]), history(t, &[], &[&funding, &same])] {
+        let (r, _) = check(Some(&c), t);
+        assert_eq!((&r["decision"], &r["tampering"]), (&Value::from("REJECT"), &Value::from(false)), "{r}");
+        assert!(r["tx"].is_null());
+        let f = r["findings"].as_array().unwrap();
+        assert!(f.len() == 1 && f[0].as_str().unwrap().starts_with("Input 0 repeats a signature nonce."), "{r}");
+    }
+
+    let other = earlier(k + k);
+    let c = history(t, &[&funding, &other], &[]);
+    let (r, note) = check(Some(&c), t);
+    assert_eq!((&r["decision"], &r["history_gap"]), (&Value::from("MATCH"), &Value::from(false)), "{r}");
+    assert!(note.contains("with 1 earlier signature in") && note.contains("can leave payments out"), "{note}");
+    // Old history is still compared, and the owner is told its age.
+    let (r, note) = check(Some(&c), t + DAY + 1);
+    assert!(r["decision"] == "MATCH" && r["history_gap"] == true && note.contains("out of date"), "{r}");
+    let (r, _) = check(Some(&history(t, &[&funding, &same], &[])), t + 9 * DAY);
+    assert_eq!(r["decision"], "REJECT");
+
+    // The server changed the witness, which its proof does not cover.
+    let mut altered = same;
+    altered.inputs[0].witness[0][40] ^= 1;
+    let (r, note) = check(Some(&history(t, &[&funding, &altered], &[])), t);
+    assert!(r["decision"] == "MATCH" && r["history_gap"] == true, "{r}");
+    assert!(note.contains("with 0 earlier signatures") && note.contains("Not compared: 1 earlier spend of"), "{note}");
+
+    // No chain data, or data without the wallet's history.
+    for c in [None, Some(&chain(t))] {
+        let (r, note) = check(c, t);
+        assert!(r["decision"] == "MATCH" && r["history_gap"] == true && note.contains("were not compared"), "{r}");
+    }
 }
 
 /// The record is about scripts, so another account neither loses nor uses it.

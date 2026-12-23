@@ -356,6 +356,9 @@ fn exposed_keys_after_a_sync_match_the_hand_worked_history() {
     let t = now(&f);
     let r = sync(&mut Fake::new(&f, "A"), &plan(&a), &settings(), None, t);
     let c = a.chain(&r["chain"].to_string(), t).unwrap();
+    let s = c.snapshot(Network::Regtest).unwrap();
+    let spends = s.earlier_spends();
+    assert!(spends.len() == 1 && spends[0].confirmed, "the one spend, for §5.4 step 6");
     let v = a.exposure(&c, t);
     assert_eq!(v["exposed"], json!({"confirmed": "0", "leaving": "0", "arriving": "0"}), "{v}");
     assert_eq!(v["hidden"], json!({"confirmed": "1339000", "leaving": "0", "arriving": "1100000"}));

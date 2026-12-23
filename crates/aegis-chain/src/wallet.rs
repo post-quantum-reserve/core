@@ -8,6 +8,7 @@ use alloc::vec::Vec;
 
 use aegis_check::bip32::{Enrollment, MAX_ACCOUNT_KEYS};
 use aegis_check::rules::{Account, Bytes, Chain, ChainState, OutPoint, PerChain, TxOut, Txid};
+use aegis_check::signed::EarlierTx;
 use aegis_check::tx::{parse_tx, Tx};
 use sha2::{Digest, Sha256};
 
@@ -290,6 +291,42 @@ impl Snapshot {
         out
     }
 
+    /// The transactions that spend a known coin of the owner, for the
+    /// comparison of signature nonces (§5.4 step 6,
+    /// `aegis_check::signed::check_signed_with_history`). Unconfirmed ones are
+    /// included and marked. A coin counts as the owner's when its transaction
+    /// is in this snapshot too, so its txid proves the output.
+    ///
+    /// This is what the server showed, not the whole history: it can leave a
+    /// transaction out, and it can alter a witness, which neither a txid nor
+    /// an inclusion proof covers.
+    pub fn earlier_spends(&self) -> Vec<EarlierTx<'_>> {
+        let used: BTreeSet<&[u8]> = self.used.iter().map(|u| u.script.as_slice()).collect();
+        let mut coins: BTreeMap<OutPoint, &TxOut> = BTreeMap::new();
+        for t in &self.txs {
+            for (vout, o) in t.tx.outputs.iter().enumerate() {
+                if used.contains(o.script.as_slice()) {
+                    let vout = vout as u32;
+                    coins.insert(OutPoint { txid: t.txid, vout }, o);
+                }
+            }
+        }
+        self.txs
+            .iter()
+            .map(|t| EarlierTx {
+                tx: &t.tx,
+                funding: t
+                    .tx
+                    .inputs
+                    .iter()
+                    .map(|i| coins.get(&i.prevout).copied())
+                    .collect(),
+                confirmed: t.height.is_some(),
+            })
+            .filter(|e| e.funding.iter().any(Option::is_some))
+            .collect()
+    }
+
     /// Full verified transactions held in this snapshot, for P2WPKH
     /// `NON_WITNESS_UTXO` reconstruction during Relay PSBT rebuilds
     /// (`aegis_check::relay::rebuild`).
@@ -445,8 +482,10 @@ pub struct ChainSource {
     enrollment: Enrollment,
     cfg: Config,
     chain: HeaderChain,
-    /// The snapshot's transactions double as the download cache (a txid
-    /// fixes the bytes, so they never go stale); no second copy is kept.
+    /// The snapshot's transactions double as the download cache; no second
+    /// copy is kept. A txid fixes everything but the scriptSigs' and
+    /// witnesses' signatures, so one that a server altered stays until the
+    /// store is dropped (see `Snapshot::earlier_spends`).
     snapshot: Snapshot,
     /// One past the highest index any sync found used on each chain. Every
     /// scan covers at least these, whatever the window. Never lowered, so
@@ -612,7 +651,7 @@ impl ChainSource {
                     let (raw, tx) = if let Some(f) = spare.remove(&item.txid) {
                         f
                     } else if let Some(w) = cache.get(&item.txid) {
-                        // Verified when it was kept; a txid fixes the bytes.
+                        // Verified against its txid when it was kept.
                         (w.raw.clone(), w.tx.clone())
                     } else {
                         let r = src.transaction(&item.txid)?;

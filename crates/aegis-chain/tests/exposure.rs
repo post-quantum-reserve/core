@@ -1115,3 +1115,59 @@ fn a_taproot_address_needs_no_record() {
     );
     assert!(keys_to_record(&snap).is_empty());
 }
+
+/// The history for the nonce comparison (§5.4 step 6). Coins are counted as the
+/// owner's only when their transaction is known and pays a used address.
+#[test]
+fn earlier_spends_name_the_owners_coins_and_nobody_elses() {
+    let (mine, other) = (hex(BIP84_E0_SCRIPT), hex(FOREIGN_SCRIPT));
+    let op = |tag: u8, vout| OutPoint {
+        txid: txid_tag(tag),
+        vout,
+    };
+    let used = vec![UsedScript {
+        chain: Chain::External,
+        index: 0,
+        script: mine.clone(),
+        confirmed: true,
+    }];
+    let pay = |v, s: &Vec<u8>| (v, s.clone());
+    let txs = vec![
+        // Listed before the transaction it spends. Input 0 spends an unknown
+        // coin, 1 someone else's, 2 the owner's 70,000.
+        make_wtx(
+            2,
+            None,
+            vec![(op(9, 0), vec![]), (op(1, 0), vec![]), (op(1, 1), vec![])],
+            vec![pay(1_000, &other)],
+        ),
+        make_wtx(
+            1,
+            Some(50),
+            vec![(op(8, 0), vec![])],
+            vec![pay(5_000, &other), pay(70_000, &mine), pay(60_000, &mine)],
+        ),
+        make_wtx(
+            3,
+            Some(60),
+            vec![(op(1, 2), vec![])],
+            vec![pay(59_000, &other)],
+        ),
+    ];
+    let s = make_snapshot(used, txs);
+    let got: Vec<_> = s
+        .earlier_spends()
+        .iter()
+        .map(|e| {
+            let values: Vec<_> = e.funding.iter().map(|f| f.map(|o| o.value)).collect();
+            (e.tx.outputs[0].value, values, e.confirmed)
+        })
+        .collect();
+    assert_eq!(
+        got,
+        [
+            (1_000, vec![None, None, Some(70_000)], false),
+            (59_000, vec![Some(60_000)], true),
+        ]
+    );
+}

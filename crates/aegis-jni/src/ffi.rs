@@ -417,10 +417,17 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appCheckSigned<'l>(
     sink: JObject<'l>,
     txid: JString<'l>,
     returned: JByteArray<'l>,
+    chain: JString<'l>,
+    now: jlong,
 ) -> jstring {
     let t = take!(env, jstr(&mut env, &txid));
     let r = take!(env, jbytes(&mut env, &returned)).unwrap_or_default();
-    with_app(&mut env, h, |a, env| a.check_signed(&mut JniSink { env, obj: &sink }, &t, &r))
+    let c = take!(env, jstr(&mut env, &chain));
+    // Without usable chain data the result says that nothing was compared.
+    with_app(&mut env, h, |a, env| {
+        let c = a.chain(&c, now as u64).ok();
+        a.check_signed(&mut JniSink { env, obj: &sink }, &t, &r, c.as_ref(), now as u64)
+    })
 }
 
 #[no_mangle]
