@@ -4,11 +4,11 @@ ExportVectors.lean
 Emits `vectors/asert_vectors.json`: ASERT targets, compact `n_bits` cases and
 timestamp-validity cases computed by the definitions in `AsertSpec.lean`.
 
-* `asert` is replayed in Rust by
-  `crates/adversary-sim/tests/asert_vectors.rs` against the non-consensus
-  `asert_next_target_u256` prototype (sample parity only).
-* `nbits`, `compress` and `timestamps` have no Rust implementation yet; the
-  consensus mirror is #86's `crates/core-types` `U256` kernel.
+* The consensus mirror in `crates/core-types` (#86) replays `asert`, `nbits`
+  and `compress` in `tests/asert_vectors.rs`, and `timestamps` in
+  `tests/timestamp_vectors.rs` (sample parity only).
+* `crates/adversary-sim/tests/asert_vectors.rs` also replays `asert` against
+  the non-consensus `asert_next_target_u256` prototype.
 -/
 
 import ConsensusRules
