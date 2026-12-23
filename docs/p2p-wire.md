@@ -147,7 +147,7 @@ Services: bit 0, `FULL_HISTORY`, serves every block since genesis. Bit 1, `RECEN
 
 `getheaders`: `request_id: u32 (not 0) ‖ count: u8 (1..=64) ‖ block_id × count ‖ stop_id: 32 bytes`
 
-The IDs are the locator. They run from the newest block on the sender's chain back to genesis: the last ten, then in steps that double, and always the genesis ID last. The receiver finds the first ID that is on its own best chain and answers with the headers that follow it, oldest first, up to `stop_id` (included) or 2,000 headers. A `stop_id` of 32 zero bytes means no stop. If its chain has nothing after that ID, or the node is still syncing itself, it answers with zero headers. A locator with no known ID disconnects, because both sides share the genesis block.
+The IDs are the locator. They run from the newest block on the sender's chain back to genesis: the last ten, then in steps that double, and always the genesis ID last. The receiver finds the first ID that is on its own best chain and answers with the headers that follow it, oldest first, up to `stop_id` (included) or 2,000 headers. A `stop_id` of 32 zero bytes means no stop. If its chain has nothing after that ID, or the node is still in its first sync, it answers with zero headers. The first sync ends when, for the first time since it started, the node has connected every block of the chain it chose in section 8, or when 10 minutes pass without any outbound peer. The age of its newest block plays no part: otherwise a network that found no block for a while could not be joined. A locator with no known ID disconnects, because both sides share the genesis block.
 
 `headers`: `request_id: u32 ‖ count: u16 ‖ Header × count`
 
@@ -171,18 +171,18 @@ So a node MUST NOT store headers from a peer, beyond the fixed state below, unti
 A node can meet the rule with two passes over the same messages. The method is its own choice, since the wire is the same:
 
 1. **First pass.** Request headers from the fork point and check every header rule, but store none. The rules need only the genesis header, the parent, the last eleven timestamps, the height and the running work. Keep the `block_id` of the last header of each answer. If the peer runs out of headers below the threshold, the sync has failed: forget everything and count it in C22.
-2. **Second pass.** Once the threshold is reached, request the same ranges again, each with its kept ID as `stop_id`, and store them. The last header of each answer must have the kept ID. Because each header commits to its parent, a match covers the whole answer. If it does not match, the sync has failed, and the headers stored by this pass are forgotten unless they reach the threshold on their own. An honest peer can cause this by reorganizing between the passes, so it is not disconnected.
+2. **Second pass.** Once the threshold is reached, request the same ranges again, each with its kept ID as `stop_id`, and store them. The last header of each answer must have the kept ID. Because each header commits to its parent, a match covers the whole answer. If it does not match, the sync has failed, but the headers whose kept IDs did match stay: the first pass showed that they belong to a chain with enough work. The node forgets the other kept IDs and starts the next sync with another peer, with a locator that begins at the last stored header. While that sync builds on them, the stored headers belong to it and do not count in G21. An honest peer can cause a mismatch by reorganizing between the passes, so it is not disconnected.
 
 The kept IDs have a hard bound. A header at a height above `1 + ⌊(t − genesis time) / 120⌋ + 362,880`, where `t` is its parent's timestamp, needs a target of 1, which nobody can mine (362,880 = 252 halvings of 1,440 blocks each) `[computed]`. A node disconnects a peer that offers a height above that bound with `t = now + 900`. After 50 years it allows 6,756 answers, or 216 KB of IDs per sync `[computed]`.
 
 A hostile peer can also be slow on purpose. After 10 minutes with one sync, the node starts a second one with another peer and lets both run. The leader is the sync whose first pass has checked the chain with more total work so far, and on a tie the earlier leader. Every 10 minutes:
 
 - the leader is kept;
-- the other sync is replaced by one with a new peer, unless it checked at least 25% more headers than the leader in those 10 minutes, in either pass. A sync that is catching up therefore stays until it leads.
+- the other sync is replaced by one with another peer, unless it checked at least twice as many headers as the leader in those 10 minutes, in either pass. A sync that is catching up therefore stays until it leads.
 
-A replaced sync has not failed and does not count in C22. One of the two places is only for peers that the node chose itself, so inbound peers can never hold both.
+A replaced sync has not failed and does not count in C22. Its peer can be asked again once every other suitable peer has had a turn, and the second place stays empty if there is none. One of the two places is only for peers that the node chose itself, so inbound peers can never hold both.
 
-In a model of a 10-year chain on a 250 kB/s link, one sync alone takes 50 minutes. With this rule it takes 94 minutes when every peer is honest, because the second sync shares the link, and 131 minutes when the first four peers are slow on purpose `[estimate]`.
+In a model of a 10-year chain on a 250 kB/s link, one sync alone takes 50 minutes. With this rule it takes 94 minutes when every peer is honest, because the second sync shares the link, and 132 minutes when the first four peers are slow on purpose. Hostile peers that each run just fast enough to replace the one before cost more: 115, 154 and 183 minutes for two, three and four of them. With 25% instead of twice, four cost 604 minutes. One peer that sends a wrong last answer costs 100 minutes in all `[estimate]`. The price of asking for twice as many is that a single leader that takes a third of the link can hold the sync for up to 151 minutes `[computed]`.
 
 ### 7.2 Headers from the future
 
@@ -207,7 +207,11 @@ A node requests a block body only if its header passed every header rule, is not
 
 A receiver of `block` SHOULD compute the `block_id` from the first 144 bytes and disconnect at once if it did not request that block, before it reads the rest.
 
-**First sync.** After section 7, a node requests blocks in height order from several peers at the same time. It stays within 1,024 blocks of the last connected one, so that one slow peer cannot make it store an unlimited gap. Bodies that arrive before their parent is connected wait on disk, outside the block archive (G28). If a block misses its deadline, the node disconnects that peer and asks another.
+**First sync.** After section 7, a node requests blocks in height order from several peers at the same time. It stays within 1,024 blocks of the last connected one, so that one slow peer cannot make it store an unlimited gap. Bodies that arrive before their parent is connected wait on disk, outside the block archive (G28). If a block misses its deadline, the node disconnects that peer and asks another. A node whose first sync has ended but that is behind, for example after a day offline, follows the same rules until it has caught up.
+
+The *block time* is 2,097,152 bytes times the number of peers asked at once, divided by the measured download speed of the whole node. On a slow line, the node asks fewer peers at once, so that the block time is at most 47 s, half of the C3 deadline for a full block. It always asks at least one. Without this, ten full blocks at once would miss that deadline below 1.8 Mbit/s `[computed]`. If the total speed falls when it asks fewer peers, the line is not the limit, and it asks more again.
+
+A node replaces an outbound peer that sets `FULL_HISTORY` and answers `notfound` for an old block, if it knows another address to try. That peer has probably reached G25.
 
 The deadline alone is too weak: a peer that holds 16 blocks may take 1,054 s `[computed]`, and the window cannot move past the lowest missing block. So when G7, and not merely G6, prevents the next request, the node:
 
@@ -215,9 +219,20 @@ The deadline alone is too weak: a peer that holds 16 blocks may take 1,054 s `[c
 2. gives the peer that held it only one block at a time, until it has delivered everything it owes;
 3. disconnects that peer if it delivers no requested block within the stall time.
 
-The stall time starts at 2 s, doubles with each such disconnect up to 64 s, and falls by 15% with each connected block, down to 2 s. Slow but honest peers therefore get more time when the whole connection is slow. A block that has arrived from any peer no longer counts in G6. The rule starts only when the window is full, because G6 can be full in a healthy sync. In a model with 5,000 full blocks, ten peers that upload 20 Mbit/s each and a 100 Mbit/s link, the sync takes 839 s with honest peers (844 s without the rule), and drops none of them. With four silent peers it takes 906 s instead of 26,392 s. On slower links the rule drops some honest peers, 21 in the worst all-honest case tried, and still ends sooner or within 1% `[estimate]`.
+The same steps apply when nothing is left to request but blocks are still missing, which is the end of every sync.
 
-**New blocks.** If a requested block at the tip has not arrived after 20 s, the node also asks another peer, and again after each further 20 s.
+The stall time starts at 2 s, doubles with each such disconnect up to 64 s, and falls by 15% with each connected block, down to 2 s. It is never less than twice the block time, and never less than 20 s when nothing is left to request. Slow but honest peers therefore get more time when the whole connection is slow. A block that has arrived from any peer no longer counts in G6. The rule does not start when only G6 is full, because that is normal in a healthy sync.
+
+In a model with ten peers that upload 20 Mbit/s each and a 100 Mbit/s link `[estimate]`:
+
+| Blocks, all full | Honest peers | Four silent peers | Four silent peers, no stall rule |
+| --- | --- | --- | --- |
+| 5,000 | 844 to 846 s | 890 to 909 s | 6,664 to 10,143 s |
+| 720, one day offline | 126 to 130 s | 175 to 193 s | 1,070 to 3,179 s |
+
+With peers of similar speed, no honest peer was dropped in any case tried, on links from 0.5 to 100 Mbit/s. On lines of 1 to 5 Mbit/s, the second request at the end of a sync adds up to 12% to 300 blocks.
+
+**New blocks.** Once a node has caught up, the stall rule no longer applies. If a requested block at the tip has not arrived after 20 s, the node also asks another peer, and again after each further 20 s.
 
 ### 8.1 Compact blocks
 
@@ -393,7 +408,7 @@ C6 and C7 do not count a `block`, `blocktxn`, `cmpctblock`, `headers` or `tx` th
 | G6 | Blocks requested and not yet received, all peers | 160, or 16 for each of ten outbound peers | Do not send |
 | G7 | How far ahead of the last connected block bodies are fetched | 1,024 blocks | Do not send. Apply the stall rule of section 8 |
 | G8 | Compact blocks being rebuilt | 16 blocks and 32 MiB | Drop the one with the least work, then the oldest |
-| G9 | Peers asked for one block in the last 20 s and still silent | 3 | Do not send |
+| G9 | Peers asked for one block in the last 20 s and still silent | 3, of which at most 2 inbound | Do not send |
 | G10 | Peers selected to push compact blocks | 3, of which at least 1 outbound | Do not select |
 | G11 | Syncs in progress through section 7.1 | 2, of which at most 1 with an inbound peer | Replace one, as in section 7.1 |
 | G12 | Deferred future headers | 1,024 | Evict the latest timestamp |
@@ -408,8 +423,8 @@ C6 and C7 do not count a `block`, `blocktxn`, `cmpctblock`, `headers` or `tx` th
 | G21 | Stored headers that are on neither the best chain nor a sync in progress | 100,000 | Forget the branch with the least work |
 | G22 | All memory for peers, without the mempool and the header index | 320 MiB | Refuse new connections, then evict inbound peers |
 | G23 | Bytes of `tx` answers from inbound peers that did not enter the mempool | 16 MiB burst, then 256 KiB per second | Until the budget refills, request transactions only from outbound peers and from inbound address groups that used less than 1 MiB in the last hour |
-| G24 | Header syncs with inbound peers that failed | 6 per hour | Sync only with outbound peers until then |
-| G25 | Answer bytes sent to inbound peers. Not counted: a block among the last 10, once per address, and a transaction announced on that connection, once | 256 GiB per 24 h, of which at most 32 GiB for one address group | For a group above its share, or all inbound peers above 192 GiB: `notfound` for blocks older than the last 10,080. Above 256 GiB: disconnect an inbound peer that asks for anything that counts |
+| G24 | Header syncs with inbound peers that failed | 6 per hour, of which at most 2 with one address group | Until then, no header sync with that group, or with any inbound peer once all 6 are used |
+| G25 | Answer bytes sent to inbound peers. Not counted: a block among the last 10, once per address, and a transaction announced on that connection, once | 256 GiB per 24 h. For one address group, 32 GiB once all groups together have used 128 GiB, and 1 GiB once they have used 256 GiB | That group gets `notfound` for blocks that count, and is disconnected if it asks for anything else that counts |
 | G26 | Recent blocks kept in memory for compact relay | 10 blocks and 40 MiB | Drop the oldest, and answer `getblocktxn` for it with `notfound` |
 | G27 | Addresses remembered as passed on, for 20 h | 100,000, of which at most 1,000 in one address group | Forget the oldest, first within a group that is over its share |
 | G28 | Block bodies on disk that wait for their parent | 1,023 blocks and 2 GiB. They use no memory | Do not request more. G7 already implies it |
@@ -418,6 +433,13 @@ C6 and C7 do not count a `block`, `blocktxn`, `cmpctblock`, `headers` or `tx` th
 G22 leaves room for the other memory rows at the same time: G4, G5, G8, G15, G17, G20 and G26 add up to 180 MiB, and C15, C17 and C19 to about 54 MiB for 123 peers at 32 bytes per ID, before container overhead `[computed]`.
 
 G25 does not count the first copy of a recent block, because new blocks have to spread. Every further copy counts. To tell them apart, a node remembers up to 20,000 pairs of recent block and address, and counts everything once that table is full. An address group is a /16 for IPv4 and a /32 for IPv6, as in section 10.1. The value of G25, about 3 MiB per second on average, is the operator's to change.
+
+The share in G25 has two sides:
+
+- **Hostile group:** it can use at most half of the 256 GiB, and that costs it all further answers that count. Other groups are still served.
+- **Honest use:** the headers of a 10-year chain, fetched in both passes, take 757 MB `[computed]`, so even above 256 GiB a new node can sync headers and ask for addresses. Below 128 GiB there is no share, so a lone new node with ten peers and a 100 Mbit/s line is never refused.
+
+So 256 GiB is not a hard total: each further group can add up to 1 GiB. C23 bounds the speed. A node keeps these counts for up to 20,000 groups and then forgets the group that used the least.
 
 G16 is well above need: a full block confirms at most 264 inputs every 120 s, or 2.2 per second. Checking blocks always has priority over checking unconfirmed transactions, and G16 never applies to blocks.
 
