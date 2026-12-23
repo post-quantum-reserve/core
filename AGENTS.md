@@ -12,9 +12,9 @@
 **Mandatory First Reads:** Read what the task needs, before you start it:
 
 - **Every task:** [`CONSTITUTION.md`](./CONSTITUTION.md).
-- **Architecture questions, PR reviews, RFCs, and changes to consensus, cryptography or monetary rules (in `crates/`, `lean/`, `vectors/` or docs):** also [`ARCHITECTURE.md`](./ARCHITECTURE.md) in full.
+- **Architecture questions, PR reviews, RFCs, and changes to PQR consensus, cryptography or monetary rules (in `crates/`, `lean/`, `vectors/` or docs):** also [`ARCHITECTURE.md`](./ARCHITECTURE.md) in full. The same goes for the files that enforce its §8 rules: `.github/workflows/ci-gates.yml`, `lean/formalization.yaml`, `lean/consensus-registry.yaml`, `scripts/check_review_passes.py` and any `*Spec.lean`.
 - **PR reviews, and anything about claims, credit, bounties or outside contributors:** also [`INCENTIVES.md`](./INCENTIVES.md).
-- **Other work, such as Aegis app code, CI, scripts and docs wording:** open the last two only where the task touches them. If you are unsure which group a task is in, read both.
+- **Other work, such as Aegis code (`aegis/` and `crates/aegis-*`, including its Bitcoin cryptography), other CI and scripts, and docs wording:** open the last two only where the task touches them. For Aegis, read the spec under `aegis/` for the part you change. If you are unsure which group a task is in, read both.
 
 All autonomous coding agents (Antigravity, Claude Code, Codex, OpenCode, Gemini CLI, GitHub Copilot, Lean provers) and human contributors operating in this repository MUST follow these rules.
 
