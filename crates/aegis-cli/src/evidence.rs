@@ -77,24 +77,26 @@ pub fn is_postsign_tampering(f: &SignedFinding) -> bool {
 }
 
 /// True when a post-sign refusal indicates a signature may already exist and
-/// §7 step 5 emergency self-transfer guidance applies.
+/// §7 step 5 emergency self-transfer guidance applies. Never after a repeated
+/// nonce: the same signer would have to sign that transfer (§5.4 step 6).
 pub fn needs_emergency_self_spend(fs: &[SignedFinding]) -> bool {
     use SignedFinding::*;
-    fs.iter().any(|f| {
-        matches!(
-            f,
-            NotApproved
-                | BadSignature(_)
-                | SighashNotAll(_)
-                | HighS(_)
-                | SignatureEncoding(_)
-                | KeyMismatch(_)
-                | KeyNotCompressed(_)
-                | WitnessShape(_)
-                | ScriptSigNotEmpty(_)
-                | PartlyFinalized
-        )
-    })
+    !fs.iter().any(|f| matches!(f, RepeatedNonce(_)))
+        && fs.iter().any(|f| {
+            matches!(
+                f,
+                NotApproved
+                    | BadSignature(_)
+                    | SighashNotAll(_)
+                    | HighS(_)
+                    | SignatureEncoding(_)
+                    | KeyMismatch(_)
+                    | KeyNotCompressed(_)
+                    | WitnessShape(_)
+                    | ScriptSigNotEmpty(_)
+                    | PartlyFinalized
+            )
+        })
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -129,7 +131,9 @@ fn write_atomic_json(path: &str, doc: &Value) -> Result<(), CliError> {
     drop(file);
     if let Err(e) = fs::rename(&tmp_path, dest) {
         let _ = fs::remove_file(&tmp_path);
-        return Err(CliError::Io(format!("failed to commit evidence '{path}': {e}")));
+        return Err(CliError::Io(format!(
+            "failed to commit evidence '{path}': {e}"
+        )));
     }
     crate::codec::sync_parent_dir(dest)
 }

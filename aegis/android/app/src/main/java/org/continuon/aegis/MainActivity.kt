@@ -223,6 +223,8 @@ class MainActivity : Activity() {
             page {
                 title("Syncing the chain")
                 text("Asking your Electrum server for the newest blocks and checking them.")
+                // The stopped sync's callback below runs [then].
+                if (!must) button("Go on without it") { ChainSync.cancel() }
                 button("Stop") {
                     ChainSync.cancel()
                     onBackPressedCompat()
@@ -516,7 +518,8 @@ class MainActivity : Activity() {
                         }
                         is Purpose.Signed -> {
                             stack.removeLast()
-                            go { signedResult(purpose.txid, bytes) }
+                            // Not required: this phone's own record of nonces needs no sync.
+                            synced(FRESH, false) { go { signedResult(purpose.txid, bytes) } }
                         }
                         else -> {}
                     }
@@ -817,6 +820,7 @@ class MainActivity : Activity() {
             text(r.optString("advice", "Do not broadcast it."), color = Ui.RED)
             return@page
         }
+        text(r.getString("history_note"), color = if (r.getBoolean("history_gap")) Ui.AMBER else Color.BLACK)
         if (!r.isNull("unsaved_note")) text(r.getString("unsaved_note"), color = Ui.RED)
         val tx = r.getString("tx")
         text("Aegis does not broadcast. Hand the transaction back to your wallet to send it.")

@@ -15,6 +15,9 @@ use aegis_jni::codec::{config_decode, hex, ledger_decode, txid_display, unhex};
 use aegis_check::address::Network;
 use serde_json::Value;
 
+#[path = "../../aegis-check/tests/support/ecdsa.rs"]
+mod ecdsa;
+
 const NOW: u64 = 1_800_000_000;
 const DAY: u64 = 86_400;
 const DESCRIPTOR: &str = "wpkh([73c5da0a/84h/0h/0h]zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs/<0;1>/*)";
@@ -104,6 +107,17 @@ fn wallet_psbt(payee: &str, pay: u64, locktime: u32) -> (Vec<u8>, Tx) {
 /// `full_prev`: put the funding transaction in each input (NON_WITNESS_UTXO).
 /// Without it the Relay rebuild needs the funding transaction from the chain.
 fn wallet_psbt_with(payee: &str, pay: u64, locktime: u32, full_prev: bool, pad: usize) -> (Vec<u8>, Tx, Tx) {
+    wallet_psbt_change(0, payee, pay, locktime, full_prev, pad)
+}
+
+/// With the change at index `change`.
+fn wallet_psbt_change(change: u32, payee: &str, pay: u64, locktime: u32, full_prev: bool, pad: usize) -> (Vec<u8>, Tx, Tx) {
+    let (change_key, change_script) = if change == 0 {
+        (C0.0.to_owned(), C0.1.to_owned())
+    } else {
+        let d = parse_descriptor(DESCRIPTOR, Network::Mainnet).unwrap().derive(aegis_check::rules::Chain::Internal, change).unwrap();
+        (hex(&d.origin.key), hex(&d.script))
+    };
     let mut funding = Tx {
         version: 2,
         inputs: vec![TxIn {
@@ -135,7 +149,7 @@ fn wallet_psbt_with(payee: &str, pay: u64, locktime: u32, full_prev: bool, pad: 
             .collect(),
         outputs: vec![
             TxOut { value: pay, script: unhex(payee).unwrap() },
-            TxOut { value: 100_000 - pay - 2_081, script: unhex(C0.1).unwrap() },
+            TxOut { value: 100_000 - pay - 2_081, script: unhex(&change_script).unwrap() },
         ],
         locktime,
     };
@@ -158,7 +172,7 @@ fn wallet_psbt_with(payee: &str, pay: u64, locktime: u32, full_prev: bool, pad: 
         out.push(0);
     }
     out.push(0);
-    let (k, v) = bip32(C0.0, 1, 0);
+    let (k, v) = bip32(&change_key, 1, change);
     rec(&mut out, &[&[0x02u8][..], &k[1..]].concat(), &v);
     out.push(0);
     (out, unsigned, funding)
@@ -260,7 +274,7 @@ fn a_match_is_confirmed_without_authentication_and_shows_the_relay_psbt() {
     assert_eq!(stored_relay(&app2, &txid), Some(relay.clone()));
     // An unsigned PSBT back from the signer is not a signed transaction.
     let mut app2 = app2;
-    let c = app2.check_signed(&mut m, &txid, &relay);
+    let c = app2.check_signed(&mut m, &txid, &relay, None, NOW);
     assert_ne!(c["decision"], "MATCH", "{c}");
     assert!(c["tx"].is_null());
     assert!(c["advice"].as_str().unwrap().contains("your own addresses"));
@@ -869,15 +883,15 @@ fn signed_return_stays_bound_after_reopening() {
     let (mut app, mut disk, _, id) = instructed_hold();
     let t = NOW + DAY + 3600;
     let mut tx = signed_return();
-    assert_eq!(app.check_signed(&mut disk, &id, &tx)["decision"], "HOLD");
+    assert_eq!(app.check_signed(&mut disk, &id, &tx, None, NOW)["decision"], "HOLD");
     assert_eq!(app.release(&mut disk, &id, &chain(t), t)["result"], "show");
     let mut restored = reopen(&disk);
-    let good = restored.check_signed(&mut disk, &id, &tx);
+    let good = restored.check_signed(&mut disk, &id, &tx, None, NOW);
     assert_eq!(good["decision"], "MATCH", "{good}");
     assert_eq!(good["tx"], hex(&tx));
     assert_eq!(good["tampering"], false);
     *tx.last_mut().unwrap() ^= 1; // different locktime
-    let changed = restored.check_signed(&mut disk, &id, &tx);
+    let changed = restored.check_signed(&mut disk, &id, &tx, None, NOW);
     assert_eq!(changed["decision"], "REJECT");
     assert_eq!(changed["tampering"], true);
     assert!(changed["tx"].is_null());
@@ -1821,22 +1835,82 @@ fn a_checked_signed_payment_makes_its_keys_public() {
     assert_eq!(app.release(&mut m, &id, &c, t)["result"], "show");
     let mut changed = signed_return();
     *changed.last_mut().unwrap() ^= 1;
-    assert_eq!(app.check_signed(&mut m, &id, &changed)["decision"], "REJECT");
+    assert_eq!(app.check_signed(&mut m, &id, &changed, None, NOW)["decision"], "REJECT");
     assert!(app.public_keys.is_empty(), "a refused return proves nothing");
     m.fail = true;
-    let r = app.check_signed(&mut m, &id, &signed_return());
+    let r = app.check_signed(&mut m, &id, &signed_return(), None, NOW);
     assert_eq!((&r["decision"], &r["saved"]), (&Value::from("MATCH"), &Value::from(false)));
     assert!(r["tx"].is_string() && r["unsaved_note"].is_string() && app.public_keys.is_empty());
     m.fail = false;
-    let r = app.check_signed(&mut m, &id, &signed_return());
+    let r = app.check_signed(&mut m, &id, &signed_return(), None, NOW);
     assert!(r["saved"] == true && r["unsaved_note"].is_null(), "{r}");
     let mut app = reopen(&m);
     assert_eq!(app.public_keys, [unhex(R0.1).unwrap(), unhex(R1.1).unwrap()]);
     let v = app.exposure(&c, t);
     assert_eq!((&v["exposed"]["confirmed"], &v["hidden"]["confirmed"]), (&Value::from("100000"), &Value::from("0")));
     let writes = m.writes.len();
-    app.check_signed(&mut m, &id, &signed_return());
+    app.check_signed(&mut m, &id, &signed_return(), None, NOW);
     assert_eq!(m.writes.len(), writes, "nothing new to write");
+}
+
+/// §5.4 step 6 against the synced history. The earlier payment is signed here
+/// with the published key of 0/0, once with the nonce that the signer used for
+/// the payment under check and once with another.
+#[test]
+fn a_nonce_repeated_from_an_earlier_payment_is_withheld() {
+    use ecdsa::{nonce, sign, BIP84_KEY0};
+    let (mut app, mut m, _, id) = instructed_hold();
+    let t = NOW + DAY + 3600;
+    assert_eq!(app.release(&mut m, &id, &chain(t), t)["result"], "show");
+    let returned = tx::parse_tx(&signed_return(), true).unwrap();
+    let k = nonce(&BIP84_KEY0, &returned, 0, &TxOut { value: 60_000, script: unhex(R0.1).unwrap() });
+
+    let funding = moving(OutPoint { txid: [8; 32], vout: 0 }, vec![], &[(25_000, R0.1)]);
+    let earlier = |k| {
+        let mut p = moving(OutPoint { txid: funding.txid(), vout: 0 }, vec![], &[(24_000, ALICE_SCRIPT)]);
+        p.inputs[0].witness = sign(&BIP84_KEY0, &p, 0, &funding.outputs[0], k);
+        p
+    };
+    let mut check = |c: Option<&_>, now| {
+        let r = app.check_signed(&mut m, &id, &signed_return(), c, now);
+        let note = r["history_note"].as_str().unwrap().to_owned();
+        (r, note)
+    };
+
+    let same = earlier(k);
+    for c in [history(t, &[&funding, &same], &[]), history(t, &[&funding], &[&same]), history(t, &[], &[&funding, &same])] {
+        let (r, _) = check(Some(&c), t);
+        assert_eq!((&r["decision"], &r["tampering"]), (&Value::from("REJECT"), &Value::from(false)), "{r}");
+        assert!(r["tx"].is_null());
+        let f = r["findings"].as_array().unwrap();
+        assert!(f.len() == 1 && f[0].as_str().unwrap().starts_with("Input 0 repeats a signature nonce."), "{r}");
+    }
+
+    let other = earlier(k + k);
+    let c = history(t, &[&funding, &other], &[]);
+    let (r, note) = check(Some(&c), t);
+    assert_eq!((&r["decision"], &r["history_gap"]), (&Value::from("MATCH"), &Value::from(false)), "{r}");
+    assert!(note.contains("with 1 earlier signature in") && note.contains("can leave payments out"), "{note}");
+    // Old history is still compared, and the owner is told its age.
+    for (age, old) in [(600, false), (601, true), (DAY + 1, true)] {
+        let (r, note) = check(Some(&c), t + age);
+        assert!(r["decision"] == "MATCH" && r["history_gap"] == old && note.contains("out of date") == old, "{r}");
+    }
+    let (r, _) = check(Some(&history(t, &[&funding, &same], &[])), t + 9 * DAY);
+    assert_eq!(r["decision"], "REJECT");
+
+    // The server changed the witness, which its proof does not cover.
+    let mut altered = same;
+    altered.inputs[0].witness[0][40] ^= 1;
+    let (r, note) = check(Some(&history(t, &[&funding, &altered], &[])), t);
+    assert!(r["decision"] == "MATCH" && r["history_gap"] == true, "{r}");
+    assert!(note.contains("with 0 earlier signatures") && note.contains("Not compared: 1 earlier spend of"), "{note}");
+
+    // No chain data, or data without the wallet's history.
+    for c in [None, Some(&chain(t))] {
+        let (r, note) = check(c, t);
+        assert!(r["decision"] == "MATCH" && r["history_gap"] == true && note.contains("no synced history"), "{r}");
+    }
 }
 
 /// The record is about scripts, so another account neither loses nor uses it.
@@ -1890,6 +1964,89 @@ fn a_history_that_does_not_fit_the_chain_data_is_refused() {
     ] {
         assert!(parse(bad).is_err(), "{bad}");
     }
+}
+
+/// The private key of R1 (published by BIP 84).
+const KEY1: [u8; 32] = [0x2f, 0xd0, 0xaf, 0xfa, 0x51, 0x52, 0x9f, 0x94, 0x0a, 0x35, 0x8e, 0xc0, 0xc5, 0x0d, 0xe8, 0x12, 0x67, 0xd0, 0xbf, 0x51, 0x58, 0xca, 0x61, 0x88, 0x73, 0x47, 0x67, 0x69, 0x46, 0x36, 0x2c, 0x5b];
+
+/// A payment confirmed on the phone and signed with the nonces `k`.
+/// `pad` over 0 gives it other coins and change at index 1.
+fn pay_and_sign(app: &mut App, m: &mut Mem, c: &aegis_jni::codec::ChainInput, pad: usize, pay: u64, k: [k256::Scalar; 2], now: u64) -> (String, Tx, Tx) {
+    use ecdsa::{sign, BIP84_KEY0};
+    let (psbt, unsigned, funding) = wallet_psbt_change((pad > 0) as u32, ALICE_SCRIPT, pay, 150, true, pad);
+    let r = app.confirm(m, &psbt, c, now, None);
+    assert_eq!(r["result"], "show", "{r}");
+    let mut s = unsigned.clone();
+    s.inputs[0].witness = sign(&BIP84_KEY0, &unsigned, 0, &funding.outputs[0], k[0]);
+    s.inputs[1].witness = sign(&KEY1, &unsigned, 1, &funding.outputs[1], k[1]);
+    (r["txid"].as_str().unwrap().to_owned(), s, funding)
+}
+
+/// Two payments in one sitting, before any sync shows the first.
+#[test]
+fn a_nonce_repeated_from_a_payment_this_phone_checked_is_withheld() {
+    use k256::Scalar;
+    let k = |n: u32| Scalar::from(n);
+    let (mut app, mut m) = enrolled();
+    let c = history(NOW, &[], &[]);
+    let (a, sa, _) = pay_and_sign(&mut app, &mut m, &c, 0, 50_000, [k(5), k(6)], NOW);
+    let first = sa.serialize();
+
+    // Nothing is recorded when the write fails, and the result says so.
+    m.fail = true;
+    let r = app.check_signed(&mut m, &a, &first, Some(&c), NOW);
+    m.fail = false;
+    assert!(r["decision"] == "MATCH" && r["saved"] == false && r["unsaved_note"].as_str().unwrap().contains("nonce"), "{r}");
+    assert!(app.signed_nonces.is_empty());
+
+    for _ in 0..2 {
+        let r = app.check_signed(&mut m, &a, &first, Some(&c), NOW);
+        assert_eq!((&r["decision"], &r["saved"]), (&Value::from("MATCH"), &Value::from(true)), "a rescan is no repeat: {r}");
+        assert_eq!(app.signed_nonces.len(), 2);
+    }
+
+    // The record survives a restart, and needs no chain data.
+    let mut app = reopen(&m);
+    let (b, sb, _) = pay_and_sign(&mut app, &mut m, &c, 10, 40_000, [k(5), k(7)], NOW + 600);
+    for h in [Some(&c), None] {
+        let r = app.check_signed(&mut m, &b, &sb.serialize(), h, NOW + 700);
+        assert_eq!((&r["decision"], &r["tampering"]), (&Value::from("REJECT"), &Value::from(false)), "{r}");
+        assert!(r["findings"].as_array().unwrap().len() == 1 && r["findings"][0].as_str().unwrap().starts_with("Input 0 repeats a signature nonce."), "{r}");
+        assert_eq!(app.signed_nonces.len(), 2, "a refused return records nothing");
+    }
+}
+
+/// A later payment from the same addresses brings new nonces but no new key.
+#[test]
+fn nonces_are_saved_also_when_no_key_is_new() {
+    let k = |n: u32| k256::Scalar::from(n);
+    let (mut app, mut m) = enrolled();
+    let c = history(NOW, &[], &[]);
+    for (pad, pay, k, total) in [(0, 50_000, [k(5), k(6)], 2), (10, 40_000, [k(7), k(8)], 4)] {
+        let (id, signed, _) = pay_and_sign(&mut app, &mut m, &c, pad, pay, k, NOW);
+        assert_eq!(app.check_signed(&mut m, &id, &signed.serialize(), Some(&c), NOW)["decision"], "MATCH");
+        let stored = reopen(&m);
+        assert_eq!((stored.public_keys.len(), stored.signed_nonces.len()), (2, total));
+    }
+}
+
+#[test]
+fn the_nonce_record_is_read_strictly() {
+    let (_, m) = enrolled();
+    let (c, _, l) = m.last();
+    let c: Value = serde_json::from_slice(c).unwrap();
+    let mut l: Value = serde_json::from_slice(l).unwrap();
+    let (x, y) = ("11".repeat(32) + &"22".repeat(32), "33".repeat(64));
+    l["signed_nonces"] = serde_json::json!([x, y]);
+    let got = open_docs(&c, &l).unwrap().signed_nonces;
+    assert_eq!((got.len(), got[0].nonce, got[0].digest), (2, [0x11; 32], [0x22; 32]));
+    for bad in [serde_json::json!([x, x]), serde_json::json!(["11".repeat(63)]), serde_json::json!(["11".repeat(65)]), serde_json::json!([1]), Value::Null] {
+        l["signed_nonces"] = bad;
+        assert!(open_docs(&c, &l).is_err(), "{l}");
+    }
+    // A ledger from before the record.
+    l.as_object_mut().unwrap().remove("signed_nonces");
+    assert!(open_docs(&c, &l).unwrap().signed_nonces.is_empty());
 }
 
 // ------------------------------------------------------------ Payments created on the phone (§3.5)

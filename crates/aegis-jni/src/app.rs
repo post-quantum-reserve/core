@@ -31,7 +31,7 @@ use aegis_qr::MAX_MESSAGE_LEN;
 use aegis_check::rules::{
     input_funding, script_kind, Account, Bytes, Chain, Decision, Finding, Intended, PerChain, Psbt, Rules, ScriptKind, Txid,
 };
-use aegis_check::signed::{check_signed, Approved};
+use aegis_check::signed::{check_signed_with_history, Approved, SignedNonce};
 use aegis_check::state::{
     ApprovalRecord, Confirmed, Error as StateError, External, Method, Setting, State, Status, Store,
 };
@@ -44,7 +44,7 @@ use std::borrow::Cow;
 use serde_json::{json, Value};
 
 use crate::codec::{
-    self, config_decode, config_encode, hex, ledger_backup, ledger_decode, ledger_encode, ledger_public_keys, network_name,
+    self, config_decode, config_encode, hex, ledger_backup, ledger_decode, ledger_encode, ledger_public_keys, ledger_signed_nonces, network_name,
     txid_display, txid_parse, BackupMethod, BackupRecord, BriefLine, ChainInput, Config, EnrollRecord, Extra, R,
 };
 use crate::describe;
@@ -74,6 +74,10 @@ pub trait Sink {
     fn write(&mut self, config: &[u8], config_changed: bool, ledger: &[u8]) -> Result<(), String>;
 }
 
+/// The age in seconds from which a signed return's result calls the history out
+/// of date: `FRESH` in MainActivity.kt, after which the app syncs before the check.
+const HISTORY_FRESH: u64 = 600;
+
 /// The phone's whole state as the app sees it.
 pub struct App {
     pub enroll: Option<EnrollRecord>,
@@ -86,6 +90,9 @@ pub struct App {
     /// oldest first and kept for good, also when another account is enrolled.
     /// No check reads it.
     pub public_keys: Vec<Bytes>,
+    /// The nonce of every signature that passed the check (§5.4 step 6),
+    /// oldest first and kept for good, also when another account is enrolled.
+    pub signed_nonces: Vec<SignedNonce>,
     /// The account QR being scanned, for enrollment or the backup check, as
     /// far as it has been read.
     backup_scan: AccountScanner,
@@ -104,6 +111,7 @@ struct Commit<'a, S: Sink> {
     extras: &'a [Extra],
     backup: Option<BackupRecord>,
     public_keys: &'a [Bytes],
+    signed_nonces: &'a [SignedNonce],
     saved: &'a Config,
     saved_bytes: &'a [u8],
     /// The rules' clock of this write, `min(now, mtp)`; 0 for a write made
@@ -149,7 +157,7 @@ impl<S: Sink> Store for Commit<'_, S> {
             .filter(|e| s.approval(&e.txid).is_some())
             .cloned()
             .collect();
-        let ledger = ledger_encode(&s.approvals, &s.spent, &s.given_out, &extras, self.backup.as_ref(), self.public_keys);
+        let ledger = ledger_encode(&s.approvals, &s.spent, &s.given_out, &extras, self.backup.as_ref(), self.public_keys, self.signed_nonces);
         if unchanged {
             self.sink.write(self.saved_bytes, false, &ledger)?;
         } else {
@@ -597,6 +605,7 @@ impl App {
         };
         let backup = ledger.map(ledger_backup).transpose()?.flatten();
         let public_keys = ledger.map(ledger_public_keys).transpose()?.unwrap_or_default();
+        let signed_nonces = ledger.map(ledger_signed_nonces).transpose()?.unwrap_or_default();
         let enrollment = saved
             .enroll
             .as_ref()
@@ -616,6 +625,7 @@ impl App {
             extras,
             backup,
             public_keys,
+            signed_nonces,
             backup_scan: AccountScanner::new(),
             backup_text: BbqrDecoder::for_text(),
             saved,
@@ -646,6 +656,7 @@ impl App {
             extras: &extras,
             backup: self.backup,
             public_keys: &self.public_keys,
+            signed_nonces: &self.signed_nonces,
             saved: &self.saved,
             saved_bytes: &self.saved_bytes,
             rule_now,
@@ -1554,7 +1565,11 @@ impl App {
     /// The signer's return (§5.4), against the stored approval of `txid`.
     /// A MATCH also records the keys its witnesses carry as public (§4.6): the
     /// phone knows the transaction from here on, even if no server lists it.
-    pub fn check_signed<S: Sink>(&mut self, sink: &mut S, txid: &str, returned: &[u8]) -> Value {
+    ///
+    /// Nonces are also compared with those of earlier checks on this phone and
+    /// with the account's earlier signatures in `chain` (§5.4 step 6),
+    /// whatever its age. What was not compared never changes the decision; `history_note` tells the owner.
+    pub fn check_signed<S: Sink>(&mut self, sink: &mut S, txid: &str, returned: &[u8], chain: Option<&ChainInput>, now: u64) -> Value {
         let txid = match txid_parse(txid) {
             Ok(t) => t,
             Err(e) => return json!({"decision": "HOLD", "findings": [e]}),
@@ -1574,8 +1589,18 @@ impl App {
         else {
             return json!({"decision": "HOLD", "findings": ["No approved payment with that txid."]});
         };
-        let c = check_signed(a, returned);
-        let had = self.public_keys.len();
+        let history = chain.and_then(|c| c.snapshot(self.network()));
+        let c = match &history {
+            Some(s) => check_signed_with_history(a, returned, &self.signed_nonces, Some(&s.earlier_spends())),
+            None => check_signed_with_history(a, returned, &self.signed_nonces, None),
+        };
+        let old = !history.is_some_and(|s| s.fresh(now) && now.saturating_sub(s.synced_at) <= HISTORY_FRESH);
+        let had = (self.public_keys.len(), self.signed_nonces.len());
+        for n in &c.nonces {
+            if !self.signed_nonces.contains(n) {
+                self.signed_nonces.push(*n);
+            }
+        }
         let tx = c.tx.as_deref().and_then(|t| parse_tx(t, true).ok());
         for key in tx.iter().flat_map(|t| &t.inputs).filter_map(|i| i.witness.last()?.as_slice().try_into().ok()) {
             let script = p2wpkh_script(key);
@@ -1584,13 +1609,16 @@ impl App {
             }
         }
         let extras = self.extras.clone();
-        let saved = self.public_keys.len() == had || self.rewrite(sink, extras).is_ok();
+        let saved = (self.public_keys.len(), self.signed_nonces.len()) == had || self.rewrite(sink, extras).is_ok();
         if !saved {
-            self.public_keys.truncate(had);
+            self.public_keys.truncate(had.0);
+            self.signed_nonces.truncate(had.1);
         }
         let mut r = describe::signed_report(&c.findings);
         r["decision"] = json!(describe::decision_name(c.decision));
         r["tx"] = json!(c.tx.as_ref().map(|t| hex(t)));
+        r["history_note"] = json!(describe::earlier(c.earlier, old));
+        r["history_gap"] = json!(old || c.earlier.is_none_or(|e| e.unverified > 0));
         // Not a reason to withhold a payment that checks out.
         r["saved"] = json!(saved);
         r["unsaved_note"] = json!((!saved).then_some(describe::KEYS_NOT_RECORDED));
