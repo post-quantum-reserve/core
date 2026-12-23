@@ -317,7 +317,7 @@ class TestSection62CalibrationAndColdStart(unittest.TestCase):
         #   F = 10 => ceil(1440 * log2(10)) = 4,784;
         #     S(4,784) = (2,100,000,000,000,000 * 4,784) // (4,784 + 2,629,800) = 3,813,277,542,109 atoms.
         #   F = 1,000 => ceil(1440 * log2(1000)) = 14,351;
-        #     S(14,351) = (2,100,000,000,000,000 * 14,351) // (14,351 + 2,629,800) = 11,397,647,108_656 atoms.
+        #     S(14,351) = (2,100,000,000,000,000 * 14,351) // (14,351 + 2,629,800) = 11,397,647,108,656 atoms.
         self.assertEqual(ln.ceil_fast_blocks(2), 1_440)
         self.assertEqual(ln.ceil_fast_blocks(8), 4_320)
 
