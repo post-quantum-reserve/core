@@ -620,8 +620,8 @@ pub fn build_payment(
         script: payment.script.clone(),
     }];
     if let Some(value) = change {
-        let script = fresh_change(snapshot, &account, &state, recorded)
-            .ok_or(BuildError::NoFreshChange)?;
+        let script =
+            fresh_change(snapshot, &account, &state, recorded).ok_or(BuildError::NoFreshChange)?;
         outputs.push(TxOut { value, script });
     }
     Ok(write_unsigned(coins, outputs, state.rules.allow_rbf))
