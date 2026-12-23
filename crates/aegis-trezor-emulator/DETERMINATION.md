@@ -9,4 +9,4 @@ Drafted by Claude Code (Claude Opus 5.6), 23 December 2026. It is kept here and 
 > 3. **Why it complies.** What was taken are facts about how to operate an external program through its own test interface. The code that uses them is ours.
 > 4. **Limits.** Product code must not copy from this program. Sessions that write `crates/aegis-trezor` or the Android Trezor code must not open it. If copied copyleft text is found, this determination lapses, and the affected code must be removed or rewritten.
 
-**Not signed yet.**
+**Signed:** Richard (@richardmentormatch), maintainer, 23 December 2026. Richard approved this exact text on a decision card in the project thread of #449; Claude Code recorded it here.
