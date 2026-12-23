@@ -103,6 +103,10 @@ What entry 1 says about training data applies here too.
 
 **Determination.** The signed determination for `crates/aegis-trezor`, [below](#cratesaegis-trezor), covers later changes only if they follow the same process and are recorded here. On 23 December 2026 at 10:51 UTC, @richardmentormatch decided that it covers this change. The question was put on a decision card in the project's chat: "Does your signed clean-room statement for the Trezor library also cover the update in PR 506?" The answer chosen was "Yes, it covers this". The card named the two departures recorded above: the harness record, printed twice by mistake, and the two rules that were in the code before the brief had them. The signed text below is unchanged.
 
+### 5. Two messages in the Android app
+
+The same session as entries 2 and 3, on 23 December 2026, with the same limits. It corrects what the app says when a Trezor never says what it is and when it is busy, in `crates/aegis-jni/src/trezor.rs`, with a test. The thread that wrote entry 4 found both. The words follow brief §5 on `main` at `30a5c7a`. The session also read entry 4 of this record. `crates/aegis-trezor` is unchanged.
+
 ## Third-party crates considered
 
 | Crate | Licence | Decision |
