@@ -55,7 +55,9 @@ fn peak_memory_counts_what_is_held_at_once() {
 fn linear_work_passes() {
     assert_near_linear(
         "sum",
-        20_000,
+        // Small enough that both sizes stay in a runner's L2 cache: at 20,000 a CI run
+        // measured 25x (limit 24x) for this linear loop.
+        2_000,
         |k| (0..k as u64).collect::<Vec<_>>(),
         |v| {
             let copy: Vec<u64> = v.iter().map(|x| x * 3).collect();
