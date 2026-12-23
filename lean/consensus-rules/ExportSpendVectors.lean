@@ -30,33 +30,31 @@ def object (fields : List String) : String := lbrace ++ joinWith "," fields ++ r
 
 def array (xs : List String) : String := "[" ++ joinWith "," xs ++ "]"
 
-/-- Atoms and heights are decimal strings, as in the other vector files with
-values above 2⁵³. -/
+/-- Every integer is a decimal string, as in `codec_vectors.json`. -/
 def num (n : Nat) : String := "\"" ++ toString n ++ "\""
 
 def boolJson (b : Bool) : String := if b then "true" else "false"
 
 def entryJson (kv : OutPoint × UtxoEntry) : String :=
-  object [field "txid" (hex kv.1.txid.1), field "vout" (toString kv.1.vout.1),
+  object [field "txid" (hex kv.1.txid.1), field "vout" (num kv.1.vout.1),
     field "amount" (num kv.2.atoms), field "locking_digest" (hex kv.2.output.lockingDigest.1),
     field "create_height" (num kv.2.createHeight), field "coinbase" (boolJson kv.2.isCoinbase)]
 
 /-- The signature is its first 32 bytes followed by 7,824 zero bytes. -/
 def witnessJson (w : InputWitness) : String :=
-  object [field "scheme_id" (toString w.scheme.byte.toNat), field "pubkey" (hex w.pubkey.1),
+  object [field "scheme_id" (num w.scheme.byte.toNat), field "pubkey" (hex w.pubkey.1),
     field "signature_head" (hex (w.signature.1.take 32))]
 
 def txJson (t : Transaction) : String :=
   object [field "base_tx" (hex (baseTxCodec.encode t.base)),
     field "witness" (array (t.witness.1.map witnessJson))]
 
+/-- `next` is empty for an invalid block. -/
 def rowJson (r : Row) : String :=
   let next := connectBlock toyEnv r.height utxo0 r.txs
   object [field "name" ("\"" ++ r.name ++ "\""), field "height" (num r.height),
     field "txs" (array (r.txs.map txJson)), field "valid" (boolJson next.isSome),
-    field "next" (match next with
-      | none => "null"
-      | some u => array (u.map entryJson))]
+    field "next" (array ((next.getD []).map entryJson))]
 
 def rowsJson (name : String) (rows : List String) : String :=
   "  \"" ++ name ++ "\": [\n    " ++ joinWith ",\n    " rows ++ "\n  ]"

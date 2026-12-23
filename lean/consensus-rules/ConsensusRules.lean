@@ -1,5 +1,6 @@
 import ConsensusRules.AsertSpec
 import ConsensusRules.AsertProofs
+import ConsensusRules.WireBridge
 import ConsensusRules.SpendSpec
 import ConsensusRules.SpendProofs
 import ConsensusRules.SpendVectors

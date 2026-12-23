@@ -43,6 +43,10 @@ import ConsensusRules
 #print axioms ConsensusRules.six_equal_possible
 #print axioms ConsensusRules.monotone_needs_validity
 #print axioms ConsensusRules.template_needs_ceiling
+-- Both packages define the same compact target
+#print axioms ConsensusRules.wire_expand_eq
+#print axioms ConsensusRules.wire_compress_eq
+#print axioms ConsensusRules.wire_canonicalNBits_eq
 -- SpendSpec
 #print axioms ConsensusRules.Spend.spend_exact
 #print axioms ConsensusRules.Spend.block_exact

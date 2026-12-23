@@ -702,6 +702,7 @@ packages:
       - lean/consensus-rules/ConsensusRules/SpendSpec.lean
     editable_proof_files:
       - lean/consensus-rules/ConsensusRules/AsertProofs.lean
+      - lean/consensus-rules/ConsensusRules/WireBridge.lean
       - lean/consensus-rules/ConsensusRules/SpendProofs.lean
       - lean/consensus-rules/ConsensusRules/SpendVectors.lean
       - lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
@@ -710,7 +711,7 @@ packages:
       asert: "Unbounded Nat/Int model of asert_next_target_u256 (section 3.3.1). Agreement with 256-bit saturating Rust arithmetic is sampled by vectors only, against the non-consensus adversary-sim prototype."
       nonvacuity: "Refutations of strengthened candidates and satisfiability witnesses for the locked statements (L-261216-qzii)."
       timestamps: "Section 3.2 rules over an ancestor timestamp list. No clock, deferral (section 3.4) or Rust node claim."
-      spend: "Wave 2 sections 4.2 to 4.4 for one Spend and one block, over decoded wire-codec values and any SHA3-256 and SLH-DSA.Verify functions. Sums and heights are unbounded Nat. No Rust or node claim."
+      spend: "Wave 2 sections 4.2 to 4.4 for one Spend and one block, over decoded wire-codec values and any SHA3-256 and SLH-DSA.Verify functions. Sums and heights are unbounded Nat. The Rust prototype crates/core-types/src/spend.rs is compared on the spend_blocks rows only. No node claim."
       spend_chain: "The same rules over every chain from an empty genesis set, header rules and weight not modeled. A txid collision between two transactions of the chain is the stated alternative; no collision resistance is assumed."
       spend_auth: "Section 4.4 SingleSig authorization against a supplied verifier. No claim that SLH-DSA signatures cannot be forged."
       spend_nonvacuity: "Refutations of permissive and reject-all rules, the hand-written verdicts of the test blocks, and a valid 721-block chain, under a toy hash and signature (L-261216-qzii)."
@@ -987,6 +988,27 @@ packages:
         source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
         spec_locked: false
         scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: asert_wire_expand_eq
+        symbol: ConsensusRules.wire_expand_eq
+        source: lean/consensus-rules/ConsensusRules/WireBridge.lean
+        spec_locked: false
+        scope: compact
+        vector_samples: []
+        status: verified
+      - id: asert_wire_compress_eq
+        symbol: ConsensusRules.wire_compress_eq
+        source: lean/consensus-rules/ConsensusRules/WireBridge.lean
+        spec_locked: false
+        scope: compact
+        vector_samples: []
+        status: verified
+      - id: asert_wire_canonicalNBits_eq
+        symbol: ConsensusRules.wire_canonicalNBits_eq
+        source: lean/consensus-rules/ConsensusRules/WireBridge.lean
+        spec_locked: false
+        scope: compact
         vector_samples: []
         status: verified
       - id: spend_spend_exact
