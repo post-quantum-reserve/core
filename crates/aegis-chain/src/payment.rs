@@ -170,9 +170,12 @@ impl Terms<'_> {
         (self.sat_per_kvb as Amount * vsize as Amount).div_ceil(1000)
     }
 
+    /// Within the absolute fee cap, and standard whatever the signer returns:
+    /// §5.4 accepts a signature one byte longer than the nominal one (72 bytes
+    /// for ECDSA with a high R, 65 for Schnorr with an explicit sighash type).
     fn fits(&self, inputs: u64, change: bool) -> bool {
         self.fee(inputs, change) <= self.rules.fee_cap as Amount
-            && self.weight(inputs, change) <= MAX_WEIGHT
+            && self.weight(inputs, change) + inputs <= MAX_WEIGHT
     }
 
     /// Worth more than its own input costs at the chosen fee rate.

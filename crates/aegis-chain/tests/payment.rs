@@ -419,10 +419,12 @@ fn standard_size_limits_the_inputs() {
     w.add(Some(900), &[], &many);
     w.state.rules.fee_cap = 1_000_000;
     let r = w.build(100_000, 1_000).unwrap();
-    // 4·(4+3+1+31+31+4) + 2 + 271·n ≤ 400,000 gives n ≤ 1,474.
-    assert_eq!(r.inputs.len(), 1_474);
-    assert_eq!(r.fee, 99_938);
-    assert_eq!(r.left, 26_000);
+    // With 72-byte signatures, the longest a signer may return,
+    // 4·(4+3+1+31+31+4) + 2 + 272·n ≤ 400,000 gives n ≤ 1,469.
+    assert_eq!(r.inputs.len(), 1_469);
+    // The fee still uses the nominal size: 298 + 271·1,469 = 398,397.
+    assert_eq!(r.fee, 99_600);
+    assert_eq!(r.left, 31_000);
 }
 
 #[test]
