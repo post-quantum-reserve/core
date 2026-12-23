@@ -127,9 +127,10 @@ pub fn aegis_chain::exposure::LeftBehind::eq(&self, &Self) -> bool
 impl core::fmt::Debug for aegis_chain::exposure::LeftBehind
 pub fn aegis_chain::exposure::LeftBehind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for aegis_chain::exposure::LeftBehind
-pub fn aegis_chain::exposure::account_exposure(&aegis_chain::wallet::Snapshot, aegis_check::rules::ScriptKind) -> core::option::Option<aegis_chain::exposure::AccountExposure>
-pub fn aegis_chain::exposure::address_exposures(&aegis_chain::wallet::Snapshot) -> alloc::vec::Vec<aegis_chain::exposure::AddressExposure>
+pub fn aegis_chain::exposure::account_exposure(&aegis_chain::wallet::Snapshot, aegis_check::rules::ScriptKind, &[aegis_check::rules::Bytes]) -> core::option::Option<aegis_chain::exposure::AccountExposure>
+pub fn aegis_chain::exposure::address_exposures(&aegis_chain::wallet::Snapshot, &[aegis_check::rules::Bytes]) -> alloc::vec::Vec<aegis_chain::exposure::AddressExposure>
 pub fn aegis_chain::exposure::coins_left_behind<'a, I>(&aegis_chain::wallet::Snapshot, I) -> alloc::vec::Vec<aegis_chain::exposure::LeftBehind> where I: core::iter::traits::collect::IntoIterator<Item = (aegis_check::rules::OutPoint, &'a [u8])>
+pub fn aegis_chain::exposure::keys_to_record(&aegis_chain::wallet::Snapshot) -> alloc::vec::Vec<aegis_check::rules::Bytes>
 pub mod aegis_chain::header
 pub enum aegis_chain::header::HeaderError
 pub aegis_chain::header::HeaderError::BadBits
@@ -881,9 +882,10 @@ pub fn aegis_chain::exposure::LeftBehind::eq(&self, &Self) -> bool
 impl core::fmt::Debug for aegis_chain::exposure::LeftBehind
 pub fn aegis_chain::exposure::LeftBehind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for aegis_chain::exposure::LeftBehind
-pub fn aegis_chain::exposure::account_exposure(&aegis_chain::wallet::Snapshot, aegis_check::rules::ScriptKind) -> core::option::Option<aegis_chain::exposure::AccountExposure>
-pub fn aegis_chain::exposure::address_exposures(&aegis_chain::wallet::Snapshot) -> alloc::vec::Vec<aegis_chain::exposure::AddressExposure>
+pub fn aegis_chain::exposure::account_exposure(&aegis_chain::wallet::Snapshot, aegis_check::rules::ScriptKind, &[aegis_check::rules::Bytes]) -> core::option::Option<aegis_chain::exposure::AccountExposure>
+pub fn aegis_chain::exposure::address_exposures(&aegis_chain::wallet::Snapshot, &[aegis_check::rules::Bytes]) -> alloc::vec::Vec<aegis_chain::exposure::AddressExposure>
 pub fn aegis_chain::exposure::coins_left_behind<'a, I>(&aegis_chain::wallet::Snapshot, I) -> alloc::vec::Vec<aegis_chain::exposure::LeftBehind> where I: core::iter::traits::collect::IntoIterator<Item = (aegis_check::rules::OutPoint, &'a [u8])>
+pub fn aegis_chain::exposure::keys_to_record(&aegis_chain::wallet::Snapshot) -> alloc::vec::Vec<aegis_check::rules::Bytes>
 pub mod aegis_chain::header
 pub enum aegis_chain::header::HeaderError
 pub aegis_chain::header::HeaderError::BadBits
@@ -1632,9 +1634,10 @@ pub fn aegis_chain::exposure::LeftBehind::eq(&self, &Self) -> bool
 impl core::fmt::Debug for aegis_chain::exposure::LeftBehind
 pub fn aegis_chain::exposure::LeftBehind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::marker::StructuralPartialEq for aegis_chain::exposure::LeftBehind
-pub fn aegis_chain::exposure::account_exposure(&aegis_chain::wallet::Snapshot, aegis_check::rules::ScriptKind) -> core::option::Option<aegis_chain::exposure::AccountExposure>
-pub fn aegis_chain::exposure::address_exposures(&aegis_chain::wallet::Snapshot) -> alloc::vec::Vec<aegis_chain::exposure::AddressExposure>
+pub fn aegis_chain::exposure::account_exposure(&aegis_chain::wallet::Snapshot, aegis_check::rules::ScriptKind, &[aegis_check::rules::Bytes]) -> core::option::Option<aegis_chain::exposure::AccountExposure>
+pub fn aegis_chain::exposure::address_exposures(&aegis_chain::wallet::Snapshot, &[aegis_check::rules::Bytes]) -> alloc::vec::Vec<aegis_chain::exposure::AddressExposure>
 pub fn aegis_chain::exposure::coins_left_behind<'a, I>(&aegis_chain::wallet::Snapshot, I) -> alloc::vec::Vec<aegis_chain::exposure::LeftBehind> where I: core::iter::traits::collect::IntoIterator<Item = (aegis_check::rules::OutPoint, &'a [u8])>
+pub fn aegis_chain::exposure::keys_to_record(&aegis_chain::wallet::Snapshot) -> alloc::vec::Vec<aegis_check::rules::Bytes>
 pub mod aegis_chain::header
 pub enum aegis_chain::header::HeaderError
 pub aegis_chain::header::HeaderError::BadBits

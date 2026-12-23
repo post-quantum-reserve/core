@@ -597,7 +597,7 @@ pub fn build_payment(
         payment.use_committed,
         &terms,
     );
-    let exposures = address_exposures(snapshot);
+    let exposures = address_exposures(snapshot, &[]);
     let public: BTreeSet<&[u8]> = exposures
         .iter()
         .filter(|a| a.key_is_public)
@@ -689,7 +689,7 @@ pub fn build_move(
         return Err(MoveError::FeeRateOverCap { cap });
     }
     let public = recorded.contains(&request.script)
-        || address_exposures(snapshot)
+        || address_exposures(snapshot, &[])
             .iter()
             .any(|a| a.key_is_public && a.script == request.script);
     if !public {

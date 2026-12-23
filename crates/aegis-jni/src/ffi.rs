@@ -414,12 +414,13 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appCheckSigned<'l>(
     mut env: JNIEnv<'l>,
     _: JClass<'l>,
     h: jlong,
+    sink: JObject<'l>,
     txid: JString<'l>,
     returned: JByteArray<'l>,
 ) -> jstring {
     let t = take!(env, jstr(&mut env, &txid));
     let r = take!(env, jbytes(&mut env, &returned)).unwrap_or_default();
-    with_app(&mut env, h, |a, _| a.check_signed(&t, &r))
+    with_app(&mut env, h, |a, env| a.check_signed(&mut JniSink { env, obj: &sink }, &t, &r))
 }
 
 #[no_mangle]
@@ -546,6 +547,22 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appReceive<'l>(
     let c = take!(env, jstr(&mut env, &chain));
     with_app(&mut env, h, |a, env| match a.receive_chain(&c, now as u64) {
         Ok(c) => a.receive(&mut JniSink { env, obj: &sink }, c.as_ref(), now as u64),
+        Err(e) => err(e),
+    })
+}
+
+/// The coins behind already public keys (§4.6). Changes nothing.
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_appExposure<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    chain: JString<'l>,
+    now: jlong,
+) -> jstring {
+    let c = take!(env, jstr(&mut env, &chain));
+    with_app(&mut env, h, |a, _| match a.chain(&c, now as u64) {
+        Ok(c) => a.exposure(&c, now as u64),
         Err(e) => err(e),
     })
 }
