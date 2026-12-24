@@ -47,9 +47,6 @@ pub const MAX_DEFERRED_FUTURE: u64 = 7_200;
 /// Headers kept until their time comes: from one peer (C20) and in all (G12).
 pub const MAX_DEFERRED_PER_PEER: usize = 32;
 pub const MAX_DEFERRED: usize = 1_024;
-/// How long this node has to lack a block before somebody must have hidden it ([`Check::Hidden`]).
-pub const HIDDEN_AFTER: u64 = 600;
-
 /// Messages to send, in this order.
 pub type Out = Vec<(PeerId, Message)>;
 
@@ -367,38 +364,30 @@ impl<R: HeaderRules> HeaderSync<R> {
     }
 
     /// How the chain of this peer compares with the validated blocks, as far as it is known.
-    ///
-    /// The first missing block was found before a miner began the second one, so the timestamp of
-    /// the second one tells since when the first is missing. If only one is missing, its timestamp
-    /// says little, because its miner may have begun it long before finding it.
-    pub fn compare(&self, id: PeerId, now: Now) -> Check {
+    pub fn compare(&self, id: PeerId) -> Check {
         let Some(peer) = self.peers.get(&id) else {
             return Check::Waiting;
         };
-        let work = |id| self.tree.work(&id).unwrap_or(ChainWork::ZERO);
-        let active = work(self.tree.active());
-        let ahead = peer
-            .known
-            .filter(|known| self.rules.outworks(&work(*known), &active));
-        // During the first sync, blocks are missing anyway.
-        if let Some(known) = ahead.filter(|_| self.serving) {
-            let (mut first, mut second) = (None, None);
-            for header in self.tree.beyond_active(known) {
-                second = first.replace(header.timestamp.get());
-            }
-            if second.is_some_and(|time| now.unix >= time.saturating_add(HIDDEN_AFTER)) {
-                return Check::Hidden;
-            }
-        }
         if self.syncs.iter().any(|s| s.peer == id) {
-            Check::Syncing
-        } else if peer.asked.is_some() || peer.next.is_some() {
+            return Check::Syncing;
+        }
+        if let Some(known) = peer.known.filter(|known| self.lacks(known)) {
+            return Check::Ahead(self.tree.beyond_active(known).count(), known);
+        }
+        if peer.asked.is_some() || peer.next.is_some() {
             Check::Waiting
-        } else if ahead.is_some() {
-            Check::Ahead
         } else {
             Check::Nothing
         }
+    }
+
+    /// Whether the chain up to this header has more work than the validated blocks.
+    pub fn lacks(&self, id: &Hash32) -> bool {
+        let active = self.tree.work(&self.tree.active());
+        let (Some(work), Some(active)) = (self.tree.work(id), active) else {
+            return false;
+        };
+        self.rules.outworks(&work, &active)
     }
 
     // ------------------------------------------------------------ receiving

@@ -1804,77 +1804,65 @@ fn honest_peers_on_a_slow_line() {
 
 // ---------------------------------------------------------------- hidden blocks
 
-/// A synced node with a chain of 1,000 blocks, and one with these timestamps after the block at
-/// `height`, in seconds before now.
-fn behind(height: usize, ages: &[u64]) -> (Node, Chain, Chain) {
+/// A synced node with a chain of 1,000 blocks, that chain, and one with this many blocks after the
+/// block at `height`.
+fn behind(height: usize, blocks: usize) -> (Node, Chain, Chain) {
     let main = chain().grow(1_000, HARD, 1);
-    let mut other = main.clone().cut(height);
-    for age in ages {
-        other.add(at(0).unix - age, HARD, 2);
-    }
+    let other = main.clone().cut(height).grow(blocks, HARD, 2);
     (Node::with(&main), main, other)
 }
 
-/// The second missing block tells since when the first one is missing. Its limit is 600 s.
+/// The missing blocks count from the block where the two chains part.
 #[test]
-fn a_hidden_chain() {
-    for (height, ages, expected) in [
-        (1_000, &[][..], Check::Nothing),
-        // One missing block proves nothing, however old its timestamp is.
-        (1_000, &[90_000], Check::Ahead),
-        (1_000, &[90_000, 599], Check::Ahead),
-        (1_000, &[90_000, 600], Check::Hidden),
-        (1_000, &[90_000, 600, 3], Check::Hidden),
-        (1_000, &[700, 599, 598, 597], Check::Ahead),
+fn chains_with_more_work() {
+    for (height, blocks, is_ahead) in [
+        (1_000, 0, false),
+        (1_000, 1, true),
+        (1_000, 5, true),
         // A branch counts once it has more work.
-        (998, &[90_000, 80_000], Check::Nothing),
-        (998, &[90_000, 600, 1], Check::Hidden),
-        (998, &[90_000, 599, 1], Check::Ahead),
+        (998, 1, false),
+        (998, 2, false),
+        (998, 3, true),
     ] {
-        let (mut node, _, other) = behind(height, ages);
-        assert_eq!(node.sync.compare(PeerId(1), at(0)), Check::Waiting);
+        let (mut node, _, other) = behind(height, blocks);
+        assert_eq!(node.sync.compare(PeerId(1)), Check::Waiting);
+        assert!(!node.sync.lacks(&[7; 32]));
         node.connect_as(1, Some(Outbound::Temporary), ip(1));
-        assert_eq!(node.sync.compare(PeerId(1), at(0)), Check::Waiting);
+        assert_eq!(node.sync.compare(PeerId(1)), Check::Waiting);
         node.serve(1, &other);
-        let check = node.sync.compare(PeerId(1), at(0));
-        assert_eq!(check, expected, "{height} {ages:?}");
-        // Once the node has the blocks too, nothing is hidden.
-        if expected != Check::Nothing {
+        assert_eq!(node.sync.lacks(&other.tip()), is_ahead);
+        let expected = if is_ahead {
+            Check::Ahead(blocks, other.tip())
+        } else {
+            Check::Nothing
+        };
+        assert_eq!(node.sync.compare(PeerId(1)), expected, "{height} {blocks}");
+        // Once the node has the blocks too, nothing is missing.
+        if is_ahead {
             node.sync.activate(other.tip()).unwrap();
-            let check = node.sync.compare(PeerId(1), at(0));
-            assert_eq!(check, Check::Nothing);
+            assert!(!node.sync.lacks(&other.tip()));
+            assert_eq!(node.sync.compare(PeerId(1)), Check::Nothing);
         }
     }
 }
 
 /// If the clock of the node is slow, the newest header is from the future. Those before it count.
 #[test]
-fn a_hidden_chain_that_ends_in_the_future() {
-    let (mut node, _, mut other) = behind(1_000, &[5_000, 4_000]);
+fn a_chain_that_ends_in_the_future() {
+    let (mut node, _, mut other) = behind(1_000, 2);
+    let tip = other.tip();
     other.add(at(0).unix + 901, HARD, 2);
     node.connect_as(1, Some(Outbound::Temporary), ip(1));
     node.serve(1, &other);
     assert_eq!(node.sync.deferred(), 1);
-    assert_eq!(node.sync.compare(PeerId(1), at(0)), Check::Hidden);
+    assert_eq!(node.sync.compare(PeerId(1)), Check::Ahead(2, tip));
 }
 
-/// During the first sync blocks are missing anyway.
+/// Peers can pass on headers and hide the blocks. So a temporary peer is asked what lies beyond the
+/// blocks, and the others what lies beyond the headers.
 #[test]
-fn nothing_is_hidden_during_the_first_sync() {
-    let main = chain().grow(10, HARD, 1);
-    let mut node = Node::new(0);
-    node.connect(1, true, ip(1));
-    node.serve(1, &main);
-    assert_eq!(node.sync.compare(PeerId(1), at(0)), Check::Ahead);
-    node.sync.first_sync_done();
-    assert_eq!(node.sync.compare(PeerId(1), at(0)), Check::Hidden);
-}
-
-/// Peers that pass on headers and no blocks hide something as well. So a temporary peer is asked
-/// what lies beyond the blocks, and the others what lies beyond the headers.
-#[test]
-fn headers_without_blocks_hide_something() {
-    let (mut node, main, other) = behind(1_000, &[5_000, 4_000, 3_000]);
+fn headers_without_blocks() {
+    let (mut node, main, other) = behind(1_000, 3);
     node.connect(1, false, ip(1));
     node.receive(1, 0, &other.headers[1_001..]);
     assert_eq!(node.best(), other.tip());
@@ -1884,41 +1872,34 @@ fn headers_without_blocks_hide_something() {
     assert_eq!(node.asked[&PeerId(3)].locator[0], main.tip());
     // The node knew these headers, so the answer is charged like any other.
     assert!(is_charge(node.answer(3, &other.headers[1_001..])));
-    assert_eq!(node.sync.compare(PeerId(3), at(0)), Check::Hidden);
+    let check = node.sync.compare(PeerId(3));
+    assert_eq!(check, Check::Ahead(3, other.tip()));
     // A peer that is as far behind as the node has nothing to say.
     node.connect_as(4, Some(Outbound::Temporary), ip(4));
     node.serve(4, &main);
-    assert_eq!(node.sync.compare(PeerId(4), at(0)), Check::Nothing);
+    assert_eq!(node.sync.compare(PeerId(4)), Check::Nothing);
 }
 
 /// What a peer has shown stays, also if it names an older block later.
 #[test]
 fn a_peer_cannot_take_back_what_it_has_shown() {
-    let (mut node, main, other) = behind(1_000, &[5_000, 4_000]);
+    let (mut node, main, other) = behind(1_000, 2);
     node.connect_as(1, Some(Outbound::Temporary), ip(1));
     node.serve(1, &other);
     let locator = request(&[main.ids[900], main.ids[0]], [0; 32]);
     node.sync.answer(PeerId(1), &locator).unwrap();
-    assert_eq!(node.sync.compare(PeerId(1), at(0)), Check::Hidden);
+    let check = node.sync.compare(PeerId(1));
+    assert_eq!(check, Check::Ahead(2, other.tip()));
 }
 
-/// If more than one answer is missing, the first one can be proof enough.
+/// While a peer sends more than one answer, the end of its chain is not known.
 #[test]
-fn a_long_hidden_chain() {
-    let main = chain().grow(1_000, HARD, 1);
-    let long = main.clone().grow(4_100, HARD, 1);
-    let mut node = Node::with(&main);
+fn a_long_chain_of_a_temporary_peer() {
+    let (mut node, _, long) = behind(1_000, 4_100);
     node.connect_as(1, Some(Outbound::Temporary), ip(1));
     node.serve(1, &long);
-    assert_eq!(node.sync.syncs(), 1);
-    assert_eq!(node.sync.compare(PeerId(1), at(0)), Check::Hidden);
-    // A long branch proves nothing before it has more work.
-    let branch = main.clone().cut(900).grow(4_100, EASY, 2);
-    let mut node = Node::with(&main);
-    node.connect_as(1, Some(Outbound::Temporary), ip(1));
-    node.serve(1, &branch);
-    assert_eq!(node.sync.syncs(), 1);
-    assert_eq!(node.sync.compare(PeerId(1), at(0)), Check::Syncing);
-    node.serve_all(1, &branch);
-    assert_eq!(node.sync.compare(PeerId(1), at(0)), Check::Nothing);
+    assert_eq!(node.sync.compare(PeerId(1)), Check::Syncing);
+    node.serve_all(1, &long);
+    let check = node.sync.compare(PeerId(1));
+    assert_eq!(check, Check::Ahead(4_100, long.tip()));
 }
