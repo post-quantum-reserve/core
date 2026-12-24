@@ -83,9 +83,12 @@ A miner tries nonces until the header's `pow_hash` ([Wave 2 §2.2](../rfcs/specs
 
 ### `sendtransaction {transaction}`
 
-Adds a signed transaction to the next block and gives its `txid` and `fee_atoms`. It must be valid in the next block, on top of the ones already waiting. Sending the same payment twice is harmless.
+Adds a signed transaction to the next block and gives its `txid` and `fee_atoms`. It must be valid in the next block, on top of the ones already waiting. Sending the same payment again while it waits is harmless. A payment costs the node the check of its own signatures, however many others wait.
 
-There is no fee market yet (item T3). The node keeps one block's worth of transactions, first come, first served, and refuses the rest with "the next block is full". When the tip changes, it checks them again and drops those that are not valid any more. Two things follow for wallets: a waiting payment is lost when the node stops, and one in a block that another chain replaces does not come back by itself. A wallet should keep its payments and send them again until they are deep enough.
+There is no fee market yet (item T3). The node keeps one block's worth of transactions, first come, first served, and refuses the rest with "the next block is full". When the tip changes, it checks them again and drops those that are not valid any more. Two things follow for wallets:
+
+- A waiting payment is lost when the node stops, and one in a block that another chain replaces does not come back by itself. A wallet should keep its payments and send them again until they are deep enough.
+- A payment that is already in a block of the active chain is refused like one whose coins are gone (`-32002`, "it is not valid in the next block"). Look for its `txid` in the blocks before paying again, because a second payment could pay twice.
 
 ### `getpending`
 

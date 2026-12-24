@@ -350,6 +350,8 @@ fn calls_that_make_no_sense() {
         let answer = answer.get(0).unwrap_or(&answer);
         assert_eq!(answer["jsonrpc"], "2.0");
         assert_eq!(error_code(answer).unwrap_or(0), code, "{body}: {answer}");
+        let id = matches!(code, -32601 | -32602).then_some(1);
+        assert_eq!(answer["id"], json!(id), "{body}: {answer}");
     }
     let answer = handle(&service, b"\"\xff\"");
     assert_eq!(

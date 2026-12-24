@@ -18,7 +18,7 @@ use core_types::Hash32;
 use node::chain::{Added, ChainStore};
 use node::error::StoreError;
 use node::fs::ArchiveFs;
-use node::index::{BlockEntry, UtxoIndex};
+use node::index::{BlockEntry, CoinChanges, UtxoIndex};
 use node::p2p::sync::MAX_FUTURE;
 use node::rules::sha3;
 use node::template::TemplateRules;
@@ -37,6 +37,8 @@ pub struct Node<F, I, R> {
 struct State<F, I, R> {
     store: ChainStore<F, I, R>,
     pending: Vec<Pending>,
+    /// What `pending` changes in the coins, so that a new transaction is checked alone.
+    changes: CoinChanges,
     /// The tip on which `pending` was checked.
     checked_on: Hash32,
 }
@@ -158,6 +160,7 @@ impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> Node<F, I, R> {
             state: Mutex::new(State {
                 store,
                 pending: Vec::new(),
+                changes: CoinChanges::new(),
                 checked_on,
             }),
         }
@@ -187,6 +190,7 @@ impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> State<F, I, R> {
                 valid.push((i, fee));
             }
         }
+        self.changes = next.into_changes();
         let mut valid = valid.into_iter().peekable();
         let mut i = 0;
         self.pending.retain_mut(|pending| {
@@ -209,12 +213,10 @@ impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> State<F, I, R> {
         if !fits(&body) {
             return Err(refused("the next block is full"));
         }
-        let mut next = self.store.next_block()?;
-        for pending in &self.pending {
-            next.add(&pending.tx)?;
-        }
+        let mut next = self.store.resume_block(self.changes.clone())?;
         let fee = next.add(&tx)?;
         let fee = fee.ok_or_else(|| refused("it is not valid in the next block"))?;
+        self.changes = next.into_changes();
         self.pending.push(Pending { txid: id, tx, fee });
         Ok(fee)
     }
@@ -228,6 +230,7 @@ impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> State<F, I, R> {
         for with_transactions in [true, false] {
             if !with_transactions {
                 self.pending.clear();
+                self.changes.clear();
             }
             let txs: Vec<_> = self.pending.iter().map(|p| p.tx.clone()).collect();
             // The inputs of valid transactions hold at most all coins, so the sum fits.
