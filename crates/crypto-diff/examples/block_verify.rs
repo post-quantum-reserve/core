@@ -1,10 +1,12 @@
-//! Worst-case 264-signature block verification benchmark for `ARCHITECTURE.md`
+//! 264-signature block verification benchmark for `ARCHITECTURE.md`
 //! section 5 gate 3 (issue #65).
 //!
 //! Measures pure-mode `SLH-DSA-SHA2-128s` and `SLH-DSA-SHAKE-128s` signature
 //! verification across both implementations wrapped by `crypto-diff`
 //! (RustCrypto `slh-dsa` and `integritychain/fips205`) on one thread and on all
-//! available cores (`std::thread` only). Key generation and signing happen
+//! available cores (`std::thread` only). The signatures are random, so they
+//! take about 56% of the worst case's hashing; `BENCHMARKS.md` says how to
+//! scale the times to it. Key generation and signing happen
 //! outside the timed region across all available cores.
 
 use std::collections::HashSet;
@@ -20,6 +22,10 @@ use std::time::{Duration, Instant};
 
 use crypto_diff::slh_dsa::{sha2_128s, shake_128s, PK_LEN, SIG_LEN, SK_LEN};
 
+// The FIPS 205 model of the crypto-diff tests, for `--slow` signatures.
+#[path = "../tests/support/slh_model.rs"]
+mod model;
+
 const FULL_BLOCK_SIGS: usize = 264;
 const QUICK_BLOCK_SIGS: usize = 8;
 const SEED_LEN: usize = 16;
@@ -27,6 +33,10 @@ const MSG_LEN: usize = 32;
 const EMPTY_CTX: &[u8] = b"";
 const WARMUP_RUNS: usize = 1;
 const MEASURED_RUNS: usize = 10;
+/// Candidate siblings tried per layer for a `--slow` signature: the best of
+/// 2^16 layers takes about 380 chain steps, against 267 for a random layer
+/// and 510 at most (`tests/slh_dsa_work.rs`).
+const SLOW_TRIES: u32 = 1 << 16;
 
 type KeygenFn = fn(&[u8], &[u8], &[u8]) -> (Vec<u8>, Vec<u8>);
 type SignSlhFn = fn(&[u8], &[u8], &[u8], Option<&[u8]>) -> Vec<u8>;
@@ -37,6 +47,7 @@ type VerifyFn = fn(&[u8], &[u8], &[u8], &[u8]) -> bool;
 struct CliOptions {
     json: bool,
     quick: bool,
+    slow: bool,
     help: bool,
 }
 
@@ -121,12 +132,14 @@ where
     let mut opts = CliOptions {
         json: false,
         quick: false,
+        slow: false,
         help: false,
     };
     for raw in args {
         match raw.as_ref() {
             "--json" => opts.json = true,
             "--quick" => opts.quick = true,
+            "--slow" => opts.slow = true,
             "--help" | "-h" => opts.help = true,
             other => return Err(format!("unrecognized argument: {other}")),
         }
@@ -135,7 +148,7 @@ where
 }
 
 fn usage() -> &'static str {
-    "Usage: cargo run --release -p crypto-diff --example block_verify -- [--json] [--quick]"
+    "Usage: cargo run --release -p crypto-diff --example block_verify -- [--json] [--quick] [--slow]"
 }
 
 fn derive_triple_inputs(
@@ -165,6 +178,7 @@ fn build_worker_batch(
     ops: &SchemeOps,
     count: usize,
     next_index: &AtomicUsize,
+    slow: bool,
 ) -> Vec<(usize, Triple)> {
     let mut batch = Vec::new();
     loop {
@@ -173,6 +187,10 @@ fn build_worker_batch(
             break;
         }
         let (sk_seed, sk_prf, pk_seed, msg) = derive_triple_inputs(ops.scheme_tag, idx);
+        if slow {
+            batch.push((idx, slow_triple(ops, idx, sk_seed, sk_prf, pk_seed, msg)));
+            continue;
+        }
         let (pk_vec, sk_vec) = (ops.keygen)(&sk_seed, &sk_prf, &pk_seed);
         assert_eq!(pk_vec.len(), PK_LEN, "unexpected public key length");
         assert_eq!(sk_vec.len(), SK_LEN, "unexpected secret key length");
@@ -198,6 +216,35 @@ fn build_worker_batch(
     batch
 }
 
+/// A signature that both crates accept but that verifies slowly: see
+/// `Signer::sign_slow` in `tests/support/slh_model.rs`. Index 0 checks that
+/// the model's public key is the crates' for the same seeds.
+fn slow_triple(
+    ops: &SchemeOps,
+    idx: usize,
+    sk_seed: [u8; SEED_LEN],
+    sk_prf: [u8; SEED_LEN],
+    pk_seed: [u8; SEED_LEN],
+    msg: [u8; MSG_LEN],
+) -> Triple {
+    let set = match ops.scheme_tag {
+        0x01 => model::Set::Sha2,
+        _ => model::Set::Shake,
+    };
+    let signer = model::Signer::new(set, sk_seed, pk_seed);
+    let pk_vec = signer.pk();
+    if idx == 0 {
+        let (crate_pk, _) = (ops.keygen)(&sk_seed, &sk_prf, &pk_seed);
+        assert_eq!(pk_vec, crate_pk, "model public key divergence");
+    }
+    let top = signer.top_tree();
+    let mprime = [&[0u8, 0][..], &msg].concat();
+    let sig = signer.sign_slow(&mprime, &sk_prf, SLOW_TRIES, &top);
+    assert_eq!(sig.len(), SIG_LEN, "unexpected signature length");
+    let pk: [u8; PK_LEN] = pk_vec.try_into().expect("validated PK_LEN");
+    Triple { pk, msg, sig }
+}
+
 fn assert_distinct_triples(triples: &[Triple]) {
     let count = triples.len();
     let pks: HashSet<[u8; PK_LEN]> = triples.iter().map(|t| t.pk).collect();
@@ -208,7 +255,7 @@ fn assert_distinct_triples(triples: &[Triple]) {
     assert_eq!(sigs.len(), count, "generated signatures are not distinct");
 }
 
-fn build_scheme_triples(ops: &SchemeOps, count: usize, threads: usize) -> Vec<Triple> {
+fn build_scheme_triples(ops: &SchemeOps, count: usize, threads: usize, slow: bool) -> Vec<Triple> {
     assert!(count > 0, "signature count must be positive");
     let worker_count = threads.max(1).min(count);
     let next_index = AtomicUsize::new(0);
@@ -216,10 +263,10 @@ fn build_scheme_triples(ops: &SchemeOps, count: usize, threads: usize) -> Vec<Tr
     let batches: Vec<Vec<(usize, Triple)>> = std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(worker_count.saturating_sub(1));
         for _ in 0..worker_count.saturating_sub(1) {
-            handles.push(scope.spawn(|| build_worker_batch(ops, count, &next_index)));
+            handles.push(scope.spawn(|| build_worker_batch(ops, count, &next_index, slow)));
         }
         let mut out = Vec::with_capacity(worker_count);
-        out.push(build_worker_batch(ops, count, &next_index));
+        out.push(build_worker_batch(ops, count, &next_index, slow));
         for handle in handles {
             out.push(handle.join().expect("signing worker panicked"));
         }
@@ -698,13 +745,19 @@ fn render_text_report(
     env_info: &EnvironmentInfo,
     sig_count: usize,
     quick: bool,
+    slow: bool,
     records: &[BenchRecord],
 ) -> String {
     let mut out = String::new();
-    let mode_label = if quick {
-        "quick smoke test (not valid for 264-signature gate evaluation)"
-    } else {
-        "full worst-case block"
+    let mode_label = match (quick, slow) {
+        (true, false) => "quick smoke test (not valid for 264-signature gate evaluation)",
+        (true, true) => {
+            "quick smoke test of slow signatures (not valid for 264-signature gate evaluation)"
+        }
+        (false, false) => {
+            "full block of random signatures (scale to the worst case: BENCHMARKS.md)"
+        }
+        (false, true) => "full block of slow signatures (ground for chain steps; BENCHMARKS.md)",
     };
     let cores_str = env_info
         .cores
@@ -799,10 +852,16 @@ fn render_json_report(
     env_info: &EnvironmentInfo,
     sig_count: usize,
     quick: bool,
+    slow: bool,
     records: &[BenchRecord],
 ) -> String {
     let mut out = String::new();
-    let mode_str = if quick { "quick" } else { "full" };
+    let mode_str = match (quick, slow) {
+        (true, false) => "quick",
+        (true, true) => "quick_slow",
+        (false, false) => "full",
+        (false, true) => "full_slow",
+    };
     let core_json = env_info
         .cores
         .map_or_else(|| "\"unknown\"".to_string(), |n| n.to_string());
@@ -920,12 +979,12 @@ fn schemes() -> [SchemeOps; 2] {
     ]
 }
 
-fn run_benchmark_suite(sig_count: usize, worker_threads: usize) -> Vec<BenchRecord> {
+fn run_benchmark_suite(sig_count: usize, worker_threads: usize, slow: bool) -> Vec<BenchRecord> {
     let all_schemes = schemes();
     let mut records = Vec::with_capacity(all_schemes.len() * 4);
 
     for ops in &all_schemes {
-        let triples = build_scheme_triples(ops, sig_count, worker_threads);
+        let triples = build_scheme_triples(ops, sig_count, worker_threads, slow);
         let impls: [(&str, VerifyFn); 2] =
             [("slh-dsa", ops.verify_slh), ("fips205", ops.verify_fips)];
 
@@ -989,12 +1048,12 @@ fn main() {
         FULL_BLOCK_SIGS
     };
 
-    let records = run_benchmark_suite(sig_count, worker_threads);
+    let records = run_benchmark_suite(sig_count, worker_threads, opts.slow);
 
     let output = if opts.json {
-        render_json_report(&env_info, sig_count, opts.quick, &records)
+        render_json_report(&env_info, sig_count, opts.quick, opts.slow, &records)
     } else {
-        render_text_report(&env_info, sig_count, opts.quick, &records)
+        render_text_report(&env_info, sig_count, opts.quick, opts.slow, &records)
     };
     print!("{output}");
 }
@@ -1084,6 +1143,7 @@ mod tests {
             Ok(CliOptions {
                 json: false,
                 quick: false,
+                slow: false,
                 help: false,
             })
         );
@@ -1092,6 +1152,16 @@ mod tests {
             Ok(CliOptions {
                 json: true,
                 quick: true,
+                slow: false,
+                help: false,
+            })
+        );
+        assert_eq!(
+            parse_args_from(["--slow"]),
+            Ok(CliOptions {
+                json: false,
+                quick: false,
+                slow: true,
                 help: false,
             })
         );
@@ -1103,7 +1173,19 @@ mod tests {
         // Source: FIPS 205 Algorithm 22 / Algorithm 24 correctness invariant:
         // all 2 valid pure signatures verify to true (valid count = 2), and
         // corrupting the last signature causes block rejection (valid count = 2 - 1 = 1).
-        let records = run_benchmark_suite(2, 2);
+        let records = run_benchmark_suite(2, 2, false);
+        assert_eq!(records.len(), 8);
+        for rec in &records {
+            assert!(rec.all_valid_accepted);
+            assert!(rec.invalid_last_sig_rejected);
+        }
+    }
+
+    #[test]
+    fn slow_signatures_are_valid_and_the_last_can_be_rejected() {
+        // Both crates must accept the ground signatures and reject the block
+        // once its last signature is corrupted, as for random signatures.
+        let records = run_benchmark_suite(2, 2, true);
         assert_eq!(records.len(), 8);
         for rec in &records {
             assert!(rec.all_valid_accepted);

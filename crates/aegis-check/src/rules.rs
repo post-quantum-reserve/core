@@ -6,11 +6,15 @@
 //! Another exception is [`tally`] at the end, which has no Lean counterpart:
 //! the state layer's bookkeeping is tested, not modelled in Lean.
 //!
-//! Exceptions: `owner_keys` (after `locate`, which it equals as a map), and
-//! `OutputRole`, `output_roles`, `FundingSource`, `Funding`, `input_funding`
-//! and `release_time` (after `has_payee`) have no Lean counterpart. They
-//! expose `locate`, `classify` and `funding` and compute the §5.6 release time
-//! for the summary (§6) and the Relay rebuild (§3.1). `clocks` and
+//! Exceptions: `owner_keys` (after `locate`, which it equals as a map),
+//! `Place` (with [`Finding`]), `OutputRole`, `output_roles`, `FundingSource`,
+//! `Funding`, `input_funding`, `release_time` and `cooling_off_ends` (after
+//! `has_payee`), `PayeeTotals` and `payee_totals` (before
+//! `payee_cap_findings`), and `located_findings` (before `findings`) have no
+//! Lean counterpart. They expose `locate`, `classify`, `funding`, per-output
+//! cooling-off end times, per-payee cap totals, each finding's position and the
+//! §5.6 release time for the summary (§6), the Relay rebuild (§3.1) and the
+//! refused-payment report (§7.1). `clocks` and
 //! `synced_within` (before `clock`) name the clock comparisons the Lean rules
 //! write inline; [`crate::time`] holds the only two ways to combine the clocks.
 //! The funding evidence functions (`trusted`, `claimed`, `allTaproot`,
@@ -426,6 +430,15 @@ pub enum Finding {
     IntendedScriptMismatch(alloc::string::String),
     /// A hold over a cap that has not run its 24 hours on `clock` (WAIT).
     HoldNotReleased,
+}
+
+/// Which part of the payment or payee book a [`Finding`] is about. Not in Lean.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Payment,
+    Input(usize),
+    Output(usize),
+    Payee(usize),
 }
 
 impl Finding {
@@ -1050,11 +1063,36 @@ enum OutputClass<'a> {
     Unknown,
 }
 
-/// Unused: absent from chain history, other approvals' reservations and the
-/// scripts this transaction spends. A reservation made for this same unsigned
-/// txid still counts as unused (§5.3).
-fn fresh(v: &View, s: &[u8]) -> bool {
-    !v.used.contains(s) && !v.reserved_elsewhere.contains(s) && !v.spent.contains(s)
+/// Unused: absent from chain history and from the scripts this transaction
+/// spends and, for a self output (external chain), not reserved by another
+/// approval. Change may return to an address another approval reserved: a wallet
+/// keeps offering the same change address until a payment to it is broadcast
+/// (§5.3).
+fn fresh(v: &View, chain: Chain, s: &[u8]) -> bool {
+    !v.used.contains(s)
+        && (chain == Chain::Internal || !v.reserved_elsewhere.contains(s))
+        && !v.spent.contains(s)
+}
+
+/// `f` only says that a change address of this approved payment is now used on
+/// chain, and another approval reserved the same address. Both payments were
+/// approved here, and once one is on chain the other is refused. The REJECT
+/// stands, but it is no sign of a bad computer (§5.3, §7). Not in Lean: no
+/// decision reads it.
+pub fn is_shared_change(ctx: &Context, p: &Psbt, f: &Finding) -> bool {
+    let (Finding::UnknownOutput(s)
+    | Finding::OutputClaimsOwner(s)
+    | Finding::OutputKeyNotAllowed(s, _)) = f
+    else {
+        return false;
+    };
+    let reserved = |own: bool| {
+        ctx.chain
+            .reserved
+            .iter()
+            .any(|(r, t)| r == s && (*t == p.txid) == own)
+    };
+    ctx.chain.used.contains(s) && reserved(true) && reserved(false)
 }
 
 fn classify<'a>(v: &View<'a>, o: &Output) -> OutputClass<'a> {
@@ -1063,7 +1101,7 @@ fn classify<'a>(v: &View<'a>, o: &Output) -> OutputClass<'a> {
         return OutputClass::Payee(e);
     }
     match v.locate(s) {
-        Some(k) if fresh(v, s) => match k.chain {
+        Some(k) if fresh(v, k.chain, s) => match k.chain {
             Chain::Internal => OutputClass::Change(k),
             Chain::External => OutputClass::SelfOut(k),
         },
@@ -1202,6 +1240,16 @@ pub fn release_time(ctx: &Context, p: &Psbt, fs: &[Finding]) -> Option<u128> {
         })
         .max();
     cooling.max(cap)
+}
+
+/// Each output's cooling-off end time (`cooling_end`) when it pays an enrolled
+/// payee, or `None` for any other output, in output order. Not in Lean.
+pub fn cooling_off_ends(ctx: &Context, p: &Psbt) -> Vec<Option<u128>> {
+    let v = View::new(ctx, p);
+    p.outputs
+        .iter()
+        .map(|o| v.payee_of(&o.txout.script).map(cooling_end))
+        .collect()
 }
 
 pub fn output_key_allowed(a: &Account, v: u32, owner_output: bool, k: OutputKey) -> bool {
@@ -1445,40 +1493,84 @@ fn partial_amount_findings(v: &View) -> Vec<Finding> {
     cap_findings(v, fee, fee_limit(v.ctx, v.p), debit)
 }
 
+/// The amounts [`payee_cap_findings`] compares with a payee entry's
+/// per-payment, 24-hour and 30-day caps (§5.2). Not in Lean.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PayeeTotals {
+    pub payment: Amount,
+    pub day: Amount,
+    pub month: Amount,
+}
+
+fn view_payee_totals(v: &View) -> Vec<PayeeTotals> {
+    let (ctx, p) = (v.ctx, v.p);
+    ctx.payees
+        .iter()
+        .map(|e| {
+            let payment = v.paid_to(e);
+            PayeeTotals {
+                payment,
+                day: payee_window_total(ctx, p, e, DAY) + payment,
+                month: payee_window_total(ctx, p, e, 30 * DAY) + payment,
+            }
+        })
+        .collect()
+}
+
+/// Per-payment, 24-hour and 30-day amounts for each entry in `ctx.payees`, in
+/// book order: the exact totals [`payee_cap_findings`] compares with the three
+/// caps. Not in Lean.
+pub fn payee_totals(ctx: &Context, p: &Psbt) -> Vec<PayeeTotals> {
+    view_payee_totals(&View::new(ctx, p))
+}
+
 /// §5.2 per-payee caps, from outputs and history only. The rolling caps are
 /// checked only for a payee this transaction pays.
-fn payee_cap_findings(v: &View) -> Vec<Finding> {
+fn payee_cap_findings(v: &View) -> Vec<(Place, Finding)> {
     let (ctx, p) = (v.ctx, v.p);
-    let mut fs: Vec<Finding> = ctx
+    let totals = view_payee_totals(v);
+    let mut fs: Vec<(Place, Finding)> = ctx
         .payees
         .iter()
-        .filter(|e| {
-            matches!(e.cap, Some(c) if (c as Amount) < v.paid_to(e))
+        .zip(&totals)
+        .enumerate()
+        .filter(|(_, (e, t))| {
+            matches!(e.cap, Some(c) if (c as Amount) < t.payment)
                 && !waived(ctx, p, &CapKind::Payee(e.name.clone()))
         })
-        .map(|e| Finding::PayeeCapExceeded(e.name.clone()))
+        .map(|(n, (e, _))| (Place::Payee(n), Finding::PayeeCapExceeded(e.name.clone())))
         .collect();
     fs.extend(
         ctx.payees
             .iter()
-            .filter(|e| {
-                matches!(e.day_cap, Some(c)
-                    if v.paid_to(e) > 0
-                        && (c as Amount) < payee_window_total(ctx, p, e, DAY) + v.paid_to(e))
+            .zip(&totals)
+            .enumerate()
+            .filter(|(_, (e, t))| {
+                matches!(e.day_cap, Some(c) if t.payment > 0 && (c as Amount) < t.day)
                     && !waived(ctx, p, &CapKind::PayeeDay(e.name.clone()))
             })
-            .map(|e| Finding::PayeeDayCapExceeded(e.name.clone())),
+            .map(|(n, (e, _))| {
+                (
+                    Place::Payee(n),
+                    Finding::PayeeDayCapExceeded(e.name.clone()),
+                )
+            }),
     );
     fs.extend(
         ctx.payees
             .iter()
-            .filter(|e| {
-                matches!(e.month_cap, Some(c)
-                    if v.paid_to(e) > 0
-                        && (c as Amount) < payee_window_total(ctx, p, e, 30 * DAY) + v.paid_to(e))
+            .zip(&totals)
+            .enumerate()
+            .filter(|(_, (e, t))| {
+                matches!(e.month_cap, Some(c) if t.payment > 0 && (c as Amount) < t.month)
                     && !waived(ctx, p, &CapKind::PayeeMonth(e.name.clone()))
             })
-            .map(|e| Finding::PayeeMonthCapExceeded(e.name.clone())),
+            .map(|(n, (e, _))| {
+                (
+                    Place::Payee(n),
+                    Finding::PayeeMonthCapExceeded(e.name.clone()),
+                )
+            }),
     );
     fs
 }
@@ -1564,7 +1656,7 @@ fn tx_findings(v: &View) -> Vec<Finding> {
 }
 
 /// One finding for each input whose outpoint appears more than once.
-fn duplicate_findings(p: &Psbt) -> Vec<Finding> {
+fn duplicate_findings(p: &Psbt) -> Vec<(Place, Finding)> {
     // Count once (O(n log n)), then report each repeated outpoint at every
     // occurrence, in input order, as the Lean filter does.
     let mut count: alloc::collections::BTreeMap<OutPoint, usize> = Default::default();
@@ -1573,16 +1665,16 @@ fn duplicate_findings(p: &Psbt) -> Vec<Finding> {
     }
     p.inputs
         .iter()
-        .map(|i| i.prevout)
-        .filter(|o| count.get(o).is_some_and(|&c| c > 1))
-        .map(Finding::DuplicateInput)
+        .enumerate()
+        .filter(|(_, i)| count.get(&i.prevout).is_some_and(|&c| c > 1))
+        .map(|(n, i)| (Place::Input(n), Finding::DuplicateInput(i.prevout)))
         .collect()
 }
 
 /// §5.2 intended payment: the named payee is enrolled, there is exactly one
 /// payee output, it pays exactly the intended amount, for a BIP 21 request its
 /// script is the request's address, and no other payee is paid.
-fn intended_findings(v: &View) -> Vec<Finding> {
+fn intended_findings(v: &View) -> Vec<(Place, Finding)> {
     let (ctx, p) = (v.ctx, v.p);
     let Some(i) = &ctx.intended else {
         return Vec::new();
@@ -1593,52 +1685,77 @@ fn intended_findings(v: &View) -> Vec<Finding> {
         .iter()
         .filter(|o| v.payee_of(&o.txout.script).is_some())
         .collect();
-    let mut fs = match ctx.payees.iter().find(|e| e.name == *n) {
+    let mut payment = match ctx.payees.iter().find(|e| e.name == *n) {
         Some(e) => need(
             v.paid_to(e) == i.amount as Amount,
             Finding::IntendedAmountMismatch(n.clone()),
         ),
         None => alloc::vec![Finding::IntendedAmountMismatch(n.clone())],
     };
-    fs.extend(need(
+    payment.extend(need(
         pays.len() == 1,
         Finding::IntendedOutputCount(n.clone()),
     ));
     if let Some(s) = &i.script {
-        fs.extend(need(
+        payment.extend(need(
             pays.iter().all(|o| o.txout.script == *s),
             Finding::IntendedScriptMismatch(n.clone()),
         ));
     }
+    let mut fs: Vec<(Place, Finding)> = payment.into_iter().map(|f| (Place::Payment, f)).collect();
     fs.extend(
         p.outputs
             .iter()
-            .filter(|o| matches!(v.payee_of(&o.txout.script), Some(e) if e.name != *n))
-            .map(|o| Finding::UnintendedPayee(o.txout.script.clone())),
+            .enumerate()
+            .filter(|(_, o)| matches!(v.payee_of(&o.txout.script), Some(e) if e.name != *n))
+            .map(|(idx, o)| {
+                (
+                    Place::Output(idx),
+                    Finding::UnintendedPayee(o.txout.script.clone()),
+                )
+            }),
     );
+    fs
+}
+
+/// Every finding with the input, output or payee entry it is about, in the
+/// order of [`findings`]. Not in Lean.
+pub fn located_findings(ctx: &Context, p: &Psbt) -> Vec<(Place, Finding)> {
+    let v = View::new(ctx, p);
+    let payment = |fs: Vec<Finding>| fs.into_iter().map(|f| (Place::Payment, f));
+    let mut fs: Vec<(Place, Finding)> = payment(tx_findings(&v)).collect();
+    fs.extend(payment(hold_findings(ctx, p)));
+    fs.extend(intended_findings(&v));
+    fs.extend(duplicate_findings(p));
+    fs.extend(payment(range_findings(&v)));
+    fs.extend(payee_cap_findings(&v));
+    for (n, i) in p.inputs.iter().enumerate() {
+        fs.extend(
+            input_findings(&v, i)
+                .into_iter()
+                .map(|f| (Place::Input(n), f)),
+        );
+    }
+    for (n, o) in p.outputs.iter().enumerate() {
+        fs.extend(
+            output_findings(&v, o)
+                .into_iter()
+                .map(|f| (Place::Output(n), f)),
+        );
+    }
+    match v.funding_all() {
+        Some(all) => fs.extend(payment(amount_findings(&v, &all))),
+        None => fs.extend(payment(partial_amount_findings(&v))),
+    }
     fs
 }
 
 /// Every finding, in the order of the Lean `findings`.
 pub fn findings(ctx: &Context, p: &Psbt) -> Vec<Finding> {
-    let v = View::new(ctx, p);
-    let mut fs = tx_findings(&v);
-    fs.extend(hold_findings(ctx, p));
-    fs.extend(intended_findings(&v));
-    fs.extend(duplicate_findings(p));
-    fs.extend(range_findings(&v));
-    fs.extend(payee_cap_findings(&v));
-    for i in &p.inputs {
-        fs.extend(input_findings(&v, i));
-    }
-    for o in &p.outputs {
-        fs.extend(output_findings(&v, o));
-    }
-    match v.funding_all() {
-        Some(all) => fs.extend(amount_findings(&v, &all)),
-        None => fs.extend(partial_amount_findings(&v)),
-    }
-    fs
+    located_findings(ctx, p)
+        .into_iter()
+        .map(|(_, f)| f)
+        .collect()
 }
 
 /// Every input's established funding output, in input order, or `None` while

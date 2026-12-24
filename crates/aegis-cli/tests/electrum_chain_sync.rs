@@ -33,6 +33,10 @@ use aegis_cli::state_store::{seed_state_from_context, JsonStateStore};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
+#[allow(dead_code)]
+#[path = "../../aegis-check/tests/support/ecdsa.rs"]
+mod ecdsa;
+
 fn sha256d(data: &[u8]) -> [u8; 32] {
     let first = Sha256::digest(data);
     let second = Sha256::digest(first);
@@ -1169,9 +1173,9 @@ fn live_observe_spends_reconciles_5_vs_6_confirmations_across_sync_chain_confirm
     let p2_path = tmp.write("p2.b64", base64_encode(&p2_psbt).as_bytes());
     let p2_s = p2_path.to_str().expect("p2");
 
-    // While Payment 1 is active, reusing its reserved change script is classified
-    // as non-fresh (`UnknownOutput`) -> `REJECT` (exit 4, §5.3).
-    let (p2_hold_code, p2_hold_out, _) = run_bin(
+    // While Payment 1 is active, its reserved change script is still change for
+    // Payment 2, because it is unused on chain (§5.3).
+    let (p2_code, p2_out, _) = run_bin(
         &[
             "check",
             "--context",
@@ -1186,16 +1190,9 @@ fn live_observe_spends_reconciles_5_vs_6_confirmations_across_sync_chain_confirm
         ],
         None,
     );
-    assert_eq!(p2_hold_code, 4);
-    let p2_hold_rep: Value = serde_json::from_slice(&p2_hold_out).expect("json");
-    assert!(
-        p2_hold_rep["findings"]
-            .as_array()
-            .expect("findings")
-            .iter()
-            .any(|f| f["tag"].as_str() == Some("unknown_output")),
-        "expected unknown_output on reserved change reuse: {p2_hold_rep}"
-    );
+    assert_eq!(p2_code, 0);
+    let p2_rep: Value = serde_json::from_slice(&p2_out).expect("json");
+    assert_eq!(p2_rep["findings"], json!([]), "{p2_rep}");
 
     // Mine a conflicting spend of Payment 1's first input with 5 confirmations (< 6).
     let conflict_tx = Tx {
@@ -1245,6 +1242,9 @@ fn live_observe_spends_reconciles_5_vs_6_confirmations_across_sync_chain_confirm
         st_at_5.approvals[0].status == Status::Released,
         "5 confirmations must not void Payment 1"
     );
+    // Another transaction that spends its coin does not put Payment 1 on chain.
+    let (_, out, _) = run_bin(&["check", "--context", ctx_s, "--state", state_s, "--chain-cache", cache_s, "--psbt", p1_s], None);
+    assert!(!String::from_utf8_lossy(&out).contains("already on chain"));
 
     // Mine 1 more block -> `conflict_tx` now has 6 confirmations (`RELEASE_CONFIRMATIONS`)!
     srv.mine_block(t_base + 600, Vec::new());
@@ -1301,7 +1301,7 @@ fn live_observe_spends_reconciles_5_vs_6_confirmations_across_sync_chain_confirm
     );
     assert_eq!(
         cf2_code, 0,
-        "Payment 2 must MATCH once Payment 1's reservation is released at 6 confirmations: {cf2_err}"
+        "Payment 2 must MATCH once Payment 1 is voided at 6 confirmations: {cf2_err}"
     );
     assert!(!cf2_out.is_empty());
 
@@ -1328,6 +1328,56 @@ fn live_observe_spends_reconciles_5_vs_6_confirmations_across_sync_chain_confirm
         .expect("state at 7 confs");
     assert_eq!(st_at_7.approvals[0].status, Status::Voided);
     assert_eq!(st_at_7.approvals[1].status, Status::Released);
+
+    // Payment 2 is mined, one confirmation deep. Its own change is now used on
+    // chain, which is no sign of a bad computer.
+    let mut mined = p2_tx.clone();
+    mined.inputs[0].witness = vec![vec![0x30; 71], vec![0x02; 33]];
+    srv.mine_block(t_base + 800, vec![mined.serialize_no_witness()]);
+    for cmd in ["check", "confirm"] {
+        let args = [cmd, "--context", ctx_s, "--state", state_s, "--electrum", &srv.addr, "--chain-cache", cache_s, "--psbt", p2_s];
+        let (code, out, err) = run_bin(&args, None);
+        let text = format!("{}{err}", String::from_utf8_lossy(&out));
+        assert_eq!((code, text.contains("already on chain")), (3, true), "{cmd}: {text}");
+        assert!(!text.contains("TAMPERING"), "{cmd}: {text}");
+    }
+}
+
+/// A payment on hold here that is on chain anyway, seen live and from the cache
+/// alone. A wrong amount is still refused.
+#[test]
+fn a_held_payment_that_is_on_chain_raises_no_alert_live_or_from_the_cache() {
+    let mut fx = load_one_fixture();
+    fx.ctx_no_chain["rules"]["payment_cap"] = json!(1);
+    let srv = LoopbackServer::start(seed_chain_with_funding(&fx));
+    let tmp = TempDir::new("mined_while_held");
+    let ctx = tmp.write("ctx.json", fx.ctx_no_chain.to_string().as_bytes());
+    let psbt = tmp.write("p.b64", base64_encode(&fx.psbt_witness_utxo_only).as_bytes());
+    let (state, cache) = (tmp.path.join("state.json"), tmp.path.join("chain.bin"));
+    let run = |cmd: &str, more: &[&str]| {
+        let mut args = Vec::from([cmd]);
+        for (flag, path) in [("--context", &ctx), ("--psbt", &psbt), ("--state", &state), ("--chain-cache", &cache)] {
+            args.extend([flag, path.to_str().expect("path")]);
+        }
+        args.extend(more);
+        let (code, out, err) = run_bin(&args, None);
+        (code, String::from_utf8_lossy(&out).into_owned() + &err)
+    };
+    let live = ["--electrum", srv.addr.as_str()];
+    assert_eq!(run("confirm", &live).0, 2);
+    srv.mine_block(fx.now as u32, Vec::from([fx.unsigned_tx.serialize_no_witness()]));
+    for cmd in ["check", "confirm", "release"] {
+        for chain in [&live[..], &[]] {
+            let (code, text) = run(cmd, chain);
+            assert_eq!((code, text.contains("signed another way"), text.contains("TAMPERING")), (3, true, false), "{cmd} {chain:?}: {text}");
+        }
+        let (code, text) = run(cmd, &["--intended", "recipient:1"]);
+        assert_eq!((code, text.contains("already on chain")), (4, false), "{cmd}: {text}");
+    }
+    // Never approved here, the same payment keeps the alert.
+    fs::remove_file(&state).expect("remove");
+    let (code, text) = run("check", &live);
+    assert_eq!((code, text.contains("TAMPERING")), (4, true), "{text}");
 }
 
 #[test]
@@ -2406,5 +2456,145 @@ fn check_signed_broadcast_fails_closed_with_hold_on_server_error_txid_lie_or_fai
         srv.broadcast_calls().len(),
         calls_before,
         "must not leak signed transaction to a server that failed PoW sync"
+    );
+}
+
+/// §5.4 step 6 over a live sync. The account is BIP 84's published example, so
+/// the test can sign: an earlier payment from 0/0 is mined, and the signer then
+/// repeats its nonce, or does not, for a second payment from the same address.
+#[test]
+fn check_signed_compares_nonces_with_the_synced_history() {
+    use ecdsa::{sign, BIP84_KEY0};
+    use k256::Scalar;
+    const NOW: u64 = 1_800_000_000;
+    const FP: [u8; 4] = [0x73, 0xc5, 0xda, 0x0a];
+    let tpub = "tpubDCxX2sYFS5bDkSe5GKKYHjBW7tgyN1R3UchpLJvdbf54ohxeGRtd8MbDUe1cguVHe4vnK68DsuD5MXjxi9EXx16rb9EnNsaF5KT99CinaJz";
+    let account = Enrollment {
+        kind: ScriptKind::P2wpkh,
+        xpub: Xpub::parse(tpub).expect("xpub"),
+        fingerprint: FP,
+        account_path: vec![84 + H, 1 + H, H],
+    };
+    let from = account.derive(Chain::External, 0).expect("0/0");
+    let payee = hex_decode("0014751e76e8199196d454941c45d1b3a323f1433bd6").expect("script");
+    let coin = |value| TxOut {
+        value,
+        script: from.script.clone(),
+    };
+    let spend = |txid, vout, value| Tx {
+        version: 2,
+        inputs: vec![TxIn {
+            prevout: OutPoint { txid, vout },
+            script_sig: Vec::new(),
+            sequence: 0xffff_fffd,
+            witness: Vec::new(),
+        }],
+        outputs: vec![TxOut {
+            value,
+            script: payee.clone(),
+        }],
+        locktime: 0,
+    };
+    let mut funding = spend([7; 32], 0, 0);
+    funding.outputs = vec![coin(100_000), coin(60_000)];
+    let mut earlier = spend(funding.txid(), 0, 99_000);
+    earlier.inputs[0].witness = sign(&BIP84_KEY0, &earlier, 0, &coin(100_000), Scalar::from(5u32));
+    let payment = spend(funding.txid(), 1, 59_000);
+
+    let mut chain = ElectrumChain::new();
+    let t = (NOW - 7200) as u32;
+    chain.mine_block(t + 600, vec![funding.serialize()]);
+    chain.mine_block(t + 1200, vec![earlier.serialize()]);
+    for step in 3..=6 {
+        chain.mine_block(t + step * 600, Vec::new());
+    }
+    let srv = LoopbackServer::start(chain);
+
+    let mut psbt = b"psbt\xff".to_vec();
+    write_var(&mut psbt, 0x00, &[], &payment.serialize_no_witness());
+    psbt.push(0x00);
+    let mut wu = Vec::new();
+    tx::write_txout(&mut wu, &coin(60_000));
+    write_var(&mut psbt, 0x01, &[], &wu);
+    write_var(
+        &mut psbt,
+        0x06,
+        &from.origin.key,
+        &origin_bytes(&FP, &from.origin.path),
+    );
+    psbt.extend_from_slice(&[0x00, 0x00]);
+
+    let ctx = json!({
+        "network": "regtest",
+        "now": NOW,
+        "account": {
+            "kind": "p2wpkh", "xpub": tpub, "fingerprint": "73c5da0a",
+            "account_path": "m/84'/1'/0'", "window": { "external": 5, "internal": 5 }
+        },
+        "payees": [{
+            "name": "recipient", "scripts": [hex_encode(&payee)],
+            "enrolled_at": NOW - 30 * 86_400, "cooling_off": 86_400, "cap": 1_000_000
+        }],
+        "rules": {
+            "fee_rate_cap": 20, "fee_cap": 5_000, "payment_cap": 1_000_000,
+            "day_cap": 1_000_000, "month_cap": 1_000_000, "allow_rbf": true
+        }
+    });
+    let tmp = TempDir::new("nonce_history");
+    let ctx_path = tmp.write("ctx.json", &serde_json::to_vec(&ctx).expect("ctx"));
+    let psbt_path = tmp.write("payment.b64", base64_encode(&psbt).as_bytes());
+    let run = |nonce: u32, json: bool| {
+        let mut signed = payment.clone();
+        let k = Scalar::from(nonce);
+        signed.inputs[0].witness = sign(&BIP84_KEY0, &payment, 0, &coin(60_000), k);
+        let mut args = vec![
+            "check-signed",
+            "--context",
+            ctx_path.to_str().expect("ctx"),
+            "--electrum",
+            &srv.addr,
+            "--approved-psbt",
+            psbt_path.to_str().expect("psbt"),
+            "--signed",
+            "-",
+        ];
+        args.extend(json.then_some("--json"));
+        run_bin(&args, Some(hex_encode(&signed.serialize()).as_bytes()))
+    };
+
+    let (code, out, err) = run(5, false);
+    assert_eq!(code, 4, "{err}");
+    assert!(out.is_empty());
+    assert!(err.contains("(repeated_nonce)"), "{err}");
+    assert!(
+        !err.contains("TAMPERING") && !err.contains("EMERGENCY"),
+        "{err}"
+    );
+
+    let (code, _, err) = run(6, false);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        err.contains("(1 signatures compared, 0 spends not comparable)"),
+        "{err}"
+    );
+
+    // A server that alters the earlier witness is not read as a clean history.
+    {
+        let mut g = srv.chain.lock().expect("mutex");
+        let mut altered = earlier.clone();
+        altered.inputs[0].witness[0][40] ^= 1;
+        let id = format_display_txid(&earlier.txid());
+        g.txs.insert(id, hex_encode(&altered.serialize()));
+    }
+    let (code, out, err) = run(5, true);
+    assert_eq!(code, 0, "{err}");
+    assert!(
+        err.contains("(0 signatures compared, 1 spends not comparable)"),
+        "{err}"
+    );
+    let report: Value = serde_json::from_slice(&out).expect("json");
+    assert_eq!(
+        report["earlier_signatures"],
+        json!({ "compared": 0, "unverified": 1 })
     );
 }

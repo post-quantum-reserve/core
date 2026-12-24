@@ -3,8 +3,9 @@
 //!
 //! This is the arithmetic only: no difficulty adjustment, `n_bits` handling or fork-choice rule.
 //!
-//! Status: Rust-only prototype until the matching Lean spec and differential vectors land; it
-//! must not be called from consensus code before then (see `ARCHITECTURE.md` §8(a)).
+//! Status: prototype. The Lean model is `lean/consensus-rules/ConsensusRules/ChainSpec.lean`, and
+//! `tests/chain_vectors.rs` replays its vectors (samples, not a proof about this code). It must
+//! not be called from consensus code before its §8(a) admission (see `ARCHITECTURE.md`).
 
 use crate::u256::{checked_add_limbs, cmp_limbs, U256};
 use core::cmp::Ordering;
@@ -57,6 +58,62 @@ impl Ord for ChainWork {
 impl PartialOrd for ChainWork {
     fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
         Some(self.cmp(other))
+    }
+}
+
+/// Kani harnesses (Gate G3b). A harness is for every input unless its comment says "Bounded".
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// `(high, middle, low)` 128-bit parts, so the checks use the compiler's 128-bit arithmetic.
+    fn parts(x: &[u64; 6]) -> (u128, u128, u128) {
+        let wide = |i: usize| (x[i + 1] as u128) << 64 | x[i] as u128;
+        (wide(4), wide(2), wide(0))
+    }
+
+    #[kani::proof]
+    fn checked_add_is_exact() {
+        let total = ChainWork(kani::any());
+        let work = U256(kani::any());
+        let [a, b, c, d] = work.0;
+        let (high, middle, low) = parts(&total.0);
+        let (_, work_middle, work_low) = parts(&[a, b, c, d, 0, 0]);
+        let (low, carry) = low.overflowing_add(work_low);
+        let (middle, carry_1) = middle.overflowing_add(work_middle);
+        let (middle, carry_2) = middle.overflowing_add(carry as u128);
+        let expected = high
+            .checked_add((carry_1 || carry_2) as u128)
+            .map(|high| (high, middle, low));
+        assert_eq!(total.checked_add(&work).map(|w| parts(&w.0)), expected);
+    }
+
+    #[kani::proof]
+    fn order_is_numeric() {
+        let (a, b) = (ChainWork(kani::any()), ChainWork(kani::any()));
+        assert_eq!(a.cmp(&b), parts(&a.0).cmp(&parts(&b.0)));
+        assert_eq!(a.partial_cmp(&b), Some(a.cmp(&b)));
+    }
+
+    /// No panic for any target, and `None` only for zero.
+    ///
+    /// Bounded: this checks the value only for `T >= 2^255`, where it is 1, and as "at least 15"
+    /// up to the easiest consensus target. The exact value follows by hand from the exact
+    /// division (`div_step_is_exact` in `u256.rs`) and the formula at [`block_work`].
+    #[kani::proof]
+    #[kani::unwind(257)]
+    #[kani::solver(kissat)]
+    fn block_work_never_panics_and_is_bounded() {
+        let target = U256(kani::any());
+        // One assertion, because Kani writes a full trace for each one that follows a division,
+        // and that takes longer than the proof.
+        assert!(match block_work(&target) {
+            None => target == U256::ZERO,
+            Some(work) =>
+                target != U256::ZERO
+                    && (work == U256::ONE) == (target >= U256([0, 0, 0, 1 << 63]))
+                    && (target > U256([0, 0, 0, 1 << 60]) || work >= U256([15, 0, 0, 0])),
+        });
     }
 }
 

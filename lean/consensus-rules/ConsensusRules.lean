@@ -1,2 +1,6 @@
 import ConsensusRules.AsertSpec
 import ConsensusRules.AsertProofs
+import ConsensusRules.ChainSpec
+import ConsensusRules.ChainProofs
+import ConsensusRules.WeightSpec
+import ConsensusRules.WeightProofs

@@ -213,6 +213,52 @@ jobs:
         if: steps.choose.outputs.skip != 'true'
         run: python3 -I "$CHECKER" --root pr
 
+  g3e-aegis-lint:
+    # Formatting drift and clippy errors reached main unnoticed three times (#405). Every
+    # crates/aegis-* crate is checked, so a new one is covered from its first PR. The toolchain
+    # is pinned so a new stable release cannot turn every open PR red; to move the pin, run
+    # both commands with the new version first and update AGENTS.md §2 item 6.
+    name: "G3e: Aegis Format & Clippy"
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: g3e-aegis-lint-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    env:
+      RUSTUP_TOOLCHAIN: "1.97.0"
+      # Not formatted yet. Format one and delete it here once no open PR changes it,
+      # and from AGENTS.md §2 item 6.
+      UNFORMATTED: " aegis-cli aegis-jni aegis-qr "
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+
+      - name: Run cargo fmt --check
+        run: |
+          set -euo pipefail
+          packages=()
+          for dir in crates/aegis-*/ crates/work-harness/; do
+            crate=$(basename "$dir")
+            if [[ "$UNFORMATTED" != *" $crate "* ]]; then packages+=(-p "$crate"); fi
+          done
+          echo "cargo fmt ${packages[*]} --check"
+          cargo fmt "${packages[@]}" --check
+
+      - name: Run cargo clippy
+        if: ${{ !cancelled() }}
+        run: |
+          set -euo pipefail
+          packages=()
+          for dir in crates/aegis-*/ crates/work-harness/; do packages+=(-p "$(basename "$dir")"); done
+          echo "cargo clippy ${packages[*]} --all-targets --locked -- -D warnings"
+          cargo clippy "${packages[@]}" --all-targets --locked -- -D warnings
+
   g3b-kani:
     name: "G3b: Kani Bounded Model Checking (core-types)"
     if: github.event_name == 'pull_request'
@@ -316,9 +362,12 @@ jobs:
           (
             cd lean/monetary-invariants
             lake exe export-vectors > /tmp/lean_verified_vectors.json
+            lake exe export-emission-vectors > "$RUNNER_TEMP/lean_emission_vectors.json"
           )
           diff -u vectors/verified_vectors.json /tmp/lean_verified_vectors.json
           echo "Lean 4 -> Rust verified_vectors.json matches byte-for-byte."
+          diff -u vectors/emission_vectors.json "$RUNNER_TEMP/lean_emission_vectors.json"
+          echo "Lean 4 -> Rust emission_vectors.json matches byte-for-byte."
 
           (
             cd lean/mersenne31
@@ -358,6 +407,28 @@ jobs:
             echo "Lean 4 -> Rust asert_vectors.json matches byte-for-byte."
           else
             echo "::notice::lean/consensus-rules not present yet; ASERT vector diff skipped."
+          fi
+
+          # ChainSpec vectors (#114): proof of work, chain work and fork choice.
+          (
+            cd lean/consensus-rules
+            lake exe export-chain-vectors > "$RUNNER_TEMP/lean_chain_vectors.json"
+          )
+          diff -u vectors/chain_vectors.json "$RUNNER_TEMP/lean_chain_vectors.json"
+          echo "Lean 4 -> Rust chain_vectors.json matches byte-for-byte."
+
+          # WeightSpec vectors (#114, #65). Fail-closed once either the spec or the vectors exist.
+          if [ -e lean/consensus-rules/ConsensusRules/WeightSpec.lean ] || [ -e vectors/weight_vectors.json ]; then
+            if [ ! -f lean/consensus-rules/ConsensusRules/WeightSpec.lean ] || [ ! -f vectors/weight_vectors.json ]; then
+              echo "::error::WeightSpec.lean and vectors/weight_vectors.json must be added together."
+              exit 1
+            fi
+            (
+              cd lean/consensus-rules
+              lake exe export-weight-vectors > "$RUNNER_TEMP/lean_weight_vectors.json"
+            )
+            diff -u vectors/weight_vectors.json "$RUNNER_TEMP/lean_weight_vectors.json"
+            echo "Lean 4 -> Rust weight_vectors.json matches byte-for-byte."
           fi
 
           # Wire codec (#87). Allow staging this gate ahead of the package.
@@ -536,7 +607,7 @@ jobs:
           violations=()
           while IFS= LC_ALL=C read -r -d '' file; do
             case "$file" in
-              CONSTITUTION.md|deny.toml|LEDGER.json|INCENTIVES.md|lean/consensus-registry.yaml|.github/workflows/*|lean/monetary-invariants/MonetaryInvariants/*Spec.lean|lean/mersenne31/Mersenne31/*Spec.lean|lean/domain-merkle/DomainMerkle/*Spec.lean|lean/wire-codec/WireCodec/*Spec.lean|lean/aegis-checker/*Spec.lean|lean/aegis-checker/lakefile.lean|lean/aegis-checker/Axioms.lean|lean/consensus-rules/*Spec.lean|lean/consensus-rules/lakefile.lean|lean/consensus-rules/Axioms.lean)
+              CONSTITUTION.md|deny.toml|LEDGER.json|INCENTIVES.md|lean/consensus-registry.yaml|.github/workflows/*|lean/monetary-invariants/MonetaryInvariants/*Spec.lean|lean/mersenne31/Mersenne31/*Spec.lean|lean/domain-merkle/DomainMerkle/*Spec.lean|lean/wire-codec/*Spec.lean|lean/wire-codec/lakefile.lean|lean/wire-codec/Axioms.lean|lean/aegis-checker/*Spec.lean|lean/aegis-checker/lakefile.lean|lean/aegis-checker/Axioms.lean|lean/consensus-rules/*Spec.lean|lean/consensus-rules/lakefile.lean|lean/consensus-rules/Axioms.lean)
                 violations+=("$file")
                 ;;
             esac

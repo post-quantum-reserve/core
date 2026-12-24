@@ -29,11 +29,11 @@ fn electrum_handshake_over_loopback() {
             req["id"]
         )
         .unwrap();
-        // Then a line of exactly the limit, one a byte longer, and the rest
-        // of a line that never ends.
+        // Then a line of exactly the limit, one a byte longer, and as many
+        // bytes as the limit without a newline.
         writeln!(w, "{}", "x".repeat(LIMIT)).unwrap();
         writeln!(w, "{}", "y".repeat(LIMIT + 1)).unwrap();
-        write!(w, "z").unwrap();
+        write!(w, "{}", "z".repeat(LIMIT)).unwrap();
     });
     let t = connect(&addr, Duration::from_secs(5)).unwrap();
     let e = Electrum::connect(t).unwrap();
@@ -41,7 +41,8 @@ fn electrum_handshake_over_loopback() {
     let mut t: LineTransport<_> = e.into_inner();
     assert_eq!(t.recv(LIMIT).unwrap().len(), LIMIT);
     assert_eq!(t.recv(LIMIT), Err(Error::TooMuchData));
-    // What was left of the long line, then a line cut off by the close.
+    // What was left of the long line, then a line within the limit that the
+    // close cut off.
     assert_eq!(t.recv(LIMIT).as_deref(), Ok(""));
     assert!(matches!(t.recv(LIMIT), Err(Error::Transport(_))));
     srv.join().unwrap();

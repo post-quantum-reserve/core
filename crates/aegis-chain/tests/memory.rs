@@ -13,6 +13,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::rc::Rc;
 
+use aegis_chain::chain::MAX_NEW_HEADERS;
 use aegis_chain::electrum::{Electrum, HISTORY_REPLY, SMALL_REPLY};
 use aegis_chain::header::{check_pow, Header};
 use aegis_chain::merkle::merkle_root;
@@ -689,4 +690,34 @@ fn dense_transactions_count_for_a_sixth_of_their_memory() {
             "{shape:?}"
         );
     }
+}
+
+/// While they are added, new headers are held twice at 80 bytes each, the
+/// second time with a 32-byte hash. Each list has room for 2^17 of them, and
+/// the longer one's old copy is half of that.
+#[test]
+fn as_many_new_headers_as_one_sync_accepts() {
+    let pow = Network::Regtest.params();
+    let sync = |n: u64| {
+        let mut l = lists(&[], false);
+        l.headers.truncate(1);
+        for i in 0..n {
+            let mut h = Header {
+                prev: l.headers[i as usize].hash(),
+                time: (NOW - 600 * (n - i)) as u32,
+                ..l.headers[0]
+            };
+            while check_pow(&h, &pow).is_err() {
+                h.nonce += 1;
+            }
+            l.headers.push(h);
+        }
+        sync_peak(config(), &mut l)
+    };
+    let (peak, r) = sync(MAX_NEW_HEADERS);
+    assert_eq!(r, Ok(()));
+    assert!(peak <= (1 << 17) * (80 + 80 + 40 + 32) + FIXED, "{peak}");
+    let (peak, r) = sync(MAX_NEW_HEADERS + 1);
+    assert_eq!(r, Err(Error::TooManyHeaders));
+    assert!(peak <= FIXED, "{peak}: refused before they are asked for");
 }

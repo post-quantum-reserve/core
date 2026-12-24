@@ -23,6 +23,10 @@ pub(crate) const PASSPHRASE_REQUEST: u16 = 41;
 /// The device asks the host for a recovery word (§8). Always refused.
 pub(crate) const WORD_REQUEST: u16 = 46;
 
+/// The Failure code of a device that is making a wallet backup for another
+/// program. It answers every Initialize with this (§5).
+pub(crate) const BACKUP_UNDER_WAY: u32 = 19;
+
 fn coin(n: Network) -> &'static [u8] {
     match n {
         Network::Mainnet => b"Bitcoin",
@@ -149,11 +153,15 @@ impl core::fmt::Debug for Pin {
 /// The failures worth telling apart. The text is never interpreted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FailureKind {
-    /// Cancelled by the owner on the device.
+    /// Cancelled, usually by the owner on the device.
     Cancelled,
     PinCancelled,
     WrongPin,
     NotSetUp,
+    /// The device is doing something else. With code 19 that is a wallet
+    /// backup for another program: the owner should finish what the device
+    /// shows and try again. Do not suggest unplugging, which would interrupt
+    /// the backup.
     Busy,
     General,
 }
@@ -176,7 +184,7 @@ pub(crate) fn failure(body: &[u8]) -> Result<Failure, BodyError> {
             Some(6) => FailureKind::PinCancelled,
             Some(7) => FailureKind::WrongPin,
             Some(11) => FailureKind::NotSetUp,
-            Some(15) => FailureKind::Busy,
+            Some(15 | BACKUP_UNDER_WAY) => FailureKind::Busy,
             _ => FailureKind::General,
         },
         code,

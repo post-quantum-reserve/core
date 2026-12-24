@@ -215,10 +215,20 @@
   {"name": "r_payee_month_cap",
    "decision": "WAIT",
    "because": ["Aegis.Checker.Finding.payeeMonthCapExceeded \"payee\""]},
-  {"name": "r_change_reserved_elsewhere",
+  {"name": "r_change_reserved_elsewhere", "decision": "MATCH", "because": []},
+  {"name": "r_change_reserved_and_used",
    "decision": "REJECT",
    "because":
    ["Aegis.Checker.Finding.unknownOutput [0, 20, 193, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]"]},
+  {"name": "r_change_reserved_and_spent",
+   "decision": "REJECT",
+   "because":
+   ["Aegis.Checker.Finding.unknownOutput [0, 20, 193, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]"]},
+  {"name": "r_self_reserved_elsewhere",
+   "decision": "REJECT",
+   "because":
+   ["Aegis.Checker.Finding.unknownOutput [0, 20, 224, 0, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]"]},
+  {"name": "r_self_reserved_same_tx", "decision": "MATCH", "because": []},
   {"name": "r_change_reserved_same_tx", "decision": "MATCH", "because": []},
   {"name": "r_relative_lock_matured", "decision": "MATCH", "because": []},
   {"name": "r_relative_lock_unmatured",

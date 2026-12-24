@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- INTERNET: only to the Electrum server the owner sets (ElectrumLink.kt).
-         Signed transactions still go back to the wallet, not to the network. -->
+    <!-- INTERNET: only to the Electrum server the owner sets (ElectrumLink.kt),
+         which also gets the signed payments the phone built, if the owner says
+         so. Any other signed transaction goes back to the wallet. -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
@@ -10,6 +11,8 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <uses-feature android:name="android.hardware.camera.any" android:required="true" />
+    <!-- Only for a Trezor on USB; QR signers need no USB. -->
+    <uses-feature android:name="android.hardware.usb.host" android:required="false" />
 
     <!-- allowBackup off: the sealed state is bound to this phone's Keystore
          and must not be restored onto another (phone-verifier.md §13 Q5). -->

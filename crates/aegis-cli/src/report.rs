@@ -503,6 +503,14 @@ pub fn signed_finding_tag(f: &SignedFinding) -> &'static str {
     }
 }
 
+/// What the nonces were compared with (§5.4 step 6); null when nothing was.
+fn earlier_json(sc: &SignedCheck) -> Value {
+    sc.earlier.map_or(
+        Value::Null,
+        |e| json!({ "compared": e.compared, "unverified": e.unverified }),
+    )
+}
+
 /// Render [`SignedCheck`] as JSON (`--json`).
 pub fn render_signed_json(sc: &SignedCheck, txid: Option<[u8; 32]>) -> String {
     let findings: Vec<Value> = sc
@@ -521,6 +529,7 @@ pub fn render_signed_json(sc: &SignedCheck, txid: Option<[u8; 32]>) -> String {
         "txid": txid.as_ref().map(format_display_txid),
         "tx_hex": sc.tx.as_deref().map(hex_encode),
         "findings": findings,
+        "earlier_signatures": earlier_json(sc),
     });
     let mut out = doc.to_string();
     out.push('\n');
@@ -552,6 +561,7 @@ pub(crate) fn render_signed_broadcast_json(
         "txid": txid.as_ref().map(format_display_txid),
         "tx_hex": tx_bytes.map(hex_encode),
         "findings": findings,
+        "earlier_signatures": earlier_json(sc),
         "broadcast": broadcast,
         "broadcast_error": broadcast_error,
     });

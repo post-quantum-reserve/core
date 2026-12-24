@@ -1,0 +1,80 @@
+{
+  "format": "aegis-refusal-report",
+  "format_version": 1,
+  "notice": "This report is a record made by the phone's owner. It does not prove that a payment was checked.",
+  "app_version": "0.1.0",
+  "network": "mainnet",
+  "date": 1464307200,
+  "stage": "pre_sign",
+  "decision": "HOLD",
+  "findings": [
+    {
+      "rule": "funding_missing",
+      "severity": "HOLD",
+      "tampering": false,
+      "input": 0,
+      "outpoint": {
+        "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+        "vout": 0
+      },
+      "expected": "verified",
+      "actual": "unverified"
+    },
+    {
+      "rule": "funding_missing",
+      "severity": "HOLD",
+      "tampering": false,
+      "input": 1,
+      "outpoint": {
+        "txid": "3333333333333333333333333333333333333333333333333333333333333333",
+        "vout": 1
+      },
+      "expected": "verified",
+      "actual": "unverified"
+    }
+  ],
+  "findings_omitted": 0,
+  "txid": "5e69be4cc6982d1a51bcf8b19503615bcd452f9c0ddb474e9d11ba005b1bfd1a",
+  "unsigned_tx": "020000000222222222222222222222222222222222222222222222222222222222222222220000000000feffffff33333333333333333333333333333333333333333333333333333333333333330100000000feffffff0250c3000000000000160014751e76e8199196d454941c45d1b3a323f1433bd610210100000000001600143e34985dca6fddc9fb369940e4c7d8e2873f529c00000000",
+  "inputs": [
+    {
+      "index": 0,
+      "txid": "2222222222222222222222222222222222222222222222222222222222222222",
+      "vout": 0,
+      "amount": 75000,
+      "script": "0014c0cebcd6c3d3ca8c75dc5ec62ebe55330ef910e2",
+      "verified": false
+    },
+    {
+      "index": 1,
+      "txid": "3333333333333333333333333333333333333333333333333333333333333333",
+      "vout": 1,
+      "amount": null,
+      "script": null,
+      "verified": false
+    }
+  ],
+  "inputs_omitted": 0,
+  "outputs": [
+    {
+      "index": 0,
+      "amount": 50000,
+      "address": "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4",
+      "script": "0014751e76e8199196d454941c45d1b3a323f1433bd6",
+      "class": "payee"
+    },
+    {
+      "index": 1,
+      "amount": 74000,
+      "address": "bc1q8c6fshw2dlwun7ekn9qwf37cu2rn755upcp6el",
+      "script": "00143e34985dca6fddc9fb369940e4c7d8e2873f529c",
+      "class": "change"
+    }
+  ],
+  "outputs_omitted": 0,
+  "chain_tip": {
+    "height": 413567,
+    "hash": "0000000000000000025aff8be8a55df8f89c77296db6198f272d6577325d4069",
+    "time": 1464307123
+  }
+}

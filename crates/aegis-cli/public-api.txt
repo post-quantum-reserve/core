@@ -1,6 +1,7 @@
 pub mod aegis_cli
 pub mod aegis_cli::chain_sync
 pub struct aegis_cli::chain_sync::ChainOverlayResult
+pub aegis_cli::chain_sync::ChainOverlayResult::snapshot: core::option::Option<aegis_chain::wallet::Snapshot>
 pub aegis_cli::chain_sync::ChainOverlayResult::synced_spends: core::option::Option<aegis_cli::chain_sync::SyncedSpends>
 pub aegis_cli::chain_sync::ChainOverlayResult::unsynced: bool
 pub aegis_cli::chain_sync::ChainOverlayResult::used_chain_source: bool
@@ -118,15 +119,18 @@ pub aegis_cli::evidence::PreSignEvidence::malformed_reason: core::option::Option
 pub aegis_cli::evidence::PreSignEvidence::network: aegis_check::address::Network
 pub aegis_cli::evidence::PreSignEvidence::raw_bytes: &'a [u8]
 pub aegis_cli::evidence::PreSignEvidence::recorded_at: u64
+pub aegis_cli::evidence::PreSignEvidence::tampering: bool
 pub aegis_cli::evidence::PreSignEvidence::txid: core::option::Option<aegis_check::rules::Txid>
 pub const aegis_cli::evidence::COMPROMISE_ADVISORY: &str
 pub const aegis_cli::evidence::EMERGENCY_SELF_SPEND_ADVISORY: &str
+pub const aegis_cli::evidence::SHARED_CHANGE_NOTE: &str
 pub fn aegis_cli::evidence::export_postsign_evidence(&str, u64, aegis_check::address::Network, aegis_check::rules::Decision, aegis_check::rules::Txid, &[u8], &[aegis_check::signed::SignedFinding]) -> core::result::Result<(), aegis_cli::error::CliError>
 pub fn aegis_cli::evidence::export_presign_evidence(&str, &aegis_cli::evidence::PreSignEvidence<'_>) -> core::result::Result<(), aegis_cli::error::CliError>
-pub fn aegis_cli::evidence::has_presign_tampering(&[aegis_check::rules::Finding]) -> bool
+pub fn aegis_cli::evidence::has_presign_tampering(&aegis_check::rules::Context, &aegis_check::rules::Psbt, &[aegis_check::rules::Finding]) -> bool
 pub fn aegis_cli::evidence::is_postsign_tampering(&aegis_check::signed::SignedFinding) -> bool
 pub fn aegis_cli::evidence::is_presign_tampering(&aegis_check::rules::Finding) -> bool
 pub fn aegis_cli::evidence::needs_emergency_self_spend(&[aegis_check::signed::SignedFinding]) -> bool
+pub fn aegis_cli::evidence::refusal_note(&aegis_check::rules::Context, &aegis_check::rules::Psbt, &[aegis_check::rules::Finding]) -> alloc::string::String
 pub mod aegis_cli::report
 pub const aegis_cli::report::EXIT_ERROR: i32
 pub const aegis_cli::report::EXIT_HOLD: i32
