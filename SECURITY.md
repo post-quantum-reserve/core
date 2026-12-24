@@ -32,14 +32,14 @@ Do not attach an Aegis payment report or payment file to a public Issue. It can 
 1. **We read every private report**, even without a finished reproducer. Credit still needs a runnable one, as above. If a report turns out to concern only unreleased code, we ask for it to be made public under the rules above.
 2. **We acknowledge it within 7 days.**
 3. **We prepare the fix privately.** It gets the same tests and review passes as any other change. Maintainers keep the details out of public Issues, PRs, commit messages and CI logs until release.
-4. **We publish the details when the fix ships, or 90 days after the report, whichever comes first.** The notice says which versions are affected and what users should do. The regression test and the review passes are published with it. A mining speed-up that no software release can fix follows the shorter limit in the [mining fairness pledge](./docs/mining-fairness.md).
+4. **We publish the details when the fix ships.** The notice says which versions are affected and what users should do. The regression test and the review passes are published with it. If the fix has not shipped 90 days after the report, we publish a warning that says which software is affected and what users should do, without the details that would help an attacker. We update it every 30 days until the fix ships. A mining speed-up that no software release can fix follows the shorter limit in the [mining fairness pledge](./docs/mining-fairness.md).
 5. **We do not ship silent security fixes.** Release notes say when an update fixes a security flaw, so users know to install it.
 
 We read and acknowledge reports about leaks and other projects in the same way. We do not publish leaked data, and we agree the timing of an upstream flaw with that project.
 
 If a flaw is already being exploited, we may warn users before a fix is ready.
 
-After Mainnet, a repair to Layer 1 must also meet [`CONSTITUTION.md`](./CONSTITUTION.md) §1.7, which requires a published, replayable test. How to time that test when it would reveal a live flaw is still open and must be settled before the rules freeze.
+After Mainnet, a repair to Layer 1 must also meet [`CONSTITUTION.md`](./CONSTITUTION.md) §1.7. The release that carries the repair publishes the replayable test. We keep that test minimal: a failing input for the rule, not a working attack on a live node.
 
 ## Rewards (Credit-Only Mode)
 
