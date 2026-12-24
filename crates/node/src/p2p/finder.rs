@@ -10,7 +10,7 @@
 //! happens to them, and calls [`Finder::dial`] about once a second.
 
 use super::message::{AddrEntry, Hello, MAX_ADDRESSES, WANTS_TRANSACTIONS};
-use super::peers::{Group, InboundPeer, Outbound, PeerId};
+use super::peers::{Group, InboundPeer, Outbound, PeerId, MAX_BLOCK_ONLY, MAX_FULL, MAX_TEMPORARY};
 use super::table::{canonical, is_public, keyed, Damaged, Entry, HashFn, Table};
 use core_types::Hash32;
 use std::cmp::Reverse;
@@ -18,10 +18,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::time::Duration;
 
-/// Outbound connections of each kind (G2).
-pub const MAX_FULL: usize = 8;
-pub const MAX_BLOCK_ONLY: usize = 2;
-pub const MAX_TEMPORARY: usize = 1;
 /// Operators of seeds that a node stays connected to during its first sync.
 pub const SEED_OPERATORS: usize = 3;
 /// How long without a new block until the node asks somebody else.
@@ -452,6 +448,11 @@ impl Finder {
             }
             self.own.push(addr);
         }
+    }
+
+    /// The address of a connection that has not been passed to [`Finder::closed`].
+    pub fn address(&self, id: PeerId) -> Option<SocketAddr> {
+        self.conns.get(&id).map(|c| c.addr)
     }
 
     /// Whether to send this peer a `getaddr`.

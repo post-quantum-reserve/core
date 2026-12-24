@@ -23,17 +23,14 @@ use std::collections::{BTreeMap, HashMap};
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Inbound connections that finished the handshake (G1).
 pub const MAX_INBOUND: usize = 112;
-/// Outbound connections of each kind (G2).
-pub const MAX_FULL: usize = 8;
-pub const MAX_BLOCK_ONLY: usize = 2;
-pub const MAX_TEMPORARY: usize = 1;
 /// Inbound connections that have not finished the handshake (G3).
 pub const MAX_HANDSHAKES: usize = 16;
 /// A large answer is read and sent in parts of this size (C19).
@@ -48,11 +45,12 @@ const TICK: Duration = Duration::from_secs(1);
 /// `SHA3-256(tag ‖ data)`.
 pub type Hash = fn(u8, &[u8]) -> Hash32;
 
-/// The one monotonic clock of a node.
+/// The clock of a node: monotonic for durations, and Unix time for what goes into messages.
 #[derive(Debug, Clone)]
 pub enum Clock {
     System(Instant),
-    /// Nanoseconds that a test sets. Time limits then act only in [`Network::tick`].
+    /// Nanoseconds that a test sets, for both readings. Time limits then act only in
+    /// [`Network::tick`].
     Manual(Arc<AtomicU64>),
 }
 
@@ -65,6 +63,17 @@ impl Clock {
         match self {
             Clock::System(start) => start.elapsed(),
             Clock::Manual(nanoseconds) => Duration::from_nanos(nanoseconds.load(Ordering::SeqCst)),
+        }
+    }
+
+    /// Unix seconds. The operator can set them wrong, or move them while the node runs.
+    pub fn unix(&self) -> u64 {
+        match self {
+            Clock::System(_) => {
+                let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+                since.map_or(0, |time| time.as_secs())
+            }
+            Clock::Manual(_) => self.now().as_secs(),
         }
     }
 }
@@ -151,6 +160,10 @@ pub trait Handler: Send + Sync + 'static {
     /// The inbound peer that makes room for a new one (§10.1), or `None` to refuse the new one. It
     /// must not call the [`Network`].
     fn evict(&self, peers: &[InboundPeer]) -> Option<PeerId>;
+
+    /// Comes after each check of the time limits: once a second, or in [`Network::tick`]. The next
+    /// check waits for it.
+    fn tick(&self) {}
 }
 
 /// The connections of one node. Dropping it closes them all.
@@ -253,6 +266,10 @@ impl<H: Handler> Network<H> {
         Ok(Network { shared })
     }
 
+    pub fn handler(&self) -> &H {
+        &self.shared.handler
+    }
+
     /// Accepts connections until the network is dropped. Returns the address in use.
     pub fn listen(&self, listener: TcpListener) -> io::Result<SocketAddr> {
         let address = listener.local_addr()?;
@@ -266,16 +283,11 @@ impl<H: Handler> Network<H> {
     /// kind (G2). Otherwise [`Handler::closed`] follows, also when the attempt fails.
     pub fn connect(&self, address: SocketAddr, kind: Outbound) -> Option<PeerId> {
         let budgets = Arc::new(Mutex::new(Budgets::new(self.shared.clock.now())));
-        let room = match kind {
-            Outbound::Full => MAX_FULL,
-            Outbound::BlockOnly => MAX_BLOCK_ONLY,
-            Outbound::Temporary => MAX_TEMPORARY,
-        };
         let link = self.shared.link(address, Some(kind), budgets).ok()?;
         {
             let mut table = lock(&self.shared.table);
             let same = |l: &&Arc<Link>| l.outbound == Some(kind);
-            if table.stopping || table.links.values().filter(same).count() >= room {
+            if table.stopping || table.links.values().filter(same).count() >= kind.places() {
                 return None;
             }
             table.links.insert(link.id, link.clone());
@@ -557,6 +569,8 @@ impl<H: Handler> Shared<H> {
                 Err(why) => self.close(&link, why),
             }
         }
+        // A bug there must not end the thread that keeps these limits.
+        let _ = catch_unwind(AssertUnwindSafe(|| self.handler.tick()));
     }
 
     /// Reads from the peer until the connection ends, and writes to it on another thread.
@@ -724,10 +738,22 @@ impl<H: Handler> Shared<H> {
         header: &FrameHeader,
         arrived: Duration,
     ) -> Result<(), Closed> {
-        let own_nonce = match &message {
-            Message::Hello(h) => lock(&self.table).links.values().any(|l| l.nonce == h.nonce),
-            _ => false,
+        let own = match &message {
+            Message::Hello(h) => {
+                let table = lock(&self.table);
+                table.links.values().find(|l| l.nonce == h.nonce).cloned()
+            }
+            _ => None,
         };
+        let own_nonce = own.is_some();
+        if let Some(other) = own {
+            // This is the other end of a connection of this node to itself. The end that dialled
+            // would only see it close, and the node would dial its own address again. A finished
+            // handshake was with another node, so a repeated nonce does not end that one.
+            if other.id != link.id && other.outbound.is_some() && other.is_unfinished() {
+                self.close(&other, Closed::Violation(Violation::SelfConnection));
+            }
+        }
         let event = {
             let mut state = lock(&link.state);
             let now = self.clock.now();
