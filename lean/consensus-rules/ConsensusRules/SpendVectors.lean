@@ -170,6 +170,32 @@ def txWrongIndex : Transaction :=
       signature := (sign sBoth [coinA, coinB] 1 keyA).signature },
     sign sBoth [coinA, coinB] 1 keyB], by decide⟩, rfl⟩
 
+/-- Spends `a` (5,000 to `keyA`) and `b` (7,000 to `keyB`), or the other way round. -/
+def txPair (a b : TxIn) (swap : Bool := false) : Transaction :=
+  spendTx (mkSpend ⟨[a, b], by simp [MAX_TX_INPUTS]⟩ ⟨[pay keyA (amt 12000)], by decide⟩)
+    (if swap then [coinB, coinA] else [coinA, coinB]) (if swap then [keyB, keyA] else [keyA, keyB])
+    (by cases swap <;> rfl)
+
+/-- `txBoth` with other witnesses. -/
+def txBothWith (w₀ : InputWitness := sign sBoth [coinA, coinB] 0 keyA)
+    (w₁ : InputWitness := sign sBoth [coinA, coinB] 1 keyB) : Transaction :=
+  ⟨.spend sBoth, ⟨[w₀, w₁], by simp [MAX_TX_INPUTS]⟩, rfl⟩
+
+/-- Spends `op`, a 7,000-atom output of `keyB`, signed by `k`. -/
+def txB (op : OutPoint) (outs : Vec TxOut 1 MAX_TX_OUTPUTS := ⟨[pay keyA (amt 7000)], by decide⟩)
+    (minHeight : Nat := 0) (k : Key := keyB) : Transaction :=
+  spendTx (mkSpend ⟨[input op], by simp [MAX_TX_INPUTS]⟩ outs minHeight) [coinB] [k]
+
+/-- Three payments from `0x01:0`, and a spend of the last one. -/
+def txThree : Transaction :=
+  txOuts ⟨[pay keyA (amt 1000), pay keyA (amt 1000), pay keyA (amt 3000)], by decide⟩
+def txAfterThree : Transaction :=
+  spendTx (sOne ⟨txid toyHash txThree.base, toU32 2⟩ (pay keyB (amt 3000))) [payTo keyA (amt 3000)] [keyA]
+
+/-- A coinbase with two outputs. -/
+def cbTwo : Transaction :=
+  coinbaseTx H0 ⟨[pay keyA (amt 1), pay keyB (amt 2)], by decide⟩ rfl
+
 /-- `txA` carrying a signature for a spend with another output. -/
 def txAltered : Transaction :=
   ⟨.spend sA, ⟨[sign (sA 0 0 (pay keyB (amt 4000))) [coinA] 0 keyA], by decide⟩, rfl⟩
@@ -285,6 +311,44 @@ def rows : List Row := [
     txs := [cbEmpty, spendTx sA [coinA] [keyAShake]], valid := false },
   { name := "signature for another input index", txs := [cbEmpty, txWrongIndex], valid := false },
   { name := "signature for other outputs", txs := [cbEmpty, txAltered], valid := false },
-  { name := "signature for another input amount", txs := [cbEmpty, txLiedAmount], valid := false }]
+  { name := "signature for another input amount", txs := [cbEmpty, txLiedAmount], valid := false },
+  -- Every input is checked, not only the first or the last
+  { name := "input 0 of two signed by another key",
+    txs := [cbEmpty, txBothWith (w₀ := sign sBoth [coinA, coinB] 0 keyB)], valid := false },
+  { name := "input 1 of two signed by another key",
+    txs := [cbEmpty, txBothWith (w₁ := sign sBoth [coinA, coinB] 1 keyA)], valid := false },
+  { name := "input 1 with the signature for input 0",
+    txs := [cbEmpty, txBothWith (w₁ := { sign sBoth [coinA, coinB] 1 keyB with
+      signature := (sign sBoth [coinA, coinB] 0 keyB).signature })], valid := false },
+  { name := "both relative locks met",
+    txs := [cbEmpty, txPair (input (coin 0x01 0) 100) (input (coin 0x02 3) 720)], valid := true },
+  { name := "relative lock of input 0 unmet",
+    txs := [cbEmpty, txPair (input (coin 0x01 0) 101) (input (coin 0x02 3))], valid := false },
+  { name := "relative lock of input 1 unmet",
+    txs := [cbEmpty, txPair (input (coin 0x01 0)) (input (coin 0x02 3) 721)], valid := false },
+  { name := "immature coinbase output at input 0",
+    txs := [cbEmpty, txPair (input (coin 0x03 0)) (input (coin 0x01 0)) true], valid := false },
+  { name := "immature coinbase output at input 1",
+    txs := [cbEmpty, txPair (input (coin 0x01 0)) (input (coin 0x03 0))], valid := false },
+  { name := "input 1 missing",
+    txs := [cbEmpty, txPair (input (coin 0x01 0)) (input (coin 0x02 2))], valid := false },
+  -- Every `Spend` is checked, not only the first
+  { name := "two spends", txs := [cbEmpty, txA, txB (coin 0x02 3)], valid := true },
+  { name := "second spend signed by another key",
+    txs := [cbEmpty, txA, txB (coin 0x02 3) (k := keyA)], valid := false },
+  { name := "second spend below its min_spend_height",
+    txs := [cbEmpty, txA, txB (coin 0x02 3) (minHeight := 1001)], valid := false },
+  { name := "second spend with an unmet relative lock",
+    txs := [cbEmpty, txA, txAged (coin 0x02 3) 721], valid := false },
+  { name := "second spend of an immature coinbase output",
+    txs := [cbEmpty, txA, txB (coin 0x03 0)], valid := false },
+  { name := "second spend with two burns",
+    txs := [cbEmpty, txA, txB (coin 0x02 3) ⟨[burn 1, burn 1], by decide⟩], valid := false },
+  { name := "second spend pays more than its input",
+    txs := [cbEmpty, txA, txB (coin 0x02 3) ⟨[pay keyA (amt 7001)], by decide⟩], valid := false },
+  { name := "coinbase after a valid spend", txs := [cbEmpty, txA, cbEmpty], valid := false },
+  -- Every output is created
+  { name := "spend output 2", txs := [cbEmpty, txThree, txAfterThree], valid := true },
+  { name := "coinbase with two outputs", txs := [cbTwo], valid := true }]
 
 end ConsensusRules.Spend.Vectors

@@ -435,11 +435,11 @@ each block runs on the set that the previous one left. -/
 structure ReplayFor (r : Replay) : Prop where
   spends_nil : ∀ env h u, r.spends env h u [] = some (u, 0)
   spends_cons : ∀ env h u t b u' fees, r.spends env h u (t :: b) = some (u', fees) ↔
-    ∃ s u₁ f₁ f₂, t.base = .spend s ∧ applySpend env h u s t.witness.1 = some (u₁, f₁) ∧
+    ∃ s u₁ f₁ f₂, t.base = .spend s ∧ rules.spend env h u s t.witness.1 = some (u₁, f₁) ∧
       r.spends env h u₁ b = some (u', f₂) ∧ fees = f₁ + f₂
   chain_nil : ∀ env, r.chain env [] = some []
   chain_snoc : ∀ env blocks b u', r.chain env (blocks ++ [b]) = some u' ↔
-    ∃ u, r.chain env blocks = some u ∧ connectBlock env (blocks.length + 1) u b = some u'
+    ∃ u, r.chain env blocks = some u ∧ rules.block env (blocks.length + 1) u b = some u'
 
 def ReplayStmt : Prop := ReplayFor replay
 

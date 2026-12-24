@@ -885,13 +885,12 @@ theorem replay_steps : ReplayStmt where
     constructor
     · exact runSpends_cons
     · rintro ⟨s, u₁, f₁, f₂, h1, h2, h3, rfl⟩
-      simp only [replay] at h3 ⊢
+      simp only [replay, rules] at h2 h3 ⊢
       simp [runSpends, h1, h2, h3]
   chain_nil _ := rfl
   chain_snoc env blocks b u' := by
     simp only [replay, connectChain, connectFrom_append]
     rw [Nat.add_comm 1]
-    rfl
 
 theorem scheduled_step (n : Nat) : MonetaryInvariants.scheduledSupplyAfter n +
     MonetaryInvariants.subsidyAtHeight (n + 1) = MonetaryInvariants.scheduledSupplyAfter (n + 1) :=
