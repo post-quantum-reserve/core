@@ -33,7 +33,11 @@ const ASERT_RADIX: u128 = 65_536;
 /// `1 <= exp <= 32`, non-zero 23-bit mantissa, clear sign bit, round-trip canonicity and the
 /// `2^252` cap.
 pub fn expand(n_bits: u32) -> Option<U256> {
-    let shift = 8 * 32u32.checked_sub(n_bits >> 24)?;
+    let exp = n_bits >> 24;
+    if exp > 32 {
+        return None;
+    }
+    let shift = 8 * (32 - exp);
     let mant = u64::from(n_bits & 0x007f_ffff) << 40;
     let target = U256([0, 0, 0, mant]).shr(shift);
     if target >= MIN_TARGET && target <= MAX_TARGET && compress(&target) == n_bits {
@@ -48,9 +52,16 @@ pub fn expand(n_bits: u32) -> Option<U256> {
 pub fn compress(target: &U256) -> u32 {
     let mut padded = [0u8; 34];
     padded[..32].copy_from_slice(&target.to_be_bytes());
-    let Some(i) = padded.iter().position(|&b| b != 0) else {
+    // Index of the first non-zero byte, or 32.
+    let mut i = 32;
+    for j in (0..32).rev() {
+        if padded[j] != 0 {
+            i = j;
+        }
+    }
+    if i == 32 {
         return 0;
-    };
+    }
     let s = (32 - i) as u8;
     let [b0, b1, b2] = [padded[i], padded[i + 1], padded[i + 2]];
     if b0 < 0x80 {
