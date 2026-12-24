@@ -6,9 +6,9 @@
 //! connect succeeds unless a seed is out of reach, and a block counts as validated once a lasting
 //! peer gives it away. The node does not ask a temporary peer for blocks.
 //!
-//! While hostile peers hide something, a stranger asks the node every 5 seconds which header is its
-//! best. If the answer shows that somebody else has told the node something, they pass on
-//! everything at once.
+//! While hostile peers hide something, they look every 5 seconds whether somebody else has told the
+//! node something, and then they pass on everything at once. A stranger asks the node which header is
+//! its best, and others have the honest nodes pass on addresses that nobody else knows.
 
 mod header_chain;
 
@@ -276,7 +276,7 @@ impl Model {
             for id in gone.map(|(id, _)| *id).collect::<Vec<_>>() {
                 self.close(id);
             }
-            if self.hides() && self.notices() {
+            if self.hides() && (self.notices() | self.gets_a_mark()) {
                 self.behaves_until = self.time + 1;
             }
             self.spread();
@@ -476,6 +476,20 @@ impl Model {
         assert!(say(number, Vec::new()).is_empty());
         let last = self.asked.replace((number, best));
         last.is_some_and(|(n, id)| number != n + 1 || best != id && Some(best) != self.sent)
+    }
+
+    /// Strangers keep sending made-up addresses to all honest nodes, which pass them on. Returns
+    /// whether the node has passed one on that only its temporary peer can have sent.
+    fn gets_a_mark(&mut self) -> bool {
+        let temporary = self.finder.temporary();
+        let Some(id) = temporary.filter(|id| !self.peers[id].hostile) else {
+            return false;
+        };
+        let [_, a, b, c] = (self.time as u32).to_be_bytes();
+        let mark = SocketAddr::from(([60 + a, b, c, 1], 9));
+        let now = at(self.time);
+        let marks = [claim(mark, now.unix)];
+        !self.finder.addresses(id, &marks, 1, now).is_empty()
     }
 
     /// Who has a new block announces it, unless it is hidden.

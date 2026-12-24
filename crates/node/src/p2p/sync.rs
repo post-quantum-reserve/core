@@ -248,7 +248,8 @@ impl<R: HeaderRules> HeaderSync<R> {
         let headers: Vec<_> = new.filter_map(|id| self.tree.header(id).cloned()).collect();
         if self.serving && !headers.is_empty() {
             for (peer, state) in &self.peers {
-                if state.known.is_some_and(|k| self.tree.is_before(&id, &k)) {
+                let has_it = state.known.is_some_and(|k| self.tree.is_before(&id, &k));
+                if has_it || self.is_check(*peer) {
                     continue;
                 }
                 let announcement = Headers {

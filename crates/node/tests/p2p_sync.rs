@@ -1923,11 +1923,18 @@ fn others_do_not_notice_what_a_temporary_peer_shows() {
     assert_eq!(ask(&mut node), (number + 2, before));
     assert_eq!(node.sync.tree().count(), 1_001);
     assert_eq!(node.sync.compare(PeerId(1)), ahead(3, 1_003));
+    // Strangers can find out what it has heard of. So it is not told of a block that hostile peers may
+    // have made for this node alone.
+    let new = main.grow(1, HARD, 3);
+    assert!(node.sync.add_own(new.headers[1_001].clone()));
+    let (_, out) = node.sync.activate(new.tip()).unwrap();
+    let told: Vec<_> = out.into_iter().map(|(peer, _)| peer).collect();
+    assert_eq!(told, [PeerId(9)]);
 
     // Once it is a full peer, it is asked like the others.
     let out = node.sync.keep(PeerId(1), at(0));
     node.out(out);
-    assert_eq!(node.asked[&PeerId(1)].locator[0], main.tip());
+    assert_eq!(node.asked[&PeerId(1)].locator[0], new.tip());
     node.serve(1, &other);
     assert_eq!(node.best(), other.tip());
     assert_eq!(ask(&mut node).1[0], other.tip());
@@ -1968,5 +1975,9 @@ fn a_temporary_peer_in_the_first_sync() {
         node.serve_all(1, &main);
         assert_eq!(node.best(), main.tip());
         assert_eq!(node.sync.compare(PeerId(1)), ahead(2_100, 2_100));
+        let new = main.clone().grow(1, HARD, 1);
+        assert!(node.sync.add_own(new.headers[2_101].clone()));
+        let (_, out) = node.sync.activate(new.tip()).unwrap();
+        assert_eq!(out.len(), usize::from(start > 0));
     }
 }

@@ -1021,9 +1021,10 @@ fn temporary_peers_leave() {
     }
 }
 
-/// A temporary peer is only asked for headers. If it stays, it gets addresses like any full peer.
+/// A temporary peer is only asked for headers. Addresses count from it, and go to it, only once it is
+/// a full one. Others would notice one that only this peer can have sent.
 #[test]
-fn temporary_peers_get_no_addresses() {
+fn a_temporary_peer_exchanges_no_addresses() {
     let config = Config {
         own: Some((v4(50, 1), 1)),
         ..with_seeds("ab")
@@ -1042,10 +1043,15 @@ fn temporary_peers_get_no_addresses() {
     let news = |n: u32| claims([v4(200 + n, 1)]);
     assert!(!told(node.finder.announcements(now)));
     assert!(!told(node.finder.addresses(spy, &news(0), 1, at(T0))));
+    for received in [1, 11] {
+        assert_eq!(node.finder.addresses(id, &news(2), received, now), []);
+    }
+    assert_eq!(node.finder.table().get(&v4(202, 1)), None);
     node.check(id, ahead(1, 1), now);
     node.check(id, ahead(1, 1), at(35 * MINUTE));
     assert!(told(node.finder.announcements(now)));
     assert!(told(node.finder.addresses(spy, &news(1), 1, at(T0))));
+    assert!(!node.finder.addresses(id, &news(2), 1, now).is_empty());
 }
 
 #[test]
@@ -1535,6 +1541,7 @@ fn connections_do_not_show() {
     assert_eq!(to.len(), 1);
 }
 
+/// Nobody may find out when the node has asked somebody, not even later.
 #[test]
 fn last_seen_of_a_temporary_peer() {
     let mut node = Node::new(with_seeds("a"));
@@ -1544,7 +1551,7 @@ fn last_seen_of_a_temporary_peer() {
     node.finder.connected(id, addr, Some(kind), &hello(1), now);
     node.close(id, now);
     let e = *node.finder.table().get(&addr).unwrap();
-    assert_eq!((e.last_seen, e.services), (now.unix, 3));
+    assert_eq!((e.last_seen, e.services), (0, 0));
 }
 
 /// `last_seen` of a full peer is set when the connection ends, of a block-only peer never.

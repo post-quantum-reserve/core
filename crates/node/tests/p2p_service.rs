@@ -5,7 +5,7 @@
 
 mod header_chain;
 
-use core_types::codec::block_id;
+use core_types::codec::{block_id, BlockHeader};
 use core_types::Hash32;
 use header_chain::{genesis, header, Chain, TestRules, EASY, EASY_WORK, START};
 use node::p2p::finder::{self, Finder, Now, Seed};
@@ -167,13 +167,21 @@ impl Raw {
     }
 
     fn next(&mut self) -> Message {
+        self.next_or_end().unwrap()
+    }
+
+    /// `None` once the node has closed the connection.
+    fn next_or_end(&mut self) -> Option<Message> {
         let mut head = [0; HEADER_BYTES];
-        self.0.read_exact(&mut head).unwrap();
+        if let Err(e) = self.0.read_exact(&mut head) {
+            assert!(!is_timeout(&e), "nothing comes");
+            return None;
+        }
         let header = FrameHeader::parse(&head, magic(&genesis_id())).unwrap();
         let mut payload = vec![0; header.length as usize];
         self.0.read_exact(&mut payload).unwrap();
         header.verify(&payload).unwrap();
-        Message::decode(header.kind().unwrap(), &payload, &hash).unwrap()
+        Some(Message::decode(header.kind().unwrap(), &payload, &hash).unwrap())
     }
 
     /// Shakes hands with a node, whichever side opened the connection.
@@ -205,6 +213,12 @@ impl Raw {
 
     /// Has nothing new for a node that asks, and returns once the node has handled all that was sent.
     fn catch_up(&mut self) {
+        self.what_else_comes();
+    }
+
+    /// Like [`Raw::catch_up`]. Gives back the messages that need no answer.
+    fn what_else_comes(&mut self) -> Vec<Message> {
+        let mut others = Vec::new();
         let mut asked = true;
         while asked {
             asked = false;
@@ -220,17 +234,42 @@ impl Raw {
                         asked = true;
                         self.send(&Message::Pong(nonce));
                     }
-                    _ => {}
+                    other => others.push(other),
                 }
             }
         }
+        others
+    }
+
+    /// Returns once the node has handled all that was sent, or has closed the connection.
+    fn until_handled(&mut self) {
+        let ping = encode(&Message::Ping(9), magic(&genesis_id())).unwrap();
+        // This fails if it is closed already.
+        let _ = self.0.write_all(&ping);
+        while self.next_or_end().is_some_and(|m| m != Message::Pong(9)) {}
+    }
+
+    /// Announces a header with an unknown parent, so the node asks what lies beyond its best header.
+    /// Returns the number of that request and the best header.
+    fn best_header(&mut self) -> (u32, Hash32) {
+        let mut unknown = genesis();
+        unknown.prev_hash = [0xee; 32];
+        self.send(&Message::Headers(Headers {
+            request_id: 0,
+            headers: vec![unknown],
+        }));
+        let Message::GetHeaders(request) = self.next() else {
+            panic!()
+        };
+        self.send(&no_headers(request.request_id));
+        (request.request_id, request.locator[0])
     }
 
     /// Whether the node closes the connection soon. That no byte comes is not enough.
     fn is_closed(&mut self) -> bool {
         match self.0.read(&mut [0]) {
             Ok(bytes) => bytes == 0,
-            Err(e) => !matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut),
+            Err(e) => !is_timeout(&e),
         }
     }
 
@@ -239,6 +278,10 @@ impl Raw {
         assert!(self.0.read(&mut [0]).is_err());
         self.0.set_read_timeout(Some(SOON)).unwrap();
     }
+}
+
+fn is_timeout(e: &std::io::Error) -> bool {
+    matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
 }
 
 fn no_headers(request_id: u32) -> Message {
@@ -994,10 +1037,9 @@ fn a_block_that_arrives_ends_the_check() {
     assert_eq!(crowded.connections(), 10);
 }
 
-/// A stranger can have the node ask what lies beyond its best header, as often as it likes. It must
-/// not see that somebody has shown the node a hidden block, or that anyone was asked at all.
-#[test]
-fn a_stranger_does_not_notice_a_check() {
+/// A node with one seed, which it has just asked for its chain, and a stranger that has connected to
+/// the node before. The seed has shown a block that the node lacks.
+fn check_with_a_stranger() -> (Time, Service, Raw, Raw) {
     let time = Time::new();
     let (socket, address) = listener();
     let node = service(&time, finder(&time, &[address], None));
@@ -1005,30 +1047,8 @@ fn a_stranger_does_not_notice_a_check() {
     node.first_sync_done();
     let mut stranger = Raw::connect(own, 7);
     stranger.catch_up();
-    let mut number = 0;
-    let mut ask = || {
-        let mut unknown = genesis();
-        unknown.prev_hash = [0xee; 32];
-        stranger.send(&Message::Headers(Headers {
-            request_id: 0,
-            headers: vec![unknown],
-        }));
-        let request = loop {
-            match stranger.next() {
-                Message::GetHeaders(request) => break request,
-                Message::Ping(nonce) => stranger.send(&Message::Pong(nonce)),
-                other => panic!("{other:?}"),
-            }
-        };
-        stranger.send(&no_headers(request.request_id));
-        stranger.catch_up();
-        number += 1;
-        assert_eq!(
-            (request.request_id, request.locator[0]),
-            (number, genesis_id())
-        );
-    };
-    ask();
+    assert_eq!(stranger.best_header(), (1, genesis_id()));
+    stranger.catch_up();
     settle(&[&node]);
     time.pass(32 * MINUTE);
     node.network().tick();
@@ -1037,14 +1057,72 @@ fn a_stranger_does_not_notice_a_check() {
     let Message::GetHeaders(request) = seed.next() else {
         panic!()
     };
-    ask();
+    stranger.catch_up();
+    assert_eq!(stranger.best_header(), (2, genesis_id()));
     seed.send(&Message::Headers(Headers {
         request_id: request.request_id,
-        headers: Chain::new(hash).grow(3, EASY, 1).headers[1..].to_vec(),
+        headers: hidden().headers[1..].to_vec(),
     }));
     seed.catch_up();
-    ask();
     assert_eq!(node.network().connections(), 2);
+    (time, node, seed, stranger)
+}
+
+fn hidden() -> Chain {
+    Chain::new(hash).grow(3, EASY, 1)
+}
+
+/// The peers that hide blocks must not notice a check, or they would pass the blocks on just in time.
+/// So whatever the temporary peer sends, a stranger gets the same from the node as without it. This
+/// holds for each type of message, also one that the node does not use yet.
+#[test]
+fn a_stranger_does_not_notice_a_check() {
+    // At least one message of each type, as `p2p.rs` checks. Most of them end the connection.
+    let frames = include_str!("fixtures/p2p_frames.txt").lines();
+    let mut messages: Vec<_> = frames.map(message_of_frame).collect();
+    let mut chain = hidden();
+    messages.push(announcement(&chain.headers[1..]));
+    chain.add(START, EASY, 1);
+    messages.push(announcement(&chain.headers[4..]));
+    // The seed's own address, or one that a stranger gave to the seed.
+    messages.push(Message::Addr(vec![claim(dead(1))]));
+    messages.push(Message::Addr((1..=20).map(|n| claim(dead(n))).collect()));
+    let try_out = |message: &Message| {
+        let (time, node, mut seed, mut stranger) = check_with_a_stranger();
+        seed.send(message);
+        seed.until_handled();
+        time.pass(1);
+        node.network().tick();
+        settle(&[&node]);
+        assert_eq!(stranger.what_else_comes(), [], "{message:?}");
+        let best = stranger.best_header();
+        assert_eq!(best, (3, genesis_id()), "{message:?}");
+        stranger.send(&Message::GetAddr);
+        let known = stranger.what_else_comes();
+        assert_eq!(known, [Message::Addr(Vec::new())], "{message:?}");
+    };
+    std::thread::scope(|scope| {
+        for part in messages.chunks(messages.len().div_ceil(4)) {
+            scope.spawn(move || part.iter().for_each(try_out));
+        }
+    });
+}
+
+fn announcement(headers: &[BlockHeader]) -> Message {
+    Message::Headers(Headers {
+        request_id: 0,
+        headers: headers.to_vec(),
+    })
+}
+
+/// Reads a line of the file: a name and the frame in hex.
+fn message_of_frame(line: &str) -> Message {
+    let hex = line.split_once(' ').unwrap().1;
+    let byte = |at| u8::from_str_radix(&hex[at..at + 2], 16).unwrap();
+    let frame: Vec<_> = (0..hex.len()).step_by(2).map(byte).collect();
+    let (head, payload) = frame.split_at(HEADER_BYTES);
+    let code = u16::from_le_bytes([head[4], head[5]]);
+    Message::decode(Kind::from_code(code).unwrap(), payload, &hash).unwrap()
 }
 
 /// G1: the inbound peer that makes room is chosen as §10.1 says, and not refused.

@@ -492,8 +492,7 @@ impl Finder {
             self.check_ended(&conn.addr, now);
         }
         if conn.ready {
-            // Nobody may find out who the block-only peers are, not even after the connection.
-            if matches!(conn.kind, Some(Outbound::Full | Outbound::Temporary)) {
+            if conn.kind.is_some() && !conn.is_secret() {
                 self.table.seen(&conn.addr, conn.services, now.unix);
             }
         } else if self.conns.values().any(|c| c.kind.is_some() && c.ready) {
@@ -678,7 +677,7 @@ impl Finder {
         let Some(conn) = self.conns.get(&id) else {
             return out;
         };
-        if !conn.ready || conn.is_block_only() {
+        if !conn.ready || conn.is_secret() {
             return out;
         }
         let sender = Group::of(conn.addr.ip());
@@ -833,6 +832,13 @@ impl Conn {
 
     fn is_block_only(&self) -> bool {
         self.kind == Some(Outbound::BlockOnly)
+    }
+
+    /// Whether nobody may find out about this connection, not even when it has ended. Hostile peers
+    /// could cut off the block-only peers. While they hide blocks, they would pass them on as soon as
+    /// they noticed a temporary peer.
+    fn is_secret(&self) -> bool {
+        matches!(self.kind, Some(Outbound::BlockOnly | Outbound::Temporary))
     }
 }
 
