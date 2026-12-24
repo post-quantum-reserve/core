@@ -31,6 +31,9 @@ pub const RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
 /// After [`RETRY_AFTER`], the next temporary connection starts at a random second within this time,
 /// also while blocks arrive. That makes one an hour on average.
 pub const CHECK_WITHIN: Duration = Duration::from_secs(100 * 60);
+/// After this many checks in a row that found this node behind, its peers hide blocks, even if they
+/// hold each one back only for minutes.
+pub const BEHIND_CHECKS: u32 = 3;
 /// Longest life of a temporary connection.
 pub const CHECK_TIME: Duration = Duration::from_secs(10 * 60);
 /// How long the node goes on as if no block arrived after it has found hidden ones.
@@ -134,6 +137,8 @@ pub struct Finder {
     /// When to open the next one, even if blocks arrive.
     check_at: Duration,
     alert_until: Duration,
+    /// Checks in a row whose first answer had a block that this node lacked.
+    behind: u32,
 }
 
 /// What follows from a look at the temporary peer.
@@ -203,6 +208,7 @@ impl Finder {
             no_block_at: now.mono + NO_BLOCK_FOR,
             last_check: None,
             alert_until: Duration::ZERO,
+            behind: 0,
         }
     }
 
@@ -459,6 +465,10 @@ impl Finder {
         };
         if conn.checked {
             self.check_ended(now);
+            // Whoever answered instead of a seed may be one of those who hide something.
+            if self.config.seeds.iter().all(|s| s.addr != conn.addr) {
+                self.check_at = now.mono + RETRY_AFTER;
+            }
         }
         if conn.ready {
             // Nobody may find out who the block-only peers are, not even after the connection.
@@ -495,8 +505,17 @@ impl Finder {
         if !conn.ready || conn.kind != Some(Outbound::Temporary) {
             return Checked::default();
         }
-        conn.checked |= !matches!(check, Check::Waiting | Check::Syncing);
-        if check == Check::Hidden && !self.first_sync && !suspects.is_empty() {
+        let answered = !matches!(check, Check::Waiting | Check::Syncing);
+        if answered && !conn.checked {
+            // Checks come at random times, so an honest node lacks a block only as often as one is on
+            // its way. That happens now and then, but not again and again.
+            let is_behind = matches!(check, Check::Ahead | Check::Hidden);
+            self.behind = if is_behind { self.behind + 1 } else { 0 };
+        }
+        conn.checked |= answered;
+        let hidden = check == Check::Hidden || check == Check::Ahead && self.behind >= BEHIND_CHECKS;
+        if hidden && !self.first_sync && !suspects.is_empty() {
+            self.behind = 0;
             conn.kind = Some(Outbound::Full);
             conn.checked = false;
             conn.gossip = true;
