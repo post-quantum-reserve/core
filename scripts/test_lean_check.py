@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import lean_check as m
 
@@ -327,6 +328,17 @@ class CoverageTests(unittest.TestCase):
                 code, err = self.judged({"Pkg/MySpec.lean": SPEC} | files)
                 self.assertEqual(code, expected, err)
                 self.assertEqual("external checker replay failed" in err, bool(expected), err)
+
+    @needs_sandbox
+    def test_an_empty_export_is_refused(self):
+        # Second review of #598: `lake check` accepts an empty export of the library modules.
+        with tempfile.TemporaryDirectory() as d:
+            silent = Path(d) / "silent.lean"
+            silent.write_text("def main (_ : List String) : IO Unit := pure ()\n")
+            with mock.patch.object(m, "EXPORTER", silent):
+                code, err = self.judged({"Pkg/MySpec.lean": SPEC, "Pkg.lean": PROOF})
+        self.assertEqual(code, 1, err)
+        self.assertIn("wrote nothing", err)
 
     @needs_sandbox
     def test_axioms_lean_judges_the_same_files(self):

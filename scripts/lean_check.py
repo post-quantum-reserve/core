@@ -387,8 +387,12 @@ def replay_group(pkg: Path, env: dict[str, str], names: list[str], thms_only: bo
         if code:  # `lean --run` reports errors on stdout
             print(Path(export.name).read_text()[:4000], file=sys.stderr)
             return code
-        if thms_only and Path(export.name).stat().st_size == 0:
-            return 0  # an executable root with no theorems or axioms
+        if Path(export.name).stat().st_size == 0:
+            if thms_only:
+                return 0  # an executable root with no theorems or axioms
+            # lean_export.lean fails when it has nothing to export; `lake check` accepts an empty file
+            print("lean_export.lean wrote nothing for the library modules", file=sys.stderr)
+            return 1
         cmd = ["lake", "check", f"--from-export={export.name}"]
         return subprocess.run(cmd + (["--paranoid"] if paranoid else []), cwd=pkg,
                               env=clean_env()).returncode
