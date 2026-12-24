@@ -247,6 +247,7 @@ fn chosen_transactions_make_a_block_that_the_store_accepts() {
     assert_eq!(add(&spend(&[(&first, 1), (&first, 3)], &[1])), None);
     assert_eq!(add(&spend(&[(&first, 1)], &[21])), None, "more than it has");
     assert_eq!(add(&child), Some(4));
+    assert_eq!(add(&parent), None, "still spent");
     // Neither did a refused one leave its outputs behind.
     let refused = spend(&[(&first, 1)], &[21]);
     assert_eq!(add(&spend(&[(&refused, 0)], &[1])), None);
@@ -260,7 +261,9 @@ fn chosen_transactions_make_a_block_that_the_store_accepts() {
     // The next block starts from the coins that are left.
     let mut next = store.next_block().unwrap();
     assert_eq!(next.add(&spend(&[(&first, 1)], &[1])).unwrap(), None);
-    assert_eq!(next.add(&spend(&[(&child, 0)], &[25])).unwrap(), Some(0));
+    let free = spend(&[(&child, 0)], &[25]);
+    assert_eq!(next.add(&free).unwrap(), Some(0));
+    assert_eq!(next.add(&free).unwrap(), None);
     // A new choice does not know of an earlier one.
     let mut other = store.next_block().unwrap();
     assert_eq!(other.add(&spend(&[(&child, 0)], &[24])).unwrap(), Some(1));
@@ -305,6 +308,25 @@ fn a_template_must_be_the_next_block() {
     for block in wrong {
         assert!(!store.check_template(&block).unwrap());
     }
+}
+
+/// A failed read can leave a stored block that is not active yet. The next block follows the tip.
+#[test]
+fn a_block_that_is_not_active_yet_is_not_the_tip() {
+    let mut store = open(false);
+    let first = coinbase(1, &[50]);
+    extend(&mut store, vec![first.clone()]);
+    let tx = spend(&[(&first, 0)], &[50]);
+    let second = template(&store, vec![coinbase(2, &[50]), tx]);
+    let other = template(&store, vec![coinbase(2, &[49])]).encode();
+    store.index().reads_until_failure.set(Some(0));
+    assert!(store.add_block(&mine(second)).is_err());
+
+    assert!(store.check_template(&other).unwrap());
+    let later = spend_from(3, &[(&first, 0)], &[50]);
+    assert_eq!(store.next_block().unwrap().add(&later).unwrap(), None);
+    store.activate_best().unwrap();
+    assert!(!store.check_template(&other).unwrap());
 }
 
 /// A failed read says nothing about a transaction or a block, even under rules that take it for a
