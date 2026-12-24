@@ -1,0 +1,110 @@
+#!/usr/bin/env python3
+"""Runs the skip step of rules-aeneas.yml in throwaway repos.
+
+The job reports success when it skips, so a wrong skip would let an unproved change through.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = REPO_ROOT / ".github" / "workflows" / "rules-aeneas.yml"
+LAKEFILE = REPO_ROOT / "verification" / "rules-aeneas" / "lakefile.lean"
+
+
+def skip_script() -> str:
+    text = WORKFLOW.read_text(encoding="utf-8")
+    block = re.search(r"\n +id: inputs\n +run: \|\n(.*?)\n\n", text, re.S)
+    assert block, "skip step not found in rules-aeneas.yml"
+    return textwrap.dedent(block.group(1)) + "\n"
+
+
+@unittest.skipUnless(shutil.which("git") and shutil.which("bash"), "needs git and bash")
+class SkipStep(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.repo = self.tmp / "repo"
+        self.repo.mkdir()
+        self.env = {
+            "PATH": os.environ.get("PATH", ""), "HOME": str(self.tmp),
+            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+            "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+            "GIT_CONFIG_NOSYSTEM": "1", "GITHUB_OUTPUT": str(self.tmp / "output"),
+        }
+        self.git("init", "-q", "-b", "main")
+        self.commit("README.md", "base")
+
+    def git(self, *args: str) -> None:
+        subprocess.run(["git", *args], cwd=self.repo, env=self.env, check=True, capture_output=True)
+
+    def commit(self, path: str, text: str) -> None:
+        file = self.repo / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text, encoding="utf-8")
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", path)
+
+    def proofs_run(self, event: str = "pull_request") -> bool:
+        output = self.tmp / "output"
+        output.write_text("", encoding="utf-8")
+        subprocess.run(["bash", "-c", skip_script()], cwd=self.repo, check=True,
+                       env=dict(self.env, GITHUB_EVENT_NAME=event), capture_output=True)
+        return {"changed=true\n": True, "changed=false\n": False}[output.read_text(encoding="utf-8")]
+
+    def test_every_input_runs_the_proofs(self) -> None:
+        # Every folder that the Lake package takes locked specs from must be an input.
+        specs = re.findall(r'from "\.\./\.\./([^"]+)"', LAKEFILE.read_text(encoding="utf-8"))
+        self.assertTrue(specs)
+        for path in [f"{s}/XSpec.lean" for s in specs] + [
+            "crates/core-types/src/emission.rs", "crates/core-types/.cargo/config.toml",
+            "crates/.cargo/config.toml", ".cargo/config.toml", "Cargo.toml", "Cargo.lock",
+            "rust-toolchain.toml", "verification/rules-aeneas/check.sh",
+            "verification/rules-aeneas/RulesAeneas/Generated.lean",
+            ".github/workflows/rules-aeneas.yml",
+        ]:
+            with self.subTest(path=path):
+                self.commit(path, "changed")
+                self.assertTrue(self.proofs_run())
+                self.assertTrue(self.proofs_run("merge_group"))
+
+    def test_other_changes_skip_unless_started_by_hand(self) -> None:
+        self.commit("docs/x.md", "changed")
+        self.assertFalse(self.proofs_run())
+        self.assertFalse(self.proofs_run("merge_group"))
+        self.assertTrue(self.proofs_run("workflow_dispatch"))
+
+    def test_merge_commit_is_compared_with_main(self) -> None:
+        # GitHub checks out the pull request merged into main: only its own changes count, but all
+        # of its commits do.
+        self.git("checkout", "-q", "-b", "pr")
+        self.commit("Cargo.toml", "changed")
+        self.commit("docs/x.md", "changed")
+        self.git("checkout", "-q", "main")
+        self.commit("docs/y.md", "main moves")
+        self.git("merge", "-q", "--no-ff", "-m", "merge", "pr")
+        self.assertTrue(self.proofs_run())
+
+    def test_changes_on_main_do_not_count(self) -> None:
+        self.git("checkout", "-q", "-b", "pr")
+        self.commit("docs/x.md", "changed")
+        self.git("checkout", "-q", "main")
+        self.commit("Cargo.toml", "main moves")
+        self.git("merge", "-q", "--no-ff", "-m", "merge", "pr")
+        self.assertFalse(self.proofs_run())
+
+    def test_missing_parent_runs_the_proofs(self) -> None:
+        # HEAD has no parent here, as in a checkout that is too shallow.
+        self.assertTrue(self.proofs_run())
+
+
+if __name__ == "__main__":
+    unittest.main()

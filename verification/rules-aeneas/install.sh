@@ -35,5 +35,5 @@ rustup toolchain install "$RUST_NIGHTLY" --profile minimal \
 
 # Charon starts charon-driver from its own directory, so link the programs instead of copying them.
 for tool in aeneas charon charon-driver; do ln -s "$dir/aeneas/$tool" "$dir/bin/$tool"; done
-for tool in lake lean; do ln -s "$dir/lean-$LEAN_VERSION-linux/bin/$tool" "$dir/bin/$tool"; done
+for tool in lake lean leanchecker; do ln -s "$dir/lean-$LEAN_VERSION-linux/bin/$tool" "$dir/bin/$tool"; done
 echo "Installed. Now run: export PATH=$dir/bin:\$PATH"

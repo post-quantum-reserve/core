@@ -1,17 +1,28 @@
-# Trial proofs about the rule code
+# Proofs about the rule code
 
-This is step 2 of [Proofs of the Rust rule code](../../docs/roadmap.md#proofs-of-the-rust-rule-code): the three parts picked as the hardest, to learn what the rest will cost.
+The state of [Proofs of the Rust rule code](../../docs/roadmap.md#proofs-of-the-rust-rule-code): steps 1 and 2 are done.
 
 [Charon and Aeneas](https://github.com/AeneasVerif/aeneas) translate the Rust in `crates/core-types` to Lean. The proofs then show that, for every input, each translated function returns (no panic, no overflow, no endless loop, apart from running out of memory) and gives the value the rules define:
 
 | Rust | Equal to | Theorem |
 | --- | --- | --- |
+| `scheduled_supply_after` and `subsidy_at_height` in `emission.rs` | `scheduledSupplyAfter` and `subsidyAtHeight` in `EmissionSpec.lean`, for every `u64` height | `scheduled_supply_matches`, `subsidy_matches` |
 | `U256::div_rem` in `u256.rs` | Division of natural numbers. `None` only for a zero divisor | `div_rem_matches` |
 | `BlockHeader::read` in `codec.rs` | `headerCodec` in `CodecSpec.lean`: accepts the same bytes, reads the same fields, leaves the same bytes unread | `header_read_matches` |
 | `domain_merkle_root` in `merkle.rs` | `root` in `DomainMerkleSpec.lean` | `merkle_root_matches` |
 | `expand` and `compress` in `asert.rs`, which the header reader uses | `expand`, `canonicalNBits` and `compress` in `CodecSpec.lean` | `expand_matches`, `compress_matches` |
 
-Read [`RulesAeneas/Statements.lean`](./RulesAeneas/Statements.lean) for exactly what is claimed. The translation adds no axioms, and the proofs use only `propext`, `Classical.choice` and `Quot.sound`. They found no bug in the Rust.
+Read [`RulesAeneas/RustSpec.lean`](./RulesAeneas/RustSpec.lean) for exactly what is claimed. The translation adds no axioms, and the proofs use only `propext`, `Classical.choice` and `Quot.sound`. They found no bug in the Rust.
+
+## What guards it
+
+- The `Rule Code Proofs` job ([`rules-aeneas.yml`](../../.github/workflows/rules-aeneas.yml)) runs `check.sh` on every pull request and merge queue entry that changes `crates/core-types`, `lean/`, `verification/` or the build settings. It fails if `Generated.lean` is not what the Rust translates to, or if a proof fails. On other pull requests it finishes in seconds.
+- `RustSpec.lean`, `Axioms.lean`, `check.sh`, `install.sh` and the Lake files are G1-locked. `RustSpec.lean` holds the statements and every definition they use, so none of them can be weakened without a maintainer's approval. The proofs and `Generated.lean` are not locked, because the job checks them.
+- `Axioms.lean` checks that each statement is a condition applied to the translated function, that its theorem proves exactly that, and that `Refutations.lean` has a wrong function that fails the same condition. It refuses any `sorry` or axiom in the package.
+- `leanchecker` then gives every theorem of the package to Lean's kernel again, because a proof file can run code that adds a theorem without a valid proof.
+- One thing is left to reviewers. Code that runs while a proof file is built could also change the tools or the build output. No proof here needs to run code, so refuse one that does (`run_cmd`, `#eval`, `initialize`, a new `elab`).
+
+The job compiles Mathlib and Aeneas each time. A cache would save about 15 minutes, but the proofs would then rest on files that an earlier run left behind. The package is outside `lean/` because Gate G2 builds everything there on every pull request, and nothing under `lean/` may import it, so the locked specs stay free of Mathlib.
 
 ## Run it
 
@@ -29,15 +40,14 @@ After any change to the translated Rust, including comments that move lines, run
 
 ## What this does not show
 
-- **No CI job runs this yet**, so `Generated.lean` can fall behind the Rust. The job should be shared with the emission proof (#541), which needs the same libraries.
-- The statements are not under the G1 lock. `ARCHITECTURE.md` §8 asks for that before the freeze.
 - The kind of error is not compared. The header proof says that a bad header is refused, not which `CodecError` comes back.
 - `domain_merkle_root` is proved for any hash function and any leaf type whose calls always return. It answers `None` for more than half the address space of leaves, where the specification still has a root. A block has at most 4,096 transactions.
 - "No panic" leaves out running out of memory. A `Vec` in the translation can hold more than a real one, which `domain_merkle_root` would reach only above 2^57 leaves.
-- The proofs trust Charon, Aeneas, the compilers, and Aeneas's Lean models of the standard library: integers, slices, `Vec`, `split_at`, `copy_from_slice`, `chunks_exact`, `leading_zeros`, the byte conversions, ranges and the iterators over them, `?` on a `Result`, and the default comparisons.
+- Charon reads the code with the nightly compiler pinned in `install.sh`, as a debug build. Gate G3 tests it, and users build it, with stable Rust. The proofs trust that both give the code the same meaning. The vector tests run on stable Rust in debug and release and cover part of that gap.
+- The proofs trust Charon, Aeneas, the compilers, and Aeneas's Lean models of the standard library: integers with `checked_sub` and the other checked operations, slices, `Vec`, `split_at`, `copy_from_slice`, `chunks_exact`, `leading_zeros`, the byte conversions, ranges and the iterators over them, `?` on a `Result`, and the default comparisons.
 - It does not admit this code to consensus use (`ARCHITECTURE.md` §8(a)).
 
-Kani checks the same functions without Charon, Aeneas or Lean: `div_step_is_exact`, `header_read_takes_each_field_from_its_bytes` and `domain_root_is_the_padded_tree`, the last for one to four leaves.
+Kani checks most of the same functions without Charon, Aeneas or Lean: `div_step_is_exact`, `header_read_takes_each_field_from_its_bytes` and `domain_root_is_the_padded_tree`, the last for one to four leaves.
 
 ## Do the proofs notice a wrong rule?
 
@@ -74,3 +84,7 @@ This trial covers about 300 lines of Rust with about 2,100 lines of Lean, so 7 l
 | 6. Weight, spending and the four `ChainRules` methods | Not written | The Rust and its proof together. The changes to the coin set are the largest unknown | 3 to 5 |
 
 In all, 8 to 11 pull requests, 5,000 to 9,000 lines of Lean, and 10 to 25 hours of agent work before review. Review will probably take longer than the proofs. Step 6 could move this most, because its Rust does not exist yet. Two habits keep it cheap: write rule code without the constructs listed above, and prove each function in the pull request that adds it.
+
+## Credit
+
+@georgeonweb3 worked out this approach in #113 for the old emission schedule: pinned versions of the tools, scripts and a workflow that translate the code and compare the result, and a first draft of the proofs. The Aeneas release, Rust nightly and Lean version used here are the ones pinned there. The proofs and scripts here were written later.

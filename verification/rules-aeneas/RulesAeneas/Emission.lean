@@ -1,19 +1,16 @@
-import EmissionAeneas.Generated
+import RulesAeneas.RustSpec
 import MonetaryInvariants.EmissionProofs
 
 /-!
-Proof that the Lean translation of `crates/core-types/src/emission.rs` (`Generated.lean`)
-computes the functions in `lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean`.
-See `README.md` for what this does and does not show.
+`emission.rs` computes the locked schedule for every `u64` height: the product and the sum fit in
+`u128`, the last cast loses nothing, and the subtraction never underflows.
 -/
 
 open Aeneas Aeneas.Std Result
 open core_types
 
-namespace EmissionAeneas
+namespace RulesAeneas
 
-/-- For every `u64` height the translated Rust succeeds (no overflow, no division by zero) and
-returns the model's value. -/
 @[step]
 theorem scheduled_supply_after_spec (h : Std.U64) :
     emission.scheduled_supply_after h
@@ -28,7 +25,6 @@ theorem scheduled_supply_after_spec (h : Std.U64) :
   simp only [emission.MAX_SUPPLY_CAP, emission.FRONTIER_PERIOD_BLOCKS]
   step*
 
-/-- The same for the subsidy; the subtraction never underflows. -/
 theorem subsidy_at_height_spec (h : Std.U64) :
     emission.subsidy_at_height h
       ⦃ r => r.val = MonetaryInvariants.subsidyAtHeight h.val ⦄ := by
@@ -49,23 +45,4 @@ theorem subsidy_at_height_spec (h : Std.U64) :
   · have h0 : h.val = 0 := by scalar_tac
     simp [h0, MonetaryInvariants.subsidyAtHeight]
 
-private theorem exists_ok {α : Type} {m : Result α} {p : α → Prop} (h : WP.spec m p) :
-    ∃ r, m = ok r ∧ p r := by
-  cases m using Result.cases with
-  | ret r => exact ⟨r, rfl, by simpa using h⟩
-  | vis e k => simp at h
-  | div => simp at h
-
-/-- For every `u64` height, both Rust functions return a value (they never panic or overflow)
-and it is the value in `EmissionSpec`. Stated without Aeneas's specification notation. -/
-def EmissionMatchesStmt : Prop :=
-  ∀ h : Std.U64,
-    (∃ r, emission.scheduled_supply_after h = ok r ∧
-      r.val = MonetaryInvariants.scheduledSupplyAfter h.val) ∧
-    (∃ r, emission.subsidy_at_height h = ok r ∧
-      r.val = MonetaryInvariants.subsidyAtHeight h.val)
-
-theorem emission_matches : EmissionMatchesStmt := fun h =>
-  ⟨exists_ok (scheduled_supply_after_spec h), exists_ok (subsidy_at_height_spec h)⟩
-
-end EmissionAeneas
+end RulesAeneas

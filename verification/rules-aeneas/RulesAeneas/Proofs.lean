@@ -1,11 +1,17 @@
+import RulesAeneas.Emission
 import RulesAeneas.DivRem
 import RulesAeneas.NBits
 import RulesAeneas.Codec
 import RulesAeneas.Merkle
 
-/-! The proofs of the statements in `Statements.lean`. -/
+/-! The proofs of the statements in `RustSpec.lean`. -/
 
 namespace RulesAeneas
+
+theorem scheduled_supply_matches : ScheduledSupplyMatchesStmt :=
+  fun h => returns (scheduled_supply_after_spec h)
+
+theorem subsidy_matches : SubsidyMatchesStmt := fun h => returns (subsidy_at_height_spec h)
 
 theorem div_rem_matches : DivRemMatchesStmt := fun n d => returns (div_rem_spec n d)
 

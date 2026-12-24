@@ -709,6 +709,42 @@ def codec.BlockHeader.Insts.Core_typesCodecWire.read
         codec.BlockHeader (core.convert.FromSame codec.CodecError) residual
     ok (r3, r2)
 
+/-- [core_types::emission::MAX_SUPPLY_CAP]
+    Source: 'crates/core-types/src/emission.rs', lines 12:0-12:57
+    Visibility: public -/
+@[global_simps, irreducible]
+def emission.MAX_SUPPLY_CAP : Std.U64 := 2100000000000000#u64
+
+/-- [core_types::emission::FRONTIER_PERIOD_BLOCKS]
+    Source: 'crates/core-types/src/emission.rs', lines 15:0-15:50
+    Visibility: public -/
+@[global_simps, irreducible]
+def emission.FRONTIER_PERIOD_BLOCKS : Std.U64 := 2629800#u64
+
+/-- [core_types::emission::scheduled_supply_after]:
+    Source: 'crates/core-types/src/emission.rs', lines 21:0-24:1
+    Visibility: public -/
+def emission.scheduled_supply_after (height : Std.U64) : Result Std.U64 := do
+  let h ← lift (UScalar.cast .U128 height)
+  let i ← lift (UScalar.cast .U128 emission.MAX_SUPPLY_CAP)
+  let i1 ← i * h
+  let i2 ← lift (UScalar.cast .U128 emission.FRONTIER_PERIOD_BLOCKS)
+  let i3 ← h + i2
+  let i4 ← i1 / i3
+  ok (UScalar.cast .U64 i4)
+
+/-- [core_types::emission::subsidy_at_height]:
+    Source: 'crates/core-types/src/emission.rs', lines 30:0-35:1
+    Visibility: public -/
+def emission.subsidy_at_height (height : Std.U64) : Result Std.U64 := do
+  let o ← lift (U64.checked_sub height 1#u64)
+  match o with
+  | none => ok 0#u64
+  | some parent =>
+    let i ← emission.scheduled_supply_after height
+    let i1 ← emission.scheduled_supply_after parent
+    i - i1
+
 /-- [core_types::merkle::LEAF_DOMAIN_TAG]
     Source: 'crates/core-types/src/merkle.rs', lines 73:0-73:37
     Visibility: public -/
