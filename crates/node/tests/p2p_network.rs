@@ -625,6 +625,8 @@ fn waiting_for_memory() {
         std::thread::sleep(Duration::from_millis(10));
     }
     assert_eq!(a.network.free_memory()[1], 4 * MIB);
+    // The memory is taken a moment before the time of its peer runs again.
+    std::thread::sleep(A_WHILE);
 
     // All blocks are late now. The headers have waited all that time and only start.
     let late = 94 * S + NS;
@@ -638,6 +640,7 @@ fn waiting_for_memory() {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
+    std::thread::sleep(A_WHILE);
     let own = 38 * S + 789_245_605;
     a.at(late + own);
     a.quiet();
@@ -681,6 +684,23 @@ fn broken_frames_are_charged() {
     raw.send(&Message::Hello(hello()));
     raw.0.set_read_timeout(Some(A_WHILE)).unwrap();
     assert!(raw.0.read(&mut [0]).is_err());
+}
+
+/// A push from a peer that this node chose is not charged, also when it fails.
+#[test]
+fn failed_pushes_are_not_charged() {
+    let a = Node::plain();
+    let mut frame = largest(Kind::CmpctBlock);
+    frame.resize(frame.len() + 262_144, 0);
+    // Four would use up the burst of 1 MiB.
+    for _ in 0..6 {
+        let mut raw = Raw::shake(a.address);
+        let id = a.connected();
+        a.network.send(id, &Message::SetRelay(true)).unwrap();
+        assert_eq!(raw.next(), Message::SetRelay(true));
+        raw.0.write_all(&frame).unwrap();
+        assert_eq!(a.next(), Told::Closed(id, "Violation(Checksum)".into()));
+    }
 }
 
 /// G29: budgets are forgotten an hour after the last connection of an address.
@@ -913,6 +933,7 @@ fn real_time() {
 fn closing_connections_have_a_limit() {
     static DISK: Mutex<()> = Mutex::new(());
     static READS: AtomicUsize = AtomicUsize::new(0);
+    static ADDRESSES: AtomicUsize = AtomicUsize::new(0);
     struct Slow;
     impl Source for Slow {
         fn read_at(&mut self, _: u64, _: &mut [u8]) -> io::Result<()> {
@@ -930,7 +951,9 @@ fn closing_connections_have_a_limit() {
         fn message(&self, _: PeerId, _: Message, _: Received) -> Verdict {
             Verdict::Keep
         }
-        fn addresses(&self, _: PeerId, _: Vec<AddrEntry>, _: usize) {}
+        fn addresses(&self, _: PeerId, taken: Vec<AddrEntry>, _: usize) {
+            ADDRESSES.fetch_add(taken.len(), Ordering::SeqCst);
+        }
         fn answer(&self, _: PeerId, _: &Wanted) -> Answer {
             Answer::Stored {
                 kind: Kind::Block,
@@ -949,10 +972,32 @@ fn closing_connections_have_a_limit() {
         agent: String::new(),
         wants_transactions: false,
     };
-    let clock = Clock::Manual(Arc::default());
+    let time = Arc::new(AtomicU64::new(0));
+    let clock = Clock::Manual(time.clone());
     let network = Network::new(config, Serves, hash, clock).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = network.listen(listener).unwrap();
+    let entry = AddrEntry {
+        last_seen: 0,
+        services: 0,
+        ip: [1, 2, 3, 4].into(),
+        port: 5,
+    };
+    let wait = |done: &dyn Fn() -> bool| {
+        for _ in 0..2_000 {
+            if done() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("still waiting");
+    };
+    let mut raw = Raw::shake(address);
+    raw.send(&Message::Addr(vec![entry; 1_000]));
+    wait(&|| ADDRESSES.load(Ordering::SeqCst) == 1_000);
+    drop(raw);
+    wait(&|| network.connections() == 0);
+
     let busy = DISK.lock().unwrap();
     // One address, 300 connections of three frames, within the burst of C7.
     let mut peers = Vec::new();
@@ -975,13 +1020,15 @@ fn closing_connections_have_a_limit() {
     drop(peers);
     std::thread::sleep(A_WHILE);
     drop(busy);
-    for _ in 0..2_000 {
-        if network.connections() == 0 {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    assert_eq!(network.connections(), 0);
+    wait(&|| network.connections() == 0);
     let reads = READS.load(Ordering::SeqCst);
     assert!(reads < 1_000, "{reads} parts read");
+
+    // G29: the refused ones are not counted as connected, so the address is forgotten after an
+    // hour. Otherwise only 360 of these 1,000 would be taken.
+    time.store(3_600 * S + NS, Ordering::SeqCst);
+    let mut raw = Raw::shake(address);
+    raw.send(&Message::Addr(vec![entry; 1_000]));
+    wait(&|| ADDRESSES.load(Ordering::SeqCst) != 1_000);
+    assert_eq!(ADDRESSES.load(Ordering::SeqCst), 2_000);
 }
