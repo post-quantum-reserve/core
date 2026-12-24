@@ -178,6 +178,8 @@ fn sign<P: ParameterSet + SigningKeyLen>(
 ) -> Option<Box<[u8; SIGNATURE_BYTES]>> {
     // `black_box` keeps the compiler from computing the two signatures only once.
     checked(key, message, || {
+        #[cfg(test)]
+        tests::RUNS.with(|runs| runs.set(runs.get() + 1));
         std::hint::black_box(key)
             .try_sign_with_context(message, &[], None)
             .ok()
@@ -215,6 +217,12 @@ fn checked<P: ParameterSet + SigningKeyLen>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Signatures that [`sign`] computed on this thread.
+        pub static RUNS: Cell<u32> = const { Cell::new(0) };
+    }
 
     fn test_key() -> Box<SigningKey<Sha2_128s>> {
         let path = KeyPath {
@@ -238,6 +246,12 @@ mod tests {
         bytes[63] ^= 1;
         let damaged = SigningKey::<Sha2_128s>::try_from(bytes.as_slice()).unwrap();
         assert!(sign(&damaged, &[1; 32]).is_none());
+    }
+
+    #[test]
+    fn each_signature_is_computed_twice() {
+        assert!(sign(&test_key(), &[1; 32]).is_some());
+        assert_eq!(RUNS.get(), 2);
     }
 
     /// Added randomness stands for a computing error here: both signatures are valid.

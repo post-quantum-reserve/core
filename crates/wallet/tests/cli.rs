@@ -198,7 +198,12 @@ fn a_regtest_request_is_shown_and_signed() {
         spent: own(6, from),
         path: from,
     };
-    let outputs = [own(4, change[0]), output(3, [0x33; 32]), own(5, change[1])];
+    let outputs = [
+        own(4, change[0]),
+        output(2, [0x33; 32]),
+        own(5, change[1]),
+        output(1, [0x33; 32]),
+    ];
     let claims = [(0, change[0]), (2, change[1])];
     let request = SigningRequest {
         genesis_id: wallet.genesis_id,
@@ -225,19 +230,24 @@ fn a_regtest_request_is_shown_and_signed() {
         "\
 Network  regtest, genesis {}
 Change   0.00000004 PQR back to this wallet, sha2 change key 300
-Pays     0.00000003 PQR to {PAYEE}
+Pays     0.00000002 PQR to {PAYEE}
 Change   0.00000005 PQR back to this wallet, shake change key 1
+Pays     0.00000001 PQR to {PAYEE}
 Fee      0.00000000 PQR
 Spends   0.00000012 PQR from 2 input(s)
 Valid    from height 1
 Valid    once every input has its required age, at most 9 blocks
-Leaves   0.00000003 PQR in total, with 1 payment(s)
+Leaves   0.00000003 PQR in total, with 2 payment(s)
 ",
         "05".repeat(32)
     );
     // With --yes it does not ask.
     let printed = run(&["sign", &file, &requested, "--out", &out, "--yes"], "").unwrap();
     assert_eq!(printed, format!("{expected}Signed.\n"));
+    // Signatures have no randomness, so the file must hold exactly these bytes.
+    let signed = request.review(&wallet).unwrap().sign().unwrap();
+    let written = std::fs::read_to_string(&out).unwrap();
+    assert_eq!(written, format!("{}\n", to_hex(&signed.encode())));
 }
 
 const PAYEE: &str = "rpqr1qqenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxlfpl3f";

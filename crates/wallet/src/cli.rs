@@ -3,7 +3,7 @@
 use crate::file::{from_hex, hash_from_hex, to_hex, Wallet};
 use crate::keys::{Branch, KeyPath, Network, Seed};
 use crate::request::{Outcome, Reviewed, SigningRequest};
-use crate::text::{seed_from_text, seed_to_text, Address};
+use crate::text::{coins_text, seed_from_text, seed_to_text, Address};
 use core_types::codec::{SchemeId, Wire};
 use std::fs::{File, OpenOptions};
 use std::io::{BufRead, Read, Write};
@@ -245,16 +245,16 @@ fn describe(wallet: &Wallet, reviewed: &Reviewed) -> String {
     );
     for outcome in reviewed.outcomes() {
         text += &match outcome {
-            Outcome::Pays { to, atoms } => format!("Pays     {} to {to}\n", coins(*atoms)),
+            Outcome::Pays { to, atoms } => format!("Pays     {} to {to}\n", coins_text(*atoms)),
             Outcome::Change { path, atoms } => format!(
                 "Change   {} back to this wallet, {} change key {}\n",
-                coins(*atoms),
+                coins_text(*atoms),
                 scheme_name(path.scheme),
                 path.index
             ),
             Outcome::Burns { atoms, payload } => format!(
                 "Burns    {} for ever, with the data {:?}\n",
-                coins(*atoms),
+                coins_text(*atoms),
                 to_hex(payload)
             ),
         };
@@ -262,8 +262,8 @@ fn describe(wallet: &Wallet, reviewed: &Reviewed) -> String {
     let spend = reviewed.spend();
     text += &format!(
         "Fee      {}\nSpends   {} from {} input(s)\n",
-        coins(reviewed.fee_atoms()),
-        coins(reviewed.total_input_atoms()),
+        coins_text(reviewed.fee_atoms()),
+        coins_text(reviewed.total_input_atoms()),
         spend.inputs.as_slice().len()
     );
     if spend.min_spend_height > 0 {
@@ -278,7 +278,7 @@ fn describe(wallet: &Wallet, reviewed: &Reviewed) -> String {
     let pays = |outcome: &&Outcome| matches!(outcome, Outcome::Pays { .. });
     text += &format!(
         "Leaves   {} in total, with {} payment(s)\n",
-        coins(reviewed.leaving_atoms()),
+        coins_text(reviewed.leaving_atoms()),
         reviewed.outcomes().iter().filter(pays).count()
     );
     text
@@ -289,11 +289,6 @@ fn scheme_name(scheme: SchemeId) -> &'static str {
         SchemeId::Sha2_128s => "sha2",
         SchemeId::Shake128s => "shake",
     }
-}
-
-/// An amount in whole coins with all eight decimals.
-fn coins(atoms: u64) -> String {
-    format!("{}.{:08} PQR", atoms / 100_000_000, atoms % 100_000_000)
 }
 
 fn address_of(wallet: &Wallet, path: &KeyPath) -> Address {
