@@ -80,6 +80,7 @@ def lockedTriples : List (Name × Name × Name) := [
   (`ConsensusRules.Spend.cross_scheme_rejects, `ConsensusRules.Spend.CrossSchemeRejectsStmt, `ConsensusRules.SpendSpec),
   (`ConsensusRules.Spend.measures_exact, `ConsensusRules.Spend.MeasuresStmt, `ConsensusRules.SpendSpec),
   (`ConsensusRules.Spend.set_ops, `ConsensusRules.Spend.SetOpsStmt, `ConsensusRules.SpendSpec),
+  (`ConsensusRules.Spend.message_exact, `ConsensusRules.Spend.MessageStmt, `ConsensusRules.SpendSpec),
   (`ConsensusRules.Spend.replay_steps, `ConsensusRules.Spend.ReplayStmt, `ConsensusRules.SpendSpec),
   (`ConsensusRules.Spend.one_burn, `ConsensusRules.Spend.OneBurnStmt, `ConsensusRules.SpendSpec),
   (`ConsensusRules.Spend.burn_bytes, `ConsensusRules.Spend.BurnBytesStmt, `ConsensusRules.SpendSpec),

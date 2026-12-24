@@ -9,3 +9,4 @@ import ConsensusRules.SpendSpec
 import ConsensusRules.SpendProofs
 import ConsensusRules.SpendVectors
 import ConsensusRules.SpendNonvacuity
+import ConsensusRules.SpendUnique

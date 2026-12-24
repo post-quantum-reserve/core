@@ -713,6 +713,7 @@ packages:
       - lean/consensus-rules/ConsensusRules/SpendProofs.lean
       - lean/consensus-rules/ConsensusRules/SpendVectors.lean
       - lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+      - lean/consensus-rules/ConsensusRules/SpendUnique.lean
     scopes:
       compact: "Unbounded Nat model of the wave2 v5.4 section 3.3 compact n_bits bijection. The core-types Rust mirror (#86) is sampled by vectors only."
       asert: "Unbounded Nat/Int model of asert_next_target_u256 (section 3.3.1). Agreement with 256-bit saturating Rust arithmetic is sampled by vectors only, for core-types (#86) and the non-consensus adversary-sim prototype."
@@ -727,6 +728,7 @@ packages:
       spend_chain: "The same rules over every chain from an empty genesis set, header rules and weight not modeled. A txid collision between two transactions of the chain is the stated alternative; no collision resistance is assumed."
       spend_auth: "Section 4.4 SingleSig authorization against a supplied verifier. No claim that SLH-DSA signatures cannot be forged."
       spend_nonvacuity: "Refutations of permissive and reject-all rules, the hand-written verdicts of the test blocks, and a valid 721-block chain, under a toy hash and signature (L-261216-qzii)."
+      spend_unique: "Whatever satisfies the exact SpendSpec statements accepts the same transactions, blocks and chains with the same fees and unspent outputs, from sets without duplicate OutPoints. Relative to the codec, the hash, the verifier and the emission schedule."
     theorems:
       - id: asert_expand_canonical_range
         symbol: ConsensusRules.expand_canonical_range
@@ -1767,6 +1769,12 @@ packages:
         scope: spend
         vector_samples: [spend_blocks]
         status: verified
+      - id: spend_message_exact
+        symbol: ConsensusRules.Spend.message_exact
+        statement_def: ConsensusRules.Spend.MessageStmt
+        scope: spend_auth
+        vector_samples: [spend_blocks]
+        status: verified
       - id: spend_replay_steps
         symbol: ConsensusRules.Spend.replay_steps
         statement_def: ConsensusRules.Spend.ReplayStmt
@@ -1824,6 +1832,27 @@ packages:
         source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
         spec_locked: false
         scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_message_exact_nonvacuous
+        symbol: ConsensusRules.Spend.message_exact_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
+        spec_locked: false
+        scope: spend_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: spend_locked_real
+        symbol: ConsensusRules.Spend.locked_real
+        source: lean/consensus-rules/ConsensusRules/SpendUnique.lean
+        spec_locked: false
+        scope: spend_unique
+        vector_samples: []
+        status: verified
+      - id: spend_locked_unique
+        symbol: ConsensusRules.Spend.locked_unique
+        source: lean/consensus-rules/ConsensusRules/SpendUnique.lean
+        spec_locked: false
+        scope: spend_unique
         vector_samples: []
         status: verified
       - id: spend_replay_steps_nonvacuous

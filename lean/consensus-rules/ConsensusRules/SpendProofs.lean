@@ -422,7 +422,7 @@ theorem spend_exact : SpendExactStmt := by
         exact ⟨prev, ⟨rfl, hc.1, hc.2, hh.2.symm⟩, hh.1.symm⟩
       · simp at hh
     · rintro ⟨p, ⟨rfl, h1, h2, h3⟩, h4⟩
-      simp [h1, h2, h3, h4]
+      rw [h4, ite_eq_left (by rw [h1, h2]; rfl), h3]; rfl
 
 theorem block_exact : BlockExactStmt := by
   intro env h u b u'
@@ -591,6 +591,18 @@ theorem createdFrom_mem {id : Hash32} {h : Nat} {cb : Bool} {n j : Nat} {outs : 
 theorem set_ops : SetOpsStmt where
   lookup_iff _ _ _ hn := ⟨mem_of_lookup, lookup_of_mem hn⟩
   remove_iff _ _ _ := mem_removeSpent
+  remove_nodup _ ops hn := keys_removeSpent_nodup ops hn
+  created_nodup := created_nodup
+  resolve_iff u ins prev := by
+    show resolve u ins = some prev ↔ prev.map some = ins.map fun i => lookup u i.prevout
+    induction ins generalizing prev with
+    | nil => cases prev <;> simp [resolve]
+    | cons i rest ih =>
+      cases prev with
+      | nil => simp only [resolve]; split <;> simp
+      | cons e es =>
+        simp only [resolve, List.map_cons, List.cons.injEq, ← ih es]
+        cases lookup u i.prevout <;> cases resolve u rest <;> simp [eq_comm]
   unmarked_iff u op e := by
     simp only [setOps, unmarked, List.mem_map, Prod.mk.injEq]
     constructor
@@ -614,6 +626,18 @@ theorem set_ops : SetOpsStmt where
       simp only at h1 h3 h4 h5
       subst h1 h3 h4
       exact h5
+
+theorem message_exact : MessageStmt := by
+  rintro env ⟨g, s, ⟨ps, hps⟩, t, f, ix, sc⟩ hg ht hf
+  simp only at hg ht hf
+  subst hg
+  have e1 : toU64 (ps.map (·.amount.1.1)).sum = t :=
+    Subtype.ext (by rw [← ht]; exact toU64_val (by simpa using t.2))
+  have e2 : toU64 ((ps.map (·.amount.1.1)).sum - totalOut s.outputs.1) = f :=
+    Subtype.ext (by
+      rw [← ht, hf, Nat.add_sub_cancel_left]; exact toU64_val (by simpa using f.2))
+  have e3 : toU32 ix.1 = ix := Subtype.ext (toU32_val (by simpa using ix.2))
+  simp only [inputMessage, e1, e2, e3]
 
 /-! ## One `BurnData` output -/
 

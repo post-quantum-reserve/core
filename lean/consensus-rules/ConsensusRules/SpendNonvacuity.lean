@@ -34,6 +34,16 @@ theorem set_ops_nonvacuous : ¬ SetOpsFor { setOps with lookup := fun _ _ => non
     (by simp)).mpr (by simp)
   exact absurd (show (none : Option UtxoEntry) = some _ from this) (by simp)
 
+/-- The signature would not cover the fee. -/
+theorem message_exact_nonvacuous : ¬ MessageFor fun env s spent i scheme =>
+    SignedSpend.message env.hash ⟨env.genesisId, s, spent,
+      toU64 (spent.1.map (·.amount.1.1)).sum, toU64 0, toU32 i, scheme⟩ := by
+  intro h
+  have := h toyEnv ⟨toyEnv.genesisId, sA, ⟨[coinA], rfl⟩, toU64 5000, toU64 1000, toU32 0,
+    .sha2_128s⟩ rfl (by decide +kernel) (by decide +kernel)
+  revert this
+  decide +kernel
+
 /-- No chain would be valid, so every statement about chains would hold. -/
 theorem replay_steps_nonvacuous : ¬ ReplayFor { replay with chain := fun _ _ => none } := fun h =>
   absurd (show (none : Option Utxo) = some [] from h.chain_nil toyEnv) (by simp)

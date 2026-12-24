@@ -312,13 +312,15 @@ def TxidCollision (env : Env) (l : List BaseTx) : Prop :=
 The rules and the statements share the definitions above, so a wrong one could
 change both sides at once: with `isCoinbaseTx := fun _ => false` no output would
 ever count as a coinbase output, in the rules or in a statement that asks
-`isCoinbaseTx`. `MeasuresStmt`, `SetOpsStmt` and `ReplayStmt` fix each shared
-definition by its cases, in terms of the fields of the decoded transaction.
+`isCoinbaseTx`. `MeasuresStmt`, `SetOpsStmt`, `MessageStmt` and `ReplayStmt` fix
+each shared definition by its cases, in terms of the fields of the decoded
+transaction. `SpendUnique.lean` proves that this leaves no freedom: whatever
+satisfies the statements accepts the same blocks and chains, with the same
+unspent outputs.
 
-Not fixed separately: `resolve`, `ageOk`, `authorized`, `spendOk`, `allFresh`,
-`prevouts`, `inputMessage`, `toU32` and `toU64` only build `applySpend`,
-`created` and `connectBlock`, whose results `SpendExactStmt`, `SetOpsStmt` and
-`BlockExactStmt` spell out. -/
+The remaining definitions, such as `spendOk`, `authorized`, `createdFrom` and
+`COINBASE_MATURITY`, occur in no statement. They only build definitions that
+the statements fix. -/
 
 /-- What a transaction, a block or the set adds up to. -/
 structure Measures where
@@ -386,24 +388,39 @@ structure SetOps where
   removeSpent : Utxo → List OutPoint → Utxo
   unmarked : Utxo → Utxo
   created : Env → Nat → BaseTx → Utxo
+  resolve : Utxo → List TxIn → Option (List UtxoEntry)
 
 /-- The set with every coinbase mark removed. -/
 def unmarked (u : Utxo) : Utxo := u.map fun kv => (kv.1, { kv.2 with isCoinbase := false })
 
-def setOps : SetOps := { lookup, removeSpent, unmarked, created }
+def setOps : SetOps := { lookup, removeSpent, unmarked, created, resolve }
 
 /-- Each operation, by the entries of its result. `created` numbers every
 output, `BurnData` included, and has an entry only for the `Spendable` ones. -/
 structure SetOpsFor (o : SetOps) : Prop where
   lookup_iff : ∀ u op e, (u.map (·.1)).Nodup → (o.lookup u op = some e ↔ (op, e) ∈ u)
   remove_iff : ∀ u ops kv, kv ∈ o.removeSpent u ops ↔ kv ∈ u ∧ kv.1 ∉ ops
+  remove_nodup : ∀ u ops, (u.map (·.1)).Nodup → ((o.removeSpent u ops).map (·.1)).Nodup
   unmarked_iff : ∀ u op e, (op, e) ∈ o.unmarked u ↔
     e.isCoinbase = false ∧ ∃ cb, (op, { e with isCoinbase := cb }) ∈ u
   created_iff : ∀ env h b op e, (op, e) ∈ o.created env h b ↔
     op.txid = txid env.hash b ∧ (outputsOf b)[op.vout.1]? = some (.spendable e.output) ∧
       e.createHeight = h ∧ e.isCoinbase = isCoinbaseTx b
+  created_nodup : ∀ env h b, ((o.created env h b).map (·.1)).Nodup
+  resolve_iff : ∀ u ins prev, o.resolve u ins = some prev ↔
+    prev.map some = ins.map fun i => o.lookup u i.prevout
 
 def SetOpsStmt : Prop := SetOpsFor setOps
+
+/-- `inputMessage` is the `SignedSpend` message whose `total_input_atoms` is the
+sum of the spent amounts and whose `fee_atoms` is the rest after the outputs. -/
+def MessageFor (m : Env → (s : Spend) → SpentOutputs s → Nat → SchemeId → Hash32) : Prop :=
+  ∀ env (x : SignedSpend), x.genesisId = env.genesisId →
+    x.totalInputAtoms.1 = (x.spent.1.map (·.amount.1.1)).sum →
+    x.totalInputAtoms.1 = totalOut x.spend.outputs.1 + x.feeAtoms.1 →
+    m env x.spend x.spent x.inputIndex.1 x.scheme = x.message env.hash
+
+def MessageStmt : Prop := MessageFor inputMessage
 
 /-- How blocks and chains apply the rules one step at a time. -/
 structure Replay where
@@ -453,7 +470,8 @@ structure SpendRules (env : Env) (h : Nat) (u : Utxo) (s : Spend) (wits : List I
   one_burn : burnCount s.outputs.1 ≤ 1
   inputs : ∀ (i : Nat) inp e w, s.inputs.1[i]? = some inp → prev[i]? = some e →
     wits[i]? = some w → InputRules env h u s prev fee i inp e w
-  fresh : ∀ kv ∈ created env h (.spend s), lookup (removeSpent u (prevouts s)) kv.1 = none
+  fresh : ∀ kv ∈ created env h (.spend s), 
+    lookup (removeSpent u (s.inputs.1.map (·.prevout))) kv.1 = none
 
 /-- A `Spend` is accepted exactly when the §4.2–§4.4 rules hold, and then the
 next set is the old one without the spent entries, plus the created ones. The
@@ -462,13 +480,14 @@ def SpendExactFor (r : Rules) : Prop :=
   ∀ env h u s wits u' fee,
     r.spend env h u s wits = some (u', fee) ↔
       ∃ prev, SpendRules env h u s wits prev fee ∧
-        u' = removeSpent u (prevouts s) ++ created env h (.spend s)
+        u' = removeSpent u (s.inputs.1.map (·.prevout)) ++ created env h (.spend s)
 
 def SpendExactStmt : Prop := SpendExactFor rules
 
 /-- A block is accepted exactly when it is one `Coinbase` followed by valid
 `Spend`s, with the coinbase height, the coinbase bound and intra-block
-`OutPoint` uniqueness. -/
+`OutPoint` uniqueness. The limit of 4,049 outputs per block in `WeightSpec.lean`
+relies on the single coinbase. -/
 def BlockExactFor (r : Rules) : Prop :=
   ∀ env h u b u',
     r.block env h u b = some u' ↔
@@ -512,7 +531,7 @@ def OneBurnStmt : Prop := OneBurnFor rules
 /-- A valid block holds at most 80 bytes of `BurnData` payload per input
 witness, so per 7,856-byte signature. No `Spend` escapes this by having no
 input, no signature or a tiny weight. With the limit of 264 inputs in
-`WeightSpec.lean` (#423) that is at most 21,120 bytes per block. -/
+`WeightSpec.lean` that is at most 21,120 bytes per block. -/
 def BurnBytesFor (r : Rules) : Prop :=
   ∀ env h u b u', r.block env h u b = some u' →
     blockBurnBytes b ≤ 80 * (b.map fun t => t.witness.1.length).sum
