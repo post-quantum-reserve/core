@@ -10,7 +10,7 @@
 //! | [`pow_valid`] | §2.2, §3.3, digest against target | `ChainSpec.lean`, `powValid` |
 //! | [`check_header`] | §§3.2, 3.3, a header after genesis | each part (`AsertSpec.lean`, `ChainSpec.lean`) but `prev_hash`; not the whole |
 //! | [`genesis_header_valid`], [`genesis_body_valid`] | §3.1 | none yet |
-//! | [`read_block`] | §2.1 encoding, both roots | each part (`CodecSpec.lean`, `DomainMerkleSpec.lean`), not the whole |
+//! | [`read_block`] | §2.1 encoding, both roots | `CodecSpec.lean`, `blockCodec` and `Block.rootsMatch`; the length limit follows from `WireBoundStmt` in `WeightSpec.lean` |
 //! | [`body_weight_valid`] | §4.5 | `WeightSpec.lean`, for given lengths |
 //!
 //! Not here: the limit on timestamps ahead of the local clock (§3.4 item 2), because it only
@@ -49,10 +49,16 @@ pub struct HeaderContext<'a> {
     pub timestamps: &'a [u64],
 }
 
-/// The rule that a header after genesis breaks.
+/// Why a header after genesis is not valid on the given chain.
+///
+/// Only the first two say nothing against the header itself. The others are permanent for its ID,
+/// because the ID fixes the whole header and, through `prev_hash`, every earlier one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeaderError {
-    /// `prev_hash` is not the parent's `block_id`.
+    /// The caller's mistake: the height is 0, or there are fewer than `min(height, 11)` timestamps.
+    IncompleteContext,
+    /// `prev_hash` is not the parent's `block_id`, so the header extends another chain than the
+    /// given one.
     WrongParent,
     /// The timestamp is before the parent's, or not after the median of the last 11 (§3.2).
     Timestamp,
@@ -140,13 +146,18 @@ where
     H: Fn(u8, &[u8]) -> Hash32,
     B: Fn(&[u8]) -> Hash32,
 {
+    let known = chain.timestamps.len();
+    if chain.height == 0 || (known < 11 && (known as u64) < chain.height) {
+        return Err(HeaderError::IncompleteContext);
+    }
     if header.prev_hash != chain.parent_id {
         return Err(HeaderError::WrongParent);
     }
-    let parent_timestamp = match chain.timestamps.last() {
-        Some(&t) if timestamp_valid(chain.timestamps, header.timestamp.get()) => t,
-        _ => return Err(HeaderError::Timestamp),
-    };
+    if !timestamp_valid(chain.timestamps, header.timestamp.get()) {
+        return Err(HeaderError::Timestamp);
+    }
+    // There is at least one timestamp. (`last` translates to an axiom, verification/rules-aeneas.)
+    let parent_timestamp = chain.timestamps[known - 1];
     let n_bits = header.n_bits.get();
     let expected = expected_n_bits(
         chain.genesis_n_bits,

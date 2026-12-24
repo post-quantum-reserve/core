@@ -166,6 +166,21 @@ fn a_header_on_schedule_adds_its_work() {
 }
 
 #[test]
+fn difficulty_comes_from_the_parent_and_not_from_genesis_or_the_header() {
+    // The parent is 3 half-lives late, so the target is 2^203 (08 00 00 in 26 bytes), 8 times
+    // the genesis one. The header is 3 half-lives later still, which must change nothing.
+    let mut times = SIX;
+    times[5] += THREE_HALF_LIVES;
+    let chain = context(&times);
+    let next = header(times[5] + THREE_HALF_LIVES, 0x1a08_0000);
+    // ⌊2^256 / (2^203 + 1)⌋ = 2^53 - 1, and the parent has 1.
+    let total = ChainWork([1 << 53, 0, 0, 0, 0, 0]);
+    assert_eq!(check(&chain, &next, number(203, 0)), Ok(total));
+    let refused = check(&chain, &next, number(203, 1));
+    assert_eq!(refused, Err(HeaderError::ProofOfWork));
+}
+
+#[test]
 fn each_header_rule_refuses() {
     use HeaderError::*;
     let chain = context(&SIX);
@@ -186,7 +201,6 @@ fn each_header_rule_refuses() {
         [0; 32],
         Timestamp,
     );
-    refused(&context(&[]), &good, [0; 32], Timestamp);
     refused(&chain, &good, number(200, 1), ProofOfWork);
 
     // Harder and easier than the parent asks for, by the smallest step.
@@ -195,10 +209,11 @@ fn each_header_rule_refuses() {
         refused(&chain, &other, [0; 32], NBits);
     }
     // The same header after another history.
+    let mut seven = [GENESIS_TIME; 7];
+    seven[1..].copy_from_slice(&SIX);
     for other in [
         HeaderContext { height: 5, ..chain },
-        HeaderContext { height: 7, ..chain },
-        HeaderContext { height: 0, ..chain },
+        context(&seven),
         HeaderContext {
             genesis_timestamp: GENESIS_TIME - THREE_HALF_LIVES,
             ..chain
@@ -207,8 +222,40 @@ fn each_header_rule_refuses() {
             genesis_n_bits: T200 + 1,
             ..chain
         },
+        // No valid chain has this genesis, so there is no right `n_bits`.
+        HeaderContext {
+            genesis_n_bits: 0,
+            ..chain
+        },
     ] {
         refused(&other, &good, [0; 32], NBits);
+    }
+}
+
+#[test]
+fn a_chain_with_too_few_timestamps_is_no_verdict_on_the_header() {
+    let chain = |height, known| HeaderContext {
+        height,
+        ..context(&[GENESIS_TIME; 12][..known])
+    };
+    let incomplete = |height, known| {
+        // A header that breaks every rule, so that this check comes first.
+        let mut bad = header(0, T200 + 1);
+        bad.prev_hash = [9; 32];
+        let answer = check(&chain(height, known), &bad, [0xff; 32]);
+        match answer.unwrap_err() {
+            HeaderError::IncompleteContext => true,
+            HeaderError::WrongParent => false,
+            other => panic!("{other:?}"),
+        }
+    };
+    // Genesis has no parent, whatever the caller passes.
+    assert!(incomplete(0, 0) && incomplete(0, 12));
+    // Up to height 11 every earlier header is needed, and from there on the last 11.
+    for (height, needed) in [(1, 1), (2, 2), (10, 10), (11, 11), (12, 11), (u64::MAX, 11)] {
+        assert!(incomplete(height, needed - 1), "{height}");
+        assert!(!incomplete(height, needed), "{height}");
+        assert!(!incomplete(height, 12), "{height}");
     }
 }
 
