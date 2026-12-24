@@ -1,6 +1,7 @@
 //! The commands against a node of the local test network, through its real server: a restore on a
 //! clean machine finds every coin (item T6 of the testnet work list), and a payment arrives.
 
+use core_types::codec::{Block, Wire};
 use core_types::u256::U256;
 use core_types::Hash32;
 use devnet::genesis::{genesis_block, GENESIS_ID};
@@ -11,7 +12,7 @@ use node::index::MemoryIndex;
 use node::rules::{signature_valid, Rules};
 use node_rpc::client::call;
 use node_rpc::hex::Hex;
-use node_rpc::jsonrpc::{Params, RpcError, Service};
+use node_rpc::jsonrpc::{result, Params, RpcError, Service};
 use node_rpc::mining::solve;
 use node_rpc::server::Server;
 use node_rpc::service::Node;
@@ -47,17 +48,26 @@ impl Drop for Dir {
 
 type TestNode = Node<DirFs, MemoryIndex, Rules<StandInSpending>>;
 
-/// A node that takes no transactions.
-struct Refusing(Arc<TestNode>);
+/// What a method answers instead of the truth: a result, or an error code and message.
+type Fault = (&'static str, Result<Value, (i32, &'static str)>);
 
-impl Service for Refusing {
+/// A node with these faults.
+struct Faulty(Arc<TestNode>, Vec<Fault>);
+
+impl Service for Faulty {
     fn call(&self, method: &str, params: Params<'_>) -> Result<Box<RawValue>, RpcError> {
-        if method == "sendtransaction" {
-            return Err(RpcError::new(RpcError::TRANSACTION_REFUSED, "not today"));
+        match self.1.iter().find(|(name, _)| *name == method) {
+            Some((_, Ok(answer))) => result(answer),
+            Some((_, Err((code, message)))) => Err(RpcError::new(*code, *message)),
+            None => self.0.call(method, params),
         }
-        self.0.call(method, params)
     }
 }
+
+const REFUSES: Fault = (
+    "sendtransaction",
+    Err((RpcError::TRANSACTION_REFUSED, "not today")),
+);
 
 /// Serves on a free port until the test ends.
 fn serve<S: Service + Send + 'static>(service: Arc<S>) -> SocketAddr {
@@ -110,8 +120,8 @@ const STRANGER: Hash32 = [0x33; 32];
 fn a_restored_wallet_finds_its_coins_and_pays() {
     let dir = Dir::new();
     let service = Arc::new(new_node(&dir.0.join("node")));
-    let refusing = serve(Arc::new(Refusing(service.clone())));
-    let node = serve(service);
+    let refusing = serve(Arc::new(Faulty(service.clone(), vec![REFUSES])));
+    let node = serve(service.clone());
     let offline = |args: &[&str], input: &str| run(wallet::cli::run, args, input).unwrap();
     let at = |node: SocketAddr, args: &[&str], input: &str| {
         let port = node.port().to_string();
@@ -176,11 +186,12 @@ fn a_restored_wallet_finds_its_coins_and_pays() {
 
     let to = address(&other, &[]);
     let (first, second) = (dir.file("first"), dir.file("second"));
-    let send = |node, amount: &str, out: &str| {
+    let (never, last) = (dir.file("never"), dir.file("last"));
+    let send = |node, amount: &str, options: &[&str]| {
         let payment = ["send", &restored, &to, amount, "--fee", "0.00000007"];
-        at(node, &[&payment[..], &["--out", out]].concat(), "yes\n")
+        at(node, &[&payment[..], options].concat(), "yes\n")
     };
-    let sent = send(node, "10.5", &first).unwrap();
+    let sent = send(node, "10.5", &["--out", &first]).unwrap();
     // It spends the two largest coins, which are the oldest ones.
     let change = coins[0] + coins[1] - 1_050_000_007;
     for line in [
@@ -203,12 +214,62 @@ fn a_restored_wallet_finds_its_coins_and_pays() {
     // Submitting it again is harmless.
     assert_eq!(online(&["submit", &first]).trim(), waiting);
 
-    // The next payment leaves out the coins that the first one spends. Its file helps after a
-    // failure.
-    let error = send(refusing, "11", &second).unwrap_err();
-    assert!(error.contains("in no block: not today"), "{error}");
-    assert!(error.contains(&format!("still in {second}")), "{error}");
-    online(&["submit", &second]);
+    // The next payment leaves out the coins that the first one spends, so it is no replacement.
+    let replace = ["--out", &never, "--instead-of", &first];
+    let error = send(node, "9", &replace).unwrap_err();
+    assert!(error.contains("a new one could pay twice"), "{error}");
+
+    // This one never gets to the node. The wallet says how to pay anew without paying twice.
+    let error = send(refusing, "9", &["--out", &never]).unwrap_err();
+    for part in [
+        "refuses the payment, which is in no block: not today",
+        &format!("still in {never} and can go through at any time"),
+        &format!("--instead-of {never},"),
+    ] {
+        assert!(error.contains(part), "{error}");
+    }
+    // Faults of the node are not refusals, and nothing it says is taken for a proof.
+    let other_id = json!({ "txid": to_hex(&STRANGER), "fee_atoms": 7 });
+    let damaged = json!({ "id": to_hex(&GENESIS_ID), "block": "00" });
+    for (faults, reason) in [
+        (
+            vec![("sendtransaction", Err((RpcError::INTERNAL, "disk full")))],
+            "disk full (code -32603)",
+        ),
+        (
+            vec![("sendtransaction", Ok(other_id))],
+            "the node answered for another payment",
+        ),
+        (
+            vec![REFUSES, ("getchaininfo", Ok(json!({ "height": 724 })))],
+            "the node does not give block 724",
+        ),
+        (
+            vec![REFUSES, ("getblock", Ok(damaged))],
+            "block 0 from the node is damaged",
+        ),
+    ] {
+        let node = serve(Arc::new(Faulty(service.clone(), faults)));
+        let error = at(node, &["submit", &never], "").unwrap_err();
+        assert!(error.starts_with(reason), "{error}");
+        assert!(error.contains(&format!("still in {never}")), "{error}");
+    }
+
+    let damaged = json!({ "transactions": ["00"] });
+    let faults = vec![("getpending", Ok(damaged))];
+    let error = at(
+        serve(Arc::new(Faulty(service, faults))),
+        &["balance", &restored],
+        "",
+    );
+    assert!(error.unwrap_err().contains("a waiting transaction"));
+
+    let replace = ["--out", &second, "--instead-of", &never];
+    let sent = send(node, "11", &replace).unwrap();
+    let waiting = sent.lines().last().unwrap();
+    let second_id = waiting
+        .strip_prefix("Waiting for the next block: ")
+        .unwrap();
     let changes = [change, coins[2] + coins[3] - 1_100_000_007];
     assert_eq!(
         online(&["balance", &restored]),
@@ -226,6 +287,29 @@ fn a_restored_wallet_finds_its_coins_and_pays() {
         assert_eq!(online(&["submit", &first]), paid);
         mine(node, STRANGER);
     }
+    // This one lost its coins to its replacement.
+    let error = at(node, &["submit", &never], "").unwrap_err();
+    assert!(error.starts_with("Not paid: "), "{error}");
+    let by =
+        format!("Block 724 contains another payment that spent a coin of this one: {second_id}\n");
+    assert!(error.contains(&by), "{error}");
+
+    // Without an answer the wallet cannot know, so it says so and warns.
+    let error = run(wallet_online::run, &["submit", &never, "--port", "1"], "").unwrap_err();
+    for part in ["the node cannot be used", "Submit that file again."] {
+        assert!(error.contains(part), "{error}");
+    }
+
+    // All coins but one PQR, also the far one, without a fee and without a question.
+    let all = coins_text(1_050_000_000 + 1_100_000_000 + far - 100_000_000);
+    let all = all.trim_end_matches(" PQR");
+    let to = address(&restored, &["--index", "2"]);
+    let options = ["--out", &last, "--gap", "21", "--scheme", "sha2", "--yes"];
+    let sent = online(&[&["send", &other, &to, all][..], &options].concat());
+    let change = "Change   1.00000000 PQR back to this wallet, sha2 change key 0";
+    assert!(sent.lines().any(|l| l == change), "{sent}");
+    let next = online(&["receive", &other, "--scheme", "sha2"]);
+    assert_eq!(next.trim(), address(&other, &["--scheme", "sha2"]));
     let next = online(&["receive", &other]);
     assert_eq!(next.trim(), address(&other, &["--index", "1"]));
 }
@@ -240,6 +324,10 @@ fn wrong_arguments_are_refused() {
     run(wallet::cli::run, &[&new[..], &[&genesis]].concat(), "").unwrap();
     let damaged = dir.file("damaged");
     std::fs::write(&damaged, "00ff\n").unwrap();
+    // A transaction that pays a miner is not a payment.
+    let mined = dir.file("mined");
+    let genesis = Block::decode(&genesis_block().unwrap()).unwrap();
+    std::fs::write(&mined, to_hex(&genesis.txs.as_slice()[0].encode())).unwrap();
     let regtest = "rpqr1qqenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxlfpl3f";
     let testnet = "tpqr1qqnpsdkxj7lshxm6knc3hx6p4prjghnahghgtxqvc26a640cdcls6f5ccdn";
     for (args, error) in [
@@ -272,6 +360,20 @@ fn wrong_arguments_are_refused() {
         ),
         (&["submit", &wallet], "not hexadecimal"),
         (&["submit", &damaged], "is not a payment"),
+        (&["submit", &mined], "is not a payment"),
+        (
+            &[
+                "send",
+                &wallet,
+                regtest,
+                "1",
+                "--out",
+                "x",
+                "--instead-of",
+                &damaged,
+            ],
+            "is not a payment",
+        ),
     ] {
         let refusal = run(wallet_online::run, args, "").unwrap_err();
         assert!(refusal.contains(error), "{args:?}: {refusal}");

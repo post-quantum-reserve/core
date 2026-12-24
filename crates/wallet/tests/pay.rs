@@ -90,7 +90,7 @@ fn a_payment_and_its_change() {
         (to([0; 32]), Shake128s, change(Shake128s, 8), true),
         (to([0xff; 32]), Sha2_128s, change(Sha2_128s, 3), false),
     ] {
-        let request = pay(&wallet, &found, &payee, 60, 3, scheme).unwrap();
+        let request = pay(&wallet, &found, &payee, 60, 3, scheme, None).unwrap();
         assert_eq!(spent(&request), [2, 3]);
         assert_eq!(request.spend.min_spend_height, 1001);
         let mut inputs = request.spend.inputs.as_slice().iter();
@@ -121,7 +121,8 @@ fn a_payment_and_its_change() {
 fn the_fewest_and_oldest_coins_are_spent() {
     let wallet = regtest_wallet(GENESIS);
     let mut found = found(None, &[10, 30, 30, 50]);
-    let pay = |found: &Found, atoms, fee| pay(&wallet, found, &to([0; 32]), atoms, fee, Sha2_128s);
+    let nobody = to([0; 32]);
+    let pay = |found: &Found, atoms, fee| pay(&wallet, found, &nobody, atoms, fee, Sha2_128s, None);
     assert_eq!(spent(&pay(&found, 50, 0).unwrap()), [4]);
     assert_eq!(spent(&pay(&found, 50, 1).unwrap()), [4, 2]);
     // Exactly everything leaves no change.
@@ -143,11 +144,69 @@ fn the_fewest_and_oldest_coins_are_spent() {
 }
 
 #[test]
+fn a_payment_instead_of_another_spends_all_of_its_coins() {
+    let wallet = regtest_wallet(GENESIS);
+    let nobody = to([0; 32]);
+    let pay = |found: &Found, atoms, old: Option<&Spend>| {
+        pay(&wallet, found, &nobody, atoms, 0, Sha2_128s, old)
+    };
+    // The coins 1 and 2 were the only ones, and others came later.
+    let old = pay(&found(None, &[10, 30]), 35, None).unwrap();
+    assert_eq!(spent(&old), [2, 1]);
+    let old = Some(&old.spend);
+    let mut now = found(None, &[10, 30, 20, 50]);
+    // This one is of the same transaction as coin 1.
+    let mut sibling = now.coins[0];
+    (sibling.at.vout, sibling.output) = (1, spendable(5, [0; 32]));
+    now.coins.push(sibling);
+    assert_eq!(spent(&pay(&now, 35, None).unwrap()), [4]);
+    for (atoms, coins) in [
+        (1, &[2, 1][..]),
+        (40, &[2, 1]),
+        (41, &[2, 1, 4]),
+        (91, &[2, 1, 4, 3]),
+    ] {
+        assert_eq!(spent(&pay(&now, atoms, old).unwrap()), coins);
+    }
+    assert_eq!(
+        pay(&now, 116, old),
+        Err(PayError::NotEnough {
+            spendable_atoms: 115
+        })
+    );
+
+    // One of them is gone, or cannot be spent yet.
+    let coin = now.coins.remove(0);
+    assert_eq!(pay(&now, 1, old), Err(PayError::CannotReplace));
+    let height = now.height + 1;
+    now.coins.push(Coin { height, ..coin });
+    assert_eq!(pay(&now, 1, old), Err(PayError::CannotReplace));
+    now.height = height;
+    assert_eq!(spent(&pay(&now, 1, old).unwrap()), [2, 1]);
+
+    // Its coins count for the largest number of coins, also if they are more than needed.
+    let many = found(None, &[2; 35]);
+    let most = pay(&many, 66, None).unwrap().spend;
+    assert_eq!(spent(&pay(&many, 1, Some(&most)).unwrap()).len(), 33);
+    let more = |spend: &Spend| {
+        let mut inputs = spend.inputs.as_slice().to_vec();
+        inputs[0].prevout.txid = [34; 32];
+        inputs.push(most.inputs.as_slice()[0]);
+        Spend {
+            inputs: list(inputs),
+            ..spend.clone()
+        }
+    };
+    let too_many = Err(PayError::TooManyCoins { payable_atoms: 66 });
+    assert_eq!(pay(&many, 1, Some(&more(&most))), too_many);
+}
+
+#[test]
 fn what_cannot_be_paid_is_refused() {
     let wallet = regtest_wallet(GENESIS);
     let one = found(None, &[10]);
     let refusal = |found: &Found, to: &Address, atoms| {
-        let request = pay(&wallet, found, to, atoms, 0, Shake128s);
+        let request = pay(&wallet, found, to, atoms, 0, Shake128s, None);
         request.err()
     };
     let testnet = Address {
@@ -196,6 +255,7 @@ fn the_largest_payment_can_be_relayed() {
         65,
         0,
         Sha2_128s,
+        None,
     );
     let spend = request.unwrap().spend;
     assert_eq!(spend.outputs.as_slice().len(), 2);

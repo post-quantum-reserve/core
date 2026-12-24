@@ -5,7 +5,7 @@ use crate::keys::{Branch, KeyPath};
 use crate::tagged_sha3;
 use core_types::block::read_block;
 use core_types::codec::{
-    block_id, txid, BaseTx, Block, OutPoint, SchemeId, Spendable, Transaction, TxOut,
+    block_id, txid, BaseTx, Block, OutPoint, SchemeId, Spend, Spendable, Transaction, TxIn, TxOut,
 };
 use core_types::Hash32;
 use std::collections::{HashMap, HashSet};
@@ -59,7 +59,8 @@ pub struct Found {
 
 /// The first index after the used ones, on each branch of each scheme. Keys after a hole of [`GAP`]
 /// unused ones do not count here. A coin on such a key takes a search with a larger gap to find, and
-/// the next address must be in reach of every search.
+/// the next address must be in reach of every search. Lost transactions leave such holes, also
+/// waiting ones that counted as used until then (`docs/wallet-format.md` §5).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Unused {
     pub shake_receive: u32,
@@ -69,7 +70,7 @@ pub struct Unused {
 }
 
 impl Unused {
-    /// The key for the next address. A wallet that hands out no other cannot leave a gap.
+    /// The key for the next address. A wallet that hands out no other leaves no hole by itself.
     pub fn next(mut self, scheme: SchemeId, branch: Branch) -> KeyPath {
         KeyPath {
             scheme,
@@ -207,9 +208,7 @@ pub fn scan<E>(
 ) -> Result<Found, ScanError<E>> {
     // This comes first, because making the keys takes seconds. Genesis pays nobody (§4.2 of the
     // specification), so the search starts after it.
-    let genesis = block(0).map_err(ScanError::Source)?;
-    let genesis = read(0, &genesis.ok_or(ScanError::OtherChain)?)?;
-    if block_id(&tagged_sha3, &genesis.header) != *genesis_id {
+    if first_id(&mut block)? != Some(*genesis_id) {
         return Err(ScanError::OtherChain);
     }
     let mut keys = Keys::new(gap, digest);
@@ -232,6 +231,59 @@ pub fn scan<E>(
     Err(ScanError::Unsteady)
 }
 
+/// What the chain says about a payment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fate {
+    /// The block at this height contains it.
+    Paid { height: u64 },
+    /// The block at this height contains another transaction that spends one of the same coins. The
+    /// payment cannot go through while that block stays.
+    Replaced { height: u64, by: Hash32 },
+    /// Neither. The payment never expires, so it can still go through at any time.
+    Open,
+}
+
+/// Looks for `payment` and its coins in the chain that `block` returns, as in [`scan`]. A signed
+/// payment does not say which chain it is for, so nothing checks the ID of the first block.
+pub fn fate<E>(
+    payment: &Spend,
+    mut block: impl FnMut(u64) -> Result<Option<Vec<u8>>, E>,
+) -> Result<Fate, ScanError<E>> {
+    let genesis_id = first_id(&mut block)?.ok_or(ScanError::BadBlock(0))?;
+    let coins = payment.inputs.as_slice();
+    let has_coin = |input: &TxIn| coins.iter().any(|coin| coin.prevout == input.prevout);
+    for _ in 0..MAX_CHANGES {
+        let mut fate = Fate::Open;
+        let height = read_chain(&genesis_id, &mut block, |height, txs| {
+            for tx in txs {
+                let BaseTx::Spend(spend) = tx.base() else {
+                    continue;
+                };
+                if spend == payment {
+                    fate = Fate::Paid { height };
+                } else if spend.inputs.as_slice().iter().any(has_coin) {
+                    let by = txid(&tagged_sha3, tx.base());
+                    fate = Fate::Replaced { height, by };
+                }
+            }
+        })?;
+        if height.is_some() {
+            return Ok(fate);
+        }
+    }
+    Err(ScanError::Unsteady)
+}
+
+/// The ID of the first block.
+fn first_id<E>(
+    block: &mut impl FnMut(u64) -> Result<Option<Vec<u8>>, E>,
+) -> Result<Option<Hash32>, ScanError<E>> {
+    let Some(genesis) = block(0).map_err(ScanError::Source)? else {
+        return Ok(None);
+    };
+    Ok(Some(block_id(&tagged_sha3, &read(0, &genesis)?.header)))
+}
+
 fn read<E>(height: u64, bytes: &[u8]) -> Result<Block, ScanError<E>> {
     read_block(&tagged_sha3, bytes).map_err(|_| ScanError::BadBlock(height))
 }
@@ -244,6 +296,25 @@ fn pass<E>(
     waiting: &[Transaction],
 ) -> Result<Option<(Vec<Coin>, u64)>, ScanError<E>> {
     let mut coins = Coins::default();
+    let height = read_chain(genesis_id, block, |height, txs| {
+        coins.apply(keys, height, txs);
+    })?;
+    let Some(height) = height else {
+        return Ok(None);
+    };
+    coins.apply(keys, height + 1, waiting);
+    let mut coins: Vec<_> = coins.unspent.into_values().collect();
+    coins.sort_by_key(|coin| (coin.height, coin.at.txid, coin.at.vout));
+    Ok(Some((coins, height)))
+}
+
+/// Gives the transactions of every block after genesis to `visit` and returns the height of the last
+/// one. `None` means that the chain changed meanwhile.
+fn read_chain<E>(
+    genesis_id: &Hash32,
+    block: &mut impl FnMut(u64) -> Result<Option<Vec<u8>>, E>,
+    mut visit: impl FnMut(u64, &[Transaction]),
+) -> Result<Option<u64>, ScanError<E>> {
     let mut parent = *genesis_id;
     let mut height = 0;
     while let Some(bytes) = block(height + 1).map_err(ScanError::Source)? {
@@ -253,12 +324,9 @@ fn pass<E>(
             return Ok(None);
         }
         parent = block_id(&tagged_sha3, &block.header);
-        coins.apply(keys, height, block.txs.as_slice());
+        visit(height, block.txs.as_slice());
     }
-    coins.apply(keys, height + 1, waiting);
-    let mut coins: Vec<_> = coins.unspent.into_values().collect();
-    coins.sort_by_key(|coin| (coin.height, coin.at.txid, coin.at.vout));
-    Ok(Some((coins, height)))
+    Ok(Some(height))
 }
 
 #[derive(Default)]

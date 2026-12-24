@@ -5,11 +5,12 @@
 //! the same wallet file, and every payment goes through the same review and signer.
 #![forbid(unsafe_code)]
 
-use core_types::codec::{txid, BaseTx, Block, Transaction, Wire};
+use core_types::codec::{txid, BaseTx, Spend, Transaction, Wire};
 use core_types::weight::W_MAX;
+use core_types::Hash32;
 use node_rpc::client::{call, CallError};
 use node_rpc::hex::Hex;
-use serde::de::IgnoredAny;
+use node_rpc::jsonrpc::RpcError;
 use serde::Deserialize;
 use serde_json::json;
 use std::io::{BufRead, Write};
@@ -18,7 +19,7 @@ use wallet::cli::{address_of, print, read_file, read_wallet, sign_reviewed, Args
 use wallet::file::{from_hex, to_hex, Wallet};
 use wallet::keys::{Branch, KeyPath};
 use wallet::pay::pay;
-use wallet::scan::{scan, Coin, Found, COINBASE_MATURITY, GAP};
+use wallet::scan::{fate, scan, Coin, Fate, Found, COINBASE_MATURITY, GAP};
 use wallet::tagged_sha3;
 use wallet::text::{atoms_from_text, coins_text, Address};
 
@@ -29,12 +30,14 @@ pqr-wallet-online: test wallet that uses a node on this computer. Pre-launch: no
       Says what the wallet holds.
   receive <wallet> [--scheme shake|sha2]
       Prints the first address that has never been used.
-  send <wallet> <address> <amount> --out <file> [--fee <amount>] [--scheme shake|sha2] [--yes]
+  send <wallet> <address> <amount> --out <file> [--instead-of <file>] [--fee <amount>]
+       [--scheme shake|sha2] [--yes]
       Shows the payment, asks, signs it, writes it to the file and gives it to the node.
-      --scheme is for the key of the change.
+      --instead-of names an older payment that did not arrive. The new one spends all of its
+      coins, so that they cannot both go through. --scheme is for the key of the change.
   submit <file>
       Gives a signed payment to the node again, or for the first time. If it is already in a
-      block, says in which one.
+      block, or another payment has taken its coins there, says in which one.
 
 Every command takes --port <n>, the node's port (19332 if absent). The first three take --gap <n>,
 the number of unused addresses to search after the last used one (20 if absent, and never fewer).
@@ -66,14 +69,29 @@ pub fn run(args: &[String], input: &mut dyn BufRead, output: &mut dyn Write) -> 
     }
 }
 
-/// The bytes of the block at `height`, or `None` above the tip.
-fn block_at(node: SocketAddr, height: u64) -> std::result::Result<Option<Vec<u8>>, CallError> {
-    #[derive(Deserialize)]
-    struct BlockAt {
-        block: Hex<Vec<u8>>,
-    }
-    let found: Option<BlockAt> = call(node, "getblock", json!({ "height": height }))?;
-    Ok(found.map(|found| found.block.0))
+#[derive(Deserialize)]
+struct Info {
+    height: u64,
+}
+
+#[derive(Deserialize)]
+struct BlockAt {
+    block: Hex<Vec<u8>>,
+}
+
+/// The node's blocks: the bytes of the one at a height, or `None` above the tip.
+fn blocks(node: SocketAddr) -> Result<impl FnMut(u64) -> Result<Option<Vec<u8>>>> {
+    let tip: Info = call(node, "getchaininfo", json!({})).map_err(|e| e.to_string())?;
+    Ok(move |height| {
+        let found: Option<BlockAt> =
+            call(node, "getblock", json!({ "height": height })).map_err(|e| e.to_string())?;
+        if found.is_none() && height <= tip.height {
+            return Err(format!(
+                "the node does not give block {height}, so try again"
+            ));
+        }
+        Ok(found.map(|found| found.block.0))
+    })
 }
 
 #[derive(Deserialize)]
@@ -89,14 +107,7 @@ fn find(node: SocketAddr, gap: u32, wallet: &Wallet) -> Result<Found> {
         pending.map(|tx| Transaction::decode(&tx.0)).collect();
     let waiting = waiting.map_err(|_| "a waiting transaction from the node is damaged")?;
     let digest = |path: &KeyPath| wallet.key(path).locking_digest();
-    scan(
-        &wallet.genesis_id,
-        gap,
-        digest,
-        |height| block_at(node, height),
-        &waiting,
-    )
-    .map_err(|e| e.to_string())
+    scan(&wallet.genesis_id, gap, digest, blocks(node)?, &waiting).map_err(|e| e.to_string())
 }
 
 fn gap(args: &mut Args) -> Result<u32> {
@@ -149,14 +160,17 @@ fn send(
     let yes = args.flag("--yes");
     let (scheme, gap) = (args.scheme()?, gap(args)?);
     let fee = args.option("--fee")?.unwrap_or("0".into());
+    let old = args.option("--instead-of")?;
     let [path, to, amount] = args.files(["the wallet file", "the address", "the amount"])?;
     let atoms = |text: &str| atoms_from_text(text).ok_or(format!("{text} is not an amount"));
     let (amount, fee) = (atoms(&amount)?, atoms(&fee)?);
+    let old = old.map(|path| Payment::read(&path)).transpose()?;
     let wallet = read_wallet(&path)?;
     let to = Address::parse_for(wallet.network, &to).map_err(|e| format!("{to}: {e}"))?;
 
     let found = find(node, gap, &wallet)?;
-    let request = pay(&wallet, &found, &to, amount, fee, scheme).map_err(|e| e.to_string())?;
+    let old = old.as_ref().map(|old| &old.spend);
+    let request = pay(&wallet, &found, &to, amount, fee, scheme, old).map_err(|e| e.to_string())?;
     let reviewed = request.review(&wallet).map_err(|e| e.to_string())?;
     sign_reviewed(&wallet, reviewed, &out, yes, input, output)?;
     submit_file(node, &out, output)
@@ -167,46 +181,71 @@ fn submit(node: SocketAddr, args: &mut Args, output: &mut dyn Write) -> Result<(
     submit_file(node, &path, output)
 }
 
-/// The height of the newest block that contains `payment`. The node refuses such a payment as it
-/// refuses one whose coins are gone.
-fn block_of(node: SocketAddr, payment: &BaseTx) -> std::result::Result<Option<u64>, CallError> {
-    #[derive(Deserialize)]
-    struct Info {
-        height: u64,
+/// A signed payment from a file.
+struct Payment {
+    bytes: Vec<u8>,
+    txid: Hash32,
+    spend: Spend,
+}
+
+impl Payment {
+    fn read(path: &str) -> Result<Self> {
+        let text = read_file(path, MAX_TRANSACTION_TEXT)?;
+        let bytes = from_hex(text.trim()).ok_or(format!("{path} is not hexadecimal text"))?;
+        let tx = Transaction::decode(&bytes).ok();
+        let Some(BaseTx::Spend(spend)) = tx.as_ref().map(Transaction::base) else {
+            return Err(format!("{path} is not a payment"));
+        };
+        Ok(Payment {
+            txid: txid(&tagged_sha3, &BaseTx::Spend(spend.clone())),
+            spend: spend.clone(),
+            bytes,
+        })
     }
-    let tip: Info = call(node, "getchaininfo", json!({}))?;
-    for height in (0..=tip.height).rev() {
-        let block = block_at(node, height)?.and_then(|block| Block::decode(&block).ok());
-        if block.is_some_and(|block| block.txs.as_slice().iter().any(|tx| tx.base() == payment)) {
-            return Ok(Some(height));
-        }
-    }
-    Ok(None)
 }
 
 fn submit_file(node: SocketAddr, path: &str, output: &mut dyn Write) -> Result<()> {
-    let text = read_file(path, MAX_TRANSACTION_TEXT)?;
-    let bytes = from_hex(text.trim()).ok_or(format!("{path} is not hexadecimal text"))?;
-    let payment = Transaction::decode(&bytes).map_err(|_| format!("{path} is not a payment"))?;
-    let id = to_hex(&txid(&tagged_sha3, payment.base()));
-    let sent = call(
-        node,
-        "sendtransaction",
-        json!({ "transaction": Hex(bytes) }),
-    );
+    #[derive(Deserialize)]
+    struct Sent {
+        txid: Hex<Hash32>,
+    }
+    let payment = Payment::read(path)?;
+    let id = to_hex(&payment.txid);
+    let transaction = json!({ "transaction": Hex(payment.bytes) });
+    let sent: std::result::Result<Sent, _> = call(node, "sendtransaction", transaction);
     let error = match sent {
-        Ok(IgnoredAny) => {
+        Ok(sent) if sent.txid.0 == payment.txid => {
             return print(output, &format!("Waiting for the next block: {id}\n"));
         }
-        Err(CallError::Refused { message, .. }) => match block_of(node, payment.base()) {
-            Ok(Some(height)) => return print(output, &format!("Paid in block {height}: {id}\n")),
-            Ok(None) => format!("The node refuses the payment, which is in no block: {message}"),
-            Err(e) => e.to_string(),
-        },
+        Ok(_) => "the node answered for another payment".into(),
+        // It also refuses a payment that is in a block.
+        Err(CallError::Refused { code, message }) if code == RpcError::TRANSACTION_REFUSED => {
+            let fate = blocks(node)
+                .and_then(|blocks| fate(&payment.spend, blocks).map_err(|e| e.to_string()));
+            match fate {
+                Ok(Fate::Paid { height }) => {
+                    return print(output, &format!("Paid in block {height}: {id}\n"));
+                }
+                Ok(Fate::Replaced { height, by }) => {
+                    return Err(format!(
+                        "Not paid: {id}\nBlock {height} contains another payment that spent a coin \
+                         of this one: {}\nThis one cannot go through unless that block is \
+                         replaced. If the other one was not sent instead of it, you can pay anew \
+                         when some more blocks have followed.",
+                        to_hex(&by)
+                    ));
+                }
+                Ok(Fate::Open) => {
+                    format!("The node refuses the payment, which is in no block: {message}")
+                }
+                Err(e) => e,
+            }
+        }
         Err(e) => e.to_string(),
     };
     Err(format!(
-        "{error}\nThe signed payment is still in {path}. Submit that file again before you pay \
-         anew, because a new payment could pay twice."
+        "{error}\nThe signed payment is still in {path} and can go through at any time. Submit that \
+         file again. To pay anew, use send with --instead-of {path}, because otherwise both \
+         payments could go through."
     ))
 }

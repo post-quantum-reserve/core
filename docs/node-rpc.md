@@ -88,7 +88,7 @@ Adds a signed transaction to the next block and gives its `txid` and `fee_atoms`
 There is no fee market yet (item T3). The node keeps one block's worth of transactions, first come, first served, and refuses the rest with "the next block is full". When the tip changes, it checks them again and drops those that are not valid any more. Two things follow for wallets:
 
 - A waiting payment is lost when the node stops, and one in a block that another chain replaces does not come back by itself. A wallet should keep its payments and send them again until they are deep enough.
-- A payment that is already in a block of the active chain is refused like one whose coins are gone (`-32002`, "it is not valid in the next block"). Look for its `txid` in the blocks before paying again, because a second payment could pay twice.
+- A payment that is already in a block of the active chain is refused like one whose coins are gone (`-32002`, "it is not valid in the next block"). Look for its `txid` in the blocks. If it is in none, it can still go through later, because a signed payment never expires. A new payment must then spend all of its coins, or both can go through. The test wallet does this with [`send --instead-of`](./wallet-format.md).
 
 ### `getpending`
 
