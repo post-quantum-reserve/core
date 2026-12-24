@@ -89,19 +89,27 @@ fn reason(name: &str) -> SpendError {
         "coinbase height too low" | "coinbase height too high" => CoinbaseHeightMismatch,
         "height zero" => GenesisHeight,
         "no transactions" | "no coinbase" | "coinbase after a spend" => MissingCoinbase,
-        "two coinbases" | "coinbase after a valid spend" => ExtraCoinbase,
+        "two coinbases" | "coinbase after a valid spend" | "coinbase before a valid spend" => {
+            ExtraCoinbase
+        }
         "same input twice in one spend" | "same input in two spends" => DuplicateInput,
-        "missing input" | "input 1 missing" | "spend it before it is created" => MissingInput,
+        "missing input"
+        | "input 0 missing"
+        | "input 1 missing"
+        | "spend it before it is created" => MissingInput,
         "spend the coinbase of the same block" | "spend the burn in output 0" => MissingInput,
         "outputs exceed inputs by one"
         | "burn one atom too many"
+        | "first of two spends pays more than its input"
         | "second spend pays more than its input" => OutputsExceedInputs,
-        "two burns and a payment" | "two burns of zero atoms" | "second spend with two burns" => {
-            TooManyBurns
-        }
+        "two burns and a payment"
+        | "two burns of zero atoms"
+        | "first of two spends with two burns"
+        | "second spend with two burns" => TooManyBurns,
         "inputs above the supply cap" | "outputs above the supply cap" => SupplyCapExceeded,
         "min_spend_height one above"
         | "min_spend_height u64 max"
+        | "first of two spends below its min_spend_height"
         | "second spend below its min_spend_height" => AbsoluteLock,
         "spend it with a one-block relative lock"
         | "min_input_age_blocks one above"
@@ -110,21 +118,26 @@ fn reason(name: &str) -> SpendError {
         | "min_input_age_blocks u32 max"
         | "relative lock of input 0 unmet"
         | "relative lock of input 1 unmet"
+        | "first of two spends with an unmet relative lock"
         | "second spend with an unmet relative lock" => RelativeLock,
         "coinbase output at 719 blocks"
         | "immature coinbase output at u64 max"
         | "immature coinbase output at input 0"
         | "immature coinbase output at input 1"
+        | "first of two spends of an immature coinbase output"
         | "second spend of an immature coinbase output" => ImmatureCoinbase,
         "negative vector: valid signature by another key"
         | "negative vector: scheme 0x02 over a 0x01 commitment"
         | "input 0 of two signed by another key"
         | "input 1 of two signed by another key"
+        | "first of two spends signed by another key"
         | "second spend signed by another key" => KeyMismatch,
         "signature for another input index"
         | "signature for other outputs"
         | "signature for another input amount"
-        | "input 1 with the signature for input 0" => InvalidSignature,
+        | "input 1 with the signature for input 0"
+        | "first of two spends with a signature for other outputs"
+        | "second spend with a signature for other outputs" => InvalidSignature,
         other => panic!("no reason for the invalid row {other}"),
     }
 }
@@ -145,7 +158,7 @@ fn spend_blocks_match_lean() {
     let parent = utxo(vectors.get("spend_utxo"));
 
     let rows = vectors.get("spend_blocks").arr();
-    assert_eq!(rows.len(), 71);
+    assert_eq!(rows.len(), 81);
     for row in rows {
         let name = row.get("name").str();
         let txs: Vec<_> = row.get("txs").arr().iter().map(transaction).collect();

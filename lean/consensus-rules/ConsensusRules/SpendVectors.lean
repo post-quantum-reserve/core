@@ -200,6 +200,11 @@ def cbTwo : Transaction :=
 def txAltered : Transaction :=
   ⟨.spend sA, ⟨[sign (sA 0 0 (pay keyB (amt 4000))) [coinA] 0 keyA], by decide⟩, rfl⟩
 
+/-- `txB` of `0x02:3` carrying `keyB`'s signature for a spend with another output. -/
+def txBAltered : Transaction :=
+  ⟨.spend (sOne (coin 0x02 3) (pay keyA (amt 7000))),
+    ⟨[sign (sOne (coin 0x02 3) (pay keyA (amt 6000))) [coinB] 0 keyB], by simp [MAX_TX_INPUTS]⟩, rfl⟩
+
 /-- `txA` signed as if the spent output held 6,000: a host that lies about an
 input amount. -/
 def txLiedAmount : Transaction :=
@@ -330,6 +335,8 @@ def rows : List Row := [
     txs := [cbEmpty, txPair (input (coin 0x03 0)) (input (coin 0x01 0)) true], valid := false },
   { name := "immature coinbase output at input 1",
     txs := [cbEmpty, txPair (input (coin 0x01 0)) (input (coin 0x03 0))], valid := false },
+  { name := "input 0 missing",
+    txs := [cbEmpty, txPair (input (coin 0x01 1)) (input (coin 0x02 3))], valid := false },
   { name := "input 1 missing",
     txs := [cbEmpty, txPair (input (coin 0x01 0)) (input (coin 0x02 2))], valid := false },
   -- Every `Spend` is checked, not only the first
@@ -346,7 +353,25 @@ def rows : List Row := [
     txs := [cbEmpty, txA, txB (coin 0x02 3) ⟨[burn 1, burn 1], by decide⟩], valid := false },
   { name := "second spend pays more than its input",
     txs := [cbEmpty, txA, txB (coin 0x02 3) ⟨[pay keyA (amt 7001)], by decide⟩], valid := false },
+  { name := "second spend with a signature for other outputs", txs := [cbEmpty, txA, txBAltered],
+    valid := false },
   { name := "coinbase after a valid spend", txs := [cbEmpty, txA, cbEmpty], valid := false },
+  -- An invalid `Spend` is not excused by a valid one after it
+  { name := "first of two spends signed by another key",
+    txs := [cbEmpty, spendTx sA [coinA] [⟨.sha2_128s, fill32 0xbb⟩], txB (coin 0x02 3)], valid := false },
+  { name := "first of two spends with a signature for other outputs",
+    txs := [cbEmpty, txAltered, txB (coin 0x02 3)], valid := false },
+  { name := "first of two spends below its min_spend_height",
+    txs := [cbEmpty, txA 1001, txB (coin 0x02 3)], valid := false },
+  { name := "first of two spends with an unmet relative lock",
+    txs := [cbEmpty, txA 0 101, txB (coin 0x02 3)], valid := false },
+  { name := "first of two spends of an immature coinbase output",
+    txs := [cbEmpty, txB (coin 0x03 0), txA], valid := false },
+  { name := "first of two spends with two burns",
+    txs := [cbEmpty, txTwoBurns, txB (coin 0x02 3)], valid := false },
+  { name := "first of two spends pays more than its input",
+    txs := [cbEmpty, txA 0 0 (pay keyA (amt 5001)), txB (coin 0x02 3)], valid := false },
+  { name := "coinbase before a valid spend", txs := [cbEmpty, cbEmpty, txA], valid := false },
   -- Every output is created
   { name := "spend output 2", txs := [cbEmpty, txThree, txAfterThree], valid := true },
   { name := "coinbase with two outputs", txs := [cbTwo], valid := true }]
