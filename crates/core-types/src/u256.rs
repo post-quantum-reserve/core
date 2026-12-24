@@ -16,7 +16,7 @@ use core::cmp::Ordering;
 ///
 /// Limbs are **little-endian**: the value is
 /// `limbs[0] + limbs[1]·2^64 + limbs[2]·2^128 + limbs[3]·2^192`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct U256(pub [u64; 4]);
 
 /// Numeric order of two equally long little-endian limb arrays (most significant limb first).
@@ -322,7 +322,8 @@ mod kani_proofs {
     /// Proved here: the pass changes only bit `k` of the quotient, and afterwards
     /// `2·read + (bit k of n) = (2P + c·d) + r'` with `r' < d`, and nothing overflows.
     ///
-    /// By hand, not by Kani: `div_rem` starts with `read = P = Q = r = 0` and runs the pass for
+    /// The Lean proof in `verification/rules-aeneas` covers the whole loop. The argument, which
+    /// Kani does not check: `div_rem` starts with `read = P = Q = r = 0` and runs the pass for
     /// `k = 255` down to 0, each on the last one's output. `P = Q·d` stays true, because
     /// `2Q·d + c·d = (2Q + c)·d`, and `2·read + (bit k of n)` is `floor(n / 2^k)`. So it ends
     /// with `n = q·d + r` and `r < d`, which only the true quotient and remainder satisfy.
