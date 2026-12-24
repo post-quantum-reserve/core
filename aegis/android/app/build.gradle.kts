@@ -8,13 +8,11 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        // Debug app only: a separate application id so it never replaces a
-        // release build.
-        applicationId = "org.continuon.aegis.debug"
+        applicationId = "org.continuon.aegis"
         minSdk = 30
         targetSdk = 35
         versionCode = 1
-        versionName = "0.1.0-debug"
+        versionName = "0.1.0"
         ndk {
             // libaegis_jni.so is built by cargo before Gradle runs
             // (see README.md); these are the ABIs the workflow builds.
@@ -25,7 +23,38 @@ android {
     buildTypes {
         getByName("debug") {
             isDebuggable = true
+            // A separate application id, so it never replaces a release build.
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+            manifestPlaceholders["appLabel"] = "Aegis debug"
         }
+        getByName("release") {
+            // Unsigned: the release key never touches a build machine
+            // (README.md, "Release build"). No R8: the APK holds the code
+            // the compiler emitted, one tool fewer between it and the source.
+            isMinifyEnabled = false
+            manifestPlaceholders["appLabel"] = "Aegis"
+            // No git revision or checkout state in the APK.
+            vcsInfo.include = false
+        }
+    }
+
+    // AGP would add a block encrypted to Google, which nobody else can check.
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+
+    // build.sh has cargo strip the library with the pinned toolchain; AGP
+    // would use whichever NDK it finds.
+    packaging {
+        jniLibs.keepDebugSymbols += "**/*.so"
+    }
+
+    // The release lint task resolves a separate tool tree that
+    // gradle/verification-metadata.xml does not list.
+    lint {
+        checkReleaseBuilds = false
     }
 
     compileOptions {
@@ -45,11 +74,14 @@ dependencies {
 }
 
 // The Maven components the app's code compiles against or packs into the APK
-// (debugCompileClasspath and debugRuntimeClasspath), one group:name:version
+// (both build types' classpaths), one group:name:version
 // per line, for scripts/check_gradle_licences.py --shipped: these must be on
 // the deny.toml allowlist outright, with no build-tool exception.
 tasks.register("shippedComponents") {
-    val classpaths = listOf("debugCompileClasspath", "debugRuntimeClasspath").map { configurations.named(it) }
+    val classpaths = listOf(
+        "debugCompileClasspath", "debugRuntimeClasspath",
+        "releaseCompileClasspath", "releaseRuntimeClasspath",
+    ).map { configurations.named(it) }
     val out = layout.buildDirectory.file("shipped-components.txt")
     outputs.file(out)
     // A licence gate input: always regenerate, never trust an old list.

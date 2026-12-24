@@ -123,8 +123,8 @@ internal fun MainActivity.trezorEnroll(): Unit = page {
     }
     text("For a Trezor Safe 3. It has not been tried with a real Trezor yet.", color = Ui.AMBER)
     text(ONLY_PHONE, color = Ui.AMBER)
-    // Debug build: no real funds.
-    val net = edit("Network: testnet, signet or regtest (no mainnet in this debug build)", network()?.takeIf { it != "mainnet" } ?: "regtest")
+    // No real funds yet, in either build type.
+    val net = edit("Network: testnet, signet or regtest (no mainnet in this build)", network()?.takeIf { it != "mainnet" } ?: "regtest")
     text("Account number, 1 for the first", size = 13f)
     val number = edit("1", "1", number = true)
     fun read(kind: String) {

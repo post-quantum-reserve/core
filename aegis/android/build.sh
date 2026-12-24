@@ -1,37 +1,116 @@
 #!/usr/bin/env bash
-# Build the Aegis debug APK: libaegis_jni.so for each ABI with cargo and the
-# NDK's clang as linker, then the app with Gradle (Android Gradle Plugin).
+# Build the Aegis APK: libaegis_jni.so for each ABI with cargo and the NDK's
+# clang as linker, then the app with Gradle (Android Gradle Plugin).
 #
 #   ANDROID_NDK_HOME=/path/to/ndk ANDROID_HOME=/path/to/sdk aegis/android/build.sh
+#   ANDROID_HOME=/path/to/sdk aegis/android/build.sh release
 #
-# Needs: Rust with the aarch64-linux-android and x86_64-linux-android
-# targets, an Android NDK (r26 or later), the Android SDK with platform 35,
-# JDK 17+ and curl (gradle.sh fetches the pinned Gradle). Output: app/build/outputs/apk/debug/app-debug.apk.
+# debug (the default) uses the Rust and NDK it finds: Rust with the
+# aarch64-linux-android and x86_64-linux-android targets, NDK r26 or later.
+# release builds an unsigned APK that anyone can rebuild byte for byte: it
+# installs and uses the versions in release-toolchain.env and starts clean.
+# Both need the Android SDK with platform 35, JDK 17 and curl (gradle.sh
+# fetches the pinned Gradle), on x86_64 Linux.
+#
+# Output: app/build/outputs/apk/debug/app-debug.apk or
+# app/build/outputs/apk/release/app-release-unsigned.apk.
 set -euo pipefail
 
-here=$(cd "$(dirname "$0")" && pwd)
-root=$(cd "$here/../.." && pwd)
-ndk="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
-if [ -z "$ndk" ] || [ ! -d "$ndk" ]; then
-  echo "Set ANDROID_NDK_HOME to an Android NDK." >&2
-  exit 1
-fi
+here=$(cd "$(dirname "$0")" && pwd -P)
+root=$(cd "$here/../.." && pwd -P)
+mode="${1:-debug}"
+target_dir="$root/target"
+jni="$here/app/src/main/jniLibs"
+case "$mode" in
+debug)
+  toolchain=()
+  ndk="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}"
+  if [ -z "$ndk" ] || [ ! -d "$ndk" ]; then
+    echo "Set ANDROID_NDK_HOME to an Android NDK." >&2
+    exit 1
+  fi
+  tasks=(assembleDebug)
+  apk=app/build/outputs/apk/debug/app-debug.apk
+  ;;
+release)
+  . "$here/release-toolchain.env"
+  java="${JAVA_HOME:+$JAVA_HOME/bin/}java"
+  if ! "$java" -version 2>&1 | grep -q "version \"$JDK_MAJOR\\."; then
+    echo "The release build needs JDK $JDK_MAJOR." >&2
+    exit 1
+  fi
+  rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update \
+    --target aarch64-linux-android --target x86_64-linux-android
+  toolchain=("+$RUST_VERSION")
+  ndk="${ANDROID_HOME:?Set ANDROID_HOME to an Android SDK.}/ndk/$NDK_VERSION"
+  if [ ! -d "$ndk" ]; then
+    # Accepts no licence for you: sdkmanager stops if this SDK's are not accepted.
+    "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;$NDK_VERSION" < /dev/null
+  fi
+  grep -qx "Pkg.Revision *= *$NDK_VERSION" "$ndk/source.properties"
+  # Settings of the caller that would change the compiled library.
+  for name in $(compgen -e); do
+    case "$name" in
+    CARGO_BUILD_* | CARGO_PROFILE_* | CARGO_TARGET_* | CARGO_ENCODED_RUSTFLAGS | CARGO_INCREMENTAL | RUSTFLAGS | RUSTC* | CFLAGS* | LDFLAGS*)
+      unset "$name"
+      ;;
+    esac
+  done
+  for file in "${CARGO_HOME:-$HOME/.cargo}"/config{,.toml} "${GRADLE_USER_HOME:-$HOME/.gradle}/gradle.properties"; do
+    [ ! -e "$file" ] || echo "Warning: your settings in $file can change this APK." >&2
+  done
+  target_dir="$root/target/aegis-release"
+  rm -rf "$target_dir" "$jni"
+  tasks=(clean assembleRelease --no-build-cache)
+  apk=app/build/outputs/apk/release/app-release-unsigned.apk
+  if [ -n "$(git -C "$root" status --porcelain 2>/dev/null)" ]; then
+    echo "Warning: uncommitted changes; this APK matches no commit." >&2
+  fi
+  ;;
+*)
+  echo "usage: build.sh [debug|release]" >&2
+  exit 2
+  ;;
+esac
 bin="$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin"
 api=30 # minSdk
+
+# Panic messages carry source paths. Map the three that depend on the machine
+# (checkout, cargo's registry, an installed rust-src) to fixed names.
+# cargo must see the same spelling of its home as the flag, so resolve links.
+mkdir -p "${CARGO_HOME:-$HOME/.cargo}"
+CARGO_HOME=$(cd "${CARGO_HOME:-$HOME/.cargo}" && pwd -P)
+export CARGO_HOME
+sysroot=$(rustc "${toolchain[@]}" --print sysroot)
+commit=$(rustc "${toolchain[@]}" -vV | sed -n 's/^commit-hash: //p')
+flags=(
+  "--remap-path-prefix=$root=/aegis"
+  "--remap-path-prefix=$CARGO_HOME=/cargo"
+  "--remap-path-prefix=$sysroot/lib/rustlib/src/rust=/rustc/$commit"
+  # 16 KB page alignment, required for apps on Android 15+ devices with 16 KB pages.
+  "-Clink-arg=-Wl,-z,max-page-size=16384"
+  "-Cstrip=symbols"
+)
+# Separated by 0x1f, so a path may contain spaces.
+CARGO_ENCODED_RUSTFLAGS=$(IFS=$'\x1f'; printf '%s' "${flags[*]}")
+export CARGO_ENCODED_RUSTFLAGS
 
 for pair in aarch64-linux-android:arm64-v8a x86_64-linux-android:x86_64; do
   target=${pair%%:*}
   abi=${pair##*:}
   var=$(echo "$target" | tr 'a-z-' 'A-Z_')
   export "CARGO_TARGET_${var}_LINKER=$bin/${target}${api}-clang"
-  # 16 KB page alignment, required for apps on Android 15+ devices with 16 KB pages.
-  export "CARGO_TARGET_${var}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384"
-  cargo build --manifest-path "$root/Cargo.toml" --locked --release -p aegis-jni --target "$target"
-  mkdir -p "$here/app/src/main/jniLibs/$abi"
-  cp "$root/target/$target/release/libaegis_jni.so" "$here/app/src/main/jniLibs/$abi/"
+  cargo "${toolchain[@]}" build --manifest-path "$root/Cargo.toml" --target-dir "$target_dir" \
+    --locked --release -p aegis-jni --target "$target"
+  mkdir -p "$jni/$abi"
+  cp "$target_dir/$target/release/libaegis_jni.so" "$jni/$abi/"
 done
 
 cd "$here"
-"$here/gradle.sh" --no-daemon assembleDebug :app:shippedComponents
+"$here/gradle.sh" --no-daemon "${tasks[@]}" :app:shippedComponents
 python3 "$root/scripts/check_gradle_licences.py" --shipped app/build/shipped-components.txt
-ls -l app/build/outputs/apk/debug/
+if [ "$mode" = release ]; then
+  echo "Built with: $(rustc "${toolchain[@]}" -V); NDK $NDK_VERSION; $("$java" -version 2>&1 | sed -n 2p);" \
+    "Android platform 35 revision $(sed -n 's/^Pkg.Revision *= *//p' "$ANDROID_HOME/platforms/android-35/source.properties")"
+fi
+sha256sum "$apk"
