@@ -2,14 +2,14 @@
 
 Status as of 2026-12-23 (`main` at `9a143f4`), from the files on `main` and the open issues and pull requests. This page records state and order. It decides nothing: rules live in [`ARCHITECTURE.md`](../ARCHITECTURE.md), the [wave 2 specification](../rfcs/specs/wave2-tier1-consensus.md) and the [Constitution](../CONSTITUTION.md). The Aegis phone verifier is a separate product with its own [roadmap](../aegis/roadmap.md). PR heads move with each review round, so the tables give exit gates rather than commit hashes. The gates decided on 23 and 24 December and the [testnet work list](#testnet-work-list) were updated on 2026-12-24.
 
-Testnet v0 needs seven locked Lean specifications and a node that does not exist yet. Three specifications are locked and proved (DomainMerkle, AsertSpec, EmissionSpec), and none is admitted yet. The node's foundations (slice N0) are on `main`. The critical path runs through the wire codec (#87, PR #427), then SpendSpec, then `crates/node` (#86). Everything after Testnet v0 is specified in outline only.
+Testnet v0 needs seven locked Lean specifications and a node that validates blocks, which does not exist yet. Three specifications are locked and proved (DomainMerkle, AsertSpec, EmissionSpec), and none is admitted yet. The node's foundations and storage (slices N0 and N2) are on `main`. The critical path runs through the wire codec (#87, PR #427), then SpendSpec, then `crates/node` (#86). Everything after Testnet v0 is specified in outline only.
 
 ```mermaid
 flowchart TD
     A["1. Admit consensus rules (ARCHITECTURE §8)<br/>Specified, not yet admitted: DomainMerkle, AsertSpec, EmissionSpec, ChainSpec (no genesis)<br/>Done: BLAKE3 and SLH-DSA §8(b)<br/>Open PR: CodecSpec #427<br/>No spec on main: WeightSpec, SpendSpec"]
     B["2. Build crates/node (#86) in slices N0–N4<br/>N0 and N2 done"]
     G1{{"Testnet v0 launch"}}
-    C["3. Close the pre-Mainnet gates<br/>Coin types, shared-signature decision,<br/>GPU miner and pool,<br/>264-signature benchmark, fuzzing, supply soundness,<br/>reproducible builds, genesis tool"]
+    C["3. Close the pre-Mainnet gates<br/>Emission sign-off, coin types, shared-signature decision,<br/>GPU miner and pool,<br/>264-signature benchmark, fuzzing, supply soundness,<br/>reproducible builds, genesis tool"]
     G2{{"Candidate freeze: manifest (#253)"}}
     D["4. Red-team window and bug bounty<br/>Public testnet running the frozen rules"]
     G3{{"T_freeze: at least 7 days before genesis"}}
@@ -60,17 +60,17 @@ These items come from the [study of other chains on 2026-12-23](./comparative-ch
 | # | Work | Slice | Done when |
 | --- | --- | --- | --- |
 | T1 | One set of rules for the mempool, block templates and blocks. Every template passes the full block check, except proof of work, before a miner sees it | N1, N3, after #528 | A random test with conflicts, unmet locks, chained spends and reorganizations yields only valid templates, and a planted mismatch is caught |
-| T2 | A signature cache that can never skip a rule: successes only, keyed by scheme, public key, message and signature, with every other rule rerun when the block connects | N1, N3 | The same blocks give the same answers with the cache on or off and with 1, 2 or many threads |
+| T2 | A signature cache that can never skip a rule: successes only, keyed by scheme, public key, message and signature, with every other rule rerun when the block connects. Zebra removed a similar cache as too risky, so leave it out unless this test passes | N1, N3 | The same blocks give the same answers with the cache on or off and with 1, 2 or many threads |
 | T3 | Mempool policy document (OPEN-7 in the [peer protocol](./p2p-wire.md)): evict the lowest fee rate; a replacement pays a higher total fee plus the relay fee for its own weight | N4 | A full pool of cheap spam still admits a better payment, and a heavy, cheap child cannot block one |
 | T4 | Malformed-byte tests on the release programs as shipped, on x86-64 and ARM64. Extends #478 and #546 | N1 | Old and new builds agree on every case after a decoder change |
 | T5 | Supply check in every block (unspent coins, burned coins and unclaimed rewards equal scheduled supply), and a command that computes a digest of the coin set | N2, N3 | A planted accounting fault trips the check in the next block, and two nodes and a fresh replay give the same digest |
-| T6 | Key derivation, address format with checksum and network prefix, and recovery. Leaves room for an address salt (see section 3) | N3 | Two independent programs produce the same addresses, and a restore on a clean machine finds every coin |
-| T7 | Hostile-peer tests, including blocks submitted by miners: a damaged copy never blocks the good one. Stale, slow and lying peers run on the testnet all the time | N4 | Each one-per-key table has a named test, and honest nodes stay in step through a week of hostile traffic |
+| T6 | Key derivation, address format with checksum and network prefix, and recovery. Leaves room for a salt in each address, which is undecided | N3 | Two independent programs produce the same addresses, and a restore on a clean machine finds every coin |
+| T7 | Hostile-peer tests, including blocks submitted by miners: a damaged copy never blocks the good one. Stale, slow and lying peers run on the testnet all the time | N4 | Each table that keeps only one entry per block, transaction or peer has a named test, and honest nodes stay in step through a week of hostile traffic |
 | T8 | Incident plan that extends [`SECURITY.md`](../SECURITY.md): who announces, where, how releases are signed, how the right chain is found | None | A testnet drill has planted a chain split and fixed it |
 | T9 | RPC limits on request size, batch count, response size and concurrent calls | N3 | Each limit is tested at its value and one past it |
 | T10 | `getchainspec`: prints the genesis ID, limits, emission constants and accepted types that the validator really uses | N3 | Changing any constant fails a comparison test |
 | T11 | Work above a payment, as raw work and an equivalent number of blocks, without advice | N3 | The RPC returns both values, checked against hand-worked chains |
-| T12 | Mining that is ready and never stops: the GPU miner and pool of the launch gate (#95), and no node warning ever stops mining | N3, #95 | A testnet node mines on a tip that is several days old |
+| T12 | Mining that is ready and never stops: the GPU miner and pool of the launch gate (#95), and no node warning ever stops mining | N3, #95 | The conditions of the launch gate in section 3 are met, and a testnet node mines on a tip that is several days old |
 
 ## 3. Pre-Mainnet gates
 
@@ -78,15 +78,15 @@ After Mainnet there is no later ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §1), s
 
 | Gate | Tracking | State |
 | --- | --- | --- |
-| Mainnet emission schedule under the 21,000,000 cap | #126, #152 | `K` = 10 nominal years [decided](https://github.com/post-quantum-reserve/core/issues/126#issuecomment-7997489545) for Mainnet as well as Testnet v0. An uncapped tail is ruled out by Constitution §1.2 unless that section were amended |
+| Mainnet emission sign-off under the 21,000,000 cap | #126, #152 | `K` = 10 nominal years [decided](https://github.com/post-quantum-reserve/core/issues/126#issuecomment-7997489545) for Mainnet as well as Testnet v0. Sign-off is still open: #126 requires a review of the economics by someone who did not write it. An uncapped tail is ruled out by Constitution §1.2 unless that section were amended |
 | Mechanical Rust→Lean extraction of emission (`U128`) | #80, #113 | #113 is open with changes requested and targets the legacy schedule |
 | Kani harnesses on `core-types` | #84 (closed) | Done (#173), including the Testnet v0 emission code |
 | Coin types beyond single keys: `0x01` shared custody with optional waits, and `0x03` swap | wave 2 §7, #105 | Two flat types [decided](https://github.com/post-quantum-reserve/core/issues/105#issuecomment-7997488971). The RFC starts after #423 and #426 merge, and each type still needs its own spec, proofs and negative vectors |
-| One signature for several coins of the same key | No issue yet | Decided after Testnet v0 has run, from at least four weeks of data with the pool running, and before the single pass that re-locks the specifications for Mainnet. Omitted if the evidence is unclear |
+| One signature for several coins of the same key | #63 | Open ([proposal](https://github.com/post-quantum-reserve/core/issues/63#issuecomment-7970860721)). The maintainer chose on 2026-12-24 to decide it after Testnet v0 has run, from at least four weeks of data with the pool running, and before the re-lock in section 4. Omitted if the evidence is unclear |
 | 264-signature block verification under 500 ms, then freeze `extra_sig_weight` | #65, #85 (closed) | Differential suite (#135) and benchmark harness (#330) merged; the x86_64 and ARM64 [results table](../crates/crypto-diff/BENCHMARKS.md) is empty |
 | Header `chain_mmr_root` (+32 B) | #72 | [Omitted](https://github.com/post-quantum-reserve/core/issues/72#issuecomment-8017617136). The header stays at 144 B. Wave 2 and `ARCHITECTURE.md` still list the option and are corrected with #527 |
 | Extra `scheme_id` slots | #63, #72 | Category-5 (256-bit) signatures [omitted](https://github.com/post-quantum-reserve/core/issues/72#issuecomment-7994314719). Compact hash signatures (#63) undecided |
-| Open GPU miner with measured speeds, and an open pool without custody shown on the public testnet | #95 | [Firm launch condition](https://github.com/post-quantum-reserve/core/issues/95#issuecomment-7997490086). Kernel merged (#535), no speed claim yet; the pool is not started |
+| Open GPU miner with measured speeds, and an open pool without custody, shown on the public testnet and set up by an outside person from the documentation | #95 | [Firm launch condition](https://github.com/post-quantum-reserve/core/issues/95#issuecomment-7997490086). Kernel merged (#535), no speed claim yet; the pool is not started |
 | Open-hardware PoW reference, `GENESIS_NBITS` inputs, quantum PoW cost | #95, #132 | Research |
 | Supply soundness across blocks and reorgs (`issued_supply ≤ scheduledSupplyAfter(tip)`), plus any admitted templates. Single-block conservation is SpendSpec's, before Testnet v0 | ARCHITECTURE §8 | Not started |
 | Release-mode fuzzing of every consensus decoder | ARCHITECTURE §8 | Not started |
@@ -96,11 +96,12 @@ After Mainnet there is no later ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §1), s
 
 ## 4. Freeze, red-team window and Mainnet
 
-1. **Candidate freeze.** Generate the manifest (#253): `CONSTITUTION.md`, the wave 2 specification, RFC-001 to RFC-003, the locked Lean statements with their build closure, and consensus-only vector files, each by path and hash (Constitution §1.7).
-2. **Public testnet on the frozen rules**, from a reproducible release, so outside reviewers attack what will launch.
-3. **Red-team window and bug bounty.** Draft terms are in [`INCENTIVES.md`](../INCENTIVES.md#draft-red-team-window-and-bug-bounty) (not in effect; amounts and funding open). External implementation work stays closed through launch; what would open is red-team bounty work before Mainnet and a standing bounty after it. `T4` credit in `LEDGER.json` stays open for executable security breaks on `main`.
-4. **T_freeze.** At least 7 days before `GENESIS_TIMESTAMP`, publish the release manifest with `GENESIS_TIMESTAMP`, `R_launch` and `GENESIS_NBITS` (wave 2 §6.1).
-5. **Mainnet genesis** from the Bitcoin and drand beacon. The Bitcoin block is the first whose median time past is at or after 6 h before launch. If either source is late, the launch aborts and re-pins with 48 h notice.
+1. **Re-lock.** One pass updates and locks the specifications again with every option admitted in section 3, so that they change once.
+2. **Candidate freeze.** Generate the manifest (#253): `CONSTITUTION.md`, the wave 2 specification, RFC-001 to RFC-003, the locked Lean statements with their build closure, and consensus-only vector files, each by path and hash (Constitution §1.7).
+3. **Public testnet on the frozen rules**, from a reproducible release, so outside reviewers attack what will launch.
+4. **Red-team window and bug bounty.** Draft terms are in [`INCENTIVES.md`](../INCENTIVES.md#draft-red-team-window-and-bug-bounty) (not in effect; amounts and funding open). External implementation work stays closed through launch; what would open is red-team bounty work before Mainnet and a standing bounty after it. `T4` credit in `LEDGER.json` stays open for executable security breaks on `main`.
+5. **T_freeze.** At least 7 days before `GENESIS_TIMESTAMP`, publish the release manifest with `GENESIS_TIMESTAMP`, `R_launch` and `GENESIS_NBITS` (wave 2 §6.1).
+6. **Mainnet genesis** from the Bitcoin and drand beacon. The Bitcoin block is the first whose median time past is at or after 6 h before launch. If either source is late, the launch aborts and re-pins with 48 h notice.
 
 Open: the length of the red-team window and its restart rule. One proposal from review: at least 30–45 days on frozen rules; any consensus, wire, crypto-profile or `*Spec.lean` change regenerates the manifest and restarts the window; off-consensus P2P and RPC fixes need a 14-day soak before T_freeze.
 
@@ -112,7 +113,8 @@ Open: the length of the red-team window and its restart rule. One proposal from 
 | 2 | DomainMerkle, AsertSpec and EmissionSpec admission | Registry entries in a `spec-lock-approved` PR | `crates/node` may call them; manifest generator output |
 | 3 | #88 RFC-006 | Two counted passes and a `Learning:` line, or fold its rules into the node slices | `crates/node` |
 | 4 | `crates/node` | Confirm slices N1–N4 and who builds them | Testnet v0 |
-| 5 | Red-team window | Length, restart rule, bounty funding | Mainnet date |
+| 5 | #126, #152 | Outside review of the economics, before the freeze | Mainnet emission sign-off |
+| 6 | Red-team window | Length, restart rule, bounty funding | Mainnet date |
 
 ## 6. Not on the critical path
 
