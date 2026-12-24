@@ -101,21 +101,25 @@ fn reason(name: &str) -> SpendError {
         "outputs exceed inputs by one"
         | "burn one atom too many"
         | "first of two spends pays more than its input"
-        | "second spend pays more than its input" => OutputsExceedInputs,
+        | "second spend pays more than its input"
+        | "output of the same block pays more than it holds" => OutputsExceedInputs,
         "two burns and a payment"
         | "two burns of zero atoms"
         | "first of two spends with two burns"
-        | "second spend with two burns" => TooManyBurns,
+        | "second spend with two burns"
+        | "output of the same block into two burns" => TooManyBurns,
         "inputs above the supply cap" | "outputs above the supply cap" => SupplyCapExceeded,
         "min_spend_height one above"
         | "min_spend_height u64 max"
         | "first of two spends below its min_spend_height"
-        | "second spend below its min_spend_height" => AbsoluteLock,
+        | "second spend below its min_spend_height"
+        | "output of the same block below min_spend_height" => AbsoluteLock,
         "spend it with a one-block relative lock"
         | "min_input_age_blocks one above"
         | "min_input_age_blocks one above at u64 max"
         | "coinbase output with an unmet relative lock"
         | "min_input_age_blocks u32 max"
+        | "output from a later height"
         | "relative lock of input 0 unmet"
         | "relative lock of input 1 unmet"
         | "first of two spends with an unmet relative lock"
@@ -131,13 +135,15 @@ fn reason(name: &str) -> SpendError {
         | "input 0 of two signed by another key"
         | "input 1 of two signed by another key"
         | "first of two spends signed by another key"
-        | "second spend signed by another key" => KeyMismatch,
+        | "second spend signed by another key"
+        | "output of the same block signed by another key" => KeyMismatch,
         "signature for another input index"
         | "signature for other outputs"
         | "signature for another input amount"
         | "input 1 with the signature for input 0"
         | "first of two spends with a signature for other outputs"
-        | "second spend with a signature for other outputs" => InvalidSignature,
+        | "second spend with a signature for other outputs"
+        | "output of the same block with a signature for other outputs" => InvalidSignature,
         other => panic!("no reason for the invalid row {other}"),
     }
 }
@@ -158,7 +164,7 @@ fn spend_blocks_match_lean() {
     let parent = utxo(vectors.get("spend_utxo"));
 
     let rows = vectors.get("spend_blocks").arr();
-    assert_eq!(rows.len(), 81);
+    assert_eq!(rows.len(), 88);
     for row in rows {
         let name = row.get("name").str();
         let txs: Vec<_> = row.get("txs").arr().iter().map(transaction).collect();
