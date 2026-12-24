@@ -117,4 +117,5 @@ cargo run --release -p pq-bench
 
 - **Values:** [`CONSTITUTION.md`](./CONSTITUTION.md) · **Architecture:** [`ARCHITECTURE.md`](./ARCHITECTURE.md) · **Incentives:** [`INCENTIVES.md`](./INCENTIVES.md) · **Payout Ledger:** [`LEDGER.json`](./LEDGER.json)
 - **Contributing:** [`CONTRIBUTING.md`](./CONTRIBUTING.md) · **Security & Executable Red-Team Policy:** [`SECURITY.md`](./SECURITY.md)
+- **Mining fairness:** [`docs/mining-fairness.md`](./docs/mining-fairness.md) · **Using our names:** [`docs/names.md`](./docs/names.md)
 - **License:** Dual-licensed under [`MIT`](./LICENSE-MIT) OR [`Apache-2.0`](./LICENSE-APACHE), enforced strictly via [`deny.toml`](./deny.toml).
