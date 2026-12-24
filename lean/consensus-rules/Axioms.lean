@@ -50,7 +50,23 @@ def lockedTriples : List (Name × Name × Name) := [
   (`ConsensusRules.fork_choice_iff, `ConsensusRules.ForkChoiceIffStmt, `ConsensusRules.ChainSpec),
   (`ConsensusRules.fork_choice_agreement, `ConsensusRules.ForkChoiceAgreementStmt, `ConsensusRules.ChainSpec),
   (`ConsensusRules.fork_choice_step, `ConsensusRules.ForkChoiceStepStmt, `ConsensusRules.ChainSpec),
-  (`ConsensusRules.fork_from_ancestor, `ConsensusRules.ForkFromAncestorStmt, `ConsensusRules.ChainSpec)]
+  (`ConsensusRules.fork_from_ancestor, `ConsensusRules.ForkFromAncestorStmt, `ConsensusRules.ChainSpec),
+  (`ConsensusRules.Weight.testnet_profile, `ConsensusRules.Weight.TestnetProfileStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.compact_size, `ConsensusRules.Weight.CompactSizeStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.tx_length, `ConsensusRules.Weight.TxLengthStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.tx_measure, `ConsensusRules.Weight.TxMeasureStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.measures_eq, `ConsensusRules.Weight.MeasuresStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.block_length, `ConsensusRules.Weight.BlockLengthStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.framed_block, `ConsensusRules.Weight.FramedBlockStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.block_weight_exact, `ConsensusRules.Weight.BlockWeightExactStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.weight_valid_iff, `ConsensusRules.Weight.WeightValidIffStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.wire_bound, `ConsensusRules.Weight.WireBoundStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.sig_inputs_bound, `ConsensusRules.Weight.SigInputsBoundStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.loose_spendable_bound, `ConsensusRules.Weight.LooseSpendableBoundStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.spendable_bound, `ConsensusRules.Weight.SpendableBoundStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.spendable_overflow, `ConsensusRules.Weight.SpendableOverflowStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.boundary_shapes, `ConsensusRules.Weight.BoundaryShapesStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.boundary_blocks, `ConsensusRules.Weight.BoundaryBlocksStmt, `ConsensusRules.WeightSpec)]
 
 /-- Locked statements that are not a locked predicate applied to one locked
 definition (`AsertRangeFor asertNextTarget`), each with the reason it needs no

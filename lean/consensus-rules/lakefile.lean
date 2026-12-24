@@ -18,3 +18,7 @@ lean_exe «export-vectors» where
 @[default_target]
 lean_exe «export-chain-vectors» where
   root := `ExportChainVectors
+
+@[default_target]
+lean_exe «export-weight-vectors» where
+  root := `ExportWeightVectors

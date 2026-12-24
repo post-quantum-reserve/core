@@ -12,6 +12,7 @@ pub mod merkle;
 pub mod mersenne31;
 pub mod timestamps;
 pub mod u256;
+pub mod weight;
 
 /// 32-byte cryptographic digest.
 pub type Hash32 = [u8; 32];
