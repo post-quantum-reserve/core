@@ -1,6 +1,6 @@
 # Peer-to-peer protocol, version 1 (draft)
 
-- **Status:** Draft for Testnet v0 ([#86](https://github.com/post-quantum-reserve/core/issues/86), slice N4). [`crates/node/src/p2p`](../crates/node/src/p2p/mod.rs) implements the messages, the handshake and the rule that data must have been asked for. Sync, relay, the choice of peers and most limits of section 11 are not implemented. Pre-launch: no coin exists yet.
+- **Status:** Draft for Testnet v0 ([#86](https://github.com/post-quantum-reserve/core/issues/86), slice N4). [`crates/node/src/p2p`](../crates/node/src/p2p/mod.rs) implements the messages, the handshake, the rule that data must have been asked for, and the address table with the choice of peers (sections 10 and 10.1). Nothing connects to a peer yet: sync, relay and most limits of section 11 are not implemented. Pre-launch: no coin exists yet.
 - **Not consensus.** This document is not part of the consensus definition and is never listed in `SPEC-MANIFEST.sha256`. It may change after launch without changing the coin: a node that speaks another peer protocol, or none, is on the same chain if it applies the same consensus rules. No message, limit or time in this file can make a block valid or invalid.
 - **Precedence:** [`CONSTITUTION.md`](../CONSTITUTION.md) and the frozen specification win over this file. Today that specification is the [wave 2 specification](../rfcs/specs/wave2-tier1-consensus.md) ("wave 2" below) and the locked Lean statements.
 - **Goal:** a team that has only this file and the frozen specification can write a node that talks to ours.
@@ -331,18 +331,20 @@ A wrong `len` for a known `net` is malformed. An entry with an unknown `net` is 
 
 Rules:
 
-- `getaddr` may be sent once per connection, by the side that opened it. Any other `getaddr` is ignored. The answer is one `addr` with a random sample of at most 1,000 known addresses. A node reuses the same sample for 24 h, so that repeated requests do not map its whole table.
+- `getaddr` may be sent once per connection, by the side that opened it. Any other `getaddr` is ignored. The answer is one `addr` with a random sample of at most 1,000 known addresses, without those last seen more than 30 days ago. A node reuses the same sample for 24 h, so that repeated requests do not map its whole table. A sample with fewer than 1,000 entries may be topped up once an hour. Otherwise a node that is asked just after its start would answer with nothing for a day.
 - A node may send its own address in an `addr` with one entry. It does so at most once in 24 h per connection.
+- A node sends no `addr` to an inbound peer whose `hello` had bit 0 of `flags` clear, except as the answer to `getaddr`, because the peer may use that connection for blocks only. It drops every `addr` from a block-only peer of its own.
 - A receiver looks only at an `addr` of at most 10 entries for passing on. It passes an entry on to two other peers if the address is new to its table, or if `last_seen` is at least 20 h later than the value it holds, and if it has not passed that address on in the last 20 h (G27). Without this stopping rule, one announcement doubles at each hop until every link has used up C8.
+- For its own outbound peers a node sets `last_seen` when the connection ends, but not for block-only peers. Until then the value would show others that the two are connected.
 - `last_seen` is a claim. A receiver limits it to its own current time and never treats it as proof.
 - Addresses that cannot be public (loopback, private, link-local, multicast) are dropped on public networks.
 
 **The first peers.** A new node needs some address from outside the protocol. Decided for the first testnet: each release carries a list of *seeds*, and the operator of a node can replace it. There are no DNS seeds by default. Any list gives its maintainers influence over new nodes, and any list goes stale.
 
 - The list has at least five seeds, in different address groups (section 10.1) and run by different operators who expect to keep their addresses. Each entry holds the IP address, the port, the seed's operator and its network number (ASN). The list carries its date.
-- During its first sync, a node keeps outbound connections to listed seeds of at least three different operators. Three address groups are not enough, because one bad seed can hand out addresses in many groups. After the first sync it may replace these connections, so that seeds keep free slots.
-- For its other outbound connections, a node first picks a source at random, each with the same chance: the list, the address table (section 10.1), or a connected peer that the node chose itself and that sent it addresses. Then it picks an address from that source. An address from an inbound peer can be picked only through the table, which limits how much one group of senders can fill. Otherwise an attacker could buy chances by opening connections.
-- A node never drops the entries of its list. When no new block arrives for 30 minutes, it tries them again before any other address (section 10.1).
+- During its first sync, a node keeps outbound connections to listed seeds of at least three different operators. Three address groups are not enough, because one bad seed can hand out addresses in many groups. Until then the node leaves places free for seeds it could not reach, and connects to no other address in the address group of a seed, because anyone can rent an address next to one. After the first sync it may replace these connections, so that seeds keep free slots.
+- For its other outbound connections, a node first picks a source at random, each with the same chance: the list, the address table (section 10.1), or a connected peer that the node chose itself and that sent it addresses. Then it picks an address from that source, or another source if there is none it could connect to now. An address from an inbound peer can be picked only through the table, which limits how much one group of senders can fill. Otherwise an attacker could buy chances by opening connections.
+- A node never drops the entries of its list, not even when a handshake seems to show that a seed is the node itself, because anyone on the network path can fake that. When no new block arrives for 30 minutes, it tries them again before any other address (section 10.1).
 
 These connections are not authenticated. Someone who controls all of a node's traffic can pretend to be every seed, which is why section 10.2 has warnings.
 
@@ -353,11 +355,13 @@ These connections are not authenticated. Someone who controls all of a node's tr
 An attacker who controls all of a node's connections can hide the real chain from it. Working defaults:
 
 - Eight outbound connections that carry everything, plus two that carry only blocks (`flags` bit 0 clear) and whose addresses are never passed on.
-- Each outbound peer is in a different address group: /16 for IPv4, /32 for IPv6. **OPEN-12:** grouping by network operator (ASN) is stronger, but needs a map that somebody has to publish and update.
+- Each outbound peer is in a different address group: /16 for IPv4, /32 for IPv6. A private test network, whose nodes often share one group, may drop this rule. **OPEN-12:** grouping by network operator (ASN) is stronger, but needs a map that somebody has to publish and update.
 - The address table has separate parts for addresses only heard about and addresses that worked. The slot of an address depends on a secret key, its group and, if only heard about, the group of the peer that sent it. One source can then fill only a small part of the table. To pick from the table, a node first picks one of the two parts, each with the same chance, and then an address in it.
-- The two block-only peers are saved at shutdown and tried first at the next start.
-- When inbound slots are full, a node first protects a few peers each by recent useful blocks, recent useful transactions, lowest ping, and longest connection. It then drops the newest peer from the group with the most connections.
-- If no new block arrives for 30 minutes, the node opens one extra outbound connection and compares chains. It takes a seed that it is not connected to, or a new address if there is none. With honest mining on schedule this happens by chance about 3 times in 10 million blocks `[computed]`.
+- In our node the parts have 1,024 and 256 buckets of 64 slots, and an address has at most one slot. Senders in one address group reach at most 64 buckets of the first part, and the addresses of one group at most 8 buckets of the second. A new address replaces only one that never worked and was last seen more than 30 days ago. After three failed attempts in a row an address is forgotten, but not within 7 days of its last handshake. Attempts do not count while no other outbound peer is connected.
+- A node waits 10 minutes before it tries the same address again, and makes at most 11 attempts in 10 s.
+- The two block-only peers are saved at shutdown and tried first at the next start. One that fails is given up, unless no other outbound peer was connected.
+- When inbound slots are full, a node first protects four peers each by most recent useful block, most recent useful transaction, lowest ping, and longest connection, in this order. Among the others, it then drops the newest peer from the group with the most of them.
+- If no new block arrives for 30 minutes, the node opens one extra outbound connection and compares chains. It takes a seed that it is not connected to, or a new address if there is none. The seed may be in the address group of another outbound peer, so that hostile peers next to the seeds cannot prevent this check. With honest mining on schedule, 30 minutes without a block happen by chance about 3 times in 10 million blocks `[computed]`. If still no block arrives, the next such connection follows 10 minutes after the last one ended.
 
 ### 10.2 Warnings about a hidden chain
 
@@ -481,7 +485,7 @@ C6 and C7 do not count a `block`, `blocktxn`, `cmpctblock`, `headers` or `tx` th
 | G17 | Orphan transactions | 100 entries, 4 MiB, 5 min each | Drop the oldest |
 | G18 | Rejected `wtxid`s remembered, cleared when the best block changes | 16,384 | Forget the oldest |
 | G19 | Mempool | 256 MiB | Evict by policy (OPEN-7) |
-| G20 | Address table | 81,920 entries and 16 MiB | Replace within the same slot |
+| G20 | Address table | 81,920 entries and 16 MiB | Replace within the same slot, or drop the new one if the old one is still good (section 10.1) |
 | G21 | Stored headers that are on neither the best chain nor a sync in progress | 100,000 | Forget the branch with the least work |
 | G22 | All memory for peers, without the mempool and the header index | 320 MiB | Refuse new connections, then evict inbound peers |
 | G23 | Bytes of `tx` answers from inbound peers that did not enter the mempool | 16 MiB burst, then 256 KiB per second | Until the budget refills, request transactions only from outbound peers and from inbound address groups that used less than 1 MiB in the last hour |
@@ -491,8 +495,9 @@ C6 and C7 do not count a `block`, `blocktxn`, `cmpctblock`, `headers` or `tx` th
 | G27 | Addresses remembered as passed on, for 20 h | 100,000, of which at most 1,000 in one address group | Forget the oldest, first within a group that is over its share |
 | G28 | Block bodies on disk that wait for their parent | 1,023 blocks and 2 GiB. They use no memory | Do not request more. G7 already implies it |
 | G29 | Addresses whose budgets are remembered after they disconnect, for 1 h | 20,000 | Forget the oldest |
+| G30 | Addresses remembered from one outbound peer as a source (section 10) | 1,000 | Forget the oldest |
 
-G22 leaves room for the other memory rows at the same time: G4, G5, G8, G15, G17, G20 and G26 add up to 180 MiB, and C15, C17 and C19 to about 54 MiB for 123 peers at 32 bytes per ID, before container overhead `[computed]`.
+G22 leaves room for the other memory rows at the same time: G4, G5, G8, G15, G17, G20 and G26 add up to 180 MiB, G27 takes at most 22 MiB in our node, and C15, C17 and C19 to about 54 MiB for 123 peers at 32 bytes per ID, before container overhead `[computed]`.
 
 G25 does not count the first copy of a recent block, because new blocks have to spread. Every further copy counts. To tell them apart, a node remembers up to 20,000 pairs of recent block and address, and counts everything once that table is full. An address group is a /16 for IPv4 and a /32 for IPv6, as in section 10.1. The value of G25, about 3 MiB per second on average, is the operator's to change.
 
