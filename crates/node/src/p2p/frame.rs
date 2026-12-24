@@ -2,7 +2,7 @@
 
 use super::message::{Kind, Malformed, Message};
 use super::Violation;
-use crate::crc32c::crc32c;
+use crate::crc32c::{crc32c, Crc32c};
 use core_types::Hash32;
 use std::time::Duration;
 
@@ -80,10 +80,50 @@ pub fn encode(message: &Message, magic: [u8; 4]) -> Result<Vec<u8>, Malformed> {
     let type_code = message.kind().code();
     let length = u32::try_from(payload.len()).map_err(|_| Malformed::TooLong)?;
     let mut out = Vec::with_capacity(HEADER_BYTES + payload.len());
-    out.extend_from_slice(&magic);
-    out.extend_from_slice(&type_code.to_le_bytes());
-    out.extend_from_slice(&length.to_le_bytes());
-    out.extend_from_slice(&checksum(type_code, length, &payload).to_le_bytes());
+    out.extend_from_slice(&header(
+        magic,
+        type_code,
+        length,
+        checksum(type_code, length, &payload),
+    ));
     out.extend_from_slice(&payload);
     Ok(out)
+}
+
+fn header(magic: [u8; 4], type_code: u16, length: u32, checksum: u32) -> [u8; HEADER_BYTES] {
+    let [m0, m1, m2, m3] = magic;
+    let [t0, t1] = type_code.to_le_bytes();
+    let [l0, l1, l2, l3] = length.to_le_bytes();
+    let [c0, c1, c2, c3] = checksum.to_le_bytes();
+    [m0, m1, m2, m3, t0, t1, l0, l1, l2, l3, c0, c1, c2, c3]
+}
+
+/// Makes the header of a frame whose payload is too large to hold in memory (C19). The checksum
+/// comes before the payload, so the payload has to be read twice.
+#[derive(Debug)]
+pub struct HeaderWriter {
+    type_code: u16,
+    length: u32,
+    sum: Crc32c,
+}
+
+impl HeaderWriter {
+    pub fn new(kind: Kind, length: u32) -> Self {
+        let mut sum = Crc32c::new();
+        sum.add(&kind.code().to_le_bytes());
+        sum.add(&length.to_le_bytes());
+        HeaderWriter {
+            type_code: kind.code(),
+            length,
+            sum,
+        }
+    }
+
+    pub fn add(&mut self, part: &[u8]) {
+        self.sum.add(part);
+    }
+
+    pub fn finish(self, magic: [u8; 4]) -> [u8; HEADER_BYTES] {
+        header(magic, self.type_code, self.length, self.sum.value())
+    }
 }

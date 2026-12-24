@@ -1,9 +1,10 @@
 //! What a peer may send after the handshake (`docs/p2p-wire.md` §5).
 //!
 //! A peer answers the requests on a connection in the order they arrived. So the session keeps
-//! one queue of expected answers, and an answer must match its front.
+//! one queue of expected answers, and an answer must match its front. It also keeps the time by
+//! which each answer has to be complete (C13).
 
-use super::frame::{FrameHeader, MAX_UNKNOWN_PAYLOAD};
+use super::frame::{self, FrameHeader, MAX_UNKNOWN_PAYLOAD};
 use super::handshake::Side;
 use super::message::{GetBlock, Kind, Message, NotFound, MAX_ANNOUNCEMENT_BYTES};
 use super::Violation;
@@ -18,6 +19,8 @@ pub const MAX_BLOCKS_ASKED: usize = 16;
 pub const MAX_TXS_ASKED: usize = 16;
 /// How long a push is still accepted after `setrelay` with mode `0`.
 pub const PUSH_GRACE: Duration = Duration::from_secs(60);
+/// How long a `pong` may take once the peer owes nothing before it.
+pub const PONG_TIME: Duration = Duration::from_secs(60);
 
 /// One answer the peer owes.
 #[derive(Debug, PartialEq, Eq)]
@@ -35,6 +38,30 @@ enum Owed {
         count: usize,
     },
     Tx(Hash32),
+}
+
+/// A request that has not been answered.
+#[derive(Debug)]
+struct Request {
+    owed: Owed,
+    /// Whether the request has left, so that its time runs.
+    sent: bool,
+    /// When the answer must be complete. `None` for a `pong` with another answer before it.
+    due: Option<Duration>,
+}
+
+/// A message that [`Session::queue`] has recorded. Hand it to [`Session::sent`] when the message
+/// goes out.
+#[derive(Debug)]
+#[must_use]
+pub struct Queued(Effect);
+
+#[derive(Debug, Clone, Copy)]
+enum Effect {
+    None,
+    /// The peer owes this many more answers.
+    Requests(usize),
+    SetRelay(bool),
 }
 
 /// Whether the peer may push compact blocks.
@@ -66,14 +93,20 @@ pub enum CannotSend {
     TooManyOutstanding,
     /// The message is not allowed in this state or from this side.
     NotAllowed,
+    /// Too much waits to be sent. The peer reads too slowly.
+    QueueFull,
+    /// The connection has ended.
+    Gone,
 }
 
 /// The state of a connection after the handshake. Times are readings of one monotonic clock.
 #[derive(Debug)]
 pub struct Session {
     side: Side,
-    owed: VecDeque<Owed>,
+    owed: VecDeque<Request>,
     push: Push,
+    /// `setrelay` messages with mode `1` that are queued and have not left.
+    queued_pushes: usize,
     sent_getaddr: bool,
     got_getaddr: bool,
 }
@@ -84,14 +117,24 @@ impl Session {
             side,
             owed: VecDeque::new(),
             push: Push::Off,
+            queued_pushes: 0,
             sent_getaddr: false,
             got_getaddr: false,
         }
     }
 
-    /// Records a message this node is about to send. On an error, nothing changes and the
-    /// message must not be sent.
+    /// Records a message this node sends now. On an error, nothing changes and the message must
+    /// not be sent.
     pub fn sending(&mut self, message: &Message, now: Duration) -> Result<(), CannotSend> {
+        let queued = self.queue(message, now)?;
+        self.sent(queued, now);
+        Ok(())
+    }
+
+    /// Records a message that waits behind others. The order of these calls must be the order in
+    /// which the messages leave. On an error, nothing changes and the message must not be sent.
+    pub fn queue(&mut self, message: &Message, now: Duration) -> Result<Queued, CannotSend> {
+        let before = self.owed.len();
         match message {
             Message::Hello(_) | Message::Feature(_) | Message::Ready => {
                 return Err(CannotSend::NotAllowed)
@@ -102,44 +145,42 @@ impl Session {
                 }
                 self.sent_getaddr = true;
             }
-            Message::SetRelay(true) => {
-                // A push of the block asked for could not be told from the answer.
-                if self.owes(Owed::is_compact) {
-                    return Err(CannotSend::NotAllowed);
+            Message::SetRelay(on) => {
+                if *on {
+                    // A push of the block asked for could not be told from the answer.
+                    if self.owes(Owed::is_compact) {
+                        return Err(CannotSend::NotAllowed);
+                    }
+                    self.queued_pushes += 1;
                 }
-                self.push = Push::On;
+                return Ok(Queued(Effect::SetRelay(*on)));
             }
-            Message::SetRelay(false) => {
-                if self.push == Push::On {
-                    self.push = Push::Until(now + PUSH_GRACE);
-                }
-            }
-            Message::Ping(nonce) => self.owed.push_back(Owed::Pong(*nonce)),
+            Message::Ping(nonce) => self.ask(Owed::Pong(*nonce)),
             Message::GetHeaders(g) => {
                 self.room(Owed::is_headers, 1, 1)?;
-                self.owed.push_back(Owed::Headers {
+                self.ask(Owed::Headers {
                     request_id: g.request_id,
                     locator: g.locator.clone(),
                 });
             }
             Message::GetBlock(GetBlock::Full(ids)) => {
                 self.room(Owed::is_block, ids.len(), MAX_BLOCKS_ASKED)?;
-                self.owed.extend(ids.iter().copied().map(Owed::Block));
+                ids.iter().for_each(|id| self.ask(Owed::Block(*id)));
             }
             Message::GetBlock(GetBlock::Compact(id)) => {
                 if self.may_push(now) {
                     return Err(CannotSend::NotAllowed);
                 }
                 self.room(Owed::is_block, 1, MAX_BLOCKS_ASKED)?;
-                self.owed.push_back(Owed::Compact(*id));
+                self.ask(Owed::Compact(*id));
             }
-            Message::GetBlockTxn(g) => self.owed.push_back(Owed::BlockTxn {
+            Message::GetBlockTxn(g) => self.ask(Owed::BlockTxn {
                 block_id: g.block_id,
                 count: g.indexes.len(),
             }),
             Message::GetTx(ids) => {
                 self.room(Owed::is_tx, ids.len(), MAX_TXS_ASKED)?;
-                self.owed.extend(ids.iter().copied().map(Owed::Tx));
+                ids.iter().for_each(|id| self.ask(Owed::Tx(*id)));
             }
             Message::Pong(_)
             | Message::Addr(_)
@@ -152,7 +193,62 @@ impl Session {
             | Message::FeeFilter(_)
             | Message::NotFound(_) => {}
         }
-        Ok(())
+        Ok(Queued(match self.owed.len() - before {
+            0 => Effect::None,
+            asked => Effect::Requests(asked),
+        }))
+    }
+
+    /// Starts the clock of a queued message: it goes out now. Waiting behind a large answer to the
+    /// peer is not the peer's delay.
+    pub fn sent(&mut self, queued: Queued, now: Duration) {
+        match queued.0 {
+            Effect::None => {}
+            Effect::SetRelay(true) => {
+                self.queued_pushes -= 1;
+                self.push = Push::On;
+            }
+            Effect::SetRelay(false) => {
+                if self.push == Push::On {
+                    self.push = Push::Until(now + PUSH_GRACE);
+                }
+            }
+            Effect::Requests(asked) => {
+                let first = self.owed.iter().filter(|r| r.sent).count();
+                let set = self.owed.iter().take(first + asked);
+                let bytes = set.map(|r| r.owed.largest_answer() as u64).sum();
+                for request in self.owed.iter_mut().skip(first).take(asked) {
+                    request.sent = true;
+                    // A pong gets its time once it is the next answer.
+                    if !matches!(request.owed, Owed::Pong(_)) {
+                        request.due = Some(now + frame::deadline(bytes));
+                    }
+                }
+                self.start_pong(now);
+            }
+        }
+    }
+
+    /// The node is ready for the next frame, after it spent `own` on its own work, such as waiting
+    /// for memory. The peer gets that time back.
+    pub fn ready(&mut self, own: Duration, now: Duration) {
+        for due in self.owed.iter_mut().filter_map(|r| r.due.as_mut()) {
+            *due += own;
+        }
+        self.start_pong(now);
+    }
+
+    /// Whether an answer is late (C13, and the time for a `pong`).
+    pub fn overdue(&self, now: Duration) -> bool {
+        self.owed.iter().any(|r| r.due.is_some_and(|due| now > due))
+    }
+
+    fn start_pong(&mut self, now: Duration) {
+        if let Some(next) = self.owed.front_mut() {
+            if next.sent && next.due.is_none() {
+                next.due = Some(now + PONG_TIME);
+            }
+        }
     }
 
     /// Whether the peer may send a frame with this header, which arrived at `arrived`. Call it
@@ -163,9 +259,7 @@ impl Session {
         };
         let max = match kind {
             Kind::Hello | Kind::Feature | Kind::Ready => return Err(Violation::Unexpected),
-            Kind::Headers if !self.owed.front().is_some_and(Owed::is_headers) => {
-                MAX_ANNOUNCEMENT_BYTES
-            }
+            Kind::Headers if !self.front().is_some_and(Owed::is_headers) => MAX_ANNOUNCEMENT_BYTES,
             _ => kind.max_payload(),
         };
         // New requests join the back, so the front stays the same while the payload arrives.
@@ -209,7 +303,8 @@ impl Session {
                 self.check_front(
                     |o| matches!(o, Owed::Headers { request_id, .. } if *request_id == h.request_id),
                 )?;
-                let Some(Owed::Headers { locator, .. }) = self.owed.pop_front() else {
+                let answered = self.owed.pop_front().map(|r| r.owed);
+                let Some(Owed::Headers { locator, .. }) = answered else {
                     return Err(Violation::Unasked);
                 };
                 match h.headers.first() {
@@ -224,18 +319,20 @@ impl Session {
                 Ok(self.answered(1))
             }
             Message::CmpctBlock(c) => {
-                let id = block_id(hash, &c.header);
-                match self.check_front(|o| matches!(o, Owed::Compact(want) if *want == id)) {
-                    Ok(()) => Ok(self.answered(1)),
-                    Err(_) if self.may_push(arrived) => Ok(Received::Push),
-                    Err(e) => Err(e),
+                // The same order as in `check_frame`. A request with form 1 leaves only when the
+                // peer may no longer push, so what arrived before that is no answer to it.
+                if self.may_push(arrived) {
+                    return Ok(Received::Push);
                 }
+                let id = block_id(hash, &c.header);
+                self.check_front(|o| matches!(o, Owed::Compact(want) if *want == id))?;
+                Ok(self.answered(1))
             }
             Message::BlockTxn(b) => {
                 self.check_front(
                     |o| matches!(o, Owed::BlockTxn { block_id, .. } if *block_id == b.block_id),
                 )?;
-                match self.owed.front() {
+                match self.front() {
                     Some(Owed::BlockTxn { count, .. }) if *count == b.txs.len() => {
                         Ok(self.answered(1))
                     }
@@ -279,6 +376,9 @@ impl Session {
     }
 
     fn may_push(&self, arrived: Duration) -> bool {
+        if self.queued_pushes > 0 {
+            return true;
+        }
         match self.push {
             Push::Off => false,
             Push::On => true,
@@ -287,12 +387,24 @@ impl Session {
     }
 
     fn owes(&self, is: impl Fn(&Owed) -> bool) -> bool {
-        self.owed.iter().any(is)
+        self.owed.iter().any(|r| is(&r.owed))
+    }
+
+    fn front(&self) -> Option<&Owed> {
+        self.owed.front().map(|r| &r.owed)
+    }
+
+    fn ask(&mut self, owed: Owed) {
+        self.owed.push_back(Request {
+            owed,
+            sent: false,
+            due: None,
+        });
     }
 
     /// Whether `more` further requests stay within `max` outstanding ones.
     fn room(&self, is: impl Fn(&Owed) -> bool, more: usize, max: usize) -> Result<(), CannotSend> {
-        let outstanding = self.owed.iter().filter(|o| is(o)).count();
+        let outstanding = self.owed.iter().filter(|r| is(&r.owed)).count();
         if outstanding + more <= max {
             Ok(())
         } else {
@@ -302,7 +414,7 @@ impl Session {
 
     /// Whether the oldest request is the one that `is` describes.
     fn check_front(&self, is: impl Fn(&Owed) -> bool) -> Result<(), Violation> {
-        match self.owed.front() {
+        match self.front() {
             Some(front) if is(front) => Ok(()),
             _ if self.owes(is) => Err(Violation::OutOfOrder),
             _ => Err(Violation::Unasked),
@@ -327,7 +439,7 @@ impl Session {
                 .iter()
                 .take(count)
                 .enumerate()
-                .all(|(i, o)| is(i, o));
+                .all(|(i, r)| is(i, &r.owed));
         if in_order {
             Ok(self.answered(count))
         } else if self.owes(|o| (0..count).any(|i| is(i, o))) {
@@ -339,6 +451,19 @@ impl Session {
 }
 
 impl Owed {
+    /// Payload bytes of the largest answer (C13).
+    fn largest_answer(&self) -> usize {
+        match self {
+            Owed::Pong(_) => Kind::Pong,
+            Owed::Headers { .. } => Kind::Headers,
+            // A compact block may be answered with a full one.
+            Owed::Block(_) | Owed::Compact(_) => Kind::Block,
+            Owed::BlockTxn { .. } => Kind::BlockTxn,
+            Owed::Tx(_) => Kind::Tx,
+        }
+        .max_payload()
+    }
+
     fn is_headers(&self) -> bool {
         matches!(self, Owed::Headers { .. })
     }
