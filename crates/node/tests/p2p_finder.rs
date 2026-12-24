@@ -1875,6 +1875,7 @@ fn inbound(id: u64, group: u32) -> InboundPeer {
         id: PeerId(id),
         group: Group::of(v4(group, 1).ip()),
         crowding: 1,
+        arrived: Duration::from_secs(1_000 + id),
         connected: Duration::from_secs(1_000 + id),
         lowest_ping: None,
         last_block: None,
@@ -1915,7 +1916,7 @@ fn new_peers_compete_with_each_other() {
     peers.extend((last - 31..last).map(|id| inbound(id, id as u32)));
     let mut newcomer = inbound(last, last as u32);
     assert_eq!(evict_inbound(&newcomer, &peers), Some(PeerId(8)));
-    // The oldest new one goes if all are equal, in whatever order they are.
+    // One more, and the oldest new one goes, in whatever order they are.
     peers.push(inbound(last - 32, 5));
     let goes = |newcomer: &InboundPeer, peers: &[InboundPeer]| {
         let mut turned = peers.to_vec();
@@ -1925,20 +1926,28 @@ fn new_peers_compete_with_each_other() {
         goes
     };
     assert_eq!(goes(&newcomer, &peers), Some(PeerId(last - 32)));
-    // It is in its 33rd second. A crowding of 12 in the third second is more, one of 11 is not.
+    // It is in its 33rd second. A crowding of 12 in the third second is more, one of 11 only as much,
+    // and of equals the last to come goes.
     let at = |peers: &[InboundPeer], id| peers.iter().position(|p| p.id == PeerId(id)).unwrap();
-    let third = at(&peers, last - 2);
-    peers[third].crowding = 11;
+    let other = at(&peers, last - 2);
+    peers[other].crowding = 10;
     assert_eq!(goes(&newcomer, &peers), Some(PeerId(last - 32)));
-    peers[third].crowding = 12;
+    peers[other].crowding = 11;
     assert_eq!(goes(&newcomer, &peers), Some(PeerId(last - 2)));
-    // The newcomer itself is refused if it has the most.
-    newcomer.crowding = 36;
+    // The newcomer itself is refused if it has as much.
+    newcomer.crowding = 32;
     assert_eq!(goes(&newcomer, &peers), Some(PeerId(last - 2)));
-    newcomer.crowding = 37;
+    newcomer.crowding = 33;
     assert_eq!(goes(&newcomer, &peers), None);
-    // After exactly a minute a peer is no longer new, and nobody new has to go.
     newcomer.crowding = 1;
+    // What counts is when it came, not when its handshake ended.
+    peers[other].crowding = 1;
+    peers[other].arrived -= Duration::from_secs(29);
+    assert_eq!(goes(&newcomer, &peers), Some(PeerId(last - 32)));
+    peers[other].arrived -= Duration::from_secs(1);
+    assert_eq!(goes(&newcomer, &peers), Some(PeerId(last - 2)));
+    peers[other].arrived = peers[other].connected;
+    // A minute after its handshake a peer is no longer new, and nobody new has to go.
     let oldest = at(&peers, last - 32);
     peers[oldest].connected = newcomer.connected - Duration::from_secs(60);
     assert_eq!(goes(&newcomer, &peers), Some(PeerId(8)));

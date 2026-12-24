@@ -796,6 +796,7 @@ fn inbound_places() {
                 id: PeerId(0),
                 group: node::p2p::peers::Group::V4([0; 2]),
                 crowding: 1,
+                arrived: Duration::ZERO,
                 connected: Duration::ZERO,
                 lowest_ping: None,
                 last_block: None,

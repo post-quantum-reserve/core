@@ -415,7 +415,7 @@ Only one of the suspects leaves, because the proof can be forged: a hostile seed
 
 Each time, the attacker loses a place to an honest peer. So one who hides blocks, or delays them by 5 minutes or more, holds all ten places for only 1% to 2% of the time. If seeds drop lasting connections it is about 40%, but the node is then only 3.4 minutes behind on average. Before these rules, one old block every 29 minutes was enough to keep a node behind for days.
 
-**What it does not stop.** An attacker who holds each block back for less than 2 minutes, about the time between two blocks, is never found out and keeps all ten places. The node is then 0.7 minutes behind on average. If all seeds are hostile, no check helps, and only the warnings below are left. An attacker with thousands of addresses can also keep seeds out of reach (section 11.3). Nodes that worked before then answer the checks. If hostile peers prepare for that and leave after 2 minutes each for the first 4 days, many of those nodes are theirs, and the node is more than 10 minutes behind for 2.6% of the time instead of 0.5% `[estimate]`. A hostile seed that is asked can tell the others that the next check is at least 10 minutes away. Whoever can watch the network traffic of the node sees every check, and can pass the blocks on in time. Someone who holds nearly all inbound places of a seed sees that a node has connected to it, but not which one. That helps only in a network of a few nodes.
+**What it does not stop.** An attacker who holds each block back for less than 2 minutes, about the time between two blocks, is never found out and keeps all ten places. The node is then 0.7 minutes behind on average. If all seeds are hostile, no check helps, and only the warnings below are left. An attacker with thousands of addresses can also keep seeds out of reach for part of the time, and with more than 20,000 all the time (section 11.3). Nodes that worked before then answer the checks. If hostile peers prepare for that and leave after 2 minutes each for the first 4 days, many of those nodes are theirs, and the node is more than 10 minutes behind for 2.6% of the time instead of 0.5% `[estimate]`. A hostile seed that is asked can tell the others that the next check is at least 10 minutes away. Whoever can watch the network traffic of the node sees every check, and can pass the blocks on in time. Someone who holds nearly all inbound places of a seed sees that a node has connected to it, but not which one. That helps only in a network of a few nodes.
 
 **What it costs.** With 10,000 nodes and five seeds, each seed gets a check about every 2 s, or six times as many if all nodes have found hidden blocks. If no block arrives anywhere for 30 minutes, it gets about 17 per second for 2 minutes `[computed]`. A check is a handshake and one `getheaders`. Each seed sees the address of each node about once in five hours. The testnet should measure how long honest connections last and how full the seeds are, because the model only assumes both.
 
@@ -585,42 +585,55 @@ Bodies for blocks are stored on disk only for chains with more work than the bes
 
 ### 11.3 Who goes when many come at once
 
-A handshake takes one round trip after the connection is open. A new node, or a check for hidden blocks (section 10.1), needs two more for its questions. All that takes about a second, and a flood of connections must not use up all places in that time. So one rule decides who loses a place for a handshake (G3), or a place for a peer in its first minute (section 10.1). There are 32 of each.
+A handshake takes one round trip after the connection is open. The first questions of a new node, or of a check for hidden blocks (section 10.1), arrive with the end of the handshake, and each further one takes another round trip. All that is over in less than a second for most nodes, and a flood of connections must not use up all places in that time. So one rule decides who loses a place for a handshake (G3), or a place for a peer in its first minute (section 10.1). There are 32 of each.
 
-**Rule.** If there is one newcomer more than places, the one with the highest *crowding* times *time* goes. That can be the one that has just come. Between equals, the oldest goes.
+**Rule.** If there is one newcomer more than places, the one with the highest *crowding* times *time* goes. That can be the one that has just come. Between equals, the last to come goes.
 
-- *Time* is how many seconds it has held its place, the current one included. For a peer, it starts at the end of the handshake.
-- *Crowding* is fixed when the connection arrives. It is the product of three numbers, each rounded to a whole one and at least 1:
+- *Time* is how many seconds ago the connection came, the current second included. The end of the handshake does not start it again.
+- *Crowding* is fixed when the connection comes. It is the product of three numbers, each rounded to a whole one and at least 1:
   - the connections of its address, this one included. As in C6, an address is one IPv4 address or one IPv6 /64;
   - the addresses of its site, which is an IPv4 /24 or an IPv6 /48. One customer can usually get that much;
-  - a tenth of the sites of its address group, because many honest nodes are in the groups of a few large hosters.
+  - a hundredth of the sites of its address group, because many honest nodes are in the groups of a few large hosters.
 - All three counts halve every 10 minutes. An address counts in its site only once, however often it comes: as 1 when it comes, and as a half 10 minutes after the last time. A site counts in its group in the same way.
 
-So an address that comes every 16 minutes has a crowding of 1, if it is alone in its site and has fewer than 15 sites in its group.
+So an address that comes every 16 minutes has a crowding of 1, if it is alone in its site and has fewer than 149 other sites in its group. In its first second it keeps its place against everyone who comes later.
 
-**Why both.**
+**Why this way.**
 
 - With crowding alone, someone who comes once from each of a few hundred addresses would beat everybody from a busy group, and could keep all places until C4 ends the handshakes.
 - With time alone, everybody would lose the place as soon as a flood has filled the places once.
+- If the first to come went between equals, 33 new addresses would push out any honest node. An attacker knows when to use them: they hold all places from one address, and one of those connections is closed when somebody else comes.
+- If the time started again after the handshake, an attacker could fill the places for new peers while an honest node is still busy with its handshake.
 - More places alone do not help. A node would need as many as an attacker opens in a second, and after the handshake each can take about 1 MiB.
 
 Earlier drafts closed the oldest handshake of the largest group, and had 16 places. Then 100 silent connections per second from 20 groups kept out every node that was 200 ms away. If G1 was full, the newest peer went for each new one, so a single address with 5 handshakes per second was enough `[measured]` ([#604](https://github.com/post-quantum-reserve/core/issues/604)).
 
-**What this buys.** With real sockets and 112 honest peers connected, 10 of 10 honest nodes that were 200 ms away got their answer while an attacker with 40 addresses in as many groups opened 10,000 silent connections per second, or finished 3,000 handshakes per second `[measured]`. In a model, the attacker has one address in each of many groups, and chooses the speed and whether to finish the handshakes, whatever is worst for the honest nodes. Those are 300 ms away. This share of their visits works (`crates/node/tests/p2p_flood.rs`) `[estimate]`:
+**What an attack costs.** An address that has rested for 16 minutes can close one place for one second. So 32 of them close a node for a second, and *n* of them for *n* / 30,720 of the time. The attacker chooses when. More than 20,000 always suffice, because G29 remembers no more `[computed]`.
 
-| Where the honest nodes are | 1,000 addresses | 2,000 | 3,000 | 5,000 | 10,000 | 15,000 | 30,000 |
+In a model, the attacker has one address in each of many groups. They use whatever plan is worst for the honest nodes: a steady flood, waves, or waiting until an honest node comes, each with silent connections or with whole handshakes. Honest nodes are 300 ms away and need three round trips. This share of their visits works (`crates/node/tests/p2p_flood.rs`) `[estimate]`:
+
+| Where the honest nodes are | 300 addresses | 1,000 | 2,000 | 5,000 | 10,000 | 15,000 | 30,000 |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Each alone in its group | 100% | 100% | 100% | 100% | 100% | 100% | 0% |
-| In one group, 30 visits in 10 minutes | 100% | 100% | 100% | 100% | 48% | 0% | 0% |
-| In one group, 100 visits in 10 minutes | 100% | 21% | 15% | 0% | 0% | 0% | 0% |
-| In one group, where the attacker has a whole /24 | 100% | 100% | 100% | 100% | 100% | 100% | 0% |
-| In one group, where the attacker has addresses in 100 sites | 100% | 100% | 100% | 0% | 0% | 0% | 0% |
+| Each alone in its group | 100% | 98% | 96% | 83% | 69% | 52% | 0% |
+| In one group, 30 visits in 10 minutes | 100% | 98% | 94% | 86% | 72% | 56% | 0% |
+| In one group, 100 visits in 10 minutes | 99% | 96% | 90% | 35% | 19% | 19% | 0% |
+| In one group, where the attacker has a whole /24 | 100% | 98% | 95% | 85% | 68% | 54% | 0% |
+| In one group, where the attacker has addresses in 100 sites | 100% | 98% | 96% | 83% | 68% | 54% | 0% |
 
-With 5,000 addresses in only 20 groups, one in each of 250 sites or 250 in one site, the attacker keeps out none of them. More than 20,000 addresses are always enough, because G29 remembers no more. A flood of new addresses from one IPv6 /48 does not make the node forget the others, because G29 forgets those of the largest group first.
+So most rows are as good as the rule allows. The third is worse, because 100 visits in 10 minutes from as many sites are enough for a crowding of 2. With 5,000 addresses in only 20 groups, the attacker does no better: 73% to 96% of the visits work if these are in 250 sites of each group, and all if they are in one site of each.
+
+With real sockets and 112 honest peers connected, an attacker with 40 addresses in as many groups opened 10,000 silent connections per second, or finished 3,000 handshakes per second. All 10 honest nodes that were 200 ms away got their answer. Another attacker waited for honest nodes and then finished 33 handshakes at once from new addresses, up to three times for each visit. 29 of 30 honest nodes got their answer. The last one came half a second after the attacker had used 33 addresses for another reason `[measured]`.
+
+A flood of new addresses from one IPv6 /48 does not make the node forget the others, because G29 forgets those of the largest group first.
 
 If everybody is honest, these limits do not act. In the hardest case of section 10.1, 17 nodes per second visit a full seed for 2 minutes, a tenth of them from one group, and all get their answer. With 16 places for new peers, 5% would not `[estimate]`.
 
-**What it does not stop.** Someone with more addresses than in the table, or with enough traffic to fill the line or the processor of the seed. Someone who has many addresses in the site of an honest node, or shares its address, such as a VPN exit, can keep out that node with fewer. A peer also cannot count on its whole first minute: an attacker with *n* addresses, up to 20,000, can push it out after about 30,000 / *n* seconds `[computed]`, and earlier if it is in a busy group.
+**What it does not stop.**
+
+- Someone with as many addresses as above, or with enough traffic to fill the line or the processor of the seed.
+- Whoever stays for longer than a second can be pushed out at any time with 33 addresses that have rested, until its first minute as a peer is over. So during an attack a seed answers questions, but hardly anybody gets a lasting place there. That also hits a node that needs more than a second for its questions, because it is far away or a packet was lost.
+- A node with a crowding of 2 or more can be pushed out in the same way in its first second. That is one whose address or site was used by somebody else in the last 10 minutes, such as a VPN exit, or an attacker in the same /24.
+- A single address can take the places of 32 lasting peers of a full node, with 32 handshakes. After that, only peers that share their address group with others go, as section 10.1 says, and only for peers from many groups that stay for a minute.
 
 ## 12. How a new node joins
 

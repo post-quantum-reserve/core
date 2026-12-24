@@ -883,7 +883,7 @@ pub fn evict_inbound(newcomer: &InboundPeer, peers: &[InboundPeer]) -> Option<Pe
         let new = new.iter().map(|p| Newcomer {
             id: p.id,
             crowding: p.crowding,
-            since: p.connected,
+            arrived: p.arrived,
         });
         return most_served(new, now).filter(|id| *id != newcomer.id);
     }

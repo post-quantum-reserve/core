@@ -975,6 +975,7 @@ fn inbound_peer(link: &Link, connected: Duration, standing: &Standing) -> Inboun
         id: link.id,
         group: Group::of(link.address.ip()),
         crowding: link.crowding,
+        arrived: link.opened,
         connected,
         lowest_ping: standing.lowest_ping,
         last_block: standing.last_block,
@@ -1006,7 +1007,7 @@ fn crowded_handshake(links: &BTreeMap<PeerId, Arc<Link>>, now: Duration) -> Opti
     let newcomers = unfinished.iter().map(|l| Newcomer {
         id: l.id,
         crowding: l.crowding,
-        since: l.opened,
+        arrived: l.opened,
     });
     let link = links.get(&most_served(newcomers, now)?)?;
     lock(&link.standing).dropped = true;
@@ -1066,7 +1067,7 @@ mod tests {
         let now = Duration::from_secs(100);
         let crowd = |links: &BTreeMap<_, _>| crowded_handshake(links, now).map(|l| l.id.0);
         // The IDs run against the ages, so that only the age can decide. The oldest is 31.
-        let mut links: BTreeMap<_, _> = (0..32).map(|n| link(n, 90 - n, 1)).collect();
+        let mut links: BTreeMap<_, _> = (0..32).map(|n| link(n, 90 - 2 * n, 1)).collect();
         // Outbound and finished ones do not count, however much they have had.
         let (id, outbound) = link(100, 0, 1_000);
         let mut outbound = Arc::into_inner(outbound).unwrap();
@@ -1182,7 +1183,18 @@ mod tests {
     }
 
     impl Flooded {
-        fn new() -> Self {
+        /// All places are taken by peers from groups of their own, which are not new any more.
+        fn full() -> (Self, Vec<TcpStream>) {
+            let seed = Self::empty();
+            let lasting = (0..MAX_INBOUND)
+                .map(|n| seed.shakes([100 + n as u8, 0, 0, 1]))
+                .collect();
+            assert_eq!(seed.network.connections(), MAX_INBOUND);
+            seed.passes(START);
+            (seed, lasting)
+        }
+
+        fn empty() -> Self {
             let config = Config {
                 genesis_id: GENESIS,
                 services: 0,
@@ -1246,28 +1258,65 @@ mod tests {
             panic!("still waiting");
         }
 
+        /// A hostile connection. It says nothing, or finishes the handshake.
+        fn attacks(&mut self, ip: [u8; 4], finishes: bool) {
+            let peer = if finishes {
+                self.shakes(ip)
+            } else {
+                self.arrives(ip)
+            };
+            self.until(|link| !lock(&link.standing).dropped);
+            self.hostile.push_back(peer);
+            // More than the seed has places for, so that none is free again too early.
+            if self.hostile.len() > 300 {
+                self.hostile.pop_front();
+            }
+        }
+
         /// A thousand hostile connections a second for this long, from 40 addresses in as many
-        /// groups, which is more groups than there are places for handshakes. They say nothing, or
-        /// finish the handshake.
+        /// groups, which is more groups than there are places for handshakes.
         fn flood(&mut self, milliseconds: u32, finishes: bool) {
             for _ in 0..milliseconds {
                 self.passes(Duration::from_millis(1));
-                let ip = [20 + (self.came % 40) as u8, 0, 0, 1];
+                self.attacks([20 + (self.came % 40) as u8, 0, 0, 1], finishes);
                 self.came += 1;
-                let peer = if finishes {
-                    self.shakes(ip)
-                } else {
-                    self.arrives(ip)
-                };
-                self.until(|link| !lock(&link.standing).dropped);
-                self.hostile.push_back(peer);
-                // More than the seed has places for, so that none is free again too early.
-                if self.hostile.len() > 200 {
-                    self.hostile.pop_front();
-                }
             }
         }
+
+        /// One hostile connection more than there are places, from addresses that never came before,
+        /// each in its own group.
+        fn fresh(&mut self, finishes: bool) {
+            for _ in 0..=MAX_HANDSHAKES {
+                let [.., a, b] = self.came.to_be_bytes();
+                self.attacks([20 + a, b, 0, 1], finishes);
+                self.came += 1;
+            }
+        }
+
+        /// An honest node finishes its handshake and gets an answer. `hostile` happens once before
+        /// each of its two next steps, while its messages are on their way.
+        fn visit(&mut self, ip: [u8; 4], mut hostile: impl FnMut(&mut Self)) {
+            let mut honest = self.arrives(ip);
+            let first = frames(&[Message::Hello(hello(2))]);
+            honest.write_all(&first).unwrap();
+            assert!(matches!(next(&mut honest).unwrap(), Message::Hello(_)));
+            assert_eq!(next(&mut honest).unwrap(), Message::Ready);
+            hostile(self);
+            honest.write_all(&frames(&[Message::Ready])).unwrap();
+            self.settles(ip);
+            hostile(self);
+            let ask = Message::GetHeaders(GetHeaders {
+                request_id: 1,
+                locator: vec![GENESIS],
+                stop_id: [0; 32],
+            });
+            honest.write_all(&frames(&[ask])).unwrap();
+            let answer = next(&mut honest).unwrap();
+            assert!(matches!(answer, Message::Headers(_)), "{answer:?}");
+        }
     }
+
+    const START: Duration = Duration::from_secs(120);
 
     fn frames(messages: &[Message]) -> Vec<u8> {
         let frames = messages.iter().map(|m| encode(m, magic(&GENESIS)).unwrap());
@@ -1290,36 +1339,16 @@ mod tests {
     #[test]
     fn a_flood_leaves_room_for_honest_nodes() {
         for finishes in [false, true] {
-            let mut seed = Flooded::new();
-            let lasting: Vec<_> = (0..MAX_INBOUND)
-                .map(|n| seed.shakes([100 + n as u8, 0, 0, 1]))
-                .collect();
-            assert_eq!(seed.network.connections(), MAX_INBOUND);
-            let start = Duration::from_secs(120);
-            seed.passes(start);
+            let (mut seed, lasting) = Flooded::full();
+            // For a second, addresses that come for the first time keep all places.
+            seed.flood(40, finishes);
+            seed.passes(Duration::from_secs(1));
             seed.flood(300, finishes);
             for n in 0..3 {
-                let ip = [70 + n, 0, 0, 1];
-                let mut honest = seed.arrives(ip);
-                let first = frames(&[Message::Hello(hello(2))]);
-                honest.write_all(&first).unwrap();
-                assert!(matches!(next(&mut honest).unwrap(), Message::Hello(_)));
-                assert_eq!(next(&mut honest).unwrap(), Message::Ready);
-                seed.flood(200, finishes);
-                honest.write_all(&frames(&[Message::Ready])).unwrap();
-                seed.settles(ip);
-                seed.flood(200, finishes);
-                let ask = Message::GetHeaders(GetHeaders {
-                    request_id: 1,
-                    locator: vec![GENESIS],
-                    stop_id: [0; 32],
-                });
-                honest.write_all(&frames(&[ask])).unwrap();
-                let answer = next(&mut honest).unwrap();
-                assert!(matches!(answer, Message::Headers(_)), "{answer:?}");
+                seed.visit([70 + n, 0, 0, 1], |seed| seed.flood(200, finishes));
             }
             // A new peer took the place of a lasting one only while fewer than 32 were new.
-            let is_lasting = |l: &&Arc<Link>| l.opened < start;
+            let is_lasting = |l: &&Arc<Link>| l.opened < START;
             let table = lock(&seed.network.shared.table);
             let kept = table.links.values().filter(is_lasting).count();
             drop(table);
@@ -1331,6 +1360,27 @@ mod tests {
             let addresses = MAX_INBOUND + 40 + 3;
             let table = lock(&seed.network.shared.table);
             assert_eq!(table.ledger.remembered(), addresses);
+        }
+    }
+
+    /// An attacker who holds all places for new connections notices when an honest node takes one.
+    /// Then they come from as many new addresses as there are places, and one more. The honest node
+    /// was there first, so it stays.
+    #[test]
+    fn who_waits_for_honest_nodes_cannot_push_them_out() {
+        for finishes in [false, true] {
+            let (mut seed, _lasting) = Flooded::full();
+            for n in 0..3 {
+                for _ in 0..MAX_HANDSHAKES {
+                    seed.attacks([19, 0, 0, 1], finishes);
+                }
+                seed.passes(Duration::from_secs(1));
+                seed.visit([10 + n, 0, 0, 1], |seed| {
+                    seed.passes(Duration::from_millis(40));
+                    seed.fresh(finishes);
+                    seed.passes(Duration::from_millis(160));
+                });
+            }
         }
     }
 }

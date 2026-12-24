@@ -2,7 +2,6 @@
 //! (`docs/p2p-wire.md` §§10.1 and 11). Times are readings of one monotonic clock.
 
 use core_types::chainwork::ChainWork;
-use std::cmp::Reverse;
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -80,6 +79,8 @@ pub struct InboundPeer {
     pub group: Group,
     /// See [`Newcomer::crowding`].
     pub crowding: u64,
+    /// When the connection came.
+    pub arrived: Duration,
     /// When the handshake ended.
     pub connected: Duration,
     /// Shortest time from a `ping` to its `pong`.
@@ -97,20 +98,22 @@ pub struct Newcomer {
     /// How many others came lately from where it comes from, when it arrived
     /// ([`super::budget::Ledger::crowding`]).
     pub crowding: u64,
-    /// Since when it has held its place.
-    pub since: Duration,
+    /// When it came. The end of the handshake changes nothing, else somebody could wait with it
+    /// until an honest node comes.
+    pub arrived: Duration,
 }
 
 /// Which newcomer goes when there is one too many (§11.3): the one with the highest crowding times
-/// the seconds it has held its place, the current one included. Between equals, the oldest.
+/// the seconds since it came, the current one included. Between equals, the last to come.
 ///
-/// Neither would do alone. Without the time, somebody who has come once from each of a few hundred
-/// addresses could hold all places against everyone from a busy network. Without the crowding,
-/// nobody could stay longer than a flood takes to fill the places once.
+/// Without the time, somebody who has come once from each of a few hundred addresses could hold all
+/// places against everyone from a busy network. Without the crowding, nobody could stay longer than
+/// a flood takes to fill the places once. If the first of equals went, an attacker could wait until
+/// an honest node comes, and push it out with as many new addresses as there are places.
 pub fn most_served(newcomers: impl Iterator<Item = Newcomer>, now: Duration) -> Option<PeerId> {
     let served = |n: &Newcomer| {
-        let seconds = now.saturating_sub(n.since).as_secs() + 1;
-        (n.crowding.saturating_mul(seconds), Reverse((n.since, n.id)))
+        let seconds = now.saturating_sub(n.arrived).as_secs() + 1;
+        (n.crowding.saturating_mul(seconds), n.arrived, n.id)
     };
     newcomers.max_by_key(served).map(|n| n.id)
 }
@@ -135,10 +138,10 @@ mod tests {
             let list = list
                 .iter()
                 .enumerate()
-                .map(|(id, (crowding, since))| Newcomer {
+                .map(|(id, (crowding, arrived))| Newcomer {
                     id: PeerId(id as u64),
                     crowding: *crowding,
-                    since: Duration::from_millis(*since),
+                    arrived: Duration::from_millis(*arrived),
                 });
             most_served(list, Duration::from_secs(10)).map(|id| id.0)
         };
@@ -146,13 +149,14 @@ mod tests {
         // 10 s ago is the 11th second, and 2 times 6 is more than that.
         assert_eq!(goes(&[(1, 0), (2, 5_000), (3, 7_500)]), Some(1));
         assert_eq!(goes(&[(1, 0), (2, 5_001), (3, 7_500)]), Some(0));
-        // 5 times 2 is the same as 1 times 10. The older one goes, wherever it stands.
-        assert_eq!(goes(&[(5, 8_500), (1, 500)]), Some(1));
-        assert_eq!(goes(&[(1, 500), (5, 8_500)]), Some(0));
+        // 5 times 2 is the same as 1 times 10. The last to come goes, wherever it stands.
+        assert_eq!(goes(&[(5, 8_500), (1, 500)]), Some(0));
+        assert_eq!(goes(&[(1, 500), (5, 8_500)]), Some(1));
         // One that has just come is not safe.
-        assert_eq!(goes(&[(1, 9_500), (2, 10_000)]), Some(1));
-        // It came at the same time, so the lower ID is the older.
-        assert_eq!(goes(&[(1, 9_500), (1, 9_500)]), Some(0));
+        assert_eq!(goes(&[(1, 9_001), (1, 10_000)]), Some(1));
+        assert_eq!(goes(&[(1, 9_000), (1, 10_000)]), Some(0));
+        // They came at the same time, so the higher ID is the later one.
+        assert_eq!(goes(&[(1, 9_500), (1, 9_500)]), Some(1));
         assert_eq!(goes(&[(1, 0), (u64::MAX, 0)]), Some(1));
     }
 }

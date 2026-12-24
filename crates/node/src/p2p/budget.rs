@@ -15,7 +15,7 @@ pub const REMEMBERED_FOR: Duration = Duration::from_secs(3_600);
 pub const HALF_LIFE: Duration = Duration::from_secs(600);
 /// Sites of one address group that count as one (§11.3). Many honest nodes are in the groups of a
 /// few large hosters, but seldom several in one site.
-pub const SITES: u64 = 10;
+pub const SITES: u64 = 100;
 
 /// Parts of one token, chosen so that one token per 10 s is one part per nanosecond.
 const TOKEN: i128 = 10_000_000_000;
@@ -348,8 +348,8 @@ impl Ledger {
     }
 
     /// How crowded the place is that this address comes from (§11.3): its connections lately, times
-    /// the addresses of its site, times a tenth of the sites of its group. Each factor is rounded,
-    /// and at least 1.
+    /// the addresses of its site, times a hundredth of the sites of its group. Each factor is
+    /// rounded, and at least 1.
     pub fn crowding(&self, ip: IpAddr, now: Duration) -> u64 {
         let payer = Payer::of(ip);
         let own = self.accounts.get(&payer).map(|a| a.recent);

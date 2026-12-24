@@ -404,6 +404,7 @@ mod tests {
             id: PeerId(0),
             group: Group::V4([0; 2]),
             crowding: 1,
+            arrived: Duration::ZERO,
             connected: Duration::ZERO,
             lowest_ping: None,
             last_block: None,

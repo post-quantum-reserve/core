@@ -778,8 +778,7 @@ type Name = fn(u32) -> String;
 const SITE: [Name; 2] = [|n| format!("9.9.9.{n}"), |n| format!("2001:db8:1:{n:x}::1")];
 const GROUP: [Name; 2] = [|n| format!("9.9.{n}.9"), |n| format!("2001:db8:{n:x}::1")];
 
-/// Each address in a site counts. In a group, up to 14 sites are normal: 1.4 times ten is rounded
-/// to 1.
+/// Each address in a site counts. In a group, up to 149 sites are normal: 1.49 is rounded to 1.
 #[test]
 fn addresses_of_one_network_crowd_it() {
     let at_once = |name: Name, count| come(&mut Ledger::default(), (1..=count).map(name), s(0));
@@ -789,25 +788,32 @@ fn addresses_of_one_network_crowd_it() {
         }
     }
     for name in GROUP {
-        for (count, crowding) in [(1, 1), (14, 1), (15, 2), (24, 2), (25, 3), (100, 10)] {
+        for (count, crowding) in [(1, 1), (149, 1), (150, 2), (249, 2), (250, 3)] {
             assert_eq!(at_once(name, count), crowding, "{count} like {}", name(1));
         }
     }
-    for (name, unit) in SITE
-        .map(|n| (n, 1))
-        .into_iter()
-        .chain(GROUP.map(|n| (n, 10)))
-    {
-        // 98 fade to 49 in ten minutes, and one more makes 50.
-        let mut ledger = Ledger::default();
-        come(&mut ledger, (1..=98).map(name), s(0));
-        assert_eq!(come(&mut ledger, [name(200)], s(600)), 50 / unit);
-        // Those who come all the time count as much as at their first time.
-        let mut ledger = Ledger::default();
-        for minute in 0..60 {
-            come(&mut ledger, (1..=19).map(name), s(60 * minute));
+    // 98 addresses fade to 49 in ten minutes, and one more makes 50. 250 sites fade to 177 in five
+    // minutes and to 125 in ten.
+    for (names, count, seconds, crowding) in [
+        (SITE, 98, 600, 50),
+        (GROUP, 250, 300, 2),
+        (GROUP, 250, 600, 1),
+    ] {
+        for name in names {
+            let mut ledger = Ledger::default();
+            come(&mut ledger, (1..=count).map(name), s(0));
+            assert_eq!(come(&mut ledger, [name(251)], s(seconds)), crowding);
         }
-        assert_eq!(come(&mut ledger, [name(200)], s(60 * 59)), 20 / unit);
+    }
+    // Those who come all the time count as much as at their first time.
+    for (names, count, crowding) in [(SITE, 19, 20), (GROUP, 148, 1), (GROUP, 149, 2)] {
+        for name in names {
+            let mut ledger = Ledger::default();
+            for minute in 0..60 {
+                come(&mut ledger, (1..=count).map(name), s(60 * minute));
+            }
+            assert_eq!(come(&mut ledger, [name(200)], s(60 * 59)), crowding);
+        }
     }
     // Neighbours outside do not notice how many addresses are in a site, or sites in a group.
     for (inside, outside) in [
@@ -820,12 +826,12 @@ fn addresses_of_one_network_crowd_it() {
         come(&mut ledger, (1..=250).map(inside), s(0));
         assert_eq!(come(&mut ledger, [outside.to_string()], s(0)), 1);
     }
-    // All three together: the third connection, 20 addresses in the site, 30 sites in the group.
+    // All three together: the third connection, 20 addresses in the site, 200 sites in the group.
     let mut ledger = Ledger::default();
     come(&mut ledger, (1..=20).map(SITE[0]), s(0));
-    come(&mut ledger, (10..39).map(GROUP[0]), s(0));
+    come(&mut ledger, (10..209).map(GROUP[0]), s(0));
     let last = ["9.9.9.1", "9.9.9.1"].map(String::from);
-    assert_eq!(come(&mut ledger, last, s(0)), 3 * 20 * 3);
+    assert_eq!(come(&mut ledger, last, s(0)), 3 * 20 * 2);
 }
 
 /// Coming back again and again leaves one entry.
