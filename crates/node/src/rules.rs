@@ -17,9 +17,10 @@
 
 use crate::chain::{Ancestors, BlockLink, ChainRules, Coins};
 use crate::error::StoreError;
+use crate::template::TemplateRules;
 use core_types::block::{
-    body_weight_valid, check_header, genesis_body_valid, genesis_header_valid, read_block,
-    HeaderContext,
+    body_weight_valid, check_header, check_unmined_header, genesis_body_valid,
+    genesis_header_valid, read_block, HeaderContext,
 };
 use core_types::chainwork::ChainWork;
 use core_types::codec::{
@@ -73,6 +74,19 @@ fn verify<P: ParameterSet>(pubkey: &[u8], message: &[u8], signature: &[u8]) -> b
 /// block after genesis but its weight: that the only coinbase comes first and has the block's
 /// height, and every spend and signature.
 pub trait SpendRules {
+    /// Checks one transaction of a block at `height` on top of `coins` and applies it. Returns its
+    /// fee, or `None` if it is invalid there or a coinbase.
+    ///
+    /// [`connect`](SpendRules::connect) must check every transaction but the first with this, in
+    /// the order of the block. Errors are as for `connect`.
+    fn spend(
+        &self,
+        genesis_id: &Hash32,
+        height: u64,
+        tx: &Transaction,
+        coins: &mut Coins<'_>,
+    ) -> Result<Option<u64>, StoreError>;
+
     /// Checks `txs`, the transactions of the block at `height`, on top of `coins` and applies them.
     /// Returns whether they are valid. Like [`ChainRules::connect`], an error is a local failure
     /// and never a verdict.
@@ -91,6 +105,35 @@ pub trait SpendRules {
 pub struct Rules<S> {
     pub genesis_id: Hash32,
     pub spending: S,
+}
+
+/// The ID of the parent and the timestamps of the last blocks, oldest first.
+fn recent(ancestors: &Ancestors<'_>) -> (Hash32, Vec<u64>) {
+    // Every new block has a parent, so the loop always replaces this.
+    let mut parent_id = ancestors.genesis().id;
+    let mut timestamps = Vec::new();
+    for link in ancestors.recent() {
+        parent_id = link.id;
+        timestamps.push(link.timestamp);
+    }
+    (parent_id, timestamps)
+}
+
+/// The chain as the header rules need it. The last two arguments are from [`recent`].
+fn header_context<'a>(
+    ancestors: &Ancestors<'_>,
+    parent_id: Hash32,
+    timestamps: &'a [u64],
+) -> HeaderContext<'a> {
+    let genesis = ancestors.genesis();
+    HeaderContext {
+        parent_id,
+        parent_work: *ancestors.parent_work(),
+        height: ancestors.height(),
+        genesis_timestamp: genesis.timestamp,
+        genesis_n_bits: genesis.n_bits,
+        timestamps,
+    }
 }
 
 impl<S: SpendRules> ChainRules for Rules<S> {
@@ -116,22 +159,8 @@ impl<S: SpendRules> ChainRules for Rules<S> {
             }
             return None;
         };
-        let genesis = ancestors.genesis();
-        // Every new block has a parent, so this always finds one.
-        let mut parent_id = genesis.id;
-        let mut timestamps = Vec::new();
-        for link in ancestors.recent() {
-            parent_id = link.id;
-            timestamps.push(link.timestamp);
-        }
-        let chain = HeaderContext {
-            parent_id,
-            parent_work: *ancestors.parent_work(),
-            height: ancestors.height(),
-            genesis_timestamp: genesis.timestamp,
-            genesis_n_bits: genesis.n_bits,
-            timestamps: &timestamps,
-        };
+        let (parent_id, timestamps) = recent(ancestors);
+        let chain = header_context(ancestors, parent_id, &timestamps);
         check_header(&sha3, &blake3, &chain, &header).ok()
     }
 
@@ -157,5 +186,25 @@ impl<S: SpendRules> ChainRules for Rules<S> {
             return Ok(false);
         }
         self.spending.connect(&self.genesis_id, height, txs, coins)
+    }
+}
+
+impl<S: SpendRules> TemplateRules for Rules<S> {
+    fn unmined_header_valid(&self, ancestors: &Ancestors<'_>, block: &[u8]) -> bool {
+        let Ok(header) = BlockHeader::read(&mut Reader::new(block)) else {
+            return false;
+        };
+        let (parent_id, timestamps) = recent(ancestors);
+        let chain = header_context(ancestors, parent_id, &timestamps);
+        check_unmined_header(&chain, &header).is_ok()
+    }
+
+    fn spend(
+        &self,
+        height: u64,
+        tx: &Transaction,
+        coins: &mut Coins<'_>,
+    ) -> Result<Option<u64>, StoreError> {
+        self.spending.spend(&self.genesis_id, height, tx, coins)
     }
 }

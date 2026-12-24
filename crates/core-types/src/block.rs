@@ -8,7 +8,7 @@
 //! | --- | --- | --- |
 //! | [`expected_n_bits`] | §3.3, difficulty from the parent | `AsertSpec.lean`, `nBitsValid` |
 //! | [`pow_valid`] | §2.2, §3.3, digest against target | `ChainSpec.lean`, `powValid` |
-//! | [`check_header`] | §§3.2, 3.3, a header after genesis | each part (`AsertSpec.lean`, `ChainSpec.lean`) but `prev_hash`; not the whole |
+//! | [`check_unmined_header`], [`check_header`] | §§3.2, 3.3, a header after genesis | each part (`AsertSpec.lean`, `ChainSpec.lean`) but `prev_hash`; not the whole |
 //! | [`genesis_header_valid`], [`genesis_body_valid`] | §3.1 | none yet |
 //! | [`read_block`] | §2.1 encoding, both roots | `CodecSpec.lean`, `blockCodec` and `Block.rootsMatch`; the length limit follows from `WireBoundStmt` in `WeightSpec.lean` |
 //! | [`body_weight_valid`] | §4.5 | `WeightSpec.lean`, for given lengths |
@@ -131,21 +131,15 @@ pub fn pow_valid(digest: &Hash32, n_bits: u32) -> bool {
     U256::from_be_bytes(digest) <= target
 }
 
-/// Checks a header after genesis against the chain it extends (§§3.2, 3.3), and returns the chain
-/// work up to and including it.
+/// Everything that [`check_header`] checks but the proof of work and the total work, for a header
+/// that still has to be mined.
 ///
 /// Decoding has already checked the version, the timestamp ceiling and that `n_bits` is
 /// canonical.
-pub fn check_header<H, B>(
-    hash: &H,
-    blake3: &B,
+pub fn check_unmined_header(
     chain: &HeaderContext<'_>,
     header: &BlockHeader,
-) -> Result<ChainWork, HeaderError>
-where
-    H: Fn(u8, &[u8]) -> Hash32,
-    B: Fn(&[u8]) -> Hash32,
-{
+) -> Result<(), HeaderError> {
     let known = chain.timestamps.len();
     if chain.height == 0 || (known < 11 && (known as u64) < chain.height) {
         return Err(HeaderError::IncompleteContext);
@@ -158,7 +152,6 @@ where
     }
     // There is at least one timestamp. (`last` translates to an axiom, verification/rules-aeneas.)
     let parent_timestamp = chain.timestamps[known - 1];
-    let n_bits = header.n_bits.get();
     let expected = expected_n_bits(
         chain.genesis_n_bits,
         chain.genesis_timestamp,
@@ -166,9 +159,25 @@ where
         chain.height,
     );
     match expected {
-        Some(expected) if expected == n_bits => {}
-        _ => return Err(HeaderError::NBits),
+        Some(expected) if expected == header.n_bits.get() => Ok(()),
+        _ => Err(HeaderError::NBits),
     }
+}
+
+/// Checks a header after genesis against the chain it extends (§§3.2, 3.3), and returns the chain
+/// work up to and including it.
+pub fn check_header<H, B>(
+    hash: &H,
+    blake3: &B,
+    chain: &HeaderContext<'_>,
+    header: &BlockHeader,
+) -> Result<ChainWork, HeaderError>
+where
+    H: Fn(u8, &[u8]) -> Hash32,
+    B: Fn(&[u8]) -> Hash32,
+{
+    check_unmined_header(chain, header)?;
+    let n_bits = header.n_bits.get();
     if !pow_valid(&pow_hash(hash, blake3, header), n_bits) {
         return Err(HeaderError::ProofOfWork);
     }
