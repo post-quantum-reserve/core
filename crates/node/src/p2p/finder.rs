@@ -678,7 +678,8 @@ impl Finder {
         let Some(conn) = self.conns.get(&id) else {
             return out;
         };
-        if !conn.ready || conn.is_block_only() {
+        // What a temporary peer sends must not reach the others, or they would notice the check.
+        if !conn.ready || conn.is_block_only() || conn.kind == Some(Outbound::Temporary) {
             return out;
         }
         let sender = Group::of(conn.addr.ip());

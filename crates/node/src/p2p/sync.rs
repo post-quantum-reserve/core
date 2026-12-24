@@ -248,6 +248,10 @@ impl<R: HeaderRules> HeaderSync<R> {
         let headers: Vec<_> = new.filter_map(|id| self.tree.header(id).cloned()).collect();
         if self.serving && !headers.is_empty() {
             for (peer, state) in &self.peers {
+                // Strangers can find out which headers it has heard of.
+                if state.temporary && !self.first_sync {
+                    continue;
+                }
                 if state.known.is_some_and(|k| self.tree.is_before(&id, &k)) {
                     continue;
                 }
