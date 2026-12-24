@@ -6,6 +6,12 @@ license.workspace = true
 repository.workspace = true
 description = "Differential cryptographic testing harness: libcrux vs RustCrypto hash implementations (ARCHITECTURE.md section 8(b) admission gate)"
 
+# Run the example's own tests under `cargo test --workspace` (G3), which
+# otherwise only builds examples.
+[[example]]
+name = "block_verify"
+test = true
+
 [dependencies]
 libcrux-sha3 = "=0.0.13"
 libcrux-sha2 = "=0.0.11"

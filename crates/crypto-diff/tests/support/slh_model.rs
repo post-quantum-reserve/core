@@ -492,6 +492,12 @@ impl Signer {
     /// the one whose root gives the next layer the most chain steps. Only the
     /// top layer's path must be honest, to reach `PK.root`. Grinding is
     /// additive: about `d * tries` hashes, not `tries^d`.
+    ///
+    /// The faked lower trees make each layer's WOTS+ key sign a root it never
+    /// signs in an honest signature, so a key that has made a slow signature
+    /// has spent one-time keys and must never sign again: a second signature
+    /// on the same leaf would reveal more of their chains. Use it only on
+    /// throwaway test keys.
     pub fn sign_slow(&self, msg: &[u8], r: &[u8; N], tries: u32, top: &TopTree) -> Vec<u8> {
         let digest = self.hashes.h_msg(r, &self.pk_root, msg);
         let (md, idx_tree, idx_leaf) = split(&digest, Fault::None);

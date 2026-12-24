@@ -101,15 +101,21 @@ closely for any one run.
 `cargo run --release -p crypto-diff --example block_verify -- --slow` verifies
 264 signatures that both crates accept but that were ground for chain steps
 with `Signer::sign_slow` (`tests/support/slh_model.rs`), trying 2^16 siblings
-per layer. A layer of such a signature takes about 375 chain steps: 2,948
-SHA-256 compressions or 2,909 Keccak-f permutations per signature, 1.34 times a
-random signature and 76% of the worst case. Making the 264 signatures takes
+per layer. A layer of such a signature takes about 380 chain steps on average
+(median 375): 2,981 SHA-256 compressions or 2,942 Keccak-f permutations per
+signature, 1.36 or 1.37 times a random signature and 77% of the worst case
+(fips205 SHA2: 5,893 compressions, 1.37 times random). Making the 264 signatures takes
 about a minute on 4 cores; each signature costs about 0.3 s and each key 0.1 s.
 `tests/slh_dsa_work.rs` checks that both crates accept such signatures and that
 every layer takes at least 330 steps with 2^12 tries.
+A slow signature makes each WOTS+ key sign a root it would not sign
+honestly, so it spends one-time keys: a key used for one must never sign again.
+The benchmark uses throwaway keys.
 
 More tries get closer to the bound, slowly: the best of 2^20 layers takes about
-390 steps (3,053 compressions), of 2^24 about 405 (3,158). A layer of 510 needs
+393 steps on average (3,072 compressions), of 2^24 about 405 (3,160).
+`tests/slh_dsa_work.rs` computes these expectations from the exact
+distribution of a layer's steps. A layer of 510 needs
 all 32 message digits 0, a chance of 2^-128 per try, so no block reaches the
 bound; the scaled estimates are an upper bound.
 
@@ -176,20 +182,20 @@ toolchain (median of 10, ms):
 
 | Scheme / implementation | Threads | Random | Slow (2^16 tries) | Slow / random | Worst-case estimate from slow |
 | --- | --- | --- | --- | --- | --- |
-| SHA2-128s / slh-dsa | 1 | 40.0 | 53.9 | 1.35 | 71 |
+| SHA2-128s / slh-dsa | 1 | 40.0 | 53.9 | 1.35 | 70 |
 | SHA2-128s / slh-dsa | 4 | 10.4 | 13.7 | 1.31 | 18 |
-| SHA2-128s / fips205 | 1 | 63.6 | 86.1 | 1.35 | 114 |
+| SHA2-128s / fips205 | 1 | 63.6 | 86.1 | 1.35 | 113 |
 | SHA2-128s / fips205 | 4 | 16.8 | 22.2 | 1.33 | 29 |
-| SHAKE-128s / slh-dsa | 1 | 196.6 | 264.2 | 1.34 | 350 |
-| SHAKE-128s / slh-dsa | 4 | 53.2 | 67.3 | 1.27 | 89 |
-| SHAKE-128s / fips205 | 1 | 360.8 | 505.3 (max 598.1) | 1.40 | 670 |
-| SHAKE-128s / fips205 | 4 | 94.7 | 124.7 | 1.32 | 165 |
+| SHAKE-128s / slh-dsa | 1 | 196.6 | 264.2 | 1.34 | 346 |
+| SHAKE-128s / slh-dsa | 4 | 53.2 | 67.3 | 1.27 | 88 |
+| SHAKE-128s / fips205 | 1 | 360.8 | 505.3 (max 598.1) | 1.40 | 662 |
+| SHAKE-128s / fips205 | 4 | 94.7 | 124.7 | 1.32 | 163 |
 
-The one-thread slow/random ratios match the predicted 1.34 (SHA2) and 1.35
-(SHAKE) to within 0.01,
+The one-thread slow/random ratios are within 0.03 of the predicted 1.36 (SHA2
+with slh-dsa) and 1.37 (fips205 SHA2, SHAKE),
 except fips205 SHAKE, whose times vary most between runs. So the scaling holds,
 and real, valid signatures already take SHAKE-128s with fips205 on one thread
 past 500 ms on this VM. The last column scales the slow times by the hash-count
-ratio to the worst case (1.32 for each scheme; fips205 SHA2, which does not
-precompute the `PK.seed` block, also 1.32).
+ratio to the worst case (1.31 for each scheme, including fips205 SHA2, which
+does not precompute the `PK.seed` block).
 
