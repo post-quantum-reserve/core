@@ -264,6 +264,10 @@ fn chosen_transactions_make_a_block_that_the_store_accepts() {
     let free = spend(&[(&child, 0)], &[25]);
     assert_eq!(next.add(&free).unwrap(), Some(0));
     assert_eq!(next.add(&free).unwrap(), None);
+    // The choice can be put aside and resumed.
+    let mut resumed = store.resume_block(next.into_changes()).unwrap();
+    assert_eq!(resumed.add(&free).unwrap(), None);
+    assert_eq!(resumed.add(&spend(&[(&free, 0)], &[24])).unwrap(), Some(1));
     // A new choice does not know of an earlier one.
     let mut other = store.next_block().unwrap();
     assert_eq!(other.add(&spend(&[(&child, 0)], &[24])).unwrap(), Some(1));

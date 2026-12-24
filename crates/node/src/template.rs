@@ -51,17 +51,28 @@ impl NextBlock<'_> {
         }
         Ok(fee)
     }
+
+    /// What the added transactions changed, for [`ChainStore::resume_block`].
+    pub fn into_changes(self) -> CoinChanges {
+        self.coins
+    }
 }
 
 impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> ChainStore<F, I, R> {
     /// Starts an empty block after the active tip.
     pub fn next_block(&self) -> Result<NextBlock<'_>, StoreError> {
+        self.resume_block(CoinChanges::new())
+    }
+
+    /// Goes on with a block whose [`NextBlock::into_changes`] gave `coins`, so that its
+    /// transactions need not be checked again. The tip must still be the same.
+    pub fn resume_block(&self, coins: CoinChanges) -> Result<NextBlock<'_>, StoreError> {
         let (index, rules) = self.parts()?;
         Ok(NextBlock {
             index,
             rules,
             height: self.tip_ancestors().height(),
-            coins: CoinChanges::new(),
+            coins,
         })
     }
 
