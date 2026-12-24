@@ -428,7 +428,11 @@ impl<R: HeaderRules> HeaderSync<R> {
         // Otherwise a peer could have the same headers checked again and again for nothing. If they
         // came from another peer since the request, this one did nothing wrong.
         let asked_at = self.peers.get(&id)?.asked_at;
-        let useless = self.tree.is_older(&end.tip().id, asked_at);
+        let last = end.tip().id;
+        // Without enough work and without a place, nothing is stored and no sync starts, so nothing
+        // else would count it.
+        let is_lost = !enough && !self.has_place(id) && !self.tree.contains(&last);
+        let useless = is_lost || self.tree.is_older(&last, asked_at);
         if enough {
             self.store(checked.ok, more && self.has_place(id));
             self.defer(id, checked.future);
@@ -439,7 +443,6 @@ impl<R: HeaderRules> HeaderSync<R> {
             }
         } else if more {
             // The answer was the first one of a sync.
-            let last = end.tip().id;
             let mut sync = self.new_sync(id, base.tip().id, now)?;
             sync.began_at = asked_at;
             sync.long = true;
@@ -502,6 +505,8 @@ impl<R: HeaderRules> HeaderSync<R> {
         if sync.start.is_none() {
             sync.start = Some(base.clone());
             sync.stored = base.tip().id;
+            // It protects less now if it was to go on from a branch that this peer does not have.
+            self.tree.recount();
         }
         let checked = self.check(base, headers, now)?;
         sync.checked += checked.ok.len() as u64;

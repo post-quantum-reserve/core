@@ -584,8 +584,8 @@ fn useless_answers_are_charged() {
 /// Otherwise the peer could repeat it (lesson L-261222-xsbe).
 #[test]
 fn a_known_chain_is_sent_once() {
-    // The best chain ends in the middle of an answer, or at the end of one.
-    for blocks in [9_000, 8_000] {
+    // The best chain ends in the middle of an answer, at the end of one, or at that of the first.
+    for blocks in [9_000, 8_000, 2_000] {
         let main = chain().grow(blocks, HARD, 1);
         for outbound in [false, true] {
             let mut node = Node::with(&main);
@@ -612,6 +612,28 @@ fn a_known_chain_is_sent_once() {
     }
 }
 
+/// The same for a peer that had to wait for a place first.
+#[test]
+fn a_known_chain_after_waiting() {
+    let main = chain().grow(9_000, HARD, 1);
+    let mut node = Node::with(&main);
+    let unknown = [header([5; 32], START + YEAR, EASY, 1)];
+    node.connect(1, false, ip(1));
+    node.receive(1, 0, &unknown);
+    node.serve(1, &chain().grow(9_000, EASY, 2));
+    node.connect(2, false, ip(2));
+    node.receive(2, 0, &unknown);
+    assert!(is_charge(node.answer(2, &main.headers[1..=2_000])));
+    node.close(1);
+    // Now it gets the place, and pretends to know nothing but genesis of the locator.
+    assert!(node.is_asked(2));
+    node.answer(2, &main.headers[1..=2_000]);
+    node.serve_all(2, &main);
+    assert_eq!(node.sync.syncs(), 0);
+    node.receive(2, 0, &unknown);
+    assert!(!node.is_asked(2));
+}
+
 /// An honest peer that has one block more than a long chain which the node knows has not failed.
 #[test]
 fn a_long_chain_with_something_new() {
@@ -624,6 +646,22 @@ fn a_long_chain_with_something_new() {
     node.serve_all(1, &next);
     assert_eq!(node.best(), next.tip());
     node.receive(1, 0, &[header([5; 32], START + YEAR, EASY, 1)]);
+    assert!(node.is_asked(1));
+}
+
+/// Nor has one whose only answer with headers was full, and new.
+#[test]
+fn one_full_answer() {
+    let main = chain().grow(1_000, HARD, 1);
+    let next = main.clone().grow(2_000, HARD, 1);
+    let mut node = Node::with(&main);
+    node.connect(1, false, ip(1));
+    let unknown = [header([5; 32], START + YEAR, EASY, 1)];
+    node.receive(1, 0, &unknown);
+    assert_eq!(node.serve(1, &next), 2_000);
+    assert_eq!(node.serve(1, &next), 0);
+    assert_eq!((node.best(), node.sync.syncs()), (next.tip(), 0));
+    node.receive(1, 0, &unknown);
     assert!(node.is_asked(1));
 }
 
@@ -944,6 +982,27 @@ fn outbound_peers_get_a_free_place_first() {
     assert!(!node.is_asked(1) && !node.is_asked(4));
     node.close(2);
     assert!(!node.is_asked(1) && node.is_asked(4));
+}
+
+/// A full answer without enough work is not stored, and without a free place it starts no sync. Then
+/// it is charged. Otherwise a peer could connect again and repeat it.
+#[test]
+fn a_full_answer_without_a_place() {
+    let main = chain().grow(10_000, HARD, 1);
+    let mut node = Node::with(&main);
+    let unknown = [header([5; 32], START + YEAR, EASY, 1)];
+    node.connect(1, false, ip(1));
+    node.receive(1, 0, &unknown);
+    node.serve(1, &chain().grow(9_000, EASY, 2));
+    assert_eq!(node.sync.syncs(), 1);
+    let weak = chain().grow(2_000, EASY, 3);
+    for id in 2..=3 {
+        node.connect(id, false, ip(2));
+        node.receive(id, 0, &unknown);
+        assert!(is_charge(node.answer(id, &weak.headers[1..])));
+        node.close(id);
+    }
+    assert_eq!(node.sync.tree().count(), 10_001);
 }
 
 /// C22 belongs to an address, but an inbound peer cannot use it up for an outbound one.
@@ -1479,9 +1538,9 @@ fn headers_that_change_sides() {
     assert_eq!(node.sync.tree().count(), 1_001 + 50_002 + 99_999);
     // `c` is validated, so it does not count, and there is room for others.
     node.sync.activate(c.tip()).unwrap();
-    let d = main.clone().cut(998).grow(49_999, EASY, 5);
+    let d = main.clone().cut(998).grow(49_998, EASY, 5);
     add(&mut node, &d);
-    assert_eq!(node.sync.tree().count(), 1_001 + 50_002 + 149_998);
+    assert_eq!(node.sync.tree().count(), 1_001 + 50_002 + 149_997);
     // Without `c` again, one more header is too many, and `d` has the least work.
     node.sync.activate(a.tip()).unwrap();
     add(&mut node, &a.clone().grow(1, EASY, 2));
@@ -1569,6 +1628,38 @@ fn a_trim_during_two_syncs() {
     assert!(node.sync.tree().contains(&weak.ids[4_481]));
     node.serve_all(1, &weak);
     assert!(node.sync.tree().contains(&weak.tip()));
+}
+
+/// A sync that was to go on from an old branch, but gets another chain, does not protect that branch
+/// any more.
+#[test]
+fn a_sync_that_leaves_an_old_branch() {
+    let main = chain().grow(1_000, HARD, 1);
+    // The threshold is the work of 280 blocks of `main`.
+    let side = chain().grow(50_000, EASY, 2).grow(300, HARD, 2);
+    let side = side.grow(3_000, EASY, 2);
+    let mut node = Node::new(0);
+    node.own(&main);
+    node.connect(1, true, ip(1));
+    node.connect(2, true, ip(2));
+    while node.sync.tree().count() < 1_001 + 50_000 {
+        node.serve(1, &side);
+    }
+    // It reorganizes, and the next sync asks from the end of what is stored.
+    node.serve(1, &chain().grow(2_500, HARD, 4));
+    assert_eq!(node.asked[&PeerId(2)].locator[0], side.ids[50_000]);
+    let add = |node: &mut Node, length, salt| {
+        for header in &main.clone().cut(900).grow(length, EASY, salt).headers {
+            assert!(node.sync.add_own(header.clone()));
+        }
+    };
+    // More than 100,000 in all, so the 50,000 of that sync are left out of the count.
+    add(&mut node, 50_001, 5);
+    assert_eq!(node.sync.tree().count(), 1_001 + 100_001);
+    // The peer has only `main`. Now all of them count.
+    node.answer(2, &main.headers[1..]);
+    add(&mut node, 1, 6);
+    assert_eq!(node.sync.tree().count(), 1_001 + 90_001);
 }
 
 /// The headers of a sync in progress do not count, and count as soon as it ends.
