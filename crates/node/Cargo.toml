@@ -5,8 +5,12 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
-description = "Testnet v0 node prototype: block storage (#86)"
+description = "Testnet v0 node prototype: block storage and peer-to-peer messages (#86)"
 
 [dependencies]
 core-types = { path = "../core-types" }
 redb = "=5.0.1"
+
+[dev-dependencies]
+sha3 = "=0.12.0"
+work-harness = { path = "../work-harness" }
