@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: tmp-review-599-second
+  group: tmp-review-599-second-mobsf
   cancel-in-progress: true
 
 jobs:
@@ -27,7 +27,7 @@ jobs:
         with: {distribution: temurin, java-version: '17'}
       - name: Add one planted finding to the app and build it
         run: |
-          tmp-review-599/mutate.sh openurl
+          bash tmp-review-599/mutate.sh openurl
           cat > tree/aegis/android/app/src/main/java/org/continuon/aegis/Probe2.kt <<'K'
           package org.continuon.aegis
 
@@ -58,31 +58,3 @@ jobs:
             cut -c1-200 ../g.txt | sed 's/^/Z gate: /'; echo "Z gate exit $s, result written: $(test -e ../r.json && echo yes || echo no)"
           done
 
-  codeql:
-    name: CodeQL for Rust, offline ${{ matrix.offline }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        offline: ['true', 'false']
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: {persist-credentials: false, ref: e43ae03a7038a674405972e3e190ac7c8ab26d54}
-      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
-        with: {languages: rust, build-mode: none, queries: security-extended}
-      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
-        env:
-          CARGO_NET_OFFLINE: ${{ matrix.offline }}
-        with: {category: rust, output: sarif/rust, upload: never}
-      - name: The gate's own judge, with the app's Kotlin files taken as read
-        run: |
-          python3 - <<'P'
-          import json, pathlib
-          files = [str(p) for p in pathlib.Path("aegis/android/app/src/main").rglob("*") if p.suffix in (".kt", ".java")]
-          loc = [{"physicalLocation": {"artifactLocation": {"uri": f}}} for f in files]
-          pathlib.Path("sarif/java").mkdir()
-          pathlib.Path("sarif/java/java.sarif").write_text(json.dumps({"runs": [{"results": [], "invocations": [{"toolExecutionNotifications": [{"descriptor": {"id": "x/successfully-extracted-files"}, "locations": loc}]}]}]}))
-          P
-          s=0; python3 -I "$PWD/scripts/aegis_release_gate.py" codeql sarif r.json > g.txt || s=$?
-          cut -c1-400 g.txt | sed 's/^/Z gate: /'; echo "Z gate exit $s, result written: $(test -e r.json && echo yes || echo no)"
