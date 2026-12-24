@@ -1,0 +1,14 @@
+[package]
+name = "node-rpc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Testnet v0 node interface prototype: block templates and a local JSON-RPC server (#86 slice N3)"
+
+[dependencies]
+core-types = { path = "../core-types" }
+node = { path = "../node" }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["raw_value"] }
