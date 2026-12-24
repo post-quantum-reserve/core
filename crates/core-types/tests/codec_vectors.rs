@@ -7,6 +7,7 @@
 
 mod support;
 
+use core_types::block::{genesis_body_valid, genesis_header_valid, read_block, BodyError};
 use core_types::codec::*;
 use core_types::Hash32;
 use std::collections::HashMap;
@@ -305,6 +306,33 @@ fn block_identifiers() {
             witness_commitment_root(&hash, &wtxids),
             Ok(block.header.witness_commitment_root)
         );
+    }
+}
+
+/// `core_types::block` accepts each block, notices a change to either root, and accepts only `G-0`
+/// as the genesis block of a network that pins it (§8).
+#[test]
+fn blocks_match_their_headers() {
+    let vectors = Json::vectors();
+    let hash = lean_hash(&vectors);
+    let rows = vectors.get("blocks").arr();
+    let pinned = rows[0].get("block_id").hash();
+    for row in rows {
+        let (name, bytes) = (row.get("name").str(), row.get("block").bytes());
+        let block = Block::decode(&bytes).unwrap();
+        assert_eq!(read_block(&hash, &bytes), Ok(block.clone()), "{name}");
+        for (offset, error) in [(64, BodyError::TxRoot), (96, BodyError::WitnessRoot)] {
+            for byte in offset..offset + 32 {
+                let mut other = bytes.clone();
+                other[byte] ^= 0x80;
+                assert_eq!(read_block(&hash, &other), Err(error), "{name}: {byte}");
+            }
+        }
+        let is_genesis = genesis_header_valid(&hash, &pinned, &block.header);
+        assert_eq!(is_genesis, name == "G-0", "{name}");
+        // Every other block of the table is one coinbase of height 0 too.
+        let one_coinbase = name != "three transactions";
+        assert_eq!(genesis_body_valid(block.txs.as_slice()), one_coinbase);
     }
 }
 
