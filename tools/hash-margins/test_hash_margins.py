@@ -102,9 +102,9 @@ class TestHashMargins(unittest.TestCase):
         self.assertEqual(q1["txs_wire_total"], 538_583_040_001)
 
         # Hand arithmetic for wave2 section 4.5 Vector W-3 (4 txs = 1 Coinbase + 3 1-in Spends, 4,049 Spendable outs):
-        # 3 (block_id + BLAKE3 + pow_hash) + 2 (0x03, 0x04) + 2*(4 leaves + 3 internal)
-        # + 3*4 (txid/whash/wtxid) + 5*3 (0x21..0x25) + 3 (0x20) + 4,049 (0x30 created) = 4,098 distinct (+3 rechecks = 4,101).
-        self.assertEqual(hm.block_l1_digest_counts(4, 3, 4_049), (4_098, 4_101))
+        # 4 (block_id + BLAKE3 + 0x08 context + 0x07 pow_hash) + 2 (0x03, 0x04) + 2*(4 leaves + 3 internal)
+        # + 3*4 (txid/whash/wtxid) + 5*3 (0x21..0x25) + 3 (0x20) + 4,049 (0x30 created) = 4,099 distinct (+3 rechecks = 4,102).
+        self.assertEqual(hm.block_l1_digest_counts(4, 3, 4_049), (4_099, 4_102))
 
         # Hand arithmetic for 5-tx optimum (1 Coinbase + 4 1-in Spends with 1,024 + 1,024 + 1,024 + 960 + 1 = 4,033 outs):
         # Weight = 144 + 1 + (11 + 3 + 1024*512) + 3*(7945 + 3 + 1024*512) + (7945 + 3 + 960*512) + (3 - 2 + ...):
@@ -115,22 +115,23 @@ class TestHashMargins(unittest.TestCase):
         #   = 157 + 3 * 532,236 + 499,980 = 157 + 1,596,708 + 499,980 = 2,096,845 <= 2,097,152 (307 spare < 512).
         # Distinct digests at n_tx = 5 (depth = 3):
         #   unique Merkle nodes per tree = 5 + ceil(5/2) + ceil(3/2) + ceil(2/2) = 5 + 3 + 2 + 1 = 11.
-        #   Total = 3 + 2 + 2*11 + 3*5 + 5*4 + 4 + 4,033 = 5 + 22 + 15 + 20 + 4 + 4,033 = 4,099!
-        self.assertEqual(q1["per_block_l1_hashes"]["max_distinct_per_block"], 4_099)
+        #   Total = 4 + 2 + 2*11 + 3*5 + 5*4 + 4 + 4,033 = 6 + 22 + 15 + 20 + 4 + 4,033 = 4,100!
+        self.assertEqual(q1["per_block_l1_hashes"]["max_distinct_per_block"], 4_100)
         self.assertEqual(q1["per_block_l1_hashes"]["max_distinct_shape"]["block_weight"], 2_096_845)
-        # 500-year total distinct digests = 131,490,000 * 4,099 + 8 (genesis) + 12 (padding constants) = 538,977,510,020.
-        self.assertEqual(q1["l1_distinct_digests_total"], 538_977_510_020)
+        # 500-year total distinct digests = 131,490,000 * 4,100 + 8 (genesis) + 12 (padding constants) = 539,109,000,020.
+        self.assertEqual(q1["l1_distinct_digests_total"], 539_109_000_020)
 
         # Hand arithmetic for 257-tx evaluation optimum (1 Coinbase + 256 1-in Spends, 120 Spendable outputs):
         # At n_tx = 257, depth jumps to ceil(log2(257)) = 9 (padded width 512 => 511 internal 0x01 nodes + 1 0x02 sentinel).
         # Weight: 120 Spendable outputs pack into 1 Spend (120 < 253 => cs = 1), remaining 255 Spends carry 1 empty BurnData (10 B), Coinbase 0 outs:
         #   144 + 3 (cs(257)) + 12 (Coinbase) + 1 * (7,945 + 1 + 120 * 512) + 255 * (7,945 + 1 + 10)
         #   = 159 + 69,386 + 2,027,590 = 2,097,135 <= 2,097,152 (17 spare).
-        # Evaluations = 3 + 2 + 2*(257 + 511 + 1) + 3*257 + 5*256 + 256 + 120 + 256
-        #             = 5 + 1,538 + 771 + 1,280 + 256 + 120 + 256 = 4,226!
-        self.assertEqual(q1["per_block_l1_hashes"]["max_evals_per_block"], 4_226)
+        # Evaluations = 4 + 2 + 2*(257 + 511 + 1) + 3*257 + 5*256 + 256 + 120 + 256
+        #             = 6 + 1,538 + 771 + 1,280 + 256 + 120 + 256 = 4,227!
+        self.assertEqual(q1["per_block_l1_hashes"]["max_evals_per_block"], 4_227)
         self.assertEqual(q1["per_block_l1_hashes"]["max_evals_shape"]["block_weight"], 2_097_135)
-        self.assertEqual(q1["l1_hash_evaluations_total"], 131_490_000 * 4_226 + 8)
+        # 131,490,000 * 4,227 + 8 = 555,808,230,008.
+        self.assertEqual(q1["l1_hash_evaluations_total"], 555_808_230_008)
 
         # Safe round upper bound M = 2^50 = 1,125,899,906,842,624 strictly exceeds consensus, wire, and SLH-DSA totals.
         self.assertEqual(q1["safe_upper_bound"], 1_125_899_906_842_624)
@@ -233,17 +234,33 @@ class TestHashMargins(unittest.TestCase):
         text = hm.format_markdown_report(report)
         self.assertIn("not proved for SHA3-256 or BLAKE3 as built", text)
         paths = {p["id"]: p for p in report["_raw"]["q5"]["failure_paths"]}
-        cost_2a = paths["path_2a_blake3_block0_claw"]["generic_cost"]
-        self.assertIn("assumed", cost_2a["quantum_mem_2_20"])
-        self.assertIn("assumed", cost_2a["quantum_mem_2_40"])
-        self.assertTrue(cost_2a["classical"].startswith("2^128 "))
         cost_1 = paths["path_1_parent_block_id_collision"]["generic_cost"]
         self.assertNotIn("> 2^91.1", cost_1["quantum_unfiltered_0x06"])
-        # Path 2b: BHT with a Grover-filtered table of K = 2^85.3 * W^(-1/3) entries costs
+        # Path 2a: BHT with a Grover-filtered table of K = 2^85.3 * W^(-1/3) entries costs
         # K * sqrt(W) + sqrt(2^256 / K) = 2 * 2^85.3 * W^(1/6) ~ 2^86.3 * W^(1/6) (hand arithmetic).
-        cost_2b = paths["path_2b_full_blake3_or_outer_sha3_collision"]["generic_cost"]
-        self.assertIn("~2^86.3 * W_max^(1/6)", cost_2b["quantum_bht_unlimited_mem"])
-        self.assertNotIn(">=", cost_2b["quantum_bht_unlimited_mem"])
+        cost_2a = paths["path_2a_outer_sha3_filtered_collision"]["generic_cost"]
+        self.assertTrue(cost_2a["classical"].startswith("2^128 * sqrt(W_max) "))
+        self.assertIn("~2^86.3 * W_max^(1/6)", cost_2a["quantum_bht_unlimited_mem"])
+        self.assertNotIn(">=", cost_2a["quantum_bht_unlimited_mem"])
+        self.assertIn("not proved for SHA3-256 as built", cost_2a["quantum_bht_unlimited_mem"])
+
+    def test_no_blake3_failure_alone_shares_a_proof_of_work(self) -> None:
+        """wave2 v5.7: the outer 0x07 input fixes the nonce and a 0x08 digest of the rest of the header,
+        so every path to one proof of work for two headers names a SHA3-256 property (PowBindsStmt)."""
+        q5 = hm.analyze_two_parent_pow()
+        ids = [p["id"] for p in q5["failure_paths"]]
+        self.assertEqual(
+            ids,
+            [
+                "path_2a_outer_sha3_filtered_collision",
+                "path_2b_second_preimage_on_mined_block",
+                "path_1_parent_block_id_collision",
+            ],
+        )
+        for path in q5["failure_paths"]:
+            self.assertIn("SHA3-256", path["failing_function_and_property"], path["id"])
+            self.assertNotIn("BLAKE3", path["failing_function_and_property"], path["id"])
+        self.assertNotIn("BLAKE3 or SHA3-256 fails", q5["iff_summary"])
 
     def test_labels_follow_the_config(self) -> None:
         text = hm.format_markdown_report(hm.build_report(hm.Config(years=1000)))
@@ -289,10 +306,13 @@ class TestHashMargins(unittest.TestCase):
             ["timestamp_u64le", "n_bits_u32le", "version_u32le"],
         )
 
-        # Outer SHA3-256(0x07 || BLAKE3(header_144B)): 33 B < 136 B rate => 1 Keccak-f[1600] permutation;
+        # Outer SHA3-256(0x07 || BLAKE3(header_144B) || nonce || context): 1 + 32 + 32 + 32 = 97 B < 136 B rate
+        # => 1 Keccak-f[1600] permutation; context SHA3-256(0x08 || header[32..144]): 1 + 112 = 113 B => 1;
         # block_id = SHA3-256(0x06 || header_144B): 145 B > 136 B rate => 2 permutations.
-        self.assertEqual(q5["outer_sha3_256_input_bytes"], 33)
+        self.assertEqual(q5["outer_sha3_256_input_bytes"], 97)
         self.assertEqual(q5["outer_sha3_256_permutations"], 1)
+        self.assertEqual(q5["context_sha3_256_input_bytes"], 113)
+        self.assertEqual(q5["context_sha3_256_permutations"], 1)
         self.assertEqual(q5["block_id_sha3_256_input_bytes"], 145)
         self.assertEqual(q5["block_id_sha3_256_permutations"], 2)
 

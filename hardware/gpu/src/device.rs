@@ -1,6 +1,6 @@
 //! The only module that talks to OpenCL, and the only one with `unsafe` code.
 
-use crate::Result;
+use crate::{pow_context, Result};
 use opencl3::command_queue::CommandQueue;
 use opencl3::context::Context;
 use opencl3::device::{
@@ -101,7 +101,7 @@ impl Miner {
 
     /// The proof-of-work hashes for `count` counters from `first`, wrapping at 2^64.
     pub fn digests(&self, header: &[u8], first: u64, count: usize) -> Result<Vec<[u8; 32]>> {
-        let header = self.input(&self.header_words(header)?)?;
+        let (header, context) = self.header_inputs(header)?;
         let words = count.checked_mul(4).ok_or("too many hashes for one run")?;
         let out = self.output(&vec![0u64; words])?;
         // SAFETY: the arguments match the kernel's signature, and `out` holds the four words
@@ -109,6 +109,7 @@ impl Miner {
         let run = unsafe {
             ExecuteKernel::new(&self.digests)
                 .set_arg(&header)
+                .set_arg(&context)
                 .set_arg(&first)
                 .set_arg(&out)
                 .set_global_work_size(count)
@@ -156,7 +157,7 @@ impl Miner {
         first: u64,
         count: u32,
     ) -> Result<Vec<u64>> {
-        let header = self.input(&self.header_words(header)?)?;
+        let (header, context) = self.header_inputs(header)?;
         let target = self.input(&to_words(target))?;
         // The hit count, the hits, and one word that the kernel must leave alone.
         let mut initial = vec![0u32; 2 + HIT_CAPACITY];
@@ -168,6 +169,7 @@ impl Miner {
         let run = unsafe {
             ExecuteKernel::new(&self.search)
                 .set_arg(&header)
+                .set_arg(&context)
                 .set_arg(&first)
                 .set_arg(&target)
                 .set_arg(&hits)
@@ -191,7 +193,8 @@ impl Miner {
             .collect())
     }
 
-    fn header_words(&self, header: &[u8]) -> Result<Vec<u32>> {
+    /// The header and its proof-of-work context, as the kernels read them.
+    fn header_inputs(&self, header: &[u8]) -> Result<(Buffer<u32>, Buffer<u32>)> {
         if header.len() != self.header_bytes {
             return Err(format!(
                 "the kernel was built for {} header bytes, got {}",
@@ -200,10 +203,11 @@ impl Miner {
             )
             .into());
         }
-        Ok(header
-            .chunks_exact(4)
-            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-            .collect())
+        let context = pow_context(header);
+        Ok((
+            self.input(&le_words(header))?,
+            self.input(&le_words(&context))?,
+        ))
     }
 
     fn input<T: Copy>(&self, data: &[T]) -> Result<Buffer<T>> {
@@ -252,6 +256,13 @@ impl Miner {
 }
 
 /// A 256-bit big-endian number as four words, most significant first.
+fn le_words(bytes: &[u8]) -> Vec<u32> {
+    bytes
+        .chunks_exact(4)
+        .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        .collect()
+}
+
 fn to_words(bytes: &[u8; 32]) -> [u64; 4] {
     let mut words = [0u64; 4];
     for (i, byte) in bytes.iter().enumerate() {

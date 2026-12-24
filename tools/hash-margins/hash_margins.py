@@ -281,14 +281,15 @@ def block_l1_digest_counts(
       deduplicating padding internal nodes and counting `0x30` `locking_digest` spend checks.
     """
     if is_genesis:
-        # wave2 sections 3.1 & 8: height 0 has no PoW (no BLAKE3, no 0x07 pow_hash),
+        # wave2 sections 3.1 & 8: height 0 has no PoW (no BLAKE3, no 0x08 or 0x07 pow_hash stage),
         # 1 zero-output Coinbase (txid 0x10, witness_hash 0x11, wtxid 0x12),
         # 2 single-leaf Merkle trees (2 * 0x00 leaves, 0 internal nodes, 0x03 & 0x04 wrappers),
         # and 1 block_id (0x06) = 8 SHA3-256 digests.
         return 8, 8
 
     spend_count = tx_count - 1
-    header_and_pow = 3  # block_id (0x06) + BLAKE3(header) + pow_hash outer SHA3-256 (0x07)
+    # block_id (0x06) + BLAKE3(header) + pow_hash context SHA3-256 (0x08) + outer SHA3-256 (0x07)
+    header_and_pow = 4
     merkle_wrappers = 2  # tx_merkle_root (0x03) + witness_commitment_root (0x04)
     tx_ids = 3 * tx_count  # txid (0x10) + witness_hash (0x11) + wtxid (0x12)
     sighash_subdigests = 5 * spend_count  # 0x21..0x25 once per Spend (wave2 section 4.4.1)
@@ -792,38 +793,16 @@ def analyze_two_parent_pow() -> dict[str, Any]:
 
     failure_paths = [
         {
-            "id": "path_2a_blake3_block0_claw",
+            "id": "path_2a_outer_sha3_filtered_collision",
             "mechanism": (
-                "Collide BLAKE3 Block-0 chaining value cv_0(nonce_1 || prev_hash_1) == "
-                "cv_0(nonce_2 || prev_hash_2), then grind Block 1 (Coinbase.miner_tag) once for PoW"
+                "Find headers H_1 != H_2 (e.g. on parents P_1 != P_2) whose 97-byte outer inputs "
+                "0x07 || BLAKE3(H_i) || nonce_i || SHA3-256(0x08 || H_i[32..144]) differ but share one "
+                "SHA3-256 digest that meets min(T_1, T_2). Equal outer inputs would need equal nonces, "
+                "equal BLAKE3 digests and a SHA3-256 collision on the 0x08 inputs, which costs more, so "
+                "no BLAKE3 collision or claw alone shares a proof of work (wave2 v5.7, PowBindsStmt)"
             ),
             "failing_function_and_property": (
-                "BLAKE3 single-block compression function (d = CHUNK_START): "
-                "claw / chosen-suffix collision resistance on 256-bit chaining value cv_0"
-            ),
-            "required_consensus_conditions": [
-                "Identical Block 2: parents P_1 and P_2 MUST require the exact same compact n_bits under wave2 section 3.3 (compress(expected_target(P_1)) == compress(expected_target(P_2)))",
-                "Identical Block 2: shared timestamp must satisfy wave2 section 3.2 (>= parent.ts, > mtp11, <= 2^40) on BOTH parent chains, and version == 1",
-                "Identical Block 1 (for full-block validity): shared tx_merkle_root and witness_commitment_root commit to one Coinbase, requiring equal candidate height h_1 == h_2 (wave2 section 4.2) and UTXO/subsidy validity on both branches",
-                "Shared pow_hash <= expand(n_bits)",
-            ],
-            "generic_cost": {
-                "classical": "2^128 Block-0 compressions + W PoW hashes (W = 2^256 / (T + 1))",
-                "quantum_bht_unlimited_mem": "2^85.3 queries (with 2^85.3 memory) + (pi/4)*sqrt(W) Grover PoW steps",
-                "quantum_mem_2_20": "> 2^91.1 queries + (pi/4)*sqrt(W) [assumed: BLAKE3 compression modelled as a black-box random function; Note 000095 excludes an ideal keyed permutation]",
-                "quantum_mem_2_40": "> 2^87.3 queries + (pi/4)*sqrt(W) [assumed: BLAKE3 compression modelled as a black-box random function; Note 000095 excludes an ideal keyed permutation]",
-            },
-        },
-        {
-            "id": "path_2b_full_blake3_or_outer_sha3_collision",
-            "mechanism": (
-                "Different Block 1 or Block 2 (e.g. n_bits_1 != n_bits_2 or h_1 != h_2): "
-                "jointly find H_1 != H_2 with BLAKE3(H_1) == BLAKE3(H_2) (or outer SHA3-256(0x07 || b_1) "
-                "== SHA3-256(0x07 || b_2)) whose shared pow_hash also meets min(T_1, T_2)"
-            ),
-            "failing_function_and_property": (
-                "Full 3-block BLAKE3 collision resistance (if colliding before 0x07) OR "
-                "SHA3-256 collision resistance on 33-byte 0x07-tagged inputs (if BLAKE3 outputs differ)"
+                "SHA3-256 collision resistance on 97-byte 0x07-tagged inputs, filtered by the target"
             ),
             "required_consensus_conditions": [
                 "Each header H_i carries its own parent's required n_bits_i (section 3.3), valid timestamp_i (section 3.2), and height-h_i transactions (section 4.2)",
@@ -831,18 +810,19 @@ def analyze_two_parent_pow() -> dict[str, Any]:
             ],
             "generic_cost": {
                 "classical": "2^128 * sqrt(W_max) = 2^256 / sqrt(min(T_1, T_2) + 1) filtered birthday evaluations (>= 2^128)",
-                "quantum_bht_unlimited_mem": "~2^86.3 * W_max^(1/6) queries (an upper bound from BHT with a Grover-filtered table of 2^85.3 * W_max^(-1/3) entries; not a lower bound)",
+                "quantum_bht_unlimited_mem": "~2^86.3 * W_max^(1/6) queries (an upper bound from BHT with a Grover-filtered table of 2^85.3 * W_max^(-1/3) entries; not a lower bound; the 2^20 and 2^40 memory floors of Note 000095 are not proved for SHA3-256 as built)",
             },
         },
         {
-            "id": "path_2c_second_preimage_on_mined_block",
+            "id": "path_2b_second_preimage_on_mined_block",
             "mechanism": (
-                "Given an already-mined valid header H_1 on P_1, find H_2 on P_2 != P_1 with "
-                "BLAKE3(H_2) == BLAKE3(H_1) or SHA3-256(0x07 || BLAKE3(H_2)) == pow_hash(H_1)"
+                "Given an already-mined valid header H_1 on P_1, find H_2 on P_2 != P_1 whose outer "
+                "0x07 input differs from H_1's but gives SHA3-256(0x07 || ...) == pow_hash(H_1). "
+                "A BLAKE3 second preimage gives nothing, because the outer input also fixes the "
+                "nonce and the 0x08 digest of the rest of the header"
             ),
             "failing_function_and_property": (
-                "Second-preimage (target-preimage) resistance of BLAKE3 OR "
-                "second-preimage resistance of outer 0x07-tagged SHA3-256"
+                "Second-preimage resistance of outer 0x07-tagged SHA3-256"
             ),
             "required_consensus_conditions": [
                 "Existing digest pow_hash(H_1) (already <= expand(n_bits_1)) must also satisfy pow_hash(H_1) <= expand(n_bits_2) (automatic if T_1 <= T_2; conditional probability (T_2 + 1)/(T_1 + 1) if T_1 > T_2)",
@@ -879,18 +859,22 @@ def analyze_two_parent_pow() -> dict[str, Any]:
     return {
         "can_single_pow_validate_two_different_parents": True,
         "iff_summary": (
-            "Yes in principle, ONLY if a 256-bit collision/claw or second-preimage property of "
-            "BLAKE3 or SHA3-256 fails (independent accidental satisfaction costs W_1 * W_2 and "
-            "reuses zero PoW work because nonce[0..32] and prev_hash[32..64] share BLAKE3 Block 0). "
-            "Whenever single-block work W << 2^128 (classical) or W << 2^170.7 (quantum), every "
-            "generic collision/preimage path costs strictly more than mining two separate blocks (W_1 + W_2)."
+            "Yes in principle, ONLY if a 256-bit collision or second-preimage property of SHA3-256 "
+            "fails: two different headers with one pow_hash give a SHA3-256 collision on their 0x07 "
+            "or 0x08 inputs whatever BLAKE3 does (wave2 v5.7, CodecSpec PowBindsStmt). Independent "
+            "accidental satisfaction costs W_1 * W_2. The cheapest generic path, a target-filtered "
+            "0x07 collision, costs 2^128 * sqrt(W) classically, more than mining two separate blocks "
+            "(W_1 + W_2) whenever W < 2^254; the BHT attack (~2^86.3 * W^(1/6)) costs more than two "
+            "Grover mining runs for every W <= 2^255 (an attack cost, not a proved lower bound)."
         ),
         "header_bytes": HEADER_BYTES,
         "blake3_chunks": 1,
         "blake3_compression_blocks": blake3_blocks,
-        "outer_sha3_256_input_bytes": 1 + 32,
+        "outer_sha3_256_input_bytes": 1 + 32 + 32 + 32,
         "outer_sha3_256_rate_bytes": SHA3_256_RATE_BYTES,
         "outer_sha3_256_permutations": 1,
+        "context_sha3_256_input_bytes": 1 + HEADER_BYTES - 32,
+        "context_sha3_256_permutations": 1,
         "block_id_sha3_256_input_bytes": 1 + HEADER_BYTES,
         "block_id_sha3_256_permutations": 2,
         "failure_paths": failure_paths,
@@ -933,7 +917,7 @@ def build_report(cfg: Config) -> dict[str, Any]:
         ),
         SummaryRow(
             section="1. Lifetime",
-            metric=f"Max distinct 256-bit L1 digests in {cfg.years} y (<= 4,099/block)",
+            metric=f"Max distinct 256-bit L1 digests in {cfg.years} y (<= 4,100/block)",
             value=f"{q1['l1_distinct_digests_total']:,}",
             log2_value=format_1dp(log2_decimal(q1["l1_distinct_digests_total"])),
             classification="computed (spec)",
@@ -941,7 +925,7 @@ def build_report(cfg: Config) -> dict[str, Any]:
         ),
         SummaryRow(
             section="1. Lifetime",
-            metric=f"Max L1 256-bit hash evaluations in {cfg.years} y (<= 4,226/block)",
+            metric=f"Max L1 256-bit hash evaluations in {cfg.years} y (<= 4,227/block)",
             value=f"{q1['l1_hash_evaluations_total']:,}",
             log2_value=format_1dp(log2_decimal(q1["l1_hash_evaluations_total"])),
             classification="computed (spec)",
@@ -1049,27 +1033,19 @@ def build_report(cfg: Config) -> dict[str, Any]:
         ),
         SummaryRow(
             section="5. Shared PoW",
-            metric="Cheapest generic shared-PoW path: BLAKE3 Block-0 cv_0 claw (same n_bits & h)",
-            value="2^128 classical / 2^85.3 BHT (>2^91.1 at 2^20 mem) + W",
-            log2_value="128.0",
-            classification="generic (ideal compression / RO birthday claw + PoW)",
-            citation="wave2 sections 2.1-2.2, 3.3; BLAKE3 sections 2.1-2.4",
-        ),
-        SummaryRow(
-            section="5. Shared PoW",
-            metric="Filtered BLAKE3 or outer 0x07-SHA3 collision when n_bits or heights differ",
-            value="2^128 * sqrt(W_max) classical (>= 2^128)",
+            metric="Cheapest generic shared-PoW path: target-filtered outer 0x07-SHA3 collision (BLAKE3 carries no weight)",
+            value="2^128 * sqrt(W_max) classical (>= 2^128) / ~2^86.3 * W_max^(1/6) BHT",
             log2_value=">=128.0",
             classification="generic (random-oracle filtered birthday bound)",
-            citation="wave2 sections 2.1-2.2, 3.3; BLAKE3 section 2.4; FIPS 202",
+            citation="wave2 sections 2.1-2.3 (v5.7), 3.3; CodecSpec PowBindsStmt; FIPS 202",
         ),
         SummaryRow(
             section="5. Shared PoW",
-            metric="2nd preimage against an already-mined valid block (BLAKE3 or 0x07-SHA3)",
+            metric="2nd preimage against an already-mined valid block (0x07-SHA3)",
             value="2^256 classical / 2^128 Grover / 2^192 at MAXDEPTH 2^64",
             log2_value="256.0",
             classification="generic (random-oracle single-target 2nd preimage)",
-            citation="wave2 section 2.2; BBBV97; Zalka 1999; NIST PQC 4.A.5",
+            citation="wave2 section 2.2 (v5.7); BBBV97; Zalka 1999; NIST PQC 4.A.5",
         ),
     ]
 
@@ -1367,8 +1343,10 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             f"{blk['domain_flags_int']}): {field_desc}."
         )
     lines.append(
-        "- Outer stage: pow_hash(header) = SHA3-256(0x07 || BLAKE3(header_144B)) (33 B < 136 B rate => "
-        "1 Keccak-f[1600] permutation); block_id(header) = SHA3-256(0x06 || header_144B) (145 B => 2 permutations)."
+        "- SHA3-256 stages: pow_hash(header) = SHA3-256(0x07 || BLAKE3(header_144B) || header[0..32] || context) "
+        "with context = SHA3-256(0x08 || header[32..144]) (97 B and 113 B < 136 B rate => 1 Keccak-f[1600] "
+        "permutation each; the context is computed once per template and timestamp); "
+        "block_id(header) = SHA3-256(0x06 || header_144B) (145 B => 2 permutations)."
     )
     for fp in q5["failure_paths"]:
         lines.append(f"- [{fp['id']}] {fp['mechanism']}:")
