@@ -2,7 +2,7 @@
 WeightSpec.lean
 
 Spec-locked statements for the one-dimensional block weight in
-`rfcs/specs/wave2-tier1-consensus.md` (`v5.4`) §4.5 (#114, #65):
+`rfcs/specs/wave2-tier1-consensus.md` (`v5.5`) §4.5 (#114, #65):
 
 * `tx_weight(tx) = wire_bytes(tx) + Σ extra_sig_weight(in.scheme_id)
   + 471 × count_spendable(tx)`;
@@ -21,14 +21,12 @@ Scope:
   from the field widths. The block limits and the boundary vectors use it. That
   these numbers are the lengths the wire codec produces is NOT stated here. It
   needs `CodecSpec.lean` (#87).
-* The limits of 264 inputs and 4,049 outputs also assume `framedBlock`: the §4.2
-  framing, and at most one `BurnData` output per transaction. The v5.5 text of
-  §4.2 does not contain that last rule; `SpendSpec.lean` will add it. That an accepted block is framed is NOT stated here either. The limits
+* The limits of 264 inputs and 4,049 outputs also assume `framedBlock`, the §4.2
+  framing. That an accepted block is framed is NOT stated here either. The limits
   on inputs, outputs, tags and `tx_count` need `CodecSpec.lean`. One coinbase,
-  in first place, and the `BurnData` rule need the block rules in
-  `SpendSpec.lean` (#114). The upper limits do not depend on the `BurnData`
-  rule. The 4,049 limit does depend on the coinbase rule: without that rule,
-  four coinbases with 4,095 outputs pass the weight check.
+  in first place, needs the block rules in `SpendSpec.lean` (#114). The 4,049
+  limit depends on that coinbase rule: without it, four coinbases with 4,095
+  outputs pass the weight check.
 * Signature bytes carry no discount: `BlockWeightExactFor` counts every wire
   byte once, whatever it holds. Most bytes of an SLH-DSA signature can be chosen
   by the signer (#65), so a discount on them would also be a discount on
@@ -65,19 +63,13 @@ def SPENDABLE_BYTES : Nat := 41
 /-- `BurnData` before its payload: tag 1, amount 8, payload length 1. -/
 def BURN_FIXED_BYTES : Nat := 10
 
-/-- `TxIn`: `prev_txid` 32, `prev_vout` 4, `min_input_age_blocks` 4. -/
-def TXIN_BYTES : Nat := 40
-
-/-- `SingleSig` `InputWitness`: template tag 1, `scheme_id` 1, public key 32,
-signature 7,856. -/
-def INPUT_WITNESS_BYTES : Nat := 7890
+/-- One input in both lists. `TxIn` is 40: `prev_txid` 32, `prev_vout` 4,
+`min_input_age_blocks` 4. Its `SingleSig` `InputWitness` is 7,890: template tag 1,
+`scheme_id` 1, public key 32, signature 7,856. -/
+def INPUT_BYTES : Nat := 7930
 
 /-- Largest `BurnData` payload. -/
 def MAX_BURN_PAYLOAD : Nat := 80
-
-/-- Most `BurnData` outputs in one transaction. Not in the v5.5 text of §4.2: it
-is a block rule that `SpendSpec.lean` will add. -/
-def MAX_TX_BURNS : Nat := 1
 
 /-- Largest `miner_tag`. -/
 def MAX_MINER_TAG : Nat := 100
@@ -171,15 +163,16 @@ def OutShape.isSpendable : OutShape → Bool
 * Coinbase: tag 1, `block_height` 8, `miner_tag`, outputs, and the empty witness
   list `[0x00]`.
 * Spend: tag 1, `tx_version` 4, `min_spend_height` 8, inputs, outputs, and the
-  witness list. -/
+  witness list. The input list and the witness list have the same length, so
+  their two counts and their entries are added together. -/
 def TxShape.wireBytes : TxShape → Nat
   | .coinbase tagLen outs =>
     1 + 8 + (compactSizeBytes tagLen + tagLen) +
       (compactSizeBytes outs + SPENDABLE_BYTES * outs) + 1
   | .spend ins outs =>
-    1 + 4 + 8 + (compactSizeBytes ins.length + TXIN_BYTES * ins.length) +
-      (compactSizeBytes outs.length + (outs.map OutShape.wireBytes).sum) +
-      (compactSizeBytes ins.length + INPUT_WITNESS_BYTES * ins.length)
+    1 + 4 + 8 + (compactSizeBytes ins.length + compactSizeBytes ins.length) +
+      INPUT_BYTES * ins.length +
+      (compactSizeBytes outs.length + (outs.map OutShape.wireBytes).sum)
 
 /-- The measure of a transaction shape. -/
 def TxShape.measure (tx : TxShape) : TxMeasure where
@@ -201,17 +194,15 @@ def TxShape.framedCoinbase : TxShape → Bool
   | .coinbase tagLen outs => decide (tagLen ≤ MAX_MINER_TAG) && decide (outs ≤ MAX_TX_ITEMS)
   | .spend _ _ => false
 
-/-- §4.2 framing of a `Spend`, 1 to 1,024 inputs and 1 to 1,024 outputs, with at
-most `MAX_TX_BURNS` outputs of kind `BurnData`. -/
+/-- §4.2 framing of a `Spend`: 1 to 1,024 inputs and 1 to 1,024 outputs. -/
 def TxShape.framedSpend : TxShape → Bool
   | .coinbase _ _ => false
   | .spend ins outs =>
     decide (1 ≤ ins.length) && decide (ins.length ≤ MAX_TX_ITEMS) &&
-      decide (1 ≤ outs.length) && decide (outs.length ≤ MAX_TX_ITEMS) && outs.all OutShape.framed &&
-      decide (outs.countP (fun o => !o.isSpendable) ≤ MAX_TX_BURNS)
+      decide (1 ≤ outs.length) && decide (outs.length ≤ MAX_TX_ITEMS) && outs.all OutShape.framed
 
 /-- §4.2 framing of a block body: a coinbase, then only `Spend`s, with
-`1 ≤ tx_count ≤ 4,096`. Each `Spend` also meets the `BurnData` rule. -/
+`1 ≤ tx_count ≤ 4,096`. -/
 def framedBlock : List TxShape → Bool
   | [] => false
   | cb :: spends =>
@@ -238,6 +229,9 @@ def blockW3 : List TxShape :=
    .spend [.slhDsaSha2_128s] (List.replicate 1024 .spendable),
    .spend [.slhDsaSha2_128s] (List.replicate 1024 .spendable),
    .spend [.slhDsaSha2_128s] (List.replicate 977 .spendable)]
+
+/-- `W-1`, `W-2` and `W-3`. -/
+def boundaryBlocks : List (List TxShape) := [blockW1, blockW2, blockW3]
 
 /-! ## Locked statements -/
 
@@ -284,6 +278,12 @@ def TxMeasureFor (measure : TxShape → TxMeasure) : Prop :=
 
 def TxMeasureStmt : Prop := TxMeasureFor TxShape.measure
 
+/-- The measures of a block body are the measures of its transactions, in order. -/
+def MeasuresFor (f : List TxShape → List TxMeasure) : Prop :=
+  ∀ txs, f txs = txs.map TxShape.measure
+
+def MeasuresStmt : Prop := MeasuresFor measures
+
 /-- Block length: 144 header bytes, `tx_count`, and every transaction. -/
 def BlockLengthFor (len : List TxMeasure → Nat) : Prop :=
   ∀ txs, len txs =
@@ -293,16 +293,14 @@ def BlockLengthStmt : Prop := BlockLengthFor blockWireBytes
 
 /-- A block body is framed exactly when it is one coinbase (`miner_tag` up to 100
 bytes, up to 1,024 outputs) and then up to 4,095 `Spend`s, each with 1 to 1,024
-inputs and 1 to 1,024 outputs. At most one of the outputs is `BurnData`, with a
-payload up to 80 bytes. -/
+inputs, 1 to 1,024 outputs and burn payloads up to 80 bytes. -/
 def FramedBlockFor (framed : List TxShape → Bool) : Prop :=
   ∀ txs, framed txs = true ↔
     ∃ tag cbOuts spends, txs = .coinbase tag cbOuts :: spends ∧
       tag ≤ 100 ∧ cbOuts ≤ 1024 ∧ spends.length ≤ 4095 ∧
       ∀ tx ∈ spends, ∃ ins outs, tx = .spend ins outs ∧
         1 ≤ ins.length ∧ ins.length ≤ 1024 ∧ 1 ≤ outs.length ∧ outs.length ≤ 1024 ∧
-        (∀ n, .burnData n ∈ outs → n ≤ 80) ∧
-        (outs.map fun | .spendable => 0 | .burnData _ => 1).sum ≤ 1
+        ∀ n, .burnData n ∈ outs → n ≤ 80
 
 def FramedBlockStmt : Prop := FramedBlockFor framedBlock
 
@@ -371,6 +369,16 @@ def SpendableOverflowFor (weight : (SchemeId → Nat) → List TxMeasure → Nat
     weight testnetV0ExtraSigWeight (measures txs) = 2097603
 
 def SpendableOverflowStmt : Prop := SpendableOverflowFor blockWeight
+
+/-- The transactions of `W-1`, `W-2` and `W-3`, as §4.5 describes them. -/
+def BoundaryShapesFor (blocks : List (List TxShape)) : Prop :=
+  blocks =
+    [.coinbase 0 1 :: List.replicate 247 (.spend [.slhDsaSha2_128s] [.spendable]),
+     .coinbase 0 1 :: List.replicate 248 (.spend [.slhDsaSha2_128s] [.spendable]),
+     .coinbase 0 1024 :: [1024, 1024, 977].map fun n =>
+       .spend [.slhDsaSha2_128s] (List.replicate n .spendable)]
+
+def BoundaryShapesStmt : Prop := BoundaryShapesFor boundaryBlocks
 
 /-- Lengths, weights and results of `W-1`, `W-2` and `W-3` under the Testnet v0
 profile. All three are framed, and `W-2` is under 2 MiB on the wire, so weight

@@ -133,6 +133,12 @@ mod tests {
     }
 
     #[test]
+    fn testnet_v0_has_no_signature_surcharge() {
+        assert_eq!(V0.get(SchemeId::SlhDsaSha2_128s), 0);
+        assert_eq!(V0.get(SchemeId::SlhDsaShake128s), 0);
+    }
+
+    #[test]
     fn one_input_payment_weights() {
         // ARCHITECTURE.md §4.3: 7,987 + 471 and 8,028 + 2 × 471.
         assert_eq!(tx_weight(&V0, &tx(7_987, 1)), Some(8_458));

@@ -114,6 +114,7 @@ import ConsensusRules
 #print axioms ConsensusRules.Weight.compact_size
 #print axioms ConsensusRules.Weight.tx_length
 #print axioms ConsensusRules.Weight.tx_measure
+#print axioms ConsensusRules.Weight.measures_eq
 #print axioms ConsensusRules.Weight.block_length
 #print axioms ConsensusRules.Weight.framed_block
 #print axioms ConsensusRules.Weight.block_weight_exact
@@ -123,6 +124,7 @@ import ConsensusRules
 #print axioms ConsensusRules.Weight.loose_spendable_bound
 #print axioms ConsensusRules.Weight.spendable_bound
 #print axioms ConsensusRules.Weight.spendable_overflow
+#print axioms ConsensusRules.Weight.boundary_shapes
 #print axioms ConsensusRules.Weight.boundary_blocks
 -- WeightSpec non-vacuity (L-261216-qzii)
 #print axioms ConsensusRules.Weight.block_weight_exact_refutes
@@ -140,6 +142,8 @@ import ConsensusRules
 #print axioms ConsensusRules.Weight.compact_size_refutes
 #print axioms ConsensusRules.Weight.tx_length_refutes
 #print axioms ConsensusRules.Weight.tx_measure_refutes
+#print axioms ConsensusRules.Weight.measures_refutes
+#print axioms ConsensusRules.Weight.boundary_shapes_refutes
 #print axioms ConsensusRules.Weight.block_length_refutes
 #print axioms ConsensusRules.Weight.framed_block_refutes
 #print axioms ConsensusRules.Weight.framing_limits

@@ -55,6 +55,7 @@ def lockedTriples : List (Name × Name × Name) := [
   (`ConsensusRules.Weight.compact_size, `ConsensusRules.Weight.CompactSizeStmt, `ConsensusRules.WeightSpec),
   (`ConsensusRules.Weight.tx_length, `ConsensusRules.Weight.TxLengthStmt, `ConsensusRules.WeightSpec),
   (`ConsensusRules.Weight.tx_measure, `ConsensusRules.Weight.TxMeasureStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.measures_eq, `ConsensusRules.Weight.MeasuresStmt, `ConsensusRules.WeightSpec),
   (`ConsensusRules.Weight.block_length, `ConsensusRules.Weight.BlockLengthStmt, `ConsensusRules.WeightSpec),
   (`ConsensusRules.Weight.framed_block, `ConsensusRules.Weight.FramedBlockStmt, `ConsensusRules.WeightSpec),
   (`ConsensusRules.Weight.block_weight_exact, `ConsensusRules.Weight.BlockWeightExactStmt, `ConsensusRules.WeightSpec),
@@ -64,6 +65,7 @@ def lockedTriples : List (Name × Name × Name) := [
   (`ConsensusRules.Weight.loose_spendable_bound, `ConsensusRules.Weight.LooseSpendableBoundStmt, `ConsensusRules.WeightSpec),
   (`ConsensusRules.Weight.spendable_bound, `ConsensusRules.Weight.SpendableBoundStmt, `ConsensusRules.WeightSpec),
   (`ConsensusRules.Weight.spendable_overflow, `ConsensusRules.Weight.SpendableOverflowStmt, `ConsensusRules.WeightSpec),
+  (`ConsensusRules.Weight.boundary_shapes, `ConsensusRules.Weight.BoundaryShapesStmt, `ConsensusRules.WeightSpec),
   (`ConsensusRules.Weight.boundary_blocks, `ConsensusRules.Weight.BoundaryBlocksStmt, `ConsensusRules.WeightSpec)]
 
 /-- Locked statements that are not a locked predicate applied to one locked

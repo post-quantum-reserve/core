@@ -1,6 +1,6 @@
 {
   "schema": "weight_vectors/v1",
-  "spec": "rfcs/specs/wave2-tier1-consensus.md v5.4 section 4.5",
+  "spec": "rfcs/specs/wave2-tier1-consensus.md v5.5 section 4.5",
   "compact_size": [
     {"n":0,"bytes":1},
     {"n":1,"bytes":1},

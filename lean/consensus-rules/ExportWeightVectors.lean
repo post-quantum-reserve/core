@@ -128,6 +128,6 @@ def main : IO Unit := do
     unless framedBlock r.block do
       throw (IO.userError s!"weight vector is not a framed block: {r.name}")
   IO.println (lbrace ++ "\n  \"schema\": \"weight_vectors/v1\",\n  \"spec\": " ++
-    "\"rfcs/specs/wave2-tier1-consensus.md v5.4 section 4.5\",\n" ++
+    "\"rfcs/specs/wave2-tier1-consensus.md v5.5 section 4.5\",\n" ++
     jsonSection "compact_size" (compactSizeInputs.map compactSizeJson) ++ ",\n" ++
     jsonSection "block_weights" (rows.map Row.json) ++ "\n" ++ rbrace)

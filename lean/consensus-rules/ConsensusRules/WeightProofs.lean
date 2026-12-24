@@ -40,7 +40,7 @@ theorem tx_length : TxLengthStmt := by
     omega
   · intro ins outs
     rw [outputs_wire_eq _ rfl (fun _ => rfl)]
-    simp only [TxShape.wireBytes, TXIN_BYTES, INPUT_WITNESS_BYTES]
+    simp only [TxShape.wireBytes, INPUT_BYTES]
     omega
 
 theorem countP_spendable (f : OutShape → Nat) (hs : f .spendable = 1)
@@ -72,36 +72,20 @@ theorem framed_burn_iff (outs : List OutShape) :
     | spendable => rfl
     | burnData n => exact decide_eq_true (h n ho)
 
-theorem countP_burn (f : OutShape → Nat) (hs : f .spendable = 0)
-    (hb : ∀ n, f (.burnData n) = 1) (outs : List OutShape) :
-    (outs.map f).sum = outs.countP (fun o => !o.isSpendable) := by
-  induction outs with
-  | nil => rfl
-  | cons o os ih =>
-    rw [List.countP_cons, List.map_cons, List.sum_cons, ih]
-    cases o with
-    | spendable => rw [hs]; exact Nat.zero_add _
-    | burnData n => rw [hb]; exact Nat.add_comm _ _
-
 theorem framed_spend_iff (tx : TxShape) :
     tx.framedSpend = true ↔ ∃ ins outs, tx = .spend ins outs ∧
       1 ≤ ins.length ∧ ins.length ≤ 1024 ∧ 1 ≤ outs.length ∧ outs.length ≤ 1024 ∧
-      (∀ n, .burnData n ∈ outs → n ≤ 80) ∧
-      (outs.map fun | .spendable => 0 | .burnData _ => 1).sum ≤ 1 := by
+      ∀ n, .burnData n ∈ outs → n ≤ 80 := by
   constructor
   · intro h
     cases tx with
     | coinbase _ _ => simp [TxShape.framedSpend] at h
     | spend ins outs =>
       simp only [TxShape.framedSpend, Bool.and_eq_true, decide_eq_true_eq] at h
-      obtain ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩ := h
-      refine ⟨ins, outs, rfl, h1, h2, h3, h4, (framed_burn_iff outs).mp h5, ?_⟩
-      rw [countP_burn _ rfl (fun _ => rfl)]
-      exact h6
-  · rintro ⟨ins, outs, rfl, h1, h2, h3, h4, h5, h6⟩
-    rw [countP_burn _ rfl (fun _ => rfl)] at h6
+      exact ⟨ins, outs, rfl, h.1.1.1.1, h.1.1.1.2, h.1.1.2, h.1.2, (framed_burn_iff outs).mp h.2⟩
+  · rintro ⟨ins, outs, rfl, h1, h2, h3, h4, h5⟩
     simp only [TxShape.framedSpend, Bool.and_eq_true, decide_eq_true_eq]
-    exact ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, (framed_burn_iff outs).mpr h5⟩, h6⟩
+    exact ⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, (framed_burn_iff outs).mpr h5⟩
 
 theorem framed_block : FramedBlockStmt := by
   intro txs
@@ -133,6 +117,10 @@ theorem sum_txWeight (extra : SchemeId → Nat) (txs : List TxMeasure) :
     rw [ih]
     unfold txWeight
     omega
+
+theorem measures_eq : MeasuresStmt := fun _ => rfl
+
+theorem boundary_shapes : BoundaryShapesStmt := rfl
 
 theorem block_weight_exact : BlockWeightExactStmt := by
   intro extra txs
@@ -194,14 +182,14 @@ theorem spend_bounds {tx : TxShape} (h : tx.framedSpend = true) :
   | coinbase _ _ => simp [TxShape.framedSpend] at h
   | spend ins outs =>
     simp only [TxShape.framedSpend, Bool.and_eq_true, decide_eq_true_eq] at h
-    obtain ⟨⟨⟨⟨⟨h1, _⟩, h3⟩, h4⟩, _⟩, _⟩ := h
+    obtain ⟨⟨⟨⟨h1, _⟩, h3⟩, h4⟩, _⟩ := h
     have h4 : outs.length ≤ 1024 := h4
     have hs : outs.countP OutShape.isSpendable ≤ outs.length := List.countP_le_length
     have hw := outputs_wire_ge outs
     have hi := compactSize_ge ins.length
     have ho := compactSize_ge outs.length
     have ho3 := @compactSize_ge3 outs.length
-    simp only [TxShape.measure, TxShape.wireBytes, TXIN_BYTES, INPUT_WITNESS_BYTES]
+    simp only [TxShape.measure, TxShape.wireBytes, INPUT_BYTES]
     refine ⟨by omega, by omega, ?_, by omega⟩
     intro h253
     have := ho3 (by omega)
@@ -380,7 +368,7 @@ def skipCoinbaseWeight (extra : SchemeId → Nat) (txs : List TxMeasure) : Nat :
 
 /-- A BIP 141 style discount: each input's 7,890 witness bytes count a quarter. -/
 def discountedWeight (extra : SchemeId → Nat) (txs : List TxMeasure) : Nat :=
-  blockWeight extra txs - 3 * (INPUT_WITNESS_BYTES * (blockSchemes txs).length) / 4
+  blockWeight extra txs - 3 * (7890 * (blockSchemes txs).length) / 4
 
 /-- The check that goes with `discountedWeight`. -/
 def discountedValid (extra : SchemeId → Nat) (txs : List TxMeasure) : Bool :=
@@ -537,6 +525,25 @@ theorem tx_measure_refutes :
   · have := congrArg TxMeasure.schemes (h.2 [.slhDsaShake_128s] [.burnData 0])
     exact absurd this (by decide)
 
+theorem measures_refutes : ¬ MeasuresFor (List.map oneSchemeMeasure) := by
+  intro h
+  have := congrArg (List.flatMap TxMeasure.schemes)
+    (h [.spend [.slhDsaShake_128s] [.burnData 0]])
+  exact absurd this (by decide)
+
+/-- A block with the wire length and the outputs of `W-1`, but one transaction
+less. Only `BoundaryShapesFor` tells them apart. -/
+def otherW1 : List TxShape :=
+  .coinbase 16 1 :: .spend [.slhDsaSha2_128s, .slhDsaSha2_128s] [.spendable, .spendable] ::
+    List.replicate 245 oneInOneOut
+
+theorem boundary_shapes_refutes :
+    ¬ BoundaryShapesFor [otherW1, blockW2, blockW3] ∧ framedBlock otherW1 = true ∧
+      blockWireBytes (measures otherW1) = blockWireBytes (measures blockW1) ∧
+      blockSpendables (measures otherW1) = blockSpendables (measures blockW1) := by
+  refine ⟨fun h => ?_, by decide +kernel, by decide +kernel, by decide +kernel⟩
+  exact absurd (congrArg (List.map List.length) h) (by decide +kernel)
+
 /-- `tx_count` always written in one byte. -/
 theorem block_length_refutes :
     ¬ BlockLengthFor (fun txs => 145 + (txs.map TxMeasure.wireBytes).sum) := by
@@ -561,9 +568,7 @@ theorem framing_limits :
     framedBlock [.coinbase 100 1024] = true ∧ framedBlock [.coinbase 101 0] = false ∧
       framedBlock [.coinbase 0 1025] = false ∧
       framedBlock [.coinbase 0 0, .spend (List.replicate 1024 .slhDsaSha2_128s)
-        (.burnData 80 :: List.replicate 1023 .spendable)] = true ∧
-      framedBlock [.coinbase 0 0, .spend [.slhDsaSha2_128s]
-        [.burnData 0, .burnData 0]] = false ∧
+        (List.replicate 1024 (.burnData 80))] = true ∧
       framedBlock [.coinbase 0 0, .spend (List.replicate 1025 .slhDsaSha2_128s)
         [.spendable]] = false ∧
       framedBlock [.coinbase 0 0, .spend [.slhDsaSha2_128s]
