@@ -52,9 +52,12 @@ pub fn expand(n_bits: u32) -> Option<U256> {
 pub fn compress(target: &U256) -> u32 {
     let mut padded = [0u8; 34];
     padded[..32].copy_from_slice(&target.to_be_bytes());
-    let mut i = 0;
-    while i < 32 && padded[i] == 0 {
-        i += 1;
+    // Index of the first non-zero byte, or 32.
+    let mut i = 32;
+    for j in (0..32).rev() {
+        if padded[j] != 0 {
+            i = j;
+        }
     }
     if i == 32 {
         return 0;

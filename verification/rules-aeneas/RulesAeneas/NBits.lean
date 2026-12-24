@@ -11,30 +11,45 @@ namespace RulesAeneas
 
 @[step]
 theorem compress_loop_spec (p : Std.Array Std.U8 34#usize) :
-    asert.compress_loop p 0#usize ⦃ i => i.val ≤ 32 ∧ (∀ j, j < i.val → (p.val[j]!).val = 0) ∧
+    asert.compress_loop ⟨{ start := 0#usize, «end» := 32#usize }⟩ p 32#usize ⦃ i =>
+      i.val ≤ 32 ∧ (∀ j, j < i.val → (p.val[j]!).val = 0) ∧
       (i.val < 32 → (p.val[i.val]!).val ≠ 0) ⦄ := by
   unfold asert.compress_loop
-  apply loop.spec_decr_nat (measure := fun (i : Std.Usize) => 32 - i.val)
-    (inv := fun i => i.val ≤ 32 ∧ ∀ j, j < i.val → (p.val[j]!).val = 0)
-  · rintro i ⟨h32, hz⟩
+  apply loop.spec_decr_nat
+    (measure := fun (s : core.iter.adapters.rev.Rev (core.ops.range.Range Std.Usize) × Std.Usize) =>
+      s.1.iter.end.val)
+    (inv := fun s => s.1.iter.start = 0#usize ∧ s.1.iter.end.val ≤ s.2.val ∧ s.2.val ≤ 32 ∧
+      (∀ j, s.1.iter.end.val ≤ j → j < s.2.val → (p.val[j]!).val = 0) ∧
+      (s.2.val < 32 → (p.val[s.2.val]!).val ≠ 0))
+  · rintro ⟨⟨s, e⟩, i⟩ ⟨rfl, hei, h32, hz, hnz⟩
+    simp only at *
     unfold asert.compress_loop.body
-    by_cases h : i.val < 32
-    · rw [ite_eq_left (by simpa using h)]
+    step as ⟨o, it', ho⟩
+    by_cases h : e.val = 0
+    · rw [ite_eq_right (by simp [h])] at ho
+      obtain ⟨rfl, rfl⟩ := ho
+      exact (WP.spec_ok _).mpr ⟨h32, fun j hj => hz j (by omega) hj, hnz⟩
+    · rw [ite_eq_left (Nat.pos_of_ne_zero h)] at ho
+      obtain ⟨k, rfl, hk, hs, hend⟩ := ho
+      simp only
       step as ⟨x, hx⟩
-      have hx' : p.val[i.val]! = x := by rw [getElem!_pos _ _ (by simp; omega), hx]
+      have hx' : p.val[k.val]! = x := by rw [getElem!_pos _ _ (by simp; omega), hx]
       by_cases h0 : x = 0#u8
-      · rw [ite_eq_left h0]
-        step as ⟨i2, hi2⟩
-        refine ⟨by omega, fun j hj => ?_, by omega⟩
-        by_cases hji : j = i.val
-        · rw [hji, hx', h0]; rfl
-        · exact hz j (by omega)
-      · rw [ite_eq_right h0]
-        refine (WP.spec_ok _).mpr ⟨h32, hz, fun _ hv => h0 (UScalar.eq_of_val_eq ?_)⟩
+      · rw [ite_eq_right (by simp [h0])]
+        refine (WP.spec_ok _).mpr ?_
+        simp only [hend]
+        refine ⟨hs, by omega, h32, fun j h1 h2 => ?_, hnz, by omega⟩
+        by_cases hjk : j = k.val
+        · rw [hjk, hx', h0]; rfl
+        · exact hz j (by omega) h2
+      · rw [ite_eq_left (by simpa using h0)]
+        refine (WP.spec_ok _).mpr ?_
+        simp only [hend]
+        refine ⟨hs, Nat.le_refl _, by omega, fun j h1 h2 => by omega,
+          fun _ hv => h0 (UScalar.eq_of_val_eq ?_), by omega⟩
         rw [← hx', hv]; rfl
-    · rw [ite_eq_right (by simpa using h)]
-      exact (WP.spec_ok _).mpr ⟨h32, hz, fun h' => absurd h' h⟩
-  · exact ⟨by simp, fun j hj => absurd hj (by simp)⟩
+  · exact ⟨rfl, Nat.le_refl _, Nat.le_refl _, fun j h1 h2 => absurd h2 (Nat.not_lt.mpr h1),
+      fun h => absurd h (Nat.lt_irrefl _)⟩
 
 @[step]
 theorem compress_spec (x : u256.U256) :
@@ -42,7 +57,7 @@ theorem compress_spec (x : u256.U256) :
   have ht : toNat x < 256 ^ 32 := by
     rw [show (256:Nat) ^ 32 = 2 ^ 256 by norm_num]; exact toNat_lt x
   unfold asert.compress
-  simp only [lift]
+  simp only [lift, core.iter.traits.iterator.Iterator.rev.trait_default]
   step as ⟨s, back, hs, hsl, hback⟩
   step as ⟨a, ha⟩
   step as ⟨s2, hs2⟩
@@ -58,6 +73,9 @@ theorem compress_spec (x : u256.U256) :
     · rw [ite_eq_right h, List.getElem!_setSlice!_suffix _ _ _ _ (by simp; omega)]
       rcases (by omega : j = 32 ∨ j = 33) with rfl | rfl <;> simp [Array.repeat]
   generalize back s2 = p at *
+  step as ⟨it, hit⟩
+  have : it = ⟨{ start := 0#usize, «end» := 32#usize }⟩ := by cases it; simp_all
+  subst this
   step as ⟨i, hi, hz, hnz⟩
   have htop := lt_of_top_zero ht i.val hi (fun j hj => by
     have := hp j (by omega); rw [hz j hj, ite_eq_left (by omega)] at this; exact this.symm)

@@ -291,34 +291,43 @@ def u256.U256.to_be_bytes
   u256.U256.to_be_bytes_loop0 { start := 0#usize, «end» := 4#usize } self out
 
 /-- [core_types::asert::compress]: loop body 0:
-    Source: 'crates/core-types/src/asert.rs', lines 56:4-58:5
+    Source: 'crates/core-types/src/asert.rs', lines 57:4-61:5
     Visibility: public -/
 @[rust_loop_body]
 def asert.compress_loop.body
-  (padded : Array Std.U8 34#usize) (i : Std.Usize) :
-  Result (ControlFlow Std.Usize Std.Usize)
+  (padded : Array Std.U8 34#usize)
+  (iter : core.iter.adapters.rev.Rev (core.ops.range.Range Std.Usize))
+  (i : Std.Usize) :
+  Result (ControlFlow ((core.iter.adapters.rev.Rev (core.ops.range.Range
+    Std.Usize)) × Std.Usize) Std.Usize)
   := do
-  if i < 32#usize
-  then
-    let i1 ← Array.index_usize padded i
-    if i1 = 0#u8
-    then let i2 ← i + 1#usize
-         ok (cont i2)
-    else ok (done i)
-  else ok (done i)
+  let (o, iter1) ←
+    core.iter.adapters.rev.Rev.Insts.CoreIterTraitsIteratorIterator.next
+      (core.ops.range.Range.Insts.DoubleEndedIterator
+      core.iter.range.StepUsize) iter
+  match o with
+  | none => ok (done i)
+  | some j =>
+    let i1 ← Array.index_usize padded j
+    if i1 != 0#u8
+    then ok (cont (iter1, j))
+    else ok (cont (iter1, i))
 
 /-- [core_types::asert::compress]: loop 0:
-    Source: 'crates/core-types/src/asert.rs', lines 56:4-58:5
+    Source: 'crates/core-types/src/asert.rs', lines 57:4-61:5
     Visibility: public -/
 @[rust_loop]
 def asert.compress_loop
-  (padded : Array Std.U8 34#usize) (i : Std.Usize) : Result Std.Usize := do
+  (iter : core.iter.adapters.rev.Rev (core.ops.range.Range Std.Usize))
+  (padded : Array Std.U8 34#usize) (i : Std.Usize) :
+  Result Std.Usize
+  := do
   loop
-    (fun i1 => asert.compress_loop.body padded i1)
-    i
+    (fun (iter1, i1) => asert.compress_loop.body padded iter1 i1)
+    (iter, i)
 
 /-- [core_types::asert::compress]:
-    Source: 'crates/core-types/src/asert.rs', lines 52:0-69:1
+    Source: 'crates/core-types/src/asert.rs', lines 52:0-72:1
     Visibility: public -/
 def asert.compress (target : u256.U256) : Result Std.U32 := do
   let padded := Array.repeat 34#usize 0#u8
@@ -329,8 +338,13 @@ def asert.compress (target : u256.U256) : Result Std.U32 := do
   let a ← u256.U256.to_be_bytes target
   let s1 ← lift (Array.to_slice a)
   let s2 ← core.slice.Slice.copy_from_slice core.marker.CopyU8 s s1
+  let iter ←
+    core.iter.traits.iterator.Iterator.rev.trait_default
+      (core.iter.traits.iterator.IteratorRange core.iter.range.StepUsize)
+      (core.ops.range.Range.Insts.DoubleEndedIterator
+      core.iter.range.StepUsize) { start := 0#usize, «end» := 32#usize }
   let padded1 := index_mut_back s2
-  let i ← asert.compress_loop padded1 0#usize
+  let i ← asert.compress_loop iter padded1 32#usize
   if i = 32#usize
   then ok 0#u32
   else
