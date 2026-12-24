@@ -11,7 +11,7 @@
 
 use super::message::{AddrEntry, Hello, MAX_ADDRESSES, WANTS_TRANSACTIONS};
 use super::peers::{Group, InboundPeer, Outbound, PeerId, MAX_BLOCK_ONLY, MAX_FULL, MAX_TEMPORARY};
-use super::table::{canonical, is_public, keyed, Damaged, Entry, HashFn, Table};
+use super::table::{canonical, is_public, keyed, Damaged, Entry, HashFn, Table, OLD_AFTER};
 use core_types::Hash32;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -491,11 +491,15 @@ impl Finder {
                 ip: addr.ip(),
                 ..*entry
             };
-            let news = self.table.get(&addr).is_none_or(|known| {
-                // For an address that only this node's own connection brought in, claims are news.
-                known.last_seen == 0
-                    || entry.last_seen >= known.last_seen.min(now.unix) + PASS_ON_AGAIN.as_secs()
-            });
+            // Nobody passes on what `getaddr` would leave out.
+            let recent = now.unix - entry.last_seen <= OLD_AFTER;
+            let news = recent
+                && self.table.get(&addr).is_none_or(|known| {
+                    // Known only from this node's own connection: any claim is news.
+                    known.last_seen == 0
+                        || entry.last_seen
+                            >= known.last_seen.min(now.unix) + PASS_ON_AGAIN.as_secs()
+                });
             self.table.heard(addr, &entry, sender, now.unix);
             // A longer message is this peer's own answer to `getaddr`. In a short one it may pass on
             // what strangers sent it, and they would push the answer out.
