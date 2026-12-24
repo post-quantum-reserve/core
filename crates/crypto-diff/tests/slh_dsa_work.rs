@@ -37,23 +37,52 @@ fn max_layer_steps() -> u32 {
         .unwrap()
 }
 
-/// The mean chain steps of one layer when its 32 message digits are uniform
-/// and independent: the exact distribution of their sum, by convolution.
-fn mean_layer_steps() -> f64 {
-    let mut dist = vec![1.0f64];
+/// The exact distribution of one layer's chain steps when its 32 message
+/// digits are uniform and independent: entry `s` is the chance that the layer
+/// takes `s` steps, message and checksum chains together.
+fn layer_dist() -> Vec<f64> {
+    let mut msg = vec![1.0f64];
     for _ in 0..LEN1 {
-        let mut next = vec![0.0; dist.len() + 15];
-        for (s, p) in dist.iter().enumerate() {
+        let mut next = vec![0.0; msg.len() + 15];
+        for (s, p) in msg.iter().enumerate() {
             for d in 0..16 {
                 next[s + d] += p / 16.0;
             }
         }
-        dist = next;
+        msg = next;
     }
-    dist.iter()
+    let mut layer = vec![0.0; max_layer_steps() as usize + 1];
+    for (s, p) in msg.iter().enumerate() {
+        layer[(s as u32 + checksum_steps(s as u32)) as usize] += p;
+    }
+    layer
+}
+
+/// The mean chain steps of one layer.
+fn mean_layer_steps() -> f64 {
+    layer_dist()
+        .iter()
         .enumerate()
-        .map(|(s, p)| p * f64::from(s as u32 + checksum_steps(s as u32)))
+        .map(|(s, p)| p * s as f64)
         .sum()
+}
+
+/// The expected chain steps of the slowest of `tries` independent layers,
+/// and its median: what `Signer::sign_slow` gets by trying `tries` siblings.
+fn best_of_layer_steps(tries: u32) -> (f64, u32) {
+    let mut cdf = 0.0f64;
+    let mut mean = 0.0;
+    let mut median = None;
+    for (s, p) in layer_dist().iter().enumerate() {
+        let below = cdf.powf(f64::from(tries));
+        cdf += p;
+        let upto = cdf.min(1.0).powf(f64::from(tries));
+        mean += (upto - below) * s as f64;
+        if median.is_none() && upto >= 0.5 {
+            median = Some(s as u32);
+        }
+    }
+    (mean, median.unwrap())
 }
 
 /// SHA-256 compressions to verify one SHA2-128s signature with a 32-byte
@@ -105,6 +134,54 @@ fn worst_and_mean_work_from_the_parameters() {
     assert_eq!(
         format!("{:.3} {:.3}", 3893.0 / sha2_mean, 3854.0 / shake_mean),
         "1.775 1.789"
+    );
+
+    // fips205 SHA2 pays one compression more per call outside the chains
+    // (253) and per chain step.
+    let fips_sha2 = |steps: f64| f64::from(sha2_compressions(0) + 253) + 2.0 * steps;
+    let fips_mean = fips_sha2(7.0 * mean);
+    assert_eq!(fips_sha2(7.0 * 510.0), 7716.0);
+    assert_eq!(
+        format!("{fips_mean:.0} {:.3}", 7716.0 / fips_mean),
+        "4316 1.788"
+    );
+
+    // Slow signatures (BENCHMARKS.md): the expected and median steps of the
+    // best of 2^k layers, and the work of a signature whose 7 layers each
+    // take the expected best of 2^16.
+    let best: Vec<String> = [12, 16, 20, 24]
+        .iter()
+        .map(|k| {
+            let (e, m) = best_of_layer_steps(1 << k);
+            format!("{e:.1}/{m}")
+        })
+        .collect();
+    assert_eq!(best.join(" "), "365.0/360 379.8/375 392.7/390 405.2/405");
+    let (slow, _) = best_of_layer_steps(1 << 16);
+    let slow_sha2 = f64::from(sha2_compressions(0)) + 7.0 * slow;
+    let slow_shake = f64::from(shake_permutations(0)) + 7.0 * slow;
+    let slow_fips = fips_sha2(7.0 * slow);
+    assert_eq!(
+        format!("{slow_sha2:.0} {slow_shake:.0} {slow_fips:.0}"),
+        "2981 2942 5893"
+    );
+    assert_eq!(
+        format!(
+            "{:.2} {:.2} {:.2}",
+            slow_sha2 / sha2_mean,
+            slow_shake / shake_mean,
+            slow_fips / fips_mean
+        ),
+        "1.36 1.37 1.37"
+    );
+    assert_eq!(
+        format!(
+            "{:.2} {:.2} {:.2}",
+            3893.0 / slow_sha2,
+            3854.0 / slow_shake,
+            7716.0 / slow_fips
+        ),
+        "1.31 1.31 1.31"
     );
 }
 
@@ -167,8 +244,8 @@ fn layer_steps(set: Set, pk: &[u8], mprime: &[u8], sig: &[u8]) -> (u32, u32) {
 
 #[test]
 fn a_key_holder_can_make_slow_signatures() {
-    // 2^12 tries per layer: the best of 4,096 layers is near 366 steps
-    // (BENCHMARKS.md has the distribution); a random layer averages 267.
+    // 2^12 tries per layer: the best of 4,096 layers takes 365 steps on
+    // average, median 360 (`best_of_layer_steps`); a random layer averages 267.
     let tries = 1 << 12;
     for set in [Set::Sha2, Set::Shake] {
         let b = set.scheme_id();

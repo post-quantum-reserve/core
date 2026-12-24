@@ -34,7 +34,7 @@ const EMPTY_CTX: &[u8] = b"";
 const WARMUP_RUNS: usize = 1;
 const MEASURED_RUNS: usize = 10;
 /// Candidate siblings tried per layer for a `--slow` signature: the best of
-/// 2^16 layers takes about 375 chain steps, against 267 for a random layer
+/// 2^16 layers takes about 380 chain steps, against 267 for a random layer
 /// and 510 at most (`tests/slh_dsa_work.rs`).
 const SLOW_TRIES: u32 = 1 << 16;
 
@@ -750,7 +750,10 @@ fn render_text_report(
 ) -> String {
     let mut out = String::new();
     let mode_label = match (quick, slow) {
-        (true, _) => "quick smoke test (not valid for 264-signature gate evaluation)",
+        (true, false) => "quick smoke test (not valid for 264-signature gate evaluation)",
+        (true, true) => {
+            "quick smoke test of slow signatures (not valid for 264-signature gate evaluation)"
+        }
         (false, false) => {
             "full block of random signatures (scale to the worst case: BENCHMARKS.md)"
         }
