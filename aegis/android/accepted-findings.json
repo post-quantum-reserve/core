@@ -1,0 +1,18 @@
+{
+  "_note": "Scanner findings that a person has looked at and accepted, with the reason. Read by scripts/aegis_release_gate.py; any other finding fails the Aegis release gate. An osv entry needs an until date, after which the gate fails until someone looks again.",
+  "osv": {
+    "RUSTSEC-2026-0387 crypto-bigint": {
+      "reason": "A timing leak that matters only when computing with secret numbers. Aegis holds no private key: it computes only with public keys and signatures (k256 in aegis-check, aegis-qr). Fixed in crypto-bigint 0.7.6, which needs the next major k256.",
+      "until": "2027-03-31"
+    }
+  },
+  "mobsf": {
+    "binary stack_canary libaegis_jni.so": {
+      "reason": "Rust does not use stack canaries; its bounds checks stop the overwrites that canaries detect."
+    },
+    "binary fortify libaegis_jni.so": {
+      "reason": "Applies to C library calls such as strcpy. The library is Rust and calls none."
+    }
+  },
+  "codeql": {}
+}

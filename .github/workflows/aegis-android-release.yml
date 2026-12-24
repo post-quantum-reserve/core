@@ -11,26 +11,22 @@ name: Aegis Android release APK
 # in the job and thrown away, to check that scripts/verify_aegis_apk.py
 # accepts a signed copy and refuses a changed one.
 
+# aegis-release-gate.yml calls this on every pull request that can change the
+# app, and goes on to check the APK.
+
 on:
-  pull_request:
-    paths:
-      - 'aegis/android/**'
-      - 'crates/aegis-*/**'
-      - 'Cargo.lock'
-      - 'Cargo.toml'
-      - '.cargo/**'
-      - 'rust-toolchain.toml'
-      - 'scripts/check_gradle_licences.py'
-      - 'scripts/verify_aegis_apk.py'
-      - 'deny.toml'
-      - '.github/workflows/aegis-android-release.yml'
+  workflow_call:
+    outputs:
+      sha256:
+        description: Digest of the unsigned APK, the same in both builds
+        value: ${{ jobs.compare.outputs.sha256 }}
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: aegis-android-release-${{ github.event.pull_request.number || github.ref }}
+  group: aegis-android-release-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -74,6 +70,14 @@ jobs:
         with:
           name: aegis-release-unsigned-apk
           path: aegis/android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload the list of libraries in the app
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: aegis-release-shipped
+          path: aegis/android/app/build/shipped-components.txt
           if-no-files-found: error
           retention-days: 14
 
@@ -128,8 +132,11 @@ jobs:
     needs: [first, second]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    outputs:
+      sha256: ${{ steps.compare.outputs.sha256 }}
     steps:
       - name: Compare
+        id: compare
         env:
           FIRST: ${{ needs.first.outputs.sha256 }}
           SECOND: ${{ needs.second.outputs.sha256 }}
@@ -144,4 +151,5 @@ jobs:
               || true
             exit 1
           fi
+          echo "sha256=$SECOND" >> "$GITHUB_OUTPUT"
           echo "Two separate builds gave the same unsigned release APK: sha256 $FIRST" | tee "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,308 @@
+name: Aegis release gate
+
+# Builds the release APK twice, signs one copy with a throwaway key, checks
+# that very file, and writes one report that names its SHA-256
+# (aegis/android/README.md, "Safety gate"). The checks live in scripts/ and
+# aegis/android/, outside this G1-locked file. A check that is skipped, fails
+# or looks at another file fails the report.
+#
+# Every job that runs code from a pull request has a read-only token and no
+# secret. Only `attest` can write, and it runs on main alone, after the
+# report, and runs no code from the repository.
+
+on:
+  pull_request:
+    paths:
+      - 'aegis/android/**'
+      - 'crates/aegis-*/**'
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+      - '.cargo/**'
+      - 'rust-toolchain.toml'
+      - 'scripts/aegis_apk_surface.py'
+      - 'scripts/aegis_release_gate.py'
+      - 'scripts/check_gradle_licences.py'
+      - 'scripts/verify_aegis_apk.py'
+      - 'deny.toml'
+      - '.github/workflows/aegis-android-release.yml'
+      - '.github/workflows/aegis-release-gate.yml'
+  schedule:
+    # New flaws are published while the code stands still.
+    - cron: '23 4 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aegis-release-gate-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build
+    uses: ./.github/workflows/aegis-android-release.yml
+
+  candidate:
+    name: Sign a test copy and check what it can reach
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: aegis-release-unsigned-apk
+          path: unsigned
+      - name: Sign with a throwaway key
+        env:
+          SECOND: ${{ needs.build.outputs.sha256 }}
+        run: aegis/android/make-candidate.sh unsigned/app-release-unsigned.apk "$SECOND" candidate
+      - name: Compare permissions, entry points and functions with the reviewed list
+        run: |
+          mkdir -p results
+          mv candidate/build.json results/
+          python3 -I "$PWD/scripts/aegis_apk_surface.py" candidate/aegis-test.apk --result results/surface.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: gate-result-candidate
+          path: results/
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        # Also when the list differs, so that every other check still runs.
+        if: always()
+        with:
+          name: gate-candidate
+          path: candidate/aegis-test.apk
+          if-no-files-found: error
+          retention-days: 14
+
+  network:
+    name: Record what the app contacts
+    needs: candidate
+    if: ${{ !cancelled() && needs.candidate.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gate-candidate
+          path: candidate
+      - name: Enable hardware acceleration for the emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --settle --name-match=kvm
+          test -w /dev/kvm || { echo "::error::/dev/kvm is not available on this runner."; exit 1; }
+      - name: Use the app and count its packets
+        run: aegis/android/network-test/ci.sh candidate/aegis-test.apk results/network.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: gate-result-network
+          path: results/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Keep the logs and the recorded traffic
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gate-network-logs
+          path: |
+            aegis/android/network-test/build/*.log
+            aegis/android/network-test/build/traffic.pcap
+          if-no-files-found: ignore
+          retention-days: 14
+
+  mobsf:
+    name: MobSF
+    needs: candidate
+    if: ${{ !cancelled() && needs.candidate.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gate-candidate
+          path: candidate
+      - name: Scan
+        run: |
+          aegis/android/mobsf.sh candidate/aegis-test.apk mobsf.json
+          python3 -I "$PWD/scripts/aegis_release_gate.py" mobsf mobsf.json candidate/aegis-test.apk results/mobsf.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: gate-result-mobsf
+          path: results/
+          if-no-files-found: warn
+          retention-days: 14
+
+  osv:
+    name: Known flaws in libraries (OSV-Scanner)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: aegis-release-shipped
+          path: shipped
+      - name: Scan
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 5 --retry-all-errors -o osv-scanner https://github.com/google/osv-scanner/releases/download/v2.8.1/osv-scanner_linux_amd64
+          echo "57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f  osv-scanner" | sha256sum -c
+          chmod +x osv-scanner
+          # Exit 1 means it found flaws, which aegis_release_gate.py judges. Anything else is an error.
+          status=0
+          OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY="$RUNNER_TEMP/osv" ./osv-scanner scan source \
+            --offline-vulnerabilities --download-offline-databases --all-packages --format json \
+            -L Cargo.lock -L aegis/android/gradle/verification-metadata.xml > osv.json || status=$?
+          [ "$status" -le 1 ] || { echo "::error::OSV-Scanner stopped with $status."; exit 1; }
+          aegis/android/shipped-crates.sh > crates.txt
+          python3 -I "$PWD/scripts/aegis_release_gate.py" osv osv.json crates.txt shipped/shipped-components.txt results/osv.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: gate-result-osv
+          path: results/
+          if-no-files-found: warn
+          retention-days: 14
+
+  codeql-scan:
+    name: CodeQL (${{ matrix.language }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - language: java-kotlin
+            build-mode: manual
+          - language: rust
+            build-mode: none
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install JDK 17
+        if: matrix.language == 'java-kotlin'
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+          queries: security-extended
+      - name: Compile the app's Kotlin
+        if: matrix.language == 'java-kotlin'
+        run: |
+          aegis/android/gradle.sh --no-daemon --no-build-cache --rerun-tasks \
+            -Pkotlin.compiler.execution.strategy=in-process -p aegis/android :app:compileReleaseKotlin
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: ${{ matrix.language }}
+          output: sarif/${{ matrix.language }}
+          # Judged below. An upload would need a token that can write.
+          upload: never
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: gate-codeql-${{ matrix.language }}
+          path: sarif/
+          if-no-files-found: error
+          retention-days: 14
+
+  codeql:
+    name: Judge CodeQL's findings
+    needs: codeql-scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: gate-codeql-*
+          path: sarif
+          merge-multiple: true
+      - run: python3 -I "$PWD/scripts/aegis_release_gate.py" codeql sarif results/codeql.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: gate-result-codeql
+          path: results/
+          if-no-files-found: warn
+          retention-days: 14
+
+  report:
+    name: Aegis safety report
+    needs: [build, candidate, network, mobsf, osv, codeql]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gate-candidate
+          path: out
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: gate-result-*
+          path: results
+          merge-multiple: true
+      - name: Write the report
+        env:
+          UNSIGNED: ${{ needs.build.outputs.sha256 }}
+        run: |
+          status=0
+          python3 -I "$PWD/scripts/aegis_release_gate.py" report results out/aegis-test.apk "$UNSIGNED" "$GITHUB_SHA" out || status=$?
+          cat out/report.md >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Upload the APK with its report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: aegis-test-build
+          path: out/
+          if-no-files-found: error
+          retention-days: 90
+
+  attest:
+    name: Record on GitHub which commit made this APK
+    needs: report
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: aegis-test-build
+          path: out
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            out/aegis-test.apk
+            out/report.json
