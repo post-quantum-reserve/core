@@ -1812,6 +1812,12 @@ fn behind(height: usize, blocks: usize) -> (Node, Chain, Chain) {
     (Node::with(&main), main, other)
 }
 
+/// A temporary peer has shown a better chain, which has this many blocks in all and lacks `blocks`
+/// of the node's.
+fn ahead(blocks: usize, height: u64) -> Check {
+    Check::Ahead(blocks, work(height * HARD_WORK))
+}
+
 /// The missing blocks count from the block where the two chains part.
 #[test]
 fn chains_with_more_work() {
@@ -1826,21 +1832,21 @@ fn chains_with_more_work() {
     ] {
         let (mut node, _, other) = behind(height, blocks);
         assert_eq!(node.sync.compare(PeerId(1)), Check::Waiting);
-        assert!(!node.sync.lacks(&[7; 32]));
         node.connect_as(1, Some(Outbound::Temporary), ip(1));
         assert_eq!(node.sync.compare(PeerId(1)), Check::Waiting);
         node.serve(1, &other);
-        assert_eq!(node.sync.lacks(&other.tip()), is_ahead);
+        let height = (height + blocks) as u64;
+        assert_eq!(node.sync.lacks(&work(height * HARD_WORK)), is_ahead);
         let expected = if is_ahead {
-            Check::Ahead(blocks, other.tip())
+            ahead(blocks, height)
         } else {
             Check::Nothing
         };
         assert_eq!(node.sync.compare(PeerId(1)), expected, "{height} {blocks}");
         // Once the node has the blocks too, nothing is missing.
         if is_ahead {
-            node.sync.activate(other.tip()).unwrap();
-            assert!(!node.sync.lacks(&other.tip()));
+            node.own(&other);
+            assert!(!node.sync.lacks(&work(height * HARD_WORK)));
             assert_eq!(node.sync.compare(PeerId(1)), Check::Nothing);
         }
     }
@@ -1850,12 +1856,12 @@ fn chains_with_more_work() {
 #[test]
 fn a_chain_that_ends_in_the_future() {
     let (mut node, _, mut other) = behind(1_000, 2);
-    let tip = other.tip();
     other.add(at(0).unix + 901, HARD, 2);
     node.connect_as(1, Some(Outbound::Temporary), ip(1));
     node.serve(1, &other);
-    assert_eq!(node.sync.deferred(), 1);
-    assert_eq!(node.sync.compare(PeerId(1)), Check::Ahead(2, tip));
+    assert_eq!(node.sync.compare(PeerId(1)), ahead(2, 1_002));
+    // It does not get into the tree later either.
+    assert_eq!(node.sync.deferred(), 0);
 }
 
 /// Peers can pass on headers and hide the blocks. So a temporary peer is asked what lies beyond the
@@ -1870,10 +1876,8 @@ fn headers_without_blocks() {
     assert_eq!(node.asked[&PeerId(2)].locator[0], other.tip());
     node.connect_as(3, Some(Outbound::Temporary), ip(3));
     assert_eq!(node.asked[&PeerId(3)].locator[0], main.tip());
-    // The node knew these headers, so the answer is charged like any other.
-    assert!(is_charge(node.answer(3, &other.headers[1_001..])));
-    let check = node.sync.compare(PeerId(3));
-    assert_eq!(check, Check::Ahead(3, other.tip()));
+    node.serve(3, &other);
+    assert_eq!(node.sync.compare(PeerId(3)), ahead(3, 1_003));
     // A peer that is as far behind as the node has nothing to say.
     node.connect_as(4, Some(Outbound::Temporary), ip(4));
     node.serve(4, &main);
@@ -1888,18 +1892,81 @@ fn a_peer_cannot_take_back_what_it_has_shown() {
     node.serve(1, &other);
     let locator = request(&[main.ids[900], main.ids[0]], [0; 32]);
     node.sync.answer(PeerId(1), &locator).unwrap();
-    let check = node.sync.compare(PeerId(1));
-    assert_eq!(check, Check::Ahead(2, other.tip()));
+    assert_eq!(node.sync.compare(PeerId(1)), ahead(2, 1_002));
 }
 
-/// While a peer sends more than one answer, the end of its chain is not known.
+/// Peers that hide blocks would pass them on if they noticed that somebody has shown them. Anyone
+/// can have the node ask for the headers after its best one.
+#[test]
+fn others_do_not_notice_what_a_temporary_peer_shows() {
+    let (mut node, main, mut other) = behind(1_000, 3);
+    let unknown = [header([5; 32], START + YEAR, HARD, 1)];
+    let ask = |node: &mut Node| {
+        node.receive(9, 0, &unknown);
+        let request = node.asked[&PeerId(9)].clone();
+        assert!(is_keep(node.answer(9, &[])));
+        (request.request_id, request.locator)
+    };
+    node.connect(9, false, ip(9));
+    let (number, before) = ask(&mut node);
+    assert_eq!(before[0], main.tip());
+
+    node.connect_as(1, Some(Outbound::Temporary), ip(1));
+    assert_eq!(ask(&mut node), (number + 1, before.clone()));
+    node.serve(1, &other);
+    // New blocks that it announces, and one with an unknown parent.
+    let old = other.headers.len();
+    other = other.grow(2, HARD, 2);
+    assert!(is_keep(node.receive(1, 0, &other.headers[old..])));
+    assert!(is_keep(node.receive(1, 0, &unknown)));
+    assert!(!node.is_asked(1));
+    assert_eq!(ask(&mut node), (number + 2, before));
+    assert_eq!(node.sync.tree().count(), 1_001);
+    assert_eq!(node.sync.compare(PeerId(1)), ahead(3, 1_003));
+
+    // Once it is a full peer, it is asked like the others.
+    let out = node.sync.keep(PeerId(1), at(0));
+    node.out(out);
+    assert_eq!(node.asked[&PeerId(1)].locator[0], main.tip());
+    node.serve(1, &other);
+    assert_eq!(node.best(), other.tip());
+    assert_eq!(ask(&mut node).1[0], other.tip());
+    node.receive(1, 0, &unknown);
+    assert!(node.is_asked(1));
+}
+
+/// The first answer of a temporary peer is enough, so there is no sync with it. The place would show
+/// in what the node asks others.
 #[test]
 fn a_long_chain_of_a_temporary_peer() {
     let (mut node, _, long) = behind(1_000, 4_100);
+    // A sync with somebody else leaves a place free, which the node fills after 10 minutes.
+    node.connect(2, false, ip(2));
+    node.receive(2, 0, &[header([5; 32], START + YEAR, EASY, 1)]);
+    node.serve(2, &chain().grow(9_000, EASY, 2));
+    assert_eq!(node.sync.syncs(), 1);
+
     node.connect_as(1, Some(Outbound::Temporary), ip(1));
-    node.serve(1, &long);
-    assert_eq!(node.sync.compare(PeerId(1)), Check::Syncing);
-    node.serve_all(1, &long);
-    let check = node.sync.compare(PeerId(1));
-    assert_eq!(check, Check::Ahead(4_100, long.tip()));
+    assert_eq!(node.serve(1, &long), 2_000);
+    assert_eq!(node.sync.compare(PeerId(1)), ahead(2_000, 3_000));
+    node.until(601);
+    assert!(!node.is_asked(1));
+    assert_eq!((node.sync.syncs(), node.sync.tree().count()), (1, 1_001));
+}
+
+/// During the first sync a temporary peer is as good as any other, also if the node has already begun
+/// to answer because nobody else was there.
+#[test]
+fn a_temporary_peer_in_the_first_sync() {
+    let main = chain().grow(2_100, HARD, 1);
+    for start in [0, 601] {
+        let mut node = Node::new(0);
+        node.until(start);
+        node.connect_as(1, Some(Outbound::Temporary), ip(1));
+        node.serve(1, &main);
+        assert_eq!(node.sync.compare(PeerId(1)), Check::Syncing);
+        node.serve_all(1, &main);
+        assert_eq!(node.best(), main.tip());
+        assert_eq!(node.sync.compare(PeerId(1)), ahead(2_100, 2_100));
+    }
 }

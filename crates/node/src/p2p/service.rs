@@ -217,12 +217,14 @@ impl<R: HeaderRules> Joined<R> {
         let (check, arrived) = {
             let headers = self.headers();
             let check = peer.map(|id| (id, headers.compare(id)));
-            (check, missing.filter(|tip| !headers.lacks(tip)))
+            (check, missing.filter(|work| !headers.lacks(work)))
         };
         let result = self.finder().checked(check, arrived, self.now());
         if let Some(peer) = result.keep {
             network.keep(peer);
             let _ = network.send(peer, &Message::GetAddr);
+            let out = self.headers().keep(peer, self.now());
+            self.send(network, out);
         }
         for peer in result.leave {
             network.disconnect(peer);

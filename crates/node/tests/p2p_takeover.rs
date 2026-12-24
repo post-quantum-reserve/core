@@ -5,6 +5,10 @@
 //! The model runs the real [`Finder`] and [`HeaderSync`]. Messages take no time, every attempt to
 //! connect succeeds unless a seed is out of reach, and a block counts as validated once a lasting
 //! peer gives it away. The node does not ask a temporary peer for blocks.
+//!
+//! While hostile peers hide something, a stranger asks the node every 5 seconds which header is its
+//! best. If the answer shows that somebody else has told the node something, they pass on
+//! everything at once.
 
 mod header_chain;
 
@@ -13,6 +17,7 @@ use core_types::Hash32;
 use header_chain::{genesis, quick, Chain, TestRules, EASY, START};
 use node::p2p::finder::{Config, Finder, Now, Seed};
 use node::p2p::message::{AddrEntry, GetHeaders, Headers, Hello, Message};
+use node::p2p::network::Verdict;
 use node::p2p::peers::{Group, Outbound, PeerId, MAX_BLOCK_ONLY, MAX_FULL};
 use node::p2p::sync::{HeaderSync, Out};
 use node::p2p::table::Table;
@@ -28,6 +33,8 @@ const BLOCKS: usize = 1_000;
 const T0: u64 = START + BLOCKS as u64 * 120;
 const HONEST: u32 = 500;
 const SEEDS: u32 = 5;
+/// An inbound peer that belongs to the attacker.
+const STRANGER: PeerId = PeerId(u64::MAX);
 
 fn at(time: u64) -> Now {
     Now {
@@ -84,6 +91,9 @@ struct Setup {
     bad_seeds: u32,
     /// Percent of the attempts to reach an honest seed that fail once the node has started.
     refused: u32,
+    /// Until this time hostile peers leave after 2 minutes, so that many addresses of theirs count as
+    /// ones that worked.
+    prepares: u64,
     /// How long a lasting connection to a seed holds on average.
     seed_life: u64,
     days: u64,
@@ -94,6 +104,7 @@ const USUAL: Setup = Setup {
     behaves: 0,
     bad_seeds: 0,
     refused: 0,
+    prepares: 0,
     seed_life: DAY,
     days: 30,
 };
@@ -166,6 +177,10 @@ struct Model {
     passed_on: u64,
     /// The last block that hostile peers have given away.
     given: Option<Hash32>,
+    /// The last header that a peer has sent, apart from temporary ones.
+    sent: Option<Hash32>,
+    /// The number and the best header of the last request to the stranger.
+    asked: Option<(u32, Hash32)>,
     /// When the node last had a chain as good as the real one.
     up_to_date: u64,
     was_hidden: bool,
@@ -218,6 +233,7 @@ impl Model {
         }
         headers.activate(real.tip()).unwrap();
         headers.first_sync_done();
+        headers.connected(STRANGER, None, hostile(0, 1).ip(), at(0));
         Model {
             setup,
             time: 0,
@@ -231,6 +247,8 @@ impl Model {
             own: None,
             passed_on: 0,
             given: None,
+            sent: None,
+            asked: None,
             up_to_date: 0,
             was_hidden: false,
             behaves_until: 0,
@@ -257,6 +275,9 @@ impl Model {
             let gone = self.peers.iter().filter(|(_, p)| p.leaves <= self.time);
             for id in gone.map(|(id, _)| *id).collect::<Vec<_>>() {
                 self.close(id);
+            }
+            if self.hides() && self.notices() {
+                self.behaves_until = self.time + 1;
             }
             self.spread();
             let step = if dialled || self.time < 40 { 1 } else { 5 };
@@ -313,10 +334,14 @@ impl Model {
         true
     }
 
-    /// Honest peers leave at some time, and hostile ones never do.
+    /// Honest peers leave at some time, and hostile ones never do, unless they still prepare.
     fn lasts(&mut self, id: PeerId) {
         let peer = self.peers.get_mut(&id).unwrap();
-        if !peer.hostile {
+        if peer.hostile {
+            if self.time < self.setup.prepares {
+                peer.leaves = self.time + 2 * MINUTE;
+            }
+        } else {
             let mean = if peer.seed { self.setup.seed_life } else { DAY };
             peer.leaves = self.time + self.random.wait(mean);
         }
@@ -367,6 +392,10 @@ impl Model {
     }
 
     fn receive(&mut self, id: PeerId, request_id: u32, headers: Vec<BlockHeader>) {
+        if self.peers[&id].is_lasting() {
+            let last = headers.last().map(|header| block_id(&quick, header));
+            self.sent = last.or(self.sent);
+        }
         let message = Headers {
             request_id,
             headers,
@@ -381,12 +410,15 @@ impl Model {
     fn look(&mut self) {
         let temporary = self.finder.temporary();
         let check = temporary.map(|id| (id, self.headers.compare(id)));
-        let arrived = self.finder.missing().filter(|tip| !self.headers.lacks(tip));
+        let missing = self.finder.missing();
+        let arrived = missing.filter(|work| !self.headers.lacks(work));
         let result = self.finder.checked(check, arrived, at(self.time));
         if let Some(id) = result.keep {
             self.peers.get_mut(&id).unwrap().kind = Outbound::Full;
             self.lasts(id);
             self.addresses(id);
+            let out = self.headers.keep(id, at(self.time));
+            self.answer(out);
         }
         for id in result.leave {
             self.outcome.replaced += u64::from(self.peers[&id].kind == Outbound::Full);
@@ -402,7 +434,9 @@ impl Model {
         } else {
             self.given
         };
-        let Some(last) = last.filter(|id| self.headers.lacks(id)) else {
+        let tree = self.headers.tree();
+        let is_better = |id: &Hash32| tree.work(id).is_some_and(|w| self.headers.lacks(&w));
+        let Some(last) = last.filter(is_better) else {
             return;
         };
         let time = self.headers.tree().header(&last).unwrap().timestamp.get();
@@ -417,6 +451,31 @@ impl Model {
 
     fn hides(&self) -> bool {
         self.setup.plan != Plan::Honest && self.is_taken() && self.time >= self.behaves_until
+    }
+
+    /// The stranger announces a header with an unknown parent, so the node asks what lies beyond its
+    /// best header. An empty answer costs nothing. Returns whether somebody else has been asked since
+    /// the last time, or has sent a better header.
+    fn notices(&mut self) -> bool {
+        let mut unknown = genesis();
+        unknown.prev_hash = [0xee; 32];
+        let mut say = |request_id, headers| {
+            let message = Headers {
+                request_id,
+                headers,
+            };
+            let (verdict, out) = self.headers.headers(STRANGER, message, at(self.time));
+            assert!(matches!(verdict, Verdict::Keep));
+            out
+        };
+        let out = say(0, vec![unknown]);
+        let [(STRANGER, Message::GetHeaders(request))] = out.as_slice() else {
+            panic!("{out:?}")
+        };
+        let (number, best) = (request.request_id, request.locator[0]);
+        assert!(say(number, Vec::new()).is_empty());
+        let last = self.asked.replace((number, best));
+        last.is_some_and(|(n, id)| number != n + 1 || best != id && Some(best) != self.sent)
     }
 
     /// Who has a new block announces it, unless it is hidden.
@@ -673,5 +732,11 @@ fn figures() {
         for refused in [90, 97, 100] {
             show(&format!("{refused}% refused"), Setup { refused, ..USUAL });
         }
+        let prepared = Setup {
+            refused: 100,
+            prepares: 4 * DAY,
+            ..USUAL
+        };
+        show("100% refused, prepared", prepared);
     }
 }

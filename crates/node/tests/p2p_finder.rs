@@ -1,6 +1,7 @@
 //! Which peers the node connects to (`docs/p2p-wire.md` §§10 and 10.1): every rule and limit at
 //! its edge, a network of honest nodes, and an attacker who floods the address table.
 
+use core_types::chainwork::ChainWork;
 use core_types::Hash32;
 use node::p2p::finder::*;
 use node::p2p::message::{AddrEntry, Hello, MAX_ADDRESSES};
@@ -480,7 +481,7 @@ impl Node {
     fn look(
         &mut self,
         temporary: Option<(PeerId, Check)>,
-        arrived: Option<Hash32>,
+        arrived: Option<ChainWork>,
         now: Now,
     ) -> Checked {
         let result = self.finder.checked(temporary, arrived, now);
@@ -503,9 +504,13 @@ impl Node {
     }
 }
 
-/// Blocks that the node lacks, up to the one with this ID.
-fn ahead(blocks: usize, tip: u8) -> Check {
-    Check::Ahead(blocks, [tip; 32])
+/// The node lacks this many blocks of a chain with this work.
+fn ahead(blocks: usize, work: u64) -> Check {
+    Check::Ahead(blocks, chain_work(work))
+}
+
+fn chain_work(work: u64) -> ChainWork {
+    ChainWork([work, 0, 0, 0, 0, 0])
 }
 
 fn leaves(ids: impl IntoIterator<Item = PeerId>) -> Checked {
@@ -698,7 +703,7 @@ fn the_age_of_the_newest_block_counts() {
 }
 
 /// A node with this key whose temporary peer has just shown this many missing blocks, and when. The
-/// last one has the ID `[1; 32]`.
+/// chain has a work of 1.
 fn behind(key: u8, blocks: usize) -> (Node, PeerId, Duration) {
     let mut node = synced(key, "abcde");
     let (now, id, kind) = node.wait(32 * MINUTE);
@@ -709,7 +714,7 @@ fn behind(key: u8, blocks: usize) -> (Node, PeerId, Duration) {
     assert_eq!(node.finder.missing(), None);
     let result = node.check(id, ahead(blocks, 1), at(now));
     assert_eq!(result, Checked::default());
-    assert_eq!(node.finder.missing(), Some([1; 32]));
+    assert_eq!(node.finder.missing(), Some(chain_work(1)));
     (node, id, now)
 }
 
@@ -725,7 +730,7 @@ fn time_to_pass_blocks_on() {
         for time in [now, due(now).min(now + 10 * MINUTE) - nanosecond] {
             let result = node.check(id, ahead(blocks + 1, 2), at(time));
             assert_eq!(result, Checked::default());
-            assert_eq!(node.finder.missing(), Some([1; 32]));
+            assert_eq!(node.finder.missing(), Some(chain_work(1)));
         }
         if time <= 600 {
             assert_eq!(node.check(id, ahead(1, 2), at(due(now))).keep, Some(id));
@@ -736,8 +741,8 @@ fn time_to_pass_blocks_on() {
         let (mut node, id, now) = behind(1, blocks);
         let time = at(now + MINUTE);
         let look = |node: &mut Node, arrived| node.look(Some((id, ahead(1, 2))), arrived, time);
-        assert_eq!(look(&mut node, Some([2; 32])), Checked::default());
-        assert_eq!(look(&mut node, Some([1; 32])), leaves([id]));
+        assert_eq!(look(&mut node, Some(chain_work(2))), Checked::default());
+        assert_eq!(look(&mut node, Some(chain_work(1))), leaves([id]));
         assert_eq!(node.finder.missing(), None);
         let result = node.look(None, None, at(now + 24 * HOUR));
         assert_eq!(result, Checked::default());
@@ -778,7 +783,7 @@ fn a_temporary_peer_need_not_stay() {
         assert_eq!(kind, Outbound::Temporary);
         node.shake(id, at(now));
         node.check(id, check, at(now));
-        assert_eq!(node.finder.missing(), Some([1; 32]));
+        assert_eq!(node.finder.missing(), Some(chain_work(1)));
         let result = node.check(id, check, at(start + 5_120 * SECOND));
         assert_eq!(result.keep, keeps.then_some(id));
         assert_eq!(result.leave.len(), 1);

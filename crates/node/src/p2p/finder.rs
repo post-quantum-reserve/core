@@ -15,6 +15,7 @@ use super::peers::{
     Check, Group, InboundPeer, Outbound, PeerId, MAX_BLOCK_ONLY, MAX_FULL, MAX_TEMPORARY,
 };
 use super::table::{canonical, is_public, keyed, Damaged, Entry, HashFn, Table, OLD_AFTER};
+use core_types::chainwork::ChainWork;
 use core_types::Hash32;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -148,8 +149,8 @@ pub struct Finder {
 
 /// Blocks that a temporary peer has shown and this node lacks.
 struct Missing {
-    /// The last one.
-    tip: Hash32,
+    /// The work of the chain that ends in them.
+    work: ChainWork,
     since: Duration,
     /// When the lasting peers have hidden them.
     late_at: Duration,
@@ -512,13 +513,13 @@ impl Finder {
             .map(|(id, _)| *id)
     }
 
-    /// The last of the blocks that a temporary peer has shown and that have not arrived.
-    pub fn missing(&self) -> Option<Hash32> {
-        self.missing.as_ref().map(|m| m.tip)
+    /// The work of the chain that a temporary peer has shown, while it has not arrived.
+    pub fn missing(&self) -> Option<ChainWork> {
+        self.missing.as_ref().map(|m| m.work)
     }
 
     /// Takes in how the chain of the temporary peer compares, after each of its answers and once a
-    /// second. `arrived` is [`Finder::missing`] once the node does not lack it any more.
+    /// second. `arrived` is [`Finder::missing`] once the validated blocks have as much work.
     ///
     /// If the lasting peers do not pass on in time what this one has shown, they hide blocks, and it
     /// becomes a full peer in the place of a random one of them. Only one leaves, because the proof
@@ -526,10 +527,10 @@ impl Finder {
     pub fn checked(
         &mut self,
         temporary: Option<(PeerId, Check)>,
-        arrived: Option<Hash32>,
+        arrived: Option<ChainWork>,
         now: Now,
     ) -> Checked {
-        self.missing.take_if(|m| Some(m.tip) == arrived);
+        self.missing.take_if(|m| Some(m.work) == arrived);
         // It may have closed since.
         let temporary = temporary.filter(|(id, _)| self.temporary() == Some(*id));
         if let Some((id, check)) = temporary {
@@ -560,10 +561,10 @@ impl Finder {
         let is_first = !conn.checked;
         conn.checked |= !matches!(check, Check::Waiting | Check::Syncing);
         // During the first sync blocks are missing anyway.
-        if let (Check::Ahead(blocks, tip), true, false) = (check, is_first, self.first_sync) {
+        if let (Check::Ahead(blocks, work), true, false) = (check, is_first, self.first_sync) {
             let blocks = u32::try_from(blocks).unwrap_or(u32::MAX);
             self.missing.get_or_insert(Missing {
-                tip,
+                work,
                 since: now.mono,
                 late_at: now.mono + LATE_AFTER + LATE_EACH.saturating_mul(blocks),
             });

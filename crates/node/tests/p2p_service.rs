@@ -864,111 +864,187 @@ fn a_new_block_puts_off_the_check() {
     assert_eq!(connections(), 11);
 }
 
+/// A node after its first sync, with ten lasting peers that have nothing new, and an eleventh address
+/// that nobody has dialled. Every peer that the node connects to arrives through the channel.
+struct Crowded {
+    node: Service,
+    peers: Vec<Raw>,
+    reached: mpsc::Receiver<Raw>,
+}
+
+impl Crowded {
+    fn new(time: &Time) -> Self {
+        time.pass(60 * MINUTE);
+        let sockets: Vec<_> = (0..11).map(|_| listener()).collect();
+        let addresses: Vec<_> = sockets.iter().map(|(_, address)| *address).collect();
+        let node = service(time, finder(time, &addresses, None));
+        node.first_sync_done();
+        let (tell, reached) = mpsc::channel();
+        for (socket, _) in sockets {
+            let tell = tell.clone();
+            std::thread::spawn(move || loop {
+                let mut raw = Raw::accept(&socket);
+                raw.shake(1);
+                if tell.send(raw).is_err() {
+                    return;
+                }
+            });
+        }
+        let peers = Vec::new();
+        let mut crowded = Crowded {
+            node,
+            peers,
+            reached,
+        };
+        for n in 1..=10 {
+            time.pass(1);
+            let mut raw = crowded.dialled(n);
+            raw.catch_up();
+            crowded.peers.push(raw);
+        }
+        crowded
+    }
+
+    fn connections(&self) -> usize {
+        self.node.network().connections()
+    }
+
+    /// The node opens a connection now, without any more time, and has this many then.
+    fn dialled(&self, count: usize) -> Raw {
+        wait(|| {
+            self.node.network().tick();
+            self.connections() == count
+        });
+        self.reached.recv_timeout(SOON).unwrap()
+    }
+
+    /// Gives the node an old block, which is no news, so it asks somebody else. That peer shows this
+    /// many more blocks. Returns it, and the chain with them.
+    fn check(&self, time: &Time, blocks: usize) -> (Raw, Chain) {
+        let now = time.clock().unix();
+        let mut chain = Chain::new(hash);
+        chain.add(now - 40 * MINUTE, EASY, 1);
+        give(&self.node, &chain);
+        let mut peer = self.dialled(11);
+        let Message::GetHeaders(request) = peer.next() else {
+            panic!()
+        };
+        assert_eq!(request.locator[0], chain.tip());
+        (0..blocks).for_each(|_| chain.add(now, EASY, 1));
+        peer.send(&Message::Headers(Headers {
+            request_id: request.request_id,
+            headers: chain.headers[2..].to_vec(),
+        }));
+        peer.catch_up();
+        // The node has announced its own block to all of them, and that has to arrive before the
+        // clock moves.
+        settle(&[&self.node]);
+        (peer, chain)
+    }
+}
+
 /// The node finds out that its peers hide blocks. The seed that shows them stays, a full peer
 /// leaves, and there is room for the next check.
 #[test]
 fn hidden_blocks_change_a_peer() {
     let time = Time::new();
-    time.pass(60 * MINUTE);
-    let sockets: Vec<_> = (0..11).map(|_| listener()).collect();
-    let addresses: Vec<_> = sockets.iter().map(|(_, address)| *address).collect();
-    let node = service(&time, finder(&time, &addresses, None));
-    node.first_sync_done();
-    let (tell, reached) = mpsc::channel();
-    for (socket, _) in sockets {
-        let tell = tell.clone();
-        std::thread::spawn(move || loop {
-            let mut raw = Raw::accept(&socket);
-            raw.shake(1);
-            if tell.send(raw).is_err() {
-                return;
-            }
-        });
-    }
-    let connections = || node.network().connections();
-    // It opens a connection now, without any more time.
-    let dialled = |count| {
-        wait(|| {
-            node.network().tick();
-            connections() == count
-        });
-        reached.recv_timeout(SOON).unwrap()
-    };
-    let mut peers = Vec::new();
-    for n in 1..=10 {
-        time.pass(1);
-        let mut raw = dialled(n);
-        raw.catch_up();
-        peers.push(raw);
-    }
-    // An old block is no news, so the node asks somebody else.
-    let now = || time.clock().unix();
-    let mut chain = Chain::new(hash);
-    chain.add(now() - 40 * MINUTE, EASY, 1);
-    give(&node, &chain);
-    let mut honest = dialled(11);
+    let mut crowded = Crowded::new(&time);
+    let (mut honest, chain) = crowded.check(&time, 2);
+    // The others have 2 minutes and 5 seconds for each of the two blocks.
+    time.pass(129);
+    crowded.node.network().tick();
+    honest.catch_up();
+    crowded.peers.iter_mut().for_each(Raw::catch_up);
+    settle(&[&crowded.node]);
+    assert_eq!(crowded.connections(), 11);
+    time.pass(1);
+    crowded.node.network().tick();
+    assert_eq!(honest.next(), Message::GetAddr);
+    // Now it is asked like the others, whose requests start at the best header.
     let Message::GetHeaders(request) = honest.next() else {
         panic!()
     };
-    assert_eq!(request.locator[0], chain.tip());
-    chain.add(now(), EASY, 1);
-    chain.add(now(), EASY, 1);
-    honest.send(&Message::Headers(Headers {
-        request_id: request.request_id,
-        headers: chain.headers[2..].to_vec(),
-    }));
-    honest.catch_up();
-    // The others have 2 minutes and 5 seconds for each of the two blocks. The node has announced its
-    // own block to all of them, and that has to arrive before the clock moves.
-    settle(&[&node]);
-    time.pass(129);
-    node.network().tick();
-    honest.catch_up();
-    peers.iter_mut().for_each(Raw::catch_up);
-    settle(&[&node]);
-    assert_eq!(connections(), 11);
-    time.pass(1);
-    node.network().tick();
-    assert_eq!(honest.next(), Message::GetAddr);
-    wait(|| connections() == 10);
-    settle(&[&node]);
+    assert_eq!(request.locator[0], chain.ids[1]);
+    honest.send(&no_headers(request.request_id));
+    wait(|| crowded.connections() == 10);
+    settle(&[&crowded.node]);
 
     // The other one no longer takes the temporary place, or there would be no room for this one.
     time.pass(10 * MINUTE);
-    let mut next = dialled(11);
+    let mut next = crowded.dialled(11);
     next.answer_getheaders();
     assert!(next.is_closed());
 }
 
-/// Once the node has the block that a temporary peer has shown first, that peer leaves. It does not
-/// matter that the node lacks a newer one by then.
+/// Once the node has the block that a temporary peer has shown, that peer leaves, and nobody has
+/// hidden anything.
 #[test]
 fn a_block_that_arrives_ends_the_check() {
     let time = Time::new();
+    let mut crowded = Crowded::new(&time);
+    let (_peer, chain) = crowded.check(&time, 1);
+    give(&crowded.node, &chain);
+    crowded.node.network().tick();
+    wait(|| crowded.connections() == 10);
+    settle(&[&crowded.node]);
+    time.pass(125);
+    crowded.node.network().tick();
+    settle(&[&crowded.node]);
+    crowded.peers.iter_mut().for_each(Raw::catch_up);
+    assert_eq!(crowded.connections(), 10);
+}
+
+/// A stranger can have the node ask what lies beyond its best header, as often as it likes. It must
+/// not see that somebody has shown the node a hidden block, or that anyone was asked at all.
+#[test]
+fn a_stranger_does_not_notice_a_check() {
+    let time = Time::new();
     let (socket, address) = listener();
     let node = service(&time, finder(&time, &[address], None));
+    let own = node.listen(listener().0).unwrap();
     node.first_sync_done();
-    // The check comes before the first full peer.
+    let mut stranger = Raw::connect(own, 7);
+    stranger.catch_up();
+    let mut number = 0;
+    let mut ask = || {
+        let mut unknown = genesis();
+        unknown.prev_hash = [0xee; 32];
+        stranger.send(&Message::Headers(Headers {
+            request_id: 0,
+            headers: vec![unknown],
+        }));
+        let request = loop {
+            match stranger.next() {
+                Message::GetHeaders(request) => break request,
+                Message::Ping(nonce) => stranger.send(&Message::Pong(nonce)),
+                other => panic!("{other:?}"),
+            }
+        };
+        stranger.send(&no_headers(request.request_id));
+        stranger.catch_up();
+        number += 1;
+        assert_eq!(
+            (request.request_id, request.locator[0]),
+            (number, genesis_id())
+        );
+    };
+    ask();
+    settle(&[&node]);
     time.pass(32 * MINUTE);
     node.network().tick();
-    let mut peer = Raw::accept(&socket);
-    peer.shake(1);
-    let Message::GetHeaders(request) = peer.next() else {
+    let mut seed = Raw::accept(&socket);
+    seed.shake(1);
+    let Message::GetHeaders(request) = seed.next() else {
         panic!()
     };
-    let chain = Chain::new(hash).grow(2, EASY, 1);
-    for (request_id, height) in [(request.request_id, 1), (0, 2)] {
-        peer.send(&Message::Headers(Headers {
-            request_id,
-            headers: vec![chain.headers[height].clone()],
-        }));
-        peer.catch_up();
-    }
-    node.network().tick();
-    assert_eq!(node.network().connections(), 1);
-    assert!(node.new_block(chain.ids[1]));
-    node.network().tick();
-    assert!(peer.is_closed());
+    ask();
+    seed.send(&Message::Headers(Headers {
+        request_id: request.request_id,
+        headers: Chain::new(hash).grow(3, EASY, 1).headers[1..].to_vec(),
+    }));
+    seed.catch_up();
+    ask();
+    assert_eq!(node.network().connections(), 2);
 }
 
 /// G1: the inbound peer that makes room is chosen as §10.1 says, and not refused.
