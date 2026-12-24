@@ -48,10 +48,18 @@ fn recovery_texts_match_the_reference() {
     }
 }
 
+/// Each byte comes from the system's random numbers. Sixteen of them are equal by chance once in
+/// 2^120 runs.
 #[test]
-fn random_seeds_differ() {
-    let seeds = [Seed::random().unwrap(), Seed::random().unwrap()];
-    assert_ne!(seeds[0].as_bytes(), seeds[1].as_bytes());
+fn every_byte_of_a_new_seed_is_random() {
+    let seeds: Vec<_> = (0..16).map(|_| Seed::random().unwrap()).collect();
+    for at in 0..32 {
+        let first = seeds[0].as_bytes()[at];
+        assert!(
+            seeds.iter().any(|seed| seed.as_bytes()[at] != first),
+            "{at}"
+        );
+    }
 }
 
 fn sample() -> &'static str {

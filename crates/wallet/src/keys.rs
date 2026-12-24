@@ -7,7 +7,7 @@ use core_types::Hash32;
 use shake::digest::{ExtendableOutput, Update, XofReader};
 use shake::Shake256;
 use slh_dsa::signature::Keypair;
-use slh_dsa::{ParameterSet, Sha2_128s, Shake128s, SigningKey, SigningKeyLen};
+use slh_dsa::{ParameterSet, Sha2_128s, Shake128s, Signature, SigningKey, SigningKeyLen};
 use zeroize::Zeroizing;
 
 const KEY_LABEL: &[u8] = b"PQR-WALLET-KEY-V1";
@@ -162,7 +162,7 @@ impl Key {
     /// Signs with pure `SLH-DSA`, an empty context and no added randomness, and checks the result.
     ///
     /// Without randomness the signature can be computed again from the seed and compared, which
-    /// shows that a signer hid nothing in it. `None` means that the check failed, so the computer
+    /// shows that a signer hid nothing in it. `None` means that a check failed, so the computer
     /// made an error. Such a signature must not leave the program, because it can reveal the key.
     pub fn sign(&self, message: &Hash32) -> Option<Box<[u8; SIGNATURE_BYTES]>> {
         match self {
@@ -176,7 +176,31 @@ fn sign<P: ParameterSet + SigningKeyLen>(
     key: &SigningKey<P>,
     message: &Hash32,
 ) -> Option<Box<[u8; SIGNATURE_BYTES]>> {
-    let signature = key.try_sign_with_context(message, &[], None).ok()?;
+    // `black_box` keeps the compiler from computing the two signatures only once.
+    checked(key, message, || {
+        std::hint::black_box(key)
+            .try_sign_with_context(message, &[], None)
+            .ok()
+    })
+}
+
+/// Makes a signature twice and returns it if both are equal and valid.
+///
+/// Verifying alone misses most computing errors of `SLH-DSA`. A wrong tree node goes into the
+/// signature, the next layer signs what follows from it, and the result is valid. But a one-time
+/// key has then signed a wrong value, and whoever gets the right one from another run too may be
+/// able to forge signatures (RFC 9814 section 5). A second run finds an error unless it happens
+/// again in the same way. Verifying finds what is the same in both runs, such as a damaged public
+/// key.
+fn checked<P: ParameterSet + SigningKeyLen>(
+    key: &SigningKey<P>,
+    message: &Hash32,
+    mut sign: impl FnMut() -> Option<Signature<P>>,
+) -> Option<Box<[u8; SIGNATURE_BYTES]>> {
+    let signature = sign()?;
+    if sign()? != signature {
+        return None;
+    }
     key.verifying_key()
         .try_verify_with_context(message, &[], &signature)
         .ok()?;
@@ -192,22 +216,44 @@ fn sign<P: ParameterSet + SigningKeyLen>(
 mod tests {
     use super::*;
 
-    /// A bit that flips in the stored key gives signatures that do not verify.
-    #[test]
-    fn a_damaged_key_gives_no_signature() {
+    fn test_key() -> Box<SigningKey<Sha2_128s>> {
         let path = KeyPath {
             scheme: SchemeId::Sha2_128s,
             branch: Branch::Receive,
             index: 0,
         };
-        let Key::Sha2(key) = Seed::from_bytes(&[7; 32]).key(Network::Regtest, &path) else {
-            panic!("the path names SHA2")
-        };
-        let mut bytes = key.to_bytes();
+        match Seed::from_bytes(&[7; 32]).key(Network::Regtest, &path) {
+            Key::Sha2(key) => key,
+            Key::Shake(_) => panic!("the path names SHA2"),
+        }
+    }
+
+    /// A bit that flips in the stored key gives signatures that do not verify.
+    #[test]
+    fn a_damaged_key_gives_no_signature() {
+        let key = test_key();
         assert!(sign(&key, &[1; 32]).is_some());
+        let mut bytes = key.to_bytes();
         // The last byte belongs to PK.root.
         bytes[63] ^= 1;
         let damaged = SigningKey::<Sha2_128s>::try_from(bytes.as_slice()).unwrap();
         assert!(sign(&damaged, &[1; 32]).is_none());
+    }
+
+    /// Added randomness stands for a computing error here: both signatures are valid.
+    #[test]
+    fn two_different_signatures_give_none() {
+        let key = test_key();
+        let run = |random: [u8; 2]| {
+            let mut runs = random.into_iter();
+            checked(&key, &[1; 32], || {
+                let random = [runs.next()?; 16];
+                let signature = key.try_sign_with_context(&[1; 32], &[], Some(&random));
+                signature.ok()
+            })
+        };
+        assert!(run([1, 1]).is_some());
+        assert!(run([2, 2]).is_some());
+        assert!(run([1, 2]).is_none());
     }
 }

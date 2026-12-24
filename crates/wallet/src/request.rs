@@ -19,6 +19,10 @@ use std::fmt;
 
 const MAGIC: [u8; 8] = *b"PQRSIGN1";
 
+/// The highest index at which a signer calls an output change (`docs/wallet-format.md` §4). It does
+/// not know which indexes the wallet has used, and a restore must be able to try all up to here.
+pub const MAX_CHANGE_INDEX: u32 = 9_999;
+
 /// The output that an input spends, and which of the wallet's keys owns it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Source {
@@ -111,7 +115,7 @@ pub enum Refusal {
     SeveralBurns,
     /// The wallet's key for this input does not own the output that it spends.
     NotOurInput(usize),
-    /// A new signature did not verify, so this computer cannot be trusted to sign.
+    /// A new signature failed a check, so this computer cannot be trusted to sign.
     SigningFault,
 }
 
@@ -223,8 +227,9 @@ impl SigningRequest {
         })
     }
 
-    /// An output counts as change only if the request names a key on the change branch and the
-    /// wallet derives the output's locking digest from it. Otherwise it is a payment to somebody.
+    /// An output counts as change only if the request names a key on the change branch, its index
+    /// is not above [`MAX_CHANGE_INDEX`], and the wallet derives the output's locking digest from
+    /// it. Otherwise it is a payment to somebody.
     fn outcome(&self, wallet: &Wallet, vout: u32, output: &TxOut) -> Outcome {
         let output = match output {
             TxOut::Spendable(output) => output,
@@ -240,6 +245,7 @@ impl SigningRequest {
         let mut claims = self.change.as_slice().iter();
         let own = claims.find(|claim| claim.vout == vout).filter(|claim| {
             claim.path.branch == Branch::Change
+                && claim.path.index <= MAX_CHANGE_INDEX
                 && wallet.key(&claim.path).locking_digest() == output.locking_digest
         });
         match own {
@@ -282,12 +288,23 @@ impl Reviewed {
         self.preimage.fee_atoms
     }
 
+    /// What the wallet has less afterwards: the inputs without the change. This covers payments,
+    /// burns and the fee.
+    pub fn leaving_atoms(&self) -> u64 {
+        let change = self.outcomes.iter().map(|outcome| match outcome {
+            Outcome::Change { atoms, .. } => *atoms,
+            Outcome::Pays { .. } | Outcome::Burns { .. } => 0,
+        });
+        // The outputs together are not above the inputs.
+        self.total_input_atoms() - change.sum::<u64>()
+    }
+
     pub fn spend(&self) -> &Spend {
         &self.spend
     }
 
-    /// Signs every input. Each signature takes about 2.2 million hashes, so the inputs are shared
-    /// out over the processor's cores.
+    /// Signs every input. Each signature takes about 4.4 million hashes, so the inputs are
+    /// shared out over the processor's cores.
     pub fn sign(self) -> Result<Transaction, Refusal> {
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let per_thread = self.keys.len().div_ceil(cores);

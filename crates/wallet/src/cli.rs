@@ -274,6 +274,13 @@ fn describe(wallet: &Wallet, reviewed: &Reviewed) -> String {
     if let Some(age @ 1..) = age {
         text += &format!("Valid    once every input has its required age, at most {age} blocks\n");
     }
+    // The last line, because a request with many outputs can push the others off the screen.
+    let pays = |outcome: &&Outcome| matches!(outcome, Outcome::Pays { .. });
+    text += &format!(
+        "Leaves   {} in total, with {} payment(s)\n",
+        coins(reviewed.leaving_atoms()),
+        reviewed.outcomes().iter().filter(pays).count()
+    );
     text
 }
 

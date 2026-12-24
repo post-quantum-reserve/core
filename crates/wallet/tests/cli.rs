@@ -2,10 +2,14 @@
 
 mod support;
 
-use core_types::codec::{Transaction, Wire};
+use core_types::codec::{
+    Amount, BoundedVec, OutPoint, SchemeId, Spend, Spendable, Transaction, TxIn, TxOut, Wire,
+};
 use std::path::PathBuf;
 use support::{hex, vectors};
-use wallet::file::{from_hex, Wallet};
+use wallet::file::{from_hex, to_hex, Wallet};
+use wallet::keys::{Branch, KeyPath, Network, Seed};
+use wallet::request::{ChangeClaim, SigningRequest, Source};
 
 /// A directory for one test, removed at the end.
 struct Dir(PathBuf);
@@ -132,6 +136,7 @@ Fee      0.01000000 PQR
 Spends   52.50000001 PQR from 2 input(s)
 Valid    from height 1000
 Valid    once every input has its required age, at most 720 blocks
+Leaves   30.01000001 PQR in total, with 1 payment(s)
 ",
         wallet::text::Address {
             network: wallet::keys::Network::Testnet,
@@ -158,6 +163,85 @@ Valid    once every input has its required age, at most 720 blocks
     );
 }
 
+/// A payment of 3 atoms on the other network, with change to a high SHA2 key and to a SHAKE key,
+/// and no fee. The first input needs a higher age than the last one.
+#[test]
+fn a_regtest_request_is_shown_and_signed() {
+    let wallet = Wallet {
+        network: Network::Regtest,
+        genesis_id: [5; 32],
+        seed: Seed::from_bytes(&[6; 32]),
+    };
+    let path = |scheme, branch, index| KeyPath {
+        scheme,
+        branch,
+        index,
+    };
+    let from = path(SchemeId::Shake128s, Branch::Receive, 0);
+    let change = [
+        path(SchemeId::Sha2_128s, Branch::Change, 300),
+        path(SchemeId::Shake128s, Branch::Change, 1),
+    ];
+    let output = |atoms, locking_digest| Spendable {
+        amount: Amount::new(atoms).unwrap(),
+        locking_digest,
+    };
+    let own = |atoms, path| output(atoms, wallet.key(&path).locking_digest());
+    let input = |vout, min_input_age_blocks| TxIn {
+        prevout: OutPoint {
+            txid: [1; 32],
+            vout,
+        },
+        min_input_age_blocks,
+    };
+    let source = Source {
+        spent: own(6, from),
+        path: from,
+    };
+    let outputs = [own(4, change[0]), output(3, [0x33; 32]), own(5, change[1])];
+    let claims = [(0, change[0]), (2, change[1])];
+    let request = SigningRequest {
+        genesis_id: wallet.genesis_id,
+        spend: Spend {
+            min_spend_height: 1,
+            inputs: BoundedVec::new(vec![input(0, 9), input(1, 0)]).unwrap(),
+            outputs: BoundedVec::new(outputs.map(TxOut::Spendable).to_vec()).unwrap(),
+        },
+        sources: BoundedVec::new(vec![source; 2]).unwrap(),
+        change: BoundedVec::new(
+            claims
+                .map(|(vout, path)| ChangeClaim { vout, path })
+                .to_vec(),
+        )
+        .unwrap(),
+    };
+
+    let dir = Dir::new("regtest");
+    let (file, requested, out) = (dir.file("wallet"), dir.file("request"), dir.file("signed"));
+    std::fs::write(&file, wallet.to_text().unwrap().as_bytes()).unwrap();
+    std::fs::write(&requested, to_hex(&request.encode())).unwrap();
+    // The payee is the text of [0x33; 32] for regtest, from the Python reference.
+    let expected = format!(
+        "\
+Network  regtest, genesis {}
+Change   0.00000004 PQR back to this wallet, sha2 change key 300
+Pays     0.00000003 PQR to {PAYEE}
+Change   0.00000005 PQR back to this wallet, shake change key 1
+Fee      0.00000000 PQR
+Spends   0.00000012 PQR from 2 input(s)
+Valid    from height 1
+Valid    once every input has its required age, at most 9 blocks
+Leaves   0.00000003 PQR in total, with 1 payment(s)
+",
+        "05".repeat(32)
+    );
+    // With --yes it does not ask.
+    let printed = run(&["sign", &file, &requested, "--out", &out, "--yes"], "").unwrap();
+    assert_eq!(printed, format!("{expected}Signed.\n"));
+}
+
+const PAYEE: &str = "rpqr1qqenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxlfpl3f";
+
 #[test]
 fn a_wallet_of_another_chain_refuses_the_request() {
     let dir = Dir::new("chain");
@@ -178,13 +262,14 @@ fn a_wallet_of_another_chain_refuses_the_request() {
 #[test]
 fn wrong_arguments_and_files_are_refused() {
     let dir = Dir::new("wrong");
-    let (file, big) = (dir.file("wallet"), dir.file("big"));
+    let (file, big, largest) = (dir.file("wallet"), dir.file("big"), dir.file("largest"));
     run(
         &["restore", &file, "--genesis", GENESIS],
         vectors("seed")[0][2],
     )
     .unwrap();
-    std::fs::write(&big, "0".repeat((1 << 20) + 2)).unwrap();
+    std::fs::write(&big, "0".repeat((1 << 20) + 1)).unwrap();
+    std::fs::write(&largest, "0".repeat(1 << 20)).unwrap();
     let absent = dir.file("absent");
     for (args, input, error) in [
         (&[][..], "", "pqr-wallet"),
@@ -240,6 +325,7 @@ fn wrong_arguments_and_files_are_refused() {
         (&["address"], "", "exactly: the wallet file"),
         (&["show", &file, &file], "", "not hexadecimal"),
         (&["show", &file, &big], "", "too large"),
+        (&["show", &file, &largest], "", "not a request"),
         (&["show", &big, &file], "", "too large"),
     ] {
         let found = run(args, input).unwrap_err();

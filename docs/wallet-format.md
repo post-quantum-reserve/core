@@ -2,7 +2,7 @@
 
 - **Status:** Draft for Testnet v0 ([#96](https://github.com/post-quantum-reserve/core/issues/96), [#162](https://github.com/post-quantum-reserve/core/issues/162), item T6 of the [testnet work list](./roadmap.md#testnet-work-list)). Pre-launch: no coin exists yet.
 - **Scope:** how a wallet makes keys from one seed, writes addresses and seeds as text, and passes a transaction to a signer. None of this is a consensus rule. Coins stay valid whatever wallet format their owner uses.
-- **Code:** [`crates/wallet`](../crates/wallet) (Rust, program `pqr-wallet`) and [`wallet_reference.py`](../crates/wallet/scripts/wallet_reference.py) (Python). The two share no code. The Python program writes [test vectors](../crates/wallet/tests/fixtures/wallet_vectors.txt), and the Rust tests in CI must give the same keys, addresses, recovery texts and signed transaction.
+- **Code:** [`crates/wallet`](../crates/wallet) (Rust, program `pqr-wallet`) and [`wallet_reference.py`](../crates/wallet/scripts/wallet_reference.py) (Python). The two share no code. The Python program writes [test vectors](../crates/wallet/tests/fixtures/wallet_vectors.txt). CI checks that the file is what the Python program writes, and that the Rust wallet gives the same keys, addresses, recovery texts and signed transaction.
 
 Integers are little-endian. `‖` joins bytes. The transaction encoding, the domain tags and the signed message come from [wave 2](../rfcs/specs/wave2-tier1-consensus.md) §§2 to 4.
 
@@ -73,11 +73,15 @@ The signer trusts none of it. It refuses a request that
 - has more than one burn output,
 - names a key whose locking digest is not the one of the spent output.
 
-It then shows every payment, the change, every burn and the fee, and asks. An output counts as **change** only if the signer derives its locking digest from a key on the change branch. Every other output is shown as a payment, so a false claim cannot hide one. The first claim for an output counts, and later ones are ignored.
+It then shows every payment, the change, every burn and the fee. The last line is the total that leaves the wallet, which is the inputs without the change, and the number of payments. A request with many outputs can push a payment off the screen, but not this line. Then the signer asks.
+
+An output counts as **change** only if the signer derives its locking digest from a key on the change branch with an index up to 9,999. Every other output is shown as a payment, so a false claim cannot hide one. The first claim for an output counts, and later ones are ignored. The limit is there because a signer does not know which indexes the wallet has used (section 5).
 
 The amounts of the spent outputs come from a computer that may lie. They are part of the signed message, so a false amount makes the signature invalid on the chain and cannot hide a higher fee.
 
-**Signatures.** Pure `SLH-DSA` with an empty context over the 32-byte message, in the deterministic variant (`opt_rand = PK.seed`). Anyone with the seed can compute a signature again and compare it, which shows that a signer has not hidden data in it. The signer verifies each signature before it returns it, because a computing error can produce a signature that reveals the key.
+**Signatures.** Pure `SLH-DSA` with an empty context over the 32-byte message, in the deterministic variant (`opt_rand = PK.seed`). Anyone with the seed can compute a signature again and compare it, which shows that a signer has not hidden data in it.
+
+A computing error during signing can produce a signature that lets others forge more, once they also have a correct one of the same transaction. Verifying is not enough, because most of these wrong signatures are valid ([RFC 9814](https://www.rfc-editor.org/rfc/rfc9814.html#section-5), section 5). So the signer makes each signature twice, and returns it only if both are equal and valid. This finds an error unless it happens in both runs in the same way. It doubles the signing time.
 
 ## 5. Recovery
 
@@ -86,5 +90,7 @@ The recovery text and the genesis ID are enough to find every coin.
 A program that restores a wallet searches the chain for the keys of both schemes on both branches. It starts with the indexes 0 to 19 of each and always keeps 20 unused indexes after the last used one. "Used" means that an output with its locking digest was ever on the chain, spent or not. A wallet therefore never gives out an address with 20 or more unused ones before it.
 
 Making 80 keys took about 8 seconds on one core of our cloud test machine.
+
+If a wallet broke this rule, a full search still finds every coin that a signer called change. It tries the indexes 0 to 9,999 on the change branch for both schemes, which would take about half an hour at that speed. A wallet that has used them all needs a new seed.
 
 `pqr-wallet` cannot search the chain yet, and `pqr-wallet address` prints any index it is asked for. Both change with the node's interface for wallets.

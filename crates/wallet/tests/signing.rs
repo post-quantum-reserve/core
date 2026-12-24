@@ -12,7 +12,7 @@ use sha3::{Digest, Sha3_256};
 use support::{hex, test_wallet, vectors};
 use wallet::file::{from_hex, Wallet};
 use wallet::keys::{Branch, KeyPath};
-use wallet::request::{ChangeClaim, Outcome, Refusal, SigningRequest, Source};
+use wallet::request::{ChangeClaim, Outcome, Refusal, SigningRequest, Source, MAX_CHANGE_INDEX};
 use wallet::tagged_sha3;
 
 const RECEIVE: KeyPath = KeyPath {
@@ -137,6 +137,8 @@ fn the_review_says_what_each_output_does() {
     let reviewed = sample().review(&test_wallet()).ok().unwrap();
     assert_eq!(reviewed.total_input_atoms(), 5_250_000_001);
     assert_eq!(reviewed.fee_atoms(), 1_000_000);
+    // 52.50000001 - 22.49000000
+    assert_eq!(reviewed.leaving_atoms(), 3_001_000_001);
     let [Outcome::Pays {
         to,
         atoms: 3_000_000_000,
@@ -167,9 +169,14 @@ fn a_false_change_claim_is_shown_as_a_payment() {
     let wallet = test_wallet();
     let own = |path: &KeyPath| TxOut::Spendable(spendable(10, wallet.key(path).locking_digest()));
     let next = KeyPath { index: 1, ..CHANGE };
+    let [last, too_high] = [9_999, 10_000].map(|index| KeyPath { index, ..CHANGE });
+    assert_eq!(last.index, MAX_CHANGE_INDEX);
     let claim = |vout, path| ChangeClaim { vout, path };
     for (output, claims, is_change) in [
         (own(&CHANGE), vec![claim(0, CHANGE)], true),
+        // A restore could not find a coin at any index.
+        (own(&last), vec![claim(0, last)], true),
+        (own(&too_high), vec![claim(0, too_high)], false),
         (own(&CHANGE), vec![], false),
         (own(&CHANGE), vec![claim(0, next)], false),
         // Somebody else's address.
