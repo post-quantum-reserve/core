@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod asert;
+pub mod block;
 pub mod chainwork;
 pub mod codec;
 pub mod emission;
