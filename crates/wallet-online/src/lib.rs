@@ -229,9 +229,10 @@ fn submit_file(node: SocketAddr, path: &str, output: &mut dyn Write) -> Result<(
                 Ok(Fate::Replaced { height, by }) => {
                     return Err(format!(
                         "Not paid: {id}\nBlock {height} contains another payment that spent a coin \
-                         of this one: {}\nThis one cannot go through unless that block is \
-                         replaced. If the other one was not sent instead of it, you can pay anew \
-                         when some more blocks have followed.",
+                         of this one: {}\nIf both were meant to pay the same thing, for example \
+                         because one was sent instead of the other, the other one has paid it, \
+                         so do not pay anew. Otherwise you can pay anew when some more blocks have \
+                         followed. This one cannot go through unless that block is replaced.",
                         to_hex(&by)
                     ));
                 }

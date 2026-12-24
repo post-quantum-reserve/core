@@ -287,12 +287,17 @@ fn a_restored_wallet_finds_its_coins_and_pays() {
         assert_eq!(online(&["submit", &first]), paid);
         mine(node, STRANGER);
     }
-    // This one lost its coins to its replacement.
+    // This one lost its coins to its replacement, so the payee has been paid.
     let error = at(node, &["submit", &never], "").unwrap_err();
     assert!(error.starts_with("Not paid: "), "{error}");
     let by =
         format!("Block 724 contains another payment that spent a coin of this one: {second_id}\n");
-    assert!(error.contains(&by), "{error}");
+    let advice = "If both were meant to pay the same thing, for example because one was sent \
+                  instead of the other, the other one has paid it, so do not pay anew. Otherwise you \
+                  can pay anew";
+    for part in [&by, advice] {
+        assert!(error.contains(part), "{error}");
+    }
 
     // Without an answer the wallet cannot know, so it says so and warns.
     let error = run(wallet_online::run, &["submit", &never, "--port", "1"], "").unwrap_err();
