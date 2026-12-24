@@ -44,7 +44,7 @@ fn a_full_address_table() {
     let (bytes, _) = peak_memory(|| {
         let mut table = Table::new([1; 32], hash);
         for n in 0.. {
-            table.worked(addr(n), 0, START);
+            table.worked(addr(n), START);
             let sender = Group::of(addr(n % 5_000).ip());
             table.heard(addr(n + (1 << 23)), &claim(n), sender, START);
             if n % 65_536 == 0 && table.len() == MAX_ENTRIES {

@@ -3,8 +3,9 @@
 //! Anyone can send any number of addresses, so the table limits where they can go. It has a part
 //! for addresses this node only heard about and one for addresses that completed a handshake.
 //! Every address has one possible slot, which depends on a secret key, on its group and, in the
-//! first part, on the group of the peer that sent it. A sender whose addresses all come from one
-//! group therefore reaches at most 1/16 of the first part, however many it sends.
+//! first part, on the group of the peer that sent it. Peers of one group therefore reach at most
+//! 1/16 of the first part directly, however many addresses they send. This does not bound what
+//! arrives through others: an address that an honest peer passes on counts for that peer's group.
 //!
 //! An address holds at most one slot. A newcomer never pushes out an address that is still good.
 
@@ -51,7 +52,8 @@ pub enum Part {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Entry {
     pub addr: SocketAddr,
-    /// The latest claim, never later than this node's own clock at that time.
+    /// The latest claim, never later than this node's own clock at that time. 0 if nobody claimed
+    /// anything yet.
     pub last_seen: u64,
     pub services: u64,
     /// The end of the last handshake, or 0.
@@ -131,10 +133,8 @@ impl Table {
             entry.last_seen = entry.last_seen.min(now);
             if last_seen > entry.last_seen {
                 entry.last_seen = last_seen;
-                // For an address that worked, the node knows better than the sender.
-                if entry.part != Part::Worked {
-                    entry.services = claim.services;
-                }
+                // Also for an address that worked. Otherwise a sender could tell which did.
+                entry.services = claim.services;
             }
             return;
         }
@@ -152,14 +152,14 @@ impl Table {
     }
 
     /// Records a completed handshake, and moves the address to the second part if its slot there
-    /// is free. `last_seen` stays as it was, or 0, because it is passed on and would tell others
-    /// about this node's connections.
-    pub fn worked(&mut self, addr: SocketAddr, services: u64, now: u64) {
+    /// is free. `last_seen` and `services` stay as others claimed them, or 0, because they are
+    /// passed on and would show who this node is connected to.
+    pub fn worked(&mut self, addr: SocketAddr, now: u64) {
         let old = self.get(&addr).copied();
         let worked = Entry {
             addr,
             last_seen: old.map_or(0, |e| e.last_seen),
-            services,
+            services: old.map_or(0, |e| e.services),
             last_worked: now,
             failures: 0,
             part: Part::Worked,
@@ -188,10 +188,12 @@ impl Table {
         }
     }
 
-    /// Records that a connection to this address, now closed, worked until `now`.
-    pub fn seen(&mut self, addr: &SocketAddr, now: u64) {
+    /// Records that a connection to this address, now closed, worked until `now`, and which
+    /// services its handshake named.
+    pub fn seen(&mut self, addr: &SocketAddr, services: u64, now: u64) {
         if let Some(entry) = self.get_mut(addr) {
             entry.last_seen = now;
+            entry.services = services;
         }
     }
 
@@ -210,7 +212,7 @@ impl Table {
         let slot = self.slot(&entry.addr, entry.part);
         if let Some(there) = &self.slots[slot] {
             // One that worked stays until it fails, so that nobody can push it out by waiting.
-            if there.part == Part::Worked || there.last_worked != 0 || !there.is_old(now) {
+            if there.last_worked != 0 || !there.is_old(now) {
                 return false;
             }
             let there = there.addr;

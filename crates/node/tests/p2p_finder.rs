@@ -156,7 +156,7 @@ fn a_full_table_takes_no_more() {
     }
     let mut table = Table::new([1; 32], quick);
     for n in 0.. {
-        table.worked(v6(n, 1), 0, START);
+        table.worked(v6(n, 1), START);
         if n % 4_096 == 0 && table.part(true).count() == MAX_ENTRIES - HEARD_SLOTS {
             break;
         }
@@ -173,7 +173,7 @@ fn a_full_table_takes_no_more() {
     for n in 0..100 {
         let addr = v4(n, 3);
         table.heard(addr, &claim(addr, START), sender(n), START);
-        table.worked(v4(n, 4), 0, START);
+        table.worked(v4(n, 4), START);
     }
     assert!(before.iter().eq(table.entries()));
 }
@@ -204,7 +204,7 @@ fn one_group_fills_only_its_part_of_the_table() {
 
     let mut table = Table::new([2; 32], hash);
     for host in 0..20_000 {
-        table.worked(v4(7, host), 0, START);
+        table.worked(v4(7, host), START);
     }
     let worked = table.part(true).count();
     assert!((6 * 64..=8 * 64).contains(&worked), "{worked}");
@@ -256,8 +256,8 @@ fn only_an_old_address_gives_way() {
                 table.remove(&first);
                 table.heard(first, &claim(first, START - age), sender(1), START);
                 host += 1;
-                table.worked(v4(7, 20_000 + host), 0, START);
-                table.worked(first, 0, START);
+                table.worked(v4(7, 20_000 + host), START);
+                table.worked(first, START);
             }
         }
         table.heard(second, &claim(second, START), sender(1), START);
@@ -282,7 +282,7 @@ fn failures_remove_an_address() {
 
     let week = 7 * 24 * 3_600;
     for (later, kept) in [(week, true), (week + 1, false)] {
-        table.worked(addr, 9, START);
+        table.worked(addr, START);
         assert_eq!(table.get(&addr).unwrap().part, Part::Worked);
         for _ in 0..5 {
             table.failed(&addr, START + later);
@@ -290,10 +290,10 @@ fn failures_remove_an_address() {
         assert_eq!(table.get(&addr).is_some(), kept, "{later}");
     }
     // A success starts the count again.
-    table.worked(addr, 9, START);
+    table.worked(addr, START);
     table.failed(&addr, START + week + 1);
     table.failed(&addr, START + week + 1);
-    table.worked(addr, 9, START + week + 1);
+    table.worked(addr, START + week + 1);
     table.failed(&addr, START + 3 * week);
     assert_eq!(table.get(&addr).unwrap().failures, 1);
 }
@@ -319,16 +319,24 @@ fn claims_about_an_address() {
     // The clock was wrong before and is set back.
     assert_eq!(hear(START - 9, 3, START - 10), (START - 10, 2));
 
-    // The handshake says which services there are, and does not show in `last_seen`.
-    table.worked(addr, 7, START + 50);
+    // A handshake changes nothing that is passed on, and later claims count as before it.
+    table.worked(addr, START + 50);
     let e = *table.get(&addr).unwrap();
     assert_eq!(
         (e.last_seen, e.services, e.last_worked),
-        (START - 10, 7, START + 50)
+        (START - 10, 2, START + 50)
     );
     table.heard(addr, &claim(addr, START + 60), sender(1), START + 60);
     let e = *table.get(&addr).unwrap();
-    assert_eq!((e.last_seen, e.services), (START + 60, 7));
+    assert_eq!((e.last_seen, e.services), (START + 60, 1));
+    // The end of the connection brings in what the handshake said.
+    table.seen(&addr, 7, START + 70);
+    let e = *table.get(&addr).unwrap();
+    assert_eq!((e.last_seen, e.services), (START + 70, 7));
+    // Nobody has claimed anything about an address that came from elsewhere.
+    table.worked(v4(2, 1), START);
+    let e = *table.get(&v4(2, 1)).unwrap();
+    assert_eq!((e.last_seen, e.services), (0, 0));
 }
 
 #[test]
@@ -348,7 +356,7 @@ fn a_saved_table_comes_back() {
             START - u64::from(n % 7),
         );
         if n % 5 == 0 {
-            table.worked(addr, 3, START);
+            table.worked(addr, START);
         }
         if n % 7 == 0 {
             table.failed(&addr, START);
@@ -368,7 +376,7 @@ fn a_saved_table_comes_back() {
         .all(|e| e.last_seen <= START - 100 && e.last_worked <= START - 100));
 
     let mut small = Table::new([6; 32], hash);
-    small.worked(v4(1, 1), 3, START);
+    small.worked(v4(1, 1), START);
     let saved = small.save(&extra);
     for i in 0..saved.len() {
         assert!(Table::load(&saved[..i], hash, START).is_err(), "cut at {i}");
@@ -596,8 +604,12 @@ fn first_sync_holds_places_for_three_operators() {
             .collect();
         named.iter().cloned().collect::<HashSet<_>>().len()
     };
-    let first: Vec<_> = (0..3).map(|_| node.dial(at(T0)).unwrap()).collect();
-    assert_eq!(operators(&first), 3);
+    for round in 0..20 {
+        let finder = Finder::new(with_seeds("aabbcd"), hash, [round; 32], at(T0));
+        let mut node = Node::with(finder);
+        let first: Vec<_> = (0..3).map(|_| node.dial(at(T0)).unwrap()).collect();
+        assert_eq!(operators(&first), 3);
+    }
     node.fill(at(T0));
     assert_eq!(node.count(Outbound::Full), 8);
 
@@ -618,6 +630,57 @@ fn first_sync_holds_places_for_three_operators() {
     assert_eq!(node.count(Outbound::Full), 8);
 }
 
+/// A seed that is only a block-only peer does not count.
+#[test]
+fn block_only_seeds_do_not_count_for_the_first_sync() {
+    let mut seen = 0;
+    for round in 0..40 {
+        let finder = Finder::new(with_seeds("abcdefghijkl"), hash, [round; 32], at(T0));
+        let mut node = Node::with(finder);
+        let id = node.inbound(v6(1, 1), 1);
+        node.tell(id, (0..300).map(|n| v4(100 + n, 1)));
+        node.fill(at(T0));
+        let is_seed = |a: &SocketAddr| (0..12).any(|n| v4(n, 1) == *a);
+        let of = |kind| {
+            let peers = node.open.iter();
+            peers
+                .filter(|(_, (a, k))| *k == kind && is_seed(a))
+                .map(|(id, _)| *id)
+                .collect::<Vec<_>>()
+        };
+        let (full, block_only) = (of(Outbound::Full), of(Outbound::BlockOnly));
+        if block_only.is_empty() {
+            continue;
+        }
+        seen += 1;
+        full[2..].iter().for_each(|id| node.close(*id, at(MINUTE)));
+        let (_, addr, kind) = node.dial(at(MINUTE)).unwrap();
+        assert!(is_seed(&addr) && kind == Outbound::Full);
+    }
+    assert!(seen > 10, "{seen}");
+}
+
+/// The first sync comes before a block-only peer of the last run that sits next to a seed.
+#[test]
+fn saved_peers_next_to_seeds_wait_too() {
+    let restore = |saved: &[SocketAddr]| {
+        let saved = Table::new([6; 32], hash).save(saved);
+        let finder = Finder::restore(with_seeds("abc"), hash, [8; 32], at(T0), &saved);
+        Node::with(finder.ok().unwrap())
+    };
+    let mut node = restore(&[v4(0, 2), v4(1, 2)]);
+    let dialled: Vec<_> = (0..3).filter_map(|_| node.dial(at(T0))).collect();
+    let seeds = dialled
+        .iter()
+        .filter(|(_, a, _)| (0..3).any(|n| v4(n, 1) == *a));
+    assert_eq!(seeds.count(), 3);
+
+    // Nor do two of them share a group.
+    let mut node = restore(&[v4(100, 1), v4(100, 2)]);
+    node.fill(at(T0));
+    assert_eq!(node.count(Outbound::BlockOnly), 1);
+}
+
 /// A list with fewer operators must not block places for ever, and neither must a list on which
 /// this node stands itself.
 #[test]
@@ -633,6 +696,15 @@ fn short_seed_lists() {
         node.fill(at(T0));
         assert_eq!(node.count(Outbound::Full), 8, "{list}");
     }
+    // On a private network, the other nodes may be next to the seeds.
+    let mut node = Node::new(Config {
+        private: true,
+        ..with_seeds("aaa")
+    });
+    let id = node.inbound(v6(1, 1), 1);
+    node.tell(id, (0..100).map(|n| v4(0, 2 + n)));
+    assert_eq!(node.fill(at(T0)).len(), 10);
+
     // Seeds without a named operator count one by one.
     let mut unnamed = seeds("xxxx");
     unnamed.iter_mut().for_each(|s| s.operator = None);
@@ -684,7 +756,17 @@ fn without_blocks_the_seeds_come_first() {
             })
             .collect();
         assert_eq!(first, HashSet::from([v4(0, 1), v4(1, 1)]));
+        // They also come first for a free place that is not the temporary one.
+        let later = at(41 * MINUTE);
+        let temporary = node.dial(later).unwrap();
+        assert_eq!(temporary.2, Outbound::Temporary);
+        let (id, addr, kind) = node.dial(later).unwrap();
+        assert_eq!(kind, Outbound::Full);
+        assert_eq!(HashSet::from([temporary.1, addr]), first);
+        node.close(id, later);
+        node.close(temporary.0, later);
         // Then a new address.
+        let now = later;
         assert_eq!(node.dial(now).unwrap().2, Outbound::Temporary);
     }
 }
@@ -725,6 +807,31 @@ fn sources_have_equal_chances() {
     assert!((50..=100).contains(&from[1]), "{from:?}");
     assert!((85..=140).contains(&from[2]), "{from:?}");
     assert!((20..=60).contains(&from[3]), "{from:?}");
+}
+
+/// Strangers reach an honest outbound peer, and it passes their addresses on to this node.
+#[test]
+fn relayed_addresses_do_not_replace_an_answer() {
+    let mut relayed = 0;
+    for round in 0..200u8 {
+        let finder = Finder::new(with_seeds("a"), hash, [round; 32], at(T0));
+        let mut node = Node::with(finder);
+        node.finder.first_sync_done();
+        let (id, addr, kind) = node.dial(at(T0)).unwrap();
+        node.finder
+            .connected(id, addr, Some(kind), &hello(1), at(T0));
+        node.tell(id, (0..1_000).map(|n| v4(1_000 + n, 1)));
+        for n in 0..1_000 {
+            let news = claims([v4(5_000 + n, 1)]);
+            node.finder.addresses(id, &news, 10, at(T0));
+        }
+        let IpAddr::V4(next) = node.dial(at(T0)).unwrap().1.ip() else {
+            panic!()
+        };
+        relayed += u32::from(next.octets()[0] >= 30);
+    }
+    // The table holds half and half, so half of the picks from it: a quarter of all.
+    assert!((25..80).contains(&relayed), "{relayed} of 200");
 }
 
 /// The two parts of the table have the same chance, whatever their sizes.
@@ -785,7 +892,7 @@ fn a_chosen_peer_is_a_source_of_1000_addresses() {
 }
 
 #[test]
-fn block_only_peers_come_back_first_and_stay_secret() {
+fn block_only_peers_come_back_first() {
     let mut node = knows(100);
     let all = node.fill(at(T0));
     let mut chosen: Vec<_> = all
@@ -795,16 +902,8 @@ fn block_only_peers_come_back_first_and_stay_secret() {
         .collect();
     chosen.sort();
 
-    // Nothing shows them: not the answer to getaddr, not a later announcement, not `last_seen`.
-    let answer = node.finder.getaddr_answer(at(HOUR));
-    assert_eq!(answer.len(), 98);
-    assert!(chosen
-        .iter()
-        .all(|(_, a)| answer.iter().all(|e| e.ip != a.ip())));
     let id = node.inbound(v6(2, 1), 1);
-    let again = [claim(chosen[0].1, START + 21 * 3_600)];
     let now = at(21 * HOUR);
-    assert_eq!(node.finder.addresses(id, &again, 1, now), []);
     assert!(!node.finder.wants_getaddr(chosen[0].0));
     assert!(node.finder.wants_getaddr(all[0].0));
     assert!(!node.finder.wants_getaddr(id));
@@ -866,6 +965,58 @@ fn block_only_peers_come_back_first_and_stay_secret() {
     assert!(!later.contains(&saved_addr));
 }
 
+/// What a stranger sees is the same with and without connections, for every kind of peer.
+#[test]
+fn connections_do_not_show() {
+    // The stranger marks each address with a service that nobody has.
+    let marked = |addr, last_seen| AddrEntry {
+        services: 1 << 63,
+        ..claim(addr, last_seen)
+    };
+    let all: Vec<_> = (0..100).map(|n| v4(100 + n, 1)).collect();
+    let view = |connect: bool| {
+        let mut node = Node::new(Config::default());
+        let spy = node.inbound(v6(1, 1), 1);
+        node.inbound(v6(2, 1), 1);
+        let first: Vec<_> = all.iter().map(|a| marked(*a, START)).collect();
+        node.finder.addresses(spy, &first, 100, at(T0));
+        if connect {
+            assert_eq!(node.fill(at(T0)).len(), 10);
+        }
+        let mut answer = node.finder.getaddr_answer(at(HOUR));
+        answer.sort_by_key(|e| e.ip);
+        // Each address again after 21 h, also one that only a connection could have brought in.
+        let now = at(21 * HOUR);
+        let passed: Vec<_> = all
+            .iter()
+            .map(|a| {
+                let again = [marked(*a, now.unix)];
+                let to = node.finder.addresses(spy, &again, 1, now);
+                (to.len().min(1), to.first().map(|(_, e)| *e))
+            })
+            .collect();
+        let table: BTreeMap<_, _> = node
+            .finder
+            .table()
+            .entries()
+            .map(|e| (e.addr, (e.last_seen, e.services)))
+            .collect();
+        (answer, passed, table)
+    };
+    let (answer, passed, table) = view(true);
+    assert_eq!((answer.len(), passed.len()), (100, 100));
+    assert!(passed.iter().all(|(count, _)| *count == 1));
+    assert_eq!((answer, passed, table), view(false));
+
+    // A seed that nobody has named to the node yet is news, whatever time the claim gives.
+    let mut node = Node::new(with_seeds("a"));
+    let spy = node.inbound(v6(1, 1), 1);
+    node.fill(at(T0));
+    assert_eq!(node.finder.getaddr_answer(at(T0)), []);
+    let to = node.finder.addresses(spy, &[claim(v4(0, 1), 1)], 1, at(T0));
+    assert_eq!(to.len(), 1);
+}
+
 /// `last_seen` of a full peer is set when the connection ends, of a block-only peer never.
 #[test]
 fn last_seen_of_our_own_peers() {
@@ -879,7 +1030,10 @@ fn last_seen_of_our_own_peers() {
             Outbound::BlockOnly => START,
             _ => now.unix,
         };
-        assert_eq!(node.finder.table().get(&addr).unwrap().last_seen, expected);
+        let e = *node.finder.table().get(&addr).unwrap();
+        // The claim named service 1, the handshake services 3.
+        let services = if kind == Outbound::BlockOnly { 1 } else { 3 };
+        assert_eq!((e.last_seen, e.services), (expected, services));
     }
 }
 
@@ -1339,6 +1493,78 @@ fn an_honest_network_connects() {
         }
     }
     assert_eq!(world.messages, before, "the network is quiet");
+}
+
+/// The first reason protects the best four, and the next one four others.
+#[test]
+fn the_reasons_apply_in_order() {
+    let second = Duration::from_secs(1);
+    let best = 4..8;
+    // Blocks, then transactions.
+    let mut peers: Vec<_> = (0..9).map(|id| inbound(id, 1)).collect();
+    for p in &mut peers[best.clone()] {
+        (p.last_block, p.last_tx) = (Some(2 * second), Some(second));
+    }
+    peers[8].last_block = Some(second);
+    assert_eq!(evict_inbound(&peers), Some(PeerId(8)));
+    // Transactions, then pings.
+    let mut peers: Vec<_> = (0..9).map(|id| inbound(id, 1)).collect();
+    for p in &mut peers[best] {
+        (p.last_tx, p.lowest_ping) = (Some(2 * second), Some(second));
+    }
+    peers[8].last_tx = Some(second);
+    assert_eq!(evict_inbound(&peers), Some(PeerId(8)));
+    // Pings, then age.
+    let mut peers: Vec<_> = (0..10).map(|id| inbound(id, 1)).collect();
+    for p in &mut peers[..4] {
+        p.lowest_ping = Some(second);
+    }
+    peers[9].lowest_ping = Some(2 * second);
+    assert_eq!(evict_inbound(&peers), Some(PeerId(9)));
+}
+
+/// An attacker sends made-up addresses to one honest node. The others pass them on, and all
+/// tables fill up with them. What a node learned from its own peers' answers stays, so that most
+/// of its next choices are still honest.
+#[test]
+fn a_flood_through_honest_nodes() {
+    const NODES: usize = 25;
+    let mut world = World::new(NODES as u32);
+    for second in 0..60 {
+        world.step(at(second * SECOND));
+    }
+    let now = at(MINUTE);
+    let spy = PeerId(u64::MAX);
+    world.nodes[7].connected(spy, v4(9_000, 1), None, &hello(1), now);
+    for n in 0..3_000 {
+        world.deliver(7, spy, &claims([v6(n, 1)]), now);
+    }
+    let (mut made_up, mut all) = (0, 0);
+    for node in &mut world.nodes {
+        node.first_sync_done();
+        let entries = node.table().entries();
+        let hostile = entries.filter(|e| e.addr.is_ipv6()).count();
+        assert!(hostile > 1_000, "{hostile}");
+        // One place is free, and every attempt fails.
+        let full = (0..world.next).map(PeerId).find(|id| {
+            let there = world.links.keys().any(|(_, i)| i == id);
+            there && node.wants_getaddr(*id)
+        });
+        node.closed(full.unwrap(), now);
+        for n in 0..11 {
+            let mut got = None;
+            let id = PeerId(1 << 40 | n);
+            let now = at(MINUTE + 10 * SECOND);
+            node.dial(now, |addr, _| {
+                got = Some(addr);
+                Some(id)
+            });
+            node.closed(id, now);
+            made_up += u32::from(got.is_some_and(|a| a.is_ipv6()));
+            all += u32::from(got.is_some());
+        }
+    }
+    assert!(all > 200 && made_up * 3 < all, "{made_up} of {all}");
 }
 
 /// An attacker opens 100 inbound connections from 20 address groups and sends 100,000 addresses

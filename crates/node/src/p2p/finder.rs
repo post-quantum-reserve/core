@@ -41,7 +41,8 @@ pub const DAY: Duration = Duration::from_secs(24 * 3_600);
 /// How much later than the known value `last_seen` must be, and how long ago the address must
 /// have been passed on, before it is passed on again.
 pub const PASS_ON_AGAIN: Duration = Duration::from_secs(20 * 3_600);
-/// Longest `addr` whose entries are passed on, and to how many peers.
+/// Longest `addr` whose entries are passed on, and to how many peers. Only the entries of a longer
+/// one count for [`MAX_FROM_PEER`].
 pub const MAX_PASSED_ON: usize = 10;
 pub const PASS_ON_TO: usize = 2;
 /// Addresses remembered as passed on, in all and in one address group (G27).
@@ -88,6 +89,8 @@ struct Conn {
     was_saved: bool,
     /// Whether the handshake is done.
     ready: bool,
+    /// What its handshake named.
+    services: u64,
     /// Whether to send it addresses.
     gossip: bool,
     /// Addresses it sent, from the oldest, if this node chose it (G30).
@@ -232,7 +235,7 @@ impl Finder {
 
     fn next(&mut self, now: Now) -> Option<(SocketAddr, Outbound)> {
         if self.open(Outbound::BlockOnly) < MAX_BLOCK_ONLY {
-            let saved = self.saved.iter().find(|a| self.may_dial(a, false));
+            let saved = self.saved.iter().find(|a| self.may_dial_unlisted(a));
             if let Some(addr) = saved {
                 return Some((*addr, Outbound::BlockOnly));
             }
@@ -370,7 +373,7 @@ impl Finder {
         let group = Group::of(addr.ip());
         let next_to_seed = || {
             let mut seeds = self.config.seeds.iter();
-            seeds.any(|s| s.addr != *addr && Group::of(s.addr.ip()) == group)
+            seeds.any(|s| Group::of(s.addr.ip()) == group)
         };
         self.may_dial(addr, false) && (!self.first_sync || self.config.private || !next_to_seed())
     }
@@ -401,6 +404,7 @@ impl Finder {
             .entry(id)
             .or_insert_with(|| Conn::new(canonical(addr.ip(), addr.port()), kind));
         conn.ready = true;
+        conn.services = hello.services;
         conn.gossip = match conn.kind {
             Some(kind) => kind != Outbound::BlockOnly,
             // An inbound peer that wants no transactions may use this connection for blocks only.
@@ -408,7 +412,7 @@ impl Finder {
         };
         if conn.kind.is_some() {
             let addr = conn.addr;
-            self.table.worked(addr, hello.services, now.unix);
+            self.table.worked(addr, now.unix);
         }
     }
 
@@ -421,10 +425,9 @@ impl Finder {
             self.last_check = Some(now.mono);
         }
         if conn.ready {
-            // The address of a block-only peer is never passed on, so its `last_seen` must not
-            // show the connection either.
+            // Nobody may find out who the block-only peers are, not even after the connection.
             if matches!(conn.kind, Some(Outbound::Full | Outbound::Temporary)) {
-                self.table.seen(&conn.addr, now.unix);
+                self.table.seen(&conn.addr, conn.services, now.unix);
             }
         } else if self.conns.values().any(|c| c.kind.is_some() && c.ready) {
             self.table.failed(&conn.addr, now.unix);
@@ -488,10 +491,14 @@ impl Finder {
                 ..*entry
             };
             let news = self.table.get(&addr).is_none_or(|known| {
-                entry.last_seen >= known.last_seen.min(now.unix) + PASS_ON_AGAIN.as_secs()
+                // For an address that only this node's own connection brought in, claims are news.
+                known.last_seen == 0
+                    || entry.last_seen >= known.last_seen.min(now.unix) + PASS_ON_AGAIN.as_secs()
             });
             self.table.heard(addr, &entry, sender, now.unix);
-            if chosen {
+            // A longer message is this peer's own answer to `getaddr`. In a short one it may pass on
+            // what strangers sent it, and they would push the answer out.
+            if chosen && received > MAX_PASSED_ON {
                 self.remember_from(id, addr);
             }
             if news && received <= MAX_PASSED_ON {
@@ -520,7 +527,7 @@ impl Finder {
         now: Now,
         out: &mut Vec<(PeerId, AddrEntry)>,
     ) {
-        if self.is_hidden(&addr) || self.passed_on.contains(&addr, now.mono) {
+        if self.passed_on.contains(&addr, now.mono) {
             return;
         }
         let mut peers: Vec<_> = self
@@ -537,15 +544,6 @@ impl Finder {
             let peer = peers.swap_remove(self.rng.below(peers.len()));
             out.push((peer, entry));
         }
-    }
-
-    /// Whether this is the address of a block-only peer, which is never passed on.
-    fn is_hidden(&self, addr: &SocketAddr) -> bool {
-        self.saved.contains(addr)
-            || self
-                .conns
-                .values()
-                .any(|c| c.is_block_only() && c.addr == *addr)
     }
 
     /// The answer to a `getaddr`: the same random sample for 24 h. A sample of fewer than 1,000
@@ -573,9 +571,7 @@ impl Finder {
             let mut more: Vec<_> = self
                 .table
                 .entries()
-                .filter(|e| {
-                    !e.is_old(now.unix) && !given.contains(&e.addr) && !self.is_hidden(&e.addr)
-                })
+                .filter(|e| !e.is_old(now.unix) && !given.contains(&e.addr))
                 .map(Entry::message)
                 .collect();
             while sample.entries.len() < MAX_ADDRESSES && !more.is_empty() {
@@ -618,6 +614,7 @@ impl Conn {
             kind,
             was_saved: false,
             ready: false,
+            services: 0,
             gossip: false,
             sent: VecDeque::new(),
             announced: None,
