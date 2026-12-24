@@ -288,7 +288,10 @@ theorem input_provenance_nonvacuous :
     have hc : (connectChain backwards toyEnv lateChain).isSome = true := by decide +kernel
     obtain ⟨u, hu⟩ := Option.isSome_iff_exists.mp hc
     have hn : lateChain[720]? = some [cbEmpty 721, txLate, txMature] := by
-      simp [lateChain]
+      -- By length: `simp [lateChain]` times out in `lean4lean`
+      let l := [cbFirst] :: (List.range 719).map (fun i => [cbEmpty (i + 2)])
+      have hl : l.length = 720 := by rw [List.length_cons, List.length_map, List.length_range]
+      exact hl ▸ List.getElem?_concat_length (l := l) (a := [cbEmpty 721, txLate, txMature])
     obtain ⟨m, b', k', t', o, w, h1, h2, h3, h4, _⟩ :=
       h toyEnv lateChain u hu 720 _ 1 txLate _ hn rfl rfl 0 _ rfl
     have h5 := mem_before hn h1 h2 h3
