@@ -1013,8 +1013,22 @@ fn connections_do_not_show() {
     let spy = node.inbound(v6(1, 1), 1);
     node.fill(at(T0));
     assert_eq!(node.finder.getaddr_answer(at(T0)), []);
-    let to = node.finder.addresses(spy, &[claim(v4(0, 1), 1)], 1, at(T0));
+    let to = node
+        .finder
+        .addresses(spy, &[claim(v4(0, 1), START - 1)], 1, at(T0));
     assert_eq!(to.len(), 1);
+}
+
+#[test]
+fn last_seen_of_a_temporary_peer() {
+    let mut node = Node::new(with_seeds("a"));
+    let (id, addr, kind) = node.dial(at(30 * MINUTE)).unwrap();
+    assert_eq!(kind, Outbound::Temporary);
+    let now = at(31 * MINUTE);
+    node.finder.connected(id, addr, Some(kind), &hello(1), now);
+    node.close(id, now);
+    let e = *node.finder.table().get(&addr).unwrap();
+    assert_eq!((e.last_seen, e.services), (now.unix, 3));
 }
 
 /// `last_seen` of a full peer is set when the connection ends, of a block-only peer never.
@@ -1208,6 +1222,21 @@ fn unusable_addresses_are_dropped() {
     assert!(node.finder.table().get(&plain).is_some());
     // Nobody who is not connected can send any.
     assert_eq!(node.finder.addresses(PeerId(99), &entry, 1, at(T0)), []);
+}
+
+/// What `getaddr` would leave out is not passed on either.
+#[test]
+fn old_claims_are_not_passed_on() {
+    let mut node = Node::new(Config::default());
+    let from = node.inbound(v6(1, 1), 1);
+    let to = node.inbound(v6(2, 1), 1);
+    let limit = START - 30 * 24 * 3_600;
+    for (addr, last_seen, passed) in [(v4(5, 1), limit, 1), (v4(5, 2), limit - 1, 0)] {
+        let entry = [claim(addr, last_seen)];
+        let out = node.finder.addresses(from, &entry, 1, at(T0));
+        assert_eq!(out.len(), passed);
+        assert!(out.iter().all(|(id, _)| *id == to));
+    }
 }
 
 /// G27 at both limits and one past them. An address that the table never kept is still passed
