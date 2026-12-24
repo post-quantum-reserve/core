@@ -524,13 +524,18 @@ jobs:
           find lean \( -name .lake -o -name '*.olean' \) -prune -exec rm -rf {} +
           # Elaborating a proof file can run any code. Here it can write only to the .lake
           # directories, so it cannot replace the checker or Lean before the next step runs them.
+          # It sees only what the build needs, not the whole disk read-only: a program can still
+          # connect to a socket there, and through Docker's it could write anywhere as root.
+          lean=$(realpath "$(dirname "$(command -v lake)")/..")
           writable=()
           for dir in lean/*/; do
             mkdir "$dir.lake"
             writable+=(--bind "$PWD/$dir.lake" "$PWD/$dir.lake")
           done
-          bwrap --unshare-all --die-with-parent --ro-bind / / --dev /dev --proc /proc \
-            --tmpfs /tmp "${writable[@]}" --chdir "$PWD/$PKG" lake build
+          bwrap --unshare-all --die-with-parent --dev /dev --proc /proc --tmpfs /tmp \
+            --ro-bind /usr /usr --symlink usr/bin /bin --symlink usr/lib /lib --symlink usr/lib64 /lib64 \
+            --ro-bind "$lean" "$lean" --ro-bind "$PWD" "$PWD" "${writable[@]}" \
+            --chdir "$PWD/$PKG" lake build
           # Lake would load these compiled lakefiles outside the sandbox.
           rm -rf lean/*/.lake/config
 

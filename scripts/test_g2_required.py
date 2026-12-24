@@ -115,8 +115,10 @@ class G2StepTests(unittest.TestCase):
         code, calls = self.calls(script, 0)
         writable = [word for pkg in ("a", "b") for word in ["--bind"] + [f"{self.dir}/lean/{pkg}/.lake"] * 2]
         self.assertEqual((code, calls), (0, [[
-            "bwrap", "--unshare-all", "--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev",
-            "--proc", "/proc", "--tmpfs", "/tmp", *writable, "--chdir", f"{self.dir}/lean/a",
+            "bwrap", "--unshare-all", "--die-with-parent", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+            "--ro-bind", "/usr", "/usr", "--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
+            "--symlink", "usr/lib64", "/lib64", "--ro-bind", str(self.dir), str(self.dir),  # the stand-in Lean
+            "--ro-bind", str(self.dir), str(self.dir), *writable, "--chdir", f"{self.dir}/lean/a",
             "lake", "build"]]))
         # Nothing built before counts, and no compiled lakefile is left for the next step.
         self.assertEqual(list(self.dir.glob("lean/*/*.olean")), [])

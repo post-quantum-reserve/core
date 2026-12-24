@@ -18,7 +18,9 @@ python3 -m unittest discover -s scripts -p test_lean_check.py
    library ahead of that directory, so no file in .lake can stand in for
    LeanExport, Lean or a locked spec.
 3. scripts/lean_export.lean exports the constants those modules declare,
-   with all their dependencies, and `lake check --from-export` replays the
+   with all their dependencies and, for the library modules, every constant of the
+   required packages they load: the same build could write to those packages'
+   .lake, and their own replay sees another build. `lake check --from-export` replays the
    export in a bwrap sandbox, accepting only propext, Classical.choice and
    Quot.sound. A plain `lake check` cannot be used here: its sandbox cannot
    read `require ... from "../CoreLemmas"`, two default-target executables

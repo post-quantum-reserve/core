@@ -341,6 +341,18 @@ class CoverageTests(unittest.TestCase):
         self.assertIn("wrote nothing", err)
 
     @needs_sandbox
+    def test_a_proof_file_cannot_hide_a_theorem_in_a_required_package(self):
+        # That package's own replay builds it without this proof file, so it never sees the theorem.
+        planted = "import Lean\nimport Pkg.MySpec\n" + PLANT.format(name="t", type="Stmt")
+        hide = compile_over("../../../../../dep/.lake/build/lib/lean/Dep", planted)
+        files = {"Pkg/MySpec.lean": SPEC}
+        for name, proof, expected in [("honest", "import Dep\n" + PROOF, 0),
+                                      ("hidden", "import Lean\nimport Dep\nimport Pkg.MySpec\n" + hide, 1)]:
+            with self.subTest(name):
+                code, err = self.judged(files | {"Pkg.lean": proof}, "theorem d : True := trivial\n")
+                self.assertEqual(code, expected, err)
+
+    @needs_sandbox
     def test_axioms_lean_judges_the_same_files(self):
         # Axioms.lean ties theorems to locked statements, so it must run on the replayed files.
         axioms = """import Lean
