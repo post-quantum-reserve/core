@@ -240,6 +240,8 @@ for wrong in (
 # The first blocks. Those before the eleventh have a shorter median window.
 offer("refused", "timestamp of genesis", Block(GENESIS, GENESIS.timestamp))
 offer("active", "first block", Block(GENESIS, GENESIS.timestamp + 1))
+# The median of two timestamps is the later one.
+offer("refused", "timestamp of the parent", Block(tip, tip.timestamp))
 other = Genesis(0, 0x2010_0000, [coinbase(0, b"", 0)])
 # This is fixture G-0 of section 8.
 assert other.id.hex() == "1ce1c3569331b2e18dc02c15bc65163edba6048f3d095e7894cf938d50560ad3"
@@ -327,7 +329,7 @@ offer("side", "the first branch stays behind", Block(one, one.timestamp + 1))
 
 # Weight. 4,049 new outputs fit in a block and 4,050 do not (section 4.5).
 def outputs(height, last):
-    return [coinbase(height, b"", 1024), spend(1, 1, 1024), spend(2, 1, 1024), spend(3, 1, last)]
+    return [coinbase(height, b"", 1024), spend(1, 1, 1024), spend(2, 1, 1024), spend(3, 2, last)]
 
 
 def weight(txs):

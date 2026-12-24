@@ -70,7 +70,7 @@ fn fixture() -> (Hash32, Vec<u8>, Vec<Offer>) {
         }
     }
     let (name, block) = genesis.unwrap();
-    assert_eq!(offers.len(), 63);
+    assert_eq!(offers.len(), 64);
     (name, block, offers)
 }
 
@@ -155,6 +155,9 @@ fn every_block_gets_the_answer_of_the_separate_program() {
             check(&mut store, offer);
         }
     }
+    // `AnySpend` made one coin of each transaction it saw: 32 coinbases and the two spends of "the
+    // real body".
+    assert_eq!(store.index().contents().unwrap().coins.len(), 34);
 
     // Built from the archive alone, the index is the same.
     let index = MemoryIndex::default();
