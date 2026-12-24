@@ -2,6 +2,7 @@
 //! (`docs/p2p-wire.md` §§10.1 and 11). Times are readings of one monotonic clock.
 
 use core_types::chainwork::ChainWork;
+use std::cmp::Reverse;
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -77,6 +78,8 @@ impl Outbound {
 pub struct InboundPeer {
     pub id: PeerId,
     pub group: Group,
+    /// See [`Newcomer::crowding`].
+    pub crowding: u64,
     /// When the handshake ended.
     pub connected: Duration,
     /// Shortest time from a `ping` to its `pong`.
@@ -86,9 +89,35 @@ pub struct InboundPeer {
     pub last_tx: Option<Duration>,
 }
 
+/// An inbound connection that holds one of the few places for new ones: during its handshake (G3),
+/// and in the first minute after it (G1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Newcomer {
+    pub id: PeerId,
+    /// How many others came lately from where it comes from, when it arrived
+    /// ([`super::budget::Ledger::crowding`]).
+    pub crowding: u64,
+    /// Since when it has held its place.
+    pub since: Duration,
+}
+
+/// Which newcomer goes when there is one too many (§11.3): the one with the highest crowding times
+/// the seconds it has held its place, the current one included. Between equals, the oldest.
+///
+/// Neither would do alone. Without the time, somebody who has come once from each of a few hundred
+/// addresses could hold all places against everyone from a busy network. Without the crowding,
+/// nobody could stay longer than a flood takes to fill the places once.
+pub fn most_served(newcomers: impl Iterator<Item = Newcomer>, now: Duration) -> Option<PeerId> {
+    let served = |n: &Newcomer| {
+        let seconds = now.saturating_sub(n.since).as_secs() + 1;
+        (n.crowding.saturating_mul(seconds), Reverse((n.since, n.id)))
+    };
+    newcomers.max_by_key(served).map(|n| n.id)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Group;
+    use super::*;
 
     #[test]
     fn groups() {
@@ -98,5 +127,32 @@ mod tests {
         assert_ne!(of("203.1.113.9"), of("203.0.113.9"));
         assert_eq!(of("2001:db8:1::1"), Group::V6([0x20, 1, 0x0d, 0xb8]));
         assert_ne!(of("2001:db9::1"), of("2001:db8::1"));
+    }
+
+    #[test]
+    fn who_has_had_the_most() {
+        let goes = |list: &[(u64, u64)]| {
+            let list = list
+                .iter()
+                .enumerate()
+                .map(|(id, (crowding, since))| Newcomer {
+                    id: PeerId(id as u64),
+                    crowding: *crowding,
+                    since: Duration::from_millis(*since),
+                });
+            most_served(list, Duration::from_secs(10)).map(|id| id.0)
+        };
+        assert_eq!(goes(&[]), None);
+        // 10 s ago is the 11th second, and 2 times 6 is more than that.
+        assert_eq!(goes(&[(1, 0), (2, 5_000), (3, 7_500)]), Some(1));
+        assert_eq!(goes(&[(1, 0), (2, 5_001), (3, 7_500)]), Some(0));
+        // 5 times 2 is the same as 1 times 10. The older one goes, wherever it stands.
+        assert_eq!(goes(&[(5, 8_500), (1, 500)]), Some(1));
+        assert_eq!(goes(&[(1, 500), (5, 8_500)]), Some(0));
+        // One that has just come is not safe.
+        assert_eq!(goes(&[(1, 9_500), (2, 10_000)]), Some(1));
+        // It came at the same time, so the lower ID is the older.
+        assert_eq!(goes(&[(1, 9_500), (1, 9_500)]), Some(0));
+        assert_eq!(goes(&[(1, 0), (u64::MAX, 0)]), Some(1));
     }
 }

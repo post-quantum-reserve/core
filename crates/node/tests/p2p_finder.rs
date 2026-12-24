@@ -1874,6 +1874,7 @@ fn inbound(id: u64, group: u32) -> InboundPeer {
     InboundPeer {
         id: PeerId(id),
         group: Group::of(v4(group, 1).ip()),
+        crowding: 1,
         connected: Duration::from_secs(1_000 + id),
         lowest_ping: None,
         last_block: None,
@@ -1881,22 +1882,68 @@ fn inbound(id: u64, group: u32) -> InboundPeer {
     }
 }
 
+/// One that comes when the others are no longer new.
+fn newcomer() -> InboundPeer {
+    inbound(1_000, 4)
+}
+
 #[test]
 fn the_newest_of_the_largest_group_is_dropped() {
     // The four that are connected longest are protected.
     let mut peers: Vec<_> = (0..4).map(|id| inbound(id, 1)).collect();
-    assert_eq!(evict_inbound(&[]), None);
-    assert_eq!(evict_inbound(&peers), None);
+    assert_eq!(evict_inbound(&newcomer(), &[]), None);
+    assert_eq!(evict_inbound(&newcomer(), &peers), None);
     // Then three of group 2, and two newer ones of group 3.
     peers.extend((4..7).map(|id| inbound(id, 2)));
     peers.extend((7..9).map(|id| inbound(id, 3)));
-    assert_eq!(evict_inbound(&peers), Some(PeerId(6)));
+    assert_eq!(evict_inbound(&newcomer(), &peers), Some(PeerId(6)));
     // Protected peers do not count: group 1 has four, none of which can go.
     peers.push(inbound(9, 1));
-    assert_eq!(evict_inbound(&peers), Some(PeerId(6)));
+    assert_eq!(evict_inbound(&newcomer(), &peers), Some(PeerId(6)));
     // Between groups of the same size, the newest peer goes.
     peers.push(inbound(10, 3));
-    assert_eq!(evict_inbound(&peers), Some(PeerId(10)));
+    assert_eq!(evict_inbound(&newcomer(), &peers), Some(PeerId(10)));
+}
+
+/// A node keeps 32 peers in their first minute, the newcomer included. One more, and one of them
+/// goes instead of a lasting peer.
+#[test]
+fn new_peers_compete_with_each_other() {
+    // Nine lasting peers in one group, of which the newest would go, and new ones a second apart.
+    let mut peers: Vec<_> = (0..9).map(|id| inbound(id, 1)).collect();
+    let last = 1_000;
+    peers.extend((last - 31..last).map(|id| inbound(id, id as u32)));
+    let mut newcomer = inbound(last, last as u32);
+    assert_eq!(evict_inbound(&newcomer, &peers), Some(PeerId(8)));
+    // The oldest new one goes if all are equal, in whatever order they are.
+    peers.push(inbound(last - 32, 5));
+    let goes = |newcomer: &InboundPeer, peers: &[InboundPeer]| {
+        let mut turned = peers.to_vec();
+        turned.reverse();
+        let goes = evict_inbound(newcomer, peers);
+        assert_eq!(evict_inbound(newcomer, &turned), goes);
+        goes
+    };
+    assert_eq!(goes(&newcomer, &peers), Some(PeerId(last - 32)));
+    // It is in its 33rd second. A crowding of 12 in the third second is more, one of 11 is not.
+    let at = |peers: &[InboundPeer], id| peers.iter().position(|p| p.id == PeerId(id)).unwrap();
+    let third = at(&peers, last - 2);
+    peers[third].crowding = 11;
+    assert_eq!(goes(&newcomer, &peers), Some(PeerId(last - 32)));
+    peers[third].crowding = 12;
+    assert_eq!(goes(&newcomer, &peers), Some(PeerId(last - 2)));
+    // The newcomer itself is refused if it has the most.
+    newcomer.crowding = 36;
+    assert_eq!(goes(&newcomer, &peers), Some(PeerId(last - 2)));
+    newcomer.crowding = 37;
+    assert_eq!(goes(&newcomer, &peers), None);
+    // After exactly a minute a peer is no longer new, and nobody new has to go.
+    newcomer.crowding = 1;
+    let oldest = at(&peers, last - 32);
+    peers[oldest].connected = newcomer.connected - Duration::from_secs(60);
+    assert_eq!(goes(&newcomer, &peers), Some(PeerId(8)));
+    peers[oldest].connected += Duration::from_nanos(1);
+    assert_eq!(goes(&newcomer, &peers), Some(PeerId(last - 32)));
 }
 
 /// Four peers for each reason are protected, and the fifth is not. A peer that never sent a
@@ -1916,11 +1963,11 @@ fn four_peers_are_protected_for_each_reason() {
         for (rank, id) in [(5, 9), (4, 8), (3, 7), (2, 6)] {
             mark(&mut peers[id], rank);
         }
-        assert_eq!(evict_inbound(&peers), Some(PeerId(5)));
+        assert_eq!(evict_inbound(&newcomer(), &peers), Some(PeerId(5)));
         mark(&mut peers[5], 1);
-        assert_eq!(evict_inbound(&peers), Some(PeerId(5)));
+        assert_eq!(evict_inbound(&newcomer(), &peers), Some(PeerId(5)));
         mark(&mut peers[5], 6);
-        assert_eq!(evict_inbound(&peers), Some(PeerId(6)));
+        assert_eq!(evict_inbound(&newcomer(), &peers), Some(PeerId(6)));
     }
 }
 
@@ -2058,21 +2105,21 @@ fn the_reasons_apply_in_order() {
         (p.last_block, p.last_tx) = (Some(2 * second), Some(second));
     }
     peers[8].last_block = Some(second);
-    assert_eq!(evict_inbound(&peers), Some(PeerId(8)));
+    assert_eq!(evict_inbound(&newcomer(), &peers), Some(PeerId(8)));
     // Transactions, then pings.
     let mut peers: Vec<_> = (0..9).map(|id| inbound(id, 1)).collect();
     for p in &mut peers[best] {
         (p.last_tx, p.lowest_ping) = (Some(2 * second), Some(second));
     }
     peers[8].last_tx = Some(second);
-    assert_eq!(evict_inbound(&peers), Some(PeerId(8)));
+    assert_eq!(evict_inbound(&newcomer(), &peers), Some(PeerId(8)));
     // Pings, then age.
     let mut peers: Vec<_> = (0..10).map(|id| inbound(id, 1)).collect();
     for p in &mut peers[..4] {
         p.lowest_ping = Some(second);
     }
     peers[9].lowest_ping = Some(2 * second);
-    assert_eq!(evict_inbound(&peers), Some(PeerId(9)));
+    assert_eq!(evict_inbound(&newcomer(), &peers), Some(PeerId(9)));
 }
 
 /// An attacker sends made-up addresses to one honest node. The others pass them on, and all

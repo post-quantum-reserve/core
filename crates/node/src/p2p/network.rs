@@ -14,12 +14,12 @@ use super::memory::Memory;
 use super::message::{
     AddrEntry, Hello, Kind, Message, NotFound, MAX_AGENT_BYTES, VERSION, WANTS_TRANSACTIONS,
 };
-use super::peers::{Group, InboundPeer, Outbound, PeerId};
+use super::peers::{most_served, Group, InboundPeer, Newcomer, Outbound, PeerId};
 use super::session::{CannotSend, Received};
 use super::Violation;
 use core_types::codec::{block_id, BlockHeader, Reader, Wire, HEADER_BYTES as BLOCK_HEADER_BYTES};
 use core_types::Hash32;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -32,7 +32,7 @@ use std::time::{Duration, Instant, SystemTime};
 /// Inbound connections that finished the handshake (G1).
 pub const MAX_INBOUND: usize = 112;
 /// Inbound connections that have not finished the handshake (G3).
-pub const MAX_HANDSHAKES: usize = 16;
+pub const MAX_HANDSHAKES: usize = 32;
 /// A large answer is read and sent in parts of this size (C19).
 pub const PART_BYTES: usize = 65_536;
 
@@ -159,9 +159,9 @@ pub trait Handler: Send + Sync + 'static {
     /// or [`Handler::connected`] got, and is the last call for it.
     fn closed(&self, peer: PeerId, why: &Closed);
 
-    /// The inbound peer that makes room for a new one (§10.1), or `None` to refuse the new one. It
-    /// must not call the [`Network`].
-    fn evict(&self, peers: &[InboundPeer]) -> Option<PeerId>;
+    /// Which of these inbound peers makes room for a new one (§10.1), or `None` to refuse the new
+    /// one. It must not call the [`Network`].
+    fn evict(&self, newcomer: &InboundPeer, peers: &[InboundPeer]) -> Option<PeerId>;
 
     /// Comes after each check of the time limits: once a second, or in [`Network::tick`]. The next
     /// check waits for it.
@@ -201,6 +201,8 @@ struct Link {
     /// Whether this temporary connection has become a full one.
     kept: AtomicBool,
     address: SocketAddr,
+    /// See [`Newcomer::crowding`].
+    crowding: u64,
     nonce: u64,
     opened: Duration,
     socket: OnceLock<TcpStream>,
@@ -295,7 +297,7 @@ impl<H: Handler> Network<H> {
     /// kind (G2). Otherwise [`Handler::closed`] follows, also when the attempt fails.
     pub fn connect(&self, address: SocketAddr, kind: Outbound) -> Option<PeerId> {
         let budgets = Arc::new(Mutex::new(Budgets::new(self.shared.clock.now())));
-        let link = self.shared.link(address, Some(kind), budgets).ok()?;
+        let link = self.shared.link(address, Some(kind), budgets, 0).ok()?;
         {
             let mut table = lock(&self.shared.table);
             let same = |l: &&Arc<Link>| l.place() == Some(kind);
@@ -505,6 +507,7 @@ impl<H: Handler> Shared<H> {
         address: SocketAddr,
         outbound: Option<Outbound>,
         budgets: Arc<Mutex<Budgets>>,
+        crowding: u64,
     ) -> Result<Arc<Link>, Closed> {
         let now = self.clock.now();
         let nonce = self.random();
@@ -529,6 +532,7 @@ impl<H: Handler> Shared<H> {
             outbound,
             kept: AtomicBool::new(false),
             address,
+            crowding,
             nonce,
             opened: now,
             socket: OnceLock::new(),
@@ -543,8 +547,12 @@ impl<H: Handler> Shared<H> {
 
     fn accepted(self: &Arc<Self>, socket: TcpStream, address: SocketAddr) {
         let now = self.clock.now();
-        let budgets = lock(&self.table).ledger.connect(address.ip(), now);
-        let link = match self.link(address, None, budgets) {
+        let (budgets, crowding) = {
+            let ledger = &mut lock(&self.table).ledger;
+            let budgets = ledger.connect(address.ip(), now);
+            (budgets, ledger.crowding(address.ip(), now))
+        };
+        let link = match self.link(address, None, budgets, crowding) {
             Ok(link) => link,
             Err(_) => return lock(&self.table).ledger.disconnect(address.ip(), now),
         };
@@ -558,7 +566,13 @@ impl<H: Handler> Shared<H> {
                 return table.ledger.disconnect(address.ip(), now);
             }
             table.links.insert(link.id, link.clone());
-            crowded_handshake(&table.links)
+            let crowded = crowded_handshake(&table.links, now);
+            if crowded.as_ref().is_some_and(|l| l.id == link.id) {
+                // Refused before it gets any thread, so that a flood costs little.
+                table.links.remove(&link.id);
+                return table.ledger.disconnect(address.ip(), now);
+            }
+            crowded
         };
         if let Some(old) = crowded {
             self.close(&old, Closed::NoRoom);
@@ -822,7 +836,9 @@ impl<H: Handler> Shared<H> {
             if link.outbound.is_none() {
                 let peers = inbound_peers(&table.links);
                 if peers.len() >= MAX_INBOUND {
-                    let id = self.handler.evict(&peers).ok_or(Closed::NoRoom)?;
+                    let newcomer = inbound_peer(link, now, &lock(&link.standing));
+                    let id = self.handler.evict(&newcomer, &peers);
+                    let id = id.ok_or(Closed::NoRoom)?;
                     let known = peers.iter().any(|p| p.id == id);
                     let old = table.links.get(&id).filter(|_| known);
                     let old = old.ok_or(Closed::NoRoom)?;
@@ -954,6 +970,18 @@ impl<H: Handler> Shared<H> {
     }
 }
 
+fn inbound_peer(link: &Link, connected: Duration, standing: &Standing) -> InboundPeer {
+    InboundPeer {
+        id: link.id,
+        group: Group::of(link.address.ip()),
+        crowding: link.crowding,
+        connected,
+        lowest_ping: standing.lowest_ping,
+        last_block: standing.last_block,
+        last_tx: standing.last_tx,
+    }
+}
+
 /// The inbound connections that have a place in G1.
 fn inbound_peers(links: &BTreeMap<PeerId, Arc<Link>>) -> Vec<InboundPeer> {
     let inbound = links.values().filter(|l| l.outbound.is_none());
@@ -961,21 +989,13 @@ fn inbound_peers(links: &BTreeMap<PeerId, Arc<Link>>) -> Vec<InboundPeer> {
         .filter_map(|link| {
             let standing = lock(&link.standing);
             let connected = standing.connected.filter(|_| !standing.dropped)?;
-            Some(InboundPeer {
-                id: link.id,
-                group: Group::of(link.address.ip()),
-                connected,
-                lowest_ping: standing.lowest_ping,
-                last_block: standing.last_block,
-                last_tx: standing.last_tx,
-            })
+            Some(inbound_peer(link, connected, &standing))
         })
         .collect()
 }
 
-/// If there are too many unfinished inbound handshakes, the oldest from the address group with the
-/// most (G3).
-fn crowded_handshake(links: &BTreeMap<PeerId, Arc<Link>>) -> Option<Arc<Link>> {
+/// If there are too many unfinished inbound handshakes, the one that has to go (G3).
+fn crowded_handshake(links: &BTreeMap<PeerId, Arc<Link>>, now: Duration) -> Option<Arc<Link>> {
     let unfinished: Vec<_> = links
         .values()
         .filter(|l| l.outbound.is_none() && l.is_unfinished() && !lock(&l.standing).dropped)
@@ -983,44 +1003,35 @@ fn crowded_handshake(links: &BTreeMap<PeerId, Arc<Link>>) -> Option<Arc<Link>> {
     if unfinished.len() <= MAX_HANDSHAKES {
         return None;
     }
-    let group = |link: &Link| Group::of(link.address.ip());
-    let mut sizes: HashMap<Group, usize> = HashMap::new();
-    for link in &unfinished {
-        *sizes.entry(group(link)).or_default() += 1;
-    }
-    let most = sizes.values().max().copied();
-    let from_largest = unfinished
-        .into_iter()
-        .filter(|l| sizes.get(&group(l)).copied() == most);
-    let oldest = from_largest.min_by_key(|l| (l.opened, l.id))?;
-    lock(&oldest.standing).dropped = true;
-    Some(oldest.clone())
+    let newcomers = unfinished.iter().map(|l| Newcomer {
+        id: l.id,
+        crowding: l.crowding,
+        since: l.opened,
+    });
+    let link = links.get(&most_served(newcomers, now)?)?;
+    lock(&link.standing).dropped = true;
+    Some(link.clone())
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::finder::{evict_inbound, MAX_NEW};
+    use super::super::message::{GetHeaders, Headers};
     use super::*;
+    use std::collections::VecDeque;
 
-    fn link(id: u64, ip: [u8; 4], outbound: Option<Outbound>) -> (PeerId, Arc<Link>) {
-        let hello = Hello {
-            max_version: 1,
-            min_version: 1,
-            genesis_id: [7; 32],
-            services: 0,
-            nonce: 0,
-            height: 0,
-            flags: 0,
-            agent: String::new(),
-        };
-        // The IDs run against the ages, so that only the age can decide.
-        let opened = Duration::from_secs(1_000 - id);
+    /// A connection that began to open this many seconds after the start.
+    fn link(id: u64, opened: u64, crowding: u64) -> (PeerId, Arc<Link>) {
+        let hello = hello(0);
+        let opened = Duration::from_secs(opened);
         let budgets = Arc::new(Mutex::new(Budgets::new(opened)));
         let connection = Connection::new(Side::Accepted, hello, budgets, opened).unwrap();
         let link = Link {
             id: PeerId(id),
-            outbound,
+            outbound: None,
             kept: AtomicBool::new(false),
-            address: SocketAddr::from((ip, 1)),
+            address: SocketAddr::from(([10, 0, 0, 1], 1)),
+            crowding,
             nonce: 0,
             opened,
             socket: OnceLock::new(),
@@ -1034,29 +1045,44 @@ mod tests {
         (PeerId(id), Arc::new(link))
     }
 
-    /// G3: with 17 unfinished handshakes, the oldest from the largest group goes.
+    fn hello(nonce: u64) -> Hello {
+        Hello {
+            max_version: 1,
+            min_version: 1,
+            genesis_id: GENESIS,
+            services: 0,
+            nonce,
+            height: 0,
+            flags: 0,
+            agent: String::new(),
+        }
+    }
+
+    const GENESIS: Hash32 = [7; 32];
+
+    /// G3: with 33 unfinished handshakes, the one that has had the most goes.
     #[test]
     fn which_handshake_makes_room() {
-        let crowd = |links: &BTreeMap<_, _>| crowded_handshake(links).map(|l| l.id.0);
-        // Three groups: 6, 7 and 3 peers. Outbound and finished ones do not count.
-        let mut links: BTreeMap<_, _> = (0..16u8)
-            .map(|n| {
-                let group = [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2][usize::from(n)];
-                link(n.into(), [10, group, n, 1], None)
-            })
-            .collect();
-        links.extend([link(100, [10, 1, 0, 1], Some(Outbound::Full))]);
-        let (id, finished) = link(101, [10, 1, 0, 1], None);
+        let now = Duration::from_secs(100);
+        let crowd = |links: &BTreeMap<_, _>| crowded_handshake(links, now).map(|l| l.id.0);
+        // The IDs run against the ages, so that only the age can decide. The oldest is 31.
+        let mut links: BTreeMap<_, _> = (0..32).map(|n| link(n, 90 - n, 1)).collect();
+        // Outbound and finished ones do not count, however much they have had.
+        let (id, outbound) = link(100, 0, 1_000);
+        let mut outbound = Arc::into_inner(outbound).unwrap();
+        outbound.outbound = Some(Outbound::Full);
+        links.insert(id, Arc::new(outbound));
+        let (id, finished) = link(101, 0, 1_000);
         lock(&finished.standing).connected = Some(Duration::ZERO);
         links.insert(id, finished);
         assert_eq!(crowd(&links), None);
-        links.extend([link(16, [10, 3, 0, 1], None)]);
-        assert_eq!(crowd(&links), Some(12));
+        links.extend([link(32, 100, 1)]);
+        assert_eq!(crowd(&links), Some(31));
         // It is on its way out and counts no more.
         assert_eq!(crowd(&links), None);
-        links.extend([link(17, [10, 2, 0, 1], None)]);
-        // Two groups of six now: the oldest of both.
-        assert_eq!(crowd(&links), Some(11));
+        // The next one has just come, but from a crowded place.
+        links.extend([link(33, 100, 1_000)]);
+        assert_eq!(crowd(&links), Some(33));
     }
 
     struct Nobody;
@@ -1074,7 +1100,7 @@ mod tests {
             Answer::Missing
         }
         fn closed(&self, _: PeerId, _: &Closed) {}
-        fn evict(&self, _: &[InboundPeer]) -> Option<PeerId> {
+        fn evict(&self, _: &InboundPeer, _: &[InboundPeer]) -> Option<PeerId> {
             None
         }
         fn tick(&self) {
@@ -1096,7 +1122,7 @@ mod tests {
     #[test]
     fn time_is_kept() {
         let config = Config {
-            genesis_id: [7; 32],
+            genesis_id: GENESIS,
             services: 0,
             agent: String::new(),
             wants_transactions: false,
@@ -1105,7 +1131,7 @@ mod tests {
         let start = Instant::now() - Duration::from_secs(2_000);
         let network = Network::new(config, Nobody, |_, _| [0; 32], Clock::System(start)).unwrap();
         for n in 0..2 {
-            let (id, old) = link(n, [10, 0, 0, 1], None);
+            let (id, old) = link(n, 1_000, 1);
             lock(&network.shared.table).links.insert(id, old.clone());
             for _ in 0..1_000 {
                 if old.is_closed() {
@@ -1115,6 +1141,196 @@ mod tests {
             }
             let why = lock(&old.state).closed.take();
             assert!(matches!(why, Some(Closed::HandshakeTime)));
+        }
+    }
+
+    /// Answers each `getheaders` with none, and drops inbound peers as the node does.
+    struct Seed;
+
+    impl Handler for Seed {
+        fn height(&self) -> u64 {
+            0
+        }
+        fn connected(&self, _: Peer<'_>) {}
+        fn message(&self, _: PeerId, _: Message, _: Received) -> Verdict {
+            Verdict::Keep
+        }
+        fn addresses(&self, _: PeerId, _: Vec<AddrEntry>, _: usize) {}
+        fn answer(&self, _: PeerId, wanted: &Wanted) -> Answer {
+            let Wanted::Headers(asked) = wanted else {
+                return Answer::Missing;
+            };
+            Answer::Message(Message::Headers(Headers {
+                request_id: asked.request_id,
+                headers: Vec::new(),
+            }))
+        }
+        fn closed(&self, _: PeerId, _: &Closed) {}
+        fn evict(&self, newcomer: &InboundPeer, peers: &[InboundPeer]) -> Option<PeerId> {
+            evict_inbound(newcomer, peers)
+        }
+    }
+
+    /// A seed whose peers come over real sockets, from addresses that the test makes up.
+    struct Flooded {
+        network: Network<Seed>,
+        listener: TcpListener,
+        time: Arc<AtomicU64>,
+        /// The connections of the attacker, the newest last.
+        hostile: VecDeque<TcpStream>,
+        came: u32,
+    }
+
+    impl Flooded {
+        fn new() -> Self {
+            let config = Config {
+                genesis_id: GENESIS,
+                services: 0,
+                agent: String::new(),
+                wants_transactions: false,
+            };
+            let time = Arc::new(AtomicU64::new(0));
+            let clock = Clock::Manual(time.clone());
+            Flooded {
+                network: Network::new(config, Seed, |_, _| [0; 32], clock).unwrap(),
+                listener: TcpListener::bind("127.0.0.1:0").unwrap(),
+                time,
+                hostile: VecDeque::new(),
+                came: 0,
+            }
+        }
+
+        fn passes(&self, time: Duration) {
+            self.time
+                .fetch_add(time.as_nanos() as u64, Ordering::SeqCst);
+        }
+
+        fn arrives(&self, ip: [u8; 4]) -> TcpStream {
+            let ours = TcpStream::connect(self.listener.local_addr().unwrap()).unwrap();
+            ours.set_read_timeout(Some(Duration::from_secs(20)))
+                .unwrap();
+            let (socket, _) = self.listener.accept().unwrap();
+            self.network.shared.accepted(socket, (ip, 1).into());
+            ours
+        }
+
+        /// The same, with a whole handshake.
+        fn shakes(&self, ip: [u8; 4]) -> TcpStream {
+            let mut peer = self.arrives(ip);
+            let _ = peer.write_all(&frames(&[Message::Hello(hello(1)), Message::Ready]));
+            self.settles(ip);
+            peer
+        }
+
+        /// Waits until this address has no unfinished handshake, and until those who lost their
+        /// place are gone.
+        fn settles(&self, ip: [u8; 4]) {
+            self.until(|link| {
+                let done = !link.is_unfinished() || link.address.ip() != IpAddr::from(ip);
+                done && !lock(&link.standing).dropped
+            });
+        }
+
+        /// Waits until this holds for each connection there is.
+        fn until(&self, good: impl Fn(&Link) -> bool) {
+            for _ in 0..200_000 {
+                if lock(&self.network.shared.table)
+                    .links
+                    .values()
+                    .all(|l| good(l))
+                {
+                    return;
+                }
+                thread::sleep(Duration::from_micros(100));
+            }
+            panic!("still waiting");
+        }
+
+        /// A thousand hostile connections a second for this long, from 40 addresses in as many
+        /// groups, which is more groups than there are places for handshakes. They say nothing, or
+        /// finish the handshake.
+        fn flood(&mut self, milliseconds: u32, finishes: bool) {
+            for _ in 0..milliseconds {
+                self.passes(Duration::from_millis(1));
+                let ip = [20 + (self.came % 40) as u8, 0, 0, 1];
+                self.came += 1;
+                let peer = if finishes {
+                    self.shakes(ip)
+                } else {
+                    self.arrives(ip)
+                };
+                self.until(|link| !lock(&link.standing).dropped);
+                self.hostile.push_back(peer);
+                // More than the seed has places for, so that none is free again too early.
+                if self.hostile.len() > 200 {
+                    self.hostile.pop_front();
+                }
+            }
+        }
+    }
+
+    fn frames(messages: &[Message]) -> Vec<u8> {
+        let frames = messages.iter().map(|m| encode(m, magic(&GENESIS)).unwrap());
+        frames.collect::<Vec<_>>().concat()
+    }
+
+    fn next(peer: &mut TcpStream) -> io::Result<Message> {
+        let mut head = [0; HEADER_BYTES];
+        peer.read_exact(&mut head)?;
+        let header = FrameHeader::parse(&head, magic(&GENESIS)).unwrap();
+        let mut payload = vec![0; header.length as usize];
+        peer.read_exact(&mut payload)?;
+        let kind = header.kind().unwrap();
+        Ok(Message::decode(kind, &payload, &|_, _| [0; 32]).unwrap())
+    }
+
+    /// Issue #604: during a flood, silent or with whole handshakes, a node 200 ms away can finish its
+    /// handshake with a full seed and get an answer. That is what a new node and a check for hidden
+    /// blocks need.
+    #[test]
+    fn a_flood_leaves_room_for_honest_nodes() {
+        for finishes in [false, true] {
+            let mut seed = Flooded::new();
+            let lasting: Vec<_> = (0..MAX_INBOUND)
+                .map(|n| seed.shakes([100 + n as u8, 0, 0, 1]))
+                .collect();
+            assert_eq!(seed.network.connections(), MAX_INBOUND);
+            let start = Duration::from_secs(120);
+            seed.passes(start);
+            seed.flood(300, finishes);
+            for n in 0..3 {
+                let ip = [70 + n, 0, 0, 1];
+                let mut honest = seed.arrives(ip);
+                let first = frames(&[Message::Hello(hello(2))]);
+                honest.write_all(&first).unwrap();
+                assert!(matches!(next(&mut honest).unwrap(), Message::Hello(_)));
+                assert_eq!(next(&mut honest).unwrap(), Message::Ready);
+                seed.flood(200, finishes);
+                honest.write_all(&frames(&[Message::Ready])).unwrap();
+                seed.settles(ip);
+                seed.flood(200, finishes);
+                let ask = Message::GetHeaders(GetHeaders {
+                    request_id: 1,
+                    locator: vec![GENESIS],
+                    stop_id: [0; 32],
+                });
+                honest.write_all(&frames(&[ask])).unwrap();
+                let answer = next(&mut honest).unwrap();
+                assert!(matches!(answer, Message::Headers(_)), "{answer:?}");
+            }
+            // A new peer took the place of a lasting one only while fewer than 32 were new.
+            let is_lasting = |l: &&Arc<Link>| l.opened < start;
+            let table = lock(&seed.network.shared.table);
+            let kept = table.links.values().filter(is_lasting).count();
+            drop(table);
+            assert_eq!(kept, MAX_INBOUND - if finishes { MAX_NEW } else { 1 });
+            // Once all have left, no address counts as connected.
+            drop(lasting);
+            seed.hostile.clear();
+            seed.until(|_| false);
+            let addresses = MAX_INBOUND + 40 + 3;
+            let table = lock(&seed.network.shared.table);
+            assert_eq!(table.ledger.remembered(), addresses);
         }
     }
 }

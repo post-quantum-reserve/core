@@ -690,6 +690,144 @@ fn addresses_remembered() {
     ));
 }
 
+/// A flood of addresses makes the node forget only others from the same place.
+#[test]
+fn a_flood_of_addresses_is_forgotten_first() {
+    let mut ledger = Ledger::default();
+    let mut comes = |ip: IpAddr| {
+        let budget = ledger.connect(ip, s(0));
+        let left = budget.lock().unwrap().addresses(1_000, s(0));
+        ledger.disconnect(ip, s(0));
+        (left, ledger.remembered())
+    };
+    // One /48, whose owner has 65,536 /64s, and two other groups that came before it.
+    let flood = |n: u32| {
+        let [_, _, a, b] = n.to_be_bytes();
+        IpAddr::from([0x20, 1, 4, 0x70, 0, 1, a, b, 0, 0, 0, 0, 0, 0, 0, 1])
+    };
+    for n in [1, 2, 3 << 16] {
+        assert_eq!(comes(v4(n)).0, 1_000);
+    }
+    for n in 0..30_000 {
+        assert_eq!(comes(flood(n)).0, 1_000);
+    }
+    assert_eq!(comes(v4(1)), (0, 20_000));
+    assert_eq!(comes(v4(2)), (0, 20_000));
+    assert_eq!(comes(v4(3 << 16)), (0, 20_000));
+    // Of the flood, the newest 19,997 are left.
+    assert_eq!(comes(flood(10_003)).0, 0);
+    assert_eq!(comes(flood(10_002)).0, 1_000);
+
+    // If all are in groups of their own, the oldest goes, whatever its number.
+    let mut ledger = Ledger::default();
+    let mut comes = |n: u32| {
+        // An odd factor, so that no two are the same.
+        let [a, b] = (n as u16).wrapping_mul(27_683).to_be_bytes();
+        let budget = ledger.connect([a, b, 0, 1].into(), s(0));
+        let left = budget.lock().unwrap().addresses(1_000, s(0));
+        ledger.disconnect([a, b, 0, 1].into(), s(0));
+        left
+    };
+    assert!((0..25_000).all(|n| comes(n) == 1_000));
+    assert!((5_000..25_000).all(|n| comes(n) == 0));
+    assert_eq!(comes(4_999), 1_000);
+}
+
+// --------------------------------------------------- who came lately (§11.3)
+
+/// Connections of these addresses, one after the other. Returns the crowding of the last.
+fn come(ledger: &mut Ledger, addresses: impl IntoIterator<Item = String>, now: Duration) -> u64 {
+    let mut crowding = 0;
+    for ip in addresses {
+        let ip = ip.parse().unwrap();
+        ledger.connect(ip, now);
+        crowding = ledger.crowding(ip, now);
+        ledger.disconnect(ip, now);
+    }
+    crowding
+}
+
+#[test]
+fn connections_of_one_address_crowd_it() {
+    let one = || ["9.9.9.9".to_string()];
+    let mut ledger = Ledger::default();
+    assert_eq!(ledger.crowding([9, 9, 9, 9].into(), s(0)), 1);
+    for n in 1..=100 {
+        assert_eq!(come(&mut ledger, one(), s(0)), n);
+    }
+    // 100 are 25 after 20 minutes, and 1 more.
+    assert_eq!(come(&mut ledger, one(), s(1_200)), 26);
+    // An hour later it is forgotten, not only faded to 0.4.
+    assert_eq!(come(&mut ledger, one(), s(4_800) + NS), 1);
+    // For the others in its site it is only one address, however often it comes.
+    let mut ledger = Ledger::default();
+    for n in 0..100 {
+        come(&mut ledger, one(), s(n));
+    }
+    assert_eq!(come(&mut ledger, ["9.9.9.8".to_string()], s(100)), 2);
+    // Every 16 minutes makes 1 / (1 - 2^-1.6) = 1.49, and every 15 minutes 1.55.
+    for (minutes, crowding) in [(16, 1), (15, 2)] {
+        let mut ledger = Ledger::default();
+        let last = (0..50).map(|n| come(&mut ledger, one(), s(n * minutes * 60)));
+        assert_eq!(last.last(), Some(crowding));
+    }
+}
+
+type Name = fn(u32) -> String;
+/// Addresses of one site, and of different sites in one group.
+const SITE: [Name; 2] = [|n| format!("9.9.9.{n}"), |n| format!("2001:db8:1:{n:x}::1")];
+const GROUP: [Name; 2] = [|n| format!("9.9.{n}.9"), |n| format!("2001:db8:{n:x}::1")];
+
+/// Each address in a site counts. In a group, up to 14 sites are normal: 1.4 times ten is rounded
+/// to 1.
+#[test]
+fn addresses_of_one_network_crowd_it() {
+    let at_once = |name: Name, count| come(&mut Ledger::default(), (1..=count).map(name), s(0));
+    for name in SITE {
+        for count in [1, 2, 3, 100] {
+            assert_eq!(at_once(name, count), count.into(), "{}", name(1));
+        }
+    }
+    for name in GROUP {
+        for (count, crowding) in [(1, 1), (14, 1), (15, 2), (24, 2), (25, 3), (100, 10)] {
+            assert_eq!(at_once(name, count), crowding, "{count} like {}", name(1));
+        }
+    }
+    for (name, unit) in SITE
+        .map(|n| (n, 1))
+        .into_iter()
+        .chain(GROUP.map(|n| (n, 10)))
+    {
+        // 98 fade to 49 in ten minutes, and one more makes 50.
+        let mut ledger = Ledger::default();
+        come(&mut ledger, (1..=98).map(name), s(0));
+        assert_eq!(come(&mut ledger, [name(200)], s(600)), 50 / unit);
+        // Those who come all the time count as much as at their first time.
+        let mut ledger = Ledger::default();
+        for minute in 0..60 {
+            come(&mut ledger, (1..=19).map(name), s(60 * minute));
+        }
+        assert_eq!(come(&mut ledger, [name(200)], s(60 * 59)), 20 / unit);
+    }
+    // Neighbours outside do not notice how many addresses are in a site, or sites in a group.
+    for (inside, outside) in [
+        (SITE[0], "9.9.8.1"),
+        (SITE[1], "2001:db8:2::1"),
+        (GROUP[0], "9.8.9.9"),
+        (GROUP[1], "2001:db9:1::1"),
+    ] {
+        let mut ledger = Ledger::default();
+        come(&mut ledger, (1..=250).map(inside), s(0));
+        assert_eq!(come(&mut ledger, [outside.to_string()], s(0)), 1);
+    }
+    // All three together: the third connection, 20 addresses in the site, 30 sites in the group.
+    let mut ledger = Ledger::default();
+    come(&mut ledger, (1..=20).map(SITE[0]), s(0));
+    come(&mut ledger, (10..39).map(GROUP[0]), s(0));
+    let last = ["9.9.9.1", "9.9.9.1"].map(String::from);
+    assert_eq!(come(&mut ledger, last, s(0)), 3 * 20 * 3);
+}
+
 /// Coming back again and again leaves one entry.
 #[test]
 fn one_address_many_times() {

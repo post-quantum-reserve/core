@@ -377,7 +377,7 @@ An attacker who controls all of a node's connections can hide the real chain fro
 - In our node the parts have 1,024 and 256 buckets of 64 slots, and an address has at most one slot. Senders in one address group directly reach at most 64 buckets of the first part, and the addresses of one group at most 8 buckets of the second. A new address replaces only one that never worked and was last seen more than 30 days ago. After three failed attempts in a row an address is forgotten, but not within 7 days of its last handshake. Attempts do not count while no other outbound peer is connected.
 - A node waits 10 minutes before it tries the same address again, and makes at most 11 attempts in 10 s.
 - The two block-only peers are saved at shutdown and tried first at the next start. During a first sync, one in the address group of a seed waits. One that fails is given up, unless no other outbound peer was connected.
-- When inbound slots are full, a node first protects four peers each by most recent useful block, most recent useful transaction, lowest ping, and longest connection, in this order. Among the others, it then drops the newest peer from the group with the most of them.
+- When inbound slots are full and a new peer finishes its handshake, a node keeps at most 32 peers in their first minute, the new one included. If there would be more, one of those goes (section 11.3). Otherwise the node drops one of the older peers. It first protects four each by most recent useful block, most recent useful transaction, lowest ping, and longest connection, in this order. Among the others, it then drops the newest peer from the group with the most of them.
 
 **Peers that hide blocks.** Honest peers leave at some time and hostile ones do not, so an attacker with enough addresses gets all ten lasting places in the end. The node therefore compares chains with the eleventh peer, the *temporary* one of G2.
 
@@ -415,7 +415,7 @@ Only one of the suspects leaves, because the proof can be forged: a hostile seed
 
 Each time, the attacker loses a place to an honest peer. So one who hides blocks, or delays them by 5 minutes or more, holds all ten places for only 1% to 2% of the time. If seeds drop lasting connections it is about 40%, but the node is then only 3.4 minutes behind on average. Before these rules, one old block every 29 minutes was enough to keep a node behind for days.
 
-**What it does not stop.** An attacker who holds each block back for less than 2 minutes, about the time between two blocks, is never found out and keeps all ten places. The node is then 0.7 minutes behind on average. If all seeds are hostile, no check helps, and only the warnings below are left. An attacker can also keep seeds out of reach, because about 200 connections per second from 20 address groups fill all places for handshakes of a node (G3, [#604](https://github.com/post-quantum-reserve/core/issues/604)). Nodes that worked before then answer the checks. If hostile peers prepare for that and leave after 2 minutes each for the first 4 days, many of those nodes are theirs, and the node is more than 10 minutes behind for 2.6% of the time instead of 0.5% `[estimate]`. A hostile seed that is asked can tell the others that the next check is at least 10 minutes away. Whoever can watch the network traffic of the node sees every check, and can pass the blocks on in time. Someone who holds nearly all inbound places of a seed sees that a node has connected to it, but not which one. That helps only in a network of a few nodes.
+**What it does not stop.** An attacker who holds each block back for less than 2 minutes, about the time between two blocks, is never found out and keeps all ten places. The node is then 0.7 minutes behind on average. If all seeds are hostile, no check helps, and only the warnings below are left. An attacker with thousands of addresses can also keep seeds out of reach (section 11.3). Nodes that worked before then answer the checks. If hostile peers prepare for that and leave after 2 minutes each for the first 4 days, many of those nodes are theirs, and the node is more than 10 minutes behind for 2.6% of the time instead of 0.5% `[estimate]`. A hostile seed that is asked can tell the others that the next check is at least 10 minutes away. Whoever can watch the network traffic of the node sees every check, and can pass the blocks on in time. Someone who holds nearly all inbound places of a seed sees that a node has connected to it, but not which one. That helps only in a network of a few nodes.
 
 **What it costs.** With 10,000 nodes and five seeds, each seed gets a check about every 2 s, or six times as many if all nodes have found hidden blocks. If no block arrives anywhere for 30 minutes, it gets about 17 per second for 2 minutes `[computed]`. A check is a handshake and one `getheaders`. Each seed sees the address of each node about once in five hours. The testnet should measure how long honest connections last and how full the seeds are, because the model only assumes both.
 
@@ -530,7 +530,7 @@ C23 also acts on an honest peer that downloads from one node at more than 2 MiB 
 | --- | --- | --- | --- |
 | G1 | Inbound connections after their handshake | 112 | Evict as in section 10.1, else refuse |
 | G2 | Outbound connections | 11: eight full, two block-only, one temporary | Do not open |
-| G3 | Unfinished inbound handshakes, which do not count in G1. Outbound ones count only in G2 | 16 | Close the oldest from the address group with the most |
+| G3 | Unfinished inbound handshakes, which do not count in G1. Outbound ones count only in G2 | 32 | Close one of them, as in section 11.3 |
 | G4 | Memory for payloads up to 65,536 bytes | 8 MiB | Wait |
 | G5 | Memory for larger payloads, and for decoding and handling frames of any size | 64 MiB: 42 MiB for payloads, 6 MiB more only for blocks at the tip, 16 MiB for decoding | Wait |
 | G6 | Blocks requested and not yet received, all peers | 160, or 16 for each of ten outbound peers | Do not send |
@@ -556,9 +556,9 @@ C23 also acts on an honest peer that downloads from one node at more than 2 MiB 
 | G26 | Recent blocks kept in memory for compact relay | 10 blocks and 40 MiB | Drop the oldest, and answer `getblocktxn` for it with `notfound` |
 | G27 | Addresses remembered as passed on, for 20 h | 100,000, of which at most 1,000 in one address group | Forget the oldest, first within a group that is over its share |
 | G28 | Block bodies on disk that wait for their parent | 1,023 blocks and 2 GiB. They use no memory | Do not request more. G7 already implies it |
-| G29 | Addresses whose budgets are remembered after they disconnect, for 1 h | 20,000 | Forget the oldest |
+| G29 | Addresses remembered after they disconnect, for 1 h, with their budgets and what section 11.3 counts | 20,000 | Forget the oldest from the address group with the most |
 | G30 | Addresses remembered from one outbound peer as a source (section 10) | 1,000 | Forget the oldest |
-| G31 | Inbound connections in any state, closing ones included | 144 | Refuse |
+| G31 | Inbound connections in any state, closing ones included | 176 | Refuse |
 
 The parts of G5 keep peers from blocking each other. A slow peer can hold memory for a payload, for as long as C3 allows, but memory for decoding is held only while the node itself works. If both came from one place, slow payloads could fill it and nothing could be decoded any more. G4 can never be full: each of the 123 connections holds at most one frame, and an unfinished handshake at most 1,024 bytes `[computed]`. Requests are served in the order they came, so small frames cannot keep a full block waiting.
 
@@ -566,7 +566,7 @@ A new inbound peer needs a place in G1 only once its handshake is complete, so a
 
 **Implemented:** C1 to C14, C18 to C20, C22 to C24, G1 to G5, G11 to G13, G20, G21, G24, G27 and G29 to G31, in [`crates/node/src/p2p`](../crates/node/src/p2p/mod.rs). The other rows belong to block sync and relay. G22 is not checked yet, because most of what it adds up does not exist.
 
-G22 leaves room for the other memory rows at the same time. G4, G5, G8, G15, G17, G20 and G26 add up to 180 MiB. C15, C17 and C19 take about 54 MiB for 123 peers at 32 bytes per ID, C18 at most 39 MiB, if every request is a `getblocktxn` of full length, and C24 31 MiB. In our node G27 takes at most 22 MiB and G29 less than 10 MiB (`crates/node/tests/p2p_memory.rs`). Together that is 336 MiB, before container overhead `[computed]`. G22 was 320 MiB in earlier drafts, which left out C18, C24 and G29.
+G22 leaves room for the other memory rows at the same time. G4, G5, G8, G15, G17, G20 and G26 add up to 180 MiB. C15, C17 and C19 take about 54 MiB for 123 peers at 32 bytes per ID, C18 at most 39 MiB, if every request is a `getblocktxn` of full length, and C24 31 MiB. In our node G27 takes at most 22 MiB and G29 less than 15 MiB (`crates/node/tests/p2p_memory.rs`). Together that is 341 MiB, before container overhead `[computed]`. G22 was 320 MiB in earlier drafts, which left out C18, C24 and G29.
 
 G25 does not count the first copy of a recent block, because new blocks have to spread. Every further copy counts. To tell them apart, a node remembers up to 20,000 pairs of recent block and address, and counts everything once that table is full. An address group is a /16 for IPv4 and a /32 for IPv6, as in section 10.1. The value of G25, about 3 MiB per second on average, is the operator's to change.
 
@@ -582,6 +582,45 @@ G16 is well above need: a full block confirms at most 264 inputs every 120 s, or
 Bodies for blocks are stored on disk only for chains with more work than the best one (section 8). For a node that has synced, filling the disk therefore costs real proof of work. A new node with a threshold of 0 lacks that protection until it knows the real chain (OPEN-3), which is why it asks all outbound peers for headers first.
 
 **Bans.** Version 1 has no permanent ban and no points system. A node MAY avoid the address of a peer that it disconnected for a broken rule for 24 h, in a table of at most 4,096 entries. Addresses are shared by many users and easy to change, so this only saves work and is not a defence.
+
+### 11.3 Who goes when many come at once
+
+A handshake takes one round trip after the connection is open. A new node, or a check for hidden blocks (section 10.1), needs two more for its questions. All that takes about a second, and a flood of connections must not use up all places in that time. So one rule decides who loses a place for a handshake (G3), or a place for a peer in its first minute (section 10.1). There are 32 of each.
+
+**Rule.** If there is one newcomer more than places, the one with the highest *crowding* times *time* goes. That can be the one that has just come. Between equals, the oldest goes.
+
+- *Time* is how many seconds it has held its place, the current one included. For a peer, it starts at the end of the handshake.
+- *Crowding* is fixed when the connection arrives. It is the product of three numbers, each rounded to a whole one and at least 1:
+  - the connections of its address, this one included. As in C6, an address is one IPv4 address or one IPv6 /64;
+  - the addresses of its site, which is an IPv4 /24 or an IPv6 /48. One customer can usually get that much;
+  - a tenth of the sites of its address group, because many honest nodes are in the groups of a few large hosters.
+- All three counts halve every 10 minutes. An address counts in its site only once, however often it comes: as 1 when it comes, and as a half 10 minutes after the last time. A site counts in its group in the same way.
+
+So an address that comes every 16 minutes has a crowding of 1, if it is alone in its site and has fewer than 15 sites in its group.
+
+**Why both.**
+
+- With crowding alone, someone who comes once from each of a few hundred addresses would beat everybody from a busy group, and could keep all places until C4 ends the handshakes.
+- With time alone, everybody would lose the place as soon as a flood has filled the places once.
+- More places alone do not help. A node would need as many as an attacker opens in a second, and after the handshake each can take about 1 MiB.
+
+Earlier drafts closed the oldest handshake of the largest group, and had 16 places. Then 100 silent connections per second from 20 groups kept out every node that was 200 ms away. If G1 was full, the newest peer went for each new one, so a single address with 5 handshakes per second was enough `[measured]` ([#604](https://github.com/post-quantum-reserve/core/issues/604)).
+
+**What this buys.** With real sockets and 112 honest peers connected, 10 of 10 honest nodes that were 200 ms away got their answer while an attacker with 40 addresses in as many groups opened 10,000 silent connections per second, or finished 3,000 handshakes per second `[measured]`. In a model, the attacker has one address in each of many groups, and chooses the speed and whether to finish the handshakes, whatever is worst for the honest nodes. Those are 300 ms away. This share of their visits works (`crates/node/tests/p2p_flood.rs`) `[estimate]`:
+
+| Where the honest nodes are | 1,000 addresses | 2,000 | 3,000 | 5,000 | 10,000 | 15,000 | 30,000 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Each alone in its group | 100% | 100% | 100% | 100% | 100% | 100% | 0% |
+| In one group, 30 visits in 10 minutes | 100% | 100% | 100% | 100% | 48% | 0% | 0% |
+| In one group, 100 visits in 10 minutes | 100% | 21% | 15% | 0% | 0% | 0% | 0% |
+| In one group, where the attacker has a whole /24 | 100% | 100% | 100% | 100% | 100% | 100% | 0% |
+| In one group, where the attacker has addresses in 100 sites | 100% | 100% | 100% | 0% | 0% | 0% | 0% |
+
+With 5,000 addresses in only 20 groups, one in each of 250 sites or 250 in one site, the attacker keeps out none of them. More than 20,000 addresses are always enough, because G29 remembers no more. A flood of new addresses from one IPv6 /48 does not make the node forget the others, because G29 forgets those of the largest group first.
+
+If everybody is honest, these limits do not act. In the hardest case of section 10.1, 17 nodes per second visit a full seed for 2 minutes, a tenth of them from one group, and all get their answer. With 16 places for new peers, 5% would not `[estimate]`.
+
+**What it does not stop.** Someone with more addresses than in the table, or with enough traffic to fill the line or the processor of the seed. Someone who has many addresses in the site of an honest node, or shares its address, such as a VPN exit, can keep out that node with fewer. A peer also cannot count on its whole first minute: an attacker with *n* addresses, up to 20,000, can push it out after about 30,000 / *n* seconds `[computed]`, and earlier if it is in a busy group.
 
 ## 12. How a new node joins
 

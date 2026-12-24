@@ -47,7 +47,7 @@ impl Handler for Counter {
         Answer::Missing
     }
     fn closed(&self, _: PeerId, _: &Closed) {}
-    fn evict(&self, _: &[InboundPeer]) -> Option<PeerId> {
+    fn evict(&self, _: &InboundPeer, _: &[InboundPeer]) -> Option<PeerId> {
         None
     }
 }
