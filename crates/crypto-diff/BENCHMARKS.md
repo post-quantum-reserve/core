@@ -108,6 +108,9 @@ signature, 1.36 or 1.37 times a random signature and 77% of the worst case
 about a minute on 4 cores; each signature costs about 0.3 s and each key 0.1 s.
 `tests/slh_dsa_work.rs` checks that both crates accept such signatures and that
 every layer takes at least 330 steps with 2^12 tries.
+A slow signature makes each WOTS+ key sign a root it would not sign
+honestly, so it spends one-time keys: a key used for one must never sign again.
+The benchmark uses throwaway keys.
 
 More tries get closer to the bound, slowly: the best of 2^20 layers takes about
 393 steps on average (3,072 compressions), of 2^24 about 405 (3,160).
