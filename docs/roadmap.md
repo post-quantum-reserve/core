@@ -39,7 +39,7 @@ Supporting gate work on `main`: locked theorem types are bound to their statemen
 
 ## 2. Node, genesis and Testnet v0 launch
 
-`crates/node` holds block and coin storage (slice N2), and block checks that no live node uses yet and that leave out coins and signatures (slice N1). The other L1 crates are `core-types`, `crypto-diff`, `pq-bench` and `adversary-sim`; the `aegis-*` crates belong to Aegis. RFC-006 (#88) specifies the node's stack. It is still a draft that conflicts with `main`, and it waits on two counted passes from families other than Google, Anthropic and OpenAI and a `Learning:` line. Its rules can also be folded into the node slices.
+`crates/node` holds block and coin storage (slice N2), and block checks that no live node uses yet and that leave out coins and signatures (slice N1). The other L1 crates are `core-types`, `crypto-diff`, `pq-bench`, `adversary-sim` and `wallet`; the `aegis-*` crates belong to Aegis. RFC-006 (#88) specifies the node's stack. It is still a draft that conflicts with `main`, and it waits on two counted passes from families other than Google, Anthropic and OpenAI and a `Learning:` line. Its rules can also be folded into the node slices.
 
 Proposed slices for #86, so work can start before every specification locks:
 
@@ -48,14 +48,14 @@ Proposed slices for #86, so work can start before every specification locks:
 | N0 | Workspace dependency firewall (Zone 1 / Zone 2 in CI); zero-dependency `U256`, ASERT, `n_bits`, timestamps and ≥ 320-bit chainwork in `core-types`, checked against the Lean vectors where a spec exists and against `ruint`; BLAKE3 §8(b) suite | Done (#335, #336, #343, #347, #355, #363, #370) |
 | N1 | Stateless block and transaction validation: codec, DomainMerkle, ChainSpec, WeightSpec, emission and SpendSpec, with the SLH-DSA adapter bound to `crypto-diff` | Started: [`block.rs`](../crates/core-types/src/block.rs) has the rules for headers, the two roots, genesis and weight, and [`rules.rs`](../crates/node/src/rules.rs) calls them from the block store. The spending rules wait for SpendSpec |
 | N2 | Done, with toy rules in the tests until the specifications lock. Storage: checksummed flat block archive plus disposable `redb` UTXO index, reindex by cumulative work, crash-injection tests, in-memory vs `redb` reorg equivalence | Alongside SpendSpec |
-| N3 | Validation cache and failure isolation (wave 2 §3.4), block-template RPC, local regtest, minimal CLI key generation and `0x00 SingleSig` signer (#96, #162) | After N1 |
+| N3 | Validation cache and failure isolation (wave 2 §3.4), block-template RPC, local regtest, minimal CLI key generation and `0x00 SingleSig` signer (#96, #162) | Keys, addresses and the signer are in `crates/wallet` ([formats](./wallet-format.md)). The rest: after N1 |
 | N4 | Headers-first P2P sync, peer bucketing, concurrency benchmark (threads vs a minimal async runtime), compact relay, Testnet `GENESIS_NBITS` (`F_safety ≥ 10`, wave 2 §6.2) | After N2 and N3 |
 
 **Testnet v0 launch** exit: a public node binary that runs every §8 rule from locked specifications, with vectors in CI. Agent bootstrap, deterministic RPC and the SPV kit (#96) follow Testnet v0 (#99).
 
 ### Testnet work list
 
-These items come from the [study of other chains on 2026-12-23](./comparative-chain-canvass.md#part-iii--study-of-2026-12-23). They are planned node and wallet work, not consensus rules, and none is built. Except for T12's launch condition, the maintainer has not decided them one by one, so each slice can change the details.
+These items come from the [study of other chains on 2026-12-23](./comparative-chain-canvass.md#part-iii--study-of-2026-12-23). They are planned node and wallet work, not consensus rules, and only the first half of T6 is built. Except for T12's launch condition, the maintainer has not decided them one by one, so each slice can change the details.
 
 | # | Work | Slice | Done when |
 | --- | --- | --- | --- |
@@ -64,7 +64,7 @@ These items come from the [study of other chains on 2026-12-23](./comparative-ch
 | T3 | Mempool policy document (OPEN-7 in the [peer protocol](./p2p-wire.md)): evict the lowest fee rate; a replacement pays a higher total fee plus the relay fee for its own weight | N4 | A full pool of cheap spam still admits a better payment, and a heavy, cheap child cannot block one |
 | T4 | Malformed-byte tests on the release programs as shipped, on x86-64 and ARM64. Extends #478 and #546 | N1 | Old and new builds agree on every case after a decoder change |
 | T5 | Supply check in every block (unspent coins, burned coins and unclaimed rewards equal scheduled supply), and a command that computes a digest of the coin set | N2, N3 | A planted accounting fault trips the check in the next block, and two nodes and a fresh replay give the same digest |
-| T6 | Key derivation, address format with checksum and network prefix, and recovery. Leaves room for a salt in each address, which is undecided | N3 | Two independent programs produce the same addresses, and a restore on a clean machine finds every coin |
+| T6 | Key derivation, address format with checksum and network prefix, and recovery. Leaves room for a salt in each address, which is undecided. Two programs agree on the [formats](./wallet-format.md); the search for a restored wallet's coins is still missing | N3 | Two independent programs produce the same addresses, and a restore on a clean machine finds every coin |
 | T7 | Hostile-peer tests, including blocks submitted by miners: a damaged copy never blocks the good one. Stale, slow and lying peers run on the testnet all the time | N4 | Each table that keeps only one entry per block, transaction or peer has a named test, and honest nodes stay in step through a week of hostile traffic |
 | T8 | Incident plan that extends [`SECURITY.md`](../SECURITY.md): who announces, where, how releases are signed, how the right chain is found | None | A testnet drill has planted a chain split and fixed it |
 | T9 | RPC limits on request size, batch count, response size and concurrent calls | N3 | Each limit is tested at its value and one past it |
