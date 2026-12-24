@@ -1,7 +1,6 @@
 """Tests for the Aegis release gate: each bad app or scan must be refused."""
 import copy
 import datetime
-import importlib.util
 import struct
 import sys
 import unittest
@@ -9,17 +8,10 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 
+sys.path.insert(0, str(HERE))
+import aegis_apk_surface as surface  # noqa: E402
+import aegis_release_gate as gate  # noqa: E402
 
-def load(path: Path):
-    spec = importlib.util.spec_from_file_location(path.stem, path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[path.stem] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-surface = load(HERE / "aegis_apk_surface.py")
-gate = load(HERE / "aegis_release_gate.py")
 DAY = datetime.date(2026, 12, 24)
 A = "http://schemas.android.com/apk/res/android:"
 DUMP = f"""N: android=http://schemas.android.com/apk/res/android (line=2)
