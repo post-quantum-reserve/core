@@ -745,7 +745,8 @@ fn places_become_free() {
         }
         time.pass(1);
         node.network().tick();
-        wait(|| node.network().connections() <= 1);
+        // The connection to the last one has to be ready before more time passes.
+        wait(|| node.network().connections() == 0 || reached.is_finished());
     }
     assert!(reached.is_finished());
     let (raw, peer) = reached.join().unwrap();
@@ -809,8 +810,8 @@ fn a_new_block_puts_off_the_check() {
     // Eleven seeds: eight full places, two for blocks only, and one that is left.
     let sockets: Vec<_> = (0..11).map(|_| listener()).collect();
     let addresses: Vec<_> = sockets.iter().map(|(_, address)| *address).collect();
+    // Its first sync goes on, so the arrival of a block counts and not its age.
     let node = service(&time, finder(&time, &addresses, None));
-    node.first_sync_done();
     let (tell, ready) = mpsc::channel();
     for (socket, _) in sockets {
         let tell = tell.clone();
@@ -836,8 +837,6 @@ fn a_new_block_puts_off_the_check() {
     // No tick on the way: the first one sends a `ping` to each peer, and 60 s later it is not late yet.
     time.pass(29 * MINUTE);
     give(&node, &Chain::new(hash).grow(1, EASY, 1));
-    // It announces the block to all of them.
-    settle(&[&node]);
     time.pass(29 * MINUTE);
     node.network().tick();
     assert_eq!(connections(), 10);
@@ -845,6 +844,108 @@ fn a_new_block_puts_off_the_check() {
     time.pass(MINUTE);
     node.network().tick();
     assert_eq!(connections(), 11);
+}
+
+/// The node finds out that its peers hide blocks. The seed that shows them stays, a full peer
+/// leaves, and there is room for the next check.
+#[test]
+fn hidden_blocks_change_a_peer() {
+    let time = Time::new();
+    time.pass(60 * MINUTE);
+    let sockets: Vec<_> = (0..11).map(|_| listener()).collect();
+    let addresses: Vec<_> = sockets.iter().map(|(_, address)| *address).collect();
+    let node = service(&time, finder(&time, &addresses, None));
+    node.first_sync_done();
+    let (tell, reached) = mpsc::channel();
+    for (socket, _) in sockets {
+        let tell = tell.clone();
+        std::thread::spawn(move || loop {
+            let mut raw = Raw::accept(&socket);
+            raw.shake(1);
+            if tell.send(raw).is_err() {
+                return;
+            }
+        });
+    }
+    let connections = || node.network().connections();
+    // It opens a connection now, without any more time.
+    let dialled = |count| {
+        wait(|| {
+            node.network().tick();
+            connections() == count
+        });
+        reached.recv_timeout(SOON).unwrap()
+    };
+    let mut peers = Vec::new();
+    for n in 1..=10 {
+        time.pass(1);
+        let mut raw = dialled(n);
+        raw.catch_up();
+        peers.push(raw);
+    }
+    // The newest block is 20 minutes old, and the peers are new.
+    let now = || time.clock().unix();
+    let mut chain = Chain::new(hash);
+    chain.add(now() - 20 * MINUTE, EASY, 1);
+    give(&node, &chain);
+    // It announces the block to all of them.
+    settle(&[&node]);
+    time.pass(10 * MINUTE - 1);
+    node.network().tick();
+    assert_eq!(connections(), 10);
+    peers.iter_mut().for_each(Raw::catch_up);
+    time.pass(1);
+    let mut honest = dialled(11);
+    let Message::GetHeaders(request) = honest.next() else {
+        panic!()
+    };
+    assert_eq!(request.locator[0], chain.tip());
+    chain.add(now() - 20 * MINUTE, EASY, 1);
+    chain.add(now() - 11 * MINUTE, EASY, 1);
+    honest.send(&Message::Headers(Headers {
+        request_id: request.request_id,
+        headers: chain.headers[2..].to_vec(),
+    }));
+    assert_eq!(honest.next(), Message::GetAddr);
+    wait(|| connections() == 10);
+    settle(&[&node]);
+
+    // The other one no longer takes the temporary place, or there would be no room for this one.
+    time.pass(10 * MINUTE);
+    let mut next = dialled(11);
+    next.answer_getheaders();
+    assert!(next.is_closed());
+}
+
+/// One missing block proves nothing. The peer that shows it leaves after 10 minutes.
+#[test]
+fn a_temporary_peer_does_not_stay() {
+    let time = Time::new();
+    let (socket, address) = listener();
+    let node = service(&time, finder(&time, &[address], None));
+    node.first_sync_done();
+    // The check comes before the first full peer.
+    time.pass(30 * MINUTE);
+    node.network().tick();
+    let mut peer = Raw::accept(&socket);
+    peer.shake(1);
+    let Message::GetHeaders(request) = peer.next() else {
+        panic!()
+    };
+    peer.send(&Message::Headers(Headers {
+        request_id: request.request_id,
+        headers: Chain::new(hash).grow(1, EASY, 1).headers[1..].to_vec(),
+    }));
+    peer.catch_up();
+    settle(&[&node]);
+    time.pass(10 * MINUTE - 1);
+    node.network().tick();
+    peer.catch_up();
+    settle(&[&node]);
+    assert_eq!(node.network().connections(), 1);
+    time.pass(1);
+    node.network().tick();
+    assert!(peer.is_closed());
 }
 
 /// G1: the inbound peer that makes room is chosen as §10.1 says, and not refused.

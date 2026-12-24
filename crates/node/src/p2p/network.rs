@@ -198,6 +198,8 @@ struct Link {
     id: PeerId,
     /// `None` for an inbound peer.
     outbound: Option<Outbound>,
+    /// Whether this temporary connection has become a full one.
+    kept: AtomicBool,
     address: SocketAddr,
     nonce: u64,
     opened: Duration,
@@ -235,6 +237,14 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 impl Link {
     fn is_closed(&self) -> bool {
         lock(&self.state).closed.is_some()
+    }
+
+    /// The place of G2 that it takes.
+    fn place(&self) -> Option<Outbound> {
+        if self.kept.load(Ordering::SeqCst) {
+            return Some(Outbound::Full);
+        }
+        self.outbound
     }
 
     fn is_unfinished(&self) -> bool {
@@ -288,7 +298,7 @@ impl<H: Handler> Network<H> {
         let link = self.shared.link(address, Some(kind), budgets).ok()?;
         {
             let mut table = lock(&self.shared.table);
-            let same = |l: &&Arc<Link>| l.outbound == Some(kind);
+            let same = |l: &&Arc<Link>| l.place() == Some(kind);
             if table.stopping || table.links.values().filter(same).count() >= kind.places() {
                 return None;
             }
@@ -319,6 +329,14 @@ impl<H: Handler> Network<H> {
         lock(&link.state).connection.send(message, now)?;
         link.changed.notify_all();
         Ok(())
+    }
+
+    /// Turns a temporary connection into a full one. The caller makes room for it first or right
+    /// after. Until then there is one more than G2 says.
+    pub fn keep(&self, peer: PeerId) {
+        if let Some(link) = self.link(peer) {
+            link.kept.store(true, Ordering::SeqCst);
+        }
     }
 
     /// Ends a connection.
@@ -509,6 +527,7 @@ impl<H: Handler> Shared<H> {
         Ok(Arc::new(Link {
             id: PeerId(self.counter.fetch_add(1, Ordering::Relaxed)),
             outbound,
+            kept: AtomicBool::new(false),
             address,
             nonce,
             opened: now,
@@ -1000,6 +1019,7 @@ mod tests {
         let link = Link {
             id: PeerId(id),
             outbound,
+            kept: AtomicBool::new(false),
             address: SocketAddr::from((ip, 1)),
             nonce: 0,
             opened,

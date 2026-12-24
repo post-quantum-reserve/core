@@ -15,7 +15,7 @@ use super::frame::deadline;
 use super::headers::{link, ChainEnd, HeaderRules, HeaderTree};
 use super::message::{GetHeaders, Headers, Message, MAX_ANNOUNCED_HEADERS, MAX_HEADERS};
 use super::network::{Hash, Verdict};
-use super::peers::{Group, PeerId};
+use super::peers::{Check, Group, Outbound, PeerId};
 use core_types::chainwork::ChainWork;
 use core_types::codec::{block_id, BlockHeader, HEADER_BYTES};
 use core_types::Hash32;
@@ -47,6 +47,8 @@ pub const MAX_DEFERRED_FUTURE: u64 = 7_200;
 /// Headers kept until their time comes: from one peer (C20) and in all (G12).
 pub const MAX_DEFERRED_PER_PEER: usize = 32;
 pub const MAX_DEFERRED: usize = 1_024;
+/// How long this node has to lack a block before somebody must have hidden it ([`Check::Hidden`]).
+pub const HIDDEN_AFTER: u64 = 600;
 
 /// Messages to send, in this order.
 pub type Out = Vec<(PeerId, Message)>;
@@ -61,6 +63,9 @@ enum Purpose {
 
 struct Peer {
     outbound: bool,
+    /// Whether it is a temporary one, asked what lies beyond the validated blocks. The others are
+    /// asked what lies beyond the headers.
+    temporary: bool,
     ip: IpAddr,
     /// The purpose of the outstanding `getheaders`.
     asked: Option<Purpose>,
@@ -70,7 +75,7 @@ struct Peer {
     next: Option<Purpose>,
     /// When its last sync began, as a number that counts syncs. 0 for none.
     turn: u64,
-    /// The newest header the peer has shown to know.
+    /// The header with the most work that the peer has shown to know.
     known: Option<Hash32>,
 }
 
@@ -263,9 +268,11 @@ impl<R: HeaderRules> HeaderSync<R> {
     // ------------------------------------------------------------ connections
 
     /// A handshake is done.
-    pub fn connected(&mut self, id: PeerId, outbound: bool, ip: IpAddr, now: Now) -> Out {
+    pub fn connected(&mut self, id: PeerId, kind: Option<Outbound>, ip: IpAddr, now: Now) -> Out {
+        let outbound = kind.is_some();
         let peer = Peer {
             outbound,
+            temporary: kind == Some(Outbound::Temporary),
             ip,
             asked: None,
             asked_at: 0,
@@ -350,10 +357,47 @@ impl<R: HeaderRules> HeaderSync<R> {
     }
 
     fn shown(&mut self, id: PeerId, header: Hash32) {
-        if self.tree.contains(&header) {
-            if let Some(peer) = self.peers.get_mut(&id) {
-                peer.known = Some(header);
+        let (Some(work), Some(peer)) = (self.tree.work(&header), self.peers.get_mut(&id)) else {
+            return;
+        };
+        let before = peer.known.and_then(|known| self.tree.work(&known));
+        if before.is_none_or(|before| !self.rules.outworks(&before, &work)) {
+            peer.known = Some(header);
+        }
+    }
+
+    /// How the chain of this peer compares with the validated blocks, as far as it is known.
+    ///
+    /// The first missing block was found before a miner began the second one, so the timestamp of
+    /// the second one tells since when the first is missing. If only one is missing, its timestamp
+    /// says little, because its miner may have begun it long before finding it.
+    pub fn compare(&self, id: PeerId, now: Now) -> Check {
+        let Some(peer) = self.peers.get(&id) else {
+            return Check::Waiting;
+        };
+        let work = |id| self.tree.work(&id).unwrap_or(ChainWork::ZERO);
+        let active = work(self.tree.active());
+        let ahead = peer
+            .known
+            .filter(|known| self.rules.outworks(&work(*known), &active));
+        // During the first sync, blocks are missing anyway.
+        if let Some(known) = ahead.filter(|_| self.serving) {
+            let (mut first, mut second) = (None, None);
+            for header in self.tree.beyond_active(known) {
+                second = first.replace(header.timestamp.get());
             }
+            if second.is_some_and(|time| now.unix >= time.saturating_add(HIDDEN_AFTER)) {
+                return Check::Hidden;
+            }
+        }
+        if self.syncs.iter().any(|s| s.peer == id) {
+            Check::Syncing
+        } else if peer.asked.is_some() || peer.next.is_some() {
+            Check::Waiting
+        } else if ahead.is_some() {
+            Check::Ahead
+        } else {
+            Check::Nothing
         }
     }
 
@@ -436,6 +480,8 @@ impl<R: HeaderRules> HeaderSync<R> {
         if enough {
             self.store(checked.ok, more && self.has_place(id));
             self.defer(id, checked.future);
+            // Its last header may be from the future, and then only the ones before it count.
+            self.shown(id, last);
         }
         if more && !self.has_place(id) {
             if let Some(peer) = self.peers.get_mut(&id) {
@@ -722,7 +768,13 @@ impl<R: HeaderRules> HeaderSync<R> {
                     Purpose::Sync if self.has_place(id) => self.start_sync(id, now),
                     Purpose::Sync => {}
                     Purpose::Probe => {
-                        let locator = self.tree.locator(&self.tree.best());
+                        let tip = if self.peers.get(&id).is_some_and(|p| p.temporary) {
+                            // Peers that hide blocks may still pass on their headers.
+                            self.tree.active()
+                        } else {
+                            self.tree.best()
+                        };
+                        let locator = self.tree.locator(&tip);
                         self.ask(id, Purpose::Probe, locator, [0; 32]);
                     }
                 }

@@ -4,13 +4,16 @@
 //! An attacker who controls all of a node's connections can hide the real chain from it. The
 //! rules here make that expensive: outbound peers are in different address groups, a sender can
 //! fill only a part of the address table, inbound peers never supply an outbound address
-//! directly, and the seeds are asked again when blocks stop coming.
+//! directly. Hostile peers can still take all places in time, because they never leave. So the node
+//! also asks a seed at random times whether its peers hide blocks, and one that did loses its place.
 //!
 //! Nothing here opens a socket or reads a clock. The code that owns the connections reports what
 //! happens to them, and calls [`Finder::dial`] about once a second.
 
 use super::message::{AddrEntry, Hello, MAX_ADDRESSES, WANTS_TRANSACTIONS};
-use super::peers::{Group, InboundPeer, Outbound, PeerId, MAX_BLOCK_ONLY, MAX_FULL, MAX_TEMPORARY};
+use super::peers::{
+    Check, Group, InboundPeer, Outbound, PeerId, MAX_BLOCK_ONLY, MAX_FULL, MAX_TEMPORARY,
+};
 use super::table::{canonical, is_public, keyed, Damaged, Entry, HashFn, Table, OLD_AFTER};
 use core_types::Hash32;
 use std::cmp::Reverse;
@@ -20,11 +23,18 @@ use std::time::Duration;
 
 /// Operators of seeds that a node stays connected to during its first sync.
 pub const SEED_OPERATORS: usize = 3;
-/// How long without a new block until the node asks somebody else.
+/// Age of the newest block at which the node asks somebody else.
 pub const NO_BLOCK_FOR: Duration = Duration::from_secs(30 * 60);
 /// Shortest time between two attempts to reach one address, and between the end of one temporary
 /// connection and the start of the next.
 pub const RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
+/// After [`RETRY_AFTER`], the next temporary connection starts at a random second within this time,
+/// also while blocks arrive. That makes one an hour on average.
+pub const CHECK_WITHIN: Duration = Duration::from_secs(100 * 60);
+/// Longest life of a temporary connection.
+pub const CHECK_TIME: Duration = Duration::from_secs(10 * 60);
+/// How long the node goes on as if no block arrived after it has found hidden ones.
+pub const ALERT_FOR: Duration = DAY;
 /// Most attempts within [`DIAL_WINDOW`]. A network that refuses every attempt at once would
 /// otherwise keep the node dialling without a pause.
 pub const MAX_DIALS: usize = 11;
@@ -83,8 +93,11 @@ struct Conn {
     kind: Option<Outbound>,
     /// Whether it is a block-only peer of the last run.
     was_saved: bool,
+    opened: Duration,
     /// Whether the handshake is done.
     ready: bool,
+    /// Whether this temporary peer has answered. Until one has, the node tries others.
+    checked: bool,
     /// What its handshake named.
     services: u64,
     /// Whether to send it addresses.
@@ -114,9 +127,22 @@ pub struct Finder {
     sample: Option<Sample>,
     own: Vec<SocketAddr>,
     first_sync: bool,
-    last_block: Duration,
-    /// When the last temporary connection that worked was closed.
+    /// When the newest block will be [`NO_BLOCK_FOR`] old.
+    no_block_at: Duration,
+    /// When the last temporary connection with an answer ended.
     last_check: Option<Duration>,
+    /// When to open the next one, even if blocks arrive.
+    check_at: Duration,
+    alert_until: Duration,
+}
+
+/// What follows from a look at the temporary peer.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Checked {
+    /// It is a full peer from now on.
+    pub keep: bool,
+    /// The peers to disconnect.
+    pub leave: Vec<PeerId>,
 }
 
 /// Where the next outbound address comes from.
@@ -149,7 +175,13 @@ impl Finder {
         Ok(Finder::with(config, table, peers, rng, now))
     }
 
-    fn with(mut config: Config, table: Table, saved: Vec<SocketAddr>, rng: Rng, now: Now) -> Self {
+    fn with(
+        mut config: Config,
+        table: Table,
+        saved: Vec<SocketAddr>,
+        mut rng: Rng,
+        now: Now,
+    ) -> Self {
         for seed in &mut config.seeds {
             seed.addr = canonical(seed.addr.ip(), seed.addr.port());
         }
@@ -160,6 +192,7 @@ impl Finder {
             own: config.own.iter().map(|(addr, _)| *addr).collect(),
             config,
             table,
+            check_at: next_check(&mut rng, now),
             rng,
             conns: BTreeMap::new(),
             saved,
@@ -167,8 +200,9 @@ impl Finder {
             passed_on: PassedOn::default(),
             sample: None,
             first_sync: true,
-            last_block: now.mono,
+            no_block_at: now.mono + NO_BLOCK_FOR,
             last_check: None,
+            alert_until: Duration::ZERO,
         }
     }
 
@@ -194,9 +228,15 @@ impl Finder {
         self.first_sync = false;
     }
 
-    /// A new block extended the best chain.
-    pub fn new_block(&mut self, now: Now) {
-        self.last_block = now.mono;
+    /// The best chain has a new last block, with this timestamp. Peers that hold blocks back do not
+    /// make them any younger.
+    pub fn new_block(&mut self, timestamp: u64, now: Now) {
+        let age = if self.first_sync {
+            0
+        } else {
+            now.unix.saturating_sub(timestamp)
+        };
+        self.no_block_at = now.mono + NO_BLOCK_FOR.saturating_sub(Duration::from_secs(age));
     }
 
     /// Opens at most one connection, and returns whether it did. `connect` has to return at once,
@@ -222,7 +262,7 @@ impl Finder {
             return false;
         };
         self.tried.insert(addr, now.mono);
-        let mut conn = Conn::new(addr, Some(kind));
+        let mut conn = Conn::new(addr, Some(kind), now);
         conn.was_saved = self.saved.contains(&addr);
         self.saved.retain(|a| *a != addr);
         self.conns.insert(id, conn);
@@ -236,8 +276,8 @@ impl Finder {
                 return Some((*addr, Outbound::BlockOnly));
             }
         }
-        let no_blocks = now.mono >= self.last_block + NO_BLOCK_FOR;
-        if no_blocks
+        let no_blocks = now.mono >= self.no_block_at || now.mono < self.alert_until;
+        if (no_blocks || !self.first_sync && now.mono >= self.check_at)
             && self.open(Outbound::Temporary) < MAX_TEMPORARY
             && self
                 .last_check
@@ -398,11 +438,11 @@ impl Finder {
         let conn = self
             .conns
             .entry(id)
-            .or_insert_with(|| Conn::new(canonical(addr.ip(), addr.port()), kind));
+            .or_insert_with(|| Conn::new(canonical(addr.ip(), addr.port()), kind, now));
         conn.ready = true;
         conn.services = hello.services;
         conn.gossip = match conn.kind {
-            Some(kind) => kind != Outbound::BlockOnly,
+            Some(kind) => kind == Outbound::Full,
             // An inbound peer that wants no transactions may use this connection for blocks only.
             None => hello.flags & WANTS_TRANSACTIONS != 0,
         };
@@ -417,8 +457,8 @@ impl Finder {
         let Some(conn) = self.conns.remove(&id) else {
             return;
         };
-        if conn.ready && conn.kind == Some(Outbound::Temporary) {
-            self.last_check = Some(now.mono);
+        if conn.checked {
+            self.check_ended(now);
         }
         if conn.ready {
             // Nobody may find out who the block-only peers are, not even after the connection.
@@ -432,6 +472,85 @@ impl Finder {
             // starts before its network does.
             self.saved.push(conn.addr);
         }
+    }
+
+    /// The temporary peer, once its handshake is done.
+    pub fn temporary(&self) -> Option<PeerId> {
+        let mut conns = self.conns.iter();
+        conns
+            .find(|(_, c)| c.ready && c.kind == Some(Outbound::Temporary))
+            .map(|(id, _)| *id)
+    }
+
+    /// Takes in what the chain of the temporary peer shows, after each answer and once a second.
+    ///
+    /// If the others hid blocks, this one becomes a full peer in the place of a random one of them.
+    /// Only one leaves, because the proof can be forged: a hostile seed that also mines can show two
+    /// blocks of its own that nobody else has seen.
+    pub fn checked(&mut self, id: PeerId, check: Check, now: Now) -> Checked {
+        let suspects = self.suspects(now);
+        let Some(conn) = self.conns.get_mut(&id) else {
+            return Checked::default();
+        };
+        if !conn.ready || conn.kind != Some(Outbound::Temporary) {
+            return Checked::default();
+        }
+        conn.checked |= !matches!(check, Check::Waiting | Check::Syncing);
+        if check == Check::Hidden && !self.first_sync && !suspects.is_empty() {
+            conn.kind = Some(Outbound::Full);
+            conn.checked = false;
+            conn.gossip = true;
+            self.check_ended(now);
+            self.alert_until = now.mono + ALERT_FOR;
+            return Checked {
+                keep: true,
+                leave: self.make_room(id, suspects),
+            };
+        }
+        let late = now.mono >= conn.opened + CHECK_TIME;
+        let is_over = match check {
+            Check::Nothing => true,
+            // The first header sync can take longer. C11 limits it.
+            Check::Syncing => late && !self.first_sync,
+            _ => late,
+        };
+        Checked {
+            keep: false,
+            leave: is_over.then_some(id).into_iter().collect(),
+        }
+    }
+
+    /// The full peers that had time to pass on what [`Check::Hidden`] is about. There are none after
+    /// the node was offline, when it lacks blocks that nobody hid.
+    fn suspects(&self, now: Now) -> Vec<PeerId> {
+        let conns = self
+            .conns
+            .iter()
+            .filter(|(_, c)| c.kind == Some(Outbound::Full) && now.mono >= c.opened + CHECK_TIME);
+        conns.map(|(id, _)| *id).collect()
+    }
+
+    /// The peers that have to leave because this one has become a full peer: any other in its
+    /// address group, and a random suspect if there are still too many.
+    fn make_room(&mut self, id: PeerId, mut suspects: Vec<PeerId>) -> Vec<PeerId> {
+        let group = self.conns.get(&id).map(|c| Group::of(c.addr.ip()));
+        let shares = |c: &Conn| !self.config.private && Some(Group::of(c.addr.ip())) == group;
+        let others = self.conns.iter().filter(|(other, _)| **other != id);
+        let mut leave: Vec<_> = others
+            .filter(|(_, c)| c.kind.is_some() && shares(c))
+            .map(|(other, _)| *other)
+            .collect();
+        let stay = self.conns.iter().filter(|(id, _)| !leave.contains(id));
+        if stay.filter(|(_, c)| c.kind == Some(Outbound::Full)).count() > MAX_FULL {
+            suspects.retain(|id| !leave.contains(id));
+            leave.extend(self.rng.choose(&suspects));
+        }
+        leave
+    }
+
+    fn check_ended(&mut self, now: Now) {
+        self.last_check = Some(now.mono);
+        self.check_at = next_check(&mut self.rng, now);
     }
 
     /// The node at this address turned out to be this one, so it is not dialled again. A seed is,
@@ -613,12 +732,14 @@ impl Finder {
 }
 
 impl Conn {
-    fn new(addr: SocketAddr, kind: Option<Outbound>) -> Self {
+    fn new(addr: SocketAddr, kind: Option<Outbound>, now: Now) -> Self {
         Conn {
             addr,
             kind,
             was_saved: false,
+            opened: now.mono,
             ready: false,
+            checked: false,
             services: 0,
             gossip: false,
             sent: VecDeque::new(),
@@ -629,6 +750,13 @@ impl Conn {
     fn is_block_only(&self) -> bool {
         self.kind == Some(Outbound::BlockOnly)
     }
+}
+
+/// When to open the next temporary connection while blocks arrive. Peers must not be able to guess
+/// it.
+fn next_check(rng: &mut Rng, now: Now) -> Duration {
+    let seconds = rng.below(CHECK_WITHIN.as_secs() as usize);
+    now.mono + RETRY_AFTER + Duration::from_secs(seconds as u64)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
