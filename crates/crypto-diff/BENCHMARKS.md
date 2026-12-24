@@ -103,8 +103,9 @@ closely for any one run.
 with `Signer::sign_slow` (`tests/support/slh_model.rs`), trying 2^16 siblings
 per layer. A layer of such a signature takes about 380 chain steps on average
 (median 375): 2,981 SHA-256 compressions or 2,942 Keccak-f permutations per
-signature, 1.36 or 1.37 times a random signature and 77% of the worst case
-(fips205 SHA2: 5,893 compressions, 1.37 times random). Making the 264 signatures takes
+signature, 1.36 or 1.37 times a random signature and 77% or 76% of the worst
+case (fips205 SHA2: 5,893 compressions, 1.37 times random and 76% of its worst
+case). Making the 264 signatures takes
 about a minute on 4 cores; each signature costs about 0.3 s and each key 0.1 s.
 `tests/slh_dsa_work.rs` checks that both crates accept such signatures and that
 every layer takes at least 330 steps with 2^12 tries.
