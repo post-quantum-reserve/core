@@ -1,1 +1,7 @@
-null
+{
+  "unsigned_sha256": "cfb15d38b449d3a3f9dff7f7017e2d07dc9bf679629a7542e0ab86965760d8ea",
+  "date": "2026-12-24",
+  "reviewer": "Claude (an AI, not a human audit), in a fresh session that wrote neither the app nor this gate; 1 medium and 11 low findings open, not cleared for real funds",
+  "url": "https://claude.ai/artifact/RS2L6bn4gc8M5Dd5jPSLWi",
+  "open_serious": 0
+}

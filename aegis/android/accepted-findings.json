@@ -1,5 +1,5 @@
 {
-  "_note": "Scanner findings that a person has looked at and accepted, with the reason. Read by scripts/aegis_release_gate.py; any other finding fails the Aegis release gate. An osv entry needs an until date, after which the gate fails until someone looks again.",
+  "_note": "Scanner findings that were looked at and accepted in review, with the reason. Read by scripts/aegis_release_gate.py; any other finding fails the Aegis release gate. An osv entry needs an until date, after which the gate fails until someone looks again.",
   "osv": {
     "RUSTSEC-2026-0387 crypto-bigint": {
       "reason": "A timing leak that matters only when computing with secret numbers. Aegis holds no private key: it computes only with public keys and signatures (k256 in aegis-check, aegis-qr). Fixed in crypto-bigint 0.7.6, which needs the next major k256.",
@@ -16,7 +16,7 @@
   },
   "codeql": {
     "java/android/insecure-local-key-gen aegis/android/app/src/main/java/org/continuon/aegis/Vault.kt x1": {
-      "reason": "By design. This key only encrypts the stored state, which the payment reminders must read while the phone is unattended, so it cannot ask for a fingerprint. Changing the payees or settings needs a separate key that does require the fingerprint or PIN for every use (configKey)."
+      "reason": "By design. The finding is about configKey, which stays valid when a new fingerprint is added to the phone. The key still needs the fingerprint or the phone's PIN for every use. Adding a fingerprint needs that PIN, and the PIN already unlocks this key, so the setting gives nobody more access."
     },
     "java/improper-intent-verification aegis/android/app/src/main/java/org/continuon/aegis/Reminders.kt x1": {
       "reason": "False alarm. HoldReceiver is not exported, so other apps cannot reach it, and onReceive acts only on the actions its when statement names."

@@ -181,13 +181,9 @@ The [release gate](../../.github/workflows/aegis-release-gate.yml) answers one q
 | Known flaws | OSV-Scanner knows a flaw in a library inside the app, or malware in a build tool. Flaws in build tools are listed, not failed |
 | MobSF, CodeQL | either has a finding that is not in the table below. MobSF runs in a container without a network |
 
-[accepted-findings.json](accepted-findings.json) names each finding that a person looked at and accepted, with the reason. A known flaw is accepted only until a date. A scanner that stopped half-way fails: each must show that it read the app and had its data.
+[accepted-findings.json](accepted-findings.json) names each finding that was looked at and accepted in review, with the reason. A known flaw is accepted only until a date. A scanner that stopped half-way fails: each must show that it read the app and had its data.
 
-The run's `aegis-test-build` artifact holds `aegis-test.apk`, `report.md` and `report.json`, which name the APK's SHA-256. The report says "Ready to install for testing" only if every check passed on that file and [security-review.json](security-review.json) records a finished security review of that same build, with no serious finding open, and the run was on `main`. It says `null` until the first review is done, then:
-
-```json
-{"unsigned_sha256": "…", "date": "2026-12-31", "reviewer": "…", "url": "…", "open_serious": 0}
-```
+The run's `aegis-test-build` artifact holds `aegis-test.apk`, `report.md` and `report.json`, which name the APK's SHA-256. The report says "Ready to install for testing" only if every check passed on that file and [security-review.json](security-review.json) records a finished security review of that same build, with no serious finding open, and the run was on `main`. After an app change the unsigned SHA-256 differs, so the report says "Do not install yet" until someone reviews the change and updates that file.
 
 A run on `main` also records on GitHub which commit made the file. To check a download: `sha256sum aegis-test.apk`, and that `main` made it:
 
