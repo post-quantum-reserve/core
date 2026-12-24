@@ -75,7 +75,7 @@ Under [`CONSTITUTION.md`](./CONSTITUTION.md) §§1.1–1.2 (**strictly 0 % premi
 - **Consensus formula (`O(1)` closed form, zero loops/tables/clamps):** `scheduledSupplyAfter(h) = ⌊(C · h) / (h + K)⌋` (`S(0) = 0`), `subsidyAtHeight(0) = 0`, and `subsidyAtHeight(h) = S(h) − S(h − 1)` for `h ≥ 1` (`subsidyAtHeight(1) = 798,539,509` atoms `≈ 7.9854` coins). Rust widens `C`, `h`, and `K` to `u128` **before** multiplying or adding (`C · h < 2¹¹⁵ < 2¹²⁸`, `h + K < 2⁶⁵`; `h + K` overflows `u64` near `u64::MAX`).
 - **Milestones, finite tail plateaus & `+1`-atom wobbles:** Exact dyadic milestones `S(K · (2^n − 1)) = C − C / 2^n` hold for `n = 1..=14` (`50%` at Year `10`, `75%` at Year `30`, `87.5%` at Year `70`, `93.75%` at Year `150`). `S(h) < C` strictly forever (`S(u64::MAX) = C − 300` atoms), with `+1`-atom rounding bumps beginning at `h = 19,736,007` (Year `75.05`, requiring 1-atom almost-monotonicity `1 ≤ h₁ → h₁ ≤ h₂ → subsidyAtHeight(h₂) ≤ subsidyAtHeight(h₁) + 1` rather than strict `Antitone subsidy`) and `0/1`-atom intermittency beginning with the first zero subsidy after genesis at `h = 74,311,696,405` (Year `282,575.47`). Without any explicit clamp, flooring ends positive subsidies within `u64` at `h = 18,408,599,999,997,370,200`: every later `u64` height pays `0` and `scheduledSupplyAfter` stays at `C − 300`. Over unbounded heights `scheduledSupplyAfter` stops at `C − 1` (`wave2` §5). Actually issued supply is at most the scheduled amount.
 - **Monetary trade-off (`#126`):** Accepts higher Years `10–30` dilution (`5.56%/yr` at Year `10`, `0.86%/yr` at Year `30`) in exchange for ~`100–150` extra years of subsidy-funded mining (not by itself a security guarantee) (`59,322 → 8,255 PQR/yr` across Years `50–150`) while preserving a strict `21 M` hard cap and zero perpetual tail emission.
-- **Implementation, admission & Mainnet gate:** `lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean` locks this schedule and the `RFC-004` strict hard-cap acceptance criteria, `crates/core-types/src/emission.rs` implements it, and CI compares the two on all 21 decimal-string anchors of [`wave2-tier1-consensus.md` §5](./rfcs/specs/wave2-tier1-consensus.md) in `vectors/emission_vectors.json`. `emission.rs` stays a prototype until its §8(a) admission PR registers the spec and that vector file in `lean/consensus-registry.yaml` (`wave2` §6.1(e)), before **Testnet v0** `crates/node` may call it. Deferred to **Mainnet freeze**: full-`u64` mechanical Charon/Aeneas `U128` extraction (`#113`), scoped AWS Kani harnesses (`#84`), and final `#126` economic sign-off.
+- **Implementation, admission & Mainnet gate:** `lean/monetary-invariants/MonetaryInvariants/EmissionSpec.lean` locks this schedule and the `RFC-004` strict hard-cap acceptance criteria, `crates/core-types/src/emission.rs` implements it, and CI compares the two on all 21 decimal-string anchors of [`wave2-tier1-consensus.md` §5](./rfcs/specs/wave2-tier1-consensus.md) in `vectors/emission_vectors.json`. `emission.rs` stays a prototype until its §8(a) admission PR registers the spec and that vector file in `lean/consensus-registry.yaml` (`wave2` §6.1(e)), before **Testnet v0** `crates/node` may call it. Deferred to **Mainnet freeze**: the full-`u64` mechanical Charon/Aeneas proof (`#80`, PR `#541`) and final `#126` economic sign-off.
 
 ### 4.3 Long-term security budget & 1-D UTXO weight metering
 With a hard cap and no tail emission, long-run security is paid **entirely by fees** once block subsidies taper (coinbase maturity `COINBASE_MATURITY = 720` blocks `≈ 24 h`). Under unified 1-D `block_weight ≤ 2,097,152` (`+471` UTXO-creation surcharge per `41 B` `TxOut::Spendable` `= 512` weight/UTXO; `0` UTXO surcharge on `10..=90 B` `TxOut::BurnData`; `extra_sig_weight = 0`):
@@ -139,7 +139,7 @@ Design inputs (not yet ratified): Draft RFCs #38/#39 (`@Seraphimchyk`), #35 (`@k
 
 | Claim | Status |
 | --- | --- |
-| Testnet v0 emission schedule (§4.2): zero at genesis, supply strictly below 21 M, subsidies that sum to the scheduled supply, one-atom bound on increases, milestones `n = 1..=14`, and the `u64` and unbounded zero plateaus | `[proved]` for the Lean model over `Nat` in `lean/monetary-invariants` (G1 spec-locked in `EmissionSpec.lean`). `[tested]` in Rust: the 21 `wave2` §5 anchors, plus a division-free quotient check at every height through year 1 and at 20,000 pseudorandom `u64` heights. No proof covers `emission.rs` itself (#113) |
+| Testnet v0 emission schedule (§4.2): zero at genesis, supply strictly below 21 M, subsidies that sum to the scheduled supply, one-atom bound on increases, milestones `n = 1..=14`, and the `u64` and unbounded zero plateaus | `[proved]` for the Lean model over `Nat` in `lean/monetary-invariants` (G1 spec-locked in `EmissionSpec.lean`). `[tested]` in Rust: the 21 `wave2` §5 anchors, plus a division-free quotient check at every height through year 1 and at 20,000 pseudorandom `u64` heights. No proof covers `emission.rs` itself on `main` yet (#80, open PR #541) |
 | Mersenne31 ring laws (closure, commutativity, associativity, distributivity, identities, additive inverse) and `fastReduce x = x % P` for `x < 2^62` | `[proved]` in `lean/mersenne31` (G1 spec-locked in `Mersenne31Spec.lean`) |
 | Mersenne31 3-fold `fastReduce3 x = x % P` for all `u64` (`x < 2^64`) and agreement with `fastReduce` on `x < 2^62` | `[proved]` in `lean/mersenne31/Mersenne31/FastReduce64.lean` (#66; standard axioms, not yet moved into G1-locked `Mersenne31Spec.lean`) |
 | Mersenne31 multiplicative inverse (`inv`) | `[tested]` in Rust only (`crates/core-types`). `inv` has no Lean theorem yet |
@@ -160,7 +160,7 @@ Every consensus rule wired into `crates/node`—including `CodecSpec` (`228 B` s
 
 | Before **Testnet v0** | Before **Mainnet** |
 | --- | --- |
-| Emission/cap re-locked to the Testnet v0 emission schedule (`K = 10 y`, §4.2: G1-locked `EmissionSpec`, G2 proofs & 21 decimal-string anchors before `crates/node` admission; `#113` full-`u64` Aeneas extraction, `#84` Kani & `#126` economic sign-off deferred to Mainnet freeze) | UTXO state transition conserves value: Σ inputs ≥ Σ outputs (including `BurnData`), coinbase ≤ subsidy + fees |
+| Emission/cap re-locked to the Testnet v0 emission schedule (`K = 10 y`, §4.2: G1-locked `EmissionSpec`, G2 proofs & 21 decimal-string anchors before `crates/node` admission; `#80` full-`u64` Aeneas proof & `#126` economic sign-off deferred to Mainnet freeze) | UTXO state transition conserves value: Σ inputs ≥ Σ outputs (including `BurnData`), coinbase ≤ subsidy + fees |
 | Parent-anchored `ASERT-2d` bounds, monotonic `MTP-11` timestamps, and `W(T)` chainwork in 256/320-bit arithmetic | Any admitted pre-Mainnet spend templates (`0x01..0x03`, `wave2` §7) and header `chain_mmr_root` (`#72`) soundness |
 | Domain-separated, depth-checked Merkle binding (`0x00`–`0x04`) | Chain-level supply soundness across reorgs |
 | `CodecSpec`: header, transaction, `n_bits`, 1-D `block_weight` canonicity + canonical `228 B` sighash + global `SHA3-256` prefix-disjointness (`0x00`–`0x4F`) (`#87`, `#65`) | Full fuzzing of all consensus decoders in release mode |
@@ -190,19 +190,29 @@ Formal verification of the primitive itself is optional. Lean specs under (a) mo
 
 ### Proof of the Rust rule code (before Mainnet)
 
-Decided by the maintainer on 2026-12-24. Vectors and random comparison show that Rust and Lean agree on the inputs tried. Before the candidate freeze, the agreement must be proved for every input. Testnet v0 does not wait for this.
+On 2026-12-24 the maintainer decided that the code that checks blocks must be proved to match the rules before launch. The details below are the project's reading of that decision.
 
-**Scope.** Every Rust function under (a) that Mainnet consensus calls, up to and including the single function that accepts or rejects a whole block (`#528`) and the one that chooses between chains.
+Vectors and random comparison show that Rust and Lean agree on the inputs tried. The proof must cover every input. It is due by the candidate freeze: the commit from which the §1.7 manifest is generated for the red-team window, before `T_freeze`. Testnet v0 does not wait for it.
 
-**What must be proved.** For every input the node can pass, the function returns (no panic, overflow or out-of-bounds access) and its result equals the locked Lean definition. The input conditions are written down, and each caller is shown to meet them.
+**Scope.** The code behind the four methods of `ChainRules` in [`crates/node/src/chain.rs`](./crates/node/src/chain.rs), and every function under (a) that it calls: `link` (reading a block), `chain_work` (header checks and work), `connect` (the block's transactions and coins) and `outworks` (choosing between chains). If that interface changes, its replacement is in scope.
 
-**Accepted proofs.** Both kinds run in CI against the current source.
+**What must be proved.** For every input that meets the stated conditions, the function returns (no panic, overflow or out-of-bounds access) and its result equals the locked Lean definition. For `connect` the result includes every coin removed or added, with all its fields, not only whether the block is valid. Each caller is proved to meet the conditions of what it calls.
 
-1. **Translation.** A tool translates the unmodified Rust to Lean (today Charon and Aeneas). CI translates again and compares, and a Lean proof under the standard axioms ties the result to the locked definition. The translation itself adds no axioms, except that §8(b) primitives and the coin lookup may be abstract function arguments.
-2. **Kani plus a link to Lean.** Kani proves a condition for every input, not a bounded sample. Kani never reads the Lean text, so the same condition is also stated in Lean and proved there to imply the locked definition. A reviewer records that the Rust and Lean conditions say the same thing. Any step argued only by hand is named and does not count as proved.
+**How.** A tool translates the unmodified Rust to Lean (today Charon and Aeneas). CI translates again and compares, and a Lean proof under the standard axioms ties the result to the locked definition. The translation adds no axioms. Only §8(b) primitives and the coin and ancestor lookups may be abstract, as function arguments. A Lean model of a standard-library function that the project writes itself is an assumption: it is locked and listed like a statement, and tested against the real function.
 
-Vectors, random blocks and fuzzing are still required, but they do not replace a proof. If a function resists proof, rewrite the Rust in a simpler form. Never change a locked spec to suit the code. If it still resists, the freeze waits, or the maintainer records an exception here by name.
+**Statements and coverage.** Each statement, with its input conditions, is in a G1-locked `*Spec.lean`. A table lists every function in scope with its statement, its assumptions and its CI job. The freeze waits while a row is empty or a listed job fails on the frozen commit.
 
-**Outside the proof.** §8(b) primitives (known-answer and differential tests), block and coin storage, networking, the mempool, the Rust compiler and the proof tools themselves. The block proof assumes that storage returns the right coins. Public claims must therefore say "the code that checks the rules is proved to match them", never "the node is proved". A proof covers one source version: a proof made on another version of the function does not count for the release.
+**Other checks.** Vectors, random blocks and fuzzing are still required and do not replace a proof. Neither does Kani: it compares the Rust with conditions restated in Rust and never reads the Lean text. It stays as a second check that does not depend on the translator.
+
+**If a function resists proof,** rewrite the Rust in a simpler form. Never change a locked spec to suit the code. If it still resists, the freeze waits, or the maintainer records an exception here by name.
+
+**Outside the proof:**
+- §8(b) primitives, which have known-answer and differential tests;
+- storage: that lookups return the right coins, heights, recent headers, genesis header and stored work, and that coin changes are saved, applied and undone correctly;
+- networking and the mempool;
+- memory use and running time;
+- the Rust compiler, the translator with its model of Rust, and Lean.
+
+**Public claims.** Until every row is proved, say which functions are. After that, claims may say "the code that checks the rules is proved to match them", and must name the version, the assumptions and any exception (Constitution §2.2). They never say "the node is proved".
 
 **Review requirement.** Architecture, governance, CI/verification-gate, and consensus-design PRs need at least two independent review passes before merge (see [`AGENTS.md`](./AGENTS.md) §1.7).

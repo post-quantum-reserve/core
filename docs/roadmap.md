@@ -97,16 +97,18 @@ After Mainnet there is no later ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §1), s
 
 The maintainer made this a launch requirement on 2026-12-24. It replaces the 2026-12-23 plan on #528, which stopped translating Rust to Lean after `emission.rs` and accepted random comparison where a proof was hard. It adds work before launch, and there is no estimate yet: step 2 is there to give one.
 
+Translation alone proves nothing. The axiom counts below are standard-library functions that the translator has no model for; each must go, usually by a small change to the Rust. They come from trial runs on 2026-12-23 and 2026-12-24 with the tool versions in #541.
+
 | Step | Code | State | What is left |
 | --- | --- | --- | --- |
-| 1 | `emission.rs` | Proved equal to `EmissionSpec` for every `u64` height in #541, which is open | Merge #541, which needs `spec-lock-approved` |
-| 2 | Trial on the hardest part: one decoder from `codec.rs` and the `merkle.rs` verifier | Not started. Both use generic functions and slices, which the translator has not been tried on here | A report with the proof or the obstacle, the Rust changes needed and an estimate for the rest |
-| 3 | `timestamps.rs`, `chainwork.rs` | Kani harnesses merged (#545). In a trial each translated with four axioms, which small Rust changes should remove | The Rust changes, then the link to `AsertSpec` and `ChainSpec` |
-| 4 | `u256.rs`, `asert.rs` | Kani proves one division step for every input (#570). The step to a full division is argued by hand. Still only tested: the full product of two 256-bit numbers, and ASERT between whole half-lives | Prove those three, then link to `AsertSpec` and `ChainSpec` |
-| 5 | The rest of `codec.rs` and `merkle.rs` | Vectors and tests; two Kani harnesses in `merkle.rs` | After step 2 |
-| 6 | Weight, spending and the whole-block function (#528) | Not written for the node yet | Write them in the form that step 2 shows the tools can handle, and prove them as they are written |
+| 1 | `emission.rs` | Proved equal to `EmissionSpec` for every `u64` height in #541, which is open | Merge #541, which needs `spec-lock-approved`. Then lock its statement (G1) and make its job required |
+| 2 | Trial on the parts with the largest unknowns: `domain_merkle_root`, `BlockHeader::read` and the `div_rem` loop of `u256.rs` | They translate with 7, 6 (after a two-line rewrite) and 2 axioms. No loop has been proved yet | A report with the proofs or the obstacles, the Rust changes needed and an estimate for the rest |
+| 3 | `timestamps.rs`, `chainwork.rs` | 4 axioms each. Kani harnesses merged (#545), which only bound `block_work` | The Rust changes, then the proofs. The exact value of `block_work` waits for the division in step 4 |
+| 4 | `u256.rs`, `asert.rs` | 2 and 10 axioms. Kani proves one division step for every input (#570), and the step to a full division is argued by hand | The full division, the full product of two 256-bit numbers, and ASERT between whole half-lives, which are only tested today |
+| 5 | The rest of `codec.rs` and `merkle.rs` | The translator stops with an internal error on `codec.rs` as a whole, though single decoders translate | After step 2 |
+| 6 | Weight, spending and the four `ChainRules` methods (#528) | Not written for the node yet | Write them in the form that step 2 shows the tools can handle, and prove them as they are written |
 
-Slice N1 should therefore keep the rule functions apart from storage and networking: they take plain data and a coin lookup, and return a verdict.
+Slice N1 should therefore keep the rule functions apart from storage and networking. They take plain data and the coin and ancestor lookups, and return the verdict together with every coin removed or added.
 
 ## 4. Freeze, red-team window and Mainnet
 
@@ -132,7 +134,7 @@ Open: the length of the red-team window and its restart rule. One proposal from 
 
 ## 6. Not on the critical path
 
-- **Candidates to close:** #56 (landed through #185 and #334); #262 (done in #280); #64 (retired by RFC-004); #61 (the legacy-schedule Aeneas spike, continued in #80 and #113); #160 (branches no longer need to be up to date); #81 (largely covered by #168, #193 and #288).
+- **Candidates to close:** #56 (landed through #185 and #334); #262 (done in #280); #64 (retired by RFC-004); #61 (the legacy-schedule Aeneas spike, continued in #80); #160 (branches no longer need to be up to date); #81 (largely covered by #168, #193 and #288).
 - **Close when their work lands:** #92 and #142 with the emission re-lock; #57 (`from_canonical` in decoders) with #427.
 - **Parked drafts, RFC and governance:** #78 and #109 (RFC-005), #103, #129–#131, #181, #182, #171.
 - **Parked research PRs:** #186, #187, #192, #194, #197.
