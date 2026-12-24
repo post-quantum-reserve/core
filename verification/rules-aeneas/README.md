@@ -12,15 +12,22 @@ The state of [Proofs of the Rust rule code](../../docs/roadmap.md#proofs-of-the-
 | `domain_merkle_root` in `merkle.rs` | `root` in `DomainMerkleSpec.lean` | `merkle_root_matches` |
 | `expand` and `compress` in `asert.rs`, which the header reader uses | `expand`, `canonicalNBits` and `compress` in `CodecSpec.lean` | `expand_matches`, `compress_matches` |
 
-Read [`RulesAeneas/RustSpec.lean`](./RulesAeneas/RustSpec.lean) for exactly what is claimed. The translation adds no axioms, and the proofs use only `propext`, `Classical.choice` and `Quot.sound`. They found no bug in the Rust.
+Every row is checked by the `Rule Code Proofs` job and holds for every input. One row has a condition: `merkle_root_matches` assumes that the hash and the leaf encoding always return. All rows rest on the translation tools, as listed [below](#what-this-does-not-show).
+
+Read [`RulesAeneas/RustSpec.lean`](./RulesAeneas/RustSpec.lean) for exactly what is claimed. It adds no rule. It says that the Rust follows the rules in the locked specs, so it is evidence and not part of the frozen specification (`consensus_spec_files`). The translation adds no axioms, and the proofs use only `propext`, `Classical.choice` and `Quot.sound`. They found no bug in the Rust.
 
 ## What guards it
 
 - The `Rule Code Proofs` job ([`rules-aeneas.yml`](../../.github/workflows/rules-aeneas.yml)) runs `check.sh` on every pull request and merge queue entry that changes `crates/core-types`, `lean/`, `verification/` or the build settings. It fails if `Generated.lean` is not what the Rust translates to, or if a proof fails. On other pull requests it finishes in seconds.
 - `RustSpec.lean`, `Axioms.lean`, `check.sh`, `install.sh` and the Lake files are G1-locked. `RustSpec.lean` holds the statements and every definition they use, so none of them can be weakened without a maintainer's approval. The proofs and `Generated.lean` are not locked, because the job checks them.
 - `Axioms.lean` checks that each statement is a condition applied to the translated function, that its theorem proves exactly that, and that `Refutations.lean` has a wrong function that fails the same condition. It refuses any `sorry` or axiom in the package.
-- `leanchecker` then gives every theorem of the package to Lean's kernel again, because a proof file can run code that adds a theorem without a valid proof.
-- One thing is left to reviewers. Code that runs while a proof file is built could also change the tools or the build output. No proof here needs to run code, so refuse one that does (`run_cmd`, `#eval`, `initialize`, a new `elab`).
+- `leanchecker` then gives every module of this repository that the proofs use to Lean's kernel again, one at a time. That includes the ones under `lean/`, because a proof file can run code that adds a theorem without a valid proof.
+- `check.sh` first refuses what could make the job prove something else, because none of these files is locked:
+  - Code that depends on who compiles it: a `.cargo` folder or toolchain file that would apply to the crate, and in `core-types` a build script, a dependency, `package.metadata`, `env!`, `option_env!` and every `cfg` except `#[cfg(test)]` and `#[cfg(kani)]`.
+  - Words in a proof file that run code while it is built, such as `run_cmd`, `#eval`, `initialize` and `elab`. Such code could also change the tools or the build output. This is a list of words, not a sandbox, so reviewers should still ask why a proof needs a new `macro`.
+  - A locked file that imports an unlocked one other than `Generated.lean`, and file names that `leanchecker` cannot tell apart.
+
+  [`test_rules_aeneas_check.py`](../../scripts/test_rules_aeneas_check.py) plants each of these and expects a refusal.
 
 The job compiles Mathlib and Aeneas each time. A cache would save about 15 minutes, but the proofs would then rest on files that an earlier run left behind. The package is outside `lean/` because Gate G2 builds everything there on every pull request, and nothing under `lean/` may import it, so the locked specs stay free of Mathlib.
 

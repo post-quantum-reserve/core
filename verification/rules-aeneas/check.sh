@@ -19,6 +19,78 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
+echo "=== Checking what the tools will read ==="
+# None of these files is G1-locked, so refuse here what could make this check prove something else.
+python3 -I - "$here" "$tmp/modules" <<'PY'
+import json, re, subprocess, sys
+from pathlib import Path
+
+here, modules = map(Path, sys.argv[1:])
+root = here.parents[1]
+crate = root / "crates" / "core-types"
+
+def refuse(message):
+    sys.exit(f"error: {message}")
+
+# Charon must see the code that users build. A Cargo config, a toolchain file, a build script, a
+# dependency (it can bring a macro) or options for Charon in Cargo.toml can give it other code.
+for folder in crate, crate.parent, root:
+    for name in ".cargo", "rust-toolchain", "rust-toolchain.toml":
+        if (folder / name).exists() or (folder / name).is_symlink():
+            refuse(f"{folder / name} can change what is translated")
+metadata = subprocess.run(["cargo", "metadata", "--no-deps", "--locked", "--format-version=1"],
+                          cwd=crate, check=True, stdout=subprocess.PIPE).stdout
+package = next(p for p in json.loads(metadata)["packages"] if p["name"] == "core-types")
+extra = [t["src_path"] for t in package["targets"] if "custom-build" in t["kind"]]
+extra += [d["name"] for d in package["dependencies"] if d["kind"] != "dev"]
+extra += ["package.metadata"] if package["metadata"] else []
+if extra:
+    refuse(f"core-types may not have a build script, dependencies or metadata: {extra}")
+
+# Code that runs while a proof file is built could change the compiled statements or the tools. No
+# proof needs it, so refuse the usual words for it, also in comments, to keep this simple. Only an
+# #eval in backquotes is allowed: an older comment has it, and it is not valid code.
+runs_code = re.compile(r"(?<!`)#eval|\[\s*(?:builtin_)?init\b|\b(?:Lean|IO|unsafe|extern|implemented_by"
+                       r"|native_decide|(?:builtin_)?initialize|d?simproc\w*|elab|elab_rules|\w+_elab"
+                       r"|run_(?:cmd|elab|meta|tac|conv))\b")
+folders = [here, *(root / "lean").iterdir()]
+# In a file named A.B.lean the dot is part of the name, and leanchecker would check A/B.lean instead.
+for path in (here / "RulesAeneas").rglob("*.lean"):
+    if not re.fullmatch(r"(\w+/)*\w+\.lean", str(path.relative_to(here)), re.ASCII):
+        refuse(f"use only letters, digits and _ in the name of {path}")
+
+# Generated.lean is not locked. It is compared with a new translation before anything is built.
+generated = here / "RulesAeneas" / "Generated.lean"
+
+def locked(path):
+    return path.name.endswith("Spec.lean") or path.name == "Axioms.lean" and path.parent in folders
+
+todo = [here / "Axioms.lean", here / "RulesAeneas.lean", *(here / "RulesAeneas").rglob("*.lean")]
+seen = {}
+while todo:
+    path = todo.pop()
+    if path in seen:
+        continue
+    folder = next(f for f in folders if path.is_relative_to(f))
+    seen[path] = ".".join(path.relative_to(folder).with_suffix("").parts)
+    text = path.read_text(encoding="utf-8")
+    found = runs_code.search(text)
+    if found and not locked(path) and path != generated:
+        refuse(f"{path} may not run code while it is built, so do not use this word: {found[0]}")
+    for module in re.findall(r"\bimport\s+(?:all\s+)?(\S+)", text):
+        if re.search(r"«|/-|--", module):
+            refuse(f"{path}: write a plain name after import, not {module}")
+        for file in (f / (module.replace(".", "/") + ".lean") for f in folders):
+            if file.is_file():
+                todo.append(file)
+                if path.name.endswith("Spec.lean") and not locked(file) and file != generated:
+                    refuse(f"{path} is locked, but it imports {file}, which is not")
+
+# Every module of this repository that the proofs use. The two at the top declare no theorem.
+top = {"Axioms", "RulesAeneas"}
+modules.write_text("".join(f"{name}\n" for name in sorted(set(seen.values()) - top)))
+PY
+
 echo "=== Translating core-types ==="
 # Charon follows calls, so everything that these use is translated too. `--start-from` takes a
 # method of a type by its path, as for `div_rem`. The form `{core_types::u256::U256}::div_rem` fails.
@@ -32,6 +104,25 @@ echo "=== Translating core-types ==="
     --start-from core_types::u256::U256::div_rem \
     --dest-file "$tmp/generated.llbc" -- --locked
 )
+# The source can also ask how it is compiled, so refuse that in every file that the compiler read. A
+# file from outside the repository, such as /proc/self/environ, can tell it the same.
+python3 -I - "$here/../.." "$tmp/target" <<'PY'
+import re, sys
+from pathlib import Path
+
+root, target = (Path(arg).resolve() for arg in sys.argv[1:])
+files = {name for deps in target.rglob("core_types-*.d")
+         for name in re.findall(r"^(\S.*):$", deps.read_text(encoding="utf-8"), re.M)}
+if "crates/core-types/src/lib.rs" not in files:
+    sys.exit("error: cannot tell which source files were translated")
+for name in sorted(files):
+    if not (root / name).resolve().is_relative_to(root):
+        sys.exit(f"error: core-types may not read {name}, which is not in the repository")
+    text = re.sub(r"#\[cfg\((?:test|kani)\)\]", "", (root / name).read_text(encoding="utf-8"))
+    if found := re.search(r"\b(?:cfg\w*|env|option_env)\b", text):
+        sys.exit(f"error: {name}: only #[cfg(test)] and #[cfg(kani)] are allowed here, because"
+                 f" {found[0]} can give users other code than the code that is proved")
+PY
 aeneas -backend lean "$tmp/generated.llbc" -dest "$tmp/out"
 
 if $bless; then
@@ -52,8 +143,8 @@ lake exe axioms
 
 echo "=== Checking the proofs again ==="
 # A Lean file can run code while it compiles, and that code can add a theorem without a valid proof.
-# So give everything in this package to the kernel once more, one module at a time: leanchecker reads
-# a name as a prefix, and it crashes on more than one module. That rules out RulesAeneas.lean, so
-# Axioms.lean refuses any declaration there.
-find RulesAeneas -name '*.lean' | sed 's,/,.,g; s,[.]lean$,,' | xargs -P 4 -n 1 lake env leanchecker
+# So give every module of this repository that the proofs use to the kernel once more, one at a time:
+# leanchecker reads a name as a prefix, and it crashes on more than one module. That rules out
+# RulesAeneas.lean, so Axioms.lean refuses any declaration there.
+xargs -P 4 -n 1 lake env leanchecker < "$tmp/modules"
 echo "All modules accepted."

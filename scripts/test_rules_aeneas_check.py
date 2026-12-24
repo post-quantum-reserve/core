@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Runs verification/rules-aeneas/check.sh on planted changes, with stand-ins for the slow tools.
+
+The proofs say something about the node only if Charon reads the code that users build, and only if
+nothing changes the compiled statements before they are judged. None of the files planted here is
+G1-locked, so check.sh has to refuse them itself. Cargo is the real one.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+PACKAGE = "verification/rules-aeneas"
+CRATE = "crates/core-types"
+LEAN_FOLDERS = [PACKAGE, "lean/CoreLemmas", "lean/domain-merkle", "lean/monetary-invariants",
+                "lean/wire-codec"]
+
+CHARON = """#!/usr/bin/env bash
+set -e
+cargo build -q --locked
+while [ "$1" != --dest-file ]; do shift; done
+touch "$2"
+"""
+AENEAS = """#!/usr/bin/env bash
+set -e
+while [ "$1" != -dest ]; do shift; done
+mkdir "$2" && cp "$GENERATED" "$2/Generated.lean"
+"""
+LAKE = """#!/usr/bin/env bash
+echo "$*" >> "$LAKE_LOG"
+"""
+
+
+@unittest.skipUnless(shutil.which("cargo") and shutil.which("bash"), "needs cargo and bash")
+class Check(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.repo = self.tmp / "repo"
+        for folder in [CRATE, *LEAN_FOLDERS]:
+            shutil.copytree(REPO_ROOT / folder, self.repo / folder,
+                            ignore=shutil.ignore_patterns(".lake", "target"))
+        # The real workspace with one member, so that Cargo does not ask for the other crates.
+        workspace = (REPO_ROOT / "Cargo.toml").read_text(encoding="utf-8")
+        shared = re.search(r"^\[workspace\.package\]\n(?:.+\n)*", workspace, re.M)
+        assert shared, "no [workspace.package] in Cargo.toml"
+        self.write("Cargo.toml", f'[workspace]\nresolver = "2"\nmembers = ["{CRATE}"]\n\n{shared[0]}')
+        self.write("Cargo.lock", 'version = 4\n\n[[package]]\nname = "core-types"\nversion = "0.1.0"\n')
+        tools = self.tmp / "tools"
+        for name, script in {"charon": CHARON, "aeneas": AENEAS, "lake": LAKE}.items():
+            path = tools / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(script, encoding="utf-8")
+            path.chmod(0o755)
+        self.log = self.tmp / "lake.log"
+        self.env = dict(os.environ, PATH=f"{tools}:{os.environ['PATH']}", LAKE_LOG=str(self.log),
+                        GENERATED=str(REPO_ROOT / PACKAGE / "RulesAeneas" / "Generated.lean"))
+
+    def write(self, path: str, text: str, append: bool = False) -> None:
+        file = self.repo / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        with file.open("a" if append else "w", encoding="utf-8") as out:
+            out.write(text)
+
+    def check(self) -> subprocess.CompletedProcess:
+        return subprocess.run(["bash", str(self.repo / PACKAGE / "check.sh")], env=self.env,
+                              text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+
+    def refused(self, path: str, text: str, message: str, append: bool = False) -> None:
+        file = self.repo / path
+        before = file.read_bytes() if file.exists() else None
+        new_folder = not file.parent.exists()
+        self.write(path, text, append)
+        with self.subTest(path=path, text=text):
+            result = self.check()
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn(message, result.stdout)
+            self.assertFalse(self.log.exists(), "Lean ran on a refused change")
+        self.log.unlink(missing_ok=True)
+        file.unlink() if before is None else file.write_bytes(before)
+        if new_folder:
+            file.parent.rmdir()
+
+    def test_the_repository_passes_and_every_module_is_checked_again(self) -> None:
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stdout)
+        checked = re.findall(r"^env leanchecker (.+)$", self.log.read_text(encoding="utf-8"), re.M)
+        proofs = (REPO_ROOT / PACKAGE / "RulesAeneas").glob("*.lean")
+        self.assertLessEqual({f"RulesAeneas.{p.stem}" for p in proofs}, set(checked))
+        # A theorem without a proof could also hide in a proof file that these import.
+        self.assertIn("WireCodec.CodecProofs", checked)
+        self.assertNotIn("RulesAeneas", checked)
+
+    def test_a_drift_of_the_translation_is_refused(self) -> None:
+        self.refused(f"{PACKAGE}/RulesAeneas/Generated.lean", "\n-- edited\n", "out of date", append=True)
+
+    def test_users_must_build_the_code_that_is_translated(self) -> None:
+        for path in [f"{CRATE}/.cargo/config.toml", "crates/.cargo/config.toml", ".cargo/config",
+                     "rust-toolchain.toml", f"{CRATE}/rust-toolchain"]:
+            self.refused(path, "", "can change what is translated")
+        self.refused(f"{CRATE}/build.rs", "fn main() {}\n", "build script")
+        self.refused(f"{CRATE}/Cargo.toml", '[package.metadata.charon.rustc]\nflags = ["--cfg", "proved"]\n',
+                     "metadata", append=True)
+        self.refused(f"{CRATE}/Cargo.toml", '[dependencies]\nserde = "1"\n', "['serde']", append=True)
+
+    def test_the_source_may_not_ask_how_it_is_compiled(self) -> None:
+        self.assertEqual(self.check().returncode, 0)
+        self.log.unlink()
+        source = f"{CRATE}/src/emission.rs"
+        for code in ['#[cfg(target_os = "macos")]\npub fn f() {}\n',
+                     "#[cfg(not(test))]\npub fn f() {}\n",
+                     "#[cfg_attr(windows, inline)]\npub fn f() {}\n",
+                     "pub fn f() -> bool { cfg!(debug_assertions) }\n",
+                     'pub fn f() -> bool { option_env!("CHARON_ARGS").is_some() }\n',
+                     'use core::option_env as e;\npub fn f() -> bool { e!("CHARON_ARGS").is_some() }\n']:
+            self.refused(source, code, "can give users other code", append=True)
+        # A file that the compiler reads from elsewhere is searched too.
+        self.write("other.rs", "pub fn f() -> bool { cfg!(windows) }\n")
+        for code in ['include!("../../../other.rs");\n', '#[path = "../../../other.rs"]\npub mod other;\n']:
+            self.refused(source, code, "other.rs: only", append=True)
+        code = 'pub const E: &[u8] = include_bytes!("/proc/self/environ");\n'
+        self.refused(source, code, "not in the repository", append=True)
+
+    def test_a_proof_file_may_not_run_code(self) -> None:
+        proofs = f"{PACKAGE}/RulesAeneas/Proofs.lean"
+        for code in ["run_cmd x\n", "#eval 1\n", "initialize x\n", "@[init] def x := y\n",
+                     'elab "x" : tactic => y\n', "example : 1 = 1 := by run_tac x\n",
+                     "open Lean Elab in\ndef x := 1\n", "unsafe def x := 1\n"]:
+            self.refused(proofs, code, "may not run code", append=True)
+        # Also in a file that nobody imports yet, and in the files of other packages.
+        self.refused(f"{PACKAGE}/RulesAeneas/New.lean", "#eval 1\n", "may not run code")
+        self.refused("lean/wire-codec/WireCodec/CodecProofs.lean", "#eval 1\n", "may not run code", append=True)
+        self.write("lean/wire-codec/Unused.lean", "#eval 1\n")
+        self.refused(proofs, "import Unused\n", "may not run code", append=True)
+        self.refused(proofs, "import «Unused»\n", "write a plain name", append=True)
+
+    def test_every_module_can_be_checked_again_by_its_name(self) -> None:
+        self.write(f"{PACKAGE}/RulesAeneas/A/B.lean", "")
+        self.refused(f"{PACKAGE}/RulesAeneas/A.B.lean", "", "use only letters")
+
+    def test_a_locked_file_imports_only_locked_files(self) -> None:
+        spec = f"{PACKAGE}/RulesAeneas/RustSpec.lean"
+        self.refused(spec, "import RulesAeneas.Bytes\n", "is locked, but it imports", append=True)
+        self.refused("lean/wire-codec/WireCodec/CodecSpec.lean", "import WireCodec.CodecProofs\n",
+                     "is locked, but it imports", append=True)
+
+
+if __name__ == "__main__":
+    unittest.main()

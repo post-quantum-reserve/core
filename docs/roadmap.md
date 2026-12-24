@@ -108,7 +108,7 @@ Translation alone proves nothing. The axiom counts below are standard-library fu
 | 5 | The rest of `codec.rs` and `merkle.rs` | The `Block` decoder, `txid` and `wtxid` translate with 5 axioms, the two root functions with 3, `block_id` and `verify_domain_merkle_proof` with none. The translator stops on `codec.rs` when given the whole file | The Rust changes, then the proofs, including the encoders that the ids hash |
 | 6 | Weight, spending and the four `ChainRules` methods (#528) | Not written for the node yet | Write them without the constructs that the trial lists as unsupported, and prove them as they are written |
 
-The statements are in one G1-locked file, `RustSpec.lean`, and the `Rule Code Proofs` job checks them on every pull request that changes an input. The maintainer still has to make that job a required check.
+The statements are in one G1-locked file, `RustSpec.lean`, and the `Rule Code Proofs` job checks them on every pull request that changes an input. The maintainer still has to make that job a required check. The merge queue's limit for a check to report should then go up from 30 minutes to 60, the limit of the job. A full run took 16 minutes on 2026-12-24.
 
 Slice N1 should therefore keep the rule functions apart from storage and networking. They take plain data and the coin and ancestor lookups, and return the verdict together with every coin removed or added.
 
