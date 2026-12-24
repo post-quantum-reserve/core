@@ -16,7 +16,7 @@ use core::cmp::Ordering;
 ///
 /// Limbs are **little-endian**: the value is
 /// `limbs[0] + limbs[1]·2^64 + limbs[2]·2^128 + limbs[3]·2^192`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct U256(pub [u64; 4]);
 
 /// Numeric order of two equally long little-endian limb arrays (most significant limb first).

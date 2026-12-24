@@ -97,15 +97,15 @@ After Mainnet there is no later ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §1), s
 
 The maintainer made this a launch requirement on 2026-12-24. It replaces the 2026-12-23 plan on #528, which stopped translating Rust to Lean after `emission.rs` and accepted random comparison where a proof was hard. It adds work before launch. The trial in step 2 puts the rest at 8 to 11 pull requests ([estimate](../verification/rules-aeneas/README.md#what-the-rest-will-cost)).
 
-Translation alone proves nothing. The axiom counts below are standard-library functions that the translator has no model for; each must go, usually by a small change to the Rust. They come from trial runs with the tool versions in #541, the latest on 2026-12-24.
+Translation alone proves nothing. The axiom counts below are standard-library functions that the translator has no model for; each must go, usually by a small change to the Rust. They come from trial runs with the tool versions in #541, the latest on 2026-12-24, with each rule function named as the start. Naming a whole file also brings in its derived `Hash`, which adds 2.
 
 | Step | Code | State | What is left |
 | --- | --- | --- | --- |
 | 1 | `emission.rs` | Proved equal to `EmissionSpec` for every `u64` height in #541, which is open | Merge #541, which needs `spec-lock-approved`. Then lock its statement (G1) and make its job required |
 | 2 | Trial on the parts with the largest unknowns: `domain_merkle_root`, `BlockHeader::read` and the `div_rem` loop of `u256.rs` | Proved for every input in [`verification/rules-aeneas`](../verification/rules-aeneas/README.md), with `expand` and `compress` of `asert.rs`. No axioms from the translation | A CI job, shared with #541. Then lock the statements (G1) |
-| 3 | `timestamps.rs`, `chainwork.rs` | 4 axioms each. Kani harnesses merged (#545), which only bound `block_work` | The Rust changes, then the proofs. The exact value of `block_work` can use the division proved in step 2 |
+| 3 | `timestamps.rs`, `chainwork.rs` | 4 and 2 axioms. Kani harnesses merged (#545), which only bound `block_work` | The Rust changes, then the proofs. The exact value of `block_work` can use the division proved in step 2 |
 | 4 | The rest of `u256.rs` and `asert.rs` | `u256.rs` translates without axioms, `asert_next_target` with 6 | The full product of two 256-bit numbers, and ASERT between whole half-lives. Both are only tested today |
-| 5 | The rest of `codec.rs` and `merkle.rs` | The `Block` decoder translates with 5 axioms, the id and root functions with 3, `verify_domain_merkle_proof` with none. The translator stops on `codec.rs` when given the whole file | The Rust changes, then the proofs, including the encoders that the ids hash |
+| 5 | The rest of `codec.rs` and `merkle.rs` | The `Block` decoder, `txid` and `wtxid` translate with 5 axioms, the two root functions with 3, `block_id` and `verify_domain_merkle_proof` with none. The translator stops on `codec.rs` when given the whole file | The Rust changes, then the proofs, including the encoders that the ids hash |
 | 6 | Weight, spending and the four `ChainRules` methods (#528) | Not written for the node yet | Write them without the constructs that the trial lists as unsupported, and prove them as they are written |
 
 Slice N1 should therefore keep the rule functions apart from storage and networking. They take plain data and the coin and ancestor lookups, and return the verdict together with every coin removed or added.
