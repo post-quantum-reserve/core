@@ -4,7 +4,9 @@
 
 work_harness::count_allocations!();
 
+use node::p2p::budget::Ledger;
 use node::p2p::message::{decoded_bytes_bound, Kind, Message};
+use std::time::Duration;
 use work_harness::peak_memory;
 
 /// The hash decides only which of these payloads decode, so any function will do.
@@ -188,6 +190,21 @@ fn the_bound_itself() {
     assert_eq!(decoded_bytes_bound(55_188), 1_325_536);
     assert_eq!(decoded_bytes_bound(55_189), 1_325_545);
     assert_eq!(decoded_bytes_bound(2_097_152), 11_535_360);
+}
+
+/// The budgets of 20,000 addresses that have left (G29), and one more.
+#[test]
+fn remembered_addresses() {
+    let (bytes, _ledger) = peak_memory(|| {
+        let mut ledger = Ledger::default();
+        for n in 0..20_001u32 {
+            ledger.connect(n.to_be_bytes().into(), Duration::ZERO);
+            ledger.disconnect(n.to_be_bytes().into(), Duration::ZERO);
+        }
+        ledger
+    });
+    println!("{:.1} MiB", bytes as f64 / f64::from(1 << 20));
+    assert!(bytes <= 10 << 20, "{bytes}");
 }
 
 #[test]

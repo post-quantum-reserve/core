@@ -4,25 +4,32 @@
 //! Status: prototype, and no part of consensus. A [`Violation`] is a reason to disconnect a
 //! peer, never a reason to call a block or transaction invalid.
 //!
-//! [`finder`] and [`table`] choose the peers and keep their addresses.
+//! The parts, from the bytes up:
 //!
-//! Nothing here opens a socket, reads a clock or keeps a memory budget. The caller:
+//! - [`frame`] and [`message`]: the encoding. [`message::Message::decode`] allocates at most
+//!   [`message::decoded_bytes_bound`].
+//! - [`handshake`] and [`session`]: which messages a peer may send now, and by when it has to
+//!   answer. A caller handles the frames of a connection one at a time: it passes a message to
+//!   [`session::Session::receive`] before it gives the header of the next frame to
+//!   [`session::Session::check_frame`]. Otherwise it would refuse the second of two right answers.
+//! - [`budget`] and [`memory`]: what peers share.
+//! - [`connection`]: one connection as a state machine, without a socket or a clock.
+//! - [`network`]: the sockets and threads. A [`network::Handler`] decides what the messages mean.
+//! - [`finder`] and [`table`]: which peers to connect to, and their addresses. They use no socket
+//!   and no clock.
+//! - [`peers`]: the types that both sides share.
 //!
-//! 1. reads [`frame::HEADER_BYTES`] and passes them to [`frame::FrameHeader::parse`];
-//! 2. asks [`handshake::Handshake::check_frame`] or [`session::Session::check_frame`] whether
-//!    the peer may send that frame now, **before** it reserves memory for the payload;
-//! 3. reads the payload within [`frame::deadline`] and calls [`frame::FrameHeader::verify`];
-//! 4. decodes it with [`message::Message::decode`], which allocates at most
-//!    [`message::decoded_bytes_bound`];
-//! 5. passes the message to the handshake or the session.
-//!
-//! The limits of document §11 that need a clock, a budget or a view of all peers are not here
-//! yet: C3, C4, C6 to C8, C11, C13, C15 to C23 and the G table except G2, G20, G27 and G30.
+//! Implemented limits of document §11: C1 to C10, C12 to C14, C18, C19, C23, C24, G1 to G5,
+//! G20, G27 and G29 to G31. The others belong to sync and relay.
 
+pub mod budget;
+pub mod connection;
 pub mod finder;
 pub mod frame;
 pub mod handshake;
+pub mod memory;
 pub mod message;
+pub mod network;
 pub mod peers;
 pub mod session;
 pub mod table;

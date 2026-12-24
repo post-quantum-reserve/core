@@ -1,6 +1,6 @@
 # Peer-to-peer protocol, version 1 (draft)
 
-- **Status:** Draft for Testnet v0 ([#86](https://github.com/post-quantum-reserve/core/issues/86), slice N4). [`crates/node/src/p2p`](../crates/node/src/p2p/mod.rs) implements the messages, the handshake, the rule that data must have been asked for, and the address table with the choice of peers (sections 10 and 10.1). Nothing connects to a peer yet: sync, relay and most limits of section 11 are not implemented. Pre-launch: no coin exists yet.
+- **Status:** Draft for Testnet v0 ([#86](https://github.com/post-quantum-reserve/core/issues/86), slice N4). [`crates/node/src/p2p`](../crates/node/src/p2p/mod.rs) implements the messages, the handshake, the rule that data must have been asked for, the connections with their limits (section 11 lists them), and the address table with the choice of peers (sections 10 and 10.1). The parts are not joined into a running node yet, and sync and relay are not implemented. Pre-launch: no coin exists yet.
 - **Not consensus.** This document is not part of the consensus definition and is never listed in `SPEC-MANIFEST.sha256`. It may change after launch without changing the coin: a node that speaks another peer protocol, or none, is on the same chain if it applies the same consensus rules. No message, limit or time in this file can make a block valid or invalid.
 - **Precedence:** [`CONSTITUTION.md`](../CONSTITUTION.md) and the frozen specification win over this file. Today that specification is the [wave 2 specification](../rfcs/specs/wave2-tier1-consensus.md) ("wave 2" below) and the locked Lean statements.
 - **Goal:** a team that has only this file and the frozen specification can write a node that talks to ours.
@@ -74,7 +74,7 @@ A receiver handles a frame in this order, and stops at the first failure:
 5. Check the checksum. A mismatch disconnects, because the stream can no longer be trusted. It says nothing about the peer's honesty.
 6. Decode. A malformed payload disconnects.
 
-**Deadline.** `deadline(n) = 30 s + n / 32,768 s` for `n` bytes, measured from start to finish and not restarted by partial progress. A full block gets 94 s `[computed]`. Time spent waiting on the receiver's own budget does not count. The same deadline applies to a frame being sent: a peer that does not drain it in time is disconnected.
+**Deadline.** `deadline(n) = 30 s + n / 32,768 s` for `n` bytes, measured from the first byte to the last and not restarted by partial progress. A full block gets 94 s `[computed]`. Time spent waiting on the receiver's own budget does not count. The same deadline applies to a frame being sent: a peer that does not drain it in time is disconnected.
 
 **Unknown types.** After the handshake, a node ignores a frame of unknown type if its length is at most 65,536 bytes, and charges it to the peer's budget. Types `0x8000` to `0xffff` are for experiments and will not be assigned.
 
@@ -111,6 +111,8 @@ A node answers requests on one connection in the order they arrived. No message 
 
 A request stays outstanding until it is answered or its deadline (C13) disconnects the peer, even if the node has meanwhile got the same data elsewhere. So an honest answer is never unasked, and a `block`, `cmpctblock`, `blocktxn` or `tx` that nobody asked for disconnects. A `pong` or `notfound` that answers nothing is dropped and charged to the peer's budget. An answer to an outstanding request that is not the next one in order disconnects. One `notfound` may cover several requested IDs that follow each other, but no ID beyond them.
 
+The time for an answer starts when the request leaves, not while it waits behind a large frame. Each request then gets `deadline` of the largest answers to all requests that are outstanding at that moment, itself included, and later answers or requests do not change it. The time that the node spends on its own work after a frame, or waits for its own memory, is added.
+
 `ping` SHOULD be sent after 120 s without receiving a frame. A missing `pong` after 60 s disconnects, unless the peer still owes an earlier answer, which C13 covers.
 
 ## 6. Handshake and versions
@@ -120,7 +122,7 @@ A request stays outstanding until it is answered or its deadline (C13) disconnec
 3. Each side then sends any number of `feature` frames up to the limit, followed by `ready`.
 4. After both `ready` frames, all other messages are allowed. Before that, any other message disconnects, also one of unknown type. A `hello`, `feature` or `ready` after that disconnects too.
 
-The whole handshake has one 30 s deadline. `hello`:
+The whole handshake has one 30 s deadline, which includes opening the connection. `hello`:
 
 | Field | Type | Meaning |
 | --- | --- | --- |
@@ -454,24 +456,29 @@ A limit shared by several peers can itself be a weapon, if hostile peers use it 
 | C15 | Announced transactions remembered but not yet requested | 2,000 | Ignore the extra IDs |
 | C16 | Signatures verified for unconfirmed transactions from this peer | 64 burst, then 8 per second | Keep the transaction waiting, and request no more from this peer until it is checked |
 | C17 | IDs remembered as known to this peer | 4,096 | Forget the oldest |
-| C18 | Requests from this peer waiting for an answer | 16 | Stop reading until one is answered |
+| C18 | Requests from this peer waiting for an answer | 40 | Stop reading until one is answered |
 | C19 | Answer bytes waiting to be sent | 256 KiB. Large answers are read from disk in parts | Stop producing until the peer reads |
 | C20 | Deferred future headers from this peer | 32 | Evict that peer's latest timestamp |
 | C21 | Bytes of `tx` answers that did not enter the mempool | 4 MiB burst, then 16 KiB per second | Request no transactions from this peer until the budget refills |
 | C22 | Header syncs with this peer that failed (section 7.1) | 1 per 10 min | Send it no `getheaders` until then |
 | C23 | Answer bytes sent to this peer | 32 MiB burst, then 2 MiB per second | Wait before sending more |
+| C24 | The node's own messages that wait to be sent: requests, announcements, pushes | 256 KiB, each frame counted with 64 bytes on top | Do not send |
 
-C6 and C7 do not count a `block`, `blocktxn`, `cmpctblock`, `headers` or `tx` that answers a request, or a push that the node uses. C10 to C14, C21, C22 and G5 bound those. In C21 a requested transaction counts as 262,144 bytes until it arrives, and an orphan counts until it enters the mempool. A charge made after reading may take a budget below zero, and reading then stops until it is positive again. In G23 only bytes that have arrived count, so holding requests open uses up nothing there. The burst of 64 in C16 lets the largest relayed transaction through.
+C6 and C7 do not count a `block`, `blocktxn`, `cmpctblock`, `headers` or `tx` that answers a request, or a push that the node uses. C10 to C14, C21, C22 and G5 bound those. In C21 a requested transaction counts as 262,144 bytes until it arrives, and an orphan counts until it enters the mempool. A charge made after reading may take a budget below zero, and reading then stops until it is positive again. A frame that is neither an answer nor a push is also charged if it breaks a rule or does not arrive whole. Otherwise a peer could connect again and repeat it for nothing. In G23 only bytes that have arrived count, so holding requests open uses up nothing there. The burst of 64 in C16 lets the largest relayed transaction through.
+
+C18 was 16 in earlier drafts. That stopped honest peers: a syncing peer that asks for 16 blocks one at a time, as C12 allows, reaches it, and the node then read its other messages only between two blocks. Two honest nodes that do this to each other could block each other: each stops reading until it has sent an answer, and neither can send. In a test with socket buffers of 32 KiB, no block arrived and both connections ended after 94 s. Larger buffers can hide this. An honest peer can have 33 requests open under C10, C12 and C14, and a `ping`, a `getaddr` and three `getblocktxn` on top.
+
+C23 also acts on an honest peer that downloads from one node at more than 2 MiB per second. A sync from ten peers over a 100 Mbit/s line stays below that.
 
 ### 11.2 The whole node
 
 | ID | What is limited | Limit | One past it |
 | --- | --- | --- | --- |
-| G1 | Inbound connections | 112 | Evict as in section 10.1, else refuse |
+| G1 | Inbound connections after their handshake | 112 | Evict as in section 10.1, else refuse |
 | G2 | Outbound connections | 11: eight full, two block-only, one temporary | Do not open |
-| G3 | Unfinished inbound handshakes. Outbound ones count only in G2 | 16 | Close the oldest from the address group with the most |
-| G4 | Memory for frames up to 65,536 bytes | 8 MiB | Wait |
-| G5 | Memory for larger frames | 64 MiB, of which 6 MiB only for blocks at the tip | Wait |
+| G3 | Unfinished inbound handshakes, which do not count in G1. Outbound ones count only in G2 | 16 | Close the oldest from the address group with the most |
+| G4 | Memory for payloads up to 65,536 bytes | 8 MiB | Wait |
+| G5 | Memory for larger payloads, and for decoding and handling frames of any size | 64 MiB: 42 MiB for payloads, 6 MiB more only for blocks at the tip, 16 MiB for decoding | Wait |
 | G6 | Blocks requested and not yet received, all peers | 160, or 16 for each of ten outbound peers | Do not send |
 | G7 | How far ahead of the last connected block bodies are fetched | 1,024 blocks | Do not send. Apply the stall rule of section 8 |
 | G8 | Compact blocks being rebuilt | 16 blocks and 32 MiB | Drop the one with the least work, then the oldest |
@@ -488,7 +495,7 @@ C6 and C7 do not count a `block`, `blocktxn`, `cmpctblock`, `headers` or `tx` th
 | G19 | Mempool | 256 MiB | Evict by policy (OPEN-7) |
 | G20 | Address table | 81,920 entries and 16 MiB | Replace within the same slot, or drop the new one if the old one is still good (section 10.1) |
 | G21 | Stored headers that are on neither the best chain nor a sync in progress | 100,000 | Forget the branch with the least work |
-| G22 | All memory for peers, without the mempool and the header index | 320 MiB | Refuse new connections, then evict inbound peers |
+| G22 | All memory for peers, without the mempool and the header index | 384 MiB | Refuse new connections, then evict inbound peers |
 | G23 | Bytes of `tx` answers from inbound peers that did not enter the mempool | 16 MiB burst, then 256 KiB per second | Until the budget refills, request transactions only from outbound peers and from inbound address groups that used less than 1 MiB in the last hour |
 | G24 | Header syncs with inbound peers that failed | 6 per hour, of which at most 2 with one address group | Until then, no header sync with that group, or with any inbound peer once all 6 are used |
 | G25 | Answer bytes sent to inbound peers. Not counted: a block among the last 10, once per address, and a transaction announced on that connection, once | 256 GiB per 24 h. For one address group, 32 GiB once all groups together have used 128 GiB, and 1 GiB once they have used 256 GiB | That group gets `notfound` for blocks that count, and is disconnected if it asks for anything else that counts |
@@ -497,8 +504,15 @@ C6 and C7 do not count a `block`, `blocktxn`, `cmpctblock`, `headers` or `tx` th
 | G28 | Block bodies on disk that wait for their parent | 1,023 blocks and 2 GiB. They use no memory | Do not request more. G7 already implies it |
 | G29 | Addresses whose budgets are remembered after they disconnect, for 1 h | 20,000 | Forget the oldest |
 | G30 | Addresses remembered from one outbound peer as a source (section 10) | 1,000 | Forget the oldest |
+| G31 | Inbound connections in any state, closing ones included | 144 | Refuse |
 
-G22 leaves room for the other memory rows at the same time: G4, G5, G8, G15, G17, G20 and G26 add up to 180 MiB, G27 takes at most 22 MiB in our node, and C15, C17 and C19 to about 54 MiB for 123 peers at 32 bytes per ID, before container overhead `[computed]`.
+The parts of G5 keep peers from blocking each other. A slow peer can hold memory for a payload, for as long as C3 allows, but memory for decoding is held only while the node itself works. If both came from one place, slow payloads could fill it and nothing could be decoded any more. G4 can never be full: each of the 123 connections holds at most one frame, and an unfinished handshake at most 1,024 bytes `[computed]`. Requests are served in the order they came, so small frames cannot keep a full block waiting.
+
+A new inbound peer needs a place in G1 only once its handshake is complete, so an unfinished connection never pushes out a peer. A connection that has lost its place still holds a socket until the node has stopped working for it, for example reading a block from disk. G31 bounds those too. The node MUST also stop reading data for a peer that has gone. Without both, a few addresses that connect, ask for a block and leave used up all file handles of a test node.
+
+**Implemented:** C1 to C10, C12 to C14, C18, C19, C23, C24, G1 to G5, G20, G27 and G29 to G31, in [`crates/node/src/p2p`](../crates/node/src/p2p/mod.rs). The other rows belong to sync and relay. G22 is not checked yet, because most of what it adds up does not exist.
+
+G22 leaves room for the other memory rows at the same time. G4, G5, G8, G15, G17, G20 and G26 add up to 180 MiB. C15, C17 and C19 take about 54 MiB for 123 peers at 32 bytes per ID, C18 at most 39 MiB, if every request is a `getblocktxn` of full length, and C24 31 MiB. In our node G27 takes at most 22 MiB and G29 less than 10 MiB (`crates/node/tests/p2p_memory.rs`). Together that is 336 MiB, before container overhead `[computed]`. G22 was 320 MiB in earlier drafts, which left out C18, C24 and G29.
 
 G25 does not count the first copy of a recent block, because new blocks have to spread. Every further copy counts. To tell them apart, a node remembers up to 20,000 pairs of recent block and address, and counts everything once that table is full. An address group is a /16 for IPv4 and a /32 for IPv6, as in section 10.1. The value of G25, about 3 MiB per second on average, is the operator's to change.
 
