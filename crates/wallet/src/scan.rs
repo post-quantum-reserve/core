@@ -10,7 +10,9 @@ use std::collections::HashMap;
 use std::fmt;
 use std::panic::resume_unwind;
 
-/// Unused indexes that are searched after the last used one, on each branch of each scheme.
+/// Unused indexes that a search covers after the last used one, on each branch of each scheme. A
+/// larger number finds coins that a reorganization has put out of reach (`docs/wallet-format.md`
+/// §5).
 pub const GAP: u32 = 20;
 
 /// Blocks before a coinbase output can be spent (`rfcs/specs/wave2-tier1-consensus.md` §4.3).
@@ -103,17 +105,18 @@ impl<E: fmt::Debug + fmt::Display> std::error::Error for ScanError<E> {}
 
 /// The keys that are being looked for.
 struct Keys<K> {
+    gap: u32,
     digest: K,
     unused: Unused,
     paths: HashMap<Hash32, KeyPath>,
 }
 
 impl<K: Fn(&KeyPath) -> Hash32 + Sync> Keys<K> {
-    fn new(digest: K) -> Self {
+    fn new(gap: u32, digest: K) -> Self {
         let mut first = Vec::new();
         for scheme in [SchemeId::Shake128s, SchemeId::Sha2_128s] {
             for branch in [Branch::Receive, Branch::Change] {
-                first.extend((0..GAP).map(|index| KeyPath {
+                first.extend((0..gap).map(|index| KeyPath {
                     scheme,
                     branch,
                     index,
@@ -121,6 +124,7 @@ impl<K: Fn(&KeyPath) -> Hash32 + Sync> Keys<K> {
             }
         }
         let mut keys = Keys {
+            gap,
             digest,
             unused: Unused::default(),
             paths: HashMap::new(),
@@ -148,14 +152,14 @@ impl<K: Fn(&KeyPath) -> Hash32 + Sync> Keys<K> {
     }
 
     /// The key that owns `digest`, if it is one of ours. It counts as used from now on, and the
-    /// search goes on to [`GAP`] indexes after it.
+    /// search goes on to `gap` indexes after it.
     fn find(&mut self, digest: &Hash32) -> Option<KeyPath> {
         let path = *self.paths.get(digest)?;
         let unused = self.unused.at(path.scheme, path.branch);
         if path.index >= *unused {
             let old = *unused;
             *unused = path.index.saturating_add(1);
-            let new = old.saturating_add(GAP)..unused.saturating_add(GAP);
+            let new = old.saturating_add(self.gap)..unused.saturating_add(self.gap);
             let new: Vec<_> = new.map(|index| KeyPath { index, ..path }).collect();
             self.derive(&new);
         }
@@ -164,9 +168,11 @@ impl<K: Fn(&KeyPath) -> Hash32 + Sync> Keys<K> {
 }
 
 /// Reads the active chain of `genesis_id` from `block`, which returns the bytes of the block at a
-/// height, or `None` above the tip. `digest` gives the locking digest of each of the wallet's keys.
+/// height, or `None` above the tip. `gap` is [`GAP`] or more, and `digest` gives the locking digest
+/// of each of the wallet's keys.
 pub fn scan<E>(
     genesis_id: &Hash32,
+    gap: u32,
     digest: impl Fn(&KeyPath) -> Hash32 + Sync,
     mut block: impl FnMut(u64) -> Result<Option<Vec<u8>>, E>,
 ) -> Result<Found, ScanError<E>> {
@@ -177,7 +183,7 @@ pub fn scan<E>(
     if block_id(&tagged_sha3, &genesis.header) != *genesis_id {
         return Err(ScanError::OtherChain);
     }
-    let mut keys = Keys::new(digest);
+    let mut keys = Keys::new(gap, digest);
     let mut changes = 0;
     while changes < MAX_CHANGES {
         let known = keys.paths.len();

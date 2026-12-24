@@ -8,8 +8,9 @@ use crate::text::{coins_text, Address};
 use core_types::codec::{Amount, BoundedVec, SchemeId, Spend, Spendable, TxIn, TxOut};
 use std::fmt;
 
-/// Most coins in one payment. Each input weighs 7,930, and a block has room for 264 of them.
-pub const MAX_COINS: usize = 250;
+/// Most coins in one payment. With more, its 7,930 bytes for each input add up to more than the
+/// 262,144 bytes that nodes pass on to each other (`docs/p2p-wire.md` OPEN-6).
+pub const MAX_COINS: usize = 33;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PayError {
@@ -20,7 +21,7 @@ pub enum PayError {
     NotEnough {
         spendable_atoms: u64,
     },
-    /// The [`MAX_COINS`] largest coins hold only this much.
+    /// The coins are enough, but the [`MAX_COINS`] largest hold only this much.
     TooManyCoins {
         payable_atoms: u64,
     },
@@ -76,13 +77,13 @@ pub fn pay(
         atoms.fold(0, u64::saturating_add)
     };
     let spendable_atoms = value(&coins);
+    if spendable_atoms < needed {
+        return Err(PayError::NotEnough { spendable_atoms });
+    }
     // Stable, so of equal coins the oldest go first.
     coins.sort_by_key(|coin| std::cmp::Reverse(coin.output.amount.get()));
     let mut chosen = 0;
     while value(&coins[..chosen]) < needed {
-        if chosen == coins.len() {
-            return Err(PayError::NotEnough { spendable_atoms });
-        }
         if chosen == MAX_COINS {
             let payable_atoms = value(&coins[..chosen]);
             return Err(PayError::TooManyCoins { payable_atoms });

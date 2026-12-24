@@ -204,6 +204,7 @@ fn amounts_have_one_reading() {
         "0.000000001",
         "184467440737.09551616",
         "18446744073709551616",
+        "200000000000",
     ] {
         assert_eq!(atoms_from_text(text), None, "{text}");
     }

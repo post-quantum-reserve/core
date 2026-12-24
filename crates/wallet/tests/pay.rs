@@ -2,9 +2,11 @@
 
 mod support;
 
-use core_types::codec::{OutPoint, SchemeId, TxOut};
+use core_types::codec::{
+    BaseTx, InputWitness, OutPoint, SchemeId, Spend, Transaction, TxOut, Wire, SIGNATURE_BYTES,
+};
 use core_types::Hash32;
-use support::{regtest_wallet, spendable};
+use support::{list, regtest_wallet, spendable};
 use wallet::file::Wallet;
 use wallet::keys::{Branch, KeyPath, Network};
 use wallet::pay::{pay, PayError};
@@ -91,6 +93,8 @@ fn a_payment_and_its_change() {
         let request = pay(&wallet, &found, &payee, 60, 3, scheme).unwrap();
         assert_eq!(spent(&request), [2, 3]);
         assert_eq!(request.spend.min_spend_height, 1001);
+        let mut inputs = request.spend.inputs.as_slice().iter();
+        assert!(inputs.all(|input| input.min_input_age_blocks == 0));
         let vout = u32::from(payment_first);
         let claim = ChangeClaim { vout, path: change };
         assert_eq!(request.change.as_slice(), [claim]);
@@ -158,11 +162,18 @@ fn what_cannot_be_paid_is_refused() {
         Some(PayError::NotEnough { spendable_atoms: 0 })
     );
 
-    let many = found(None, &[2; 251]);
-    assert_eq!(refusal(&many, &nobody, 500), None);
+    let many = found(None, &[2; 34]);
+    assert_eq!(refusal(&many, &nobody, 66), None);
     assert_eq!(
-        refusal(&many, &nobody, 501),
-        Some(PayError::TooManyCoins { payable_atoms: 500 })
+        refusal(&many, &nobody, 67),
+        Some(PayError::TooManyCoins { payable_atoms: 66 })
+    );
+    // Joining coins would not help here.
+    assert_eq!(
+        refusal(&many, &nobody, 69),
+        Some(PayError::NotEnough {
+            spendable_atoms: 68
+        })
     );
 
     let mut used = found(None, &[10]);
@@ -172,4 +183,39 @@ fn what_cannot_be_paid_is_refused() {
     assert_eq!(refusal(&used, &nobody, 1), Some(PayError::NoChangeKey));
     // Without change it does not matter.
     assert_eq!(refusal(&used, &nobody, 10), None);
+}
+
+/// `docs/p2p-wire.md` OPEN-6: nodes pass on transactions of up to 262,144 bytes.
+#[test]
+fn the_largest_payment_can_be_relayed() {
+    let wallet = regtest_wallet(GENESIS);
+    let request = pay(
+        &wallet,
+        &found(None, &[2; 34]),
+        &to([0; 32]),
+        65,
+        0,
+        Sha2_128s,
+    );
+    let spend = request.unwrap().spend;
+    assert_eq!(spend.outputs.as_slice().len(), 2);
+    let signed = |spend: Spend| {
+        let witness = InputWitness {
+            scheme: Sha2_128s,
+            pubkey: [0; 32],
+            signature: Box::new([0; SIGNATURE_BYTES]),
+        };
+        let witness = list(vec![witness; spend.inputs.as_slice().len()]);
+        let signed = Transaction::new(BaseTx::Spend(spend), witness).unwrap();
+        signed.encode().len()
+    };
+    assert_eq!(signed(spend.clone()), 261_788);
+    // One more input would be too much.
+    let mut inputs = spend.inputs.as_slice().to_vec();
+    inputs.push(inputs[0]);
+    let more = Spend {
+        inputs: list(inputs),
+        ..spend
+    };
+    assert!(signed(more) > 262_144);
 }

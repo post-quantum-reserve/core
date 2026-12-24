@@ -89,6 +89,8 @@ The recovery text and the genesis ID are enough to find every coin.
 
 A program that restores a wallet searches the chain for the keys of both schemes on both branches. It starts with the indexes 0 to 19 of each and always keeps 20 unused indexes after the last used one. "Used" means that an output with its locking digest was ever on the chain, spent or not. A wallet therefore never gives out an address with 20 or more unused ones before it.
 
+One case is not covered. If a reorganization removes the blocks that used 20 addresses in a row, those count as unused again, and coins on later addresses are out of reach. This can happen to a miner who takes a new address for each block, because mining rewards of a removed block do not come back. The coins are not lost: a search with a larger number than 20 finds them.
+
 Making 80 keys took about 8 seconds on one core of our cloud test machine.
 
 If a wallet broke this rule, a full search still finds every coin that a signer called change. It tries the indexes 0 to 9,999 on the change branch for both schemes, which would take about half an hour at that speed. A wallet that has used them all needs a new seed.
@@ -99,6 +101,6 @@ The search is in [`scan.rs`](../crates/wallet/src/scan.rs). It keeps nothing bet
 
 A wallet that knows its coins builds a signing request like this ([`pay.rs`](../crates/wallet/src/pay.rs)):
 
-- **Coins.** The largest first, because each input needs a signature of 7,856 bytes, and at most 250. A mined coin waits for 720 blocks. The rest goes to the first unused change key.
+- **Coins.** The largest first, because each input needs a signature of 7,856 bytes, and at most 33. A larger payment would not fit into the 262,144 bytes that nodes pass on to each other ([OPEN-6](./p2p-wire.md)). A mined coin waits for 720 blocks. The rest goes to the first unused change key.
 - **Order of outputs.** Sorted by locking digest, so that the order does not show which one is the change.
 - **`min_spend_height`** is the height of the next block. If a payment could also go into an earlier block, a miner could gain by replacing the tip to take its fee.
