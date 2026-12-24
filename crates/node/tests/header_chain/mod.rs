@@ -6,6 +6,7 @@ use core_types::asert::expand;
 use core_types::chainwork::{block_work, ChainWork};
 use core_types::codec::{block_id, BlockHeader, NBits, Timestamp};
 use core_types::Hash32;
+use node::chain::BlockLink;
 use node::p2p::headers::{ChainEnd, HeaderRules};
 use node::p2p::network::Hash;
 
@@ -52,6 +53,10 @@ impl HeaderRules for TestRules {
     fn threshold(&self, best: &ChainEnd) -> ChainWork {
         let margin = 720 * work_of(best.tip().n_bits);
         work(self.min_work.max(best.work.0[0].saturating_sub(margin)))
+    }
+
+    fn height_bound(&self, genesis: &BlockLink, time: u64) -> u64 {
+        1 + (time - genesis.timestamp) / 120 + 362_880
     }
 }
 

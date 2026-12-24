@@ -579,6 +579,76 @@ fn useless_answers_are_charged() {
     assert_eq!(node.sync.tree().count(), 1_281);
 }
 
+/// A peer announces a header with an unknown parent, and then sends the chain that the node has, from
+/// genesis on. Each answer is full, so this becomes a sync, which has failed when it brings nothing.
+/// Otherwise the peer could repeat it (lesson L-261222-xsbe).
+#[test]
+fn a_known_chain_is_sent_once() {
+    // The best chain ends in the middle of an answer, or at the end of one.
+    for blocks in [9_000, 8_000] {
+        let main = chain().grow(blocks, HARD, 1);
+        for outbound in [false, true] {
+            let mut node = Node::with(&main);
+            node.connect(1, outbound, ip(1));
+            if outbound {
+                node.answer(1, &[]);
+            }
+            let unknown = [header([5; 32], START + YEAR, EASY, 1)];
+            assert!(is_keep(node.receive(1, 0, &unknown)));
+            node.answer(1, &main.headers[1..=2_000]);
+            node.serve_all(1, &main);
+            assert_eq!(node.sync.syncs(), 0);
+            // It is not asked again for 10 minutes, also after it connected again.
+            node.receive(1, 0, &unknown);
+            assert!(!node.is_asked(1));
+            node.close(1);
+            node.connect(1, outbound, ip(1));
+            node.receive(1, 0, &unknown);
+            node.until(599);
+            assert!(!node.is_asked(1));
+            node.until(600);
+            assert!(node.is_asked(1));
+        }
+    }
+}
+
+/// An honest peer that has one block more than a long chain which the node knows has not failed.
+#[test]
+fn a_long_chain_with_something_new() {
+    let main = chain().grow(9_000, HARD, 1);
+    let next = main.clone().grow(1, HARD, 1);
+    let mut node = Node::with(&main);
+    node.connect(1, false, ip(1));
+    node.receive(1, 0, &[header([5; 32], START + YEAR, EASY, 1)]);
+    node.answer(1, &next.headers[1..=2_000]);
+    node.serve_all(1, &next);
+    assert_eq!(node.best(), next.tip());
+    node.receive(1, 0, &[header([5; 32], START + YEAR, EASY, 1)]);
+    assert!(node.is_asked(1));
+}
+
+/// A peer that breaks a rule in its first answer is disconnected, and may not repeat that at once.
+#[test]
+fn a_false_answer_is_sent_once() {
+    let main = chain().grow(5_000, HARD, 1);
+    let mut wrong = main.clone().cut(1_999);
+    wrong.add(START + YEAR, HARD, 0xff);
+    for outbound in [false, true] {
+        let mut node = Node::with(&main);
+        let ask = |node: &mut Node| {
+            node.connect(1, outbound, ip(1));
+            node.receive(1, 0, &[header([5; 32], START + YEAR, EASY, 1)]);
+            node.is_asked(1)
+        };
+        assert!(ask(&mut node));
+        assert!(is_disconnect(node.answer(1, &wrong.headers[1..])));
+        node.close(1);
+        assert!(!ask(&mut node));
+        node.until(600);
+        assert!(node.is_asked(1));
+    }
+}
+
 // ---------------------------------------------------------------- slow peers
 
 /// One slow outbound sync, which has checked 2,000 headers of `main`, and others that can take the
@@ -856,6 +926,91 @@ fn waiting_for_a_place() {
     assert!(node.is_asked(3));
 }
 
+/// A free place goes to an outbound peer first, whoever connected first.
+#[test]
+fn outbound_peers_get_a_free_place_first() {
+    let main = chain().grow(100, EASY, 1);
+    let long = main.clone().grow(9_000, EASY, 1);
+    let mut node = Node::with(&main);
+    node.connect(1, false, ip(1));
+    for id in 2..=4 {
+        node.connect(id, true, ip(id));
+    }
+    node.serve(2, &long);
+    node.serve(3, &long);
+    node.receive(1, 0, &long.headers[9_100..]);
+    node.serve(1, &long);
+    node.serve(4, &long);
+    assert!(!node.is_asked(1) && !node.is_asked(4));
+    node.close(2);
+    assert!(!node.is_asked(1) && node.is_asked(4));
+}
+
+/// C22 belongs to an address, but an inbound peer cannot use it up for an outbound one.
+#[test]
+fn a_shared_address() {
+    let main = chain().grow(1_000, HARD, 1);
+    let next = main.clone().grow(5, HARD, 1);
+    let mut node = Node::with(&main);
+    let same = |n: u16| IpAddr::from([0x2001, 0xdb8, 1, 1, 0, 0, 0, n]);
+    node.connect(1, true, same(1));
+    node.serve(1, &main);
+    assert!(fails(&mut node, 2, same(2), false));
+    assert!(!fails(&mut node, 3, same(3), false));
+    node.receive(1, 0, &next.headers[1_005..]);
+    assert!(node.is_asked(1));
+    // Nor the other way round.
+    let mut node = Node::with(&main);
+    assert!(fails(&mut node, 1, same(1), true));
+    assert!(fails(&mut node, 2, same(2), false));
+}
+
+/// A node that starts with a recent chain asks all its outbound peers at once, so a slow one delays
+/// nothing.
+#[test]
+fn a_start_with_a_recent_chain() {
+    let main = chain().grow(1_000, HARD, 1);
+    let next = main.clone().grow(30, HARD, 1);
+    let mut node = Node::new(0);
+    node.own(&main);
+    node.sync.first_sync_done();
+    for id in 1..=8 {
+        node.connect(id, true, ip(id));
+    }
+    assert_eq!(node.asked.len(), 8);
+    node.serve(8, &next);
+    assert_eq!(node.best(), next.tip());
+
+    // A sync that runs already goes on and ends the phase itself.
+    let mut node = Node::new(0);
+    node.own(&main);
+    node.connect(1, true, ip(1));
+    node.connect(2, true, ip(2));
+    node.sync.first_sync_done();
+    assert!(!node.sync.is_ready() && !node.is_asked(2));
+    node.serve(1, &next);
+    assert!(node.is_asked(2));
+}
+
+/// A sync that comes to its end behind another one does not end the first header sync.
+#[test]
+fn the_end_of_a_shorter_chain() {
+    let main = chain().grow(9_000, EASY, 1);
+    let short = chain().grow(2_500, EASY, 2);
+    let mut node = Node::new(2_400 * EASY_WORK);
+    for id in 1..=3 {
+        node.connect(id, true, ip(id));
+    }
+    node.serve(1, &main);
+    node.until(600);
+    node.serve(1, &main);
+    node.serve_all(2, &short);
+    assert_eq!(node.sync.syncs(), 1);
+    assert!(!node.is_asked(3) && !node.sync.is_ready());
+    node.serve_all(1, &main);
+    assert!(node.is_asked(3));
+}
+
 // ---------------------------------------------------------------- headers from the future
 
 /// Wave 2 §3.4 and G13: 900 s ahead is fine, up to 7,200 s ahead a header waits, and beyond that it is
@@ -898,6 +1053,22 @@ fn headers_from_the_future() {
     node.serve(1, &next);
     assert_eq!((node.best(), node.sync.deferred()), (main.tip(), 1));
     assert!(node.sync.is_ready());
+}
+
+/// The threshold counts when the time of the header comes, since the best chain has grown.
+#[test]
+fn a_deferred_header_needs_enough_work() {
+    let main = chain().grow(1_000, HARD, 1);
+    let mut side = main.clone().cut(300);
+    side.add(START + YEAR + 1_000, HARD, 2);
+    let mut node = Node::with(&main);
+    node.connect(1, false, ip(1));
+    // The threshold is at 280 blocks, and after 30 more at 310.
+    node.receive(1, 0, &side.headers[301..]);
+    assert_eq!(node.sync.deferred(), 1);
+    node.own(&main.clone().grow(30, HARD, 1));
+    node.until(100);
+    assert_eq!((node.sync.deferred(), node.sync.tree().count()), (0, 1_031));
 }
 
 /// C20 and G12: 32 of one peer and 1,024 in all. The latest timestamp goes first.
@@ -1279,6 +1450,125 @@ fn headers_beside_the_best_chain() {
     assert!(has(&node, &large.ids[left]) && !has(&node, &large.ids[left + 1]));
     assert!(large.ids[..left].iter().all(|id| has(&node, id)));
     assert!(has(&node, &one.tip()) && has(&node, &best.tip()));
+}
+
+/// Headers that leave the best or the active chain count, and those that join one do not any more.
+#[test]
+fn headers_that_change_sides() {
+    let add = |node: &mut Node, chain: &Chain| {
+        for header in &chain.headers {
+            assert!(node.sync.add_own(header.clone()));
+        }
+    };
+    let main = chain().grow(1_000, HARD, 1);
+    let a = main.clone().grow(50_000, EASY, 2);
+    let b = main.clone().grow(49_999, EASY, 3);
+    let c = main.clone().cut(999).grow(49_998, EASY, 4);
+    let mut node = Node::with(&main);
+    for chain in [&a, &b, &c] {
+        add(&mut node, chain);
+    }
+    // `b` and `c` are beside the best chain `a`: 99,997. The best chain changes twice.
+    assert_eq!(node.sync.tree().count(), 1_001 + 149_997);
+    let b = b.grow(2, EASY, 3);
+    add(&mut node, &b);
+    let a = a.grow(2, EASY, 2);
+    add(&mut node, &a);
+    assert_eq!(node.best(), a.tip());
+    // Now `b` has 50,001 and `c` 49,998 headers. They count once, so nothing had to go.
+    assert_eq!(node.sync.tree().count(), 1_001 + 50_002 + 99_999);
+    // `c` is validated, so it does not count, and there is room for others.
+    node.sync.activate(c.tip()).unwrap();
+    let d = main.clone().cut(998).grow(49_999, EASY, 5);
+    add(&mut node, &d);
+    assert_eq!(node.sync.tree().count(), 1_001 + 50_002 + 149_998);
+    // Without `c` again, one more header is too many, and `d` has the least work.
+    node.sync.activate(a.tip()).unwrap();
+    add(&mut node, &a.clone().grow(1, EASY, 2));
+    assert_eq!(node.sync.tree().count(), 1_001 + 50_003 + 90_000);
+    let has = |chain: &Chain| node.sync.tree().contains(&chain.tip());
+    assert!(!has(&d) && has(&b) && !has(&c));
+
+    // The active chain is never trimmed, although it has the least work.
+    let mut node = Node::new(0);
+    let old = chain().grow(10, EASY, 7);
+    node.own(&old);
+    add(&mut node, &main);
+    add(&mut node, &a);
+    for n in 0..3 {
+        let side = main.clone().cut(940 + 30 * n);
+        add(&mut node, &side.grow(40_000, EASY, 8 + n as u8));
+    }
+    assert!(old.ids.iter().all(|id| node.sync.tree().contains(id)));
+    // At 100,000, 10,000 go, and 20,000 more come. That happens twice.
+    assert_eq!(node.sync.tree().count(), 11 + 1_000 + 50_002 + 100_000);
+}
+
+/// When the headers of a sync become the best chain, they make no more room for others.
+#[test]
+fn a_sync_that_becomes_the_best_chain() {
+    // 40 of these weigh as much as 43,688 easy ones.
+    let main = chain().grow(40, HARD, 1);
+    let better = chain().grow(60_000, EASY, 2);
+    let mut node = Node::with(&main);
+    node.connect(1, true, ip(1));
+    (0..20).for_each(|_| assert_eq!(node.serve(1, &better), 2_000));
+    let add = |node: &mut Node, length, salt| {
+        for header in &chain().grow(length, EASY, salt).headers {
+            assert!(node.sync.add_own(header.clone()));
+        }
+    };
+    add(&mut node, 30_000, 3);
+    add(&mut node, 30_000, 4);
+    (0..3).for_each(|_| assert_eq!(node.serve(1, &better), 2_000));
+    assert_eq!(node.best(), better.ids[46_000]);
+    assert_eq!(node.sync.tree().count(), 1 + 40 + 46_000 + 60_000);
+    // 60,000 are on neither that chain nor the active one now. One past 100,000, 10,000 go.
+    add(&mut node, 40_001, 5);
+    assert_eq!(node.sync.syncs(), 1);
+    assert_eq!(node.sync.tree().count(), 1 + 40 + 46_000 + 90_001);
+}
+
+/// A branch that grows by announcements counts too, so it cannot pass the limit.
+#[test]
+fn a_branch_of_announcements_is_limited() {
+    let main = chain().grow(1_000, HARD, 1);
+    let side = main.clone().cut(500).grow(100_200, EASY, 2);
+    let mut node = Node::with(&main);
+    node.connect(1, false, ip(1));
+    for part in side.headers[501..].chunks(8) {
+        assert!(is_keep(node.receive(1, 0, part)));
+        assert!(node.sync.tree().count() <= 1_001 + 100_000);
+        if node.is_asked(1) {
+            break;
+        }
+    }
+    // Its own end had to go, so the next announcement has no known parent.
+    assert!(node.is_asked(1));
+    assert_eq!(node.sync.tree().count(), 1_001 + 90_000);
+}
+
+/// A trim leaves the headers of all syncs in progress alone, not only those of the one that causes it.
+#[test]
+fn a_trim_during_two_syncs() {
+    let main = chain().grow(1_000, HARD, 1);
+    let weak = main.clone().cut(500).grow(9_000, EASY, 2);
+    let mut node = Node::with(&main);
+    node.connect(1, true, ip(1));
+    node.serve(1, &weak);
+    node.serve(1, &weak);
+    for n in 0..3 {
+        let side = main.clone().cut(900 + 20 * n);
+        for header in &side.grow(35_000, EASY, 3 + n as u8).headers {
+            assert!(node.sync.add_own(header.clone()));
+        }
+    }
+    // The locator has the block at 481, so the sync has stored 3,981 headers after 500. With 96,019
+    // others, 6,019 had to go, and 8,981 more came after that.
+    assert_eq!(node.sync.tree().count(), 1_001 + 3_981 + 98_981);
+    assert!(node.sync.tree().contains(&weak.ids[4_481]));
+    node.serve_all(1, &weak);
+    assert!(node.sync.tree().contains(&weak.tip()));
 }
 
 /// The headers of a sync in progress do not count, and count as soon as it ends.

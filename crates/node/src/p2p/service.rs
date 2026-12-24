@@ -309,6 +309,7 @@ mod tests {
     use super::super::finder;
     use super::super::headers::ChainEnd;
     use super::*;
+    use crate::chain::BlockLink;
     use core_types::chainwork::ChainWork;
     use core_types::codec::{BlockHeader, NBits, Timestamp};
     use std::net::Ipv4Addr;
@@ -328,6 +329,9 @@ mod tests {
         }
         fn threshold(&self, _: &ChainEnd) -> ChainWork {
             ChainWork::ZERO
+        }
+        fn height_bound(&self, _: &BlockLink, _: u64) -> u64 {
+            u64::MAX
         }
     }
 
@@ -364,6 +368,31 @@ mod tests {
         let other = joined.clone();
         thread::spawn(move || tell.send((other.height(), other.evict(&[]))));
         assert_eq!(told.recv_timeout(Duration::from_secs(20)), Ok((7, None)));
+    }
+
+    /// A `getheaders` that cannot be sent leaves the place of its sync to another peer.
+    #[test]
+    fn a_request_that_cannot_be_sent() {
+        let Some(joined) = Arc::into_inner(joined()) else {
+            panic!()
+        };
+        let config = Config {
+            genesis_id: [0; 32],
+            services: 0,
+            agent: String::new(),
+            wants_transactions: false,
+        };
+        let clock = Clock::Manual(Arc::default());
+        let network = Network::new(config, joined, |_, _| [0; 32], clock).unwrap();
+        let joined = network.handler();
+        let ip = Ipv4Addr::new(20, 0, 0, 1).into();
+        let out = joined
+            .headers()
+            .connected(PeerId(1), true, ip, joined.now());
+        assert_eq!((out.len(), joined.headers().syncs()), (1, 1));
+        // The network does not have this peer any more.
+        joined.send(&network, out);
+        assert_eq!(joined.headers().syncs(), 0);
     }
 
     /// An attempt can fail before [`Network::connect`] has returned its ID.

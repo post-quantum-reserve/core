@@ -100,6 +100,10 @@ struct Sync {
     most: ChainWork,
     /// Headers checked since the last review.
     checked: u64,
+    /// [`HeaderTree::inserted`] when it began.
+    began_at: u64,
+    /// Whether an answer was full.
+    long: bool,
 }
 
 struct Deferred {
@@ -144,9 +148,10 @@ pub struct HeaderSync<R> {
     requests: u32,
     /// The last stored header of a sync that failed in its second pass.
     resume: Option<Hash32>,
-    /// When the last sync with each address failed (C22). G24 and the rate of new outbound
+    /// When the last sync with each address failed (C22), outbound and inbound apart. Otherwise an
+    /// inbound peer could keep this node from asking an outbound one with the same address. G24 and the rate of new outbound
     /// connections bound its size.
-    failed: HashMap<Payer, Duration>,
+    failed: HashMap<(bool, Payer), Duration>,
     /// Failed syncs with inbound peers, oldest first (G24).
     failed_inbound: VecDeque<(Duration, Group)>,
     /// By timestamp, then in the order they came, which puts parents before children.
@@ -215,8 +220,8 @@ impl<R: HeaderRules> HeaderSync<R> {
         let Some(work) = self.rules.chain_work(&parent, &header) else {
             return false;
         };
-        self.store(vec![(id, work, header)]);
-        true
+        self.store(vec![(id, work, header)], false);
+        self.tree.contains(&id)
     }
 
     /// The node has fully validated the chain up to this header, and it is the best one. Announces
@@ -249,6 +254,10 @@ impl<R: HeaderRules> HeaderSync<R> {
     /// The first sync has ended: every block of the chosen chain is connected.
     pub fn first_sync_done(&mut self) {
         self.serving = true;
+        // A node that starts with a recent chain asks all its outbound peers at once.
+        if self.phase == Phase::First && self.syncs.is_empty() {
+            self.phase = Phase::Done;
+        }
     }
 
     // ------------------------------------------------------------ connections
@@ -354,6 +363,7 @@ impl<R: HeaderRules> HeaderSync<R> {
     pub fn headers(&mut self, id: PeerId, message: Headers, now: Now) -> (Verdict, Out) {
         self.release_deferred(now);
         let last = message.headers.last().map(|h| block_id(&self.hash, h));
+        let is_answer = message.request_id != 0;
         let verdict = if message.request_id == 0 {
             self.announced(id, message.headers, now)
         } else {
@@ -368,7 +378,10 @@ impl<R: HeaderRules> HeaderSync<R> {
             self.shown(id, last);
         }
         let verdict = verdict.unwrap_or_else(|| {
-            self.fail(id, now);
+            // Also in the answer to a probe, or the peer could connect again and repeat it.
+            if self.end_sync(id).is_some() || is_answer {
+                self.note_failure(id, now);
+            }
             Verdict::Disconnect
         });
         (verdict, self.go_on(now))
@@ -390,7 +403,7 @@ impl<R: HeaderRules> HeaderSync<R> {
         };
         let checked = self.check(base, headers, now)?;
         if self.is_enough(&checked.end.work) {
-            self.store(checked.ok);
+            self.store(checked.ok, false);
             self.defer(id, checked.future);
         }
         Some(Verdict::Keep)
@@ -417,7 +430,7 @@ impl<R: HeaderRules> HeaderSync<R> {
         let asked_at = self.peers.get(&id)?.asked_at;
         let useless = self.tree.is_older(&end.tip().id, asked_at);
         if enough {
-            self.store(checked.ok);
+            self.store(checked.ok, more && self.has_place(id));
             self.defer(id, checked.future);
         }
         if more && !self.has_place(id) {
@@ -428,6 +441,8 @@ impl<R: HeaderRules> HeaderSync<R> {
             // The answer was the first one of a sync.
             let last = end.tip().id;
             let mut sync = self.new_sync(id, base.tip().id, now)?;
+            sync.began_at = asked_at;
+            sync.long = true;
             sync.most = end.work;
             sync.checked = count;
             sync.start = Some(base);
@@ -456,11 +471,14 @@ impl<R: HeaderRules> HeaderSync<R> {
         };
         let mut sync = self.syncs.remove(at);
         let step = self.sync_step(&mut sync, headers, now);
+        // Otherwise a peer could have the headers that this node has checked again and again.
+        let last = sync.end.as_ref().map(|end| end.tip().id);
+        let useless = sync.long && last.is_some_and(|id| self.tree.is_older(&id, sync.began_at));
         self.syncs.insert(at, sync);
         match step? {
             Step::Ask => self.ask_next(id),
-            Step::Done => self.finish(id, now),
-            Step::Failed => self.fail(id, now),
+            Step::Done if !useless => self.finish(id, now),
+            Step::Done | Step::Failed => self.fail(id, now),
         }
         Some(Verdict::Keep)
     }
@@ -487,6 +505,7 @@ impl<R: HeaderRules> HeaderSync<R> {
         }
         let checked = self.check(base, headers, now)?;
         sync.checked += checked.ok.len() as u64;
+        sync.long |= checked.more;
         if self.rules.outworks(&checked.end.work, &sync.most) {
             sync.most = checked.end.work;
         }
@@ -520,7 +539,7 @@ impl<R: HeaderRules> HeaderSync<R> {
             Pass::Store => {}
         }
         sync.end = Some(checked.end);
-        self.store(checked.ok);
+        self.store(checked.ok, true);
         sync.stored = last;
         match sync.pass {
             Pass::Second(done, at_end) if done == sync.kept.len() => {
@@ -578,12 +597,10 @@ impl<R: HeaderRules> HeaderSync<R> {
         })
     }
 
-    /// The greatest height that anyone can have mined by now. A header above it needs a target of 1:
-    /// 252 halvings of 1,440 blocks each take the easiest target there.
+    /// The greatest height that anyone can have mined by now.
     fn height_bound(&self, now: Now) -> u64 {
         let time = now.unix.saturating_add(MAX_FUTURE);
-        let passed = time.saturating_sub(self.tree.genesis().timestamp);
-        1 + passed / 120 + 362_880
+        self.rules.height_bound(&self.tree.genesis(), time)
     }
 
     fn is_enough(&self, work: &ChainWork) -> bool {
@@ -591,12 +608,15 @@ impl<R: HeaderRules> HeaderSync<R> {
         !self.rules.outworks(&threshold, work)
     }
 
-    /// Stores headers that follow each other.
-    fn store(&mut self, headers: Vec<(Hash32, ChainWork, BlockHeader)>) {
+    /// Stores headers that follow each other. `in_sync` tells whether they belong to a sync that is
+    /// not in the list during this call. If not, G21 can end their own branch, and the rest of them
+    /// is not stored.
+    fn store(&mut self, headers: Vec<(Hash32, ChainWork, BlockHeader)>, in_sync: bool) {
         for header in headers {
             if self.tree.is_full() {
                 let syncs = self.syncs.iter().map(|s| s.stored);
-                let in_sync: Vec<_> = syncs.chain([header.2.prev_hash]).collect();
+                let own = in_sync.then_some(header.2.prev_hash);
+                let in_sync: Vec<_> = syncs.chain(own).collect();
                 self.tree.trim(&in_sync);
             }
             self.tree.insert(header, &self.rules);
@@ -632,7 +652,7 @@ impl<R: HeaderRules> HeaderSync<R> {
             }
             let Deferred { header, end, .. } = first.remove();
             if self.is_enough(&end.work) {
-                self.store(vec![(end.tip().id, end.work, header)]);
+                self.store(vec![(end.tip().id, end.work, header)], false);
             }
         }
     }
@@ -655,7 +675,9 @@ impl<R: HeaderRules> HeaderSync<R> {
         let inbound_ok = self.failed_inbound.len() < MAX_FAILED_INBOUND
             && of_group.count() < MAX_FAILED_PER_GROUP;
         peer.asked.is_none()
-            && !self.failed.contains_key(&Payer::of(peer.ip))
+            && !self
+                .failed
+                .contains_key(&(peer.outbound, Payer::of(peer.ip)))
             && (peer.outbound || inbound_ok)
             && self.syncs.iter().all(|s| s.peer != id)
     }
@@ -683,7 +705,11 @@ impl<R: HeaderRules> HeaderSync<R> {
         }
         if self.phase != Phase::First {
             let waiting = self.peers.iter().filter_map(|(id, p)| Some((*id, p.next?)));
-            for (id, purpose) in waiting.collect::<Vec<_>>() {
+            let mut waiting: Vec<_> = waiting.collect();
+            // Outbound peers get a free place first.
+            let turn = |id| self.peers.get(&id).map(|p| (Reverse(p.outbound), p.turn));
+            waiting.sort_by_key(|(id, _)| turn(*id));
+            for (id, purpose) in waiting {
                 if !self.may_ask(id) {
                     continue;
                 }
@@ -730,6 +756,8 @@ impl<R: HeaderRules> HeaderSync<R> {
             stored,
             most: ChainWork::ZERO,
             checked: 0,
+            began_at: self.tree.inserted(),
+            long: false,
         })
     }
 
@@ -807,7 +835,8 @@ impl<R: HeaderRules> HeaderSync<R> {
         let Some(peer) = self.peers.get(&id) else {
             return;
         };
-        self.failed.insert(Payer::of(peer.ip), now.mono);
+        let key = (peer.outbound, Payer::of(peer.ip));
+        self.failed.insert(key, now.mono);
         if !peer.outbound {
             let group = Group::of(peer.ip);
             self.failed_inbound.push_back((now.mono, group));

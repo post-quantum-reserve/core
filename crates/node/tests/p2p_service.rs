@@ -7,7 +7,7 @@ mod header_chain;
 
 use core_types::codec::block_id;
 use core_types::Hash32;
-use header_chain::{genesis, Chain, TestRules, EASY, EASY_WORK, START};
+use header_chain::{genesis, header, Chain, TestRules, EASY, EASY_WORK, START};
 use node::p2p::finder::{self, Finder, Now, Seed};
 use node::p2p::frame::{encode, magic, FrameHeader, HEADER_BYTES};
 use node::p2p::message::*;
@@ -215,6 +215,10 @@ impl Raw {
                     Message::GetHeaders(request) => {
                         asked = true;
                         self.send(&no_headers(request.request_id));
+                    }
+                    Message::Ping(nonce) => {
+                        asked = true;
+                        self.send(&Message::Pong(nonce));
                     }
                     _ => {}
                 }
@@ -525,6 +529,135 @@ fn the_longest_answer() {
         stop_id: [0; 32],
     }));
     assert!(raw.is_closed());
+}
+
+/// Headers that the node has already are charged (C6), so it stops reading after 1 MiB of them.
+#[test]
+fn known_headers_are_charged() {
+    let chain = Chain::new(hash).grow(1_990, EASY, 1);
+    let time = Time::new();
+    time.pass(1_990 * 120);
+    let node = service(&time, finder(&time, &[], None));
+    let (socket, address) = listener();
+    node.listen(socket).unwrap();
+    give(&node, &chain);
+    node.first_sync_done();
+    let mut raw = Raw::connect(address, 1);
+    // An answer has 6 + 1,990 × 144 = 286,566 bytes, so four are 97,688 bytes more than C6 allows.
+    for _ in 0..4 {
+        let unknown = header([5; 32], START, EASY, 1);
+        raw.send(&Message::Headers(Headers {
+            request_id: 0,
+            headers: vec![unknown],
+        }));
+        let Message::GetHeaders(request) = raw.next() else {
+            panic!()
+        };
+        raw.send(&Message::Headers(Headers {
+            request_id: request.request_id,
+            headers: chain.headers[1..].to_vec(),
+        }));
+    }
+    raw.send(&Message::Ping(1));
+    raw.is_silent();
+    // 16 KiB per second.
+    time.pass(7);
+    node.network().tick();
+    assert_eq!(raw.next(), Message::Pong(1));
+}
+
+/// An answer that does not follow the locator is charged too, also for the next connection.
+#[test]
+fn answers_beside_the_locator_are_charged() {
+    let chain = Chain::new(hash).grow(1, EASY, 1);
+    let other = header([6; 32], START, EASY, 1);
+    let mut wrong = Chain {
+        hash,
+        ids: vec![block_id(&hash, &other)],
+        headers: vec![other],
+    };
+    wrong = wrong.grow(1_989, EASY, 1);
+    let time = Time::new();
+    let node = service(&time, finder(&time, &[], None));
+    let (socket, address) = listener();
+    node.listen(socket).unwrap();
+    give(&node, &chain);
+    node.first_sync_done();
+    for n in 0..4 {
+        let mut raw = Raw::connect(address, n);
+        raw.send(&Message::Headers(Headers {
+            request_id: 0,
+            headers: vec![header([5; 32], START, EASY, 1)],
+        }));
+        let Message::GetHeaders(request) = raw.next() else {
+            panic!()
+        };
+        raw.send(&Message::Headers(Headers {
+            request_id: request.request_id,
+            headers: wrong.headers.clone(),
+        }));
+        assert!(raw.is_closed());
+        wait(|| node.network().connections() == 0);
+    }
+    // Nothing is left for a handshake.
+    let mut raw = Raw::new(TcpStream::connect(address).unwrap());
+    raw.send(&hello(9));
+    raw.is_silent();
+}
+
+/// Header sync hears of time and of ended connections, and a node that starts with a chain says so.
+#[test]
+fn header_sync_hears_of_everything() {
+    let time = Time::new();
+    let node = service(&time, finder(&time, &[], None));
+    let (socket, address) = listener();
+    node.listen(socket).unwrap();
+    let mut first = Raw::connect(address, 1);
+    let mut second = Raw::connect(address, 2);
+    first.catch_up();
+    second.catch_up();
+    settle(&[&node]);
+    // Without an outbound peer for 10 minutes, it asks an inbound one.
+    for _ in 0..10 {
+        time.pass(MINUTE);
+        node.network().tick();
+        settle(&[&node]);
+        if node.with_headers(|h| h.syncs()) == 1 {
+            break;
+        }
+        first.catch_up();
+        second.catch_up();
+        settle(&[&node]);
+    }
+    while !matches!(first.next(), Message::GetHeaders(_)) {}
+    // It leaves without an answer, which ends the sync.
+    drop(first);
+    wait(|| node.with_headers(|h| h.syncs()) == 0);
+
+    // Another genesis block than the headers have.
+    let start = |genesis_id, blocks| {
+        let config = Config {
+            genesis_id,
+            services: 0,
+            agent: String::new(),
+            wants_transactions: true,
+        };
+        let now = Now::read(&time.clock());
+        let mut headers = HeaderSync::new(genesis(), TestRules { min_work: 0 }, hash, now);
+        let chain = Chain::new(hash).grow(blocks, EASY, 1);
+        for header in &chain.headers {
+            headers.add_own(header.clone());
+        }
+        headers.activate(chain.tip()).unwrap();
+        let finder = finder(&time, &[], None);
+        Service::start(config, finder, headers, hash, time.clock())
+    };
+    assert!(start([1; 32], 3).is_err());
+    let node = start(genesis_id(), 3).unwrap();
+    let (socket, address) = listener();
+    node.listen(socket).unwrap();
+    let mut raw = Raw::new(TcpStream::connect(address).unwrap());
+    assert_eq!(raw.shake(1).height, 3);
 }
 
 /// A peer whose headers break a rule is disconnected.

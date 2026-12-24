@@ -12,7 +12,6 @@ use super::frame::{deadline, encode, FrameHeader};
 use super::handshake::{Agreed, Handshake, Side, Step};
 use super::message::{
     AddrEntry, GetBlock, GetBlockTxn, GetHeaders, Headers, Hello, Kind, Malformed, Message,
-    MAX_ANNOUNCEMENT_BYTES,
 };
 use super::session::{CannotSend, Queued, Received, Session};
 use super::Violation;
@@ -239,12 +238,11 @@ impl Connection {
         if let Some(reading) = &mut self.reading {
             reading.length = header.length;
         }
-        // The session has let the first four through only as an answer or a push.
-        let asked = match header.kind() {
-            Some(Kind::Block | Kind::BlockTxn | Kind::CmpctBlock | Kind::Tx) => true,
-            Some(Kind::Headers) => header.length as usize > MAX_ANNOUNCEMENT_BYTES,
-            _ => false,
-        };
+        // The session has let these through only as an answer or a push.
+        let asked = matches!(
+            header.kind(),
+            Some(Kind::Block | Kind::BlockTxn | Kind::CmpctBlock | Kind::Tx)
+        );
         self.uncharged = (!asked).then_some(header.length);
         Ok(())
     }

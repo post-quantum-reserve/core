@@ -36,6 +36,11 @@ pub trait HeaderRules: Send + Sync + 'static {
     /// The work a chain needs before its headers are stored, given the best chain:
     /// `max(MIN_CHAIN_WORK, work(best) − 720 × W(target of best))`, not below 0 (§7.1).
     fn threshold(&self, best: &ChainEnd) -> ChainWork;
+
+    /// The greatest height that a chain from this genesis can have reached at a Unix time, if every
+    /// header needs a target that somebody can mine: `1 + ⌊(time − genesis time) / 120⌋ + 362,880`
+    /// (§7.1).
+    fn height_bound(&self, genesis: &BlockLink, time: u64) -> u64;
 }
 
 /// The end of a chain: all that the rules need to check the header after it.
@@ -120,9 +125,10 @@ pub struct HeaderTree {
     stored: HashMap<Hash32, Stored>,
     best: Chain,
     active: Chain,
-    /// How many headers may still come to lie beside the chains before their number is counted
-    /// again.
-    room: usize,
+    /// Headers on neither chain, those in a sync included.
+    beside: usize,
+    /// How many of them there may be before those in a sync are counted again.
+    limit: usize,
     /// Headers stored so far, whether they are still here or not.
     inserted: u64,
 }
@@ -142,7 +148,8 @@ impl HeaderTree {
             stored: HashMap::from([(id, stored)]),
             best: Chain(vec![id]),
             active: Chain(vec![id]),
-            room: MAX_SIDE_HEADERS,
+            beside: 0,
+            limit: MAX_SIDE_HEADERS,
             inserted: 1,
         }
     }
@@ -238,12 +245,11 @@ impl HeaderTree {
         self.stored.insert(id, stored);
         self.inserted += 1;
         let best = self.stored.get(&self.best()).map(|s| s.work);
-        let beside = if best.is_some_and(|best| rules.outworks(&work, &best)) {
-            follow(&self.stored, &mut self.best, id)
-        } else {
-            1
-        };
-        self.room = self.room.saturating_sub(beside);
+        self.beside += 1;
+        if best.is_some_and(|best| rules.outworks(&work, &best)) {
+            let (_, moved) = follow(&self.stored, &mut self.best, &self.active, id);
+            self.moved(moved);
+        }
         true
     }
 
@@ -252,19 +258,27 @@ impl HeaderTree {
     pub fn activate(&mut self, id: Hash32) -> Option<Vec<Hash32>> {
         self.stored.get(&id)?;
         let before = self.active.0.len();
-        let left = follow(&self.stored, &mut self.active, id);
-        self.room = self.room.saturating_sub(left);
+        let (left, moved) = follow(&self.stored, &mut self.active, &self.best, id);
+        self.moved(moved);
         Some(self.active.0.split_off(before - left)).inspect(|new| self.active.0.extend(new))
     }
 
     /// A sync has ended, so the headers it stored may now count in G21.
     pub fn recount(&mut self) {
-        self.room = 0;
+        self.limit = MAX_SIDE_HEADERS;
+    }
+
+    /// Headers have left the chains or joined them. Those that joined may have been in a sync, which
+    /// raised the limit.
+    fn moved(&mut self, moved: Moved) {
+        self.beside = (self.beside + moved.out).saturating_sub(moved.back);
+        let limit = self.limit.saturating_sub(moved.back);
+        self.limit = limit.max(MAX_SIDE_HEADERS);
     }
 
     /// Whether [`HeaderTree::trim`] has to run before more headers are stored.
     pub fn is_full(&self) -> bool {
-        self.room == 0
+        self.beside >= self.limit
     }
 
     /// Applies G21. `in_sync` are the last stored headers of the syncs in progress.
@@ -318,7 +332,8 @@ impl HeaderTree {
                 }
             }
         }
-        self.room = MAX_SIDE_HEADERS.saturating_sub(side.len());
+        self.beside = side.len() + owned.len();
+        self.limit = MAX_SIDE_HEADERS + owned.len();
     }
 
     fn on_chain(&self, height: u64, id: &Hash32) -> bool {
@@ -391,22 +406,36 @@ impl HeaderTree {
     }
 }
 
-/// Makes `chain` the one that ends in `tip`. Returns how many headers left it. Every stored header
-/// leads back to genesis, which is on every chain.
-fn follow(stored: &HashMap<Hash32, Stored>, chain: &mut Chain, tip: Hash32) -> usize {
+/// Headers that a change of one chain put beside both chains, or took from there.
+struct Moved {
+    out: usize,
+    back: usize,
+}
+
+/// Makes `chain` the one that ends in `tip`. Returns how many headers left it, and what that means
+/// for the headers beside `chain` and `other`. Every stored header leads back to genesis, which is
+/// on every chain.
+fn follow(
+    stored: &HashMap<Hash32, Stored>,
+    chain: &mut Chain,
+    other: &Chain,
+    tip: Hash32,
+) -> (usize, Moved) {
     let mut new = Vec::new();
     let mut id = tip;
-    let mut keep = 0;
+    let (mut keep, mut back) = (0, 0);
     while let Some(s) = stored.get(&id) {
         if chain.has(s.height, &id) {
             keep = s.height as usize + 1;
             break;
         }
+        back += usize::from(!other.has(s.height, &id));
         new.push(id);
         id = s.header.prev_hash;
     }
-    let left = chain.0.len() - keep;
-    chain.0.truncate(keep);
+    let old = chain.0.split_off(keep);
+    let is_beside = |(n, id): &(usize, &Hash32)| !other.has((keep + n) as u64, id);
+    let out = old.iter().enumerate().filter(is_beside).count();
     chain.0.extend(new.into_iter().rev());
-    left
+    (old.len(), Moved { out, back })
 }
