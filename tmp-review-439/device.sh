@@ -30,12 +30,12 @@ open('hashes','w').write(f"official {java(O.cert)}\nattacker {java(A.cert)}\n")
 P
 cat hashes
 echo "SDK $(adb shell getprop ro.build.version.sdk) release $(adb shell getprop ro.build.version.release)"
-for f in [0-9]*.apk; do
+for f in 1-*.apk 2-*.apk 9-*.apk; do
   adb uninstall org.example.sigtest >/dev/null 2>&1 || true
   r=$(adb install "$f" 2>&1 | tr '\r\n' '  ' || true)
   sig=$(adb shell dumpsys package org.example.sigtest | grep -m1 -oE 'signatures:\[[0-9a-f, ]*\]' || true)
   who=$(awk -v s="$sig" 'index(s,$2){print $1}' hashes | tr '\n' ' ')
   c=$("$bt/apksigner" verify --print-certs "$f" 2>/dev/null | grep -oE 'CN=[a-z]+' | tr '\n' ' ' || true)
-  v=$(python3 -I "$here/../tree/scripts/verify_aegis_apk.py" "$f" own.apk | head -1 | cut -c1-90)
+  v=$(python3 -I "$here/../tree/scripts/verify_aegis_apk.py" "$f" own.apk | head -1 | cut -c1-90 || true)
   echo "CASE $f | script: $v | apksigner prints: ${c:-nothing} | installed as: ${who:-not installed} $sig | ${r:0:230}"
 done
