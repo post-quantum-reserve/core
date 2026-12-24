@@ -457,10 +457,11 @@ A limit shared by several peers can itself be a weapon, if hostile peers use it 
 | C21 | Bytes of `tx` answers that did not enter the mempool | 4 MiB burst, then 16 KiB per second | Request no transactions from this peer until the budget refills |
 | C22 | Header syncs with this peer that failed (section 7.1) | 1 per 10 min | Send it no `getheaders` until then |
 | C23 | Answer bytes sent to this peer | 32 MiB burst, then 2 MiB per second | Wait before sending more |
+| C24 | The node's own messages that wait to be sent: requests, announcements, pushes | 256 KiB, each frame counted with 64 bytes on top | Do not send |
 
-C6 and C7 do not count a `block`, `blocktxn`, `cmpctblock`, `headers` or `tx` that answers a request, or a push that the node uses. C10 to C14, C21, C22 and G5 bound those. In C21 a requested transaction counts as 262,144 bytes until it arrives, and an orphan counts until it enters the mempool. A charge made after reading may take a budget below zero, and reading then stops until it is positive again. In G23 only bytes that have arrived count, so holding requests open uses up nothing there. The burst of 64 in C16 lets the largest relayed transaction through.
+C6 and C7 do not count a `block`, `blocktxn`, `cmpctblock`, `headers` or `tx` that answers a request, or a push that the node uses. C10 to C14, C21, C22 and G5 bound those. In C21 a requested transaction counts as 262,144 bytes until it arrives, and an orphan counts until it enters the mempool. A charge made after reading may take a budget below zero, and reading then stops until it is positive again. A frame that is neither an answer nor a push is also charged if it breaks a rule or does not arrive whole. Otherwise a peer could connect again and repeat it for nothing. In G23 only bytes that have arrived count, so holding requests open uses up nothing there. The burst of 64 in C16 lets the largest relayed transaction through.
 
-C18 was 16 in earlier drafts. That stopped honest peers: a syncing peer that asks for 16 blocks one at a time, as C12 allows, reaches it, and the node then read its other messages only between two blocks. An honest peer can have 33 requests open under C10, C12 and C14, and a `ping`, a `getaddr` and three `getblocktxn` on top.
+C18 was 16 in earlier drafts. That stopped honest peers: a syncing peer that asks for 16 blocks one at a time, as C12 allows, reaches it, and the node then read its other messages only between two blocks. Two honest nodes that do this to each other could block each other: each stops reading until it has sent an answer, and neither can send. In a test, no block arrived and both connections ended after 94 s. An honest peer can have 33 requests open under C10, C12 and C14, and a `ping`, a `getaddr` and three `getblocktxn` on top.
 
 C23 also acts on an honest peer that downloads from one node at more than 2 MiB per second. A sync from ten peers over a 100 Mbit/s line stays below that.
 
@@ -497,14 +498,15 @@ C23 also acts on an honest peer that downloads from one node at more than 2 MiB 
 | G27 | Addresses remembered as passed on, for 20 h | 100,000, of which at most 1,000 in one address group | Forget the oldest, first within a group that is over its share |
 | G28 | Block bodies on disk that wait for their parent | 1,023 blocks and 2 GiB. They use no memory | Do not request more. G7 already implies it |
 | G29 | Addresses whose budgets are remembered after they disconnect, for 1 h | 20,000 | Forget the oldest |
+| G30 | Inbound connections in any state, closing ones included | 144 | Refuse |
 
 The parts of G5 keep peers from blocking each other. A slow peer can hold memory for a payload, for as long as C3 allows, but memory for decoding is held only while the node itself works. If both came from one place, slow payloads could fill it and nothing could be decoded any more. G4 can never be full: each of the 123 connections holds at most one frame, and an unfinished handshake at most 1,024 bytes `[computed]`. Requests are served in the order they came, so small frames cannot keep a full block waiting.
 
-A new inbound peer needs a place in G1 only once its handshake is complete, so an unfinished connection never pushes out a peer.
+A new inbound peer needs a place in G1 only once its handshake is complete, so an unfinished connection never pushes out a peer. A connection that has lost its place still holds a socket until the node has stopped working for it, for example reading a block from disk. G30 bounds those too. The node MUST also stop reading data for a peer that has gone. Without both, a few addresses that connect, ask for a block and leave used up all file handles of a test node.
 
-**Implemented:** C1 to C10, C12 to C14, C18, C19, C23, G1 to G5 and G29, in [`crates/node/src/p2p`](../crates/node/src/p2p/mod.rs). The other rows belong to sync, relay and the address table. G22 is not checked yet, because most of what it adds up does not exist.
+**Implemented:** C1 to C10, C12 to C14, C18, C19, C23, C24, G1 to G5, G29 and G30, in [`crates/node/src/p2p`](../crates/node/src/p2p/mod.rs). The other rows belong to sync, relay and the address table. G22 is not checked yet, because most of what it adds up does not exist.
 
-G22 leaves room for the other memory rows at the same time: G4, G5, G8, G15, G17, G20 and G26 add up to 180 MiB, and C15, C17 and C19 to about 54 MiB for 123 peers at 32 bytes per ID, before container overhead `[computed]`. C18 adds at most 39 MiB, if every request is a `getblocktxn` of full length `[computed]`, and G29 under 10 MiB (`crates/node/tests/p2p_memory.rs`).
+G22 leaves room for the other memory rows at the same time: G4, G5, G8, G15, G17, G20 and G26 add up to 180 MiB, and C15, C17 and C19 to about 54 MiB for 123 peers at 32 bytes per ID, before container overhead `[computed]`. C18 adds at most 39 MiB, if every request is a `getblocktxn` of full length, C24 31 MiB `[computed]`, and G29 under 10 MiB (`crates/node/tests/p2p_memory.rs`).
 
 G25 does not count the first copy of a recent block, because new blocks have to spread. Every further copy counts. To tell them apart, a node remembers up to 20,000 pairs of recent block and address, and counts everything once that table is full. An address group is a /16 for IPv4 and a /32 for IPv6, as in section 10.1. The value of G25, about 3 MiB per second on average, is the operator's to change.
 

@@ -52,6 +52,9 @@ impl Source for Zeros {
     }
 }
 
+/// Holds up the handler in a `feefilter` of 888.
+static BUSY: Mutex<()> = Mutex::new(());
+
 struct TestHandler {
     tell: Mutex<mpsc::Sender<Told>>,
     /// The payload of every block it serves.
@@ -80,6 +83,11 @@ impl Handler for TestHandler {
         let verdict = match message {
             Message::FeeFilter(666) => Verdict::Disconnect,
             Message::FeeFilter(777) => panic!("the handler has a bug"),
+            Message::FeeFilter(888) => {
+                self.tell(Told::Addresses(peer, 0, 888));
+                drop(BUSY.lock());
+                Verdict::Keep
+            }
             _ => Verdict::Keep,
         };
         self.tell(Told::Message(peer, message, received));
@@ -571,6 +579,153 @@ fn a_peer_that_does_not_read() {
     a.left(0);
 }
 
+/// The header of the largest frame of a kind, with a wrong checksum.
+fn largest(kind: Kind) -> Vec<u8> {
+    let mut head = GENESIS[..4].to_vec();
+    head.extend(kind.code().to_le_bytes());
+    head.extend((kind.max_payload() as u32).to_le_bytes());
+    head.extend([0; 4]);
+    head
+}
+
+/// G5: memory is reserved for the whole frame once its header is there. A peer that waits for it
+/// loses no time, and only blocks at the tip may use the reserve.
+#[test]
+fn waiting_for_memory() {
+    const MIB: usize = 1 << 20;
+    let a = Node::plain();
+    let (id, _) = small_block();
+    let mut peers = Vec::new();
+    for _ in 0..23 {
+        let raw = Raw::shake(a.address);
+        peers.push((raw, a.connected()));
+    }
+    let mut give = |n: usize, request: &Message, kind| {
+        let (raw, peer) = &mut peers[n];
+        a.network.send(*peer, request).unwrap();
+        assert_eq!(raw.next().kind(), request.kind());
+        raw.0.write_all(&largest(kind)).unwrap();
+        a.moving((n + 1, 0));
+    };
+    (0..21).for_each(|n| give(n, &ask(id), Kind::Block));
+    a.network.set_at_tip(true);
+    let headers = Message::GetHeaders(GetHeaders {
+        request_id: 1,
+        locator: vec![GENESIS],
+        stop_id: [0; 32],
+    });
+    give(21, &headers, Kind::Headers);
+    std::thread::sleep(A_WHILE);
+    assert_eq!(a.network.free_memory()[1], 6 * MIB);
+    give(22, &ask(id), Kind::Block);
+    for _ in 0..2_000 {
+        if a.network.free_memory()[1] == 4 * MIB {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(a.network.free_memory()[1], 4 * MIB);
+
+    // All blocks are late now. The headers have waited all that time and only start.
+    let late = 94 * S + NS;
+    a.at(late);
+    for _ in 0..22 {
+        assert!(matches!(a.next(), Told::Closed(_, why) if why == "ReceiveTime"));
+    }
+    for _ in 0..2_000 {
+        if a.network.free_memory()[1] == 48 * MIB - 288_006 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let own = 38 * S + 789_245_605;
+    a.at(late + own);
+    a.quiet();
+    a.at(late + own + NS);
+    let waited = Told::Closed(peers[21].1, "ReceiveTime".into());
+    assert_eq!(a.next(), waited);
+}
+
+/// The memory for decoding covers the message for as long as the handler has it.
+#[test]
+fn a_busy_handler_holds_memory() {
+    let a = Node::plain();
+    let mut raw = Raw::shake(a.address);
+    let id = a.connected();
+    let busy = BUSY.lock().unwrap();
+    raw.send(&Message::FeeFilter(888));
+    assert_eq!(a.next(), Told::Addresses(id, 0, 888));
+    // 1,024 + 24 × 8 bytes.
+    // The payload is gone by then.
+    assert_eq!(a.network.free_memory()[0], 8 << 20);
+    assert_eq!(a.network.free_memory()[2], (16 << 20) - 1_216);
+    drop(busy);
+}
+
+/// A frame with a wrong checksum counts in C6, also for the next connection of the address.
+#[test]
+fn broken_frames_are_charged() {
+    let a = Node::plain();
+    let mut frame = largest(Kind::Ready);
+    frame[4..6].copy_from_slice(&0x8000u16.to_le_bytes());
+    frame[6..10].copy_from_slice(&65_536u32.to_le_bytes());
+    frame.extend(vec![0; 65_536]);
+    // 16 times 65,536 bytes are the burst of 1 MiB, without the bytes of each `hello`.
+    for _ in 0..16 {
+        let mut raw = Raw::shake(a.address);
+        let id = a.connected();
+        raw.0.write_all(&frame).unwrap();
+        assert_eq!(a.next(), Told::Closed(id, "Violation(Checksum)".into()));
+    }
+    let mut raw = Raw::open(a.address);
+    raw.send(&Message::Hello(hello()));
+    raw.0.set_read_timeout(Some(A_WHILE)).unwrap();
+    assert!(raw.0.read(&mut [0]).is_err());
+}
+
+/// G29: budgets are forgotten an hour after the last connection of an address.
+#[test]
+fn an_address_that_comes_back() {
+    let a = Node::plain();
+    let entry = AddrEntry {
+        last_seen: 0,
+        services: 0,
+        ip: [1, 2, 3, 4].into(),
+        port: 5,
+    };
+    let use_all = |want| {
+        let mut raw = Raw::shake(a.address);
+        let id = a.connected();
+        raw.send(&Message::Addr(vec![entry; 1_000]));
+        assert_eq!(a.next(), Told::Addresses(id, want, 1_000));
+        drop(raw);
+        assert!(matches!(a.next(), Told::Closed(..)));
+        a.left(0);
+    };
+    use_all(1_000);
+    a.at(3_600 * S);
+    use_all(360);
+    // Without the hour, only 360 would be back.
+    a.at(7_200 * S + NS);
+    use_all(1_000);
+}
+
+/// A handler that panics leaves no thread behind that would keep the handler alive.
+#[test]
+fn panics_leave_nothing_behind() {
+    let a = Node::plain();
+    for _ in 0..100 {
+        let mut raw = Raw::shake(a.address);
+        a.connected();
+        raw.send(&Message::FeeFilter(777));
+        assert!(matches!(a.next(), Told::Closed(..)));
+    }
+    let told = a.told;
+    drop(a.network);
+    let end = told.recv_timeout(SOON);
+    assert_eq!(end, Err(mpsc::RecvTimeoutError::Disconnected));
+}
+
 #[test]
 fn outbound_places() {
     let (a, b) = (Node::plain(), Node::plain());
@@ -750,4 +905,83 @@ fn real_time() {
     assert_eq!(raw.next(), Message::Pong(1));
     let time = start.elapsed();
     assert!(time > Duration::from_millis(1_900), "{time:?}");
+}
+
+/// Peers that are pushed out while their answer waits for the disk still use a socket and two
+/// threads, so they need a limit too.
+#[test]
+fn closing_connections_have_a_limit() {
+    static DISK: Mutex<()> = Mutex::new(());
+    static READS: AtomicUsize = AtomicUsize::new(0);
+    struct Slow;
+    impl Source for Slow {
+        fn read_at(&mut self, _: u64, _: &mut [u8]) -> io::Result<()> {
+            drop(DISK.lock());
+            READS.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+    struct Serves;
+    impl Handler for Serves {
+        fn height(&self) -> u64 {
+            0
+        }
+        fn connected(&self, _: Peer<'_>) {}
+        fn message(&self, _: PeerId, _: Message, _: Received) -> Verdict {
+            Verdict::Keep
+        }
+        fn addresses(&self, _: PeerId, _: Vec<AddrEntry>, _: usize) {}
+        fn answer(&self, _: PeerId, _: &Wanted) -> Answer {
+            Answer::Stored {
+                kind: Kind::Block,
+                length: 2_097_152,
+                source: Box::new(Slow),
+            }
+        }
+        fn closed(&self, _: PeerId, _: &Closed) {}
+        fn evict(&self, peers: &[InboundPeer]) -> Option<PeerId> {
+            peers.iter().map(|p| p.id).max()
+        }
+    }
+    let config = Config {
+        genesis_id: GENESIS,
+        services: 0,
+        agent: String::new(),
+        wants_transactions: false,
+    };
+    let clock = Clock::Manual(Arc::default());
+    let network = Network::new(config, Serves, hash, clock).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = network.listen(listener).unwrap();
+    let busy = DISK.lock().unwrap();
+    // One address, 300 connections of three frames, within the burst of C7.
+    let mut peers = Vec::new();
+    for _ in 0..300 {
+        let mut raw = Raw::open(address);
+        for message in [Message::Hello(hello()), Message::Ready, ask([1; 32])] {
+            let frame = encode(&message, magic(&GENESIS)).unwrap();
+            // It fails for one that is refused.
+            let _ = raw.0.write_all(&frame);
+        }
+        peers.push(raw);
+        std::thread::sleep(Duration::from_millis(3));
+    }
+    std::thread::sleep(A_WHILE);
+    let live = network.connections();
+    // G1 and G3 allow 128, and 16 more may be closing (G30).
+    assert!(live <= 144, "{live} live connections");
+
+    // Nobody waits for the blocks any more, so the node reads one part of each, not all 32.
+    drop(peers);
+    std::thread::sleep(A_WHILE);
+    drop(busy);
+    for _ in 0..2_000 {
+        if network.connections() == 0 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(network.connections(), 0);
+    let reads = READS.load(Ordering::SeqCst);
+    assert!(reads < 1_000, "{reads} parts read");
 }

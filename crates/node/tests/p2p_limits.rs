@@ -564,14 +564,14 @@ fn answer_bytes() {
 
 #[test]
 fn own_messages_waiting_to_be_sent() {
-    // A `txinv` with 1,000 IDs is a frame of 32,016 bytes. Eight are 256,128.
+    // A `txinv` with 1,000 IDs is a frame of 32,016 bytes, and each frame counts 64 more.
     let mut c = open();
     let large = Message::TxInv(ids(0, 1_000));
     (0..8).for_each(|_| c.send(&large, s(0)).unwrap());
     assert_eq!(c.send(&large, s(0)), Err(CannotSend::QueueFull));
-    // One more with 182 IDs is 5,840 bytes, and 8 times 22 fill the rest.
-    c.send(&Message::TxInv(ids(0, 182)), s(0)).unwrap();
-    assert_eq!(8 * 32_016 + 5_840 + 8 * 22, MAX_QUEUED_BYTES);
+    // One more with 148 IDs is 4,752 bytes, and 8 times 22 fill the rest.
+    c.send(&Message::TxInv(ids(0, 148)), s(0)).unwrap();
+    assert_eq!(8 * 32_080 + 4_816 + 8 * 86, MAX_QUEUED_BYTES);
     let small = Message::FeeFilter(1);
     (0..8).for_each(|_| c.send(&small, s(0)).unwrap());
     let one_more = c.send(&Message::GetAddr, s(0));

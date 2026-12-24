@@ -17,7 +17,7 @@
 //! - [`network`]: the sockets and threads. A [`network::Handler`] decides what the messages mean.
 //! - [`peers`]: what the choice of peers has to know.
 //!
-//! Implemented limits of document §11: C1 to C10, C12 to C14, C18, C19, C23, G1 to G5 and G29.
+//! Implemented limits of document §11: C1 to C10, C12 to C14, C18, C19, C23, C24, G1 to G5, G29 and G30.
 //! The others belong to sync, relay and the address table.
 
 pub mod budget;

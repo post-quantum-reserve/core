@@ -11,7 +11,8 @@ use super::budget::{Bucket, Budgets};
 use super::frame::{deadline, encode, FrameHeader};
 use super::handshake::{Agreed, Handshake, Side, Step};
 use super::message::{
-    AddrEntry, GetBlock, GetBlockTxn, GetHeaders, Headers, Hello, Malformed, Message,
+    AddrEntry, GetBlock, GetBlockTxn, GetHeaders, Headers, Hello, Kind, Malformed, Message,
+    MAX_ANNOUNCEMENT_BYTES,
 };
 use super::session::{CannotSend, Queued, Received, Session};
 use super::Violation;
@@ -26,8 +27,11 @@ pub const HANDSHAKE_TIME: Duration = Duration::from_secs(30);
 /// Requests of a peer that wait for an answer (C18). An honest peer never has as many: C10, C12 and
 /// C14 allow it 33, and a `ping`, a `getaddr` and three `getblocktxn` can come on top.
 pub const MAX_WAITING: usize = 40;
-/// Answer bytes of one connection held in memory (C19), and the same for this node's own messages.
+/// Answer bytes of one connection held in memory (C19), and the same for this node's own messages
+/// (C24).
 pub const MAX_QUEUED_BYTES: usize = 262_144;
+/// What a queued frame counts in addition to its bytes, for the memory around it.
+const PER_QUEUED: usize = 64;
 /// Answer bytes sent to a peer: burst, and bytes per 10 seconds (C23).
 const ANSWERED_BYTES: (u64, u64) = (32 << 20, 20 << 20);
 /// A `ping` goes out after this long without a frame.
@@ -142,6 +146,8 @@ struct Own {
     frame: Vec<u8>,
 }
 
+const _: () = assert!(std::mem::size_of::<Own>() <= PER_QUEUED);
+
 /// The state of one connection.
 #[derive(Debug)]
 pub struct Connection {
@@ -149,6 +155,8 @@ pub struct Connection {
     opened: Duration,
     budgets: Arc<Mutex<Budgets>>,
     reading: Option<Moving>,
+    /// Length of the frame being read, if it is no answer or push and has not been charged.
+    uncharged: Option<u32>,
     /// Since when the node, not the peer, has been the one that takes time.
     own_work: Option<Duration>,
     last_frame: Duration,
@@ -181,6 +189,7 @@ impl Connection {
             opened: now,
             budgets,
             reading: None,
+            uncharged: None,
             own_work: None,
             last_frame: now,
             queue: VecDeque::new(),
@@ -230,6 +239,13 @@ impl Connection {
         if let Some(reading) = &mut self.reading {
             reading.length = header.length;
         }
+        // The session has let the first four through only as an answer or a push.
+        let asked = match header.kind() {
+            Some(Kind::Block | Kind::BlockTxn | Kind::CmpctBlock | Kind::Tx) => true,
+            Some(Kind::Headers) => header.length as usize > MAX_ANNOUNCEMENT_BYTES,
+            _ => false,
+        };
+        self.uncharged = (!asked).then_some(header.length);
         Ok(())
     }
 
@@ -268,6 +284,14 @@ impl Connection {
         self.pause(now);
     }
 
+    /// The frame broke a rule or did not arrive whole, and the connection ends. It is charged all
+    /// the same, or a peer could connect again and repeat it for nothing.
+    pub fn frame_failed(&mut self, now: Duration) {
+        if let Some(length) = self.uncharged {
+            self.charge(length, now);
+        }
+    }
+
     /// The node is done with the frame.
     pub fn finish(&mut self, now: Duration) {
         self.resume(now);
@@ -275,6 +299,7 @@ impl Connection {
 
     /// Charges a frame that nobody asked for, or whose content was of no use (C6, C7).
     pub fn charge(&mut self, payload: u32, now: Duration) {
+        self.uncharged = None;
         self.with_budgets(|b| b.charge(payload, now));
     }
 
@@ -310,6 +335,7 @@ impl Connection {
         if matches!(received, Received::Unasked | Received::Ignore) {
             self.charge(header.length, now);
         }
+        self.uncharged = None;
         if received == Received::Ignore {
             return Ok(Event::Nothing);
         }
@@ -369,7 +395,8 @@ impl Connection {
             return Err(CannotSend::NotAllowed);
         }
         let frame = encode(message, self.magic).map_err(|_| CannotSend::NotAllowed)?;
-        if !self.queue.is_empty() && self.queued_bytes + frame.len() > MAX_QUEUED_BYTES {
+        if !self.queue.is_empty() && self.queued_bytes + frame.len() + PER_QUEUED > MAX_QUEUED_BYTES
+        {
             return Err(CannotSend::QueueFull);
         }
         let queued = session.queue(message, now)?;
@@ -382,7 +409,7 @@ impl Connection {
     pub fn next(&mut self, now: Duration) -> Next {
         if let Some(own) = self.queue.pop_front() {
             let frame = own.frame;
-            self.queued_bytes -= frame.len();
+            self.queued_bytes -= frame.len() + PER_QUEUED;
             if let (Some(queued), Phase::Open(session)) = (own.queued, &mut self.phase) {
                 session.sent(queued, now);
             }
@@ -498,7 +525,7 @@ impl Connection {
     }
 
     fn push(&mut self, queued: Option<Queued>, is_ping: bool, frame: Vec<u8>) {
-        self.queued_bytes += frame.len();
+        self.queued_bytes += frame.len() + PER_QUEUED;
         self.queue.push_back(Own {
             queued,
             is_ping,

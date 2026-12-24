@@ -39,6 +39,10 @@ pub const MAX_HANDSHAKES: usize = 16;
 /// A large answer is read and sent in parts of this size (C19).
 pub const PART_BYTES: usize = 65_536;
 
+/// Inbound connections in any state, those that are closing included (G30). Above it, new ones are
+/// refused.
+pub const MAX_INBOUND_LIVE: usize = MAX_INBOUND + 2 * MAX_HANDSHAKES;
+
 const TICK: Duration = Duration::from_secs(1);
 
 /// `SHA3-256(tag ‖ data)`.
@@ -207,8 +211,8 @@ struct Standing {
 }
 
 // Every lock here guards plain values that are whole between statements, so one that a panic
-// poisoned is still good. Order: the state of a link or the table, never both, then a standing or
-// a budget.
+// poisoned is still good. Order: a memory pool,
+// then the state of a link or the table, never both, then a standing or a budget.
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -254,7 +258,7 @@ impl<H: Handler> Network<H> {
         let address = listener.local_addr()?;
         lock(&self.shared.table).listeners.push(address);
         let shared = self.shared.clone();
-        spawn("p2p accept", move || accept(&shared, &listener))?;
+        spawn("p2p accept", move || accept(shared, listener))?;
         Ok(address)
     }
 
@@ -399,7 +403,8 @@ fn keep_time<H: Handler>(shared: &Weak<Shared<H>>) {
     }
 }
 
-fn accept<H: Handler>(shared: &Arc<Shared<H>>, listener: &TcpListener) {
+/// Drops the listener before `shared`, so once the handler is gone nothing listens any more.
+fn accept<H: Handler>(shared: Arc<Shared<H>>, listener: TcpListener) {
     loop {
         let accepted = listener.accept();
         if lock(&shared.table).stopping {
@@ -420,6 +425,17 @@ impl<H: Handler> Drop for CloseOnDrop<'_, H> {
     fn drop(&mut self) {
         // If there is a reason already, that one stays.
         self.0.close(self.1, Closed::Failure);
+    }
+}
+
+/// Waits for the writer, also when the reader panics. Otherwise the writer could miss that the
+/// connection has closed.
+struct JoinOnDrop(Option<thread::JoinHandle<()>>);
+
+impl Drop for JoinOnDrop {
+    fn drop(&mut self) {
+        // It only fails if the thread panicked, and then the connection is over as well.
+        let _ = self.0.take().map(thread::JoinHandle::join);
     }
 }
 
@@ -504,6 +520,10 @@ impl<H: Handler> Shared<H> {
             if table.stopping {
                 return;
             }
+            let live = table.links.values().filter(|l| l.outbound.is_none());
+            if live.count() >= MAX_INBOUND_LIVE {
+                return table.ledger.disconnect(address.ip(), now);
+            }
             table.links.insert(link.id, link.clone());
             crowded_handshake(&table.links)
         };
@@ -561,14 +581,12 @@ impl<H: Handler> Shared<H> {
         });
         match writer {
             Ok(writer) => {
-                {
-                    let _failed = CloseOnDrop(self, link);
-                    if let Err(why) = self.read(link) {
-                        self.close(link, why);
-                    }
+                // Dropped after `_failed`, also when the handler panics.
+                let _writer = JoinOnDrop(Some(writer));
+                let _failed = CloseOnDrop(self, link);
+                if let Err(why) = self.read(link) {
+                    self.close(link, why);
                 }
-                // It only fails if the thread panicked, and then the connection is over as well.
-                let _ = writer.join();
             }
             Err(e) => self.close(link, Closed::Io(e)),
         }
@@ -597,7 +615,11 @@ impl<H: Handler> Shared<H> {
         let mut socket = link.socket.get().ok_or(Closed::Here)?;
         loop {
             self.wait_to_read(link)?;
-            self.read_frame(link, &mut socket)?;
+            if let Err(why) = self.read_frame(link, &mut socket) {
+                let now = self.clock.now();
+                lock(&link.state).connection.frame_failed(now);
+                return Err(why);
+            }
         }
     }
 
@@ -822,7 +844,7 @@ impl<H: Handler> Shared<H> {
                 if u64::from(length) > kind.max_payload() as u64 {
                     return Err(Closed::Failure);
                 }
-                return self.write_stored(kind, length, source, start, socket);
+                return self.write_stored(link, kind, length, source, start, socket);
             }
             Answer::Missing => match wanted {
                 Wanted::Block(id) | Wanted::Compact(id) => {
@@ -848,6 +870,7 @@ impl<H: Handler> Shared<H> {
 
     fn write_stored(
         &self,
+        link: &Link,
         kind: Kind,
         length: u32,
         mut source: Box<dyn Source>,
@@ -861,6 +884,10 @@ impl<H: Handler> Shared<H> {
                 let left = u64::from(length) - offset;
                 let size = (buffer.len() as u64).min(left);
                 let part = buffer.get_mut(..size as usize).ok_or(Closed::Failure)?;
+                // The peer may be gone before the first byte is sent.
+                if link.is_closed() {
+                    return Err(Closed::Here);
+                }
                 source.read_at(offset, part).map_err(|_| Closed::Failure)?;
                 each(part)?;
                 offset += size;
