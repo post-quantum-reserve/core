@@ -4,12 +4,12 @@
 mod support;
 
 use core_types::codec::{
-    Amount, BaseTx, BoundedVec, Burn, BurnAmount, CodecError, OutPoint, SchemeId, SighashPreimage,
-    Spend, SpendDigests, Spendable, Transaction, TxIn, TxOut, Wire, MAX_SUPPLY_ATOMS,
+    BaseTx, Burn, BurnAmount, CodecError, OutPoint, SchemeId, SighashPreimage, Spend, SpendDigests,
+    Transaction, TxIn, TxOut, Wire, MAX_SUPPLY_ATOMS,
 };
 use crypto_diff::slh_dsa::{sha2_128s, shake_128s};
 use sha3::{Digest, Sha3_256};
-use support::{hex, test_wallet, vectors};
+use support::{hex, list, spendable, test_wallet, vectors};
 use wallet::file::{from_hex, Wallet};
 use wallet::keys::{Branch, KeyPath};
 use wallet::request::{ChangeClaim, Outcome, Refusal, SigningRequest, Source, MAX_CHANGE_INDEX};
@@ -31,17 +31,6 @@ fn sample() -> SigningRequest {
     let request = SigningRequest::decode(&bytes).unwrap();
     assert_eq!(request.encode(), bytes);
     request
-}
-
-fn spendable(atoms: u64, locking_digest: [u8; 32]) -> Spendable {
-    Spendable {
-        amount: Amount::new(atoms).unwrap(),
-        locking_digest,
-    }
-}
-
-fn list<T, const LO: usize, const HI: usize>(items: Vec<T>) -> BoundedVec<T, LO, HI> {
-    BoundedVec::new(items).unwrap()
 }
 
 /// A request with one input of the wallet's first key for each amount.

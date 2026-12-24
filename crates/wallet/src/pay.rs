@@ -1,0 +1,138 @@
+//! Chooses coins for a payment and writes the signing request.
+
+use crate::file::Wallet;
+use crate::keys::Branch;
+use crate::request::{ChangeClaim, SigningRequest, Source, MAX_CHANGE_INDEX};
+use crate::scan::{Coin, Found};
+use crate::text::{coins_text, Address};
+use core_types::codec::{Amount, BoundedVec, SchemeId, Spend, Spendable, TxIn, TxOut};
+use std::fmt;
+
+/// Most coins in one payment. Each input weighs 7,930, and a block has room for 264 of them.
+pub const MAX_COINS: usize = 250;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PayError {
+    WrongNetwork,
+    /// The amount is 0 or more than all coins.
+    BadAmount,
+    /// The coins that can be spent in the next block hold only this much.
+    NotEnough {
+        spendable_atoms: u64,
+    },
+    /// The [`MAX_COINS`] largest coins hold only this much.
+    TooManyCoins {
+        payable_atoms: u64,
+    },
+    /// All change keys are used, so the wallet needs a new seed.
+    NoChangeKey,
+}
+
+impl fmt::Display for PayError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PayError::WrongNetwork => f.write_str("the address is for another network"),
+            PayError::BadAmount => f.write_str("this amount cannot be paid"),
+            PayError::NotEnough { spendable_atoms } => {
+                write!(f, "only {} can be spent now", coins_text(*spendable_atoms))
+            }
+            PayError::TooManyCoins { payable_atoms } => write!(
+                f,
+                "one payment can hold {MAX_COINS} coins, which are at most {} here; \
+                 pay yourself first to join them",
+                coins_text(*payable_atoms)
+            ),
+            PayError::NoChangeKey => f.write_str("all change keys are used; make a new wallet"),
+        }
+    }
+}
+
+impl std::error::Error for PayError {}
+
+/// A request that pays `atoms` to `to` from the largest coins, which needs the fewest signatures.
+/// The rest goes to a change key of `scheme` that was never used.
+///
+/// The transaction is valid from the next block on and not before, so that a miner cannot replace
+/// the tip to take its fee.
+pub fn pay(
+    wallet: &Wallet,
+    found: &Found,
+    to: &Address,
+    atoms: u64,
+    fee: u64,
+    scheme: SchemeId,
+) -> Result<SigningRequest, PayError> {
+    if to.network != wallet.network {
+        return Err(PayError::WrongNetwork);
+    }
+    let payment = Amount::new(atoms).map_err(|_| PayError::BadAmount)?;
+    let needed = atoms.checked_add(fee).ok_or(PayError::BadAmount)?;
+    let next_height = found.height.saturating_add(1);
+
+    let mut coins: Vec<&Coin> = found.coins.iter().collect();
+    coins.retain(|coin| coin.spendable_at(next_height));
+    let value = |coins: &[&Coin]| {
+        let atoms = coins.iter().map(|coin| coin.output.amount.get());
+        atoms.fold(0, u64::saturating_add)
+    };
+    let spendable_atoms = value(&coins);
+    // Stable, so of equal coins the oldest go first.
+    coins.sort_by_key(|coin| std::cmp::Reverse(coin.output.amount.get()));
+    let mut chosen = 0;
+    while value(&coins[..chosen]) < needed {
+        if chosen == coins.len() {
+            return Err(PayError::NotEnough { spendable_atoms });
+        }
+        if chosen == MAX_COINS {
+            let payable_atoms = value(&coins[..chosen]);
+            return Err(PayError::TooManyCoins { payable_atoms });
+        }
+        chosen += 1;
+    }
+    let coins = &coins[..chosen];
+
+    let mut outputs = vec![Spendable {
+        amount: payment,
+        locking_digest: to.locking_digest,
+    }];
+    let mut change = Vec::new();
+    if let Ok(amount) = Amount::new(value(coins) - needed) {
+        let path = found.unused.next(scheme, Branch::Change);
+        if path.index > MAX_CHANGE_INDEX {
+            return Err(PayError::NoChangeKey);
+        }
+        let locking_digest = wallet.key(&path).locking_digest();
+        // The digests are random, so their order does not say which output is the change.
+        let vout = u32::from(to.locking_digest < locking_digest);
+        outputs.insert(
+            vout as usize,
+            Spendable {
+                amount,
+                locking_digest,
+            },
+        );
+        change.push(ChangeClaim { vout, path });
+    }
+
+    let inputs = coins.iter().map(|coin| TxIn {
+        prevout: coin.at,
+        min_input_age_blocks: 0,
+    });
+    let sources = coins.iter().map(|coin| Source {
+        spent: coin.output,
+        path: coin.path,
+    });
+    // The lists have 1 to `MAX_COINS` inputs and 1 or 2 outputs, so they always fit.
+    let bad = |_| PayError::BadAmount;
+    Ok(SigningRequest {
+        genesis_id: wallet.genesis_id,
+        spend: Spend {
+            min_spend_height: next_height,
+            inputs: BoundedVec::new(inputs.collect()).map_err(bad)?,
+            outputs: BoundedVec::new(outputs.into_iter().map(TxOut::Spendable).collect())
+                .map_err(bad)?,
+        },
+        sources: BoundedVec::new(sources.collect()).map_err(bad)?,
+        change: BoundedVec::new(change).map_err(bad)?,
+    })
+}

@@ -1,7 +1,8 @@
 //! The vectors that `scripts/wallet_reference.py` wrote.
 #![allow(dead_code)] // No test file uses all of this.
 
-use core_types::codec::Wire;
+use core_types::codec::{Amount, BoundedVec, Spendable, Wire};
+use core_types::Hash32;
 use wallet::file::{from_hex, Wallet};
 use wallet::keys::{KeyPath, Network, Seed};
 
@@ -34,5 +35,25 @@ pub fn test_wallet() -> Wallet {
         network: Network::Testnet,
         genesis_id: hex(vectors("genesis")[0][0]),
         seed: Seed::from_bytes(&std::array::from_fn(|i| i as u8)),
+    }
+}
+
+/// A regtest wallet for a chain that starts with `genesis_id`.
+pub fn regtest_wallet(genesis_id: Hash32) -> Wallet {
+    Wallet {
+        network: Network::Regtest,
+        genesis_id,
+        seed: Seed::from_bytes(&[6; 32]),
+    }
+}
+
+pub fn list<T, const LO: usize, const HI: usize>(items: Vec<T>) -> BoundedVec<T, LO, HI> {
+    BoundedVec::new(items).unwrap()
+}
+
+pub fn spendable(atoms: u64, locking_digest: Hash32) -> Spendable {
+    Spendable {
+        amount: Amount::new(atoms).unwrap(),
+        locking_digest,
     }
 }

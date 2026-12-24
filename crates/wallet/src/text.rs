@@ -145,3 +145,27 @@ pub fn seed_from_text(text: &str) -> Result<(Network, Seed), TextError> {
     let (network, seed) = decode(text, seed_prefix)?;
     Ok((network, Seed::from_bytes(&seed)))
 }
+
+const ATOMS_PER_COIN: u64 = 100_000_000;
+
+/// An amount in whole coins with all eight decimals.
+pub fn coins_text(atoms: u64) -> String {
+    let (coins, rest) = (atoms / ATOMS_PER_COIN, atoms % ATOMS_PER_COIN);
+    format!("{coins}.{rest:08} PQR")
+}
+
+/// Reads an amount in coins, such as `12` or `0.005`, and returns it in atoms. It takes digits and
+/// one point only, so that nobody can read a comma or a space in two ways.
+pub fn atoms_from_text(text: &str) -> Option<u64> {
+    let (coins, rest) = text.split_once('.').unwrap_or((text, "0"));
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(coins) || !digits(rest) || rest.len() > 8 {
+        return None;
+    }
+    let rest: u64 = format!("{rest:0<8}").parse().ok()?;
+    coins
+        .parse::<u64>()
+        .ok()?
+        .checked_mul(ATOMS_PER_COIN)?
+        .checked_add(rest)
+}

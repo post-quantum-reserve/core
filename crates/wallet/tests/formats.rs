@@ -5,7 +5,7 @@ mod support;
 use bech32::{Bech32, Bech32m, Hrp};
 use support::{hex, network, path, vectors};
 use wallet::keys::{Network, Seed};
-use wallet::text::{seed_from_text, seed_to_text, Address, TextError};
+use wallet::text::{atoms_from_text, coins_text, seed_from_text, seed_to_text, Address, TextError};
 
 #[test]
 fn keys_and_addresses_match_the_reference() {
@@ -172,4 +172,41 @@ fn an_address_of_another_network_is_refused() {
         Address::parse_for(Network::Regtest, testnet),
         Err(TextError::WrongNetwork)
     );
+}
+
+#[test]
+fn amounts_have_one_reading() {
+    for (text, atoms) in [
+        ("1", 100_000_000),
+        ("0.00000001", 1),
+        ("0.5", 50_000_000),
+        ("010.10", 1_010_000_000),
+        ("21000000", 2_100_000_000_000_000),
+        ("0", 0),
+        ("184467440737.09551615", u64::MAX),
+    ] {
+        assert_eq!(atoms_from_text(text), Some(atoms), "{text}");
+    }
+    for text in [
+        "",
+        ".",
+        "1.",
+        ".5",
+        "1,5",
+        "1.5.0",
+        "1 000",
+        " 1",
+        "+1",
+        "-1",
+        "1e3",
+        "1_0",
+        "٣",
+        "0.000000001",
+        "184467440737.09551616",
+        "18446744073709551616",
+    ] {
+        assert_eq!(atoms_from_text(text), None, "{text}");
+    }
+    assert_eq!(coins_text(1_050_000_007), "10.50000007 PQR");
+    assert_eq!(coins_text(99), "0.00000099 PQR");
 }

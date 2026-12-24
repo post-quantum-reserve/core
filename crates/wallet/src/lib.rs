@@ -11,7 +11,9 @@
 pub mod cli;
 pub mod file;
 pub mod keys;
+pub mod pay;
 pub mod request;
+pub mod scan;
 pub mod text;
 
 use core_types::Hash32;

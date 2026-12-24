@@ -93,4 +93,12 @@ Making 80 keys took about 8 seconds on one core of our cloud test machine.
 
 If a wallet broke this rule, a full search still finds every coin that a signer called change. It tries the indexes 0 to 9,999 on the change branch for both schemes, which would take about half an hour at that speed. A wallet that has used them all needs a new seed.
 
-`pqr-wallet` cannot search the chain yet, and `pqr-wallet address` prints any index it is asked for. Both change with the node's interface for wallets.
+The search is in [`scan.rs`](../crates/wallet/src/scan.rs). It keeps nothing between two runs, so using a wallet and restoring it are the same. No program uses it yet, because that needs the node's interface for wallets. Until then `pqr-wallet address` prints any index it is asked for.
+
+## 6. Payments
+
+A wallet that knows its coins builds a signing request like this ([`pay.rs`](../crates/wallet/src/pay.rs)):
+
+- **Coins.** The largest first, because each input needs a signature of 7,856 bytes, and at most 250. A mined coin waits for 720 blocks. The rest goes to the first unused change key.
+- **Order of outputs.** Sorted by locking digest, so that the order does not show which one is the change.
+- **`min_spend_height`** is the height of the next block. If a payment could also go into an earlier block, a miner could gain by replacing the tip to take its fee.
