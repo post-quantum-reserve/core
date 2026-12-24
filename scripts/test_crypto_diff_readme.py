@@ -118,8 +118,12 @@ class CryptoDiffReadmeTest(unittest.TestCase):
     def test_u256_pairs(self):
         source = read("tests/u256_oracle.rs")
         random = int(re.search(r"const RANDOM_PAIRS: usize = ([\d_]+);", source)[1].replace("_", ""))
-        # Two 256-bit values of four limbs, each limb one of three edge values.
-        self.says(f"all {3 ** (2 * 4):,} pairs of values whose limbs are 0, 1 or `u64::MAX`, "
+        # Two 256-bit values of four limbs, each limb one of the edge values.
+        self.assertIn("const EDGES: [u64; 3] = [0, 1, u64::MAX];", source)
+        pairs = 3 ** (2 * 4)
+        loops = re.search(r"for i in 0\.\.(\d+) \{\s*for j in 0\.\.(\d+) \{", source)
+        self.assertEqual(int(loops[1]) * int(loops[2]), pairs)
+        self.says(f"all {pairs:,} pairs of values whose limbs are 0, 1 or `u64::MAX`, "
                   f"then {random:,} fixed-seed pairs")
 
 
