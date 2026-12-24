@@ -20,14 +20,14 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 
 echo "=== Translating core-types ==="
-# Charon follows calls, so everything that these three use is translated too. `--start-from` cannot
-# name a method of `U256`, so all of u256.rs is translated.
+# Charon follows calls, so everything that these three use is translated too. `--start-from` takes a
+# method of a type by its path, as for `div_rem`. The form `{core_types::u256::U256}::div_rem` fails.
 (
   cd "$here/../../crates/core-types"
   CARGO_TARGET_DIR="$tmp/target" charon cargo --preset=aeneas \
     --start-from core_types::merkle::domain_merkle_root \
     --start-from '{impl core_types::codec::Wire for core_types::codec::BlockHeader}::read' \
-    --start-from core_types::u256 \
+    --start-from core_types::u256::U256::div_rem \
     --dest-file "$tmp/generated.llbc" -- --locked
 )
 aeneas -backend lean "$tmp/generated.llbc" -dest "$tmp/out"

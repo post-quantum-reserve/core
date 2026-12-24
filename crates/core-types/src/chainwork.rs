@@ -35,7 +35,7 @@ pub fn block_work(target: &U256) -> Option<U256> {
 ///
 /// The spec requires at least 320 bits. A block adds at most `W(1) = 2^255`, so overflowing this
 /// accumulator would take at least `2^129` blocks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub struct ChainWork(pub [u64; 6]);
 
 impl ChainWork {

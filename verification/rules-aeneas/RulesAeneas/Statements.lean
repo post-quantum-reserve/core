@@ -8,7 +8,8 @@ What is proved about the translated Rust, and the definitions the statements nee
 Read this file to know what the proofs say. `Generated.lean` is the translation of the Rust,
 `WireCodec.CodecSpec` and `DomainMerkle.DomainMerkleSpec` are the locked rules. Every statement
 starts with "the function returns `ok`", so it also says that the Rust never panics, never
-overflows and always finishes.
+overflows and always finishes. Running out of memory is left out: a translated `Vec` can hold more
+than a real one.
 -/
 
 open Aeneas Aeneas.Std Result
