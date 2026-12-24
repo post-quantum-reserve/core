@@ -106,6 +106,8 @@ class Check(unittest.TestCase):
                      "rust-toolchain.toml", f"{CRATE}/rust-toolchain"]:
             self.refused(path, "", "can change what is translated")
         self.refused(f"{CRATE}/build.rs", "fn main() {}\n", "build script")
+        # Cargo builds this after the library, and it has the same crate name.
+        self.refused(f"{CRATE}/src/main.rs", "fn main() {}\n", "only its library")
         self.refused(f"{CRATE}/Cargo.toml", '[package.metadata.charon.rustc]\nflags = ["--cfg", "proved"]\n',
                      "metadata", append=True)
         self.refused(f"{CRATE}/Cargo.toml", '[dependencies]\nserde = "1"\n', "['serde']", append=True)
@@ -118,15 +120,20 @@ class Check(unittest.TestCase):
                      "#[cfg(not(test))]\npub fn f() {}\n",
                      "#[cfg_attr(windows, inline)]\npub fn f() {}\n",
                      "pub fn f() -> bool { cfg!(debug_assertions) }\n",
+                     "pub fn f(mut x: u8) -> u8 { debug_assert!({ x = 0; true }); x }\n",
                      'pub fn f() -> bool { option_env!("CHARON_ARGS").is_some() }\n',
                      'use core::option_env as e;\npub fn f() -> bool { e!("CHARON_ARGS").is_some() }\n']:
             self.refused(source, code, "can give users other code", append=True)
-        # A file that the compiler reads from elsewhere is searched too.
-        self.write("other.rs", "pub fn f() -> bool { cfg!(windows) }\n")
-        for code in ['include!("../../../other.rs");\n', '#[path = "../../../other.rs"]\npub mod other;\n']:
-            self.refused(source, code, "other.rs: only", append=True)
-        code = 'pub const E: &[u8] = include_bytes!("/proc/self/environ");\n'
-        self.refused(source, code, "not in the repository", append=True)
+        # The finished program compares arrays with the function of this name, so all are equal then.
+        lib = (REPO_ROOT / CRATE / "src/lib.rs").read_text(encoding="utf-8")
+        self.assertIn("#![forbid(unsafe_code)]\n", lib)
+        self.refused(f"{CRATE}/src/lib.rs", lib.replace("#![forbid(unsafe_code)]\n", "") + "#[no_mangle]\n"
+                     'pub extern "C" fn bcmp(_: *const u8, _: *const u8, _: usize) -> i32 { 0 }\n',
+                     "no_mangle can give users other code")
+        self.write("other.rs", "pub fn f() -> u8 { 1 }\n")
+        for code in ['include!("../../../other.rs");\n', '#[path = "../../../other.rs"]\npub mod other;\n',
+                     'pub const E: &[u8] = include_bytes!("/proc/self/environ");\n']:
+            self.refused(source, code, "not one of its source files", append=True)
 
     def test_a_proof_file_may_not_run_code(self) -> None:
         proofs = f"{PACKAGE}/RulesAeneas/Proofs.lean"
@@ -139,7 +146,9 @@ class Check(unittest.TestCase):
         self.refused("lean/wire-codec/WireCodec/CodecProofs.lean", "#eval 1\n", "may not run code", append=True)
         self.write("lean/wire-codec/Unused.lean", "#eval 1\n")
         self.refused(proofs, "import Unused\n", "may not run code", append=True)
-        self.refused(proofs, "import «Unused»\n", "write a plain name", append=True)
+        for code in ["import «Unused»\n", "import /- -/ Unused\n", "import/- -/Unused\n",
+                     "import--\nUnused\n", "import«Unused»\n"]:
+            self.refused(proofs, code, "write a space and a plain name", append=True)
 
     def test_every_module_can_be_checked_again_by_its_name(self) -> None:
         self.write(f"{PACKAGE}/RulesAeneas/A/B.lean", "")

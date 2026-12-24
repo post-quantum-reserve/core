@@ -23,9 +23,9 @@ Read [`RulesAeneas/RustSpec.lean`](./RulesAeneas/RustSpec.lean) for exactly what
 - `Axioms.lean` checks that each statement is a condition applied to the translated function, that its theorem proves exactly that, and that `Refutations.lean` has a wrong function that fails the same condition. It refuses any `sorry` or axiom in the package.
 - `leanchecker` then gives every module of this repository that the proofs use to Lean's kernel again, one at a time. That includes the ones under `lean/`, because a proof file can run code that adds a theorem without a valid proof.
 - `check.sh` first refuses what could make the job prove something else, because none of these files is locked:
-  - Code that depends on who compiles it: a `.cargo` folder or toolchain file that would apply to the crate, and in `core-types` a build script, a dependency, `package.metadata`, `env!`, `option_env!` and every `cfg` except `#[cfg(test)]` and `#[cfg(kani)]`.
+  - Code that depends on who compiles it: a `.cargo` folder or toolchain file that would apply to the crate, and in `core-types` anything but the library (a program, a build script, a dependency, `package.metadata`), a source file outside `src`, `env!`, `option_env!`, `debug_assert!`, and every `cfg` except `#[cfg(test)]` and `#[cfg(kani)]`. It also refuses `unsafe` and `#[no_mangle]`, because a function named `bcmp` would replace the comparison of arrays in the finished program.
   - Words in a proof file that run code while it is built, such as `run_cmd`, `#eval`, `initialize` and `elab`. Such code could also change the tools or the build output. This is a list of words, not a sandbox, so reviewers should still ask why a proof needs a new `macro`.
-  - A locked file that imports an unlocked one other than `Generated.lean`, and file names that `leanchecker` cannot tell apart.
+  - A locked file that imports an unlocked one other than `Generated.lean`, an `import` that is not followed by a space and a plain name, and file names that `leanchecker` cannot tell apart.
 
   [`test_rules_aeneas_check.py`](../../scripts/test_rules_aeneas_check.py) plants each of these and expects a refusal.
 
@@ -52,6 +52,7 @@ After any change to the translated Rust, including comments that move lines, run
 - "No panic" leaves out running out of memory. A `Vec` in the translation can hold more than a real one, which `domain_merkle_root` would reach only above 2^57 leaves.
 - Charon reads the code with the nightly compiler pinned in `install.sh`, as a debug build. Gate G3 tests it, and users build it, with stable Rust. The proofs trust that both give the code the same meaning. The vector tests run on stable Rust in debug and release and cover part of that gap.
 - The proofs trust Charon, Aeneas, the compilers, and Aeneas's Lean models of the standard library: integers with `checked_sub` and the other checked operations, slices, `Vec`, `split_at`, `copy_from_slice`, `chunks_exact`, `leading_zeros`, the byte conversions, ranges and the iterators over them, `?` on a `Result`, and the default comparisons.
+- The proofs are about `core-types` alone. Unsafe code in another crate of the node could still replace or overwrite parts of it.
 - It does not admit this code to consensus use (`ARCHITECTURE.md` §8(a)).
 
 Kani checks most of the same functions without Charon, Aeneas or Lean: `div_step_is_exact`, `header_read_takes_each_field_from_its_bytes` and `domain_root_is_the_padded_tree`, the last for one to four leaves.

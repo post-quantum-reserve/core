@@ -40,12 +40,15 @@ for folder in crate, crate.parent, root:
             refuse(f"{folder / name} can change what is translated")
 metadata = subprocess.run(["cargo", "metadata", "--no-deps", "--locked", "--format-version=1"],
                           cwd=crate, check=True, stdout=subprocess.PIPE).stdout
-package = next(p for p in json.loads(metadata)["packages"] if p["name"] == "core-types")
-extra = [t["src_path"] for t in package["targets"] if "custom-build" in t["kind"]]
+package = next(p for p in json.loads(metadata)["packages"]
+               if (crate / "Cargo.toml").samefile(p["manifest_path"]))
+# Cargo builds a program too, such as src/main.rs, and Charon would then keep that instead of the library.
+extra = [t["src_path"] for t in package["targets"] if t["kind"][0] not in ("test", "bench", "example")
+         and not (t["kind"] == ["lib"] and (crate / "src" / "lib.rs").samefile(t["src_path"]))]
 extra += [d["name"] for d in package["dependencies"] if d["kind"] != "dev"]
 extra += ["package.metadata"] if package["metadata"] else []
 if extra:
-    refuse(f"core-types may not have a build script, dependencies or metadata: {extra}")
+    refuse(f"core-types may have only its library, with no build script, dependencies or metadata: {extra}")
 
 # Code that runs while a proof file is built could change the compiled statements or the tools. No
 # proof needs it, so refuse the usual words for it, also in comments, to keep this simple. Only an
@@ -77,9 +80,13 @@ while todo:
     found = runs_code.search(text)
     if found and not locked(path) and path != generated:
         refuse(f"{path} may not run code while it is built, so do not use this word: {found[0]}")
+    # Lean also reads import/- -/Module and import«Module», so allow only a space and a plain name.
+    odd = re.search(r"\bimport\b(?![\s.])\S*", text)
+    if odd and not locked(path):
+        refuse(f"{path}: write a space and a plain name after import, not {odd[0]}")
     for module in re.findall(r"\bimport\s+(?:all\s+)?(\S+)", text):
-        if re.search(r"«|/-|--", module):
-            refuse(f"{path}: write a plain name after import, not {module}")
+        if not re.fullmatch(r"[\w.]+", module):
+            refuse(f"{path}: write a space and a plain name after import, not {module}")
         for file in (f / (module.replace(".", "/") + ".lean") for f in folders):
             if file.is_file():
                 todo.append(file)
@@ -104,8 +111,14 @@ echo "=== Translating core-types ==="
     --start-from core_types::u256::U256::div_rem \
     --dest-file "$tmp/generated.llbc" -- --locked
 )
-# The source can also ask how it is compiled, so refuse that in every file that the compiler read. A
-# file from outside the repository, such as /proc/self/environ, can tell it the same.
+# The source can also ask how it is compiled, so refuse that in every file that the compiler read.
+# debug_assert! is code that a release build leaves out. Another file, such as /proc/self/environ or
+# .git/HEAD, can tell the source the same. And a #[no_mangle] function named bcmp replaces the one
+# that compares arrays in the finished program, which no translation shows.
+if [ -n "$(find "$here/../.." -name .lake -prune -o -name $'*\n*' -print -quit)" ]; then
+  echo "error: a file name with a line break hides a file from this check" >&2
+  exit 1
+fi
 python3 -I - "$here/../.." "$tmp/target" <<'PY'
 import re, sys
 from pathlib import Path
@@ -116,10 +129,12 @@ files = {name for deps in target.rglob("core_types-*.d")
 if "crates/core-types/src/lib.rs" not in files:
     sys.exit("error: cannot tell which source files were translated")
 for name in sorted(files):
-    if not (root / name).resolve().is_relative_to(root):
-        sys.exit(f"error: core-types may not read {name}, which is not in the repository")
+    if (not re.fullmatch(r"crates/core-types/src/(\w+/)*\w+\.rs", name, re.ASCII)
+            or (root / name).resolve() != root / name):
+        sys.exit(f"error: core-types may not read {name}, which is not one of its source files")
     text = re.sub(r"#\[cfg\((?:test|kani)\)\]", "", (root / name).read_text(encoding="utf-8"))
-    if found := re.search(r"\b(?:cfg\w*|env|option_env)\b", text):
+    if found := re.search(r"\b(?:cfg\w*|env|option_env|debug_assert\w*|unsafe|no_mangle|export_name"
+                          r"|link_section|(?:global_)?asm)\b", text):
         sys.exit(f"error: {name}: only #[cfg(test)] and #[cfg(kani)] are allowed here, because"
                  f" {found[0]} can give users other code than the code that is proved")
 PY
