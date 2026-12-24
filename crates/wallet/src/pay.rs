@@ -6,6 +6,7 @@ use crate::request::{ChangeClaim, SigningRequest, Source, MAX_CHANGE_INDEX};
 use crate::scan::{Coin, Found};
 use crate::text::{coins_text, Address};
 use core_types::codec::{Amount, BoundedVec, SchemeId, Spend, Spendable, TxIn, TxOut};
+use std::cmp::Reverse;
 use std::fmt;
 
 /// Most coins in one payment. With more, its 7,930 bytes for each input add up to more than the
@@ -25,6 +26,8 @@ pub enum PayError {
     TooManyCoins {
         payable_atoms: u64,
     },
+    /// The payment to replace spends a coin that cannot be spent now.
+    CannotReplace,
     /// All change keys are used, so the wallet needs a new seed.
     NoChangeKey,
 }
@@ -43,6 +46,10 @@ impl fmt::Display for PayError {
                  pay yourself first to join them",
                 coins_text(*payable_atoms)
             ),
+            PayError::CannotReplace => f.write_str(
+                "not every coin of the old payment can be spent now, so a new one could pay twice; \
+                 submit the old one again, or try this after the next block",
+            ),
             PayError::NoChangeKey => f.write_str("all change keys are used; make a new wallet"),
         }
     }
@@ -55,6 +62,11 @@ impl std::error::Error for PayError {}
 ///
 /// The transaction is valid from the next block on and not before, so that a miner cannot replace
 /// the tip to take its fee.
+///
+/// `instead_of` is an older payment that must not go through as well. The new one spends all of its
+/// coins, because two transactions that spend the same coin cannot both be in the chain. One of the
+/// coins would be enough for that, but not after the next replacement: it could take the others, and
+/// then this first payment and the last one have no coin in common.
 pub fn pay(
     wallet: &Wallet,
     found: &Found,
@@ -62,6 +74,7 @@ pub fn pay(
     atoms: u64,
     fee: u64,
     scheme: SchemeId,
+    instead_of: Option<&Spend>,
 ) -> Result<SigningRequest, PayError> {
     if to.network != wallet.network {
         return Err(PayError::WrongNetwork);
@@ -72,6 +85,12 @@ pub fn pay(
 
     let mut coins: Vec<&Coin> = found.coins.iter().collect();
     coins.retain(|coin| coin.spendable_at(next_height));
+    let old = instead_of.map_or(&[][..], |old| old.inputs.as_slice());
+    let is_old = |coin: &Coin| old.iter().any(|input| input.prevout == coin.at);
+    let mut chosen = coins.iter().filter(|coin| is_old(coin)).count();
+    if chosen < old.len() {
+        return Err(PayError::CannotReplace);
+    }
     let value = |coins: &[&Coin]| {
         let atoms = coins.iter().map(|coin| coin.output.amount.get());
         atoms.fold(0, u64::saturating_add)
@@ -81,14 +100,13 @@ pub fn pay(
         return Err(PayError::NotEnough { spendable_atoms });
     }
     // Stable, so of equal coins the oldest go first.
-    coins.sort_by_key(|coin| std::cmp::Reverse(coin.output.amount.get()));
-    let mut chosen = 0;
+    coins.sort_by_key(|coin| (!is_old(coin), Reverse(coin.output.amount.get())));
     while value(&coins[..chosen]) < needed {
-        if chosen == MAX_COINS {
-            let payable_atoms = value(&coins[..chosen]);
-            return Err(PayError::TooManyCoins { payable_atoms });
-        }
         chosen += 1;
+    }
+    if chosen > MAX_COINS {
+        let payable_atoms = value(&coins[..MAX_COINS]);
+        return Err(PayError::TooManyCoins { payable_atoms });
     }
     let coins = &coins[..chosen];
 

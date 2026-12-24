@@ -1,0 +1,386 @@
+//! The commands against a node of the local test network, through its real server: a restore on a
+//! clean machine finds every coin (item T6 of the testnet work list), and a payment arrives.
+
+use core_types::codec::{Block, Wire};
+use core_types::u256::U256;
+use core_types::Hash32;
+use devnet::genesis::{genesis_block, GENESIS_ID};
+use devnet::rules::{regtest, StandInSpending};
+use node::chain::ChainStore;
+use node::fs::DirFs;
+use node::index::MemoryIndex;
+use node::rules::{signature_valid, Rules};
+use node_rpc::client::call;
+use node_rpc::hex::Hex;
+use node_rpc::jsonrpc::{result, Params, RpcError, Service};
+use node_rpc::mining::solve;
+use node_rpc::server::Server;
+use node_rpc::service::Node;
+use serde::Deserialize;
+use serde_json::value::RawValue;
+use serde_json::{json, Value};
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use wallet::file::to_hex;
+use wallet::text::{coins_text, Address};
+
+/// A directory for the test, removed at the end.
+struct Dir(PathBuf);
+
+impl Dir {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("pqr-restore-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        Dir(dir)
+    }
+
+    fn file(&self, name: &str) -> String {
+        self.0.join(name).to_str().unwrap().to_owned()
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+type TestNode = Node<DirFs, MemoryIndex, Rules<StandInSpending>>;
+
+/// What a method answers instead of the truth: a result, or an error code and message.
+type Fault = (&'static str, Result<Value, (i32, &'static str)>);
+
+/// A node with these faults.
+struct Faulty(Arc<TestNode>, Vec<Fault>);
+
+impl Service for Faulty {
+    fn call(&self, method: &str, params: Params<'_>) -> Result<Box<RawValue>, RpcError> {
+        match self.1.iter().find(|(name, _)| *name == method) {
+            Some((_, Ok(answer))) => result(answer),
+            Some((_, Err((code, message)))) => Err(RpcError::new(*code, *message)),
+            None => self.0.call(method, params),
+        }
+    }
+}
+
+const REFUSES: Fault = (
+    "sendtransaction",
+    Err((RpcError::TRANSACTION_REFUSED, "not today")),
+);
+
+/// Serves on a free port until the test ends.
+fn serve<S: Service + Send + 'static>(service: Arc<S>) -> SocketAddr {
+    let server = Server::bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+    let address = server.address().unwrap();
+    std::thread::spawn(move || server.serve(service));
+    address
+}
+
+fn new_node(dir: &Path) -> TestNode {
+    std::fs::create_dir(dir).unwrap();
+    let fs = DirFs::open(dir).unwrap();
+    let (index, rules) = (MemoryIndex::default(), regtest(signature_valid));
+    let genesis = genesis_block().unwrap();
+    let store = ChainStore::open(fs, 1 << 24, index, rules, GENESIS_ID, &genesis).unwrap();
+    Node::new("regtest", GENESIS_ID, store, || 1_798_070_400)
+}
+
+#[derive(Deserialize)]
+struct Template {
+    reward_atoms: u64,
+    target: Hex<Hash32>,
+    block: Hex<Vec<u8>>,
+}
+
+/// Mines one block and returns its reward.
+fn mine(node: SocketAddr, payee: Hash32) -> u64 {
+    let payee = json!({ "locking_digest": Hex(payee) });
+    let mut template: Template = call(node, "getblocktemplate", payee).unwrap();
+    let target = U256::from_be_bytes(&template.target.0);
+    assert!(solve(&mut template.block.0, &target, 10_000));
+    let block = json!({ "block": template.block });
+    let submitted: Value = call(node, "submitblock", block).unwrap();
+    assert_eq!(submitted["status"], "active");
+    template.reward_atoms
+}
+
+type Run = fn(&[String], &mut dyn std::io::BufRead, &mut dyn std::io::Write) -> Result<(), String>;
+
+fn run(program: Run, args: &[&str], input: &str) -> Result<String, String> {
+    let args: Vec<String> = args.iter().map(|&arg| arg.to_owned()).collect();
+    let mut output = Vec::new();
+    program(&args, &mut input.as_bytes(), &mut output)?;
+    Ok(String::from_utf8(output).unwrap())
+}
+
+const STRANGER: Hash32 = [0x33; 32];
+
+#[test]
+fn a_restored_wallet_finds_its_coins_and_pays() {
+    let dir = Dir::new();
+    let service = Arc::new(new_node(&dir.0.join("node")));
+    let refusing = serve(Arc::new(Faulty(service.clone(), vec![REFUSES])));
+    let node = serve(service.clone());
+    let offline = |args: &[&str], input: &str| run(wallet::cli::run, args, input).unwrap();
+    let at = |node: SocketAddr, args: &[&str], input: &str| {
+        let port = node.port().to_string();
+        let args = [args, &["--port", &port]].concat();
+        run(wallet_online::run, &args, input)
+    };
+    let online = |args: &[&str]| at(node, args, "").unwrap();
+    let genesis = to_hex(&GENESIS_ID);
+    let (lost, restored, other) = (dir.file("lost"), dir.file("restored"), dir.file("other"));
+    for wallet in [&lost, &other] {
+        let network = ["--network", "regtest", "--genesis", &genesis];
+        offline(&[&["new", wallet][..], &network].concat(), "");
+    }
+    let address = |wallet: &str, options: &[&str]| -> String {
+        let args = [&["address", wallet], options].concat();
+        offline(&args, "").trim().to_owned()
+    };
+
+    // Coins on every branch of every scheme, at the ends of what is searched. Index 38 comes
+    // before 19, without which it is out of reach.
+    let mut coins = Vec::new();
+    for options in [
+        &["--index", "38", "--scheme", "sha2"][..],
+        &["--index", "19", "--scheme", "sha2"],
+        &["--index", "0", "--scheme", "sha2"],
+        &["--index", "19", "--scheme", "sha2", "--change"],
+        &["--index", "0"],
+        &["--index", "1", "--change"],
+    ] {
+        let to: Address = address(&lost, options).parse().unwrap();
+        coins.push(mine(node, to.locking_digest));
+    }
+    // Further than the usual search goes.
+    let far = address(&other, &["--index", "20", "--scheme", "sha2"]);
+    let far = mine(node, far.parse::<Address>().unwrap().locking_digest);
+    // The coins of the blocks 1 to 4 can be spent in block 724.
+    for _ in 8..=723 {
+        mine(node, STRANGER);
+    }
+
+    // A clean machine knows the recovery text, the genesis ID and the node, and nothing else.
+    let text = offline(&["backup", &lost], "");
+    std::fs::remove_file(&lost).unwrap();
+    offline(&["restore", &restored, "--genesis", &genesis], &text);
+    let balance = |height: u32, [ready, mined, coming]: [&[u64]; 3]| {
+        let total = |coins: &[u64]| {
+            let atoms = coins_text(coins.iter().sum());
+            format!("{atoms} in {} coin(s)", coins.len())
+        };
+        format!(
+            "Height   {height}\nReady    {}\nMined    {}, less than 720 blocks ago\n\
+             Coming   {}, in the next block\n",
+            total(ready),
+            total(mined),
+            total(coming)
+        )
+    };
+    assert_eq!(
+        online(&["balance", &restored]),
+        balance(723, [&coins[..4], &coins[4..], &[]])
+    );
+
+    let to = address(&other, &[]);
+    let (first, second) = (dir.file("first"), dir.file("second"));
+    let (never, last) = (dir.file("never"), dir.file("last"));
+    let send = |node, amount: &str, options: &[&str]| {
+        let payment = ["send", &restored, &to, amount, "--fee", "0.00000007"];
+        at(node, &[&payment[..], options].concat(), "yes\n")
+    };
+    let sent = send(node, "10.5", &["--out", &first]).unwrap();
+    // It spends the two largest coins, which are the oldest ones.
+    let change = coins[0] + coins[1] - 1_050_000_007;
+    for line in [
+        format!("Pays     10.50000000 PQR to {to}"),
+        format!(
+            "Change   {} back to this wallet, shake change key 2",
+            coins_text(change)
+        ),
+        "Leaves   10.50000007 PQR in total, with 1 payment(s)".into(),
+        "Type yes to sign: Signed.".into(),
+    ] {
+        assert!(sent.lines().any(|l| l == line), "{line}\n{sent}");
+    }
+    let text = std::fs::read_to_string(&first).unwrap();
+    let transaction = json!({ "transaction": text.trim() });
+    let known: Value = call(node, "sendtransaction", transaction).unwrap();
+    let id = known["txid"].as_str().unwrap();
+    let waiting = sent.lines().last().unwrap();
+    assert_eq!(waiting, format!("Waiting for the next block: {id}"));
+    // Submitting it again is harmless.
+    assert_eq!(online(&["submit", &first]).trim(), waiting);
+
+    // The next payment leaves out the coins that the first one spends, so it is no replacement.
+    let replace = ["--out", &never, "--instead-of", &first];
+    let error = send(node, "9", &replace).unwrap_err();
+    assert!(error.contains("a new one could pay twice"), "{error}");
+
+    // This one never gets to the node. The wallet says how to pay anew without paying twice.
+    let error = send(refusing, "9", &["--out", &never]).unwrap_err();
+    for part in [
+        "refuses the payment, which is in no block: not today",
+        &format!("still in {never} and can go through at any time"),
+        &format!("--instead-of {never},"),
+    ] {
+        assert!(error.contains(part), "{error}");
+    }
+    // Faults of the node are not refusals, and nothing it says is taken for a proof.
+    let other_id = json!({ "txid": to_hex(&STRANGER), "fee_atoms": 7 });
+    let damaged = json!({ "id": to_hex(&GENESIS_ID), "block": "00" });
+    for (faults, reason) in [
+        (
+            vec![("sendtransaction", Err((RpcError::INTERNAL, "disk full")))],
+            "disk full (code -32603)",
+        ),
+        (
+            vec![("sendtransaction", Ok(other_id))],
+            "the node answered for another payment",
+        ),
+        (
+            vec![REFUSES, ("getchaininfo", Ok(json!({ "height": 724 })))],
+            "the node does not give block 724",
+        ),
+        (
+            vec![REFUSES, ("getblock", Ok(damaged))],
+            "block 0 from the node is damaged",
+        ),
+    ] {
+        let node = serve(Arc::new(Faulty(service.clone(), faults)));
+        let error = at(node, &["submit", &never], "").unwrap_err();
+        assert!(error.starts_with(reason), "{error}");
+        assert!(error.contains(&format!("still in {never}")), "{error}");
+    }
+
+    let damaged = json!({ "transactions": ["00"] });
+    let faults = vec![("getpending", Ok(damaged))];
+    let error = at(
+        serve(Arc::new(Faulty(service, faults))),
+        &["balance", &restored],
+        "",
+    );
+    assert!(error.unwrap_err().contains("a waiting transaction"));
+
+    let replace = ["--out", &second, "--instead-of", &never];
+    let sent = send(node, "11", &replace).unwrap();
+    let waiting = sent.lines().last().unwrap();
+    let second_id = waiting
+        .strip_prefix("Waiting for the next block: ")
+        .unwrap();
+    let changes = [change, coins[2] + coins[3] - 1_100_000_007];
+    assert_eq!(
+        online(&["balance", &restored]),
+        balance(723, [&[], &coins[4..], &changes])
+    );
+
+    mine(node, STRANGER);
+    assert_eq!(
+        online(&["balance", &other, "--gap", "21"]),
+        balance(724, [&[1_050_000_000, 1_100_000_000], &[far], &[]])
+    );
+    // The node refuses a payment that is in a block. For the wallet it is paid.
+    for _ in 0..2 {
+        let paid = format!("Paid in block 724: {id}\n");
+        assert_eq!(online(&["submit", &first]), paid);
+        mine(node, STRANGER);
+    }
+    // This one lost its coins to its replacement, so the payee has been paid.
+    let error = at(node, &["submit", &never], "").unwrap_err();
+    assert!(error.starts_with("Not paid: "), "{error}");
+    let by =
+        format!("Block 724 contains another payment that spent a coin of this one: {second_id}\n");
+    let advice = "If both were meant to pay the same thing, for example because one was sent \
+                  instead of the other, the other one has paid it, so do not pay anew. Otherwise you \
+                  can pay anew";
+    for part in [&by, advice] {
+        assert!(error.contains(part), "{error}");
+    }
+
+    // Without an answer the wallet cannot know, so it says so and warns.
+    let error = run(wallet_online::run, &["submit", &never, "--port", "1"], "").unwrap_err();
+    for part in ["the node cannot be used", "Submit that file again."] {
+        assert!(error.contains(part), "{error}");
+    }
+
+    // All coins but one PQR, also the far one, without a fee and without a question.
+    let all = coins_text(1_050_000_000 + 1_100_000_000 + far - 100_000_000);
+    let all = all.trim_end_matches(" PQR");
+    let to = address(&restored, &["--index", "2"]);
+    let options = ["--out", &last, "--gap", "21", "--scheme", "sha2", "--yes"];
+    let sent = online(&[&["send", &other, &to, all][..], &options].concat());
+    let change = "Change   1.00000000 PQR back to this wallet, sha2 change key 0";
+    assert!(sent.lines().any(|l| l == change), "{sent}");
+    let next = online(&["receive", &other, "--scheme", "sha2"]);
+    assert_eq!(next.trim(), address(&other, &["--scheme", "sha2"]));
+    let next = online(&["receive", &other]);
+    assert_eq!(next.trim(), address(&other, &["--index", "1"]));
+}
+
+#[test]
+fn wrong_arguments_are_refused() {
+    let dir = Dir(std::env::temp_dir().join(format!("pqr-online-{}", std::process::id())));
+    std::fs::create_dir(&dir.0).unwrap();
+    let wallet = dir.file("wallet");
+    let new = ["new", &wallet, "--network", "regtest", "--genesis"];
+    let genesis = to_hex(&GENESIS_ID);
+    run(wallet::cli::run, &[&new[..], &[&genesis]].concat(), "").unwrap();
+    let damaged = dir.file("damaged");
+    std::fs::write(&damaged, "00ff\n").unwrap();
+    // A transaction that pays a miner is not a payment.
+    let mined = dir.file("mined");
+    let genesis = Block::decode(&genesis_block().unwrap()).unwrap();
+    std::fs::write(&mined, to_hex(&genesis.txs.as_slice()[0].encode())).unwrap();
+    let regtest = "rpqr1qqenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxvenxlfpl3f";
+    let testnet = "tpqr1qqnpsdkxj7lshxm6knc3hx6p4prjghnahghgtxqvc26a640cdcls6f5ccdn";
+    for (args, error) in [
+        (&[][..], "pqr-wallet-online"),
+        (&["spend"], "no command spend"),
+        (&["balance", &wallet, "--port", "65536"], "--port needs"),
+        // Nothing listens on port 1.
+        (
+            &["balance", &wallet, "--port", "1"],
+            "the node cannot be used",
+        ),
+        (&["balance"], "exactly: the wallet file"),
+        (&["balance", &wallet, "--gap", "19"], "--gap needs"),
+        (&["send", &wallet, regtest, "1"], "--out is missing"),
+        (
+            &["send", &wallet, regtest, "--out", "x"],
+            "exactly: the wallet file, the address",
+        ),
+        (
+            &["send", &wallet, regtest, "1,5", "--out", "x"],
+            "1,5 is not an amount",
+        ),
+        (
+            &["send", &wallet, regtest, "1", "--out", "x", "--fee", "-1"],
+            "-1 is not an amount",
+        ),
+        (
+            &["send", &wallet, testnet, "1", "--out", "x"],
+            "it belongs to another network",
+        ),
+        (&["submit", &wallet], "not hexadecimal"),
+        (&["submit", &damaged], "is not a payment"),
+        (&["submit", &mined], "is not a payment"),
+        (
+            &[
+                "send",
+                &wallet,
+                regtest,
+                "1",
+                "--out",
+                "x",
+                "--instead-of",
+                &damaged,
+            ],
+            "is not a payment",
+        ),
+    ] {
+        let refusal = run(wallet_online::run, args, "").unwrap_err();
+        assert!(refusal.contains(error), "{args:?}: {refusal}");
+    }
+}

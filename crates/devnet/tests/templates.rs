@@ -223,6 +223,12 @@ fn a_full_block_takes_no_more() {
         assert!(node.send(&spend(part, 5, 1, Twist::default())));
     }
     let params = |tx: &Transaction| json!({ "transaction": encode(&tx.encode()) });
+    let error = |part| {
+        let tx = spend(part, 5, 1, Twist::default());
+        node.try_call("sendtransaction", params(&tx)).unwrap_err().1
+    };
+    assert_eq!(error(&coins[200..202]), "the next block is full");
+    assert_eq!(error(&coins[200..201]), "it is not valid in the next block");
     let one_more = spend(&coins[263..264], 5, 1, Twist::default());
     // 263 × 7,930 + 2 × (90 + 471) + 671 is 2,086,... : there is room for one more input.
     assert!(node.send(&one_more));
@@ -379,6 +385,12 @@ fn a_local_failure_is_no_verdict() {
     assert_eq!(node.submit(&block), "active");
     let last = [encode(&last.encode())];
     assert_eq!(twice("getpending", json!({}))["transactions"], json!(last));
+    // Sending is the first call after this one.
+    let (block, _) = node.mine(&owner());
+    assert_eq!(node.submit(&block), "active");
+    let tx = encode(&spend(&[coin(2)], 3, 1, Twist::default()).encode());
+    let sent = twice("sendtransaction", json!({ "transaction": tx }));
+    assert_eq!(sent["fee_atoms"], 3);
 }
 
 /// Whichever method is called first after a new tip, the waiting payments are checked again.
@@ -452,4 +464,25 @@ fn a_waiting_payment_is_checked_once_per_tip() {
         1,
         Twist::default()
     )));
+}
+
+/// No call makes the node forget what the waiting payments spend.
+#[test]
+fn a_waiting_payment_keeps_its_coin() {
+    let node = TestNode::new("keeps");
+    let block = &node.grow(&owner(), 720)[0];
+    let coin = created(&Block::decode(block).unwrap().txs.as_slice()[0])[0];
+    let [paid, double] = [1, 2].map(|fee| spend(&[coin], fee, 1, Twist::default()));
+    assert!(node.send(&paid));
+    let paid = json!({ "transaction": encode(&paid.encode()) });
+    let payee = json!({ "locking_digest": encode(&owner()) });
+    for (method, params) in [
+        ("sendtransaction", paid),
+        ("getblocktemplate", payee),
+        ("getpending", json!({})),
+        ("getchaininfo", json!({})),
+    ] {
+        node.call(method, params);
+        assert!(!node.send(&double), "{method}");
+    }
 }
