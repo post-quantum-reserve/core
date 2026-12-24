@@ -15,13 +15,16 @@
 //! - [`budget`] and [`memory`]: what peers share.
 //! - [`connection`]: one connection as a state machine, without a socket or a clock.
 //! - [`network`]: the sockets and threads. A [`network::Handler`] decides what the messages mean.
-//! - [`peers`]: what the choice of peers has to know.
+//! - [`finder`] and [`table`]: which peers to connect to, and their addresses. They use no socket
+//!   and no clock.
+//! - [`peers`]: the types that both sides share.
 //!
-//! Implemented limits of document §11: C1 to C10, C12 to C14, C18, C19, C23, C24, G1 to G5, G29 and G31.
-//! The others belong to sync, relay and the address table.
+//! Implemented limits of document §11: C1 to C10, C12 to C14, C18, C19, C23, C24, G1 to G5,
+//! G20, G27 and G29 to G31. The others belong to sync and relay.
 
 pub mod budget;
 pub mod connection;
+pub mod finder;
 pub mod frame;
 pub mod handshake;
 pub mod memory;
@@ -29,6 +32,7 @@ pub mod message;
 pub mod network;
 pub mod peers;
 pub mod session;
+pub mod table;
 
 use message::Malformed;
 use std::fmt;
