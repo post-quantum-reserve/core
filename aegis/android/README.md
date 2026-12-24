@@ -177,7 +177,7 @@ The [release gate](../../.github/workflows/aegis-release-gate.yml) answers one q
 | --- | --- |
 | Build | the two builds differ, or the signed copy is anything but that build plus a signature ([make-candidate.sh](make-candidate.sh)) |
 | Reach | permissions, entry points, Android classes or native functions differ in any line from the reviewed [apk-surface.txt](apk-surface.txt) ([aegis_apk_surface.py](../../scripts/aegis_apk_surface.py)). Contacts, SMS, microphone, location, accessibility, web views and code loading are refused even if someone adds them to the list |
-| Network | the app sends one packet before the owner sets a server, or one packet anywhere else afterwards ([network-test](network-test/drive.py), on an emulator). The run ends by pointing the app at another server, to show that the counter would have noticed |
+| Network | the app sends one packet before the owner sets a server, or one packet anywhere else afterwards, or looks up any name ([network-test](network-test/drive.py), on an emulator). The run ends by pointing the app at another address and then at another name, to show that both would have been noticed |
 | Known flaws | OSV-Scanner knows a flaw in a library inside the app, or malware in a build tool. Flaws in build tools are listed, not failed |
 | MobSF, CodeQL | either has a finding that is not in the table below. MobSF runs in a container without a network |
 

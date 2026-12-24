@@ -5,16 +5,20 @@
 
 The app under test is the release APK itself. A rule in the emulator's kernel
 counts the packets of the app's user id: those to the test Electrum server in
-one counter, everything else (DNS, any other address, the phone itself) in
-another. Nothing is blocked, so the app behaves as on a phone.
+one counter, those to any other address (the phone itself too) in another.
+Android looks names up for an app in a system process, so those packets are not
+the app's; its lookups are read from the resolver's own log instead. Nothing is
+blocked, so the app behaves as on a phone.
 
 1. Before a server is set, the app is opened, an account is enrolled and the
-   screens are visited. No packet at all may leave.
+   screens are visited. No packet or name lookup at all may happen.
 2. The owner sets the test server. The app must sync from it (or the run shows
    nothing), and the screens are visited again, a boot is announced and the app
-   is left in the background. No packet may go anywhere else.
-3. The alarm is tested: the owner changes the server to another name. The
-   second counter must now move, or the test could not have seen a leak.
+   is left in the background. No packet may go anywhere else, and no name may
+   be looked up (the test server is a number).
+3. The alarms are tested: the owner tries another address, then another name.
+   The second counter and the lookup log must each move, or the test could not
+   have seen a leak.
 
 Needs a disposable emulator with root (`adb root`); it sets the screen PIN.
 """
@@ -156,7 +160,7 @@ def home() -> None:
     find("Aegis")
 
 
-def visit() -> list[str]:
+def visit(counter: "Counter") -> list[str]:
     """Open every screen of the home page; the ones that opened."""
     seen = []
     for name in SCREENS:
@@ -172,6 +176,7 @@ def visit() -> list[str]:
             fill(0, "cHNidP8BAHUCAAAAASaBcTce3")
             press("Check")
         seen.append(name)
+        counter.lookups()
         say(f"visited {name}")
     return seen
 
@@ -183,12 +188,20 @@ class Counter:
     """Counts the packets of one user id, IPv4 and IPv6, without blocking any."""
 
     def __init__(self, uid: int, port: int):
+        self.uid = uid
+        self.asked: set[str] = set()
         for t in ("iptables", "ip6tables"):
             sh(f"{t} -w -N aegis")
             if t == "iptables":
                 sh(f"{t} -w -A aegis -d {HOST} -p tcp --dport {port} -j RETURN")
             sh(f"{t} -w -A aegis -j RETURN")
             sh(f"{t} -w -I OUTPUT 1 -m owner --uid-owner {uid} -j aegis")
+
+    def lookups(self) -> int:
+        """Name lookups so far. The log keeps only the newest ones, so call this often."""
+        log = sh("dumpsys dnsresolver")
+        self.asked |= {line.strip() for line in log.splitlines() if re.search(rf"\buid={self.uid}\b", line)}
+        return len(self.asked)
 
     def read(self) -> tuple[int, int]:
         """(packets to the test server, packets to anywhere else)."""
@@ -245,39 +258,47 @@ def run(apk: Path) -> dict:
     fill(1, "regtest")
     press("Save (needs unlock)")
     unlock("on regtest")
-    screens = visit()
+    screens = visit(counter)
     to_server, elsewhere = counter.read()
-    steps.append({"step": "no server set", "screens": screens, "to_server": to_server, "elsewhere": elsewhere})
+    steps.append({"step": "no server set", "screens": screens, "to_server": to_server, "elsewhere": elsewhere,
+                  "name_lookups": counter.lookups()})
     say(f"no server set: {steps[-1]}")
-    if to_server or elsewhere:
-        raise Failed(f"packets left before a server was set: {steps[-1]}")
+    if to_server or elsewhere or counter.asked:
+        raise Failed(f"packets left before a server was set: {steps[-1]} {counter.asked}")
 
     set_server(f"tcp://{HOST}:{server.port}")
     press("Use it anyway")
     tip = len(server.state["headers"]) - 1
     unlock(f"Tip {tip}, synced", 120)
-    screens = visit()
+    screens = visit(counter)
     sh(f"am broadcast -a android.intent.action.BOOT_COMPLETED -n {PACKAGE}/.HoldReceiver")
     sh("input keyevent KEYCODE_HOME")
     time.sleep(BACKGROUND_S)
     to_server, elsewhere = counter.read()
     steps.append({"step": "server set", "screens": screens, "to_server": to_server, "elsewhere": elsewhere,
-                  "requests": server.requests})
+                  "name_lookups": counter.lookups(), "requests": server.requests})
     say(f"server set: {steps[-1]}")
     if not to_server or not server.requests:
         raise Failed("the app never used the test server, so this run shows nothing")
-    if elsewhere:
-        raise Failed(f"packets went to other places than the owner's server: {steps[-1]}")
+    if elsewhere or counter.asked:
+        raise Failed(f"the app contacted more than the owner's server: {steps[-1]} {counter.asked}")
 
-    set_server("ssl://alarm-test.invalid:50002")
+    set_server(f"tcp://{HOST}:{server.port + 1}")
     end = time.time() + 60
     while time.time() < end and not elsewhere:
         time.sleep(3)
         elsewhere = counter.read()[1]
-    steps.append({"step": "alarm test", "elsewhere": elsewhere})
+    set_server("ssl://alarm-test.invalid:50002")
+    end = time.time() + 60
+    while time.time() < end and not counter.lookups():
+        time.sleep(3)
+    steps.append({"step": "alarm test", "elsewhere": elsewhere, "name_lookups": counter.lookups()})
     say(f"alarm test: {steps[-1]}")
     if not elsewhere:
-        raise Failed("the counters did not see a connection to another server, so they prove nothing")
+        raise Failed("the counters did not see a connection to another address, so they prove nothing")
+    if not counter.asked:
+        print(sh("dumpsys dnsresolver"))
+        raise Failed("the log did not show a name lookup, so its silence proves nothing")
     return {"steps": steps}
 
 
@@ -296,6 +317,7 @@ def main(argv: list[str]) -> int:
     except (Failed, subprocess.TimeoutExpired) as e:
         r["open"] = {"network run": str(e)}
         say(f"FAILED: {e}")
+    out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(r, indent=2) + "\n")
     return 0 if r["passed"] else 1
 
