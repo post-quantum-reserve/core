@@ -4,6 +4,8 @@
 //! Status: prototype, and no part of consensus. A [`Violation`] is a reason to disconnect a
 //! peer, never a reason to call a block or transaction invalid.
 //!
+//! [`finder`] and [`table`] choose the peers and keep their addresses.
+//!
 //! Nothing here opens a socket, reads a clock or keeps a memory budget. The caller:
 //!
 //! 1. reads [`frame::HEADER_BYTES`] and passes them to [`frame::FrameHeader::parse`];
@@ -15,12 +17,15 @@
 //! 5. passes the message to the handshake or the session.
 //!
 //! The limits of document §11 that need a clock, a budget or a view of all peers are not here
-//! yet: C3, C4, C6 to C8, C11, C13, C15 to C23 and all of the G table.
+//! yet: C3, C4, C6 to C8, C11, C13, C15 to C23 and the G table except G2, G20, G27 and G30.
 
+pub mod finder;
 pub mod frame;
 pub mod handshake;
 pub mod message;
+pub mod peers;
 pub mod session;
+pub mod table;
 
 use message::Malformed;
 use std::fmt;
