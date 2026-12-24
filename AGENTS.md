@@ -102,7 +102,7 @@ Maintainers do not review PRs with failing CI. Before opening a PR or marking it
 ## 3. Immutable Governance & Spec-Lock Constraints
 
 1. **Frozen `CONSTITUTION.md` and `deny.toml`:** Never weaken [`CONSTITUTION.md`](./CONSTITUTION.md) or [`deny.toml`](./deny.toml) without explicit human maintainer approval.
-2. **Spec-Lock (`*Spec.lean`):** Never weaken or delete theorem statements in `*Spec.lean` files to make a proof pass. Supply proof terms in `*Proofs.lean` or helper lemmas in `lean/CoreLemmas/`.
+2. **Spec-Lock (`*Spec.lean`):** Never weaken or delete theorem statements in `*Spec.lean` files to make a proof pass. Supply proof terms in `*Proofs.lean` or helper lemmas in `lean/CoreLemmas/`. A locked spec may import only locked files (G2 checks it), so `CoreLemmas.lean` and `CoreLemmas/Basic.lean`, which `MonetarySpec.lean` imports, are locked too: put new lemmas in a new file there.
 3. **Executable Red-Team Only:** Red-Team submissions must include a runnable failing test, fuzz input, benchmark, or Lean counterexample—never prose-only vulnerability claims.
 4. **Zero Secrets:** Never commit API keys, private keys, seed phrases, RPC tokens, or credentials.
 5. **No Mining on Hosted Machines:** Never run a miner or an open-ended or long proof-of-work benchmark in GitHub Actions (including self-hosted runners), Codespaces or an AI provider's sandbox. [GitHub's terms](https://docs.github.com/en/site-policy/github-terms/github-terms-for-additional-products-and-features) ban cryptomining there and allow account suspension. Short, fixed-size tests of our own proof-of-work code are fine. Run anything longer on hardware you own or control, outside Actions.

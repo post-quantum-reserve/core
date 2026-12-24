@@ -1,7 +1,9 @@
 /-
 Export the constants declared in the given modules, with everything they depend on, for
-`lake check --from-export` (#83). Used by scripts/lean_check.py:
-lake env lean --run ../../scripts/lean_export.lean [--theorems-only] -- A/B C ... > export.ndjson
+`lake check --from-export` (#83). Used by scripts/lean_check.py, with the toolchain's library
+first in LEAN_PATH (`lake env` puts the package's .lake first, where a proof file could have
+written its own LeanExport):
+lean --run scripts/lean_export.lean [--theorems-only] -- A/B C ... > export.ndjson
 Modules are given as `/`-separated name components (the module's path without `.lean`), so
 a component holding a dot, such as `«A.B»`, stays one component.
 Unlike `lake check`, this leaves out the unused rest of the imported prelude and `Std`.

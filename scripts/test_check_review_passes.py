@@ -394,6 +394,12 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
                 with self.subTest(package=package, name=name):
                     self.assertEqual(
                         check_review_passes.matches(f"{package}/{name}", check_review_passes.G1_GLOBS), locked)
+        # MonetarySpec imports these two (Opus review of #598); new lemma files stay open.
+        for name, locked in (("CoreLemmas.lean", True), ("CoreLemmas/Basic.lean", True),
+                             ("CoreLemmas/NewLemmas.lean", False)):
+            with self.subTest(name=name):
+                self.assertEqual(
+                    check_review_passes.matches(f"lean/CoreLemmas/{name}", check_review_passes.G1_GLOBS), locked)
 
     def test_g2_runs_only_locked_scripts(self) -> None:
         # G2 runs the PR's own copy, so each script that judges the PR must be G1-locked (L009).
@@ -459,7 +465,7 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
         # The prose names each governance path and points to G1_GLOBS for the rest.
         expected = {"G1_GLOBS", "scripts/check_review_passes.py"} | {
             g for g in check_review_passes.G1_GLOBS
-            if not g.startswith(("lean/*", "verification/", "scripts/"))}
+            if not g.startswith(("lean/*", "lean/CoreLemmas/", "verification/", "scripts/"))}
         sources = {
             "AGENTS.md": r"touch `G1`-locked paths \(([^)]*)\)",
             "REVIEW.md": r"touching `G1`-locked files \(([^)]*)\)",

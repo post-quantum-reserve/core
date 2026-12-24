@@ -75,7 +75,7 @@ Consensus code (anything in `crates/node/` or workspace dependencies deciding bl
 
 ### Boundary 3: Formal Specs vs. Proofs & Vector Parity
 
-- `*Spec.lean` files are G1-locked; proofs belong in `*Proofs.lean` or [`lean/CoreLemmas/`](../lean/CoreLemmas/).
+- `*Spec.lean` files and everything of ours they import are G1-locked; proofs belong in `*Proofs.lean` or [`lean/CoreLemmas/`](../lean/CoreLemmas/).
 - All non-exempt Lake packages under [`lean/`](../lean/) must build with **zero `sorry` / `sorryAx`**, **zero custom `axiom` declarations**, and transitive axioms strictly within `{propext, Classical.choice, Quot.sound}` verified by `lake exe axioms` (`G2`).
 - Rust implementations must remain semantically faithful to the Lean models they mirror and match CI-checked [`vectors/verified_vectors.json`](../vectors/verified_vectors.json), [`vectors/emission_vectors.json`](../vectors/emission_vectors.json) and [`vectors/mersenne31_vectors.json`](../vectors/mersenne31_vectors.json) byte-for-byte.
 

@@ -1,6 +1,7 @@
-"""Tests for the one G2 check that main requires (the g2-required job in ci-gates.yml).
+"""Tests for the one G2 check that main requires (the g2-required job in ci-gates.yml) and for the
+steps that run the proof replay and the manifest generator.
 
-The script is taken from the workflow as written. PyYAML is not installed in CI, so the job is
+The scripts are taken from the workflow as written. PyYAML is not installed in CI, so the jobs are
 read as text.
 """
 
@@ -11,6 +12,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tempfile
 import textwrap
 import unittest
 
@@ -22,6 +24,17 @@ def jobs() -> dict[str, str]:
     body = WORKFLOW.read_text(encoding="utf-8").split("\njobs:\n", 1)[1]
     parts = re.split(r"(?m)^  ([\w-]+):\n", body)
     return dict(zip(parts[1::2], parts[2::2]))
+
+
+def step(job: str, name: str) -> str:
+    """The script of one step."""
+    found = re.findall(rf"(?m)^      - name: {re.escape(name)}\n((?:(?!      - ).*\n)*)", job)
+    if len(found) != 1:
+        raise AssertionError(f"{len(found)} steps named {name!r}")
+    keys, run, script = found[0].partition("        run: ")
+    if not run or re.search(r"(?m)^        (if|shell|working-directory):", keys):
+        raise AssertionError(f"step {name!r} is not a plain script")
+    return textwrap.dedent(script[2:]) if script.startswith("|\n") else script
 
 
 class G2RequiredTests(unittest.TestCase):
@@ -57,6 +70,58 @@ class G2RequiredTests(unittest.TestCase):
             with self.subTest(result=bad):
                 self.assertNotEqual(run({"a": "success", "b": bad}), 0)
         self.assertNotEqual(run({}), 0)
+
+
+@unittest.skipUnless(shutil.which("bash"), "needs bash")
+class G2StepTests(unittest.TestCase):
+    """Run the steps as GitHub does (`bash -e`), with stand-ins that record how they are called."""
+
+    def setUp(self) -> None:
+        self.jobs = jobs()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        for pkg in ("a", "b"):
+            (self.dir / "lean" / pkg / ".lake" / "config").mkdir(parents=True)
+            (self.dir / "lean" / pkg / "Planted.olean").touch()
+
+    def calls(self, script: str, code: int) -> tuple[int, list[list[str]]]:
+        """The step's exit code and the commands it ran, when each of them exits with `code`."""
+        log = self.dir / "calls"
+        log.write_text("")
+        (self.dir / "bin").mkdir(exist_ok=True)
+        for tool in ("python3", "bwrap", "lake", "lean"):
+            stub = self.dir / "bin" / tool
+            stub.write_text(f'#!/bin/bash\necho "{tool}$(printf "\\t%s" "$@")" >> "{log}"\n'
+                            f"mkdir -p lean/a/.lake/config\nexit {code}\n")
+            stub.chmod(0o755)
+        done = subprocess.run(["bash", "-e", "-c", script], cwd=self.dir, capture_output=True, check=False,
+                              env={"PATH": f"{self.dir / 'bin'}:/usr/bin:/bin", "PKG": "lean/a",
+                                   "GITHUB_STEP_SUMMARY": str(self.dir / "summary")})
+        return done.returncode, [line.split("\t") for line in log.read_text().splitlines()]
+
+    def test_a_failing_checker_fails_its_step(self) -> None:
+        for job, name, command in [
+                ("g2-lake-check", "Check default-target coverage, run lake check --paranoid",
+                 ["python3", "-I", "scripts/lean_check.py", "lean/a", "--paranoid"]),
+                ("spec-manifest", "Generate or verify the manifest of this commit",
+                 ["python3", "-I", "scripts/spec_manifest.py", "check", "--commit", "HEAD"])]:
+            for code in (0, 1):
+                with self.subTest(step=name, code=code):
+                    self.assertEqual(self.calls(step(self.jobs[job], name), code), (code, [command]))
+
+    def test_the_replay_builds_only_in_the_sandbox(self) -> None:
+        script = step(self.jobs["g2-lake-check"], "Build in a sandbox")
+        code, calls = self.calls(script, 0)
+        writable = [word for pkg in ("a", "b") for word in ["--bind"] + [f"{self.dir}/lean/{pkg}/.lake"] * 2]
+        self.assertEqual((code, calls), (0, [[
+            "bwrap", "--unshare-all", "--die-with-parent", "--ro-bind", "/", "/", "--dev", "/dev",
+            "--proc", "/proc", "--tmpfs", "/tmp", *writable, "--chdir", f"{self.dir}/lean/a",
+            "lake", "build"]]))
+        # Nothing built before counts, and no compiled lakefile is left for the next step.
+        self.assertEqual(list(self.dir.glob("lean/*/*.olean")), [])
+        self.assertEqual(list(self.dir.glob("lean/*/.lake/*")), [])
+        self.assertNotEqual(self.calls(script, 1)[0], 0)
 
 
 if __name__ == "__main__":
