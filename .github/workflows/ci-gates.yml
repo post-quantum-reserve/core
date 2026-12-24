@@ -300,20 +300,20 @@ jobs:
           fi
 
   g2-lean4-axioms:
-    name: "G2: Lean 4 Build & Standard Axioms"
+    name: "G2 build: packages, axioms & vectors"
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - name: Install elan & Lean 4 toolchain
-        if: hashFiles('lean/**/lakefile.toml', 'lean/**/lakefile.lean') != ''
+      - name: Install the pinned Lean release
         run: |
-          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          set -euo pipefail
+          scripts/install_lean.sh "$RUNNER_TEMP/lean"
+          echo "$RUNNER_TEMP/lean/bin" >> "$GITHUB_PATH"
 
       - name: Build Lake packages and verify standard axioms
-        if: hashFiles('lean/**/lakefile.toml', 'lean/**/lakefile.lean') != ''
         run: |
           set -euo pipefail
           # Auto-discover all Lake packages at lean/<pkg>/ (build CoreLemmas first if present).
@@ -464,14 +464,12 @@ jobs:
       # Lake-backed negative tests (e.g. a weakened locked theorem must fail `lake exe axioms`).
       # docs-and-manifests has no Lean, so they would only ever skip there.
       - name: Run Lake-backed proof inventory tests
-        if: hashFiles('lean/**/lakefile.toml', 'lean/**/lakefile.lean') != ''
         env:
           LEAN_CHECK_REQUIRE_LAKE: "1"
         run: python3 -m unittest discover -s scripts -p test_proof_inventory.py -v
 
   g2-lake-packages:
     name: "G2 replay: list Lake packages"
-    if: github.event_name == 'pull_request'
     needs: docs-and-manifests
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -479,7 +477,7 @@ jobs:
       pkgs: ${{ steps.find.outputs.pkgs }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
@@ -490,13 +488,13 @@ jobs:
           echo "pkgs=$pkgs" >> "$GITHUB_OUTPUT"
 
   g2-lake-check:
-    # Non-blocking (#83): replay each package through the kernel and the five bundled external
-    # checkers, and record time and memory before anyone makes this required.
-    name: "G2 replay (non-blocking): lake check --paranoid ${{ matrix.pkg }}"
+    # Replay each package through the kernel and the five bundled external checkers (#83).
+    # The checker is the PR's own copy, but scripts/lean_check.py and lean_export.lean are
+    # G1-locked, so without `spec-lock-approved` it is the same as main's (L009).
+    name: "G2 replay: lake check --paranoid ${{ matrix.pkg }}"
     needs: g2-lake-packages
     runs-on: ubuntu-latest
-    continue-on-error: true
-    # Each package took under 2 minutes on 2026-12-19; a hang should not hold a runner.
+    # The slowest of 581 replays up to 2026-12-24 took under 4 minutes, and none failed.
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -506,30 +504,39 @@ jobs:
       PKG: ${{ matrix.pkg }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
-      - name: Install elan & Bubblewrap
+      - name: Install the pinned Lean release & Bubblewrap
         run: |
           set -euo pipefail
-          curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh -sSf | sh -s -- -y --default-toolchain none
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+          scripts/install_lean.sh "$RUNNER_TEMP/lean"
+          echo "$RUNNER_TEMP/lean/bin" >> "$GITHUB_PATH"
           command -v bwrap || { sudo apt-get update -q && sudo apt-get install -y -q bubblewrap; }
-          # Ubuntu 24.04 AppArmor can block the unprivileged user namespaces bwrap needs.
-          if ! bwrap --unshare-all --ro-bind / / true; then
-            echo "::notice::bwrap failed; allowing unprivileged user namespaces for this runner"
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-            bwrap --unshare-all --ro-bind / / true
-          fi
+          bwrap --unshare-all --ro-bind / / true
 
-      - name: Build, check default-target coverage, run lake check --paranoid
+      - name: Build in a sandbox
         run: |
           set -euo pipefail
           # Build from source only: a checked-out .lake (directory or symlink) or any other
           # .olean could be counted as built by `lean_check.py` and replayed by `lake check`.
           find lean \( -name .lake -o -name '*.olean' \) -prune -exec rm -rf {} +
-          (cd "$PKG" && lake build)
+          # Elaborating a proof file can run any code. Here it can write only to the .lake
+          # directories, so it cannot replace the checker or Lean before the next step runs them.
+          writable=()
+          for dir in lean/*/; do
+            mkdir "$dir.lake"
+            writable+=(--bind "$PWD/$dir.lake" "$PWD/$dir.lake")
+          done
+          bwrap --unshare-all --die-with-parent --ro-bind / / --dev /dev --proc /proc \
+            --tmpfs /tmp "${writable[@]}" --chdir "$PWD/$PKG" lake build
+          # Lake would load these compiled lakefiles outside the sandbox.
+          rm -rf lean/*/.lake/config
+
+      - name: Check default-target coverage, run lake check --paranoid
+        run: |
+          set -euo pipefail
           {
             echo "| package | default-target coverage | lake check --paranoid | wall | peak RSS |"
             echo "|---|---|---|---|---|"
@@ -542,15 +549,55 @@ jobs:
           LEAN_CHECK_REQUIRE_LAKE: "1"
         run: python3 -m unittest discover -s scripts -p test_lean_check.py -v
 
-      # The job is non-blocking, so its check shows green even when a step fails: say so.
-      - name: Report a failed replay
-        if: failure()
-        run: |
-          echo "::warning::G2 replay failed for $PKG (non-blocking); see the step logs above"
-          echo "**G2 replay failed for \`$PKG\` (non-blocking).**" >> "$GITHUB_STEP_SUMMARY"
+  spec-manifest:
+    # The specification manifest that defines Mainnet's rules (Constitution §1.7, wave2 §6.1,
+    # #253). `check` verifies SPEC-MANIFEST.sha256 byte for byte once it is committed, and until
+    # then requires that it can be generated. While no spec is admitted there is nothing to
+    # generate, so one of the tests rehearses the admission of every finished consensus spec.
+    name: "G2 manifest: generate & verify SPEC-MANIFEST.sha256"
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
-  # Extending package-wide *Spec.lean, lakefile.lean, and Axioms.lean G1 locks
-  # to the older G2 packages is tracked on #266.
+      - name: Install the pinned Lean release
+        run: |
+          set -euo pipefail
+          scripts/install_lean.sh "$RUNNER_TEMP/lean"
+          echo "$RUNNER_TEMP/lean/bin" >> "$GITHUB_PATH"
+
+      - name: Generate or verify the manifest of this commit
+        run: python3 -I scripts/spec_manifest.py check --commit HEAD
+
+      - name: Test spec_manifest.py against Lake
+        env:
+          LEAN_CHECK_REQUIRE_LAKE: "1"
+        run: python3 -m unittest discover -s scripts -p test_spec_manifest.py -v
+
+  g2-required:
+    # The G2 check that main requires, for all the jobs above. GitHub counts a skipped required
+    # job as passed, and a job is skipped when one it needs fails. So this one always runs, and
+    # it passes only if every part succeeded (scripts/test_g2_required.py).
+    name: "G2: Lean 4 Build & Standard Axioms"
+    if: ${{ always() }}
+    needs: [g2-lean4-axioms, g2-lake-packages, g2-lake-check, spec-manifest]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require every part of G2
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          set -euo pipefail
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq -e 'length > 0 and all(.[]; .result == "success")' <<< "$NEEDS" > /dev/null || {
+            echo "::error::A part of G2 did not succeed; see its own check above."
+            exit 1
+          }
+
   g1-spec-lock:
     name: "G1: Spec-Lock Integrity Check"
     runs-on: ubuntu-latest
@@ -563,7 +610,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Enforce read-only lock on CONSTITUTION.md, deny.toml, LEDGER.json, INCENTIVES.md, consensus registry, workflows & *Spec.lean
+      - name: Enforce read-only lock on governance files, workflows, consensus registry, Lean specs & their checkers
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
@@ -607,7 +654,7 @@ jobs:
           violations=()
           while IFS= LC_ALL=C read -r -d '' file; do
             case "$file" in
-              CONSTITUTION.md|deny.toml|LEDGER.json|INCENTIVES.md|lean/consensus-registry.yaml|.github/workflows/*|lean/monetary-invariants/MonetaryInvariants/*Spec.lean|lean/mersenne31/Mersenne31/*Spec.lean|lean/domain-merkle/DomainMerkle/*Spec.lean|lean/wire-codec/*Spec.lean|lean/wire-codec/lakefile.lean|lean/wire-codec/Axioms.lean|lean/aegis-checker/*Spec.lean|lean/aegis-checker/lakefile.lean|lean/aegis-checker/Axioms.lean|lean/consensus-rules/*Spec.lean|lean/consensus-rules/lakefile.lean|lean/consensus-rules/Axioms.lean)
+              CONSTITUTION.md|deny.toml|LEDGER.json|INCENTIVES.md|SPEC-MANIFEST.sha256|lean/consensus-registry.yaml|.github/workflows/*|lean/*Spec.lean|lean/*/Axioms.lean|lean/*/lakefile.*|lean/*/lake-manifest.json|lean/*/lean-toolchain|verification/rules-aeneas/*Spec.lean|verification/rules-aeneas/Axioms.lean|verification/rules-aeneas/lakefile.*|verification/rules-aeneas/lake-manifest.json|verification/rules-aeneas/lean-toolchain|verification/rules-aeneas/check.sh|verification/rules-aeneas/install.sh|scripts/install_lean.sh|scripts/lean_check.py|scripts/lean_export.lean|scripts/spec_manifest.py)
                 violations+=("$file")
                 ;;
             esac

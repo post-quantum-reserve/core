@@ -233,6 +233,43 @@ class WithoutLean(ManifestCase):
                 self.git("commit", "-q", "-m", "remove")
                 self.assert_fails(f'"{path}" is not a file in the commit tree')
 
+    # `check`, as CI runs it
+
+    def check(self) -> tuple[int, bytes, str]:
+        return self.run_cli("check", "--commit", "HEAD")
+
+    def test_check_passes_while_nothing_is_admitted(self) -> None:
+        self.files[sm.REGISTRY] = registry([])
+        self.commit()
+        code, out, err = self.check()
+        self.assertEqual((code, out), (0, b""), err)
+        self.assertIn("nothing to generate", err)
+        # Only an empty registry is excused, not a broken one.
+        self.files[sm.REGISTRY] = "consensus_vector_files: []\n"
+        self.commit()
+        self.assert_fails("consensus_spec_files is missing", "check", "--commit", "HEAD")
+
+    def test_check_generates_until_a_manifest_is_committed_and_then_verifies_it(self) -> None:
+        self.commit()
+        manifest = self.generate()[1]
+        self.assertEqual(self.check()[:2], (0, manifest))
+        self.files[sm.MANIFEST] = manifest.decode()
+        self.commit()
+        code, out, err = self.check()
+        self.assertEqual((code, out), (0, b""), err)
+        self.assertIn("verified", err)
+        self.files["CONSTITUTION.md"] = "abd"
+        self.commit()
+        self.assert_fails('wrong hash: "CONSTITUTION.md"', "check", "--commit", "HEAD")
+        # Emptying the registry does not excuse a committed manifest.
+        self.files[sm.REGISTRY] = registry([])
+        self.commit()
+        self.assert_fails("consensus_spec_files is empty", "check", "--commit", "HEAD")
+
+    def test_check_reports_an_unknown_commit(self) -> None:
+        self.commit()
+        self.assert_fails("no such object", "check", "--commit", "missing")
+
     # Registry list
 
     def test_empty_spec_list_fails(self) -> None:
@@ -572,6 +609,22 @@ class WithLean(ManifestCase):
                 self.fail("LEAN_CHECK_REQUIRE_LAKE=1 but lake is not on PATH")
             self.skipTest("lake not on PATH")
         super().setUp()
+
+    def test_every_finished_consensus_spec_can_be_admitted(self) -> None:
+        """Admission waits for ValidBlockSpec (#528). Rehearse it, so that nothing else blocks it then."""
+        listed = subprocess.run(
+            ["git", "-C", str(REPO_ROOT), "ls-files", "-z", "CONSTITUTION.md", "rfcs", "lean", "vectors", sm.CI_GATES],
+            check=True, capture_output=True, text=True).stdout.split("\0")[:-1]
+        self.files = {path: (REPO_ROOT / path).read_bytes().decode() for path in listed}
+        specs = sorted(path for path in sm.parse_locked_specs(self.files[sm.FORMALIZATION])
+                       if path.startswith(("lean/consensus-rules/", "lean/wire-codec/", "lean/domain-merkle/"))
+                       or path.endswith("/EmissionSpec.lean"))
+        self.assertGreaterEqual(len(specs), 6)
+        # The files of concrete consensus values. The Merkle file uses a toy hash, so it is never listed.
+        vectors = [f"vectors/{name}_vectors.json" for name in ("asert", "chain", "codec", "emission", "weight")]
+        self.files[sm.REGISTRY] = registry(specs, vectors)
+        self.commit()
+        self.assertLessEqual({*sm.FIXED_MEMBERS, *specs, *vectors}, set(self.paths()))
 
     def add_top_package(self, imports: str) -> None:
         """A second package `top` whose spec is the listed one; `pkg` becomes its dependency."""

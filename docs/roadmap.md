@@ -35,7 +35,7 @@ No phase has a date yet, because `crates/node` has no estimate.
 | BLAKE3 inner PoW hash, §8(b) | #86 | #327, #335 (merged) | Done: pinned pure-Rust `blake3`, the designers' vectors, and differential tests against a second implementation, including exact 144 B headers. The `0x07` PoW wrapper is separate §8(a) logic | — | — |
 | SLH-DSA-SHA2-128s and SHAKE-128s, §8(b) | #85 (closed) | #135 (merged) | Meets the conditions: pinned `slh-dsa` and `fips205`, NIST ACVP demo vectors, and differential tests on valid and malformed inputs. `scheme_id` dispatch and message encoding are separate §8(a) logic | — | — |
 
-Supporting gate work on `main`: locked theorem types are bound to their statements in the G2 packages (#288), `lean/aegis-checker` also fails on a statement with no audited refutation (#320), and the Lean multi-checker replay (#265, #83) runs as an advisory job. Still open: the refutation check for the other packages (#294), the package-wide G1 locks on the older packages (#266), and making the replay blocking with trusted-base scripts (#83, L009).
+Supporting gate work on `main`: locked theorem types are bound to their statements in the G2 packages (#288), `lean/aegis-checker` also fails on a statement with no audited refutation (#320), the Lean multi-checker replay (#265, #83) blocks a merge, and the specs, `Axioms.lean`, lakefile, manifest and toolchain of every Lean package are G1-locked with the scripts that check them (#266). Still open: the refutation check for the other packages (#294).
 
 ## 2. Node, genesis and Testnet v0 launch
 
@@ -91,7 +91,7 @@ After Mainnet there is no later ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §1), s
 | Release-mode fuzzing of every consensus decoder | ARCHITECTURE §8 | Not started |
 | Reproducible release builds verified by several operators | #71, #99 | Not started; needed before the red-team window, whose draft terms in [`INCENTIVES.md`](../INCENTIVES.md#draft-red-team-window-and-bug-bounty) assume a reproducible release |
 | Off-node dual-beacon genesis tool: selects `H_btc` by median time past and checks it across independent Bitcoin nodes, verifies the drand `quicknet` signature, outputs `expected_genesis_id`; keeps Bitcoin and BLS code out of `crates/node` | wave 2 §6.1 | drand signature check merged (#498, [`tools/genesis-beacon/`](../tools/genesis-beacon/DRAND.md)). The Bitcoin part (#471) and `expected_genesis_id` are not started |
-| Specification manifest generator | #253 | Generator merged (#337). It fails while the consensus registry is empty; two reviewers still run it on the launch commit |
+| Specification manifest generator | #253 | Generator merged (#337). G2 runs it on every PR and rehearses the admission of the finished specs. There is no manifest while the consensus registry is empty; two reviewers still run it on the launch commit |
 
 ### Proofs of the Rust rule code
 

@@ -381,6 +381,29 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
             self.assertIn(f"`{path}` lacks a maintainer pass", rules)
             self.assertIn(f"`{path}` also needs a counted maintainer pass", rules)
 
+    def test_every_lean_package_is_locked_without_a_line_of_its_own(self) -> None:
+        # #266: the 21M cap's package had its specs locked, but not the file that binds each
+        # theorem to its statement, nor the files that choose the source root and the Lean release.
+        packages = sorted(path.parent.relative_to(REPO_ROOT).as_posix()
+                          for path in REPO_ROOT.glob("lean/*/lakefile.lean"))
+        self.assertIn("lean/monetary-invariants", packages)
+        for package in (*packages, "lean/a-new-package"):
+            for name, locked in (("Lib/NewSpec.lean", True), ("Axioms.lean", True), ("lakefile.lean", True),
+                                 ("lakefile.toml", True), ("lake-manifest.json", True), ("lean-toolchain", True),
+                                 ("AxiomCheck.lean", False), ("Lib/NewProofs.lean", False)):
+                with self.subTest(package=package, name=name):
+                    self.assertEqual(
+                        check_review_passes.matches(f"{package}/{name}", check_review_passes.G1_GLOBS), locked)
+
+    def test_g2_runs_only_locked_scripts(self) -> None:
+        # G2 runs the PR's own copy, so each script that judges the PR must be G1-locked (L009).
+        workflow = (REPO_ROOT / ".github/workflows/ci-gates.yml").read_text(encoding="utf-8")
+        g2 = workflow.split("  g2-lean4-axioms:", 1)[1].split("  g1-spec-lock:", 1)[0]
+        ran = set(re.findall(r"(?m)^[^#\n]*?\b(scripts/\w+\.\w+)", g2))
+        self.assertEqual(ran, {"scripts/install_lean.sh", "scripts/lean_check.py", "scripts/spec_manifest.py"})
+        for path in (*ran, "scripts/lean_export.lean"):  # lean_check.py runs the last one
+            self.assertIn(path, check_review_passes.G1_GLOBS)
+
     def test_aegis_checker_spec_requires_g1_maintainer_review(self) -> None:
         for name, locked in (
             ("AegisChecker/RulesSpec.lean", True),
@@ -433,15 +456,10 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
 
     def test_prose_g1_lists_match_the_checker(self) -> None:
         # #191 added a G1 path to five hand-kept lists; prose lists had no parity check (Muse on f0e336c).
-        per_pkg_suffixes = ("*Spec.lean", "/lakefile.lean", "/Axioms.lean")
-        expected: set[str] = set()
-        for g in check_review_passes.G1_GLOBS:
-            for suf in per_pkg_suffixes:
-                if g.endswith(suf):
-                    expected.add(suf.lstrip("/"))
-                    break
-            else:
-                expected.add(g)
+        # The prose names each governance path and points to G1_GLOBS for the rest.
+        expected = {"G1_GLOBS", "scripts/check_review_passes.py"} | {
+            g for g in check_review_passes.G1_GLOBS
+            if not g.startswith(("lean/*", "verification/", "scripts/"))}
         sources = {
             "AGENTS.md": r"touch `G1`-locked paths \(([^)]*)\)",
             "REVIEW.md": r"touching `G1`-locked files \(([^)]*)\)",
@@ -453,7 +471,7 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
                 m = re.search(pattern, text)
                 self.assertIsNotNone(m, f"Could not locate the G1 path list in {name}")
                 listed = re.findall(r"`([^`]+)`", m.group(1))
-                self.assertIn("locked `*Spec.lean`", m.group(1))
+                self.assertIn("the Lean files and G2 scripts in `G1_GLOBS`", m.group(1))
                 self.assertEqual(sorted(listed), sorted(expected), f"{name} G1 list differs from G1_GLOBS")
 
     def test_newly_covered_skill_lesson_and_lint_paths_require_two_passes_without_label(self) -> None:
@@ -494,10 +512,13 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
             agents_text,
         )
         self.assertIsNotNone(m, "Could not locate §1.7 'The category covers ...' sentence in AGENTS.md")
-        listed_tokens = re.findall(r"`([^`]+)`", m.group(1))
+        locked, listed = m.group(1).split(", ", 1)
+        self.assertEqual(locked, "every `G1`-locked path except the ledger (listed below)")
+        g1 = [g for g in check_review_passes.G1_GLOBS if g != "LEDGER.json"]
+        listed_tokens = re.findall(r"`([^`]+)`", listed)
         normalized_from_doc = [tok + "*" if tok.endswith("/") else tok for tok in listed_tokens]
         self.assertEqual(
-            sorted(normalized_from_doc),
+            sorted(normalized_from_doc + g1),
             sorted(check_review_passes.CATEGORY_GLOBS),
             "AGENTS.md §1.7 path list and check_review_passes.CATEGORY_GLOBS must stay synchronized",
         )
@@ -505,7 +526,8 @@ class CheckReviewPassesCategoryTests(unittest.TestCase):
     def test_explicit_category_paths_exist(self) -> None:
         # A renamed file silently left §1.7 when only the list was compared (Gemini pass on #245).
         for path in check_review_passes.CATEGORY_GLOBS:
-            if not any(ch in path for ch in "*?["):
+            # The manifest is committed at the candidate freeze (#253).
+            if not any(ch in path for ch in "*?[") and path != "SPEC-MANIFEST.sha256":
                 with self.subTest(path=path):
                     self.assertTrue((REPO_ROOT / path).exists(), f"{path} is in CATEGORY_GLOBS but missing")
 

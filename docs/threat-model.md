@@ -81,7 +81,7 @@ Consensus code (anything in `crates/node/` or workspace dependencies deciding bl
 
 ### Boundary 4: Untrusted PRs vs. Governance & CI
 
-- **G1-locked files:** [`CONSTITUTION.md`](../CONSTITUTION.md), [`deny.toml`](../deny.toml), [`LEDGER.json`](../LEDGER.json), [`INCENTIVES.md`](../INCENTIVES.md), `.github/workflows/*`, `lean/monetary-invariants/MonetaryInvariants/*Spec.lean`, and `lean/mersenne31/Mersenne31/*Spec.lean` may not be modified without maintainer `spec-lock-approved` authorization.
+- **G1-locked files:** [`CONSTITUTION.md`](../CONSTITUTION.md), [`deny.toml`](../deny.toml), [`LEDGER.json`](../LEDGER.json), [`INCENTIVES.md`](../INCENTIVES.md), `.github/workflows/*`, the consensus registry and specification manifest, every Lean package's `*Spec.lean`, `Axioms.lean` and Lake configuration, and the scripts G2 judges them with (full list: `G1_GLOBS` in [`scripts/check_review_passes.py`](../scripts/check_review_passes.py)) may not be modified without maintainer `spec-lock-approved` authorization.
 - **Trusted-ref enforcement boundary:** Required lock, policy, and Spec-Lock gates are **only** fail-closed against malicious PRs when the enforcing workflow and checker execute from a **trusted base ref** (treating the candidate PR commit/tree strictly as data) and never execute candidate-controlled policy scripts.
 - **Zero secrets:** No API keys, private keys, seed phrases, RPC tokens, or credentials may be committed to the repository.
 

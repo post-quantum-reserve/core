@@ -111,6 +111,26 @@ class G1SpecLockStep(unittest.TestCase):
         self.write("CONSTITUTION.md", "weaker rules\n")
         self.assert_blocked(self.run_g1(self.base, self.commit("pr")), "CONSTITUTION.md")
 
+    def test_files_that_decide_what_the_specs_mean_are_blocked(self) -> None:
+        # #266: each of these could weaken a locked spec, or its check, without touching the spec.
+        for index, path in enumerate((
+                "lean/monetary-invariants/Axioms.lean", "lean/monetary-invariants/lakefile.lean",
+                "lean/monetary-invariants/src/MonetaryInvariants/EmissionSpec.lean",
+                "lean/CoreLemmas/lakefile.toml", "lean/new-package/lean-toolchain",
+                "lean/consensus-rules/lake-manifest.json", "scripts/lean_check.py",
+                "verification/rules-aeneas/check.sh", "SPEC-MANIFEST.sha256")):
+            with self.subTest(path=path):
+                self.git("checkout", "-q", "-b", f"pr{index}", "main")
+                self.write(path, "changed\n")
+                self.assert_blocked(self.run_g1(self.base, self.commit("pr")), path)
+
+    def test_proof_files_are_not_locked(self) -> None:
+        self.git("checkout", "-q", "-b", "pr")
+        for path in ("lean/monetary-invariants/AxiomCheck.lean", "lean/consensus-rules/ConsensusRules/AsertProofs.lean",
+                     "verification/rules-aeneas/RulesAeneas/Generated.lean"):
+            self.write(path, "changed\n")
+        self.assert_passed(self.run_g1(self.base, self.commit("pr")))
+
     def test_label_skips_the_lock(self) -> None:
         self.git("checkout", "-q", "-b", "pr")
         self.write("CONSTITUTION.md", "weaker rules\n")
