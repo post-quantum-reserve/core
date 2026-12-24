@@ -93,11 +93,11 @@ With a hard cap and no tail emission, long-run security is paid **entirely by fe
 
 ## 5. Remaining Pre-Mainnet Engineering & Measurement Gates
 
-1. **Mainnet emission ratification (`#126`, `#113`, `#84`):** Beyond the Testnet v0 `EmissionSpec` lock and its §8(a) admission, complete full-`u64` mechanical Charon/Aeneas `U128` extraction (`#113`), execute scoped AWS Kani harnesses (`#84`), and finalize `#126` economic sign-off on the emission schedule (`K = 10 y`, zero tail emission).
+1. **Mainnet emission ratification (`#126`, `#80`):** Beyond the Testnet v0 `EmissionSpec` lock and its §8(a) admission, merge the full-`u64` mechanical Charon/Aeneas proof of `emission.rs` (`#80`, PR `#541`; it replaces the closed `#113`) and finalize `#126` economic sign-off on the emission schedule (`K = 10 y`, zero tail emission).
 2. **Day-0 hardware symmetry, `GENESIS_NBITS` calibration & quantum cost check (`A1`/`A4`, [`RFC-002`](./rfcs/002-proof-of-work.md), [`RFC-004`](./rfcs/004-contributor-incentives-and-launch.md), #95, #132):** Measure open GPU/FPGA/ASIC PPA for `0x07`-tagged `SHA3-256(BLAKE3(header_144B))` to replace `[estimate]` rows in `a1_rental.rs`, drive the conservative-hard `GENESIS_NBITS` formula (`F_safety ≥ 10×`), and evaluate quantum vs. classical PoW cost across candidate intervals (`#132`).
 3. **Commodity-CPU `264`-signature block verification benchmark & pre-Mainnet `scheme_id` slots (`A3`/`A5`, #65, #85, #63, #72):** Measure worst-case `264 × SLH-DSA-SHA2-128s` (`≤ 1,027,752` `SHA-256` compressions) and `264 × SLH-DSA-SHAKE-128s` (`≤ 1,017,456` `Keccak-f[1600]` permutations) single-block verification time across x86_64/ARM64 hosts (with and without SHA hardware extensions) to confirm `< 500 ms` under `extra_sig_weight = (0, 0)`, and decide Category-5 cold-vault (tracked alongside header MMR in `#72`) and compact stateless hash-signature (`#63` `shrincspl.us` / finalized SP 800-230) slots before Mainnet freeze.
 4. **Header MMR commitment & fee-spike compact relay (#72, #86):** Decide before Mainnet whether `+32 B` `chain_mmr_root` (`176 B` header, still `3 × 64 B` `BLAKE3` blocks) clears §8(a) variable-difficulty sampling proofs, and extend `a3_starlink.rs` with `70–80 %` mempool-overlap fee-spike simulations.
-5. **Lean 4 proof & mechanical extraction coverage (§8, #80/#113, #83, #87, #114):** Complete all §8(a) `*Spec.lean` packages (`DomainMerkleSpec`, `CodecSpec`, `AsertSpec`, `ChainSpec`, `WeightSpec`, `SpendSpec`, and the re-locked emission `EmissionSpec`) before wiring rules into `crates/node`.
+5. **Lean 4 proof & Rust proof coverage (§8, #80, #83, #87, #114, #528):** Complete all §8(a) `*Spec.lean` packages (`DomainMerkleSpec`, `CodecSpec`, `AsertSpec`, `ChainSpec`, `WeightSpec`, `SpendSpec`, and the re-locked emission `EmissionSpec`) before wiring rules into `crates/node`. Before the candidate freeze, prove that the Rust rule code matches those specs ([§8, Proof of the Rust rule code](#proof-of-the-rust-rule-code-before-mainnet)).
 6. **Frozen specification manifest (Constitution §1.7, `wave2` §6.1, #253):** Before `T_freeze`, build a script that generates `SPEC-MANIFEST.sha256` from Git objects by the `wave2` §6.1 procedure. It must compute the Lean import closure from the toolchain's resolved dependency graph, fail closed on every condition `wave2` §6.1 step 1 lists for it, in (d)–(e) and the paragraph after them (the single normative list, not restated here), and as a self-check re-derive that graph independently and compare it with the emitted manifest. Two reviewers independently run it on the launch commit and confirm the output matches byte for byte. Its digest goes in the `T_freeze` release manifest. A Mainnet release without it does not meet §1.7. The generator is [`scripts/spec_manifest.py`](./scripts/spec_manifest.py) (#337); it fails while `consensus_spec_files` is empty, so there is no manifest yet.
 
 ---
@@ -165,6 +165,7 @@ Every consensus rule wired into `crates/node`—including `CodecSpec` (`228 B` s
 | Domain-separated, depth-checked Merkle binding (`0x00`–`0x04`) | Chain-level supply soundness across reorgs |
 | `CodecSpec`: header, transaction, `n_bits`, 1-D `block_weight` canonicity + canonical `228 B` sighash + global `SHA3-256` prefix-disjointness (`0x00`–`0x4F`) (`#87`, `#65`) | Full fuzzing of all consensus decoders in release mode |
 | `SpendSpec`: `0x00 SingleSig` soundness (`locking_digest` key match **and** signature verification under committed `scheme_id` + key) + Rust ↔ Lean differential vectors for each rule above | Same Rust ↔ Lean differential vectors for all Mainnet extensions |
+| — | The Rust rule code proved to match the locked specs ([below](#proof-of-the-rust-rule-code-before-mainnet)) |
 
 ### Consensus admission rule
 
@@ -186,5 +187,22 @@ Until then it stays a Rust-only prototype and must say so in its docs. Example: 
 3. It is differentially tested in CI (on both valid and malformed inputs) against an independent reference implementation; any waiver for a newly standardized primitive with only one implementation requires an external audit and maintainer `spec-lock-approved` sign-off.
 
 Formal verification of the primitive itself is optional. Lean specs under (a) model these primitives as **abstract functions with explicitly stated assumptions** (e.g. collision resistance, expressed as collision extraction, not as an `axiom`). Everything that *calls* or wraps a primitive (parameter/mode/context selection, `0x07` PoW outer domain wrapping `SHA3-256(0x07 ‖ BLAKE3(header))`, `scheme_id` dispatch, message encoding, domain separation, tag bytes) is protocol logic and falls under (a).
+
+### Proof of the Rust rule code (before Mainnet)
+
+Decided by the maintainer on 2026-12-24. Vectors and random comparison show that Rust and Lean agree on the inputs tried. Before the candidate freeze, the agreement must be proved for every input. Testnet v0 does not wait for this.
+
+**Scope.** Every Rust function under (a) that Mainnet consensus calls, up to and including the single function that accepts or rejects a whole block (`#528`) and the one that chooses between chains.
+
+**What must be proved.** For every input the node can pass, the function returns (no panic, overflow or out-of-bounds access) and its result equals the locked Lean definition. The input conditions are written down, and each caller is shown to meet them.
+
+**Accepted proofs.** Both kinds run in CI against the current source.
+
+1. **Translation.** A tool translates the unmodified Rust to Lean (today Charon and Aeneas). CI translates again and compares, and a Lean proof under the standard axioms ties the result to the locked definition. The translation itself adds no axioms, except that §8(b) primitives and the coin lookup may be abstract function arguments.
+2. **Kani plus a link to Lean.** Kani proves a condition for every input, not a bounded sample. Kani never reads the Lean text, so the same condition is also stated in Lean and proved there to imply the locked definition. A reviewer records that the Rust and Lean conditions say the same thing. Any step argued only by hand is named and does not count as proved.
+
+Vectors, random blocks and fuzzing are still required, but they do not replace a proof. If a function resists proof, rewrite the Rust in a simpler form. Never change a locked spec to suit the code. If it still resists, the freeze waits, or the maintainer records an exception here by name.
+
+**Outside the proof.** §8(b) primitives (known-answer and differential tests), block and coin storage, networking, the mempool, the Rust compiler and the proof tools themselves. The block proof assumes that storage returns the right coins. Public claims must therefore say "the code that checks the rules is proved to match them", never "the node is proved". A proof covers one source version: a proof made on another version of the function does not count for the release.
 
 **Review requirement.** Architecture, governance, CI/verification-gate, and consensus-design PRs need at least two independent review passes before merge (see [`AGENTS.md`](./AGENTS.md) §1.7).

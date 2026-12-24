@@ -9,7 +9,7 @@ flowchart TD
     A["1. Admit consensus rules (ARCHITECTURE §8)<br/>Specified, not yet admitted: DomainMerkle, AsertSpec, EmissionSpec, ChainSpec (no genesis)<br/>Done: BLAKE3 and SLH-DSA §8(b)<br/>Open PR: CodecSpec #427<br/>No spec on main: WeightSpec, SpendSpec"]
     B["2. Build crates/node (#86) in slices N0–N4<br/>N0 and N2 done"]
     G1{{"Testnet v0 launch"}}
-    C["3. Close the pre-Mainnet gates<br/>Emission sign-off, coin types, shared-signature decision,<br/>GPU miner and pool,<br/>264-signature benchmark, fuzzing, supply soundness,<br/>reproducible builds, genesis tool"]
+    C["3. Close the pre-Mainnet gates<br/>Emission sign-off, coin types, shared-signature decision,<br/>GPU miner and pool,<br/>Rust rule code proved to match the specs,<br/>264-signature benchmark, fuzzing, supply soundness,<br/>reproducible builds, genesis tool"]
     G2{{"Candidate freeze: manifest (#253)"}}
     D["4. Red-team window and bug bounty<br/>Public testnet running the frozen rules"]
     G3{{"T_freeze: at least 7 days before genesis"}}
@@ -79,8 +79,7 @@ After Mainnet there is no later ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §1), s
 | Gate | Tracking | State |
 | --- | --- | --- |
 | Mainnet emission sign-off under the 21,000,000 cap | #126, #152 | `K` = 10 nominal years [decided](https://github.com/post-quantum-reserve/core/issues/126#issuecomment-7997489545) for Mainnet as well as Testnet v0. Sign-off is still open: #126 requires a review of the economics by someone who did not write it. An uncapped tail is ruled out by Constitution §1.2 unless that section were amended |
-| Mechanical Rust→Lean extraction of emission (`U128`) | #80, #113 | #113 is open with changes requested and targets the legacy schedule |
-| Kani harnesses on `core-types` | #84 (closed) | Done (#173), including the Testnet v0 emission code |
+| Rust rule code proved to match the locked specs, for every input ([`ARCHITECTURE.md`](../ARCHITECTURE.md#proof-of-the-rust-rule-code-before-mainnet) §8) | #528, #80 | Required since 2026-12-24. No file is finished; see [the list below](#proofs-of-the-rust-rule-code) |
 | Coin types beyond single keys: `0x01` shared custody with optional waits, and `0x03` swap | wave 2 §7, #105 | Two flat types [decided](https://github.com/post-quantum-reserve/core/issues/105#issuecomment-7997488971). The RFC starts after #423 and #426 merge, and each type still needs its own spec, proofs and negative vectors |
 | One signature for several coins of the same key | #63 | Open ([proposal](https://github.com/post-quantum-reserve/core/issues/63#issuecomment-7970860721)). The maintainer chose on 2026-12-24 to decide it after Testnet v0 has run, from at least four weeks of data with the pool running, and before the re-lock in section 4. Omitted if the evidence is unclear |
 | 264-signature block verification under 500 ms, then freeze `extra_sig_weight` | #65, #85 (closed) | Differential suite (#135) and benchmark harness (#330) merged; the x86_64 and ARM64 [results table](../crates/crypto-diff/BENCHMARKS.md) is empty |
@@ -93,6 +92,21 @@ After Mainnet there is no later ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §1), s
 | Reproducible release builds verified by several operators | #71, #99 | Not started; needed before the red-team window, whose draft terms in [`INCENTIVES.md`](../INCENTIVES.md#draft-red-team-window-and-bug-bounty) assume a reproducible release |
 | Off-node dual-beacon genesis tool: selects `H_btc` by median time past and checks it across independent Bitcoin nodes, verifies the drand `quicknet` signature, outputs `expected_genesis_id`; keeps Bitcoin and BLS code out of `crates/node` | wave 2 §6.1 | drand signature check merged (#498, [`tools/genesis-beacon/`](../tools/genesis-beacon/DRAND.md)). The Bitcoin part (#471) and `expected_genesis_id` are not started |
 | Specification manifest generator | #253 | Generator merged (#337). It fails while the consensus registry is empty; two reviewers still run it on the launch commit |
+
+### Proofs of the Rust rule code
+
+The maintainer made this a launch requirement on 2026-12-24. It replaces the 2026-12-23 plan on #528, which stopped translating Rust to Lean after `emission.rs` and accepted random comparison where a proof was hard. It adds work before launch, and there is no estimate yet: step 2 is there to give one.
+
+| Step | Code | State | What is left |
+| --- | --- | --- | --- |
+| 1 | `emission.rs` | Proved equal to `EmissionSpec` for every `u64` height in #541, which is open | Merge #541, which needs `spec-lock-approved` |
+| 2 | Trial on the hardest part: one decoder from `codec.rs` and the `merkle.rs` verifier | Not started. Both use generic functions and slices, which the translator has not been tried on here | A report with the proof or the obstacle, the Rust changes needed and an estimate for the rest |
+| 3 | `timestamps.rs`, `chainwork.rs` | Kani harnesses merged (#545). In a trial each translated with four axioms, which small Rust changes should remove | The Rust changes, then the link to `AsertSpec` and `ChainSpec` |
+| 4 | `u256.rs`, `asert.rs` | Kani proves one division step for every input (#570). The step to a full division is argued by hand. Still only tested: the full product of two 256-bit numbers, and ASERT between whole half-lives | Prove those three, then link to `AsertSpec` and `ChainSpec` |
+| 5 | The rest of `codec.rs` and `merkle.rs` | Vectors and tests; two Kani harnesses in `merkle.rs` | After step 2 |
+| 6 | Weight, spending and the whole-block function (#528) | Not written for the node yet | Write them in the form that step 2 shows the tools can handle, and prove them as they are written |
+
+Slice N1 should therefore keep the rule functions apart from storage and networking: they take plain data and a coin lookup, and return a verdict.
 
 ## 4. Freeze, red-team window and Mainnet
 
