@@ -16,13 +16,13 @@ lake exe export-lifecycle-traces   # prints vectors/aegis_lifecycle_traces.json
 | --- | --- |
 | [RulesSpec.lean](AegisChecker/RulesSpec.lean) | Decoded PSBT, owner context, findings, `check`, and the statements below |
 | [RulesProofs.lean](AegisChecker/RulesProofs.lean) | Proofs of those statements |
-| [Vectors.lean](AegisChecker/Vectors.lean) | 32 P01 vectors (baseline plus 31 cases), 142 one-rule vectors and two nominal-size checks |
+| [Vectors.lean](AegisChecker/Vectors.lean) | 32 P01 vectors (baseline plus 31 cases), 146 one-rule vectors and two nominal-size checks |
 | [ExportVectors.lean](ExportVectors.lean) | Writes each vector's name, expected decision and expected reasons as JSON |
 | [ExportInputs.lean](ExportInputs.lean) | Writes every vector in full (owner context, decoded PSBT, expected decision and findings as structured values) for the Rust checker in [crates/aegis-check](../../crates/aegis-check/README.md) |
 | [ApprovalSpec.lean](AegisChecker/ApprovalSpec.lean), [ApprovalProofs.lean](AegisChecker/ApprovalProofs.lean) | The two clocks and the approval transition table, their statements and proofs |
 | [AccountingSpec.lean](AegisChecker/AccountingSpec.lean), [AccountingProofs.lean](AegisChecker/AccountingProofs.lean) | The state between checks (payee book, rules, pending loosenings, approvals, tombstones) and every operation on it, with a store that can fail |
 | [PersistenceSpec.lean](AegisChecker/PersistenceSpec.lean), [PersistenceProofs.lean](AegisChecker/PersistenceProofs.lean) | Decoding the stored ledger, which writes need the owner, and the sealed file across crashes and rollbacks |
-| [TraceVectors.lean](AegisChecker/TraceVectors.lean) | 35 multi-step state traces, 48 stored-ledger cases, 15 owner-authentication cases and 8 vault traces, with hand-worked expectations |
+| [TraceVectors.lean](AegisChecker/TraceVectors.lean) | 39 multi-step state traces, 49 stored-ledger cases, 15 owner-authentication cases and 8 vault traces, with hand-worked expectations |
 | [ExportLifecycleTraces.lean](ExportLifecycleTraces.lean) | Writes those traces for the Rust replays |
 | [ExportJson.lean](AegisChecker/ExportJson.lean) | JSON encoders shared by the two input exporters |
 
@@ -76,7 +76,7 @@ Proved in `AccountingProofs.lean`:
 - `show_qr_soundness`: a QR is shown only on MATCH, for a txid that is not settled or tombstoned, with its debit, payee amounts and reserved addresses on record.
 - `wait_hold_and_precedence`: confirming a WAIT shows no QR. A release needs MATCH and both clocks past the release time, and a payment the rules now REJECT or HOLD is never answered with "too early".
 - `rolling_accounting_and_loosening`: confirming again never counts twice, spends with under six confirmations change no status, and a loosened rule is scheduled 24 hours after the later clock.
-- `operation_effects`: a refused operation changes nothing, and any other gives exactly the next state that `Effect` writes out. A new approval is dated by the later clock, records this transaction's inputs and lists the caps it exceeded; every earlier approval stays; Cancel removes only a held one; and rules, windows and payees change only as the operation says, apart from due changes settling. An approval made for one instruction is not shown for another. Cancel of a held approval, removing a payee, recording spends and an allowed change that loosens nothing are never refused while the store works.
+- `operation_effects`: a refused operation changes nothing, and any other gives exactly the next state that `Effect` writes out. A new approval is dated by the later clock, records this transaction's inputs and lists the caps it exceeded; every earlier approval stays; Cancel removes only a held one; and rules, windows and payees change only as the operation says, apart from due changes settling. An approval made for one instruction, or recorded with another debit, payee totals or reserved addresses, is not shown for this one. A setting outside its limits, and a change to a payee nobody enrolled, must be refused. Cancel of a held approval, removing a payee, recording spends and an allowed change that loosens nothing are never refused while the store works.
 - `protections_hold`: what the functions shared by the model and these statements guarantee. A pending change takes effect only once due on both clocks. A setting counts as a loosening exactly when it leaves some limit looser, and a new setting always replaces a pending one for the same limit. The rules see every approval that was not voided, its reserved addresses, its hold record, and each payee's caps and cooling-off start. The recorded debit is what the inputs hold less what comes back to the owner. A hold over a cap lasts at least a day after Confirm, and an address enrolls only if it is a standard type and is neither the owner's nor enrolled already.
 
 Proved in `PersistenceProofs.lean`:
@@ -92,7 +92,7 @@ Each file ends with an audited `*_statements_nonvacuous` theorem: for every stat
 | Traces | Replayed by |
 | --- | --- |
 | State traces | [aegis-check](../../crates/aegis-check/tests/lifecycle_vectors.rs) step by step, and [aegis-jni](../../crates/aegis-jni/tests/lifecycle_vectors.rs) again through the app's stored documents |
-| Stored-ledger cases | [aegis-jni](../../crates/aegis-jni/tests/lifecycle_vectors.rs), all 48; [aegis-cli](../../crates/aegis-cli/tests/lifecycle_vectors.rs), the 14 its state file shares |
+| Stored-ledger cases | [aegis-jni](../../crates/aegis-jni/tests/lifecycle_vectors.rs), all 49; [aegis-cli](../../crates/aegis-cli/tests/lifecycle_vectors.rs), the 14 its state file shares |
 | Owner-authentication cases | [aegis-jni](../../crates/aegis-jni/tests/lifecycle_vectors.rs), through a Cancel in `App` |
 | Vault traces | Nothing yet: `Vault.kt` has no replay |
 

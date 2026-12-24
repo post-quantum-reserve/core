@@ -260,12 +260,42 @@ pub fn sync<L: Link>(
         };
         let state = s.chain_state(plan.window, Vec::new());
         let spends = s.spends();
+        // The snapshot's tip is the last header this sync verified.
+        let tip_time = cs.chain().tip().time.into();
         // Before the store is kept, so another server can start without these blocks.
-        let chain = chain_encode(s, &state, &spends, &origin, MAX_SNAPSHOT)
+        let chain = chain_encode(s, &state, &spends, &origin, tip_time, MAX_SNAPSHOT)
             .ok_or_else(|| explain(&Error::TooMuchData))?;
         save(&cs)?;
         // As text: parsed again, the snapshot would take many times its size.
         Ok(format!(r#"{{"chain":{chain},"result":"ok","tip":{}}}"#, s.tip_height))
     };
     run().unwrap_or_else(|e| e.to_string())
+}
+
+/// Send the signed transaction `raw` to the owner's server over `link` (§3.5).
+/// The caller has checked it (§5.4) and that this phone built the payment.
+///
+/// `{"result": "ok"}` means that the server returned the transaction's own
+/// txid. That is a receipt only: a later sync shows whether a block holds it.
+/// Otherwise `{"result": "error", "code", "error"}`, where `code` is `unsent`
+/// (the server never got it), `refused`, or `unknown` when it may have.
+pub fn broadcast<L: Link>(link: &mut L, plan: &Plan, settings: &Settings, raw: &[u8]) -> Value {
+    if settings.network != plan.enroll.network {
+        return failed("unsent", "The server was saved for another network. Save it again for this account.");
+    }
+    if let Err(e) = chain_network(plan.enroll.network) {
+        return failed("unsent", e);
+    }
+    let link = RefCell::new(link);
+    let stream = Stream { link: &link, out: Vec::new() };
+    let mut srv = match Electrum::connect(LineTransport::new(stream)) {
+        Ok(s) => s,
+        Err(e) => return failed("unsent", explain(&e)["error"].as_str().unwrap_or_default()),
+    };
+    match srv.broadcast(raw) {
+        Ok(_) => json!({"result": "ok"}),
+        Err(e @ Error::Server(_)) => failed("refused", explain(&e)["error"].as_str().unwrap_or_default()),
+        Err(Error::Invalid(Invalid::BadTransaction(_) | Invalid::SuspiciousTransaction(_))) => failed("unsent", "This transaction cannot be sent."),
+        Err(_) => failed("unknown", "The server gave no valid receipt."),
+    }
 }

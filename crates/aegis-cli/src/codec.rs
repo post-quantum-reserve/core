@@ -8,6 +8,7 @@ use aegis_check::address::Network;
 use aegis_check::bip32::{Enrollment, Xpub};
 use aegis_check::rules::{Chain, ScriptKind};
 use aegis_check::tx;
+use aegis_qr::account::{bare_key_script, AccountScript};
 use aegis_qr::{text, Progress, Scanner, MAX_MESSAGE_LEN};
 use serde::de::{self, Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value};
@@ -272,7 +273,11 @@ pub fn parse_descriptor(desc: &str) -> Result<Enrollment, CliError> {
     };
 
     let (kind, inner) =
-        if let Some(rest) = body.strip_prefix("wpkh(").and_then(|s| s.strip_suffix(')')) {
+        // A bare key expression, as SeedSigner and Krux show an account.
+        if let Some(script @ (AccountScript::P2wpkh | AccountScript::P2tr)) = bare_key_script(body) {
+            let kind = if script == AccountScript::P2tr { ScriptKind::P2tr } else { ScriptKind::P2wpkh };
+            (kind, body)
+        } else if let Some(rest) = body.strip_prefix("wpkh(").and_then(|s| s.strip_suffix(')')) {
             (ScriptKind::P2wpkh, rest)
         } else if let Some(rest) = body.strip_prefix("tr(").and_then(|s| s.strip_suffix(')')) {
             (ScriptKind::P2tr, rest)

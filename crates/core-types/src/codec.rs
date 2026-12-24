@@ -98,21 +98,18 @@ impl<'a> Reader<'a> {
     }
 
     fn take(&mut self, n: usize) -> Result<&'a [u8], CodecError> {
-        let (head, rest) = self
-            .rest
-            .split_at_checked(n)
-            .ok_or(CodecError::UnexpectedEnd)?;
+        if self.rest.len() < n {
+            return Err(CodecError::UnexpectedEnd);
+        }
+        let (head, rest) = self.rest.split_at(n);
         self.rest = rest;
         Ok(head)
     }
 
     fn array<const N: usize>(&mut self) -> Result<[u8; N], CodecError> {
-        let (head, rest) = self
-            .rest
-            .split_first_chunk::<N>()
-            .ok_or(CodecError::UnexpectedEnd)?;
-        self.rest = rest;
-        Ok(*head)
+        let mut out = [0u8; N];
+        out.copy_from_slice(self.take(N)?);
+        Ok(out)
     }
 
     fn byte(&mut self) -> Result<u8, CodecError> {
@@ -168,7 +165,7 @@ impl Wire for u32 {
     }
 
     fn read(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        r.array().map(u32::from_le_bytes)
+        Ok(u32::from_le_bytes(r.array()?))
     }
 }
 
@@ -178,7 +175,7 @@ impl Wire for u64 {
     }
 
     fn read(r: &mut Reader<'_>) -> Result<Self, CodecError> {
-        r.array().map(u64::from_le_bytes)
+        Ok(u64::from_le_bytes(r.array()?))
     }
 }
 
@@ -861,5 +858,44 @@ impl SighashPreimage {
     pub fn message<H: Fn(u8, &[u8]) -> Hash32>(&self, hash: &H) -> Hash32 {
         let bytes = self.encode();
         hash(tag::SIGHASH, &bytes[1..])
+    }
+}
+
+/// Kani harnesses (Gate G3b). A second check beside the Lean proof in `verification/rules-aeneas`,
+/// which does not depend on the translator.
+#[cfg(kani)]
+mod kani_proofs {
+    use super::*;
+
+    /// For every input of up to 145 bytes, one more than a header: `read` accepts exactly the
+    /// valid headers, takes each field from its own bytes and leaves the rest unread.
+    #[kani::proof]
+    #[kani::unwind(36)]
+    fn header_read_takes_each_field_from_its_bytes() {
+        let bytes: [u8; HEADER_BYTES + 1] = kani::any();
+        let len: usize = kani::any();
+        kani::assume(len <= bytes.len());
+        let mut timestamp = [0u8; 8];
+        timestamp.copy_from_slice(&bytes[128..136]);
+        let timestamp = u64::from_le_bytes(timestamp);
+        let n_bits = u32::from_le_bytes([bytes[136], bytes[137], bytes[138], bytes[139]]);
+        let valid = len >= HEADER_BYTES
+            && timestamp <= MAX_CONSENSUS_TIMESTAMP
+            && expand(n_bits).is_some()
+            && bytes[140..144] == [1, 0, 0, 0];
+
+        let mut r = Reader::new(&bytes[..len]);
+        let header = BlockHeader::read(&mut r);
+        assert_eq!(header.is_ok(), valid);
+        if let Ok(h) = header {
+            let i: usize = kani::any();
+            kani::assume(i < 32);
+            assert_eq!(h.nonce[i], bytes[i]);
+            assert_eq!(h.prev_hash[i], bytes[32 + i]);
+            assert_eq!(h.tx_merkle_root[i], bytes[64 + i]);
+            assert_eq!(h.witness_commitment_root[i], bytes[96 + i]);
+            assert_eq!((h.timestamp.get(), h.n_bits.get()), (timestamp, n_bits));
+            assert_eq!(r.rest.len(), len - HEADER_BYTES);
+        }
     }
 }

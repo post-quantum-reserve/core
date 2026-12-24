@@ -129,6 +129,7 @@ pub fn aegis_chain::exposure::LeftBehind::fmt(&self, &mut core::fmt::Formatter<'
 impl core::marker::StructuralPartialEq for aegis_chain::exposure::LeftBehind
 pub fn aegis_chain::exposure::account_exposure(&aegis_chain::wallet::Snapshot, aegis_check::rules::ScriptKind, &[aegis_check::rules::Bytes]) -> core::option::Option<aegis_chain::exposure::AccountExposure>
 pub fn aegis_chain::exposure::address_exposures(&aegis_chain::wallet::Snapshot, &[aegis_check::rules::Bytes]) -> alloc::vec::Vec<aegis_chain::exposure::AddressExposure>
+pub fn aegis_chain::exposure::addresses_to_avoid(&aegis_chain::wallet::Snapshot, &[aegis_check::rules::Bytes]) -> alloc::vec::Vec<aegis_check::rules::Bytes>
 pub fn aegis_chain::exposure::coins_left_behind<'a, I>(&aegis_chain::wallet::Snapshot, I) -> alloc::vec::Vec<aegis_chain::exposure::LeftBehind> where I: core::iter::traits::collect::IntoIterator<Item = (aegis_check::rules::OutPoint, &'a [u8])>
 pub fn aegis_chain::exposure::keys_to_record(&aegis_chain::wallet::Snapshot) -> alloc::vec::Vec<aegis_check::rules::Bytes>
 pub mod aegis_chain::header
@@ -293,7 +294,7 @@ impl core::marker::StructuralPartialEq for aegis_chain::payment::Payment
 pub const aegis_chain::payment::COINBASE_MATURITY: u64
 pub const aegis_chain::payment::MAX_WEIGHT: u64
 pub fn aegis_chain::payment::build_move(&aegis_chain::wallet::Snapshot, &aegis_check::rules::Account, &aegis_check::state::State, &[aegis_check::rules::Bytes], u64, &aegis_chain::payment::Move) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::payment::MoveError>
-pub fn aegis_chain::payment::build_payment(&aegis_chain::wallet::Snapshot, &aegis_check::rules::Account, &aegis_check::state::State, u64, &aegis_chain::payment::Payment) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::payment::BuildError>
+pub fn aegis_chain::payment::build_payment(&aegis_chain::wallet::Snapshot, &aegis_check::rules::Account, &aegis_check::state::State, u64, &aegis_chain::payment::Payment, &[aegis_check::rules::Bytes]) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::payment::BuildError>
 pub mod aegis_chain::source
 pub enum aegis_chain::source::Error
 pub aegis_chain::source::Error::HistoryTooLong
@@ -478,6 +479,7 @@ pub fn aegis_chain::wallet::Snapshot::account(&self, &aegis_check::bip32::Enroll
 pub fn aegis_chain::wallet::Snapshot::age(&self, u64) -> u64
 pub fn aegis_chain::wallet::Snapshot::chain_state(&self, aegis_check::rules::PerChain<u32>, alloc::vec::Vec<(aegis_check::rules::Bytes, aegis_check::rules::Txid)>) -> aegis_check::rules::ChainState
 pub fn aegis_chain::wallet::Snapshot::confirmations(&self, &aegis_check::rules::Txid) -> core::option::Option<u64>
+pub fn aegis_chain::wallet::Snapshot::earlier_spends(&self) -> alloc::vec::Vec<aegis_check::signed::EarlierTx<'_>>
 pub fn aegis_chain::wallet::Snapshot::fresh(&self, u64) -> bool
 pub fn aegis_chain::wallet::Snapshot::fresh_for_locks(&self, u64) -> bool
 pub fn aegis_chain::wallet::Snapshot::funding_outputs(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::TxOut)>
@@ -716,6 +718,7 @@ pub fn aegis_chain::wallet::Snapshot::account(&self, &aegis_check::bip32::Enroll
 pub fn aegis_chain::wallet::Snapshot::age(&self, u64) -> u64
 pub fn aegis_chain::wallet::Snapshot::chain_state(&self, aegis_check::rules::PerChain<u32>, alloc::vec::Vec<(aegis_check::rules::Bytes, aegis_check::rules::Txid)>) -> aegis_check::rules::ChainState
 pub fn aegis_chain::wallet::Snapshot::confirmations(&self, &aegis_check::rules::Txid) -> core::option::Option<u64>
+pub fn aegis_chain::wallet::Snapshot::earlier_spends(&self) -> alloc::vec::Vec<aegis_check::signed::EarlierTx<'_>>
 pub fn aegis_chain::wallet::Snapshot::fresh(&self, u64) -> bool
 pub fn aegis_chain::wallet::Snapshot::fresh_for_locks(&self, u64) -> bool
 pub fn aegis_chain::wallet::Snapshot::funding_outputs(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::TxOut)>
@@ -883,6 +886,7 @@ pub fn aegis_chain::exposure::LeftBehind::fmt(&self, &mut core::fmt::Formatter<'
 impl core::marker::StructuralPartialEq for aegis_chain::exposure::LeftBehind
 pub fn aegis_chain::exposure::account_exposure(&aegis_chain::wallet::Snapshot, aegis_check::rules::ScriptKind, &[aegis_check::rules::Bytes]) -> core::option::Option<aegis_chain::exposure::AccountExposure>
 pub fn aegis_chain::exposure::address_exposures(&aegis_chain::wallet::Snapshot, &[aegis_check::rules::Bytes]) -> alloc::vec::Vec<aegis_chain::exposure::AddressExposure>
+pub fn aegis_chain::exposure::addresses_to_avoid(&aegis_chain::wallet::Snapshot, &[aegis_check::rules::Bytes]) -> alloc::vec::Vec<aegis_check::rules::Bytes>
 pub fn aegis_chain::exposure::coins_left_behind<'a, I>(&aegis_chain::wallet::Snapshot, I) -> alloc::vec::Vec<aegis_chain::exposure::LeftBehind> where I: core::iter::traits::collect::IntoIterator<Item = (aegis_check::rules::OutPoint, &'a [u8])>
 pub fn aegis_chain::exposure::keys_to_record(&aegis_chain::wallet::Snapshot) -> alloc::vec::Vec<aegis_check::rules::Bytes>
 pub mod aegis_chain::header
@@ -1047,7 +1051,7 @@ impl core::marker::StructuralPartialEq for aegis_chain::payment::Payment
 pub const aegis_chain::payment::COINBASE_MATURITY: u64
 pub const aegis_chain::payment::MAX_WEIGHT: u64
 pub fn aegis_chain::payment::build_move(&aegis_chain::wallet::Snapshot, &aegis_check::rules::Account, &aegis_check::state::State, &[aegis_check::rules::Bytes], u64, &aegis_chain::payment::Move) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::payment::MoveError>
-pub fn aegis_chain::payment::build_payment(&aegis_chain::wallet::Snapshot, &aegis_check::rules::Account, &aegis_check::state::State, u64, &aegis_chain::payment::Payment) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::payment::BuildError>
+pub fn aegis_chain::payment::build_payment(&aegis_chain::wallet::Snapshot, &aegis_check::rules::Account, &aegis_check::state::State, u64, &aegis_chain::payment::Payment, &[aegis_check::rules::Bytes]) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::payment::BuildError>
 pub mod aegis_chain::source
 pub enum aegis_chain::source::Error
 pub aegis_chain::source::Error::HistoryTooLong
@@ -1232,6 +1236,7 @@ pub fn aegis_chain::wallet::Snapshot::account(&self, &aegis_check::bip32::Enroll
 pub fn aegis_chain::wallet::Snapshot::age(&self, u64) -> u64
 pub fn aegis_chain::wallet::Snapshot::chain_state(&self, aegis_check::rules::PerChain<u32>, alloc::vec::Vec<(aegis_check::rules::Bytes, aegis_check::rules::Txid)>) -> aegis_check::rules::ChainState
 pub fn aegis_chain::wallet::Snapshot::confirmations(&self, &aegis_check::rules::Txid) -> core::option::Option<u64>
+pub fn aegis_chain::wallet::Snapshot::earlier_spends(&self) -> alloc::vec::Vec<aegis_check::signed::EarlierTx<'_>>
 pub fn aegis_chain::wallet::Snapshot::fresh(&self, u64) -> bool
 pub fn aegis_chain::wallet::Snapshot::fresh_for_locks(&self, u64) -> bool
 pub fn aegis_chain::wallet::Snapshot::funding_outputs(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::TxOut)>
@@ -1470,6 +1475,7 @@ pub fn aegis_chain::wallet::Snapshot::account(&self, &aegis_check::bip32::Enroll
 pub fn aegis_chain::wallet::Snapshot::age(&self, u64) -> u64
 pub fn aegis_chain::wallet::Snapshot::chain_state(&self, aegis_check::rules::PerChain<u32>, alloc::vec::Vec<(aegis_check::rules::Bytes, aegis_check::rules::Txid)>) -> aegis_check::rules::ChainState
 pub fn aegis_chain::wallet::Snapshot::confirmations(&self, &aegis_check::rules::Txid) -> core::option::Option<u64>
+pub fn aegis_chain::wallet::Snapshot::earlier_spends(&self) -> alloc::vec::Vec<aegis_check::signed::EarlierTx<'_>>
 pub fn aegis_chain::wallet::Snapshot::fresh(&self, u64) -> bool
 pub fn aegis_chain::wallet::Snapshot::fresh_for_locks(&self, u64) -> bool
 pub fn aegis_chain::wallet::Snapshot::funding_outputs(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::TxOut)>
@@ -1634,6 +1640,7 @@ pub fn aegis_chain::exposure::LeftBehind::fmt(&self, &mut core::fmt::Formatter<'
 impl core::marker::StructuralPartialEq for aegis_chain::exposure::LeftBehind
 pub fn aegis_chain::exposure::account_exposure(&aegis_chain::wallet::Snapshot, aegis_check::rules::ScriptKind, &[aegis_check::rules::Bytes]) -> core::option::Option<aegis_chain::exposure::AccountExposure>
 pub fn aegis_chain::exposure::address_exposures(&aegis_chain::wallet::Snapshot, &[aegis_check::rules::Bytes]) -> alloc::vec::Vec<aegis_chain::exposure::AddressExposure>
+pub fn aegis_chain::exposure::addresses_to_avoid(&aegis_chain::wallet::Snapshot, &[aegis_check::rules::Bytes]) -> alloc::vec::Vec<aegis_check::rules::Bytes>
 pub fn aegis_chain::exposure::coins_left_behind<'a, I>(&aegis_chain::wallet::Snapshot, I) -> alloc::vec::Vec<aegis_chain::exposure::LeftBehind> where I: core::iter::traits::collect::IntoIterator<Item = (aegis_check::rules::OutPoint, &'a [u8])>
 pub fn aegis_chain::exposure::keys_to_record(&aegis_chain::wallet::Snapshot) -> alloc::vec::Vec<aegis_check::rules::Bytes>
 pub mod aegis_chain::header
@@ -1798,7 +1805,7 @@ impl core::marker::StructuralPartialEq for aegis_chain::payment::Payment
 pub const aegis_chain::payment::COINBASE_MATURITY: u64
 pub const aegis_chain::payment::MAX_WEIGHT: u64
 pub fn aegis_chain::payment::build_move(&aegis_chain::wallet::Snapshot, &aegis_check::rules::Account, &aegis_check::state::State, &[aegis_check::rules::Bytes], u64, &aegis_chain::payment::Move) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::payment::MoveError>
-pub fn aegis_chain::payment::build_payment(&aegis_chain::wallet::Snapshot, &aegis_check::rules::Account, &aegis_check::state::State, u64, &aegis_chain::payment::Payment) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::payment::BuildError>
+pub fn aegis_chain::payment::build_payment(&aegis_chain::wallet::Snapshot, &aegis_check::rules::Account, &aegis_check::state::State, u64, &aegis_chain::payment::Payment, &[aegis_check::rules::Bytes]) -> core::result::Result<alloc::vec::Vec<u8>, aegis_chain::payment::BuildError>
 pub mod aegis_chain::source
 pub enum aegis_chain::source::Error
 pub aegis_chain::source::Error::HistoryTooLong
@@ -1969,6 +1976,7 @@ pub fn aegis_chain::wallet::Snapshot::account(&self, &aegis_check::bip32::Enroll
 pub fn aegis_chain::wallet::Snapshot::age(&self, u64) -> u64
 pub fn aegis_chain::wallet::Snapshot::chain_state(&self, aegis_check::rules::PerChain<u32>, alloc::vec::Vec<(aegis_check::rules::Bytes, aegis_check::rules::Txid)>) -> aegis_check::rules::ChainState
 pub fn aegis_chain::wallet::Snapshot::confirmations(&self, &aegis_check::rules::Txid) -> core::option::Option<u64>
+pub fn aegis_chain::wallet::Snapshot::earlier_spends(&self) -> alloc::vec::Vec<aegis_check::signed::EarlierTx<'_>>
 pub fn aegis_chain::wallet::Snapshot::fresh(&self, u64) -> bool
 pub fn aegis_chain::wallet::Snapshot::fresh_for_locks(&self, u64) -> bool
 pub fn aegis_chain::wallet::Snapshot::funding_outputs(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::TxOut)>
@@ -2207,6 +2215,7 @@ pub fn aegis_chain::wallet::Snapshot::account(&self, &aegis_check::bip32::Enroll
 pub fn aegis_chain::wallet::Snapshot::age(&self, u64) -> u64
 pub fn aegis_chain::wallet::Snapshot::chain_state(&self, aegis_check::rules::PerChain<u32>, alloc::vec::Vec<(aegis_check::rules::Bytes, aegis_check::rules::Txid)>) -> aegis_check::rules::ChainState
 pub fn aegis_chain::wallet::Snapshot::confirmations(&self, &aegis_check::rules::Txid) -> core::option::Option<u64>
+pub fn aegis_chain::wallet::Snapshot::earlier_spends(&self) -> alloc::vec::Vec<aegis_check::signed::EarlierTx<'_>>
 pub fn aegis_chain::wallet::Snapshot::fresh(&self, u64) -> bool
 pub fn aegis_chain::wallet::Snapshot::fresh_for_locks(&self, u64) -> bool
 pub fn aegis_chain::wallet::Snapshot::funding_outputs(&self) -> alloc::vec::Vec<(aegis_check::rules::OutPoint, aegis_check::rules::TxOut)>

@@ -308,14 +308,16 @@ class ProofInventoryTests(unittest.TestCase):
         self.assertIn("lean/consensus-rules/*Spec.lean|lean/consensus-rules/lakefile.lean|"
                       "lean/consensus-rules/Axioms.lean", workflow)
 
-    def test_wire_codec_locked_pairs_and_ci_vector_diff(self):
-        expected = locked_pairs(package_section("wire-codec"))
-        self.assertEqual(len(expected), 11)
-        code, bound = axioms_pairs("lean/wire-codec/Axioms.lean")
-        self.assertIn("def lockedSpecModule : Name := `WireCodec.CodecSpec", code)
-        self.assertEqual(bound, expected)
+    def test_wire_codec_locked_triples_and_ci_vector_diff(self):
+        section = package_section("wire-codec")
+        expected = locked_pairs(section)
+        self.assertEqual(len(expected), 15)
+        bound = axioms_triples("lean/wire-codec/Axioms.lean")
+        self.assertEqual([(thm, stmt) for thm, stmt, _ in bound], expected)
+        self.assertEqual({module for _, _, module in bound}, {"WireCodec.CodecSpec"})
         workflow = read(".github/workflows/ci-gates.yml")
-        self.assertIn("diff -u vectors/codec_vectors.json", workflow)
+        for path in vector_files(section):
+            self.assertIn(f"diff -u {path}", workflow)
         self.assertIn("lean/wire-codec/*Spec.lean|lean/wire-codec/lakefile.lean|"
                       "lean/wire-codec/Axioms.lean", workflow)
 

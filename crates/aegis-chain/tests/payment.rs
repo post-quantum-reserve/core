@@ -218,7 +218,7 @@ impl World {
     fn build_with(&self, p: &Payment) -> Result<Vec<u8>, BuildError> {
         let snap = self.snapshot();
         let account = self.account(&snap);
-        build_payment(&snap, &account, &self.state, NOW, p)
+        build_payment(&snap, &account, &self.state, NOW, p, &[])
     }
 
     fn build(&self, amount: u64, sat_per_kvb: u64) -> Result<Built, BuildError> {
@@ -802,7 +802,7 @@ fn change_goes_to_the_lowest_fresh_internal_address() {
     let mut wide = w.account(&snap);
     wide.keys = keys(w.kind).to_vec();
     assert_eq!(
-        build_payment(&snap, &wide, &w.state, NOW, &pay(50_000, TEN)),
+        build_payment(&snap, &wide, &w.state, NOW, &pay(50_000, TEN), &[]),
         Err(BuildError::NoFreshChange)
     );
     w.state.window.internal = 3;
@@ -842,7 +842,7 @@ fn requests_that_cannot_be_paid_are_refused() {
     let mut account = w.account(&snap);
     account.kind = ScriptKind::P2pkh;
     assert_eq!(
-        build_payment(&snap, &account, &w.state, NOW, &pay(50_000, TEN)),
+        build_payment(&snap, &account, &w.state, NOW, &pay(50_000, TEN), &[]),
         Err(BuildError::UnsupportedAccount)
     );
 }
@@ -1202,6 +1202,34 @@ fn a_move_never_goes_to_a_key_recorded_as_public() {
     let recorded = [w.script(E, 1)];
     let p = psbt(&w.move_with(&recorded, &w.mv(E, 0)).unwrap());
     assert_eq!(p.outputs[0].txout.script, w.script(E, 2));
+}
+
+#[test]
+fn no_coin_goes_to_a_key_seen_in_an_input() {
+    // 0/0, 0/1 and 1/0 were spent together, but the server lists no payment to
+    // 0/1 or 1/0.
+    let mut w = World::new(ScriptKind::P2wpkh);
+    let known = w.coin(E, 0, 5_000);
+    let left_out = |vout| OutPoint {
+        txid: [0xcc; 32],
+        vout,
+    };
+    let spends = [known, left_out(0), left_out(1)];
+    w.add(Some(901), &spends, &[(4_000, payee())]);
+    let key = |i: usize| {
+        let (c, index) = [(E, 0), (E, 1), (I, 0)][i];
+        let of = |k: &&DerivedKey| k.chain == c && k.index == index;
+        let k = keys(ScriptKind::P2wpkh).iter().find(of).unwrap();
+        k.origin.key.clone()
+    };
+    let tx = &mut w.txs.last_mut().unwrap().tx;
+    for (i, input) in tx.inputs.iter_mut().enumerate() {
+        input.witness = vec![vec![1; 71], key(i)];
+    }
+    w.coin(E, 0, 50_000);
+    assert_eq!(w.moved(&w.mv(E, 0)).unwrap().to, w.script(E, 2));
+    let change = w.build(20_000, TEN).unwrap().change.unwrap().1;
+    assert_eq!(change, w.script(I, 1));
 }
 
 #[test]

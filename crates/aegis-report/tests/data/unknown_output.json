@@ -1,0 +1,60 @@
+{
+  "format": "aegis-refusal-report",
+  "format_version": 1,
+  "notice": "This report is a record made by the phone's owner. It does not prove that a payment was checked.",
+  "app_version": "0.1.0",
+  "network": "mainnet",
+  "date": 1464307200,
+  "stage": "pre_sign",
+  "decision": "REJECT",
+  "findings": [
+    {
+      "rule": "unknown_output",
+      "severity": "REJECT",
+      "tampering": true,
+      "output": 0,
+      "expected": [
+        "payee",
+        "change",
+        "self"
+      ],
+      "actual": "unknown"
+    }
+  ],
+  "findings_omitted": 0,
+  "txid": "40fe8baaf41c45889ef86ef792bd8033d3de54f2c71f6b271f3a218cf08c2096",
+  "unsigned_tx": "0200000001c8bec6c33e28f86b84380e72264ef236525369ed7ef1224823e132d692fcb54d0000000000feffffff02409c0000000000002200201863143c14c5166804bd19203356da136c985678cd4d27a1b8c632960490326278e60000000000001600143e34985dca6fddc9fb369940e4c7d8e2873f529c00000000",
+  "inputs": [
+    {
+      "index": 0,
+      "txid": "4db5fc92d632e1234822f17eed69535236f24e26720e38846bf8283ec3c6bec8",
+      "vout": 0,
+      "amount": 100000,
+      "script": "0014c0cebcd6c3d3ca8c75dc5ec62ebe55330ef910e2",
+      "verified": true
+    }
+  ],
+  "inputs_omitted": 0,
+  "outputs": [
+    {
+      "index": 0,
+      "amount": 40000,
+      "address": "bc1qrp33g0q5c5txsp9arysrx4k6zdkfs4nce4xj0gdcccefvpysxf3qccfmv3",
+      "script": "00201863143c14c5166804bd19203356da136c985678cd4d27a1b8c6329604903262",
+      "class": "unknown"
+    },
+    {
+      "index": 1,
+      "amount": 59000,
+      "address": "bc1q8c6fshw2dlwun7ekn9qwf37cu2rn755upcp6el",
+      "script": "00143e34985dca6fddc9fb369940e4c7d8e2873f529c",
+      "class": "change"
+    }
+  ],
+  "outputs_omitted": 0,
+  "chain_tip": {
+    "height": 413567,
+    "hash": "0000000000000000025aff8be8a55df8f89c77296db6198f272d6577325d4069",
+    "time": 1464307123
+  }
+}

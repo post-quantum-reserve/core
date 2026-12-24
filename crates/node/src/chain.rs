@@ -7,11 +7,15 @@
 //! position. For a new or deleted index that position is the start, so rebuilding the index is
 //! the same code as a normal start.
 //!
+//! The index names its last archived block with a [`RecordMark`], whose checksum covers the whole
+//! archive up to there. An index of another archive is therefore refused, even one that differs
+//! in a single early block.
+//!
 //! Status: Rust-only prototype. Validity, chain work and the comparison of two chains are not
 //! decided here but asked of [`ChainRules`]. No implementation of it may be used outside tests
 //! before its rules pass `ARCHITECTURE.md` §8(a).
 
-use crate::archive::{BlockArchive, Position};
+use crate::archive::{BlockArchive, Position, RecordMark};
 use crate::error::StoreError;
 use crate::fs::ArchiveFs;
 use crate::index::{BlockEntry, CoinChanges, IndexChange, IndexState, OutPoint, UtxoIndex};
@@ -22,11 +26,18 @@ use std::collections::{BTreeMap, HashMap};
 /// Changed coins held in memory before they are committed, unless a reorganization needs more.
 const COINS_PER_COMMIT: usize = 100_000;
 
-/// How a block links into the tree of blocks.
+/// How many of the blocks before a new one the rules can see, besides genesis: the median time
+/// rule needs 11 (`rfcs/specs/wave2-tier1-consensus.md` §3.2).
+pub const RECENT_ANCESTORS: usize = 11;
+
+/// How a block links into the tree of blocks, and the header fields that the rules for later
+/// blocks need.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockLink {
     pub id: Hash32,
     pub parent: Hash32,
+    pub timestamp: u64,
+    pub n_bits: u32,
 }
 
 /// The consensus rules that storage depends on.
@@ -35,18 +46,19 @@ pub struct BlockLink {
 /// The rules answer only for the block. A local failure, such as an error from [`Coins`], is
 /// returned as an error and never as "invalid".
 ///
-/// Not settled yet: no method sees the ancestors' headers. The rules for `n_bits` and for the
-/// median time of the last 11 blocks need them, and must run before a block is archived. The
-/// slice that adds validation has to extend this interface (#86). Headers remembered inside the rules
-/// would not do, because known blocks come from the index after a restart.
+/// The rules must not remember blocks themselves: after a restart the store does not show them the
+/// known ones again. What they need of earlier headers is in [`Ancestors`].
 pub trait ChainRules {
-    /// Reads a block's ID and parent, or returns `None` if the bytes are not a block whose body
+    /// Reads a block's [`BlockLink`], or returns `None` if the bytes are not a block whose body
     /// matches its header. The ID of a block refused here is not remembered.
     fn link(&self, block: &[u8]) -> Option<BlockLink>;
 
-    /// Work of the chain that ends in `block`, given its parent's. `None` for the parent means
-    /// that `block` is the genesis block. Returns `None` if the header is invalid.
-    fn chain_work(&self, parent: Option<&ChainWork>, block: &[u8]) -> Option<ChainWork>;
+    /// Checks the header of `block` against the chain it extends and returns the work of the chain
+    /// that ends in it, or `None` if the header is invalid. Without ancestors, `block` is the
+    /// genesis block.
+    ///
+    /// This runs before a block is archived. A block refused here is not remembered.
+    fn chain_work(&self, ancestors: Option<&Ancestors<'_>>, block: &[u8]) -> Option<ChainWork>;
 
     /// Whether a chain with work `a` is strictly better than one with work `b`.
     fn outworks(&self, a: &ChainWork, b: &ChainWork) -> bool;
@@ -55,6 +67,44 @@ pub trait ChainRules {
     /// valid. The changes made for an invalid block are dropped.
     fn connect(&self, block: &[u8], height: u64, coins: &mut Coins<'_>)
         -> Result<bool, StoreError>;
+}
+
+/// The chain that a block extends, on whichever branch that is. It is never empty.
+///
+/// It is read from memory, so nothing here can fail and a local fault cannot look like an invalid
+/// header.
+pub struct Ancestors<'a> {
+    nodes: &'a [Node],
+    parent: usize,
+}
+
+impl Ancestors<'_> {
+    /// Height of the new block, which is the number of its ancestors.
+    pub fn height(&self) -> u64 {
+        self.nodes[self.parent].height as u64 + 1
+    }
+
+    /// Work of the chain that ends in the parent.
+    pub fn parent_work(&self) -> &ChainWork {
+        &self.nodes[self.parent].entry.work
+    }
+
+    pub fn genesis(&self) -> BlockLink {
+        self.nodes[0].entry.link()
+    }
+
+    /// The last [`RECENT_ANCESTORS`] ancestors, or all of them if there are fewer. The oldest comes
+    /// first and the parent last.
+    pub fn recent(&self) -> Vec<BlockLink> {
+        let count = RECENT_ANCESTORS.min(self.nodes[self.parent].height + 1);
+        let parent_of = |&node: &usize| Some(self.nodes[node].parent);
+        let mut recent: Vec<_> = std::iter::successors(Some(self.parent), parent_of)
+            .take(count)
+            .map(|node| self.nodes[node].entry.link())
+            .collect();
+        recent.reverse();
+        recent
+    }
 }
 
 /// The unspent outputs as a block sees them.
@@ -130,8 +180,8 @@ pub struct ChainStore<F, I, R> {
     /// All archived blocks in archive order, which puts parents before children.
     nodes: Vec<Node>,
     by_id: HashMap<Hash32, usize>,
-    /// Where the archive's last record ends. The archive itself may end later, in an empty segment.
-    archived_to: Position,
+    /// The archive's last record, which is that of the last of `nodes`. `None` before genesis.
+    last_record: Option<RecordMark>,
     /// How many of `nodes` the index knows.
     indexed: usize,
     /// The chain the index describes, by height. Empty for a new index.
@@ -167,12 +217,8 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
                 found: state.genesis_id,
             });
         }
-        let durable = match (state, index.blocks()?.last()) {
-            (None, _) => None,
-            (Some(state), Some(last)) => Some(last.at..state.archive_end),
-            (Some(_), None) => return Err(StoreError::IndexCorrupt("it has no blocks")),
-        };
-        let mut archive = BlockArchive::open(fs, genesis_id, segment_bytes, durable)?;
+        let last_record = state.map(|state| state.last_record);
+        let mut archive = BlockArchive::open(fs, genesis_id, segment_bytes, last_record)?;
         if archive.end() == Position::START {
             archive.append(genesis)?;
         }
@@ -183,7 +229,7 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
             genesis_id,
             nodes: Vec::new(),
             by_id: HashMap::new(),
-            archived_to: Position::START,
+            last_record,
             indexed: 0,
             active: Vec::new(),
             best: 0,
@@ -191,19 +237,8 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
         };
         if let Some(state) = state {
             store.load_index(&state)?;
-            // An index of another copy of the archive most likely differs here.
-            store.read_block(store.nodes.len() - 1)?;
         }
-        let indexed = store.nodes.len();
-        let skipped =
-            store.read_archive(state.map_or(Position::START, |state| state.archive_end))?;
-        if skipped {
-            // The index may be the one that does not fit, so check all of it. This is slow, but
-            // rare: the next block stored moves the index's position past the skipped ones.
-            for node in 0..indexed {
-                store.read_block(node)?;
-            }
-        }
+        store.read_archive(last_record.map_or(Position::START, |record| record.end))?;
         store.activate_best()?;
         Ok(store)
     }
@@ -254,20 +289,12 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
                 if self.nodes[parent].invalid {
                     return Ok(Added::Invalid);
                 }
-                let work = self
-                    .rules
-                    .chain_work(Some(&self.nodes[parent].entry.work), block);
-                let Some(work) = work else {
+                let Some(work) = self.chain_work(Some(parent), block) else {
                     return Ok(Added::Invalid);
                 };
-                let at = self.archive.append(block)?;
-                self.archived_to = self.archive.end();
-                let entry = BlockEntry {
-                    id: link.id,
-                    parent: link.parent,
-                    work,
-                    at,
-                };
+                let record = self.archive.append(block)?;
+                self.last_record = Some(record);
+                let entry = BlockEntry::new(link, work, record.start);
                 self.insert(entry, Some(parent))
             }
         };
@@ -397,7 +424,8 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
         shared: usize,
         connected: &[usize],
     ) -> Result<(), StoreError> {
-        let Some(&tip) = connected.last().or(self.active[..shared].last()) else {
+        let tip = connected.last().or(self.active[..shared].last());
+        let (Some(&tip), Some(last_record)) = (tip, self.last_record) else {
             return Err(StoreError::IndexCorrupt(
                 "there is no active chain to commit",
             ));
@@ -410,7 +438,7 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
             state: IndexState {
                 genesis_id: self.genesis_id,
                 tip: self.nodes[tip].entry.id,
-                archive_end: self.archived_to,
+                last_record,
             },
             new_blocks: &new_blocks,
             coins,
@@ -435,7 +463,12 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
             self.insert(entry, parent);
         }
         self.indexed = self.nodes.len();
-        self.archived_to = state.archive_end;
+        let last = self.nodes.last().map(|node| node.entry.at);
+        if last != Some(state.last_record.start) {
+            return Err(StoreError::IndexCorrupt(
+                "its last block is not at its last record",
+            ));
+        }
         let Some(&tip) = self.by_id.get(&state.tip) else {
             return Err(StoreError::IndexCorrupt("its tip is not among its blocks"));
         };
@@ -449,12 +482,11 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
         Ok(())
     }
 
-    /// Adds the archived blocks from `at` on to the tree, except repeated and unconnected ones.
-    fn read_archive(&mut self, mut at: Position) -> Result<bool, StoreError> {
-        let mut skipped = false;
+    /// Adds the archived blocks from `at` on to the tree.
+    fn read_archive(&mut self, mut at: Position) -> Result<(), StoreError> {
         while let Some(record) = self.archive.read(at)? {
             let corrupt = |reason| StoreError::Corrupt {
-                at: record.at,
+                at: record.mark.start,
                 reason,
             };
             let link = self
@@ -466,31 +498,30 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
             if is_genesis && link.id != self.genesis_id {
                 return Err(corrupt("the first archived block is not the genesis block"));
             }
-            if !is_genesis && parent.is_none() || self.by_id.contains_key(&link.id) {
-                // Written while the index of another archive was in use, which cannot always be
-                // noticed. Failing here would make the archive useless for good. The block adds
-                // nothing to the tree, and can be stored again once its parent is known.
-                // `archived_to` stays: it has to be the end of the last block in the tree.
-                skipped = true;
-                at = record.next;
-                continue;
+            if !is_genesis && parent.is_none() {
+                return Err(corrupt("the archived block's parent is not before it"));
             }
-            let parent_work = parent.map(|parent| &self.nodes[parent].entry.work);
+            if self.by_id.contains_key(&link.id) {
+                return Err(corrupt("the block is archived twice"));
+            }
             let work = self
-                .rules
-                .chain_work(parent_work, &record.block)
+                .chain_work(parent, &record.block)
                 .ok_or(corrupt("the archived block's header is invalid"))?;
-            let entry = BlockEntry {
-                id: link.id,
-                parent: link.parent,
-                work,
-                at: record.at,
-            };
+            let entry = BlockEntry::new(link, work, record.mark.start);
             self.insert(entry, parent);
-            at = record.next;
-            self.archived_to = at;
+            self.last_record = Some(record.mark);
+            at = record.mark.end;
         }
-        Ok(skipped)
+        Ok(())
+    }
+
+    /// Asks the rules about a block that is not in the tree yet. Without a parent it is genesis.
+    fn chain_work(&self, parent: Option<usize>, block: &[u8]) -> Option<ChainWork> {
+        let ancestors = parent.map(|parent| Ancestors {
+            nodes: &self.nodes,
+            parent,
+        });
+        self.rules.chain_work(ancestors.as_ref(), block)
     }
 
     /// Adds a block to the tree. Without a parent it is the genesis block.

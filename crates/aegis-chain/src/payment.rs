@@ -54,7 +54,7 @@ use aegis_check::state::State;
 use aegis_check::time::Clocks;
 use aegis_check::tx::{write_txout, Tx, TxIn};
 
-use crate::exposure::{address_exposures, coins_remaining};
+use crate::exposure::{address_exposures, addresses_to_avoid, coins_remaining};
 use crate::wallet::Snapshot;
 
 /// Confirmations a coinbase output needs before the next block can spend it.
@@ -473,9 +473,17 @@ fn select<'a>(
 }
 
 /// The lowest internal address in the change window that no known transaction
-/// pays, no approval in force reserves and no payee entry holds (§5.3).
-fn fresh_change(snapshot: &Snapshot, account: &Account, state: &State) -> Option<Bytes> {
-    let mut taken: BTreeSet<&[u8]> = snapshot.used.iter().map(|u| u.script.as_slice()).collect();
+/// pays, no approval in force reserves and no payee entry holds (§5.3), and
+/// whose key the phone has not `recorded` as public (§4.6): a server can stop
+/// listing an address that was used.
+fn fresh_change(
+    snapshot: &Snapshot,
+    account: &Account,
+    state: &State,
+    recorded: &[Bytes],
+) -> Option<Bytes> {
+    let avoid = addresses_to_avoid(snapshot, recorded);
+    let mut taken: BTreeSet<&[u8]> = avoid.iter().map(|s| s.as_slice()).collect();
     for a in state.approvals.iter().filter(|a| a.status.counted()) {
         taken.extend(a.reserved.iter().map(|s| s.as_slice()));
     }
@@ -546,7 +554,8 @@ fn write_unsigned(mut coins: Vec<Coin>, mut outputs: Vec<TxOut>, allow_rbf: bool
 ///
 /// `account` is [`Snapshot::account`] for the state's windows, `state` the
 /// phone's own state and `now` its clock. The owner's fee caps, approvals and
-/// payee book are read from `state` as they stand at `now`. The caller then
+/// payee book are read from `state` as they stand at `now`. `recorded` is the
+/// phone's stored list of addresses whose key is public (§4.6). The caller then
 /// checks the bytes as an intended payment, like any other PSBT.
 ///
 /// The PSBT is version 0 with `WITNESS_UTXO` on every input. It carries no
@@ -561,6 +570,7 @@ pub fn build_payment(
     state: &State,
     now: u64,
     payment: &Payment,
+    recorded: &[Bytes],
 ) -> Result<Vec<u8>, BuildError> {
     let (state, account) = in_force(snapshot, account, state, now);
     if !matches!(account.kind, ScriptKind::P2wpkh | ScriptKind::P2tr) {
@@ -597,7 +607,7 @@ pub fn build_payment(
         payment.use_committed,
         &terms,
     );
-    let exposures = address_exposures(snapshot, &[]);
+    let exposures = address_exposures(snapshot, recorded);
     let public: BTreeSet<&[u8]> = exposures
         .iter()
         .filter(|a| a.key_is_public)
@@ -610,7 +620,8 @@ pub fn build_payment(
         script: payment.script.clone(),
     }];
     if let Some(value) = change {
-        let script = fresh_change(snapshot, &account, &state).ok_or(BuildError::NoFreshChange)?;
+        let script =
+            fresh_change(snapshot, &account, &state, recorded).ok_or(BuildError::NoFreshChange)?;
         outputs.push(TxOut { value, script });
     }
     Ok(write_unsigned(coins, outputs, state.rules.allow_rbf))
@@ -743,13 +754,9 @@ pub fn build_move(
         .ok_or(nothing)?;
     // A payee entry may hold one of the owner's own addresses; the checker would
     // read an output to it as a payment.
-    // An address the server no longer lists may still be on the phone's record of
-    // public keys; moving there would gain nothing.
     let payees = state.payees.iter().flat_map(|p| &p.addresses);
-    let taken: Vec<Bytes> = (snapshot.used.iter().map(|u| u.script.clone()))
-        .chain(payees.map(|a| a.script.clone()))
-        .chain(recorded.iter().cloned())
-        .collect();
+    let mut taken = addresses_to_avoid(snapshot, recorded);
+    taken.extend(payees.map(|a| a.script.clone()));
     let script = state
         .fresh_receive(&account, &taken)
         .ok_or(MoveError::NoFreshReceive)?

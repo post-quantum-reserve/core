@@ -1,0 +1,1100 @@
+//! The connections of a node: sockets, threads and the limits that all peers share
+//! (`docs/p2p-wire.md` §11, G1 to G5).
+//!
+//! Each connection has a thread that reads and one that writes. The state of a connection is behind
+//! a lock that neither holds while it waits for the socket, for memory or for the [`Handler`]. One
+//! more thread checks the time limits once a second and closes the sockets of late peers, which
+//! wakes their threads. So a limit acts up to a second late, never early.
+
+use super::budget::{Budgets, Ledger};
+use super::connection::{Closed, Connection, Event, Hold, Next, Wanted, HANDSHAKE_TIME};
+use super::frame::{encode, magic, FrameHeader, HeaderWriter, HEADER_BYTES};
+use super::handshake::Side;
+use super::memory::Memory;
+use super::message::{
+    AddrEntry, Hello, Kind, Message, NotFound, MAX_AGENT_BYTES, VERSION, WANTS_TRANSACTIONS,
+};
+use super::peers::{Group, InboundPeer, Outbound, PeerId};
+use super::session::{CannotSend, Received};
+use super::Violation;
+use core_types::codec::{block_id, BlockHeader, Reader, Wire, HEADER_BYTES as BLOCK_HEADER_BYTES};
+use core_types::Hash32;
+use std::collections::{BTreeMap, HashMap};
+use std::hash::{BuildHasher, Hasher, RandomState};
+use std::io::{self, Read, Write};
+use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
+
+/// Inbound connections that finished the handshake (G1).
+pub const MAX_INBOUND: usize = 112;
+/// Inbound connections that have not finished the handshake (G3).
+pub const MAX_HANDSHAKES: usize = 16;
+/// A large answer is read and sent in parts of this size (C19).
+pub const PART_BYTES: usize = 65_536;
+
+/// Inbound connections in any state, those that are closing included (G31). Above it, new ones are
+/// refused.
+pub const MAX_INBOUND_LIVE: usize = MAX_INBOUND + 2 * MAX_HANDSHAKES;
+
+const TICK: Duration = Duration::from_secs(1);
+
+/// `SHA3-256(tag ‖ data)`.
+pub type Hash = fn(u8, &[u8]) -> Hash32;
+
+/// The clock of a node: monotonic for durations, and Unix time for what goes into messages.
+#[derive(Debug, Clone)]
+pub enum Clock {
+    System(Instant),
+    /// Nanoseconds that a test sets, for both readings. Time limits then act only in
+    /// [`Network::tick`].
+    Manual(Arc<AtomicU64>),
+}
+
+impl Clock {
+    pub fn system() -> Self {
+        Clock::System(Instant::now())
+    }
+
+    pub fn now(&self) -> Duration {
+        match self {
+            Clock::System(start) => start.elapsed(),
+            Clock::Manual(nanoseconds) => Duration::from_nanos(nanoseconds.load(Ordering::SeqCst)),
+        }
+    }
+
+    /// Unix seconds. The operator can set them wrong, or move them while the node runs.
+    pub fn unix(&self) -> u64 {
+        match self {
+            Clock::System(_) => {
+                let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+                since.map_or(0, |time| time.as_secs())
+            }
+            Clock::Manual(_) => self.now().as_secs(),
+        }
+    }
+}
+
+/// What this node says about itself in each `hello`.
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub genesis_id: Hash32,
+    pub services: u64,
+    /// At most 64 bytes of printable ASCII.
+    pub agent: String,
+    /// Whether peers shall announce transactions. Never asked of block-only peers.
+    pub wants_transactions: bool,
+}
+
+/// A peer after its handshake.
+#[derive(Debug, Clone, Copy)]
+pub struct Peer<'a> {
+    pub id: PeerId,
+    /// `None` for an inbound peer.
+    pub outbound: Option<Outbound>,
+    pub address: SocketAddr,
+    pub hello: &'a Hello,
+}
+
+/// What the node thinks of a message, once it has looked at it.
+#[derive(Debug)]
+pub enum Verdict {
+    Keep,
+    /// It was of no use: a push of a block the node already has, for example. It counts as data
+    /// nobody asked for (C6, C7).
+    Charge,
+    Disconnect,
+}
+
+/// A payload that is read in parts, so that it is never in memory as a whole.
+pub trait Source: Send {
+    /// Fills `part` with the bytes from `offset` on.
+    fn read_at(&mut self, offset: u64, part: &mut [u8]) -> io::Result<()>;
+}
+
+/// The answer to a request.
+pub enum Answer {
+    /// One message of at most [`super::connection::MAX_QUEUED_BYTES`].
+    Message(Message),
+    /// The payload of a longer one.
+    Stored {
+        kind: Kind,
+        length: u32,
+        source: Box<dyn Source>,
+    },
+    /// This node does not have it. Sends `notfound`, or nothing where the protocol has no such
+    /// answer.
+    Missing,
+    /// The request breaks a rule, so the connection ends.
+    Refused(Violation),
+}
+
+/// The rest of the node, which decides what messages mean.
+///
+/// The calls come from the threads of the connections, many at a time. No call may wait for a peer.
+/// While [`Handler::message`] runs, the node reads nothing more from that peer and the message
+/// occupies memory that all peers share, so long work must happen elsewhere, with a budget of its
+/// own.
+pub trait Handler: Send + Sync + 'static {
+    /// Height of the best chain, for the next `hello`.
+    fn height(&self) -> u64;
+
+    /// A handshake has ended.
+    fn connected(&self, peer: Peer<'_>);
+
+    /// An answer, a push, an announcement or a setting. Requests, `ping`, `pong` and `addr` do not
+    /// come here.
+    fn message(&self, peer: PeerId, message: Message, received: Received) -> Verdict;
+
+    /// The entries of an `addr` that C8 allows, and how many the message had.
+    fn addresses(&self, peer: PeerId, entries: Vec<AddrEntry>, received: usize);
+
+    /// The answer to a request. It is asked for when the peer has read all earlier answers.
+    fn answer(&self, peer: PeerId, wanted: &Wanted) -> Answer;
+
+    /// The end of a connection. Comes exactly once for each ID that [`Network::connect`] returned
+    /// or [`Handler::connected`] got, and is the last call for it.
+    fn closed(&self, peer: PeerId, why: &Closed);
+
+    /// The inbound peer that makes room for a new one (§10.1), or `None` to refuse the new one. It
+    /// must not call the [`Network`].
+    fn evict(&self, peers: &[InboundPeer]) -> Option<PeerId>;
+
+    /// Comes after each check of the time limits: once a second, or in [`Network::tick`]. The next
+    /// check waits for it.
+    fn tick(&self) {}
+}
+
+/// The connections of one node. Dropping it closes them all.
+pub struct Network<H: Handler> {
+    shared: Arc<Shared<H>>,
+}
+
+struct Shared<H> {
+    config: Config,
+    handler: H,
+    hash: Hash,
+    clock: Clock,
+    memory: Memory,
+    at_tip: AtomicBool,
+    table: Mutex<Table>,
+    random: RandomState,
+    counter: AtomicU64,
+}
+
+#[derive(Default)]
+struct Table {
+    stopping: bool,
+    links: BTreeMap<PeerId, Arc<Link>>,
+    ledger: Ledger,
+    listeners: Vec<SocketAddr>,
+}
+
+/// One connection, as both of its threads and the network see it.
+struct Link {
+    id: PeerId,
+    /// `None` for an inbound peer.
+    outbound: Option<Outbound>,
+    address: SocketAddr,
+    nonce: u64,
+    opened: Duration,
+    socket: OnceLock<TcpStream>,
+    state: Mutex<State>,
+    /// There may be something to send, or room to read.
+    changed: Condvar,
+    standing: Mutex<Standing>,
+}
+
+struct State {
+    connection: Connection,
+    closed: Option<Closed>,
+}
+
+/// What the choice of whom to drop looks at. Its lock may be taken while the table is locked.
+#[derive(Default)]
+struct Standing {
+    /// When the handshake ended.
+    connected: Option<Duration>,
+    /// It has lost its place to another peer.
+    dropped: bool,
+    lowest_ping: Option<Duration>,
+    last_block: Option<Duration>,
+    last_tx: Option<Duration>,
+}
+
+// Every lock here guards plain values that are whole between statements, so one that a panic
+// poisoned is still good. Order: a memory pool,
+// then the state of a link or the table, never both, then a standing or a budget.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Link {
+    fn is_closed(&self) -> bool {
+        lock(&self.state).closed.is_some()
+    }
+
+    fn is_unfinished(&self) -> bool {
+        lock(&self.standing).connected.is_none()
+    }
+}
+
+impl<H: Handler> Network<H> {
+    /// Fails only if `config` cannot go into a `hello`, or no thread can be started.
+    pub fn new(config: Config, handler: H, hash: Hash, clock: Clock) -> io::Result<Self> {
+        let agent = config.agent.as_bytes();
+        let printable = agent.iter().all(|b| (0x20..=0x7e).contains(b));
+        if agent.len() > MAX_AGENT_BYTES || !printable {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "agent"));
+        }
+        let shared = Arc::new(Shared {
+            config,
+            handler,
+            hash,
+            clock,
+            memory: Memory::new(),
+            at_tip: AtomicBool::new(false),
+            table: Mutex::default(),
+            random: RandomState::new(),
+            counter: AtomicU64::new(0),
+        });
+        if let Clock::System(_) = shared.clock {
+            let weak = Arc::downgrade(&shared);
+            spawn("p2p time", move || keep_time(&weak))?;
+        }
+        Ok(Network { shared })
+    }
+
+    pub fn handler(&self) -> &H {
+        &self.shared.handler
+    }
+
+    /// Accepts connections until the network is dropped. Returns the address in use.
+    pub fn listen(&self, listener: TcpListener) -> io::Result<SocketAddr> {
+        let address = listener.local_addr()?;
+        lock(&self.shared.table).listeners.push(address);
+        let shared = self.shared.clone();
+        spawn("p2p accept", move || accept(shared, listener))?;
+        Ok(address)
+    }
+
+    /// Starts to connect, and returns at once. `None` if there is no room for another peer of this
+    /// kind (G2). Otherwise [`Handler::closed`] follows, also when the attempt fails.
+    pub fn connect(&self, address: SocketAddr, kind: Outbound) -> Option<PeerId> {
+        let budgets = Arc::new(Mutex::new(Budgets::new(self.shared.clock.now())));
+        let link = self.shared.link(address, Some(kind), budgets).ok()?;
+        {
+            let mut table = lock(&self.shared.table);
+            let same = |l: &&Arc<Link>| l.outbound == Some(kind);
+            if table.stopping || table.links.values().filter(same).count() >= kind.places() {
+                return None;
+            }
+            table.links.insert(link.id, link.clone());
+        }
+        let (shared, id) = (self.shared.clone(), link.id);
+        let spawned = spawn("p2p connect", {
+            let link = link.clone();
+            move || {
+                let _end = End(&shared, &link);
+                match TcpStream::connect_timeout(&link.address, HANDSHAKE_TIME) {
+                    Ok(socket) => shared.run(&link, socket),
+                    Err(e) => shared.close(&link, Closed::Io(e)),
+                }
+            }
+        });
+        if spawned.is_err() {
+            lock(&self.shared.table).links.remove(&id);
+            return None;
+        }
+        Some(id)
+    }
+
+    /// Queues a request, an announcement, a push or a setting.
+    pub fn send(&self, peer: PeerId, message: &Message) -> Result<(), CannotSend> {
+        let link = self.link(peer).ok_or(CannotSend::Gone)?;
+        let now = self.shared.clock.now();
+        lock(&link.state).connection.send(message, now)?;
+        link.changed.notify_all();
+        Ok(())
+    }
+
+    /// Ends a connection.
+    pub fn disconnect(&self, peer: PeerId) {
+        if let Some(link) = self.link(peer) {
+            self.shared.close(&link, Closed::Here);
+        }
+    }
+
+    /// Notes that a peer delivered a block, or a transaction, that the node could use.
+    pub fn was_useful(&self, peer: PeerId, block: bool) {
+        if let Some(link) = self.link(peer) {
+            let now = Some(self.shared.clock.now());
+            let mut standing = lock(&link.standing);
+            if block {
+                standing.last_block = now;
+            } else {
+                standing.last_tx = now;
+            }
+        }
+    }
+
+    /// Whether the node has caught up with the chain. Blocks may then use the reserve of G5.
+    pub fn set_at_tip(&self, at_tip: bool) {
+        self.shared.at_tip.store(at_tip, Ordering::SeqCst);
+    }
+
+    /// Connections, unfinished ones included.
+    pub fn connections(&self) -> usize {
+        lock(&self.shared.table).links.len()
+    }
+
+    /// Frames that are arriving or being handled, and frames that are leaving. A test that moves
+    /// the clock by hand waits for both to settle first.
+    pub fn moving(&self) -> (usize, usize) {
+        let links: Vec<_> = lock(&self.shared.table).links.values().cloned().collect();
+        let moving = links.iter().map(|l| lock(&l.state).connection.moving());
+        moving.fold((0, 0), |(a, b), (arriving, leaving)| {
+            (a + usize::from(arriving), b + usize::from(leaving))
+        })
+    }
+
+    /// Bytes of G4 and G5 that are free: small payloads, large payloads, decoding.
+    pub fn free_memory(&self) -> [usize; 3] {
+        self.shared.memory.free()
+    }
+
+    /// Checks every time limit now. With [`Clock::System`] this happens once a second by itself.
+    pub fn tick(&self) {
+        self.shared.tick();
+    }
+
+    fn link(&self, peer: PeerId) -> Option<Arc<Link>> {
+        lock(&self.shared.table).links.get(&peer).cloned()
+    }
+}
+
+impl<H: Handler> Drop for Network<H> {
+    fn drop(&mut self) {
+        let (links, listeners) = {
+            let mut table = lock(&self.shared.table);
+            table.stopping = true;
+            let links: Vec<_> = table.links.values().cloned().collect();
+            (links, std::mem::take(&mut table.listeners))
+        };
+        for link in links {
+            self.shared.close(&link, Closed::Here);
+        }
+        for mut address in listeners {
+            // A connection of its own wakes the thread that accepts, which then stops.
+            if address.ip().is_unspecified() {
+                address.set_ip(match address.ip() {
+                    IpAddr::V4(_) => IpAddr::from([127, 0, 0, 1]),
+                    IpAddr::V6(_) => IpAddr::from([0, 0, 0, 0, 0, 0, 0, 1]),
+                });
+            }
+            let _ = TcpStream::connect_timeout(&address, TICK);
+        }
+    }
+}
+
+fn spawn(name: &str, run: impl FnOnce() + Send + 'static) -> io::Result<thread::JoinHandle<()>> {
+    thread::Builder::new().name(name.into()).spawn(run)
+}
+
+fn keep_time<H: Handler>(shared: &Weak<Shared<H>>) {
+    loop {
+        thread::sleep(TICK);
+        let Some(shared) = shared.upgrade() else {
+            return;
+        };
+        if lock(&shared.table).stopping {
+            return;
+        }
+        shared.tick();
+    }
+}
+
+/// Drops the listener before `shared`, so once the handler is gone nothing listens any more.
+fn accept<H: Handler>(shared: Arc<Shared<H>>, listener: TcpListener) {
+    loop {
+        let accepted = listener.accept();
+        if lock(&shared.table).stopping {
+            return;
+        }
+        match accepted {
+            Ok((socket, address)) => shared.accepted(socket, address),
+            // Out of file handles, for example. Trying again at once would only burn time.
+            Err(_) => thread::sleep(Duration::from_millis(100)),
+        }
+    }
+}
+
+/// Closes the connection when a thread stops for any reason, a panic of the handler included.
+struct CloseOnDrop<'a, H: Handler>(&'a Shared<H>, &'a Link);
+
+impl<H: Handler> Drop for CloseOnDrop<'_, H> {
+    fn drop(&mut self) {
+        // If there is a reason already, that one stays.
+        self.0.close(self.1, Closed::Failure);
+    }
+}
+
+/// Waits for the writer, also when the reader panics. Otherwise the writer could miss that the
+/// connection has closed.
+struct JoinOnDrop(Option<thread::JoinHandle<()>>);
+
+impl Drop for JoinOnDrop {
+    fn drop(&mut self) {
+        // It only fails if the thread panicked, and then the connection is over as well.
+        let _ = self.0.take().map(thread::JoinHandle::join);
+    }
+}
+
+/// Forgets the connection when its first thread stops.
+struct End<'a, H: Handler>(&'a Shared<H>, &'a Link);
+
+impl<H: Handler> Drop for End<'_, H> {
+    fn drop(&mut self) {
+        self.0.end(self.1);
+    }
+}
+
+impl<H: Handler> Shared<H> {
+    /// Ends a connection. The first reason counts.
+    fn close(&self, link: &Link, why: Closed) {
+        lock(&link.state).closed.get_or_insert(why);
+        if let Some(socket) = link.socket.get() {
+            // It fails if the peer was faster, which is fine.
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+        link.changed.notify_all();
+        // Its reader may be waiting there.
+        self.memory.wake();
+    }
+
+    /// A number that peers cannot guess. Not good enough for a key.
+    fn random(&self) -> u64 {
+        let mut hasher = self.random.build_hasher();
+        hasher.write_u64(self.counter.fetch_add(1, Ordering::Relaxed));
+        hasher.finish()
+    }
+
+    fn link(
+        &self,
+        address: SocketAddr,
+        outbound: Option<Outbound>,
+        budgets: Arc<Mutex<Budgets>>,
+    ) -> Result<Arc<Link>, Closed> {
+        let now = self.clock.now();
+        let nonce = self.random();
+        let transactions = self.config.wants_transactions && outbound != Some(Outbound::BlockOnly);
+        let hello = Hello {
+            max_version: VERSION,
+            min_version: VERSION,
+            genesis_id: self.config.genesis_id,
+            services: self.config.services,
+            nonce,
+            height: self.handler.height(),
+            flags: if transactions { WANTS_TRANSACTIONS } else { 0 },
+            agent: self.config.agent.clone(),
+        };
+        let side = match outbound {
+            Some(_) => Side::Opened,
+            None => Side::Accepted,
+        };
+        let connection = Connection::new(side, hello, budgets, now).map_err(|_| Closed::Failure)?;
+        Ok(Arc::new(Link {
+            id: PeerId(self.counter.fetch_add(1, Ordering::Relaxed)),
+            outbound,
+            address,
+            nonce,
+            opened: now,
+            socket: OnceLock::new(),
+            state: Mutex::new(State {
+                connection,
+                closed: None,
+            }),
+            changed: Condvar::new(),
+            standing: Mutex::default(),
+        }))
+    }
+
+    fn accepted(self: &Arc<Self>, socket: TcpStream, address: SocketAddr) {
+        let now = self.clock.now();
+        let budgets = lock(&self.table).ledger.connect(address.ip(), now);
+        let link = match self.link(address, None, budgets) {
+            Ok(link) => link,
+            Err(_) => return lock(&self.table).ledger.disconnect(address.ip(), now),
+        };
+        let crowded = {
+            let mut table = lock(&self.table);
+            if table.stopping {
+                return;
+            }
+            let live = table.links.values().filter(|l| l.outbound.is_none());
+            if live.count() >= MAX_INBOUND_LIVE {
+                return table.ledger.disconnect(address.ip(), now);
+            }
+            table.links.insert(link.id, link.clone());
+            crowded_handshake(&table.links)
+        };
+        if let Some(old) = crowded {
+            self.close(&old, Closed::NoRoom);
+        }
+        let shared = self.clone();
+        let started = spawn("p2p read", {
+            let link = link.clone();
+            move || {
+                let _end = End(&shared, &link);
+                shared.run(&link, socket);
+            }
+        });
+        if started.is_err() {
+            self.end(&link);
+        }
+    }
+
+    /// Checks the time limits of every connection.
+    fn tick(&self) {
+        let links: Vec<_> = lock(&self.table).links.values().cloned().collect();
+        let now = self.clock.now();
+        for link in links {
+            let late = {
+                let mut state = lock(&link.state);
+                state.connection.check_time(self.random(), now)
+            };
+            match late {
+                Ok(()) => link.changed.notify_all(),
+                Err(why) => self.close(&link, why),
+            }
+        }
+        // A bug there must not end the thread that keeps these limits.
+        let _ = catch_unwind(AssertUnwindSafe(|| self.handler.tick()));
+    }
+
+    /// Reads from the peer until the connection ends, and writes to it on another thread.
+    fn run(self: &Arc<Self>, link: &Arc<Link>, socket: TcpStream) {
+        // Frames are written whole, so waiting to fill a packet only adds delay.
+        let _ = socket.set_nodelay(true);
+        let _ = link.socket.set(socket);
+        // Whoever closed it before this point could not reach the socket.
+        if link.is_closed() {
+            return;
+        }
+        let writer = spawn("p2p write", {
+            let (shared, link) = (self.clone(), link.clone());
+            move || {
+                // Also when the handler panics, so that the reader does not go on alone.
+                let failed = CloseOnDrop(&shared, &link);
+                if let Err(why) = shared.write(&link) {
+                    shared.close(&link, why);
+                }
+                drop(failed);
+            }
+        });
+        match writer {
+            Ok(writer) => {
+                // Dropped after `_failed`, also when the handler panics.
+                let _writer = JoinOnDrop(Some(writer));
+                let _failed = CloseOnDrop(self, link);
+                if let Err(why) = self.read(link) {
+                    self.close(link, why);
+                }
+            }
+            Err(e) => self.close(link, Closed::Io(e)),
+        }
+    }
+
+    /// Forgets a connection whose threads are done.
+    fn end(&self, link: &Link) {
+        let known = link.outbound.is_some() || !link.is_unfinished();
+        {
+            let mut table = lock(&self.table);
+            table.links.remove(&link.id);
+            if link.outbound.is_none() {
+                let now = self.clock.now();
+                table.ledger.disconnect(link.address.ip(), now);
+            }
+        }
+        if known {
+            let why = lock(&link.state).closed.take().unwrap_or(Closed::Here);
+            self.handler.closed(link.id, &why);
+        }
+    }
+
+    // ------------------------------------------------------------ reading
+
+    fn read(&self, link: &Link) -> Result<(), Closed> {
+        let mut socket = link.socket.get().ok_or(Closed::Here)?;
+        loop {
+            self.wait_to_read(link)?;
+            if let Err(why) = self.read_frame(link, &mut socket) {
+                let now = self.clock.now();
+                lock(&link.state).connection.frame_failed(now);
+                return Err(why);
+            }
+        }
+    }
+
+    fn wait_to_read(&self, link: &Link) -> Result<(), Closed> {
+        let mut state = lock(&link.state);
+        loop {
+            if state.closed.is_some() {
+                return Err(Closed::Here);
+            }
+            let until = match state.connection.may_read(self.clock.now()) {
+                Ok(()) => return Ok(()),
+                Err(Hold::Until(time)) => Some(time),
+                Err(Hold::Answers) => None,
+            };
+            state = self.wait(link, state, until);
+        }
+    }
+
+    /// Waits for a change, at most until this time.
+    fn wait<'a>(
+        &self,
+        link: &Link,
+        state: MutexGuard<'a, State>,
+        until: Option<Duration>,
+    ) -> MutexGuard<'a, State> {
+        match (&self.clock, until) {
+            (Clock::System(_), Some(until)) => {
+                let time = until.saturating_sub(self.clock.now());
+                let waited = link.changed.wait_timeout(state, time);
+                waited.unwrap_or_else(PoisonError::into_inner).0
+            }
+            _ => link
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner),
+        }
+    }
+
+    fn read_frame(&self, link: &Link, socket: &mut impl Read) -> Result<(), Closed> {
+        let with = |f: &mut dyn FnMut(&mut Connection, Duration)| {
+            f(&mut lock(&link.state).connection, self.clock.now());
+        };
+        let mut head = [0; HEADER_BYTES];
+        // The time for a frame starts with its first byte. Before that the peer is only silent.
+        let (first, rest) = head.split_at_mut(1);
+        socket.read_exact(first).map_err(Closed::Io)?;
+        with(&mut |c, now| c.frame_started(now));
+        socket.read_exact(rest).map_err(Closed::Io)?;
+        let header = FrameHeader::parse(&head, magic(&self.config.genesis_id))?;
+        let length = usize::try_from(header.length).map_err(|_| Violation::TooLong)?;
+
+        let arrived = self.clock.now();
+        {
+            let mut state = lock(&link.state);
+            state.connection.check_header(&header, arrived)?;
+            state.connection.pause(arrived);
+        }
+        let kind = header.kind();
+        let relays_blocks = matches!(kind, Some(Kind::Block | Kind::CmpctBlock | Kind::BlockTxn));
+        let at_tip = relays_blocks && self.at_tip.load(Ordering::SeqCst);
+        let gone = || link.is_closed();
+        let permit = self.memory.payload(length, at_tip, gone);
+        let permit = permit.ok_or(Closed::Here)?;
+        with(&mut |c, now| c.resume(now));
+
+        let mut payload = vec![0; length];
+        let mut read = 0;
+        if kind == Some(Kind::Block) && length >= BLOCK_HEADER_BYTES {
+            // A wrong block is refused before the rest of it arrives.
+            let (head, _) = payload.split_at_mut(BLOCK_HEADER_BYTES);
+            socket.read_exact(head).map_err(Closed::Io)?;
+            read = BLOCK_HEADER_BYTES;
+            // One that does not decode is refused below, after the checksum.
+            if let Ok(block) = BlockHeader::read(&mut Reader::new(head)) {
+                let id = block_id(&self.hash, &block);
+                lock(&link.state).connection.check_block_id(&id)?;
+            }
+        }
+        let (_, rest) = payload.split_at_mut(read);
+        socket.read_exact(rest).map_err(Closed::Io)?;
+        with(&mut |c, now| c.frame_read(now));
+
+        header.verify(&payload)?;
+        if let Some(kind) = kind {
+            let room = self.memory.decoded(length, gone).ok_or(Closed::Here)?;
+            let message = Message::decode(kind, &payload, &self.hash).map_err(Violation::from)?;
+            drop(payload);
+            drop(permit);
+            self.handle(link, message, &header, arrived)?;
+            drop(room);
+        } else {
+            with(&mut |c, now| c.receive_unknown(&header, now));
+        }
+        with(&mut |c, now| c.finish(now));
+        Ok(())
+    }
+
+    fn handle(
+        &self,
+        link: &Link,
+        message: Message,
+        header: &FrameHeader,
+        arrived: Duration,
+    ) -> Result<(), Closed> {
+        let own = match &message {
+            Message::Hello(h) => {
+                let table = lock(&self.table);
+                table.links.values().find(|l| l.nonce == h.nonce).cloned()
+            }
+            _ => None,
+        };
+        let own_nonce = own.is_some();
+        if let Some(other) = own {
+            // This is the other end of a connection of this node to itself. The end that dialled
+            // would only see it close, and the node would dial its own address again. A finished
+            // handshake was with another node, so a repeated nonce does not end that one.
+            if other.id != link.id && other.outbound.is_some() && other.is_unfinished() {
+                self.close(&other, Closed::Violation(Violation::SelfConnection));
+            }
+        }
+        let event = {
+            let mut state = lock(&link.state);
+            let now = self.clock.now();
+            let connection = &mut state.connection;
+            let event = connection.receive(message, header, &self.hash, own_nonce, arrived, now)?;
+            lock(&link.standing).lowest_ping = connection.lowest_ping();
+            event
+        };
+        // There may be a request to answer, or a `hello` to send.
+        link.changed.notify_all();
+        match event {
+            Event::Nothing => {}
+            Event::Ready(hello) => {
+                self.admit(link)?;
+                self.handler.connected(Peer {
+                    id: link.id,
+                    outbound: link.outbound,
+                    address: link.address,
+                    hello: &hello,
+                });
+            }
+            Event::Addresses(entries, received) => {
+                self.handler.addresses(link.id, entries, received);
+            }
+            Event::Message(message, received) => {
+                match self.handler.message(link.id, message, received) {
+                    Verdict::Keep => {}
+                    Verdict::Charge => {
+                        let now = self.clock.now();
+                        lock(&link.state).connection.charge(header.length, now);
+                    }
+                    Verdict::Disconnect => return Err(Closed::Here),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Finds a place for a peer that finished its handshake (G1).
+    fn admit(&self, link: &Link) -> Result<(), Closed> {
+        let now = self.clock.now();
+        let loser = {
+            let table = lock(&self.table);
+            let mut loser = None;
+            if link.outbound.is_none() {
+                let peers = inbound_peers(&table.links);
+                if peers.len() >= MAX_INBOUND {
+                    let id = self.handler.evict(&peers).ok_or(Closed::NoRoom)?;
+                    let known = peers.iter().any(|p| p.id == id);
+                    let old = table.links.get(&id).filter(|_| known);
+                    let old = old.ok_or(Closed::NoRoom)?;
+                    lock(&old.standing).dropped = true;
+                    loser = Some(old.clone());
+                }
+            }
+            lock(&link.standing).connected = Some(now);
+            loser
+        };
+        if let Some(old) = loser {
+            self.close(&old, Closed::NoRoom);
+        }
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ writing
+
+    fn write(&self, link: &Link) -> Result<(), Closed> {
+        let mut socket = link.socket.get().ok_or(Closed::Here)?;
+        loop {
+            let next = {
+                let mut state = lock(&link.state);
+                loop {
+                    if state.closed.is_some() {
+                        return Ok(());
+                    }
+                    match state.connection.next(self.clock.now()) {
+                        Next::Wait(until) => state = self.wait(link, state, until),
+                        next => break next,
+                    }
+                }
+            };
+            match next {
+                Next::Frame(frame) => socket.write_all(&frame).map_err(Closed::Io)?,
+                Next::Answer(wanted) => self.write_answer(link, &wanted, &mut socket)?,
+                Next::Wait(_) => {}
+            }
+            lock(&link.state).connection.frame_sent();
+            // The reader may wait for a request to be answered.
+            link.changed.notify_all();
+        }
+    }
+
+    fn write_answer(
+        &self,
+        link: &Link,
+        wanted: &Wanted,
+        socket: &mut impl Write,
+    ) -> Result<(), Closed> {
+        let start = |length: u32| {
+            let mut state = lock(&link.state);
+            state.connection.answer_started(length, self.clock.now());
+        };
+        let answer = match wanted {
+            Wanted::Pong(nonce) => Answer::Message(Message::Pong(*nonce)),
+            _ => self.handler.answer(link.id, wanted),
+        };
+        let message = match answer {
+            Answer::Message(message) => message,
+            Answer::Stored {
+                kind,
+                length,
+                source,
+            } => {
+                if u64::from(length) > kind.max_payload() as u64 {
+                    return Err(Closed::Failure);
+                }
+                return self.write_stored(link, kind, length, source, start, socket);
+            }
+            Answer::Refused(violation) => return Err(violation.into()),
+            Answer::Missing => match wanted {
+                Wanted::Block(id) | Wanted::Compact(id) => {
+                    Message::NotFound(NotFound::Blocks(vec![*id]))
+                }
+                Wanted::Tx(id) => Message::NotFound(NotFound::Transactions(vec![*id])),
+                Wanted::BlockTxn(g) => Message::NotFound(NotFound::BlockTxn(g.block_id)),
+                Wanted::Addresses => return Ok(()),
+                // Both always have an answer, if only an empty one.
+                Wanted::Headers(_) | Wanted::Pong(_) => return Err(Closed::Failure),
+            },
+        };
+        let frame = encode(&message, magic(&self.config.genesis_id));
+        let frame = frame.map_err(|_| Closed::Failure)?;
+        drop(message);
+        let length = frame.len() - HEADER_BYTES;
+        if length > super::connection::MAX_QUEUED_BYTES {
+            return Err(Closed::Failure);
+        }
+        start(length as u32);
+        socket.write_all(&frame).map_err(Closed::Io)
+    }
+
+    fn write_stored(
+        &self,
+        link: &Link,
+        kind: Kind,
+        length: u32,
+        mut source: Box<dyn Source>,
+        start: impl Fn(u32),
+        socket: &mut impl Write,
+    ) -> Result<(), Closed> {
+        let mut buffer = vec![0; PART_BYTES.min(length as usize)];
+        let mut parts = |each: &mut dyn FnMut(&[u8]) -> Result<(), Closed>| {
+            let mut offset = 0;
+            while offset < u64::from(length) {
+                let left = u64::from(length) - offset;
+                let size = (buffer.len() as u64).min(left);
+                let part = buffer.get_mut(..size as usize).ok_or(Closed::Failure)?;
+                // The peer may be gone before the first byte is sent.
+                if link.is_closed() {
+                    return Err(Closed::Here);
+                }
+                source.read_at(offset, part).map_err(|_| Closed::Failure)?;
+                each(part)?;
+                offset += size;
+            }
+            Ok(())
+        };
+        let mut header = HeaderWriter::new(kind, length);
+        parts(&mut |part| {
+            header.add(part);
+            Ok(())
+        })?;
+        start(length);
+        let header = header.finish(magic(&self.config.genesis_id));
+        socket.write_all(&header).map_err(Closed::Io)?;
+        parts(&mut |part| socket.write_all(part).map_err(Closed::Io))
+    }
+}
+
+/// The inbound connections that have a place in G1.
+fn inbound_peers(links: &BTreeMap<PeerId, Arc<Link>>) -> Vec<InboundPeer> {
+    let inbound = links.values().filter(|l| l.outbound.is_none());
+    inbound
+        .filter_map(|link| {
+            let standing = lock(&link.standing);
+            let connected = standing.connected.filter(|_| !standing.dropped)?;
+            Some(InboundPeer {
+                id: link.id,
+                group: Group::of(link.address.ip()),
+                connected,
+                lowest_ping: standing.lowest_ping,
+                last_block: standing.last_block,
+                last_tx: standing.last_tx,
+            })
+        })
+        .collect()
+}
+
+/// If there are too many unfinished inbound handshakes, the oldest from the address group with the
+/// most (G3).
+fn crowded_handshake(links: &BTreeMap<PeerId, Arc<Link>>) -> Option<Arc<Link>> {
+    let unfinished: Vec<_> = links
+        .values()
+        .filter(|l| l.outbound.is_none() && l.is_unfinished() && !lock(&l.standing).dropped)
+        .collect();
+    if unfinished.len() <= MAX_HANDSHAKES {
+        return None;
+    }
+    let group = |link: &Link| Group::of(link.address.ip());
+    let mut sizes: HashMap<Group, usize> = HashMap::new();
+    for link in &unfinished {
+        *sizes.entry(group(link)).or_default() += 1;
+    }
+    let most = sizes.values().max().copied();
+    let from_largest = unfinished
+        .into_iter()
+        .filter(|l| sizes.get(&group(l)).copied() == most);
+    let oldest = from_largest.min_by_key(|l| (l.opened, l.id))?;
+    lock(&oldest.standing).dropped = true;
+    Some(oldest.clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn link(id: u64, ip: [u8; 4], outbound: Option<Outbound>) -> (PeerId, Arc<Link>) {
+        let hello = Hello {
+            max_version: 1,
+            min_version: 1,
+            genesis_id: [7; 32],
+            services: 0,
+            nonce: 0,
+            height: 0,
+            flags: 0,
+            agent: String::new(),
+        };
+        // The IDs run against the ages, so that only the age can decide.
+        let opened = Duration::from_secs(1_000 - id);
+        let budgets = Arc::new(Mutex::new(Budgets::new(opened)));
+        let connection = Connection::new(Side::Accepted, hello, budgets, opened).unwrap();
+        let link = Link {
+            id: PeerId(id),
+            outbound,
+            address: SocketAddr::from((ip, 1)),
+            nonce: 0,
+            opened,
+            socket: OnceLock::new(),
+            state: Mutex::new(State {
+                connection,
+                closed: None,
+            }),
+            changed: Condvar::new(),
+            standing: Mutex::default(),
+        };
+        (PeerId(id), Arc::new(link))
+    }
+
+    /// G3: with 17 unfinished handshakes, the oldest from the largest group goes.
+    #[test]
+    fn which_handshake_makes_room() {
+        let crowd = |links: &BTreeMap<_, _>| crowded_handshake(links).map(|l| l.id.0);
+        // Three groups: 6, 7 and 3 peers. Outbound and finished ones do not count.
+        let mut links: BTreeMap<_, _> = (0..16u8)
+            .map(|n| {
+                let group = [0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2][usize::from(n)];
+                link(n.into(), [10, group, n, 1], None)
+            })
+            .collect();
+        links.extend([link(100, [10, 1, 0, 1], Some(Outbound::Full))]);
+        let (id, finished) = link(101, [10, 1, 0, 1], None);
+        lock(&finished.standing).connected = Some(Duration::ZERO);
+        links.insert(id, finished);
+        assert_eq!(crowd(&links), None);
+        links.extend([link(16, [10, 3, 0, 1], None)]);
+        assert_eq!(crowd(&links), Some(12));
+        // It is on its way out and counts no more.
+        assert_eq!(crowd(&links), None);
+        links.extend([link(17, [10, 2, 0, 1], None)]);
+        // Two groups of six now: the oldest of both.
+        assert_eq!(crowd(&links), Some(11));
+    }
+
+    struct Nobody;
+
+    impl Handler for Nobody {
+        fn height(&self) -> u64 {
+            0
+        }
+        fn connected(&self, _: Peer<'_>) {}
+        fn message(&self, _: PeerId, _: Message, _: Received) -> Verdict {
+            Verdict::Keep
+        }
+        fn addresses(&self, _: PeerId, _: Vec<AddrEntry>, _: usize) {}
+        fn answer(&self, _: PeerId, _: &Wanted) -> Answer {
+            Answer::Missing
+        }
+        fn closed(&self, _: PeerId, _: &Closed) {}
+        fn evict(&self, _: &[InboundPeer]) -> Option<PeerId> {
+            None
+        }
+        fn tick(&self) {
+            panic!("the handler has a bug");
+        }
+    }
+
+    /// Unix time comes from the clock of the system, not from the start of the node.
+    #[test]
+    fn unix_time() {
+        let read = || SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        let before = read().unwrap().as_secs();
+        let unix = Clock::system().unix();
+        assert!((before..=read().unwrap().as_secs()).contains(&unix));
+    }
+
+    /// With the system clock, the time limits act without a call of `tick`, also after the handler
+    /// has panicked in its own.
+    #[test]
+    fn time_is_kept() {
+        let config = Config {
+            genesis_id: [7; 32],
+            services: 0,
+            agent: String::new(),
+            wants_transactions: false,
+        };
+        // A node that has run for 2,000 s, and a handshake that began about 1,000 s ago.
+        let start = Instant::now() - Duration::from_secs(2_000);
+        let network = Network::new(config, Nobody, |_, _| [0; 32], Clock::System(start)).unwrap();
+        for n in 0..2 {
+            let (id, old) = link(n, [10, 0, 0, 1], None);
+            lock(&network.shared.table).links.insert(id, old.clone());
+            for _ in 0..1_000 {
+                if old.is_closed() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            let why = lock(&old.state).closed.take();
+            assert!(matches!(why, Some(Closed::HandshakeTime)));
+        }
+    }
+}

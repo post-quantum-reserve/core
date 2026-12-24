@@ -17,8 +17,10 @@ use jni::sys::{jboolean, jint, jlong, jstring};
 use jni::JNIEnv;
 use serde_json::{json, Value};
 
-use crate::app::{parse_intended, parse_setting, App, Sink};
-use crate::sync::{sync, Link, Plan, Settings};
+use crate::app::{parse_setting, App, Sink};
+use crate::sync::{broadcast, sync, Link, Plan, Settings};
+use crate::trezor::Trezor;
+use aegis_check::address::Network;
 use crate::codec::{self, chain_parse, hex, method_parse, network_parse};
 
 fn guard<T>(fallback: T, f: impl FnOnce() -> T) -> T {
@@ -318,6 +320,15 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appView<'l>(
     with_app(&mut env, h, |a, _| a.view(now as u64, mtp.max(0) as u64))
 }
 
+/// The network of a new account. The screens refuse mainnet too, and sync has no
+/// mainnet header rules.
+fn enroll_network(s: &str) -> Result<Network, String> {
+    match network_parse(s)? {
+        Network::Mainnet => Err("This debug build is for test networks only.".into()),
+        n => Ok(n),
+    }
+}
+
 #[no_mangle]
 pub extern "system" fn Java_org_continuon_aegis_Native_appEnroll<'l>(
     mut env: JNIEnv<'l>,
@@ -330,7 +341,7 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appEnroll<'l>(
 ) -> jstring {
     let d = take!(env, jstr(&mut env, &descriptor));
     let n = take!(env, jstr(&mut env, &network));
-    with_app(&mut env, h, |a, env| match network_parse(&n) {
+    with_app(&mut env, h, |a, env| match enroll_network(&n) {
         Ok(n) => a.enroll(&mut JniSink { env, obj: &sink }, &d, n, now as u64),
         Err(e) => err(e),
     })
@@ -350,9 +361,9 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appCheck<'l>(
     let c = take!(env, jstr(&mut env, &chain));
     let i = take!(env, jstr(&mut env, &intended));
     with_app(&mut env, h, |a, _| {
-        match (a.chain(&c, now as u64), parse_intended(&i)) {
-            (Ok(c), Ok(i)) => a.check(&p, &c, now as u64, i),
-            (Err(e), _) | (_, Err(e)) => json!({"decision": "HOLD", "findings": [e]}),
+        match a.chain(&c, now as u64) {
+            Ok(c) => a.check_as(&p, &c, now as u64, &i),
+            Err(e) => json!({"decision": "HOLD", "findings": [e]}),
         }
     })
 }
@@ -376,9 +387,27 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appConfirm<'l>(
     if d != "MATCH" && d != "WAIT" {
         return out(&mut env, &err("Confirm needs the MATCH or WAIT decision the summary showed."));
     }
-    with_app(&mut env, h, |a, env| match (a.chain(&c, now as u64), parse_intended(&i)) {
-        (Ok(c), Ok(i)) => a.confirm_shown(&mut JniSink { env, obj: &sink }, &p, &c, now as u64, i, Some(&d)),
-        (Err(e), _) | (_, Err(e)) => err(e),
+    with_app(&mut env, h, |a, env| match a.chain(&c, now as u64) {
+        Ok(c) => a.confirm_as(&mut JniSink { env, obj: &sink }, &p, &c, now as u64, &i, &d),
+        Err(e) => err(e),
+    })
+}
+
+/// The summary of a payment on hold, read again before its release (§5.6).
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_appReview<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    txid: JString<'l>,
+    chain: JString<'l>,
+    now: jlong,
+) -> jstring {
+    let t = take!(env, jstr(&mut env, &txid));
+    let c = take!(env, jstr(&mut env, &chain));
+    with_app(&mut env, h, |a, _| match a.chain(&c, now as u64) {
+        Ok(c) => a.review(&t, &c, now as u64),
+        Err(e) => json!({"decision": "HOLD", "findings": [e]}),
     })
 }
 
@@ -421,10 +450,17 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appCheckSigned<'l>(
     sink: JObject<'l>,
     txid: JString<'l>,
     returned: JByteArray<'l>,
+    chain: JString<'l>,
+    now: jlong,
 ) -> jstring {
     let t = take!(env, jstr(&mut env, &txid));
     let r = take!(env, jbytes(&mut env, &returned)).unwrap_or_default();
-    with_app(&mut env, h, |a, env| a.check_signed(&mut JniSink { env, obj: &sink }, &t, &r))
+    let c = take!(env, jstr(&mut env, &chain));
+    // Without usable chain data the result says that nothing was compared.
+    with_app(&mut env, h, |a, env| {
+        let c = a.chain(&c, now as u64).ok();
+        a.check_signed(&mut JniSink { env, obj: &sink }, &t, &r, c.as_ref(), now as u64)
+    })
 }
 
 #[no_mangle]
@@ -588,6 +624,19 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appReceive<'l>(
     })
 }
 
+/// Feed one frame of the account to enroll (§4.1). Answers in the scanner's
+/// shape, see [`App::enroll_frame`]. Nothing is stored.
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_appEnrollFrame<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    frame: JString<'l>,
+) -> jstring {
+    let f = take!(env, jstr(&mut env, &frame), |m: String| json!({"state": "error", "error": m}));
+    with_app(&mut env, h, |a, _| a.enroll_frame(&f))
+}
+
 /// The coins behind already public keys (§4.6). Changes nothing.
 #[no_mangle]
 pub extern "system" fn Java_org_continuon_aegis_Native_appExposure<'l>(
@@ -604,7 +653,37 @@ pub extern "system" fn Java_org_continuon_aegis_Native_appExposure<'l>(
     })
 }
 
-/// Drop a half-finished backup-check scan (§4.5).
+/// Find the payee of a scanned payment request (§3.5). Changes nothing.
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_appPayRequest<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    text: JString<'l>,
+) -> jstring {
+    let t = take!(env, jstr(&mut env, &text));
+    with_app(&mut env, h, |a, _| a.pay_request(&t))
+}
+
+/// Build an unsigned payment on the phone (§3.5). Changes nothing.
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_appBuild<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    request: JString<'l>,
+    chain: JString<'l>,
+    now: jlong,
+) -> jstring {
+    let r = take!(env, jstr(&mut env, &request));
+    let c = take!(env, jstr(&mut env, &chain));
+    with_app(&mut env, h, |a, _| match a.chain(&c, now as u64) {
+        Ok(c) => a.build(&r, &c, now as u64),
+        Err(e) => err(e),
+    })
+}
+
+/// Drop a half-finished scan of an account (§4.1, §4.5).
 #[no_mangle]
 pub extern "system" fn Java_org_continuon_aegis_Native_appBackupReset<'l>(
     mut env: JNIEnv<'l>,
@@ -732,6 +811,165 @@ pub extern "system" fn Java_org_continuon_aegis_Native_chainSync<'l>(
         }
     });
     out_text(&mut env, &v)
+}
+
+/// Send a signed transaction over `link`, on the calling (background) thread.
+/// See [`crate::sync::broadcast`].
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_chainBroadcast<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    plan: JString<'l>,
+    settings: JString<'l>,
+    tx: JByteArray<'l>,
+    link: JObject<'l>,
+) -> jstring {
+    let p = take!(env, jstr(&mut env, &plan));
+    let s = take!(env, jstr(&mut env, &settings));
+    let t = take!(env, jbytes(&mut env, &tx)).unwrap_or_default();
+    let v = guard(err(PANIC), || match (Plan::parse(&p), Settings::parse(&s)) {
+        (Ok(p), Ok(s)) => broadcast(&mut JniLink { env: &mut env, obj: &link }, &p, &s, &t),
+        (Err(e), _) | (_, Err(e)) => err(e),
+    });
+    out(&mut env, &v)
+}
+
+// ---------------------------------------------------------------- Trezor on USB (§3.4)
+
+/// Run one call on a session's handle. Every call answers with a step, see
+/// [`crate::trezor`].
+fn with_trezor(env: &mut JNIEnv, h: jlong, f: impl FnOnce(&mut Trezor) -> Value) -> jstring {
+    if h == 0 {
+        return out(env, &err("Trezor session closed"));
+    }
+    let r = guard(None, || {
+        // SAFETY: `h` is a live handle from `trezorNew`; the Mutex serializes access.
+        let m = unsafe { &*(h as *const Mutex<Trezor>) };
+        let mut t = m.lock().unwrap_or_else(|p| p.into_inner());
+        Some(f(&mut t))
+    });
+    match r {
+        Some(v) => out(env, &v),
+        None => panic_out(env),
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_trezorNew(_: JNIEnv, _: JClass) -> jlong {
+    guard(0, || Box::into_raw(Box::new(Mutex::new(Trezor::new()))) as jlong)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_trezorFree(_: JNIEnv, _: JClass, h: jlong) {
+    if h != 0 {
+        // SAFETY: `h` came from `trezorNew` and the Kotlin wrapper frees it once.
+        drop(unsafe { Box::from_raw(h as *mut Mutex<Trezor>) });
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_trezorEnroll<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    network: JString<'l>,
+    kind: JString<'l>,
+    account: jint,
+) -> jstring {
+    let n = take!(env, jstr(&mut env, &network));
+    let k = take!(env, jstr(&mut env, &kind));
+    with_trezor(&mut env, h, |t| match (enroll_network(&n), u32::try_from(account)) {
+        (Ok(n), Ok(a)) => t.enroll(n, &k, a),
+        (Err(e), _) => err(e),
+        (_, Err(_)) => err("The account number is not valid."),
+    })
+}
+
+/// Sign the released payment `txid`. Like `appRedisplay`, this checks it again
+/// and may record what the chain shows.
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_trezorSign<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    app: jlong,
+    sink: JObject<'l>,
+    txid: JString<'l>,
+    chain: JString<'l>,
+    now: jlong,
+) -> jstring {
+    let t = take!(env, jstr(&mut env, &txid));
+    let c = take!(env, jstr(&mut env, &chain));
+    if h == 0 {
+        return out(&mut env, &err("Trezor session closed"));
+    }
+    with_app(&mut env, app, |a, env| match a.chain(&c, now as u64) {
+        Ok(c) => {
+            // SAFETY: `h` is a live handle from `trezorNew`; the Mutex serializes access.
+            let m = unsafe { &*(h as *const Mutex<Trezor>) };
+            let mut s = m.lock().unwrap_or_else(|p| p.into_inner());
+            s.sign(a, &mut JniSink { env, obj: &sink }, &t, &c, now as u64)
+        }
+        Err(e) => err(e),
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_trezorReceive<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    packet: JByteArray<'l>,
+) -> jstring {
+    let p = take!(env, jbytes(&mut env, &packet)).unwrap_or_default();
+    with_trezor(&mut env, h, |t| t.receive(&p))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_trezorAddressOnScreen(mut env: JNIEnv, _: JClass, h: jlong) -> jstring {
+    with_trezor(&mut env, h, Trezor::address_on_screen)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_trezorScreensMatched(
+    mut env: JNIEnv,
+    _: JClass,
+    h: jlong,
+    yes: jboolean,
+) -> jstring {
+    with_trezor(&mut env, h, |t| t.screens_matched(yes != 0))
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_trezorCancel(mut env: JNIEnv, _: JClass, h: jlong) -> jstring {
+    with_trezor(&mut env, h, Trezor::cancel)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_trezorDisconnected(mut env: JNIEnv, _: JClass, h: jlong) -> jstring {
+    with_trezor(&mut env, h, Trezor::disconnected)
+}
+
+/// Store the account a finished enrollment confirmed. `app` is the handle from
+/// `appOpen`; the write needs the owner's authentication.
+#[no_mangle]
+pub extern "system" fn Java_org_continuon_aegis_Native_trezorSave<'l>(
+    mut env: JNIEnv<'l>,
+    _: JClass<'l>,
+    h: jlong,
+    app: jlong,
+    sink: JObject<'l>,
+    now: jlong,
+) -> jstring {
+    if h == 0 {
+        return out(&mut env, &err("Trezor session closed"));
+    }
+    with_app(&mut env, app, |a, env| {
+        // SAFETY: as in `with_trezor`.
+        let m = unsafe { &*(h as *const Mutex<Trezor>) };
+        let mut t = m.lock().unwrap_or_else(|p| p.into_inner());
+        t.save(a, &mut JniSink { env, obj: &sink }, now as u64)
+    })
 }
 
 /// A debug recovery import must parse under exactly the same schema as a

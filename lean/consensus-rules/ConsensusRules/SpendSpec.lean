@@ -606,9 +606,9 @@ def KeyBindingFor (r : Rules) : Prop :=
         ∃ w, wits[i]? = some w ∧
           ((w.scheme = scheme ∧ w.pubkey = pubkey ∧
               env.verify scheme pubkey (inputMessage env s ⟨_, hl⟩ i scheme) w.signature = true) ∨
-            (HashInput.singleSigLock w.scheme w.pubkey ≠ .singleSigLock scheme pubkey ∧
-              hashInput env.hash (.singleSigLock w.scheme w.pubkey) =
-                hashInput env.hash (.singleSigLock scheme pubkey)))
+            (HashInput.lock (.singleSig w.scheme w.pubkey) ≠ .lock (.singleSig scheme pubkey) ∧
+              hashInput env.hash (.lock (.singleSig w.scheme w.pubkey)) =
+                hashInput env.hash (.lock (.singleSig scheme pubkey))))
 
 def KeyBindingStmt : Prop := KeyBindingFor rules
 

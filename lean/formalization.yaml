@@ -689,7 +689,10 @@ packages:
     mapped_rust_crate: crates/core-types
     vector_export_exe: export-vectors
     verified_vectors_file: vectors/asert_vectors.json
+    # export-chain-vectors writes chain_vectors.json, replayed by crates/core-types/tests/chain_vectors.rs.
     extra_vector_files:
+      - vectors/chain_vectors.json
+      - vectors/weight_vectors.json
       - vectors/spend_vectors.json
     sparse_checkout_paths:
       - lean/consensus-rules
@@ -699,9 +702,13 @@ packages:
       - lean/CoreLemmas
     locked_spec_files:
       - lean/consensus-rules/ConsensusRules/AsertSpec.lean
+      - lean/consensus-rules/ConsensusRules/ChainSpec.lean
+      - lean/consensus-rules/ConsensusRules/WeightSpec.lean
       - lean/consensus-rules/ConsensusRules/SpendSpec.lean
     editable_proof_files:
       - lean/consensus-rules/ConsensusRules/AsertProofs.lean
+      - lean/consensus-rules/ConsensusRules/ChainProofs.lean
+      - lean/consensus-rules/ConsensusRules/WeightProofs.lean
       - lean/consensus-rules/ConsensusRules/WireBridge.lean
       - lean/consensus-rules/ConsensusRules/SpendProofs.lean
       - lean/consensus-rules/ConsensusRules/SpendVectors.lean
@@ -711,6 +718,11 @@ packages:
       asert: "Unbounded Nat/Int model of asert_next_target_u256 (section 3.3.1). Agreement with 256-bit saturating Rust arithmetic is sampled by vectors only, for core-types (#86) and the non-consensus adversary-sim prototype."
       nonvacuity: "Refutations of strengthened candidates and satisfiability witnesses for the locked statements (L-261216-qzii)."
       timestamps: "Section 3.2 rules over an ancestor timestamp list. No clock, deferral (section 3.4) or Rust node claim."
+      proof_of_work: "pow_hash is an opaque function to byte strings, compared big-endian with expand(n_bits). No claim about SHA3-256, BLAKE3 or header bytes."
+      chain_work: "Unbounded Nat model of W(T) and chain_work over lists of n_bits. Agreement with the 256-bit and 384-bit Rust arithmetic is sampled by vectors only."
+      fork_choice: "Most-work choice among chains assumed valid and sharing genesis. Ties are left to node policy. No genesis identity, prev_hash linkage or Rust node claim."
+      weight: "Section 4.5 rule over supplied serialized lengths. Transaction lengths come from the section 4.1 and 4.2 field widths; agreement with the wire codec is not proved (#87), nor that an accepted block meets the section 4.2 framing that the 264-input and 4,049-output limits assume. Holds for every extra_sig_weight; attained limits use the Testnet v0 profile (0, 0). No verification-time claim (#65, #85)."
+      weight_nonvacuity: "Refutations of wrong weight functions and checks, and blocks that reach each limit (L-261216-qzii)."
       spend: "Wave 2 sections 4.2 to 4.4 for one Spend and one block, over decoded wire-codec values and any SHA3-256 and SLH-DSA.Verify functions. Sums and heights are unbounded Nat. The Rust prototype crates/core-types/src/spend.rs is compared on the spend_blocks rows only. No node claim."
       spend_chain: "The same rules over every chain from an empty genesis set, header rules and weight not modeled. A txid collision between two transactions of the chain is the stated alternative; no collision resistance is assumed."
       spend_auth: "Section 4.4 SingleSig authorization against a supplied verifier. No claim that SLH-DSA signatures cannot be forged."
@@ -988,6 +1000,672 @@ packages:
         source: lean/consensus-rules/ConsensusRules/AsertProofs.lean
         spec_locked: false
         scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_digest_big_endian
+        symbol: ConsensusRules.digest_big_endian
+        statement_def: ConsensusRules.DigestBigEndianStmt
+        scope: proof_of_work
+        vector_samples: [pow]
+        status: verified
+      - id: chain_digest_bijection
+        symbol: ConsensusRules.digest_bijection
+        statement_def: ConsensusRules.DigestBijectionStmt
+        scope: proof_of_work
+        vector_samples: [pow]
+        status: verified
+      - id: chain_pow_iff
+        symbol: ConsensusRules.chain_pow_iff
+        statement_def: ConsensusRules.ChainPowIffStmt
+        scope: proof_of_work
+        vector_samples: [pow]
+        status: verified
+      - id: chain_pow_target_monotone
+        symbol: ConsensusRules.pow_target_monotone
+        statement_def: ConsensusRules.PowTargetMonotoneStmt
+        scope: proof_of_work
+        vector_samples: [pow]
+        status: verified
+      - id: chain_block_work_floor
+        symbol: ConsensusRules.block_work_floor
+        statement_def: ConsensusRules.BlockWorkFloorStmt
+        scope: chain_work
+        vector_samples: [block_work]
+        status: verified
+      - id: chain_block_work_complement
+        symbol: ConsensusRules.block_work_complement
+        statement_def: ConsensusRules.BlockWorkComplementStmt
+        scope: chain_work
+        vector_samples: [block_work]
+        status: verified
+      - id: chain_block_work_range
+        symbol: ConsensusRules.block_work_range
+        statement_def: ConsensusRules.BlockWorkRangeStmt
+        scope: chain_work
+        vector_samples: [block_work]
+        status: verified
+      - id: chain_block_work_antitone
+        symbol: ConsensusRules.block_work_antitone
+        statement_def: ConsensusRules.BlockWorkAntitoneStmt
+        scope: chain_work
+        vector_samples: [block_work]
+        status: verified
+      - id: chain_tip_work_sum
+        symbol: ConsensusRules.tip_work_sum
+        statement_def: ConsensusRules.TipWorkSumStmt
+        scope: chain_work
+        vector_samples: [chains]
+        status: verified
+      - id: chain_work_prefix
+        symbol: ConsensusRules.chain_work_prefix
+        statement_def: ConsensusRules.ChainWorkPrefixStmt
+        scope: chain_work
+        vector_samples: [chains]
+        status: verified
+      - id: chain_tip_work_extend
+        symbol: ConsensusRules.tip_work_extend
+        statement_def: ConsensusRules.TipWorkExtendStmt
+        scope: chain_work
+        vector_samples: [chains]
+        status: verified
+      - id: chain_tip_work_increases
+        symbol: ConsensusRules.tip_work_increases
+        statement_def: ConsensusRules.TipWorkIncreasesStmt
+        scope: chain_work
+        vector_samples: [chains]
+        status: verified
+      - id: chain_work_fits
+        symbol: ConsensusRules.work_fits
+        statement_def: ConsensusRules.WorkFitsStmt
+        scope: chain_work
+        vector_samples: [chains]
+        status: verified
+      - id: chain_fork_choice_exists
+        symbol: ConsensusRules.fork_choice_exists
+        statement_def: ConsensusRules.ForkChoiceExistsStmt
+        scope: fork_choice
+        vector_samples: [forks]
+        status: verified
+      - id: chain_fork_choice_iff
+        symbol: ConsensusRules.fork_choice_iff
+        statement_def: ConsensusRules.ForkChoiceIffStmt
+        scope: fork_choice
+        vector_samples: [forks]
+        status: verified
+      - id: chain_fork_choice_agreement
+        symbol: ConsensusRules.fork_choice_agreement
+        statement_def: ConsensusRules.ForkChoiceAgreementStmt
+        scope: fork_choice
+        vector_samples: [forks]
+        status: verified
+      - id: chain_fork_choice_step
+        symbol: ConsensusRules.fork_choice_step
+        statement_def: ConsensusRules.ForkChoiceStepStmt
+        scope: fork_choice
+        vector_samples: [forks]
+        status: verified
+      - id: chain_fork_from_ancestor
+        symbol: ConsensusRules.fork_from_ancestor
+        statement_def: ConsensusRules.ForkFromAncestorStmt
+        scope: fork_choice
+        vector_samples: [forks]
+        status: verified
+      - id: chain_digest_big_endian_refutes
+        symbol: ConsensusRules.digest_big_endian_refutes
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_digest_bijection_refutes
+        symbol: ConsensusRules.digest_bijection_refutes
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_pow_iff_refutes
+        symbol: ConsensusRules.chain_pow_iff_refutes
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_pow_target_monotone_refutes
+        symbol: ConsensusRules.pow_target_monotone_refutes
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_block_work_floor_refutes
+        symbol: ConsensusRules.block_work_floor_refutes
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_block_work_range_refutes
+        symbol: ConsensusRules.block_work_range_refutes
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_block_work_complement_refutes
+        symbol: ConsensusRules.block_work_complement_refutes
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_block_work_antitone_refutes
+        symbol: ConsensusRules.block_work_antitone_refutes
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_tip_work_sum_refutes
+        symbol: ConsensusRules.tip_work_sum_refutes
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_work_prefix_refutes
+        symbol: ConsensusRules.chain_work_prefix_refutes
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_tip_work_extend_refutes
+        symbol: ConsensusRules.tip_work_extend_refutes
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_tip_work_increases_refutes
+        symbol: ConsensusRules.tip_work_increases_refutes
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_work_fits_refutes
+        symbol: ConsensusRules.work_fits_refutes
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_fork_choice_exists_refutes
+        symbol: ConsensusRules.fork_choice_exists_refutes
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_fork_choice_iff_refutes
+        symbol: ConsensusRules.fork_choice_iff_refutes
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_fork_choice_by_nbits_refutes
+        symbol: ConsensusRules.fork_choice_by_nbits_refutes
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_fork_choice_agreement_refutes
+        symbol: ConsensusRules.fork_choice_agreement_refutes
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_fork_choice_step_refutes
+        symbol: ConsensusRules.fork_choice_step_refutes
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_fork_from_ancestor_refutes
+        symbol: ConsensusRules.fork_from_ancestor_refutes
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_little_endian_differs
+        symbol: ConsensusRules.little_endian_differs
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_digest_injective_needs_length
+        symbol: ConsensusRules.digest_injective_needs_length
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_pow_boundary
+        symbol: ConsensusRules.pow_boundary
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_pow_needs_digest_length
+        symbol: ConsensusRules.pow_needs_digest_length
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_pow_monotone_needs_order
+        symbol: ConsensusRules.pow_monotone_needs_order
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_genesis_pow_exempt
+        symbol: ConsensusRules.genesis_pow_exempt
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_block_work_not_exact
+        symbol: ConsensusRules.block_work_not_exact
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_complement_needs_bound
+        symbol: ConsensusRules.complement_needs_bound
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_block_work_range_tight
+        symbol: ConsensusRules.block_work_range_tight
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_block_work_needs_range_low
+        symbol: ConsensusRules.block_work_needs_range_low
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_block_work_needs_range_high
+        symbol: ConsensusRules.block_work_needs_range_high
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_block_work_antitone_needs_order
+        symbol: ConsensusRules.block_work_antitone_needs_order
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_genesis_adds_no_work
+        symbol: ConsensusRules.genesis_adds_no_work
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_prefix_needs_height
+        symbol: ConsensusRules.prefix_needs_height
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_extend_needs_genesis
+        symbol: ConsensusRules.extend_needs_genesis
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_increases_needs_canonical
+        symbol: ConsensusRules.increases_needs_canonical
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_increases_needs_genesis
+        symbol: ConsensusRules.increases_needs_genesis
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_work_exceeds_256_bits
+        symbol: ConsensusRules.work_exceeds_256_bits
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_work_fits_needs_length
+        symbol: ConsensusRules.work_fits_needs_length
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_work_fits_needs_canonical
+        symbol: ConsensusRules.work_fits_needs_canonical
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_fork_choice_needs_candidate
+        symbol: ConsensusRules.fork_choice_needs_candidate
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_heaviest_is_not_longest
+        symbol: ConsensusRules.heaviest_is_not_longest
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_fork_choice_tie
+        symbol: ConsensusRules.fork_choice_tie
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_pow_needs_canonical
+        symbol: ConsensusRules.pow_needs_canonical
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_agreement_needs_same_chains
+        symbol: ConsensusRules.agreement_needs_same_chains
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_step_needs_allowed
+        symbol: ConsensusRules.step_needs_allowed
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: chain_ancestor_needs_genesis
+        symbol: ConsensusRules.ancestor_needs_genesis
+        source: lean/consensus-rules/ConsensusRules/ChainProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: weight_testnet_profile
+        symbol: ConsensusRules.Weight.testnet_profile
+        statement_def: ConsensusRules.Weight.TestnetProfileStmt
+        scope: weight
+        vector_samples: []
+        status: verified
+      - id: weight_compact_size
+        symbol: ConsensusRules.Weight.compact_size
+        statement_def: ConsensusRules.Weight.CompactSizeStmt
+        scope: weight
+        vector_samples: [compact_size]
+        status: verified
+      - id: weight_tx_length
+        symbol: ConsensusRules.Weight.tx_length
+        statement_def: ConsensusRules.Weight.TxLengthStmt
+        scope: weight
+        vector_samples: [block_weights]
+        status: verified
+      - id: weight_tx_measure
+        symbol: ConsensusRules.Weight.tx_measure
+        statement_def: ConsensusRules.Weight.TxMeasureStmt
+        scope: weight
+        vector_samples: [block_weights]
+        status: verified
+      - id: weight_measures
+        symbol: ConsensusRules.Weight.measures_eq
+        statement_def: ConsensusRules.Weight.MeasuresStmt
+        scope: weight
+        vector_samples: [block_weights]
+        status: verified
+      - id: weight_block_length
+        symbol: ConsensusRules.Weight.block_length
+        statement_def: ConsensusRules.Weight.BlockLengthStmt
+        scope: weight
+        vector_samples: [block_weights]
+        status: verified
+      - id: weight_framed_block
+        symbol: ConsensusRules.Weight.framed_block
+        statement_def: ConsensusRules.Weight.FramedBlockStmt
+        scope: weight
+        vector_samples: []
+        status: verified
+      - id: weight_block_weight_exact
+        symbol: ConsensusRules.Weight.block_weight_exact
+        statement_def: ConsensusRules.Weight.BlockWeightExactStmt
+        scope: weight
+        vector_samples: [block_weights]
+        status: verified
+      - id: weight_weight_valid_iff
+        symbol: ConsensusRules.Weight.weight_valid_iff
+        statement_def: ConsensusRules.Weight.WeightValidIffStmt
+        scope: weight
+        vector_samples: [block_weights]
+        status: verified
+      - id: weight_wire_bound
+        symbol: ConsensusRules.Weight.wire_bound
+        statement_def: ConsensusRules.Weight.WireBoundStmt
+        scope: weight
+        vector_samples: [block_weights]
+        status: verified
+      - id: weight_sig_inputs_bound
+        symbol: ConsensusRules.Weight.sig_inputs_bound
+        statement_def: ConsensusRules.Weight.SigInputsBoundStmt
+        scope: weight
+        vector_samples: [block_weights]
+        status: verified
+      - id: weight_loose_spendable_bound
+        symbol: ConsensusRules.Weight.loose_spendable_bound
+        statement_def: ConsensusRules.Weight.LooseSpendableBoundStmt
+        scope: weight
+        vector_samples: [block_weights]
+        status: verified
+      - id: weight_spendable_bound
+        symbol: ConsensusRules.Weight.spendable_bound
+        statement_def: ConsensusRules.Weight.SpendableBoundStmt
+        scope: weight
+        vector_samples: [block_weights]
+        status: verified
+      - id: weight_spendable_overflow
+        symbol: ConsensusRules.Weight.spendable_overflow
+        statement_def: ConsensusRules.Weight.SpendableOverflowStmt
+        scope: weight
+        vector_samples: [block_weights]
+        status: verified
+      - id: weight_boundary_shapes
+        symbol: ConsensusRules.Weight.boundary_shapes
+        statement_def: ConsensusRules.Weight.BoundaryShapesStmt
+        scope: weight
+        vector_samples: [block_weights]
+        status: verified
+      - id: weight_boundary_blocks
+        symbol: ConsensusRules.Weight.boundary_blocks
+        statement_def: ConsensusRules.Weight.BoundaryBlocksStmt
+        scope: weight
+        vector_samples: [block_weights]
+        status: verified
+      - id: weight_block_weight_exact_refutes
+        symbol: ConsensusRules.Weight.block_weight_exact_refutes
+        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
+        spec_locked: false
+        scope: weight_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: weight_limit_is_reached
+        symbol: ConsensusRules.Weight.limit_is_reached
+        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
+        spec_locked: false
+        scope: weight_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: weight_weight_valid_iff_refutes
+        symbol: ConsensusRules.Weight.weight_valid_iff_refutes
+        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
+        spec_locked: false
+        scope: weight_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: weight_wire_bound_refutes
+        symbol: ConsensusRules.Weight.wire_bound_refutes
+        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
+        spec_locked: false
+        scope: weight_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: weight_sig_inputs_bound_refutes
+        symbol: ConsensusRules.Weight.sig_inputs_bound_refutes
+        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
+        spec_locked: false
+        scope: weight_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: weight_loose_spendable_bound_refutes
+        symbol: ConsensusRules.Weight.loose_spendable_bound_refutes
+        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
+        spec_locked: false
+        scope: weight_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: weight_loose_spendable_bound_reached
+        symbol: ConsensusRules.Weight.loose_spendable_bound_reached
+        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
+        spec_locked: false
+        scope: weight_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: weight_spendable_bound_refutes
+        symbol: ConsensusRules.Weight.spendable_bound_refutes
+        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
+        spec_locked: false
+        scope: weight_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: weight_spendable_bound_needs_framing
+        symbol: ConsensusRules.Weight.spendable_bound_needs_framing
+        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
+        spec_locked: false
+        scope: weight_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: weight_spendable_overflow_refutes
+        symbol: ConsensusRules.Weight.spendable_overflow_refutes
+        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
+        spec_locked: false
+        scope: weight_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: weight_boundary_blocks_refutes
+        symbol: ConsensusRules.Weight.boundary_blocks_refutes
+        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
+        spec_locked: false
+        scope: weight_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: weight_testnet_profile_refutes
+        symbol: ConsensusRules.Weight.testnet_profile_refutes
+        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
+        spec_locked: false
+        scope: weight_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: weight_compact_size_refutes
+        symbol: ConsensusRules.Weight.compact_size_refutes
+        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
+        spec_locked: false
+        scope: weight_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: weight_tx_length_refutes
+        symbol: ConsensusRules.Weight.tx_length_refutes
+        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
+        spec_locked: false
+        scope: weight_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: weight_tx_measure_refutes
+        symbol: ConsensusRules.Weight.tx_measure_refutes
+        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
+        spec_locked: false
+        scope: weight_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: weight_measures_refutes
+        symbol: ConsensusRules.Weight.measures_refutes
+        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
+        spec_locked: false
+        scope: weight_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: weight_boundary_shapes_refutes
+        symbol: ConsensusRules.Weight.boundary_shapes_refutes
+        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
+        spec_locked: false
+        scope: weight_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: weight_block_length_refutes
+        symbol: ConsensusRules.Weight.block_length_refutes
+        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
+        spec_locked: false
+        scope: weight_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: weight_framed_block_refutes
+        symbol: ConsensusRules.Weight.framed_block_refutes
+        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
+        spec_locked: false
+        scope: weight_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: weight_framing_limits
+        symbol: ConsensusRules.Weight.framing_limits
+        source: lean/consensus-rules/ConsensusRules/WeightProofs.lean
+        spec_locked: false
+        scope: weight_nonvacuity
         vector_samples: []
         status: verified
       - id: asert_wire_expand_eq
@@ -1282,7 +1960,7 @@ packages:
     scopes:
       codec: "Encodings of wave2 v5.5 sections 2.1 and 4.1 to 4.4 over byte lists. Contextual rules (coinbase position and height, value, maturity, signatures) belong to the #114 specifications. The Rust mirror is a prototype sampled by vectors."
       hashing: "SHA3-256 is an arbitrary function H. Binding statements return a named collision of H and never assume that H has none. The SHA3-256 in ExportVectors.lean only produces vectors."
-      nonvacuity: "Refutations of the binding statements without their collision case, and of looser codecs (L-261216-qzii)."
+      nonvacuity: "Each locked predicate fails for a wrong definition, and the binding statements fail without their collision case (L-261216-qzii)."
     theorems:
       - id: codec_lawful
         symbol: WireCodec.lawful_stmt
@@ -1308,6 +1986,12 @@ packages:
         scope: codec
         vector_samples: [valid]
         status: verified
+      - id: codec_limits
+        symbol: WireCodec.limits_stmt
+        statement_def: WireCodec.LimitsStmt
+        scope: codec
+        vector_samples: [boundary]
+        status: verified
       - id: codec_nbits
         symbol: WireCodec.nbits_stmt
         statement_def: WireCodec.NBitsStmt
@@ -1325,6 +2009,24 @@ packages:
         statement_def: WireCodec.HashInputStmt
         scope: hashing
         vector_samples: [hashes]
+        status: verified
+      - id: codec_primitives
+        symbol: WireCodec.primitives_stmt
+        statement_def: WireCodec.PrimitivesStmt
+        scope: codec
+        vector_samples: [compact_size, valid]
+        status: verified
+      - id: codec_hash_layout
+        symbol: WireCodec.hash_layout_stmt
+        statement_def: WireCodec.HashLayoutStmt
+        scope: hashing
+        vector_samples: [hashes]
+        status: verified
+      - id: codec_identifiers
+        symbol: WireCodec.identifiers_stmt
+        statement_def: WireCodec.IdentifiersStmt
+        scope: hashing
+        vector_samples: [blocks, roots, signed, locks]
         status: verified
       - id: codec_domain_root
         symbol: WireCodec.domain_root_stmt
@@ -1352,6 +2054,13 @@ packages:
         status: verified
       - id: codec_collision_irrefl
         symbol: WireCodec.collision_irrefl
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_hash_input_needs_tag
+        symbol: WireCodec.hash_input_needs_tag
         source: lean/wire-codec/WireCodec/CodecProofs.lean
         spec_locked: false
         scope: nonvacuity
@@ -1401,6 +2110,125 @@ packages:
         status: verified
       - id: codec_nbits_range_needs_canonical
         symbol: WireCodec.nbits_range_needs_canonical
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_loose_compactSize_fails_lawful
+        symbol: WireCodec.loose_compactSize_fails_lawful
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_trailing_bytes_fail_bijection
+        symbol: WireCodec.trailing_bytes_fail_bijection
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_swapped_txIn_fails_layout
+        symbol: WireCodec.swapped_txIn_fails_layout
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_old_sighash_fails_lengths
+        symbol: WireCodec.old_sighash_fails_lengths
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_long_burn_fails_limits
+        symbol: WireCodec.long_burn_fails_limits
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_loose_witness_count_fails_limits
+        symbol: WireCodec.loose_witness_count_fails_limits
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_uncapped_nbits_fails
+        symbol: WireCodec.uncapped_nbits_fails
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_leaf_as_node_fails_merkle_tags
+        symbol: WireCodec.leaf_as_node_fails_merkle_tags
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_shared_tag_fails_hash_input
+        symbol: WireCodec.shared_tag_fails_hash_input
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_flat_root_fails_domain_root
+        symbol: WireCodec.flat_root_fails_domain_root
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_witness_only_fails_wtxid
+        symbol: WireCodec.witness_only_fails_wtxid
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_no_index_fails_message
+        symbol: WireCodec.no_index_fails_message
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_count_only_fails_roots
+        symbol: WireCodec.count_only_fails_roots
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_big_endian_fails_primitives
+        symbol: WireCodec.big_endian_fails_primitives
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_moved_tag_fails_hash_layout
+        symbol: WireCodec.moved_tag_fails_hash_layout
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_swapped_wtxid_fails_identifiers
+        symbol: WireCodec.swapped_wtxid_fails_identifiers
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_double_hash_fails_identifiers
+        symbol: WireCodec.double_hash_fails_identifiers
         source: lean/wire-codec/WireCodec/CodecProofs.lean
         spec_locked: false
         scope: nonvacuity

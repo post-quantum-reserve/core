@@ -747,6 +747,11 @@ def observed (spends : List (OutPoint × Txid × Nat)) (rt : RuleTime) (a : Appr
     if s.settled && rt.reached (a.confirmedAt + month) then none
     else some { a with status := s }
 
+/-- `a` records exactly what `p` pays and reserves under `ctx`. -/
+def Records (ctx : Context) (p : Psbt) (a : ApprovalRecord) : Prop :=
+  ∃ t, tally ctx p = some t ∧
+    a.debit = t.debit ∧ a.paid = t.paid ∧ a.reserved = t.ownerScripts
+
 /-- The record a first Confirm of `p` adds: dated by the later clock, with this
 transaction's debit, payee amounts, owner scripts and inputs. A held one lists
 every exceeded cap with its limit, and its release time is at least a day after
@@ -767,16 +772,26 @@ def NewRecord (st : State) (ext : External) (p : Psbt) (a : ApprovalRecord) : Pr
     a.releaseAt = max (if caps = [] then 0 else d.val + day)
       (coolingEndForPaid (st.context ext p) t.paid)
 
+/-- `s` names a payee that is enrolled, and keeps the limits on a cooling-off
+period and an address window. -/
+def Setting.Allowed (st : State) (s : Setting) : Prop :=
+  (∀ n, s.payee? = some n → ∃ e ∈ st.payees, e.name = n) ∧
+  (∀ n v, s = .coolingOff n v → day ≤ v) ∧
+  (∀ c v, s = .window c v → v ≤ maxWindow)
+
 /-- The whole effect of an operation that is not refused. Each case gives the
 complete next state, so anything it does not mention is unchanged: the other
 approvals, the tombstones, and the settled payees, rules, windows and pending
-changes. An approval made for one instruction is never shown for another. -/
+changes. An approval made for one instruction is never shown for another, nor one
+recorded with other amounts. A setting that breaks a limit or names an unknown payee,
+and a new address for or removal of an unknown payee, have no effect to give, so they
+must be refused. -/
 def Effect (st : State) (op : Op) (st' : State) (out : Outcome) : Prop :=
   match op with
   | .confirm ext p =>
     match st.approval? p.txid with
     | some a =>
-      st' = st ∧
+      st' = st ∧ Records (st.context ext p) p a ∧
         (ext.intended = none ∨ ext.intended = a.intended) ∧
         ((a.status = .held ∧
             out = .held p.txid (st.releaseTime (st.context ext p) p.txid)) ∨
@@ -788,6 +803,7 @@ def Effect (st : State) (op : Op) (st' : State) (out : Outcome) : Prop :=
   | .release ext p =>
     out = .showQr p.txid ∧
     (∃ a ∈ st.approvals, a.txid = p.txid ∧ a.status = .held ∧
+      Records (st.context ext p) p a ∧
       (ext.intended = none ∨ ext.intended = a.intended)) ∧
     st' = { st.settled ext.clocks with
       approvals := st.approvals.map (fun a =>
@@ -804,6 +820,7 @@ def Effect (st : State) (op : Op) (st' : State) (out : Outcome) : Prop :=
         (st.approvals.filter (fun a => (observed spends clocks.rule a).isNone)).map
           ApprovalRecord.txid }
   | .setRule s clocks =>
+    s.Allowed st ∧
     let now := st.settled clocks
     let base : State := { now with pending := now.pending.filter (fun q => !q.2.sameTarget s) }
     if now.looser s then
@@ -822,7 +839,8 @@ def Effect (st : State) (op : Op) (st' : State) (out : Outcome) : Prop :=
              coolingOff := coolingOff
              cap := none, dayCap := none, monthCap := none }] }
   | .addAddress account name script method clocks =>
-    out = .ok ∧ checkNewScript (st.settled clocks) account script = none ∧
+    out = .ok ∧ (∃ e ∈ (st.settled clocks).payees, e.name = name) ∧
+    checkNewScript (st.settled clocks) account script = none ∧
     ∃ d, clocks.date? = some d ∧
       st' = { st.settled clocks with
         payees := updateFirstPayee name
@@ -832,18 +850,12 @@ def Effect (st : State) (op : Op) (st' : State) (out : Outcome) : Prop :=
   | .removePayee name =>
     let ends (a : ApprovalRecord) : Bool :=
       a.status == .held && a.paid.any (fun q => q.1 == name)
+    (∃ e ∈ st.payees, e.name = name) ∧
     out = .cancelled ((st.approvals.filter ends).map ApprovalRecord.txid) ∧
     st' = { st with
       payees := st.payees.filter (fun e => e.name != name)
       pending := st.pending.filter (fun q => q.2.payee? != some name)
       approvals := st.approvals.filter (fun a => !ends a) }
-
-/-- `s` names a payee that is enrolled, and keeps the limits on a cooling-off
-period and an address window. -/
-def Setting.Allowed (st : State) (s : Setting) : Prop :=
-  (∀ n, s.payee? = some n → ∃ e ∈ st.payees, e.name = n) ∧
-  (∀ n v, s = .coolingOff n v → day ≤ v) ∧
-  (∀ c v, s = .window c v → v ≤ maxWindow)
 
 /-- A refused operation changes nothing, and any other has exactly the effect
 `Effect` gives. So a new approval is dated by the later clock and keeps every
@@ -985,7 +997,8 @@ setting replaces a pending one exactly when both change the same thing. Each cap
 finding names its cap. The rules see every approval that still counts, and the
 recorded amounts are this payment's. A hold is over only a day after Confirm when
 a cap was exceeded, and after the cooling-off, at least a day, of every payee it
-pays. An address enrolls only if it is not the owner's and not enrolled yet. -/
+pays. An address enrolls only if it is a standard payment type, not the owner's and
+not enrolled yet. -/
 def ProtectionsFor (f : Protections) : Prop :=
   SettlesOnlyDue f.settled ∧
   (∀ st s, f.looser st s = false ↔ (st.applySetting s).LimitsWithin st) ∧

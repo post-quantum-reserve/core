@@ -14,8 +14,9 @@ name: Aegis Android debug APK
 # (aegis/android/gradle-licences.json). A PR that changes either fails the
 # gate unless a maintainer adds 'gradle-licence-checker-approved' and then
 # re-runs the failed gate job; the gate reads the PR's live labels, never the
-# event payload, so a re-run of an old run sees a removed label. A dispatch on
-# another branch is compared with main too. The checker, the table and
+# event payload, so a re-run of an old run sees a removed label. The copies
+# are compared with main as freshly fetched, for a PR and for a dispatch on
+# another branch alike. The checker, the table and
 # deny.toml must resolve to themselves inside the checkout (no linked file or
 # directory); deny.toml is G1-locked already. The build job hands over the
 # shipped-component lists as outputs. The PR's build scripts run only in the
@@ -23,10 +24,11 @@ name: Aegis Android debug APK
 # shipped lists, though: unlike G3d, whose base checker derives the API from
 # the crates itself, this gate trusts lists made by PR build logic
 # (build.gradle.kts, build.sh), and logic rewritten to under-report is left
-# to review. What such a list can hide is narrow: every component in the
-# Gradle verification metadata still needs an allowed licence or a named
-# build-tool exception in main's table, so an under-reported list can only
-# let one of those already-excepted build tools into the APK. Changes to the checker or the table also need a counted
+# to review. Every component in the Gradle verification metadata still needs
+# an allowed licence or a named build-tool exception in main's table, but
+# build logic can ship something no check here sees, for example a file
+# dependency (a jar in the tree) or a configuration with dependency
+# verification disabled. Changes to the checker or the table also need a counted
 # maintainer pass (AGENTS.md §1.7).
 
 on:
@@ -174,8 +176,6 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-          # Depth 2 brings the merge commit's first parent, the base.
-          fetch-depth: 2
 
       - name: Read the PR's live labels
         id: labels
@@ -210,28 +210,22 @@ jobs:
               exit 1
             fi
           done
-          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            base=pr
-          elif [ "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH" ]; then
-            base=
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] && [ "$GITHUB_REF" = "refs/heads/$DEFAULT_BRANCH" ]; then
+            echo "::notice::$GITHUB_EVENT_NAME on $DEFAULT_BRANCH: running its own $checker and $table."
+          elif [ "$GITHUB_EVENT_NAME" = pull_request ] && echo ",$PR_LABELS," | grep -q ",gradle-licence-checker-approved,"; then
+            echo "::notice::gradle-licence-checker-approved: running the PR's $checker and $table."
           else
-            # A dispatch on another branch is compared with main.
+            # Compare with main as it is now, not with the merge ref's first
+            # parent: a re-run reuses an old merge ref (#345).
             auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
             git -c "http.extraheader=AUTHORIZATION: basic $auth" fetch --quiet --no-tags --depth=1 origin "refs/heads/$DEFAULT_BRANCH"
             base=FETCH_HEAD
-          fi
-          if [ -z "$base" ]; then
-            echo "::notice::$GITHUB_EVENT_NAME on $DEFAULT_BRANCH: running its own $checker and $table."
-          elif [ "$base" = pr ] && echo ",$PR_LABELS," | grep -q ",gradle-licence-checker-approved,"; then
-            echo "::notice::gradle-licence-checker-approved: running the PR's $checker and $table."
-          else
-            [ "$base" = pr ] && base=HEAD^1
             for f in "$checker" "$table"; do
               if ! git cat-file -e "$base:$f" 2>/dev/null; then
                 echo "::error file=$f::$DEFAULT_BRANCH has no $f. A maintainer's 'gradle-licence-checker-approved' label on a PR is needed to use this copy."
                 exit 1
               elif ! git show "$base:$f" | cmp -s - "$f"; then
-                echo "::error file=$f::This change differs from $DEFAULT_BRANCH's $f. A maintainer adds 'gradle-licence-checker-approved' to the PR and re-runs this job to use it."
+                echo "::error file=$f::This change differs from $DEFAULT_BRANCH's $f. If the PR changes it, a maintainer adds 'gradle-licence-checker-approved' and re-runs this job. If not, $DEFAULT_BRANCH has moved on: push or update the branch instead of adding the label."
                 exit 1
               fi
             done

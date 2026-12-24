@@ -208,6 +208,7 @@ def emptyBase (h : U64) (tag : Vec UInt8 0 MAX_MINER_TAG) : BaseTx :=
   .coinbase ⟨h, tag, ⟨[], by decide⟩, by simp [coinbaseOutputsOk]⟩
 
 def spendA : Spend := ⟨⟨0x2122232425262728, by decide⟩, ⟨[inA], by decide⟩, ⟨[outA, burnA], by decide⟩⟩
+/-- Two burns: this decodes, but the spending rules (`SpendSpec`, #426) reject it. -/
 def spendB : Spend := ⟨⟨0, by decide⟩, ⟨[inA, inB], by decide⟩, ⟨[burnEmpty, outMin, burnFull], by decide⟩⟩
 
 def witA : InputWitness := ⟨.sha2_128s, ramp 0x30, signature 0x5a 0x5b 0x5c⟩
@@ -310,6 +311,7 @@ def txRow (n : String) (t : Transaction) :=
   validRow n "transaction" (transactionJson t) (transactionCodec.encode t)
 def blockRow (n : String) (b : Block) := validRow n "block" (blockJson b) (blockCodec.encode b)
 
+/-- Objects that decode. They need not pass the contextual rules. -/
 def validRows : List String :=
   [headerRow "sample" sampleHeader, headerRow "largest timestamp, smallest target" edgeHeader,
    outRow "spendable" outA, outRow "smallest amount" outMin, outRow "largest amount" outMax,
@@ -327,8 +329,9 @@ def validRows : List String :=
    validRow "distinct fields" "sighash" (preimageJson (signedB.preimage H))
      (sighashCodec.encode (signedB.preimage H))]
 
-/-- `(name, kind, bytes)`. Whether each one is accepted is computed. -/
-def boundaryInputs : List (String × String × List (Bytes × Nat)) :=
+/-- `(name, kind, accept, bytes)`. `accept` is written by hand from wave 2, never
+computed. `main` stops if the decoders of `CodecSpec.lean` disagree with it. -/
+def boundaryInputs : List (String × String × Bool × List (Bytes × Nat)) :=
   let one := fun bs : Bytes => [(bs, 1)]
   let hdr := headerCodec.encode sampleHeader
   let hdrWith := fun (off : Nat) (new : Bytes) => one (hdr.take off ++ new ++ hdr.drop (off + new.length))
@@ -341,86 +344,90 @@ def boundaryInputs : List (String × String × List (Bytes × Nat)) :=
   let wit := inputWitnessCodec.encode witA
   let tiny := transactionCodec.encode (coinbaseTx ⟨5, by decide⟩ ⟨[], by decide⟩)
   let base := baseTxCodec.encode (.spend spendA)
-  [("0xfc in three bytes", "compact_size", one [0xfd, 0xfc, 0x00]),
-   ("0 in three bytes", "compact_size", one [0xfd, 0x00, 0x00]),
-   ("0xffff in five bytes", "compact_size", one [0xfe, 0xff, 0xff, 0x00, 0x00]),
-   ("0xffffffff in nine bytes", "compact_size", one [0xff, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0]),
-   ("one byte short", "compact_size", one [0xfd, 0xfd]),
-   ("empty", "compact_size", one []),
-   ("trailing byte", "compact_size", one [0x01, 0x00]),
-   ("version 0", "header", hdrWith 140 (leBytes 4 0)),
-   ("version 2", "header", hdrWith 140 (leBytes 4 2)),
-   ("version 1 big-endian", "header", hdrWith 140 [0, 0, 0, 1]),
-   ("timestamp 2^40", "header", hdrWith 128 (leBytes 8 (2 ^ 40))),
-   ("timestamp 2^40 + 1", "header", hdrWith 128 (leBytes 8 (2 ^ 40 + 1))),
-   ("largest target", "header", nbits 0x20100000),
-   ("target above 2^252", "header", nbits 0x20100001),
-   ("target far above 2^252", "header", nbits 0x207fffff),
-   ("n_bits does not round-trip", "header", nbits 0x01012345),
-   ("n_bits expands to 0", "header", nbits 0x01000001),
-   ("n_bits mantissa 0", "header", nbits 0x20000000),
-   ("n_bits sign bit", "header", nbits 0x1c923456),
-   ("n_bits exponent 0", "header", nbits 0x00123456),
-   ("n_bits exponent 33", "header", nbits 0x21001000),
-   ("n_bits not shortest", "header", nbits 0x1d001234),
-   ("trailing byte", "header", one (hdr ++ [0])),
-   ("one byte short", "header", one (hdr.take 143)),
-   ("spendable 0", "tx_out", amount 0x00 0 (fill 3).1),
-   ("spendable 1", "tx_out", amount 0x00 1 (fill 3).1),
-   ("spendable at the cap", "tx_out", amount 0x00 MAX_SUPPLY_ATOMS (fill 3).1),
-   ("spendable above the cap", "tx_out", amount 0x00 (MAX_SUPPLY_ATOMS + 1) (fill 3).1),
-   ("burn 0", "tx_out", amount 0x01 0 [0]),
-   ("burn at the cap", "tx_out", amount 0x01 MAX_SUPPLY_ATOMS [0]),
-   ("burn above the cap", "tx_out", amount 0x01 (MAX_SUPPLY_ATOMS + 1) [0]),
-   ("burn payload 80", "tx_out", [(0x01 :: leBytes 8 1 ++ [80], 1), ([0x77], 80)]),
-   ("burn payload 81", "tx_out", [(0x01 :: leBytes 8 1 ++ [81], 1), ([0x77], 81)]),
-   ("burn payload length not shortest", "tx_out", amount 0x01 1 [0xfd, 0x01, 0x00, 0x77]),
-   ("unknown output tag", "tx_out", one (0x02 :: out.drop 1)),
-   ("miner tag 100", "base_tx", [(0x00 :: leBytes 8 5 ++ [100], 1), ([0x74], 100), ([0], 1)]),
-   ("miner tag 101", "base_tx", [(0x00 :: leBytes 8 5 ++ [101], 1), ([0x74], 101), ([0], 1)]),
-   ("height 0 with a 1-atom output", "base_tx",
+  [("0xfc in three bytes", "compact_size", false, one [0xfd, 0xfc, 0x00]),
+   ("0 in three bytes", "compact_size", false, one [0xfd, 0x00, 0x00]),
+   ("0xffff in five bytes", "compact_size", false, one [0xfe, 0xff, 0xff, 0x00, 0x00]),
+   ("0xffffffff in nine bytes", "compact_size", false, one [0xff, 0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0]),
+   ("one byte short", "compact_size", false, one [0xfd, 0xfd]),
+   ("empty", "compact_size", false, one []),
+   ("trailing byte", "compact_size", false, one [0x01, 0x00]),
+   ("version 0", "header", false, hdrWith 140 (leBytes 4 0)),
+   ("version 2", "header", false, hdrWith 140 (leBytes 4 2)),
+   ("version 1 big-endian", "header", false, hdrWith 140 [0, 0, 0, 1]),
+   ("timestamp 2^40", "header", true, hdrWith 128 (leBytes 8 (2 ^ 40))),
+   ("timestamp 2^40 + 1", "header", false, hdrWith 128 (leBytes 8 (2 ^ 40 + 1))),
+   ("largest target", "header", true, nbits 0x20100000),
+   ("target above 2^252", "header", false, nbits 0x20100001),
+   ("target far above 2^252", "header", false, nbits 0x207fffff),
+   ("n_bits does not round-trip", "header", false, nbits 0x01012345),
+   ("n_bits expands to 0", "header", false, nbits 0x01000001),
+   ("n_bits mantissa 0", "header", false, nbits 0x20000000),
+   ("n_bits sign bit", "header", false, nbits 0x1c923456),
+   ("n_bits exponent 0", "header", false, nbits 0x00123456),
+   ("n_bits exponent 33", "header", false, nbits 0x21001000),
+   ("n_bits not shortest", "header", false, nbits 0x1d001234),
+   ("trailing byte", "header", false, one (hdr ++ [0])),
+   ("one byte short", "header", false, one (hdr.take 143)),
+   ("spendable 0", "tx_out", false, amount 0x00 0 (fill 3).1),
+   ("spendable 1", "tx_out", true, amount 0x00 1 (fill 3).1),
+   ("spendable at the cap", "tx_out", true, amount 0x00 2100000000000000 (fill 3).1),
+   ("spendable above the cap", "tx_out", false, amount 0x00 2100000000000001 (fill 3).1),
+   ("burn 0", "tx_out", true, amount 0x01 0 [0]),
+   ("burn at the cap", "tx_out", true, amount 0x01 2100000000000000 [0]),
+   ("burn above the cap", "tx_out", false, amount 0x01 2100000000000001 [0]),
+   ("burn payload 80", "tx_out", true, [(0x01 :: leBytes 8 1 ++ [80], 1), ([0x77], 80)]),
+   ("burn payload 81", "tx_out", false, [(0x01 :: leBytes 8 1 ++ [81], 1), ([0x77], 81)]),
+   ("burn payload length not shortest", "tx_out", false, amount 0x01 1 [0xfd, 0x01, 0x00, 0x77]),
+   ("unknown output tag", "tx_out", false, one (0x02 :: out.drop 1)),
+   ("miner tag 100", "base_tx", true, [(0x00 :: leBytes 8 5 ++ [100], 1), ([0x74], 100), ([0], 1)]),
+   ("miner tag 101", "base_tx", false, [(0x00 :: leBytes 8 5 ++ [101], 1), ([0x74], 101), ([0], 1)]),
+   ("height 0 with a 1-atom output", "base_tx", false,
      one (0x00 :: (leBytes 8 0 ++ [0, 1] ++ txOutCodec.encode outMin))),
-   ("height 2^32 with an output", "base_tx",
+   ("height 2^32 with an output", "base_tx", true,
      one (0x00 :: (leBytes 8 (2 ^ 32) ++ [0, 1] ++ txOutCodec.encode outMin))),
-   ("coinbase with a burn", "base_tx", one (coinHead ++ [1] ++ txOutCodec.encode burnA)),
-   ("coinbase with an output, then a burn", "base_tx",
+   ("coinbase with a burn", "base_tx", false, one (coinHead ++ [1] ++ txOutCodec.encode burnA)),
+   ("coinbase with an output, then a burn", "base_tx", false,
      one (coinHead ++ [2] ++ out ++ txOutCodec.encode burnA)),
-   ("coinbase with 1024 outputs", "base_tx", [(coinHead ++ [0xfd, 0x00, 0x04], 1), (out, 1024)]),
-   ("coinbase with 1025 outputs", "base_tx", [(coinHead ++ [0xfd, 0x01, 0x04], 1), (out, 1025)]),
-   ("tx_version 0", "base_tx", one (0x01 :: (leBytes 4 0 ++ base.drop 5))),
-   ("tx_version 2", "base_tx", one (0x01 :: (leBytes 4 2 ++ base.drop 5))),
-   ("no inputs", "base_tx", one (spendHead ++ [0, 1] ++ out)),
-   ("no outputs", "base_tx", one (spendHead ++ [1] ++ inp ++ [0])),
-   ("252 inputs", "base_tx", [(spendHead ++ [252], 1), (inp, 252), (1 :: out, 1)]),
-   ("253 inputs", "base_tx", [(spendHead ++ [0xfd, 253, 0], 1), (inp, 253), (1 :: out, 1)]),
-   ("1024 inputs", "base_tx", [(spendHead ++ [0xfd, 0x00, 0x04], 1), (inp, 1024), (1 :: out, 1)]),
-   ("1025 inputs", "base_tx", [(spendHead ++ [0xfd, 0x01, 0x04], 1), (inp, 1025), (1 :: out, 1)]),
-   ("1024 outputs", "base_tx", [(spendHead ++ [1] ++ inp ++ [0xfd, 0x00, 0x04], 1), (out, 1024)]),
-   ("1025 outputs", "base_tx", [(spendHead ++ [1] ++ inp ++ [0xfd, 0x01, 0x04], 1), (out, 1025)]),
-   ("unknown transaction tag", "base_tx", one (0x02 :: base.drop 1)),
-   ("unknown template tag", "tx_witness", [([1, 1] ++ (wit.drop 1).take 34, 1), ([0x5b], 7855)]),
-   ("scheme 0", "tx_witness", [([1, 0, 0] ++ witA.pubkey.1, 1), ([0x5b], 7856)]),
-   ("scheme 1", "tx_witness", [([1, 0, 1] ++ witA.pubkey.1, 1), ([0x5b], 7856)]),
-   ("scheme 2", "tx_witness", [([1, 0, 2] ++ witA.pubkey.1, 1), ([0x5b], 7856)]),
-   ("scheme 3", "tx_witness", [([1, 0, 3] ++ witA.pubkey.1, 1), ([0x5b], 7856)]),
-   ("signature one byte short", "tx_witness", [([1, 0, 1] ++ witA.pubkey.1, 1), ([0x5b], 7855)]),
-   ("signature one byte long", "tx_witness", [([1, 0, 1] ++ witA.pubkey.1, 1), ([0x5b], 7857)]),
-   ("coinbase with a witness", "transaction",
+   ("coinbase with 1024 outputs", "base_tx", true, [(coinHead ++ [0xfd, 0x00, 0x04], 1), (out, 1024)]),
+   ("coinbase with 1025 outputs", "base_tx", false, [(coinHead ++ [0xfd, 0x01, 0x04], 1), (out, 1025)]),
+   ("tx_version 0", "base_tx", false, one (0x01 :: (leBytes 4 0 ++ base.drop 5))),
+   ("tx_version 2", "base_tx", false, one (0x01 :: (leBytes 4 2 ++ base.drop 5))),
+   ("no inputs", "base_tx", false, one (spendHead ++ [0, 1] ++ out)),
+   ("no outputs", "base_tx", false, one (spendHead ++ [1] ++ inp ++ [0])),
+   ("252 inputs", "base_tx", true, [(spendHead ++ [252], 1), (inp, 252), (1 :: out, 1)]),
+   ("253 inputs", "base_tx", true, [(spendHead ++ [0xfd, 253, 0], 1), (inp, 253), (1 :: out, 1)]),
+   ("1024 inputs", "base_tx", true, [(spendHead ++ [0xfd, 0x00, 0x04], 1), (inp, 1024), (1 :: out, 1)]),
+   ("1025 inputs", "base_tx", false, [(spendHead ++ [0xfd, 0x01, 0x04], 1), (inp, 1025), (1 :: out, 1)]),
+   ("1024 outputs", "base_tx", true, [(spendHead ++ [1] ++ inp ++ [0xfd, 0x00, 0x04], 1), (out, 1024)]),
+   ("1025 outputs", "base_tx", false, [(spendHead ++ [1] ++ inp ++ [0xfd, 0x01, 0x04], 1), (out, 1025)]),
+   ("unknown transaction tag", "base_tx", false, one (0x02 :: base.drop 1)),
+   ("unknown template tag", "tx_witness", false, [([1, 1] ++ (wit.drop 1).take 34, 1), ([0x5b], 7855)]),
+   ("scheme 0", "tx_witness", false, [([1, 0, 0] ++ witA.pubkey.1, 1), ([0x5b], 7856)]),
+   ("scheme 1", "tx_witness", true, [([1, 0, 1] ++ witA.pubkey.1, 1), ([0x5b], 7856)]),
+   ("scheme 2", "tx_witness", true, [([1, 0, 2] ++ witA.pubkey.1, 1), ([0x5b], 7856)]),
+   ("scheme 3", "tx_witness", false, [([1, 0, 3] ++ witA.pubkey.1, 1), ([0x5b], 7856)]),
+   ("signature one byte short", "tx_witness", false, [([1, 0, 1] ++ witA.pubkey.1, 1), ([0x5b], 7855)]),
+   ("signature one byte long", "tx_witness", false, [([1, 0, 1] ++ witA.pubkey.1, 1), ([0x5b], 7857)]),
+   ("coinbase with a witness", "transaction", false,
      [(tiny.take 11 ++ [1, 0, 1] ++ witA.pubkey.1, 1), ([0x5b], 7856)]),
-   ("spend without a witness", "transaction", one (base ++ [0])),
-   ("one input, two witnesses", "transaction",
+   ("spend without a witness", "transaction", false, one (base ++ [0])),
+   ("one input, two witnesses", "transaction", false,
      [(base ++ [2], 1), ([0, 1] ++ witA.pubkey.1, 1), ([0x5b], 7856),
       ([0, 1] ++ witA.pubkey.1, 1), ([0x5b], 7856)]),
-   ("two inputs, one witness", "transaction",
+   ("two inputs, one witness", "transaction", false,
      [(baseTxCodec.encode (.spend spendB) ++ [1], 1), ([0, 1] ++ witA.pubkey.1, 1), ([0x5b], 7856)]),
-   ("no transactions", "block", one (hdr ++ [0])),
-   ("4096 transactions", "block", [(hdr ++ [0xfd, 0x00, 0x10], 1), (tiny, 4096)]),
-   ("4097 transactions", "block", [(hdr ++ [0xfd, 0x01, 0x10], 1), (tiny, 4097)]),
-   ("count above the transactions", "block", [(hdr ++ [2], 1), (tiny, 1)]),
-   ("count below the transactions", "block", [(hdr ++ [1], 1), (tiny, 2)])]
+   ("no transactions", "block", false, one (hdr ++ [0])),
+   ("4096 transactions", "block", true, [(hdr ++ [0xfd, 0x00, 0x10], 1), (tiny, 4096)]),
+   ("4097 transactions", "block", false, [(hdr ++ [0xfd, 0x01, 0x10], 1), (tiny, 4097)]),
+   ("count above the transactions", "block", false, [(hdr ++ [2], 1), (tiny, 1)]),
+   ("count below the transactions", "block", false, [(hdr ++ [1], 1), (tiny, 2)])]
 
-def boundaryRows : List String := boundaryInputs.map fun (n, k, ps) =>
-  obj [("name", str n), ("kind", str k), ("bytes", hexParts ps), ("accept", boolStr (accepts k (parts ps)))]
+/-- The rows on which the decoders disagree with the hand-written result. -/
+def boundaryMismatches : List String :=
+  boundaryInputs.filterMap fun (n, k, a, ps) => if accepts k (parts ps) == a then none else some (k ++ ": " ++ n)
+
+def boundaryRows : List String := boundaryInputs.map fun (n, k, a, ps) =>
+  obj [("name", str n), ("kind", str k), ("bytes", hexParts ps), ("accept", boolStr a)]
 
 /-- For one byte position, bit `v % 8` of byte `v / 8` says whether the value `v` is accepted. -/
 def bitmap (kind : String) (bs : Bytes) (off : Nat) : Bytes :=
@@ -504,9 +511,12 @@ def blockInputs (b : Block) : List HashInput :=
 def allInputs : List HashInput :=
   ([G0, G1, G2, orderA, orderB, threeTxBlock].flatMap blockInputs ++ idLists.flatMap rootInputs ++
     [S1, signedB].flatMap (SignedSpend.hashInputs H) ++
-    ([.powOuter (ramp 0x10), .singleSigLock .sha2_128s witA.pubkey, .singleSigLock .shake_128s witA.pubkey] : List HashInput)).eraseDups
+    ([.powOuter (ramp 0x10), .lock (.singleSig .sha2_128s witA.pubkey),
+      .lock (.singleSig .shake_128s witA.pubkey)] : List HashInput)).eraseDups
 
 def main : IO Unit := do
+  unless boundaryMismatches.isEmpty do
+    throw (IO.userError ("decoders disagree with wave 2 on: " ++ ", ".intercalate boundaryMismatches))
   let tables := [("compact_size", compactSizeRows), ("valid", validRows), ("boundary", boundaryRows),
     ("byte_sweep", sweeps), ("blocks", blockIdRows), ("roots", rootRows),
     ("signed", [signedRow "S-1" S1, signedRow "distinct fields" signedB]),

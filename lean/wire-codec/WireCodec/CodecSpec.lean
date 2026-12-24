@@ -24,7 +24,8 @@ Scope:
   assumes collision resistance. The binding statements return the two distinct
   hash inputs that collide.
 * Wire rules only. A value that decodes may still break a contextual rule:
-  the coinbase position and height in a block, weight, amounts, height locks,
+  the coinbase position and height in a block, weight, amounts, the limit of one
+  `BurnData` output per transaction, height locks,
   signatures, proof of work and difficulty belong to `ChainSpec`,
   `WeightSpec`, `SpendSpec` and `AsertSpec` (#114). In particular a block whose
   first transaction is not a coinbase decodes here, because §3.4 treats bad
@@ -500,6 +501,16 @@ def sighashCodec : Codec SighashPreimage :=
 
 /-! ## Every protocol `SHA3-256` input (§2.3) -/
 
+/-- What a `locking_digest` commits to: a template and its parameters.
+Testnet v0 has only `SingleSig`, template tag `0x00`. -/
+inductive LockTemplate where
+  | singleSig (scheme : SchemeId) (pubkey : FixedBytes 32)
+deriving DecidableEq
+
+/-- `template_tag ‖ params`. -/
+def LockTemplate.bytes : LockTemplate → Bytes
+  | .singleSig s k => 0x00 :: s.byte :: k.1
+
 /-- What Layer 1 hashes with `SHA3-256`, one constructor per registry tag. -/
 inductive HashInput where
   | merkleLeaf (leaf : Hash32)
@@ -519,8 +530,7 @@ inductive HashInput where
   | lockingDigests (xs : Vec Hash32 1 MAX_TX_INPUTS)
   | inputAges (xs : Vec U32 1 MAX_TX_INPUTS)
   | outputs (xs : Vec TxOut 1 MAX_TX_OUTPUTS)
-  /-- `SingleSig`: template tag `0x00`, then `scheme_id ‖ pubkey`. -/
-  | singleSigLock (scheme : SchemeId) (pubkey : FixedBytes 32)
+  | lock (template : LockTemplate)
 deriving DecidableEq
 
 /-- The domain tag of each input. -/
@@ -541,11 +551,7 @@ def HashInput.tag : HashInput → UInt8
   | .lockingDigests _ => 0x23
   | .inputAges _ => 0x24
   | .outputs _ => 0x25
-  | .singleSigLock _ _ => 0x30
-
-/-- `0x05` for the #72 header commitment and `0x40..=0x4f` for off-consensus
-proof transcripts. No input above may use them. -/
-def reservedTag (t : UInt8) : Bool := t == 0x05 || (0x40 ≤ t && t ≤ 0x4f)
+  | .lock _ => 0x30
 
 /-- `u32le(count)`, then the elements (§4.4.1). -/
 def countedBytes {α : Type} (c : Codec α) (xs : List α) : Bytes :=
@@ -569,7 +575,7 @@ def HashInput.bytes : HashInput → Bytes
   | .lockingDigests xs => 0x23 :: countedBytes hashCodec xs.1
   | .inputAges xs => 0x24 :: countedBytes u32Codec xs.1
   | .outputs xs => 0x25 :: countedBytes txOutCodec xs.1
-  | .singleSigLock s k => 0x30 :: 0x00 :: s.byte :: k.1
+  | .lock t => 0x30 :: t.bytes
 
 /-! ## Identifiers and commitments
 
@@ -585,7 +591,7 @@ def txid (b : BaseTx) : Hash32 := hashInput H (.txid b)
 def witnessHash (w : TxWitness) : Hash32 := hashInput H (.witnessHash w)
 def wtxid (t : Transaction) : Hash32 := hashInput H (.wtxid (txid H t.base) (witnessHash H t.witness))
 def singleSigLockingDigest (s : SchemeId) (k : FixedBytes 32) : Hash32 :=
-  hashInput H (.singleSigLock s k)
+  hashInput H (.lock (.singleSig s k))
 
 /-- `H` as the tagged hash of `DomainMerkleSpec`. -/
 def merkleHash : UInt8 → Bytes → DomainMerkle.Digest := fun tag data => (H (tag :: data)).1
@@ -672,52 +678,88 @@ def CollisionIn (xs ys : List HashInput) : Prop :=
 
 end Hashes
 
-/-! ## Locked statements -/
+/-! ## Locked statements
+
+Each statement is a predicate applied to the definitions above. The predicate
+is separate so that `CodecProofs.lean` can prove that it fails for a plausible
+wrong definition (`L-261216-qzii`). -/
+
+/-- The codecs whose laws, layout and lengths are locked. -/
+structure WireCodecs where
+  compactSize : Codec U64
+  header : Codec BlockHeader
+  txOut : Codec TxOut
+  txIn : Codec TxIn
+  baseTx : Codec BaseTx
+  inputWitness : Codec InputWitness
+  txWitness : Codec TxWitness
+  transaction : Codec Transaction
+  block : Codec Block
+  sighash : Codec SighashPreimage
+
+abbrev wireCodecs : WireCodecs where
+  compactSize := compactSizeCodec
+  header := headerCodec
+  txOut := txOutCodec
+  txIn := txInCodec
+  baseTx := baseTxCodec
+  inputWitness := inputWitnessCodec
+  txWitness := txWitnessCodec
+  transaction := transactionCodec
+  block := blockCodec
+  sighash := sighashCodec
 
 /-- Every consensus codec is lawful. -/
-def LawfulStmt : Prop :=
-  Lawful compactSizeCodec ∧ Lawful headerCodec ∧ Lawful txOutCodec ∧ Lawful txInCodec ∧
-    Lawful baseTxCodec ∧ Lawful inputWitnessCodec ∧ Lawful txWitnessCodec ∧
-    Lawful transactionCodec ∧ Lawful blockCodec ∧ Lawful sighashCodec
+def LawfulFor (cs : WireCodecs) : Prop :=
+  Lawful cs.compactSize ∧ Lawful cs.header ∧ Lawful cs.txOut ∧ Lawful cs.txIn ∧
+    Lawful cs.baseTx ∧ Lawful cs.inputWitness ∧ Lawful cs.txWitness ∧
+    Lawful cs.transaction ∧ Lawful cs.block ∧ Lawful cs.sighash
+
+def LawfulStmt : Prop := LawfulFor wireCodecs
 
 /-- A whole object decodes to `a` from exactly one byte string, its encoding.
 So no object has a second encoding, and trailing bytes are rejected. -/
-def BijectionStmt : Prop :=
-  ∀ {α : Type} (c : Codec α), Lawful c → ∀ bs a, c.decodeAll bs = some a ↔ bs = c.encode a
+def BijectionFor (decodeAll : ∀ {α : Type}, Codec α → Bytes → Option α) : Prop :=
+  ∀ {α : Type} (c : Codec α), Lawful c → ∀ bs a, decodeAll c bs = some a ↔ bs = c.encode a
+
+def BijectionStmt : Prop := BijectionFor @Codec.decodeAll
 
 /-- The bytes of every encoding, field by field. -/
-def LayoutStmt : Prop :=
-  (∀ h : BlockHeader, headerCodec.encode h =
+def LayoutFor (cs : WireCodecs) : Prop :=
+  (∀ n : U64, cs.compactSize.encode n = compactSizeBytes n.1) ∧
+  (∀ h : BlockHeader, cs.header.encode h =
     h.nonce.1 ++ h.prevHash.1 ++ h.txMerkleRoot.1 ++ h.witnessCommitmentRoot.1 ++
       leBytes 8 h.timestamp.1.1 ++ leBytes 4 h.nBits.1.1 ++ leBytes 4 1) ∧
-  (∀ o : Spendable, txOutCodec.encode (.spendable o) =
+  (∀ o : Spendable, cs.txOut.encode (.spendable o) =
     0x00 :: (leBytes 8 o.amount.1.1 ++ o.lockingDigest.1)) ∧
-  (∀ b : Burn, txOutCodec.encode (.burnData b) =
+  (∀ b : Burn, cs.txOut.encode (.burnData b) =
     0x01 :: (leBytes 8 b.amount.1.1 ++ UInt8.ofNat b.payload.1.length :: b.payload.1)) ∧
-  (∀ i : TxIn, txInCodec.encode i =
+  (∀ i : TxIn, cs.txIn.encode i =
     i.prevout.txid.1 ++ leBytes 4 i.prevout.vout.1 ++ leBytes 4 i.minAge.1) ∧
-  (∀ c : Coinbase, baseTxCodec.encode (.coinbase c) =
+  (∀ c : Coinbase, cs.baseTx.encode (.coinbase c) =
     0x00 :: (leBytes 8 c.blockHeight.1 ++ UInt8.ofNat c.minerTag.1.length :: c.minerTag.1 ++
-      compactSizeBytes c.outputs.1.length ++ c.outputs.1.flatMap txOutCodec.encode)) ∧
-  (∀ s : Spend, baseTxCodec.encode (.spend s) =
+      compactSizeBytes c.outputs.1.length ++ c.outputs.1.flatMap cs.txOut.encode)) ∧
+  (∀ s : Spend, cs.baseTx.encode (.spend s) =
     0x01 :: (leBytes 4 1 ++ leBytes 8 s.minSpendHeight.1 ++
-      compactSizeBytes s.inputs.1.length ++ s.inputs.1.flatMap txInCodec.encode ++
-      compactSizeBytes s.outputs.1.length ++ s.outputs.1.flatMap txOutCodec.encode)) ∧
-  (∀ w : InputWitness, inputWitnessCodec.encode w =
+      compactSizeBytes s.inputs.1.length ++ s.inputs.1.flatMap cs.txIn.encode ++
+      compactSizeBytes s.outputs.1.length ++ s.outputs.1.flatMap cs.txOut.encode)) ∧
+  (∀ w : InputWitness, cs.inputWitness.encode w =
     0x00 :: w.scheme.byte :: (w.pubkey.1 ++ w.signature.1)) ∧
-  (∀ w : TxWitness, txWitnessCodec.encode w =
-    compactSizeBytes w.1.length ++ w.1.flatMap inputWitnessCodec.encode) ∧
-  (∀ t : Transaction, transactionCodec.encode t =
-    baseTxCodec.encode t.base ++ txWitnessCodec.encode t.witness) ∧
-  (∀ b : Block, blockCodec.encode b =
-    headerCodec.encode b.header ++ compactSizeBytes b.txs.1.length ++
-      b.txs.1.flatMap transactionCodec.encode) ∧
-  (∀ p : SighashPreimage, sighashCodec.encode p =
+  (∀ w : TxWitness, cs.txWitness.encode w =
+    compactSizeBytes w.1.length ++ w.1.flatMap cs.inputWitness.encode) ∧
+  (∀ t : Transaction, cs.transaction.encode t =
+    cs.baseTx.encode t.base ++ cs.txWitness.encode t.witness) ∧
+  (∀ b : Block, cs.block.encode b =
+    cs.header.encode b.header ++ compactSizeBytes b.txs.1.length ++
+      b.txs.1.flatMap cs.transaction.encode) ∧
+  (∀ p : SighashPreimage, cs.sighash.encode p =
     0x20 :: (p.genesisId.1 ++ leBytes 4 1 ++ leBytes 8 p.minSpendHeight.1 ++
       p.digests.prevouts.1 ++ p.digests.amounts.1 ++ p.digests.lockingDigests.1 ++
       p.digests.inputAges.1 ++ p.digests.outputs.1 ++
       leBytes 8 p.totalInputAtoms.1 ++ leBytes 8 p.feeAtoms.1 ++ leBytes 4 p.inputIndex.1 ++
       [p.scheme.byte, 0x00, 0x00]))
+
+def LayoutStmt : Prop := LayoutFor wireCodecs
 
 /-- Wire length of a `compactSize`. -/
 def compactSizeLength (n : Nat) : Nat :=
@@ -729,64 +771,284 @@ def TxOut.wireLength : TxOut → Nat
   | .burnData b => 10 + b.payload.1.length
 
 /-- The byte lengths of §2 and §4. -/
-def LengthsStmt : Prop :=
-  (∀ n, (compactSizeBytes n).length = compactSizeLength n) ∧
-  (∀ h, (headerCodec.encode h).length = 144) ∧
-  (∀ o, (txOutCodec.encode o).length = o.wireLength) ∧
-  (∀ i, (txInCodec.encode i).length = 40) ∧
-  (∀ c, (baseTxCodec.encode (.coinbase c)).length =
+def LengthsFor (cs : WireCodecs) : Prop :=
+  (∀ n, (cs.compactSize.encode n).length = compactSizeLength n.1) ∧
+  (∀ h, (cs.header.encode h).length = 144) ∧
+  (∀ o, (cs.txOut.encode o).length = o.wireLength) ∧
+  (∀ i, (cs.txIn.encode i).length = 40) ∧
+  (∀ c, (cs.baseTx.encode (.coinbase c)).length =
     10 + c.minerTag.1.length + compactSizeLength c.outputs.1.length +
       (c.outputs.1.map TxOut.wireLength).sum) ∧
-  (∀ s, (baseTxCodec.encode (.spend s)).length =
+  (∀ s, (cs.baseTx.encode (.spend s)).length =
     13 + compactSizeLength s.inputs.1.length + 40 * s.inputs.1.length +
       compactSizeLength s.outputs.1.length + (s.outputs.1.map TxOut.wireLength).sum) ∧
-  (∀ w, (inputWitnessCodec.encode w).length = 7890) ∧
-  (∀ w : TxWitness, (txWitnessCodec.encode w).length =
+  (∀ w, (cs.inputWitness.encode w).length = 7890) ∧
+  (∀ w : TxWitness, (cs.txWitness.encode w).length =
     compactSizeLength w.1.length + 7890 * w.1.length) ∧
-  (∀ p, (sighashCodec.encode p).length = 228)
+  (∀ p, (cs.sighash.encode p).length = 228)
 
-/-- §3.3: the smallest and largest canonical values, the rejected examples, and
-the range of every canonical target. `AsertSpec` proves that `expand` and
-`compress` are inverse on canonical values. -/
-def NBitsStmt : Prop :=
-  (canonicalNBits 0x01010000 = true ∧ expand 0x01010000 = 1) ∧
-  (canonicalNBits 0x20100000 = true ∧ expand 0x20100000 = MAX_TARGET) ∧
+def LengthsStmt : Prop := LengthsFor wireCodecs
+
+/-- Which field values some object has, naming every field of the object. A
+decoder returns only objects, so by `LawfulStmt` these are exactly the field
+values that can be decoded. -/
+structure FieldValues where
+  header : Bytes → Bytes → Bytes → Bytes → Nat → Nat → Prop
+  spendable : Nat → Bytes → Prop
+  burn : Nat → Bytes → Prop
+  coinbase : Nat → Bytes → List TxOut → Prop
+  txIn : Bytes → Nat → Nat → Prop
+  spend : Nat → List TxIn → List TxOut → Prop
+  inputWitness : UInt8 → Bytes → Bytes → Prop
+  txWitness : List InputWitness → Prop
+  transaction : BaseTx → List InputWitness → Prop
+  block : BlockHeader → List Transaction → Prop
+  sighash : Bytes → Nat → List Bytes → Nat → Nat → Nat → UInt8 → Prop
+
+def fieldValues : FieldValues where
+  header a b c d t n := ∃ h : BlockHeader, h.nonce.1 = a ∧ h.prevHash.1 = b ∧
+    h.txMerkleRoot.1 = c ∧ h.witnessCommitmentRoot.1 = d ∧ h.timestamp.1.1 = t ∧ h.nBits.1.1 = n
+  spendable a d := ∃ o : Spendable, o.amount.1.1 = a ∧ o.lockingDigest.1 = d
+  burn a p := ∃ b : Burn, b.amount.1.1 = a ∧ b.payload.1 = p
+  coinbase h tag outs := ∃ c : Coinbase, c.blockHeight.1 = h ∧ c.minerTag.1 = tag ∧ c.outputs.1 = outs
+  txIn t v a := ∃ i : TxIn, i.prevout.txid.1 = t ∧ i.prevout.vout.1 = v ∧ i.minAge.1 = a
+  spend h ins outs := ∃ s : Spend, s.minSpendHeight.1 = h ∧ s.inputs.1 = ins ∧ s.outputs.1 = outs
+  inputWitness s k g := ∃ w : InputWitness, w.scheme.byte = s ∧ w.pubkey.1 = k ∧ w.signature.1 = g
+  txWitness w := ∃ x : TxWitness, x.1 = w
+  transaction b w := ∃ t : Transaction, t.base = b ∧ t.witness.1 = w
+  block h txs := ∃ b : Block, b.header = h ∧ b.txs.1 = txs
+  sighash g h ds t f i s := ∃ p : SighashPreimage, p.genesisId.1 = g ∧ p.minSpendHeight.1 = h ∧
+    [p.digests.prevouts.1, p.digests.amounts.1, p.digests.lockingDigests.1, p.digests.inputAges.1,
+      p.digests.outputs.1] = ds ∧
+    p.totalInputAtoms.1 = t ∧ p.feeAtoms.1 = f ∧ p.inputIndex.1 = i ∧ p.scheme.byte = s
+
+/-- The limits of §2.1, §4.1, §4.2 and §4.4 as literal numbers, in both directions:
+nothing outside a limit is an object, and everything within the limits is. The
+last three parts say that there are no other kinds of output, transaction or
+lock template. -/
+def LimitsFor (v : FieldValues) : Prop :=
+  (∀ a b c d t n, v.header a b c d t n ↔
+    (a.length = 32 ∧ b.length = 32 ∧ c.length = 32 ∧ d.length = 32) ∧
+      t ≤ 1099511627776 ∧ canonicalNBits n = true) ∧
+  (∀ a d, v.spendable a d ↔ (1 ≤ a ∧ a ≤ 2100000000000000) ∧ d.length = 32) ∧
+  (∀ a p, v.burn a p ↔ a ≤ 2100000000000000 ∧ p.length ≤ 80) ∧
+  (∀ h tag outs, v.coinbase h tag outs ↔
+    h < 18446744073709551616 ∧ tag.length ≤ 100 ∧ outs.length ≤ 1024 ∧
+      (∀ o ∈ outs, ∃ x, o = .spendable x) ∧ (h = 0 → outs = [])) ∧
+  (∀ t w a, v.txIn t w a ↔ t.length = 32 ∧ w < 4294967296 ∧ a < 4294967296) ∧
+  (∀ h ins outs, v.spend h ins outs ↔
+    h < 18446744073709551616 ∧ (1 ≤ ins.length ∧ ins.length ≤ 1024) ∧
+      (1 ≤ outs.length ∧ outs.length ≤ 1024)) ∧
+  (∀ s k g, v.inputWitness s k g ↔ (s = 0x01 ∨ s = 0x02) ∧ k.length = 32 ∧ g.length = 7856) ∧
+  (∀ w, v.txWitness w ↔ w.length ≤ 1024) ∧
+  (∀ c w, v.transaction (.coinbase c) w ↔ w = []) ∧
+  (∀ s w, v.transaction (.spend s) w ↔ w.length = s.inputs.1.length) ∧
+  (∀ h txs, v.block h txs ↔ 1 ≤ txs.length ∧ txs.length ≤ 4096) ∧
+  (∀ g h ds t f i s, v.sighash g h ds t f i s ↔
+    g.length = 32 ∧ h < 18446744073709551616 ∧ (ds.length = 5 ∧ ∀ d ∈ ds, d.length = 32) ∧
+      t < 18446744073709551616 ∧ f < 18446744073709551616 ∧ i < 4294967296 ∧
+      (s = 0x01 ∨ s = 0x02)) ∧
+  (∀ o : TxOut, (∃ x, o = .spendable x) ∨ ∃ b, o = .burnData b) ∧
+  (∀ b : BaseTx, (∃ c, b = .coinbase c) ∨ ∃ s, b = .spend s) ∧
+  (∀ t : LockTemplate, ∃ s k, t = .singleSig s k)
+
+def LimitsStmt : Prop := LimitsFor fieldValues
+
+/-- The target of an encoding, and which encodings a header may carry. -/
+structure NBitsRules where
+  expand : Nat → Nat
+  canonical : Nat → Bool
+
+def nBitsRules : NBitsRules := ⟨expand, canonicalNBits⟩
+
+/-- §3.3 in literal numbers, for exponent byte `e` and three mantissa bytes `m`.
+The first part says exactly which encodings are canonical: the exponent is 1 to
+32, the mantissa has no sign bit and no spare leading byte, bytes that a short
+target drops are zero, and the target is at most `2 ^ 252`. The second part fixes
+the target of each. The rest are the specification's examples. -/
+def NBitsFor (r : NBitsRules) : Prop :=
+  (∀ e m, m < 2 ^ 24 → (r.canonical (m + 2 ^ 24 * e) = true ↔
+    (1 ≤ e ∧ e ≤ 32) ∧ (32768 ≤ m ∧ m < 8388608) ∧ (e = 1 → m % 65536 = 0) ∧
+      (e = 2 → m % 256 = 0) ∧ (e = 32 → m ≤ 1048576))) ∧
+  (∀ e m, m < 2 ^ 24 → r.canonical (m + 2 ^ 24 * e) = true →
+    r.expand (m + 2 ^ 24 * e) * 256 ^ 3 = m * 256 ^ e) ∧
+  (r.canonical 0x01010000 = true ∧ r.expand 0x01010000 = 1) ∧
+  (r.canonical 0x20100000 = true ∧ r.expand 0x20100000 = 2 ^ 252) ∧
   (∀ n ∈ [0x20100001, 0x207fffff, 0x01012345, 0x01000001, 0x20000000, 0x20800000, 0x00100000,
-    0x21010000], canonicalNBits n = false) ∧
-  (∀ n, canonicalNBits n = true → 1 ≤ expand n ∧ expand n ≤ MAX_TARGET)
+    0x21010000], r.canonical n = false)
+
+def NBitsStmt : Prop := NBitsFor nBitsRules
 
 /-- The hash inputs that `DomainMerkleSpec` builds are the three Merkle
 constructors of `HashInput`. -/
-def MerkleTagsStmt : Prop :=
+def MerkleTagsFor (bytes : HashInput → Bytes) : Prop :=
   ∀ (H : Bytes → Hash32),
-    (∀ x : Hash32, DomainMerkle.leafDigest (merkleHash H) x.1 = (hashInput H (.merkleLeaf x)).1) ∧
+    (∀ x : Hash32, DomainMerkle.leafDigest (merkleHash H) x.1 = (H (bytes (.merkleLeaf x))).1) ∧
     (∀ l r : Hash32, DomainMerkle.nodeDigest (merkleHash H) l.1 r.1 =
-      (hashInput H (.merkleNode l r)).1) ∧
-    DomainMerkle.paddingDigest (merkleHash H) = (hashInput H .merklePadding).1
+      (H (bytes (.merkleNode l r))).1) ∧
+    DomainMerkle.paddingDigest (merkleHash H) = (H (bytes .merklePadding)).1
 
-/-- §2.3: every input starts with its tag, no input uses a reserved tag, and no
-two different inputs, of the same kind or not, have the same bytes. -/
-def HashInputStmt : Prop :=
-  (∀ x : HashInput, x.bytes.head? = some x.tag ∧ reservedTag x.tag = false) ∧
-  (∀ x y : HashInput, x.bytes = y.bytes → x = y)
+def MerkleTagsStmt : Prop := MerkleTagsFor HashInput.bytes
+
+/-- The tag and the bytes of every hash input. -/
+structure HashEncoding where
+  tag : HashInput → UInt8
+  bytes : HashInput → Bytes
+
+def hashEncoding : HashEncoding := ⟨HashInput.tag, HashInput.bytes⟩
+
+/-- §2.3: every input starts with its tag, the tag is one of the 17 in the
+registry, different kinds of input have different tags, and no two different
+inputs have the same bytes. So no input of one kind is a prefix of an input of
+another, and there is no other kind. The reserved tags are not in the list:
+`0x05` for the #72 header commitment and `0x40..=0x4f` for off-consensus proof
+transcripts. -/
+def HashInputFor (e : HashEncoding) : Prop :=
+  (∀ x : HashInput, (e.bytes x).head? = some (e.tag x) ∧
+    e.tag x ∈ [0x00, 0x01, 0x02, 0x03, 0x04, 0x06, 0x07, 0x10, 0x11, 0x12, 0x20, 0x21, 0x22, 0x23,
+      0x24, 0x25, 0x30]) ∧
+  (∀ x y : HashInput, e.tag x = e.tag y → x.ctorIdx = y.ctorIdx) ∧
+  (∀ x y : HashInput, e.bytes x = e.bytes y → x = y)
+
+def HashInputStmt : Prop := HashInputFor hashEncoding
+
+/-- The byte order, the `compactSize` forms and the `scheme_id` bytes that the
+layouts are written with. -/
+structure Primitives where
+  le : Nat → Nat → Bytes
+  compactSize : Nat → Bytes
+  scheme : SchemeId → UInt8
+
+def primitives : Primitives := ⟨leBytes, compactSizeBytes, SchemeId.byte⟩
+
+def PrimitivesFor (p : Primitives) : Prop :=
+  (∀ a b : UInt8, p.le 2 (a.toNat + 2 ^ 8 * b.toNat) = [a, b]) ∧
+  (∀ a b c d : UInt8, p.le 4 (a.toNat + 2 ^ 8 * b.toNat + 2 ^ 16 * c.toNat + 2 ^ 24 * d.toNat) =
+    [a, b, c, d]) ∧
+  (∀ a b c d e f g h : UInt8,
+    p.le 8 (a.toNat + 2 ^ 8 * b.toNat + 2 ^ 16 * c.toNat + 2 ^ 24 * d.toNat +
+      2 ^ 32 * e.toNat + 2 ^ 40 * f.toNat + 2 ^ 48 * g.toNat + 2 ^ 56 * h.toNat) =
+    [a, b, c, d, e, f, g, h]) ∧
+  (∀ n, n ≤ 252 → p.compactSize n = [UInt8.ofNat n]) ∧
+  (∀ n, 253 ≤ n → n ≤ 65535 → p.compactSize n = 0xfd :: p.le 2 n) ∧
+  (∀ n, 65536 ≤ n → n ≤ 4294967295 → p.compactSize n = 0xfe :: p.le 4 n) ∧
+  (∀ n, 4294967296 ≤ n → p.compactSize n = 0xff :: p.le 8 n) ∧
+  p.scheme .sha2_128s = 0x01 ∧ p.scheme .shake_128s = 0x02
+
+def PrimitivesStmt : Prop := PrimitivesFor primitives
+
+/-- The §2.3 registry: the tag and the bytes of every hash input, field by field. -/
+def HashLayoutFor (bytes : HashInput → Bytes) : Prop :=
+  (∀ x : Hash32, bytes (.merkleLeaf x) = 0x00 :: x.1) ∧
+  (∀ l r : Hash32, bytes (.merkleNode l r) = 0x01 :: (l.1 ++ r.1)) ∧
+  bytes .merklePadding = [0x02] ∧
+  (∀ (n : U64) (r : Hash32), bytes (.txRoot n r) = 0x03 :: (leBytes 8 n.1 ++ r.1)) ∧
+  (∀ (n : U64) (r : Hash32), bytes (.witnessRoot n r) = 0x04 :: (leBytes 8 n.1 ++ r.1)) ∧
+  (∀ h : BlockHeader, bytes (.blockId h) = 0x06 :: headerCodec.encode h) ∧
+  (∀ d : Hash32, bytes (.powOuter d) = 0x07 :: d.1) ∧
+  (∀ b : BaseTx, bytes (.txid b) = 0x10 :: baseTxCodec.encode b) ∧
+  (∀ w : TxWitness, bytes (.witnessHash w) = 0x11 :: txWitnessCodec.encode w) ∧
+  (∀ t w : Hash32, bytes (.wtxid t w) = 0x12 :: (t.1 ++ w.1)) ∧
+  (∀ p : SighashPreimage, bytes (.sighash p) = sighashCodec.encode p) ∧
+  (∀ xs : Vec OutPoint 1 1024, bytes (.prevouts xs) =
+    0x21 :: (leBytes 4 xs.1.length ++ xs.1.flatMap fun o => o.txid.1 ++ leBytes 4 o.vout.1)) ∧
+  (∀ xs : Vec Amount 1 1024, bytes (.amounts xs) =
+    0x22 :: (leBytes 4 xs.1.length ++ xs.1.flatMap fun a => leBytes 8 a.1.1)) ∧
+  (∀ xs : Vec Hash32 1 1024, bytes (.lockingDigests xs) =
+    0x23 :: (leBytes 4 xs.1.length ++ xs.1.flatMap fun d => d.1)) ∧
+  (∀ xs : Vec U32 1 1024, bytes (.inputAges xs) =
+    0x24 :: (leBytes 4 xs.1.length ++ xs.1.flatMap fun a => leBytes 4 a.1)) ∧
+  (∀ xs : Vec TxOut 1 1024, bytes (.outputs xs) =
+    0x25 :: (leBytes 4 xs.1.length ++ xs.1.flatMap txOutCodec.encode)) ∧
+  (∀ (s : SchemeId) (k : FixedBytes 32),
+    bytes (.lock (.singleSig s k)) = 0x30 :: 0x00 :: s.byte :: k.1)
+
+def HashLayoutStmt : Prop := HashLayoutFor HashInput.bytes
+
+/-- Every identifier and commitment, as a function of the hash. -/
+structure Identifiers where
+  hashInput : (Bytes → Hash32) → HashInput → Hash32
+  blockId : (Bytes → Hash32) → BlockHeader → Hash32
+  txid : (Bytes → Hash32) → BaseTx → Hash32
+  witnessHash : (Bytes → Hash32) → TxWitness → Hash32
+  wtxid : (Bytes → Hash32) → Transaction → Hash32
+  lockingDigest : (Bytes → Hash32) → SchemeId → FixedBytes 32 → Hash32
+  txRoot : (Bytes → Hash32) → Vec Hash32 1 MAX_BLOCK_TXS → Hash32
+  witnessRoot : (Bytes → Hash32) → Vec Hash32 1 MAX_BLOCK_TXS → Hash32
+  message : (Bytes → Hash32) → SignedSpend → Hash32
+  txids : (Bytes → Hash32) → Block → Vec Hash32 1 MAX_BLOCK_TXS
+  wtxids : (Bytes → Hash32) → Block → Vec Hash32 1 MAX_BLOCK_TXS
+  rootsMatch : (Bytes → Hash32) → Block → Bool
+
+def identifiers : Identifiers :=
+  ⟨hashInput, blockId, txid, witnessHash, wtxid, singleSigLockingDigest, txMerkleRoot,
+    witnessCommitmentRoot, SignedSpend.message, Block.txids, Block.wtxids, Block.rootsMatch⟩
+
+/-- That a hash input is hashed as its exact bytes, which hash input each
+identifier uses, and which field goes where. With
+`HashLayoutStmt` this fixes the bytes that are hashed. -/
+def IdentifiersFor (i : Identifiers) : Prop :=
+  ∀ H : Bytes → Hash32,
+    (∀ x, i.hashInput H x = H x.bytes) ∧
+    (∀ h, i.blockId H h = i.hashInput H (.blockId h)) ∧
+    (∀ b, i.txid H b = i.hashInput H (.txid b)) ∧
+    (∀ w, i.witnessHash H w = i.hashInput H (.witnessHash w)) ∧
+    (∀ t, i.wtxid H t =
+      i.hashInput H (.wtxid (i.hashInput H (.txid t.base))
+        (i.hashInput H (.witnessHash t.witness)))) ∧
+    (∀ s k, i.lockingDigest H s k = i.hashInput H (.lock (.singleSig s k))) ∧
+    (∀ (ids : Vec Hash32 1 MAX_BLOCK_TXS) (n : U64), n.1 = ids.1.length →
+      i.txRoot H ids = i.hashInput H (.txRoot n (domainRoot H ids.1)) ∧
+      i.witnessRoot H ids = i.hashInput H (.witnessRoot n (domainRoot H ids.1))) ∧
+    (∀ (x : SignedSpend) (spent : Vec Spendable 1 MAX_TX_INPUTS), spent.1 = x.spent.1 →
+      i.message H x = i.hashInput H (.sighash {
+        genesisId := x.genesisId
+        minSpendHeight := x.spend.minSpendHeight
+        digests := {
+          prevouts := i.hashInput H (.prevouts (x.spend.inputs.map TxIn.prevout))
+          amounts := i.hashInput H (.amounts (spent.map Spendable.amount))
+          lockingDigests := i.hashInput H (.lockingDigests (spent.map Spendable.lockingDigest))
+          inputAges := i.hashInput H (.inputAges (x.spend.inputs.map TxIn.minAge))
+          outputs := i.hashInput H (.outputs x.spend.outputs) }
+        totalInputAtoms := x.totalInputAtoms
+        feeAtoms := x.feeAtoms
+        inputIndex := x.inputIndex
+        scheme := x.scheme })) ∧
+    (∀ b, (i.txids H b).1 = b.txs.1.map fun t => i.hashInput H (.txid t.base)) ∧
+    (∀ b, (i.wtxids H b).1 = b.txs.1.map fun t =>
+      i.hashInput H (.wtxid (i.hashInput H (.txid t.base))
+        (i.hashInput H (.witnessHash t.witness)))) ∧
+    (∀ (b : Block) (n : U64), n.1 = b.txs.1.length →
+      (i.rootsMatch H b = true ↔
+        b.header.txMerkleRoot = i.hashInput H (.txRoot n (domainRoot H (i.txids H b).1)) ∧
+        b.header.witnessCommitmentRoot =
+          i.hashInput H (.witnessRoot n (domainRoot H (i.wtxids H b).1))))
+
+def IdentifiersStmt : Prop := IdentifiersFor identifiers
 
 /-- `domainRoot` is the root of `DomainMerkleSpec`. -/
-def DomainRootStmt : Prop :=
+def DomainRootFor (domainRoot : (Bytes → Hash32) → List Hash32 → Hash32) : Prop :=
   ∀ (H : Bytes → Hash32) ids,
     (domainRoot H ids).1 = DomainMerkle.root (merkleHash H) (ids.map (·.1))
 
+def DomainRootStmt : Prop := DomainRootFor domainRoot
+
 /-- Two transactions with the same `wtxid` are equal, or two of the hash inputs
 behind it collide. -/
-def WtxidBindsStmt : Prop :=
+def WtxidBindsFor (wtxid : (Bytes → Hash32) → Transaction → Hash32) : Prop :=
   ∀ (H : Bytes → Hash32) t₁ t₂, wtxid H t₁ = wtxid H t₂ →
     t₁ = t₂ ∨ CollisionIn H (wtxidInputs H t₁) (wtxidInputs H t₂)
+
+def WtxidBindsStmt : Prop := WtxidBindsFor wtxid
 
 /-- A signed message fixes the network, the whole `Spend`, every spent output,
 both totals, the input index and the scheme, or two of the hash inputs behind
 it collide. -/
-def MessageBindsStmt : Prop :=
-  ∀ (H : Bytes → Hash32) (x y : SignedSpend), x.message H = y.message H →
+def MessageBindsFor (message : (Bytes → Hash32) → SignedSpend → Hash32) : Prop :=
+  ∀ (H : Bytes → Hash32) (x y : SignedSpend), message H x = message H y →
     x = y ∨ CollisionIn H (x.hashInputs H) (y.hashInputs H)
+
+def MessageBindsStmt : Prop := MessageBindsFor SignedSpend.message
 
 /-- Equal roots mean equal identifier lists. Otherwise the two wrapper inputs
 collide, or `DomainMerkleSpec` extracts a collision on the path of some leaf. -/
@@ -800,8 +1062,17 @@ def RootBinds (wrap : (Bytes → Hash32) → Vec Hash32 1 MAX_BLOCK_TXS → Hash
       Nonempty (DomainMerkle.OpeningCollision (merkleHash H) (ys.1.map (·.1)) (xs.1[i]).1 i
         (DomainMerkle.proof (merkleHash H) (xs.1.map (·.1)) i))
 
+/-- The two header roots, as functions of the hash and the identifiers. -/
+structure HeaderRoots where
+  tx : (Bytes → Hash32) → Vec Hash32 1 MAX_BLOCK_TXS → Hash32
+  witness : (Bytes → Hash32) → Vec Hash32 1 MAX_BLOCK_TXS → Hash32
+
+def headerRoots : HeaderRoots := ⟨txMerkleRoot, witnessCommitmentRoot⟩
+
 /-- Both header roots bind the identifiers and the transaction count. -/
-def RootsBindStmt : Prop :=
-  RootBinds txMerkleRoot .txRoot ∧ RootBinds witnessCommitmentRoot .witnessRoot
+def RootsBindFor (r : HeaderRoots) : Prop :=
+  RootBinds r.tx .txRoot ∧ RootBinds r.witness .witnessRoot
+
+def RootsBindStmt : Prop := RootsBindFor headerRoots
 
 end WireCodec

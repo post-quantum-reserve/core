@@ -1,0 +1,59 @@
+pub mod aegis_report
+pub enum aegis_report::ReportError
+pub aegis_report::ReportError::NotRefused
+impl core::clone::Clone for aegis_report::ReportError
+pub fn aegis_report::ReportError::clone(&self) -> Self
+impl core::cmp::Eq for aegis_report::ReportError
+impl core::cmp::PartialEq for aegis_report::ReportError
+pub fn aegis_report::ReportError::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_report::ReportError
+pub fn aegis_report::ReportError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::fmt::Display for aegis_report::ReportError
+pub fn aegis_report::ReportError::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_report::ReportError
+impl core::marker::StructuralPartialEq for aegis_report::ReportError
+pub enum aegis_report::ReportScope<'a>
+pub aegis_report::ReportScope::Default
+pub aegis_report::ReportScope::WithAccountDetails
+pub aegis_report::ReportScope::WithAccountDetails::account_descriptor: &'a str
+impl<'a> core::clone::Clone for aegis_report::ReportScope<'a>
+pub fn aegis_report::ReportScope<'a>::clone(&self) -> Self
+impl<'a> core::cmp::Eq for aegis_report::ReportScope<'a>
+impl<'a> core::cmp::PartialEq for aegis_report::ReportScope<'a>
+pub fn aegis_report::ReportScope<'a>::eq(&self, &Self) -> bool
+impl<'a> core::fmt::Debug for aegis_report::ReportScope<'a>
+pub fn aegis_report::ReportScope<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::Copy for aegis_report::ReportScope<'a>
+impl<'a> core::marker::StructuralPartialEq for aegis_report::ReportScope<'a>
+pub struct aegis_report::ChainTip
+pub aegis_report::ChainTip::hash: [u8; 32]
+pub aegis_report::ChainTip::height: u64
+pub aegis_report::ChainTip::time: u64
+impl core::clone::Clone for aegis_report::ChainTip
+pub fn aegis_report::ChainTip::clone(&self) -> Self
+impl core::cmp::Eq for aegis_report::ChainTip
+impl core::cmp::PartialEq for aegis_report::ChainTip
+pub fn aegis_report::ChainTip::eq(&self, &Self) -> bool
+impl core::fmt::Debug for aegis_report::ChainTip
+pub fn aegis_report::ChainTip::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::marker::Copy for aegis_report::ChainTip
+impl core::marker::StructuralPartialEq for aegis_report::ChainTip
+pub struct aegis_report::ReportMeta<'a>
+pub aegis_report::ReportMeta::app_version: &'a str
+pub aegis_report::ReportMeta::chain_tip: aegis_report::ChainTip
+pub aegis_report::ReportMeta::date: u64
+pub aegis_report::ReportMeta::network: aegis_check::address::Network
+impl<'a> core::clone::Clone for aegis_report::ReportMeta<'a>
+pub fn aegis_report::ReportMeta<'a>::clone(&self) -> Self
+impl<'a> core::cmp::Eq for aegis_report::ReportMeta<'a>
+impl<'a> core::cmp::PartialEq for aegis_report::ReportMeta<'a>
+pub fn aegis_report::ReportMeta<'a>::eq(&self, &Self) -> bool
+impl<'a> core::fmt::Debug for aegis_report::ReportMeta<'a>
+pub fn aegis_report::ReportMeta<'a>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl<'a> core::marker::StructuralPartialEq for aegis_report::ReportMeta<'a>
+pub const aegis_report::FORMAT: &str
+pub const aegis_report::FORMAT_VERSION: u64
+pub const aegis_report::MAX_LISTED: usize
+pub const aegis_report::NOTICE: &str
+pub fn aegis_report::build_psbt_report(&aegis_check::rules::Context, &aegis_check::rules::Psbt, &aegis_report::ReportMeta<'_>, aegis_report::ReportScope<'_>) -> core::result::Result<alloc::string::String, aegis_report::ReportError>
+pub fn aegis_report::build_signed_report(&aegis_check::rules::Context, &aegis_check::signed::Approved, &[aegis_check::signed::SignedFinding], &aegis_report::ReportMeta<'_>, aegis_report::ReportScope<'_>) -> core::result::Result<alloc::string::String, aegis_report::ReportError>

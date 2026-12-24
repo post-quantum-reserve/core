@@ -1,6 +1,6 @@
 //! The index in a [`redb`] database file.
 
-use crate::archive::Position;
+use crate::archive::{Position, RecordMark};
 use crate::error::StoreError;
 use crate::index::{
     BlockEntry, CoinChanges, IndexChange, IndexContents, IndexState, OutPoint, UtxoIndex,
@@ -11,15 +11,15 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::{fs, io};
 
-const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 3;
 
 const OUTPOINT_BYTES: usize = 36;
-const STATE_BYTES: usize = 80;
-const BLOCK_BYTES: usize = 112;
+const STATE_BYTES: usize = 92;
+const BLOCK_BYTES: usize = 124;
 
-/// Single row. Format version, genesis ID, tip, archive end.
+/// Single row. Format version, genesis ID, tip, last archived record: segment, start, end, checksum.
 const STATE: TableDefinition<(), &[u8; STATE_BYTES]> = TableDefinition::new("state");
-/// By archive position. ID, parent, work.
+/// By archive position. ID, parent, work, timestamp, `n_bits`.
 const BLOCKS: TableDefinition<(u32, u64), &[u8; BLOCK_BYTES]> = TableDefinition::new("blocks");
 /// By transaction ID and output number.
 const COINS: TableDefinition<&[u8; OUTPOINT_BYTES], &[u8]> = TableDefinition::new("coins");
@@ -226,6 +226,9 @@ fn begin_write(db: &Database) -> Result<redb::WriteTransaction, StoreError> {
 fn database(e: impl Into<redb::Error>) -> StoreError {
     match e.into() {
         redb::Error::Corrupted(_) => StoreError::IndexCorrupt("the database file is damaged"),
+        redb::Error::TableTypeMismatch(_) | redb::Error::TypeDefinitionChanged(_) => {
+            StoreError::IndexCorrupt("it has another format version")
+        }
         // `redb` refuses everything after an I/O error, even one of a read.
         redb::Error::PreviousIo => StoreError::NeedsReopen,
         e => StoreError::Database(Box::new(e)),
@@ -244,8 +247,15 @@ fn encode_state(state: &IndexState) -> [u8; STATE_BYTES] {
     row[..4].copy_from_slice(&FORMAT_VERSION.to_le_bytes());
     row[4..36].copy_from_slice(&state.genesis_id);
     row[36..68].copy_from_slice(&state.tip);
-    row[68..72].copy_from_slice(&state.archive_end.segment.to_le_bytes());
-    row[72..80].copy_from_slice(&state.archive_end.offset.to_le_bytes());
+    let RecordMark {
+        start,
+        end,
+        checksum,
+    } = state.last_record;
+    row[68..72].copy_from_slice(&start.segment.to_le_bytes());
+    row[72..80].copy_from_slice(&start.offset.to_le_bytes());
+    row[80..88].copy_from_slice(&end.offset.to_le_bytes());
+    row[88..92].copy_from_slice(&checksum.to_le_bytes());
     row
 }
 
@@ -253,12 +263,17 @@ fn decode_state(row: &[u8; STATE_BYTES]) -> Result<IndexState, StoreError> {
     if u32::from_le_bytes(bytes(row, 0)) != FORMAT_VERSION {
         return Err(StoreError::IndexCorrupt("it has another format version"));
     }
+    let at = |offset| Position {
+        segment: u32::from_le_bytes(bytes(row, 68)),
+        offset: u64::from_le_bytes(bytes(row, offset)),
+    };
     Ok(IndexState {
         genesis_id: bytes(row, 4),
         tip: bytes(row, 36),
-        archive_end: Position {
-            segment: u32::from_le_bytes(bytes(row, 68)),
-            offset: u64::from_le_bytes(bytes(row, 72)),
+        last_record: RecordMark {
+            start: at(72),
+            end: at(80),
+            checksum: u32::from_le_bytes(bytes(row, 88)),
         },
     })
 }
@@ -267,9 +282,11 @@ fn encode_block(block: &BlockEntry) -> [u8; BLOCK_BYTES] {
     let mut row = [0; BLOCK_BYTES];
     row[..32].copy_from_slice(&block.id);
     row[32..64].copy_from_slice(&block.parent);
-    for (bytes, limb) in row[64..].chunks_exact_mut(8).zip(block.work.0) {
+    for (bytes, limb) in row[64..112].chunks_exact_mut(8).zip(block.work.0) {
         bytes.copy_from_slice(&limb.to_le_bytes());
     }
+    row[112..120].copy_from_slice(&block.timestamp.to_le_bytes());
+    row[120..].copy_from_slice(&block.n_bits.to_le_bytes());
     row
 }
 
@@ -277,6 +294,8 @@ fn decode_block((segment, offset): (u32, u64), row: &[u8; BLOCK_BYTES]) -> Block
     BlockEntry {
         id: bytes(row, 0),
         parent: bytes(row, 32),
+        timestamp: u64::from_le_bytes(bytes(row, 112)),
+        n_bits: u32::from_le_bytes(bytes(row, 120)),
         work: ChainWork(std::array::from_fn(|i| {
             u64::from_le_bytes(bytes(row, 64 + 8 * i))
         })),
