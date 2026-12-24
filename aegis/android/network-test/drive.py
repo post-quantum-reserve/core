@@ -7,7 +7,8 @@ The app under test is the release APK itself. A rule in the emulator's kernel
 counts the packets of the app's user id: those to the test Electrum server in
 one counter, those to any other address (the phone itself too) in another.
 Android looks names up for an app in a system process, so those packets are not
-the app's; its lookups are read from the resolver's own log instead. Nothing is
+the app's. Android charges them to the app in its data usage statistics, under
+a tag of their own, and they are read from there. Nothing is
 blocked, so the app behaves as on a phone.
 
 1. Before a server is set, the app is opened, an account is enrolled and the
@@ -17,7 +18,7 @@ blocked, so the app behaves as on a phone.
    is left in the background. No packet may go anywhere else, and no name may
    be looked up (the test server is a number).
 3. The alarms are tested: the owner tries another address, then another name.
-   The second counter and the lookup log must each move, or the test could not
+   The second counter and the lookup statistics must each move, or the test could not
    have seen a leak.
 
 Needs a disposable emulator with root (`adb root`); it sets the screen PIN.
@@ -46,6 +47,7 @@ SCREENS = ["Create a payment", "Receive", "Exposed keys", "Payments and holds", 
            "Chain and server", "Account details", "Backup check", "About these checks", "Paste or open a PSBT",
            "Scan payment from wallet"]
 BACKGROUND_S = 60
+DNS_TAG = "0xffffff82"  # Android's TrafficStats.TAG_SYSTEM_DNS
 
 
 class Failed(Exception):
@@ -197,11 +199,17 @@ class Counter:
             sh(f"{t} -w -A aegis -j RETURN")
             sh(f"{t} -w -I OUTPUT 1 -m owner --uid-owner {uid} -j aegis")
 
-    def lookups(self) -> int:
-        """Name lookups so far. The log keeps only the newest ones, so call this often."""
-        log = sh("dumpsys dnsresolver")
-        self.asked |= {line.strip() for line in log.splitlines() if re.search(rf"\buid={self.uid}\b", line)}
-        return len(self.asked)
+    def lookups(self) -> str:
+        """Whether the app has looked up a name yet: "none" or "seen".
+
+        The resolver tags its sockets with the user id that asked and TAG_SYSTEM_DNS."""
+        now = sh("dumpsys netstats --tag")  # the kernel's maps, not yet collected
+        sh("dumpsys netstats --poll")
+        for line in (now + sh("dumpsys netstats --tag")).splitlines():
+            if (re.search(rf"\buid={self.uid} .*\btag={DNS_TAG}\b", line)
+                    or re.search(rf"\b{DNS_TAG} {self.uid} \d", line)):
+                self.asked.add(line.strip())
+        return "seen" if self.asked else "none"
 
     def read(self) -> tuple[int, int]:
         """(packets to the test server, packets to anywhere else)."""
@@ -290,15 +298,15 @@ def run(apk: Path) -> dict:
         elsewhere = counter.read()[1]
     set_server("ssl://alarm-test.invalid:50002")
     end = time.time() + 60
-    while time.time() < end and not counter.lookups():
+    while time.time() < end and counter.lookups() == "none":
         time.sleep(3)
     steps.append({"step": "alarm test", "elsewhere": elsewhere, "name_lookups": counter.lookups()})
     say(f"alarm test: {steps[-1]}")
     if not elsewhere:
         raise Failed("the counters did not see a connection to another address, so they prove nothing")
     if not counter.asked:
-        print(sh("dumpsys dnsresolver"))
-        raise Failed("the log did not show a name lookup, so its silence proves nothing")
+        print("\n".join(x for x in sh("dumpsys netstats --tag").splitlines() if str(counter.uid) in x or DNS_TAG in x or "Map" in x))
+        raise Failed("the statistics did not show a name lookup, so their silence proves nothing")
     return {"steps": steps}
 
 
