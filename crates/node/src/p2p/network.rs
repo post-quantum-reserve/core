@@ -128,6 +128,8 @@ pub enum Answer {
     /// This node does not have it. Sends `notfound`, or nothing where the protocol has no such
     /// answer.
     Missing,
+    /// The request breaks a rule, so the connection ends.
+    Refused(Violation),
 }
 
 /// The rest of the node, which decides what messages mean.
@@ -872,6 +874,7 @@ impl<H: Handler> Shared<H> {
                 }
                 return self.write_stored(link, kind, length, source, start, socket);
             }
+            Answer::Refused(violation) => return Err(violation.into()),
             Answer::Missing => match wanted {
                 Wanted::Block(id) | Wanted::Compact(id) => {
                     Message::NotFound(NotFound::Blocks(vec![*id]))
@@ -1054,9 +1057,22 @@ mod tests {
         fn evict(&self, _: &[InboundPeer]) -> Option<PeerId> {
             None
         }
+        fn tick(&self) {
+            panic!("the handler has a bug");
+        }
     }
 
-    /// With the system clock, the time limits act without a call of `tick`.
+    /// Unix time comes from the clock of the system, not from the start of the node.
+    #[test]
+    fn unix_time() {
+        let read = || SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        let before = read().unwrap().as_secs();
+        let unix = Clock::system().unix();
+        assert!((before..=read().unwrap().as_secs()).contains(&unix));
+    }
+
+    /// With the system clock, the time limits act without a call of `tick`, also after the handler
+    /// has panicked in its own.
     #[test]
     fn time_is_kept() {
         let config = Config {
@@ -1068,15 +1084,17 @@ mod tests {
         // A node that has run for 2,000 s, and a handshake that began about 1,000 s ago.
         let start = Instant::now() - Duration::from_secs(2_000);
         let network = Network::new(config, Nobody, |_, _| [0; 32], Clock::System(start)).unwrap();
-        let (id, old) = link(0, [10, 0, 0, 1], None);
-        lock(&network.shared.table).links.insert(id, old.clone());
-        for _ in 0..1_000 {
-            if old.is_closed() {
-                break;
+        for n in 0..2 {
+            let (id, old) = link(n, [10, 0, 0, 1], None);
+            lock(&network.shared.table).links.insert(id, old.clone());
+            for _ in 0..1_000 {
+                if old.is_closed() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
             }
-            thread::sleep(Duration::from_millis(10));
+            let why = lock(&old.state).closed.take();
+            assert!(matches!(why, Some(Closed::HandshakeTime)));
         }
-        let why = lock(&old.state).closed.take();
-        assert!(matches!(why, Some(Closed::HandshakeTime)));
     }
 }

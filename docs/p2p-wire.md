@@ -1,6 +1,6 @@
 # Peer-to-peer protocol, version 1 (draft)
 
-- **Status:** Draft for Testnet v0 ([#86](https://github.com/post-quantum-reserve/core/issues/86), slice N4). [`crates/node/src/p2p`](../crates/node/src/p2p/mod.rs) implements the messages, the handshake, the rule that data must have been asked for, the connections with their limits (section 11 lists them), and the address table with the choice of peers (sections 10 and 10.1). These parts are joined, so a node finds and keeps peers. Sync and relay are not implemented. Pre-launch: no coin exists yet.
+- **Status:** Draft for Testnet v0 ([#86](https://github.com/post-quantum-reserve/core/issues/86), slice N4). [`crates/node/src/p2p`](../crates/node/src/p2p/mod.rs) implements the messages, the handshake, the rule that data must have been asked for, the connections with their limits (section 11 lists them), the address table with the choice of peers (sections 10 and 10.1), and header sync (section 7). These parts are joined, so a node finds and keeps peers and fetches their headers. The consensus rules for headers sit behind an interface that only tests implement, until those rules are admitted. Block sync and relay are not implemented. Pre-launch: no coin exists yet.
 - **Not consensus.** This document is not part of the consensus definition and is never listed in `SPEC-MANIFEST.sha256`. It may change after launch without changing the coin: a node that speaks another peer protocol, or none, is on the same chain if it applies the same consensus rules. No message, limit or time in this file can make a block valid or invalid.
 - **Precedence:** [`CONSTITUTION.md`](../CONSTITUTION.md) and the frozen specification win over this file. Today that specification is the [wave 2 specification](../rfcs/specs/wave2-tier1-consensus.md) ("wave 2" below) and the locked Lean statements.
 - **Goal:** a team that has only this file and the frozen specification can write a node that talks to ours.
@@ -197,6 +197,20 @@ Wave 2 §3.4 defers a block whose timestamp is more than 900 s ahead of the loca
 - does not disconnect the peer, because the local clock may be the one that is wrong.
 
 A node MUST NOT adjust its clock from what peers say.
+
+### 7.3 Choices of our node
+
+These are not part of the protocol, and another node can do them differently.
+
+- **Finding out what a peer has.** After its first header sync, the node sends each new outbound peer one `getheaders`, and any peer that announces a header with an unknown parent. An answer that is not full and reaches the threshold is stored at once. A full one becomes the first answer of a sync. One that ends below the threshold counts as a failed sync (C22, G24).
+- **Useless answers.** If the node had all headers of an answer before it asked, the answer also counts in C6 and C7. If such answers were full, so that they became a sync, that sync has failed. Otherwise a peer could have the same headers checked again and again. Headers that came from another peer in the meantime do not count. An honest peer on an old branch loses one sync this way. A full first answer without enough work counts in C6 and C7 too if no place for a sync is free, because nothing else would count it. It does not count if its last header is stored by then.
+- **Answers that break a rule.** An answer that is malformed or does not follow the locator counts in C6 and C7. One with an invalid header counts as a failed sync, also if it answered the first question to a peer.
+- **Inbound peers.** One gets a place for a sync only when no outbound peer can take it. C22 counts inbound and outbound peers of one address apart, so that an inbound peer cannot keep the node from asking an outbound one. In the first header sync it gets none until the node has had no outbound peer for 10 minutes. If an inbound peer disconnects during its sync, the sync has failed. Otherwise it could leave just before the failure and come back.
+- **Start.** A node that starts with a recent chain has no first header sync. It asks all its outbound peers at once, so a slow one delays nothing.
+- **Time.** A sync that reaches C11 has failed.
+- **G21.** One header past the limit, the branches with the least work go until 90,000 headers are left. Finding them takes a walk over all headers, so it must not happen for every header that arrives. A branch that grows by announcements counts too, and loses its own end if it has the least work. A new best chain costs one step per header that changes sides: 26 ms on average for two branches of 99,000 headers that take turns, possible only while the node has no chain with real work.
+- **Announcements.** None are sent during the first sync.
+- **Memory.** The headers are in memory only, at about 320 bytes each (`crates/node/tests/p2p_sync_memory.rs`). A node with a 10-year chain needs 0.8 GB for them. While `MIN_CHAIN_WORK` is 0 (OPEN-3), hostile peers can make a new node hold about three times the height bound: about a million headers in the first year. They have to move to disk before Mainnet ([#592](https://github.com/post-quantum-reserve/core/issues/592)).
 
 ## 8. Blocks
 
@@ -510,7 +524,7 @@ The parts of G5 keep peers from blocking each other. A slow peer can hold memory
 
 A new inbound peer needs a place in G1 only once its handshake is complete, so an unfinished connection never pushes out a peer. A connection that has lost its place still holds a socket until the node has stopped working for it, for example reading a block from disk. G31 bounds those too. The node MUST also stop reading data for a peer that has gone. Without both, a few addresses that connect, ask for a block and leave used up all file handles of a test node.
 
-**Implemented:** C1 to C10, C12 to C14, C18, C19, C23, C24, G1 to G5, G20, G27 and G29 to G31, in [`crates/node/src/p2p`](../crates/node/src/p2p/mod.rs). The other rows belong to sync and relay. G22 is not checked yet, because most of what it adds up does not exist.
+**Implemented:** C1 to C14, C18 to C20, C22 to C24, G1 to G5, G11 to G13, G20, G21, G24, G27 and G29 to G31, in [`crates/node/src/p2p`](../crates/node/src/p2p/mod.rs). The other rows belong to block sync and relay. G22 is not checked yet, because most of what it adds up does not exist.
 
 G22 leaves room for the other memory rows at the same time. G4, G5, G8, G15, G17, G20 and G26 add up to 180 MiB. C15, C17 and C19 take about 54 MiB for 123 peers at 32 bytes per ID, C18 at most 39 MiB, if every request is a `getblocktxn` of full length, and C24 31 MiB. In our node G27 takes at most 22 MiB and G29 less than 10 MiB (`crates/node/tests/p2p_memory.rs`). Together that is 336 MiB, before container overhead `[computed]`. G22 was 320 MiB in earlier drafts, which left out C18, C24 and G29.
 
