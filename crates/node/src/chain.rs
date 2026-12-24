@@ -119,6 +119,32 @@ pub struct Coins<'a> {
 }
 
 impl Coins<'_> {
+    /// Asks the rules about the coins of `index` after the `pending` changes. Returns the answer,
+    /// the changes that they made and, for each changed coin, what it was before.
+    ///
+    /// Every such question goes through here, so that a failed read is an error even if the rules
+    /// took it for a missing coin.
+    pub(crate) fn ask<T>(
+        index: &dyn UtxoIndex,
+        pending: &CoinChanges,
+        question: impl FnOnce(&mut Coins<'_>) -> Result<T, StoreError>,
+    ) -> Result<(T, CoinChanges, CoinChanges), StoreError> {
+        let mut coins = Coins {
+            index,
+            pending,
+            changes: CoinChanges::new(),
+            undo: CoinChanges::new(),
+            read_failed: false,
+        };
+        let answer = question(&mut coins)?;
+        if coins.read_failed {
+            return Err(StoreError::Io(std::io::Error::other(
+                "a coin could not be read while the rules were asked",
+            )));
+        }
+        Ok((answer, coins.changes, coins.undo))
+    }
+
     /// The coin at `outpoint`, or `None` if there is no such unspent output.
     pub fn get(&mut self, outpoint: &OutPoint) -> Result<Option<Vec<u8>>, StoreError> {
         if let Some(coin) = self
@@ -256,8 +282,37 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
         self.active.len().saturating_sub(1) as u64
     }
 
+    /// The active chain, as the rules for the next block on it see it.
+    pub fn tip_ancestors(&self) -> Ancestors<'_> {
+        Ancestors {
+            nodes: &self.nodes,
+            // `open` has activated at least the genesis block.
+            parent: self.active.last().copied().unwrap_or(0),
+        }
+    }
+
+    /// The block of the active chain at `height`.
+    pub fn active_block(&self, height: u64) -> Option<&BlockEntry> {
+        let node = self.active.get(usize::try_from(height).ok()?)?;
+        Some(&self.nodes[*node].entry)
+    }
+
+    /// The height of the block with this ID, if it is in the active chain.
+    pub fn active_height(&self, id: &Hash32) -> Option<u64> {
+        let &node = self.by_id.get(id)?;
+        self.is_active(node).then(|| self.nodes[node].height as u64)
+    }
+
     pub fn index(&self) -> &I {
         &self.index
+    }
+
+    /// The index and the rules, unless the store must be reopened before it is used again.
+    pub(crate) fn parts(&self) -> Result<(&I, &R), StoreError> {
+        if self.needs_reopen {
+            return Err(StoreError::NeedsReopen);
+        }
+        Ok((&self.index, &self.rules))
     }
 
     /// The archived block with this ID, on any branch.
@@ -375,25 +430,10 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
 
         while let Some(node) = path.pop() {
             let block = self.read_block(node)?;
-            let mut coins = Coins {
-                index: &self.index,
-                pending: &pending,
-                changes: CoinChanges::new(),
-                undo: CoinChanges::new(),
-                read_failed: false,
-            };
             let height = (shared + connected.len()) as u64;
-            let valid = self.rules.connect(&block, height, &mut coins)?;
-            if coins.read_failed {
-                return Err(StoreError::Io(std::io::Error::other(
-                    "a coin could not be read while a block was checked",
-                )));
-            }
-            let Coins {
-                changes,
-                undo: before,
-                ..
-            } = coins;
+            let (valid, changes, before) = Coins::ask(&self.index, &pending, |coins| {
+                self.rules.connect(&block, height, coins)
+            })?;
             if !valid {
                 return Ok(Some(node));
             }

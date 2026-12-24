@@ -4,7 +4,7 @@
 //! - block storage: the append-only [`archive`] that is the lasting copy of every block, the
 //!   disposable [`index`] of unspent outputs, and the [`chain`] store that keeps the two in step;
 //! - the block rules that need no coins, in [`rules`]: they answer the store through
-//!   [`chain::ChainRules`];
+//!   [`chain::ChainRules`]. With them, [`template`] checks a block before it is mined;
 //! - the peer-to-peer protocol, in [`p2p`]: a node finds and keeps peers and syncs headers, but
 //!   no blocks yet.
 //!
@@ -23,3 +23,4 @@ pub mod index;
 pub mod p2p;
 pub mod redb_index;
 pub mod rules;
+pub mod template;
