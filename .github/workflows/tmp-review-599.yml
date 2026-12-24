@@ -1,0 +1,88 @@
+name: Temporary - second review of PR 599
+
+# Stops MobSF's decompiler part-way and takes CodeQL offline, then runs the gate's own judges
+# from e43ae03 on what they say. On a throwaway branch. Never merge this file.
+on:
+  push:
+    branches: ['claude/project-thread-nmhfyu']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tmp-review-599-second
+  cancel-in-progress: true
+
+jobs:
+  mobsf:
+    name: MobSF with its decompiler stopped early
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: {persist-credentials: false}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: {persist-credentials: false, ref: e43ae03a7038a674405972e3e190ac7c8ab26d54, path: tree}
+      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
+        with: {distribution: temurin, java-version: '17'}
+      - name: Add one planted finding to the app and build it
+        run: |
+          tmp-review-599/mutate.sh openurl
+          cat > tree/aegis/android/app/src/main/java/org/continuon/aegis/Probe2.kt <<'K'
+          package org.continuon.aegis
+
+          import java.io.File
+
+          object Probe2 {
+              fun loose(f: File) { f.setReadable(true, false); android.util.Log.d("x", f.path) }
+              fun weak(b: ByteArray): ByteArray = java.security.MessageDigest.getInstance("MD5").digest(b)
+          }
+          K
+          tree/aegis/android/build.sh release
+      - name: Sign it
+        run: |
+          cd tree
+          own=aegis/android/app/build/outputs/apk/release/app-release-unsigned.apk
+          aegis/android/make-candidate.sh "$own" "$(sha256sum "$own" | cut -d' ' -f1)" ../candidate
+      - name: Scan with several time limits
+        run: |
+          cd tree
+          for t in 1000 1 3 5 7 9 11 14 18 24; do
+            sed "s/-e MOBSF_API_KEY=local/-e MOBSF_API_KEY=local -e MOBSF_JADX_TIMEOUT=$t/" aegis/android/mobsf.sh > aegis/android/mobsf1.sh; chmod +x aegis/android/mobsf1.sh
+            echo "Z ==== decompiler limit $t s"; SECONDS=0
+            aegis/android/mobsf1.sh ../candidate/aegis-test.apk ../m.json || { echo "Z scan failed"; continue; }
+            echo "Z took $SECONDS s"
+            python3 ../tmp-review-599/mobsf_summary.py ../m.json
+            rm -f ../r.json; s=0
+            python3 -I "$PWD/scripts/aegis_release_gate.py" mobsf ../m.json ../candidate/aegis-test.apk ../r.json > ../g.txt || s=$?
+            cut -c1-200 ../g.txt | sed 's/^/Z gate: /'; echo "Z gate exit $s, result written: $(test -e ../r.json && echo yes || echo no)"
+          done
+
+  codeql:
+    name: CodeQL for Rust, offline ${{ matrix.offline }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        offline: ['true', 'false']
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: {persist-credentials: false, ref: e43ae03a7038a674405972e3e190ac7c8ab26d54}
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with: {languages: rust, build-mode: none, queries: security-extended}
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        env:
+          CARGO_NET_OFFLINE: ${{ matrix.offline }}
+        with: {category: rust, output: sarif/rust, upload: never}
+      - name: The gate's own judge, with the app's Kotlin files taken as read
+        run: |
+          python3 - <<'P'
+          import json, pathlib
+          files = [str(p) for p in pathlib.Path("aegis/android/app/src/main").rglob("*") if p.suffix in (".kt", ".java")]
+          loc = [{"physicalLocation": {"artifactLocation": {"uri": f}}} for f in files]
+          pathlib.Path("sarif/java").mkdir()
+          pathlib.Path("sarif/java/java.sarif").write_text(json.dumps({"runs": [{"results": [], "invocations": [{"toolExecutionNotifications": [{"descriptor": {"id": "x/successfully-extracted-files"}, "locations": loc}]}]}]}))
+          P
+          s=0; python3 -I "$PWD/scripts/aegis_release_gate.py" codeql sarif r.json > g.txt || s=$?
+          cut -c1-400 g.txt | sed 's/^/Z gate: /'; echo "Z gate exit $s, result written: $(test -e r.json && echo yes || echo no)"
