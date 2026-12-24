@@ -31,6 +31,11 @@ impl Group {
     }
 }
 
+/// Outbound connections of each kind (G2).
+pub const MAX_FULL: usize = 8;
+pub const MAX_BLOCK_ONLY: usize = 2;
+pub const MAX_TEMPORARY: usize = 1;
+
 /// What an outbound connection is for (G2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Outbound {
@@ -40,6 +45,17 @@ pub enum Outbound {
     BlockOnly,
     /// The extra one, opened when no new block has arrived for a while.
     Temporary,
+}
+
+impl Outbound {
+    /// How many connections of this kind a node may have.
+    pub fn places(self) -> usize {
+        match self {
+            Outbound::Full => MAX_FULL,
+            Outbound::BlockOnly => MAX_BLOCK_ONLY,
+            Outbound::Temporary => MAX_TEMPORARY,
+        }
+    }
 }
 
 /// An inbound peer that has finished its handshake, for the choice of whom to drop (G1).

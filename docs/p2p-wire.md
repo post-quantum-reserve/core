@@ -1,6 +1,6 @@
 # Peer-to-peer protocol, version 1 (draft)
 
-- **Status:** Draft for Testnet v0 ([#86](https://github.com/post-quantum-reserve/core/issues/86), slice N4). [`crates/node/src/p2p`](../crates/node/src/p2p/mod.rs) implements the messages, the handshake, the rule that data must have been asked for, the connections with their limits (section 11 lists them), and the address table with the choice of peers (sections 10 and 10.1). The parts are not joined into a running node yet, and sync and relay are not implemented. Pre-launch: no coin exists yet.
+- **Status:** Draft for Testnet v0 ([#86](https://github.com/post-quantum-reserve/core/issues/86), slice N4). [`crates/node/src/p2p`](../crates/node/src/p2p/mod.rs) implements the messages, the handshake, the rule that data must have been asked for, the connections with their limits (section 11 lists them), and the address table with the choice of peers (sections 10 and 10.1). These parts are joined, so a node finds and keeps peers. Sync and relay are not implemented. Pre-launch: no coin exists yet.
 - **Not consensus.** This document is not part of the consensus definition and is never listed in `SPEC-MANIFEST.sha256`. It may change after launch without changing the coin: a node that speaks another peer protocol, or none, is on the same chain if it applies the same consensus rules. No message, limit or time in this file can make a block valid or invalid.
 - **Precedence:** [`CONSTITUTION.md`](../CONSTITUTION.md) and the frozen specification win over this file. Today that specification is the [wave 2 specification](../rfcs/specs/wave2-tier1-consensus.md) ("wave 2" below) and the locked Lean statements.
 - **Goal:** a team that has only this file and the frozen specification can write a node that talks to ours.
@@ -130,7 +130,7 @@ The whole handshake has one 30 s deadline, which includes opening the connection
 | `min_version` | `u16` | Lowest version it accepts. `1 ≤ min_version ≤ max_version`, else malformed |
 | `genesis_id` | 32 bytes | `expected_genesis_id` of the network. A different value disconnects |
 | `services` | `u64` | Bit field below. Unknown bits are ignored |
-| `nonce` | `u64` | Random per connection. A node that receives a nonce it sent itself has connected to itself and disconnects |
+| `nonce` | `u64` | Random per connection. A node that receives a nonce it sent itself has connected to itself and disconnects. The side that accepted the connection sees it first, so a node that wants to forget the address has to look up which of its own unfinished handshakes sent the nonce |
 | `height` | `u64` | Height of the sender's best chain. A hint, never a reason to trust or prefer a chain |
 | `flags` | `u8` | Bit 0: send me transactions. Other bits are sent as 0 and ignored |
 | `agent_len` | `u8` | `0..=64` |

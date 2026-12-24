@@ -2,7 +2,7 @@
 //!
 //! - block storage: the append-only [`archive`] that is the lasting copy of every block, the
 //!   disposable [`index`] of unspent outputs, and the [`chain`] store that keeps the two in step;
-//! - the messages of the peer-to-peer protocol, in [`p2p`].
+//! - the peer-to-peer protocol, in [`p2p`]: a node finds and keeps peers, but does not sync yet.
 //!
 //! Status: Rust-only prototype. Nothing here decides whether a block or transaction is valid or
 //! which chain has the most work: [`chain::ChainRules`] is the interface for that, and no real

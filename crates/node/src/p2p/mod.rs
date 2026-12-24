@@ -18,6 +18,7 @@
 //! - [`finder`] and [`table`]: which peers to connect to, and their addresses. They use no socket
 //!   and no clock.
 //! - [`peers`]: the types that both sides share.
+//! - [`service`]: joins the connections with the choice of peers.
 //!
 //! Implemented limits of document §11: C1 to C10, C12 to C14, C18, C19, C23, C24, G1 to G5,
 //! G20, G27 and G29 to G31. The others belong to sync and relay.
@@ -31,6 +32,7 @@ pub mod memory;
 pub mod message;
 pub mod network;
 pub mod peers;
+pub mod service;
 pub mod session;
 pub mod table;
 
