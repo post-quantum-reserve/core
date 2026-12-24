@@ -39,14 +39,14 @@ Supporting gate work on `main`: locked theorem types are bound to their statemen
 
 ## 2. Node, genesis and Testnet v0 launch
 
-`crates/node` holds block and coin storage only (slice N2); it does not validate blocks yet. The other L1 crates are `core-types`, `crypto-diff`, `pq-bench`, `adversary-sim` and `wallet`; the `aegis-*` crates belong to Aegis. RFC-006 (#88) specifies the node's stack. It is still a draft that conflicts with `main`, and it waits on two counted passes from families other than Google, Anthropic and OpenAI and a `Learning:` line. Its rules can also be folded into the node slices.
+`crates/node` holds block and coin storage (slice N2), and block checks that no live node uses yet and that leave out coins and signatures (slice N1). The other L1 crates are `core-types`, `crypto-diff`, `pq-bench`, `adversary-sim` and `wallet`; the `aegis-*` crates belong to Aegis. RFC-006 (#88) specifies the node's stack. It is still a draft that conflicts with `main`, and it waits on two counted passes from families other than Google, Anthropic and OpenAI and a `Learning:` line. Its rules can also be folded into the node slices.
 
 Proposed slices for #86, so work can start before every specification locks:
 
 | Slice | Scope | Status or start |
 | --- | --- | --- |
 | N0 | Workspace dependency firewall (Zone 1 / Zone 2 in CI); zero-dependency `U256`, ASERT, `n_bits`, timestamps and ≥ 320-bit chainwork in `core-types`, checked against the Lean vectors where a spec exists and against `ruint`; BLAKE3 §8(b) suite | Done (#335, #336, #343, #347, #355, #363, #370) |
-| N1 | Stateless block and transaction validation: codec, DomainMerkle, ChainSpec, WeightSpec, emission and SpendSpec, with the SLH-DSA adapter bound to `crypto-diff` | Started: [`block.rs`](../crates/core-types/src/block.rs) has the rules for headers, the two roots, genesis and weight. The node does not call them yet, and the spending rules wait for SpendSpec |
+| N1 | Stateless block and transaction validation: codec, DomainMerkle, ChainSpec, WeightSpec, emission and SpendSpec, with the SLH-DSA adapter bound to `crypto-diff` | Started: [`block.rs`](../crates/core-types/src/block.rs) has the rules for headers, the two roots, genesis and weight, and [`rules.rs`](../crates/node/src/rules.rs) calls them from the block store. The spending rules wait for SpendSpec |
 | N2 | Done, with toy rules in the tests until the specifications lock. Storage: checksummed flat block archive plus disposable `redb` UTXO index, reindex by cumulative work, crash-injection tests, in-memory vs `redb` reorg equivalence | Alongside SpendSpec |
 | N3 | Validation cache and failure isolation (wave 2 §3.4), block-template RPC, local regtest, minimal CLI key generation and `0x00 SingleSig` signer (#96, #162) | Keys, addresses and the signer are in `crates/wallet` ([formats](./wallet-format.md)). The rest: after N1 |
 | N4 | Headers-first P2P sync, peer bucketing, concurrency benchmark (threads vs a minimal async runtime), compact relay, Testnet `GENESIS_NBITS` (`F_safety ≥ 10`, wave 2 §6.2) | After N2 and N3 |
@@ -106,7 +106,7 @@ Translation alone proves nothing. The axiom counts below are standard-library fu
 | 3 | `timestamps.rs`, `chainwork.rs` | 4 and 2 axioms. Kani harnesses merged (#545), which only bound `block_work` | The Rust changes, then the proofs. The exact value of `block_work` can use the division proved in step 2 |
 | 4 | The rest of `u256.rs` and `asert.rs` | `u256.rs` translates without axioms, `asert_next_target` with 6 | The full product of two 256-bit numbers, and ASERT between whole half-lives. Both are only tested today |
 | 5 | The rest of `codec.rs` and `merkle.rs` | The `Block` decoder, `txid` and `wtxid` translate with 5 axioms, the two root functions with 3, `block_id` and `verify_domain_merkle_proof` with none. The translator stops on `codec.rs` when given the whole file | The Rust changes, then the proofs, including the encoders that the ids hash |
-| 6 | Weight, spending and the four `ChainRules` methods (#528) | `block.rs` has the header, genesis and block-reading rules. They translate and add no axioms to those of steps 3 to 5. `weight.rs` stops the translator, because it uses `try_fold` | Spending and the node methods, written without the constructs that the trial lists as unsupported. Then the proofs |
+| 6 | Weight, spending and the four `ChainRules` methods (#528) | `block.rs` has the header, genesis and block-reading rules. They translate and add no axioms to those of steps 3 to 5. `weight.rs` stops the translator, because it uses `try_fold`. The node methods are written, but the translator follows them into the hash and signature crates | Spending, and node methods that take those functions as arguments, written without the constructs that the trial lists as unsupported. Then the proofs |
 
 Slice N1 should therefore keep the rule functions apart from storage and networking. They take plain data and the coin and ancestor lookups, and return the verdict together with every coin removed or added.
 

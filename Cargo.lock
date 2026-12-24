@@ -921,9 +921,12 @@ dependencies = [
 name = "node"
 version = "0.1.0"
 dependencies = [
+ "blake3",
  "core-types",
+ "crypto-diff",
  "redb",
  "sha3 0.12.0",
+ "slh-dsa",
  "work-harness",
 ]
 
