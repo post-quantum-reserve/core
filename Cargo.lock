@@ -916,6 +916,8 @@ version = "0.1.0"
 dependencies = [
  "core-types",
  "redb",
+ "sha3 0.12.0",
+ "work-harness",
 ]
 
 [[package]]

@@ -1,6 +1,6 @@
 # Peer-to-peer protocol, version 1 (draft)
 
-- **Status:** Draft for Testnet v0 ([#86](https://github.com/post-quantum-reserve/core/issues/86), slice N4). Nothing here is implemented. Pre-launch: no coin exists yet.
+- **Status:** Draft for Testnet v0 ([#86](https://github.com/post-quantum-reserve/core/issues/86), slice N4). [`crates/node/src/p2p`](../crates/node/src/p2p/mod.rs) implements the messages, the handshake and the rule that data must have been asked for. Sync, relay, the choice of peers and most limits of section 11 are not implemented. Pre-launch: no coin exists yet.
 - **Not consensus.** This document is not part of the consensus definition and is never listed in `SPEC-MANIFEST.sha256`. It may change after launch without changing the coin: a node that speaks another peer protocol, or none, is on the same chain if it applies the same consensus rules. No message, limit or time in this file can make a block valid or invalid.
 - **Precedence:** [`CONSTITUTION.md`](../CONSTITUTION.md) and the frozen specification win over this file. Today that specification is the [wave 2 specification](../rfcs/specs/wave2-tier1-consensus.md) ("wave 2" below) and the locked Lean statements.
 - **Goal:** a team that has only this file and the frozen specification can write a node that talks to ours.
@@ -76,7 +76,7 @@ A receiver handles a frame in this order, and stops at the first failure:
 
 **Deadline.** `deadline(n) = 30 s + n / 32,768 s` for `n` bytes, measured from start to finish and not restarted by partial progress. A full block gets 94 s `[computed]`. Time spent waiting on the receiver's own budget does not count. The same deadline applies to a frame being sent: a peer that does not drain it in time is disconnected.
 
-**Unknown types.** A node ignores a frame of unknown type if its length is at most 65,536 bytes, and charges it to the peer's budget. Types `0x8000` to `0xffff` are for experiments and will not be assigned.
+**Unknown types.** After the handshake, a node ignores a frame of unknown type if its length is at most 65,536 bytes, and charges it to the peer's budget. Types `0x8000` to `0xffff` are for experiments and will not be assigned.
 
 ## 5. Messages
 
@@ -109,7 +109,7 @@ A receiver handles a frame in this order, and stops at the first failure:
 
 A node answers requests on one connection in the order they arrived. No message reports an error: a node that rejects something drops it or disconnects.
 
-A request stays outstanding until it is answered or its deadline (C13) disconnects the peer, even if the node has meanwhile got the same data elsewhere. So an honest answer is never unasked, and a `block`, `cmpctblock`, `blocktxn` or `tx` that nobody asked for disconnects. A `pong` or `notfound` that answers nothing is dropped and charged to the peer's budget.
+A request stays outstanding until it is answered or its deadline (C13) disconnects the peer, even if the node has meanwhile got the same data elsewhere. So an honest answer is never unasked, and a `block`, `cmpctblock`, `blocktxn` or `tx` that nobody asked for disconnects. A `pong` or `notfound` that answers nothing is dropped and charged to the peer's budget. An answer to an outstanding request that is not the next one in order disconnects. One `notfound` may cover several requested IDs that follow each other, but no ID beyond them.
 
 `ping` SHOULD be sent after 120 s without receiving a frame. A missing `pong` after 60 s disconnects, unless the peer still owes an earlier answer, which C13 covers.
 
@@ -118,7 +118,7 @@ A request stays outstanding until it is answered or its deadline (C13) disconnec
 1. The side that opened the connection sends `hello`.
 2. The other side checks it and answers with its own `hello`.
 3. Each side then sends any number of `feature` frames up to the limit, followed by `ready`.
-4. After both `ready` frames, all other messages are allowed. Before that, any other message disconnects.
+4. After both `ready` frames, all other messages are allowed. Before that, any other message disconnects, also one of unknown type. A `hello`, `feature` or `ready` after that disconnects too.
 
 The whole handshake has one 30 s deadline. `hello`:
 
@@ -248,7 +248,7 @@ This follows the idea of Bitcoin's [BIP 152](https://bitcoin.org/bip/152), with 
 
 `getblocktxn`: `block_id ‖ count: u16 (1..=4,095) ‖ index: u16 × count`, with indexes strictly increasing and below `tx_count`.
 
-`blocktxn`: `block_id ‖ count: u16 ‖ Transaction × count`, exactly the requested transactions in the requested order.
+`blocktxn`: `block_id ‖ count: u16 ‖ Transaction × count`, exactly the requested transactions in the requested order. Another number of transactions disconnects.
 
 The receiver:
 
@@ -331,7 +331,7 @@ A wrong `len` for a known `net` is malformed. An entry with an unknown `net` is 
 
 Rules:
 
-- `getaddr` may be sent once per connection, by the side that opened it. The answer is one `addr` with a random sample of at most 1,000 known addresses. A node reuses the same sample for 24 h, so that repeated requests do not map its whole table.
+- `getaddr` may be sent once per connection, by the side that opened it. Any other `getaddr` is ignored. The answer is one `addr` with a random sample of at most 1,000 known addresses. A node reuses the same sample for 24 h, so that repeated requests do not map its whole table.
 - A node may send its own address in an `addr` with one entry. It does so at most once in 24 h per connection.
 - A receiver looks only at an `addr` of at most 10 entries for passing on. It passes an entry on to two other peers if the address is new to its table, or if `last_seen` is at least 20 h later than the value it holds, and if it has not passed that address on in the last 20 h (G27). Without this stopping rule, one announcement doubles at each hop until every link has used up C8.
 - `last_seen` is a claim. A receiver limits it to its own current time and never treats it as proof.
@@ -354,7 +354,7 @@ An attacker who controls all of a node's connections can hide the real chain fro
 
 - Eight outbound connections that carry everything, plus two that carry only blocks (`flags` bit 0 clear) and whose addresses are never passed on.
 - Each outbound peer is in a different address group: /16 for IPv4, /32 for IPv6. **OPEN-12:** grouping by network operator (ASN) is stronger, but needs a map that somebody has to publish and update.
-- The address table has separate parts for addresses only heard about and addresses that worked. The slot of an address depends on a secret key, its group and, if only heard about, the group of the peer that sent it. One source can then fill only a small part of the table.
+- The address table has separate parts for addresses only heard about and addresses that worked. The slot of an address depends on a secret key, its group and, if only heard about, the group of the peer that sent it. One source can then fill only a small part of the table. To pick from the table, a node first picks one of the two parts, each with the same chance, and then an address in it.
 - The two block-only peers are saved at shutdown and tried first at the next start.
 - When inbound slots are full, a node first protects a few peers each by recent useful blocks, recent useful transactions, lowest ping, and longest connection. It then drops the newest peer from the group with the most connections.
 - If no new block arrives for 30 minutes, the node opens one extra outbound connection and compares chains. It takes a seed that it is not connected to, or a new address if there is none. With honest mining on schedule this happens by chance about 3 times in 10 million blocks `[computed]`.
@@ -396,7 +396,7 @@ A warning never rejects or delays a block, never disconnects a peer and never ch
 | Without the gap warning | 1.0 | 1.6 | 4.6 | 13 | 77 | At most about 260 |
 | With it | 1.0 | 5.6 | 20 | 35 | 101 | At most about 300 |
 
-If the real difficulty has risen in the last week, these costs fall, to about half for 100 false blocks after a fourfold rise `[computed]`. Such a chain can hide at most about 6 days of blocks. The first false block always costs one real block, so the warnings do not replace waiting for an amount of work that fits the payment.
+If the real difficulty has risen since the false chain left the real one, these costs fall, at most by the same factor `[computed]`. After a fourfold rise in hashrate 3 to 7 days ago, 100 false blocks cost 10 to 16 real ones. Such a chain can hide at most about 6 days of blocks. The first false block always costs one real block, so the warnings do not replace waiting for an amount of work that fits the payment.
 
 **False alarms.** Simulated for 60 days after the hashrate of an honest chain falls and stays down, 400 runs each `[estimate]`:
 
@@ -422,7 +422,7 @@ These follow lesson [`L-261222-xsbe`](../lessons/entries/L-261222-xsbe.json): a 
 
 A limit shared by several peers can itself be a weapon, if hostile peers use it up and honest ones wait. So every shared limit either reserves a part for peers the node chose itself, or says who is replaced when it is full. An attacker with enough addresses in enough networks can still crowd out inbound peers. The node then relies on the peers it chose itself.
 
-**What counts.** A memory limit counts what the data occupies once parsed, including container overhead, not its length on the wire. The budget is passed to the code that reads the data, which checks it before allocating.
+**What counts.** A memory limit counts what the data occupies once parsed, including container overhead, not its length on the wire. The budget is passed to the code that reads the data, which checks it before allocating. In our node, the worst full block we built takes 4.7 times its length while it is decoded, and lists of the smallest transactions up to 22 times (`crates/node/tests/p2p_memory.rs`).
 
 **Tests.** Every row needs a test at exactly the limit, which passes, and one past it, which has the listed effect. Each memory row also needs a test that measures peak memory at the limit. Time limits use a controllable clock. Each limit also needs a test in which every peer is honest, at realistic speeds, that shows how often the limit acts. A limit that often acts on honest peers needs a new value or trigger, whatever it does against an attacker. A row without these tests is not implemented.
 
