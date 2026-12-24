@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
 """Judge the scanners of the Aegis release gate and write its report.
 
-    aegis_release_gate.py osv OSV.json CRATES.txt SHIPPED.txt OUT.json
+    aegis_release_gate.py osv OSV.json DATABASES_DIR CRATES.txt SHIPPED.txt OUT.json
     aegis_release_gate.py mobsf MOBSF.json APK OUT.json
     aegis_release_gate.py codeql SARIF_DIR OUT.json
-    aegis_release_gate.py report RESULTS_DIR APK UNSIGNED_SHA256 COMMIT OUT_DIR
+    aegis_release_gate.py report RESULTS_DIR APK UNSIGNED_SHA256 COMMIT GIT_REF OUT_DIR
 
 The first three turn one scanner's output into a result: every finding that
 counts must be named, with a reason, in aegis/android/accepted-findings.json,
 or the check fails. An entry with an `until` date stops counting on that day.
+A scanner that stopped part-way finds nothing and looks clean, so each must
+also show that it looked: both flaw databases, MobSF's summary of the
+decompiled code, and CodeQL's list of the files it read.
 
 `report` writes report.md and report.json for one APK. It passes only if every
 check in CHECKS has a result, each passed, and each that looked at an APK
-looked at this one. Standard library only.
+looked at this one. Only a run on main can say "Ready to install": anywhere
+else the checks themselves may have been changed. Standard library only.
 """
 from __future__ import annotations
 
@@ -21,6 +25,7 @@ import hashlib
 import json
 import re
 import sys
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,6 +73,14 @@ def accepted(tool: str, path: Path | None = None) -> dict:
     return table
 
 
+def databases(folder: Path) -> None:
+    """OSV-Scanner goes on without a database that it could not load, and exits as if it had found flaws elsewhere."""
+    for name in ("crates.io", "Maven"):
+        path = folder / "osv-scalibr" / name / "all.zip"
+        if not zipfile.is_zipfile(path) or not zipfile.ZipFile(path).namelist():
+            raise Bad(f"OSV-Scanner had no {name} database")
+
+
 def osv(scan: dict, crates: set[str], shipped: set[str]) -> tuple[dict[str, str], list[str], int]:
     """(findings in the app, notes, packages scanned). Packages are name@version
     for crates and group:name:version for Maven."""
@@ -107,6 +120,9 @@ def mobsf(scan: dict, sha256: str) -> dict[str, str]:
     for f in scan["network_security"]["network_findings"]:
         if f["severity"] in serious:
             out[f"network {f['description']}"] = str(f["scope"])
+    # Both stay empty when the decompiler gives up.
+    if not scan["code_analysis"].get("summary") or not scan.get("android_api"):
+        raise Bad("MobSF did not read the app's code")
     for rule, f in scan["code_analysis"]["findings"].items():
         if f["metadata"]["severity"] in serious:
             out[f"code {rule}"] = f"{f['metadata']['description']} ({', '.join(sorted(f['files']))})"
@@ -132,13 +148,29 @@ def mobsf(scan: dict, sha256: str) -> dict[str, str]:
 IN_APP = re.compile(r"aegis/android/app/src/main/.*|crates/aegis-(check|chain|jni|qr|report|trezor)/src/.*")
 
 
-def codeql(files: dict[str, dict]) -> tuple[dict[str, str], list[str]]:
+def app_sources() -> set[str]:
+    out = {p.relative_to(ROOT).as_posix() for top in ("aegis/android/app/src/main", "crates") for p in (ROOT / top).rglob("*")
+           if p.suffix in (".kt", ".java", ".rs")}
+    return {u for u in out if IN_APP.fullmatch(u)}
+
+
+def codeql(files: dict[str, dict], sources: set[str]) -> tuple[dict[str, str], list[str]]:
+    """Findings in the app. `sources` are the app's files, each of which CodeQL must say it read."""
+    read: set[str] = set()
+    partly: set[str] = set()
     places: dict[str, list[str]] = {}
     other = 0
     tools = set()
     for name, sarif in files.items():
         for run in sarif["runs"]:
             tools.add(name)
+            for n in (n for i in run.get("invocations", []) for n in i.get("toolExecutionNotifications", [])):
+                kind = n.get("descriptor", {}).get("id", "").split("/")[-1]
+                at = {loc["physicalLocation"]["artifactLocation"]["uri"] for loc in n.get("locations", []) if "physicalLocation" in loc}
+                if kind == "successfully-extracted-files":
+                    read |= at
+                elif kind in ("extraction-errors", "extraction-warnings"):
+                    partly |= at
             for r in run["results"]:
                 uri = r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
                 line = r["locations"][0]["physicalLocation"].get("region", {}).get("startLine", 0)
@@ -150,6 +182,8 @@ def codeql(files: dict[str, dict]) -> tuple[dict[str, str], list[str]]:
     for want in ("java", "rust"):
         if not any(want in t for t in tools):
             raise Bad(f"no CodeQL result for {want}")
+    if missed := sorted(sources - read | sources & partly):
+        raise Bad(f"CodeQL did not fully read {len(missed)} of the app's {len(sources)} files: {', '.join(missed[:10])}")
     # The number is part of the name, so one more finding of an accepted kind in the same file is a new finding.
     findings = {f"{key} x{len(at)}": "; ".join(at) for key, at in places.items()}
     return findings, [f"{other} result(s) outside the app's code, not counted here."] if other else []
@@ -171,7 +205,7 @@ def review(unsigned: str, record: dict | None) -> dict:
     return {"covers": True, "text": f"The security review of this build ({where}) has no open serious finding."}
 
 
-def report(results: dict[str, dict], apk: str, unsigned: str, commit: str, now: str, record: dict | None) -> tuple[dict, str]:
+def report(results: dict[str, dict], apk: str, unsigned: str, commit: str, ref: str, now: str, record: dict | None) -> tuple[dict, str]:
     rows, problems = [], []
     for name, (what, about_apk) in CHECKS.items():
         r = results.get(name)
@@ -190,15 +224,19 @@ def report(results: dict[str, dict], apk: str, unsigned: str, commit: str, now: 
         if why:
             problems.append(f"{name}: {why}")
     covered = review(unsigned, record)
-    data = {"apk_sha256": apk, "unsigned_sha256": unsigned, "commit": commit, "made": now, "passed": not problems,
+    data = {"apk_sha256": apk, "unsigned_sha256": unsigned, "commit": commit, "ref": ref, "made": now, "passed": not problems,
             "problems": problems, "security_review": covered, "certificate_sha256": (results.get("build") or {}).get("certificate_sha256"),
             "checks": {n: results.get(n) for n in CHECKS}}
-    ready = not problems and covered["covers"]
+    merged = ref == "refs/heads/main"
+    data["ready"] = not problems and covered["covers"] and merged
     md = [
         "# Aegis safety report", "",
-        "**Ready to install for testing.**" if ready else
-        "**The automatic checks pass. Do not install yet: this build has no finished security review.**" if not problems else
+        "**Ready to install for testing.**" if data["ready"] else
+        "**The automatic checks pass. Do not install yet: this build has no finished security review.**" if not problems and not covered["covers"] else
+        "**The automatic checks pass. Do not install this copy: it comes from code that is not merged.**" if not problems else
         "**Do not install this build. At least one check failed.**", "",
+        *([] if merged else [f"This run was of `{ref}`, not of `main`. That code may also have changed the checks, the lists and "
+                             "the review record that this report rests on.", ""]),
         "This report is about one file only. Check that your copy has this SHA-256 before you install it:", "",
         "```", apk, "```", "",
         f"- Source commit: `{commit}`",
@@ -216,7 +254,8 @@ def report(results: dict[str, dict], apk: str, unsigned: str, commit: str, now: 
     notes = [f"- {n}: {x}" for n in CHECKS for x in (results.get(n) or {}).get("notes", [])]
     md += ["## Notes", "", *(notes or ["None."]), "",
            "## What this does not show", "",
-           "No scanner can certify that an app is safe. The network run covers the screens it opened and the time it ran. "
+           "No scanner can certify that an app is safe. The network run covers the screens it opened and the time it ran, "
+           "and it runs the app's native library for x86_64, not the arm64 one that phones use. "
            "The compilers are the same in both builds, so a match does not show that they are honest. "
            "The app works on test networks only: do not use it for real funds.", ""]
     return data, "\n".join(md)
@@ -227,7 +266,8 @@ def main(argv: list[str]) -> int:
     lines = lambda p: {x.strip() for x in Path(p).read_text().splitlines() if x.strip()}
     try:
         match argv:
-            case ["osv", scan, crates, shipped, out]:
+            case ["osv", scan, dbs, crates, shipped, out]:
+                databases(Path(dbs))
                 found, notes, count = osv(json.loads(Path(scan).read_text()), lines(crates), lines(shipped))
                 r = result("osv", found, accepted("osv"), today.date(), packages=count)
                 r["notes"] += notes
@@ -236,15 +276,15 @@ def main(argv: list[str]) -> int:
                 r = result("mobsf", mobsf(json.loads(Path(scan).read_text()), sha), accepted("mobsf"), today.date(), apk_sha256=sha)
             case ["codeql", folder, out]:
                 files = {str(p.relative_to(folder)): json.loads(p.read_text()) for p in Path(folder).rglob("*.sarif")}
-                found, notes = codeql(files)
+                found, notes = codeql(files, app_sources())
                 r = result("codeql", found, accepted("codeql"), today.date())
                 r["notes"] += notes
-            case ["report", folder, apk, unsigned, commit, out]:
+            case ["report", folder, apk, unsigned, commit, ref, out]:
                 if not re.fullmatch(r"[0-9a-f]{64}", unsigned) or not re.fullmatch(r"[0-9a-f]{40}", commit):
                     raise Bad("bad unsigned digest or commit")
                 results = {p.stem: json.loads(p.read_text()) for p in Path(folder).glob("*.json")}
                 record = json.loads(REVIEW.read_text()) if REVIEW.exists() else None
-                data, md = report(results, sha256(Path(apk)), unsigned, commit, today.strftime("%Y-%m-%d %H:%M UTC"), record)
+                data, md = report(results, sha256(Path(apk)), unsigned, commit, ref, today.strftime("%Y-%m-%d %H:%M UTC"), record)
                 Path(out).mkdir(parents=True, exist_ok=True)
                 (Path(out) / "report.json").write_text(json.dumps(data, indent=2) + "\n")
                 (Path(out) / "report.md").write_text(md)

@@ -162,6 +162,20 @@ def home() -> None:
     find("Aegis")
 
 
+def check_screens() -> None:
+    """The home page must have no button that this test does not press."""
+    home()
+    found: set[str] = set()
+    for _ in range(12):
+        found |= {n["text"] for n in nodes() if n["kind"].endswith("Button") and n["package"] == PACKAGE and n["text"]}
+        swipe(up=True)
+    known = {s.lower() for s in SCREENS}
+    if new := sorted(t for t in found if t.lower() not in known):
+        raise Failed(f"the home page has buttons that this test does not visit: {new}")
+    if len(found) != len(known):
+        raise Failed(f"the home page shows only {sorted(found)}")
+
+
 def visit(counter: "Counter") -> list[str]:
     """Open every screen of the home page; the ones that opened."""
     seen = []
@@ -266,6 +280,7 @@ def run(apk: Path) -> dict:
     fill(1, "regtest")
     press("Save (needs unlock)")
     unlock("on regtest")
+    check_screens()
     screens = visit(counter)
     to_server, elsewhere = counter.read()
     steps.append({"step": "no server set", "screens": screens, "to_server": to_server, "elsewhere": elsewhere,

@@ -167,13 +167,16 @@ jobs:
           echo "57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f  osv-scanner" | sha256sum -c
           chmod +x osv-scanner
           # Exit 1 means it found flaws, which aegis_release_gate.py judges. Anything else is an error.
+          # The empty --config stops an osv-scanner.toml in the tree from hiding flaws.
+          : > "$RUNNER_TEMP/no-exceptions.toml"
           status=0
           OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY="$RUNNER_TEMP/osv" ./osv-scanner scan source \
             --offline-vulnerabilities --download-offline-databases --all-packages --format json \
+            --config "$RUNNER_TEMP/no-exceptions.toml" \
             -L Cargo.lock -L aegis/android/gradle/verification-metadata.xml > osv.json || status=$?
           [ "$status" -le 1 ] || { echo "::error::OSV-Scanner stopped with $status."; exit 1; }
           aegis/android/shipped-crates.sh > crates.txt
-          python3 -I "$PWD/scripts/aegis_release_gate.py" osv osv.json crates.txt shipped/shipped-components.txt results/osv.json
+          python3 -I "$PWD/scripts/aegis_release_gate.py" osv osv.json "$RUNNER_TEMP/osv" crates.txt shipped/shipped-components.txt results/osv.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
@@ -274,7 +277,7 @@ jobs:
           UNSIGNED: ${{ needs.build.outputs.sha256 }}
         run: |
           status=0
-          python3 -I "$PWD/scripts/aegis_release_gate.py" report results out/aegis-test.apk "$UNSIGNED" "$GITHUB_SHA" out || status=$?
+          python3 -I "$PWD/scripts/aegis_release_gate.py" report results out/aegis-test.apk "$UNSIGNED" "$GITHUB_SHA" "$GITHUB_REF" out || status=$?
           cat out/report.md >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
       - name: Upload the APK with its report

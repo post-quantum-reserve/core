@@ -5,7 +5,7 @@
     ANDROID_HOME=/path/to/sdk python3 scripts/aegis_apk_surface.py APK --bless
     ANDROID_HOME=/path/to/sdk python3 scripts/aegis_apk_surface.py APK --result OUT.json
 
-It reads the finished APK, not the source, and writes down four things:
+It reads the finished APK, not the source, and writes down five things:
 
 * the whole compiled manifest (permissions, features, activities, receivers,
   what other apps can open, backup and debug switches) and every XML resource;
@@ -14,6 +14,10 @@ It reads the finished APK, not the source, and writes down four things:
   Java and Kotlin helpers: Android, network, TLS, process, reflection and
   class-loading classes. For a few broad classes, each method it calls,
   and each method the app's own classes inherit and call;
+* the same again for each package by itself (`uses`), because the Kotlin
+  library already names web and reflection classes that the app must not use,
+  and how many classes each library package has, so that the app's code cannot
+  hide in one;
 * the system functions and libraries that the native library imports.
 
 The result must equal aegis/android/apk-surface.txt line for line. Nothing is
@@ -21,8 +25,8 @@ matched against a list of bad things, so a new permission, an extra receiver
 or a new class such as android.webkit.WebView fails until a person reviews the
 new list and commits it (--bless writes it). FORBIDDEN lines fail even then.
 
-Limits. Code can reach a class by a name built at run time; the reflection
-classes it needs for that are on the list, but not the names. The native
+Limits. Code can reach a class by a name built at run time. The app's own
+classes may not use the reflection that this needs. The native
 library imports `syscall`, which can do anything the app may do. The recorded
 network run (aegis/android/network-test) covers what this cannot see.
 """
@@ -37,6 +41,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
+from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -58,6 +63,12 @@ FORBIDDEN = [
     r'method android\.system\.Os\.(socket|connect|sendto|execve?|dup2)',
     r'method android\.content\.Context\.(bindService|startService|startForegroundService|createPackageContext)',
     r'method inherited\.(bindService|startService|startForegroundService|createPackageContext)',
+    # What the libraries name for their own use, the app's own classes may not.
+    r'uses org\.continuon\.aegis (android\.webkit|dalvik|java\.lang\.(reflect|invoke|ClassLoader|Runtime|Process|ProcessBuilder)'
+    r'|java\.nio\.channels|java\.util\.(jar|ServiceLoader)|java\.net\.(URL|Http|Jar|Datagram|Multicast|ServerSocket|Proxy)'
+    r'|javax\.net\.ssl\.Https)\S*',
+    r'uses org\.continuon\.aegis java\.lang\.Class\.(forName|newInstance|get(Declared|Enclosing)?(Method|Constructor|Field|Class)(es|s|Loader)?|getResource\w*)',
+    r'uses org\.continuon\.aegis (java\.lang\.System\.load|invoke-.*)',
     r'native .* (socket|connect|sendto|getaddrinfo|execve|execvp|fork|posix_spawnp?|dlopen|system|popen)$',
 ]
 
@@ -163,6 +174,52 @@ def dex_types(dex: bytes) -> tuple[set[str], set[str], set[str]]:
     return {n for n in names if n}, {n for n in defined if n}, methods
 
 
+# A class name in an instruction of `dexdump -d`, with the member it names.
+NAMED = re.compile(r"(?:^|[ ,])\[*L([^;, ]+);(?:\.([^: ]+):\S*)? // (method|type|field)@")
+
+
+def listed(name: str) -> bool:
+    return bool(NOT_PLAIN.match(name) or not PLAIN.match(name))
+
+
+def package(name: str) -> str:
+    return ".".join(name.split(".")[:-1][:3])
+
+
+def dex_uses(dump: str, classes: int) -> set[tuple[str, str, str]]:
+    """(class, class it names, method called or "") from `dexdump -d` of one dex file."""
+    out: set[tuple[str, str, str]] = set()
+    own, seen = "", 0
+    for line in dump.splitlines():
+        if m := re.fullmatch(r"  Class descriptor  : 'L(.+);'", line):
+            own = m[1].replace("/", ".")
+            seen += 1
+        elif m := re.fullmatch(r"  Superclass        : 'L(.+);'|    #\d+ +: 'L(.+);'", line):
+            out.add((own, (m[1] or m[2]).replace("/", "."), ""))
+        elif m := re.match(r"[0-9a-f]+: [^|]*\|[0-9a-f]{4}: (\S+)(.*)", line):
+            if m[1].startswith(("invoke-custom", "invoke-polymorphic", "const-method")):
+                out.add((own, "invoke-by-handle", ""))
+            elif not m[1].startswith("const-string") and (n := NAMED.search(m[2])):
+                out.add((own, n[1].replace("/", "."), n[2] if n[3] == "method" else ""))
+    # A text in the app that looks like a header must not move code to another class.
+    if seen != classes:
+        raise Bad(f"dexdump printed {seen} classes of {classes}")
+    return out
+
+
+def uses(named: set[tuple[str, str, str]], defined: set[str]) -> list[str]:
+    """What each package names outside the APK, one line each."""
+    out = set()
+    for own, name, method in named:
+        if name in defined:
+            continue
+        if name in METHODS_OF and method:
+            out.add(f"uses {package(own)} {name}.{method}")
+        elif listed(name):
+            out.add(f"uses {package(own)} {name}")
+    return sorted(out)
+
+
 def native_imports(readelf: str) -> list[str]:
     """Imported functions and libraries from `readelf -W --dyn-syms -d`."""
     out = set()
@@ -179,11 +236,12 @@ def native_imports(readelf: str) -> list[str]:
 
 
 def run(*args: str) -> str:
-    return subprocess.run(args, check=True, capture_output=True, text=True).stdout
+    return subprocess.run(args, check=True, capture_output=True, text=True, errors="surrogateescape").stdout
 
 
 def surface(apk: Path, aapt2: str) -> list[str]:
     out: list[str] = []
+    dexdump = str(Path(aapt2).with_name("dexdump"))
     with zipfile.ZipFile(apk) as z:
         names = z.namelist()
         if len(names) != len(set(names)):
@@ -199,6 +257,7 @@ def surface(apk: Path, aapt2: str) -> list[str]:
         used: set[str] = set()
         defined: set[str] = set()
         called: set[str] = set()
+        named: set[tuple[str, str, str]] = set()
         # Any dex the APK carries, wherever it is and whatever its name.
         for n in names:
             data = z.read(n)
@@ -207,12 +266,18 @@ def surface(apk: Path, aapt2: str) -> list[str]:
                 used |= u
                 defined |= d
                 called |= m
+                with tempfile.TemporaryDirectory() as tmp:
+                    f = Path(tmp) / "classes.dex"
+                    f.write_bytes(data)
+                    named |= dex_uses(run(dexdump, "-d", str(f)), len(d))
             elif re.fullmatch(r"classes\d*\.dex", n):
                 raise Bad(f"{n} is not a dex file")
-        out += [f"class {n}" for n in sorted(used - defined) if NOT_PLAIN.match(n) or not PLAIN.match(n)]
+        out += [f"class {n}" for n in sorted(used - defined) if listed(n)]
         out += [f"method {m}" for m in sorted(called)]
         # The app's own code and the two libraries it ships; no other package.
-        out += [f"package {p}" for p in sorted({".".join(n.split(".")[:-1][:3]) for n in defined})]
+        packages = Counter(package(n) for n in defined)
+        out += [f"package {p}" + ("" if p + "." == APP else f" {n} classes") for p, n in sorted(packages.items())]
+        out += uses(named, defined)
         with tempfile.TemporaryDirectory() as tmp:
             for n in sorted(names):
                 if z.read(n)[:4] == b"\x7fELF":

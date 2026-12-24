@@ -176,24 +176,29 @@ The [release gate](../../.github/workflows/aegis-release-gate.yml) answers one q
 | Check | Fails if |
 | --- | --- |
 | Build | the two builds differ, or the signed copy is anything but that build plus a signature ([make-candidate.sh](make-candidate.sh)) |
-| Reach | permissions, entry points, Android classes or native functions differ in any line from the reviewed [apk-surface.txt](apk-surface.txt) ([aegis_apk_surface.py](../../scripts/aegis_apk_surface.py)). Contacts, SMS, microphone, location, accessibility, web views and code loading are refused even if someone adds them to the list |
+| Reach | permissions, entry points, Android classes or native functions differ in any line from the reviewed [apk-surface.txt](apk-surface.txt) ([aegis_apk_surface.py](../../scripts/aegis_apk_surface.py)). Contacts, SMS, microphone, location, accessibility, web views and code loading are refused even if someone adds them to the list. The list also says what each package uses by itself, so the app cannot use the web or reflection classes that the Kotlin library names |
 | Network | the app sends one packet before the owner sets a server, or one packet anywhere else afterwards, or looks up any name ([network-test](network-test/drive.py), on an emulator). The run ends by pointing the app at another address and then at another name, to show that both would have been noticed |
 | Known flaws | OSV-Scanner knows a flaw in a library inside the app, or malware in a build tool. Flaws in build tools are listed, not failed |
 | MobSF, CodeQL | either has a finding that is not in the table below. MobSF runs in a container without a network |
 
-[accepted-findings.json](accepted-findings.json) names each finding that a person looked at and accepted, with the reason. A known flaw is accepted only until a date.
+[accepted-findings.json](accepted-findings.json) names each finding that a person looked at and accepted, with the reason. A known flaw is accepted only until a date. A scanner that stopped half-way fails: each must show that it read the app and had its data.
 
-The run's `aegis-test-build` artifact holds `aegis-test.apk`, `report.md` and `report.json`, which name the APK's SHA-256. The report says "Ready to install for testing" only if every check passed on that file and [security-review.json](security-review.json) records a finished security review of that same build, with no serious finding open. It does not exist until the first review is done:
+The run's `aegis-test-build` artifact holds `aegis-test.apk`, `report.md` and `report.json`, which name the APK's SHA-256. The report says "Ready to install for testing" only if every check passed on that file and [security-review.json](security-review.json) records a finished security review of that same build, with no serious finding open, and the run was on `main`. It says `null` until the first review is done, then:
 
 ```json
 {"unsigned_sha256": "…", "date": "2026-12-31", "reviewer": "…", "url": "…", "open_serious": 0}
 ```
 
-A run on `main` also records on GitHub which commit made the file. To check a download: `sha256sum aegis-test.apk`, and `gh attestation verify aegis-test.apk --repo post-quantum-reserve/core`.
+A run on `main` also records on GitHub which commit made the file. To check a download: `sha256sum aegis-test.apk`, and that `main` made it:
+
+```bash
+gh attestation verify aegis-test.apk --repo post-quantum-reserve/core \
+  --signer-workflow post-quantum-reserve/core/.github/workflows/aegis-release-gate.yml --source-ref refs/heads/main
+```
 
 If the reach check fails, read each line it prints. If the change is wanted, take the lines over (`python3 scripts/aegis_apk_surface.py APK --bless` with your own release build) and say why in the pull request.
 
-**Limits.** No scanner can certify an app. The network test covers the screens it opens and about ten minutes; it sends no payment and uses no Trezor. A pull request runs its own copy of the checks, so a change to them or to the two lists is left to review. The throwaway key means that a newer test build installs only after an uninstall, which deletes the app's data.
+**Limits.** No scanner can certify an app. The network test covers the screens it opens and about ten minutes; it sends no payment and uses no Trezor. It runs the x86_64 library; the arm64 one, which phones use, is never run. A pull request runs its own copy of the checks, so its report never says "Ready", and a change to the checks or the lists needs a maintainer's review pass (AGENTS.md §1.7). The native library imports `syscall`, so what it could do is limited by its source, not by the reach check. The throwaway key means that a newer test build installs only after an uninstall, which deletes the app's data.
 
 ### Gradle supply chain (issue #270)
 

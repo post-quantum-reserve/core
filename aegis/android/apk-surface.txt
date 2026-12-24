@@ -272,52 +272,264 @@ method java.lang.System.exit
 method java.lang.System.getProperty
 method java.lang.System.loadLibrary
 method java.lang.System.nanoTime
-package com.google.zxing
-package kotlin
-package kotlin.annotation
-package kotlin.collections
-package kotlin.collections.builders
-package kotlin.collections.jdk8
-package kotlin.collections.unsigned
-package kotlin.comparisons
-package kotlin.concurrent
-package kotlin.contracts
-package kotlin.coroutines
-package kotlin.coroutines.cancellation
-package kotlin.coroutines.intrinsics
-package kotlin.coroutines.jvm
-package kotlin.enums
-package kotlin.experimental
-package kotlin.internal
-package kotlin.internal.jdk7
-package kotlin.internal.jdk8
-package kotlin.io
-package kotlin.io.encoding
-package kotlin.io.path
-package kotlin.jdk7
-package kotlin.js
-package kotlin.jvm
-package kotlin.jvm.functions
-package kotlin.jvm.internal
-package kotlin.jvm.jdk8
-package kotlin.jvm.optionals
-package kotlin.math
-package kotlin.properties
-package kotlin.random
-package kotlin.random.jdk8
-package kotlin.ranges
-package kotlin.reflect
-package kotlin.sequences
-package kotlin.streams.jdk8
-package kotlin.system
-package kotlin.text
-package kotlin.text.jdk8
-package kotlin.time
-package kotlin.time.jdk8
-package kotlin.uuid
+package com.google.zxing 291 classes
+package kotlin 115 classes
+package kotlin.annotation 6 classes
+package kotlin.collections 133 classes
+package kotlin.collections.builders 23 classes
+package kotlin.collections.jdk8 1 classes
+package kotlin.collections.unsigned 11 classes
+package kotlin.comparisons 23 classes
+package kotlin.concurrent 6 classes
+package kotlin.contracts 11 classes
+package kotlin.coroutines 24 classes
+package kotlin.coroutines.cancellation 1 classes
+package kotlin.coroutines.intrinsics 12 classes
+package kotlin.coroutines.jvm 16 classes
+package kotlin.enums 6 classes
+package kotlin.experimental 5 classes
+package kotlin.internal 20 classes
+package kotlin.internal.jdk7 2 classes
+package kotlin.internal.jdk8 2 classes
+package kotlin.io 38 classes
+package kotlin.io.encoding 10 classes
+package kotlin.io.path 33 classes
+package kotlin.jdk7 2 classes
+package kotlin.js 5 classes
+package kotlin.jvm 24 classes
+package kotlin.jvm.functions 24 classes
+package kotlin.jvm.internal 102 classes
+package kotlin.jvm.jdk8 1 classes
+package kotlin.jvm.optionals 1 classes
+package kotlin.math 5 classes
+package kotlin.properties 8 classes
+package kotlin.random 15 classes
+package kotlin.random.jdk8 1 classes
+package kotlin.ranges 42 classes
+package kotlin.reflect 57 classes
+package kotlin.sequences 85 classes
+package kotlin.streams.jdk8 6 classes
+package kotlin.system 2 classes
+package kotlin.text 81 classes
+package kotlin.text.jdk8 1 classes
+package kotlin.time 32 classes
+package kotlin.time.jdk8 1 classes
+package kotlin.uuid 8 classes
 package org.continuon.aegis
-package org.intellij.lang
-package org.jetbrains.annotations
+package org.intellij.lang 25 classes
+package org.jetbrains.annotations 7 classes
+uses com.google.zxing java.lang.System.arraycopy
+uses com.google.zxing java.lang.System.currentTimeMillis
+uses com.google.zxing java.lang.System.getProperty
+uses com.google.zxing java.lang.reflect.Array
+uses com.google.zxing java.net.URI
+uses com.google.zxing java.net.URLDecoder
+uses kotlin.collections java.lang.Class.getComponentType
+uses kotlin.collections java.lang.Class.isInstance
+uses kotlin.collections java.lang.System.arraycopy
+uses kotlin.collections java.lang.reflect.Array
+uses kotlin.collections.builders java.io.ObjectInput
+uses kotlin.collections.builders java.io.ObjectOutput
+uses kotlin.coroutines.jvm java.lang.Class.getAnnotation
+uses kotlin.coroutines.jvm java.lang.Class.getClassLoader
+uses kotlin.coroutines.jvm java.lang.Class.getDeclaredField
+uses kotlin.coroutines.jvm java.lang.Class.getDeclaredMethod
+uses kotlin.coroutines.jvm java.lang.Class.getName
+uses kotlin.coroutines.jvm java.lang.ClassLoader.loadClass
+uses kotlin.coroutines.jvm java.lang.reflect.Field
+uses kotlin.coroutines.jvm java.lang.reflect.Method
+uses kotlin.enums java.lang.Class.getComponentType
+uses kotlin.enums java.lang.Class.getEnumConstants
+uses kotlin.internal java.lang.Class.getClassLoader
+uses kotlin.internal java.lang.Class.getMethods
+uses kotlin.internal java.lang.reflect.Method
+uses kotlin.internal.jdk7 java.lang.Class.forName
+uses kotlin.internal.jdk7 java.lang.Class.getField
+uses kotlin.internal.jdk7 java.lang.reflect.Field
+uses kotlin.internal.jdk8 java.lang.Class.forName
+uses kotlin.internal.jdk8 java.lang.Class.getField
+uses kotlin.internal.jdk8 java.lang.reflect.Field
+uses kotlin.io java.lang.System
+uses kotlin.io java.net.URL
+uses kotlin.jvm java.lang.Class.getComponentType
+uses kotlin.jvm java.lang.Class.getName
+uses kotlin.jvm java.lang.Class.isAssignableFrom
+uses kotlin.jvm java.lang.Class.isPrimitive
+uses kotlin.jvm.internal java.lang.Class.forName
+uses kotlin.jvm.internal java.lang.Class.getCanonicalName
+uses kotlin.jvm.internal java.lang.Class.getComponentType
+uses kotlin.jvm.internal java.lang.Class.getEnclosingConstructor
+uses kotlin.jvm.internal java.lang.Class.getEnclosingMethod
+uses kotlin.jvm.internal java.lang.Class.getGenericInterfaces
+uses kotlin.jvm.internal java.lang.Class.getName
+uses kotlin.jvm.internal java.lang.Class.getSimpleName
+uses kotlin.jvm.internal java.lang.Class.hashCode
+uses kotlin.jvm.internal java.lang.Class.isAnonymousClass
+uses kotlin.jvm.internal java.lang.Class.isArray
+uses kotlin.jvm.internal java.lang.Class.isInstance
+uses kotlin.jvm.internal java.lang.Class.isLocalClass
+uses kotlin.jvm.internal java.lang.Class.isPrimitive
+uses kotlin.jvm.internal java.lang.Class.newInstance
+uses kotlin.jvm.internal java.lang.Class.toString
+uses kotlin.jvm.internal java.lang.System.arraycopy
+uses kotlin.jvm.internal java.lang.reflect.Array
+uses kotlin.jvm.internal java.lang.reflect.Constructor
+uses kotlin.jvm.internal java.lang.reflect.Method
+uses kotlin.reflect java.lang.Class.getComponentType
+uses kotlin.reflect java.lang.Class.getDeclaringClass
+uses kotlin.reflect java.lang.Class.getModifiers
+uses kotlin.reflect java.lang.Class.getName
+uses kotlin.reflect java.lang.Class.getSimpleName
+uses kotlin.reflect java.lang.Class.getTypeParameters
+uses kotlin.reflect java.lang.Class.hashCode
+uses kotlin.reflect java.lang.Class.isArray
+uses kotlin.reflect java.lang.Class.isPrimitive
+uses kotlin.reflect java.lang.reflect.GenericArrayType
+uses kotlin.reflect java.lang.reflect.Modifier
+uses kotlin.reflect java.lang.reflect.ParameterizedType
+uses kotlin.reflect java.lang.reflect.Type
+uses kotlin.reflect java.lang.reflect.TypeVariable
+uses kotlin.reflect java.lang.reflect.WildcardType
+uses kotlin.sequences java.lang.Class.isInstance
+uses kotlin.system java.lang.System.currentTimeMillis
+uses kotlin.system java.lang.System.exit
+uses kotlin.system java.lang.System.nanoTime
+uses kotlin.text java.lang.System.getProperty
+uses kotlin.time java.lang.System.nanoTime
+uses kotlin.uuid java.security.SecureRandom
+uses org.continuon.aegis android.app.Activity
+uses org.continuon.aegis android.app.Activity.<init>
+uses org.continuon.aegis android.app.Activity.onActivityResult
+uses org.continuon.aegis android.app.Activity.onBackPressed
+uses org.continuon.aegis android.app.Activity.onCreate
+uses org.continuon.aegis android.app.Activity.onDestroy
+uses org.continuon.aegis android.app.Activity.onPause
+uses org.continuon.aegis android.app.Activity.onRequestPermissionsResult
+uses org.continuon.aegis android.app.Activity.onResume
+uses org.continuon.aegis android.app.AlarmManager
+uses org.continuon.aegis android.app.AlertDialog$Builder
+uses org.continuon.aegis android.app.Notification$Action$Builder
+uses org.continuon.aegis android.app.Notification$BigTextStyle
+uses org.continuon.aegis android.app.Notification$Builder
+uses org.continuon.aegis android.app.Notification$Style
+uses org.continuon.aegis android.app.NotificationChannel
+uses org.continuon.aegis android.app.NotificationManager
+uses org.continuon.aegis android.app.PendingIntent
+uses org.continuon.aegis android.content.BroadcastReceiver
+uses org.continuon.aegis android.content.ClipData
+uses org.continuon.aegis android.content.ClipboardManager
+uses org.continuon.aegis android.content.ContentResolver.openInputStream
+uses org.continuon.aegis android.content.ContentResolver.openOutputStream
+uses org.continuon.aegis android.content.Context
+uses org.continuon.aegis android.content.Context.getApplicationContext
+uses org.continuon.aegis android.content.Context.getFilesDir
+uses org.continuon.aegis android.content.Context.getPackageName
+uses org.continuon.aegis android.content.Context.getResources
+uses org.continuon.aegis android.content.Context.getSystemService
+uses org.continuon.aegis android.content.Context.registerReceiver
+uses org.continuon.aegis android.content.Context.unregisterReceiver
+uses org.continuon.aegis android.content.DialogInterface$OnClickListener
+uses org.continuon.aegis android.content.Intent
+uses org.continuon.aegis android.content.IntentFilter
+uses org.continuon.aegis android.content.pm.ApplicationInfo
+uses org.continuon.aegis android.content.res.Resources
+uses org.continuon.aegis android.graphics.Bitmap
+uses org.continuon.aegis android.graphics.Bitmap$Config
+uses org.continuon.aegis android.graphics.Color
+uses org.continuon.aegis android.graphics.SurfaceTexture
+uses org.continuon.aegis android.graphics.Typeface
+uses org.continuon.aegis android.hardware.biometrics.BiometricPrompt
+uses org.continuon.aegis android.hardware.biometrics.BiometricPrompt$AuthenticationCallback
+uses org.continuon.aegis android.hardware.biometrics.BiometricPrompt$AuthenticationResult
+uses org.continuon.aegis android.hardware.biometrics.BiometricPrompt$Builder
+uses org.continuon.aegis android.hardware.biometrics.BiometricPrompt$CryptoObject
+uses org.continuon.aegis android.hardware.camera2.CameraCaptureSession
+uses org.continuon.aegis android.hardware.camera2.CameraCaptureSession$StateCallback
+uses org.continuon.aegis android.hardware.camera2.CameraCharacteristics
+uses org.continuon.aegis android.hardware.camera2.CameraDevice
+uses org.continuon.aegis android.hardware.camera2.CameraDevice$StateCallback
+uses org.continuon.aegis android.hardware.camera2.CameraManager
+uses org.continuon.aegis android.hardware.camera2.CaptureRequest
+uses org.continuon.aegis android.hardware.camera2.CaptureRequest$Builder
+uses org.continuon.aegis android.hardware.camera2.params.OutputConfiguration
+uses org.continuon.aegis android.hardware.camera2.params.SessionConfiguration
+uses org.continuon.aegis android.hardware.camera2.params.StreamConfigurationMap
+uses org.continuon.aegis android.hardware.usb.UsbDevice
+uses org.continuon.aegis android.hardware.usb.UsbDeviceConnection
+uses org.continuon.aegis android.hardware.usb.UsbEndpoint
+uses org.continuon.aegis android.hardware.usb.UsbInterface
+uses org.continuon.aegis android.hardware.usb.UsbManager
+uses org.continuon.aegis android.hardware.usb.UsbRequest
+uses org.continuon.aegis android.media.Image
+uses org.continuon.aegis android.media.Image$Plane
+uses org.continuon.aegis android.media.ImageReader
+uses org.continuon.aegis android.media.ImageReader$OnImageAvailableListener
+uses org.continuon.aegis android.net.Uri
+uses org.continuon.aegis android.os.Build$VERSION
+uses org.continuon.aegis android.os.CancellationSignal
+uses org.continuon.aegis android.os.Handler
+uses org.continuon.aegis android.os.HandlerThread
+uses org.continuon.aegis android.os.Looper
+uses org.continuon.aegis android.os.SystemClock
+uses org.continuon.aegis android.security.keystore.KeyGenParameterSpec$Builder
+uses org.continuon.aegis android.system.Os.close
+uses org.continuon.aegis android.system.Os.fsync
+uses org.continuon.aegis android.system.Os.open
+uses org.continuon.aegis android.system.OsConstants
+uses org.continuon.aegis android.util.AtomicFile
+uses org.continuon.aegis android.util.Base64
+uses org.continuon.aegis android.util.DisplayMetrics
+uses org.continuon.aegis android.util.Size
+uses org.continuon.aegis android.view.Surface
+uses org.continuon.aegis android.view.TextureView
+uses org.continuon.aegis android.view.TextureView$SurfaceTextureListener
+uses org.continuon.aegis android.view.View
+uses org.continuon.aegis android.view.View$OnClickListener
+uses org.continuon.aegis android.view.ViewGroup$LayoutParams
+uses org.continuon.aegis android.view.Window
+uses org.continuon.aegis android.widget.Button
+uses org.continuon.aegis android.widget.CheckBox
+uses org.continuon.aegis android.widget.EditText
+uses org.continuon.aegis android.widget.ImageView
+uses org.continuon.aegis android.widget.LinearLayout
+uses org.continuon.aegis android.widget.LinearLayout$LayoutParams
+uses org.continuon.aegis android.widget.ScrollView
+uses org.continuon.aegis android.widget.TextView
+uses org.continuon.aegis android.widget.Toast
+uses org.continuon.aegis java.lang.Class.getSimpleName
+uses org.continuon.aegis java.lang.System.currentTimeMillis
+uses org.continuon.aegis java.lang.System.loadLibrary
+uses org.continuon.aegis java.lang.System.nanoTime
+uses org.continuon.aegis java.net.InetAddress
+uses org.continuon.aegis java.net.InetSocketAddress
+uses org.continuon.aegis java.net.Socket
+uses org.continuon.aegis java.net.SocketAddress
+uses org.continuon.aegis java.security.Key
+uses org.continuon.aegis java.security.KeyPairGenerator
+uses org.continuon.aegis java.security.KeyStore
+uses org.continuon.aegis java.security.MessageDigest
+uses org.continuon.aegis java.security.PrivateKey
+uses org.continuon.aegis java.security.SecureRandom
+uses org.continuon.aegis java.security.Signature
+uses org.continuon.aegis java.security.cert.Certificate
+uses org.continuon.aegis java.security.cert.CertificateException
+uses org.continuon.aegis java.security.cert.X509Certificate
+uses org.continuon.aegis java.security.spec.AlgorithmParameterSpec
+uses org.continuon.aegis java.security.spec.ECGenParameterSpec
+uses org.continuon.aegis javax.crypto.Cipher
+uses org.continuon.aegis javax.crypto.KeyGenerator
+uses org.continuon.aegis javax.crypto.SecretKey
+uses org.continuon.aegis javax.crypto.spec.GCMParameterSpec
+uses org.continuon.aegis javax.crypto.spec.SecretKeySpec
+uses org.continuon.aegis javax.net.ssl.SSLContext
+uses org.continuon.aegis javax.net.ssl.SSLParameters
+uses org.continuon.aegis javax.net.ssl.SSLSocket
+uses org.continuon.aegis javax.net.ssl.SSLSocketFactory
+uses org.continuon.aegis javax.net.ssl.TrustManager
+uses org.continuon.aegis javax.net.ssl.X509TrustManager
+uses org.continuon.aegis org.json.JSONArray
+uses org.continuon.aegis org.json.JSONException
+uses org.continuon.aegis org.json.JSONObject
 native lib/arm64-v8a/libaegis_jni.so __cxa_atexit
 native lib/arm64-v8a/libaegis_jni.so __cxa_finalize
 native lib/arm64-v8a/libaegis_jni.so __errno
