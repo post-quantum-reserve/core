@@ -966,6 +966,8 @@ fn a_block_that_arrives_ends_the_check() {
     }
     node.network().tick();
     assert_eq!(node.network().connections(), 1);
+    // A lasting peer passes it on.
+    assert!(node.with_headers(|h| h.add_own(chain.headers[1].clone())));
     assert!(node.new_block(chain.ids[1]));
     node.network().tick();
     assert!(peer.is_closed());
@@ -1029,9 +1031,10 @@ fn start_and_stop() {
     assert!(raw.is_closed());
 }
 
-/// rv602b: a stranger learns from the locator what only the temporary peer has shown.
+/// rv602b: a stranger learns nothing about what only the temporary peer has shown. At 0bd6209 the
+/// last answer was `hidden.tip()`.
 #[test]
-fn rv602b_a_stranger_notices_the_check() {
+fn rv602b_a_stranger_does_not_notice_the_check() {
     let time = Time::new();
     let (socket, address) = listener();
     let node = service(&time, finder(&time, &[address], None));
@@ -1073,6 +1076,5 @@ fn rv602b_a_stranger_notices_the_check() {
     }));
     seed.catch_up();
     // The stranger may have a `ping` waiting, because the clock has moved.
-    assert_eq!(ask(), hidden.tip());
-    println!("the stranger was told the ID of the hidden block");
+    assert_eq!(ask(), genesis_id());
 }

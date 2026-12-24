@@ -394,6 +394,8 @@ impl Model {
             self.peers.get_mut(&id).unwrap().kind = Outbound::Full;
             self.lasts(id);
             self.addresses(id);
+            let out = self.headers.keep(id, at(self.time));
+            self.answer(out);
         }
         for id in result.leave {
             self.outcome.replaced += u64::from(self.peers[&id].kind == Outbound::Full);

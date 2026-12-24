@@ -223,6 +223,8 @@ impl<R: HeaderRules> Joined<R> {
         if let Some(peer) = result.keep {
             network.keep(peer);
             let _ = network.send(peer, &Message::GetAddr);
+            let out = self.headers().keep(peer, self.now());
+            self.send(network, out);
         }
         for peer in result.leave {
             network.disconnect(peer);

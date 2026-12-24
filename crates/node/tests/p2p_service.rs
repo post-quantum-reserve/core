@@ -966,6 +966,8 @@ fn a_block_that_arrives_ends_the_check() {
     }
     node.network().tick();
     assert_eq!(node.network().connections(), 1);
+    // A lasting peer passes it on.
+    assert!(node.with_headers(|h| h.add_own(chain.headers[1].clone())));
     assert!(node.new_block(chain.ids[1]));
     node.network().tick();
     assert!(peer.is_closed());

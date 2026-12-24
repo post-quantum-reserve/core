@@ -74,6 +74,8 @@ struct Peer {
     turn: u64,
     /// The header with the most work that the peer has shown to know.
     known: Option<Hash32>,
+    /// What a temporary peer has shown beyond the validated blocks: how many, and the last one.
+    ahead: Option<(usize, Hash32)>,
 }
 
 enum Pass {
@@ -159,6 +161,9 @@ pub struct HeaderSync<R> {
     /// By timestamp, then in the order they came, which puts parents before children.
     deferred: BTreeMap<(u64, u64), Deferred>,
     deferrals: u64,
+    /// The last headers that temporary peers have shown. They are not in the tree, because every
+    /// peer can find out what is in it, and those that hide blocks must not notice a check.
+    apart: VecDeque<(Hash32, ChainWork)>,
     /// The first sync has ended, blocks included, so that this node answers and announces.
     serving: bool,
     /// Since when there is no outbound peer.
@@ -184,6 +189,7 @@ impl<R: HeaderRules> HeaderSync<R> {
             failed_inbound: VecDeque::new(),
             deferred: BTreeMap::new(),
             deferrals: 0,
+            apart: VecDeque::new(),
             serving: false,
             alone_since: Some(now.mono),
             out: Vec::new(),
@@ -277,6 +283,7 @@ impl<R: HeaderRules> HeaderSync<R> {
             next: outbound.then_some(Purpose::Probe),
             turn: 0,
             known: None,
+            ahead: None,
         };
         self.peers.insert(id, peer);
         if outbound {
@@ -371,6 +378,9 @@ impl<R: HeaderRules> HeaderSync<R> {
         if self.syncs.iter().any(|s| s.peer == id) {
             return Check::Syncing;
         }
+        if let Some((blocks, last)) = peer.ahead.filter(|(_, last)| self.lacks(last)) {
+            return Check::Ahead(blocks, last);
+        }
         if let Some(known) = peer.known.filter(|known| self.lacks(known)) {
             return Check::Ahead(self.tree.beyond_active(known).count(), known);
         }
@@ -384,7 +394,8 @@ impl<R: HeaderRules> HeaderSync<R> {
     /// Whether the chain up to this header has more work than the validated blocks.
     pub fn lacks(&self, id: &Hash32) -> bool {
         let active = self.tree.work(&self.tree.active());
-        let (Some(work), Some(active)) = (self.tree.work(id), active) else {
+        let apart = || self.apart.iter().find(|(i, _)| i == id).map(|(_, w)| *w);
+        let (Some(work), Some(active)) = (self.tree.work(id).or_else(apart), active) else {
             return false;
         };
         self.rules.outworks(&work, &active)
@@ -422,6 +433,9 @@ impl<R: HeaderRules> HeaderSync<R> {
 
     /// `None` in this and the next functions means that the peer broke a rule.
     fn announced(&mut self, id: PeerId, headers: Vec<BlockHeader>, now: Now) -> Option<Verdict> {
+        if self.is_check(id) {
+            return Some(Verdict::Keep);
+        }
         let parent = headers.first()?.prev_hash;
         let deferred = || {
             let mut deferred = self.deferred.values();
@@ -442,6 +456,21 @@ impl<R: HeaderRules> HeaderSync<R> {
         Some(Verdict::Keep)
     }
 
+    /// Whether this peer only tells the node whether the others hide blocks.
+    fn is_check(&self, id: PeerId) -> bool {
+        self.serving && self.peers.get(&id).is_some_and(|p| p.temporary)
+    }
+
+    /// This temporary peer is a full one from now on, so it is asked like the others.
+    pub fn keep(&mut self, id: PeerId, now: Now) -> Out {
+        if let Some(peer) = self.peers.get_mut(&id) {
+            peer.temporary = false;
+            peer.ahead = None;
+            peer.next.get_or_insert(Purpose::Probe);
+        }
+        self.go_on(now)
+    }
+
     fn probed(&mut self, id: PeerId, headers: Vec<BlockHeader>, now: Now) -> Option<Verdict> {
         let Some(first) = headers.first() else {
             return Some(Verdict::Keep);
@@ -452,6 +481,15 @@ impl<R: HeaderRules> HeaderSync<R> {
         };
         let checked = self.check(base.clone(), headers, now)?;
         let end = checked.end.clone();
+        if self.is_check(id) {
+            let last = end.tip().id;
+            self.apart.push_back((last, end.work));
+            if self.apart.len() > 8 {
+                self.apart.pop_front();
+            }
+            self.peers.get_mut(&id)?.ahead = Some((checked.ok.len(), last));
+            return Some(Verdict::Keep);
+        }
         let enough = self.is_enough(&end.work);
         if !enough && !checked.more {
             self.note_failure(id, now);
