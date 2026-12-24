@@ -41,7 +41,7 @@ Kani checks the same functions without Charon, Aeneas or Lean: `div_step_is_exac
 
 ## Do the proofs notice a wrong rule?
 
-Fifteen faults were put into the Rust one at a time, then translated again. The proofs stopped compiling for every one, and still compiled for a change that only moved lines. For three of them (`shl` losing the carry, padding hashed as a leaf, last leaf repeated) the first error was only a missing name or a changed signature. An independent review then ran all fifteen faulty versions against the locked rules and found, for each one, an input that gives a different answer.
+Fifteen faults were put into the Rust one at a time, then translated again. The proofs stopped compiling for every one, and still compiled for a change that only moved lines. For three of them (`shl` losing the carry, padding hashed as a leaf, last leaf repeated) the first error was only a missing name or a changed signature. A [separate review session](https://github.com/post-quantum-reserve/core/pull/594#pullrequestreview-6494717629), also Claude, then ran all fifteen faulty versions against the locked rules and found, for each one, an input that gives a different answer.
 
 | Part | Faults |
 | --- | --- |
@@ -64,7 +64,7 @@ One limit remains, though these three parts did not meet it: the translator does
 
 ## What the rest will cost
 
-This trial covers about 300 lines of Rust with about 2,100 lines of Lean, so 7 lines of proof for each line of Rust. An AI agent wrote it in about an hour, including the set-up. The estimate below is a judgement from that, not a measurement. The axiom counts are from translation runs on this commit.
+This trial covers about 300 lines of Rust with about 2,100 lines of Lean, so 7 lines of proof for each line of Rust. An AI agent wrote it in about an hour, including the set-up. The estimate below is a judgement from that, not a measurement. The axiom counts are for each rule function named as the start of the translation. Naming a whole file instead adds 2 for each derived `Hash`, so `chainwork.rs` then has 4 and `u256.rs` has 2.
 
 | Step in the roadmap | State now | Left | Pull requests |
 | --- | --- | --- | --- |
