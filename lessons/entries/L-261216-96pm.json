@@ -12,5 +12,5 @@
     "scripts/test_crypto_diff_readme.py"
   ],
   "coverage": "one",
-  "gap": "Parity tests exist for G1 paths, the proof inventory, L007 and the figures of crates/crypto-diff's BENCHMARKS.md and README.md (#582, after drift in #434, #466 and #525). Aegis Lean specs and their Python or Rust checkers (#233, #241) have no vector replay gate yet, and other docs' figures and status claims are checked only by review."
+  "gap": "Parity tests exist for G1 paths, the proof inventory, L007 and in crates/crypto-diff (#582, after drift in #434, #466 and #525), the derived figures in four sections of BENCHMARKS.md and the main case counts of README.md. Aegis Lean specs and their Python or Rust checkers (#233, #241) have no vector replay gate yet, and other docs' figures and status claims are checked only by review."
 }

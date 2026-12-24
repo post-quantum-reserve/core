@@ -11,8 +11,12 @@
 //! signatures from both crates, counted by the model in `support/slh_model.rs`.
 //!
 //! The last tests hold `BENCHMARKS.md` to the same functions (#582): every
-//! number in its sections on the cost of a signature and on the sandbox runs is
-//! either formatted here from the computation or listed here as a plain fact.
+//! number in its two sections on the cost of a signature is either formatted
+//! here from the computation or listed here as a plain fact. In the two sections
+//! on the sandbox runs, the text is checked the same way and the derived table
+//! columns are recomputed; measured times and thread counts are taken as
+//! printed. The other sections are not checked, and a new heading fails until
+//! it is listed in `benchmarks_md_has_no_unlisted_heading`.
 
 use crypto_diff::slh_dsa::{sha2_128s, shake_128s};
 
@@ -581,6 +585,8 @@ fn benchmarks_md_scales_the_sandbox_timings_right() {
     assert_eq!(shake_fips.unwrap()[2], "415.0 (max 630.3)");
 
     let text = section(BENCHMARKS, "### Slow blocks on the same VM");
+    let tries = format!("| Slow (2^{} tries) |", slow_tries_log2());
+    assert!(text.contains(&tries), "the table header should say {tries}");
     let (rows, prose) = split_table(text);
     assert_eq!(rows.len(), 8);
     for row in &rows {
@@ -619,4 +625,40 @@ fn benchmarks_md_scales_the_sandbox_timings_right() {
         format!("({to_worst} for each scheme"),
     ];
     check_numbers(&prose, &phrases).unwrap();
+}
+
+/// Every heading of `BENCHMARKS.md`, and whether a test here checks the
+/// numbers under it. A new heading fails until it is listed.
+#[test]
+fn benchmarks_md_has_no_unlisted_heading() {
+    const HEADINGS: [(&str, bool); 13] = [
+        (
+            "# SLH-DSA 264-Signature Block Verification Benchmark",
+            false,
+        ),
+        ("## What Is Measured", false),
+        ("## How to Run", false),
+        (
+            "### Default human-readable text output (264 signatures)",
+            false,
+        ),
+        ("### Machine-readable JSON output (264 signatures)", false),
+        ("### Fast smoke test (`--quick`, 8 signatures)", false),
+        (
+            "### Hardware SHA-256 Caveat (`+sha` / `-sha` and `+sha2` / `-sha2`)",
+            false,
+        ),
+        ("## Random Signatures Are Not the Worst Case", true),
+        ("## Slow Signatures", true),
+        ("## How to Read Results Against the 500 ms Limit", false),
+        ("## Results Table", false),
+        ("## Sandbox Runs (Not the Gate)", true),
+        ("### Slow blocks on the same VM", true),
+    ];
+    let found: Vec<&str> = BENCHMARKS.lines().filter(|l| l.starts_with('#')).collect();
+    let listed = HEADINGS.map(|(heading, _checked)| heading);
+    assert_eq!(
+        found, listed,
+        "check the numbers of a new section here, or list it as unchecked"
+    );
 }
