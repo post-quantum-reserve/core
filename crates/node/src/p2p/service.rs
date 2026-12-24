@@ -210,12 +210,17 @@ impl<R: HeaderRules> Joined<R> {
 
     /// Looks at what the temporary peer has shown, and drops it or a peer that hid blocks.
     fn check(&self, network: &Network<Self>) {
-        let Some(peer) = self.finder().temporary() else {
-            return;
+        let (peer, missing) = {
+            let finder = self.finder();
+            (finder.temporary(), finder.missing())
         };
-        let check = self.headers().compare(peer, self.now());
-        let result = self.finder().checked(peer, check, self.now());
-        if result.keep {
+        let (check, arrived) = {
+            let headers = self.headers();
+            let check = peer.map(|id| (id, headers.compare(id)));
+            (check, missing.filter(|tip| !headers.lacks(tip)))
+        };
+        let result = self.finder().checked(check, arrived, self.now());
+        if let Some(peer) = result.keep {
             network.keep(peer);
             let _ = network.send(peer, &Message::GetAddr);
         }

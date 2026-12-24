@@ -1,6 +1,7 @@
 //! What the connections and the choice of peers both need to know about a peer
 //! (`docs/p2p-wire.md` §§10.1 and 11). Times are readings of one monotonic clock.
 
+use core_types::Hash32;
 use std::net::IpAddr;
 use std::time::Duration;
 
@@ -56,10 +57,8 @@ pub enum Check {
     Syncing,
     /// Its chain does not have more work.
     Nothing,
-    /// It has more work, but the missing blocks may still be on their way to this node.
-    Ahead,
-    /// It has more work, and this node should have had a part of it long ago.
-    Hidden,
+    /// It has more work. This node lacks this many of its blocks, up to the one with this ID.
+    Ahead(usize, Hash32),
 }
 
 impl Outbound {

@@ -1,18 +1,21 @@
 //! A model of an attacker who takes over the outbound connections of a node (issue #585,
-//! `docs/p2p-wire.md` §10.1). His peers never leave, honest ones do, and most addresses that the
-//! node hears of are his. Once all its lasting peers are his, he hides blocks from it.
+//! `docs/p2p-wire.md` §10.1). Hostile peers never leave, honest ones do, and most addresses that
+//! the node hears of are hostile. Once all its lasting peers are, they hide blocks from it.
 //!
 //! The model runs the real [`Finder`] and [`HeaderSync`]. Messages take no time, every attempt to
-//! connect succeeds, and a block counts as validated once a peer that has it gives it away.
+//! connect succeeds unless a seed is out of reach, and a block counts as validated once a lasting
+//! peer gives it away. The node does not ask a temporary peer for blocks.
 
 mod header_chain;
 
-use core_types::codec::BlockHeader;
+use core_types::codec::{block_id, BlockHeader};
+use core_types::Hash32;
 use header_chain::{genesis, quick, Chain, TestRules, EASY, START};
 use node::p2p::finder::{Config, Finder, Now, Seed};
 use node::p2p::message::{AddrEntry, GetHeaders, Headers, Hello, Message};
-use node::p2p::peers::{Check, Group, Outbound, PeerId, MAX_BLOCK_ONLY, MAX_FULL};
+use node::p2p::peers::{Group, Outbound, PeerId, MAX_BLOCK_ONLY, MAX_FULL};
 use node::p2p::sync::{HeaderSync, Out};
+use node::p2p::network::Verdict;
 use node::p2p::table::Table;
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
@@ -40,7 +43,7 @@ fn honest(group: u32) -> SocketAddr {
     SocketAddr::from(([11 + a, b, 0, 1], 8_000))
 }
 
-/// The attacker's nodes: many ports on one address in each group he has.
+/// The attacker's nodes: many ports on one address in each of their groups.
 fn hostile(group: u32, port: u16) -> SocketAddr {
     let [_, a, b, c] = group.to_be_bytes();
     let ip = [0x24, a, b, c, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
@@ -56,52 +59,48 @@ fn claim(addr: SocketAddr, last_seen: u64) -> AddrEntry {
     }
 }
 
-/// How he hides blocks.
+/// How the attacker hides blocks.
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Plan {
     /// There is no attacker.
     Honest,
-    /// He passes nothing on.
+    /// Pass nothing on.
     Silence,
-    /// He passes on the next block every 29 minutes.
+    /// Pass on the next block every 29 minutes.
     Trickle,
-    /// He passes on every header, but no block.
+    /// Pass on every header, but no block.
     HeadersOnly,
+    /// Pass on every block, this many seconds after it was found.
+    Delay(u64),
+    /// Show other blocks instead, mined with a tenth of the real hashrate.
     OwnBlocks,
-    /// He passes on each block as late as he can without [`Check::Hidden`] ever being true.
-    HoldBack,
 }
 
 #[derive(Clone, Copy)]
 struct Setup {
     plan: Plan,
-    /// After the node has found hidden blocks, he hides none for this long.
+    /// The attacker asks the node every 5 seconds which header it knows as the best one, and gives
+    /// away every block up to it.
+    listens: bool,
+    /// After the node has found hidden blocks, the attacker hides none for this long.
     behaves: u64,
-    /// Seeds that are his.
+    /// Seeds that are hostile.
     bad_seeds: u32,
+    /// Percent of the attempts to reach an honest seed that fail once the node has started.
+    refused: u32,
     /// How long a lasting connection to a seed holds on average.
     seed_life: u64,
     days: u64,
-    /// Percent of the real blocks that are his, and dated 900 s ahead.
-    his: u32,
-    /// Whether the node gets blocks from a temporary peer.
-    temp_gives: bool,
-    /// Percent of attempts to reach an honest seed that fail.
-    refused: u32,
-    /// He holds back for this many seconds by the second missing timestamp.
-    hold: u64,
 }
 
 const USUAL: Setup = Setup {
     plan: Plan::OwnBlocks,
+    listens: false,
     behaves: 0,
     bad_seeds: 0,
+    refused: 0,
     seed_life: DAY,
     days: 30,
-    his: 0,
-    temp_gives: true,
-    refused: 0,
-    hold: 595,
 };
 
 struct Random(u64);
@@ -132,19 +131,30 @@ struct Peer {
     leaves: u64,
 }
 
+impl Peer {
+    fn is_lasting(&self) -> bool {
+        self.kind != Outbound::Temporary
+    }
+}
+
 #[derive(Default, Clone)]
 struct Outcome {
-    /// When all lasting peers were his for the first time.
+    /// When all lasting peers were hostile for the first time.
     taken: Option<u64>,
     /// Longest time for which a better chain was hidden.
     longest: u64,
     /// Time during which one had been hidden for more than 10 minutes.
     hidden: u64,
+    /// Time during which all lasting peers were hostile, and the sum over it of how old the first
+    /// missing block was.
+    held: u64,
+    lag: u64,
     /// Temporary connections to seeds.
     checks: u64,
-    kept: u64,
-    lag: u64,
-    taken_time: u64,
+    /// How many full peers lost their place because blocks were hidden.
+    replaced: u64,
+    /// How often the attacker learned of a check.
+    heard: u64,
 }
 
 struct Model {
@@ -158,10 +168,11 @@ struct Model {
     real: Chain,
     /// When each real block was found.
     found: Vec<u64>,
-    /// His own chain while he shows one, and when he finds the next block.
+    /// The attacker's chain while the node is shown one, and when its next block is found.
     own: Option<(Chain, u64)>,
-    handed: Option<core_types::Hash32>,
     passed_on: u64,
+    /// The last block that hostile peers have given away.
+    given: Option<Hash32>,
     /// When the node last had a chain as good as the real one.
     up_to_date: u64,
     was_hidden: bool,
@@ -169,7 +180,8 @@ struct Model {
     outcome: Outcome,
 }
 
-/// The table of the node at the start: he has flooded it, but ten honest nodes worked before.
+/// The table of the node at the start: the attacker has flooded it, but ten honest nodes worked
+/// before.
 fn flooded(attacker: bool) -> Vec<u8> {
     let mut table = Table::new([5; 32], quick);
     let sender = |n: u32| Group::of(honest(n).ip());
@@ -224,8 +236,8 @@ impl Model {
             found: vec![0; real.ids.len()],
             real,
             own: None,
-            handed: None,
             passed_on: 0,
+            given: None,
             up_to_date: 0,
             was_hidden: false,
             behaves_until: 0,
@@ -237,10 +249,7 @@ impl Model {
         let mut next_block = self.random.wait(120);
         while self.time < self.setup.days * DAY {
             while next_block <= self.time {
-                let his = self.random.below(100) < self.setup.his;
-                let parent = self.real.headers.last().unwrap().timestamp.get();
-                let time = T0 + next_block + if his { 900 } else { 0 };
-                self.real.add(time.max(parent), EASY, 1);
+                self.real.add(T0 + next_block, EASY, 1);
                 self.found.push(next_block);
                 next_block += self.random.wait(120);
             }
@@ -276,7 +285,8 @@ impl Model {
         };
         self.next += 1;
         let seed = (0..SEEDS).find(|n| honest(*n) == addr);
-        if seed.is_some_and(|n| n >= self.setup.bad_seeds) && self.time > 40 && self.random.below(100) < self.setup.refused {
+        let is_honest_seed = seed.is_some_and(|n| n >= self.setup.bad_seeds);
+        if is_honest_seed && self.time > 40 && self.random.below(100) < self.setup.refused {
             self.finder.closed(id, at(self.time));
             return true;
         }
@@ -310,7 +320,7 @@ impl Model {
         true
     }
 
-    /// Honest peers leave at some time, and his never do.
+    /// Honest peers leave at some time, and hostile ones never do.
     fn lasts(&mut self, id: PeerId) {
         let peer = self.peers.get_mut(&id).unwrap();
         if !peer.hostile {
@@ -319,7 +329,7 @@ impl Model {
         }
     }
 
-    /// The answer to a `getaddr`. That of an honest peer is nine tenths his.
+    /// The answer to a `getaddr`. That of an honest peer is nine tenths hostile.
     fn addresses(&mut self, id: PeerId) {
         if !self.finder.wants_getaddr(id) {
             return;
@@ -347,13 +357,14 @@ impl Model {
         self.answer(out);
     }
 
-    /// Lets the peers answer. His say that they have nothing new.
+    /// Lets the peers answer. Hostile ones say that they have nothing new while they hide
+    /// something.
     fn answer(&mut self, out: Out) {
         for (id, message) in out {
             let (Message::GetHeaders(request), Some(peer)) = (message, self.peers.get(&id)) else {
                 continue;
             };
-            let headers = if peer.hostile {
+            let headers = if peer.hostile && self.hides() {
                 Vec::new()
             } else {
                 after(&self.real, &request)
@@ -363,11 +374,6 @@ impl Model {
     }
 
     fn receive(&mut self, id: PeerId, request_id: u32, headers: Vec<BlockHeader>) {
-        if self.peers.get(&id).is_some_and(|p| p.hostile) {
-            if let Some(h) = headers.last() {
-                self.handed = Some(core_types::codec::block_id(&quick, h));
-            }
-        }
         let message = Headers {
             request_id,
             headers,
@@ -380,51 +386,39 @@ impl Model {
 
     /// What `service.rs` does with the temporary peer.
     fn look(&mut self) {
-        let Some(id) = self.finder.temporary() else {
-            return;
-        };
-        let check = self.headers.compare(id, at(self.time));
-        let result = self.finder.checked(id, check, at(self.time));
-        if result.keep {
-            assert!(matches!(check, Check::Hidden | Check::Ahead));
-            self.outcome.kept += 1;
+        let temporary = self.finder.temporary();
+        let check = temporary.map(|id| (id, self.headers.compare(id)));
+        let arrived = self.finder.missing().filter(|tip| !self.headers.lacks(tip));
+        let result = self.finder.checked(check, arrived, at(self.time));
+        if let Some(id) = result.keep {
             self.peers.get_mut(&id).unwrap().kind = Outbound::Full;
             self.lasts(id);
             self.addresses(id);
         }
         for id in result.leave {
+            self.outcome.replaced += u64::from(self.peers[&id].kind == Outbound::Full);
             self.close(id);
         }
     }
 
+    /// The node validates what its lasting peers give away.
     fn validate(&mut self) {
-        let best = self.headers.tree().best();
-        let gives = self.setup.temp_gives;
-        let has_it = self.peers.values().any(|p| !p.hostile && (gives || p.kind != Outbound::Temporary));
-        let withheld = self.setup.plan == Plan::HeadersOnly && self.hides();
-        if !gives && !has_it {
-            // Only what the lasting peers handed over.
-            let Some(id) = self.handed.filter(|_| !withheld) else { return };
-            let tree = self.headers.tree();
-            if tree.work(&id) > tree.work(&tree.active()) {
-                let time = tree.header(&id).unwrap().timestamp.get();
-                self.headers.activate(id).unwrap();
-                self.finder.new_block(time, at(self.time));
-            }
+        let mut lasting = self.peers.values().filter(|p| p.is_lasting());
+        let last = if lasting.any(|p| !p.hostile) {
+            Some(self.headers.tree().best())
+        } else {
+            self.given
+        };
+        let Some(last) = last.filter(|id| self.headers.lacks(id)) else {
             return;
-        }
-        if best != self.headers.tree().active() && (has_it || !withheld) {
-            let time = self.headers.tree().header(&best).unwrap().timestamp.get();
-            self.headers.activate(best).unwrap();
-            self.finder.new_block(time, at(self.time));
-        }
+        };
+        let time = self.headers.tree().header(&last).unwrap().timestamp.get();
+        self.headers.activate(last).unwrap();
+        self.finder.new_block(time, at(self.time));
     }
 
     fn is_taken(&self) -> bool {
-        let lasting = self
-            .peers
-            .values()
-            .filter(|p| p.kind != Outbound::Temporary);
+        let lasting = self.peers.values().filter(|p| p.is_lasting());
         lasting.filter(|p| p.hostile).count() == MAX_FULL + MAX_BLOCK_ONLY
     }
 
@@ -432,23 +426,35 @@ impl Model {
         self.setup.plan != Plan::Honest && self.is_taken() && self.time >= self.behaves_until
     }
 
-    /// Who has a new block announces it, unless he hides it.
+    /// Who has a new block announces it, unless it is hidden.
     fn spread(&mut self) {
         let tip = self.headers.tree().active();
         let known = self.real.ids.iter().rposition(|id| *id == tip);
-        let news = known.map_or(&[][..], |at| &self.real.headers[at + 1..]);
-        let gives = self.setup.temp_gives;
-        let honest = self.peers.iter().find(|(_, p)| !p.hostile && (gives || p.kind != Outbound::Temporary));
+        let news = known.map_or(Vec::new(), |at| self.real.headers[at + 1..].to_vec());
+        let lasting = || self.peers.iter().filter(|(_, p)| p.is_lasting());
+        let honest = lasting().find(|(_, p)| !p.hostile);
         let hides = honest.is_none() && self.hides();
-        let Some((id, _)) = honest.or(self.peers.iter().find(|(_, p)| p.hostile)) else {
+        let Some((id, _)) = honest.or(lasting().next()) else {
             return;
         };
         let id = *id;
+        if hides && self.setup.listens {
+            if let Some(shown) = self.listen(id).filter(|at| known.is_none_or(|k| *at > k)) {
+                self.outcome.heard += 1;
+                self.own = None;
+                self.given = Some(self.real.ids[shown]);
+                let last = self.real.headers[shown].clone();
+                self.receive(id, 0, vec![last]);
+                self.validate();
+                return;
+            }
+        }
         if !hides {
             self.own = None;
             if known.is_none() {
-                // The node is on his chain, so it does not know the parent and asks.
+                // The node is on the attacker's chain, so it does not know the parent and asks.
                 let last = self.real.headers.last().cloned();
+                self.given = Some(self.real.tip());
                 self.receive(id, 0, last.into_iter().collect());
                 return;
             }
@@ -460,21 +466,46 @@ impl Model {
                 self.passed_on = self.time;
                 news.iter().take(1).cloned().collect()
             }
-            Plan::OwnBlocks => self.own_block(known).into_iter().collect(),
-            Plan::HoldBack => {
-                let now = T0 + self.time;
-                let hold = self.setup.hold;
-                let mut k = 0;
-                while k + 1 < news.len() && news[k + 1].timestamp.get() + hold <= now {
-                    k += 1;
-                }
-                news[..k].to_vec()
+            Plan::Delay(time) => {
+                let found = self.found[self.found.len() - news.len()..].iter();
+                let old = found.take_while(|at| **at + time <= self.time);
+                news[..old.count()].to_vec()
             }
+            Plan::OwnBlocks => self.own_block(known).into_iter().collect(),
             _ => Vec::new(),
         };
+        if !hides || self.setup.plan != Plan::HeadersOnly {
+            let last = news.last().map(|header| block_id(&quick, header));
+            self.given = last.or(self.given);
+        }
         for part in news.chunks(8) {
             self.receive(id, 0, part.to_vec());
         }
+    }
+
+    /// Announces a made-up header with an unknown parent. The node answers with a `getheaders`, whose
+    /// locator starts at the best header it knows. Returns the place of that one on the real chain.
+    fn listen(&mut self, id: PeerId) -> Option<usize> {
+        let mut junk = genesis();
+        junk.prev_hash = [0xee; 32];
+        let message = Headers {
+            request_id: 0,
+            headers: vec![junk],
+        };
+        let (verdict, out) = self.headers.headers(id, message, at(self.time));
+        assert!(matches!(verdict, Verdict::Keep));
+        let (request_id, best) = out.into_iter().find_map(|(to, m)| match m {
+            Message::GetHeaders(r) if to == id => Some((r.request_id, r.locator[0])),
+            _ => None,
+        })?;
+        // An empty answer costs nothing, and allows the next question.
+        let empty = Headers {
+            request_id,
+            headers: Vec::new(),
+        };
+        let (verdict, _) = self.headers.headers(id, empty, at(self.time));
+        assert!(matches!(verdict, Verdict::Keep));
+        self.real.ids.iter().rposition(|id| *id == best)
     }
 
     fn own_block(&mut self, known: Option<usize>) -> Option<BlockHeader> {
@@ -516,8 +547,8 @@ impl Model {
         }
         self.outcome.longest = self.outcome.longest.max(hidden);
         if self.is_taken() {
+            self.outcome.held += step;
             self.outcome.lag += hidden * step;
-            self.outcome.taken_time += step;
         }
     }
 }
@@ -542,45 +573,160 @@ fn run_all(setup: Setup, runs: u64) -> Vec<Outcome> {
     })
 }
 
+const PLANS: [Plan; 4] = [
+    Plan::Silence,
+    Plan::Trickle,
+    Plan::HeadersOnly,
+    Plan::OwnBlocks,
+];
 
-/// Lag of the newest block of the node, sampled.
+fn longest(all: &[Outcome]) -> u64 {
+    all.iter().map(|o| o.longest).max().unwrap()
+}
+
+/// All lasting connections still become hostile in time, but that helps only until the next check:
+/// 32 minutes after the last block that is passed on, or 110 minutes after the last check if other
+/// blocks are shown. Then 2 minutes are left, and 5 seconds for each missing block. More than 48
+/// blocks in 32 minutes or 96 in 110 do not happen in these runs.
 #[test]
-#[ignore = "review probe that prints figures"]
-fn rv() {
-    let env = |name, usual| std::env::var(name).map_or(usual, |v: String| v.parse().unwrap());
-    let runs = env("RUNS", 12);
-    let days = env("DAYS", 30);
-    let which = std::env::var("CASE").unwrap();
-    let base = Setup { days, ..USUAL };
-    let show = |name: &str, setup: Setup| {
-        let all = run_all(setup, runs);
-        let mut longest: Vec<_> = all.iter().map(|o| o.longest / MINUTE).collect();
-        longest.sort();
-        let d = (runs * setup.days) as f64;
-        let sum = |f: &dyn Fn(&Outcome) -> u64| all.iter().map(f).sum::<u64>() as f64;
-        println!("{name:<58} longest median {:4} max {:4} min; >10 min behind {:5.1}% ; mean lag while taken {:4.1} min; checks {:.0}/d kept {:.2}/d",
-            longest[longest.len()/2], longest[longest.len()-1],
-            100.0 * sum(&|o| o.hidden) / DAY as f64 / d,
-            sum(&|o| o.lag) / sum(&|o| o.taken_time) / 60.0,
-            sum(&|o| o.checks)/d, sum(&|o| o.kept)/d);
-    };
-    let h = Setup { plan: Plan::HoldBack, ..base };
-    match which.as_str() {
-        "hold" => {
-            show("HoldBack, no hashrate", h);
-            show("HoldBack, 5% of blocks his, dated +900 s", Setup { his: 5, ..h });
-            show("HoldBack, 10% of blocks his, dated +900 s", Setup { his: 10, ..h });
-            show("HoldBack, 25% of blocks his, dated +900 s", Setup { his: 25, ..h });
-        }
-        "temp" => for plan in [Plan::Silence, Plan::Trickle, Plan::OwnBlocks, Plan::HoldBack] {
-            show(&format!("{plan:?}, temp peer gives no blocks"), Setup { plan, temp_gives: false, ..base });
-        },
-        "refuse" => for refused in [0, 50, 90, 97, 100] {
-            show(&format!("OwnBlocks, {refused}% of attempts at seeds fail"), Setup { plan: Plan::OwnBlocks, refused, ..base });
-        },
-        _ => for plan in [Plan::Silence, Plan::Trickle, Plan::OwnBlocks] {
-            show(&format!("{plan:?}"), Setup { plan, ..base });
-        }
+fn an_attacker_cannot_hide_blocks_for_long() {
+    for plan in PLANS {
+        let setup = Setup {
+            plan,
+            days: 8,
+            ..USUAL
+        };
+        let all = run_all(setup, 4);
+        assert!(all.iter().any(|o| o.taken.is_some()), "{plan:?}");
+        assert!(all.iter().any(|o| o.replaced > 0), "{plan:?}");
+        let limit = if plan == Plan::OwnBlocks {
+            110 + 2 + 8
+        } else {
+            32 + 2 + 4
+        };
+        let longest = longest(&all);
+        assert!(longest <= limit * MINUTE, "{plan:?}: {longest} s");
     }
 }
 
+/// Nobody can keep the node a few minutes behind for good either.
+#[test]
+fn an_attacker_who_delays_blocks_is_found() {
+    for minutes in [3, 10] {
+        let setup = Setup {
+            plan: Plan::Delay(minutes * MINUTE),
+            days: 8,
+            ..USUAL
+        };
+        let all = run_all(setup, 4);
+        assert!(all.iter().any(|o| o.taken.is_some()), "{minutes}");
+        assert!(all.iter().any(|o| o.replaced > 0), "{minutes}");
+    }
+}
+
+/// If no seed can be reached after the first sync, nodes that worked before answer the checks.
+#[test]
+fn seeds_out_of_reach() {
+    let setup = Setup {
+        refused: 100,
+        days: 8,
+        ..USUAL
+    };
+    let all = run_all(setup, 4);
+    assert!(all.iter().any(|o| o.taken.is_some()));
+    assert!(all.iter().any(|o| o.replaced > 0));
+    let longest = longest(&all);
+    assert!(longest <= 4 * HOUR, "{longest} s");
+}
+
+/// Without an attacker no peer loses its place, and a node asks a seed about 24 times a day.
+#[test]
+fn honest_peers_keep_their_places() {
+    let setup = Setup {
+        plan: Plan::Honest,
+        days: 10,
+        ..USUAL
+    };
+    let all = run_all(setup, 4);
+    let checks = all.iter().map(|o| o.checks).sum::<u64>();
+    // The standard error of 960 checks is about 15.
+    assert!((900..=1_020).contains(&checks), "{checks} in 40 days");
+    assert!(all.iter().all(|o| o.replaced == 0 && o.hidden == 0));
+}
+
+/// Prints the figures of `docs/p2p-wire.md` §10.1.
+#[test]
+#[ignore = "takes 12 minutes on 4 cores in release mode, or less with RUNS and CASE"]
+fn figures() {
+    let env = |name, usual| std::env::var(name).map_or(usual, |v| v.parse().unwrap());
+    let runs = env("RUNS", 100);
+    let case = std::env::var("CASE").unwrap_or_default();
+    let show = |name: &str, setup: Setup| {
+        if !name.contains(&case) {
+            return;
+        }
+        let all = run_all(setup, runs);
+        let median = |f: &dyn Fn(&Outcome) -> u64| {
+            let mut values: Vec<_> = all.iter().map(f).collect();
+            values.sort();
+            values[values.len() / 2]
+        };
+        let days = (runs * setup.days) as f64;
+        let sum = |f: &dyn Fn(&Outcome) -> u64| all.iter().map(f).sum::<u64>() as f64;
+        let taken = match median(&|o| o.taken.unwrap_or(u64::MAX)) {
+            u64::MAX => "never".to_string(),
+            time => format!("after {:.1} d", time as f64 / DAY as f64),
+        };
+        println!(
+            "{name:<34} taken {taken} and {:.1}% of the time, hidden {:3} min (median {:3}), over 10 min {:.1}%, on average {:.1} min while taken, checks {:.0}, replaced {:.2} a day, heard {:.1} a day",
+            100.0 * sum(&|o| o.held) / DAY as f64 / days,
+            longest(&all) / MINUTE,
+            median(&|o| o.longest / MINUTE),
+            100.0 * sum(&|o| o.hidden) / DAY as f64 / days,
+            sum(&|o| o.lag) / sum(&|o| o.held).max(1.0) / 60.0,
+            sum(&|o| o.checks) / days,
+            sum(&|o| o.replaced) / days,
+            sum(&|o| o.heard) / days,
+        );
+    };
+    for plan in [
+        Plan::Silence,
+        Plan::OwnBlocks,
+        Plan::Delay(10 * MINUTE),
+        Plan::Delay(20 * MINUTE),
+    ] {
+        for listens in [false, true] {
+            let name = format!("{plan:?} listens {listens}");
+            show(&name, Setup { plan, listens, ..USUAL });
+        }
+    }
+    for plan in [Plan::Honest].into_iter().chain(PLANS) {
+        show(&format!("{plan:?}"), Setup { plan, ..USUAL });
+    }
+    for time in [2, 3, 5, 10, 20] {
+        let plan = Plan::Delay(time * MINUTE);
+        show(&format!("Delay by {time} min"), Setup { plan, ..USUAL });
+    }
+    for plan in [Plan::OwnBlocks, Plan::Delay(10 * MINUTE)] {
+        let show = |name: &str, setup| show(&format!("{plan:?}, {name}"), Setup { plan, ..setup });
+        let patient = Setup {
+            behaves: 25 * HOUR,
+            ..USUAL
+        };
+        show("behaves for 25 h", patient);
+        let full = Setup {
+            seed_life: MINUTE,
+            ..USUAL
+        };
+        show("full seeds", full);
+        for bad_seeds in [1, 2, 4] {
+            show(
+                &format!("{bad_seeds} bad seeds"),
+                Setup { bad_seeds, ..USUAL },
+            );
+        }
+        for refused in [90, 97, 100] {
+            show(&format!("{refused}% refused"), Setup { refused, ..USUAL });
+        }
+    }
+}

@@ -802,8 +802,26 @@ fn seeds_keep_their_places() {
     dial(1 + 8 + 2);
 }
 
-/// Without a new block for 30 minutes the node opens its extra connection, and a block puts that
-/// off.
+/// Seconds without a block after which a node with these seeds opens its extra connection. Its
+/// random numbers are always the same.
+fn no_block_for(seeds: &[SocketAddr]) -> u64 {
+    let time = Time::new();
+    let mut finder = finder(&time, seeds, None);
+    time.pass(30 * MINUTE);
+    let is_due = |_: &u64| {
+        let mut is_due = false;
+        finder.dial(Now::read(&time.clock()), |_, kind| {
+            is_due = kind == node::p2p::peers::Outbound::Temporary;
+            None
+        });
+        time.pass(1);
+        is_due
+    };
+    30 * MINUTE + (0..120).find(is_due).unwrap()
+}
+
+/// Without a new block for 30 to 32 minutes the node opens its extra connection, and a block puts
+/// that off.
 #[test]
 fn a_new_block_puts_off_the_check() {
     let time = Time::new();
@@ -837,11 +855,11 @@ fn a_new_block_puts_off_the_check() {
     // No tick on the way: the first one sends a `ping` to each peer, and 60 s later it is not late yet.
     time.pass(29 * MINUTE);
     give(&node, &Chain::new(hash).grow(1, EASY, 1));
-    time.pass(29 * MINUTE);
+    time.pass(no_block_for(&addresses) - 1);
     node.network().tick();
     assert_eq!(connections(), 10);
     settle(&[&node]);
-    time.pass(MINUTE);
+    time.pass(1);
     node.network().tick();
     assert_eq!(connections(), 11);
 }
@@ -883,29 +901,34 @@ fn hidden_blocks_change_a_peer() {
         raw.catch_up();
         peers.push(raw);
     }
-    // The newest block is 20 minutes old, and the peers are new.
+    // An old block is no news, so the node asks somebody else.
     let now = || time.clock().unix();
     let mut chain = Chain::new(hash);
-    chain.add(now() - 20 * MINUTE, EASY, 1);
+    chain.add(now() - 40 * MINUTE, EASY, 1);
     give(&node, &chain);
-    // It announces the block to all of them.
-    settle(&[&node]);
-    time.pass(10 * MINUTE - 1);
-    node.network().tick();
-    assert_eq!(connections(), 10);
-    peers.iter_mut().for_each(Raw::catch_up);
-    time.pass(1);
     let mut honest = dialled(11);
     let Message::GetHeaders(request) = honest.next() else {
         panic!()
     };
     assert_eq!(request.locator[0], chain.tip());
-    chain.add(now() - 20 * MINUTE, EASY, 1);
-    chain.add(now() - 11 * MINUTE, EASY, 1);
+    chain.add(now(), EASY, 1);
+    chain.add(now(), EASY, 1);
     honest.send(&Message::Headers(Headers {
         request_id: request.request_id,
         headers: chain.headers[2..].to_vec(),
     }));
+    honest.catch_up();
+    // The others have 2 minutes and 5 seconds for each of the two blocks. The node has announced its
+    // own block to all of them, and that has to arrive before the clock moves.
+    settle(&[&node]);
+    time.pass(129);
+    node.network().tick();
+    honest.catch_up();
+    peers.iter_mut().for_each(Raw::catch_up);
+    settle(&[&node]);
+    assert_eq!(connections(), 11);
+    time.pass(1);
+    node.network().tick();
     assert_eq!(honest.next(), Message::GetAddr);
     wait(|| connections() == 10);
     settle(&[&node]);
@@ -917,33 +940,33 @@ fn hidden_blocks_change_a_peer() {
     assert!(next.is_closed());
 }
 
-/// One missing block proves nothing. The peer that shows it leaves after 10 minutes.
+/// Once the node has the block that a temporary peer has shown first, that peer leaves. It does not
+/// matter that the node lacks a newer one by then.
 #[test]
-fn a_temporary_peer_does_not_stay() {
+fn a_block_that_arrives_ends_the_check() {
     let time = Time::new();
     let (socket, address) = listener();
     let node = service(&time, finder(&time, &[address], None));
     node.first_sync_done();
     // The check comes before the first full peer.
-    time.pass(30 * MINUTE);
+    time.pass(32 * MINUTE);
     node.network().tick();
     let mut peer = Raw::accept(&socket);
     peer.shake(1);
     let Message::GetHeaders(request) = peer.next() else {
         panic!()
     };
-    peer.send(&Message::Headers(Headers {
-        request_id: request.request_id,
-        headers: Chain::new(hash).grow(1, EASY, 1).headers[1..].to_vec(),
-    }));
-    peer.catch_up();
-    settle(&[&node]);
-    time.pass(10 * MINUTE - 1);
+    let chain = Chain::new(hash).grow(2, EASY, 1);
+    for (request_id, height) in [(request.request_id, 1), (0, 2)] {
+        peer.send(&Message::Headers(Headers {
+            request_id,
+            headers: vec![chain.headers[height].clone()],
+        }));
+        peer.catch_up();
+    }
     node.network().tick();
-    peer.catch_up();
-    settle(&[&node]);
     assert_eq!(node.network().connections(), 1);
-    time.pass(1);
+    assert!(node.new_block(chain.ids[1]));
     node.network().tick();
     assert!(peer.is_closed());
 }

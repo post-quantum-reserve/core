@@ -35,9 +35,8 @@ impl Sim {
     }
 }
 #[test]
-#[ignore = "review probe that prints figures"]
 fn a_day_offline() {
-    for minutes in [5u64, 15, 25, 35, 65] {
+    for minutes in [5u64, 25, 65, 90, 180] {
         let mut dropped = Vec::new();
         let mut checks = Vec::new();
         for run in 0..20u8 {
@@ -91,11 +90,13 @@ fn a_day_offline() {
                 }
                 let out = s.h.tick(now);
                 s.answer(out);
-                if let Some(id) = s.f.temporary() {
-                    let c = s.h.compare(id, now);
-                    let r = s.f.checked(id, c, now);
-                    if r.keep { s.dropped += 1; }
-                    for p in r.leave { s.close(p); }
+                let check = s.f.temporary().map(|id| (id, s.h.compare(id)));
+                let arrived = s.f.missing().filter(|tip| !s.h.lacks(tip));
+                let r = s.f.checked(check, arrived, now);
+                if let Some(id) = r.keep { s.peers.insert(id, Outbound::Full); }
+                for p in r.leave {
+                    s.dropped += usize::from(s.peers[&p] == Outbound::Full);
+                    s.close(p);
                 }
                 s.t += 1;
             }
