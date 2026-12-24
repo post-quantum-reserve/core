@@ -106,13 +106,13 @@ impl Budgets {
 
 /// Who shares a budget: one IPv4 address, or one IPv6 /64, which one customer usually controls.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-enum Payer {
+pub enum Payer {
     V4([u8; 4]),
     V6([u8; 8]),
 }
 
 impl Payer {
-    fn of(ip: IpAddr) -> Self {
+    pub fn of(ip: IpAddr) -> Self {
         match ip.to_canonical() {
             IpAddr::V4(v4) => Payer::V4(v4.octets()),
             IpAddr::V6(v6) => {
