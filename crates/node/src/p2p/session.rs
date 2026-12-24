@@ -64,7 +64,7 @@ pub enum Received {
 pub enum CannotSend {
     /// Too many requests of this type are outstanding.
     TooManyOutstanding,
-    /// The message is not allowed in this phase or from this side.
+    /// The message is not allowed in this state or from this side.
     NotAllowed,
 }
 
@@ -102,7 +102,13 @@ impl Session {
                 }
                 self.sent_getaddr = true;
             }
-            Message::SetRelay(true) => self.push = Push::On,
+            Message::SetRelay(true) => {
+                // A push of the block asked for could not be told from the answer.
+                if self.owes(Owed::is_compact) {
+                    return Err(CannotSend::NotAllowed);
+                }
+                self.push = Push::On;
+            }
             Message::SetRelay(false) => {
                 if self.push == Push::On {
                     self.push = Push::Until(now + PUSH_GRACE);
@@ -121,6 +127,9 @@ impl Session {
                 self.owed.extend(ids.iter().copied().map(Owed::Block));
             }
             Message::GetBlock(GetBlock::Compact(id)) => {
+                if self.may_push(now) {
+                    return Err(CannotSend::NotAllowed);
+                }
                 self.room(Owed::is_block, 1, MAX_BLOCKS_ASKED)?;
                 self.owed.push_back(Owed::Compact(*id));
             }
@@ -154,20 +163,18 @@ impl Session {
         };
         let max = match kind {
             Kind::Hello | Kind::Feature | Kind::Ready => return Err(Violation::Unexpected),
-            Kind::Headers if !self.owes(Owed::is_headers) => MAX_ANNOUNCEMENT_BYTES,
+            Kind::Headers if !self.owed.front().is_some_and(Owed::is_headers) => {
+                MAX_ANNOUNCEMENT_BYTES
+            }
             _ => kind.max_payload(),
         };
-        let asked = match kind {
-            Kind::Block => self.owes(Owed::is_block),
-            Kind::CmpctBlock => {
-                self.may_push(arrived) || self.owes(|o| matches!(o, Owed::Compact(_)))
-            }
-            Kind::BlockTxn => self.owes(|o| matches!(o, Owed::BlockTxn { .. })),
-            Kind::Tx => self.owes(Owed::is_tx),
-            _ => true,
-        };
-        if !asked {
-            return Err(Violation::Unasked);
+        // New requests join the back, so the front stays the same while the payload arrives.
+        match kind {
+            Kind::Block => self.check_front(Owed::is_block)?,
+            Kind::CmpctBlock if !self.may_push(arrived) => self.check_front(Owed::is_compact)?,
+            Kind::BlockTxn => self.check_front(|o| matches!(o, Owed::BlockTxn { .. }))?,
+            Kind::Tx => self.check_front(Owed::is_tx)?,
+            _ => {}
         }
         header.fits(max)
     }
@@ -338,6 +345,10 @@ impl Owed {
 
     fn is_block(&self) -> bool {
         matches!(self, Owed::Block(_) | Owed::Compact(_))
+    }
+
+    fn is_compact(&self) -> bool {
+        matches!(self, Owed::Compact(_))
     }
 
     fn is_tx(&self) -> bool {

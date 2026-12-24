@@ -73,8 +73,8 @@ fn checksum(type_code: u16, length: u32, payload: &[u8]) -> u32 {
     crc32c(&[&type_code.to_le_bytes(), &length.to_le_bytes(), payload])
 }
 
-/// The whole frame of a message. Fails if the message breaks a rule of its type, so a node
-/// cannot send what a peer would disconnect it for.
+/// The whole frame of a message. Fails if the message breaks a rule of its type. It does
+/// not notice headers that do not follow each other, nor whether the peer asked for the message.
 pub fn encode(message: &Message, magic: [u8; 4]) -> Result<Vec<u8>, Malformed> {
     let payload = message.encode_payload()?;
     let type_code = message.kind().code();

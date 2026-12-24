@@ -156,7 +156,17 @@ fn refused_payloads_stay_within_the_bound() {
     let mut coinbase = vec![0; 10];
     compact_size(&mut coinbase, 513);
     coinbase.extend([1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 7].repeat(513));
+    // More transactions than a list may have, one past a power of two.
+    let mut answer = [1; 32].to_vec();
+    answer.extend(32_769u16.to_le_bytes());
+    answer.extend(SMALLEST.repeat(32_769));
+    let mut compact = block_header();
+    compact.extend([0; 8]);
+    compact.extend([16_385u16.to_le_bytes(), 16_385u16.to_le_bytes()].concat());
+    compact.extend([&[0; 2][..], &SMALLEST].concat().repeat(16_385));
     for (kind, payload) in [
+        (Kind::BlockTxn, answer),
+        (Kind::CmpctBlock, compact),
         (Kind::Tx, cut.clone()),
         (Kind::Tx, coinbase.clone()),
         (Kind::Block, block(&[SMALLEST.to_vec(), cut])),

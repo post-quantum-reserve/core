@@ -259,7 +259,7 @@ The receiver:
 
 A sender answers `getblocktxn` for its last 10 blocks, which it keeps in memory (G26). They include a block that it has pushed and not yet validated. For any other block it sends `notfound` of kind `2`. The limit stops a small request from causing a large disk read.
 
-**Pushing.** `setrelay` with mode `1` asks a peer to push `cmpctblock` for each new block without announcing it first. Mode `0`, the state of a new connection, undoes it, and a push that crosses with it is still accepted for 60 s.
+**Pushing.** `setrelay` with mode `1` asks a peer to push `cmpctblock` for each new block without announcing it first. Mode `0`, the state of a new connection, undoes it, and a push that crosses with it is still accepted for 60 s. While a peer may push, a node sends it no `getblock` with form `1`, and while such a request is outstanding, no `setrelay` with mode `1`. Otherwise a push that crosses with the request could not be told from its answer. It asks with form `0` instead.
 
 The receiver:
 

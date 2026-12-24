@@ -1,8 +1,8 @@
 //! The payloads of the version 1 messages (`docs/p2p-wire.md` §5 to §10).
 //!
-//! [`Message::decode`] and [`Message::encode_payload`] apply the same [`Message::check`], so what
-//! this node sends is what it would accept. The one rule only the decoder checks is that the
-//! headers of one message follow each other, because it needs the hash function.
+//! [`Message::decode`] and [`Message::encode_payload`] apply the same [`Message::check`], so a
+//! payload this node writes is one it would accept. The one rule only the decoder checks is that
+//! the headers of one message follow each other, because it needs the hash function.
 
 use crate::archive::MAX_BLOCK_BYTES;
 use core_types::codec::{
@@ -536,6 +536,7 @@ impl Message {
             Kind::BlockTxn => {
                 let block_id = Wire::read(r)?;
                 let count = usize::from(get_u16(r)?);
+                ensure(count < MAX_BLOCK_TXS, Malformed::Count)?;
                 let mut txs = Vec::new();
                 for _ in 0..count {
                     txs.push(Wire::read(r)?);

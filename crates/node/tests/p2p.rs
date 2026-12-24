@@ -1023,26 +1023,42 @@ fn unknown_types_up_to_their_limit() {
 
 #[test]
 fn frame_lengths_after_the_handshake() {
-    let mut s = session(Side::Opened);
+    let s = session(Side::Opened);
     // An announcement holds 8 headers, an answer 2,000.
     assert_eq!(s.check_frame(&claim(Kind::Headers, 1_158), T0), Ok(()));
     let long = s.check_frame(&claim(Kind::Headers, 1_159), T0);
     assert_eq!(long, Err(Violation::TooLong));
 
-    s.sending(&ask_headers(1), T0).unwrap();
-    s.sending(&full(&ids(1)), T0).unwrap();
-    s.sending(&Message::GetTx(ids(1)), T0).unwrap();
-    s.sending(&Message::SetRelay(true), T0).unwrap();
-    let ask = GetBlockTxn {
-        block_id: id(1),
-        indexes: vec![1],
-    };
-    s.sending(&Message::GetBlockTxn(ask), T0).unwrap();
     for kind in Kind::ALL {
         if matches!(kind, Kind::Hello | Kind::Feature | Kind::Ready) {
             continue;
         }
         let max = kind.max_payload();
+        // The request that makes the largest payload of this type welcome.
+        let request = match kind {
+            Kind::Headers => Some(ask_headers(1)),
+            Kind::Block => Some(full(&ids(1))),
+            Kind::CmpctBlock => Some(Message::GetBlock(GetBlock::Compact(id(1)))),
+            Kind::BlockTxn => Some(Message::GetBlockTxn(GetBlockTxn {
+                block_id: id(1),
+                indexes: vec![1],
+            })),
+            Kind::Tx => Some(Message::GetTx(ids(1))),
+            _ => None,
+        };
+        let mut s = session(Side::Opened);
+        if let Some(request) = request {
+            // Behind another request, its answer is refused by the frame header already.
+            let mut late = session(Side::Opened);
+            late.sending(&Message::Ping(1), T0).unwrap();
+            late.sending(&request, T0).unwrap();
+            let error = match kind {
+                Kind::Headers => Violation::TooLong,
+                _ => Violation::OutOfOrder,
+            };
+            assert_eq!(late.check_frame(&claim(*kind, max), T0), Err(error));
+            s.sending(&request, T0).unwrap();
+        }
         assert_eq!(s.check_frame(&claim(*kind, max), T0), Ok(()), "{kind:?}");
         let over = s.check_frame(&claim(*kind, max + 1), T0);
         assert_eq!(over, Err(Violation::TooLong), "{kind:?}");
@@ -1224,13 +1240,22 @@ fn requested_compact_block() {
     s.sending(&full(&ids(1)), T0).unwrap();
     s.sending(&ask, T0).unwrap();
     assert_eq!(give(&mut s, &answer, T0), Err(Violation::OutOfOrder));
-    // From a selected peer the same bytes are a push, and the request stays open.
-    s.sending(&Message::SetRelay(true), T0).unwrap();
-    assert_eq!(give(&mut s, &answer, T0), Ok(Received::Push));
     let missing = Message::NotFound(NotFound::Blocks(ids(1)));
     assert_eq!(give(&mut s, &missing, T0), Ok(Received::Answer));
     assert_eq!(give(&mut s, &answer, T0), Ok(Received::Answer));
     assert!(s.is_idle());
+    // A push could not be told from the answer, so the two never overlap.
+    let at = |s| Duration::from_secs(s);
+    let refused = Err(CannotSend::NotAllowed);
+    let (on, off) = (Message::SetRelay(true), Message::SetRelay(false));
+    s.sending(&ask, T0).unwrap();
+    assert_eq!(s.sending(&on, T0), refused);
+    assert_eq!(give(&mut s, &answer, T0), Ok(Received::Answer));
+    s.sending(&on, T0).unwrap();
+    assert_eq!(s.sending(&ask, T0), refused);
+    s.sending(&off, T0).unwrap();
+    assert_eq!(s.sending(&ask, at(60)), refused);
+    assert_eq!(s.sending(&ask, at(61)), Ok(()));
     // A request for the full block is not answered by a compact one.
     let mut s = session(Side::Opened);
     s.sending(&full(&[id]), T0).unwrap();
