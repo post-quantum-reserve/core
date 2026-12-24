@@ -968,7 +968,7 @@ fn closing_connections_have_a_limit() {
     }
     std::thread::sleep(A_WHILE);
     let live = network.connections();
-    // G1 and G3 allow 128, and 16 more may be closing (G30).
+    // G1 and G3 allow 128, and 16 more may be closing (G31).
     assert!(live <= 144, "{live} live connections");
 
     // Nobody waits for the blocks any more, so the node reads one part of each, not all 32.

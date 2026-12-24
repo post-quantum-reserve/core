@@ -498,13 +498,13 @@ C23 also acts on an honest peer that downloads from one node at more than 2 MiB 
 | G27 | Addresses remembered as passed on, for 20 h | 100,000, of which at most 1,000 in one address group | Forget the oldest, first within a group that is over its share |
 | G28 | Block bodies on disk that wait for their parent | 1,023 blocks and 2 GiB. They use no memory | Do not request more. G7 already implies it |
 | G29 | Addresses whose budgets are remembered after they disconnect, for 1 h | 20,000 | Forget the oldest |
-| G30 | Inbound connections in any state, closing ones included | 144 | Refuse |
+| G31 | Inbound connections in any state, closing ones included | 144 | Refuse |
 
 The parts of G5 keep peers from blocking each other. A slow peer can hold memory for a payload, for as long as C3 allows, but memory for decoding is held only while the node itself works. If both came from one place, slow payloads could fill it and nothing could be decoded any more. G4 can never be full: each of the 123 connections holds at most one frame, and an unfinished handshake at most 1,024 bytes `[computed]`. Requests are served in the order they came, so small frames cannot keep a full block waiting.
 
-A new inbound peer needs a place in G1 only once its handshake is complete, so an unfinished connection never pushes out a peer. A connection that has lost its place still holds a socket until the node has stopped working for it, for example reading a block from disk. G30 bounds those too. The node MUST also stop reading data for a peer that has gone. Without both, a few addresses that connect, ask for a block and leave used up all file handles of a test node.
+A new inbound peer needs a place in G1 only once its handshake is complete, so an unfinished connection never pushes out a peer. A connection that has lost its place still holds a socket until the node has stopped working for it, for example reading a block from disk. G31 bounds those too. The node MUST also stop reading data for a peer that has gone. Without both, a few addresses that connect, ask for a block and leave used up all file handles of a test node.
 
-**Implemented:** C1 to C10, C12 to C14, C18, C19, C23, C24, G1 to G5, G29 and G30, in [`crates/node/src/p2p`](../crates/node/src/p2p/mod.rs). The other rows belong to sync, relay and the address table. G22 is not checked yet, because most of what it adds up does not exist.
+**Implemented:** C1 to C10, C12 to C14, C18, C19, C23, C24, G1 to G5, G29 and G31, in [`crates/node/src/p2p`](../crates/node/src/p2p/mod.rs). The other rows belong to sync, relay and the address table. G22 is not checked yet, because most of what it adds up does not exist.
 
 G22 leaves room for the other memory rows at the same time: G4, G5, G8, G15, G17, G20 and G26 add up to 180 MiB, and C15, C17 and C19 to about 54 MiB for 123 peers at 32 bytes per ID, before container overhead `[computed]`. C18 adds at most 39 MiB, if every request is a `getblocktxn` of full length, C24 31 MiB `[computed]`, and G29 under 10 MiB (`crates/node/tests/p2p_memory.rs`).
 

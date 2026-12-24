@@ -39,7 +39,7 @@ pub const MAX_HANDSHAKES: usize = 16;
 /// A large answer is read and sent in parts of this size (C19).
 pub const PART_BYTES: usize = 65_536;
 
-/// Inbound connections in any state, those that are closing included (G30). Above it, new ones are
+/// Inbound connections in any state, those that are closing included (G31). Above it, new ones are
 /// refused.
 pub const MAX_INBOUND_LIVE: usize = MAX_INBOUND + 2 * MAX_HANDSHAKES;
 
