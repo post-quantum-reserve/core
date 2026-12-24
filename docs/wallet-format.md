@@ -2,7 +2,7 @@
 
 - **Status:** Draft for Testnet v0 ([#96](https://github.com/post-quantum-reserve/core/issues/96), [#162](https://github.com/post-quantum-reserve/core/issues/162), item T6 of the [testnet work list](./roadmap.md#testnet-work-list)). Pre-launch: no coin exists yet.
 - **Scope:** how a wallet makes keys from one seed, writes addresses and seeds as text, and passes a transaction to a signer. None of this is a consensus rule. Coins stay valid whatever wallet format their owner uses.
-- **Code:** [`crates/wallet`](../crates/wallet) (Rust, program `pqr-wallet`) and [`wallet_reference.py`](../crates/wallet/scripts/wallet_reference.py) (Python). The two share no code. The Python program writes [test vectors](../crates/wallet/tests/fixtures/wallet_vectors.txt). CI checks that the file is what the Python program writes, and that the Rust wallet gives the same keys, addresses, recovery texts and signed transaction.
+- **Code:** [`crates/wallet`](../crates/wallet) (Rust, program `pqr-wallet`), [`crates/wallet-online`](../crates/wallet-online) (program `pqr-wallet-online`, section 7) and [`wallet_reference.py`](../crates/wallet/scripts/wallet_reference.py) (Python). The Python program shares no code with the others. It writes [test vectors](../crates/wallet/tests/fixtures/wallet_vectors.txt). CI checks that the file is what it writes, and that the Rust wallet gives the same keys, addresses, recovery texts and signed transaction.
 
 Integers are little-endian. `‖` joins bytes. The transaction encoding, the domain tags and the signed message come from [wave 2](../rfcs/specs/wave2-tier1-consensus.md) §§2 to 4.
 
@@ -95,7 +95,7 @@ Making 80 keys took about 8 seconds on one core of our cloud test machine.
 
 If a wallet broke this rule, a full search still finds every coin that a signer called change. It tries the indexes 0 to 9,999 on the change branch for both schemes, which would take about half an hour at that speed. A wallet that has used them all needs a new seed.
 
-The search is in [`scan.rs`](../crates/wallet/src/scan.rs). It keeps nothing between two runs, so using a wallet and restoring it are the same. No program uses it yet, because that needs the node's interface for wallets. Until then `pqr-wallet address` prints any index it is asked for.
+The search is in [`scan.rs`](../crates/wallet/src/scan.rs). It keeps nothing between two runs, so using a wallet and restoring it are the same. `pqr-wallet address` prints any index it is asked for, for tests and for signers without a network connection.
 
 ## 6. Payments
 
@@ -104,3 +104,22 @@ A wallet that knows its coins builds a signing request like this ([`pay.rs`](../
 - **Coins.** The largest first, because each input needs a signature of 7,856 bytes, and at most 33. A larger payment would not fit into the 262,144 bytes that nodes pass on to each other ([OPEN-6](./p2p-wire.md)). A mined coin waits for 720 blocks. The rest goes to the first unused change key.
 - **Order of outputs.** Sorted by locking digest, so that the order does not show which one is the change.
 - **`min_spend_height`** is the height of the next block. If a payment could also go into an earlier block, a miner could gain by replacing the tip to take its fee.
+
+## 7. A wallet with a node
+
+`pqr-wallet-online` uses a [node on the same computer](./node-rpc.md). It is a program of its own, so that the signer `pqr-wallet` contains no network code. Both read the same wallet file.
+
+| Command | What it does |
+| --- | --- |
+| `balance` | Says how much can be spent in the next block, how much was mined less than 720 blocks ago, and how much comes with the next block |
+| `receive` | Prints the first receive address that was never used. This keeps the rule of section 5 |
+| `send` | Shows the payment as `pqr-wallet sign` does, asks, signs, writes the transaction to a file and gives it to the node |
+| `submit` | Gives such a file to the node, or says in which block the payment already is |
+
+- **Nothing is stored** but the wallet file. Every command makes the keys and reads the chain from genesis, exactly as a restore does. That is simple and cannot get out of step, but slow: making the keys took about 3 seconds on our test machine with four cores, and longer for each address used. A wallet for daily use needs a store of what it found.
+- **Payments that wait** for the next block count as if they were in it. The wallet does not choose their coins again, and spends their change one block later.
+- **A payment that does not arrive** may be lost, because the node keeps waiting payments in memory only. Submit its file again. A new payment might use other coins, and then both can go through. The node refuses a payment that is already in a block. The wallet then finds it there and reports it as paid.
+- **Fee.** 0 unless `--fee` says otherwise. The node has no fee market yet (item T3).
+- **`--gap`** searches further than 20 unused addresses, for the case at the end of section 5. Then send the coins to the address that `receive` prints, because every search reaches that one.
+
+The wallet believes its node about the chain. It checks that the first block is its own genesis block, that each block follows the one before and that the transactions match the header, but not the proof of work or the signatures. A lying node could show a wrong balance. It could not take coins, because every payment is shown and signed as in section 4.

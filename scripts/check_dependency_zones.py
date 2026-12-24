@@ -6,7 +6,7 @@ Reads the Cargo manifests and `Cargo.lock` with `tomllib` (Python 3.11+) and nev
   - Zone 1 (`crates/core-types`): no dependencies of any kind, no build script, no `[patch]` or
     `[replace]` entry touching it, and `#![forbid(unsafe_code)]` at the top of `src/lib.rs`.
   - Zone 2 (`crates/crypto-diff`, and the node, its interface, the local test network and the
-    wallet if present): every direct dependency must be in `Cargo.lock`, and nothing in the
+    wallets if present): every direct dependency must be in `Cargo.lock`, and nothing in the
     crate's full `Cargo.lock` closure may match the banned AI / MCP / A2A / LLM / evaluator names.
     Prints each crate's number of transitive dependencies.
   - No Cargo config file anywhere in the repository. One can replace sources, or pass
@@ -39,6 +39,7 @@ ZONE2_CRATES = (
     ("crates/node-rpc", "node-rpc", False),
     ("crates/devnet", "devnet", False),
     ("crates/wallet", "wallet", False),
+    ("crates/wallet-online", "wallet-online", False),
 )
 
 DEP_TABLE_KEYS = ("dependencies", "dev-dependencies", "build-dependencies")

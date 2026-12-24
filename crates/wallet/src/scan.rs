@@ -4,9 +4,11 @@
 use crate::keys::{Branch, KeyPath};
 use crate::tagged_sha3;
 use core_types::block::read_block;
-use core_types::codec::{block_id, txid, BaseTx, Block, OutPoint, SchemeId, Spendable, TxOut};
+use core_types::codec::{
+    block_id, txid, BaseTx, Block, OutPoint, SchemeId, Spendable, Transaction, TxOut,
+};
 use core_types::Hash32;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::panic::resume_unwind;
 
@@ -27,15 +29,21 @@ pub struct Coin {
     pub at: OutPoint,
     pub output: Spendable,
     pub path: KeyPath,
-    /// The block that created it.
+    /// The block that created it, or that will if its transaction still waits.
     pub height: u64,
     pub is_coinbase: bool,
 }
 
 impl Coin {
-    /// Whether it can be spent in the block at `height`, which comes after its own.
+    /// Whether it can be spent in the block at `height`. The rules also allow it in its own block,
+    /// but this wallet waits until the coin is in the chain.
     pub fn spendable_at(&self, height: u64) -> bool {
-        !self.is_coinbase || height >= self.height.saturating_add(COINBASE_MATURITY)
+        let wait = if self.is_coinbase {
+            COINBASE_MATURITY
+        } else {
+            1
+        };
+        height >= self.height.saturating_add(wait)
     }
 }
 
@@ -49,7 +57,9 @@ pub struct Found {
     pub unused: Unused,
 }
 
-/// The first index after all used ones, on each branch of each scheme.
+/// The first index after the used ones, on each branch of each scheme. Keys after a hole of [`GAP`]
+/// unused ones do not count here. A coin on such a key takes a search with a larger gap to find, and
+/// the next address must be in reach of every search.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Unused {
     pub shake_receive: u32,
@@ -107,7 +117,9 @@ impl<E: fmt::Debug + fmt::Display> std::error::Error for ScanError<E> {}
 struct Keys<K> {
     gap: u32,
     digest: K,
+    /// The first index after all used ones.
     unused: Unused,
+    used: HashMap<Hash32, KeyPath>,
     paths: HashMap<Hash32, KeyPath>,
 }
 
@@ -127,6 +139,7 @@ impl<K: Fn(&KeyPath) -> Hash32 + Sync> Keys<K> {
             gap,
             digest,
             unused: Unused::default(),
+            used: HashMap::new(),
             paths: HashMap::new(),
         };
         keys.derive(&first);
@@ -151,10 +164,24 @@ impl<K: Fn(&KeyPath) -> Hash32 + Sync> Keys<K> {
         }));
     }
 
+    fn next_unused(self) -> Unused {
+        let mut used: Vec<_> = self.used.into_values().collect();
+        used.sort_by_key(|path| path.index);
+        let mut unused = Unused::default();
+        for path in used {
+            let next = unused.at(path.scheme, path.branch);
+            if path.index < next.saturating_add(GAP) {
+                *next = path.index.saturating_add(1);
+            }
+        }
+        unused
+    }
+
     /// The key that owns `digest`, if it is one of ours. It counts as used from now on, and the
     /// search goes on to `gap` indexes after it.
     fn find(&mut self, digest: &Hash32) -> Option<KeyPath> {
         let path = *self.paths.get(digest)?;
+        self.used.insert(*digest, path);
         let unused = self.unused.at(path.scheme, path.branch);
         if path.index >= *unused {
             let old = *unused;
@@ -169,12 +196,14 @@ impl<K: Fn(&KeyPath) -> Hash32 + Sync> Keys<K> {
 
 /// Reads the active chain of `genesis_id` from `block`, which returns the bytes of the block at a
 /// height, or `None` above the tip. `gap` is [`GAP`] or more, and `digest` gives the locking digest
-/// of each of the wallet's keys.
+/// of each of the wallet's keys. `waiting` are the transactions that wait for the next block, read
+/// before the first call of `block`. They count as a block after the tip.
 pub fn scan<E>(
     genesis_id: &Hash32,
     gap: u32,
     digest: impl Fn(&KeyPath) -> Hash32 + Sync,
     mut block: impl FnMut(u64) -> Result<Option<Vec<u8>>, E>,
+    waiting: &[Transaction],
 ) -> Result<Found, ScanError<E>> {
     // This comes first, because making the keys takes seconds. Genesis pays nobody (§4.2 of the
     // specification), so the search starts after it.
@@ -187,7 +216,7 @@ pub fn scan<E>(
     let mut changes = 0;
     while changes < MAX_CHANGES {
         let known = keys.paths.len();
-        let Some((coins, height)) = pass(genesis_id, &mut keys, &mut block)? else {
+        let Some((coins, height)) = pass(genesis_id, &mut keys, &mut block, waiting)? else {
             changes += 1;
             continue;
         };
@@ -196,7 +225,7 @@ pub fn scan<E>(
             return Ok(Found {
                 coins,
                 height,
-                unused: keys.unused,
+                unused: keys.next_unused(),
             });
         }
     }
@@ -212,8 +241,9 @@ fn pass<E>(
     genesis_id: &Hash32,
     keys: &mut Keys<impl Fn(&KeyPath) -> Hash32 + Sync>,
     block: &mut impl FnMut(u64) -> Result<Option<Vec<u8>>, E>,
+    waiting: &[Transaction],
 ) -> Result<Option<(Vec<Coin>, u64)>, ScanError<E>> {
-    let mut coins = HashMap::new();
+    let mut coins = Coins::default();
     let mut parent = *genesis_id;
     let mut height = 0;
     while let Some(bytes) = block(height + 1).map_err(ScanError::Source)? {
@@ -223,13 +253,36 @@ fn pass<E>(
             return Ok(None);
         }
         parent = block_id(&tagged_sha3, &block.header);
-        for tx in block.txs.as_slice() {
+        coins.apply(keys, height, block.txs.as_slice());
+    }
+    coins.apply(keys, height + 1, waiting);
+    let mut coins: Vec<_> = coins.unspent.into_values().collect();
+    coins.sort_by_key(|coin| (coin.height, coin.at.txid, coin.at.vout));
+    Ok(Some((coins, height)))
+}
+
+#[derive(Default)]
+struct Coins {
+    unspent: HashMap<OutPoint, Coin>,
+    /// Also the spent ones.
+    all: HashSet<OutPoint>,
+}
+
+impl Coins {
+    /// Removes the coins that `txs` spend and adds the wallet's new ones.
+    fn apply(
+        &mut self,
+        keys: &mut Keys<impl Fn(&KeyPath) -> Hash32 + Sync>,
+        height: u64,
+        txs: &[Transaction],
+    ) {
+        for tx in txs {
             let (inputs, outputs, is_coinbase) = match tx.base() {
                 BaseTx::Coinbase(coinbase) => (&[][..], coinbase.outputs(), true),
                 BaseTx::Spend(spend) => (spend.inputs.as_slice(), spend.outputs.as_slice(), false),
             };
             for input in inputs {
-                coins.remove(&input.prevout);
+                self.unspent.remove(&input.prevout);
             }
             for (vout, output) in (0..).zip(outputs) {
                 let TxOut::Spendable(output) = output else {
@@ -242,18 +295,18 @@ fn pass<E>(
                     txid: txid(&tagged_sha3, tx.base()),
                     vout,
                 };
-                let coin = Coin {
-                    at,
-                    output: *output,
-                    path,
-                    height,
-                    is_coinbase,
-                };
-                coins.insert(at, coin);
+                // A waiting transaction can be in a block by now, and its coins spent again.
+                if self.all.insert(at) {
+                    let coin = Coin {
+                        at,
+                        output: *output,
+                        path,
+                        height,
+                        is_coinbase,
+                    };
+                    self.unspent.insert(at, coin);
+                }
             }
         }
     }
-    let mut coins: Vec<_> = coins.into_values().collect();
-    coins.sort_by_key(|coin| (coin.height, coin.at.txid, coin.at.vout));
-    Ok(Some((coins, height)))
 }

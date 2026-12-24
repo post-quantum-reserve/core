@@ -9,6 +9,7 @@ members = [
     "crates/node-rpc",
     "crates/devnet",
     "crates/wallet",
+    "crates/wallet-online",
     "crates/aegis-check",
     "crates/aegis-chain",
     "crates/aegis-qr",

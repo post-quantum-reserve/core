@@ -36,7 +36,7 @@ The [Testnet v0 target](./rfcs/specs/wave2-tier1-consensus.md) pays zero at gene
 - `lean/monetary-invariants`: The abstract lemmas assume valid transitions and spend batches. Ten locked statements cover the Testnet v0 emission schedule. Rust checks its 21 anchors and toy Merkle samples. No differential vectors cover those abstract lemmas.
 - `lean/mersenne31`: Ring laws (no multiplicative inverse theorem) and reduction, including two additional 64-bit reduction results outside the G1 lock.
 - `crates/crypto-diff`: Rust differential tests for SHA-256, SHA3-256 and SHAKE256.
-- `crates/wallet`: Test wallet for Testnet v0 (keys from one seed, addresses, offline signer); formats in `docs/wallet-format.md`.
+- `crates/wallet`, `crates/wallet-online`: Test wallet for Testnet v0 (keys from one seed, addresses, offline signer) and its commands that use a node (balance, payments, restore); described in `docs/wallet-format.md`.
 - `crates/node-rpc`, `crates/devnet`: Interface of a node (block templates, JSON-RPC) and a local test network for miners and wallets, with stand-in spending rules; described in `docs/node-rpc.md`.
 
 ## Imperative Agent Execution Checklist

@@ -123,7 +123,7 @@ Example: at the easiest target, 2^252, a block needs 15 hashes (`floor(2^256 / (
 The local network (regtest) has its own genesis block, prefix (`rpqr`) and addresses. Its target is so easy that a computer finds a block in a few milliseconds. The difficulty rule is the real one, but the genesis block has the time 0 (the year 1970), so the chain always looks late and stays at the easiest target.
 
 ```sh
-cargo build --release -p devnet -p wallet
+cargo build --release -p devnet -p wallet -p wallet-online
 target/release/pqr-devnet run ./devnet-data            # keeps running; port 19332
 
 # In a second terminal:
@@ -131,7 +131,12 @@ genesis=1ce1c3569331b2e18dc02c15bc65163edba6048f3d095e7894cf938d50560ad3
 target/release/pqr-wallet new ./wallet.txt --network regtest --genesis $genesis
 target/release/pqr-wallet address ./wallet.txt         # prints rpqr1...
 target/release/pqr-devnet mine rpqr1... 720            # now the first coin can be spent
+target/release/pqr-wallet-online balance ./wallet.txt
+target/release/pqr-wallet-online send ./wallet.txt rpqr1... 2.5 --out ./payment.txt
+target/release/pqr-devnet mine rpqr1... 1              # puts the payment into a block
 target/release/pqr-devnet call getchaininfo
 ```
+
+The [wallet formats](./wallet-format.md#7-a-wallet-with-a-node) describe the wallet's commands.
 
 There is one node, and no connection to others yet. Deleting the directory starts a new chain. `mine` stops after 10,000 blocks and gives up on a block after 100,000 tries, so it is of no use as a real miner. [`AGENTS.md`](../AGENTS.md) §3 item 5 bans longer proof-of-work runs on hosted computers.
