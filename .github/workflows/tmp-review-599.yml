@@ -1,6 +1,6 @@
 name: Temporary - review experiments for PR 599
 
-# Runs the gate's checks on changed copies of the app. On a throwaway branch. Never merge this file.
+# Reads what CodeQL says about files it could not read. On a throwaway branch. Never merge this file.
 on:
   push:
     branches: ['claude/project-thread-nmhfyu']
@@ -8,58 +8,18 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: tmp-review-599-sarif
+
 jobs:
-  variant:
-    name: variant ${{ matrix.v }}
+  codeql:
+    name: CodeQL notes, offline ${{ matrix.offline }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        v: [base, nsdrop, reflect, openurl]
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: {persist-credentials: false}
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with: {persist-credentials: false, ref: e03941c06886b605d06db1ea21a3a88510258bc6, path: tree}
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
-        with: {distribution: temurin, java-version: '17'}
-      - name: Change the app and build it
-        run: |
-          tmp-review-599/mutate.sh ${{ matrix.v }}
-          tree/aegis/android/build.sh release
-      - name: The gate's candidate and surface steps
-        run: |
-          set -euo pipefail
-          cd tree
-          own=aegis/android/app/build/outputs/apk/release/app-release-unsigned.apk
-          aegis/android/make-candidate.sh "$own" "$(sha256sum "$own" | cut -d' ' -f1)" ../candidate
-          echo "Z unsigned $(sha256sum "$own" | cut -c1-16)"
-          python3 -I "$PWD/scripts/aegis_apk_surface.py" ../candidate/aegis-test.apk 2>&1 | cut -c1-200 | head -20 | sed 's/^/Z surface: /' || true
-          "$ANDROID_HOME/build-tools/35.0.0/aapt2" dump xmltree --file AndroidManifest.xml ../candidate/aegis-test.apk | grep -iE 'backup|extraction' | sed 's/^/Z aapt2: /' || true
-      - name: The gate's MobSF step
-        run: |
-          cd tree
-          aegis/android/mobsf.sh ../candidate/aegis-test.apk ../mobsf.json
-          python3 ../tmp-review-599/mobsf_summary.py ../mobsf.json
-          python3 -I "$PWD/scripts/aegis_release_gate.py" mobsf ../mobsf.json ../candidate/aegis-test.apk ../r.json | cut -c1-200 | sed 's/^/Z gate: /' || true
-      - name: MobSF when its decompiler gives up
-        if: matrix.v == 'base'
-        run: |
-          cd tree
-          sed 's/-e MOBSF_API_KEY=local/-e MOBSF_API_KEY=local -e MOBSF_JADX_TIMEOUT=1/' aegis/android/mobsf.sh > aegis/android/mobsf1.sh; chmod +x aegis/android/mobsf1.sh; grep -c JADX_TIMEOUT aegis/android/mobsf1.sh
-          aegis/android/mobsf1.sh ../candidate/aegis-test.apk ../mobsf1.json
-          echo "Z ---- decompiler stopped after 1 s"
-          python3 ../tmp-review-599/mobsf_summary.py ../mobsf1.json
-          python3 -I "$PWD/scripts/aegis_release_gate.py" mobsf ../mobsf1.json ../candidate/aegis-test.apk ../r1.json | cut -c1-200 | sed 's/^/Z gate: /' || true
-      - name: What Android makes of the backup switch
-        if: matrix.v == 'base' || matrix.v == 'nsdrop'
-        run: tmp-review-599/backup.sh candidate/aegis-test.apk
-
-  codeql-offline:
-    name: CodeQL for Rust without the crate registry
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
+        offline: ['true', 'false']
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: {persist-credentials: false, ref: e03941c06886b605d06db1ea21a3a88510258bc6}
@@ -67,8 +27,21 @@ jobs:
         with: {languages: rust, build-mode: none, queries: security-extended}
       - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         env:
-          CARGO_NET_OFFLINE: 'true'
+          CARGO_NET_OFFLINE: ${{ matrix.offline }}
         with: {category: rust, output: sarif/rust, upload: never}
       - run: |
-          mkdir -p sarif/java; echo '{"runs":[{"results":[]}]}' > sarif/java/java.sarif
-          python3 -I "$PWD/scripts/aegis_release_gate.py" codeql sarif r.json | cut -c1-300 | sed 's/^/Z gate: /' || true
+          python3 - <<'P'
+          import json,glob,collections
+          for f in glob.glob('sarif/rust/*.sarif'):
+              for run in json.load(open(f))['runs']:
+                  c=collections.Counter(); app=collections.Counter()
+                  for inv in run.get('invocations',[]):
+                      print('Z ok',inv.get('executionSuccessful'))
+                      for n in inv.get('toolExecutionNotifications',[]):
+                          i=n.get('descriptor',{}).get('id'); u=[l['physicalLocation']['artifactLocation']['uri'] for l in n.get('locations',[]) if 'physicalLocation' in l]
+                          c[(i,n.get('level'))]+=1
+                          if any('crates/aegis-' in x and '/src/' in x for x in u): app[(i,n.get('level'))]+=1; ex=n
+                  print('Z notes',dict(c)); print('Z in the app',dict(app))
+                  if app: print('Z example',json.dumps(ex)[:700])
+                  print('Z metrics',[(m.get('ruleId'),m.get('value')) for m in run.get('properties',{}).get('metricResults',[])])
+          P
