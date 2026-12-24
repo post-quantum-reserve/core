@@ -133,7 +133,7 @@ IN_APP = re.compile(r"aegis/android/app/src/main/.*|crates/aegis-(check|chain|jn
 
 
 def codeql(files: dict[str, dict]) -> tuple[dict[str, str], list[str]]:
-    findings: dict[str, str] = {}
+    places: dict[str, list[str]] = {}
     other = 0
     tools = set()
     for name, sarif in files.items():
@@ -143,13 +143,15 @@ def codeql(files: dict[str, dict]) -> tuple[dict[str, str], list[str]]:
                 uri = r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
                 line = r["locations"][0]["physicalLocation"].get("region", {}).get("startLine", 0)
                 if IN_APP.fullmatch(uri):
-                    key = f"{r['ruleId']} {uri}"
-                    findings[key] = f"{findings[key]}; line {line}" if key in findings else f"{r['message']['text']} (line {line})"
+                    message = r["message"]["text"].splitlines()[0]
+                    places.setdefault(f"{r['ruleId']} {uri}", []).append(f"{message} (line {line})")
                 else:
                     other += 1
     for want in ("java", "rust"):
         if not any(want in t for t in tools):
             raise Bad(f"no CodeQL result for {want}")
+    # The number is part of the name, so one more finding of an accepted kind in the same file is a new finding.
+    findings = {f"{key} x{len(at)}": "; ".join(at) for key, at in places.items()}
     return findings, [f"{other} result(s) outside the app's code, not counted here."] if other else []
 
 

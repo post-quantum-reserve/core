@@ -14,5 +14,15 @@
       "reason": "Applies to C library calls such as strcpy. The library is Rust and calls none."
     }
   },
-  "codeql": {}
+  "codeql": {
+    "java/android/insecure-local-key-gen aegis/android/app/src/main/java/org/continuon/aegis/Vault.kt x1": {
+      "reason": "By design. This key only encrypts the stored state, which the payment reminders must read while the phone is unattended, so it cannot ask for a fingerprint. Changing the payees or settings needs a separate key that does require the fingerprint or PIN for every use (configKey)."
+    },
+    "java/improper-intent-verification aegis/android/app/src/main/java/org/continuon/aegis/Reminders.kt x1": {
+      "reason": "False alarm. HoldReceiver is not exported, so other apps cannot reach it, and onReceive acts only on the actions its when statement names."
+    },
+    "rust/hard-coded-cryptographic-value crates/aegis-check/src/signed.rs x2": {
+      "reason": "False alarm. Both are zero-filled buffers that are overwritten with bytes from the signature being checked. No nonce is made here."
+    }
+  }
 }

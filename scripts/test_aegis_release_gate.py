@@ -197,7 +197,10 @@ class Scanners(unittest.TestCase):
                 {"physicalLocation": {"artifactLocation": {"uri": u}, "region": {"startLine": 3}}}]} for u in uris]}]}
         app = "crates/aegis-check/src/tx.rs"
         found, notes = gate.codeql({"java-kotlin/java.sarif": sarif(), "rust/rust.sarif": sarif(app, "crates/node/src/x.rs", "crates/aegis-check/tests/t.rs")})
-        self.assertEqual(list(found), [f"r {app}"])
+        self.assertEqual(list(found), [f"r {app} x1"])
+        # A second finding of the same kind in the same file is not covered by an acceptance of the first.
+        twice, _ = gate.codeql({"java": sarif(), "rust": sarif(app, app)})
+        self.assertEqual(list(twice), [f"r {app} x2"])
         self.assertIn("2 result(s)", notes[0])
         with self.assertRaises(gate.Bad):
             gate.codeql({"rust/rust.sarif": sarif()})

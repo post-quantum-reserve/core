@@ -1,7 +1,17 @@
 # What the release APK can reach. Written by scripts/aegis_apk_surface.py --bless; review every change.
 file AndroidManifest.xml
+file META-INF/com/android/build/gradle/app-metadata.properties
+file kotlin-tooling-metadata.json
+file kotlin/annotation/annotation.kotlin_builtins
+file kotlin/collections/collections.kotlin_builtins
+file kotlin/coroutines/coroutines.kotlin_builtins
+file kotlin/internal/internal.kotlin_builtins
+file kotlin/kotlin.kotlin_builtins
+file kotlin/ranges/ranges.kotlin_builtins
+file kotlin/reflect/reflect.kotlin_builtins
+file lib/arm64-v8a/libaegis_jni.so
 file lib/x86_64/libaegis_jni.so
-file res/xml/data_extraction_rules.xml
+file res/4j.xml
 file resources.arsc
 manifest manifest compileSdkVersion=35 compileSdkVersionCodename="15" package="org.continuon.aegis" platformBuildVersionCode=35 platformBuildVersionName=15
 manifest manifest/uses-sdk minSdkVersion=30 targetSdkVersion=35
@@ -11,7 +21,8 @@ manifest manifest/uses-permission name="android.permission.USE_BIOMETRIC"
 manifest manifest/uses-permission name="android.permission.POST_NOTIFICATIONS"
 manifest manifest/uses-permission name="android.permission.RECEIVE_BOOT_COMPLETED"
 manifest manifest/uses-feature name="android.hardware.camera.any" required=true
-manifest manifest/application theme=@0x01030238 label="Aegis" icon=@0x01080093 allowBackup=false fullBackupContent=false dataExtractionRules=@0x7f010000
+manifest manifest/uses-feature name="android.hardware.usb.host" required=false
+manifest manifest/application theme=@0x01030238 label="Aegis" icon=@0x01080093 allowBackup=false extractNativeLibs=false fullBackupContent=false dataExtractionRules=@0x7f010000
 manifest manifest/application/activity name="org.continuon.aegis.MainActivity" exported=true launchMode=2
 manifest manifest/application/activity/intent-filter
 manifest manifest/application/activity/intent-filter/action name="android.intent.action.MAIN"
@@ -20,19 +31,19 @@ manifest manifest/application/receiver name="org.continuon.aegis.HoldReceiver" e
 manifest manifest/application/receiver/intent-filter
 manifest manifest/application/receiver/intent-filter/action name="android.intent.action.BOOT_COMPLETED"
 manifest manifest/application/receiver/intent-filter/action name="android.intent.action.MY_PACKAGE_REPLACED"
-res/xml/data_extraction_rules.xml data-extraction-rules
-res/xml/data_extraction_rules.xml data-extraction-rules/cloud-backup
-res/xml/data_extraction_rules.xml data-extraction-rules/cloud-backup/exclude domain="root"
-res/xml/data_extraction_rules.xml data-extraction-rules/cloud-backup/exclude domain="file"
-res/xml/data_extraction_rules.xml data-extraction-rules/cloud-backup/exclude domain="database"
-res/xml/data_extraction_rules.xml data-extraction-rules/cloud-backup/exclude domain="sharedpref"
-res/xml/data_extraction_rules.xml data-extraction-rules/cloud-backup/exclude domain="external"
-res/xml/data_extraction_rules.xml data-extraction-rules/device-transfer
-res/xml/data_extraction_rules.xml data-extraction-rules/device-transfer/exclude domain="root"
-res/xml/data_extraction_rules.xml data-extraction-rules/device-transfer/exclude domain="file"
-res/xml/data_extraction_rules.xml data-extraction-rules/device-transfer/exclude domain="database"
-res/xml/data_extraction_rules.xml data-extraction-rules/device-transfer/exclude domain="sharedpref"
-res/xml/data_extraction_rules.xml data-extraction-rules/device-transfer/exclude domain="external"
+res/4j.xml data-extraction-rules
+res/4j.xml data-extraction-rules/cloud-backup
+res/4j.xml data-extraction-rules/cloud-backup/exclude domain="root"
+res/4j.xml data-extraction-rules/cloud-backup/exclude domain="file"
+res/4j.xml data-extraction-rules/cloud-backup/exclude domain="database"
+res/4j.xml data-extraction-rules/cloud-backup/exclude domain="sharedpref"
+res/4j.xml data-extraction-rules/cloud-backup/exclude domain="external"
+res/4j.xml data-extraction-rules/device-transfer
+res/4j.xml data-extraction-rules/device-transfer/exclude domain="root"
+res/4j.xml data-extraction-rules/device-transfer/exclude domain="file"
+res/4j.xml data-extraction-rules/device-transfer/exclude domain="database"
+res/4j.xml data-extraction-rules/device-transfer/exclude domain="sharedpref"
+res/4j.xml data-extraction-rules/device-transfer/exclude domain="external"
 class android.app.Activity
 class android.app.AlarmManager
 class android.app.AlertDialog
@@ -305,58 +316,97 @@ package kotlin.time
 package kotlin.time.jdk8
 package kotlin.uuid
 package org.continuon.aegis
-native lib/x86_64/libaegis_jni.so _ITM_deregisterTMCloneTable
-native lib/x86_64/libaegis_jni.so _ITM_registerTMCloneTable
-native lib/x86_64/libaegis_jni.so _Unwind_Backtrace
-native lib/x86_64/libaegis_jni.so _Unwind_DeleteException
-native lib/x86_64/libaegis_jni.so _Unwind_GetDataRelBase
-native lib/x86_64/libaegis_jni.so _Unwind_GetIP
-native lib/x86_64/libaegis_jni.so _Unwind_GetIPInfo
-native lib/x86_64/libaegis_jni.so _Unwind_GetLanguageSpecificData
-native lib/x86_64/libaegis_jni.so _Unwind_GetRegionStart
-native lib/x86_64/libaegis_jni.so _Unwind_GetTextRelBase
-native lib/x86_64/libaegis_jni.so _Unwind_RaiseException
-native lib/x86_64/libaegis_jni.so _Unwind_Resume
-native lib/x86_64/libaegis_jni.so _Unwind_SetGR
-native lib/x86_64/libaegis_jni.so _Unwind_SetIP
+package org.intellij.lang
+package org.jetbrains.annotations
+native lib/arm64-v8a/libaegis_jni.so __cxa_atexit
+native lib/arm64-v8a/libaegis_jni.so __cxa_finalize
+native lib/arm64-v8a/libaegis_jni.so __errno
+native lib/arm64-v8a/libaegis_jni.so __register_atfork
+native lib/arm64-v8a/libaegis_jni.so __sF
+native lib/arm64-v8a/libaegis_jni.so abort
+native lib/arm64-v8a/libaegis_jni.so calloc
+native lib/arm64-v8a/libaegis_jni.so close
+native lib/arm64-v8a/libaegis_jni.so dl_iterate_phdr
+native lib/arm64-v8a/libaegis_jni.so fflush
+native lib/arm64-v8a/libaegis_jni.so fprintf
+native lib/arm64-v8a/libaegis_jni.so free
+native lib/arm64-v8a/libaegis_jni.so fstat
+native lib/arm64-v8a/libaegis_jni.so fwrite
+native lib/arm64-v8a/libaegis_jni.so getcwd
+native lib/arm64-v8a/libaegis_jni.so getenv
+native lib/arm64-v8a/libaegis_jni.so getpid
+native lib/arm64-v8a/libaegis_jni.so gettid
+native lib/arm64-v8a/libaegis_jni.so library:libc.so
+native lib/arm64-v8a/libaegis_jni.so library:libdl.so
+native lib/arm64-v8a/libaegis_jni.so lseek64
+native lib/arm64-v8a/libaegis_jni.so malloc
+native lib/arm64-v8a/libaegis_jni.so memcmp
+native lib/arm64-v8a/libaegis_jni.so memcpy
+native lib/arm64-v8a/libaegis_jni.so memmove
+native lib/arm64-v8a/libaegis_jni.so memset
+native lib/arm64-v8a/libaegis_jni.so mmap
+native lib/arm64-v8a/libaegis_jni.so munmap
+native lib/arm64-v8a/libaegis_jni.so open
+native lib/arm64-v8a/libaegis_jni.so posix_memalign
+native lib/arm64-v8a/libaegis_jni.so pthread_getspecific
+native lib/arm64-v8a/libaegis_jni.so pthread_key_create
+native lib/arm64-v8a/libaegis_jni.so pthread_key_delete
+native lib/arm64-v8a/libaegis_jni.so pthread_rwlock_rdlock
+native lib/arm64-v8a/libaegis_jni.so pthread_rwlock_unlock
+native lib/arm64-v8a/libaegis_jni.so pthread_rwlock_wrlock
+native lib/arm64-v8a/libaegis_jni.so pthread_setspecific
+native lib/arm64-v8a/libaegis_jni.so read
+native lib/arm64-v8a/libaegis_jni.so readlink
+native lib/arm64-v8a/libaegis_jni.so realloc
+native lib/arm64-v8a/libaegis_jni.so realpath
+native lib/arm64-v8a/libaegis_jni.so stat
+native lib/arm64-v8a/libaegis_jni.so strerror_r
+native lib/arm64-v8a/libaegis_jni.so strlen
+native lib/arm64-v8a/libaegis_jni.so syscall
+native lib/arm64-v8a/libaegis_jni.so write
+native lib/arm64-v8a/libaegis_jni.so writev
+native lib/x86_64/libaegis_jni.so __cxa_atexit
 native lib/x86_64/libaegis_jni.so __cxa_finalize
-native lib/x86_64/libaegis_jni.so __cxa_thread_atexit_impl
-native lib/x86_64/libaegis_jni.so __errno_location
-native lib/x86_64/libaegis_jni.so __gmon_start__
-native lib/x86_64/libaegis_jni.so __tls_get_addr
-native lib/x86_64/libaegis_jni.so __xpg_strerror_r
+native lib/x86_64/libaegis_jni.so __errno
+native lib/x86_64/libaegis_jni.so __register_atfork
+native lib/x86_64/libaegis_jni.so __sF
 native lib/x86_64/libaegis_jni.so abort
-native lib/x86_64/libaegis_jni.so bcmp
 native lib/x86_64/libaegis_jni.so calloc
 native lib/x86_64/libaegis_jni.so close
 native lib/x86_64/libaegis_jni.so dl_iterate_phdr
+native lib/x86_64/libaegis_jni.so fflush
+native lib/x86_64/libaegis_jni.so fprintf
 native lib/x86_64/libaegis_jni.so free
-native lib/x86_64/libaegis_jni.so fstat64
+native lib/x86_64/libaegis_jni.so fstat
+native lib/x86_64/libaegis_jni.so fwrite
 native lib/x86_64/libaegis_jni.so getcwd
 native lib/x86_64/libaegis_jni.so getenv
 native lib/x86_64/libaegis_jni.so gettid
-native lib/x86_64/libaegis_jni.so library:ld-linux-x86-64.so.2
-native lib/x86_64/libaegis_jni.so library:libc.so.6
-native lib/x86_64/libaegis_jni.so library:libgcc_s.so.1
+native lib/x86_64/libaegis_jni.so library:libc.so
+native lib/x86_64/libaegis_jni.so library:libdl.so
 native lib/x86_64/libaegis_jni.so lseek64
 native lib/x86_64/libaegis_jni.so malloc
 native lib/x86_64/libaegis_jni.so memcmp
 native lib/x86_64/libaegis_jni.so memcpy
 native lib/x86_64/libaegis_jni.so memmove
 native lib/x86_64/libaegis_jni.so memset
-native lib/x86_64/libaegis_jni.so mmap64
+native lib/x86_64/libaegis_jni.so mmap
 native lib/x86_64/libaegis_jni.so munmap
-native lib/x86_64/libaegis_jni.so open64
+native lib/x86_64/libaegis_jni.so open
 native lib/x86_64/libaegis_jni.so posix_memalign
+native lib/x86_64/libaegis_jni.so pthread_getspecific
 native lib/x86_64/libaegis_jni.so pthread_key_create
 native lib/x86_64/libaegis_jni.so pthread_key_delete
+native lib/x86_64/libaegis_jni.so pthread_rwlock_rdlock
+native lib/x86_64/libaegis_jni.so pthread_rwlock_unlock
+native lib/x86_64/libaegis_jni.so pthread_rwlock_wrlock
 native lib/x86_64/libaegis_jni.so pthread_setspecific
 native lib/x86_64/libaegis_jni.so read
 native lib/x86_64/libaegis_jni.so readlink
 native lib/x86_64/libaegis_jni.so realloc
 native lib/x86_64/libaegis_jni.so realpath
-native lib/x86_64/libaegis_jni.so stat64
-native lib/x86_64/libaegis_jni.so statx
+native lib/x86_64/libaegis_jni.so stat
+native lib/x86_64/libaegis_jni.so strerror_r
 native lib/x86_64/libaegis_jni.so strlen
 native lib/x86_64/libaegis_jni.so syscall
 native lib/x86_64/libaegis_jni.so write
