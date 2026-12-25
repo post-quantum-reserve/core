@@ -58,10 +58,10 @@ impl NextBlock<'_> {
     }
 
     /// Like [`add`](NextBlock::add), but does not check the signatures. Nothing may be kept or put
-    /// into a block on this answer alone: `add` must also have accepted the transaction, with the
-    /// same witnesses, on any tip. A signature that was valid once stays valid, because its message
-    /// depends only on the network, the transaction and the outputs that it spends, and the IDs of
-    /// those outputs fix them.
+    /// into a block on this answer alone: `add`, or a block that was in the active chain, must also
+    /// have shown that the same witnesses are valid, on any tip. A signature that was valid once
+    /// stays valid, because its message depends only on the network, the transaction and the outputs
+    /// that it spends, and the IDs of those outputs fix them.
     ///
     /// [`ChainStore::check_template`] and [`ChainStore::add_block`] still check every signature.
     pub fn add_unsigned(&mut self, tx: &Transaction) -> Result<Option<u64>, StoreError> {

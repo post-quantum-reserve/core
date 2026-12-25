@@ -14,7 +14,7 @@
 //!
 //! The hash and signature functions are arguments, as in the modules above.
 //!
-//! Status: prototype. `verification/rules-aeneas` proves these answers for every input. No live
+//! Status: prototype. The proofs of these answers for every input are not merged yet (#80). No live
 //! node may use this module until its rules pass `ARCHITECTURE.md` section 8(a).
 
 // The Lean translation has no model for `?` on an `Option` or for `Result::ok`.

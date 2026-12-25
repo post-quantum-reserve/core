@@ -314,6 +314,37 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
         }
     }
 
+    /// The length of the archived block with this ID, on any branch. Its record is checked now, so
+    /// that [`ChainStore::read_part`] can read it in parts.
+    pub fn block_size(&self, id: &Hash32) -> Result<Option<u32>, StoreError> {
+        let Some(&node) = self.by_id.get(id) else {
+            return Ok(None);
+        };
+        let record = self.archive.read(self.nodes[node].entry.at)?;
+        let record = record.ok_or(StoreError::IndexCorrupt("a block is not in the archive"))?;
+        // The archive stores no block longer than `MAX_BLOCK_BYTES`.
+        Ok(Some(record.block.len() as u32))
+    }
+
+    /// Fills `part` with the bytes of an archived block from `offset` on. Ask for its
+    /// [`ChainStore::block_size`] first.
+    pub fn read_part(&self, id: &Hash32, offset: u64, part: &mut [u8]) -> Result<(), StoreError> {
+        let node = self.by_id.get(id);
+        let &node = node.ok_or(StoreError::IndexCorrupt("no block with this ID"))?;
+        let start = self.nodes[node].entry.at;
+        self.archive.read_part(start, offset, part)
+    }
+
+    /// The earliest block known to be invalid among this archived one and its ancestors.
+    pub fn first_invalid(&self, id: &Hash32) -> Option<Hash32> {
+        let &node = self.by_id.get(id)?;
+        // Descendants of an invalid block are invalid too, so the first one ends the chain of them.
+        let parent_of = |&node: &usize| Some(self.nodes[node].parent);
+        let invalid = std::iter::successors(Some(node), parent_of)
+            .take_while(|&node| self.nodes[node].invalid);
+        invalid.last().map(|node| self.nodes[node].entry.id)
+    }
+
     /// Stores a block and follows the best chain, which may now be another one.
     ///
     /// The block is durable once this returns `Active` or `SideBranch`. After an error it may be

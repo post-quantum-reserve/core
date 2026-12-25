@@ -19,12 +19,17 @@
 //!   and no clock.
 //! - [`headers`] and [`sync`]: the stored headers, and how they are fetched. They use no socket and
 //!   no clock either.
+//! - [`blocks`]: which blocks to request, from whom and when. It uses no socket, file or clock.
+//! - [`storage`]: the block store as the peers see it, and the disk for blocks without a parent.
+//! - [`served`]: how much inbound peers get in a day.
 //! - [`peers`]: the types that all sides share.
-//! - [`service`]: joins the connections with the choice of peers and header sync.
+//! - [`service`]: joins the connections with the choice of peers, header sync and block sync.
 //!
-//! Implemented limits of document §11: C1 to C14, C18 to C20, C22 to C24, G1 to G5, G11 to G13,
-//! G20, G21, G24, G27 and G29 to G31. The others belong to block sync and relay.
+//! Implemented limits of document §11: C1 to C14, C18 to C20, C22 to C24, G1 to G7, G9,
+//! G11 to G14, G20, G21, G24, G25 and G27 to G31. The others belong to the relay of compact blocks
+//! and transactions.
 
+pub mod blocks;
 pub mod budget;
 pub mod connection;
 pub mod finder;
@@ -35,8 +40,10 @@ pub mod memory;
 pub mod message;
 pub mod network;
 pub mod peers;
+pub mod served;
 pub mod service;
 pub mod session;
+pub mod storage;
 pub mod sync;
 pub mod table;
 

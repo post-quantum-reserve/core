@@ -1,5 +1,5 @@
-//! Testnet v0 node prototype (#86). So far it holds four parts, and the last two are not connected
-//! to the others yet:
+//! Testnet v0 node prototype (#86). So far it holds four parts, and the third is not connected to
+//! the others yet:
 //!
 //! - block storage: the append-only [`archive`] that is the lasting copy of every block, the
 //!   disposable [`index`] of unspent outputs, and the [`chain`] store that keeps the two in step;
@@ -7,7 +7,8 @@
 //!   store through [`chain::ChainRules`]. With them, [`template`] checks a block before it is mined;
 //! - the peer-to-peer protocol, in [`p2p`]: a node finds and keeps peers and syncs headers, but
 //!   no blocks yet;
-//! - the order of waiting transactions by what they pay, in [`pool`].
+//! - the transactions that wait for a block: [`pool`] orders them by what they pay, and [`mempool`]
+//!   checks them and follows the chain.
 //!
 //! Status: Rust-only prototype. No live node may use [`rules`] or [`spending`] before their rules
 //! pass `ARCHITECTURE.md` §8. Blocks are opaque bytes to the storage. The messages decode them with
@@ -20,6 +21,7 @@ pub mod crc32c;
 pub mod error;
 pub mod fs;
 pub mod index;
+pub mod mempool;
 pub mod p2p;
 pub mod pool;
 pub mod redb_index;
