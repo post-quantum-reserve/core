@@ -42,8 +42,9 @@ pub const RETRY_AFTER: Duration = Duration::from_secs(16 * 60);
 /// Whoever had the last connection closed must not know when to do it again.
 pub const RETRY_WITHIN: Duration = Duration::from_secs(16 * 60);
 /// Time until the next attempt if nobody answered and no other outbound peer is connected. Then this
-/// node's own line may be down, for example when it starts before its network does. This must be
-/// shorter than [`super::sync::ALONE_FOR`], when the node stops waiting for its own peers.
+/// node's own line may be down, for example when it starts before its network does. On a private
+/// network the same after the only outbound peer has left. This must be shorter than
+/// [`super::sync::ALONE_FOR`], when the node stops waiting for its own peers.
 pub const RETRY_ALONE: Duration = Duration::from_secs(60);
 /// Shortest time between the end of one temporary connection and the start of the next.
 pub const CHECK_AFTER: Duration = Duration::from_secs(10 * 60);
@@ -109,8 +110,8 @@ pub struct Config {
     pub seeds: Vec<Seed>,
     /// The address and services to announce, if others can reach this node.
     pub own: Option<(SocketAddr, u64)>,
-    /// A network of private addresses, for tests. Any address is accepted and two outbound peers
-    /// may share an address group.
+    /// A network of private addresses, for tests. Any address is accepted, two outbound peers may
+    /// share an address group, and a node that loses its only one tries it again soon.
     pub private: bool,
 }
 
@@ -372,7 +373,10 @@ impl Finder {
             }
         }
         let no_blocks = now.mono >= self.no_block_at || now.mono < self.alert_until;
+        // Without a lasting peer there is nothing to compare, and the check would only use up an
+        // address that the node needs for one.
         if (no_blocks || !self.first_sync && now.mono >= self.check_at)
+            && !self.is_alone()
             && self.open(Outbound::Temporary) < MAX_TEMPORARY
             && self
                 .last_check
@@ -571,7 +575,14 @@ impl Finder {
             return;
         };
         conn.no_line = is_alone || conn.was_alone;
-        if let Some(tried) = self.tried.get_mut(&conn.addr).filter(|_| conn.no_line) {
+        if conn.no_line {
+            let addr = conn.addr;
+            self.retry_soon(&addr);
+        }
+    }
+
+    fn retry_soon(&mut self, addr: &SocketAddr) {
+        if let Some(tried) = self.tried.get_mut(addr) {
             tried.again = tried.last + RETRY_ALONE;
         }
     }
@@ -587,6 +598,11 @@ impl Finder {
         if conn.ready {
             if conn.kind.is_some() && !conn.is_secret() {
                 self.table.seen(&conn.addr, conn.services, now.unix);
+            }
+            // On a public network somebody may have pushed this node out, so it does not come back
+            // at a time that they can foresee.
+            if self.config.private && self.is_alone() {
+                self.retry_soon(&conn.addr);
             }
         } else if !conn.no_line && !self.is_alone() {
             self.table.failed(&conn.addr, now.unix);
