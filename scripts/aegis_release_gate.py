@@ -10,8 +10,8 @@ The first three turn one scanner's output into a result: every finding that
 counts must be named, with a reason, in aegis/android/accepted-findings.json,
 or the check fails. An entry with an `until` date stops counting on that day.
 A scanner that stopped part-way finds nothing and looks clean, so each must
-also show that it looked: both flaw databases, MobSF's summary of the
-decompiled code, and CodeQL's list of the files it read.
+also show that it looked: both flaw databases, MobSF's own log without an
+error, and CodeQL's list of the files it read.
 
 `report` writes report.md and report.json for one APK. It passes only if every
 check in CHECKS has a result, each passed, and each that looked at an APK
@@ -25,6 +25,7 @@ import hashlib
 import json
 import re
 import sys
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -106,7 +107,8 @@ def osv(scan: dict, crates: set[str], shipped: set[str]) -> tuple[dict[str, str]
     return findings, notes, len(seen)
 
 
-def mobsf(scan: dict, sha256: str) -> dict[str, str]:
+def mobsf(scan: dict, sha256: str, libraries: set[str]) -> dict[str, str]:
+    """Serious findings. `libraries` are the native libraries in the APK, each of which MobSF must have read."""
     if scan.get("sha256") != sha256:
         raise Bad("the MobSF report is not about this APK")
     out: dict[str, str] = {}
@@ -120,19 +122,22 @@ def mobsf(scan: dict, sha256: str) -> dict[str, str]:
     for f in scan["network_security"]["network_findings"]:
         if f["severity"] in serious:
             out[f"network {f['description']}"] = str(f["scope"])
-    # Both stay empty when the decompiler gives up.
-    if not scan["code_analysis"].get("summary") or not scan.get("android_api"):
+    # A step that gave up part-way says so only here; what it found until then looks like a whole scan.
+    logs = scan.get("logs")
+    if not logs or (bad := [x["status"] for x in logs if x["exception"]]):
+        raise Bad(f"MobSF did not finish: {', '.join(bad) if logs else 'it kept no log'}")
+    # All stay empty when the decompiler reads nothing. The app opens its one connection in Kotlin.
+    if not scan["code_analysis"].get("summary") or not scan.get("android_api", {}).get("api_tcp"):
         raise Bad("MobSF did not read the app's code")
     for rule, f in scan["code_analysis"]["findings"].items():
         if f["metadata"]["severity"] in serious:
-            out[f"code {rule}"] = f"{f['metadata']['description']} ({', '.join(sorted(f['files']))})"
-    libraries = scan["binary_analysis"]
-    if not libraries:
+            out[f"code {rule} x{len(f['files'])}"] = f"{f['metadata']['description']} ({', '.join(sorted(f['files']))})"
+    if not libraries or libraries != {lib["name"] for lib in scan["binary_analysis"]}:
         raise Bad("MobSF did not read the native libraries")
-    for lib in libraries:
+    for lib in scan["binary_analysis"]:
         for name, f in lib.items():
             if isinstance(f, dict) and f["severity"] in serious:
-                out[f"binary {name} {lib['name'].rsplit('/', 1)[-1]}"] = f["description"]
+                out[f"binary {name} {lib['name']}"] = f["description"]
     for t in scan["trackers"]["trackers"]:
         out[f"tracker {t['name']}"] = "a known tracking library"
     for d in scan["domains"]:
@@ -145,13 +150,39 @@ def mobsf(scan: dict, sha256: str) -> dict[str, str]:
 
 
 # CodeQL reads the whole repository; only the app's own code counts here.
-IN_APP = re.compile(r"aegis/android/app/src/main/.*|crates/aegis-(check|chain|jni|qr|report|trezor)/src/.*")
+def own_crates(top: str = "crates/aegis-jni") -> set[str]:
+    """The folders of the repository's own crates that go into the native library."""
+    out, todo = set(), [ROOT / top]
+    while todo:
+        folder = todo.pop().resolve()
+        if (name := folder.relative_to(ROOT).as_posix()) in out:
+            continue
+        out.add(name)
+        manifest = tomllib.loads((folder / "Cargo.toml").read_text())
+        for part in (manifest, *manifest.get("target", {}).values()):
+            for entry in (*part.get("dependencies", {}).values(), *part.get("build-dependencies", {}).values()):
+                if isinstance(entry, dict) and entry.get("workspace"):
+                    raise Bad(f"{name} takes a dependency from the workspace table, which this does not read")
+                if isinstance(entry, dict) and "path" in entry:
+                    todo.append(folder / entry["path"])
+    return out
+
+
+# Debug and test code is not in the release.
+IN_APP = re.compile(r"aegis/android/app/src/(?!debug/|test/|androidTest/)[^/]+/.*|(" + "|".join(map(re.escape, sorted(own_crates()))) + r")/(src/.*|build\.rs)")
 
 
 def app_sources() -> set[str]:
-    out = {p.relative_to(ROOT).as_posix() for top in ("aegis/android/app/src/main", "crates") for p in (ROOT / top).rglob("*")
+    out = {p.relative_to(ROOT).as_posix() for top in ("aegis/android/app/src", "crates") for p in (ROOT / top).rglob("*")
            if p.suffix in (".kt", ".java", ".rs")}
     return {u for u in out if IN_APP.fullmatch(u)}
+
+
+def source_line(uri: str, line: int) -> str:
+    try:
+        return " ".join((ROOT / uri).read_text().splitlines()[line - 1].split())
+    except (OSError, IndexError):
+        raise Bad(f"CodeQL names line {line} of {uri}, which is not there") from None
 
 
 def codeql(files: dict[str, dict], sources: set[str]) -> tuple[dict[str, str], list[str]]:
@@ -176,7 +207,7 @@ def codeql(files: dict[str, dict], sources: set[str]) -> tuple[dict[str, str], l
                 line = r["locations"][0]["physicalLocation"].get("region", {}).get("startLine", 0)
                 if IN_APP.fullmatch(uri):
                     message = r["message"]["text"].splitlines()[0]
-                    places.setdefault(f"{r['ruleId']} {uri}", []).append(f"{message} (line {line})")
+                    places.setdefault((f"{r['ruleId']} {uri}", source_line(uri, line)), []).append(f"{message} (line {line})")
                 else:
                     other += 1
     for want in ("java", "rust"):
@@ -184,8 +215,8 @@ def codeql(files: dict[str, dict], sources: set[str]) -> tuple[dict[str, str], l
             raise Bad(f"no CodeQL result for {want}")
     if missed := sorted(sources - read | sources & partly):
         raise Bad(f"CodeQL did not fully read {len(missed)} of the app's {len(sources)} files: {', '.join(missed[:10])}")
-    # The number is part of the name, so one more finding of an accepted kind in the same file is a new finding.
-    findings = {f"{key} x{len(at)}": "; ".join(at) for key, at in places.items()}
+    # The name holds the line of code and how often it was found, so an acceptance covers no other place in the file.
+    findings = {f"{key} x{len(at)}: {code}": "; ".join(at) for (key, code), at in places.items()}
     return findings, [f"{other} result(s) outside the app's code, not counted here."] if other else []
 
 
@@ -273,7 +304,8 @@ def main(argv: list[str]) -> int:
                 r["notes"] += notes
             case ["mobsf", scan, apk, out]:
                 sha = sha256(Path(apk))
-                r = result("mobsf", mobsf(json.loads(Path(scan).read_text()), sha), accepted("mobsf"), today.date(), apk_sha256=sha)
+                native = {n for n in zipfile.ZipFile(apk).namelist() if n.endswith(".so")}
+                r = result("mobsf", mobsf(json.loads(Path(scan).read_text()), sha, native), accepted("mobsf"), today.date(), apk_sha256=sha)
             case ["codeql", folder, out]:
                 files = {str(p.relative_to(folder)): json.loads(p.read_text()) for p in Path(folder).rglob("*.sarif")}
                 found, notes = codeql(files, app_sources())

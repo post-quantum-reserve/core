@@ -17,9 +17,9 @@ blocked, so the app behaves as on a phone.
    nothing), and the screens are visited again, a boot is announced and the app
    is left in the background. No packet may go anywhere else, and no name may
    be looked up (the test server is a number).
-3. The alarms are tested: the owner tries another address, then another name.
-   The second counter and the lookup statistics must each move, or the test could not
-   have seen a leak.
+3. The alarms are tested: the owner tries another address on the server's port,
+   another port, then another name. The second counter must move twice and the
+   lookup statistics once, or the test could not have seen a leak.
 
 Needs a disposable emulator with root (`adb root`); it sets the screen PIN.
 """
@@ -40,6 +40,7 @@ PACKAGE = "org.continuon.aegis"
 ACTIVITY = f"{PACKAGE}/{PACKAGE}.MainActivity"
 PIN = "1234"
 HOST = "10.0.2.2"  # this machine, as the emulator sees it
+OTHER_HOST = "127.0.0.1"  # the phone itself, which refuses at once
 # The recorded chain's wallet: the public BIP 84 example account.
 ACCOUNT = ("wpkh([73c5da0a/84h/1h/0h]tpubDCxX2sYFS5bDkSe5GKKYHjBW7tgyN1R3UchpLJvdbf54ohxeGRtd8MbDUe1cguVHe4vnK68Dsu"
            "D5MXjxi9EXx16rb9EnNsaF5KT99CinaJz)")
@@ -306,19 +307,25 @@ def run(apk: Path) -> dict:
     if elsewhere or counter.asked:
         raise Failed(f"the app contacted more than the owner's server: {steps[-1]} {counter.asked}")
 
-    set_server(f"tcp://{HOST}:{server.port + 1}")
-    end = time.time() + 60
-    while time.time() < end and not elsewhere:
-        time.sleep(3)
-        elsewhere = counter.read()[1]
+    # An allow rule that lost its address, or its port, would miss one of these.
+    moved = []
+    for address in (f"tcp://{OTHER_HOST}:{server.port}", f"tcp://{HOST}:{server.port - 1}"):
+        time.sleep(5)
+        before = now = counter.read()[1]
+        set_server(address)
+        end = time.time() + 60
+        while time.time() < end and now == before:
+            time.sleep(3)
+            now = counter.read()[1]
+        moved.append(now - before)
     set_server("ssl://alarm-test.invalid:50002")
     end = time.time() + 60
     while time.time() < end and counter.lookups() == "none":
         time.sleep(3)
-    steps.append({"step": "alarm test", "elsewhere": elsewhere, "name_lookups": counter.lookups()})
+    steps.append({"step": "alarm test", "other_address": moved[0], "other_port": moved[1], "name_lookups": counter.lookups()})
     say(f"alarm test: {steps[-1]}")
-    if not elsewhere:
-        raise Failed("the counters did not see a connection to another address, so they prove nothing")
+    if not all(moved):
+        raise Failed("the counters did not see a connection to another address or port, so they prove nothing")
     if not counter.asked:
         print("\n".join(x for x in sh("dumpsys netstats --tag").splitlines() if str(counter.uid) in x or DNS_TAG in x or "Map" in x))
         raise Failed("the statistics did not show a name lookup, so their silence proves nothing")

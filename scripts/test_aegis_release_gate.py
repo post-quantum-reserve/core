@@ -87,6 +87,8 @@ Class #1            -
 0005fe: 1f00 0200                              |0007: check-cast v0, [Landroid/net/Uri; // type@0002
 000602: 7010 0300 0000                         |0009: invoke-direct {v0}, Lkotlin/io/Net;.<init>:()V // method@0003
 000608: fc10 0000 0000                         |000c: invoke-custom {v0}, call_site@0000
+020608: 2200 0900                              |10000: new-instance v0, Ljava/net/Socket; // type@0009
+02060c: 7110 0a00 0000                         |10002: invoke-static {v0}, Ljava/util/ServiceLoader;.load:(Ljava/lang/Class;)Ljava/util/ServiceLoader; // method@000a
 """
 
 
@@ -124,6 +126,8 @@ class Surface(unittest.TestCase):
             "uses org.continuon.aegis android.view.View$OnClickListener",
             "uses org.continuon.aegis invoke-by-handle",
             "uses org.continuon.aegis java.lang.Class.forName",
+            "uses org.continuon.aegis java.net.Socket",
+            "uses org.continuon.aegis java.util.ServiceLoader",
         ])
         with self.assertRaises(surface.Bad):  # a header that is not one, or a format this does not know
             surface.dex_uses(DUMPED, 1)
@@ -139,7 +143,7 @@ class Surface(unittest.TestCase):
     def test_a_whole_apk(self):
         code = dex(["Lorg/continuon/aegis/Main;", "Landroid/net/Uri;", "La/B;", "Ljava/lang/Runtime;"], [0, 1, 2, 3],
                    classes=[(0, []), (2, [])], methods=[])
-        dumped = "  Class descriptor  : 'Lorg/continuon/aegis/Main;'\n  Class descriptor  : 'La/B;'\n"
+        dumped = "  Class descriptor  : 'Lorg/continuon/aegis/Main;'\n  Superclass        : 'Landroid/app/Activity;'\n  Class descriptor  : 'La/B;'\n"
 
         def run(tool, *args):
             return {"aapt2": DUMP, "dexdump": dumped, "readelf": " (NEEDED) x [libc.so]\n 1: 0 0 F G D UND write\n"}[Path(tool).name]
@@ -147,13 +151,19 @@ class Surface(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(surface, "run", run):
             lines = surface.surface(self.apk(tmp, files), "/sdk/aapt2")
             for want in ("file lib/x/l.so", "manifest manifest/application allowBackup=false", "class android.net.Uri", "class java.lang.Runtime",
-                         "package a 1 classes", "package org.continuon.aegis", "native lib/x/l.so library:libc.so", "native lib/x/l.so write"):
+                         "package a 1 classes", "package org.continuon.aegis",
+                         "uses org.continuon.aegis android.app.Activity", "native lib/x/l.so library:libc.so", "native lib/x/l.so write"):
                 self.assertIn(want, lines)
             # Code under another name counts too.
             hidden = surface.surface(self.apk(tmp, files + [("assets/more", dex(
                 ["La/C;", "La/D;", "Landroid/webkit/WebView;"], [0, 1, 2], classes=[(0, []), (1, [])], methods=[]))]), "/sdk/aapt2")
             self.assertIn("class android.webkit.WebView", hidden)
             self.assertIn("package a 3 classes", hidden)
+            # A second dex file is a line of its own: its calls into the first are not told apart.
+            second = files + [("classes2.dex", dex(["Lorg/continuon/aegis/Two;"], [0], classes=[(0, [])], methods=[]))]
+            with mock.patch.object(surface, "dex_uses", lambda *_: set()):
+                two = surface.surface(self.apk(tmp, second), "/sdk/aapt2")
+            self.assertEqual([x for x in two if x not in lines], ["file classes2.dex"])
             import warnings
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
@@ -200,13 +210,13 @@ class Surface(unittest.TestCase):
             "manifest manifest/application debuggable=true",
             "manifest manifest/application label=\"Aegis\" allowBackup=true theme=@0x1",
             "class android.webkit.WebView", "class android.location.LocationManager", "class dalvik.system.DexClassLoader",
-            "class java.lang.ProcessBuilder", "method android.system.Os.connect", "method inherited.startService",
+            "class java.lang.ProcessBuilder", "method android.system.Os.connect", "method inherited.startService", "method android.app.Activity.startService",
             "native lib/arm64-v8a/libaegis_jni.so connect", "native lib/arm64-v8a/libaegis_jni.so dlopen",
             *("uses org.continuon.aegis " + x for x in (
                 "java.net.URL", "java.net.URLConnection", "java.net.HttpURLConnection", "javax.net.ssl.HttpsURLConnection", "java.net.DatagramSocket",
                 "java.lang.Class.forName", "java.lang.Class.getMethod", "java.lang.Class.getDeclaredConstructors", "java.lang.Class.getClassLoader",
                 "java.lang.reflect.Method", "java.lang.invoke.MethodHandles", "java.lang.ClassLoader.loadClass", "java.lang.Runtime",
-                "java.lang.System.load", "android.webkit.WebView", "dalvik.system.InMemoryDexClassLoader", "invoke-by-handle")),
+                "java.lang.System.load", "java.util.ServiceLoader", "android.webkit.WebView", "dalvik.system.InMemoryDexClassLoader", "invoke-by-handle")),
         ):
             self.assertEqual(surface.judge([line], [line]), [f"never allowed: {line}"])
 
@@ -265,19 +275,33 @@ class Scanners(unittest.TestCase):
 
     def scan(self):
         return {"sha256": "aa", "manifest_analysis": {"manifest_findings": []}, "certificate_analysis": {"certificate_findings": []},
-                "network_security": {"network_findings": []}, "code_analysis": {"findings": {}, "summary": {"high": 0, "info": 1}}, "android_api": {"api_tcp": {}},
-                "binary_analysis": [{"name": "lib/x/l.so", "nx": {"severity": "info", "description": "d"}}],
+                "network_security": {"network_findings": []}, "code_analysis": {"findings": {}, "summary": {"high": 0, "info": 1}}, "android_api": {"api_tcp": {"files": {}, "metadata": {}}},
+                "logs": [{"status": "Decompiling APK to Java with JADX", "exception": None}],
+                "binary_analysis": [{"name": f"lib/{a}/l.so", "nx": {"severity": "info", "description": "d"}} for a in "xy"],
                 "trackers": {"trackers": []}, "domains": {}, "firebase_urls": [],
                 "exported_count": {"exported_activities": 0, "exported_services": 0, "exported_receivers": 0, "exported_providers": 0}}
 
     def test_mobsf(self):
-        self.assertEqual(gate.mobsf(self.scan(), "aa"), {})
+        libs = {"lib/x/l.so", "lib/y/l.so"}
+        self.assertEqual(gate.mobsf(self.scan(), "aa", libs), {})
         with self.assertRaises(gate.Bad):
-            gate.mobsf(self.scan(), "bb")
+            gate.mobsf(self.scan(), "bb", libs)
+        for other in (set(), {"lib/x/l.so"}, libs | {"lib/z/l.so"}):
+            with self.assertRaises(gate.Bad):
+                gate.mobsf(self.scan(), "aa", other)
+        with self.assertRaises(gate.Bad):
+            gate.mobsf(self.scan() | {"binary_analysis": []}, "aa", set())
+        # As MobSF reports a decompiler that was stopped after it had written some classes.
+        stopped = {"status": "Decompiling with JADX timed out", "exception": "TimeoutExpired(...)"}
+        for logs in ([], [*self.scan()["logs"], stopped]):
+            with self.assertRaises(gate.Bad):
+                gate.mobsf(self.scan() | {"logs": logs}, "aa", libs)
+        with self.assertRaises(gate.Bad):
+            gate.mobsf(self.scan() | {"android_api": {"api_get_system_service": {}}}, "aa", libs)
         # As MobSF reports it when its decompiler times out.
         for part in ("android_api", "code_analysis", "binary_analysis"):
             with self.assertRaises(gate.Bad):
-                gate.mobsf(self.scan() | {part: {"findings": {}, "summary": {}} if part == "code_analysis" else {}}, "aa")
+                gate.mobsf(self.scan() | {part: {"findings": {}, "summary": {}} if part == "code_analysis" else {}}, "aa", libs)
         for change in (
             lambda s: s["manifest_analysis"]["manifest_findings"].append({"rule": "r", "severity": "high", "title": "t"}),
             lambda s: s["certificate_analysis"]["certificate_findings"].append(["warning", "text", "title"]),
@@ -291,7 +315,12 @@ class Scanners(unittest.TestCase):
         ):
             s = self.scan()
             change(s)
-            self.assertEqual(len(gate.mobsf(s, "aa")), 1)
+            self.assertEqual(len(gate.mobsf(s, "aa", libs)), 1)
+        # The name says which library and how many files, so an acceptance covers no other.
+        s = self.scan()
+        s["binary_analysis"][1]["nx"].update(severity="high")
+        s["code_analysis"]["findings"].update(r={"metadata": {"severity": "high", "description": "d"}, "files": {"f": "1", "g": "2"}})
+        self.assertEqual(set(gate.mobsf(s, "aa", libs)), {"binary nx lib/y/l.so", "code r x2"})
 
     def sarif(self, *uris, read=(), **kinds):
         def at(uris):
@@ -303,18 +332,51 @@ class Scanners(unittest.TestCase):
 
     def test_codeql_needs_both_languages_and_reads_only_the_app(self):
         sarif, app = self.sarif, "crates/aegis-check/src/tx.rs"
+        self.enterContext(mock.patch.object(gate, "source_line", lambda uri, line: "let x;"))
         found, notes = gate.codeql({"java-kotlin/java.sarif": sarif(), "rust/rust.sarif": sarif(
             app, "crates/node/src/x.rs", "crates/aegis-check/tests/t.rs")}, set())
-        self.assertEqual(list(found), [f"r {app} x1"])
+        self.assertEqual(list(found), [f"r {app} x1: let x;"])
         # A second finding of the same kind in the same file is not covered by an acceptance of the first.
         twice, _ = gate.codeql({"java": sarif(), "rust": sarif(app, app)}, set())
-        self.assertEqual(list(twice), [f"r {app} x2"])
+        self.assertEqual(list(twice), [f"r {app} x2: let x;"])
         self.assertIn("2 result(s)", notes[0])
         for one in ("rust", "java"):
             with self.assertRaises(gate.Bad):
                 gate.codeql({one: sarif()}, set())
-        for crate in ("check", "chain", "jni", "qr", "report", "trezor"):
-            self.assertTrue(gate.IN_APP.fullmatch(f"crates/aegis-{crate}/src/lib.rs"))
+        # An accepted finding does not cover the same kind of finding at another line of the file.
+        with mock.patch.object(gate, "source_line", lambda uri, line: "let y;"):
+            self.assertEqual(list(gate.codeql({"java": sarif(), "rust": sarif(app)}, set())[0]), [f"r {app} x1: let y;"])
+
+    def test_which_code_is_the_app(self):
+        self.assertEqual(gate.own_crates(), {f"crates/aegis-{c}" for c in ("check", "chain", "jni", "qr", "report", "trezor")})
+        java = "java/org/continuon/aegis/Evil.kt"
+        for path, inside in (("crates/aegis-jni/src/lib.rs", True), ("crates/aegis-jni/build.rs", True), ("crates/aegis-jni/tests/x.rs", False),
+                             ("crates/aegis-cli/src/main.rs", False), (f"aegis/android/app/src/main/{java}", True),
+                             (f"aegis/android/app/src/release/{java}", True), (f"aegis/android/app/src/debug/{java}", False)):
+            self.assertEqual(bool(gate.IN_APP.fullmatch(path)), inside, path)
+
+    def test_a_new_crate_of_the_app_is_found(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            for name, text in (("a", '[dependencies]\nb = {path = "../b"}\nx = "1"\n[dev-dependencies]\nno = {path = "../no"}'),
+                               ("b", '[target."cfg(unix)".dependencies]\nc = {path = "../c"}\n[build-dependencies]\nd = {path = "../d"}'),
+                               ("c", ""), ("d", ""), ("no", ""), ("w", "[dependencies]\nx.workspace = true")):
+                (root / name).mkdir()
+                (root / name / "Cargo.toml").write_text(text)
+            with mock.patch.object(gate, "ROOT", root):
+                self.assertEqual(gate.own_crates("a"), {"a", "b", "c", "d"})
+                with self.assertRaises(gate.Bad):
+                    gate.own_crates("w")
+
+    def test_each_accepted_codeql_line_is_in_its_file(self):
+        for key in gate.accepted("codeql"):
+            name, code = key.split(": ", 1)
+            uri = name.split(" ")[1]
+            lines = [" ".join(x.split()) for x in (gate.ROOT / uri).read_text().splitlines()]
+            self.assertIn(code, lines)
+            self.assertEqual(gate.source_line(uri, lines.index(code) + 1), code)
+        with self.assertRaises(gate.Bad):
+            gate.source_line("Cargo.toml", 10 ** 6)
 
     def test_codeql_must_have_read_every_file_of_the_app(self):
         app, java = "crates/aegis-check/src/tx.rs", {"java": self.sarif()}
@@ -366,6 +428,27 @@ class Scanners(unittest.TestCase):
                 (t / "db/osv-scalibr/Maven/all.zip").unlink()
                 self.assertEqual(quietly(gate.main, *args)[0], 1)
                 self.assertFalse((t / "out/r.json").exists())
+
+
+    def test_the_command_checks_the_libraries_and_the_app_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp)
+            table, scan = t / "accepted.json", self.scan()
+            table.write_text(json.dumps({"mobsf": {}, "codeql": {}}))
+            with zipfile.ZipFile(t / "a.apk", "w") as f:
+                for n in ("lib/x/l.so", "lib/y/l.so", "classes.dex"):
+                    f.writestr(n, "x")
+            scan["sha256"] = hashlib.sha256((t / "a.apk").read_bytes()).hexdigest()
+            for n in ("java", "rust"):
+                (t / "sarif" / n).mkdir(parents=True)
+            (t / "sarif/java/j.sarif").write_text(json.dumps(self.sarif()))
+            with mock.patch.object(gate, "ACCEPTED", table):
+                for change, code in (({}, 0), ({"binary_analysis": scan["binary_analysis"][:1]}, 1)):
+                    (t / "scan").write_text(json.dumps(scan | change))
+                    self.assertEqual(quietly(gate.main, "mobsf", str(t / "scan"), str(t / "a.apk"), str(t / "r.json"))[0], code)
+                for read, code in ((sorted(gate.app_sources()), 0), ((), 1)):
+                    (t / "sarif/rust/r.sarif").write_text(json.dumps(self.sarif(read=read)))
+                    self.assertEqual(quietly(gate.main, "codeql", str(t / "sarif"), str(t / "r.json"))[0], code)
 
 
 class Report(unittest.TestCase):
@@ -449,6 +532,11 @@ class Report(unittest.TestCase):
         # Only the job without repository code may write anything.
         head, attest = text.split("\n  attest:\n")
         self.assertNotIn(": write", head)
+        # Without these two a check still passes, but looks at less.
+        self.assertIn('--config "$RUNNER_TEMP/no-exceptions.toml"', head)
+        self.assertIn("\n    check_screens()\n", (HERE.parent / "aegis/android/network-test/drive.py").read_text())
+        self.assertIn('echo "$UNSIGNED  out/app-release-unsigned.apk" | sha256sum -c', head)
+        self.assertIn("out/app-release-unsigned.apk\n", attest)
         self.assertNotIn("actions/checkout", attest)
 
 

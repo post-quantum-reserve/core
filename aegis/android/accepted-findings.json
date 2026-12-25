@@ -7,22 +7,31 @@
     }
   },
   "mobsf": {
-    "binary stack_canary libaegis_jni.so": {
+    "binary stack_canary lib/arm64-v8a/libaegis_jni.so": {
       "reason": "Rust does not use stack canaries; its bounds checks stop the overwrites that canaries detect."
     },
-    "binary fortify libaegis_jni.so": {
+    "binary stack_canary lib/x86_64/libaegis_jni.so": {
+      "reason": "Rust does not use stack canaries; its bounds checks stop the overwrites that canaries detect."
+    },
+    "binary fortify lib/arm64-v8a/libaegis_jni.so": {
+      "reason": "Applies to C library calls such as strcpy. The library is Rust and calls none."
+    },
+    "binary fortify lib/x86_64/libaegis_jni.so": {
       "reason": "Applies to C library calls such as strcpy. The library is Rust and calls none."
     }
   },
   "codeql": {
-    "java/android/insecure-local-key-gen aegis/android/app/src/main/java/org/continuon/aegis/Vault.kt x1": {
+    "java/android/insecure-local-key-gen aegis/android/app/src/main/java/org/continuon/aegis/Vault.kt x1: KeyGenParameterSpec.Builder(CONFIG_ALIAS, KeyProperties.PURPOSE_SIGN)": {
       "reason": "By design. The finding is about configKey, which stays valid when a new fingerprint is added to the phone. The key still needs the fingerprint or the phone's PIN for every use. Adding a fingerprint needs that PIN, and the PIN already unlocks this key, so the setting gives nobody more access."
     },
-    "java/improper-intent-verification aegis/android/app/src/main/java/org/continuon/aegis/Reminders.kt x1": {
+    "java/improper-intent-verification aegis/android/app/src/main/java/org/continuon/aegis/Reminders.kt x1: override fun onReceive(context: Context, intent: Intent) {": {
       "reason": "False alarm. HoldReceiver is not exported, so other apps cannot reach it, and onReceive acts only on the actions its when statement names."
     },
-    "rust/hard-coded-cryptographic-value crates/aegis-check/src/signed.rs x2": {
-      "reason": "False alarm. Both are zero-filled buffers that are overwritten with bytes from the signature being checked. No nonce is made here."
+    "rust/hard-coded-cryptographic-value crates/aegis-check/src/signed.rs x1: let mut out = [0u8; 32];": {
+      "reason": "False alarm. A zero-filled buffer that is overwritten with a number from the signature being checked. No nonce is made here."
+    },
+    "rust/hard-coded-cryptographic-value crates/aegis-check/src/signed.rs x1: let mut nonce = [0u8; 32];": {
+      "reason": "False alarm. A zero-filled buffer that is overwritten with bytes from the signature being checked. No nonce is made here."
     }
   }
 }

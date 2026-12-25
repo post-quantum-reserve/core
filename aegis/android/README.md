@@ -125,7 +125,7 @@ This builds an unsigned release APK that anyone can rebuild byte for byte: `app/
 
 What keeps the bytes the same:
 
-* **Pinned tools.** [release-toolchain.env](release-toolchain.env) names the exact Rust and NDK versions, which the script installs if they are missing. Gradle is pinned by hash in [gradle.sh](gradle.sh), and every Maven artifact in `gradle/verification-metadata.xml`. The script accepts any JDK 17 and any revision of platform 35, because Google serves only the newest revision; it prints both. Use a Temurin or Zulu JDK, which gave the same bytes. A JDK from a Linux distribution may compress with the system's own zlib and give other bytes, so the check below would fail.
+* **Pinned tools.** [release-toolchain.env](release-toolchain.env) names the exact Rust and NDK versions, which the script installs if they are missing. Gradle is pinned by hash in [gradle.sh](gradle.sh), and every Maven artifact in `gradle/verification-metadata.xml`. The script accepts any JDK 17 and any revision of platform 35, because Google serves only the newest revision; it prints both. Use a Temurin JDK, which brings its own zlib. Zulu and some Linux distributions' JDKs compress with the system's zlib. Ubuntu 24.04's gives the same bytes, but Fedora's (zlib-ng) does not, so the check below would fail.
 * **No machine paths.** Rust panic messages carry source paths, so the checkout, cargo's home and an installed `rust-src` map to fixed names.
 * **A clean start.** The script removes earlier output, uses no Gradle build cache and drops environment settings that would change the compiled library. Your own cargo and Gradle settings can still change it. The script warns about the usual files in your home directory, but not about a `.cargo/config.toml` in or above the current directory, or scripts in `~/.gradle/init.d`. Such a setting can only make the check below fail, never pass wrongly.
 * **Nothing extra in the APK.** No git revision, and no dependency list encrypted to Google.
@@ -135,7 +135,7 @@ The [release workflow](../../.github/workflows/aegis-android-release.yml) builds
 ### Check a published APK
 
 1. Check that the commit the release names is on `main`: `git fetch origin && git merge-base --is-ancestor COMMIT origin/main && echo yes`. GitHub also serves commits that exist only in a pull request. Then check it out and run `aegis/android/build.sh release`.
-2. Check out `main` again, which keeps the build output, and compare the published APK with your build:
+2. Stay on that commit, so that a later change to the script on `main` cannot affect the answer, and compare the published APK with your build:
 
    ```bash
    python3 scripts/verify_aegis_apk.py published.apk aegis/android/app/build/outputs/apk/release/app-release-unsigned.apk
@@ -157,7 +157,7 @@ No release has been signed yet, and no key exists. The key never goes on a build
    keytool -genkeypair -alias aegis -keystore aegis-release.p12 -storetype PKCS12 -keyalg RSA -keysize 4096 -validity 10000
    ```
 3. Publishes the certificate's SHA-256 fingerprint in this file and in a second place.
-4. For each release: raises `versionCode` and `versionName`, tags the commit, builds it on their own computer, and runs the release gate by hand on the tag, and checks that both give the same SHA-256. (A pull request's run builds the merge with `main`, not the commit itself.)
+4. For each release: raises `versionCode` and `versionName`, merges that to `main`, runs the release gate by hand on `main` while it is still at that commit, builds the commit on their own computer, and checks that both give the same SHA-256. Then tags the commit. (Only a run on `main` can say "Ready" and record the unsigned APK on GitHub. A pull request's run builds the merge with `main`, not the commit itself.)
 5. Signs it with exactly these options. Without `--alignment-preserved`, apksigner may move the files inside the APK. Without `--v1-signing-enabled false`, it adds three files of the old signature scheme, which Android 11 and later (our minimum) do not need. Either way the check above fails.
 
    ```bash
@@ -177,15 +177,15 @@ The [release gate](../../.github/workflows/aegis-release-gate.yml) answers one q
 | --- | --- |
 | Build | the two builds differ, or the signed copy is anything but that build plus a signature ([make-candidate.sh](make-candidate.sh)) |
 | Reach | permissions, entry points, Android classes or native functions differ in any line from the reviewed [apk-surface.txt](apk-surface.txt) ([aegis_apk_surface.py](../../scripts/aegis_apk_surface.py)). Contacts, SMS, microphone, location, accessibility, web views and code loading are refused even if someone adds them to the list. The list also says what each package uses by itself, so the app cannot use the web or reflection classes that the Kotlin library names |
-| Network | the app sends one packet before the owner sets a server, or one packet anywhere else afterwards, or looks up any name ([network-test](network-test/drive.py), on an emulator). The run ends by pointing the app at another address and then at another name, to show that both would have been noticed |
+| Network | the app sends one packet before the owner sets a server, or one packet anywhere else afterwards, or looks up any name ([network-test](network-test/drive.py), on an emulator). The run ends by pointing the app at another address, another port and another name, to show that each would have been noticed |
 | Known flaws | OSV-Scanner knows a flaw in a library inside the app, or malware in a build tool. Flaws in build tools are listed, not failed |
 | MobSF, CodeQL | either has a finding that is not in the table below. MobSF runs in a container without a network |
 
-[accepted-findings.json](accepted-findings.json) names each finding that was looked at and accepted in review, with the reason. A known flaw is accepted only until a date. A scanner that stopped half-way fails: each must show that it read the app and had its data.
+[accepted-findings.json](accepted-findings.json) names each finding that was looked at and accepted in review, with the reason. A known flaw is accepted only until a date. For CodeQL the entry holds the line of code, so it covers no other place in that file. A scanner that stopped half-way fails: each must show that it read the app and had its data.
 
-The run's `aegis-test-build` artifact holds `aegis-test.apk`, `report.md` and `report.json`, which name the APK's SHA-256. The report says "Ready to install for testing" only if every check passed on that file and [security-review.json](security-review.json) records a finished security review of that same build, with no serious finding open, and the run was on `main`. After an app change the unsigned SHA-256 differs, so the report says "Do not install yet" until someone reviews the change and updates that file.
+The run's `aegis-test-build` artifact holds `aegis-test.apk`, the unsigned build it was made from (which Android will not install), `report.md` and `report.json`, which name the test APK's SHA-256. The report says "Ready to install for testing" only if every check passed on that file and [security-review.json](security-review.json) records a finished security review of that same build, with no serious finding open, and the run was on `main`. After an app change the unsigned SHA-256 differs, so the report says "Do not install yet" until someone reviews the change and updates that file.
 
-A run on `main` also records on GitHub which commit made the file. To check a download: `sha256sum aegis-test.apk`, and that `main` made it:
+A run on `main` whose checks all pass also records on GitHub which commit made both APKs and the report. That shows where a file comes from, not that it is ready to install: read the report too. To check a download: `sha256sum aegis-test.apk`, and that `main` made it:
 
 ```bash
 gh attestation verify aegis-test.apk --repo post-quantum-reserve/core \

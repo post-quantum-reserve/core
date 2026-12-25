@@ -38,6 +38,8 @@ AEGIS_GATE_GLOBS = [
     "aegis/android/apk-surface.txt", "aegis/android/accepted-findings.json", "aegis/android/security-review.json",
     "aegis/android/make-candidate.sh", "aegis/android/mobsf.sh", "aegis/android/shipped-crates.sh",
     "aegis/android/network-test/*",
+    # What decides which code and libraries go into the app, and with which tools.
+    "aegis/android/app/build.gradle.kts", "aegis/android/build.sh", "aegis/android/gradle.sh", "aegis/android/release-toolchain.env",
 ]
 
 CATEGORY_GLOBS = [
