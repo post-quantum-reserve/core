@@ -1,14 +1,12 @@
 //! Builds the next block without its proof of work.
 
-use core_types::block::{body_weight_valid, expected_n_bits};
+use core_types::block::expected_n_bits;
 use core_types::codec::{
     tx_merkle_root, txid, witness_commitment_root, wtxid, Amount, BaseTx, Block, BlockHeader,
     BoundedVec, CodecError, Coinbase, NBits, Spendable, Timestamp, Transaction, TxOut,
-    MAX_BLOCK_TXS,
 };
 use core_types::emission::subsidy_at_height;
 use core_types::timestamps::template_timestamp;
-use core_types::weight::ExtraSigWeight;
 use core_types::Hash32;
 use node::chain::Ancestors;
 use node::rules::sha3;
@@ -28,17 +26,6 @@ fn coinbase(height: u64, atoms: u64, payee: &Hash32) -> Result<Transaction, Code
         BoundedVec::new(outputs)?,
     )?;
     Transaction::new(BaseTx::Coinbase(coinbase), BoundedVec::new(Vec::new())?)
-}
-
-/// Whether `txs` fit into one block with a coinbase that has one output. The coinbase's weight
-/// depends on neither its height nor its amount.
-pub fn fits(txs: &[Transaction]) -> bool {
-    let Ok(coinbase) = coinbase(1, 1, &[0; 32]) else {
-        return false;
-    };
-    let mut body = vec![coinbase];
-    body.extend_from_slice(txs);
-    body.len() <= MAX_BLOCK_TXS && body_weight_valid(&ExtraSigWeight::TESTNET_V0, &body)
 }
 
 /// The next block on top of `ancestors` with a zero nonce. It contains `txs`, which pay `fees`
@@ -83,58 +70,15 @@ pub fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use core_types::codec::{
-        Burn, BurnAmount, InputWitness, OutPoint, SchemeId, Spend, TxIn, Wire,
-    };
+    use core_types::codec::Wire;
+    use node::pool::RESERVED_WEIGHT;
 
-    /// A transaction with one input and a burn of `payload` bytes. Its signature is nonsense,
-    /// which does not matter for the weight.
-    fn burn(payload: usize) -> Transaction {
-        let spend = Spend {
-            min_spend_height: 0,
-            inputs: BoundedVec::new(vec![TxIn {
-                prevout: OutPoint {
-                    txid: [0; 32],
-                    vout: 0,
-                },
-                min_input_age_blocks: 0,
-            }])
-            .unwrap(),
-            outputs: BoundedVec::new(vec![TxOut::BurnData(Burn {
-                amount: BurnAmount::new(0).unwrap(),
-                payload: BoundedVec::new(vec![0; payload]).unwrap(),
-            })])
-            .unwrap(),
-        };
-        let witness = InputWitness {
-            scheme: SchemeId::Shake128s,
-            pubkey: [0; 32],
-            signature: Box::new([0; 7856]),
-        };
-        let witness = BoundedVec::new(vec![witness]).unwrap();
-        Transaction::new(BaseTx::Spend(spend), witness).unwrap()
-    }
-
-    /// The body can be filled to the last byte, with the place that the coinbase needs left free.
+    /// The header, the number of transactions, and a coinbase with 471 for its output (§4.5).
     #[test]
-    fn the_fullest_body() {
-        let mut txs = vec![burn(0)];
-        while fits(&txs) {
-            txs.push(burn(0));
-        }
-        txs.pop();
-        for i in 0..txs.len() {
-            let sizes: Vec<usize> = (1..=80).collect();
-            let room = sizes.partition_point(|&size| {
-                txs[i] = burn(size);
-                fits(&txs)
-            });
-            txs[i] = burn(room);
-        }
-        // The header, the number of transactions, and 471 for the coinbase's output (§4.5).
-        let coinbase = coinbase(9, 5, &[1; 32]).unwrap().encode().len();
-        let bytes: usize = txs.iter().map(|tx| tx.encode().len()).sum();
-        assert_eq!(144 + 3 + coinbase + 471 + bytes, 2_097_152);
+    fn the_reserved_weight_is_enough() {
+        let coinbase = coinbase(u64::MAX >> 11, 1 << 50, &[1; 32]).unwrap();
+        let weight = 144 + 3 + coinbase.encode().len() as u64 + 471;
+        assert!(weight <= RESERVED_WEIGHT, "{weight}");
     }
 
     #[test]

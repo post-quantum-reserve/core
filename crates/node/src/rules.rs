@@ -2,8 +2,8 @@
 //! signature functions (#86 slice N1).
 //!
 //! [`Rules`] implements [`ChainRules`]. It has no rules of its own: this file only passes on what
-//! the store knows. The rules about coins, which `SpendSpec` (#426) will define, come in through
-//! [`SpendRules`].
+//! the store knows. The rules about coins come in through [`SpendRules`], and are in
+//! [`crate::spending`].
 //!
 //! These methods must be proved before launch too (`ARCHITECTURE.md` §8). They have not been
 //! translated to Lean. The translator also follows them into the hash and signature crates, so the
@@ -13,7 +13,7 @@
 //! published vectors and a second implementation (`ARCHITECTURE.md` §8(b)).
 //!
 //! Status: Rust-only prototype. No live node may use [`Rules`] until its rules pass
-//! `ARCHITECTURE.md` §8(a), so [`SpendRules`] has no implementation outside tests.
+//! `ARCHITECTURE.md` §8(a).
 
 use crate::chain::{Ancestors, BlockLink, ChainRules, Coins};
 use crate::error::StoreError;
@@ -86,6 +86,19 @@ pub trait SpendRules {
         tx: &Transaction,
         coins: &mut Coins<'_>,
     ) -> Result<Option<u64>, StoreError>;
+
+    /// Like [`spend`](SpendRules::spend), but may leave out the signatures. The transaction pool asks
+    /// this for transactions whose signatures it has checked or will check, and
+    /// [`connect`](SpendRules::connect) must never use it.
+    fn spend_unsigned(
+        &self,
+        genesis_id: &Hash32,
+        height: u64,
+        tx: &Transaction,
+        coins: &mut Coins<'_>,
+    ) -> Result<Option<u64>, StoreError> {
+        self.spend(genesis_id, height, tx, coins)
+    }
 
     /// Checks `txs`, the transactions of the block at `height`, on top of `coins` and applies them.
     /// Returns whether they are valid. Like [`ChainRules::connect`], an error is a local failure
@@ -206,5 +219,15 @@ impl<S: SpendRules> TemplateRules for Rules<S> {
         coins: &mut Coins<'_>,
     ) -> Result<Option<u64>, StoreError> {
         self.spending.spend(&self.genesis_id, height, tx, coins)
+    }
+
+    fn spend_unsigned(
+        &self,
+        height: u64,
+        tx: &Transaction,
+        coins: &mut Coins<'_>,
+    ) -> Result<Option<u64>, StoreError> {
+        let genesis_id = &self.genesis_id;
+        self.spending.spend_unsigned(genesis_id, height, tx, coins)
     }
 }

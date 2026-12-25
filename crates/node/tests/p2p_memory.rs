@@ -4,8 +4,10 @@
 
 work_harness::count_allocations!();
 
+use core_types::codec::tag;
 use node::p2p::budget::Ledger;
 use node::p2p::message::{decoded_bytes_bound, Kind, Message};
+use node::p2p::storage::check_body;
 use std::time::Duration;
 use work_harness::peak_memory;
 
@@ -73,6 +75,20 @@ fn check(name: &str, kind: Kind, payload: &[u8]) {
         peak as f64 / payload.len() as f64
     );
     assert!(peak <= bound, "{name}: {peak} over {bound}");
+    if kind == Kind::Block {
+        // The node still holds this memory while it checks that the body belongs to the header.
+        let (peak, ok) = peak_memory(|| match Message::decode(kind, payload, &hash) {
+            Ok(Message::Block(mut block)) => {
+                block.header.tx_merkle_root = [tag::TX_ROOT; 32];
+                block.header.witness_commitment_root = [tag::WITNESS_ROOT; 32];
+                check_body(hash, block).is_ok()
+            }
+            _ => panic!(),
+        });
+        assert!(ok, "{name} fails its check");
+        println!("  with its check: {peak}");
+        assert!(peak <= bound, "{name}, checked: {peak} over {bound}");
+    }
 }
 
 #[test]
@@ -181,15 +197,15 @@ fn refused_payloads_stay_within_the_bound() {
     }
 }
 
-/// Hand-worked: 1,024 + 24 × 100, and 1,024 + 5 × 2,097,152 + 1,048,576. The two lines cross at
-/// 1,048,576 / 19 = 55,188.2 bytes.
+/// Hand-worked: 1,024 + 40 × 100, and 1,024 + 6 × 2,097,152 + 1,048,576. The two lines cross at
+/// 1,048,576 / 34 = 30,840.5 bytes.
 #[test]
 fn the_bound_itself() {
     assert_eq!(decoded_bytes_bound(0), 1_024);
-    assert_eq!(decoded_bytes_bound(100), 3_424);
-    assert_eq!(decoded_bytes_bound(55_188), 1_325_536);
-    assert_eq!(decoded_bytes_bound(55_189), 1_325_545);
-    assert_eq!(decoded_bytes_bound(2_097_152), 11_535_360);
+    assert_eq!(decoded_bytes_bound(100), 5_024);
+    assert_eq!(decoded_bytes_bound(30_840), 1_234_624);
+    assert_eq!(decoded_bytes_bound(30_841), 1_234_646);
+    assert_eq!(decoded_bytes_bound(2_097_152), 13_632_512);
 }
 
 /// The budgets of 20,000 addresses that have left (G29), each in a site and a group of its own,
