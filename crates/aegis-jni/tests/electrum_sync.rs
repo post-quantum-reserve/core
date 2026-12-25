@@ -573,6 +573,67 @@ fn keys_in_an_altered_witness_do_not_outlive_the_server() {
     assert!(honest2.server.calls.iter().all(|c| c.0 != "blockchain.transaction.get"));
 }
 
+/// No proof covers a witness, so any server can pad those of confirmed payments,
+/// up to the most a phone keeps. It leaves one payment out here, so that the
+/// next server has one more to show.
+#[test]
+fn padded_witnesses_do_not_outlive_the_server() {
+    let f = fixture();
+    let p = plan(&app(Network::Regtest));
+    let id = |sats: u64| f["expected"]["A"]["funding"].as_array().unwrap().iter().find(|v| v["value"] == sats).unwrap()["txid"].clone();
+    let mut state = f["servers"]["A"].clone();
+    for (sats, empty_items) in [(300_000, 300_000), (100_000, 299_000)] {
+        let raw = &mut state["txs"][id(sats).as_str().unwrap()];
+        let mut tx = tx::parse_tx(&unhex(raw.as_str().unwrap()).unwrap(), true).unwrap();
+        tx.inputs[0].witness = std::iter::repeat_n(Vec::new(), empty_items).collect();
+        *raw = json!(hex(&tx.serialize()));
+    }
+    for h in state["history"].as_object_mut().unwrap().values_mut() {
+        h.as_array_mut().unwrap().retain(|e| e["tx_hash"] != id(200_000));
+    }
+    let mut lying = served(&f, &state);
+    assert_eq!(sync(&mut lying, &p, &settings(), None, now(&f))["result"], "ok");
+    let mut honest = Fake::new(&f, "A");
+    let mut r = sync(&mut honest, &p, &settings(), lying.saved.last().map(|s| &s[..]), now(&f) + 60);
+    assert_eq!(r["result"], "ok", "{}", r["error"]);
+    // As on a phone that never saw the lie, and so is what it keeps.
+    let mut clean = Fake::new(&f, "A");
+    assert_eq!(r["chain"].take(), sync(&mut clean, &p, &settings(), None, now(&f) + 60)["chain"]);
+    assert!(honest.saved == clean.saved);
+}
+
+/// The same with padding that the store holds, but the snapshot for the checks,
+/// where each byte is two hex digits, does not.
+#[test]
+fn padded_witnesses_do_not_fill_the_snapshot_for_good() {
+    let f = fixture();
+    let p = plan(&app(Network::Regtest));
+    // 30,000 payments, and one more that the lying server leaves out.
+    let mut txs: Vec<Tx> = (0..5).map(|i| made(i, &receive(0), 6_000, 187_000)).collect();
+    txs.push(made(5, &receive(0), 1, 500));
+    let run = |l: &mut Fake, store: Option<&[u8]>| sync(l, &p, &settings(), store, now(&f));
+    let lying = |pad: usize| {
+        let mut state = mined(&f, 12, &txs).0.server.state.clone();
+        for t in &txs[..5] {
+            let mut t = t.clone();
+            t.inputs[0].witness = vec![vec![0; pad]];
+            state["txs"][txid_display(&t.txid())] = json!(hex(&t.serialize()));
+        }
+        let left_out = json!(txid_display(&txs[5].txid()));
+        state["history"][script_hash(&receive(0))].as_array_mut().unwrap().retain(|e| e["tx_hash"] != left_out);
+        served(&f, &state)
+    };
+    let small = run(&mut lying(1_000), None)["chain"].to_string().len();
+    // Ten hex digits a step, less two bytes for a longer length prefix.
+    let mut l = lying(1_000 + (MAX_SNAPSHOT - small) / 10 - 2);
+    let r = run(&mut l, None);
+    assert_eq!(r["result"], "ok", "{}", r["error"]);
+    assert!(MAX_SNAPSHOT - r["chain"].to_string().len() < 10);
+    let r = run(&mut mined(&f, 12, &txs).0, l.saved.last().map(|s| &s[..]));
+    assert_eq!(r["result"], "ok", "{}", r["error"]);
+    assert_eq!(r["chain"], run(&mut mined(&f, 12, &txs).0, None)["chain"]);
+}
+
 #[test]
 fn made_up_unconfirmed_transactions_cannot_fill_the_phone() {
     let f = fixture();
@@ -613,7 +674,8 @@ fn made_up_unconfirmed_transactions_cannot_fill_the_phone() {
     held.push(made(99, &receive(0), 1, 500));
     let mut l = serving(&f, &held);
     refused(&run(&mut l, Some(&store)), &l);
-    assert_eq!(l.server.calls.iter().filter(|(m, _)| m == "blockchain.transaction.get").count(), 1);
+    // The new one, then all twelve again, in case the stored ones were padded.
+    assert_eq!(l.server.calls.iter().filter(|(m, _)| m == "blockchain.transaction.get").count(), 13);
 }
 
 /// A chain of `height` blocks whose newest holds exactly `txs`, all listed for

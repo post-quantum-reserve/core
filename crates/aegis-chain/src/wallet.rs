@@ -40,7 +40,8 @@ pub struct Config {
     /// server may be behind or withholding blocks. `None` turns the check off
     /// (regtest, where blocks are mined on demand).
     pub max_tip_age: Option<u64>,
-    /// Most transaction bytes one sync downloads. More is `Error::TooMuchData`.
+    /// Most transaction bytes one scan downloads. More is `Error::TooMuchData`.
+    /// [`ChainSource::sync`] may scan twice.
     /// Here and in the next two, a transaction whose parsed form takes over
     /// six times its size in memory counts for a sixth of that memory.
     pub max_sync_bytes: usize,
@@ -613,7 +614,31 @@ impl ChainSource {
 
     /// Sync headers, then scan both chains. All or nothing: on any error the
     /// previous snapshot, with its older `synced_at`, stays in place.
+    ///
+    /// Over a limit on data, it tries once more without the stored
+    /// transactions. Nothing proves a witness, so an earlier server may have
+    /// padded them, and they would count against every later server.
     pub fn sync<S: Source>(&mut self, src: &mut S, now: u64) -> Result<&Snapshot, Error> {
+        match self.sync_once(src, now, true) {
+            // The first error stands if this fails too: a reply that was cut
+            // off at its limit leaves the connection unusable.
+            Err(Error::TooMuchData) if !self.snapshot.txs.is_empty() => self
+                .sync_once(src, now, false)
+                .map_err(|_| Error::TooMuchData)?,
+            r => r?,
+        }
+        Ok(&self.snapshot)
+    }
+
+    /// [`ChainSource::sync`], but every transaction is downloaded and none is
+    /// taken from the store. For a caller with a size limit of its own, which
+    /// padding in the stored ones may have used up.
+    pub fn sync_afresh<S: Source>(&mut self, src: &mut S, now: u64) -> Result<&Snapshot, Error> {
+        self.sync_once(src, now, false)?;
+        Ok(&self.snapshot)
+    }
+
+    fn sync_once<S: Source>(&mut self, src: &mut S, now: u64, reuse: bool) -> Result<(), Error> {
         let mut chain = self.chain.clone();
         let srv_tip = chain.sync(src, now)?;
         // A server behind the held tip on the same chain is truthful but may
@@ -638,7 +663,7 @@ impl ChainSource {
         // towards genesis one failed sync at a time. A wallet older than the
         // store backfills to its birth height with `ChainSource::backfill`
         // first, which keeps its progress.
-        self.scan(src, &mut chain, &mut txs, &mut scanned)?;
+        self.scan(src, &mut chain, &mut txs, &mut scanned, reuse)?;
         let txs = relevant(txs, &scanned);
         let (highest_used, used) = usage(&self.enrollment, self.cfg.window, self.reach, &txs);
         self.found = raise(self.found, used.iter().filter(|u| u.confirmed));
@@ -655,7 +680,7 @@ impl ChainSource {
             txs,
         };
         self.chain = chain;
-        Ok(&self.snapshot)
+        Ok(())
     }
 
     /// The gap-limit scan. A history entry is kept only if it pays the
@@ -663,13 +688,15 @@ impl ChainSource {
     /// it (Electrum lists exactly those); only kept confirmed entries get a
     /// Merkle proof (and a backfill). Each transaction is downloaded and
     /// verified at most once a sync, and every examination of one counts
-    /// against `max_examined_bytes`.
+    /// against `max_examined_bytes`. With `reuse`, the snapshot's
+    /// transactions are not downloaded again.
     fn scan<S: Source>(
         &self,
         src: &mut S,
         chain: &mut HeaderChain,
         txs: &mut Vec<WalletTx>,
         scanned: &mut Vec<Bytes>,
+        reuse: bool,
     ) -> Result<(), Error> {
         let mut budget = self.cfg.max_sync_bytes;
         let mut examined = self.cfg.max_examined_bytes;
@@ -679,8 +706,13 @@ impl ChainSource {
         let mut paid: BTreeSet<Bytes> = BTreeSet::new();
         // Verified this sync but not kept (yet): another script may need them.
         let mut spare: BTreeMap<Txid, (Vec<u8>, Tx)> = BTreeMap::new();
-        let cache: BTreeMap<Txid, &WalletTx> =
-            self.snapshot.txs.iter().map(|t| (t.txid, t)).collect();
+        let cache: BTreeMap<Txid, &WalletTx> = self
+            .snapshot
+            .txs
+            .iter()
+            .filter(|_| reuse)
+            .map(|t| (t.txid, t))
+            .collect();
         for c in [Chain::External, Chain::Internal] {
             let mut h: Option<u32> = None;
             let mut i: u64 = 0;
