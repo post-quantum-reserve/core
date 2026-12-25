@@ -12,7 +12,7 @@ A maintainer is anyone who can merge changes into this repository.
    - After launch, if the speed-up comes from a flaw that a software release can fix, the timing in [`SECURITY.md`](../SECURITY.md#what-happens-to-a-private-report) applies instead, and maintainers share it only to prepare and review the fix. Any other speed-up follows the 14 days, even if it was reported privately.
    - If a third party's confidentiality terms prevent publication, the maintainer declines the information or does not mine while they hold it.
 4. **Disclose hardware dealings.** Maintainers will disclose any agreement, payment, investment or reserved hardware they have with a company that designs or makes dedicated PQR mining chips within 14 days, and before launch in any case. They will not accept terms that hide the relationship. Buying a product on general sale at its public price does not need disclosure. A reservation or pre-order still does.
-5. **Ship a public miner.** Before Mainnet, the project will publish an open GPU miner and an open FPGA design, both with measured speeds on named cards ([#95](https://github.com/post-quantum-reserve/core/issues/95)), and list any known speed-up they do not yet use.
+5. **Ship a public miner.** Before Mainnet, the project will publish an open GPU miner with measured speeds on named cards, and an open FPGA design with its speed and power measured on a named card ([#95](https://github.com/post-quantum-reserve/core/issues/95)). It will list any known speed-up that the GPU miner does not yet use.
 
 Maintainers may mine after launch, with public software and on the same terms as everyone else.
 
