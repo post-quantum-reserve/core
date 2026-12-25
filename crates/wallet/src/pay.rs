@@ -13,12 +13,34 @@ use std::fmt;
 /// 262,144 bytes that nodes pass on to each other (`docs/p2p-wire.md` OPEN-6).
 pub const MAX_COINS: usize = 33;
 
+/// Weight of a payment besides its inputs and outputs, of one input, and of one output
+/// (`rfcs/specs/wave2-tier1-consensus.md` §4.5).
+const BASE_WEIGHT: u64 = 16;
+const INPUT_WEIGHT: u64 = 7_930;
+const OUTPUT_WEIGHT: u64 = 512;
+
+/// Smallest output that nodes pass on (`docs/mempool.md` §2). Smaller change goes to the fee.
+pub const MIN_OUTPUT: u64 = 7_930;
+
+/// The fee of a payment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fee {
+    /// The least that nodes pass on: one atom for each unit of weight (`docs/mempool.md` §2). A
+    /// payment instead of an older one adds the older one's fee (§4 there).
+    Lowest,
+    /// So many atoms, and what is too small to be change.
+    Atoms(u64),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PayError {
     WrongNetwork,
     /// The amount is 0 or more than all coins.
     BadAmount,
-    /// The coins that can be spent in the next block hold only this much.
+    /// The amount is below [`MIN_OUTPUT`].
+    TooSmall,
+    /// The coins that can be spent in the next block hold only this much, which does not cover the
+    /// amount and the fee.
     NotEnough {
         spendable_atoms: u64,
     },
@@ -37,12 +59,19 @@ impl fmt::Display for PayError {
         match self {
             PayError::WrongNetwork => f.write_str("the address is for another network"),
             PayError::BadAmount => f.write_str("this amount cannot be paid"),
-            PayError::NotEnough { spendable_atoms } => {
-                write!(f, "only {} can be spent now", coins_text(*spendable_atoms))
-            }
+            PayError::TooSmall => write!(
+                f,
+                "nodes do not pass on payments below {}",
+                coins_text(MIN_OUTPUT)
+            ),
+            PayError::NotEnough { spendable_atoms } => write!(
+                f,
+                "only {} can be spent now, for the amount and the fee",
+                coins_text(*spendable_atoms)
+            ),
             PayError::TooManyCoins { payable_atoms } => write!(
                 f,
-                "one payment can hold {MAX_COINS} coins, which are at most {} here; \
+                "one payment can hold {MAX_COINS} coins, which are at most {} here with the fee; \
                  pay yourself first to join them",
                 coins_text(*payable_atoms)
             ),
@@ -58,7 +87,8 @@ impl fmt::Display for PayError {
 impl std::error::Error for PayError {}
 
 /// A request that pays `atoms` to `to` from the largest coins, which needs the fewest signatures.
-/// The rest goes to a change key of `scheme` that was never used.
+/// The rest goes to a change key of `scheme` that was never used, or to the fee if it is less than
+/// [`MIN_OUTPUT`].
 ///
 /// The transaction is valid from the next block on and not before, so that a miner cannot replace
 /// the tip to take its fee.
@@ -72,7 +102,7 @@ pub fn pay(
     found: &Found,
     to: &Address,
     atoms: u64,
-    fee: u64,
+    fee: Fee,
     scheme: SchemeId,
     instead_of: Option<&Spend>,
 ) -> Result<SigningRequest, PayError> {
@@ -80,7 +110,9 @@ pub fn pay(
         return Err(PayError::WrongNetwork);
     }
     let payment = Amount::new(atoms).map_err(|_| PayError::BadAmount)?;
-    let needed = atoms.checked_add(fee).ok_or(PayError::BadAmount)?;
+    if atoms < MIN_OUTPUT {
+        return Err(PayError::TooSmall);
+    }
     let next_height = found.height.saturating_add(1);
 
     let mut coins: Vec<&Coin> = found.coins.iter().collect();
@@ -95,13 +127,26 @@ pub fn pay(
         let atoms = coins.iter().map(|coin| coin.output.amount.get());
         atoms.fold(0, u64::saturating_add)
     };
-    let spendable_atoms = value(&coins);
-    if spendable_atoms < needed {
-        return Err(PayError::NotEnough { spendable_atoms });
-    }
     // Stable, so of equal coins the oldest go first.
     coins.sort_by_key(|coin| (!is_old(coin), Reverse(coin.output.amount.get())));
-    while value(&coins[..chosen]) < needed {
+    let old_fee = instead_of.map_or(0, |old| {
+        value(&coins[..chosen]).saturating_sub(output_atoms(old))
+    });
+    let needed = |inputs: usize, outputs: u64| {
+        let fee = match fee {
+            Fee::Atoms(fee) => fee,
+            Fee::Lowest => {
+                let weight = BASE_WEIGHT + INPUT_WEIGHT * inputs as u64 + OUTPUT_WEIGHT * outputs;
+                old_fee.saturating_add(weight)
+            }
+        };
+        atoms.saturating_add(fee)
+    };
+    while value(&coins[..chosen]) < needed(chosen, 1) {
+        if chosen == coins.len() {
+            let spendable_atoms = value(&coins);
+            return Err(PayError::NotEnough { spendable_atoms });
+        }
         chosen += 1;
     }
     if chosen > MAX_COINS {
@@ -115,7 +160,9 @@ pub fn pay(
         locking_digest: to.locking_digest,
     }];
     let mut change = Vec::new();
-    if let Ok(amount) = Amount::new(value(coins) - needed) {
+    let rest = value(coins).saturating_sub(needed(chosen, 2));
+    if rest >= MIN_OUTPUT {
+        let amount = Amount::new(rest).map_err(|_| PayError::BadAmount)?;
         let path = found.unused.next(scheme, Branch::Change);
         if path.index > MAX_CHANGE_INDEX {
             return Err(PayError::NoChangeKey);
@@ -154,4 +201,14 @@ pub fn pay(
         sources: BoundedVec::new(sources.collect()).map_err(bad)?,
         change: BoundedVec::new(change).map_err(bad)?,
     })
+}
+
+/// What the outputs of `spend` hold, burns included.
+fn output_atoms(spend: &Spend) -> u64 {
+    let outputs = spend.outputs.as_slice().iter();
+    let atoms = outputs.map(|output| match output {
+        TxOut::Spendable(output) => output.amount.get(),
+        TxOut::BurnData(burn) => burn.amount.get(),
+    });
+    atoms.fold(0, u64::saturating_add)
 }

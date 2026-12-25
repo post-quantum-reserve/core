@@ -306,14 +306,19 @@ fn a_restored_wallet_finds_its_coins_and_pays() {
         assert!(error.contains(part), "{error}");
     }
 
-    // All coins but one PQR, also the far one, without a fee and without a question.
+    // All coins but one PQR, also the far one, with the default fee and without a question. The fee
+    // is for three inputs and two outputs.
     let all = coins_text(1_050_000_000 + 1_100_000_000 + far - 100_000_000);
     let all = all.trim_end_matches(" PQR");
     let to = address(&restored, &["--index", "2"]);
     let options = ["--out", &last, "--gap", "21", "--scheme", "sha2", "--yes"];
     let sent = online(&[&["send", &other, &to, all][..], &options].concat());
-    let change = "Change   1.00000000 PQR back to this wallet, sha2 change key 0";
-    assert!(sent.lines().any(|l| l == change), "{sent}");
+    for line in [
+        "Change   0.99975170 PQR back to this wallet, sha2 change key 0",
+        "Fee      0.00024830 PQR",
+    ] {
+        assert!(sent.lines().any(|l| l == line), "{sent}");
+    }
     let next = online(&["receive", &other, "--scheme", "sha2"]);
     assert_eq!(next.trim(), address(&other, &["--scheme", "sha2"]));
     let next = online(&["receive", &other]);

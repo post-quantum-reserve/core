@@ -18,7 +18,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use wallet::cli::{address_of, print, read_file, read_wallet, sign_reviewed, Args, Result};
 use wallet::file::{from_hex, to_hex, Wallet};
 use wallet::keys::{Branch, KeyPath};
-use wallet::pay::pay;
+use wallet::pay::{pay, Fee};
 use wallet::scan::{fate, scan, Coin, Fate, Found, COINBASE_MATURITY, GAP};
 use wallet::tagged_sha3;
 use wallet::text::{atoms_from_text, coins_text, Address};
@@ -34,7 +34,8 @@ pqr-wallet-online: test wallet that uses a node on this computer. Pre-launch: no
        [--scheme shake|sha2] [--yes]
       Shows the payment, asks, signs it, writes it to the file and gives it to the node.
       --instead-of names an older payment that did not arrive. The new one spends all of its
-      coins, so that they cannot both go through. --scheme is for the key of the change.
+      coins, so that they cannot both go through. --scheme is for the key of the change. The fee
+      is the least that nodes pass on, unless --fee names one.
   submit <file>
       Gives a signed payment to the node again, or for the first time. If it is already in a
       block, or another payment has taken its coins there, says in which one.
@@ -159,11 +160,15 @@ fn send(
     let out = args.required("--out")?;
     let yes = args.flag("--yes");
     let (scheme, gap) = (args.scheme()?, gap(args)?);
-    let fee = args.option("--fee")?.unwrap_or("0".into());
+    let fee = args.option("--fee")?;
     let old = args.option("--instead-of")?;
     let [path, to, amount] = args.files(["the wallet file", "the address", "the amount"])?;
     let atoms = |text: &str| atoms_from_text(text).ok_or(format!("{text} is not an amount"));
-    let (amount, fee) = (atoms(&amount)?, atoms(&fee)?);
+    let amount = atoms(&amount)?;
+    let fee = match fee {
+        Some(fee) => Fee::Atoms(atoms(&fee)?),
+        None => Fee::Lowest,
+    };
     let old = old.map(|path| Payment::read(&path)).transpose()?;
     let wallet = read_wallet(&path)?;
     let to = Address::parse_for(wallet.network, &to).map_err(|e| format!("{to}: {e}"))?;

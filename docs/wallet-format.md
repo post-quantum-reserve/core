@@ -107,6 +107,7 @@ The search is in [`scan.rs`](../crates/wallet/src/scan.rs). It keeps nothing bet
 A wallet that knows its coins builds a signing request like this ([`pay.rs`](../crates/wallet/src/pay.rs)):
 
 - **Coins.** The largest first, because each input needs a signature of 7,856 bytes, and at most 33. A larger payment would not fit into the 262,144 bytes that nodes pass on to each other ([OPEN-6](./p2p-wire.md)). A mined coin waits for 720 blocks. The rest goes to the first unused change key.
+- **Fee.** By default the least that nodes pass on, 1 atom for each unit of weight ([mempool](./mempool.md#2-what-a-node-keeps)): 0.0000897 PQR for one input and two outputs. A payment instead of an older one also pays the older one's fee, because it has to pay for both. Change below 7,930 atoms (0.0000793 PQR) goes to the fee, because nodes do not pass on such an output, and spending it would cost more than it holds. The wallet refuses to pay less than that for the same reason.
 - **Order of outputs.** Sorted by locking digest, so that the order does not show which one is the change.
 - **`min_spend_height`** is the height of the next block. If a payment could also go into an earlier block, a miner could gain by replacing the tip to take its fee.
 
@@ -127,7 +128,7 @@ A wallet that knows its coins builds a signing request like this ([`pay.rs`](../
 - **A payment that does not arrive** may be lost, because the node keeps waiting payments in memory only. Submit its file again.
 - **Paying anew can pay twice.** A signed payment never expires. Even if the node refuses it and no block contains it, it can go through later, when somebody who has seen it sends it again. A new payment may use other coins, and then both go through. So use `send --instead-of` with the file of the old one. It refuses if one of the old coins cannot be spent now, for example because the old payment waits for the next block.
 - **"Not paid"** means that a block spends a coin of this payment in another one, so this one cannot go through unless a reorganization removes that block. The message names the other payment. If both were meant to pay the same thing, the other one has paid it, so do not pay anew. This happens when one was sent instead of the other, directly or over several steps, and either of them can be the one that went through. Otherwise it is safe to pay anew when some more blocks have followed. A payment that spends the change of a payment that was not paid cannot go through either, but the wallet does not say so. If the payment before it can still go through, submit that one first.
-- **Fee.** 0 unless `--fee` says otherwise. The node has no fee market yet (item T3).
+- **Fee.** As in section 6, unless `--fee` names another one. The node has no fee market yet (item T3), so a higher fee does not help.
 - **`--gap`** searches further than 20 unused addresses, for the two cases in section 5. Then send the coins to the address that `receive` prints, because every search reaches that one.
 
 The wallet believes its node about the chain. It checks that the first block is its own genesis block, that each block follows the one before and that the transactions match the header, but not the proof of work or the signatures. `submit` works without a wallet file, so it does not know the genesis block.
