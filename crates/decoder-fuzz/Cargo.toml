@@ -12,7 +12,8 @@ description = "Coverage-guided fuzzing of the consensus and peer-to-peer decoder
 afl = ["dep:afl"]
 
 [dependencies]
-afl = { version = "=0.19.2", optional = true }
+# Not newer: from cargo-afl 0.19 on, the AFL++ in it is under the AGPL (see install.sh).
+afl = { version = "=0.18.2", optional = true }
 core-types = { path = "../core-types" }
 node = { path = "../node" }
 sha3 = "=0.12.0"

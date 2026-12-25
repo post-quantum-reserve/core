@@ -272,7 +272,8 @@ def main(path):
             if here != rust:
                 wrong += 1
                 if wrong <= 10:
-                    print("different:", name, data[:400], "Python", here is not None, file=sys.stderr)
+                    says = "refuses" if here is None else "accepts"
+                    print(f"Python {says}, Rust says {want[:80]}: {name} {data}", file=sys.stderr)
     print(f"Python: {counts[True]} accepted, {counts[False]} refused, {wrong} different")
     # Cases that leave out a type, or one of its two answers, do not compare it.
     whole = accepted == refused == set(MAX_PAYLOAD)

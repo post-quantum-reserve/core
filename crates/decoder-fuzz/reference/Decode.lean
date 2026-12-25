@@ -45,11 +45,16 @@ def specAnswer : String → Option (Bytes → Option Bytes)
   | "block" => some (answer blockCodec)
   | _ => none
 
+/-- Every object that this program compares. -/
+def objects : List String :=
+  ["compact_size", "header", "tx_out", "tx_in", "base_tx", "tx_witness", "sighash", "transaction",
+   "block"]
+
 def main (args : List String) : IO UInt32 := do
   let [path] := args | throw (IO.userError "usage: Decode.lean <cases>")
   let file ← IO.FS.Handle.mk path .read
-  let mut accepted := 0
-  let mut refused := 0
+  let mut accepted : List String := []
+  let mut refused : List String := []
   let mut wrong := 0
   repeat
     let line ← file.getLine
@@ -64,13 +69,15 @@ def main (args : List String) : IO UInt32 := do
       | some bs => pure (some bs)
       | none => throw (IO.userError "bad hexadecimal")
     let lean := spec bytes
-    if lean.isSome then accepted := accepted + 1 else refused := refused + 1
+    if lean.isSome then accepted := object :: accepted else refused := object :: refused
     if lean ≠ rust then
       wrong := wrong + 1
       if wrong ≤ 10 then
         IO.eprintln ("Lean " ++ (if lean.isSome then "accepts" else "refuses") ++ ", Rust "
           ++ (if rust.isSome then "accepts" else "refuses") ++ ": " ++ object ++ " " ++ input)
-  IO.println ("Lean: " ++ toString accepted ++ " accepted, " ++ toString refused ++ " refused, "
+  IO.println ("Lean: " ++ toString accepted.length ++ " accepted, " ++ toString refused.length ++ " refused, "
     ++ toString wrong ++ " different")
-  -- A file without cases of both kinds compares nothing.
-  return if wrong = 0 ∧ 0 < accepted ∧ 0 < refused then 0 else 1
+  -- Cases that leave out an object, or one of its two answers, do not compare it.
+  let whole := objects.all fun o => accepted.contains o && refused.contains o
+  if !whole then IO.eprintln "some objects were not accepted or not refused"
+  return if wrong = 0 && whole then 0 else 1

@@ -2,6 +2,7 @@
 //! Lean specification, every example frame, which a script writes from `docs/p2p-wire.md`, and
 //! messages on both sides of each limit.
 
+use crate::check::sha3;
 use crate::input::{Input, Object, Target};
 use node::p2p::frame::HEADER_BYTES;
 use node::p2p::message::Kind;
@@ -45,6 +46,16 @@ pub fn objects() -> Vec<Input> {
             bytes: row.get("block").bytes(),
         });
     }
+    // Lean exports no coinbase at height 1 with an output.
+    let first = [&[0, 1][..], &[0; 8], &[1, 0, 1], &[0; 7], &[0xaa; 32]].concat();
+    out.push(Input {
+        object: Object::Transaction,
+        bytes: [&first[..], &[0]].concat(),
+    });
+    out.push(Input {
+        object: Object::BaseTx,
+        bytes: first,
+    });
     // The example frames hold only coinbases, so blocks and transactions also go into messages.
     for i in 0..out.len() {
         let kind = match out[i].object {
@@ -155,6 +166,13 @@ fn messages_at_the_limits() -> Vec<(Kind, Vec<u8>)> {
     }
     let nine = [vec![0; 4], u16s(&[9]), header().repeat(9)].concat();
     out.push((Kind::Headers, nine));
+    // Two headers that follow each other, then one that does not.
+    let first = header();
+    let mut second = header();
+    second[32..64].copy_from_slice(&sha3(6, &first));
+    let three = [vec![1, 0, 0, 0], u16s(&[3]), first, second, header()].concat();
+    out.push((Kind::Headers, three));
+    out.push((Kind::GetHeaders, [&[0, 0, 0, 0, 1][..], &[0; 64]].concat()));
 
     // Compact blocks: number of transactions, and the places of those sent in full.
     for (n, places) in [

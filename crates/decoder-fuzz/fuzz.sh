@@ -3,7 +3,7 @@
 #
 #     crates/decoder-fuzz/fuzz.sh <seconds> <directory>
 #
-# Needs `cargo install cargo-afl --version 0.19.2 --locked`. <directory>/corpus/<target>/ holds the
+# Run install.sh once before. <directory>/corpus/<target>/ holds the
 # inputs to start from and gets those that reached new code, so a later run goes on from there.
 # Fails if any input broke a rule, took too long or used too much memory. Those inputs are then in
 # <directory>/failures/.
@@ -14,11 +14,19 @@ dir=${2:?usage: fuzz.sh <seconds> <directory>}
 mkdir -p "$dir"
 dir=$(cd "$dir" && pwd)
 cd "$(dirname "$0")/../.."
+# Only the version from install.sh: another one can be under another licence. By its path, because
+# cargo looks for `cargo afl` in ~/.cargo/bin first. So set CARGO as cargo does for its commands.
+export CARGO=cargo XDG_DATA_HOME=$PWD/target/afl-tools
+afl=$XDG_DATA_HOME/bin/cargo-afl
+if [ "$("$afl" afl --version || true)" != "cargo-afl 0.18.2 (AFL++ version 4.40c)" ]; then
+  echo "error: run crates/decoder-fuzz/install.sh first" >&2
+  exit 1
+fi
 targets=(parts transaction block message)
 
 # `cargo afl` also turns on overflow checks and debug assertions, so an overflow that a release
 # build would hide is a crash here.
-cargo afl build --release --locked -p decoder-fuzz --features afl --target-dir target/afl
+"$afl" afl build --release --locked -p decoder-fuzz --features afl --target-dir target/afl
 fuzzer=target/afl/release/decoder-fuzz-afl
 tool=target/afl/release/decoder-fuzz
 # Instrumented programs also run without the fuzzer.
@@ -32,7 +40,7 @@ mkdir -p "$dir/out"
 pids=()
 for target in "${targets[@]}"; do
   # At most 1 s and 512 MiB for one input, and inputs of at most 64 KiB.
-  cargo afl fuzz -i "$dir/corpus/$target" -o "$dir/out/$target" -V "$seconds" \
+  "$afl" afl fuzz -i "$dir/corpus/$target" -o "$dir/out/$target" -V "$seconds" \
     -x "$dir/corpus/dictionary" -t 1000 -m 512 -G 65536 -- "$fuzzer" "$target" > "$dir/out/$target.log" 2>&1 &
   pids+=("$!")
 done
@@ -52,12 +60,14 @@ for i in "${!targets[@]}"; do
   for input in "$found"/crashes/id* "$found"/hangs/id*; do
     if [ -f "$input" ]; then
       mkdir -p "$dir/failures/$target"
-      cp "$input" "$dir/failures/$target/"
+      # GitHub refuses to store a file with a colon in its name.
+      name=$(basename "$input")
+      cp "$input" "$dir/failures/$target/${name//:/_}"
       failed=1
     fi
   done
   # Keeps the smallest set of inputs that reaches the same code.
-  cargo afl cmin -i "$found/queue" -o "$dir/out/$target/smallest" -t 1000 -m 512 \
+  "$afl" afl cmin -i "$found/queue" -o "$dir/out/$target/smallest" -t 1000 -m 512 \
     -- "$fuzzer" "$target" > "$dir/out/$target.cmin.log" 2>&1
   rm -rf "${dir:?}/corpus/$target"
   mv "$dir/out/$target/smallest" "$dir/corpus/$target"
