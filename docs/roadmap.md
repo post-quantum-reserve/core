@@ -138,7 +138,8 @@ Open: the length of the red-team window and its restart rule. One proposal from 
 ## 6. Not on the critical path
 
 - **Candidates to close:** #56 (landed through #185 and #334); #262 (done in #280); #64 (retired by RFC-004); #61 (the legacy-schedule Aeneas spike, continued in #80); #160 (branches no longer need to be up to date); #81 (largely covered by #168, #193 and #288).
-- **The work they waited for has merged, so check each and close it:** #92 and #142 (emission re-lock, #422), #57 (`from_canonical` in decoders, #427).
+- **The work they waited for has merged, so check each and close it:** #92 and #142 (emission re-lock, #422).
+- **Waits for its first use:** #57 (`from_canonical` in Mersenne31 decoders). No decoder reads such an element yet.
 - **Parked drafts, RFC and governance:** #78 and #109 (RFC-005), #103, #129–#131, #181, #182, #171.
 - **Parked research PRs:** #186, #187, #192, #194, #197.
 - **Verified-toolchain evaluation:** #274 asks whether Anthropic's Rattle (a research preview that proves an x86-64 Linux process down to its executable bytes, including inline SIMD; unmaintained and not security audited) is worth an experiment on the public-input §8(b) verification workloads: `SLH-DSA` verification for the #65 benchmark, `BLAKE3` and `SHA3-256`. No secret is handled there, and proved SIMD code is where Rattle is strongest. Any result is a benchmark reference or a differential oracle outside consensus, starting no earlier than node slice N0. It changes no §8 admission rule, and Lean 4 stays the gate.
