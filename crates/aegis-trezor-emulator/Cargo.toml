@@ -1,0 +1,17 @@
+[package]
+name = "aegis-trezor-emulator"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "Test program: runs aegis-trezor against Trezor's own emulators, started as separate processes"
+
+[dev-dependencies]
+aegis-check = { path = "../aegis-check" }
+aegis-trezor = { path = "../aegis-trezor" }
+serde_json = "1"
+# For the shared test support in crates/aegis-trezor/tests/support.
+hmac = { version = "0.12", default-features = false }
+k256 = { version = "0.13", default-features = false, features = ["arithmetic", "ecdsa", "schnorr"] }
+sha2 = { version = "0.10", default-features = false }

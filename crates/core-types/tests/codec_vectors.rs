@@ -7,6 +7,9 @@
 
 mod support;
 
+use core_types::block::{
+    genesis_body_valid, genesis_header_valid, pow_hash, read_block, BodyError,
+};
 use core_types::codec::*;
 use core_types::Hash32;
 use std::collections::HashMap;
@@ -184,7 +187,7 @@ fn lean_hash(vectors: &Json) -> impl Fn(u8, &[u8]) -> Hash32 {
         .iter()
         .map(|r| (r.get("input").bytes(), r.get("digest").hash()))
         .collect();
-    assert_eq!(table.len(), 120);
+    assert_eq!(table.len(), 123);
     move |tag, data| {
         let input = [&[tag], data].concat();
         *table
@@ -308,6 +311,33 @@ fn block_identifiers() {
     }
 }
 
+/// `core_types::block` accepts each block, notices a change to either root, and accepts only `G-0`
+/// as the genesis block of a network that pins it (§8).
+#[test]
+fn blocks_match_their_headers() {
+    let vectors = Json::vectors();
+    let hash = lean_hash(&vectors);
+    let rows = vectors.get("blocks").arr();
+    let pinned = rows[0].get("block_id").hash();
+    for row in rows {
+        let (name, bytes) = (row.get("name").str(), row.get("block").bytes());
+        let block = Block::decode(&bytes).unwrap();
+        assert_eq!(read_block(&hash, &bytes), Ok(block.clone()), "{name}");
+        for (offset, error) in [(64, BodyError::TxRoot), (96, BodyError::WitnessRoot)] {
+            for byte in offset..offset + 32 {
+                let mut other = bytes.clone();
+                other[byte] ^= 0x80;
+                assert_eq!(read_block(&hash, &other), Err(error), "{name}: {byte}");
+            }
+        }
+        let is_genesis = genesis_header_valid(&hash, &pinned, &block.header);
+        assert_eq!(is_genesis, name == "G-0", "{name}");
+        // Every other block of the table is one coinbase of height 0 too.
+        let one_coinbase = name != "three transactions";
+        assert_eq!(genesis_body_valid(block.txs.as_slice()), one_coinbase);
+    }
+}
+
 #[test]
 fn header_roots() {
     let vectors = Json::vectors();
@@ -383,13 +413,18 @@ fn other_digests() {
         );
         assert_eq!(digest, row.get("locking_digest").hash());
     }
-    let [row] = vectors.get("pow_outer").arr() else {
-        panic!("one row")
-    };
-    assert_eq!(
-        pow_outer(&hash, &row.get("inner").hash()),
-        row.get("digest").hash()
-    );
+    let rows = vectors.get("pow").arr();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        let header = header(row.get("header"));
+        let inner = row.get("inner").hash();
+        let context = pow_context(&hash, &header);
+        assert_eq!(context, row.get("context").hash());
+        let digest = row.get("digest").hash();
+        assert_eq!(pow_outer(&hash, &inner, &header.nonce, &context), digest);
+        // Lean leaves BLAKE3 arbitrary, so the row fixes its output.
+        assert_eq!(pow_hash(&hash, &|_: &[u8]| inner, &header), digest);
+    }
 }
 
 /// The reason of a rejection is not a consensus rule, but callers rely on it to report errors.

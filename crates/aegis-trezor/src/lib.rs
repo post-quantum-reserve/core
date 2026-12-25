@@ -38,7 +38,7 @@ mod session;
 mod wire;
 
 pub use device::{BackupRefusal, Device, DeviceRefusal, Firmware, Model};
-pub use message::{Failure, FailureKind, Pin};
+pub use message::{plain, Failure, FailureKind, Pin};
 pub use packet::{Packet, PacketError, MAX_BODY, PACKET_LEN};
 pub use plan::{Plan, PlanError, RequestError};
 pub use session::{After, BadAccount, ButtonRequest, End, Event, Misuse, Reason, Session, Step};

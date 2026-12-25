@@ -1059,3 +1059,299 @@ fn overrides_propagate_to_a1_and_a1b_in_exact_hand_arithmetic() {
         "| Cold-Start (Honest=GPU) | 10 MW | 0.071 | Consumer GPU (RTX 4090 spot) [est] | 28571 | Feasible | $2400 | $16000 | $0 | $16000 |"
     ));
 }
+
+/// Every JSON field and input equals the model value it is named after. `model_checks.rs` pins
+/// the A1 and A3 model values by hand arithmetic; the A2 values are not pinned there.
+#[test]
+fn every_json_field_and_input_matches_the_model() {
+    use adversary_sim::{a1_rental, a2_partition, a3_starlink};
+
+    fn same(json: &JsonVal, key: &str, want: f64) {
+        let got = json.get(key);
+        let got = if matches!(got, JsonVal::Obj(_)) {
+            got.get("value")
+        } else {
+            got
+        };
+        match got {
+            JsonVal::Null => assert!(!want.is_finite(), "{key}: null, want {want}"),
+            JsonVal::Bool(b) => assert_eq!(f64::from(u8::from(*b)), want, "{key}"),
+            other => assert_eq!(other.as_f64(), want, "{key}"),
+        }
+    }
+    macro_rules! fields {
+        ($json:expr, $row:expr, $($f:ident),+) => { $(same($json, stringify!($f), $row.$f as f64);)+ };
+    }
+    macro_rules! flags {
+        ($json:expr, $row:expr, $($f:ident),+) => { $(same($json, stringify!($f), f64::from(u8::from($row.$f)));)+ };
+    }
+    macro_rules! names {
+        ($json:expr, $row:expr, $($f:ident),+) => { $(assert_eq!($json.get(stringify!($f)).as_str(), $row.$f);)+ };
+    }
+    /// The numbers of one list input.
+    fn list(inputs: &JsonVal, key: &str) -> Vec<f64> {
+        let items = inputs.get(key).get("value").as_arr();
+        items.iter().map(JsonVal::as_f64).collect()
+    }
+    /// The distinct values of a column, in table order.
+    fn column(rows: &[JsonVal], key: &str) -> Vec<f64> {
+        let mut seen = Vec::new();
+        for v in rows.iter().map(|r| r.get(key).as_f64()) {
+            if !seen.contains(&v) {
+                seen.push(v);
+            }
+        }
+        seen
+    }
+
+    let doc =
+        StrictJsonParser::parse_document(&render_json(&run_simulation(&SimConfig::default())))
+            .expect("valid JSON");
+    // A new table must be added here and compared below.
+    let JsonVal::Obj(top) = &doc else {
+        panic!("not an object")
+    };
+    let mut keys: Vec<&str> = top.iter().map(|(k, _)| k.as_str()).collect();
+    keys.sort_unstable();
+    let known = "a1_attack_cost a1b_algorithm_sharing a1c_combined_rental \
+                 a2a_single_side_liveness a2b_partition_rejoin a3a_differential_orphan \
+                 a3b_mempool_overlap_sweep evidence_status inputs schema";
+    assert_eq!(keys.join(" "), known);
+    let table = |key: &str| doc.get(key).as_arr();
+    let inputs = doc.get("inputs");
+
+    let rows = a1_rental::run_a1_matrices(120.0, 0.05);
+    assert_eq!(table("a1_attack_cost").len(), rows.len());
+    for (j, r) in table("a1_attack_cost").iter().zip(&rows) {
+        names!(j, r, regime, honest_profile, attacker_profile);
+        assert_eq!(
+            j.get("feasibility").as_str(),
+            format!("{:?}", r.feasibility)
+        );
+        fields!(
+            j,
+            r,
+            network_mw,
+            honest_ph_per_sec,
+            attacker_units,
+            six_block_opex_usd,
+            one_hour_opex_usd
+        );
+        fields!(j, r, day_opex_usd, sunk_capex_usd, total_1h_at_risk_usd);
+    }
+    let rows = a1_rental::run_algorithm_sharing_scenarios(120.0, 0.05);
+    let cases = inputs
+        .get("a1b_algorithm_sharing_cases")
+        .get("value")
+        .as_arr();
+    assert_eq!(
+        (table("a1b_algorithm_sharing").len(), cases.len()),
+        (rows.len(), rows.len())
+    );
+    for ((j, case), r) in table("a1b_algorithm_sharing").iter().zip(cases).zip(&rows) {
+        names!(j, r, pow_choice);
+        names!(case, r, pow_choice);
+        fields!(
+            j,
+            r,
+            target_network_mw,
+            external_same_algo_mw,
+            external_share_needed_pct,
+            six_block_bribe_opex_usd
+        );
+        fields!(case, r, target_network_mw, external_same_algo_mw);
+        flags!(j, r, feasible_from_external_chain);
+    }
+    let rows = a1_rental::run_combined_rental(&a1_rental::reference_profiles(), 120.0);
+    assert_eq!(table("a1c_combined_rental").len(), rows.len());
+    for (j, r) in table("a1c_combined_rental").iter().zip(&rows) {
+        names!(j, r, regime);
+        assert_eq!(
+            j.get("feasibility").as_str(),
+            format!("{:?}", r.feasibility)
+        );
+        fields!(j, r, network_mw, honest_ph_per_sec, pool_ph_per_sec);
+        fields!(j, r, pool_matches_mw, six_block_opex_usd);
+        fields!(j, r, one_hour_opex_usd, day_opex_usd);
+        let units = j.get("rented_units").as_arr();
+        assert_eq!(units.len(), r.rented_units.len());
+        for (u, (profile, n)) in units.iter().zip(&r.rented_units) {
+            assert_eq!(u.get("profile").as_str(), *profile);
+            same(u, "units", *n);
+        }
+    }
+    let rows = a2_partition::run_a2_liveness_matrix();
+    assert_eq!(table("a2a_single_side_liveness").len(), rows.len());
+    for (j, r) in table("a2a_single_side_liveness").iter().zip(&rows) {
+        names!(j, r, algorithm);
+        fields!(
+            j,
+            r,
+            drop_pct,
+            blocks_produced_in_7_days,
+            initial_stall_block_secs,
+            hours_to_within_10pct_of_target
+        );
+    }
+    let rows = a2_partition::run_a2_rejoin_matrix();
+    assert_eq!(table("a2b_partition_rejoin").len(), rows.len());
+    for (j, r) in table("a2b_partition_rejoin").iter().zip(&rows) {
+        fields!(
+            j,
+            r,
+            majority_pct,
+            minority_pct,
+            partition_hours,
+            majority_blocks,
+            minority_blocks
+        );
+        fields!(
+            j,
+            r,
+            majority_work_units,
+            minority_work_units,
+            minority_reorg_depth
+        );
+        flags!(j, r, majority_wins_heaviest_work);
+    }
+    for (key, rows) in [
+        ("a3a_differential_orphan", a3_starlink::run_a3_matrix()),
+        (
+            "a3b_mempool_overlap_sweep",
+            a3_starlink::run_a3_overlap_sweep(),
+        ),
+    ] {
+        assert_eq!(table(key).len(), rows.len());
+        for (j, r) in table(key).iter().zip(&rows) {
+            names!(j, r, link, relay_mode);
+            fields!(
+                j,
+                r,
+                mempool_overlap_pct,
+                block_time_secs,
+                block_size_kib,
+                header_mb_per_year
+            );
+            fields!(
+                j,
+                r,
+                publish_delay_secs,
+                majority_delay_secs,
+                miner_orphan_pct,
+                majority_orphan_pct
+            );
+            fields!(j, r, differential_orphan_pct);
+        }
+    }
+
+    let profiles = a1_rental::reference_profiles();
+    for (j, p) in inputs
+        .get("hardware_profiles")
+        .as_arr()
+        .iter()
+        .zip(&profiles)
+    {
+        names!(j, p, name);
+        fields!(j, p, gh_per_sec, watts, unit_capex_usd);
+        flags!(j, p, sunk_capex);
+        same(
+            j,
+            "spot_rental_usd_per_hr",
+            p.spot_rental_usd_per_hr.unwrap_or(f64::NAN),
+        );
+        same(
+            j,
+            "max_rentable_units",
+            p.max_rentable_units.unwrap_or(f64::NAN),
+        );
+    }
+    assert_eq!(inputs.get("link_profiles").as_arr().len(), 3);
+    for (j, l) in inputs
+        .get("link_profiles")
+        .as_arr()
+        .iter()
+        .zip(&a3_starlink::reference_links())
+    {
+        names!(j, l, name);
+        fields!(
+            j,
+            l,
+            rtt_secs,
+            uplink_mbps,
+            downlink_mbps,
+            cold_verify_secs,
+            cached_verify_secs
+        );
+    }
+    assert_eq!(
+        list(inputs, "a1_network_mw"),
+        column(table("a1_attack_cost"), "network_mw")
+    );
+    let (a2, a3) = (inputs.get("a2_parameters"), inputs.get("a3_parameters"));
+    same(a2, "target_spacing_secs", 120.0);
+    same(a2, "asert_half_life_secs", 172_800.0);
+    let (a2a, a2b) = (
+        table("a2a_single_side_liveness"),
+        table("a2b_partition_rejoin"),
+    );
+    assert_eq!(list(a2, "liveness_drop_pcts"), column(a2a, "drop_pct"));
+    assert_eq!(
+        list(a2, "rejoin_majority_pcts"),
+        column(a2b, "majority_pct")
+    );
+    assert_eq!(
+        list(a2, "rejoin_partition_hours"),
+        column(a2b, "partition_hours")
+    );
+    let phases = list(a2, "epoch_2016_blocks_remaining");
+    assert_eq!(phases.len(), 3);
+    for (k, row) in phases.iter().zip(&a2a[1..4]) {
+        assert!(row.get("algorithm").as_str().contains(&format!("k={k} ")));
+    }
+    // Re-run one Raw and one Compact row from the printed inputs: they must be the inputs used.
+    let links = a3_starlink::reference_links();
+    let alpha = a3.get("miner_share_alpha").get("value").as_f64();
+    let overlap = a3
+        .get("matrix_compact_mempool_overlap_pct")
+        .get("value")
+        .as_f64();
+    let envelopes = a3.get("proportional_envelopes").get("value").as_arr();
+    assert_eq!(envelopes.len(), 6);
+    for (i, env) in envelopes.iter().enumerate() {
+        let (t, kib) = (
+            env.get("block_time_secs").as_f64(),
+            env.get("block_size_kib").as_f64(),
+        );
+        let r = a3_starlink::evaluate_differential_orphan(
+            links[1], links[0], alpha, true, overlap, t as u64, kib as u64,
+        );
+        let j = &table("a3a_differential_orphan")[6 + i];
+        fields!(
+            j,
+            r,
+            mempool_overlap_pct,
+            block_time_secs,
+            block_size_kib,
+            miner_orphan_pct
+        );
+    }
+    let a3b = table("a3b_mempool_overlap_sweep");
+    assert_eq!(
+        list(a3, "sweep_mempool_overlap_pcts"),
+        column(a3b, "mempool_overlap_pct")
+    );
+}
+
+/// Overriding every rental price with its default changes no A1 row.
+#[test]
+fn overriding_with_the_default_prices_gives_the_default_rows() {
+    let cfg = parse_cli_args([
+        "--gpu-usd-per-hr=rtx4090=0.40",
+        "--gpu-usd-per-hr=h100=2.00",
+        "--fpga-usd-per-hr=vu13p=1.50",
+    ])
+    .expect("valid prices");
+    let default_rows = adversary_sim::a1_rental::run_a1_matrices(120.0, 0.05);
+    let rows = run_simulation(&cfg).a1_attack_cost;
+    assert_eq!(format!("{rows:?}"), format!("{default_rows:?}"));
+}

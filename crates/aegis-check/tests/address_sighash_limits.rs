@@ -230,7 +230,7 @@ fn segwit_version_program_length_opcode_and_padding_limits() {
             1,
             0x51,
             "bc1pw508d6qejxtdg4y5r3zarvary0c5xw7kj9wkru",
-            "bc1pw508d6qejxtdg4y5r3zarvary0c5xw7k35m3d4", // wrong checksum/variant
+            "bc1pw508d6qejxtdg4y5r3zarvary0c5xw7k8e76x7", // wrong variant (Bech32)
         ),
         (
             15,
@@ -263,6 +263,8 @@ fn segwit_version_program_length_opcode_and_padding_limits() {
             Some(valid_addr),
             "version {ver}"
         );
+        // The checksum is valid, so only the variant rule can refuse it.
+        assert!(bech32_decode(wrong_variant_addr).is_some());
         assert_eq!(decode_segwit("bc", wrong_variant_addr), None);
         assert_eq!(decode_address(Network::Mainnet, wrong_variant_addr), None);
     }
@@ -450,6 +452,18 @@ fn base58check_and_grouped_display_limits() {
         }
     }
 
+    // The wiki address with one bit flipped in each of its four checksum bytes
+    // (0xd61967f6), encoded in Python.
+    for bad_check in [
+        "16UwLL9Risc3QfPqBUvKofHmBQ7wPNjCh",
+        "16UwLL9Risc3QfPqBUvKofHmBQ7wMtQSR",
+        "16UwLL9Risc3QfPqBUvKofHmBQ7wMtjqw",
+        "16UwLL9Risc3QfPqBUvKofHmBQ7wMtjvN",
+    ] {
+        assert_eq!(base58check_decode(bad_check), None, "{bad_check}");
+        assert_eq!(decode_address(Network::Mainnet, bad_check), None);
+    }
+
     // 4. `grouped` 4-character spacing boundaries at lengths 0, 3, 4, 5, 7, 8, 9.
     assert_eq!(grouped(""), "");
     assert_eq!(grouped("bc1"), "bc1");
@@ -611,6 +625,22 @@ fn bip143_input_index_sighash_single_output_limit_and_hash_type_masks() {
             0,
             0x83,
             "ff354a10a1fe9ae54c6bc99b189021bc3a4e5cde9d4f84fbd84d98f7d9291766",
+        ),
+        // Bits 2, 3 and 4 are inside the 0x1f mask, so none of these is SINGLE.
+        (
+            0,
+            0x07,
+            "350488a1ed2a332001aeb65da51a8470c6d89f9ec316acd1dc3a8daa2a213c74",
+        ),
+        (
+            0,
+            0x0b,
+            "a5b61aaac133686ac0761df0c51e653ebb9c3b18fa8c7842ae55c644168867db",
+        ),
+        (
+            0,
+            0x13,
+            "59d349f1613c0214cfe6fda456916d48d1fbb0fc9022ec627ce7aed7bd6185a1",
         ),
         // index 1 (n - 1 = outputs.len() - 1): last input with a matching output
         (
@@ -896,6 +926,21 @@ fn check_signed_history_verifies_bip143_sighash_single_past_outputs_len() {
         ],
         locktime: 0,
     };
+    // The signatures below are made over these digests, so pin them to values
+    // computed in Python from BIP 143.
+    for (i, want) in [
+        (
+            1,
+            "f9cbec2f60012f97a7a0dab19896b1ce9c70efd58e2af88fc59962b53a40a2d3",
+        ),
+        (
+            2,
+            "d4eba7c23c9f6a7a7533e92ac691850079012ec81947b9a4728b2b4bd32f5a97",
+        ),
+    ] {
+        let d = bip143(&past_tx, i, &script_code, funding_utxo.value, 0x03).unwrap();
+        assert_eq!(to_hex(&d), want, "input {i}");
+    }
     let d_past_in1 = bip143(&past_tx, 1, &script_code, funding_utxo.value, 0x03).unwrap();
     let d_past_in2 = bip143(&past_tx, 2, &script_code, funding_utxo.value, 0x03).unwrap();
     past_tx.inputs[0].witness = vec![vec![0x00]];
@@ -924,6 +969,10 @@ fn check_signed_history_verifies_bip143_sighash_single_past_outputs_len() {
         Approved::from_parts(unsigned_new.clone(), vec![funding_utxo.clone()], 5_000).unwrap();
     let d_new = bip143(&unsigned_new, 0, &script_code, funding_utxo.value, 0x01).unwrap();
 
+    assert_eq!(
+        to_hex(&d_new),
+        "599854de0ad377938a5e9230b978e9437ee4b9da6fb84b2bc9c50b24252011d2"
+    );
     let mut fresh_signed = unsigned_new.clone();
     fresh_signed.inputs[0].witness = sign_ecdsa_with_nonce(&secret, &pubkey, &d_new, 3, 0x01);
     let past = [EarlierTx {

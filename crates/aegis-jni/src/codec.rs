@@ -908,10 +908,11 @@ pub fn ledger_decode(b: &[u8]) -> R<Ledger> {
 ///  "confirmations": [{"txid": "…", "vout": 0, "n": 3}], "txs": ["0200…"],
 ///  "spends": [{"txid": "…", "vout": 0, "by": "…", "n": 6}],
 ///  "unconfirmed": ["0014…"],
-///  "wallet": {"paths": [[0, 1]], "heights": [198], "pending": ["0200…"]}}
+///  "wallet": {"paths": [[0, 1]], "heights": [198], "pending": ["0200…"]},
+///  "block": {"hash": "…", "time": 1800000300}}
 /// ```
 ///
-/// Txids are in display order. `spends` and `unconfirmed` may be omitted (none
+/// Txids and the block hash are in display order. `spends` and `unconfirmed` may be omitted (none
 /// seen; but see [`chain_parse_origin`]). `txs` are full transactions; each is
 /// used only where it hashes to an input's previous txid (§5.5).
 #[derive(Clone, Debug)]
@@ -929,6 +930,9 @@ pub struct ChainInput {
     /// What else the wallet's history takes ([`ChainInput::snapshot`]). `None`
     /// in an import without it and in a snapshot of an older build.
     pub wallet: Option<WalletPart>,
+    /// Hash and time of the block at `chain.tip`, for a report of a refused
+    /// payment (§7.1). No check reads it. `None` like `wallet`.
+    pub block: Option<([u8; 32], u64)>,
 }
 
 /// The rest of the wallet's history as the last sync found it. It says which
@@ -1068,7 +1072,8 @@ fn hex_text(w: &mut impl Write, b: &[u8]) -> fmt::Result {
 }
 
 /// The chain JSON of [`chain_parse`] for a snapshot of the app's chain source,
-/// with what the checks read from it (`chain`, `spends`). `None` if it would be
+/// with what the checks read from it (`chain`, `spends`) and the time of its
+/// tip's block. `None` if it would be
 /// longer than `max` bytes, found without holding more than that of it. Keys
 /// are in the order `serde_json` writes them.
 pub fn chain_encode(
@@ -1076,10 +1081,11 @@ pub fn chain_encode(
     chain: &ChainState,
     spends: &[(OutPoint, Txid, u64)],
     origin: &ChainOrigin,
+    tip_time: u64,
     max: usize,
 ) -> Option<String> {
     let mut w = Capped { text: String::new(), max };
-    chain_write(&mut w, s, chain, spends, origin).ok()?;
+    chain_write(&mut w, s, chain, spends, origin, tip_time).ok()?;
     Some(w.text)
 }
 
@@ -1089,6 +1095,7 @@ fn chain_write(
     chain: &ChainState,
     spends: &[(OutPoint, Txid, u64)],
     origin: &ChainOrigin,
+    tip_time: u64,
 ) -> fmt::Result {
     // Confirmed ones only, for the checks: an unconfirmed one costs a server
     // nothing to make up, and a coin it funds needs its previous transaction in
@@ -1098,7 +1105,7 @@ fn chain_write(
     let point = |o: &OutPoint| format!(r#""txid":"{}","vout":{}"#, txid_display(&o.txid), o.vout);
     let index = |i: Option<u32>| i.map_or("null".to_string(), |i| i.to_string());
 
-    w.write_str(r#"{"confirmations":"#)?;
+    write!(w, r#"{{"block":{{"hash":"{}","time":{tip_time}}},"confirmations":"#, txid_display(&s.tip_hash))?;
     list(w, &chain.confirmations, |w, (o, n)| write!(w, r#"{{"n":{n},{}}}"#, point(o)))?;
     let h = s.highest_used;
     write!(w, r#","highest_used":{{"external":{},"internal":{}}}"#, index(h.external), index(h.internal))?;
@@ -1202,6 +1209,13 @@ fn chain_value(v: &Value) -> R<ChainInput> {
             Vec::new()
         },
         wallet: o.get("wallet").map(WalletPart::parse).transpose()?,
+        block: match o.get("block") {
+            None => None,
+            Some(b) => {
+                let b = obj(b, "block")?;
+                Some((txid_parse(str_of(b, "hash")?)?, u64_of(b, "time")?))
+            }
+        },
     };
     if let Some(w) = &c.wallet {
         if w.paths.len() != c.chain.used.len() + c.unconfirmed.len() || w.heights.len() != c.txs.len() {

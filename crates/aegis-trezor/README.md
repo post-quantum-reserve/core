@@ -4,7 +4,7 @@ Trezor as a signer connected to the phone ([`aegis/phone-verifier.md`](../../aeg
 
 It is `no_std` with `alloc`, forbids `unsafe`, and has no USB code, clock or randomness. It takes 64-byte packets in and gives 64-byte packets and events out.
 
-**Not tested yet:** no emulator and no real device has run against this crate. The tests replay the three regtest recordings of a Model T emulator (firmware 2.10.0) and use a software device written from the same brief. The recordings hold no Initialize, enrollment, PIN, passphrase or backup messages, so those parts rest on the brief alone.
+**Tested on emulators, not on a real device.** [`aegis-trezor-emulator`](../aegis-trezor-emulator/README.md) runs it against Trezor's own Safe 3, Safe 5 and Model T emulators in CI; do not open that directory if you write this crate or the Android Trezor code. The Model One has only been tested against a software device. The tests in this crate replay the three regtest recordings of a Model T emulator (firmware 2.10.0) and use a software device written from the same brief.
 
 ## Use
 

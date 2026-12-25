@@ -33,6 +33,7 @@ def lockedTriples : List (Name × Name × Name) := [
   (`WireCodec.identifiers_stmt, `WireCodec.IdentifiersStmt, `WireCodec.CodecSpec),
   (`WireCodec.domain_root_stmt, `WireCodec.DomainRootStmt, `WireCodec.CodecSpec),
   (`WireCodec.wtxid_binds_stmt, `WireCodec.WtxidBindsStmt, `WireCodec.CodecSpec),
+  (`WireCodec.pow_binds_stmt, `WireCodec.PowBindsStmt, `WireCodec.CodecSpec),
   (`WireCodec.message_binds_stmt, `WireCodec.MessageBindsStmt, `WireCodec.CodecSpec),
   (`WireCodec.roots_bind_stmt, `WireCodec.RootsBindStmt, `WireCodec.CodecSpec)]
 

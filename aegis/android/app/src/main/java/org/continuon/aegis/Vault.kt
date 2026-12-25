@@ -248,7 +248,7 @@ class Vault(context: Context) {
 
     /**
      * Seal a chain-source file (the snapshot, the header store or the server
-     * settings; [what] keeps them apart) without authentication, so an edit
+     * settings) or the record of a refused payment ([what] keeps them apart) without authentication, so an edit
      * to the file on disk is refused rather than read: injected spends could
      * otherwise void reservations (§5.2).
      *

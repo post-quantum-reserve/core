@@ -1,8 +1,8 @@
 # RFC-003: Post-Quantum Cryptography, Supply Auditability & Privacy
 
-- **Status:** Testnet v0 Tier-1 Wire, `O(1)` Sighash & `SingleSig` Baseline Ratified ([`wave2-tier1-consensus.md`](./specs/wave2-tier1-consensus.md) `v5.5`, [`#92`](https://github.com/post-quantum-reserve/core/issues/92)); Pre-Mainnet Templates, `#63`/`#72` Slots & Off-Consensus Sync Proofs Open
+- **Status:** Testnet v0 Tier-1 Wire, `O(1)` Sighash & `SingleSig` Baseline Ratified ([`wave2-tier1-consensus.md`](./specs/wave2-tier1-consensus.md) `v5.6`, [`#92`](https://github.com/post-quantum-reserve/core/issues/92)); Pre-Mainnet Templates, `#63`/`#72` Slots & Off-Consensus Sync Proofs Open
 - **Reward Eligibility:** Tier T2 (Benchmarks/Differential Harnesses), Tier T3 (Ratified Extensions), Tier T4 (Executable Red-Team Breaks)
-- **Baseline Anchor:** See [`ARCHITECTURE.md`](../ARCHITECTURE.md) (§3, §4.1, §4.3–§4.4, §5–§6) and [`wave2-tier1-consensus.md`](./specs/wave2-tier1-consensus.md) (`v5.5`, §§2, 4, 7) — Testnet v0 ships pure FIPS 205 `SLH-DSA-128s` (`7,856 B` sig) with transparent UTXOs and **permanently rejects a custom STARK VM / recursive prover on L1**.
+- **Baseline Anchor:** See [`ARCHITECTURE.md`](../ARCHITECTURE.md) (§3, §4.1, §4.3–§4.4, §5–§6) and [`wave2-tier1-consensus.md`](./specs/wave2-tier1-consensus.md) (`v5.6`, §§2, 4, 7) — Testnet v0 ships pure FIPS 205 `SLH-DSA-128s` (`7,856 B` sig) with transparent UTXOs and **permanently rejects a custom STARK VM / recursive prover on L1**.
 
 ---
 
@@ -10,7 +10,7 @@
 
 Elliptic-curve signatures (ECDSA, Schnorr) are vulnerable to Shor's algorithm. However, post-quantum signatures are significantly larger than ECDSA, and adding default shielded privacy introduces a direct tension with trivial, trustless auditability of the hard supply cap.
 
-## Ratified Testnet v0 Tier-1 Cryptographic & Transaction Wire Baseline (`wave2` `v5.5` / `#92` — Admission Subject to [`ARCHITECTURE.md` §8](../ARCHITECTURE.md))
+## Ratified Testnet v0 Tier-1 Cryptographic & Transaction Wire Baseline (`wave2` `v5.6` / `#92` — Admission Subject to [`ARCHITECTURE.md` §8](../ARCHITECTURE.md))
 
 1. **Transparent UTXO Supply & Dual-Family Pure FIPS 205 `SLH-DSA-128s` Agility (`ARCHITECTURE.md` §4.1):**
    - L1 uses **transparent UTXOs** (`sum(UTXOs) ≤ scheduledSupplyAfter(h) ≤ MAX_SUPPLY_CAP`) with **zero L1 STARK verifiers** (permanently rejecting default shielded L1 pools and L1 consensus STARK signature-aggregation circuits).
@@ -25,7 +25,7 @@ Elliptic-curve signatures (ECDSA, Schnorr) are vulnerable to Shor's algorithm. H
      1. **Key/template commitment match:** `SHA3-256(0x30 ‖ 0x00 ‖ wit_i.scheme_id ‖ wit_i.pubkey) == prevout_i.locking_digest`, **and**
      2. **Pure FIPS 205 verification under that exact `(wit_i.scheme_id, wit_i.pubkey)`:** `SLH-DSA.Verify(wit_i.pubkey, SHA3-256(SighashPreimage_228B), wit_i.signature, ctx = b"") == true` over `0x20 ‖ network.expected_genesis_id(32) ‖ tx_version(4) ‖ min_spend_height(8) ‖ prevouts_digest(32) ‖ amounts_digest(32) ‖ locking_digests_digest(32) ‖ input_ages_digest(32) ‖ outputs_digest(32) ‖ total_input_atoms(8) ‖ fee_atoms(8) ‖ input_index_u32le(4) ‖ wit_i.scheme_id(1) ‖ spend_branch_tag(1) ‖ witness_form(1)` (`spend_branch_tag == 0x00` and `witness_form == 0x00` in v0; exact `u32le`-count-prefixed element encodings for `0x21..0x25` and computed Vector `S-1` are specified in [`wave2-tier1-consensus.md` §4.4.1](./specs/wave2-tier1-consensus.md), computed once per `Spend` with `0x25` covering all encoded `TxOut`s including `BurnData`).
 4. **Global 1-Byte `SHA3-256` Domain-Tag Registry (`CodecSpec.lean`):**
-   - `0x00` Merkle leaf · `0x01` Merkle node · `0x02` Merkle padding (`[0x02]`) · `0x03` `tx_merkle_root` · `0x04` `witness_commitment_root` · `0x05` reserved (#72) · `0x06` `block_id` · `0x07` `pow_hash` outer stage · `0x10` `txid` · `0x11` `witness_hash` · `0x12` `wtxid` · `0x20` `SighashPreimage` · `0x21..0x25` sighash sub-digests · `0x30` `locking_digest` · `0x40..0x4F` reserved for off-consensus proof transcripts (#103/#104).
+   - `0x00` Merkle leaf · `0x01` Merkle node · `0x02` Merkle padding (`[0x02]`) · `0x03` `tx_merkle_root` · `0x04` `witness_commitment_root` · `0x05` reserved (#72) · `0x06` `block_id` · `0x07` `pow_hash` outer stage · `0x08` `pow_hash` context · `0x10` `txid` · `0x11` `witness_hash` · `0x12` `wtxid` · `0x20` `SighashPreimage` · `0x21..0x25` sighash sub-digests · `0x30` `locking_digest` · `0x40..0x4F` reserved for off-consensus proof transcripts (#103/#104).
 
 ## Remaining Open Pre-Mainnet & Off-Consensus Questions
 

@@ -95,15 +95,95 @@ def satisfied(expr: str, allow: set[str]) -> bool:
     return v and pos == len(tokens)
 
 
-def components(metadata: Path) -> set[str]:
-    tree = ET.parse(metadata).getroot()
+# The only shape accepted: what each element may contain, and what must occur once.
+# No trusted-artifacts, trusted-keys or ignored-keys: they let strict verification skip the pins.
+CHILDREN = {"verification-metadata": {"configuration", "components"},
+            "configuration": {"verify-metadata", "verify-signatures"},
+            "components": {"component"}, "component": {"artifact"}, "artifact": {"sha256"}}
+ONCE = {"verification-metadata": {"configuration"}, "configuration": {"verify-metadata"}}
+
+
+XML_DECL = b'<?xml version="1.0" encoding="UTF-8"?>'
+
+
+def shape(el, name: str, metadata: Path) -> None:
+    if el.tag != NS + name:
+        raise ValueError(f"{metadata}: unexpected element {el.tag!r}")
+    tags = [c.tag for c in el]
+    for once in ONCE.get(name, ()):
+        if tags.count(NS + once) != 1:
+            raise ValueError(f"{metadata}: <{name}> needs exactly one <{once}>")
+    for c in el:
+        local = c.tag.removeprefix(NS)
+        if local not in CHILDREN.get(name, ()):
+            raise ValueError(f"{metadata}: <{local}> is not allowed in <{name}>")
+        shape(c, local, metadata)
+
+
+ROOT = ('<verification-metadata xmlns="https://schema.gradle.org/dependency-verification" '
+        'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
+        'xsi:schemaLocation="https://schema.gradle.org/dependency-verification '
+        'https://schema.gradle.org/dependency-verification/dependency-verification-1.3.xsd">')
+VALUE = re.compile(r"[A-Za-z0-9._+\- ]+")
+
+
+def canonical(tree, metadata: Path) -> bytes:
+    """The bytes Gradle 8.14 writes for this (already shape-checked) tree."""
+    def attrs(el, names: tuple[str, ...]) -> str:
+        if tuple(el.attrib) != names or not all(VALUE.fullmatch(v) for v in el.attrib.values()):
+            raise ValueError(f"{metadata}: <{el.tag.removeprefix(NS)}> needs exactly the attributes {names}")
+        return "".join(f' {n}="{el.get(n)}"' for n in names)
+
+    def text(el) -> str:
+        if len(el) or el.text not in ("true", "false"):
+            raise ValueError(f"{metadata}: <{el.tag.removeprefix(NS)}> must be true or false")
+        return el.text
+
     config = tree.find(f"{NS}configuration")
-    if config is None or (config.findtext(f"{NS}verify-metadata") or "").strip() != "true":
+    lines = [XML_DECL.decode(), ROOT, "   <configuration>"]
+    for el in config:
+        local = el.tag.removeprefix(NS)
+        lines.append(f"      <{local}>{text(el)}</{local}>")
+    lines += ["   </configuration>", "   <components>"]
+    for c in tree.find(f"{NS}components"):
+        lines.append(f"      <component{attrs(c, ('group', 'name', 'version'))}>")
+        for a in c:
+            lines.append(f"         <artifact{attrs(a, ('name',))}>")
+            for h in a:
+                lines.append(f"            <sha256{attrs(h, ('value', 'origin'))}/>")
+            lines.append("         </artifact>")
+        lines.append("      </component>")
+    lines += ["   </components>", "</verification-metadata>", ""]
+    return "\n".join(lines).encode()
+
+
+def components(metadata: Path) -> set[str]:
+    # Check and parse the same bytes. Plain ASCII under a UTF-8 declaration
+    # means the text checked below is the text every XML parser reads; a
+    # UTF-16 file could hide "<!" from a byte search (DeepSeek on #366).
+    raw = metadata.read_bytes()
+    if not raw.startswith(XML_DECL) or not raw.isascii() or re.search(rb"[\x00-\x08\x0b\x0c\x0e-\x1f]", raw):
+        raise ValueError(f"{metadata}: must be plain ASCII starting with {XML_DECL.decode()}")
+    if re.search(rb"&|<[!?]", raw[len(XML_DECL):]):
+        raise ValueError(f"{metadata}: entities, comments, CDATA and processing instructions are not allowed")
+    tree = ET.fromstring(raw)
+    # Gradle matches the raw tag name and ignores namespaces, so an
+    # element in another (or no) namespace would be honoured but not checked.
+    for el in tree.iter():
+        if not isinstance(el.tag, str) or not el.tag.startswith(NS):
+            raise ValueError(f"{metadata}: element {el.tag!r} is outside the Gradle verification namespace")
+    shape(tree, "verification-metadata", metadata)
+    config = tree.find(f"{NS}configuration")
+    if config is None or config.findtext(f"{NS}verify-metadata") != "true":
         raise ValueError(f"{metadata}: verify-metadata must be true")
-    # Trusted artifacts or keys let strict verification skip the pins.
-    for skip in ("trusted-artifacts", "trusted-keys", "ignored-keys"):
-        if config.find(f"{NS}{skip}") is not None:
-            raise ValueError(f"{metadata}: <{skip}> is not allowed")
+    # Last and decisive: the file must be byte for byte what Gradle itself
+    # writes for the parsed content. Anything a parser could read in two ways
+    # (processing instructions, references, odd whitespace, attributes the
+    # checker doesn't model) changes the bytes and is refused, so the checker
+    # and Gradle cannot disagree about what the file says (third bypass of
+    # this kind on #366).
+    if raw != canonical(tree, metadata):
+        raise ValueError(f"{metadata}: not in the exact form Gradle writes; regenerate it with Gradle")
     out = set()
     for c in tree.iter(f"{NS}component"):
         coord = f"{c.get('group')}:{c.get('name')}:{c.get('version')}"
