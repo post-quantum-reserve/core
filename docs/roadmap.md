@@ -42,7 +42,7 @@ Supporting gate work on `main`: locked theorem types are bound to their statemen
 
 ## 2. Node, genesis and Testnet v0 launch
 
-`crates/node` holds block and coin storage, the block checks, block templates, the mempool, and the peer connections with header and block sync. No live node may use the checks before their rules are admitted; the local test network does. The other L1 crates are `core-types`, `crypto-diff`, `pq-bench`, `adversary-sim`, `work-harness`, `wallet`, `wallet-online`, `node-rpc`, `devnet` and `slh-verify`; the `aegis-*` crates belong to Aegis. RFC-006 (#88) specifies the node's stack. It is still a draft that conflicts with `main`, and it waits on two counted passes from families other than Google, Anthropic and OpenAI and a `Learning:` line. Its rules can also be folded into the node slices.
+`crates/node` holds block and coin storage, the block checks, block templates, the mempool, and the peer connections with header and block sync. No live node may use the checks before their rules are admitted; the local test network does. The other L1 crates are `core-types`, `crypto-diff`, `pq-bench`, `adversary-sim`, `work-harness`, `wallet`, `wallet-online`, `node-rpc`, `devnet` and `slh-verify`; the `aegis-*` crates belong to Aegis. The RFC-006 draft about the node's stack (#88) was closed on 2026-12-25; the slices below take its place.
 
 The slices of #86:
 
@@ -130,17 +130,15 @@ Open: the length of the red-team window and its restart rule. One proposal from 
 | --- | --- | --- | --- |
 | 1 | #598, #600 | `spec-lock-approved` is on both. Merge each once its reviews and checks pass | Proof checks that block a merge |
 | 2 | Admission of the seven specs and the whole-block rule | `spec-lock-approved` on the rule (#528), then on one admission PR. Not ready yet | A live node may use the rules; first manifest |
-| 3 | #88 RFC-006 | Two counted passes and a `Learning:` line, or fold its rules into the node slices | `crates/node` |
-| 4 | #431 | Close it: it admits two specs before #528, and one later PR admits all of them | — |
-| 5 | #126, #152 | Outside review of the economics, before the freeze | Mainnet emission sign-off |
-| 6 | Red-team window | Length, restart rule, bounty funding | Mainnet date |
+| 3 | #126, #152 | Outside review of the economics, before the freeze | Mainnet emission sign-off |
+| 4 | Red-team window | Length, restart rule, bounty funding | Mainnet date |
 
 ## 6. Not on the critical path
 
-- **Candidates to close:** #56 (landed through #185 and #334); #262 (done in #280); #64 (retired by RFC-004); #61 (the legacy-schedule Aeneas spike, continued in #80); #160 (branches no longer need to be up to date); #81 (largely covered by #168, #193 and #288).
+- **Candidates to close:** #56 (landed through #185 and #334); #262 (done in #280); #64 (retired by RFC-004); #61 (the legacy-schedule Aeneas spike, continued in #80).
 - **The work they waited for has merged, so check each and close it:** #92 and #142 (emission re-lock, #422).
 - **Waits for its first use:** #57 (`from_canonical` in Mersenne31 decoders). No decoder reads such an element yet.
-- **Parked drafts, RFC and governance:** #78 and #109 (RFC-005), #103, #129–#131, #181, #182, #171.
-- **Parked research PRs:** #186, #187, #192, #194, #197.
+- **Parked drafts:** #78 and #109 (RFC-005), #131.
+- **Old drafts closed on 2026-12-25:** their branches are kept. The ideas worth keeping are in #183 and #189 (from #194) and #157 (from #103).
 - **Verified-toolchain evaluation:** #274 asks whether Anthropic's Rattle (a research preview that proves an x86-64 Linux process down to its executable bytes, including inline SIMD; unmaintained and not security audited) is worth an experiment on the public-input §8(b) verification workloads: `SLH-DSA` verification for the #65 benchmark, `BLAKE3` and `SHA3-256`. No secret is handled there, and proved SIMD code is where Rattle is strongest. Any result is a benchmark reference or a differential oracle outside consensus, starting no earlier than node slice N0. It changes no §8 admission rule, and Lean 4 stays the gate. The 2026-12-25 trial in [`verification/slh-verify-aeneas`](../verification/slh-verify-aeneas/README.md) took another route: a small Rust verifier, translated to Lean and proved to follow FIPS 205 for any hash functions. No node code uses it, and proving the primitive stays optional.
 - **Research and tracking issues with no code due:** #68, #71, #94, #99, #104, #105, #108, #110, #127, #132, #141, #144, #149, #151, #154–#158, #161–#163, #165, #167, #169, #174, #176, #177, #180, #183, #184, #189, #190, #195, #198.
