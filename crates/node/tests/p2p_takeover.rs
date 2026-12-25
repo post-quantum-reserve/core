@@ -14,7 +14,7 @@ mod header_chain;
 
 use core_types::codec::{block_id, BlockHeader};
 use core_types::Hash32;
-use header_chain::{genesis, quick, Chain, TestRules, EASY, START};
+use header_chain::{genesis, quick, tree, Chain, TestRules, EASY, START};
 use node::p2p::finder::{Config, Finder, Now, Seed};
 use node::p2p::message::{AddrEntry, GetHeaders, Headers, Hello, Message};
 use node::p2p::network::Verdict;
@@ -227,10 +227,8 @@ impl Model {
         key[..8].copy_from_slice(&run.to_le_bytes());
         let finder = Finder::restore(config, quick, key, at(0), table);
         let real = Chain::new(quick).grow(BLOCKS, EASY, 1);
-        let mut headers = HeaderSync::new(genesis(), TestRules { min_work: 0 }, quick, at(0));
-        for header in &real.headers {
-            assert!(headers.add_own(header.clone()));
-        }
+        let mut headers = HeaderSync::new(tree(quick), TestRules { min_work: 0 }, quick, at(0));
+        assert!(headers.add_own_chain(real.headers.clone()));
         headers.activate(real.tip()).unwrap();
         headers.first_sync_done();
         headers.connected(STRANGER, None, hostile(0, 1).ip(), at(0));

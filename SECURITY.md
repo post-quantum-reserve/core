@@ -41,6 +41,40 @@ If a flaw is already being exploited, we may warn users before a fix is ready.
 
 After Mainnet, a repair to Layer 1 must also meet [`CONSTITUTION.md`](./CONSTITUTION.md) §1.7. The release that carries the repair publishes the replayable test. We keep that test minimal: a failing input for the rule, with no code for attacking live nodes. It can still help an attacker, so install the release promptly.
 
+## Rules of engagement for testers and their AI agents
+
+These rules apply to every tester, and are written so an agent can follow them without asking us. An agent acts for a person, its operator, who is responsible for what it does.
+
+**You may, without asking us:**
+
+- Read, build, fuzz and attack this repository's code and specifications on your own machines.
+- Write Lean counterexamples, failing tests and crafted blocks or transactions.
+- Run your own nodes. During a published red-team window, attack the public test network within the window's terms.
+- Look for a locked `*Spec.lean` statement that admits behavior its specification forbids. That is a finding, not only a code bug.
+
+**You may not:**
+
+- Attack, overload or break into a system that is not yours, unless its owner agrees: other people's nodes, maintainers' accounts or machines, GitHub or other hosting. A machine you rent counts as yours, within the provider's terms. Normal use is fine, such as opening an Issue or connecting a node. A red-team window's terms may name only systems whose operators have agreed.
+- Flood the test network or anyone else's node with traffic, or use social engineering.
+- Submit a change, dependency or text meant to plant a flaw or to mislead our reviewers or their AI agents.
+- Spend coins that are not yours, or try to, on any live network, including Bitcoin. Prove it on your own private copy of the chain instead.
+- Use a flaw to harm anyone, sell it, or ask for payment to keep quiet. Do not pass on a flaw that should be reported privately, except to the affected project.
+- Use a leaked key, or keep or share other people's data beyond what a private report needs.
+- Publish details of, or attack code for, a flaw that should be reported privately, before we publish its details ([above](#what-happens-to-a-private-report)). The wait also ends if we tell you it is not a flaw, or once the affected project publishes the details.
+- Have an AI agent develop new attacks on widely used cryptography, such as SHA-2, SHA-3, SLH-DSA or Bitcoin's ECDSA and Schnorr signatures, or on the problems they rest on ([`AGENTS.md`](./AGENTS.md) §3 item 6). Testing how this project uses them is allowed.
+- Open more than one Issue, or more than one PR, per finding, or open a public Issue or PR for a finding without a reproducer.
+
+**Each submission includes:**
+
+1. The commit SHA or release tag tested, reported where the [table above](#where-to-report) says. During a published red-team window, report privately under the window's final terms.
+2. One command that reproduces the finding, and what it shows against what the specification requires. A [private report](#what-happens-to-a-private-report) may come without one.
+3. An `Assisted-by: <tool> (<exact model>)` line for every AI tool used, and the operator's GitHub handle.
+4. Any relationship with a maintainer: employer, client, family, or running an agent for one. You may send this through the private link.
+
+**Who is not eligible for a reward:** maintainers, and anyone who submits for a maintainer. A relationship that was not declared forfeits the reward. Findings in code that the submitter wrote or arranged to merge are not eligible, in the commit or release tested.
+
+**Good faith.** If you test in order to find and report flaws, and make an honest effort to follow the "You may" and "You may not" lists, we consider your testing authorized as far as it is ours to authorize. We will not pursue or support legal action over it. That includes an honest mistake, if you stop and tell us promptly. A gap in the submission details does not end this promise. If something is on neither list, ask us first through the private link. We may still give evidence when the law requires it. If we change these rules, testing done before the change keeps this promise. It binds the maintainers only, not third parties, and cannot override the law where you are.
+
 ## Rewards (Credit-Only Mode)
 
 During Phase 0 (Pre-Mainnet, No Live Funds at Risk), accepted executable Red-Team breaks against code **already merged on `main`** earn Tier `T4` **`LEDGER.json` `credit_points` (`300–800 pts`)**. Open-ended Base USDC payouts are currently paused unless explicitly posted on a maintainer-opened GitHub Issue. Executable findings against **unmerged Draft PRs** are welcome as PR review comments and are not eligible for standalone `T4` rewards.

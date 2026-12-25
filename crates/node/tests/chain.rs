@@ -886,6 +886,17 @@ fn refuses_an_index_that_does_not_fit() {
         open_with(old_tip, &blocks[..blocks.len() - 1]),
         StoreError::IndexCorrupt(_)
     ));
+    let mut other_genesis = blocks.clone();
+    other_genesis[0].id = name(9);
+    for block in &mut other_genesis[1..] {
+        if block.parent == genesis.id {
+            block.parent = name(9);
+        }
+    }
+    assert!(matches!(
+        open_with(state, &other_genesis),
+        StoreError::IndexCorrupt("its first block is not the genesis block")
+    ));
     let mut ahead = state;
     ahead.last_record.start.segment = 99;
     ahead.last_record.end.segment = 99;
@@ -1226,7 +1237,10 @@ fn a_block_entry_survives_the_index_file_in_full() {
         parent: name(2),
         timestamp: 0x0102_0304_0506_0708,
         n_bits: 0x1112_1314,
-        work: ChainWork([1, 2, 3, 4, 5, 6].map(|limb| limb * 0x0101_0101_0101_0101)),
+        // 48 different bytes.
+        work: ChainWork(std::array::from_fn(|limb| {
+            u64::from_le_bytes(std::array::from_fn(|i| (0x20 + 8 * limb + i) as u8))
+        })),
         at,
     };
     let state = IndexState {
@@ -1247,4 +1261,56 @@ fn a_block_entry_survives_the_index_file_in_full() {
     };
     index.commit(change).unwrap();
     assert_eq!(index.blocks().unwrap(), [entry]);
+}
+
+/// Blocks can be read in parts, from any branch and any segment, and a damaged one is an error.
+#[test]
+fn blocks_in_parts() {
+    let disk = SimDisk::new(Fault::Never);
+    let mut store = open(&disk, MemoryIndex::default()).unwrap();
+    let tree = random_tree(3, 40);
+    for block in &tree[1..] {
+        store.add_block(&block.encode()).unwrap();
+    }
+    for block in &tree {
+        let bytes = block.encode();
+        let Some(size) = store.block_size(&block.id).unwrap() else {
+            // It has an invalid parent, so it was not stored.
+            assert_eq!(store.block(&block.id).unwrap(), None);
+            continue;
+        };
+        assert_eq!(size as usize, bytes.len());
+        for from in [0, 1, bytes.len() / 2, bytes.len() - 1] {
+            for to in [from, from + 1, bytes.len()] {
+                let mut part = vec![0; to - from];
+                let read = store.read_part(&block.id, from as u64, &mut part);
+                read.unwrap();
+                assert_eq!(part, bytes[from..to]);
+            }
+        }
+    }
+    assert_eq!(store.block_size(&name(999)).unwrap(), None);
+    assert!(store.read_part(&name(999), 0, &mut [0]).is_err());
+}
+
+/// The first of several invalid blocks in a row, which is the one that broke a rule.
+#[test]
+fn the_first_invalid_block() {
+    let mut store = open(&SimDisk::new(Fault::Never), MemoryIndex::default()).unwrap();
+    let blocks = [
+        Block::new(1, 0, EASY),
+        Block::new(2, 1, MEDIUM),
+        // Invalid, but not known to be until its branch wins.
+        Block::new(3, 1, EASY).spending(&[out(77, 0)]),
+        Block::new(4, 3, EASY),
+        Block::new(5, 4, EASY),
+        // Refused at once, so the store does not have it.
+        Block::new(6, 5, EASY),
+    ];
+    let added = blocks.map(|block| store.add_block(&block.encode()).unwrap());
+    let (active, side, invalid) = (Added::Active, Added::SideBranch, Added::Invalid);
+    assert_eq!(added, [active, active, side, side, invalid, invalid]);
+    let first = [1, 2, 3, 4, 5, 6].map(|n| store.first_invalid(&name(n)));
+    let bad = Some(name(3));
+    assert_eq!(first, [None, None, bad, bad, bad, None]);
 }

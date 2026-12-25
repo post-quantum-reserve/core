@@ -1,8 +1,9 @@
-//! Tests of `core_types::block`. Expected values are worked by hand from
+//! Tests of `core_types::block`, and of `core_types::chain_rules` but for its `connect`. Expected values are worked by hand from
 //! `rfcs/specs/wave2-tier1-consensus.md`; a comment gives the working. `codec_vectors.rs` and
 //! `chain_vectors.rs` check the same functions against Lean.
 
 use core_types::block::*;
+use core_types::chain_rules::{self, Ancestors, BlockLink};
 use core_types::chainwork::ChainWork;
 use core_types::codec::*;
 use core_types::timestamps::MAX_CONSENSUS_TIMESTAMP;
@@ -68,6 +69,7 @@ fn check(
 ) -> Result<ChainWork, HeaderError> {
     let hash = |tag: u8, _: &[u8]| match tag {
         tag::POW_OUTER => digest,
+        tag::POW_CONTEXT => [0; 32],
         other => panic!("tag {other:#x} is not part of a header check"),
     };
     check_header(&hash, &|_: &[u8]| [0; 32], chain, header)
@@ -118,13 +120,57 @@ fn difficulty_needs_a_height_and_times_of_a_valid_chain() {
 }
 
 #[test]
-fn proof_of_work_is_the_tagged_hash_of_blake3_of_the_header() {
+fn proof_of_work_hashes_blake3_the_nonce_and_the_rest_of_the_header() {
     let header = header(GENESIS_TIME, T200);
     let blake3 = |data: &[u8]| toy(0xb3, data);
+    // §2.2: SHA3-256(0x07 ‖ BLAKE3(header) ‖ nonce ‖ SHA3-256(0x08 ‖ header[32..144])).
+    let bytes = header.encode();
+    let mut outer = toy(0xb3, &bytes).to_vec();
+    outer.extend_from_slice(&[1; 32]);
+    outer.extend_from_slice(&toy(0x08, &bytes[32..]));
+    assert_eq!(outer.len(), 96);
+    assert_eq!(pow_hash(&toy, &blake3, &header), toy(0x07, &outer));
+}
+
+#[test]
+fn the_context_covers_every_field_but_the_nonce() {
+    let base = header(GENESIS_TIME, T200);
+    let context = pow_context(&toy, &base);
     assert_eq!(
-        pow_hash(&toy, &blake3, &header),
-        toy(0x07, &toy(0xb3, &header.encode()))
+        pow_context(
+            &toy,
+            &BlockHeader {
+                nonce: [9; 32],
+                ..base.clone()
+            }
+        ),
+        context
     );
+    let others = [
+        BlockHeader {
+            prev_hash: [9; 32],
+            ..base.clone()
+        },
+        BlockHeader {
+            tx_merkle_root: [9; 32],
+            ..base.clone()
+        },
+        BlockHeader {
+            witness_commitment_root: [9; 32],
+            ..base.clone()
+        },
+        BlockHeader {
+            timestamp: Timestamp::new(GENESIS_TIME + 1).unwrap(),
+            ..base.clone()
+        },
+        BlockHeader {
+            n_bits: NBits::new(T200 + 1).unwrap(),
+            ..base.clone()
+        },
+    ];
+    for other in others {
+        assert_ne!(pow_context(&toy, &other), context, "{other:?}");
+    }
 }
 
 #[test]
@@ -468,4 +514,119 @@ fn weight_limit_is_inclusive_and_burns_have_no_surcharge() {
     assert!(body_weight_valid(&extra(rest - 4, 4), &two));
     assert!(!body_weight_valid(&extra(rest - 4, 5), &two));
     assert!(!body_weight_valid(&extra(rest - 3, 4), &two));
+}
+
+#[test]
+fn a_link_holds_the_id_and_the_header_fields() {
+    let good = block(vec![coinbase(3, outputs(1))]);
+    let link = BlockLink {
+        id: toy(0x06, &good.header.encode()),
+        parent: [2; 32],
+        timestamp: GENESIS_TIME,
+        n_bits: T200,
+    };
+    let mut bytes = good.encode();
+    assert_eq!(chain_rules::link(&toy, &bytes), Some(link));
+    // A nonce is not in the body, so this is another block. Another root is none.
+    bytes[0] ^= 1;
+    assert_ne!(chain_rules::link(&toy, &bytes), Some(link));
+    assert!(chain_rules::link(&toy, &bytes).is_some());
+    bytes[64] ^= 1;
+    assert_eq!(chain_rules::link(&toy, &bytes), None);
+}
+
+/// The blocks of [`context`], with different identifiers. The last one has the parent's, `[2; 32]`.
+fn links(timestamps: &[u64]) -> Vec<BlockLink> {
+    let link = |(i, &timestamp)| BlockLink {
+        id: [(timestamps.len() - i) as u8 + 1; 32],
+        parent: [9; 32],
+        timestamp,
+        n_bits: T200,
+    };
+    timestamps.iter().enumerate().map(link).collect()
+}
+
+#[test]
+fn the_store_gives_the_genesis_block_and_the_last_ones() {
+    // Fourteen blocks. The parent is 3 half-lives late, so the next target is 2^203 as above.
+    let mut times = [0; 14];
+    for (height, time) in times.iter_mut().enumerate() {
+        *time = GENESIS_TIME + 120 * height as u64;
+    }
+    times[13] += THREE_HALF_LIVES;
+    let all = links(&times);
+    let chain = Ancestors {
+        height: 14,
+        parent_work: ChainWork([1, 0, 0, 0, 0, 0]),
+        genesis: BlockLink {
+            n_bits: T200,
+            ..all[0]
+        },
+        recent: &all[3..],
+    };
+    let next = header(times[13], 0x1a08_0000);
+    let run = |chain: &Ancestors<'_>, header: &BlockHeader, digest: Hash32| {
+        let hash = |_: u8, _: &[u8]| digest;
+        // What follows the header is not read here.
+        let bytes = [header.encode(), vec![1, 2, 3]].concat();
+        let blake3 = |_: &[u8]| [0; 32];
+        let work = chain_rules::chain_work(&hash, &blake3, &[0; 32], Some(chain), &bytes);
+        (work, chain_rules::unmined_header_valid(chain, &bytes))
+    };
+    let total = ChainWork([1 << 53, 0, 0, 0, 0, 0]);
+    assert_eq!(run(&chain, &next, number(203, 0)), (Some(total), true));
+    // Only the proof of work is missing.
+    assert_eq!(run(&chain, &next, number(203, 1)), (None, true));
+
+    let refused = |chain: &Ancestors<'_>, header: &BlockHeader| {
+        assert_eq!(run(chain, header, [0; 32]), (None, false));
+    };
+    refused(&chain, &header(times[13] - 1, 0x1a08_0000));
+    refused(&chain, &header(times[13], T200));
+    // The parent is the last block and not the first.
+    refused(
+        &chain,
+        &BlockHeader {
+            prev_hash: all[3].id,
+            ..next.clone()
+        },
+    );
+    // One block too few, and none.
+    for recent in [&all[4..], &[]] {
+        refused(&Ancestors { recent, ..chain }, &next);
+    }
+    // More blocks than needed change nothing.
+    let recent = &all[..];
+    let more = Ancestors { recent, ..chain };
+    assert_eq!(run(&more, &next, [0; 32]), (Some(total), true));
+    // The genesis block sets the difficulty: 120 seconds later is one block more on schedule.
+    let mut later = chain;
+    later.genesis.timestamp += THREE_HALF_LIVES;
+    refused(&later, &next);
+    assert!(run(&later, &header(times[13], T200), [0; 32]).1);
+}
+
+#[test]
+fn a_chain_starts_with_the_pinned_genesis_block() {
+    let genesis = BlockHeader {
+        nonce: [0; 32],
+        prev_hash: [0; 32],
+        ..header(GENESIS_TIME, T200)
+    };
+    let blake3 = |_: &[u8]| [0; 32];
+    let run = |id: &Hash32, bytes: &[u8]| chain_rules::chain_work(&toy, &blake3, id, None, bytes);
+    let bytes = genesis.encode();
+    let id = toy(0x06, &bytes);
+    assert_eq!(run(&id, &bytes), Some(ChainWork([0; 6])));
+    assert_eq!(run(&[0; 32], &bytes), None);
+    assert_eq!(run(&id, &bytes[..143]), None);
+}
+
+#[test]
+fn only_more_work_is_better() {
+    let small = ChainWork([u64::MAX, 0, 0, 0, 0, 0]);
+    let large = ChainWork([0, 1, 0, 0, 0, 0]);
+    assert!(chain_rules::outworks(&large, &small));
+    assert!(!chain_rules::outworks(&small, &large));
+    assert!(!chain_rules::outworks(&small, &small));
 }

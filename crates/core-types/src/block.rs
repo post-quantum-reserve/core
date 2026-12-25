@@ -7,9 +7,10 @@
 //! | Function | Rule | Lean statements |
 //! | --- | --- | --- |
 //! | [`expected_n_bits`] | §3.3, difficulty from the parent | `AsertSpec.lean`, `nBitsValid` |
+//! | [`pow_hash`] | §2.2, the hash of a header | `CodecSpec.lean`, `powHash` (`IdentifiersStmt`, `PowBindsStmt`) |
 //! | [`pow_valid`] | §2.2, §3.3, digest against target | `ChainSpec.lean`, `powValid` |
-//! | [`check_unmined_header`], [`check_header`] | §§3.2, 3.3, a header after genesis | each part (`AsertSpec.lean`, `ChainSpec.lean`) but `prev_hash`; not the whole |
-//! | [`genesis_header_valid`], [`genesis_body_valid`] | §3.1 | none yet |
+//! | [`check_unmined_header`], [`check_header`] | §§3.1 to 3.3, a header after genesis | `ValidBlockSpec.lean`, `headerValid` |
+//! | [`genesis_header_valid`], [`genesis_body_valid`] | §3.1 | `ValidBlockSpec.lean`, `validGenesis` |
 //! | [`read_block`] | §2.1 encoding, both roots | `CodecSpec.lean`, `blockCodec` and `Block.rootsMatch`; the length limit follows from `WireBoundStmt` in `WeightSpec.lean` |
 //! | [`body_weight_valid`] | §4.5 | `WeightSpec.lean`, for given lengths |
 //!
@@ -21,7 +22,7 @@
 //! `BLAKE3(data)`, as in [`crate::codec`].
 //!
 //! Status: Rust-only prototype. No live node may use this module until its rules pass
-//! `ARCHITECTURE.md` section 8(a). The rule that joins them is still to be specified (#528).
+//! `ARCHITECTURE.md` section 8(a). `ValidBlockSpec.lean` (#528) defines the rule that joins them.
 
 use crate::asert::{asert_next_target, compress, expand};
 use crate::chainwork::{block_work, ChainWork};
@@ -113,13 +114,18 @@ pub fn expected_n_bits(
     Some(compress(&target))
 }
 
-/// `pow_hash(header) = SHA3-256(0x07 ‖ BLAKE3(header))` (§2.2).
+/// `pow_hash(header) = SHA3-256(0x07 ‖ BLAKE3(header) ‖ nonce ‖ SHA3-256(0x08 ‖ header[32..144]))`
+/// (§2.2). The outer input is 97 bytes, so a new nonce costs 3 `BLAKE3` compressions and one
+/// Keccak-f[1600] permutation. A new timestamp costs 1 compression, because it sits in `BLAKE3`'s
+/// last block, and two permutations (context and outer).
 pub fn pow_hash<H, B>(hash: &H, blake3: &B, header: &BlockHeader) -> Hash32
 where
     H: Fn(u8, &[u8]) -> Hash32,
     B: Fn(&[u8]) -> Hash32,
 {
-    codec::pow_outer(hash, &blake3(&header.encode()))
+    let inner = blake3(&header.encode());
+    let context = codec::pow_context(hash, header);
+    codec::pow_outer(hash, &inner, &header.nonce, &context)
 }
 
 /// `digest ≤ expand(n_bits)`, with the digest read as a big-endian number (§2.2). False if

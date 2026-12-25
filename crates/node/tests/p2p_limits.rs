@@ -5,6 +5,7 @@ use core_types::codec::*;
 use core_types::Hash32;
 use node::p2p::budget::{Budgets, Ledger, MAX_REMEMBERED};
 use node::p2p::connection::{Closed, Connection, Event, Hold, Next, Wanted, MAX_QUEUED_BYTES};
+use node::p2p::finder::RETRY_AFTER;
 use node::p2p::frame::{magic, FrameHeader, HEADER_BYTES as FRAME_HEADER};
 use node::p2p::handshake::Side;
 use node::p2p::memory::{Memory, Pool};
@@ -771,6 +772,8 @@ fn connections_of_one_address_crowd_it() {
         let last = (0..50).map(|n| come(&mut ledger, one(), s(n * minutes * 60)));
         assert_eq!(last.last(), Some(crowding));
     }
+    // So a node does not crowd itself when it tries the same address again and again.
+    assert!(RETRY_AFTER >= s(16 * 60));
 }
 
 type Name = fn(u32) -> String;
@@ -887,8 +890,8 @@ fn which_frames_use_which_memory() {
     let small = memory.payload(65_536, false, never);
     let large = memory.payload(65_537, false, never);
     let decoded = memory.decoded(BLOCK, never);
-    // 1,024 + 5 × 2,097,152 + 1,048,576 for the block.
-    let left = [8 * MIB - 65_536, 48 * MIB - 65_537, 16 * MIB - 11_535_360];
+    // 1,024 + 6 × 2,097,152 + 1,048,576 for the block.
+    let left = [8 * MIB - 65_536, 48 * MIB - 65_537, 16 * MIB - 13_632_512];
     assert_eq!(memory.free(), left);
     drop((small, large, decoded));
     // Every connection can hold a small frame at once: 112 + 11, and 16 that only say hello.

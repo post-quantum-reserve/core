@@ -567,7 +567,7 @@ fn binary_exits_nonzero_with_message_on_bad_flags_and_matches_default_markdown()
     //   Anchor lines, starting with `# Post-Quantum Reserve — Adversary Simulation Report`
     //   Row 1 (Cold-Start 1 MW RTX 4090): units = 20_000/7 ≈ 2857, 6-block = 1_600/7 ≈ $229, 1h = 8_000/7 ≈ $1143
     //   Row 21 (Mature 100 MW ASIC): units = 250_000, 6-block = $1000, 1h = $5000, sunk = 250_000 * $1_431 = $357750000
-    //   A1c row 3 (Cold-Start 100 MW): 25_000 FPGAs + 740_000/7 ≈ 105714 RTX 4090s, 1h = 558_500/7 ≈ $79786, 6-block ≈ $15957
+    //   A1c row 3 (Cold-Start 100 MW): 25_000 FPGAs + 150_000 RTX 4090s + 550_000/63 ≈ 8730 H100s, 1h = 7_242_500/63 ≈ $114960, 6-block ≈ $22992
     assert_eq!(
         ok_out.stdout.iter().filter(|&&b| b == b'\n').count(),
         124,
@@ -580,10 +580,10 @@ fn binary_exits_nonzero_with_message_on_bad_flags_and_matches_default_markdown()
         "| Mature (Honest=ASIC) | 100 MW | 225.000 | Dedicated SHA3-256(BLAKE3) ASIC [est] | 250000 | Feasible | $1000 | $5000 | $357750000 | $357755000 |"
     ));
     assert!(expected_md.contains(
-        "| Cold-Start (Honest=GPU) | 100 MW | 0.714 | 1.275 | 178.50 MW | 25000 × FPGA (VU13P-class spot) [est] + 105714 × Consumer GPU (RTX 4090 spot) [est] | Feasible | $15957 | $79786 |"
+        "| Cold-Start (Honest=GPU) | 100 MW | 0.714 | 1.125 | 157.50 MW | 25000 × FPGA (VU13P-class spot) [est] + 150000 × Consumer GPU (RTX 4090 spot) [est] + 8730 × AI Datacenter GPU (H100/B200 spot) [est] | Feasible | $22992 | $114960 |"
     ));
     assert!(expected_md.contains(
-        "| Mature (Honest=ASIC) | 1 MW | 2.250 | 1.275 | 0.57 MW | — | INFEASIBLE (exceeds all rentals) | — | — |"
+        "| Mature (Honest=ASIC) | 1 MW | 2.250 | 1.125 | 0.50 MW | — | INFEASIBLE (exceeds all rentals) | — | — |"
     ));
     assert!(expected_md.contains(
         "| Two-family SHA3-256(BLAKE3) (0 MW peer at launch) | 10 MW | 0 MW | N/A | N/A | NO |"
@@ -759,18 +759,18 @@ fn default_json_schema_null_infinity_and_estimate_labels() {
     );
     assert!(!a1b[2].get("feasible_from_external_chain").as_bool());
 
-    // Check A1c row 2 (100 MW of GPUs: 25_000 FPGAs, then 740_000/7 RTX 4090s) and row 3 (1 MW of
-    // ASICs exceeds all rentals: costs are `null`):
+    // Check A1c row 2 (100 MW of GPUs: 25_000 FPGAs, 150_000 RTX 4090s, then 550_000/63 H100s) and row 3
+    // (1 MW of ASICs exceeds all rentals: costs are `null`):
     assert_eq!(a1c[2].get("feasibility").as_str(), "Feasible");
     assert_rel_close(
         a1c[2].get("one_hour_opex_usd").as_f64(),
-        558_500.0 / 7.0,
+        7_242_500.0 / 63.0,
         "a1c[2].1h",
     );
     for (key, value) in [
-        ("six_block_opex_usd", 111_700.0 / 7.0),
-        ("day_opex_usd", 13_404_000.0 / 7.0),
-        ("pool_matches_mw", 178.5),
+        ("six_block_opex_usd", 1_448_500.0 / 63.0),
+        ("day_opex_usd", 57_940_000.0 / 21.0),
+        ("pool_matches_mw", 157.5),
     ] {
         assert_rel_close(a1c[2].get(key).as_f64(), value, key);
     }
@@ -782,12 +782,17 @@ fn default_json_schema_null_infinity_and_estimate_labels() {
     );
     assert_rel_close(
         rented[1].get("units").as_f64(),
-        740_000.0 / 7.0,
+        150_000.0,
         "a1c[2].rtx4090",
+    );
+    assert_rel_close(
+        rented[2].get("units").as_f64(),
+        550_000.0 / 63.0,
+        "a1c[2].h100",
     );
     assert_eq!(a1c[3].get("feasibility").as_str(), "ExceedsSpotLiquidity");
     assert!(a1c[3].get("one_hour_opex_usd").is_null());
-    assert_rel_close(a1c[3].get("pool_ph_per_sec").as_f64(), 1.275, "a1c[3].pool");
+    assert_rel_close(a1c[3].get("pool_ph_per_sec").as_f64(), 1.125, "a1c[3].pool");
 
     // Check A2a initial stall hand arithmetic: 40% drop -> remaining 0.6 -> 120 / 0.6 = 200.0 s
     assert_rel_close(
@@ -831,10 +836,10 @@ fn overrides_propagate_to_a1_and_a1b_in_exact_hand_arithmetic() {
     //         6b_opex = 50_000 * (3 / 20) = $7_500.0
     //         day_opex= 50_000 * 24 = $1_200_000.0
     //     - Row 5 (Attacker = VU13P @ $1.89/hr):
-    //         units   = (500_000 / 7) / 18 = 250_000 / 63
-    //         1h_opex = (250_000 / 63) * (189 / 100) = 2_500 * 3 = $7_500.0 (exact integer!)
-    //         6b_opex = 7_500 * (3 / 20) = $1_125.0
-    //         day_opex= 7_500 * 24 = $180_000.0
+    //         units   = (500_000 / 7) / 12 = 125_000 / 21
+    //         1h_opex = (125_000 / 21) * (189 / 100) = 1_250 * 9 = $11_250.0 (exact integer!)
+    //         6b_opex = 11_250 * (3 / 20) = $1_687.5
+    //         day_opex= 11_250 * 24 = $270_000.0
     //
     //   Mature 10 MW (`Honest = ASIC`: 900 GH/s, 400 W => honest_gh = 22_500_000 GH/s = 22.5 PH/s):
     //     - Row 13 (Attacker = RTX 4090 @ $0.56/hr):
@@ -844,8 +849,8 @@ fn overrides_propagate_to_a1_and_a1b_in_exact_hand_arithmetic() {
     //         units   = 22_500_000 / 4.5 = 5_000_000 > 100_000 (ExceedsSpotLiquidity)
     //         1h_opex = 5_000_000 * 3.15 = $15_750_000.0, 6b_opex = $2_362_500.0
     //     - Row 15 (Attacker = VU13P @ $1.89/hr):
-    //         units   = 22_500_000 / 18 = 1_250_000 > 25_000 (ExceedsSpotLiquidity)
-    //         1h_opex = 1_250_000 * 1.89 = $2_362_500.0, 6b_opex = $354_375.0
+    //         units   = 22_500_000 / 12 = 1_875_000 > 25_000 (ExceedsSpotLiquidity)
+    //         1h_opex = 1_875_000 * 1.89 = $3_543_750.0, 6b_opex = $531_562.5
     //     - Row 16 (Attacker = ASIC, electricity-driven @ $0.08/kWh):
     //         units   = 22_500_000 / 900 = 25_000 (Feasible)
     //         hourly_per_unit = (400 / 1_000) * 0.08 = $0.032/hr
@@ -856,8 +861,9 @@ fn overrides_propagate_to_a1_and_a1b_in_exact_hand_arithmetic() {
     //         total_1h = $35_775_800.0
     //
     //   A1c Combined rental, cold-start 100 MW (5_000_000/7 GH/s), at the overridden prices:
-    //     25_000 FPGAs @ $1.89 = $47_250, then 740_000/7 RTX 4090s @ $0.56 = $59_200
-    //     1h_opex = $106_450.0, 6b_opex = 106_450 * 0.15 = $15_967.5
+    //     25_000 FPGAs @ $1.89 = $47_250, then 150_000 RTX 4090s @ $0.56 = $84_000,
+    //     then 550_000/63 H100s @ $3.15 = $27_500
+    //     1h_opex = $158_750.0, 6b_opex = 158_750 * 0.15 = $23_812.5
     //
     //   A1b Algorithm-Sharing (`T = 90 s`, `$0.08/kWh`):
     //     - Feasible rows (500 MW and 100 MW peers against 10 MW target):
@@ -913,17 +919,17 @@ fn overrides_propagate_to_a1_and_a1b_in_exact_hand_arithmetic() {
 
     assert_rel_close(
         report.a1_attack_cost[5].six_block_opex_usd,
-        1_125.0,
+        1_687.5,
         "10MW cold fpga 6b",
     );
     assert_rel_close(
         report.a1_attack_cost[5].one_hour_opex_usd,
-        7_500.0,
+        11_250.0,
         "10MW cold fpga 1h",
     );
     assert_rel_close(
         report.a1_attack_cost[5].day_opex_usd,
-        180_000.0,
+        270_000.0,
         "10MW cold fpga 24h",
     );
 
@@ -943,7 +949,7 @@ fn overrides_propagate_to_a1_and_a1b_in_exact_hand_arithmetic() {
     );
     assert_rel_close(
         report.a1_attack_cost[15].six_block_opex_usd,
-        354_375.0,
+        531_562.5,
         "10MW mature fpga 6b",
     );
     assert_eq!(
@@ -973,12 +979,12 @@ fn overrides_propagate_to_a1_and_a1b_in_exact_hand_arithmetic() {
 
     assert_rel_close(
         report.a1c_combined_rental[2].one_hour_opex_usd,
-        106_450.0,
+        158_750.0,
         "100MW combined 1h override",
     );
     assert_rel_close(
         report.a1c_combined_rental[2].six_block_opex_usd,
-        15_967.5,
+        23_812.5,
         "100MW combined 6b override",
     );
 
@@ -1040,7 +1046,7 @@ fn overrides_propagate_to_a1_and_a1b_in_exact_hand_arithmetic() {
     );
     assert_rel_close(
         a1_json[5].get("one_hour_opex_usd").as_f64(),
-        7_500.0,
+        11_250.0,
         "json a1[5].1h",
     );
     assert_rel_close(

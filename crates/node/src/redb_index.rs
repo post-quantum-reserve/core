@@ -44,20 +44,8 @@ impl RedbIndex {
     /// `redb` cannot open a file whose creation was interrupted. A new file is therefore made
     /// under another name, `path` with `.new` added, and renamed once it is complete.
     pub fn open(path: impl AsRef<Path>, cache_bytes: usize) -> Result<Self, StoreError> {
-        let path = path.as_ref();
-        if !path.try_exists()? {
-            let mut new = path.as_os_str().to_owned();
-            new.push(".new");
-            match fs::remove_file(&new) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
-                _ => {}
-            }
-            let db = Builder::new().create(&new).map_err(database)?;
-            RedbIndex::with_database(db)?.close()?;
-            fs::rename(&new, path)?;
-        }
-        let db = builder(cache_bytes).open(path).map_err(database)?;
-        RedbIndex::with_database(db)
+        let create = |db| RedbIndex::with_database(db)?.close();
+        RedbIndex::with_database(open_file(path.as_ref(), cache_bytes, create)?)
     }
 
     /// Opens or creates a database on other storage than a file. If creating it is interrupted,
@@ -205,7 +193,26 @@ impl UtxoIndex for RedbIndex {
     }
 }
 
-fn builder(cache_bytes: usize) -> Builder {
+/// Opens a database file. `create` puts the tables into a new one and closes it.
+pub(crate) fn open_file(
+    path: &Path,
+    cache_bytes: usize,
+    create: impl FnOnce(Database) -> Result<(), StoreError>,
+) -> Result<Database, StoreError> {
+    if !path.try_exists()? {
+        let mut new = path.as_os_str().to_owned();
+        new.push(".new");
+        match fs::remove_file(&new) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+        create(Builder::new().create(&new).map_err(database)?)?;
+        fs::rename(&new, path)?;
+    }
+    builder(cache_bytes).open(path).map_err(database)
+}
+
+pub(crate) fn builder(cache_bytes: usize) -> Builder {
     let mut builder = Builder::new();
     builder
         .set_cache_size(cache_bytes)
@@ -217,13 +224,13 @@ fn builder(cache_bytes: usize) -> Builder {
 ///
 /// `redb`'s one-phase commit trusts a non-cryptographic checksum after a crash, and most of what
 /// is stored here was chosen by strangers. Its repair would also read the whole database.
-fn begin_write(db: &Database) -> Result<redb::WriteTransaction, StoreError> {
+pub(crate) fn begin_write(db: &Database) -> Result<redb::WriteTransaction, StoreError> {
     let mut txn = db.begin_write().map_err(database)?;
     txn.set_quick_repair(true);
     Ok(txn)
 }
 
-fn database(e: impl Into<redb::Error>) -> StoreError {
+pub(crate) fn database(e: impl Into<redb::Error>) -> StoreError {
     match e.into() {
         redb::Error::Corrupted(_) => StoreError::IndexCorrupt("the database file is damaged"),
         redb::Error::TableTypeMismatch(_) | redb::Error::TypeDefinitionChanged(_) => {
@@ -236,7 +243,7 @@ fn database(e: impl Into<redb::Error>) -> StoreError {
 }
 
 /// Copies `N` bytes from `at`. The callers' offsets are constants within fixed-size rows.
-fn bytes<const N: usize>(row: &[u8], at: usize) -> [u8; N] {
+pub(crate) fn bytes<const N: usize>(row: &[u8], at: usize) -> [u8; N] {
     let mut out = [0; N];
     out.copy_from_slice(&row[at..at + N]);
     out

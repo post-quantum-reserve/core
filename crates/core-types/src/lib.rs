@@ -6,6 +6,7 @@
 
 pub mod asert;
 pub mod block;
+pub mod chain_rules;
 pub mod chainwork;
 pub mod codec;
 pub mod emission;

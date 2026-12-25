@@ -19,6 +19,7 @@ use crate::archive::{BlockArchive, Position, RecordMark};
 use crate::error::StoreError;
 use crate::fs::ArchiveFs;
 use crate::index::{BlockEntry, CoinChanges, IndexChange, IndexState, OutPoint, UtxoIndex};
+pub use core_types::chain_rules::BlockLink;
 use core_types::chainwork::ChainWork;
 use core_types::Hash32;
 use std::collections::{BTreeMap, HashMap};
@@ -29,16 +30,6 @@ const COINS_PER_COMMIT: usize = 100_000;
 /// How many of the blocks before a new one the rules can see, besides genesis: the median time
 /// rule needs 11 (`rfcs/specs/wave2-tier1-consensus.md` §3.2).
 pub const RECENT_ANCESTORS: usize = 11;
-
-/// How a block links into the tree of blocks, and the header fields that the rules for later
-/// blocks need.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BlockLink {
-    pub id: Hash32,
-    pub parent: Hash32,
-    pub timestamp: u64,
-    pub n_bits: u32,
-}
 
 /// The consensus rules that storage depends on.
 ///
@@ -323,6 +314,37 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
         }
     }
 
+    /// The length of the archived block with this ID, on any branch. Its record is checked now, so
+    /// that [`ChainStore::read_part`] can read it in parts.
+    pub fn block_size(&self, id: &Hash32) -> Result<Option<u32>, StoreError> {
+        let Some(&node) = self.by_id.get(id) else {
+            return Ok(None);
+        };
+        let record = self.archive.read(self.nodes[node].entry.at)?;
+        let record = record.ok_or(StoreError::IndexCorrupt("a block is not in the archive"))?;
+        // The archive stores no block longer than `MAX_BLOCK_BYTES`.
+        Ok(Some(record.block.len() as u32))
+    }
+
+    /// Fills `part` with the bytes of an archived block from `offset` on. Ask for its
+    /// [`ChainStore::block_size`] first.
+    pub fn read_part(&self, id: &Hash32, offset: u64, part: &mut [u8]) -> Result<(), StoreError> {
+        let node = self.by_id.get(id);
+        let &node = node.ok_or(StoreError::IndexCorrupt("no block with this ID"))?;
+        let start = self.nodes[node].entry.at;
+        self.archive.read_part(start, offset, part)
+    }
+
+    /// The earliest block known to be invalid among this archived one and its ancestors.
+    pub fn first_invalid(&self, id: &Hash32) -> Option<Hash32> {
+        let &node = self.by_id.get(id)?;
+        // Descendants of an invalid block are invalid too, so the first one ends the chain of them.
+        let parent_of = |&node: &usize| Some(self.nodes[node].parent);
+        let invalid = std::iter::successors(Some(node), parent_of)
+            .take_while(|&node| self.nodes[node].invalid);
+        invalid.last().map(|node| self.nodes[node].entry.id)
+    }
+
     /// Stores a block and follows the best chain, which may now be another one.
     ///
     /// The block is durable once this returns `Active` or `SideBranch`. After an error it may be
@@ -503,6 +525,12 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
             self.insert(entry, parent);
         }
         self.indexed = self.nodes.len();
+        let first = self.nodes.first().map(|node| node.entry.id);
+        if first != Some(self.genesis_id) {
+            return Err(StoreError::IndexCorrupt(
+                "its first block is not the genesis block",
+            ));
+        }
         let last = self.nodes.last().map(|node| node.entry.at);
         if last != Some(state.last_record.start) {
             return Err(StoreError::IndexCorrupt(

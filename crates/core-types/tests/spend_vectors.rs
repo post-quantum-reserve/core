@@ -7,12 +7,75 @@
 #[allow(dead_code)]
 mod support;
 
+use core_types::chain_rules;
 use core_types::codec::*;
-use core_types::spend::{connect_block, Env, SpendError, Utxo, UtxoEntry};
+use core_types::spend::{self, Coins, Env, Failure, SpendError, UtxoEntry};
+use core_types::weight::ExtraSigWeight;
 use core_types::Hash32;
+use std::collections::HashMap;
 use support::Json;
 
 const SPEND_VECTORS: &str = include_str!("../../../vectors/spend_vectors.json");
+
+type Utxo = HashMap<OutPoint, UtxoEntry>;
+
+/// Every operation after the first `left` ones fails.
+struct Set {
+    coins: Utxo,
+    left: usize,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ReadError;
+
+impl Set {
+    fn count(&mut self) -> Result<(), ReadError> {
+        self.left = self.left.checked_sub(1).ok_or(ReadError)?;
+        Ok(())
+    }
+}
+
+impl Coins for Set {
+    type Error = ReadError;
+
+    fn take(&mut self, outpoint: &OutPoint) -> Result<Option<UtxoEntry>, ReadError> {
+        self.count()?;
+        Ok(self.coins.remove(outpoint))
+    }
+
+    fn add(&mut self, outpoint: OutPoint, entry: UtxoEntry) -> Result<bool, ReadError> {
+        self.count()?;
+        Ok(self.coins.insert(outpoint, entry).is_none())
+    }
+}
+
+/// The coins after the block. Also checks that a failing set of coins never gives a verdict.
+fn connect_block<H, V>(
+    env: &Env<H, V>,
+    height: u64,
+    parent: &Utxo,
+    txs: &[Transaction],
+) -> Result<Utxo, SpendError>
+where
+    H: Fn(u8, &[u8]) -> Hash32,
+    V: Fn(SchemeId, &[u8; 32], &Hash32, &[u8; SIGNATURE_BYTES]) -> bool,
+{
+    let run = |left| {
+        let coins = parent.clone();
+        let mut set = Set { coins, left };
+        let result = spend::connect_block(env, height, &mut set, txs);
+        (result, set)
+    };
+    let (result, set) = run(usize::MAX);
+    for left in 0..usize::MAX - set.left {
+        assert_eq!(run(left).0, Err(Failure::Local(ReadError)));
+    }
+    match result {
+        Ok(()) => Ok(set.coins),
+        Err(Failure::Invalid(e)) => Err(e),
+        Err(Failure::Local(ReadError)) => panic!("the set of coins did not fail"),
+    }
+}
 
 /// Four 64-bit FNV-style lanes over `tag ‖ data`. Not a cryptographic hash.
 fn toy_hash(tag: u8, data: &[u8]) -> Hash32 {
@@ -92,7 +155,10 @@ fn reason(name: &str) -> SpendError {
         "two coinbases" | "coinbase after a valid spend" | "coinbase before a valid spend" => {
             ExtraCoinbase
         }
-        "same input twice in one spend" | "same input in two spends" => DuplicateInput,
+        "same input twice in one spend"
+        | "same input in two spends"
+        | "output of the same block in two spends"
+        | "output of the same block twice in one spend" => DuplicateInput,
         "missing input"
         | "input 0 missing"
         | "input 1 missing"
@@ -164,7 +230,7 @@ fn spend_blocks_match_lean() {
     let parent = utxo(vectors.get("spend_utxo"));
 
     let rows = vectors.get("spend_blocks").arr();
-    assert_eq!(rows.len(), 88);
+    assert_eq!(rows.len(), 91);
     for row in rows {
         let name = row.get("name").str();
         let txs: Vec<_> = row.get("txs").arr().iter().map(transaction).collect();
@@ -190,15 +256,22 @@ fn spend_blocks_match_lean() {
     }
 }
 
-/// Lean `coinbase_checked_last`: with a hash that always collides, a coinbase may create the
-/// `OutPoint` that a spend of the same block consumed, but not one that is still unspent.
-#[test]
-fn coinbase_outputs_are_checked_last() {
-    let env = Env {
+/// Every hash is the same, and every signature is valid.
+#[allow(clippy::type_complexity)]
+fn colliding() -> Env<
+    impl Fn(u8, &[u8]) -> Hash32,
+    impl Fn(SchemeId, &[u8; 32], &Hash32, &[u8; SIGNATURE_BYTES]) -> bool,
+> {
+    Env {
         hash: |_: u8, _: &[u8]| [0; 32],
         verify: |_: SchemeId, _: &[u8; 32], _: &Hash32, _: &[u8; SIGNATURE_BYTES]| true,
         genesis_id: [0; 32],
-    };
+    }
+}
+
+/// A coin from block 900, a coinbase for block 1000 and a transaction that burns the coin, all
+/// valid with [`colliding`].
+fn coin_coinbase_spend() -> (Utxo, Transaction, Transaction) {
     let output = |atoms| Spendable {
         amount: Amount::new(atoms).unwrap(),
         locking_digest: [0; 32],
@@ -238,8 +311,89 @@ fn coinbase_outputs_are_checked_last() {
     };
     let witness = BoundedVec::new(vec![witness]).unwrap();
     let spend = Transaction::new(BaseTx::Spend(spend), witness).unwrap();
+    (parent, coinbase, spend)
+}
 
-    let alone = connect_block(&env, 1000, &parent, std::slice::from_ref(&coinbase));
+/// Lean `coinbase_checked_last`: with a hash that always collides, a coinbase may create the
+/// `OutPoint` that a spend of the same block consumed, but not one that is still unspent.
+#[test]
+fn coinbase_outputs_are_checked_last() {
+    let (parent, coinbase, spend) = coin_coinbase_spend();
+    let alone = connect_block(&colliding(), 1000, &parent, std::slice::from_ref(&coinbase));
     assert_eq!(alone, Err(SpendError::OutPointExists));
-    assert!(connect_block(&env, 1000, &parent, &[coinbase, spend]).is_ok());
+    assert!(connect_block(&colliding(), 1000, &parent, &[coinbase, spend]).is_ok());
+}
+
+/// What `connect_block` never asks: a coinbase on its own, and a coin from a later block.
+#[test]
+fn one_transaction() {
+    let (coins, coinbase, spend) = coin_coinbase_spend();
+    let run = |height, tx| {
+        let coins = coins.clone();
+        let mut set = Set { coins, left: 9 };
+        spend::apply_spend(&colliding(), height, &mut set, tx)
+    };
+    let invalid = |e| Err(Failure::Invalid(e));
+    assert_eq!(run(900, &spend), Ok(0));
+    assert_eq!(run(899, &spend), invalid(SpendError::RelativeLock));
+    assert_eq!(run(900, &coinbase), invalid(SpendError::ExtraCoinbase));
+}
+
+/// `chain_rules::connect` reads the block, weighs it and then asks for the coins.
+#[test]
+fn the_transactions_of_a_whole_block() {
+    let (coins, coinbase, spend) = coin_coinbase_spend();
+    let encode = |txs: Vec<Transaction>| {
+        let header = BlockHeader {
+            nonce: [1; 32],
+            prev_hash: [2; 32],
+            tx_merkle_root: [3; 32],
+            witness_commitment_root: [4; 32],
+            timestamp: Timestamp::new(0).unwrap(),
+            n_bits: NBits::new(0x2010_0000).unwrap(),
+        };
+        let txs = BoundedVec::new(txs).unwrap();
+        Block { header, txs }.encode()
+    };
+    let run = |extra, height, left, bytes: &[u8]| {
+        let coins = coins.clone();
+        let mut set = Set { coins, left };
+        let sha2_128s = extra;
+        let extra = ExtraSigWeight {
+            sha2_128s,
+            shake_128s: 0,
+        };
+        let valid = chain_rules::connect(&colliding(), &extra, height, &mut set, bytes);
+        (valid, set.coins)
+    };
+    let block = encode(vec![coinbase, spend]);
+    let (valid, after) = run(0, 1000, 9, &block);
+    assert_eq!(valid, Ok(true));
+    // The burned coin is gone, and the coinbase has one of 1 atom.
+    let entries: Vec<_> = after
+        .values()
+        .map(|e| (e.output.amount.get(), e.is_coinbase))
+        .collect();
+    assert_eq!(entries, [(1, true)]);
+    assert_eq!(run(0, 1001, 9, &block).0, Ok(false));
+    // The limit is 2^21 = 2,097,152, and the block weighs its bytes plus 471 for the output that
+    // can be spent.
+    let room = 2_097_152 - block.len() as u64 - 471;
+    assert_eq!(run(room, 1000, 9, &block).0, Ok(true));
+    assert_eq!(run(room + 1, 1000, 9, &block).0, Ok(false));
+    for left in 0..2 {
+        assert_eq!(run(0, 1000, left, &block).0, Err(ReadError));
+    }
+    assert_eq!(run(0, 1000, 9, &block[1..]).0, Ok(false));
+
+    // The first block has one empty coinbase, and takes and adds no coin.
+    let empty = || BoundedVec::new(vec![]).unwrap();
+    let first = |height| {
+        let base = Coinbase::new(height, empty(), BoundedVec::new(vec![]).unwrap()).unwrap();
+        let none = BoundedVec::new(vec![]).unwrap();
+        encode(vec![Transaction::new(BaseTx::Coinbase(base), none).unwrap()])
+    };
+    assert_eq!(run(0, 0, 0, &first(0)), (Ok(true), coins.clone()));
+    assert_eq!(run(0, 0, 0, &first(1)).0, Ok(false));
+    assert_eq!(run(0, 0, 9, &block).0, Ok(false));
 }

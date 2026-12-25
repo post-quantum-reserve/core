@@ -152,7 +152,8 @@ def block_id(header):
 
 
 def pow_hash(header):
-    return sha3(b"\x07" + blake3(header))
+    """wave2 v5.7 section 2.2: the nonce and a 0x08 digest of the other fields join BLAKE3's."""
+    return sha3(b"\x07" + blake3(header) + header[:32] + sha3(b"\x08" + header[32:]))
 
 
 def header(nonce, prev, txs, timestamp, n_bits, version=1):

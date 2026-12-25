@@ -694,6 +694,7 @@ packages:
       - vectors/chain_vectors.json
       - vectors/weight_vectors.json
       - vectors/spend_vectors.json
+      - vectors/valid_block_vectors.json
     sparse_checkout_paths:
       - lean/consensus-rules
       - lean/wire-codec
@@ -705,6 +706,7 @@ packages:
       - lean/consensus-rules/ConsensusRules/ChainSpec.lean
       - lean/consensus-rules/ConsensusRules/WeightSpec.lean
       - lean/consensus-rules/ConsensusRules/SpendSpec.lean
+      - lean/consensus-rules/ConsensusRules/ValidBlockSpec.lean
     editable_proof_files:
       - lean/consensus-rules/ConsensusRules/AsertProofs.lean
       - lean/consensus-rules/ConsensusRules/ChainProofs.lean
@@ -714,6 +716,11 @@ packages:
       - lean/consensus-rules/ConsensusRules/SpendVectors.lean
       - lean/consensus-rules/ConsensusRules/SpendNonvacuity.lean
       - lean/consensus-rules/ConsensusRules/SpendUnique.lean
+      - lean/consensus-rules/ConsensusRules/ValidBlockProofs.lean
+      - lean/consensus-rules/ConsensusRules/ValidBlockVectors.lean
+      - lean/consensus-rules/ConsensusRules/ValidBlockFaults.lean
+      - lean/consensus-rules/ConsensusRules/ValidBlockGenesisFaults.lean
+      - lean/consensus-rules/ConsensusRules/ValidBlockNonvacuity.lean
     scopes:
       compact: "Unbounded Nat model of the wave2 v5.4 section 3.3 compact n_bits bijection. The core-types Rust mirror (#86) is sampled by vectors only."
       asert: "Unbounded Nat/Int model of asert_next_target_u256 (section 3.3.1). Agreement with 256-bit saturating Rust arithmetic is sampled by vectors only, for core-types (#86) and the non-consensus adversary-sim prototype."
@@ -729,6 +736,10 @@ packages:
       spend_auth: "Section 4.4 SingleSig authorization against a supplied verifier. No claim that SLH-DSA signatures cannot be forged."
       spend_nonvacuity: "Refutations of permissive and reject-all rules, the hand-written verdicts of the test blocks, and a valid 721-block chain, under a toy hash and signature (L-261216-qzii)."
       spend_unique: "Whatever satisfies the exact SpendSpec statements accepts the same transactions, blocks and chains with the same fees and unspent outputs, from sets without duplicate OutPoints. Relative to the codec, the hash, the verifier and the emission schedule."
+      valid_block: "Wave 2 sections 2, 3.1 to 3.3, 4 and 5 for the bytes of one block on a chain state, for any SHA3-256, BLAKE3 and SLH-DSA.Verify functions and any extra_sig_weight. core-types has the parts but no joined function: tests/valid_block_vectors.rs joins them and is compared on fixed rows only. No node claim."
+      valid_chain: "The same over every chain from the pinned genesis: whole-chain header rules, supply bound and fork choice among valid chains. Heights are unbounded Nat. No local clock rule."
+      reorganization: "A model store with one undo record per block holds the same coins as a replay of its branch from genesis, after any connects and disconnects. No claim about crates/node storage."
+      valid_block_nonvacuity: "Each of 23 block faults and 10 genesis faults gives a wrong verdict on a test block and fails the locked statement; the other statements reject a wrong rule each. Toy hashes and signature (L-261216-qzii)."
     theorems:
       - id: asert_expand_canonical_range
         symbol: ConsensusRules.expand_canonical_range
@@ -1974,6 +1985,215 @@ packages:
         scope: spend_nonvacuity
         vector_samples: []
         status: verified
+      - id: valid_block_exact
+        symbol: ConsensusRules.ValidBlock.block_exact
+        statement_def: ConsensusRules.ValidBlock.BlockExactStmt
+        scope: valid_block
+        vector_samples: [valid_blocks]
+        status: verified
+      - id: valid_genesis_exact
+        symbol: ConsensusRules.ValidBlock.genesis_exact
+        statement_def: ConsensusRules.ValidBlock.GenesisExactStmt
+        scope: valid_block
+        vector_samples: [valid_genesis]
+        status: verified
+      - id: valid_chain_steps
+        symbol: ConsensusRules.ValidBlock.chain_steps
+        statement_def: ConsensusRules.ValidBlock.ChainStepsStmt
+        scope: valid_chain
+        vector_samples: [valid_chains]
+        status: verified
+      - id: valid_chain_parts
+        symbol: ConsensusRules.ValidBlock.chain_parts
+        statement_def: ConsensusRules.ValidBlock.ChainPartsStmt
+        scope: valid_chain
+        vector_samples: []
+        status: verified
+      - id: valid_chain_supply
+        symbol: ConsensusRules.ValidBlock.chain_supply
+        statement_def: ConsensusRules.ValidBlock.ChainSupplyStmt
+        scope: valid_chain
+        vector_samples: []
+        status: verified
+      - id: valid_block_limits
+        symbol: ConsensusRules.ValidBlock.block_limits
+        statement_def: ConsensusRules.ValidBlock.BlockLimitsStmt
+        scope: valid_block
+        vector_samples: []
+        status: verified
+      - id: valid_best_chain
+        symbol: ConsensusRules.ValidBlock.best_chain
+        statement_def: ConsensusRules.ValidBlock.BestChainStmt
+        scope: valid_chain
+        vector_samples: []
+        status: verified
+      - id: valid_reorg
+        symbol: ConsensusRules.ValidBlock.reorg
+        statement_def: ConsensusRules.ValidBlock.ReorgStmt
+        scope: reorganization
+        vector_samples: []
+        status: verified
+      - id: valid_genesis_without_pow
+        symbol: ConsensusRules.ValidBlock.genesis_without_pow
+        source: lean/consensus-rules/ConsensusRules/ValidBlockGenesisFaults.lean
+        spec_locked: false
+        scope: valid_block_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: valid_faulty_block_none
+        symbol: ConsensusRules.ValidBlock.faultyBlock_none
+        source: lean/consensus-rules/ConsensusRules/ValidBlockFaults.lean
+        spec_locked: false
+        scope: valid_block_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: valid_block_exact_unique
+        symbol: ConsensusRules.ValidBlock.block_exact_unique
+        source: lean/consensus-rules/ConsensusRules/ValidBlockFaults.lean
+        spec_locked: false
+        scope: valid_block_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: valid_block_rows_expected
+        symbol: ConsensusRules.ValidBlock.block_rows_expected
+        source: lean/consensus-rules/ConsensusRules/ValidBlockFaults.lean
+        spec_locked: false
+        scope: valid_block_nonvacuity
+        vector_samples: [valid_blocks]
+        status: verified
+      - id: valid_rows_mined
+        symbol: ConsensusRules.ValidBlock.rows_mined
+        source: lean/consensus-rules/ConsensusRules/ValidBlockFaults.lean
+        spec_locked: false
+        scope: valid_block_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: valid_block_faults_differ
+        symbol: ConsensusRules.ValidBlock.block_faults_differ
+        source: lean/consensus-rules/ConsensusRules/ValidBlockFaults.lean
+        spec_locked: false
+        scope: valid_block_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: valid_every_block_fault_caught
+        symbol: ConsensusRules.ValidBlock.every_block_fault_caught
+        source: lean/consensus-rules/ConsensusRules/ValidBlockFaults.lean
+        spec_locked: false
+        scope: valid_block_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: valid_block_exact_nonvacuous
+        symbol: ConsensusRules.ValidBlock.block_exact_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/ValidBlockFaults.lean
+        spec_locked: false
+        scope: valid_block_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: valid_faulty_genesis_none
+        symbol: ConsensusRules.ValidBlock.faultyGenesis_none
+        source: lean/consensus-rules/ConsensusRules/ValidBlockGenesisFaults.lean
+        spec_locked: false
+        scope: valid_block_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: valid_genesis_exact_unique
+        symbol: ConsensusRules.ValidBlock.genesis_exact_unique
+        source: lean/consensus-rules/ConsensusRules/ValidBlockGenesisFaults.lean
+        spec_locked: false
+        scope: valid_block_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: valid_genesis_rows_expected
+        symbol: ConsensusRules.ValidBlock.genesis_rows_expected
+        source: lean/consensus-rules/ConsensusRules/ValidBlockGenesisFaults.lean
+        spec_locked: false
+        scope: valid_block_nonvacuity
+        vector_samples: [valid_genesis]
+        status: verified
+      - id: valid_genesis_faults_differ
+        symbol: ConsensusRules.ValidBlock.genesis_faults_differ
+        source: lean/consensus-rules/ConsensusRules/ValidBlockGenesisFaults.lean
+        spec_locked: false
+        scope: valid_block_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: valid_every_genesis_fault_caught
+        symbol: ConsensusRules.ValidBlock.every_genesis_fault_caught
+        source: lean/consensus-rules/ConsensusRules/ValidBlockGenesisFaults.lean
+        spec_locked: false
+        scope: valid_block_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: valid_genesis_exact_nonvacuous
+        symbol: ConsensusRules.ValidBlock.genesis_exact_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/ValidBlockGenesisFaults.lean
+        spec_locked: false
+        scope: valid_block_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: valid_chain_rows_expected
+        symbol: ConsensusRules.ValidBlock.chain_rows_expected
+        source: lean/consensus-rules/ConsensusRules/ValidBlockNonvacuity.lean
+        spec_locked: false
+        scope: valid_block_nonvacuity
+        vector_samples: [valid_chains]
+        status: verified
+      - id: valid_chain_steps_unique
+        symbol: ConsensusRules.ValidBlock.chain_steps_unique
+        source: lean/consensus-rules/ConsensusRules/ValidBlockNonvacuity.lean
+        spec_locked: false
+        scope: valid_block_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: valid_chain_steps_nonvacuous
+        symbol: ConsensusRules.ValidBlock.chain_steps_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/ValidBlockNonvacuity.lean
+        spec_locked: false
+        scope: valid_block_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: valid_chain_parts_nonvacuous
+        symbol: ConsensusRules.ValidBlock.chain_parts_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/ValidBlockNonvacuity.lean
+        spec_locked: false
+        scope: valid_block_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: valid_chain_supply_nonvacuous
+        symbol: ConsensusRules.ValidBlock.chain_supply_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/ValidBlockNonvacuity.lean
+        spec_locked: false
+        scope: valid_block_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: valid_block_limits_nonvacuous
+        symbol: ConsensusRules.ValidBlock.block_limits_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/ValidBlockNonvacuity.lean
+        spec_locked: false
+        scope: valid_block_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: valid_best_chain_nonvacuous
+        symbol: ConsensusRules.ValidBlock.best_chain_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/ValidBlockNonvacuity.lean
+        spec_locked: false
+        scope: valid_block_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: valid_reorg_nonvacuous
+        symbol: ConsensusRules.ValidBlock.reorg_nonvacuous
+        source: lean/consensus-rules/ConsensusRules/ValidBlockNonvacuity.lean
+        spec_locked: false
+        scope: valid_block_nonvacuity
+        vector_samples: []
+        status: verified
+      - id: valid_toy_hash_eq
+        symbol: ConsensusRules.ValidBlock.Vectors.toyHash_eq
+        source: lean/consensus-rules/ConsensusRules/ValidBlockVectors.lean
+        spec_locked: false
+        scope: valid_block_nonvacuity
+        vector_samples: []
+        status: verified
   - name: wire-codec
     path: lean/wire-codec
     mapped_rust_crate: crates/core-types
@@ -1987,8 +2207,8 @@ packages:
     editable_proof_files:
       - lean/wire-codec/WireCodec/CodecProofs.lean
     scopes:
-      codec: "Encodings of wave2 v5.5 sections 2.1 and 4.1 to 4.4 over byte lists. Contextual rules (coinbase position and height, value, maturity, signatures) belong to the #114 specifications. The Rust mirror is a prototype sampled by vectors."
-      hashing: "SHA3-256 is an arbitrary function H. Binding statements return a named collision of H and never assume that H has none. The SHA3-256 in ExportVectors.lean only produces vectors."
+      codec: "Encodings of wave2 v5.7 sections 2.1 and 4.1 to 4.4 over byte lists. Contextual rules (coinbase position and height, value, maturity, signatures) belong to the #114 specifications. The Rust mirror is a prototype sampled by vectors."
+      hashing: "SHA3-256 is an arbitrary function H, and BLAKE3 inside pow_hash (section 2.2) an arbitrary function B. Binding statements return a named collision of H and never assume that H has none or anything about B. The SHA3-256 in ExportVectors.lean only produces vectors, and the pow rows fix the output of B because Lean has no BLAKE3."
       nonvacuity: "Each locked predicate fails for a wrong definition, and the binding statements fail without their collision case (L-261216-qzii)."
     theorems:
       - id: codec_lawful
@@ -2055,7 +2275,7 @@ packages:
         symbol: WireCodec.identifiers_stmt
         statement_def: WireCodec.IdentifiersStmt
         scope: hashing
-        vector_samples: [blocks, roots, signed, locks]
+        vector_samples: [blocks, roots, signed, locks, pow]
         status: verified
       - id: codec_domain_root
         symbol: WireCodec.domain_root_stmt
@@ -2068,6 +2288,12 @@ packages:
         statement_def: WireCodec.WtxidBindsStmt
         scope: hashing
         vector_samples: [blocks]
+        status: verified
+      - id: codec_pow_binds
+        symbol: WireCodec.pow_binds_stmt
+        statement_def: WireCodec.PowBindsStmt
+        scope: hashing
+        vector_samples: [pow, hashes]
         status: verified
       - id: codec_message_binds
         symbol: WireCodec.message_binds_stmt
@@ -2097,6 +2323,13 @@ packages:
         status: verified
       - id: codec_wtxid_needs_collision
         symbol: WireCodec.wtxid_needs_collision
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_pow_needs_collision
+        symbol: WireCodec.pow_needs_collision
         source: lean/wire-codec/WireCodec/CodecProofs.lean
         spec_locked: false
         scope: nonvacuity
@@ -2216,6 +2449,20 @@ packages:
         status: verified
       - id: codec_witness_only_fails_wtxid
         symbol: WireCodec.witness_only_fails_wtxid
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_blake3_only_fails_pow_binds
+        symbol: WireCodec.blake3_only_fails_pow_binds
+        source: lean/wire-codec/WireCodec/CodecProofs.lean
+        spec_locked: false
+        scope: nonvacuity
+        vector_samples: []
+        status: verified
+      - id: codec_prev_only_fails_pow_binds
+        symbol: WireCodec.prev_only_fails_pow_binds
         source: lean/wire-codec/WireCodec/CodecProofs.lean
         spec_locked: false
         scope: nonvacuity

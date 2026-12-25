@@ -19,7 +19,9 @@ members = [
     "crates/aegis-trezor",
     "crates/aegis-trezor-emulator",
     "crates/work-harness",
+    "crates/slh-verify",
     "hardware/gpu",
+    "hardware/fpga",
 ]
 
 [workspace.package]
@@ -41,6 +43,9 @@ repository = "https://github.com/post-quantum-reserve/core"
 opt-level = 3
 
 [profile.dev.package.slh-dsa]
+opt-level = 3
+
+[profile.dev.package.slh-verify]
 opt-level = 3
 
 [profile.dev.package.fips205]
@@ -73,6 +78,15 @@ opt-level = 3
 [profile.dev.package.wallet]
 opt-level = 3
 
+# The hash functions are compiled into the crate that calls them, and tests hash whole blocks.
+[profile.dev.package.node]
+opt-level = 3
+
 # The tests of crates/devnet pass hundreds of blocks through its hexadecimal text.
 [profile.dev.package.node-rpc]
 opt-level = 3
+
+# `cargo kani` replaces a function by a stand-in only when this is on. The proofs in
+# crates/core-types that do so name the stand-in with #[kani::stub].
+[workspace.metadata.kani.unstable]
+stubbing = true

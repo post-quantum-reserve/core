@@ -3,13 +3,13 @@
 
 use core_types::u256::U256;
 use core_types::Hash32;
-use devnet::genesis::{genesis_block, GENESIS_ID};
-use devnet::rules::regtest;
+use devnet::genesis::REGTEST;
+use devnet::launch;
 use node::archive::DEFAULT_SEGMENT_BYTES;
-use node::chain::ChainStore;
 use node::fs::DirFs;
+use node::genesis::NetworkConfig;
 use node::redb_index::RedbIndex;
-use node::rules::signature_valid;
+use node::spending::Spending;
 use node_rpc::client::call;
 use node_rpc::hex::Hex;
 use node_rpc::mining::solve;
@@ -28,10 +28,13 @@ use wallet::text::Address;
 
 const USAGE: &str = "\
 pqr-devnet: a local test network for miners and wallets. FOR TESTS ONLY: its coins have no value
-and its spending rules are a stand-in. Pre-launch: no coin exists yet.
+and its rules are a prototype. Pre-launch: no coin exists yet.
 
   run <directory> [port]
       Runs a node that keeps its chain in the directory.
+  rehearse <answer> <directory> [port]
+      Like run, for the genesis block of a rehearsed launch. The first file holds the answer
+      \"ready\" of tools/genesis-beacon/launch.py.
   mine <address> <count> [port]
       Mines up to 10,000 blocks that pay to the address (rpqr1...).
   call <method> [parameters as JSON] [port]
@@ -50,8 +53,10 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let done = match args[..] {
-        ["run", dir] => run(dir, DEFAULT_PORT),
-        ["run", dir, port] => parse(port).and_then(|port| run(dir, port)),
+        ["run", dir] => run(&REGTEST, dir, DEFAULT_PORT),
+        ["run", dir, port] => parse(port).and_then(|port| run(&REGTEST, dir, port)),
+        ["rehearse", answer, dir] => rehearse(answer, dir, DEFAULT_PORT),
+        ["rehearse", answer, dir, port] => parse(port).and_then(|port| rehearse(answer, dir, port)),
         ["mine", to, count] => parse(count).and_then(|n| mine(to, n, DEFAULT_PORT)),
         ["mine", to, count, port] => parse(count).and_then(|n| mine(to, n, parse(port)?)),
         ["call", method] => print_call(method, "{}", DEFAULT_PORT),
@@ -85,26 +90,30 @@ fn now() -> u64 {
     since.map_or(0, |time| time.as_secs())
 }
 
-fn run(dir: &str, port: u16) -> Result<()> {
+fn rehearse(answer: &str, dir: &str, port: u16) -> Result<()> {
+    let text = std::fs::read_to_string(answer).map_err(|e| format!("{answer}: {e}"))?;
+    let network = launch::read(&text).map_err(|e| format!("{answer}: {e}"))?;
+    run(&network, dir, port)
+}
+
+fn run(network: &NetworkConfig, dir: &str, port: u16) -> Result<()> {
+    // Before the directory is touched. `open` checks it again.
+    network.genesis_block()?;
     let fs = DirFs::open(dir)?;
     let index = RedbIndex::open(Path::new(dir).join("index.redb"), 64 << 20)?;
-    let rules = regtest(signature_valid);
-    let genesis = genesis_block().map_err(|e| format!("genesis: {e:?}"))?;
-    let store = ChainStore::open(
-        fs,
-        DEFAULT_SEGMENT_BYTES,
-        index,
-        rules,
-        GENESIS_ID,
-        &genesis,
-    )?;
+    let store = network.open(fs, DEFAULT_SEGMENT_BYTES, index, Spending::REAL)?;
     let height = store.height();
     let server = Server::bind(address(port))?;
     println!(
         "Test network only: these coins have no value.\nListening on {}, height {height}.",
         server.address()?
     );
-    server.serve(Arc::new(Node::new("regtest", GENESIS_ID, store, now)))
+    server.serve(Arc::new(Node::new(
+        "regtest",
+        network.expected_genesis_id,
+        store,
+        now,
+    )))
 }
 
 #[derive(Deserialize)]
