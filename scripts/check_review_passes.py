@@ -104,6 +104,11 @@ FAMILY_PATTERNS = [
     ("mistral", r"\b(mistral|devstral|codestral)\b"),
 ]
 
+# One counted pass must come from one of these families: Codex, or Gemini in any
+# harness (AGENTS.md §1.7). When both helped write a change no pass can meet this,
+# and the count stays red: an exemption would let a stray disclosure line lift the rule.
+REQUIRED_FAMILIES = {"openai", "google"}
+
 AI_LINE = re.compile(
     r"^Reviewer:\s*@(?P<handle>[A-Za-z0-9][A-Za-z0-9-]*(?:\[bot\])?)\s+via\s+(?P<harness>.+?)\s+"
     r"\((?P<model>[^()]+)\),\s*session\s+(?P<session>\S+?)\s+[—–-]+\s+(?P<tail>.+)$"
@@ -491,6 +496,12 @@ def evaluate(gh: GitHub, repo: str, number: int) -> dict:
     elif needs_maintainer and not maintainers:
         where = "G1-locked paths" if touches_g1 else "maintainer-reviewed gate files"
         state, desc = "failure", f"{where}: no counted pass from a maintainer"
+    elif not families & REQUIRED_FAMILIES:
+        state = "failure"
+        if REQUIRED_FAMILIES <= authoring_families:
+            desc = "OpenAI and Google models both helped write this; the owner decides"
+        else:
+            desc = f"No counted Codex or Gemini pass on head {head[:7]}"
     else:
         state, desc = "success", f"{len(counted)} independent passes on head {head[:7]}"
 
