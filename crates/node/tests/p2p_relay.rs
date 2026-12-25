@@ -130,6 +130,7 @@ impl Node {
             ip,
             takes: true,
             gives: true,
+            is_temporary: false,
             budgets,
         };
         self.relay.connected(new, at(self.now));
@@ -891,6 +892,56 @@ fn orphans_are_limited() {
     assert_eq!((sent, kept.count()), (20, 15));
 }
 
+/// Four addresses with 26 small orphans each cannot push out the only one of somebody else, however
+/// large it is. If there are too many bytes, somebody with 20 small ones keeps them.
+#[test]
+fn the_number_of_orphans_is_shared_by_number() {
+    let mut node = Node::new();
+    let mut n = 1_000;
+    for spy in 1..=4 {
+        node.inbound(spy);
+    }
+    for _ in 0..26 {
+        for spy in 1..=4 {
+            n += 1;
+            let orphan = child_of(&simple(n), FEE);
+            node.announce(PeerId(spy), std::slice::from_ref(&orphan));
+            node.pass(20);
+            node.arrive(PeerId(spy), &orphan);
+            assert_eq!(node.check().unwrap().1, Outcome::Later);
+        }
+    }
+    let honest = node.outbound(5);
+    let early = heavy(1);
+    node.deliver(honest, &early);
+    let check = node.take().unwrap();
+    node.end(check, Outcome::Later, 0);
+    node.tip(&[]);
+    let kept = std::iter::from_fn(|| {
+        let check = node.take()?;
+        let wtxid = check.wtxid;
+        node.end(check, Outcome::Failed, 0);
+        Some(wtxid)
+    });
+    let kept: Vec<_> = kept.collect();
+    assert_eq!(kept.len(), MAX_ORPHANS);
+    assert!(kept.contains(&id(&early)));
+
+    let mut node = Node::new();
+    let (modest, greedy) = (node.outbound(1), node.outbound(2));
+    let small: Vec<_> = (0..20).map(|n| child_of(&simple(n), FEE)).collect();
+    let large = (1..=16).map(heavy);
+    let all = small.iter().cloned().map(|tx| (modest, tx));
+    for (peer, tx) in all.chain(large.map(|tx| (greedy, tx))) {
+        node.deliver(peer, &tx);
+        let check = node.take().unwrap();
+        node.end(check, Outcome::Later, 0);
+    }
+    node.tip(&[]);
+    let kept: Vec<_> = std::iter::from_fn(|| Some(node.check()?.0)).collect();
+    assert!(kept.len() < 36 && kept.starts_with(&ids(&small)));
+}
+
 #[test]
 fn a_broken_transaction_ends_the_connection() {
     let mut node = Node::new();
@@ -934,6 +985,7 @@ fn parents_are_announced_first_and_once() {
         ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
         takes: false,
         gives: true,
+        is_temporary: false,
         budgets: Arc::new(Mutex::new(Budgets::new(node.now))),
     };
     node.relay.connected(deaf, at(node.now));
@@ -972,15 +1024,136 @@ fn parents_are_announced_first_and_once() {
     assert_eq!(seen, [(1, vec![id(&child)]), (2, ids(&[child]))]);
 }
 
+/// A peer that may not know a waiting parent hears of it before the child. Else nobody would hear of
+/// the child, because it is announced only once.
 #[test]
-fn a_child_of_an_unknown_parent_is_not_announced() {
+fn a_parent_is_announced_again_with_its_child() {
+    // The peer came after the parent.
     let mut node = Node::new();
     let parent = simple(1);
     node.own(&parent);
-    node.outbound(1);
-    node.own(&child_of(&parent, FEE));
+    let peer = node.outbound(1);
+    let child = child_of(&parent, FEE);
+    node.own(&child);
+    node.pass(1_000);
+    let family = ids(&[parent.clone(), child.clone()]);
+    assert_eq!(node.announcements(), [(1, family.clone())]);
+    assert_eq!(node.relay.serve(peer, &id(&parent)), Some(true));
+
+    // So many payments came between them that C17 has pushed out the note of the parent.
+    for others in [MAX_KNOWN as u64 - 1, MAX_KNOWN as u64] {
+        let mut node = Node::new();
+        node.outbound(1);
+        node.own(&parent);
+        node.pass(1_000);
+        assert_eq!(node.announcements(), [(1, vec![id(&parent)])]);
+        let mut heard = 0;
+        for n in 0..others {
+            node.own(&simple(10 + n));
+            if n % 1_000 == 999 || n + 1 == others {
+                node.pass(1_000);
+                heard += node
+                    .announcements()
+                    .iter()
+                    .map(|a| a.1.len())
+                    .sum::<usize>();
+            }
+        }
+        assert_eq!(heard as u64, others);
+        node.own(&child);
+        node.pass(1_000);
+        let is_forgotten = others == MAX_KNOWN as u64;
+        let family = if is_forgotten {
+            &family[..]
+        } else {
+            &family[1..]
+        };
+        assert_eq!(node.announcements(), [(1, family.to_vec())]);
+    }
+}
+
+/// A parent below the filter of a peer holds back its child, and a message never gets too long.
+#[test]
+fn a_parent_and_its_child_stay_within_the_limits() {
+    let mut node = Node::new();
+    let cheap = payment(&[coin(1)], FEE / 10, 1);
+    node.own(&cheap);
+    let peer = node.outbound(1);
+    node.relay.filter(peer, 5_000);
+    node.own(&child_of(&cheap, 10 * FEE));
     node.pass(1_000);
     assert_eq!(node.announcements(), []);
+
+    // Each child spends two coins of its parent, which still comes only once. The first message has
+    // room for one ID more than it can use.
+    let mut node = Node::new();
+    let parents: Vec<_> = (0..600).map(|n| payment(&[coin(n)], FEE, 2)).collect();
+    parents.iter().for_each(|tx| node.own(tx));
+    node.outbound(1);
+    let alone = simple(1_000);
+    node.own(&alone);
+    let child = |parent: &Transaction| {
+        let txid = read(parent).txid;
+        payment(&[0, 1].map(|vout| OutPoint { txid, vout }), 2 * FEE, 1)
+    };
+    let children: Vec<_> = parents.iter().map(child).collect();
+    children.iter().for_each(|tx| node.own(tx));
+    node.pass(1_000);
+    let heard = node.announcements();
+    let lengths: Vec<_> = heard.iter().map(|(_, ids)| ids.len()).collect();
+    assert_eq!(lengths, [MAX_TXINV_IDS - 1, 1_201 - (MAX_TXINV_IDS - 1)]);
+    let heard: Vec<_> = heard.into_iter().flat_map(|(_, ids)| ids).collect();
+    let both = parents.iter().zip(&children);
+    let both = both.flat_map(|(a, b)| [id(a), id(b)]);
+    let all: Vec<_> = std::iter::once(id(&alone)).chain(both).collect();
+    assert_eq!(heard, all);
+}
+
+/// The others must not notice a temporary peer (`docs/p2p-wire.md` §10.1). Once it is a full one, it
+/// is asked for what it has announced before.
+#[test]
+fn nothing_passes_to_or_from_a_temporary_peer() {
+    let mut node = Node::new();
+    // The last one wants no transactions.
+    for (id, takes) in [(1, true), (3, false)] {
+        let new = NewPeer {
+            id: PeerId(id),
+            outbound: true,
+            ip: IpAddr::V4(Ipv4Addr::LOCALHOST),
+            takes,
+            gives: true,
+            is_temporary: true,
+            budgets: Arc::new(Mutex::new(Budgets::new(node.now))),
+        };
+        node.relay.connected(new, at(node.now));
+    }
+    let (temporary, other) = (PeerId(1), node.inbound(2));
+    let (theirs, ours) = (simple(1), simple(2));
+    node.announce(temporary, std::slice::from_ref(&theirs));
+    node.deliver(other, &theirs);
+    node.pass(20);
+    node.arrive(other, &theirs);
+    let check = node.take().unwrap();
+    // It is not even asked if this node has to ask somebody else.
+    node.end(check, Outcome::Failed, 0);
+    node.own(&ours);
+    node.pass(1_000);
+    let mut out = node.relay.take_out();
+    out.retain(|action| matches!(action, Action::Send(PeerId(1 | 3), _)));
+    assert_eq!(out, []);
+    assert_eq!(node.relay.serve(temporary, &id(&ours)), None);
+
+    node.relay.keep(temporary, &node.pool, at(node.now));
+    assert_eq!(node.requests(), [(1, vec![id(&theirs)])]);
+    node.relay.keep(PeerId(3), &node.pool, at(node.now));
+    let next = simple(3);
+    node.own(&next);
+    node.pass(1_000);
+    let mut heard = node.relay.take_out();
+    heard.retain(|action| !matches!(action, Action::Send(PeerId(2), _)));
+    let filter = |id| Action::Send(PeerId(id), Message::FeeFilter(1_000));
+    let offer = Action::Send(temporary, Message::TxInv(vec![id(&next)]));
+    assert_eq!(heard, [filter(1), filter(3), offer]);
 }
 
 #[test]
@@ -1076,6 +1249,7 @@ fn a_peer_for_blocks_gets_no_filter() {
         ip: IpAddr::V4(Ipv4Addr::new(10, 0, 0, 1)),
         takes: false,
         gives: false,
+        is_temporary: false,
         budgets: Arc::new(Mutex::new(Budgets::new(node.now))),
     };
     node.relay.connected(new, at(node.now));
@@ -1286,6 +1460,25 @@ fn a_payment_that_was_dropped_unchecked_is_requested_from_others() {
     let check = node.take().unwrap();
     node.end(check, Outcome::Failed, 0);
     assert!(delivers(&mut node, second, &wanted));
+
+    // Each of the others can be asked.
+    let mut node = Node::new();
+    let first = node.outbound(1);
+    let others = [node.outbound(2), node.outbound(3)];
+    node.announce(first, std::slice::from_ref(&wanted));
+    node.arrive(first, &wanted);
+    others.map(|peer| node.announce(peer, std::slice::from_ref(&wanted)));
+    node.requests();
+    let check = node.take().unwrap();
+    node.end(check, Outcome::Failed, 0);
+    node.pass(10);
+    let mut asked = Vec::new();
+    while let [(peer, _)] = node.requests()[..] {
+        node.not_found(PeerId(peer), &wanted);
+        asked.push(peer);
+    }
+    asked.sort();
+    assert_eq!(asked, [2, 3]);
 }
 
 /// While the disk of this node fails, it asks each peer for a payment once and not again and again.

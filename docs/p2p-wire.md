@@ -410,7 +410,7 @@ An attacker who controls all of a node's connections can hide the real chain fro
 - **What the others see.** Nothing. If they noticed a check, they would pass the blocks on just in time. So after the first sync, nothing that arrives on a temporary connection may change what any other peer gets. This matters because anyone can put questions to the node, and can have an honest peer of the node send it something:
   - A node names its best header in the `getheaders` that follows an announcement with an unknown parent. So it checks the headers in the first answer of a temporary peer and keeps only their number and the work of that chain. It ignores what that peer announces and starts no sync with it.
   - A node passes addresses on, and an address that only the temporary peer can have sent would show the check. Someone who gives a seed made-up addresses would see one within seconds. So the node drops every `addr` from a temporary peer, and `last_seen` does not show when a check has ended.
-  - The node asks no other peer for a block that only a temporary one has shown. The same will hold for transactions.
+  - The node asks no other peer for a block that only a temporary one has shown. It requests no transaction from a temporary peer, and announces none to it. Otherwise it would pass on a payment that the hiding peers have kept from it, or a payment that they have made for this node alone would show up elsewhere.
   - In the other direction, the node does not announce its blocks to a temporary peer. A stranger could find a block there that hostile peers have made for this node alone.
 
   Once the peer is a full one, none of this applies, and the node asks it again like the others.
@@ -567,7 +567,7 @@ C23 also acts on an honest peer that downloads from one node at more than 2 MiB 
 | G14 | Invalid block IDs remembered | 4,096 | Forget the oldest |
 | G15 | Transactions waiting for checks | 16 MiB, of which 8 MiB only for outbound peers. Each counts 1,024 bytes on top. A peer with 1 MiB waiting is asked for nothing more | Drop the last to arrive from the address, or outbound peer, with the most |
 | G16 | Signatures verified for unconfirmed transactions | 64 burst, then 64 per second, for inbound peers. The same again for outbound peers | Keep the transaction waiting |
-| G17 | Orphan transactions | 100 entries, 4 MiB, 5 min each | Drop the oldest from the address, or outbound peer, with the most. If the oldest of all went, one peer could push out everyone's |
+| G17 | Orphan transactions | 100 entries, 4 MiB, 5 min each | Drop the oldest from the address, or outbound peer, with the most: the most entries if there are too many, and otherwise the most bytes. If the oldest of all went, one peer could push out everyone's |
 | G18 | Rejected `wtxid`s remembered, cleared when the best block changes | 16,384 | Forget the oldest |
 | G19 | Mempool | 256 MiB | Evict the lowest fee rate ([mempool](./mempool.md#5-when-it-is-full)) |
 | G20 | Address table | 81,920 entries and 16 MiB | Replace within the same slot, or drop the new one if the old one is still good (section 10.1) |
