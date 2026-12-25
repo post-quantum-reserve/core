@@ -134,8 +134,11 @@ class AxiomAuditTests(unittest.TestCase):
                 for name, claim in claims.items():
                     self.assertIn(f"{name} is not a theorem", errors)
                     # One at a time, because an audit may name only the axiom.
-                    proof = f"theorem {name} : {claim} := Other.claim\n"
-                    self.assertIn("sorryAx", self.stand_in(audit, {name: proof}, unproved("Other.claim")), name)
+                    proof = f"theorem {name} : {claim} := Other.both.1\n"
+                    other = "axiom Other.claim : False\ntheorem Other.both : False ∧ False := ⟨Other.claim, sorry⟩\n"
+                    found = self.stand_in(audit, {name: proof}, other)
+                    for axiom in ("sorryAx", "Other.claim"):
+                        self.assertIn(axiom, found, name)
 
 
 if __name__ == "__main__":
