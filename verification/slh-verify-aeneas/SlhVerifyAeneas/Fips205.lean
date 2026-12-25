@@ -2,9 +2,10 @@
 # FIPS 205 signature verification for the 128s parameter sets
 
 The verification algorithms of FIPS 205 (August 2024), step by step. Each definition names its
-algorithm, and the comments give the step numbers. They were checked against the transcription in
-`notes/000014-standards` of anthropics/crypto-notes (commit a9d52cd), not yet against the standard's
-PDF by a person. An address `ADRS` is the 32 bytes of §4.2, passed by value. `X[i : j]` is `slice X i j`.
+algorithm, and the comments give the step numbers. §4 to §10 were checked against the transcription in
+`notes/000014-standards` of anthropics/crypto-notes (commit a9d52cd), §11 against the text of the
+standard's PDF. No person has compared any of it with the PDF. An address `ADRS` is the 32 bytes of
+§4.2, passed by value. `X[i : j]` is `slice X i j`.
 
 The hash functions are an argument (`HashFunctions`), so one text covers `SLH-DSA-SHA2-128s` and
 `SLH-DSA-SHAKE-128s`. §11 at the end builds them from SHA-256 and SHAKE256. Nothing here says what
