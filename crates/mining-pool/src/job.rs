@@ -1,0 +1,151 @@
+//! The block to mine. The pool puts its payments into the node's template, and a miner checks what
+//! it is asked to work on.
+
+use crate::ledger::HeaderRest;
+use core_types::asert::expand;
+use core_types::codec::{
+    tag, tx_merkle_root, txid, witness_commitment_root, wtxid, Amount, BaseTx, Block, BlockHeader,
+    BoundedVec, CodecError, Coinbase, Spendable, Transaction, TxOut, Wire,
+};
+use core_types::emission::subsidy_at_height;
+use core_types::merkle::{
+    domain_merkle_proof, expected_merkle_depth, hash_internal_node, LEAF_DOMAIN_TAG,
+};
+use core_types::u256::U256;
+use core_types::Hash32;
+use node::rules::sha3;
+use node_rpc::hex::Hex;
+use serde::{Deserialize, Serialize};
+
+/// The first bytes of every pool block's `miner_tag`. The log's head follows.
+pub const TAG_PREFIX: &[u8; 11] = b"pqr-pool/1 ";
+
+pub fn miner_tag(head: &Hash32) -> Vec<u8> {
+    [&TAG_PREFIX[..], head].concat()
+}
+
+/// Weight of a coinbase with `payees` outputs and a [`miner_tag`], or a little more: kind, height,
+/// tag, number of outputs and witness count take 57 bytes, and each output 41 and 471.
+pub fn coinbase_weight(payees: usize) -> u64 {
+    57 + 512 * payees as u64
+}
+
+/// The template's block with another coinbase.
+pub fn with_payments(
+    mut block: Block,
+    height: u64,
+    head: &Hash32,
+    payments: &[(Hash32, u64)],
+) -> Result<Block, CodecError> {
+    let outputs = payments.iter().map(|(payee, atoms)| {
+        Ok(TxOut::Spendable(Spendable {
+            amount: Amount::new(*atoms)?,
+            locking_digest: *payee,
+        }))
+    });
+    let coinbase = Coinbase::new(
+        height,
+        BoundedVec::new(miner_tag(head))?,
+        BoundedVec::new(outputs.collect::<Result<_, _>>()?)?,
+    )?;
+    let mut txs = block.txs.as_slice().to_vec();
+    let first = txs.first_mut().ok_or(CodecError::CountOutOfRange)?;
+    *first = Transaction::new(BaseTx::Coinbase(coinbase), BoundedVec::new(Vec::new())?)?;
+    let txids: Vec<_> = txs.iter().map(|tx| txid(&sha3, tx.base())).collect();
+    let wtxids: Vec<_> = txs.iter().map(|tx| wtxid(&sha3, tx)).collect();
+    block.header.tx_merkle_root = tx_merkle_root(&sha3, &txids)?;
+    block.header.witness_commitment_root = witness_commitment_root(&sha3, &wtxids)?;
+    block.txs = BoundedVec::new(txs)?;
+    Ok(block)
+}
+
+/// What a miner gets: the header, and the proof that it contains this coinbase.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Work {
+    /// The job's number in the log.
+    pub job: u32,
+    pub height: u64,
+    /// The header without its nonce.
+    pub header: Hex<HeaderRest>,
+    /// The first transaction, without its empty witness.
+    pub coinbase: Hex<Vec<u8>>,
+    pub transactions: u64,
+    /// The Merkle proof of the coinbase, from the leaf up.
+    pub path: Vec<Hex<Hash32>>,
+}
+
+/// A job that passed [`Work::check`].
+pub struct Checked {
+    /// With a zero nonce.
+    pub header: BlockHeader,
+    pub target: U256,
+    pub payments: Vec<(Hash32, u64)>,
+    /// The head of the pool's log that the block commits to.
+    pub head: Hash32,
+}
+
+/// Payments and log head of a pool's coinbase, or `None` if it is not one.
+pub fn read_coinbase(base: &BaseTx) -> Option<(Vec<(Hash32, u64)>, Hash32)> {
+    let BaseTx::Coinbase(coinbase) = base else {
+        return None;
+    };
+    let head = coinbase.miner_tag().strip_prefix(TAG_PREFIX)?;
+    let payments = coinbase.outputs().iter().filter_map(|output| match output {
+        TxOut::Spendable(output) => Some((output.locking_digest, output.amount.get())),
+        TxOut::BurnData(_) => None,
+    });
+    Some((payments.collect(), head.try_into().ok()?))
+}
+
+impl Work {
+    pub fn of(job: u32, height: u64, block: &Block) -> Option<Work> {
+        let txs = block.txs.as_slice();
+        let txids: Vec<_> = txs.iter().map(|tx| txid(&sha3, tx.base())).collect();
+        let path = domain_merkle_proof(sha3, &txids, 0)?;
+        Some(Work {
+            job,
+            height,
+            header: Hex(block.header.encode()[32..].try_into().ok()?),
+            coinbase: Hex(txs.first()?.base().encode()),
+            transactions: txs.len() as u64,
+            path: path.into_iter().map(Hex).collect(),
+        })
+    }
+
+    /// Checks everything that a miner without a node can: the header contains this coinbase, which
+    /// is a pool's, and which pays at least the whole subsidy.
+    pub fn check(&self) -> Result<Checked, &'static str> {
+        let bytes = [&[0; 32][..], &self.header.0].concat();
+        let header = BlockHeader::decode(&bytes).map_err(|_| "the header does not decode")?;
+        let target = expand(header.n_bits.get()).ok_or("the header has no target")?;
+        let base = BaseTx::decode(&self.coinbase.0).map_err(|_| "the coinbase does not decode")?;
+
+        if expected_merkle_depth(self.transactions) != Some(self.path.len()) {
+            return Err("the Merkle proof has the wrong length");
+        }
+        let leaf = sha3(LEAF_DOMAIN_TAG, &txid(&sha3, &base));
+        // The coinbase is the first transaction, so it is always on the left.
+        let root = self.path.iter().fold(leaf, |node, sibling| {
+            hash_internal_node(&sha3, &node, &sibling.0)
+        });
+        let counted = [&self.transactions.to_le_bytes()[..], &root].concat();
+        if sha3(tag::TX_ROOT, &counted) != header.tx_merkle_root {
+            return Err("the header does not contain this coinbase");
+        }
+
+        let (payments, head) = read_coinbase(&base).ok_or("the coinbase is not a pool's")?;
+        if !matches!(&base, BaseTx::Coinbase(c) if c.block_height() == self.height) {
+            return Err("the coinbase has another height");
+        }
+        let total: u64 = payments.iter().map(|(_, atoms)| atoms).sum();
+        if total < subsidy_at_height(self.height) {
+            return Err("the coinbase does not pay the whole subsidy");
+        }
+        Ok(Checked {
+            header,
+            target,
+            payments,
+            head,
+        })
+    }
+}

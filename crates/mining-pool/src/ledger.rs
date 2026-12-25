@@ -1,0 +1,278 @@
+//! The pool's log: every job, share and block, in the order in which they came.
+//!
+//! The pool writes it, publishes it and starts again from it, and anybody can replay it. Replaying
+//! repeats every check, proofs of work included, so a log with invented work does not replay.
+//! Each job's block commits to the log so far ([`Ledger::head`]). What a share counts for is
+//! therefore fixed before the block with it is found.
+
+use crate::book::{Book, Miner, Rules};
+use crate::share::{level, nonce, share_target, units, Tail, TAG_LOG, TAG_RULES};
+use core_types::asert::expand;
+use core_types::block::pow_hash;
+use core_types::codec::{block_id, pow_context, BlockHeader, Wire, HEADER_BYTES};
+use core_types::u256::U256;
+use core_types::Hash32;
+use node::rules::{blake3, sha3};
+use node_rpc::hex::Hex;
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeSet, HashMap};
+use std::fmt;
+
+/// A header without its nonce.
+pub type HeaderRest = [u8; HEADER_BYTES - 32];
+
+/// Shares count only for the latest jobs, so this is also how many blocks the pool must remember.
+pub const LIVE_JOBS: usize = 16;
+
+/// One line of the log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", deny_unknown_fields)]
+pub enum Entry {
+    /// A new miner, by the locking digest that it is paid at. The first one has number 0.
+    Miner(Hex<Hash32>),
+    /// A block to mine, which pays for the first `shares` shares.
+    Job {
+        shares: usize,
+        height: u64,
+        header: Hex<HeaderRest>,
+    },
+    /// Job, miner and the second half of the nonce.
+    Share(u32, Miner, Hex<Tail>),
+    /// A block for a job, with its payments. Usually its last share comes just before, but a miner
+    /// can also have sent the block to the network without telling the pool.
+    Block {
+        job: u32,
+        nonce: Hex<Hash32>,
+        paid: Vec<(Miner, u64)>,
+    },
+}
+
+/// Why an entry does not belong into the log.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    RepeatedMiner,
+    UnknownMiner,
+    UnknownJob,
+    /// The header does not decode, or the job pays for shares that do not exist.
+    BadJob,
+    /// The level is above the pool's limit, or too high for the target.
+    Level,
+    /// Newer jobs have replaced this one.
+    Stale,
+    Repeated,
+    /// The hash is above the share target.
+    TooWeak,
+    /// The payments are empty amounts, name a miner twice, or are too many.
+    Payments,
+}
+
+impl fmt::Display for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Fault::RepeatedMiner => "the miner is already in the log",
+            Fault::UnknownMiner => "there is no such miner",
+            Fault::UnknownJob => "there is no such job",
+            Fault::BadJob => "the job makes no sense",
+            Fault::Level => "the level is too high",
+            Fault::Stale => "the job is out of date",
+            Fault::Repeated => "it was sent before",
+            Fault::TooWeak => "the hash is not good enough for its level",
+            Fault::Payments => "the payments make no sense",
+        })
+    }
+}
+
+impl std::error::Error for Fault {}
+
+pub struct Job {
+    pub shares: usize,
+    pub height: u64,
+    /// With a zero nonce.
+    pub header: BlockHeader,
+    /// `pow_context` of the header. It is the same for every nonce, so it names the job.
+    pub context: Hash32,
+    target: U256,
+    seen: BTreeSet<(Miner, Tail)>,
+}
+
+pub struct Ledger {
+    pub rules: Rules,
+    book: Book,
+    miners: Vec<Hash32>,
+    numbers: HashMap<Hash32, Miner>,
+    jobs: Vec<Job>,
+    /// The head after each number of shares.
+    heads: Vec<Hash32>,
+}
+
+/// The digest of the network and the rules, where the chain of heads starts.
+fn first_head(genesis_id: &Hash32, rules: &Rules) -> Hash32 {
+    let mut data = genesis_id.to_vec();
+    for number in [
+        rules.window_blocks,
+        rules.usual_payees as u64,
+        rules.most_payees as u64,
+        rules.least_payout_atoms,
+        u64::from(rules.max_level),
+    ] {
+        data.extend_from_slice(&number.to_le_bytes());
+    }
+    sha3(TAG_RULES, &data)
+}
+
+impl Ledger {
+    pub fn new(genesis_id: &Hash32, rules: Rules) -> Self {
+        Ledger {
+            rules,
+            book: Book::default(),
+            miners: Vec::new(),
+            numbers: HashMap::new(),
+            jobs: Vec::new(),
+            heads: vec![first_head(genesis_id, &rules)],
+        }
+    }
+
+    pub fn book(&self) -> &Book {
+        &self.book
+    }
+
+    pub fn miners(&self) -> &[Hash32] {
+        &self.miners
+    }
+
+    pub fn number(&self, payee: &Hash32) -> Option<Miner> {
+        self.numbers.get(payee).copied()
+    }
+
+    pub fn payee(&self, miner: Miner) -> Option<&Hash32> {
+        self.miners.get(miner as usize)
+    }
+
+    pub fn jobs(&self) -> &[Job] {
+        &self.jobs
+    }
+
+    /// A digest of the network, the rules and the first `shares` shares.
+    pub fn head(&self, shares: usize) -> Option<&Hash32> {
+        self.heads.get(shares)
+    }
+
+    /// The digest after each number of shares.
+    pub fn heads(&self) -> &[Hash32] {
+        &self.heads
+    }
+
+    /// Checks work for `job` by whoever is paid at `payee`. Returns the header, and whether it is a
+    /// block.
+    pub fn judge(
+        &self,
+        job: u32,
+        payee: &Hash32,
+        tail: &Tail,
+    ) -> Result<(BlockHeader, bool), Fault> {
+        let found = self.jobs.get(job as usize).ok_or(Fault::UnknownJob)?;
+        if job as usize + LIVE_JOBS < self.jobs.len() {
+            return Err(Fault::Stale);
+        }
+        let level = level(tail);
+        if level > self.rules.max_level {
+            return Err(Fault::Level);
+        }
+        let target = share_target(&found.target, level).ok_or(Fault::Level)?;
+        let known = self.number(payee);
+        if known.is_some_and(|miner| found.seen.contains(&(miner, *tail))) {
+            return Err(Fault::Repeated);
+        }
+        let header = BlockHeader {
+            nonce: nonce(payee, tail),
+            ..found.header.clone()
+        };
+        let hash = U256::from_be_bytes(&pow_hash(&sha3, &blake3, &header));
+        if hash > target {
+            return Err(Fault::TooWeak);
+        }
+        Ok((header, hash <= found.target))
+    }
+
+    /// Checks the next entry and adds it. After an error, the ledger is as before.
+    pub fn apply(&mut self, entry: &Entry) -> Result<(), Fault> {
+        match entry {
+            Entry::Miner(payee) => {
+                if self.numbers.contains_key(&payee.0) {
+                    return Err(Fault::RepeatedMiner);
+                }
+                let number = Miner::try_from(self.miners.len()).map_err(|_| Fault::UnknownMiner)?;
+                self.numbers.insert(payee.0, number);
+                self.miners.push(payee.0);
+            }
+            Entry::Job {
+                shares,
+                height,
+                header,
+            } => {
+                let bytes = [&[0; 32][..], &header.0].concat();
+                let header = BlockHeader::decode(&bytes).map_err(|_| Fault::BadJob)?;
+                let target = expand(header.n_bits.get()).ok_or(Fault::BadJob)?;
+                if *shares > self.book.shares() || *height == 0 {
+                    return Err(Fault::BadJob);
+                }
+                self.jobs.push(Job {
+                    context: pow_context(&sha3, &header),
+                    shares: *shares,
+                    height: *height,
+                    header,
+                    target,
+                    seen: BTreeSet::new(),
+                });
+                // Shares for this one are refused from now on.
+                if let Some(old) = self.jobs.len().checked_sub(LIVE_JOBS + 1) {
+                    self.jobs[old].seen = BTreeSet::new();
+                }
+            }
+            Entry::Share(job, miner, Hex(tail)) => {
+                let payee = *self.payee(*miner).ok_or(Fault::UnknownMiner)?;
+                let (header, _) = self.judge(*job, &payee, tail)?;
+                let mut data = self.heads[self.heads.len() - 1].to_vec();
+                data.extend_from_slice(&self.jobs[*job as usize].context);
+                data.extend_from_slice(&header.nonce);
+                data.extend_from_slice(&payee);
+                self.heads.push(sha3(TAG_LOG, &data));
+                self.jobs[*job as usize].seen.insert((*miner, *tail));
+                self.book.add_share(*miner, units(level(tail)));
+            }
+            Entry::Block { job, nonce, paid } => {
+                let job = self.jobs.get(*job as usize).ok_or(Fault::UnknownJob)?;
+                let header = BlockHeader {
+                    nonce: nonce.0,
+                    ..job.header.clone()
+                };
+                if U256::from_be_bytes(&pow_hash(&sha3, &blake3, &header)) > job.target {
+                    return Err(Fault::TooWeak);
+                }
+                let id = block_id(&sha3, &header);
+                if self.book.found().iter().any(|found| found.id == id) {
+                    return Err(Fault::Repeated);
+                }
+                let known = |&(miner, _): &(Miner, u64)| self.payee(miner).is_some();
+                if !paid.iter().all(known) {
+                    return Err(Fault::UnknownMiner);
+                }
+                let miners: BTreeSet<_> = paid.iter().map(|(miner, _)| miner).collect();
+                let total = paid
+                    .iter()
+                    .try_fold(0u64, |sum, (_, atoms)| sum.checked_add(*atoms));
+                let most = core_types::codec::MAX_SUPPLY_ATOMS;
+                if miners.len() < paid.len()
+                    || paid.iter().any(|(_, atoms)| *atoms == 0)
+                    || !total.is_some_and(|total| total <= most)
+                {
+                    return Err(Fault::Payments);
+                }
+                let (height, shares) = (job.height, job.shares);
+                self.book
+                    .add_found(&self.rules, (id, height), shares, paid.clone());
+            }
+        }
+        Ok(())
+    }
+}
