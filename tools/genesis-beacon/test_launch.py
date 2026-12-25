@@ -1419,25 +1419,26 @@ class TestSingleFaultsAgainstReadyFixture(_CliTestMixin, unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             fx = self._write_valid_fixture(folder)
-            for tip in (839975, 839965):  # the parent of H_btc, and the first height of a.json
+            # The parent of H_btc, the first block of a.json, and the parent that this block names.
+            for tip in (839975, 839965, 839964):
                 other, _ = _build_regtest_chain(tip - 10, _rising(1713557000, 11), branch_tag=5)
                 self._write_json(folder, "c.json", other)
                 for now in ("1713583253", "1713583254"):
                     with self.subTest(tip=tip, now=now):
                         self._assert_refused(self._check(fx, now=now), f"at height {tip}, whereas")
 
-            # One height lower the files share none, so the tool can only call c.json behind.
-            other, _ = _build_regtest_chain(839954, _rising(1713557000, 11), branch_tag=5)
+            # One height lower a.json shows nothing, so the tool can only call c.json behind.
+            other, _ = _build_regtest_chain(839953, _rising(1713557000, 11), branch_tag=5)
             self._write_json(folder, "c.json", other)
             code, stdout, stderr = self._check(fx)
             self.assertEqual(json.loads(stdout)["status"], "wait", msg=stderr)
 
-    def test_node_behind_is_compared_with_the_file_that_starts_lowest(self) -> None:
+    def test_node_behind_is_compared_with_every_file_that_covers_its_tip(self) -> None:
         chain, _ = _build_regtest_chain(
             100, _rising(1713557990, 11) + _rising(1713558100, 11), branch_tag=1
         )
         later = {**chain, "start_height": 105, "headers": chain["headers"][5:]}  # type: ignore[index]
-        other, _ = _build_regtest_chain(93, _rising(1713557000, 11), branch_tag=5)
+        other, _ = _build_regtest_chain(92, _rising(1713557000, 11), branch_tag=5)
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
             fx = self._write_valid_fixture(folder)
@@ -1445,6 +1446,23 @@ class TestSingleFaultsAgainstReadyFixture(_CliTestMixin, unittest.TestCase):
             self._write_json(folder, "b.json", chain)
             self._write_json(folder, "c.json", other)
             self._assert_refused(self._check(fx), "b.json' has block")
+            # The order of the files does not matter.
+            self._write_json(folder, "a.json", other)
+            self._write_json(folder, "c.json", later)
+            self._assert_refused(self._check(fx), "b.json' has block")
+
+            # c.json ends on the parent that the first header of the others names: only behind.
+            whole, _ = _build_regtest_chain(
+                89, _rising(1713557979, 22) + _rising(1713558100, 11), branch_tag=1
+            )
+            upper = {**whole, "start_height": 100, "headers": whole["headers"][11:]}  # type: ignore[index]
+            self._write_json(folder, "a.json", upper)
+            self._write_json(folder, "b.json", upper)
+            self._write_json(
+                folder, "c.json", {**whole, "tip_height": 99, "headers": whole["headers"][:11]}  # type: ignore[index]
+            )
+            code, stdout, stderr = self._check(fx)
+            self.assertEqual(json.loads(stdout)["status"], "wait", msg=stderr)
 
     def test_a_fork_that_cannot_change_the_answer_is_not_refused(self) -> None:
         low, high = _rising(1713557990, 11), _rising(1713558100, 11)
@@ -1471,6 +1489,29 @@ class TestSingleFaultsAgainstReadyFixture(_CliTestMixin, unittest.TestCase):
             self.assertEqual(code, 0, msg=stderr)
             self.assertEqual(json.loads(stdout)["status"], "ready")
             self.assertEqual(json.loads(stdout)["btc_hash"], h_btc_digest[::-1].hex())
+
+            # With 5 confirmations c.json no longer shows that by itself. It is on another chain
+            # than a.json and b.json, and only behind once b.json holds the rest of its chain.
+            longer = json.loads((folder / "c.json").read_text(encoding="utf-8"))
+            self._write_json(
+                folder, "c.json", {**longer, "tip_height": 120, "headers": longer["headers"][:21]}
+            )
+            for now in ("1713583253", "1713583254"):
+                self._assert_refused(self._check(fx, now=now), "at height 120, whereas")
+            self._write_json(folder, "b.json", longer)
+            code, stdout, stderr = self._check(fx)
+            self.assertEqual(json.loads(stdout)["status"], "wait", msg=stderr)
+
+            # 5 confirmations at most: no chain selects a block yet, so c.json changes nothing.
+            five = {**trunk, "tip_height": 120, "headers": [str(h) for h in trunk["headers"]][:21]}  # type: ignore[attr-defined]
+            for name in ("a.json", "b.json"):
+                self._write_json(folder, name, five)
+            self._write_json(folder, "c.json", _build_regtest_chain(100, low, branch_tag=9)[0])
+            for now, status in (("1713583253", "wait"), ("1713583254", "abort")):
+                with self.subTest(five=now):
+                    code, stdout, stderr = self._check(fx, now=now)
+                    self.assertEqual(code, 0, msg=stderr)
+                    self.assertEqual(json.loads(stdout)["status"], status)
 
             # No chain has reached the threshold, so the most-work one hasn't either.
             for tag, name in enumerate(("a.json", "b.json", "c.json")):
