@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 import coin_types as ct
+from coin_swap_search import FIRST_DRAFT, JOINT_RULE, find_loss
 
 RFC = Path(__file__).resolve().parents[1] / "rfcs" / "proposals" / "003-coin-types.md"
 S = b"\x99" * ct.SIG
@@ -27,10 +28,10 @@ def decode(data):
 
 
 class Figures(unittest.TestCase):
-    def test_rfc_quotes_every_figure(self):
+    def test_rfc_states_every_computed_row(self):
         text = RFC.read_text(encoding="utf-8")
-        for name, value in ct.figures().items():
-            self.assertIn(value, text, name)
+        for quote in ct.quotes():
+            self.assertIn(quote, text)
 
     def test_digests_from_bytes_written_out(self):
         def h(hexa):
@@ -67,15 +68,45 @@ class Figures(unittest.TestCase):
         self.assertEqual(ct.spend_weight([ct.SINGLE_WITNESS]), 8458)
         self.assertEqual(ct.spend_weight([ct.SINGLE_WITNESS], 2), 8970)
 
-    def test_refund_floor_against_block_by_block_asert(self):
-        for speed in (1, 3, 10):
-            t = n = 0
+    def test_blocks_mined_alone_against_integer_asert(self):
+        """Block by block with the exact rule of wave 2 §3.3.1. The attacker
+        leaves an on-schedule chain and stamps every block two days later."""
+        anchor, fork, end = 1 << 200, 10_000, 10_000 * 120 + 172_800
+
+        def target(height_delta, time_delta):
+            q, r = divmod(time_delta - 120 * height_delta, 172_800)
+            f = (r << 16) // 172_800
+            cubic = 195_766_423_245_049 * f + 971_821_376 * f**2 + 5_127 * f**3
+            scaled = anchor * ((1 << 16) + ((cubic + (1 << 47)) >> 48)) >> 16
+            return scaled << q if q >= 0 else scaled >> -q
+
+        self.assertEqual(target(5, 600 + 3 * 172_800), 1 << 203)
+        for speed in (1, 2, 3, 10):
+            spent = blocks = 0
+            parent_time = 120 * fork
             while True:
-                t += 120 / speed * 2 ** ((120 * n - t) / 172_800)
-                if t > 2 * 86_400:
+                spent += 120 * anchor / target(fork + blocks, parent_time) / speed
+                if spent > 172_800:
                     break
-                n += 1
-            self.assertLess(abs(n - ct.refund_floor(speed)), 0.005 * n + 2)
+                blocks += 1
+                parent_time = end
+            self.assertLess(abs(blocks - ct.blocks_mined_alone(speed)), 0.01 * blocks)
+        self.assertEqual(ct.blocks_mined_alone(ct.speed_covered(3_600)), 3_600)
+
+    def test_wallet_derivations_from_bytes_written_out(self):
+        def h(text, hexa):
+            return hashlib.shake_256(text + bytes.fromhex(hexa)).digest(32)
+
+        self.assertEqual(
+            ct.wallet_salt(b"\x42" * 32, 1, 0, 7),
+            h(b"PQR-WALLET-SALT-V1", "42" * 32 + "01" + "00" + "07000000"),
+        )
+        rest = ct.EX_CUSTODY.params().hex()[64:]
+        self.assertTrue(rest.startswith("0401a1"))
+        self.assertEqual(
+            ct.policy_code(b"\x42" * 32, ct.EX_CUSTODY),
+            h(b"PQR-WALLET-POLICY-V1", "42" * 32 + rest),
+        )
 
 
 class CustodyRules(unittest.TestCase):
@@ -134,6 +165,23 @@ class CustodyRules(unittest.TestCase):
             r: len(list(itertools.combinations(_bits(r[0]), r[1]))) for r in rows
         }
         self.assertEqual(accepted, sum(choices[policy[0]] for policy in policies))
+
+    def test_last_branch_and_signer_count(self):
+        def spend(branch, signers, signatures, height=262_980):
+            w = ct.CustodyWitness(ct.EX_CUSTODY, branch, signers, (S,) * signatures)
+            return w.unlock(height, 0)
+
+        self.assertEqual(spend(3, 0b1000, 1), (3, [ct.key(2, 0xB2)]))
+        self.assertEqual(spend(2, 0b1001, 2), (2, [ct.key(1, 0xA1), ct.key(2, 0xB2)]))
+        for bad in ((3, 0b1010, 1), (3, 0b1010, 2), (3, 0b1000, 2), (0, 0b0101, 1), (4, 1, 1)):
+            with self.assertRaises(ct.Invalid):
+                spend(*bad)
+        with self.assertRaises(ct.Invalid):
+            spend(3, 0b1000, 1, height=262_979)
+
+    def test_key_that_no_branch_names_is_valid(self):
+        w = ct.CustodyWitness(custody((0b011, 2, 0)), 0, 0b011, (S, S))
+        self.assertEqual(w.unlock(1, 1), (0, [A, B]))
 
     def test_wait_boundary(self):
         w = ct.CustodyWitness(custody((1, 1, 65_536)), 0, 1, (S,))
@@ -215,6 +263,14 @@ class Encoding(unittest.TestCase):
                 except ct.Invalid:
                     continue
                 self.assertEqual(w.encode(), changed)
+
+
+class SwapSearch(unittest.TestCase):
+    def test_joint_rule(self):
+        for honest, maker in itertools.product("CR", repeat=2):
+            self.assertIsNone(find_loss(honest, maker, JOINT_RULE))
+            # The first draft of the rule only asked whether the secret was known.
+            self.assertIsNotNone(find_loss(honest, maker, FIRST_DRAFT))
 
 
 class PayoutRules(unittest.TestCase):

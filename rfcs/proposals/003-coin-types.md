@@ -35,7 +35,7 @@ One signature for several coins of the same key (`#63`) is not part of this RFC.
 | Branches as "any `k` of these keys, after this wait", at most 16 of them, over at most 8 keys. Signing devices, not nodes, refuse useless branches | Decided, 2026-12-24 |
 | A joint path in the swap, with the claim key different from the refund key | Decided, 2026-12-24. It may be dropped if it delays this RFC. It does not |
 | Payout list `0x04`: specify now, try on the testnet, decide later | Decided, 2026-12-24 |
-| Wallets refuse swaps with a short refund time | [Decided](https://github.com/post-quantum-reserve/core/issues/105#issuecomment-7999432108), 2026-12-23. The number in §6.2 is proposed |
+| Wallets refuse swaps with a short refund time | [Decided](https://github.com/post-quantum-reserve/core/issues/105#issuecomment-7999432108), 2026-12-23. The numbers in §6.2 are proposed |
 | **A 32-byte salt in `0x01`** (§4.4) | **Proposed. The maintainer has not ruled on it** |
 | Byte layouts, branch order, error cases | Proposed |
 
@@ -133,20 +133,34 @@ The keys are **not** sorted. Position gives each key its role.
 - The claim path never expires. From `refund_height` on, claim and refund are both possible and the first one mined wins.
 - `refund_height` is a height, not a wait. A wait would start when the funding confirms, so a late confirmation could push the refund past the other chain's deadline.
 - The two keys must differ. Otherwise the holder of that one key could use the joint path without the secret and without waiting.
-- The joint path lets both sides end a failed swap at once instead of leaving the money locked until `refund_height`.
+- The joint path can end a failed swap before `refund_height`. It is safe only in the order that §6.2 rule 6 gives. If the refund side made the secret, the claim side must first have its own coin on the other chain back.
 
 ### 4.4 The salt in `0x01` (proposed)
 
 Bitcoin signers can derive each other's future public keys from one shared code. SLH-DSA has no such derivation. Without a salt, every new address needs a new key from every device, and each device must check keys that it cannot derive. A dishonest computer could swap one at that point.
 
-With a salt, the devices compare the policy once. Each later address uses the same policy with a new salt, and a device checks it with one hash.
+With a salt, the devices compare the policy once. Each later address uses the same policy with a new salt. A device derives that salt itself and computes the address, which takes two hashes and no new key.
 
 - **Cost:** 32 bytes for each coin spent, about 0.2 % of a two-signature payment.
 - **Benefit:** outsiders cannot link unspent coins of one policy. Spending shows the keys, so spent coins of one policy are linked.
-- **Risk:** a lost salt or policy is a lost coin. Wallets must derive salts from a backed-up secret, and every seed backup needs a copy of the policy.
+- **Risk, loss:** a lost salt or policy is a lost coin. Wallets must derive salts from a backed-up secret, and every seed backup needs a copy of the policy and of that secret.
+- **Risk, ransom:** a computer could choose a random salt, show the devices a correct address for it, and then withhold the salt. Nobody could spend the coin. Without a salt this attack does not exist. So a device must derive the salt itself and refuse any other.
 - **Side effect:** a policy with one key and one branch is a single-key coin with a salt. `0x00` does not change.
 
-Nodes accept any salt, including zero. The swap needs none: its secret and keys should be new for each swap.
+**Leaving the field out would not remove salts.** Nodes accept a key that no branch names, and such a filler key already works as a salt. It costs 33 bytes and one of the 8 key places. The field does the same job in a form that a device can explain. It is always present, because an optional one would be a second form to specify and prove.
+
+**One public derivation.** Recovery must not depend on one particular wallet, so all wallets use this one. It follows [`docs/wallet-format.md`](../../docs/wallet-format.md) §2:
+
+```text
+salt = SHAKE256("PQR-WALLET-SALT-V1" ‖ salt_secret ‖ network ‖ branch ‖ index), 32 bytes
+```
+
+- `salt_secret` is 32 random bytes that belong to the policy. Every device of the policy stores it. Whoever learns it can link the addresses if they also know the policy, but cannot spend.
+- `network` (1 byte), `branch` (1 byte, `0x00` receive or `0x01` change) and `index` (4 bytes, little-endian) have the values of `docs/wallet-format.md`.
+- Recovery searches each `branch` from index 0 and stops after 20 addresses in a row that were never used. So a wallet never gives out an address with 20 or more unused ones before it.
+- A device refuses an index above 9,999. A dishonest computer can then skip ahead only so far that a full search still finds the coin.
+
+Nodes accept any salt, including zero, and do not check how it was made. The swap needs none: its secret and keys should be new for each swap.
 
 ### 4.5 Sizes and limits
 
@@ -188,11 +202,16 @@ The digests are computed. The keys are filler bytes, not real public keys.
 - `hash_lock = 4bb06f8e4e3a7715d201d573d0aa423762e55dabd61a2c02278fa56cc6d294e0`
 - `locking_digest = 3e9609297545a1710f41c7e7a0103d613705bfeaed85ca2d8fadb66afb069d62`
 
+**W-1**, wallet derivations (§4.4 and §6.1), not consensus. `salt_secret = [0x42; 32]`, testnet (`0x01`), receive (`0x00`), index 7, and the keys and branches of C-1.
+
+- `salt = 33da5083fb579e5f97eba901dfa8c1facbeac7fb2d6bc024c2e936c068c7cefa`
+- `policy_code = aface48381141f66893c5a1d7b661afdb550408d90f575b82748149878c34c22`
+
 **Required cases that must be rejected**, unless marked valid:
 
-- *Custody keys:* 0 or 9 keys; keys out of order; a repeated key; an unknown `scheme_id`.
+- *Custody keys:* 0 or 9 keys; keys out of order; a repeated key; an unknown `scheme_id`; a key that no branch names (valid).
 - *Custody branches:* 0 or 17 branches; an empty mask; a bit past the last key; threshold 0; a threshold above the number of keys in the mask; branches out of order; the same mask and threshold twice.
-- *Custody witness:* a branch number that does not exist; a signer outside the branch; one signer too few or too many; one signature too few or too many; signatures in the wrong order.
+- *Custody witness:* a branch number that does not exist; a signer outside the branch; one signer too few or too many; one signature too few or too many; signatures in the wrong order; a spend on the last branch (valid).
 - *Waits:* one block early (reject) and exactly on time (valid); a wait of 65,536 blocks, which catches a 16-bit field; a branch with more keys and a shorter wait (valid).
 - *Messages:* a signature moved to another branch, input, coin or type; a message carrying another signer's `scheme_id`.
 - *Swap:* equal keys; secrets of 31 and 33 bytes; a wrong secret; a refund one block early (reject) and on time (valid); a claim before, at and after the refund height (valid); an unknown path number; a joint spend with one signature, or with the two in the wrong order.
@@ -205,7 +224,7 @@ The digests are computed. The keys are filler bytes, not real public keys.
 | One unified type with branches that carry a wait, a height or a hash lock | It allows 83 of 111 two-key shapes that nobody asked for, each of them permanent. In a draft Lean model it also took 21 % more lines ([#105](https://github.com/post-quantum-reserve/core/issues/105#issuecomment-7997488971)) |
 | Flat "k of n" only | It cannot say "device 1 with device 2 or 3". On three devices it needs 4 signatures to survive a loss, a theft or a broken signature family. The branch list needs 2 |
 | Listing every exact group of signers | "4 of 8 now, or 3 of 8 after a year" takes 126 branches instead of 2 |
-| A Merkle tree of branches | It hides unused branches from the other party, who must see them all. It saves 4 bytes on the three-device policy |
+| A Merkle tree of branches | It hides unused branches from the other party, who must see them all. It saves 16 bytes on the three-device policy |
 | A separate `0x02` delay type | The wait in each `0x01` branch does this. `0x02` is not used and stays invalid |
 | A choice of hash, or SHA3-256 for the swap | Bitcoin can check SHA-256 but not SHA3-256 |
 | A single "cancel" key in the swap | Its holder could cancel a payment that is still valid |
@@ -221,38 +240,53 @@ The digests are computed. The keys are filler bytes, not real public keys.
 
 ### 6.1 Shared custody
 
-1. **Validate before receiving.** Check every rule of §4.2 before showing an address.
+1. **Validate before receiving.** Check every rule of §4.2 before showing an address. Warn about a key that no branch names: it is valid, but it can never sign.
 2. **Refuse useless branches.** A branch is useless if every group of keys that can use it can also use some other branch with an equal or shorter wait. With 8 keys there are 255 groups, so a device can check them all. Comparing branches in pairs is not enough: "2 of A, B, C" is useless next to the branches A+B, A+C and B+C, though no single one of them covers it.
 3. **Show every branch in words**, with its keys, families and wait, and name the weakest one.
-4. **Compare the policy once, in full.** The screens of all devices show the same code, at least 160 bits and preferably 256. A 64-bit code can be defeated with about 2³² tries.
+4. **Compare the policy once, in full.** The screens of all devices show the same 256-bit code, as 64 hexadecimal digits. A shorter code is weaker: whoever passes the keys between devices can search for two policies with the same code, and 64 bits fall to about 2³² tries. The code covers the salt secret, the keys and the branches (`params` after the salt):
+
+   ```text
+   policy_code = SHAKE256("PQR-WALLET-POLICY-V1" ‖ salt_secret ‖ n ‖ keys ‖ m ‖ branches), 32 bytes
+   ```
 5. **Say what a wait does not do.** It starts when the coin is created. It does not stop a thief who holds a branch without a wait.
+6. **Derive the salt on the device,** from the stored salt secret and an address number (§4.4). Refuse an address with any other salt, whoever asks. This holds for receive addresses and for change.
+7. **Back up the whole policy.** Every backup holds the keys, the branches and the salt secret. A seed alone does not recover the coins.
 
 ### 6.2 Swaps
 
 1. **Use a new secret and new keys for every swap.**
 2. **Check the secret's length on the Bitcoin side** with `OP_SIZE 32 OP_EQUALVERIFY`. Otherwise a 33-byte secret could claim the bitcoins while our side rejects it, and one party could take both.
-3. **Require a long refund time.** At least **2,880 blocks** must be left before `refund_height` when the claim is first broadcast. If fewer are left, do not reveal the secret.
-4. **Claim as soon as the swap allows it,** and treat `refund_height` as a hard stop.
-5. **Never sign the joint path once the secret is known** to anyone but its owner. Afterwards, the side that gave up its claim here could lose both halves. After a joint exit, the secret must stay secret until the other half has been refunded too.
-6. **Save several signed refunds with rising fees** before funding. The signature fixes the fee, so a single refund could get stuck.
-7. **Show the terms on the signing device:** both roles, the amount and `refund_height`. The device recomputes the digest from the terms.
-8. **Do not use swaps for savings** (§8.2).
-9. **No swap in which our coin has the longer lock** until hashrate is steady. A large jump in hashrate makes our blocks arrive too fast, and the longer lock runs out early.
+3. **Wait until the funding is buried.** The funding is under the work of at least **4,320 normal blocks**, about six days, before the secret is shown on either chain. A normal block is one at the difficulty that fits the usual hashrate. A wallet may accept less only if it names the weaker assumption, such as "nobody will rent more hashrate than the network has for one hour to take this amount". The other side waits in the same way for the funding on the other chain before it funds its own coin.
+4. **Require a long refund time.** At least **3,600 blocks** are left before `refund_height` when the secret is first shown. If fewer are left, do not show it.
+5. **Claim as soon as rules 3 and 4 allow it,** and treat `refund_height` as a hard stop.
+6. **A joint signature counts as used once you hand it over.** Nothing on the chain shows that the other side holds it.
+   - Give up the claim only if you made the secret, nobody else knows it and you will never show it, or after your own coin on the other chain is back and buried.
+   - Give up the refund only after the other coin is yours and buried.
+7. **Save several signed refunds with rising fees** before funding. The signature fixes the fee, so a single refund could get stuck.
+8. **Show the terms on the signing device:** both roles, the amount and `refund_height`. The device recomputes the digest from the terms.
+9. **Do not use swaps for savings** (§8.2).
+10. **No swap in which our coin has the longer lock** until hashrate is steady. A large jump in hashrate makes our blocks arrive too fast, and the longer lock runs out early.
 
-**Where 2,880 comes from.** Someone with most of the hashrate can keep a claim out of the chain until the refund opens. They then take the refund here and use the revealed secret on the other chain. More confirmations of the funding do not help, because the refund height is fixed. Cost gives no safe number either, since an attacker also earns the block rewards. So the rule rests on time:
+**Where the two numbers come from.** Someone with most of the hashrate has two attacks. Cost gives no safe number against either, since the attacker also earns the block rewards. So both rules rest on time. The longest documented case we use is Ethereum Classic on 29 August 2020: a reorganization of over 7,000 blocks, [about two days of mining](https://www.theblock.co/linked/76431/). The proposal is to withstand 3 times the hashrate that the difficulty was set for (`s = 3`), for two days.
 
-- The longest documented case we use is Ethereum Classic on 29 August 2020: a reorganization of over 7,000 blocks, [about two days of mining](https://www.theblock.co/linked/76431/).
-- An attacker who mines alone with `s` times the hashrate that the difficulty was set for finds about `1,440 × log₂(s + 1)` blocks in two days, because difficulty follows with a two-day half-life.
+*Removing the funding (rule 3).* The funder mines a private branch that starts before the funding and spends the same money elsewhere. They publish it once the secret is shown. The claim is then worthless, and the secret still opens the other coin. This needs a majority only for as long as it takes to outwork the blocks on top of the funding. With `s = 3` and a funding 30 blocks deep, that is about an hour. 3 times the hashrate for two days is the work of 4,320 normal blocks, so the funding needs that much on top.
+
+*Blocking the claim (rule 4).* The attacker keeps the claim out of the chain until the refund opens. They then take the refund here and use the secret on the other chain. More confirmations of the funding do not help against this one, because the refund height is fixed. The attacker can give every block on a private branch a time just before publication, which wave 2 §3.2 allows. Difficulty then starts at half and stays lower throughout. In two days they find about `1,440 × log₂(1 + 2 ln 2 × s)` blocks:
 
 | `s` | Blocks in two days |
 | --- | --- |
-| 1 | 1,440 |
-| **3** | **2,880** |
-| 10 | 4,982 |
+| 1 | 1,807 |
+| 2 | 2,758 |
+| 3 | 3,409 |
+| 10 | 5,607 |
 
-The proposal is `s = 3`. At the normal rate, 2,880 blocks take four days. `[estimate]`: one historical case and a smooth model of difficulty do not bound what an attacker could do. An attacker with 10 times the hashrate, or one who lasts longer than two days, defeats this limit.
+The limit of 3,600 covers `s` up to about 3.4. At the normal rate it takes five days.
 
-The lock on the other chain must be longer still. If our hashrate falls to 40 %, 2,880 blocks take about 6.2 days. The Bitcoin lock must cover that, a Bitcoin chain that runs fast, the confirmations of our funding and the time to claim there.
+`[estimate]`: one historical case and a smooth model of difficulty do not bound what an attacker could do. An attacker with 10 times the hashrate, or one who lasts longer than two days, defeats both limits.
+
+**The lock on the other chain must be longer still.** It has to cover both waits on our chain. If our hashrate falls to 40 %, these 7,920 blocks take about 14 days. Added to that come a Bitcoin chain that runs fast, the time until our funding is mined and the time to claim there.
+
+**Where rule 6 comes from.** [`scripts/coin_swap_search.py`](../../scripts/coin_swap_search.py) tries every order of moves in a small model of both chains. An earlier form of the rule only forbade joint signatures once the secret was known. It loses both coins in all four cases (each side honest, each side as maker of the secret). With the rule above, the search finds no loss. The model leaves out reorganizations, blocked claims and fees.
 
 The earlier values of 144 blocks here and 228 on Bitcoin remain useful for testnet trials, where the coins have no value.
 
@@ -277,7 +311,7 @@ The witness starts with `0x04 ‖ path(1) ‖ sweep_key(33) ‖ sweep_height(8)`
 | Sweep | `0x02` | `h ≥ sweep_height`, and `sweep_key` signs with `spend_branch_tag = 0x02` | Given in the witness (32 bytes), followed by the signature |
 
 - **Exactly one input.** Otherwise two coins with the same list could be spent together into one set of outputs, and the value of the second would go to the spender or the miner. The three conditions also make the transaction's `txid` predictable, so later payments can be signed before the tree unfolds.
-- **The open path** exists because an unfold cannot add a fee input. The last list can hold a 1-atom open coin, and anyone can spend that to pay the fee for both.
+- **The open path** exists because an unfold cannot add a fee input. The last list can hold a small open coin, and anyone can spend that to pay the fee for both. This needs nodes that relay a parent without a fee together with the child that pays for it, and that relay the small coin. The planned relay rules (`#625`) refuse both. Without such relay, each list must pay its own fee in advance, by holding more than it pays out.
 - **Amounts are not committed.** If the coin holds less than its list pays out, it can never unfold. If it holds more, the rest is a fee. Wallets must check this.
 
 The digest of the empty list is `eed2545078b627e612d6f58033d7433229902a799af2ca5bbaef94d2b4dec0e5`.
@@ -292,14 +326,14 @@ The digest of the empty list is `eed2545078b627e612d6f58033d7433229902a799af2ca5
 ### 7.3 Known costs
 
 - An open input weighs 83. A block could hold about 25,255 of them, against 264 inputs today. Each is one database lookup and one deletion, and this has not been measured.
-- A sweep weighs 8,499. One user who leaves alone can force the operator to sweep up to 49 small coins one by one, about ten times the user's own cost `[estimate]`.
+- A sweep weighs 8,499. In a tree of 7 levels with 8 branches at each, one user who leaves alone can force the operator to sweep 49 coins one by one, about eleven times the user's own cost `[estimate]`.
 - Coins inside a list with a sweep height must be renewed before that height. Wallets must never present them as savings (Constitution §1.5).
 - "No unnecessary features at genesis" (Constitution §1.3) is the best argument against this type. It mainly serves payment services built on top.
 
 ### 7.4 The four checks
 
 1. An independent team runs a payment service on it on the testnet with at least 10,000 test users, and says why trees of pre-signed transactions were not enough.
-2. A forced exit of all users finishes inside the exit window, with the operator switched off and blocks half full.
+2. A forced exit of all users finishes inside the exit window, with the operator switched off and blocks half full. Before that test, the testnet nodes either relay a parent without a fee together with its child, or the lists pay their fees in advance (§7.2).
 3. The worst block of open inputs validates within 500 ms on ordinary hardware.
 4. The one-input rule is proved in Lean and reviewed by two outsiders. In addition, either one signature for several coins (`#63`) is admitted, or the operator's cost above is shown to be acceptable.
 
@@ -313,7 +347,9 @@ The digest of the empty list is `eed2545078b627e612d6f58033d7433229902a799af2ca5
 | One key counted twice | Keys strictly increase, and `signer_mask` names positions | Two keys can still belong to one person |
 | A branch that needs nobody | Empty masks and threshold 0 are invalid | — |
 | Moving a signature to another path, coin or type | The message covers the path number and every coin's conditions | — |
-| A computer that swaps a cosigner's key | Devices compare the policy once, and the salt keeps it fixed | Setup is the critical moment |
+| A computer that swaps a cosigner's key | Devices compare the policy once, in full, and store it | Setup is the critical moment |
+| A computer that withholds a salt | The device derives every salt itself (§6.1) | A device that skips this rule |
+| Removing a swap's funding with majority hashrate | A deep funding (§6.2) | A stronger or longer attack than assumed |
 | Blocking a swap claim with majority hashrate | A long refund time (§6.2) | A stronger or longer attack than assumed |
 | A block full of costly signature checks | Weight. At most 265 checks | The `#65` benchmark is still open |
 | Larger unspent-coin set | None needed: every type is a 41-byte output with the same surcharge | — |
@@ -337,7 +373,7 @@ The loss is limited to coins that are locked in a swap at that time. Supply rule
 - Policies that need more than 8 keys or 16 branches.
 - Privacy of unused branches once a coin is spent.
 - Small transactions: each signature is 7,856 bytes, so a "3 of 5" spend weighs almost three times a single-key one.
-- Recovery from a mistake: a wrong policy or a lost salt cannot be repaired.
+- Recovery from a mistake: a wrong policy or a lost salt secret cannot be repaired.
 
 ## 9. Changes Needed Later
 
@@ -366,12 +402,13 @@ This RFC makes none of these changes. They come in one re-lock, after the whole-
 
 ## 10. Verification Artifacts
 
-- [`scripts/coin_types.py`](../../scripts/coin_types.py) is a small reference model of the layouts and conditions, with signature checks left abstract. It computes every digest, weight and limit quoted here.
-- [`scripts/test_coin_types.py`](../../scripts/test_coin_types.py) runs in CI. It compares this text with the model, builds the three address digests from bytes written out by hand, tests the reject cases that need no real signature, and tries every 1- and 2-branch policy over three keys.
+- [`scripts/coin_types.py`](../../scripts/coin_types.py) is a small reference model of the layouts and conditions, with signature checks left abstract. It computes the digests, the sizes and weights, and the limits of §6.2.
+- [`scripts/test_coin_types.py`](../../scripts/test_coin_types.py) runs in CI. It requires the table rows and sentences that hold those values to be in this text word for word. It builds the three address digests from bytes written out by hand, tests the reject cases that need no real signature, and tries every 1- and 2-branch policy over three keys. It also runs the attack of §6.2 rule 4 block by block with the exact difficulty rule. Other numbers here, such as the branch counts in §4.2 and §5, are not checked by CI.
+- [`scripts/coin_swap_search.py`](../../scripts/coin_swap_search.py) is the search behind §6.2 rule 6. The same tests run it.
 
 **These are tests, not proofs.** The draft Lean model mentioned in §5 covered an earlier form that listed exact groups of signers and had no joint path. It does not cover this version. There is no Rust code yet.
 
 ## 11. Open Questions
 
 1. **The salt** (§4.4). Recommended: include it. This is the one open choice that changes the bytes of every `0x01` address.
-2. **The refund limit** of 2,880 blocks (§6.2). It is advice, so it can be changed at any time, also after launch.
+2. **The two swap limits** of 4,320 blocks of work on the funding and 3,600 blocks before the refund (§6.2). They are advice, so they can be changed at any time, also after launch.

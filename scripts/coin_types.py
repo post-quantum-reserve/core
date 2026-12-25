@@ -333,10 +333,22 @@ def max_open_inputs_per_block() -> int:
     return full * 1024 + max(n for n in range(1024) if n == 0 or weight(n) <= rest)
 
 
-def refund_floor(speed: float) -> int:
-    """Blocks an attacker mines alone in two days with `speed` times the
-    hashrate the difficulty was set for (continuous ASERT, two-day half-life)."""
-    return math.ceil(1440 * math.log2(speed + 1))
+REFUND_BLOCKS = 3_600  # RFC §6.2 rule 4: blocks left when the secret is first shown
+FUNDING_DEPTH = 4_320  # RFC §6.2 rule 3: work on top of the funding, in normal blocks
+
+
+def blocks_mined_alone(speed: float) -> int:
+    """Blocks an attacker mines alone in two days, with `speed` times the
+    hashrate the difficulty was set for (smooth ASERT, two-day half-life).
+
+    The attacker gives every block a time just before publication, so difficulty
+    starts at half. With honest times it would be 1,440 * log2(1 + speed)."""
+    return round(1440 * math.log2(1 + 2 * math.log(2) * speed))
+
+
+def speed_covered(blocks: int) -> float:
+    """The inverse of `blocks_mined_alone`."""
+    return (2 ** (blocks / 1440) - 1) / (2 * math.log(2))
 
 
 def days_for_blocks(blocks: int, speed: float) -> float:
@@ -347,6 +359,21 @@ def days_for_blocks(blocks: int, speed: float) -> float:
         y = speed + (1 - speed) * 2 ** (-t / 1440)
         lo, hi = (t, hi) if t + 1440 * math.log2(y) < blocks else (lo, t)
     return lo / 720
+
+
+# --- wallet rules, not consensus ---------------------------------------------
+
+
+def wallet_salt(salt_secret: bytes, network: int, branch: int, index: int) -> bytes:
+    """The salt that every device derives itself (RFC §4.4)."""
+    path = bytes([network, branch]) + index.to_bytes(4, "little")
+    return hashlib.shake_256(b"PQR-WALLET-SALT-V1" + salt_secret + path).digest(32)
+
+
+def policy_code(salt_secret: bytes, policy: Custody) -> bytes:
+    """What the screens of all devices must show alike (RFC §6.1)."""
+    rest = policy.params()[32:]  # keys and branches, without the salt
+    return hashlib.shake_256(b"PQR-WALLET-POLICY-V1" + salt_secret + rest).digest(32)
 
 
 # --- worked examples of the RFC ----------------------------------------------
@@ -373,41 +400,66 @@ EX_OUTPUT = b"\x00" + (9_000).to_bytes(8, "little") + b"\xcc" * 32
 EX_PAYOUT = Payout(outputs_digest([EX_OUTPUT]), key(1, 0xE1), 200_000)
 
 
-def figures() -> dict[str, str]:
-    """Every computed value that the RFC quotes."""
-    n = "{:,}".format
-    three = custody_witness_len(4, 3, 2)
-    return {
-        "C-1 locking_digest": EX_CUSTODY.digest().hex(),
-        "X-1 hash_lock": EX_SWAP.hash_lock.hex(),
-        "X-1 locking_digest": EX_SWAP.digest().hex(),
-        "L-1 outputs_digest": EX_PAYOUT.outputs.hex(),
-        "L-1 locking_digest": EX_PAYOUT.digest().hex(),
-        "open outputs_digest": outputs_digest([]).hex(),
-        "custody preimage, largest": n(2 + 32 + 2 + 33 * MAX_KEYS + 6 * MAX_BRANCHES),
-        "custody witness, three devices": n(three),
-        "custody weight, three devices": n(spend_weight([three])),
-        "custody weight, 2 of 3": n(spend_weight([custody_witness_len(3, 1, 2)])),
-        "custody weight, 3 of 5": n(spend_weight([custody_witness_len(5, 1, 3)])),
-        "custody weight, one key": n(spend_weight([custody_witness_len(1, 1, 1)])),
-        "single-key weight": n(spend_weight([SINGLE_WITNESS])),
-        "claim witness": n(CLAIM_WITNESS),
-        "claim weight": n(spend_weight([CLAIM_WITNESS])),
-        "refund witness": n(REFUND_WITNESS),
-        "refund weight": n(spend_weight([REFUND_WITNESS])),
-        "joint witness": n(JOINT_WITNESS),
-        "joint weight": n(spend_weight([JOINT_WITNESS])),
-        "sweep weight": n(spend_weight([SWEEP_WITNESS])),
-        "open input weight": n(40 + UNFOLD_WITNESS),
-        "signature checks per block": n(max_signatures_per_block()),
-        "open inputs per block": n(max_open_inputs_per_block()),
-        "refund floor, equal hashrate": n(refund_floor(1)),
-        "refund floor, 3 times": n(refund_floor(3)),
-        "refund floor, 10 times": n(refund_floor(10)),
-        "days for the floor at 40 % hashrate": f"{days_for_blocks(refund_floor(3), 0.4):.1f}",
-    }
+EX_SALT_SECRET = b"\x42" * 32
+
+
+def quotes() -> list[str]:
+    """Rows and phrases of the RFC that hold a computed value, built from the
+    model. `test_coin_types.py` requires each one, word for word, in the text."""
+
+    def n(value: int) -> str:
+        return f"{value:,}"
+
+    def row(name: str, witness: int) -> str:
+        return f"| {name} | {n(witness)} | {n(spend_weight([witness]))} |"
+
+    preimage = 2 + 32 + 2 + 33 * MAX_KEYS + 6 * MAX_BRANCHES
+    swap_params = len(EX_SWAP.params())
+    checks = max_signatures_per_block()
+    lock_days = days_for_blocks(FUNDING_DEPTH + REFUND_BLOCKS, 0.4)
+    return [
+        f"| `key_count` = `n` | 1 | `1..={MAX_KEYS}` |",
+        f"| `branch_count` = `m` | 1 | `1..={MAX_BRANCHES}` |",
+        f"`params` is {swap_params} bytes. With the two tag bytes, "
+        f"the hash input is {swap_params + 2} bytes",
+        row("`0x00` single key, for comparison", SINGLE_WITNESS),
+        row("`0x01`, one key", custody_witness_len(1, 1, 1)),
+        row("`0x01`, 2 of 3", custody_witness_len(3, 1, 2)),
+        row(
+            "`0x01`, three devices: 4 keys, 3 branches, 2 signatures",
+            custody_witness_len(4, 3, 2),
+        ),
+        row("`0x01`, 3 of 5", custody_witness_len(5, 1, 3)),
+        row("`0x03`, claim", CLAIM_WITNESS),
+        row("`0x03`, refund", REFUND_WITNESS),
+        row("`0x03`, joint", JOINT_WITNESS),
+        f"A custody witness is `{custody_witness_len(0, 0, 0)} + 33n + 6m + "
+        f"{n(SIG)} × threshold` bytes",
+        f"The largest `0x01` hash input is {preimage} bytes",
+        f"a block can hold at most {checks} signature checks",
+        f"Weight. At most {checks} checks",
+        f"Raise the limit from 264 to {checks} signature checks",
+        f"`locking_digest = {EX_CUSTODY.digest().hex()}`",
+        f"`hash_lock = {EX_SWAP.hash_lock.hex()}`",
+        f"`locking_digest = {EX_SWAP.digest().hex()}`",
+        f"`salt = {wallet_salt(EX_SALT_SECRET, 1, 0, 7).hex()}`",
+        f"`policy_code = {policy_code(EX_SALT_SECRET, EX_CUSTODY).hex()}`",
+        f"The funding is under the work of at least **{n(FUNDING_DEPTH)} normal blocks**",
+        f"At least **{n(REFUND_BLOCKS)} blocks** are left before `refund_height`",
+        f"3 times the hashrate for two days is the work of {n(3 * 1440)} normal blocks",
+        *(f"| {speed} | {n(blocks_mined_alone(speed))} |" for speed in (1, 2, 3, 10)),
+        f"{n(REFUND_BLOCKS)} covers `s` up to about {speed_covered(REFUND_BLOCKS):.1f}",
+        f"these {n(FUNDING_DEPTH + REFUND_BLOCKS)} blocks take about {lock_days:.0f} days",
+        f"`params` is {32 + 33 + 8} bytes",
+        f"sweep_height(8)`, which is {UNFOLD_WITNESS} bytes",
+        f"The digest of the empty list is `{outputs_digest([]).hex()}`",
+        f"`outputs_digest = {EX_PAYOUT.outputs.hex()}`",
+        f"`locking_digest = {EX_PAYOUT.digest().hex()}`",
+        f"An open input weighs {40 + UNFOLD_WITNESS}. "
+        f"A block could hold about {n(max_open_inputs_per_block())} of them",
+        f"A sweep weighs {n(spend_weight([SWEEP_WITNESS]))}.",
+    ]
 
 
 if __name__ == "__main__":
-    for name, value in figures().items():
-        print(f"{name:40} {value}")
+    print("\n".join(quotes()))
