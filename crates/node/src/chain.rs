@@ -313,7 +313,7 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
 
     /// The index and the rules, unless the store must be reopened before it is used again.
     pub(crate) fn parts(&self) -> Result<(&I, &R), StoreError> {
-        if self.needs_reopen {
+        if self.needs_reopen || self.archive.needs_reopen() {
             return Err(StoreError::NeedsReopen);
         }
         Ok((&self.index, &self.rules))
