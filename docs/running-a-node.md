@@ -34,6 +34,8 @@ The blocks appear on both. The wallet and `pqr-devnet mine` work with this node 
 
 A node without seeds and without known nodes takes itself for the first one of its network and starts with the chain it has. A node that names a seed looks for the best chain first. If two nodes name each other, the one that starts first tries again about once a minute, so the first contact can take that long.
 
+If a node loses the only other node it knows soon after the first contact, for example because that one restarts, it can take 16 to 32 minutes to connect again, and sometimes hours `[simulated]`. Restart the node to connect at once.
+
 ## 2. Stopping and restarting
 
 Ctrl-C or SIGTERM stops the node after the block that it is checking. A second signal ends it at once. That is safe too, as is a crash or a power cut: at the next start the node goes back to the last block that is whole on disk and downloads the rest again.
