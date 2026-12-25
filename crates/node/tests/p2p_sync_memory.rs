@@ -11,7 +11,7 @@ use node::p2p::finder::Now;
 use node::p2p::headers::MAX_SIDE_HEADERS;
 use node::p2p::message::{Headers, Message};
 use node::p2p::network::Verdict;
-use node::p2p::peers::PeerId;
+use node::p2p::peers::{Outbound, PeerId};
 use node::p2p::sync::*;
 use std::net::IpAddr;
 use std::time::Duration;
@@ -29,7 +29,8 @@ fn start(min_work: u64) -> HeaderSync<TestRules> {
 
 fn connect(sync: &mut HeaderSync<TestRules>, id: u64) -> Out {
     let ip = IpAddr::from([10, id as u8, 0, 1]);
-    sync.connected(PeerId(id), id < 100, ip, NOW)
+    let kind = (id < 100).then_some(Outbound::Full);
+    sync.connected(PeerId(id), kind, ip, NOW)
 }
 
 fn receive(
