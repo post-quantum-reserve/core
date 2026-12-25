@@ -2709,6 +2709,43 @@ fn an_earlier_payment_is_this_one_only_if_it_pays_the_same_and_nothing_else() {
     assert_eq!((&r["result"], &r["payments"][0]["same"]), (&Value::from("already"), &Value::from(false)), "{r}");
 }
 
+/// Alice was paid 50,000, then removed and added again as `name` with a limit of
+/// 60,000 in 30 days. The findings for 5,000 and for 50,000 more, two days later,
+/// with the ledger passed through `edit` in between.
+fn paid_again_as(name: &str, edit: impl Fn(&mut Value)) -> [Value; 2] {
+    let (mut app, mut m) = enrolled();
+    let r = app.confirm(&mut m, &wallet_psbt(ALICE_SCRIPT, 50_000, 171).0, &chain(NOW), NOW, None);
+    assert_eq!(r["result"], "show", "{r}");
+    assert_eq!(app.remove_payee(&mut m, "Alice", NOW)["result"], "ok");
+    let r = app.add_payee(&mut m, name, ALICE, Method::Scanned, DAY, NOW, NOW - 3600, UNUSED);
+    assert_eq!(r["result"], "ok", "{r}");
+    let cap = json!({"kind": "payee_month_cap", "payee": name, "value": 60_000}).to_string();
+    let r = app.set_rule(&mut m, parse_setting(&cap).unwrap(), NOW, NOW - 3600);
+    assert_eq!(r["result"], "ok", "{r}");
+    let (cfg, _, ledger) = m.last().clone();
+    let mut doc: Value = serde_json::from_slice(&ledger).unwrap();
+    edit(&mut doc);
+    let app = App::open(Some(&cfg), Some(doc.to_string().as_bytes())).unwrap();
+    let t = NOW + 2 * DAY;
+    [5_000, 50_000].map(|sats| app.check(&wallet_psbt(ALICE_SCRIPT, sats, 172).0, &chain(t), t, None)["decision"].clone())
+}
+
+/// §5.2: the limits follow the address through a removal, a new name and a
+/// restart. An approval stored before scripts were kept still opens, and counts
+/// by the payee's name as it did then.
+#[test]
+fn a_payee_added_again_keeps_its_total_after_a_restart() {
+    assert_eq!(paid_again_as("Tea house", |_| {}), ["MATCH", "WAIT"]);
+    assert_eq!(paid_again_as("Alice", |_| {}), ["MATCH", "WAIT"]);
+    let old = |doc: &mut Value| {
+        let paid = &mut doc["approvals"][0]["paid"];
+        assert_eq!(*paid, json!([["Alice", ALICE_SCRIPT, 50_000]]));
+        *paid = json!([["Alice", 50_000]]);
+    };
+    assert_eq!(paid_again_as("Alice", old), ["MATCH", "WAIT"]);
+    assert_eq!(paid_again_as("Tea house", old), ["MATCH", "MATCH"]);
+}
+
 /// Which address counts, and which earlier payments are in force: only this
 /// payee's own address is paid, another payee's payment of the same amount is
 /// not this one, a held payment has no QR to show, and a settled one is over.

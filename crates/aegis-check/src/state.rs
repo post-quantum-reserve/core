@@ -28,8 +28,8 @@ use alloc::vec::Vec;
 
 use crate::rules::{
     cap_limit, findings, locate, script_kind, tally, verdict, Account, Approval, Bytes, CapKind,
-    Chain, ChainState, Context, Decision, Finding, HoldRecord, Intended, OutPoint, Payee, PerChain,
-    Psbt, Rules, Txid, DAY,
+    Chain, ChainState, Context, Decision, Finding, HoldRecord, Intended, OutPoint, Paid, Payee,
+    PerChain, Psbt, Rules, Txid, DAY,
 };
 use crate::time::{ClockAhead, Clocks};
 
@@ -237,7 +237,9 @@ pub struct ApprovalRecord {
     pub txid: Txid,
     pub confirmed_at: u64,
     pub debit: u64,
-    pub paid: Vec<(String, u64)>,
+    /// Every output that paid a payee, with its script, so the payee's limits
+    /// keep counting it after the payee is removed or added again.
+    pub paid: Vec<Paid>,
     /// Change and self scripts reserved against this txid (§5.3).
     pub reserved: Vec<Bytes>,
     pub inputs: Vec<OutPoint>,
@@ -251,6 +253,17 @@ pub struct ApprovalRecord {
     /// The payment the owner entered on the phone before Confirm (§5.2),
     /// frozen with the approval and checked again at release and redisplay.
     pub intended: Option<Intended>,
+}
+
+impl ApprovalRecord {
+    /// What this approval paid to `e`, as its rolling caps count it: to one of
+    /// its addresses under any name, or under its name at any address.
+    pub fn paid_to(&self, e: &PayeeEntry) -> u64 {
+        self.paid
+            .iter()
+            .filter(|q| q.payee == e.name || e.addresses.iter().any(|a| a.script == q.script))
+            .fold(0, |sum, q| sum.saturating_add(q.amount))
+    }
 }
 
 /// The phone's persistent state. Fields are public so the app can encode it;
@@ -663,7 +676,7 @@ impl State {
             .approvals
             .iter()
             .filter(|a| {
-                step(a.status, Event::Cancel).is_some() && a.paid.iter().any(|(n, _)| n == name)
+                step(a.status, Event::Cancel).is_some() && a.paid.iter().any(|q| q.payee == name)
             })
             .map(|a| a.txid)
             .collect();
@@ -975,10 +988,10 @@ impl State {
 
 /// The latest end of cooling-off among the payees `paid` names, as the rules
 /// in `ctx` see them (newest paid address, at least a day).
-fn cooling_end(ctx: &Context, paid: &[(String, u64)]) -> u64 {
+fn cooling_end(ctx: &Context, paid: &[Paid]) -> u64 {
     ctx.payees
         .iter()
-        .filter(|e| paid.iter().any(|(n, _)| *n == e.name))
+        .filter(|e| paid.iter().any(|q| q.payee == e.name))
         .map(|e| {
             e.enrolled_at
                 .saturating_add(core::cmp::max(e.cooling_off, DAY))

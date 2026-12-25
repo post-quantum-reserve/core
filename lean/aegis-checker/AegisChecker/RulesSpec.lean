@@ -187,6 +187,15 @@ structure Payee where
   dayCap : Option Nat
   monthCap : Option Nat
 
+/-- One output an approval paid to a payee: the payee's name when the owner
+confirmed, the script and the amount. The script is empty in a record written
+before scripts were kept. -/
+structure Paid where
+  payee : String
+  script : Bytes
+  amount : Nat
+  deriving DecidableEq, Repr
+
 /-- An earlier approval, counted in the rolling caps (§5.2). -/
 structure Approval where
   txid : Bytes
@@ -194,9 +203,8 @@ structure Approval where
   debit : Nat
   /-- One of its inputs is confirmed spent by a different transaction. -/
   voided : Bool
-  /-- Amounts paid to each payee, by payee name. Entries for the same name add
-up, so a repeated name cannot hide part of a total. -/
-  paid : List (String × Nat)
+  /-- What it paid to payees, one entry for each such output. -/
+  paid : List Paid
 
 structure Rules where
   feeRateCap : Nat
@@ -684,16 +692,23 @@ def counted (ctx : Context) (p : Psbt) (len : Nat) : List Approval :=
 def windowTotal (ctx : Context) (p : Psbt) (len : Nat) : Nat :=
   ((counted ctx p len).map Approval.debit).sum
 
+/-- `s` is on an entry with the payee's name, so a name repeated across entries
+cannot split a payment under its caps or its intended amount. -/
+def onName (ctx : Context) (e : Payee) (s : Bytes) : Bool :=
+  ctx.payees.any (fun f => f.name == e.name && f.scripts.contains s)
+
+/-- Approved in the window to this payee: every earlier payment to one of its
+addresses, whatever the payee was called then, and every one made under its
+name, whatever the address was. So removing a payee and adding it again, with
+another name or another address, does not reset its limits. -/
 def payeeWindowTotal (ctx : Context) (p : Psbt) (e : Payee) (len : Nat) : Nat :=
   ((counted ctx p len).map (fun h =>
-    ((h.paid.filter (fun q => q.1 == e.name)).map Prod.snd).sum)).sum
+    ((h.paid.filter (fun q => q.payee == e.name || onName ctx e q.script)).map
+      Paid.amount).sum)).sum
 
-/-- Paid in this transaction to the payee's name: every output whose script is on
-any entry with that name, so a name repeated across entries cannot split a
-payment under its caps or its intended amount. -/
+/-- Paid in this transaction to the payee. -/
 def paidTo (ctx : Context) (p : Psbt) (e : Payee) : Nat :=
-  sumValues ((p.outputs.filter (fun o =>
-    ctx.payees.any (fun f => f.name == e.name && f.scripts.contains o.txout.script))).map Output.txout)
+  sumValues ((p.outputs.filter (fun o => onName ctx e o.txout.script)).map Output.txout)
 
 def ownerReturn (ctx : Context) (p : Psbt) : Nat :=
   sumValues ((p.outputs.filter (fun o => isChange ctx p o || isSelf ctx p o)).map Output.txout)
@@ -947,6 +962,31 @@ def MatchAmountsFor (chk : Context → Psbt → Decision) : Prop :=
         payeeWindowTotal ctx p e (30 * day) + paidTo ctx p e ≤ c ∨ waived ctx p (.payeeMonth e.name))
 
 def MatchAmountsStmt : Prop := MatchAmountsFor check
+
+/-- What the approvals of the last `len` seconds paid to `scripts`, by address
+alone: the payee names they were made under play no part. -/
+def approvedTo (ctx : Context) (p : Psbt) (scripts : List Bytes) (len : Nat) : Nat :=
+  ((ctx.history.filter (fun h =>
+      !h.voided && h.txid != p.txid && decide (clock ctx p < h.time + len))).map
+    (fun h => ((h.paid.filter (fun q => scripts.contains q.script)).map Paid.amount).sum)).sum
+
+/-- What `p` pays to `scripts`. -/
+def paysTo (p : Psbt) (scripts : List Bytes) : Nat :=
+  ((p.outputs.filter (fun o => scripts.contains o.txout.script)).map (fun o => o.txout.value)).sum
+
+/-- A payee's rolling caps follow its addresses. On MATCH, what this transaction
+pays to a payee's addresses and what was approved to them in the window stay
+within the cap together, whatever the payee was called then, except a cap a
+released timed hold covers. -/
+def MatchAddressCapsFor (chk : Context → Psbt → Decision) : Prop :=
+  ∀ ctx p, chk ctx p = .matched → ∀ e ∈ ctx.payees, 0 < paysTo p e.scripts →
+    (∀ c, e.dayCap = some c →
+      approvedTo ctx p e.scripts day + paysTo p e.scripts ≤ c ∨ waived ctx p (.payeeDay e.name)) ∧
+    (∀ c, e.monthCap = some c →
+      approvedTo ctx p e.scripts (30 * day) + paysTo p e.scripts ≤ c ∨
+        waived ctx p (.payeeMonth e.name))
+
+def MatchAddressCapsStmt : Prop := MatchAddressCapsFor check
 
 /-- On MATCH the device-silent fields follow the rules: version 2, an allowed
 absolute locktime, any BIP 68 lock block-based and matured, at most one change output, and

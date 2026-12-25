@@ -213,7 +213,7 @@ class ProofInventoryTests(unittest.TestCase):
             if fields.get("spec_locked") != "false":
                 stmt = fields["statement_def"]
                 expected_triples.append((fields["symbol"], stmt, declared[stmt]))
-        self.assertEqual(len(expected_triples), 20)
+        self.assertEqual(len(expected_triples), 21)
         self.assertCountEqual([stmt for _, stmt, _ in expected_triples], declared)
 
         axioms_src = read("lean/aegis-checker/Axioms.lean")
@@ -416,6 +416,7 @@ class ProofInventoryTests(unittest.TestCase):
                 "Aegis.Checker.Waiver",
                 "Aegis.Checker.MatchOutputs",
                 "Aegis.Checker.MatchAmounts",
+                "Aegis.Checker.MatchAddressCaps",
                 "Aegis.Checker.MatchSilentFields",
                 "Aegis.Checker.MatchPayeeAmounts",
                 "Aegis.Approval.InitialGate",
@@ -431,7 +432,7 @@ class ProofInventoryTests(unittest.TestCase):
                 "Aegis.Persistence.UnauthenticatedCommitPrefix",
                 "Aegis.Persistence.TwoPhaseVaultCrashAndRollback",
             ]
-            self.assertEqual(len(locked), 20)
+            self.assertEqual(len(locked), 21)
             for name in locked:
                 self.assertIn(
                     f"{name}Stmt: no audited theorem proves ¬ {name}For for another candidate",

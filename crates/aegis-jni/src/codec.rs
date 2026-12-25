@@ -21,7 +21,8 @@ use std::fmt::{self, Write};
 use aegis_chain::wallet::{Snapshot, UsedScript, WalletTx};
 use aegis_check::address::Network;
 use aegis_check::rules::{
-    Amount, Bytes, CapKind, Chain, ChainState, HoldRecord, OutPoint, PerChain, Rules, TxOut, Txid,
+    Amount, Bytes, CapKind, Chain, ChainState, HoldRecord, OutPoint, Paid, PerChain, Rules, TxOut,
+    Txid,
 };
 use aegis_check::signed::{Approved, SignedNonce};
 use aegis_check::state::{
@@ -507,7 +508,7 @@ fn approval_json(a: &ApprovalRecord, cancel_only: bool) -> Value {
         "txid": txid_display(&a.txid),
         "confirmed_at": a.confirmed_at,
         "debit": a.debit,
-        "paid": a.paid.iter().map(|(n, s)| json!([n, s])).collect::<Vec<_>>(),
+        "paid": a.paid.iter().map(|q| json!([q.payee, hex(&q.script), q.amount])).collect::<Vec<_>>(),
         "reserved": a.reserved.iter().map(|s| hex(s)).collect::<Vec<_>>(),
         "inputs": a.inputs.iter().map(outpoint_json).collect::<Vec<_>>(),
         "status": status_name(a.status),
@@ -544,6 +545,21 @@ fn stored_intent(o: &Map<String, Value>) -> R<Option<aegis_check::rules::Intende
     }))
 }
 
+/// `[name, script, sats]`. Test builds before scripts were kept wrote
+/// `[name, sats]`; such a payment counts by the payee's name alone.
+fn paid_parse(v: &Value) -> R<Paid> {
+    let (payee, script, amount) = match v.as_array().map(Vec::as_slice) {
+        Some([Value::String(n), Value::String(s), a]) => (n, unhex(s)?, a),
+        Some([Value::String(n), a]) => (n, Vec::new(), a),
+        _ => return Err("paid: expected [name, script, sats]".into()),
+    };
+    Ok(Paid {
+        payee: payee.clone(),
+        script,
+        amount: amount.as_u64().ok_or("paid: bad amount")?,
+    })
+}
+
 fn approval_parse(v: &Value, extra: &mut Extra, version: u64) -> R<ApprovalRecord> {
     let o = obj(v, "approval")?;
     let mut a = ApprovalRecord {
@@ -552,13 +568,7 @@ fn approval_parse(v: &Value, extra: &mut Extra, version: u64) -> R<ApprovalRecor
         debit: u64_of(o, "debit")?,
         paid: arr_of(o, "paid")?
             .iter()
-            .map(|p| match p.as_array().map(Vec::as_slice) {
-                Some([Value::String(n), s]) => s
-                    .as_u64()
-                    .map(|s| (n.clone(), s))
-                    .ok_or_else(|| "paid: bad amount".to_string()),
-                _ => Err("paid: expected [name, sats]".into()),
-            })
+            .map(paid_parse)
             .collect::<R<_>>()?,
         reserved: arr_of(o, "reserved")?
             .iter()
@@ -627,7 +637,7 @@ fn approval_parse(v: &Value, extra: &mut Extra, version: u64) -> R<ApprovalRecor
     match stored_intent(o) {
         Ok(None) => {}
         Ok(Some(i))
-            if a.paid.as_slice() == [(i.payee.clone(), i.amount)]
+            if matches!(a.paid.as_slice(), [q] if q.payee == i.payee && q.amount == i.amount)
                 && i.script.as_ref().is_none_or(|s| {
                     p.outputs
                         .iter()
