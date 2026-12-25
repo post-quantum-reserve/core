@@ -32,14 +32,14 @@ mod many;
 use common::{created, owner, spend, Coin, Twist, FEE};
 use core_types::codec::{txid, Block, Transaction, Wire};
 use core_types::Hash32;
-use many::host::{chain, coins, open_store, Host, RELAYS_PAYMENTS, START};
+use many::host::{chain, coins, open_store, Host, START};
 use many::ledger::Ledger;
 use many::rogue::{forge, Kind, Rogue, BROKEN_FRAMES};
 use many::wire::{Cut, Id, Line, Wires, PERFECT};
 use many::Random;
 use node::p2p::network::MAX_INBOUND_LIVE;
 use node::rules::sha3;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -111,8 +111,8 @@ struct Payment {
     id: Hash32,
     /// The node of its sender.
     from: Id,
-    /// The nodes that have taken it since they started.
-    has: HashSet<Id>,
+    /// Whether that node has taken it since it started. The others get it from each other.
+    is_given: bool,
 }
 
 struct Sim {
@@ -425,23 +425,16 @@ impl Sim {
                 tx,
                 id,
                 from: self.random.pick(&on).unwrap(),
-                has: HashSet::new(),
+                is_given: false,
             });
         }
         self.paid.push(rivals);
     }
 
-    /// Gives each payment to the nodes that do not have it and that its sender can reach.
+    /// Gives each payment to the node of its sender.
     fn hand_on(&mut self) {
-        let side = &self.side;
-        for payment in &mut self.open {
-            for host in &self.hosts {
-                let is_near = side[host.id] == side[payment.from];
-                let gets_it = is_near && !RELAYS_PAYMENTS || host.id == payment.from;
-                if gets_it && !payment.has.contains(&host.id) && host.pay(&payment.tx) {
-                    payment.has.insert(host.id);
-                }
-            }
+        for payment in self.open.iter_mut().filter(|payment| !payment.is_given) {
+            payment.is_given = self.hosts[payment.from].pay(&payment.tx);
         }
     }
 
@@ -625,7 +618,7 @@ impl Sim {
         self.start(id);
         for payment in &mut self.open {
             // The node has forgotten what waits.
-            payment.has.remove(&id);
+            payment.is_given &= payment.from != id;
         }
         self.seen.restarts += 1;
     }
@@ -807,9 +800,10 @@ impl Sim {
         self.rogues.iter().for_each(|r| r.stop(&self.wires));
         self.agree(1);
         // Two blocks of the same height can stay the tips of different nodes until the next block, and
-        // the payments in one of them wait again. From here on nobody hands payments to nodes, so
-        // the nodes themselves have to remember those.
-        self.open.clear();
+        // the payments in one of them wait again. From here on nobody gives a node a payment a
+        // second time, so the nodes themselves have to remember those. One that its first node has not
+        // taken yet still waits for the payment that it spends.
+        self.open.retain(|payment| !payment.is_given);
         self.mines = false;
         let began = self.now;
         while self.agreed(0).is_none() || !self.is_all_paid() {

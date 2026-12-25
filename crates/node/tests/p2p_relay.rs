@@ -1467,7 +1467,9 @@ fn a_payment_that_was_dropped_unchecked_is_requested_from_others() {
     let others = [node.outbound(2), node.outbound(3)];
     node.announce(first, std::slice::from_ref(&wanted));
     node.arrive(first, &wanted);
-    others.map(|peer| node.announce(peer, std::slice::from_ref(&wanted)));
+    for peer in others {
+        node.announce(peer, std::slice::from_ref(&wanted));
+    }
     node.requests();
     let check = node.take().unwrap();
     node.end(check, Outcome::Failed, 0);
