@@ -298,9 +298,10 @@ mod kani_proofs {
             (229, 100_000, 97_872),
         ] {
             FACTOR.store(factor, Relaxed);
-            // 2^33 blocks, on time but for the drift.
-            let time = 120 * (1i64 << 33) + q * 172_800 + r;
-            let next = asert_next_target(&anchor, 1 << 33, time);
+            // Late rows are 2^33 blocks after the anchor. Early rows have a time before the anchor.
+            let height = if q < 0 { 0 } else { 1 << 33 };
+            let time = 120 * height as i64 + q * 172_800 + r;
+            let next = asert_next_target(&anchor, height, time);
             assert!(FACTOR.load(Relaxed) == 0, "the anchor was never scaled");
             let part =
                 |i: usize| PRODUCT[i].load(Relaxed) >> 16 | PRODUCT[i + 1].load(Relaxed) << 48;
