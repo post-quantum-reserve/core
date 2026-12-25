@@ -460,7 +460,7 @@ class RunawayTests(unittest.TestCase):
         self.assertEqual(self.api.call_count, 3)
 
     def test_permanent_http_errors_fail_at_once_with_the_reason(self):
-        for code in (400, 401, 402):
+        for code in (400, 401, 402, 403):
             with self.subTest(code=code), self.assertRaises(SystemExit), \
                     mock.patch("sys.stderr", new_callable=io.StringIO) as err:
                 self.review_with(self.http_error(code))
@@ -649,6 +649,32 @@ class LookupTests(unittest.TestCase):
             self.run_review(*[self.asks("two")] * (1 + ds.ATTEMPTS))
         self.assertEqual(len(self.sent), 1 + ds.ATTEMPTS)
         self.assertFalse((self.out / "review.md").exists())
+
+    def test_replies_without_text_end_the_run_after_three(self):
+        # Three in all, also with lookups in between: one that went uncounted would loop at our cost.
+        def empty(text=None):
+            return {"usage": {"cost": 0.01}, "choices": [{"finish_reason": "stop", "message": {
+                "content": text, "reasoning": MODEL_OUT}}]}
+        for replies in ([empty(" \n"), empty(""), empty()],
+                        [self.asks("two"), empty(), self.asks("two"), empty(), self.asks("two"), empty()]):
+            with self.subTest(calls=len(replies)):
+                with self.assertRaises(SystemExit):
+                    self.run_review(*replies, self.ANSWER)
+                self.assertEqual(len(self.sent), len(replies))
+                self.assertFalse((self.out / "review.md").exists())
+
+    def test_a_reply_cut_off_by_the_provider_is_not_posted(self):
+        # OpenRouter returns the text written before the failure, here cut in the last section.
+        for finish in ("error", "content_filter"):
+            cut = {"usage": {}, "choices": [{"finish_reason": finish, "message": {"content": MODEL_OUT[:-4]}}]}
+            with self.subTest(finish):
+                self.assertEqual(len(self.run_review(cut, self.ANSWER)), 2)
+                self.assertIn("gen-1765890000-000002", (self.out / "review.md").read_text())
+
+    def test_text_beside_a_lookup_request_is_not_the_answer(self):
+        ask = self.asks("two")
+        ask["choices"][0]["message"]["content"] = "Let me check."
+        self.assertEqual(len(self.run_review(ask, self.ANSWER)), 2)
 
     def test_a_failed_round_is_retried_without_repeating_lookups(self):
         sent = self.run_review(self.asks("two"), OSError("reset"), self.ANSWER)

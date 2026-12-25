@@ -660,10 +660,12 @@ def review(family: str, out_dir: str, requested_model: str, effort: str, handle:
             failures += 1
             continue
         calls = message.get("tool_calls") or []
-        if not calls and content.strip():
+        finish = choice.get("finish_reason")
+        # On "error" or "content_filter" the text is only what came before the cut.
+        if not calls and content.strip() and finish not in ("error", "content_filter"):
             break
         if not calls:
-            print(f"::warning::{label} stopped without any answer text.", flush=True)
+            print(f"::warning::{label} gave no finished answer (finish_reason {finish}).", flush=True)
             failures += 1
             continue
         if request.get("tool_choice") != "auto":
