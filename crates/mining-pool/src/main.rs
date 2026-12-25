@@ -152,18 +152,23 @@ fn mine(to: &str, count: u16, port: u16, node: u16) -> Result<()> {
     let mut miner = Miner::new(local(port), payee, Rules::DEFAULT.max_level, machine);
     miner.node = Some(local(node));
     let (mut shares, mut blocks, mut problem) = (0, 0, None);
-    let (mut late, mut refused) = (0, 0);
+    let mut refused = 0;
     for _ in 0..count {
+        let late = miner.late;
         match miner.step() {
             Ok(accepted) => {
                 shares += 1;
                 blocks += usize::from(accepted.block.is_some());
             }
             // Another miner's block came first. Or the pool only says so, to count less work.
-            Err(e) if e.contains("out of date") => {
+            Err(_) if miner.late > late => {
                 let info: ChainInfo = call(local(node), "getchaininfo", json!({}))?;
-                late += 1;
                 refused += usize::from(info.tip.0 == miner.parent);
+                if miner.too_many_late() {
+                    let message = "the pool refused too many shares of this miner as out of date";
+                    problem = Some(message.into());
+                    break;
+                }
             }
             // The log is still checked: a pool that hides a job could answer with an error.
             Err(e) => {
@@ -174,7 +179,10 @@ fn mine(to: &str, count: u16, port: u16, node: u16) -> Result<()> {
     }
     println!(
         "Found {shares} share(s), {blocks} of them blocks.\n\
-         {late} more came too late, says the pool. It does not pay for them."
+         {} more came too late, says the pool. It pays only for those that are blocks.\n\
+         This miner waited {:.1} seconds for the pool.",
+        miner.late,
+        miner.waited().as_secs_f64()
     );
     let copy = Copied::get(port, node)?;
     let unpaid = miner.check_log(&copy.log)?;
@@ -233,8 +241,11 @@ impl Copied {
             Err(e) if e.kind() == ErrorKind::NotFound => None,
             Err(e) => return Err(e.into()),
         };
+        let height = chain_height(local(node))?;
+        // Before it answers, the pool looks for blocks that a miner sent to the node itself.
+        let _: PoolInfo = call(local(port), "getpoolinfo", json!({}))?;
         Ok(Self {
-            height: chain_height(local(node))?,
+            height,
             earlier,
             log: copy_log(local(port), MOST_LOG_BYTES, MOST_LOG_TIME)?,
             _turn: turn,

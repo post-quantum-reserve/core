@@ -71,6 +71,8 @@ struct Policy {
     /// Each share that is no block is answered when there is a newer block, and refused. The operator
     /// works in the pool in the meantime.
     wait: u64,
+    /// Like `wait`, but only as often as the miner's program allows.
+    sly: u64,
     /// The job is 2^16 times harder than the chain's, and its share is refused once there is a newer
     /// block. The operator works for itself in the meantime.
     hard: u64,
@@ -134,6 +136,8 @@ struct State {
     /// Own shares, in the pool and outside, and those of the miners. They stop at a fault.
     own: usize,
     theirs: usize,
+    /// How many shares each miner sent, and how many were refused.
+    counts: HashMap<Hash32, (usize, usize)>,
     /// The jobs that are harder than the chain's, and how often a miner worked on one.
     hard: BTreeSet<u32>,
     wasted: u64,
@@ -284,6 +288,7 @@ impl Operator {
             worker: Miner::new(node, OPERATOR, RULES.max_level, [1; 7]),
             own: 0,
             theirs: 0,
+            counts: HashMap::new(),
             hard: BTreeSet::new(),
             wasted: 0,
             alone: false,
@@ -496,7 +501,7 @@ impl Operator {
     /// the meantime, so there soon is one.
     fn wait_for_block(&self, parent: &Hash32) -> Result<(), RpcError> {
         let policy = &self.policy;
-        let works = policy.work > 0 && (policy.outside == 100 || policy.wait > 0);
+        let works = policy.work > 0 && (policy.outside == 100 || policy.wait + policy.sly > 0);
         for n in 1..=if works { 2_000 } else { 30 } {
             if tip(self.node) != *parent {
                 return Err(refused());
@@ -544,7 +549,13 @@ impl Operator {
             self.accept(job, payee, tail)?;
             return Ok(json!({ "shares": 1, "block": "active" }));
         }
-        if !is_block && self.state.lock().unwrap().random.chance(self.policy.wait) {
+        let sly = {
+            let mut state = self.state.lock().unwrap();
+            let sly = state.random.chance(self.policy.sly);
+            let (sent, refused) = state.counts.entry(payee).or_default();
+            sly && !is_block && *refused < 2 + *sent / 5
+        };
+        if sly || !is_block && self.state.lock().unwrap().random.chance(self.policy.wait) {
             self.wait_for_block(&block.header.prev_hash)?;
         }
         if is_block && steal {
@@ -582,7 +593,19 @@ impl Service for Operator {
         let params: Value = params.read()?;
         match method {
             "getwork" => result(&self.job()),
-            "submitshare" => result(&self.submit(&params)?),
+            "submitshare" => {
+                let payee: Hex<Hash32> =
+                    serde_json::from_value(params["locking_digest"].clone()).unwrap();
+                let count = |sent, refused| {
+                    let mut state = self.state.lock().unwrap();
+                    let counts = state.counts.entry(payee.0).or_default();
+                    *counts = (counts.0 + sent, counts.1 + refused);
+                };
+                count(1, 0);
+                let done = self.submit(&params);
+                count(0, usize::from(done.is_err()));
+                result(&done?)
+            }
             "getworkblock" => {
                 let job = u32::try_from(params["job"].as_u64().unwrap()).unwrap();
                 let state = self.state.lock().unwrap();
@@ -732,6 +755,7 @@ fn random_policy(random: &mut Random) -> Policy {
         past: 0,
         // A wait in full, which `late` has in small.
         wait: 0,
+        sly: 0,
     }
 }
 
@@ -818,6 +842,7 @@ fn what_an_operator_gains() {
         ("outside+late", one(|p| (p.outside, p.late) = (100, 100))),
         ("late", one(|p| p.late = 100)),
         ("wait", one(|p| (p.work, p.wait) = (1, 100))),
+        ("sly", one(|p| (p.work, p.sly) = (1, 100))),
         ("late+last", one(|p| (p.late, p.last) = (100, 100))),
         ("hide", one(|p| p.hide = 50)),
         ("steal", one(|p| p.steal = 100)),

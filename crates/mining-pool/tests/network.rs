@@ -1473,7 +1473,7 @@ fn a_miner_works_only_on_blocks_that_its_node_has() {
     let before = net.pool.info().unwrap().shares;
     let (good, said, fault) = run_miner(net.at, other, &net.place.0);
     assert!(said.contains("Found 0 share(s)"), "{said}");
-    let wrong = "cost this miner too much time";
+    let wrong = "too often not on the tip";
     assert!(!good && fault.contains(wrong), "{fault}");
     assert_eq!(net.pool.info().unwrap().shares, before);
     send(2);
@@ -1493,8 +1493,8 @@ struct Meanwhile {
 
 impl Service for Meanwhile {
     fn call(&self, method: &str, params: Params<'_>) -> Result<Box<RawValue>, RpcError> {
-        // The program asks once for the network, and again after it has copied the log.
-        if method == "getpoolinfo" && self.questions.fetch_add(1, Ordering::SeqCst) == 1 {
+        // The program asks for the network, before it copies the log, and again after that.
+        if method == "getpoolinfo" && self.questions.fetch_add(1, Ordering::SeqCst) == 2 {
             let mut other = Miner::new(serve(self.pool.clone()), [1; 32], 3, [0; 7]);
             while other.step().unwrap().block.is_none() {}
             let (at, node, dir) = (*PORT.lock().unwrap(), self.node, self.dir.clone());
@@ -2107,39 +2107,102 @@ fn a_miner_waits_for_a_job_on_the_tip() {
     // Not for ever.
     let start = std::time::Instant::now();
     let fault = mean(&net, vec![old; 10_000]).step().unwrap_err();
-    assert!(fault.contains("cost this miner too much time"), "{fault}");
-    assert!((5..8).contains(&start.elapsed().as_secs()));
+    assert!(fault.contains("too often not on the tip"), "{fault}");
+    // t = 5 + t / 2.
+    assert!((10..13).contains(&start.elapsed().as_secs()));
 }
 
-/// Refuses each share after two seconds. There is a newer block by then.
+/// Answers each share when there is a newer block, and refuses it. Or it has no job at all, and says
+/// this with the same words.
 struct Slow {
     node: SocketAddr,
     pool: Arc<Pool>,
+    works: bool,
 }
 
 impl Service for Slow {
     fn call(&self, method: &str, params: Params<'_>) -> Result<Box<RawValue>, RpcError> {
+        let late = || RpcError::new(SHARE_REFUSED, Fault::Stale.to_string());
+        if method == "getwork" && !self.works {
+            return Err(late());
+        }
         if method != "submitshare" {
             return self.pool.call(method, params);
         }
-        std::thread::sleep(Duration::from_secs(2));
-        // If the share is a block, it is the newer one.
         self.pool.refresh().unwrap();
-        mine_and_send(self.node);
-        self.pool.refresh().unwrap();
-        Err(RpcError::new(SHARE_REFUSED, Fault::Stale.to_string()))
+        // Two blocks, because the share can be one as well, and come second.
+        for _ in 0..2 {
+            let block = mine_alone(self.node);
+            let params = json!({ "block": Hex(block.encode()) });
+            let _: Value = call(self.node, "submitblock", params).unwrap();
+        }
+        Err(late())
     }
 }
 
-/// Each refusal looks late. But two refusals cost four seconds and three cost six, more than five and
-/// a twentieth of the time.
+/// Each refusal looks late. But after seven, more than five and a fifth of all are.
 #[test]
 fn a_pool_cannot_wait_for_the_next_block() {
     let net = network("slow");
     let (node, pool) = (net.node, net.pool.clone());
-    let slow = serve(Arc::new(Slow { node, pool }));
-    let (good, said, fault) = run_miner(slow, net.node, &net.place.0);
-    assert!(said.contains("2 more came too late"), "{said}");
-    let much = "cost this miner too much time";
-    assert!(!good && fault.contains(much), "{fault}");
+    let slow = Slow {
+        node,
+        pool: pool.clone(),
+        works: true,
+    };
+    let (good, said, fault) = mine_program(serve(Arc::new(slow)), node, &net.place.0, VICTIM, 50);
+    assert!(said.contains("7 more came too late"), "{said}");
+    let many = "refused too many shares";
+    assert!(!good && fault.contains(many), "{fault}");
+    // Without a job, no share is late.
+    let slow = Slow {
+        node,
+        pool,
+        works: false,
+    };
+    let (good, said, fault) = run_miner(serve(Arc::new(slow)), node, &net.place.0);
+    assert!(said.contains("0 more came too late"), "{said}");
+    assert!(!good && fault.contains("out of date"), "{fault}");
+}
+
+/// Five refusals and one in five are allowed.
+#[test]
+fn some_shares_can_be_late() {
+    let mut miner = Miner::new(([127, 0, 0, 1], 1).into(), [1; 32], 3, [0; 7]);
+    for (sent, late, many) in [(5, 5, false), (4, 6, true), (5, 6, false), (9, 7, true)]
+        .into_iter()
+        .chain([(1_000, 205, false), (1_000, 206, true)])
+    {
+        (miner.sent, miner.late) = (sent, late);
+        assert_eq!(miner.too_many_late(), many, "{sent} {late}");
+    }
+}
+
+/// A miner sends a block to its node and the share to the pool. The pool can see the block first, and
+/// must take the share all the same, but only once.
+#[test]
+fn a_share_can_come_after_its_block() {
+    let net = network("after");
+    for jobs in 0..2 {
+        let work = net.pool.work(&[1; 32]).unwrap();
+        let whole: Value = call(net.at, "getworkblock", json!({ "job": work.job })).unwrap();
+        let mut block = decode(&whole);
+        let target = work.check().unwrap().target;
+        let mut miner = net.miner([1; 32], 3);
+        while U256::from_be_bytes(&pow(&block.header)) > target {
+            block.header.nonce = miner.search(&block.header, &target).unwrap();
+        }
+        let params = json!({ "block": Hex(block.encode()) });
+        let sent: Value = call(net.node, "submitblock", params).unwrap();
+        assert_eq!(sent["status"], "active");
+        // Whoever copies the log asks for this first, and the pool then looks at its node.
+        let info: PoolInfo = call(net.at, "getpoolinfo", json!({})).unwrap();
+        assert_eq!((info.shares, info.blocks_found), (jobs + 1, jobs + 1));
+        assert_eq!(net.audit().faults, [""; 0]);
+
+        let accepted = net.submit(work.job, [1; 32], block.header.nonce).unwrap();
+        assert_eq!(accepted, json!({ "shares": jobs + 1, "block": "active" }));
+        let again = refused(net.submit(work.job, [1; 32], block.header.nonce));
+        assert_eq!(again, "the job is out of date");
+    }
 }

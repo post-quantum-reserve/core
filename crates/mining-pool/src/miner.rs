@@ -22,15 +22,17 @@ use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::time::{Duration, Instant};
 
-/// How long a miner waits in all for jobs on its own tip and for answers that refuse a share: this,
-/// and a part of the time it has run. A block reaches the pool's node or the miner's first, so an
-/// honest job can be behind for a moment. A pool that waits for the next block with its answer, to
-/// call the share late, takes much longer.
+/// How long a miner waits in all for jobs on its own tip: this, and half of the time it has run. On
+/// the local network blocks come so fast that an honest pool's jobs are often behind for a moment.
 const PATIENCE: Duration = Duration::from_secs(5);
-const PATIENCE_PART: u32 = 20;
 
 /// Between two questions for a better job.
-const PAUSE: Duration = Duration::from_millis(20);
+const PAUSE: Duration = Duration::from_millis(5);
+
+/// How many shares a pool can refuse as too late: this many, and one in five of all. A pool that waits
+/// for the next block with its answers, to refuse more, loses its miners.
+const LATE: usize = 5;
+const LATE_PART: usize = 5;
 
 /// Seconds that a job's time can be ahead of the miner's node. All nodes refuse 900.
 const AHEAD: u64 = 60;
@@ -92,7 +94,12 @@ pub struct Miner {
     /// The last job that the miner's node accepted.
     good: Option<(HeaderRest, Block)>,
     started: Option<Instant>,
-    waited: Duration,
+    /// The time without a job on the tip, and all time that the pool took to answer shares.
+    idle: Duration,
+    answers: Duration,
+    /// Shares that were sent, and those that the pool called too late.
+    pub sent: usize,
+    pub late: usize,
     /// Solved blocks whose shares the pool did not accept.
     refused: Vec<(Hash32, (u32, Tail))>,
     /// What the pool asked for and accepted. [`Miner::check_log`] looks for it.
@@ -112,7 +119,10 @@ impl Miner {
             counter: 0,
             good: None,
             started: None,
-            waited: Duration::ZERO,
+            idle: Duration::ZERO,
+            answers: Duration::ZERO,
+            sent: 0,
+            late: 0,
             refused: Vec::new(),
             jobs: BTreeSet::new(),
             shares: BTreeSet::new(),
@@ -154,6 +164,8 @@ impl Miner {
             let sent = sent.map_or(Ok(()), |sent| sent.join().unwrap_or_else(failed));
             (sent, accepted)
         });
+        self.answers += asked.elapsed();
+        self.sent += 1;
         let share = (work.job, std::array::from_fn(|i| nonce[16 + i]));
         if accepted.is_ok() {
             self.shares.insert(share);
@@ -164,8 +176,19 @@ impl Miner {
             self.refused.push((block_id(&sha3, &header), share));
         }
         sent?;
-        self.wasted(asked)?;
+        self.late += usize::from(accepted.as_ref().is_err_and(|e| e.contains("out of date")));
         accepted
+    }
+
+    /// Whether the pool refused so many shares as too late that it is no accident.
+    pub fn too_many_late(&self) -> bool {
+        self.late > LATE + self.sent / LATE_PART
+    }
+
+    /// How long this miner has waited for the pool. Not a fault by itself: a real miner goes on
+    /// working while an answer is on its way.
+    pub fn waited(&self) -> Duration {
+        self.idle + self.answers
     }
 
     /// A job to work on. With a node, it is one whose block this node would take next. The miner asks
@@ -186,21 +209,12 @@ impl Miner {
                 return Ok((work, checked, Some(block)));
             }
             std::thread::sleep(PAUSE);
-            self.wasted(asked)?;
+            self.idle += asked.elapsed();
+            let run = self.started.map_or(Duration::ZERO, |at| at.elapsed());
+            if self.idle > PATIENCE + run / 2 {
+                return Err("the pool's jobs are too often not on the tip of your node".into());
+            }
         }
-    }
-
-    /// Counts the time since `asked` as lost because of the pool.
-    fn wasted(&mut self, asked: Instant) -> Result<(), String> {
-        self.waited += asked.elapsed();
-        let run = self.started.map_or(Duration::ZERO, |at| at.elapsed());
-        if self.waited > PATIENCE + run / PATIENCE_PART {
-            let message =
-                "the pool cost this miner too much time, with jobs that are not on the tip \
-                           of your node or with late refusals";
-            return Err(message.into());
-        }
-        Ok(())
     }
 
     /// The job's whole block, if the miner's node would take it next. `None` if it is on another

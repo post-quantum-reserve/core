@@ -101,6 +101,8 @@ struct State {
     latest: Option<(usize, Vec<u8>)>,
     /// Who asked for work on this tip, by the start of their nonces.
     asked: BTreeMap<[u8; 16], Hash32>,
+    /// Shares that were found in the chain as blocks. Their miners can still send them.
+    adopted: BTreeSet<(u32, Hash32)>,
     /// Who asked for work first, also before a new start. Paid while there are no shares.
     first: Option<Hash32>,
     /// The log could not be written, so memory and file may differ.
@@ -347,6 +349,7 @@ impl Pool {
                 unsent: Vec::new(),
                 latest: None,
                 asked: BTreeMap::new(),
+                adopted: BTreeSet::new(),
                 first,
                 broken: false,
             }),
@@ -534,6 +537,7 @@ impl Pool {
                 if let Some(payee) = payee {
                     let miner = state.payee_known(&payee)?;
                     state.record(&Entry::Share(job, miner, Hex(tail)))?;
+                    state.adopted.insert((job, nonce));
                 } else {
                     let nonce = Hex(nonce);
                     state.record(&Entry::Block { job, nonce })?;
@@ -634,6 +638,12 @@ impl Pool {
         let tail: Tail = std::array::from_fn(|i| nonce[16 + i]);
         let (shares, block) = {
             let mut state = self.state()?;
+            if state.adopted.remove(&(share.job, *nonce)) {
+                return Ok(Accepted {
+                    shares: state.ledger.book().shares(),
+                    block: Some("active".to_owned()),
+                });
+            }
             let block = state.add_share(share.job, payee, &tail)?;
             state.unsent.extend(block.clone());
             (state.ledger.book().shares(), block)
@@ -695,6 +705,10 @@ impl Service for Pool {
         match method {
             "getpoolinfo" => {
                 let NoParams {} = params.read()?;
+                // So that a log that is copied next has all blocks that are in the chain now.
+                if matches!(self.up_to_date(), Ok(false)) {
+                    let _ = self.refresh();
+                }
                 result(&self.info()?)
             }
             "getwork" => {
