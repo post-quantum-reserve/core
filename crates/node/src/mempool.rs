@@ -13,11 +13,14 @@ use crate::fs::ArchiveFs;
 use crate::index::{CoinChanges, UtxoIndex};
 use crate::pool::{Left, Payment, Pool, Refusal, MAX_CLUSTER, MEMORY};
 use crate::rules::sha3;
+use crate::saved::Saved;
 use crate::template::TemplateRules;
 use core_types::codec::{txid, BaseTx, Block, OutPoint, Transaction, Wire};
 use core_types::Hash32;
 use std::collections::HashSet;
 use std::fmt;
+use std::io;
+use std::path::PathBuf;
 
 /// Seconds that a transaction waits at most.
 pub const MAX_AGE: u64 = 14 * 24 * 3_600;
@@ -93,6 +96,11 @@ pub struct Mempool {
     retry: bool,
     /// The `wtxid` of what the blocks contain that joined last.
     mined: Vec<Hash32>,
+    /// The file for a restart, if there is one.
+    saved: Option<Saved>,
+    /// Whether transactions are back from lost blocks, which the file does not have.
+    has_unsaved: bool,
+    save_failure: Option<String>,
     /// The latest time that a caller has given. A clock can go back, and this does not.
     now: u64,
 }
@@ -111,8 +119,62 @@ impl Mempool {
             aside: Vec::new(),
             retry: false,
             mined: Vec::new(),
+            saved: None,
+            has_unsaved: false,
+            save_failure: None,
             now: 0,
         }
+    }
+
+    /// Keeps the transactions in this file from now on, and brings back those that are in it. The next
+    /// call that takes the store checks them, except for their signatures: this node has done that,
+    /// and the file has checksums. They keep the times at which they came, and the relay announces
+    /// them with all that waits.
+    ///
+    /// Call this right after [`Mempool::new`], or what waits already is not in the file.
+    pub fn keep_in(&mut self, path: impl Into<PathBuf>) -> io::Result<()> {
+        let (saved, txs) = Saved::open(path)?;
+        let payments = txs.iter().filter_map(|(tx, since)| {
+            Some(Aside {
+                at: 0,
+                payment: Payment::new(sha3, tx, 0)?,
+                since: *since,
+            })
+        });
+        self.aside.extend(payments);
+        self.retry = true;
+        self.saved = Some(saved);
+        Ok(())
+    }
+
+    /// Why the file for a restart is not written any more. The mempool works without it.
+    pub fn save_failure(&self) -> Option<&str> {
+        self.save_failure.as_deref()
+    }
+
+    /// Writes to the file, and gives it up if that fails.
+    fn save(&mut self, write: impl FnOnce(&mut Saved) -> io::Result<()>) {
+        if let Some(Err(e)) = self.saved.as_mut().map(write) {
+            self.save_failure = Some(e.to_string());
+            self.saved = None;
+        }
+    }
+
+    /// Writes the file anew if it lacks something or has too much that is of no use.
+    fn tidy_file(&mut self) {
+        let Some(mut saved) = self.saved.take() else {
+            return;
+        };
+        let aside = self.aside.iter().map(|a| (&a.payment, a.since));
+        let waiting = self.pool.with_times().into_iter().chain(aside);
+        let bytes = waiting.clone().map(|(p, _)| p.bytes.len() as u64).sum();
+        let mut result = Ok(());
+        if self.has_unsaved || saved.is_wasteful(bytes) {
+            result = saved.replace(waiting.map(|(p, since)| (&p.bytes[..], since)));
+            self.has_unsaved = false;
+        }
+        self.saved = Some(saved);
+        self.save(|_| result);
     }
 
     /// The transactions that can be in the next block, as of the last call that took the store.
@@ -178,6 +240,8 @@ impl Mempool {
         let added = self.pool.add(payment.clone(), self.now);
         if let Ok(left) = &added {
             self.forget_aside(&payment, left);
+            let now = self.now;
+            self.save(|saved| saved.add(&payment.bytes, now));
         }
         Ok(added.map_err(Refused::from))
     }
@@ -231,7 +295,10 @@ impl Mempool {
                         self.pool.confirm(block);
                     }
                 }
-                None => self.start_again(lost(store, self.tip)?),
+                None => {
+                    self.start_again(lost(store, self.tip)?);
+                    self.has_unsaved = true;
+                }
             }
             self.tip = store.tip();
             self.retry = true;
@@ -239,6 +306,7 @@ impl Mempool {
         if self.retry {
             self.bring_back(store)?;
             self.retry = false;
+            self.tidy_file();
         }
         self.pool.expire(oldest);
         self.aside.retain(|aside| aside.since >= oldest);

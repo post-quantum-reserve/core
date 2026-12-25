@@ -660,3 +660,120 @@ fn a_full_list_stays_full() {
     assert_eq!(rest, BTreeSet::from([4, 5, 6, 10]));
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Payments wait again after a restart, in the same order and with the time at which they came. What
+/// has left before does not come back.
+#[test]
+fn payments_survive_a_restart() {
+    const DAY: u64 = 86_400;
+    static LATER: AtomicU64 = AtomicU64::new(NOW);
+    let mut node = TestNode::with("restart", quick_rules(), || LATER.load(Ordering::Relaxed));
+    let blocks = node.grow(&owner(), 730);
+    let rivals = rivals("restart-rival", &blocks, 2);
+    let coin = coins(&blocks);
+    let mined = spend(&[coin[0]], FEE, 1, SOUND);
+    let replaced = spend(&[coin[1]], FEE, 1, SOUND);
+    assert!(node.send(&mined) && node.send(&replaced));
+    confirm(&node);
+    let first = spend(&[coin[2]], FEE, 1, SOUND);
+    let old = spend(&[coin[3]], FEE, 1, SOUND);
+    let new = spend(&[coin[3]], 2 * FEE, 1, SOUND);
+    let after = spend(&created(&new), FEE, 1, SOUND);
+    for tx in [&first, &old, &new] {
+        assert!(node.send(tx));
+    }
+    LATER.store(NOW + 10 * DAY, Ordering::Relaxed);
+    assert!(node.send(&after));
+    let expected = [first.clone(), new.clone(), after.clone()];
+    for _ in 0..2 {
+        node = node.restart(quick_rules(), |_| {});
+        assert_eq!(listed(&node), texts(&expected));
+    }
+    // A payment from a lost block is in the file too.
+    take_over(&node, &rivals);
+    let expected = [&[mined, replaced][..], &expected].concat();
+    let sorted = |txs: &Value| {
+        let txs = txs.as_array().unwrap().iter();
+        txs.map(Value::to_string).collect::<BTreeSet<_>>()
+    };
+    assert_eq!(sorted(&listed(&node)), sorted(&texts(&expected)));
+    node = node.restart(quick_rules(), |_| {});
+    assert_eq!(sorted(&listed(&node)), sorted(&texts(&expected)));
+    // They leave 14 days after they came. Those from the block came again on the tenth.
+    LATER.store(NOW + 14 * DAY + 1, Ordering::Relaxed);
+    assert_eq!(sorted(&listed(&node)), sorted(&texts(&expected[..2])));
+}
+
+/// A file that is damaged or cut off gives back what comes before, and the node goes on with it.
+#[test]
+fn a_damaged_file_costs_only_waiting_payments() {
+    let mut node = TestNode::new("damaged");
+    let blocks = node.grow(&owner(), 730);
+    let coin = coins(&blocks);
+    let txs: Vec<_> = (0..3).map(|i| spend(&[coin[i]], FEE, 1, SOUND)).collect();
+    assert!(txs.iter().all(|tx| node.send(tx)));
+    let record = 16 + txs[0].encode().len();
+    let mut whole = Vec::new();
+    node = node.restart(quick_rules(), |file| whole = std::fs::read(file).unwrap());
+    assert_eq!(whole.len(), 8 + 3 * record);
+    let flipped = |at: usize| {
+        let mut bytes = whole.clone();
+        bytes[at] ^= 1;
+        bytes
+    };
+    let second = 8 + record;
+    let cases = [
+        (flipped(0), 0),
+        (flipped(second), 1),
+        (flipped(second + 3), 1),
+        (flipped(second + 4), 1),
+        (flipped(second + 12), 1),
+        (flipped(second + 16), 1),
+        (flipped(8 + 2 * record - 1), 1),
+        (whole[..second].to_vec(), 1),
+        (whole[..second + 15].to_vec(), 1),
+        (whole[..8 + 2 * record - 1].to_vec(), 1),
+        (whole[..5].to_vec(), 0),
+        (Vec::new(), 0),
+        (whole.clone(), 3),
+    ];
+    for (bytes, kept) in cases {
+        node = node.restart(quick_rules(), |file| std::fs::write(file, &bytes).unwrap());
+        assert_eq!(listed(&node), texts(&txs[..kept]));
+        // The next one goes behind what is left.
+        for tx in &txs[kept..] {
+            assert!(node.send(tx));
+        }
+        node = node.restart(quick_rules(), |file| {
+            assert_eq!(std::fs::read(file).unwrap(), whole);
+        });
+        assert_eq!(pending(&node), 3);
+    }
+}
+
+/// The file does not grow for ever.
+#[test]
+fn the_file_is_written_anew() {
+    let mut node = TestNode::new("tidy");
+    let blocks = node.grow(&owner(), 960);
+    let coin = coins(&blocks);
+    let stays = spend(&[coin[239]], FEE, 1, SOUND);
+    assert!(node.send(&stays));
+    // Each of the others is replaced again and again: 2,240 payments of 8,000 bytes.
+    let size = |node: &TestNode| std::fs::metadata(node.file()).unwrap().len();
+    for round in 0..14 {
+        for coin in &coin[..160] {
+            assert!(node.send(&spend(&[*coin], (round + 1) * FEE, 1, SOUND)));
+        }
+    }
+    assert!(size(&node) > 17 << 20);
+    let before = listed(&node);
+    assert_eq!(node.submit(&node.mine(&owner()).0), "active");
+    let after = listed(&node);
+    let left = after.as_array().unwrap().len() as u64;
+    assert!(left < before.as_array().unwrap().len() as u64);
+    let record = 16 + stays.encode().len() as u64;
+    assert_eq!(size(&node), 8 + left * record);
+    node = node.restart(quick_rules(), |_| {});
+    assert_eq!(listed(&node), after);
+}
