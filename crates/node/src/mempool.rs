@@ -192,16 +192,18 @@ impl Mempool {
         self.now = self.now.max(now);
         let oldest = self.now.saturating_sub(MAX_AGE);
         if store.tip() != self.tip {
-            let joined = store.active_height(&self.tip).map(|height| {
-                let above = height + 1..=store.height();
-                above.filter_map(|height| Some(store.active_block(height)?.id))
-            });
+            let joined = store.active_height(&self.tip)?;
             // Many blocks are faster to check against than to read.
-            let joined = joined.filter(|ids| ids.clone().count() <= MAX_LOST_BLOCKS);
+            let joined = joined.filter(|height| store.height() - height <= MAX_LOST_BLOCKS as u64);
             match joined {
-                Some(ids) => {
-                    let blocks: Result<Vec<_>, _> = ids.map(|id| read(store, &id)).collect();
-                    for (_, block) in blocks?.into_iter().flatten() {
+                Some(height) => {
+                    let mut blocks = Vec::new();
+                    for height in height + 1..=store.height() {
+                        if let Some(entry) = store.active_block(height)? {
+                            blocks.extend(read(store, &entry.id)?);
+                        }
+                    }
+                    for (_, block) in blocks {
                         let block = block.iter().map(|p| (p.txid, &p.spends[..]));
                         self.pool.confirm(block);
                     }
@@ -383,7 +385,7 @@ fn lost<F: ArchiveFs, I: UtxoIndex, R: TemplateRules>(
 ) -> Result<Vec<Payment>, StoreError> {
     let mut blocks = Vec::new();
     let mut id = tip;
-    while store.active_height(&id).is_none() && blocks.len() < MAX_LOST_BLOCKS {
+    while store.active_height(&id)?.is_none() && blocks.len() < MAX_LOST_BLOCKS {
         let Some((parent, payments)) = read(store, &id)? else {
             break;
         };

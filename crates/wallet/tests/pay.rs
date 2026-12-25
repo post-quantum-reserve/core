@@ -422,6 +422,24 @@ fn a_replacement_adds_the_old_fee() {
     // It needs the second coin.
     let new = pay(195_000, LOWEST, Some(&old));
     assert_eq!(fee(&new, 290_000), 1_234 + 16_900);
+    // A rate above both counts: 8,970 units at 5,000.
+    let new = pay(100_000, Fee::Rate(5_000), Some(&old));
+    assert_eq!(fee(&new, 200_000), 44_850);
+    // An old one at this rate, and a new one with a second coin: 16,900 units must pay it too.
+    let good = pay(100_000, Fee::Atoms(44_850), None);
+    let new = pay(195_000, LOWEST, Some(&good));
+    assert_eq!(fee(&new, 290_000), 84_500);
+    // The product of this fee and the weight is above 2^64. The new one needs the second coin.
+    let found = found_atoms(None, &[1_100_000_000_000_000, 1_000_000_000_000_000]);
+    let huge = |atoms, fee, old: Option<&Spend>| {
+        let to = to([0; 32]);
+        let request = wallet::pay::pay(&wallet, &found, &to, atoms, fee, Shake128s, old);
+        request.unwrap().spend
+    };
+    let good = huge(100_000, Fee::Atoms(1_095_000_000_000_000), None);
+    let new = huge(10_000_000_000_000, LOWEST, Some(&good));
+    // 1.095 * 10^15 * 16,900 / 8,970, rounded up.
+    assert_eq!(fee(&new, 2_100_000_000_000_000), 2_063_043_478_260_870);
     // What the old one burns is no fee.
     let mut outputs = old.outputs.as_slice().to_vec();
     outputs.push(TxOut::BurnData(Burn {

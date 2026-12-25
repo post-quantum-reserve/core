@@ -335,6 +335,8 @@ fn both_backends_match_the_model_across_random_reorganizations() {
             assert_eq!((state.genesis_id, state.tip), (genesis().id, tip));
             // One undo record for each block of the active chain.
             assert_eq!(contents.undo.len() as u64, memory.height() + 1);
+            check_tree(&memory);
+            check_tree(&redb);
 
             switches += usize::from(added == Added::Active && block.parent != old_tip);
             invalid += usize::from(added == Added::Invalid);
@@ -362,6 +364,48 @@ fn both_backends_match_the_model_across_random_reorganizations() {
         switches > 20 && invalid > 20,
         "{switches} switches, {invalid} invalid"
     );
+}
+
+/// Follows every block back to genesis, and compares that with what the store says.
+fn check_tree<I: UtxoIndex>(store: &Store<I>) {
+    let contents = store.index().contents().unwrap();
+    let blocks = &contents.blocks;
+    let chain = |mut number: usize| {
+        let mut chain = vec![number];
+        while number != 0 {
+            let parent = blocks[number].parent;
+            number = blocks.iter().position(|b| b.id == parent).unwrap();
+            chain.push(number);
+        }
+        chain.reverse();
+        chain
+    };
+    let tip = blocks.iter().position(|b| b.id == store.tip()).unwrap();
+    let active = chain(tip);
+    assert_eq!(
+        contents.active,
+        active.iter().map(|&n| n as u64).collect::<Vec<_>>()
+    );
+    assert_eq!(store.height(), active.len() as u64 - 1);
+    for (number, block) in blocks.iter().enumerate() {
+        let chain = chain(number);
+        let height = chain.len() - 1;
+        let parent = chain[height.saturating_sub(1)];
+        assert_eq!(
+            (block.height, block.parent_number),
+            (height as u64, parent as u64)
+        );
+        let is_active = active.get(height) == Some(&number);
+        let found = store.active_height(&block.id).unwrap();
+        assert_eq!(found, is_active.then_some(height as u64));
+        if is_active {
+            assert_eq!(
+                store.active_block(height as u64).unwrap().as_ref(),
+                Some(block)
+            );
+        }
+    }
+    assert_eq!(store.active_block(active.len() as u64).unwrap(), None);
 }
 
 fn fresh_redb() -> RedbIndex {
@@ -694,6 +738,113 @@ fn recovers_from_an_io_error_at_every_operation() {
     .unwrap();
 }
 
+/// A reorganization of 40 blocks is one step. Wherever the power goes, the index is as it was before
+/// or as it is after, never between, and the store then ends up on the better branch if it has it.
+#[test]
+fn survives_a_power_cut_in_the_middle_of_a_long_reorganization() {
+    let branch = |first: u32| {
+        (0..40).map(move |i| {
+            let parent = if i == 0 { 0 } else { first + i - 1 };
+            let block = Block::new(first + i, parent, EASY);
+            // Each block spends a coin of the one before. The first ones spend the same.
+            block.spending(&[out(parent, 1)])
+        })
+    };
+    let disk = SimDisk::new(Fault::Never);
+    let mut store = open_redb(&disk).unwrap();
+    for block in branch(100).chain(branch(200)) {
+        store.add_block(&block.encode()).unwrap();
+    }
+    assert_eq!(store.tip(), name(139));
+    let before = store.index().contents().unwrap();
+    drop(store);
+    let last = Block::new(240, 239, EASY).encode();
+
+    let add = |fault| {
+        let disk = disk.after_kill(fault);
+        let added = open_redb(&disk).and_then(|mut store| store.add_block(&last));
+        (disk, added.is_ok())
+    };
+    let (done, _) = add(Fault::Never);
+    let after = rebuilt(&done);
+    assert_eq!(after.state.unwrap().tip, name(240));
+    let (mut old, mut new) = (0, 0);
+    for at in 0..=done.changes_made() {
+        let (disk, acknowledged) = add(Fault::PowerOff(at));
+        for cut in CUTS {
+            for keep_names in [false, true] {
+                let left = disk.after_power_cut(cut, keep_names, Fault::Never);
+                let index = open_index(&left, CACHE_BYTES).unwrap();
+                let contents = index.contents().unwrap();
+                if contents == after {
+                    new += 1;
+                } else {
+                    assert_eq!(contents, before, "operation {at}, {cut:?}");
+                    assert!(!acknowledged);
+                    old += 1;
+                }
+                let mut store = open(&left, index).unwrap();
+                let is_there = store.block(&name(240)).unwrap().is_some();
+                assert!(is_there || !acknowledged);
+                assert_eq!(store.tip(), name(if is_there { 240 } else { 139 }));
+                assert_eq!(store.add_block(&last).unwrap(), Added::Active);
+                assert_eq!(store.index().contents().unwrap(), after);
+            }
+        }
+    }
+    assert!(old > 20 && new > 20, "{old} before, {new} after");
+}
+
+/// The process dies again and again, at any operation, while blocks arrive that often switch
+/// branches. After each start the store has what a clean replay of its archive gives.
+#[test]
+fn random_histories_with_many_crashes() {
+    let (mut crashes, mut switches) = (0, 0);
+    for seed in 0..40 {
+        let mut random = seed + 1_000;
+        let tree = random_tree(seed, 40);
+        let mut disk = SimDisk::new(Fault::Never);
+        drop(open_redb(&disk).unwrap());
+        let mut next_block = 1;
+        while next_block < tree.len() {
+            disk = disk.after_kill(Fault::PowerOff(next(&mut random, 150)));
+            if let Ok(mut store) = open_redb(&disk) {
+                while next_block < tree.len() {
+                    let old = store.tip();
+                    match store.add_block(&tree[next_block].encode()) {
+                        Ok(added) => {
+                            let is_switch =
+                                added == Added::Active && tree[next_block].parent != old;
+                            switches += usize::from(is_switch);
+                            next_block += 1;
+                        }
+                        Err(_) => break,
+                    }
+                }
+            }
+            crashes += 1;
+            let cut = CUTS[next(&mut random, CUTS.len())];
+            disk = disk.after_power_cut(cut, next(&mut random, 2) == 0, Fault::Never);
+            let store = open_redb(&disk).unwrap();
+            assert_eq!(
+                store.index().contents().unwrap(),
+                rebuilt(&disk),
+                "seed {seed}"
+            );
+        }
+        let store = open_redb(&disk).unwrap();
+        check_tree(&store);
+        let model = Model { blocks: tree };
+        let (tip, coins) = model.best();
+        assert_eq!(store.tip(), tip, "seed {seed}");
+        assert_eq!(store.index().contents().unwrap().coins, coins);
+    }
+    assert!(
+        crashes > 200 && switches > 50,
+        "{crashes} crashes, {switches} switches"
+    );
+}
+
 /// Every operation of a recovery fails once, after the process died at every fifth operation.
 #[test]
 fn recovers_from_an_io_error_during_recovery() {
@@ -769,6 +920,136 @@ fn a_failed_read_leaves_the_block_retryable() {
     check(|| CarelessRules);
 }
 
+/// The same for the tree of blocks: whichever read fails, the answer is an error, and the store goes
+/// on from there. It is the second reorganization that reads the most.
+#[test]
+fn a_failed_read_of_the_tree_is_not_a_verdict() {
+    let bad = Block::new(6, 5, HARD).spending(&[out(77, 0)]);
+    let blocks = [two_branches(), vec![bad, Block::new(7, 6, HARD)]].concat();
+    let mut expected = open(&SimDisk::new(Fault::Never), TestIndex::default()).unwrap();
+    let answers = blocks
+        .iter()
+        .map(|block| expected.add_block(&block.encode()).unwrap());
+    let answers: Vec<_> = answers.collect();
+    let expected = expected.index().contents().unwrap();
+    let mut all = 0;
+    for (i, block) in blocks.iter().enumerate() {
+        for reads in 0.. {
+            let disk = SimDisk::new(Fault::Never);
+            let mut store = open(&disk, TestIndex::default()).unwrap();
+            for block in &blocks[..i] {
+                store.add_block(&block.encode()).unwrap();
+            }
+            store.index().block_reads_until_failure.set(Some(reads));
+            let added = store.add_block(&block.encode());
+            let failed = store.index().block_reads_until_failure.take().is_none();
+            match added {
+                Ok(added) => assert_eq!((added, failed), (answers[i], false)),
+                Err(e) => assert!(failed && matches!(e, StoreError::Io(_)), "{e}"),
+            }
+            for (block, answer) in blocks.iter().zip(&answers).skip(i) {
+                assert_eq!(store.add_block(&block.encode()).unwrap(), *answer);
+            }
+            assert_eq!(store.index().contents().unwrap(), expected);
+            assert_eq!(rebuilt(&disk), expected);
+            if !failed {
+                all += reads;
+                break;
+            }
+        }
+    }
+    assert!(all > 100, "only {all} reads");
+}
+
+/// Only so many archived blocks wait in memory for a new index, whichever branches they are on. The
+/// result is the same as without the pause.
+#[test]
+fn a_long_archive_is_indexed_in_parts() {
+    let disk = SimDisk::new(Fault::Never);
+    let id = genesis().id;
+    let mut archive = BlockArchive::open(disk.clone(), id, 1 << 20, None).unwrap();
+    archive.append(&genesis().encode()).unwrap();
+    // Two branches take turns. Block 301 is invalid, with all that follow on its branch.
+    for n in 1..=2_500_u32 {
+        let block = Block::new(n, n.saturating_sub(2), EASY);
+        let block = match n {
+            301 => block.spending(&[out(9_999, 0)]),
+            _ => block,
+        };
+        archive.append(&block.encode()).unwrap();
+    }
+    drop(archive);
+    let genesis = genesis();
+    let bytes = genesis.encode();
+    let open = |index| {
+        ChainStore::open(disk.clone(), 1 << 20, index, ToyRules, genesis.id, &bytes).unwrap()
+    };
+    let mut store = open(TestIndex::default());
+    assert_eq!((store.tip(), store.height()), (name(2_500), 1_250));
+    let commits = store.index().commits;
+    assert!((3..20).contains(&commits), "{commits}");
+    let contents = store.index().contents().unwrap();
+    assert_eq!(contents.blocks.len(), 2_501);
+    assert!(contents.active.iter().all(|n| n % 2 == 0));
+    assert_eq!(contents.active.len(), 1_251);
+    // All of the bad branch is known to be invalid, and the store goes on. The same after a restart,
+    // which finds that out again from the index.
+    let reopen = |store: &Store<TestIndex>| {
+        open(TestIndex {
+            inner: store.index().inner.clone(),
+            ..TestIndex::default()
+        })
+    };
+    let mut again = reopen(&store);
+    assert_eq!(again.index().commits, 0);
+    let child = |n, parent| Block::new(n, parent, HARD).encode();
+    for store in [&mut store, &mut again] {
+        assert_eq!(store.first_invalid(&name(2_499)).unwrap(), Some(name(301)));
+        assert_eq!(store.first_invalid(&name(299)).unwrap(), None);
+        let added = store.add_block(&child(3_000, 2_499)).unwrap();
+        assert_eq!(added, Added::Invalid);
+    }
+    // The good part of that branch takes over with five hard blocks.
+    let mut parent = 299;
+    for n in 3_001..=3_005 {
+        let expected = [Added::SideBranch, Added::Active][usize::from(n == 3_005)];
+        assert_eq!(store.add_block(&child(n, parent)).unwrap(), expected);
+        parent = n;
+    }
+    let contents = store.index().contents().unwrap();
+    assert_eq!(reopen(&store).tip(), name(3_005));
+    assert_eq!(
+        open(TestIndex::default()).index().contents().unwrap(),
+        contents
+    );
+}
+
+/// While an index is rebuilt, a branch is found invalid before all of it is read. What follows on it
+/// is invalid too, even a block that could never be the best.
+#[test]
+fn a_late_block_on_an_invalid_branch_is_invalid() {
+    let disk = SimDisk::new(Fault::Never);
+    let id = genesis().id;
+    let mut archive = BlockArchive::open(disk.clone(), id, 1 << 20, None).unwrap();
+    archive.append(&genesis().encode()).unwrap();
+    let bad = Block::new(1, 0, HARD).spending(&[out(9_999, 0)]);
+    // This makes the bad branch the best one until the store has looked at it.
+    let heavy = (2..=20).map(|n| Block::new(n, n - 1, HARD));
+    let good = (100..=1_500).map(|n| Block::new(n, if n == 100 { 0 } else { n - 1 }, EASY));
+    let late = Block::new(2_000, 1, EASY);
+    let blocks = [bad].into_iter().chain(heavy).chain(good);
+    for block in blocks.chain([late.clone()]) {
+        archive.append(&block.encode()).unwrap();
+    }
+    drop(archive);
+    let genesis = genesis();
+    let (index, bytes) = (MemoryIndex::default(), genesis.encode());
+    let mut store = ChainStore::open(disk, 1 << 20, index, ToyRules, id, &bytes).unwrap();
+    assert_eq!(store.tip(), name(1_500));
+    assert_eq!(store.first_invalid(&late.id).unwrap(), Some(name(1)));
+    assert_eq!(store.add_block(&late.encode()).unwrap(), Added::Invalid);
+}
+
 #[test]
 fn blocks_that_cannot_be_stored() {
     let disk = SimDisk::new(Fault::Never);
@@ -842,49 +1123,80 @@ fn refuses_an_index_that_does_not_fit() {
     let disk = SimDisk::new(Fault::Never);
     assert_eq!(add_two_branches(&disk), two_branches().len() + 1);
     let genesis = genesis();
-    let open_with = |state: IndexState, blocks: &[BlockEntry]| {
+    let open_with = |state: IndexState, blocks: &[BlockEntry], active: &[u64]| {
         let mut index = MemoryIndex::default();
         let (coins, undo) = (CoinChanges::new(), BTreeMap::new());
         index
             .commit(IndexChange {
                 state,
                 new_blocks: blocks,
+                shared: 0,
+                connected: active,
                 coins: &coins,
                 undo: &undo,
             })
             .unwrap();
-        open(&disk, index).unwrap_err()
+        open(&disk, index)
     };
     let contents = rebuilt(&disk);
     let (state, blocks) = (contents.state.unwrap(), contents.blocks);
+    let active = &contents.active[..];
+    // The rest differs from this in one thing each.
+    assert_eq!(open_with(state, &blocks, active).unwrap().tip(), state.tip);
 
     let other = IndexState {
         genesis_id: name(9),
         ..state
     };
     assert!(
-        matches!(open_with(other, &blocks), StoreError::WrongNetwork { found } if found == name(9))
+        matches!(open_with(other, &blocks, active), Err(StoreError::WrongNetwork { found }) if found == name(9))
     );
     let lost_tip = IndexState {
         tip: name(9),
         ..state
     };
     assert!(matches!(
-        open_with(lost_tip, &blocks),
-        StoreError::IndexCorrupt(_)
+        open_with(lost_tip, &blocks, active),
+        Err(StoreError::IndexCorrupt(_))
     ));
     let hole = [&blocks[..1], &blocks[2..]].concat();
     assert!(matches!(
-        open_with(state, &hole),
-        StoreError::IndexCorrupt(_)
+        open_with(state, &hole, active),
+        Err(StoreError::IndexCorrupt(_))
     ));
+    // An active chain that is too short, too long or ends in another block.
+    let end = active.len() - 1;
+    for wrong in [
+        active[..end].to_vec(),
+        [active, &[0]].concat(),
+        [&active[..end], &[0]].concat(),
+    ] {
+        assert!(matches!(
+            open_with(state, &blocks, &wrong),
+            Err(StoreError::IndexCorrupt(_))
+        ));
+    }
+    // One block with another parent, or another height, than the rest says.
+    for i in 0..blocks.len() {
+        for change in [
+            |block: &mut BlockEntry| block.parent_number += 1,
+            |block: &mut BlockEntry| block.height += 1,
+            |block: &mut BlockEntry| block.parent = name(9),
+        ] {
+            let mut wrong = blocks.clone();
+            change(&mut wrong[i]);
+            // Nothing is before genesis, so nobody asks for its parent.
+            let refused = open_with(state, &wrong, active).is_err();
+            assert_eq!(refused, i > 0 || wrong[0].parent == genesis.parent, "{i}");
+        }
+    }
     let old_tip = IndexState {
         tip: genesis.id,
         ..state
     };
     assert!(matches!(
-        open_with(old_tip, &blocks[..blocks.len() - 1]),
-        StoreError::IndexCorrupt(_)
+        open_with(old_tip, &blocks[..blocks.len() - 1], &[0]),
+        Err(StoreError::IndexCorrupt(_))
     ));
     let mut other_genesis = blocks.clone();
     other_genesis[0].id = name(9);
@@ -894,15 +1206,17 @@ fn refuses_an_index_that_does_not_fit() {
         }
     }
     assert!(matches!(
-        open_with(state, &other_genesis),
-        StoreError::IndexCorrupt("its first block is not the genesis block")
+        open_with(state, &other_genesis, active),
+        Err(StoreError::IndexCorrupt(
+            "its first block is not the genesis block"
+        ))
     ));
     let mut ahead = state;
     ahead.last_record.start.segment = 99;
     ahead.last_record.end.segment = 99;
     assert!(matches!(
-        open_with(ahead, &blocks),
-        StoreError::Corrupt { .. }
+        open_with(ahead, &blocks, active),
+        Err(StoreError::Corrupt { .. })
     ));
 
     let wrong_genesis = Block::new(1, 0, EASY).encode();
@@ -1201,20 +1515,25 @@ fn an_archive_that_is_not_a_tree_is_refused() {
     }
 }
 
-/// Version 1 had a shorter state row and version 2 a shorter block row, which `redb` reports as
-/// another table type.
+/// Version 1 had a shorter state row, version 2 a shorter block row and version 3 other block keys,
+/// which `redb` reports as another table type.
 #[test]
 fn an_index_file_of_the_old_format_is_refused() {
     let path = std::env::temp_dir().join(format!("node-old-index-{}", std::process::id()));
-    for version in [1, 2] {
+    for version in [1, 2, 3] {
         let _ = std::fs::remove_file(&path);
         let db = redb::Database::create(&path).unwrap();
         let txn = db.begin_write().unwrap();
         if version == 1 {
             txn.open_table(redb::TableDefinition::<(), &[u8; 80]>::new("state"))
                 .unwrap();
-        } else {
+        } else if version == 2 {
             txn.open_table(redb::TableDefinition::<(u32, u64), &[u8; 112]>::new(
+                "blocks",
+            ))
+            .unwrap();
+        } else {
+            txn.open_table(redb::TableDefinition::<(u32, u64), &[u8; 124]>::new(
                 "blocks",
             ))
             .unwrap();
@@ -1237,11 +1556,15 @@ fn a_block_entry_survives_the_index_file_in_full() {
         parent: name(2),
         timestamp: 0x0102_0304_0506_0708,
         n_bits: 0x1112_1314,
-        // 48 different bytes.
         work: ChainWork(std::array::from_fn(|limb| {
             u64::from_le_bytes(std::array::from_fn(|i| (0x20 + 8 * limb + i) as u8))
         })),
-        at,
+        at: Position {
+            segment: 0x5152_5354,
+            offset: 0x6162_6364_6566_6768,
+        },
+        parent_number: 0x7172_7374_7576_7778,
+        height: 0x8182_8384_8586_8788,
     };
     let state = IndexState {
         genesis_id: entry.id,
@@ -1256,11 +1579,17 @@ fn a_block_entry_survives_the_index_file_in_full() {
     let change = IndexChange {
         state,
         new_blocks: std::slice::from_ref(&entry),
+        shared: 0,
+        connected: &[0],
         coins: &CoinChanges::new(),
         undo: &BTreeMap::new(),
     };
     index.commit(change).unwrap();
-    assert_eq!(index.blocks().unwrap(), [entry]);
+    let work: std::collections::BTreeSet<_> =
+        entry.work.0.iter().flat_map(|l| l.to_le_bytes()).collect();
+    assert_eq!(work.len(), 48, "the bytes must all differ");
+    assert_eq!(index.block(0).unwrap().as_ref(), Some(&entry));
+    assert_eq!(index.blocks(0, 2).unwrap(), [entry]);
 }
 
 /// Blocks can be read in parts, from any branch and any segment, and a damaged one is an error.
@@ -1310,7 +1639,7 @@ fn the_first_invalid_block() {
     let added = blocks.map(|block| store.add_block(&block.encode()).unwrap());
     let (active, side, invalid) = (Added::Active, Added::SideBranch, Added::Invalid);
     assert_eq!(added, [active, active, side, side, invalid, invalid]);
-    let first = [1, 2, 3, 4, 5, 6].map(|n| store.first_invalid(&name(n)));
+    let first = [1, 2, 3, 4, 5, 6].map(|n| store.first_invalid(&name(n)).unwrap());
     let bad = Some(name(3));
     assert_eq!(first, [None, None, bad, bad, bad, None]);
 }

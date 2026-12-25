@@ -149,17 +149,17 @@ fn open<I: UtxoIndex, S: SpendRules>(
 fn check_active_chain<I: UtxoIndex>(store: &Store<I, AnySpend>) {
     let mut parent = [0; 32];
     for height in 0..=store.height() {
-        let block = store.active_block(height).unwrap();
+        let block = store.active_block(height).unwrap().unwrap();
         assert_eq!(block.parent, parent);
-        assert_eq!(store.active_height(&block.id), Some(height));
+        assert_eq!(store.active_height(&block.id).unwrap(), Some(height));
         parent = block.id;
     }
     assert_eq!(parent, store.tip());
     for height in [store.height() + 1, 1 << 32, u64::MAX] {
-        assert_eq!(store.active_block(height), None);
+        assert_eq!(store.active_block(height).unwrap(), None);
     }
     let next = store.tip_ancestors();
-    let tip = store.active_block(store.height()).unwrap();
+    let tip = store.active_block(store.height()).unwrap().unwrap();
     assert_eq!(next.height(), store.height() + 1);
     assert_eq!(next.recent().last(), Some(&tip.link()));
     assert_eq!(next.parent_work(), &tip.work);
@@ -188,15 +188,15 @@ fn check<I: UtxoIndex>(store: &mut Store<I, AnySpend>, offer: &Offer) {
     assert_eq!(store.tip(), offer.tip, "{what}");
     check_active_chain(store);
     assert_eq!(
-        store.active_height(&offer.id).is_some(),
+        store.active_height(&offer.id).unwrap().is_some(),
         answer == Added::Active,
         "{what}"
     );
     let block = store.block(&offer.id).unwrap();
     assert_eq!(block, stored.then(|| offer.block.clone()), "{what}");
     if let Some(work) = offer.work {
-        let blocks = store.index().blocks().unwrap();
-        let entry = blocks.iter().find(|entry| entry.id == offer.id).unwrap();
+        let number = store.index().number(&offer.id).unwrap().unwrap();
+        let entry = store.index().block(number).unwrap().unwrap();
         assert_eq!(entry.work, work, "{what}");
     }
 }
