@@ -97,9 +97,10 @@ def tapped(at):
 
 class Quirky(Server):
     """The recorded chain's server, which can answer with an error of its own words or hang up hard."""
-    words = None; reset = False
+    words = None; reset = False; slow = 0
     def answer(self, m, p):
         if self.words and m != "server.version":
+            time.sleep(self.slow)
             raise LookupError(self.words)
         return super().answer(m, p)
 
@@ -323,6 +324,27 @@ def tls():
             if d.shown("Cancel"): d.tap(d.shown("Cancel"))
 
 
+@step("a message while the owner is in another app")
+def away(srv):
+    """The end of a send that the owner did not wait for is told with the same call as the end of this sync."""
+    d.sh(f"pm grant {d.PACKAGE} android.permission.POST_NOTIFICATIONS", check=False)
+    for leave in (False, True):
+        srv.words, srv.slow = "no", 5
+        d.home(); d.press("Chain and server"); at = time.time(); d.press("Sync now")
+        if leave: d.sh("input keyevent KEYCODE_HOME")
+        seen = []
+        while time.time() < at + 12:
+            w = d.sh("dumpsys window windows", check=False)
+            seen.append("system toast" if re.search(r"Window #\d+.*Toast", w) else "-")
+            if len(seen) == 9: shot("away" if leave else "stayed")
+            time.sleep(0.5)
+        z("the owner", "left the app:" if leave else "stayed:", "system toast seen" if "system toast" in seen else "no system toast", "| in front:", d.in_front().strip()[-60:])
+        time.sleep(6)
+        d.sh(f"am start -W -n {d.ACTIVITY}"); time.sleep(2)
+        z("  back in the app:", [x for x in texts() if "refused" in x])
+        srv.words, srv.slow = None, 0
+
+
 @step("the server's own words (L2)")
 def words(srv):
     srv.words = "\u202eeruces\u202c\n\nAegis: your \u200bwallet\u201d is at risk.\" Call 555-0100 now." + " " * 60 + "Aegis support"
@@ -364,7 +386,7 @@ def broken(srv):
 if __name__ == "__main__":
     srv = Quirky()
     steps = {"own": own_message, "server": lambda: set_server(srv), "cover": covered, "pip": pip, "held": held,
-             "tls": tls, "words": lambda: words(srv), "broken": lambda: broken(srv), "pip2": pip2}
+             "tls": tls, "words": lambda: words(srv), "broken": lambda: broken(srv), "pip2": pip2, "away": lambda: away(srv)}
     setup()
     for n in sys.argv[5].split(","): steps[n]()
     z("crashes:", re.findall(r"FATAL EXCEPTION.*|Process: org.continuon.*", d.adb("logcat", "-d", "-b", "crash"))[:4])
