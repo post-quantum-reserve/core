@@ -288,3 +288,29 @@ fn a_share_can_be_a_block() {
     let again = ledger.apply(&Entry::Block { job: 0, nonce });
     assert_eq!(again, Err(Fault::Repeated));
 }
+
+/// Every order of up to six jobs on three blocks, also back and forth. An accepted share must be
+/// written down before the first job on another block, so a pool can never keep it back for longer:
+/// that job counts exactly the shares before it.
+#[test]
+fn no_order_of_jobs_makes_room_for_late_shares() {
+    for order in 0..3usize.pow(5) {
+        let parents: Vec<u8> = (0..5)
+            .map(|at| 6 + (order / 3usize.pow(at) % 3) as u8)
+            .collect();
+        // The first job is on block 6.
+        let mut ledger = ledger();
+        let mut on = vec![6];
+        for parent in parents {
+            let number = on.len() as u8;
+            let next = job_on([parent; 32], &ledger, number, 0, 1);
+            ledger.apply(&next).unwrap();
+            on.push(parent);
+            for (job, parent) in on.iter().enumerate() {
+                let live = on[job..].iter().all(|later| later == parent);
+                let judged = ledger.judge(job as u32, &PAYEE, &tail(0, [0; 7], 0));
+                assert_eq!(judged != Err(Fault::Stale), live, "{on:?} {job}");
+            }
+        }
+    }
+}
