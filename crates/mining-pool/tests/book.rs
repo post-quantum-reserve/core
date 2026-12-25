@@ -50,6 +50,18 @@ fn a_window_by_hand() {
     assert!(split(&rules, &[], 100).is_empty());
 }
 
+/// One miner did the last eight blocks' worth, one share for each. If others go on, the next blocks
+/// pay it 7/8, 6/8 and so on down to 1/8 of the reward: 28/8 of 800 atoms. A quarter of that is 700.
+#[test]
+fn the_advance_of_a_wide_window() {
+    let mut book = Book::default();
+    for _ in 0..8 {
+        book.add_share(0, BLOCK_UNITS);
+    }
+    let claims = book.claims(&Rules::DEFAULT, 8, 800, |_| true);
+    assert_eq!(atoms(&claims), [(0, 800, 700)]);
+}
+
 /// Miners 0, 1 and 2 did 60%, 30% and 10% of the work. Nothing is paid to 2, whose 10 atoms are
 /// less than 20. The other two get them as an advance, and 2 is paid by the third block.
 #[test]

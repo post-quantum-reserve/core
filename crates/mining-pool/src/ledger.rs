@@ -29,10 +29,12 @@ pub const LIVE_JOBS: usize = 16;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase", deny_unknown_fields)]
 pub enum Entry {
-    /// The first line, and only that one: the chain, and what the pool promises.
+    /// The first line, and only that one: the chain, what the pool promises, and random bytes that
+    /// give this log an ID of its own.
     Pool {
         genesis_id: Hex<Hash32>,
         rules: Rules,
+        random: Hex<[u8; 16]>,
     },
     /// A new miner, by the locking digest that it is paid at. The first one has number 0.
     Miner(Hex<Hash32>),
@@ -97,6 +99,17 @@ impl fmt::Display for Fault {
 
 impl std::error::Error for Fault {}
 
+/// What a pool's block says of the log that it pays for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mark {
+    /// The digest of the first line. It names the log. A pool that shows people different logs
+    /// after the same start uses one name for all of them, so each finds the others' blocks in the
+    /// chain.
+    pub log: Hash32,
+    /// The digest after the shares that the block pays for.
+    pub head: Hash32,
+}
+
 pub struct Job {
     pub shares: usize,
     pub height: u64,
@@ -124,12 +137,12 @@ pub struct Ledger {
     numbers_of_jobs: HashMap<Hash32, u32>,
     /// How many shares there were when the last job was added.
     before_job: usize,
-    /// The head after each number of shares.
+    /// The head after each number of shares. Empty before the first line.
     heads: Vec<Hash32>,
 }
 
-/// The digest of the network and the rules, where the chain of heads starts.
-fn first_head(genesis_id: &Hash32, rules: &Rules) -> Hash32 {
+/// The digest of the first line, where the chain of heads starts.
+fn first_head(genesis_id: &Hash32, rules: &Rules, random: &[u8; 16]) -> Hash32 {
     let mut data = genesis_id.to_vec();
     for number in [
         rules.window_blocks,
@@ -140,6 +153,7 @@ fn first_head(genesis_id: &Hash32, rules: &Rules) -> Hash32 {
     ] {
         data.extend_from_slice(&number.to_le_bytes());
     }
+    data.extend_from_slice(random);
     sha3(TAG_RULES, &data)
 }
 
@@ -155,7 +169,7 @@ impl Ledger {
             jobs: Vec::new(),
             numbers_of_jobs: HashMap::new(),
             before_job: 0,
-            heads: vec![first_head(genesis_id, &rules)],
+            heads: Vec::new(),
         }
     }
 
@@ -179,19 +193,27 @@ impl Ledger {
         &self.jobs
     }
 
-    /// A digest of the network, the rules and the first `shares` shares.
-    pub fn head(&self, shares: usize) -> Option<&Hash32> {
-        self.heads.get(shares)
+    /// The digest of the first line, once it is there.
+    pub fn id(&self) -> Option<&Hash32> {
+        self.heads.first()
+    }
+
+    /// The digest after each number of shares. Empty before the first line.
+    pub fn heads(&self) -> &[Hash32] {
+        &self.heads
+    }
+
+    /// What a block says that pays for the first `shares` shares.
+    pub fn mark(&self, shares: usize) -> Option<Mark> {
+        Some(Mark {
+            log: *self.id()?,
+            head: *self.heads.get(shares)?,
+        })
     }
 
     /// The number of the job with this `pow_context`.
     pub fn job_of(&self, context: &Hash32) -> Option<u32> {
         self.numbers_of_jobs.get(context).copied()
-    }
-
-    /// The digest after each number of shares.
-    pub fn heads(&self) -> &[Hash32] {
-        &self.heads
     }
 
     /// Checks work for `job` by whoever is paid at `payee`. Returns the header, and whether it is a
@@ -262,10 +284,15 @@ impl Ledger {
             return Err(Fault::Name);
         }
         match entry {
-            Entry::Pool { genesis_id, rules } => {
+            Entry::Pool {
+                genesis_id,
+                rules,
+                random,
+            } => {
                 if (genesis_id.0, rules) != (self.genesis_id, &self.rules) {
                     return Err(Fault::Name);
                 }
+                self.heads = vec![first_head(&genesis_id.0, rules, &random.0)];
                 self.named = true;
             }
             Entry::Miner(payee) => {
@@ -301,7 +328,8 @@ impl Ledger {
                 let payments = self.payees(paid)?;
                 let path: Vec<Hash32> = path.iter().map(|sibling| sibling.0).collect();
                 let proof = (*transactions, &path[..]);
-                if !pays(&header, *height, &self.heads[*shares], &payments, proof) {
+                let mark = self.mark(*shares).ok_or(Fault::BadJob)?;
+                if !pays(&header, *height, &mark, &payments, proof) {
                     return Err(Fault::Payments);
                 }
                 let number = u32::try_from(self.jobs.len()).map_err(|_| Fault::BadJob)?;

@@ -194,12 +194,13 @@ impl Book {
         }
         let size = u128::from(rules.window_blocks * BLOCK_UNITS);
         let claims = accounts.into_iter().map(|(miner, account)| {
-            // The work still in the window will earn about `reward * ahead / size^2`.
+            // The work still in the window will earn about `reward * ahead / (size * BLOCK_UNITS)`:
+            // a block comes with every `BLOCK_UNITS` of new work, and pays `reward / size` for a unit.
             let ahead = window.get(&miner).map_or(0, |work| work.ahead);
             Claim {
                 miner,
                 atoms: account.balance,
-                advance: (u128::from(reward) * ahead / size / size / 4) as u64,
+                advance: (u128::from(reward) * ahead / size / u128::from(BLOCK_UNITS) / 4) as u64,
                 since: account.since,
             }
         });

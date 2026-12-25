@@ -926,6 +926,7 @@ version = "0.1.0"
 dependencies = [
  "core-types",
  "devnet",
+ "getrandom",
  "node",
  "node-rpc",
  "serde",

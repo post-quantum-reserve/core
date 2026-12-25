@@ -15,15 +15,16 @@ One miner alone waits long for a block. A pool shares the reward of each block a
 | Hold, freeze or lose a miner's coins | No output belongs to the pool |
 | Take part of a reward without being seen | The audit (section 7) compares every job with the published log, also those that won nothing. Each miner's program checks that the log has every job it worked on, and audits the same copy, so a job with other payments cannot be hidden from those who mine it |
 | Mine for itself and have the same work paid by the pool | The log shows that the header of each job has the pool's payments. A block for it pays the miners, whoever finds it |
-| Invent work, or change it later | Each share in the log is a proof of work that anybody can check. Each block commits to the log before it is mined |
+| Count one piece of work in several logs without being seen | Each block names the log that it pays for. If people are shown different logs with the same start, each finds the others' blocks in the chain |
+| Invent work, or change it later | Each share in the log is a proof of work that anybody can check. Each block commits to the log before it is mined. The programs remember the log that they saw, and say so if the pool shows another one later |
 | Steal a miner's share | The miner's payout digest is part of the hashed nonce |
 
 | The operator can | What a miner can do |
 | --- | --- |
-| Refuse or ignore a share | The miner sees that it is missing in the log, but cannot prove to others that it was sent. Leave |
+| Refuse or ignore a share | The miner's program says how many shares were refused as too late, and fails if its own node still had the same tip. It cannot prove to others that they were sent. Leave |
 | Mine for itself with real work, like everybody else | Nothing is lost by it |
 | Choose the transactions of the blocks | See them (`getworkblock`), and leave. Section 9 names the remedy |
-| Stop | **Unpaid credit is then lost** (section 4) |
+| Stop, or start another log | **Work that later blocks should have paid is then lost** (section 3), and so is unpaid credit (section 4) |
 
 **Credit is a record, not a coin.** It says that later blocks should pay a miner more. Nobody holds coins for it, so nobody can be made to pay it. If the pool stops, or finds no more blocks, open credit is worth nothing. The pool therefore keeps credits small and publishes them.
 
@@ -49,7 +50,8 @@ A share counts only for one of the 16 latest jobs, all on the current tip, and o
 **A block pays for the latest work before it, up to eight blocks' worth.** Shares are counted back from the newest one until their worth adds up to 8, wherever a block was found in between. Each miner earns the part of the reward that its work is of this window. This is pay-per-last-N-shares, in the form that Rosenfeld calls [unit-PPLNS](https://bitcoil.co.il/pool_analysis.pdf).
 
 - A share earns the same on average whenever it comes, so joining only at good moments ("hopping") gains nothing.
-- A miner that leaves is still paid for the work in the window.
+- A miner that leaves is still paid for the work in the window, as long as the pool goes on.
+- **If the pool stops, or starts another log, the work in the window is not paid any more.** A full window would still have earned four blocks' rewards, for all miners together. This is far more than all credit. A new miner has most to lose, because the window is full of others' work when it comes. If it does all the work from then on, it has been paid a sixteenth of a reward after one block's worth of work, and four rewards after eight.
 - The pool bears no risk. In bad luck everybody is paid less for the same work, in good luck more.
 - There is no fee for the operator. One would be an ordinary output that every miner sees.
 
@@ -78,7 +80,7 @@ Later blocks pay credits with a larger output, and pay less to those with an adv
 
 **The weakness is an advance to a miner who then leaves.** It keeps the coins, and somebody else's credit is never paid. So an advance is at most a quarter of what the miner's work that is still in the window can be expected to earn. That work already exists. If the miner leaves, later blocks deduct the advance from what this work earns, as long as the pool keeps finding blocks at the usual rate.
 
-That limits what a pool can carry. If the advances do not take up what the waiting miners earned, the block pays more miners, up to the limit of 1,000 instead of the usual 100. Only when 1,000 are not enough do advances exceed their limit. With miners of equal size, 1,000 fitted (up to 826 were paid by one block) and 1,500 did not `[simulated, one run each]`. More miners fit if some are much larger than others. **A larger group should be several pools,** which is also better for the chain.
+That limits what a pool can carry. If the advances do not take up what the waiting miners earned, the block pays more miners, up to the limit of 1,000 instead of the usual 100. Only when 1,000 are not enough do advances exceed their limit. With miners of equal size, 3,000 fitted (up to 919 were paid by one block) and 3,500 did not `[simulated, one run each]`. A block paid 322 of 1,000 miners on average. More miners fit if some are much larger than others. **A larger group should be several pools,** which is also better for the chain.
 
 ## 5. Who is paid
 
@@ -87,7 +89,7 @@ That limits what a pool can carry. If the advances do not take up what the waiti
 3. If the chosen claims are less than the reward, the rest is given as advances, in proportion to what each may get. If they are more, each is paid a little less and keeps the difference as credit.
 4. Smaller claims are paid only if too few others are there.
 
-Everything is computed in whole atoms and in a fixed order, so everybody who has the log gets the same outputs. With 300 miners and 20 usual places, total credit was about a tenth of one block's reward after 500 blocks `[simulated, one run: crates/mining-pool/tests/book.rs]`.
+Everything is computed in whole atoms and in a fixed order, so everybody who has the log gets the same outputs. With 300 miners and 20 usual places, total credit was about two fifths of one block's reward after 500 blocks `[simulated, one run: crates/mining-pool/tests/book.rs]`.
 
 These numbers are choices, not measurements from a live pool: a window of 8, 100 and 1,000 payees, 100,000 atoms, level 10, and a quarter for advances. The testnet should test them.
 
@@ -97,7 +99,7 @@ The pool writes these lines to `pool-log.jsonl` and publishes the file:
 
 | Line | Content |
 | --- | --- |
-| `pool` | Only the first line: the genesis ID and the rules. A pool does not open a log of another chain or with other rules |
+| `pool` | Only the first line: the genesis ID, the rules and 16 random bytes. A pool does not open a log of another chain or with other rules |
 | `miner` | The payout digest of a new miner |
 | `job` | A header to mine, how many shares it pays for, what it pays, and the proof that the header has these payments |
 | `share` | Job, miner and the rest of the nonce. If it is good enough, it is a block as well |
@@ -112,7 +114,7 @@ Four rules keep the log honest, and a log that breaks one does not replay:
 
 The pool keeps nothing else. After a restart it reads the log again and repeats every check. A half-written last line is cut off. The log is on the disk before a job that pays for it goes out.
 
-All shares form a hash chain that starts with the genesis ID and the pool's rules. Its latest digest stands in the `miner_tag` of the coinbase, so **each block fixes the work it pays for before it is found**.
+All shares form a hash chain that starts with the first line. Its latest digest stands in the `miner_tag` of the coinbase, so **each block fixes the work it pays for before it is found**. The digest of the first line stands there too, as the name of the log.
 
 **Blocks that leave the chain** paid nobody. The balances are always computed from the pool's blocks in the active chain, so they are undone, and return if the block does. The pool looks 100 blocks back while it runs, and at all of them when it starts.
 
@@ -120,7 +122,9 @@ All shares form a hash chain that starts with the genesis ID and the pool's rule
 
 ## 7. Checking the pool
 
-**A miner's program checks each job before working on it:** the coinbase is in the block, has the pool's form and pays at least the whole subsidy. The test miner refuses the job otherwise. It does not check that the miner itself is paid, or how much. That needs the log and a node, and only the audit does it, afterwards. After mining, the program looks for its own jobs and shares in the published log, and complains if one is missing. Only the miner can do this, because nobody else knows them. It then audits the same copy of the log with its own node. This matters: a pool could show the miner a log with its shares, and everybody else one without. The shares then contradict the jobs after them. The last few shares, which no job counts yet, can still be hidden.
+**A miner's program checks each job before working on it:** the coinbase is in the block, has the pool's form and pays at least the whole subsidy. The test miner refuses the job otherwise. It does not check that the miner itself is paid, or how much. That needs the log and a node, and only the audit does it, afterwards. After mining, the program looks for its own jobs and shares in the published log, and complains if one is missing. Only the miner can do this, because nobody else knows them. It then audits the same copy of the log with its own node. This matters: a pool could show the miner a log with its shares, and everybody else one without. The shares then contradict the jobs after them.
+
+**A pool could also show another log the next time,** one that goes on from before the miner came. Such a log has no fault. So `mine` and `audit` remember how many shares the log had, and the digest after them, in the file `pool-seen-<port>.json`. A later log must have the same digest at that place. This also covers the last few shares, which no job counts yet. Two people who audit the same pool can compare the digests that they are shown. At the first run nobody remembers anything, so a new miner can still be given a log of its own (see below).
 
 **`pqr-pool audit` replays the whole log against a node that the auditor trusts.** It reports:
 
@@ -128,9 +132,11 @@ All shares form a hash chain that starts with the genesis ID and the pool's rule
 - jobs with a difficulty that is not the chain's, with a wrong height, or for a block more than 100 below an earlier job, where work can be much easier;
 - pool blocks that are in the chain but not in the log;
 - jobs that pay anything else than the log says. A block is always for a job, so this covers what was paid;
-- blocks in the chain that name this log but are not in it. Either the pool hides them, or somebody copied its tag, which anybody can do. The audit shows them without calling them a fault, and the miner who found the block can tell which it is.
+- blocks in the chain that name this log but are not in it. The pool hides them, or shows other people another log with the same start, or somebody copied its tag, which anybody can do. The audit warns of them without calling them a fault, and the miner who found the block can tell which it is.
 
-It cannot see shares that the pool never wrote down. It does not know the exact difficulty of jobs on blocks that have left the chain, or that never existed. It says how many shares these are, and reports a job there whose work is more than an eighth easier than the chain's. It cannot check either how such a job divides the reward. A pool can show a log that ends too early, so the audit says for which block the last job is. It cannot tell when the first jobs of a log were made: an operator can start a log with easy work on old blocks, which counts until eight blocks' worth of newer work has replaced it. It checks that a block pays the whole subsidy, and that all it pays goes to the right miners. It does not check that the coinbase claims all fees. A pool that leaves out fees burns them and gains nothing.
+The last point matters most to a small miner. An operator can work in its own pool for a while, and then give each miner a separate copy that goes on from there. The operator's old work counts in every copy until the miner alone has done eight blocks' worth of work, and each copy replays without a fault. In a test with 20 such miners, they did all the work after the copying and got 10% of the coins, instead of 88% in one log `[measured, 8 runs]`. Only the blocks of the other copies in the chain show this, once there are any.
+
+It cannot see shares that the pool never wrote down. It does not know the exact difficulty of jobs on blocks that have left the chain, or that never existed. It says how many shares these are, and reports a job there whose work is more than an eighth easier than the chain's. It cannot check either how such a job divides the reward. A pool can show a log that ends too early, so the audit says for which block the last job is. It cannot tell when the first jobs of a log were made: an operator can start a log with easy work on old blocks, which counts until eight blocks' worth of newer work has replaced it. It can also start such a log for each miner, under different names, and a miner who works alone in a log needs very long to replace that work. Nothing shows this today. On the local test network all blocks are about equally easy, so old work costs as much there as new work. It checks that a block pays the whole subsidy, and that all it pays goes to the right miners. It does not check that the coinbase claims all fees. A pool that leaves out fees burns them and gains nothing.
 
 ## 8. Miners who hide blocks
 
@@ -143,8 +149,10 @@ What a pool can do is count. Work worth *U* blocks finds no block with a probabi
 **Before the public testnet:**
 
 - **Connections from outside.** It listens only on the same computer, on the node's simple interface, with eight connections. A protocol for remote miners needs encryption, limits for each sender, and new jobs pushed to miners instead of fetched.
+- **Honest refusals.** `mine` calls it a fault if the pool refuses a share as too late while the miner's own node has no newer block. On the local network both use the same node. On a public network a block reaches the pool first now and then, so a few such refusals must be allowed.
 - **The GPU miner.** `pqr-pool mine` is a small test miner that gives up after 100,000 hashes.
 - **Work for its own transactions.** Miners cannot choose the transactions. A remedy is a job that a miner proposes and the pool only checks for its coinbase, as in Stratum V2's job declaration.
+- **Work measured in hashes.** A share counts as a part of a block at the difficulty of its own job. It must count by its hashes, compared with the difficulty of the block that pays for it. Otherwise an operator can start logs with easy work on old blocks (section 7).
 - **Memory and time.** Shares stay in memory, about 48 bytes each `[estimate]`, and balances are added up from the first block each time. Both need a summary that the log commits to. The audit computes the payments of every job: 0.5 ms with 100 miners and 70 blocks, 46 ms with 1,000 miners and 700 blocks `[measured, one run]`. The log also has the payments of every job. With a new job every five seconds it grows by about 35 MB a day with 100 payees, and 290 MB with 1,000 `[estimate]`.
 - **Shown to an outside person,** who sets it up from the documentation. This is part of the launch condition.
 

@@ -29,6 +29,8 @@ pub struct Miner {
     pub level: u8,
     /// Different for each machine that works for the same payee.
     pub machine: [u8; 7],
+    /// The block that the last job was on.
+    pub parent: Hash32,
     counter: u64,
     /// What the pool asked for and accepted. [`Miner::check_log`] looks for it.
     jobs: BTreeSet<(u32, HeaderRest)>,
@@ -42,6 +44,7 @@ impl Miner {
             payee,
             level,
             machine,
+            parent: [0; 32],
             counter: 0,
             jobs: BTreeSet::new(),
             shares: BTreeSet::new(),
@@ -60,6 +63,7 @@ impl Miner {
         let checked = work
             .check()
             .map_err(|e| format!("the pool's job is wrong: {e}"))?;
+        self.parent = checked.header.prev_hash;
         let found = self.search(&checked.header, &checked.target);
         let nonce = found.ok_or("the target is too hard for this test miner")?;
         // A pool could give out two jobs under one number, so both are kept.

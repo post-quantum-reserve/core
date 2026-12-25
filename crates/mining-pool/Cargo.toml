@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 core-types = { path = "../core-types" }
+getrandom = "=0.4.4"
 node = { path = "../node" }
 node-rpc = { path = "../node-rpc" }
 serde = { version = "=1.0.230", features = ["derive"] }

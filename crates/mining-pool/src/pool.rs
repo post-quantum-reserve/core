@@ -285,8 +285,14 @@ impl Pool {
             making: Mutex::new(()),
         };
         if new {
-            let genesis_id = spec.genesis_id;
-            pool.state()?.record(&Entry::Pool { genesis_id, rules })?;
+            let mut random = Hex([0; 16]);
+            getrandom::fill(&mut random.0)
+                .map_err(|_| PoolError::Other("there are no random bytes"))?;
+            pool.state()?.record(&Entry::Pool {
+                genesis_id: spec.genesis_id,
+                rules,
+                random,
+            })?;
         }
         Ok(pool)
     }
@@ -344,7 +350,7 @@ impl Pool {
         self.state()?.compared.extend(compared);
 
         let (height, reward) = (template.height, template.reward_atoms);
-        let (paid, payments, head) = {
+        let (paid, payments, mark) = {
             let mut state = self.state()?;
             // Before the first share there is nobody to pay but the first miner.
             let first = match first {
@@ -365,9 +371,9 @@ impl Pool {
                 let payee = payee.ok_or(PoolError::Other("a miner is missing"))?;
                 payments.push((*payee, atoms));
             }
-            let head = state.ledger.head(shares);
-            let head = *head.ok_or(PoolError::Other("the log's head is missing"))?;
-            (paid, payments, head)
+            let mark = state.ledger.mark(shares);
+            let mark = mark.ok_or(PoolError::Other("the log's digest is missing"))?;
+            (paid, payments, mark)
         };
         if payments.len() > payees {
             return Ok(Tried::MorePayees(payments.len()));
@@ -375,7 +381,7 @@ impl Pool {
 
         let bad = |_| PoolError::Other("the node's template cannot be used");
         let block = Block::decode(&template.block.0).map_err(bad)?;
-        let block = with_payments(block, height, &head, &payments).map_err(bad)?;
+        let block = with_payments(block, height, &mark, &payments).map_err(bad)?;
         let check = json!({ "block": Hex(block.encode()) });
         let checked: Checked = call(self.node, "checktemplate", check)?;
         if !checked.valid {
@@ -580,7 +586,9 @@ impl Pool {
     }
 
     fn log(&self, from: u64) -> Result<LogPage, PoolError> {
-        let state = self.state()?;
+        let mut state = self.state()?;
+        // Readers remember what they saw, so a loss of power must not take it back.
+        state.sync()?;
         let text = state.journal.read(from, LOG_PAGE)?;
         Ok(LogPage {
             next: from + text.len() as u64,

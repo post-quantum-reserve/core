@@ -6,7 +6,7 @@ use crate::journal::parse;
 use crate::ledger::{Entry as LogEntry, Job, Ledger};
 use core_types::asert::expand;
 use core_types::block::expected_n_bits;
-use core_types::codec::{pow_context, BaseTx, Block, BlockHeader, Wire};
+use core_types::codec::{pow_context, Block, BlockHeader, Wire};
 use core_types::emission::subsidy_at_height;
 use core_types::u256::U256;
 use core_types::Hash32;
@@ -14,11 +14,20 @@ use node::rules::sha3;
 use node_rpc::client::{call, CallError};
 use node_rpc::hex::Hex;
 use serde::de::IgnoredAny;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
+
+/// What to remember of a log: its number of shares, and the digest after them. A log that goes on
+/// has the same digest at that place for ever, so nothing that was shown once can be left out later.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Seen {
+    pub shares: usize,
+    pub head: Hex<Hash32>,
+}
 
 /// What an audit found. The pool kept its promises if `faults` is empty.
 #[derive(Debug, Default)]
@@ -31,8 +40,9 @@ pub struct Report {
     pub blocks_found: usize,
     /// Those in the auditor's chain.
     pub blocks_active: usize,
-    /// Heights of blocks in the chain that name this log but are not in it. Either the pool hides
-    /// them, or somebody copied its tag. The miners who found them know, from their jobs.
+    /// Heights of blocks in the chain that name this log but are not in it. The pool hides them, or
+    /// it shows other people another log with the same start, or somebody copied its tag. The miners
+    /// who found them know, from their jobs.
     pub not_in_log: Vec<u64>,
     /// Payee, and credit or negative advance, without the zeros.
     pub balances: Vec<(Hash32, i64)>,
@@ -41,6 +51,22 @@ pub struct Report {
     /// before something that it wants to hide.
     pub log_height: u64,
     pub chain_height: u64,
+    /// The digest after each number of shares, from 0 on. Empty if the log does not replay.
+    pub heads: Vec<Hash32>,
+}
+
+impl Report {
+    /// What to remember of this log.
+    pub fn seen(&self) -> Option<Seen> {
+        let head = Hex(*self.heads.last()?);
+        let shares = self.heads.len() - 1;
+        Some(Seen { shares, head })
+    }
+
+    /// Whether this log goes on from an earlier one.
+    pub fn continues(&self, earlier: &Seen) -> bool {
+        self.heads.get(earlier.shares) == Some(&earlier.head.0)
+    }
 }
 
 /// A reorganization can bring a pool to a lower height, but never by this much.
@@ -62,7 +88,8 @@ struct BlockAt {
 struct ChainBlock {
     id: Hash32,
     header: BlockHeader,
-    coinbase: BaseTx,
+    /// The pool's log that it names, if any.
+    log: Option<Hash32>,
 }
 
 /// The auditor's chain. It asks its node once for each block.
@@ -85,7 +112,7 @@ impl Chain {
                     let first = block.txs.as_slice().first().ok_or_else(wrong)?;
                     Some(ChainBlock {
                         id: at.id.0,
-                        coinbase: first.base().clone(),
+                        log: read_coinbase(first.base()).map(|(_, mark)| mark.log),
                         header: block.header,
                     })
                 }
@@ -106,9 +133,11 @@ impl Chain {
         Ok(work.is_some())
     }
 
-    /// The target after the active block below `height`, or after the tip if that is lower.
+    /// The target after the active block below `height`, or after the tip if that is lower. The
+    /// chain can be higher now than when the audit began.
     fn target(&mut self, genesis: &BlockHeader, height: u64) -> Result<Option<U256>, CallError> {
-        let below = self.height.min(height - 1);
+        let known = self.block(height - 1)?.is_some();
+        let below = if known { height - 1 } else { self.height };
         let parent = self.block(below)?;
         let n_bits = parent.and_then(|parent| {
             expected_n_bits(
@@ -183,6 +212,7 @@ pub fn audit(
         }
     }
     let book = ledger.book();
+    report.heads = ledger.heads().to_vec();
     report.shares = book.shares();
     report.log_height = ledger.jobs().last().map_or(0, |job| job.height);
     report.chain_height = chain.height;
@@ -216,10 +246,10 @@ pub fn audit(
         }
     }
 
-    // Every block in the chain that solves one of the jobs must be in the log.
-    let heights: BTreeSet<u64> = ledger.jobs().iter().map(|job| job.height).collect();
-    let heads: BTreeSet<&Hash32> = ledger.heads().iter().collect();
-    for height in heights.into_iter().filter(|at| *at <= height) {
+    // Every block in the chain that solves one of the jobs must be in the log. From the first job
+    // on, no other may name it, also where this log has no job.
+    let first = ledger.jobs().iter().map(|job| job.height).min();
+    for height in first.into_iter().flat_map(|first| first..=height) {
         if let Some(block) = chain.block(height)? {
             if book.found().iter().any(|found| found.id == block.id) {
                 continue;
@@ -227,8 +257,7 @@ pub fn audit(
             if ledger.job_of(&pow_context(&sha3, &block.header)).is_some() {
                 let fault = format!("block {height}: it is missing in the log");
                 report.faults.push(fault);
-            } else if read_coinbase(&block.coinbase).is_some_and(|(_, head)| heads.contains(&head))
-            {
+            } else if block.log.as_ref() == ledger.id() {
                 report.not_in_log.push(height);
             }
         }

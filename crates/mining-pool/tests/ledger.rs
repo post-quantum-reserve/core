@@ -8,7 +8,7 @@ use core_types::Hash32;
 use devnet::genesis::genesis_block;
 use mining_pool::book::Rules;
 use mining_pool::job::{with_payments, Work};
-use mining_pool::ledger::{Entry, Fault, Ledger};
+use mining_pool::ledger::{Entry, Fault, Ledger, Mark};
 use mining_pool::share::{nonce, share_target, tail, Tail};
 use node::rules::{blake3, sha3};
 use node_rpc::hex::Hex;
@@ -19,13 +19,18 @@ const RULES: Rules = Rules {
     ..Rules::DEFAULT
 };
 
-/// The block of job number `number` on `parent`, and the head of a log that it commits to.
-fn block(number: u8, parent: Hash32, height: u64, head: &Hash32, paid: &[(Hash32, u64)]) -> Work {
+const NO_LOG: Mark = Mark {
+    log: [0; 32],
+    head: [0; 32],
+};
+
+/// The block of job number `number` on `parent`, and what it says of the log.
+fn block(number: u8, parent: Hash32, height: u64, mark: &Mark, paid: &[(Hash32, u64)]) -> Work {
     let mut block = Block::decode(&genesis_block().unwrap()).unwrap();
     block.header.nonce = [0; 32];
     block.header.prev_hash = parent;
     block.header.timestamp = Timestamp::new(u64::from(number)).unwrap();
-    let block = with_payments(block, height, head, paid).unwrap();
+    let block = with_payments(block, height, mark, paid).unwrap();
     Work::of(u32::from(number), height, &block).unwrap()
 }
 
@@ -42,8 +47,8 @@ fn entry(work: Work, shares: usize, paid: &[(u32, u64)]) -> Entry {
 
 /// A right job on the block `parent`. It pays 5 atoms to the first miner and 4 to the second.
 fn job_on(parent: Hash32, ledger: &Ledger, number: u8, shares: usize, height: u64) -> Entry {
-    let head = ledger.head(shares).unwrap_or(&[0; 32]);
-    let work = block(number, parent, height, head, &[(PAYEE, 5), ([2; 32], 4)]);
+    let mark = ledger.mark(shares).unwrap_or(NO_LOG);
+    let work = block(number, parent, height, &mark, &[(PAYEE, 5), ([2; 32], 4)]);
     entry(work, shares, &[(0, 5), (1, 4)])
 }
 
@@ -71,8 +76,11 @@ fn share(number: u8, tail: Tail) -> Entry {
 }
 
 fn name(genesis_id: Hash32, rules: Rules) -> Entry {
-    let genesis_id = Hex(genesis_id);
-    Entry::Pool { genesis_id, rules }
+    Entry::Pool {
+        genesis_id: Hex(genesis_id),
+        rules,
+        random: Hex([5; 16]),
+    }
 }
 
 /// The first line says whose log it is, so an old one cannot be continued with other rules.
@@ -86,6 +94,24 @@ fn the_first_line() {
     ledger.apply(&name([9; 32], RULES)).unwrap();
     assert_eq!(ledger.apply(&name([9; 32], RULES)), Err(Fault::Name));
     ledger.apply(&Entry::Miner(Hex(PAYEE))).unwrap();
+}
+
+/// Two pools with the same rules have logs with different names, so a job is for one of them only.
+#[test]
+fn each_log_has_its_own_name() {
+    let mut other = Ledger::new(&[9; 32], RULES);
+    assert_eq!((other.id(), other.mark(0)), (None, None));
+    let mut first = name([9; 32], RULES);
+    if let Entry::Pool { random, .. } = &mut first {
+        random.0[15] = 6;
+    }
+    other.apply(&first).unwrap();
+    other.apply(&Entry::Miner(Hex(PAYEE))).unwrap();
+    other.apply(&Entry::Miner(Hex([2; 32]))).unwrap();
+    assert_ne!(other.id(), ledger().id());
+    let theirs = other.apply(&job(&ledger(), 0, 0, 1));
+    assert_eq!(theirs, Err(Fault::Payments));
+    other.apply(&job(&other, 0, 0, 1)).unwrap();
 }
 
 fn ledger() -> Ledger {
@@ -131,16 +157,25 @@ fn jobs_and_miners() {
 #[test]
 fn a_job_shows_its_payments() {
     let mut ledger = ledger();
-    let head = *ledger.head(0).unwrap();
+    let mark = ledger.mark(0).unwrap();
+    let other_log = Mark {
+        log: [7; 32],
+        ..mark
+    };
+    let other_head = Mark {
+        head: [7; 32],
+        ..mark
+    };
     let right = [(PAYEE, 5), ([2; 32], 4)];
     let log = [(0, 5), (1, 4)];
     let parent = [6; 32];
-    let good = block(1, parent, 1, &head, &right);
+    let good = block(1, parent, 1, &mark, &right);
 
     // A header that pays the operator, commits to another log, or has another height.
     let mut wrong = vec![
-        entry(block(1, parent, 1, &head, &[([3; 32], 9)]), 0, &log),
-        entry(block(1, parent, 1, &[7; 32], &right), 0, &log),
+        entry(block(1, parent, 1, &mark, &[([3; 32], 9)]), 0, &log),
+        entry(block(1, parent, 1, &other_log, &right), 0, &log),
+        entry(block(1, parent, 1, &other_head, &right), 0, &log),
     ];
     let mut other = entry(good.clone(), 0, &log);
     if let Entry::Job { height, .. } = &mut other {
@@ -160,12 +195,12 @@ fn a_job_shows_its_payments() {
     // Impossible payments, although the header has them.
     let twice = [(PAYEE, 5), (PAYEE, 5)];
     wrong.push(entry(
-        block(1, parent, 1, &head, &twice),
+        block(1, parent, 1, &mark, &twice),
         0,
         &[(0, 5), (0, 5)],
     ));
     let much = [(PAYEE, MAX_SUPPLY_ATOMS), ([2; 32], 1)];
-    let much = block(1, parent, 1, &head, &much);
+    let much = block(1, parent, 1, &mark, &much);
     wrong.push(entry(much, 0, &[(0, MAX_SUPPLY_ATOMS), (1, 1)]));
     wrong.push(entry(good.clone(), 0, &[(0, 5), (1, 0)]));
     wrong.push(entry(good.clone(), 0, &[(0, u64::MAX), (1, 1)]));
