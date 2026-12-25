@@ -278,6 +278,9 @@ struct Peer {
     round: Round,
     /// The last `feefilter` that it got, and when.
     told: Option<(u64, Duration)>,
+    /// For the order in each message. It is the peer's own, so that nothing it sees depends on what
+    /// others were sent.
+    chance: u64,
 }
 
 /// Goes through all that waits, from the newest to the oldest and then from the beginning, one message
@@ -458,6 +461,7 @@ impl Relay {
             announce_at: now + random_delay(&mut self.rng, DELAY_OUTBOUND),
             round: Round::new(now + FIRST_ROUND),
             told: None,
+            chance: self.rng.draw(),
         };
         self.peers.insert(new.id, peer);
     }
@@ -1068,6 +1072,7 @@ impl Relay {
             // A peer asks for the newest message first.
             for wtxids in [again, news] {
                 if !wtxids.is_empty() {
+                    let wtxids = by_chance(wtxids, pool, &mut peer.chance);
                     self.out.push(Action::Send(*id, Message::TxInv(wtxids)));
                 }
             }
@@ -1217,6 +1222,39 @@ impl Round {
         self.before = None;
         in_order(found, pool)
     }
+}
+
+/// In an order by chance, except that parents come before their children. A peer asks for the first
+/// ones first, and may have no budget left for the rest. In the order of the IDs, somebody could sign
+/// until theirs are low, a child would come after everything without a parent, and all peers would
+/// leave out the same ones.
+fn by_chance(mut wtxids: Vec<Hash32>, pool: &Pool, state: &mut u64) -> Vec<Hash32> {
+    // SplitMix64, because a hash for each ID would take 0.1 s for all peers.
+    for last in (1..wtxids.len()).rev() {
+        *state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut mixed = (*state ^ (*state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        mixed ^= mixed >> 31;
+        wtxids.swap(last, (mixed % (last as u64 + 1)) as usize);
+    }
+    let mut left: HashSet<_> = wtxids.iter().copied().collect();
+    let mut found = Vec::with_capacity(wtxids.len());
+    for wtxid in &wtxids {
+        take_family(wtxid, pool, &mut left, &mut found);
+    }
+    found
+}
+
+/// Moves a transaction from `left` to `found`, after those of its parents that are in `left`.
+fn take_family(wtxid: &Hash32, pool: &Pool, left: &mut HashSet<Hash32>, found: &mut Vec<Hash32>) {
+    if !left.remove(wtxid) {
+        return;
+    }
+    let payment = pool.by_wtxid(wtxid).into_iter();
+    for parent in payment.flat_map(|payment| waiting_parents(pool, payment)) {
+        take_family(&parent, pool, left, found);
+    }
+    found.push(*wtxid);
 }
 
 /// Parents first, and then by ID.

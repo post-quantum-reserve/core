@@ -234,14 +234,48 @@ impl Node {
         .collect()
     }
 
-    /// Like [`Node::requests`], for announcements.
+    /// Like [`Node::requests`], for announcements. The order in a message is one of chance, so they
+    /// are sorted here: parents first, and then by ID.
     fn announcements(&mut self) -> Vec<(u64, Vec<Hash32>)> {
+        let mut heard = self.announcements_as_sent();
+        for (_, ids) in &mut heard {
+            self.parents_first(ids);
+            ids.sort_by_key(|id| (self.generation(id), *id));
+        }
+        heard
+    }
+
+    fn announcements_as_sent(&mut self) -> Vec<(u64, Vec<Hash32>)> {
         let out = self.relay.take_out().into_iter();
         out.filter_map(|action| match action {
             Action::Send(peer, Message::TxInv(ids)) => Some((peer.0, ids)),
             _ => None,
         })
         .collect()
+    }
+
+    /// The waiting transactions that this one spends outputs of.
+    fn parents(&self, wtxid: &Hash32) -> Vec<Hash32> {
+        let spends = self.pool.by_wtxid(wtxid).map(|tx| &tx.spends);
+        let coins = spends.into_iter().flatten();
+        let parents = coins.filter_map(|coin| Some(self.pool.get(&coin.txid)?.wtxid));
+        parents.collect()
+    }
+
+    fn generation(&self, wtxid: &Hash32) -> usize {
+        let above = self.parents(wtxid);
+        let above = above.iter().map(|id| 1 + self.generation(id));
+        above.max().unwrap_or(0)
+    }
+
+    /// Nobody can use a child before its parent.
+    fn parents_first(&self, ids: &[Hash32]) {
+        let places: HashMap<_, _> = ids.iter().zip(0..).collect();
+        for id in ids {
+            for parent in self.parents(id) {
+                assert!(places.get(&parent).is_none_or(|place| *place < places[id]));
+            }
+        }
     }
 
     fn filters(&mut self) -> Vec<(u64, u64)> {
@@ -540,6 +574,32 @@ fn the_newest_message_is_asked_for_first() {
     let next = [ids(&newest), ids(&new), ids(&old[17..])].concat();
     assert!(asked.len() > 22, "{}", asked.len());
     assert_eq!(asked[17..], next[..asked.len() - 17]);
+}
+
+/// The newest message is asked for first, so what is new goes out after a round.
+#[test]
+fn new_ones_go_out_after_a_round() {
+    let mut node = Node::new();
+    let peer = node.settled(1);
+    let mut last = Vec::new();
+    let mut both = 0;
+    // Each step has a new payment, so there is always a message with new ones.
+    for n in 0..6_200 {
+        let tx = simple(n);
+        node.own(&tx);
+        last.push(id(&tx));
+        node.pass(1);
+        let heard = node.announcements();
+        let Some((_, newest)) = heard.last() else {
+            continue;
+        };
+        last.sort();
+        assert_eq!(*newest, last);
+        last.clear();
+        both += usize::from(heard.len() == 2);
+        assert!(heard.len() <= 2 && heard.iter().all(|(to, _)| *to == peer.0));
+    }
+    assert_eq!(both, 1);
 }
 
 /// 1,000 that this node does not want must not keep out the next one (C15).
@@ -1284,12 +1344,30 @@ fn the_order_of_announcements_does_not_show_that_of_arrival() {
         node.inbound(2);
         came.into_iter().for_each(|tx| node.own(tx));
         node.pass(600);
-        node.announcements().into_iter().map(|(_, ids)| ids)
+        let heard = node.announcements_as_sent();
+        heard.iter().for_each(|(_, ids)| node.parents_first(ids));
+        heard.into_iter().map(|(_, ids)| ids)
     };
     let generations = [&parents[..], &children, &grandchildren];
-    let expected = generations.map(sorted).concat();
     let in_order: Vec<_> = heard(generations.into_iter().flatten().collect()).collect();
-    assert_eq!(in_order, [expected.clone(), expected]);
+    // A peer may have no budget left for the last ones. They must not be the same ones for every peer,
+    // and neither those with the highest IDs nor all that have a parent.
+    let [first, second] = &in_order[..] else {
+        panic!("{} messages", in_order.len());
+    };
+    assert_ne!(first, second);
+    let by_generation = generations.map(sorted).concat();
+    let mut youngest_go_early = 0;
+    for ids in [first, second] {
+        assert_eq!(
+            ids.iter().collect::<BTreeSet<_>>(),
+            by_generation.iter().collect()
+        );
+        let early = ids[..34].iter().collect::<BTreeSet<_>>();
+        let youngest = &by_generation[59..];
+        youngest_go_early += youngest.iter().filter(|id| early.contains(id)).count();
+    }
+    assert!(youngest_go_early > 0);
     let backwards = generations.into_iter().flat_map(|txs| txs.iter().rev());
     let backwards: Vec<_> = heard(backwards.collect()).collect();
     assert_eq!(backwards, in_order);
@@ -1337,6 +1415,11 @@ fn nothing_passes_to_or_from_a_temporary_peer() {
     node.pass(1_000);
     let mut heard = node.relay.take_out();
     heard.retain(|action| !matches!(action, Action::Send(PeerId(2), _)));
+    for action in &mut heard {
+        if let Action::Send(_, Message::TxInv(ids)) = action {
+            ids.sort();
+        }
+    }
     let filter = |id| Action::Send(PeerId(id), Message::FeeFilter(1_000));
     // It hears of the new one, and then of all that waits.
     let offer = |wtxids| Action::Send(temporary, Message::TxInv(wtxids));
@@ -1607,6 +1690,7 @@ fn messages_that_were_not_sent_keep_their_order() {
         }
     }
     // The first message is full, and the child comes after it.
+    sent[..MAX_TXINV_IDS].sort();
     assert_eq!(sent[..MAX_TXINV_IDS], sorted(&own[..MAX_TXINV_IDS]));
     assert_eq!(sent[MAX_TXINV_IDS..], ids(&own[MAX_TXINV_IDS..]));
 }
