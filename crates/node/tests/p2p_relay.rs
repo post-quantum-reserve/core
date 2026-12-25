@@ -1373,6 +1373,57 @@ fn the_order_of_announcements_does_not_show_that_of_arrival() {
     assert_eq!(backwards, in_order);
 }
 
+/// Peers of both kinds, with new payments and in a round. If two messages with the same payments had
+/// the same order, both could end with the same ones that nobody has a budget for.
+#[test]
+fn every_message_has_an_order_of_its_own() {
+    let mut node = Node::new();
+    (1..=2).for_each(|n| _ = node.outbound(n));
+    (3..=4).for_each(|n| _ = node.inbound(n));
+    node.pass(300);
+    txs(0..60).iter().for_each(|tx| node.own(tx));
+    let mut orders = BTreeSet::from([sorted(&txs(0..60))]);
+    // New ones first, and then twice in a round.
+    for _ in 0..3 {
+        node.pass(6_500);
+        for (_, ids) in node.announcements_as_sent() {
+            assert_eq!(ids.len(), 60);
+            assert!(orders.insert(ids));
+        }
+    }
+    assert!(orders.len() > 12, "{} messages", orders.len() - 1);
+}
+
+/// Somebody who sends rows of payments that spend each other must not get ahead of single ones, or
+/// the budget (C21) is used up before the single ones.
+#[test]
+fn rows_do_not_get_ahead() {
+    let mut node = Node::new();
+    (0..50).for_each(|n| _ = node.outbound(n));
+    node.pass(300);
+    let singles = txs(1_000..1_040);
+    for n in 0..40 {
+        let mut tx = simple(n);
+        for _ in 0..8 {
+            node.own(&tx);
+            tx = child_of(&tx, FEE);
+        }
+    }
+    singles.iter().for_each(|tx| node.own(tx));
+    node.pass(300);
+    let single = ids(&singles);
+    let heard = node.announcements_as_sent();
+    assert_eq!(heard.len(), 50);
+    let mut ahead = 0;
+    for (_, ids) in &heard {
+        node.parents_first(ids);
+        let first = ids[..180].iter().filter(|id| single.contains(id));
+        ahead += first.count();
+    }
+    // Half of them if all had the same chance.
+    assert!(ahead >= 1_000, "{ahead} of 2,000 singles in the first half");
+}
+
 /// The others must not notice a temporary peer (`docs/p2p-wire.md` §10.1). Once it is a full one, it
 /// is asked for what it has announced before.
 #[test]
