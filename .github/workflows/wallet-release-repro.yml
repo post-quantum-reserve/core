@@ -1,0 +1,96 @@
+name: Wallet release binary
+
+# Builds the pqr-wallet release binary on two machines and fails unless both
+# are the same byte for byte. The second machine has a different OS image,
+# checkout path, home directory, Cargo home, time zone, locale and umask. Both
+# use the Rust version pinned in scripts/repro_build.sh, so a match says
+# nothing about the compiler. Each job also builds twice from copies at
+# different paths. The build logic lives in scripts/repro_build.sh, outside
+# this G1-locked file. A first step toward reproducible releases (#99, #71);
+# the node gets the same job once crates/node has a binary.
+
+on:
+  pull_request:
+    paths:
+      - 'crates/**'
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+      - '.cargo/**'
+      - 'rust-toolchain.toml'
+      - 'scripts/repro_build.sh'
+      - '.github/workflows/wallet-release-repro.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wallet-release-repro-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  first:
+    name: Build the wallet binary
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      sha256: ${{ steps.build.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Build twice and record the digest
+        id: build
+        run: |
+          set -euo pipefail
+          scripts/repro_build.sh wallet pqr-wallet | tee "$RUNNER_TEMP/out.txt"
+          echo "sha256=$(sed -n 's/^build a: *//p' "$RUNNER_TEMP/out.txt")" >> "$GITHUB_OUTPUT"
+
+  second:
+    name: Build it again on another system
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    outputs:
+      sha256: ${{ steps.build.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          path: somewhere/else/pqr-rebuild
+
+      - name: Build twice and record the digest
+        id: build
+        working-directory: somewhere/else/pqr-rebuild
+        env:
+          TZ: Pacific/Kiritimati
+          LC_ALL: C
+        run: |
+          set -euo pipefail
+          umask 077
+          # Fresh caches in another place; rustup keeps its own home.
+          export RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
+          export HOME="$RUNNER_TEMP/other-home"
+          export CARGO_HOME="$HOME/cargo"
+          mkdir -p "$CARGO_HOME"
+          scripts/repro_build.sh wallet pqr-wallet | tee "$RUNNER_TEMP/out.txt"
+          echo "sha256=$(sed -n 's/^build a: *//p' "$RUNNER_TEMP/out.txt")" >> "$GITHUB_OUTPUT"
+
+  compare:
+    name: Both wallet binaries are identical
+    needs: [first, second]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Compare
+        env:
+          FIRST: ${{ needs.first.outputs.sha256 }}
+          SECOND: ${{ needs.second.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$FIRST" =~ ^[0-9a-f]{64}$ && "$SECOND" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::A build handed over no digest."; exit 1; }
+          if [ "$FIRST" != "$SECOND" ]; then
+            echo "::error::The two wallet binaries differ: $FIRST and $SECOND."
+            exit 1
+          fi
+          echo "Two separate machines gave the same pqr-wallet binary: sha256 $FIRST" | tee "$GITHUB_STEP_SUMMARY"
