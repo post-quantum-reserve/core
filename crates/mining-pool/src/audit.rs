@@ -61,6 +61,9 @@ pub fn copy_log(pool: SocketAddr, most: usize, within: Duration) -> Result<Strin
 #[derive(Debug, Default)]
 pub struct Report {
     pub shares: usize,
+    /// The work of all shares, 2^32 for each block's worth. So many blocks should have been found, by
+    /// chance some more or fewer. A pool that hides solved shares has fewer.
+    pub units: u128,
     /// Shares on parents that are not in the auditor's chain. Their difficulty can only be
     /// compared with the chain's at about the same height, and which blocks were to be settled
     /// there is not known.
@@ -247,6 +250,7 @@ pub fn audit(
     let book = ledger.book();
     report.heads = ledger.heads().to_vec();
     report.shares = book.shares();
+    report.units = book.units();
     report.log_height = ledger.jobs().last().map_or(0, |job| job.height);
     report.chain_height = chain.height;
     report.blocks_found = book.found().len();

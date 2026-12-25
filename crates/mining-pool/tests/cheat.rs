@@ -65,6 +65,9 @@ struct Policy {
     free: u64,
     /// Milliseconds before a miner's block is sent.
     delay: u64,
+    /// A share that solves a block is refused once there is a newer block, and nobody gets its block.
+    /// Unlike with `hide`, the log does not show that it was found.
+    bury: u64,
 }
 
 /// Lines that are kept free at the start of the log, with jobs for nobody.
@@ -406,6 +409,23 @@ impl Operator {
         good.then_some(()).ok_or_else(refused)
     }
 
+    /// Refuses the share as soon as there is a newer block. The operator goes on with its own work
+    /// outside the pool in the meantime, so there soon is one.
+    fn wait_for_block(&self, parent: &Hash32) -> Result<(), RpcError> {
+        let works = self.policy.work > 0 && self.policy.outside == 100;
+        for n in 1..=if works { 2_000 } else { 30 } {
+            if tip(self.node) != *parent {
+                return Err(refused());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+            if works && n % 10 == 0 {
+                let now = template(self.node);
+                self.work_itself(&mut self.state.lock().unwrap(), &now);
+            }
+        }
+        Ok(())
+    }
+
     fn submit(&self, params: &Value) -> Result<Value, RpcError> {
         let job = u32::try_from(params["job"].as_u64().unwrap()).unwrap();
         let hash = |name: &str| serde_json::from_value::<Hex<Hash32>>(params[name].clone());
@@ -426,6 +446,11 @@ impl Operator {
         };
         block.header.nonce = nonce;
         let is_block = solved(&block);
+        if is_block && self.state.lock().unwrap().random.chance(self.policy.bury) {
+            self.wait_for_block(&block.header.prev_hash)?;
+            self.accept(job, payee, tail)?;
+            return Ok(json!({ "shares": 1, "block": "active" }));
+        }
         if is_block && steal {
             if send(self.node, &block) != "active" {
                 return Err(refused());
@@ -503,6 +528,8 @@ struct Outcome {
     paying: usize,
     blocks: usize,
     late: usize,
+    /// What the audit says of the blocks that the pool found.
+    found: String,
 }
 
 fn run(name: &str, policy: Policy, seed: u64, miners: u8, count: usize) -> Outcome {
@@ -538,6 +565,10 @@ fn run(name: &str, policy: Policy, seed: u64, miners: u8, count: usize) -> Outco
         fault = fault.or(Some(String::from_utf8(audit.stderr).unwrap()));
     }
 
+    let said = String::from_utf8(audit.stdout).unwrap();
+    let found = said.lines().find(|line| line.contains("blocks found"));
+    let found = found.unwrap_or_default().to_owned();
+
     let mut coins: BTreeMap<Hash32, u64> = BTreeMap::new();
     let (mut blocks, mut paying) = (0, 0);
     loop {
@@ -566,6 +597,7 @@ fn run(name: &str, policy: Policy, seed: u64, miners: u8, count: usize) -> Outco
         paying,
         blocks,
         late,
+        found,
     }
 }
 
@@ -585,6 +617,7 @@ fn random_policy(random: &mut Random) -> Policy {
         insert: chance(),
         free: chance(),
         delay: chance() / 5,
+        bury: chance(),
     }
 }
 
@@ -609,6 +642,7 @@ fn without_work_there_is_nothing_to_gain() {
         },
         Policy { free: 100, ..none },
         Policy { delay: 20, ..none },
+        Policy { bury: 100, ..none },
     ];
     for seed in 0..setting("RUNS", 24) {
         let mut policy = random_policy(&mut random);
@@ -654,6 +688,11 @@ fn what_an_operator_gains() {
         ("outside", one(|p| p.outside = 100)),
         ("outside+hide", one(|p| (p.outside, p.hide) = (100, 100))),
         ("outside+below", one(|p| (p.outside, p.below) = (100, 100))),
+        // The operator also works while an answer waits, so this is a quarter of all work again.
+        (
+            "outside+bury",
+            one(|p| (p.work, p.outside, p.bury) = (2, 100, 100)),
+        ),
         ("outside+late", one(|p| (p.outside, p.late) = (100, 100))),
         ("late", one(|p| p.late = 100)),
         ("late+last", one(|p| (p.late, p.last) = (100, 100))),
@@ -685,6 +724,7 @@ fn what_an_operator_gains() {
             late / 100.0,
             blocks / 100.0
         );
+        println!("  {}", ends[0].found);
     }
     // Random mixes: those that nobody noticed, by how much more they got than their work.
     if only.is_some() {

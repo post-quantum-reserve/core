@@ -102,6 +102,14 @@ impl Book {
         self.shares.len()
     }
 
+    /// All work, 2^32 for each block's worth.
+    pub fn units(&self) -> u128 {
+        self.shares
+            .iter()
+            .map(|(_, units)| u128::from(*units))
+            .sum()
+    }
+
     pub fn found(&self) -> &[Found] {
         &self.found
     }

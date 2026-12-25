@@ -5,6 +5,7 @@ use mining_pool::audit::{audit, chain_height, copy_log, Seen, MOST_LOG_BYTES, MO
 use mining_pool::book::Rules;
 use mining_pool::miner::Miner;
 use mining_pool::pool::{AccountInfo, Pool, PoolInfo};
+use mining_pool::share::BLOCK_UNITS;
 use node_rpc::client::call;
 use node_rpc::hex::Hex;
 use node_rpc::server::Server;
@@ -174,7 +175,8 @@ fn mine(to: &str, count: u16, port: u16, node: u16) -> Result<()> {
     }
     println!(
         "Found {shares} share(s), {blocks} of them blocks.\n\
-         {late} more came too late, says the pool. It does not pay for them."
+         {late} more came too late, says the pool, {} of them blocks. It does not pay for them.",
+        solved.len()
     );
     let copy = Copied::get(port, node)?;
     miner.check_log(&copy.log)?;
@@ -263,13 +265,15 @@ fn judge(copy: &Copied, port: u16, node: u16) -> Result<()> {
     let info: PoolInfo = call(local(port), "getpoolinfo", json!({}))?;
     let report = audit(info.rules, &copy.log, local(node), copy.height)?;
     println!(
-        "Rules: {:?}\n{} shares, {} of them on blocks outside the chain.\n{} blocks found, {} in the chain.\n\
+        "Rules: {:?}\n{} shares, {} of them on blocks outside the chain.\n\
+         {} blocks found, {} in the chain. The shares are worth {:.1} blocks.\n\
          The last job is for block {}, and the chain has {}.",
         info.rules,
         report.shares,
         report.shares_off_chain,
         report.blocks_found,
         report.blocks_active,
+        report.units as f64 / BLOCK_UNITS as f64,
         report.log_height,
         report.chain_height
     );

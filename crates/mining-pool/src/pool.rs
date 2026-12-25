@@ -23,7 +23,7 @@ use std::sync::{Mutex, MutexGuard};
 /// The name of the log in the pool's directory.
 pub const LOG_NAME: &str = "pool-log.jsonl";
 
-/// A block this deep below the tip is taken to stay in the chain until the pool starts again.
+/// A block this deep below the last job is taken to stay as it is until the pool starts again.
 const SETTLED_DEPTH: u64 = 100;
 
 /// Bytes of the log in one answer.
@@ -240,6 +240,17 @@ impl State {
         }
         let number = self.ledger.number(payee);
         number.ok_or(PoolError::Other("the new miner is missing"))
+    }
+
+    /// Blocks below this height are as the last job found them. Counted from that job and not from
+    /// the tip, because the chain can be much higher after the pool or its node stood still. After a
+    /// start, nothing was compared yet.
+    fn settled_below(&self, template: &Template) -> u64 {
+        if self.compared.is_empty() {
+            return 0;
+        }
+        let last = self.ledger.jobs().last().map_or(0, |job| job.height);
+        last.min(template.height).saturating_sub(SETTLED_DEPTH)
     }
 
     /// The template's block, with its reward split by all the work so far. `active` says which of
@@ -482,7 +493,7 @@ impl Pool {
             if state.parent == template.parent.0 {
                 return Ok(compared);
             }
-            let lowest = template.height.saturating_sub(SETTLED_DEPTH);
+            let lowest = state.settled_below(template);
             state.compared.retain(|(height, _)| *height >= lowest);
             let heights = state.ledger.jobs().iter().map(|job| job.height);
             heights
@@ -516,15 +527,16 @@ impl Pool {
 
     /// Asks the node which of the found blocks are in the active chain.
     fn active_blocks(&self, template: &Template) -> Result<Vec<bool>, PoolError> {
-        let (parent, known, found) = {
+        let (parent, lowest, known, found) = {
             let state = self.state()?;
+            let lowest = state.settled_below(template);
             let found = state.ledger.book().found();
             let found: Vec<_> = found.iter().map(|f| (f.id, f.height)).collect();
-            (state.parent, state.active.clone(), found)
+            (state.parent, lowest, state.active.clone(), found)
         };
         let mut active = Vec::new();
         for (at, (id, height)) in found.into_iter().enumerate() {
-            let settled = parent == template.parent.0 || height + SETTLED_DEPTH < template.height;
+            let settled = parent == template.parent.0 || height < lowest;
             active.push(match known.get(at) {
                 Some(known) if settled => *known,
                 _ => {

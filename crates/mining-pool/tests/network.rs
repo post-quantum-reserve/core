@@ -165,9 +165,15 @@ fn miners_are_paid_by_the_blocks() {
     let open: Vec<_> = open.filter(|(_, atoms)| *atoms != 0).collect();
     assert!(!open.is_empty());
     assert_eq!(report.balances, open);
+    // The first byte of a share says how often a block's worth is halved.
+    let log = net.log();
+    let worth = log.lines().map(|line| match parse(line).unwrap() {
+        Entry::Share(_, _, tail) => 1.0 / f64::from(1 << tail.0[0]),
+        _ => 0.0,
+    });
+    assert_eq!(report.units as f64 / 4_294_967_296.0, worth.sum::<f64>());
 
     // A line that was being written when the computer stopped does not matter.
-    let log = net.log();
     let Network {
         node, pool, place, ..
     } = net;
@@ -1191,6 +1197,49 @@ fn a_block_that_wins_late_counts() {
     let report = net.audit();
     assert_eq!(report.faults, [""; 0]);
     assert_eq!((report.blocks_found, report.blocks_active), (9, 9));
+}
+
+/// A pool stands still, or is down, while the chain grows by more blocks than it looks back. Its last
+/// block has lost by then, and a block that a miner sent itself has joined.
+#[test]
+fn a_pool_can_stand_still() {
+    for restart in [false, true] {
+        let mut net = network(&format!("still-{restart}"));
+        let mut miners: Vec<_> = (1..=5).map(|i| net.miner([i; 32], i % 4)).collect();
+        net.mine(&mut miners, 5);
+        let work = miners[0].work().unwrap();
+        let whole: Value = call(net.at, "getworkblock", json!({ "job": work.job })).unwrap();
+        let mut bytes = decode(&whole).encode();
+        assert!(solve(&mut bytes, &work.check().unwrap().target, 100_000));
+        net.mine(&mut miners, 1);
+
+        let other = start_node(&net.place.0.join("other"));
+        let mut blocks: Vec<Block> = (1..=5).map(|height| net.block(height)).collect();
+        blocks.push(Block::decode(&bytes).unwrap());
+        for at in 0..110 {
+            if at == blocks.len() {
+                blocks.push(mine_alone(other));
+            }
+            let params = json!({ "block": Hex(blocks[at].encode()) });
+            for node in [other, net.node] {
+                let _: Value = call(node, "submitblock", params.clone()).unwrap();
+            }
+        }
+        assert_eq!(net.height(), 110);
+        if restart {
+            let copy = net.place.0.join("copy");
+            std::fs::create_dir(&copy).unwrap();
+            std::fs::write(copy.join(LOG_NAME), net.log()).unwrap();
+            net.pool = Arc::new(Pool::open(&copy, net.node, RULES).unwrap());
+            net.at = serve(net.pool.clone());
+            miners.iter_mut().for_each(|miner| miner.pool = net.at);
+        }
+        net.pool.refresh().unwrap();
+        net.mine(&mut miners, 2);
+        let report = net.audit();
+        assert_eq!(report.faults, [""; 0]);
+        assert_eq!((report.blocks_found, report.blocks_active), (9, 8));
+    }
 }
 
 /// An operator does real work in its own pool, and gives each miner a pool that goes on from a copy
