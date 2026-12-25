@@ -177,6 +177,10 @@ fn real_signatures_spend_the_coins_of_a_coinbase() {
     // The coins of block 1 are too young for block 720.
     assert_eq!(store.height(), 719);
     assert_eq!(store.next_block().unwrap().add(&good).unwrap(), None);
+    assert_eq!(
+        store.next_block().unwrap().add_unsigned(&good).unwrap(),
+        None
+    );
     let block = mine(&store, vec![coinbase(720, vec![]), good.clone()]);
     assert_eq!(store.add_block(&block).unwrap(), Added::Invalid);
     let block = mine(&store, txs);
@@ -188,22 +192,27 @@ fn real_signatures_spend_the_coins_of_a_coinbase() {
         witness[input].signature[7855] ^= 1;
         Transaction::new(good.base().clone(), BoundedVec::new(witness).unwrap()).unwrap()
     };
+    // Only the last one is wrong in more than a signature, so `add_unsigned` refuses it too.
+    let swapped = signed(genesis_id, [&keys[1], &keys[0]]);
     let wrong = [
-        ("first signature", forged(0)),
-        ("second signature", forged(1)),
-        ("another network", signed([9; 32], [&keys[0], &keys[1]])),
+        ("first signature", forged(0), Some(110)),
+        ("second signature", forged(1), Some(110)),
         (
-            "each other's keys",
-            signed(genesis_id, [&keys[1], &keys[0]]),
+            "another network",
+            signed([9; 32], [&keys[0], &keys[1]]),
+            Some(110),
         ),
+        ("each other's keys", swapped, None),
     ];
-    for (what, tx) in wrong {
-        assert_eq!(
-            store.next_block().unwrap().add(&tx).unwrap(),
-            None,
-            "{what}"
-        );
+    for (what, tx, again) in wrong {
+        let mut next = store.next_block().unwrap();
+        assert_eq!(next.add(&tx).unwrap(), None, "{what}");
+        assert_eq!(next.add_unsigned(&tx).unwrap(), again, "{what}");
+        // Its coins are spent now.
+        assert_eq!(next.add_unsigned(&good).unwrap(), again.xor(Some(110)));
+        // What a block says about it is another matter.
         let block = mine(&store, vec![coinbase(721, vec![]), tx]);
+        assert!(!store.check_template(&block).unwrap(), "{what}");
         assert_eq!(store.add_block(&block).unwrap(), Added::Invalid, "{what}");
     }
 

@@ -12,8 +12,10 @@ use crate::chain::Coins;
 use crate::error::StoreError;
 use crate::index::OutPoint;
 use crate::rules::{sha3, signature_valid, SpendRules};
+use core_types::chain_rules;
 use core_types::codec::{self, Reader, SchemeId, Spendable, Transaction, Wire, SIGNATURE_BYTES};
-use core_types::spend::{self, apply_spend, connect_block, Env, Failure, UtxoEntry};
+use core_types::spend::{self, apply_spend, Env, Failure, UtxoEntry};
+use core_types::weight::ExtraSigWeight;
 use core_types::Hash32;
 
 /// Checks a signature of a 32-byte message with an empty context.
@@ -68,15 +70,28 @@ impl SpendRules for Spending {
         verdict(apply_spend(&self.env(genesis_id), height, coins, tx))
     }
 
+    fn spend_unsigned(
+        &self,
+        genesis_id: &Hash32,
+        height: u64,
+        tx: &Transaction,
+        coins: &mut Coins<'_>,
+    ) -> Result<Option<u64>, StoreError> {
+        let any_signature = Spending {
+            verify: |_, _, _, _| true,
+        };
+        any_signature.spend(genesis_id, height, tx, coins)
+    }
+
     fn connect(
         &self,
         genesis_id: &Hash32,
         height: u64,
-        txs: &[Transaction],
+        block: &[u8],
         coins: &mut Coins<'_>,
     ) -> Result<bool, StoreError> {
-        let answer = connect_block(&self.env(genesis_id), height, coins, txs);
-        Ok(verdict(answer)?.is_some())
+        let extra = ExtraSigWeight::TESTNET_V0;
+        chain_rules::connect(&self.env(genesis_id), &extra, height, coins, block)
     }
 }
 

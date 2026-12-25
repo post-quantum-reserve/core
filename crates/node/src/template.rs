@@ -25,6 +25,17 @@ pub trait TemplateRules: ChainRules {
         tx: &Transaction,
         coins: &mut Coins<'_>,
     ) -> Result<Option<u64>, StoreError>;
+
+    /// Like [`spend`](TemplateRules::spend), but may leave out the check of the signatures. See
+    /// [`NextBlock::add_unsigned`].
+    fn spend_unsigned(
+        &self,
+        height: u64,
+        tx: &Transaction,
+        coins: &mut Coins<'_>,
+    ) -> Result<Option<u64>, StoreError> {
+        self.spend(height, tx, coins)
+    }
 }
 
 /// The block after the active tip, while its transactions are being chosen.
@@ -43,8 +54,32 @@ impl NextBlock<'_> {
     /// The limits of the whole block, such as its weight, are not checked here but by
     /// [`ChainStore::check_template`].
     pub fn add(&mut self, tx: &Transaction) -> Result<Option<u64>, StoreError> {
+        self.ask(|rules, height, coins| rules.spend(height, tx, coins))
+    }
+
+    /// Like [`add`](NextBlock::add), but does not check the signatures. Nothing may be kept or put
+    /// into a block on this answer alone: `add` must also have accepted the transaction, with the
+    /// same witnesses, on any tip. A signature that was valid once stays valid, because its message
+    /// depends only on the network, the transaction and the outputs that it spends, and the IDs of
+    /// those outputs fix them.
+    ///
+    /// [`ChainStore::check_template`] and [`ChainStore::add_block`] still check every signature.
+    pub fn add_unsigned(&mut self, tx: &Transaction) -> Result<Option<u64>, StoreError> {
+        self.ask(|rules, height, coins| rules.spend_unsigned(height, tx, coins))
+    }
+
+    /// Asks for the fee of a transaction, and keeps its changes if it has one.
+    fn ask(
+        &mut self,
+        question: impl FnOnce(
+            &dyn TemplateRules,
+            u64,
+            &mut Coins<'_>,
+        ) -> Result<Option<u64>, StoreError>,
+    ) -> Result<Option<u64>, StoreError> {
+        let (rules, height) = (self.rules, self.height);
         let (fee, changes, _) = Coins::ask(self.index, &self.coins, |coins| {
-            self.rules.spend(self.height, tx, coins)
+            question(rules, height, coins)
         })?;
         if fee.is_some() {
             self.coins.extend(changes);
