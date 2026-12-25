@@ -219,7 +219,9 @@ def checkNames (env : Environment) : List String := Id.run do
   let lasts : NameSet := (others ++ rust.toArray.filter (rust.contains ·.getPrefix)).foldl (init := {})
     fun s n => s.insert (n.replacePrefix n.getPrefix .anonymous)
   let first (n : Name) : Name := n.components.headD .anonymous
-  let firsts : NameSet := meant.foldl (init := {}) fun s n => s.insert (first n)
+  -- In Lean, any name can start with `_root_`. A Rust module `_root_` with a module `core_types` in it makes
+  -- such names inside `core_types`, and a variable `_root_` would come first there.
+  let firsts : NameSet := meant.foldl (init := .insert {} `_root_) fun s n => s.insert (first n)
   let short (n : Name) : Name := n.replacePrefix `core_types .anonymous
   let mut errors : List String := []
   -- If one of these is missing, this function does not see what Lean sees.

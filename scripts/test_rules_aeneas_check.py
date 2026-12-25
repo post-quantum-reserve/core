@@ -264,6 +264,7 @@ def emission.C := emission.B
 def costs.pay : Result Std.U64 := Result.ok 0#u64
 def emission.k (costs : emission.C) : Result Std.U64 := costs.pay
 def tips._redArg : Result Std.U64 := Result.ok 0#u64
+def emission.l (_root_ : Std.U64) : Std.U64 := _root_
 def emission.Q : emission.C := { atoms := 1#u64 }
 def emission.Q.atoms : Std.U64 := 0#u64
 def emission.P : emission.B := { atoms := 1#u64 }
@@ -288,6 +289,7 @@ the variable merkle of core_types.emission.h hides merkle.root
 the variable fees of core_types.emission.i hides fees.add
 the variable costs of core_types.emission.k hides costs.pay
 RulesAeneas.First hides core_types.tips._redArg
+the variable _root_ of core_types.emission.l hides _root_
 core_types.emission.Q.atoms hides the field emission.Q.atoms
 core_types.emission.P.atoms hides the field emission.P.atoms
 core_types.emission.emission.P.atoms hides emission.P.atoms
