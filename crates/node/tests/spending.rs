@@ -14,6 +14,7 @@ use node::error::StoreError;
 use node::index::{OutPoint, UtxoIndex};
 use node::rules::{blake3, sha3, Rules};
 use node::spending::Spending;
+use std::collections::BTreeMap;
 
 /// The easiest target, which about every 16th nonce meets.
 const N_BITS: u32 = 0x2010_0000;
@@ -117,12 +118,12 @@ fn mine(store: &Store, txs: Vec<Transaction>) -> Vec<u8> {
 fn real_signatures_spend_the_coins_of_a_coinbase() {
     let (mut store, genesis_id) = open();
     let keys = Key::pair();
-    let first = coinbase(
-        1,
-        vec![pay(1000, keys[0].digest()), pay(500, keys[1].digest())],
-    );
+    // As many outputs as a transaction can have. The payment takes the last two.
+    let mut outputs: Vec<_> = (1..=1022).map(|atoms| pay(atoms, [0xee; 32])).collect();
+    outputs.extend([pay(1000, keys[0].digest()), pay(500, keys[1].digest())]);
+    let first = coinbase(1, outputs);
     let first_id = txid(&sha3, first.base());
-    let mut txs = vec![first];
+    let mut txs = vec![first.clone()];
     for height in 1..720 {
         let block = mine(&store, txs);
         assert_eq!(store.add_block(&block).unwrap(), Added::Active);
@@ -130,7 +131,7 @@ fn real_signatures_spend_the_coins_of_a_coinbase() {
     }
 
     // Takes both coins, pays 1,300 atoms, burns 90 and leaves a fee of 110.
-    let inputs = [0, 1].map(|vout| TxIn {
+    let inputs = [1022, 1023].map(|vout| TxIn {
         prevout: codec::OutPoint {
             txid: first_id,
             vout,
@@ -181,12 +182,15 @@ fn real_signatures_spend_the_coins_of_a_coinbase() {
     let block = mine(&store, txs);
     assert_eq!(store.add_block(&block).unwrap(), Added::Active);
 
-    // One wrong bit in the second signature.
-    let mut witness = good.witness().as_slice().to_vec();
-    witness[1].signature[7855] ^= 1;
-    let forged = Transaction::new(good.base().clone(), BoundedVec::new(witness).unwrap()).unwrap();
+    // One wrong bit in a signature.
+    let forged = |input: usize| {
+        let mut witness = good.witness().as_slice().to_vec();
+        witness[input].signature[7855] ^= 1;
+        Transaction::new(good.base().clone(), BoundedVec::new(witness).unwrap()).unwrap()
+    };
     let wrong = [
-        ("forged", forged),
+        ("first signature", forged(0)),
+        ("second signature", forged(1)),
         ("another network", signed([9; 32], [&keys[0], &keys[1]])),
         (
             "each other's keys",
@@ -223,15 +227,18 @@ fn real_signatures_spend_the_coins_of_a_coinbase() {
     assert_eq!(store.add_block(&block).unwrap(), Added::Active);
 
     // The burn takes a number but makes no coin.
-    let coin = |tx: &Transaction, vout, atoms: u64, to: u8, is_coinbase| {
+    let coin = |tx: &Transaction, height: u64, vout, atoms: u64, to: u8, is_coinbase| {
         let txid = txid(&sha3, tx.base());
-        let height = 721u64.to_le_bytes();
+        let height = height.to_le_bytes();
         let coin = [&atoms.to_le_bytes()[..], &[to; 32], &height, &[is_coinbase]].concat();
         (OutPoint { txid, vout }, coin)
     };
-    let expected = [
-        coin(&good, 1, 1300, 0xab, 0),
-        coin(&miner, 0, most, 0xcd, 1),
-    ];
-    assert_eq!(store.index().contents().unwrap().coins, expected.into());
+    let mut expected: BTreeMap<_, _> = (0..1022)
+        .map(|vout| coin(&first, 1, vout, u64::from(vout) + 1, 0xee, 1))
+        .collect();
+    expected.extend([
+        coin(&good, 721, 1, 1300, 0xab, 0),
+        coin(&miner, 721, 0, most, 0xcd, 1),
+    ]);
+    assert_eq!(store.index().contents().unwrap().coins, expected);
 }
