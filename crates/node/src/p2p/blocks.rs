@@ -13,14 +13,14 @@ use super::frame::deadline;
 use super::headers::{HeaderRules, Missing};
 use super::message::{GetBlock, Message, FULL_HISTORY};
 use super::peers::PeerId;
-use super::session::MAX_BLOCKS_ASKED;
+use super::session::{MAX_BLOCKS_ASKED, PUSH_GRACE};
 use super::storage::Body;
 use super::sync::{HeaderSync, Supplier};
 use crate::archive::MAX_BLOCK_BYTES;
 use crate::chain::Added;
 use core_types::Hash32;
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -60,6 +60,12 @@ pub const PAUSE: Duration = Duration::from_secs(10);
 /// How many blocks before the height of its `hello` a peer may lack although it promised to have
 /// every one. It may have changed to another branch since.
 const RECENT: u64 = 10;
+/// Peers selected to push compact blocks (G10). At least one of them is outbound.
+pub const MAX_PUSHERS: usize = 3;
+/// How long a peer is not selected after a push of it was of no use.
+pub const NO_PUSH_FOR: Duration = Duration::from_secs(600);
+/// Blocks remembered as pushed, for each peer.
+const PUSHES_KEPT: usize = 10;
 /// How long the node tries to ask fewer peers before it compares the speeds, and how long it does not
 /// try again if the peers were the slow part.
 const TRY_FOR: Duration = Duration::from_secs(60);
@@ -108,6 +114,8 @@ struct Owed {
     since: Duration,
     /// Somebody else has delivered it, so it does not count in G6 any more.
     arrived: bool,
+    /// Whether the peer pushed it.
+    is_push: bool,
 }
 
 struct Peer {
@@ -119,8 +127,9 @@ struct Peer {
     owes: Vec<Owed>,
     /// It did not have the block at this height, and until when that counts.
     lacks: Option<(u64, Duration)>,
-    /// A block that it has sent, while the caller checks it and puts it on disk.
-    checking: Option<Hash32>,
+    /// Blocks that it has sent, while the caller checks them and puts them on disk. A compact one can
+    /// be among them while the next full one comes.
+    checking: Vec<Hash32>,
     /// It held up the sync, so it gets nothing new until it has delivered all it owes.
     one_at_a_time: bool,
     /// It let a new block wait. It is asked last until it delivers one.
@@ -133,6 +142,12 @@ struct Peer {
     took: Option<Duration>,
     /// The node is about to disconnect it.
     is_leaving: bool,
+    /// The last blocks it pushed, from the oldest.
+    pushed: VecDeque<Hash32>,
+    /// Until when it is not selected to push blocks.
+    no_push_until: Duration,
+    /// Until when it is asked for full blocks only, because a push may still arrive.
+    full_until: Duration,
 }
 
 impl Peer {
@@ -157,6 +172,9 @@ struct Stall {
 struct Waiting {
     body: Body,
     from: PeerId,
+    /// Whether the peer pushed it. It may do so before it has checked the block (§8.1), so it is not
+    /// to blame if the block is invalid.
+    is_push: bool,
 }
 
 /// One chain with missing blocks, and how many of them each peer has.
@@ -276,6 +294,12 @@ pub struct BlockSync {
     paused_until: Duration,
     /// Which peer is asked first.
     turn: usize,
+    /// Whether to ask for new blocks in compact form.
+    uses_compact: bool,
+    /// Who shall push compact blocks, from the one that last delivered a new block.
+    selected: Vec<PeerId>,
+    /// Who was told so.
+    told: BTreeSet<PeerId>,
     out: Vec<Action>,
 }
 
@@ -296,8 +320,16 @@ impl BlockSync {
             keep_until: Duration::ZERO,
             paused_until: Duration::ZERO,
             turn: 0,
+            uses_compact: false,
+            selected: Vec::new(),
+            told: BTreeSet::new(),
             out: Vec::new(),
         }
+    }
+
+    /// Asks for new blocks in compact form from now on. That saves nothing without a mempool.
+    pub fn use_compact(&mut self) {
+        self.uses_compact = true;
     }
 
     /// Whether the node has caught up.
@@ -325,13 +357,16 @@ impl BlockSync {
             height,
             owes: Vec::new(),
             lacks: None,
-            checking: None,
+            checking: Vec::new(),
             one_at_a_time: false,
             is_late: false,
             last_block: now.mono,
             waited: (Duration::ZERO, now.mono),
             took: None,
             is_leaving: false,
+            pushed: VecDeque::new(),
+            no_push_until: Duration::ZERO,
+            full_until: Duration::ZERO,
         };
         self.peers.insert(id, peer);
     }
@@ -339,6 +374,7 @@ impl BlockSync {
     pub fn closed(&mut self, id: PeerId) {
         self.no_stall(id);
         self.peers.remove(&id);
+        self.told.remove(&id);
     }
 
     fn no_stall(&mut self, id: PeerId) {
@@ -365,12 +401,13 @@ impl BlockSync {
     ) -> bool {
         let is_wanted = self.is_missing(headers, block);
         if let Some(peer) = self.peers.get_mut(&id).filter(|_| is_wanted) {
-            peer.checking = Some(*block);
+            peer.checking.push(*block);
         }
         is_wanted
     }
 
-    fn is_missing<R: HeaderRules>(&self, headers: &HeaderSync<R>, block: &Hash32) -> bool {
+    /// Whether the node knows the header and does not have the block.
+    pub fn is_missing<R: HeaderRules>(&self, headers: &HeaderSync<R>, block: &Hash32) -> bool {
         let tree = headers.tree();
         tree.contains(block) && !tree.has_block(block) && !self.waiting.contains_key(block)
     }
@@ -401,11 +438,17 @@ impl BlockSync {
         id: PeerId,
         block: Hash32,
         body: Body,
+        is_push: bool,
     ) {
-        self.is_checked(id);
+        self.is_checked(id, &block);
         // Another peer may have been faster.
         if self.is_missing(headers, &block) {
-            self.waiting.insert(block, Waiting { body, from: id });
+            let waiting = Waiting {
+                body,
+                from: id,
+                is_push,
+            };
+            self.waiting.insert(block, waiting);
             let owed = self.peers.values_mut().flat_map(|p| &mut p.owes);
             owed.filter(|o| o.id == block)
                 .for_each(|o| o.arrived = true);
@@ -415,14 +458,14 @@ impl BlockSync {
     }
 
     /// A block that [`BlockSync::wants`] could not be put on disk.
-    pub fn not_written(&mut self, id: PeerId, now: Now) {
-        self.is_checked(id);
+    pub fn not_written(&mut self, id: PeerId, block: &Hash32, now: Now) {
+        self.is_checked(id, block);
         self.failed(now);
     }
 
-    fn is_checked(&mut self, id: PeerId) {
+    fn is_checked(&mut self, id: PeerId, block: &Hash32) {
         if let Some(peer) = self.peers.get_mut(&id) {
-            peer.checking = None;
+            peer.checking.retain(|c| c != block);
         }
     }
 
@@ -504,14 +547,13 @@ impl BlockSync {
             Added::Active | Added::SideBranch => {
                 headers.block_is_stored(&block);
                 self.stall_time = (self.stall_time * 85 / 100).max(STALL_LEAST);
-                let from = self.forget(&block);
-                if let (Added::SideBranch, Some(from)) = (outcome.added, from) {
-                    if self.senders.len() < MAX_SENDERS {
+                if let Some(Waiting { from, is_push, .. }) = self.forget(&block) {
+                    if outcome.added == Added::Active {
+                        self.out.push(Action::WasUseful(from));
+                        self.select(from, now);
+                    } else if !is_push && self.senders.len() < MAX_SENDERS {
                         self.senders.insert(block, from);
                     }
-                }
-                if outcome.added == Added::Active {
-                    self.out.extend(from.map(Action::WasUseful));
                 }
             }
             Added::Invalid => self.refuse(headers, outcome.invalid.unwrap_or(block)),
@@ -534,9 +576,16 @@ impl BlockSync {
 
     /// The block is invalid, so everything that builds on it goes.
     fn refuse<R: HeaderRules>(&mut self, headers: &mut HeaderSync<R>, block: Hash32) {
-        let waiting = self.waiting.get(&block).map(|w| w.from);
+        let waiting = self.waiting.get(&block).filter(|w| !w.is_push);
+        let waiting = waiting.map(|w| w.from);
         let sender = waiting.or_else(|| self.senders.get(&block).copied());
-        for id in headers.mark_invalid(block) {
+        let known: Vec<_> = self
+            .waiting
+            .keys()
+            .chain(self.senders.keys())
+            .copied()
+            .collect();
+        for id in headers.mark_invalid(block, known) {
             self.forget(&id);
             self.senders.remove(&id);
         }
@@ -545,11 +594,11 @@ impl BlockSync {
         }
     }
 
-    /// Removes a block that waits. Returns who sent it.
-    fn forget(&mut self, block: &Hash32) -> Option<PeerId> {
+    /// Removes a block that waits.
+    fn forget(&mut self, block: &Hash32) -> Option<Waiting> {
         let waiting = self.waiting.remove(block)?;
         self.out.push(Action::Remove(waiting.body));
-        Some(waiting.from)
+        Some(waiting)
     }
 
     fn disconnect(&mut self, id: PeerId) {
@@ -561,13 +610,176 @@ impl BlockSync {
         }
     }
 
+    // ------------------------------------------------------------ compact blocks
+
+    /// A peer pushed a compact block, whose header has been handled. Returns whether to rebuild it.
+    /// The peer then counts as asked for it. Any other push counts as data nobody asked for (C6).
+    pub fn pushed<R: HeaderRules>(
+        &mut self,
+        headers: &HeaderSync<R>,
+        id: PeerId,
+        block: Hash32,
+        now: Now,
+    ) -> bool {
+        let holders = self.holders(&block);
+        let recent = holders.iter().filter(|(_, at)| now.mono < *at + ASK_AGAIN);
+        let recent: Vec<_> = recent.map(|(id, _)| self.is_outbound(*id)).collect();
+        let inbound = recent.iter().filter(|outbound| !**outbound).count();
+        let is_wanted = self.is_missing(headers, &block);
+        let is_outbound = self.is_outbound(id);
+        let has_room = self.has_room(id);
+        let Some(peer) = self.peers.get_mut(&id) else {
+            return false;
+        };
+        if peer.pushed.contains(&block) {
+            return false;
+        }
+        peer.pushed.push_back(block);
+        if peer.pushed.len() > PUSHES_KEPT {
+            peer.pushed.pop_front();
+        }
+        // An unknown one may be deferred, or header sync asks for what is before it.
+        if !is_wanted || !headers.is_better(&block, &headers.tree().active()) {
+            return false;
+        }
+        let is_owed = holders.iter().any(|(holder, _)| *holder == id);
+        let is_allowed = recent.len() < MAX_SILENT && (is_outbound || inbound < MAX_SILENT_INBOUND);
+        if !self.synced || is_owed || !is_allowed || !has_room {
+            return false;
+        }
+        peer.owes.push(Owed {
+            id: block,
+            since: now.mono,
+            arrived: false,
+            is_push: true,
+        });
+        true
+    }
+
+    /// Whether this peer was asked for the block, and nobody has delivered it yet.
+    pub fn is_owed(&self, id: PeerId, block: &Hash32) -> bool {
+        let peer = self.peers.get(&id);
+        peer.is_some_and(|p| p.owes.iter().any(|o| o.id == *block && !o.arrived))
+    }
+
+    /// What the peer sent did not become the block, or it lacks the transactions. Asks it for the
+    /// full block. The 20 s of §8 go on, or a peer could hold a block back for twice as long.
+    pub fn not_rebuilt(&mut self, id: PeerId, block: Hash32, now: Now) {
+        self.deselect(id, now);
+        if !self.is_owed(id, &block) {
+            return self.unsent(id, &[block]);
+        }
+        let message = Message::GetBlock(GetBlock::Full(vec![block]));
+        self.out.push(Action::Send(id, message));
+    }
+
+    /// The session did not allow a request for a compact block, because the peer may still push.
+    pub fn compact_unsent(&mut self, id: PeerId, block: Hash32, now: Now) {
+        self.unsent(id, &[block]);
+        if let Some(peer) = self.peers.get_mut(&id) {
+            peer.full_until = now.mono + PUSH_GRACE;
+        }
+    }
+
+    /// A `setrelay` with mode `1` could not be sent. The next useful block selects the peer again.
+    pub fn relay_unsent(&mut self, id: PeerId) {
+        self.told.remove(&id);
+        self.selected.retain(|other| *other != id);
+    }
+
+    /// Who shall push compact blocks.
+    pub fn selected(&self) -> &[PeerId] {
+        &self.selected
+    }
+
+    /// The peer has delivered a new block, so it comes first. Without a mempool nobody is selected,
+    /// because each push would then bring nearly the whole block once more.
+    fn select(&mut self, id: PeerId, now: Now) {
+        let may_push = |p: &Peer| !p.is_leaving && now.mono >= p.no_push_until;
+        if !self.uses_compact || !self.synced || !self.peers.get(&id).is_some_and(may_push) {
+            return;
+        }
+        self.selected.retain(|other| *other != id);
+        self.selected.insert(0, id);
+        if self.selected.len() > MAX_PUSHERS {
+            // The last one goes, unless no other is outbound.
+            let outbound = self.selected.iter().filter(|id| self.is_outbound(**id));
+            let is_only = outbound.count() == 1;
+            let can_go = |id: &PeerId| !(is_only && self.is_outbound(*id));
+            let last = self.selected.iter().rposition(can_go);
+            last.map(|at| self.selected.remove(at));
+        }
+    }
+
+    fn deselect(&mut self, id: PeerId, now: Now) {
+        self.selected.retain(|other| *other != id);
+        if let Some(peer) = self.peers.get_mut(&id) {
+            peer.no_push_until = now.mono + NO_PUSH_FOR;
+        }
+    }
+
+    /// Whether the peer has let the node wait for 20 s. If it pushed the block, that counts even if
+    /// somebody else has delivered it by now.
+    fn is_too_slow(&self, id: PeerId, now: Now) -> bool {
+        self.peers.get(&id).is_some_and(|p| {
+            let mut late = p.owes.iter().filter(|o| now.mono >= o.since + ASK_AGAIN);
+            late.any(|o| !o.arrived || o.is_push)
+        })
+    }
+
+    /// Tells the peers who shall push compact blocks and who no longer.
+    fn tell<R: HeaderRules>(&mut self, headers: &HeaderSync<R>, now: Now) {
+        for id in self.selected.clone() {
+            if self.is_too_slow(id, now) {
+                self.deselect(id, now);
+            }
+        }
+        let (peers, synced) = (&self.peers, self.synced);
+        let can = |id: &PeerId| peers.get(id).is_some_and(|p| !p.is_leaving);
+        self.selected.retain(|id| synced && can(id));
+        if !self.selected.is_empty() && !self.selected.iter().any(|id| self.is_outbound(*id)) {
+            // Inbound peers alone could all hold a block back.
+            let tip = headers.tree().active();
+            let others = headers.suppliers().into_iter().filter(|s| {
+                let peer = self.peers.get(&s.id);
+                s.outbound && peer.is_some_and(|p| !p.is_leaving && now.mono >= p.no_push_until)
+            });
+            match others.min_by_key(|s| (s.has != tip, s.id)) {
+                Some(other) => {
+                    self.selected.truncate(MAX_PUSHERS - 1);
+                    self.selected.push(other.id);
+                }
+                None => self.selected.clear(),
+            }
+        }
+        for id in self.told.clone() {
+            if !self.selected.contains(&id) {
+                self.told.remove(&id);
+                if let Some(peer) = self.peers.get_mut(&id) {
+                    peer.full_until = now.mono + PUSH_GRACE;
+                }
+                self.out.push(Action::Send(id, Message::SetRelay(false)));
+            }
+        }
+        for id in &self.selected {
+            if self.told.insert(*id) {
+                self.out.push(Action::Send(*id, Message::SetRelay(true)));
+            }
+        }
+    }
+
+    fn is_outbound(&self, id: PeerId) -> bool {
+        self.peers.get(&id).is_some_and(|p| p.outbound)
+    }
+
     // ------------------------------------------------------------ what to do
 
     /// Starts whatever can start now. Call it after each of the other calls, after anything that
     /// happens to the headers, and once a second.
     pub fn go_on<R: HeaderRules>(&mut self, headers: &mut HeaderSync<R>, now: Now) -> Vec<Action> {
         self.pass_time(now);
-        if headers.is_ready() {
+        // After a failure of their disk, the headers look as if no block were missing.
+        if headers.is_ready() && headers.failure().is_none() {
             self.plan(headers, now);
         }
         let announcements = headers.take_out().into_iter();
@@ -608,6 +820,7 @@ impl BlockSync {
             self.out.push(Action::MayEndFirstSync);
         }
         self.tidy(headers, &paths, lead);
+        self.tell(headers, now);
         if now.mono < self.paused_until {
             return;
         }
@@ -622,13 +835,13 @@ impl BlockSync {
         let mut requests = Requests::new();
         if self.synced {
             for path in &paths {
-                self.ask_for_new(path, &mut requests, now);
+                self.ask_for_new(headers, path, &mut requests, now);
             }
         } else if let Some(path) = lead.and_then(|at| paths.get(at)) {
             self.adapt(now);
             self.download(path, &mut requests, now);
         }
-        for (id, ids) in requests {
+        for (id, ids) in requests.into_iter().filter(|(_, ids)| !ids.is_empty()) {
             let message = Message::GetBlock(GetBlock::Full(ids));
             self.out.push(Action::Send(id, message));
         }
@@ -702,7 +915,7 @@ impl BlockSync {
 
     /// The blocks that have arrived and are not on disk yet.
     fn checking(&self) -> impl Iterator<Item = &Hash32> {
-        self.peers.values().filter_map(|p| p.checking.as_ref())
+        self.peers.values().flat_map(|p| &p.checking)
     }
 
     /// Whether the block has arrived.
@@ -923,7 +1136,13 @@ impl BlockSync {
 
     /// Asks one peer for each missing block of a chain, and another one if that takes too long (§8,
     /// "New blocks").
-    fn ask_for_new(&mut self, path: &Path, requests: &mut Requests, now: Now) {
+    fn ask_for_new<R: HeaderRules>(
+        &mut self,
+        headers: &HeaderSync<R>,
+        path: &Path,
+        requests: &mut Requests,
+        now: Now,
+    ) {
         for (at, id) in path.missing.ids.iter().enumerate() {
             if self.asked() >= MAX_ASKED || self.expected_blocks() >= WINDOW {
                 return;
@@ -932,7 +1151,7 @@ impl BlockSync {
                 continue;
             }
             let holders = self.holders(id);
-            let is_outbound = |id: &PeerId| self.peers.get(id).is_some_and(|p| p.outbound);
+            let is_outbound = |id: &PeerId| self.is_outbound(*id);
             let recent = holders.iter().filter(|(_, at)| now.mono < *at + ASK_AGAIN);
             let recent: Vec<_> = recent.map(|(id, at)| (is_outbound(id), *at)).collect();
             let inbound = recent.iter().filter(|(outbound, _)| !outbound).count();
@@ -964,7 +1183,7 @@ impl BlockSync {
                     Reverse(peer.map(|p| p.last_block)),
                 )
             };
-            let next = can.min_by_key(rank).map(|s| s.id);
+            let next = can.min_by_key(rank).copied();
             for (id, at) in &holders {
                 if let Some(peer) = self
                     .peers
@@ -975,7 +1194,19 @@ impl BlockSync {
                 }
             }
             if let Some(next) = next {
-                self.request(next, *id, requests, now);
+                self.request(next.id, *id, requests, now);
+                // Only the block after the validated ones, because the mempool fits no other.
+                let parent = headers.tree().header(id).map(|h| h.prev_hash);
+                let is_next = parent == Some(headers.tree().active());
+                let full_until = self.peers.get(&next.id).map(|p| p.full_until);
+                let may_ask = full_until.is_some_and(|until| now.mono >= until);
+                if self.uses_compact && is_next && may_ask && !self.told.contains(&next.id) {
+                    if let Some(ids) = requests.get_mut(&next.id) {
+                        ids.retain(|other| other != id);
+                    }
+                    let message = Message::GetBlock(GetBlock::Compact(*id));
+                    self.out.push(Action::Send(next.id, message));
+                }
             }
         }
     }
@@ -1019,6 +1250,7 @@ impl BlockSync {
                 id: block,
                 since: now.mono,
                 arrived: false,
+                is_push: false,
             });
             requests.entry(id).or_default().push(block);
         }

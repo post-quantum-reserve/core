@@ -84,6 +84,6 @@ These predate the phone-verifier direction; the treasury continuity plan is on h
 | --- | --- | --- |
 | #217 | Umbrella: can Aegis prevent more payment mistakes than Suite and Sparrow? | Keep; the v1 PRs cite it |
 | #219, #223, #225 | Compiled recipient-check and AArch64 guard proofs | Keep as the phase 5 proof track |
-| #218, #231, #232 | Suite / Sparrow / Aegis comparison | Keep #218 and #231 for the phase 2 trial; rebase or close #232 |
-| #222, #226, #227, #228 | Intent and report architecture, Trezor handoff binding | Close or park; the phone verifier and `aegis-trezor` replace this desktop handoff |
+| #218, #231 | Suite / Sparrow / Aegis comparison | Keep for the phase 2 trial. The draft #232 is closed |
+| #222, #227 | Intent and report architecture, Trezor handoff binding | Close or park; the phone verifier and `aegis-trezor` replace this desktop handoff. The drafts #226, #228 and #276 are closed; the ideas of #276 are kept in #218 |
 | #200–#214 (AEGIS-01 to AEGIS-15) | Earlier multi-chain sprint plan | Close or mark archived; none is in the v1 or later-phase plan |

@@ -22,12 +22,15 @@ const OUTPUT_WEIGHT: u64 = 512;
 /// Smallest output that nodes pass on (`docs/mempool.md` §2). Smaller change goes to the fee.
 pub const MIN_OUTPUT: u64 = 7_930;
 
+/// The least that nodes pass on, in atoms for 1,000 units of weight (`docs/mempool.md` §2).
+pub const MIN_RATE: u64 = 1_000;
+
 /// The fee of a payment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fee {
-    /// The least that nodes pass on: one atom for each unit of weight (`docs/mempool.md` §2). A
-    /// payment instead of an older one adds the older one's fee (§4 there).
-    Lowest,
+    /// So many atoms for each 1,000 units of weight, such as [`MIN_RATE`]. A payment instead of an
+    /// older one pays at least the older one's fee and [`MIN_RATE`] (`docs/mempool.md` §4).
+    Rate(u64),
     /// So many atoms, and what is too small to be change.
     Atoms(u64),
 }
@@ -135,9 +138,10 @@ pub fn pay(
     let needed = |inputs: usize, outputs: u64| {
         let fee = match fee {
             Fee::Atoms(fee) => fee,
-            Fee::Lowest => {
+            Fee::Rate(rate) => {
                 let weight = BASE_WEIGHT + INPUT_WEIGHT * inputs as u64 + OUTPUT_WEIGHT * outputs;
-                old_fee.saturating_add(weight)
+                let at = |rate: u64| weight.saturating_mul(rate).div_ceil(1_000);
+                at(rate).max(old_fee.saturating_add(at(MIN_RATE)))
             }
         };
         atoms.saturating_add(fee)

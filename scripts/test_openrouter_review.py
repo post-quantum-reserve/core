@@ -297,6 +297,13 @@ class PrepareTests(unittest.TestCase):
         self.assertIn(spec, text)
         self.assertNotIn('Related file "src/mention.rs"', text)
 
+    def test_other_root_documents_keep_related_files_first(self):
+        # #614 touches AGENTS.md only there, and lost all 12 of its related files.
+        self.assertTrue(ds.RULE_CHANGE.search("ARCHITECTURE.md"))
+        self.assertTrue(ds.RULE_CHANGE.search("lean/p/P/BigSpec.lean"))
+        for path in ("AGENTS.md", "docs/ARCHITECTURE.md", "crates/node/src/lib.rs"):
+            self.assertIsNone(ds.RULE_CHANGE.search(path), path)
+
     def test_a_missing_file_list_is_named(self):
         text, _ = self.crowded("src/edit.rs", 4_400)
         self.assertNotIn("## Every file", text)
@@ -369,6 +376,11 @@ class PrepareTests(unittest.TestCase):
 
 class RunawayTests(unittest.TestCase):
     """Dec 16: 4 of 9 runs reasoned until the 200k cap with no answer; others finished."""
+
+    def setUp(self):
+        budget = mock.patch.object(ds, "lookup_budget", return_value=0.1)
+        budget.start()
+        self.addCleanup(budget.stop)
 
     def run_review(self, finishes, family="deepseek", model="deepseek/deepseek-v4.1-flash-1214"):
         tmp = tempfile.TemporaryDirectory()
@@ -454,6 +466,186 @@ class RunawayTests(unittest.TestCase):
             self.run_review(["length"] * ds.ATTEMPTS)
         self.assertEqual(self.api.call_count, ds.ATTEMPTS)
         self.assertFalse((self.out / "review.md").exists())
+
+
+class LookupTests(unittest.TestCase):
+    """The model reads and searches the PR head between rounds, within fixed limits."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(tmp.name)
+        for args in (["init", "-q"], ["config", "user.email", "t@example.com"], ["config", "user.name", "t"]):
+            subprocess.run(["git", *args], check=True)
+        Path("src").mkdir()
+        Path("src/a.rs").write_text("one\ntwo needle\nthree\n")
+        Path("src/b.rs").write_text("-needle\n")
+        Path("other.md").write_text("needle\n")
+        Path("blob.bin").write_bytes(b"\0needle")
+        Path("link").symlink_to("/etc/passwd")
+        subprocess.run(["git", "add", "-A"], check=True)
+        subprocess.run(["git", "commit", "-qm", "head"], check=True)
+        self.head = subprocess.check_output(["git", "rev-parse", "HEAD"]).decode().strip()
+        # Lookups must read the commit, not the working tree.
+        Path("src/a.rs").write_text("working tree\n")
+        Path("secret").write_text("needle\n")
+        self.out = Path(tmp.name) / "out"
+        self.out.mkdir()
+        (self.out / "meta.json").write_text(json.dumps({"pr": "1", "head": self.head, "scope": "rules and diff"}))
+        (self.out / "input.md").write_text("package")
+
+    def call(self, name, **args):
+        return ds.look_up(self.head, {"function": {"name": name, "arguments": json.dumps(args)}})
+
+    def test_read_file(self):
+        self.assertEqual(self.call("read_file", path="src/a.rs"), "1: one\n2: two needle\n3: three\n")
+        self.assertEqual(self.call("read_file", path="src/a.rs", start_line=2, end_line=2), "2: two needle\n")
+        self.assertIn("has 3", self.call("read_file", path="src/a.rs", start_line=9))
+        self.assertIn('Same name: ["src/a.rs"]', self.call("read_file", path="lib/a.rs"))
+        self.assertIn("Binary", self.call("read_file", path="blob.bin"))
+
+    def test_read_file_says_where_it_was_cut(self):
+        with mock.patch.object(ds, "MAX_RESULT_CHARS", 20):
+            self.assertEqual(self.call("read_file", path="src/a.rs"),
+                             "1: one\n[cut here; 3 lines in all, go on with start_line 2]\n")
+
+    def test_nothing_outside_the_commit_can_be_read(self):
+        for path in ("secret", "link", "/etc/passwd", "../out/meta.json", "HEAD:src/a.rs", "-h", ".git/config"):
+            self.assertIn("No file", self.call("read_file", path=path), path)
+
+    def test_search(self):
+        self.assertEqual(self.call("search", text="needle"), "other.md:1:needle\nsrc/a.rs:2:two needle\nsrc/b.rs:1:-needle")
+        self.assertEqual(self.call("search", text="needle", path="src"), "src/a.rs:2:two needle\nsrc/b.rs:1:-needle")
+        # Fixed strings and literal paths, never options or patterns.
+        self.assertEqual(self.call("search", text="-needle"), "src/b.rs:1:-needle")
+        self.assertEqual(self.call("search", text="n.*e"), "No matches at the PR head.")
+        # A path that names nothing is not evidence that the text is absent.
+        for path in (":(exclude)src", "src/*.rs", "*.rs", "source", "src/a", "../src", "/etc", "\ud83d"):
+            self.assertIn("Not searched", self.call("search", text="needle", path=path), path)
+        self.assertEqual(self.call("search", text="needle", path="src/"), self.call("search", text="needle", path="src"))
+        self.assertIn("one non-empty line", self.call("search", text="a\nb"))
+        with mock.patch.object(ds, "MAX_MATCHES", 1):
+            self.assertEqual(self.call("search", text="needle"), "other.md:1:needle\n[3 matches, first 1 shown]")
+
+    def test_search_says_where_a_line_was_cut(self):
+        with mock.patch.object(ds, "head_files", return_value={}), mock.patch.object(ds.subprocess, "run") as run:
+            run.return_value = mock.Mock(returncode=0, stdout=(f"{self.head}:a:1:" + "x" * 300 + "needle\n").encode())
+            self.assertRegex(self.call("search", text="needle"), r"^a:1:x+ \[line cut")
+
+    def test_arguments_git_or_json_cannot_take_are_answered(self):
+        # DeepSeek and Opus passes on 4db380b: each of these ended the run without a review.
+        for args in ({"text": "a" * 200_000}, {"text": "a", "path": "b" * 200_000}):
+            self.assertIn("too long", self.call("search", **args))
+        with mock.patch.object(ds, "MAX_ARGUMENT_CHARS", 10**6):
+            self.assertEqual(self.call("search", text="a" * 131_072), "Lookup failed: OSError.")
+        self.assertEqual(self.call("search", text="\ud83d"), "Lookup failed: UnicodeEncodeError.")
+        for raw in ('{"path": "src/a.rs", "start_line": ' + "1" * 5000 + "}", "[" * 200_000):
+            self.assertIn("not valid JSON", ds.look_up(self.head, {"function": {"name": "read_file", "arguments": raw}}))
+
+    def test_bad_calls_are_answered(self):
+        for function in ({"name": "run", "arguments": "{}"}, {"name": "read_file", "arguments": "{"},
+                         {"name": "read_file", "arguments": "[]"}, {"name": "read_file", "arguments": "{}"},
+                         {"name": "read_file", "arguments": '{"path": 1}'}, {"name": "search", "arguments": '{"text": "a", "x": 1}'},
+                         {"name": "read_file", "arguments": '{"path": "src/a.rs", "start_line": "2"}'}):
+            self.assertRegex(ds.look_up(self.head, {"function": function}), "No such tool|JSON|Wrong arguments")
+        self.assertIn("No such tool", ds.look_up(self.head, {}))
+
+    def run_review(self, *replies, key=None):
+        """Run review() against canned replies; returns each chat request as it was sent."""
+        queue, sent = list(replies), []
+
+        def api(method, path, body=None, timeout=60):
+            if path == "/key":
+                return {"data": {"limit_remaining": key}}
+            sent.append(json.loads(json.dumps(body)))
+            reply = queue.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            return {"id": f"gen-1765890000-{len(sent):06d}", "model": "deepseek/deepseek-v4.1-flash-1214", **reply}
+        with mock.patch.dict(os.environ, {"OPENROUTER_API_KEY": "k"}), mock.patch.object(ds, "api", api):
+            try:
+                ds.review("deepseek", str(self.out), "", "high", "github-actions[bot]", "https://x/1")
+            finally:
+                self.sent = sent
+        self.assertEqual(queue, [])
+        return sent
+
+    @staticmethod
+    def asks(*texts, cost=0.01):
+        return {"usage": {"cost": cost}, "choices": [{"finish_reason": "tool_calls", "message": {
+            "content": None, "reasoning": "r", "reasoning_details": [{"type": "reasoning.text", "text": "r"}],
+            "tool_calls": [{"id": f"c{i}", "type": "function",
+                            "function": {"name": "search", "arguments": json.dumps({"text": t})}}
+                           for i, t in enumerate(texts)]}}]}
+
+    ANSWER = {"usage": {"cost": 0.01}, "choices": [{"finish_reason": "stop", "message": {"content": MODEL_OUT}}]}
+
+    def test_results_go_back_to_the_model_and_the_last_reply_is_posted(self):
+        first, second = self.run_review(self.asks("two", "nowhere"), self.ANSWER)
+        self.assertEqual(first["tool_choice"], "auto")
+        turn, *results = second["messages"][2:]
+        self.assertEqual(turn["reasoning_details"], [{"type": "reasoning.text", "text": "r"}])
+        self.assertEqual([(r["tool_call_id"], r["content"]) for r in results],
+                         [("c0", "src/a.rs:2:two needle"), ("c1", "No matches at the PR head.")])
+        body = (self.out / "review.md").read_text()
+        self.assertIn("gen-1765890000-000002", body.splitlines()[0])
+        self.assertIn("plus 2 lookups at the PR head", body)
+        self.assertEqual(counter.parse_pass(body, "u", "github-actions[bot]", "t").problems, [])
+
+    def assert_lookups_end(self, sent):
+        self.assertEqual([r["tool_choice"] for r in sent], ["auto", "none"])
+        self.assertIn("No more lookups", sent[-1]["messages"][-1]["content"])
+
+    def test_each_limit_ends_the_lookups(self):
+        for name, value in (("MAX_LOOKUP_ROUNDS", 1), ("MAX_LOOKUP_COST", 0.01), ("MAX_LOOKUP_CHARS", 1),
+                            ("MAX_LOOKUP_SECONDS", 0)):
+            with self.subTest(name), mock.patch.object(ds, name, value):
+                self.assert_lookups_end(self.run_review(self.asks("two"), self.ANSWER))
+        big = self.asks("two")
+        big["usage"]["prompt_tokens"] = ds.MAX_LOOKUP_PROMPT_TOKENS
+        self.assert_lookups_end(self.run_review(big, self.ANSWER))
+
+    def test_cost_and_size_add_up_over_rounds(self):
+        with mock.patch.object(ds, "MAX_LOOKUP_COST", 0.1):
+            sent = self.run_review(self.asks("two", cost=0.06), self.asks("two", cost=0.06), self.ANSWER)
+        self.assertEqual([r["tool_choice"] for r in sent], ["auto", "auto", "none"])
+        with mock.patch.object(ds, "MAX_LOOKUP_CHARS", 30):  # each result has 21 characters
+            sent = self.run_review(self.asks("two"), self.asks("two", "two"), self.ANSWER)
+        self.assertEqual([r["tool_choice"] for r in sent], ["auto", "auto", "none"])
+        self.assertIn("limit is reached", sent[2]["messages"][-2]["content"])
+
+    def test_a_nearly_used_up_key_lowers_the_cost_limit(self):
+        # $3 a day for the key: with 2 cents left, one cent may go to lookups.
+        self.assert_lookups_end(self.run_review(self.asks("two"), self.ANSWER, key=0.02))
+        self.assertEqual(self.run_review(self.asks("two"), self.ANSWER, key=2.0)[1]["tool_choice"], "auto")
+
+    def test_an_unreadable_key_limit_keeps_the_default(self):
+        for effect in (OSError("down"), [{}], [{"data": None}]):
+            with mock.patch.object(ds, "api", side_effect=effect):
+                self.assertEqual(ds.lookup_budget(), ds.MAX_LOOKUP_COST)
+
+    def test_too_many_calls_at_once_are_still_each_answered(self):
+        with mock.patch.object(ds, "MAX_CALLS_PER_ROUND", 1):
+            sent = self.run_review(self.asks("two", "one"), self.ANSWER)
+        self.assertIn("at most 1", sent[1]["messages"][-1]["content"])
+
+    def test_asking_on_after_the_limit_gives_up(self):
+        with mock.patch.object(ds, "MAX_LOOKUP_ROUNDS", 1), self.assertRaises(SystemExit):
+            self.run_review(*[self.asks("two")] * (1 + ds.ATTEMPTS))
+        self.assertEqual(len(self.sent), 1 + ds.ATTEMPTS)
+        self.assertFalse((self.out / "review.md").exists())
+
+    def test_a_failed_round_is_retried_without_repeating_lookups(self):
+        sent = self.run_review(self.asks("two"), OSError("reset"), self.ANSWER)
+        self.assertEqual(sent[1], sent[2])
+
+    def test_a_model_without_tools_still_reviews(self):
+        error = urllib.error.HTTPError("https://x", 404, "err", {}, io.BytesIO(b"No endpoints support tool use"))
+        sent = self.run_review(error, self.ANSWER)
+        self.assertNotIn("tools", sent[1])
+        self.assertNotIn("read_file", sent[1]["messages"][0]["content"])
+        self.assertNotIn("lookups", (self.out / "review.md").read_text())
 
 
 class DisclosureTests(unittest.TestCase):

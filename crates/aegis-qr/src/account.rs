@@ -781,8 +781,9 @@ fn read_hdkey_map(r: &mut Reader<'_>) -> Result<HdKey, AccountError> {
     if key_data[0] == 0x00 {
         return Err(AccountError::PrivateKey);
     }
-    // 33 bytes that parse are a 0x02/0x03 prefix and an x on the curve.
-    if k256::PublicKey::from_sec1_bytes(&key_data).is_err() {
+    // A 0x02/0x03 prefix and an x on the curve. `from_sec1_bytes` alone also
+    // takes 0x05, which is no BIP 32 key.
+    if !matches!(key_data[0], 0x02 | 0x03) || k256::PublicKey::from_sec1_bytes(&key_data).is_err() {
         return Err(AccountError::InvalidPublicKey);
     }
 

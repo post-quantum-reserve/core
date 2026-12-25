@@ -115,6 +115,18 @@ struct PendingParams {
 /// size.
 const PENDING_BYTES: usize = 2_000_000;
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WithinParams {
+    blocks: u32,
+}
+
+#[derive(Serialize)]
+struct FeeRate {
+    /// Atoms for 1,000 units of weight.
+    rate: u64,
+}
+
 #[derive(Serialize)]
 struct Waiting {
     /// If it changes from one page to the next, the pages do not fit together.
@@ -292,6 +304,11 @@ impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> State<F, I, R> {
         })
     }
 
+    fn fee_rate(&mut self, blocks: u32, clock: u64) -> Result<u64, RpcError> {
+        self.mempool.follow(&self.store, clock)?;
+        Ok(self.mempool.pool().rate_within(blocks.into(), clock))
+    }
+
     fn info(&mut self, genesis_id: Hash32, clock: u64) -> Result<ChainInfo, RpcError> {
         self.mempool.follow(&self.store, clock)?;
         let tip = self.tip()?;
@@ -416,6 +433,11 @@ where
                 let params: PendingParams = params.read()?;
                 let waiting = self.state()?.waiting(params.after, (self.clock)())?;
                 result(&waiting)
+            }
+            "getfeerate" => {
+                let params: WithinParams = params.read()?;
+                let rate = self.state()?.fee_rate(params.blocks, (self.clock)())?;
+                result(&FeeRate { rate })
             }
             "getblock" => {
                 let params: HeightParams = params.read()?;

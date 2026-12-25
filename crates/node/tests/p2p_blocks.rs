@@ -6,18 +6,20 @@ mod block_chain;
 mod common;
 mod header_chain;
 
-use block_chain::{Blocks, Disk, Store};
-use common::Fault;
-use core_types::codec::{Block, BlockHeader, Wire};
+use block_chain::{spend, Blocks, Disk, Store, TestPool};
+use common::{open_headers, Fault};
+use core_types::codec::{Block, BlockHeader, Transaction};
 use core_types::Hash32;
 use header_chain::{TestRules, START};
 use node::chain::Added;
+use node::p2p::compact::{Recent, RECENT_BLOCKS};
 use node::p2p::finder::{self, Finder, Now, Seed};
 use node::p2p::frame::{encode, magic, FrameHeader, HEADER_BYTES};
+use node::p2p::headers::HeaderTree;
 use node::p2p::message::*;
 use node::p2p::network::{Clock, Config};
 use node::p2p::service;
-use node::p2p::storage::Bodies;
+use node::p2p::storage::{load_headers, Bodies};
 use node::p2p::sync::HeaderSync;
 use node::rules::sha3;
 use std::io::{Read, Write};
@@ -94,16 +96,14 @@ impl Node {
             wants_transactions: false,
         };
         let rules = TestRules { min_work: 0 };
-        let mut headers = HeaderSync::new(header_chain::genesis(), rules, sha3, now);
+        // Without a cache, so that every read can fail.
+        let tree = open_headers(&disk.headers, 0).unwrap();
+        let tree = HeaderTree::open(tree, header_chain::genesis(), sha3).unwrap();
+        let mut headers = HeaderSync::new(tree, rules, sha3, now);
         let store = disk.open();
         {
             let store = store.lock().unwrap();
-            for height in 1..=store.height() {
-                let id = store.active_block(height).unwrap().id;
-                let block = store.block(&id).unwrap().unwrap();
-                assert!(headers.add_own(Block::decode(&block).unwrap().header));
-            }
-            headers.activate(store.tip()).unwrap();
+            load_headers(&mut headers, &store).unwrap();
         }
         let storage = Some(disk.storage(store.clone()));
         let service = Service::start(config, finder, headers, storage, sha3, time.clock()).unwrap();
@@ -253,10 +253,30 @@ impl Raw {
 
     fn ask(&mut self, request: GetBlock) -> Message {
         self.send(&Message::GetBlock(request));
+        self.answer()
+    }
+
+    /// The transactions of a block, or `None` if the node does not have them.
+    fn ask_txs(&mut self, block_id: Hash32, indexes: &[u16]) -> Option<Vec<Transaction>> {
+        self.send(&Message::GetBlockTxn(GetBlockTxn {
+            block_id,
+            indexes: indexes.to_vec(),
+        }));
+        match self.answer() {
+            Message::BlockTxn(answer) if answer.block_id == block_id => Some(answer.txs),
+            Message::NotFound(NotFound::BlockTxn(id)) if id == block_id => None,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The next message that is about blocks and no announcement.
+    fn answer(&mut self) -> Message {
         loop {
             match self.next().unwrap() {
-                Message::Block(block) => return Message::Block(block),
-                Message::NotFound(ids) => return Message::NotFound(ids),
+                answer @ (Message::Block(_)
+                | Message::CmpctBlock(_)
+                | Message::BlockTxn(_)
+                | Message::NotFound(_)) => return answer,
                 Message::GetHeaders(request) => self.send(&Message::Headers(Headers {
                     request_id: request.request_id,
                     headers: Vec::new(),
@@ -306,8 +326,8 @@ fn blocks_reach_every_node() {
     until(&time, &all, || third.tip() == branch.tip());
 }
 
-/// What a node gives: only blocks of its validated chain, in the order of the request, and a whole
-/// block where a compact one is asked for.
+/// What a node gives: only blocks of its validated chain, in the order of the request, and the last
+/// ten in compact form if a peer asks for that.
 #[test]
 fn which_blocks_are_served() {
     let time = Time::new();
@@ -325,11 +345,17 @@ fn which_blocks_are_served() {
         assert_eq!(raw.ask(GetBlock::Full(vec![id])), missing);
         assert_eq!(raw.ask(GetBlock::Compact(id)), missing);
     }
-    for height in [0, 1, 12] {
+    for height in [0, 1, 2, 3, 12] {
         let id = chain.ids[height];
         let block = Message::Block(chain.blocks[height].clone());
         assert_eq!(raw.ask(GetBlock::Full(vec![id])), block);
-        assert_eq!(raw.ask(GetBlock::Compact(id)), block);
+        match raw.ask(GetBlock::Compact(id)) {
+            Message::CmpctBlock(compact) => {
+                assert!(height > 2);
+                assert_eq!(compact.header, chain.blocks[height].header);
+            }
+            full => assert!(full == block && height <= 2),
+        }
     }
     let several = GetBlock::Full(vec![chain.ids[5], [7; 32], chain.ids[3]]);
     assert_eq!(raw.ask(several), Message::Block(chain.blocks[5].clone()));
@@ -429,12 +455,17 @@ fn one_seed_does_not_end_the_first_sync() {
     for blocks in [0, 3] {
         let time = Time::new();
         let chain = Blocks::new().grow(blocks, b"a");
+        let longer = chain.clone().grow(1, b"b");
         let seeds: Vec<_> = (0..3).map(|_| listener()).collect();
         let addresses: Vec<_> = seeds.iter().map(|(_, a)| *a).collect();
         let node = Node::new(&time, &addresses);
         let is_first = || node.service.with_headers(|h| h.is_first_sync());
         let mut open = Vec::new();
         for (n, (socket, _)) in seeds.iter().enumerate() {
+            if n == 2 {
+                // The node makes a block. Nobody hears of it yet.
+                node.make(&longer, blocks + 1);
+            }
             // The places of the others are kept, however many blocks the first ones gave.
             let mut raw = Raw::accept(socket, &time, &node);
             if n == 0 && blocks > 0 {
@@ -457,6 +488,12 @@ fn one_seed_does_not_end_the_first_sync() {
             !is_first()
         });
         assert!(node.service.is_synced());
+        // Now the first seed does.
+        let news = Message::Headers(Headers {
+            request_id: 0,
+            headers: vec![longer.blocks[blocks + 1].header.clone()],
+        });
+        while open[0].next().unwrap() != news {}
     }
 }
 
@@ -501,7 +538,7 @@ fn a_directory_that_is_gone_for_a_while() {
 /// If this node's disk fails, the block is tried again after a while. No peer is to blame.
 #[test]
 fn a_disk_that_fails_once() {
-    let chain = Blocks::new().grow(3, b"a");
+    let chain = Blocks::new().grow(40, b"a");
     let time = Time::new();
     let source = Node::with(&time, &chain);
     // The first operation after the store was opened.
@@ -518,6 +555,17 @@ fn a_disk_that_fails_once() {
     assert_eq!(node.tip(), genesis_id());
     assert!(!node.is_invalid(&chain.ids[1]));
     assert_eq!(node.service.network().connections(), 1);
+    // The header disk does not get another chance, so its failure goes first.
+    let before = node.service.last_failure();
+    let of_headers = |h: &mut HeaderSync<_>| {
+        node.disk.headers.fail_next_read("headers.redb");
+        h.tree().height(&chain.ids[1]);
+        h.failure().map(|e| e.to_string())
+    };
+    let failure = node.service.with_headers(of_headers);
+    assert!(failure.is_some());
+    assert_ne!(failure, before);
+    assert_eq!(node.service.last_failure(), failure);
 }
 
 /// Blocks that wait for their parent are gone after a restart, and are requested again. What is in
@@ -574,6 +622,23 @@ fn a_node_stops_while_it_checks_a_block() {
     assert_eq!(raw.next(), None);
 }
 
+/// A node whose header disk fails is not in sync, and tells its operator.
+#[test]
+fn the_header_disk_fails() {
+    let chain = Blocks::new().grow(30, b"a");
+    let (time, node, mut raw, _socket, ids) = asked_by_hand(&chain);
+    raw.send(&Message::Block(chain.find(&ids[0]).unwrap()));
+    until(&time, &[&node], || node.tip() == chain.ids[1]);
+    assert_eq!(node.service.last_failure(), None);
+    node.disk.headers.fail_next_read("headers.redb");
+    for _ in 0..3 {
+        time.pass(1);
+        node.service.network().tick();
+    }
+    assert!(node.service.last_failure().is_some());
+    assert!(!node.service.is_synced(), "it has 1 of 30 blocks");
+}
+
 /// The directory for waiting blocks: only its own files go, and damage is a local failure.
 #[test]
 fn waiting_blocks_on_disk() {
@@ -601,4 +666,342 @@ fn waiting_blocks_on_disk() {
     assert_eq!(dir.files(), 3);
     // A directory whose parent is missing is a mistake of the operator.
     assert!(Bodies::open(dir.0.join("no/where")).is_err());
+}
+
+// ------------------------------------------------------------ compact blocks
+
+/// Waits until this is true, while the clock stands still.
+fn soon(what: impl Fn() -> bool) {
+    for _ in 0..4_000 {
+        if what() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    panic!("it never happens");
+}
+
+fn compact(chain: &Blocks, height: usize, nonce: u64) -> CmpctBlock {
+    let recent = Recent::new(sha3, chain.ids[height], chain.bytes(height), nonce);
+    recent.unwrap().compact().clone()
+}
+
+fn spends(from: u32, n: u32) -> Vec<Transaction> {
+    (from..from + n).map(|i| spend(i, i as usize)).collect()
+}
+
+impl Raw {
+    /// Waits for a message of this node that `is` accepts, and answers questions for headers.
+    fn until(&mut self, chain: &Blocks, is: impl Fn(&Message) -> bool) -> Message {
+        loop {
+            let message = self.next().unwrap();
+            if is(&message) {
+                return message;
+            }
+            match message {
+                Message::GetHeaders(request) => {
+                    let place = |id| chain.ids.iter().position(|i| i == id);
+                    let from = request.locator.iter().find_map(place).unwrap() + 1;
+                    let headers = chain.blocks[from..].iter().map(|b| b.header.clone());
+                    self.send(&Message::Headers(Headers {
+                        request_id: request.request_id,
+                        headers: headers.collect(),
+                    }));
+                }
+                Message::Ping(nonce) => self.send(&Message::Pong(nonce)),
+                Message::Hello(_) | Message::Ready | Message::GetAddr => {}
+                Message::Headers(_) | Message::SetRelay(_) => {}
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    fn announce(&mut self, chain: &Blocks, height: usize) {
+        self.send(&Message::Headers(Headers {
+            request_id: 0,
+            headers: vec![chain.blocks[height].header.clone()],
+        }));
+    }
+}
+
+/// Nodes with a mempool relay full blocks of transactions that they know, and those they lack.
+#[test]
+fn compact_blocks_reach_every_node() {
+    let time = Time::new();
+    let mut chain = Blocks::new().grow(20, b"a");
+    let first = Node::with(&time, &chain);
+    let pools: [Arc<TestPool>; 2] = Default::default();
+    let with_pool = |pool: &Arc<TestPool>, seed: &Node| {
+        let mut disk = Disk::new();
+        disk.pool = Some(pool.clone());
+        Node::start(&time, &[seed.address], disk)
+    };
+    let second = with_pool(&pools[0], &first);
+    until(&time, &[&first, &second], || second.service.is_synced());
+    let third = with_pool(&pools[1], &second);
+    let all = [&first, &second, &third];
+    until(&time, &all, || third.service.is_synced());
+    let received = || third.service.network().received().load(Ordering::Relaxed);
+    let mut used = Vec::new();
+    for n in 0..4 {
+        let txs = spends(100 * n, 50);
+        for (i, tx) in txs.iter().enumerate() {
+            // The third node lacks two of each block, and the second one others.
+            (i % 25 != 3).then(|| pools[0].add(tx));
+            (i % 25 != 4).then(|| pools[1].add(tx));
+        }
+        chain = chain.grow_with(b"b", txs);
+        let before = received();
+        first.make(&chain, 21 + n as usize);
+        soon(|| third.tip() == chain.tip());
+        used.push(received() - before);
+    }
+    // Two transactions of about 8,000 bytes and little else, where the block has 50.
+    println!("{used:?} bytes");
+    assert!(
+        used.iter().all(|bytes| (16_000..25_000).contains(bytes)),
+        "{used:?}"
+    );
+    let store = third.store.lock().unwrap();
+    assert_eq!(store.block(&chain.tip()).unwrap(), Some(chain.bytes(24)));
+}
+
+/// What a node gives to a peer that asks for single transactions: those of its last ten blocks.
+#[test]
+fn which_transactions_are_served() {
+    let time = Time::new();
+    let chain = Blocks::new().grow_with(b"a", spends(0, 3));
+    let chain = chain.grow_with(b"a", spends(9, 5));
+    let chain = chain.grow(RECENT_BLOCKS - 1, b"a");
+    let node = Node::with(&time, &chain);
+    let mut raw = Raw::connect(&node);
+    let txs = chain.blocks[2].txs.as_slice();
+    let some = [0, 2, 5].map(|i: u16| txs[usize::from(i)].clone());
+    assert_eq!(raw.ask_txs(chain.ids[2], &[0, 2, 5]).unwrap(), some);
+    assert_eq!(raw.ask_txs(chain.ids[1], &[0]), None);
+    assert_eq!(raw.ask_txs([7; 32], &[0]), None);
+    raw.send(&Message::GetBlockTxn(GetBlockTxn {
+        block_id: chain.ids[2],
+        indexes: vec![1, 6],
+    }));
+    assert!(raw.is_closed(&chain), "the block has six");
+}
+
+/// A peer that asks for pushes gets them before this node has checked the block, and no
+/// announcement. The others hear of it once it is checked.
+#[test]
+fn a_push_does_not_wait_for_the_check() {
+    let chain = Blocks::new().grow(3, b"a").grow_with(b"a", spends(0, 2));
+    let old = chain.clone().cut(3);
+    let (time, node, mut raw, _socket, ids) = asked_by_hand(&old);
+    for id in ids {
+        raw.send(&Message::Block(chain.find(&id).unwrap()));
+    }
+    until(&time, &[&node], || node.service.is_synced());
+    let (mut pushed_to, mut told) = (Raw::connect(&node), Raw::connect(&node));
+    pushed_to.send(&Message::SetRelay(true));
+    for peer in [&mut pushed_to, &mut told] {
+        peer.send(&Message::Ping(1));
+        peer.until(&old, |m| *m == Message::Pong(1));
+    }
+    let gate = node.disk.gate.clone();
+    let closed = gate.lock().unwrap();
+    raw.announce(&chain, 4);
+    raw.until(&chain, |m| {
+        matches!(m, Message::GetBlock(GetBlock::Full(_)))
+    });
+    raw.send(&Message::Block(chain.blocks[4].clone()));
+    let push = pushed_to.until(&old, |m| matches!(m, Message::CmpctBlock(_)));
+    let Message::CmpctBlock(push) = push else {
+        panic!()
+    };
+    assert_eq!(push, compact(&chain, 4, push.nonce));
+    // It can be rebuilt too, although the node has not checked the block.
+    let txs = pushed_to.ask_txs(chain.ids[4], &[1, 2]).unwrap();
+    assert_eq!(txs, chain.blocks[4].txs.as_slice()[1..]);
+    let missing = Message::NotFound(NotFound::Blocks(vec![chain.ids[4]]));
+    assert_eq!(pushed_to.ask(GetBlock::Full(vec![chain.ids[4]])), missing);
+    assert_eq!(node.tip(), chain.ids[3]);
+    drop(closed);
+    let header = chain.blocks[4].header.clone();
+    let is_told = |m: &Message| matches!(m, Message::Headers(h) if h.headers == [header.clone()]);
+    told.until(&old, is_told);
+    // Nothing more comes to the first one.
+    pushed_to.send(&Message::Ping(2));
+    assert_eq!(pushed_to.next(), Some(Message::Pong(2)));
+
+    // A block of the node's own is pushed as well, until the peer has enough.
+    let chain = chain.grow(2, b"c");
+    node.make(&chain, 5);
+    pushed_to.until(
+        &chain,
+        |m| matches!(m, Message::CmpctBlock(c) if c.header == chain.blocks[5].header),
+    );
+    pushed_to.send(&Message::SetRelay(false));
+    pushed_to.send(&Message::Ping(3));
+    assert_eq!(pushed_to.next(), Some(Message::Pong(3)));
+    node.make(&chain, 6);
+    assert!(matches!(pushed_to.next(), Some(Message::Headers(_))));
+}
+
+/// A block is not pushed before its parent is validated (§8.1).
+#[test]
+fn no_push_before_the_parent_is_checked() {
+    let chain = Blocks::new().grow(5, b"a");
+    let old = chain.clone().cut(3);
+    let (time, node, mut raw, _socket, ids) = asked_by_hand(&old);
+    for id in ids {
+        raw.send(&Message::Block(chain.find(&id).unwrap()));
+    }
+    until(&time, &[&node], || node.service.is_synced());
+    let mut pushed_to = Raw::connect(&node);
+    pushed_to.send(&Message::SetRelay(true));
+    pushed_to.send(&Message::Ping(1));
+    pushed_to.until(&old, |m| *m == Message::Pong(1));
+    let gate = node.disk.gate.clone();
+    let closed = gate.lock().unwrap();
+    for height in [4, 5] {
+        raw.announce(&chain, height);
+        raw.until(&chain, |m| {
+            matches!(m, Message::GetBlock(GetBlock::Full(_)))
+        });
+        raw.send(&Message::Block(chain.blocks[height].clone()));
+    }
+    // The node has handled both by the time it answers.
+    raw.send(&Message::Ping(2));
+    raw.until(&chain, |m| *m == Message::Pong(2));
+    pushed_to.send(&Message::Ping(2));
+    let is_4 =
+        |m: &Message| matches!(m, Message::CmpctBlock(c) if c.header == chain.blocks[4].header);
+    pushed_to.until(&old, is_4);
+    assert_eq!(pushed_to.next(), Some(Message::Pong(2)));
+    drop(closed);
+    // Now it is validated itself.
+    let is_5 =
+        |m: &Message| matches!(m, Message::CmpctBlock(c) if c.header == chain.blocks[5].header);
+    pushed_to.until(&old, is_5);
+}
+
+/// A node with a mempool, whose only peer is written by hand and shall push blocks now.
+fn pushed_by_hand(chain: &Blocks, synced: usize, pool: &Arc<TestPool>) -> (Time, Node, Raw) {
+    let time = Time::new();
+    let (socket, address) = listener();
+    let mut disk = Disk::new();
+    disk.pool = Some(pool.clone());
+    let node = Node::start(&time, &[address], disk);
+    let mut raw = Raw::accept(&socket, &time, &node);
+    let ids = raw.serve_headers(&chain.clone().cut(synced)).unwrap();
+    for id in ids {
+        raw.send(&Message::Block(chain.find(&id).unwrap()));
+    }
+    until(&time, &[&node], || node.service.is_synced());
+    // The first new block is requested, and selects the peer.
+    raw.announce(chain, synced + 1);
+    let asked = raw.until(chain, |m| matches!(m, Message::GetBlock(_)));
+    let id = chain.ids[synced + 1];
+    assert_eq!(asked, Message::GetBlock(GetBlock::Compact(id)));
+    raw.send(&Message::CmpctBlock(compact(chain, synced + 1, 3)));
+    raw.until(chain, |m| *m == Message::SetRelay(true));
+    assert_eq!(node.tip(), id);
+    (time, node, raw)
+}
+
+#[test]
+fn pushes_by_hand() {
+    let pool = Arc::new(TestPool::default());
+    let known = spends(0, 6);
+    known.iter().for_each(|tx| pool.add(tx));
+    let new = spends(50, 2);
+    let mixed = vec![
+        known[0].clone(),
+        new[0].clone(),
+        known[1].clone(),
+        new[1].clone(),
+    ];
+    let chain = Blocks::new().grow(4, b"a");
+    let chain = chain.grow_with(b"a", known[2..4].to_vec());
+    let chain = chain.grow_with(b"a", mixed).grow_with(b"a", spends(80, 2));
+    let chain = chain.grow_with(b"a", spends(90, 1)).grow(1, b"a");
+    let (time, node, mut raw) = pushed_by_hand(&chain, 3, &pool);
+    // Everything is known.
+    raw.send(&Message::CmpctBlock(compact(&chain, 5, 1)));
+    soon(|| node.tip() == chain.ids[5]);
+    let is_for_txs = |m: &Message| matches!(m, Message::GetBlockTxn(_));
+    let asks = |height: usize, indexes: &[u16]| {
+        Message::GetBlockTxn(GetBlockTxn {
+            block_id: chain.ids[height],
+            indexes: indexes.to_vec(),
+        })
+    };
+    let gives = |height: usize, txs: &[Transaction]| {
+        Message::BlockTxn(BlockTxn {
+            block_id: chain.ids[height],
+            txs: txs.to_vec(),
+        })
+    };
+    // Two are not.
+    raw.send(&Message::CmpctBlock(compact(&chain, 6, 1)));
+    assert_eq!(raw.until(&chain, is_for_txs), asks(6, &[2, 4]));
+    raw.send(&gives(6, &new));
+    soon(|| node.tip() == chain.ids[6]);
+    // Wrong ones cost the peer its place, but not the connection.
+    raw.send(&Message::CmpctBlock(compact(&chain, 7, 1)));
+    assert_eq!(raw.until(&chain, is_for_txs), asks(7, &[1, 2]));
+    raw.send(&gives(7, &new));
+    let mut got = [raw.next().unwrap(), raw.next().unwrap()];
+    got.sort_by_key(|m| matches!(m, Message::SetRelay(_)));
+    let full = |height: usize| Message::GetBlock(GetBlock::Full(vec![chain.ids[height]]));
+    assert_eq!(got, [full(7), Message::SetRelay(false)]);
+    raw.send(&Message::Block(chain.blocks[7].clone()));
+    soon(|| node.tip() == chain.ids[7]);
+    // One that crossed with the message is still used. The peer may lack the transactions.
+    raw.send(&Message::CmpctBlock(compact(&chain, 8, 1)));
+    assert_eq!(raw.until(&chain, is_for_txs), asks(8, &[1]));
+    raw.send(&Message::NotFound(NotFound::BlockTxn(chain.ids[8])));
+    assert_eq!(
+        raw.until(&chain, |m| matches!(m, Message::GetBlock(_))),
+        full(8)
+    );
+    raw.send(&Message::Block(chain.blocks[8].clone()));
+    soon(|| node.tip() == chain.ids[8]);
+    // After a minute it breaks a rule.
+    time.pass(61);
+    raw.send(&Message::CmpctBlock(compact(&chain, 9, 1)));
+    assert!(raw.is_closed(&chain));
+    assert_eq!(node.disk.bodies.files(), 0);
+}
+
+/// An invalid block costs the peer that pushed it nothing. One that was asked for it goes.
+#[test]
+fn an_invalid_compact_block() {
+    let pool = Arc::new(TestPool::default());
+    let chain = Blocks::new().grow(4, b"a").grow_invalid();
+    let (_time, node, mut raw) = pushed_by_hand(&chain, 3, &pool);
+    raw.send(&Message::CmpctBlock(compact(&chain, 5, 1)));
+    soon(|| node.is_invalid(&chain.ids[5]));
+    raw.send(&Message::Ping(1));
+    raw.until(&chain, |m| *m == Message::Pong(1));
+    // Another peer can push it later without having checked it either, which is not a rule broken.
+    raw.send(&Message::CmpctBlock(compact(&chain, 5, 1)));
+    raw.send(&Message::Ping(2));
+    raw.until(&chain, |m| *m == Message::Pong(2));
+
+    let chain = Blocks::new().grow(3, b"a").grow_invalid();
+    let time = Time::new();
+    let (socket, address) = listener();
+    let mut disk = Disk::new();
+    disk.pool = Some(pool);
+    let node = Node::start(&time, &[address], disk);
+    let mut raw = Raw::accept(&socket, &time, &node);
+    for id in raw.serve_headers(&chain.clone().cut(3)).unwrap() {
+        raw.send(&Message::Block(chain.find(&id).unwrap()));
+    }
+    until(&time, &[&node], || node.service.is_synced());
+    raw.announce(&chain, 4);
+    raw.until(&chain, |m| {
+        matches!(m, Message::GetBlock(GetBlock::Compact(_)))
+    });
+    raw.send(&Message::CmpctBlock(compact(&chain, 4, 1)));
+    assert!(raw.is_closed(&chain));
+    assert!(node.is_invalid(&chain.ids[4]));
 }

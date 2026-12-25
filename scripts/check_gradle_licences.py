@@ -6,7 +6,9 @@ test resolve Gradle plugins and Maven artifacts, which this script checks:
 
 1. Each Gradle project under aegis/android has gradle/verification-metadata.xml
    (SHA-256 for every artifact, so Gradle's strict verification refuses any
-   artifact that is not listed) and sets strict verification.
+   artifact that is not listed) and sets strict verification. The projects
+   are named in PROJECTS; a settings file or a buildSrc anywhere else under
+   aegis/android fails, since nothing here would check that build.
 2. Every component listed there has an entry in aegis/android/gradle-licences.json
    whose SPDX expression the deny.toml allowlist satisfies, or a named
    build-tool exception with a reason (a component that runs only inside the
@@ -28,6 +30,7 @@ table itself.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import tomllib
@@ -100,7 +103,8 @@ def satisfied(expr: str, allow: set[str]) -> bool:
 CHILDREN = {"verification-metadata": {"configuration", "components"},
             "configuration": {"verify-metadata", "verify-signatures"},
             "components": {"component"}, "component": {"artifact"}, "artifact": {"sha256"}}
-ONCE = {"verification-metadata": {"configuration"}, "configuration": {"verify-metadata"}}
+ONCE = {"verification-metadata": ("configuration", "components"),
+        "configuration": ("verify-metadata", "verify-signatures")}
 
 
 XML_DECL = b'<?xml version="1.0" encoding="UTF-8"?>'
@@ -120,10 +124,11 @@ def shape(el, name: str, metadata: Path) -> None:
         shape(c, local, metadata)
 
 
-ROOT = ('<verification-metadata xmlns="https://schema.gradle.org/dependency-verification" '
-        'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
-        'xsi:schemaLocation="https://schema.gradle.org/dependency-verification '
-        'https://schema.gradle.org/dependency-verification/dependency-verification-1.3.xsd">')
+METADATA_ROOT = (
+    '<verification-metadata xmlns="https://schema.gradle.org/dependency-verification" '
+    'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
+    'xsi:schemaLocation="https://schema.gradle.org/dependency-verification '
+    'https://schema.gradle.org/dependency-verification/dependency-verification-1.3.xsd">')
 VALUE = re.compile(r"[A-Za-z0-9._+\- ]+")
 
 
@@ -140,10 +145,10 @@ def canonical(tree, metadata: Path) -> bytes:
         return el.text
 
     config = tree.find(f"{NS}configuration")
-    lines = [XML_DECL.decode(), ROOT, "   <configuration>"]
-    for el in config:
-        local = el.tag.removeprefix(NS)
-        lines.append(f"      <{local}>{text(el)}</{local}>")
+    # Gradle always writes both, in this order.
+    settings = [(n, text(config.find(f"{NS}{n}"))) for n in ONCE["configuration"]]
+    lines = [XML_DECL.decode(), METADATA_ROOT, "   <configuration>"]
+    lines += [f"      <{n}>{v}</{n}>" for n, v in settings]
     lines += ["   </configuration>", "   <components>"]
     for c in tree.find(f"{NS}components"):
         lines.append(f"      <component{attrs(c, ('group', 'name', 'version'))}>")
@@ -200,11 +205,20 @@ def components(metadata: Path) -> set[str]:
 
 def verification_mode(props: Path) -> str | None:
     """The single value of org.gradle.dependency.verification, or None when it
-    is missing or set more than once (a later line would win in Gradle)."""
+    is missing, set more than once (a later line would win in Gradle) or the
+    file has bytes that Java and Python could read differently."""
     if not props.is_file():
         return None
+    raw = props.read_bytes()
+    # Java unescapes keys and joins continued lines, so a backslash can hide a
+    # second setting from this parser. Python also ends lines and trims at
+    # characters that Java does not (form feed, U+00A0). Refuse them all
+    # rather than model them.
+    if not raw.isascii() or re.search(rb"[\\\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", raw):
+        return None
+    text = raw.decode("ascii")
     values = []
-    for line in props.read_text().splitlines():
+    for line in text.splitlines():
         line = line.strip()
         if not line or line[0] in "#!":
             continue
@@ -217,6 +231,27 @@ def verification_mode(props: Path) -> str | None:
 def _split(line: str) -> tuple[str, str, str]:
     m = re.match(r"([^=:\s]+)\s*([=:\s])\s*(.*)$", line)
     return (m.group(1), m.group(2), m.group(3).strip()) if m else (line, "", "")
+
+
+def unchecked_projects(android: Path = ANDROID, projects=PROJECTS) -> list[str]:
+    """Errors unless the Gradle builds under `android` are exactly `projects`.
+
+    A settings file is what makes a directory a build of its own: without one
+    Gradle uses the nearest parent's build and refuses a project not in it.
+    buildSrc is the exception: run directly, it is a build with no settings
+    file. A build with no metadata file verifies nothing, even in strict mode
+    (all seen with Gradle 8.14.3).
+
+    A linked directory is an error too: the search does not follow links, so a
+    build behind one would go unseen.
+    """
+    links = [Path(d) / n for d, dirs, _ in os.walk(android) for n in dirs if (Path(d) / n).is_symlink()]
+    found = {Path(d) for d, _, files in os.walk(android)
+             if Path(d).name == "buildSrc" or any(f.startswith("settings.gradle") for f in files)}
+    return ([f"{p}: a linked directory, which this checker does not follow" for p in sorted(links)]
+            + [f"{p}: a Gradle project this checker does not cover; add it to PROJECTS"
+               for p in sorted(found - set(projects))]
+            + [f"{p}: listed in PROJECTS but has no settings.gradle file" for p in sorted(set(projects) - found)])
 
 
 def check(projects=PROJECTS, table=TABLE, allow=None) -> list[str]:
@@ -342,7 +377,7 @@ def main(argv: list[str]) -> int:
         print(__doc__, file=sys.stderr)
         return 2
     else:
-        errors = check()
+        errors = unchecked_projects() + check()
     for e in errors:
         print(f"gradle licences: {e}", file=sys.stderr)
     if errors:

@@ -215,7 +215,7 @@ class Surface(unittest.TestCase):
         self.assertEqual(surface.forbidden(lines), [])
         self.assertEqual(sorted(x for x in lines if "uses-permission" in x), [
             f'manifest manifest/uses-permission name="android.permission.{p}"'
-            for p in ("CAMERA", "INTERNET", "POST_NOTIFICATIONS", "RECEIVE_BOOT_COMPLETED", "USE_BIOMETRIC")])
+            for p in ("CAMERA", "HIDE_OVERLAY_WINDOWS", "INTERNET", "POST_NOTIFICATIONS", "RECEIVE_BOOT_COMPLETED", "USE_BIOMETRIC")])
         # What the Kotlin library names, the app's own classes do not.
         self.assertIn("uses kotlin.io java.net.URL", lines)
         self.assertIn("uses org.continuon.aegis java.net.Socket", lines)

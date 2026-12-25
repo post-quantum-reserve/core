@@ -10,7 +10,7 @@ mod header_chain;
 use block_chain::Disk;
 use core_types::codec::{block_id, BlockHeader};
 use core_types::Hash32;
-use header_chain::{genesis, header, Chain, TestRules, EASY, EASY_WORK, START};
+use header_chain::{genesis, header, tree, Chain, TestRules, EASY, EASY_WORK, START};
 use node::p2p::finder::{self, Finder, Now, Seed};
 use node::p2p::frame::{encode, magic, FrameHeader, HEADER_BYTES};
 use node::p2p::message::*;
@@ -107,16 +107,14 @@ fn syncing_service(
     };
     let min_work = min_blocks * EASY_WORK;
     let now = Now::read(&time.clock());
-    let headers = HeaderSync::new(genesis(), TestRules { min_work }, hash, now);
+    let headers = HeaderSync::new(tree(hash), TestRules { min_work }, hash, now);
     Service::start(config, finder, headers, storage, hash, time.clock()).unwrap()
 }
 
 /// Gives a node the headers of this chain, as if it had validated the blocks.
 fn give(node: &Service, chain: &Chain) {
     node.with_headers(|h| {
-        for header in &chain.headers {
-            assert!(h.add_own(header.clone()));
-        }
+        assert!(h.add_own_chain(chain.headers.clone()));
     });
     assert!(node.new_block(chain.tip()));
 }
@@ -695,11 +693,9 @@ fn header_sync_hears_of_everything() {
             wants_transactions: true,
         };
         let now = Now::read(&time.clock());
-        let mut headers = HeaderSync::new(genesis(), TestRules { min_work: 0 }, hash, now);
+        let mut headers = HeaderSync::new(tree(hash), TestRules { min_work: 0 }, hash, now);
         let chain = Chain::new(hash).grow(blocks, EASY, 1);
-        for header in &chain.headers {
-            headers.add_own(header.clone());
-        }
+        assert!(headers.add_own_chain(chain.headers.clone()));
         headers.activate(chain.tip()).unwrap();
         let finder = finder(&time, &[], None);
         Service::start(config, finder, headers, None, hash, time.clock())
@@ -744,14 +740,20 @@ fn who_is_not_this_node() {
     raw.send(&Message::Ping(1));
     assert_eq!(raw.next(), Message::Pong(1));
     settle(&[&node]);
+    let mut chain = Chain::new(hash);
     let mut dial = || {
         // Without outbound peers, the node asks this one for headers.
         raw.catch_up();
         settle(&[&node]);
-        // Longer than the wait after a failed attempt.
-        time.pass(11 * MINUTE);
+        // The longest wait after a failed attempt.
+        time.pass(32 * MINUTE);
         // It has been silent for so long that the node would close the connection.
         raw.catch_up();
+        // Without a new block for so long, the node would only ask who comes next for headers.
+        chain.add(START, EASY, 1);
+        let block = chain.headers.last().unwrap().clone();
+        assert!(node.with_headers(|h| h.add_own(block)));
+        assert!(node.new_block(chain.tip()));
         node.network().tick();
         peer.set_nonblocking(true).unwrap();
         let accepted = (0..2_000).find_map(|_| {
@@ -805,7 +807,8 @@ fn places_become_free() {
     settle(&[&node]);
     drop(raw);
     wait(|| node.network().connections() == 0);
-    // It is tried again, but not before 10 minutes have passed.
+    // It has answered, so it is tried again, but not before 16 minutes have passed.
+    time.pass(15 * MINUTE);
     step(&time, &[&node]);
     assert!(!was_dialled(&peer), "{address} was dialled too early");
     let again = std::thread::spawn(move || Raw::accept(&peer).shake(2));
@@ -818,6 +821,33 @@ fn places_become_free() {
         std::thread::sleep(Duration::from_millis(10));
     }
     panic!("it is not dialled again");
+}
+
+/// A node that starts before its network does tries its seeds again after a minute.
+#[test]
+fn a_node_that_starts_before_its_network() {
+    let time = Time::new();
+    // No other test listens there, so the port stays free until this one takes it again.
+    let address = {
+        let unused = TcpListener::bind("127.0.0.3:0").unwrap();
+        unused.local_addr().unwrap()
+    };
+    let node = service(&time, finder(&time, &[address], None));
+    node.network().tick();
+    wait(|| node.network().connections() == 0);
+    let socket = TcpListener::bind(address).unwrap();
+    time.pass(MINUTE - 1);
+    step(&time, &[&node]);
+    wait(|| {
+        node.network().tick();
+        node.network().connections() == 1
+    });
+    // Now somebody answers and drops the node, as a busy seed does. Then it waits for longer.
+    drop(Raw::accept(&socket));
+    wait(|| node.network().connections() == 0);
+    time.pass(15 * MINUTE);
+    step(&time, &[&node]);
+    assert!(!was_dialled(&socket));
 }
 
 /// Places for seeds that cannot be reached stay free until the first sync ends.
@@ -1021,8 +1051,9 @@ fn hidden_blocks_change_a_peer() {
     wait(|| crowded.connections() == 10);
     settle(&[&crowded.node]);
 
-    // The other one no longer takes the temporary place, or there would be no room for this one.
-    time.pass(10 * MINUTE);
+    // The other one no longer takes the temporary place, or there would be no room for this one. It
+    // is the peer that left, and by now it may be tried again.
+    time.pass(32 * MINUTE);
     let mut next = crowded.dialled(11);
     next.answer_getheaders();
     assert!(next.is_closed());
@@ -1193,7 +1224,7 @@ fn start_and_stop() {
         wants_transactions: false,
     };
     let rules = TestRules { min_work: 0 };
-    let headers = HeaderSync::new(genesis(), rules, hash, Now::read(&clock));
+    let headers = HeaderSync::new(tree(hash), rules, hash, Now::read(&clock));
     let node = Service::start(config, finder, headers, None, hash, clock).unwrap();
     let mut raw = Raw::accept(&peer);
     raw.shake(1);
