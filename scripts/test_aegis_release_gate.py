@@ -5,6 +5,8 @@ import datetime
 import hashlib
 import io
 import json
+import re
+import shutil
 import struct
 import sys
 import tempfile
@@ -351,6 +353,9 @@ class Scanners(unittest.TestCase):
         twice, _ = gate.codeql({"java": sarif(), "rust": sarif(app, app)}, set())
         self.assertEqual(list(twice), [f"r {app} x2: let x;"])
         self.assertIn("2 result(s)", notes[0])
+        nowhere = sarif(app)
+        del nowhere["runs"][0]["results"][0]["locations"][0]["physicalLocation"]["region"]
+        self.assertEqual(list(gate.codeql({"java": sarif(), "rust": nowhere}, set())[0]), [f"r {app} x1: (no line)"])
         for one in ("rust", "java"):
             with self.assertRaises(gate.Bad):
                 gate.codeql({one: sarif()}, set())
@@ -364,21 +369,25 @@ class Scanners(unittest.TestCase):
         for path, inside in (("crates/aegis-jni/src/lib.rs", True), ("crates/aegis-jni/build.rs", True), ("crates/aegis-jni/impl/x.rs", True), ("crates/aegis-jni/tests/x.rs", False),
                              ("crates/aegis-cli/src/main.rs", False), (f"aegis/android/app/src/main/{java}", True),
                              (f"aegis/android/app/src/release/{java}", True), (f"aegis/android/app/src/debug/{java}", False)):
-            self.assertEqual(bool(gate.IN_APP.fullmatch(path)), inside, path)
+            self.assertEqual(gate.in_app(path), inside, path)
 
     def test_a_new_crate_of_the_app_is_found(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
             (root / "Cargo.toml").write_text("")
+            (root.parent / f"{root.name}-out").mkdir()
+            self.addCleanup(shutil.rmtree, root.parent / f"{root.name}-out")
+            (root.parent / f"{root.name}-out/Cargo.toml").write_text("")
             for name, text in (("a", '[dependencies]\nb = {path = "../b"}\nx = "1"\n[dev-dependencies]\nno = {path = "../no"}'),
                                ("b", '[target."cfg(unix)".dependencies]\nc = {path = "../c"}\n[build-dependencies]\nd = {path = "../d"}'),
                                ("c", '[lib]\npath = "src/c.rs"'), ("d", ""), ("no", ""), ("w", "[dependencies]\nx.workspace = true"),
+                               ("o", f'[dependencies]\nx = {{path = "../../{root.name}-out"}}'), ("g", '[dependencies]\nx = {path = "../gone"}'),
                                ("l", '[lib]\npath = "impl/lib.rs"'), ("m", '[lib]\npath = "src/../impl/lib.rs"'), ("s", '[package]\nbuild = "codegen.rs"')):
                 (root / name).mkdir()
                 (root / name / "Cargo.toml").write_text(text)
             with mock.patch.object(gate, "ROOT", root):
                 self.assertEqual(gate.own_crates("a"), {"a", "b", "c", "d"})
-                for bad in "wlms":
+                for bad in "wlmsog":
                     with self.assertRaises(gate.Bad, msg=bad):
                         gate.own_crates(bad)
                 for table in ("patch.crates-io", "replace"):
@@ -411,6 +420,17 @@ class Scanners(unittest.TestCase):
         for path in ("crates/aegis-jni/src/lib.rs", "aegis/android/app/src/main/java/org/continuon/aegis/Vault.kt"):
             self.assertIn(path, sources)
         self.assertFalse([x for x in sources if "/tests/" in x or "node" in x])
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(gate, "ROOT", Path(tmp)):
+            # A crate of the app may live outside crates/.
+            with mock.patch.object(gate, "own_crates", lambda: {"aegis/x"}), mock.patch.object(gate, "app_code", lambda: re.compile("aegis/x/.*")):
+                f = Path(tmp) / "aegis/x/src/lib.rs"
+                f.parent.mkdir(parents=True)
+                f.write_text('mod path;\nconst X: &str = include_str!("x");\n')
+                self.assertEqual(gate.app_sources(), {"aegis/x/src/lib.rs"})
+                for line in ('#[path = "../tests/y.rs"]\nmod y;', '#[ path="y.rs" ]\nmod y;', '#[cfg_attr(unix, path = "y.rs")]\nmod y;', 'include!("../tests/y.rs");'):
+                    f.write_text(line)
+                    with self.assertRaises(gate.Bad, msg=line):
+                        gate.app_sources()
 
     def test_osv_needs_both_databases(self):
         with tempfile.TemporaryDirectory() as tmp:

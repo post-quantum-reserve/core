@@ -47,6 +47,11 @@ release)
       fi
     done
   done
+  # Gradle prefers the SDK named there to ANDROID_HOME, whose NDK and platform are checked here. Git ignores the file.
+  if [ -e "$here/local.properties" ]; then
+    echo "$here/local.properties can point Gradle at another Android SDK. Remove it." >&2
+    exit 1
+  fi
   java="${JAVA_HOME:+$JAVA_HOME/bin/}java"
   if ! "$java" -version 2>&1 | grep -q "version \"$JDK_MAJOR\\."; then
     echo "The release build needs JDK $JDK_MAJOR." >&2
@@ -55,7 +60,8 @@ release)
   # Settings of the caller that would change the APK.
   for name in $(compgen -e); do
     case "$name" in
-    CARGO_BUILD_* | CARGO_PROFILE_* | CARGO_TARGET_* | CARGO_ENCODED_RUSTFLAGS | CARGO_INCREMENTAL | RUSTFLAGS | RUSTC* | RUSTUP_* | CFLAGS* | LDFLAGS* | ORG_GRADLE_PROJECT_*)
+    CARGO_BUILD_* | CARGO_PROFILE_* | CARGO_TARGET_* | CARGO_ENCODED_RUSTFLAGS | CARGO_INCREMENTAL | RUSTFLAGS | RUSTC* | RUSTUP_* | CFLAGS* | LDFLAGS* | LIBRARY_PATH | COMPILER_PATH | CPATH | C_INCLUDE_PATH | \
+      ORG_GRADLE_PROJECT_* | GRADLE_OPTS | JAVA_OPTS | JAVA_TOOL_OPTIONS | _JAVA_OPTIONS | JDK_JAVA_OPTIONS | ANDROID_PREFS_ROOT)
       unset "$name"
       ;;
     esac
@@ -66,8 +72,9 @@ release)
   homes="$root/target/aegis-release-homes"
   rm -rf "$homes"
   trap 'rm -rf "$homes" || true' EXIT
-  export RUSTUP_HOME="$homes/rustup" CARGO_HOME="$homes/cargo" GRADLE_USER_HOME="$homes/gradle"
-  mkdir -p "$RUSTUP_HOME" "$CARGO_HOME" "$GRADLE_USER_HOME"
+  export RUSTUP_HOME="$homes/rustup" CARGO_HOME="$homes/cargo" GRADLE_USER_HOME="$homes/gradle" \
+    AEGIS_GRADLE_CACHE="$homes/gradle-zip" ANDROID_USER_HOME="$homes/android"
+  mkdir -p "$RUSTUP_HOME" "$CARGO_HOME" "$GRADLE_USER_HOME" "$ANDROID_USER_HOME"
   rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update \
     --target aarch64-linux-android --target x86_64-linux-android
   toolchain=("+$RUST_VERSION")
@@ -79,8 +86,8 @@ release)
   grep -qx "Pkg.Revision *= *$NDK_VERSION" "$ndk/source.properties"
   cd "$root" # so that cargo reads no settings from the caller's folder
   target_dir="$root/target/aegis-release"
-  rm -rf "$target_dir" "$jni"
-  # The option, because a gradle.user.home in GRADLE_OPTS beats the variable.
+  rm -rf "$target_dir" "$jni" "$here/.gradle"
+  # The option, because a gradle.user.home set in any other way beats the variable.
   tasks=(--gradle-user-home "$GRADLE_USER_HOME" clean assembleRelease --no-build-cache)
   apk=app/build/outputs/apk/release/app-release-unsigned.apk
   if [ -n "$(git -C "$root" status --porcelain 2>/dev/null)" ]; then

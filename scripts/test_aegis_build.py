@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 # Each stand-in writes down where it ran and which homes it was given.
-RECORD = 'echo "$(basename "$0")|$PWD|$RUSTUP_HOME|$CARGO_HOME|$GRADLE_USER_HOME|${RUSTUP_TOOLCHAIN-}|${ORG_GRADLE_PROJECT_x-}${RUSTUP_DIST_SERVER-}|$*" >> "$LOG"\n'
+RECORD = 'echo "$(basename "$0")|$PWD|$RUSTUP_HOME|$CARGO_HOME|$GRADLE_USER_HOME|${RUSTUP_TOOLCHAIN-}|${ORG_GRADLE_PROJECT_x-}${RUSTUP_DIST_SERVER-}${GRADLE_OPTS-}${JAVA_TOOL_OPTIONS-}${LIBRARY_PATH-}|$AEGIS_GRADLE_CACHE|$ANDROID_USER_HOME|$*" >> "$LOG"\n'
 CARGO = """[ "$2" = build ] || exit 1
 [ -z "$(ls "$CARGO_HOME")" ] || [ -e "$CARGO_HOME/mine" ] || exit 9
 touch "$CARGO_HOME/mine"
@@ -50,7 +50,8 @@ class ReleaseBuild(unittest.TestCase):
             (self.home / f).write_text("altered")
         self.env = {"PATH": f"{self.top / 'bin'}:{os.environ['PATH']}", "HOME": str(self.home), "LOG": str(self.top / "log"), "ANDROID_HOME": str(sdk),
                     "CARGO_HOME": str(self.home / ".cargo"), "GRADLE_USER_HOME": str(self.home / ".gradle"), "RUSTUP_HOME": str(self.home / ".rustup"),
-                    "RUSTUP_TOOLCHAIN": "nightly", "RUSTUP_DIST_SERVER": "https://example.com", "ORG_GRADLE_PROJECT_x": "1"}
+                    "RUSTUP_TOOLCHAIN": "nightly", "RUSTUP_DIST_SERVER": "https://example.com", "GRADLE_OPTS": "-Dx=y", "JAVA_TOOL_OPTIONS": "-Dx=y", "LIBRARY_PATH": "/x",
+                    "AEGIS_GRADLE_CACHE": "/x", "ANDROID_USER_HOME": "/x", "ORG_GRADLE_PROJECT_x": "1"}
 
     def tool(self, path, body):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -64,15 +65,17 @@ class ReleaseBuild(unittest.TestCase):
         homes = self.root / "target/aegis-release-homes"
         (homes / "cargo").mkdir(parents=True)
         (homes / "cargo/planted").write_text("left from an earlier run")
+        (self.root / "aegis/android/.gradle").mkdir()
         r = self.build()
         self.assertEqual(r.returncode, 0, r.stderr)
         calls = [x.split("|") for x in (self.top / "log").read_text().splitlines()]
         self.assertEqual([c[0] for c in calls], ["rustup", "cargo", "cargo", "gradle.sh"])
         for name, folder, *rest, args in calls:
-            self.assertEqual(rest, [str(homes / x) for x in ("rustup", "cargo", "gradle")] + ["", ""], name)
+            self.assertEqual(rest, [str(homes / x) for x in ("rustup", "cargo", "gradle")] + ["", ""] + [str(homes / x) for x in ("gradle-zip", "android")], name)
             self.assertIn(self.rust if name != "gradle.sh" else "assembleRelease", args)
             if name == "gradle.sh":  # the option wins over a gradle.user.home in GRADLE_OPTS, the variable does not
                 self.assertIn(f"--gradle-user-home {homes / 'gradle'} ", args)
+                self.assertFalse((self.root / "aegis/android/.gradle").exists())
             if name == "cargo":
                 self.assertEqual(folder, str(self.root))
         self.assertFalse(homes.exists())
@@ -89,6 +92,13 @@ class ReleaseBuild(unittest.TestCase):
                 self.assertFalse((self.top / "log").exists())
                 f.unlink()
         self.assertEqual(self.build().returncode, 0)
+
+    def test_it_stops_if_gradle_would_use_another_sdk(self):
+        f = self.root / "aegis/android/local.properties"
+        f.write_text("sdk.dir=/x")
+        r = self.build()
+        self.assertEqual((r.returncode, (self.top / "log").exists()), (1, False))
+        self.assertIn(str(f), r.stderr)
 
 
 if __name__ == "__main__":

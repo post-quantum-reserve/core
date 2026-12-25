@@ -40,7 +40,7 @@ AEGIS_GATE_GLOBS = [
     "aegis/android/network-test/*",
     # What decides which code and libraries go into the app, and with which tools.
     "aegis/android/app/build.gradle.kts", "aegis/android/build.sh", "aegis/android/gradle.sh", "aegis/android/build.gradle.kts",
-    "aegis/android/settings.gradle.kts", "aegis/android/gradle/verification-metadata.xml", "aegis/android/release-toolchain.env",
+    "aegis/android/settings.gradle.kts", "aegis/android/gradle.properties", "aegis/android/gradle/verification-metadata.xml", "aegis/android/release-toolchain.env",
 ]
 
 CATEGORY_GLOBS = [

@@ -22,6 +22,7 @@ else the checks themselves may have been changed. Standard library only.
 from __future__ import annotations
 
 import datetime
+import functools
 import hashlib
 import json
 import re
@@ -142,6 +143,7 @@ def mobsf(scan: dict, sha256: str, libraries: set[str], classes: set[str]) -> di
     if not scan["code_analysis"].get("summary") or not scan.get("android_api", {}).get("api_tcp"):
         raise Bad("MobSF did not read the app's code")
     # A decompiler that crashed leaves no entry in the log, only fewer files (mobsf.sh lists them).
+    # `classes` comes from the APK's own bytecode, not from MobSF, so a class that was never reached is missed here.
     if not classes or (missed := sorted(classes - set(scan["java_files"]))):
         raise Bad(f"MobSF did not decompile {', '.join(missed) if classes else 'the app: it has no classes'}")
     for rule, f in scan["code_analysis"]["findings"].items():
@@ -174,11 +176,13 @@ def own_crates(top: str = "crates/aegis-jni") -> set[str]:
     out, todo = set(), [ROOT / top]
     while todo:
         folder = todo.pop().resolve()
+        if not folder.is_relative_to(ROOT) or not (folder / "Cargo.toml").is_file():
+            raise Bad(f"{folder} is not a crate in this repository")
         if (name := folder.relative_to(ROOT).as_posix()) in out:
             continue
         out.add(name)
         manifest = tomllib.loads((folder / "Cargo.toml").read_text())
-        # Anywhere else, IN_APP could take the code for a test or for another crate's.
+        # Anywhere else, in_app could take the code for a test or for another crate's.
         library, script = manifest.get("lib", {}).get("path", "src/lib.rs"), manifest.get("package", {}).get("build", "build.rs")
         if not re.fullmatch(r"src/(?!.*\.\.).+", library) or script not in ("build.rs", True, False):
             raise Bad(f"{name} keeps its code outside src/ and build.rs, where this may not see it")
@@ -191,14 +195,25 @@ def own_crates(top: str = "crates/aegis-jni") -> set[str]:
     return out
 
 
-# Debug and test code is not in the release.
-IN_APP = re.compile(r"aegis/android/app/src/(?!debug/|test/|androidTest/)[^/]+/.*|(" + "|".join(map(re.escape, sorted(own_crates()))) + r")/(?!tests/|benches/|examples/).*")
+@functools.cache
+def app_code() -> re.Pattern:
+    crates = "|".join(map(re.escape, sorted(own_crates())))
+    # Debug and test code is not in the release.
+    return re.compile(rf"aegis/android/app/src/(?!debug/|test/|androidTest/)[^/]+/.*|({crates})/(?!tests/|benches/|examples/).*")
+
+
+def in_app(uri: str) -> bool:
+    return bool(app_code().fullmatch(uri))
 
 
 def app_sources() -> set[str]:
-    out = {p.relative_to(ROOT).as_posix() for top in ("aegis/android/app/src", "crates") for p in (ROOT / top).rglob("*")
+    out = {p.relative_to(ROOT).as_posix() for top in ("aegis/android/app/src", *own_crates()) for p in (ROOT / top).rglob("*")
            if p.suffix in (".kt", ".java", ".rs")}
-    return {u for u in out if IN_APP.fullmatch(u)}
+    out = {u for u in out if in_app(u)}
+    for u in sorted(out):
+        if u.endswith(".rs") and re.search(r"#!?\[[^\]]*\bpath\s*=|\binclude!", (ROOT / u).read_text()):
+            raise Bad(f"{u} takes code from a file by its path, which may be one that is not counted as the app's")
+    return out
 
 
 def source_line(uri: str, line: int) -> str:
@@ -234,9 +249,9 @@ def codeql(files: dict[str, dict], sources: set[str]) -> tuple[dict[str, str], l
             for r in run["results"]:
                 uri = r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
                 line = r["locations"][0]["physicalLocation"].get("region", {}).get("startLine", 0)
-                if IN_APP.fullmatch(uri):
+                if in_app(uri):
                     message = r["message"]["text"].splitlines()[0]
-                    places.setdefault((f"{r['ruleId']} {uri}", source_line(uri, line)), []).append(f"{message} (line {line})")
+                    places.setdefault((f"{r['ruleId']} {uri}", source_line(uri, line) if line else "(no line)"), []).append(f"{message} (line {line})")
                 else:
                     other += 1
     for want in ("java", "rust"):
