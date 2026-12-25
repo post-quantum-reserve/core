@@ -122,8 +122,8 @@ fn table_rows(name: &str) -> Vec<&'static str> {
         .collect()
 }
 
-/// The whole-history rule built from the crate's per-block check. The crate has no such
-/// function yet; the node that adds one replays these rows too.
+/// The whole-history rule, built from the crate's check of one timestamp. The crate has no function
+/// for a whole history, because a node checks headers one at a time.
 fn history_valid(history: &[u64]) -> bool {
     let Some(&genesis) = history.first() else {
         return false;
