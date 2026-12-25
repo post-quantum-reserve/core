@@ -320,7 +320,7 @@ impl<H: Handler> Network<H> {
                 let _end = End(&shared, &link);
                 match TcpStream::connect_timeout(&link.address, HANDSHAKE_TIME) {
                     Ok(socket) => shared.run(&link, socket),
-                    Err(e) => shared.close(&link, Closed::Io(e)),
+                    Err(e) => shared.close(&link, Closed::Unreachable(e)),
                 }
             }
         });
