@@ -1152,6 +1152,57 @@ fn first_sync_holds_places_for_three_operators() {
     assert_eq!(node.count(Outbound::Full), 8);
 }
 
+/// One seed must not end the first sync, or it could choose the other peers.
+#[test]
+fn three_operators_end_the_first_sync() {
+    let mut node = Node::new(with_seeds("aabbcd"));
+    let id = node.inbound(v6(1, 1), 1);
+    node.tell(id, (0..100).map(|n| v4(100 + n, 1)));
+    let now = at(SECOND);
+    // Nobody has said anything, however long that takes.
+    assert!(!node.finder.has_heard_enough(at(100 * SEEDS_WAIT)));
+    // An inbound peer does not count.
+    node.finder.heard(id, now);
+    assert!(!node.finder.has_heard_enough(at(100 * SEEDS_WAIT)));
+    node.fill(now);
+    let named = seeds("aabbcd");
+    let operator = |a: &SocketAddr| named.iter().find(|s| s.addr == *a)?.operator.clone();
+    let full = node.open.iter().filter(|(_, (_, k))| *k == Outbound::Full);
+    let full: Vec<_> = full.map(|(id, (a, _))| (*id, operator(a))).collect();
+    let mut heard = HashSet::new();
+    // Those that are no seeds first, and then the seeds twice each.
+    let (seeds, others): (Vec<_>, Vec<_>) = full.into_iter().partition(|(_, o)| o.is_some());
+    assert!(!others.is_empty());
+    for (id, operator) in others.into_iter().chain(seeds) {
+        node.finder.heard(id, now);
+        node.finder.heard(id, now);
+        heard.extend(operator);
+        assert_eq!(node.finder.has_heard_enough(now), heard.len() >= 3);
+    }
+    assert!(heard.len() >= 3);
+
+    // If the others cannot be reached, 15 minutes after the first answer are enough.
+    let mut node = Node::new(with_seeds("abc"));
+    let (id, _, _) = node.dial(at(T0)).unwrap();
+    node.finder.heard(id, now);
+    node.finder.heard(id, at(60 * SECOND));
+    let end = SECOND + 15 * 60 * SECOND;
+    assert!(!node
+        .finder
+        .has_heard_enough(at(end - Duration::from_nanos(1))));
+    assert!(node.finder.has_heard_enough(at(end)));
+
+    // A list of two operators needs both, and an empty one nobody.
+    let mut node = Node::new(with_seeds("ab"));
+    let first = node.dial(at(T0)).unwrap().0;
+    let second = node.dial(at(T0)).unwrap().0;
+    node.finder.heard(first, now);
+    assert!(!node.finder.has_heard_enough(now));
+    node.finder.heard(second, now);
+    assert!(node.finder.has_heard_enough(now));
+    assert!(Node::new(with_seeds("")).finder.has_heard_enough(now));
+}
+
 /// A seed that is only a block-only peer does not count.
 #[test]
 fn block_only_seeds_do_not_count_for_the_first_sync() {

@@ -1,32 +1,42 @@
 //! The running peer-to-peer side of a node: the connections of [`super::network`] joined with the
-//! choice of peers in [`super::finder`] and header sync in [`super::sync`] (`docs/p2p-wire.md` §§7,
-//! 10 and 12).
+//! choice of peers in [`super::finder`], header sync in [`super::sync`] and block sync in
+//! [`super::blocks`] (`docs/p2p-wire.md` §§7, 8, 10 and 12).
 //!
-//! It opens connections, exchanges addresses, syncs headers, and serves and announces the headers of
-//! the chain that this node has validated. A temporary peer shows it whether the others hide blocks.
-//! It has no blocks to give yet and does not relay.
+//! It opens connections, exchanges addresses, syncs headers and blocks, and serves and announces the
+//! chain that this node has validated. A temporary peer shows it whether the others hide blocks.
+//! It does not relay compact blocks or transactions yet.
+//!
+//! One thread gives the blocks to the store, in order. The threads of the connections only check that
+//! a block belongs to its header, and put it on disk.
 //!
 //! Locks: the finder may be locked while the network locks its own state, as [`Finder::dial`] does.
 //! So nothing that the network calls with a lock held may lock the finder: that is
-//! [`Handler::evict`], and [`Handler::height`], which [`Network::connect`] calls. The headers are
-//! never locked together with the finder or while a message is sent.
+//! [`Handler::evict`], and [`Handler::height`], which [`Network::connect`] calls. The headers and
+//! what is known of their blocks share one lock. It is never held together with the finder's, while a
+//! message is sent, or while a block is read, written or checked.
 
+use super::blocks::{Action, BlockSync, Outcome};
 use super::connection::{Closed, Wanted};
 use super::finder::{evict_inbound, Finder, Now};
 use super::headers::HeaderRules;
-use super::message::{AddrEntry, Kind, Message};
+use super::message::{AddrEntry, GetBlock, Kind, Message, NotFound};
 use super::network::{Answer, Clock, Config, Handler, Hash, Network, Peer, Source, Verdict};
 use super::peers::{InboundPeer, PeerId};
+use super::served::{Charge, Served, RECENT_BLOCKS};
 use super::session::Received;
+use super::storage::{check_body, BlockAnswer, Body, Storage};
 use super::sync::{HeaderSync, Out};
 use super::Violation;
-use core_types::codec::{Wire, HEADER_BYTES};
+use crate::chain::Added;
+use crate::error::StoreError;
+use core_types::codec::{block_id, Block, BlockHeader, Reader, Wire, HEADER_BYTES};
 use core_types::Hash32;
 use std::collections::BTreeMap;
 use std::io;
 use std::net::{SocketAddr, TcpListener};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::sync::{mpsc, Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::thread::{self, JoinHandle};
 
 impl Now {
     pub fn read(clock: &Clock) -> Self {
@@ -37,9 +47,35 @@ impl Now {
     }
 }
 
-/// The peers of one node. Dropping it closes all connections.
+/// The peers of one node. Dropping it closes all connections. If the store is checking a block, that
+/// is finished first.
 pub struct Service<R: HeaderRules> {
     network: Arc<Network<Joined<R>>>,
+    /// The thread that gives blocks to the store.
+    adder: Option<JoinHandle<()>>,
+}
+
+impl<R: HeaderRules> Drop for Service<R> {
+    fn drop(&mut self) {
+        if let Some(jobs) = &self.network.handler().jobs {
+            let _ = jobs.send(Job::Stop);
+        }
+        if let Some(adder) = self.adder.take() {
+            let _ = adder.join();
+        }
+    }
+}
+
+enum Job {
+    Add(Hash32, Body),
+    Stop,
+}
+
+/// The headers, and which blocks to request for them.
+struct Chains<R> {
+    headers: HeaderSync<R>,
+    /// `None` for a node that only follows the headers.
+    blocks: Option<BlockSync>,
 }
 
 /// What the callbacks of the network work on.
@@ -49,15 +85,44 @@ struct Joined<R: HeaderRules> {
     clock: Clock,
     height: AtomicU64,
     finder: Mutex<Finder>,
-    headers: Arc<Mutex<HeaderSync<R>>>,
+    chains: Arc<Mutex<Chains<R>>>,
+    hash: Hash,
+    storage: Option<Storage>,
+    jobs: Option<mpsc::Sender<Job>>,
+    /// Locked from before the store gets a block until its answer is in `chains`, so that these come
+    /// in the right order.
+    adding: Mutex<()>,
+    served: Arc<Mutex<Served>>,
+    /// The last failure of this node's own disk.
+    failure: Mutex<Option<String>>,
 }
 
 /// The payload of a `headers` answer. A full one is longer than C19 lets a peer keep in memory, so
 /// this holds only the IDs.
 struct HeadersAnswer<R> {
-    headers: Arc<Mutex<HeaderSync<R>>>,
+    chains: Arc<Mutex<Chains<R>>>,
     request_id: u32,
     ids: Vec<Hash32>,
+    charge: Charge,
+}
+
+/// The payload of an `addr`.
+struct AddrAnswer {
+    payload: Vec<u8>,
+    charge: Charge,
+}
+
+impl Source for AddrAnswer {
+    fn read_at(&mut self, offset: u64, part: &mut [u8]) -> io::Result<()> {
+        let offset = usize::try_from(offset).map_err(io::Error::other)?;
+        let wanted = self.payload.get(offset..offset + part.len());
+        part.copy_from_slice(wanted.ok_or(io::ErrorKind::UnexpectedEof)?);
+        Ok(())
+    }
+
+    fn sent(&mut self, bytes: u64) {
+        self.charge.sent = bytes;
+    }
 }
 
 const COUNT_BYTES: usize = 6;
@@ -76,7 +141,7 @@ impl<R: HeaderRules> Source for HeadersAnswer<R> {
         } else {
             start = COUNT_BYTES + first * HEADER_BYTES;
         }
-        let headers = self.headers.lock().unwrap_or_else(PoisonError::into_inner);
+        let headers = &lock(&self.chains).headers;
         for id in self.ids.iter().skip(first) {
             if start + bytes.len() >= end {
                 break;
@@ -89,6 +154,14 @@ impl<R: HeaderRules> Source for HeadersAnswer<R> {
         part.copy_from_slice(wanted.ok_or(io::ErrorKind::UnexpectedEof)?);
         Ok(())
     }
+
+    fn sent(&mut self, bytes: u64) {
+        self.charge.sent = bytes;
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl<R: HeaderRules> Service<R> {
@@ -99,26 +172,58 @@ impl<R: HeaderRules> Service<R> {
     /// [`HeaderSync::activate`]), so that `hello` gives the right height. If its best block is
     /// recent, it calls [`Service::first_sync_done`] right after this. Otherwise three places stay
     /// reserved for seeds, and it answers `getheaders` with nothing.
+    ///
+    /// Without `storage` it requests no blocks and has none to give.
     pub fn start(
         config: Config,
         finder: Finder,
         headers: HeaderSync<R>,
+        storage: Option<Storage>,
         hash: Hash,
         clock: Clock,
     ) -> io::Result<Self> {
         if headers.tree().genesis().id != config.genesis_id {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "genesis"));
         }
+        let now = Now::read(&clock);
+        let height = headers.tree().active_height();
+        let mut served = Served::new(now.mono);
+        served.set_recent(headers.tree().last_active(RECENT_BLOCKS));
+        let (jobs, todo) = mpsc::channel();
         let joined = Joined {
             network: OnceLock::new(),
             clock: clock.clone(),
-            height: AtomicU64::new(headers.tree().active_height()),
+            height: AtomicU64::new(height),
             finder: Mutex::new(finder),
-            headers: Arc::new(Mutex::new(headers)),
+            chains: Arc::new(Mutex::new(Chains {
+                headers,
+                blocks: None,
+            })),
+            hash,
+            jobs: storage.as_ref().map(|_| jobs),
+            storage,
+            adding: Mutex::new(()),
+            served: Arc::new(Mutex::new(served)),
+            failure: Mutex::new(None),
         };
         let network = Arc::new(Network::new(config, joined, hash, clock)?);
         let _ = network.handler().network.set(Arc::downgrade(&network));
-        Ok(Service { network })
+        let mut adder = None;
+        if network.handler().storage.is_some() {
+            let blocks = BlockSync::new(network.received(), now);
+            network.handler().chains().blocks = Some(blocks);
+            let of = Arc::downgrade(&network);
+            let add = move || {
+                while let Ok(Job::Add(id, body)) = todo.recv() {
+                    let Some(network) = of.upgrade() else {
+                        return;
+                    };
+                    network.handler().add(&network, id, &body);
+                }
+            };
+            adder = Some(thread::Builder::new().name("blocks".into()).spawn(add)?);
+        }
+        Ok(Service { network, adder })
     }
 
     /// Accepts connections too. Returns the address in use.
@@ -128,32 +233,70 @@ impl<R: HeaderRules> Service<R> {
 
     /// The node has fully validated a new best chain, which ends in this block. Its header must be
     /// stored. Returns whether it is. Announces the block once the first sync has ended.
+    ///
+    /// A node with [`Storage`] does this by itself.
     pub fn new_block(&self, id: Hash32) -> bool {
         let joined = self.network.handler();
-        let mut headers = joined.headers();
-        let Some((height, out)) = headers.activate(id) else {
-            return false;
+        let is_stored = {
+            let headers = &mut joined.chains().headers;
+            let is_stored = headers.connect(id).is_some();
+            headers.announce();
+            is_stored
         };
-        let header = headers.tree().header(&id);
-        let timestamp = header.map_or(0, |h| h.timestamp.get());
-        drop(headers);
-        joined.height.store(height, Ordering::SeqCst);
-        joined.finder().new_block(timestamp, joined.now());
-        joined.send(&self.network, out);
-        true
+        if is_stored {
+            joined.tip_changed();
+            joined.go_on(&self.network);
+        }
+        is_stored
+    }
+
+    /// Checks and stores a block that this node has made itself, and announces it if it is the best.
+    /// `None` without [`Storage`], or if it has no whole header.
+    pub fn add_block(&self, block: &[u8]) -> Result<Option<Outcome>, StoreError> {
+        let joined = self.network.handler();
+        let header = BlockHeader::read(&mut Reader::new(block));
+        let (Some(storage), Ok(header)) = (&joined.storage, header) else {
+            return Ok(None);
+        };
+        let id = block_id(&joined.hash, &header);
+        let outcome = {
+            let _adding = lock(&joined.adding);
+            let outcome = storage.blocks.add(&id, block)?;
+            if matches!(outcome.added, Added::Active | Added::SideBranch) {
+                let chains = &mut *joined.chains();
+                chains.headers.add_own(header);
+                if let Some(blocks) = &mut chains.blocks {
+                    blocks.stored(&mut chains.headers, id, outcome, joined.now());
+                }
+            }
+            outcome
+        };
+        joined.tip_changed();
+        joined.go_on(&self.network);
+        Ok(Some(outcome))
+    }
+
+    /// The last failure of this node's own disk, for the operator. The node tries again by itself.
+    /// If the store refuses to work until it is reopened, only a new start helps.
+    pub fn last_failure(&self) -> Option<String> {
+        lock(&self.network.handler().failure).clone()
+    }
+
+    /// Whether the node has every block of the best chain that anybody can give it.
+    pub fn is_synced(&self) -> bool {
+        let chains = self.network.handler().chains();
+        chains.blocks.as_ref().is_some_and(BlockSync::is_synced)
     }
 
     /// The first sync has ended: every block of the chosen chain is connected. The node needs its
     /// connections to seeds no longer, and answers `getheaders` with its headers.
     pub fn first_sync_done(&self) {
-        let joined = self.network.handler();
-        joined.finder().first_sync_done();
-        joined.headers().first_sync_done();
+        self.network.handler().first_sync_done(&self.network);
     }
 
     /// Gives access to the headers. No message can be handled meanwhile.
     pub fn with_headers<T>(&self, f: impl FnOnce(&mut HeaderSync<R>) -> T) -> T {
-        f(&mut self.network.handler().headers())
+        f(&mut self.network.handler().chains().headers)
     }
 
     /// What to write to disk at shutdown, for [`Finder::restore`]. Call it before the connections
@@ -173,11 +316,11 @@ impl<R: HeaderRules> Joined<R> {
     }
 
     fn finder(&self) -> MutexGuard<'_, Finder> {
-        self.finder.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.finder)
     }
 
-    fn headers(&self) -> MutexGuard<'_, HeaderSync<R>> {
-        self.headers.lock().unwrap_or_else(PoisonError::into_inner)
+    fn chains(&self) -> MutexGuard<'_, Chains<R>> {
+        lock(&self.chains)
     }
 
     /// `None` while the node starts or stops.
@@ -203,10 +346,188 @@ impl<R: HeaderRules> Joined<R> {
         for (peer, message) in out {
             let sent = network.send(peer, &message);
             if sent.is_err() && matches!(message, Message::GetHeaders(_)) {
-                self.headers().unsent(peer);
+                self.chains().headers.unsent(peer);
             }
         }
     }
+
+    // ------------------------------------------------------------ blocks
+
+    /// Lets block sync take its next steps. Called after everything that may allow one.
+    fn go_on(&self, network: &Network<Self>) {
+        let actions = {
+            let chains = &mut *self.chains();
+            match &mut chains.blocks {
+                Some(blocks) => blocks.go_on(&mut chains.headers, self.now()),
+                None => {
+                    let out = chains.headers.take_out().into_iter();
+                    out.map(|(id, message)| Action::Send(id, message)).collect()
+                }
+            }
+        };
+        for action in actions {
+            self.act(network, action);
+        }
+    }
+
+    fn act(&self, network: &Network<Self>, action: Action) {
+        match action {
+            Action::Send(peer, message) => {
+                let is_sent = network.send(peer, &message).is_ok();
+                if let (false, Message::GetBlock(GetBlock::Full(ids))) = (is_sent, message) {
+                    if let Some(blocks) = &mut self.chains().blocks {
+                        blocks.unsent(peer, &ids);
+                    }
+                }
+            }
+            Action::Disconnect(peer) => network.disconnect(peer),
+            Action::Replace(peer) => {
+                let other = self.finder().knows_another();
+                if other {
+                    network.disconnect(peer);
+                }
+            }
+            Action::WasUseful(peer) => network.was_useful(peer, true),
+            Action::Add(id, body) => {
+                if let Some(jobs) = &self.jobs {
+                    let _ = jobs.send(Job::Add(id, body));
+                }
+            }
+            Action::Remove(body) => {
+                if let Some(storage) = &self.storage {
+                    storage.bodies.remove(&body);
+                }
+            }
+            Action::AtTip(at_tip) => network.set_at_tip(at_tip),
+            Action::MayEndFirstSync => self.end_first_sync(network),
+        }
+    }
+
+    /// Every block of the best known chain is connected.
+    fn end_first_sync(&self, network: &Network<Self>) {
+        let has_all = || {
+            // A seed may have shown more just now.
+            let headers = &self.chains().headers;
+            headers.tree().active() == headers.tree().best()
+        };
+        if self.finder().has_heard_enough(self.now()) && has_all() {
+            self.first_sync_done(network);
+        }
+    }
+
+    fn first_sync_done(&self, network: &Network<Self>) {
+        self.finder().first_sync_done();
+        let out = {
+            let headers = &mut self.chains().headers;
+            headers.first_sync_done();
+            headers.take_out()
+        };
+        self.send(network, out);
+    }
+
+    /// Gives a block to the store. Runs on a thread of its own.
+    fn add(&self, network: &Network<Self>, id: Hash32, body: &Body) {
+        let Some(storage) = &self.storage else {
+            return;
+        };
+        let block = storage.bodies.read(body);
+        let is_lost = block.is_err();
+        let before = {
+            let _adding = lock(&self.adding);
+            let result = block.map_err(StoreError::from);
+            let result = result.and_then(|block| storage.blocks.add(&id, &block));
+            let outcome = result.map_err(|e| self.failed(&e)).ok();
+            let chains = &mut *self.chains();
+            let before = chains.headers.tree().active();
+            if let Some(blocks) = &mut chains.blocks {
+                blocks.added(&mut chains.headers, id, outcome, is_lost, self.now());
+            }
+            before
+        };
+        if self.chains().headers.tree().active() != before {
+            self.tip_changed();
+        }
+        self.go_on(network);
+    }
+
+    /// Checks that a block which has arrived belongs to its header, and puts it on disk.
+    fn block(&self, network: &Network<Self>, peer: PeerId, block: Block) -> Verdict {
+        let Some(storage) = &self.storage else {
+            return Verdict::Keep;
+        };
+        let id = block_id(&self.hash, &block.header);
+        let is_wanted = {
+            let chains = &mut *self.chains();
+            let Some(blocks) = &mut chains.blocks else {
+                return Verdict::Keep;
+            };
+            blocks.answered(peer, &id, self.now());
+            blocks.wants(&chains.headers, peer, &id)
+        };
+        if is_wanted {
+            let Ok(bytes) = check_body(self.hash, block) else {
+                // The ID stays good, because another peer may have the right body.
+                return Verdict::Disconnect;
+            };
+            let body = storage.bodies.write(&bytes);
+            let body = body.map_err(|e| self.failed(&e)).ok();
+            let chains = &mut *self.chains();
+            if let Some(blocks) = &mut chains.blocks {
+                match body {
+                    Some(body) => blocks.arrived(&chains.headers, peer, id, body),
+                    None => blocks.not_written(peer, self.now()),
+                }
+            }
+        }
+        self.go_on(network);
+        Verdict::Keep
+    }
+
+    fn failed(&self, error: &dyn std::error::Error) {
+        *lock(&self.failure) = Some(error.to_string());
+    }
+
+    /// The validated chain is another one than before.
+    fn tip_changed(&self) {
+        let (height, timestamp) = {
+            let chains = self.chains();
+            let tree = chains.headers.tree();
+            lock(&self.served).set_recent(tree.last_active(RECENT_BLOCKS));
+            let header = tree.header(&tree.active());
+            (
+                tree.active_height(),
+                header.map_or(0, |h| h.timestamp.get()),
+            )
+        };
+        self.height.store(height, Ordering::SeqCst);
+        self.finder().new_block(timestamp, self.now());
+    }
+
+    /// The answer to a request for a block. A node gives only blocks of its validated chain.
+    fn block_answer(&self, peer: PeerId, id: &Hash32) -> Option<Answer> {
+        let blocks = &self.storage.as_ref()?.blocks;
+        if !self.chains().headers.tree().is_active(id) {
+            return None;
+        }
+        let length = blocks.size(id).map_err(|e| self.failed(&e)).ok()??;
+        let charge = self.charge(peer, u64::from(length), Some(id))?;
+        Some(Answer::Stored {
+            kind: Kind::Block,
+            length,
+            source: Box::new(BlockAnswer {
+                blocks: blocks.clone(),
+                id: *id,
+                charge,
+            }),
+        })
+    }
+
+    /// Counts an answer (G25). `None` if the peer may not have it.
+    fn charge(&self, peer: PeerId, bytes: u64, block: Option<&Hash32>) -> Option<Charge> {
+        Charge::new(&self.served, peer, bytes, block, self.clock.now())
+    }
+
+    // ------------------------------------------------------------ hidden blocks
 
     /// Looks at what the temporary peer has shown, and drops it or a peer that hid blocks.
     fn check(&self, network: &Network<Self>) {
@@ -215,7 +536,7 @@ impl<R: HeaderRules> Joined<R> {
             (finder.temporary(), finder.missing())
         };
         let (check, arrived) = {
-            let headers = self.headers();
+            let headers = &self.chains().headers;
             let check = peer.map(|id| (id, headers.compare(id)));
             (check, missing.filter(|work| !headers.lacks(work)))
         };
@@ -223,7 +544,7 @@ impl<R: HeaderRules> Joined<R> {
         if let Some(peer) = result.keep {
             network.keep(peer);
             let _ = network.send(peer, &Message::GetAddr);
-            let out = self.headers().keep(peer, self.now());
+            let out = self.chains().headers.keep(peer, self.now());
             self.send(network, out);
         }
         for peer in result.leave {
@@ -245,7 +566,17 @@ impl<R: HeaderRules> Handler for Joined<R> {
             finder.wants_getaddr(peer.id)
         };
         let (ip, kind) = (peer.address.ip(), peer.outbound);
-        let out = self.headers().connected(peer.id, kind, ip, self.now());
+        if kind.is_none() {
+            lock(&self.served).connected(peer.id, ip);
+        }
+        let out = {
+            let chains = &mut *self.chains();
+            if let Some(blocks) = &mut chains.blocks {
+                let (services, height) = (peer.hello.services, peer.hello.height);
+                blocks.connected(peer.id, kind.is_some(), services, height, self.now());
+            }
+            chains.headers.connected(peer.id, kind, ip, self.now())
+        };
         if let Some(network) = self.network() {
             if ask {
                 let _ = network.send(peer.id, &Message::GetAddr);
@@ -255,13 +586,42 @@ impl<R: HeaderRules> Handler for Joined<R> {
     }
 
     fn message(&self, peer: PeerId, message: Message, _: Received) -> Verdict {
-        let Message::Headers(headers) = message else {
+        let headers = match message {
+            Message::Headers(headers) => headers,
+            Message::Block(block) => {
+                let network = self.network();
+                return network.map_or(Verdict::Keep, |n| self.block(&n, peer, block));
+            }
+            Message::NotFound(NotFound::Blocks(ids)) => {
+                {
+                    let chains = &mut *self.chains();
+                    if let Some(blocks) = &mut chains.blocks {
+                        blocks.not_found(&chains.headers, peer, &ids, self.now());
+                    }
+                }
+                if let Some(network) = self.network() {
+                    self.go_on(&network);
+                }
+                return Verdict::Keep;
+            }
             // The node asks for nothing else yet, so this was unasked and has been charged.
-            return Verdict::Keep;
+            _ => return Verdict::Keep,
         };
-        let (verdict, out) = self.headers().headers(peer, headers, self.now());
+        let last = headers.headers.last().map(|h| block_id(&self.hash, h));
+        let (verdict, out, has_told_all) = {
+            let chains = &mut *self.chains();
+            let (verdict, out) = chains.headers.headers(peer, headers, self.now());
+            if let (Some(blocks), Some(last)) = (&mut chains.blocks, last) {
+                blocks.shown(&chains.headers, peer, &last);
+            }
+            (verdict, out, chains.headers.has_told_all(peer))
+        };
+        if has_told_all && !matches!(verdict, Verdict::Disconnect) {
+            self.finder().heard(peer, self.now());
+        }
         if let Some(network) = self.network() {
             self.send(&network, out);
+            self.go_on(&network);
             // Others must not cause this work.
             if self.finder().temporary() == Some(peer) {
                 self.check(&network);
@@ -282,28 +642,58 @@ impl<R: HeaderRules> Handler for Joined<R> {
         match wanted {
             Wanted::Addresses => {
                 let entries = self.finder().getaddr_answer(self.now());
-                Answer::Message(Message::Addr(entries))
+                let Ok(payload) = Message::Addr(entries).encode_payload() else {
+                    return Answer::Missing;
+                };
+                let length = payload.len();
+                let Some(charge) = self.charge(peer, length as u64, None) else {
+                    return Answer::Enough;
+                };
+                Answer::Stored {
+                    kind: Kind::Addr,
+                    length: length as u32,
+                    source: Box::new(AddrAnswer { payload, charge }),
+                }
             }
-            Wanted::Headers(request) => match self.headers().answer(peer, request) {
-                Some(ids) => Answer::Stored {
+            Wanted::Headers(request) => {
+                let Some(ids) = self.chains().headers.answer(peer, request) else {
+                    return Answer::Refused(Violation::UnknownLocator);
+                };
+                let length = COUNT_BYTES + ids.len() * HEADER_BYTES;
+                let Some(charge) = self.charge(peer, length as u64, None) else {
+                    return Answer::Enough;
+                };
+                Answer::Stored {
                     kind: Kind::Headers,
-                    length: (COUNT_BYTES + ids.len() * HEADER_BYTES) as u32,
+                    length: length as u32,
                     source: Box::new(HeadersAnswer {
-                        headers: self.headers.clone(),
+                        chains: self.chains.clone(),
                         request_id: request.request_id,
                         ids,
+                        charge,
                     }),
-                },
-                None => Answer::Refused(Violation::UnknownLocator),
-            },
+                }
+            }
+            // A block that is not in compact form is a right answer to both.
+            Wanted::Block(id) | Wanted::Compact(id) => {
+                self.block_answer(peer, id).unwrap_or(Answer::Missing)
+            }
             _ => Answer::Missing,
         }
     }
 
     fn closed(&self, peer: PeerId, why: &Closed) {
-        let out = self.headers().closed(peer, self.now());
+        lock(&self.served).closed(peer);
+        let out = {
+            let chains = &mut *self.chains();
+            if let Some(blocks) = &mut chains.blocks {
+                blocks.closed(peer);
+            }
+            chains.headers.closed(peer, self.now())
+        };
         if let Some(network) = self.network() {
             self.send(&network, out);
+            self.go_on(&network);
         }
         let mut finder = self.finder();
         if matches!(why, Closed::Violation(Violation::SelfConnection)) {
@@ -331,8 +721,9 @@ impl<R: HeaderRules> Handler for Joined<R> {
             finder.announcements(now)
         };
         self.send_addresses(&network, own);
-        let out = self.headers().tick(now);
+        let out = self.chains().headers.tick(now);
         self.send(&network, out);
+        self.go_on(&network);
         self.check(&network);
     }
 }
@@ -341,7 +732,10 @@ impl<R: HeaderRules> Handler for Joined<R> {
 mod tests {
     use super::super::finder;
     use super::super::headers::ChainEnd;
+    use super::super::message::GetHeaders;
     use super::super::peers::{Group, Outbound};
+    use super::super::served;
+    use super::super::storage::{Blocks, Bodies};
     use super::*;
     use crate::chain::BlockLink;
     use core_types::chainwork::ChainWork;
@@ -388,7 +782,16 @@ mod tests {
             clock,
             height: AtomicU64::new(7),
             finder: Mutex::new(finder),
-            headers: Arc::new(Mutex::new(headers)),
+            chains: Arc::new(Mutex::new(Chains {
+                headers,
+                blocks: None,
+            })),
+            hash,
+            storage: None,
+            jobs: None,
+            adding: Mutex::new(()),
+            served: Arc::new(Mutex::new(Served::new(now.mono))),
+            failure: Mutex::new(None),
         })
     }
 
@@ -397,7 +800,7 @@ mod tests {
     #[test]
     fn height_and_evict_do_not_wait_for_the_finder() {
         let joined = joined();
-        let _locked = (joined.finder(), joined.headers());
+        let _locked = (joined.finder(), joined.chains());
         let (tell, told) = mpsc::channel();
         let other = joined.clone();
         let newcomer = InboundPeer {
@@ -430,13 +833,123 @@ mod tests {
         let network = Network::new(config, joined, |_, _| [0; 32], clock).unwrap();
         let joined = network.handler();
         let ip = Ipv4Addr::new(20, 0, 0, 1).into();
-        let out = joined
-            .headers()
-            .connected(PeerId(1), Some(Outbound::Full), ip, joined.now());
-        assert_eq!((out.len(), joined.headers().syncs()), (1, 1));
+        let out =
+            joined
+                .chains()
+                .headers
+                .connected(PeerId(1), Some(Outbound::Full), ip, joined.now());
+        assert_eq!((out.len(), joined.chains().headers.syncs()), (1, 1));
         // The network does not have this peer any more.
         joined.send(&network, out);
-        assert_eq!(joined.headers().syncs(), 0);
+        assert_eq!(joined.chains().headers.syncs(), 0);
+    }
+
+    /// A node that has a block of 200 bytes for every ID.
+    fn with_one_block(name: &str) -> Joined<NoRules> {
+        struct OneBlock;
+        impl Blocks for OneBlock {
+            fn add(&self, _: &Hash32, _: &[u8]) -> Result<Outcome, StoreError> {
+                Err(StoreError::NeedsReopen)
+            }
+            fn size(&self, _: &Hash32) -> Result<Option<u32>, StoreError> {
+                Ok(Some(200))
+            }
+            fn read_part(&self, _: &Hash32, _: u64, _: &mut [u8]) -> Result<(), StoreError> {
+                Ok(())
+            }
+        }
+        let mut joined = Arc::into_inner(joined()).unwrap();
+        let dir = std::env::temp_dir().join(format!("pqr-{name}-{}", std::process::id()));
+        joined.storage = Some(Storage {
+            blocks: Arc::new(OneBlock),
+            bodies: Bodies::open(&dir).unwrap(),
+        });
+        std::fs::remove_dir(&dir).unwrap();
+        joined
+    }
+
+    /// G25: a peer that has had enough gets no more blocks. Asking for anything else ends its
+    /// connection.
+    #[test]
+    fn a_peer_that_has_had_enough() {
+        let joined = with_one_block("enough");
+        let id = PeerId(1);
+        let ip = Ipv4Addr::new(20, 0, 0, 1);
+        lock(&joined.served).connected(id, ip.into());
+        let genesis = joined.chains().headers.tree().genesis().id;
+        let headers = Wanted::Headers(GetHeaders {
+            request_id: 1,
+            locator: vec![genesis],
+            stop_id: [0; 32],
+        });
+        let answers = || {
+            let blocks = [Wanted::Block(genesis), Wanted::Compact(genesis)];
+            let blocks = blocks.map(|w| matches!(joined.answer(id, &w), Answer::Stored { .. }));
+            let is_over = |w| matches!(joined.answer(id, w), Answer::Enough);
+            (blocks, [&headers, &Wanted::Addresses].map(is_over))
+        };
+        assert_eq!(answers(), ([true; 2], [false; 2]));
+        let mut all = joined.charge(id, served::SHARED_FROM, None).unwrap();
+        all.sent = served::SHARED_FROM;
+        drop(all);
+        assert_eq!(answers(), ([false; 2], [true; 2]));
+        // A block that is not on the validated chain is missing for everybody.
+        let other = joined.answer(id, &Wanted::Block([9; 32]));
+        assert!(matches!(other, Answer::Missing));
+    }
+
+    /// Otherwise the finder would keep places for seeds and never look for hidden blocks.
+    #[test]
+    fn the_first_sync_ends_for_the_finder_too() {
+        let Some(joined) = Arc::into_inner(joined()) else {
+            panic!()
+        };
+        let config = Config {
+            genesis_id: [0; 32],
+            services: 0,
+            agent: String::new(),
+            wants_transactions: false,
+        };
+        let clock = Clock::Manual(Arc::default());
+        let network = Network::new(config, joined, |_, _| [0; 32], clock).unwrap();
+        let joined = network.handler();
+        let is_first = || {
+            let finder = joined.finder().is_first_sync();
+            (finder, joined.chains().headers.is_first_sync())
+        };
+        assert_eq!(is_first(), (true, true));
+        joined.act(&network, Action::MayEndFirstSync);
+        assert_eq!(is_first(), (false, false));
+    }
+
+    /// G25 counts what was sent of each kind of answer, and nothing else.
+    #[test]
+    fn only_what_is_sent_counts() {
+        let joined = with_one_block("sent");
+        let genesis = joined.chains().headers.tree().genesis().id;
+        let headers = Wanted::Headers(GetHeaders {
+            request_id: 1,
+            locator: vec![genesis],
+            stop_id: [0; 32],
+        });
+        let kinds = [headers, Wanted::Addresses, Wanted::Block(genesis)];
+        for (n, wanted) in kinds.iter().enumerate() {
+            *lock(&joined.served) = Served::new(Duration::ZERO);
+            let id = PeerId(n as u64);
+            let ip = Ipv4Addr::new(20, 0, 0, 1);
+            lock(&joined.served).connected(id, ip.into());
+            let mut most = joined.charge(id, served::SHARED_FROM - 1, None).unwrap();
+            most.sent = served::SHARED_FROM - 1;
+            drop(most);
+            // One byte is left, and then the group is over its share.
+            for (sent, is_more) in [(0, true), (0, true), (1, true), (0, false)] {
+                match joined.answer(id, wanted) {
+                    Answer::Stored { mut source, .. } if is_more => source.sent(sent),
+                    Answer::Enough | Answer::Missing if !is_more => {}
+                    _ => panic!("{n}, {sent}"),
+                }
+            }
+        }
     }
 
     /// An attempt can fail before [`Network::connect`] has returned its ID.
