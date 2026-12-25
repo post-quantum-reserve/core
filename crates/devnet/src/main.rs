@@ -9,7 +9,7 @@ use node::archive::DEFAULT_SEGMENT_BYTES;
 use node::chain::ChainStore;
 use node::fs::DirFs;
 use node::redb_index::RedbIndex;
-use node::rules::signature_valid;
+use node::spending::Spending;
 use node_rpc::client::call;
 use node_rpc::hex::Hex;
 use node_rpc::mining::solve;
@@ -28,7 +28,7 @@ use wallet::text::Address;
 
 const USAGE: &str = "\
 pqr-devnet: a local test network for miners and wallets. FOR TESTS ONLY: its coins have no value
-and its spending rules are a stand-in. Pre-launch: no coin exists yet.
+and its rules are a prototype. Pre-launch: no coin exists yet.
 
   run <directory> [port]
       Runs a node that keeps its chain in the directory.
@@ -88,7 +88,7 @@ fn now() -> u64 {
 fn run(dir: &str, port: u16) -> Result<()> {
     let fs = DirFs::open(dir)?;
     let index = RedbIndex::open(Path::new(dir).join("index.redb"), 64 << 20)?;
-    let rules = regtest(signature_valid);
+    let rules = regtest(Spending::REAL);
     let genesis = genesis_block().map_err(|e| format!("genesis: {e:?}"))?;
     let store = ChainStore::open(
         fs,

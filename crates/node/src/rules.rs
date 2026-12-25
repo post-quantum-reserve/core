@@ -2,8 +2,8 @@
 //! signature functions (#86 slice N1).
 //!
 //! [`Rules`] implements [`ChainRules`]. It has no rules of its own: this file only passes on what
-//! the store knows. The rules about coins, which `SpendSpec` (#426) will define, come in through
-//! [`SpendRules`].
+//! the store knows. The rules about coins come in through [`SpendRules`], and are in
+//! [`crate::spending`].
 //!
 //! These methods must be proved before launch too (`ARCHITECTURE.md` §8). They have not been
 //! translated to Lean. The translator also follows them into the hash and signature crates, so the
@@ -13,7 +13,7 @@
 //! published vectors and a second implementation (`ARCHITECTURE.md` §8(b)).
 //!
 //! Status: Rust-only prototype. No live node may use [`Rules`] until its rules pass
-//! `ARCHITECTURE.md` §8(a), so [`SpendRules`] has no implementation outside tests.
+//! `ARCHITECTURE.md` §8(a).
 
 use crate::chain::{Ancestors, BlockLink, ChainRules, Coins};
 use crate::error::StoreError;
