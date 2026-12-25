@@ -25,7 +25,7 @@ use node::template::TemplateRules;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use std::borrow::Cow;
-use std::io;
+use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -216,7 +216,11 @@ impl<F: ArchiveFs, I: UtxoIndex, R: TemplateRules> State<F, I, R> {
         let failure = self.mempool.save_failure();
         if failure != self.told.as_deref() {
             if let Some(reason) = failure {
-                eprintln!("Waiting payments cannot be saved for a restart: {reason}");
+                // Not `eprintln!`, which panics if this fails too, for example on the same full disk.
+                let _ = writeln!(
+                    io::stderr(),
+                    "Waiting payments cannot be saved for a restart: {reason}"
+                );
             }
             self.told = failure.map(str::to_owned);
         }
