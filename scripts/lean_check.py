@@ -420,6 +420,9 @@ def compare_vectors(pkg: Path, root: Path) -> int:
                          f"lean_check.py has {sorted(vectors)}")
     if not programs:
         return 0
+    for path in (REPO / "vectors", *(REPO / "vectors" / file for file in vectors.values())):
+        if path.is_symlink():  # perhaps into .lake, where a proof can write when it is built
+            raise ValueError(f"{path.relative_to(REPO)} is a symlink")
     pkgs = [pkg.resolve(), *dependencies(pkg)]
     copy_sources(pkgs, root)
     closure_of(pkgs, root, list(programs.values()), g1_patterns() + VECTOR_SOURCES,

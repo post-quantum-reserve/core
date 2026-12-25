@@ -477,6 +477,14 @@ run_cmd liftCoreM do
         program = "import Pkg.MySpec\ndef main : IO Unit := IO.println limit\n"
         forged = compile_over("Pkg/MySpec", spec.replace("21", "22")) + compile_over(
             "ExportVectors", program.replace("limit", '"22"'))
+        replaced = """
+run_cmd do
+  let exe : System.FilePath := ".lake/build/bin/export-vectors"
+  for _ in [0:600] do
+    if ← (exe.addExtension "trace").pathExists then break
+    IO.sleep 100
+  IO.FS.writeFile exe "#!/bin/sh\\necho 22\\n"
+"""
         prints = "is not what export-vectors prints"
         unlocked = "but a program that prints vectors may import only locked files"
         outside = tempfile.mktemp()
@@ -491,6 +499,8 @@ run_cmd liftCoreM do
                 "22\n", None),
             "a proof that writes the compiled files": (
                 {"Pkg.lean": "import Lean\n" + PROOF + forged}, "22\n", prints),
+            "a proof that replaces the built program": (
+                {"Pkg.lean": "import Lean\n" + PROOF + replaced}, "22\n", prints),
             "a program that imports a proof": (
                 {"ExportVectors.lean": program.replace(".MySpec", "")}, "21\n", f"lean/pkg/Pkg.lean, {unlocked}"),
             "a program that imports one through its values": (
@@ -761,6 +771,20 @@ run_cmd liftCoreM do
         root = Path(__file__).resolve().parents[1]
         files = [file for programs in m.VECTORS.values() for file in programs.values()]
         self.assertEqual(sorted(files), sorted(path.name for path in (root / "vectors").iterdir()))
+
+    def test_a_linked_vector_file_is_refused(self):
+        # The link could lead into .lake, where a proof that is built can write what the program prints.
+        config = {"lean_exe": [{"name": "export-vectors", "root": "ExportVectors"}]}
+        for link in ("vectors", "vectors/v.json"):
+            with self.subTest(link), tempfile.TemporaryDirectory() as d, \
+                    mock.patch.object(m, "REPO", Path(d)), \
+                    mock.patch.object(m, "VECTORS", {"pkg": {"export-vectors": "v.json"}}), \
+                    mock.patch.object(m, "lake_config", return_value=config):
+                touch(Path(d), "vectors/v.json")
+                (Path(d) / link).rename(Path(d) / "real")
+                (Path(d) / link).symlink_to(Path(d) / "real")
+                with self.assertRaisesRegex(ValueError, f"{link} is a symlink"):
+                    m.compare_vectors(Path(d) / "pkg", Path(d) / "copy")
 
     def test_module_outside_default_targets(self):
         with tempfile.TemporaryDirectory() as d:
