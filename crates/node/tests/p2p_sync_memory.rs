@@ -8,7 +8,8 @@ mod header_chain;
 use core_types::codec::BlockHeader;
 use header_chain::*;
 use node::p2p::finder::Now;
-use node::p2p::headers::MAX_SIDE_HEADERS;
+use node::p2p::header_store::HeaderStore;
+use node::p2p::headers::{HeaderTree, MAX_SIDE_HEADERS};
 use node::p2p::message::{Headers, Message};
 use node::p2p::network::Verdict;
 use node::p2p::peers::{Outbound, PeerId};
@@ -24,7 +25,7 @@ const NOW: Now = Now {
 };
 
 fn start(min_work: u64) -> HeaderSync<TestRules> {
-    HeaderSync::new(genesis(), TestRules { min_work }, quick, NOW)
+    HeaderSync::new(tree(quick), TestRules { min_work }, quick, NOW)
 }
 
 fn connect(sync: &mut HeaderSync<TestRules>, id: u64) -> Out {
@@ -89,9 +90,7 @@ fn memory_at_the_limits() {
     // 1,024 headers that wait. Each keeps the end of its chain with eleven links.
     let chain = Chain::new(quick).grow(20, EASY, 1);
     let mut sync = start(0);
-    for header in &chain.headers {
-        sync.add_own(header.clone());
-    }
+    assert!(sync.add_own_chain(chain.headers.clone()));
     let base = held_by_all();
     for id in 100..132 {
         connect(&mut sync, id);
@@ -107,22 +106,36 @@ fn memory_at_the_limits() {
     assert!(held < 2 << 20, "{held}");
     drop(sync);
 
-    // The header index with 100,000 headers beside the best chain.
-    let mut sync = start(0);
+    // The header index with 100,000 headers beside the best chain, on a real disk. In memory it holds
+    // the page cache and little else.
+    const CACHE: usize = 4 << 20;
+    let path = std::env::temp_dir().join(format!("pqr-headers-memory-{}", std::process::id()));
     let side = Chain::new(quick).grow(MAX_SIDE_HEADERS, EASY, 1);
     let best = Chain::new(quick).grow(200, HARD, 2);
+    let one = Chain::new(quick).grow(1, EASY, 3);
     let own = held_by_all();
-    for header in best.headers.iter().chain(&side.headers) {
-        sync.add_own(header.clone());
+    let store = HeaderStore::open(&path, CACHE).unwrap();
+    let tree = HeaderTree::open(store, genesis(), quick).unwrap();
+    let mut sync = HeaderSync::new(tree, TestRules { min_work: 0 }, quick, NOW);
+    for headers in [&best, &side].map(|chain| chain.headers.chunks(2_000)) {
+        headers.for_each(|part| assert!(sync.add_own_chain(part.to_vec())));
     }
     assert_eq!(sync.tree().count(), 1 + 200 + MAX_SIDE_HEADERS);
-    let held = held_by_all() - own;
-    println!("index: {held} bytes, {} each", held / 100_201);
-    assert!(held < 100_201 * 500, "{held}");
+    // Numbers of headers whose block is stored. In this test that is each of them.
+    let numbers = 2 * 9 * MAX_SIDE_HEADERS as i64;
+    let held = held_by_all() - own - numbers;
+    println!("index: {held} bytes");
+    let most = CACHE as i64 + (1 << 20);
+    assert!(held < most, "{held}");
     // One more: a walk over all of them.
-    let one = Chain::new(quick).grow(1, EASY, 3);
     let before = held_by_all();
-    sync.add_own(one.headers[1].clone());
+    assert!(sync.add_own(one.headers[1].clone()));
     assert_eq!(sync.tree().count(), 1 + 200 + 90_000 + 1);
-    println!("trim: {} bytes more", most_held_by_all() - before);
+    let peak = most_held_by_all() - before;
+    println!("trim: {peak} bytes more");
+    // The list of these headers takes 24 bytes each, and twice that while it grows.
+    let list = 3 * 24 * MAX_SIDE_HEADERS as i64;
+    assert!(peak < list, "{peak}");
+    drop(sync);
+    std::fs::remove_file(&path).unwrap();
 }

@@ -7,17 +7,18 @@ mod common;
 mod header_chain;
 
 use block_chain::{Blocks, Disk, Store};
-use common::Fault;
-use core_types::codec::{Block, BlockHeader, Wire};
+use common::{open_headers, Fault};
+use core_types::codec::{Block, BlockHeader};
 use core_types::Hash32;
 use header_chain::{TestRules, START};
 use node::chain::Added;
 use node::p2p::finder::{self, Finder, Now, Seed};
 use node::p2p::frame::{encode, magic, FrameHeader, HEADER_BYTES};
+use node::p2p::headers::HeaderTree;
 use node::p2p::message::*;
 use node::p2p::network::{Clock, Config};
 use node::p2p::service;
-use node::p2p::storage::Bodies;
+use node::p2p::storage::{load_headers, Bodies};
 use node::p2p::sync::HeaderSync;
 use node::rules::sha3;
 use std::io::{Read, Write};
@@ -94,16 +95,13 @@ impl Node {
             wants_transactions: false,
         };
         let rules = TestRules { min_work: 0 };
-        let mut headers = HeaderSync::new(header_chain::genesis(), rules, sha3, now);
+        let tree = open_headers(&disk.headers, 1 << 20).unwrap();
+        let tree = HeaderTree::open(tree, header_chain::genesis(), sha3).unwrap();
+        let mut headers = HeaderSync::new(tree, rules, sha3, now);
         let store = disk.open();
         {
             let store = store.lock().unwrap();
-            for height in 1..=store.height() {
-                let id = store.active_block(height).unwrap().id;
-                let block = store.block(&id).unwrap().unwrap();
-                assert!(headers.add_own(Block::decode(&block).unwrap().header));
-            }
-            headers.activate(store.tip()).unwrap();
+            load_headers(&mut headers, &store).unwrap();
         }
         let storage = Some(disk.storage(store.clone()));
         let service = Service::start(config, finder, headers, storage, sha3, time.clock()).unwrap();

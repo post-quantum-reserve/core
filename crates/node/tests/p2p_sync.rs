@@ -8,7 +8,7 @@ use core_types::codec::BlockHeader;
 use core_types::Hash32;
 use header_chain::*;
 use node::p2p::finder::Now;
-use node::p2p::headers::{HeaderTree, Missing, MAX_SIDE_HEADERS, SIDE_HEADERS_KEPT};
+use node::p2p::headers::{Missing, MAX_SIDE_HEADERS, SIDE_HEADERS_KEPT};
 use node::p2p::message::{GetHeaders, Headers, Message};
 use node::p2p::network::Verdict;
 use node::p2p::peers::{Check, Outbound, PeerId};
@@ -46,7 +46,7 @@ fn ip(n: u64) -> IpAddr {
 impl Node {
     fn new(min_work: u64) -> Self {
         Node {
-            sync: HeaderSync::new(genesis(), TestRules { min_work }, quick, at(0)),
+            sync: HeaderSync::new(tree(quick), TestRules { min_work }, quick, at(0)),
             time: 0,
             asked: BTreeMap::new(),
             announced: Vec::new(),
@@ -67,9 +67,7 @@ impl Node {
     }
 
     fn own(&mut self, chain: &Chain) {
-        for header in &chain.headers {
-            assert!(self.sync.add_own(header.clone()));
-        }
+        assert!(self.sync.add_own_chain(chain.headers.clone()));
         self.sync.activate(chain.tip()).unwrap();
     }
 
@@ -211,9 +209,7 @@ fn locators() {
     // From a branch of any length into the best chain.
     for branch in [1, 5, 10, 11, 12, 40] {
         let side = main.clone().cut(100 - branch - 1).grow(branch, EASY, 2);
-        for header in &side.headers {
-            assert!(node.sync.add_own(header.clone()));
-        }
+        assert!(node.sync.add_own_chain(side.headers.clone()));
         assert_eq!(node.best(), main.tip());
         let ids = node.sync.tree().locator(&side.tip());
         let expected: Vec<_> = expected
@@ -258,9 +254,7 @@ fn best_and_active_chain() {
     let mut node = Node::new(0);
     node.own(&short);
     let mut add = |chain: &Chain| {
-        for header in &chain.headers {
-            assert!(node.sync.add_own(header.clone()));
-        }
+        assert!(node.sync.add_own_chain(chain.headers.clone()));
         node.best()
     };
     // 1,000 × 15 is less than one more block of 16,383.
@@ -545,10 +539,8 @@ fn height_bound() {
         long.add(START, EASY, 1);
     }
     let rules = TestRules { min_work: 0 };
-    let mut sync = HeaderSync::new(genesis(), rules, quick, now);
-    for header in &long.headers[1..BOUND] {
-        sync.add_own(header.clone());
-    }
+    let mut sync = HeaderSync::new(tree(quick), rules, quick, now);
+    assert!(sync.add_own_chain(long.headers[1..BOUND].to_vec()));
     assert_eq!(sync.tree().best_height(), BOUND as u64 - 1);
     sync.connected(PeerId(1), None, ip(1), now);
     let mut announce = |n: usize| {
@@ -1197,9 +1189,7 @@ fn answers() {
     let main = chain().grow(3_000, EASY, 1);
     let side = main.clone().cut(2_990).grow(2, EASY, 2);
     let mut node = Node::with(&main);
-    for header in &side.headers {
-        node.sync.add_own(header.clone());
-    }
+    assert!(node.sync.add_own_chain(side.headers.clone()));
     node.connect(1, false, ip(1));
     let mut ask = |locator: &[Hash32], stop| node.sync.answer(PeerId(1), &request(locator, stop));
     let zero = [0; 32];
@@ -1313,9 +1303,7 @@ fn announcements() {
     // After a reorganization, all headers from the fork on.
     let fork = long.clone().cut(65).grow(6, EASY, 4);
     node.sync.first_sync_done();
-    for header in &fork.headers {
-        assert!(node.sync.add_own(header.clone()));
-    }
+    assert!(node.sync.add_own_chain(fork.headers.clone()));
     let (height, out) = node.sync.activate(fork.tip()).unwrap();
     node.out(out);
     assert_eq!((height, node.announced.len()), (71, 5));
@@ -1481,9 +1469,7 @@ fn headers_beside_the_best_chain() {
     let main = chain().grow(1_000, HARD, 1);
     let mut node = Node::with(&main);
     let add = |node: &mut Node, chain: &Chain| {
-        for header in &chain.headers {
-            assert!(node.sync.add_own(header.clone()));
-        }
+        assert!(node.sync.add_own_chain(chain.headers.clone()));
     };
     // The best chain is longer than the validated one. Neither counts.
     let best = main.clone().grow(300, EASY, 1);
@@ -1519,9 +1505,7 @@ fn headers_beside_the_best_chain() {
 #[test]
 fn headers_that_change_sides() {
     let add = |node: &mut Node, chain: &Chain| {
-        for header in &chain.headers {
-            assert!(node.sync.add_own(header.clone()));
-        }
+        assert!(node.sync.add_own_chain(chain.headers.clone()));
     };
     let main = chain().grow(1_000, HARD, 1);
     let a = main.clone().grow(50_000, EASY, 2);
@@ -1577,9 +1561,9 @@ fn a_sync_that_becomes_the_best_chain() {
     node.connect(1, true, ip(1));
     (0..20).for_each(|_| assert_eq!(node.serve(1, &better), 2_000));
     let add = |node: &mut Node, length, salt| {
-        for header in &chain().grow(length, EASY, salt).headers {
-            assert!(node.sync.add_own(header.clone()));
-        }
+        assert!(node
+            .sync
+            .add_own_chain(chain().grow(length, EASY, salt).headers));
     };
     add(&mut node, 30_000, 3);
     add(&mut node, 30_000, 4);
@@ -1622,9 +1606,9 @@ fn a_trim_during_two_syncs() {
     node.serve(1, &weak);
     for n in 0..3 {
         let side = main.clone().cut(900 + 20 * n);
-        for header in &side.grow(35_000, EASY, 3 + n as u8).headers {
-            assert!(node.sync.add_own(header.clone()));
-        }
+        assert!(node
+            .sync
+            .add_own_chain(side.grow(35_000, EASY, 3 + n as u8).headers));
     }
     // The locator has the block at 481, so the sync has stored 3,981 headers after 500. With 96,019
     // others, 6,019 had to go, and 8,981 more came after that.
@@ -1653,9 +1637,9 @@ fn a_sync_that_leaves_an_old_branch() {
     node.serve(1, &chain().grow(2_500, HARD, 4));
     assert_eq!(node.asked[&PeerId(2)].locator[0], side.ids[50_000]);
     let add = |node: &mut Node, length, salt| {
-        for header in &main.clone().cut(900).grow(length, EASY, salt).headers {
-            assert!(node.sync.add_own(header.clone()));
-        }
+        assert!(node
+            .sync
+            .add_own_chain(main.clone().cut(900).grow(length, EASY, salt).headers));
     };
     // More than 100,000 in all, so the 50,000 of that sync are left out of the count.
     add(&mut node, 50_001, 5);
@@ -2016,7 +2000,7 @@ fn which_blocks_are_missing() {
     let start = chain().tip();
     let mut removed = 0;
     for _ in 0..60 {
-        let mut tree = HeaderTree::new(genesis(), quick);
+        let mut tree = tree(quick);
         let mut plain = Plain::default();
         plain.known.insert(start, ([0; 32], 0, true));
         let mut order = vec![start];

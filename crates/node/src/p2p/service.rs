@@ -144,10 +144,10 @@ impl<R: HeaderRules> Service<R> {
     /// Starts to connect to peers. `finder` and `headers` must have been made with a [`Now::read`]
     /// of `clock`, and `headers` with the genesis block that `config` names.
     ///
-    /// A node with a stored chain puts it into `headers` first ([`HeaderSync::add_own`] and
-    /// [`HeaderSync::activate`]), so that `hello` gives the right height. If its best block is
-    /// recent, it calls [`Service::first_sync_done`] right after this. Otherwise three places stay
-    /// reserved for seeds, and it answers `getheaders` with nothing.
+    /// A node with stored blocks first brings `headers` in line with them
+    /// ([`load_headers`](super::storage::load_headers)), so that `hello` gives the right height. If
+    /// its best block is recent, it calls [`Service::first_sync_done`] right after this. Otherwise
+    /// three places stay reserved for seeds, and it answers `getheaders` with nothing.
     ///
     /// Without `storage` it requests no blocks and has none to give.
     pub fn start(
@@ -164,7 +164,7 @@ impl<R: HeaderRules> Service<R> {
         let now = Now::read(&clock);
         let height = headers.tree().active_height();
         let mut served = Served::new(now.mono);
-        served.set_recent(headers.tree().last_active(RECENT_BLOCKS));
+        served.set_recent(&headers.tree().last_active(RECENT_BLOCKS));
         let (jobs, todo) = mpsc::channel();
         let joined = Joined {
             network: OnceLock::new(),
@@ -255,7 +255,10 @@ impl<R: HeaderRules> Service<R> {
     /// The last failure of this node's own disk, for the operator. The node tries again by itself.
     /// If the store refuses to work until it is reopened, only a new start helps.
     pub fn last_failure(&self) -> Option<String> {
-        lock(&self.network.handler().failure).clone()
+        let joined = self.network.handler();
+        let failure = lock(&joined.failure).clone();
+        let of_headers = || Some(joined.chains().headers.failure()?.to_string());
+        failure.or_else(of_headers)
     }
 
     /// Whether the node has every block of the best chain that anybody can give it.
@@ -448,7 +451,7 @@ impl<R: HeaderRules> Joined<R> {
         let (height, timestamp) = {
             let chains = self.chains();
             let tree = chains.headers.tree();
-            lock(&self.served).set_recent(tree.last_active(RECENT_BLOCKS));
+            lock(&self.served).set_recent(&tree.last_active(RECENT_BLOCKS));
             let header = tree.header(&tree.active());
             (
                 tree.active_height(),
@@ -669,7 +672,8 @@ impl<R: HeaderRules> Handler for Joined<R> {
 #[cfg(test)]
 mod tests {
     use super::super::finder;
-    use super::super::headers::ChainEnd;
+    use super::super::header_store::HeaderStore;
+    use super::super::headers::{ChainEnd, HeaderTree};
     use super::super::message::GetHeaders;
     use super::super::peers::{Group, Outbound};
     use super::super::served;
@@ -714,7 +718,9 @@ mod tests {
             timestamp: Timestamp::new(1_800_000_000).unwrap(),
             n_bits: NBits::new(0x2010_0000).unwrap(),
         };
-        let headers = HeaderSync::new(genesis, NoRules, hash, now);
+        let store = HeaderStore::in_memory().unwrap();
+        let tree = HeaderTree::open(store, genesis, hash).unwrap();
+        let headers = HeaderSync::new(tree, NoRules, hash, now);
         Arc::new(Joined {
             network: OnceLock::new(),
             clock,
