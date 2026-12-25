@@ -30,7 +30,8 @@ pub struct UtxoEntry {
     pub is_coinbase: bool,
 }
 
-/// The unspent outputs. The map's order is random, so sort by `OutPoint` before writing or hashing it.
+/// The unspent outputs. The map's order is random: sort by `txid`, then by `vout` as
+/// a number, before writing or hashing it.
 pub type Utxo = HashMap<OutPoint, UtxoEntry>;
 
 /// The network and the two primitives that the rules use.
