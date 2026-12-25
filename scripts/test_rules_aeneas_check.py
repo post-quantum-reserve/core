@@ -258,9 +258,18 @@ def fees.add (x : Std.U64) : Result Std.U64 := Result.ok x
 def emission.i (fees : Std.U64) (x : Std.U64) : Result Std.U64 := fees.add x
 structure emission.B where
   atoms : Std.U64
+def emission.B.pay (b : emission.B) : Result Std.U64 := Result.ok b.atoms
+@[reducible]
+def emission.C := emission.B
+def costs.pay : Result Std.U64 := Result.ok 0#u64
+def emission.k (costs : emission.C) : Result Std.U64 := costs.pay
+def tips._redArg : Result Std.U64 := Result.ok 0#u64
+def emission.Q : emission.C := { atoms := 1#u64 }
+def emission.Q.atoms : Std.U64 := 0#u64
 def emission.P : emission.B := { atoms := 1#u64 }
 def emission.P.atoms : Std.U64 := 0#u64
 def emission.emission.P.atoms : Std.U64 := 0#u64
+def _root_.RulesAeneas.WireCodec.limit : Std.U64 := 0#u64
 inductive emission.E where
 | a : emission.E
 | b : emission.E
@@ -277,9 +286,13 @@ the variable alloc of core_types.emission.f hides alloc
 the variable none of core_types.emission.g hides none
 the variable merkle of core_types.emission.h hides merkle.root
 the variable fees of core_types.emission.i hides fees.add
+the variable costs of core_types.emission.k hides costs.pay
+RulesAeneas.First hides core_types.tips._redArg
+core_types.emission.Q.atoms hides the field emission.Q.atoms
 core_types.emission.P.atoms hides the field emission.P.atoms
 core_types.emission.emission.P.atoms hides emission.P.atoms
 core_types.emission.emission.P.atoms hides the field emission.P.atoms
+RulesAeneas.WireCodec.limit is outside core_types
 a pattern in core_types.emission.E.j.match_1 has the variant emission.E.a
 """
 
@@ -300,7 +313,9 @@ class Audit(unittest.TestCase):
     """check.sh passes on the real package, so here Axioms.lean reads one that has only the mistakes."""
 
     def test_no_name_of_the_rust_hides_another(self) -> None:
-        found = re.findall(r"^error: (.* (?:hides|has the variant) .*)$", self.audit({"Generated": HIDING}), re.M)
+        # The compiler makes a function core_types.tips._redArg for the first module. HIDING has that name too.
+        modules = {"First": "def core_types.tips (x _y : Nat) : Nat := x + 1\n", "Generated": HIDING}
+        found = re.findall(r"^error: (.* (?:hides|has the variant|is outside) .*)$", self.audit(modules), re.M)
         self.assertEqual(set(found), set(HIDDEN.splitlines()))
 
     def test_two_theorems_may_not_prove_each_other(self) -> None:

@@ -143,11 +143,19 @@ def importsOf (env : Environment) (module : Name) : NameSet := Id.run do
         todo := i.module :: todo
   return found
 
+/-- `type` without the names that only stand for another type, such as a Rust struct `S(T)` for `T`. -/
+def unfolded (env : Environment) (type : Expr) : Expr := Id.run do
+  let mut type := type
+  while true do
+    let some (.defnInfo d) := type.getAppFn.constName?.bind env.find? | break
+    type := d.value.beta type.getAppArgs
+  return type
+
 /-- If `n` is a constant that is a struct, the names of its fields, as Aeneas writes them. A trait
 implementation is one too. Aeneas gives its method and the field one name, so leave those out. -/
 def fieldsOf (env : Environment) (n : Name) : Array Name := Id.run do
   let some (.defnInfo d) := env.find? n | return #[]
-  let some type := d.type.getForallBody.getAppFn.constName? | return #[]
+  let some type := (unfolded env d.type.getForallBody).getAppFn.constName? | return #[]
   let some info := getStructureInfo? env type | return #[]
   let some (.inductInfo t) := env.find? type | return #[]
   let value := d.value.getLambdaBody
@@ -189,10 +197,9 @@ def checkNames (env : Environment) : List String := Id.run do
   let imports := importsOf env `RulesAeneas.Generated
   let mut rust : NameSet := {}
   let mut others : Array Name := #[]
-  for (n, _) in env.constants.map₁.toList do
-    let some m := moduleOf? env n | continue
-    if m == `RulesAeneas.Generated then rust := rust.insert n
-    else if imports.contains m then others := others.push n
+  for m in env.header.moduleNames, data in env.header.moduleData do
+    if m == `RulesAeneas.Generated then rust := data.constNames.foldl .insert rust
+    else if imports.contains m then others := others ++ data.constNames
   -- For example `none`, which Lean exports from `Option`.
   for m in imports do
     if let some i := env.getModuleIdx? m then
@@ -208,7 +215,9 @@ def checkNames (env : Environment) : List String := Id.run do
     for f in fieldsOf env n do
       for o in `core_types :: opened do
         if o.isPrefixOf f then fields := fields.insert (f.replacePrefix o .anonymous)
-  let lasts : NameSet := others.foldl (init := {}) fun s n => s.insert (n.replacePrefix n.getPrefix .anonymous)
+  -- The last parts of all names that Lean could find as a field or a method of some type.
+  let lasts : NameSet := (others ++ rust.toArray.filter (rust.contains ·.getPrefix)).foldl (init := {})
+    fun s n => s.insert (n.replacePrefix n.getPrefix .anonymous)
   let first (n : Name) : Name := n.components.headD .anonymous
   let firsts : NameSet := meant.foldl (init := {}) fun s n => s.insert (first n)
   let short (n : Name) : Name := n.replacePrefix `core_types .anonymous
@@ -217,6 +226,14 @@ def checkNames (env : Environment) : List String := Id.run do
   for n in [`ok, `none, `read_discriminant, `Array.index_usize, `alloc.vec.Vec.push] do
     unless meant.contains n do errors := s!"{n} is missing from the names of the libraries" :: errors
   for n in rust.toList do
+    -- Lean keeps one module for each name, the first that has it, and asks only that one about the name.
+    -- Names that the compiler makes count too, such as `f._redArg` for a function `f`.
+    if let some m := moduleOf? env n then
+      if m != `RulesAeneas.Generated then errors := s!"{m} hides {n}" :: errors
+    -- With a Rust module `_root_`, a name would leave `core_types`. As `RulesAeneas.WireCodec.x` it would
+    -- come before the rule `WireCodec.x` in `RustSpec.lean`. Lean itself names the instances like this.
+    unless (`core_types).isPrefixOf n || n.toString.startsWith "instDiscriminant" do
+      errors := s!"{n} is outside core_types" :: errors
     if isProtected env n then continue
     -- Aeneas gives every Rust enum this function.
     if let .str t "read_discriminant" := n then
@@ -240,8 +257,9 @@ def checkNames (env : Environment) : List String := Id.run do
       if firsts.contains x && !harmless.contains x then
         errors := s!"the variable {x} of {n} hides {x}" :: errors
       -- With a variable `spend : codec.Spend`, `spend.f` could be `codec.Spend.f`. With a variable
-      -- `spend : Std.U64`, it could be `UScalar.f`. So for a type that is not from the Rust, no `f`
-      -- may be the last part of a library name.
+      -- `spend : Std.U64`, it could be `UScalar.f`. So if the type is not a struct or enum of the Rust, no
+      -- `f` may be the last part of a library name or of a name that belongs to a type of the Rust. A
+      -- struct `S(T)` is such a type, because Aeneas makes `S` another name for `T`.
       let known := type.filter fun t => rust.contains t && env.find? t matches some (.inductInfo _)
       for f in rust.toList do
         if (`core_types ++ x).isPrefixOf f && f != `core_types ++ x then
