@@ -542,6 +542,11 @@ impl<F: ArchiveFs, I: UtxoIndex, R: ChainRules> ChainStore<F, I, R> {
     }
 
     fn load_index(&mut self, state: &IndexState) -> Result<(), StoreError> {
+        if self.index.block(0)?.map(|block| block.id) != Some(self.genesis.id) {
+            return Err(StoreError::IndexCorrupt(
+                "its first block is not the genesis block",
+            ));
+        }
         let tip = self.index.number(&state.tip)?;
         let tip = tip.ok_or(StoreError::IndexCorrupt("its tip is not among its blocks"))?;
         let no_tree = StoreError::IndexCorrupt("its blocks do not form one tree");
